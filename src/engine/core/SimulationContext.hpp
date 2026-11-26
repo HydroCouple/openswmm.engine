@@ -111,6 +111,7 @@
 #include "../data/HydrologyData.hpp"
 #include "../data/ForcingData.hpp"
 #include "../hydrology/Climate.hpp"
+#include "../hydrology/FrozenGround.hpp"
 
 #include <algorithm>
 #include <array>
@@ -258,6 +259,48 @@ struct FilesSpec {
     }
 };
 
+/**
+ * @brief How a restart record seeds a run (`[RESTART] MODE`).
+ */
+enum class RestartMode {
+    INITIAL_CONDITIONS = 0, ///< Object state at the target's own start date; new run ledgers.
+    CONTINUE = 1            ///< The saved engine checkpoint: clocks, histories and ledgers.
+};
+
+/**
+ * @brief Container a run records its restart states into (`[RESTART] RECORD_FORMAT`).
+ *
+ * Chosen explicitly, never from a file suffix.
+ */
+enum class RestartFormat { NONE = 0, GEOPACKAGE = 1, HDF5 = 2 };
+
+/**
+ * @brief The `[RESTART]` section: which saved state starts the run, and where this run records
+ *        its own states.
+ *
+ * A restart record holds the bytes of a native hot start file captured at an accepted step. Paths
+ * resolve against the input file like `[FILES]` paths.
+ */
+struct RestartSpec {
+    FilePathPair source_file;  ///< SOURCE_FILE; empty turns restoring off.
+    std::string source_run;    ///< SOURCE_RUN; empty selects the file's only run.
+    std::string source_record; ///< SOURCE_RECORD: a record ID, or LATEST resolved at start.
+    RestartMode mode = RestartMode::INITIAL_CONDITIONS; ///< MODE.
+    FilePathPair record_file;                           ///< RECORD_FILE; empty turns recording off.
+    RestartFormat record_format = RestartFormat::NONE;  ///< RECORD_FORMAT.
+    std::vector<double> record_at;    ///< RECORD_AT rows as decimal days; 0.0 is END.
+    double record_every = 0.0;        ///< RECORD_EVERY interval in seconds; 0 is none.
+    bool record_continuation = false; ///< RECORD_CONTINUATION: embed the engine checkpoint.
+
+    /** @brief True when the section has any setting, so writers emit it. */
+    [[nodiscard]] bool has_any() const noexcept {
+        return !source_file.empty() || !source_run.empty() || !source_record.empty() ||
+               mode != RestartMode::INITIAL_CONDITIONS || !record_file.empty() ||
+               record_format != RestartFormat::NONE || !record_at.empty() || record_every > 0.0 ||
+               record_continuation;
+    }
+};
+
 // ============================================================================
 // Engine state enumeration
 // ============================================================================
@@ -307,7 +350,7 @@ struct StateAccessors {
     /// Guard saves when a caller has no FV dry-inventory accessor.
     std::function<bool()> has_fv_retained_dry_mass;
     std::function<std::string()> get_fv_dry_state;
-    std::function<std::string(const std::string&,bool)> set_fv_dry_state;
+    std::function<std::string(const std::string&, bool)> set_fv_dry_state;
     std::function<std::vector<double>()> get_fv_retained_pollutant_mass;
     std::function<std::vector<double>()> get_fv_retained_species_mass;
     std::function<std::vector<ChannelThermalRegion>()> get_channel_thermal_regions;
@@ -907,6 +950,8 @@ struct SimulationContext {
     // =========================================================================
 
     SnowpackStore snowpacks;
+    /// Frozen-ground slabs ([FROZEN_GROUND]); empty and inert without that section.
+    frost::FrozenGroundData frozen_ground;
     NameIndex snowpack_names;
     AquiferStore aquifers;
     NameIndex aquifer_names;
@@ -1018,6 +1063,23 @@ struct SimulationContext {
      *          a routing run with a separately-saved runoff file).
      */
     FilesSpec files;
+
+    /** @brief Restart source and recording parsed from [RESTART]. */
+    RestartSpec restart;
+
+    /**
+     * @brief The restart record this run started from, filled when initialize() restores one.
+     *
+     * Empty strings when the run did not start from a record. Writers store it as the run's
+     * provenance.
+     */
+    struct RestartReceipt {
+        std::string source;         ///< File the record was read from.
+        std::string run_id;         ///< Run that wrote the record.
+        std::string record_id;      ///< The record restored.
+        std::string mode;           ///< INITIAL_CONDITIONS or CONTINUE.
+        bool binary_output = false; ///< The restored checkpoint carries binary results.
+    } restart_receipt;
 
     /**
      * @brief Solver-neutral accessors for reading and writing solver-internal
@@ -1512,6 +1574,40 @@ struct SimulationContext {
             return (total_in > 0.0) ? (total_in - total_out) / total_in : 0.0;
         }
 
+        /// Routing continuity error (fraction) as the report prints it: from the
+        /// printed terms (`routing_report`) with legacy massbal_getFlowError's
+        /// rules — a signed term moves to the other side, an imbalance under
+        /// 1 ft³ reads zero, and the error is relative to the inflow side.
+        /// `routing_error()` remains the exact ledger's residual.
+        double routing_report_error() const {
+            const auto& rr = routing_report;
+            double tin = routing_init_storage + rr[1] + rr[4] + rr[3];
+            double tout = routing_final_storage + rr[6] + rr[7] + rr[9] + rr[10];
+            if (rr[0] >= 0.0)
+                tin += rr[0];
+            else
+                tout -= rr[0];
+            if (rr[2] >= 0.0)
+                tin += rr[2];
+            else
+                tout -= rr[2];
+            if (rr[5] >= 0.0)
+                tin += rr[5];
+            else
+                tout -= rr[5];
+            if (rr[8] >= 0.0)
+                tout += rr[8];
+            else
+                tin -= rr[8];
+            if (std::fabs(tin - tout) < 1.0)
+                return 0.0;
+            if (std::fabs(tin) > 0.0)
+                return 1.0 - tout / tin;
+            if (std::fabs(tout) > 0.0)
+                return tin / tout - 1.0;
+            return 0.0;
+        }
+
         /// Groundwater continuity error (fraction). Gap #72.
         double gw_error() const {
             double total_in = gw_infil + gw_init_storage;
@@ -1890,6 +1986,7 @@ struct SimulationContext {
         double slot_peak_share = 0.0;
         double slot_time_above_s = 0.0;
 
+        std::string fv_backend;       ///< what ran the substeps, e.g. "cuda (RTX 2000 Ada)"
         long fv_nsteps = -1;          ///< explicit substeps over the run
         long fv_nflux = 0;            ///< face flux evaluations
         double fv_avg_h = 0.0;        ///< mean substep (s)
@@ -2084,6 +2181,14 @@ struct SimulationContext {
      */
     std::string inp_file_path;
 
+    /**
+     * @brief Identifier of this execution, set by SWMMEngine::open() (see newRunId()).
+     *
+     * Result, report and restart writers key what they store by it, so two runs into one file
+     * never share rows. Empty for a context that was not opened by an engine.
+     */
+    std::string run_id;
+
     // =========================================================================
     // Context-level operations
     // =========================================================================
@@ -2165,105 +2270,23 @@ struct SimulationContext {
     }
 
     /**
-     * @brief Fully reset the context to a CREATED state.
+     * @brief Fully reset the context to a CREATED state: a fresh load.
      *
-     * @details Clears all object data and name indices. Does NOT free the
-     *          option structs (they are re-parsed from the input file).
-     *          Call this before re-running or re-opening a simulation.
+     * @details Every member returns to its default, so a reopen of one engine handle reads the
+     *          model afresh (a hand-kept list of stores to clear had drifted: the second open
+     *          kept the previous model's land uses, inflows, patterns, LIDs, [FILES], options and
+     *          more, and refused its own named objects as duplicates). Two members survive:
+     *          twod_io, the wiring into the engine's 2D router set by its constructor, and
+     *          xsect_generation, which the engine's cross-section cache compares against and so
+     *          must keep rising (a reopen with as many links would otherwise reuse the previous
+     *          model's sections). Called by SWMMEngine::open before every load.
      */
     void reset() {
-        outfall_exports = OutfallExports{};
-        runtime_coupling_used = false;
-        surface_outfall_link_limit.clear();
-        surface_outfall_quality = {};
-        link_gain_quality = {};
-        state = EngineState::CREATED;
-        control_log.clear();
-        control_rule_names.clear();
-        control_log_dropped = 0;
-        current_time = 0.0;
-        current_date = 0.0;
-        dt_controls_remaining = 0.0;
-        elapsed_ms = 0.0;
-        old_elapsed_ms = 0.0;
-        next_report_ms = 0.0;
-        error_code = 0;
-        warning_code = 0;
-        error_message.clear();
-        warnings.clear();
-        errors.clear();
-        title_notes.clear();
-        deferred_section_rows.clear();
-        unknown_section_headers.clear();
-        pending_gw_nodes.clear();
-        pending_gw_aquifers.clear();
-        pending_link_nodes.clear();
-
-        // Clear SoA stores
-        nodes = NodeData{};
-        links = LinkData{};
-        // Reopening a rain-rule model must not reuse the previous subtype
-        // join rows or append its rules to the freshly parsed rule store.
-        node_subtypes.clear();
-        link_subtypes.clear();
-        node_coupling_2d.clear();
-        control_rules = ControlRuleStore{};
-        subcatches = SubcatchData{};
-        gages = GageData{};
-        pollutants = PollutantData{};
-        tables = TableData{};
-        snowpacks = SnowpackStore{};
-
-        // Clear name indices
-        node_names.clear();
-        link_names.clear();
-        subcatch_names.clear();
-        gage_names.clear();
-        pollutant_names.clear();
-        snowpack_names.clear();
-
-        // Clear inflow-related stores that aren't reset by their owning solvers
-        rdii_decay = RDIIDecayData{};
-
-        // E3: transport.ard component config — its apply hook resets it, but
-        // a reopen WITHOUT the component would otherwise inherit the previous
-        // model's dispersion.
-        ard_config = ArdConfigData{};
-
-        // A1a: same stale-on-reopen hygiene for water age.
-        water_age_config = WaterAgeConfigData{};
-        water_age_state.clear();
-
-        // H1: and for heat.
-        heat_config = HeatConfigData{};
-        heat_state.clear();
-        lid_layer_state.clear();
-        bed_state.clear(); // H6b
-
-        // Virtual-junction diagnostics
-        vj_diag.clear();
-        inlet_diag.clear();
-
-        // Clear daily climate state (re-initialized by SWMMEngine on next run)
-        climate_state = climate::ClimateState{};
-
-        // Clear spatial, flags, events, and forcing. Per-object tags
-        // are owned by NodeData/LinkData/SubcatchData and cleared when
-        // those SoAs are resized/cleared by the wider reset path.
-        spatial = SpatialFrame{};
-        user_flags.clear();
-        events.clear();
-        std::fill(std::begin(adjust_temp), std::end(adjust_temp), 0.0);
-        std::fill(std::begin(adjust_evap), std::end(adjust_evap), 0.0);
-        std::fill(std::begin(adjust_rain), std::end(adjust_rain), 1.0);
-        std::fill(std::begin(adjust_hydcon), std::end(adjust_hydcon), 1.0);
-        subcatch_n_perv_pattern.clear();
-        subcatch_d_store_pattern.clear();
-        subcatch_infil_pattern.clear();
-        base_n_perv.clear();
-        base_ds_perv.clear();
-        has_subcatch_adj_patterns = false;
-        forcing = ForcingData{};
+        const TwoDModelIO io = twod_io;
+        const std::uint64_t generation = xsect_generation;
+        *this = SimulationContext{};
+        twod_io = io;
+        xsect_generation = generation;
     }
 
     /**

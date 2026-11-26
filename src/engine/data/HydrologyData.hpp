@@ -38,8 +38,10 @@
 #include <vector>
 #include <string>
 #include <array>
+#include <cmath>
 
 #include "../core/FilePathPair.hpp"
+#include "SoaRow.hpp"
 
 namespace openswmm {
 
@@ -57,6 +59,17 @@ namespace openswmm {
  * @ingroup engine_data
  */
 struct SnowpackStore {
+    static bool validRemoval(const double* values) {
+        double sum = 0;
+        for (int i = 0; i < 6; ++i) {
+            if (!std::isfinite(values[i]) || values[i] < 0)
+                return false;
+            if (i)
+                sum += values[i];
+        }
+        return sum <= 1 + 1e-12;
+    }
+
     // Derived at report time from accepted native and completed source owners.
     // Not restart state; it is rebuilt after every run/resume.
     std::vector<std::pair<std::string, double>> report_values;
@@ -154,11 +167,13 @@ struct LidControlStore {
     /** @brief SOIL layer params (up to 7 values). */
     std::vector<std::array<double, 7>> soil;
 
-    /** @brief PAVEMENT layer params (up to 6 values). */
-    std::vector<std::array<double, 6>> pavement;
+    /** @brief PAVEMENT layer params (thickness, void ratio, impervious fraction, permeability,
+     * clogging factor, regeneration interval in days, fraction regenerated). */
+    std::vector<std::array<double, 7>> pavement;
 
-    /** @brief STORAGE layer params (up to 4 values). */
-    std::vector<std::array<double, 4>> storage;
+    /** @brief STORAGE layer params (thickness, void ratio, seepage rate, clogging factor,
+     * covered flag: 1 when a rain barrel is covered). */
+    std::vector<std::array<double, 5>> storage;
 
     /** @brief DRAIN layer params (up to 6 values). */
     std::vector<std::array<double, 6>> drain;
@@ -195,6 +210,31 @@ struct LidUsageStore {
      * @return subcatch_index.size() converted to int; no parallel-column or reference-validity checks.
      */
     int count() const { return static_cast<int>(subcatch_index.size()); }
+
+    /**
+     * @brief Call @p f with a pointer to every per-row column member; the one list the
+     *        subcatchment delete and its record share (SoaRow.hpp).
+     */
+    template <class F> static void for_each_column(F&& f) {
+        f(&LidUsageStore::subcatch_index);
+        f(&LidUsageStore::lid_index);
+        f(&LidUsageStore::number);
+        f(&LidUsageStore::area);
+        f(&LidUsageStore::width);
+        f(&LidUsageStore::init_sat);
+        f(&LidUsageStore::from_imperv);
+        f(&LidUsageStore::to_perv);
+        f(&LidUsageStore::rpt_file);
+        f(&LidUsageStore::drain_to);
+        f(&LidUsageStore::from_perv);
+        f(&LidUsageStore::wb_inflow);
+        f(&LidUsageStore::wb_evap);
+        f(&LidUsageStore::wb_infil);
+        f(&LidUsageStore::wb_surf_flow);
+        f(&LidUsageStore::wb_drain_flow);
+        f(&LidUsageStore::wb_init_vol);
+        f(&LidUsageStore::wb_final_vol);
+    }
 
     std::vector<int> subcatch_index; ///< Subcatchment index
     std::vector<int> lid_index;      ///< Index into LidControlStore

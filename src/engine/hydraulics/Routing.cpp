@@ -38,6 +38,7 @@
 #include "AquiferLinkExchange.hpp" // G-X4
 #include "Divider.hpp"
 #include "ForceMain.hpp"
+#include "HydClosureKernels.hpp"
 #include "Node.hpp"
 #include "Link.hpp"
 #include "TopoSort.hpp"
@@ -414,6 +415,7 @@ void Router::init(SimulationContext& ctx, RouteModel model) {
     switch (model_) {
     case RouteModel::KINWAVE: {
         kw_solver_.init(n_links, groups_);
+        kw_solver_.seedInitialState(ctx);
         // Build topological link order for upstream → downstream processing
         std::vector<int> sorted;
         const std::vector<int> divert = buildDivertLinks(ctx);
@@ -478,7 +480,12 @@ void Router::init(SimulationContext& ctx, RouteModel model) {
         break;
     }
     case RouteModel::FV: {
-        initFv(ctx);
+        try {
+            initFv(ctx);
+        } catch (const std::exception& error) {
+            fv_solver_.reset();
+            fv_errors_.push_back(std::string("FV initialization failed: ") + error.what());
+        }
         break;
     }
     case RouteModel::STEADY: {
@@ -1222,6 +1229,31 @@ void Router::updateLinkStates(SimulationContext& ctx) {
  * mod_length/rough_factor: the mesh reuses that lengthening as its Δx floor and
  * the friction closure as its rough_factor, so the two must already agree.
  */
+void Router::refreshFvNodePonding(SimulationContext& ctx) {
+    if (model_ != RouteModel::FV || fv_mesh_.n_nodes() == 0)
+        return;
+    fv::refreshNodePonding(ctx, fv_mesh_);
+    // The built-in solver reads node_can_pond / node_ponded_area through its
+    // mesh pointer at use time; a device marcher attached to it holds a copy,
+    // which is refreshed here. Any other backend received the mesh once, at
+    // initialize: say so rather than let coupled junctions silently clamp at
+    // the rim there.
+    auto* fv_native = dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get());
+    if (fv_native)
+        fv_native->refreshDeviceMesh();
+    if (!fv_native && fv_backend_.rfind("cpu", 0) != 0) {
+        bool any_coupled = false;
+        for (std::size_t i = 0; i < ctx.coupled_node.size() && !any_coupled; ++i)
+            any_coupled = ctx.coupled_node[i] != 0;
+        if (any_coupled)
+            ctx.warnings.push_back("WARNING: FV backend '" + fv_backend_ +
+                                   "' took its mesh before the 2D router assigned the coupled "
+                                   "junctions' ponding footprint; those junctions clamp at the "
+                                   "rim instead of ponding on the surface. Use FV_BACKEND CPU for "
+                                   "a 2D-coupled model.");
+    }
+}
+
 void Router::initFv(SimulationContext& ctx) {
     fv_warnings_.clear();
     fv_errors_.clear();
@@ -1232,7 +1264,7 @@ void Router::initFv(SimulationContext& ctx) {
         ucf::Ucf[ucf::LENGTH][ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units))];
     fv_opts_ = ctx.options.fv;
     fv_opts_.cell_length = ctx.options.fv.cell_length / ucf_len;
-    fv_opts_.slot_celerity = ctx.options.fv.slot_celerity / ucf_len;
+    fv_opts_.slot_celerity = fv::slotCelerityInternal(ctx.options.fv.slot_celerity, ucf_len);
     fv_opts_.dispersion = ctx.options.fv.dispersion / (ucf_len * ucf_len);
     // Unsteady friction (issue #156): shared [OPTIONS] keys, dimensionless —
     // copied here so the solver keeps seeing only FvOptions.
@@ -1465,6 +1497,29 @@ void Router::initFv(SimulationContext& ctx) {
                                : 0.0;
                 };
                 init_depth = 0.5 * (end_depth(n1, v1) + end_depth(n2, v2));
+            } else if (n1 >= 0 && n2 >= 0) {
+                // links.depth is legacy initLinkDepths' average of the end-node
+                // depths CLAMPED to the full depth, which is right for the
+                // dynamic wave (its conduits carry depth, its nodes carry the
+                // pressure) and wrong here: the cells ARE the pressure carriers,
+                // so a conduit standing between two pressurized nodes was seeded
+                // at the crown while its nodes stood on the slot line. Measured
+                // on the mixed-flow study's Soares deck (a 45 m column at rest
+                // behind a sealed dead end): the first node solve walked the
+                // dead end 148 ft down to meet its crown-seeded cells, the
+                // column fell to atmospheric pressure, and the reservoir drove a
+                // 90 m water hammer through a pipe in which nothing should have
+                // moved. Seed the slot depth from the uncapped end-node average
+                // (the VJ branch above already does) — only when that average
+                // is above the crown, so every free-surface seed is bit-for-bit
+                // what it was.
+                const double y1 = std::max(0.0, ctx.nodes.depth[static_cast<std::size_t>(n1)] -
+                                                    ctx.links.offset1[uj]);
+                const double y2 = std::max(0.0, ctx.nodes.depth[static_cast<std::size_t>(n2)] -
+                                                    ctx.links.offset2[uj]);
+                const double avg = 0.5 * (y1 + y2);
+                if (avg > g.y_full && avg > init_depth)
+                    init_depth = avg;
             }
         }
         const double uniform = fv::kernels::areaOfDepth(g, init_depth);
@@ -1509,18 +1564,34 @@ void Router::initFv(SimulationContext& ctx) {
         fv_state_.node_head[un] = ctx.nodes.invert_elev[un] + ctx.nodes.depth[un];
     }
 
-    fv_solver_ = fv::makeNetworkSolver(fv_opts_, &fv_backend_, nc);
+    fv_solver_ = fv::makeNetworkSolver(fv_opts_, &fv_backend_, nc, ctx.options.num_threads);
     if (std::any_of(ctx.nodes.storage_area.begin(), ctx.nodes.storage_area.end(),
                     [](double area) { return area > 0.0; }) &&
         !dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get())) {
-        throw std::runtime_error("Junction StorageArea requires the CPU finite-volume backend; select FV_BACKEND CPU");
+        throw std::runtime_error(
+            "Junction StorageArea requires the CPU finite-volume backend; select FV_BACKEND CPU");
     }
 
+    // A device backend integrates only what its marcher covers. Outside that
+    // scope the request is dropped here, before it can change anything else.
+    auto* fv_native = dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get());
+    if (fv_native && fv_native->hasDeviceMarcher()) {
+        std::string why;
+        if (!fv::ExplicitFvSolver::deviceSupports(fv_opts_, fv_state_.n_species, &why)) {
+            if (fv_backend_.rfind("metal", 0) == 0)
+                throw std::runtime_error("Metal FV network does not support " + why);
+            fv_native->attachDeviceMarcher(nullptr);
+            fv_warnings_.push_back(format_warning(
+                WARN_FV_OPTION_INERT, "FV backend '" + fv_backend_ + "' not used: " + why +
+                                          " is outside its scope; the CPU solver runs instead"));
+            fv_backend_ = "cpu (explicit finite volume)";
+        }
+    }
 
     // The per-substep refresh is a callback into HydStructures, which a device
     // backend cannot reach. Say so rather than letting the option go quiet.
     if (fv_opts_.structure_coupling == fv::StructureCoupling::SUBSTEP &&
-        !dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get())) {
+        (!fv_native || fv_native->hasDeviceMarcher())) {
         fv_opts_.structure_coupling = fv::StructureCoupling::ROUTING_STEP;
         fv_warnings_.push_back(format_warning(
             WARN_FV_OPTION_INERT, "FV_STRUCTURE_COUPLING SUBSTEP on the '" + fv_backend_ +
@@ -1528,18 +1599,23 @@ void Router::initFv(SimulationContext& ctx) {
                                       "clamped to ROUTING_STEP"));
     }
     fv_solver_->initialize(fv_mesh_, fv_state_, fv_opts_);
-    if(dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get()))
-        for(int n=0;n<nn;++n)ctx.nodes.volume[n]=ctx.nodes.type[n]==NodeType::OUTFALL?0:fv_state_.node_volume[n];
+    if (dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get()))
+        for (int n = 0; n < nn; ++n)
+            ctx.nodes.volume[n] =
+                ctx.nodes.type[n] == NodeType::OUTFALL ? 0 : fv_state_.node_volume[n];
 
     if (std::getenv("OPENSWMM_FV_RECEIPT_TRACE") ||
-        (!ctx.options.ignore_quality && ctx.options.quality_solver==QualitySolverKind::LEGACY &&
-         (ctx.n_pollutants()>0 || ctx.reactions.n_species()>0 || ctx.options.water_age || ctx.options.heat_transport)))
-        if (auto* native=dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get())) {
+        (!ctx.options.ignore_quality && ctx.options.quality_solver == QualitySolverKind::LEGACY &&
+         (ctx.n_pollutants() > 0 || ctx.reactions.n_species() > 0 || ctx.options.water_age ||
+          ctx.options.heat_transport)))
+        if (auto* native = dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get())) {
             native->trackAcceptedWater(true);
-            native->requireConservativeNodeBalance(!ctx.options.ignore_quality && ctx.options.quality_solver==QualitySolverKind::LEGACY &&
-                (ctx.n_pollutants()>0 || ctx.reactions.n_species()>0 || ctx.options.water_age || ctx.options.heat_transport));
+            native->requireConservativeNodeBalance(
+                !ctx.options.ignore_quality &&
+                ctx.options.quality_solver == QualitySolverKind::LEGACY &&
+                (ctx.n_pollutants() > 0 || ctx.reactions.n_species() > 0 || ctx.options.water_age ||
+                 ctx.options.heat_transport));
         }
-
 
     fv_lateral_.assign(static_cast<std::size_t>(nn), 0.0);
     fv_fixed_head_.assign(static_cast<std::size_t>(nn), std::numeric_limits<double>::quiet_NaN());
@@ -1569,13 +1645,15 @@ int Router::stepFv(SimulationContext& ctx, double dt,
 
     const int nn = ctx.n_nodes();
     const int nl = ctx.n_links();
-    auto* native=dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get());
-    bool has_withdrawals=false;
-    auto user_rate=[&](std::size_t n) {
-        double q=ctx.nodes.user_lat_flow[n];
-        if(n<ctx.forcing.node_lat_inflow_mode.size()) {
-            if(ctx.forcing.node_lat_inflow_mode[n]==ForcingMode::OVERRIDE)q=ctx.forcing.node_lat_inflow_value[n];
-            else if(ctx.forcing.node_lat_inflow_mode[n]==ForcingMode::ADD)q+=ctx.forcing.node_lat_inflow_value[n];
+    auto* native = dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get());
+    bool has_withdrawals = false;
+    auto user_rate = [&](std::size_t n) {
+        double q = ctx.nodes.user_lat_flow[n];
+        if (n < ctx.forcing.node_lat_inflow_mode.size()) {
+            if (ctx.forcing.node_lat_inflow_mode[n] == ForcingMode::OVERRIDE)
+                q = ctx.forcing.node_lat_inflow_value[n];
+            else if (ctx.forcing.node_lat_inflow_mode[n] == ForcingMode::ADD)
+                q += ctx.forcing.node_lat_inflow_value[n];
         }
         return q;
     };
@@ -1593,14 +1671,16 @@ int Router::stepFv(SimulationContext& ctx, double dt,
         // was charged for water the solver still held, a continuity error
         // scaling with the number of storage units that lose.
         fv_lateral_[un] = ctx.nodes.lat_flow[un] - ctx.nodes.losses[un];
-        if(native) {
-            double withdrawal=0;
-            for(double q:{ctx.nodes.ext_inflow[un],ctx.nodes.dwf_inflow[un],ctx.nodes.gw_inflow[un],
-                          ctx.nodes.rdii_inflow[un],ctx.nodes.iface_inflow[un],user_rate(un)})
-                withdrawal+=std::max(0.0,-q);
-            native->withdrawalRates()[un]=withdrawal;
-            has_withdrawals|=withdrawal>0;
-            if(withdrawal>0 && native->acceptedWater().face_forward.empty()) native->trackAcceptedWater(true);
+        if (native) {
+            double withdrawal = 0;
+            for (double q :
+                 {ctx.nodes.ext_inflow[un], ctx.nodes.dwf_inflow[un], ctx.nodes.gw_inflow[un],
+                  ctx.nodes.rdii_inflow[un], ctx.nodes.iface_inflow[un], user_rate(un)})
+                withdrawal += std::max(0.0, -q);
+            native->withdrawalRates()[un] = withdrawal;
+            has_withdrawals |= withdrawal > 0;
+            if (withdrawal > 0 && native->acceptedWater().face_forward.empty())
+                native->trackAcceptedWater(true);
         }
 
         // Outfalls (and anything else the engine pins) are stage boundaries:
@@ -1635,6 +1715,35 @@ int Router::stepFv(SimulationContext& ctx, double dt,
             }
         }
     };
+    // Spill first. The 2D surface took this 1D->2D spill during the co-advance
+    // that just ended, sized against the pond the node held then
+    // (ExplicitInertialSolver: spill <= volume - full_volume), and the engine
+    // delivers it in this one step (assembleLateralInflows). Pay it out of the
+    // node now, before the structures are evaluated and the faces drain it. As
+    // a lateral it was paid last, after the pipes and weirs had spent the same
+    // pond, and the bucket floor raised the shortfall from nothing: 278,295 m3
+    // created on the coupled Bellinge 48 h run, 96 % at the CSO chamber
+    // G70F62Y/G70F62X. A negative coupling inflow can also carry the 2D
+    // aquifer's node exchange, which is not sized against stored water:
+    // debitNode pays only what the node holds above its floor, and the rest
+    // stays in the lateral, paid with the step's inflow as before.
+    if (native && dt > 0.0) {
+        for (int n = 0; n < nn; ++n) {
+            const auto un = static_cast<std::size_t>(n);
+            const double spill = -ctx.nodes.coupling_inflow[un] * dt;
+            if (!(spill > 0.0) || ctx.nodes.type[un] == NodeType::OUTFALL ||
+                fv_mesh_.node_kind[un] == fv::kNodeVirtual)
+                continue;
+            const double paid = native->debitNode(n, spill);
+            fv_lateral_[un] += paid / dt;
+            // The structures read the published state.
+            ctx.nodes.head[un] = fv_state_.node_head[un];
+            ctx.nodes.depth[un] =
+                std::max(0.0, fv_state_.node_head[un] - ctx.nodes.invert_elev[un]);
+            ctx.nodes.volume[un] = fv_state_.node_volume[un];
+        }
+    }
+
     std::fill(fv_struct_int_.begin(), fv_struct_int_.end(), 0.0);
     fv_struct_t_prev_ = 0.0;
     evaluate_structures();
@@ -1660,13 +1769,14 @@ int Router::stepFv(SimulationContext& ctx, double dt,
         const double len = fv_mesh_.cell_dx[static_cast<std::size_t>(begin)] *
                            static_cast<double>(fv_mesh_.conduit_cell_count[ur]);
         fv_cond_loss_[ur] = (len > 0.0) ? rate / len : 0.0;
-        if(native && rate!=0.0 && native->acceptedWater().face_forward.empty())native->trackAcceptedWater(true);
-
+        if (native && rate != 0.0 && native->acceptedWater().face_forward.empty())
+            native->trackAcceptedWater(true);
     }
 
     fv::FvStepForcing forcing;
     forcing.node_lateral = fv_lateral_.data();
-    forcing.node_withdrawal = native && has_withdrawals?native->withdrawalRates().data():nullptr;
+    forcing.node_withdrawal =
+        native && has_withdrawals ? native->withdrawalRates().data() : nullptr;
     forcing.node_fixed_head = fv_fixed_head_.data();
     forcing.node_source_max =
         ctx.surface_outfall_link_limit.empty() ? nullptr : ctx.surface_outfall_link_limit.data();
@@ -1695,102 +1805,125 @@ int Router::stepFv(SimulationContext& ctx, double dt,
             auto* r = static_cast<RefreshCtx*>(user);
             r->self->refreshFvBoundaryFlows(*r->ctx, t_elapsed, *r->eval);
         };
+        forcing.refresh_structures = [](void* user, double) {
+            auto* r = static_cast<RefreshCtx*>(user);
+            r->self->refreshFvStructureFlows(*r->ctx, *r->eval);
+        };
     }
 
-
     std::vector<double> trace_start_cells, trace_start_nodes, trace_start_carry;
-    auto* trace_native=dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get());
-    const char* trace_path=std::getenv("OPENSWMM_FV_RECEIPT_TRACE");
+    auto* trace_native = dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get());
+    const char* trace_path = std::getenv("OPENSWMM_FV_RECEIPT_TRACE");
     if (trace_path && trace_native) {
-        trace_start_cells=fv_state_.cell_a; trace_start_nodes=fv_state_.node_volume;
-        trace_start_carry=trace_native->node_continuity_carry();
+        trace_start_cells = fv_state_.cell_a;
+        trace_start_nodes = fv_state_.node_volume;
+        trace_start_carry = trace_native->node_continuity_carry();
     }
     fv::advanceNetworkChecked(*fv_solver_, 0.0, dt, forcing);
     if (trace_path && trace_native) {
-        std::ofstream os(trace_path,std::ios::app); os << std::setprecision(17);
-        const auto& water=trace_native->acceptedWater();
-        for (int c=0;c<fv_mesh_.n_cells();++c) {
-            double net=water.cell_lateral[c]-water.cell_loss[c];
-            for(int side=0;side<2;++side) {
-                int f=side?fv_mesh_.cell_face1[c]:fv_mesh_.cell_face0[c];
-                int owns=side?fv_mesh_.cell_side1[c]:fv_mesh_.cell_side0[c];
-                net+=(owns?1.:-1.)*(water.face_forward[f]-water.face_reverse[f]);
+        std::ofstream os(trace_path, std::ios::app);
+        os << std::setprecision(17);
+        const auto& water = trace_native->acceptedWater();
+        for (int c = 0; c < fv_mesh_.n_cells(); ++c) {
+            double net = water.cell_lateral[c] - water.cell_loss[c];
+            for (int side = 0; side < 2; ++side) {
+                int f = side ? fv_mesh_.cell_face1[c] : fv_mesh_.cell_face0[c];
+                int owns = side ? fv_mesh_.cell_side1[c] : fv_mesh_.cell_side0[c];
+                net += (owns ? 1. : -1.) * (water.face_forward[f] - water.face_reverse[f]);
             }
-            const double oldv=trace_start_cells[c]*fv_mesh_.cell_dx[c];
-            const double newv=fv_state_.cell_a[c]*fv_mesh_.cell_dx[c];
-            os << ctx.current_time << ",cell," << c << ',' << oldv << ',' << newv << ',' << net << ',' << (newv-oldv-net) << ",0,0," << water.cell_lateral[c] << ',' << water.cell_loss[c] << "\n";
+            const double oldv = trace_start_cells[c] * fv_mesh_.cell_dx[c];
+            const double newv = fv_state_.cell_a[c] * fv_mesh_.cell_dx[c];
+            os << ctx.current_time << ",cell," << c << ',' << oldv << ',' << newv << ',' << net
+               << ',' << (newv - oldv - net) << ",0,0," << water.cell_lateral[c] << ','
+               << water.cell_loss[c] << "\n";
         }
-        for (int n=0;n<fv_mesh_.n_nodes();++n) {
-            double net=0;
-            for(int pp=fv_mesh_.node_face_ptr[n];pp<fv_mesh_.node_face_ptr[n+1];++pp) {
-                int f=fv_mesh_.node_face_idx[pp];
-                net+=fv_mesh_.node_face_sign[pp]*(water.face_forward[f]-water.face_reverse[f]);
+        for (int n = 0; n < fv_mesh_.n_nodes(); ++n) {
+            double net = 0;
+            for (int pp = fv_mesh_.node_face_ptr[n]; pp < fv_mesh_.node_face_ptr[n + 1]; ++pp) {
+                int f = fv_mesh_.node_face_idx[pp];
+                net +=
+                    fv_mesh_.node_face_sign[pp] * (water.face_forward[f] - water.face_reverse[f]);
             }
-            for(std::size_t s=0;s<fv_mesh_.struct_link.size();++s) {
-                double volume=water.structure_forward[s]-water.structure_reverse[s];
-                if(fv_mesh_.struct_n1[s]==n)net-=volume;
-                if(fv_mesh_.struct_n2[s]==n)net+=volume;
+            for (std::size_t s = 0; s < fv_mesh_.struct_link.size(); ++s) {
+                double volume = water.structure_forward[s] - water.structure_reverse[s];
+                if (fv_mesh_.struct_n1[s] == n)
+                    net -= volume;
+                if (fv_mesh_.struct_n2[s] == n)
+                    net += volume;
             }
-            net+=fv_lateral_[n]*dt-trace_native->node_flood_volume()[n];
-            const double oldv=trace_start_nodes[n],newv=fv_state_.node_volume[n];
-            os << ctx.current_time << ",node," << n << ',' << oldv << ',' << newv << ',' << net << ',' << (newv-oldv-net) << ',' << trace_start_carry[n] << ',' << trace_native->node_continuity_carry()[n] << ',' << fv_lateral_[n]*dt << ',' << water.node_deficit[n] << "\n";
+            net += fv_lateral_[n] * dt - trace_native->node_flood_volume()[n];
+            const double oldv = trace_start_nodes[n], newv = fv_state_.node_volume[n];
+            os << ctx.current_time << ",node," << n << ',' << oldv << ',' << newv << ',' << net
+               << ',' << (newv - oldv - net) << ',' << trace_start_carry[n] << ','
+               << trace_native->node_continuity_carry()[n] << ',' << fv_lateral_[n] * dt << ','
+               << water.node_deficit[n] << "\n";
         }
     }
 
-
-    if(native && has_withdrawals && dt>0) {
-        std::vector<double> refused=native->unmetWithdrawalVolumes();
+    if (native && has_withdrawals && dt > 0) {
+        std::vector<double> refused = native->unmetWithdrawalVolumes();
         // Virtual/direct-cell sources own their unavailable extraction at
         // the source port. Gross face directions never cancel this refund.
-        const auto& water=native->acceptedWater();
-        if(!water.face_forward.empty()) {
-            std::vector<double> source_port(ctx.n_nodes(),0.0);
-            for(int f=0;f<fv_mesh_.n_faces();++f) {
-                int n=fv_mesh_.face_node[f];if(n<0)n=fv_mesh_.face_vj_node[f];
-                if(n>=0)source_port[n]+=water.face_lateral_left[f]+water.face_lateral_right[f];
+        const auto& water = native->acceptedWater();
+        if (!water.face_forward.empty()) {
+            std::vector<double> source_port(ctx.n_nodes(), 0.0);
+            for (int f = 0; f < fv_mesh_.n_faces(); ++f) {
+                int n = fv_mesh_.face_node[f];
+                if (n < 0)
+                    n = fv_mesh_.face_vj_node[f];
+                if (n >= 0)
+                    source_port[n] += water.face_lateral_left[f] + water.face_lateral_right[f];
             }
             // A negative source-port receipt means some portion of the
             // window was delivered through cells. Its magnitude cannot exceed
             // that window's requested net removal. A full-window cell
             // diversion leaves no node-side unmet amount.
-            for(int n=0;n<ctx.n_nodes();++n)
-                if(fv_mesh_.node_kind[n]==fv::kNodeVirtual && fv_lateral_[n]<0)
-                    refused[n]+=std::max(0.0,-fv_lateral_[n]*dt+source_port[n]);
+            for (int n = 0; n < ctx.n_nodes(); ++n)
+                if (fv_mesh_.node_kind[n] == fv::kNodeVirtual && fv_lateral_[n] < 0)
+                    refused[n] += std::max(0.0, -fv_lateral_[n] * dt + source_port[n]);
         }
-        for(int n=0;n<ctx.n_nodes();++n) {
-            const auto un=static_cast<std::size_t>(n);
-            const double requested=native->withdrawalRates()[un];
-            const double refund=std::min(requested,std::max(0.0,refused[un]/dt));
-            const double fraction=requested>0?refund/requested:0;
-            const double accepted_user=std::max(0.0,-user_rate(un))*(1-fraction);
-            ctx.mass_balance.step_ext_withdrawal+=accepted_user;
-            native->withdrawalRates()[un]=std::max(0.0,requested-refund);
-            if(refund<=0)continue;
-            auto reduce=[&](double& q,double& category,double sign) {
-                if(q>=0)return;
-                const double accepted_refund=-q*fraction;
-                q+=accepted_refund;category+=sign*accepted_refund;
+        for (int n = 0; n < ctx.n_nodes(); ++n) {
+            const auto un = static_cast<std::size_t>(n);
+            const double requested = native->withdrawalRates()[un];
+            const double refund = std::min(requested, std::max(0.0, refused[un] / dt));
+            const double fraction = requested > 0 ? refund / requested : 0;
+            const double accepted_user = std::max(0.0, -user_rate(un)) * (1 - fraction);
+            ctx.mass_balance.step_ext_withdrawal += accepted_user;
+            native->withdrawalRates()[un] = std::max(0.0, requested - refund);
+            if (refund <= 0)
+                continue;
+            auto reduce = [&](double& q, double& category, double sign) {
+                if (q >= 0)
+                    return;
+                const double accepted_refund = -q * fraction;
+                q += accepted_refund;
+                category += sign * accepted_refund;
             };
-            reduce(ctx.nodes.ext_inflow[un],ctx.mass_balance.step_ext_withdrawal,-1);
-            reduce(ctx.nodes.dwf_inflow[un],ctx.mass_balance.step_dw_inflow,1);
-            reduce(ctx.nodes.gw_inflow[un],ctx.mass_balance.step_gw_inflow,1);
-            reduce(ctx.nodes.rdii_inflow[un],ctx.mass_balance.step_rdii_inflow,1);
-            reduce(ctx.nodes.iface_inflow[un],ctx.mass_balance.step_ext_inflow,1);
+            reduce(ctx.nodes.ext_inflow[un], ctx.mass_balance.step_ext_withdrawal, -1);
+            reduce(ctx.nodes.dwf_inflow[un], ctx.mass_balance.step_dw_inflow, 1);
+            reduce(ctx.nodes.gw_inflow[un], ctx.mass_balance.step_gw_inflow, 1);
+            reduce(ctx.nodes.rdii_inflow[un], ctx.mass_balance.step_rdii_inflow, 1);
+            reduce(ctx.nodes.iface_inflow[un], ctx.mass_balance.step_ext_inflow, 1);
             // Runtime forcing is persistent requested input; never overwrite it.
-            ctx.nodes.lat_flow[un]+=refund;
+            ctx.nodes.lat_flow[un] += refund;
         }
     }
-    if(native && dt>0 && !native->acceptedWater().face_forward.empty()) {
-        auto& cd=ctx.link_subtypes.conduits;
-        const auto& accepted=native->acceptedWater();
-        for(int row=0;row<fv_mesh_.n_conduits();++row) {
-            int begin=fv_mesh_.conduit_cell_begin[row],count=fv_mesh_.conduit_cell_count[row];
-            if(begin<0 || count<=0)continue;
-            const double requested=(cd.seep_loss_rate[row]+cd.evap_loss_rate[row])*std::max(1,cd.barrels[row])*dt;
-            double actual=0;for(int c=begin;c<begin+count;++c)actual+=accepted.cell_loss[c];
-            if(requested!=0) {
-                const double ratio=actual/requested;
-                cd.seep_loss_rate[row]*=ratio;cd.evap_loss_rate[row]*=ratio;
+    if (native && dt > 0 && !native->acceptedWater().face_forward.empty()) {
+        auto& cd = ctx.link_subtypes.conduits;
+        const auto& accepted = native->acceptedWater();
+        for (int row = 0; row < fv_mesh_.n_conduits(); ++row) {
+            int begin = fv_mesh_.conduit_cell_begin[row], count = fv_mesh_.conduit_cell_count[row];
+            if (begin < 0 || count <= 0)
+                continue;
+            const double requested = (cd.seep_loss_rate[row] + cd.evap_loss_rate[row]) *
+                                     std::max(1, cd.barrels[row]) * dt;
+            double actual = 0;
+            for (int c = begin; c < begin + count; ++c)
+                actual += accepted.cell_loss[c];
+            if (requested != 0) {
+                const double ratio = actual / requested;
+                cd.seep_loss_rate[row] *= ratio;
+                cd.evap_loss_rate[row] *= ratio;
             }
         }
     }
@@ -1855,6 +1988,50 @@ void Router::refreshFvBoundaryFlows(SimulationContext& ctx, double t_elapsed,
         fv_fixed_head_[un] = ctx.nodes.invert_elev[un] + ctx.nodes.depth[un];
     }
 
+    eval_structures();
+}
+
+bool Router::fvJunctionHoldsWater(int node) const noexcept {
+    const auto* impl = dynamic_cast<const fv::ExplicitFvSolver*>(fv_solver_.get());
+    if (!impl)
+        return false;
+    const auto un = static_cast<std::size_t>(node);
+    return un < impl->node_algebraic().size() && fv_mesh_.node_kind[un] == fv::kNodeJunction &&
+           !impl->node_algebraic()[un];
+}
+
+double Router::fvPondBase(int node) const noexcept {
+    const auto* impl = dynamic_cast<const fv::ExplicitFvSolver*>(fv_solver_.get());
+    if (model_ != RouteModel::FV || !impl || node < 0 || node >= fv_mesh_.n_nodes())
+        return 0.0;
+    return impl->nodePondBase(node);
+}
+
+bool Router::fvNative() const noexcept {
+    // The model check: a handle reopened on a DW deck keeps the old FV solver.
+    return model_ == RouteModel::FV &&
+           dynamic_cast<const fv::ExplicitFvSolver*>(fv_solver_.get()) != nullptr;
+}
+
+bool Router::fvNodeKeepsOverflow(int node) const noexcept {
+    if (!fvNative() || node < 0 || node >= fv_mesh_.n_nodes())
+        return false;
+    return fv_mesh_.node_can_pond[static_cast<std::size_t>(node)] != 0;
+}
+
+void Router::refreshFvStructureFlows(SimulationContext& ctx,
+                                     const std::function<void()>& eval_structures) {
+    if (!dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get()))
+        return;
+    for (std::size_t s = 0; s < fv_mesh_.struct_link.size(); ++s) {
+        for (const int n : {fv_mesh_.struct_n1[s], fv_mesh_.struct_n2[s]}) {
+            const auto un = static_cast<std::size_t>(n);
+            if (fv_mesh_.node_kind[un] == fv::kNodeVirtual)
+                continue;
+            ctx.nodes.depth[un] = std::max(0.0, fv_state_.node_head[un] - fv_mesh_.node_invert[un]);
+            ctx.nodes.head[un] = fv_state_.node_head[un];
+        }
+    }
     eval_structures();
 }
 
@@ -1934,9 +2111,7 @@ void Router::publishFv(SimulationContext& ctx, double dt) {
         const double hyd_depth = (fv::kernels::widthOfDepth(g, ctx.links.depth[uj]) > 0.0)
                                      ? a_conv / fv::kernels::widthOfDepth(g, ctx.links.depth[uj])
                                      : 0.0;
-        ctx.links.froude[uj] =
-            (hyd_depth > 0.0) ? std::fabs(v) * constants::INV_SQRT_GRAVITY / std::sqrt(hyd_depth)
-                              : 0.0;
+        ctx.links.froude[uj] = (hyd_depth > 0.0) ? hydkernels::froudeNumber(v, hyd_depth) : 0.0;
 
         // Flow class and the end-full flags. Neither was ever written under FV,
         // so the Flow Classification Summary read 100 % dry on every model and
@@ -2070,7 +2245,9 @@ void Router::publishFv(SimulationContext& ctx, double dt) {
         }
         // Head may be a reconstructed diagnostic at an algebraic junction;
         // its bucket must not be reconstructed into conserved water/quality.
-        if(impl)ctx.nodes.volume[un]=ctx.nodes.type[un]==NodeType::OUTFALL?0:fv_state_.node_volume[un];
+        if (impl)
+            ctx.nodes.volume[un] =
+                ctx.nodes.type[un] == NodeType::OUTFALL ? 0 : fv_state_.node_volume[un];
         if (impl && dt > 0.0)
             ctx.nodes.overflow[un] = impl->node_flood_volume()[un] / dt;
 
@@ -2109,6 +2286,18 @@ void Router::publishFv(SimulationContext& ctx, double dt) {
             if (ctx.links.type[uj] == LinkType::CONDUIT)
                 continue;
             ctx.links.flow[uj] = fv_struct_int_[uj] / dt;
+        }
+        // The CPU solver pays a structure only what its donor holds and
+        // refreshes it inside LTS macro cycles, which the integral above cannot
+        // see and a rejected cycle would leave it holding; report the water it
+        // moved (ExplicitFvSolver::limitStructureFlows).
+        if (impl) {
+            const auto& applied = impl->structure_applied_volume();
+            for (std::size_t s = 0; s < applied.size(); ++s) {
+                if (fv_mesh_.struct_is_dummy.empty() || !fv_mesh_.struct_is_dummy[s])
+                    ctx.links.flow[static_cast<std::size_t>(fv_mesh_.struct_link[s])] =
+                        applied[s] / dt;
+            }
         }
     }
 
@@ -2315,110 +2504,160 @@ bool Router::refreshConduitGeometry(SimulationContext& ctx, int link_j,
 
 } // namespace openswmm
 
-
 namespace openswmm {
 void Router::acceptedQualityWater(const SimulationContext& ctx, double dt,
-                                 quality::FvTransportWater& out) const {
-    out.ready=false;
-    const auto* native=dynamic_cast<const fv::ExplicitFvSolver*>(fv_solver_.get());
-    if(!native || dt<=0 || native->acceptedWater().face_forward.empty())return;
-    const std::size_t nn=ctx.n_nodes(),nl=ctx.n_links(),n=nn+nl;
-    auto& w=out.water;auto& r=native->acceptedWater();
-    w.old_volume.assign(n,0);w.new_volume.assign(n,0);w.source_volume.assign(n,0);
-    w.exported.assign(n,0);w.seeped.assign(n,0);w.evaporated.assign(n,0);w.transfers.clear();
-    out.boundary_imports.clear();out.withdrawal.assign(nn,0);out.flooding.assign(nn,0);
-    for(std::size_t i=0;i<nn;++i) {
-        if(ctx.nodes.type[i]!=NodeType::OUTFALL) {
-            w.old_volume[i]=ctx.nodes.old_volume[i];w.new_volume[i]=ctx.nodes.volume[i];
+                                  quality::FvTransportWater& out) const {
+    out.ready = false;
+    const auto* native = dynamic_cast<const fv::ExplicitFvSolver*>(fv_solver_.get());
+    if (!native || dt <= 0 || native->acceptedWater().face_forward.empty())
+        return;
+    const std::size_t nn = ctx.n_nodes(), nl = ctx.n_links(), n = nn + nl;
+    auto& w = out.water;
+    auto& r = native->acceptedWater();
+    w.old_volume.assign(n, 0);
+    w.new_volume.assign(n, 0);
+    w.source_volume.assign(n, 0);
+    w.exported.assign(n, 0);
+    w.seeped.assign(n, 0);
+    w.evaporated.assign(n, 0);
+    w.transfers.clear();
+    out.boundary_imports.clear();
+    out.withdrawal.assign(nn, 0);
+    out.flooding.assign(nn, 0);
+    for (std::size_t i = 0; i < nn; ++i) {
+        if (ctx.nodes.type[i] != NodeType::OUTFALL) {
+            // Water, not the published volume: a ponding (demoted) pondable
+            // algebraic junction publishes base + pond, and the base is not
+            // water (ExplicitFvSolver::pondBase). Every step a coupled
+            // junction started or stopped ponding left the graph a whole
+            // base short or over (1,236.8 ft3 at a 30 m junction) and the run
+            // aborted: coupled FV with any pollutant never completed.
+            const double base = native->nodePondBase(static_cast<int>(i));
+            auto water = [base](double v) { return base > 0 && v >= base ? v - base : v; };
+            w.old_volume[i] = water(ctx.nodes.old_volume[i]);
+            w.new_volume[i] = water(ctx.nodes.volume[i]);
         }
-        const int row=ctx.node_subtypes.storage_row(static_cast<int>(i));
-        if(row>=0) {
-            const auto& st=ctx.node_subtypes.storages;
-            w.seeped[i]=st.exfil_loss[row];w.evaporated[i]=st.evap_loss[row];
+        const int row = ctx.node_subtypes.storage_row(static_cast<int>(i));
+        if (row >= 0) {
+            const auto& st = ctx.node_subtypes.storages;
+            w.seeped[i] = st.exfil_loss[row];
+            w.evaporated[i] = st.evap_loss[row];
         }
-        if(!fv_mesh_.node_can_pond[i])out.flooding[i]=native->node_flood_volume()[i];
-        out.withdrawal[i]=native->withdrawalRates()[i]*dt;
-        if(ctx.nodes.type[i]==NodeType::OUTFALL && out.withdrawal[i]>0) {
-            out.boundary_imports.push_back({i,i,out.withdrawal[i]});
-            w.source_volume[i]+=out.withdrawal[i];
+        if (!fv_mesh_.node_can_pond[i])
+            out.flooding[i] = native->node_flood_volume()[i];
+        out.withdrawal[i] = native->withdrawalRates()[i] * dt;
+        if (ctx.nodes.type[i] == NodeType::OUTFALL && out.withdrawal[i] > 0) {
+            out.boundary_imports.push_back({i, i, out.withdrawal[i]});
+            w.source_volume[i] += out.withdrawal[i];
         }
-        w.exported[i]=out.withdrawal[i]+out.flooding[i];
+        w.exported[i] = out.withdrawal[i] + out.flooding[i];
+        if (ctx.nodes.type[i] != NodeType::OUTFALL) {
+            // The 1D->2D spill leaves the node, the part paid out of it before
+            // the advance and any part left in the lateral alike; water a
+            // floor raised to pay it is a (concentration-free) source.
+            w.exported[i] += std::max(0.0, -ctx.nodes.coupling_inflow[i]) * dt;
+            w.source_volume[i] += r.node_deficit[i];
+        }
     }
-    for(std::size_t j=0;j<nl;++j) {
-        if(ctx.links.type[j]!=LinkType::CONDUIT || ctx.links.xsect_shape[j]==XsectShape::DUMMY)continue;
-        w.old_volume[nn+j]=ctx.links.old_volume[j];w.new_volume[nn+j]=ctx.links.volume[j];
-        int cr=ctx.link_subtypes.conduit_row(static_cast<int>(j));
-        if(cr>=0) {
-            const auto& cd=ctx.link_subtypes.conduits;
-            w.seeped[nn+j]=std::max(0.0,cd.seep_loss_rate[cr])*std::max(1,cd.barrels[cr])*dt;
-            w.evaporated[nn+j]=std::max(0.0,cd.evap_loss_rate[cr])*std::max(1,cd.barrels[cr])*dt;
+    for (std::size_t j = 0; j < nl; ++j) {
+        if (ctx.links.type[j] != LinkType::CONDUIT || ctx.links.xsect_shape[j] == XsectShape::DUMMY)
+            continue;
+        w.old_volume[nn + j] = ctx.links.old_volume[j];
+        w.new_volume[nn + j] = ctx.links.volume[j];
+        int cr = ctx.link_subtypes.conduit_row(static_cast<int>(j));
+        if (cr >= 0) {
+            const auto& cd = ctx.link_subtypes.conduits;
+            w.seeped[nn + j] =
+                std::max(0.0, cd.seep_loss_rate[cr]) * std::max(1, cd.barrels[cr]) * dt;
+            w.evaporated[nn + j] =
+                std::max(0.0, cd.evap_loss_rate[cr]) * std::max(1, cd.barrels[cr]) * dt;
         }
     }
-    auto transfer=[&](std::size_t donor,std::size_t receiver,double v) {
-        if(v<=0 || donor==receiver)return;
-        if(donor<nn && ctx.nodes.type[donor]==NodeType::OUTFALL) {
+    auto transfer = [&](std::size_t donor, std::size_t receiver, double v) {
+        if (v <= 0 || donor == receiver)
+            return;
+        if (donor < nn && ctx.nodes.type[donor] == NodeType::OUTFALL) {
             // A reservoir's returning water uses its prescribed/held boundary
             // quality, independently of this window's exported mixture.
-            out.boundary_imports.push_back({donor,receiver,v});w.source_volume[receiver]+=v;
+            out.boundary_imports.push_back({donor, receiver, v});
+            w.source_volume[receiver] += v;
         } else {
-            w.transfers.push_back({donor,receiver,v});
-            if(receiver<nn && ctx.nodes.type[receiver]==NodeType::OUTFALL)w.exported[receiver]+=v;
+            w.transfers.push_back({donor, receiver, v});
+            if (receiver < nn && ctx.nodes.type[receiver] == NodeType::OUTFALL)
+                w.exported[receiver] += v;
         }
     };
-    auto cellcv=[&](int c) {return nn+static_cast<std::size_t>(fv_mesh_.conduit_link[fv_mesh_.cell_conduit[c]]);};
-    for(int f=0;f<fv_mesh_.n_faces();++f) {
-        int cl=fv_mesh_.face_cl[f],cr=fv_mesh_.face_cr[f],nd=fv_mesh_.face_node[f];
-        int vj=fv_mesh_.face_vj_node[f];
-        if(cl>=0 && cr>=0 && fv_mesh_.cell_conduit[cl]==fv_mesh_.cell_conduit[cr])continue;
-        if(vj>=0) {
-            transfer(cellcv(cl),vj,r.face_forward[f]);transfer(vj,cellcv(cr),r.face_forward[f]);
-            transfer(cellcv(cr),vj,r.face_reverse[f]);transfer(vj,cellcv(cl),r.face_reverse[f]);nd=vj;
-        } else if(nd>=0) {
-            auto left=cl>=0?cellcv(cl):static_cast<std::size_t>(nd);
-            auto right=cr>=0?cellcv(cr):static_cast<std::size_t>(nd);
-            transfer(left,right,r.face_forward[f]);transfer(right,left,r.face_reverse[f]);
+    auto cellcv = [&](int c) {
+        return nn + static_cast<std::size_t>(fv_mesh_.conduit_link[fv_mesh_.cell_conduit[c]]);
+    };
+    for (int f = 0; f < fv_mesh_.n_faces(); ++f) {
+        int cl = fv_mesh_.face_cl[f], cr = fv_mesh_.face_cr[f], nd = fv_mesh_.face_node[f];
+        int vj = fv_mesh_.face_vj_node[f];
+        if (cl >= 0 && cr >= 0 && fv_mesh_.cell_conduit[cl] == fv_mesh_.cell_conduit[cr])
+            continue;
+        if (vj >= 0) {
+            transfer(cellcv(cl), vj, r.face_forward[f]);
+            transfer(vj, cellcv(cr), r.face_forward[f]);
+            transfer(cellcv(cr), vj, r.face_reverse[f]);
+            transfer(vj, cellcv(cl), r.face_reverse[f]);
+            nd = vj;
+        } else if (nd >= 0) {
+            auto left = cl >= 0 ? cellcv(cl) : static_cast<std::size_t>(nd);
+            auto right = cr >= 0 ? cellcv(cr) : static_cast<std::size_t>(nd);
+            transfer(left, right, r.face_forward[f]);
+            transfer(right, left, r.face_reverse[f]);
         }
-        if(nd>=0) {
-            for(int side=0;side<2;++side) {
-                int c=side?cr:cl;if(c<0)continue;
-                double v=side?r.face_lateral_right[f]:r.face_lateral_left[f];
-                if(v>=0)transfer(nd,cellcv(c),v);else transfer(cellcv(c),nd,-v);
+        if (nd >= 0) {
+            for (int side = 0; side < 2; ++side) {
+                int c = side ? cr : cl;
+                if (c < 0)
+                    continue;
+                double v = side ? r.face_lateral_right[f] : r.face_lateral_left[f];
+                if (v >= 0)
+                    transfer(nd, cellcv(c), v);
+                else
+                    transfer(cellcv(c), nd, -v);
             }
-            if(r.face_spill[f]>0)transfer(cellcv(cl>=0?cl:cr),nd,r.face_spill[f]);
+            if (r.face_spill[f] > 0)
+                transfer(cellcv(cl >= 0 ? cl : cr), nd, r.face_spill[f]);
         }
     }
-    for(std::size_t i=0;i<fv_mesh_.struct_link.size();++i) {
-        transfer(fv_mesh_.struct_n1[i],fv_mesh_.struct_n2[i],r.structure_forward[i]);
-        transfer(fv_mesh_.struct_n2[i],fv_mesh_.struct_n1[i],r.structure_reverse[i]);
+    for (std::size_t i = 0; i < fv_mesh_.struct_link.size(); ++i) {
+        transfer(fv_mesh_.struct_n1[i], fv_mesh_.struct_n2[i], r.structure_forward[i]);
+        transfer(fv_mesh_.struct_n2[i], fv_mesh_.struct_n1[i], r.structure_reverse[i]);
     }
-    out.ready=true;
+    out.ready = true;
 }
 } // namespace
 
 namespace openswmm {
 void Router::restoreFvClassicState(SimulationContext& ctx) {
-    if(ctx.options.routing_model!=RoutingModel::FV ||
-       !dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get()))return;
+    if (ctx.options.routing_model != RoutingModel::FV ||
+        !dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get()))
+        return;
     // Classic records hold aggregate conduit volume, not a cell profile.
     // Restore that inventory exactly on the existing mesh rather than retaining
     // the pre-hotstart cells (including their dry-start seed water).
-    for(int r=0;r<fv_mesh_.n_conduits();++r) {
-        const int begin=fv_mesh_.conduit_cell_begin[r],count=fv_mesh_.conduit_cell_count[r];
-        if(begin<0 || count<=0)continue;
-        const int j=fv_mesh_.conduit_link[r];double length=0;
-        for(int c=begin;c<begin+count;++c)length+=fv_mesh_.cell_dx[c];
-        const double area=length>0?ctx.links.volume[j]/length:0;
-        for(int c=begin;c<begin+count;++c) {
-            fv_state_.cell_a[c]=area;
-            fv_state_.cell_q[c]=area>fv::kernels::kDryArea?ctx.links.flow[j]:0;
+    for (int r = 0; r < fv_mesh_.n_conduits(); ++r) {
+        const int begin = fv_mesh_.conduit_cell_begin[r], count = fv_mesh_.conduit_cell_count[r];
+        if (begin < 0 || count <= 0)
+            continue;
+        const int j = fv_mesh_.conduit_link[r];
+        double length = 0;
+        for (int c = begin; c < begin + count; ++c)
+            length += fv_mesh_.cell_dx[c];
+        const double area = length > 0 ? ctx.links.volume[j] / length : 0;
+        for (int c = begin; c < begin + count; ++c) {
+            fv_state_.cell_a[c] = area;
+            fv_state_.cell_q[c] = area > fv::kernels::kDryArea ? ctx.links.flow[j] : 0;
         }
     }
-    for(int n=0;n<fv_mesh_.n_nodes();++n)
-        fv_state_.node_head[n]=ctx.nodes.invert_elev[n]+ctx.nodes.depth[n];
+    for (int n = 0; n < fv_mesh_.n_nodes(); ++n)
+        fv_state_.node_head[n] = ctx.nodes.invert_elev[n] + ctx.nodes.depth[n];
     // A restart boundary is the only reinitialization here. It resets pending
     // receipts, RK2/LTS history and closure caches before the next routed step.
-    fv_solver_->initialize(fv_mesh_,fv_state_,fv_opts_);
-    for(int n=0;n<fv_mesh_.n_nodes();++n)
-        fv_state_.node_volume[n]=ctx.nodes.type[n]==NodeType::OUTFALL?0:ctx.nodes.volume[n];
+    fv_solver_->initialize(fv_mesh_, fv_state_, fv_opts_);
+    for (int n = 0; n < fv_mesh_.n_nodes(); ++n)
+        fv_state_.node_volume[n] = ctx.nodes.type[n] == NodeType::OUTFALL ? 0 : ctx.nodes.volume[n];
 }
 }

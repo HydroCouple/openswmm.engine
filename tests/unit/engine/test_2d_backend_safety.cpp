@@ -15,7 +15,9 @@
 #include "2d/data/MeshData.hpp"
 #include "2d/data/SurfaceStateData.hpp"
 #include "2d/solver/SurfaceSolverFactory.hpp"
+#include "2d/solver/SurfaceCapabilities.hpp"
 #include "2d/solver/PluginSurfaceSolver.hpp"
+#include "2d/gpu/CudaArchitectureMatch.hpp"
 #include <openswmm/engine/openswmm_2d.h>
 #include <openswmm/engine/openswmm_model.h>
 #include <atomic>
@@ -74,6 +76,7 @@ struct Env {
 TEST(BackendSafety, CpuDefaultDoesNotProbeEvenForLargeModels) {
     Env env("OPENSWMM_2D_BACKEND", nullptr);
     SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
     o.auto_backend_cpu = true;
     const auto before = openswmm_test_probe_count();
     std::string label;
@@ -84,9 +87,39 @@ TEST(BackendSafety, CpuDefaultDoesNotProbeEvenForLargeModels) {
     EXPECT_EQ(o.backend, Backend2D::AUTO);
     EXPECT_FALSE(makeGwRechargeBackend(o, 1000000).evaluate);
 }
+TEST(BackendSafety, WebGpuOutsideTheBrowserBuildRunsTheCpuMarcher) {
+    // BACKEND WEBGPU names the browser build's marcher. Elsewhere it is a notice and the CPU
+    // marcher, never an error, and no GPU plugin is probed; the authored token round-trips.
+    Env env("OPENSWMM_2D_BACKEND", nullptr);
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    o.backend = Backend2D::WEBGPU;
+    const auto before = openswmm_test_probe_count();
+    std::string label;
+    auto s = makeSurfaceSolver(o, &label, 1000000);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "cpu");
+    EXPECT_NE(label.find("WebGPU"), std::string::npos);
+    {
+        Env override("OPENSWMM_2D_BACKEND", "webgpu");
+        o.backend = Backend2D::AUTO;
+        s = makeSurfaceSolver(o, &label, 1000000);
+        ASSERT_TRUE(s);
+        EXPECT_EQ(label.substr(0, 3), "cpu");
+    }
+    EXPECT_EQ(openswmm_test_probe_count(), before);
+    auto e = swmm_engine_new();
+    ASSERT_NE(e, nullptr);
+    ASSERT_EQ(swmm_options_set_ext(e, "BACKEND", "WEBGPU"), SWMM_OK);
+    char value[32] = {};
+    ASSERT_EQ(swmm_options_get_ext(e, "BACKEND", value, sizeof value), SWMM_OK);
+    EXPECT_STREQ(value, "WEBGPU");
+    swmm_engine_destroy(e);
+}
 TEST(BackendSafety, StalePluginRejectedBeforeProbe) {
     Env env("OPENSWMM_2D_BACKEND", "cuda"), stale("OPENSWMM_TEST_STALE_GPU", "1");
     SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
     std::string label;
     const auto before = openswmm_test_probe_count();
     auto s = makeSurfaceSolver(o, &label, 1);
@@ -97,6 +130,7 @@ TEST(BackendSafety, StalePluginRejectedBeforeProbe) {
 TEST(BackendSafety, ExplicitRequestsOverrideCpuDefaultAndFactoryFailureIsContained) {
     Env env("OPENSWMM_2D_BACKEND", nullptr), stale("OPENSWMM_TEST_STALE_GPU", nullptr);
     SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
     o.auto_backend_cpu = true;
     o.backend = Backend2D::CUDA;
     std::string label;
@@ -115,7 +149,78 @@ TEST(BackendSafety, ExplicitRequestsOverrideCpuDefaultAndFactoryFailureIsContain
 TEST(BackendSafety, InvalidEnvironmentFailsBeforeCapabilityFallback) {
     Env env("OPENSWMM_2D_BACKEND", "cudaa");
     SolverOptions2D o;
-    EXPECT_THROW(makeSurfaceSolver(o, nullptr, 1, false), std::invalid_argument);
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    EXPECT_THROW(makeSurfaceSolver(o, nullptr, 1), std::invalid_argument);
+}
+// A model that needs a configuration the Kokkos marcher lacks must get the CPU marcher without
+// any plugin being loaded or probed, even when an accelerator is requested by name.
+TEST(BackendSafety, ModelsBeyondTheKokkosCapabilitiesNeverProbe) {
+    Env env("OPENSWMM_2D_BACKEND", "cuda"), stale("OPENSWMM_TEST_STALE_GPU", nullptr);
+    struct Case {
+        const char* name;
+        Momentum2D momentum;
+        int order, front_rebuild;
+        std::uint64_t model;
+    };
+    const Case cases[] = {
+        {"front rebuild", Momentum2D::LOCAL_INERTIAL, 1, 1, 0},
+        {"surface heat", Momentum2D::LOCAL_INERTIAL, 1, -1, OPENSWMM_GPU_CAP_SURFACE_HEAT},
+        {"groundwater", Momentum2D::LOCAL_INERTIAL, 1, -1, OPENSWMM_GPU_CAP_GROUNDWATER},
+        {"porous heat", Momentum2D::LOCAL_INERTIAL, 1, -1, OPENSWMM_GPU_CAP_POROUS_HEAT},
+    };
+    for (const Case& c : cases) {
+        SolverOptions2D o;
+        o.momentum = c.momentum;
+        o.reconstruction_order = c.order;
+        o.front_rebuild = c.front_rebuild;
+        std::string label;
+        const auto before = openswmm_test_probe_count();
+        auto s = makeSurfaceSolver(o, &label, 1, c.model);
+        ASSERT_TRUE(s) << c.name;
+        EXPECT_EQ(label, "cpu (explicit marcher; plugin not applicable)") << c.name;
+        EXPECT_EQ(openswmm_test_probe_count(), before) << c.name;
+    }
+}
+// A plugin whose probe does not advertise a capability the model requires is skipped before its
+// factory is called.
+TEST(BackendSafety, PluginLackingARequiredCapabilityIsSkipped) {
+    Env env("OPENSWMM_2D_BACKEND", "cuda"), stale("OPENSWMM_TEST_STALE_GPU", nullptr),
+        none("OPENSWMM_TEST_GPU_NO_CAPABILITIES", "1");
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    std::string label;
+    const int factories = openswmm_test_factory_count(), probes = openswmm_test_probe_count();
+    auto s = makeSurfaceSolver(o, &label, 1);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "cpu");
+    EXPECT_GT(openswmm_test_probe_count(), probes);
+    EXPECT_EQ(openswmm_test_factory_count(), factories);
+}
+TEST(BackendSafety, RequiredCapabilitiesFollowTheModel) {
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    EXPECT_EQ(requiredSurfaceCapabilities(o, false, false), OPENSWMM_GPU_CAP_LOCAL_INERTIAL);
+    EXPECT_EQ(requiredSurfaceCapabilities(o, true, true), OPENSWMM_GPU_CAP_LOCAL_INERTIAL |
+                                                              OPENSWMM_GPU_CAP_QUADS |
+                                                              OPENSWMM_GPU_CAP_TRANSPORT_LI);
+    o.front_rebuild = 1;
+    EXPECT_EQ(requiredSurfaceCapabilities(o, false, false),
+              OPENSWMM_GPU_CAP_LOCAL_INERTIAL | OPENSWMM_GPU_CAP_FRONT_REBUILD);
+    o.momentum = Momentum2D::DIFFUSIVE_WAVE;
+    o.front_rebuild = -1;
+    EXPECT_EQ(requiredSurfaceCapabilities(o, false, true),
+              OPENSWMM_GPU_CAP_DIFFUSIVE_WAVE | OPENSWMM_GPU_CAP_TRANSPORT_DW);
+    o.momentum = Momentum2D::FULL_SWE;
+    o.front_rebuild = 1; // part of the scheme under FULL_SWE, not a separate capability
+    o.reconstruction_order = 2;
+    EXPECT_EQ(requiredSurfaceCapabilities(o, false, true, true, true, true),
+              OPENSWMM_GPU_CAP_FULL_SWE | OPENSWMM_GPU_CAP_SWE_ORDER2 |
+                  OPENSWMM_GPU_CAP_TRANSPORT_SWE | OPENSWMM_GPU_CAP_GROUNDWATER |
+                  OPENSWMM_GPU_CAP_POROUS_HEAT | OPENSWMM_GPU_CAP_SURFACE_HEAT);
+    EXPECT_EQ(surfaceCapabilityNames(OPENSWMM_GPU_CAP_SURFACE_HEAT), "surface heat exchange");
+    EXPECT_EQ(surfaceCapabilityNames(OPENSWMM_GPU_CAP_DIFFUSIVE_WAVE | OPENSWMM_GPU_CAP_QUADS),
+              "DIFFUSIVE_WAVE, quadrilateral cells");
+    EXPECT_EQ(surfaceCapabilityNames(0), "none");
 }
 TEST(BackendSafety, SessionPolicyRequiresMutableLifecycleAndRetainsAuthoredOption) {
     EXPECT_NE(swmm_2d_set_auto_backend_cpu(nullptr, 1), SWMM_OK);
@@ -305,6 +410,7 @@ TEST(BackendSafety, AdapterLifecycleAndDestructionStayOnAllocatingThread) {
         MeshData mesh;
         SurfaceStateData state;
         SolverOptions2D opts;
+        opts.momentum = Momentum2D::LOCAL_INERTIAL;
         solver.initialize(mesh, state, opts);
         EXPECT_TRUE(solver.is_initialized());
         EXPECT_DOUBLE_EQ(solver.advance(0, 4), 4);
@@ -346,6 +452,7 @@ TEST(BackendSafety, ConcurrentRealPluginModelsRetainSeparateState) {
                 state.resize(2, 4);
                 state.volume = {.1 * (run + 1), 0};
                 SolverOptions2D options;
+                options.momentum = Momentum2D::LOCAL_INERTIAL;
                 options.max_timestep = .01;
                 options.cfl_number = .4;
                 options.requested_threads = 2;
@@ -375,6 +482,7 @@ TEST(BackendSafety, PriorSurfaceAbiIsRejectedBeforeFactoryConstruction) {
     Env backend("OPENSWMM_2D_BACKEND", "cuda"), old("OPENSWMM_TEST_OLD_GPU_ABI", "1"),
         stale("OPENSWMM_TEST_STALE_GPU", nullptr);
     SolverOptions2D options;
+    options.momentum = Momentum2D::LOCAL_INERTIAL;
     std::string label;
     const int factories = openswmm_test_factory_count(), probes = openswmm_test_probe_count();
     auto solver = makeSurfaceSolver(options, &label, 1);
@@ -382,4 +490,24 @@ TEST(BackendSafety, PriorSurfaceAbiIsRejectedBeforeFactoryConstruction) {
     EXPECT_EQ(label.substr(0, 3), "cpu");
     EXPECT_GT(openswmm_test_probe_count(), probes);
     EXPECT_EQ(openswmm_test_factory_count(), factories);
+}
+
+// A relocatable device binary for X.y runs on X.z with z >= y and on no other major revision.
+TEST(BackendSafety, CudaDeviceMustMatchABuiltArchitecture) {
+    using openswmm::twoD::gpu::cudaDeviceRunsBuiltCode;
+    const int ada[] = {89};
+    EXPECT_TRUE(cudaDeviceRunsBuiltCode(ada, 1, 8, 9));
+    EXPECT_FALSE(cudaDeviceRunsBuiltCode(ada, 1, 12, 0)); // Blackwell on an Ada-only build
+    EXPECT_FALSE(cudaDeviceRunsBuiltCode(ada, 1, 8, 6));  // older minor revision
+    EXPECT_FALSE(cudaDeviceRunsBuiltCode(ada, 1, 7, 5));
+    const int shipped[] = {75, 80, 89, 90, 100, 120};
+    EXPECT_TRUE(cudaDeviceRunsBuiltCode(shipped, 6, 7, 5));
+    EXPECT_TRUE(cudaDeviceRunsBuiltCode(shipped, 6, 8, 6));
+    EXPECT_TRUE(cudaDeviceRunsBuiltCode(shipped, 6, 8, 9));
+    EXPECT_TRUE(cudaDeviceRunsBuiltCode(shipped, 6, 10, 0));
+    EXPECT_TRUE(cudaDeviceRunsBuiltCode(shipped, 6, 12, 0));
+    EXPECT_FALSE(cudaDeviceRunsBuiltCode(shipped, 6, 6, 1)); // Pascal
+    EXPECT_FALSE(cudaDeviceRunsBuiltCode(shipped, 6, 7, 0)); // Volta
+    const int unrecorded[] = {0};
+    EXPECT_TRUE(cudaDeviceRunsBuiltCode(unrecorded, 1, 12, 0));
 }

@@ -9,6 +9,7 @@
  * @license   Apache-2.0
  */
 
+#include "Constants.hpp"
 #include "openswmm_api_common.hpp"
 #include "../../../include/openswmm/engine/openswmm_snow.h"
 #include "../../../include/openswmm/engine/openswmm_snow2d.h"
@@ -223,15 +224,9 @@ SWMM_ENGINE_API int swmm_snowpack_apply(SWMM_Engine engine, const SWMM_SnowpackE
             if (v[1] < v[0] || v[3] > 1 || (surface == 0 && v[6] > 1))
                 return fail("Invalid melt range or snowpack fraction.");
         }
-        double sum = 0;
-        for (int k = 0; k < 6; ++k) {
-            if (!std::isfinite(edit.removal[k]) || edit.removal[k] < 0)
-                return fail("Invalid snow removal value.");
-            if (k)
-                sum += edit.removal[k];
-        }
-        if (sum > 1 + 1e-12)
-            return fail("Snow removal fractions must sum to at most one.");
+        if (!openswmm::SnowpackStore::validRemoval(edit.removal))
+            return fail(
+                "Snow removal values must be nonnegative and fractions sum to at most one.");
         const std::string destination = edit.removal_subcatch ? edit.removal_subcatch : "";
         if (destination.find_first_of("\r\n\"") != std::string::npos)
             return fail("Invalid snow removal destination.");
@@ -289,8 +284,15 @@ SWMM_ENGINE_API int swmm_subcatch_get_snow_process_state(SWMM_Engine engine, int
     const auto& ctx = *context;
     const auto& snow = *state;
     const int i = sc * 3 + surface;
-    if (i >= int(snow.wsnow.size()))
-        return SWMM_ERR_LIFECYCLE;
+    if (i >= int(snow.wsnow.size())) {
+        // An initialized model without snowpacks has no snow arrays; its
+        // subcatchments still answer as pack-less ones.
+        const bool initialized = ctx.state != openswmm::EngineState::CREATED &&
+                                 ctx.state != openswmm::EngineState::OPENED &&
+                                 ctx.state != openswmm::EngineState::BUILDING;
+        return initialized && ctx.subcatches.snowpack[sc] < 0 ? SWMM_ERR_BADINDEX
+                                                              : SWMM_ERR_LIFECYCLE;
+    }
     if (ctx.subcatches.snowpack[sc] < 0)
         return SWMM_ERR_BADINDEX;
     const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -490,7 +492,9 @@ SWMM_ENGINE_API int swmm_climate_preview_meteorology(SWMM_Engine engine, const c
     if (error.empty() && ctx.options.end_date > ctx.options.start_date) {
         std::array<double, 5> values;
         error = met.average(ctx.options.start_date,
-                            (ctx.options.end_date - ctx.options.start_date) * 86400., values);
+                            (ctx.options.end_date - ctx.options.start_date) *
+                                openswmm::constants::SEC_PER_DAY,
+                            values);
     }
     if (!error.empty()) {
         const auto n = std::min(error.size(), static_cast<std::size_t>(capacity - 1));
@@ -587,9 +591,10 @@ swmm_snow_apply_configuration_with_cloud(SWMM_Engine engine, const char* tempera
             return fail(error);
         if (ctx.options.end_date > ctx.options.start_date) {
             std::array<double, 5> values;
-            if (const auto error =
-                    met.average(ctx.options.start_date,
-                                (ctx.options.end_date - ctx.options.start_date) * 86400., values);
+            if (const auto error = met.average(ctx.options.start_date,
+                                               (ctx.options.end_date - ctx.options.start_date) *
+                                                   openswmm::constants::SEC_PER_DAY,
+                                               values);
                 !error.empty())
                 return fail(error);
         }

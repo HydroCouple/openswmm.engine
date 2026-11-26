@@ -27,6 +27,7 @@
  */
 
 #include "openswmm_api_common.hpp"
+#include "NamedObjectOverrides.hpp"
 #include "../../../include/openswmm/engine/openswmm_gages.h"
 
 #include "../hydrology/Gage.hpp"
@@ -127,6 +128,12 @@ SWMM_ENGINE_API int swmm_gage_set_timeseries(SWMM_Engine engine, int idx, const 
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_gages());
+    if (*ts_id == '\0') {
+        ctx.gages.ts_index[static_cast<std::size_t>(idx)] = -1;
+        ctx.gages.ts_name[static_cast<std::size_t>(idx)].clear();
+        ctx.gages.source[static_cast<std::size_t>(idx)] = openswmm::RainSource::TIMESERIES;
+        return SWMM_OK;
+    }
     int ts_idx = ctx.find_timeseries(ts_id);
     if (ts_idx < 0)
         return SWMM_ERR_BADPARAM;
@@ -417,7 +424,11 @@ SWMM_ENGINE_API int swmm_gage_rename(SWMM_Engine engine, int idx, const char* ne
     auto& ctx = to_engine(engine)->context();
     CHECK_EDITABLE(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_gages());
-    return ctx.gage_names.rename(idx, newId) ? SWMM_OK : SWMM_ERR_BADPARAM;
+    const std::string previous = ctx.gage_names.name_of(idx);
+    if (!ctx.gage_names.rename(idx, newId))
+        return SWMM_ERR_BADPARAM;
+    openswmm::moveNamedOverrides(ctx, "GAGE", idx, previous, ctx.gage_names.name_of(idx));
+    return SWMM_OK;
 }
 
 // ============================================================================

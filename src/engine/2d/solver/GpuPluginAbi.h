@@ -87,7 +87,45 @@ extern "C" {
  * Rebuild surface plugins; independent raw groundwater recharge remains v1. */
 /* v9: SolverOptions2D adds the physical-time momentum smoothing reference
  * interval. Rebuild surface plugins to match the changed option layout. */
-#define OPENSWMM_GPU_ABI_VERSION 9
+/* v10: ISurfaceSolver adds pinExternalSourceCells, so the vtable changes.
+ * Rebuild surface plugins. */
+/* v11: ISurfaceSolver adds last_coupling_interval (vtable change). */
+/* v12: OpenSwmmGpuProbe gains capabilities (appended), the set of 2D configurations the plugin's
+ * solver implements. The core refuses a plugin that lacks any capability the model requires.
+ * ISurfaceSolver adds syncPinnedVolumes (vtable change). */
+/* v13: ISurfaceSolver adds publishMomentumVelocity (vtable change). */
+/* v14: SurfaceStateData adds the boundary species receipt arrays a plugin publishes
+ * (boundary_requested_mass, boundary_applied_mass), so its layout changes. Capability bit 12
+ * (surface heat exchange) is new. Rebuild surface plugins. */
+/* v15: SurfaceTransportState adds the reaction stage request (SurfaceReactionStage), so the
+ * SurfaceStateData layout changes. Rebuild surface plugins. */
+/* v16: plugins export the 1D network substep marcher factory
+ * (openswmm_make_gpu_network_marcher / openswmm_destroy_gpu_network_marcher). No existing
+ * layout changes; the bump keeps a core from attaching a marcher built against other headers. */
+#define OPENSWMM_GPU_ABI_VERSION 16
+
+/**
+ * @name Surface solver capabilities (OpenSwmmGpuProbe::capabilities)
+ * One bit per 2D configuration a solver implements. The model's required set is computed by
+ * requiredSurfaceCapabilities() (SurfaceCapabilities.hpp); a plugin serves a model only when it
+ * advertises every required bit.
+ * @{
+ */
+#define OPENSWMM_GPU_CAP_LOCAL_INERTIAL (1ull << 0)   /**< MOMENTUM_EQUATION LOCAL_INERTIAL */
+#define OPENSWMM_GPU_CAP_DIFFUSIVE_WAVE (1ull << 1)   /**< MOMENTUM_EQUATION DIFFUSIVE_WAVE */
+#define OPENSWMM_GPU_CAP_FULL_SWE (1ull << 2)         /**< MOMENTUM_EQUATION FULL_SWE, order 1 */
+#define OPENSWMM_GPU_CAP_SWE_ORDER2 (1ull << 3)       /**< FULL_SWE with RECONSTRUCTION_ORDER 2 */
+#define OPENSWMM_GPU_CAP_QUADS (1ull << 4)            /**< meshes with quadrilateral cells */
+#define OPENSWMM_GPU_CAP_MOMENTUM_PHYSICS (1ull << 5) /**< Coriolis, turbulence, wall drag */
+#define OPENSWMM_GPU_CAP_FRONT_REBUILD (1ull << 6)    /**< FRONT_REBUILD YES outside FULL_SWE */
+#define OPENSWMM_GPU_CAP_TRANSPORT_LI (1ull << 7)     /**< transport rows, LOCAL_INERTIAL */
+#define OPENSWMM_GPU_CAP_TRANSPORT_DW (1ull << 8)     /**< transport rows, DIFFUSIVE_WAVE */
+#define OPENSWMM_GPU_CAP_TRANSPORT_SWE (1ull << 9)    /**< transport rows, FULL_SWE */
+#define OPENSWMM_GPU_CAP_GROUNDWATER (1ull << 10)     /**< coupled 2D aquifer */
+#define OPENSWMM_GPU_CAP_POROUS_HEAT (1ull << 11)     /**< porous ground heat */
+#define OPENSWMM_GPU_CAP_SURFACE_HEAT (1ull << 12)    /**< surface heat exchange (COUPLED_HEAT) */
+#define OPENSWMM_GPU_CAP_METAL_FACES (1ull << 13)     /**< Apple silicon Metal face worker */
+/** @} */
 
 /** GPU vendor / backend identifier reported by a plugin. */
 typedef enum OpenSwmmGpuVendor {
@@ -111,6 +149,7 @@ typedef struct OpenSwmmGpuProbe {
      * Device backends ignore it. The
      */
     int requested_threads;
+    unsigned long long capabilities; /**< OPENSWMM_GPU_CAP_* bits the solver implements (v12) */
 } OpenSwmmGpuProbe;
 
 /**
@@ -193,6 +232,21 @@ OPENSWMM_GPU_ABI const char* openswmm_gpu_last_error(void);
  * backend. Read-only process-level query; no runtime is initialized by this call.
  */
 OPENSWMM_GPU_ABI int openswmm_gpu_host_threads(void);
+
+/**
+ * @brief (v16) Create the device substep marcher of the 1D finite volume network solver.
+ *
+ * @param[in] probe Probe record this plugin filled; requested_threads is honored by host backends.
+ * @return Owning openswmm::fv::IFvDeviceMarcher* as void*, or NULL with the reason available from
+ * openswmm_gpu_last_error. Destroy it with openswmm_destroy_gpu_network_marcher from this plugin.
+ */
+OPENSWMM_GPU_ABI void* openswmm_make_gpu_network_marcher(const OpenSwmmGpuProbe* probe);
+
+/**
+ * @brief (v16) Destroy a marcher through the plugin that allocated it; NULL is safe.
+ * @param[in] marcher Owned result of openswmm_make_gpu_network_marcher from this loaded plugin.
+ */
+OPENSWMM_GPU_ABI void openswmm_destroy_gpu_network_marcher(void* marcher);
 
 #ifdef __cplusplus
 } /* extern "C" */

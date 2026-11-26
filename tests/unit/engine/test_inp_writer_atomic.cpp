@@ -266,11 +266,11 @@ TEST_F(InpWriterAtomic, MainShortWriteKeepsOriginalAndRetrySucceeds) {
 }
 TEST_F(InpWriterAtomic, SidecarShortWriteKeepsBothFilesAndRetrySucceeds) {
     attachMesh();
-    mesh.vtag[0] = std::string(131072, 'x');
+    mesh.vtag.set(0, std::string(131072, 'x'));
     EXPECT_TRUE(limited(32768, [&] { return write() != 0; }));
     EXPECT_EQ(read(model), "original model\n");
     EXPECT_EQ(read(meshFile), "original mesh\n");
-    mesh.vtag[0] = "corridor";
+    mesh.vtag.set(0, "corridor");
     ASSERT_EQ(write(), 0);
     EXPECT_NE(read(meshFile).find("corridor"), std::string::npos);
 }
@@ -484,3 +484,25 @@ TEST_F(InpWriterComponent, StagedShortWritePreservesAllFinalOutputs) {
     }));
 }
 #endif
+
+TEST(AtomicOutputReview, ExternalWriterFailurePreservesPreviousDestination) {
+    fs::create_directories("atomic_external_review");
+    const fs::path path = "atomic_external_review/last-good.h5";
+    put(path, "previous valid model");
+    {
+        AtomicOutputFile output(path, true);
+        const auto staging = output.externalWriterPath();
+        ASSERT_FALSE(staging.empty());
+        put(staging, "partial library output");
+        // A failed library writer leaves scope without publication.
+    }
+    EXPECT_EQ(read(path), "previous valid model");
+    {
+        AtomicOutputFile output(path, true);
+        const auto staging = output.externalWriterPath();
+        ASSERT_FALSE(staging.empty());
+        put(staging, "complete replacement");
+        ASSERT_TRUE(output.commit()) << output.error();
+    }
+    EXPECT_EQ(read(path), "complete replacement");
+}

@@ -41,7 +41,8 @@ TEST(SigmaPorewaterMap, ReusedBuffersMatchFreshMapsAndRefusalsKeepEveryField) {
         ASSERT_TRUE(reused.configure(m, ns, entries, partition, canonical, held).empty());
         EXPECT_EQ(snapshot(reused), snapshot(fresh));
         // Interleave another map to exercise shared per-thread staging storage.
-        ASSERT_TRUE(other.configure(m, ns, {}, partition, canonical, std::vector<double>(ns)).empty());
+        ASSERT_TRUE(
+            other.configure(m, ns, {}, partition, canonical, std::vector<double>(ns)).empty());
         ASSERT_TRUE(reused.apply(0, 0, .001));
         const auto before = snapshot(reused);
         auto invalid = canonical;
@@ -66,8 +67,9 @@ TEST(SigmaPorewaterMap, PublishCommitsOnceAndInvalidOwnerLeavesMapAndInventoryUn
     tr.layer_mass = {1, 2, 3, 4};
     tr.sat_mass = {5, 6};
     SigmaPorewaterMap map;
-    ASSERT_TRUE(map.configure(2, 2, {{0, 0, .2, .4}, {0, 1, .3, .4}, {1, 2, .4, .6}},
-                              {0., .1}, {1, 2, 5, 3, 4, 6}, {0., 0.}).empty());
+    ASSERT_TRUE(map.configure(2, 2, {{0, 0, .2, .4}, {0, 1, .3, .4}, {1, 2, .4, .6}}, {0., .1},
+                              {1, 2, 5, 3, 4, 6}, {0., 0.})
+                    .empty());
     ASSERT_TRUE(map.apply(0, 0, .5));
     const auto before = snapshot(map);
     const auto layers = tr.layer_mass, sat = tr.sat_mass;
@@ -87,6 +89,29 @@ TEST(SigmaPorewaterMap, PublishCommitsOnceAndInvalidOwnerLeavesMapAndInventoryUn
     EXPECT_EQ(tr.layer_mass, accepted_layers);
     EXPECT_NEAR(tr.layer_mass[0] + tr.layer_mass[1], 3.5, 1e-15);
     retain("published", map);
+}
+
+// A firing that pays a reserved export and empties the saturated store leaves this map's own
+// reservation stale until it is configured again; publishing with it refused a valid state.
+TEST(SigmaPorewaterMap, PublishTakesTheOwnersClaimsWhenItsOwnAreStale) {
+    SubsurfaceTransportState tr;
+    tr.resize(1, 1, 0);
+    tr.n_layers = 2;
+    SigmaPorewaterMap map;
+    ASSERT_TRUE(
+        map.configure(2, 1, {{0, 0, .2, .4}, {0, 1, .3, .4}, {1, 2, .4, .6}}, {0.}, {1, 2, 5}, {3.})
+            .empty());
+    tr.layer_mass = {1, 4}; // the export of 3 is paid and the rest handed to the layers
+    tr.sat_mass = {0};
+    const auto before = snapshot(map);
+    EXPECT_FALSE(map.publish(tr, 0).empty());
+    EXPECT_EQ(snapshot(map), before);
+    const std::vector<double> none{0.}, wrong_shape{0., 0.};
+    EXPECT_FALSE(map.publish(tr, 0, &wrong_shape).empty());
+    ASSERT_TRUE(map.publish(tr, 0, &none).empty());
+    EXPECT_EQ(map.reserved, std::vector<double>(3, 0));
+    EXPECT_EQ(tr.sat_mass, std::vector<double>{0});
+    EXPECT_NEAR(tr.layer_mass[0] + tr.layer_mass[1], 5, 1e-15);
 }
 
 TEST(SigmaPorewaterMap, DryUnsortedOverlapsOverwriteStagingAndKeepCanonicalTemperature) {

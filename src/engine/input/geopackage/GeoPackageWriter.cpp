@@ -15,6 +15,7 @@
 #include "GeoPackageSchema.hpp"
 #include "GpkgUtils.hpp"
 #include "GpkgGeometry.hpp"
+#include <version.h>
 
 #include "core/NodeCoupling2D.hpp"
 #include "core/SimulationContext.hpp"
@@ -40,6 +41,7 @@
 #ifdef OPENSWMM_HAS_2D
 #include "2d/subsurface/SubsurfaceSections.hpp"
 #include "2d/gw/GwTransportData.hpp"
+#include "core/FvOptionRows.hpp"
 #include "core/InpWriter.hpp"
 #include "transport/components/ReactionModule/ReactionsWriter.hpp"
 #endif
@@ -394,6 +396,12 @@ static void write_options(sqlite3* db, const SimulationContext& ctx, const std::
     insert("UNSTEADY_FRICTION", std::to_string(opts.unsteady_friction)); // issue #156
     insert_d("UF_K3", opts.uf_k3);
     insert("FV_PRESSURE_CLOSURE", std::to_string(opts.fv.pressure_closure)); // issue #156
+    // Every other finite volume option, as the tokens the [OPTIONS] parser
+    // reads (the reader hands them to it). The pressure closure keeps the
+    // numeric row above, which files already in use carry.
+    for (const auto& [key, value] : fvOptionRows(opts))
+        if (key != "FV_PRESSURE_CLOSURE")
+            insert(key, value);
     insert("REPORT_SIGNED_HEADS", std::to_string(opts.report_signed_heads)); // issue #156
     insert_d("TPA_CELERITY", opts.tpa_celerity);                             // issue #156
     if (opts.surcharge_method == 2) {
@@ -1153,13 +1161,19 @@ static void write_curves(sqlite3* db, const SimulationContext& ctx, const std::s
  */
 static void write_timeseries(sqlite3* db, const SimulationContext& ctx, const std::string& sim_id) {
     auto stmt = prepare(
-        db, "INSERT INTO input_timeseries (simulation_id, series_id, timestamp, value, ordinal) "
-            "VALUES (?,?,?,?,?)");
+        db, "INSERT INTO input_timeseries (simulation_id, series_id, timestamp, value, ordinal, "
+            "is_relative, rel_anchor) VALUES (?,?,?,?,?,?,?)");
 
     int n = ctx.n_tables();
     for (int i = 0; i < n; ++i) {
         const auto& tbl = ctx.tables[i];
         if (tbl.type != TableType::TIMESERIES)
+            continue;
+
+        // A FILE-backed series is embedded from its file by
+        // writeTimeseriesSlots(); writing cached rows here as well stored the
+        // series twice, in two timestamp encodings.
+        if (!tbl.file_path.empty())
             continue;
 
         const auto& name = tbl.id;
@@ -1172,6 +1186,9 @@ static void write_timeseries(sqlite3* db, const SimulationContext& ctx, const st
             bind_text(stmt.get(), 3, format_ts_timestamp(tbl.x[j], ctx.options.start_date));
             bind_double(stmt.get(), 4, tbl.y[j]);
             bind_int(stmt.get(), 5, j);
+            // Leading rows authored as elapsed time keep that form on reload.
+            bind_int(stmt.get(), 6, j < tbl.n_relative ? 1 : 0);
+            bind_double(stmt.get(), 7, tbl.rel_anchor);
             checked_model_step(db, stmt.get());
         }
     }
@@ -1770,9 +1787,9 @@ static void write_lid_controls(sqlite3* db, const SimulationContext& ctx,
         if (uj < ctx.lid_controls.soil.size())
             write_row("SOIL", ctx.lid_controls.soil[uj].data(), 7);
         if (uj < ctx.lid_controls.pavement.size())
-            write_row("PAVEMENT", ctx.lid_controls.pavement[uj].data(), 6);
+            write_row("PAVEMENT", ctx.lid_controls.pavement[uj].data(), 7);
         if (uj < ctx.lid_controls.storage.size())
-            write_row("STORAGE", ctx.lid_controls.storage[uj].data(), 4);
+            write_row("STORAGE", ctx.lid_controls.storage[uj].data(), 5);
         if (uj < ctx.lid_controls.drain.size())
             write_row("DRAIN", ctx.lid_controls.drain[uj].data(), 6);
         if (uj < ctx.lid_controls.drainmat.size())
@@ -2462,7 +2479,7 @@ static void write_inlet_usage(sqlite3* db, const SimulationContext& ctx,
         bind_text(stmt.get(), 4, ctx.inlets.names[static_cast<std::size_t>(di)]);
         bind_text(stmt.get(), 5, ctx.node_names.name_of(ni));
         bind_int(stmt.get(), 6, U.num_inlets[ur]);
-        bind_double(stmt.get(), 7, (1.0 - U.clog_factor[ur]) * 100.0);
+        bind_double(stmt.get(), 7, U.pct_clogged[ur]);
         bind_double(stmt.get(), 8, U.flow_limit[ur]);
         bind_double(stmt.get(), 9, U.local_depress[ur]);
         bind_double(stmt.get(), 10, U.local_width[ur]);
@@ -2696,16 +2713,20 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
                nodecoupling2d::formatValue(NodeCoupling2DKey::COEFFS, o.coupling_coeffs));
     if (o.coriolis != twoD::Coriolis2D::OFF)
         insert("2D_CORIOLIS", o.coriolis == twoD::Coriolis2D::LATITUDE ? "LATITUDE" : "CONSTANT_F");
-    if (o.coriolis_latitude_set) insert("2D_CORIOLIS_LATITUDE", fmt_g17(o.coriolis_latitude));
-    if (o.coriolis_f_set) insert("2D_CORIOLIS_F", fmt_g17(o.coriolis_f));
-    if (o.turbulence != twoD::Turbulence2D::NONE) insert("2D_TURBULENCE_MODEL", twoD::turbulenceName(o.turbulence));
+    if (o.coriolis_latitude_set)
+        insert("2D_CORIOLIS_LATITUDE", fmt_g17(o.coriolis_latitude));
+    if (o.coriolis_f_set)
+        insert("2D_CORIOLIS_F", fmt_g17(o.coriolis_f));
+    if (o.turbulence != twoD::Turbulence2D::NONE)
+        insert("2D_TURBULENCE_MODEL", twoD::turbulenceName(o.turbulence));
     if (o.turbulence != twoD::Turbulence2D::NONE || o.smagorinsky_cs != .10)
         insert("2D_SMAGORINSKY_CS", fmt_g17(o.smagorinsky_cs));
     if (o.eddy_viscosity_background != 0.0)
         insert("2D_EDDY_VISCOSITY_BACKGROUND", fmt_g17(o.eddy_viscosity_background));
     if (o.turbulence == twoD::Turbulence2D::MIXING_LENGTH || o.mixing_length_coefficient != 0.5)
         insert("2D_MIXING_LENGTH_COEFFICIENT", fmt_g17(o.mixing_length_coefficient));
-    if (o.reconstruction_order != 1) insert("2D_RECONSTRUCTION_ORDER", std::to_string(o.reconstruction_order));
+    if (o.reconstruction_order != 1)
+        insert("2D_RECONSTRUCTION_ORDER", std::to_string(o.reconstruction_order));
     insert("2D_MOMENTUM_EQUATION", o.momentum == twoD::Momentum2D::FULL_SWE ? "FULL_SWE"
                                    : o.momentum == twoD::Momentum2D::DIFFUSIVE_WAVE
                                        ? "DIFFUSIVE_WAVE"
@@ -2727,6 +2748,12 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
             break;
         case twoD::Backend2D::SYCL:
             backend = "SYCL";
+            break;
+        case twoD::Backend2D::METAL:
+            backend = "METAL";
+            break;
+        case twoD::Backend2D::WEBGPU:
+            backend = "WEBGPU";
             break;
         case twoD::Backend2D::AUTO:
             break;
@@ -2864,8 +2891,8 @@ static void write_mesh_2d(sqlite3* db, const SimulationContext& ctx, const std::
     {
         auto stmt = prepare(db, "INSERT INTO mesh_2d_triangles "
                                 "(simulation_id, tri_idx, geom, v0, v1, v2, mannings_n, tag, "
-                                "bed_elev, coupled_node, init_depth) "
-                                "VALUES (?,?,?,?,?,?,?,?,?,?,?)");
+                                "bed_elev, coupled_node, init_depth, init_hgl) "
+                                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
         std::vector<double> xs(3), ys(3);
         for (int t = 0; t < nt; ++t) {
             if (mesh.cell_vertex_count(t) != 3)
@@ -2903,7 +2930,12 @@ static void write_mesh_2d(sqlite3* db, const SimulationContext& ctx, const std::
                 bind_text(stmt.get(), 10, cn);
             else
                 bind_null(stmt.get(), 10);
-            bind_double(stmt.get(), 11, mesh.tri_init_depth[t]);
+            // Depth and elevation share the vertex datum: same units as z.
+            bind_double(stmt.get(), 11, mesh.tri_init_depth[t] * f);
+            if (std::isfinite(mesh.tri_init_hgl[t]))
+                bind_double(stmt.get(), 12, mesh.tri_init_hgl[t] * f);
+            else
+                bind_null(stmt.get(), 12);
             step_or_throw(db, stmt.get(), "mesh_2d_triangles insert failed");
         }
     }
@@ -2912,8 +2944,8 @@ static void write_mesh_2d(sqlite3* db, const SimulationContext& ctx, const std::
     if (mesh.n_quads() > 0) {
         auto stmt = prepare(db, "INSERT INTO mesh_2d_quads "
                                 "(simulation_id, quad_idx, geom, v0, v1, v2, v3, mannings_n, tag, "
-                                "bed_elev, coupled_node, init_depth) "
-                                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
+                                "bed_elev, coupled_node, init_depth, init_hgl) "
+                                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)");
         std::vector<double> xs(4), ys(4);
         int q = 0;
         for (int t = 0; t < nt; ++t) {
@@ -2955,7 +2987,11 @@ static void write_mesh_2d(sqlite3* db, const SimulationContext& ctx, const std::
                 bind_text(stmt.get(), 11, cn);
             else
                 bind_null(stmt.get(), 11);
-            bind_double(stmt.get(), 12, mesh.tri_init_depth[t]);
+            bind_double(stmt.get(), 12, mesh.tri_init_depth[t] * f);
+            if (std::isfinite(mesh.tri_init_hgl[t]))
+                bind_double(stmt.get(), 13, mesh.tri_init_hgl[t] * f);
+            else
+                bind_null(stmt.get(), 13);
             step_or_throw(db, stmt.get(), "mesh_2d_quads insert failed");
         }
     }
@@ -3139,12 +3175,87 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
     // observations and saved states remain in the container. Deferred FK checks
     // permit replacement of cross-referenced registries without partial updates.
     exec(db, "PRAGMA defer_foreign_keys=ON");
-    for (const char* table : {"options", "nodes", "storages", "outfalls", "dividers", "links", "conduits", "pumps", "orifices", "weirs", "outlets", "subcatchments", "rain_gages", "node_links", "subcatch_routing", "curves", "input_timeseries", "patterns", "inflows", "dwf_inflows", "control_rules", "evaporation", "climate_settings", "snowpacks", "adjustments", "subcatch_adjustments", "pollutants", "landuses", "buildup", "washoff", "subcatch_coverages", "subcatch_loadings", "lid_controls", "lid_node_layers", "lid_layer_treatment", "lid_nodes", "lid_richards_options", "lid_richards_materials", "lid_node_outlets", "lid_usage", "rdii_assignments", "unit_hydrographs", "rdii_decay", "treatment", "transects", "streets", "inlets", "inlet_usage", "raingage_data", "climate_data", "routing_interface_node", "routing_interface_subcatch", "routing_interface_gage", "routing_interface_node_pollutants", "mesh_2d_vertices", "mesh_2d_triangles", "mesh_2d_quads", "mesh_2d_boundary_conditions", "mesh_2d_edge_conveyance", "mesh_2d_vertex_coupling", "node_2d_coupling", "mesh_2d_triangle_coupling", "surface_ownership_2d_input"}) {
+    for (const char* table : {"options",
+                              "nodes",
+                              "storages",
+                              "outfalls",
+                              "dividers",
+                              "links",
+                              "conduits",
+                              "pumps",
+                              "orifices",
+                              "weirs",
+                              "outlets",
+                              "subcatchments",
+                              "rain_gages",
+                              "node_links",
+                              "subcatch_routing",
+                              "curves",
+                              "input_timeseries",
+                              "patterns",
+                              "inflows",
+                              "dwf_inflows",
+                              "control_rules",
+                              "evaporation",
+                              "climate_settings",
+                              "snowpacks",
+                              "adjustments",
+                              "subcatch_adjustments",
+                              "pollutants",
+                              "landuses",
+                              "buildup",
+                              "washoff",
+                              "subcatch_coverages",
+                              "subcatch_loadings",
+                              "lid_controls",
+                              "lid_node_layers",
+                              "lid_layer_treatment",
+                              "lid_nodes",
+                              "lid_richards_options",
+                              "lid_richards_materials",
+                              "lid_node_outlets",
+                              "lid_usage",
+                              "rdii_assignments",
+                              "unit_hydrographs",
+                              "rdii_decay",
+                              "treatment",
+                              "transects",
+                              "streets",
+                              "inlets",
+                              "inlet_usage",
+                              "raingage_data",
+                              "climate_data",
+                              "hotstart_slots",
+                              "routing_interface_node",
+                              "routing_interface_subcatch",
+                              "routing_interface_gage",
+                              "routing_interface_node_pollutants",
+                              "mesh_2d_vertices",
+                              "mesh_2d_triangles",
+                              "mesh_2d_quads",
+                              "mesh_2d_boundary_conditions",
+                              "mesh_2d_edge_conveyance",
+                              "mesh_2d_vertex_coupling",
+                              "node_2d_coupling",
+                              "mesh_2d_triangle_coupling",
+                              "surface_ownership_2d_input"}) {
         auto remove = prepare(db, std::string("DELETE FROM ") + table + " WHERE simulation_id=?");
         bind_text(remove.get(), 1, simulation_id);
         checked_model_step(db, remove.get());
     }
-
+    // Hot start slots and climate rows reference their simulations row, so it
+    // must exist inside this transaction. A saved project model is marked
+    // 'model' and is not listed as a run; a run's writer marks its own row.
+    {
+        auto parent = prepare(db, "INSERT INTO simulations "
+                                  "(simulation_id, name, created_at, engine_version, status) "
+                                  "VALUES (?, ?, strftime('%Y-%m-%dT%H:%M:%SZ','now'), ?, 'model') "
+                                  "ON CONFLICT(simulation_id) DO NOTHING");
+        bind_text(parent.get(), 1, simulation_id);
+        bind_text(parent.get(), 2, simulation_id);
+        bind_text(parent.get(), 3, OPENSWMM_VERSION_FULL);
+        checked_model_step(db, parent.get());
+    }
 
     // Register CRS and feature tables
     const auto& sp = ctx.spatial;

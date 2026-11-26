@@ -27,6 +27,7 @@
  */
 
 #include "openswmm_api_common.hpp"
+#include "NamedObjectOverrides.hpp"
 #include "../../../include/openswmm/engine/openswmm_links.h"
 #include "../input/PostParseResolver.hpp"
 #include "../hydraulics/Link.hpp"
@@ -37,16 +38,13 @@
 #include "../hydraulics/XSectBoundary.hpp"
 #include "../hydraulics/ChebSection.hpp"
 #include "../hydraulics/Routing.hpp"
+#include "Constants.hpp"
 
 #include <algorithm>
 #include <vector>
 #include <cmath>
 #include <cstring>
 #include <string>
-
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
 
 // ============================================================================
 // ABI ⇄ storage shape-code parity (compile-time)
@@ -320,10 +318,13 @@ SWMM_ENGINE_API int swmm_link_set_offset_up(SWMM_Engine engine, int idx, double 
     const double internal = to_internal(ctx, openswmm::ucf::LENGTH, offset);
     const int weir = ctx.link_subtypes.weir_row(idx), outlet = ctx.link_subtypes.outlet_row(idx);
     if (weir >= 0 || outlet >= 0) {
-        if (weir >= 0) ctx.link_subtypes.weirs.crest_height[weir] = internal;
-        if (outlet >= 0) ctx.link_subtypes.outlets.crest_height[outlet] = internal;
+        if (weir >= 0)
+            ctx.link_subtypes.weirs.crest_height[weir] = internal;
+        if (outlet >= 0)
+            ctx.link_subtypes.outlets.crest_height[outlet] = internal;
         ctx.links.offset1[idx] = ctx.links.offset2[idx] = internal;
-    } else ctx.links.offset1[idx] = internal + offsetBump(ctx, idx);
+    } else
+        ctx.links.offset1[idx] = internal + offsetBump(ctx, idx);
     return SWMM_OK;
 }
 
@@ -828,7 +829,9 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
     case openswmm::XsectShape::CIRCULAR: {
         double d = geom1;
         ctx.links.xsect_y_full[uidx] = d;
-        ctx.links.xsect_a_full[uidx] = M_PI * d * d / 4.0;
+        // Same expression as xsect::setParams, so the placeholder equals the
+        // geometry resolve_cross_references computes at finalize bit for bit.
+        ctx.links.xsect_a_full[uidx] = openswmm::constants::PI / 4.0 * d * d;
         ctx.links.xsect_w_max[uidx] = d;
         break;
     }
@@ -1376,14 +1379,14 @@ SWMM_ENGINE_API int swmm_link_get_hyd_powers_bulk(SWMM_Engine engine, double* bu
         return SWMM_ERR_BADPARAM;
     const auto& ctx = to_engine(engine)->context();
     const int n = std::min(count, ctx.n_links());
-    constexpr double GAMMA = 62.4;
     for (int i = 0; i < n; ++i) {
         const auto ui = static_cast<std::size_t>(i);
         const int n1 = ctx.links.node1[ui];
         const int n2 = ctx.links.node2[ui];
         const double h1 = (n1 >= 0) ? ctx.nodes.head[static_cast<std::size_t>(n1)] : 0.0;
         const double h2 = (n2 >= 0) ? ctx.nodes.head[static_cast<std::size_t>(n2)] : 0.0;
-        buf[i] = GAMMA * std::fabs(ctx.links.flow[ui]) * std::fabs(h1 - h2);
+        buf[i] =
+            openswmm::constants::GAMMA_WATER * std::fabs(ctx.links.flow[ui]) * std::fabs(h1 - h2);
     }
     return SWMM_OK;
 }
@@ -1724,9 +1727,9 @@ SWMM_ENGINE_API int swmm_link_get_offset_up(SWMM_Engine engine, int idx, double*
     // units: internal ft -> display LENGTH; stored -> authored (sediment bump)
     if (offset) {
         const int wr = ctx.link_subtypes.weir_row(idx), out = ctx.link_subtypes.outlet_row(idx);
-        const double value = wr >= 0 ? ctx.link_subtypes.weirs.crest_height[wr]
-            : out >= 0 ? ctx.link_subtypes.outlets.crest_height[out]
-                       : ctx.links.offset1[idx] - offsetBump(ctx, idx);
+        const double value = wr >= 0    ? ctx.link_subtypes.weirs.crest_height[wr]
+                             : out >= 0 ? ctx.link_subtypes.outlets.crest_height[out]
+                                        : ctx.links.offset1[idx] - offsetBump(ctx, idx);
         *offset = to_display(ctx, openswmm::ucf::LENGTH, value);
     }
     return SWMM_OK;
@@ -1918,9 +1921,9 @@ SWMM_ENGINE_API int swmm_link_get_hyd_power(SWMM_Engine engine, int idx, double*
     int n2 = ctx.links.node2[ui];
     double h1 = (n1 >= 0) ? ctx.nodes.head[static_cast<std::size_t>(n1)] : 0.0;
     double h2 = (n2 >= 0) ? ctx.nodes.head[static_cast<std::size_t>(n2)] : 0.0;
-    constexpr double GAMMA = 62.4;
     if (power)
-        *power = GAMMA * std::fabs(ctx.links.flow[ui]) * std::fabs(h1 - h2);
+        *power =
+            openswmm::constants::GAMMA_WATER * std::fabs(ctx.links.flow[ui]) * std::fabs(h1 - h2);
     return SWMM_OK;
 }
 
@@ -1931,7 +1934,12 @@ SWMM_ENGINE_API int swmm_link_rename(SWMM_Engine engine, int idx, const char* ne
     auto& ctx = to_engine(engine)->context();
     CHECK_EDITABLE(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
-    return ctx.link_names.rename(idx, newId) ? SWMM_OK : SWMM_ERR_BADPARAM;
+    const std::string previous = ctx.link_names.name_of(idx);
+    if (!ctx.link_names.rename(idx, newId))
+        return SWMM_ERR_BADPARAM;
+    openswmm::moveNamedOverrides(ctx, "LINK", idx, previous, ctx.link_names.name_of(idx));
+    openswmm::refreshNamedHeatOverrides(ctx);
+    return SWMM_OK;
 }
 
 SWMM_ENGINE_API int swmm_link_get_tag(SWMM_Engine engine, int idx, char* buf, int buflen) {

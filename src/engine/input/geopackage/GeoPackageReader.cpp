@@ -10,6 +10,7 @@
  */
 
 #include "GeoPackageReader.hpp"
+#include "input/handlers/OptionsHandler.hpp"
 #include "ModelSupplement.hpp"
 #ifdef OPENSWMM_HAS_2D
 #include "2d/subsurface/SubsurfaceSections.hpp"
@@ -397,46 +398,64 @@ static void apply_option_2d(SimulationContext& ctx, const std::string& key,
                       : (val == "DIFFUSIVE_WAVE") ? twoD::Momentum2D::DIFFUSIVE_WAVE
                                                   : twoD::Momentum2D::LOCAL_INERTIAL;
     else if (key == "2D_CORIOLIS") {
-        if (val == "OFF") o->coriolis = twoD::Coriolis2D::OFF;
-        else if (val == "LATITUDE") o->coriolis = twoD::Coriolis2D::LATITUDE;
-        else if (val == "CONSTANT_F") o->coriolis = twoD::Coriolis2D::CONSTANT_F;
-        else throw std::runtime_error("Invalid 2D_CORIOLIS value");
+        if (val == "OFF")
+            o->coriolis = twoD::Coriolis2D::OFF;
+        else if (val == "LATITUDE")
+            o->coriolis = twoD::Coriolis2D::LATITUDE;
+        else if (val == "CONSTANT_F")
+            o->coriolis = twoD::Coriolis2D::CONSTANT_F;
+        else
+            throw std::runtime_error("Invalid 2D_CORIOLIS value");
     } else if (key == "2D_TURBULENCE_MODEL") {
-        if (val == "NONE") o->turbulence = twoD::Turbulence2D::NONE;
-        else if (val == "SMAGORINSKY") o->turbulence = twoD::Turbulence2D::SMAGORINSKY;
-        else if (val == "MIXING_LENGTH") o->turbulence = twoD::Turbulence2D::MIXING_LENGTH;
-        else throw std::runtime_error("Invalid 2D_TURBULENCE_MODEL value");
-    } else if (key == "2D_CORIOLIS_LATITUDE" || key == "2D_CORIOLIS_F" || key == "2D_SMAGORINSKY_CS" ||
-               key == "2D_EDDY_VISCOSITY_BACKGROUND" || key == "2D_MIXING_LENGTH_COEFFICIENT") {
+        if (val == "NONE")
+            o->turbulence = twoD::Turbulence2D::NONE;
+        else if (val == "SMAGORINSKY")
+            o->turbulence = twoD::Turbulence2D::SMAGORINSKY;
+        else if (val == "MIXING_LENGTH")
+            o->turbulence = twoD::Turbulence2D::MIXING_LENGTH;
+        else
+            throw std::runtime_error("Invalid 2D_TURBULENCE_MODEL value");
+    } else if (key == "2D_CORIOLIS_LATITUDE" || key == "2D_CORIOLIS_F" ||
+               key == "2D_SMAGORINSKY_CS" || key == "2D_EDDY_VISCOSITY_BACKGROUND" ||
+               key == "2D_MIXING_LENGTH_COEFFICIENT") {
         std::size_t used = 0;
         const double x = std::stod(val, &used);
-        if (!std::isfinite(x) || used != val.size()) throw std::runtime_error("Invalid " + key);
+        if (!std::isfinite(x) || used != val.size())
+            throw std::runtime_error("Invalid " + key);
         if (key == "2D_CORIOLIS_LATITUDE") {
-            if (std::abs(x) > 90) throw std::runtime_error("Invalid 2D_CORIOLIS_LATITUDE");
-            o->coriolis_latitude = x; o->coriolis_latitude_set = true;
+            if (std::abs(x) > 90)
+                throw std::runtime_error("Invalid 2D_CORIOLIS_LATITUDE");
+            o->coriolis_latitude = x;
+            o->coriolis_latitude_set = true;
         } else if (key == "2D_CORIOLIS_F") {
-            o->coriolis_f = x; o->coriolis_f_set = true;
+            o->coriolis_f = x;
+            o->coriolis_f_set = true;
         } else if (key == "2D_SMAGORINSKY_CS") {
-            if (x < 0) throw std::runtime_error("Invalid 2D_SMAGORINSKY_CS");
+            if (x < 0)
+                throw std::runtime_error("Invalid 2D_SMAGORINSKY_CS");
             o->smagorinsky_cs = x;
         } else if (key == "2D_EDDY_VISCOSITY_BACKGROUND") {
-            if (x < 0) throw std::runtime_error("Invalid 2D_EDDY_VISCOSITY_BACKGROUND");
+            if (x < 0)
+                throw std::runtime_error("Invalid 2D_EDDY_VISCOSITY_BACKGROUND");
             o->eddy_viscosity_background = x;
         } else {
-            if (x < 0) throw std::runtime_error("Invalid 2D_MIXING_LENGTH_COEFFICIENT");
+            if (x < 0)
+                throw std::runtime_error("Invalid 2D_MIXING_LENGTH_COEFFICIENT");
             o->mixing_length_coefficient = x;
         }
     } else if (key == "2D_RECONSTRUCTION_ORDER") {
-        if (val != "1" && val != "2") throw std::runtime_error("Invalid 2D_RECONSTRUCTION_ORDER");
+        if (val != "1" && val != "2")
+            throw std::runtime_error("Invalid 2D_RECONSTRUCTION_ORDER");
         o->reconstruction_order = val == "2" ? 2 : 1;
-    }
-    else if (key == "2D_BACKEND")
-        o->backend = (val == "CPU")    ? twoD::Backend2D::CPU
-                     : (val == "OMP")  ? twoD::Backend2D::OMP
-                     : (val == "CUDA") ? twoD::Backend2D::CUDA
-                     : (val == "HIP")  ? twoD::Backend2D::HIP
-                     : (val == "SYCL") ? twoD::Backend2D::SYCL
-                                       : twoD::Backend2D::AUTO;
+    } else if (key == "2D_BACKEND")
+        o->backend = (val == "CPU")      ? twoD::Backend2D::CPU
+                     : (val == "OMP")    ? twoD::Backend2D::OMP
+                     : (val == "CUDA")   ? twoD::Backend2D::CUDA
+                     : (val == "HIP")    ? twoD::Backend2D::HIP
+                     : (val == "SYCL")   ? twoD::Backend2D::SYCL
+                     : (val == "METAL")  ? twoD::Backend2D::METAL
+                     : (val == "WEBGPU") ? twoD::Backend2D::WEBGPU
+                                         : twoD::Backend2D::AUTO;
     else if (key == "2D_REPORT_2D")
         o->report_2d = (val == "YES");
     else if (key == "2D_OUTPUT_PRECISION")
@@ -506,6 +525,9 @@ static void apply_option_2d(SimulationContext& ctx, const std::string& key,
 static void read_options(sqlite3* db, SimulationContext& ctx, const std::string& sim_id) {
     auto stmt = prepare(db, "SELECT key, value FROM options WHERE simulation_id = ?");
     bind_text(stmt.get(), 1, sim_id);
+    // Finite volume rows are [OPTIONS] tokens (FvOptionRows.hpp); they are
+    // collected here and parsed by the input file's own option handler.
+    std::vector<std::string> fv_lines;
 
     while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
         std::string key = column_text(stmt.get(), 0);
@@ -674,6 +696,18 @@ static void read_options(sqlite3* db, SimulationContext& ctx, const std::string&
             ctx.spatial.map_y2 = std::stod(val);
         else if (key.rfind("2D_", 0) == 0)
             apply_option_2d(ctx, key, val);
+        else if (key.rfind("FV_", 0) == 0)
+            fv_lines.push_back(key + " " + val);
+    }
+    if (!fv_lines.empty()) {
+        // The parser also finishes the whole [OPTIONS] section: lines without a
+        // report start date reset the report start to the start date. Keep
+        // every option read above and take only the finite volume options.
+        const SimulationOptions read_so_far = ctx.options;
+        input::handle_options(ctx, fv_lines);
+        const auto fv = ctx.options.fv;
+        ctx.options = read_so_far;
+        ctx.options.fv = fv;
     }
 }
 
@@ -1392,8 +1426,16 @@ static void read_curves(sqlite3* db, SimulationContext& ctx, const std::string& 
  * @param[in] sim_id Borrowed simulation catalogue key used to filter rows; not normalized.
  */
 static void read_timeseries(sqlite3* db, SimulationContext& ctx, const std::string& sim_id) {
-    auto stmt = prepare(db, "SELECT series_id, timestamp, value "
-                            "FROM input_timeseries WHERE simulation_id = ? ORDER BY fid");
+    // Rows imported from a FILE reference are restored by hydrateTimeseries();
+    // their ISO timestamps are not numeric OADates.
+    const bool has_rel = column_exists(db, "input_timeseries", "is_relative");
+    std::string sql = "SELECT series_id, timestamp, value";
+    sql += has_rel ? ", is_relative, rel_anchor" : ", 0, 0";
+    sql += " FROM input_timeseries WHERE simulation_id = ?";
+    if (column_exists(db, "input_timeseries", "source"))
+        sql += " AND source = 'inline'";
+    sql += " ORDER BY fid";
+    auto stmt = prepare(db, sql);
     bind_text(stmt.get(), 1, sim_id);
 
     std::string prev_name;
@@ -1411,6 +1453,10 @@ static void read_timeseries(sqlite3* db, SimulationContext& ctx, const std::stri
         double val = column_double(stmt.get(), 2);
         ctx.tables[idx].x.push_back(ts);
         ctx.tables[idx].y.push_back(val);
+        if (column_int(stmt.get(), 3) == 1) {
+            ctx.tables[idx].n_relative = static_cast<int>(ctx.tables[idx].x.size());
+            ctx.tables[idx].rel_anchor = column_double(stmt.get(), 4);
+        }
     }
 }
 
@@ -1471,6 +1517,8 @@ static void read_pollutants(sqlite3* db, SimulationContext& ctx, const std::stri
                 vec.resize(n);
         };
         grow(ctx.pollutants.units);
+        if (ctx.pollutants.unit_declaration_valid.size() < n)
+            ctx.pollutants.unit_declaration_valid.resize(n, 1);
         ctx.pollutants.mwt.resize(n, 1.0);
         ctx.pollutants.comments.resize(n);
         grow(ctx.pollutants.c_rain);
@@ -1484,6 +1532,9 @@ static void read_pollutants(sqlite3* db, SimulationContext& ctx, const std::stri
             ctx.pollutants.co_pollut.resize(n, -1);
         grow(ctx.pollutants.co_frac);
 
+        const auto unit_code = column_text(stmt.get(), 1);
+        ctx.pollutants.unit_declaration_valid[idx] =
+            unit_code == "0" || unit_code == "1" || unit_code == "2";
         ctx.pollutants.units[idx] = static_cast<MassUnits>(column_int(stmt.get(), 1));
         ctx.pollutants.c_rain[idx] = column_double(stmt.get(), 2);
         ctx.pollutants.c_gw[idx] = column_double(stmt.get(), 3);
@@ -2181,10 +2232,13 @@ static void read_lid_controls(sqlite3* db, SimulationContext& ctx, const std::st
             for (int k = 0; k < 7; ++k)
                 ctx.lid_controls.soil[idx][k] = column_double(stmt.get(), 2 + k);
         } else if (layer == "PAVEMENT") {
-            for (int k = 0; k < 6; ++k)
-                ctx.lid_controls.pavement[idx][k] = column_double(stmt.get(), 2 + k);
+            auto& pavement = ctx.lid_controls.pavement[idx];
+            for (int k = 0; k < static_cast<int>(pavement.size()); ++k)
+                pavement[k] = column_double(stmt.get(), 2 + k);
+            if (!(pavement[6] >= 0.0 && pavement[6] <= 1.0))
+                throw std::runtime_error("Invalid pavement regeneration degree for LID " + name);
         } else if (layer == "STORAGE") {
-            for (int k = 0; k < 4; ++k)
+            for (int k = 0; k < 5; ++k)
                 ctx.lid_controls.storage[idx][k] = column_double(stmt.get(), 2 + k);
         } else if (layer == "DRAIN") {
             for (int k = 0; k < 6; ++k)
@@ -2823,7 +2877,7 @@ static void read_inlet_usage(sqlite3* db, SimulationContext& ctx, const std::str
         const auto ur = static_cast<std::size_t>(r);
         ctx.inlet_usages.num_inlets[ur] =
             column_is_null(stmt.get(), 4) ? 1 : column_int(stmt.get(), 4);
-        ctx.inlet_usages.clog_factor[ur] = 1.0 - column_double(stmt.get(), 5) / 100.0;
+        ctx.inlet_usages.pct_clogged[ur] = column_double(stmt.get(), 5);
         ctx.inlet_usages.flow_limit[ur] = column_double(stmt.get(), 6);
         ctx.inlet_usages.local_depress[ur] = column_double(stmt.get(), 7);
         ctx.inlet_usages.local_width[ur] = column_double(stmt.get(), 8);
@@ -2973,7 +3027,7 @@ static void read_mesh_2d(sqlite3* db, SimulationContext& ctx, const std::string&
             mesh.vx[i] = column_double(stmt.get(), 1);
             mesh.vy[i] = column_double(stmt.get(), 2);
             mesh.vz[i] = column_double(stmt.get(), 3);
-            mesh.vtag[i] = column_text(stmt.get(), 4);
+            mesh.vtag.set(i, column_text(stmt.get(), 4));
         }
     }
 
@@ -2994,11 +3048,14 @@ static void read_mesh_2d(sqlite3* db, SimulationContext& ctx, const std::string&
 
         // init_depth was added 2026-08 (default 0 = dry); older files lack it.
         const bool has_init_depth = column_exists(db, "mesh_2d_triangles", "init_depth");
+        // init_hgl was added 2026-11 (NULL = not prescribed); it is only ever
+        // present alongside init_depth.
+        const bool has_init_hgl =
+            has_init_depth && column_exists(db, "mesh_2d_triangles", "init_hgl");
         auto stmt = prepare(
-            db, has_init_depth ? "SELECT tri_idx, v0, v1, v2, mannings_n, tag, init_depth "
-                                 "FROM mesh_2d_triangles WHERE simulation_id = ? ORDER BY tri_idx"
-                               : "SELECT tri_idx, v0, v1, v2, mannings_n, tag "
-                                 "FROM mesh_2d_triangles WHERE simulation_id = ? ORDER BY tri_idx");
+            db, std::string("SELECT tri_idx, v0, v1, v2, mannings_n, tag") +
+                    (has_init_depth ? ", init_depth" : "") + (has_init_hgl ? ", init_hgl" : "") +
+                    " FROM mesh_2d_triangles WHERE simulation_id = ? ORDER BY tri_idx");
         bind_text(stmt.get(), 1, sim_id);
         while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
             const int t = column_int(stmt.get(), 0);
@@ -3007,9 +3064,11 @@ static void read_mesh_2d(sqlite3* db, SimulationContext& ctx, const std::string&
             mesh.set_triangle(t, column_int(stmt.get(), 1), column_int(stmt.get(), 2),
                               column_int(stmt.get(), 3));
             mesh.mannings_n[t] = column_double(stmt.get(), 4);
-            mesh.tri_tag[t] = column_text(stmt.get(), 5);
+            mesh.tri_tag.set(t, column_text(stmt.get(), 5));
             if (has_init_depth)
                 mesh.tri_init_depth[t] = column_double(stmt.get(), 6);
+            if (has_init_hgl && !column_is_null(stmt.get(), 7))
+                mesh.tri_init_hgl.set(t, column_double(stmt.get(), 7));
         }
     }
 
@@ -3027,9 +3086,12 @@ static void read_mesh_2d(sqlite3* db, SimulationContext& ctx, const std::string&
                                     "contiguous [0, n)");
                 const int nt0 = mesh.n_triangles();
                 mesh.resize_triangles(nt0 + nq);
-                auto stmt =
-                    prepare(db, "SELECT quad_idx, v0, v1, v2, v3, mannings_n, tag, init_depth "
-                                "FROM mesh_2d_quads WHERE simulation_id = ? ORDER BY quad_idx");
+                const bool has_init_hgl = column_exists(db, "mesh_2d_quads", "init_hgl");
+                auto stmt = prepare(
+                    db,
+                    std::string("SELECT quad_idx, v0, v1, v2, v3, mannings_n, tag, init_depth") +
+                        (has_init_hgl ? ", init_hgl" : "") +
+                        " FROM mesh_2d_quads WHERE simulation_id = ? ORDER BY quad_idx");
                 bind_text(stmt.get(), 1, sim_id);
                 while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
                     const int q = column_int(stmt.get(), 0);
@@ -3039,8 +3101,10 @@ static void read_mesh_2d(sqlite3* db, SimulationContext& ctx, const std::string&
                     mesh.set_quad(t, column_int(stmt.get(), 1), column_int(stmt.get(), 2),
                                   column_int(stmt.get(), 3), column_int(stmt.get(), 4));
                     mesh.mannings_n[t] = column_double(stmt.get(), 5);
-                    mesh.tri_tag[t] = column_text(stmt.get(), 6);
+                    mesh.tri_tag.set(t, column_text(stmt.get(), 6));
                     mesh.tri_init_depth[t] = column_double(stmt.get(), 7);
+                    if (has_init_hgl && !column_is_null(stmt.get(), 8))
+                        mesh.tri_init_hgl.set(t, column_double(stmt.get(), 8));
                 }
             }
         }
@@ -3066,7 +3130,7 @@ static void read_mesh_2d(sqlite3* db, SimulationContext& ctx, const std::string&
             const int i = column_int(stmt.get(), 0);
             if (i < 0 || i >= mesh.n_vertices())
                 continue;
-            mesh.vert_coupled_node_name[i] = column_text(stmt.get(), 1);
+            mesh.vert_coupled_node_name.set(i, column_text(stmt.get(), 1));
             mesh.vert_coupling_cd[i] = column_double(stmt.get(), 2);
             mesh.vert_coupling_area[i] = column_double(stmt.get(), 3);
             mesh.vert_coupling_cd_set[i] = authored(stmt.get(), 4) ? 1 : 0;
@@ -3094,7 +3158,7 @@ static void read_mesh_2d(sqlite3* db, SimulationContext& ctx, const std::string&
             row.area = column_double(stmt.get(), 3);
             row.cd_set = authored(stmt.get(), 4);
             row.area_set = authored(stmt.get(), 5);
-            mesh.tri_coupled_node_name[t] = row.node_name;
+            mesh.tri_coupled_node_name.set(t, row.node_name);
             mesh.tri_coupling_cd[t] = row.cd;
             mesh.tri_coupling_area[t] = row.area;
             mesh.tri_couplings.push_back(std::move(row));
@@ -3119,9 +3183,11 @@ static void read_mesh_2d(sqlite3* db, SimulationContext& ctx, const std::string&
                 row.param1 = column_double(stmt.get(), 3);
             if (type == 0) {
                 if (column_text(stmt.get(), 2) == "WALL_DRAG") {
-                    if (column_is_null(stmt.get(), 3) || !std::isfinite(row.param1) || row.param1 < 0)
+                    if (column_is_null(stmt.get(), 3) || !std::isfinite(row.param1) ||
+                        row.param1 < 0)
                         throw std::runtime_error("WALL_DRAG requires finite nonnegative Cw");
-                } else row.param1 = 0; // retain legacy WALL semantics
+                } else
+                    row.param1 = 0; // retain legacy WALL semantics
             }
             row.name = type == 0 ? "" : column_text(stmt.get(), 4);
             row.group = column_text(stmt.get(), 5);
@@ -3184,7 +3250,8 @@ int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulatio
         read_options(db, ctx, simulation_id);
         read_nodes(db, ctx, simulation_id);
         if (column_exists(db, "nodes", "storage_area")) {
-            auto areas = prepare(db, "SELECT node_id, storage_area FROM nodes WHERE simulation_id = ?");
+            auto areas =
+                prepare(db, "SELECT node_id, storage_area FROM nodes WHERE simulation_id = ?");
             bind_text(areas.get(), 1, simulation_id);
             while (sqlite3_step(areas.get()) == SQLITE_ROW) {
                 const int n = ctx.node_names.find(column_text(areas.get(), 0));
@@ -3230,7 +3297,8 @@ int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulatio
         // already applied by read_options above, so mesh_units_si is set
         // before SurfaceRouter2D::initialize() ever looks at it.
         read_mesh_2d(db, ctx, simulation_id);
-        if (!has_model_supplement(db, simulation_id) && table_exists(db, "surface_ownership_2d_input")) {
+        if (!has_model_supplement(db, simulation_id) &&
+            table_exists(db, "surface_ownership_2d_input")) {
             auto row = prepare(
                 db, "SELECT sections FROM surface_ownership_2d_input WHERE simulation_id=?");
             bind_text(row.get(), 1, simulation_id);

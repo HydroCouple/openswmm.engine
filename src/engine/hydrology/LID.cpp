@@ -24,6 +24,7 @@
  * @license   Apache-2.0
  */
 
+#include "../core/Constants.hpp"
 #include "core/ProcessPerf.hpp"
 #include "LID.hpp"
 #include "../core/SimulationContext.hpp"
@@ -351,13 +352,14 @@ void LIDSolver::init(SimulationContext& ctx) {
             g.soil_suction[us] = p[6] / ucfRainDepth; // in|mm  → ft
         }
 
-        // STORAGE layer: [0]=Thick, [1]=VoidRatio, [2]=Ksat, [3]=ClogFactor
+        // STORAGE layer: [0]=Thick, [1]=VoidRatio, [2]=Ksat, [3]=ClogFactor, [4]=Covered
         if (uli < ctx.lid_controls.storage.size()) {
             const auto& p = ctx.lid_controls.storage[uli];
             g.stor_thick[us] = p[0] / ucfRainDepth;                     // in|mm → ft
             g.stor_void[us] = (p[1] > 0.0) ? p[1] / (p[1] + 1.0) : 0.0; // ratio → fraction
             g.stor_ksat[us] = p[2] / ucfRainfall;                       // in/hr|mm/hr → ft/sec
             g.stor_clog[us] = p[3];
+            g.stor_covered[us] = p[4] != 0.0;
         }
 
         // DRAIN layer: [0]=Coeff, [1]=Expon, [2]=Offset, [3]=Delay, [4]=hOpen, [5]=hClose
@@ -371,7 +373,7 @@ void LIDSolver::init(SimulationContext& ctx) {
             g.drain_hclose[us] = p[5] / ucfRainDepth; // in|mm → ft
         }
 
-        // PAVEMENT layer: [0]=Thick, [1]=VoidRatio, [2]=FracImperv, [3]=Ksat, [4]=ClogFactor, [5]=RegenDays
+        // PAVEMENT layer: [0]=Thick, [1]=VoidRatio, [2]=FracImperv, [3]=Ksat, [4]=ClogFactor, [5]=RegenDays, [6]=RegenDegree
         if (uli < ctx.lid_controls.pavement.size()) {
             const auto& p = ctx.lid_controls.pavement[uli];
             g.pave_thick[us] = p[0] / ucfRainDepth;                     // in|mm → ft
@@ -379,13 +381,9 @@ void LIDSolver::init(SimulationContext& ctx) {
             g.pave_imperv_frac[us] = p[2];
             g.pave_ksat[us] = p[3] / ucfRainfall; // in/hr|mm/hr → ft/sec
             g.pave_clog_factor[us] = p[4];
-            if (p[5] > 0.0) {
-                g.pave_regen_days[us] = p[5];
-                g.pave_regen_deg[us] = (uli < ctx.lid_controls.pavement.size() && p[5] > 0.0)
-                                           ? 0.0
-                                           : 0.0; // degree parsed separately if available
-                g.next_regen_day[us] = p[5];      // first regen after p[5] days
-            }
+            g.pave_regen_days[us] = p[5];
+            g.pave_regen_deg[us] = p[6];
+            g.next_regen_day[us] = p[5]; // first regeneration after one interval
         }
 
         // DRAINMAT layer: [0]=Thick, [1]=VoidRatio, [2]=Roughness
@@ -397,22 +395,22 @@ void LIDSolver::init(SimulationContext& ctx) {
         }
 
         // Legacy validateLidProc (lid.c): the derived parameters, in its
-        // operation order. PHI is legacy's 1.486.
+        // operation order. constants::PHI is legacy's 1.486.
         {
-            constexpr double PHI = 1.486;
             if (g.type == LIDType::VEG_SWALE) {
                 g.surf_alpha[us] =
                     (g.surf_rough[us] * g.surf_slope[us] > 0.0 && g.surf_store[us] != 0.0)
-                        ? PHI * std::sqrt(g.surf_slope[us]) / g.surf_rough[us]
+                        ? constants::PHI * std::sqrt(g.surf_slope[us]) / g.surf_rough[us]
                         : 0.0;
             } else {
-                g.surf_alpha[us] = (g.surf_rough[us] > 0.0)
-                                       ? PHI / g.surf_rough[us] * std::sqrt(g.surf_slope[us])
-                                       : 0.0;
+                g.surf_alpha[us] = (g.surf_rough[us] > 0.0) ? constants::PHI / g.surf_rough[us] *
+                                                                  std::sqrt(g.surf_slope[us])
+                                                            : 0.0;
             }
-            g.drainmat_alpha[us] = (g.drainmat_rough[us] > 0.0)
-                                       ? PHI / g.drainmat_rough[us] * std::sqrt(g.surf_slope[us])
-                                       : 0.0;
+            g.drainmat_alpha[us] =
+                (g.drainmat_rough[us] > 0.0)
+                    ? constants::PHI / g.drainmat_rough[us] * std::sqrt(g.surf_slope[us])
+                    : 0.0;
             // Clogging factors become the treated volume (ft) at which the
             // layer is fully clogged: void volume times the user's factor.
             if (g.pave_thick[us] > 0.0)
@@ -463,6 +461,10 @@ void LIDSolver::init(SimulationContext& ctx) {
         if (g.stor_thick[us] > 0.0) {
             g.stor_depth[us] = initSat * g.stor_thick[us];
         }
+        // legacy lid_initState: a unit that starts with water makes the
+        // first runoff step a wet one (HasWetLids); is_wet stayed 0 until the
+        // unit's first step, so that step ran at the dry step.
+        g.is_wet[us] = initSat > 0.0 ? 1 : 0;
 
         // The unit's own Green-Ampt state for surface-to-soil infiltration
         // (legacy validateLidGroup lid.c:1173-1185 + lid_initState): the soil
@@ -489,7 +491,7 @@ void LIDSolver::init(SimulationContext& ctx) {
             }
         }
         // legacy lid_initState: dryTime starts at DRY_DAYS
-        g.dry_time[us] = ctx.options.dry_days * 86400.0;
+        g.dry_time[us] = ctx.options.dry_days * constants::SEC_PER_DAY;
         g.old_drain_flow[us] = 0.0;
     }
 
@@ -674,6 +676,11 @@ class LegacyLidKernel {
 public:
     // legacy file-scope shared variables (lidproc.c)
     double Tstep = 0.0, EvapRate = 0.0, MaxNativeInfil = L_BIG;
+    // Frozen ground: the share of the parent subcatchment's ground that still takes water.
+    // It limits what enters ground from the unit (surface infiltration into its soil, pavement
+    // permeability, exfiltration to native soil); flows inside the unit and its drains do not
+    // see it.
+    double FrostOpen = 1.0;
     double SpatialFraction = -1.0, SpatialLimit = L_BIG, SpatialExfilRatio = 0.0;
     bool Completed = false;
     double SurfaceInflow = 0, SurfaceInfil = 0, SurfaceEvap = 0, SurfaceOutflow = 0;
@@ -750,7 +757,7 @@ public:
             permReduction = G->vol_treated[U] / clogFactor;
             permReduction = std::min(permReduction, 1.0);
         }
-        return P->pave_ksat * (1.0 - permReduction);
+        return P->pave_ksat * (1.0 - permReduction) * FrostOpen;
     }
 
     // ---- legacy getSoilPercRate
@@ -792,7 +799,7 @@ public:
             clogFactor = G->wb_inflow[U] / clogFactor;
             clogFactor = std::min(clogFactor, 1.0);
         }
-        infil = P->stor_ksat * (1.0 - clogFactor);
+        infil = P->stor_ksat * (1.0 - clogFactor) * FrostOpen;
         const double native = std::min(infil, MaxNativeInfil);
         if (SpatialFraction < 0)
             return native;
@@ -1643,9 +1650,15 @@ public:
             SurfaceInfil = 0.0;
         else if (G->soil_infil[U].Ks > 0.0 &&
                  !(SpatialFraction == 1 && P->type == LIDType::VEG_SWALE)) {
-            SurfaceInfil =
-                infil::grnampt_getInfil(G->soil_infil[U], SurfaceInflow, G->surf_depth[U], Tstep,
-                                        InfilModel::MOD_GREEN_AMPT, infil_factor, recovery_factor);
+            // Fully frozen ground skips the model, so its wetting front is held.
+            SurfaceInfil = 0.0;
+            if (FrostOpen > 0.0) {
+                SurfaceInfil = infil::grnampt_getInfil(
+                    G->soil_infil[U], SurfaceInflow, G->surf_depth[U], Tstep,
+                    InfilModel::MOD_GREEN_AMPT, infil_factor, recovery_factor);
+                if (FrostOpen < 1.0)
+                    SurfaceInfil *= FrostOpen;
+            }
         } else
             SurfaceInfil = infil;
         if (SpatialFraction >= 0 && P->type == LIDType::VEG_SWALE) {
@@ -1778,13 +1791,15 @@ inline void runUnitLegacy(LIDGroupSoA& g, std::size_t u, double inflow, double e
                           double native_infil, double max_native_infil, double dt,
                           double old_runoff_sec, double infil_factor, double recovery_factor,
                           double spatial_fraction = -1.0, double spatial_limit = L_BIG,
-                          bool completed = false) {
+                          bool completed = false, double frost_open = 1.0) {
     LidProcView view = makeView(g, u);
     LegacyLidKernel k;
+    // A green roof's soil sits on a roof, not on the ground: it is not limited.
+    k.FrostOpen = view.type == LIDType::GREEN_ROOF ? 1.0 : frost_open;
     k.P = &view;
     k.G = &g;
     k.U = u;
-    k.old_runoff_days = old_runoff_sec / 86400.0;
+    k.old_runoff_days = old_runoff_sec / constants::SEC_PER_DAY;
     k.SpatialFraction = spatial_fraction;
     k.SpatialLimit = spatial_limit;
     k.Completed = completed;
@@ -2013,7 +2028,7 @@ void LIDSolver::executeCompleted(double dt, double start, double recovery_factor
         g.evap_rate_unit[u] = in.pet;
         runUnitLegacy(g, u, in.inflow, in.pet, in.native_infil, in.max_native_infil, dt, start,
                       in.infil_factor, recovery_factor, in.spatial_fraction, in.spatial_max_infil,
-                      true);
+                      true, in.frost_open);
         if (in.rain > MIN_RUNOFF)
             g.dry_time[u] = 0.0;
         else
@@ -2055,8 +2070,9 @@ void LIDSolver::execute(SimulationContext& ctx, double dt, double rainfall, doub
                 (sc >= 0 && usc < max_native_infil_.size()) ? max_native_infil_[usc] : L_BIG;
             const double infil_factor =
                 (sc >= 0 && usc < infil_factor_.size()) ? infil_factor_[usc] : 1.0;
+            const double frost_open = sc >= 0 ? ctx.frozen_ground.factorOf(usc) : 1.0;
             runUnitLegacy(g, uu, g.inflow[uu], evap, native, max_native, dt, old_runoff_sec_,
-                          infil_factor, recovery_factor_);
+                          infil_factor, recovery_factor_, -1.0, L_BIG, false, frost_open);
             // legacy evalLidUnit: the dry clock for the rain-barrel drain
             // delay, updated AFTER the unit ran (it reads the clock as it
             // stood before this step); reset by the parent subcatchment's
@@ -2208,7 +2224,7 @@ void LIDSolver::saveLidReport(SimulationContext& ctx, int gi, LIDGroupSoA& g, st
 
     // --- format the current row into the held buffer
     const double new_sec = old_runoff_sec_ + dt;
-    const double when = ctx.options.start_date + new_sec / 86400.0;
+    const double when = ctx.options.start_date + new_sec / constants::SEC_PER_DAY;
     int yy, mo, dd, hh, mi, ss;
     datetime::decodeDate(when, yy, mo, dd);
     datetime::decodeTime(when, hh, mi, ss);

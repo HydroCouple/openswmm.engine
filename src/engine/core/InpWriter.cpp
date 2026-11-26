@@ -35,7 +35,7 @@
  *   LOADINGS, TREATMENT,
  *   INFLOWS, DWF, RDII, PATTERNS, TIMESERIES, CURVES,
  *   MAP, COORDINATES, VERTICES, Polygons, SYMBOLS,
- *   USER_FLAGS, USER_FLAG_VALUES, PLUGINS,
+ *   FROZEN_GROUND, 2D_FROZEN_GROUND, USER_FLAGS, USER_FLAG_VALUES, PLUGINS,
  *   2D_OPTIONS, 2D_INFILTRATION_OPTIONS, 2D_INFILTRATION_DEFAULTS,
  *   2D_INFILTRATION, 2D_MESH_FILE (external mode) or 2D_VERTICES,
  *   2D_TRIANGLES, 2D_QUADS, 2D_VERTEX_NODE_MAP, 2D_TRIANGLE_NODE_MAP,
@@ -51,6 +51,7 @@
 
 #include "InpWriter.hpp"
 #include "../transport/components/ReactionModule/ReactionsWriter.hpp"
+#include <algorithm>
 #include <memory>
 #include <limits>
 #include "AtomicOutputFile.hpp"
@@ -61,6 +62,7 @@
 #include "SimulationContext.hpp"
 #include "../data/StorageGeometry.hpp"
 #include "DateTime.hpp"
+#include "FvOptionRows.hpp"
 #include "UnitConversion.hpp"
 #include "../input/PostParseResolver.hpp"
 #include "../input/Tokenizer.hpp"
@@ -173,21 +175,26 @@ template <std::size_t N> static void fmt_date(char (&buf)[N], double oadate) {
  * @param[out] buf Caller-owned N-byte array, N>0 for a terminator.
  * @param[in] oadate Engine OADate supported by datetime::decodeTime.
  */
-template <std::size_t N> static void fmt_elapsed(char (&buf)[N], double seconds, double day, bool elapsed = false) {
+template <std::size_t N>
+static void fmt_elapsed(char (&buf)[N], double seconds, double day, bool elapsed = false) {
     const double nearest = std::round(seconds);
     const double ulp = std::abs(std::nextafter(day, std::numeric_limits<double>::infinity()) - day);
-    if (std::abs(seconds - nearest) <= std::max(1e-12, 0.51 * ulp * 86400.0)) seconds = nearest;
+    if (std::abs(seconds - nearest) <= std::max(1e-12, 0.51 * ulp * constants::SEC_PER_DAY))
+        seconds = nearest;
     const auto h = static_cast<long long>(std::floor(seconds / 3600.0));
     const int m = static_cast<int>(std::floor((seconds - h * 3600.0) / 60.0));
     const double second = seconds - h * 3600.0 - m * 60.0;
-    if (elapsed && second == 0.0) std::snprintf(buf, N, "%lld:%02d", h, m);
+    if (elapsed && second == 0.0)
+        std::snprintf(buf, N, "%lld:%02d", h, m);
     else if (second == std::floor(second))
-        std::snprintf(buf, N, elapsed ? "%lld:%02d:%02d" : "%02lld:%02d:%02d", h, m, static_cast<int>(second));
-    else std::snprintf(buf, N, elapsed ? "%lld:%02d:%.17g" : "%02lld:%02d:%.17g", h, m, second);
+        std::snprintf(buf, N, elapsed ? "%lld:%02d:%02d" : "%02lld:%02d:%02d", h, m,
+                      static_cast<int>(second));
+    else
+        std::snprintf(buf, N, elapsed ? "%lld:%02d:%.17g" : "%02lld:%02d:%.17g", h, m, second);
 }
 
 template <std::size_t N> static void fmt_time(char (&buf)[N], double oadate) {
-    fmt_elapsed(buf, (oadate - std::floor(oadate)) * 86400.0, oadate);
+    fmt_elapsed(buf, (oadate - std::floor(oadate)) * constants::SEC_PER_DAY, oadate);
 }
 
 // Format a timestep (seconds).  Whole-second values use H:MM:SS (matching
@@ -202,7 +209,8 @@ template <std::size_t N> static void fmt_time(char (&buf)[N], double oadate) {
  * @param[in] secs Finite timestep seconds representable by lround and the derived int hour count;
  *     normally nonnegative.
  */
-template <std::size_t N> static void fmt_step(char (&buf)[N], double secs, bool clock_fraction = false) {
+template <std::size_t N>
+static void fmt_step(char (&buf)[N], double secs, bool clock_fraction = false) {
     long r = std::lround(secs);
     if (secs == static_cast<double>(r)) {
         int ss = static_cast<int>(r % 60);
@@ -968,8 +976,7 @@ static void emitGwTransportSections(FILE* f, const SimulationContext& ctx) {
         for (const auto& r : gw->sorption) {
             scope_col(r.scope, r.tag, r.cell, sc, sizeof sc);
             if (r.decay >= 0.0)
-                std::fprintf(f, "%-16s %-16s %.17g %.17g\n", sc, r.species.c_str(), r.kd,
-                             r.decay);
+                std::fprintf(f, "%-16s %-16s %.17g %.17g\n", sc, r.species.c_str(), r.kd, r.decay);
             else
                 std::fprintf(f, "%-16s %-16s %.17g -\n", sc, r.species.c_str(), r.kd);
         }
@@ -1159,6 +1166,9 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
     std::fprintf(f, "%-22s %.17g\n", "FLUX_DH_EPS", o.flux_dh_eps);
     std::fprintf(f, "%-22s %.17g\n", "COUPLING_CD", o.coupling_cd);
     std::fprintf(f, "%-22s %.17g\n", "COUPLING_SYNC", o.coupling_sync);
+    // Off by default; written only when set so default files are unchanged.
+    if (o.coupling_in_flooding)
+        std::fprintf(f, "%-22s %s\n", "COUPLING_IN_FLOODING", "YES");
     std::fprintf(
         f, "%-22s %s\n", "RAINFALL_MODE",
         sRainMode[static_cast<int>(o.rainfall_mode) >= 0 && static_cast<int>(o.rainfall_mode) <= 3
@@ -1172,10 +1182,11 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
     std::fprintf(f, "%-22s %.17g\n", "VFR_MIN_WET_FRAC", o.vfr_min_wet_frac);
     // Explicit-marcher configuration (the only 2D integrator).
     std::fprintf(f, "%-22s %s\n", "INTEGRATOR", "EXPLICIT");
-    // Momentum closure: the LOCAL_INERTIAL default is omitted (option-default
-    // rule — pre-2026-09 files round-trip byte-identically).
-    if (o.momentum == twoD::Momentum2D::FULL_SWE)
-        std::fprintf(f, "%-22s %s\n", "MOMENTUM_EQUATION", "FULL_SWE");
+    // Momentum closure: the FULL_SWE default is omitted (option-default rule);
+    // LOCAL_INERTIAL, the default before 2026-11-13, is written so a saved
+    // local-inertial model reopens as one.
+    if (o.momentum == twoD::Momentum2D::LOCAL_INERTIAL)
+        std::fprintf(f, "%-22s %s\n", "MOMENTUM_EQUATION", "LOCAL_INERTIAL");
     else if (o.momentum == twoD::Momentum2D::DIFFUSIVE_WAVE)
         std::fprintf(f, "%-22s %s\n", "MOMENTUM_EQUATION", "DIFFUSIVE_WAVE");
     if (o.coriolis != twoD::Coriolis2D::OFF)
@@ -1230,9 +1241,10 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
             f, "%-22s %s\n", "COUPLING_COEFFS",
             nodecoupling2d::formatValue(NodeCoupling2DKey::COEFFS, o.coupling_coeffs).c_str());
     {
-        static const char* sBackend2D[] = {"CPU", "AUTO", "OMP", "CUDA", "HIP", "SYCL"};
+        static const char* sBackend2D[] = {"CPU", "AUTO", "OMP",   "CUDA",
+                                           "HIP", "SYCL", "METAL", "WEBGPU"};
         const int bi = static_cast<int>(o.backend);
-        std::fprintf(f, "%-22s %s\n", "BACKEND", (bi >= 0 && bi <= 5) ? sBackend2D[bi] : "AUTO");
+        std::fprintf(f, "%-22s %s\n", "BACKEND", (bi >= 0 && bi <= 7) ? sBackend2D[bi] : "AUTO");
     }
     if (!o.output_file.empty()) {
         const std::string of_tok =
@@ -1500,6 +1512,38 @@ static void emit2DMeshSections(FILE* f, const SimulationContext& ctx) {
                 if (mesh.tri_init_u[t] == 0.0 && mesh.tri_init_v[t] == 0.0)
                     continue;
                 std::fprintf(f, "%-8d %.17g %.17g\n", t, mesh.tri_init_u[t], mesh.tri_init_v[t]);
+            }
+        }
+    }
+
+    // ---- [2D_INITIAL_HGL] -----------------------------------------------------
+    // Sparse: only cells with a prescribed HGL (finite) get a row; a mesh whose
+    // cells all share one HGL collapses to the single `*` row. Mesh length
+    // units, like vertex Z. Emitted after the cell sections — rows validate
+    // against loaded cells.
+    {
+        int n_hgl = 0;
+        bool uniform = true;
+        double first = 0.0;
+        for (int t = 0; t < nt; ++t) {
+            const double h = mesh.tri_init_hgl[t];
+            if (!std::isfinite(h))
+                continue;
+            if (n_hgl == 0)
+                first = h;
+            else if (h != first)
+                uniform = false;
+            ++n_hgl;
+        }
+        if (n_hgl > 0) {
+            sec(f, "2D_INITIAL_HGL");
+            std::fprintf(f, ";;%-6s %s\n", "CELL", "HGL");
+            if (uniform && n_hgl == nt) {
+                std::fprintf(f, "%-8s %.17g\n", "*", first);
+            } else {
+                for (int t = 0; t < nt; ++t)
+                    if (std::isfinite(mesh.tri_init_hgl[t]))
+                        std::fprintf(f, "%-8d %.17g\n", t, mesh.tri_init_hgl[t]);
             }
         }
     }
@@ -1896,7 +1940,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             input::convert_internal_to_authored(ctx_display);
     }
     const SimulationContext& ctx =
-        ((needs_display_conv && !opts.internal_units) || needs_authored_conv) ? ctx_display : ctx_internal;
+        ((needs_display_conv && !opts.internal_units) || needs_authored_conv) ? ctx_display
+                                                                              : ctx_internal;
 
     // SWMM 5.x write profile (MULTI_ENGINE plan V2 Phase 4): omit the v6-only
     // sections and option keys, map incompatible option values, and write
@@ -1914,7 +1959,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
 
     if (stock5 && std::any_of(ctx.nodes.storage_area.begin(), ctx.nodes.storage_area.end(),
                               [](double a) { return a > 0.0; })) {
-        note("Stock EPA SWMM cannot represent junction StorageArea. Use OpenSWMM 5.3.0 or 6.0.0; export refused to avoid dropping physical storage.");
+        note(
+            "Stock EPA SWMM cannot represent junction StorageArea. Use OpenSWMM 5.3.0 or 6.0.0; export refused to avoid dropping physical storage.");
         return -1;
     }
 
@@ -1941,7 +1987,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
         return -1;
     std::unique_ptr<openswmm::io::AtomicOutputFile> output;
     if (!opts.stream)
-        output = std::make_unique<openswmm::io::AtomicOutputFile>(openswmm::io::utf8_path(physical));
+        output =
+            std::make_unique<openswmm::io::AtomicOutputFile>(openswmm::io::utf8_path(physical));
     FILE* f = opts.stream ? opts.stream : output->stream();
     if (!f) {
         note(output->error());
@@ -2163,42 +2210,10 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
         // Preserve finite-volume settings in native files even while another
         // routing method is selected; the keys remain inert until FV is active.
         if (!swmm5) {
-            static const char* sRiemann[] = {"HLL", "HLLC"};
-            static const char* sLimiter[] = {"MINMOD", "VANLEER", "SUPERBEE"};
-            static const char* sScalar[] = {"UPWIND", "MUSCL", "QUICKEST_ULTIMATE"};
-            static const char* sTime[] = {"EULER", "RK2"};
-            static const char* sBackend[] = {"CPU", "AUTO", "OMP", "CUDA", "HIP", "SYCL"};
-            const auto& fvo = o.fv;
-            std::fprintf(f, "%-20s %.17g\n", "FV_CELL_LENGTH", fvo.cell_length);
-            std::fprintf(f, "%-20s %d\n", "FV_MIN_CELLS", fvo.min_cells);
-            std::fprintf(f, "%-20s %.17g\n", "FV_CFL", fvo.cfl);
-            std::fprintf(f, "%-20s %s\n", "FV_RIEMANN", sRiemann[static_cast<int>(fvo.riemann)]);
-            std::fprintf(f, "%-20s %d\n", "FV_ORDER", fvo.order);
-            std::fprintf(f, "%-20s %s\n", "FV_LIMITER", sLimiter[static_cast<int>(fvo.limiter)]);
-            std::fprintf(f, "%-20s %s\n", "FV_SCALAR_SCHEME",
-                         sScalar[static_cast<int>(fvo.scalar_scheme)]);
-            std::fprintf(f, "%-20s %s\n", "FV_TIME_INTEGRATION",
-                         sTime[static_cast<int>(fvo.time_integration)]);
-            std::fprintf(f, "%-20s %.17g\n", "FV_SLOT_CELERITY", fvo.slot_celerity);
-            if (fvo.pressurized_implicit)
-                std::fprintf(f, "%-20s %s\n", "FV_PRESSURIZED_IMPLICIT", "YES");
-            if (fvo.node_feedback_dt) // non-default only
-                std::fprintf(f, "%-20s %s\n", "FV_NODE_FEEDBACK_DT", "YES");
-            if (fvo.pressure_closure == 1) // issue #156: non-default only
-                std::fprintf(f, "%-20s %s\n", "FV_PRESSURE_CLOSURE", "TPA");
-            if (fvo.dispersion > 0.0)
-                std::fprintf(f, "%-20s %.17g\n", "FV_DISPERSION", fvo.dispersion);
-            if (fvo.structure_coupling != fv::StructureCoupling::SUBSTEP)
-                std::fprintf(f, "%-20s %s\n", "FV_STRUCTURE_COUPLING", "ROUTING_STEP");
-            if (!fvo.compaction)
-                std::fprintf(f, "%-20s %s\n", "FV_COMPACTION", "NO");
-            std::fprintf(f, "%-20s %s\n", "FV_BACKEND", sBackend[static_cast<int>(fvo.backend)]);
-            std::fprintf(f, "%-20s %ld\n", "FV_MIN_PARALLEL_CELLS", fvo.min_parallel_cells);
-            if (!fvo.lts)
-                std::fprintf(f, "%-20s %s\n", "FV_LTS", "NO");
-            std::fprintf(f, "%-20s %d\n", "FV_LTS_MAX_TIERS", fvo.lts_max_tiers);
-            if (fvo.cfl_census_interval != 1)
-                std::fprintf(f, "%-20s %d\n", "FV_CFL_CENSUS_INTERVAL", fvo.cfl_census_interval);
+            // One list for this file and the GeoPackage options table
+            // (FvOptionRows.hpp), so neither format can drop a key.
+            for (const auto& [key, value] : fvOptionRows(o))
+                std::fprintf(f, "%-20s %s\n", key.c_str(), value.c_str());
         }
         // The spatial frame is the only CRS store a GeoPackage open fills, so
         // fall back to it — otherwise a .gpkg model saved as .inp loses its CRS.
@@ -2240,13 +2255,16 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             // keeps only the first value token.
             if (kv.first.rfind("GWF:", 0) == 0)
                 continue;
-            if (swmm5 && kv.first.starts_with("IO_")) continue;
+            if (swmm5 && kv.first.starts_with("IO_"))
+                continue;
             if (kv.first.starts_with("IO_")) {
                 std::string value = kv.second;
                 if (kv.first.ends_with("_PATH") && !value.empty()) {
                     if (!io::isAbsolutePath(value))
-                        value = io::path_utf8(io::utf8_path(ctx.inp_file_path).parent_path() / io::utf8_path(value));
-                    if (!force_abs_paths && !dst_dir.empty()) value = io::makeRelative(value, dst_dir).path;
+                        value = io::path_utf8(io::utf8_path(ctx.inp_file_path).parent_path() /
+                                              io::utf8_path(value));
+                    if (!force_abs_paths && !dst_dir.empty())
+                        value = io::makeRelative(value, dst_dir).path;
                 }
                 std::fprintf(f, "%-20s %s\n", kv.first.c_str(), quote_argument(value).c_str());
             } else if (!swmm5 || !kv.first.starts_with("FV_"))
@@ -2510,8 +2528,7 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
 
         if (has_adj) {
             sec(f, "ADJUSTMENTS");
-            auto write12 = [&](const char* key, const double* arr,
-                               const char* format = " %.17g") {
+            auto write12 = [&](const char* key, const double* arr, const char* format = " %.17g") {
                 std::fprintf(f, "%-12s", key);
                 for (int i = 0; i < 12; ++i)
                     std::fprintf(f, format, arr[i]);
@@ -2609,14 +2626,15 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                      std::to_string(sf) + " dropped (stock SWMM 5 has no such column)");
                 sf = 1.0;
             }
-            if (ts >= 0) {
+            if (ctx.gages.source[u] == RainSource::TIMESERIES && ts >= 0) {
                 std::fprintf(f, "%-16s %-12s %-8s     %.17g     TIMESERIES %s",
                              ctx.gage_names.name_of(j).c_str(), fmt, gsb, ctx.gages.snow_factor[u],
                              tN(ctx, ts));
                 if (sf != 1.0)
                     std::fprintf(f, " %.17g", sf);
                 std::fprintf(f, "\n");
-            } else if (!ctx.gages.file_path[u].empty()) {
+            } else if (ctx.gages.source[u] == RainSource::FILE_RAIN &&
+                       !ctx.gages.file_path[u].empty()) {
                 const std::string tok =
                     emit_path_token(ctx.gages.file_path[u], dst_dir, force_abs_paths, warnings);
                 if (ctx.gages.file_format[u] == RainFileFormat::USER_CSV) {
@@ -2809,8 +2827,7 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
         for (int j = 0; j < ctx.aquifers.count(); ++j) {
             auto u = static_cast<size_t>(j);
             std::fprintf(
-                f,
-                "%-16s %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g",
+                f, "%-16s %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g %.17g",
                 ctx.aquifers.names[u].c_str(), ctx.aquifers.porosity[u],
                 ctx.aquifers.wilting_point[u], ctx.aquifers.field_capacity[u],
                 ctx.aquifers.conductivity[u], ctx.aquifers.conduct_slope[u],
@@ -2866,14 +2883,13 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                                             "\": receiving node unresolved; row omitted");
                     continue;
                 }
-                std::fprintf(
-                    f,
-                    "%-16s %-16s %-16s %.17g %.17g %.17g %.17g %.17g %.17g %.17g",
-                    ctx.subcatch_names.name_of(s).c_str(),
-                    ctx.aquifers.names[static_cast<size_t>(aq)].c_str(),
-                    nN(ctx, ctx.subcatches.gw_node[u]), ctx.subcatches.gw_surf_elev[u],
-                    ctx.subcatches.gw_a1[u], ctx.subcatches.gw_b1[u], ctx.subcatches.gw_a2[u],
-                    ctx.subcatches.gw_b2[u], ctx.subcatches.gw_a3[u], ctx.subcatches.gw_tw[u]);
+                std::fprintf(f, "%-16s %-16s %-16s %.17g %.17g %.17g %.17g %.17g %.17g %.17g",
+                             ctx.subcatch_names.name_of(s).c_str(),
+                             ctx.aquifers.names[static_cast<size_t>(aq)].c_str(),
+                             nN(ctx, ctx.subcatches.gw_node[u]), ctx.subcatches.gw_surf_elev[u],
+                             ctx.subcatches.gw_a1[u], ctx.subcatches.gw_b1[u],
+                             ctx.subcatches.gw_a2[u], ctx.subcatches.gw_b2[u],
+                             ctx.subcatches.gw_a3[u], ctx.subcatches.gw_tw[u]);
                 // Optional Egwt Ebot Wgw Umc: legacy reads `*` (or absence) as MISSING —
                 // the node invert / the aquifer's values — so a missing field is written
                 // as `*`, and only as far as the last field actually given.
@@ -3024,27 +3040,21 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                     std::fprintf(f, "\n");
                 }
             }
-            // PAVEMENT (6 params)
+            // PAVEMENT
             if (uj < ctx.lid_controls.pavement.size()) {
                 const auto& p = ctx.lid_controls.pavement[uj];
-                bool has = false;
-                for (int k = 0; k < 6; ++k)
-                    if (p[k] != 0.0) {
-                        has = true;
-                        break;
-                    }
-                if (has) {
+                if (std::any_of(p.begin(), p.end(), [](double v) { return v != 0.0; })) {
                     std::fprintf(f, "%-16s PAVEMENT   ", name);
-                    for (int k = 0; k < 6; ++k)
-                        std::fprintf(f, " %.17g", p[k]);
+                    for (double value : p)
+                        std::fprintf(f, " %.17g", value);
                     std::fprintf(f, "\n");
                 }
             }
-            // STORAGE (4 params)
+            // STORAGE (4 params, then YES for a covered rain barrel)
             if (uj < ctx.lid_controls.storage.size()) {
                 const auto& p = ctx.lid_controls.storage[uj];
                 bool has = false;
-                for (int k = 0; k < 4; ++k)
+                for (int k = 0; k < 5; ++k)
                     if (p[k] != 0.0) {
                         has = true;
                         break;
@@ -3053,13 +3063,16 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                     std::fprintf(f, "%-16s STORAGE    ", name);
                     for (int k = 0; k < 4; ++k)
                         std::fprintf(f, " %.17g", p[k]);
+                    if (p[4] != 0.0)
+                        std::fprintf(f, " YES");
                     std::fprintf(f, "\n");
                 }
             }
             // DRAIN (6 params)
             if (uj < ctx.lid_controls.drain.size()) {
                 const auto& p = ctx.lid_controls.drain[uj];
-                bool has = uj < ctx.lid_controls.drain_curve.size() && !ctx.lid_controls.drain_curve[uj].empty();
+                bool has = uj < ctx.lid_controls.drain_curve.size() &&
+                           !ctx.lid_controls.drain_curve[uj].empty();
                 for (int k = 0; k < 6; ++k)
                     if (p[k] != 0.0) {
                         has = true;
@@ -3069,7 +3082,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                     std::fprintf(f, "%-16s DRAIN      ", name);
                     for (int k = 0; k < 6; ++k)
                         std::fprintf(f, " %.17g", p[k]);
-                    if (uj < ctx.lid_controls.drain_curve.size() && !ctx.lid_controls.drain_curve[uj].empty())
+                    if (uj < ctx.lid_controls.drain_curve.size() &&
+                        !ctx.lid_controls.drain_curve[uj].empty())
                         std::fprintf(f, " %s", ctx.lid_controls.drain_curve[uj].c_str());
                     std::fprintf(f, "\n");
                 }
@@ -3223,8 +3237,9 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
     // ordinary junctions (no [VIRTUAL_JUNCTIONS] / [INLET_JUNCTIONS] in 5.x).
     if (hasRegularJunction(ctx) || (swmm5 && (hasVirtualJunction(ctx) || hasInletJunction(ctx)))) {
         sec(f, "JUNCTIONS");
-        const bool has_chamber = std::any_of(ctx.nodes.storage_area.begin(), ctx.nodes.storage_area.end(),
-                                             [](double area) { return area > 0.0; });
+        const bool has_chamber =
+            std::any_of(ctx.nodes.storage_area.begin(), ctx.nodes.storage_area.end(),
+                        [](double area) { return area > 0.0; });
         std::fprintf(f, ";;%-16s %-12s %-12s %-12s %-12s %-12s%s\n", "Name", "Elev", "MaxDepth",
                      "InitDepth", "SurDepth", "Aponded", has_chamber ? " StorageArea" : "");
         std::fprintf(f, ";;%-16s %-12s %-12s %-12s %-12s %-12s\n", "----------------",
@@ -3325,7 +3340,7 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 (u < ctx.nodes.rim_depth.size()) ? ctx.nodes.rim_depth[u] : 0.0,
                 ctx.inlets.names[static_cast<size_t>(ctx.inlet_usages.design_index[ur])].c_str(),
                 ctx.node_names.name_of(ctx.inlet_usages.node_index[ur]).c_str(),
-                ctx.inlet_usages.num_inlets[ur], (1.0 - ctx.inlet_usages.clog_factor[ur]) * 100.0,
+                ctx.inlet_usages.num_inlets[ur], ctx.inlet_usages.pct_clogged[ur],
                 ctx.inlet_usages.flow_limit[ur], ctx.inlet_usages.local_depress[ur],
                 ctx.inlet_usages.local_width[ur], kInletPlacementWords[pl]);
         }
@@ -3453,8 +3468,7 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 double maxd = (drow >= 0) ? D.max_depth[static_cast<size_t>(drow)] : 0.0;
                 // Legacy column order: qMin dhMax cWeir (node.c:1112)
                 std::fprintf(
-                    f,
-                    "%-16s %.17g %-16s WEIR     %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n",
+                    f, "%-16s %.17g %-16s WEIR     %.17g %.17g %.17g %.17g %.17g %.17g %.17g\n",
                     ctx.node_names.name_of(j).c_str(), ctx.nodes.invert_elev[u], divLinkName,
                     cutoff, maxd, cd, ctx.nodes.full_depth[u], ctx.nodes.init_depth[u],
                     ctx.nodes.sur_depth[u], ctx.nodes.ponded_area[u]);
@@ -3519,7 +3533,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 const double ksat = (srow >= 0) ? S.exfil_ksat[static_cast<size_t>(srow)] : 0.0;
                 std::fprintf(f, " %.17g %.17g", ctx.nodes.sur_depth[u], fevap);
                 if (ksat != 0.0)
-                    std::fprintf(f, " %.17g %.17g %.17g", S.exfil_suction[static_cast<size_t>(srow)], ksat,
+                    std::fprintf(f, " %.17g %.17g %.17g",
+                                 S.exfil_suction[static_cast<size_t>(srow)], ksat,
                                  S.exfil_imd[static_cast<size_t>(srow)]);
                 std::fprintf(f, "\n");
             }
@@ -3898,7 +3913,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             int nsta = static_cast<int>(ctx.transects.stations[ut].size());
             if (swmm5 && (ctx.transects.x_left_encroachment[ut] != 0.0 ||
                           ctx.transects.x_right_encroachment[ut] != 0.0))
-                note("Transect " + ctx.transects.names[ut] + ": encroachment stations omitted (SWMM 5.x profile)");
+                note("Transect " + ctx.transects.names[ut] +
+                     ": encroachment stations omitted (SWMM 5.x profile)");
             // Native X1 uses the two legacy placeholders for encroachment stations.
             // X1 layout per EPA SWMM 5 (transect.c::setParams):
             //   X1 Name Nsta Xleft Xright 0 0 Lfactor Xfactor Yfactor
@@ -3910,8 +3926,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                          ctx.transects.x_right_bank[ut],
                          swmm5 ? 0.0 : ctx.transects.x_left_encroachment[ut],
                          swmm5 ? 0.0 : ctx.transects.x_right_encroachment[ut],
-                         ctx.transects.length_factor[ut],
-                         ctx.transects.x_factor[ut], ctx.transects.y_factor[ut]);
+                         ctx.transects.length_factor[ut], ctx.transects.x_factor[ut],
+                         ctx.transects.y_factor[ut]);
             // Full precision on the GR pairs: they are token-parsed on both engines
             // (column width is not load-bearing) and the former four-decimal format rounded >4-dp
             // stations/elevations on every save. Matches the [XSECTIONS] precedent.
@@ -3935,12 +3951,12 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                      "Sback", "nBack");
         for (int j = 0; j < ctx.streets.count(); ++j) {
             auto u = static_cast<size_t>(j);
-            std::fprintf(
-                f, "%-16s %.17g %.17g %.17g %.17g %.17g %.17g %8d %.17g %.17g %.17g\n",
-                ctx.streets.names[u].c_str(), ctx.streets.t_crown[u], ctx.streets.h_curb[u],
-                ctx.streets.sx[u], ctx.streets.n_road[u], ctx.streets.gutter_depres[u],
-                ctx.streets.gutter_width[u], ctx.streets.sides[u], ctx.streets.back_width[u],
-                ctx.streets.back_slope[u], ctx.streets.back_n[u]);
+            std::fprintf(f, "%-16s %.17g %.17g %.17g %.17g %.17g %.17g %8d %.17g %.17g %.17g\n",
+                         ctx.streets.names[u].c_str(), ctx.streets.t_crown[u],
+                         ctx.streets.h_curb[u], ctx.streets.sx[u], ctx.streets.n_road[u],
+                         ctx.streets.gutter_depres[u], ctx.streets.gutter_width[u],
+                         ctx.streets.sides[u], ctx.streets.back_width[u], ctx.streets.back_slope[u],
+                         ctx.streets.back_n[u]);
         }
     }
 
@@ -3996,7 +4012,7 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
     // Grammar: Link Inlet Node #Inlets %Clog Qmax aLocal wLocal Placement
     // Parsed into ctx.inlet_usages but previously never written, so every
     // inlet-to-link assignment was lost on save and [STREETS]/[INLETS] became
-    // inert. clog_factor is stored as 1 - pctClogged/100 (InfraHandler).
+    // inert. pct_clogged is kept as authored, so %Clog is written unchanged.
     // Node-hosted rows belong to [INLET_JUNCTIONS] and are skipped here.
     bool anyLinkUsage = false;
     for (int j = 0; j < ctx.inlet_usages.count(); ++j)
@@ -4050,9 +4066,9 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                          ctx.link_names.name_of(li).c_str(),
                          ctx.inlets.names[static_cast<size_t>(di)].c_str(),
                          ctx.node_names.name_of(ni).c_str(), ctx.inlet_usages.num_inlets[u],
-                         (1.0 - ctx.inlet_usages.clog_factor[u]) * 100.0,
-                         ctx.inlet_usages.flow_limit[u], ctx.inlet_usages.local_depress[u],
-                         ctx.inlet_usages.local_width[u], kPlacement[pl]);
+                         ctx.inlet_usages.pct_clogged[u], ctx.inlet_usages.flow_limit[u],
+                         ctx.inlet_usages.local_depress[u], ctx.inlet_usages.local_width[u],
+                         kPlacement[pl]);
         }
     }
 
@@ -4118,16 +4134,17 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             if (ctx.pollutants.units[u] == MassUnits::COUNTS_PER_L)
                 un = "#/L";
             std::fprintf(
-                f, "%-16s %-8s %.17g %.17g %.17g %.17g %-10s %-16s %.17g %.17g %.17g",
-                pN(ctx, p), un, ctx.pollutants.c_rain[u], ctx.pollutants.c_gw[u],
-                ctx.pollutants.c_rdii[u], ctx.pollutants.k_decay[u] * constants::SEC_PER_DAY,
+                f, "%-16s %-8s %.17g %.17g %.17g %.17g %-10s %-16s %.17g %.17g %.17g", pN(ctx, p),
+                un, ctx.pollutants.c_rain[u], ctx.pollutants.c_gw[u], ctx.pollutants.c_rdii[u],
+                ctx.pollutants.k_decay[u] * constants::SEC_PER_DAY,
                 ctx.pollutants.snow_only[u] ? "YES" : "NO",
                 ctx.pollutants.co_pollut[u] >= 0 ? pN(ctx, ctx.pollutants.co_pollut[u]) : "*",
                 ctx.pollutants.co_frac[u], ctx.pollutants.c_dwf[u], ctx.pollutants.init_conc[u]);
             if (!swmm5)
                 std::fprintf(f, " %.17g", ctx.pollutants.mwt[u]);
             else if (ctx.pollutants.mwt[u] != 1.0)
-                note("Pollutant " + ctx.pollutant_names.name_of(p) + ": molecular weight omitted (SWMM 5.x profile)");
+                note("Pollutant " + ctx.pollutant_names.name_of(p) +
+                     ": molecular weight omitted (SWMM 5.x profile)");
             std::fprintf(f, "\n");
         }
     }
@@ -4238,11 +4255,22 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 int ft = ctx.buildup.func_type[idx];
                 if (ft == 0)
                     continue;
-                std::fprintf(f, "%-16s %-16s %-10s %.17g %.17g %.17g %-8s\n",
-                             ctx.landuse_names.name_of(lu).c_str(), pN(ctx, p),
-                             (ft >= 0 && ft <= 4) ? buNames[ft] : "NONE", ctx.buildup.coeff1[idx],
-                             ctx.buildup.coeff2[idx], ctx.buildup.coeff3[idx],
-                             ctx.buildup.normalizer[idx] == 0 ? "AREA" : "CURB");
+                if (ft == 4) {
+                    const int ti = static_cast<int>(ctx.buildup.coeff3[idx]);
+                    const auto token =
+                        ti >= 0 && ti < ctx.n_tables() ? ctx.tables[ti].id : std::string("*");
+                    std::fprintf(f, "%-16s %-16s EXT %.17g %.17g %s %s\n",
+                                 ctx.landuse_names.name_of(lu).c_str(), pN(ctx, p),
+                                 ctx.buildup.coeff1[idx], ctx.buildup.coeff2[idx], token.c_str(),
+                                 ctx.buildup.normalizer[idx] == 0 ? "AREA" : "CURB");
+                } else {
+                    std::fprintf(f, "%-16s %-16s %-10s %.17g %.17g %.17g %-8s\n",
+                                 ctx.landuse_names.name_of(lu).c_str(), pN(ctx, p),
+                                 (ft >= 0 && ft <= 4) ? buNames[ft] : "NONE",
+                                 ctx.buildup.coeff1[idx], ctx.buildup.coeff2[idx],
+                                 ctx.buildup.coeff3[idx],
+                                 ctx.buildup.normalizer[idx] == 0 ? "AREA" : "CURB");
+                }
             }
         }
         for (int lu = 0; lu < msxs.n_landuses; ++lu) {
@@ -4488,11 +4516,10 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
         static const char* decayResp[] = {"SHORT", "MEDIUM", "LONG"};
         for (const auto& e : ctx.rdii_decay.entries) {
             const char* r = (e.response >= 0 && e.response <= 2) ? decayResp[e.response] : "SHORT";
-            std::fprintf(f, "%-16s %-8s %.17g %.17g %.17g %.17g %.17g %.17g",
-                         e.uh_name.c_str(), r, e.k_dep, e.k_0, e.k_T, e.T_ref, e.theta_rec,
-                         e.T_freeze);
-            if (e.snow_on)
-                std::fprintf(f, " SNOW %.17g %.17g", e.snow_T, e.snow_ddf);
+            std::fprintf(f, "%-16s %-8s %.17g %.17g %.17g %.17g %.17g %.17g", e.uh_name.c_str(), r,
+                         e.k_dep, e.k_0, e.k_T, e.T_ref, e.theta_rec, e.T_freeze);
+            // Retain inactive authoring parameters without enabling the snow law.
+            std::fprintf(f, " %s %.17g %.17g", e.snow_on ? "SNOW" : "NOSNOW", e.snow_T, e.snow_ddf);
             std::fprintf(f, "\n");
         }
     }
@@ -4580,7 +4607,7 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                         // 24:00 and not the truncated-then-rounded "23:60".
                         const double xv = tb.x[k] - tb.rel_anchor;
                         char elapsed[64];
-                        fmt_elapsed(elapsed, xv * 86400.0, tb.x[k], true);
+                        fmt_elapsed(elapsed, xv * constants::SEC_PER_DAY, tb.x[k], true);
                         std::fprintf(f, "%-16s %s %.17g\n", tN(ctx, t), elapsed, tb.y[k]);
                     } else {
                         fmt_date(dateBuf, tb.x[k]);
@@ -4632,8 +4659,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 // geometry or the pump's operating point, and the former fixed-decimal format rounded both
                 // on every save.
                 for (size_t k = 0; k < tb.x.size(); ++k)
-                    std::fprintf(f, "%-16s %-12s %.17g %.17g\n", tN(ctx, t),
-                                 (k == 0 ? lbl : ""), tb.x[k], tb.y[k]);
+                    std::fprintf(f, "%-16s %-12s %.17g %.17g\n", tN(ctx, t), (k == 0 ? lbl : ""),
+                                 tb.x[k], tb.y[k]);
             }
         }
     }
@@ -4713,8 +4740,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 const auto& vx = ctx.spatial.link_vertices_x[u];
                 const auto& vy = ctx.spatial.link_vertices_y[u];
                 for (size_t k = 0; k < vx.size(); ++k)
-                    std::fprintf(f, "%-16s %.17g %.17g\n", ctx.link_names.name_of(j).c_str(),
-                                 vx[k], vy[k]);
+                    std::fprintf(f, "%-16s %.17g %.17g\n", ctx.link_names.name_of(j).c_str(), vx[k],
+                                 vy[k]);
             }
         }
 
@@ -4734,8 +4761,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 const auto& px = ctx.spatial.subcatch_polygon_x[u];
                 const auto& py = ctx.spatial.subcatch_polygon_y[u];
                 for (size_t k = 0; k < px.size(); ++k)
-                    std::fprintf(f, "%-16s %.17g %.17g\n",
-                                 ctx.subcatch_names.name_of(j).c_str(), px[k], py[k]);
+                    std::fprintf(f, "%-16s %.17g %.17g\n", ctx.subcatch_names.name_of(j).c_str(),
+                                 px[k], py[k]);
             }
         }
 
@@ -4811,6 +4838,38 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
         }
     }
 
+    // [FROZEN_GROUND] and [2D_FROZEN_GROUND]
+    if (swmm5 && (!ctx.frozen_ground.rows.empty() || !ctx.frozen_ground.mesh_rows.empty()))
+        note("[FROZEN_GROUND] / [2D_FROZEN_GROUND] omitted (SWMM 5.x profile)");
+    if (!swmm5) {
+        const auto frozen = [&](const char* tag, const auto& rows) {
+            if (rows.empty())
+                return;
+            sec(f, tag);
+            std::fprintf(f, ";;%-14s %-10s %-12s %-12s %-12s %-8s %-9s %-8s %-8s %-16s %s\n",
+                         "Subcatchment", "Thickness", "Conductivity", "HeatCapacity",
+                         "WaterContent", "DeepTemp", "DeepDepth", "InitTemp", "Exponent",
+                         "SnowConductivity", "SnowDensity");
+            for (const auto& [name, r] : rows) {
+                std::fprintf(f, "%-16s", name.c_str());
+                for (double v :
+                     {r.thickness, r.conductivity, r.heat_capacity, r.water_content, r.deep_temp,
+                      r.deep_depth, r.init_temp, r.exponent, r.snow_conductivity, r.snow_density}) {
+                    char b[40]; // shortest form that reads back to exactly v
+                    for (int prec = 15; prec <= 17; ++prec) {
+                        std::snprintf(b, sizeof(b), "%.*g", prec, v);
+                        if (std::strtod(b, nullptr) == v)
+                            break;
+                    }
+                    std::fprintf(f, " %s", b);
+                }
+                std::fprintf(f, "\n");
+            }
+        };
+        frozen("FROZEN_GROUND", ctx.frozen_ground.rows);
+        frozen("2D_FROZEN_GROUND", ctx.frozen_ground.mesh_rows);
+    }
+
     // [USER_FLAGS]
     if (swmm5 && ctx.user_flags.def_count() > 0)
         note("[USER_FLAGS] / [USER_FLAG_VALUES] omitted (SWMM 5.x profile)");
@@ -4847,6 +4906,13 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                      "Value");
         std::fprintf(f, ";;%-14s %-16s %-20s\n", "--------------", "----------------",
                      "--------------------");
+        // Sorted by object type, object name and flag name (ASCII case-insensitive), so the
+        // saved order does not depend on the value map's hash order.
+        struct FlagRow {
+            std::string type, object, flag;
+            const UserFlagValue* value;
+        };
+        std::vector<FlagRow> rows;
         for (const auto& kv : ctx.user_flags.all_values()) {
             const auto& k = kv.first;
             auto p1 = k.find(':');
@@ -4855,9 +4921,24 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             auto p2 = k.find(':', p1 + 1);
             if (p2 == std::string::npos)
                 continue;
-            std::fprintf(f, "%-14s %-16s %-20s ", k.substr(0, p1).c_str(),
-                         k.substr(p1 + 1, p2 - p1 - 1).c_str(), k.substr(p2 + 1).c_str());
-            const auto& v = kv.second;
+            rows.push_back(
+                {k.substr(0, p1), k.substr(p1 + 1, p2 - p1 - 1), k.substr(p2 + 1), &kv.second});
+        }
+        const auto ci_less = [](const std::string& a, const std::string& b) {
+            return std::lexicographical_compare(
+                a.begin(), a.end(), b.begin(), b.end(),
+                [](char x, char y) { return ci_upper(x) < ci_upper(y); });
+        };
+        std::sort(rows.begin(), rows.end(), [&](const FlagRow& a, const FlagRow& b) {
+            if (!ieq(a.type, b.type))
+                return ci_less(a.type, b.type);
+            if (!ieq(a.object, b.object))
+                return ci_less(a.object, b.object);
+            return ci_less(a.flag, b.flag);
+        });
+        for (const auto& r : rows) {
+            std::fprintf(f, "%-14s %-16s %-20s ", r.type.c_str(), r.object.c_str(), r.flag.c_str());
+            const auto& v = *r.value;
             if (std::holds_alternative<bool>(v))
                 std::fprintf(f, "%s\n", std::get<bool>(v) ? "YES" : "NO");
             else if (std::holds_alternative<int>(v))
@@ -4937,6 +5018,51 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
         }
     }
 
+    // [RESTART] — saved state to start from, and where this run records its
+    // own. SWMM 5 has no counterpart, so a 5.x export leaves it out.
+    if (swmm5 && ctx.restart.has_any())
+        note("[RESTART] omitted (SWMM 5.x profile)");
+    if (!swmm5 && ctx.restart.has_any()) {
+        const auto& r = ctx.restart;
+        sec(f, "RESTART");
+        std::fprintf(f, ";;%-19s %s\n", "Key", "Value");
+        if (!r.source_file.empty())
+            std::fprintf(
+                f, "%-21s \"%s\"\n", "SOURCE_FILE",
+                emit_path_token(r.source_file, dst_dir, force_abs_paths, warnings).c_str());
+        if (!r.source_run.empty())
+            std::fprintf(f, "%-21s %s\n", "SOURCE_RUN", r.source_run.c_str());
+        if (!r.source_record.empty())
+            std::fprintf(f, "%-21s %s\n", "SOURCE_RECORD", r.source_record.c_str());
+        if (!r.source_file.empty() || r.mode != RestartMode::INITIAL_CONDITIONS)
+            std::fprintf(f, "%-21s %s\n", "MODE",
+                         r.mode == RestartMode::CONTINUE ? "CONTINUE" : "INITIAL_CONDITIONS");
+        if (!r.record_file.empty())
+            std::fprintf(
+                f, "%-21s \"%s\"\n", "RECORD_FILE",
+                emit_path_token(r.record_file, dst_dir, force_abs_paths, warnings).c_str());
+        if (r.record_format != RestartFormat::NONE)
+            std::fprintf(f, "%-21s %s\n", "RECORD_FORMAT",
+                         r.record_format == RestartFormat::HDF5 ? "HDF5" : "GEOPACKAGE");
+        for (const double at : r.record_at) {
+            if (at <= 0.0) {
+                std::fprintf(f, "%-21s END\n", "RECORD_AT");
+                continue;
+            }
+            char date_buf[16], time_buf[16];
+            fmt_date(date_buf, at);
+            fmt_time(time_buf, at);
+            std::fprintf(f, "%-21s %s %s\n", "RECORD_AT", date_buf, time_buf);
+        }
+        if (r.record_every > 0.0) {
+            const long total = std::lround(r.record_every);
+            std::fprintf(f, "%-21s %02ld:%02ld:%02ld\n", "RECORD_EVERY", total / 3600,
+                         (total / 60) % 60, total % 60);
+        }
+        if (r.record_continuation)
+            std::fprintf(f, "%-21s YES\n", "RECORD_CONTINUATION");
+    }
+
     // [PLUGINS]
     if (swmm5 && !ctx.plugin_specs.empty())
         note("[PLUGINS] omitted (SWMM 5.x profile)");
@@ -4972,7 +5098,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                     emit_path_token(pc.config_path, dst_dir, force_abs_paths, warnings);
                 std::fprintf(f, " config=\"%s\"", cfg.c_str());
 
-                if (!opts.skip_component_files && !writeComponentConfig(ctx, pc, cfg, dst_dir, warnings, opts))
+                if (!opts.skip_component_files &&
+                    !writeComponentConfig(ctx, pc, cfg, dst_dir, warnings, opts))
                     return -1;
             }
             for (const auto& a : pc.args)
@@ -4993,7 +5120,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 continue;
             }
             sec(f, section.first.c_str());
-            for (const auto& line : section.second) std::fprintf(f, "%s\n", line.c_str());
+            for (const auto& line : section.second)
+                std::fprintf(f, "%s\n", line.c_str());
         }
     }
 
@@ -5028,7 +5156,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
     return 0;
 }
 
-std::string modelText(const SimulationContext& ctx, const std::string& anchor, bool internal_units) {
+std::string modelText(const SimulationContext& ctx, const std::string& anchor,
+                      bool internal_units) {
     std::unique_ptr<FILE, decltype(&std::fclose)> file(std::tmpfile(), &std::fclose);
     if (!file)
         throw std::runtime_error("Cannot create native model serialization stream");
@@ -5036,15 +5165,16 @@ std::string modelText(const SimulationContext& ctx, const std::string& anchor, b
     // a copy in that case; ordinary API models avoid this extra allocation.
     std::unique_ptr<SimulationContext> completed;
     const bool sparse = ctx.nodes.comments.size() < std::size_t(ctx.n_nodes()) ||
-        ctx.links.direction.size() < std::size_t(ctx.n_links()) ||
-        ctx.subcatches.snowpack_name.size() < std::size_t(ctx.n_subcatches()) ||
-        ctx.gages.scale_factor.size() < std::size_t(ctx.gage_names.size()) ||
-        ctx.pollutants.mwt.size() < std::size_t(ctx.n_pollutants());
+                        ctx.links.direction.size() < std::size_t(ctx.n_links()) ||
+                        ctx.subcatches.snowpack_name.size() < std::size_t(ctx.n_subcatches()) ||
+                        ctx.gages.scale_factor.size() < std::size_t(ctx.gage_names.size()) ||
+                        ctx.pollutants.mwt.size() < std::size_t(ctx.n_pollutants());
     if (sparse) {
         completed = std::make_unique<SimulationContext>(ctx);
         auto grow = [](auto& store, auto& primary, int count) {
             auto values = std::move(primary);
-            primary.clear(); store.grow_to(count);
+            primary.clear();
+            store.grow_to(count);
             std::copy_n(values.begin(), std::min(values.size(), primary.size()), primary.begin());
         };
         grow(completed->nodes, completed->nodes.type, ctx.n_nodes());
@@ -5060,8 +5190,10 @@ std::string modelText(const SimulationContext& ctx, const std::string& anchor, b
     options.internal_units = internal_units;
     options.skip_component_files = true;
     std::vector<std::string> warnings;
-    if (writeInpFile(completed ? *completed : ctx, anchor, &warnings, options) != 0 || std::fflush(file.get()) != 0)
-        throw std::runtime_error(warnings.empty() ? "Cannot serialize native model" : warnings.back());
+    if (writeInpFile(completed ? *completed : ctx, anchor, &warnings, options) != 0 ||
+        std::fflush(file.get()) != 0)
+        throw std::runtime_error(warnings.empty() ? "Cannot serialize native model"
+                                                  : warnings.back());
     std::rewind(file.get());
     std::string text;
     char buffer[16384];

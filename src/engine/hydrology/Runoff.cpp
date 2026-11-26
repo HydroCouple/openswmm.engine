@@ -122,11 +122,12 @@ void RunoffSoA::computeAlpha() {
             // i.e. divide by area BEFORE multiplying sqrt(slope), and divide by N
             // as a separate final step — do NOT fold (N*area) into one denominator
             // (that reassociation differs by ~1 ULP and biases every pow() output).
-            alpha_imperv[ui] = (n_imperv[ui] > 0.0 && area_imperv > 0.0)
-                                   ? PHI * width[ui] / area_imperv * sq_slope / n_imperv[ui]
-                                   : 0.0;
+            alpha_imperv[ui] =
+                (n_imperv[ui] > 0.0 && area_imperv > 0.0)
+                    ? constants::PHI * width[ui] / area_imperv * sq_slope / n_imperv[ui]
+                    : 0.0;
             alpha_perv[ui] = (n_perv[ui] > 0.0 && area_perv > 0.0)
-                                 ? PHI * width[ui] / area_perv * sq_slope / n_perv[ui]
+                                 ? constants::PHI * width[ui] / area_perv * sq_slope / n_perv[ui]
                                  : 0.0;
         }
     }
@@ -162,14 +163,16 @@ void RunoffSolver::updatePondedDepth(double& depth, double inflow, double alpha,
             double captured_alpha = alpha;
             double captured_dStore = dStore;
 
-            ode::integrate(&depth, 1, 0.0, tx, ODETOL, tx,
-                           [captured_inflow, captured_alpha,
-                            captured_dStore](double /*t*/, const double* d, double* dddt) {
-                               double rx = *d - captured_dStore;
-                               double outflow =
-                                   (rx > 0.0) ? captured_alpha * std::pow(rx, MEXP) : 0.0;
-                               *dddt = captured_inflow - outflow;
-                           });
+            // integrateScalar: the same Cash-Karp arithmetic as integrate()
+            // with one equation, without a std::function or workspace arrays.
+            ode::integrateScalar(&depth, 0.0, tx, ODETOL, tx,
+                                 [captured_inflow, captured_alpha,
+                                  captured_dStore](double /*t*/, const double* d, double* dddt) {
+                                     double rx = *d - captured_dStore;
+                                     double outflow =
+                                         (rx > 0.0) ? captured_alpha * std::pow(rx, MEXP) : 0.0;
+                                     *dddt = captured_inflow - outflow;
+                                 });
         } else {
             tx = std::max(tx, 0.0);
             depth += inflow * tx;
@@ -285,7 +288,14 @@ double RunoffSolver::nativeInfilFullLid(SimulationContext& ctx, int i, double dt
     const double rain = ctx.subcatches.rainfall[ui];
     const double runon = ctx.subcatches.runon_rate[ui]; // legacy Subcatch.runon
     const double depth = soa_.depth_perv[ui];
-    return infilGetInfil(ctx, i, rain, runon, depth, dt, infil_factor_used_[ui], recovery_factor);
+    // Frozen ground limits this native rate exactly as it limits the pervious subarea's:
+    // fully frozen ground skips the model, partly frozen ground takes the open share.
+    const double open = ctx.frozen_ground.factorOf(ui);
+    if (open <= 0.0)
+        return 0.0;
+    const double native =
+        infilGetInfil(ctx, i, rain, runon, depth, dt, infil_factor_used_[ui], recovery_factor);
+    return open < 1.0 ? native * open : native;
 }
 
 std::vector<std::pair<int, double>> RunoffSolver::reviewedAreas() const {
@@ -510,24 +520,37 @@ void RunoffSolver::execute(SimulationContext& ctx, double dt, double evap_rate_i
                 //   → horton_getInfil(state, tStep, precip + runon, depth)
                 // subarea->inflow here is the runon from other subareas (0 for OUTLET routing).
                 double runon = runon_in; // runon from inter-subarea routing
-                // Per-subcatchment INFIL pattern override
-                // (matching legacy infil_setInfilFactor per subcatchment)
+                // Per-subcatchment INFIL pattern override, as legacy
+                // infil_setInfilFactor: a MONTHLY pattern replaces the global
+                // factor, a month it does not list being 1.0 (legacy patterns
+                // start at 1.0); a pattern of any other type is ignored.
                 double local_infil = infil_factor;
                 if (month >= 0 && ui < ctx.subcatch_infil_pattern.size()) {
-                    int pi = ctx.subcatch_infil_pattern[ui];
-                    if (pi >= 0 && static_cast<std::size_t>(pi) < ctx.patterns.factors.size()) {
-                        const auto& facs = ctx.patterns.factors[static_cast<std::size_t>(pi)];
-                        auto umon = static_cast<std::size_t>(month);
-                        if (umon < facs.size())
-                            local_infil = facs[umon];
+                    const int pi = ctx.subcatch_infil_pattern[ui];
+                    const auto upi = static_cast<std::size_t>(pi);
+                    if (pi >= 0 && upi < ctx.patterns.factors.size() &&
+                        upi < ctx.patterns.types.size() && ctx.patterns.types[upi] == 0) {
+                        const auto& facs = ctx.patterns.factors[upi];
+                        const auto umon = static_cast<std::size_t>(month);
+                        local_infil = umon < facs.size() ? facs[umon] : 1.0;
                     }
                 }
 
                 infil_factor_used_[ui] = local_infil;
-                const double native =
-                    infilGetInfil(ctx, i, precip, runon,
-                                  spatial_fractions ? std::max(0.0, depth - surfEvap * dt) : depth,
-                                  dt, local_infil, recovery_factor);
+                // Frozen ground ([FROZEN_GROUND]): `open` is the fraction of the pervious
+                // surface that still takes water. Fully frozen ground skips the model, so its
+                // memory neither wets nor recovers; partly frozen ground infiltrates at the
+                // model's rate over the open fraction. Without the section `open` is 1.
+                const double open = ctx.frozen_ground.factorOf(ui);
+                double native = 0.0;
+                if (open > 0.0) {
+                    native = infilGetInfil(ctx, i, precip, runon,
+                                           spatial_fractions ? std::max(0.0, depth - surfEvap * dt)
+                                                             : depth,
+                                           dt, local_infil, recovery_factor);
+                    if (open < 1.0)
+                        native *= open;
+                }
                 soa_.native_infil_rate[ui] =
                     spatial_fractions ? std::min(native, available) : native;
                 infil = external ? spatial_fraction * spatial_rate +
@@ -705,11 +728,14 @@ void RunoffSolver::execute(SimulationContext& ctx, double dt, double evap_rate_i
         // in subcatch_getRunon — one-step lag), after the transfer above.
         {
             double q_ret = ctx.subcatches.lid_return_to_perv_cfs[ui];
+            double applied = 0.0;
             if (q_ret > 0.0 && total_area > 0.0 && fp > 0.0) {
                 double perv_area = total_area * fp;
                 runon_perv += q_ret / perv_area; // ft/sec over pervious area
+                applied = q_ret;
             }
-            ctx.subcatches.lid_return_to_perv_cfs[ui] = 0.0; // consume
+            ctx.subcatches.lid_return_to_perv_cfs[ui] = 0.0;     // consume
+            ctx.subcatches.lid_return_applied_cfs[ui] = applied; // ponded-quality inflow
         }
 
         // Gap #20: When snow is active, use snow-modified net precip per subarea
@@ -906,10 +932,10 @@ void RunoffSolver::execute(SimulationContext& ctx, double dt, double evap_rate_i
     // Weather preparation precedes this loop; downstream publication follows its join.
     const bool ordinary = !source_forcing && !boundary && !spatial_fractions &&
                           (ctx.options.ignore_snow_melt || ctx.snowpacks.plowable.empty());
-    const int threads = ordinary && count >= 512 && !omp_in_parallel()
-                            ? (ctx.options.num_threads > 0 ? ctx.options.num_threads
-                                                          : threadinfo::ompMaxThreads())
-                            : 1;
+    const int threads =
+        ordinary && count >= 512 && !omp_in_parallel()
+            ? (ctx.options.num_threads > 0 ? ctx.options.num_threads : threadinfo::ompMaxThreads())
+            : 1;
     if (threads > 1) {
         std::exception_ptr failure;
         int failed_slot = count;

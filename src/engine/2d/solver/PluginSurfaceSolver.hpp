@@ -113,6 +113,34 @@ public:
         });
     }
     /**
+     * @brief Upload host volume edits of pinned cells to the plugin backend.
+     * @param[in] t Finite elapsed simulation time in seconds for the edited state.
+     * @post Synchronously delegates to the plugin on the owner thread, then refreshes cached
+     * telemetry/receipts. Errors propagate.
+     */
+    void syncPinnedVolumes(double t) override {
+        owner_->invoke([&] {
+            solver_->syncPinnedVolumes(t);
+            refresh();
+        });
+    }
+    /**
+     * @brief Publish momentum-derived cell velocity from the plugin backend.
+     * @return True when the backend wrote state.face_vx/face_vy.
+     * @post Synchronously delegates to the plugin on the owner thread. Errors propagate.
+     */
+    bool publishMomentumVelocity() override {
+        return owner_->invoke([&] { return solver_->publishMomentumVelocity(); });
+    }
+    /**
+     * @brief Pin external-transfer cells to tier zero in the plugin backend.
+     * @param[in] cells Valid zero-based surface cells; duplicates are harmless.
+     * @post Synchronously delegates to the plugin on the owner thread. Errors propagate.
+     */
+    void pinExternalSourceCells(const std::vector<int>& cells) override {
+        owner_->invoke([&] { solver_->pinExternalSourceCells(cells); });
+    }
+    /**
      * @brief Release plugin backend resources on the execution-owner thread.
      * @post Synchronously finalizes plugin resources on the owner thread, then refreshes cached
      * status and receipts. The plugin object itself is still owned until adapter destruction.
@@ -157,6 +185,12 @@ public:
         return exchange_;
     }
     /**
+     * @brief Read the interval cached with the last coupling-volume snapshot.
+     * @return Seconds the cached volumes cover; zero before any publication.
+     * @note No plugin dispatch; refreshed together with last_coupling_exchange().
+     */
+    double last_coupling_interval() const noexcept override { return interval_; }
+    /**
      * @brief Read the adapter's last synchronized backend status.
      * @return Value-owned copy of the last refreshed cumulative backend statistics.
      * @note No dispatch or allocation; cache may be stale after a failed backend call. Fields
@@ -186,6 +220,7 @@ private:
         completed_ = solver_->completedSourceTime();
         stats_ = solver_->run_stats();
         exchange_ = solver_->last_coupling_exchange();
+        interval_ = solver_->last_coupling_interval();
         initialized_ = solver_->is_initialized();
     }
     ISurfaceSolver* solver_;
@@ -196,5 +231,6 @@ private:
     bool initialized_ = false;
     RunStats stats_{};
     std::vector<double> exchange_;
+    double interval_ = 0;
 };
 }

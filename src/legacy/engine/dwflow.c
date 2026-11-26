@@ -70,6 +70,7 @@ static double findLocalLosses(int link, double a1, double a2, double aMid, doubl
 static double getWidth(TXsect* xsect, double y);
 static double getSlotWidth(TXsect* xsect, double y);
 static double getArea(TXsect* xsect, double y, double wSlot);
+static double getSlotArea(TXsect* xsect, double y);
 static double getConveyArea(TXsect* xsect, double a);
 static double getHydRad(TXsect* xsect, double y);
 
@@ -89,8 +90,10 @@ static double checkNormalFlow(int j, double q, double y1, double y2, double a1, 
 static double chamberVolumeArea(int j, double a1, double a2) {
     double y1 = MAX(0.0, Node[Link[j].node1].newDepth - Link[j].offset1);
     double y2 = MAX(0.0, Node[Link[j].node2].newDepth - Link[j].offset2);
-    if (y1 < FUDGE) a1 = xsect_getAofY(&Link[j].xsect, y1);
-    if (y2 < FUDGE) a2 = xsect_getAofY(&Link[j].xsect, y2);
+    if (y1 < FUDGE)
+        a1 = xsect_getAofY(&Link[j].xsect, y1);
+    if (y2 < FUDGE)
+        a2 = xsect_getAofY(&Link[j].xsect, y2);
     return .5 * (a1 + a2);
 }
 
@@ -213,7 +216,8 @@ void dwflow_findConduitFlow(int linkIndex, int steps, double omega, double dt) {
         Link[linkIndex].newDepth = MIN(yMid, Link[linkIndex].xsect.yFull);
         Link[linkIndex].newVolume = Conduit[k].a1 * link_getLength(linkIndex) * barrels;
         if (Node[n1].storageArea > 0.0 || Node[n2].storageArea > 0.0)
-            Link[linkIndex].newVolume = chamberVolumeArea(linkIndex, a1, a2) * link_getLength(linkIndex) * barrels;
+            Link[linkIndex].newVolume =
+                chamberVolumeArea(linkIndex, a1, a2) * link_getLength(linkIndex) * barrels;
         Link[linkIndex].newFlow = 0.0;
         return;
     }
@@ -394,7 +398,8 @@ void dwflow_findConduitFlow(int linkIndex, int steps, double omega, double dt) {
     Conduit[k].fullState = link_getFullState(a1, a2, xsect->aFull);
     Link[linkIndex].newVolume = aMid * link_getLength(linkIndex) * barrels;
     if (Node[n1].storageArea > 0.0 || Node[n2].storageArea > 0.0)
-        Link[linkIndex].newVolume = chamberVolumeArea(linkIndex, a1, a2) * link_getLength(linkIndex) * barrels;
+        Link[linkIndex].newVolume =
+            chamberVolumeArea(linkIndex, a1, a2) * link_getLength(linkIndex) * barrels;
     Link[linkIndex].newFlow = q * barrels;
 }
 
@@ -754,8 +759,42 @@ double getArea(TXsect* xsect, double y, double wSlot)
 //
 {
     if (y >= xsect->yFull)
-        return xsect->aFull + (y - xsect->yFull) * wSlot;
+        return xsect->aFull + (wSlot > 0.0 ? getSlotArea(xsect, y) : 0.0);
     return xsect_getAofY(xsect, y);
+}
+
+//=============================================================================
+
+double getSlotArea(TXsect* xsect, double y)
+//
+//  Input:   xsect = ptr. to conduit cross section
+//           y     = flow depth (ft), >= full depth
+//  Output:  returns area of Preissmann slot above the crown (ft2)
+//  Purpose: integrates the slot width of getSlotWidth() from the crown to
+//           depth y (Simpson's rule on the Sjoberg formula up to 1.78 times
+//           the full depth, 1% of max. width above), so that the slot area
+//           grows with depth and matches the width used by node continuity.
+//
+{
+    int i;
+    int n = 8;
+    double eta = MIN(y / xsect->yFull, 1.78);
+    double dx = (eta - 1.0) / n;
+    double f, sum = 0.0, a;
+
+    for (i = 0; i <= n; i++) {
+        f = exp(-pow(1.0 + i * dx, 2.4));
+        if (i == 0 || i == n)
+            sum += f;
+        else if (i % 2 == 1)
+            sum += 4.0 * f;
+        else
+            sum += 2.0 * f;
+    }
+    a = xsect->yFull * xsect->wMax * 0.5423 * sum * dx / 3.0;
+    if (y > 1.78 * xsect->yFull)
+        a += (y - 1.78 * xsect->yFull) * 0.01 * xsect->wMax;
+    return a;
 }
 
 //=============================================================================

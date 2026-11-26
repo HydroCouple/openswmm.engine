@@ -29,6 +29,7 @@
 #include "data/GageData.hpp"
 #include "data/TableData.hpp"
 #include "data/PollutantData.hpp"
+#include "quality/PassiveStorageExchange.hpp"
 #include "data/InflowData.hpp"
 #include "input/geopackage/GeoPackageSchema.hpp"
 #include "input/geopackage/GeoPackageWriter.hpp"
@@ -464,8 +465,8 @@ TEST_F(GeoPackageTest, MultipolygonRoundTrip) {
 TEST(GeoPackageMultipartGeometry, RetainsPartsHolesAndEmptyMembers) {
     // Independently assemble WKB: two disjoint polygons, with a hole in the
     // first. Ring winding deliberately matches, so nesting must be geometric.
-    const std::vector<double> x{0,100,100,0,0, 20,40,40,20,20, 200,250,250,200,200};
-    const std::vector<double> y{0,0,100,100,0, 20,20,40,40,20, 10,10,60,60,10};
+    const std::vector<double> x{0, 100, 100, 0, 0, 20, 40, 40, 20, 20, 200, 250, 250, 200, 200};
+    const std::vector<double> y{0, 0, 100, 100, 0, 20, 20, 40, 40, 20, 10, 10, 60, 60, 10};
     std::vector<uint8_t> blob;
     detail::write_gp_header(blob, 4326, 0, 0, 250, 100);
     detail::append_u8(blob, 1);
@@ -510,10 +511,10 @@ TEST_F(GeoPackageTest, MultipartSubcatchmentSurvivesSaveReopen) {
     auto ctx_out = build_test_context();
     const auto sub = ctx_out.subcatch_names.find("S1");
     ASSERT_GE(sub, 0);
-    ctx_out.spatial.subcatch_polygon_x[sub] =
-        {0,100,100,0,0, 20,40,40,20,20, 200,250,250,200,200};
-    ctx_out.spatial.subcatch_polygon_y[sub] =
-        {0,0,100,100,0, 20,20,40,40,20, 10,10,60,60,10};
+    ctx_out.spatial.subcatch_polygon_x[sub] = {0,  100, 100, 0,   0,   20,  40, 40,
+                                               20, 20,  200, 250, 250, 200, 200};
+    ctx_out.spatial.subcatch_polygon_y[sub] = {0,  0,  100, 100, 0,  20, 20, 40,
+                                               40, 20, 10,  10,  60, 60, 10};
     const fs::path retained = fs::current_path() / "multipart_geometry";
     fs::create_directories(retained);
     const auto path = (retained / "subcatchment.gpkg").string();
@@ -545,6 +546,105 @@ TEST_F(GeoPackageTest, OptionsRoundTrip) {
     EXPECT_DOUBLE_EQ(ctx_in.options.routing_step, ctx_out.options.routing_step);
     EXPECT_DOUBLE_EQ(ctx_in.options.report_step, ctx_out.options.report_step);
     EXPECT_EQ(ctx_in.spatial.crs, "EPSG:4326");
+}
+
+// Every finite volume option survives a GeoPackage save and reopen. Before
+// the shared row list (core/FvOptionRows.hpp) the writer stored the pressure
+// closure alone, so a reopened project ran on the solver's defaults: the
+// backend, the order, the time stepping choices and the mesh resolution were
+// all lost. Each field is set away from its default so a dropped key shows.
+// The file is kept beside the test binary for inspection.
+TEST_F(GeoPackageTest, FvOptionsSurviveSaveReopen) {
+    const fs::path folder = fs::current_path() / "gpkg_fv_options_roundtrip";
+    fs::create_directories(folder);
+    const std::string path = (folder / "fv_options.gpkg").string();
+    std::remove(path.c_str());
+
+    auto ctx_out = build_test_context();
+    // Read back through the [OPTIONS] parser, which also finishes the section
+    // (a report start not given is reset to the start date). The options read
+    // before it must survive that.
+    ctx_out.options.report_start = ctx_out.options.start_date + 0.25;
+    auto& fvo = ctx_out.options.fv;
+    fvo.cell_length = 12.5;
+    fvo.min_cells = 7;
+    fvo.cfl = 0.375;
+    fvo.riemann = openswmm::fv::RiemannSolver::HLL;
+    fvo.order = 2;
+    fvo.limiter = openswmm::fv::Limiter::SUPERBEE;
+    fvo.scalar_scheme = openswmm::fv::ScalarScheme::QUICKEST_ULTIMATE;
+    fvo.time_integration = openswmm::fv::TimeIntegration::RK2;
+    fvo.slot_celerity = 61.25;
+    fvo.pressurized_implicit = true;
+    fvo.node_feedback_dt = true;
+    fvo.pressure_closure = 1;
+    fvo.dispersion = 3.5;
+    fvo.structure_coupling = openswmm::fv::StructureCoupling::ROUTING_STEP;
+    fvo.compaction = false;
+    fvo.backend = openswmm::fv::Backend::CUDA;
+    fvo.min_parallel_cells = 12345;
+    fvo.lts = false;
+    fvo.lts_max_tiers = 3;
+    fvo.cfl_census_interval = 4;
+    ASSERT_EQ(write_to_file(path, ctx_out, "test_run"), 0);
+
+    SimulationContext ctx_in{};
+    ASSERT_EQ(read_from_file(path, ctx_in, "test_run"), 0);
+    const auto& got = ctx_in.options.fv;
+    EXPECT_DOUBLE_EQ(got.cell_length, 12.5);
+    EXPECT_EQ(got.min_cells, 7);
+    EXPECT_DOUBLE_EQ(got.cfl, 0.375);
+    EXPECT_EQ(got.riemann, openswmm::fv::RiemannSolver::HLL);
+    EXPECT_EQ(got.order, 2);
+    EXPECT_EQ(got.limiter, openswmm::fv::Limiter::SUPERBEE);
+    EXPECT_EQ(got.scalar_scheme, openswmm::fv::ScalarScheme::QUICKEST_ULTIMATE);
+    EXPECT_EQ(got.time_integration, openswmm::fv::TimeIntegration::RK2);
+    EXPECT_DOUBLE_EQ(got.slot_celerity, 61.25);
+    EXPECT_TRUE(got.pressurized_implicit);
+    EXPECT_TRUE(got.node_feedback_dt);
+    EXPECT_EQ(got.pressure_closure, 1);
+    EXPECT_DOUBLE_EQ(got.dispersion, 3.5);
+    EXPECT_EQ(got.structure_coupling, openswmm::fv::StructureCoupling::ROUTING_STEP);
+    EXPECT_FALSE(got.compaction);
+    EXPECT_EQ(got.backend, openswmm::fv::Backend::CUDA);
+    EXPECT_EQ(got.min_parallel_cells, 12345);
+    EXPECT_FALSE(got.lts);
+    EXPECT_EQ(got.lts_max_tiers, 3);
+    EXPECT_EQ(got.cfl_census_interval, 4);
+    EXPECT_DOUBLE_EQ(ctx_in.options.report_start, ctx_out.options.report_start);
+    EXPECT_DOUBLE_EQ(ctx_in.options.start_date, ctx_out.options.start_date);
+    EXPECT_EQ(ctx_in.options.routing_model, ctx_out.options.routing_model);
+    EXPECT_TRUE(ctx_in.warnings.empty()) << ctx_in.warnings.front();
+}
+
+// A GeoPackage written before the finite volume rows existed carries none of
+// them and must open on the defaults, as it always did.
+TEST_F(GeoPackageTest, FileWithoutFvRowsOpensOnDefaults) {
+    const fs::path folder = fs::current_path() / "gpkg_fv_options_roundtrip";
+    fs::create_directories(folder);
+    const std::string path = (folder / "no_fv_rows.gpkg").string();
+    std::remove(path.c_str());
+
+    auto ctx_out = build_test_context();
+    ctx_out.options.fv.backend = openswmm::fv::Backend::OMP;
+    ASSERT_EQ(write_to_file(path, ctx_out, "test_run"), 0);
+    {
+        sqlite3* db = nullptr;
+        ASSERT_EQ(sqlite3_open(path.c_str(), &db), SQLITE_OK);
+        ASSERT_EQ(sqlite3_exec(db,
+                               "DELETE FROM options WHERE key LIKE 'FV\\_%' ESCAPE '\\' "
+                               "AND key <> 'FV_PRESSURE_CLOSURE'",
+                               nullptr, nullptr, nullptr),
+                  SQLITE_OK);
+        EXPECT_GT(sqlite3_changes(db), 10);
+        sqlite3_close(db);
+    }
+    SimulationContext ctx_in{};
+    ASSERT_EQ(read_from_file(path, ctx_in, "test_run"), 0);
+    const openswmm::fv::FvOptions defaults{};
+    EXPECT_EQ(ctx_in.options.fv.backend, defaults.backend);
+    EXPECT_EQ(ctx_in.options.fv.order, defaults.order);
+    EXPECT_EQ(ctx_in.options.fv.lts, defaults.lts);
 }
 
 // Climate settings ([TEMPERATURE]/[WINDSPEED]/SNOWMELT/ADC) round-trip,
@@ -676,7 +776,7 @@ TEST_F(GeoPackageTest, StreetsInletsAndInletUsageRoundTrip) {
         const int r = ctx_out.inlet_usages.add_row(c1, -1, combo, j3);
         const auto ur = static_cast<std::size_t>(r);
         ctx_out.inlet_usages.num_inlets[ur] = 2;
-        ctx_out.inlet_usages.clog_factor[ur] = 0.75;
+        ctx_out.inlet_usages.pct_clogged[ur] = 25.0;
         ctx_out.inlet_usages.flow_limit[ur] = 1.5;
         ctx_out.inlet_usages.local_depress[ur] = 0.1;
         ctx_out.inlet_usages.local_width[ur] = 1.0;
@@ -731,7 +831,7 @@ TEST_F(GeoPackageTest, StreetsInletsAndInletUsageRoundTrip) {
         EXPECT_EQ(ctx_in.inlet_usages.design_index[ur], 0);
         EXPECT_EQ(ctx_in.node_names.name_of(ctx_in.inlet_usages.node_index[ur]), "J3");
         EXPECT_EQ(ctx_in.inlet_usages.num_inlets[ur], 2);
-        EXPECT_NEAR(ctx_in.inlet_usages.clog_factor[ur], 0.75, 1e-12);
+        EXPECT_EQ(ctx_in.inlet_usages.pct_clogged[ur], 25.0);
         EXPECT_DOUBLE_EQ(ctx_in.inlet_usages.flow_limit[ur], 1.5);
         EXPECT_DOUBLE_EQ(ctx_in.inlet_usages.local_depress[ur], 0.1);
         EXPECT_DOUBLE_EQ(ctx_in.inlet_usages.local_width[ur], 1.0);
@@ -1328,6 +1428,34 @@ TEST_F(GeoPackageTest, SubcatchmentsRoundTrip) {
     EXPECT_DOUBLE_EQ(ctx_in.subcatches.snow_scale_factor[s2], 1.0);
 }
 
+TEST_F(GeoPackageTest, PavementRegenerationRoundTrip) {
+    auto model = build_test_context();
+    model.lid_names.add("PP");
+    model.lid_controls.names.push_back("PP");
+    model.lid_controls.lid_type.push_back("PP");
+    model.lid_controls.pavement.push_back({6, 0.25, 0, 2, 5, 0.125, 0.625});
+    ASSERT_EQ(write_to_file(db_path_, model, "test_run"), 0);
+
+    SimulationContext loaded;
+    ASSERT_EQ(read_from_file(db_path_, loaded, "test_run"), 0);
+    ASSERT_EQ(loaded.lid_controls.pavement.size(), 1u);
+    EXPECT_EQ(loaded.lid_controls.pavement.front(), model.lid_controls.pavement.front());
+}
+
+TEST_F(GeoPackageTest, RainBarrelCoveredRoundTrip) {
+    auto model = build_test_context();
+    model.lid_names.add("RB");
+    model.lid_controls.names.push_back("RB");
+    model.lid_controls.lid_type.push_back("RB");
+    model.lid_controls.storage.push_back({36, 0.75, 0, 0, 1});
+    ASSERT_EQ(write_to_file(db_path_, model, "test_run"), 0);
+
+    SimulationContext loaded;
+    ASSERT_EQ(read_from_file(db_path_, loaded, "test_run"), 0);
+    ASSERT_EQ(loaded.lid_controls.storage.size(), 1u);
+    EXPECT_EQ(loaded.lid_controls.storage.front(), model.lid_controls.storage.front());
+}
+
 TEST_F(GeoPackageTest, InfiltrationRoundTrip) {
     auto ctx_out = build_test_context();
     ASSERT_EQ(write_to_file(db_path_, ctx_out, "test_run"), 0);
@@ -1415,6 +1543,113 @@ TEST_F(GeoPackageTest, TimeseriesRoundTrip) {
     ASSERT_EQ(ctx_in.tables[ts].x.size(), 4u);
     EXPECT_DOUBLE_EQ(ctx_in.tables[ts].y[0], 0.5);
     EXPECT_DOUBLE_EQ(ctx_in.tables[ts].y[1], 2.0);
+}
+
+// A series authored as elapsed time must come back as one: without the flags
+// it reloads as absolute dates and stops following START_DATE.
+TEST_F(GeoPackageTest, TimeseriesRelativeFlagsRoundTrip) {
+    auto ctx_out = build_test_context();
+    int ts_out = ctx_out.find_timeseries("TS1");
+    ASSERT_GE(ts_out, 0);
+    ctx_out.tables[ts_out].n_relative = 2;
+    ctx_out.tables[ts_out].rel_anchor = 36000.25;
+    ASSERT_EQ(write_to_file(db_path_, ctx_out, "test_run"), 0);
+
+    SimulationContext ctx_in{};
+    ASSERT_EQ(read_from_file(db_path_, ctx_in, "test_run"), 0);
+    int ts = ctx_in.find_timeseries("TS1");
+    ASSERT_GE(ts, 0);
+    EXPECT_EQ(ctx_in.tables[ts].n_relative, 2);
+    EXPECT_DOUBLE_EQ(ctx_in.tables[ts].rel_anchor, 36000.25);
+    EXPECT_EQ(ctx_in.tables[ts].x, ctx_out.tables[ts_out].x);
+}
+
+// A FILE-backed series is embedded once, from its file. Cached rows used to be
+// written as well, in a second timestamp encoding, and the series reloaded empty.
+TEST_F(GeoPackageTest, FileBackedTimeseriesIsStoredOnce) {
+    const fs::path src = fs::temp_directory_path() / "test_openswmm_ts_file.dat";
+    {
+        std::ofstream o(src);
+        o << "01/01/2026 00:00 0.10\n01/01/2026 01:00 0.05\n";
+    }
+    auto ctx_out = build_test_context();
+    int ts_out = ctx_out.find_timeseries("TS1");
+    ASSERT_GE(ts_out, 0);
+    ctx_out.tables[ts_out].file_path = src.string();
+    ASSERT_EQ(write_to_file(db_path_, ctx_out, "test_run"), 0);
+    {
+        auto db = open_database(db_path_, SQLITE_OPEN_READONLY);
+        auto stmt = prepare(db.get(), "SELECT source, COUNT(*) FROM input_timeseries "
+                                      "WHERE series_id='TS1' GROUP BY source");
+        ASSERT_EQ(sqlite3_step(stmt.get()), SQLITE_ROW);
+        EXPECT_EQ(column_text(stmt.get(), 0), "imported_from_file");
+        EXPECT_EQ(column_int(stmt.get(), 1), 2);
+        EXPECT_EQ(sqlite3_step(stmt.get()), SQLITE_DONE);
+    }
+    SimulationContext ctx_in{};
+    ASSERT_EQ(read_from_file(db_path_, ctx_in, "test_run"), 0);
+    int ts = ctx_in.find_timeseries("TS1");
+    ASSERT_GE(ts, 0);
+    EXPECT_FALSE(ctx_in.tables[ts].file_path.empty());
+    EXPECT_TRUE(ctx_in.tables[ts].x.empty()); // rows live in the materialised file
+    std::remove(src.string().c_str());
+}
+
+// A saved project whose rows were moved to a run (the GUI's save-in-place test does this)
+// keeps its own, now empty, "default" row. Opening reads the run's model, not the empty one.
+TEST_F(GeoPackageTest, OpenSkipsAnEmptyProjectRowForTheModelThatHasRows) {
+    auto saved_ctx = build_test_context();
+    GeoPackageInputPlugin writer;
+    ASSERT_EQ(writer.write(db_path_, saved_ctx), 0);
+    {
+        auto db = open_database(db_path_);
+        exec(db.get(), "PRAGMA foreign_keys=OFF");
+        std::vector<std::string> tables;
+        {
+            auto list = prepare(db.get(), "SELECT m.name FROM sqlite_master m JOIN "
+                                          "pragma_table_info(m.name) p ON p.name='simulation_id' "
+                                          "WHERE m.type='table' AND m.name<>'simulations'");
+            while (sqlite3_step(list.get()) == SQLITE_ROW)
+                tables.push_back(column_text(list.get(), 0));
+        }
+        for (const auto& table : tables)
+            exec(db.get(), "UPDATE " + table + " SET simulation_id='run_1'");
+        exec(db.get(), "INSERT INTO simulations (simulation_id, name, created_at, engine_version) "
+                       "VALUES ('run_1', 'run_1', '2026-11-11T00:00:00Z', 'test')");
+    }
+    SimulationContext ctx{};
+    GeoPackageInputPlugin reader;
+    ASSERT_EQ(reader.read(db_path_, ctx), 0);
+    EXPECT_GT(ctx.n_nodes(), 0);
+}
+
+// Save writes the model under "default", marked as a model; a run's snapshot has
+// a run row. Reopening must load the saved model.
+TEST_F(GeoPackageTest, SavedModelWinsOverRunSnapshotOnOpen) {
+    auto run_ctx = build_test_context();
+    ASSERT_EQ(write_to_file(db_path_, run_ctx, "run_1"), 0);
+    {
+        auto db = open_database(db_path_);
+        exec(db.get(), "UPDATE simulations SET status='completed' WHERE simulation_id='run_1'");
+    }
+    GeoPackageInputPlugin plugin;
+    {
+        // Only the run snapshot exists: it is still what opens.
+        SimulationContext ctx{};
+        GeoPackageInputPlugin reader;
+        ASSERT_EQ(reader.read(db_path_, ctx), 0);
+        EXPECT_DOUBLE_EQ(ctx.tables[ctx.find_timeseries("TS1")].y[0], 0.5);
+    }
+    auto saved_ctx = build_test_context();
+    saved_ctx.tables[saved_ctx.find_timeseries("TS1")].y[0] = 9.0;
+    ASSERT_EQ(plugin.write(db_path_, saved_ctx), 0);
+
+    SimulationContext ctx{};
+    GeoPackageInputPlugin reader;
+    ASSERT_EQ(reader.read(db_path_, ctx), 0);
+    int ts = ctx.find_timeseries("TS1");
+    ASSERT_GE(ts, 0);
+    EXPECT_DOUBLE_EQ(ctx.tables[ts].y[0], 9.0);
 }
 
 TEST_F(GeoPackageTest, CurvesRoundTrip) {
@@ -2339,6 +2574,7 @@ TEST_F(GeoPackageTest, SpeciesCollidingWithHydraulicVariableFailsPrepare) {
 
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_model.h>
+#include <openswmm/engine/openswmm_spatial.h>
 
 namespace {
 
@@ -2427,4 +2663,87 @@ TEST(GeoPackageElevationOffsets, ElevationOffsetsSurviveAGpkgRoundTrip) {
     const Offsets c2 = conduit_offsets(back, "C2");
     EXPECT_NEAR(c2.up, 98.5, 1e-6);
     EXPECT_NEAR(c2.dn, 90.0, 1e-6);
+}
+
+// The GUI shows [LABELS], [BACKDROP] and [PROFILES] as map layers and saves its edits back with
+// swmm_spatial_set_annotation, so a GeoPackage model must return the same text as the .inp did,
+// including an edit made through the API before the save.
+TEST(GeoPackageMapAnnotations, LabelsBackdropAndProfilesSurviveAGpkgRoundTrip) {
+    const std::string src = "inp_roundtrip/passthrough_sections.inp";
+    const std::string gpkg = "inp_roundtrip/_passthrough_sections.gpkg";
+    std::remove(gpkg.c_str());
+    const auto annotation = [](SWMM_Engine engine, const char* tag) {
+        int required = 0;
+        EXPECT_EQ(swmm_spatial_get_annotation(engine, tag, nullptr, 0, &required), SWMM_OK);
+        std::string text(static_cast<std::size_t>(std::max(required, 1)), '\0');
+        EXPECT_EQ(swmm_spatial_get_annotation(engine, tag, text.data(),
+                                              static_cast<int>(text.size()), nullptr),
+                  SWMM_OK);
+        text.resize(std::strlen(text.c_str()));
+        return text;
+    };
+    const char* const tags[] = {"LABELS", "BACKDROP", "PROFILES"};
+    std::map<std::string, std::string> before;
+
+    SWMM_Engine a = swmm_engine_create();
+    ASSERT_NE(a, nullptr);
+    ASSERT_EQ(swmm_engine_open(a, src.c_str(), nullptr, nullptr, nullptr), SWMM_OK);
+    ASSERT_EQ(swmm_spatial_set_annotation(a, "PROFILES", "\"Main line\" C1 C2\n\"Branch\" C2\n"),
+              SWMM_OK);
+    for (const char* tag : tags) {
+        before[tag] = annotation(a, tag);
+        EXPECT_FALSE(before[tag].empty()) << tag;
+    }
+    ASSERT_EQ(swmm_model_write_with_plugin(a, gpkg.c_str(), kGpkgPluginId), SWMM_OK);
+    swmm_engine_close(a);
+    swmm_engine_destroy(a);
+
+    SWMM_Engine b = swmm_engine_create();
+    ASSERT_NE(b, nullptr);
+    ASSERT_EQ(swmm_engine_open(b, gpkg.c_str(), nullptr, nullptr, kGpkgPluginId), SWMM_OK);
+    for (const char* tag : tags)
+        EXPECT_EQ(annotation(b, tag), before[tag]) << tag;
+    swmm_engine_close(b);
+    swmm_engine_destroy(b);
+}
+
+TEST(GeoPackagePollutantBasis, RawUnitCodesRetainDeclarationValidity) {
+    const auto root = fs::path(__FILE__).parent_path().parent_path().parent_path() /
+                      "verification/component_species_bases_2026-11-07/geopackage";
+    fs::create_directories(root);
+    int index = 0;
+    for (const auto code : {"0", "1", "2", "junk", "256", "UG/L"}) {
+        SCOPED_TRACE(code);
+        SimulationContext source;
+        source.pollutant_names.add("Dye");
+        source.allocate_objects();
+        const auto file = (root / (std::to_string(index) + ".gpkg")).string();
+        ASSERT_EQ(write_to_file(file, source, "basis"), 0);
+        {
+            auto db = open_database(file);
+            auto query =
+                prepare(db.get(), "UPDATE pollutants SET units=? WHERE simulation_id='basis'");
+            bind_text(query.get(), 1, code);
+            ASSERT_EQ(sqlite3_step(query.get()), SQLITE_DONE);
+        }
+        SimulationContext loaded;
+        ASSERT_EQ(read_from_file(file, loaded, "basis"), 0);
+        ASSERT_EQ(loaded.pollutants.unit_declaration_valid.size(), 1u);
+        const bool recognized = index < 3;
+        EXPECT_EQ(loaded.pollutants.unit_declaration_valid[0], recognized);
+        EXPECT_EQ(static_cast<int>(loaded.pollutants.units[0]), recognized ? index : 0);
+        if (!recognized) {
+            quality::PassiveStorageExchange book;
+            quality::PassiveStorageExchange::Row row;
+            row.pollutant = "Dye";
+            try {
+                book.reserve(loaded, 1, {row});
+                FAIL() << "Malformed database units enrolled";
+            } catch (const std::exception& error) {
+                EXPECT_NE(std::string(error.what()).find("unit declaration"), std::string::npos)
+                    << error.what();
+            }
+        }
+        ++index;
+    }
 }

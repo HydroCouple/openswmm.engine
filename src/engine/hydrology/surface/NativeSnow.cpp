@@ -9,6 +9,7 @@
  * @license   Apache-2.0
  */
 
+#include "../../core/Constants.hpp"
 #include "NativeSnow.hpp"
 #include "UebSubcatchments.hpp"
 #include "../../core/SimulationContext.hpp"
@@ -75,8 +76,12 @@ double nativeSnowVolume(const snow::SnowSoA& s, int sc, double area) {
     }
     return water * area;
 }
-std::string initializeNativeSnow(SimulationContext& ctx_, snow::SnowSolver& snow_) {
-    snow_.init(ctx_.n_subcatches());
+std::string initializeNativeSnow(SimulationContext& ctx_, snow::SnowSolver& snow_,
+                                 bool only_when_used) {
+    const auto& packs = ctx_.subcatches.snowpack;
+    const bool used =
+        !only_when_used || std::any_of(packs.begin(), packs.end(), [](int p) { return p >= 0; });
+    snow_.init(used ? ctx_.n_subcatches() : 0);
     {
         auto& soa = snow_.state();
         int unit_sys_snow = ucf::getUnitSystem(static_cast<int>(ctx_.options.flow_units));
@@ -124,7 +129,7 @@ std::string initializeNativeSnow(SimulationContext& ctx_, snow::SnowSolver& snow
                                  ucf::Ucf[ucf::RAINFALL][unit_sys_snow];
                 soa.tbase[idx] = p[2];
                 if (unit_sys_snow == 1) // SI: convert °C to °F
-                    soa.tbase[idx] = (9. / 5.) * soa.tbase[idx] + 32.0;
+                    soa.tbase[idx] = (9. / 5.) * soa.tbase[idx] + constants::F_AT_0C;
                 soa.fwfrac[idx] = p[3];
                 soa.wsnow[idx] = p[4] / ucf::Ucf[ucf::RAINDEPTH][unit_sys_snow];
                 soa.fw[idx] = std::min(p[5], p[3] * p[4]) / ucf::Ucf[ucf::RAINDEPTH][unit_sys_snow];
@@ -195,7 +200,7 @@ std::string initializeNativeSnow(SimulationContext& ctx_, snow::SnowSolver& snow
     if (auto error = ueb::initializeSubcatchments(ctx_, snow_.state()); !error.empty())
         return error;
     for (int sc = 0; sc < ctx_.n_subcatches(); ++sc)
-        ctx_.subcatches.snow_depth[sc] = nativeSnowDepth(snow_.state(), sc);
+        ctx_.subcatches.snow_depth[sc] = used ? nativeSnowDepth(snow_.state(), sc) : 0.0;
     return {};
 }
 }

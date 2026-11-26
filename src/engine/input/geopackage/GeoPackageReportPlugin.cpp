@@ -10,6 +10,7 @@
 
 #include "GeoPackageReportPlugin.hpp"
 #include "GeoPackageSchema.hpp"
+#include "core/RunId.hpp"
 #include "GeoPackageWriter.hpp"
 #include <version.h>
 
@@ -27,7 +28,7 @@ int GeoPackageReportPlugin::initialize(const std::vector<std::string>& init_args
         return -1;
     }
     db_path_ = init_args[0];
-    simulation_id_ = init_args.size() > 1 ? init_args[1] : "run_1";
+    simulation_id_ = init_args.size() > 1 ? init_args[1] : "";
     state_ = PluginState::INITIALIZED;
     return 0;
 }
@@ -39,11 +40,16 @@ int GeoPackageReportPlugin::validate(const SimulationContext& /*ctx*/) {
 
 int GeoPackageReportPlugin::prepare(const SimulationContext& ctx) {
     try {
+        // The results writer of the same execution uses the same run ID.
+        if (simulation_id_.empty())
+            simulation_id_ = ctx.run_id.empty() ? newRunId() : ctx.run_id;
         db_ = open_database(db_path_);
-        auto schema = gpkg::prepare(db_.get(), "SELECT 1 FROM sqlite_master WHERE type='table' AND name='variables'");
+        auto schema = gpkg::prepare(
+            db_.get(), "SELECT 1 FROM sqlite_master WHERE type='table' AND name='variables'");
         const bool exists = sqlite3_step(schema.get()) == SQLITE_ROW;
         schema.reset();
-        if (!exists) create_schema(db_.get());
+        if (!exists)
+            create_schema(db_.get());
         auto run = gpkg::prepare(db_.get(), "SELECT 1 FROM simulations WHERE simulation_id=?");
         bind_text(run.get(), 1, simulation_id_);
         const bool hasRun = sqlite3_step(run.get()) == SQLITE_ROW;
@@ -51,12 +57,17 @@ int GeoPackageReportPlugin::prepare(const SimulationContext& ctx) {
         // A report writer may be selected independently of the results writer.
         if (!hasRun) {
             write_model(db_.get(), ctx, simulation_id_);
-            auto insert = gpkg::prepare(db_.get(), "INSERT INTO simulations "
-                "(simulation_id,name,created_at,engine_version,status) "
-                "VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,'running')");
-            bind_text(insert.get(), 1, simulation_id_); bind_text(insert.get(), 2, simulation_id_);
+            // write_model() created the row as a model; mark it as this run.
+            auto insert = gpkg::prepare(
+                db_.get(), "INSERT INTO simulations "
+                           "(simulation_id,name,created_at,engine_version,status) "
+                           "VALUES (?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,'running') "
+                           "ON CONFLICT(simulation_id) DO UPDATE SET status='running'");
+            bind_text(insert.get(), 1, simulation_id_);
+            bind_text(insert.get(), 2, simulation_id_);
             bind_text(insert.get(), 3, OPENSWMM_VERSION_FULL);
-            if (sqlite3_step(insert.get()) != SQLITE_DONE) throw GpkgError(sqlite3_errmsg(db_.get()));
+            if (sqlite3_step(insert.get()) != SQLITE_DONE)
+                throw GpkgError(sqlite3_errmsg(db_.get()));
         }
 
         // Cache variable IDs
@@ -83,7 +94,8 @@ int GeoPackageReportPlugin::update(const SimulationSnapshot& /*snapshot*/) {
 int GeoPackageReportPlugin::write_summary(const SimulationContext& ctx) {
     try {
         // report() follows end(), which has already finalized plugin handles.
-        if (!db_) db_ = open_database(db_path_);
+        if (!db_)
+            db_ = open_database(db_path_);
         auto stmt =
             gpkg::prepare(db_.get(), "INSERT OR REPLACE INTO result_summary "
                                      "(simulation_id, object_type, object_id, variable_id, value) "
@@ -103,7 +115,8 @@ int GeoPackageReportPlugin::write_summary(const SimulationContext& ctx) {
             bind_text(stmt.get(), 3, obj_id);
             bind_int(stmt.get(), 4, vid);
             bind_double(stmt.get(), 5, value);
-            if (sqlite3_step(stmt.get()) != SQLITE_DONE) throw GpkgError(sqlite3_errmsg(db_.get()));
+            if (sqlite3_step(stmt.get()) != SQLITE_DONE)
+                throw GpkgError(sqlite3_errmsg(db_.get()));
         };
 
         // Node statistics
@@ -149,13 +162,15 @@ int GeoPackageReportPlugin::write_summary(const SimulationContext& ctx) {
         auto upd =
             gpkg::prepare(db_.get(), "UPDATE simulations SET "
                                      "continuity_error_runoff = ?, continuity_error_flow = ?, "
-                                     "continuity_error_quality = ?, status = 'completed' "
+                                     "continuity_error_quality = ?, status = 'completed', "
+                                     "finished_at = strftime('%Y-%m-%dT%H:%M:%SZ','now') "
                                      "WHERE simulation_id = ?");
         bind_double(upd.get(), 1, ctx.mass_balance.runoff_error());
         bind_double(upd.get(), 2, ctx.mass_balance.routing_error());
         bind_double(upd.get(), 3, 0.0); // quality error not yet tracked
         bind_text(upd.get(), 4, simulation_id_);
-        if (sqlite3_step(upd.get()) != SQLITE_DONE) throw GpkgError(sqlite3_errmsg(db_.get()));
+        if (sqlite3_step(upd.get()) != SQLITE_DONE)
+            throw GpkgError(sqlite3_errmsg(db_.get()));
 
         txn.commit();
         return 0;

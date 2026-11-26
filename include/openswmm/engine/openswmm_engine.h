@@ -210,7 +210,7 @@ SWMM_ENGINE_API SWMM_Engine swmm_engine_create(void);
  * with OPENSWMM_ENGINE_ABI_TAG from the installed openswmm_abi_tag.h before passing native
  * engine handles across a GUI/plugin/Python boundary. Public-header, optional-module or build-ABI changes
  * automatically change the tag. Comment-only header changes may conservatively change it too. */
-SWMM_ENGINE_API const char *swmm_engine_abi_tag(void);
+SWMM_ENGINE_API const char* swmm_engine_abi_tag(void);
 
 /**
  * @brief Load a model and prepare its plugin configuration in SWMM_STATE_OPENED.
@@ -248,6 +248,29 @@ SWMM_ENGINE_API int swmm_engine_open(SWMM_Engine engine, const char* inp, const 
  *     inp, or an open/parse/validation error.
  */
 SWMM_ENGINE_API int swmm_engine_open_metadata(SWMM_Engine engine, const char* inp);
+
+/**
+ * @brief Open a model only as far as its simulation period, without its 2D mesh.
+ *
+ * A metadata open (see swmm_engine_open_metadata()) that leaves out the 2D mesh and every row
+ * that addresses its cells: the built-in reader skips the mesh sections ([2D_VERTICES],
+ * [2D_TRIANGLES], [2D_QUADS]) and the per-cell ones (initial conditions, node maps, boundary,
+ * edge-conveyance and quality rows), and a [2D_MESH_FILE] is not read, so a large 2D model opens
+ * in a fraction of the time and memory. The start and end times (swmm_get_start_time(),
+ * swmm_get_end_time()) are the ones swmm_engine_open_metadata() gives. Other answers can differ:
+ * the handle has no 2D mesh, the [GW_*] rows are not checked, heat overrides scoped CELL2D or
+ * MESH_TAG are dropped, and rain gages only the mesh reads do not shorten WET_STEP. A mesh or a
+ * cell row a full open would refuse is not detected. initialize/start are refused until the
+ * engine is closed and reopened normally. An input plugin other than the built-in reader still
+ * reads any mesh rows it carries.
+ *
+ * @param[in] engine Non-null live engine handle; caller provides exclusive access on the owning
+ *     thread.
+ * @param[in] inp Borrowed NUL-terminated input-model path.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for null engine, SWMM_ERR_BADPARAM for null/empty
+ *     inp, or an open/parse/validation error.
+ */
+SWMM_ENGINE_API int swmm_engine_open_simulation_period(SWMM_Engine engine, const char* inp);
 
 /**
  * @brief Allocate simulation modules and initial state, entering SWMM_STATE_INITIALIZED.
@@ -531,6 +554,11 @@ SWMM_ENGINE_API int swmm_set_step_begin_callback(SWMM_Engine engine,
  */
 SWMM_ENGINE_API int swmm_set_step_end_callback(SWMM_Engine engine, SWMM_StepEndCallback callback,
                                                void* user_data);
+/** Register a read-only native phase observer; NULL unregisters it.
+ * Requires exclusive access between steps. Does not advance or open outputs.
+ * Returns BADHANDLE for NULL and LIFECYCLE when called during a native step. */
+SWMM_ENGINE_API int swmm_set_phase_callback(SWMM_Engine engine, SWMM_PhaseCallback callback,
+                                            void* user_data);
 
 /* =========================================================================
  * Error reporting
@@ -679,6 +707,60 @@ SWMM_ENGINE_API int swmm_get_thread_info(SWMM_ThreadInfo* out);
 SWMM_ENGINE_API int swmm_get_effective_threads(SWMM_Engine engine, int threads_option,
                                                int* global_threads, int* dw_threads,
                                                int* twod_threads);
+
+/** @brief Which solver a compute-backend query is about. */
+typedef enum SWMM_BackendSolver {
+    SWMM_BACKEND_SOLVER_FV_NETWORK =
+        0, /**< 1D finite volume network solver ([OPTIONS] FV_BACKEND) */
+    SWMM_BACKEND_SOLVER_2D_SURFACE = 1 /**< 2D surface solver ([2D_OPTIONS] BACKEND)              */
+} SWMM_BackendSolver;
+
+/** @brief Whether a compute backend can be used on this machine, and on what device. */
+typedef struct SWMM_BackendInfo {
+    int usable;                          /**< 1 when a run can use the backend, else 0        */
+    char device_name[128];               /**< device the backend would run on; empty if none  */
+    unsigned long long device_mem_bytes; /**< device memory; 0 when unknown or a host backend */
+    char reason[256];                    /**< why the backend is not usable; empty if usable  */
+} SWMM_BackendInfo;
+
+/** This engine understands METAL as an explicit 1D or 2D face backend.
+ * Query swmm_backend_info separately for runtime availability. */
+#define OPENSWMM_HAS_METAL_FACE_SELECTION 1
+
+/**
+ * @brief Ask whether a compute backend is installed and usable, without an engine.
+ *
+ * Looks for the backend's plugin beside the engine library (and on OPENSWMM_GPU_PLUGIN_PATH),
+ * checks that it was built for this engine and provides the solver asked about, and asks it for
+ * a device. METAL starts a short-lived worker to identify the actual GPU. A plugin found here stays
+ * loaded for the life of the process. "CPU" and "AUTO" are always usable. A model that asks for
+ * METAL explicitly requires that worker and fails if it cannot run.
+ *
+ * @param[in] solver A SWMM_BackendSolver value.
+ * @param[in] backend Non-null backend name as written in the input file: CPU, AUTO, OMP, CUDA,
+ *     HIP, SYCL or METAL, in any case.
+ * @param[out] out Non-null caller-owned destination; every field is filled on SWMM_OK.
+ * @return SWMM_OK, or SWMM_ERR_BADPARAM for a null argument or an unknown solver.
+ */
+SWMM_ENGINE_API int swmm_backend_info(int solver, const char* backend, SWMM_BackendInfo* out);
+
+/**
+ * @brief Ask whether the model's options are ones the 1D finite volume device backend integrates.
+ *
+ * The device backend covers the solver's global-step path: first order, forward Euler, the slot
+ * closure, no advected or legacy-routed quality, no unsteady friction, no implicit pressurized
+ * pass. A model outside that scope still runs with a device backend selected; the CPU solver
+ * integrates it and the report says so. This query reads the model's current options and does not
+ * depend on which backend is selected or installed.
+ *
+ * @param[in] engine Non-null live engine handle with a model open.
+ * @param[out] supported Non-null; receives 1 when the options are in scope, else 0.
+ * @param[out] why Optional buffer for the first item out of scope; empty when supported.
+ * @param[in] buflen Size of `why` in bytes; ignored when `why` is null.
+ * @return SWMM_OK, SWMM_ERR_BADHANDLE for a null engine, or SWMM_ERR_BADPARAM for null supported.
+ */
+SWMM_ENGINE_API int swmm_fv_device_supported(SWMM_Engine engine, int* supported, char* why,
+                                             int buflen);
 
 /* =========================================================================
  * Transport matrix (E2, 2026-09-07) — which species classes run in which

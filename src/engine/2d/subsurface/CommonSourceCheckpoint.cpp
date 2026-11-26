@@ -34,6 +34,10 @@ static_assert(std::is_nothrow_move_assignable_v<SurfaceStateData>);
 static_assert(std::is_nothrow_move_assignable_v<CommonSourceStage>);
 constexpr uint32_t checkpointVersion = 1;
 constexpr uint32_t thermalCheckpointOffset = 5;
+// Profiles 11-20 append compensated-water remainders to the unchanged 1-10 prefix.
+constexpr uint32_t compensatedWaterOffset = 10;
+/// Checkpoints that carry the mesh run statistics (checkpoint::meshStatistics()).
+constexpr uint32_t runStatisticsOffset = 20;
 constexpr uint64_t maxCheckpointBytes = 64 * 1024 * 1024;
 /**
  * @brief Compute the reflected IEEE CRC-32 of an internal checkpoint payload.
@@ -111,14 +115,15 @@ bool validTransportMass(const std::vector<double>& mass, int temp_row) {
  * profile.
  */
 void meshStateImpl(Archive& a, SurfaceStateData& s) {
-    a.fixed(s.depth, s.head, s.volume, s.grad_hx, s.grad_hy, s.grad_hx_lim, s.grad_hy_lim,
-            s.vert_head, s.vert_depth_signed, s.face_vx, s.face_vy, s.cell_continuity_err,
-            s.edge_flux, s.rainfall, s.evap_rate, s.infil_rate, s.infil_applied, s.coupling_flux,
-            s.coupling_applied, s.net_source, s.rainfall_forced, s.rainfall_persist,
-            s.rainfall_force_val, s.evap_forced, s.evap_persist, s.evap_force_val,
-            s.coupling_forced, s.coupling_persist, s.coupling_force_val, s.coupling_native,
-            s.old_depth, s.old_volume, s.stat_max_depth, s.stat_max_velocity, s.stat_max_cont_err,
-            s.stat_cum_volume);
+    // The forcing overrides are unallocated until used; the archive keeps one value per cell.
+    fixedSlots(a, s.depth, s.head, s.volume, s.grad_hx, s.grad_hy, s.grad_hx_lim, s.grad_hy_lim,
+               s.vert_head, s.vert_depth_signed, s.face_vx, s.face_vy, s.cell_continuity_err,
+               s.edge_flux, s.rainfall, s.evap_rate, s.infil_rate, s.infil_applied, s.coupling_flux,
+               s.coupling_applied, s.net_source, s.rainfall_forced, s.rainfall_persist,
+               s.rainfall_force_val, s.evap_forced, s.evap_persist, s.evap_force_val,
+               s.coupling_forced, s.coupling_persist, s.coupling_force_val, s.coupling_native,
+               s.old_depth, s.old_volume, s.stat_max_depth, s.stat_max_velocity,
+               s.stat_max_cont_err, s.stat_cum_volume);
     a(s.forcing_dirty, s.forcing_ever_set, s.evap_loss_total);
     if (s.snow.active()) {
         auto bytes = a.reading() ? std::string{} : s.snow.saveCheckpoint();
@@ -127,6 +132,19 @@ void meshStateImpl(Archive& a, SurfaceStateData& s) {
         if (a.reading())
             if (auto error = s.snow.restoreCheckpoint(bytes); !error.empty())
                 throw std::runtime_error(error);
+    }
+    if (!s.frost_enthalpy.empty()) {
+        std::string profile = a.reading() ? std::string{} : "mesh frozen ground slab state v1";
+        a(profile);
+        if (a.reading() && profile != "mesh frozen ground slab state v1")
+            throw std::runtime_error("Unsupported mesh frozen-ground checkpoint profile.");
+        a.fixed(s.frost_enthalpy, s.frost_open);
+        if (s.frost_open.size() != s.frost_enthalpy.size())
+            throw std::runtime_error("Mesh frozen-ground checkpoint shape differs.");
+        for (std::size_t i = 0; i < s.frost_enthalpy.size(); ++i)
+            if (!std::isfinite(s.frost_enthalpy[i]) || !(s.frost_open[i] >= 0.0) ||
+                !(s.frost_open[i] <= 1.0))
+                throw std::runtime_error("Invalid mesh frozen-ground checkpoint value.");
     }
     auto& t = s.transport;
     if (s.heat.enabled) {
@@ -186,9 +204,6 @@ void meshStateImpl(Archive& a, SurfaceStateData& s) {
                                    &s.coupling_flux,
                                    &s.coupling_applied,
                                    &s.net_source,
-                                   &s.rainfall_force_val,
-                                   &s.evap_force_val,
-                                   &s.coupling_force_val,
                                    &s.coupling_native,
                                    &s.old_depth,
                                    &s.old_volume,
@@ -197,6 +212,10 @@ void meshStateImpl(Archive& a, SurfaceStateData& s) {
                                    &s.stat_cum_volume})
             for (double v : *values)
                 if (!std::isfinite(v))
+                    throw std::runtime_error("Nonfinite s checkpoint state.");
+        for (const auto* values : {&s.rainfall_force_val, &s.evap_force_val, &s.coupling_force_val})
+            for (std::size_t i = 0; values->allocated() && i < values->size(); ++i)
+                if (!std::isfinite((*values)[i]))
                     throw std::runtime_error("Nonfinite s checkpoint state.");
         // Output-only velocity may be unavailable. Canonical water, fluxes,
         // momentum and transport above must remain finite.
@@ -273,40 +292,59 @@ void publish(const std::string& path, const std::string& bytes) {
  * @note Delegates to meshStateImpl(); no rollback, model reconstruction or pointer ownership
  * transfer occurs. Callers stage private state before publishing a restore.
  */
-void checkpoint::meshState(Archive& a, SurfaceStateData& s) {
+void checkpoint::meshState(Archive& a, SurfaceStateData& s, bool statistics) {
     meshStateImpl(a, s);
+    meshStatistics(a, s, statistics);
+}
+void checkpoint::meshStatistics(Archive& a, SurfaceStateData& s, bool present) {
+    if (!present) {
+        if (a.reading())
+            s.reset_run_statistics();
+        return;
+    }
+    std::string profile = a.reading() ? std::string{} : "mesh run statistics v1";
+    a(profile);
+    if (a.reading() && profile != "mesh run statistics v1")
+        throw std::runtime_error("Unsupported mesh run statistics checkpoint profile.");
+    a.fixed(s.stat_max_head, s.stat_min_head, s.stat_depth_time, s.stat_vx_time, s.stat_vy_time,
+            s.stat_time_max_depth, s.stat_time_max_velocity, s.stat_peak_vx, s.stat_peak_vy);
+    a(s.stat_elapsed);
+    if (!std::isfinite(s.stat_elapsed) || s.stat_elapsed < 0)
+        throw std::runtime_error("Invalid mesh run statistics clock.");
+    for (const auto* values : {&s.stat_depth_time, &s.stat_vx_time, &s.stat_vy_time})
+        for (double v : *values)
+            if (!std::isfinite(v))
+                throw std::runtime_error("Nonfinite mesh run statistics integral.");
+    // NaN marks a cell without a sample; an infinity is never a valid statistic.
+    for (const auto* values : {&s.stat_max_head, &s.stat_min_head, &s.stat_time_max_depth,
+                               &s.stat_time_max_velocity, &s.stat_peak_vx, &s.stat_peak_vy})
+        for (double v : *values)
+            if (std::isinf(v))
+                throw std::runtime_error("Infinite mesh run statistic.");
 }
 using checkpoint::meshState;
-/**
- * @brief Encode the exact immutable common-source model/ownership identity for checkpoint
- * matching.
- * @return Owned binary identity covering source/GW model configuration, mesh SI geometry, solver
- * options, transport layout/composition, reviewed footprints/donors and enabled thermal/snow/
- * runtime-provider profiles. Runtime receipts and external pointer addresses are excluded.
- * @note Requires a fully attached stable stage and all borrowed source/GW/mesh/options/surface
- * owners alive; this low-level helper does not check attachment pointers before dereferencing.
- * Uses private copies and may throw on archive/configuration/allocation failure. Conditional
- * profile fields preserve the encoding of older default configurations. No simulation clock is
- * advanced.
- */
-std::string CommonSourceStage::checkpointModel() const {
-    Archive a;
-    auto source = sources_->waterTrial();
-    auto gw = *gw_;
-    auto m = *mesh_;
-    auto o = *options_;
-    auto t = surface_->transport;
-    source.checkpoint(a, true);
-    gw.checkpoint(a, true);
-    auto mesh_thermal = checkpoint::meshHeatModelIdentity(surface_->heat);
-    a(mesh_thermal);
-    a(m.vx, m.vy, m.vz, m.vtag, m.cell_nv, m.cell_v, m.cell_nbr, m.tri_area, m.tri_cx, m.tri_cy,
-      m.tri_cz, m.edge_length, m.edge_nx, m.edge_ny, m.edge_mx, m.edge_my, m.edge_mz, m.edge_dist_c,
-      m.quad_vfr_z, m.quad_vfr_a, m.edge_conveyance, m.mannings_n, m.tri_init_depth, m.tri_init_u,
-      m.tri_init_v, m.tri_tag, m.vert_stencil_ptr, m.vert_stencil_idx, m.vert_stencil_wt,
-      m.vert_coupled_node, m.tri_coupled_node, m.vert_coupling_cd, m.vert_coupling_area,
-      m.vert_coupling_area_set, m.tri_coupling_cd, m.tri_coupling_area, m.vert_coupled_node_name,
-      m.tri_coupled_node_name);
+/** Archive the shared mesh/options/transport identity in the existing field order. */
+void checkpoint::meshModel(Archive& a, const MeshData& mesh, const SolverOptions2D& options,
+                           const SurfaceTransportState& transport) {
+    auto m = mesh;
+    auto o = options;
+    auto t = transport;
+    // Tags and coupled node names are interned in memory; the archive keeps one string each.
+    auto vtag = m.vtag.dense(), tri_tag = m.tri_tag.dense(),
+         vert_node_name = m.vert_coupled_node_name.dense(),
+         tri_node_name = m.tri_coupled_node_name.dense();
+    // The initial velocities are unallocated unless authored; the archive keeps one per cell.
+    auto init_u = m.tri_init_u.dense(), init_v = m.tri_init_v.dense();
+    // The edge midpoints and centroid distances are computed from the vertices; the archive
+    // keeps one per slot.
+    auto edge_mx = m.edge_mid_values(0), edge_my = m.edge_mid_values(1),
+         edge_mz = m.edge_mid_values(2), edge_dist_c = m.edge_dist_c_values();
+    a(m.vx, m.vy, m.vz, vtag, m.cell_nv, m.cell_v, m.cell_nbr, m.tri_area, m.tri_cx, m.tri_cy,
+      m.tri_cz, m.edge_length, m.edge_nx, m.edge_ny, edge_mx, edge_my, edge_mz, edge_dist_c,
+      m.quad_vfr_z, m.quad_vfr_a, m.edge_conveyance, m.mannings_n, m.tri_init_depth, init_u, init_v,
+      tri_tag, m.vert_stencil_ptr, m.vert_stencil_idx, m.vert_stencil_wt, m.vert_coupled_node,
+      m.tri_coupled_node, m.vert_coupling_cd, m.vert_coupling_area, m.vert_coupling_area_set,
+      m.tri_coupling_cd, m.tri_coupling_area, vert_node_name, tri_node_name);
     a(o.momentum, o.front_rebuild, o.reconstruction_order, o.max_timestep, o.dry_depth,
       o.limiter_epsilon, o.flux_dh_eps, o.coupling_sync, o.coupling_cd, o.report_2d,
       o.output_compression, o.report_2d_vars, o.report_2d_step, o.infiltration, o.infil_step,
@@ -330,6 +368,29 @@ std::string CommonSourceStage::checkpointModel() const {
     a(t.n_species, t.n_cells, t.n_pollut, t.n_msx, t.age_row, t.temp_row, t.row_names, t.rain_conc,
       t.bc_conc);
     a.sequence(t.bc_quality_rows, [&](auto& b) { a(b.slot, b.species, b.conc); });
+}
+
+/**
+ * @brief Encode the exact immutable common-source model/ownership identity for checkpoint
+ * matching.
+ * @return Owned binary identity covering source/GW model configuration, mesh SI geometry, solver
+ * options, transport layout/composition, reviewed footprints/donors and enabled thermal/snow/
+ * runtime-provider profiles. Runtime receipts and external pointer addresses are excluded.
+ * @note Requires a fully attached stable stage and all borrowed source/GW/mesh/options/surface
+ * owners alive; this low-level helper does not check attachment pointers before dereferencing.
+ * Uses private copies and may throw on archive/configuration/allocation failure. Conditional
+ * profile fields preserve the encoding of older default configurations. No simulation clock is
+ * advanced.
+ */
+std::string CommonSourceStage::checkpointModel() const {
+    Archive a;
+    auto source = sources_->waterTrial();
+    auto gw = *gw_;
+    source.checkpoint(a, true);
+    gw.checkpoint(a, true);
+    auto mesh_thermal = checkpoint::meshHeatModelIdentity(surface_->heat);
+    a(mesh_thermal);
+    checkpoint::meshModel(a, *mesh_, *options_, surface_->transport);
     auto owned = owned_;
     auto weather = weather_;
     auto cells = cells_;
@@ -425,6 +486,9 @@ std::string CommonSourceStage::checkpointBytes(std::string& bytes) const {
                 return invalid;
             state(providers);
         }
+        auto volume_roundoff = volume_roundoff_;
+        auto ledger_roundoff = ledger_roundoff_;
+        state(volume_roundoff, ledger_roundoff);
         std::string magic = "OpenSWMM source boundary";
         uint32_t version = runtimeCatchmentForcingEnabled() ? (runtimeBoundariesEnabled() ? 5 : 4)
                            : runtimeBoundariesEnabled()     ? 3
@@ -432,6 +496,7 @@ std::string CommonSourceStage::checkpointBytes(std::string& bytes) const {
                                                             : checkpointVersion;
         if (surface_->heat.enabled || gw_->heat().active())
             version += thermalCheckpointOffset;
+        version += compensatedWaterOffset + runStatisticsOffset;
         uint32_t endian = 0x01020304;
         uint32_t longBytes = sizeof(long), doubleBytes = sizeof(double);
         auto model = checkpoint_model_, payload = state.bytes();
@@ -558,7 +623,13 @@ std::string CommonSourceStage::loadCheckpointBytes(
                                                                  : checkpointVersion;
         if (surface_->heat.enabled || gw_->heat().active())
             expected_version += thermalCheckpointOffset;
-        if (magic != "OpenSWMM source boundary" || version != expected_version ||
+        // Older checkpoints carry no run statistics; those restart (meshStatistics()).
+        const bool statistics =
+            version == expected_version + runStatisticsOffset ||
+            version == expected_version + compensatedWaterOffset + runStatisticsOffset;
+        const uint32_t profile = statistics ? version - runStatisticsOffset : version;
+        const bool compensated = profile == expected_version + compensatedWaterOffset;
+        if (magic != "OpenSWMM source boundary" || (!compensated && profile != expected_version) ||
             endian != 0x01020304 || longBytes != sizeof(long) || doubleBytes != sizeof(double))
             return "Unsupported source checkpoint version or platform.";
         if (model != checkpoint_model_)
@@ -587,7 +658,7 @@ std::string CommonSourceStage::loadCheckpointBytes(
         source.checkpoint(state, false);
         if (!standalone_local_bed_)
             gw.checkpoint(state, false);
-        meshState(state, mesh);
+        meshState(state, mesh, statistics);
         if (runtimeWaterEnabled()) {
             std::string providers;
             state(providers);
@@ -597,6 +668,13 @@ std::string CommonSourceStage::loadCheckpointBytes(
                 runtimeBoundariesEnabled() ? &boundary : nullptr);
             if (!invalid.empty())
                 return invalid;
+        }
+        if (compensated) {
+            state.fixed(trial.volume_roundoff_);
+            state(trial.ledger_roundoff_);
+        } else {
+            std::fill(trial.volume_roundoff_.begin(), trial.volume_roundoff_.end(), 0);
+            trial.ledger_roundoff_ = {};
         }
         state.finish();
         if (mesh.heat.enabled)

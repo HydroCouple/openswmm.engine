@@ -30,6 +30,7 @@ cdef extern from "openswmm_2d.h":
     # Bulk ground-elevation write — a pure C memory op over an owned buffer.
     int swmm_2d_set_vertex_z_bulk(void* engine, const double* z, int count) nogil
     int swmm_2d_prepare_for_edit(void* engine)
+    int swmm_2d_set_results_file(void* engine, const char* path)
     int swmm_2d_triangle_get_vertices(void* engine, int idx,
                                        int* v0, int* v1, int* v2)
     int swmm_2d_triangle_get_area(void* engine, int idx, double* area)
@@ -39,6 +40,8 @@ cdef extern from "openswmm_2d.h":
     int swmm_2d_set_triangle_mannings(void* engine, int idx, double n)
     int swmm_2d_triangle_get_init_depth(void* engine, int idx, double* d)
     int swmm_2d_set_triangle_init_depth(void* engine, int idx, double d)
+    int swmm_2d_triangle_get_init_hgl(void* engine, int idx, double* hgl)
+    int swmm_2d_set_triangle_init_hgl(void* engine, int idx, double hgl)
     int swmm_2d_triangle_get_init_velocity(void* engine, int idx,
                                             double* u, double* v)
     int swmm_2d_set_triangle_init_velocity(void* engine, int idx,
@@ -168,6 +171,7 @@ cdef extern from "openswmm_2d.h":
 
     # Boundary edges
     int swmm_2d_boundary_edge_count(void* engine, int* count)
+    int swmm_2d_edge_is_exterior(void* engine, int cell, int edge, int* exterior)
     int swmm_2d_get_edge_bc_type(void* engine, int tri_idx, int edge, int* bc_type)
     int swmm_2d_set_edge_bc_type(void* engine, int tri_idx, int edge, int bc_type)
     int swmm_2d_get_edge_bc_head(void* engine, int tri_idx, int edge, double* head)
@@ -239,6 +243,9 @@ cdef extern from "openswmm_infil2d.h":
     int swmm_infil2d_set_cells(void* engine, const int* tris, int n,
                                 const SWMM_Infil2DRow* row)
     int swmm_infil2d_get_rate_bulk(void* engine, double* f, int n) nogil
+    int swmm_infil2d_get_frozen_ground_bulk(void* engine, double* temperature,
+                                            double* frozen_fraction,
+                                            double* infiltration_factor, int n) nogil
     int swmm_infil2d_get_cum_bulk(void* engine, double* F, int n) nogil
     int swmm_infil2d_get_total_volume(void* engine, double* volume)
 

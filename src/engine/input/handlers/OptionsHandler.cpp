@@ -80,6 +80,7 @@
  * @license   Apache-2.0
  */
 
+#include "../../core/Constants.hpp"
 #include "OptionsHandler.hpp"
 
 #include "../Tokenizer.hpp"
@@ -324,7 +325,7 @@ static bool legacyTime(const std::string& val, double& days) {
 static double legacyStepSeconds(double days) {
     int h = 0, m = 0, s = 0;
     datetime::decodeTime(days, h, m, s);
-    return s + 60.0 * m + 3600.0 * h + 86400.0 * std::trunc(days);
+    return s + 60.0 * m + 3600.0 * h + constants::SEC_PER_DAY * std::trunc(days);
 }
 
 // ============================================================================
@@ -511,13 +512,13 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
                 // GUI/API clock spelling, including fractional seconds.
                 int hours = 0, minutes = 0, consumed = 0;
                 double seconds = 0.0;
-                int fields = std::sscanf(val.c_str(), "%d:%d:%lf%n", &hours, &minutes,
-                                         &seconds, &consumed);
+                int fields =
+                    std::sscanf(val.c_str(), "%d:%d:%lf%n", &hours, &minutes, &seconds, &consumed);
                 if (fields == 2)
                     fields = std::sscanf(val.c_str(), "%d:%d%n", &hours, &minutes, &consumed);
                 if (fields < 2 || consumed != static_cast<int>(val.size()) || hours < 0 ||
-                    minutes < 0 || minutes >= 60 || !std::isfinite(seconds) ||
-                    seconds < 0.0 || seconds >= 60.0)
+                    minutes < 0 || minutes >= 60 || !std::isfinite(seconds) || seconds < 0.0 ||
+                    seconds >= 60.0)
                     ctx.errors.push_back(format_error(ERR_NUMBER, val));
                 else
                     opt.min_routing_step = hours * 3600.0 + minutes * 60.0 + seconds;
@@ -535,8 +536,8 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
             // Explicit fractional seconds extend the clock spelling without
             // changing legacy decimal-hour tokens or RULE_STEP truncation.
             const auto last_colon = val.rfind(':');
-            const bool fractional_clock = key != "RULE_STEP" &&
-                last_colon != std::string::npos && val.find('.', last_colon) != std::string::npos;
+            const bool fractional_clock = key != "RULE_STEP" && last_colon != std::string::npos &&
+                                          val.find('.', last_colon) != std::string::npos;
             if (fractional_clock) {
                 int h = 0, m = 0;
                 double seconds = 0.0;
@@ -563,10 +564,14 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
                 ctx.errors.push_back(format_error(ERR_NUMBER, val));
                 continue;
             }
-            if (key == "DRY_STEP") opt.dry_step = step;
-            else if (key == "WET_STEP") opt.wet_step = step;
-            else if (key == "REPORT_STEP") opt.report_step = step;
-            else opt.rule_step = step;
+            if (key == "DRY_STEP")
+                opt.dry_step = step;
+            else if (key == "WET_STEP")
+                opt.wet_step = step;
+            else if (key == "REPORT_STEP")
+                opt.report_step = step;
+            else
+                opt.rule_step = step;
         } else if (key == "QUALITY_STEP") {
             // X3a: LARD transport substep (strategy §4.2). Same time
             // spelling as the other *_STEP keys.
@@ -925,6 +930,8 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
                 opt.fv.backend = fv::Backend::HIP;
             else if (bv == "SYCL")
                 opt.fv.backend = fv::Backend::SYCL;
+            else if (bv == "METAL")
+                opt.fv.backend = fv::Backend::METAL;
 
         } else if (key == "FV_MIN_PARALLEL_CELLS") {
             opt.fv.min_parallel_cells = static_cast<long>(to_double(val));
@@ -1096,9 +1103,10 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
     // when both dates were parsed from their parts; anything else falls back
     // to SimulationOptions::totalDurationMs().
     if (got_start_date && got_end_date) {
-        opt.total_duration_ms = std::floor((end_date_part - start_date_part) * 86400.0 +
-                                           (end_time_part - start_time_part) * 86400.0) *
-                                1000.0;
+        opt.total_duration_ms =
+            std::floor((end_date_part - start_date_part) * constants::SEC_PER_DAY +
+                       (end_time_part - start_time_part) * constants::SEC_PER_DAY) *
+            1000.0;
     }
     if (got_rpt_date || got_rpt_time) {
         opt.report_start = rpt_date_part + rpt_time_part;

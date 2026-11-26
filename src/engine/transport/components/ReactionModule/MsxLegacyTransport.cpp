@@ -55,8 +55,7 @@ struct MsxScratch {
      * @param[in] nl Nonnegative link count.
      * @param[in] ns Species stride, products fit size_t and allocation limits.
      * @note Node mismatch zeroes old-node/mass-rate scratch, link mismatch zeroes old-link
-     * scratch. Allocation may partially reset. No model/clock mutation; process-static workspace
-     * is not concurrent.
+     * scratch. Allocation may partially reset. No model/clock mutation; thread-local workspace is isolated from other simulation threads.
      */
     void ensure(std::size_t nn, std::size_t nl, std::size_t ns) {
         if (node_old.size() != nn * ns) {
@@ -68,12 +67,12 @@ struct MsxScratch {
     }
 };
 /**
- * @brief Borrow process-wide legacy native-species routing scratch.
- * @return Static nonowned MsxScratch reference with process lifetime; mutable use
+ * @brief Borrow thread-local legacy native-species routing scratch.
+ * @return Static nonowned MsxScratch reference with thread lifetime; mutable use
  * unsynchronized. Caller serializes routeLegacyMsx calls across all contexts.
  */
 MsxScratch& scratch() {
-    static MsxScratch s;
+    static thread_local MsxScratch s;
     return s;
 }
 } // namespace
@@ -99,17 +98,20 @@ void armMsxRoutingLedger(SimulationContext& ctx) {
     auto& led = rx.msx_ledger;
     if (!led.armed || led.init.size() != uns) {
         led.arm(uns);
-        if(ctx.state_accessors.get_fv_retained_species_mass) {
-            const auto held=ctx.state_accessors.get_fv_retained_species_mass();
-            for(std::size_t s=0;s<uns&&s<held.size();++s)if(!rx.species_is_wall[s]) {
-                led.init[s]+=held[s];led.final_dry[s]=held[s];
-            }
+        if (ctx.state_accessors.get_fv_retained_species_mass) {
+            const auto held = ctx.state_accessors.get_fv_retained_species_mass();
+            for (std::size_t s = 0; s < uns && s < held.size(); ++s)
+                if (!rx.species_is_wall[s]) {
+                    led.init[s] += held[s];
+                    led.final_dry[s] = held[s];
+                }
         }
         for (int i = 0; i < nn; ++i)
             for (std::size_t s = 0; s < uns; ++s)
                 if (!rx.species_is_wall[s])
                     led.init[s] += rx.msx_node_conc[static_cast<std::size_t>(i) * uns + s] *
-                                       ctx.nodes.old_volume[static_cast<std::size_t>(i)] +
+                                       (ctx.nodes.old_volume[static_cast<std::size_t>(i)] +
+                                        ctx.nodes.old_held_volume[static_cast<std::size_t>(i)]) +
                                    msxlid::heldMass(ctx, i, int(s));
         for (int j = 0; j < nl; ++j)
             for (std::size_t s = 0; s < uns; ++s)
@@ -209,7 +211,9 @@ void routeLegacyMsx(SimulationContext& ctx, double dt) {
     const bool has_ext = rx.msx_ext_mass_in.size() >= static_cast<std::size_t>(nn) * uns;
     for (int i = 0; i < nn; ++i) {
         const auto ui = static_cast<std::size_t>(i);
-        const double v_old = msxlid::mobileWater(ctx, i, ctx.nodes.old_volume[ui]);
+        // Including a SEMI_IMPLICIT junction's held surcharge water (NodeData::held_volume).
+        const double v_old =
+            msxlid::mobileWater(ctx, i, ctx.nodes.old_volume[ui] + ctx.nodes.old_held_volume[ui]);
         const double v_in = ctx.nodes.qual_vol_in[ui];
         const double q_in = (dt > 0.0) ? v_in / dt : 0.0;
         const bool zero_bf = ctx.options.outfall_backflow_zero &&
@@ -280,7 +284,7 @@ void routeLegacyMsx(SimulationContext& ctx, double dt) {
                     reactionBoosterMass(ctx, i, int(s), std::max(c_new, 0.) * mixed, mixed, v_in) /
                     mixed;
             if (dry) {
-                led.final_dry[s] += c_new * ctx.nodes.volume[ui];
+                led.final_dry[s] += c_new * (ctx.nodes.volume[ui] + ctx.nodes.held_volume[ui]);
                 c_new = 0.0;
             }
             rx.msx_node_conc[ui * uns + s] = std::max(c_new, 0.0);

@@ -101,6 +101,11 @@ struct SubcatchSnapshot {
     std::vector<double> gw_flow;      ///< Groundwater outflow [display flow units]
     std::vector<double> gw_elev;      ///< Groundwater elevation [display length units]
     std::vector<double> soil_moist;   ///< Soil moisture [-]
+    // Appended for plugin-ABI compatibility: optional frozen-ground columns, in
+    // SWMM_OUT_SUBCATCH_FROZEN_* order. Empty without [FROZEN_GROUND]; a subcatchment
+    // with no row is NaN.
+    static constexpr int frozen_ground_count = 2;
+    std::vector<double> frozen_ground; // [subcatch * frozen_ground_count + field]
 };
 
 /**
@@ -327,7 +332,7 @@ struct SimulationSnapshot {
     std::vector<double> gw2d_table_elev; ///< water-table elevation (m) = bed + hg
     std::vector<double> gw2d_hg;         ///< saturated thickness (m)
     std::vector<double>
-        gw2d_hu; ///< closure A bulk unsaturated storage (m of water); 0 under closure B
+        gw2d_hu; ///< bulk unsaturated storage (m of water); the sigma column total under closure B
     std::vector<double> gw2d_recharge; ///< q0 (m/s), + down, − capillary rise
     std::vector<double> gw2d_lateral;  ///< net lateral Darcy into the cell (m³/s)
     std::vector<double>
@@ -442,6 +447,16 @@ struct SimulationSnapshot {
     std::vector<double> surface_stat_max_depth;    ///< Max overland depth ψ_o (m), per face
     std::vector<double> surface_stat_max_velocity; ///< Max cell speed |v| (m/s), per face
     std::vector<double> surface_stat_max_cont_err; ///< Max |continuity residual| (m³/s), per face
+    // Whole-run statistics up to the snapshot, per face; NaN where a cell has no sample.
+    std::vector<double> surface_stat_max_head;          ///< Max free-surface elevation (m)
+    std::vector<double> surface_stat_min_head;          ///< Min free-surface elevation (m)
+    std::vector<double> surface_stat_mean_depth;        ///< Time-weighted mean depth (m)
+    std::vector<double> surface_stat_mean_vx;           ///< Time-weighted mean velocity X (m/s)
+    std::vector<double> surface_stat_mean_vy;           ///< Time-weighted mean velocity Y (m/s)
+    std::vector<double> surface_stat_peak_vx;           ///< Velocity X at the max speed (m/s)
+    std::vector<double> surface_stat_peak_vy;           ///< Velocity Y at the max speed (m/s)
+    std::vector<double> surface_stat_time_max_depth;    ///< Time of max depth (h from start)
+    std::vector<double> surface_stat_time_max_velocity; ///< Time of max speed (h from start)
     std::vector<double> gw2d_infil_capacity; ///< Aquifer top-interface receiving capacity (m s-1)
     std::vector<double>
         gw2d_infil_remaining; ///< Remaining receiving allowance after pending receipts (m3)
@@ -475,6 +490,13 @@ struct SimulationSnapshot {
         gw2d_boundary_species; // [species,boundary,4]: advective in/out, imposed in/out
     std::vector<int> gw2d_boundary_cell_edge;  // [boundary,2], zero-based
     std::vector<double> gw2d_transport_ledger; // [species,20], append-only public SPL terms
+    // Appended for plugin-ABI compatibility: groundwater Darcy specific discharge
+    // (m/s), cell reconstruction of the last gathered lateral face flows (held).
+    std::vector<double> gw2d_qx, gw2d_qy;
+    // Appended for plugin-ABI compatibility: mesh frozen-ground slab state per face.
+    // Empty without [2D_FROZEN_GROUND]; a cell no row covers is NaN.
+    std::vector<double> surface_frozen_fraction;           ///< Frozen fraction of the slab, 0..1
+    std::vector<double> surface_frozen_ground_temperature; ///< Slab temperature, degC
 };
 
 } /* namespace openswmm */

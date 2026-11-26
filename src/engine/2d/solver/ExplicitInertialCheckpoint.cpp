@@ -406,7 +406,8 @@ void rk2ForcingArchive(Archive& a, SurfaceStateData& surface, bool model) {
  * router/source/model views must be retained during subsequent serialization.
  */
 std::string ExplicitInertialSolver::checkpointBoundary() const {
-    if (opts_ && opts_->wall_drag_enabled) return "Wall drag checkpoint profile is not qualified.";
+    if (opts_ && opts_->wall_drag_enabled)
+        return "Wall drag checkpoint profile is not qualified.";
     if (!initialized_ || !common_stage_ || (!gw_ && !common_stage_->standaloneLocalBed()) ||
         second_order_ || !checkpoint_ready_ || !common_stage_->matches(mesh_, state_, gw_))
         return "CPU checkpoint requires an accepted attached first-order source marcher.";
@@ -449,9 +450,13 @@ std::string ExplicitInertialSolver::checkpointBoundary() const {
     if (!common_stage_->runtimeBoundariesEnabled() && !bc_cell_.empty())
         return "CPU checkpoint live external boundary providers are not qualified.";
     if (joint_checkpoint_) {
-        if (bool(state_->nodes_1d) != bool(state_->node_coupling) ||
+        // Groundwater beds publish the node head view after CPU initialization.
+        // Without surface ports there is no orifice donor-withdrawal ledger.
+        if ((state_->node_coupling && !state_->nodes_1d) ||
+            (state_->nodes_1d && !state_->node_coupling && (!gw_ || gw_->nodeBeds().empty())) ||
             (transport.active() && !supported_transport) ||
-            node_drawn_.size() != (state_->nodes_1d ? std::size_t(state_->nodes_1d->count()) : 0) ||
+            node_drawn_.size() !=
+                (state_->node_coupling ? std::size_t(state_->nodes_1d->count()) : 0) ||
             exch_.size() != (state_->node_coupling ? state_->node_coupling->size() : 0))
             return "Joint CPU checkpoint coupling layout differs.";
         if (state_->node_coupling)
@@ -520,7 +525,8 @@ std::string ExplicitInertialSolver::checkpointBoundary() const {
  * Throws on archive/shape/state/allocation failure; caller must decode into a private copy
  * because failure can leave this candidate partly modified.
  */
-void ExplicitInertialSolver::checkpointState(Archive& a) {
+void ExplicitInertialSolver::checkpointState(Archive& a, bool passive_joint) {
+    const bool joint = joint_checkpoint_ || passive_joint;
     // Scratch reconstructed before use is excluded; frozen scheduling and
     // prognostic momentum must survive without a rebuild or momentum reset.
     const auto pins = pin_t0_;
@@ -546,7 +552,7 @@ void ExplicitInertialSolver::checkpointState(Archive& a) {
     if ((common_stage_ && common_stage_->runtimeBoundariesEnabled()) ||
         (second_order_ && gw_ && rk2HasSurfaceBoundary(state_->boundary)))
         a(bc_cell_, bc_slot_, bc_q_, bc_accum_, wall_ptr_, wall_slot_);
-    if (joint_checkpoint_) {
+    if (joint) {
         a.fixed(exch_, node_drawn_);
         for (double v : exch_)
             if (!std::isfinite(v))
@@ -583,7 +589,7 @@ void ExplicitInertialSolver::checkpointState(Archive& a) {
             throw std::runtime_error("Nonfinite CPU checkpoint clock/statistic.");
     if (t_last_sync_ < 0 || source_phase_end_ != t_last_sync_ || dt0_ < 0 ||
         (t_last_sync_ > 0 && dt0_ <= 0) || h_on_front_ < 0 || exch_tau_ < 0 || spill_deficit_ < 0 ||
-        (!joint_checkpoint_ && spill_deficit_ != 0) || last_dt_ < 0 || accumulators_pending_ ||
+        (!joint && spill_deficit_ != 0) || last_dt_ < 0 || accumulators_pending_ ||
         cycles_since_rebuild_ < 0 || cycles_since_rebuild_ > (t_last_sync_ == 0 ? 1000 : 4) ||
         substeps_run_ < 0 || face_passes_ < 0 || last_steps_ < 0 || last_steps_ > substeps_run_ ||
         active_samples_ < 0)
@@ -1200,10 +1206,17 @@ void rk2SurfaceBoundaryArchive(Archive& a, BoundaryData& b,
                 if (b.edge_bc_flow_tseries[slot] >= 0 || b.edge_bc_rating_curve[slot] >= 0)
                     flow[slot] = 0;
             }
-        a.fixed(b.edge_bc_type, head, flow, b.edge_bed_slope, b.edge_bc_tseries,
-                b.edge_bc_flow_tseries, b.edge_bc_rating_curve, b.edge_bc_tseries_name,
-                b.edge_bc_flow_tseries_name, b.edge_bc_rating_curve_name);
+        // The names are sparse in memory; the archive keeps one string per slot.
+        auto stage_names = b.edge_bc_tseries_name.dense(),
+             flow_names = b.edge_bc_flow_tseries_name.dense(),
+             rating_names = b.edge_bc_rating_curve_name.dense();
+        fixedSlots(a, b.edge_bc_type, head, flow, b.edge_bed_slope, b.edge_bc_tseries,
+                   b.edge_bc_flow_tseries, b.edge_bc_rating_curve, stage_names, flow_names,
+                   rating_names);
         if (a.reading()) {
+            b.edge_bc_tseries_name.assign(stage_names);
+            b.edge_bc_flow_tseries_name.assign(flow_names);
+            b.edge_bc_rating_curve_name.assign(rating_names);
             b.edge_bc_head = std::move(head);
             b.edge_bc_flow = std::move(flow);
         }
@@ -1239,9 +1252,9 @@ void rk2SurfaceBoundaryArchive(Archive& a, BoundaryData& b,
             }
         }
     } else {
-        a.fixed(b.edge_bc_cum_flux);
+        fixedSlots(a, b.edge_bc_cum_flux);
         if (dynamic)
-            a.fixed(b.edge_bc_head, b.edge_bc_flow);
+            fixedSlots(a, b.edge_bc_head, b.edge_bc_flow);
         for (auto& [slot, r] : b.receipts)
             a(r.requested, r.applied, r.water_in, r.water_out, r.heat_requested, r.heat_applied,
               r.last_flow, r.last_dt, r.requested_mass, r.applied_mass);
@@ -1258,12 +1271,14 @@ void rk2SurfaceBoundaryArchive(Archive& a, BoundaryData& b,
  * ground/thermal/runtime profile checks. Read-only but allocation and checked lookups may throw.
  * Does not settle or repair invalid state.
  */
-std::string ExplicitInertialSolver::rk2CheckpointProfile() const {
-    if (opts_ && opts_->wall_drag_enabled) return "Wall drag checkpoint profile is not qualified.";
+std::string ExplicitInertialSolver::rk2CheckpointProfile(bool for_advance) const {
+    if (opts_ && opts_->wall_drag_enabled)
+        return "Wall drag checkpoint profile is not qualified.";
     if (!initialized_ || !second_order_ || !gw_ || common_stage_ || joint_checkpoint_ ||
         channel_ground_ || source_history_ || engine_source_history_ || engine_source_stream_ ||
         !checkpoint_ready_ || mode_ != Momentum2D::FULL_SWE || opts_->lts_tiers != 1 ||
-        (state_->node_coupling && !state_->node_coupling->empty()))
+        (!for_advance &&
+         ((state_->node_coupling && !state_->node_coupling->empty()) || !gw_->nodeBeds().empty())))
         return "RK2 checkpoint requires the standalone global transport/age coupled profile.";
     if (state_->snow.active() && state_->snow.completedEnd() != source_phase_end_)
         return "RK2 snow and numerical source clocks differ.";
@@ -1398,10 +1413,13 @@ std::string ExplicitInertialSolver::rk2CheckpointProfile() const {
                 rk_reacted_reported_[row] > rk_reacted_[row])
                 return "RK2 surface reaction report receipt is inadmissible.";
     }
-    for (const auto* row : {&state_->coupling_flux, &state_->coupling_applied})
-        for (double v : *row)
-            if (v != 0)
-                return "RK2 checkpoint cannot recover external coupling receipts.";
+    // An advance copies the whole state for its rollback, so the router's outfall receipts are
+    // safe there; the checkpoint archive does not carry them.
+    if (!for_advance)
+        for (const auto* row : {&state_->coupling_flux, &state_->coupling_applied})
+            for (double v : *row)
+                if (v != 0)
+                    return "RK2 checkpoint cannot recover external coupling receipts.";
     if (source_phase_end_ != t_last_sync_ || accumulators_pending_)
         return "RK2 checkpoint requires a completed numerical boundary.";
     for (int i = 0; i < gw_->state_.n_cells; ++i)
@@ -1437,13 +1455,22 @@ std::string ExplicitInertialSolver::rk2CheckpointModel(const Rk2CheckpointBindin
     auto o = *opts_;
     auto gw = *gw_;
     gw.checkpoint(a, true, binding && binding->climate ? &binding->climate->temperature : nullptr);
-    a(m.vx, m.vy, m.vz, m.vtag, m.cell_nv, m.cell_v, m.cell_nbr, m.tri_area, m.tri_cx, m.tri_cy,
-      m.tri_cz, m.edge_length, m.edge_nx, m.edge_ny, m.edge_mx, m.edge_my, m.edge_mz, m.edge_dist_c,
-      m.quad_vfr_z, m.quad_vfr_a, m.edge_conveyance, m.mannings_n, m.tri_init_depth, m.tri_init_u,
-      m.tri_init_v, m.tri_tag, m.vert_stencil_ptr, m.vert_stencil_idx, m.vert_stencil_wt,
-      m.vert_coupled_node, m.tri_coupled_node, m.vert_coupling_cd, m.vert_coupling_area,
-      m.vert_coupling_area_set, m.tri_coupling_cd, m.tri_coupling_area, m.vert_coupled_node_name,
-      m.tri_coupled_node_name);
+    // Tags and coupled node names are interned in memory; the archive keeps one string each.
+    auto vtag = m.vtag.dense(), tri_tag = m.tri_tag.dense(),
+         vert_node_name = m.vert_coupled_node_name.dense(),
+         tri_node_name = m.tri_coupled_node_name.dense();
+    // The initial velocities are unallocated unless authored; the archive keeps one per cell.
+    auto init_u = m.tri_init_u.dense(), init_v = m.tri_init_v.dense();
+    // The edge midpoints and centroid distances are computed from the vertices; the archive
+    // keeps one per slot.
+    auto edge_mx = m.edge_mid_values(0), edge_my = m.edge_mid_values(1),
+         edge_mz = m.edge_mid_values(2), edge_dist_c = m.edge_dist_c_values();
+    a(m.vx, m.vy, m.vz, vtag, m.cell_nv, m.cell_v, m.cell_nbr, m.tri_area, m.tri_cx, m.tri_cy,
+      m.tri_cz, m.edge_length, m.edge_nx, m.edge_ny, edge_mx, edge_my, edge_mz, edge_dist_c,
+      m.quad_vfr_z, m.quad_vfr_a, m.edge_conveyance, m.mannings_n, m.tri_init_depth, init_u, init_v,
+      tri_tag, m.vert_stencil_ptr, m.vert_stencil_idx, m.vert_stencil_wt, m.vert_coupled_node,
+      m.tri_coupled_node, m.vert_coupling_cd, m.vert_coupling_area, m.vert_coupling_area_set,
+      m.tri_coupling_cd, m.tri_coupling_area, vert_node_name, tri_node_name);
     a(o.momentum, o.front_rebuild, o.reconstruction_order, o.max_timestep, o.dry_depth,
       o.limiter_epsilon, o.flux_dh_eps, o.coupling_sync, o.coupling_cd, o.report_2d,
       o.output_compression, o.report_2d_vars, o.report_2d_step, o.infiltration, o.infil_step,
@@ -1636,7 +1663,8 @@ std::string ExplicitInertialSolver::rk2CheckpointBytes(std::string& bytes) const
                                       surface.transport.n_species);
         }
         std::string magic = magicName, payload = state.bytes();
-        uint32_t version = 4, endian = 0x01020304, longBytes = sizeof(long),
+        // Version 5 carries the mesh run statistics (checkpoint::meshStatistics()).
+        uint32_t version = 5, endian = 0x01020304, longBytes = sizeof(long),
                  crc = checksum(payload);
         Archive file;
         file(magic, version, endian, longBytes, payload, crc);
@@ -1699,7 +1727,8 @@ std::string ExplicitInertialSolver::loadRk2CheckpointBytes(
         uint32_t version = 0, endian = 0, longBytes = 0, crc = 0;
         file(magic, version, endian, longBytes, payload, crc);
         file.finish();
-        if (magic != magicName || version != 4 || endian != 0x01020304 || longBytes != sizeof(long))
+        if (magic != magicName || (version != 4 && version != 5) || endian != 0x01020304 ||
+            longBytes != sizeof(long))
             return "Unsupported RK2 checkpoint version/platform.";
         if (crc != checksum(payload))
             return "RK2 checkpoint checksum differs.";
@@ -1755,7 +1784,7 @@ std::string ExplicitInertialSolver::loadRk2CheckpointBytes(
             for (const auto& [slot, r] : boundary.receipts)
                 trial.pin_t0_.at(MeshData::slot_cell(slot)) = 1;
         }
-        checkpoint::meshState(state, surface);
+        checkpoint::meshState(state, surface, version == 5);
         if (binding && model != trial.rk2CheckpointModel(binding))
             return "Managed RK2 checkpoint project, prescriptions or prepared weather differs.";
         gw.checkpoint(state, false);

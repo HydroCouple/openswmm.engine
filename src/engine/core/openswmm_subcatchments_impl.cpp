@@ -26,7 +26,9 @@
  * @license   Apache-2.0
  */
 
+#include "Constants.hpp"
 #include "openswmm_api_common.hpp"
+#include "NamedObjectOverrides.hpp"
 #include "StringCase.hpp"
 #include "../hydrology/Groundwater.hpp"
 #include "../math/MathExpr.hpp"
@@ -83,6 +85,9 @@ SWMM_ENGINE_API int swmm_subcatch_add(SWMM_Engine engine, const char* id) {
     ctx.subcatch_names.add(id);
     int n = ctx.subcatch_names.size();
     ctx.subcatches.grow_to(n);
+    auto& surface = ctx.reactions.surface;
+    if (surface.n_species > 0)
+        surface.init_loading.resize(static_cast<std::size_t>(n) * surface.n_species, 0.0);
     const auto un = static_cast<std::size_t>(n);
     if (ctx.spatial.subcatch_x.size() < un)
         ctx.spatial.subcatch_x.resize(un, 0.0);
@@ -105,7 +110,18 @@ SWMM_ENGINE_API int swmm_subcatch_set_outlet(SWMM_Engine engine, int idx, int no
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_subcatches());
+    if (node_idx < -1 || node_idx >= ctx.n_nodes())
+        return SWMM_ERR_BADPARAM;
+    if (node_idx >= 0 && ctx.subcatch_names.find(ctx.node_names.name_of(node_idx)) >= 0)
+        return SWMM_ERR_BADPARAM; // INP outlet tokens cannot distinguish these namespaces.
     ctx.subcatches.outlet_node[static_cast<std::size_t>(idx)] = node_idx;
+    if (node_idx >= 0)
+        ctx.subcatches.outlet_subcatch[static_cast<std::size_t>(idx)] = -1;
+    const int sc = ctx.subcatches.outlet_subcatch[static_cast<std::size_t>(idx)];
+    ctx.subcatches.outlet_name[static_cast<std::size_t>(idx)] =
+        node_idx >= 0 ? ctx.node_names.name_of(node_idx)
+        : sc >= 0     ? ctx.subcatch_names.name_of(sc)
+                      : "";
     return SWMM_OK;
 }
 
@@ -391,7 +407,24 @@ SWMM_ENGINE_API int swmm_subcatch_set_outlet_subcatch(SWMM_Engine engine, int id
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_subcatches());
+    if (sc_idx < -1 || sc_idx >= ctx.n_subcatches())
+        return SWMM_ERR_BADPARAM;
+    if (sc_idx >= 0 && ctx.node_names.find(ctx.subcatch_names.name_of(sc_idx)) >= 0)
+        return SWMM_ERR_BADPARAM;
+    int next = sc_idx;
+    for (int visited = 0; next >= 0; ++visited) {
+        if (next == idx || next >= ctx.n_subcatches() || visited >= ctx.n_subcatches())
+            return SWMM_ERR_BADPARAM;
+        next = ctx.subcatches.outlet_subcatch[static_cast<std::size_t>(next)];
+    }
     ctx.subcatches.outlet_subcatch[static_cast<std::size_t>(idx)] = sc_idx;
+    if (sc_idx >= 0)
+        ctx.subcatches.outlet_node[static_cast<std::size_t>(idx)] = -1;
+    const int node = ctx.subcatches.outlet_node[static_cast<std::size_t>(idx)];
+    ctx.subcatches.outlet_name[static_cast<std::size_t>(idx)] =
+        sc_idx >= 0 ? ctx.subcatch_names.name_of(sc_idx)
+        : node >= 0 ? ctx.node_names.name_of(node)
+                    : "";
     return SWMM_OK;
 }
 
@@ -574,13 +607,27 @@ SWMM_ENGINE_API int swmm_subcatch_set_initial_loading(SWMM_Engine engine, int sc
         auto& ms = ctx.reactions.surface;
         const int m = pollut_idx - ctx.n_pollutants();
         CHECK_INDEX(m >= 0 && m < ctx.reactions.n_species());
+        const auto& species = ctx.reactions.species_name[static_cast<std::size_t>(m)];
+        if (ctx.reactions.species_is_wall[static_cast<std::size_t>(m)] ||
+            ctx.pollutant_names.find(species) >= 0)
+            return SWMM_ERR_BADPARAM; // [LOADINGS] cannot persist either ownership.
         if (ms.n_landuses != ctx.n_landuses() || ms.n_species != ctx.reactions.n_species())
-            ms.resize_params(ctx.n_landuses(), ctx.reactions.n_species());
+            ms.resize_authoring(ctx.n_landuses(), ctx.reactions.n_species(), ctx.n_subcatches());
         const auto want =
             static_cast<std::size_t>(ctx.n_subcatches()) * static_cast<std::size_t>(ms.n_species);
         if (ms.init_loading.size() != want)
-            ms.init_loading.assign(want, 0.0);
+            ms.init_loading.resize(want, 0.0);
         ms.init_loading[ms.sidx(sc_idx, m)] = buildup;
+        const auto& owner = ctx.subcatch_names.name_of(sc_idx);
+        auto& rows = ms.rows.loadings;
+        rows.erase(std::remove_if(rows.begin(), rows.end(),
+                                  [&](const auto& row) {
+                                      return ctx.subcatch_names.find(row.subcatch) == sc_idx &&
+                                             row.species == species;
+                                  }),
+                   rows.end());
+        if (buildup != 0.0)
+            rows.push_back({owner, species, buildup});
         ms.resolved = true;
         return SWMM_OK;
     }
@@ -667,6 +714,108 @@ SWMM_ENGINE_API int swmm_subcatch_get_rainfall(SWMM_Engine engine, int idx, doub
         *rainfall = to_display(ctx, openswmm::ucf::RAINFALL,
                                ctx.subcatches.rainfall[static_cast<std::size_t>(idx)]);
     return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_subcatch_get_frozen_ground(SWMM_Engine engine, int idx, int* active,
+                                                    double* temperature, double* frozen_fraction,
+                                                    double* infiltration_factor) {
+    CHECK_HANDLE(engine);
+    const auto& ctx = to_engine(engine)->context();
+    CHECK_INDEX(idx >= 0 && idx < ctx.n_subcatches());
+    const auto& f = ctx.frozen_ground;
+    const auto i = static_cast<std::size_t>(idx);
+    const bool on = i < f.active.size() && f.active[i];
+    if (active)
+        *active = on ? 1 : 0;
+    if (temperature)
+        *temperature = on ? f.temperature[i] : 0.0;
+    if (frozen_fraction)
+        *frozen_fraction = on ? f.frozen[i] : 0.0;
+    if (infiltration_factor)
+        *infiltration_factor = on ? f.factor[i] : 1.0;
+    return SWMM_OK;
+}
+
+namespace {
+using FrozenRows = std::vector<std::pair<std::string, openswmm::frost::Slab>>;
+FrozenRows* frozenRows(openswmm::SimulationContext& ctx, int target) {
+    return target == 0   ? &ctx.frozen_ground.rows
+           : target == 1 ? &ctx.frozen_ground.mesh_rows
+                         : nullptr;
+}
+} // namespace
+
+SWMM_ENGINE_API int swmm_frozen_ground_count(SWMM_Engine engine, int target, int* count) {
+    CHECK_HANDLE(engine);
+    const auto* rows = frozenRows(to_engine(engine)->context(), target);
+    if (!rows)
+        return SWMM_ERR_BADPARAM;
+    if (count)
+        *count = static_cast<int>(rows->size());
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_frozen_ground_get(SWMM_Engine engine, int target, int idx, char* name,
+                                           int name_size, double* values) {
+    CHECK_HANDLE(engine);
+    const auto* rows = frozenRows(to_engine(engine)->context(), target);
+    if (!rows)
+        return SWMM_ERR_BADPARAM;
+    if (idx < 0 || static_cast<std::size_t>(idx) >= rows->size())
+        return SWMM_ERR_BADINDEX;
+    const auto& [id, r] = (*rows)[static_cast<std::size_t>(idx)];
+    if (name && name_size > 0) {
+        std::strncpy(name, id.c_str(), static_cast<std::size_t>(name_size) - 1);
+        name[name_size - 1] = '\0';
+    }
+    if (values) {
+        const double v[openswmm::frost::kColumns] = {
+            r.thickness,  r.conductivity, r.heat_capacity, r.water_content,     r.deep_temp,
+            r.deep_depth, r.init_temp,    r.exponent,      r.snow_conductivity, r.snow_density};
+        std::memcpy(values, v, sizeof v);
+    }
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_frozen_ground_set(SWMM_Engine engine, int target, const char* name,
+                                           const double* values) {
+    CHECK_HANDLE(engine);
+    auto* rows = frozenRows(to_engine(engine)->context(), target);
+    if (!rows || !name || !*name || !values)
+        return SWMM_ERR_BADPARAM;
+    openswmm::frost::Slab r;
+    r.thickness = values[0];
+    r.conductivity = values[1];
+    r.heat_capacity = values[2];
+    r.water_content = values[3];
+    r.deep_temp = values[4];
+    r.deep_depth = values[5];
+    r.init_temp = values[6];
+    r.exponent = values[7];
+    r.snow_conductivity = values[8];
+    r.snow_density = values[9];
+    if (!openswmm::frost::validate(r).empty())
+        return SWMM_ERR_BADPARAM;
+    for (auto& row : *rows)
+        if (row.first == name) {
+            row.second = r;
+            return SWMM_OK;
+        }
+    rows->emplace_back(name, r);
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_frozen_ground_remove(SWMM_Engine engine, int target, const char* name) {
+    CHECK_HANDLE(engine);
+    auto* rows = frozenRows(to_engine(engine)->context(), target);
+    if (!rows || !name)
+        return SWMM_ERR_BADPARAM;
+    for (auto it = rows->begin(); it != rows->end(); ++it)
+        if (it->first == name) {
+            rows->erase(it);
+            return SWMM_OK;
+        }
+    return SWMM_ERR_BADINDEX;
 }
 
 SWMM_ENGINE_API int swmm_subcatch_get_snow_depth(SWMM_Engine engine, int idx, double* depth) {
@@ -976,7 +1125,7 @@ SWMM_ENGINE_API int swmm_subcatch_set_snow_state(SWMM_Engine engine, int idx, in
     if (ati > -999.0) {
         double t = ati;
         if (unit_sys == 1)
-            t = t * 9.0 / 5.0 + 32.0;
+            t = t * 9.0 / 5.0 + openswmm::constants::F_AT_0C;
         soa.ati[pk] = t;
     }
     if (coldc >= 0.0)
@@ -1226,7 +1375,42 @@ SWMM_ENGINE_API int swmm_subcatch_rename(SWMM_Engine engine, int idx, const char
     auto& ctx = to_engine(engine)->context();
     CHECK_EDITABLE(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_subcatches());
-    return ctx.subcatch_names.rename(idx, newId) ? SWMM_OK : SWMM_ERR_BADPARAM;
+    std::vector<int> drains;
+    for (int row = 0; row < ctx.lid_usage.count(); ++row) {
+        const auto& target = ctx.lid_usage.drain_to[row];
+        if (ctx.node_names.find(target) < 0 && ctx.subcatch_names.find(target) == idx)
+            drains.push_back(row);
+    }
+    const std::string previous = ctx.subcatch_names.name_of(idx);
+    // A renamed catchment drain must not become a node drain on the next load.
+    if (!drains.empty() && ctx.node_names.find(newId) >= 0)
+        return SWMM_ERR_BADPARAM;
+    if (!ctx.subcatch_names.rename(idx, newId))
+        return SWMM_ERR_BADPARAM;
+    // GWF expressions are owned by this catchment, keyed by canonical spelling.
+    const std::string next = ctx.subcatch_names.name_of(idx);
+    for (int row : drains)
+        ctx.lid_usage.drain_to[row] = next;
+    for (auto& destination : ctx.snowpacks.removal_subcatch)
+        if (openswmm::ieq(destination, previous))
+            destination = next;
+    if (previous != next) {
+        for (const char* type : {"LATERAL", "DEEP"}) {
+            const auto old_key = "GWF:" + previous + ":" + type;
+            const auto new_key = "GWF:" + next + ":" + type;
+            auto it = ctx.options.ext_options.find(old_key);
+            if (it == ctx.options.ext_options.end()) {
+                ctx.options.ext_options.erase(new_key);
+                continue;
+            }
+            auto expression = std::move(it->second);
+            ctx.options.ext_options.erase(it);
+            ctx.options.ext_options[new_key] = std::move(expression);
+        }
+    }
+    openswmm::moveNamedOverrides(ctx, "SUBCATCHMENT", idx, previous,
+                                 ctx.subcatch_names.name_of(idx));
+    return SWMM_OK;
 }
 
 SWMM_ENGINE_API int swmm_subcatch_get_tag(SWMM_Engine engine, int idx, char* buf, int buflen) {
@@ -1746,6 +1930,9 @@ SWMM_ENGINE_API int swmm_snowpack_set_removal(SWMM_Engine engine, int idx, doubl
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.snowpacks.count());
+    const double values[] = {dsnow, fout, fimp, fperv, fimelt, fsubcatch};
+    if (!openswmm::SnowpackStore::validRemoval(values))
+        return SWMM_ERR_BADPARAM;
     auto& r = ctx.snowpacks.removal[static_cast<std::size_t>(idx)];
     r[0] = dsnow;
     r[1] = fout;

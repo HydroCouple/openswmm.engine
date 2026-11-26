@@ -10,6 +10,7 @@
  * @license   Apache-2.0
  */
 
+#include "../engine/core/Constants.hpp"
 #include "ComponentBase.hpp"
 #include <hydrocouplecomponentabi.h>
 #include <hydrocouplespatial.h>
@@ -18,6 +19,7 @@
 #include <openswmm/engine/openswmm_pollutants.h>
 #include <openswmm/engine/openswmm_reactions.h>
 #include <openswmm/engine/openswmm_model.h>
+#include <version.h>
 #include <nlohmann/json.hpp>
 #include <atomic>
 #include <chrono>
@@ -364,8 +366,8 @@ public:
                     throw std::invalid_argument("The receiver must declare physical time");
                 if (std::abs(receiver->simulationPeriod()->julianDay() - epoch_) > 1.e-10)
                     throw std::invalid_argument("SWMM and receiver epochs differ");
-                if (std::abs(receiver->simulationPeriod()->duration() * 86400.0 - times_.back()) >
-                    1.e-6)
+                if (std::abs(receiver->simulationPeriod()->duration() * constants::SEC_PER_DAY -
+                             times_.back()) > 1.e-6)
                     throw std::invalid_argument("SWMM and receiver exchange horizons differ");
                 bool columns = false, ack = false;
                 for (auto* output : input->modelComponent()->outputs()) {
@@ -421,7 +423,7 @@ public:
                 throw std::invalid_argument("Configured epoch does not match SWMM model start");
             double end;
             check(swmm_get_end_time(engine_, &end));
-            if (times_.back() > (end - start) * 86400.0 + 1.e-6)
+            if (times_.back() > (end - start) * constants::SEC_PER_DAY + 1.e-6)
                 throw std::invalid_argument("Exchange horizon exceeds SWMM duration");
             if (swmm_reaction_species_count(engine_) > 0)
                 throw std::invalid_argument(
@@ -440,8 +442,9 @@ public:
                     throw std::invalid_argument(
                         "Use unique kg-based species; count concentrations need a separate physical conversion");
                 nativeTargets_.push_back(target);
-                auto item = std::make_unique<Output>("exported_species_" + target + "_kg", this,
-                                                     HC::DataKind::Float64, "kg", 0, 1);
+                auto item = std::make_unique<Output>(
+                    "exported_species_" + target + "_kg", this, HC::DataKind::Float64, "kg", 0, 1,
+                    0, HC::ValueKind::Extensive, 1, qudtQuantityKind("Mass"));
                 item->setCaption("Cumulative exported " + target);
                 massOutputs_.push_back(std::move(item));
             }
@@ -626,7 +629,7 @@ public:
      * advancement or allocation. Host serializes mutable metadata queries and owner lifetime.
      */
     HC::Temporal::IDateTime* currentDateTime() const override {
-        clock_.day = epoch_ + time_ / 86400.0;
+        clock_.day = epoch_ + time_ / constants::SEC_PER_DAY;
         return &clock_;
     }
     /**
@@ -638,7 +641,7 @@ public:
      */
     HC::Temporal::ITimeSpan* simulationPeriod() const override {
         period_.day = epoch_;
-        period_.span = times_.empty() ? 0 : times_.back() / 86400.0;
+        period_.span = times_.empty() ? 0 : times_.back() / constants::SEC_PER_DAY;
         return &period_;
     }
     /**
@@ -651,7 +654,7 @@ public:
     double nextDateTimeJulianDay() const override {
         return epoch_ + ((sequence_ < times_.size() && status() == CS::Updated) ? times_[sequence_]
                                                                                 : time_) /
-                            86400.0;
+                            constants::SEC_PER_DAY;
     }
 
 private:
@@ -987,11 +990,11 @@ public:
     std::string email() const override { return {}; }
     /**
      * @brief Read declared component-factory version metadata.
-     * @return Declared6.0.0-alpha.4 component version string, not a runtime engine query.
+     * @return The engine version the module was built from, not a runtime engine query.
      * @note Copies may allocate; no component creation, file access, physical/clock or registry
      * mutation.
      */
-    std::string version() const override { return "6.0.0-alpha.4"; }
+    std::string version() const override { return OPENSWMM_VERSION_FULL; }
     /**
      * @brief Read declared component-factory tags metadata.
      * @return Owning set of declared discovery tags: SWMM,network,outfalls,one-way.

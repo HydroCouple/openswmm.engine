@@ -49,7 +49,7 @@ namespace openswmm::twoD {
  *
  * @param[in,out] mesh The mesh data with vx/vy/vz and tri_v0/v1/v2 already populated.
  *
- * @pre Mixed-cell connectivity and all per-cell/per-edge arrays are already sized, vertex
+ * @pre Mixed-cell connectivity is in place (the derived arrays are sized here), vertex
  * references are in bounds, and XYZ values are finite in one consistent length unit. This
  * routine is not an input validator.
  * @post Replaces neighbor and geometry arrays, retaining triangle/quad cell numbering. Allocates
@@ -58,6 +58,15 @@ namespace openswmm::twoD {
  * lengths/areas retain the mesh's input units.
  */
 void buildMeshTopology(MeshData& mesh);
+
+/**
+ * @brief Size and fill only cell_nbr, for callers that need neighbours on a parsed mesh
+ * before initialize (buildMeshTopology does this and more, later).
+ *
+ * @param[in,out] mesh Mixed-cell connectivity in place; vertex references in bounds.
+ * @post mesh.neighbours_built(); same values buildMeshTopology gives. Geometry untouched.
+ */
+void buildCellNeighbours(MeshData& mesh);
 /**
  * @brief Cancellable equivalent; progress receives integer percent and returns true to cancel.
  *
@@ -105,9 +114,9 @@ std::string validateMeshCancellable(const MeshData& mesh, const std::function<bo
  * @brief Recompute Z-derived per-triangle / per-edge geometry for triangles incident to a vertex
  * whose Z just changed.
  *
- * Updates `tri_cz` (centroid Z = mean of vertex Zs) and `edge_mz` (per-edge midpoint Z) for
- * every triangle that references vertex `vidx`. XY-derived fields (`tri_area`, `tri_cx`,
- * `tri_cy`, `edge_length`, `edge_nx`, `edge_ny`, `edge_mx`, `edge_my`) are not affected.
+ * Updates `tri_cz` (centroid Z = mean of vertex Zs) for every triangle that references vertex
+ * `vidx` (the edge midpoint Z, MeshData::edge_mz, is computed from the vertices when read). XY-derived fields (`tri_area`, `tri_cx`,
+ * `tri_cy`, `edge_length`, `edge_nx`, `edge_ny`) are not affected.
  *
  * Used by `swmm_2d_set_vertex_z` and exposed here so tests can verify the recompute logic
  * without spinning up a full engine.
@@ -127,7 +136,7 @@ void recomputeVertexZDependents(MeshData& mesh, int vidx);
 /**
  * @brief Whole-mesh form of `recomputeVertexZDependents`.
  *
- * Recomputes `tri_cz` and `edge_mz` for EVERY triangle in one pass, and produces
+ * Recomputes `tri_cz` for EVERY triangle in one pass, and produces
  * bitwise-identical values to calling the per-vertex form for every vertex in turn (same
  * operands, same operand order, same arithmetic).
  *

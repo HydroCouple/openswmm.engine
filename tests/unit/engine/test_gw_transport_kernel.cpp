@@ -48,6 +48,7 @@
 #include <numeric>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <openswmm/engine/openswmm_engine.h>
@@ -64,6 +65,8 @@
 #include "core/CompletedSourceArchive.hpp"
 #include "2d/SurfaceRouter2D.hpp"
 #include "2d/subsurface/SubsurfaceSolver.hpp"
+#include "2d/solver/InertialEdges.hpp"
+#include "2d/subsurface/GroundwaterConcentration.hpp"
 #include "2d/subsurface/GroundwaterDispersion.hpp"
 #include "2d/subsurface/SubsurfaceSections.hpp"
 #include "2d/solver/SurfaceSolverFactory.hpp"
@@ -90,7 +93,6 @@ std::size_t gwPacketIndex(const State& state, int species, std::size_t edge, std
     else
         return static_cast<std::size_t>(species) * edges + edge;
 }
-
 
 const fs::path kOutDir = fs::path(OPENSWMM_GW_TEST_OUT_DIR) / "gw_transport_kernel";
 
@@ -131,7 +133,7 @@ std::string deck(Mesh m, const std::string& extra_gw = "", double hg0 = 0.5, dou
          // Interval <= the series' 10-min spacing (legacy ERROR 159).
          "[RAINGAGES]\nRG1 INTENSITY 0:10 1.0 TIMESERIES RAIN\n\n"
          "[TIMESERIES]\nRAIN  0:00  20.0\nRAIN  0:10  0.0\n\n"
-         "[2D_OPTIONS]\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP 5\n"
+         "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP 5\n"
          "DRY_DEPTH 0.001\nCOUPLING_CD 0.7\nREPORT_2D NO\nRAINFALL_MODE SYSTEM\n"
          "EVAPORATION CLIMATE\n\n";
     // Ground at 0 m; the aquifer bottom is ZS below it.
@@ -401,6 +403,90 @@ TEST(GwTransportKernel, SubsurfaceEtLeavesTheSolutesBehind) {
     EXPECT_EQ(t.lost_et[0], 0.0) << "ET carried solute out of the aquifer" << ledgerDump(t, 0);
     EXPECT_LT(std::fabs(t.residual(0)), 1.0e-10 * std::fabs(t.init_mass[0])) << ledgerDump(t, 0);
     finish(r);
+}
+
+// ---------------------------------------------------------------------------
+// A table that drains to its bed holds no solute. The upper of two cells on a
+// 10 m slope drains its saturated zone into the lower one. Its water decays
+// toward zero while the mass left behind is rounding residue; before the fix
+// mass over that water reported 4e8 mg/L (KS 3600) and inf (KS 36) from a
+// deck seeded at 25 mg/L at most, and dispersion carried the inf to the
+// neighbours as NaN (full-event Bellinge, 2026-11-17).
+// The columns start at residual content: a dry column draws water up from its
+// table until hydrostatic, and the 0.8 m column can hold far more than the
+// upper table's 0.07 m of drainable water, so that table empties. (A column at
+// or above hydrostatic instead drains into its table and keeps it from
+// emptying under the drainage sign, 2026-11-18, which would test nothing.)
+// ---------------------------------------------------------------------------
+TEST(GwTransportKernel, DrainedTableHoldsNoSoluteAndConcentrationsStayBounded) {
+    for (const char* cap : {"SEQUENTIAL", "RATIO"})
+        for (const char* ks : {"3600", "36"}) {
+            std::ostringstream s;
+            s << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\n"
+                 "START_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 12:00:00\n"
+                 "REPORT_STEP 00:05:00\nWET_STEP 00:01:00\nDRY_STEP 00:01:00\nROUTING_STEP 5\n"
+                 "ALLOW_PONDING NO\n\n"
+                 "[POLLUTANTS]\nTSS  MG/L  0.0  0.0  0.0  0.0  NO  *  0.0  0.0\n\n"
+                 "[JUNCTIONS]\nJ1 -2.0 4.0 0 0 0\n\n[OUTFALLS]\nO1 -2.5 FREE NO\n\n"
+                 "[CONDUITS]\nC1 J1 O1 30.0 0.013 0 0 0\n\n[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n\n"
+                 "[RAINGAGES]\nRG1 INTENSITY 0:10 1.0 TIMESERIES RAIN\n\n"
+                 "[TIMESERIES]\nRAIN  0:00  0.0\nRAIN  0:10  0.0\n\n"
+                 "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\n"
+                 "MAX_TIMESTEP 5\nDRY_DEPTH 0.001\nCOUPLING_CD 0.7\nREPORT_2D NO\n"
+                 "RAINFALL_MODE SYSTEM\nEVAPORATION CLIMATE\n\n"
+                 "[2D_VERTICES]\n0.0 0.0 10.0\n10.0 0.0 10.0\n10.0 10.0 0.0\n0.0 10.0 0.0\n\n"
+                 "[2D_TRIANGLES]\n0 1 2 0.03 0.0\n0 2 3 0.03 0.0\n\n"
+                 "[2D_INFILTRATION_DEFAULTS]\n*  CONSTANT  40.0  -  -  -  -\n\n"
+                 "[2D_AQUIFER_OPTIONS]\nCLOSURE CLOSED_FORM\nNODE_ENROLMENT ROWS\nGW_FACE_CAP "
+              << cap
+              << "\n\n"
+                 "[2D_AQUIFER]\n*  "
+              << ks
+              << "  1.0  0.45  0.10  2.0  HG0 0.2\n\n"
+                 "[GW_INITIAL_QUALITY]\n*  SAT  TSS  5.0\n*  UNSAT  TSS  2.0\nCELL 1  SAT  TSS  25.0\n\n"
+                 "[COORDINATES]\nJ1  5.0  5.0\nO1  40.0  40.0\n\n[REPORT]\nINPUT NO\n";
+            const std::string tag = std::string("drained_table_ks") + ks + "_" + cap;
+            Deck r = open(tag, s.str());
+            ASSERT_TRUE(r.opened) << tag;
+            ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << tag;
+            ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK) << tag;
+            r.started = true;
+            auto& gw = r.eng->surfaceRouter2D().subsurface();
+            auto& t = gw.transport();
+            ASSERT_TRUE(t.active()) << tag;
+            for (int c = 0; c < t.n_cells; ++c) { // residual columns, still 2 mg/L
+                auto& w = gw.state();
+                w.hu[c] = w.theta_r[c] * (w.zs[c] - w.hg[c]);
+                t.unsat_mass[t.idx(0, c)] = 2.0 * gw.unsatVolume(c);
+            }
+            gw.state().led_init_storage = gw.state().storage();
+            t.init_mass[0] = t.ledgeredStorage(0);
+            bool drained = false;
+            double elapsed = 0.0;
+            int status = SWMM_OK;
+            while ((status = swmm_engine_step(r.e, &elapsed)) == SWMM_OK && elapsed > 0.0) {
+                for (int c = 0; c < t.n_cells; ++c) {
+                    if (gw.state().hg[c] <= 1.0e-12) {
+                        drained = true;
+                        EXPECT_EQ(t.sat_mass[t.idx(0, c)], 0.0)
+                            << tag << " cell " << c << " hg " << gw.state().hg[c];
+                    }
+                    for (const bool sat : {true, false}) {
+                        const double conc =
+                            openswmm::twoD::groundwaterZoneConcentration(gw, c, 0, sat);
+                        ASSERT_TRUE(std::isfinite(conc) && conc >= 0.0 && conc <= 25.0 + 1.0e-9)
+                            << tag << " cell " << c << (sat ? " saturated " : " column ") << conc
+                            << " mg/L, hg " << gw.state().hg[c];
+                    }
+                }
+            }
+            EXPECT_EQ(status, SWMM_OK) << tag;
+            EXPECT_TRUE(drained) << tag
+                                 << ": the upper table never drained, the gate tested nothing";
+            EXPECT_LT(std::fabs(t.residual(0)), 1.0e-10 * t.init_mass[0])
+                << tag << ledgerDump(t, 0);
+            finish(r);
+        }
 }
 
 // ---------------------------------------------------------------------------
@@ -909,6 +995,7 @@ TEST(GwTransportKernel, FilesNativeHotStartWithANodeLidCarriesTheAquifer) {
 // ---------------------------------------------------------------------------
 // T7.5 — the results file carries the tuple.
 // ---------------------------------------------------------------------------
+#ifdef OPENSWMM_GW_RESULTS_FILE_TEST // reads the 2D HDF5 results file
 TEST(GwTransportKernel, ResultsFileCarriesTheSpeciesFieldsAndLedger) {
     // REPORT_2D YES with the GROUNDWATER variable: the species datasets ride
     // the same mask the water fields do. FLOAT64 so the comparison tests the
@@ -1005,6 +1092,7 @@ TEST(GwTransportKernel, ResultsFileCarriesTheSpeciesFieldsAndLedger) {
     EXPECT_NEAR(led.first[ll + 13], want_source, 1.0e-9) << "source term";
     H5Fclose(fid);
 }
+#endif
 
 // ---------------------------------------------------------------------------
 // T7.4 — the 1D ⇄ aquifer quality seam.
@@ -1252,7 +1340,7 @@ std::string bedOnlyDeck(bool bed, const char* closure = "CLOSED_FORM", double zs
          "[OUTFALLS]\nO1 -2.5 FREE NO\n\n"
          "[CONDUITS]\nC1 J1 O1 30.0 0.013 0 0 0\n\n"
          "[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n\n"
-         "[2D_OPTIONS]\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP 5\n"
+         "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP 5\n"
          "DRY_DEPTH 0.001\nCOUPLING_CD 0.7\nREPORT_2D NO\n"
          "RAINFALL_MODE SYSTEM\n\n"
          "[2D_VERTICES]\n0.0 0.0 0.0\n10.0 0.0 0.0\n10.0 10.0 0.0\n0.0 10.0 0.0\n\n"
@@ -1500,6 +1588,81 @@ TEST(GwTransportKernel, RechargingNodeSendsItsQualityDownTheBedAndIsLedgered) {
         << s.gained_node / -s.led_node << " per m³ (1/vol_1d_to_2d = " << 1.0 / s.v12 << ")";
 }
 
+// Under FLOW_ROUTING FV the recharge leaves the node as part of its negative
+// coupling inflow, which the 1D quality transport exports as the node's
+// outflow; the aquifer flush booked the same mass again as exfiltration, so
+// quality continuity read -seep/inflow (-0.003 % here, with a conductive bed
+// so the node recharges measurably). FV books it once, as outflow.
+TEST(GwTransportKernel, RechargingNodeUnderFvBooksItsMassOnce) {
+    std::string body = seamDeck(0.5, 3.0, 0.0, 50.0);
+    const std::pair<std::string, std::string> edits[] = {
+        {"FLOW_ROUTING         DYNWAVE", "FLOW_ROUTING         FV"},
+        {"*  36.0  1.0", "*  3600.0  1.0"},
+        {"CELL 1  36.0  1.0", "CELL 1  3600.0  1.0"}};
+    for (const auto& [from, to] : edits) {
+        const auto at = body.find(from);
+        ASSERT_NE(at, std::string::npos) << from;
+        body.replace(at, from.size(), to);
+    }
+    Deck r = open("seam_node_in_fv", body);
+    ASSERT_TRUE(r.opened);
+    EXPECT_TRUE(run(r));
+    swmm_engine_end(r.e);
+    r.started = false;
+    double quality = 1.0, seep = -1.0;
+    swmm_get_quality_continuity_error(r.e, 0, &quality);
+    swmm_get_quality_seep_loss(r.e, 0, &seep);
+    const double led_node = r.eng->surfaceRouter2D().subsurface().state().led_node;
+    finish(r);
+    ASSERT_LT(led_node, 0.0) << "the bed did not recharge; deck defect";
+    EXPECT_EQ(seep, 0.0) << "recharge mass booked as exfiltration as well as node outflow";
+    EXPECT_LT(std::fabs(quality), 1.0e-5) << "quality continuity " << quality * 100.0 << " %";
+}
+
+// The dynamic-wave twin. With the 2D surface carrying pollutant rows the 1D mix takes the
+// router's gross queues (NodeData::coupling_gross): the 2D spill is booked as outflow from its
+// own gross volume and the bed's recharge, which rides the node's negative net coupling flow,
+// only as exfiltration (flushAquiferNodeSpecies). Booking the spill as the negative net coupling
+// flow counted the recharge as node outflow as well. J1's outlet sits 1.9 m up, so the node holds
+// its head 0.4 m over the bed cell's table and recharges hard, below the ground, so nothing spills
+// to the mesh; the network's only outflow is then the outfall, and the quality outflow row must be
+// exactly the outfall's load. (The 1D continuity percentages are no instrument here: the same
+// deck without the mesh reads +17.9 % flow continuity under legacy and this engine alike.)
+TEST(GwTransportKernel, RechargingNodeUnderDynamicWaveBooksItsMassOnce) {
+    std::string body = seamDeck(0.5, 0.01, 0.0, 50.0);
+    const std::pair<std::string, std::string> edits[] = {
+        {"*  36.0  1.0", "*  3600.0  1.0"},
+        {"CELL 1  36.0  1.0", "CELL 1  3600.0  1.0"},
+        {"HG0 0.95", "HG0 0.5"},
+        {"C1 J1 O1 30.0 0.013 0 0 0", "C1 J1 O1 30.0 0.013 1.9 0 0"}};
+    for (const auto& [from, to] : edits) {
+        const auto at = body.find(from);
+        ASSERT_NE(at, std::string::npos) << from;
+        body.replace(at, from.size(), to);
+    }
+    Deck r = open("seam_node_in_dw", body);
+    ASSERT_TRUE(r.opened);
+    EXPECT_TRUE(run(r));
+    swmm_engine_end(r.e);
+    r.started = false;
+    const auto& ctx = r.eng->context();
+    const int o1 = ctx.node_names.find("O1");
+    ASSERT_GE(o1, 0);
+    const bool gross = ctx.nodes.coupling_gross;
+    const double led_node = r.eng->surfaceRouter2D().subsurface().state().led_node;
+    const double seep = ctx.mass_balance.qual_routing_seep[0];
+    const double outflow = ctx.mass_balance.qual_routing_outflow[0];
+    const double outfall = ctx.nodes.stat_total_load[static_cast<std::size_t>(o1)];
+    finish(r);
+    ASSERT_TRUE(gross) << "the 1D mix did not take the gross queues; nothing is tested";
+    ASSERT_LT(led_node, 0.0) << "the bed did not recharge; deck defect";
+    ASSERT_GT(seep, 1.0e-3 * outfall) << "the recharge carried too little mass to see; deck defect";
+    EXPECT_NEAR(outflow, outfall, 1.0e-9 * outfall)
+        << "the quality outflow row holds " << outflow - outfall
+        << " beyond the outfall's load (the recharge, booked as exfiltration, is " << seep
+        << "); either J1 spilled to the mesh or the recharge was booked as node outflow too";
+}
+
 TEST(GwTransportKernel, DrainingAquiferHandsItsMassToTheNodeQueue) {
     // A high table and no inflow: the aquifer drains into J1 through its
     // bed, and the mass must reach the node's coupling queue — the same
@@ -1662,7 +1825,7 @@ TEST(GwTransportKernel, ReportSaysNaWhenThereIsNoScaleToDivideBy) {
          "[OUTFALLS]\nO1 -2.5 FREE NO\n\n"
          "[CONDUITS]\nC1 J1 O1 30.0 0.013 0 0 0\n\n"
          "[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n\n"
-         "[2D_OPTIONS]\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP 5\n"
+         "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP 5\n"
          "DRY_DEPTH 0.001\nCOUPLING_CD 0.7\nREPORT_2D NO\n"
          "RAINFALL_MODE SYSTEM\n\n"
          "[2D_VERTICES]\n0.0 0.0 0.0\n10.0 0.0 0.0\n10.0 10.0 0.0\n0.0 10.0 0.0\n\n"
@@ -1926,6 +2089,59 @@ TEST(GwTransportKernel, CoupledGroundwaterRejectsUnsupportedRk2Route) {
     EXPECT_NE(swmm_engine_initialize(r.e), SWMM_OK);
     finish(r);
 }
+// A subcatchment that drains to the network and owns no mesh surface leaves the second-order
+// surface and aquifer trajectory unchanged, bit for bit.
+TEST(GwTransportKernel, CoupledGroundwaterRk2IgnoresSubcatchmentOffTheMesh) {
+    auto order2 = [](std::string body) {
+        const std::string li = "MOMENTUM_EQUATION LOCAL_INERTIAL\n";
+        const auto at = body.find(li);
+        body.replace(at, li.size(), "MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\n");
+        return body;
+    };
+    const std::string catchment = "[SUBCATCHMENTS]\nS1 RG1 J1 1 50 100 0.5 0\n\n"
+                                  "[SUBAREAS]\nS1 0.01 0.1 0.05 0.05 25 OUTLET\n\n"
+                                  "[INFILTRATION]\nS1 3.0 0.5 4 7 0\n\n"
+                                  "[POLYGONS]\nS1 100 100\nS1 200 100\nS1 200 200\nS1 100 200\n\n";
+    Deck with = open("rk2_subcatchment_off_mesh", order2(deck(Mesh::Tri, catchment)));
+    Deck without = open("rk2_subcatchment_off_mesh_reference", order2(deck(Mesh::Tri)));
+    ASSERT_TRUE(with.opened && without.opened);
+    for (Deck* r : {&with, &without}) {
+        ASSERT_EQ(swmm_engine_initialize(r->e), SWMM_OK) << r->eng->context().error_message;
+        ASSERT_EQ(swmm_engine_start(r->e, 1), SWMM_OK);
+        r->started = true;
+    }
+    ASSERT_EQ(with.eng->context().n_subcatches(), 1);
+    for (Deck* r : {&with, &without}) {
+        const auto& w = r->eng->context().warnings;
+        ASSERT_TRUE(std::any_of(w.begin(), w.end(), [](const std::string& line) {
+            return line.find("Coupled groundwater SSP-RK2") != std::string::npos;
+        }));
+    }
+    double elapsed = 1, other = 1, runoff = 0;
+    int steps = 0;
+    while (elapsed > 0) {
+        ASSERT_EQ(swmm_engine_step(with.e, &elapsed), SWMM_OK) << with.eng->context().error_message;
+        ASSERT_EQ(swmm_engine_step(without.e, &other), SWMM_OK);
+        ASSERT_EQ(elapsed, other);
+        const auto& a = with.eng->surfaceRouter2D();
+        const auto& b = without.eng->surfaceRouter2D();
+        ASSERT_EQ(a.state().volume, b.state().volume) << steps;
+        ASSERT_EQ(a.state().transport.cell_mass, b.state().transport.cell_mass) << steps;
+        ASSERT_EQ(a.subsurface().state().hg, b.subsurface().state().hg) << steps;
+        ASSERT_EQ(a.subsurface().transportRestartState(), b.subsurface().transportRestartState())
+            << steps;
+        runoff = std::max(runoff, with.eng->context().subcatches.runoff[0]);
+        ++steps;
+    }
+    EXPECT_GT(steps, 100);
+    EXPECT_GT(runoff, 0); // the subcatchment is live, not inert
+    double wet = 0;
+    for (double v : with.eng->surfaceRouter2D().subsurface().state().hg)
+        wet = std::max(wet, v);
+    EXPECT_GT(wet, 0.5); // rain reached the aquifer
+    finish(with);
+    finish(without);
+}
 TEST(GwTransportKernel, AquiferOptionSnapshotsPreserveFullDoublePrecision) {
     Deck r = open("aquifer_option_precision", forcingDeck(""));
     ASSERT_TRUE(r.opened);
@@ -1956,6 +2172,7 @@ TEST(GwTransportKernel, AuthoringTagGettersWorkBeforeRuntimeInitialization) {
     EXPECT_EQ(swmm_2d_get_vertex_tag(r.e, 999, text, sizeof text), SWMM_ERR_BADINDEX);
     finish(r);
 }
+#ifdef OPENSWMM_GW_RESULTS_FILE_TEST // reads the 2D HDF5 results file
 TEST(GwTransportKernel, GroundwaterHdfUnitsFollowNativeSpeciesEvenWhenSurfaceTransportIsOff) {
     const char* inputUnits[] = {"MG/L", "UG/L", "#/L"};
     const char* outputUnits[] = {"MG/L", "UG/L", "#/L"};
@@ -2016,6 +2233,7 @@ TEST(GwTransportKernel, GroundwaterHdfUnitsFollowNativeSpeciesEvenWhenSurfaceTra
         H5Fclose(h5);
     }
 }
+#endif
 
 // ---------------------------------------------------------------------------
 // Review F21 (2026-10-15): the 1D ⇄ aquifer seam for a reaction-component
@@ -2588,6 +2806,7 @@ TEST(GwCompletion, MolecularDiffusionRunsAtHydrostaticRest) {
     finish(r);
 }
 
+#ifdef OPENSWMM_GW_RESULTS_FILE_TEST // reads the 2D HDF5 results file
 TEST(GwCompletion, LayerAndEdgeResultsPersistCanonicalInventoriesAndGrossReceipts) {
     auto body = layeredDeck("[GW_INITIAL_QUALITY]\n* UNSAT TSS 7\n\n"
                             "[2D_AQUIFER_BOUNDARIES]\nCELL 1 EDGE 0 FLOW CONST 0.0001\n\n"
@@ -2643,6 +2862,7 @@ TEST(GwCompletion, LayerAndEdgeResultsPersistCanonicalInventoriesAndGrossReceipt
     EXPECT_GT(H5Lexists(file, "groundwater_transport_ledger", H5P_DEFAULT), 0);
     H5Fclose(file);
 }
+#endif
 
 TEST(GwCompletion, PorousOwnerReceivesBoundarySpeciesAndPhysicalHeatExactlyOnce) {
     auto body =
@@ -2803,7 +3023,8 @@ TEST(GwCompletion, TransverseDispersivitySpreadsATracerAcrossAnOrthogonalDarcyFl
         // Their paired species packets expose diffusion before cell gathering.
         for (std::size_t e = 0; e < state.eacc_L.size(); ++e)
             if (std::abs(state.eacc_L[e]) < 1e-15)
-                transverse[mode] += std::abs(transport.sacc_L[gwPacketIndex(transport, 0, e, state.eacc_L.size())]);
+                transverse[mode] +=
+                    std::abs(transport.sacc_L[gwPacketIndex(transport, 0, e, state.eacc_L.size())]);
         finish(r);
     }
     EXPECT_NEAR(transverse[0], 0, 1e-15);
@@ -2949,7 +3170,7 @@ TEST(GwCompletion, HydraulicHeadAndTotalFlowBoundariesAgreeInUSAndSIProjects) {
                 << 2 * length << "\n[OUTFALLS]\nO1 " << -3 * length
                 << " FREE NO\n[CONDUITS]\nC1 J1 O1 " << 30 * length
                 << " .013 0 0 0\n[XSECTIONS]\nC1 CIRCULAR " << .5 * length << " 0 0 0 1\n"
-                << "[2D_OPTIONS]\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP .5\nREPORT_2D NO\nRAINFALL_MODE NONE\n"
+                << "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP .5\nREPORT_2D NO\nRAINFALL_MODE NONE\n"
                 << "[2D_VERTICES]\n0 0 0\n"
                 << 10 * length << " 0 0\n"
                 << 10 * length << " " << 10 * length << " 0\n0 " << 10 * length << " 0\n"
@@ -3798,6 +4019,7 @@ TEST(GwSigmaPorous, UnspecifiedTemperatureUsesTheConfiguredThermalInitialState) 
     finish(r);
 }
 
+#ifdef OPENSWMM_GW_RESULTS_FILE_TEST // reads the 2D HDF5 results file
 TEST(GwSigmaPorous, ResultsKeepChemicalAndThermalLayerAxesIndependent) {
     auto body = mappedPorousDeck("[GW_INITIAL_QUALITY]\n* SAT TSS 7\n* UNSAT TSS 7\n"
                                  "* SAT __TEMPERATURE__ 20\n* UNSAT __TEMPERATURE__ 10\n",
@@ -3836,6 +4058,7 @@ TEST(GwSigmaPorous, ResultsKeepChemicalAndThermalLayerAxesIndependent) {
     H5Dclose(dataset);
     H5Fclose(file);
 }
+#endif
 
 TEST(GwIntegrated, ConduitNodeWellAndEdgesShareOneFiniteDonor) {
     fs::create_directories(kOutDir);
@@ -3961,7 +4184,7 @@ TEST(GwIntegrated, UnequalGroundwaterClocksPreservePendingColdContactsAndExactRe
     for (const auto shape : {Mesh::Tri, Mesh::Quad, Mesh::Mixed}) {
         SCOPED_TRACE(meshName(shape));
         auto body = mappedPorousDeck(
-            "[OPTIONS]\nWATER_AGE ON\n[2D_OPTIONS]\nTRANSPORT_AGE YES\n"
+            "[OPTIONS]\nWATER_AGE ON\n[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nTRANSPORT_AGE YES\n"
             "[GW_INITIAL_QUALITY]\n* SAT TSS 7\n* UNSAT TSS 7\n* SAT __TEMPERATURE__ 20\n* UNSAT __TEMPERATURE__ 20\n"
             "CELL 2 SAT TSS 2\nCELL 2 SAT __TEMPERATURE__ 5\nCELL 2 UNSAT __TEMPERATURE__ 5\n"
             "[GW_TRANSPORT_OPTIONS]\nDISPERSION YES\nCONDUCTION YES\nLATERAL_CONDUCTION YES\n"
@@ -4295,7 +4518,7 @@ TEST(GwIntegrated, AvailableOpenmpPluginIsExecutedByASurfaceOnlyPositiveControl)
     const std::string body =
         "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
         "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 00:00:02\nREPORT_STEP 00:00:01\nROUTING_STEP .1\n"
-        "[2D_OPTIONS]\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP .05\nREPORT_2D NO\nEVAPORATION NO\n"
+        "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP .05\nREPORT_2D NO\nEVAPORATION NO\n"
         "[2D_VERTICES]\n0 0 0\n4 0 0\n4 4 0\n0 4 0\n[2D_TRIANGLES]\n0 1 2 .03 .2\n0 2 3 .03 .2\n";
     Deck r = open("openmp-surface-positive-control", body);
     ASSERT_TRUE(r.opened) << completionErrors(r);
@@ -4326,6 +4549,7 @@ TEST(GwIntegrated, AvailableOpenmpPluginIsExecutedByASurfaceOnlyPositiveControl)
 TEST(GwRechargePlugin, AllSoilLawsMatchScalarPhysicsAndMalformedInputsAreAtomic) {
     GroundwaterBackendOverride select("omp");
     openswmm::twoD::SolverOptions2D options;
+    options.momentum = openswmm::twoD::Momentum2D::LOCAL_INERTIAL;
     auto backend = openswmm::twoD::makeGwRechargeBackend(options, 100000);
     if (!backend.evaluate) {
         ASSERT_FALSE(std::getenv("OPENSWMM_GW_TEST_REQUIRE_PLUGIN")) << backend.diagnostic;
@@ -4620,6 +4844,7 @@ TEST(GwRechargePlugin, HostReactiveAndPorousOwnersPreserveCpuCanonicalState) {
 TEST(GwRechargePlugin, AutoRetainsScalarUntilIntegratedPerformanceIsQualified) {
     GroundwaterBackendOverride select(nullptr);
     openswmm::twoD::SolverOptions2D options;
+    options.momentum = openswmm::twoD::Momentum2D::LOCAL_INERTIAL;
     options.backend = openswmm::twoD::Backend2D::AUTO;
     auto backend = openswmm::twoD::makeGwRechargeBackend(options, 1000000);
     EXPECT_FALSE(backend.evaluate);
@@ -4629,7 +4854,7 @@ TEST(GwRechargePlugin, AutoRetainsScalarUntilIntegratedPerformanceIsQualified) {
 TEST(GwCompletion, BulkPorewaterAgeLedgerAndClockSurviveComponentRestore) {
     GroundwaterBackendOverride cpu("cpu");
     const auto body = forcingDeck(
-        "[OPTIONS]\nWATER_AGE ON\nHEAT_TRANSPORT YES\n[2D_OPTIONS]\nTRANSPORT_AGE YES\n"
+        "[OPTIONS]\nWATER_AGE ON\nHEAT_TRANSPORT YES\n[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nTRANSPORT_AGE YES\n"
         "[GW_TRANSPORT_OPTIONS]\nTRANSPORT_AGE YES\nTHERMAL_MODEL POROUS_EQUILIBRIUM\nCONDUCTION NO\n"
         "[GW_INITIAL_QUALITY]\n* SAT __WATER_AGE__ 2\n* UNSAT __WATER_AGE__ 1\n");
     Deck a = open("bulk-pore-age-ledger", body), b = open("bulk-pore-age-restored", body);
@@ -4738,7 +4963,8 @@ using Archive = openswmm::detail::CompletedSourceArchive;
 using Transport = openswmm::twoD::SubsurfaceTransportState;
 namespace fs = std::filesystem;
 inline void require(bool value, const std::string& message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value)
+        throw std::runtime_error(message);
 }
 template <class State>
 std::size_t index(const State& state, int species, std::size_t edge, std::size_t edges) {
@@ -4760,8 +4986,7 @@ inline std::string encode(std::vector<double> values) {
     a.fixed(values);
     return a.bytes();
 }
-template <class A>
-void matrix(A& a, std::vector<double>& values, std::size_t species) {
+template <class A> void matrix(A& a, std::vector<double>& values, std::size_t species) {
     if constexpr (requires { a.fixedColumnMajor(values, species); })
         a.fixedColumnMajor(values, species);
     else
@@ -4769,94 +4994,128 @@ void matrix(A& a, std::vector<double>& values, std::size_t species) {
 }
 inline void budget(Archive& a) {
     std::vector<double> row(8192);
-    for (int i = 0; i < 1024; ++i) a.sequence(row, [](double&) {});
+    for (int i = 0; i < 1024; ++i)
+        a.sequence(row, [](double&) {});
 }
 inline void count(std::string& bytes, std::size_t offset, uint64_t value) {
     require(offset + sizeof(value) <= bytes.size(), "bad fixture offset");
     std::memcpy(bytes.data() + offset, &value, sizeof(value));
 }
-struct Result { std::string bytes; std::size_t cases = 0; };
+struct Result {
+    std::string bytes;
+    std::size_t cases = 0;
+};
 inline Result codecHistory() {
     Archive history;
     std::string magic = "L4_GW_CODEC_V1";
     history(magic);
     Result result;
-    for (int ns : {0, 1, 2, 3, 8}) for (int ne : {0, 1, 7, 33}) {
-        Transport state;
-        state.resize(ns, 3, ne);
-        const uint64_t bits[] = {0, uint64_t(1) << 63, 0x3ff123456789abcdULL,
-            0xbfc23456789abcdeULL, 0x7ff8000000000042ULL, 0x7ff0000000000000ULL,
-            0xfff0000000000000ULL, 1};
-        for (int s = 0; s < ns; ++s) for (int e = 0; e < ne; ++e) {
-            state.sacc_L[index(state, s, e, ne)] = std::bit_cast<double>(bits[(s + e) % 8]);
-            state.sacc_R[index(state, s, e, ne)] = std::bit_cast<double>(bits[(s + 2 * e + 3) % 8]);
-        }
-        auto left = legacy(state, state.sacc_L), right = legacy(state, state.sacc_R);
-        Archive oldWriter, newWriter;
-        oldWriter.fixed(left, right);
-        matrix(newWriter, state.sacc_L, ns);
-        matrix(newWriter, state.sacc_R, ns);
-        const auto wire = oldWriter.bytes();
-        require(wire == newWriter.bytes(), "matrix wire differs");
-        const auto second = sizeof(uint64_t) + left.size() * sizeof(double);
-        std::vector<std::pair<std::string, std::string>> inputs = {
-            {"valid", wire}, {"empty", ""}, {"short-count", wire.substr(0, 7)},
-            {"last-byte", wire.substr(0, wire.size() - 1)},
-            {"first-value", wire.substr(0, 8 + (left.empty() ? 0 : 3))},
-            {"second-count", wire.substr(0, second + 3)}, {"trailing", wire + 'x'}};
-        for (auto offset : {std::size_t(0), second}) {
-            auto bad = wire;
-            count(bad, offset, left.size() + 1);
-            inputs.emplace_back("larger-" + std::to_string(offset), bad);
-            if (!left.empty()) {
-                count(bad, offset, left.size() - 1);
-                inputs.emplace_back("smaller-" + std::to_string(offset), bad);
+    for (int ns : {0, 1, 2, 3, 8})
+        for (int ne : {0, 1, 7, 33}) {
+            Transport state;
+            state.resize(ns, 3, ne);
+            const uint64_t bits[] = {0,
+                                     uint64_t(1) << 63,
+                                     0x3ff123456789abcdULL,
+                                     0xbfc23456789abcdeULL,
+                                     0x7ff8000000000042ULL,
+                                     0x7ff0000000000000ULL,
+                                     0xfff0000000000000ULL,
+                                     1};
+            for (int s = 0; s < ns; ++s)
+                for (int e = 0; e < ne; ++e) {
+                    state.sacc_L[index(state, s, e, ne)] = std::bit_cast<double>(bits[(s + e) % 8]);
+                    state.sacc_R[index(state, s, e, ne)] =
+                        std::bit_cast<double>(bits[(s + 2 * e + 3) % 8]);
+                }
+            auto left = legacy(state, state.sacc_L), right = legacy(state, state.sacc_R);
+            Archive oldWriter, newWriter;
+            oldWriter.fixed(left, right);
+            matrix(newWriter, state.sacc_L, ns);
+            matrix(newWriter, state.sacc_R, ns);
+            const auto wire = oldWriter.bytes();
+            require(wire == newWriter.bytes(), "matrix wire differs");
+            const auto second = sizeof(uint64_t) + left.size() * sizeof(double);
+            std::vector<std::pair<std::string, std::string>> inputs = {
+                {"valid", wire},
+                {"empty", ""},
+                {"short-count", wire.substr(0, 7)},
+                {"last-byte", wire.substr(0, wire.size() - 1)},
+                {"first-value", wire.substr(0, 8 + (left.empty() ? 0 : 3))},
+                {"second-count", wire.substr(0, second + 3)},
+                {"trailing", wire + 'x'}};
+            for (auto offset : {std::size_t(0), second}) {
+                auto bad = wire;
+                count(bad, offset, left.size() + 1);
+                inputs.emplace_back("larger-" + std::to_string(offset), bad);
+                if (!left.empty()) {
+                    count(bad, offset, left.size() - 1);
+                    inputs.emplace_back("smaller-" + std::to_string(offset), bad);
+                }
             }
-        }
-        auto bad = wire;
-        count(bad, 0, 64 * 1024 * 1024 / 8 + 1);
-        inputs.emplace_back("oversized-budget", bad);
-        Archive prefix;
-        budget(prefix);
-        inputs.emplace_back("cumulative-budget", prefix.bytes() + wire + std::string(8192, '\0'));
-        for (auto [label, input] : inputs) {
-            auto expectedL = left, expectedR = right;
-            std::fill(expectedL.begin(), expectedL.end(), -1234.5);
-            std::fill(expectedR.begin(), expectedR.end(), -1234.5);
-            auto actual = state;
-            std::fill(actual.sacc_L.begin(), actual.sacc_L.end(), -1234.5);
-            std::fill(actual.sacc_R.begin(), actual.sacc_R.end(), -1234.5);
-            Archive oldReader(input), newReader(input);
+            auto bad = wire;
+            count(bad, 0, 64 * 1024 * 1024 / 8 + 1);
+            inputs.emplace_back("oversized-budget", bad);
+            Archive prefix;
+            budget(prefix);
+            inputs.emplace_back("cumulative-budget",
+                                prefix.bytes() + wire + std::string(8192, '\0'));
+            for (auto [label, input] : inputs) {
+                auto expectedL = left, expectedR = right;
+                std::fill(expectedL.begin(), expectedL.end(), -1234.5);
+                std::fill(expectedR.begin(), expectedR.end(), -1234.5);
+                auto actual = state;
+                std::fill(actual.sacc_L.begin(), actual.sacc_L.end(), -1234.5);
+                std::fill(actual.sacc_R.begin(), actual.sacc_R.end(), -1234.5);
+                Archive oldReader(input), newReader(input);
+                std::string oldError, newError;
+                try {
+                    if (label == "cumulative-budget")
+                        budget(oldReader);
+                    oldReader.fixed(expectedL, expectedR);
+                    oldReader.finish();
+                } catch (const std::exception& e) {
+                    oldError = e.what();
+                }
+                try {
+                    if (label == "cumulative-budget")
+                        budget(newReader);
+                    matrix(newReader, actual.sacc_L, ns);
+                    matrix(newReader, actual.sacc_R, ns);
+                    newReader.finish();
+                } catch (const std::exception& e) {
+                    newError = e.what();
+                }
+                auto actualL = legacy(actual, actual.sacc_L),
+                     actualR = legacy(actual, actual.sacc_R);
+                require(oldError == newError, "matrix diagnostic differs: " + label);
+                require(encode(actualL) == encode(expectedL) &&
+                            encode(actualR) == encode(expectedR),
+                        "matrix partial prefix differs: " + label);
+                require((label == "valid") == oldError.empty(), "expected matrix refusal differs");
+                history(ns, ne, label, input, oldError, actualL, actualR);
+                ++result.cases;
+            }
+            Archive oldBudget, newBudget;
             std::string oldError, newError;
             try {
-                if (label == "cumulative-budget") budget(oldReader);
-                oldReader.fixed(expectedL, expectedR);
-                oldReader.finish();
-            } catch (const std::exception& e) { oldError = e.what(); }
+                budget(oldBudget);
+                oldBudget.fixed(left, right);
+            } catch (const std::exception& e) {
+                oldError = e.what();
+            }
             try {
-                if (label == "cumulative-budget") budget(newReader);
-                matrix(newReader, actual.sacc_L, ns);
-                matrix(newReader, actual.sacc_R, ns);
-                newReader.finish();
-            } catch (const std::exception& e) { newError = e.what(); }
-            auto actualL = legacy(actual, actual.sacc_L), actualR = legacy(actual, actual.sacc_R);
-            require(oldError == newError, "matrix diagnostic differs: " + label);
-            require(encode(actualL) == encode(expectedL) && encode(actualR) == encode(expectedR),
-                    "matrix partial prefix differs: " + label);
-            require((label == "valid") == oldError.empty(), "expected matrix refusal differs");
-            history(ns, ne, label, input, oldError, actualL, actualR);
-            ++result.cases;
+                budget(newBudget);
+                matrix(newBudget, state.sacc_L, ns);
+                matrix(newBudget, state.sacc_R, ns);
+            } catch (const std::exception& e) {
+                newError = e.what();
+            }
+            require(oldError == newError && oldBudget.bytes() == newBudget.bytes(),
+                    "matrix write budget differs");
+            auto written = oldBudget.bytes();
+            history(ns, ne, oldError, written);
         }
-        Archive oldBudget, newBudget;
-        std::string oldError, newError;
-        try { budget(oldBudget); oldBudget.fixed(left, right); }
-        catch (const std::exception& e) { oldError = e.what(); }
-        try { budget(newBudget); matrix(newBudget, state.sacc_L, ns); matrix(newBudget, state.sacc_R, ns); }
-        catch (const std::exception& e) { newError = e.what(); }
-        require(oldError == newError && oldBudget.bytes() == newBudget.bytes(), "matrix write budget differs");
-        auto written = oldBudget.bytes();
-        history(ns, ne, oldError, written);
-    }
     history(result.cases);
     result.bytes = history.bytes();
     return result;
@@ -4865,46 +5124,53 @@ inline Result storageHistory() {
     Archive history;
     Result result;
     Transport state;
-    for (int ns : {0, 1, 8, 3, 2}) for (int ne : {0, 1, 33, 7}) {
-        state.resize(ns, 5, ne);
-        for (int s = 0; s < ns; ++s) {
-            for (int c = 0; c < state.n_cells; ++c) {
-                auto k = state.idx(s, c);
-                state.sat_mass[k] = .125 * (c + s + 1);
-                state.unsat_mass[k] = .03125 * (c - s);
-                state.xacc_from_surface[k] = .003 * (c + 1);
-                state.xacc_to_surface[k] = -.0007 * (s + 1);
+    for (int ns : {0, 1, 8, 3, 2})
+        for (int ne : {0, 1, 33, 7}) {
+            state.resize(ns, 5, ne);
+            for (int s = 0; s < ns; ++s) {
+                for (int c = 0; c < state.n_cells; ++c) {
+                    auto k = state.idx(s, c);
+                    state.sat_mass[k] = .125 * (c + s + 1);
+                    state.unsat_mass[k] = .03125 * (c - s);
+                    state.xacc_from_surface[k] = .003 * (c + 1);
+                    state.xacc_to_surface[k] = -.0007 * (s + 1);
+                }
+                for (int e = 0; e < ne; ++e) {
+                    const auto k = index(state, s, e, ne);
+                    state.sacc_L[k] = (e % 2 ? -1 : 1) * .00013 * (e + 3 * s);
+                    state.sacc_R[k] = (e % 3 ? 1 : -1) * .00017 * (e + s + 1);
+                }
             }
-            for (int e = 0; e < ne; ++e) {
-                const auto k = index(state, s, e, ne);
-                state.sacc_L[k] = (e % 2 ? -1 : 1) * .00013 * (e + 3 * s);
-                state.sacc_R[k] = (e % 3 ? 1 : -1) * .00017 * (e + s + 1);
+            auto l = legacy(state, state.sacc_L), r = legacy(state, state.sacc_R);
+            for (int s = 0; s < ns; ++s) {
+                double expected = 0, ledgered = 0;
+                for (int c = 0; c < state.n_cells; ++c) {
+                    const auto k = state.idx(s, c);
+                    expected += state.sat_mass[k];
+                    expected += state.unsat_mass[k];
+                    expected += state.xacc_from_surface[k];
+                    expected += state.xacc_to_surface[k];
+                    ledgered += state.sat_mass[k] + state.unsat_mass[k];
+                }
+                for (int e = 0; e < ne; ++e) {
+                    const auto k = static_cast<std::size_t>(s) * ne + e;
+                    expected += l[k] + r[k];
+                    ledgered += l[k] + r[k];
+                }
+                expected += state.inFlight1D(s);
+                ledgered += state.inFlight1D(s);
+                auto actual = state.storage(s), actualLedgered = state.ledgeredStorage(s);
+                require(std::bit_cast<uint64_t>(actual) == std::bit_cast<uint64_t>(expected) &&
+                            std::bit_cast<uint64_t>(actualLedgered) ==
+                                std::bit_cast<uint64_t>(ledgered),
+                        "logical storage order differs");
+                history(ns, ne, s, l, r, actual, actualLedgered);
+                ++result.cases;
             }
         }
-        auto l = legacy(state, state.sacc_L), r = legacy(state, state.sacc_R);
-        for (int s = 0; s < ns; ++s) {
-            double expected = 0, ledgered = 0;
-            for (int c = 0; c < state.n_cells; ++c) {
-                const auto k = state.idx(s, c);
-                expected += state.sat_mass[k]; expected += state.unsat_mass[k];
-                expected += state.xacc_from_surface[k]; expected += state.xacc_to_surface[k];
-                ledgered += state.sat_mass[k] + state.unsat_mass[k];
-            }
-            for (int e = 0; e < ne; ++e) {
-                const auto k = static_cast<std::size_t>(s) * ne + e;
-                expected += l[k] + r[k]; ledgered += l[k] + r[k];
-            }
-            expected += state.inFlight1D(s); ledgered += state.inFlight1D(s);
-            auto actual = state.storage(s), actualLedgered = state.ledgeredStorage(s);
-            require(std::bit_cast<uint64_t>(actual) == std::bit_cast<uint64_t>(expected) &&
-                    std::bit_cast<uint64_t>(actualLedgered) == std::bit_cast<uint64_t>(ledgered),
-                    "logical storage order differs");
-            history(ns, ne, s, l, r, actual, actualLedgered);
-            ++result.cases;
-        }
-    }
     state.clear();
-    require(state.n_species == 0 && state.sacc_L.empty() && state.sacc_R.empty(), "clear left packets");
+    require(state.n_species == 0 && state.sacc_L.empty() && state.sacc_R.empty(),
+            "clear left packets");
     result.bytes = history.bytes();
     return result;
 }
@@ -4924,13 +5190,14 @@ inline void legacyFile(const openswmm::HotStartFile& captured, uint32_t version,
         append(static_cast<uint32_t>(extent));
         for (std::size_t k = 0; k < extent; ++k) {
             append(static_cast<uint32_t>(values[k].size()));
-            for (double value : values[k]) append(value);
+            for (double value : values[k])
+                append(value);
         }
         return result;
     };
     const auto tail = rows(captured.gw_interface, captured.gw_interface.size());
     require(bytes.size() >= tail.size() + 32 &&
-            bytes.substr(bytes.size() - 4 - tail.size(), tail.size()) == tail,
+                bytes.substr(bytes.size() - 4 - tail.size(), tail.size()) == tail,
             "native fixture interface tail differs");
     bytes.resize(bytes.size() - 4 - tail.size());
     bytes += rows(captured.gw_interface, version == 12 ? 21 : 30);
@@ -4955,91 +5222,116 @@ inline Result nativeHistory(const fs::path& dir) {
     fs::create_directories(dir);
     Archive history;
     Result result;
-    for (int ns : {0, 1, 3, 8}) for (int ne : {0, 1, 7}) {
-        openswmm::SimulationContext source, target;
-        openswmm::twoD::SubsurfaceState sw, tw;
-        Transport st, tt;
-        for (auto* w : {&sw, &tw}) {
-            w->resize(3, 0); w->active = true;
-            w->zs.assign(3, 1); w->hg.assign(3, .25); w->hu.assign(3, .1);
-            w->eacc_L.assign(ne, 0); w->eacc_R.assign(ne, 0);
-        }
-        for (auto* t : {&st, &tt}) {
-            t->resize(ns, 3, ne);
-            for (int s = 0; s < ns; ++s) t->row_names.push_back("ROW" + std::to_string(s));
-        }
-        source.twod_io.aquifer_state = &sw; source.twod_io.aquifer_transport = &st;
-        target.twod_io.aquifer_state = &tw; target.twod_io.aquifer_transport = &tt;
-        for (int s = 0; s < ns; ++s) for (int e = 0; e < ne; ++e) {
-            st.sacc_L[index(st, s, e, ne)] = .03125 * (1 + e + 7 * s);
-            st.sacc_R[index(st, s, e, ne)] = -.125 * (3 + 2 * e + s);
-        }
-        if (ns && ne) {
-            st.sacc_L[index(st, 0, 0, ne)] = -0.;
-            st.sacc_R[index(st, ns - 1, ne - 1, ne)] = std::bit_cast<double>(0x7ff8000000000042ULL);
-        }
-        const auto stem = "native_" + std::to_string(ns) + "_" + std::to_string(ne);
-        std::unique_ptr<openswmm::HotStartFile> saved(
-            openswmm::HotStartManager::save(source, (dir / (stem + "_capture.hsf")).string()));
-        require(bool(saved), "native capture refused: " + openswmm::HotStartManager::last_io_error());
-        require(saved->gw_transport_state.empty() && saved->engine_checkpoint.empty() &&
-                saved->gw_interface.size() == 30, "native fixture has modern overwrite or wrong schema");
-        const auto l = legacy(st, st.sacc_L), r = legacy(st, st.sacc_R);
-        require(encode(saved->gw_interface[16]) == encode(l) && encode(saved->gw_interface[17]) == encode(r),
-                "native capture is not legacy species-major");
-        for (uint32_t version : {12, 13}) {
-            auto old = *saved;
-            old.header.version = version;
-            old.header.timestamp = 0;
-            old.gw_interface.resize(version == 12 ? 21 : 30);
-            const auto path = dir / (stem + "_v" + std::to_string(version) + ".hsf");
-            legacyFile(*saved, version, path);
-            std::unique_ptr<openswmm::HotStartFile> loaded(openswmm::HotStartManager::open(path.string()));
-            require(bool(loaded) && loaded->header.version == version, "native read/version refused");
-            std::fill(tt.sacc_L.begin(), tt.sacc_L.end(), -987);
-            std::fill(tt.sacc_R.begin(), tt.sacc_R.end(), -654);
-            require(openswmm::HotStartManager::apply(*loaded, target) == 0, "legacy native restore refused");
-            require(encode(legacy(tt, tt.sacc_L)) == encode(l) && encode(legacy(tt, tt.sacc_R)) == encode(r),
-                    "legacy native restore changed logical packets");
-            // All neighboring interface rows must still be copied exactly.
-            std::unique_ptr<openswmm::HotStartFile> recaptured(
-                openswmm::HotStartManager::save(target, (dir / (stem + "_recapture.hsf")).string()));
-            require(bool(recaptured), "native recapture refused");
-            for (std::size_t k = 0; k < old.gw_interface.size(); ++k)
-                require(encode(recaptured->gw_interface[k]) == encode(old.gw_interface[k]), "native neighboring row differs");
-            for (int damage : {0, 1, 2, 3}) {
-                auto bad = old;
-                if (damage == 0) bad.gw_interface[16].push_back(1);
-                if (damage == 1) bad.gw_interface[17].push_back(2);
-                if (damage == 2) bad.gw_interface[14].push_back(3);
-                if (damage == 3) {
-                    if (ns < 2) continue;
-                    std::swap(bad.gw_species[0], bad.gw_species[1]);
-                }
-                const auto beforeL = encode(tt.sacc_L), beforeR = encode(tt.sacc_R);
-                require(openswmm::HotStartManager::apply(bad, target) > 0, "bad native shape/order accepted");
-                require(encode(tt.sacc_L) == beforeL && encode(tt.sacc_R) == beforeR,
-                        "bad native interface changed packets");
-                auto error = openswmm::HotStartManager::last_io_error();
-                history(ns, ne, version, damage, error);
+    for (int ns : {0, 1, 3, 8})
+        for (int ne : {0, 1, 7}) {
+            openswmm::SimulationContext source, target;
+            openswmm::twoD::SubsurfaceState sw, tw;
+            Transport st, tt;
+            for (auto* w : {&sw, &tw}) {
+                w->resize(3, 0);
+                w->active = true;
+                w->zs.assign(3, 1);
+                w->hg.assign(3, .25);
+                w->hu.assign(3, .1);
+                w->eacc_L.assign(ne, 0);
+                w->eacc_R.assign(ne, 0);
             }
-            auto a = legacy(tt, tt.sacc_L), b = legacy(tt, tt.sacc_R);
-            history(ns, ne, version, a, b);
-            ++result.cases;
+            for (auto* t : {&st, &tt}) {
+                t->resize(ns, 3, ne);
+                for (int s = 0; s < ns; ++s)
+                    t->row_names.push_back("ROW" + std::to_string(s));
+            }
+            source.twod_io.aquifer_state = &sw;
+            source.twod_io.aquifer_transport = &st;
+            target.twod_io.aquifer_state = &tw;
+            target.twod_io.aquifer_transport = &tt;
+            for (int s = 0; s < ns; ++s)
+                for (int e = 0; e < ne; ++e) {
+                    st.sacc_L[index(st, s, e, ne)] = .03125 * (1 + e + 7 * s);
+                    st.sacc_R[index(st, s, e, ne)] = -.125 * (3 + 2 * e + s);
+                }
+            if (ns && ne) {
+                st.sacc_L[index(st, 0, 0, ne)] = -0.;
+                st.sacc_R[index(st, ns - 1, ne - 1, ne)] =
+                    std::bit_cast<double>(0x7ff8000000000042ULL);
+            }
+            const auto stem = "native_" + std::to_string(ns) + "_" + std::to_string(ne);
+            std::unique_ptr<openswmm::HotStartFile> saved(
+                openswmm::HotStartManager::save(source, (dir / (stem + "_capture.hsf")).string()));
+            require(bool(saved),
+                    "native capture refused: " + openswmm::HotStartManager::last_io_error());
+            require(saved->gw_transport_state.empty() && saved->engine_checkpoint.empty() &&
+                        saved->gw_interface.size() == 30,
+                    "native fixture has modern overwrite or wrong schema");
+            const auto l = legacy(st, st.sacc_L), r = legacy(st, st.sacc_R);
+            require(encode(saved->gw_interface[16]) == encode(l) &&
+                        encode(saved->gw_interface[17]) == encode(r),
+                    "native capture is not legacy species-major");
+            for (uint32_t version : {12, 13}) {
+                auto old = *saved;
+                old.header.version = version;
+                old.header.timestamp = 0;
+                old.gw_interface.resize(version == 12 ? 21 : 30);
+                const auto path = dir / (stem + "_v" + std::to_string(version) + ".hsf");
+                legacyFile(*saved, version, path);
+                std::unique_ptr<openswmm::HotStartFile> loaded(
+                    openswmm::HotStartManager::open(path.string()));
+                require(bool(loaded) && loaded->header.version == version,
+                        "native read/version refused");
+                std::fill(tt.sacc_L.begin(), tt.sacc_L.end(), -987);
+                std::fill(tt.sacc_R.begin(), tt.sacc_R.end(), -654);
+                require(openswmm::HotStartManager::apply(*loaded, target) == 0,
+                        "legacy native restore refused");
+                require(encode(legacy(tt, tt.sacc_L)) == encode(l) &&
+                            encode(legacy(tt, tt.sacc_R)) == encode(r),
+                        "legacy native restore changed logical packets");
+                // All neighboring interface rows must still be copied exactly.
+                std::unique_ptr<openswmm::HotStartFile> recaptured(openswmm::HotStartManager::save(
+                    target, (dir / (stem + "_recapture.hsf")).string()));
+                require(bool(recaptured), "native recapture refused");
+                for (std::size_t k = 0; k < old.gw_interface.size(); ++k)
+                    require(encode(recaptured->gw_interface[k]) == encode(old.gw_interface[k]),
+                            "native neighboring row differs");
+                for (int damage : {0, 1, 2, 3}) {
+                    auto bad = old;
+                    if (damage == 0)
+                        bad.gw_interface[16].push_back(1);
+                    if (damage == 1)
+                        bad.gw_interface[17].push_back(2);
+                    if (damage == 2)
+                        bad.gw_interface[14].push_back(3);
+                    if (damage == 3) {
+                        if (ns < 2)
+                            continue;
+                        std::swap(bad.gw_species[0], bad.gw_species[1]);
+                    }
+                    const auto beforeL = encode(tt.sacc_L), beforeR = encode(tt.sacc_R);
+                    require(openswmm::HotStartManager::apply(bad, target) > 0,
+                            "bad native shape/order accepted");
+                    require(encode(tt.sacc_L) == beforeL && encode(tt.sacc_R) == beforeR,
+                            "bad native interface changed packets");
+                    auto error = openswmm::HotStartManager::last_io_error();
+                    history(ns, ne, version, damage, error);
+                }
+                auto a = legacy(tt, tt.sacc_L), b = legacy(tt, tt.sacc_R);
+                history(ns, ne, version, a, b);
+                ++result.cases;
+            }
+            const auto before = encode(tt.sacc_L);
+            target.twod_io.aquifer_state = nullptr;
+            openswmm::HotStartManager::apply(*saved, target);
+            require(encode(tt.sacc_L) == before, "absent aquifer changed packets");
+            target.twod_io.aquifer_state = &tw;
+            tw.active = false;
+            openswmm::HotStartManager::apply(*saved, target);
+            require(encode(tt.sacc_L) == before, "inactive aquifer changed packets");
+            source.twod_io.aquifer_transport = nullptr;
+            std::unique_ptr<openswmm::HotStartFile> noTransport(openswmm::HotStartManager::save(
+                source, (dir / (stem + "_no_transport.hsf")).string()));
+            require(bool(noTransport) && noTransport->gw_interface[16].empty() &&
+                        noTransport->gw_interface[17].empty(),
+                    "absent transport capture changed empty sides");
         }
-        const auto before = encode(tt.sacc_L);
-        target.twod_io.aquifer_state = nullptr;
-        openswmm::HotStartManager::apply(*saved, target);
-        require(encode(tt.sacc_L) == before, "absent aquifer changed packets");
-        target.twod_io.aquifer_state = &tw; tw.active = false;
-        openswmm::HotStartManager::apply(*saved, target);
-        require(encode(tt.sacc_L) == before, "inactive aquifer changed packets");
-        source.twod_io.aquifer_transport = nullptr;
-        std::unique_ptr<openswmm::HotStartFile> noTransport(
-            openswmm::HotStartManager::save(source, (dir / (stem + "_no_transport.hsf")).string()));
-        require(bool(noTransport) && noTransport->gw_interface[16].empty() && noTransport->gw_interface[17].empty(),
-                "absent transport capture changed empty sides");
-    }
     result.bytes = history.bytes();
     return result;
 }
@@ -5055,37 +5347,48 @@ inline std::string deck(int n, int kind, int pollutants, bool layered, int threa
     std::ostringstream out;
     out << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\n"
            "START_DATE 01/01/2026\nEND_DATE 01/01/2026\nEND_TIME 00:01:00\n"
-           "ROUTING_STEP 1\nHEAT_TRANSPORT YES\nWATER_AGE ON\nTHREADS " << threads << "\n"
+           "ROUTING_STEP 1\nHEAT_TRANSPORT YES\nWATER_AGE ON\nTHREADS "
+        << threads
+        << "\n"
            "[JUNCTIONS]\nJ1 -2 4 0 0 0\n[OUTFALLS]\nO1 -2.5 FREE NO\n"
            "[CONDUITS]\nC1 J1 O1 30 .013 0 0 0\n[XSECTIONS]\nC1 CIRCULAR .5 0 0 0 1\n"
            "[POLLUTANTS]\n";
     for (int s = 0; s < pollutants; ++s)
         out << "P" << s << " MG/L 0 0 0 0 NO * 0 0\n";
-    out << "[2D_OPTIONS]\nINTEGRATOR EXPLICIT\nLTS_TIERS 3\nMAX_TIMESTEP 1\n"
+    out << "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nLTS_TIERS 3\nMAX_TIMESTEP 1\n"
            "REPORT_2D NO\nTRANSPORT_AGE YES\n[2D_VERTICES]\n";
-    for (int y = 0; y <= n; ++y) for (int x = 0; x <= n; ++x)
-        out << x << ' ' << y << " 0\n";
+    for (int y = 0; y <= n; ++y)
+        for (int x = 0; x <= n; ++x)
+            out << x << ' ' << y << " 0\n";
     const auto isQuad = [&](int x, int y) { return kind == 1 || (kind == 2 && (x + y) % 2 == 0); };
     out << "[2D_TRIANGLES]\n";
-    for (int y = 0; y < n; ++y) for (int x = 0; x < n; ++x) if (!isQuad(x, y)) {
-        const int a = y * (n + 1) + x, b = a + 1, d = a + n + 1, c = d + 1;
-        out << a << ' ' << b << ' ' << c << " .03 0\n"
-            << a << ' ' << c << ' ' << d << " .03 0\n";
-    }
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x)
+            if (!isQuad(x, y)) {
+                const int a = y * (n + 1) + x, b = a + 1, d = a + n + 1, c = d + 1;
+                out << a << ' ' << b << ' ' << c << " .03 0\n"
+                    << a << ' ' << c << ' ' << d << " .03 0\n";
+            }
     out << "[2D_QUADS]\n";
-    for (int y = 0; y < n; ++y) for (int x = 0; x < n; ++x) if (isQuad(x, y)) {
-        const int a = y * (n + 1) + x, b = a + 1, d = a + n + 1, c = d + 1;
-        out << a << ' ' << b << ' ' << c << ' ' << d << " .03 0\n";
-    }
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x)
+            if (isQuad(x, y)) {
+                const int a = y * (n + 1) + x, b = a + 1, d = a + n + 1, c = d + 1;
+                out << a << ' ' << b << ' ' << c << ' ' << d << " .03 0\n";
+            }
     int cells = 0;
-    for (int y = 0; y < n; ++y) for (int x = 0; x < n; ++x) cells += isQuad(x, y) ? 1 : 2;
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x)
+            cells += isQuad(x, y) ? 1 : 2;
     out << "[2D_INFILTRATION_DEFAULTS]\n* CONSTANT 0 - - - -\n"
-           "[2D_AQUIFER_OPTIONS]\nCLOSURE " << (layered ? "SIGMA" : "CLOSED_FORM") <<
-           "\nM_LAYERS 4\nNODE_ENROLMENT ROWS\n[2D_AQUIFER]\n* 36 1 .45 .10 2 HG0 .3\n";
+           "[2D_AQUIFER_OPTIONS]\nCLOSURE "
+        << (layered ? "SIGMA" : "CLOSED_FORM")
+        << "\nM_LAYERS 4\nNODE_ENROLMENT ROWS\n[2D_AQUIFER]\n* 36 1 .45 .10 2 HG0 .3\n";
     for (int c = 0; c < cells; ++c)
         out << "CELL " << c + 1 << " 36 1 .45 .10 2 HG0 " << .3 + .001 * (c % 13) << '\n';
-    out << "[GW_TRANSPORT_OPTIONS]\nDISPERSION YES\nUNSAT_TRANSPORT " << (layered ? "LAYERED" : "BULK") <<
-           "\nTHERMAL_MODEL POROUS_EQUILIBRIUM\nCONDUCTION NO\n"
+    out << "[GW_TRANSPORT_OPTIONS]\nDISPERSION YES\nUNSAT_TRANSPORT "
+        << (layered ? "LAYERED" : "BULK")
+        << "\nTHERMAL_MODEL POROUS_EQUILIBRIUM\nCONDUCTION NO\n"
            "[GW_INITIAL_QUALITY]\n* SAT __TEMPERATURE__ 20\n* UNSAT __TEMPERATURE__ 20\n"
            "* SAT __WATER_AGE__ 3\n* UNSAT __WATER_AGE__ 1\n";
     for (int s = 0; s < pollutants; ++s)
@@ -5098,15 +5401,21 @@ struct Rig {
     openswmm::SWMMEngine engine;
     explicit Rig(const fs::path& path, int n, int kind, int pollutants, bool layered, int threads) {
         save(path, deck(n, kind, pollutants, layered, threads));
-        auto report = path; report.replace_extension(".rpt");
-        auto output = path; output.replace_extension(".out");
-        if (engine.open(path.string().c_str(), report.string().c_str(), output.string().c_str()) != SWMM_OK)
-            throw std::runtime_error("packet fixture open failed: " + std::string(engine.last_error_message()));
+        auto report = path;
+        report.replace_extension(".rpt");
+        auto output = path;
+        output.replace_extension(".out");
+        if (engine.open(path.string().c_str(), report.string().c_str(), output.string().c_str()) !=
+            SWMM_OK)
+            throw std::runtime_error("packet fixture open failed: " +
+                                     std::string(engine.last_error_message()));
         if (engine.initialize() != SWMM_OK)
-            throw std::runtime_error("packet fixture initialize failed: " + std::string(engine.last_error_message()));
+            throw std::runtime_error("packet fixture initialize failed: " +
+                                     std::string(engine.last_error_message()));
         auto& g = gw();
         auto& t = g.transport();
-        require(t.n_species >= pollutants && t.age_row >= 0 && t.temp_row >= 0, "fixture row layout absent");
+        require(t.n_species >= pollutants && t.age_row >= 0 && t.temp_row >= 0,
+                "fixture row layout absent");
         for (int c = 0; c < t.n_cells; ++c) {
             for (int s = 0; s < pollutants; ++s)
                 t.sat_mass[t.idx(s, c)] = (1. + s + .125 * (c % 7)) * g.satVolume(c);
@@ -5124,7 +5433,8 @@ struct Rig {
         auto wire = a.bytes();
         Archive result;
         auto& surface = engine.surfaceRouter2D().state();
-        result(wire, l, r, surface.volume, surface.head, surface.depth, surface.transport.cell_mass);
+        result(wire, l, r, surface.volume, surface.head, surface.depth,
+               surface.transport.cell_mass);
         return result.bytes();
     }
     void faces(int tier, double dt) { gw().fireGwFaces(tier, dt); }
@@ -5132,70 +5442,86 @@ struct Rig {
         gw().fireGwCells(tier, dt, engine.surfaceRouter2D().state(), start);
     }
     void cycle(int step) {
-        for (int tier = 0; tier < 3; ++tier) if (step % (1 << tier) == 0) {
-            const auto dt = .002 * (1 << tier);
-            faces(tier, dt);
-            cells(tier, dt, step * .002 - dt);
-        }
+        for (int tier = 0; tier < 3; ++tier)
+            if (step % (1 << tier) == 0) {
+                const auto dt = .002 * (1 << tier);
+                faces(tier, dt);
+                cells(tier, dt, step * .002 - dt);
+            }
     }
 };
 inline Result engineHistory(const fs::path& dir) {
     Result result;
     Archive history;
-    for (int n : {1, 4}) for (int kind : {0, 1, 2}) for (bool layered : {false, true}) {
-        const auto tag = std::to_string(n) + "_" + std::to_string(kind) + "_" + std::to_string(layered);
-        Rig first(dir / (tag + "_a.inp"), n, kind, 3, layered, 1);
-        Rig second(dir / (tag + "_b.inp"), n, kind, 3, layered, 1);
-        auto capture = [&](std::string label) {
-            auto bytes = first.capture();
-            history(n, kind, layered, label, bytes);
-            ++result.cases;
-        };
-        capture("initialize");
-        first.faces(0, .002);
-        capture("pending-faces");
-        if (n > 1) {
-            const auto& t = first.gw().transport();
-            require(std::any_of(t.sacc_L.begin(), t.sacc_L.end(), [](double v) { return v != 0; }),
-                    "fixture did not exercise nonzero pending packets");
-            require(std::adjacent_find(first.gw().state().tier.begin(), first.gw().state().tier.end(),
-                                      std::not_equal_to<int>{}) != first.gw().state().tier.end(),
-                    "fixture lacks mixed tiers");
-        }
-        auto saved = first.gw().transportRestartState();
-        require(!saved.empty(), "modern restart fixture is inactive");
-        auto before = second.capture();
-        auto refusal = second.gw().restoreTransportRestart(saved.substr(0, saved.size() / 2), true);
-        require(!refusal.empty() && second.capture() == before, "truncated public restore changed target");
-        history(refusal);
-        require(second.gw().restoreTransportRestart(saved, false).empty() && second.capture() == before,
-                "validation-only public restore mutated target");
-        refusal = second.gw().restoreTransportRestart(saved, true);
-        require(refusal.empty(), "pending public restore refused: " + refusal);
-        require(second.capture() == first.capture(), "pending public restore differs");
-        if (!first.gw().transport().sacc_L.empty()) {
-            auto badSolver = first.gw();
-            auto& t = badSolver.transport();
-            t.sacc_L[index(t, t.n_species - 1, 0, first.gw().state().eacc_L.size())] =
-                std::bit_cast<double>(0x7ff8000000000042ULL);
-            const auto bad = badSolver.transportRestartState();
-            refusal = second.gw().restoreTransportRestart(bad, true);
-            require(!refusal.empty() && second.capture() == first.capture(), "nonfinite public restore changed target");
-            history(refusal);
-        } else { refusal.clear(); history(refusal); }
-        first.cells(0, .002, 0); second.cells(0, .002, 0);
-        capture("gather-first-tier");
-        for (int step = 2; step <= 12; ++step) {
-            first.cycle(step); second.cycle(step);
-            require(first.capture() == second.capture(), "restored evolving GW state differs");
-        }
-        capture("three-macrocycles");
-        auto copy = first.gw();
-        Archive model;
-        copy.checkpoint(model, true);
-        auto identity = model.bytes();
-        history(identity);
-    }
+    for (int n : {1, 4})
+        for (int kind : {0, 1, 2})
+            for (bool layered : {false, true}) {
+                const auto tag =
+                    std::to_string(n) + "_" + std::to_string(kind) + "_" + std::to_string(layered);
+                Rig first(dir / (tag + "_a.inp"), n, kind, 3, layered, 1);
+                Rig second(dir / (tag + "_b.inp"), n, kind, 3, layered, 1);
+                auto capture = [&](std::string label) {
+                    auto bytes = first.capture();
+                    history(n, kind, layered, label, bytes);
+                    ++result.cases;
+                };
+                capture("initialize");
+                first.faces(0, .002);
+                capture("pending-faces");
+                if (n > 1) {
+                    const auto& t = first.gw().transport();
+                    require(std::any_of(t.sacc_L.begin(), t.sacc_L.end(),
+                                        [](double v) { return v != 0; }),
+                            "fixture did not exercise nonzero pending packets");
+                    require(std::adjacent_find(
+                                first.gw().state().tier.begin(), first.gw().state().tier.end(),
+                                std::not_equal_to<int>{}) != first.gw().state().tier.end(),
+                            "fixture lacks mixed tiers");
+                }
+                auto saved = first.gw().transportRestartState();
+                require(!saved.empty(), "modern restart fixture is inactive");
+                auto before = second.capture();
+                auto refusal =
+                    second.gw().restoreTransportRestart(saved.substr(0, saved.size() / 2), true);
+                require(!refusal.empty() && second.capture() == before,
+                        "truncated public restore changed target");
+                history(refusal);
+                require(second.gw().restoreTransportRestart(saved, false).empty() &&
+                            second.capture() == before,
+                        "validation-only public restore mutated target");
+                refusal = second.gw().restoreTransportRestart(saved, true);
+                require(refusal.empty(), "pending public restore refused: " + refusal);
+                require(second.capture() == first.capture(), "pending public restore differs");
+                if (!first.gw().transport().sacc_L.empty()) {
+                    auto badSolver = first.gw();
+                    auto& t = badSolver.transport();
+                    t.sacc_L[index(t, t.n_species - 1, 0, first.gw().state().eacc_L.size())] =
+                        std::bit_cast<double>(0x7ff8000000000042ULL);
+                    const auto bad = badSolver.transportRestartState();
+                    refusal = second.gw().restoreTransportRestart(bad, true);
+                    require(!refusal.empty() && second.capture() == first.capture(),
+                            "nonfinite public restore changed target");
+                    history(refusal);
+                } else {
+                    refusal.clear();
+                    history(refusal);
+                }
+                first.cells(0, .002, 0);
+                second.cells(0, .002, 0);
+                capture("gather-first-tier");
+                for (int step = 2; step <= 12; ++step) {
+                    first.cycle(step);
+                    second.cycle(step);
+                    require(first.capture() == second.capture(),
+                            "restored evolving GW state differs");
+                }
+                capture("three-macrocycles");
+                auto copy = first.gw();
+                Archive model;
+                copy.checkpoint(model, true);
+                auto identity = model.bytes();
+                history(identity);
+            }
     result.bytes = history.bytes();
     return result;
 }
@@ -5239,8 +5565,10 @@ inline std::array<std::vector<double>*, 3> fields(Transport& t) {
 }
 inline Transport state(int ns, int nc, int nl) {
     Transport t;
-    t.resize(ns, nc, 0); t.n_layers = nl;
-    for (auto* row : fields(t)) row->assign(std::size_t(ns) * nc * nl, 0);
+    t.resize(ns, nc, 0);
+    t.n_layers = nl;
+    for (auto* row : fields(t))
+        row->assign(std::size_t(ns) * nc * nl, 0);
     t.contact_water.assign(std::size_t(nc) * nl, 0);
     return t;
 }
@@ -5256,95 +5584,135 @@ inline Rows legacy(Transport& t) {
 }
 inline std::string encode(Rows rows) {
     Archive a;
-    for (auto& row : rows) a.fixed(row);
+    for (auto& row : rows)
+        a.fixed(row);
     return a.bytes();
 }
-template <class A>
-void matrix(A& a, Transport& t) {
+template <class A> void matrix(A& a, Transport& t) {
     for (auto* row : fields(t)) {
         if constexpr (requires { a.fixedColumnMajorBlocks(*row, std::size_t(0), std::size_t(0)); })
             a.fixedColumnMajorBlocks(*row, std::size_t(t.n_species), std::size_t(t.n_layers));
-        else a.fixed(*row);
+        else
+            a.fixed(*row);
     }
 }
-struct Result { std::string bytes; std::size_t cases = 0, writes = 0; };
+struct Result {
+    std::string bytes;
+    std::size_t cases = 0, writes = 0;
+};
 inline Result codecHistory() {
     Archive history;
     Result result;
     std::string magic = "L6_LAYER_CODEC_V1";
     history(magic);
-    for (int ns : {0, 1, 3, 8}) for (int nc : {0, 1, 5}) for (int nl : {0, 1, 2, 7}) {
-        auto t = state(ns, nc, nl);
-        auto live = fields(t);
-        const uint64_t bits[] = {0, uint64_t(1) << 63, 0x3ff123456789abcdULL,
-            0xbfc23456789abcdeULL, 0x7ff8000000000042ULL, 0x7ff0000000000000ULL,
-            0xfff0000000000000ULL, 1};
-        for (int which = 0; which < 3; ++which)
-            for (int s = 0; s < ns; ++s) for (int j = 0; j < nl; ++j) for (int c = 0; c < nc; ++c)
-                (*live[which])[t.layerIdx(s, j, c)] = std::bit_cast<double>(bits[(which + 3*s + 2*j + c) % 8]);
-        auto rows = legacy(t);
-        const auto wire = encode(rows);
-        Archive writer;
-        matrix(writer, t);
-        require(writer.bytes() == wire, "layer codec wire differs");
-        const auto stride = sizeof(uint64_t) + rows[0].size() * sizeof(double);
-        std::vector<std::pair<std::string, std::string>> inputs = {
-            {"valid", wire}, {"empty", ""}, {"short-count", wire.substr(0, 7)},
-            {"last-byte", wire.substr(0, wire.size()-1)},
-            {"first-value", wire.substr(0, 8 + (rows[0].empty() ? 0 : 3))},
-            {"second-count", wire.substr(0, stride+3)},
-            {"third-value", wire.substr(0, 2*stride+8+(rows[0].empty() ? 0 : 3))},
-            {"trailing", wire+'x'}};
-        for (std::size_t offset : {std::size_t(0), stride, 2*stride}) {
-            auto bad = wire;
-            gw_packet_fixture::count(bad, offset, rows[0].size()+1);
-            inputs.emplace_back("larger-"+std::to_string(offset), bad);
-            if (!rows[0].empty()) {
-                gw_packet_fixture::count(bad, offset, rows[0].size()-1);
-                inputs.emplace_back("smaller-"+std::to_string(offset), bad);
+    for (int ns : {0, 1, 3, 8})
+        for (int nc : {0, 1, 5})
+            for (int nl : {0, 1, 2, 7}) {
+                auto t = state(ns, nc, nl);
+                auto live = fields(t);
+                const uint64_t bits[] = {0,
+                                         uint64_t(1) << 63,
+                                         0x3ff123456789abcdULL,
+                                         0xbfc23456789abcdeULL,
+                                         0x7ff8000000000042ULL,
+                                         0x7ff0000000000000ULL,
+                                         0xfff0000000000000ULL,
+                                         1};
+                for (int which = 0; which < 3; ++which)
+                    for (int s = 0; s < ns; ++s)
+                        for (int j = 0; j < nl; ++j)
+                            for (int c = 0; c < nc; ++c)
+                                (*live[which])[t.layerIdx(s, j, c)] =
+                                    std::bit_cast<double>(bits[(which + 3 * s + 2 * j + c) % 8]);
+                auto rows = legacy(t);
+                const auto wire = encode(rows);
+                Archive writer;
+                matrix(writer, t);
+                require(writer.bytes() == wire, "layer codec wire differs");
+                const auto stride = sizeof(uint64_t) + rows[0].size() * sizeof(double);
+                std::vector<std::pair<std::string, std::string>> inputs = {
+                    {"valid", wire},
+                    {"empty", ""},
+                    {"short-count", wire.substr(0, 7)},
+                    {"last-byte", wire.substr(0, wire.size() - 1)},
+                    {"first-value", wire.substr(0, 8 + (rows[0].empty() ? 0 : 3))},
+                    {"second-count", wire.substr(0, stride + 3)},
+                    {"third-value", wire.substr(0, 2 * stride + 8 + (rows[0].empty() ? 0 : 3))},
+                    {"trailing", wire + 'x'}};
+                for (std::size_t offset : {std::size_t(0), stride, 2 * stride}) {
+                    auto bad = wire;
+                    gw_packet_fixture::count(bad, offset, rows[0].size() + 1);
+                    inputs.emplace_back("larger-" + std::to_string(offset), bad);
+                    if (!rows[0].empty()) {
+                        gw_packet_fixture::count(bad, offset, rows[0].size() - 1);
+                        inputs.emplace_back("smaller-" + std::to_string(offset), bad);
+                    }
+                }
+                auto bad = wire;
+                gw_packet_fixture::count(bad, 0, 64 * 1024 * 1024 / 8 + 1);
+                inputs.emplace_back("oversized-budget", bad);
+                Archive prefix;
+                gw_packet_fixture::budget(prefix);
+                inputs.emplace_back("cumulative-budget",
+                                    prefix.bytes() + wire + std::string(8192, '\0'));
+                for (auto [label, input] : inputs) {
+                    auto expected = rows;
+                    for (auto& row : expected)
+                        std::fill(row.begin(), row.end(), -1234.5);
+                    auto actual = t;
+                    for (auto* row : fields(actual))
+                        std::fill(row->begin(), row->end(), -1234.5);
+                    Archive oldReader(input), newReader(input);
+                    std::string oldError, newError;
+                    try {
+                        if (label == "cumulative-budget")
+                            gw_packet_fixture::budget(oldReader);
+                        for (auto& row : expected)
+                            oldReader.fixed(row);
+                        oldReader.finish();
+                    } catch (const std::exception& e) {
+                        oldError = e.what();
+                    }
+                    try {
+                        if (label == "cumulative-budget")
+                            gw_packet_fixture::budget(newReader);
+                        matrix(newReader, actual);
+                        newReader.finish();
+                    } catch (const std::exception& e) {
+                        newError = e.what();
+                    }
+                    auto decoded = legacy(actual);
+                    require(oldError == newError, "layer codec diagnostic differs: " + label);
+                    require(encode(decoded) == encode(expected),
+                            "layer partial logical prefix differs: " + label);
+                    const bool valid =
+                        label == "valid" || (label == "third-value" && rows[0].empty());
+                    require(valid == oldError.empty(), "layer fixture expected refusal differs");
+                    auto logical = encode(decoded);
+                    history(ns, nc, nl, label, input, oldError, logical);
+                    ++result.cases;
+                }
+                Archive oldBudget, newBudget;
+                std::string oldError, newError;
+                try {
+                    gw_packet_fixture::budget(oldBudget);
+                    for (auto& row : rows)
+                        oldBudget.fixed(row);
+                } catch (const std::exception& e) {
+                    oldError = e.what();
+                }
+                try {
+                    gw_packet_fixture::budget(newBudget);
+                    matrix(newBudget, t);
+                } catch (const std::exception& e) {
+                    newError = e.what();
+                }
+                require(oldError == newError && oldBudget.bytes() == newBudget.bytes(),
+                        "layer write budget differs");
+                auto written = oldBudget.bytes();
+                history(ns, nc, nl, oldError, written);
+                ++result.writes;
             }
-        }
-        auto bad = wire;
-        gw_packet_fixture::count(bad, 0, 64*1024*1024/8+1);
-        inputs.emplace_back("oversized-budget", bad);
-        Archive prefix;
-        gw_packet_fixture::budget(prefix);
-        inputs.emplace_back("cumulative-budget", prefix.bytes()+wire+std::string(8192, '\0'));
-        for (auto [label, input] : inputs) {
-            auto expected = rows;
-            for (auto& row : expected) std::fill(row.begin(), row.end(), -1234.5);
-            auto actual = t;
-            for (auto* row : fields(actual)) std::fill(row->begin(), row->end(), -1234.5);
-            Archive oldReader(input), newReader(input);
-            std::string oldError, newError;
-            try {
-                if (label == "cumulative-budget") gw_packet_fixture::budget(oldReader);
-                for (auto& row : expected) oldReader.fixed(row);
-                oldReader.finish();
-            } catch (const std::exception& e) { oldError = e.what(); }
-            try {
-                if (label == "cumulative-budget") gw_packet_fixture::budget(newReader);
-                matrix(newReader, actual); newReader.finish();
-            } catch (const std::exception& e) { newError = e.what(); }
-            auto decoded = legacy(actual);
-            require(oldError == newError, "layer codec diagnostic differs: "+label);
-            require(encode(decoded) == encode(expected), "layer partial logical prefix differs: "+label);
-            const bool valid = label == "valid" || (label == "third-value" && rows[0].empty());
-            require(valid == oldError.empty(), "layer fixture expected refusal differs");
-            auto logical = encode(decoded);
-            history(ns, nc, nl, label, input, oldError, logical);
-            ++result.cases;
-        }
-        Archive oldBudget, newBudget;
-        std::string oldError, newError;
-        try { gw_packet_fixture::budget(oldBudget); for (auto& row : rows) oldBudget.fixed(row); }
-        catch (const std::exception& e) { oldError = e.what(); }
-        try { gw_packet_fixture::budget(newBudget); matrix(newBudget, t); }
-        catch (const std::exception& e) { newError = e.what(); }
-        require(oldError == newError && oldBudget.bytes() == newBudget.bytes(), "layer write budget differs");
-        auto written = oldBudget.bytes(); history(ns, nc, nl, oldError, written);
-        ++result.writes;
-    }
     history(result.cases, result.writes);
     result.bytes = history.bytes();
     return result;
@@ -5352,77 +5720,102 @@ inline Result codecHistory() {
 inline Result storageHistory() {
     Archive history;
     Result result;
-    for (int ns : {1, 3, 8}) for (int nc : {1, 5}) for (int nl : {1, 2, 7}) {
-        auto t = state(ns, nc, nl);
-        for (int s = 0; s < ns; ++s) {
-            for (int c = 0; c < nc; ++c) {
-                t.sat_mass[t.idx(s,c)] = .03125*(s+c+1);
-                for (int j = 0; j < nl; ++j) {
-                    auto k = t.layerIdx(s,j,c);
-                    t.layer_mass[k] = .017*(s+2*j+3*c+1);
-                    t.contact_node_mass[k] = .003*(3*s-j+c);
-                    t.contact_link_mass[k] = -.0013*(s+j-2*c);
+    for (int ns : {1, 3, 8})
+        for (int nc : {1, 5})
+            for (int nl : {1, 2, 7}) {
+                auto t = state(ns, nc, nl);
+                for (int s = 0; s < ns; ++s) {
+                    for (int c = 0; c < nc; ++c) {
+                        t.sat_mass[t.idx(s, c)] = .03125 * (s + c + 1);
+                        for (int j = 0; j < nl; ++j) {
+                            auto k = t.layerIdx(s, j, c);
+                            t.layer_mass[k] = .017 * (s + 2 * j + 3 * c + 1);
+                            t.contact_node_mass[k] = .003 * (3 * s - j + c);
+                            t.contact_link_mass[k] = -.0013 * (s + j - 2 * c);
+                        }
+                        double expected = 0;
+                        for (int j = 0; j < nl; ++j)
+                            expected += .017 * (s + 2 * j + 3 * c + 1);
+                        t.refreshUnsat(s, c);
+                        require(std::bit_cast<uint64_t>(t.unsat_mass[t.idx(s, c)]) ==
+                                    std::bit_cast<uint64_t>(expected),
+                                "layer refresh sum order differs");
+                    }
+                    double inflight = 0;
+                    for (int c = 0; c < nc; ++c)
+                        inflight += 0.;
+                    for (int j = 0; j < nl; ++j)
+                        for (int c = 0; c < nc; ++c)
+                            inflight += .003 * (3 * s - j + c) + -.0013 * (s + j - 2 * c);
+                    double storage = 0, ledgered = 0;
+                    for (int c = 0; c < nc; ++c) {
+                        auto k = t.idx(s, c);
+                        storage += t.sat_mass[k];
+                        storage += t.unsat_mass[k];
+                        storage += 0.;
+                        storage += 0.;
+                        ledgered += t.sat_mass[k] + t.unsat_mass[k];
+                    }
+                    storage += inflight;
+                    ledgered += inflight;
+                    auto actualIn = t.inFlight1D(s), actual = t.storage(s),
+                         actualLedgered = t.ledgeredStorage(s);
+                    require(
+                        std::bit_cast<uint64_t>(actualIn) == std::bit_cast<uint64_t>(inflight) &&
+                            std::bit_cast<uint64_t>(actual) == std::bit_cast<uint64_t>(storage) &&
+                            std::bit_cast<uint64_t>(actualLedgered) ==
+                                std::bit_cast<uint64_t>(ledgered),
+                        "layer/contact logical storage order differs");
+                    auto logical = encode(legacy(t));
+                    history(ns, nc, nl, s, actualIn, actual, actualLedgered, logical);
+                    ++result.cases;
                 }
-                double expected = 0;
-                for (int j = 0; j < nl; ++j) expected += .017*(s+2*j+3*c+1);
-                t.refreshUnsat(s,c);
-                require(std::bit_cast<uint64_t>(t.unsat_mass[t.idx(s,c)]) == std::bit_cast<uint64_t>(expected),
-                        "layer refresh sum order differs");
+                t.clear();
+                require(t.layer_mass.empty() && t.contact_node_mass.empty() &&
+                            t.contact_link_mass.empty(),
+                        "clear retained layers");
             }
-            double inflight = 0;
-            for (int c = 0; c < nc; ++c) inflight += 0.;
-            for (int j = 0; j < nl; ++j) for (int c = 0; c < nc; ++c)
-                inflight += .003*(3*s-j+c) + -.0013*(s+j-2*c);
-            double storage = 0, ledgered = 0;
-            for (int c = 0; c < nc; ++c) {
-                auto k = t.idx(s,c);
-                storage += t.sat_mass[k]; storage += t.unsat_mass[k]; storage += 0.; storage += 0.;
-                ledgered += t.sat_mass[k]+t.unsat_mass[k];
-            }
-            storage += inflight; ledgered += inflight;
-            auto actualIn = t.inFlight1D(s), actual = t.storage(s), actualLedgered = t.ledgeredStorage(s);
-            require(std::bit_cast<uint64_t>(actualIn) == std::bit_cast<uint64_t>(inflight) &&
-                    std::bit_cast<uint64_t>(actual) == std::bit_cast<uint64_t>(storage) &&
-                    std::bit_cast<uint64_t>(actualLedgered) == std::bit_cast<uint64_t>(ledgered),
-                    "layer/contact logical storage order differs");
-            auto logical = encode(legacy(t));
-            history(ns, nc, nl, s, actualIn, actual, actualLedgered, logical);
-            ++result.cases;
-        }
-        t.clear();
-        require(t.layer_mass.empty() && t.contact_node_mass.empty() && t.contact_link_mass.empty(), "clear retained layers");
-    }
     result.bytes = history.bytes();
     return result;
 }
 struct Rig {
     openswmm::SWMMEngine engine;
-    explicit Rig(const fs::path& path, int n, int pollutants, int layers, int threads, bool node = false) {
+    explicit Rig(const fs::path& path, int n, int pollutants, int layers, int threads,
+                 bool node = false) {
         auto body = gw_packet_fixture::deck(n, 0, pollutants, true, threads);
         auto at = body.find("M_LAYERS 4");
         require(at != std::string::npos, "layer fixture missing option");
-        body.replace(at, 10, "M_LAYERS "+std::to_string(layers));
+        body.replace(at, 10, "M_LAYERS " + std::to_string(layers));
         std::ostringstream seeds;
         seeds << "[GW_INITIAL_QUALITY]\n";
-        for (int s = 0; s < pollutants; ++s) for (int j = 0; j < layers; ++j)
-            seeds << "* LAYER " << j+1 << " P" << s << ' ' << 1+s+.125*j << '\n'
-                  << "CELL 1 LAYER " << j+1 << " P" << s << ' ' << 1+s+.125*j+.03125 << '\n';
+        for (int s = 0; s < pollutants; ++s)
+            for (int j = 0; j < layers; ++j)
+                seeds << "* LAYER " << j + 1 << " P" << s << ' ' << 1 + s + .125 * j << '\n'
+                      << "CELL 1 LAYER " << j + 1 << " P" << s << ' ' << 1 + s + .125 * j + .03125
+                      << '\n';
         body.insert(body.find("[COORDINATES]"), seeds.str());
         if (node) {
             at = body.find("J1 -2 4 0 0 0");
             require(at != std::string::npos, "layer fixture missing junction");
             body.replace(at, 13, "J1 -.2 4 .4 0 0");
-            body.insert(body.find("[COORDINATES]"), "[2D_AQUIFER_NODE]\nJ1 1 KC 360 DC .05 AREA 1\n");
+            body.insert(body.find("[COORDINATES]"),
+                        "[2D_AQUIFER_NODE]\nJ1 1 KC 360 DC .05 AREA 1\n");
         }
         gw_packet_fixture::save(path, body);
-        auto report = path; report.replace_extension(".rpt");
-        auto output = path; output.replace_extension(".out");
-        if (engine.open(path.string().c_str(), report.string().c_str(), output.string().c_str()) != SWMM_OK)
-            throw std::runtime_error("layer fixture open failed: "+std::string(engine.last_error_message()));
+        auto report = path;
+        report.replace_extension(".rpt");
+        auto output = path;
+        output.replace_extension(".out");
+        if (engine.open(path.string().c_str(), report.string().c_str(), output.string().c_str()) !=
+            SWMM_OK)
+            throw std::runtime_error("layer fixture open failed: " +
+                                     std::string(engine.last_error_message()));
         if (engine.initialize() != SWMM_OK)
-            throw std::runtime_error("layer fixture initialize failed: "+std::string(engine.last_error_message()));
+            throw std::runtime_error("layer fixture initialize failed: " +
+                                     std::string(engine.last_error_message()));
         require(gw().transport().n_layers == layers, "layer fixture incorrect active extent");
-        for (int c = 0; c < gw().state().n_cells; ++c) gw().state().dt_cell[c] = c%3 ? .008 : .002;
+        for (int c = 0; c < gw().state().n_cells; ++c)
+            gw().state().dt_cell[c] = c % 3 ? .008 : .002;
         gw().assignTiers(.002, 3);
     }
     openswmm::twoD::SubsurfaceSolver& gw() { return engine.surfaceRouter2D().subsurface(); }
@@ -5434,77 +5827,90 @@ struct Rig {
         Archive result;
         auto& t = copy.transport();
         auto& surface = engine.surfaceRouter2D().state();
-        result(wire, logical, t.sat_mass, t.unsat_mass, surface.volume, surface.head,
-               surface.depth, surface.transport.cell_mass);
+        result(wire, logical, t.sat_mass, t.unsat_mass, surface.volume, surface.head, surface.depth,
+               surface.transport.cell_mass);
         return result.bytes();
     }
     void cycle(int step) {
-        for (int tier = 0; tier < 3; ++tier) if (step%(1<<tier) == 0) {
-            const double dt = .002*(1<<tier);
-            gw().fireGwFaces(tier,dt);
-            gw().fireGwCells(tier,dt,engine.surfaceRouter2D().state(),step*.002-dt);
-        }
+        for (int tier = 0; tier < 3; ++tier)
+            if (step % (1 << tier) == 0) {
+                const double dt = .002 * (1 << tier);
+                gw().fireGwFaces(tier, dt);
+                gw().fireGwCells(tier, dt, engine.surfaceRouter2D().state(), step * .002 - dt);
+            }
     }
 };
 inline Result engineHistory(const fs::path& dir) {
     Result result;
     Archive history;
-    for (int n : {1,3}) for (int nl : {2,4,7}) {
-        const auto tag = std::to_string(n)+"_"+std::to_string(nl);
-        Rig a(dir/(tag+"_a.inp"),n,3,nl,1,true), b(dir/(tag+"_b.inp"),n,3,nl,1,true);
-        auto& gw = a.gw();
-        auto& tr = gw.transport();
-        require(tr.n_species == 5, "layer fixture needs pollutant, age and temperature rows");
-        auto capture = [&](std::string label) {
-            auto bytes = a.capture();
-            history(n,nl,label,bytes); ++result.cases;
-        };
-        capture("initialize");
-        auto nodes = a.engine.context().nodes;
-        const auto& options = a.engine.surfaceRouter2D().options();
-        nodes.depth[0] = .4/options.len_1d_to_2d;
-        nodes.volume[0] = 10/options.vol_1d_to_2d;
-        std::vector<double> concentration(nodes.invert_elev.size()*tr.n_species,0);
-        for (int s = 0; s < tr.n_species; ++s) concentration[s] = 3+s;
-        concentration[tr.temp_row] = 20; concentration[tr.age_row] = 9;
-        gw.setNodeRowConc(concentration.data(),tr.n_species);
-        gw.sampleNodeExchange(&nodes,.002,.002);
-        require(std::any_of(tr.contact_node_mass.begin(),tr.contact_node_mass.end(),[](double v){return v!=0;}),
-                "layer fixture did not book native node layer mass");
-        capture("pending-node");
-        std::vector<double> link(tr.n_species);
-        for (int s = 0; s < tr.n_species; ++s) link[s] = 7+s;
-        link[tr.temp_row] = 20; link[tr.age_row] = 11;
-        gw.bookLinkContact(tr.n_cells-1,.00002,link,-.01,-.5);
-        require(std::any_of(tr.contact_link_mass.begin(),tr.contact_link_mass.end(),[](double v){return v!=0;}),
-                "layer fixture did not book native link layer mass");
-        capture("pending-both");
-        const auto saved = gw.transportRestartState(), before = b.capture();
-        auto refusal = b.gw().restoreTransportRestart(saved.substr(0,saved.size()/2),true);
-        require(!refusal.empty() && b.capture()==before,"truncated layer public restore mutated target");
-        history(refusal);
-        require(b.gw().restoreTransportRestart(saved,false).empty() && b.capture()==before,
-                "layer validation-only restore changed target");
-        refusal = b.gw().restoreTransportRestart(saved,true);
-        require(refusal.empty(),"pending layer restore refused: "+refusal);
-        require(b.capture()==a.capture(),"pending node/link layer restore differs");
-        capture("restored");
-        for (int which : {1,2}) {
-            auto trial = gw;
-            auto& t = trial.transport();
-            (*fields(t)[which])[t.layerIdx(t.n_species-1,0,0)] =
-                std::bit_cast<double>(0x7ff8000000000042ULL);
-            const auto bad = trial.transportRestartState();
-            refusal = b.gw().restoreTransportRestart(bad,true);
-            require(!refusal.empty() && b.capture()==a.capture(),"nonfinite layer contact changed target");
-            history(which,refusal);
+    for (int n : {1, 3})
+        for (int nl : {2, 4, 7}) {
+            const auto tag = std::to_string(n) + "_" + std::to_string(nl);
+            Rig a(dir / (tag + "_a.inp"), n, 3, nl, 1, true),
+                b(dir / (tag + "_b.inp"), n, 3, nl, 1, true);
+            auto& gw = a.gw();
+            auto& tr = gw.transport();
+            require(tr.n_species == 5, "layer fixture needs pollutant, age and temperature rows");
+            auto capture = [&](std::string label) {
+                auto bytes = a.capture();
+                history(n, nl, label, bytes);
+                ++result.cases;
+            };
+            capture("initialize");
+            auto nodes = a.engine.context().nodes;
+            const auto& options = a.engine.surfaceRouter2D().options();
+            nodes.depth[0] = .4 / options.len_1d_to_2d;
+            nodes.volume[0] = 10 / options.vol_1d_to_2d;
+            std::vector<double> concentration(nodes.invert_elev.size() * tr.n_species, 0);
+            for (int s = 0; s < tr.n_species; ++s)
+                concentration[s] = 3 + s;
+            concentration[tr.temp_row] = 20;
+            concentration[tr.age_row] = 9;
+            gw.setNodeRowConc(concentration.data(), tr.n_species);
+            gw.sampleNodeExchange(&nodes, .002, .002);
+            require(std::any_of(tr.contact_node_mass.begin(), tr.contact_node_mass.end(),
+                                [](double v) { return v != 0; }),
+                    "layer fixture did not book native node layer mass");
+            capture("pending-node");
+            std::vector<double> link(tr.n_species);
+            for (int s = 0; s < tr.n_species; ++s)
+                link[s] = 7 + s;
+            link[tr.temp_row] = 20;
+            link[tr.age_row] = 11;
+            gw.bookLinkContact(tr.n_cells - 1, .00002, link, -.01, -.5);
+            require(std::any_of(tr.contact_link_mass.begin(), tr.contact_link_mass.end(),
+                                [](double v) { return v != 0; }),
+                    "layer fixture did not book native link layer mass");
+            capture("pending-both");
+            const auto saved = gw.transportRestartState(), before = b.capture();
+            auto refusal = b.gw().restoreTransportRestart(saved.substr(0, saved.size() / 2), true);
+            require(!refusal.empty() && b.capture() == before,
+                    "truncated layer public restore mutated target");
+            history(refusal);
+            require(b.gw().restoreTransportRestart(saved, false).empty() && b.capture() == before,
+                    "layer validation-only restore changed target");
+            refusal = b.gw().restoreTransportRestart(saved, true);
+            require(refusal.empty(), "pending layer restore refused: " + refusal);
+            require(b.capture() == a.capture(), "pending node/link layer restore differs");
+            capture("restored");
+            for (int which : {1, 2}) {
+                auto trial = gw;
+                auto& t = trial.transport();
+                (*fields(t)[which])[t.layerIdx(t.n_species - 1, 0, 0)] =
+                    std::bit_cast<double>(0x7ff8000000000042ULL);
+                const auto bad = trial.transportRestartState();
+                refusal = b.gw().restoreTransportRestart(bad, true);
+                require(!refusal.empty() && b.capture() == a.capture(),
+                        "nonfinite layer contact changed target");
+                history(which, refusal);
+            }
+            for (int step = 1; step <= 8; ++step) {
+                a.cycle(step);
+                b.cycle(step);
+                require(a.capture() == b.capture(), "layer restored continuation differs");
+            }
+            capture("two-macrocycles");
         }
-        for (int step = 1; step <= 8; ++step) {
-            a.cycle(step); b.cycle(step);
-            require(a.capture()==b.capture(),"layer restored continuation differs");
-        }
-        capture("two-macrocycles");
-    }
     result.bytes = history.bytes();
     return result;
 }
@@ -5515,17 +5921,279 @@ TEST(GwCompletion, LayerColumnCodecPreservesLegacyWireAndFailurePrefixes) {
     EXPECT_EQ(result.cases, 678u);
     EXPECT_EQ(result.writes, 48u);
     if (const char* dir = std::getenv("OPENSWMM_GW_LAYER_TEST_OUT"))
-        gw_packet_fixture::save(std::filesystem::path(dir)/"codec.bin", result.bytes);
+        gw_packet_fixture::save(std::filesystem::path(dir) / "codec.bin", result.bytes);
 }
 TEST(GwCompletion, LayerAndNativeContactSumsRetainOriginalLogicalOrder) {
     const auto result = gw_layer_fixture::storageHistory();
     EXPECT_EQ(result.cases, 72u);
     if (const char* dir = std::getenv("OPENSWMM_GW_LAYER_TEST_OUT"))
-        gw_packet_fixture::save(std::filesystem::path(dir)/"storage.bin", result.bytes);
+        gw_packet_fixture::save(std::filesystem::path(dir) / "storage.bin", result.bytes);
 }
 TEST(GwCompletion, LayerColumnsPreserveBothPendingNativeSeamsAndPublicRestart) {
-    const auto result = gw_layer_fixture::engineHistory(kOutDir/"l6_native_layers");
-    EXPECT_EQ(result.cases,30u);
+    const auto result = gw_layer_fixture::engineHistory(kOutDir / "l6_native_layers");
+    EXPECT_EQ(result.cases, 30u);
     if (const char* dir = std::getenv("OPENSWMM_GW_LAYER_TEST_OUT"))
-        gw_packet_fixture::save(std::filesystem::path(dir)/"engine.bin",result.bytes);
+        gw_packet_fixture::save(std::filesystem::path(dir) / "engine.bin", result.bytes);
+}
+
+// Parallel bulk cell sweep and face-cache pre-fill (fireGwCellsParallel).
+// The sweep journals every run-wide addition and replays it in cell order, so
+// the aquifer must come out bit-identical at any thread count.
+namespace gw_thread_fixture {
+/// An n-by-n grid of triangle pairs (10 m cells) over a bulk aquifer with a
+/// sorbing, decaying pollutant, dispersion, rain, infiltration and one node bed.
+/// With `forcing`, also a well whose flow reverses mid-run (its cell fires at
+/// knots) and a head boundary on cell 1's exterior edge.
+inline std::string deck(int n, const char* closure, int threads, bool forcing = false,
+                        const char* face_cap = nullptr, bool heat = false) {
+    std::ostringstream s;
+    s << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\n"
+         "START_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 00:05:00\n"
+         "REPORT_STEP 00:01:00\nWET_STEP 00:01:00\nDRY_STEP 00:01:00\nROUTING_STEP 5\n"
+         "ALLOW_PONDING NO\n"
+      << (heat ? "HEAT_TRANSPORT YES\n" : "") << "THREADS " << threads
+      << "\n[POLLUTANTS]\nTSS MG/L 10.0 0.0 0.0 0.0 NO * 0.0 0.0\n"
+         "[JUNCTIONS]\nJ1 -2.0 4.0 0 0 0\n[OUTFALLS]\nO1 -2.5 FREE NO\n"
+         "[CONDUITS]\nC1 J1 O1 30.0 0.013 0 0 0\n[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n"
+         "[RAINGAGES]\nRG1 INTENSITY 0:10 1.0 TIMESERIES RAIN\n"
+         "[TIMESERIES]\nRAIN 0:00 20.0\nRAIN 0:10 0.0\n"
+         "WELLQ 0:00 0.0005\nWELLQ 0:02 -0.0005\nWELLQ 0:04 0.0002\n"
+         "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nLTS_TIERS 3\n"
+         "MAX_TIMESTEP 5\nDRY_DEPTH 0.001\nCOUPLING_CD 0.7\nREPORT_2D NO\nRAINFALL_MODE SYSTEM\n"
+         "[2D_VERTICES]\n";
+    for (int y = 0; y <= n; ++y)
+        for (int x = 0; x <= n; ++x)
+            s << 10 * x << ' ' << 10 * y << " 0\n";
+    s << "[2D_TRIANGLES]\n";
+    for (int y = 0; y < n; ++y)
+        for (int x = 0; x < n; ++x) {
+            const int a = y * (n + 1) + x, b = a + 1, d = a + n + 1, c = d + 1;
+            s << a << ' ' << b << ' ' << c << " 0.03 0\n"
+              << a << ' ' << c << ' ' << d << " 0.03 0\n";
+        }
+    const int cells = 2 * n * n;
+    s << "[2D_INFILTRATION_DEFAULTS]\n* CONSTANT 40.0 - - - -\n"
+         "[2D_AQUIFER_OPTIONS]\nCLOSURE "
+      << closure << "\nM_LAYERS 4\nNODE_ENROLMENT ROWS\n"
+      << (face_cap ? std::string("GW_FACE_CAP ") + face_cap + "\n" : std::string())
+      << "[2D_AQUIFER]\n* 36 1 .45 .10 2 HG0 .5\n";
+    // Uneven tables give every face a head gradient; a few cells start nearly
+    // saturated so saturation excess returns to the surface.
+    for (int c = 0; c < cells; ++c)
+        s << "CELL " << c + 1 << " 36 1 .45 .10 2 HG0 " << (c % 97 == 0 ? .95 : .3 + .01 * (c % 23))
+          << '\n';
+    s << "[GW_TRANSPORT_OPTIONS]\nDISPERSION YES\n"
+      << (heat ? "THERMAL_MODEL POROUS_EQUILIBRIUM\nCONDUCTION NO\nSOIL_ET_HEAT SENSIBLE_ONLY\n"
+                 "SURFACE_THERMAL_BC ADIABATIC\nDEEP_THERMAL_BC ADIABATIC\n"
+               : "")
+      << "[GW_SORPTION]\n* TSS 0.2 1.0\n"
+         "[GW_INITIAL_QUALITY]\n* SAT TSS 5.0\n* UNSAT TSS 2.0\nCELL 1 SAT TSS 25.0\n"
+      << (heat ? "* SAT __TEMPERATURE__ 10\n* UNSAT __TEMPERATURE__ 10\n" : "")
+      << ""
+         "[2D_AQUIFER_NODE]\nJ1 1\n";
+    if (forcing)
+        s << "[GW_SOURCES]\nWell1 CELL " << n + 3 << " FLOW WELLQ TSS CONC 100.0\n"
+          << "[2D_AQUIFER_BOUNDARIES]\nCELL 1 EDGE 2 HEAD CONST -0.6\n"
+             "[GW_BOUNDARY_QUALITY]\n1 2 TSS CONC 3.0\n";
+    s << "[COORDINATES]\nJ1 5.0 5.0\nO1 400.0 400.0\n[REPORT]\nINPUT NO\n";
+    return s.str();
+}
+struct Capture {
+    std::string bytes;
+    long parallel_sweeps = 0, ratio_face_passes = 0;
+    bool ok = false;
+};
+/// Run the deck to its end and serialize the aquifer checkpoint, the run-wide
+/// water and species ledgers, and the surface volume and species mass.
+inline Capture run(const std::string& tag, const char* closure, int threads, bool forcing = false,
+                   const char* face_cap = nullptr) {
+    Capture result;
+    auto r = open(tag, deck(18, closure, threads, forcing, face_cap));
+    result.ok = ::run(r);
+    if (result.ok) {
+        auto& gw = r.eng->surfaceRouter2D().subsurface();
+        result.parallel_sweeps = gw.parallelCellSweeps();
+        result.ratio_face_passes = gw.parallelRatioFacePasses();
+        auto copy = gw;
+        gw_packet_fixture::Archive a;
+        copy.checkpoint(a, false);
+        auto wire = a.bytes();
+        auto& st = copy.state();
+        auto& tr = copy.transport();
+        std::vector<double> ledgers{st.led_recharge, st.led_lateral, st.led_deep,    st.led_node,
+                                    st.led_reject,   st.led_dunne,   st.led_caprise, st.led_et,
+                                    st.led_infil_in, st.led_link};
+        auto& surface = r.eng->surfaceRouter2D().state();
+        gw_packet_fixture::Archive out;
+        out(wire, ledgers, tr.sat_mass, tr.gained_infil, tr.net_lateral, tr.internal_recharge,
+            tr.lost_reaction, tr.lost_dunne, tr.lost_node, tr.node_out_mass, surface.volume,
+            surface.transport.cell_mass);
+        result.bytes = out.bytes();
+        gw_packet_fixture::save(kOutDir / (tag + ".capture.bin"), result.bytes);
+    }
+    finish(r);
+    return result;
+}
+} // namespace gw_thread_fixture
+
+TEST(GwParallelSweep, BulkAquiferIsBitIdenticalAcrossThreadCounts) {
+    for (const char* closure : {"CLOSED_FORM", "ENSLAVED", "SIGMA"}) {
+        const std::string stem = std::string("gw_threads_") + closure + "_t";
+        const auto serial = gw_thread_fixture::run(stem + "1", closure, 1);
+        ASSERT_TRUE(serial.ok) << closure;
+        EXPECT_EQ(serial.parallel_sweeps, 0) << closure;
+        for (int threads : {4, 8}) {
+            const auto parallel =
+                gw_thread_fixture::run(stem + std::to_string(threads), closure, threads);
+            ASSERT_TRUE(parallel.ok) << closure << " threads " << threads;
+            // The comparison means nothing unless the parallel sweep actually ran.
+            if (openswmm::twoD::SubsurfaceSolver::parallelCellSweepAvailable())
+                EXPECT_GT(parallel.parallel_sweeps, 0) << closure << " threads " << threads;
+            EXPECT_TRUE(parallel.bytes == serial.bytes) << closure << " threads " << threads;
+        }
+    }
+}
+
+namespace openswmm::twoD {
+/// Test-only access to a tier's face list (friend of SubsurfaceSolver).
+struct SubsurfaceFaceOrderProbe {
+    static void reverse(SubsurfaceSolver& gw, int tier) {
+        auto& faces = gw.faces_by_tier_[std::size_t(tier)];
+        std::reverse(faces.begin(), faces.end());
+    }
+    static const InertialEdges& edges(const SubsurfaceSolver& gw) { return *gw.edges_; }
+};
+} // namespace openswmm::twoD
+
+TEST(GwFaceCap, RatioCapsDoNotDependOnFaceOrderWhenDonorsRunShort) {
+    // Every cell's unreserved water is drawn down to 1e-7 m3 by an outgoing
+    // conduit receipt, so the donor caps bind on most faces. The same tier is
+    // fired in its natural face order and reversed. SEQUENTIAL gives each face
+    // what the faces before it left, so the two orders differ; RATIO scales a
+    // donor's faces by one ratio, so they agree to roundoff (only the order of a
+    // donor's few demand additions changes). Neither may export more than the
+    // donor had.
+    using openswmm::twoD::SubsurfaceFaceOrderProbe;
+    for (const bool heat : {false, true})
+        for (const char* cap : {"SEQUENTIAL", "RATIO"}) {
+            SCOPED_TRACE(std::string(cap) + (heat ? " porous heat" : " bulk"));
+            Deck r = open(std::string("face_order_") + cap + (heat ? "_heat" : ""),
+                          gw_thread_fixture::deck(6, "CLOSED_FORM", 1, false, cap, heat));
+            ASSERT_TRUE(r.opened);
+            ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+            ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK);
+            r.started = true;
+            auto& gw = r.eng->surfaceRouter2D().subsurface();
+            const int n = gw.state().n_cells;
+            ASSERT_EQ(gw.heat().active(), heat); // the profile under test is the one requested
+            gw.assignTiers(600., 1);
+            std::vector<double> available(n);
+            for (int c = 0; c < n; ++c) {
+                gw.bookLinkSeepage(c, -std::max(0., gw.unreservedDrainableWater(c) - 1e-7));
+                available[c] = gw.unreservedDrainableWater(c);
+            }
+            auto natural = gw, reversed = gw;
+            SubsurfaceFaceOrderProbe::reverse(reversed, 0);
+            natural.fireGwFaces(0, 600.);
+            reversed.fireGwFaces(0, 600.);
+            double scale = 0, gap = 0;
+            const auto& a = natural.state();
+            const auto& b = reversed.state();
+            for (std::size_t e = 0; e < a.eacc_L.size(); ++e) {
+                scale = std::max(scale, std::abs(a.eacc_L[e]));
+                gap = std::max({gap, std::abs(a.eacc_L[e] - b.eacc_L[e]),
+                                std::abs(a.eacc_R[e] - b.eacc_R[e])});
+            }
+            const auto& ta = natural.transport();
+            const auto& tb = reversed.transport();
+            double mass_scale = 0, mass_gap = 0;
+            for (std::size_t k = 0; k < ta.sacc_L.size(); ++k) {
+                mass_scale = std::max(mass_scale, std::abs(ta.sacc_L[k]));
+                mass_gap = std::max(mass_gap, std::abs(ta.sacc_L[k] - tb.sacc_L[k]));
+            }
+            ASSERT_GT(scale, 0.);
+            if (std::string(cap) == "RATIO") {
+                EXPECT_LE(gap, 1e-12 * scale);
+                EXPECT_LE(mass_gap, 1e-12 * mass_scale);
+            } else {
+                EXPECT_GT(gap, 1e-6 * scale); // the scenario does depend on order
+            }
+            // Exports booked in this pass never exceed what each donor had: the
+            // growth of its outgoing side packets, summed over its edges.
+            const auto& E = SubsurfaceFaceOrderProbe::edges(gw);
+            const auto& before = gw.state();
+            for (const auto* fired : {&natural, &reversed}) {
+                std::vector<double> out(n, 0.0);
+                const auto& after = fired->state();
+                for (std::size_t e = 0; e < after.eacc_L.size(); ++e) {
+                    out[E.cL[e]] +=
+                        std::max(0., -after.eacc_L[e]) - std::max(0., -before.eacc_L[e]);
+                    out[E.cR[e]] +=
+                        std::max(0., -after.eacc_R[e]) - std::max(0., -before.eacc_R[e]);
+                }
+                int binding = 0;
+                for (int c = 0; c < n; ++c) {
+                    EXPECT_LE(out[c], available[c] * (1 + 1e-12) + 1e-18) << cap << " cell " << c;
+                    binding += out[c] > .5 * available[c];
+                }
+                EXPECT_GT(binding, 0); // the caps really bind somewhere
+            }
+            finish(r);
+        }
+}
+
+TEST(GwParallelSweep, RatioFaceCapsAreBitIdenticalAcrossThreadCounts) {
+    // GW_FACE_CAP RATIO sizes every face of a donor by one ratio taken before
+    // any booking, so the face pass runs on worker threads and the result
+    // cannot depend on face order or thread count.
+    for (const char* closure : {"CLOSED_FORM", "ENSLAVED", "SIGMA"})
+        for (bool forcing : {false, true}) {
+            const std::string stem =
+                std::string("gw_ratio_") + closure + (forcing ? "_forced" : "") + "_t";
+            const auto serial = gw_thread_fixture::run(stem + "1", closure, 1, forcing, "RATIO");
+            ASSERT_TRUE(serial.ok) << closure;
+            // No donor runs short on this deck, so RATIO must reproduce SEQUENTIAL exactly.
+            const auto sequential =
+                gw_thread_fixture::run(stem + "1_sequential", closure, 1, forcing, "SEQUENTIAL");
+            ASSERT_TRUE(sequential.ok) << closure;
+            EXPECT_TRUE(sequential.bytes == serial.bytes) << closure << (forcing ? " forced" : "");
+            for (int threads : {4, 8}) {
+                const auto parallel = gw_thread_fixture::run(stem + std::to_string(threads),
+                                                             closure, threads, forcing, "RATIO");
+                ASSERT_TRUE(parallel.ok) << closure << " threads " << threads;
+                // The comparison means nothing unless the ratio face pass ran on threads.
+                if (openswmm::twoD::SubsurfaceSolver::parallelCellSweepAvailable())
+                    EXPECT_GT(parallel.ratio_face_passes, 0) << closure << " threads " << threads;
+                EXPECT_TRUE(parallel.bytes == serial.bytes)
+                    << closure << (forcing ? " forced" : "") << " threads " << threads;
+            }
+        }
+}
+
+TEST(GwParallelSweep, WellAndBoundaryCellsFireSeriallyInsideAParallelSweep) {
+    // One well (flow reversing mid-run, so its cell fires at knots) and one
+    // head boundary used to send every batch holding either cell to the serial
+    // loop. They now fire serially after the parallel part, journaled, and the
+    // journals replay in list order: still bit-identical at any thread count.
+    for (const char* closure : {"CLOSED_FORM", "ENSLAVED", "SIGMA"}) {
+        const std::string stem = std::string("gw_threads_forced_") + closure + "_t";
+        const auto serial = gw_thread_fixture::run(stem + "1", closure, 1, true);
+        ASSERT_TRUE(serial.ok) << closure;
+        for (int threads : {4, 8}) {
+            const auto parallel =
+                gw_thread_fixture::run(stem + std::to_string(threads), closure, threads, true);
+            ASSERT_TRUE(parallel.ok) << closure << " threads " << threads;
+            // Every batch the unforced deck sweeps in parallel is still swept in
+            // parallel: none is refused for holding the well or boundary cell.
+            const auto plain = gw_thread_fixture::run(std::string("gw_threads_plain_") + closure +
+                                                          "_t" + std::to_string(threads),
+                                                      closure, threads);
+            ASSERT_TRUE(plain.ok) << closure << " threads " << threads;
+            if (openswmm::twoD::SubsurfaceSolver::parallelCellSweepAvailable())
+                EXPECT_GT(parallel.parallel_sweeps, 0) << closure << " threads " << threads;
+            EXPECT_EQ(parallel.parallel_sweeps, plain.parallel_sweeps)
+                << closure << " threads " << threads;
+            EXPECT_TRUE(parallel.bytes == serial.bytes) << closure << " threads " << threads;
+        }
+    }
 }

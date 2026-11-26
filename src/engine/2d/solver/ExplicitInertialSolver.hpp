@@ -81,7 +81,8 @@ class ExplicitInertialSolver final : public ISurfaceSolver {
 public:
     /// Publish FULL_SWE velocity from accepted conserved momentum,
     /// using the internal negative-outflow display convention. No flux change.
-    void publishMomentumVelocity();
+    /// Returns false, writing nothing, under any other closure.
+    bool publishMomentumVelocity() override;
 
     /**
      * @brief Prepare the CPU finite-volume marcher from authoritative surface volume and
@@ -174,7 +175,7 @@ public:
      * occurs during that rebuild, not here. Does not book water, clear pins, reconstruct state
      * or advance clocks; caller serializes configuration with all firings.
      */
-    void pinExternalSourceCells(const std::vector<int>& cells);
+    void pinExternalSourceCells(const std::vector<int>& cells) override;
     /**
      * @brief Internal qualification adapter; owned externally and attached at time zero.
      *
@@ -356,6 +357,8 @@ public:
      * is required.
      */
     const std::vector<double>& last_coupling_exchange() const noexcept override { return exch_; }
+    /// Duration of the completed advance represented by last_coupling_exchange(), seconds.
+    double last_coupling_interval() const noexcept override { return exch_tau_; }
 
     /**
      * @brief C3: cumulative spill volume (m³) the coupled nodes could not supply from their
@@ -388,7 +391,7 @@ private:
      * stable matching owners and does not settle or repair them. Definition details each
      * qualification.
      */
-    std::string rk2CheckpointProfile() const;
+    std::string rk2CheckpointProfile(bool for_advance = false) const;
     /**
      * @brief Serialize immutable current RK2 model and held forcing identity.
      * @return Binary identity string; may throw on allocation/archive/invalid prepared views.
@@ -762,7 +765,16 @@ private:
     std::vector<double> rk_v0_, rk_qx0_, rk_qy0_;
     /// Stage-0 copies of the per-advance ledgers (F6): members so the RK2
     /// step allocates nothing.
-    std::vector<double> rk_inf0_, rk_bc0_, rk_ex0_, rk_drawn0_, rk_cpl0_;
+    std::vector<double> rk_inf0_, rk_bc0_, rk_cpl0_, rk_drawn_half_;
+    /// Junction exchange rates a second-order stage evaluated at its starting state.
+    std::vector<double> rk_exchange_q_;
+    bool rk_exchange_stage_ = false;
+    /// A second-order stage with the live storage-quality exchange attached. Each stage
+    /// journals a half leg per point and books half of its coupling material straight into
+    /// the ledgers the journal reproduces (lost/gained coupling, per-point drain mass and
+    /// spill volume), which are then not averaged: the half legs sum to them bit for bit.
+    bool rk_live_stage_ = false;
+    double rk_live_offset_ = 0.0; ///< coupling clock at the start of the step (both stages)
     /**
      * @brief Rebuild limited active-cell MUSCL gradients of eta, depth and x/y velocity.
      * @note Requires FULL_SWE second-order-sized scratch and valid prepared SI
@@ -1028,6 +1040,7 @@ private:
      * allocate or publish a report value.
      */
     double donorConc(int s, int cell) const noexcept;
+    double takenAtCellConc(int s, int cell, double volume) const noexcept;
     /**
      * @brief Remove `dv_m3` of water from cell `i` at the cell's concentration and book it to
      * `ledger` — infiltration, boundary outflow, coupling drain. Evaporation deliberately does
@@ -1210,7 +1223,7 @@ private:
      * or unsettled state. Does not reconstruct momentum, advance physics or install external
      * owners.
      */
-    void checkpointState(detail::CompletedSourceArchive& archive);
+    void checkpointState(detail::CompletedSourceArchive& archive, bool passive_joint = false);
     /**
      * @brief Capture one accepted finest source interval into each attached recorder/stream.
      * @throws std::runtime_error Detailed stream or history capture refuses, with
@@ -1285,7 +1298,10 @@ public:
      * @note Requires exclusive completed owner boundary. Replacing a running owner with pending
      * receipts is unsupported without the enclosing coordinated transaction.
      */
-    void setSubsurface(SubsurfaceSolver* gw, double end = -1) noexcept { gw_ = gw; gw_end_time_ = end; }
+    void setSubsurface(SubsurfaceSolver* gw, double end = -1) noexcept {
+        gw_ = gw;
+        gw_end_time_ = end;
+    }
     /**
      * @brief Rebuild exact-name native surface-to-groundwater row mapping after owners are
      * prepared.

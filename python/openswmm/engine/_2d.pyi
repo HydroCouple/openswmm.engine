@@ -205,6 +205,10 @@ class Surface2D:
         """
         ...
 
+    def set_results_file(self, path: str) -> None:
+        """Bind a fresh absolute HDF5 destination before initialize; opens at start."""
+        ...
+
     def prepare_for_edit(self) -> None:
         """Make the parsed 2D mesh editable without a full ``initialize()``."""
         ...
@@ -307,6 +311,14 @@ class Surface2D:
 
     def set_triangle_init_depth(self, idx: int, depth: float) -> None:
         """Set the initial water depth of a triangle (mesh length units, M{>= 0})."""
+        ...
+
+    def get_triangle_init_hgl(self, idx: int) -> float:
+        """Return a cell's prescribed initial water-surface elevation (NaN if unset)."""
+        ...
+
+    def set_triangle_init_hgl(self, idx: int, hgl: float) -> None:
+        """Prescribe a cell's initial water-surface elevation (NaN clears it)."""
         ...
 
     def get_triangle_init_velocity(self, idx: int) -> tuple[float, float]:
@@ -459,6 +471,8 @@ class Surface2D:
     # Per-node coupling type ([2D_NODE_COUPLING])
     # ====================================================================
 
+    def validate_node_coupling(self, node_idx: int, coupling_type: int, params: dict[str, object] | None = ..., *, authored: bool = ...) -> None: ...
+    def replace_node_coupling(self, node_idx: int, coupling_type: int, params: dict[str, object] | None = ..., *, authored: bool = ...) -> None: ...
     def get_node_coupling_type(self, node_idx: int) -> tuple[NodeCoupling2DType, bool]:
         """Effective coupling type and whether it is authored (else the class default)."""
         ...
@@ -937,6 +951,14 @@ class Surface2D:
         """
         ...
 
+    def edge_is_exterior(self, cell: int, edge: int) -> bool:
+        """Inspect native exterior-edge classification after prepare_for_edit().
+
+        Invalid indices or unprepared storage raise EngineError. Does not
+        initialize the solver, resolve neighbours or validate manifold topology.
+        """
+        ...
+
     def get_edge_bc_type(self, tri_idx: int, edge: int) -> SurfaceBoundaryType:
         """Return the boundary condition type for a triangle edge.
 
@@ -1330,6 +1352,12 @@ class Infiltration2DView:
 
     def rate(self) -> npt.NDArray[np.float64]:
         """Held per-cell infiltration rate (m/s), one entry per triangle."""
+        ...
+
+    def frozen_ground(
+        self,
+    ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+        """Ground temperature (C), frozen fraction and infiltration factor per triangle."""
         ...
 
     def cumulative(self) -> npt.NDArray[np.float64]:

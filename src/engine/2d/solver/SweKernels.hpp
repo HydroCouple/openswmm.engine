@@ -57,6 +57,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <type_traits>
+
+#include "../../core/Constants.hpp"
 
 #ifndef OPENSWMM_KERNEL_FN
 #define OPENSWMM_KERNEL_FN inline
@@ -64,26 +68,37 @@
 
 namespace openswmm::twoD::swe {
 
-inline constexpr double kGravity = 9.80665;
+/// The SWE kernels read constants::GRAVITY_SI under this name (one value,
+/// defined once in Constants.hpp).
+inline constexpr double kGravity = constants::GRAVITY_SI;
+
+/// True when @p x is neither NaN nor infinite.
+/// @note Not std::isfinite: with the MSVC standard library it is a host-only template, and
+/// nvcc then treats the device call as unreachable and prunes everything after it.
+OPENSWMM_KERNEL_FN bool isFinite(double x) noexcept {
+    return std::fabs(x) <= std::numeric_limits<double>::max();
+}
 
 /// One side of a face in the face-normal frame after hydrostatic
 /// reconstruction. `h` is the reconstructed depth h*, (un, ut) the normal and
 /// tangential velocity components (zero when the cell is dry).
-struct FaceSide {
-    double h = 0.0;
-    double un = 0.0;
-    double ut = 0.0;
+template <class Real> struct FaceSideT {
+    Real h = 0.0;
+    Real un = 0.0;
+    Real ut = 0.0;
 };
+using FaceSide = FaceSideT<double>;
 
 /// Flux through the face, positive L→R: mass (m²/s), momentum in the x/y
 /// frame (m³/s²). `sstar` is the HLLC contact speed used to upwind passive
 /// scalars (species ride the mass flux from the side S* points away from).
-struct FaceFlux {
-    double mass = 0.0;
-    double mx = 0.0;
-    double my = 0.0;
-    double sstar = 0.0;
+template <class Real> struct FaceFluxT {
+    Real mass = 0.0;
+    Real mx = 0.0;
+    Real my = 0.0;
+    Real sstar = 0.0;
 };
+using FaceFlux = FaceFluxT<double>;
 
 /**
  * @brief Physical flux of the SWE in the normal frame: [h·un, h·un² + ½g h², h·un·ut].
@@ -96,10 +111,11 @@ struct FaceFlux {
  * @note Pure scalar host/device evaluation; outputs must be distinct and must not alias input
  * fields. No validation, allocation or state mutation.
  */
-OPENSWMM_KERNEL_FN void physicalFlux(const FaceSide& s, double& fh, double& fn,
-                                     double& ft) noexcept {
+template <class Real>
+OPENSWMM_KERNEL_FN void physicalFlux(const FaceSideT<Real>& s, Real& fh, Real& fn,
+                                     Real& ft) noexcept {
     fh = s.h * s.un;
-    fn = s.h * s.un * s.un + 0.5 * kGravity * s.h * s.h;
+    fn = s.h * s.un * s.un + Real(0.5) * Real(kGravity) * s.h * s.h;
     ft = s.h * s.un * s.ut;
 }
 
@@ -116,23 +132,24 @@ OPENSWMM_KERNEL_FN void physicalFlux(const FaceSide& s, double& fh, double& fn,
  * @note Both-dry faces return zero speeds. Caller supplies distinct output scalars and valid
  * finite depths; no allocation, mutation or robust-predicate error status.
  */
-OPENSWMM_KERNEL_FN void waveSpeeds(const FaceSide& L, const FaceSide& R, double& sl,
-                                   double& sr) noexcept {
-    const double cl = std::sqrt(kGravity * L.h);
-    const double cr = std::sqrt(kGravity * R.h);
-    if (L.h > 0.0 && R.h > 0.0) {
-        const double ustar = 0.5 * (L.un + R.un) + cl - cr;
-        const double cstar = 0.5 * (cl + cr) + 0.25 * (L.un - R.un);
+template <class Real>
+OPENSWMM_KERNEL_FN void waveSpeeds(const FaceSideT<Real>& L, const FaceSideT<Real>& R, Real& sl,
+                                   Real& sr) noexcept {
+    const Real cl = std::sqrt(Real(kGravity) * L.h);
+    const Real cr = std::sqrt(Real(kGravity) * R.h);
+    if (L.h > Real(0.0) && R.h > Real(0.0)) {
+        const Real ustar = Real(0.5) * (L.un + R.un) + cl - cr;
+        const Real cstar = Real(0.5) * (cl + cr) + Real(0.25) * (L.un - R.un);
         sl = std::min(L.un - cl, ustar - cstar);
         sr = std::max(R.un + cr, ustar + cstar);
-    } else if (L.h > 0.0) { // dry right
+    } else if (L.h > Real(0.0)) { // dry right
         sl = L.un - cl;
-        sr = L.un + 2.0 * cl;
-    } else if (R.h > 0.0) { // dry left
-        sl = R.un - 2.0 * cr;
+        sr = L.un + Real(2.0) * cl;
+    } else if (R.h > Real(0.0)) { // dry left
+        sl = R.un - Real(2.0) * cr;
         sr = R.un + cr;
     } else {
-        sl = sr = 0.0;
+        sl = sr = Real(0.0);
     }
 }
 
@@ -151,28 +168,30 @@ OPENSWMM_KERNEL_FN void waveSpeeds(const FaceSide& L, const FaceSide& R, double&
  * denominator falls back to mean normal velocity. Distinct outputs and finite nonnegative depths
  * are required. No allocation or model-state mutation.
  */
-OPENSWMM_KERNEL_FN void hllcFlux(const FaceSide& L, const FaceSide& R, double& fh, double& fn,
-                                 double& ft, double& sstar) noexcept {
-    if (L.h <= 0.0 && R.h <= 0.0) {
-        fh = fn = ft = 0.0;
-        sstar = 0.0;
+template <class Real>
+OPENSWMM_KERNEL_FN void hllcFlux(const FaceSideT<Real>& L, const FaceSideT<Real>& R, Real& fh,
+                                 Real& fn, Real& ft, Real& sstar) noexcept {
+    if (L.h <= Real(0.0) && R.h <= Real(0.0)) {
+        fh = fn = ft = Real(0.0);
+        sstar = Real(0.0);
         return;
     }
-    double sl, sr;
+    Real sl, sr;
     waveSpeeds(L, R, sl, sr);
-    double fhl, fnl, ftl, fhr, fnr, ftr;
+    Real fhl, fnl, ftl, fhr, fnr, ftr;
     // Contact speed (Toro Eq. 10.70) — falls back to the mean normal
     // velocity when the denominator degenerates (both sides at rest).
-    const double dl = L.h * (L.un - sl), dr = R.h * (R.un - sr);
-    const double den = dr - dl;
-    sstar = (std::fabs(den) > 1.0e-14) ? (sl * dr - sr * dl) / den : 0.5 * (L.un + R.un);
+    const Real dl = L.h * (L.un - sl), dr = R.h * (R.un - sr);
+    const Real den = dr - dl;
+    sstar =
+        (std::fabs(den) > Real(1.0e-14)) ? (sl * dr - sr * dl) / den : Real(0.5) * (L.un + R.un);
 
-    if (sl >= 0.0) {
+    if (sl >= Real(0.0)) {
         physicalFlux(L, fhl, fnl, ftl);
         fh = fhl;
         fn = fnl;
         ft = ftl;
-    } else if (sr <= 0.0) {
+    } else if (sr <= Real(0.0)) {
         physicalFlux(R, fhr, fnr, ftr);
         fh = fhr;
         fn = fnr;
@@ -181,11 +200,11 @@ OPENSWMM_KERNEL_FN void hllcFlux(const FaceSide& L, const FaceSide& R, double& f
         // HLL middle state for mass and normal momentum.
         physicalFlux(L, fhl, fnl, ftl);
         physicalFlux(R, fhr, fnr, ftr);
-        const double inv = 1.0 / (sr - sl);
+        const Real inv = Real(1.0) / (sr - sl);
         fh = (sr * fhl - sl * fhr + sl * sr * (R.h - L.h)) * inv;
         fn = (sr * fnl - sl * fnr + sl * sr * (R.h * R.un - L.h * L.un)) * inv;
         // Tangential momentum: passive scalar upwinded on the contact.
-        ft = fh * ((sstar >= 0.0) ? L.ut : R.ut);
+        ft = fh * ((sstar >= Real(0.0)) ? L.ut : R.ut);
     }
 }
 
@@ -218,46 +237,51 @@ OPENSWMM_KERNEL_FN void hllcFlux(const FaceSide& L, const FaceSide& R, double& f
  * host/device function; no validation, ownership transfer, allocation or timestep update.
  * Multiply momentum/source terms by face length and dt in the caller.
  */
-OPENSWMM_KERNEL_FN bool faceFlux(double etaL, double hL, double qxL, double qyL, double etaR,
-                                 double hR, double qxR, double qyR, double nx, double ny,
-                                 double h_dry, FaceFlux& out, double& corrL_x, double& corrL_y,
-                                 double& corrR_x, double& corrR_y) noexcept {
+template <class Real>
+OPENSWMM_KERNEL_FN bool faceFlux(std::type_identity_t<Real> etaL, std::type_identity_t<Real> hL,
+                                 std::type_identity_t<Real> qxL, std::type_identity_t<Real> qyL,
+                                 std::type_identity_t<Real> etaR, std::type_identity_t<Real> hR,
+                                 std::type_identity_t<Real> qxR, std::type_identity_t<Real> qyR,
+                                 std::type_identity_t<Real> nx, std::type_identity_t<Real> ny,
+                                 std::type_identity_t<Real> h_dry, FaceFluxT<Real>& out,
+                                 Real& corrL_x, Real& corrL_y, Real& corrR_x,
+                                 Real& corrR_y) noexcept {
     // Beds consistent with the storage: z = η − h̄ (FLAT closure: the cell
     // mean bed; VFR: the flat-equivalent bed, which is what keeps a uniform η
     // an exact rest state under either closure).
-    const double zL = etaL - hL, zR = etaR - hR;
-    const double zf = (zL > zR) ? zL : zR;
-    FaceSide L, R;
-    L.h = (etaL - zf > 0.0) ? etaL - zf : 0.0;
-    R.h = (etaR - zf > 0.0) ? etaR - zf : 0.0;
+    const Real zL = etaL - hL, zR = etaR - hR;
+    const Real zf = (zL > zR) ? zL : zR;
+    FaceSideT<Real> L, R;
+    L.h = (etaL - zf > Real(0.0)) ? etaL - zf : Real(0.0);
+    R.h = (etaR - zf > Real(0.0)) ? etaR - zf : Real(0.0);
     // A side whose reconstructed depth is negligible carries no velocity
     // (avoids q/h blow-ups at fronts); the hydrostatic reconstruction alone
     // already removes the "dry cell standing higher" flux.
-    const double tx = -ny, ty = nx;
-    if (hL > h_dry && L.h > 0.0) {
-        const double ux = qxL / hL, uy = qyL / hL;
+    const Real tx = -ny, ty = nx;
+    if (hL > h_dry && L.h > Real(0.0)) {
+        const Real ux = qxL / hL, uy = qyL / hL;
         L.un = ux * nx + uy * ny;
         L.ut = ux * tx + uy * ty;
     }
-    if (hR > h_dry && R.h > 0.0) {
-        const double ux = qxR / hR, uy = qyR / hR;
+    if (hR > h_dry && R.h > Real(0.0)) {
+        const Real ux = qxR / hR, uy = qyR / hR;
         R.un = ux * nx + uy * ny;
         R.ut = ux * tx + uy * ty;
     }
     // Hydrostatic pressure remains on the wet side of a blocked face.
     // Dropping it when BOTH reconstructed depths vanish accelerates a lake
     // away from its shoreline even though no water can cross this face.
-    const double cL = 0.5 * kGravity * (L.h * L.h - hL * hL);
-    const double cR = 0.5 * kGravity * (R.h * R.h - hR * hR);
+    const Real cL = Real(0.5) * Real(kGravity) * (L.h * L.h - hL * hL);
+    const Real cR = Real(0.5) * Real(kGravity) * (R.h * R.h - hR * hR);
     corrL_x = cL * nx;
     corrL_y = cL * ny;
     corrR_x = -cR * nx;
     corrR_y = -cR * ny;
-    if (L.h <= 0.0 && R.h <= 0.0) {
-        out = FaceFlux{};
-        return cL != 0.0 || cR != 0.0;
+    if (L.h <= Real(0.0) && R.h <= Real(0.0)) {
+        out = FaceFluxT<Real>{};
+        return cL != Real(0.0) || cR != Real(0.0);
     }
-    double fh, fn, ft, sstar;
+    Real fh, fn, ft, sstar;
     hllcFlux(L, R, fh, fn, ft, sstar);
     out.mass = fh;
     out.mx = fn * nx + ft * tx;
@@ -479,22 +503,201 @@ OPENSWMM_KERNEL_FN double depthFromInvariantAndDischarge(double r, double q,
         if (!(std::fabs(df) > 1.0e-12))
             break;
         const double s1 = s - f / df;
-        if (!(s1 > 0.0) || !std::isfinite(s1))
+        if (!(s1 > 0.0) || !isFinite(s1))
             break;
         const double step = std::fabs(s1 - s);
         s = s1;
         if (step < 1.0e-12 * (1.0 + s)) {
             const double h = s * s;
-            return (h > 0.0 && std::isfinite(h)) ? h : h_interior;
+            return (h > 0.0 && isFinite(h)) ? h : h_interior;
         }
     }
     const double h = s * s;
     // Accept only a converged, physical root; otherwise keep the interior
     // depth (transmissive), which is what the pre-invariant code did.
-    return (h > 0.0 && std::isfinite(h) &&
+    return (h > 0.0 && isFinite(h) &&
             std::fabs(2.0 * rg * s * s * s - r * s * s + q) < 1.0e-6 * (1.0 + std::fabs(q)))
                ? h
                : h_interior;
+}
+
+/// Result of swe::boundaryFlux for one boundary edge.
+struct BoundaryFlux {
+    double flow = 0.0; ///< requested volumetric flux into the cell, m³/s (inflow positive)
+    double fmx = 0.0;  ///< x-momentum flux into the cell per metre of edge, m³/s²
+    double fmy = 0.0;  ///< y-momentum flux into the cell per metre of edge, m³/s²
+    bool wet = false;  ///< the Riemann solve ran; false leaves fmx/fmy at zero
+};
+
+/**
+ * @brief FULL_SWE ghost-cell boundary: the ghost state for one edge type, the Riemann solve
+ * against it and the prescribed-mass rule.
+ *
+ * @param[in] type Boundary type code: 0 wall, 1 normal flow, 2 specified stage, 3 specified
+ * flow, 4 rating curve (the values of BoundaryType).
+ * @param[in] length Finite positive edge length, m.
+ * @param[in] nx Outward unit normal x component.
+ * @param[in] ny Outward unit normal y component.
+ * @param[in] eta_i Interior free surface, m.
+ * @param[in] h_i Interior depth, m.
+ * @param[in] qx_i Interior x unit discharge, m²/s.
+ * @param[in] qy_i Interior y unit discharge, m²/s.
+ * @param[in] n_man Interior Manning coefficient, s/m^(1/3) (normal flow).
+ * @param[in] bed_slope Signed edge bed slope; positive drains the domain (normal flow).
+ * @param[in] eta_bc Prescribed stage, m (specified stage).
+ * @param[in] q_out Prescribed outward discharge per metre of edge, m²/s (flow, rating curve).
+ * @param[in] conv Edge conveyance factor in [0, 1].
+ * @param[in] dry Finite positive wet/dry depth threshold, m.
+ * @return The requested inflow and, when the Riemann solve ran, the momentum flux the cell
+ * receives per metre of edge. The caller scales the momentum by length·dt/area and applies its
+ * own availability clamp to the mass.
+ * @note Pure host/device arithmetic: no allocation, exceptions, retained pointers or model state
+ * mutation. Caller supplies finite valid physical inputs; no general validation.
+ */
+OPENSWMM_KERNEL_FN BoundaryFlux boundaryFlux(int type, double length, double nx, double ny,
+                                             double eta_i, double h_i, double qx_i, double qy_i,
+                                             double n_man, double bed_slope, double eta_bc,
+                                             double q_out, double conv, double dry) noexcept {
+    const double L = length;
+    const double z_i = eta_i - h_i;
+    double u_n = 0.0, u_t = 0.0;
+    if (h_i > dry) {
+        const double ux = qx_i / h_i, uy = qy_i / h_i;
+        u_n = ux * nx + uy * ny;
+        u_t = -ux * ny + uy * nx;
+    }
+    // Ghost (h_g, u_ng, u_tg) in the outward-normal frame.
+    double h_g = h_i, un_g = u_n, ut_g = u_t, eta_g = eta_i;
+    // A prescribed-discharge boundary imposes its mass flux exactly; the
+    // Riemann solve below then only supplies the momentum flux.
+    bool prescribed_mass = false;
+    double q_prescribed = 0.0; // outward-positive, per metre of edge
+    switch (type) {
+    case 0: // WALL
+        un_g = -u_n;
+        break;
+    case 1: { // NORMAL_FLOW
+        // Manning normal-flow outlet, the same law the local-inertial and
+        // diffusive paths apply (SurfaceFluxCalculator::boundaryEdgeFlux):
+        // per-metre outflow q = h^{5/3}·sqrt(S)/n. Under FULL_SWE this used
+        // to be a bare zero-gradient ghost, i.e. the bed slope the modeller
+        // set on the edge did nothing.
+        // The slope is SIGNED: positive falls away from the domain and
+        // drains it (unchanged), negative falls toward it and feeds it.
+        // A negative slope cannot bootstrap a DRY cell — the law conveys
+        // with the interior depth, and h_i = 0 carries nothing; use a
+        // SPECIFIED_FLOW edge for dry-bed inflow, which reconstructs the
+        // critical depth of its discharge.
+        const double S = bed_slope;
+        prescribed_mass = true;
+        if (S != 0.0 && h_i > 0.0 && n_man > 0.0) {
+            const double sgnS = (S > 0.0) ? 1.0 : -1.0;
+            const double h53 = h_i * std::cbrt(h_i * h_i);
+            q_prescribed = sgnS * h53 * std::sqrt(std::fabs(S)) / n_man; // outward +
+            un_g = q_prescribed / h_i;
+            ut_g = u_t;
+        } else {
+            // No slope, no depth, no roughness: the law conveys nothing.
+            // The mirror ghost keeps the momentum consistent with that —
+            // a bare zero-gradient ghost is an ABSORBING boundary and
+            // drained a lake at rest through an inert outlet.
+            q_prescribed = 0.0;
+            un_g = -u_n;
+        }
+        break;
+    }
+    case 2: { // SPECIFIED_STAGE
+        const double c_i = std::sqrt(kGravity * std::max(h_i, 0.0));
+        if (h_i > dry && u_n >= c_i) {
+            // Supercritical OUTFLOW: no characteristic enters the domain,
+            // the prescribed stage cannot act — transmissive ghost.
+            break;
+        }
+        eta_g = eta_bc;
+        h_g = (eta_bc - z_i > 0.0) ? eta_bc - z_i : 0.0;
+        // Subcritical: the outgoing Riemann invariant u_n + 2c fixes the
+        // ghost velocity for the prescribed depth (characteristic
+        // extrapolation), instead of a bare copy of the interior velocity.
+        if (h_i > dry && h_g > 0.0)
+            un_g = u_n + 2.0 * (c_i - std::sqrt(kGravity * h_g));
+        // The invariant needs a characteristic leaving the domain. A
+        // supercritical INFLOW has none, and the extrapolated ghost copied
+        // the interior's inflow speed back so the stream fed itself (85 m³/s
+        // at 12 m/s through a 0.5 m head on the complete 2D example). One
+        // prescribed quantity admits at most a critical inflow at its depth.
+        if (h_g > 0.0)
+            un_g = std::max(un_g, -std::sqrt(kGravity * h_g));
+        break;
+    }
+    case 3:   // SPECIFIED_FLOW
+    case 4: { // RATING_CURVE
+        // A prescribed discharge is a FLUX boundary: the mass flux is the
+        // prescribed value (imposed below, as the local-inertial law does
+        // in SurfaceFluxCalculator), not whatever a Riemann problem
+        // against a ghost happens to deliver. The ghost still sets the
+        // MOMENTUM flux and keeps the Audusse pressure balance, so its
+        // depth should be the physical boundary depth:
+        //   * dry cell            — critical depth (dry-bed inflow),
+        //   * subcritical inflow  — from the outgoing invariant u + 2c
+        //                           together with q (one characteristic
+        //                           leaves, so depth is NOT free), never
+        //                           below the critical depth of q,
+        //   * supercritical inflow — the critical depth of q: no
+        //                           characteristic leaves, and one prescribed
+        //                           quantity admits at most a critical inflow,
+        //   * any outflow          — the interior depth.
+        // The supercritical inflow used to copy the interior depth, so a
+        // SPECIFIED_FLOW inlet that once ran shallow and fast (a dry start
+        // makes the first ghost critical) fed its own jet: q was right but
+        // the depth sat at 4-30 % of the analytic value for tens of metres
+        // on the SWASHES MacDonald channels (issue #214).
+        if (h_i > dry) {
+            h_g = h_i;
+            if (q_out < 0.0) { // inflow
+                const double c_i = std::sqrt(kGravity * h_i);
+                if (std::fabs(u_n) < c_i) // subcritical
+                    h_g = depthFromInvariantAndDischarge(u_n + 2.0 * c_i, q_out, h_i);
+                h_g = std::max(h_g, criticalDepth(q_out));
+            }
+            eta_g = z_i + h_g;
+        } else {
+            h_g = criticalDepth(std::fabs(q_out));
+            eta_g = z_i + h_g;
+        }
+        un_g = (h_g > 0.0) ? q_out / h_g : 0.0;
+        ut_g = 0.0;
+        prescribed_mass = true;
+        q_prescribed = q_out;
+        break;
+    }
+    default:
+        break;
+    }
+    // Interior = L, ghost = R, normal outward; velocities re-expressed as
+    // (x, y) unit discharges for the shared kernel.
+    const double qxg = h_g * (un_g * nx - ut_g * ny);
+    const double qyg = h_g * (un_g * ny + ut_g * nx);
+    FaceFlux F;
+    double cLx, cLy, cRx, cRy;
+    BoundaryFlux out;
+    out.wet =
+        faceFlux(eta_i, h_i, qx_i, qy_i, eta_g, h_g, qxg, qyg, nx, ny, dry, F, cLx, cLy, cRx, cRy);
+    // A prescribed inflow must reach a DRY cell too — faceFlux reports "not
+    // wet" there (both reconstructed depths vanish), and returning 0 would
+    // make a dry-bed inflow boundary inert.
+    if (!out.wet) {
+        out.flow = prescribed_mass ? -q_prescribed * conv * L : 0.0;
+        return out;
+    }
+    out.fmx = -F.mx * conv + cLx;
+    out.fmy = -F.my * conv + cLy;
+    // Mass: the prescribed discharge verbatim (the local-inertial law's
+    // contract, SurfaceFluxCalculator::boundaryEdgeFlux) — the Riemann
+    // solve's own mass flux is a wave-speed-weighted BLEND of the interior
+    // and prescribed states, which under-delivered the SWASHES bump inflows
+    // by 7-21 % and reversed a supercritical inlet outright.
+    out.flow = prescribed_mass ? -q_prescribed * conv * L : -F.mass * conv * L;
+    return out;
 }
 
 } // namespace openswmm::twoD::swe

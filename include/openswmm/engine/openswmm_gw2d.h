@@ -209,12 +209,14 @@ SWMM_ENGINE_API int swmm_gw2d_boundary_species(SWMM_Engine engine, int index, in
 #define SWMM_GW2D_VAR_ET_UNUSED_CUM 25  /**< Cumulative expired unused soil demand (m3) */
 #define SWMM_GW2D_VAR_ET_SURFACE                                                                   \
     26 /**< Actual surface evaporation at last surface interval (m s-1) */
-#define SWMM_GW2D_VAR_ET_POTENTIAL 27 /**< Potential demand at last surface interval (m s-1) */
-#define SWMM_GW2D_VAR_ET_STRESS 28    /**< Single extraction-site moisture stress factor (1) */
-#define SWMM_GW2D_VAR_ET_REFRESH 29   /**< Last completed demand interval end since start (s) */
+#define SWMM_GW2D_VAR_ET_POTENTIAL 27   /**< Potential demand at last surface interval (m s-1) */
+#define SWMM_GW2D_VAR_ET_STRESS 28      /**< Single extraction-site moisture stress factor (1) */
+#define SWMM_GW2D_VAR_ET_REFRESH 29     /**< Last completed demand interval end since start (s) */
 #define SWMM_GW2D_VAR_COMPLETED_TIME 30 /**< Last committed groundwater state (elapsed seconds). */
 #define SWMM_GW2D_VAR_PENDING_IN 31     /**< Pending incoming water (m3). */
 #define SWMM_GW2D_VAR_PENDING_OUT 32    /**< Pending water withdrawals and soil ET demand (m3). */
+#define SWMM_GW2D_VAR_QX 33 /**< Darcy specific discharge, x (m s-1), last firing, held */
+#define SWMM_GW2D_VAR_QY 34 /**< Darcy specific discharge, y (m s-1), last firing, held */
 
 /* ---- Ledger selectors (m3, cumulative) ---------------------------------- */
 
@@ -356,9 +358,14 @@ SWMM_ENGINE_API int swmm_gw2d_get_species_ledger(SWMM_Engine engine, int species
  * @brief Read one option as text. Keys: SOIL_CHAR, CLOSURE, M_LAYERS,
  *  CAPILLARY_DIFF, C_GW, C_COL, FORCE_CLOSED_FORM, MODE, DUNNE, GW_ET,
  *  NODE_ENROLMENT (AUTO | ROWS), LINK_SEEPAGE (DEFAULT | ONE_WAY | TWO_WAY | NONE),
- *  WILTING_SUCTION (AUTO | positive project length). Read-only keys:
- *  GW_ET_EFFECTIVE, LINK_SEEPAGE_EFFECTIVE, WILTING_SUCTION_EFFECTIVE,
- *  CONFIGURED and OPTIONS_AUTHORED. Legacy LINK_SEEPAGE AUTO means ONE_WAY.
+ *  WILTING_SUCTION (AUTO | positive project length), GW_CLOCK, GW_BASE_STEP
+ *  (AUTO | positive seconds), GW_MAX_STEP, GW_BUDGET_FRACTION, GW_HEAD_TOLERANCE,
+ *  GW_BINDS_SURFACE_DT. Read-only keys: GW_ET_EFFECTIVE, LINK_SEEPAGE_EFFECTIVE,
+ *  WILTING_SUCTION_EFFECTIVE, GW_BASE_STEP_EFFECTIVE, CONFIGURED and OPTIONS_AUTHORED.
+ *  Legacy LINK_SEEPAGE AUTO means ONE_WAY. GW_BASE_STEP AUTO is 0.125 s when a node
+ *  bed exchanges with the aquifer and 1 s otherwise; with such a bed, cells without one
+ *  keep 1 s as their accuracy floor. GW_BASE_STEP_EFFECTIVE reports the base interval in
+ *  use once a run is initialized, and AUTO before that.
  *
  * @param[in] engine Borrowed live engine handle; not retained by this call.
  * @param[in] key Required case-insensitive null-terminated option key from the list above.
@@ -852,7 +859,7 @@ typedef struct SWMM_GwClockStats {
     double mean_elapsed[3], max_elapsed[3];
     double max_budget_excess_in[3], max_budget_excess_out[3]; /* m3, per compartment */
     uint64_t budget_exceedance[3][5]; /* exceedance/budget: 0, <=.25, <=.5, <=1, >1 */
-    double max_return_depth[3]; /* m on the surface twin, one physical cell update */
+    double max_return_depth[3];       /* m on the surface twin, one physical cell update */
 } SWMM_GwClockStats;
 SWMM_ENGINE_API int swmm_gw2d_get_clock_stats(SWMM_Engine engine, SWMM_GwClockStats* stats);
 

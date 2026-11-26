@@ -12,6 +12,7 @@
 
 #ifdef OPENSWMM_HAS_2D
 
+#include "../../core/Constants.hpp"
 #include "Default2DOutputPlugin.hpp"
 #include "../../io/Hdf5Mutex.hpp"
 #include "../../io/Hdf5ObjectCreation.hpp"
@@ -141,7 +142,8 @@ void Default2DOutputPlugin::writeDoubleAttr(hid_t loc, const char* name, double 
 }
 
 hid_t Default2DOutputPlugin::createFaceEnvelopeDataset(const char* name, const char* long_name,
-                                                       const char* units) {
+                                                       const char* units,
+                                                       const char* cell_methods) {
     // Fixed [nFace] dataset — no time dimension, no chunking. Overwritten in
     // place each update(); since envelopes are monotone the last write is final.
     hid_t space = H5Screate_simple(1, &n_faces_, nullptr);
@@ -151,7 +153,7 @@ hid_t Default2DOutputPlugin::createFaceEnvelopeDataset(const char* name, const c
     writeStringAttr(ds, "units", units);
     writeStringAttr(ds, "mesh", "Mesh2");
     writeStringAttr(ds, "location", "face");
-    writeStringAttr(ds, "cell_methods", "time: maximum");
+    writeStringAttr(ds, "cell_methods", cell_methods);
     H5Sclose(space);
     return ds;
 }
@@ -255,6 +257,7 @@ int Default2DOutputPlugin::prepare(const SimulationContext& ctx) {
     // `[OPTIONS] CRS`; prefer the spatial frame, which is what the spatial API
     // mutates at runtime. Empty is legitimate — models need not declare a CRS.
     model_crs_ = !ctx.spatial.crs.empty() ? ctx.spatial.crs : ctx.options.crs;
+    frozen_ground_ = !ctx.frozen_ground.mesh_rows.empty();
 
     // Concentration units belong to species identities. The groundwater
     // row set can differ from the surface row set (including surface off).
@@ -331,7 +334,7 @@ std::string Default2DOutputPlugin::configureOutput(const SolverOptions2D& opts,
                 return buf;
             }
         }
-        report_2d_step_days_ = opts.report_2d_step / 86400.0;
+        report_2d_step_days_ = opts.report_2d_step / constants::SEC_PER_DAY;
     }
     return {};
 }
@@ -642,9 +645,10 @@ void Default2DOutputPlugin::prepareMeshAndDatasets(const MeshData& mesh) {
     if (mixing_enabled_) {
         if (mixing_depth_coefficient_ > 0) {
             writeDoubleAttr(file_id_, "mixing_length_coefficient", mixing_depth_coefficient_);
-            writeStringAttr(file_id_, "mixing_length",
-                            "min(coefficient * cell depth, 0.41 * distance to nearest boundary edge), "
-                            "SI metres; viscosity = background + length^2 * |vorticity|");
+            writeStringAttr(
+                file_id_, "mixing_length",
+                "min(coefficient * cell depth, 0.41 * distance to nearest boundary edge), "
+                "SI metres; viscosity = background + length^2 * |vorticity|");
         } else {
             writeDoubleAttr(file_id_, "smagorinsky_cs", mixing_cs_);
             writeStringAttr(file_id_, "smagorinsky_filter", "sqrt(cell area), SI metres");
@@ -658,7 +662,6 @@ void Default2DOutputPlugin::prepareMeshAndDatasets(const MeshData& mesh) {
         mixing_edges_->build(mesh);
         mixing_diagnostics_ = std::make_unique<MomentumPhysics2D>();
     }
-
 
     // Results-file size controls, recorded so readers and the parity tooling
     // can tell how the time-varying datasets were stored.
@@ -749,18 +752,40 @@ void Default2DOutputPlugin::prepareMeshAndDatasets(const MeshData& mesh) {
             createFaceDS("Mesh2_face_infil_rate", "infiltration loss rate", "m s-1");
         ds_face_infil_cum_ =
             createFaceDS("Mesh2_face_infil_cum", "cumulative infiltrated depth", "m");
+        // Frozen-ground slab state, only with a [2D_FROZEN_GROUND] section; a cell no row
+        // covers is NaN.
+        if (frozen_ground_) {
+            ds_face_frozen_fraction_ = createFaceDS(
+                "Mesh2_face_frozen_fraction", "frozen fraction of the frozen-ground slab", "1");
+            ds_face_frozen_ground_temp_ =
+                createFaceDS("Mesh2_face_frozen_ground_temperature",
+                             "frozen-ground slab temperature", "degree_Celsius");
+        }
     }
     if (mixing_enabled_ && want(report2d::TURBULENCE)) {
-        ds_face_eddy_viscosity_ = createFaceDS("Mesh2_face_eddy_viscosity", "horizontal eddy viscosity (background plus closure)", "m2 s-1");
-        ds_face_strain_rate_ = createFaceDS("Mesh2_face_strain_rate", "horizontal strain rate magnitude", "s-1");
+        ds_face_eddy_viscosity_ =
+            createFaceDS("Mesh2_face_eddy_viscosity",
+                         "horizontal eddy viscosity (background plus closure)", "m2 s-1");
+        ds_face_strain_rate_ =
+            createFaceDS("Mesh2_face_strain_rate", "horizontal strain rate magnitude", "s-1");
     }
     if (want(report2d::VELOCITY)) {
-        ds_face_vx_ = createFaceDS("Mesh2_face_vx", momentum_velocity_ ? "cell velocity X from conserved momentum" : "cell velocity X from wetted-edge normal velocities", "m s-1");
-        ds_face_vy_ = createFaceDS("Mesh2_face_vy", momentum_velocity_ ? "cell velocity Y from conserved momentum" : "cell velocity Y from wetted-edge normal velocities", "m s-1");
+        ds_face_vx_ =
+            createFaceDS("Mesh2_face_vx",
+                         momentum_velocity_ ? "cell velocity X from conserved momentum"
+                                            : "cell velocity X from wetted-edge normal velocities",
+                         "m s-1");
+        ds_face_vy_ =
+            createFaceDS("Mesh2_face_vy",
+                         momentum_velocity_ ? "cell velocity Y from conserved momentum"
+                                            : "cell velocity Y from wetted-edge normal velocities",
+                         "m s-1");
         for (hid_t ds : {ds_face_vx_, ds_face_vy_}) {
-            writeStringAttr(ds, "reconstruction", momentum_velocity_ ? "conserved_cell_momentum"
-                : "wetted_edge_area_weighted_least_squares");
-            writeStringAttr(ds, "missing_value_meaning", "NaN: unavailable wet-cell velocity; dry cells are zero");
+            writeStringAttr(ds, "reconstruction",
+                            momentum_velocity_ ? "conserved_cell_momentum"
+                                               : "wetted_edge_area_weighted_least_squares");
+            writeStringAttr(ds, "missing_value_meaning",
+                            "NaN: unavailable wet-cell velocity; dry cells are zero");
         }
     }
     if (want(report2d::CONTINUITY))
@@ -807,12 +832,34 @@ void Default2DOutputPlugin::prepareMeshAndDatasets(const MeshData& mesh) {
             createFaceEnvelopeDataset("Mesh2_face_max_depth", "maximum overland flow depth", "m");
         ds_face_max_velocity_ = createFaceEnvelopeDataset(
             "Mesh2_face_max_velocity", "maximum cell velocity magnitude", "m s-1");
-        writeStringAttr(ds_face_max_velocity_, "sampling",
+        writeStringAttr(
+            ds_face_max_velocity_, "sampling",
             "maximum finite velocity samples; unavailable samples excluded; NaN if none");
         if (want(report2d::CONTINUITY))
             ds_face_max_continuity_err_ = createFaceEnvelopeDataset(
                 "Mesh2_face_max_continuity_err", "maximum absolute per-cell continuity residual",
                 "m3 s-1");
+        // Whole-run statistics sampled with the maxima; NaN where a cell has no sample.
+        ds_face_max_head_ = createFaceEnvelopeDataset("Mesh2_face_max_head",
+                                                      "maximum water surface elevation", "m");
+        ds_face_min_head_ = createFaceEnvelopeDataset(
+            "Mesh2_face_min_head", "minimum water surface elevation", "m", "time: minimum");
+        ds_face_mean_depth_ = createFaceEnvelopeDataset(
+            "Mesh2_face_mean_depth", "time-weighted mean overland flow depth", "m", "time: mean");
+        ds_face_mean_vx_ = createFaceEnvelopeDataset(
+            "Mesh2_face_mean_vx", "time-weighted mean cell velocity X", "m s-1", "time: mean");
+        ds_face_mean_vy_ = createFaceEnvelopeDataset(
+            "Mesh2_face_mean_vy", "time-weighted mean cell velocity Y", "m s-1", "time: mean");
+        ds_face_peak_vx_ = createFaceEnvelopeDataset("Mesh2_face_peak_vx",
+                                                     "cell velocity X at maximum speed", "m s-1");
+        ds_face_peak_vy_ = createFaceEnvelopeDataset("Mesh2_face_peak_vy",
+                                                     "cell velocity Y at maximum speed", "m s-1");
+        ds_face_time_max_depth_ = createFaceEnvelopeDataset(
+            "Mesh2_face_time_max_depth", "time of maximum overland flow depth", "h");
+        ds_face_time_max_velocity_ = createFaceEnvelopeDataset(
+            "Mesh2_face_time_max_velocity", "time of maximum cell velocity magnitude", "h");
+        for (hid_t ds : {ds_face_time_max_depth_, ds_face_time_max_velocity_})
+            writeStringAttr(ds, "time_origin", "start of simulation");
     }
     if (checkpoint_fresh_ && !checkpoint_write_failed_) {
         try {
@@ -936,6 +983,8 @@ int Default2DOutputPlugin::update(const SimulationSnapshot& snap) {
     face(ds_face_net_source_, snap.surface_net_source);
     face(ds_face_infil_rate_, snap.surface_infil_rate);
     face(ds_face_infil_cum_, snap.surface_infil_cum);
+    face(ds_face_frozen_fraction_, snap.surface_frozen_fraction);
+    face(ds_face_frozen_ground_temp_, snap.surface_frozen_ground_temperature);
     face(ds_face_rain_cum_, snap.surface_rain_cum);
     if (want(report2d::RAINFALL) && !snap.surface_snow[0].empty()) {
         createSnowDatasets(snap);
@@ -950,12 +999,13 @@ int Default2DOutputPlugin::update(const SimulationSnapshot& snap) {
         mixing_edges_->refreshConveyance(*mixing_mesh_);
         auto qx = snap.surface_face_vx, qy = snap.surface_face_vy;
         for (std::size_t k = 0; k < qx.size(); ++k) {
-            qx[k] *= snap.surface_depth[k]; qy[k] *= snap.surface_depth[k];
+            qx[k] *= snap.surface_depth[k];
+            qy[k] *= snap.surface_depth[k];
         }
         std::vector<double> rx, ry;
         mixing_diagnostics_->evaluate(*mixing_mesh_, *mixing_edges_, snap.surface_depth,
-            snap.surface_head, qx, qy, mixing_dry_, mixing_cs_, rx, ry, -1, mixing_background_,
-            mixing_depth_coefficient_);
+                                      snap.surface_head, qx, qy, mixing_dry_, mixing_cs_, rx, ry,
+                                      -1, mixing_background_, mixing_depth_coefficient_);
         face(ds_face_eddy_viscosity_, mixing_diagnostics_->viscosity);
         face(ds_face_strain_rate_, mixing_diagnostics_->strain);
     }
@@ -977,80 +1027,7 @@ int Default2DOutputPlugin::update(const SimulationSnapshot& snap) {
     if (want(report2d::SPECIES) && snap.surface_species_count > 0 &&
         snap.surface_species_conc.size() ==
             static_cast<std::size_t>(snap.surface_species_count) * n_faces_) {
-        if (ds_face_species_conc_ == H5I_INVALID_HID) {
-            // Resolve the row selection once, by name against the surface's
-            // own row names (S4) or the pollutant list (pre-S4 fallback).
-            const std::vector<std::string>* names_src =
-                snap.surface_species_names ? snap.surface_species_names : snap.pollut_names;
-            species_rows_.clear();
-            const int n_in = snap.surface_species_count;
-            if (species_filter_.empty() || !names_src) {
-                for (int i = 0; i < n_in; ++i)
-                    species_rows_.push_back(i);
-            } else {
-                for (int i = 0; i < n_in && i < static_cast<int>(names_src->size()); ++i) {
-                    const std::string& nm = (*names_src)[static_cast<std::size_t>(i)];
-                    for (const auto& want_nm : species_filter_) {
-                        if (report2d::iequalsTok(want_nm, nm.c_str())) {
-                            species_rows_.push_back(i);
-                            break;
-                        }
-                    }
-                }
-            }
-            if (species_rows_.empty()) {
-                // Nothing selected matches — write nothing rather than an
-                // empty block; the mask says SPECIES, the filter said none.
-                n_species_ = 0;
-            } else {
-                n_species_ = static_cast<hsize_t>(species_rows_.size());
-                hsize_t zero3s[3] = {0, n_species_, n_faces_};
-                hsize_t chunk3[3] = {1, n_species_, std::min<hsize_t>(n_faces_, 4096)};
-                ds_face_species_conc_ =
-                    createUnlimitedDataset("Mesh2_face_species_conc", 3, zero3s, chunk3);
-                writeStringAttr(ds_face_species_conc_, "long_name",
-                                "surface species concentration");
-                // Species units are per species; the dataset carries the
-                // layout, a name list and (S4b) a parallel unit list so a
-                // reader can join. "1" here means "see species_units".
-                writeStringAttr(ds_face_species_conc_, "units", "1");
-                writeStringAttr(ds_face_species_conc_, "mesh", "Mesh2");
-                writeStringAttr(ds_face_species_conc_, "location", "face");
-                writeStringAttr(ds_face_species_conc_, "layout",
-                                "[time, species, face]; species order = "
-                                "the species_names list (a REPORT_2D_SPECIES "
-                                "subset of pollutants, MSX, __WATER_AGE__, "
-                                "__TEMPERATURE__); dry cell reports 0");
-                if (names_src) {
-                    std::string names;
-                    for (std::size_t k = 0; k < species_rows_.size(); ++k) {
-                        const auto r = static_cast<std::size_t>(species_rows_[k]);
-                        if (r >= names_src->size())
-                            break;
-                        if (k)
-                            names += ",";
-                        names += (*names_src)[r];
-                    }
-                    if (!names.empty())
-                        writeStringAttr(ds_face_species_conc_, "species_names", names.c_str());
-                }
-                // S4b: species_units — one label per selected row, same
-                // order as species_names; __WATER_AGE__ is reported in hours.
-                if (snap.surface_species_units) {
-                    std::string units;
-                    for (std::size_t k = 0; k < species_rows_.size(); ++k) {
-                        const auto r = static_cast<std::size_t>(species_rows_[k]);
-                        if (r >= snap.surface_species_units->size())
-                            break;
-                        if (k)
-                            units += ",";
-                        units += (*snap.surface_species_units)[r];
-                    }
-                    if (!units.empty())
-                        writeStringAttr(ds_face_species_conc_, "species_units", units.c_str());
-                }
-            }
-        }
+        createSpeciesDatasets(snap);
         if (ds_face_species_conc_ != H5I_INVALID_HID && n_species_ > 0)
             writeSpeciesRows(snap.surface_species_conc.data(),
                              static_cast<hsize_t>(snap.surface_species_count));
@@ -1127,7 +1104,9 @@ int Default2DOutputPlugin::update(const SimulationSnapshot& snap) {
                                                             &snap.gw2d_et_surface,
                                                             &snap.gw2d_et_potential,
                                                             &snap.gw2d_et_stress,
-                                                            &snap.gw2d_et_refresh};
+                                                            &snap.gw2d_et_refresh,
+                                                            &snap.gw2d_qx,
+                                                            &snap.gw2d_qy};
         for (int k = 0; k < kGwFaceFields; ++k)
             face(ds_gw_face_[k], *fields[k]);
         if (ds_gw_ledger_ != H5I_INVALID_HID && snap.gw2d_ledger.size() == kGwLedgerTerms)
@@ -1296,6 +1275,18 @@ int Default2DOutputPlugin::update(const SimulationSnapshot& snap) {
         writeFaceEnvelope(ds_face_max_velocity_, snap.surface_stat_max_velocity.data());
     if (snap.surface_stat_max_cont_err.size() == n_faces_)
         writeFaceEnvelope(ds_face_max_continuity_err_, snap.surface_stat_max_cont_err.data());
+    for (const auto& [ds, values] :
+         {std::pair{ds_face_max_head_, &snap.surface_stat_max_head},
+          std::pair{ds_face_min_head_, &snap.surface_stat_min_head},
+          std::pair{ds_face_mean_depth_, &snap.surface_stat_mean_depth},
+          std::pair{ds_face_mean_vx_, &snap.surface_stat_mean_vx},
+          std::pair{ds_face_mean_vy_, &snap.surface_stat_mean_vy},
+          std::pair{ds_face_peak_vx_, &snap.surface_stat_peak_vx},
+          std::pair{ds_face_peak_vy_, &snap.surface_stat_peak_vy},
+          std::pair{ds_face_time_max_depth_, &snap.surface_stat_time_max_depth},
+          std::pair{ds_face_time_max_velocity_, &snap.surface_stat_time_max_velocity}})
+        if (values->size() == n_faces_)
+            writeFaceEnvelope(ds, values->data());
 
     if (checkpoint_write_failed_)
         return 1;
@@ -1665,7 +1656,8 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
          "m"},
         {"Mesh2_face_gw_hg", "saturated thickness", "m"},
         {"Mesh2_face_gw_hu",
-         "closure A unsaturated storage (equivalent depth of water; 0 under closure B)", "m"},
+         "unsaturated storage (equivalent depth of water; the sigma column total under closure B)",
+         "m"},
         {"Mesh2_face_gw_recharge",
          "recharge from the unsaturated to the saturated zone, positive down, negative = capillary rise (last firing, held)",
          "m s-1"},
@@ -1700,6 +1692,10 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
         {"Mesh2_face_et_potential", "Potential atmospheric loss last surface interval", "m s-1"},
         {"Mesh2_face_et_stress", "Single stress factor at the soil ET extraction location", "1"},
         {"Mesh2_face_et_refresh", "End of the last integrated surface ET interval", "s"},
+        {"Mesh2_face_gw_qx", "groundwater Darcy velocity, x component (last firing, held)",
+         "m s-1"},
+        {"Mesh2_face_gw_qy", "groundwater Darcy velocity, y component (last firing, held)",
+         "m s-1"},
     };
     for (int k = 0; k < kGwFaceFields; ++k) {
         hid_t ds = createUnlimitedDataset(kFields[k].name, 2, zero2, face_chunk);
@@ -1949,6 +1945,84 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
     }
 }
 
+void Default2DOutputPlugin::createSpeciesDatasets(const SimulationSnapshot& snap) {
+    if (ds_face_species_conc_ != H5I_INVALID_HID || !want(report2d::SPECIES) ||
+        snap.surface_species_count <= 0 ||
+        snap.surface_species_conc.size() != std::size_t(snap.surface_species_count) * n_faces_)
+        return;
+    // Resolve the row selection once, by name against the surface's
+    // own row names (S4) or the pollutant list (pre-S4 fallback).
+    const std::vector<std::string>* names_src =
+        snap.surface_species_names ? snap.surface_species_names : snap.pollut_names;
+    species_rows_.clear();
+    const int n_in = snap.surface_species_count;
+    if (species_filter_.empty() || !names_src) {
+        for (int i = 0; i < n_in; ++i)
+            species_rows_.push_back(i);
+    } else {
+        for (int i = 0; i < n_in && i < static_cast<int>(names_src->size()); ++i) {
+            const std::string& nm = (*names_src)[static_cast<std::size_t>(i)];
+            for (const auto& want_nm : species_filter_) {
+                if (report2d::iequalsTok(want_nm, nm.c_str())) {
+                    species_rows_.push_back(i);
+                    break;
+                }
+            }
+        }
+    }
+    if (species_rows_.empty()) {
+        // Nothing selected matches — write nothing rather than an
+        // empty block; the mask says SPECIES, the filter said none.
+        n_species_ = 0;
+    } else {
+        n_species_ = static_cast<hsize_t>(species_rows_.size());
+        hsize_t zero3s[3] = {0, n_species_, n_faces_};
+        hsize_t chunk3[3] = {1, n_species_, std::min<hsize_t>(n_faces_, 4096)};
+        ds_face_species_conc_ =
+            createUnlimitedDataset("Mesh2_face_species_conc", 3, zero3s, chunk3);
+        writeStringAttr(ds_face_species_conc_, "long_name", "surface species concentration");
+        // Species units are per species; the dataset carries the
+        // layout, a name list and (S4b) a parallel unit list so a
+        // reader can join. "1" here means "see species_units".
+        writeStringAttr(ds_face_species_conc_, "units", "1");
+        writeStringAttr(ds_face_species_conc_, "mesh", "Mesh2");
+        writeStringAttr(ds_face_species_conc_, "location", "face");
+        writeStringAttr(ds_face_species_conc_, "layout",
+                        "[time, species, face]; species order = "
+                        "the species_names list (a REPORT_2D_SPECIES "
+                        "subset of pollutants, MSX, __WATER_AGE__, "
+                        "__TEMPERATURE__); dry cell reports 0");
+        if (names_src) {
+            std::string names;
+            for (std::size_t k = 0; k < species_rows_.size(); ++k) {
+                const auto r = static_cast<std::size_t>(species_rows_[k]);
+                if (r >= names_src->size())
+                    break;
+                if (k)
+                    names += ",";
+                names += (*names_src)[r];
+            }
+            if (!names.empty())
+                writeStringAttr(ds_face_species_conc_, "species_names", names.c_str());
+        }
+        // S4b: species_units — one label per selected row, same
+        // order as species_names; __WATER_AGE__ is reported in hours.
+        if (snap.surface_species_units) {
+            std::string units;
+            for (std::size_t k = 0; k < species_rows_.size(); ++k) {
+                const auto r = static_cast<std::size_t>(species_rows_[k]);
+                if (r >= snap.surface_species_units->size())
+                    break;
+                if (k)
+                    units += ",";
+                units += (*snap.surface_species_units)[r];
+            }
+            if (!units.empty())
+                writeStringAttr(ds_face_species_conc_, "species_units", units.c_str());
+        }
+    }
+}
+
 void Default2DOutputPlugin::writeSpeciesRows(const double* all, hsize_t n_species_in) {
     // Fast path: every row selected in order — write the block directly.
     bool identity = (n_species_ == n_species_in);
@@ -2107,6 +2181,8 @@ std::vector<hid_t*> Default2DOutputPlugin::checkpointDatasets() {
                             &ds_face_net_source_,
                             &ds_face_infil_rate_,
                             &ds_face_infil_cum_,
+                            &ds_face_frozen_fraction_,
+                            &ds_face_frozen_ground_temp_,
                             &ds_face_rain_cum_,
                             &ds_face_species_conc_,
                             &ds_face_buildup_,
@@ -2149,7 +2225,16 @@ std::vector<hid_t*> Default2DOutputPlugin::checkpointDatasets() {
                             &ds_node_depth_,
                             &ds_face_max_depth_,
                             &ds_face_max_velocity_,
-                            &ds_face_max_continuity_err_};
+                            &ds_face_max_continuity_err_,
+                            &ds_face_max_head_,
+                            &ds_face_min_head_,
+                            &ds_face_mean_depth_,
+                            &ds_face_mean_vx_,
+                            &ds_face_mean_vy_,
+                            &ds_face_peak_vx_,
+                            &ds_face_peak_vy_,
+                            &ds_face_time_max_depth_,
+                            &ds_face_time_max_velocity_};
     for (auto& id : ds_gw_face_)
         ids.push_back(&id);
     for (auto& id : ds_snow_)
@@ -2183,6 +2268,8 @@ void Default2DOutputPlugin::closeDatasets() noexcept {
     closeDS(ds_face_net_source_);
     closeDS(ds_face_infil_rate_);
     closeDS(ds_face_infil_cum_);
+    closeDS(ds_face_frozen_fraction_);
+    closeDS(ds_face_frozen_ground_temp_);
     closeDS(ds_face_rain_cum_);
     for (auto& id : ds_snow_)
         closeDS(id);
@@ -2238,6 +2325,15 @@ void Default2DOutputPlugin::closeDatasets() noexcept {
     closeDS(ds_face_max_depth_);
     closeDS(ds_face_max_velocity_);
     closeDS(ds_face_max_continuity_err_);
+    closeDS(ds_face_max_head_);
+    closeDS(ds_face_min_head_);
+    closeDS(ds_face_mean_depth_);
+    closeDS(ds_face_mean_vx_);
+    closeDS(ds_face_mean_vy_);
+    closeDS(ds_face_peak_vx_);
+    closeDS(ds_face_peak_vy_);
+    closeDS(ds_face_time_max_depth_);
+    closeDS(ds_face_time_max_velocity_);
 }
 
 } // namespace openswmm::twoD

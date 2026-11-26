@@ -418,57 +418,70 @@ TEST(SweKernels, FaceFluxRestStateCancelsPerFace) {
 // Independent clipped wet interval: length times mean positive endpoint height.
 static double velocityTestSection(double za, double zb, double eta, double length) {
     const double ha = eta - za, hb = eta - zb;
-    if (ha <= 0 && hb <= 0) return 0.;
-    if (ha >= 0 && hb >= 0) return length * (ha + hb) / 2.;
+    if (ha <= 0 && hb <= 0)
+        return 0.;
+    if (ha >= 0 && hb >= 0)
+        return length * (ha + hb) / 2.;
     const double wet = std::max(ha, hb), dry = std::min(ha, hb);
     return length * wet / (wet - dry) * wet / 2.;
 }
 
 TEST(FaceVelocity, RecoversPartiallyWetTriangleAndQuadFieldsWithoutSpeedCap) {
     for (auto mode : {Momentum2D::LOCAL_INERTIAL, Momentum2D::DIFFUSIVE_WAVE})
-      for (bool quad : {false, true})
-       for (double scale : {.1, 1., 20.})
-        for (double angle : {0., .37, 1.5707963267948966})
-         for (double slope : {0., .12, 3.})
-          for (double fraction : {.01, .1, .5, 1.5})
-           for (double fast : {1., 60.}) {
-            MeshData mesh;
-            mesh.resize_vertices(quad ? 4 : 3);
-            const double x[] = {0, 1, quad ? 1. : 0., 0}, y[] = {0, 0, 1, 1};
-            for (int v = 0; v < mesh.n_vertices(); ++v) {
-                mesh.vx[v] = scale * (x[v] * std::cos(angle) - y[v] * std::sin(angle));
-                mesh.vy[v] = scale * (x[v] * std::sin(angle) + y[v] * std::cos(angle));
-                mesh.vz[v] = scale * slope * (x[v] + .25 * y[v]);
-            }
-            mesh.resize_triangles(1);
-            if (quad) mesh.set_quad(0, 0, 1, 2, 3);
-            else mesh.set_triangle(0, 0, 1, 2);
-            buildMeshTopology(mesh);
-            SolverOptions2D opts;
-            opts.momentum = mode;
-            opts.cell_closure = CellClosure2D::VFR;
-            opts.face_reconstruction = FaceDepth2D::VFR_FACE;
-            opts.vfr_min_wet_frac = 0.;
-            opts.dry_depth = 1e-8; // Resolve even the smallest manufactured wet interval.
-            auto state = makeState(mesh);
-            const auto [lo, hi] = std::minmax_element(mesh.vz.begin(), mesh.vz.end());
-            const double eta = *lo + fraction * std::max(.005, *hi - *lo);
-            state.volume[0] = inertial::cellVolumeFromEta(mesh, opts, 0, eta);
-            inertial::cellEtaDepth(mesh, opts, 0, state.volume[0], state.head[0], state.depth[0]);
-            const double ux = .2 * fast, uy = -.1 * fast;
-            for (int e = 0; e < mesh.cell_vertex_count(0); ++e) {
-                int a, b; mesh.cell_edge_vertices(0, e, a, b);
-                const int slot = MeshData::slot(0, e);
-                state.edge_flux[slot] = velocityTestSection(mesh.vz[a], mesh.vz[b], state.head[0],
-                    mesh.edge_length[slot]) * (ux * mesh.edge_nx[slot] + uy * mesh.edge_ny[slot]);
-            }
-            const auto volume = state.volume, flow = state.edge_flux;
-            computeFaceVelocity(mesh, state, opts);
-            EXPECT_NEAR(state.face_vx[0], ux, 2e-10) << quad << ',' << scale << ',' << slope;
-            EXPECT_NEAR(state.face_vy[0], uy, 2e-10);
-            EXPECT_EQ(state.volume, volume);
-            EXPECT_EQ(state.edge_flux, flow);
-           }
+        for (bool quad : {false, true})
+            for (double scale : {.1, 1., 20.})
+                for (double angle : {0., .37, 1.5707963267948966})
+                    for (double slope : {0., .12, 3.})
+                        for (double fraction : {.01, .1, .5, 1.5})
+                            for (double fast : {1., 60.}) {
+                                MeshData mesh;
+                                mesh.resize_vertices(quad ? 4 : 3);
+                                const double x[] = {0, 1, quad ? 1. : 0., 0}, y[] = {0, 0, 1, 1};
+                                for (int v = 0; v < mesh.n_vertices(); ++v) {
+                                    mesh.vx[v] =
+                                        scale * (x[v] * std::cos(angle) - y[v] * std::sin(angle));
+                                    mesh.vy[v] =
+                                        scale * (x[v] * std::sin(angle) + y[v] * std::cos(angle));
+                                    mesh.vz[v] = scale * slope * (x[v] + .25 * y[v]);
+                                }
+                                mesh.resize_triangles(1);
+                                if (quad)
+                                    mesh.set_quad(0, 0, 1, 2, 3);
+                                else
+                                    mesh.set_triangle(0, 0, 1, 2);
+                                buildMeshTopology(mesh);
+                                SolverOptions2D opts;
+                                opts.momentum = mode;
+                                opts.cell_closure = CellClosure2D::VFR;
+                                opts.face_reconstruction = FaceDepth2D::VFR_FACE;
+                                opts.vfr_min_wet_frac = 0.;
+                                opts.dry_depth =
+                                    1e-8; // Resolve even the smallest manufactured wet interval.
+                                auto state = makeState(mesh);
+                                const auto [lo, hi] =
+                                    std::minmax_element(mesh.vz.begin(), mesh.vz.end());
+                                const double eta = *lo + fraction * std::max(.005, *hi - *lo);
+                                state.volume[0] = inertial::cellVolumeFromEta(mesh, opts, 0, eta);
+                                inertial::cellEtaDepth(mesh, opts, 0, state.volume[0],
+                                                       state.head[0], state.depth[0]);
+                                const double ux = .2 * fast, uy = -.1 * fast;
+                                for (int e = 0; e < mesh.cell_vertex_count(0); ++e) {
+                                    int a, b;
+                                    mesh.cell_edge_vertices(0, e, a, b);
+                                    const int slot = MeshData::slot(0, e);
+                                    state.edge_flux[slot] =
+                                        velocityTestSection(mesh.vz[a], mesh.vz[b], state.head[0],
+                                                            mesh.edge_length[slot]) *
+                                        (ux * mesh.edge_nx[slot] + uy * mesh.edge_ny[slot]);
+                                }
+                                const auto volume = state.volume, flow = state.edge_flux;
+                                computeFaceVelocity(mesh, state, opts);
+                                EXPECT_NEAR(state.face_vx[0], ux, 2e-10)
+                                    << quad << ',' << scale << ',' << slope;
+                                EXPECT_NEAR(state.face_vy[0], uy, 2e-10);
+                                EXPECT_EQ(state.volume, volume);
+                                EXPECT_EQ(state.edge_flux, flow);
+                            }
 }
 
 TEST(FaceVelocity, OneWetEdgeAndInconsistentDrySectionsAreUnavailable) {
@@ -510,104 +523,109 @@ TEST(FaceVelocity, OneWetEdgeAndInconsistentDrySectionsAreUnavailable) {
 
 TEST(FaceVelocity, StageAndPorosityUseTheirHydraulicSections) {
     for (auto mode : {Momentum2D::LOCAL_INERTIAL, Momentum2D::DIFFUSIVE_WAVE})
-      for (auto face : {FaceDepth2D::MEAN, FaceDepth2D::VFR_FACE}) {
-        auto mesh = makeTriGrid(1, 1, 1., [](double, double) { return 0.; });
-        auto state = makeState(mesh);
-        SolverOptions2D opts;
-        opts.momentum = mode;
-        opts.face_reconstruction = face;
-        seedSurface(mesh, opts, state, .002);
-        BoundaryData boundary;
-        boundary.resize(mesh.n_cells() * kMaxCellVerts);
-        state.boundary = &boundary;
-        for (int c = 0; c < mesh.n_cells(); ++c)
-          for (int e = 0; e < 3; ++e) {
-            const int slot = MeshData::slot(c, e);
-            const bool inside = mesh.cell_neighbour(c, e) >= 0;
-            mesh.edge_conveyance[slot] = inside ? .1 : 1.;
-            boundary.edge_bc_type[slot] = static_cast<int8_t>(BoundaryType::SPECIFIED_STAGE);
-            boundary.edge_bc_head[slot] = .1;
-            const double area = mesh.edge_length[slot] * (inside ? .002 * .1 : .1);
-            state.edge_flux[slot] = area * (12. * mesh.edge_nx[slot] - 6. * mesh.edge_ny[slot]);
-          }
-        computeFaceVelocity(mesh, state, opts);
-        for (int c = 0; c < mesh.n_cells(); ++c) {
-            EXPECT_NEAR(state.face_vx[c], 12., 1e-10);
-            EXPECT_NEAR(state.face_vy[c], -6., 1e-10);
+        for (auto face : {FaceDepth2D::MEAN, FaceDepth2D::VFR_FACE}) {
+            auto mesh = makeTriGrid(1, 1, 1., [](double, double) { return 0.; });
+            auto state = makeState(mesh);
+            SolverOptions2D opts;
+            opts.momentum = mode;
+            opts.face_reconstruction = face;
+            seedSurface(mesh, opts, state, .002);
+            BoundaryData boundary;
+            boundary.resize(mesh.n_cells() * kMaxCellVerts);
+            state.boundary = &boundary;
+            for (int c = 0; c < mesh.n_cells(); ++c)
+                for (int e = 0; e < 3; ++e) {
+                    const int slot = MeshData::slot(c, e);
+                    const bool inside = mesh.cell_neighbour(c, e) >= 0;
+                    mesh.edge_conveyance[slot] = inside ? .1 : 1.;
+                    boundary.edge_bc_type[slot] =
+                        static_cast<int8_t>(BoundaryType::SPECIFIED_STAGE);
+                    boundary.edge_bc_head[slot] = .1;
+                    const double area = mesh.edge_length[slot] * (inside ? .002 * .1 : .1);
+                    state.edge_flux[slot] =
+                        area * (12. * mesh.edge_nx[slot] - 6. * mesh.edge_ny[slot]);
+                }
+            computeFaceVelocity(mesh, state, opts);
+            for (int c = 0; c < mesh.n_cells(); ++c) {
+                EXPECT_NEAR(state.face_vx[c], 12., 1e-10);
+                EXPECT_NEAR(state.face_vy[c], -6., 1e-10);
+            }
+            std::fill(mesh.edge_nx.begin(), mesh.edge_nx.end(), 1.);
+            std::fill(mesh.edge_ny.begin(), mesh.edge_ny.end(), 0.);
+            computeFaceVelocity(mesh, state, opts);
+            EXPECT_TRUE(std::isnan(state.face_vx[0]));
         }
-        std::fill(mesh.edge_nx.begin(), mesh.edge_nx.end(), 1.);
-        std::fill(mesh.edge_ny.begin(), mesh.edge_ny.end(), 0.);
-        computeFaceVelocity(mesh, state, opts);
-        EXPECT_TRUE(std::isnan(state.face_vx[0]));
-      }
 }
 
 TEST(MomentumModes, VelocityDiagnosticsPreserveAllClosureHydraulics) {
     for (auto mode : {Momentum2D::LOCAL_INERTIAL, Momentum2D::DIFFUSIVE_WAVE, Momentum2D::FULL_SWE})
-      for (bool quads : {false, true}) {
-        auto mesh = quads ? makeQuadGrid(6, 3, 1., [](double x, double y) { return .04*x + .02*y; })
-                         : makeTriGrid(6, 3, 1., [](double x, double y) { return .04*x + .02*y; });
-        auto state = makeState(mesh);
-        SolverOptions2D opts;
-        opts.momentum = mode;
-        opts.cell_closure = CellClosure2D::VFR;
-        opts.face_reconstruction = FaceDepth2D::VFR_FACE;
-        opts.dry_depth = opts.h_move = 1e-4;
-        opts.lts_tiers = 4;
-        seedSurface(mesh, opts, state, .15);
-        auto reference = state;
-        ExplicitInertialSolver solver, control;
-        solver.initialize(mesh, state, opts);
-        control.initialize(mesh, reference, opts);
-        for (int step = 0; step < 50; ++step) {
-            solver.advance(step * .02, (step + 1) * .02);
-            control.advance(step * .02, (step + 1) * .02);
-            if (mode == Momentum2D::FULL_SWE) solver.publishMomentumVelocity();
-            else computeFaceVelocity(mesh, state, opts);
-            EXPECT_EQ(state.depth, reference.depth);
-            EXPECT_EQ(state.head, reference.head);
-            EXPECT_EQ(state.volume, reference.volume);
-            EXPECT_EQ(state.edge_flux, reference.edge_flux);
+        for (bool quads : {false, true}) {
+            auto mesh =
+                quads ? makeQuadGrid(6, 3, 1., [](double x, double y) { return .04 * x + .02 * y; })
+                      : makeTriGrid(6, 3, 1., [](double x, double y) { return .04 * x + .02 * y; });
+            auto state = makeState(mesh);
+            SolverOptions2D opts;
+            opts.momentum = mode;
+            opts.cell_closure = CellClosure2D::VFR;
+            opts.face_reconstruction = FaceDepth2D::VFR_FACE;
+            opts.dry_depth = opts.h_move = 1e-4;
+            opts.lts_tiers = 4;
+            seedSurface(mesh, opts, state, .15);
+            auto reference = state;
+            ExplicitInertialSolver solver, control;
+            solver.initialize(mesh, state, opts);
+            control.initialize(mesh, reference, opts);
+            for (int step = 0; step < 50; ++step) {
+                solver.advance(step * .02, (step + 1) * .02);
+                control.advance(step * .02, (step + 1) * .02);
+                if (mode == Momentum2D::FULL_SWE)
+                    solver.publishMomentumVelocity();
+                else
+                    computeFaceVelocity(mesh, state, opts);
+                EXPECT_EQ(state.depth, reference.depth);
+                EXPECT_EQ(state.head, reference.head);
+                EXPECT_EQ(state.volume, reference.volume);
+                EXPECT_EQ(state.edge_flux, reference.edge_flux);
+            }
         }
-      }
 }
 
 TEST(MomentumModes, FullSwePublishesNativeVelocityWithoutOptionalPhysics) {
     for (bool quads : {false, true})
-      for (double initial_u : {.3, 12.}) {
-        auto mesh = quads ? makeQuadGrid(2, 2, 1., [](double, double) { return 0.; })
-                         : makeTriGrid(2, 2, 1., [](double, double) { return 0.; });
-        auto state = makeState(mesh);
-        SolverOptions2D opts;
-        opts.momentum = Momentum2D::FULL_SWE;
-        opts.num_threads = 2;
-        for (int i = 0; i < mesh.n_cells(); ++i) {
-            state.depth[i] = state.head[i] = .01;
-            state.volume[i] = .01 * mesh.tri_area[i];
-            mesh.tri_init_u[i] = initial_u;
-            mesh.tri_init_v[i] = -.4;
+        for (double initial_u : {.3, 12.}) {
+            auto mesh = quads ? makeQuadGrid(2, 2, 1., [](double, double) { return 0.; })
+                              : makeTriGrid(2, 2, 1., [](double, double) { return 0.; });
+            auto state = makeState(mesh);
+            SolverOptions2D opts;
+            opts.momentum = Momentum2D::FULL_SWE;
+            opts.num_threads = 2;
+            for (int i = 0; i < mesh.n_cells(); ++i) {
+                state.depth[i] = state.head[i] = .01;
+                state.volume[i] = .01 * mesh.tri_area[i];
+                mesh.tri_init_u.set(i, initial_u);
+                mesh.tri_init_v.set(i, -.4);
+            }
+            state.volume[0] = 0.;
+            ExplicitInertialSolver solver;
+            solver.initialize(mesh, state, opts);
+            ASSERT_FALSE(opts.momentumPhysics());
+            // No published edge flux at initialization: RT0 cannot recover the
+            // authored momentum. The output must still show its native speed.
+            computeFaceVelocity(mesh, state, opts);
+            EXPECT_DOUBLE_EQ(state.face_vx[1], 0.);
+            solver.publishMomentumVelocity();
+            EXPECT_DOUBLE_EQ(state.face_vx[0], 0.);
+            EXPECT_DOUBLE_EQ(state.face_vy[0], 0.);
+            for (int i = 1; i < mesh.n_cells(); ++i) {
+                EXPECT_NEAR(state.face_vx[i], -initial_u, 1e-14);
+                EXPECT_NEAR(state.face_vy[i], .4, 1e-14);
+            }
+            const auto volume = state.volume;
+            const auto flux = state.edge_flux;
+            solver.publishMomentumVelocity();
+            EXPECT_EQ(state.volume, volume);
+            EXPECT_EQ(state.edge_flux, flux);
         }
-        state.volume[0] = 0.;
-        ExplicitInertialSolver solver;
-        solver.initialize(mesh, state, opts);
-        ASSERT_FALSE(opts.momentumPhysics());
-        // No published edge flux at initialization: RT0 cannot recover the
-        // authored momentum. The output must still show its native speed.
-        computeFaceVelocity(mesh, state, opts);
-        EXPECT_DOUBLE_EQ(state.face_vx[1], 0.);
-        solver.publishMomentumVelocity();
-        EXPECT_DOUBLE_EQ(state.face_vx[0], 0.);
-        EXPECT_DOUBLE_EQ(state.face_vy[0], 0.);
-        for (int i = 1; i < mesh.n_cells(); ++i) {
-            EXPECT_NEAR(state.face_vx[i], -initial_u, 1e-14);
-            EXPECT_NEAR(state.face_vy[i], .4, 1e-14);
-        }
-        const auto volume = state.volume;
-        const auto flux = state.edge_flux;
-        solver.publishMomentumVelocity();
-        EXPECT_EQ(state.volume, volume);
-        EXPECT_EQ(state.edge_flux, flux);
-    }
 }
 
 TEST(MomentumModes, FullSweWettingFrontDoesNotReportRiemannFluxAsCellMomentum) {
@@ -644,8 +662,8 @@ TEST(MomentumModes, RouterPublishesNativeInitialAndRefreshedVelocity) {
     router.mesh() = makeTriGrid(2, 2, 1., [](double, double) { return 0.; });
     auto& mesh = router.mesh();
     std::fill(mesh.tri_init_depth.begin(), mesh.tri_init_depth.end(), .01);
-    std::fill(mesh.tri_init_u.begin(), mesh.tri_init_u.end(), .3);
-    std::fill(mesh.tri_init_v.begin(), mesh.tri_init_v.end(), -.4);
+    mesh.tri_init_u.fill(.3);
+    mesh.tri_init_v.fill(-.4);
     router.options().momentum = Momentum2D::FULL_SWE;
     router.options().backend = Backend2D::CPU;
     openswmm::SimulationContext ctx;
@@ -663,7 +681,7 @@ TEST(MomentumModes, RouterPublishesNativeInitialAndRefreshedVelocity) {
     double difference = 0.;
     for (int i = 0; i < mesh.n_cells(); ++i)
         difference += std::hypot(reconstructed.face_vx[i] - router.state().face_vx[i],
-                                  reconstructed.face_vy[i] - router.state().face_vy[i]);
+                                 reconstructed.face_vy[i] - router.state().face_vy[i]);
     EXPECT_GT(difference, .01);
     router.finalize(ctx);
 }
@@ -675,8 +693,8 @@ TEST(MomentumModes, BulkVelocityApiMatchesPhysicalOutputAndRefreshesWithoutAdvan
     router.mesh() = makeTriGrid(2, 2, 1., [](double, double) { return 0.; });
     auto& mesh = router.mesh();
     std::fill(mesh.tri_init_depth.begin(), mesh.tri_init_depth.end(), .01);
-    std::fill(mesh.tri_init_u.begin(), mesh.tri_init_u.end(), .3);
-    std::fill(mesh.tri_init_v.begin(), mesh.tri_init_v.end(), -.4);
+    mesh.tri_init_u.fill(.3);
+    mesh.tri_init_v.fill(-.4);
     mesh.tri_init_depth[0] = 0.;
     router.options().momentum = Momentum2D::FULL_SWE;
     router.options().backend = Backend2D::CPU;
@@ -960,7 +978,7 @@ TEST(MomentumModes, ManningSteadySlopeQuadStrip) {
                 const int idx = MeshData::slot(i, e);
                 if (mesh.cell_neighbour(i, e) >= 0)
                     continue;
-                if (mesh.edge_mx[idx] < 1.0e-9) {
+                if (mesh.edge_mx(idx) < 1.0e-9) {
                     boundary.edge_bc_type[idx] = static_cast<int8_t>(BoundaryType::NORMAL_FLOW);
                     boundary.edge_bed_slope[idx] = S;
                 }
@@ -1046,7 +1064,7 @@ TEST(MomentumModes, SpecifiedFlowInflowIsExactFullSwe) {
                     continue;
                 // edge_mx / edge_my are the edge MIDPOINT: the inlet is the
                 // west face at x = 0 (the side walls sit at x >= dx/2).
-                if (mesh.edge_mx[idx] > 1.0e-9)
+                if (mesh.edge_mx(idx) > 1.0e-9)
                     continue;
                 boundary.edge_bc_type[idx] = static_cast<int8_t>(BoundaryType::SPECIFIED_FLOW);
                 boundary.edge_bc_flow[idx] = -c.q_in; // outward +, so inflow < 0
@@ -1068,6 +1086,69 @@ TEST(MomentumModes, SpecifiedFlowInflowIsExactFullSwe) {
             << expected;
         solver.finalize();
     }
+}
+
+// A stage edge prescribes one quantity, so under FULL_SWE it admits at most a
+// critical inflow at the prescribed depth. The ghost used to extrapolate the
+// outgoing Riemann invariant even when the interior flowed IN supercritically
+// (there is no outgoing characteristic then), so it copied the interior's
+// inflow speed back and the stream fed itself: examples/2d_complete_example.inp
+// drew 85 m³/s at 12 m/s through a 0.5 m head and stood the next cell 0.8 m
+// above the stage. Here a stream already runs in at 6 m/s (Fr ~2.7) down a
+// slope that could carry it; a 0.5 m stage cannot supply it.
+TEST(MomentumModes, StageInflowIsAtMostCriticalFullSwe) {
+    const double S = 0.05, dx = 1.0, n_man = 0.018, eta_bc = 0.5, h0 = 0.5, u0 = 6.0;
+    const int nx = 30, ny = 2;
+    auto mesh = makeQuadGrid(nx, ny, dx, [&](double x, double) { return -S * x; }, n_man);
+    mesh.tri_init_u.fill(u0); // +x: into the domain through the west (stage) face
+    SolverOptions2D opts;
+    opts.momentum = Momentum2D::FULL_SWE;
+    auto state = makeState(mesh);
+    for (int i = 0; i < mesh.n_triangles(); ++i) {
+        state.depth[i] = h0;
+        state.head[i] = mesh.tri_cz[i] + h0;
+        state.volume[i] = h0 * mesh.tri_area[i];
+    }
+    BoundaryData boundary;
+    boundary.resize(mesh.n_edge_slots());
+    std::vector<std::pair<int, int>> inlet; // (cell, slot)
+    for (int i = 0; i < mesh.n_triangles(); ++i)
+        for (int e = 0; e < mesh.cell_vertex_count(i); ++e) {
+            const int idx = MeshData::slot(i, e);
+            if (mesh.cell_neighbour(i, e) >= 0)
+                continue;
+            if (mesh.edge_mx(idx) < 1.0e-9) { // west face, x = 0
+                boundary.edge_bc_type[idx] = static_cast<int8_t>(BoundaryType::SPECIFIED_STAGE);
+                boundary.edge_bc_head[idx] = eta_bc;
+                inlet.emplace_back(i, idx);
+            } else if (mesh.edge_mx(idx) > nx * dx - 1.0e-9) { // east face drains
+                boundary.edge_bc_type[idx] = static_cast<int8_t>(BoundaryType::NORMAL_FLOW);
+                boundary.edge_bed_slope[idx] = S;
+            }
+        }
+    ASSERT_EQ(inlet.size(), std::size_t(ny));
+    state.boundary = &boundary;
+    ExplicitInertialSolver solver;
+    solver.initialize(mesh, state, opts);
+    // Inflow as a fraction of the critical unit discharge h_g·sqrt(g·h_g) at
+    // the ghost's depth, every second; the water surface once the stream has
+    // had 10 s to adjust to its source.
+    double q_max = 0.0, rise_max = -1.0e30;
+    for (int s = 1; s <= 60; ++s) {
+        solver.advance(s - 1.0, double(s));
+        for (const auto& [i, idx] : inlet) {
+            const double h_g = eta_bc - (state.head[i] - state.depth[i]);
+            const double q = state.edge_flux[idx] / mesh.edge_length[idx]; // inflow +, per metre
+            q_max = std::max(q_max, q / (h_g * std::sqrt(9.80665 * h_g)));
+        }
+        if (s >= 10)
+            for (int i = 0; i < mesh.n_triangles(); ++i)
+                rise_max = std::max(rise_max, state.head[i] - eta_bc);
+    }
+    solver.finalize();
+    EXPECT_GT(q_max, 0.9) << "the inlet should still run at critical on this slope";
+    EXPECT_LE(q_max, 1.0 + 1.0e-6) << "stage inflow exceeded critical at the prescribed depth";
+    EXPECT_LT(rise_max, 0.01) << "the steady surface stood above the prescribed stage";
 }
 
 // NORMAL_FLOW under FULL_SWE is the Manning law the local-inertial and
@@ -1094,7 +1175,7 @@ TEST(MomentumModes, NormalFlowOutletUsesManningFullSwe) {
                 if (mesh.cell_neighbour(i, e) >= 0)
                     continue;
                 // Outlet = the east face at x = nx·dx (midpoint coordinate).
-                if (mesh.edge_mx[idx] < nx * dx - 1.0e-9)
+                if (mesh.edge_mx(idx) < nx * dx - 1.0e-9)
                     continue;
                 boundary.edge_bc_type[idx] = static_cast<int8_t>(BoundaryType::NORMAL_FLOW);
                 boundary.edge_bed_slope[idx] = S;

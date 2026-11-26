@@ -47,6 +47,8 @@
 
 #include <span>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace openswmm::twoD {
@@ -153,12 +155,45 @@ std::string parse2DQuadLine(const std::vector<std::string>& tokens, MeshData& me
 std::string parse2DInitialVelocityLine(const std::vector<std::string>& tokens, MeshData& mesh);
 
 /**
+ * @brief Parse a single line from the [2D_INITIAL_HGL] section.
+ *
+ * Format: CELL HGL, where CELL is a zero-based unified cell index or `*` for every cell
+ * already loaded, and HGL is a finite absolute water-surface elevation in mesh length units on
+ * the [2D_VERTICES] Z datum.
+ *
+ * @param tokens Whitespace-split tokens from the line.
+ * @param mesh   Mesh data to update (tri_init_hgl).
+ * @return Empty string on success, or error description.
+ *
+ * @details Rows apply in file order, so a `*` row followed by cell rows gives a mesh-wide level
+ * with per-cell overrides. A cell with an HGL ignores its INIT_DEPTH; the HGL is converted to
+ * depth and clamped at the cell invert when the 2D surface initializes. Surplus tokens ignored.
+ * No allocation/physics/clock update; serial edit.
+ */
+std::string parse2DInitialHglLine(const std::vector<std::string>& tokens, MeshData& mesh);
+
+/**
+ * @brief Tag lookup for the rows of one node-map section.
+ *
+ * @details Maps each tag to the FIRST vertex (or cell) carrying it, the same answer as a scan in
+ * row order. Built from the whole tag column by the section's first tag lookup, so it is only
+ * valid while that column does not change: the section readers make one per section occurrence
+ * (node-map rows never add vertices or cells).
+ */
+struct TagIndex {
+    std::unordered_map<std::string, int> first; ///< tag -> first index carrying it
+    bool built = false;                         ///< `first` covers the whole column
+};
+
+/**
  * @brief Parse a single line from the [2D_VERTEX_NODE_MAP] section.
  *
  * Format: VERTEX_INDEX_OR_TAG SWMM_NODE_NAME [CD] [AREA]
  *
  * @param tokens Whitespace-split tokens from the line.
  * @param mesh   Mesh data to update coupling map.
+ * @param tag_index Optional per-section tag lookup (see TagIndex); null scans the tags in row
+ * order. Both give the same vertex.
  * @return Empty string on success, or error description.
  *
  * @details Resolves zero-based index first, then exact tag fallback (including out-of-range
@@ -168,7 +203,8 @@ std::string parse2DInitialVelocityLine(const std::vector<std::string>& tokens, M
  * yet; surplus ignored. Name allocation can throw; exclusive edit access, later
  * resolution/scaling required.
  */
-std::string parse2DVertexNodeMapLine(const std::vector<std::string>& tokens, MeshData& mesh);
+std::string parse2DVertexNodeMapLine(const std::vector<std::string>& tokens, MeshData& mesh,
+                                     TagIndex* tag_index = nullptr);
 
 /**
  * @brief Parse a single line from the [2D_TRIANGLE_NODE_MAP] section.
@@ -177,6 +213,8 @@ std::string parse2DVertexNodeMapLine(const std::vector<std::string>& tokens, Mes
  *
  * @param tokens Whitespace-split tokens from the line.
  * @param mesh   Mesh data to update coupling map.
+ * @param tag_index Optional per-section tag lookup (see TagIndex); null scans the tags in row
+ * order. Both give the same cell.
  * @return Empty string on success, or error description.
  *
  * @details Resolves zero-based unified cell index or exact first matching tag fallback,
@@ -187,7 +225,8 @@ std::string parse2DVertexNodeMapLine(const std::vector<std::string>& tokens, Mes
  * runtime owner rebuild or physics/calendar advance; exclusive authoring access and prepared
  * per-cell arrays required.
  */
-std::string parse2DTriangleNodeMapLine(const std::vector<std::string>& tokens, MeshData& mesh);
+std::string parse2DTriangleNodeMapLine(const std::vector<std::string>& tokens, MeshData& mesh,
+                                       TagIndex* tag_index = nullptr);
 
 /**
  * @brief V-E3 — parse a single line from the [2D_BOUNDARY_CONDITIONS] section into a
@@ -477,6 +516,18 @@ void register2DSections(MeshData& mesh, SolverOptions2D& options,
                         input::SectionRegistry& registry);
 
 /**
+ * @brief The sections of register2DSections that carry the mesh or address its cells: the
+ * vertices, triangles and quads, the per-cell initial conditions, the node maps, and the
+ * boundary, edge-conveyance and quality rows (the rows a lenient [2D_MESH_FILE] failure drops).
+ *
+ * The simulation-period open (SWMMEngine::open with skip_2d_mesh) skips them. They are the
+ * main registry's line-view sections; a test keeps the two lists equal.
+ *
+ * @return Uppercase tags without brackets; static storage.
+ */
+const std::vector<std::string>& meshSectionTags();
+
+/**
  * @brief S1/S2 — one `[2D_INITIAL_QUALITY]` line. Empty string = OK.
  *
  * @details Parse one scoped initial surface native concentration authoring row.
@@ -617,6 +668,16 @@ std::string load2DMeshExternalFile(
  * an earlier match.
  */
 void prescan2DUnitsHeader(const std::string& inp_path, SolverOptions2D& opts);
+
+/**
+ * @brief Apply one line's `;; UNITS: <value>` marker, if it carries one: the check
+ * prescan2DUnitsHeader makes on every line, for a reader that already walks the file.
+ *
+ * @param[in] line Raw line; surrounding whitespace, including a trailing '\r', is ignored.
+ * @param[in,out] opts mesh_units_si set true on a recognised metric value ("SI (m)", "m",
+ * "metre(s)", "meter(s)", case-insensitive); anything else leaves it unchanged, never false.
+ */
+void note2DUnitsMarker(std::string_view line, SolverOptions2D& opts);
 
 } // namespace openswmm::twoD
 

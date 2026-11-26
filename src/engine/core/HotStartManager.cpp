@@ -1,5 +1,7 @@
 #include "../hydrology/LidNode.hpp"
 #include "../hydraulics/Node.hpp"
+#include "../hydraulics/Link.hpp"
+#include "../hydraulics/XSectBatch.hpp"
 #include "UnitConversion.hpp"
 // SPDX-License-Identifier: Apache-2.0
 //
@@ -45,6 +47,7 @@
  */
 
 #include "HotStartManager.hpp"
+#include "AtomicOutputFile.hpp"
 #include <algorithm>
 #include "core/FileIO.hpp" // issue #7: UTF-8 paths on Windows
 #include "SimulationContext.hpp"
@@ -58,9 +61,13 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <ctime>
 #include <functional>
+#include <memory>
+#include <limits>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -248,7 +255,7 @@ static bool read_string(std::istream& is, std::string& s) {
 // write_file()
 // ============================================================================
 
-bool HotStartManager::write_file(const HotStartFile& hs, const std::string& path) {
+bool HotStartManager::encode(const HotStartFile& hs, std::string& bytes) {
     // Accumulate into a memory buffer first so we can compute CRC on it
     std::ostringstream buf(std::ios::binary);
 
@@ -493,30 +500,40 @@ bool HotStartManager::write_file(const HotStartFile& hs, const std::string& path
         if (!buf.good())
             return false;
     }
-    if(hs.header.version>=18u) {
-        if(hs.fv_dry_state.size()>64u*1024u*1024u || !write_pod(buf,static_cast<uint32_t>(hs.fv_dry_state.size())))return false;
-        buf.write(hs.fv_dry_state.data(),static_cast<std::streamsize>(hs.fv_dry_state.size()));
-        if(!buf.good())return false;
+    if (hs.header.version >= 18u) {
+        if (hs.fv_dry_state.size() > 64u * 1024u * 1024u ||
+            !write_pod(buf, static_cast<uint32_t>(hs.fv_dry_state.size())))
+            return false;
+        buf.write(hs.fv_dry_state.data(), static_cast<std::streamsize>(hs.fv_dry_state.size()));
+        if (!buf.good())
+            return false;
     }
-    if (hs.header.version == 19u &&
-        (hs.engine_checkpoint.empty() || hs.gw_transport_state.empty() ||
-         !write_pod(buf, uint32_t{1}))) return false;
+    if (hs.header.version == 19u && (hs.engine_checkpoint.empty() ||
+                                     hs.gw_transport_state.empty() || !write_pod(buf, uint32_t{1})))
+        return false;
     // Compute CRC32 over the body
-    const std::string body = buf.str();
-    const uint32_t crc = crc32(reinterpret_cast<const uint8_t*>(body.data()), body.size());
+    bytes = buf.str();
+    const uint32_t crc = crc32(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+    bytes.append(reinterpret_cast<const char*>(&crc), sizeof crc);
+    return true;
+}
 
-    // Write body + checksum to actual file
-    std::ofstream file(openswmm::io::utf8_path(path), std::ios::binary | std::ios::trunc);
-    if (!file) {
-        tl_last_io_error = "Cannot open '" + path + "' for writing";
+bool HotStartManager::write_file(const HotStartFile& hs, const std::string& path) {
+    std::string bytes;
+    if (!encode(hs, bytes))
+        return false;
+    io::AtomicOutputFile file(io::utf8_path(path), true);
+    if (!file.stream()) {
+        tl_last_io_error = file.error();
         return false;
     }
-    file.write(body.data(), static_cast<std::streamsize>(body.size()));
-    if (!write_pod(file, crc)) {
-        tl_last_io_error = "Write error on '" + path + "'";
+    if (std::fwrite(bytes.data(), 1, bytes.size(), file.stream()) != bytes.size() ||
+        !file.commit()) {
+        tl_last_io_error =
+            file.error().empty() ? "Hotstart write failed for '" + path + "'" : file.error();
         return false;
     }
-    return file.good();
+    return true;
 }
 
 // ============================================================================
@@ -538,12 +555,22 @@ bool HotStartManager::read_file(HotStartFile& hs, const std::string& path) {
         return false;
     }
     file.seekg(0, std::ios::beg);
-    std::vector<uint8_t> raw(file_size);
-    file.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(file_size));
+    std::string data(file_size, '\0');
+    file.read(data.data(), static_cast<std::streamsize>(file_size));
     if (!file) {
         tl_last_io_error = "Read error on '" + path + "'";
         return false;
     }
+    return decode(hs, data, path);
+}
+
+bool HotStartManager::decode(HotStartFile& hs, const std::string& data, const std::string& path) {
+    const std::size_t file_size = data.size();
+    if (file_size < 16u + 4u + 4u) {
+        tl_last_io_error = "'" + path + "' is too small to be a valid hot start file";
+        return false;
+    }
+    const std::vector<uint8_t> raw(data.begin(), data.end());
 
     // Validate CRC32 (last 4 bytes)
     // Variable-length strings leave the trailing checksum at arbitrary byte
@@ -854,18 +881,24 @@ bool HotStartManager::read_file(HotStartFile& hs, const std::string& path) {
     }
     if (hs.header.version >= 17u) {
         uint32_t size = 0;
-        if (!read_pod(is, size) || (size == 0 && hs.header.version < 18u) || size > 64u * 1024u * 1024u || size > file_size)
+        if (!read_pod(is, size) || (size == 0 && hs.header.version < 18u) ||
+            size > 64u * 1024u * 1024u || size > file_size)
             return false;
         hs.gw_transport_state.resize(size);
         is.read(hs.gw_transport_state.data(), size);
         if (!is.good())
             return false;
     }
-    if(hs.header.version>=18u) {
-        uint32_t size=0;
-        if(!read_pod(is,size)||size>64u*1024u*1024u||size>file_size)return false;
+    if (hs.header.version >= 18u) {
+        uint32_t size = 0;
+        if (!read_pod(is, size) || size > 64u * 1024u * 1024u || size > file_size)
+            return false;
         hs.fv_dry_state.resize(size);
-        if(size) {is.read(hs.fv_dry_state.data(),size);if(!is.good())return false;}
+        if (size) {
+            is.read(hs.fv_dry_state.data(), size);
+            if (!is.good())
+                return false;
+        }
     }
     if (hs.header.version == 19u) {
         uint32_t clock_schema = 0;
@@ -919,6 +952,32 @@ bool HotStartFile::set_link_depth(const std::string& id, double v) {
     for (auto& l : links) {
         if (l.id == id) {
             l.depth = v;
+            dirty = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool HotStartFile::set_node_state(const std::string& id, double depth) {
+    for (auto& n : nodes) {
+        if (n.id == id) {
+            n.depth = depth;
+            n.head = std::numeric_limits<double>::quiet_NaN();
+            n.volume = std::numeric_limits<double>::quiet_NaN();
+            dirty = true;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool HotStartFile::set_link_state(const std::string& id, double flow, double depth) {
+    for (auto& l : links) {
+        if (l.id == id) {
+            l.flow = flow;
+            l.depth = depth;
+            l.volume = std::numeric_limits<double>::quiet_NaN();
             dirty = true;
             return true;
         }
@@ -1594,10 +1653,14 @@ void restoreAquiferBlock(const HotStartFile& hs, SimulationContext& ctx,
 
 } // namespace
 
-HotStartFile* HotStartManager::save(const SimulationContext& ctx, const std::string& path) {
+HotStartFile* HotStartManager::save(const SimulationContext& ctx, const std::string& path,
+                                    std::string* bytes) {
     tl_last_io_error.clear();
-    if(ctx.state_accessors.has_fv_retained_dry_mass && ctx.state_accessors.has_fv_retained_dry_mass() && !ctx.state_accessors.get_fv_dry_state) {
-        tl_last_io_error = "Hotstart cannot preserve retained FV dry scalar inventory; save after it remobilizes.";
+
+    if (ctx.state_accessors.has_fv_retained_dry_mass &&
+        ctx.state_accessors.has_fv_retained_dry_mass() && !ctx.state_accessors.get_fv_dry_state) {
+        tl_last_io_error =
+            "Hotstart cannot preserve retained FV dry scalar inventory; save after it remobilizes.";
         return nullptr;
     }
     if (!ctx.reactions.lid_controls.empty()) {
@@ -1621,6 +1684,14 @@ HotStartFile* HotStartManager::save(const SimulationContext& ctx, const std::str
     if (ctx.runtime_coupling_used) {
         tl_last_io_error =
             "Hotstart cannot preserve runtime 2D coupling prescriptions and receipts";
+        return nullptr;
+    }
+
+    if (ctx.options.heat_transport || ctx.lid_layer_state.active() ||
+        (ctx.options.quality_solver != QualitySolverKind::LEGACY &&
+         (ctx.options.water_age || ctx.n_pollutants() > 0 || ctx.reactions.configured))) {
+        tl_last_io_error =
+            "Record hotstart cannot preserve heat, LID-layer age or ARD/LAGRANGIAN inventories; use a supported full engine checkpoint.";
         return nullptr;
     }
 
@@ -1744,7 +1815,8 @@ HotStartFile* HotStartManager::save(const SimulationContext& ctx, const std::str
     if (!hs->gw_interface.empty())
         hs->header.version = std::max(hs->header.version, 13u);
     try {
-        if(ctx.state_accessors.get_fv_dry_state)hs->fv_dry_state=ctx.state_accessors.get_fv_dry_state();
+        if (ctx.state_accessors.get_fv_dry_state)
+            hs->fv_dry_state = ctx.state_accessors.get_fv_dry_state();
         if (ctx.state_accessors.get_snow_state)
             hs->snow_state = ctx.state_accessors.get_snow_state();
         if (!hs->snow_state.empty())
@@ -1760,13 +1832,14 @@ HotStartFile* HotStartManager::save(const SimulationContext& ctx, const std::str
         if (!hs->gw_transport_state.empty())
             hs->header.version = 17u;
 #endif
-        if(!hs->fv_dry_state.empty())hs->header.version=18u;
+        if (!hs->fv_dry_state.empty())
+            hs->header.version = 18u;
     } catch (const std::exception& e) {
         tl_last_io_error = e.what();
         delete hs;
         return nullptr;
     }
-    if (!write_file(*hs, path)) {
+    if (bytes ? !encode(*hs, *bytes) : !write_file(*hs, path)) {
         delete hs;
         return nullptr;
     }
@@ -1788,10 +1861,13 @@ HotStartFile* HotStartManager::save(const SimulationContext& ctx,
 HotStartFile* HotStartManager::save_with_engine_checkpoint(
     const SimulationContext& ctx, const runoff::RunoffSolver* runoff_solver,
     const groundwater::GWSolver* gw_solver, const std::string& path,
-    const std::string& engine_checkpoint) {
+    const std::string& engine_checkpoint, std::string* bytes) {
     tl_last_io_error.clear();
-    if(ctx.state_accessors.has_fv_retained_dry_mass && ctx.state_accessors.has_fv_retained_dry_mass() && !ctx.state_accessors.get_fv_dry_state) {
-        tl_last_io_error = "Hotstart cannot preserve retained FV dry scalar inventory; save after it remobilizes.";
+
+    if (ctx.state_accessors.has_fv_retained_dry_mass &&
+        ctx.state_accessors.has_fv_retained_dry_mass() && !ctx.state_accessors.get_fv_dry_state) {
+        tl_last_io_error =
+            "Hotstart cannot preserve retained FV dry scalar inventory; save after it remobilizes.";
         return nullptr;
     }
     if (engine_checkpoint.empty() && !ctx.reactions.lid_controls.empty()) {
@@ -1819,6 +1895,15 @@ HotStartFile* HotStartManager::save_with_engine_checkpoint(
     }
     if (engine_checkpoint.size() > 512u * 1024u * 1024u) {
         tl_last_io_error = "Native engine hotstart checkpoint exceeds the 512 MiB limit";
+        return nullptr;
+    }
+
+    if (engine_checkpoint.empty() &&
+        (ctx.options.heat_transport || ctx.lid_layer_state.active() ||
+         (ctx.options.quality_solver != QualitySolverKind::LEGACY &&
+          (ctx.options.water_age || ctx.n_pollutants() > 0 || ctx.reactions.configured)))) {
+        tl_last_io_error =
+            "Record hotstart requires a full engine checkpoint for heat, LID layers or ARD/LAGRANGIAN inventories.";
         return nullptr;
     }
 
@@ -1940,7 +2025,8 @@ HotStartFile* HotStartManager::save_with_engine_checkpoint(
     if (!hs->gw_interface.empty())
         hs->header.version = std::max(hs->header.version, 13u);
     try {
-        if(ctx.state_accessors.get_fv_dry_state)hs->fv_dry_state=ctx.state_accessors.get_fv_dry_state();
+        if (ctx.state_accessors.get_fv_dry_state)
+            hs->fv_dry_state = ctx.state_accessors.get_fv_dry_state();
         if (ctx.state_accessors.get_snow_state)
             hs->snow_state = ctx.state_accessors.get_snow_state();
         if (!hs->snow_state.empty())
@@ -1956,7 +2042,8 @@ HotStartFile* HotStartManager::save_with_engine_checkpoint(
         if (!hs->gw_transport_state.empty())
             hs->header.version = 17u;
 #endif
-        if(!hs->fv_dry_state.empty())hs->header.version=18u;
+        if (!hs->fv_dry_state.empty())
+            hs->header.version = 18u;
     } catch (const std::exception& e) {
         tl_last_io_error = e.what();
         delete hs;
@@ -1967,7 +2054,7 @@ HotStartFile* HotStartManager::save_with_engine_checkpoint(
         hs->header.version =
             std::max(hs->header.version, independentGroundwaterRestart(ctx) ? 19u : 15u);
     }
-    if (!write_file(*hs, path)) {
+    if (bytes ? !encode(*hs, *bytes) : !write_file(*hs, path)) {
         delete hs;
         return nullptr;
     }
@@ -1988,6 +2075,34 @@ HotStartFile* HotStartManager::open(const std::string& path) {
         return nullptr;
     }
     return hs;
+}
+
+bool HotStartManager::may_write_hotstart(const std::string& path) noexcept {
+    try {
+        std::error_code ec;
+        const auto target = openswmm::io::utf8_path(path);
+        if (!std::filesystem::exists(target, ec))
+            return true;
+        if (std::filesystem::is_regular_file(target, ec)) {
+            if (std::filesystem::file_size(target, ec) == 0 && !ec)
+                return true;
+            std::ifstream file(target, std::ios::binary);
+            char stamp[15] = {};
+            file.read(stamp, sizeof(stamp));
+            const auto n = file.gcount();
+            if (n >= 15 && std::memcmp(stamp, "OPENSWMM_HS_V1", 14) == 0)
+                return true;
+            if (n >= 14 && std::memcmp(stamp, "SWMM5-HOTSTART", 14) == 0)
+                return true;
+        }
+        tl_last_io_error = "'" + path +
+                           "' exists and is not a hot start file; it was left unchanged. Restart "
+                           "states go into a GeoPackage or HDF5 file through [RESTART] RECORD_FILE "
+                           "and RECORD_FORMAT.";
+    } catch (...) {
+        tl_last_io_error = "cannot test hot start destination '" + path + "'";
+    }
+    return false;
 }
 
 bool HotStartManager::is_native_file(const std::string& path) noexcept {
@@ -2026,10 +2141,17 @@ int HotStartManager::apply(HotStartFile& hs, SimulationContext& ctx,
             warn_cb(tl_last_io_error);
         return -1;
     }
-    if(!hs.fv_dry_state.empty() || ctx.state_accessors.set_fv_dry_state) {
-        const auto error=ctx.state_accessors.set_fv_dry_state
-            ?ctx.state_accessors.set_fv_dry_state(hs.fv_dry_state,false):"FV dry inventory accessor is unavailable.";
-        if(!error.empty()) {tl_last_io_error=error;hs.warnings.push_back(error);if(warn_cb)warn_cb(error);return -1;}
+    if (!hs.fv_dry_state.empty() || ctx.state_accessors.set_fv_dry_state) {
+        const auto error = ctx.state_accessors.set_fv_dry_state
+                               ? ctx.state_accessors.set_fv_dry_state(hs.fv_dry_state, false)
+                               : "FV dry inventory accessor is unavailable.";
+        if (!error.empty()) {
+            tl_last_io_error = error;
+            hs.warnings.push_back(error);
+            if (warn_cb)
+                warn_cb(error);
+            return -1;
+        }
     }
     if (!hs.snow_state.empty()) {
         const std::string error = ctx.state_accessors.set_snow_state
@@ -2196,6 +2318,16 @@ int HotStartManager::apply(HotStartFile& hs, SimulationContext& ctx,
         ctx.nodes.depth[i] = rec.depth;
         ctx.nodes.head[i] = rec.head;
         ctx.nodes.volume[i] = rec.volume;
+        // A depth edited through set_node_state() leaves head and volume NaN: derive them from
+        // this model's geometry, as initialization does, so the restart is consistent.
+        if (!std::isfinite(rec.head))
+            ctx.nodes.head[i] = ctx.nodes.invert_elev[i] + rec.depth;
+        if (!std::isfinite(rec.volume))
+            ctx.nodes.volume[i] = node::getVolume(
+                ctx.nodes, idx, rec.depth, &ctx.tables,
+                ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units)), &ctx.node_subtypes);
+        // The record carries no SEMI_IMPLICIT held surcharge water (NodeData::held_volume).
+        ctx.nodes.held_volume[i] = 0.0;
         // A2a: restore water age. Sizing happens once (guarded resize);
         // both engines then seed FROM the loaded state instead of
         // INITIAL_STATE (hotstart_loaded; legacy_seeded suppresses the
@@ -2221,6 +2353,20 @@ int HotStartManager::apply(HotStartFile& hs, SimulationContext& ctx,
         ctx.links.flow[i] = rec.flow;
         ctx.links.depth[i] = rec.depth;
         ctx.links.volume[i] = rec.volume;
+        // set_link_state() leaves the volume NaN: a conduit stores area(depth) x routing length x
+        // barrels (initialization's rule); other links store none.
+        if (!std::isfinite(rec.volume)) {
+            ctx.links.volume[i] = 0.0;
+            const int cr =
+                ctx.links.type[i] == LinkType::CONDUIT ? ctx.link_subtypes.conduit_row(idx) : -1;
+            if (cr >= 0) {
+                const auto& conduits = ctx.link_subtypes.conduits;
+                const auto ucr = static_cast<std::size_t>(cr);
+                const XSectParams xs = link::buildXSectParams(ctx.links, i, &ctx.transect_tables);
+                ctx.links.volume[i] = xsect::getAofY(xs, rec.depth) * conduits.true_length[ucr] *
+                                      conduits.barrels[ucr];
+            }
+        }
         if (rec.age >= 0.0 && ctx.options.water_age) {
             auto& ws = ctx.water_age_state;
             if (ws.link_age.size() != static_cast<std::size_t>(ctx.n_links()))
@@ -2326,9 +2472,12 @@ int HotStartManager::apply(HotStartFile& hs, SimulationContext& ctx,
         }
     }
 #endif
-    if(ctx.state_accessors.set_fv_dry_state) {
-        const auto error=ctx.state_accessors.set_fv_dry_state(hs.fv_dry_state,true);
-        if(!error.empty()) {tl_last_io_error=error;return -1;}
+    if (ctx.state_accessors.set_fv_dry_state) {
+        const auto error = ctx.state_accessors.set_fv_dry_state(hs.fv_dry_state, true);
+        if (!error.empty()) {
+            tl_last_io_error = error;
+            return -1;
+        }
     }
     return missing;
 }
@@ -2405,6 +2554,162 @@ std::size_t HotStartManager::legacy_runoff_size(const SimulationContext& ctx, in
             n += 2 * np + static_cast<std::size_t>(std::max(n_land, 0)) * (np + 1);
     }
     return n;
+}
+
+HotStartFile* HotStartManager::read_legacy(const std::string& path, const SimulationContext& ctx) {
+    tl_last_io_error.clear();
+    std::ifstream file(openswmm::io::utf8_path(path), std::ios::binary);
+    if (!file) {
+        tl_last_io_error = "Cannot open hotstart file '" + path + "'";
+        return nullptr;
+    }
+    // Same stamp rules as apply_legacy_routing().
+    char stamp[16] = {};
+    file.read(stamp, 15);
+    if (!file) {
+        tl_last_io_error = "Hotstart file '" + path + "' too small for header";
+        return nullptr;
+    }
+    int version = 0;
+    if (std::memcmp(stamp, "SWMM5-HOTSTART4", 15) == 0)
+        version = 4;
+    else if (std::memcmp(stamp, "SWMM5-HOTSTART3", 15) == 0)
+        version = 3;
+    else if (std::memcmp(stamp, "SWMM5-HOTSTART2", 15) == 0)
+        version = 2;
+    else {
+        file.clear();
+        file.seekg(0, std::ios::beg);
+        char s14[15] = {};
+        file.read(s14, 14);
+        if (!file || std::memcmp(s14, "SWMM5-HOTSTART", 14) != 0) {
+            tl_last_io_error = "'" + path + "' is not a legacy EPA SWMM5 hotstart file";
+            return nullptr;
+        }
+        version = 1;
+    }
+    const auto truncated = [&](const char* what) -> HotStartFile* {
+        tl_last_io_error = std::string("Hotstart ") + what + " truncated in '" + path + "'";
+        return nullptr;
+    };
+    int32_t nSub = ctx.n_subcatches(), nLand = 0, nNodes = 0, nLinks = 0, nPollut = 0,
+            flowUnits = 0;
+    if ((version >= 2 && !read_pod(file, nSub)) || (version >= 3 && !read_pod(file, nLand)) ||
+        !read_pod(file, nNodes) || !read_pod(file, nLinks) || !read_pod(file, nPollut) ||
+        !read_pod(file, flowUnits))
+        return truncated("header");
+    if (nSub != ctx.n_subcatches() || nNodes != ctx.n_nodes() || nLinks != ctx.n_links() ||
+        nPollut != ctx.n_pollutants() || nLand < 0) {
+        tl_last_io_error =
+            "The hotstart file was written for another model: it holds " + std::to_string(nSub) +
+            " subcatchments, " + std::to_string(nNodes) + " nodes, " + std::to_string(nLinks) +
+            " links and " + std::to_string(nPollut) + " pollutants; the model has " +
+            std::to_string(ctx.n_subcatches()) + ", " + std::to_string(ctx.n_nodes()) + ", " +
+            std::to_string(ctx.n_links()) + " and " + std::to_string(ctx.n_pollutants()) + ".";
+        return nullptr;
+    }
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    auto hs = std::make_unique<HotStartFile>();
+    hs->legacy_version = version;
+    hs->header.version = 0;
+
+    // Subcatchments (saveRunoff record layout; see the skip in apply_legacy_routing()).
+    const auto& sub = ctx.subcatches;
+    hs->subcatches.resize(static_cast<std::size_t>(nSub));
+    for (int i = 0; i < nSub; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        auto& rec = hs->subcatches[ui];
+        rec.id = ctx.subcatch_names.name_of(i);
+        rec.runoff = nan;
+        rec.gwater = nan;
+        const bool gw = ui < sub.gw_aquifer.size() && sub.gw_aquifer[ui] >= 0;
+        if (version >= 3) {
+            std::size_t nd = 4 + 6;
+            if (gw)
+                nd += 4;
+            if (ui < sub.snowpack.size() && sub.snowpack[ui] >= 0)
+                nd += 15;
+            if (nPollut > 0)
+                nd += 2 * static_cast<std::size_t>(nPollut) +
+                      static_cast<std::size_t>(nLand) * (static_cast<std::size_t>(nPollut) + 1);
+            std::vector<double> values(nd);
+            file.read(reinterpret_cast<char*>(values.data()),
+                      static_cast<std::streamsize>(nd * sizeof(double)));
+            if (!file)
+                return truncated("runoff section");
+            rec.runoff = values[3];
+            // gwater_getState order: theta, water-table elevation, flow, max infil volume. The
+            // lower-zone depth needs the aquifer bottom, so it is left unset (NaN).
+            if (gw) {
+                rec.gw_theta = values[10];
+                rec.gw_lower_depth = nan;
+                rec.gwater = values[12];
+            }
+        } else if (version == 2) {
+            float theta = 0.0f, table = 0.0f;
+            if (!read_pod(file, theta) || !read_pod(file, table))
+                return truncated("groundwater block");
+            if (gw)
+                rec.gw_theta = static_cast<double>(theta);
+        }
+    }
+
+    // Pollutant concentrations become the species block, by pollutant name.
+    for (int j = 0; j < nPollut; ++j)
+        hs->species.push_back(ctx.pollutant_names.name_of(j));
+    const auto np = static_cast<std::size_t>(nPollut);
+    hs->node_species.assign(static_cast<std::size_t>(nNodes) * np, 0.0);
+    hs->link_species.assign(static_cast<std::size_t>(nLinks) * np, 0.0);
+
+    hs->nodes.resize(static_cast<std::size_t>(nNodes));
+    for (int i = 0; i < nNodes; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        auto& rec = hs->nodes[ui];
+        rec.id = ctx.node_names.name_of(i);
+        float depth = 0.0f, lat = 0.0f;
+        if (!read_pod(file, depth) || !read_pod(file, lat))
+            return truncated("node records");
+        rec.depth = static_cast<double>(depth);
+        rec.head = nan;
+        rec.volume = nan;
+        if (version >= 4 && ctx.nodes.type[ui] == NodeType::STORAGE) {
+            float hrt = 0.0f;
+            if (!read_pod(file, hrt))
+                return truncated("node records");
+        }
+        for (std::size_t j = 0; j < np; ++j) {
+            float q = 0.0f;
+            if (!read_pod(file, q))
+                return truncated("node records");
+            hs->node_species[ui * np + j] = static_cast<double>(q);
+        }
+        if (version <= 2)
+            for (std::size_t j = 0; j < np; ++j) {
+                float q = 0.0f;
+                if (!read_pod(file, q))
+                    return truncated("node records");
+            }
+    }
+
+    hs->links.resize(static_cast<std::size_t>(nLinks));
+    for (int i = 0; i < nLinks; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        auto& rec = hs->links[ui];
+        rec.id = ctx.link_names.name_of(i);
+        float flow = 0.0f, depth = 0.0f, setting = 0.0f;
+        if (!read_pod(file, flow) || !read_pod(file, depth) || !read_pod(file, setting))
+            return truncated("link records");
+        rec.flow = static_cast<double>(flow);
+        rec.depth = static_cast<double>(depth);
+        rec.volume = nan;
+        for (std::size_t j = 0; j < np; ++j) {
+            float q = 0.0f;
+            if (!read_pod(file, q))
+                return truncated("link records");
+            hs->link_species[ui * np + j] = static_cast<double>(q);
+        }
+    }
+    return hs.release();
 }
 
 int HotStartManager::apply_legacy_routing(const std::string& path, SimulationContext& ctx,
@@ -2802,11 +3107,19 @@ int HotStartManager::save_legacy_routing(const std::string& path, const Simulati
         tl_last_io_error = "Mesh LID hotstart requires the R5 joint owner restart extension";
         return 1;
     }
-    std::ofstream file(openswmm::io::utf8_path(path), std::ios::binary | std::ios::trunc);
-    if (!file) {
-        tl_last_io_error = "Cannot open hotstart save file '" + path + "'";
+    if (ctx.options.water_age || ctx.options.heat_transport || ctx.lid_layer_state.active() ||
+        ctx.runtime_coupling_used || ctx.snowpacks.runtime.active) {
+        tl_last_io_error =
+            "Legacy hotstart cannot preserve age, heat, LID layers, UEB snow or runtime coupling; use NATIVE.";
         return 1;
     }
+#ifdef OPENSWMM_HAS_2D
+    if (ctx.twod_io.surface_router && ctx.twod_io.surface_router->isActive()) {
+        tl_last_io_error = "Legacy hotstart cannot preserve the active 2D surface; use NATIVE.";
+        return 1;
+    }
+#endif
+    std::ostringstream file(std::ios::binary);
 
     // --- header: 15-char stamp (no NUL) + object counts (int32) ---
     //     legacy hotstart.c:346-352.
@@ -2899,6 +3212,15 @@ int HotStartManager::save_legacy_routing(const std::string& path, const Simulati
 
     if (!file) {
         tl_last_io_error = "Hotstart body write failed for '" + path + "'";
+        return 1;
+    }
+    const auto bytes = file.str();
+    io::AtomicOutputFile output(io::utf8_path(path), true);
+    if (!output.stream() ||
+        std::fwrite(bytes.data(), 1, bytes.size(), output.stream()) != bytes.size() ||
+        !output.commit()) {
+        tl_last_io_error =
+            output.error().empty() ? "Hotstart write failed for '" + path + "'" : output.error();
         return 1;
     }
     tl_last_io_error.clear();

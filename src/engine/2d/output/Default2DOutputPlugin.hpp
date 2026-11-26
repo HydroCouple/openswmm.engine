@@ -120,6 +120,9 @@ class SourceResultHistory;
  * - /Mesh2_face_net_source         [nTime, nFace] net source/sink (m/s)
  * - /Mesh2_face_infil_rate         [nTime, nFace] held infiltration rate (m/s)
  * - /Mesh2_face_infil_cum          [nTime, nFace] cumulative infiltrated depth (m)
+ * - /Mesh2_face_frozen_fraction    [nTime, nFace] frozen fraction of the frozen-ground slab
+ * - /Mesh2_face_frozen_ground_temperature [nTime, nFace] slab temperature (degC)
+ *   (both only with [2D_FROZEN_GROUND]; NaN where no row covers the cell)
  * - /Mesh2_face_rain_cum           [nTime, nFace] cumulative rainfall volume (m³)
  * - /Mesh2_face_vx                 [nTime, nFace] cell velocity X (m/s)
  * - /Mesh2_face_vy                 [nTime, nFace] cell velocity Y (m/s)
@@ -131,6 +134,13 @@ class SourceResultHistory;
  * - /Mesh2_face_max_depth          [nFace] max overland depth (m)
  * - /Mesh2_face_max_velocity       [nFace] max cell speed |v| (m/s)
  * - /Mesh2_face_max_continuity_err [nFace] max |continuity residual| (m³/s)
+ * - /Mesh2_face_max_head           [nFace] max water surface elevation (m)
+ * - /Mesh2_face_min_head           [nFace] min water surface elevation (m)
+ * - /Mesh2_face_mean_depth         [nFace] time-weighted mean depth (m)
+ * - /Mesh2_face_mean_vx, _mean_vy  [nFace] time-weighted mean cell velocity (m/s)
+ * - /Mesh2_face_peak_vx, _peak_vy  [nFace] cell velocity at the max speed (m/s)
+ * - /Mesh2_face_time_max_depth     [nFace] time of max depth (h from simulation start)
+ * - /Mesh2_face_time_max_velocity  [nFace] time of max speed (h from simulation start)
  *
  * ### Global mass balance (written once in finalize())
  * - /mass_balance_2d               group of scalar terms (m³) + `continuity_error`
@@ -319,6 +329,7 @@ private:
     friend class openswmm::SWMMEngine;
     // Internal single-file, water-only continuation. IO must be idle.
     bool checkpoint_fresh_ = false;
+    bool checkpoint_material_ = false; // only the private one-pollutant material pair
     bool checkpoint_write_failed_ = false;
     void checkpointWriteStatus(herr_t);
     std::string checkpoint_header_;
@@ -335,6 +346,7 @@ private:
     void validateCheckpoint(hid_t, const SimulationContext&, double, const SimulationSnapshot&,
                             hsize_t, double, bool) const;
     std::vector<hid_t*> checkpointDatasets();
+    void createSpeciesDatasets(const SimulationSnapshot&);
     void closeDatasets() noexcept;
     std::string fileBytes() const;
     std::string captureFileCheckpoint(const SimulationContext&, double, const SimulationSnapshot&,
@@ -401,6 +413,9 @@ private:
     hid_t ds_face_net_source_ = H5I_INVALID_HID;
     hid_t ds_face_infil_rate_ = H5I_INVALID_HID;
     hid_t ds_face_infil_cum_ = H5I_INVALID_HID;
+    hid_t ds_face_frozen_fraction_ = H5I_INVALID_HID;
+    hid_t ds_face_frozen_ground_temp_ = H5I_INVALID_HID;
+    bool frozen_ground_ = false; ///< the model has a [2D_FROZEN_GROUND] section
     hid_t ds_face_rain_cum_ = H5I_INVALID_HID;
     std::array<hid_t, meshSnowFields.size()> ds_snow_ = [] {
         std::array<hid_t, meshSnowFields.size()> ids;
@@ -425,7 +440,7 @@ private:
     /// [nTime, mLayers, nFace]. Created lazily on the first update() with a
     /// live kernel; absent otherwise. `Mesh2_face_gw_bed_elev` and
     /// `Mesh2_face_gw_closure` are static [nFace] and written once.
-    static constexpr int kGwFaceFields = 27;      // G-X3: + Mesh2_face_gw_link_seepage
+    static constexpr int kGwFaceFields = 29;      // + Mesh2_face_gw_qx/qy (Darcy velocity)
     static constexpr hsize_t kGwLedgerTerms = 15; // G-X3: + link (LED 10), residual last
     hid_t ds_gw_face_[kGwFaceFields] = {
         H5I_INVALID_HID, H5I_INVALID_HID, H5I_INVALID_HID, H5I_INVALID_HID, H5I_INVALID_HID,
@@ -433,7 +448,7 @@ private:
         H5I_INVALID_HID, H5I_INVALID_HID, H5I_INVALID_HID, H5I_INVALID_HID, H5I_INVALID_HID,
         H5I_INVALID_HID, H5I_INVALID_HID, H5I_INVALID_HID, H5I_INVALID_HID, H5I_INVALID_HID,
         H5I_INVALID_HID, H5I_INVALID_HID, H5I_INVALID_HID, H5I_INVALID_HID, H5I_INVALID_HID,
-        H5I_INVALID_HID, H5I_INVALID_HID};
+        H5I_INVALID_HID, H5I_INVALID_HID, H5I_INVALID_HID, H5I_INVALID_HID};
     hid_t ds_gw_ledger_ = H5I_INVALID_HID;
     /// T7.5: the aquifer's species fields, created with the rest of the
     /// groundwater group when the kernel carries a tuple.
@@ -484,8 +499,8 @@ private:
     std::unique_ptr<InertialEdges> mixing_edges_;
     std::unique_ptr<MomentumPhysics2D> mixing_diagnostics_;
     bool mixing_enabled_ = false, momentum_velocity_ = false;
-    double mixing_cs_ = .1, mixing_background_ = 0, mixing_depth_coefficient_ = 0, mixing_dry_ = .001,
-           coriolis_f_ = 0;
+    double mixing_cs_ = .1, mixing_background_ = 0, mixing_depth_coefficient_ = 0,
+           mixing_dry_ = .001, coriolis_f_ = 0;
     const char* turbulence_name_ = "NONE"; ///< static TURBULENCE_MODEL token
     hid_t ds_face_eddy_viscosity_ = H5I_INVALID_HID;
     hid_t ds_face_strain_rate_ = H5I_INVALID_HID;
@@ -500,6 +515,15 @@ private:
     hid_t ds_face_max_depth_ = H5I_INVALID_HID;
     hid_t ds_face_max_velocity_ = H5I_INVALID_HID;
     hid_t ds_face_max_continuity_err_ = H5I_INVALID_HID;
+    hid_t ds_face_max_head_ = H5I_INVALID_HID;
+    hid_t ds_face_min_head_ = H5I_INVALID_HID;
+    hid_t ds_face_mean_depth_ = H5I_INVALID_HID;
+    hid_t ds_face_mean_vx_ = H5I_INVALID_HID;
+    hid_t ds_face_mean_vy_ = H5I_INVALID_HID;
+    hid_t ds_face_peak_vx_ = H5I_INVALID_HID;
+    hid_t ds_face_peak_vy_ = H5I_INVALID_HID;
+    hid_t ds_face_time_max_depth_ = H5I_INVALID_HID;
+    hid_t ds_face_time_max_velocity_ = H5I_INVALID_HID;
 
     hsize_t n_faces_ = 0;
     hsize_t n_nodes_ = 0;
@@ -629,14 +653,18 @@ private:
      * @param[in] name Nonnull terminated unused dataset path/name.
      * @param[in] long_name Nonnull terminated descriptive attribute.
      * @param[in] units Nonnull terminated unit label, copied to the dataset attribute.
+     * @param[in] cell_methods Nonnull terminated CF cell_methods text naming the statistic over
+     * time ("time: maximum", "time: minimum", "time: mean"; a time of maximum keeps
+     * "time: maximum").
      * @return New owned fixed [n_faces_] dataset ID using configured precision, or negative on
-     * HDF5 creation failure. Attaches mesh/location/time-maximum metadata and closes temporary
+     * HDF5 creation failure. Attaches mesh/location/cell_methods metadata and closes temporary
      * space.
      * @note Caller holds global result mutex with a prepared file and valid positive face count.
      * No chunking/compression or initial data write; later writeFaceEnvelope() publishes the
      * cumulative field. HDF5 setup failures are not all checked or rolled back.
      */
-    hid_t createFaceEnvelopeDataset(const char* name, const char* long_name, const char* units);
+    hid_t createFaceEnvelopeDataset(const char* name, const char* long_name, const char* units,
+                                    const char* cell_methods = "time: maximum");
     /**
      * @brief Overwrite a fixed [nFace] dataset in place with the latest envelope.
      *

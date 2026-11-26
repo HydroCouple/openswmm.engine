@@ -33,6 +33,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <cmath>
 
 #include <cstdio>
 #include <filesystem>
@@ -925,6 +926,18 @@ TEST(InletJunctionIO, UsageSetGetRemove) {
     u.local_depress = 0.2;
     u.local_width = 3.0;
     u.placement = SWMM_INLET_ON_GRADE;
+    const int before_count = swmm_inlet_usage_count(e);
+    ASSERT_EQ(swmm_inlet_usage_validate(e, &u), SWMM_OK);
+    EXPECT_EQ(swmm_inlet_usage_count(e), before_count);
+    for (int field = 0; field < 4; ++field) {
+        auto invalid = u;
+        double* slots[] = {&invalid.pct_clogged, &invalid.flow_limit, &invalid.local_depress,
+                           &invalid.local_width};
+        *slots[field] = NAN;
+        EXPECT_EQ(swmm_inlet_usage_validate(e, &invalid), SWMM_ERR_BADPARAM);
+        EXPECT_EQ(swmm_inlet_usage_set(e, &invalid, nullptr), SWMM_ERR_BADPARAM);
+        EXPECT_EQ(swmm_inlet_usage_count(e), before_count);
+    }
     int row = -1;
     ASSERT_EQ(swmm_inlet_usage_set(e, &u, &row), SWMM_OK);
     EXPECT_EQ(swmm_inlet_usage_count(e), 1);
@@ -935,6 +948,17 @@ TEST(InletJunctionIO, UsageSetGetRemove) {
     EXPECT_EQ(back.num_inlets, 3);
     EXPECT_NEAR(back.pct_clogged, 25.0, 1e-9);
     EXPECT_EQ(back.placement, SWMM_INLET_ON_GRADE);
+
+    auto precise = back;
+    precise.pct_clogged = 25.1;
+    ASSERT_EQ(swmm_inlet_usage_set(e, &precise, nullptr), SWMM_OK);
+    ASSERT_EQ(swmm_inlet_usage_get(e, row, &precise), SWMM_OK);
+    const double authored_clogging = precise.pct_clogged;
+    precise.num_inlets = 4;
+    ASSERT_EQ(swmm_inlet_usage_set(e, &precise, nullptr), SWMM_OK);
+    ASSERT_EQ(swmm_inlet_usage_get(e, row, &precise), SWMM_OK);
+    EXPECT_DOUBLE_EQ(precise.pct_clogged, authored_clogging);
+    ASSERT_EQ(swmm_inlet_usage_set(e, &u, nullptr), SWMM_OK);
 
     // Rejections: bad clogging, a capture node equal to the host, a link host
     // that is not a conduit index, and a node host without is_inlet.
@@ -1038,4 +1062,40 @@ TEST(InletJunctionIO, DesignGetSet) {
     ASSERT_EQ(swmm_inlet_get_comment(e, 0, cbuf, sizeof(cbuf)), SWMM_OK);
     EXPECT_STREQ(cbuf, "standard 6 ft curb opening");
     destroy(e);
+}
+
+TEST(InletDesignValidation, PreviewIsPureAndMatchesStoredRecord) {
+    auto e = swmm_engine_new();
+    ASSERT_NE(e, nullptr);
+    struct Cleanup {
+        SWMM_Engine e;
+        ~Cleanup() { swmm_engine_destroy(e); }
+    } cleanup{e};
+    ASSERT_EQ(swmm_inlet_add(e, "A", "GRATE"), SWMM_OK);
+    SWMM_InletDesign before{}, normalized{}, after{};
+    ASSERT_EQ(swmm_inlet_get_design(e, 0, &before), SWMM_OK);
+    auto draft = before;
+    draft.type = SWMM_INLET_GRATE;
+    draft.grate_length = 3.25;
+    draft.grate_width = 2.5;
+    draft.curb_length = 99;
+    draft.slot_length = 88;
+    ASSERT_EQ(swmm_inlet_validate_design(e, &draft, &normalized), SWMM_OK);
+    EXPECT_DOUBLE_EQ(normalized.grate_length, 3.25);
+    EXPECT_DOUBLE_EQ(normalized.curb_length, 0);
+    EXPECT_DOUBLE_EQ(normalized.slot_length, 0);
+    ASSERT_EQ(swmm_inlet_get_design(e, 0, &after), SWMM_OK);
+    EXPECT_DOUBLE_EQ(after.grate_length, before.grate_length);
+    ASSERT_EQ(swmm_inlet_set_design(e, 0, &draft), SWMM_OK);
+    ASSERT_EQ(swmm_inlet_get_design(e, 0, &after), SWMM_OK);
+    EXPECT_EQ(after.type, normalized.type);
+    EXPECT_DOUBLE_EQ(after.grate_width, normalized.grate_width);
+    EXPECT_EQ(after.throat, normalized.throat);
+    EXPECT_DOUBLE_EQ(after.curb_length, normalized.curb_length);
+    auto invalid = draft;
+    invalid.grate_length = 0;
+    EXPECT_EQ(swmm_inlet_validate_design(e, &invalid, &normalized), SWMM_ERR_BADPARAM);
+    EXPECT_DOUBLE_EQ(normalized.grate_length, 3.25);
+    ASSERT_EQ(swmm_inlet_get_design(e, 0, &after), SWMM_OK);
+    EXPECT_DOUBLE_EQ(after.grate_length, 3.25);
 }

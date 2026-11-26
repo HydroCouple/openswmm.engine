@@ -245,8 +245,16 @@ SWMM_ENGINE_API int swmm_gw2d_option_get(SWMM_Engine engine, const char* key, ch
     if (ieq(key, "GW_CLOCK"))
         v = o.independent_clock ? "INDEPENDENT" : "SHARED";
     else if (ieq(key, "GW_BASE_STEP"))
-        v = num(o.base_step);
-    else if (ieq(key, "GW_MAX_STEP"))
+        v = o.base_step_set ? num(o.base_step) : "AUTO";
+    else if (ieq(key, "GW_BASE_STEP_EFFECTIVE")) {
+        // AUTO depends on which node beds exchange, which initialize resolves.
+        // While the model is editable that resolution may be stale.
+        const auto& gw = eng->surfaceRouter2D().subsurface();
+        const auto state = eng->context().state;
+        const bool resolved = gw.active() && state != openswmm::EngineState::OPENED &&
+                              state != openswmm::EngineState::BUILDING;
+        v = o.base_step_set ? num(o.base_step) : resolved ? num(gw.options().base_step) : "AUTO";
+    } else if (ieq(key, "GW_MAX_STEP"))
         v = num(o.max_step);
     else if (ieq(key, "GW_BUDGET_FRACTION"))
         v = num(o.budget_fraction);
@@ -262,6 +270,8 @@ SWMM_ENGINE_API int swmm_gw2d_option_get(SWMM_Engine engine, const char* key, ch
         v = std::to_string(o.m_layers);
     else if (ieq(key, "CAPILLARY_DIFF"))
         v = yn(o.capillary_diff);
+    else if (ieq(key, "GW_FACE_CAP"))
+        v = o.face_cap_ratio ? "RATIO" : "SEQUENTIAL";
     else if (ieq(key, "C_GW"))
         v = num(o.c_gw);
     else if (ieq(key, "C_COL"))
@@ -824,6 +834,10 @@ double cellVar(const SubsurfaceSolver& gw, std::size_t u, int var, bool& ok) {
         return st.q0_last[u];
     case SWMM_GW2D_VAR_QLAT:
         return st.qlat_last[u];
+    case SWMM_GW2D_VAR_QX:
+        return st.qx_last[u];
+    case SWMM_GW2D_VAR_QY:
+        return st.qy_last[u];
     case SWMM_GW2D_VAR_QNODE:
         return st.qnode_last[u];
     case SWMM_GW2D_VAR_QDEEP:
@@ -1232,7 +1246,8 @@ SWMM_ENGINE_API int swmm_gw2d_get_clock_stats(SWMM_Engine engine, SWMM_GwClockSt
             result.max_budget_excess_in[k] = clock->excess_in[k];
             result.max_budget_excess_out[k] = clock->excess_out[k];
             result.max_return_depth[k] = clock->max_return_depth[k];
-            std::copy(clock->budget_exceedance[k].begin(), clock->budget_exceedance[k].end(), result.budget_exceedance[k]);
+            std::copy(clock->budget_exceedance[k].begin(), clock->budget_exceedance[k].end(),
+                      result.budget_exceedance[k]);
             result.max_elapsed[k] = clock->maximum[k];
             result.mean_elapsed[k] = clock->firings[k] ? clock->elapsed[k] / clock->firings[k] : 0.;
         }

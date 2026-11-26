@@ -107,6 +107,21 @@ SWMM_ENGINE_API int swmm_2d_is_active(SWMM_Engine engine, int* active);
 SWMM_ENGINE_API int swmm_2d_set_auto_backend_cpu(SWMM_Engine engine, int enabled);
 
 /**
+ * @brief Bind the built-in 2D results writer to a fresh absolute destination.
+ * @param[in] engine Live executable engine in OPENED; serialize with all engine calls.
+ * @param[in] path Nonempty absolute UTF-8 path, copied before return. Parent must exist
+ * at start. The destination must not exist when start opens it (exclusive creation).
+ * @note Updates both the stored output slot and the unprepared writer, adding the
+ * writer if absent. Creates no file and does not initialize or advance physics.
+ * Metadata-only, initialized/running/closed handles are refused. This does not
+ * redirect other authored output channels or make a checkpoint-capable model.
+ * @return SWMM_OK, SWMM_ERR_BADHANDLE, SWMM_ERR_BADPARAM for invalid path,
+ * SWMM_ERR_LIFECYCLE for invalid lifecycle, SWMM_ERR_PLUGIN without the HDF5
+ * results writer, or SWMM_ERR_NOMEM. Start reports destination/parent IO errors.
+ */
+SWMM_ENGINE_API int swmm_2d_set_results_file(SWMM_Engine engine, const char* path);
+
+/**
  * @brief Make the parsed 2D mesh editable without a full initialize().
  *
  *  The mesh-edit/query setters work as soon as the mesh is parsed (OPENED
@@ -538,6 +553,47 @@ SWMM_ENGINE_API int swmm_2d_triangle_get_init_depth(SWMM_Engine engine, int idx,
  * required storage or values. Lifecycle restrictions and additional errors are described above.
  */
 SWMM_ENGINE_API int swmm_2d_set_triangle_init_depth(SWMM_Engine engine, int idx, double d);
+
+/** Defined by engines that support `[2D_INITIAL_HGL]` and the two functions below, so a client
+ *  can be compiled against engines with and without them. */
+#define SWMM_2D_HAS_INIT_HGL 1
+
+/**
+ * @brief Get a cell's prescribed initial water-surface elevation (`[2D_INITIAL_HGL]`).
+ *         @ingroup engine_2d
+ *
+ * @param[out] hgl Required destination; receives the authored elevation in current mesh length
+ * units on the mesh vertical datum, or NaN when no HGL is prescribed for the cell (it then
+ * starts from its INIT_DEPTH).
+ * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
+ * Serialize calls with stepping and other engine edits.
+ * @param[in] idx Zero-based cell index in [0, cell_count); includes triangles and quadrilaterals.
+ * @note Requires a parsed mesh; no initialized hydraulic state is needed.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for a null engine;
+ * SWMM_ERR_BADINDEX for an invalid integer index; SWMM_ERR_BADPARAM for invalid
+ * required storage or values. Lifecycle restrictions and additional errors are described above.
+ */
+SWMM_ENGINE_API int swmm_2d_triangle_get_init_hgl(SWMM_Engine engine, int idx, double* hgl);
+
+/**
+ * @brief Prescribe a cell's initial water-surface elevation as an alternative to its initial
+ *         depth. Applied when the 2D surface initializes: the elevation is converted to the
+ *         cell's water volume under the configured closure and clamped at the cell invert, so
+ *         an elevation at or below the bed starts the cell dry. While set it overrides the
+ *         cell's INIT_DEPTH. Persisted in `[2D_INITIAL_HGL]` on save. @ingroup engine_2d
+ *
+ * @param[in] hgl Finite elevation in current mesh length units on the mesh vertical datum, or
+ * NaN to clear the prescription; infinities return SWMM_ERR_BADPARAM. Only initialization
+ * consumes it.
+ * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
+ * Serialize calls with stepping and other engine edits.
+ * @param[in] idx Zero-based cell index in [0, cell_count); includes triangles and quadrilaterals.
+ * @note Requires a parsed mesh; no initialized hydraulic state is needed.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for a null engine;
+ * SWMM_ERR_BADINDEX for an invalid integer index; SWMM_ERR_BADPARAM for invalid
+ * required storage or values. Lifecycle restrictions and additional errors are described above.
+ */
+SWMM_ENGINE_API int swmm_2d_set_triangle_init_hgl(SWMM_Engine engine, int idx, double hgl);
 
 /**
  * @brief Get triangle initial velocity (u, v in m/s; `[2D_INITIAL_VELOCITY]`
@@ -1040,6 +1096,10 @@ SWMM_ENGINE_API int swmm_2d_get_head(SWMM_Engine engine, int idx, double* head);
  * @brief Get coupling exchange flux at a triangle (m/s, + = into 2D).
  *  @ingroup engine_2d
  *
+ * Includes held prescribed forcing and applied native junction exchange.
+ * Native exchange is averaged over the latest completed surface advance;
+ * querying does not consume or reapply it.
+ *
  * @param[out] flux Required destination for coupling flux in m/s, positive into 2D.
  * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
  * Serialize calls with stepping and other engine edits.
@@ -1176,6 +1236,8 @@ SWMM_ENGINE_API int swmm_2d_get_velocities_bulk(SWMM_Engine engine, double* vx, 
 /**
  * @brief Bulk get coupling fluxes for all triangles.
  *  @ingroup engine_2d
+ *
+ * Uses the same signed rates and averaging interval as swmm_2d_get_coupling_flux().
  *
  * @param[out] fluxes Required caller-owned cell_count-double array receiving flux in m/s,
  * positive into 2D. No capacity is passed or checked.
@@ -1570,8 +1632,11 @@ SWMM_ENGINE_API int swmm_2d_get_total_volume(SWMM_Engine engine, double* volume)
 
 /**
  * @brief Get total exchange flow rate (sum of all coupling flows, m³/s).
- *  Positive = net flow from 2D into 1D network.
+ *  Positive = net flow from the 1D network into 2D.
  *  @ingroup engine_2d
+ *
+ * Includes held prescribed forcing and applied native junction exchange,
+ * with native exchange averaged over the latest completed surface advance.
  *
  * @param[out] flow Required destination for signed total coupling flow in m3/s, positive into 2D.
  * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
@@ -1975,6 +2040,22 @@ SWMM_ENGINE_API int swmm_2d_set_dry_depth(SWMM_Engine engine, double dry_depth);
 SWMM_ENGINE_API int swmm_2d_boundary_edge_count(SWMM_Engine engine, int* count);
 
 /**
+ * @brief Inspect whether a parsed triangle or quad edge is exterior.
+ * @ingroup engine_2d
+ * @param[in] engine Borrowed live engine; serialize with edits and stepping.
+ * @param[in] cell Zero-based cell index.
+ * @param[in] edge Zero-based local edge, less than the cell's vertex count.
+ * @param[out] exterior Required destination: 1 for exterior, 0 for interior.
+ * @note Call swmm_2d_prepare_for_edit() first for a newly parsed mesh. Reads
+ * native endpoint-incidence classification without initializing or advancing
+ * the solver. It does not resolve cell neighbours or validate manifold topology.
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for null engine; SWMM_ERR_BADINDEX for
+ * invalid cell/edge; SWMM_ERR_BADPARAM for null output, no mesh or unprepared
+ * boundary storage. Output remains unchanged on failure.
+ */
+SWMM_ENGINE_API int swmm_2d_edge_is_exterior(SWMM_Engine engine, int cell, int edge, int* exterior);
+
+/**
  * @brief Get boundary condition type for an edge.
  *
  *
@@ -2333,15 +2414,18 @@ SWMM_ENGINE_API int swmm_2d_set_edge_bc_head(SWMM_Engine engine, int tri_idx, in
  * OPENED/BUILDING only; nonempty names require an exterior edge and cannot
  * contain whitespace or INP delimiters. Groups are organizational metadata.
  */
-SWMM_ENGINE_API int swmm_2d_set_edge_bc_group(SWMM_Engine engine, int tri_idx, int edge, const char* group);
+SWMM_ENGINE_API int swmm_2d_set_edge_bc_group(SWMM_Engine engine, int tri_idx, int edge,
+                                              const char* group);
 
 /** Tangential WALL traction tau/rho=-Cw|ut|ut. Finite Cw>=0, zero free-slip.
  * Getter uses a valid prepared mesh slot. Setter is authoring-only (OPENED/BUILDING);
  * positive values require an exterior WALL edge. CPU FULL_SWE, LTS_TIERS 1,
  * uncoupled hydraulics required when running. No density or 1/2 in Cw convention.
  */
-SWMM_ENGINE_API int swmm_2d_get_edge_wall_drag(SWMM_Engine engine, int tri_idx, int edge, double* cw);
-SWMM_ENGINE_API int swmm_2d_set_edge_wall_drag(SWMM_Engine engine, int tri_idx, int edge, double cw);
+SWMM_ENGINE_API int swmm_2d_get_edge_wall_drag(SWMM_Engine engine, int tri_idx, int edge,
+                                               double* cw);
+SWMM_ENGINE_API int swmm_2d_set_edge_wall_drag(SWMM_Engine engine, int tri_idx, int edge,
+                                               double cw);
 
 /**
  * @brief Get normal flow boundary slope for an edge.
@@ -2662,6 +2746,22 @@ typedef enum SWMM_NodeCoupling2DType {
     SWMM_2D_COUPLING_OPEN = 4,   /**< Open-top storage under the mesh. */
     SWMM_2D_COUPLING_OUTFALL = 5 /**< Tailwater + discharge delivery. */
 } SWMM_NodeCoupling2DType;
+
+typedef struct SWMM_NodeCoupling2DParam {
+    const char* key;
+    const char* value;
+} SWMM_NodeCoupling2DParam;
+/** Validate/replace one complete authored row in BUILDING/OPENED. No mesh-map mutation.
+ * authored=0 removes the row and requires count=0; type then must equal the class default.
+ * authored=1 requires a legal type and unique, applicable, nonempty key/value tokens.
+ * Inputs are copied; omitted parameters inherit. Validation never mutates. Rejected replacement
+ * changes nothing, including when the last parameter is invalid. */
+SWMM_ENGINE_API int swmm_node_validate_2d_coupling(SWMM_Engine engine, int node, int authored,
+                                                   int type, const SWMM_NodeCoupling2DParam* params,
+                                                   int count);
+SWMM_ENGINE_API int swmm_node_replace_2d_coupling(SWMM_Engine engine, int node, int authored,
+                                                  int type, const SWMM_NodeCoupling2DParam* params,
+                                                  int count);
 
 /**
  * @brief Effective coupling type of a node.

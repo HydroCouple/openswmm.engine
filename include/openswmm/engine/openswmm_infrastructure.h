@@ -757,6 +757,14 @@ typedef struct SWMM_InletDesign {
  */
 SWMM_ENGINE_API int swmm_inlet_get_design(SWMM_Engine engine, int idx, SWMM_InletDesign* out);
 
+/** @brief Validate an editable inlet design without changing the model.
+ * @details Uses the same rules as swmm_inlet_set_design. On success, optional normalized
+ * receives exactly the active record the setter/getter retain, including derived curve kind.
+ * On failure normalized is untouched. Requires BUILDING/OPENED and a valid engine/design.
+ */
+SWMM_ENGINE_API int swmm_inlet_validate_design(SWMM_Engine engine, const SWMM_InletDesign* design,
+                                               SWMM_InletDesign* normalized);
+
 /**
  * @brief Validate and replace the type-specific inlet design.
  *
@@ -868,12 +876,17 @@ SWMM_ENGINE_API int swmm_inlet_usage_find_node(SWMM_Engine engine, int node_idx)
  */
 SWMM_ENGINE_API int swmm_inlet_usage_get(SWMM_Engine engine, int usage_idx, SWMM_InletUsage* out);
 
+/** @brief Validate a complete inlet placement without changing the model.
+ * @details Uses the same lifecycle, finite numeric, host/design compatibility and capture-node
+ * checks as swmm_inlet_usage_set. Returns its rejection status; no row is created or replaced.
+ */
+SWMM_ENGINE_API int swmm_inlet_usage_validate(SWMM_Engine engine, const SWMM_InletUsage* usage);
+
 /**
  * @brief Validate and upsert one inlet placement per host.
  *
  * Requires BUILDING/OPENED. Copies the row and clears deferred design/capture names. Flow and local
- * dimensions are display flow/length units. Supply finite numbers because comparison guards do not
- * independently reject NaN.
+ * dimensions are display flow/length units. Nonfinite numbers are rejected before mutation.
  *
  * @param[in] engine Non-null live engine; caller serializes access.
  * @param[in] usage Non-null borrowed struct. Host must be a conduit or already flagged inlet
@@ -924,6 +937,36 @@ SWMM_ENGINE_API int swmm_inlet_usage_remove(SWMM_Engine engine, int usage_idx);
  *     SWMM_ERR_LIFECYCLE.
  */
 SWMM_ENGINE_API int swmm_lid_add(SWMM_Engine engine, const char* id, int type);
+
+/** Change the type of an unassigned control in place, using the codes from swmm_lid_add().
+ * Requires BUILDING/OPENED. Returns SWMM_ERR_BADPARAM for an unknown type or a change
+ * that would invalidate an assignment, reaction rule, or authored NODE layer stack. */
+SWMM_ENGINE_API int swmm_lid_set_type(SWMM_Engine engine, int idx, int type);
+
+/** Check the same type-change and assignment restrictions as swmm_lid_set_type without mutation. */
+SWMM_ENGINE_API int swmm_lid_validate_type(SWMM_Engine engine, int idx, int type);
+
+/** Remaining stored scalar members of standard LID layers, in input units. */
+enum SWMM_LidExtraField {
+    SWMM_LID_SURFACE_VEGETATION = 0,
+    SWMM_LID_SURFACE_SIDE_SLOPE = 1,
+    SWMM_LID_SOIL_SUCTION = 2,
+    SWMM_LID_STORAGE_CLOGGING = 3,
+    SWMM_LID_DRAIN_DELAY = 4,
+    SWMM_LID_DRAIN_OPEN = 5,
+    SWMM_LID_DRAIN_CLOSE = 6,
+    SWMM_LID_STORAGE_COVERED = 7
+};
+/** Read one stored scalar. Vegetation is a fraction, side slope dimensionless, suction/open/close
+ * are input in/mm, clogging dimensionless, delay hours, covered 1 for a covered rain barrel and
+ * 0 otherwise. No mutation; output is caller-owned. */
+SWMM_ENGINE_API int swmm_lid_get_extra(SWMM_Engine engine, int idx, int field, double* value);
+/** Set one finite nonnegative scalar in BUILDING/OPENED. Vegetation must be below one; covered
+ * must be 0 or 1. Rejects NODE controls and invalid attached storage profiles; all sibling fields
+ * are preserved. */
+SWMM_ENGINE_API int swmm_lid_set_extra(SWMM_Engine engine, int idx, int field, double value);
+/** Borrow the authored drain-curve token until the next control/engine mutation. No mutation. */
+SWMM_ENGINE_API const char* swmm_lid_get_drain_curve(SWMM_Engine engine, int idx);
 
 /** Arbitrary ordered NODE control layers; thickness/suction in in or mm,
  * conductivity in in/hr or mm/hr. Params: SURFACE=(thickness, vegetation),
@@ -1075,6 +1118,16 @@ SWMM_ENGINE_API int swmm_lid_node_configure_flow(SWMM_Engine engine, int control
                                                  int treatment_count,
                                                  const SWMM_LidRichardsOptions* options,
                                                  const SWMM_LidRichardsMaterial* material);
+
+/** Pure preflight of the complete NODE profile using the same validation as configure_flow.
+ * Requires BUILDING/OPENED. Does not change layers, treatment, flow, nodes or anchored outlets.
+ * Input arrays and expressions are borrowed only for this call. */
+SWMM_ENGINE_API int swmm_lid_node_validate_flow(SWMM_Engine engine, int control,
+                                                const SWMM_LidNodeLayer* layers, int count,
+                                                const SWMM_LidLayerTreatment* treatment,
+                                                int treatment_count,
+                                                const SWMM_LidRichardsOptions* options,
+                                                const SWMM_LidRichardsMaterial* material);
 /**
  * @brief Count authored or derived stack layers, including a BOTTOM row when present.
  *
@@ -1129,6 +1182,44 @@ SWMM_ENGINE_API int swmm_lid_node_layers_set(SWMM_Engine engine, int control,
  */
 SWMM_ENGINE_API int swmm_node_get_lid(SWMM_Engine engine, int node, int* control,
                                       double* saturation);
+/** Complete editor snapshot of storage LID assignment and its dependent geometry.
+ * Geometry members ending _ft are native internal feet, copied losslessly for Undo;
+ * saturation is percent. These geometry members are not ordinary UI input fields. */
+typedef struct SWMM_StorageLidState {
+    int control;
+    double saturation;
+    int bottom;
+    double max_depth_ft;
+} SWMM_StorageLidState;
+typedef struct SWMM_StorageLidAnchor {
+    int link, layer, top;
+    double offset_up_ft, offset_down_ft, crest_ft;
+} SWMM_StorageLidAnchor;
+SWMM_ENGINE_API int swmm_storage_lid_get(SWMM_Engine engine, int node, SWMM_StorageLidState* out);
+/** Read one link's anchor (layer=0 when absent) and exact raw geometry. */
+SWMM_ENGINE_API int swmm_storage_lid_anchor_get(SWMM_Engine engine, int link,
+                                                SWMM_StorageLidAnchor* out);
+/** Read-only assignment proposal. Requires BUILDING/OPENED. capacity must hold every attached
+ * anchor; count receives the result size. Clearing drops anchors, resets saturation/bottom and
+ * preserves geometry. Changing control derives depth/anchored offsets for this node only;
+ * saturation/bottom edits preserve geometry. Node beds and mesh mappings are never changed. */
+SWMM_ENGINE_API int swmm_storage_lid_prepare(SWMM_Engine engine, int node, int control,
+                                             double saturation, int bottom,
+                                             SWMM_StorageLidState* out,
+                                             SWMM_StorageLidAnchor* anchors, int capacity,
+                                             int* count);
+/** Validate or atomically install a complete snapshot and all this node's keyed anchors.
+ * Invalid references, duplicate/foreign anchors, incompatible stacks/endpoints or nonfinite
+ * numbers reject before mutation. Unselected nodes/links retain exact state. Runtime LID state
+ * and derived full volume reset; no mesh/contact mutation or execution qualification occurs.
+ * count=0 accepts null anchors. Input is copied; BUILDING/OPENED only. */
+SWMM_ENGINE_API int swmm_storage_lid_validate(SWMM_Engine engine, int node,
+                                              const SWMM_StorageLidState* state,
+                                              const SWMM_StorageLidAnchor* anchors, int count);
+SWMM_ENGINE_API int swmm_storage_lid_replace(SWMM_Engine engine, int node,
+                                             const SWMM_StorageLidState* state,
+                                             const SWMM_StorageLidAnchor* anchors, int count);
+
 /**
  * @brief Assign or clear a storage-node LID and synchronize its geometry.
  *
@@ -1469,10 +1560,10 @@ SWMM_ENGINE_API int swmm_lid_set_removal(SWMM_Engine engine, int idx, int consti
 /**
  * @brief Set the porous-pavement layer properties for a LID control.
  *
- * @details Used by PERM_PAVEMENT (and any LID with a `PAVEMENT` line). The six
+ * @details Used by PERM_PAVEMENT (and any LID with a `PAVEMENT` line). Updates the first six
  *          values of the `[LID_CONTROLS] ... PAVEMENT` line, in input-file
  *          units. Pre-start-only (BUILDING/OPENED) — the layer seeds per-unit
- *          LID state at start().
+ *          LID state at start(). An existing regeneration degree is preserved.
  *
  * @param[in] engine Engine handle.
  * @param[in] idx Zero-based LID index.
@@ -1495,6 +1586,15 @@ SWMM_ENGINE_API int swmm_lid_set_removal(SWMM_Engine engine, int idx, int consti
 SWMM_ENGINE_API int swmm_lid_set_pavement(SWMM_Engine engine, int idx, double thick,
                                           double void_ratio, double frac_imperv, double ksat,
                                           double clog_factor, double regen_days);
+
+/** @brief Set all seven PAVEMENT values in input-file units.
+ * @copydetails swmm_lid_set_pavement
+ * @param[in] regen_degree Fraction of clogging removed per interval, from 0 to 1 inclusive.
+ */
+SWMM_ENGINE_API int swmm_lid_set_pavement_ex(SWMM_Engine engine, int idx, double thick,
+                                             double void_ratio, double frac_imperv, double ksat,
+                                             double clog_factor, double regen_days,
+                                             double regen_degree);
 
 /**
  * @brief Set the drainage-mat layer properties for a LID control.
@@ -1662,6 +1762,15 @@ SWMM_ENGINE_API int swmm_lid_get_pavement(SWMM_Engine engine, int idx, double* t
                                           double* void_ratio, double* frac_imperv, double* ksat,
                                           double* clog_factor, double* regen_days);
 
+/** @brief Read all seven stored PAVEMENT values.
+ * @copydetails swmm_lid_get_pavement
+ * @param[out] regen_degree Optional output for the fraction of clogging removed per interval.
+ */
+SWMM_ENGINE_API int swmm_lid_get_pavement_ex(SWMM_Engine engine, int idx, double* thick,
+                                             double* void_ratio, double* frac_imperv, double* ksat,
+                                             double* clog_factor, double* regen_days,
+                                             double* regen_degree);
+
 /**
  * @brief Read the stored drainmat layer parameters.
  *
@@ -1760,6 +1869,44 @@ SWMM_ENGINE_API int swmm_lid_usage_get(SWMM_Engine engine, int usage_idx, int* s
  *     or SWMM_ERR_BADPARAM for invalid required arguments.
  */
 SWMM_ENGINE_API int swmm_lid_usage_remove(SWMM_Engine engine, int usage_idx);
+
+/** Complete authored LID placement. Percentages and per-unit dimensions use project input units.
+ * Getter strings borrow engine storage until mutation/destruction; copy them before changing rows.
+ * report_file is the authored path token; report_file_resolved preserves its absolute path cache.
+ */
+typedef struct SWMM_LidUsageRecord {
+    int subcatch_idx;
+    int control_idx;
+    int number;
+    double area, width, init_sat, from_imperv;
+    int to_perv;
+    double from_perv;
+    const char* report_file;
+    const char* report_file_resolved;
+    const char* drain_to;
+} SWMM_LidUsageRecord;
+
+/** @brief Read all authored members of a placement; out must be non-null. No lifecycle guard. */
+SWMM_ENGINE_API int swmm_lid_usage_get_record(SWMM_Engine engine, int row,
+                                              SWMM_LidUsageRecord* out);
+
+/** @brief Preflight a complete placement without mutation, in BUILDING/OPENED.
+ * @details Requires valid subcatchment/control, a non-NODE control and finite numbers. It preserves
+ * native authored values outside UI entry ranges for exact replay. Optional strings may be null;
+ * no file is opened and no drain-name resolution is performed by this configuration API.
+ */
+SWMM_ENGINE_API int swmm_lid_usage_validate_record(SWMM_Engine engine,
+                                                   const SWMM_LidUsageRecord* row);
+
+/** @brief Atomically replace one subcatchment's ordered authored placements in BUILDING/OPENED.
+ * @details Every row must belong to subcatch_idx and pass validate_record before any mutation.
+ * count0 removes that owner's placements; null rows is valid only then. Unselected owners' records
+ * and relative order are preserved. New rows occupy the first old position, or append if absent.
+ * Mutable global indices may change. Input strings are copied, including both report-path members.
+ * Selected placement balances reset; unselected balances are retained. No runtime solver rebuild.
+ */
+SWMM_ENGINE_API int swmm_lid_usage_replace_subcatch(SWMM_Engine engine, int subcatch_idx,
+                                                    const SWMM_LidUsageRecord* rows, int count);
 
 #ifdef __cplusplus
 } /* extern "C" */

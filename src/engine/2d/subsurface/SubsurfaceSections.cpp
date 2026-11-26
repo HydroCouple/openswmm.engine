@@ -190,11 +190,22 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
         opts.independent_clock = iequals(v, "INDEPENDENT");
         return {};
     }
+    if (iequals(k, "GW_BASE_STEP") && iequals(v, "AUTO")) {
+        opts.base_step = GwOptions::kDefaultBaseStep;
+        opts.base_step_set = false;
+        return {};
+    }
     if (iequals(k, "GW_BASE_STEP") || iequals(k, "GW_MAX_STEP")) {
         double seconds = 0;
         if (!num(v, seconds) || seconds <= 0)
-            return k + " must be a finite positive duration in seconds: " + v;
-        (iequals(k, "GW_BASE_STEP") ? opts.base_step : opts.max_step) = seconds;
+            return k + " must be " + (iequals(k, "GW_BASE_STEP") ? "AUTO or " : "") +
+                   "a finite positive duration in seconds: " + v;
+        if (iequals(k, "GW_BASE_STEP")) {
+            opts.base_step = seconds;
+            opts.base_step_set = true;
+        } else {
+            opts.max_step = seconds;
+        }
         return {};
     }
     if (iequals(k, "GW_BINDS_SURFACE_DT")) {
@@ -225,6 +236,15 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
         if (!inum(v, m) || m < 2 || m > 128)
             return "M_LAYERS must be 2..128: " + v;
         opts.m_layers = m;
+        return {};
+    }
+    if (iequals(k, "GW_FACE_CAP")) {
+        if (iequals(v, "RATIO"))
+            opts.face_cap_ratio = true;
+        else if (iequals(v, "SEQUENTIAL"))
+            opts.face_cap_ratio = false;
+        else
+            return "GW_FACE_CAP must be SEQUENTIAL or RATIO: " + v;
         return {};
     }
     if (iequals(k, "CAPILLARY_DIFF")) {
@@ -668,14 +688,14 @@ void registerSubsurfaceSections(SubsurfaceConfig& cfg, std::vector<std::string>&
 GwUnitFactors gwUnitFactors(const SimulationContext& ctx) noexcept {
     GwUnitFactors f;
     const int sys = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
-    if (sys == 0) {               // US
-        f.length = 0.3048;        // ft  → m
-        f.rate = 0.0254 / 3600.0; // in/hr → m/s
-        f.inv_len = 1.0 / 0.3048; // 1/ft → 1/m
-        f.area = 0.3048 * 0.3048; // ft² → m²
-    } else {                      // SI
-        f.length = 1.0;           // m
-        f.rate = 0.001 / 3600.0;  // mm/hr → m/s
+    if (sys == 0) {                           // US
+        f.length = ucf::FT_TO_M;              // ft  → m
+        f.rate = 0.0254 / 3600.0;             // in/hr → m/s
+        f.inv_len = 1.0 / ucf::FT_TO_M;       // 1/ft → 1/m
+        f.area = ucf::FT_TO_M * ucf::FT_TO_M; // ft² → m²
+    } else {                                  // SI
+        f.length = 1.0;                       // m
+        f.rate = 0.001 / 3600.0;              // mm/hr → m/s
         f.inv_len = 1.0;
         f.area = 1.0;
     }
@@ -1244,7 +1264,8 @@ std::vector<std::string> resolveSubsurface(SimulationContext& ctx, const MeshDat
         int enrolled = 0;
         for (int ni = 0; ni < ctx.n_nodes(); ++ni) {
             const auto ui = static_cast<std::size_t>(ni);
-            if (named[ui] || (ui < ctx.nodes.type.size() && ctx.nodes.type[ui] == NodeType::OUTFALL))
+            if (named[ui] ||
+                (ui < ctx.nodes.type.size() && ctx.nodes.type[ui] == NodeType::OUTFALL))
                 continue;
             const int c = locateNode(ni);
             if (c < 0)
@@ -1610,7 +1631,8 @@ SurfaceOwnershipPreview resolveSurfaceOwnership(const SimulationContext& ctx, co
     SurfaceOwnershipPreview p;
     const double projectLength = gwUnitFactors(ctx).length;
     const double meshLength = (opts.mesh_units_si || opts.mesh_scaled_to_si) ? 1.0 : projectLength;
-    const double areaUnit = projectLength == 1 ? 10000.0 : 43560.0 * .3048 * .3048;
+    const double areaUnit =
+        projectLength == 1 ? 10000.0 : ucf::ACRES_TO_FT2 * ucf::FT_TO_M * ucf::FT_TO_M;
     auto cancelled = [&](int done) {
         if (progress && !progress(done, mesh.n_cells() + ctx.n_subcatches())) {
             p.cancelled = true;
@@ -1976,7 +1998,7 @@ void writeSubsurfaceSections(const SubsurfaceConfig& cfg,
             std::snprintf(text, sizeof(text), "%.17g", seconds);
             return std::string(text);
         };
-        if (cfg.options.base_step != d.base_step)
+        if (cfg.options.base_step_set)
             kv("GW_BASE_STEP", clock_seconds(cfg.options.base_step));
         if (cfg.options.max_step != d.max_step)
             kv("GW_MAX_STEP", clock_seconds(cfg.options.max_step));
@@ -1994,6 +2016,8 @@ void writeSubsurfaceSections(const SubsurfaceConfig& cfg,
             kv("M_LAYERS", std::to_string(cfg.options.m_layers));
         if (cfg.options.capillary_diff != d.capillary_diff)
             kv("CAPILLARY_DIFF", cfg.options.capillary_diff ? "YES" : "NO");
+        if (cfg.options.face_cap_ratio != d.face_cap_ratio)
+            kv("GW_FACE_CAP", cfg.options.face_cap_ratio ? "RATIO" : "SEQUENTIAL");
         if (cfg.options.c_gw != d.c_gw)
             kv("C_GW", fmt(cfg.options.c_gw));
         if (cfg.options.c_col != d.c_col)

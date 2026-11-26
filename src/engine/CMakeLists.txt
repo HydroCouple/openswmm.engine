@@ -44,6 +44,9 @@ file(GLOB_RECURSE OPENSWMM_ENGINE_SOURCES CONFIGURE_DEPENDS
     io/*.cpp
 )
 list(FILTER OPENSWMM_ENGINE_SOURCES EXCLUDE REGEX "input/geopackage/.*")
+# The Kokkos substep marcher of the 1D FV solver belongs to the GPU plugin
+# (2d/gpu/CMakeLists.txt), never to the engine library.
+list(FILTER OPENSWMM_ENGINE_SOURCES EXCLUDE REGEX "hydraulics/fv/gpu/.*")
 # io/hdf5 is gated on OPENSWMM_WITH_HDF5 and re-added below when it is on.
 list(FILTER OPENSWMM_ENGINE_SOURCES EXCLUDE REGEX "io/hdf5/.*")
 # The checkpoint VFD is compiled with the optional mesh HDF5 writer below.
@@ -167,6 +170,11 @@ if(APPLE)
     list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
     include(${PROJECT_SOURCE_DIR}/cmake/FindOpenMP.cmake)
 elseif(NOT EMSCRIPTEN)
+    find_package(OpenMP)
+elseif(CMAKE_CXX_FLAGS MATCHES "-fopenmp")
+    # Emscripten 6.0.9+ ships an OpenMP runtime over WebAssembly threads; a WASM
+    # package opts in by compiling with -fopenmp -pthread, and only then do the
+    # parallel solver loops make sense there.
     find_package(OpenMP)
 endif()
 
@@ -487,9 +495,10 @@ endif()
 # engine do not inherit the dependency. Applied to the MSVC test twin too,
 # since it compiles the same sources.
 if(OPENSWMM_WITH_HYDROCOUPLE)
+    find_package(nlohmann_json CONFIG REQUIRED)
     foreach(_hc_tgt openswmm_engine openswmm_engine_internal)
         if(TARGET ${_hc_tgt})
-            target_link_libraries(${_hc_tgt} PRIVATE HydroCouple::HydroCouple)
+            target_link_libraries(${_hc_tgt} PRIVATE HydroCouple::HydroCouple nlohmann_json::nlohmann_json)
             target_compile_definitions(${_hc_tgt} PRIVATE OPENSWMM_HAS_HYDROCOUPLE=1)
         endif()
     endforeach()
@@ -528,6 +537,20 @@ if(OPENSWMM_BUILD_2D)
     # fallback). Lives in the core — it owns the CPU↔plugin decision — but
     # pulls in no Kokkos/GPU dependency itself.
     list(APPEND OPENSWMM_2D_SOURCES 2d/solver/SurfaceSolverFactory.cpp)
+    if(OPENSWMM_ENABLE_METAL_FACES)
+        set_property(SOURCE 2d/solver/SurfaceSolverFactory.cpp APPEND PROPERTY
+            COMPILE_DEFINITIONS OPENSWMM_ENABLE_METAL_FACES)
+    endif()
+    # WebGPU marcher (browser build). Only its own TU includes webgpu.h; the factory sees a
+    # plain C++ header. The emdawnwebgpu port supplies the C API and its JavaScript glue.
+    if(OPENSWMM_ENABLE_WEBGPU)
+        list(APPEND OPENSWMM_2D_SOURCES 2d/webgpu/WebGpuSurfaceSolver.cpp)
+        set_property(SOURCE 2d/solver/SurfaceSolverFactory.cpp APPEND PROPERTY
+            COMPILE_DEFINITIONS OPENSWMM_ENABLE_WEBGPU)
+        set_property(SOURCE 2d/webgpu/WebGpuSurfaceSolver.cpp APPEND PROPERTY
+            COMPILE_OPTIONS --use-port=emdawnwebgpu)
+        target_link_options(openswmm_engine PUBLIC --use-port=emdawnwebgpu)
+    endif()
 
     # Default2DOutputPlugin writes the [2D_OPTIONS] OUTPUT_FILE results as
     # CF-1.11/UGRID-1.0 HDF5. It is the 2D module's only HDF5 user, so

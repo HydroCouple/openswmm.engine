@@ -34,6 +34,7 @@
 #include "../edit/VirtualJunctionOps.hpp"
 
 #include <cctype>
+#include <cmath>
 #include <string>
 
 extern "C" {
@@ -732,14 +733,13 @@ SWMM_ENGINE_API int swmm_inlet_get_design(SWMM_Engine engine, int idx, SWMM_Inle
     return SWMM_OK;
 }
 
-SWMM_ENGINE_API int swmm_inlet_set_design(SWMM_Engine engine, int idx,
-                                          const SWMM_InletDesign* design) {
+SWMM_ENGINE_API int swmm_inlet_validate_design(SWMM_Engine engine, const SWMM_InletDesign* design,
+                                               SWMM_InletDesign* normalized) {
     CHECK_HANDLE(engine);
     if (!design)
         return SWMM_ERR_BADPARAM;
-    auto& ctx = to_engine(engine)->context();
+    const auto& ctx = to_engine(engine)->context();
     CHECK_EDITABLE(ctx);
-    CHECK_INDEX(idx >= 0 && idx < ctx.inlets.count());
     if (design->type < 0 || design->type > SWMM_INLET_CUSTOM)
         return SWMM_ERR_BADPARAM;
 
@@ -793,6 +793,49 @@ SWMM_ENGINE_API int swmm_inlet_set_design(SWMM_Engine engine, int idx,
             custom_curve_kind = actual;
         }
     }
+
+    SWMM_InletDesign result{};
+    result.type = design->type;
+    result.throat = SWMM_THROAT_VERTICAL;
+    if (is_grate_kind(design->type)) {
+        result.grate_length = design->grate_length;
+        result.grate_width = design->grate_width;
+        result.grate_type = design->grate_type;
+        result.open_area = design->open_area;
+        result.splash_veloc = design->splash_veloc;
+    }
+    if (is_curb_kind(design->type)) {
+        result.curb_length = design->curb_length;
+        result.curb_height = design->curb_height;
+        result.throat = design->throat;
+    }
+    if (design->type == SWMM_INLET_SLOTTED) {
+        result.slot_length = design->slot_length;
+        result.slot_width = design->slot_width;
+    }
+    if (design->type == SWMM_INLET_CUSTOM) {
+        copy_str(design->curve_id, result.curve_id, sizeof(result.curve_id));
+        result.curve_kind = custom_curve_kind;
+    }
+    if (normalized)
+        *normalized = result;
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_inlet_set_design(SWMM_Engine engine, int idx,
+                                          const SWMM_InletDesign* design) {
+    CHECK_HANDLE(engine);
+    auto& ctx = to_engine(engine)->context();
+    CHECK_EDITABLE(ctx);
+    CHECK_INDEX(idx >= 0 && idx < ctx.inlets.count());
+    SWMM_InletDesign normalized{};
+    const int rc = swmm_inlet_validate_design(engine, design, &normalized);
+    if (rc != SWMM_OK)
+        return rc;
+    design = &normalized;
+    const int custom_curve_index =
+        design->type == SWMM_INLET_CUSTOM ? ctx.find_curve(design->curve_id) : -1;
+    const int custom_curve_kind = design->curve_kind;
 
     const auto ui = static_cast<std::size_t>(idx);
     auto& I = ctx.inlets;
@@ -892,7 +935,7 @@ SWMM_ENGINE_API int swmm_inlet_usage_get(SWMM_Engine engine, int usage_idx, SWMM
     out->design_idx = U.design_index[ur];
     out->capture_node_idx = U.node_index[ur];
     out->num_inlets = U.num_inlets[ur];
-    out->pct_clogged = (1.0 - U.clog_factor[ur]) * 100.0;
+    out->pct_clogged = U.pct_clogged[ur];
     out->flow_limit = U.flow_limit[ur];
     out->local_depress = U.local_depress[ur];
     out->local_width = U.local_width[ur];
@@ -900,8 +943,7 @@ SWMM_ENGINE_API int swmm_inlet_usage_get(SWMM_Engine engine, int usage_idx, SWMM
     return SWMM_OK;
 }
 
-SWMM_ENGINE_API int swmm_inlet_usage_set(SWMM_Engine engine, const SWMM_InletUsage* usage,
-                                         int* usage_idx) {
+SWMM_ENGINE_API int swmm_inlet_usage_validate(SWMM_Engine engine, const SWMM_InletUsage* usage) {
     CHECK_HANDLE(engine);
     if (!usage)
         return SWMM_ERR_BADPARAM;
@@ -932,6 +974,9 @@ SWMM_ENGINE_API int swmm_inlet_usage_set(SWMM_Engine engine, const SWMM_InletUsa
         return SWMM_ERR_BADPARAM;
     if (usage->num_inlets < 1)
         return SWMM_ERR_BADPARAM;
+    if (!std::isfinite(usage->pct_clogged) || !std::isfinite(usage->flow_limit) ||
+        !std::isfinite(usage->local_depress) || !std::isfinite(usage->local_width))
+        return SWMM_ERR_BADPARAM;
     if (usage->pct_clogged < 0.0 || usage->pct_clogged > 99.0)
         return SWMM_ERR_BADPARAM;
     if (usage->flow_limit < 0.0 || usage->local_depress < 0.0 || usage->local_width < 0.0)
@@ -943,6 +988,17 @@ SWMM_ENGINE_API int swmm_inlet_usage_set(SWMM_Engine engine, const SWMM_InletUsa
     const int host_link = openswmm::edit::ij_host_conduit(ctx, node_host ? 1 : 0, usage->host_idx);
     if (!openswmm::edit::ij_usage_shape_ok(ctx, usage->design_idx, host_link))
         return openswmm::ERR_INLET_USAGE_SHAPE;
+
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_inlet_usage_set(SWMM_Engine engine, const SWMM_InletUsage* usage,
+                                         int* usage_idx) {
+    const int status = swmm_inlet_usage_validate(engine, usage);
+    if (status != SWMM_OK)
+        return status;
+    auto& ctx = to_engine(engine)->context();
+    const bool node_host = usage->host_kind == SWMM_INLET_HOST_NODE;
 
     // At most one row per host: replace in place, else append.
     int row = node_host ? ctx.inlet_usages.find_by_node_host(usage->host_idx)
@@ -958,7 +1014,7 @@ SWMM_ENGINE_API int swmm_inlet_usage_set(SWMM_Engine engine, const SWMM_InletUsa
     U.node_index[ur] = usage->capture_node_idx;
     U.num_inlets[ur] = usage->num_inlets;
     U.placement[ur] = usage->placement;
-    U.clog_factor[ur] = 1.0 - usage->pct_clogged / 100.0;
+    U.pct_clogged[ur] = usage->pct_clogged;
     U.flow_limit[ur] = usage->flow_limit;
     U.local_depress[ur] = usage->local_depress;
     U.local_width[ur] = usage->local_width;
@@ -1064,6 +1120,103 @@ SWMM_ENGINE_API int swmm_lid_rename(SWMM_Engine engine, int idx, const char* new
 
     // lid_usage rows carry lid_index, not a name string — nothing else to fix.
     return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_lid_validate_type(SWMM_Engine engine, int idx, int type) {
+    CHECK_HANDLE(engine);
+    auto& ctx = to_engine(engine)->context();
+    CHECK_EDITABLE(ctx);
+    auto& controls = ctx.lid_controls;
+    CHECK_INDEX(idx >= 0 && idx < controls.count());
+    const char* code = lid_type_code(type);
+    if (!*code)
+        return SWMM_ERR_BADPARAM;
+    if (controls.lid_type[idx] == code)
+        return SWMM_OK;
+
+    const auto& usages = ctx.lid_usage.lid_index;
+    const auto& storages = ctx.node_subtypes.storages.lid;
+    const auto& laws = ctx.reactions.lid_laws;
+    if (std::find(usages.begin(), usages.end(), idx) != usages.end() ||
+        std::any_of(storages.begin(), storages.end(),
+                    [idx](const auto& s) { return s.control == idx; }) ||
+        ctx.reactions.lid_enabled(idx) ||
+        std::any_of(laws.begin(), laws.end(),
+                    [idx](const auto& law) { return law.control == idx; }) ||
+        (idx < static_cast<int>(controls.node_layers.size()) && !controls.node_layers[idx].empty()))
+        return SWMM_ERR_BADPARAM;
+
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_lid_set_type(SWMM_Engine engine, int idx, int type) {
+    const int result = swmm_lid_validate_type(engine, idx, type);
+    if (result != SWMM_OK)
+        return result;
+    to_engine(engine)->context().lid_controls.lid_type[idx] = lid_type_code(type);
+    return SWMM_OK;
+}
+
+static double* lid_extra(openswmm::LidControlStore& rows, int idx, int field) {
+    switch (field) {
+    case SWMM_LID_SURFACE_VEGETATION:
+        return &rows.surface[idx][1];
+    case SWMM_LID_SURFACE_SIDE_SLOPE:
+        return &rows.surface[idx][4];
+    case SWMM_LID_SOIL_SUCTION:
+        return &rows.soil[idx][6];
+    case SWMM_LID_STORAGE_CLOGGING:
+        return &rows.storage[idx][3];
+    case SWMM_LID_DRAIN_DELAY:
+        return &rows.drain[idx][3];
+    case SWMM_LID_DRAIN_OPEN:
+        return &rows.drain[idx][4];
+    case SWMM_LID_DRAIN_CLOSE:
+        return &rows.drain[idx][5];
+    case SWMM_LID_STORAGE_COVERED:
+        return &rows.storage[idx][4];
+    default:
+        return nullptr;
+    }
+}
+SWMM_ENGINE_API int swmm_lid_get_extra(SWMM_Engine engine, int idx, int field, double* value) {
+    CHECK_HANDLE(engine);
+    auto& rows = to_engine(engine)->context().lid_controls;
+    CHECK_INDEX(idx >= 0 && idx < rows.count());
+    const auto* stored = lid_extra(rows, idx, field);
+    if (!stored || !value)
+        return SWMM_ERR_BADPARAM;
+    *value = *stored;
+    return SWMM_OK;
+}
+SWMM_ENGINE_API int swmm_lid_set_extra(SWMM_Engine engine, int idx, int field, double value) {
+    CHECK_HANDLE(engine);
+    auto& ctx = to_engine(engine)->context();
+    CHECK_EDITABLE(ctx);
+    CHECK_INDEX(idx >= 0 && idx < ctx.lid_controls.count());
+    auto* stored = lid_extra(ctx.lid_controls, idx, field);
+    if (!stored || ctx.lid_controls.lid_type[idx] == "NODE" || !std::isfinite(value) || value < 0 ||
+        (field == SWMM_LID_SURFACE_VEGETATION && value >= 1) ||
+        (field == SWMM_LID_STORAGE_COVERED && value != 0 && value != 1))
+        return SWMM_ERR_BADPARAM;
+    const double previous = *stored;
+    *stored = value;
+    if (std::any_of(ctx.node_subtypes.storages.lid.begin(), ctx.node_subtypes.storages.lid.end(),
+                    [idx](const auto& cfg) { return cfg.control == idx; }) &&
+        !openswmm::lidnode::validateStack(openswmm::lidnode::layers(ctx, idx)).empty()) {
+        *stored = previous;
+        return SWMM_ERR_BADPARAM;
+    }
+    openswmm::lidnode::sync(ctx, idx);
+    return SWMM_OK;
+}
+SWMM_ENGINE_API const char* swmm_lid_get_drain_curve(SWMM_Engine engine, int idx) {
+    if (!engine)
+        return nullptr;
+    const auto& rows = to_engine(engine)->context().lid_controls;
+    if (idx < 0 || idx >= rows.count())
+        return nullptr;
+    return idx < static_cast<int>(rows.drain_curve.size()) ? rows.drain_curve[idx].c_str() : "";
 }
 
 // The surface/soil/storage layer parameters seed per-unit LID state at
@@ -1276,9 +1429,9 @@ SWMM_ENGINE_API int swmm_lid_set_removal(SWMM_Engine engine, int idx, int consti
     return SWMM_OK;
 }
 
-SWMM_ENGINE_API int swmm_lid_set_pavement(SWMM_Engine engine, int idx, double thick,
-                                          double void_ratio, double frac_imperv, double ksat,
-                                          double clog_factor, double regen_days) {
+static int set_pavement(SWMM_Engine engine, int idx, double thick, double void_ratio,
+                        double frac_imperv, double ksat, double clog_factor, double regen_days,
+                        const double* regen_degree) {
     CHECK_HANDLE(engine);
     auto& ctx = to_engine(engine)->context();
     if (ctx.state != openswmm::EngineState::BUILDING && ctx.state != openswmm::EngineState::OPENED)
@@ -1287,9 +1440,9 @@ SWMM_ENGINE_API int swmm_lid_set_pavement(SWMM_Engine engine, int idx, double th
     if (ctx.lid_controls.lid_type[idx] == "NODE")
         return SWMM_ERR_BADPARAM;
     if (thick < 0.0 || void_ratio < 0.0 || frac_imperv < 0.0 || frac_imperv > 1.0 || ksat < 0.0 ||
-        clog_factor < 0.0 || regen_days < 0.0)
+        clog_factor < 0.0 || regen_days < 0.0 ||
+        (regen_degree && !(*regen_degree >= 0.0 && *regen_degree <= 1.0)))
         return SWMM_ERR_BADPARAM;
-    // PAVEMENT layer: [0]=Thick, [1]=VoidRatio, [2]=FracImperv, [3]=Ksat, [4]=ClogFactor, [5]=RegenDays
     auto& p = ctx.lid_controls.pavement[static_cast<std::size_t>(idx)];
     const auto previous = p;
     p[0] = thick;
@@ -1298,6 +1451,8 @@ SWMM_ENGINE_API int swmm_lid_set_pavement(SWMM_Engine engine, int idx, double th
     p[3] = ksat;
     p[4] = clog_factor;
     p[5] = regen_days;
+    if (regen_degree)
+        p[6] = *regen_degree;
     if (std::any_of(ctx.node_subtypes.storages.lid.begin(), ctx.node_subtypes.storages.lid.end(),
                     [idx](const auto& cfg) { return cfg.control == idx; })) {
         if (!openswmm::lidnode::validateStack(openswmm::lidnode::layers(ctx, idx)).empty()) {
@@ -1307,6 +1462,21 @@ SWMM_ENGINE_API int swmm_lid_set_pavement(SWMM_Engine engine, int idx, double th
     }
     openswmm::lidnode::sync(ctx, idx);
     return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_lid_set_pavement(SWMM_Engine engine, int idx, double thick,
+                                          double void_ratio, double frac_imperv, double ksat,
+                                          double clog_factor, double regen_days) {
+    return set_pavement(engine, idx, thick, void_ratio, frac_imperv, ksat, clog_factor, regen_days,
+                        nullptr);
+}
+
+SWMM_ENGINE_API int swmm_lid_set_pavement_ex(SWMM_Engine engine, int idx, double thick,
+                                             double void_ratio, double frac_imperv, double ksat,
+                                             double clog_factor, double regen_days,
+                                             double regen_degree) {
+    return set_pavement(engine, idx, thick, void_ratio, frac_imperv, ksat, clog_factor, regen_days,
+                        &regen_degree);
 }
 
 SWMM_ENGINE_API int swmm_lid_set_drainmat(SWMM_Engine engine, int idx, double thick,
@@ -1438,6 +1608,14 @@ SWMM_ENGINE_API int swmm_lid_get_drain(SWMM_Engine engine, int idx, double* coef
 SWMM_ENGINE_API int swmm_lid_get_pavement(SWMM_Engine engine, int idx, double* thick,
                                           double* void_ratio, double* frac_imperv, double* ksat,
                                           double* clog_factor, double* regen_days) {
+    return swmm_lid_get_pavement_ex(engine, idx, thick, void_ratio, frac_imperv, ksat, clog_factor,
+                                    regen_days, nullptr);
+}
+
+SWMM_ENGINE_API int swmm_lid_get_pavement_ex(SWMM_Engine engine, int idx, double* thick,
+                                             double* void_ratio, double* frac_imperv, double* ksat,
+                                             double* clog_factor, double* regen_days,
+                                             double* regen_degree) {
     CHECK_HANDLE(engine);
     const auto& ctx = to_engine(engine)->context();
     CHECK_INDEX(idx >= 0 && idx < ctx.lid_controls.count());
@@ -1454,6 +1632,8 @@ SWMM_ENGINE_API int swmm_lid_get_pavement(SWMM_Engine engine, int idx, double* t
         *clog_factor = p[4];
     if (regen_days)
         *regen_days = p[5];
+    if (regen_degree)
+        *regen_degree = p[6];
     return SWMM_OK;
 }
 
@@ -1560,6 +1740,117 @@ SWMM_ENGINE_API int swmm_lid_usage_remove(SWMM_Engine engine, int usage_idx) {
     u.drain_to.erase(u.drain_to.begin() + ui);
     u.from_perv.erase(u.from_perv.begin() + ui);
     u.resize_wb(u.count());
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_lid_usage_get_record(SWMM_Engine engine, int row,
+                                              SWMM_LidUsageRecord* out) {
+    CHECK_HANDLE(engine);
+    if (!out)
+        return SWMM_ERR_BADPARAM;
+    const auto& u = to_engine(engine)->context().lid_usage;
+    CHECK_INDEX(row >= 0 && row < u.count());
+    const int status = swmm_lid_usage_get(engine, row, &out->subcatch_idx, &out->control_idx,
+                                          &out->number, &out->area, &out->width, &out->init_sat,
+                                          &out->from_imperv, &out->to_perv, &out->from_perv);
+    if (status != SWMM_OK)
+        return status;
+    out->report_file = u.rpt_file[row].original.c_str();
+    out->report_file_resolved = u.rpt_file[row].absolute.c_str();
+    out->drain_to = u.drain_to[row].c_str();
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_lid_usage_validate_record(SWMM_Engine engine,
+                                                   const SWMM_LidUsageRecord* row) {
+    CHECK_HANDLE(engine);
+    if (!row)
+        return SWMM_ERR_BADPARAM;
+    const auto& ctx = to_engine(engine)->context();
+    CHECK_EDITABLE(ctx);
+    CHECK_INDEX(row->subcatch_idx >= 0 && row->subcatch_idx < ctx.n_subcatches());
+    CHECK_INDEX(row->control_idx >= 0 && row->control_idx < ctx.lid_controls.count());
+    if (ctx.lid_controls.lid_type[row->control_idx] == "NODE")
+        return SWMM_ERR_BADPARAM;
+    for (double value : {row->area, row->width, row->init_sat, row->from_imperv, row->from_perv})
+        if (!std::isfinite(value))
+            return SWMM_ERR_BADPARAM;
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_lid_usage_replace_subcatch(SWMM_Engine engine, int subcatch_idx,
+                                                    const SWMM_LidUsageRecord* rows, int count) {
+    CHECK_HANDLE(engine);
+    auto& ctx = to_engine(engine)->context();
+    CHECK_EDITABLE(ctx);
+    CHECK_INDEX(subcatch_idx >= 0 && subcatch_idx < ctx.n_subcatches());
+    if (count < 0 || (count > 0 && !rows))
+        return SWMM_ERR_BADPARAM;
+    for (int i = 0; i < count; ++i) {
+        if (rows[i].subcatch_idx != subcatch_idx)
+            return SWMM_ERR_BADPARAM;
+        const int status = swmm_lid_usage_validate_record(engine, &rows[i]);
+        if (status != SWMM_OK)
+            return status;
+    }
+    // Build separately: even strings borrowed from the current store stay live until publication.
+    auto next = ctx.lid_usage;
+    int position = next.count();
+    for (int i = next.count() - 1; i >= 0; --i) {
+        if (next.subcatch_index[i] != subcatch_idx)
+            continue;
+        position = i;
+        const auto erase = [i](auto& v) {
+            if (i < static_cast<int>(v.size()))
+                v.erase(v.begin() + i);
+        };
+        erase(next.subcatch_index);
+        erase(next.lid_index);
+        erase(next.number);
+        erase(next.area);
+        erase(next.width);
+        erase(next.init_sat);
+        erase(next.from_imperv);
+        erase(next.to_perv);
+        erase(next.rpt_file);
+        erase(next.drain_to);
+        erase(next.from_perv);
+        erase(next.wb_inflow);
+        erase(next.wb_evap);
+        erase(next.wb_infil);
+        erase(next.wb_surf_flow);
+        erase(next.wb_drain_flow);
+        erase(next.wb_init_vol);
+        erase(next.wb_final_vol);
+    }
+    for (auto* v : {&next.wb_inflow, &next.wb_evap, &next.wb_infil, &next.wb_surf_flow,
+                    &next.wb_drain_flow, &next.wb_init_vol, &next.wb_final_vol})
+        v->resize(next.count(), 0.0);
+    for (int i = 0; i < count; ++i) {
+        const auto& r = rows[i];
+        const auto insert = [at = position + i](auto& v, auto value) {
+            v.insert(v.begin() + at, std::move(value));
+        };
+        openswmm::FilePathPair path;
+        path.original = r.report_file ? r.report_file : "";
+        path.absolute = r.report_file_resolved ? r.report_file_resolved : "";
+        insert(next.subcatch_index, subcatch_idx);
+        insert(next.lid_index, r.control_idx);
+        insert(next.number, r.number);
+        insert(next.area, r.area);
+        insert(next.width, r.width);
+        insert(next.init_sat, r.init_sat);
+        insert(next.from_imperv, r.from_imperv);
+        insert(next.to_perv, r.to_perv);
+        insert(next.rpt_file, std::move(path));
+        insert(next.drain_to,
+               std::string(r.drain_to && std::string(r.drain_to) != "*" ? r.drain_to : ""));
+        insert(next.from_perv, r.from_perv);
+        for (auto* v : {&next.wb_inflow, &next.wb_evap, &next.wb_infil, &next.wb_surf_flow,
+                        &next.wb_drain_flow, &next.wb_init_vol, &next.wb_final_vol})
+            insert(*v, 0.0);
+    }
+    ctx.lid_usage = std::move(next);
     return SWMM_OK;
 }
 

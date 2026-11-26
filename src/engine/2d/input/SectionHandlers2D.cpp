@@ -19,7 +19,9 @@
 #include "../../input/InputReader.hpp"
 #include "../../input/Tokenizer.hpp"
 #include "../../core/ErrorCodes.hpp"
+#include "../../core/charconv_compat.hpp"
 #include "../../core/NodeCoupling2D.hpp"
+#include "../../core/PerfTimers.hpp"
 #include "../../core/SimulationContext.hpp"
 
 #include <algorithm>
@@ -27,10 +29,18 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string_view>
+#include <system_error>
+#include <type_traits>
+
+#include <locale.h> // newlocale/uselocale, _create_locale
+#if defined(__APPLE__)
+#include <xlocale.h> // strtod_l
+#endif
 
 namespace openswmm::twoD {
 
@@ -57,65 +67,184 @@ bool iequals(std::string_view a, std::string_view b) {
     return true;
 }
 
-// Try to parse an integer; return -1 on failure
 /**
- * @brief Parse whole strtol base-10 token and narrow it to int.
- * @param[in] s Null-terminated numeric token storage.
- * @param[out] ok True iff at least one character parsed and no trailing bytes.
- * @return Narrowed strtol result even on failure; leading whitespace/sign accepted. No
- * errno/long/int range checks, so callers require int-representable input. Never returns a
- * guaranteed -1 sentinel.
- * @note No model mutation/allocation; empty/surplus/noninteger syntax reports ok=false.
+ * @brief strtod in the "C" locale whatever the process locale (mesh open plan §8 Q2: the 2D
+ * number path is locale-independent).
+ * @param[in] s NUL-terminated token.
+ * @param[out] end As std::strtod.
+ * @return As std::strtod under LC_NUMERIC "C". Falls back to std::strtod if the C locale
+ * object cannot be created.
  */
-int tryParseInt(const std::string& s, bool& ok) {
+double strtodCLocale(const char* s, char** end) noexcept {
+#if defined(_WIN32)
+    static const _locale_t loc = _create_locale(LC_NUMERIC, "C");
+    return loc ? _strtod_l(s, end, loc) : std::strtod(s, end);
+#elif defined(__APPLE__)
+    static const locale_t loc = newlocale(LC_NUMERIC_MASK, "C", nullptr);
+    return loc ? strtod_l(s, end, loc) : std::strtod(s, end);
+#else
+    // POSIX.2008 uselocale rather than glibc's strtod_l, which is declared
+    // only under _GNU_SOURCE. musl (Emscripten) is C-locale either way.
+    static const locale_t loc = newlocale(LC_NUMERIC_MASK, "C", nullptr);
+    if (loc == static_cast<locale_t>(0))
+        return std::strtod(s, end);
+    const locale_t previous = uselocale(loc);
+    const double v = std::strtod(s, end);
+    uselocale(previous);
+    return v;
+#endif
+}
+
+/**
+ * @brief NUL-terminated copy of a borrowed token for the C number parsers.
+ * @param[in] s Token bytes, embedded NULs included.
+ * @param[out] stack Holds the copy when it fits.
+ * @param[out] heap Holds it otherwise.
+ * @return The copy; valid while stack and heap are.
+ */
+const char* cTerminated(std::string_view s, char (&stack)[64], std::string& heap) {
+    if (s.size() < sizeof stack) {
+        std::memcpy(stack, s.data(), s.size());
+        stack[s.size()] = '\0';
+        return stack;
+    }
+    heap.assign(s);
+    return heap.c_str();
+}
+
+/**
+ * @brief Parse a whole base-10 integer token and narrow it to int.
+ * @param[in] s Token bytes.
+ * @param[out] ok True iff at least one character parsed and no bytes remain before a NUL.
+ * @return The value. `[+-]?D{1,9}` is read directly (it always fits an int, so this agrees with
+ * strtoll everywhere); every other token goes through strtoll on a NUL-terminated copy and is
+ * narrowed as before: leading whitespace/sign accepted, no errno/int range checks, and the
+ * value is returned even on failure. strtoll rather than strtol, so an out-of-range token
+ * narrows the same way where long is 32 bits (Windows) as where it is 64.
+ * @note No model mutation; empty/surplus/noninteger syntax reports ok=false.
+ */
+int tryParseInt(std::string_view s, bool& ok) {
+    const std::size_t sign = (!s.empty() && (s[0] == '+' || s[0] == '-')) ? 1 : 0;
+    const std::size_t digits = s.size() - sign;
+    if (digits >= 1 && digits <= 9) {
+        int v = 0;
+        std::size_t i = sign;
+        for (; i < s.size(); ++i) {
+            const unsigned d = static_cast<unsigned char>(s[i]) - unsigned{'0'};
+            if (d > 9)
+                break;
+            v = v * 10 + static_cast<int>(d);
+        }
+        if (i == s.size()) {
+            ok = true;
+            return s[0] == '-' ? -v : v;
+        }
+    }
+    char stack[64];
+    std::string heap;
+    const char* c = cTerminated(s, stack, heap);
     char* end = nullptr;
-    long val = std::strtol(s.c_str(), &end, 10);
-    ok = (end != s.c_str() && *end == '\0');
+    long long val = std::strtoll(c, &end, 10);
+    ok = (end != c && *end == '\0');
     return static_cast<int>(val);
 }
 
 /**
- * @brief Parse one whole strtod token without finite/errno/range policy.
- * @param[in] s Numeric token storage, leading whitespace/sign accepted.
- * @param[out] ok True iff at least one character parsed and all bytes consumed.
- * @return strtod result even on failure; NaN/Inf and underflow/overflow are not rejected here.
- * @note Caller applies physical/unit/sign/finite checks; no model mutation or allocation.
+ * @brief True for `-?D+(.D+)?([eE][+-]?D+)?`, a token strtod and std::from_chars read alike.
+ * @param[in] s Token bytes.
+ * @return False for anything else (a leading '+', a bare '.', hex, inf, nan, whitespace...).
  */
-double tryParseDouble(const std::string& s, bool& ok) {
+bool isPlainDecimal(std::string_view s) noexcept {
+    std::size_t i = 0;
+    const std::size_t n = s.size();
+    const auto run = [&] {
+        const std::size_t start = i;
+        while (i < n && static_cast<unsigned char>(s[i]) - unsigned{'0'} <= 9)
+            ++i;
+        return i > start;
+    };
+    if (i < n && s[i] == '-')
+        ++i;
+    if (!run())
+        return false;
+    if (i < n && s[i] == '.') {
+        ++i;
+        if (!run())
+            return false;
+    }
+    if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+        ++i;
+        if (i < n && (s[i] == '+' || s[i] == '-'))
+            ++i;
+        if (!run())
+            return false;
+    }
+    return i == n;
+}
+
+/**
+ * @brief Parse one whole floating-point token in the C locale, without finite/range policy.
+ * @param[in] s Token bytes.
+ * @param[out] ok True iff at least one character parsed and no bytes remain before a NUL.
+ * @return The value, even on failure. A plain decimal goes through openswmm::from_chars_double
+ * (std::from_chars, or C-locale strtod_l where the library lacks it); a range error there (1e400,
+ * 1e-400) and every other token use C-locale strtod, so the accepted syntax is strtod's: leading
+ * whitespace and '+', hex floats, inf/infinity/nan, overflow to inf, underflow to 0.
+ * @note Caller applies physical/unit/sign/finite checks; no model mutation.
+ */
+double tryParseDouble(std::string_view s, bool& ok) {
+    if (isPlainDecimal(s)) {
+        double v = 0.0;
+        const char* last = s.data() + s.size();
+        const auto r = openswmm::from_chars_double(s.data(), last, v);
+        if (r.ec == std::errc{} && r.ptr == last) {
+            ok = true;
+            return v;
+        }
+    }
+    char stack[64];
+    std::string heap;
+    const char* c = cTerminated(s, stack, heap);
     char* end = nullptr;
-    double val = std::strtod(s.c_str(), &end);
-    ok = (end != s.c_str() && *end == '\0');
+    double val = strtodCLocale(c, &end);
+    ok = (end != c && *end == '\0');
     return val;
 }
 
-// Find a vertex by tag name; returns index or -1
-/**
- * @brief Find first exact case-sensitive vertex tag in row order.
- * @param[in] mesh Stable vertex tag vector covering n_vertices.
- * @param[in] tag Exact desired tag, including empty/numeric strings.
- * @return Zero-based first match or -1; no index/cache/physical mutation or allocation.
- */
-int findVertexByTag(const MeshData& mesh, const std::string& tag) {
-    for (int i = 0; i < mesh.n_vertices(); ++i) {
-        if (mesh.vtag[i] == tag)
-            return i;
-    }
-    return -1;
+/// tryParseInt for an owned token (the whole string, as before).
+int tryParseInt(const std::string& s, bool& ok) {
+    return tryParseInt(std::string_view(s), ok);
 }
 
-// Find a triangle by tag name; returns index or -1
+/// tryParseDouble for an owned token (the whole string, as before).
+double tryParseDouble(const std::string& s, bool& ok) {
+    return tryParseDouble(std::string_view(s), ok);
+}
+
 /**
- * @brief Find first exact case-sensitive unified cell tag.
- * @param[in] mesh Stable cell tag vector covering n_triangles (including quads).
+ * @brief Find the first index carrying an exact case-sensitive tag.
+ * @param[in] tags Tag column (vtag, or tri_tag for unified cells) covering at least n entries.
+ * @param[in] n Live entries: n_vertices or n_triangles.
  * @param[in] tag Exact desired tag, including empty/numeric strings.
- * @return Zero-based first match or -1; no mutation/allocation.
+ * @param[in,out] index Optional per-section lookup, filled from the whole column on first use;
+ * null scans in row order. Without it a section of tag rows costs rows x n.
+ * @return Zero-based first match or -1.
  */
-int findTriangleByTag(const MeshData& mesh, const std::string& tag) {
-    for (int i = 0; i < mesh.n_triangles(); ++i) {
-        if (mesh.tri_tag[i] == tag)
-            return i;
+int findFirstTag(const InternedStrings& tags, int n, const std::string& tag, TagIndex* index) {
+    if (index == nullptr) {
+        for (int i = 0; i < n; ++i) {
+            if (tags[i] == tag)
+                return i;
+        }
+        return -1;
     }
-    return -1;
+    if (!index->built) {
+        for (int i = 0; i < n; ++i)
+            index->first.emplace(tags[i], i); // emplace keeps the first index per tag
+        index->built = true;
+    }
+    const auto it = index->first.find(tag);
+    return it == index->first.end() ? -1 : it->second;
 }
 
 /// Hard-error suffix for [2D_OPTIONS] keys retired with the CVODE/ARKODE
@@ -259,42 +388,58 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
             return "Unknown MOMENTUM_EQUATION: " + val +
                    " (expected LOCAL_INERTIAL|FULL_SWE|DIFFUSIVE_WAVE)";
     } else if (iequals(key, "CORIOLIS")) {
-        if (iequals(val, "OFF")) opts.coriolis = Coriolis2D::OFF;
-        else if (iequals(val, "LATITUDE")) opts.coriolis = Coriolis2D::LATITUDE;
-        else if (iequals(val, "CONSTANT_F")) opts.coriolis = Coriolis2D::CONSTANT_F;
-        else return "Invalid CORIOLIS (OFF|LATITUDE|CONSTANT_F)";
+        if (iequals(val, "OFF"))
+            opts.coriolis = Coriolis2D::OFF;
+        else if (iequals(val, "LATITUDE"))
+            opts.coriolis = Coriolis2D::LATITUDE;
+        else if (iequals(val, "CONSTANT_F"))
+            opts.coriolis = Coriolis2D::CONSTANT_F;
+        else
+            return "Invalid CORIOLIS (OFF|LATITUDE|CONSTANT_F)";
     } else if (iequals(key, "CORIOLIS_LATITUDE") || iequals(key, "CORIOLIS_F") ||
                iequals(key, "SMAGORINSKY_CS") || iequals(key, "EDDY_VISCOSITY_BACKGROUND") ||
                iequals(key, "MIXING_LENGTH_COEFFICIENT")) {
-        if (iequals(val, "UNSET") && (iequals(key, "CORIOLIS_LATITUDE") || iequals(key, "CORIOLIS_F"))) {
-            if (iequals(key, "CORIOLIS_LATITUDE")) opts.coriolis_latitude_set = false;
-            else opts.coriolis_f_set = false;
+        if (iequals(val, "UNSET") &&
+            (iequals(key, "CORIOLIS_LATITUDE") || iequals(key, "CORIOLIS_F"))) {
+            if (iequals(key, "CORIOLIS_LATITUDE"))
+                opts.coriolis_latitude_set = false;
+            else
+                opts.coriolis_f_set = false;
             return {};
         }
         const double x = tryParseDouble(val, ok);
-        if (!ok || !std::isfinite(x)) return "Invalid finite value for " + key;
+        if (!ok || !std::isfinite(x))
+            return "Invalid finite value for " + key;
         if (iequals(key, "CORIOLIS_LATITUDE")) {
-            if (x < -90 || x > 90) return "CORIOLIS_LATITUDE must be in [-90,90] degrees north";
+            if (x < -90 || x > 90)
+                return "CORIOLIS_LATITUDE must be in [-90,90] degrees north";
             opts.coriolis_latitude = x;
             opts.coriolis_latitude_set = true;
         } else if (iequals(key, "CORIOLIS_F")) {
             opts.coriolis_f = x;
             opts.coriolis_f_set = true;
         } else if (iequals(key, "SMAGORINSKY_CS")) {
-            if (x < 0) return "SMAGORINSKY_CS must be nonnegative";
+            if (x < 0)
+                return "SMAGORINSKY_CS must be nonnegative";
             opts.smagorinsky_cs = x;
         } else if (iequals(key, "EDDY_VISCOSITY_BACKGROUND")) {
-            if (x < 0) return "EDDY_VISCOSITY_BACKGROUND must be nonnegative";
+            if (x < 0)
+                return "EDDY_VISCOSITY_BACKGROUND must be nonnegative";
             opts.eddy_viscosity_background = x;
         } else {
-            if (x < 0) return "MIXING_LENGTH_COEFFICIENT must be nonnegative";
+            if (x < 0)
+                return "MIXING_LENGTH_COEFFICIENT must be nonnegative";
             opts.mixing_length_coefficient = x;
         }
     } else if (iequals(key, "TURBULENCE_MODEL")) {
-        if (iequals(val, "NONE")) opts.turbulence = Turbulence2D::NONE;
-        else if (iequals(val, "SMAGORINSKY")) opts.turbulence = Turbulence2D::SMAGORINSKY;
-        else if (iequals(val, "MIXING_LENGTH")) opts.turbulence = Turbulence2D::MIXING_LENGTH;
-        else return "Invalid TURBULENCE_MODEL (NONE|SMAGORINSKY|MIXING_LENGTH)";
+        if (iequals(val, "NONE"))
+            opts.turbulence = Turbulence2D::NONE;
+        else if (iequals(val, "SMAGORINSKY"))
+            opts.turbulence = Turbulence2D::SMAGORINSKY;
+        else if (iequals(val, "MIXING_LENGTH"))
+            opts.turbulence = Turbulence2D::MIXING_LENGTH;
+        else
+            return "Invalid TURBULENCE_MODEL (NONE|SMAGORINSKY|MIXING_LENGTH)";
     } else if (iequals(key, "FRONT_REBUILD")) {
         if (iequals(val, "AUTO"))
             opts.front_rebuild = -1;
@@ -436,8 +581,13 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
             opts.backend = Backend2D::HIP;
         else if (iequals(val, "SYCL"))
             opts.backend = Backend2D::SYCL;
+        else if (iequals(val, "METAL"))
+            opts.backend = Backend2D::METAL;
+        else if (iequals(val, "WEBGPU"))
+            opts.backend = Backend2D::WEBGPU;
         else
-            return "Unknown BACKEND: " + val + " (expected AUTO|CPU|OMP|CUDA|HIP|SYCL)";
+            return "Unknown BACKEND: " + val +
+                   " (expected AUTO|CPU|OMP|CUDA|HIP|SYCL|METAL|WEBGPU)";
     } else if (iequals(key, "OUTPUT_PRECISION")) {
         if (iequals(val, "FLOAT32") || iequals(val, "F32") || iequals(val, "SINGLE"))
             opts.output_precision = OutputPrecision2D::FLOAT32;
@@ -677,8 +827,13 @@ std::span<const char* const> current2DOptionKeys() {
         "OUTPUT_FILE",
         "INTEGRATOR",
         "MOMENTUM_EQUATION",
-        "CORIOLIS", "CORIOLIS_LATITUDE", "CORIOLIS_F",
-        "TURBULENCE_MODEL", "SMAGORINSKY_CS", "EDDY_VISCOSITY_BACKGROUND", "MIXING_LENGTH_COEFFICIENT",
+        "CORIOLIS",
+        "CORIOLIS_LATITUDE",
+        "CORIOLIS_F",
+        "TURBULENCE_MODEL",
+        "SMAGORINSKY_CS",
+        "EDDY_VISCOSITY_BACKGROUND",
+        "MIXING_LENGTH_COEFFICIENT",
         "RECONSTRUCTION_ORDER",
         "FRONT_REBUILD",
         "THETA",
@@ -822,16 +977,24 @@ std::string format2DOptionValue(const SolverOptions2D& opts, const std::string& 
         return "LOCAL_INERTIAL";
     }
     if (iequals(key, "CORIOLIS"))
-        return opts.coriolis == Coriolis2D::LATITUDE ? "LATITUDE" :
-               opts.coriolis == Coriolis2D::CONSTANT_F ? "CONSTANT_F" : "OFF";
-    auto exact = [](double x) { char value[32]; std::snprintf(value,sizeof value,"%.17g",x);return std::string(value); };
+        return opts.coriolis == Coriolis2D::LATITUDE     ? "LATITUDE"
+               : opts.coriolis == Coriolis2D::CONSTANT_F ? "CONSTANT_F"
+                                                         : "OFF";
+    auto exact = [](double x) {
+        char value[32];
+        std::snprintf(value, sizeof value, "%.17g", x);
+        return std::string(value);
+    };
     if (iequals(key, "CORIOLIS_LATITUDE"))
         return opts.coriolis_latitude_set ? exact(opts.coriolis_latitude) : "UNSET";
     if (iequals(key, "CORIOLIS_F"))
         return opts.coriolis_f_set ? exact(opts.coriolis_f) : "UNSET";
-    if (iequals(key, "SMAGORINSKY_CS")) return exact(opts.smagorinsky_cs);
-    if (iequals(key, "EDDY_VISCOSITY_BACKGROUND")) return exact(opts.eddy_viscosity_background);
-    if (iequals(key, "MIXING_LENGTH_COEFFICIENT")) return exact(opts.mixing_length_coefficient);
+    if (iequals(key, "SMAGORINSKY_CS"))
+        return exact(opts.smagorinsky_cs);
+    if (iequals(key, "EDDY_VISCOSITY_BACKGROUND"))
+        return exact(opts.eddy_viscosity_background);
+    if (iequals(key, "MIXING_LENGTH_COEFFICIENT"))
+        return exact(opts.mixing_length_coefficient);
     if (iequals(key, "TURBULENCE_MODEL"))
         return turbulenceName(opts.turbulence);
     if (iequals(key, "RECONSTRUCTION_ORDER"))
@@ -886,6 +1049,10 @@ std::string format2DOptionValue(const SolverOptions2D& opts, const std::string& 
             return "HIP";
         case Backend2D::SYCL:
             return "SYCL";
+        case Backend2D::METAL:
+            return "METAL";
+        case Backend2D::WEBGPU:
+            return "WEBGPU";
         case Backend2D::AUTO:
             break;
         }
@@ -1004,7 +1171,13 @@ std::string format2DOptionValueEx(const SolverOptions2D& opts, const Infil2D* in
  * helpers accept full strtod/strtol syntax without general finite/range/errno checks; deferred
  * model validation remains necessary.
  */
-std::string parse2DVertexLine(const std::vector<std::string>& tokens, MeshData& mesh) {
+namespace {
+
+/// parse2DVertexLine over owned (std::string) or borrowed (std::string_view) tokens. With
+/// `at` >= 0 the row goes into that existing vertex slot instead of being appended (the
+/// section handler sizes the arrays once per section).
+template <class Tokens>
+std::string parseVertexRow(const Tokens& tokens, MeshData& mesh, int at = -1) {
     if (tokens.size() < 3)
         return "Expected X Y Z [TAG]";
 
@@ -1023,16 +1196,23 @@ std::string parse2DVertexLine(const std::vector<std::string>& tokens, MeshData& 
 
     std::string tag;
     if (tokens.size() >= 4)
-        tag = tokens[3];
+        tag = std::string(tokens[3]);
 
-    int idx = mesh.n_vertices();
-    mesh.resize_vertices(idx + 1);
+    const int idx = at >= 0 ? at : mesh.n_vertices();
+    if (at < 0)
+        mesh.resize_vertices(idx + 1);
     mesh.vx[idx] = x;
     mesh.vy[idx] = y;
     mesh.vz[idx] = z;
-    mesh.vtag[idx] = tag;
+    mesh.vtag.set(idx, tag);
 
     return {};
+}
+
+} // namespace
+
+std::string parse2DVertexLine(const std::vector<std::string>& tokens, MeshData& mesh) {
+    return parseVertexRow(tokens, mesh);
 }
 
 /**
@@ -1045,7 +1225,11 @@ std::string parse2DVertexLine(const std::vector<std::string>& tokens, MeshData& 
  * helpers accept full strtod/strtol syntax without general finite/range/errno checks; deferred
  * model validation remains necessary.
  */
-std::string parse2DTriangleLine(const std::vector<std::string>& tokens, MeshData& mesh) {
+namespace {
+
+/// parse2DTriangleLine over owned or borrowed tokens; `at` as parseVertexRow.
+template <class Tokens>
+std::string parseTriangleRow(const Tokens& tokens, MeshData& mesh, int at = -1) {
     if (tokens.size() < 4)
         return "Expected V1 V2 V3 MANNINGS_N [INIT_DEPTH] [TAG]";
 
@@ -1081,26 +1265,33 @@ std::string parse2DTriangleLine(const std::vector<std::string>& tokens, MeshData
                 return "Invalid INIT_DEPTH (must be >= 0)";
             init_depth = d;
             if (tokens.size() >= 6)
-                tag = tokens[5];
+                tag = std::string(tokens[5]);
         } else {
-            tag = tokens[4];
+            tag = std::string(tokens[4]);
         }
     }
 
-    int idx = mesh.n_triangles();
+    const int idx = at >= 0 ? at : mesh.n_triangles();
     // Cell index contract: triangles first, then quads (2D_TRI_QUAD_MESH_PLAN
     // §2.4). A triangle row arriving after a quad row would renumber every
     // cell-addressed section behind it.
     if (idx > 0 && mesh.cell_vertex_count(idx - 1) == 4)
         return "[2D_TRIANGLES] rows must precede all [2D_QUADS] rows "
                "(cells are numbered triangles first, then quads)";
-    mesh.resize_triangles(idx + 1);
+    if (at < 0)
+        mesh.resize_triangles(idx + 1);
     mesh.set_triangle(idx, v0, v1, v2);
     mesh.mannings_n[idx] = n;
     mesh.tri_init_depth[idx] = init_depth;
-    mesh.tri_tag[idx] = tag;
+    mesh.tri_tag.set(idx, tag);
 
     return {};
+}
+
+} // namespace
+
+std::string parse2DTriangleLine(const std::vector<std::string>& tokens, MeshData& mesh) {
+    return parseTriangleRow(tokens, mesh);
 }
 
 // [2D_QUADS] — convex quadrilateral cells, appended AFTER every triangle:
@@ -1122,7 +1313,11 @@ std::string parse2DTriangleLine(const std::vector<std::string>& tokens, MeshData
  * Numeric helpers accept full strtod/strtol syntax without general finite/range/errno checks;
  * deferred model validation remains necessary.
  */
-std::string parse2DQuadLine(const std::vector<std::string>& tokens, MeshData& mesh) {
+namespace {
+
+/// parse2DQuadLine over owned or borrowed tokens; `at` as parseVertexRow.
+template <class Tokens>
+std::string parseQuadRow(const Tokens& tokens, MeshData& mesh, int at = -1) {
     if (tokens.size() < 5)
         return "Expected V1 V2 V3 V4 MANNINGS_N [INIT_DEPTH] [TAG]";
 
@@ -1148,20 +1343,27 @@ std::string parse2DQuadLine(const std::vector<std::string>& tokens, MeshData& me
                 return "Invalid INIT_DEPTH (must be >= 0)";
             init_depth = d;
             if (tokens.size() >= 7)
-                tag = tokens[6];
+                tag = std::string(tokens[6]);
         } else {
-            tag = tokens[5];
+            tag = std::string(tokens[5]);
         }
     }
 
-    int idx = mesh.n_triangles();
-    mesh.resize_triangles(idx + 1);
+    const int idx = at >= 0 ? at : mesh.n_triangles();
+    if (at < 0)
+        mesh.resize_triangles(idx + 1);
     mesh.set_quad(idx, v[0], v[1], v[2], v[3]);
     mesh.mannings_n[idx] = n;
     mesh.tri_init_depth[idx] = init_depth;
-    mesh.tri_tag[idx] = tag;
+    mesh.tri_tag.set(idx, tag);
 
     return {};
+}
+
+} // namespace
+
+std::string parse2DQuadLine(const std::vector<std::string>& tokens, MeshData& mesh) {
+    return parseQuadRow(tokens, mesh);
 }
 
 // [2D_INITIAL_VELOCITY] — optional per-triangle initial velocity (m/s):
@@ -1192,8 +1394,49 @@ std::string parse2DInitialVelocityLine(const std::vector<std::string>& tokens, M
     if (!ok)
         return "Invalid V value";
 
-    mesh.tri_init_u[tri] = u;
-    mesh.tri_init_v[tri] = v;
+    mesh.tri_init_u.set(tri, u);
+    mesh.tri_init_v.set(tri, v);
+    return {};
+}
+
+// [2D_INITIAL_HGL] — optional initial water-surface elevation (mesh length
+// units, [2D_VERTICES] Z datum):
+//   CELL  HGL      (CELL = zero-based cell index, or * for every cell)
+// An alternative to the [2D_TRIANGLES]/[2D_QUADS] INIT_DEPTH column: a cell
+// with an HGL ignores its INIT_DEPTH. Rows apply in file order (last wins).
+// The depth is resolved, and clamped at the cell invert, at initialize.
+/**
+ * @details `*` assigns every cell currently loaded; otherwise CELL is a zero-based unified cell
+ * index already present. HGL must be finite and may lie below the bed (the cell then starts
+ * dry). Surplus tokens ignored. No allocation/physics/clock update; serial edit.
+ */
+std::string parse2DInitialHglLine(const std::vector<std::string>& tokens, MeshData& mesh) {
+    if (tokens.size() < 2)
+        return "Expected CELL HGL";
+
+    bool ok = false;
+    const double hgl = tryParseDouble(tokens[1], ok);
+    if (!ok || !std::isfinite(hgl))
+        return "Invalid HGL value";
+
+    // Rows address cells already loaded. With none yet (section ahead of the
+    // cells, or a [2D_MESH_FILE] mesh, which loads after the .inp), say where
+    // the section belongs rather than reporting a bad index; a `*` row would
+    // otherwise silently assign nothing.
+    if (mesh.n_triangles() == 0)
+        return "[2D_INITIAL_HGL] must follow the [2D_TRIANGLES]/[2D_QUADS] cells; with a "
+               "[2D_MESH_FILE], put it in the mesh file";
+
+    if (tokens[0] == "*") {
+        mesh.tri_init_hgl.fill(hgl);
+        return {};
+    }
+
+    const int cell = tryParseInt(tokens[0], ok);
+    if (!ok || cell < 0 || cell >= mesh.n_triangles())
+        return "Invalid cell index: " + tokens[0];
+
+    mesh.tri_init_hgl.set(cell, hgl);
     return {};
 }
 
@@ -1205,7 +1448,8 @@ std::string parse2DInitialVelocityLine(const std::vector<std::string>& tokens, M
  * yet; surplus ignored. Name allocation can throw; exclusive edit access, later
  * resolution/scaling required.
  */
-std::string parse2DVertexNodeMapLine(const std::vector<std::string>& tokens, MeshData& mesh) {
+std::string parse2DVertexNodeMapLine(const std::vector<std::string>& tokens, MeshData& mesh,
+                                     TagIndex* tag_index) {
     if (tokens.size() < 2)
         return "Expected VERTEX_INDEX_OR_TAG SWMM_NODE_NAME [CD] [AREA]";
 
@@ -1218,7 +1462,7 @@ std::string parse2DVertexNodeMapLine(const std::vector<std::string>& tokens, Mes
     if (ok && (vidx < 0 || vidx >= mesh.n_vertices()))
         ok = false; // numeric but not a valid index — treat as a tag
     if (!ok) {
-        vidx = findVertexByTag(mesh, tokens[0]);
+        vidx = findFirstTag(mesh.vtag, mesh.n_vertices(), tokens[0], tag_index);
         if (vidx < 0)
             return "Unknown vertex index or tag: " + tokens[0];
     }
@@ -1226,7 +1470,7 @@ std::string parse2DVertexNodeMapLine(const std::vector<std::string>& tokens, Mes
     if (vidx < 0 || vidx >= mesh.n_vertices())
         return "Vertex index out of range: " + tokens[0];
 
-    mesh.vert_coupled_node_name[vidx] = tokens[1];
+    mesh.vert_coupled_node_name.set(vidx, tokens[1]);
 
     // Optional discharge coefficient
     if (tokens.size() >= 3) {
@@ -1258,7 +1502,8 @@ std::string parse2DVertexNodeMapLine(const std::vector<std::string>& tokens, Mes
  * runtime owner rebuild or physics/calendar advance; exclusive authoring access and prepared
  * per-cell arrays required.
  */
-std::string parse2DTriangleNodeMapLine(const std::vector<std::string>& tokens, MeshData& mesh) {
+std::string parse2DTriangleNodeMapLine(const std::vector<std::string>& tokens, MeshData& mesh,
+                                       TagIndex* tag_index) {
     if (tokens.size() < 2)
         return "Expected TRIANGLE_INDEX_OR_TAG SWMM_NODE_NAME [CD] [AREA]";
 
@@ -1270,7 +1515,7 @@ std::string parse2DTriangleNodeMapLine(const std::vector<std::string>& tokens, M
     if (ok && (tidx < 0 || tidx >= mesh.n_triangles()))
         ok = false; // numeric but not a valid index — treat as a tag
     if (!ok) {
-        tidx = findTriangleByTag(mesh, tokens[0]);
+        tidx = findFirstTag(mesh.tri_tag, mesh.n_triangles(), tokens[0], tag_index);
         if (tidx < 0)
             return "Unknown triangle index or tag: " + tokens[0];
     }
@@ -1306,7 +1551,7 @@ std::string parse2DTriangleNodeMapLine(const std::vector<std::string>& tokens, M
     // the GeoPackage writer above all — read these arrays, so leaving them
     // to SurfaceRouter2D::initialize would drop couplings on an
     // opened-but-not-initialized model.
-    mesh.tri_coupled_node_name[tidx] = row.node_name;
+    mesh.tri_coupled_node_name.set(tidx, row.node_name);
     mesh.tri_coupling_cd[tidx] = row.cd;
     mesh.tri_coupling_area[tidx] = row.area;
 
@@ -1324,8 +1569,41 @@ namespace {
 
 using LineParser = std::function<std::string(const std::vector<std::string>&)>;
 
+/// A section handler over owned lines (InputReader) or over views into a reader's buffer (the
+/// [2D_MESH_FILE] sidecar loader). The std::string form is input::SectionHandler.
+template <class Line>
+using HandlerOf = std::function<void(openswmm::SimulationContext&, const std::vector<Line>&)>;
+
+/**
+ * @brief Tokenize and parse a section's rows, stopping at the first returned diagnostic.
+ * @param[in] lp Row parser called per nonempty tokenized line.
+ * @param[in,out] ctx Receives error code 5 and "[2D] <reason> — line: <raw>" on the first
+ * diagnostic; rows accepted before it are kept.
+ * @param[in] lines Section lines, owned strings or borrowed views.
+ */
+template <class Line>
+void parseRows(const LineParser& lp, openswmm::SimulationContext& ctx,
+               const std::vector<Line>& lines) {
+    for (const auto& raw : lines) {
+        auto tokens = openswmm::input::Tokenizer::tokenize(raw);
+        if (tokens.empty())
+            continue;
+        std::string err = lp(tokens);
+        if (!err.empty()) {
+            // 5 = public SWMM_ERR_PARSE. Must be non-zero so InputReader
+            // (which gates success on ctx.error_code == 0) treats the
+            // section as failed; previously this was 1 (SWMM_ERR_NOMEM),
+            // so every 2D section parse error surfaced as "Out of memory".
+            ctx.error_code = 5;
+            ctx.error_message = "[2D] " + err + " — line: " + std::string(raw);
+            return;
+        }
+    }
+}
+
 /**
  * @brief Create a raw-section callback retaining an owned nonempty row parser.
+ * @tparam Line std::string (the default, an input::SectionHandler) or std::string_view.
  * @param[in] line_parser Row parser called per nonempty tokenized line, captures its own stable
  * targets.
  * @return Callable mutating passed context error code5/message on first returned diagnostic,
@@ -1333,23 +1611,138 @@ using LineParser = std::function<std::string(const std::vector<std::string>&)>;
  * reset/rollback/physics or clock advance; captured authoring targets must outlive handler,
  * callbacks execute serially.
  */
-input::SectionHandler makeSectionHandler(LineParser line_parser) {
+template <class Line = std::string> HandlerOf<Line> makeSectionHandler(LineParser line_parser) {
     return [lp = std::move(line_parser)](openswmm::SimulationContext& ctx,
-                                         const std::vector<std::string>& lines) {
-        for (const auto& raw : lines) {
-            auto tokens = openswmm::input::Tokenizer::tokenize(raw);
-            if (tokens.empty())
-                continue;
-            std::string err = lp(tokens);
-            if (!err.empty()) {
-                // 5 = public SWMM_ERR_PARSE. Must be non-zero so InputReader
-                // (which gates success on ctx.error_code == 0) treats the
-                // section as failed; previously this was 1 (SWMM_ERR_NOMEM),
-                // so every 2D section parse error surfaced as "Out of memory".
+                                         const std::vector<Line>& lines) {
+        parseRows(lp, ctx, lines);
+    };
+}
+
+using TagIndexedLineParser = std::function<std::string(const std::vector<std::string>&, TagIndex&)>;
+
+/**
+ * @brief makeSectionHandler for the node-map sections, with one TagIndex per section occurrence.
+ * @param[in] line_parser Row parser that resolves tags through the index it is given.
+ * @return Callable with makeSectionHandler's error behaviour. The index lives for one call, one
+ * section occurrence, so vertices or cells read by a later repeated header are never missed.
+ */
+template <class Line = std::string>
+HandlerOf<Line> makeTagIndexedSectionHandler(TagIndexedLineParser line_parser) {
+    return [lp = std::move(line_parser)](openswmm::SimulationContext& ctx,
+                                         const std::vector<Line>& lines) {
+        TagIndex index;
+        parseRows(
+            [&lp, &index](const std::vector<std::string>& tokens) { return lp(tokens, index); },
+            ctx, lines);
+    };
+}
+
+/// The three mesh-row sections.
+enum class MeshRows { Vertices, Triangles, Quads };
+
+/**
+ * @brief Split a row into its space/tab-separated fields, in one pass.
+ * @param[in] row A row with no '"', ',' or ';'. For such a row this is what
+ * Tokenizer::tokenize_views_into returns (its comment strip and CSV rules have nothing to act
+ * on), without their two extra passes over the row.
+ * @param[out] fields Cleared, then the fields as views into row.
+ */
+void splitPlainFields(std::string_view row, std::vector<std::string_view>& fields) {
+    fields.clear();
+    const std::size_t n = row.size();
+    std::size_t i = 0;
+    while (i < n) {
+        while (i < n && (row[i] == ' ' || row[i] == '\t'))
+            ++i;
+        const std::size_t start = i;
+        while (i < n && row[i] != ' ' && row[i] != '\t')
+            ++i;
+        if (i > start)
+            fields.push_back(row.substr(start, i - start));
+    }
+}
+
+/// One mesh row through its parser into an existing slot; tokens are owned strings or views.
+template <class Tokens>
+std::string parseMeshRow(MeshRows kind, const Tokens& tokens, MeshData& mesh, int at) {
+    switch (kind) {
+    case MeshRows::Vertices:
+        return parseVertexRow(tokens, mesh, at);
+    case MeshRows::Triangles:
+        return parseTriangleRow(tokens, mesh, at);
+    case MeshRows::Quads:
+        break;
+    }
+    return parseQuadRow(tokens, mesh, at);
+}
+
+/**
+ * @brief Section handler for [2D_VERTICES], [2D_TRIANGLES] or [2D_QUADS].
+ * @param[in,out] mesh Mesh the rows append to; must outlive the handler.
+ * @param[in] kind Which of the three sections.
+ * @return A callable with makeSectionHandler's error behaviour. It sizes the arrays once for
+ * the whole section (existing rows plus every line, comment lines included), parses each row
+ * into the next slot, and trims the arrays to the rows parsed -- also after an error row, and if
+ * anything throws -- so the result is what row-by-row appends gave. The reserve before it grows
+ * capacity geometrically (MeshData::grow_capacity), which keeps repeated headers and sidecar rows
+ * after inline rows linear. The view form (the sidecar loader) splits a row with no quote, comma
+ * or ';' with splitPlainFields, which splits such rows exactly as Tokenizer::tokenize does; every
+ * other row (comment rows included) goes through Tokenizer::tokenize as before. No per-row
+ * std::function either way.
+ */
+template <class Line = std::string>
+HandlerOf<Line> makeMeshRowsHandler(MeshData& mesh, MeshRows kind) {
+    return [&mesh, kind](openswmm::SimulationContext& ctx, const std::vector<Line>& lines) {
+        const bool vertices = kind == MeshRows::Vertices;
+        const int first = vertices ? mesh.n_vertices() : mesh.n_triangles();
+        const int room = first + static_cast<int>(lines.size());
+        // One resize for the whole section (every line could be a row), then
+        // back down to the rows actually parsed -- on an error row too, and if
+        // anything throws -- so the arrays end as row-by-row appends left them.
+        if (vertices) {
+            mesh.reserve_vertices(room);
+            mesh.resize_vertices(room);
+        } else {
+            mesh.reserve_triangles(room);
+            mesh.resize_triangles(room);
+        }
+        int next = first;
+        struct Trim {
+            MeshData& mesh;
+            bool vertices;
+            const int& next;
+            ~Trim() {
+                if (vertices)
+                    mesh.resize_vertices(next);
+                else
+                    mesh.resize_triangles(next);
+            }
+        } trim{mesh, vertices, next};
+
+        std::vector<std::string_view> views;
+        for (const auto& line : lines) {
+            const std::string_view raw = line;
+            bool plain = false; // views only: owned lines come from InputReader as before
+            if constexpr (std::is_same_v<Line, std::string_view>)
+                plain = raw.find_first_of("\",;") == std::string_view::npos;
+            std::string err;
+            if (plain) {
+                splitPlainFields(raw, views);
+                if (views.empty())
+                    continue;
+                err = parseMeshRow(kind, views, mesh, next);
+            } else {
+                const auto tokens = openswmm::input::Tokenizer::tokenize(raw);
+                if (tokens.empty())
+                    continue;
+                err = parseMeshRow(kind, tokens, mesh, next);
+            }
+            if (!err.empty()) { // as parseRows
                 ctx.error_code = 5;
-                ctx.error_message = "[2D] " + err + " — line: " + raw;
+                ctx.error_message = "[2D] " + err + " — line: " + std::string(raw);
                 return;
             }
+            ++next;
         }
     };
 }
@@ -1876,24 +2269,31 @@ void register2DSections(MeshData& mesh, SolverOptions2D& options,
                         std::vector<SurfaceRouter2D::PendingInitialBedQualityRow>& pending_ibq_rows,
                         std::vector<SurfaceRouter2D::PendingBoundaryQualityRow>& pending_bq_rows,
                         input::SectionRegistry& registry) {
+    // The sections with a token parser take line views, as in the [2D_MESH_FILE]
+    // registry below: InputReader::read_text hands them out without a
+    // std::string per line. 2D_OPTIONS (it warns through ctx), 2D_MESH_FILE
+    // (it reads the raw line) and the infiltration sections (they reach their
+    // store through ctx) keep string handlers.
+
     // S1/S2: initial surface species concentration. Main .inp only in this
     // round — the .2dm sidecar's mini-registry does not carry it (recorded).
-    registry.register_custom(
-        "2D_INITIAL_QUALITY",
-        makeSectionHandler([&pending_iq_rows](const std::vector<std::string>& tokens) {
-            return parse2DInitialQualityLine(tokens, pending_iq_rows);
-        }));
-    registry.register_custom(
-        "2D_INITIAL_BED_QUALITY",
-        makeSectionHandler([&pending_ibq_rows](const std::vector<std::string>& tokens) {
-            return parse2DInitialBedQualityLine(tokens, pending_ibq_rows);
-        }));
+    registry.register_custom_views(
+        "2D_INITIAL_QUALITY", makeSectionHandler<std::string_view>(
+                                  [&pending_iq_rows](const std::vector<std::string>& tokens) {
+                                      return parse2DInitialQualityLine(tokens, pending_iq_rows);
+                                  }));
+    registry.register_custom_views("2D_INITIAL_BED_QUALITY",
+                                   makeSectionHandler<std::string_view>(
+                                       [&pending_ibq_rows](const std::vector<std::string>& tokens) {
+                                           return parse2DInitialBedQualityLine(tokens,
+                                                                               pending_ibq_rows);
+                                       }));
     // S2: inflow concentration on a non-WALL boundary edge. Main .inp only.
-    registry.register_custom(
-        "2D_BOUNDARY_QUALITY",
-        makeSectionHandler([&pending_bq_rows](const std::vector<std::string>& tokens) {
-            return parse2DBoundaryQualityLine(tokens, pending_bq_rows);
-        }));
+    registry.register_custom_views(
+        "2D_BOUNDARY_QUALITY", makeSectionHandler<std::string_view>(
+                                   [&pending_bq_rows](const std::vector<std::string>& tokens) {
+                                       return parse2DBoundaryQualityLine(tokens, pending_bq_rows);
+                                   }));
 
     // Full-form handler (not makeSectionHandler): parse2DOptionsLine needs
     // ctx.warnings so retired CVODE-era keys warn-and-ignore on file load.
@@ -1912,52 +2312,56 @@ void register2DSections(MeshData& mesh, SolverOptions2D& options,
         }
     });
 
-    registry.register_custom("2D_VERTICES",
-                             makeSectionHandler([&mesh](const std::vector<std::string>& tokens) {
-                                 return parse2DVertexLine(tokens, mesh);
-                             }));
+    registry.register_custom_views("2D_VERTICES",
+                                   makeMeshRowsHandler<std::string_view>(mesh, MeshRows::Vertices));
 
-    registry.register_custom("2D_TRIANGLES",
-                             makeSectionHandler([&mesh](const std::vector<std::string>& tokens) {
-                                 return parse2DTriangleLine(tokens, mesh);
-                             }));
+    registry.register_custom_views(
+        "2D_TRIANGLES", makeMeshRowsHandler<std::string_view>(mesh, MeshRows::Triangles));
 
-    registry.register_custom("2D_QUADS",
-                             makeSectionHandler([&mesh](const std::vector<std::string>& tokens) {
-                                 return parse2DQuadLine(tokens, mesh);
-                             }));
+    registry.register_custom_views("2D_QUADS",
+                                   makeMeshRowsHandler<std::string_view>(mesh, MeshRows::Quads));
 
-    registry.register_custom("2D_INITIAL_VELOCITY",
-                             makeSectionHandler([&mesh](const std::vector<std::string>& tokens) {
-                                 return parse2DInitialVelocityLine(tokens, mesh);
-                             }));
+    registry.register_custom_views(
+        "2D_INITIAL_VELOCITY",
+        makeSectionHandler<std::string_view>([&mesh](const std::vector<std::string>& tokens) {
+            return parse2DInitialVelocityLine(tokens, mesh);
+        }));
 
-    registry.register_custom("2D_VERTEX_NODE_MAP",
-                             makeSectionHandler([&mesh](const std::vector<std::string>& tokens) {
-                                 return parse2DVertexNodeMapLine(tokens, mesh);
-                             }));
+    registry.register_custom_views(
+        "2D_INITIAL_HGL",
+        makeSectionHandler<std::string_view>([&mesh](const std::vector<std::string>& tokens) {
+            return parse2DInitialHglLine(tokens, mesh);
+        }));
 
-    registry.register_custom("2D_TRIANGLE_NODE_MAP",
-                             makeSectionHandler([&mesh](const std::vector<std::string>& tokens) {
-                                 return parse2DTriangleNodeMapLine(tokens, mesh);
-                             }));
+    registry.register_custom_views(
+        "2D_VERTEX_NODE_MAP", makeTagIndexedSectionHandler<std::string_view>(
+                                  [&mesh](const std::vector<std::string>& tokens, TagIndex& ix) {
+                                      return parse2DVertexNodeMapLine(tokens, mesh, &ix);
+                                  }));
+
+    registry.register_custom_views(
+        "2D_TRIANGLE_NODE_MAP", makeTagIndexedSectionHandler<std::string_view>(
+                                    [&mesh](const std::vector<std::string>& tokens, TagIndex& ix) {
+                                        return parse2DTriangleNodeMapLine(tokens, mesh, &ix);
+                                    }));
 
     // V-E3 — [2D_BOUNDARY_CONDITIONS] accumulates pending rows; drained
     // during SurfaceRouter2D::initialize() after BoundaryData::resize.
-    registry.register_custom(
-        "2D_BOUNDARY_CONDITIONS",
-        makeSectionHandler([&pending_bc_rows](const std::vector<std::string>& tokens) {
-            return parse2DBoundaryConditionsLine(tokens, pending_bc_rows);
-        }));
+    registry.register_custom_views("2D_BOUNDARY_CONDITIONS",
+                                   makeSectionHandler<std::string_view>(
+                                       [&pending_bc_rows](const std::vector<std::string>& tokens) {
+                                           return parse2DBoundaryConditionsLine(tokens,
+                                                                                pending_bc_rows);
+                                       }));
 
     // §11A — [2D_EDGE_CONVEYANCE] accumulates pending rows; drained
     // during SurfaceRouter2D::initialize() after buildMeshTopology so
     // the vertex-pair → (tri, edge_local) lookup table is available.
-    registry.register_custom(
-        "2D_EDGE_CONVEYANCE",
-        makeSectionHandler([&pending_ec_rows](const std::vector<std::string>& tokens) {
-            return parse2DEdgeConveyanceLine(tokens, pending_ec_rows);
-        }));
+    registry.register_custom_views(
+        "2D_EDGE_CONVEYANCE", makeSectionHandler<std::string_view>(
+                                  [&pending_ec_rows](const std::vector<std::string>& tokens) {
+                                      return parse2DEdgeConveyanceLine(tokens, pending_ec_rows);
+                                  }));
 
     // §5.5 track I — per-cell infiltration. Rows land in the Infil2D reached
     // through ctx.twod_io.infil and are resolved against the mesh (tag/cell
@@ -1997,6 +2401,156 @@ void register2DSections(MeshData& mesh, SolverOptions2D& options,
         }
     });
 }
+
+const std::vector<std::string>& meshSectionTags() {
+    static const std::vector<std::string> tags{
+        "2D_VERTICES",          "2D_TRIANGLES",           "2D_QUADS",
+        "2D_INITIAL_VELOCITY",  "2D_INITIAL_HGL",         "2D_VERTEX_NODE_MAP",
+        "2D_TRIANGLE_NODE_MAP", "2D_BOUNDARY_CONDITIONS", "2D_EDGE_CONVEYANCE",
+        "2D_INITIAL_QUALITY",   "2D_INITIAL_BED_QUALITY", "2D_BOUNDARY_QUALITY"};
+    return tags;
+}
+
+void note2DUnitsMarker(std::string_view line, SolverOptions2D& opts) {
+    // Views, not strings: this runs on every line of a file, and almost every
+    // line is not a marker.
+    const auto trim = [](std::string_view s) noexcept {
+        const auto issp = [](unsigned char c) { return std::isspace(c) != 0; };
+        while (!s.empty() && issp(static_cast<unsigned char>(s.back())))
+            s.remove_suffix(1);
+        while (!s.empty() && issp(static_cast<unsigned char>(s.front())))
+            s.remove_prefix(1);
+        return s;
+    };
+    const std::string_view t = trim(line);
+    if (t.size() < 2 || t[0] != ';' || t[1] != ';')
+        return;
+    std::string_view rest = trim(t.substr(2));
+    // Match "UNITS:" prefix case-insensitively.
+    constexpr std::string_view kKey = "UNITS:";
+    if (rest.size() < kKey.size())
+        return;
+    for (std::size_t i = 0; i < kKey.size(); ++i) {
+        if (std::toupper(static_cast<unsigned char>(rest[i])) != kKey[i])
+            return;
+    }
+    const std::string_view value = trim(rest.substr(kKey.size()));
+    // Recognised metric markers.  Anything else (including absent /
+    // unknown / explicit "ft") leaves the flag at its current value.
+    const bool si = iequals(value, "SI (m)") || iequals(value, "m") || iequals(value, "metre") ||
+                    iequals(value, "metres") || iequals(value, "meter") || iequals(value, "meters");
+    if (si)
+        opts.mesh_units_si = true;
+}
+
+namespace {
+
+/**
+ * @brief Read a [2D_MESH_FILE] sidecar in one pass and dispatch its sections as line views.
+ * @param[in] path UTF-8 sidecar path.
+ * @param[in] registry Section handlers. View handlers get views into the file buffer; string
+ * handlers get copies (SectionRegistry::dispatch_views).
+ * @param[in,out] opts Receives the `;; UNITS:` marker of any line (note2DUnitsMarker).
+ * @param[in,out] ctx Detached context collecting handler errors. An unopenable file sets code 2
+ * and InputReader's message.
+ * @details One walk replaces the separate units pass plus InputReader::read_stream's line loop,
+ * with the same line rules: lines split at '\n' as std::getline does; one trailing '\r'
+ * dropped; C-locale trim; blank lines skipped; a clean "[NAME]" (optional trailing comment)
+ * starts a section and other '['-lines stay data; ';' lines are kept trimmed; data lines lose a
+ * trailing comment; lines before the first header are ignored. Every header occurrence
+ * dispatches separately and the walk always reaches EOF, so the last failing section's message
+ * wins. Sections with no handler are skipped (InputReader only notes them in the context, which
+ * this caller drops).
+ */
+void readSidecarSections(const std::string& path, const input::SectionRegistry& registry,
+                         SolverOptions2D& opts, openswmm::SimulationContext& ctx) {
+    std::string buf;
+    {
+        perf::ScopedTimer _pt(perf::sec_mesh2d_prescan); // the file read, see PerfTimers.hpp
+        std::ifstream in(openswmm::io::utf8_path(path), std::ios::binary);
+        if (!in) {
+            ctx.error_code = 2; // public SWMM_ERR_INPFILE, as InputReader::read
+            ctx.error_message = "InputReader: cannot open file '" + path + "'";
+            return;
+        }
+        in.seekg(0, std::ios::end);
+        const std::streamoff size = in.tellg();
+        in.seekg(0, std::ios::beg);
+        if (size < 0) { // not seekable: read it as a stream
+            std::ostringstream ss;
+            ss << in.rdbuf();
+            buf = std::move(ss).str();
+        } else if (size > 0) {
+            buf.resize(static_cast<std::size_t>(size));
+            in.read(buf.data(), static_cast<std::streamsize>(size));
+            buf.resize(static_cast<std::size_t>(in.gcount()));
+        }
+#if defined(_WIN32)
+        // The mesh file used to be read in text mode, where the Windows C
+        // runtime ends it at the first Ctrl-Z (0x1A); keep that, as
+        // InputReader::read does.
+        if (const auto eof = buf.find('\x1A'); eof != std::string::npos)
+            buf.resize(eof);
+#endif
+    }
+
+    perf::ScopedTimer _pt(perf::sec_mesh2d_read);
+    using input::Tokenizer;
+    const std::string_view text(buf);
+    std::string tag;                     // current section; empty before the first header
+    std::vector<std::string_view> lines; // its lines, borrowed from buf
+    const auto flush = [&] {
+        if (tag.empty())
+            return;
+        perf::ScopedTimer _dt(perf::sec_mesh2d_dispatch);
+        registry.dispatch_views(tag, ctx, lines);
+        lines.clear();
+    };
+    // A leading UTF-8 byte-order mark is not part of the first line.
+    std::size_t pos = text.substr(0, 3) == "\xEF\xBB\xBF" ? 3 : 0;
+    while (pos < text.size()) {
+        std::size_t nl = text.find('\n', pos);
+        if (nl == std::string_view::npos)
+            nl = text.size();
+        std::string_view raw = text.substr(pos, nl - pos);
+        pos = nl + 1;
+
+#if defined(_WIN32)
+        // Text mode also turned a line's CR LF into LF before the CR strip below.
+        if (nl < text.size() && !raw.empty() && raw.back() == '\r')
+            raw.remove_suffix(1);
+#endif
+        note2DUnitsMarker(raw, opts);
+        if (!raw.empty() && raw.back() == '\r')
+            raw.remove_suffix(1);
+        const std::string_view t = Tokenizer::trim(raw);
+        if (t.empty())
+            continue;
+        if (t.front() == '[') {
+            const std::string_view header = Tokenizer::trim(Tokenizer::strip_comment(t));
+            if (!header.empty() && header.back() == ']') {
+                flush();
+                tag = input::InputReader::parse_section_header(header);
+                continue;
+            }
+        }
+        if (t.front() == ';') {
+            if (!tag.empty())
+                lines.push_back(t);
+            continue;
+        }
+        if (tag == "TITLE") { // free-form prose, kept raw as InputReader does
+            lines.push_back(raw);
+            continue;
+        }
+        const std::string_view data = Tokenizer::trim(Tokenizer::strip_comment(t));
+        if (!data.empty() && !tag.empty())
+            lines.push_back(data);
+    }
+    flush();
+}
+
+} // namespace
 
 // ============================================================================
 // load2DMeshExternalFile
@@ -2051,70 +2605,77 @@ load2DMeshExternalFile(MeshData& mesh, SolverOptions2D& opts,
 
     // Build a minimal registry (no 2D_MESH_FILE — prevents recursion)
     openswmm::input::SectionRegistry mini;
-    mini.register_custom(
-        "2D_OPTIONS", makeSectionHandler([&opts, warnings](const std::vector<std::string>& tokens) {
-            return parse2DOptionsLine(tokens, opts, warnings);
+    mini.register_custom_views("2D_OPTIONS",
+                               makeSectionHandler<std::string_view>(
+                                   [&opts, warnings](const std::vector<std::string>& tokens) {
+                                       return parse2DOptionsLine(tokens, opts, warnings);
+                                   }));
+    mini.register_custom_views("2D_VERTICES",
+                               makeMeshRowsHandler<std::string_view>(mesh, MeshRows::Vertices));
+    mini.register_custom_views("2D_TRIANGLES",
+                               makeMeshRowsHandler<std::string_view>(mesh, MeshRows::Triangles));
+    mini.register_custom_views("2D_QUADS",
+                               makeMeshRowsHandler<std::string_view>(mesh, MeshRows::Quads));
+    mini.register_custom_views(
+        "2D_INITIAL_VELOCITY",
+        makeSectionHandler<std::string_view>([&mesh](const std::vector<std::string>& tokens) {
+            return parse2DInitialVelocityLine(tokens, mesh);
         }));
-    mini.register_custom("2D_VERTICES",
-                         makeSectionHandler([&mesh](const std::vector<std::string>& tokens) {
-                             return parse2DVertexLine(tokens, mesh);
-                         }));
-    mini.register_custom("2D_TRIANGLES",
-                         makeSectionHandler([&mesh](const std::vector<std::string>& tokens) {
-                             return parse2DTriangleLine(tokens, mesh);
-                         }));
-    mini.register_custom("2D_QUADS",
-                         makeSectionHandler([&mesh](const std::vector<std::string>& tokens) {
-                             return parse2DQuadLine(tokens, mesh);
-                         }));
-    mini.register_custom("2D_INITIAL_VELOCITY",
-                         makeSectionHandler([&mesh](const std::vector<std::string>& tokens) {
-                             return parse2DInitialVelocityLine(tokens, mesh);
-                         }));
-    mini.register_custom("2D_VERTEX_NODE_MAP",
-                         makeSectionHandler([&mesh](const std::vector<std::string>& tokens) {
-                             return parse2DVertexNodeMapLine(tokens, mesh);
-                         }));
-    mini.register_custom("2D_TRIANGLE_NODE_MAP",
-                         makeSectionHandler([&mesh](const std::vector<std::string>& tokens) {
-                             return parse2DTriangleNodeMapLine(tokens, mesh);
-                         }));
+    mini.register_custom_views(
+        "2D_INITIAL_HGL",
+        makeSectionHandler<std::string_view>([&mesh](const std::vector<std::string>& tokens) {
+            return parse2DInitialHglLine(tokens, mesh);
+        }));
+    mini.register_custom_views("2D_VERTEX_NODE_MAP",
+                               makeTagIndexedSectionHandler<std::string_view>(
+                                   [&mesh](const std::vector<std::string>& tokens, TagIndex& ix) {
+                                       return parse2DVertexNodeMapLine(tokens, mesh, &ix);
+                                   }));
+    mini.register_custom_views("2D_TRIANGLE_NODE_MAP",
+                               makeTagIndexedSectionHandler<std::string_view>(
+                                   [&mesh](const std::vector<std::string>& tokens, TagIndex& ix) {
+                                       return parse2DTriangleNodeMapLine(tokens, mesh, &ix);
+                                   }));
 
     // V-E3 — external .2dm may carry its own [2D_BOUNDARY_CONDITIONS].
-    mini.register_custom(
-        "2D_BOUNDARY_CONDITIONS",
-        makeSectionHandler([&pending_bc_rows](const std::vector<std::string>& tokens) {
-            return parse2DBoundaryConditionsLine(tokens, pending_bc_rows);
-        }));
+    mini.register_custom_views("2D_BOUNDARY_CONDITIONS",
+                               makeSectionHandler<std::string_view>(
+                                   [&pending_bc_rows](const std::vector<std::string>& tokens) {
+                                       return parse2DBoundaryConditionsLine(tokens,
+                                                                            pending_bc_rows);
+                                   }));
 
     // S2/S3 — external .2dm may carry the surface quality sections too (they
     // travel with the mesh they address). Registered only when the caller
     // passes the pending stores, so older callers are unchanged.
     if (pending_iq_rows)
-        mini.register_custom(
-            "2D_INITIAL_QUALITY",
-            makeSectionHandler([pending_iq_rows](const std::vector<std::string>& tokens) {
-                return parse2DInitialQualityLine(tokens, *pending_iq_rows);
-            }));
+        mini.register_custom_views("2D_INITIAL_QUALITY",
+                                   makeSectionHandler<std::string_view>(
+                                       [pending_iq_rows](const std::vector<std::string>& tokens) {
+                                           return parse2DInitialQualityLine(tokens,
+                                                                            *pending_iq_rows);
+                                       }));
     if (pending_ibq_rows)
-        mini.register_custom(
-            "2D_INITIAL_BED_QUALITY",
-            makeSectionHandler([pending_ibq_rows](const std::vector<std::string>& tokens) {
-                return parse2DInitialBedQualityLine(tokens, *pending_ibq_rows);
-            }));
+        mini.register_custom_views("2D_INITIAL_BED_QUALITY",
+                                   makeSectionHandler<std::string_view>(
+                                       [pending_ibq_rows](const std::vector<std::string>& tokens) {
+                                           return parse2DInitialBedQualityLine(tokens,
+                                                                               *pending_ibq_rows);
+                                       }));
     if (pending_bq_rows)
-        mini.register_custom(
-            "2D_BOUNDARY_QUALITY",
-            makeSectionHandler([pending_bq_rows](const std::vector<std::string>& tokens) {
-                return parse2DBoundaryQualityLine(tokens, *pending_bq_rows);
-            }));
+        mini.register_custom_views("2D_BOUNDARY_QUALITY",
+                                   makeSectionHandler<std::string_view>(
+                                       [pending_bq_rows](const std::vector<std::string>& tokens) {
+                                           return parse2DBoundaryQualityLine(tokens,
+                                                                             *pending_bq_rows);
+                                       }));
 
     // §11A — external .2dm may carry its own [2D_EDGE_CONVEYANCE].
-    mini.register_custom(
-        "2D_EDGE_CONVEYANCE",
-        makeSectionHandler([&pending_ec_rows](const std::vector<std::string>& tokens) {
-            return parse2DEdgeConveyanceLine(tokens, pending_ec_rows);
-        }));
+    mini.register_custom_views("2D_EDGE_CONVEYANCE",
+                               makeSectionHandler<std::string_view>(
+                                   [&pending_ec_rows](const std::vector<std::string>& tokens) {
+                                       return parse2DEdgeConveyanceLine(tokens, pending_ec_rows);
+                                   }));
 
     // §5.5.5 — [2D_INFILTRATION*] are per-cell mesh attributes, so they follow
     // the mesh into the .2dm. The registry the main .inp uses reaches its
@@ -2126,32 +2687,31 @@ load2DMeshExternalFile(MeshData& mesh, SolverOptions2D& opts,
     // appending to it, so no row can be counted twice; sections the sidecar
     // omits keep whatever the .inp supplied.
     Infil2D sidecar_infil;
-    mini.register_custom(
-        "2D_INFILTRATION_OPTIONS",
-        makeSectionHandler([&sidecar_infil](const std::vector<std::string>& tokens) {
-            return parse2DInfiltrationOptionsLine(tokens, sidecar_infil);
-        }));
-    mini.register_custom(
-        "2D_INFILTRATION_DEFAULTS",
-        makeSectionHandler([&sidecar_infil](const std::vector<std::string>& tokens) {
-            return parse2DInfiltrationDefaultsLine(tokens, sidecar_infil);
-        }));
-    mini.register_custom(
-        "2D_INFILTRATION",
-        makeSectionHandler([&sidecar_infil](const std::vector<std::string>& tokens) {
-            return parse2DInfiltrationLine(tokens, sidecar_infil);
-        }));
+    mini.register_custom_views("2D_INFILTRATION_OPTIONS",
+                               makeSectionHandler<std::string_view>(
+                                   [&sidecar_infil](const std::vector<std::string>& tokens) {
+                                       return parse2DInfiltrationOptionsLine(tokens, sidecar_infil);
+                                   }));
+    mini.register_custom_views("2D_INFILTRATION_DEFAULTS",
+                               makeSectionHandler<std::string_view>(
+                                   [&sidecar_infil](const std::vector<std::string>& tokens) {
+                                       return parse2DInfiltrationDefaultsLine(tokens,
+                                                                              sidecar_infil);
+                                   }));
+    mini.register_custom_views("2D_INFILTRATION",
+                               makeSectionHandler<std::string_view>(
+                                   [&sidecar_infil](const std::vector<std::string>& tokens) {
+                                       return parse2DInfiltrationLine(tokens, sidecar_infil);
+                                   }));
 
-    // The external .2dm may carry its own `;; UNITS:` header. Scan first
-    // so SurfaceRouter2D::initialize sees the right flag before it runs.
-    // path_utf8, not p.string(): both callees take a UTF-8 std::string and
-    // re-apply utf8_path themselves, and string() would re-encode to ANSI.
+    // One read of the whole sidecar and one walk over its lines; the walk
+    // also finds the `;; UNITS:` header, so SurfaceRouter2D::initialize sees
+    // the right flag. path_utf8, not p.string(): the error text and
+    // utf8_path both take UTF-8, and string() would re-encode to ANSI.
     const std::string p_utf8 = openswmm::io::path_utf8(p);
-    prescan2DUnitsHeader(p_utf8, opts);
-
-    openswmm::input::InputReader reader(mini);
     openswmm::SimulationContext dummy;
-    if (!reader.read(p_utf8, dummy)) {
+    readSidecarSections(p_utf8, mini, opts, dummy);
+    if (dummy.error_code != 0) {
         return "2D_MESH_FILE: error reading '" + p_utf8 + "': " + dummy.error_message;
     }
 
@@ -2187,54 +2747,21 @@ void prescan2DUnitsHeader(const std::string& inp_path, SolverOptions2D& opts) {
     if (!in)
         return; // file missing — caller will surface the error
 
-    // Views, not strings. This pass reads the ENTIRE .inp — see the note below
-    // on why it cannot stop early — so on a large model it visits millions of
-    // lines. The previous by-value `trim(std::string)` allocated twice per
-    // line (the parameter copy and the substr result) for a scan that almost
-    // always finds nothing.
-    const auto trim = [](std::string_view s) noexcept {
-        const auto issp = [](unsigned char c) { return std::isspace(c) != 0; };
-        while (!s.empty() && issp(static_cast<unsigned char>(s.back())))
-            s.remove_suffix(1);
-        while (!s.empty() && issp(static_cast<unsigned char>(s.front())))
-            s.remove_prefix(1);
-        return s;
-    };
-
     // NB: this deliberately scans to EOF rather than stopping at the first
     // "[SECTION]" header. The header is not always in the pre-section prefix —
     // InpWriter emits `;; UNITS: SI (m)` underneath [2D_VERTICES] (InpWriter.cpp
     // writeMesh2D), so every .inp the engine itself writes carries it mid-file.
     // Stopping early would silently drop SI mesh scaling on round-trip.
     // Recognized SI matches enable the flag; other markers leave it unchanged.
+    // The [2D_MESH_FILE] sidecar applies the same rule in its own walk
+    // (readSidecarSections).
     std::string line;
+    bool first = true;
     while (std::getline(in, line)) {
-        const std::string_view t = trim(line);
-        if (t.size() < 2 || t[0] != ';' || t[1] != ';')
-            continue;
-        std::string_view rest = trim(t.substr(2));
-        // Match "UNITS:" prefix case-insensitively.
-        constexpr std::string_view kKey = "UNITS:";
-        if (rest.size() < kKey.size())
-            continue;
-        bool match = true;
-        for (std::size_t i = 0; i < kKey.size(); ++i) {
-            if (std::toupper(static_cast<unsigned char>(rest[i])) != kKey[i]) {
-                match = false;
-                break;
-            }
-        }
-        if (!match)
-            continue;
-        const std::string_view value = trim(rest.substr(kKey.size()));
-        // Recognised metric markers.  Anything else (including absent /
-        // unknown / explicit "ft") leaves the flag at its current value.
-        const bool si = iequals(value, "SI (m)") || iequals(value, "m") ||
-                        iequals(value, "metre") || iequals(value, "metres") ||
-                        iequals(value, "meter") || iequals(value, "meters");
-        if (si)
-            opts.mesh_units_si = true;
-        // Continue scanning for recognized SI markers after section headers.
+        if (first && line.compare(0, 3, "\xEF\xBB\xBF") == 0) // UTF-8 byte-order mark
+            line.erase(0, 3);
+        first = false;
+        note2DUnitsMarker(line, opts);
     }
 }
 

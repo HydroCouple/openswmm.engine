@@ -477,6 +477,130 @@ SWMM_ENGINE_API int swmm_subcatch_delete(SWMM_Engine engine, int idx,
  */
 SWMM_ENGINE_API int swmm_gage_delete(SWMM_Engine engine, int idx, SWMM_ImpactReport* cascade_out);
 
+/* =========================================================================
+ * Recorded deletes — undo a delete exactly
+ * ========================================================================= */
+
+/** Everything one recorded delete changed: the removed rows with their original indices and the
+ * references the delete cleared or renumbered. It belongs to the engine that made it and restores
+ * at most once. */
+typedef void* SWMM_DeleteRecord;
+
+/**
+ * @brief Delete a rain gage as swmm_gage_delete() does, and record how to undo it.
+ *
+ * @param[in] engine Non-null live engine; caller serializes access.
+ * @param[in] idx Zero-based existing rain gage index.
+ * @param[out] cascade_out Optional; as for swmm_gage_delete().
+ * @param[out] record_out Optional. On success receives a new record that
+ *     swmm_delete_record_restore() can use to put the gage, its position and every reference back;
+ *     release it with swmm_delete_record_destroy(). Untouched on failure.
+ * @return As swmm_gage_delete().
+ * @note Requires BUILDING or OPENED.
+ */
+SWMM_ENGINE_API int swmm_gage_delete_recorded(SWMM_Engine engine, int idx,
+                                              SWMM_ImpactReport* cascade_out,
+                                              SWMM_DeleteRecord* record_out);
+
+/**
+ * @brief Delete a link as swmm_link_delete() does, and record how to undo it: the link's row,
+ *        subtype row, name and geometry, its inlet usages, LID node outlets, reaction rows,
+ *        initial quality, user flags and heat overrides, and every reference the delete cleared
+ *        or renumbered. Arguments and return as swmm_gage_delete_recorded().
+ */
+SWMM_ENGINE_API int swmm_link_delete_recorded(SWMM_Engine engine, int idx,
+                                              SWMM_ImpactReport* cascade_out,
+                                              SWMM_DeleteRecord* record_out);
+
+/**
+ * @brief Delete several links as swmm_link_delete_many() does, and record how to undo the whole
+ *        batch. Arguments and return as swmm_gage_delete_many_recorded().
+ */
+SWMM_ENGINE_API int swmm_link_delete_many_recorded(SWMM_Engine engine, const int* indices, int n,
+                                                   SWMM_ImpactReport* cascade_out,
+                                                   SWMM_DeleteRecord* record_out);
+
+/**
+ * @brief Delete a node as swmm_node_delete() does, and record how to undo it: the node's row,
+ *        subtype and 2D coupling rows, name and coordinates, every link it cascade-deletes (as
+ *        swmm_link_delete_recorded() records them), its inlet usages, inflow, DWF and RDII rows,
+ *        treatment, reaction rows, initial quality, user flags and heat overrides, and every
+ *        reference the delete cleared or renumbered. Arguments and return as
+ *        swmm_gage_delete_recorded().
+ */
+SWMM_ENGINE_API int swmm_node_delete_recorded(SWMM_Engine engine, int idx,
+                                              SWMM_ImpactReport* cascade_out,
+                                              SWMM_DeleteRecord* record_out);
+
+/**
+ * @brief Delete several nodes as swmm_node_delete_many() does, and record how to undo the whole
+ *        batch. Arguments and return as swmm_gage_delete_many_recorded().
+ */
+SWMM_ENGINE_API int swmm_node_delete_many_recorded(SWMM_Engine engine, const int* indices, int n,
+                                                   SWMM_ImpactReport* cascade_out,
+                                                   SWMM_DeleteRecord* record_out);
+
+/**
+ * @brief Delete a subcatchment as swmm_subcatch_delete() does, and record how to undo it: the
+ *        subcatchment's row, name, polygon and patterns, its LID usage rows, surface loadings,
+ *        reaction laws, groundwater flow expressions and user flags, and every reference the
+ *        delete cleared or renumbered. Arguments and return as swmm_gage_delete_recorded().
+ */
+SWMM_ENGINE_API int swmm_subcatch_delete_recorded(SWMM_Engine engine, int idx,
+                                                  SWMM_ImpactReport* cascade_out,
+                                                  SWMM_DeleteRecord* record_out);
+
+/**
+ * @brief Delete several subcatchments as swmm_subcatch_delete_many() does, and record how to
+ *        undo the whole batch. Arguments and return as swmm_gage_delete_many_recorded().
+ */
+SWMM_ENGINE_API int swmm_subcatch_delete_many_recorded(SWMM_Engine engine, const int* indices,
+                                                       int n, SWMM_ImpactReport* cascade_out,
+                                                       SWMM_DeleteRecord* record_out);
+
+/**
+ * @brief Delete several rain gages as swmm_gage_delete_many() does, and record how to undo the
+ *        whole batch.
+ *
+ * @param[in] engine Non-null live engine; caller serializes access.
+ * @param[in] indices Pre-batch gage indices, all validated before any change; duplicates are
+ *     ignored. May be NULL when n is 0.
+ * @param[in] n Number of indices; 0 deletes nothing and still returns a (no-op) record.
+ * @param[out] cascade_out Optional; as for swmm_gage_delete_many().
+ * @param[out] record_out Optional. On success receives one record that restores every gage of the
+ *     batch at its original index; release it with swmm_delete_record_destroy(). Untouched on
+ *     failure.
+ * @return As swmm_gage_delete_many().
+ * @note Requires BUILDING or OPENED.
+ */
+SWMM_ENGINE_API int swmm_gage_delete_many_recorded(SWMM_Engine engine, const int* indices, int n,
+                                                   SWMM_ImpactReport* cascade_out,
+                                                   SWMM_DeleteRecord* record_out);
+
+/**
+ * @brief Undo a recorded delete: reinsert every removed row at its original index and restore
+ *        every reference the delete cleared or renumbered.
+ *
+ * @details Refuses, changing nothing, when the model no longer matches the state the delete left
+ *          (object counts, the name being free, cleared references still clear), so a caller can
+ *          drop its undo step instead of corrupting the model. After a successful restore the
+ *          record is spent; to delete again, call the recorded delete again for a new record.
+ *
+ * @param[in] engine The engine that made the record, still holding the same model.
+ * @param[in] record Live record from a *_delete_recorded call on this engine.
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null engine; SWMM_ERR_LIFECYCLE outside BUILDING or
+ *     OPENED; SWMM_ERR_BADPARAM for a null, foreign or spent record or a model that no longer
+ *     matches.
+ */
+SWMM_ENGINE_API int swmm_delete_record_restore(SWMM_Engine engine, SWMM_DeleteRecord record);
+
+/**
+ * @brief Release a delete record.
+ * @param[in] record Record from a *_delete_recorded call; NULL is safe. May be called after the
+ *     engine is destroyed.
+ */
+SWMM_ENGINE_API void swmm_delete_record_destroy(SWMM_DeleteRecord record);
+
 /**
  * @brief Delete a batch of node rows using pre-batch indices.
  *
@@ -860,6 +984,28 @@ SWMM_ENGINE_API int swmm_link_convert(SWMM_Engine engine, int idx, int new_type,
  * Conduit split / virtual-junction fusion — BUILDING or OPENED state only
  * (refactored engine only; see openswmm_nodes.h swmm_node_set_virtual)
  * ========================================================================= */
+
+/** Junction roles accepted as node conversion targets in addition to the base enums. */
+enum { SWMM_CONVERT_VIRTUAL = 4, SWMM_CONVERT_INLET = 5 };
+
+/** One output per input index. A matching source_type is a no-op. A nonzero status
+ * is a refusal and dependency_node identifies a related node when available.
+ * Release each details member with swmm_conversion_result_free after use. */
+typedef struct SWMM_TypeChange {
+    int source_type;
+    int status;
+    int dependency_node;
+    SWMM_ConversionResult details;
+} SWMM_TypeChange;
+
+/** Preview (apply=0) or perform a same-family batch in order. Caller supplies
+ * unique object indices and count zero-initialized output records. On SWMM_OK
+ * inspect each status separately. A refused object incurs no changes.
+ * Inlet targets require a design, capture node and placement; design=-2
+ * previews topology only, before collecting the assignment. */
+SWMM_ENGINE_API int swmm_convert_types(SWMM_Engine engine, int nodes, int target,
+                                       const int* indices, int count, int design, int capture,
+                                       int placement, int apply, SWMM_TypeChange* results);
 
 /**
  * @brief Split a conduit at normalized position t, inserting a new node.

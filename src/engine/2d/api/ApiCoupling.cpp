@@ -167,7 +167,7 @@ int edgeCheck(SWMMEngine& eng, int d, int cell, int edge) {
         return SWMM_ERR_BADINDEX;
     const int slot = MeshData::slot(cell, edge);
     return m.cell_neighbour(cell, edge) < 0 && m.edge_length[slot] > 0.0 &&
-                   m.edge_dist_c[slot] > 0.0
+                   m.edge_dist_c(slot) > 0.0
                ? SWMM_OK
                : SWMM_ERR_BADPARAM;
 }
@@ -326,6 +326,11 @@ int swmm_coupling_apply_frame(SWMM_Engine h, const SWMM_CouplingFrame* f) {
             if (!in.kind && in.species_count != 0)
                 return SWMM_ERR_BADPARAM;
             if (in.domain == 0) {
+                // The common-source checkpoint profile cannot serialize runtime
+                // boundary quality yet. Refuse the transaction before publication
+                // instead of accepting and silently discarding its tuple.
+                if (in.kind && in.species_count && router.runtimeBoundaryCheckpointing())
+                    return SWMM_ERR_PLUGIN;
                 if (!bc) {
                     bc = router.boundary();
                     concentrations = tr.runtime_bc_conc;
@@ -347,21 +352,21 @@ int swmm_coupling_apply_frame(SWMM_Engine h, const SWMM_CouplingFrame* f) {
                 // while an external stage or flow prescription owns the edge.
                 bc->edge_bc_tseries[slot] = bc->edge_bc_flow_tseries[slot] =
                     bc->edge_bc_rating_curve[slot] = -1;
-                bc->edge_bc_tseries_name[slot].clear();
-                bc->edge_bc_flow_tseries_name[slot].clear();
-                bc->edge_bc_rating_curve_name[slot].clear();
+                bc->edge_bc_tseries_name.set(slot, {});
+                bc->edge_bc_flow_tseries_name.set(slot, {});
+                bc->edge_bc_rating_curve_name.set(slot, {});
                 bc->edge_bc_type[slot] =
                     in.kind == 1 ? SWMM_2D_BC_SPECIFIED_STAGE : SWMM_2D_BC_SPECIFIED_FLOW;
                 if (in.kind == 1) {
                     bc->edge_bc_head[slot] = in.value;
                     bc->edge_bc_tseries[slot] = -1;
-                    bc->edge_bc_tseries_name[slot].clear();
+                    bc->edge_bc_tseries_name.set(slot, {});
                 } else {
                     bc->edge_bc_flow[slot] = in.value / mesh.edge_length[slot];
                     bc->edge_bc_flow_tseries[slot] = -1;
-                    bc->edge_bc_flow_tseries_name[slot].clear();
+                    bc->edge_bc_flow_tseries_name.set(slot, {});
                     bc->edge_bc_rating_curve[slot] = -1;
-                    bc->edge_bc_rating_curve_name[slot].clear();
+                    bc->edge_bc_rating_curve_name.set(slot, {});
                 }
                 if (router.runtimeBoundaryCheckpointing())
                     concentrations->erase(slot);

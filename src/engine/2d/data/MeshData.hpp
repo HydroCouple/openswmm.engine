@@ -34,10 +34,14 @@
 #ifndef OPENSWMM_ENGINE_2D_MESH_DATA_HPP
 #define OPENSWMM_ENGINE_2D_MESH_DATA_HPP
 
+#include "InternedStrings.hpp"
+#include "LazyArray.hpp"
+#include <bit>
 #include <vector>
 #include <string>
 #include <cstdint>
 #include <cmath>
+#include <limits>
 
 namespace openswmm::twoD {
 
@@ -69,10 +73,10 @@ struct MeshData {
     // Vertex arrays — indexed by vertex index [0, n_vertices)
     // -----------------------------------------------------------------------
 
-    std::vector<double> vx;        ///< Vertex X coordinate
-    std::vector<double> vy;        ///< Vertex Y coordinate
-    std::vector<double> vz;        ///< Vertex Z (ground elevation)
-    std::vector<std::string> vtag; ///< Optional vertex tag
+    std::vector<double> vx; ///< Vertex X coordinate
+    std::vector<double> vy; ///< Vertex Y coordinate
+    std::vector<double> vz; ///< Vertex Z (ground elevation)
+    InternedStrings vtag;   ///< Optional vertex tag
 
     // -----------------------------------------------------------------------
     // Cell static properties — indexed by cell index [0, n_triangles())
@@ -99,14 +103,6 @@ struct MeshData {
     std::vector<double> edge_length; ///< Length of each edge
     std::vector<double> edge_nx;     ///< Outward normal X component
     std::vector<double> edge_ny;     ///< Outward normal Y component
-    std::vector<double> edge_mx;     ///< Edge midpoint X
-    std::vector<double> edge_my;     ///< Edge midpoint Y
-    std::vector<double> edge_mz;     ///< Edge midpoint Z (interpolated)
-    /// Centroid → edge-midpoint distance along the outward normal,
-    /// (m⃗_e − c⃗)·n̂_e (m). For a triangle this equals the classic 2A/(3ξ)
-    /// (the centroid sits one third of the altitude up); for a quad it is the
-    /// exact normal distance. The ghost-cell arm every boundary-edge law uses.
-    std::vector<double> edge_dist_c;
 
     /// Quad VFR precomputed data (B&S 2007 two-plane storage model, see
     /// mesh/QuadVfr.hpp): per CELL, six sorted sub-triangle elevations
@@ -134,9 +130,13 @@ struct MeshData {
     // Surface properties
     std::vector<double> mannings_n;     ///< Manning's roughness coefficient
     std::vector<double> tri_init_depth; ///< Initial water depth (m, default 0 = dry)
-    std::vector<double> tri_init_u;     ///< [2D_INITIAL_VELOCITY] u (m/s, default 0)
-    std::vector<double> tri_init_v;     ///< [2D_INITIAL_VELOCITY] v (m/s, default 0)
-    std::vector<std::string> tri_tag;   ///< Optional triangle tag
+    /// [2D_INITIAL_HGL] initial water-surface elevation (m, mesh datum). NaN = not
+    /// prescribed, the cell then starts from tri_init_depth. A finite value overrides
+    /// tri_init_depth and is clamped at the cell invert when the surface initializes.
+    LazyArray<double> tri_init_hgl;
+    LazyArray<double> tri_init_u; ///< [2D_INITIAL_VELOCITY] u (m/s, default 0)
+    LazyArray<double> tri_init_v; ///< [2D_INITIAL_VELOCITY] v (m/s, default 0)
+    InternedStrings tri_tag;      ///< Optional triangle tag
 
     // -----------------------------------------------------------------------
     // Vertex reconstruction stencil (pseudo-Laplacian weights)
@@ -167,8 +167,8 @@ struct MeshData {
     std::vector<double> tri_coupling_area; ///< Effective exchange area
 
     // Deferred resolution names (populated during parsing, cleared after resolve)
-    std::vector<std::string> vert_coupled_node_name;
-    std::vector<std::string> tri_coupled_node_name;
+    InternedStrings vert_coupled_node_name;
+    InternedStrings tri_coupled_node_name;
 
     /// One authored node→cell coupling row (repeated-row form of
     /// [2D_TRIANGLE_NODE_MAP]). A triangle may carry several rows — one per
@@ -330,8 +330,10 @@ struct MeshData {
             std::abs(0.5 * ((px[2] - px[0]) * (py[3] - py[0]) - (px[3] - px[0]) * (py[2] - py[0])));
         const double area = a1 + a2;
         if (area > 0.0) {
-            x = (a1 * ((px[0] + px[1] + px[2]) / 3.0) + a2 * ((px[0] + px[2] + px[3]) / 3.0)) / area;
-            y = (a1 * ((py[0] + py[1] + py[2]) / 3.0) + a2 * ((py[0] + py[2] + py[3]) / 3.0)) / area;
+            x = (a1 * ((px[0] + px[1] + px[2]) / 3.0) + a2 * ((px[0] + px[2] + px[3]) / 3.0)) /
+                area;
+            y = (a1 * ((py[0] + py[1] + py[2]) / 3.0) + a2 * ((py[0] + py[2] + py[3]) / 3.0)) /
+                area;
         } else {
             x = 0.25 * (px[0] + px[1] + px[2] + px[3]);
             y = 0.25 * (py[0] + py[1] + py[2] + py[3]);
@@ -438,12 +440,15 @@ struct MeshData {
     }
 
     /**
-     * @brief Resize the per-cell arrays to nt cells. New cells are TRIANGLES (cell_nv = 3,
-     * vertex slots 0 / padding −1) until set_quad() is called.
+     * @brief Resize the authored per-cell arrays to nt cells. New cells are TRIANGLES
+     * (cell_nv = 3, vertex slots 0 / padding −1) until set_quad() is called.
      *
      * @param[in] nt Nonnegative target mixed-cell count; the historical name includes quads.
-     * @post Preserves existing entries and initializes appended geometry/properties and padded
-     * slots. Does not rebuild topology/stencils, resize existing quad VFR side data, or prune
+     * @post Preserves existing entries and initializes appended properties and padded slots.
+     * Does not touch the derived arrays (cell_nbr, tri_area, tri_cx/cy/cz, edge_length/nx/ny/
+     * mx/my/mz/dist_c): buildMeshTopology sizes and fills those (size_neighbours,
+     * size_geometry), so a parsed, not yet initialized mesh does not carry their 272 B per
+     * cell. Does not rebuild topology/stencils, resize existing quad VFR side data, or prune
      * tri_couplings referring to removed cells.
      * @note Callers reconstruct those dependent arrays before use. Vector allocations may throw
      * after partial resize and invalidate references; requires exclusive mesh access. No
@@ -455,28 +460,14 @@ struct MeshData {
         cell_nv.resize(n, 3);
         const auto n4 = n * static_cast<std::size_t>(kMaxCellVerts);
         cell_v.resize(n4, 0);
-        cell_nbr.resize(n4, -1);
-        // Padding slot of every NEW triangle: vertex −1, neighbour −2.
-        for (std::size_t c = old_n; c < n; ++c) {
+        // Padding slot of every NEW triangle: vertex −1.
+        for (std::size_t c = old_n; c < n; ++c)
             cell_v[c * kMaxCellVerts + 3] = -1;
-            cell_nbr[c * kMaxCellVerts + 3] = -2;
-        }
-        tri_area.resize(n, 0.0);
-        tri_cx.resize(n, 0.0);
-        tri_cy.resize(n, 0.0);
-        tri_cz.resize(n, 0.0);
-
-        edge_length.resize(n4, 0.0);
-        edge_nx.resize(n4, 0.0);
-        edge_ny.resize(n4, 0.0);
-        edge_mx.resize(n4, 0.0);
-        edge_my.resize(n4, 0.0);
-        edge_mz.resize(n4, 0.0);
-        edge_dist_c.resize(n4, 0.0);
-        edge_conveyance.resize(n4, 1.0); // §11A — default unrestricted
+        edge_conveyance.resize(n4, 1.0); // §11A — default unrestricted, authored
 
         mannings_n.resize(n, 0.035);
         tri_init_depth.resize(n, 0.0);
+        tri_init_hgl.resize(n, std::numeric_limits<double>::quiet_NaN());
         tri_init_u.resize(n, 0.0);
         tri_init_v.resize(n, 0.0);
         tri_tag.resize(n);
@@ -484,6 +475,179 @@ struct MeshData {
         tri_coupled_node_name.resize(n);
         tri_coupling_cd.resize(n, 0.65);
         tri_coupling_area.resize(n, 1.0);
+    }
+
+    /**
+     * @brief Make room for at least nv vertices in every array resize_vertices() sizes.
+     * @param[in] nv Nonnegative vertex count the caller expects to reach.
+     * @post Extents and contents unchanged; each array's capacity is at least nv (see
+     * grow_capacity for how much more). A reader that calls this before every section (repeated
+     * headers, inline rows then sidecar rows) still appends in linear total time.
+     * @note Reserve, never resize: n_vertices() is the extent the row parsers append at. Vector
+     * allocations may throw; requires exclusive mesh access.
+     */
+    void reserve_vertices(int nv) {
+        const auto n = static_cast<std::size_t>(nv);
+        grow_capacity(vx, n);
+        grow_capacity(vy, n);
+        grow_capacity(vz, n);
+        grow_capacity(vtag, n);
+        grow_capacity(vert_coupled_node, n);
+        grow_capacity(vert_coupled_node_name, n);
+        grow_capacity(vert_coupling_cd, n);
+        grow_capacity(vert_coupling_cd_set, n);
+        grow_capacity(vert_coupling_area, n);
+        grow_capacity(vert_coupling_area_set, n);
+    }
+
+    /**
+     * @brief Make room for at least nt cells in every array resize_triangles() sizes.
+     * @param[in] nt Nonnegative mixed-cell count the caller expects to reach.
+     * @post As reserve_vertices(): extents and contents unchanged, capacity at least nt cells
+     * (nt x kMaxCellVerts slots for the padded arrays).
+     * @note Vector allocations may throw; requires exclusive mesh access.
+     */
+    void reserve_triangles(int nt) {
+        const auto n = static_cast<std::size_t>(nt);
+        const auto n4 = n * static_cast<std::size_t>(kMaxCellVerts);
+        grow_capacity(cell_nv, n);
+        grow_capacity(cell_v, n4);
+        grow_capacity(edge_conveyance, n4);
+        grow_capacity(mannings_n, n);
+        grow_capacity(tri_init_depth, n);
+        grow_capacity(tri_init_hgl, n);
+        grow_capacity(tri_init_u, n);
+        grow_capacity(tri_init_v, n);
+        grow_capacity(tri_tag, n);
+        grow_capacity(tri_coupled_node, n);
+        grow_capacity(tri_coupled_node_name, n);
+        grow_capacity(tri_coupling_cd, n);
+        grow_capacity(tri_coupling_area, n);
+    }
+
+    /**
+     * @brief Size cell_nbr for n_triangles() cells: −1 on real edge slots, −2 on padding.
+     * @post neighbours_built() is true; the values are placeholders until buildMeshTopology or
+     * buildCellNeighbours fills them.
+     */
+    void size_neighbours() {
+        const auto n = cell_nv.size();
+        cell_nbr.assign(n * static_cast<std::size_t>(kMaxCellVerts), -1);
+        for (std::size_t c = 0; c < n; ++c)
+            for (int k = cell_nv[c]; k < kMaxCellVerts; ++k)
+                cell_nbr[c * kMaxCellVerts + static_cast<std::size_t>(k)] = -2;
+    }
+
+    /**
+     * @brief Size the cell and edge geometry arrays for n_triangles() cells, zero-filled.
+     * @post geometry_built() is true; buildMeshTopology overwrites every element.
+     */
+    void size_geometry() {
+        const auto n = cell_nv.size();
+        const auto n4 = n * static_cast<std::size_t>(kMaxCellVerts);
+        for (auto* v : {&tri_area, &tri_cx, &tri_cy, &tri_cz})
+            v->assign(n, 0.0);
+        for (auto* v : {&edge_length, &edge_nx, &edge_ny})
+            v->assign(n4, 0.0);
+    }
+
+    /// cell_nbr covers every cell (buildCellNeighbours or buildMeshTopology has run).
+    bool neighbours_built() const noexcept {
+        return cell_nbr.size() == cell_nv.size() * static_cast<std::size_t>(kMaxCellVerts);
+    }
+
+    /// The cell / edge geometry arrays cover every cell (buildMeshTopology has run).
+    bool geometry_built() const noexcept {
+        return tri_cz.size() == cell_nv.size() &&
+               edge_length.size() == cell_nv.size() * static_cast<std::size_t>(kMaxCellVerts);
+    }
+
+    /**
+     * @brief Midpoint of an edge slot: half the sum of its two vertices' coordinates.
+     *
+     * Computed from the vertices where it is read (boundary and wall edges, report-time
+     * velocities, building the solver's edges) rather than stored for every slot: three doubles
+     * per slot were 96 MB per million cells. A triangle's padding slot gives 0, as does an edge
+     * whose vertices are not in the mesh (cells sized before their vertices). The z midpoint
+     * follows the current vertex elevations, so a bed edit needs no refresh.
+     * @param[in] s Edge slot, slot(cell, edge), of an existing cell.
+     */
+    double edge_mx(std::size_t s) const noexcept { return edge_mid(vx, s); }
+    double edge_my(std::size_t s) const noexcept { return edge_mid(vy, s); } ///< @copydoc edge_mx
+    double edge_mz(std::size_t s) const noexcept { return edge_mid(vz, s); } ///< @copydoc edge_mx
+    /**
+     * @brief Centroid-to-edge normal distance of an edge slot (the ghost-cell arm), m.
+     *
+     * (midpoint - centroid) . outward normal. For a triangle this equals the classic 2A/(3 xi)
+     * (the centroid sits one third of the altitude up); for a quad it is the exact normal
+     * distance: the ghost-cell arm every boundary-edge law uses. Computed where read
+     * (boundary edges, groundwater boundaries and faces at setup) rather than stored for every
+     * slot (32 MB per million cells). 0 on a triangle's padding slot and when the edge's vertices
+     * are not in the mesh.
+     * @param[in] s Edge slot, slot(cell, edge), of an existing cell with built geometry.
+     */
+    double edge_dist_c(std::size_t s) const noexcept {
+        int a, b;
+        if (s >= edge_nx.size() || !edge_ends(s, a, b))
+            return 0.0;
+        const auto c = static_cast<std::size_t>(slot_cell(static_cast<int>(s)));
+        const double to_mid_x =
+            0.5 * (vx[static_cast<std::size_t>(a)] + vx[static_cast<std::size_t>(b)]) - tri_cx[c];
+        const double to_mid_y =
+            0.5 * (vy[static_cast<std::size_t>(a)] + vy[static_cast<std::size_t>(b)]) - tri_cy[c];
+        return to_mid_x * edge_nx[s] + to_mid_y * edge_ny[s];
+    }
+    /// The centroid distances of every slot as the array they replaced (empty until
+    /// geometry_built()): what a checkpoint identity encodes.
+    std::vector<double> edge_dist_c_values() const {
+        std::vector<double> v(geometry_built() ? edge_length.size() : 0);
+        for (std::size_t s = 0; s < v.size(); ++s)
+            v[s] = edge_dist_c(s);
+        return v;
+    }
+    /// The midpoints of every slot as the arrays they replaced (empty until geometry_built()):
+    /// what a checkpoint identity encodes. axis 0 = x, 1 = y, 2 = z.
+    std::vector<double> edge_mid_values(int axis) const {
+        const auto& coord = axis == 0 ? vx : axis == 1 ? vy : vz;
+        std::vector<double> v(geometry_built() ? edge_length.size() : 0);
+        for (std::size_t s = 0; s < v.size(); ++s)
+            v[s] = edge_mid(coord, s);
+        return v;
+    }
+
+private:
+    /// The two vertices of an edge slot; false for a triangle's padding slot and for a mesh sized
+    /// without its vertices (size_geometry() on hand-set cells), whose geometry is zero.
+    bool edge_ends(std::size_t s, int& a, int& b) const noexcept {
+        const int c = slot_cell(static_cast<int>(s)), k = slot_local(static_cast<int>(s));
+        if (k >= cell_nv[static_cast<std::size_t>(c)])
+            return false;
+        cell_edge_vertices(c, k, a, b);
+        return a >= 0 && b >= 0 && static_cast<std::size_t>(a) < vx.size() &&
+               static_cast<std::size_t>(b) < vx.size();
+    }
+    double edge_mid(const std::vector<double>& coord, std::size_t s) const noexcept {
+        int a, b;
+        if (!edge_ends(s, a, b))
+            return 0.0;
+        return 0.5 * (coord[static_cast<std::size_t>(a)] + coord[static_cast<std::size_t>(b)]);
+    }
+
+    /**
+     * @brief Raise a vector's capacity to the power of two at or above `need`.
+     * @param[in,out] v Vector whose extent and contents stay unchanged.
+     * @param[in] need Minimum capacity in elements.
+     * @details With libc++ and libstdc++, which double, that is the capacity the vector reached
+     * growing one row at a time, now reached without the copies (MSVC grows 1.5x, so there the
+     * untouched tail can be larger). The headroom usually absorbs a small following section
+     * (quads after triangles) that an exact or doubling reserve would copy every array for:
+     * measured on the 1 M mixed deck, peak footprint 0.55 GB against 0.79 GB with no reserve and
+     * 0.90 GB with max(need, 2 x capacity) (tests/output/mesh_open_engine_2026-11-11/e2). Once
+     * capacity is a power of two every regrowth doubles it, so repeated sections stay linear.
+     */
+    template <class V> static void grow_capacity(V& v, std::size_t need) {
+        if (need > v.capacity())
+            v.reserve(std::bit_ceil(need));
     }
 };
 

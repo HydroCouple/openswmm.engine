@@ -35,6 +35,9 @@
 
 #ifndef OPENSWMM_ROUTING_HPP
 #define OPENSWMM_ROUTING_HPP
+namespace openswmm::detail {
+class CompletedSourceArchive;
+}
 
 #include "XSectBatch.hpp"
 #include "../quality/FvTransportWater.hpp"
@@ -144,7 +147,8 @@ public:
      *     count; zero can indicate an absent FV solver.
      */
     /// Publish an accepted native CPU FV water graph for conservative quality.
-    void acceptedQualityWater(const SimulationContext& ctx, double dt, quality::FvTransportWater& out) const;
+    void acceptedQualityWater(const SimulationContext& ctx, double dt,
+                              quality::FvTransportWater& out) const;
 
     int step(SimulationContext& ctx, double dt, double evap_rate = 0.0,
              dynwave::DWSolver::NonConduitFlowFunc non_conduit_fn = nullptr);
@@ -192,7 +196,7 @@ public:
     /**
      * @brief Serialize and publish an accepted internal hydraulic checkpoint file.
      *
-     * Writes version 5 framed state/model/checksum bytes with a 64-MiB limit. Existing targets must
+     * Writes version 7 framed state/model/checksum bytes with a 64-MiB limit. Existing targets must
      * have hydraulic magic before replacement; stages bytes then renames to publish. No fsync
      * durability guarantee or Windows UTF-8/long-path adaptation is supplied. This component file does
      * not replace paired runoff/control/2D/output checkpoints.
@@ -209,8 +213,10 @@ public:
      * @brief Validate a stored hydraulic checkpoint privately, then install its selected state.
      *
      * Reads a bounded complete file, validates framing/version/model/checksum and native invariants
-     * before no-throw installation. Accepts supported versions 3..5 subject to missing
-     * thermal/ground-contact-state restrictions. Validation/read failure preserves live hydraulic
+     * before no-throw installation. Accepts supported versions 3..7 subject to missing
+     * thermal/ground-contact-state restrictions; before version 6 the gross 1D<->2D exchange queues
+     * are rebuilt from the net coupling queue, before version 7 junctions hold no SEMI_IMPLICIT
+     * surcharge water. Validation/read failure preserves live hydraulic
      * state. Restore may recover an unaccepted boundary; no current-ready requirement is imposed.
      * External paired session state is the caller responsibility.
      *
@@ -389,6 +395,67 @@ public:
     /// The FV mesh built at init (empty unless FLOW_ROUTING FV).
     const fv::NetworkMeshData& fvMesh() const { return fv_mesh_; }
 
+    /**
+     * @brief Re-read node ponding areas and eligibility into the FV mesh.
+     *
+     * The 2D router assigns a coupled junction's ponding footprint in SurfaceRouter2D::initialize,
+     * which runs after init() built the mesh; without this call every coupled FV junction keeps
+     * can_pond 0, clamps at its rim and spills to the surface while the exchange law keeps pushing
+     * water in. No-op unless FLOW_ROUTING FV with a built mesh. A device plugin backend took its own
+     * copy of the mesh at initialize, so the refresh is warned rather than applied there.
+     *
+     * @param[in,out] ctx Context after 2D initialization; warnings may be appended.
+     */
+    void refreshFvNodePonding(SimulationContext& ctx);
+
+    /**
+     * @brief Tell whether the native FV solver keeps real water at a plain junction.
+     *
+     * Ordinary FV junctions are algebraic interfaces whose water stands in the incident cells; an
+     * end junction of a structure link holds surface area times depth of its own.
+     *
+     * @param[in] node Node index, not validated beyond a loaded mesh.
+     * @return True for a plain junction on the native solver's bucket path; false otherwise,
+     *     including every other backend and routing model.
+     */
+    bool fvJunctionHoldsWater(int node) const noexcept;
+
+    /**
+     * @brief The part of a ponding FV junction's published volume that is not water (ft3).
+     *
+     * A pondable algebraic junction is integrated, while it ponds, as v_full + pond: v_full is the
+     * nominal below-rim junction volume, but an algebraic junction's water below its rim stands in
+     * its cells and is counted with the links. Stored-volume reporting subtracts this base.
+     *
+     * @param[in] node Node index, not validated beyond a loaded mesh.
+     * @return The base for a pondable algebraic junction on the native solver; 0 otherwise,
+     *     including every other backend and routing model.
+     */
+    double fvPondBase(int node) const noexcept;
+
+    /**
+     * @brief Tell whether the current model routes with the native FV solver.
+     *
+     * On it, stepFv pays a node's 1D->2D spill out of the node before the advance (so the engine
+     * delivers a queued spill in one step), and a node's overflow is a loss exactly where the solver
+     * removed it (fvNodeKeepsOverflow false).
+     *
+     * @return True when the routing model is FV and the backend is ExplicitFvSolver.
+     */
+    bool fvNative() const noexcept;
+
+    /**
+     * @brief Tell whether the native FV solver keeps a node's rim crossings as pond water.
+     *
+     * Such a node's overflow is a report quantity (Node Flooding Summary), not a loss: the routing
+     * ledger must not book it as Flooding Loss.
+     *
+     * @param[in] node Node index, not validated beyond a loaded mesh.
+     * @return True for a pondable node on the native solver; false otherwise, including other
+     *     backends, whose overflow keeps the legacy booking rule.
+     */
+    bool fvNodeKeepsOverflow(int node) const noexcept;
+
     /// Backend label chosen by the FV factory ("cpu (...)", "omp (...)", ...).
     const std::string& fvBackend() const { return fv_backend_; }
 
@@ -423,7 +490,7 @@ private:
      *
      * @param[in] c Same attached accepted context with current_time equal to checkpoint_time and
      *     unchanged serialized model.
-     * @param[out] result Receives complete version-5 checkpoint bytes only after serialization/size
+     * @param[out] result Receives complete version-7 checkpoint bytes only after serialization/size
      *     checks succeed.
      * @return Empty on success; otherwise the caught std::exception message and prior result is
      *     preserved.
@@ -496,11 +563,21 @@ private:
      *     paired session constraints.
      */
     void installCheckpoint(SimulationContext& c, std::shared_ptr<RestartState> s) noexcept;
+    /// Populate detached incoming owner views for cross-domain validation only.
+    static void copyCheckpointContext(const std::shared_ptr<RestartState>& s, SimulationContext& c);
+    // Exact native node-column codec, also used by the distinct split surface
+    // context which does not own or initialize a second hydraulic solver.
+    static void checkpointNodeColumns(detail::CompletedSourceArchive&, NodeData&,
+                                      bool validate = false, bool gross_coupling = true,
+                                      bool held = true);
     SimulationContext* checkpoint_context_ = nullptr; // non-owning, stable lifetime
     bool checkpoint_owned_session_ = false;           // engine owns structure/control memory
     bool checkpoint_aquifer_session_ =
         false; // paired engine/surface recovery owns node-bed receipts
     std::string checkpoint_model_;
+    /// A [RESTART] CONTINUE whose engine-level continuation model matched: the saved hydraulic
+    /// model may differ from this one in its end date only (SWMMEngine::loadCheckpointBytes).
+    bool accept_continuation_model_ = false;
     double checkpoint_time_ = 0.0, checkpoint_step_end_ = 0.0;
     bool checkpoint_ready_ = false, checkpoint_prepared_ = false, checkpoint_step_finished_ = false;
     /**
@@ -512,10 +589,12 @@ private:
      *
      * @param[in] ctx Initialized matching context with coherent geometry/options/subtype/LID material
      *     arrays.
+     * @param[in] continuation Leave out the end date and the total duration, which a run continued
+     *     from a [RESTART] record may move on.
      * @return Owned binary model-identity bytes used for exact equality, not a human-readable model
      *     name.
      */
-    std::string checkpointModel(const SimulationContext& ctx) const;
+    std::string checkpointModel(const SimulationContext& ctx, bool continuation = false) const;
     /**
      * @brief Reject hydraulic features outside the currently owned checkpoint qualification.
      *
@@ -743,6 +822,21 @@ private:
      */
     void refreshFvBoundaryFlows(SimulationContext& ctx, double t_elapsed,
                                 const std::function<void()>& eval_structures);
+
+    /**
+     * @brief Re-evaluate native FV structure flows inside an LTS macro cycle.
+     *
+     * No-op for a non-native FV backend. Publishes the solver depth/head of structure end nodes
+     * only, then invokes structure equations. Banks nothing (the solver books applied structure
+     * volume) and leaves outfall stages and the fixed-head array untouched.
+     *
+     * @param[in,out] ctx Resolved matching native-ft simulation context with stable
+     *     node/link/subtype/profile dimensions; caller owns storage, clocks and run-level ledgers.
+     * @param[in] eval_structures Synchronous borrowed no-argument callable evaluating structures and
+     *     refilling forcing arrays; must remain live, not throw/reenter or change topology.
+     */
+    void refreshFvStructureFlows(SimulationContext& ctx,
+                                 const std::function<void()>& eval_structures);
 
     /**
      * @brief Bank current structure discharge over the elapsed forcing segment.

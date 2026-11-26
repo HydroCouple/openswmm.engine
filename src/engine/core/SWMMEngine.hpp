@@ -53,8 +53,11 @@
 #define OPENSWMM_ENGINE_SWMM_ENGINE_HPP
 
 #include "SimulationContext.hpp"
+#include "SplitExecution.hpp"
 #include "HotStartManager.hpp"
+#include "restart/RestartStore.hpp"
 #include "../plugins/PluginFactory.hpp"
+#include "../plugins/ProcessComponentHost.hpp"
 #include "../output/IOThread.hpp"
 #include "../hydraulics/Routing.hpp"
 #include "../hydrology/Runoff.hpp"
@@ -81,6 +84,7 @@
 
 #ifdef OPENSWMM_HAS_2D
 #include "../2d/SurfaceRouter2D.hpp"
+#include "../quality/LivePassiveStorageExchange.hpp"
 #include "../2d/coupling/RuntimeWaterDriverCheckpoint.hpp"
 #include "../hydrology/SourceWaterDeliveryBridge.hpp"
 namespace openswmm::twoD {
@@ -102,6 +106,7 @@ typedef void (*SWMM_ProgressCallback)(void*, double, double, void*);
 typedef void (*SWMM_WarningCallback)(void*, int, const char*, void*);
 typedef void (*SWMM_StepBeginCallback)(void*, double, double, void*);
 typedef void (*SWMM_StepEndCallback)(void*, double, double, void*);
+typedef void (*SWMM_PhaseCallback)(void*, int, double, double, void*);
 }
 
 namespace openswmm {
@@ -109,6 +114,7 @@ namespace openswmm {
 class DefaultOutputPlugin;
 struct CheckpointInspection;
 struct CheckpointSessionResources;
+struct SplitFrame;
 
 /**
  * @brief Registered callback bundle (all optional).
@@ -123,6 +129,8 @@ struct EngineCallbacks {
     void* step_begin_ud = nullptr;
     SWMM_StepEndCallback on_step_end = nullptr;
     void* step_end_ud = nullptr;
+    SWMM_PhaseCallback on_phase = nullptr;
+    void* phase_ud = nullptr;
 };
 
 /**
@@ -189,9 +197,15 @@ public:
          * @returns SWMM_OK or an error code.
 
          * @param[in] metadata_only True performs parse/metadata preparation and disallows initialize(); false prepares an executable handle.
+         * @param[in] skip_2d_mesh  With metadata_only: leave out the 2D mesh and every row that
+         *                          addresses its cells (swmm_engine_open_simulation_period). The
+         *                          built-in reader skips twoD::meshSectionTags(), [2D_MESH_FILE]
+         *                          is not read, the [GW_*] rows are not checked against the mesh
+         *                          and heat-override rows scoped CELL2D / MESH_TAG are dropped.
          */
     int open(const char* inp_path, const char* rpt_path, const char* out_path,
-             const char* input_plugin_lib = nullptr, bool metadata_only = false) noexcept;
+             const char* input_plugin_lib = nullptr, bool metadata_only = false,
+             bool skip_2d_mesh = false) noexcept;
 
     /**
      * @brief Apply initial conditions and prepare the engine for stepping.
@@ -222,6 +236,28 @@ public:
      * @returns SWMM_OK or an error code.
      */
     int step(double* elapsed_time) noexcept;
+    /// Private settled-output mode is native-only and unavailable to packet schemas 1-9.
+    int configureSplit(int role, bool settled_reports = false) noexcept;
+    /// Opt-in no-link passive-material pair.
+    int configureMaterialSplit(int role) noexcept;
+    int setMaterialTransport(SWMM_MaterialTransport callback, void* user) noexcept;
+    int bindMaterialPeer(SWMMEngine& surface, std::size_t capacity = 4096,
+                         bool require_transport = false) noexcept;
+    const quality::PeerPassiveStorageFunding* peerMaterialFunding() const noexcept;
+    const quality::PeerPassiveStorageProducer* peerMaterialProducer() const noexcept;
+    // Private pair recovery. Both bound roles are captured/installed
+    // together; the standalone/public checkpoint API still refuses split roles.
+    std::string enableMaterialPairCheckpoint(bool outputs = false);
+    std::string prepareMaterialPairOutputCheckpointing();
+    bool materialPairCheckpointAccessReady(bool attached = true) const noexcept;
+    static std::string validateMaterialPairCheckpointEnvelope(const std::string& bytes);
+    std::string materialPairCheckpointBytes(std::string& result) const;
+    std::string restoreMaterialPairCheckpoint(const std::string& bytes,
+                                              double expected_seconds = -1);
+    int splitGeometry(SWMM_SplitFrame* frame) noexcept;
+    int applySplitGeometry(SWMM_SplitFrame frame) noexcept;
+    int setSplitCallback(SWMM_SplitCallback callback, void* user) noexcept;
+    int evaluateSplit(int phase, SWMM_SplitFrame request, SWMM_SplitFrame* reply) noexcept;
     /**
      * @brief Advance a RUNNING engine toward an accepted elapsed-second boundary.
      *
@@ -301,6 +337,10 @@ public:
      * @return Empty string on success; otherwise an owned refusal/IO/validation diagnostic.
      */
     std::string enableCheckpointing();
+#ifdef OPENSWMM_HAS_2D
+    /// Private opt-in restart for isolated first-order CPU node/surface water exchange.
+    std::string enableCoupledWaterCheckpointing();
+#endif
     /**
      * @brief Queue owned native engine-checkpoint bytes for start-time restore.
      *
@@ -337,6 +377,9 @@ public:
      *     compatibility.
      */
     bool hotstartCheckpointAttached() const noexcept { return checkpoint_enabled_; }
+    /** @brief True when this run restores or records an engine checkpoint through [RESTART];
+     *  with binary results it then needs a new output file (see prepareOutputCheckpointing()). */
+    bool restartNeedsCheckpoint() const;
 #ifdef OPENSWMM_HAS_2D
     // Separate single-file mesh output qualification; initialize(), prepare,
     // start(0), then attach the common source checkpoint stage.
@@ -631,6 +674,7 @@ public:
      *     alive through every callback.
      */
     void set_step_end_callback(SWMM_StepEndCallback cb, void* user_data) noexcept;
+    int set_phase_callback(SWMM_PhaseCallback cb, void* user_data) noexcept;
 
     // =========================================================================
     // Context access (for C API wrappers)
@@ -784,6 +828,8 @@ public:
      * @return Snow water equivalent depth (ft).
      */
     double subcatchSnowDepth(int idx) const noexcept;
+    /// Advance the [FROZEN_GROUND] slabs over one runoff step (snow state gathered here).
+    void advanceFrozenGround(double dt);
 
     /**
      * @brief Open a runoff interface stream for SAVE against current model dimensions.
@@ -952,6 +998,29 @@ public:
      *     lifecycle/readiness check.
      */
     twoD::SurfaceRouter2D& surfaceRouter2D() noexcept { return surface_router_; }
+    /// Private research policies; only exact slices have an experimental C facade.
+    bool passiveExchangeInspectionReady() const noexcept {
+        return !step_active_ && !runtime_pipeline_ && exchange_target_ < 0;
+    }
+    std::string attachLivePassiveExchange(std::size_t journal_capacity = 4096);
+    std::string attachLiveChangingVolumeExchange(std::size_t journal_capacity = 4096);
+    std::string attachLiveChangingVolumeSlicedExchange(std::size_t journal_capacity = 4096,
+                                                       bool preflight_history = false);
+    /// Conservative restart-history admission before stepping or flushing a pending window.
+    std::string attachLiveChangingVolumeExchange(std::size_t journal_capacity,
+                                                 bool preflight_history);
+    std::string attachLiveChangingVolumeExchange(quality::PassiveStorageWaterArithmetic water,
+                                                 std::size_t journal_capacity = 4096,
+                                                 bool preflight_history = false);
+    std::string attachLivePassiveExchange(quality::PassiveStorageArithmetic arithmetic,
+                                          std::size_t journal_capacity = 4096);
+    std::string attachLivePassiveExchange(quality::PassiveStorageArithmetic arithmetic,
+                                          std::size_t journal_capacity, bool preflight_history);
+    const quality::LivePassiveStorageExchange* livePassiveExchange() const noexcept {
+        return live_passive_exchange_.get();
+    }
+    /** Bind a fresh absolute HDF5 output path before initialize; C API owns validation. */
+    int setSurfaceResultsFile(const char* path) noexcept;
     /**
      * @brief Borrow this engine's 2D surface router.
      *
@@ -1020,6 +1089,8 @@ private:
         gw_infil_rate_;             ///< (Vinfil + VlidInfil) / area / dt, legacy's `infil` (ft/s)
     std::vector<double> snow_rain_; ///< Per-subcatch rainfall into snow step (ft/sec)
     std::vector<double> snow_snow_; ///< Per-subcatch snowfall into snow step (ft/sec)
+    /// Frozen ground: pervious snow water (ft) and covered fraction handed to the slab step.
+    std::vector<double> frost_snow_water_, frost_snow_cover_;
     hydstruct::StructureSolver hydstruct_; ///< Pumps, orifices, weirs, outlets
     iface::InterfaceManager iface_;        ///< Routing interface file I/O
 
@@ -1065,10 +1136,13 @@ private:
     std::vector<gage::GageState> gage_states_;    ///< Per-gage state (SoA)
 
 #ifdef OPENSWMM_HAS_2D
+    std::unique_ptr<quality::LivePassiveStorageExchange> live_passive_exchange_;
+    void checkLivePassiveExchange(bool preflight_history = false) const;
     twoD::SurfaceRouter2D surface_router_; ///< Optional 2D surface routing solver
     /// S4b: per-row unit labels for the 2D species snapshot (pollutant units,
-    /// MSX units, "hours", "degC"), rebuilt by fillSurfaceSnapshot() and
-    /// pointed to by SimulationSnapshot::surface_species_units.
+    /// MSX units, "hours", "degC"), set by fillSurfaceSnapshot() and pointed to
+    /// by SimulationSnapshot::surface_species_units. The IO thread reads them
+    /// through that pointer, so they change only when the labels do.
     mutable std::vector<std::string> surface_species_units_;
     /// Non-owning pointer to the 2D HDF5 output plugin (lifetime owned by
     /// PluginFactory's output_plugins_). Set in open() when [2D_OPTIONS]
@@ -1093,13 +1167,81 @@ private:
     std::string out_path_; ///< Binary output file path
 
     bool step_active_ = false, runtime_pipeline_ = false;
+    std::unique_ptr<SplitExecution> split_;
+    class MaterialWindow;
+    int configureSplitImpl(int role, bool settled_reports, bool material) noexcept;
+    bool materialCloseBlocked() const noexcept;
+    bool materialEndBlocked() const noexcept;
+    void detachMaterialPeer() noexcept;
+    void acceptMaterialBoundary();
+    void splitExchange(int phase, double dt,
+                       std::vector<std::pair<int, double>>* conductance = nullptr);
     struct RestartState;
+    bool material_checkpoint_network_ = false;
+    bool materialCheckpointNetwork() const noexcept { return material_checkpoint_network_; }
+    void checkMaterialPairBoundary() const;
+    std::string materialPairModel() const;
     bool checkpoint_enabled_ = false, checkpoint_ready_ = false;
     bool checkpoint_output_ = false;
     DefaultOutputPlugin* binary_output_plugin_ = nullptr; // owned by PluginFactory
     std::string checkpoint_model_;
     std::string pending_hotstart_checkpoint_;
     std::string hotstart_checkpoint_error_;
+
+    // End-of-run saves that need the engine checkpoint are written once per run.
+    bool end_checkpoint_saves_done_ = false;
+    /**
+     * @brief True when end-of-run SAVE HOTSTART rows need the engine checkpoint (heat, frozen
+     *        ground or an independent groundwater clock, with checkpointing on).
+     */
+    bool endOfRunNeedsCheckpoint() const;
+    /**
+     * @brief Write the end-of-run saves that need a running engine: the [RESTART] END record and
+     *        checkpoint-based SAVE HOTSTART rows. Runs once per run.
+     * @return Empty on success, otherwise the first failure's reason.
+     */
+    std::string writeEndOfRunCheckpointSaves();
+
+    // [RESTART] recording: the open record file, the requested capture times as
+    // (elapsed ms, requested decimal day), the next one due, and END.
+    std::unique_ptr<restart::Store> restart_store_;
+    std::vector<std::pair<double, double>> restart_due_;
+    std::size_t restart_next_ = 0;
+    int restart_ordinal_ = 0;
+    bool restart_end_ = false;
+
+    /** @brief Check the [RESTART] settings against each other and the run's other files. */
+    std::string validateRestartSpec() const;
+    /** @brief Read and check the [RESTART] source record; fills ctx_.restart_receipt. */
+    std::string restoreRestartSource(std::unique_ptr<HotStartFile>& hs);
+    /** @brief Open the RECORD_FILE, register this run and schedule its records. */
+    std::string beginRestartRecording();
+    /**
+     * @brief Capture the accepted state as one record.
+     * @param[in] requested Decimal day asked for, or 0 for END.
+     */
+    std::string recordRestart(double requested);
+    /** @brief Capture every record whose time the accepted clock has reached. */
+    std::string recordDueRestarts();
+    /**
+     * @brief Elapsed ms of the next continuation record this run takes, or +infinity.
+     *
+     * A run that records RECORD_CONTINUATION YES ends a routing and a runoff step at each record's
+     * time, as a run ending there does, so a run continued from the record into a model with a
+     * later end steps as this one does.
+     */
+    double nextContinuationRecordMs() const noexcept;
+    /**
+     * @brief Put the continuation model at @p record_time around a record's engine checkpoint.
+     *
+     * A run continued from the record may differ from this model in its end date and in the
+     * points of its time series after @p record_time; loadCheckpointBytes() checks the rest.
+     * @param[in] checkpoint The engine checkpoint bytes.
+     * @param[in] record_time Decimal day of the accepted step captured.
+     */
+    std::string wrapContinuationRecord(std::string checkpoint, double record_time) const;
+    /// Set while loadCheckpointBytes() restores a record whose continuation model matched.
+    bool continuation_restore_ = false;
     /**
      * @brief Attach native restart resources at the initial RUNNING boundary.
      *
@@ -1152,6 +1294,18 @@ private:
      *     format.
      */
     std::string checkpointModel() const;
+    /**
+     * @brief The model identity a run continued at @p record_time must share.
+     *
+     * checkpointModel() without the end date and total duration, and with each time series cut
+     * at @p record_time: a series only rain gages read (INTENSITY or VOLUME, each point its own
+     * interval) keeps its points before that time; any other keeps them and its first point at or
+     * after it, which the values before it interpolate towards. Curves are kept whole.
+     * @param[in] record_time Decimal day of the record.
+     * @param[out] parts Named pieces of the identity (options, each table), for refusals.
+     */
+    std::string continuationModel(double record_time,
+                                  std::vector<std::pair<std::string, std::string>>* parts) const;
     /**
      * @brief Validate an accepted attachment, unchanged model and consistent restart inventory.
      *
@@ -1251,6 +1405,11 @@ private:
      * @return Bridge-owned sourceGroups() pointer, or nullptr without bridge/2D support.
      */
     const std::vector<int>* ordinarySourceOwners() const noexcept;
+    bool hasSourceDelivery() const noexcept;
+    double sourceDeliveryRate(int node, bool previous = false) const;
+    void initializeCommonSourceStage(CheckpointSessionResources&);
+    void initializeSplitSources();
+    void captureSplitSources(SplitFrame&);
     /**
      * @brief Test whether an ordinary subcatchment source has a private nonnegative owner.
      *
@@ -1366,7 +1525,9 @@ private:
     bool has_snow_ = false;   ///< Prev step had snow cover   (legacy HasSnow)
 
     EngineCallbacks callbacks_; ///< Registered callback bundle
-    int save_results_ = 0;      ///< Whether to save binary results
+    void tracePhase(int phase, double start, double duration) noexcept;
+    std::unique_ptr<components::ProcessComponentHost> process_component_host_;
+    int save_results_ = 0; ///< Whether to save binary results
 
     /// Legacy DoRouting analog (swmm5.c:748): routing executes only when the
     /// model has nodes and IGNORE_ROUTING is off. Computed once in start();
@@ -1474,7 +1635,8 @@ private:
      * Delegates the explicit-depth/volume overload with current state.
      *
      * @param[in] i Caller-validated node index in aligned state arrays.
-     * @return Reported current volume in internal cubic feet, including retained storage-LID water.
+     * @return Reported current volume in internal cubic feet, including retained storage-LID water
+     *     and the surcharge water a SEMI_IMPLICIT junction holds (NodeData::held_volume).
      */
     double reportedNodeVolume(int i) const noexcept;
 
@@ -1708,29 +1870,35 @@ private:
      * scheduling. Snapshot owns copied arrays; IO completion/failure is managed separately. Does not
      * synchronously guarantee bytes reached disk.
      *
+     * @throws std::exception A failed pending surface flush or snapshot allocation propagates
+     *     to the step owner; an accepted physical transfer is never retried.
      * @param[in] dt_step Legacy routing-step-duration argument; unused by this implementation.
      */
-    void postOutputSnapshot(double dt_step) noexcept;
+    void postOutputSnapshot(double dt_step);
 
     /**
      * @brief Write one authored SAVE HOTSTART entry from the current state.
      *
-     * AUTO selects native for assigned node LIDs or heat, otherwise legacy. Converts normal save
-     * refusals into warnings; full-engine checkpoint capture is used for qualified heat/native restart.
-     * Filesystem/allocation exceptions can propagate from this internal helper.
+     * AUTO selects native for assigned node LIDs or heat, otherwise legacy. Full-engine checkpoint
+     * capture is used for qualified heat/native restart. An existing target that is not a hot start
+     * file is refused and left unchanged. Filesystem/allocation exceptions can propagate from this
+     * internal helper.
      *
      * @param[in] entry Borrowed authored format/path/date row; resolved path is preferred, original
      *     token fallback, empty path is a no-op.
+     * @return Empty on success, otherwise the reason naming the file; the caller fails the run.
      */
-    void writeHotstartSave(const HotstartSaveEntry& entry);
+    std::string writeHotstartSave(const HotstartSaveEntry& entry);
 
     /**
-     * @brief Attempt each dated hotstart save once when the accepted clock reaches its date.
+     * @brief Write each dated hotstart save once when the accepted clock reaches its date.
      *
-     * Uses elapsed milliseconds with a one-millisecond due tolerance. Marks a row done BEFORE calling
-     * its save, so a failed save is not retried by later steps. Undated rows are skipped here.
+     * Uses elapsed milliseconds with a one-millisecond due tolerance. A row is marked done only after
+     * its file is written. Undated rows are skipped here.
+     *
+     * @return Empty when every due row was written, otherwise the first failure's reason.
      */
-    void writeDueHotstartSaves();
+    std::string writeDueHotstartSaves();
 
     /**
      * @brief Deep-copy the active 2D surface state into a snapshot.

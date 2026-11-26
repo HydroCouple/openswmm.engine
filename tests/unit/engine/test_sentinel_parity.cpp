@@ -18,6 +18,10 @@
  *   [TEMPERATURE]  FILE start date (`*` = none) shifts the file days read;
  *                  a day missing one of Tmin/Tmax keeps that one's last value.
  *   [RAINGAGES]    FILE start date skips records dated earlier.
+ *   [ORIFICES]/[WEIRS] a section shape the type's equation does not use, or
+ *                  no [XSECTIONS] row = ERROR 143.
+ *   [XSECTIONS]    conduit Barrels below 1 or non-numeric = ERROR 211, also
+ *                  when the row precedes [CONDUITS]; not read for IRREGULAR.
  *
  * Fixtures live in tests/unit/engine/data/ (the test's WORKING_DIRECTORY).
  */
@@ -40,6 +44,8 @@
 
 #include <openswmm/engine/openswmm_climate.h>
 #include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/engine/openswmm_model.h>
+#include <openswmm/engine/openswmm_nodes.h>
 #include <openswmm/engine/openswmm_forcing.h>
 #include <openswmm/engine/openswmm_gages.h>
 #include <openswmm/engine/openswmm_infrastructure.h>
@@ -109,6 +115,7 @@ int run_model(const std::string& stem, std::string& rpt_text) {
         swmm_engine_report(e);
     }
     swmm_engine_close(e);
+    swmm_engine_destroy(e);
     rpt_text = read_file(rpt);
     return rc;
 }
@@ -179,6 +186,7 @@ double runoff_volume(const std::string& stem) {
         swmm_engine_end(e);
     }
     swmm_engine_close(e);
+    swmm_engine_destroy(e);
     return vol;
 }
 
@@ -210,6 +218,7 @@ double temperature_at(const std::string& stem, double days) {
         swmm_engine_end(e);
     }
     swmm_engine_close(e);
+    swmm_engine_destroy(e);
     return temp;
 }
 
@@ -228,6 +237,7 @@ int rain_series_count(const std::string& stem) {
     int n = -1;
     EXPECT_EQ(swmm_gage_get_rainfall_series_count(e, swmm_gage_index(e, "G1"), &n), SWMM_OK);
     swmm_engine_close(e);
+    swmm_engine_destroy(e);
     return n;
 }
 
@@ -248,6 +258,7 @@ std::string rewritten(const std::string& stem) {
     const std::string path = stem + "_rewritten.inp";
     EXPECT_EQ(swmm_model_write(e, path.c_str()), SWMM_OK);
     swmm_engine_close(e);
+    swmm_engine_destroy(e);
     return read_file(path);
 }
 
@@ -261,6 +272,7 @@ TEST(SentinelParityGroundwater, EgwtStarIsMissing) {
     SWMM_Engine e = open_only("sentinel_gw_egwt_star");
     EXPECT_EQ(egwt_of(e, "S1"), kMissing);
     swmm_engine_close(e);
+    swmm_engine_destroy(e);
 }
 
 // legacy gwater.c:240 tests only the first character: `*tok[m] != '*'`.
@@ -268,6 +280,7 @@ TEST(SentinelParityGroundwater, EgwtStarPrefixIsMissing) {
     SWMM_Engine e = open_only("sentinel_gw_egwt_star_prefix");
     EXPECT_EQ(egwt_of(e, "S1"), kMissing);
     swmm_engine_close(e);
+    swmm_engine_destroy(e);
 }
 
 // -99 is not a sentinel in either engine: it is an elevation of -99.
@@ -275,6 +288,7 @@ TEST(SentinelParityGroundwater, EgwtMinus99IsLiteralElevation) {
     SWMM_Engine e = open_only("sentinel_gw_egwt_minus99");
     EXPECT_EQ(egwt_of(e, "S1"), -99.0);
     swmm_engine_close(e);
+    swmm_engine_destroy(e);
 }
 
 // [GROUNDWATER] ahead of [SUBCATCHMENTS], [AQUIFERS] and [JUNCTIONS]: legacy
@@ -302,6 +316,7 @@ TEST(SentinelParityGroundwater, RowBeforeReferencedSectionsResolves) {
         }(),
         0.1);
     swmm_engine_close(e);
+    swmm_engine_destroy(e);
 }
 
 TEST(SentinelParityGroundwater, UndefinedAquiferIs209) {
@@ -341,6 +356,110 @@ TEST(SentinelParityGroundwater, NonNumericFieldIs211) {
 }
 
 // ---------------------------------------------------------------------------
+// [ORIFICES] / [WEIRS] cross-section shape
+// ---------------------------------------------------------------------------
+
+// legacy orifice_validate / weir_validate: an orifice must be CIRCULAR or
+// RECT_CLOSED; TRANSVERSE, SIDEFLOW and ROADWAY weirs RECT_OPEN, V-NOTCH
+// TRIANGULAR and TRAPEZOIDAL TRAPEZOIDAL. A regulator with no [XSECTIONS] row
+// is refused as well. v6 ran them all, a V-notch weir on RECT_OPEN with no flow.
+TEST(SentinelParityRegulators, ShapeTheEquationDoesNotUseIs143) {
+    std::string rpt;
+    EXPECT_NE(run_model("sentinel_regulator_shape_invalid", rpt), SWMM_OK);
+    for (const char* link :
+         {"OR_OPEN", "OR_TRI", "OR_NONE", "W_CIRC", "W_SIDE", "W_VRECT", "W_TRECT", "W_NONE"})
+        EXPECT_TRUE(contains(rpt, std::string("ERROR 143: Regulator ") + link +
+                                      " has invalid cross-section shape."))
+            << link << "\n"
+            << rpt;
+}
+
+TEST(SentinelParityRegulators, EveryTypeOnItsOwnShapeOpens) {
+    std::string rpt;
+    EXPECT_EQ(run_model("sentinel_regulator_shape_valid", rpt), SWMM_OK) << rpt;
+    EXPECT_FALSE(contains(rpt, "ERROR")) << rpt;
+}
+
+// A row whose Geom1 is 0 on an allowed shape: the [XSECTIONS] handler reports
+// the number (legacy's only message, since it stops reading there) and the
+// shape check, which sees no dimension, adds ERROR 143. v6 reports every
+// error it finds, so both are expected.
+TEST(SentinelParityRegulators, Geom1ZeroOnAnAllowedShapeReportsBoth) {
+    std::string rpt;
+    EXPECT_NE(run_model("sentinel_regulator_geom1_zero", rpt), SWMM_OK);
+    EXPECT_TRUE(contains(rpt, "ERROR 211: invalid number 0 for Geom1 of link W_TR")) << rpt;
+    EXPECT_TRUE(contains(rpt, "ERROR 143: Regulator W_TR has invalid cross-section shape.")) << rpt;
+    for (const char* link : {"OR_C", "OR_R", "W_SF", "W_VN", "W_TZ", "W_RD"})
+        EXPECT_FALSE(contains(rpt, std::string("Regulator ") + link)) << link << "\n" << rpt;
+}
+
+// The programmatic builder reaches the same check through swmm_finalize_model,
+// which runs resolve_cross_references and then fails the finalize on any
+// recorded error, as a file open does.
+TEST(SentinelParityRegulators, BuiltOrificeOnAnOpenShapeFailsFinalizeWith143) {
+    for (const bool allowed : {false, true}) {
+        SWMM_Engine e = swmm_engine_new();
+        ASSERT_NE(e, nullptr);
+        ASSERT_EQ(swmm_node_add(e, "J1", SWMM_NODE_JUNCTION), SWMM_OK);
+        ASSERT_EQ(swmm_node_add(e, "O1", SWMM_NODE_OUTFALL), SWMM_OK);
+        ASSERT_EQ(swmm_node_set_invert_elev(e, 0, 10.0), SWMM_OK);
+        ASSERT_EQ(swmm_node_set_max_depth(e, 0, 5.0), SWMM_OK);
+        ASSERT_EQ(swmm_node_set_invert_elev(e, 1, 9.0), SWMM_OK);
+        ASSERT_EQ(swmm_link_add(e, "OR1", SWMM_LINK_ORIFICE), SWMM_OK);
+        ASSERT_EQ(swmm_link_set_nodes(e, 0, 0, 1), SWMM_OK);
+        ASSERT_EQ(swmm_link_set_xsect(e, 0, allowed ? SWMM_XSECT_CIRCULAR : SWMM_XSECT_RECT_OPEN,
+                                      1.0, 2.0, 0.0, 0.0),
+                  SWMM_OK);
+        const int rc = swmm_finalize_model(e);
+        std::string errors;
+        for (int i = 0; i < swmm_get_error_count(e); ++i)
+            if (const char* m = swmm_get_error_at(e, i))
+                errors += std::string(m) + "\n";
+        if (allowed) {
+            EXPECT_EQ(rc, SWMM_OK) << errors;
+            EXPECT_FALSE(contains(errors, "ERROR 143")) << errors;
+        } else {
+            EXPECT_NE(rc, SWMM_OK) << errors;
+            EXPECT_TRUE(
+                contains(errors, "ERROR 143: Regulator OR1 has invalid cross-section shape."))
+                << errors;
+        }
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+    }
+}
+
+// [XSECTIONS] Barrels
+// ---------------------------------------------------------------------------
+
+// legacy link.c reads a conduit's Barrels with atoi and stops with ERROR 211
+// when the count is not positive. v6 kept the default 1 without a message.
+TEST(SentinelParityXsections, BarrelsBelowOneIs211) {
+    for (const char* stem :
+         {"sentinel_xsect_barrels_zero", "sentinel_xsect_barrels_text",
+          "sentinel_xsect_barrels_fraction", "sentinel_xsect_barrels_negative_before_conduit"}) {
+        std::string rpt;
+        EXPECT_NE(run_model(stem, rpt), SWMM_OK) << stem;
+        EXPECT_TRUE(contains(rpt, "ERROR 211")) << stem << "\n" << rpt;
+        EXPECT_TRUE(contains(rpt, "Barrels of link C1")) << stem << "\n" << rpt;
+    }
+}
+
+// legacy returns before the Barrels item for IRREGULAR (and STREET) sections,
+// so a bad count there runs with one barrel instead of stopping.
+TEST(SentinelParityXsections, IrregularBarrelsZeroKeepsOneBarrel) {
+    const std::string stem = "sentinel_xsect_barrels_irregular_zero";
+    const std::string inp = stem + ".inp", rpt = stem + ".rpt", out = stem + ".out";
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(), out.c_str(), nullptr), SWMM_OK);
+    int barrels = 0;
+    EXPECT_EQ(swmm_link_get_barrels(e, swmm_link_index(e, "C1"), &barrels), SWMM_OK);
+    EXPECT_EQ(barrels, 1);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+}
+
+// ---------------------------------------------------------------------------
 // [INFILTRATION] Horton DryTime = 0
 // ---------------------------------------------------------------------------
 
@@ -371,6 +490,7 @@ TEST(SentinelParityLid, NumberZeroAddsNoUnit) {
     SWMM_Engine e = open_only("sentinel_lid_number0");
     EXPECT_EQ(swmm_lid_usage_count(e), 0);
     swmm_engine_close(e);
+    swmm_engine_destroy(e);
 }
 
 // ---------------------------------------------------------------------------
@@ -404,6 +524,7 @@ TEST(SentinelParityOutlet, NegativeCrestClampedUnderDepthOffsets) {
     EXPECT_EQ(swmm_link_get_crest_height(e, l, &crest), SWMM_OK);
     EXPECT_EQ(crest, 0.0);
     swmm_engine_close(e);
+    swmm_engine_destroy(e);
 }
 
 // ---------------------------------------------------------------------------
@@ -418,6 +539,7 @@ TEST(SentinelParityClimate, FileStartDateIsParsedAsADate) {
     EXPECT_EQ(swmm_climate_get_temp_file_start(e, &start), SWMM_OK);
     EXPECT_EQ(start, 43800.0);
     swmm_engine_close(e);
+    swmm_engine_destroy(e);
 }
 
 // The file holds 20 F every December day and 80 F every January day. A

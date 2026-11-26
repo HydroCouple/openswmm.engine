@@ -10,6 +10,9 @@
  */
 
 #include "2d/coupling/NodeCoupling.hpp"
+#include "core/SimulationContext.hpp"
+#include "transport/components/ReactionModule/ReactionArdBinding.hpp"
+#include "transport/components/ReactionModule/ReactionExpression.hpp"
 #include "2d/data/BoundaryData.hpp"
 #include "data/NodeData.hpp"
 #include "2d/data/SolverOptions2D.hpp"
@@ -19,7 +22,9 @@
 #include "2d/mesh/MeshBuilder.hpp"
 #include "2d/solver/ExplicitInertialSolver.hpp"
 #include "2d/solver/InertialKernels.hpp"
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <iostream>
 #include <numeric>
 #include <stdexcept>
@@ -28,6 +33,11 @@ namespace gpu = openswmm::twoD::gpu;
 namespace sk = gpu::swe_kernels;
 namespace openswmm::twoD {
 struct ExplicitInertialSolverTestAccess {
+    /// Wall-drag energy ledger and mixing statistics of the CPU marcher (momentum physics).
+    static std::array<double, 4> physicsLedger(const ExplicitInertialSolver& s) {
+        return {s.wall_drag_energy_, double(s.momentum_physics_.substeps),
+                double(s.momentum_physics_.retries), s.momentum_physics_.last_limit};
+    }
     /**
      * @brief Recompute CPU limited SWE reconstruction gradients for the device comparison.
      *
@@ -190,6 +200,11 @@ struct ExplicitInertialSolverTestAccess {
 } // namespace openswmm::twoD
 namespace openswmm::twoD::gpu {
 struct ExplicitKokkosSurfaceSolverTestAccess {
+    /// Wall-drag energy ledger and mixing statistics of the Kokkos marcher (momentum physics).
+    static std::array<double, 4> physicsLedger(const ExplicitKokkosSurfaceSolver& s) {
+        return {s.wall_drag_energy_, double(s.ph_substeps_), double(s.ph_retries_),
+                s.ph_last_limit_};
+    }
     /**
      * @brief Upload current boundary/source inputs and rebuild the device firing state at time zero.
      *
@@ -286,6 +301,7 @@ struct ExplicitKokkosSurfaceSolverTestAccess {
 };
 } // namespace openswmm::twoD::gpu
 using A = ExplicitInertialSolverTestAccess;
+using KA = gpu::ExplicitKokkosSurfaceSolverTestAccess;
 /**
  * @brief Fail the standalone alignment test when a required condition is false.
  *
@@ -453,6 +469,8 @@ SurfaceStateData state(const MeshData& m, double depth) {
  */
 SolverOptions2D options(int tiers = 1) {
     SolverOptions2D o;
+    // The fixtures compare the local-inertial marchers; it is no longer the default closure.
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
     o.lts_tiers = tiers;
     o.max_timestep = 1;
     o.cfl_number = .4;
@@ -483,19 +501,24 @@ void frozenTier() {
 /**
  * @brief Require direct Kokkos initialization to reject unsupported fixture configurations.
  *
- * Separately tries a quad mesh, FULL_SWE mode and a nonempty transport state, requiring
- * std::invalid_argument each time. Requires initialized Kokkos; unexpected exceptions propagate and
- * missing rejection throws std::runtime_error.
+ * Separately tries each configuration outside kKokkosSurfaceCapabilities (transport rows with
+ * surface heat exchange, FRONT_REBUILD YES), requiring
+ * std::invalid_argument each time. Requires initialized Kokkos; unexpected exceptions propagate
+ * and a missing rejection throws std::runtime_error. Remove a case here in the change that adds
+ * its capability and its parity check.
  */
 void unsupported() {
-    for (int kind = 0; kind < 3; ++kind) {
-        auto m = mesh(2, kind == 0 ? 1 : 0);
+    const char* names[] = {"", "transport with surface heat", "", "FRONT_REBUILD"};
+    for (int kind : {1, 3}) {
+        auto m = mesh(2);
         auto s = state(m, .1);
         auto o = options();
-        if (kind == 1)
-            o.momentum = Momentum2D::FULL_SWE;
-        if (kind == 2)
+        if (kind == 1) {
             s.transport.resize(1, m.n_cells(), 0);
+            s.heat.enabled = true;
+        }
+        if (kind == 3)
+            o.front_rebuild = 1;
         bool rejected = false;
         try {
             gpu::ExplicitKokkosSurfaceSolver solver;
@@ -503,7 +526,9 @@ void unsupported() {
         } catch (const std::invalid_argument&) {
             rejected = true;
         }
-        require(rejected, "unsupported direct Kokkos initialization");
+        const std::string what =
+            std::string("unsupported direct Kokkos initialization: ") + names[kind];
+        require(rejected, what.c_str());
     }
 }
 /**
@@ -516,69 +541,893 @@ void unsupported() {
  */
 void marcher() {
     for (double reference_step : {0.0, 0.37})
-    for (bool vfr : {false, true})
-        for (int tiers : {1, 4})
-            for (int scenario = 0; scenario < 5; ++scenario) {
-                auto m = mesh(12, 0, false, vfr);
-                auto s = state(m, .1);
-                auto o = options(tiers);
-                o.theta_reference_step = reference_step;
-                if (vfr)
-                    o.cell_closure = CellClosure2D::VFR;
-                for (int i = 0; i < m.n_cells(); ++i) {
-                    if (scenario == 0)
-                        s.volume[i] = (m.tri_cx[i] < 6 ? .2 : 0) * m.tri_area[i];
-                    if (scenario == 1) {
-                        s.infil_rate[i] = .15;
-                        s.evap_rate[i] = .1;
-                        s.coupling_flux[i] = -.2;
+        for (bool vfr : {false, true})
+            for (int tiers : {1, 4})
+                for (int scenario = 0; scenario < 5; ++scenario) {
+                    auto m = mesh(12, 0, false, vfr);
+                    auto s = state(m, .1);
+                    auto o = options(tiers);
+                    o.theta_reference_step = reference_step;
+                    if (vfr)
+                        o.cell_closure = CellClosure2D::VFR;
+                    for (int i = 0; i < m.n_cells(); ++i) {
+                        if (scenario == 0)
+                            s.volume[i] = (m.tri_cx[i] < 6 ? .2 : 0) * m.tri_area[i];
+                        if (scenario == 1) {
+                            s.infil_rate[i] = .15;
+                            s.evap_rate[i] = .1;
+                            s.coupling_flux[i] = -.2;
+                        }
+                        if (scenario == 2) {
+                            s.volume[i] = 0;
+                            s.rainfall[i] = .02;
+                        }
+                        if (scenario == 3) {
+                            s.rainfall[i] = .1;
+                            s.infil_rate[i] = .1;
+                        }
+                        if (scenario == 4) {
+                            s.volume[i] = (m.tri_cx[i] < 6 ? .2 : 0) * m.tri_area[i];
+                            s.infil_rate[i] = .2;
+                        }
                     }
-                    if (scenario == 2) {
-                        s.volume[i] = 0;
-                        s.rainfall[i] = .02;
+                    auto ref = s;
+                    auto ro = o;
+                    ExplicitInertialSolver cpu;
+                    gpu::ExplicitKokkosSurfaceSolver kk;
+                    cpu.initialize(m, ref, ro);
+                    kk.initialize(m, s, o);
+                    double t = 0;
+                    for (double end : {.93282250995272253, 1.8656450199054451, 2.0}) {
+                        cpu.advance(t, end);
+                        kk.advance(t, end);
+                        std::cout << "step smoothing_ref=" << reference_step << " tiers=" << tiers
+                                  << " case=" << scenario << " end=" << end
+                                  << " cpu=" << cpu.last_num_steps()
+                                  << " kk=" << kk.last_num_steps() << std::endl;
+                        compare(s.volume, ref.volume, "marcher volume", 2e-9);
+                        compare(s.infil_applied, ref.infil_applied, "infiltration", 2e-9);
+                        compare(s.coupling_applied, ref.coupling_applied, "coupling", 2e-9);
+                        near(s.evap_loss_total, ref.evap_loss_total, "evaporation", 2e-9);
+                        if (scenario == 0)
+                            near(sum(s.volume), .2 * 72, "closed volume");
+                        if (scenario == 1) {
+                            double infiltrated = 0;
+                            for (int i = 0; i < m.n_cells(); ++i)
+                                infiltrated += s.infil_applied[i] * m.tri_area[i];
+                            near(sum(s.volume) + infiltrated + s.evap_loss_total -
+                                     sum(s.coupling_applied),
+                                 14.4, "source budget conservation");
+                        }
+                        if (scenario == 2)
+                            near(sum(s.volume), .02 * 144 * end, "rain storage");
+                        t = end;
                     }
-                    if (scenario == 3) {
-                        s.rainfall[i] = .1;
-                        s.infil_rate[i] = .1;
-                    }
-                    if (scenario == 4) {
-                        s.volume[i] = (m.tri_cx[i] < 6 ? .2 : 0) * m.tri_area[i];
-                        s.infil_rate[i] = .2;
-                    }
+                    std::cout << "marcher tiers=" << tiers << " scenario=" << scenario << " PASS\n";
                 }
-                auto ref = s;
-                auto ro = o;
-                ExplicitInertialSolver cpu;
-                gpu::ExplicitKokkosSurfaceSolver kk;
-                cpu.initialize(m, ref, ro);
-                kk.initialize(m, s, o);
-                double t = 0;
-                for (double end : {.93282250995272253, 1.8656450199054451, 2.0}) {
-                    cpu.advance(t, end);
-                    kk.advance(t, end);
-                    std::cout << "step smoothing_ref=" << reference_step << " tiers=" << tiers << " case=" << scenario << " end=" << end
-                              << " cpu=" << cpu.last_num_steps() << " kk=" << kk.last_num_steps()
-                              << std::endl;
-                    compare(s.volume, ref.volume, "marcher volume", 2e-9);
-                    compare(s.infil_applied, ref.infil_applied, "infiltration", 2e-9);
-                    compare(s.coupling_applied, ref.coupling_applied, "coupling", 2e-9);
-                    near(s.evap_loss_total, ref.evap_loss_total, "evaporation", 2e-9);
-                    if (scenario == 0)
-                        near(sum(s.volume), .2 * 72, "closed volume");
-                    if (scenario == 1) {
-                        double infiltrated = 0;
+}
+/**
+ * @brief Require two arrays to hold the same bits, element for element.
+ *
+ * Bitwise, so -0.0 and +0.0 differ: both marchers publish into the same output files, where a
+ * signed zero is a visible difference. Throws std::runtime_error naming the first differing element.
+ */
+void exact(const std::vector<double>& a, const std::vector<double>& b, const std::string& what) {
+    require(a.size() == b.size(), (what + ": size").c_str());
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (std::bit_cast<std::uint64_t>(a[i]) != std::bit_cast<std::uint64_t>(b[i])) {
+            char buf[256];
+            std::snprintf(buf, sizeof buf, "%s: element %zu differs: %.17g != %.17g", what.c_str(),
+                          i, a[i], b[i]);
+            throw std::runtime_error(buf);
+        }
+}
+/**
+ * @brief Require the Kokkos marcher to reproduce the CPU marcher bit for bit under one momentum
+ * closure.
+ *
+ * Runs skewed, sloping triangle, mixed and quadrilateral meshes through dam-break, source/sink, rain, infiltration,
+ * every open-boundary law (each reversed mid-run) and a dam break with initial velocity, for both cell closures and face
+ * reconstructions and for one and four tiers, over three windows. Volume, head, depth, published
+ * edge flux, applied infiltration/coupling and the step count must match exactly; the
+ * evaporation total and the cumulative boundary receipts, sums folded in a different order, to
+ * 1e-13. Requires initialized Kokkos; prints PASS or throws at the first mismatch.
+ *
+ * @param[in] mode Momentum closure the Kokkos marcher implements.
+ * @param[in] name Label used in messages.
+ * @param[in] order Reconstruction order, 1 or 2; 2 applies to FULL_SWE (MUSCL faces and the
+ * two-stage step, which runs on one tier whatever the tier count asked for).
+ */
+void modeParity(Momentum2D mode, const char* name, int order = 1) {
+    const BoundaryType laws[] = {BoundaryType::NORMAL_FLOW, BoundaryType::SPECIFIED_STAGE,
+                                 BoundaryType::SPECIFIED_FLOW, BoundaryType::RATING_CURVE};
+    int cases = 0;
+    for (int shape : {0, 2, 1}) // triangles, mixed, quads
+        for (bool vfr : {false, true})
+            for (int tiers : {1, 4})
+                for (int scenario = 0; scenario < 10; ++scenario) {
+                    auto m = mesh(8, shape, true, true);
+                    auto a = state(m, .1), b = a;
+                    auto o = options(tiers);
+                    o.momentum = mode;
+                    o.reconstruction_order = order;
+                    if (vfr) {
+                        o.cell_closure = CellClosure2D::VFR;
+                        o.face_reconstruction = FaceDepth2D::VFR_FACE;
+                    }
+                    for (int i = 0; i < m.n_cells(); ++i) {
+                        if (scenario == 0 || scenario == 4 || scenario == 9)
+                            a.volume[i] = (m.tri_cx[i] < 4 ? .3 : 0) * m.tri_area[i];
+                        if (scenario == 9) { // [2D_INITIAL_VELOCITY]: the pool starts moving
+                            m.tri_init_u.set(static_cast<std::size_t>(i),
+                                             m.tri_cx[i] < 4 ? .4 : 0.);
+                            m.tri_init_v.set(static_cast<std::size_t>(i),
+                                             m.tri_cx[i] < 4 ? -.2 : 0.);
+                        }
+                        if (scenario == 1) {
+                            a.infil_rate[i] = .15;
+                            a.evap_rate[i] = .1;
+                            a.coupling_flux[i] = m.tri_cx[i] < 4 ? -.2 : .05;
+                        }
+                        if (scenario == 2) {
+                            a.volume[i] = 0;
+                            a.rainfall[i] = .02;
+                        }
+                        if (scenario == 3) {
+                            a.rainfall[i] = .1;
+                            a.infil_rate[i] = .1;
+                        }
+                        if (scenario == 4)
+                            a.infil_rate[i] = .2;
+                    }
+                    b = a;
+                    BoundaryData ba;
+                    std::vector<int> slots;
+                    if (scenario >= 5 && scenario <= 8) {
+                        ba.resize(m.n_cells() * kMaxCellVerts);
                         for (int i = 0; i < m.n_cells(); ++i)
-                            infiltrated += s.infil_applied[i] * m.tri_area[i];
-                        near(sum(s.volume) + infiltrated + s.evap_loss_total -
-                                 sum(s.coupling_applied),
-                             14.4, "source budget conservation");
+                            for (int e = 0; e < m.cell_vertex_count(i); ++e)
+                                if (m.cell_neighbour(i, e) < 0) {
+                                    const int slot = MeshData::slot(i, e);
+                                    slots.push_back(slot);
+                                    ba.edge_bc_type[slot] = static_cast<int8_t>(laws[scenario - 5]);
+                                }
                     }
-                    if (scenario == 2)
-                        near(sum(s.volume), .02 * 144 * end, "rain storage");
-                    t = end;
+                    auto bb = ba;
+                    if (scenario >= 5 && scenario <= 8) {
+                        a.boundary = &ba;
+                        b.boundary = &bb;
+                    }
+                    auto oa = o, ob = o;
+                    ExplicitInertialSolver cpu;
+                    gpu::ExplicitKokkosSurfaceSolver kk;
+                    cpu.initialize(m, a, oa);
+                    kk.initialize(m, b, ob);
+                    double t = 0;
+                    int phase = 0;
+                    for (double end : {.93282250995272253, 1.8656450199054451, 2.5}) {
+                        const double sign = phase == 1 ? 1.0 : -1.0;
+                        for (int slot : slots) {
+                            ba.edge_bed_slope[slot] = bb.edge_bed_slope[slot] = sign * .001;
+                            ba.edge_bc_flow[slot] = bb.edge_bc_flow[slot] = sign * .03;
+                            ba.edge_bc_head[slot] = bb.edge_bc_head[slot] = phase == 1 ? 0.0 : .6;
+                        }
+                        cpu.advance(t, end);
+                        kk.advance(t, end);
+                        const std::string tag =
+                            std::string(name) + " shape=" + std::to_string(shape) +
+                            (vfr ? " VFR" : " FLAT") + " tiers=" + std::to_string(tiers) +
+                            " scenario=" + std::to_string(scenario) +
+                            " window=" + std::to_string(phase) + " ";
+                        require(cpu.last_num_steps() == kk.last_num_steps(),
+                                (tag + "steps").c_str());
+                        exact(b.volume, a.volume, tag + "volume");
+                        exact(b.head, a.head, tag + "head");
+                        exact(b.depth, a.depth, tag + "depth");
+                        exact(b.edge_flux, a.edge_flux, tag + "edge flux");
+                        exact(b.infil_applied, a.infil_applied, tag + "infiltration");
+                        exact(b.coupling_applied, a.coupling_applied, tag + "coupling");
+                        if (mode == Momentum2D::FULL_SWE) {
+                            // The cell momentum, through the velocity both marchers publish.
+                            require(cpu.publishMomentumVelocity() && kk.publishMomentumVelocity(),
+                                    (tag + "velocity publication").c_str());
+                            exact(b.face_vx, a.face_vx, tag + "velocity x");
+                            exact(b.face_vy, a.face_vy, tag + "velocity y");
+                        }
+                        // A domain total: the two marchers fold it in different orders, so it
+                        // agrees to rounding, not bit for bit. Every per-cell field is exact.
+                        near(b.evap_loss_total, a.evap_loss_total, (tag + "evaporation").c_str(),
+                             1e-13);
+                        for (std::size_t k = 0; k < slots.size(); ++k) {
+                            const auto found = ba.receipts.find(slots[k]);
+                            const decltype(ba.receipts)::mapped_type none{};
+                            const auto& r = found == ba.receipts.end() ? none : found->second;
+                            // Cumulative gross receipts: the CPU adds each firing into the
+                            // running total, the device adds a window subtotal, so they
+                            // agree to rounding. The volumes they produce are exact above.
+                            near(b.boundary_in_applied[k], r.water_in,
+                                 (tag + "boundary in").c_str(), 1e-13);
+                            near(b.boundary_out_applied[k], r.water_out,
+                                 (tag + "boundary out").c_str(), 1e-13);
+                            near(b.boundary_requested[k], r.requested,
+                                 (tag + "boundary requested").c_str(), 1e-13);
+                        }
+                        // The router drains the applied-depth ledgers at every mass-balance
+                        // read; left to accumulate, the two marchers add into them in a
+                        // different association and differ in the last bit.
+                        for (auto* st : {&a, &b}) {
+                            std::fill(st->infil_applied.begin(), st->infil_applied.end(), 0.0);
+                            std::fill(st->coupling_applied.begin(), st->coupling_applied.end(),
+                                      0.0);
+                        }
+                        t = end;
+                        ++phase;
+                    }
+                    ++cases;
                 }
-                std::cout << "marcher tiers=" << tiers << " scenario=" << scenario << " PASS\n";
+    std::cout << name << " CPU/Kokkos bit identity (" << cases << " cases) PASS\n";
+}
+/**
+ * @brief Seed three transport rows on a state: a pollutant, water age and a signed temperature.
+ *
+ * The pollutant concentration rises with x, the age is uniform and the temperature changes sign
+ * across the mesh, so the unsigned floors and the signed row are both exercised. Sizes the
+ * runoff volumes, so the marchers book them.
+ *
+ * @param[in] m Mesh the state was sized for.
+ * @param[in,out] s State with its water volumes set; receives the rows.
+ * @param[in] points Coupling points the per-point exchange totals are sized for.
+ */
+void seedRows(const MeshData& m, SurfaceStateData& s, int points = 0) {
+    auto& tr = s.transport;
+    tr.resize(3, m.n_cells(), points);
+    tr.n_pollut = 1;
+    tr.age_row = 1;
+    tr.temp_row = 2;
+    tr.row_names = {"P", "__WATER_AGE__", "__TEMPERATURE__"};
+    tr.cell_runoff_vol.assign(static_cast<std::size_t>(m.n_cells()), 0.0);
+    for (int i = 0; i < m.n_cells(); ++i) {
+        tr.cell_mass[tr.idx(0, i)] = (1.0 + m.tri_cx[i]) * s.volume[i];
+        tr.cell_mass[tr.idx(1, i)] = 100.0 * s.volume[i];
+        tr.cell_mass[tr.idx(2, i)] = (m.tri_cy[i] - 4.0) * s.volume[i];
+    }
+}
+/**
+ * @brief Require the transport rows of two marchers to agree: per-cell and per-point values bit
+ * for bit, run totals to rounding.
+ *
+ * @param[in] b Kokkos state.
+ * @param[in] a CPU state.
+ * @param[in] tag Case label for messages.
+ */
+void rowsMatch(const SurfaceStateData& b, const SurfaceStateData& a, const std::string& tag) {
+    const auto& tb = b.transport;
+    const auto& ta = a.transport;
+    exact(tb.cell_mass, ta.cell_mass, tag + "cell mass");
+    exact(tb.cell_runoff_vol, ta.cell_runoff_vol, tag + "runoff volume");
+    exact(tb.exch_mass, ta.exch_mass, tag + "drained mass per point");
+    exact(tb.exch_spill, ta.exch_spill, tag + "spill volume per point");
+    require(tb.dispersion_limiter_binds == ta.dispersion_limiter_binds,
+            (tag + "dispersion limiter binds").c_str());
+    // Run totals: the CPU folds per-thread subtotals, the device per-cell ones.
+    const std::pair<const std::vector<double>*, const std::vector<double>*> ledgers[] = {
+        {&tb.lost_infiltration, &ta.lost_infiltration}, {&tb.lost_boundary, &ta.lost_boundary},
+        {&tb.lost_coupling, &ta.lost_coupling},         {&tb.gained_rainfall, &ta.gained_rainfall},
+        {&tb.gained_boundary, &ta.gained_boundary},     {&tb.gained_coupling, &ta.gained_coupling}};
+    const char* names[] = {"lost infiltration", "lost boundary",   "lost coupling",
+                           "gained rainfall",   "gained boundary", "gained coupling"};
+    for (int k = 0; k < 6; ++k)
+        for (std::size_t r = 0; r < ledgers[k].first->size(); ++r)
+            near((*ledgers[k].first)[r], (*ledgers[k].second)[r],
+                 (tag + names[k] + " row " + std::to_string(r)).c_str(), 1e-12);
+}
+/**
+ * @brief Require the Kokkos marcher to carry transport rows exactly as the CPU marcher does under
+ * one momentum closure.
+ *
+ * Three rows (pollutant, age, signed temperature) on triangle, mixed and quadrilateral meshes, both
+ * closures, one and four tiers: a dam break, held sinks with a coupling source, rain on a dry bed
+ * at a rain concentration, dispersion below and above its limiter, and every open-boundary law
+ * with boundary concentrations, reversed mid-run. Between windows the host ages the water, as the
+ * router does. Water fields, cell mass, runoff volumes and the step count must match exactly; run
+ * totals and boundary receipts to 1e-12. Requires initialized Kokkos; prints PASS or throws.
+ *
+ * @param[in] mode Momentum closure.
+ * @param[in] name Label used in messages.
+ * @param[in] order Reconstruction order requested. With rows, order 2 blends them in the two-stage
+ * step under every GROUNDWATER setting (GROUNDWATER NO used to select first order).
+ * @param[in] groundwater The [2D_OPTIONS] GROUNDWATER value: -1 automatic, 0 no.
+ */
+void speciesParity(Momentum2D mode, const char* name, int order = 1, int groundwater = -1) {
+    const BoundaryType laws[] = {BoundaryType::NORMAL_FLOW, BoundaryType::SPECIFIED_STAGE,
+                                 BoundaryType::SPECIFIED_FLOW, BoundaryType::RATING_CURVE};
+    int cases = 0;
+    long binds = 0;
+    for (int shape : {0, 2, 1}) // triangles, mixed, quads
+        for (bool vfr : {false, true})
+            for (int tiers : {1, 4})
+                for (int scenario = 0; scenario < 9; ++scenario) {
+                    auto m = mesh(8, shape, true, true);
+                    auto a = state(m, .1);
+                    auto o = options(tiers);
+                    o.momentum = mode;
+                    o.reconstruction_order = order;
+                    o.groundwater = static_cast<int8_t>(groundwater);
+                    if (vfr) {
+                        o.cell_closure = CellClosure2D::VFR;
+                        o.face_reconstruction = FaceDepth2D::VFR_FACE;
+                    }
+                    if (scenario == 3)
+                        o.dispersion = .05;
+                    if (scenario == 4)
+                        o.dispersion = 20.;
+                    for (int i = 0; i < m.n_cells(); ++i) {
+                        if (scenario == 0 || scenario == 3 || scenario == 4)
+                            a.volume[i] = (m.tri_cx[i] < 4 ? .3 : 0) * m.tri_area[i];
+                        if (scenario == 1) {
+                            a.infil_rate[i] = .15;
+                            a.evap_rate[i] = .1;
+                            a.coupling_flux[i] = m.tri_cx[i] < 4 ? -.2 : .05;
+                        }
+                        if (scenario == 2) {
+                            a.volume[i] = 0;
+                            a.rainfall[i] = .02;
+                        }
+                        if (scenario == 4)
+                            a.infil_rate[i] = .2;
+                    }
+                    seedRows(m, a);
+                    a.transport.rain_conc = {2.5, 0.0, 12.0};
+                    if (scenario == 1) {
+                        auto& tr = a.transport;
+                        tr.coupling_src.assign(tr.cell_mass.size(), 0.0);
+                        for (int i = 0; i < m.n_cells(); ++i) {
+                            tr.coupling_src[tr.idx(0, i)] = .05 * 7.0;
+                            tr.coupling_src[tr.idx(2, i)] = .05 * -3.0;
+                        }
+                    }
+                    BoundaryData ba;
+                    std::vector<int> slots;
+                    if (scenario >= 5) {
+                        ba.resize(m.n_cells() * kMaxCellVerts);
+                        for (int i = 0; i < m.n_cells(); ++i)
+                            for (int e = 0; e < m.cell_vertex_count(i); ++e)
+                                if (m.cell_neighbour(i, e) < 0) {
+                                    const int slot = MeshData::slot(i, e);
+                                    slots.push_back(slot);
+                                    ba.edge_bc_type[slot] = static_cast<int8_t>(laws[scenario - 5]);
+                                    a.transport.bc_quality_rows.push_back({slot, 0, 3.0});
+                                    a.transport.bc_quality_rows.push_back({slot, 2, 15.0});
+                                }
+                    }
+                    auto b = a;
+                    auto bb = ba;
+                    if (scenario >= 5) {
+                        a.boundary = &ba;
+                        b.boundary = &bb;
+                    }
+                    auto oa = o, ob = o;
+                    ExplicitInertialSolver cpu;
+                    gpu::ExplicitKokkosSurfaceSolver kk;
+                    cpu.initialize(m, a, oa);
+                    kk.initialize(m, b, ob);
+                    double t = 0;
+                    int phase = 0;
+                    for (double end : {.93282250995272253, 1.8656450199054451, 2.5}) {
+                        const double sign = phase == 1 ? 1.0 : -1.0;
+                        for (int slot : slots) {
+                            ba.edge_bed_slope[slot] = bb.edge_bed_slope[slot] = sign * .001;
+                            ba.edge_bc_flow[slot] = bb.edge_bc_flow[slot] = sign * .03;
+                            ba.edge_bc_head[slot] = bb.edge_bc_head[slot] = phase == 1 ? 0.0 : .6;
+                        }
+                        cpu.advance(t, end);
+                        kk.advance(t, end);
+                        const std::string tag =
+                            std::string(name) + " rows shape=" + std::to_string(shape) +
+                            (vfr ? " VFR" : " FLAT") + " tiers=" + std::to_string(tiers) +
+                            " scenario=" + std::to_string(scenario) +
+                            " window=" + std::to_string(phase) + " ";
+                        require(cpu.last_num_steps() == kk.last_num_steps(),
+                                (tag + "steps").c_str());
+                        exact(b.volume, a.volume, tag + "volume");
+                        exact(b.head, a.head, tag + "head");
+                        exact(b.depth, a.depth, tag + "depth");
+                        exact(b.edge_flux, a.edge_flux, tag + "edge flux");
+                        exact(b.infil_applied, a.infil_applied, tag + "infiltration");
+                        exact(b.coupling_applied, a.coupling_applied, tag + "coupling");
+                        rowsMatch(b, a, tag);
+                        const std::size_t ns = 3;
+                        for (std::size_t k = 0; k < slots.size(); ++k) {
+                            const auto found = ba.receipts.find(slots[k]);
+                            if (found == ba.receipts.end())
+                                continue;
+                            for (std::size_t r = 0; r < ns; ++r) {
+                                near(b.boundary_requested_mass[k * ns + r],
+                                     found->second.requested_mass[r],
+                                     (tag + "boundary requested mass").c_str(), 1e-12);
+                                near(b.boundary_applied_mass[k * ns + r],
+                                     found->second.applied_mass[r],
+                                     (tag + "boundary applied mass").c_str(), 1e-12);
+                            }
+                        }
+                        // The host owns the rows between advances: age the water on both, as
+                        // the router does, and drain the applied-depth ledgers.
+                        for (auto* st : {&a, &b}) {
+                            auto& tr = st->transport;
+                            for (int i = 0; i < m.n_cells(); ++i)
+                                tr.cell_mass[tr.idx(1, i)] += (end - t) * st->volume[i];
+                            std::fill(st->infil_applied.begin(), st->infil_applied.end(), 0.0);
+                            std::fill(st->coupling_applied.begin(), st->coupling_applied.end(),
+                                      0.0);
+                        }
+                        t = end;
+                        ++phase;
+                    }
+                    binds += a.transport.dispersion_limiter_binds;
+                    ++cases;
+                }
+    require(binds > 0, "the dispersion limiter never bound: the fixture does not exercise it");
+    std::cout << name << " transport rows CPU/Kokkos bit identity (" << cases << " cases, " << binds
+              << " limiter binds) PASS\n";
+}
+/**
+ * @brief Require identical transport rows through the live junction exchange, drain and spill.
+ *
+ * The nodeExchange() fixture with three rows: two cells share one node whose published row values
+ * the spill carries in; the drain leaves at each cell's concentration and is booked per point.
+ * Requires initialized Kokkos; prints PASS or throws.
+ */
+void speciesExchange() {
+    // Order 2 (FULL_SWE only) evaluates the junction law at each stage's starting state and
+    // books half of every stage; both solvers must do so identically.
+    for (auto [mode, order] :
+         {std::pair{Momentum2D::LOCAL_INERTIAL, 1}, std::pair{Momentum2D::DIFFUSIVE_WAVE, 1},
+          std::pair{Momentum2D::FULL_SWE, 1}, std::pair{Momentum2D::FULL_SWE, 2}})
+        for (bool vfr : {false, true})
+            for (int law : {0, 1})
+                for (bool spill : {false, true}) {
+                    auto m = mesh(3, 0, false, vfr);
+                    auto a = state(m, .2);
+                    auto o = options(4);
+                    o.momentum = mode;
+                    o.reconstruction_order = order;
+                    if (vfr)
+                        o.cell_closure = CellClosure2D::VFR;
+                    openswmm::NodeData nodes;
+                    nodes.resize(1);
+                    nodes.invert_elev[0] = -.1;
+                    nodes.full_depth[0] = .1;
+                    nodes.full_volume[0] = 1.;
+                    nodes.volume[0] = 1.01;
+                    nodes.head[0] = spill ? .8 : -.05;
+                    nodes.depth[0] = nodes.head[0] - nodes.invert_elev[0];
+                    std::vector<CouplingPoint> points;
+                    for (int cell : {0, 1}) {
+                        CouplingPoint cp{};
+                        cp.cell_idx = cell;
+                        cp.vertex_idx = -1;
+                        cp.node_idx = 0;
+                        cp.cd = .6;
+                        cp.area = .1;
+                        cp.law = law;
+                        cp.geo.z_crest = 0;
+                        cp.geo.l_weir = .4;
+                        cp.geo.a_orif = .1;
+                        points.push_back(cp);
+                    }
+                    seedRows(m, a, 2);
+                    const std::vector<double> node_rows = {4.0, 250.0, -2.0};
+                    auto b = a;
+                    a.nodes_1d = b.nodes_1d = &nodes;
+                    a.node_coupling = b.node_coupling = &points;
+                    a.node_row_conc = b.node_row_conc = &node_rows;
+                    auto oa = o, ob = o;
+                    ExplicitInertialSolver cpu;
+                    gpu::ExplicitKokkosSurfaceSolver kk;
+                    cpu.initialize(m, a, oa);
+                    kk.initialize(m, b, ob);
+                    double t = 0;
+                    for (double end : {.37, .91}) {
+                        cpu.advance(t, end);
+                        kk.advance(t, end);
+                        const std::string tag =
+                            std::string("exchange rows mode=") +
+                            std::to_string(static_cast<int>(mode)) +
+                            " order=" + std::to_string(order) + (vfr ? " VFR" : " FLAT") +
+                            " law=" + std::to_string(law) + (spill ? " spill " : " drain ");
+                        exact(b.volume, a.volume, tag + "volume");
+                        exact(kk.last_coupling_exchange(), cpu.last_coupling_exchange(),
+                              tag + "exchange volume");
+                        rowsMatch(b, a, tag);
+                        const double moved =
+                            sum(a.transport.exch_mass) + sum(a.transport.exch_spill);
+                        require(moved != 0.0, (tag + "nothing was exchanged").c_str());
+                        t = end;
+                    }
+                }
+    std::cout << "Transport rows through node drain/spill PASS\n";
+}
+/**
+ * @brief Compile a three-species reaction system for the stage checks.
+ *
+ * A decays into B through a shared term and reacts with the pollutant; B decays at a rate that
+ * depends on the cell temperature; C is the FORMULA sum of the two (or an EQUIL species, to make a
+ * system outside the device subset).
+ *
+ * @param[in,out] rx Receives the compiled system.
+ * @param[in] solver Integrator.
+ * @param[in] full FULL coupling: project C inside every rate evaluation.
+ * @param[in] variant 0 regular; 1 declares C EQUIL; 2 gives B a rate that overflows inside the step,
+ *     so the step fails after trial values were written.
+ */
+void compileReactions(openswmm::ReactionData& rx, openswmm::ReactionSolverKind solver, bool full,
+                      int variant) {
+    using openswmm::ReactionExprForm;
+    rx = openswmm::ReactionData{};
+    rx.species_name = {"A", "B", "C"};
+    rx.species_is_wall = {0, 0, 0};
+    rx.species_units = {"MG", "MG", "MG"};
+    rx.species_atol = {0.0, 1.0e-9, 0.0};
+    rx.species_rtol = {0.0, 1.0e-7, 0.0};
+    rx.coef_name = {"k1", "k2"};
+    rx.coef_is_param = {0, 0};
+    rx.coef_value = {0.31, 0.007};
+    rx.term_name = {"T1"};
+    rx.term_expr_src = {"k1 * A"};
+    rx.solver = solver;
+    rx.coupling = full ? openswmm::ReactionCoupling::FULL : openswmm::ReactionCoupling::NONE;
+    rx.rate_units = openswmm::ReactionRateUnits::SEC;
+    const std::vector<std::string> pollutants = {"P"};
+    auto compile = [&](const std::string& source, int max_term) {
+        openswmm::transport::RxSymbols symbols{&rx.species_name, &rx.coef_name, &rx.term_name,
+                                               &pollutants, max_term};
+        openswmm::RxExprSpan span;
+        int column = 0;
+        const std::string error = openswmm::transport::compileReactionExpression(
+            source, symbols, rx.token_pool, span, column);
+        require(error.empty(), ("reaction fixture: " + error).c_str());
+        return span;
+    };
+    rx.term_expr = {compile(rx.term_expr_src[0], 0)};
+    rx.pipe_expr_src = {"-T1 - k2 * A * P",
+                        variant == 2 ? "1e300 * (1 + B)" : "T1 - 0.1 * B * EXP(-TEMP / 50)",
+                        variant == 1 ? "C - A - B" : "A + B + 0.5 * C * STEP(-1)"};
+    rx.pipe_form = {ReactionExprForm::RATE, ReactionExprForm::RATE,
+                    variant == 1 ? ReactionExprForm::EQUIL : ReactionExprForm::FORMULA};
+    for (const auto& source : rx.pipe_expr_src)
+        rx.pipe_expr.push_back(compile(source, 1));
+    rx.tank_form.assign(3, ReactionExprForm::NONE);
+    rx.tank_expr.assign(3, openswmm::RxExprSpan{});
+    rx.tank_expr_src.assign(3, "");
+    rx.compiled = true;
+    rx.configured = true;
+}
+/**
+ * @brief The host stage after an advance, as SurfaceRouter2D::applyAgingAndReactions runs it.
+ *
+ * @param[in,out] ctx Pollutant decay rates, the reaction system and the reacted ledger.
+ * @param[in] m Mesh.
+ * @param[in,out] s State whose rows age, decay and react.
+ * @param[in] o Options (dry depth, unit factor).
+ * @param[in] dt Stage interval, seconds.
+ */
+void hostStage(openswmm::SimulationContext& ctx, const MeshData& m, SurfaceStateData& s,
+               const SolverOptions2D& o, double dt) {
+    auto& tr = s.transport;
+    const auto nt = static_cast<std::size_t>(tr.n_cells);
+    if (tr.age_row >= 0)
+        for (std::size_t c = 0; c < nt; ++c)
+            tr.cell_mass[std::size_t(tr.age_row) * nt + c] += dt * s.volume[c];
+    bool any_decay = false;
+    for (int p = 0; p < tr.n_pollut; ++p)
+        any_decay = any_decay || ctx.pollutants.k_decay[std::size_t(p)] != 0.0;
+    if (!any_decay && tr.n_msx == 0)
+        return;
+    const auto ns = static_cast<std::size_t>(tr.n_species);
+    std::vector<double> phi(ns * nt, 0.0), a(nt, 0.0), dx(nt, 1.0);
+    for (std::size_t c = 0; c < nt; ++c) {
+        const double v = s.volume[c];
+        if (!(v > o.dry_depth * m.tri_area[c]))
+            continue;
+        a[c] = v * o.flow_2d_to_1d;
+        for (std::size_t r = 0; r < ns; ++r)
+            phi[r * nt + c] = tr.cell_mass[r * nt + c] / v;
+    }
+    openswmm::transport::reactArdStage(ctx, dt, phi.data(), a.data(), dx.data(),
+                                       static_cast<int>(nt), nullptr, nullptr, 0, tr.n_pollut,
+                                       static_cast<int>(ns), 0.0, tr.temp_row);
+    for (std::size_t c = 0; c < nt; ++c) {
+        if (a[c] == 0.0)
+            continue;
+        for (std::size_t r = 0; r < std::size_t(tr.n_pollut + tr.n_msx); ++r)
+            tr.cell_mass[r * nt + c] = phi[r * nt + c] * s.volume[c];
+    }
+}
+/**
+ * @brief Require the device reaction stage to reproduce the host stage bit for bit.
+ *
+ * Six rows (a decaying pollutant, three reaction species, age, temperature) on a mixed mesh with a
+ * dam break and rain, so cells are wet, dry and wetting. The CPU marcher is followed by the host
+ * stage; the Kokkos marcher is offered the stage and must run it for EUL and RK5 systems with and
+ * without FULL coupling and for decay alone, decline it for an EQUIL system (the host then runs
+ * it), and leave failing cells unchanged while reporting them. Cell masses and the decayed-mass
+ * ledger must match exactly. Requires initialized Kokkos; prints PASS or throws.
+ */
+void reactionStage() {
+    using openswmm::ReactionSolverKind;
+    struct Case {
+        const char* name;
+        ReactionSolverKind solver;
+        bool full, reactions, device;
+        int variant;
+        double decay;
+    };
+    const Case cases[] = {
+        {"RK5", ReactionSolverKind::RK5, false, true, true, 0, 0.004},
+        {"RK5 FULL", ReactionSolverKind::RK5, true, true, true, 0, 0.004},
+        {"EUL", ReactionSolverKind::EUL, false, true, true, 0, 0.0},
+        {"EUL FULL", ReactionSolverKind::EUL, true, true, true, 0, 0.004},
+        {"decay only", ReactionSolverKind::RK5, false, false, true, 0, 0.004},
+        {"age only", ReactionSolverKind::RK5, false, false, true, 0, 0.0},
+        {"EQUIL on the host", ReactionSolverKind::RK5, false, true, false, 1, 0.004},
+        {"ROS2 on the host", ReactionSolverKind::ROS2, false, true, false, 0, 0.004},
+        {"failing rate", ReactionSolverKind::RK5, false, true, true, 2, 0.004},
+    };
+    for (const Case& c : cases)
+        for (Momentum2D mode : {Momentum2D::LOCAL_INERTIAL, Momentum2D::FULL_SWE}) {
+            auto m = mesh(8, 2, true, true);
+            auto a = state(m, .1);
+            auto o = options(4);
+            o.momentum = mode;
+            o.dispersion = .05;
+            for (int i = 0; i < m.n_cells(); ++i) {
+                a.volume[i] = (m.tri_cx[i] < 4 ? .3 : 0) * m.tri_area[i];
+                a.rainfall[i] = m.tri_cy[i] > 6 ? .01 : 0;
             }
+            auto& tr = a.transport;
+            const int nm = c.reactions ? 3 : 0;
+            tr.resize(3 + nm, m.n_cells(), 0);
+            tr.n_pollut = 1;
+            tr.n_msx = nm;
+            tr.age_row = 1 + nm;
+            tr.temp_row = 2 + nm;
+            for (int i = 0; i < m.n_cells(); ++i) {
+                tr.cell_mass[tr.idx(0, i)] = (1.0 + m.tri_cx[i]) * a.volume[i];
+                if (nm) {
+                    tr.cell_mass[tr.idx(1, i)] = (2.0 + .3 * m.tri_cy[i]) * a.volume[i];
+                    tr.cell_mass[tr.idx(2, i)] = .25 * a.volume[i];
+                }
+                tr.cell_mass[tr.idx(tr.age_row, i)] = 100.0 * a.volume[i];
+                tr.cell_mass[tr.idx(tr.temp_row, i)] = (8.0 + m.tri_cy[i]) * a.volume[i];
+            }
+            tr.rain_conc = {2.5};
+            openswmm::SimulationContext ca, cb;
+            for (auto* ctx : {&ca, &cb}) {
+                ctx->pollutants.k_decay = {c.decay};
+                ctx->mass_balance.qual_routing_reacted.assign(1, 0.0);
+                if (c.reactions)
+                    compileReactions(ctx->reactions, c.solver, c.full, c.variant);
+            }
+            auto b = a;
+            auto oa = o, ob = o;
+            ExplicitInertialSolver cpu;
+            gpu::ExplicitKokkosSurfaceSolver kk;
+            cpu.initialize(m, a, oa);
+            kk.initialize(m, b, ob);
+            double t = 0;
+            long failed = 0;
+            for (double end : {.93282250995272253, 1.8656450199054451, 2.5}) {
+                const double dt = end - t;
+                auto& stage = b.transport.stage;
+                stage.requested = true;
+                stage.done = false;
+                stage.dt = dt;
+                stage.volume_to_1d = ob.flow_2d_to_1d;
+                stage.dry_depth = ob.dry_depth;
+                stage.decays = {static_cast<unsigned char>(c.decay != 0.0)};
+                stage.decay_factor = {c.decay != 0.0 ? std::exp(-c.decay * dt) : 1.0};
+                stage.reactions = c.reactions ? &cb.reactions : nullptr;
+                cpu.advance(t, end);
+                kk.advance(t, end);
+                hostStage(ca, m, a, oa, dt);
+                const std::string tag = std::string("reaction stage ") + c.name +
+                                        " mode=" + std::to_string(static_cast<int>(mode)) + " ";
+                require(stage.done == c.device, (tag + "device/host choice").c_str());
+                if (stage.done) {
+                    if (stage.decays[0])
+                        cb.mass_balance.qual_routing_reacted[0] += stage.removed[0];
+                    failed += stage.failed_cells;
+                } else {
+                    hostStage(cb, m, b, ob, dt);
+                }
+                exact(b.volume, a.volume, tag + "volume");
+                exact(b.transport.cell_mass, a.transport.cell_mass, tag + "cell mass");
+                exact(cb.mass_balance.qual_routing_reacted, ca.mass_balance.qual_routing_reacted,
+                      tag + "decayed mass");
+                t = end;
+            }
+            require((failed > 0) == (c.variant == 2), "reaction stage: failed cells reported");
+            if (c.decay != 0.0)
+                require(ca.mass_balance.qual_routing_reacted[0] > 0.0,
+                        "reaction stage: nothing decayed");
+        }
+    std::cout << "Device reaction stage (age, decay, EUL/RK5 reactions) bit identity PASS\n";
+}
+/**
+ * @brief Require the Kokkos marcher to reproduce the CPU marcher bit for bit with the optional
+ * momentum physics enabled.
+ *
+ * FULL_SWE on one tier, both reconstruction orders, both closures, triangle, mixed and quad
+ * meshes. A moving pool runs under Coriolis, Smagorinsky mixing, depth mixing length with a
+ * background viscosity, quadratic wall drag, and all of them together with rain and a
+ * specified-stage boundary on the west edge. Volume, head, depth, edge flux, the published cell
+ * velocity and the step count must match exactly over three windows. Requires initialized
+ * Kokkos; prints PASS or throws at the first mismatch.
+ */
+void physicsParity() {
+    const char* labels[] = {"Coriolis", "Smagorinsky", "mixing length", "wall drag", "combined"};
+    int cases = 0;
+    for (int order : {1, 2})
+        for (int shape : {0, 2, 1})
+            for (bool vfr : {false, true})
+                for (int physics = 0; physics < 5; ++physics) {
+                    auto m = mesh(8, shape, true, true);
+                    auto a = state(m, .05);
+                    for (int i = 0; i < m.n_cells(); ++i) {
+                        if (m.tri_cx[i] < 4)
+                            a.volume[i] = .3 * m.tri_area[i];
+                        // A dry strip under rain in the combined case (wetting under
+                        // rotation, mixing and drag).
+                        if (physics == 4 && m.tri_cx[i] > 6)
+                            a.volume[i] = 0;
+                        const auto c = static_cast<std::size_t>(i);
+                        m.tri_init_u.set(c, .3 + .05 * m.tri_cy[i]); // sheared, so it mixes
+                        m.tri_init_v.set(c, m.tri_cx[i] < 4 ? -.2 : .1);
+                        if (physics == 4)
+                            a.rainfall[i] = .01;
+                    }
+                    auto b = a;
+                    auto o = options(1);
+                    o.momentum = Momentum2D::FULL_SWE;
+                    o.reconstruction_order = order;
+                    if (vfr) {
+                        o.cell_closure = CellClosure2D::VFR;
+                        o.face_reconstruction = FaceDepth2D::VFR_FACE;
+                    }
+                    if (physics == 0 || physics == 4) {
+                        o.coriolis = Coriolis2D::CONSTANT_F;
+                        // Unphysically fast in the Coriolis-only case, so that the
+                        // rotation step limit 0.25/f binds.
+                        o.coriolis_f = physics == 0 ? 20. : .05;
+                        o.coriolis_f_set = true;
+                    }
+                    if (physics == 1 || physics == 4) {
+                        o.turbulence = Turbulence2D::SMAGORINSKY;
+                        o.smagorinsky_cs = .2;
+                    }
+                    if (physics == 2) {
+                        o.turbulence = Turbulence2D::MIXING_LENGTH;
+                        o.mixing_length_coefficient = .5;
+                        // Large enough that the diffusion step bound binds and sub-steps.
+                        o.eddy_viscosity_background = 2.;
+                    }
+                    BoundaryData ba;
+                    ba.resize(m.n_cells() * kMaxCellVerts);
+                    int drag_edges = 0, open_edges = 0;
+                    for (int i = 0; i < m.n_cells(); ++i)
+                        for (int e = 0; e < m.cell_vertex_count(i); ++e) {
+                            if (m.cell_neighbour(i, e) >= 0)
+                                continue;
+                            const int slot = MeshData::slot(i, e);
+                            int va, vb;
+                            m.cell_edge_vertices(i, e, va, vb);
+                            const bool west = m.vx[va] == 0 && m.vx[vb] == 0;
+                            if (physics == 4 && west) {
+                                ba.edge_bc_type[slot] =
+                                    static_cast<int8_t>(BoundaryType::SPECIFIED_STAGE);
+                                ba.edge_bc_head[slot] = .25;
+                                ++open_edges;
+                            } else if (physics >= 3) {
+                                ba.edge_wall_drag[slot] = .05;
+                                ++drag_edges;
+                            }
+                        }
+                    require(physics < 3 || drag_edges > 0, "physics fixture has wall drag");
+                    require(physics < 4 || open_edges > 0, "physics fixture has an open boundary");
+                    auto bb = ba;
+                    a.boundary = &ba;
+                    b.boundary = &bb;
+                    auto oa = o, ob = o;
+                    ExplicitInertialSolver cpu;
+                    gpu::ExplicitKokkosSurfaceSolver kk;
+                    cpu.initialize(m, a, oa);
+                    kk.initialize(m, b, ob);
+                    double t = 0;
+                    int window = 0;
+                    for (double end : {.93282250995272253, 1.8656450199054451, 2.5}) {
+                        cpu.advance(t, end);
+                        kk.advance(t, end);
+                        const std::string tag =
+                            std::string("physics ") + labels[physics] +
+                            " order=" + std::to_string(order) + " shape=" + std::to_string(shape) +
+                            (vfr ? " VFR" : " FLAT") + " window=" + std::to_string(window) + " ";
+                        require(cpu.last_num_steps() == kk.last_num_steps(),
+                                (tag + "steps").c_str());
+                        exact(b.volume, a.volume, tag + "volume");
+                        exact(b.head, a.head, tag + "head");
+                        exact(b.depth, a.depth, tag + "depth");
+                        exact(b.edge_flux, a.edge_flux, tag + "edge flux");
+                        require(cpu.publishMomentumVelocity() && kk.publishMomentumVelocity(),
+                                (tag + "velocity publication").c_str());
+                        exact(b.face_vx, a.face_vx, tag + "velocity x");
+                        exact(b.face_vy, a.face_vy, tag + "velocity y");
+                        // Wall-drag energy removed, mixing sub-steps and retries, and the
+                        // last diffusion bound.
+                        require(A::physicsLedger(cpu) == KA::physicsLedger(kk),
+                                (tag + "physics ledger").c_str());
+                        t = end;
+                        ++window;
+                    }
+                    ++cases;
+                }
+    std::cout << "Momentum physics CPU/Kokkos bit identity (" << cases << " cases) PASS\n";
+}
+/**
+ * @brief Require identical wall drag in a cell whose wall edges are not perpendicular.
+ *
+ * One scalene triangle, all three edges dragging walls, water moving obliquely. The CPU applies
+ * the drag slot by slot forward and then in reverse; on a right-angle corner that order cannot
+ * be told apart, on this cell it can. Volume and the published velocity must match exactly over
+ * three windows. Requires initialized Kokkos; prints PASS or throws.
+ */
+void wallDragOrder() {
+    for (bool vfr : {false, true}) {
+        MeshData m;
+        m.resize_vertices(3);
+        m.vx = {0., 3., .7};
+        m.vy = {0., .4, 2.1};
+        m.vz = {0., .02, .05};
+        m.resize_triangles(1);
+        m.set_triangle(0, 0, 1, 2);
+        buildMeshTopology(m);
+        m.tri_init_u.set(0, .6);
+        m.tri_init_v.set(0, -.35);
+        auto a = state(m, .4), b = a;
+        auto o = options(1);
+        o.momentum = Momentum2D::FULL_SWE;
+        if (vfr) {
+            o.cell_closure = CellClosure2D::VFR;
+            o.face_reconstruction = FaceDepth2D::VFR_FACE;
+        }
+        BoundaryData ba;
+        ba.resize(kMaxCellVerts);
+        for (int e = 0; e < 3; ++e)
+            ba.edge_wall_drag[MeshData::slot(0, e)] = .3 + .2 * e;
+        auto bb = ba;
+        a.boundary = &ba;
+        b.boundary = &bb;
+        auto oa = o, ob = o;
+        ExplicitInertialSolver cpu;
+        gpu::ExplicitKokkosSurfaceSolver kk;
+        cpu.initialize(m, a, oa);
+        kk.initialize(m, b, ob);
+        double t = 0;
+        for (double end : {.4, .9, 1.5}) {
+            cpu.advance(t, end);
+            kk.advance(t, end);
+            require(cpu.last_num_steps() == kk.last_num_steps(), "wall drag order steps");
+            exact(b.volume, a.volume, "wall drag order volume");
+            require(cpu.publishMomentumVelocity() && kk.publishMomentumVelocity(),
+                    "wall drag order velocity publication");
+            exact(b.face_vx, a.face_vx, "wall drag order velocity x");
+            exact(b.face_vy, a.face_vy, "wall drag order velocity y");
+            require(a.face_vx[0] != 0 && a.face_vy[0] != 0, "wall drag order fixture moves");
+            require(A::physicsLedger(cpu) == KA::physicsLedger(kk), "wall drag order ledger");
+            require(A::physicsLedger(cpu)[0] > 0, "wall drag order fixture removes energy");
+            t = end;
+        }
+    }
+    std::cout << "Wall drag sweep order PASS\n";
 }
 // All non-wall laws, in both directions and closures. Boundary values are
 // resolved by the router before advance; rating curves arrive as held flows.
@@ -1020,7 +1869,7 @@ void edgeConveyance() {
                     auto a = state(m, 0.);
                     for (int c = 0; c < m.n_cells(); ++c) {
                         a.volume[c] = m.tri_cx[c] < 2 ? .2 * m.tri_area[c] : 0.;
-                        m.tri_init_u[c] = m.tri_cx[c] < 2 ? .1 : 0.;
+                        m.tri_init_u.set(static_cast<std::size_t>(c), m.tri_cx[c] < 2 ? .1 : 0.);
                     }
                     auto b = a;
                     auto o = options(tiers), ro = o;
@@ -1142,10 +1991,47 @@ int main(int argc, char** argv) {
             require(gpu::ExecSpace().concurrency() == std::atoi(n),
                     "requested OpenMP concurrency was not active");
 #endif
+        // OPENSWMM_ALIGNMENT_ONLY=physics runs the momentum-physics parity alone and
+        // =rows the transport-row parity alone (mutation checks).
+        if (const char* only = std::getenv("OPENSWMM_ALIGNMENT_ONLY");
+            only && std::string(only) == "physics") {
+            physicsParity();
+            wallDragOrder();
+            Kokkos::finalize();
+            return 0;
+        }
+        auto rowChecks = [] {
+            speciesParity(Momentum2D::LOCAL_INERTIAL, "LOCAL_INERTIAL");
+            speciesParity(Momentum2D::DIFFUSIVE_WAVE, "DIFFUSIVE_WAVE");
+            speciesParity(Momentum2D::FULL_SWE, "FULL_SWE");
+            speciesParity(Momentum2D::FULL_SWE, "FULL_SWE order 2", 2);
+            speciesParity(Momentum2D::FULL_SWE, "FULL_SWE order 2, GROUNDWATER NO", 2, 0);
+            speciesExchange();
+            reactionStage();
+        };
+        if (const char* only = std::getenv("OPENSWMM_ALIGNMENT_ONLY");
+            only && std::string(only) == "stage") { // the reaction stage alone
+            reactionStage();
+            Kokkos::finalize();
+            return 0;
+        }
+        if (const char* only = std::getenv("OPENSWMM_ALIGNMENT_ONLY");
+            only && std::string(only) == "rows") {
+            rowChecks();
+            Kokkos::finalize();
+            return 0;
+        }
         perModelCounters();
         frozenTier();
         unsupported();
         marcher();
+        modeParity(Momentum2D::LOCAL_INERTIAL, "LOCAL_INERTIAL");
+        modeParity(Momentum2D::DIFFUSIVE_WAVE, "DIFFUSIVE_WAVE");
+        modeParity(Momentum2D::FULL_SWE, "FULL_SWE");
+        modeParity(Momentum2D::FULL_SWE, "FULL_SWE order 2", 2);
+        rowChecks();
+        physicsParity();
+        wallDragOrder();
         edgeConveyance();
         boundaries();
         boundaryReversal();

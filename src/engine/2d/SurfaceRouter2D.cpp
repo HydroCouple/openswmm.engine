@@ -1,3 +1,5 @@
+#include "../quality/LivePassiveStorageExchange.hpp"
+#include "../quality/PeerPassiveStorageExchange.hpp"
 /**
  * @file      SurfaceRouter2D.cpp
  * @brief     Implementation of the 2D surface routing orchestrator.
@@ -25,6 +27,7 @@
 #include "subsurface/CommonSourceStage.hpp"
 #ifdef OPENSWMM_HAS_2D
 #include "solver/SurfaceSolverFactory.hpp"
+#include "solver/SurfaceCapabilities.hpp"
 #endif
 #include "../core/Constants.hpp"
 #include "../core/PolygonRings.hpp"
@@ -39,8 +42,10 @@
 #include "../core/ThreadInfo.hpp"
 #include "../hydrology/Gage.hpp"
 #include "../transport/components/ReactionModule/ReactionArdBinding.hpp" // S4
-#include "../transport/TransportPolicy.hpp"                              // E2
-#include "subsurface/SubsurfaceSections.hpp"                             // G1
+#include "../transport/components/ReactionModule/ReactionExplicitKernel.hpp"
+#include "../transport/components/ReactionModule/ReactionLegacyBinding.hpp"
+#include "../transport/TransportPolicy.hpp"  // E2
+#include "subsurface/SubsurfaceSections.hpp" // G1
 
 #include <stdexcept>
 #include <cmath>
@@ -116,6 +121,36 @@ double headFromMeanDepth(const MeshData& mesh, const SolverOptions2D& opts, int 
     return mesh.tri_cz[i] + d;
 }
 
+/**
+ * @brief Convert a prescribed free-surface elevation to one cell's mean water depth under the
+ * configured closure; the inverse of headFromMeanDepth.
+ * @param[in] mesh Prepared SI triangle/quad geometry and VFR arrays.
+ * @param[in] opts FLAT/VFR closure and regularized minimum wet fraction.
+ * @param[in] i Valid zero-based mesh cell.
+ * @param[in] eta Finite absolute elevation m.
+ * @return Nonnegative mean depth m, exactly 0 when eta is at or below the cell invert (VFR: the
+ * lowest vertex; FLAT: the centroid bed). No state mutation or allocation.
+ */
+double meanDepthFromHead(const MeshData& mesh, const SolverOptions2D& opts, int i, double eta) {
+    double d;
+    if (opts.cell_closure == CellClosure2D::VFR) {
+        if (mesh.cell_vertex_count(i) == 4) {
+            const auto u = static_cast<std::size_t>(i);
+            d = quadMeanDepthFromEta(&mesh.quad_vfr_z[u * kQuadVfrZ], mesh.quad_vfr_a[u * 2],
+                                     mesh.quad_vfr_a[u * 2 + 1], eta, opts.vfr_min_wet_frac);
+        } else {
+            double z1 = mesh.vz[mesh.cell_vertex(i, 0)];
+            double z2 = mesh.vz[mesh.cell_vertex(i, 1)];
+            double z3 = mesh.vz[mesh.cell_vertex(i, 2)];
+            vfrSort3(z1, z2, z3);
+            d = vfrMeanDepthFromEta(z1, z2, z3, eta, opts.vfr_min_wet_frac);
+        }
+    } else {
+        d = eta - mesh.tri_cz[i];
+    }
+    return d > 0.0 ? d : 0.0;
+}
+
 } // namespace
 
 void SurfaceRouter2D::drainPendingRows() {
@@ -132,8 +167,8 @@ void SurfaceRouter2D::drainPendingRows() {
     {
         const int n_edges = boundary_.size();
         for (const auto& r : pending_bc_rows_) {
-            if (r.tri < 0 || r.tri >= mesh_.n_triangles() ||
-                r.edge < 0 || r.edge >= mesh_.cell_vertex_count(r.tri)) {
+            if (r.tri < 0 || r.tri >= mesh_.n_triangles() || r.edge < 0 ||
+                r.edge >= mesh_.cell_vertex_count(r.tri)) {
                 if (r.bc_type == 0 && r.param1 > 0)
                     throw std::invalid_argument("WALL_DRAG names an invalid cell/edge.");
                 continue;
@@ -148,7 +183,7 @@ void SurfaceRouter2D::drainPendingRows() {
                 break;
             case BoundaryType::SPECIFIED_STAGE:
                 if (!r.name.empty()) {
-                    boundary_.edge_bc_tseries_name[idx] = r.name;
+                    boundary_.edge_bc_tseries_name.set(idx, r.name);
                     boundary_.edge_bc_tseries[idx] = -2; // deferred resolve
                 } else {
                     boundary_.edge_bc_head[idx] = r.param1;
@@ -156,14 +191,14 @@ void SurfaceRouter2D::drainPendingRows() {
                 break;
             case BoundaryType::SPECIFIED_FLOW:
                 if (!r.name.empty()) {
-                    boundary_.edge_bc_flow_tseries_name[idx] = r.name;
+                    boundary_.edge_bc_flow_tseries_name.set(idx, r.name);
                     boundary_.edge_bc_flow_tseries[idx] = -2;
                 } else {
                     boundary_.edge_bc_flow[idx] = r.param1;
                 }
                 break;
             case BoundaryType::RATING_CURVE:
-                boundary_.edge_bc_rating_curve_name[idx] = r.name;
+                boundary_.edge_bc_rating_curve_name.set(idx, r.name);
                 boundary_.edge_bc_rating_curve[idx] = -2;
                 break;
             case BoundaryType::WALL:
@@ -225,7 +260,7 @@ void SurfaceRouter2D::drainPendingRows() {
 
         // Authoring APIs run before buildMeshTopology. Classify actual
         // exterior faces from this existing endpoint map, without consulting
-        // cell_nbr's still-default -1 values or rescanning the mesh per edit.
+        // cell_nbr (not built yet) or rescanning the mesh per edit.
         for (const auto& entry : edge_key_to_slots)
             if (entry.second.size() == 1)
                 boundary_.edge_is_exterior[entry.second.front()] = 1;
@@ -252,8 +287,9 @@ void SurfaceRouter2D::drainPendingRows() {
     // From here on the drained arrays are the live state (API mutators edit
     // them, not the pending rows) — tell the serialization collectors to read
     // the arrays instead of the now-stale rows.
-    options_.wall_drag_enabled = std::any_of(boundary_.edge_wall_drag.begin(),
-        boundary_.edge_wall_drag.end(), [](double c) { return c > 0; });
+    const auto drags = boundary_.edge_wall_drag.entries();
+    options_.wall_drag_enabled =
+        std::any_of(drags.begin(), drags.end(), [](const auto& drag) { return drag.second > 0; });
     options_.pending_rows_drained = true;
 }
 
@@ -288,6 +324,7 @@ void SurfaceRouter2D::prepareForEdit() {
  * not a transactional reinitialization or a safe way to preserve an evolved model's inventories.
  */
 void SurfaceRouter2D::initialize(SimulationContext& ctx) {
+    paired_water_checkpoint_ = false;
     channel_ground_.clear();
     ctx.heat_state.mesh_contact_link.clear();
     common_stage_ = nullptr;
@@ -323,10 +360,9 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // collapsed to 1.0 for SI projects, leaving every coupled head/depth off
     // by 3.28× and every exchanged flow/volume off by 35× — corrupting the
     // coupled mass balance. They describe the 1D side, which is always feet.)
-    constexpr double ft_to_m = 0.3048;
-    options_.len_1d_to_2d = ft_to_m;
-    options_.len_2d_to_1d = 1.0 / ft_to_m;
-    options_.vol_1d_to_2d = ft_to_m * ft_to_m * ft_to_m;
+    options_.len_1d_to_2d = ucf::FT_TO_M;
+    options_.len_2d_to_1d = 1.0 / ucf::FT_TO_M;
+    options_.vol_1d_to_2d = ucf::FT_TO_M * ucf::FT_TO_M * ucf::FT_TO_M;
     options_.flow_1d_to_2d = options_.vol_1d_to_2d;
     options_.flow_2d_to_1d = 1.0 / options_.vol_1d_to_2d;
 
@@ -334,7 +370,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // (feet for US, metres for SI), so its scaling to the SI solver IS driven
     // by FLOW_UNITS: US → ft→m (0.3048); SI → already metres (no-op).
     const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
-    const double mesh_to_si = (us == 0) ? ft_to_m : 1.0;
+    const double mesh_to_si = (us == 0) ? ucf::FT_TO_M : 1.0;
 
     // CONSTANT SPECIFIED_STAGE heads live in the mesh sections and share the
     // mesh's vertical datum, so they convert with the same factor and under
@@ -360,16 +396,8 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // STAGE (x-axis) shares the mesh vertical datum and converts with
     // bc_stage_scale_ at lookup time.
     {
-        static constexpr double kFlowToCms[6] = {
-            0.028316846592, // CFS
-            6.30901964e-05, // GPM
-            0.043812636574, // MGD
-            1.0,            // CMS
-            0.001,          // LPS
-            0.011574074074  // MLD
-        };
         const int fu = static_cast<int>(ctx.options.flow_units);
-        bc_flow_scale_ = (fu >= 0 && fu < 6) ? kFlowToCms[fu] : 1.0;
+        bc_flow_scale_ = (fu >= 0 && fu < 6) ? ucf::FLOW_TO_M3S_EXACT[fu] : 1.0;
     }
 
     // Record the factor that applies to this mesh — metres per model-CRS
@@ -410,6 +438,8 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         // as vz — otherwise a US-unit deck's authored depth is read as metres.
         for (auto& d : mesh_.tri_init_depth)
             d *= f;
+        // [2D_INITIAL_HGL] is an elevation on the vz datum (NaN = unset stays NaN).
+        mesh_.tri_init_hgl.transform([f](double h) { return h * f; });
         options_.mesh_scaled_to_si = true;
     }
 
@@ -582,12 +612,31 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // solver's head → volume seeding returns exactly V = 0 for every dry
     // cell; nonzero initial depths seed the corresponding volume and are
     // captured as initial storage by the mass-balance ledger below.
+    //
+    // A cell with a [2D_INITIAL_HGL] elevation starts from that instead: the
+    // elevation is converted to the closure's mean depth, which is 0 for an
+    // HGL at or below the cell invert, so such a cell seeds exactly like a
+    // dry INIT_DEPTH 0 cell (depths are clamped at the bed, never negative).
+    int n_hgl = 0, n_hgl_wet = 0;
     for (int i = 0; i < mesh_.n_triangles(); ++i) {
-        state_.head[i] = headFromMeanDepth(mesh_, options_, i, mesh_.tri_init_depth[i]);
+        double d = mesh_.tri_init_depth[i];
+        if (std::isfinite(mesh_.tri_init_hgl[i])) {
+            d = meanDepthFromHead(mesh_, options_, i, mesh_.tri_init_hgl[i]);
+            ++n_hgl;
+            if (d > 0.0)
+                ++n_hgl_wet;
+        }
+        state_.head[i] = headFromMeanDepth(mesh_, options_, i, d);
         // Volume is the marcher's primary state (reconstructAll derives
         // head/depth from it) — seed it directly; mean-depth * area holds
         // for both FLAT and VFR closures by definition of the mean depth.
-        state_.volume[i] = mesh_.tri_init_depth[i] * mesh_.tri_area[i];
+        state_.volume[i] = d * mesh_.tri_area[i];
+    }
+    if (n_hgl > 0 && n_hgl_wet == 0) {
+        ctx.warnings.push_back("WARNING: [2D_INITIAL_HGL] is at or below the bed of all " +
+                               std::to_string(n_hgl) +
+                               " cell(s) it is prescribed for; they start dry. Check the "
+                               "elevation datum and units.");
     }
     // Seed the vertex heads once from the dry cell heads: the all-vertex pass
     // now runs per accepted window (not per RHS eval), so pre-first-window
@@ -763,6 +812,10 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     std::vector<double> a_pipe_max_m2(static_cast<std::size_t>(ctx.n_nodes()), 0.0);
     for (int l = 0; l < ctx.n_links(); ++l) {
         const auto ul = static_cast<std::size_t>(l);
+        // Conduits only: a weir's or an orifice's opening says nothing about the inlet the
+        // surface drains through (an overflow chamber's 2 m2 weir gave its manhole a 2 m2 orifice).
+        if (ctx.links.type[ul] != LinkType::CONDUIT)
+            continue;
         for (const int n : {ctx.links.node1[ul], ctx.links.node2[ul]}) {
             if (n < 0)
                 continue;
@@ -962,12 +1015,11 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
                                                 start.end());
                 return;
             }
-            constexpr double kPi = 3.14159265358979323846;
             const double cx = cp.vertex_idx >= 0 ? mesh_.vx[cp.vertex_idx] : mesh_.tri_cx[cell];
             const double cy = cp.vertex_idx >= 0 ? mesh_.vy[cp.vertex_idx] : mesh_.tri_cy[cell];
             const double d_struct = cp.law == static_cast<int8_t>(CouplingLaw2D::WEIR_ORIFICE)
-                                        ? cp.geo.l_weir / kPi
-                                        : 2.0 * std::sqrt(cp.area / kPi);
+                                        ? cp.geo.l_weir / constants::PI_EXACT
+                                        : 2.0 * std::sqrt(cp.area / constants::PI_EXACT);
             const double r = std::max(d_struct, std::sqrt(mesh_.tri_area[cell]));
             constexpr std::size_t kMaxCells = 256;
             std::vector<int> queue = start, marked = start;
@@ -1033,6 +1085,11 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
             state_.node_pond_base = (ctx.options.routing_model == RoutingModel::DYNWAVE)
                                         ? &ctx.nodes.rpt_full_volume
                                         : &ctx.nodes.full_volume;
+            state_.node_spill_volume = nullptr;
+            if (ctx.options.routing_model == RoutingModel::DYNWAVE) {
+                node_spill_volume_.assign(static_cast<std::size_t>(ctx.n_nodes()), 0.0);
+                state_.node_spill_volume = &node_spill_volume_;
+            }
         }
     }
 
@@ -1174,6 +1231,10 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         (void)nt;
         ctx.nodes.coupling_tuple_age = (tr.age_row >= 0);
         ctx.nodes.coupling_tuple_temp = (tr.temp_row >= 0);
+        // See the coupling exchange booking; set again on every window it queues.
+        ctx.nodes.coupling_gross = tr.n_species > 0 && !live_passive_exchange_ &&
+                                   !peer_passive_exchange_ &&
+                                   ctx.options.routing_model != RoutingModel::FV;
         if (tr.active()) {
             // S4: the temperature row starts at the INITIAL_STATE source
             // temperature (H1's convention for water in the network at t=0),
@@ -1241,6 +1302,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         }
         // S4: the node row-value publisher the marcher and the outfall
         // injector read (spill / discharge arrive at the NODE's values).
+        material_publisher_ms_ = -1;
         node_row_conc_.assign(
             static_cast<std::size_t>(ns) * static_cast<std::size_t>(ctx.n_nodes()), 0.0);
         state_.node_row_conc = &node_row_conc_;
@@ -1274,15 +1336,16 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         options_.groundwater < 0 ? !aquifer_cfg_.empty() : options_.groundwater > 0;
     const bool groundwater_requested = gw_wanted && !aquifer_cfg_.empty();
     if (!solver_) {
-        // The Kokkos plugin covers all-triangle LOCAL_INERTIAL models only
-        // (SurfaceSolverFactory R6 gate); everything else runs on the CPU.
-        // S4b: the plugin also carries no transport rows (species, age,
-        // temperature) — a deck with TRANSPORT_* on runs the CPU marcher,
-        // loudly, rather than silently losing every row.
-        const bool plugin_ok =
-            mesh_.n_quads() == 0 && options_.momentum == Momentum2D::LOCAL_INERTIAL &&
-            !state_.transport.active() && !porous_heat_requested && !groundwater_requested;
-        solver_ = makeSurfaceSolver(options_, &backend_name_, mesh_.n_triangles(), plugin_ok);
+        // What this model needs of a plugin solver. Anything the Kokkos
+        // marcher lacks (SurfaceCapabilities.hpp) runs on the CPU marcher,
+        // loudly, rather than silently losing a process or a transport row.
+        // The condition initializeMeshHeat() enables surface heat exchange on.
+        const bool surface_heat_requested =
+            options_.coupled_heat && ctx.options.heat_transport && state_.transport.temp_row >= 0;
+        const std::uint64_t required = requiredSurfaceCapabilities(
+            options_, mesh_.n_quads() != 0, state_.transport.active(), groundwater_requested,
+            porous_heat_requested, surface_heat_requested);
+        solver_ = makeSurfaceSolver(options_, &backend_name_, mesh_.n_triangles(), required);
         // Say which solver this run is on. Rides the advisory-warning path
         // (code 0) with the thread notices, so it reaches the .rpt and the
         // GUI's warning callback — the backend choice used to be visible on
@@ -1290,29 +1353,30 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         const char* closure = options_.momentum == Momentum2D::FULL_SWE         ? "FULL_SWE"
                               : options_.momentum == Momentum2D::DIFFUSIVE_WAVE ? "DIFFUSIVE_WAVE"
                                                                                 : "LOCAL_INERTIAL";
-        char buf[320];
+        const std::uint64_t lacking = required & ~kKokkosSurfaceCapabilities;
+        const std::string reason =
+            !lacking ? std::string()
+            : porous_heat_requested && !state_.transport.active()
+                ? std::string(" — porous-ground heat requires the CPU marcher")
+            : groundwater_requested ? std::string(" — 2D groundwater requires the CPU marcher")
+                                    : " — the GPU/Kokkos plugin does not implement " +
+                                          surfaceCapabilityNames(lacking) + "; CPU marcher used";
+        char buf[640];
         std::snprintf(buf, sizeof buf,
                       "2D solver: %s; MOMENTUM_EQUATION %s; LTS_TIERS %d; %d cells "
                       "(%d quads)%s",
                       backend_name_.c_str(), closure, options_.lts_tiers, mesh_.n_triangles(),
-                      mesh_.n_quads(),
-                      plugin_ok ? ""
-                      : porous_heat_requested && !state_.transport.active()
-                          ? " — porous-ground heat requires the CPU marcher"
-                      : groundwater_requested ? " — 2D groundwater requires the CPU marcher"
-                      : state_.transport.active()
-                          ? " — the GPU/Kokkos plugin carries no transport rows "
-                            "(species / age / temperature); CPU marcher used"
-                          : " — the GPU/Kokkos plugin serves all-triangle "
-                            "LOCAL_INERTIAL models only");
+                      mesh_.n_quads(), reason.c_str());
         thread_warnings_.emplace_back(buf);
         if (options_.momentumPhysics()) {
-            std::snprintf(buf, sizeof buf,
+            std::snprintf(
+                buf, sizeof buf,
                 "2D optional momentum: f=%.17g s^-1; turbulence=%s; Cs=%.17g; mixing-length c=%.17g; "
                 "background nu=%.17g m2/s; interior eddy-viscosity stress; selected quadratic wall traction; "
                 "accepted cell velocities.",
-                options_.coriolisParameter(), turbulenceName(options_.turbulence), options_.smagorinsky_cs,
-                options_.mixing_length_coefficient, options_.eddy_viscosity_background);
+                options_.coriolisParameter(), turbulenceName(options_.turbulence),
+                options_.smagorinsky_cs, options_.mixing_length_coefficient,
+                options_.eddy_viscosity_background);
             thread_warnings_.emplace_back(buf);
         }
     }
@@ -1327,7 +1391,10 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         throw std::runtime_error(
             "[2D heat] Water density and specific heat must give a finite positive capacity.");
     solver_->initialize(mesh_, state_, options_);
-    if (auto* cpu = dynamic_cast<ExplicitInertialSolver*>(solver_.get())) {
+    // Outfall transfers land in these cells between advances; every backend
+    // keeps them active on tier zero. The GPU backend used to miss the pins,
+    // which put Bellinge's outfall and drain flows percent apart from the CPU.
+    {
         std::vector<int> cells;
         for (const auto& cp : coupling_points_) {
             if (!cp.is_outfall)
@@ -1339,7 +1406,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
                      p < mesh_.vert_stencil_ptr[cp.vertex_idx + 1]; ++p)
                     cells.push_back(mesh_.vert_stencil_idx[p]);
         }
-        cpu->pinExternalSourceCells(cells);
+        solver_->pinExternalSourceCells(cells);
     }
 
     // G1: the two-zone groundwater kernel, if [2D_AQUIFER] was authored. It
@@ -1806,7 +1873,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         (ctx.snowpacks.mesh_config.assigned() ||
          ctx.snowpacks.mesh_config.mode == surface::MeshSnowConfig::Mode::Yes)) {
         std::vector<surface::MeshSnowGeometry> geometry(mesh_.n_cells());
-        constexpr double degrees = 180. / 3.14159265358979323846;
+        constexpr double degrees = 180. / constants::PI_EXACT;
         for (int i = 0; i < mesh_.n_cells(); ++i) {
             auto& g = geometry[i];
             g.area = mesh_.tri_area[i];
@@ -1948,8 +2015,12 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     }
     if (subsurface_.active() && options_.reconstruction_order == 2) {
         auto* cpu = dynamic_cast<ExplicitInertialSolver*>(solver_.get());
-        if (options_.momentum != Momentum2D::FULL_SWE || !cpu || !coupling_points_.empty() ||
-            !aquifer_link_shares_.empty() || !subcatch_recharge_.empty() || ctx.n_subcatches() != 0)
+        // Outfall points are applied by the router between advances; junction points fire in
+        // both of the marcher's stages and are averaged with the rest of the step.
+        // Conduit seepage is a receipt both stages apply; its layered-contact form is not staged.
+        if (options_.momentum != Momentum2D::FULL_SWE || !cpu ||
+            (!aquifer_link_shares_.empty() && subsurface_.transport().n_layers > 0) ||
+            !subcatch_recharge_.empty() || !aquiferConfig().surface_owners.empty())
             throw std::runtime_error(
                 "Coupled groundwater RK2 requires the standalone FULL_SWE transport/age profile; network and catchment owners remain unqualified.");
         if (auto error = cpu->configureRk2BoundarySignals(ctx, bc_stage_ts_scale_, bc_flow_scale_);
@@ -1957,19 +2028,27 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
             throw std::runtime_error(error);
         if (auto error = cpu->configureRk2Reactions(ctx); !error.empty())
             throw std::runtime_error(error);
-        if (auto error = cpu->rk2CheckpointProfile(); !error.empty())
+        if (auto error = cpu->rk2CheckpointProfile(/*for_advance=*/true); !error.empty())
             throw std::runtime_error(error);
         ctx.warnings.push_back(
             "Coupled groundwater SSP-RK2: CLOSED_FORM/ENSLAVED/SIGMA transport/age CPU profile with symmetric groundwater/surface reactions, global stepping and knot-aligned wells and aquifer HEAD/FLOW edges. Singular wetting-front startup is bounded without a second-order claim.");
     }
     infil_elapsed_ = 0.0;
+    frost_slabs_.clear();
+    frost_slab_of_.clear();
+    state_.frost_enthalpy.clear();
+    state_.frost_open.clear();
+    subsurface_.setFrozenGroundFactor(nullptr);
     if (infil_.active()) {
         // Publish an initial held rate so the very first substep infiltrates
         // instead of running a whole INFIL_STEP dry. The kernels are advanced
         // by one cadence step here, matching how the runoff module evaluates
         // at the start of a wet step.
+        initializeFrozenGround(ctx);
+        subsurface_.setFrozenGroundFactor(state_.frost_open.empty() ? nullptr : &state_.frost_open);
         infil_.updateRates(mesh_, state_, infil_.stepSeconds(),
-                           surface::infiltrationFactors(ctx, 0.0), options_.num_threads);
+                           surface::infiltrationFactors(ctx, 0.0), options_.num_threads,
+                           state_.frost_open.empty() ? nullptr : &state_.frost_open);
         if (subsurface_.active())
             subsurface_.publishInfiltration(state_, infil_.stepSeconds(), 0.0);
         infil_cum_applied_.assign(static_cast<std::size_t>(mesh_.n_triangles()), 0.0);
@@ -2017,8 +2096,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // any sync batch fires — e.g. a hotstart-restored wet state) already
     // carries a physically consistent field instead of the resize() zeros.
     if (options_.momentum == Momentum2D::FULL_SWE) {
-        if (auto* cpu = dynamic_cast<ExplicitInertialSolver*>(solver_.get()))
-            cpu->publishMomentumVelocity();
+        solver_->publishMomentumVelocity();
     } else {
         computeFaceVelocity(mesh_, state_, options_);
     }
@@ -2203,6 +2281,33 @@ void SurfaceRouter2D::updateTrackingPonds(SimulationContext& ctx, double dt) {
     }
 }
 
+// The pond each coupled node's depth holds above its rim, for the advance about
+// to run: the most a 1D → 2D spill may take from it (DW only). The pond shape
+// is the one DW's depth update uses (DWSolver::initNodeStates): the
+// configured pond of a junction, the ponded-area step of a storage node or of
+// a junction without one.
+/**
+ * @brief Publish per-node spillable pond volume for the advance about to run.
+ * @param[in] ctx Prepared native node depths, ponded areas and per-node pond areas/bands.
+ * @note No-op unless the surface state borrows this router's spill-volume vector (dynamic wave
+ * with coupling points). Rewrites the entries of coupled nodes in native ft³ from the current
+ * depth above the rim. No water or clock change.
+ */
+void SurfaceRouter2D::publishSpillVolumes(const SimulationContext& ctx) {
+    if (state_.node_spill_volume != &node_spill_volume_)
+        return;
+    for (const auto& cp : node_coupling_points_) {
+        const auto i = static_cast<std::size_t>(cp.node_idx);
+        const double x = ctx.nodes.depth[i] - ctx.nodes.full_depth[i];
+        const bool storage =
+            ctx.nodes.type[i] == NodeType::STORAGE || ctx.nodes.storage_area[i] > 0.0;
+        node_spill_volume_[i] =
+            (!storage && i < ctx.coupled_pond_area.size())
+                ? pond::volume(x, ctx.coupled_pond_area[i], ctx.coupled_pond_band[i])
+                : (x > 0.0 ? x * ctx.nodes.ponded_area[i] : 0.0);
+    }
+}
+
 // COUPLING_EQUALIZE: each coupled node's 1D surface area for the advance about
 // to run (the pond area at its current depth, floored at MIN_SURFAREA; the
 // conduit ends DW adds on top only make the true area larger, so the cap
@@ -2271,10 +2376,7 @@ void SurfaceRouter2D::refreshRenderFields() {
     // Output may be requested more often than the 30 s statistics cadence.
     // FULL_SWE owns cell momentum; reconstructing its velocity from Riemann
     // mass fluxes would turn wetting-front transfers into spurious cell speeds.
-    if (auto* cpu = dynamic_cast<ExplicitInertialSolver*>(solver_.get());
-        cpu && options_.momentum == Momentum2D::FULL_SWE)
-        cpu->publishMomentumVelocity();
-    else
+    if (!(options_.momentum == Momentum2D::FULL_SWE && solver_->publishMomentumVelocity()))
         computeFaceVelocity(mesh_, state_, options_);
     reconstructVertexHeads(mesh_, state_, options_.num_threads);
     refreshOutputGradients(mesh_, state_, options_);
@@ -2309,9 +2411,134 @@ void SurfaceRouter2D::refreshRenderFields() {
  * queue or report changes; it has no router-wide rollback/replay contract. Call exactly once per
  * pending interval and serialize access.
  */
-void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t) {
+std::string SurfaceRouter2D::livePassiveProfile() const {
+    // Second order (FULL_SWE only) journals one half leg per stage; only the exact-slice
+    // changing-volume owner records those.
+    const bool second_order =
+        options_.reconstruction_order == 2 && options_.momentum == Momentum2D::FULL_SWE;
+    if (!active_ || !dynamic_cast<ExplicitInertialSolver*>(solver_.get()) ||
+        (options_.reconstruction_order != 1 && !second_order))
+        return "Live passive exchange requires the CPU marcher at first order, or FULL_SWE at second order.";
+    if (second_order && live_passive_exchange_ &&
+        !(live_passive_exchange_->receipts().changingVolume() &&
+          live_passive_exchange_->receipts().exactSlices()))
+        return "Second-order live passive exchange requires the exact-slice changing-volume law.";
+    // (The standalone second-order checkpoint owner belongs to the aquifer profile, which
+    // subsurface_.active() already excludes; surface-only second order has no such owner.)
+    if (common_stage_ || subsurface_.active() || runtimeActive() || surface_quality_.active() ||
+        state_.transport.n_species != 1 || state_.transport.n_pollut != 1 ||
+        node_coupling_points_.empty() ||
+        std::any_of(coupling_points_.begin(), coupling_points_.end(),
+                    [](const auto& p) { return p.is_outfall; }) ||
+        std::any_of(state_.coupling_native.begin(), state_.coupling_native.end(),
+                    [](double v) { return v != 0; }))
+        return "Live passive exchange excludes other source, outfall, groundwater and checkpoint owners.";
+    return {};
+}
+
+void SurfaceRouter2D::initializeFrozenGround(const SimulationContext& ctx) {
+    frost_slabs_.clear();
+    frost_slab_of_.clear();
+    state_.frost_enthalpy.clear();
+    state_.frost_open.clear();
+    const auto& rows = ctx.frozen_ground.mesh_rows;
+    if (rows.empty())
+        return;
+    const auto n = static_cast<std::size_t>(mesh_.n_triangles());
+    std::vector<int> slab_of(n, -1);
+    // The `*` row first, then tag rows, so a tag wins wherever both apply (the precedence of
+    // [2D_INFILTRATION_DEFAULTS]).
+    const std::size_t n_tagged = std::min(n, mesh_.tri_tag.size());
+    for (const bool tagged : {false, true})
+        for (std::size_t k = 0; k < rows.size(); ++k) {
+            const auto& [name, row] = rows[k];
+            if ((name != "*") != tagged)
+                continue;
+            if (const std::string problem = frost::validate(row); !problem.empty())
+                throw std::runtime_error("[2D_FROZEN_GROUND] " + name + ": " + problem + ".");
+            if (!tagged) {
+                std::fill(slab_of.begin(), slab_of.end(), static_cast<int>(k));
+                continue;
+            }
+            bool found = false;
+            for (std::size_t i = 0; i < n_tagged; ++i)
+                if (mesh_.tri_tag[i] == name) {
+                    slab_of[i] = static_cast<int>(k);
+                    found = true;
+                }
+            if (!found)
+                throw std::runtime_error(
+                    "[2D_FROZEN_GROUND] names a tag no mesh cell carries: " + name + ".");
+        }
+    frost_slabs_.reserve(rows.size());
+    for (const auto& row : rows)
+        frost_slabs_.push_back(row.second);
+    frost_slab_of_ = std::move(slab_of);
+    state_.frost_enthalpy.assign(n, 0.0);
+    state_.frost_open.assign(n, 1.0);
+    for (std::size_t i = 0; i < n; ++i)
+        if (const frost::Slab* s = frozenGroundSlab(i)) {
+            state_.frost_enthalpy[i] = frost::enthalpyAt(*s, s->init_temp);
+            state_.frost_open[i] = frost::infiltrationFactor(*s, state_.frost_enthalpy[i]);
+        }
+}
+
+void SurfaceRouter2D::advanceFrozenGround(const SimulationContext& ctx, double dt) {
     if (dt <= 0.0)
         return;
+    const auto& snow = state_.snow.outputs();
+    const std::size_t n = std::min(state_.frost_enthalpy.size(), state_.infil_rate.size());
+    for (std::size_t i = 0; i < n; ++i) {
+        const frost::Slab* const slab = frozenGroundSlab(i);
+        if (!slab)
+            continue;
+        const frost::Slab& s = *slab;
+        const int cell = static_cast<int>(i);
+        // Each cell's own air temperature, as the mesh heat exchange reads it.
+        const double air =
+            (ctx.forcing.elementAirTempF(HeatElement::cell2d(cell), ctx.climate_state.temperature) -
+             constants::F_AT_0C) /
+            constants::F_PER_C;
+        // Snow on the cell insulates the covered share of the ground.
+        double cover = 0.0, swe = 0.0;
+        if (state_.snow.owns(cell) && i < snow.size()) {
+            cover = std::clamp(snow[i].cover_frac, 0.0, 1.0);
+            swe = std::max(snow[i].swe_m, 0.0);
+        }
+        // Water infiltrates at the held rate only while the cell has water to give.
+        const bool wet = state_.depth[i] > 0.0 || state_.liquidRainfall(cell) > 0.0;
+        const double rate = wet ? std::max(state_.infil_rate[i], 0.0) : 0.0;
+        const frost::Contact contacts[4] = {
+            {(1.0 - cover) * frost::halfSlabConductance(s), air},
+            {cover * frost::snowContactConductance(s, swe), std::min(air, 0.0)},
+            {frost::deepConductance(s), s.deep_temp},
+            {frost::kWaterCapacity * rate, std::max(air, 0.0)}};
+        state_.frost_enthalpy[i] = frost::advance(s, state_.frost_enthalpy[i], contacts, 4, dt);
+        state_.frost_open[i] = frost::infiltrationFactor(s, state_.frost_enthalpy[i]);
+    }
+}
+
+void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t, BatchPhase phase) {
+    if (dt <= 0.0)
+        return;
+    if (peer_passive_exchange_) {
+        if (peer_passive_exchange_->failed())
+            throw std::runtime_error(peer_passive_exchange_->error());
+        if (auto error = changingVolumeProfile(ctx, state_, /*integrated=*/false); !error.empty()) {
+            peer_passive_exchange_->fail(
+                "Material surface profile changed before producer effects.");
+            throw std::invalid_argument(error);
+        }
+    }
+    if (live_passive_exchange_) {
+        if (live_passive_exchange_->failed())
+            throw std::runtime_error(live_passive_exchange_->error());
+        if (auto error = livePassiveProfile(); !error.empty()) {
+            live_passive_exchange_->fail("Live passive exchange profile changed.");
+            throw std::runtime_error(error);
+        }
+    }
+    const double batch_start_ms = report_window_new_ms_;
     if (common_stage_)
         source_boundary_ready_ = false;
     perf::ScopedTimer tm_window(perf::sec_2d_window);
@@ -2347,9 +2574,9 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t)
     // surface must also be published to plugin-owned state.
     if (outfall_state_changed_) {
         // CPU closures were updated only on the affected cells; those cells
-        // are permanently pinned, so its cached active set remains valid.
-        if (!dynamic_cast<ExplicitInertialSolver*>(solver_.get()))
-            solver_->resyncFromVolumes(sim_time_);
+        // are permanently pinned, so every backend's active set remains valid.
+        // A plugin backend only needs the edited volumes uploaded.
+        solver_->syncPinnedVolumes(sim_time_);
         outfall_state_changed_ = false;
     }
     publishNodeRows(ctx);
@@ -2405,13 +2632,15 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t)
         gage_changed = rates[g] != rain_gage_last_[g];
     if (co_forcing_elapsed_ >= 30.0 || co_forcing_first_ || state_.forcing_dirty || gage_changed) {
         state_.forcing_dirty = false;
+        state_.forcing_step_sync = false;
         updateRainfall(ctx);
         // E2 [2D_OPTIONS] EVAPORATION: YES (default) = forcing only, the
         // pre-E2 sink; CLIMATE = unforced cells take the project
         // [EVAPORATION] rate (climate_state.evap_rate is internal ft/s);
         // NO = the sink stays zero and forcing is ignored.
-        const double evap_base =
-            (options_.evaporation == 2) ? std::max(0.0, ctx.climate_state.evap_rate) * 0.3048 : 0.0;
+        const double evap_base = (options_.evaporation == 2)
+                                     ? std::max(0.0, ctx.climate_state.evap_rate) * ucf::FT_TO_M
+                                     : 0.0;
         std::fill(state_.evap_rate.begin(), state_.evap_rate.end(), evap_base);
         const bool evap_on = options_.evaporation != 0;
         for (std::size_t i = 0; i < state_.depth.size(); ++i) {
@@ -2502,10 +2731,16 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t)
         infil_elapsed_ += dt;
         if (infil_elapsed_ >= infil_.stepSeconds()) {
             infil_.updateRates(mesh_, state_, infil_elapsed_, surface::infiltrationFactors(ctx, t),
-                               options_.num_threads);
+                               options_.num_threads,
+                               state_.frost_open.empty() ? nullptr : &state_.frost_open);
             if (subsurface_.active())
                 subsurface_.publishInfiltration(state_, infil_.stepSeconds(),
                                                 common_stage_ ? sim_time_ : t);
+            // The slabs then take this interval's heat from the rates just published (model
+            // cells and aquifer-owned cells alike); the factor they publish limits the next
+            // refresh.
+            if (!state_.frost_open.empty())
+                advanceFrozenGround(ctx, infil_elapsed_);
             infil_elapsed_ = 0.0;
         }
     }
@@ -2543,16 +2778,105 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t)
             }
             ramp_prev_span_ = dt;
             m->setExchangeHeadSlopes(std::move(slopes));
+        } else {
+            static const bool told = [] {
+                std::fprintf(stderr, "[openswmm 2D] OPENSWMM_2D_HEAD_RAMP is implemented by the "
+                                     "CPU marcher only; this backend holds batch-start heads.\n");
+                return true;
+            }();
+            (void)told;
         }
     }
 
     prepareMeshHeat(ctx, state_, dt);
     if (subsurface_.heat().active())
         subsurface_.heat().prepare();
+    publishSpillVolumes(ctx);
     publishEqualizeAreas(ctx, dt);
     {
+        // Offer the solver the Lie-split stage that follows this advance
+        // (aging, first-order decay, reactions). A solver that holds the rows
+        // on a device may run it there; applyAgingAndReactions() runs it on
+        // the host otherwise.
+        auto& tr = state_.transport;
+        auto& stage = tr.stage;
+        stage.done = false;
+        stage.requested = tr.active() && dt > 0.0 &&
+                          !(subsurface_.active() && options_.momentum == Momentum2D::FULL_SWE &&
+                            options_.reconstruction_order == 2);
+        if (stage.requested) {
+            stage.dt = dt;
+            stage.volume_to_1d = options_.flow_2d_to_1d;
+            stage.dry_depth = options_.dry_depth;
+            const auto np = static_cast<std::size_t>(tr.n_pollut);
+            stage.decay_factor.assign(np, 1.0);
+            stage.decays.assign(np, 0);
+            for (std::size_t p = 0; p < np; ++p) {
+                const double k = ctx.pollutants.k_decay[p];
+                if (k != 0.0) {
+                    stage.decays[p] = 1;
+                    stage.decay_factor[p] = std::exp(-k * dt);
+                }
+            }
+            stage.reactions =
+                tr.n_msx > 0 && transport::ardReactionsActive(ctx) ? &ctx.reactions : nullptr;
+        }
+    }
+    {
         perf::ScopedTimer tm_adv(perf::sec_2d_advance);
-        solver_->advance(sim_time_, sim_time_ + dt); // always reaches target
+        if (live_passive_exchange_) {
+            using Phase = quality::PassiveStorageExchange::Phase;
+            if (live_passive_exchange_->receipts().changingVolume())
+                if (auto error = changingVolumeProfile(ctx, state_); !error.empty()) {
+                    live_passive_exchange_->fail(
+                        "Changing-volume physical profile changed before producer effects.");
+                    throw std::runtime_error(error);
+                }
+            const auto publication = phase == BatchPhase::ADVANCE  ? Phase::ADVANCE
+                                     : phase == BatchPhase::REPORT ? Phase::REPORT
+                                                                   : Phase::FINAL;
+            live_passive_exchange_->beginWindow(ctx, state_, batch_start_ms, report_window_new_ms_,
+                                                publication);
+            struct Borrow {
+                SurfaceStateData& state;
+                quality::LivePassiveStorageExchange& owner;
+                bool complete = false;
+                ~Borrow() {
+                    state.live_passive_exchange = nullptr;
+                    if (!complete)
+                        owner.fail("Live passive exchange advance failed; journal retained.");
+                }
+            } borrow{state_, *live_passive_exchange_};
+            state_.live_passive_exchange = live_passive_exchange_;
+            solver_->advance(sim_time_, sim_time_ + dt);
+            live_passive_exchange_->seal(ctx, solver_->last_coupling_exchange());
+            borrow.complete = true;
+        } else if (peer_passive_exchange_) {
+            using Phase = quality::PassiveStorageExchange::Phase;
+            if (!peer_window_)
+                throw std::invalid_argument("Material surface has no funding channel");
+            const auto publication = phase == BatchPhase::ADVANCE  ? Phase::ADVANCE
+                                     : phase == BatchPhase::REPORT ? Phase::REPORT
+                                                                   : Phase::FINAL;
+            peer_passive_exchange_->begin(
+                peer_window_->ready(publication, batch_start_ms, report_window_new_ms_));
+            struct BorrowPeer {
+                SurfaceStateData& state;
+                quality::PeerPassiveStorageProducer& producer;
+                bool complete = false;
+                ~BorrowPeer() {
+                    state.live_passive_exchange = nullptr;
+                    if (!complete)
+                        producer.fail("Material surface advance failed; journal retained.");
+                }
+            } borrow{state_, *peer_passive_exchange_};
+            state_.live_passive_exchange = peer_passive_exchange_;
+            solver_->advance(sim_time_, sim_time_ + dt);
+            peer_window_->returned(peer_passive_exchange_->seal(solver_->last_coupling_exchange()));
+            borrow.complete = true;
+        } else {
+            solver_->advance(sim_time_, sim_time_ + dt); // always reaches target
+        }
     }
     // Plugin solvers publish gross accepted boundary volumes without touching
     // the engine-owned receipt map across the shared-library boundary. Drain
@@ -2570,6 +2894,20 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t)
             receipt.requested += state_.boundary_requested[k];
             receipt.last_flow = state_.boundary_last_flow[k];
             receipt.last_dt = state_.boundary_last_dt[k];
+            // Species the boundary water carried, as the CPU marcher books them.
+            const auto ns = static_cast<std::size_t>(state_.transport.n_species);
+            if (state_.boundary_applied_mass.size() == state_.boundary_receipt_slots.size() * ns)
+                for (std::size_t r = 0; r < ns; ++r) {
+                    double& requested = state_.boundary_requested_mass[k * ns + r];
+                    double& applied = state_.boundary_applied_mass[k * ns + r];
+                    receipt.requested_mass[r] += requested;
+                    receipt.applied_mass[r] += applied;
+                    if (static_cast<int>(r) == state_.transport.temp_row) {
+                        receipt.heat_requested += requested * options_.water_heat_capacity;
+                        receipt.heat_applied += applied * options_.water_heat_capacity;
+                    }
+                    requested = applied = 0.0;
+                }
             state_.boundary_requested[k] = 0.0;
             state_.boundary_in_applied[k] = 0.0;
             state_.boundary_out_applied[k] = 0.0;
@@ -2625,11 +2963,27 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t)
             const auto& tr = state_.transport;
             const auto ns = static_cast<std::size_t>(tr.n_species);
             auto& q = ctx.nodes.coupling_qual_queue;
-            if (ns > 0 && !tr.exch_mass.empty()) {
+            // Under the legacy-style 1D mix the node receives the GROSS drain mass with the
+            // gross drain water that carried it, and the gross spill leaves as its own volume
+            // (NodeData::coupling_drain_queue). The FV transport mixes its own water graph and
+            // keeps the paired net delivery below; the passive exchanges queue nothing here.
+            const bool gross = !live_passive_exchange_ && !peer_passive_exchange_ && ns > 0 &&
+                               ctx.options.routing_model != RoutingModel::FV;
+            ctx.nodes.coupling_gross = gross;
+            if (!live_passive_exchange_ && !peer_passive_exchange_ && ns > 0 &&
+                !tr.exch_mass.empty()) {
                 for (std::size_t k = 0; k < n; ++k) {
                     const auto ni = static_cast<std::size_t>(node_coupling_points_[k].node_idx);
                     if ((ni + 1) * ns > q.size() || (k + 1) * ns > tr.exch_mass.size())
                         continue;
+                    if (gross && ni < ctx.nodes.coupling_drain_queue.size()) {
+                        const double spill = k < tr.exch_spill.size() ? tr.exch_spill[k] : 0.0;
+                        // Gross water whose difference is the point's net exchange.
+                        const double drain = std::max(0.0, exch[k] + spill);
+                        ctx.nodes.coupling_drain_queue[ni] += drain * options_.flow_2d_to_1d;
+                        ctx.nodes.coupling_spill_queue[ni] +=
+                            (drain - exch[k]) * options_.flow_2d_to_1d;
+                    }
                     // The exchange flip-flops across the rim within one
                     // window, and the VOLUME side nets (exch_ = ∫Q dt,
                     // signed) while exch_mass holds the drain GROSS. Handing
@@ -2660,7 +3014,7 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t)
                         mq.assign(static_cast<std::size_t>(ctx.n_nodes()) * nsp_all, 0.0);
                     for (std::size_t sp = 0; sp < ns; ++sp) {
                         double inc = tr.exch_mass[k * ns + sp];
-                        if (paired > 0.0 && (ni + 1) * ns <= node_row_conc_.size())
+                        if (!gross && paired > 0.0 && (ni + 1) * ns <= node_row_conc_.size())
                             inc -= paired * node_row_conc_[ni * ns + sp];
                         double* row = nullptr;
                         if (sp < npol) {
@@ -2734,6 +3088,11 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t)
                 continue;
             if (ni < ctx.nodes.coupling_volume.size())
                 ctx.nodes.coupling_volume[ni] += nv[ni] * options_.flow_2d_to_1d;
+            // Bed inflow carries the aquifer mass queued below; the recharge direction is
+            // booked as exfiltration there, not as a spill.
+            if (ctx.nodes.coupling_gross && nv[ni] > 0.0 &&
+                ni < ctx.nodes.coupling_drain_queue.size())
+                ctx.nodes.coupling_drain_queue[ni] += nv[ni] * options_.flow_2d_to_1d;
         }
         // T7.4: the tuple rides the same channel as the volume. Aquifer →
         // node mass goes into the node's coupling QUEUES, which
@@ -2763,6 +3122,8 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t)
         if (queued)
             ctx.coupling_delivery_remaining = std::max(ctx.coupling_delivery_remaining, dt);
     }
+    if (live_passive_exchange_)
+        live_passive_exchange_->observeWaterBooking(ctx);
     state_.clear_reset_forcings();
     resetWindowAccumulators();
 
@@ -2778,10 +3139,7 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t)
         // THIS batch, and the flux/source rates the residual is measured
         // against are this batch's end-of-step values.
         computeCellContinuity(mesh_, state_, options_, dt);
-        if (auto* cpu = dynamic_cast<ExplicitInertialSolver*>(solver_.get());
-            cpu && options_.momentum == Momentum2D::FULL_SWE)
-            cpu->publishMomentumVelocity();
-        else
+        if (!(options_.momentum == Momentum2D::FULL_SWE && solver_->publishMomentumVelocity()))
             computeFaceVelocity(mesh_, state_, options_);
         // The cumulative envelopes DO integrate over the refresh span: this
         // sample stands for the whole window in stat_cum_volume.
@@ -2965,7 +3323,14 @@ void SurfaceRouter2D::flushAquiferNodeSpecies(SimulationContext& ctx) {
     // `coupling_volume` and the node's concentration is unchanged, so the
     // mass left implicitly with the volume — book it as the exfiltration
     // loss it is, or the 1D continuity error grows by exactly this.
-    if (np > 0 && gtr.n_pollut > 0) {
+    //
+    // Not under FV: there the recharge leaves the node as part of its
+    // negative coupling inflow, which the 1D quality transport already books
+    // as the node's outflow (exported in the conservative water graph, or the
+    // spill term of the mixing fallback), so booking it here counted the same
+    // mass twice (-0.003 % on the recharging-node seam deck, = seep / inflow).
+    const bool book_recharge = ctx.options.routing_model != RoutingModel::FV;
+    if (book_recharge && np > 0 && gtr.n_pollut > 0) {
         for (std::size_t ni = 0; ni < nv.size() && ni < nn; ++ni) {
             if (nv[ni] >= 0.0)
                 continue; // + is out of the aquifer
@@ -2987,7 +3352,7 @@ void SurfaceRouter2D::flushAquiferNodeSpecies(SimulationContext& ctx) {
         auto& rx = ctx.reactions;
         auto& led = rx.msx_ledger;
         const auto ns = static_cast<std::size_t>(rx.n_species());
-        if (led.armed && gtr.n_msx > 0 && led.seepage.size() == ns) {
+        if (book_recharge && led.armed && gtr.n_msx > 0 && led.seepage.size() == ns) {
             for (std::size_t ni = 0; ni < nv.size() && ni < nn; ++ni) {
                 if (nv[ni] >= 0.0)
                     continue;
@@ -3347,7 +3712,12 @@ void SurfaceRouter2D::advancePostRouting(SimulationContext& ctx, double routing_
     }
     const double sync = couplingSyncSpan(ctx, options_);
     const bool lid_heat_sync = ctx.options.heat_transport && subsurface_.lidReceiptsEnabled();
-    if (lid_heat_sync || pending_dt_ + 0.5 * routing_dt >= sync) {
+    // A prescription written through the forcing API during this routing
+    // step ends the batch here, so it applies over exactly this step (the
+    // per-step semantics the API documents) rather than from the next
+    // batch, which can begin one or more routing steps later when the
+    // variable routing step runs shorter than the sync span.
+    if (lid_heat_sync || state_.forcing_step_sync || pending_dt_ + 0.5 * routing_dt >= sync) {
         const double span = pending_dt_;
         pending_dt_ = 0.0;
         coAdvanceStep(ctx, span, t);
@@ -3369,9 +3739,12 @@ void SurfaceRouter2D::flushPendingBatch(SimulationContext& ctx) {
     if (common_stage_ && (!source_boundary_ready_ || &ctx != source_context_))
         throw std::invalid_argument("Common-source router has no completed boundary to flush.");
     if (pending_dt_ > 0.0) {
+        if (live_passive_exchange_ && live_passive_exchange_->receipts().changingVolume() &&
+            !live_passive_exchange_->preflightHistory(ctx, false))
+            throw std::invalid_argument(live_passive_exchange_->historyPreflightError());
         const double span = pending_dt_;
         pending_dt_ = 0.0;
-        coAdvanceStep(ctx, span, last_t_);
+        coAdvanceStep(ctx, span, last_t_, BatchPhase::REPORT);
     }
 }
 
@@ -3466,6 +3839,8 @@ void SurfaceRouter2D::publishNodeRows(const SimulationContext& ctx) {
     const auto ns = static_cast<std::size_t>(tr.n_species);
     if (!tr.active() || node_row_conc_.size() != ns * static_cast<std::size_t>(ctx.n_nodes()))
         return;
+    if (peer_passive_exchange_)
+        material_publisher_ms_ = ctx.elapsed_ms;
     const auto np = static_cast<std::size_t>(tr.n_pollut);
     const auto nm = static_cast<std::size_t>(tr.n_msx);
     const auto& conc = ctx.nodes.conc;             // [node * np + p]
@@ -3517,6 +3892,29 @@ void SurfaceRouter2D::applyAgingAndReactions(SimulationContext& ctx, double dt) 
         return;
     }
 #endif
+
+    // The solver ran the stage on its own state (see SurfaceReactionStage):
+    // book what it reports and do not repeat it here.
+    if (tr.stage.done) {
+        auto& stage = tr.stage;
+        stage.done = false;
+        if (!ageLocalBedPorewater(state_.heat, dt))
+            throw std::runtime_error("Local bed porewater age overflow.");
+        auto& reacted = ctx.mass_balance.qual_routing_reacted;
+        for (std::size_t p = 0; p < stage.decays.size() && p < reacted.size(); ++p)
+            if (stage.decays[p])
+                reacted[p] += stage.removed[p];
+        if (stage.failed_cells > 0 && !ctx.reactions.warned_react_failure) {
+            ctx.reactions.warned_react_failure = true;
+            ctx.warnings.push_back(std::string("Reaction step failed at ARD cell index ") +
+                                   std::to_string(stage.first_failed_cell) +
+                                   " (element state left unchanged): " +
+                                   transport::rxk::statusMessage(stage.first_failed_status));
+        }
+        if (stage.clamped_cells > 0)
+            transport::noteNegativeClamp(ctx, "a transport cell");
+        return;
+    }
 
     // A1a on the surface: d(age)/dt = 1, exactly — the age row is an
     // age-VOLUME, so += dt·V advances the mean age of every cell's water by
@@ -3596,10 +3994,15 @@ void SurfaceRouter2D::finalize(SimulationContext& ctx) {
     // Flush the partial sync batch so the 2D clock (and the exchange booking)
     // ends at the simulation end instead of up to one batch short. The
     // marcher always integrates the whole span — no failure/backlog handling.
-    if (active_ && pending_dt_ > 0.0) {
+    if (active_ && pending_dt_ > 0.0 &&
+        (!live_passive_exchange_ || !live_passive_exchange_->failed()) &&
+        (!peer_passive_exchange_ || !peer_passive_exchange_->failed())) {
+        if (live_passive_exchange_ && live_passive_exchange_->receipts().changingVolume() &&
+            !live_passive_exchange_->preflightHistory(ctx, false))
+            throw std::invalid_argument(live_passive_exchange_->historyPreflightError());
         const double span = pending_dt_;
         pending_dt_ = 0.0;
-        coAdvanceStep(ctx, span, last_t_);
+        coAdvanceStep(ctx, span, last_t_, BatchPhase::FINAL);
     }
 #ifdef OPENSWMM_HAS_2D
     if (solver_) {
@@ -3644,6 +4047,7 @@ void SurfaceRouter2D::finalize(SimulationContext& ctx) {
     common_stage_ = nullptr;
     source_context_ = nullptr;
     joint_hydraulic_ = nullptr;
+    paired_water_checkpoint_ = false;
     source_boundary_ready_ = false;
 }
 
@@ -3681,18 +4085,65 @@ double SurfaceRouter2D::totalVolume() const {
 }
 
 /**
- * @brief Sum the current held surface coupling source-rate field over cell areas.
- * @return Sum coupling_flux[i]*area[i] in m3/s, positive into surface. This is not the accepted
- * per-point integrated drain receipt and does not consume any queue.
+ * @brief Read the signed reported coupling rate of one valid cell, m/s.
+ * @note Held forcing and accepted native junction receipts are combined only for reporting;
+ * the prescribed solver source is unchanged. Native receipts use their completed interval.
  * @note Requires matching prepared cell arrays; active flag is not checked. Read-only, no
  * validation, reconstruction, allocation, physical or clock change.
  */
+const std::vector<double>& SurfaceRouter2D::couplingExchangeVolumes() const noexcept {
+    static const std::vector<double> empty;
+    return solver_ ? solver_->last_coupling_exchange() : empty;
+}
+
+double SurfaceRouter2D::couplingFlux(int cell) const noexcept {
+    double rate = state_.coupling_flux[static_cast<std::size_t>(cell)];
+    if (!solver_ || !(solver_->last_coupling_interval() > 0))
+        return rate;
+    const auto& exchange = solver_->last_coupling_exchange();
+    const double scale = mesh_.tri_area[cell] * solver_->last_coupling_interval();
+    if (!(scale > 0))
+        return rate;
+    for (std::size_t k = 0; k < std::min(exchange.size(), node_coupling_points_.size()); ++k)
+        if (node_coupling_points_[k].cell_idx == cell)
+            rate -= exchange[k] / scale; // Receipts are positive from surface to node.
+    return rate;
+}
+
+void SurfaceRouter2D::copyCouplingFluxes(double* values) const noexcept {
+    std::copy(state_.coupling_flux.begin(), state_.coupling_flux.end(), values);
+    if (!solver_ || !(solver_->last_coupling_interval() > 0))
+        return;
+    const auto& exchange = solver_->last_coupling_exchange();
+    for (std::size_t k = 0; k < std::min(exchange.size(), node_coupling_points_.size()); ++k) {
+        const int cell = node_coupling_points_[k].cell_idx;
+        const double scale = mesh_.tri_area[cell] * solver_->last_coupling_interval();
+        if (scale > 0)
+            values[cell] -= exchange[k] / scale;
+    }
+}
+
+double SurfaceRouter2D::netSource(int cell) const noexcept {
+    // Retain the solver's other source diagnostics and add only the native
+    // exchange that is absent from its prescribed coupling RHS.
+    return state_.net_source[cell] + (couplingFlux(cell) - state_.coupling_flux[cell]);
+}
+
+void SurfaceRouter2D::copyNetSources(double* values) const noexcept {
+    copyCouplingFluxes(values);
+    for (int i = 0; i < mesh_.n_cells(); ++i)
+        values[i] = state_.net_source[i] + (values[i] - state_.coupling_flux[i]);
+}
+
 double SurfaceRouter2D::totalExchangeFlow() const {
     double flow = 0.0;
     int nt = mesh_.n_triangles();
     for (int i = 0; i < nt; ++i) {
         flow += state_.coupling_flux[i] * mesh_.tri_area[i];
     }
+    if (solver_ && solver_->last_coupling_interval() > 0)
+        for (double volume : solver_->last_coupling_exchange())
+            flow -= volume / solver_->last_coupling_interval();
     return flow;
 }
 
@@ -3880,17 +4331,19 @@ void SurfaceRouter2D::resolveBoundaryValues(SimulationContext& ctx, double t) {
     // time; -2 = "name pending", -1 = not found (then treated as constant).
     if (!boundary_names_resolved_) {
         boundary_names_resolved_ = true;
-        for (int idx = 0; idx < ne; ++idx) {
-            if (boundary_.edge_bc_tseries[idx] == -2)
-                boundary_.edge_bc_tseries[idx] =
-                    ctx.find_timeseries(boundary_.edge_bc_tseries_name[idx]);
-            if (boundary_.edge_bc_flow_tseries[idx] == -2)
-                boundary_.edge_bc_flow_tseries[idx] =
-                    ctx.find_timeseries(boundary_.edge_bc_flow_tseries_name[idx]);
-            if (boundary_.edge_bc_rating_curve[idx] == -2)
-                boundary_.edge_bc_rating_curve[idx] =
-                    ctx.find_curve(boundary_.edge_bc_rating_curve_name[idx]);
-        }
+        // Only the slots that hold an index are stored, so visit those.
+        boundary_.edge_bc_tseries.edit([&](std::size_t idx, int& ts) {
+            if (ts == -2)
+                ts = ctx.find_timeseries(boundary_.edge_bc_tseries_name[idx]);
+        });
+        boundary_.edge_bc_flow_tseries.edit([&](std::size_t idx, int& ts) {
+            if (ts == -2)
+                ts = ctx.find_timeseries(boundary_.edge_bc_flow_tseries_name[idx]);
+        });
+        boundary_.edge_bc_rating_curve.edit([&](std::size_t idx, int& curve) {
+            if (curve == -2)
+                curve = ctx.find_curve(boundary_.edge_bc_rating_curve_name[idx]);
+        });
     }
 
     // The coupled RK2 owner evaluates immutable signals at its Euler times.
@@ -4005,18 +4458,21 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
             // read — not a re-derivation at the accepted end-of-step depth.
             // Consumed and zeroed here, so this must run exactly once per
             // routing step.
+            // A cell that applied nothing adds only zeros below: skip its writes.
             const double applied = state_.infil_applied[ui];
-            state_.infil_applied[ui] = 0.0;
-            infil_vol += applied * area;
-            if (track_cum)
-                infil_cum_applied_[ui] += applied;
-            // U3: the SUBCATCH_AQUIFER share is booked to its subcatchment
-            // here, from the same applied depth, so the recharge and the
-            // 2D ledger can never disagree.
-            if (route_aq && cell_subcatch_[ui] >= 0) {
-                const auto us = static_cast<std::size_t>(cell_subcatch_[ui]);
-                if (us < subcatch_recharge_.size()) {
-                    subcatch_recharge_[us] += applied * area;
+            if (applied != 0.0) {
+                state_.infil_applied[ui] = 0.0;
+                infil_vol += applied * area;
+                if (track_cum)
+                    infil_cum_applied_[ui] += applied;
+                // U3: the SUBCATCH_AQUIFER share is booked to its subcatchment
+                // here, from the same applied depth, so the recharge and the
+                // 2D ledger can never disagree.
+                if (route_aq && cell_subcatch_[ui] >= 0) {
+                    const auto us = static_cast<std::size_t>(cell_subcatch_[ui]);
+                    if (us < subcatch_recharge_.size()) {
+                        subcatch_recharge_[us] += applied * area;
+                    }
                 }
             }
         }
@@ -4101,7 +4557,10 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
         double pending = 0.0;
         for (const double v : gws.xacc_to_surface)
             pending += v;
-        mb.aquifer_in = common_stage_ ? common_stage_->meshReturn() : gws.led_dunne - pending;
+        // Infiltration the top layer refused returns through the same accumulator as the
+        // saturation excess, so both ledgers count toward what the surface received.
+        mb.aquifer_in =
+            common_stage_ ? common_stage_->meshReturn() : gws.led_dunne + gws.led_reject - pending;
     }
 
     // Coupling and outfall exchange (m³, SI-native, already capped/clamped —
@@ -4151,11 +4610,9 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
     mb.final_storage = storage;
 }
 
-
 namespace {
 bool sameName(const std::string& a, const std::string& b) {
-    return a.size() == b.size() &&
-           std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
+    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](char x, char y) {
                return std::toupper(static_cast<unsigned char>(x)) ==
                       std::toupper(static_cast<unsigned char>(y));
            });

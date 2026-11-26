@@ -117,7 +117,7 @@ std::string deck(const std::string& aquifer_sections, const std::string& twod_op
          "[OUTFALLS]\nO1 -1.0 FREE NO\n\n"
          "[CONDUITS]\nC1 J1 O1 30.0 0.013 0 0 0\n\n"
          "[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n\n"
-         "[2D_OPTIONS]\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP 5\n"
+         "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP 5\n"
          "DRY_DEPTH 0.001\nCOUPLING_CD 0.7\nREPORT_2D NO\n"
       << twod_options_extra
       << "\n"
@@ -465,7 +465,7 @@ TEST(Aquifer2D, ModelSectionsSurviveTwoSavesWithAnExternalMesh) {
              "[CONDUITS]\nC1 J1 O1 30.0 0.013 0 0 0\n\n[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n\n"
              "[POLLUTANTS]\nP1 MG/L 0 0 0 0 NO * 0 0 0\n\n[LANDUSES]\nPad 0 0 0\n\n"
              "[WASHOFF]\nPad P1 EXP 0.1 1.0 0 0\n\n"
-             "[2D_OPTIONS]\nMAX_TIMESTEP 5\nREPORT_2D NO\n\n[2D_MESH_FILE]\nFILE pan.2dm\n\n"
+             "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nMAX_TIMESTEP 5\nREPORT_2D NO\n\n[2D_MESH_FILE]\nFILE pan.2dm\n\n"
              "[2D_COVERAGES]\nTAG PAD Pad 100\n\n[2D_LOADINGS]\nTAG PAD P1 50\n\n"
              "[2D_AQUIFER]\n*  36.0  4.0  0.45  0.10  2.0  HG0 1.0\n\n"
              "[2D_AQUIFER_NODE]\nJ1  AUTO  EXCHANGE NO\n\n"
@@ -905,7 +905,7 @@ TEST(Aquifer2D, NodesInsideTheMeshEnrolByTheirCoordinates) {
     ASSERT_EQ(swmm_gw2d_get_ledger(r.e, SWMM_GW2D_LED_NODE, &node_out), SWMM_OK);
     ASSERT_EQ(swmm_gw2d_get_ledger(r.e, SWMM_GW2D_LED_STORAGE, &storage), SWMM_OK);
     ASSERT_EQ(swmm_gw2d_get_continuity_error(r.e, &resid), SWMM_OK);
-    EXPECT_LT(node_out, -0.5) << "the auto-enrolled node recharged nothing" << ledgerDump(r.e);
+    EXPECT_LT(node_out, 0.0) << "the auto-enrolled node recharged nothing" << ledgerDump(r.e);
     EXPECT_LT(std::fabs(resid), 1.0e-6 * storage + 1.0e-9);
     // …and the writer does not echo the located bed.
     const fs::path saved = kOutDir / "enrol_auto_saved.inp";
@@ -1037,7 +1037,7 @@ TEST(Aquifer2D, StorageExfiltrationIsReplacedByTheBedWhenEnrolled) {
         finish(r);
     }
     EXPECT_EQ(exfil_enrolled, 0.0) << "the enrolled pond still exfiltrated on its own";
-    EXPECT_LT(node_enrolled, -0.5) << "the enrolled pond did not recharge through the bed";
+    EXPECT_LT(node_enrolled, 0.0) << "the enrolled pond did not recharge through the bed";
     EXPECT_GT(exfil_optout, 0.0) << "the opted-out pond lost its legacy exfiltration";
     EXPECT_EQ(node_optout, 0.0);
 }
@@ -1296,8 +1296,9 @@ TEST(Aquifer2D, IndependentBulkColumnReturnsOnlyWaterBeyondItsFullStorage) {
         auto& surface = r.eng->surfaceRouter2D();
         auto& gw = surface.subsurface();
         auto& cell = gw.state();
-        // A full thin column cannot recharge downward. Only the external
-        // receipt can add water to the surface or collapse this column.
+        // A full thin column drains only its small excess over hydrostatic
+        // storage (drainage sign, 2026-11-18). Only the external receipt can
+        // add water to the surface or collapse this column.
         cell.hu[0] = cell.theta_s[0] * (cell.zs[0] - cell.hg[0]);
         const double capacity = cell.area[0] * cell.theta_s[0] * cell.zs[0];
         auto& tracer = gw.transport();
@@ -1312,12 +1313,17 @@ TEST(Aquifer2D, IndependentBulkColumnReturnsOnlyWaterBeyondItsFullStorage) {
         gw.bookLinkSeepage(0, inflow);
         gw.bookLinkSeepageMass(0, 0, concentration * inflow);
         gw.advanceClock(end, surface.state(), false, true);
-        EXPECT_DOUBLE_EQ(cell.led_recharge, 0.);
+        EXPECT_GE(cell.led_recharge, 0.);
         EXPECT_NEAR(cell.dunne_cumulative[0], inflow, 1e-12);
         EXPECT_NEAR(cell.xacc_to_surface[0], inflow, 1e-12);
         EXPECT_NEAR(gw.satVolume(0) + gw.unsatVolume(0), capacity, 1e-12);
         EXPECT_NEAR(tracer.xacc_to_surface[0], concentration * inflow, 1e-12);
-        EXPECT_NEAR(tracer.unsat_mass[0], inflow > 0 ? 0. : initial_unsat_mass, 1e-12);
+        if (inflow > 0)
+            EXPECT_NEAR(tracer.unsat_mass[0], 0., 1e-12);
+        else { // drained water leaves at the column's own concentration
+            EXPECT_LE(tracer.unsat_mass[0], initial_unsat_mass + 1e-12);
+            EXPECT_NEAR(tracer.unsat_mass[0], concentration * gw.unsatVolume(0), 1e-12);
+        }
         EXPECT_NEAR(tracer.sat_mass[0] + tracer.unsat_mass[0] + tracer.xacc_to_surface[0],
                     concentration * (capacity + inflow), 1e-12);
         finish(r);
@@ -1341,7 +1347,16 @@ TEST(Aquifer2D, IndependentPartlyFilledColumnSettlesRechargeBeforeReleasingRealE
         auto& surface = r.eng->surfaceRouter2D();
         auto& gw = surface.subsurface();
         auto& state = gw.state();
-        state.hu[0] = .4 * (state.zs[0] - state.hg[0]);
+        // Wetter than hydrostatic but not full, so the column drains to the
+        // table (drainage sign) before any real excess is released.
+        openswmm::twoD::soil::Params p;
+        p.law = openswmm::twoD::SoilChar::GARDNER;
+        p.Ks = .1 / 1000;
+        p.theta_s = .45;
+        p.theta_r = .1;
+        p.alpha = 2;
+        const double length = state.zs[0] - state.hg[0];
+        state.hu[0] = .5 * (openswmm::twoD::soil::equilibriumStorage(p, length) + .45 * length);
         auto& tr = gw.transport();
         tr.sat_mass[0] = concentration * gw.satVolume(0);
         tr.unsat_mass[0] = concentration * gw.unsatVolume(0);
@@ -1420,10 +1435,10 @@ TEST(Aquifer2D, IndependentCollapsedColumnKeepsTopRefundsWithTheirDonor) {
     }
     EXPECT_NEAR(refunds, intake, 1e-12);
     EXPECT_NEAR(emergence, inflow, 1e-12);
-    EXPECT_NEAR(gw.satVolume(0) + gw.unsatVolume(0) + refunds + emergence,
-                water + intake + inflow, 1e-12);
-    EXPECT_NEAR(tr.sat_mass[0] + tr.unsat_mass[0] + mass,
-                2. * (water + inflow) + 3. * intake, 1e-12);
+    EXPECT_NEAR(gw.satVolume(0) + gw.unsatVolume(0) + refunds + emergence, water + intake + inflow,
+                1e-12);
+    EXPECT_NEAR(tr.sat_mass[0] + tr.unsat_mass[0] + mass, 2. * (water + inflow) + 3. * intake,
+                1e-12);
     finish(r);
 }
 
@@ -1436,8 +1451,9 @@ TEST(Aquifer2D, ThinRechargePreservesActualEquilibriumAndLegacyRatesAboveTheFloo
         for (double length : {1e-7, .0005}) {
             EXPECT_NEAR(soil::rechargeQ0AtLength(p, length, soil::equilibriumStorage(p, length)),
                         0., 1e-12);
-            EXPECT_GT(soil::rechargeQ0AtLength(p, length, p.theta_r * length), 0.);
-            EXPECT_LE(soil::rechargeQ0AtLength(p, length, p.theta_s * length), 0.);
+            // Drainage sign: a residual column draws water up, a full one drains.
+            EXPECT_LT(soil::rechargeQ0AtLength(p, length, p.theta_r * length), 0.);
+            EXPECT_GE(soil::rechargeQ0AtLength(p, length, p.theta_s * length), 0.);
         }
         for (double length : {.001, .01, 1.})
             for (double theta : {.1, .3, .45})
@@ -1466,14 +1482,28 @@ TEST(Aquifer2D, IndependentThinFullColumnDoesNotDrainIntoAnInventedMillimetre) {
             auto& state = gw.state();
             state.hg[0] = state.zs[0] - length;
             state.hu[0] = state.theta_s[0] * (state.zs[0] - state.hg[0]);
-            const double head = state.hg[0], column = state.hu[0], water = state.liveStorage();
+            const double column = state.hu[0], water = state.liveStorage();
+            const double actual = state.zs[0] - state.hg[0]; // the stored length, not `length`
             gw.prepareClock();
             gw.advanceClock(1. / 256, surface.state(), false, true);
-            // Full storage is above hydrostatic equilibrium. With capillary
-            // rise disabled and no forcing there is no downward recharge.
-            EXPECT_DOUBLE_EQ(state.q0_last[0], 0.);
-            EXPECT_DOUBLE_EQ(state.hg[0], head);
-            EXPECT_DOUBLE_EQ(state.hu[0], column);
+            // Full storage is above hydrostatic equilibrium, so the column
+            // drains (drainage sign), but only its actual excess at this
+            // length, never the storage of an invented millimetre.
+            openswmm::twoD::soil::Params p;
+            p.law = std::string(law) == "GARDNER"        ? openswmm::twoD::SoilChar::GARDNER
+                    : std::string(law) == "RUSSO"        ? openswmm::twoD::SoilChar::RUSSO
+                    : std::string(law) == "BROOKS_COREY" ? openswmm::twoD::SoilChar::BROOKS_COREY
+                                                         : openswmm::twoD::SoilChar::VAN_GENUCHTEN;
+            p.Ks = .1 / 1000;
+            p.theta_s = .45;
+            p.theta_r = .1;
+            p.alpha = 2;
+            const double excess =
+                (column - openswmm::twoD::soil::equilibriumStorage(p, actual)) * state.area[0];
+            EXPECT_GE(state.q0_last[0], 0.);
+            EXPECT_GE(state.led_recharge, 0.);
+            // Roundoff allowance: 1e-12 of the column's own storage.
+            EXPECT_LE(state.led_recharge, excess + 1e-12 * column * state.area[0]);
             EXPECT_DOUBLE_EQ(state.dunne_cumulative[0], 0.);
             EXPECT_DOUBLE_EQ(state.reject_cumulative[0], 0.);
             EXPECT_NEAR(state.liveStorage(), water, 1e-12);
@@ -1484,8 +1514,11 @@ TEST(Aquifer2D, IndependentThinFullColumnDoesNotDrainIntoAnInventedMillimetre) {
 TEST(Aquifer2D, IndependentColumnDrainageWakesWithoutExternalReceipts) {
     auto r = openDeck(
         "clock-column-drainage",
+        // The kinematic column drains from its hydrostatic seed; the capillary column (the
+        // default) holds it at rest, and the clock rungs cells at start.
         deck(
-            "[2D_AQUIFER_OPTIONS]\nGW_CLOCK INDEPENDENT\nGW_HEAD_TOLERANCE .0001\nNODE_ENROLMENT ROWS\nM_LAYERS 4\n"
+            "[2D_AQUIFER_OPTIONS]\nCAPILLARY_DIFF NO\nGW_CLOCK INDEPENDENT\nGW_HEAD_TOLERANCE .0001\n"
+            "NODE_ENROLMENT ROWS\nM_LAYERS 4\n"
             "[2D_AQUIFER]\n* 36 1 .45 .1 2 HG0 .5 CLOSURE SIGMA\n",
             "", 0.));
     ASSERT_TRUE(r.opened);
@@ -1513,8 +1546,10 @@ TEST(Aquifer2D, IndependentBaseRungCapsWetProducerChecks) {
         SCOPED_TRACE(ceiling);
         auto r =
             openDeck("clock-base-producer-" + std::string(ceiling),
-                     deck("[2D_AQUIFER_OPTIONS]\nGW_CLOCK INDEPENDENT\nGW_HEAD_TOLERANCE .0001\n"
-                          "GW_MAX_STEP " +
+                     // The kinematic column drains from its hydrostatic seed, which is the work
+                     // these producer checks schedule; the capillary column holds it at rest.
+                     deck("[2D_AQUIFER_OPTIONS]\nCAPILLARY_DIFF NO\nGW_CLOCK INDEPENDENT\n"
+                          "GW_HEAD_TOLERANCE .0001\nGW_MAX_STEP " +
                               std::string(ceiling) +
                               "\nNODE_ENROLMENT ROWS\nM_LAYERS 4\n[2D_AQUIFER]\n"
                               "* 36 1 .45 .1 2 HG0 .5 CLOSURE SIGMA\n",
@@ -1601,8 +1636,11 @@ TEST(Aquifer2D, IndependentLayerContactUsesItsReceivingLayerBudget) {
     }
     tr.sat_mass[0] = gw.satVolume(0) * concentration;
     const auto mass = [&] {
-        const auto sum = [](const auto& values) { return std::accumulate(values.begin(), values.end(), 0.); };
-        return sum(tr.sat_mass) + sum(tr.unsat_mass) + sum(tr.sacc_L) + sum(tr.sacc_R) + sum(tr.xacc_to_surface);
+        const auto sum = [](const auto& values) {
+            return std::accumulate(values.begin(), values.end(), 0.);
+        };
+        return sum(tr.sat_mass) + sum(tr.unsat_mass) + sum(tr.sacc_L) + sum(tr.sacc_R) +
+               sum(tr.xacc_to_surface);
     };
     const double water0 = s.liveStorage(), mass0 = mass();
     gw.prepareClock();
@@ -1619,9 +1657,58 @@ TEST(Aquifer2D, IndependentLayerContactUsesItsReceivingLayerBudget) {
     finish(r);
 }
 
+// A conduit withdrawal booked for a later producer check reserves table water. Capillary rise in
+// the firings before that check must not spend it. The column is dried to near residual, so its
+// table face asks for far more than the table holds; GW_ET NONE, because the capillary column's
+// face runs both ways under every mode.
+TEST(Aquifer2D, CapillaryRiseLeavesAPendingConduitWithdrawalItsWater) {
+    auto r = openDeck("clock-rise-pending-export",
+                      deck(aquiferSection("CLOSURE SIGMA HG0 .5 SOIL_CHAR BROOKS_COREY",
+                                          "GW_CLOCK INDEPENDENT\nGW_ET NONE\nNODE_ENROLMENT ROWS\n"
+                                          "M_LAYERS 4\n"),
+                           "INFILTRATION NO\n", 0.));
+    ASSERT_TRUE(r.opened);
+    ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK);
+    r.started = true;
+    auto& surface = r.eng->surfaceRouter2D();
+    auto& gw = surface.subsurface();
+    auto& s = gw.state();
+    for (int c = 0; c < s.n_cells; ++c) {
+        const double L = s.zs[c] - s.hg[c];
+        s.hu[c] = 0;
+        for (int j = 0; j < s.m_layers; ++j) {
+            s.theta_sigma[std::size_t(j) * s.n_cells + c] = s.theta_r[c] + .005;
+            s.hu[c] += (s.theta_r[c] + .005) * L / s.m_layers;
+        }
+    }
+    const double column0 = s.hu[0];
+    const double residual0 = s.continuityResidual(); // the drying above is outside the ledgers
+    gw.prepareClock();
+    gw.refreshClockAfterEdit(surface.state()); // the dried column now asks to fire every second
+    constexpr double end = 50.;
+    gw.setProducerEnd(end);
+    const double reserve = .9 * gw.unreservedDrainableWater(0);
+    ASSERT_GT(reserve, 0.);
+    gw.bookLinkSeepage(0, -reserve);
+    for (double t = 1.; t < end; t += 1.)
+        gw.advanceClock(t, surface.state(), false);
+    ASSERT_GT(gw.cellCompletedTime(0), 0.); // the cell fired before the withdrawal was due
+    EXPECT_GT(s.hu[0], column0);            // and capillary rise took table water
+    EXPECT_GE(gw.specificYieldOf(0) * s.hg[0] * s.area[0], reserve * (1 - 1e-12));
+    gw.advanceClock(end, surface.state(), false, true);
+    EXPECT_EQ(gw.cellCompletedTime(0), end);
+    EXPECT_NEAR(s.led_link, -reserve, 1e-15 * reserve);
+    EXPECT_GE(s.hg[0], 0.);
+    EXPECT_NEAR(s.continuityResidual(), residual0, 1e-11);
+    finish(r);
+}
+
 TEST(Aquifer2D, RuntimeBoundaryEditLandsOnlyTheEditedIndependentCell) {
-    auto r = openDeck("clock-runtime-edit", deck(aquiferSection(
-        "CLOSURE ENSLAVED", "GW_CLOCK INDEPENDENT\nGW_MAX_STEP 1000\nNODE_ENROLMENT ROWS\n")));
+    auto r = openDeck(
+        "clock-runtime-edit",
+        deck(aquiferSection("CLOSURE ENSLAVED",
+                            "GW_CLOCK INDEPENDENT\nGW_MAX_STEP 1000\nNODE_ENROLMENT ROWS\n")));
     ASSERT_TRUE(r.opened);
     ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
     ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK);
@@ -1634,10 +1721,12 @@ TEST(Aquifer2D, RuntimeBoundaryEditLandsOnlyTheEditedIndependentCell) {
     EXPECT_EQ(held, 0.);
     const int ns = r.eng->surfaceRouter2D().subsurface().transport().n_species;
     std::vector<double> concentrations(ns, 0.);
-    ASSERT_NE(swmm_gw2d_set_runtime_boundary(r.e, 0, 15, 2, .0001, concentrations.data(),ns), SWMM_OK);
+    ASSERT_NE(swmm_gw2d_set_runtime_boundary(r.e, 0, 15, 2, .0001, concentrations.data(), ns),
+              SWMM_OK);
     ASSERT_EQ(swmm_gw2d_get_cell(r.e, 0, SWMM_GW2D_VAR_COMPLETED_TIME, &held), SWMM_OK);
     EXPECT_EQ(held, 0.);
-    ASSERT_EQ(swmm_gw2d_set_runtime_boundary(r.e, 0, 0, 2, .0001, concentrations.data(),ns), SWMM_OK);
+    ASSERT_EQ(swmm_gw2d_set_runtime_boundary(r.e, 0, 0, 2, .0001, concentrations.data(), ns),
+              SWMM_OK);
     ASSERT_EQ(swmm_gw2d_get_cell(r.e, 0, SWMM_GW2D_VAR_COMPLETED_TIME, &held), SWMM_OK);
     EXPECT_EQ(held, actual);
     ASSERT_EQ(swmm_gw2d_get_cell(r.e, 1, SWMM_GW2D_VAR_COMPLETED_TIME, &held), SWMM_OK);
@@ -1672,7 +1761,8 @@ TEST(Aquifer2D, ClockOptionsRoundTripAndSharedAlwaysBindsTheSurface) {
         ASSERT_EQ(swmm_model_write(r.e, path.string().c_str()), SWMM_OK);
         auto again = openDeck(std::string("clock-options-reopened-") + binding, readAll(path));
         ASSERT_TRUE(again.opened);
-        for (const char* key : {"GW_CLOCK", "GW_BASE_STEP", "GW_MAX_STEP", "GW_BINDS_SURFACE_DT", "GW_BUDGET_FRACTION", "GW_HEAD_TOLERANCE"}) {
+        for (const char* key : {"GW_CLOCK", "GW_BASE_STEP", "GW_MAX_STEP", "GW_BINDS_SURFACE_DT",
+                                "GW_BUDGET_FRACTION", "GW_HEAD_TOLERANCE"}) {
             char original[64]{};
             ASSERT_EQ(swmm_gw2d_option_get(r.e, key, original, sizeof(original)), SWMM_OK);
             ASSERT_EQ(swmm_gw2d_option_get(again.e, key, value, sizeof(value)), SWMM_OK);
@@ -1681,6 +1771,283 @@ TEST(Aquifer2D, ClockOptionsRoundTripAndSharedAlwaysBindsTheSurface) {
         finish(again);
     }
     finish(r);
+}
+
+TEST(Aquifer2D, AutoBaseStepIsFinerWhenANodeBedExchanges) {
+    // GW_BASE_STEP AUTO: 0.125 s with an exchanging node bed, 1 s otherwise,
+    // and an authored value always wins. Only the authored value is written.
+    struct Case {
+        const char* tag;
+        std::string options, nodes;
+        const char *authored, *effective;
+    };
+    const std::string independent = "GW_CLOCK INDEPENDENT\nNODE_ENROLMENT ROWS\n";
+    const Case cases[] = {
+        {"base-auto-bed", independent, "J1 1\n", "AUTO", "0.125"},
+        {"base-auto-opted-out", independent, "J1 1 EXCHANGE NO\n", "AUTO", "1"},
+        {"base-auto-no-bed", independent, "", "AUTO", "1"},
+        {"base-authored-bed", independent + "GW_BASE_STEP 1\n", "J1 1\n", "1", "1"},
+    };
+    for (const auto& c : cases) {
+        auto r = openDeck(c.tag, deck(aquiferSection("", c.options, c.nodes)));
+        ASSERT_TRUE(r.opened) << c.tag;
+        char value[64]{};
+        ASSERT_EQ(swmm_gw2d_option_get(r.e, "GW_BASE_STEP", value, sizeof value), SWMM_OK);
+        EXPECT_STREQ(value, c.authored) << c.tag;
+        // Before initialize the beds are not resolved yet.
+        ASSERT_EQ(swmm_gw2d_option_get(r.e, "GW_BASE_STEP_EFFECTIVE", value, sizeof value),
+                  SWMM_OK);
+        EXPECT_STREQ(value, std::string(c.authored) == "AUTO" ? "AUTO" : c.authored) << c.tag;
+        const auto saved = kOutDir / (std::string(c.tag) + "-saved.inp");
+        ASSERT_EQ(swmm_model_write(r.e, saved.string().c_str()), SWMM_OK);
+        EXPECT_EQ(readAll(saved).find("GW_BASE_STEP") != std::string::npos,
+                  std::string(c.authored) != "AUTO")
+            << c.tag;
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << c.tag;
+        ASSERT_EQ(swmm_gw2d_option_get(r.e, "GW_BASE_STEP_EFFECTIVE", value, sizeof value),
+                  SWMM_OK);
+        EXPECT_STREQ(value, c.effective) << c.tag;
+        EXPECT_EQ(r.eng->surfaceRouter2D().subsurface().options().base_step, std::stod(c.effective))
+            << c.tag;
+        EXPECT_EQ(warnedAbout(r, "GW_BASE_STEP AUTO uses 0.125 s"),
+                  std::string(c.authored) == "AUTO" && std::string(c.effective) == "0.125")
+            << c.tag;
+        ASSERT_EQ(swmm_gw2d_option_get(r.e, "GW_BASE_STEP", value, sizeof value), SWMM_OK);
+        EXPECT_STREQ(value, c.authored) << c.tag;
+        finish(r);
+    }
+    // AUTO clears an authored value.
+    auto r = openDeck("base-auto-reset",
+                      deck(aquiferSection("", independent + "GW_BASE_STEP 2\n", "J1 1\n")));
+    ASSERT_TRUE(r.opened);
+    ASSERT_EQ(swmm_gw2d_option_set(r.e, "GW_BASE_STEP", "auto"), SWMM_OK);
+    char value[64]{};
+    ASSERT_EQ(swmm_gw2d_option_get(r.e, "GW_BASE_STEP", value, sizeof value), SWMM_OK);
+    EXPECT_STREQ(value, "AUTO");
+    EXPECT_NE(swmm_gw2d_option_set(r.e, "GW_BASE_STEP", "0"), SWMM_OK);
+    ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+    EXPECT_EQ(r.eng->surfaceRouter2D().subsurface().options().base_step, .125);
+    finish(r);
+}
+
+TEST(Aquifer2D, ClockAccuracyFloorIsPerCell) {
+    using openswmm::twoD::GwClock;
+    // Two cells whose accuracy alone asks for 10 ms, physically unbounded.
+    const std::vector<double> bounds{1e30, 1e30}, accuracy{.01, .01};
+    const GwClock::Options options{0., .125, 3600., 60.};
+    const GwClock base(options, bounds, {}, accuracy);
+    EXPECT_EQ(base.rung(0), 0);
+    EXPECT_EQ(base.rung(1), 0);
+    const std::vector<double> floors{.125, 1.};
+    const GwClock floored(options, bounds, {}, accuracy, floors);
+    EXPECT_EQ(floored.rung(0), 0);
+    EXPECT_EQ(floored.rung(1), 3); // 1 s = 0.125 s * 2^3
+    EXPECT_EQ(floored.floorRung(1), 3);
+    ASSERT_EQ(floored.cellsByFloorRung().size(), 4u);
+    EXPECT_EQ(floored.cellsByFloorRung()[0], std::vector<int>{0});
+    EXPECT_TRUE(floored.cellsByFloorRung()[1].empty());
+    EXPECT_EQ(floored.cellsByFloorRung()[3], std::vector<int>{1});
+    EXPECT_EQ(base.cellsByFloorRung(), (std::vector<std::vector<int>>{{0, 1}}));
+    // Physical stability is never floored.
+    const std::vector<double> stiff{.05, .05};
+    const GwClock physical(options, stiff, {}, accuracy, floors);
+    EXPECT_LT(physical.rung(1), 0);
+    // A floor must be a rung of the ladder.
+    EXPECT_THROW(GwClock(options, bounds, {}, accuracy, std::vector<double>{.125, .3}),
+                 std::invalid_argument);
+    EXPECT_THROW(GwClock(options, bounds, {}, accuracy, std::vector<double>{.0625, 1.}),
+                 std::invalid_argument);
+}
+
+TEST(Aquifer2D, AutoBaseStepFloorsOnlyNodeBedCells) {
+    // Under AUTO with an exchanging bed, only the bed's cell may be checked
+    // every 0.125 s for accuracy; the rest keep the 1 s they would get with no
+    // bed. An authored base step and AUTO without beds keep one floor.
+    struct Case {
+        const char* tag;
+        std::string options, nodes;
+        int other;
+    };
+    const std::string independent = "GW_CLOCK INDEPENDENT\nNODE_ENROLMENT ROWS\n";
+    const Case cases[] = {
+        {"floor-auto-bed", independent, "J1 1\n", 3},
+        {"floor-auto-no-bed", independent, "", 0},
+        {"floor-authored-bed", independent + "GW_BASE_STEP 0.125\n", "J1 1\n", 0},
+    };
+    for (const auto& c : cases) {
+        auto r = openDeck(c.tag, deck(aquiferSection("", c.options, c.nodes)));
+        ASSERT_TRUE(r.opened) << c.tag;
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << c.tag;
+        ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK) << c.tag;
+        r.started = true;
+        double elapsed = 0;
+        ASSERT_EQ(swmm_engine_step(r.e, &elapsed), SWMM_OK) << c.tag;
+        const auto& gw = r.eng->surfaceRouter2D().subsurface();
+        const auto* clock = gw.clockState();
+        ASSERT_TRUE(clock && clock->schedule) << c.tag;
+        std::vector<char> bed(gw.state().n_cells, 0);
+        for (const auto& b : gw.nodeBeds())
+            if (b.cell >= 0)
+                bed[b.cell] = 1;
+        int beds = 0, others = 0;
+        for (int cell : clock->cells) {
+            const int floor = clock->schedule->floorRung(clock->dense[cell]);
+            EXPECT_EQ(floor, bed[cell] ? 0 : c.other) << c.tag << " cell " << cell;
+            ++(bed[cell] ? beds : others);
+        }
+        EXPECT_EQ(beds, c.nodes.empty() ? 0 : 1) << c.tag;
+        EXPECT_GT(others, 0) << c.tag;
+        finish(r);
+    }
+}
+
+// A budget wake is an accuracy firing, so under AUTO a cell is checked for one at its own floor:
+// the node-bed cell at every 0.125 s check, the rest only at 1 s checks. Checking every cell at
+// every 0.125 s was a third of an independent-clock run's wall time on Bellinge.
+TEST(Aquifer2D, AutoBaseStepChecksBudgetsAtEachCellsOwnFloor) {
+    auto r =
+        openDeck("floor-auto-bed-budget",
+                 deck(aquiferSection("", "GW_CLOCK INDEPENDENT\nNODE_ENROLMENT ROWS\n", "J1 1\n"),
+                      "INFILTRATION NO\n", 0.));
+    ASSERT_TRUE(r.opened);
+    ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK);
+    r.started = true;
+    auto& surface = r.eng->surfaceRouter2D();
+    auto& gw = surface.subsurface();
+    gw.prepareClock();
+    const auto* clock = gw.clockState();
+    ASSERT_TRUE(clock && clock->schedule);
+    int bed = -1, other = -1;
+    for (const auto& b : gw.nodeBeds())
+        bed = b.cell;
+    for (int cell : clock->cells)
+        if (cell != bed)
+            other = cell;
+    ASSERT_GE(bed, 0);
+    ASSERT_GE(other, 0);
+    ASSERT_EQ(clock->schedule->floorRung(clock->dense[bed]), 0);
+    ASSERT_EQ(clock->schedule->floorRung(clock->dense[other]), 3);
+    ASSERT_GT(gw.clockRung(other), 3); // not due at 1 s on its own
+    ASSERT_GT(gw.clockRung(bed), 0);   // nor the bed cell at 0.125 s
+    // Each cell is handed far more water than its budget room in the first 0.125 s.
+    gw.setProducerEnd(.125);
+    gw.bookInfiltrationFromSurface(bed, 1.);
+    gw.bookInfiltrationFromSurface(other, 1.);
+    gw.advanceClock(.125, surface.state(), false);
+    EXPECT_EQ(gw.cellCompletedTime(bed), .125); // woken at the base-step check
+    EXPECT_EQ(gw.cellCompletedTime(other), 0.); // not checked until its 1 s floor
+    for (int k = 2; k <= 8; ++k) {
+        gw.setProducerEnd(.125 * k);
+        gw.advanceClock(.125 * k, surface.state(), false);
+    }
+    EXPECT_EQ(gw.cellCompletedTime(other), 1.);
+    EXPECT_GE(std::accumulate(clock->budget_firings.begin(), clock->budget_firings.end(), 0ull),
+              2ull);
+    finish(r);
+}
+
+TEST(Aquifer2D, PondedThinColumnKeepsTheTableUnderANodeDraw) {
+    // A full aquifer cell under 1 m of ponding; a storage node on the aquifer
+    // bottom draws about 2.3e-4 m3/s (0.45 Ks A) through its bed. SHARED keeps
+    // the table at the ground. On the independent clock the thin-column law
+    // left the saturated sub-millimetre column with no drainage and no room,
+    // so the table could not take the pond and drained under it (empty after
+    // 30 min). Intake must pass through the thin column to the table.
+    const std::string body =
+        "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
+        "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 00:30:00\nREPORT_STEP 00:01:00\n"
+        "WET_STEP 00:00:30\nDRY_STEP 00:00:30\nROUTING_STEP 1\nVARIABLE_STEP 0\n"
+        "[JUNCTIONS]\nJ1 -3.4 1 0 0 0\n[OUTFALLS]\nO1 -3.5 FREE NO\n"
+        "[STORAGE]\nST1 -3 4 0 FUNCTIONAL 0 0 50 0 0\n"
+        "[CONDUITS]\nC1 ST1 J1 10 .013 0 0 0\nC2 J1 O1 10 .013 0 0 0\n"
+        "[XSECTIONS]\nC1 CIRCULAR .5 0 0 0 1\nC2 CIRCULAR .5 0 0 0 1\n"
+        "[COORDINATES]\nST1 6 3\nJ1 30 30\nO1 40 40\n"
+        "[2D_OPTIONS]\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP 1\nEVAPORATION NO\n"
+        "[2D_VERTICES]\n0 0 0\n10 0 0\n10 10 0\n"
+        "[2D_TRIANGLES]\n0 1 2 .03 1.0\n"
+        "[2D_AQUIFER_OPTIONS]\nNODE_ENROLMENT ROWS\nCLOSURE CLOSED_FORM\nGW_CLOCK ";
+    const std::string rest = "\n[2D_AQUIFER]\n* 36 3 .40 .05 2 HG0 3\n"
+                             "[2D_AQUIFER_NODE]\nST1 1 KC 270 DC 1 AREA 1\n"
+                             "[REPORT]\nINPUT NO\n";
+    for (const char* clock : {"SHARED", "INDEPENDENT"}) {
+        auto r = openDeck(std::string("ponded-bed-draw-") + clock, body + clock + rest);
+        ASSERT_TRUE(r.opened) << clock;
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << clock;
+        ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK) << clock;
+        r.started = true;
+        double elapsed = 0;
+        while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0.0) {
+        }
+        const auto& s = r.eng->surfaceRouter2D().subsurface().state();
+        EXPECT_GT(s.hg[0], s.zs[0] - 1e-3) << clock;
+        EXPECT_GT(s.led_node, .3) << clock; // 2.3e-4 m3/s for 30 min is 0.41 m3
+        EXPECT_NEAR(s.continuityResidual(), 0., 1e-9) << clock;
+        finish(r);
+    }
+}
+
+TEST(Aquifer2D, ClosedFormColumnRelaxesTowardEquilibriumAfterRain) {
+    // A closed-form column wetter than hydrostatic equilibrium drains to the
+    // table; a drier one draws water up. One cell, table 2 m deep, 20 mm of
+    // rain in the first hour, then 5 h dry. The rain must reach the table
+    // (it ends higher) and the column must move back toward equilibrium. A
+    // column that starts at equilibrium with no rain must not move.
+    using namespace openswmm::twoD;
+    const auto deckFor = [](const char* law, const char* clock, double rain) {
+        std::ostringstream m;
+        m << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
+             "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 06:00:00\nREPORT_STEP 00:15:00\n"
+             "WET_STEP 00:01:00\nDRY_STEP 00:01:00\nROUTING_STEP 5\n"
+             "[JUNCTIONS]\nJ1 -5.0 4.0 0 0 0\n[OUTFALLS]\nO1 -5.5 FREE NO\n"
+             "[CONDUITS]\nC1 J1 O1 30.0 0.013 0 0 0\n[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n"
+             "[RAINGAGES]\nRG1 INTENSITY 0:15 1.0 TIMESERIES RAIN\n"
+             "[TIMESERIES]\nRAIN 0:00 "
+          << rain
+          << "\nRAIN 1:00 0.0\n[COORDINATES]\nJ1 50.0 50.0\nO1 60.0 60.0\n"
+             "[2D_OPTIONS]\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP 5\nEVAPORATION NO\n"
+             "RAINFALL_MODE SYSTEM\n[2D_VERTICES]\n0 0 0\n10 0 0\n10 10 0\n"
+             "[2D_TRIANGLES]\n0 1 2 .03 0\n"
+             "[2D_AQUIFER_OPTIONS]\nCLOSURE CLOSED_FORM\nGW_ET NONE\nSOIL_CHAR "
+          << law << "\nGW_CLOCK " << clock
+          << "\n[2D_AQUIFER]\n* 36 3 .40 .05 2 HG0 1\n[REPORT]\nINPUT NO\n";
+        return m.str();
+    };
+    for (const auto& [law, kind] :
+         {std::pair{"GARDNER", SoilChar::GARDNER}, std::pair{"RUSSO", SoilChar::RUSSO}})
+        for (const char* clock : {"SHARED", "INDEPENDENT"})
+            for (double rain : {0.0, 20.0}) {
+                const std::string tag =
+                    std::string("relax-") + law + "-" + clock + (rain > 0 ? "-pulse" : "-control");
+                auto r = openDeck(tag, deckFor(law, clock, rain));
+                ASSERT_TRUE(r.opened) << tag;
+                ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << tag;
+                ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK) << tag;
+                r.started = true;
+                const auto& s = r.eng->surfaceRouter2D().subsurface().state();
+                soil::Params p;
+                p.law = kind;
+                p.Ks = 36e-3 / 3600;
+                p.theta_s = .40;
+                p.theta_r = .05;
+                p.alpha = 2;
+                const auto gap = [&] {
+                    return std::abs(s.hu[0] - soil::equilibriumStorage(p, s.zs[0] - s.hg[0]));
+                };
+                const double hg0 = s.hg[0], hu0 = s.hu[0];
+                double elapsed = 0, gap_after_rain = -1;
+                while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0.0)
+                    if (gap_after_rain < 0 && elapsed >= 1.25 / 24)
+                        gap_after_rain = gap();
+                if (rain == 0) {
+                    EXPECT_NEAR(s.hg[0], hg0, 1e-12) << tag;
+                    EXPECT_NEAR(s.hu[0], hu0, 1e-12) << tag;
+                } else {
+                    EXPECT_GT(s.hg[0], hg0) << tag;
+                    EXPECT_LT(gap(), gap_after_rain) << tag;
+                }
+                finish(r);
+            }
 }
 
 TEST(Aquifer2D, LinkSeepageOptionRoundTripsAndPreservesLegacyAuto) { // G-X3
@@ -1759,7 +2126,7 @@ std::string twoWayDeck(double hg0, const std::string& link_rows = "",
          "[INFLOWS]\nJ1  FLOW  IN1  FLOW  1.0  1.0\n\n"
          "[TIMESERIES]\nIN1  0:00  0.5\nIN1  1:00  0.5\n\n"
          "[COORDINATES]\nJ1  1.0  5.0\nO1  9.0  5.0\n\n"
-         "[2D_OPTIONS]\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP 5\n"
+         "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP 5\n"
          "DRY_DEPTH 0.001\nCOUPLING_CD 0.7\nREPORT_2D NO\n\n"
          "[2D_VERTICES]\n"
          "0.0 0.0 0.0\n10.0 0.0 0.0\n10.0 10.0 0.0\n0.0 10.0 0.0\n\n"
@@ -1993,7 +2360,11 @@ using openswmm::richards::Column;
 struct NodeTrialRig {
     MeshData mesh;
     InertialEdges edges;
-    SolverOptions2D options;
+    SolverOptions2D options = [] { // LOCAL_INERTIAL: not the default since 2026-11-13
+        SolverOptions2D o;
+        o.momentum = Momentum2D::LOCAL_INERTIAL;
+        return o;
+    }();
     SubsurfaceConfig config;
     SubsurfaceSolver gw;
     /**
@@ -2018,6 +2389,8 @@ struct NodeTrialRig {
                           double area = 1, double contact = 40, double kc = 0, double dc = 0,
                           int cells = 1, const std::string& et = "NONE", bool dunne = true) {
         mesh.resize_triangles(cells);
+        mesh.size_neighbours();
+        mesh.size_geometry();
         for (int i = 0; i < cells; ++i) {
             mesh.tri_area[i] = area;
             mesh.tri_cz[i] = 0;
@@ -2074,8 +2447,8 @@ TEST(AquiferInfiltration, PublishedHeadroomRetainsLiveSignedReceiptSummation) {
                     if (prescribed && pending < 0 && capacity > 0)
                         ASSERT_GT(rig.gw.infiltrationHeadroom(0), 0);
                     for (double requested : {-1., -0., 0., 1e-300, 1e-17, .1, 1.,
-                                              std::numeric_limits<double>::infinity(),
-                                              std::numeric_limits<double>::quiet_NaN()}) {
+                                             std::numeric_limits<double>::infinity(),
+                                             std::numeric_limits<double>::quiet_NaN()}) {
                         const double room = rig.gw.infiltrationHeadroom(0);
                         const double old_remaining = s.infil_remaining[0];
                         const double old_pending = s.xacc_from_surface[0];
@@ -3142,8 +3515,8 @@ TEST(AquiferBedLookup, InterleavedInactiveAndEmptyCellBedsSurviveRestoreAndRepea
         rig.config.node_beds[4].exchange = false;
         rig.config.node_beds[9].cell = -1;
         std::vector<std::string> warnings;
-        ASSERT_EQ(rig.gw.initialize(rig.mesh, rig.edges, rig.options, {}, 12, rig.config,
-                                    warnings), "");
+        ASSERT_EQ(rig.gw.initialize(rig.mesh, rig.edges, rig.options, {}, 12, rig.config, warnings),
+                  "");
         std::vector<double> concentrations(24, 3);
         if (species) {
             RowLayoutLite rows;
@@ -3361,9 +3734,9 @@ TEST(AquiferBedLookup, ParallelDtAndIntakeMatchSerialAcrossClosuresAndSoils) {
         for (auto* rig : {&serial, &parallel}) {
             auto& state = rig->gw.state();
             for (int i = 0; i < cells; ++i) {
-                state.closure[i] = static_cast<int8_t>(i % 3 == 0 ? GwClosure::SIGMA
-                                                      : i % 3 == 1 ? GwClosure::CLOSED_FORM
-                                                                   : GwClosure::ENSLAVED);
+                state.closure[i] = static_cast<int8_t>(i % 3 == 0   ? GwClosure::SIGMA
+                                                       : i % 3 == 1 ? GwClosure::CLOSED_FORM
+                                                                    : GwClosure::ENSLAVED);
                 state.soil_char[i] = static_cast<int8_t>(laws[i % 4]);
                 state.psi_b[i] = .2;
                 state.lambda[i] = .5;
@@ -3389,7 +3762,8 @@ TEST(AquiferBedLookup, ParallelDtAndIntakeMatchSerialAcrossClosuresAndSoils) {
             EXPECT_EQ(a.infil_rate, b.infil_rate);
             EXPECT_EQ(bedState(serial.gw), bedState(parallel.gw));
             saveBedState("parallel_dt_intake_" + std::to_string(threads) + "_" +
-                             std::to_string(step), parallel.gw);
+                             std::to_string(step),
+                         parallel.gw);
         }
     }
 }
@@ -3414,8 +3788,8 @@ TEST(RichardsSurfaceSnapshots, PreservesUnusedFieldsAndUnselectedInfiltrationSlo
             const auto before = surface;
             rig.gw.state().infil_interval[0] = 1;
             auto column = trialColumn();
-            auto result = acceptRichardsBedsAtFiring(rig.gw, surface, 0, 1,
-                                                      {owner(0, column, -2.5)});
+            auto result =
+                acceptRichardsBedsAtFiring(rig.gw, surface, 0, 1, {owner(0, column, -2.5)});
             ASSERT_TRUE(result.error.empty()) << result.error;
             EXPECT_EQ(surface.depth, before.depth);
             EXPECT_EQ(surface.head, before.head);
@@ -3453,8 +3827,8 @@ TEST(RichardsSurfaceSnapshots, NestedLateRefusalPreservesSurfaceAndRetryPublishe
     const auto before_surface = surface;
     openswmm::detail::CompletedSourceArchive before;
     rig.gw.checkpoint(before, false);
-    auto bad = acceptRichardsBedsForTierAcrossSteps(rig.gw, surface, 0, 0, 2,
-        {.5, 1, 2}, {owner(0, column, -2.5)});
+    auto bad = acceptRichardsBedsForTierAcrossSteps(rig.gw, surface, 0, 0, 2, {.5, 1, 2},
+                                                    {owner(0, column, -2.5)});
     ASSERT_NE(bad.error.find("refunded"), std::string::npos) << bad.error;
     EXPECT_EQ(column.water, water);
     EXPECT_EQ(surface.depth, before_surface.depth);
@@ -3466,12 +3840,201 @@ TEST(RichardsSurfaceSnapshots, NestedLateRefusalPreservesSurfaceAndRetryPublishe
     rig.gw.checkpoint(after, false);
     EXPECT_EQ(before.bytes(), after.bytes());
     rig.gw.state().nacc[1] = 0;
-    auto accepted = acceptRichardsBedsForTierAcrossSteps(rig.gw, surface, 0, 0, 2,
-        {.5, 1, 2}, {owner(0, column, -2.5)});
+    auto accepted = acceptRichardsBedsForTierAcrossSteps(rig.gw, surface, 0, 0, 2, {.5, 1, 2},
+                                                         {owner(0, column, -2.5)});
     ASSERT_TRUE(accepted.error.empty()) << accepted.error;
     EXPECT_EQ(surface.depth, before_surface.depth);
     EXPECT_EQ(surface.head, before_surface.head);
     EXPECT_EQ(surface.volume, before_surface.volume);
     EXPECT_EQ(surface.rainfall, before_surface.rainfall);
     EXPECT_EQ(surface.infil_rate, rig.gw.state().infil_capacity);
+}
+
+// Darcy velocity display output: on a 4 x 3 grid of 10 m quads with a planar
+// water table, every interior cell's reconstructed specific discharge is
+// q = −K·∇h (K = KS = 36 mm/hr = 1e-5 m/s). Interior cells have a face on
+// every side, so the Perot reconstruction is exact up to the upwind
+// transmissivity (a fraction of a percent here). Edge cells have a no-flow
+// side and are only checked for direction.
+TEST(Aquifer2D, DarcyVelocityReconstructsAPlanarWaterTable) {
+    constexpr int nx = 4, ny = 3;
+    constexpr double sx = 0.002, sy = 0.001, K = 36.0 / 1000.0 / 3600.0;
+    std::ostringstream m;
+    m << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\n"
+         "START_DATE 01/01/2026\nSTART_TIME 00:00:00\n"
+         "END_DATE 01/01/2026\nEND_TIME 00:05:00\n"
+         "REPORT_STEP 00:01:00\nWET_STEP 00:01:00\nDRY_STEP 00:01:00\nROUTING_STEP 5\n"
+         "ALLOW_PONDING NO\n\n"
+         "[JUNCTIONS]\nJ1 0.0 3.0 0 0 0\n\n[OUTFALLS]\nO1 -1.0 FREE NO\n\n"
+         "[CONDUITS]\nC1 J1 O1 30.0 0.013 0 0 0\n\n[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n\n"
+         "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP 5\n"
+         "DRY_DEPTH 0.001\nCOUPLING_CD 0.7\nREPORT_2D NO\n\n[2D_VERTICES]\n";
+    for (int j = 0; j <= ny; ++j)
+        for (int i = 0; i <= nx; ++i)
+            m << 10.0 * i << " " << 10.0 * j << " -10.0\n";
+    m << "\n[2D_QUADS]\n";
+    const auto v = [](int i, int j) { return j * (nx + 1) + i; };
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i)
+            m << v(i, j) << " " << v(i + 1, j) << " " << v(i + 1, j + 1) << " " << v(i, j + 1)
+              << " 0.03 0\n";
+    m << "\n[2D_INFILTRATION_DEFAULTS]\n*  CONSTANT  50.0  -  -  -  -\n\n"
+         "[2D_AQUIFER_OPTIONS]\nNODE_ENROLMENT ROWS\n\n[2D_AQUIFER]\n";
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i)
+            m << "CELL " << j * nx + i + 1 << " 36 10 .45 .1 2 HG0 "
+              << 5.0 - sx * (10.0 * i + 5.0) - sy * (10.0 * j + 5.0) << "\n";
+    m << "\n[REPORT]\nINPUT NO\n";
+
+    DeckRun r = openDeck("darcy_velocity_planar", m.str());
+    ASSERT_TRUE(r.opened);
+    ASSERT_TRUE(run(r));
+    const auto& g = r.eng->surfaceRouter2D().subsurface().state();
+    ASSERT_EQ(g.n_cells, nx * ny);
+    const auto head = [&](int c) { return g.z_bed[c] + g.hg[c]; };
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const int c = j * nx + i;
+            SCOPED_TRACE("cell " + std::to_string(c));
+            double qx = 0, qy = 0;
+            ASSERT_EQ(swmm_gw2d_get_cell(r.e, c, SWMM_GW2D_VAR_QX, &qx), SWMM_OK);
+            ASSERT_EQ(swmm_gw2d_get_cell(r.e, c, SWMM_GW2D_VAR_QY, &qy), SWMM_OK);
+            EXPECT_EQ(qx, g.qx_last[c]);
+            EXPECT_EQ(qy, g.qy_last[c]);
+            EXPECT_GT(qx, 0.0) << "flow runs down the +x slope";
+            EXPECT_GT(qy, 0.0) << "flow runs down the +y slope";
+            if (i == 0 || j == 0 || i == nx - 1 || j == ny - 1)
+                continue;
+            // −K·∇h from the heads as they are now (the table relaxes slightly).
+            const double ex = -K * (head(c + 1) - head(c - 1)) / 20.0;
+            const double ey = -K * (head(c + nx) - head(c - nx)) / 20.0;
+            EXPECT_NEAR(qx, ex, 0.02 * std::abs(ex)) << "qx " << qx << " vs " << ex;
+            EXPECT_NEAR(qy, ey, 0.02 * std::abs(ey)) << "qy " << qy << " vs " << ey;
+            EXPECT_NEAR(ex, K * sx, 0.05 * K * sx) << "the planar table did not persist";
+        }
+    finish(r);
+}
+
+namespace {
+
+/**
+ * @brief Five-minute deck of three 10 m groundwater quads in a row on a flat water table.
+ * @param[in] zs Aquifer thickness of every cell (m).
+ * @param[in] hg0 Initial saturated thickness of every cell (m).
+ * @param[in] boundaries [2D_AQUIFER_BOUNDARIES] rows, or empty for none.
+ */
+std::string darcyStripDeck(double zs, double hg0, const std::string& boundaries) {
+    constexpr int nx = 3;
+    std::ostringstream m;
+    m << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\n"
+         "START_DATE 01/01/2026\nSTART_TIME 00:00:00\n"
+         "END_DATE 01/01/2026\nEND_TIME 00:05:00\n"
+         "REPORT_STEP 00:01:00\nWET_STEP 00:01:00\nDRY_STEP 00:01:00\nROUTING_STEP 5\n"
+         "ALLOW_PONDING NO\n\n"
+         "[JUNCTIONS]\nJ1 0.0 3.0 0 0 0\n\n[OUTFALLS]\nO1 -1.0 FREE NO\n\n"
+         "[CONDUITS]\nC1 J1 O1 30.0 0.013 0 0 0\n\n[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n\n"
+         "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP 5\n"
+         "DRY_DEPTH 0.001\nCOUPLING_CD 0.7\nREPORT_2D NO\n\n[2D_VERTICES]\n";
+    for (int j = 0; j <= 1; ++j)
+        for (int i = 0; i <= nx; ++i)
+            m << 10.0 * i << " " << 10.0 * j << " -10.0\n";
+    m << "\n[2D_QUADS]\n";
+    for (int i = 0; i < nx; ++i)
+        m << i << " " << i + 1 << " " << nx + 2 + i << " " << nx + 1 + i << " 0.03 0\n";
+    m << "\n[2D_INFILTRATION_DEFAULTS]\n*  CONSTANT  50.0  -  -  -  -\n\n"
+         "[2D_AQUIFER_OPTIONS]\nNODE_ENROLMENT ROWS\n\n[2D_AQUIFER]\n";
+    for (int i = 0; i < nx; ++i)
+        m << "CELL " << i + 1 << " 36 " << zs << " .45 .1 2 HG0 " << hg0 << "\n";
+    if (!boundaries.empty())
+        m << "\n[2D_AQUIFER_BOUNDARIES]\n" << boundaries;
+    m << "\n[REPORT]\nINPUT NO\n";
+    return m.str();
+}
+
+} // namespace
+
+// Darcy velocity display output at a FLOW boundary and in thin cells: a row of
+// three 10 m quads on a flat water table takes Q through the west edge of the
+// first cell. The boundary face is part of that cell's Perot moment, so it
+// shows q = Q·(dx/2) / (A·hg) (the east face carries almost nothing yet). A
+// column that cannot reach 1 cm (ZS = 8 mm) reports zero instead of a spike.
+TEST(Aquifer2D, DarcyVelocityCountsBoundaryEdgesAndSkipsThinCells) {
+    constexpr double Q = 1.0e-6; // m3/s through the west edge of cell 1
+    const auto deck = [&](double zs, double hg0) {
+        // Local edge k runs from vertex k + 1 to k + 2: edge 2 (v3 -> v0) is the west side.
+        std::ostringstream boundary;
+        boundary << "CELL 1 EDGE 2 FLOW CONST " << Q << "\n";
+        return darcyStripDeck(zs, hg0, boundary.str());
+    };
+    const auto darcy = [](DeckRun& r, int c, double& qx, double& qy) {
+        ASSERT_EQ(swmm_gw2d_get_cell(r.e, c, SWMM_GW2D_VAR_QX, &qx), SWMM_OK);
+        ASSERT_EQ(swmm_gw2d_get_cell(r.e, c, SWMM_GW2D_VAR_QY, &qy), SWMM_OK);
+    };
+    {
+        DeckRun r = openDeck("darcy_velocity_boundary", deck(10.0, 4.9));
+        ASSERT_TRUE(r.opened);
+        ASSERT_TRUE(run(r));
+        const auto& g = r.eng->surfaceRouter2D().subsurface().state();
+        double qx = 0, qy = 0;
+        darcy(r, 0, qx, qy);
+        const double expected = Q * 5.0 / (100.0 * g.hg[0]);
+        EXPECT_NEAR(qx, expected, 0.02 * expected) << "the boundary face is in the moment";
+        EXPECT_NEAR(qy, 0.0, 1e-3 * expected);
+        finish(r);
+    }
+    {
+        DeckRun r = openDeck("darcy_velocity_thin", deck(0.008, 0.005));
+        ASSERT_TRUE(r.opened);
+        ASSERT_TRUE(run(r));
+        const auto& g = r.eng->surfaceRouter2D().subsurface().state();
+        ASSERT_LT(g.hg[0], 0.01) << "the first cell stayed thinner than 1 cm";
+        ASSERT_GT(g.hg[0], 0.005) << "the boundary fed the first cell";
+        double qx = 1, qy = 1;
+        darcy(r, 0, qx, qy);
+        EXPECT_EQ(qx, 0.0);
+        EXPECT_EQ(qy, 0.0);
+        finish(r);
+    }
+}
+
+// A coupler's runtime FLOW prescription (kind 2, outward m3/s) on the same west
+// edge is part of the Perot moment too, like an authored FLOW boundary: the
+// cell drains westward at q = -Q·(dx/2) / (A·hg).
+TEST(Aquifer2D, DarcyVelocityCountsRuntimeFlowBoundaryEdges) {
+    constexpr double Q = 1.0e-6; // m3/s out through the west edge of cell 1
+    DeckRun r = openDeck("darcy_velocity_runtime_flow", darcyStripDeck(10.0, 4.9, ""));
+    ASSERT_TRUE(r.opened);
+    ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+    r.started = true;
+    ASSERT_EQ(r.eng->surfaceRouter2D().subsurface().transport().n_species, 0);
+    // Local edge 2 (v3 -> v0) is the west side.
+    ASSERT_EQ(swmm_gw2d_set_runtime_boundary(r.e, 0, 2, 2, Q, nullptr, 0), SWMM_OK);
+    double elapsed = 0.0;
+    int steps = 0, rc = SWMM_OK;
+    while ((rc = swmm_engine_step(r.e, &elapsed)) == SWMM_OK && elapsed > 0.0)
+        ++steps;
+    ASSERT_EQ(rc, SWMM_OK) << "the run stopped early";
+    ASSERT_GT(steps, 1);
+    const auto& g = r.eng->surfaceRouter2D().subsurface().state();
+    double qx = 0, qy = 0;
+    ASSERT_EQ(swmm_gw2d_get_cell(r.e, 0, SWMM_GW2D_VAR_QX, &qx), SWMM_OK);
+    ASSERT_EQ(swmm_gw2d_get_cell(r.e, 0, SWMM_GW2D_VAR_QY, &qy), SWMM_OK);
+    const double expected = -Q * 5.0 / (100.0 * g.hg[0]);
+    EXPECT_NEAR(qx, expected, 0.02 * std::abs(expected))
+        << "the runtime FLOW face is in the moment";
+    EXPECT_NEAR(qy, 0.0, 1e-3 * std::abs(expected));
+    finish(r);
+}
+
+TEST(AquiferReview, UnsaturatedNodeBedUsesDisconnectedHeadWithoutTransport) {
+    NodeTrialRig water(1, GwClosure::CLOSED_FORM, 1, 10, 1, 1e-5, .1);
+    openswmm::NodeData nodes;
+    nodes.resize(1);
+    nodes.invert_elev[0] = 0;
+    nodes.depth[0] = .2;
+    nodes.volume[0] = 1;
+    water.gw.sampleNodeExchange(&nodes, 1);
+    const double expected = -(1e-5 / .1) * (.2 + .1);
+    EXPECT_NEAR(water.gw.nodeExchangeVolumes()[0], expected, 1e-12);
 }

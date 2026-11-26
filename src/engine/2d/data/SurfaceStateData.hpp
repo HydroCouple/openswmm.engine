@@ -32,6 +32,7 @@
 #ifndef OPENSWMM_ENGINE_2D_SURFACE_STATE_DATA_HPP
 #define OPENSWMM_ENGINE_2D_SURFACE_STATE_DATA_HPP
 
+#include "LazyArray.hpp"
 #include <vector>
 #include <cstring>
 #include <cmath>
@@ -47,6 +48,10 @@
 
 namespace openswmm {
 struct NodeData;
+namespace quality {
+class LivePassiveStorageExchange;
+class PassiveStorageAdmission;
+}
 } // 1D node data (held during a 2D advance)
 
 namespace openswmm::twoD {
@@ -81,6 +86,8 @@ struct SurfaceStateData {
     /// it self-limits) and accumulates the exact ∫Q dt per point.
     /// `nodes_1d` is the 1D node data, frozen for the duration of the batch.
     const NodeData* nodes_1d = nullptr;
+    /// Borrowed only during an explicitly owned first-order CPU advance.
+    quality::PassiveStorageAdmission* live_passive_exchange = nullptr;
     /// S4: the 1D nodes' PUBLISHED row values, `[node * n_species + s]` in the
     /// 2D transport row order (pollutant conc, MSX conc, age, temperature),
     /// assembled by the router before each advance and frozen for the batch.
@@ -93,6 +100,14 @@ struct SurfaceStateData {
     /// full depth below the pond). A 1D→2D spill may only draw volume above
     /// it. Null falls back to `full_volume`.
     const std::vector<double>* node_pond_base = nullptr;
+    /// Per-node volume (1D ft³) a coupled node can give to the surface in the
+    /// advance about to run, published by the router before each advance.
+    /// Set under DW, where it is the pond the node's depth holds above its
+    /// rim: DW moves a ponded node's depth by ΔV / pond area but books its
+    /// volume as a running sum of ΔV, and the two drift apart while the depth
+    /// is the state the next routing step starts from. Null: the booked
+    /// volume above `node_pond_base`.
+    const std::vector<double>* node_spill_volume = nullptr;
     /// Head-sampling cell lists of the coupling points (COUPLING_HEAD VERTEX /
     /// STENCIL_WET_MEAN), indexed by CouplingPoint::head_begin/head_end.
     const std::vector<int>* coupling_head_cells = nullptr;
@@ -150,6 +165,9 @@ struct SurfaceStateData {
     surface::MeshSnow snow;
     SimulationContext* snow_context = nullptr;
     std::vector<double> snow_catch;
+    /// Frozen ground ([2D_FROZEN_GROUND]): slab enthalpy (J/m2) and infiltration factor per
+    /// cell. Both empty without the section; a cell no row covers holds 0 and 1.
+    std::vector<double> frost_enthalpy, frost_open;
     /**
      * @brief Resolve the liquid-water precipitation source for one cell.
      * @param[in] i Valid zero-based mesh cell; rainfall and snow/runtime gather arrays must be
@@ -228,6 +246,11 @@ struct SurfaceStateData {
     std::vector<double> boundary_requested; ///< signed cumulative request pending receipt drain
     std::vector<double> boundary_last_flow; ///< last applied substep flow (m³/s)
     std::vector<double> boundary_last_dt;   ///< last boundary substep duration (s)
+    /// Plugin boundary species transfers, [entry * n_species + row], in the rows' own units
+    /// (concentration x m3). Signed like boundary_requested (+ = into the mesh); additive until
+    /// the router drains them into its receipts. Empty without transport rows.
+    std::vector<double> boundary_requested_mass;
+    std::vector<double> boundary_applied_mass;
 
     std::vector<double> net_source; ///< Net source/sink per cell (m/s)
 
@@ -235,15 +258,15 @@ struct SurfaceStateData {
     // Forcing overrides (optional external control)
     // -----------------------------------------------------------------------
 
-    std::vector<int8_t> rainfall_forced;    ///< 0=computed, 1=override, 2=add
-    std::vector<int8_t> rainfall_persist;   ///< 0=reset, 1=persist
-    std::vector<double> rainfall_force_val; ///< Forced rainfall value
-    std::vector<int8_t> evap_forced;        ///< 0=computed, 1=override, 2=add
-    std::vector<int8_t> evap_persist;       ///< 0=reset, 1=persist
-    std::vector<double> evap_force_val;     ///< Forced evaporation value
-    std::vector<int8_t> coupling_forced;    ///< 0=computed, 1=override, 2=add
-    std::vector<int8_t> coupling_persist;   ///< 0=reset, 1=persist
-    std::vector<double> coupling_force_val; ///< Forced coupling value
+    LazyArray<int8_t> rainfall_forced;    ///< 0=computed, 1=override, 2=add
+    LazyArray<int8_t> rainfall_persist;   ///< 0=reset, 1=persist
+    LazyArray<double> rainfall_force_val; ///< Forced rainfall value
+    LazyArray<int8_t> evap_forced;        ///< 0=computed, 1=override, 2=add
+    LazyArray<int8_t> evap_persist;       ///< 0=reset, 1=persist
+    LazyArray<double> evap_force_val;     ///< Forced evaporation value
+    LazyArray<int8_t> coupling_forced;    ///< 0=computed, 1=override, 2=add
+    LazyArray<int8_t> coupling_persist;   ///< 0=reset, 1=persist
+    LazyArray<double> coupling_force_val; ///< Forced coupling value
 
     /// Set by the forcing API and by clear_reset_forcings() when any flag
     /// changes; consumed by the co-advance to bypass its coarse (30 s)
@@ -255,6 +278,14 @@ struct SurfaceStateData {
     RuntimeForcings runtime_forcings;
     std::vector<double> coupling_native;
     bool forcing_dirty = false;
+
+    /// Set by the forcing API together with forcing_dirty; makes the routing step in which
+    /// a prescription was written end its 2D sync batch, so the prescription applies over
+    /// exactly that step even when the batch span (COUPLING_SYNC, or a variable routing
+    /// step shorter than the nominal one) would otherwise carry it into later steps.
+    /// Cleared when the co-advance consumes forcing_dirty. Not checkpointed: it lives only
+    /// between an API call and the end of the same routing step.
+    bool forcing_step_sync = false;
 
     /// Sticky companion to forcing_dirty: set by the forcing API the first
     /// time any prescription is written, never cleared. clear_reset_forcings()
@@ -278,6 +309,19 @@ struct SurfaceStateData {
     std::vector<double> stat_max_velocity; ///< Max cell speed |v| = √(vx²+vy²) (m/s)
     std::vector<double> stat_max_cont_err; ///< Max |cell_continuity_err| (m³/s)
     std::vector<double> stat_cum_volume;   ///< Cumulative volume through cell (m³)
+
+    // Whole-run statistics written to the result file's ENVELOPES group, sampled with the
+    // maxima above. NaN marks a cell that has no sample of that kind yet.
+    std::vector<double> stat_max_head;          ///< Maximum free-surface elevation η (m)
+    std::vector<double> stat_min_head;          ///< Minimum free-surface elevation η (m)
+    std::vector<double> stat_depth_time;        ///< ∫ depth dt (m·s)
+    std::vector<double> stat_vx_time;           ///< ∫ face_vx dt (m); unresolved samples add 0
+    std::vector<double> stat_vy_time;           ///< ∫ face_vy dt (m); unresolved samples add 0
+    std::vector<double> stat_time_max_depth;    ///< stat_elapsed (s) when stat_max_depth was set
+    std::vector<double> stat_time_max_velocity; ///< stat_elapsed (s) when stat_max_velocity was set
+    std::vector<double> stat_peak_vx;           ///< face_vx at stat_max_velocity (m/s)
+    std::vector<double> stat_peak_vy;           ///< face_vy at stat_max_velocity (m/s)
+    double stat_elapsed = 0.0;                  ///< Time the statistics have integrated (s)
 
     /// Cumulative evaporation loss over the whole simulation (m³). Kept here
     /// (not in core's MassBalance2D, owned by another work stream) and folded
@@ -336,6 +380,8 @@ struct SurfaceStateData {
         boundary_requested.clear();
         boundary_last_flow.clear();
         boundary_last_dt.clear();
+        boundary_requested_mass.clear();
+        boundary_applied_mass.clear();
         coupling_flux.assign(nt, 0.0);
         coupling_native.clear();
         runtime_sources = {};
@@ -359,7 +405,29 @@ struct SurfaceStateData {
         stat_max_velocity.assign(nt, std::numeric_limits<double>::quiet_NaN());
         stat_max_cont_err.assign(nt, 0.0);
         stat_cum_volume.assign(nt, 0.0);
+        reset_run_statistics();
         evap_loss_total = 0.0;
+    }
+
+    /**
+     * @brief Clear the whole-run statistics added beside the maxima (max/min head, time
+     *   integrals, times of maximum, peak velocity) to their no-sample state.
+     * @post Sizes follow depth.size(); NaN where no sample exists yet, zero integrals and clock.
+     *   The depth/speed/continuity maxima and stat_cum_volume are untouched.
+     */
+    void reset_run_statistics() {
+        const std::size_t nt = depth.size();
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        stat_max_head.assign(nt, nan);
+        stat_min_head.assign(nt, nan);
+        stat_depth_time.assign(nt, 0.0);
+        stat_vx_time.assign(nt, 0.0);
+        stat_vy_time.assign(nt, 0.0);
+        stat_time_max_depth.assign(nt, nan);
+        stat_time_max_velocity.assign(nt, nan);
+        stat_peak_vx.assign(nt, nan);
+        stat_peak_vy.assign(nt, nan);
+        stat_elapsed = 0.0;
     }
 
     /**
@@ -401,18 +469,18 @@ struct SurfaceStateData {
             return;
         for (std::size_t i = 0; i < rainfall_forced.size(); ++i) {
             if (rainfall_persist[i] == 0 && rainfall_forced[i] != 0) {
-                rainfall_forced[i] = 0;
-                rainfall_force_val[i] = 0.0;
+                rainfall_forced.set(i, 0);
+                rainfall_force_val.set(i, 0.0);
                 forcing_dirty = true;
             }
             if (evap_persist[i] == 0 && evap_forced[i] != 0) {
-                evap_forced[i] = 0;
-                evap_force_val[i] = 0.0;
+                evap_forced.set(i, 0);
+                evap_force_val.set(i, 0.0);
                 forcing_dirty = true;
             }
             if (coupling_persist[i] == 0 && coupling_forced[i] != 0) {
-                coupling_forced[i] = 0;
-                coupling_force_val[i] = 0.0;
+                coupling_forced.set(i, 0);
+                coupling_force_val.set(i, 0.0);
                 forcing_dirty = true;
             }
         }
@@ -431,8 +499,11 @@ struct SurfaceStateData {
      * @param[in] dt Finite nonnegative accepted routing interval in seconds.
      * @param[in] nthreads Positive OpenMP worker count; 1 serial, ignored without OpenMP.
      * @post Updates cumulative depth/speed/absolute-continuity maxima and volume-time integral
-     * in m3*s. Statistic/velocity/continuity arrays are preallocated to depth.size(); no bounds
-     * checks/allocation.
+     * in m3*s; the head maximum/minimum over finite samples; the depth and velocity time
+     * integrals (an unresolved velocity adds nothing); and, where a maximum rises, its time
+     * (stat_elapsed after this span) and, for the speed, the velocity that set it. Advances
+     * stat_elapsed by dt. Statistic/velocity/continuity arrays are preallocated to
+     * depth.size(); no bounds checks/allocation.
      * @note Read/write only this accepted-state statistics snapshot. Fixed per-cell operation
      * order gives serial-equivalent gathers; caller keeps inputs stable and statistic outputs
      * exclusive while the parallel loop runs.
@@ -443,17 +514,25 @@ struct SurfaceStateData {
         // schedule(static) keeps this bit-identical to serial for any thread
         // count. int loop index for OpenMP canonical-loop form.
         const int n = static_cast<int>(depth.size());
+        // The sample stands for the end of the span it integrates.
+        const double now = stat_elapsed + dt;
 #if defined(SWMM_USE_OPENMP)
 #pragma omp parallel for schedule(static) num_threads(nthreads)
 #endif
         for (int i = 0; i < n; ++i) {
-            if (depth[i] > stat_max_depth[i])
+            if (depth[i] > stat_max_depth[i]) {
                 stat_max_depth[i] = depth[i];
+                stat_time_max_depth[i] = now;
+            }
 
             const double speed = std::sqrt(face_vx[i] * face_vx[i] + face_vy[i] * face_vy[i]);
             if (std::isfinite(speed) &&
-                (!std::isfinite(stat_max_velocity[i]) || speed > stat_max_velocity[i]))
+                (!std::isfinite(stat_max_velocity[i]) || speed > stat_max_velocity[i])) {
                 stat_max_velocity[i] = speed;
+                stat_time_max_velocity[i] = now;
+                stat_peak_vx[i] = face_vx[i];
+                stat_peak_vy[i] = face_vy[i];
+            }
 
             const double aerr = std::abs(cell_continuity_err[i]);
             if (aerr > stat_max_cont_err[i])
@@ -461,7 +540,20 @@ struct SurfaceStateData {
 
             // Cell water volume × dt (VFR: V is the integrated state, not h̄·A).
             stat_cum_volume[i] += volume[i] * dt;
+
+            if (std::isfinite(head[i])) {
+                if (!(head[i] <= stat_max_head[i]))
+                    stat_max_head[i] = head[i];
+                if (!(head[i] >= stat_min_head[i]))
+                    stat_min_head[i] = head[i];
+            }
+            stat_depth_time[i] += depth[i] * dt;
+            if (std::isfinite(speed)) {
+                stat_vx_time[i] += face_vx[i] * dt;
+                stat_vy_time[i] += face_vy[i] * dt;
+            }
         }
+        stat_elapsed = now;
     }
 };
 

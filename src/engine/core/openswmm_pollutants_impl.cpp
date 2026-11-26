@@ -128,6 +128,7 @@ SWMM_ENGINE_API int swmm_pollutant_add(SWMM_Engine engine, const char* id, int u
     // their parameters.
     const auto un = static_cast<std::size_t>(n);
     ctx.pollutants.units.resize(un, openswmm::MassUnits::MG_PER_L);
+    ctx.pollutants.unit_declaration_valid.resize(un, 1);
     ctx.pollutants.mwt.resize(un, 1.0);
     ctx.pollutants.k_decay.resize(un, 0.0);
     ctx.pollutants.c_rain.resize(un, 0.0);
@@ -173,13 +174,17 @@ SWMM_ENGINE_API int swmm_pollutant_add(SWMM_Engine engine, const char* id, int u
         const int rows = ctx.n_subcatches();
         insert_pollut_column(ctx.subcatches.conc, rows, np_old);
         insert_pollut_column(ctx.subcatches.conc_old, rows, np_old);
+        insert_pollut_column(ctx.subcatches.init_loading, rows, np_old);
         insert_pollut_column(ctx.subcatches.ponded_qual, rows, np_old);
+        insert_pollut_column(ctx.subcatches.runon_qual_rate, rows, np_old);
+        insert_pollut_column(ctx.subcatches.lid_drain_runon_qual, rows, np_old);
         insert_pollut_column(ctx.subcatches.washoff_load, rows, np_old);
         ctx.subcatches.conc_n_pollutants = n;
     }
 
     // Set units for the new pollutant
     ctx.pollutants.units[static_cast<std::size_t>(idx)] = static_cast<openswmm::MassUnits>(units);
+    ctx.pollutants.unit_declaration_valid[static_cast<std::size_t>(idx)] = units >= 0 && units <= 2;
 
     return SWMM_OK;
 }
@@ -202,6 +207,9 @@ SWMM_ENGINE_API int swmm_pollutant_rename(SWMM_Engine engine, int idx, const cha
     // strings — the same set ObjectDeleter cascades on delete). Everything
     // else (co-pollutant, LID removals, buildup/washoff, treatment) is
     // index/positional and unaffected.
+    for (int row = 0; row < ctx.initial_quality.count(); ++row)
+        if (ctx.initial_quality.kind[row] == idx)
+            ctx.initial_quality.constituent[row] = ctx.pollutant_names.name_of(idx);
     const std::string next = new_id;
     auto upper = [](std::string value) {
         for (auto& ch : value)
@@ -306,6 +314,7 @@ SWMM_ENGINE_API int swmm_pollutant_set_units(SWMM_Engine engine, int idx, int un
     if (units < 0 || units > 2)
         return SWMM_ERR_BADPARAM;
     ctx.pollutants.units[static_cast<std::size_t>(idx)] = static_cast<openswmm::MassUnits>(units);
+    ctx.pollutants.unit_declaration_valid[static_cast<std::size_t>(idx)] = units >= 0 && units <= 2;
     return SWMM_OK;
 }
 
@@ -410,7 +419,8 @@ SWMM_ENGINE_API int swmm_pollutant_get_mwt(SWMM_Engine engine, int idx, double* 
     CHECK_INDEX(idx >= 0 && idx < ctx.n_pollutants());
     if (mwt)
         *mwt = static_cast<std::size_t>(idx) < ctx.pollutants.mwt.size()
-                   ? ctx.pollutants.mwt[static_cast<std::size_t>(idx)] : 1.0;
+                   ? ctx.pollutants.mwt[static_cast<std::size_t>(idx)]
+                   : 1.0;
     return SWMM_OK;
 }
 

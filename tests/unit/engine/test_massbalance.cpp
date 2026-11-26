@@ -23,6 +23,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -34,6 +35,7 @@
 #include <openswmm/engine/openswmm_massbalance.h>
 #include <openswmm/engine/openswmm_model.h>
 #include <openswmm/engine/openswmm_nodes.h>
+#include <openswmm/legacy/engine/openswmm_solver.h> // swmm_run: legacy SWMM 5.3
 
 #include "core/SWMMEngine.hpp"
 
@@ -1017,6 +1019,45 @@ double rptValueAfter(const std::string& rpt, const std::string& label, bool* fou
 
 } // namespace
 
+// The report prints its routing continuity error from half-step totals with
+// the SWMM 5 rules; swmm_get_routing_report_continuity_error returns that
+// number, which is not the exact ledger's residual on this filling transient.
+TEST_F(ForcedInflowMassBalanceTest, ReportContinuityApiMatchesThePrintedValue) {
+    openModel("report_continuity");
+    ASSERT_EQ(swmm_node_set_lateral_inflow(engine_, node_, 1.0), SWMM_OK);
+    int guard = 0;
+    do {
+        step();
+    } while (elapsed_ > 0.0 && ++guard < 100000);
+    ASSERT_EQ(swmm_engine_end(engine_), 0) << swmm_get_last_error_msg(engine_);
+
+    double exact = 0.0, reported = 0.0;
+    ASSERT_EQ(swmm_get_routing_continuity_error(engine_, &exact), SWMM_OK);
+    ASSERT_EQ(swmm_get_routing_report_continuity_error(engine_, &reported), SWMM_OK);
+    ASSERT_EQ(swmm_engine_report(engine_), 0) << swmm_get_last_error_msg(engine_);
+    swmm_engine_close(engine_);
+    swmm_engine_destroy(engine_);
+    engine_ = nullptr;
+
+    std::ifstream fin(forcedOutPath("report_continuity.rpt"));
+    ASSERT_TRUE(fin.good()) << "no report was written";
+    std::stringstream ss;
+    ss << fin.rdbuf();
+    const std::string text = ss.str();
+    const std::size_t block = text.find("Flow Routing Continuity");
+    ASSERT_NE(block, std::string::npos);
+    bool found = false;
+    const double printed = rptValueAfter(text.substr(block), "Continuity Error (%)", &found);
+    ASSERT_TRUE(found);
+
+    char want[32];
+    std::snprintf(want, sizeof(want), "%.3f", 100.0 * reported);
+    EXPECT_DOUBLE_EQ(printed, std::atof(want)) << "API " << 100.0 * reported << " %";
+    // Fixture check: the two quantities differ here by more than the printed precision.
+    EXPECT_GT(std::fabs(100.0 * (reported - exact)), 0.001)
+        << "exact " << 100.0 * exact << " %, report " << 100.0 * reported << " %";
+}
+
 TEST(QualityLedgerSeamTest, SummaryAndLedgerAgreeAndCarryTheKnownMass) {
     const std::string inp = forcedOutPath("qual_seam.inp");
     const std::string rpt = forcedOutPath("qual_seam.rpt");
@@ -1251,4 +1292,251 @@ TEST_F(MassBalanceApiTest, FloodedWaterCarriesItsMixedPollutantConcentration) {
     ASSERT_GT(mb().routing_flooding, 0.0);
     EXPECT_NEAR(mb().qual_routing_flood[0], 10.0 * mb().routing_flooding,
                 1e-8 * mb().routing_flooding);
+}
+
+// ---------------------------------------------------------------------------
+// Issues #4 / #47 (USEPA #210): a closed storage unit drained only by a throttled
+// outlet under the EXTRAN surcharge method. EPA 5.2.4 froze the head at the rim
+// (the surcharge update has no dq/dh from an outlet) and lost the inflow: -221%
+// routing continuity on the reporter's deck. The fork's legacy 5.3.0 and 6.0
+// engines let the head rise above the rim and drain the tank back to the outlet
+// crest, and the two agree with each other.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct ClosedStorageSummary {
+    double continuity_pct = 0.0, avg_depth = 0.0, max_depth = 0.0;
+    double flood_volume = 0.0, outfall_volume = 0.0;
+    bool found_depth = false, found_outfall = false;
+};
+
+ClosedStorageSummary summarizeClosedStorage(const std::string& rpt_path) {
+    ClosedStorageSummary r;
+    std::ifstream in(rpt_path);
+    std::string line, section;
+    while (std::getline(in, line)) {
+        if (line.find("Flow Routing Continuity") != std::string::npos)
+            section = "routing";
+        else if (line.find("Node Depth Summary") != std::string::npos)
+            section = "depth";
+        else if (line.find("Node Flooding Summary") != std::string::npos)
+            section = "flood";
+        else if (line.find("Outfall Loading Summary") != std::string::npos)
+            section = "outfall";
+        else if (line.find("Summary") != std::string::npos ||
+                 line.find("Continuity") != std::string::npos)
+            section.clear();
+        std::istringstream ss(line);
+        std::string name;
+        ss >> name;
+        if (section == "routing" && line.find("Continuity Error (%)") != std::string::npos) {
+            r.continuity_pct = std::stod(line.substr(line.rfind(' ') + 1));
+        } else if (section == "depth" && name == "TR0") {
+            std::string type;
+            ss >> type >> r.avg_depth >> r.max_depth;
+            r.found_depth = true;
+        } else if (section == "flood" && name == "TR0") {
+            double hours = 0.0, max_rate = 0.0;
+            std::string day, time;
+            ss >> hours >> max_rate >> day >> time >> r.flood_volume;
+        } else if (section == "outfall" && name == "OF1") {
+            double freq = 0.0, avg = 0.0, max = 0.0;
+            ss >> freq >> avg >> max >> r.outfall_volume;
+            r.found_outfall = true;
+        }
+    }
+    return r;
+}
+
+} // namespace
+
+TEST(ClosedStorageOutletTest, ExtranHeadIsNotFrozenAndTheTankDrains) {
+    std::filesystem::create_directories("massbalance_out");
+    const std::string inp = "massbalance_out/closed_storage_outlet.inp";
+    {
+        // 0.55 m3/s for an hour into a 0.6 m deep tank (8.2 m2, surcharge depth
+        // 100 m) whose outlet passes at most 0.4 m3/s: 0.15 m3/s has to go up
+        // the band and come back down once the inflow stops.
+        std::ofstream f(inp, std::ios::trunc);
+        f << "[OPTIONS]\nFLOW_UNITS CMS\nINFILTRATION HORTON\nFLOW_ROUTING DYNWAVE\n"
+             "LINK_OFFSETS DEPTH\nSTART_DATE 01/01/2010\nSTART_TIME 00:00:00\n"
+             "REPORT_START_DATE 01/01/2010\nREPORT_START_TIME 00:00:00\nEND_DATE 01/01/2010\n"
+             "END_TIME 06:00:00\nREPORT_STEP 00:01:00\nWET_STEP 00:05:00\nDRY_STEP 01:00:00\n"
+             "ROUTING_STEP 1\nSURCHARGE_METHOD EXTRAN\nMIN_SURFAREA 1.167\nMAX_TRIALS 8\n"
+             "HEAD_TOLERANCE 0.0015\n\n"
+             "[OUTFALLS]\nOF1 2.0 FREE NO\n\n"
+             "[STORAGE]\nTR0 2.0 0.6 0 TABULAR TR0_StorageCurve 100 0\n\n"
+             "[OUTLETS]\nOUT1 TR0 OF1 0.5 TABULAR/DEPTH OutletRating NO\n\n"
+             "[INFLOWS]\nTR0 FLOW INFLOW FLOW 1.0 1.0 0\n\n"
+             "[CURVES]\nOutletRating Rating 0.0 0.0\nOutletRating 0.1 0.4\nOutletRating 0.7 0.4\n"
+             "TR0_StorageCurve Storage 0.0 8.21238333\nTR0_StorageCurve 10 8.21238333\n\n"
+             "[TIMESERIES]\nINFLOW 0:00 0.55\nINFLOW 0:59 0.55\nINFLOW 1:00 0.0\nINFLOW 6:00 0.0\n\n"
+             "[REPORT]\nINPUT NO\nCONTINUITY YES\nFLOWSTATS YES\nNODES ALL\nLINKS ALL\n";
+    }
+    // Inflow time series are interpolated: 0.55 for 59 min, then a one-minute ramp.
+    const double inflow_mltr = (0.55 * 59.0 * 60.0 + 0.5 * 0.55 * 60.0) / 1000.0;
+
+    // Legacy 5.3.0 engine.
+    ASSERT_EQ(swmm_run(inp.c_str(), "massbalance_out/closed_storage_outlet.legacy.rpt",
+                       "massbalance_out/closed_storage_outlet.legacy.out"),
+              0);
+    const auto legacy = summarizeClosedStorage("massbalance_out/closed_storage_outlet.legacy.rpt");
+
+    // 6.0 engine.
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, inp.c_str(), "massbalance_out/closed_storage_outlet.rpt",
+                               "massbalance_out/closed_storage_outlet.out", nullptr),
+              SWMM_OK)
+        << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK);
+    double elapsed = 0.0;
+    do {
+        ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
+    } while (elapsed > 0.0);
+    double api_continuity = 0.0;
+    ASSERT_EQ(swmm_get_routing_continuity_error(e, &api_continuity), SWMM_OK);
+    swmm_engine_end(e);
+    swmm_engine_report(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    const auto v6 = summarizeClosedStorage("massbalance_out/closed_storage_outlet.rpt");
+
+    for (const auto* pair : {&legacy, &v6}) {
+        const auto& r = *pair;
+        SCOPED_TRACE(pair == &legacy ? "legacy 5.3.0" : "6.0");
+        ASSERT_TRUE(r.found_depth && r.found_outfall);
+        EXPECT_LT(std::fabs(r.continuity_pct), 1.0) << "continuity " << r.continuity_pct;
+        EXPECT_GT(r.max_depth, 0.6) << "the tank must pressurize above its rim";
+        EXPECT_LE(r.max_depth, 100.6 + 1e-6) << "never above full depth + surcharge depth";
+        EXPECT_LT(r.avg_depth, 0.5 * r.max_depth) << "a frozen head keeps avg == max";
+        // Whatever the band does not hold must leave by the outlet or as flooding.
+        EXPECT_NEAR(r.outfall_volume + r.flood_volume, inflow_mltr, 0.02 * inflow_mltr);
+    }
+    EXPECT_NEAR(v6.max_depth, legacy.max_depth, 0.01 * legacy.max_depth);
+    EXPECT_NEAR(v6.outfall_volume, legacy.outfall_volume, 0.01 * legacy.outfall_volume);
+    EXPECT_NEAR(api_continuity * 100.0, v6.continuity_pct, 0.01);
+}
+
+// ---------------------------------------------------------------------------
+// Code review CON-01: a closed storage unit (surcharge depth > 0) has no free
+// surface above its full depth. Its volume is capped at the full volume there,
+// and giving it the curve area as a free surface stored A x SurDepth of water the
+// ledger never booked: +13.9% routing continuity filling the review's tank,
+// -36.0% draining it (legacy; +9.4% in 6.0, which also booked the curve volume
+// of a tank starting above its rim), +7.0% for a SLOT tank between pipes. The
+// decks are the review's, run through both engines.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct RoutingLedger {
+    double continuity_pct = 0.0, flooding_acft = 0.0, initial_acft = 0.0, final_acft = 0.0;
+    bool found = false;
+};
+
+RoutingLedger readRoutingLedger(const std::string& rpt_path) {
+    RoutingLedger r;
+    std::ifstream in(rpt_path);
+    std::string line;
+    bool routing = false;
+    auto first_number = [](const std::string& l) {
+        const auto dots = l.rfind("....");
+        std::istringstream ss(l.substr(dots == std::string::npos ? 0 : dots + 4));
+        double v = 0.0;
+        ss >> v;
+        return v;
+    };
+    while (std::getline(in, line)) {
+        if (line.find("Flow Routing Continuity") != std::string::npos) {
+            routing = true;
+            r.found = true;
+            continue;
+        }
+        if (!routing)
+            continue;
+        if (line.find("Flooding Loss") != std::string::npos)
+            r.flooding_acft = first_number(line);
+        else if (line.find("Initial Stored Volume") != std::string::npos)
+            r.initial_acft = first_number(line);
+        else if (line.find("Final Stored Volume") != std::string::npos)
+            r.final_acft = first_number(line);
+        else if (line.find("Continuity Error (%)") != std::string::npos) {
+            r.continuity_pct = std::stod(line.substr(line.rfind(' ') + 1));
+            break;
+        }
+    }
+    return r;
+}
+
+struct EnginePair {
+    RoutingLedger legacy, v6;
+};
+
+EnginePair runBothEngines(const std::string& deck, const std::string& tag) {
+    std::filesystem::create_directories("massbalance_out");
+    const std::string base = "massbalance_out/" + tag;
+    EnginePair out;
+    if (swmm_run(deck.c_str(), (base + ".legacy.rpt").c_str(), (base + ".legacy.out").c_str()) == 0)
+        out.legacy = readRoutingLedger(base + ".legacy.rpt");
+    SWMM_Engine e = swmm_engine_create();
+    if (swmm_engine_open(e, deck.c_str(), (base + ".rpt").c_str(), (base + ".out").c_str(),
+                         nullptr) == SWMM_OK &&
+        swmm_engine_initialize(e) == SWMM_OK && swmm_engine_start(e, 1) == SWMM_OK) {
+        double elapsed = 0.0;
+        do {
+            if (swmm_engine_step(e, &elapsed) != SWMM_OK)
+                break;
+        } while (elapsed > 0.0);
+        swmm_engine_end(e);
+        swmm_engine_report(e);
+        swmm_engine_close(e);
+        out.v6 = readRoutingLedger(base + ".rpt");
+    }
+    swmm_engine_destroy(e);
+    return out;
+}
+
+constexpr double kAcreFt = 43560.0; // ft3
+
+} // namespace
+
+// A 1,000 ft2 tank, 10 ft full plus 5 ft of surcharge, takes 10 cfs for an hour:
+// full after 1,000 s, so 26,000 ft3 of the 36,000 ft3 must flood.
+TEST(ClosedStorageBandTest, FillingTankFloodsWhatItCannotHold) {
+    const auto r = runBothEngines("con01/closed_tank_fill.inp", "con01_fill");
+    for (const auto* led : {&r.legacy, &r.v6}) {
+        SCOPED_TRACE(led == &r.legacy ? "legacy 5.3.0" : "6.0");
+        ASSERT_TRUE(led->found);
+        EXPECT_LT(std::fabs(led->continuity_pct), 1.0) << led->continuity_pct;
+        EXPECT_NEAR(led->flooding_acft, 26000.0 / kAcreFt, 0.02);
+        EXPECT_NEAR(led->final_acft, 10000.0 / kAcreFt, 0.002);
+    }
+    EXPECT_NEAR(r.v6.continuity_pct, r.legacy.continuity_pct, 0.05);
+}
+
+// The same tank starts at 15 ft, full at 10,000 ft3, and loses 1 cfs for an hour:
+// it books the full volume at the start and ends at 6,400 ft3.
+TEST(ClosedStorageBandTest, DrainingTankStartsFullAndKeepsWhatWasNotWithdrawn) {
+    const auto r = runBothEngines("con01/closed_tank_drain.inp", "con01_drain");
+    for (const auto* led : {&r.legacy, &r.v6}) {
+        SCOPED_TRACE(led == &r.legacy ? "legacy 5.3.0" : "6.0");
+        ASSERT_TRUE(led->found);
+        EXPECT_LT(std::fabs(led->continuity_pct), 1.0) << led->continuity_pct;
+        EXPECT_NEAR(led->initial_acft, 10000.0 / kAcreFt, 0.002);
+        EXPECT_NEAR(led->final_acft, 6400.0 / kAcreFt, 0.002);
+    }
+    EXPECT_NEAR(r.v6.continuity_pct, r.legacy.continuity_pct, 0.05);
+}
+
+// A 2,000 ft2 closed tank between a 2 ft inflow pipe and a 1 ft outlet pipe under
+// SURCHARGE_METHOD SLOT: the band used to hold 10,000 ft3 (+7% continuity).
+TEST(ClosedStorageBandTest, SlotTankBetweenPipesConservesWater) {
+    const auto r = runBothEngines("con01/slot_tank.inp", "con01_slot");
+    for (const auto* led : {&r.legacy, &r.v6}) {
+        SCOPED_TRACE(led == &r.legacy ? "legacy 5.3.0" : "6.0");
+        ASSERT_TRUE(led->found);
+        EXPECT_LT(std::fabs(led->continuity_pct), 1.0) << led->continuity_pct;
+        EXPECT_GT(led->flooding_acft, 1.2);
+    }
+    EXPECT_NEAR(r.v6.continuity_pct, r.legacy.continuity_pct, 0.05);
 }

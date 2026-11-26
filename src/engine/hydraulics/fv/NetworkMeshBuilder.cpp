@@ -198,6 +198,20 @@ void buildClosure(FvGeometry& g) {
 // ===========================================================================
 
 // Aggregate geometry contract is documented in NetworkMeshBuilder.hpp.
+bool nodeCanPond(const SimulationContext& ctx, std::size_t i) {
+    const bool is_coupled = (i < ctx.coupled_node.size() && ctx.coupled_node[i]);
+    return (ctx.options.allow_ponding || is_coupled) && ctx.nodes.ponded_area[i] > 0.0 &&
+           ctx.nodes.type[i] != NodeType::OUTFALL;
+}
+
+void refreshNodePonding(const SimulationContext& ctx, NetworkMeshData& mesh) {
+    const std::size_t n = std::min(mesh.node_ponded_area.size(), mesh.node_can_pond.size());
+    for (std::size_t i = 0; i < n && i < static_cast<std::size_t>(ctx.n_nodes()); ++i) {
+        mesh.node_ponded_area[i] = ctx.nodes.ponded_area[i];
+        mesh.node_can_pond[i] = static_cast<uint8_t>(nodeCanPond(ctx, i));
+    }
+}
+
 void buildGeometry(const XSectParams& xs, bool is_open, double slot_celerity, FvGeometry& g,
                    int barrels) {
     g.xs = xs;
@@ -271,13 +285,10 @@ MeshBuildReport buildNetworkMesh(SimulationContext& ctx, const FvOptions& opts,
         mesh.node_full_depth[ui] = ctx.nodes.full_depth[ui];
         mesh.node_ponded_area[ui] = ctx.nodes.ponded_area[ui];
         mesh.node_sur_depth[ui] = ctx.nodes.sur_depth[ui];
-        // Same eligibility rule as DW (DynamicWave.cpp getFloodedDepth): the
-        // project option gates ponding, and a 2D-coupled node ponds regardless
-        // because its rim is the surface exchange.
-        const bool is_coupled = (ui < ctx.coupled_node.size() && ctx.coupled_node[ui]);
-        mesh.node_can_pond[ui] = static_cast<uint8_t>((ctx.options.allow_ponding || is_coupled) &&
-                                                      ctx.nodes.ponded_area[ui] > 0.0 &&
-                                                      ctx.nodes.type[ui] != NodeType::OUTFALL);
+        // Same eligibility rule as DW (nodeCanPond). A 2D-coupled junction's
+        // footprint is assigned by the 2D router AFTER this build; see
+        // refreshNodePonding.
+        mesh.node_can_pond[ui] = static_cast<uint8_t>(nodeCanPond(ctx, ui));
         uint8_t kind = kNodeJunction;
         if (ui < ctx.nodes.is_virtual.size() && ctx.nodes.is_virtual[ui])
             kind = kNodeVirtual;
@@ -321,9 +332,12 @@ MeshBuildReport buildNetworkMesh(SimulationContext& ctx, const FvOptions& opts,
                 mesh.node_vol_tbl.push_back(
                     node::getVolume(ctx.nodes, i, d, &ctx.tables, us, &ctx.node_subtypes));
             }
-            mesh.node_vol_atop[ui] = ctx.nodes.storage_area[ui] > 0.0 ? 0.0 :
-                std::max(node::getSurfArea(ctx.nodes, i, dmax, &ctx.tables, us, &ctx.node_subtypes),
-                         constants::MIN_SURFAREA);
+            mesh.node_vol_atop[ui] =
+                ctx.nodes.storage_area[ui] > 0.0
+                    ? 0.0
+                    : std::max(node::getSurfArea(ctx.nodes, i, dmax, &ctx.tables, us,
+                                                 &ctx.node_subtypes),
+                               constants::MIN_SURFAREA);
         }
     }
 
@@ -730,6 +744,10 @@ MeshBuildReport buildNetworkMesh(SimulationContext& ctx, const FvOptions& opts,
     // in two different geometries and the wall the width step presents exerts
     // no force. Give both faces of such a pair one section-averaged geometry
     // and the per-side hydrostatic correction becomes the wall-pressure term.
+    //
+    // Whether the node is clean is decided at run time, so every degree-2 pair
+    // gets the section here; the solver uses it only while the node actually
+    // splices the pair (NetworkMeshData::faceSection).
     // -----------------------------------------------------------------------
     mesh.face_geom.clear();
     mesh.deriveFaceGeom();
@@ -742,7 +760,7 @@ MeshBuildReport buildNetworkMesh(SimulationContext& ctx, const FvOptions& opts,
             const int nb = mesh.node_face_ptr[ui];
             const int ne = mesh.node_face_ptr[ui + 1];
             if (ne - nb != 2)
-                continue; // only clean degree-2
+                continue; // only degree-2 can splice
             const int f0 = mesh.node_face_idx[static_cast<std::size_t>(nb)];
             const int f1 = mesh.node_face_idx[static_cast<std::size_t>(nb + 1)];
             const int g0 = mesh.face_geom[static_cast<std::size_t>(f0)];

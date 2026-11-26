@@ -37,12 +37,102 @@
  */
 
 #include <gtest/gtest.h>
+#include <cmath>
 
 #include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/engine/openswmm_model.h>
+#include <openswmm/engine/openswmm_nodes.h>
 #include <openswmm/engine/openswmm_subcatchments.h>
 #include <openswmm/engine/openswmm_infrastructure.h>
+#include <openswmm/engine/openswmm_edit.h>
+#include <openswmm/engine/openswmm_pollutants.h>
+#include <openswmm/engine/openswmm_quality.h>
+#include <openswmm/engine/openswmm_reactions.h>
+#include "core/SWMMEngine.hpp"
+#include "quality/MsxSurfaceQuality.hpp"
 
 namespace {
+
+TEST(SpeciesLoadings, PreserveNamedRowsThroughAuthoringAndResolution) {
+    const auto e = swmm_engine_new();
+    ASSERT_NE(e, nullptr);
+    struct Cleanup {
+        SWMM_Engine e;
+        ~Cleanup() { swmm_engine_destroy(e); }
+    } cleanup{e};
+    for (const auto* name : {"Unused", "A", "Control"})
+        ASSERT_EQ(swmm_subcatch_add(e, name), SWMM_OK);
+    ASSERT_EQ(swmm_pollutant_add(e, "P", 0), SWMM_OK);
+    ASSERT_EQ(swmm_landuse_add(e, "Res"), SWMM_OK);
+    for (const auto* name : {"Unused", "X", "Y"})
+        ASSERT_EQ(swmm_reaction_species_add(e, name, 0, "MG", 0, 0), SWMM_OK);
+    ASSERT_EQ(swmm_reaction_species_add(e, "Wall", 1, "MG", 0, 0), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_set_initial_loading(e, 1, 2, 1.2345678901234567), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_set_initial_loading(e, 1, 3, 8.5), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_set_initial_loading(e, 2, 2, 17), SWMM_OK);
+    EXPECT_EQ(swmm_subcatch_set_initial_loading(e, 1, 4, 2), SWMM_ERR_BADPARAM);
+    ASSERT_EQ(swmm_subcatch_add(e, "Added"), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_set_initial_loading(e, 3, 2, 6.25), SWMM_OK);
+    double value = 0;
+    ASSERT_EQ(swmm_subcatch_get_initial_loading(e, 1, 3, &value), SWMM_OK);
+    EXPECT_DOUBLE_EQ(value, 8.5);
+    ASSERT_EQ(swmm_subcatch_delete(e, 0, nullptr), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_rename(e, 0, "Renamed"), SWMM_OK);
+    ASSERT_EQ(swmm_reaction_species_remove(e, 0), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_get_initial_loading(e, 0, 1, &value), SWMM_OK);
+    EXPECT_DOUBLE_EQ(value, 1.2345678901234567);
+    ASSERT_EQ(swmm_reaction_species_add(e, "New", 0, "UG", 0, 0), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_get_initial_loading(e, 1, 1, &value), SWMM_OK);
+    EXPECT_DOUBLE_EQ(value, 17);
+    auto& ctx = static_cast<openswmm::SWMMEngine*>(e)->context();
+    EXPECT_TRUE(openswmm::msxsurf::resolve(ctx).empty());
+    ASSERT_EQ(swmm_subcatch_get_initial_loading(e, 0, 1, &value), SWMM_OK);
+    EXPECT_DOUBLE_EQ(value, 1.2345678901234567);
+    ASSERT_EQ(swmm_subcatch_get_initial_loading(e, 0, 2, &value), SWMM_OK);
+    EXPECT_DOUBLE_EQ(value, 8.5);
+    ASSERT_EQ(swmm_subcatch_get_initial_loading(e, 2, 1, &value), SWMM_OK);
+    EXPECT_DOUBLE_EQ(value, 6.25);
+    ASSERT_EQ(swmm_subcatch_set_initial_loading(e, 0, 1, 0), SWMM_OK);
+    EXPECT_TRUE(openswmm::msxsurf::resolve(ctx).empty());
+    ASSERT_EQ(swmm_subcatch_get_initial_loading(e, 0, 1, &value), SWMM_OK);
+    EXPECT_DOUBLE_EQ(value, 0);
+    ASSERT_EQ(swmm_subcatch_delete(e, 0, nullptr), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_add(e, "Renamed"), SWMM_OK);
+    EXPECT_TRUE(openswmm::msxsurf::resolve(ctx).empty());
+    ASSERT_EQ(swmm_subcatch_get_initial_loading(e, 2, 1, &value), SWMM_OK);
+    EXPECT_DOUBLE_EQ(value, 0);
+    ASSERT_EQ(swmm_subcatch_get_initial_loading(e, 0, 1, &value), SWMM_OK);
+    EXPECT_DOUBLE_EQ(value, 17);
+}
+
+TEST(SpeciesLoadings, PreparingStoragePreservesOtherSurfaceParameters) {
+    const auto e = swmm_engine_new();
+    ASSERT_NE(e, nullptr);
+    struct Cleanup {
+        SWMM_Engine e;
+        ~Cleanup() { swmm_engine_destroy(e); }
+    } cleanup{e};
+    ASSERT_EQ(swmm_subcatch_add(e, "S"), SWMM_OK);
+    ASSERT_EQ(swmm_landuse_add(e, "Res"), SWMM_OK);
+    ASSERT_EQ(swmm_reaction_species_add(e, "A", 0, "MG", 0, 0), SWMM_OK);
+    auto& surface = static_cast<openswmm::SWMMEngine*>(e)->context().reactions.surface;
+    surface.bu_type[0] = 1;
+    surface.bu_c1[0] = 123.5;
+    surface.wo_coeff[0] = .25;
+    ASSERT_EQ(swmm_landuse_add(e, "New"), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_set_initial_loading(e, 0, 0, 3.75), SWMM_OK);
+    EXPECT_EQ(surface.bu_type[0], 1);
+    EXPECT_DOUBLE_EQ(surface.bu_c1[0], 123.5);
+    EXPECT_DOUBLE_EQ(surface.wo_coeff[0], .25);
+    ASSERT_EQ(swmm_reaction_species_add(e, "B", 0, "UG", 0, 0), SWMM_OK);
+    EXPECT_EQ(surface.bu_type[0], 1);
+    EXPECT_DOUBLE_EQ(surface.bu_c1[0], 123.5);
+    EXPECT_DOUBLE_EQ(surface.wo_coeff[0], .25);
+    ASSERT_EQ(swmm_reaction_species_remove(e, 1), SWMM_OK);
+    double value = 0;
+    ASSERT_EQ(swmm_subcatch_get_initial_loading(e, 0, 0, &value), SWMM_OK);
+    EXPECT_DOUBLE_EQ(value, 3.75);
+}
 
 class SubcatchEditorApiTest : public ::testing::Test {
 protected:
@@ -350,6 +440,172 @@ TEST_F(CurveNumberInfilTest, ZeroImpervPctParsedPerSubcatchment) {
     EXPECT_DOUBLE_EQ(pct, 25.0);
     ASSERT_EQ(swmm_subcatch_get_zero_imperv_pct(engine_, 1, &pct), SWMM_OK);
     EXPECT_DOUBLE_EQ(pct, 60.0);
+}
+
+TEST(SubcatchQualityEditing, GrowthAndDeletionPreserveNamedRowsAndColumns) {
+    const auto engine = swmm_engine_new();
+    ASSERT_NE(engine, nullptr);
+    struct Cleanup {
+        SWMM_Engine engine;
+        ~Cleanup() { swmm_engine_destroy(engine); }
+    } cleanup{engine};
+    ASSERT_EQ(swmm_subcatch_add(engine, "A"), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_add(engine, "B"), SWMM_OK);
+    ASSERT_EQ(swmm_landuse_add(engine, "Residential"), SWMM_OK);
+    ASSERT_EQ(swmm_landuse_add(engine, "Commercial"), SWMM_OK);
+    ASSERT_EQ(swmm_pollutant_add(engine, "Unused", 0), SWMM_OK);
+    ASSERT_EQ(swmm_pollutant_add(engine, "P", 0), SWMM_OK);
+    for (int sub = 0; sub < 2; ++sub) {
+        ASSERT_EQ(swmm_subcatch_set_coverage(engine, sub, 0, 20.0 + sub), SWMM_OK);
+        ASSERT_EQ(swmm_subcatch_set_coverage(engine, sub, 1, 40.0 + sub), SWMM_OK);
+        ASSERT_EQ(swmm_subcatch_set_initial_loading(engine, sub, 1, 1.25 + sub), SWMM_OK);
+    }
+    // An unrelated definition shifts the stride without relabeling P's values.
+    ASSERT_EQ(swmm_pollutant_delete(engine, 0, nullptr), SWMM_OK);
+    ASSERT_EQ(swmm_pollutant_add(engine, "Q", 1), SWMM_OK);
+    // New subcatchments start with zero rows and preserve existing assignments.
+    ASSERT_EQ(swmm_subcatch_add(engine, "C"), SWMM_OK);
+    double value = -1;
+    for (int sub = 0; sub < 3; ++sub) {
+        ASSERT_EQ(swmm_subcatch_get_initial_loading(engine, sub, 0, &value), SWMM_OK);
+        EXPECT_DOUBLE_EQ(value, sub < 2 ? 1.25 + sub : 0.0);
+        ASSERT_EQ(swmm_subcatch_get_initial_loading(engine, sub, 1, &value), SWMM_OK);
+        EXPECT_DOUBLE_EQ(value, 0.0);
+        ASSERT_EQ(swmm_subcatch_get_coverage(engine, sub, 0, &value), SWMM_OK);
+        EXPECT_DOUBLE_EQ(value, sub < 2 ? 20.0 + sub : 0.0);
+    }
+    ASSERT_EQ(swmm_subcatch_delete(engine, 1, nullptr), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_add(engine, "B"), SWMM_OK);
+    for (int sub = 0; sub < 3; ++sub) {
+        ASSERT_EQ(swmm_subcatch_get_initial_loading(engine, sub, 0, &value), SWMM_OK);
+        EXPECT_DOUBLE_EQ(value, sub == 0 ? 1.25 : 0.0);
+        ASSERT_EQ(swmm_subcatch_get_coverage(engine, sub, 1, &value), SWMM_OK);
+        EXPECT_DOUBLE_EQ(value, sub == 0 ? 40.0 : 0.0);
+    }
+}
+
+TEST(SubcatchGroundwaterEditing, ExpressionsFollowRenameAndAreRemovedBeforeNameReuse) {
+    const auto engine = swmm_engine_new();
+    ASSERT_NE(engine, nullptr);
+    struct Cleanup {
+        SWMM_Engine engine;
+        ~Cleanup() { swmm_engine_destroy(engine); }
+    } cleanup{engine};
+    ASSERT_EQ(swmm_subcatch_add(engine, "MixedCase"), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_add(engine, "Control"), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_set_gwf_expression(engine, 0, SWMM_GWF_LATERAL, "0.25 * HGW"), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_set_gwf_expression(engine, 0, SWMM_GWF_DEEP, "KS * 0.1"), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_set_gwf_expression(engine, 1, SWMM_GWF_LATERAL, "HGW + 1"), SWMM_OK);
+    char text[128] = {};
+    for (const char* name : {"mixedcase", "Renamed"}) {
+        ASSERT_EQ(swmm_subcatch_rename(engine, 0, name), SWMM_OK);
+        ASSERT_EQ(swmm_subcatch_get_gwf_expression(engine, 0, SWMM_GWF_LATERAL, text, 128),
+                  SWMM_OK);
+        EXPECT_STREQ(text, "0.25 * HGW");
+        ASSERT_EQ(swmm_subcatch_get_gwf_expression(engine, 0, SWMM_GWF_DEEP, text, 128), SWMM_OK);
+        EXPECT_STREQ(text, "KS * 0.1");
+    }
+    ASSERT_EQ(swmm_subcatch_rename(engine, 0, "Control"), SWMM_ERR_BADPARAM);
+    ASSERT_EQ(swmm_subcatch_delete(engine, 0, nullptr), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_add(engine, "Renamed"), SWMM_OK);
+    for (int type : {SWMM_GWF_LATERAL, SWMM_GWF_DEEP}) {
+        ASSERT_EQ(swmm_subcatch_get_gwf_expression(engine, 1, type, text, 128), SWMM_OK);
+        EXPECT_STREQ(text, "");
+    }
+    ASSERT_EQ(swmm_subcatch_get_gwf_expression(engine, 0, SWMM_GWF_LATERAL, text, 128), SWMM_OK);
+    EXPECT_STREQ(text, "HGW + 1");
+}
+
+TEST(LidUsageEditing, CompleteOwnerReplacementPreservesRowsPathsAndRejectsInvalidLastRecord) {
+    const auto engine = swmm_engine_new();
+    ASSERT_NE(engine, nullptr);
+    struct Cleanup {
+        SWMM_Engine e;
+        ~Cleanup() { swmm_engine_destroy(e); }
+    } cleanup{engine};
+    ASSERT_EQ(swmm_subcatch_add(engine, "A"), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_add(engine, "B"), SWMM_OK);
+    ASSERT_EQ(swmm_lid_add(engine, "RainGarden", 1), SWMM_OK);
+    ASSERT_EQ(swmm_lid_add(engine, "Other", 0), SWMM_OK);
+    SWMM_LidUsageRecord a{0,
+                          0,
+                          2,
+                          12.1234567890123,
+                          3,
+                          25,
+                          40,
+                          1,
+                          15,
+                          "reports/A report.txt",
+                          "/project/reports/A report.txt",
+                          "B"};
+    SWMM_LidUsageRecord b{1, 1, 3, 21, 4, 35, 50, 0, 20, "", "", "*"};
+    ASSERT_EQ(swmm_lid_usage_replace_subcatch(engine, 0, &a, 1), SWMM_OK);
+    ASSERT_EQ(swmm_lid_usage_replace_subcatch(engine, 1, &b, 1), SWMM_OK);
+    SWMM_LidUsageRecord read{};
+    ASSERT_EQ(swmm_lid_usage_get_record(engine, 0, &read), SWMM_OK);
+    EXPECT_DOUBLE_EQ(read.area, a.area);
+    EXPECT_STREQ(read.report_file, a.report_file);
+    EXPECT_STREQ(read.report_file_resolved, a.report_file_resolved);
+    EXPECT_STREQ(read.drain_to, "B");
+    // Borrowed getter strings must survive a replace call that reads that same store.
+    ASSERT_EQ(swmm_lid_usage_replace_subcatch(engine, 0, &read, 1), SWMM_OK);
+    SWMM_LidUsageRecord replacements[2]{a, a};
+    replacements[1].area = NAN;
+    EXPECT_EQ(swmm_lid_usage_replace_subcatch(engine, 0, replacements, 2), SWMM_ERR_BADPARAM);
+    ASSERT_EQ(swmm_lid_usage_get_record(engine, 0, &read), SWMM_OK);
+    EXPECT_DOUBLE_EQ(read.area, a.area);
+    replacements[1] = a;
+    replacements[1].control_idx = 1;
+    replacements[1].area = 8;
+    ASSERT_EQ(swmm_lid_usage_replace_subcatch(engine, 0, replacements, 2), SWMM_OK);
+    ASSERT_EQ(swmm_lid_usage_get_record(engine, 2, &read), SWMM_OK);
+    EXPECT_EQ(read.subcatch_idx, 1);
+    EXPECT_DOUBLE_EQ(read.area, 21);
+    EXPECT_STREQ(read.drain_to, "");
+    ASSERT_EQ(swmm_lid_usage_replace_subcatch(engine, 0, nullptr, 0), SWMM_OK);
+    ASSERT_EQ(swmm_lid_usage_get_record(engine, 0, &read), SWMM_OK);
+    EXPECT_EQ(read.subcatch_idx, 1);
+    EXPECT_EQ(swmm_lid_usage_count(engine), 1);
+}
+
+TEST(LidUsageEditing, DrainReferencesFollowTypedRenameAndCannotRebindOnDeletion) {
+    const auto e = swmm_engine_new();
+    ASSERT_NE(e, nullptr);
+    struct Cleanup {
+        SWMM_Engine e;
+        ~Cleanup() { swmm_engine_destroy(e); }
+    } cleanup{e};
+    ASSERT_EQ(swmm_subcatch_add(e, "Source"), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_add(e, "Shared"), SWMM_OK);
+    ASSERT_EQ(swmm_node_add(e, "Shared", 0), SWMM_OK);
+    ASSERT_EQ(swmm_lid_add(e, "RainGarden", 1), SWMM_OK);
+    SWMM_LidUsageRecord row{0, 0, 1, 10, 0, 0, 20, 0, 0, "", "", "sHaReD"}, got{};
+    ASSERT_EQ(swmm_lid_usage_replace_subcatch(e, 0, &row, 1), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_rename(e, 1, "Catchment"), SWMM_OK);
+    ASSERT_EQ(swmm_lid_usage_get_record(e, 0, &got), SWMM_OK);
+    EXPECT_STREQ(got.drain_to, "sHaReD");
+    ASSERT_EQ(swmm_node_rename(e, 0, "Receiver"), SWMM_OK);
+    ASSERT_EQ(swmm_lid_usage_get_record(e, 0, &got), SWMM_OK);
+    EXPECT_STREQ(got.drain_to, "Receiver");
+    ASSERT_EQ(swmm_node_delete(e, 0, nullptr), SWMM_OK);
+    ASSERT_EQ(swmm_lid_usage_get_record(e, 0, &got), SWMM_OK);
+    EXPECT_STREQ(got.drain_to, "");
+    row.drain_to = "Catchment";
+    ASSERT_EQ(swmm_lid_usage_replace_subcatch(e, 0, &row, 1), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_rename(e, 1, "NewCatchment"), SWMM_OK);
+    ASSERT_EQ(swmm_lid_usage_get_record(e, 0, &got), SWMM_OK);
+    EXPECT_STREQ(got.drain_to, "NewCatchment");
+    ASSERT_EQ(swmm_node_add(e, "Other", 0), SWMM_OK);
+    EXPECT_EQ(swmm_subcatch_rename(e, 1, "Other"), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_node_rename(e, 0, "NewCatchment"), SWMM_ERR_BADPARAM);
+    ASSERT_EQ(swmm_lid_usage_get_record(e, 0, &got), SWMM_OK);
+    EXPECT_STREQ(got.drain_to, "NewCatchment");
+    EXPECT_STREQ(swmm_subcatch_id(e, 1), "NewCatchment");
+    EXPECT_STREQ(swmm_node_id(e, 0), "Other");
+    ASSERT_EQ(swmm_subcatch_delete(e, 1, nullptr), SWMM_OK);
+    ASSERT_EQ(swmm_lid_usage_get_record(e, 0, &got), SWMM_OK);
+    EXPECT_STREQ(got.drain_to, "");
 }
 
 } // namespace

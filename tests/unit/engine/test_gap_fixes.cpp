@@ -851,6 +851,21 @@ TEST(RunoffInterface, WriteAndReadHeader) {
     std::remove(path);
 }
 
+TEST(RunoffInterface, EveryTruncatedHeaderIsInvalid) {
+    const auto path = std::filesystem::temp_directory_path() / "test_runoff_truncated_header.bin";
+    RunoffInterfaceFile file;
+    ASSERT_EQ(file.openForWrite(path.string(), 3, 2, 0), 0);
+    file.close();
+
+    for (auto size = std::filesystem::file_size(path); size > 0; --size) {
+        std::filesystem::resize_file(path, size - 1);
+        EXPECT_EQ(file.openForRead(path.string(), 3, 2, 0), -2) << "header bytes: " << size - 1;
+        EXPECT_FALSE(file.isOpen());
+        file.close();
+    }
+    std::filesystem::remove(path);
+}
+
 TEST(RunoffInterface, IncompatibleHeaderFails) {
     std::string path_str =
         (std::filesystem::temp_directory_path() / "test_runoff_iface2.bin").string();
@@ -1935,7 +1950,7 @@ TEST(TopoSortCycle44, RouterHasCycleFlagSet) {
     ctx.links.node2[1] = 0; // forms cycle
     ctx.links.xsect_shape[0] = ctx.links.xsect_shape[1] = openswmm::XsectShape::CIRCULAR;
     ctx.links.xsect_y_full[0] = ctx.links.xsect_y_full[1] = 1.0;
-    ctx.links.xsect_a_full[0] = ctx.links.xsect_a_full[1] = M_PI / 4.0;
+    ctx.links.xsect_a_full[0] = ctx.links.xsect_a_full[1] = constants::PI / 4.0;
 
     openswmm::Router router;
     router.init(ctx, openswmm::RouteModel::KINWAVE);

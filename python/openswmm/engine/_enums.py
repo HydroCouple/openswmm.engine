@@ -240,6 +240,12 @@ class NodeType(IntEnum):
     DIVIDER = 3
 
 
+class BackendSolver(IntEnum):
+    """Solver a compute backend is asked about (``SWMM_BackendSolver``)."""
+    FV_NETWORK = 0  #: 1D finite volume network solver ([OPTIONS] FV_BACKEND)
+    SURFACE_2D = 1  #: 2D surface solver ([2D_OPTIONS] BACKEND); C name SWMM_BACKEND_SOLVER_2D_SURFACE
+
+
 class LinkType(IntEnum):
     """SWMM link type codes.
 
@@ -1732,6 +1738,8 @@ class GroundwaterVariable(IntEnum):
     COMPLETED_TIME = 30
     PENDING_IN = 31
     PENDING_OUT = 32
+    QX = 33
+    QY = 34
 
 
 class GroundwaterLedger(IntEnum):
@@ -1856,3 +1864,60 @@ class Heat2DValue(IntEnum):
     WATER_THERMAL_INCREMENT = 10
     ACCEPTED_EVAPORATION = 11
     THERMAL_RESIDUAL = 12
+
+
+class SplitRole(IntEnum):
+    NETWORK = 1
+    SURFACE = 2
+
+
+class SplitPhase(IntEnum):
+    CONDUCTANCE = 1
+    ADVANCE = 2
+    FINISH = 3
+    OUTFALL_PREPARE = 4
+    SOURCE_PREPARE = 5
+    LID_TRIAL = 6
+    LID_ACCEPT = 7
+    MATERIAL_REPORT = 8
+
+
+class LidExtraField(IntEnum):
+    """Stored layer fields: vegetation fraction; side slope/clogging dimensionless;
+    suction and drain open/close in authored in/mm; drain delay in hours;
+    storage covered 1 for a covered rain barrel, otherwise 0.
+    """
+    SURFACE_VEGETATION = 0
+    SURFACE_SIDE_SLOPE = 1
+    SOIL_SUCTION = 2
+    STORAGE_CLOGGING = 3
+    DRAIN_DELAY = 4
+    DRAIN_OPEN = 5
+    DRAIN_CLOSE = 6
+    STORAGE_COVERED = 7
+
+
+class SummaryTable(IntEnum):
+    """Report summary tables, matching native SWMM_SummaryTable (the ``.rpt`` sections)."""
+    NODE_DEPTH = 0
+    NODE_INFLOW = 1
+    NODE_SURCHARGE = 2
+    NODE_FLOODING = 3
+    STORAGE_VOLUME = 4
+    OUTFALL_LOADING = 5
+    LINK_FLOW = 6
+    FLOW_CLASSIFICATION = 7
+    CONDUIT_SURCHARGE = 8
+    PUMPING = 9
+    LID_PERFORMANCE = 10
+
+
+class SummaryObject(IntEnum):
+    """Object kind of a summary-table row (native SWMM_SUMMARY_OBJECT_*).
+
+    ``SYSTEM`` is a total row (Outfall Loading); ``SUBCATCHMENT`` rows are LID units.
+    """
+    SYSTEM = -1
+    NODE = 0
+    LINK = 1
+    SUBCATCHMENT = 2

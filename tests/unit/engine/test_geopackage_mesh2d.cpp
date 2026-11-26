@@ -20,6 +20,7 @@
  * @license   Apache-2.0
  */
 
+#include <cmath>
 #include <gtest/gtest.h>
 
 #include <filesystem>
@@ -183,14 +184,15 @@ protected:
         mesh_.vx = {0.0, 10.0, 10.0, 0.0};
         mesh_.vy = {0.0, 0.0, 10.0, 10.0};
         mesh_.vz = {10.0, 10.5, 11.0, 11.5};
-        mesh_.vtag[0] = "VT0";
+        mesh_.vtag.set(0, "VT0");
 
         mesh_.resize_triangles(2);
         mesh_.set_triangle(0, 0, 1, 2);
         mesh_.set_triangle(1, 0, 2, 3);
         mesh_.mannings_n = {0.03, 0.045};
         mesh_.tri_init_depth = {0.25, 0.0};
-        mesh_.tri_tag[1] = "T1";
+        mesh_.tri_init_hgl.set(1, 10.75); // cell 0 stays NaN (not prescribed)
+        mesh_.tri_tag.set(1, "T1");
     }
 
     /**
@@ -247,9 +249,13 @@ TEST_F(GeoPackageMesh2DTest, MeshRoundTripMinimal) {
         EXPECT_DOUBLE_EQ(mesh_in_.tri_init_depth[t], mesh_.tri_init_depth[t]);
         EXPECT_EQ(mesh_in_.tri_tag[t], mesh_.tri_tag[t]);
     }
-    // Derived topology is NOT persisted — it stays at the resize defaults
-    // until SurfaceRouter2D::initialize() rebuilds it.
-    EXPECT_EQ(mesh_in_.cell_neighbour(0, 0), -1);
+    // [2D_INITIAL_HGL]: an unset cell reads back unset (NULL), a set one exactly.
+    EXPECT_TRUE(std::isnan(mesh_in_.tri_init_hgl[0]));
+    EXPECT_DOUBLE_EQ(mesh_in_.tri_init_hgl[1], 10.75);
+    // Derived topology is NOT persisted, and a read mesh does not allocate it
+    // (mesh open plan E4): SurfaceRouter2D::initialize() builds it.
+    EXPECT_FALSE(mesh_in_.neighbours_built());
+    EXPECT_FALSE(mesh_in_.geometry_built());
 }
 
 #ifndef OPENSWMM_HAS_2D
@@ -429,10 +435,10 @@ TEST_F(GeoPackageMesh2DTest, ConveyanceFallbackFromMeshSlots) {
 
 TEST_F(GeoPackageMesh2DTest, CouplingMapsRoundTrip) {
     makeUnitSquareMesh();
-    mesh_.vert_coupled_node_name[0] = "J1";
+    mesh_.vert_coupled_node_name.set(0, "J1");
     mesh_.vert_coupling_cd[0] = 0.7;
     mesh_.vert_coupling_area[0] = 2.5;
-    mesh_.tri_coupled_node_name[1] = "J3";
+    mesh_.tri_coupled_node_name.set(1, "J3");
     mesh_.tri_coupling_cd[1] = 0.55;
     mesh_.tri_coupling_area[1] = 4.0;
 
@@ -470,10 +476,10 @@ TEST_F(GeoPackageMesh2DTest, CouplingMapsRoundTrip) {
 
 TEST_F(GeoPackageMesh2DTest, RepeatedTriangleRowsAndAuthoredFlagsRoundTrip) {
     makeUnitSquareMesh();
-    mesh_.vert_coupled_node_name[0] = "J1"; // CD authored, AREA defaulted
+    mesh_.vert_coupled_node_name.set(0, "J1"); // CD authored, AREA defaulted
     mesh_.vert_coupling_cd[0] = 0.7;
     mesh_.vert_coupling_cd_set[0] = 1;
-    mesh_.vert_coupled_node_name[2] = "J3"; // nothing authored
+    mesh_.vert_coupled_node_name.set(2, "J3"); // nothing authored
     twoD::MeshData::TriCouplingRow a, b;
     a.tri = 1;
     a.node_name = "J1";
@@ -516,7 +522,7 @@ TEST_F(GeoPackageMesh2DTest, RepeatedTriangleRowsAndAuthoredFlagsRoundTrip) {
 // columns read back as authored.
 TEST_F(GeoPackageMesh2DTest, OldTriangleCouplingTableMigrates) {
     makeUnitSquareMesh();
-    mesh_.vert_coupled_node_name[0] = "J1";
+    mesh_.vert_coupled_node_name.set(0, "J1");
     mesh_.vert_coupling_cd[0] = 0.7;
     auto ctx = build_ctx_out();
     {
@@ -619,7 +625,11 @@ TEST_F(GeoPackageMesh2DTest, PostInitUnscaleWrite) {
         v *= ft_to_m;
     for (auto& v : mesh_.vz)
         v *= ft_to_m;
-    mesh_.vert_coupled_node_name[0] = "J1";
+    // initialize() scales the initial conditions with vz (same vertical datum).
+    for (auto& d : mesh_.tri_init_depth)
+        d *= ft_to_m;
+    mesh_.tri_init_hgl.transform([ft_to_m](double h) { return h * ft_to_m; });
+    mesh_.vert_coupled_node_name.set(0, "J1");
     mesh_.vert_coupling_area[0] = 2.5 * ft_to_m * ft_to_m;
     opts_.mesh_scaled_to_si = true;
     opts_.len_1d_to_2d = ft_to_m;
@@ -642,6 +652,9 @@ TEST_F(GeoPackageMesh2DTest, PostInitUnscaleWrite) {
     EXPECT_NEAR(mesh_in_.vx[1], 10.0, 1e-12);
     EXPECT_NEAR(mesh_in_.vy[2], 10.0, 1e-12);
     EXPECT_NEAR(mesh_in_.vz[3], 11.5, 1e-12);
+    EXPECT_NEAR(mesh_in_.tri_init_depth[0], 0.25, 1e-12);
+    EXPECT_TRUE(std::isnan(mesh_in_.tri_init_hgl[0]));
+    EXPECT_NEAR(mesh_in_.tri_init_hgl[1], 10.75, 1e-12);
     EXPECT_NEAR(mesh_in_.vert_coupling_area[0], 2.5, 1e-12);
     EXPECT_FALSE(opts_in_.mesh_units_si);
     EXPECT_FALSE(opts_in_.mesh_scaled_to_si);
@@ -694,7 +707,7 @@ TEST_F(GeoPackageMesh2DTest, MeshBearingFileIntoNull2DContextWarns) {
 
 TEST_F(GeoPackageMesh2DTest, UnknownCouplingNodeRollsBackWholeWrite) {
     makeUnitSquareMesh();
-    mesh_.vert_coupled_node_name[0] = "NO_SUCH_NODE";
+    mesh_.vert_coupled_node_name.set(0, "NO_SUCH_NODE");
 
     auto ctx = build_ctx_out();
     {
@@ -715,7 +728,7 @@ TEST_F(GeoPackageMesh2DTest, UnknownCouplingNodeRollsBackWholeWrite) {
 
 TEST_F(GeoPackageMesh2DTest, NodeDeleteCascadesCoupling) {
     makeUnitSquareMesh();
-    mesh_.vert_coupled_node_name[0] = "J1";
+    mesh_.vert_coupled_node_name.set(0, "J1");
 
     auto ctx = build_ctx_out();
     {

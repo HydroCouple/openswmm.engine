@@ -113,8 +113,9 @@ SWMM_ENGINE_API int swmm_subcatch_add(SWMM_Engine engine, const char* id);
  *
  * @note Requires BUILDING or OPENED; other states return SWMM_ERR_LIFECYCLE. A null engine returns
  *     SWMM_ERR_BADHANDLE. A failed subcatchment/pollutant index check returns SWMM_ERR_BADINDEX.
- *     Only the owning subcatchment index is checked; the supplied target reference is stored
- *     without target range, cycle or cross-field validation.
+ *     Target -1 clears this reference. A nonnegative node target must exist and clears the
+ *     subcatchment-outlet reference. Names shared by a node and subcatchment are rejected
+ *     because INP cannot preserve their target type. Validation failures leave both unchanged.
  */
 SWMM_ENGINE_API int swmm_subcatch_set_outlet(SWMM_Engine engine, int idx, int node_idx);
 
@@ -502,8 +503,9 @@ SWMM_ENGINE_API int swmm_subcatch_get_gage(SWMM_Engine engine, int idx, int* gag
  *
  * @note Requires BUILDING or OPENED; other states return SWMM_ERR_LIFECYCLE. A null engine returns
  *     SWMM_ERR_BADHANDLE. A failed subcatchment/pollutant index check returns SWMM_ERR_BADINDEX.
- *     Only the owning subcatchment index is checked; the supplied target reference is stored
- *     without target range, cycle or cross-field validation.
+ *     Target -1 clears this reference. A nonnegative target must exist, must not create a
+ *     cascade cycle and clears the node-outlet reference. Names shared by a node and subcatchment
+ *     are rejected because INP cannot preserve their target type. Validation failures leave both unchanged.
  */
 SWMM_ENGINE_API int swmm_subcatch_set_outlet_subcatch(SWMM_Engine engine, int idx, int sc_idx);
 
@@ -724,7 +726,9 @@ SWMM_ENGINE_API int swmm_subcatch_get_coverages(SWMM_Engine engine, int sc_idx, 
  *     SWMM_ERR_BADHANDLE. A failed subcatchment/pollutant index check returns SWMM_ERR_BADINDEX. No
  *     independent finite/range validation of the numeric inputs is performed here. Constituent
  *     indices 0..np-1 select pollutants; np+m selects reaction species m. This is an initial
- *     authoring loading, not current runoff concentration; unset storage reads zero.
+ *     authoring loading, not current runoff concentration; unset storage reads zero. Reaction WALL
+ *     species and names shadowed by a pollutant return SWMM_ERR_BADPARAM. Species edits update
+ *     deferred authoring rows as well as dense storage, so initialization retains the edit.
  */
 SWMM_ENGINE_API int swmm_subcatch_set_initial_loading(SWMM_Engine engine, int sc_idx,
                                                       int pollut_idx, double buildup);
@@ -801,6 +805,75 @@ SWMM_ENGINE_API int swmm_subcatch_get_rainfall(SWMM_Engine engine, int idx, doub
  *     failed subcatchment/pollutant index check returns SWMM_ERR_BADINDEX.
  */
 SWMM_ENGINE_API int swmm_subcatch_get_snow_depth(SWMM_Engine engine, int idx, double* depth);
+
+/**
+ * @brief Get the frozen-ground state of a subcatchment's pervious area.
+ * @param[in] engine Engine handle.
+ * @param[in] idx Zero-based subcatchment index.
+ * @param[out] active Receives 1 when a [FROZEN_GROUND] row applies to the subcatchment, else 0.
+ * @param[out] temperature Receives the ground slab temperature in degrees Celsius.
+ * @param[out] frozen_fraction Receives the frozen share of the slab's freezable water, 0 to 1.
+ * @param[out] infiltration_factor Receives the multiplier applied to infiltration, 0 to 1.
+ * @returns SWMM_OK on success, or an error code.
+ *
+ * @note Any output may be NULL. Without a row the outputs are 0, 0, 0 and 1. The values are those
+ *     at the end of the last runoff step; the factor limits the next one. A null engine returns
+ *     SWMM_ERR_BADHANDLE and a failed index check returns SWMM_ERR_BADINDEX.
+ */
+SWMM_ENGINE_API int swmm_subcatch_get_frozen_ground(SWMM_Engine engine, int idx, int* active,
+                                                    double* temperature, double* frozen_fraction,
+                                                    double* infiltration_factor);
+
+/**
+ * @brief Count the authored frozen-ground rows of one section.
+ * @param[in] engine Engine handle.
+ * @param[in] target 0 for [FROZEN_GROUND] (subcatchments), 1 for [2D_FROZEN_GROUND] (mesh cells).
+ * @param[out] count Receives the row count; may be NULL.
+ * @returns SWMM_OK, SWMM_ERR_BADHANDLE for a null engine, or SWMM_ERR_BADPARAM for another target.
+ */
+SWMM_ENGINE_API int swmm_frozen_ground_count(SWMM_Engine engine, int target, int* count);
+
+/**
+ * @brief Read one authored frozen-ground row.
+ * @param[in] engine Engine handle.
+ * @param[in] target 0 for [FROZEN_GROUND], 1 for [2D_FROZEN_GROUND].
+ * @param[in] idx Zero-based row index in file order.
+ * @param[out] name Receives the row name (a subcatchment name or `*`), NUL-terminated and
+ *     truncated to name_size; may be NULL.
+ * @param[in] name_size Capacity of name in bytes.
+ * @param[out] values Receives ten doubles: thickness (m), conductivity (W/m/K), heat capacity
+ *     (J/m3/K), freezable water content, deep temperature (C), deep depth (m), initial
+ *     temperature (C), exponent, snow conductivity (W/m/K), snow density (kg/m3); may be NULL.
+ * @returns SWMM_OK, SWMM_ERR_BADHANDLE, SWMM_ERR_BADPARAM for another target, or
+ *     SWMM_ERR_BADINDEX for a row that does not exist.
+ */
+SWMM_ENGINE_API int swmm_frozen_ground_get(SWMM_Engine engine, int target, int idx, char* name,
+                                           int name_size, double* values);
+
+/**
+ * @brief Add a frozen-ground row, or replace the row that has the same name.
+ * @param[in] engine Engine handle.
+ * @param[in] target 0 for [FROZEN_GROUND], 1 for [2D_FROZEN_GROUND].
+ * @param[in] name Subcatchment name or `*`; for the mesh section a mesh tag or `*`.
+ * @param[in] values Ten doubles in the order swmm_frozen_ground_get() returns them.
+ * @returns SWMM_OK, SWMM_ERR_BADHANDLE, or SWMM_ERR_BADPARAM for another target, a null or empty
+ *     name, null values, or a value outside its valid range.
+ *
+ * @note The row is authored input: it is saved with the model and takes effect the next time the
+ *     model is initialized. It does not change the slab state of a run in progress.
+ */
+SWMM_ENGINE_API int swmm_frozen_ground_set(SWMM_Engine engine, int target, const char* name,
+                                           const double* values);
+
+/**
+ * @brief Remove the frozen-ground row with a name.
+ * @param[in] engine Engine handle.
+ * @param[in] target 0 for [FROZEN_GROUND], 1 for [2D_FROZEN_GROUND].
+ * @param[in] name Row name.
+ * @returns SWMM_OK, SWMM_ERR_BADHANDLE, SWMM_ERR_BADPARAM for another target or a null name, or
+ *     SWMM_ERR_BADINDEX when no row has that name.
+ */
+SWMM_ENGINE_API int swmm_frozen_ground_remove(SWMM_Engine engine, int target, const char* name);
 
 /**
  * @brief Get the current evaporation rate at a subcatchment.

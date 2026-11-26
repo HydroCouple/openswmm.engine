@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "hydrology/Runoff.hpp"
+#include "core/Constants.hpp"
 #include "core/SimulationOptions.hpp"
 
 using namespace openswmm;
@@ -48,8 +49,8 @@ TEST(RunoffAlpha, BasicComputation) {
     double area_imperv = 43560.0 * 0.5;
     double area_perv = 43560.0 * 0.5;
 
-    double expected_alpha_i = PHI * 200.0 * sq_slope / (0.01 * area_imperv);
-    double expected_alpha_p = PHI * 200.0 * sq_slope / (0.10 * area_perv);
+    double expected_alpha_i = constants::PHI * 200.0 * sq_slope / (0.01 * area_imperv);
+    double expected_alpha_p = constants::PHI * 200.0 * sq_slope / (0.10 * area_perv);
 
     EXPECT_NEAR(soa.alpha_imperv[0], expected_alpha_i, 1e-10);
     EXPECT_NEAR(soa.alpha_perv[0], expected_alpha_p, 1e-10);
@@ -368,8 +369,8 @@ TEST(RunoffParallel, OrdinaryAndGuardedHistoriesMatchEveryFrame) {
             for (int kind = 0; kind < 7; ++kind) {
                 const auto serial = runoff_parallel_fixture::history(n, 1, si, kind);
                 for (const int threads : {4, 8, 0, -1}) {
-                    SCOPED_TRACE(::testing::Message() << "n=" << n << " si=" << si
-                                 << " kind=" << kind << " threads=" << threads);
+                    SCOPED_TRACE(::testing::Message() << "n=" << n << " si=" << si << " kind="
+                                                      << kind << " threads=" << threads);
                     EXPECT_EQ(serial, runoff_parallel_fixture::history(n, threads, si, kind));
                 }
             }
@@ -381,16 +382,17 @@ TEST(RunoffParallel, InvalidSelectionRejectsBeforeMutation) {
     runoff_parallel_fixture::Case f(1031, 4, false);
     const auto opening = f.capture();
     std::vector<int> short_owners(1030, -1);
-    EXPECT_THROW(f.solver.execute(f.ctx, 30., 0., 1., 1., -1, nullptr,
-                                 nullptr, nullptr, &short_owners), std::invalid_argument);
+    EXPECT_THROW(
+        f.solver.execute(f.ctx, 30., 0., 1., 1., -1, nullptr, nullptr, nullptr, &short_owners),
+        std::invalid_argument);
     EXPECT_EQ(opening, f.capture());
     std::vector<double> fractions(1031, .5);
-    EXPECT_THROW(f.solver.execute(f.ctx, 30., 0., 1., 1., -1, nullptr,
-                                 nullptr, &fractions), std::invalid_argument);
+    EXPECT_THROW(f.solver.execute(f.ctx, 30., 0., 1., 1., -1, nullptr, nullptr, &fractions),
+                 std::invalid_argument);
     EXPECT_EQ(opening, f.capture());
     f.completed[1].subcatch = 0;
-    EXPECT_THROW(f.solver.execute(f.ctx, 30., 0., 1., 1., -1, nullptr,
-                                 &f.completed), std::invalid_argument);
+    EXPECT_THROW(f.solver.execute(f.ctx, 30., 0., 1., 1., -1, nullptr, &f.completed),
+                 std::invalid_argument);
     EXPECT_EQ(opening, f.capture());
 }
 
@@ -399,11 +401,24 @@ TEST(RunoffParallel, IndependentOwnersOnTwoHostThreadsMatchSerial) {
     const auto right = runoff_parallel_fixture::history(512, 1, true, 1);
     std::string actual_left, actual_right;
     std::exception_ptr first, second;
-    std::thread a([&] { try { actual_left = runoff_parallel_fixture::history(1031, 4, false, 0); }
-                       catch (...) { first = std::current_exception(); } });
-    std::thread b([&] { try { actual_right = runoff_parallel_fixture::history(512, 4, true, 1); }
-                       catch (...) { second = std::current_exception(); } });
-    a.join(); b.join();
-    ASSERT_FALSE(first); ASSERT_FALSE(second);
-    EXPECT_EQ(left, actual_left); EXPECT_EQ(right, actual_right);
+    std::thread a([&] {
+        try {
+            actual_left = runoff_parallel_fixture::history(1031, 4, false, 0);
+        } catch (...) {
+            first = std::current_exception();
+        }
+    });
+    std::thread b([&] {
+        try {
+            actual_right = runoff_parallel_fixture::history(512, 4, true, 1);
+        } catch (...) {
+            second = std::current_exception();
+        }
+    });
+    a.join();
+    b.join();
+    ASSERT_FALSE(first);
+    ASSERT_FALSE(second);
+    EXPECT_EQ(left, actual_left);
+    EXPECT_EQ(right, actual_right);
 }

@@ -115,6 +115,7 @@ using openswmm::WARN_NEGATIVE_OFFSET;
 using openswmm::WARN_MIN_ELEV_DROP;
 using openswmm::WARN_REGULATOR_CREST_LOW;
 using openswmm::WARN_MAX_DEPTH_INCREASED;
+using openswmm::WARN_REPORT_OBJECT_UNDEFINED;
 
 // -------------------------------------------------------------------------
 // Load external FILE timeseries from disk
@@ -153,6 +154,12 @@ void resolve_external_file_slots(SimulationContext& ctx, const std::string& anch
             slot.absolute.clear();
             return;
         }
+        // Content embedded in a GeoPackage was already written to a scratch
+        // file by the reader, which bound "<gpkg:...>" here with that file as
+        // `.absolute`. The sentinel is not a path; anchoring it would replace
+        // the scratch file with "<dir>/<gpkg:...>" and the open would fail.
+        if (slot.original.rfind("<gpkg:", 0) == 0 && !slot.absolute.empty())
+            return;
         slot.absolute = openswmm::io::resolveRelative(slot.original, anchor_dir);
     };
 
@@ -165,6 +172,8 @@ void resolve_external_file_slots(SimulationContext& ctx, const std::string& anch
     resolve(f.hotstart_use_path);
     for (auto& save : f.hotstart_saves)
         resolve(save.path);
+    resolve(ctx.restart.source_file);
+    resolve(ctx.restart.record_file);
 
     for (auto& gfp : ctx.gages.file_path)
         resolve(gfp);
@@ -2552,6 +2561,21 @@ void resolve_cross_references(SimulationContext& ctx) {
     }
 
     // -------------------------------------------------------------------------
+    // Outfall return destinations may precede SUBCATCHMENTS in ordinary INP order.
+    // Retain the authored name through parsing; an unknown destination must not
+    // silently turn a physical return into a system discharge.
+    for (int r = 0; r < ctx.node_subtypes.outfalls.count(); ++r) {
+        auto& outfalls = ctx.node_subtypes.outfalls;
+        const auto& name = outfalls.route_to_name[r];
+        if (name.empty() || outfalls.route_to[r] >= 0)
+            continue;
+        const int sc = ctx.subcatch_names.find(name);
+        if (sc < 0)
+            ctx.errors.push_back(format_error(ERR_NAME, name));
+        else
+            outfalls.route_to[r] = sc;
+    }
+
     // Outfall stage-data name resolution (TIDAL curve / TIMESERIES stage series)
     // -------------------------------------------------------------------------
     // [OUTFALLS] may precede [CURVES]/[TIMESERIES] in the .inp, so the handler
@@ -3259,6 +3283,50 @@ void resolve_cross_references(SimulationContext& ctx) {
     }
 
     // -------------------------------------------------------------------------
+    // Regulator cross-section shape (legacy ERROR 143)
+    // -------------------------------------------------------------------------
+    // PARITY link.c orifice_validate / weir_validate: an orifice must be
+    // CIRCULAR or RECT_CLOSED, and a weir's shape is fixed by its type
+    // (TRANSVERSE, SIDEFLOW and ROADWAY: RECT_OPEN; V-NOTCH: TRIANGULAR;
+    // TRAPEZOIDAL: TRAPEZOIDAL), because each flow equation takes its crest
+    // length, notch slope or opening from that shape. v6 ran any shape, so a
+    // V-notch weir on a RECT_OPEN section passed no flow without a message.
+    // A regulator with no [XSECTIONS] row is refused too, as in legacy, whose
+    // default section is DUMMY. v6 defaults it to CIRCULAR with Geom1 0, and
+    // every allowed shape refuses Geom1 <= 0 at read, so that marks the
+    // missing row.
+    for (int j = 0; j < n_links; ++j) {
+        auto uj = static_cast<std::size_t>(j);
+        const auto lt = ctx.links.type[uj];
+        if (lt != LinkType::ORIFICE && lt != LinkType::WEIR)
+            continue;
+        const XsectShape shape = ctx.links.xsect_shape[uj];
+        bool valid = false;
+        if (lt == LinkType::ORIFICE) {
+            valid = shape == XsectShape::CIRCULAR || shape == XsectShape::RECT_CLOSED;
+        } else {
+            const int wr = ctx.link_subtypes.weir_row(j);
+            const int wt =
+                (wr >= 0) ? static_cast<int>(
+                                ctx.link_subtypes.weirs.weir_type[static_cast<std::size_t>(wr)])
+                          : 0;
+            switch (wt) {
+            case 2: // V-NOTCH
+                valid = shape == XsectShape::TRIANGULAR;
+                break;
+            case 3: // TRAPEZOIDAL
+                valid = shape == XsectShape::TRAPEZOIDAL;
+                break;
+            default: // TRANSVERSE, SIDEFLOW, ROADWAY
+                valid = shape == XsectShape::RECT_OPEN;
+                break;
+            }
+        }
+        if (!valid || !(ctx.links.xsect_geom1[uj] > 0.0))
+            ctx.errors.push_back(format_error(ERR_REGULATOR_SHAPE, ctx.link_names.name_of(j)));
+    }
+
+    // -------------------------------------------------------------------------
     // Regulator crest below downstream invert (legacy WARNING 10)
     // -------------------------------------------------------------------------
     // PARITY link.c link_validate:424-439: for ORIFICE/WEIR/OUTLET links whose
@@ -3925,7 +3993,7 @@ void resolve_cross_references(SimulationContext& ctx) {
                     // setParams has answered "I cannot build a section from
                     // this" — the same verdict legacy's xsect_setParams returns
                     // as FALSE, and legacy refuses the deck on it
-                    // (link.c:250, ERROR 211 naming an empty token). v6 computed
+                    // (link.c:250, ERROR 119 naming the link). v6 computed
                     // the verdict and then threw it away, falling through to the
                     // rectangular fallback below: a MODBASKETHANDLE with a top
                     // width of 0, which has no geometry at all, ran as a
@@ -4268,7 +4336,9 @@ void resolve_cross_references(SimulationContext& ctx) {
     // -------------------------------------------------------------------------
     // Propagate rpt_subcatchments / rpt_nodes / rpt_links from SimulationOptions
     // to per-object rpt_flag vectors.  ALL → every object; SOME → named objects;
-    // NONE → no objects.
+    // NONE → no objects. A name that matches nothing is WARNING 109 and the run
+    // goes on: legacy stops with ERROR 209 (report.c:173), which USEPA #171 /
+    // issue #21 asked to soften, and the engine had been dropping it silently.
     {
         auto& opts = ctx.options;
 
@@ -4280,6 +4350,8 @@ void resolve_cross_references(SimulationContext& ctx) {
                 int idx = ctx.subcatch_names.find(name);
                 if (idx >= 0)
                     ctx.subcatches.rpt_flag[static_cast<std::size_t>(idx)] = 1;
+                else
+                    ctx.warnings.push_back(format_warning(WARN_REPORT_OBJECT_UNDEFINED, name));
             }
         }
         // NONE (0): leave all zeros
@@ -4292,6 +4364,8 @@ void resolve_cross_references(SimulationContext& ctx) {
                 int idx = ctx.node_names.find(name);
                 if (idx >= 0)
                     ctx.nodes.rpt_flag[static_cast<std::size_t>(idx)] = 1;
+                else
+                    ctx.warnings.push_back(format_warning(WARN_REPORT_OBJECT_UNDEFINED, name));
             }
         }
 
@@ -4303,6 +4377,8 @@ void resolve_cross_references(SimulationContext& ctx) {
                 int idx = ctx.link_names.find(name);
                 if (idx >= 0)
                     ctx.links.rpt_flag[static_cast<std::size_t>(idx)] = 1;
+                else
+                    ctx.warnings.push_back(format_warning(WARN_REPORT_OBJECT_UNDEFINED, name));
             }
         }
     }
@@ -4318,6 +4394,16 @@ void resolve_cross_references(SimulationContext& ctx) {
     // -------------------------------------------------------------------------
     if (ctx.aquifers.count() == 0)
         ctx.options.ignore_groundwater = true; // project.c:222
+    for (int i = 0; i < ctx.snowpacks.count(); ++i) {
+        const auto& removal = ctx.snowpacks.removal[i];
+        if (!SnowpackStore::validRemoval(removal.data()))
+            ctx.errors.push_back(
+                "[SNOWPACKS] " + ctx.snowpacks.names[i] +
+                ": removal values must be nonnegative and fractions sum to at most one.");
+        if (removal[5] > 0 && ctx.subcatch_names.find(ctx.snowpacks.removal_subcatch[i]) < 0)
+            ctx.errors.push_back("[SNOWPACKS] " + ctx.snowpacks.names[i] +
+                                 ": removal destination was not found.");
+    }
     if (ctx.snowpacks.count() == 0)
         ctx.options.ignore_snow_melt = true; // project.c:221
 

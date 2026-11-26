@@ -5,10 +5,15 @@ LAYER zones use a one-based layer number. Source flow is m³/s; parameter rows
 use SI thermal/material units, and sorption uses L/kg and 1/day.
 """
 from dataclasses import dataclass
+from libc.math cimport isfinite
+from ._exceptions import BadParamError
 from collections.abc import MutableMapping
 from ._access import EngineView
 from ._common cimport SWMM_Engine, _check, _TextBufs, _tb_open, _tb_retry, _tb_str, _tb_close
-from ._enums import CellScope, GroundwaterTransportZone
+from ._enums import CellScope, GroundwaterTransportZone, ErrorCode
+
+cdef extern from "openswmm/engine/openswmm_2d.h":
+    int swmm_2d_cell_count(SWMM_Engine engine, int* count)
 
 cdef extern from "openswmm/engine/openswmm_gw_transport.h":
     ctypedef struct SWMM_GwParams:
@@ -49,6 +54,8 @@ cdef extern from "openswmm/engine/openswmm_gw_transport.h":
     int swmm_gw_source_set(SWMM_Engine engine, const char* name, int scope, const char* tag, int cell, double flow, const char* flow_ts)
     int swmm_gw_source_scale_get(SWMM_Engine engine, int idx, double* value)
     int swmm_gw_source_scale_set(SWMM_Engine engine, int idx, double value)
+    int swmm_gw_source_xy_get(SWMM_Engine engine, int idx, int* by_xy, double* x, double* y)
+    int swmm_gw_source_xy_set(SWMM_Engine engine, int idx, double x, double y)
     int swmm_gw_source_remove(SWMM_Engine engine, int idx)
     int swmm_gw_source_species_count(SWMM_Engine engine, int src_idx)
     int swmm_gw_source_species_get(SWMM_Engine engine, int src_idx, int term_idx, char* species_buf, int species_len, char* kind_buf, int kind_len, double* value, char* ts_buf, int ts_len)
@@ -118,6 +125,9 @@ class GroundwaterSource:
     cell: int = 0
     flow: float = 0.0
     flow_timeseries: str = ''
+    by_xy: bool = False
+    x: float = 0.0
+    y: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -324,6 +334,8 @@ class GroundwaterTransport(EngineView):
     def sources(self):
         """Immutable authored row snapshots in native order."""
         cdef SWMM_Engine h = _h(self)
+        cdef int by_xy=0
+        cdef double x=0, y=0
         cdef int scope=0
         cdef int cell=0
         cdef double flow=0
@@ -339,7 +351,9 @@ class GroundwaterTransport(EngineView):
                     _check(swmm_gw_source_get(h, index, t.p[0], t.size, &scope, t.p[1], t.size, &cell, &flow, t.p[2], t.size))
                     if not _tb_retry(&t):
                         break
-                rows.append(GroundwaterSource(_tb_str(&t, 0), CellScope(scope), _tb_str(&t, 1), cell, flow, _tb_str(&t, 2)))
+                x = y = 0
+                _check(swmm_gw_source_xy_get(h, index, &by_xy, &x, &y))
+                rows.append(GroundwaterSource(_tb_str(&t, 0), CellScope(scope), _tb_str(&t, 1), cell, flow, _tb_str(&t, 2), bool(by_xy), x, y))
         finally:
             _tb_close(&t)
         return tuple(rows)
@@ -349,7 +363,20 @@ class GroundwaterTransport(EngineView):
         cdef bytes name = row.name.encode('utf-8')
         cdef bytes tag = row.tag.encode('utf-8')
         cdef bytes flow_timeseries = row.flow_timeseries.encode('utf-8')
-        _check(swmm_gw_source_set(_h(self), name, int(CellScope(row.scope)), tag, row.cell, row.flow, flow_timeseries))
+        cdef SWMM_Engine h = _h(self)
+        cdef int count = 0
+        cdef int index = -1
+        if row.by_xy:
+            _check(swmm_2d_cell_count(h, &count))
+            if (CellScope(row.scope) != CellScope.CELL or count == 0 or
+                    not isfinite(row.x) or not isfinite(row.y)):
+                raise BadParamError(ErrorCode.BADPARAM, "XY sources require CELL scope, a mesh and finite coordinates")
+        _check(swmm_gw_source_set(h, name, int(CellScope(row.scope)), tag, row.cell, row.flow, flow_timeseries))
+        if row.by_xy:
+            for index, source in enumerate(self.sources):
+                if source.name == row.name:
+                    _check(swmm_gw_source_xy_set(h, index, row.x, row.y))
+                    break
 
     def remove_source(self, int index):
         """Remove a row; subsequent indices shift."""
@@ -367,6 +394,27 @@ class GroundwaterTransport(EngineView):
         The multiplier applies to flow and MASS terms; CONC is unchanged.
         """
         _check(swmm_gw_source_scale_set(_h(self), source_index, value))
+
+    def source_xy(self, int source_index):
+        """Return authored (X, Y) in project map units, or None for a non-XY source.
+
+        The native sources table reports an XY source as CELL scope with its
+        resolved cell. This accessor preserves its original map coordinates.
+        """
+        cdef int by_xy = 0
+        cdef double x = 0
+        cdef double y = 0
+        _check(swmm_gw_source_xy_get(_h(self), source_index, &by_xy, &x, &y))
+        return (x, y) if by_xy else None
+
+    def set_source_xy(self, int source_index, double x, double y):
+        """Locate a source by finite X/Y coordinates in project map units.
+
+        Requires BUILDING or OPENED and a mesh with cells. The nearest cell
+        centroid selects the CELL scope; the writer retains XY coordinates.
+        Flow, scale and species terms remain unchanged.
+        """
+        _check(swmm_gw_source_xy_set(_h(self), source_index, x, y))
 
     def source_species(self, int source_index):
         """Immutable authored row snapshots in native order."""

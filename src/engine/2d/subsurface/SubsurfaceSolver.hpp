@@ -673,8 +673,7 @@ public:
      * nodes.
      */
     void fireGwCells(int tier, double dt, SurfaceStateData& surf, double time = 0.0,
-                     double accepted_end = -1.0,
-                     GwFiringOrigin origin = GwFiringOrigin::direct);
+                     double accepted_end = -1.0, GwFiringOrigin origin = GwFiringOrigin::direct);
     /**
      * @brief Borrow mutable copied runtime source prescriptions, receipts and derived lookups.
      * @return Solver-owned RuntimeSources reference. Caller retains no ownership and must
@@ -890,6 +889,15 @@ public:
      * mutation occurs.
      */
     double sourceInfiltrationCapacity(int cell, double pond_m, double interval_s) const noexcept;
+    /**
+     * @brief Borrow the per-cell frozen-ground factor that limits surface intake.
+     * @param open One value in [0, 1] per mesh cell (the share of the cell that still takes
+     *     water), or null when no [2D_FROZEN_GROUND] model is active. The vector must outlive
+     *     every capacity query; it is read, never written.
+     * @note Scales sourceInfiltrationCapacity() and the second-order stage rate. Prescribed
+     *     runtime infiltration rows are not limited.
+     */
+    void setFrozenGroundFactor(const std::vector<double>* open) noexcept { frost_open_ = open; }
     /**
      * @brief G-X3 (2026-09-19): the router books a conduit's seepage volume (m³, SI, its
      * length-weighted share for this cell) at the routing cadence; the GW cell gathers it at its
@@ -1345,6 +1353,12 @@ public:
      * or engine calendar update occurs.
      */
     void checkpoint(detail::CompletedSourceArchive&, bool model); // internal accepted-boundary IO
+    /// Cell sweeps fired concurrently so far (diagnostic; never saved).
+    long parallelCellSweeps() const noexcept { return parallel_cell_sweeps_; }
+    /// Diagnostic count of GW_FACE_CAP RATIO face passes run on more than one thread.
+    long parallelRatioFacePasses() const noexcept { return parallel_ratio_face_passes_; }
+    /// True when this build can fire a cell sweep concurrently (compiled with OpenMP).
+    static bool parallelCellSweepAvailable() noexcept;
     bool independentClock() const noexcept { return active() && options_.independent_clock; }
     void prepareClock(double initial_time = 0.0);
     void advanceClock(double end, SurfaceStateData& surface, bool gw_only, bool finish = false,
@@ -1413,6 +1427,15 @@ public:
      */
     void blendRk2Water(const SubsurfaceSolver& initial, double end);
     /**
+     * @brief Give the second stage of a two-stage step the conduit seepage receipt again.
+     * @param[in] initial The solver as the step started, holding the receipt the router booked.
+     * @note The router books a routing step's seepage once and a firing consumes it whole. In a
+     * two-stage step the first stage would consume it and the average would then deliver half.
+     * With the receipt restored both stages apply it and the average delivers it exactly once.
+     * Copies the water receipt and its species mass; nothing else changes.
+     */
+    void restoreRk2LinkReceipt(const SubsurfaceSolver& initial);
+    /**
      * @brief Publish the current coupled stage's bounded instantaneous intake capacity.
      * - Argument dt (in): Finite positive stage duration s.
      * - Argument time (in): Finite elapsed refresh time s.
@@ -1422,6 +1445,11 @@ public:
      * unchanged.
      */
     void publishRk2Infiltration(SurfaceStateData&, double dt, double time);
+    /// Frozen-ground factor for a cell: 1 when no factor is borrowed.
+    double frozenGroundOpen(std::size_t cell) const noexcept {
+        return frost_open_ && cell < frost_open_->size() ? (*frost_open_)[cell] : 1.0;
+    }
+    const std::vector<double>* frost_open_ = nullptr; ///< borrowed; see setFrozenGroundFactor()
     /**
      * @brief Test whether any scoped reactor or positive first-order native decay is configured.
      * @return True for nonempty reactors_ or any tr_.decay rate>0. Does not validate a live
@@ -1489,11 +1517,28 @@ public:
 
 private:
     struct IndependentOwner;
-    std::optional<GwClockState> clock_state_;
+    GwClockStateOwner clock_state_;
     double producer_end_ = 0.0;
     double clock_cutoff_ = -1.0;
     void refreshCellBound(int cell, const MeshData&, const InertialEdges&);
     void fireGwFaceList(std::span<const int>, double dt, std::span<const double> elapsed);
+    /**
+     * @brief GW_FACE_CAP RATIO face pass (F-5): every face of a donor is scaled by one ratio.
+     * @param[in] list,shared_dt,elapsed As fireGwFaceList.
+     * @param[in,out] face_yield Per-cell yield cache (NaN = unset), filled for touched cells.
+     * @param[in] concentration,gradient,stencil,coefficient fireGwFaceList's dispersion caches.
+     * @note Every profile. Each donor's unreserved water and available (or layered-porewater
+     * mobile) mass are taken before any booking; faces are sized by the order-independent
+     * per-face share, then all of a donor's faces are scaled by min(1, available / total
+     * demand). The result does not depend on face order or thread count. The bulk profile runs
+     * the per-face passes on THREADS workers; porous heat, layered transport and LID bed receipts
+     * run them on one thread (heat faces and porewater presets are booked in list order).
+     */
+    template <class Concentration, class Gradient, class Stencil, class Coefficient>
+    void fireGwFaceListByRatio(std::span<const int> list, double shared_dt,
+                               std::span<const double> elapsed, std::vector<double>& face_yield,
+                               const Concentration& concentration, const Gradient& gradient,
+                               const Stencil& stencil, const Coefficient& coefficient);
     void bookClockAmount(int cell, GwSlot slot, std::vector<double>& field, std::size_t index,
                          double amount) {
         if (clock_state_ && amount != 0 &&
@@ -1512,8 +1557,28 @@ private:
                            bool peek);
     double infiltrationStorageDeficit(int cell) const noexcept;
     double infiltrationHeadroom(int cell, double deficit) const noexcept;
+    /**
+     * @brief Test whether a cell passes surface intake straight to its table.
+     * @param[in] cell Zero-based mesh cell.
+     * @return True for a covered CLOSED_FORM cell (either clock) whose unsaturated
+     * column is thinner than soil::kRechargeLengthFloor. Its own column law (A5) leaves a
+     * saturated sub-millimetre column with no drainage and no storage room, so the firing
+     * passes intake to the table instead (fireCell) and intake admission counts the table's
+     * pending losses as room (intakeHeadroom).
+     */
+    bool passesIntakeToTable(int cell) const noexcept;
+    /**
+     * @brief Surface intake room for one cell, m3.
+     * @param[in] cell Prepared covered cell.
+     * @param[in] deficit The cell's current column storage deficit, m3.
+     * @return infiltrationHeadroom(cell, deficit), or for a cell that passes intake to its table
+     * the deficit plus the table's pending saturated outflow (node, lateral, conduit, LID) less
+     * every pending inflow including booked intake; never negative. Read-only.
+     */
+    double intakeHeadroom(int cell, double deficit) const;
     friend class CommonSourceStage;
     friend class ExplicitInertialSolver;
+    friend struct SubsurfaceFaceOrderProbe; ///< test-only: reorders a tier's face list
     friend RichardsBedAcceptance acceptRichardsBedsAtFiring(SubsurfaceSolver&, SurfaceStateData&,
                                                             double, double,
                                                             const std::vector<RichardsBedOwner>&);
@@ -1800,11 +1865,13 @@ private:
      * @return Signed incoming water m3 consumed from only this cell's side of incident edges
      * using the current gather_fraction_. Retains unused fractions for later chronological
      * source subintervals.
+     * @param[out] moment_x,moment_y Optional; when non-null, receive Σ outgoing m³ · Perot arm
+     * (m⃗_e − c⃗_i) over the consumed slots (m⁴), the numerator of the cell Darcy reconstruction.
      * @note Requires live edges_ when storage exists. Does not mutate canonical water or
      * neighbor-side receipts, book native mass or clear all accumulators. Exclusive access to
      * consumed slots is required.
      */
-    double gatherLateral(int i) noexcept;
+    double gatherLateral(int i, double* moment_x = nullptr, double* moment_y = nullptr) noexcept;
     /**
      * @brief T7.1: the same gather for one species' mass.
      *
@@ -1846,10 +1913,14 @@ private:
     void markPendingSurface(int i) noexcept;
 
     void publishCellInfiltration(int, SurfaceStateData&, double interval, double time);
-    struct ClockBudget { double in, out, room_in, room_out; };
+    struct ClockBudget {
+        double in, out, room_in, room_out;
+    };
     std::vector<ClockBudget> clockBudgets(int cell, double through) const;
-    double clockAmount(int cell, GwSlot field, const std::vector<double>& values,
-                       std::size_t index, double through) const;
+    /// clockBudgets into a caller-owned buffer (replaced), for loops over every cell.
+    void clockBudgets(int cell, double through, std::vector<ClockBudget>& result) const;
+    double clockAmount(int cell, GwSlot field, const std::vector<double>& values, std::size_t index,
+                       double through) const;
     double clockAccuracyLimit(int cell) const;
     std::vector<std::vector<std::size_t>> cell_beds_;
     RuntimeSources runtime_sources_;
@@ -1877,7 +1948,8 @@ private:
      * water capacity. Refusal flags thermal failure; caller checks it. Does not book hydraulic
      * water itself.
      */
-    void bookPresetHeatOut(int cell, double volume, double temperature_volume, bool external = false);
+    void bookPresetHeatOut(int cell, double volume, double temperature_volume,
+                           bool external = false);
     /**
      * @brief Conduct a groundwater-owned column jointly with its persistent Richards LID stores.
      * - Argument cell (in): Prepared physical cell index, called i in source.
@@ -2030,6 +2102,66 @@ private:
         CellScratch(CellScratch&&) noexcept = default;
         CellScratch& operator=(CellScratch&&) noexcept = default;
     } cell_scratch_;
+
+    // Parallel bulk cell sweep (fireGwCellsParallel). While a worker holds a
+    // journal, every addition to a run-wide accumulator (water and species
+    // ledgers, the per-node export mass, the pending-surface list, the
+    // node-refund count and clock telemetry) is recorded instead of applied.
+    // The journals are replayed afterwards in the original cell order, so each
+    // total sees the same additions in the same order as the serial sweep:
+    // bit-identical.
+    struct LedgerJournal {
+        std::vector<std::pair<double*, double>> adds;
+        std::vector<int> pending_surface;
+        struct Fired {
+            int cell;
+            double time, dt; ///< this firing's own interval (source cells split at knots)
+        };
+        std::vector<Fired> fired; ///< firings to report to clock telemetry
+        /// Where each list position's entries start, so journals replay in list order.
+        struct Mark {
+            int position;
+            std::size_t adds, pending, fired;
+        };
+        std::vector<Mark> marks;
+        long node_refunds = 0;
+        void mark(int position) {
+            marks.push_back({position, adds.size(), pending_surface.size(), fired.size()});
+        }
+    };
+    static inline thread_local LedgerJournal* journal_ = nullptr;
+    /// Add to a run-wide accumulator, or record the addition in the active journal.
+    void book(double& total, double amount) {
+        if (journal_)
+            journal_->adds.emplace_back(&total, amount);
+        else
+            total += amount;
+    }
+    void countNodeRefund() noexcept {
+        if (journal_)
+            ++journal_->node_refunds;
+        else
+            ++node_refunds_;
+    }
+    /// Fire `cells` concurrently when the bulk profile makes that equivalent to
+    /// the serial loop; returns false (having done nothing) otherwise.
+    bool fireGwCellsParallel(const std::vector<int>& cells, double dt, SurfaceStateData& surf,
+                             double time, double accepted_end, GwFiringOrigin origin,
+                             double intake_through);
+    /// One cell of fireGwCellList: its exact horizon, then source/boundary knots.
+    void fireListedCell(int cell, double dt, SurfaceStateData& surf, double time,
+                        double accepted_end, GwFiringOrigin origin, double intake_through);
+    long parallel_cell_sweeps_ = 0;       ///< diagnostic count of sweeps fired in parallel
+    long parallel_ratio_face_passes_ = 0; ///< RATIO face passes run on more than one thread
+    // Per-thread journals; transient within one sweep, never copied or saved.
+    struct JournalScratch {
+        std::vector<LedgerJournal> journals;
+        JournalScratch() = default;
+        JournalScratch(const JournalScratch&) noexcept {}
+        JournalScratch& operator=(const JournalScratch&) noexcept { return *this; }
+        JournalScratch(JournalScratch&&) noexcept = default;
+        JournalScratch& operator=(JournalScratch&&) noexcept = default;
+    } journal_scratch_;
 };
 
 } // namespace openswmm::twoD

@@ -42,8 +42,11 @@
 #include "AcceptedWaterVolumes.hpp"
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <vector>
 
+#include "FvDeviceMarcher.hpp"
 #include "FvKernels.hpp"
 #include "FvOptions.hpp"
 #include "INetworkSolver.hpp"
@@ -226,17 +229,20 @@ public:
     void trackAcceptedWater(bool enabled) {
         water_tracking_ = enabled;
         if (enabled && mesh_)
-            water_.resize(mesh_->n_faces(), mesh_->struct_link.size(), mesh_->n_cells(), mesh_->n_nodes());
-        else water_ = {};
-        save_water_ = water_; rk_water_ = water_;
+            water_.resize(mesh_->n_faces(), mesh_->struct_link.size(), mesh_->n_cells(),
+                          mesh_->n_nodes());
+        else
+            water_ = {};
+        save_water_ = water_;
+        rk_water_ = water_;
     }
     const AcceptedWaterVolumes& acceptedWater() const noexcept { return water_; }
-    void requireConservativeNodeBalance(bool enabled) noexcept {conservative_node_balance_=enabled;}
+    void requireConservativeNodeBalance(bool enabled) noexcept {
+        conservative_node_balance_ = enabled;
+    }
     std::vector<double>& withdrawalRates() noexcept { return withdrawal_rates_; }
     const std::vector<double>& withdrawalRates() const noexcept { return withdrawal_rates_; }
     const std::vector<double>& unmetWithdrawalVolumes() const noexcept { return unmet_withdrawal_; }
-
-
 
     /**
      * @brief Borrow the signed numerical node-continuity carry.
@@ -321,6 +327,18 @@ public:
     const std::vector<double>& dummy_volume() const noexcept { return dummy_vol_; }
 
     /**
+     * @brief Borrow per-structure-entry volume moved this routing step.
+     *
+     * Same lifetime and alignment as dummy_volume(): the ft3 the solver applied to each non-DUMMY entry
+     * after donor limiting, signed node1 to node2. Router publishes it as the step-mean link flow, so
+     * the report is the water moved even when the discharge was refreshed inside a macro cycle.
+     * @return ft3 over the last window, aligned with mesh.struct_link; DUMMY entries stay zero.
+     */
+    const std::vector<double>& structure_applied_volume() const noexcept {
+        return struct_applied_vol_;
+    }
+
+    /**
      * @brief Borrow the current direct-face algebraic-node bypass mask.
      *
      * Const references remain valid only while this solver lives; their underlying element
@@ -339,6 +357,16 @@ public:
      *     Demoted real ponds are excluded before return from advance.
      */
     const std::vector<std::uint8_t>& node_publish_stage() const noexcept { return node_pub_; }
+
+    /**
+     * @brief Borrow the static algebraic-junction eligibility mask.
+     *
+     * Same lifetime as node_publish_stage(). A plain junction with a zero entry keeps its water in a
+     * bucket (no incident face, or an end of a structure link), which the reported balance has to count.
+     * @return Node-indexed mask fixed at initialization; nonzero when the flux-balance solve may own the
+     *     node. Dynamic ponding demotion does not change it.
+     */
+    const std::vector<std::uint8_t>& node_algebraic() const noexcept { return node_alg_; }
 
     /**
      * @brief Borrow the last-window time integral of mean face through-flow per cell.
@@ -370,6 +398,49 @@ public:
      * @return One means no separated tiering; otherwise the last assigned macro-cycle tier count.
      */
     int lts_tiers() const noexcept { return lts_tiers_; }
+
+    /**
+     * @brief Whether a device marcher can integrate a model with these options.
+     *
+     * The marcher covers the solver's global-step path only: first order, forward Euler, slot
+     * closure, no species, no unsteady friction, no implicit pressurized pass, census every
+     * substep, no node feedback bound.
+     *
+     * @param[in] opts Solver options as they will be passed to initialize.
+     * @param[in] n_species Advected species count of the state.
+     * @param[out] why Optional; receives the first unsupported item when the result is false.
+     * @return True when every option is inside the marcher's scope.
+     */
+    static bool deviceSupports(const FvOptions& opts, int n_species, std::string* why = nullptr);
+
+    /**
+     * @brief Hand the substep loop of each advance to a device marcher, or take it back.
+     *
+     * Call before initialize. With a marcher attached the solver steps globally (no local time
+     * stepping), holds structure and boundary forcing over the routing step, and applies the
+     * pass-through residual with the snapshot rule the marcher uses, so a step the marcher cannot
+     * take falls back to the CPU loop under the same rules.
+     *
+     * @param[in] marcher Shared marcher whose deleter releases it through its plugin; null detaches.
+     */
+    void attachDeviceMarcher(std::shared_ptr<IFvDeviceMarcher> marcher) {
+        marcher_ = std::move(marcher);
+    }
+
+    /// Copy the mesh to the device again after the caller edited it in place
+    /// (the 2D router assigns coupled junctions their ponding footprint after
+    /// initialize). No effect without a bound marcher.
+    void refreshDeviceMesh() {
+        if (marcher_ && device_bound_)
+            bindDevice();
+    }
+
+    /// True while a device marcher is attached.
+    bool hasDeviceMarcher() const noexcept { return marcher_ != nullptr; }
+
+    /// Advances integrated on the device so far, and advances the CPU loop took instead.
+    long deviceAdvances() const noexcept { return device_advances_; }
+    long deviceFallbacks() const noexcept { return device_fallbacks_; }
 
     /**
      * @brief Borrow the run tier-occupancy histogram.
@@ -732,6 +803,50 @@ private:
     }
 
     /**
+     * @brief The part of a demoted pondable junction's bucket volume that is NOT water.
+     *
+     * A ponding algebraic junction is stored as v_full + pond so the depth/volume conversions hold
+     * above the rim, but the v_full base is the nominal below-rim junction volume: an algebraic
+     * junction's water stands in its cells. Faces may draw, and a re-promotion may fold back, only
+     * what lies above this base. Zero for every other node.
+     *
+     * @param[in] un Valid node index.
+     * @return node_vfull_ for a pondable algebraic junction, else 0.
+     */
+    double pondBase(std::size_t un) const noexcept {
+        return (node_alg_[un] && mesh_->node_can_pond[un]) ? node_vfull_[un] : 0.0;
+    }
+
+public:
+    /**
+     * @brief The non-water base carried in a ponding algebraic junction's published volume.
+     *
+     * Reporting subtracts it so stored volume counts only the pond (see pondBase).
+     * @param[in] node Valid node index of an initialized solver.
+     * @return node_vfull_ for a pondable algebraic junction, else 0 (ft3).
+     */
+    double nodePondBase(int node) const noexcept {
+        return pondBase(static_cast<std::size_t>(node));
+    }
+
+    /**
+     * @brief Pay a 1D->2D spill out of a node before an advance.
+     *
+     * The 2D surface takes a coupled node's spill during its co-advance, sized against the pond the
+     * node held then. Removing it here, before the structures are evaluated and the faces drain the
+     * node, gives the spill the first claim on the water it was sized against. A bucket or demoted
+     * pond loses the volume and its head follows; an active algebraic junction, whose water stands
+     * in its cells, takes it as negative carry for the next junction solve to draw from them.
+     *
+     * @param[in] node Valid non-virtual, non-outfall node index of an initialized solver.
+     * @param[in] volume Nonnegative spill (ft3).
+     * @return The volume paid (ft3): all of it for an active algebraic junction, else at most what
+     *     the node holds above its floor (pondBase). The caller leaves the rest in the lateral.
+     */
+    double debitNode(int node, double volume);
+
+private:
+    /**
      * @brief Inspect adjacent cells for pressure-band or latched TPA state.
      *
      * Unlike the narrower anyPressurizedCell early-exit scan, this explicitly recognizes TPA flags
@@ -848,7 +963,30 @@ private:
      *     dt; must match the imminent node update.
      */
     template <class ArrivedFn>
-    void refreshDummyFlows(double dt, const FvStepForcing& forcing, ArrivedFn&& arrived, bool book_receipts = true);
+    void refreshDummyFlows(double dt, const FvStepForcing& forcing, ArrivedFn&& arrived,
+                           bool book_receipts = true);
+
+    /**
+     * @brief Bound frozen structure transfers by the water each bucket donor holds.
+     *
+     * Rebuilds node_qstruct_ from forcing.structure_flow in refreshStructFlows' order, scaling every
+     * outflow of a bucket donor (not algebraic, fixed-head or virtual) whose outgoing demand over dt
+     * exceeds its volume plus net face arrival plus positive lateral. Receivers get the scaled flow;
+     * the applied ft3 accumulates in struct_applied_vol_ and accepted-water tracking books it.
+     * Bit-identical to the unscaled sums when no donor runs short. Call immediately before a node
+     * update, ahead of refreshDummyFlows.
+     *
+     * @param[in] dt Positive finite timestep in seconds matching the imminent node update.
+     * @param[in] forcing Borrowed aligned current forcing in native units.
+     * @param[in] arrived Synchronous callable(node_index)->net accepted face arrival volume in ft3 over
+     *     dt; must match the imminent node update.
+     */
+    template <class ArrivedFn>
+    void limitStructureFlows(double dt, const FvStepForcing& forcing, ArrivedFn&& arrived);
+    /// Volume applied to each structure entry this routing step (ft³), parallel to mesh.struct_link.
+    std::vector<double> struct_applied_vol_;
+    /// Per-node scratch for limitStructureFlows: outgoing demand, then the donor's scale factor.
+    std::vector<double> node_struct_scale_;
 
     /**
      * @brief Read a DUMMY-derived node source with an empty-array fast path.
@@ -1000,6 +1138,19 @@ private:
      * @return Tier count K; one means the caller should take the global path.
      */
     int assignTiers(double& dt0, int k_cap_override = 0);
+    /**
+     * @brief Test that every tiered cell a macro cycle pressurized could afford the step it took.
+     *
+     * The post-cycle census bounds only the base step dt0, i.e. tier-zero cells. A coarse cell that
+     * crossed the crown inside the cycle now moves at the slot celerity yet was integrated at
+     * 2^tier*dt0; it is held to the same kStepAcceptRatio as the global retry. Each violator's
+     * post-cycle stable step is kept in cell_dt_cap_ and tier_cap_hold_ is rearmed. Must read the
+     * post-cycle state, before restoreState.
+     *
+     * @param[in] dt0 Positive base step of the macro cycle just run, in seconds.
+     * @return False when a pressurized or TPA cell above tier zero violates the ratio.
+     */
+    bool macroCycleCellsAdmissible(double dt0);
 
     /**
      * @brief Open due local-tier face windows and book their conservative transfers.
@@ -1052,14 +1203,17 @@ private:
      * cell/node windows close at their matching end, so sources and booked transfers cover the same
      * span. Reconstructs HO2 and UF snapshots as required, then fires due faces/cells/nodes. With a
      * complete cycle all accumulators drain; caller owns outer save/reject/clock/stat acceptance and
-     * must keep forcing unchanged mid-cycle.
+     * must keep face forcing unchanged mid-cycle. Under SUBSTEP coupling, structure_flow alone is
+     * refreshed through forcing.refresh_structures before every base step after the first.
      *
      * @param[in] dt0 Positive finite base interval in seconds.
      * @param[in] nsub Required cycle base-step count 2^(K-1), matching current tier/due-set arrays.
      * @param[in] forcing Borrowed aligned current forcing in native units; matching structure/lateral
      *     arrays and callback context remain live for this call.
+     * @param[in] t_elapsed Seconds from the advance's start to the cycle's start, the clock the
+     *     structure refresh is given.
      */
-    void runMacroCycle(double dt0, int nsub, const FvStepForcing& forcing);
+    void runMacroCycle(double dt0, int nsub, const FvStepForcing& forcing, double t_elapsed);
 
     /**
      * @brief Transfer pending local-tier water/momentum into state before synchronization/re-tiering.
@@ -1361,7 +1515,6 @@ private:
     double capWithdrawal(std::size_t node, double balance, double dt, const FvStepForcing& forcing);
 
     AcceptedWaterVolumes water_, save_water_, rk_water_;
-    void bookStructureWater(double dt, const FvStepForcing& forcing);
     double algebraicAvailableWater(std::size_t node, double dt, double pending,
                                    const std::vector<double>& cell_scales) const;
 
@@ -1378,7 +1531,7 @@ private:
     // doing something interesting. Re-censusing the POST-step state and rolling
     // back when it disagrees is the principled fix; a heuristic fill-rate cap
     // is not, because the stiffness ratio depends on FV_SLOT_CELERITY.
-    std::vector<double> save_dummy_, rk_dummy_;
+    std::vector<double> save_dummy_, rk_dummy_, save_applied_, rk_applied_;
     std::vector<double> save_cell_a_, save_cell_q_, save_cell_phi_;
     std::vector<double> save_node_vol_, save_node_head_;
     std::vector<double> save_exch_, save_in_, save_out_, save_flood_, save_qint_, save_carry_;
@@ -1394,6 +1547,31 @@ private:
     /// Accept a substep when the post-step stable step is at least this
     /// fraction of the step actually taken.
     static constexpr double kStepAcceptRatio = 0.5;
+
+    /// Relative margin on the acceptance comparison, so a census that lands
+    /// EXACTLY on the threshold is rejected deterministically instead of by
+    /// last-bit rounding. That is the one case the test most needs to catch:
+    /// a step far past CFL saturates the positivity limiter, which clamps the
+    /// outflow to vol/dt and so caps the Courant number at exactly one, and
+    /// the post-step census then returns cfl*dt — a pure function of the step
+    /// taken, carrying no information about whether it was admissible. With
+    /// the default cfl equal to kStepAcceptRatio the comparison is the exact
+    /// tie 0.5*dt >= 0.5*dt. Measured on the R2 pressurized head-loss fixture
+    /// (PR #180, 2026-11-23): substeps to steady flow were 204 at c = 700..1000
+    /// but 3764 at 500 and 8528..11842 at 1100..1500 — the oversized accepted
+    /// first step injected a spurious water hammer that the following
+    /// substeps then resolved. Rejecting the tie flattens the sweep to
+    /// 204..208, strictly less work. See
+    /// PressCensus.substepCountDoesNotTurnOnTheAcceptanceTie.
+    static constexpr double kStepAcceptEps = 1.0e-9;
+
+    /// The acceptance test every post-step census uses: the stable step the
+    /// reached state allows must exceed kStepAcceptRatio of the step taken by
+    /// the margin above. `dt_taken` is the step the censused cells advanced
+    /// by (a tier-k cell's is 2^k times the base step).
+    static constexpr bool stepAdmissible(double dt_post, double dt_taken) noexcept {
+        return dt_post >= kStepAcceptRatio * dt_taken * (1.0 + kStepAcceptEps);
+    }
     static constexpr int kMaxStepRetries = 8;
 
     /// Substep floor — a loop guard only, far below any stable step this
@@ -1469,6 +1647,18 @@ private:
     double lts_dt0_ = 0.0;
     static constexpr int kRetierEveryCycles = 8;
 
+    /// Post-cycle stable step (s) of each cell that broke a rejected macro
+    /// cycle, applied by assignTiers as a cap on that cell's step. Without it
+    /// the re-tier reads the restored, sub-crown state, hands the cell the same
+    /// coarse tier, and every following cycle is rejected for the same cell.
+    /// Released after one assignment's lifetime of accepted cycles with no new
+    /// violation; holding it longer keeps cells fine long after they need it
+    /// (64 cycles cost 40 % more cycles and broke
+    /// FvNetwork.PressurizeDepressurizeCyclingIsHysteresisFree).
+    std::vector<double> cell_dt_cap_;
+    int tier_cap_hold_ = 0;
+    static constexpr int kTierCapHoldCycles = kRetierEveryCycles;
+
     /// Pending ∫F dt per control volume, in the cell's OWN axis for momentum.
     /// These are the tier-interface flux accumulators: a face books into them
     /// at ITS cadence and the owning volume drains them at its own.
@@ -1541,6 +1731,33 @@ private:
     /// Substeps remaining before the next full Courant census. Reloaded from
     /// FV_CFL_CENSUS_INTERVAL; zero forces a census on the next substep.
     int census_count_ = 0;
+
+    // ---- device marcher (FvDeviceMarcher.hpp) --------------------------------
+    /// Copy the static network to the device and build the derived index
+    /// arrays the kernels need. Called from initialize().
+    void bindDevice();
+    /// Integrate [t_current, t_target] on the device. Returns false, leaving
+    /// every array untouched, when this advance is outside the marcher's scope.
+    bool advanceOnDevice(double t_current, double t_target, const FvStepForcing& forcing,
+                         double& t_reached, long& steps);
+
+    std::shared_ptr<IFvDeviceMarcher> marcher_;
+    bool device_bound_ = false;
+    bool device_note_printed_ = false;
+    long device_advances_ = 0;
+    long device_fallbacks_ = 0;
+    substep::Arrays dev_host_{}; ///< mesh half, pointing at host vectors
+    std::vector<int> dev_face_npos_, dev_node_face_sorted_, dev_node_struct_ptr_,
+        dev_node_struct_idx_, dev_node_vj_face_;
+    std::vector<double> dev_struct_q_, dev_struct_q_cap_, dev_fixed_nan_, dev_node_qdummy_;
+
+    /// Pass-through residual rule: test incident-cell pressurization on the
+    /// cell state the node update started from, not on cells an earlier node
+    /// of the same loop already wrote. On whenever a marcher is attached, or
+    /// with OPENSWMM_FV_SETTLE_SNAPSHOT=1.
+    bool settle_snapshot_ = false;
+    bool settle_snapshot_live_ = false;
+    std::vector<std::uint8_t> settle_press_;
 };
 
 } // namespace openswmm::fv

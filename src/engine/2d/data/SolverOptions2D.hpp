@@ -166,7 +166,8 @@ enum class CouplingPondMode2D : int8_t { FOOTPRINT = 0, CHAMBER = 1, TRACKING = 
  * The OPENSWMM_2D_BACKEND environment variable, when set, overrides this
  * option (same precedence as OPENSWMM_FV_BACKEND over FV_BACKEND).
  *
- * Parsed from [2D_OPTIONS] BACKEND (AUTO|CPU|OMP|CUDA|HIP|SYCL).
+ * Parsed from [2D_OPTIONS] BACKEND (AUTO|CPU|OMP|CUDA|HIP|SYCL|METAL|WEBGPU). AUTO never
+ * selects WEBGPU; a build without it runs the CPU marcher with a notice.
  */
 enum class Backend2D : int8_t {
     CPU = 0,  ///< Built-in marcher (OpenMP-threaded on the host), no plugin.
@@ -174,7 +175,9 @@ enum class Backend2D : int8_t {
     OMP = 2,  ///< Kokkos OpenMP host plugin.
     CUDA = 3, ///< Kokkos CUDA device plugin (NVIDIA).
     HIP = 4,  ///< Kokkos HIP device plugin (AMD).
-    SYCL = 5  ///< Kokkos SYCL device plugin (Intel).
+    SYCL = 5,
+    METAL = 6, ///< Apple GPU face flux through Kokkos SYCL.
+    WEBGPU = 7 ///< Browser build only: the WebGPU marcher (WebGpuSurfaceSolver); opt-in.
 };
 
 /**
@@ -251,7 +254,9 @@ enum class Coriolis2D : int8_t { OFF = 0, LATITUDE = 1, CONSTANT_F = 2 };
 enum class Turbulence2D : int8_t { NONE = 0, SMAGORINSKY = 1, MIXING_LENGTH = 2 };
 /// [2D_OPTIONS] TURBULENCE_MODEL token for a closure.
 inline const char* turbulenceName(Turbulence2D t) noexcept {
-    return t == Turbulence2D::SMAGORINSKY ? "SMAGORINSKY" : t == Turbulence2D::MIXING_LENGTH ? "MIXING_LENGTH" : "NONE";
+    return t == Turbulence2D::SMAGORINSKY     ? "SMAGORINSKY"
+           : t == Turbulence2D::MIXING_LENGTH ? "MIXING_LENGTH"
+                                              : "NONE";
 }
 
 struct SolverOptions2D {
@@ -265,7 +270,7 @@ struct SolverOptions2D {
     // 4.186 MJ/(m3 K); opt-in coupled heat uses configured water rho*cp.
     double water_heat_capacity = 4186000.0;
     /// [2D_OPTIONS] MOMENTUM_EQUATION — momentum closure (see Momentum2D).
-    Momentum2D momentum = Momentum2D::LOCAL_INERTIAL;
+    Momentum2D momentum = Momentum2D::FULL_SWE;
     /// Optional horizontal momentum physics; CPU FULL_SWE, global timestep only.
     Coriolis2D coriolis = Coriolis2D::OFF;
     Turbulence2D turbulence = Turbulence2D::NONE;
@@ -286,9 +291,9 @@ struct SolverOptions2D {
     }
     double coriolisParameter() const noexcept {
         return coriolis == Coriolis2D::CONSTANT_F ? coriolis_f
-             : coriolis == Coriolis2D::LATITUDE
-                 ? 1.4584231711061317e-4 * std::sin(coriolis_latitude * 0.017453292519943295)
-                 : 0.0;
+               : coriolis == Coriolis2D::LATITUDE
+                   ? 1.4584231711061317e-4 * std::sin(coriolis_latitude * 0.017453292519943295)
+                   : 0.0;
     }
     /// [2D_OPTIONS] FRONT_REBUILD AUTO|YES|NO — rebuild the flux-active set
     /// as soon as a wetting front reaches the edge of the active halo instead
@@ -347,7 +352,8 @@ struct SolverOptions2D {
     double coupling_rim_band = -1.0;
     /// [2D_OPTIONS] COUPLING_EQUALIZE YES|NO — cap each junction exchange so
     /// one coupling window cannot carry the 1D and 2D heads past each other.
-    /// -1 = per law (on under WEIR_ORIFICE, off under ORIFICE).
+    /// -1 = DEFAULT, on for every junction coupling (it was on only under WEIR_ORIFICE: an
+    /// ORIFICE point at a rim-full junction then reversed nearly every window).
     int8_t coupling_equalize = -1;
     bool report_2d = true; ///< Write 2D results to output
 
@@ -472,17 +478,17 @@ struct SolverOptions2D {
     /// Face-update θ weighting (de Almeida & Bates 2013): 1 = pure Bates 2010
     /// (no numerical diffusion), <1 blends the Perot-reconstructed neighbour
     /// discharge to damp thin-film checkerboarding on steep faces.
-    double theta = 0.8;      ///< [2D_OPTIONS] THETA, (0, 1]
+    double theta = 0.8; ///< [2D_OPTIONS] THETA, (0, 1]
     /// Seconds over which THETA retains momentum. Zero preserves the legacy
     /// per-firing blend; positive values make its relaxation rate independent
     /// of face-step splitting and coupling-window tails.
     double theta_reference_step = 0.0; ///< [2D_OPTIONS] THETA_REFERENCE_STEP, s >= 0
-    double cfl_number = 0.7; ///< [2D_OPTIONS] CFL_NUMBER — α in
-                             ///< dt = α·L_char/(√(gh)+|u|). L_char is
-                             ///< derived from the discrete wave operator
-                             ///< (InertialEdges), so α is a TRUE Courant
-                             ///< fraction: 1.0 = linear stability limit,
-                             ///< 0.7 default = 30% margin on any mesh.
+    double cfl_number = 0.7;           ///< [2D_OPTIONS] CFL_NUMBER — α in
+                                       ///< dt = α·L_char/(√(gh)+|u|). L_char is
+                                       ///< derived from the discrete wave operator
+                                       ///< (InertialEdges), so α is a TRUE Courant
+                                       ///< fraction: 1.0 = linear stability limit,
+                                       ///< 0.7 default = 30% margin on any mesh.
     /// Flux-activation depth (m): cells below it are source-only (lazy rain
     /// accumulation, no face flux). Hysteresis band ±1 mm around it.
     double h_move = 0.003;   ///< [2D_OPTIONS] H_MOVE (m) — flux-active

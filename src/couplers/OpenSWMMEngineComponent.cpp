@@ -12,21 +12,31 @@
  * @license   Apache-2.0
  */
 
+#include "../engine/core/Constants.hpp"
 #include "ComponentBase.hpp"
+#include "WaterPhaseLink.hpp"
+#include "MaterialPhaseLink.hpp"
+#include <openswmm/components/openswmm_component_recovery.h>
 #include <hydrocouplecomponentabi.h>
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_spatial.h>
 #include <openswmm/engine/openswmm_hotstart.h>
+#include <openswmm/engine/openswmm_checkpoint.h>
 #include <openswmm/engine/openswmm_snow.h>
+#include <version.h>
 #ifdef OPENSWMM_HAS_2D
 #include <openswmm/engine/openswmm_2d.h>
 #include <openswmm/engine/openswmm_gw2d.h>
+#include <openswmm/engine/openswmm_gw_transport.h>
+#include <openswmm/engine/openswmm_surface_ownership.h>
 #endif
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <map>
 #include <set>
+#include <cstdlib>
+#include <optional>
 
 namespace openswmm::couplers {
 namespace {
@@ -347,6 +357,7 @@ private:
     ArgumentInputType type_ = ArgumentInputType::JSON;
 };
 
+struct MaterialGroupRecovery;
 class OpenSWMMEngineComponent final : public ComponentBase,
                                       public HC::Temporal::ITimeModelComponent {
 public:
@@ -385,10 +396,21 @@ public:
      * clears dynamic items. Do not delete pointers; no producer advance or ownership transfer.
      * Vector allocation can throw; host serializes initialization/output-list reads.
      */
+    std::vector<HC::IInput*> inputs() const override {
+        if (material_ && !material_->surface)
+            return {&material_->request};
+        if (split_ && !split_->surface)
+            return {&split_->request};
+        return {};
+    }
     std::vector<HC::IOutput*> outputs() const override {
         std::vector<HC::IOutput*> result;
         for (const auto& item : outputs_)
             result.push_back(item.get());
+        if (split_ && split_->surface)
+            result.push_back(&split_->receipt);
+        if (material_ && material_->surface)
+            result.push_back(&material_->receipt);
         return result;
     }
     /**
@@ -404,9 +426,18 @@ public:
      * transition/diagnostic allocation can propagate. Host supplies stable paths/files/identity.
      */
     void initialize() override {
+        if (rejectLifecycleReentry())
+            return;
+        if (material_ && material_->connected()) {
+            reportError("Disconnect inactive material ports before reinitializing");
+            return;
+        }
+        ComponentOperation call(lifecycleActive_);
+        std::optional<MaterialPhaseLink::Operation> operation;
         try {
             transition(CS::Initializing);
-            close();
+            if (!close())
+                throw std::runtime_error("Native material close refused; handle retained");
             outputs_.clear();
             fields_.clear();
             species_.clear();
@@ -417,11 +448,115 @@ public:
             pendingToken_.clear();
             reasons_.clear();
             componentFiles_.clear();
+            materialOutputOwned_ = false;
+            materialRecovery_ = materialRecoveryOutputs_ = materialRecoveryEnabled_ = false;
             config_ = configuration_.load(base_);
             if (config_.at("schema") != "openswmm.component/1")
                 throw std::invalid_argument("Use schema openswmm.component/1");
+            for (const auto& [key, value] : config_.items())
+                if (key != "schema" && key != "role" && key != "model" &&
+                    key != "output_directory" && key != "outfalls" && key != "exchange_times_s" &&
+                    key != "managed_session" && key != "surface_results" &&
+                    key != "material_capacity")
+                    throw std::invalid_argument("Unknown component configuration key: " + key);
+            managed_ = config_.value("managed_session", false);
+            ownershipToken_.clear();
             role_ = config_.value("role", std::string("complete_model"));
-            if (role_ != "complete_model" && role_ != "network_only")
+            if (config_.contains("surface_results") &&
+                ((role_ != "integrated2d" && role_ != "split_material_surface") ||
+                 !config_.at("surface_results").is_boolean()))
+                throw std::invalid_argument(
+                    "surface_results is a Boolean for a surface-owner role");
+            split_.reset();
+            material_.reset();
+            const bool materialRole =
+                role_ == "split_material_network" || role_ == "split_material_surface";
+            if (config_.contains("material_capacity") && !materialRole)
+                throw std::invalid_argument("material_capacity requires a material split role");
+            if (materialRole) {
+#ifdef OPENSWMM_COMPONENT_2D_RESULTS
+                if (managed_ || config_.contains("outfalls") ||
+                    config_.contains("exchange_times_s"))
+                    throw std::invalid_argument(
+                        "Material roles require native scheduling without other session/export owners");
+                const auto capacity = config_.value("material_capacity", Json(4096));
+                if (!capacity.is_number_integer() || capacity <= 0 || capacity > 65536)
+                    throw std::invalid_argument(
+                        "material_capacity must be an integer from 1 to 65536");
+                material_ = std::make_unique<MaterialPhaseLink>(
+                    this, role_ == "split_material_surface", capacity.get<std::uint64_t>());
+                operation.emplace(material_->operation());
+                material_->request.finishAt = [this](double at) {
+                    if (lifecycleActive_ || !material_->authorizedFinish() ||
+                        status() != CS::Updated || time_ != at)
+                        throw std::invalid_argument(
+                            "Material final settlement requires its shared accepted boundary");
+                    ComponentOperation call(lifecycleActive_);
+                    try {
+                        transition(CS::Updating);
+                        startMaterialNetwork();
+                        material_->finishNetwork(engine_);
+                        recordMaterialState(true);
+                        transition(CS::Done);
+                    } catch (const std::exception& ex) {
+                        fail(ex.what());
+                        recordMaterialFailure();
+                        throw;
+                    }
+                };
+                material_->receipt.serve = [this](const HC::IInput* query) {
+                    try {
+                        material_->evaluate(engine_, query);
+                    } catch (const std::exception& ex) {
+                        fail(ex.what());
+                        throw;
+                    }
+                };
+                material_->publish = [this](double at, bool ended) {
+                    time_ = at;
+                    recordMaterialState(false);
+                    if (ended && status() == CS::Updated) {
+                        transition(CS::Updating);
+                        transition(CS::Done);
+                    }
+                };
+                material_->receipt.observe = [this] { recordMaterialState(true); };
+#else
+                throw std::invalid_argument(
+                    "Material component roles require the CPU surface and HDF5 build");
+#endif
+            } else if (role_ == "split_network" || role_ == "integrated2d") {
+#ifdef OPENSWMM_COMPONENT_2D_RESULTS
+                if (managed_ || config_.contains("outfalls") ||
+                    config_.contains("exchange_times_s"))
+                    throw std::invalid_argument(
+                        "Split water roles require native phase scheduling without outfall exports or managed sessions");
+                split_ = std::make_unique<WaterPhaseLink>(this, role_ == "integrated2d");
+                split_->request.finalizeAt = [this](double at) {
+                    if (status() != CS::Updated || time_ != at)
+                        throw std::invalid_argument(
+                            "Final settlement requires a shared accepted boundary");
+                    try {
+                        transition(CS::Updating);
+                        split_->finishNetwork(engine_);
+                        transition(CS::Done);
+                    } catch (const std::exception& ex) {
+                        fail(ex.what());
+                        throw;
+                    }
+                };
+                split_->receipt.serve = [this](const HC::IInput* query) {
+                    try {
+                        split_->evaluate(engine_, query, time_);
+                    } catch (const std::exception& ex) {
+                        fail(ex.what());
+                        throw;
+                    }
+                };
+#else
+                throw std::invalid_argument("Split roles require the CPU surface and HDF5 build");
+#endif
+            } else if (role_ != "complete_model" && role_ != "network_only")
                 throw std::invalid_argument("Use complete_model or network_only");
             model_ = resolve(config_.at("model").get<std::string>());
             output_ = resolve(config_.at("output_directory").get<std::string>());
@@ -437,6 +572,11 @@ public:
                     "Model changed during metadata discovery; initialize again");
             auto* metadata = add("model_metadata", HC::DataKind::String);
             metadata->text = metadata_.dump();
+            if (material_) {
+                auto* state = add("material_session", HC::DataKind::String);
+                state->text = material_->snapshot().dump();
+                fields_["material_session"] = state;
+            }
             if (!outfalls_.empty())
                 createTransferPorts();
             transition(CS::Initialized);
@@ -457,7 +597,17 @@ public:
      * wiring and lifecycle.
      */
     std::vector<std::string> validate() override {
+        if (rejectLifecycleReentry())
+            return {"Component lifecycle is already active"};
+        if (material_ && material_->ready()) {
+            reportError("Material validation requires an inactive unprepared component");
+            return {"Material validation requires an inactive unprepared component"};
+        }
+        ComponentOperation call(lifecycleActive_);
+        std::optional<MaterialPhaseLink::Operation> operation;
         try {
+            if (material_)
+                operation.emplace(material_->operation());
             transition(CS::Validating);
             if (!reasons_.empty())
                 throw std::invalid_argument(reasons_.front());
@@ -481,7 +631,19 @@ public:
      * immutable configuration; output/connection pointers kept alive through run.
      */
     void prepare() override {
+        if (rejectLifecycleReentry())
+            return;
+        if (material_ && material_->ready()) {
+            reportError("Material component is active or already prepared");
+            return;
+        }
+        ComponentOperation call(lifecycleActive_);
+        std::optional<MaterialPhaseLink::Operation> operation;
         try {
+            if (material_) {
+                operation.emplace(material_->operation());
+                material_->freeze();
+            }
             transition(CS::Preparing);
             if (!reasons_.empty())
                 throw std::invalid_argument(reasons_.front());
@@ -494,19 +656,71 @@ public:
                     throw std::runtime_error(
                         "Process configuration changed after initialization; create a new configured instance: " +
                         pathText(path));
+            if (surfaceExecution_) {
+                const char* backend = std::getenv("OPENSWMM_2D_BACKEND");
+                if (backend && backend[0] && std::string(backend) != "cpu" &&
+                    std::string(backend) != "CPU")
+                    throw std::invalid_argument(
+                        "Surface component requires CPU backend override or no override");
+            }
             if (!fs::create_directories(output_))
                 throw std::invalid_argument(
                     "output_directory already exists; choose a fresh directory for each run/instance");
+            materialOutputOwned_ = material_ != nullptr;
             engine_ = swmm_engine_create();
             if (!engine_)
                 throw std::runtime_error("Cannot create runtime engine");
-            check(engine_, swmm_engine_open(engine_, pathText(model_).c_str(),
-                                            pathText(output_ / "model.rpt").c_str(),
-                                            pathText(output_ / "model.out").c_str(), nullptr));
+            check(engine_,
+                  swmm_engine_open(
+                      engine_, pathText(model_).c_str(),
+                      materialRecovery_ ? nullptr : pathText(output_ / "model.rpt").c_str(),
+                      (split_ && split_->surface) ||
+                              (material_ && (material_->surface ||
+                                             (materialRecovery_ && !materialRecoveryOutputs_)))
+                          ? nullptr
+                          : pathText(output_ / "model.out").c_str(),
+                      nullptr));
+            if (material_)
+                check(engine_, swmm_split_material_configure(engine_, material_->surface
+                                                                          ? SWMM_SPLIT_SURFACE
+                                                                          : SWMM_SPLIT_NETWORK));
+            if (split_)
+                check(engine_, swmm_split_configure(engine_, split_->surface ? SWMM_SPLIT_SURFACE
+                                                                             : SWMM_SPLIT_NETWORK));
             if (role_ == "network_only")
                 check(engine_, swmm_options_set(engine_, "IGNORE_2D", "YES"));
-            check(engine_, swmm_engine_initialize(engine_));
-            check(engine_, swmm_engine_start(engine_, 1));
+#ifdef OPENSWMM_HAS_2D
+            if (surfaceExecution_ && config_.value("surface_results", true) &&
+                (!materialRecovery_ || materialRecoveryOutputs_))
+                check(engine_,
+                      swmm_2d_set_results_file(engine_, pathText(output_ / "model.2d.h5").c_str()));
+#endif
+            if (managed_) {
+                SWMM_CheckpointSessionOptions options{};
+                options.struct_size = sizeof(options);
+                options.schema_version = 1;
+                options.output = surfaceExecution_ ? SWMM_CHECKPOINT_OUTPUT_COMBINED
+                                                   : SWMM_CHECKPOINT_OUTPUT_BINARY;
+                options.ownership_token =
+                    ownershipToken_.empty() ? nullptr : ownershipToken_.c_str();
+                const int code = swmm_checkpoint_start_session(engine_, &options);
+                if (code)
+                    throw std::runtime_error(swmm_checkpoint_last_error_msg());
+            } else {
+                check(engine_, swmm_engine_initialize(engine_));
+                if (material_) {
+                    if (materialRecovery_ && materialRecoveryOutputs_)
+                        checkMaterialRecovery(
+                            swmm_split_material_checkpoint_prepare_outputs(engine_));
+                    if (material_->surface)
+                        material_->prepareSurface(engine_);
+                    else
+                        material_->preparedNetwork(engine_);
+                } else if (!split_)
+                    check(engine_, swmm_engine_start(engine_, 1));
+                else if (split_->surface)
+                    split_->prepareSurface(engine_);
+            }
             for (auto& outfall : outfalls_) {
                 outfall.amounts.assign(species_.size(), 0);
                 check(engine_, swmm_node_get_export_receipt(
@@ -518,9 +732,11 @@ public:
             }
             write("configuration.json", config_);
             write("metadata.json", metadata_);
+            recordMaterialState(true);
             transition(CS::Updated);
         } catch (const std::exception& error) {
             fail(error.what());
+            recordMaterialFailure();
             close();
         }
     }
@@ -539,17 +755,50 @@ public:
      * Exclusive once-only host scheduling.
      */
     void update(const std::vector<HC::IOutput*>& = {}) override {
+        if (rejectLifecycleReentry())
+            return;
         if (status() != CS::Updated) {
             reportError("Engine component is not ready to update");
             return;
         }
+        ComponentOperation call(lifecycleActive_);
+        std::optional<MaterialPhaseLink::Operation> operation;
         try {
+            if (material_) {
+                operation.emplace(material_->operation());
+                material_->validate();
+            }
             verifyReceipt();
             transition(CS::Updating);
+            if (material_) {
+                if (material_->surface) {
+                    transition(material_->ended() ? CS::Done : CS::Updated);
+                    return;
+                }
+                startMaterialNetwork();
+                double elapsed = 0;
+                check(engine_, swmm_engine_step(engine_, &elapsed));
+                check(engine_, swmm_engine_get_elapsed_seconds(engine_, &time_));
+                if (elapsed == 0)
+                    material_->finishNetwork(engine_);
+                else
+                    material_->accepted(time_);
+                recordMaterialState(elapsed == 0);
+                transition(elapsed == 0 ? CS::Done : CS::Updated);
+                return;
+            }
+            if (split_ && split_->surface) {
+                transition(split_->ended ? CS::Done : CS::Updated);
+                return;
+            }
+            if (split_)
+                split_->startNetwork(engine_);
             if (outfalls_.empty()) {
                 double elapsed = 0;
                 check(engine_, swmm_engine_step(engine_, &elapsed));
                 check(engine_, swmm_engine_get_elapsed_seconds(engine_, &time_));
+                if (split_ && elapsed == 0)
+                    split_->finishNetwork(engine_);
                 transition(elapsed == 0 ? CS::Done : CS::Updated);
                 return;
             }
@@ -605,6 +854,7 @@ public:
             transition(sequence_ == times_.size() ? CS::Done : CS::Updated);
         } catch (const std::exception& error) {
             fail(error.what());
+            recordMaterialFailure();
             close();
         }
     }
@@ -617,21 +867,46 @@ public:
      * acknowledgment check completes.
      */
     void finish() override {
+        if (rejectLifecycleReentry())
+            return;
         if (status() == CS::Finished)
             return;
+        ComponentOperation call(lifecycleActive_);
+        std::optional<MaterialPhaseLink::Operation> operation;
         try {
-            const bool failed = status() == CS::Failed;
+            if (material_)
+                operation.emplace(material_->operation());
+            const bool failed = status() == CS::Failed || (material_ && material_->terminal());
             if (!failed)
                 verifyReceipt();
             transition(CS::Finishing);
             if (engine_ && !failed) {
-                check(engine_, swmm_engine_end(engine_));
+                if (material_) {
+                    if (material_->surface)
+                        material_->finishSurface(time_);
+                    else {
+                        startMaterialNetwork();
+                        material_->finishNetwork(engine_);
+                    }
+                } else if (!split_)
+                    check(engine_, swmm_engine_end(engine_));
+                else if (!split_->surface)
+                    split_->finishNetwork(engine_);
+                else
+                    split_->finishSurface(time_);
                 check(engine_, swmm_engine_report(engine_));
             }
-            close();
+            if (!close()) {
+                fail("Native material close refused; handle retained: " +
+                     std::string(swmm_get_last_error_msg(engine_)));
+                recordMaterialState(true);
+                return;
+            }
+            recordMaterialState(true);
             transition(CS::Finished);
         } catch (const std::exception& error) {
             fail(error.what());
+            recordMaterialFailure();
             close();
         }
     }
@@ -642,7 +917,7 @@ public:
      * advancement or allocation. Host serializes mutable metadata queries and owner lifetime.
      */
     HC::Temporal::IDateTime* currentDateTime() const override {
-        clock_.day = epoch_ + time_ / 86400.;
+        clock_.day = epoch_ + time_ / constants::SEC_PER_DAY;
         return &clock_;
     }
     /**
@@ -653,7 +928,7 @@ public:
      */
     HC::Temporal::ITimeSpan* simulationPeriod() const override {
         period_.day = epoch_;
-        period_.span = duration_ / 86400.;
+        period_.span = duration_ / constants::SEC_PER_DAY;
         return &period_;
     }
     /**
@@ -663,14 +938,31 @@ public:
      * allocation; prepared schedule/sequence must remain stable through query.
      */
     double nextDateTimeJulianDay() const override {
-        if (status() != CS::Updated)
-            return epoch_ + time_ / 86400.;
+        if (status() != CS::Updated || (split_ && split_->surface) ||
+            (material_ && material_->surface))
+            return epoch_ + time_ / constants::SEC_PER_DAY;
         return epoch_ + (outfalls_.empty() ? std::min(duration_, time_ + routingStep_)
                                            : times_.at(sequence_)) /
-                            86400.;
+                            constants::SEC_PER_DAY;
     }
 
 private:
+    struct ComponentOperation {
+        bool& active;
+        explicit ComponentOperation(bool& flag) : active(flag) { active = true; }
+        ~ComponentOperation() { active = false; }
+    };
+    friend struct MaterialGroupRecovery;
+    bool materialRecovery_ = false, materialRecoveryOutputs_ = false,
+         materialRecoveryEnabled_ = false;
+    bool lifecycleActive_ = false;
+    bool rejectLifecycleReentry() {
+        if (lifecycleActive_ || (material_ && material_->busy())) {
+            reportError("Component lifecycle is already active");
+            return true;
+        }
+        return false;
+    }
     struct Outfall {
         int node;
         SWMM_OutfallExportReceipt receipt{};
@@ -684,6 +976,12 @@ private:
     Json config_, metadata_;
     fs::path base_, model_, output_;
     std::string role_, modelBytes_, pendingToken_;
+    std::string ownershipToken_;
+    bool managed_ = false;
+    std::unique_ptr<WaterPhaseLink> split_;
+    std::unique_ptr<MaterialPhaseLink> material_;
+    bool materialOutputOwned_ = false;
+    bool surfaceExecution_ = false;
     std::map<fs::path, std::string> componentFiles_;
     std::vector<std::string> species_, reasons_;
     std::vector<Outfall> outfalls_;
@@ -703,15 +1001,54 @@ private:
     }
     /**
      * @brief Release the owned runtime engine if present and clear its handle.
-     * @note Calls native close then destroy, ignores close error status. Does not report/end or
+     * @note Material close refusal retains its handle. Other roles preserve their existing close
+     * behavior. Does not report/end or
      * consume pending receiver acknowledgment. No-op when absent; no throw wrapper, exclusive
      * owner lifecycle, all borrowed native API pointers invalid after close.
      */
-    void close() noexcept {
+    bool close() noexcept {
         if (engine_) {
-            swmm_engine_close(engine_);
+            const int code = swmm_engine_close(engine_);
+            if (material_ && code != SWMM_OK)
+                return false;
+            if (material_)
+                material_->release();
             swmm_engine_destroy(engine_);
             engine_ = nullptr;
+        } else if (material_)
+            material_->release();
+        return true;
+    }
+    static void checkMaterialRecovery(int code) {
+        if (code)
+            throw std::runtime_error(swmm_split_material_checkpoint_last_error());
+    }
+    void startMaterialNetwork() {
+        if (material_->ended())
+            return;
+        material_->startNetwork(engine_, !materialRecovery_ || materialRecoveryOutputs_);
+        if (materialRecovery_ && !materialRecoveryEnabled_) {
+            checkMaterialRecovery(
+                swmm_split_material_checkpoint_enable(engine_, materialRecoveryOutputs_));
+            materialRecoveryEnabled_ = true;
+        }
+    }
+    void recordMaterialState(bool persist) {
+        if (!material_)
+            return;
+        const auto snapshot = material_->snapshot();
+        if (const auto it = fields_.find("material_session"); it != fields_.end())
+            it->second->text = snapshot.dump();
+        if (persist && materialOutputOwned_)
+            write("material-session.json", snapshot);
+    }
+    void recordMaterialFailure() noexcept {
+        if (!material_)
+            return;
+        try {
+            recordMaterialState(true);
+            material_->observePeer();
+        } catch (...) {
         }
     }
     /**
@@ -722,8 +1059,13 @@ private:
      * lifecycle.
      */
     void fail(const std::string& message) {
+        if (material_)
+            material_->fail(message);
         if (status() != CS::Failed && status() != CS::Finished)
-            transition(CS::Failed, message);
+            transition(CS::Failed, material_ && !material_->error().empty() ? material_->error()
+                                   : split_ && !split_->error.empty()
+                                       ? message + ": " + split_->error
+                                       : message);
     }
     /**
      * @brief Write one JSON boundary/configuration artifact under the component output
@@ -754,6 +1096,67 @@ private:
             check(engine, swmm_options_get(engine, key, buffer, length));
         });
     }
+#ifdef OPENSWMM_COMPONENT_2D_RESULTS
+    /**
+     * @brief Admit the bounded native MESH groundwater owner without changing configuration.
+     * @param[in] engine Borrowed parsed handle; getters do not prepare or advance it.
+     * @param[in] rows Authored aquifer row count.
+     * @return Whether global and row settings fit the qualified water-only profile.
+     * @note Native getter errors throw through check/readText; no output or state mutation.
+     */
+    bool groundwaterWaterProfile(SWMM_Engine engine, int rows) const {
+        auto aquifer = [&](const char* key) {
+            return readText(
+                [&](char* b, int n) { check(engine, swmm_gw2d_option_get(engine, key, b, n)); });
+        };
+        auto transport = [&](const char* key) {
+            return readText([&](char* b, int n) {
+                check(engine, swmm_gw_transport_option_get(engine, key, b, n));
+            });
+        };
+        if (rows < 1 || aquifer("MODE") != "MESH" || option(engine, "FLOW_ROUTING") != "DYNWAVE" ||
+            transport("THERMAL_MODEL") != "WATER_ONLY" || transport("CONDUCTION") != "NO")
+            return false;
+        for (const char* key :
+             {"TRANSPORT_POLLUTANTS", "TRANSPORT_MSX", "TRANSPORT_AGE", "TRANSPORT_TEMPERATURE"})
+            if (transport(key) != "NO")
+                return false;
+        // The managed native builder owns the broader source/Richards/closure
+        // profiles and retains its own compatibility checks before initialization.
+        if (managed_ || split_)
+            return true;
+        if (aquifer("CLOSURE") != "CLOSED_FORM" || aquifer("SOIL_CHAR") != "GARDNER" ||
+            aquifer("GW_ET") != "NONE" || aquifer("NODE_ENROLMENT") != "ROWS" ||
+            option(engine, "FLOW_ROUTING") != "DYNWAVE" || swmm_subcatch_count(engine) ||
+            swmm_lid_usage_count(engine) || transport("THERMAL_MODEL") != "WATER_ONLY" ||
+            transport("CONDUCTION") != "NO")
+            return false;
+        for (const char* key :
+             {"TRANSPORT_POLLUTANTS", "TRANSPORT_MSX", "TRANSPORT_AGE", "TRANSPORT_TEMPERATURE"})
+            if (transport(key) != "NO")
+                return false;
+        for (int row = 0; row < rows; ++row)
+            for (const auto& property : std::vector<std::pair<const char*, int>>{
+                     {"CLOSURE", SWMM_GW2D_CLOSURE_CLOSED_FORM},
+                     { "SOIL_CHAR",
+                       SWMM_GW2D_SOIL_GARDNER }}) {
+                double authored = 0, value = 0;
+                const auto flag = std::string(property.first) + "_SET";
+                check(engine, swmm_gw2d_row_get_property(engine, row, flag.c_str(), &authored));
+                check(engine, swmm_gw2d_row_get_property(engine, row, property.first, &value));
+                if (authored && value != property.second)
+                    return false;
+            }
+        for (int node = 0; node < swmm_node_count(engine); ++node) {
+            int lid = -1;
+            double saturation = 0;
+            check(engine, swmm_node_get_lid(engine, node, &lid, &saturation));
+            if (lid >= 0)
+                return false;
+        }
+        return true;
+    }
+#endif
     /**
      * @brief Map interval tuple position to typed amount field name.
      * @param[in] index 0 water_m3,1 enthalpy_j,>=2 species name at index-2.
@@ -775,14 +1178,17 @@ private:
      * @param[in] t Time dimension power.
      * @param[in] kind Intensive/extensive quantity semantics.
      * @param[in] factor Multiplicative SI conversion factor, offset0.
+     * @param[in] conceptURI Vocabulary URI of the quantity (a QUDT quantity kind), or empty.
      * @return Borrowed output pointer, owner vector retains object until clear/destruction; no
      * transfer. Allocation/description signal/append can throw, no engine/clock advance. Caller
      * updates fields map separately.
      */
     Output* add(const std::string& id, HC::DataKind type = HC::DataKind::Float64,
                 std::string unit = "unitless", double l = 0, double m = 0, double t = 0,
-                HC::ValueKind kind = HC::ValueKind::Extensive, double factor = 1) {
-        auto item = std::make_unique<Output>(id, this, type, unit, l, m, t, kind, factor);
+                HC::ValueKind kind = HC::ValueKind::Extensive, double factor = 1,
+                std::string conceptURI = {}) {
+        auto item = std::make_unique<Output>(id, this, type, unit, l, m, t, kind, factor,
+                                             std::move(conceptURI));
         auto* result = item.get();
         result->setDescription(std::string(profile) + ";field=" + id);
         outputs_.push_back(std::move(item));
@@ -802,13 +1208,20 @@ private:
                                   std::string("interval_end_s")})
             fields_[field] =
                 add(field, HC::DataKind::Float64, field == "epoch_julian_day" ? "day" : "s", 0, 0,
-                    1, HC::ValueKind::Intensive, field == "epoch_julian_day" ? 86400 : 1);
+                    1, HC::ValueKind::Intensive,
+                    field == "epoch_julian_day" ? constants::SEC_PER_DAY_INT : 1,
+                    qudtQuantityKind("Time"));
         for (size_t i = 0; i < species_.size() + 2; ++i)
             for (const auto& prefix : {"", "exported.", "unreceived."}) {
                 const std::string field = prefix + amountField(i);
-                fields_[field] = i == 0   ? add(field, HC::DataKind::Float64, "m3", 3)
-                                 : i == 1 ? add(field, HC::DataKind::Float64, "J", 2, 1, -2)
-                                          : add(field, HC::DataKind::Float64, "kg", 0, 1);
+                // Water volume, enthalpy and species mass, each named by its QUDT kind.
+                fields_[field] =
+                    i == 0   ? add(field, HC::DataKind::Float64, "m3", 3, 0, 0,
+                                   HC::ValueKind::Extensive, 1, qudtQuantityKind("Volume"))
+                    : i == 1 ? add(field, HC::DataKind::Float64, "J", 2, 1, -2,
+                                   HC::ValueKind::Extensive, 1, qudtQuantityKind("Enthalpy"))
+                             : add(field, HC::DataKind::Float64, "kg", 0, 1, 0,
+                                   HC::ValueKind::Extensive, 1, qudtQuantityKind("Mass"));
             }
     }
     /**
@@ -819,7 +1232,7 @@ private:
      * duration, routing step s, native IDs/transport matrix/process bytes/geometry and runnable
      * restriction reasons. Resolves selected unique external outfalls, qualified LEGACY
      * heat/pollutant SI receipts and finite strictly increasing exchange schedule ending at
-     * duration. Current profile rejects runtime plugins, spatial execution/output-path
+     * duration. Current profile rejects runtime plugins, unqualified spatial profiles/output-path
      * collisions, network_only watershed, MSX/count-based outfall exports. Does not itself open
      * runtime/start/advance or write files; reads process configuration bytes. Errors throw with
      * partial metadata/selection retained, exclusive initialization and immutable source files.
@@ -837,6 +1250,13 @@ private:
      * Caller owns metadata lifecycle and native handle.
      */
     void discoverGeometry(SWMM_Engine engine);
+    /**
+     * @brief Append authored boundary/source records through parsed-stage public APIs.
+     * @note Values retain explicitly labelled native units except constant surface stages,
+     * converted with the mesh scale. Series/curve references are not sampled. No runtime
+     * initialization or inventory transfer occurs; unsupported execution stays refused.
+     */
+    void discoverBoundaries(SWMM_Engine engine);
     /**
      * @brief Resolve a single direct receiving owner for the complete typed interval tuple.
      * @note Clears receiver_; disconnected tuple permitted. Any connected field requires exactly
@@ -873,11 +1293,12 @@ private:
 };
 
 void OpenSWMMEngineComponent::discover(SWMM_Engine engine) {
+    surfaceExecution_ = false;
     double start = 0, end = 0;
     check(engine, swmm_get_start_time(engine, &start));
     check(engine, swmm_get_end_time(engine, &end));
     epoch_ = start + 2415018.5;
-    duration_ = std::round((end - start) * 86400000.) / 1000.;
+    duration_ = std::round((end - start) * constants::MSEC_PER_DAY) / 1000.;
     check(engine, swmm_get_routing_step(engine, &routingStep_));
     if (!std::isfinite(duration_) || duration_ <= 0)
         throw std::invalid_argument("Model must have a positive finite duration");
@@ -967,7 +1388,31 @@ void OpenSWMMEngineComponent::discover(SWMM_Engine engine) {
         const auto path = readText([&](char* b, int n) {
             check(engine, swmm_process_component_get(engine, i, ignored, 1, ignored, 1, b, n));
         });
-        metadata_["process_components"].push_back({{"id", id}, {"configuration_file", path}});
+        Json arguments = Json::array();
+        bool foreign = id.find_first_of("/\\") != std::string::npos || id.ends_with(".so") ||
+                       id.ends_with(".dll") || id.ends_with(".dylib");
+        const int count = swmm_process_component_argument_count(engine, i);
+        if (count < 0)
+            throw std::runtime_error("Cannot inspect process component arguments");
+        for (int argument = 0; argument < count; ++argument) {
+            const auto key = readText([&](char* b, int n) {
+                check(engine,
+                      swmm_process_component_argument_get(engine, i, argument, b, n, ignored, 1));
+            });
+            const auto value = readText([&](char* b, int n) {
+                check(engine,
+                      swmm_process_component_argument_get(engine, i, argument, ignored, 1, b, n));
+            });
+            arguments.push_back({{"name", key}, {"value", value}});
+            foreign = foreign || key == "library";
+        }
+        metadata_["process_components"].push_back({{"id", id},
+                                                   {"configuration_file", path},
+                                                   {"arguments", arguments},
+                                                   {"foreign", foreign}});
+        if (foreign)
+            reasons_.push_back(
+                "Native hosted components require separate nested graph ownership/recovery qualification in the engine wrapper");
         if (!path.empty())
             componentFiles_[pathFromText(path)] = readFile(pathFromText(path));
     }
@@ -995,9 +1440,125 @@ void OpenSWMMEngineComponent::discover(SWMM_Engine engine) {
     metadata_["explicit_groundwater_row_count"] = spatialRows;
     metadata_["explicit_groundwater_mode"] = groundwaterMode;
     metadata_["explicit_groundwater_configured"] = spatialConfigured;
-    if (vertices || spatialConfigured || spatialRows)
+    const bool groundwaterConfigured = spatialConfigured || spatialRows;
+    bool groundwaterExecution = false;
+    bool meshTransportExecution = false;
+    if (vertices && !material_) {
+        auto surfaceOption = [&](const char* key) {
+            return readText(
+                [&](char* b, int n) { check(engine, swmm_options_get_ext(engine, key, b, n)); });
+        };
+#ifdef OPENSWMM_COMPONENT_2D_RESULTS
+        surfaceExecution_ =
+            (role_ == "complete_model" || split_) && option(engine, "IGNORE_2D") != "YES" &&
+            option(engine, "IGNORE_QUALITY") == "YES" &&
+            option(engine, "HEAT_TRANSPORT") != "YES" && nr == 0 &&
+            surfaceOption("BACKEND") == "CPU" && surfaceOption("RECONSTRUCTION_ORDER") == "1" &&
+            surfaceOption("TRANSPORT_POLLUTANTS") == "NO" &&
+            surfaceOption("TRANSPORT_MSX") == "NO" && surfaceOption("TRANSPORT_AGE") == "NO" &&
+            surfaceOption("TRANSPORT_TEMPERATURE") == "NO" &&
+            surfaceOption("BED_HEAT_MODEL") == "NONE";
+        if (groundwaterConfigured) {
+            groundwaterExecution =
+                surfaceExecution_ && groundwaterWaterProfile(engine, spatialRows);
+            surfaceExecution_ = groundwaterExecution;
+        }
+        // Native managed sessions already own matched mesh/GW tracer, age and
+        // porous-ground heat profiles. No watershed or network is duplicated.
+        auto groundwaterTransport = [&](const char* key) {
+            return readText([&](char* b, int n) {
+                check(engine, swmm_gw_transport_option_get(engine, key, b, n));
+            });
+        };
+        meshTransportExecution =
+            managed_ && role_ == "complete_model" && groundwaterConfigured && spatialRows > 0 &&
+            groundwaterMode == "MESH" && swmm_node_count(engine) == 0 &&
+            swmm_link_count(engine) == 0 && swmm_subcatch_count(engine) == 0 && nr == 0 &&
+            option(engine, "IGNORE_2D") != "YES" && surfaceOption("BACKEND") == "CPU" &&
+            surfaceOption("RECONSTRUCTION_ORDER") == "1" &&
+            ((option(engine, "HEAT_TRANSPORT") == "YES" &&
+              surfaceOption("BED_HEAT_MODEL") == "GROUND_COLUMN" &&
+              surfaceOption("HEAT_MODEL") == "COUPLED" &&
+              groundwaterTransport("THERMAL_MODEL") == "POROUS_EQUILIBRIUM") ||
+             (option(engine, "HEAT_TRANSPORT") != "YES" &&
+              surfaceOption("BED_HEAT_MODEL") == "NONE")) &&
+            surfaceOption("TRANSPORT_MSX") == "NO" && groundwaterTransport("TRANSPORT_MSX") == "NO";
+        if (meshTransportExecution)
+            surfaceExecution_ = groundwaterExecution = true;
+#endif
+        if (!surfaceExecution_)
+            reasons_.push_back(
+                "Surface component requires a qualified complete-model CPU first-order water or managed matched mesh/GW transport profile and HDF5 results writer");
+    }
+    if (groundwaterConfigured && !groundwaterExecution)
         reasons_.push_back(
-            "Spatial surface/groundwater execution is pending qualification; use native execution for this model");
+            "Explicit groundwater requires a qualified MESH water profile or managed matched mesh/GW transport profile");
+    if (split_) {
+        if (!vertices || swmm_split_validate_input(engine) != SWMM_OK)
+            reasons_.push_back(std::string("Split input: ") + swmm_get_last_error_msg(engine));
+        surfaceExecution_ = split_->surface;
+    }
+    if (material_) {
+        if (!vertices || swmm_split_material_validate_input(engine) != SWMM_OK)
+            reasons_.push_back(std::string("Material input: ") + swmm_split_material_last_error());
+        surfaceExecution_ = material_->surface;
+    }
+    metadata_["managed_session"] = managed_;
+    if (managed_ &&
+        (!config_.value("outfalls", Json::array()).empty() || role_ != "complete_model"))
+        reasons_.push_back(
+            "Managed sessions require complete_model without external outfall ports");
+    if (managed_ && vertices && !groundwaterExecution)
+        reasons_.push_back(
+            "Managed spatial sessions require a qualified native mesh aquifer profile");
+    metadata_["execution_profile"] = meshTransportExecution ? "native_cpu_managed_transport/1"
+                                     : groundwaterExecution && managed_
+                                         ? "native_cpu_managed_water/1"
+                                     : groundwaterExecution ? "native_cpu_integrated_water/1"
+                                     : surfaceExecution_    ? "native_cpu_surface_water/1"
+                                                            : "native_cpu_1d/1";
+    metadata_["result_files"] = {{"report", "model.rpt"}, {"binary", "model.out"}};
+    if (surfaceExecution_)
+        metadata_["result_files"]["surface"] = "model.2d.h5";
+    if (split_) {
+        metadata_["execution_profile"] = "openswmm.node-surface-water/1";
+        metadata_["phase_port"] = waterPhasePort;
+        metadata_["phase_packet_schemas"] = {
+            "openswmm.node-surface-water/1", "openswmm.node-surface-water/2",
+            "openswmm.node-surface-water/3", "openswmm.node-surface-water/4",
+            "openswmm.node-surface-water/5", "openswmm.node-surface-water/6",
+            "openswmm.node-surface-water/7", "openswmm.node-surface-water/8",
+            "openswmm.node-surface-water/9"};
+        metadata_["groundwater_owner"] = "integrated2d";
+        metadata_["watershed_owner"] = "network";
+        metadata_["split_source_scope"] =
+            "ordinary runoff and conventional LID outlets through native network routing";
+        if (split_->surface)
+            metadata_["result_files"].erase("binary");
+        if (!config_.value("surface_results", true))
+            metadata_["result_files"].erase("surface");
+    }
+    if (material_) {
+        metadata_["execution_profile"] = "openswmm.passive-material-pair/10";
+        metadata_["phase_port"] = materialPhasePort;
+        metadata_["phase_packet_schemas"] = {"openswmm.node-surface-water/10"};
+        metadata_["material_trust"] = "bound_trusted_in_process";
+        metadata_["material_native_volume_units"] = "ft3";
+        metadata_["material_native_amount_basis"] = "declared_concentration*ft3";
+        metadata_["material_journal_capacity"] = config_.value("material_capacity", Json(4096));
+        metadata_["receiving_quality_owner"] = "split_material_network";
+        metadata_["surface_material_owner"] = "split_material_surface";
+        metadata_["material_checkpointing"] = false;
+        metadata_["material_collective_recovery"] = {
+            {"service", OPENSWMM_COMPONENT_RECOVERY_SYMBOL},
+            {"version", OPENSWMM_COMPONENT_RECOVERY_VERSION},
+            {"enrolled", false},
+            {"scope", "exclusive_pair_fresh_restore"}};
+        if (material_->surface)
+            metadata_["result_files"].erase("binary");
+        if (!config_.value("surface_results", true))
+            metadata_["result_files"].erase("surface");
+    }
     // Retain ordinary model input files. Additional authored output channels
     // need their own isolated-output mapping before independent instances run.
     auto fileField = [&](const char* key) {
@@ -1031,7 +1592,7 @@ void OpenSWMMEngineComponent::discover(SWMM_Engine engine) {
     const auto surfacePath = readText([&](char* b, int n) {
         check(engine, swmm_file_path_get(engine, SWMM_FILE_OUTPUT_2D, nullptr, ignored, 1, b, n));
     });
-    if (!surfacePath.empty())
+    if (!surfacePath.empty() && (!surfaceExecution_ || material_))
         reasons_.push_back(
             "Model-declared 2D results need output-path isolation before component execution");
 #endif
@@ -1055,6 +1616,9 @@ void OpenSWMMEngineComponent::discover(SWMM_Engine engine) {
         outfalls_.push_back({node, {}, {}});
     }
     if (!outfalls_.empty()) {
+        if (surfaceExecution_)
+            reasons_.push_back(
+                "External outfall exports with spatial execution require separate receipt qualification");
         if (nr)
             reasons_.push_back(
                 "MSX outfall amount receipts are not yet qualified; MSX remains supported in uncoupled native output");
@@ -1091,9 +1655,9 @@ void OpenSWMMEngineComponent::discover(SWMM_Engine engine) {
         times_.clear();
     metadata_["selected_outfalls"] = selected;
     metadata_["interval_profile"] = outfalls_.empty() ? Json(nullptr) : Json(profile);
+    discoverGeometry(engine);
     metadata_["execution_restrictions"] = reasons_;
     metadata_["runnable"] = reasons_.empty();
-    discoverGeometry(engine);
 }
 
 // Parsed authoring only: no kernel initialization, mapping resolution or time
@@ -1190,7 +1754,8 @@ void OpenSWMMEngineComponent::discoverGeometry(SWMM_Engine engine) {
     }
     metadata_["lids"] = {{"controls", Json::array()},
                          {"watershed_usage", Json::array()},
-                         {"node_assignments", Json::array()}};
+                         {"node_assignments", Json::array()},
+                         {"node_outlets", Json::array()}};
     for (int i = 0; i < swmm_lid_count(engine); ++i) {
         int type = 0;
         check(engine, swmm_lid_get_type(engine, i, &type));
@@ -1227,18 +1792,31 @@ void OpenSWMMEngineComponent::discoverGeometry(SWMM_Engine engine) {
                         : bottom == SWMM_LID_BOTTOM_SEALED     ? "SEALED"
                                                                : "CURRENT"}});
     }
+    for (int i = 0; i < swmm_link_count(engine); ++i) {
+        int layer = 0, top = 0;
+        check(engine, swmm_lid_node_outlet_get(engine, i, &layer, &top));
+        if (layer)
+            metadata_["lids"]["node_outlets"].push_back({{"link", swmm_link_id(engine, i)},
+                                                         {"layer", layer},
+                                                         {"anchor", top ? "TOP" : "BOTTOM"}});
+    }
     Json surface = {{"owner", "native_integrated2d"},
                     {"vertices_m", Json::array()},
                     {"cells", Json::array()},
                     {"vertex_connections", Json::array()},
-                    {"cell_connections", Json::array()}};
+                    {"cell_connections", Json::array()},
+                    {"boundaries", Json::array()},
+                    {"boundary_quality", Json::array()}};
     Json gw = {{"owner", "native_integrated2d"},
                {"internal_exchange", "native_surface_groundwater"},
                {"configured", metadata_["explicit_groundwater_configured"]},
                {"mode", metadata_["explicit_groundwater_mode"]},
                {"rows", Json::array()},
                {"node_beds", Json::array()},
-               {"link_beds", Json::array()}};
+               {"link_beds", Json::array()},
+               {"boundaries", Json::array()},
+               {"boundary_quality", Json::array()},
+               {"sources", Json::array()}};
 #ifdef OPENSWMM_HAS_2D
     surface["available"] = true;
     gw["available"] = true;
@@ -1247,11 +1825,75 @@ void OpenSWMMEngineComponent::discoverGeometry(SWMM_Engine engine) {
                                 : "surface.cells";
     gw["options"] = Json::object();
     for (const char* key :
-         {"NODE_ENROLMENT", "LINK_SEEPAGE", "GW_ET", "GW_ET_EFFECTIVE", "LINK_SEEPAGE_EFFECTIVE"})
+         {"NODE_ENROLMENT", "LINK_SEEPAGE", "GW_ET", "GW_ET_EFFECTIVE", "LINK_SEEPAGE_EFFECTIVE",
+          "GW_CLOCK", "GW_BASE_STEP", "GW_MAX_STEP", "GW_BUDGET_FRACTION", "GW_HEAD_TOLERANCE",
+          "GW_BINDS_SURFACE_DT", "CLOSURE", "SOIL_CHAR"})
         gw["options"][key] = readText(
             [&](char* b, int n) { check(engine, swmm_gw2d_option_get(engine, key, b, n)); });
+    gw["transport_options"] = Json::object();
+    for (const char* key : {"TRANSPORT_POLLUTANTS", "TRANSPORT_MSX", "TRANSPORT_AGE",
+                            "TRANSPORT_TEMPERATURE", "THERMAL_MODEL", "CONDUCTION"})
+        gw["transport_options"][key] = readText([&](char* b, int n) {
+            check(engine, swmm_gw_transport_option_get(engine, key, b, n));
+        });
     const int vertices = metadata_["surface_vertex_count"].get<int>();
     if (vertices) {
+        int ownerCount = 0;
+        check(engine, swmm_surface_owner_get(engine, nullptr, 0, &ownerCount));
+        surface["ownership"] = {{"authored_count", ownerCount},
+                                {"objects", Json::array()},
+                                {"shares", Json::array()},
+                                {"revision", nullptr}};
+        if (ownerCount) {
+            int objects = 0, shares = 0, cells = 0, valid = 0;
+            char token[32]{}, diagnostic[4096]{};
+            check(engine, swmm_surface_owner_preview(engine, nullptr, -1, nullptr, 0, &objects,
+                                                     nullptr, 0, &shares, nullptr, 0, &cells,
+                                                     &valid, token, sizeof(token), diagnostic,
+                                                     sizeof(diagnostic), nullptr, nullptr));
+            std::vector<SWMM_SurfaceOwnerObject> ownerObjects(objects);
+            std::vector<SWMM_SurfaceOwnerShare> ownerShares(shares);
+            check(engine,
+                  swmm_surface_owner_preview(engine, nullptr, -1, ownerObjects.data(), objects,
+                                             &objects, ownerShares.data(), shares, &shares, nullptr,
+                                             0, &cells, &valid, token, sizeof(token), diagnostic,
+                                             sizeof(diagnostic), nullptr, nullptr));
+            auto& ownership = surface["ownership"];
+            ownership["revision"] = token;
+            ownership["valid"] = valid != 0;
+            ownership["diagnostics"] = diagnostic;
+            for (const auto& object : ownerObjects)
+                ownership["objects"].push_back({{"subcatchment", object.name},
+                                                {"reviewed", object.reviewed != 0},
+                                                {"status", object.status},
+                                                {"declared_area_m2", object.declared_area},
+                                                {"inside_area_m2", object.inside_area},
+                                                {"outside_area_m2", object.outside_area},
+                                                {"reason", object.reason}});
+            for (const auto& share : ownerShares)
+                ownership["shares"].push_back({{"subcatchment", subcatchId(share.subcatch)},
+                                               {"cell", share.cell},
+                                               {"weather_area_m2", share.weather_area},
+                                               {"pervious_area_m2", share.pervious_area},
+                                               {"impervious_area_m2", share.impervious_area},
+                                               {"lid_area_m2", share.lid_area},
+                                               {"native_lid_area_m2", share.native_lid_area}});
+            if (managed_ || split_) {
+                if (!valid)
+                    reasons_.push_back(std::string("Invalid native surface ownership: ") +
+                                       diagnostic);
+                else
+                    ownershipToken_ = token;
+                if (split_) {
+                    metadata_["watershed_owners"] = {{"ordinary", "network"},
+                                                     {"reviewed", "integrated2d"}};
+                    if (split_->surface && !config_.value("surface_results", true))
+                        reasons_.push_back(
+                            "Reviewed split source ownership requires surface_results=true");
+                }
+            } else
+                reasons_.push_back("Reviewed surface ownership requires managed_session=true");
+        }
         double scale = 1;
         check(engine, swmm_2d_geometry_scale_to_si(engine, &scale));
         surface["source_scale_to_m"] = scale;
@@ -1346,10 +1988,180 @@ void OpenSWMMEngineComponent::discoverGeometry(SWMM_Engine engine) {
 #endif
     metadata_["surface"] = surface;
     metadata_["explicit_groundwater"] = gw;
+    discoverBoundaries(engine);
+}
+
+void OpenSWMMEngineComponent::discoverBoundaries(SWMM_Engine engine) {
+#ifdef OPENSWMM_HAS_2D
+    auto& surface = metadata_["surface"];
+    auto& gw = metadata_["explicit_groundwater"];
+    if (!surface["cells"].empty()) {
+        // Materialize authored edge slots only; this does not initialize the solver,
+        // scale the mesh, resolve runtime owners or advance the inspection handle.
+        check(engine, swmm_2d_prepare_for_edit(engine));
+        const double scale = surface.at("source_scale_to_m");
+        for (const auto& cell : surface["cells"]) {
+            const int index = cell.at("index");
+            const int nv = cell.at("vertices").size();
+            for (int edge = 0; edge < nv; ++edge) {
+                int exterior = 0;
+                check(engine, swmm_2d_edge_is_exterior(engine, index, edge, &exterior));
+                if (!exterior)
+                    continue;
+                int type = 0;
+                check(engine, swmm_2d_get_edge_bc_type(engine, index, edge, &type));
+                static constexpr const char* types[] = {"WALL", "NORMAL_FLOW", "SPECIFIED_STAGE",
+                                                        "SPECIFIED_FLOW", "RATING_CURVE"};
+                if (type < SWMM_2D_BC_WALL || type > SWMM_2D_BC_RATING_CURVE)
+                    throw std::runtime_error("Unknown surface boundary type");
+                Json row = {{"cell", index}, {"edge", edge}, {"type", types[type]}};
+                double value = 0;
+                if (type == SWMM_2D_BC_SPECIFIED_STAGE) {
+                    check(engine, swmm_2d_get_edge_bc_head(engine, index, edge, &value));
+                    const auto series = readText([&](char* b, int n) {
+                        check(engine, swmm_2d_get_edge_bc_tseries_name(engine, index, edge, b, n));
+                    });
+                    row["timeseries"] = series;
+                    if (series.empty())
+                        row["head_m"] = value * scale;
+                    else
+                        row["timeseries_units"] = metadata_["spatial"]["project_length_units"];
+                } else if (type == SWMM_2D_BC_SPECIFIED_FLOW) {
+                    check(engine, swmm_2d_get_edge_bc_flow(engine, index, edge, &value));
+                    const auto series = readText([&](char* b, int n) {
+                        check(engine,
+                              swmm_2d_get_edge_bc_flow_tseries_name(engine, index, edge, b, n));
+                    });
+                    row["timeseries"] = series;
+                    row["units"] = metadata_["flow_units"].get<std::string>() + "/m";
+                    if (series.empty())
+                        row["flow_native"] = value;
+                } else if (type == SWMM_2D_BC_NORMAL_FLOW) {
+                    check(engine, swmm_2d_get_edge_bc_slope(engine, index, edge, &value));
+                    row["slope"] = value;
+                } else if (type == SWMM_2D_BC_RATING_CURVE) {
+                    row["stage_units"] = metadata_["spatial"]["project_length_units"];
+                    row["flow_units"] = metadata_["flow_units"].get<std::string>() + "/m";
+                    row["rating_curve"] = readText([&](char* b, int n) {
+                        check(engine,
+                              swmm_2d_get_edge_bc_rating_curve_name(engine, index, edge, b, n));
+                    });
+                }
+                surface["boundaries"].push_back(std::move(row));
+            }
+        }
+    }
+    int count = 0;
+    check(engine, swmm_2d_boundary_quality_count(engine, &count));
+    for (int i = 0; i < count; ++i) {
+        int cell = -1, edge = -1;
+        double value = 0;
+        const auto species = readText([&](char* b, int n) {
+            check(engine, swmm_2d_get_boundary_quality(engine, i, &cell, &edge, b, n, &value));
+        });
+        surface["boundary_quality"].push_back({{"cell", cell},
+                                               {"edge", edge},
+                                               {"species", species},
+                                               {"concentration_native", value}});
+    }
+    for (int i = 0; i < swmm_gw2d_boundary_count(engine); ++i) {
+        SWMM_GwBoundary row{};
+        std::vector<char> series(256);
+        for (;;) {
+            const int code = swmm_gw2d_boundary_get(engine, i, &row, series.data(),
+                                                    static_cast<int>(series.size()));
+            if (code == SWMM_ERR_BUFSIZE) {
+                series.resize(series.size() * 2);
+                continue;
+            }
+            check(engine, code);
+            break;
+        }
+        const bool head = row.kind == SWMM_GW2D_BOUNDARY_HEAD;
+        gw["boundaries"].push_back(
+            {{"cell", row.cell},
+             {"edge", row.edge},
+             {"type", head ? "HEAD" : "FLOW"},
+             {"value", row.value},
+             {"units", head ? metadata_["spatial"]["project_length_units"] : Json("m3/s")},
+             {"timeseries", series.data()}});
+    }
+    for (int i = 0; i < swmm_gw_boundary_quality_count(engine); ++i) {
+        int cell = -1, edge = -1;
+        double value = 0;
+        char kind[16]{};
+        const auto species = readText([&](char* b, int n) {
+            check(engine, swmm_gw_boundary_quality_get(engine, i, &cell, &edge, b, n, kind,
+                                                       sizeof(kind), &value, nullptr, 0));
+        });
+        const auto series = readText([&](char* b, int n) {
+            check(engine, swmm_gw_boundary_quality_get(engine, i, nullptr, nullptr, nullptr, 0,
+                                                       nullptr, 0, nullptr, b, n));
+        });
+        gw["boundary_quality"].push_back({{"cell", cell},
+                                          {"edge", edge},
+                                          {"species", species},
+                                          {"kind", kind},
+                                          {"value_native", value},
+                                          {"timeseries", series}});
+    }
+    for (int i = 0; i < swmm_gw_source_count(engine); ++i) {
+        int scope = 0, cell = -1, xy = 0;
+        double flow = 0, scale = 1, x = 0, y = 0;
+        const auto name = readText([&](char* b, int n) {
+            check(engine, swmm_gw_source_get(engine, i, b, n, &scope, nullptr, 0, &cell, &flow,
+                                             nullptr, 0));
+        });
+        const auto tag = readText([&](char* b, int n) {
+            check(engine, swmm_gw_source_get(engine, i, nullptr, 0, nullptr, b, n, nullptr, nullptr,
+                                             nullptr, 0));
+        });
+        const auto series = readText([&](char* b, int n) {
+            check(engine, swmm_gw_source_get(engine, i, nullptr, 0, nullptr, nullptr, 0, nullptr,
+                                             nullptr, b, n));
+        });
+        check(engine, swmm_gw_source_scale_get(engine, i, &scale));
+        check(engine, swmm_gw_source_xy_get(engine, i, &xy, &x, &y));
+        Json source = {{"name", name},
+                       {"scope", scope == SWMM_GW2D_SCOPE_CELL  ? "CELL"
+                                 : scope == SWMM_GW2D_SCOPE_TAG ? "TAG"
+                                                                : "GLOBAL"},
+                       {"cell", scope == SWMM_GW2D_SCOPE_CELL ? Json(cell) : Json(nullptr)},
+                       {"tag", tag},
+                       {"coordinates", xy ? Json{x, y} : Json(nullptr)},
+                       {"flow_m3_s", flow},
+                       {"flow_timeseries", series},
+                       {"scale", scale},
+                       {"species_terms", Json::array()}};
+        for (int term = 0; term < swmm_gw_source_species_count(engine, i); ++term) {
+            double value = 0;
+            char kind[16]{};
+            const auto species = readText([&](char* b, int n) {
+                check(engine, swmm_gw_source_species_get(engine, i, term, b, n, kind, sizeof(kind),
+                                                         &value, nullptr, 0));
+            });
+            const auto timeseries = readText([&](char* b, int n) {
+                check(engine, swmm_gw_source_species_get(engine, i, term, nullptr, 0, nullptr, 0,
+                                                         nullptr, b, n));
+            });
+            source["species_terms"].push_back({{"species", species},
+                                               {"kind", kind},
+                                               {"value_native", value},
+                                               {"timeseries", timeseries}});
+        }
+        gw["sources"].push_back(std::move(source));
+    }
+#else
+    (void)engine;
+#endif
 }
 
 void OpenSWMMEngineComponent::validateConnections() {
     receiver_ = nullptr;
+    if (material_)
+        material_->validate();
+    if (split_)
+        split_->validate();
     if (outfalls_.empty())
         return;
     std::vector<Output*> ports;
@@ -1472,6 +2284,8 @@ void OpenSWMMEngineComponent::recordNativeBoundary(double end, int code) const {
                                                                      {"outfalls", rows}});
 }
 
+#include "MaterialGroupRecovery.inc"
+
 class OpenSWMMEngineInfo final : public Identity, public HC::IModelComponentInfo {
 public:
     /**
@@ -1481,7 +2295,7 @@ public:
      */
     OpenSWMMEngineInfo() : Identity("org.hydrocouple.openswmm.engine", "OpenSWMM engine") {
         setDescription(
-            "SDK-free native engine with configured metadata and typed external-outfall exports. Initial CPU 1D profile; spatial execution/restart remain separate qualifications.");
+            "SDK-free native engine with configured metadata, CPU 1D, CPU surface-water and bounded MESH groundwater profiles, and typed 1D external-outfall exports. Independent split_network and integrated2d roles support the serial CPU node/surface water phase contract.");
     }
     /**
      * @brief Read declared component-factory libraryFilePath metadata.
@@ -1548,11 +2362,11 @@ public:
     std::string email() const override { return {}; }
     /**
      * @brief Read declared component-factory version metadata.
-     * @return Declared6.0.0-alpha.4 component version string, not a runtime engine query.
+     * @return The engine version the module was built from, not a runtime engine query.
      * @note Copies may allocate; no component creation, file access, physical/clock or registry
      * mutation.
      */
-    std::string version() const override { return "6.0.0-alpha.4"; }
+    std::string version() const override { return OPENSWMM_VERSION_FULL; }
     /**
      * @brief Read declared component-factory tags metadata.
      * @return Owning set of declared discovery tags:
@@ -1588,3 +2402,7 @@ private:
 }
 }
 HYDROCOUPLE_DECLARE_COMPONENT(openswmm::couplers::OpenSWMMEngineInfo)
+extern "C" HYDROCOUPLE_COMPONENT_EXPORT const OpenSWMM_MaterialRecoveryV1*
+openswmm_component_material_recovery(uint32_t version, size_t caller_size) {
+    return openswmm::couplers::MaterialGroupRecovery::service(version, caller_size);
+}

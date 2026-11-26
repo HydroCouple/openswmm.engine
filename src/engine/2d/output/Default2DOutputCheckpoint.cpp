@@ -11,6 +11,7 @@
  */
 
 #ifdef OPENSWMM_HAS_2D
+#include "../../core/Constants.hpp"
 #include "Default2DOutputPlugin.hpp"
 #include "../subsurface/SourceResultHistory.hpp"
 #include "../../core/CompletedSourceArchive.hpp"
@@ -390,6 +391,8 @@ struct Default2DOutputPlugin::PreparedCheckpoint {
     std::vector<std::pair<hid_t*, hid_t>> datasets;
     hsize_t steps = 0, beds = 0, layers = 0;
     hsize_t gw_species = 0, gw_transport_layers = 0, gw_boundaries = 0;
+    hsize_t species = 0;
+    std::vector<int> species_rows;
     double next_due = -1;
     bool groundwater = false;
     bool heat = false;
@@ -464,9 +467,23 @@ void Default2DOutputPlugin::validateCheckpoint(hid_t file, const SimulationConte
                                                double next_report_ms,
                                                const SimulationSnapshot& snap, hsize_t steps,
                                                double next_due, bool groundwater) const {
-    require(
-        checkpoint_fresh_ && !checkpoint_header_.empty() && n_species_ == 0 && n_buildup_ == 0,
-        "Mesh checkpoint requires its prepared writer without surface species or buildup output.");
+    require(checkpoint_fresh_ && !checkpoint_header_.empty() && n_buildup_ == 0 &&
+                (checkpoint_material_ || n_species_ == 0),
+            "Mesh checkpoint requires its prepared writer and qualified species profile.");
+    if (checkpoint_material_) {
+        const auto unit =
+            ctx.pollutants.units.empty() ? -1 : static_cast<int>(ctx.pollutants.units[0]);
+        const char* units[] = {"MG/L", "UG/L", "#/L"};
+        require(
+            ctx.n_pollutants() == 1 && unit >= 0 && unit < 3 && snap.surface_species_count == 1 &&
+                snap.surface_species_names &&
+                *snap.surface_species_names == ctx.pollutant_names.names() &&
+                snap.surface_species_units &&
+                *snap.surface_species_units == std::vector<std::string>{units[unit]} &&
+                snap.surface_species_conc.size() == n_faces_ && snap.surface_buildup_count == 0 &&
+                want(report2d::SPECIES),
+            "Material mesh checkpoint requires its named pollutant concentration and declared unit.");
+    }
     Default2DOutputPlugin reference("");
     reference.file_id_ = openImage(checkpoint_header_);
     reference.n_faces_ = n_faces_;
@@ -474,6 +491,21 @@ void Default2DOutputPlugin::validateCheckpoint(hid_t file, const SimulationConte
     reference.storage_type_ = storage_type_;
     reference.compression_ = compression_;
     reference.native_species_units_ = native_species_units_;
+    reference.species_filter_ = species_filter_;
+    if (checkpoint_material_) {
+        reference.createSpeciesDatasets(snap);
+        require(reference.n_species_ == 1 && reference.ds_face_species_conc_ >= 0 &&
+                    reference.species_rows_ == std::vector<int>{0},
+                "Material mesh checkpoint cannot omit its pollutant row.");
+        if (steps == 0) {
+            H5Dclose(reference.ds_face_species_conc_);
+            reference.ds_face_species_conc_ = H5I_INVALID_HID;
+            require(H5Ldelete(reference.file_id_, "Mesh2_face_species_conc", H5P_DEFAULT) >= 0,
+                    "Cannot validate initial material mesh schema.");
+            reference.n_species_ = 0;
+            reference.species_rows_.clear();
+        }
+    }
     require(groundwater == (steps > 0 && want(report2d::GROUNDWATER) && snap.gw2d_active),
             "Mesh checkpoint groundwater presence differs.");
     if (groundwater)
@@ -497,6 +529,13 @@ void Default2DOutputPlugin::validateCheckpoint(hid_t file, const SimulationConte
         attributes(a.id, b.id);
         auto dims = shape(a.id), maximum = shape(a.id, true);
         const bool series = !maximum.empty() && maximum[0] == H5S_UNLIMITED;
+        // Whole-run statistics are rewritten every report, like the maxima, and hold NaN
+        // where a cell has no sample.
+        static const std::set<std::string> runStatistics{
+            "Mesh2_face_max_head", "Mesh2_face_min_head",       "Mesh2_face_mean_depth",
+            "Mesh2_face_mean_vx",  "Mesh2_face_mean_vy",        "Mesh2_face_peak_vx",
+            "Mesh2_face_peak_vy",  "Mesh2_face_time_max_depth", "Mesh2_face_time_max_velocity"};
+        const bool runStatistic = runStatistics.count(name) != 0;
         if (series)
             dims[0] = steps;
         require(dims == shape(b.id) && maximum == shape(b.id, true),
@@ -540,6 +579,10 @@ void Default2DOutputPlugin::validateCheckpoint(hid_t file, const SimulationConte
             markMissing(snap.thermal2d_bed_species_exchange);
         else if (name == "Mesh2_face_soil_temperature")
             markMissing(snap.thermal2d_ground_temperature);
+        else if (name == "Mesh2_face_frozen_fraction")
+            markMissing(snap.surface_frozen_fraction);
+        else if (name == "Mesh2_face_frozen_ground_temperature")
+            markMissing(snap.surface_frozen_ground_temperature);
         else if (name == "Mesh2_face_soil_energy")
             markMissing(snap.thermal2d_ground_energy);
         else if (name == "Mesh2_face_soil_heat_capacity")
@@ -562,14 +605,20 @@ void Default2DOutputPlugin::validateCheckpoint(hid_t file, const SimulationConte
         // snapshot. NaN is the missing marker; infinity is still invalid.
         else if (name == "Mesh2_face_gw_infil_capacity" || name == "Mesh2_face_gw_infil_refresh" ||
                  name == "Mesh2_face_et_stress" || name == "Mesh2_face_vx" ||
-                 name == "Mesh2_face_vy" || name == "Mesh2_face_max_velocity")
+                 name == "Mesh2_face_vy" || name == "Mesh2_face_max_velocity" || runStatistic)
             missing.assign(n_faces_, 1);
         if (H5Tget_class(bt.id) == H5T_FLOAT || H5Tget_class(bt.id) == H5T_INTEGER)
-            visitNumbers(b.id, {}, missing);
+            visitNumbers(
+                b.id,
+                name == "Mesh2_face_species_conc" ? std::function<void(double)>{[](double value) {
+                    require(value >= 0, "Negative material mesh checkpoint concentration.");
+                }}
+                                                  : std::function<void(double)>{},
+                missing);
         else
             require(H5Tget_class(bt.id) == H5T_STRING && !series,
                     "Unsupported mesh checkpoint dataset type.");
-        if (!series && name.find("Mesh2_face_max_") != 0)
+        if (!series && name.find("Mesh2_face_max_") != 0 && !runStatistic)
             require(raw(a.id, false) == raw(b.id, false),
                     "Mesh checkpoint static geometry or aquifer identity differs.");
     }
@@ -591,7 +640,9 @@ void Default2DOutputPlugin::validateCheckpoint(hid_t file, const SimulationConte
             upper = mid;
     }
     const double ratio =
-        report_2d_step_days_ > 0 ? report_2d_step_days_ * 86400 / ctx.options.report_step : 1;
+        report_2d_step_days_ > 0
+            ? report_2d_step_days_ * constants::SEC_PER_DAY_INT / ctx.options.report_step
+            : 1;
     require(std::isfinite(ratio) && ratio >= 1 && ratio <= std::numeric_limits<int>::max(),
             "Invalid mesh reporting interval.");
     const int stride = static_cast<int>(std::round(ratio));
@@ -639,7 +690,7 @@ std::string Default2DOutputPlugin::checkpointBytes(const SimulationContext& ctx,
     auto prefix = fileBytes();
     validateCheckpoint(file_id_, ctx, next_report_ms, snap, n_steps_, next_due_days_, gw_created_);
     detail::CompletedSourceArchive out;
-    uint32_t version = 1;
+    uint32_t version = checkpoint_material_ ? 2 : 1;
     auto step = report_2d_step_days_;
     out(version, step, n_steps_, next_due_days_, gw_created_, prefix);
     return out.bytes();
@@ -683,8 +734,8 @@ std::shared_ptr<Default2DOutputPlugin::PreparedCheckpoint> Default2DOutputPlugin
     auto result = std::make_shared<PreparedCheckpoint>();
     in(version, step, result->steps, result->next_due, result->groundwater, prefix);
     in.finish();
-    require(version == 1 && step == report_2d_step_days_ && !prefix.empty() &&
-                prefix.size() <= maxBytes,
+    require(version == (checkpoint_material_ ? 2u : 1u) && step == report_2d_step_days_ &&
+                !prefix.empty() && prefix.size() <= maxBytes,
             "Mesh checkpoint format or reporting interval differs.");
     const auto path = io::utf8_path(h5_path_);
     static std::atomic<unsigned long long> serial{0};
@@ -745,6 +796,15 @@ void Default2DOutputPlugin::resolveCheckpointDatasets(PreparedCheckpoint& result
     reference.storage_type_ = storage_type_;
     reference.compression_ = compression_;
     reference.native_species_units_ = native_species_units_;
+    reference.species_filter_ = species_filter_;
+    if (checkpoint_material_ && result.steps > 0) {
+        reference.createSpeciesDatasets(snap);
+        require(reference.n_species_ == 1 && reference.ds_face_species_conc_ >= 0 &&
+                    reference.species_rows_ == std::vector<int>{0},
+                "Cannot reopen material pollutant schema.");
+    }
+    result.species = reference.n_species_;
+    result.species_rows = std::move(reference.species_rows_);
     if (result.groundwater)
         reference.createGroundwaterDatasets(snap);
     if (result.steps > 0)
@@ -922,6 +982,8 @@ void Default2DOutputPlugin::adoptCheckpoint(PreparedCheckpoint& prepared) noexce
         prepared.file_copy->retain();
     prepared.staging.clear();
     n_steps_ = prepared.steps;
+    n_species_ = prepared.species;
+    species_rows_ = std::move(prepared.species_rows);
     next_due_days_ = prepared.next_due;
     gw_created_ = prepared.groundwater;
     n_gw_beds_ = prepared.beds;

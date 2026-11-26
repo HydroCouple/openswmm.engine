@@ -32,6 +32,7 @@
 #include <openswmm/engine/openswmm_hotstart.h>
 #include "core/CompletedSourceArchive.hpp"
 #include "core/SWMMEngine.hpp"
+#include "2d/subsurface/SigmaColumn.hpp"
 #include "2d/SurfaceRouter2D.hpp"
 #include "2d/subsurface/LidNodeExchange.hpp"
 #include "2d/subsurface/CommonSourceStage.hpp"
@@ -117,7 +118,7 @@ struct Model {
                "[JUNCTIONS]\nJ1 -2 4 0 0 0\n[OUTFALLS]\nO1 -2.5 FREE NO\n"
                "[CONDUITS]\nC1 J1 O1 30 .013 0 0 0\n[XSECTIONS]\nC1 RECT_OPEN 1 2 0 0 1\n"
                "[COORDINATES]\nJ1 40 0\nO1 70 0\n"
-               "[2D_OPTIONS]\nREPORT_2D NO\nMAX_TIMESTEP 5\nLTS_TIERS 1\nEVAPORATION NO\nINFILTRATION NO\n"
+               "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nREPORT_2D NO\nMAX_TIMESTEP 5\nLTS_TIERS 1\nEVAPORATION NO\nINFILTRATION NO\n"
                "[2D_VERTICES]\n0 0 0\n10 0 0\n10 10 0\n0 10 0\n"
                "[2D_TRIANGLES]\n0 1 2 .03 .1 channel:test\n0 2 3 .03 .1 floodplain\n"
                "[2D_AQUIFER_OPTIONS]\nNODE_ENROLMENT ROWS\nGW_ET NONE\nM_LAYERS 4\nCLOSURE "
@@ -302,7 +303,7 @@ TEST(GroundHeat, MeshRichardsLidSharesReciprocalHeatWithItsGroundColumn) {
         << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING DYNWAVE\nHEAT_TRANSPORT YES\n"
            "START_DATE 01/01/2026\nEND_DATE 01/01/2026\nEND_TIME 00:10:00\nROUTING_STEP 5\nREPORT_STEP 00:01:00\n"
            "[STORAGE]\nS -2 2 1 FUNCTIONAL 0 0 100 0 0\n"
-           "[COORDINATES]\nS 1 3\n[2D_OPTIONS]\nREPORT_2D NO\nMAX_TIMESTEP 5\nLTS_TIERS 1\nEVAPORATION NO\nINFILTRATION NO\n"
+           "[COORDINATES]\nS 1 3\n[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nREPORT_2D NO\nMAX_TIMESTEP 5\nLTS_TIERS 1\nEVAPORATION NO\nINFILTRATION NO\n"
            "[2D_VERTICES]\n0 0 0\n10 0 0\n10 10 0\n[2D_TRIANGLES]\n0 1 2 .03 .1 floodplain\n"
            "[2D_AQUIFER_OPTIONS]\nNODE_ENROLMENT ROWS\nGW_ET NONE\nM_LAYERS 4\nCLOSURE CLOSED_FORM\n"
            "[2D_AQUIFER]\n* 36 1 .45 .1 2 HG0 .5\n[2D_AQUIFER_NODE]\nS 1 KC 3600 DC .1 AREA 1\n"
@@ -410,7 +411,7 @@ TEST(GroundHeat, MeshRichardsLidAcceptedWaterMovesItsProducerSensibleHeat) {
         << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING DYNWAVE\nHEAT_TRANSPORT YES\n"
            "START_DATE 01/01/2026\nEND_DATE 01/01/2026\nEND_TIME 00:10:00\nROUTING_STEP 5\nREPORT_STEP 00:01:00\n"
            "[STORAGE]\nS -2 2 1 FUNCTIONAL 0 0 100 0 0\n[COORDINATES]\nS 1 3\n"
-           "[2D_OPTIONS]\nREPORT_2D NO\nMAX_TIMESTEP 5\nLTS_TIERS 1\nEVAPORATION NO\nINFILTRATION NO\n"
+           "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nREPORT_2D NO\nMAX_TIMESTEP 5\nLTS_TIERS 1\nEVAPORATION NO\nINFILTRATION NO\n"
            "[2D_VERTICES]\n0 0 0\n10 0 0\n10 10 0\n[2D_TRIANGLES]\n0 1 2 .03 .1 floodplain\n"
            "[2D_AQUIFER_OPTIONS]\nNODE_ENROLMENT ROWS\nGW_ET NONE\nM_LAYERS 4\nCLOSURE CLOSED_FORM\n"
            "[2D_AQUIFER]\n* 36 1 .45 .1 2 HG0 .5\n[2D_AQUIFER_NODE]\nS 1 KC 3600 DC .1 AREA 1\n"
@@ -549,7 +550,7 @@ TEST(GroundHeat, MeshRichardsBottomReceiptUsesSequentialDonorEnergy) {
         << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING DYNWAVE\nHEAT_TRANSPORT YES\n"
            "START_DATE 01/01/2026\nEND_DATE 01/01/2026\nEND_TIME 00:10:00\nROUTING_STEP 5\nREPORT_STEP 00:01:00\n"
            "[STORAGE]\nS -2 2 1 FUNCTIONAL 0 0 100 0 0\n[COORDINATES]\nS 1 3\n"
-           "[2D_OPTIONS]\nREPORT_2D NO\nMAX_TIMESTEP 5\nLTS_TIERS 1\nEVAPORATION NO\nINFILTRATION NO\n"
+           "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nREPORT_2D NO\nMAX_TIMESTEP 5\nLTS_TIERS 1\nEVAPORATION NO\nINFILTRATION NO\n"
            "[2D_VERTICES]\n0 0 0\n10 0 0\n10 10 0\n[2D_TRIANGLES]\n0 1 2 .03 .1 floodplain\n"
            "[2D_AQUIFER_OPTIONS]\nNODE_ENROLMENT ROWS\nGW_ET NONE\nM_LAYERS 4\nCLOSURE CLOSED_FORM\n"
            "[2D_AQUIFER]\n* 36 1 .45 .1 2 HG0 .5\n[2D_AQUIFER_NODE]\nS 1 KC 3600 DC .1 AREA 1\n"
@@ -754,7 +755,7 @@ TEST(GroundHeat, DryGroundColumnsAdvanceOnlyTheUnprocessedRouterInterval) {
 }
 TEST(GroundHeat, GroundColumnConductionRunsWithoutSurfaceTemperatureTransport) {
     Model model("ground-column-without-surface-temperature", "CLOSED_FORM", .5, false,
-                "[2D_OPTIONS]\nTRANSPORT_TEMPERATURE NO\n");
+                "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nTRANSPORT_TEMPERATURE NO\n");
     ASSERT_NE(model.e, nullptr);
     for (const auto& pair : {std::pair{"HEAT_MODEL", "COUPLED"},
                              {"BED_HEAT_MODEL", "GROUND_COLUMN"},
@@ -838,7 +839,8 @@ TEST(GroundHeat, GroundPorewaterNodeReversalPreservesGrossMassAndAgeReceipts) {
     nodes.resize(2);
     const double head = gw.state().z_bed[0] + gw.state().hg[0],
                  length = m.router().options().len_1d_to_2d;
-    nodes.invert_elev[0] = (head + .25) / length;
+    nodes.invert_elev[0] = (head - .25) / length;
+    nodes.depth[0] = .5 / length;
     nodes.volume[0] = 100;
     std::vector<double> concentrations(2 * tr.n_species, 0);
     concentrations[dye] = 20;
@@ -850,7 +852,7 @@ TEST(GroundHeat, GroundPorewaterNodeReversalPreservesGrossMassAndAgeReceipts) {
     gw.sampleNodeExchange(&nodes, .5);
     const double incoming = -gw.nodeExchangeVolumes()[0];
     ASSERT_GT(incoming, 0);
-    nodes.invert_elev[0] = (head - .25) / length;
+    nodes.depth[0] = 0;
     gw.sampleNodeExchange(&nodes, .5);
     EXPECT_NEAR(gw.nodeExchangeVolumes()[0], 0, 1e-12);
     gw.fireGwCells(0, 1, m.router().state(), 0);
@@ -1180,12 +1182,27 @@ TEST(GroundHeat, PhysicalRechargeUsesTheAcceptedFixedGridVerticalHeatReceipt) {
         auto& gw = m.router().subsurface();
         auto& tr = gw.transport();
         ASSERT_TRUE(gw.heat().active());
-        // Put the closed-form unsaturated store away from equilibrium so its
-        // physical Darcy recharge is nonzero; align the thermal moisture while
+        // Put the unsaturated store above equilibrium (RUSSO, 0.5 m: 0.2204 m
+        // hydrostatic, 0.225 m full) so its physical recharge drains downward
+        // and is nonzero; with GW_ET NONE a drier store would not move. The
+        // capillary SIGMA column holds its hydrostatic seed at rest, so each
+        // layer goes halfway from its seed to saturation: wetter than rest
+        // everywhere, and not saturated (a saturated column has no specific
+        // yield to place the table by). Align the thermal moisture while
         // retaining the initialized layer temperatures.
-        if (std::string(closure) == "CLOSED_FORM")
-            for (int i = 0; i < gw.state().n_cells; ++i) {
-                gw.state().hu[std::size_t(i)] = .1;
+        {
+            auto& s = gw.state();
+            for (int i = 0; i < s.n_cells; ++i) {
+                if (std::string(closure) == "CLOSED_FORM") {
+                    s.hu[std::size_t(i)] = .224;
+                } else {
+                    for (int j = 0; j < s.m_layers; ++j) {
+                        auto& theta = s.theta_sigma[std::size_t(j) * s.n_cells + i];
+                        theta = .5 * (theta + s.theta_s[i]);
+                    }
+                    s.hu[i] = openswmm::twoD::sigma::columnStorage(&s.theta_sigma[i], s.m_layers,
+                                                                   s.n_cells, s.zs[i] - s.hg[i]);
+                }
                 auto& cell = gw.heat().cells[std::size_t(i)];
                 auto& column = cell.column;
                 std::vector<double> temperature(column.energy.size()), moisture;
@@ -1200,8 +1217,8 @@ TEST(GroundHeat, PhysicalRechargeUsesTheAcceptedFixedGridVerticalHeatReceipt) {
                     column.energy[j] = column.capacity[j] * temperature[j];
                 gw.heat().refreshView(i, tr);
             }
-        if (std::string(closure) == "CLOSED_FORM")
-            gw.state().led_init_storage = gw.state().led_final_storage = gw.state().storage();
+        }
+        gw.state().led_init_storage = gw.state().led_final_storage = gw.state().storage();
         const double initial_energy = energy(gw.heat());
         std::vector<openswmm::twoD::PorousHeatColumn> expected;
         expected.reserve(gw.heat().cells.size());
@@ -1764,7 +1781,7 @@ TEST(GroundHeat, SkewedHeterogeneousFaceCarriesAdvectionAndDispersiveHeatConserv
            "[JUNCTIONS]\nJ1 -2 4 0 0 0\n[OUTFALLS]\nO1 -2.5 FREE NO\n"
            "[CONDUITS]\nC1 J1 O1 30 .013 0 0 0\n[XSECTIONS]\nC1 RECT_OPEN 1 2 0 0 1\n"
            "[COORDINATES]\nJ1 40 0\nO1 70 0\n"
-           "[2D_OPTIONS]\nREPORT_2D NO\nMAX_TIMESTEP 5\nLTS_TIERS 1\nEVAPORATION NO\nINFILTRATION NO\n"
+           "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nREPORT_2D NO\nMAX_TIMESTEP 5\nLTS_TIERS 1\nEVAPORATION NO\nINFILTRATION NO\n"
            "[2D_VERTICES]\n0 0 0\n10 0 0\n12 10 0\n2 10 0\n20 2 0\n22 12 0\n"
            "[2D_QUADS]\n0 1 2 3 .03 left\n1 4 5 2 .03 right\n"
            "[2D_AQUIFER_OPTIONS]\nNODE_ENROLMENT ROWS\nGW_ET NONE\nM_LAYERS 4\nCLOSURE CLOSED_FORM\n"
@@ -1791,8 +1808,8 @@ TEST(GroundHeat, SkewedHeterogeneousFaceCarriesAdvectionAndDispersiveHeatConserv
     ASSERT_EQ(edges.ne, 1);
     ASSERT_EQ(edges.cL[0], 0);
     ASSERT_EQ(edges.cR[0], 1);
-    EXPECT_GT(std::abs(mesh.edge_dist_c[std::size_t(edges.slotL[0])] -
-                       mesh.edge_dist_c[std::size_t(edges.slotR[0])]),
+    EXPECT_GT(std::abs(mesh.edge_dist_c(std::size_t(edges.slotL[0])) -
+                       mesh.edge_dist_c(std::size_t(edges.slotR[0]))),
               .01);
     const double centroid_distance =
         std::hypot(mesh.tri_cx[0] - mesh.tri_cx[1], mesh.tri_cy[0] - mesh.tri_cy[1]);
@@ -1934,7 +1951,7 @@ TEST(GroundHeat, LateralGroundwaterThermalAdvectionIsInvariantUnderUniformSpatia
                "[JUNCTIONS]\nJ1 -2 4 0 0 0\n[OUTFALLS]\nO1 -2.5 FREE NO\n"
                "[CONDUITS]\nC1 J1 O1 30 .013 0 0 0\n[XSECTIONS]\nC1 RECT_OPEN 1 2 0 0 1\n"
                "[COORDINATES]\nJ1 40 0\nO1 70 0\n"
-               "[2D_OPTIONS]\nREPORT_2D NO\nMAX_TIMESTEP 5\nLTS_TIERS 1\nEVAPORATION NO\nINFILTRATION NO\n"
+               "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nREPORT_2D NO\nMAX_TIMESTEP 5\nLTS_TIERS 1\nEVAPORATION NO\nINFILTRATION NO\n"
                "[2D_VERTICES]\n";
         if (refined)
             input
@@ -2230,8 +2247,8 @@ TEST(GroundHeat, LateralConductionUsesHeterogeneousCellMaterialsAndClosesEnergy)
         const double height = std::min(high, table) - low;
         if (height > 0) {
             const double resistance =
-                mesh.edge_dist_c[std::size_t(left_slot)] / left.conductivity[std::size_t(j)] +
-                mesh.edge_dist_c[std::size_t(right_slot)] / right.conductivity[std::size_t(k)];
+                mesh.edge_dist_c(std::size_t(left_slot)) / left.conductivity[std::size_t(j)] +
+                mesh.edge_dist_c(std::size_t(right_slot)) / right.conductivity[std::size_t(k)];
             conductance += mesh.edge_length[std::size_t(left_slot)] * height / resistance;
         }
         if (left_bottom >= right_bottom)
@@ -2299,7 +2316,7 @@ TEST(GroundHeat, HeterogeneousLateralConductionConvergesAcrossSpatialAndTimeRefi
                "[JUNCTIONS]\nJ1 -2 4 0 0 0\n[OUTFALLS]\nO1 -2.5 FREE NO\n"
                "[CONDUITS]\nC1 J1 O1 30 .013 0 0 0\n[XSECTIONS]\nC1 RECT_OPEN 1 2 0 0 1\n"
                "[COORDINATES]\nJ1 40 0\nO1 70 0\n"
-               "[2D_OPTIONS]\nREPORT_2D NO\nMAX_TIMESTEP 5\nLTS_TIERS 1\nEVAPORATION NO\nINFILTRATION NO\n"
+               "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nREPORT_2D NO\nMAX_TIMESTEP 5\nLTS_TIERS 1\nEVAPORATION NO\nINFILTRATION NO\n"
                "[2D_VERTICES]\n";
         if (refined)
             input << "0 0 0\n10 0 0\n20 0 0\n0 5 0\n10 5 0\n20 5 0\n0 10 0\n10 10 0\n20 10 0\n"
@@ -2426,7 +2443,7 @@ TEST(GroundHeat, HeterogeneousLateralContactUsesBothSkewedCellNormalDistances) {
            "[JUNCTIONS]\nJ1 -2 4 0 0 0\n[OUTFALLS]\nO1 -2.5 FREE NO\n"
            "[CONDUITS]\nC1 J1 O1 30 .013 0 0 0\n[XSECTIONS]\nC1 RECT_OPEN 1 2 0 0 1\n"
            "[COORDINATES]\nJ1 40 0\nO1 70 0\n"
-           "[2D_OPTIONS]\nREPORT_2D NO\nMAX_TIMESTEP 5\nLTS_TIERS 1\nEVAPORATION NO\nINFILTRATION NO\n"
+           "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nREPORT_2D NO\nMAX_TIMESTEP 5\nLTS_TIERS 1\nEVAPORATION NO\nINFILTRATION NO\n"
            "[2D_VERTICES]\n0 0 0\n10 0 0\n12 10 0\n2 10 0\n20 2 0\n22 12 0\n"
            "[2D_QUADS]\n0 1 2 3 .03 left\n1 4 5 2 .03 right\n"
            "[2D_AQUIFER_OPTIONS]\nNODE_ENROLMENT ROWS\nGW_ET NONE\nM_LAYERS 4\nCLOSURE CLOSED_FORM\n"
@@ -2461,8 +2478,8 @@ TEST(GroundHeat, HeterogeneousLateralContactUsesBothSkewedCellNormalDistances) {
             right_slot = openswmm::twoD::kMaxCellVerts + edge;
     ASSERT_GE(left_slot, 0);
     ASSERT_GE(right_slot, 0);
-    EXPECT_GT(std::abs(mesh.edge_dist_c[std::size_t(left_slot)] -
-                       mesh.edge_dist_c[std::size_t(right_slot)]),
+    EXPECT_GT(std::abs(mesh.edge_dist_c(std::size_t(left_slot)) -
+                       mesh.edge_dist_c(std::size_t(right_slot))),
               .01);
 
     const double table =
@@ -2479,8 +2496,8 @@ TEST(GroundHeat, HeterogeneousLateralContactUsesBothSkewedCellNormalDistances) {
         const double height = std::min(high, table) - low;
         if (height > 0) {
             const double resistance =
-                mesh.edge_dist_c[std::size_t(left_slot)] / left.conductivity[std::size_t(j)] +
-                mesh.edge_dist_c[std::size_t(right_slot)] / right.conductivity[std::size_t(k)];
+                mesh.edge_dist_c(std::size_t(left_slot)) / left.conductivity[std::size_t(j)] +
+                mesh.edge_dist_c(std::size_t(right_slot)) / right.conductivity[std::size_t(k)];
             const double g = mesh.edge_length[std::size_t(left_slot)] * height / resistance;
             const double tl = left.energy[std::size_t(j)] / left.capacity[std::size_t(j)];
             const double tr = right.energy[std::size_t(k)] / right.capacity[std::size_t(k)];
@@ -3689,8 +3706,8 @@ TEST(GroundHeat, NodeFlowReversalKeepsGrossOutgoingHeatWhenAcceptedWaterNetsToZe
     nodes.resize(2);
     const double head = gw.state().z_bed[0] + gw.state().hg[0],
                  length = m.router().options().len_1d_to_2d;
-    nodes.invert_elev[0] = (head + .25) / length;
-    nodes.depth[0] = 0;
+    nodes.invert_elev[0] = (head - .25) / length;
+    nodes.depth[0] = .5 / length;
     nodes.volume[0] = 100;
     std::vector<double> concentrations(2 * tr.n_species, 0);
     concentrations[row] = 20;
@@ -3700,7 +3717,7 @@ TEST(GroundHeat, NodeFlowReversalKeepsGrossOutgoingHeatWhenAcceptedWaterNetsToZe
     gw.sampleNodeExchange(&nodes, .5);
     const double incoming = -gw.nodeExchangeVolumes()[0];
     ASSERT_GT(incoming, 0);
-    nodes.invert_elev[0] = (head - .25) / length;
+    nodes.depth[0] = 0;
     gw.sampleNodeExchange(&nodes, .5);
     ASSERT_NEAR(gw.nodeExchangeVolumes()[0], 0, 1e-12);
     gw.fireGwCells(0, 1, m.router().state(), 0);

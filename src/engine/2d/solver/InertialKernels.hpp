@@ -56,6 +56,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "../../core/Constants.hpp"
 #include "../data/MeshData.hpp"
 #include "../data/SolverOptions2D.hpp"
 #include "../mesh/VfrClosure.hpp"
@@ -74,7 +75,9 @@
 
 namespace openswmm::twoD::inertial {
 
-inline constexpr double kGravity = 9.80665; ///< matches the existing kernels
+/// The 2D solvers read constants::GRAVITY_SI under this name (one value,
+/// defined once in Constants.hpp).
+inline constexpr double kGravity = constants::GRAVITY_SI;
 
 /// Free-surface difference below which a face slope is numerical zero (m).
 /// Without it, the local-inertial q integrates even 1-ulp closure round-trip
@@ -95,7 +98,7 @@ inline constexpr double kEtaDeadband = 1.0e-12;
  * the face loop. Inputs are validated by the option parser/solver owner.
  */
 OPENSWMM_KERNEL_FN double momentumBlendFraction(double theta, double dt,
-                                                 double reference_step) noexcept {
+                                                double reference_step) noexcept {
     if (!(reference_step > 0.0))
         return 1.0 - theta;
     if (!(dt > 0.0) || theta == 1.0)
@@ -539,6 +542,28 @@ OPENSWMM_KERNEL_FN double inertialAdvection(double q_f, double unL, double hL, d
 OPENSWMM_KERNEL_FN double froudeCap(double q, double hf, double fr_max) noexcept {
     const double qcap = fr_max * hf * std::sqrt(kGravity * hf);
     return std::clamp(q, -qcap, qcap);
+}
+
+/**
+ * @brief Cell speed for the local-inertial CFL bound: |q⃗|/h, limited to fr_max·√(g·h).
+ *
+ * Face discharges already obey the Froude clamp at the face depth (froudeCap), but the cell
+ * speed divides the reconstructed discharge by the cell mean depth. A film cell beside deeper
+ * water then reports thousands of m/s, which collapses the global step without describing any
+ * water that moves that fast. The limit applies the same Froude bound at the cell depth.
+ *
+ * @param[in] qx Finite X unit-width discharge of the cell, m2/s.
+ * @param[in] qy Finite Y unit-width discharge of the cell, m2/s.
+ * @param[in] h Finite positive cell mean depth, m.
+ * @param[in] fr_max Finite nonnegative maximum Froude number.
+ * @return Cell speed in m/s, at most fr_max·√(g·h).
+ * @note Pure host/device arithmetic: no allocation, exceptions, retained pointers or model state
+ * mutation. Caller supplies finite valid physical inputs; no general validation.
+ */
+OPENSWMM_KERNEL_FN double cflCellSpeed(double qx, double qy, double h, double fr_max) noexcept {
+    const double speed = qMagnitude(qx, qy) / h;
+    const double cap = fr_max * std::sqrt(kGravity * h);
+    return (speed < cap) ? speed : cap;
 }
 
 /**

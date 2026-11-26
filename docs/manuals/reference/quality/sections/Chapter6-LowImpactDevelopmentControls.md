@@ -1104,6 +1104,15 @@ layer at a user-specified interval) is also present in
 `LIDSolver::batchPavementFlux()`, but its regeneration degree is
 currently only settable programmatically and defaults to zero.
 
+### 6.2.12 Frozen Ground
+
+When the subcatchment that holds a LID unit has a `[FROZEN_GROUND]` row, the
+unit takes that subcatchment's infiltration factor. The factor multiplies
+surface infiltration into the unit's soil layer, the permeability of a
+pavement layer and exfiltration from the storage layer to native soil, and is
+zero on fully frozen ground. The other layer fluxes of this section are
+unchanged. See @ref hydrology_ref_frozen_ground (Section 4.7.6).
+
 ## 6.3 LID Deployment
 
 Before discussing the computational steps used to solve the governing
@@ -1968,6 +1977,16 @@ Dynamic Wave routing with `QUALITY_SOLVER LEGACY`. Its retained-cell and
 shared mobile-water inventories are described in
 @ref hydraulics_ref_lid_storage_formulation. They do not imply independent
 saturated plug-flow reactors or separate ARD, MSX or heat layer reactors.
+Figure 6-12 shows the two inventories at one instant and the ports whose
+accepted transfers carry the mass described below.
+
+![Figure 6-12 A layered LID on a storage node](figures/png/hydraulics_ch2_lid_storage_node.png)
+
+**Figure 6-12 A layered LID on a storage node (synthetic, from the engine's cell,
+port and Richards rules and the Engine Manual's example stack): (a) layers,
+runtime cells, retained and mobile water below the mobile table h, three links
+and where reverse inflow goes; (b) Richards cells and face laws; (c) retention
+and (d) conductivity curves (in/hr) of the illustrative materials**
 
 ### 6.7.1 Accepted water transfers carry mass
 

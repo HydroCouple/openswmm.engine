@@ -46,6 +46,7 @@ from ._enums import (SurfaceForcingMode, ForcingPersist, SurfaceBoundaryType,
 
 from ._common cimport (_check, _read_engine_index_string, _TextBufs, _tb_open,
                        _tb_retry, _tb_str, _tb_close)
+from ._common cimport SWMM_Engine, SWMM_NodeCoupling2DParam, swmm_node_validate_2d_coupling, swmm_node_replace_2d_coupling
 from ._access import resolve_owner
 from ._exceptions import StaleObjectError, raise_for_code
 
@@ -361,6 +362,16 @@ cdef class Surface2D:
     # ====================================================================
     # Mesh definition - geometry
     # ====================================================================
+
+    def set_results_file(self, path: str) -> None:
+        """Bind a fresh absolute HDF5 destination on an executable OPENED model.
+
+        Creates no file. Start creates it exclusively; an existing destination
+        is refused. Metadata-only and initialized/running handles are refused.
+        Other output channels retain their configured destinations.
+        """
+        cdef bytes encoded = path.encode('utf-8')
+        _check(swmm_2d_set_results_file(self._h(), encoded))
 
     def prepare_for_edit(self) -> None:
         """Make the parsed 2D mesh editable without a full ``initialize()``.
@@ -679,6 +690,41 @@ cdef class Surface2D:
         """
         _check(swmm_2d_set_triangle_init_depth(self._h(), idx, depth))
 
+    def get_triangle_init_hgl(self, int idx) -> float:
+        """Return a cell's prescribed initial water-surface elevation.
+
+        The value is an absolute elevation in B{mesh length units} on the
+        vertex Z datum.
+
+        @param idx: Cell index (0-based; triangles then quads).
+        @type idx: int
+        @return: Prescribed elevation, or C{nan} when none is set and the
+            cell starts from its initial depth.
+        @rtype: float
+        @raise EngineError: If the C API call fails.
+        """
+        cdef double h
+        _check(swmm_2d_triangle_get_init_hgl(self._h(), idx, &h))
+        return h
+
+    def set_triangle_init_hgl(self, int idx, double hgl) -> None:
+        """Prescribe a cell's initial water-surface elevation.
+
+        An alternative to the initial depth: while set it overrides the
+        cell's C{INIT_DEPTH}. When the 2D surface initializes the elevation
+        is converted to water volume and clamped at the cell invert, so an
+        elevation at or below the bed starts the cell dry. Persisted in
+        C{[2D_INITIAL_HGL]} on save.
+
+        @param idx: Cell index (0-based; triangles then quads).
+        @type idx: int
+        @param hgl: Elevation in mesh length units on the vertex Z datum,
+            or C{nan} to clear the prescription.
+        @type hgl: float
+        @raise EngineError: If the C API rejects the value (infinite).
+        """
+        _check(swmm_2d_set_triangle_init_hgl(self._h(), idx, hgl))
+
     def get_triangle_init_velocity(self, int idx):
         """Return the C{(u, v)} initial velocity of a triangle.
 
@@ -961,6 +1007,39 @@ cdef class Surface2D:
     # Per-node coupling type ([2D_NODE_COUPLING]) — node data, valid with
     # or without a mesh
     # ====================================================================
+
+    cdef _coupling_record(self, int node_idx, int coupling_type, params, bint authored, bint validate):
+        cdef SWMM_Engine h
+        cdef int count
+        cdef SWMM_NodeCoupling2DParam* rows = NULL
+        with self._owner._operation():
+            encoded = [] if params is None else [(str(k).encode('utf-8'), str(v).encode('utf-8')) for k, v in params.items()]
+            if any(b'\0' in key or b'\0' in value for key, value in encoded):
+                raise ValueError("Coupling parameters cannot contain null bytes")
+            count = len(encoded)
+            if count:
+                rows = <SWMM_NodeCoupling2DParam*>calloc(count, sizeof(SWMM_NodeCoupling2DParam))
+                if rows == NULL:
+                    raise MemoryError()
+            try:
+                for i in range(count):
+                    rows[i].key = <bytes>encoded[i][0]
+                    rows[i].value = <bytes>encoded[i][1]
+                h = self._h()
+                if validate:
+                    _check(swmm_node_validate_2d_coupling(h, node_idx, authored, coupling_type, rows, count))
+                else:
+                    _check(swmm_node_replace_2d_coupling(h, node_idx, authored, coupling_type, rows, count))
+            finally:
+                free(rows)
+
+    def validate_node_coupling(self, int node_idx, int coupling_type, params=None, *, bint authored=True):
+        """Validate a complete node coupling row without mutation, before initialization."""
+        self._coupling_record(node_idx, coupling_type, params, authored, True)
+
+    def replace_node_coupling(self, int node_idx, int coupling_type, params=None, *, bint authored=True):
+        """Atomically replace a node coupling row; parameters use authored project units."""
+        self._coupling_record(node_idx, coupling_type, params, authored, False)
 
     def get_node_coupling_type(self, int node_idx):
         """Return a node's effective coupling type.
@@ -1691,6 +1770,17 @@ cdef class Surface2D:
         cdef int count = 0
         _check(swmm_2d_boundary_edge_count(self._h(), &count))
         return count
+
+    def edge_is_exterior(self, int cell, int edge) -> bool:
+        """Inspect a triangle or quad edge after ``prepare_for_edit()``.
+
+        Returns native endpoint-incidence classification without initializing
+        the solver. Invalid indices or unprepared storage raise EngineError.
+        This does not resolve neighbours or validate manifold topology.
+        """
+        cdef int exterior = 0
+        _check(swmm_2d_edge_is_exterior(self._h(), cell, edge, &exterior))
+        return bool(exterior)
 
     def get_edge_bc_type(self, int tri_idx, int edge):
         """Return the boundary condition type for a triangle edge.
@@ -2614,6 +2704,33 @@ cdef class Infiltration2DView:
                 err = swmm_infil2d_get_rate_bulk(eng, p, nt if nt > 0 else 1)
         _check(err)
         return np.asarray(out)[:nt]
+
+    def frozen_ground(self):
+        """Return the frozen-ground state of the mesh cells as three NumPy arrays.
+
+        ``(temperature, frozen_fraction, infiltration_factor)``: the ground slab temperature in
+        degrees Celsius, the frozen share of its freezable water (0 to 1) and the multiplier
+        applied to the cell's intake (0 to 1), one entry per triangle. A cell that no
+        ``[2D_FROZEN_GROUND]`` row covers reports 0, 0 and 1.
+
+        @rtype: tuple[np.ndarray, np.ndarray, np.ndarray]
+        @raise EngineError: If the C API call fails.
+        """
+        cdef int nt = 0
+        _check(swmm_2d_triangle_count(self._h(), &nt))
+        cdef double[::1] t = np.zeros(max(nt, 1), dtype=np.float64)
+        cdef double[::1] frozen = np.zeros(max(nt, 1), dtype=np.float64)
+        cdef double[::1] factor = np.ones(max(nt, 1), dtype=np.float64)
+        cdef double* pt = &t[0]
+        cdef double* pf = &frozen[0]
+        cdef double* po = &factor[0]
+        cdef void* eng = self._h()
+        cdef int err
+        with self._owner._operation(<uintptr_t>eng):
+            with nogil:
+                err = swmm_infil2d_get_frozen_ground_bulk(eng, pt, pf, po, nt if nt > 0 else 1)
+        _check(err)
+        return np.asarray(t)[:nt], np.asarray(frozen)[:nt], np.asarray(factor)[:nt]
 
     def cumulative(self):
         """Return the cumulative infiltrated depth per cell as a NumPy array.

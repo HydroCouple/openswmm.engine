@@ -57,7 +57,6 @@
 
 #include "../input/InputReader.hpp"
 #include "../core/SimulationContext.hpp"
-#include <sstream>
 #include "../input/Tokenizer.hpp"
 #ifdef OPENSWMM_HAS_2D
 #include "../2d/SurfaceRouter2D.hpp"
@@ -75,38 +74,40 @@ void DefaultInputPlugin::registerContextSections(SimulationContext& ctx) {
     const auto& io = ctx.twod_io;
     if (r) {
         twoD::register2DSections(r->mesh(), r->options(), r->pendingBCRows(),
-            r->pendingEdgeConveyanceRows(), r->pendingInitialQualityRows(),
-            r->pendingInitialBedQualityRows(), r->pendingBoundaryQualityRows(), registry_);
+                                 r->pendingEdgeConveyanceRows(), r->pendingInitialQualityRows(),
+                                 r->pendingInitialBedQualityRows(), r->pendingBoundaryQualityRows(),
+                                 registry_);
         twoD::registerGwTransportSections(r->gwTransport(), registry_);
         twoD::registerSurfaceQualitySections(r->surfaceQuality(), registry_);
         twoD::registerSubsurfaceSections(r->aquiferConfig(), r->aquiferNodeNames(),
-                                        r->aquiferLinkNames(), registry_);
+                                         r->aquiferLinkNames(), registry_);
         return;
     }
     if (io.options) {
         // Detached persistence contexts carry authored storage without a running router.
-        registry_.register_custom("2D_OPTIONS", [options = io.options](
-                                                  SimulationContext& model,
-                                                  const std::vector<std::string>& lines) {
-            for (const auto& line : lines) {
-                const auto tokens = input::Tokenizer::tokenize(line);
-                if (tokens.empty())
-                    continue;
-                const auto error = twoD::parse2DOptionsLine(tokens, *options, &model.warnings);
-                if (!error.empty()) {
-                    model.error_code = 5; // SWMM_ERR_PARSE
-                    model.error_message = "[2D] " + error + " — line: " + line;
-                    return;
+        registry_.register_custom(
+            "2D_OPTIONS", [options = io.options](SimulationContext& model,
+                                                 const std::vector<std::string>& lines) {
+                for (const auto& line : lines) {
+                    const auto tokens = input::Tokenizer::tokenize(line);
+                    if (tokens.empty())
+                        continue;
+                    const auto error = twoD::parse2DOptionsLine(tokens, *options, &model.warnings);
+                    if (!error.empty()) {
+                        model.error_code = 5; // SWMM_ERR_PARSE
+                        model.error_message = "[2D] " + error + " — line: " + line;
+                        return;
+                    }
                 }
-            }
-        });
+            });
     }
     if (io.gw)
         twoD::registerGwTransportSections(*io.gw, registry_);
     if (io.surface_quality)
         twoD::registerSurfaceQualitySections(*io.surface_quality, registry_);
     if (io.aquifer && io.aquifer_nodes && io.aquifer_links)
-        twoD::registerSubsurfaceSections(*io.aquifer, *io.aquifer_nodes, *io.aquifer_links, registry_);
+        twoD::registerSubsurfaceSections(*io.aquifer, *io.aquifer_nodes, *io.aquifer_links,
+                                         registry_);
 #else
     (void)ctx;
 #endif
@@ -114,9 +115,8 @@ void DefaultInputPlugin::registerContextSections(SimulationContext& ctx) {
 
 int DefaultInputPlugin::readText(const std::string& text, SimulationContext& ctx) {
     registerContextSections(ctx);
-    std::istringstream stream(text);
     input::InputReader reader(registry_);
-    const bool ok = reader.read_stream(stream, ctx);
+    const bool ok = reader.read_text(text, ctx);
     skipped_sections_ = reader.skipped_sections();
     return ok ? 0 : -1;
 }
@@ -239,8 +239,11 @@ void DefaultInputPlugin::register_builtin_handlers() {
     registry_.register_builtin("PROFILES", capture("PROFILES"));
     registry_.register_builtin("REPORT", input::handle_report);
     registry_.register_builtin("FILES", input::handle_files);
+    registry_.register_builtin("RESTART", input::handle_restart);
     registry_.register_builtin("ADJUSTMENTS", input::handle_adjustments);
     registry_.register_builtin("EVENTS", input::handle_events);
+    registry_.register_builtin("FROZEN_GROUND", input::handle_frozen_ground);
+    registry_.register_builtin("2D_FROZEN_GROUND", input::handle_2d_frozen_ground);
 
     // Streets / inlets (legacy s_STREET, s_INLET, s_INLET_USAGE)
     registry_.register_builtin("STREETS", input::handle_streets);
@@ -281,6 +284,8 @@ int DefaultInputPlugin::validate(const SimulationContext& /*ctx*/) {
 
 int DefaultInputPlugin::read(const std::string& path, SimulationContext& ctx) {
     input::InputReader reader(registry_);
+    reader.set_line_observer(line_observer_);
+    reader.set_sections_to_skip(sections_to_skip_);
     bool ok = reader.read(path, ctx);
 
     skipped_sections_ = reader.skipped_sections();

@@ -1611,6 +1611,8 @@ struct MeshLidRig {
             c.node_subtypes.storages.lid[c.node_subtypes.storage_row(n)].bottom =
                 LidNodeBottom::MeshAquifer;
         mesh.resize_triangles(aquifer_cells);
+        mesh.size_neighbours();
+        mesh.size_geometry();
         for (int i = 0; i < aquifer_cells; ++i) {
             mesh.tri_area[i] = 1;
             mesh.tri_cz[i] = 0;
@@ -3464,4 +3466,126 @@ TEST(LidNodes, ReactionSpeciesAreRefusedOnClassicalLidNodes) {
         lidnode::validate(ok);
         EXPECT_TRUE(ok.errors.empty()) << (ok.errors.empty() ? "" : ok.errors.front());
     }
+}
+
+TEST(LidNodes, EditorSnapshotRestoresClearedAnchorsAndLeavesSharedControlNodesExact) {
+    SWMMEngine engine;
+    engine.context() = model();
+    auto& c = engine.context();
+    c.state = EngineState::OPENED;
+    auto e = reinterpret_cast<SWMM_Engine>(&engine);
+    c.nodes.resize(3);
+    c.node_names.add("Control");
+    c.node_subtypes.set_node_type(c.nodes, 2, NodeType::STORAGE);
+    c.node_subtypes.storages.lid[c.node_subtypes.storage_row(2)] = {0, 65};
+    ASSERT_EQ(swmm_link_add(e, "Drain", SWMM_LINK_ORIFICE), SWMM_OK);
+    ASSERT_EQ(swmm_link_set_nodes(e, 0, 0, 1), SWMM_OK);
+    ASSERT_EQ(swmm_lid_node_outlet_set(e, 0, 3, 0), SWMM_OK);
+    c.nodes.full_depth[2] = 19.123456789012345;
+    c.links.offset1[0] = .123456789012345;
+    SWMM_StorageLidState before{}, clear{}, got{};
+    SWMM_StorageLidAnchor anchor{}, buffer[1]{};
+    int count = -1;
+    ASSERT_EQ(swmm_storage_lid_get(e, 0, &before), SWMM_OK);
+    ASSERT_EQ(swmm_storage_lid_anchor_get(e, 0, &anchor), SWMM_OK);
+    ASSERT_EQ(swmm_storage_lid_prepare(e, 0, -1, 10, 0, &clear, buffer, 1, &count), SWMM_OK);
+    EXPECT_EQ(count, 0);
+    EXPECT_EQ(c.lid_node_outlets.size(), 1u);
+    EXPECT_EQ(clear.max_depth_ft, before.max_depth_ft);
+    ASSERT_EQ(swmm_storage_lid_replace(e, 0, &clear, nullptr, 0), SWMM_OK);
+    EXPECT_TRUE(c.lid_node_outlets.empty());
+    ASSERT_EQ(swmm_storage_lid_replace(e, 0, &before, &anchor, 1), SWMM_OK);
+    ASSERT_EQ(swmm_storage_lid_get(e, 0, &got), SWMM_OK);
+    EXPECT_EQ(got.control, before.control);
+    EXPECT_DOUBLE_EQ(got.saturation, before.saturation);
+    EXPECT_DOUBLE_EQ(c.links.offset1[0], anchor.offset_up_ft);
+    EXPECT_DOUBLE_EQ(c.nodes.full_depth[2], 19.123456789012345);
+    auto invalid = anchor;
+    invalid.crest_ft = NAN;
+    EXPECT_EQ(swmm_storage_lid_replace(e, 0, &clear, &invalid, 1), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(c.lid_node_outlets.size(), 1u);
+    ASSERT_EQ(swmm_node_set_lid(e, 0, 0, 75), SWMM_OK);
+    EXPECT_DOUBLE_EQ(c.links.offset1[0], anchor.offset_up_ft);
+    EXPECT_DOUBLE_EQ(c.nodes.full_depth[2], 19.123456789012345);
+    // Clearing an unassigned node at the other end must not delete the LID owner's anchor.
+    c.nodes.resize(4);
+    c.node_names.add("Plain");
+    c.node_subtypes.set_node_type(c.nodes, 3, NodeType::STORAGE);
+    c.nodes.full_depth[3] = 1.0;
+    c.links.node2[0] = 3;
+    SWMM_StorageLidState plain{};
+    ASSERT_EQ(swmm_storage_lid_get(e, 3, &plain), SWMM_OK);
+    ASSERT_EQ(plain.control, -1);
+    ASSERT_EQ(plain.bottom, 0);
+    ASSERT_TRUE(std::isfinite(plain.max_depth_ft));
+    ASSERT_EQ(swmm_node_set_lid(e, 3, -1, 0), SWMM_OK);
+    EXPECT_EQ(c.lid_node_outlets.size(), 1u);
+}
+
+TEST(LidNodes, CompleteProfileValidationIsPureIncludingAssignedGeometry) {
+    SWMMEngine engine;
+    engine.context() = richardsModel();
+    auto& c = engine.context();
+    c.state = EngineState::OPENED;
+    const auto h = reinterpret_cast<SWMM_Engine>(&engine);
+    SWMM_LidNodeLayer rows[4]{};
+    SWMM_LidRichardsMaterial materials[4]{};
+    SWMM_LidRichardsOptions options{};
+    ASSERT_EQ(swmm_lid_richards_options_get(h, 0, &options), SWMM_OK);
+    for (int i = 0; i < 4; ++i) {
+        ASSERT_EQ(swmm_lid_node_layer_get(h, 0, i, &rows[i]), SWMM_OK);
+        ASSERT_EQ(swmm_lid_richards_material_get(h, 0, i, &materials[i]), SWMM_OK);
+    }
+    const auto before = c.lid_controls.node_layers[0];
+    const auto depths = c.nodes.full_depth;
+    rows[1].params[0] *= 2;
+    ASSERT_EQ(swmm_lid_node_validate_flow(h, 0, rows, 4, nullptr, 0, &options, materials), SWMM_OK);
+    EXPECT_EQ(c.nodes.full_depth, depths);
+    EXPECT_EQ(c.lid_controls.node_layers[0][1].params, before[1].params);
+    EXPECT_DOUBLE_EQ(c.lid_controls.node_layers[0][1].retention.alpha, before[1].retention.alpha);
+    materials[1].alpha = 0;
+    EXPECT_EQ(swmm_lid_node_validate_flow(h, 0, rows, 4, nullptr, 0, &options, materials),
+              SWMM_ERR_BADPARAM);
+    EXPECT_EQ(c.nodes.full_depth, depths);
+    EXPECT_EQ(c.lid_controls.node_layers[0][1].params, before[1].params);
+    c.state = EngineState::RUNNING;
+    EXPECT_EQ(swmm_lid_node_validate_flow(h, 0, rows, 4, nullptr, 0, &options, materials),
+              SWMM_ERR_LIFECYCLE);
+}
+
+TEST(LidNodes, StandardExtraFieldsPreserveSiblingsAndTypePreflightDoesNotMutate) {
+    SWMMEngine engine;
+    auto& c = engine.context();
+    c.state = EngineState::BUILDING;
+    const auto h = reinterpret_cast<SWMM_Engine>(&engine);
+    ASSERT_EQ(swmm_lid_add(h, "Design", 0), SWMM_OK);
+    ASSERT_EQ(swmm_lid_set_surface(h, 0, 6, .1, 2), SWMM_OK);
+    ASSERT_EQ(swmm_lid_set_soil(h, 0, 12, .45, .2, .08, 2, 10), SWMM_OK);
+    const auto surface = c.lid_controls.surface[0];
+    const auto soil = c.lid_controls.soil[0];
+    for (int field = 0; field < 7; ++field) {
+        const double value = field == SWMM_LID_SURFACE_VEGETATION ? .25 : 3.25 + field;
+        ASSERT_EQ(swmm_lid_set_extra(h, 0, field, value), SWMM_OK);
+        double got = -1;
+        ASSERT_EQ(swmm_lid_get_extra(h, 0, field, &got), SWMM_OK);
+        EXPECT_DOUBLE_EQ(got, value);
+        EXPECT_EQ(swmm_lid_set_extra(h, 0, field, NAN), SWMM_ERR_BADPARAM);
+        ASSERT_EQ(swmm_lid_get_extra(h, 0, field, &got), SWMM_OK);
+        EXPECT_DOUBLE_EQ(got, value);
+    }
+    EXPECT_DOUBLE_EQ(c.lid_controls.surface[0][0], surface[0]);
+    EXPECT_DOUBLE_EQ(c.lid_controls.surface[0][2], surface[2]);
+    for (int i = 0; i < 6; ++i)
+        EXPECT_DOUBLE_EQ(c.lid_controls.soil[0][i], soil[i]);
+    EXPECT_EQ(swmm_lid_set_extra(h, 0, SWMM_LID_SURFACE_VEGETATION, 1), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_lid_get_extra(h, 0, 99, nullptr), SWMM_ERR_BADPARAM);
+    ASSERT_EQ(swmm_lid_validate_type(h, 0, 4), SWMM_OK);
+    EXPECT_EQ(c.lid_controls.lid_type[0], "BC");
+    ASSERT_EQ(swmm_lid_set_type(h, 0, 4), SWMM_OK);
+    EXPECT_EQ(c.lid_controls.lid_type[0], "PP");
+    EXPECT_DOUBLE_EQ(c.lid_controls.surface[0][1], .25);
+    ASSERT_EQ(swmm_lid_add(h, "Node", 8), SWMM_OK);
+    EXPECT_EQ(swmm_lid_set_extra(h, 1, 0, .1), SWMM_ERR_BADPARAM);
+    c.state = EngineState::RUNNING;
+    EXPECT_EQ(swmm_lid_set_extra(h, 0, 0, .1), SWMM_ERR_LIFECYCLE);
 }

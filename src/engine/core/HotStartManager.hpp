@@ -156,7 +156,7 @@ struct HotStartSubcatchRecord {
 struct HotStartHeader {
     uint32_t version = 1;
     int64_t timestamp = 0;   ///< Unix epoch seconds at save time
-    double sim_time = 0.0;   ///< Simulation elapsed time (decimal days)
+    double sim_time = 0.0;   ///< Simulation elapsed time (seconds; SimulationContext::current_time)
     double start_date = 0.0; ///< options.start_date (OADate (days since 12/30/1899))
     double end_date = 0.0;   ///< options.end_date (OADate (days since 12/30/1899))
     std::string crs;         ///< CRS string (may be empty)
@@ -178,7 +178,7 @@ struct HotStartFile {
     std::string snow_state; ///< V14: native degree-day and UEB accepted/held states
     std::string
         engine_checkpoint; ///< V15: complete accepted engine/2D state for qualified native restarts (may be empty from V16)
-    std::string fv_dry_state; ///< V18: named disconnected FV scalar inventories
+    std::string fv_dry_state;       ///< V18: named disconnected FV scalar inventories
     std::string gw_transport_state; ///< V17: canonical SIGMA chemistry, edge receipts and clocks
     std::string
         surface_state; ///< V16: subcatchment ponded water, groundwater flow and surface quality (StateAccessors::get_surface_state)
@@ -244,6 +244,9 @@ struct HotStartFile {
 
     std::string path;   ///< File path (for flush-on-close)
     bool dirty = false; ///< True if set_*() was called
+    /// Nonzero: the SWMM5 legacy file version this handle was read from against a model
+    /// (HotStartManager::read_legacy). Such a handle is read-only and has no path.
+    int legacy_version = 0;
 
     std::vector<std::string> warnings; ///< Populated by HotStartManager::apply()
 
@@ -306,6 +309,29 @@ struct HotStartFile {
      * @return True on a matching record, false with no mutation when absent.
      */
     bool set_subcatch_runoff(const std::string& id, double v);
+    /**
+     * @brief Set a node's depth and mark its head and volume for derivation (NaN), then dirty.
+     *
+     * HotStartManager::apply() derives a NaN head as invert + depth and a NaN volume from the
+     * applying model's node geometry, so the restart state stays consistent.
+     *
+     * @param[in] id Byte-exact record ID.
+     * @param[in] depth New depth in ft above invert.
+     * @return True on a matching record, false with no mutation when absent.
+     */
+    bool set_node_state(const std::string& id, double depth);
+    /**
+     * @brief Set a link's flow and depth and mark its volume for derivation (NaN), then dirty.
+     *
+     * HotStartManager::apply() derives a NaN conduit volume as area(depth) x routing length x
+     * barrels, and zero for other links.
+     *
+     * @param[in] id Byte-exact record ID.
+     * @param[in] flow New flow in cfs in stored link orientation.
+     * @param[in] depth New depth in ft.
+     * @return True on a matching record, false with no mutation when absent.
+     */
+    bool set_link_state(const std::string& id, double flow, double depth);
 };
 
 // ============================================================================
@@ -358,8 +384,10 @@ public:
      * @returns Heap-allocated `HotStartFile*` on success (caller owns), or
      *          nullptr on I/O error (error description in `last_io_error`).
      * @note Caller deletes the returned object. Source context must be coherent at an accepted boundary; this helper does not enforce the engine lifecycle itself. Destination is directly overwritten. Advanced features can require full session checkpoint capture instead; allocation exceptions may propagate.
+     * @param[out] bytes When non-null, receives the encoded file instead of @p path being written.
      */
-    static HotStartFile* save(const SimulationContext& ctx, const std::string& path);
+    static HotStartFile* save(const SimulationContext& ctx, const std::string& path,
+                              std::string* bytes = nullptr);
 
     /**
      * @brief Capture native engine state including optional infiltration and groundwater solvers.
@@ -381,10 +409,10 @@ public:
     /**
      * @brief Capture a native hot start with an optional complete engine-session checkpoint.
      *
-     * Chooses feature-dependent versions through V18; nonempty engine payload promotes at least V15 and
+     * Chooses feature-dependent versions through V19; nonempty engine payload promotes at least V15 and
      * is limited to 512 MiB. Payload must come from the matching initialized model and qualified
      * session snapshot, not arbitrary bytes. Empty payload refuses configurations needing full restart
-     * state. Native file write is direct truncation, without atomic staging. Allocation/other
+     * state. The file is written through a staged temporary file and replaced on commit. Allocation/other
      * exceptions outside capture guards can propagate.
      *
      * @param[in] ctx Borrowed coherent model state at an accepted save boundary; lifecycle
@@ -397,11 +425,10 @@ public:
      * @return Heap-allocated file on success, caller deletes it; NULL on handled refusal/IO failure
      *     with last_io_error().
      */
-    static HotStartFile* save_with_engine_checkpoint(const SimulationContext& ctx,
-                                                     const runoff::RunoffSolver* runoff,
-                                                     const groundwater::GWSolver* gw,
-                                                     const std::string& path,
-                                                     const std::string& engine_checkpoint);
+    static HotStartFile*
+    save_with_engine_checkpoint(const SimulationContext& ctx, const runoff::RunoffSolver* runoff,
+                                const groundwater::GWSolver* gw, const std::string& path,
+                                const std::string& engine_checkpoint, std::string* bytes = nullptr);
 
     // -----------------------------------------------------------------------
     // Open
@@ -419,6 +446,24 @@ public:
     static HotStartFile* open(const std::string& path);
 
     /**
+     * @brief Read a legacy EPA SWMM5 `.hsf` into records named from a model, for inspection.
+     *
+     * @details The legacy file stores values in object order without names, so it is read
+     *          against @p ctx exactly as apply_legacy_routing() reads it: the subcatchment, node,
+     *          link and pollutant counts must equal the model's. Node records get depth (head and
+     *          volume NaN: not stored), link records flow and depth (volume NaN), subcatchment
+     *          records the runoff and, where the model has groundwater, upper-zone moisture and
+     *          groundwater flow (lower-zone depth NaN: the file stores the water-table elevation,
+     *          which needs the aquifer bottom); pollutant concentrations become the species block. The reaction-species trailer is not read.
+     *          The handle is read-only (legacy_version set, no path). No model state changes.
+     *
+     * @param path File path.
+     * @param ctx  Model whose object order and structure the file was written for.
+     * @returns Heap-allocated handle, or nullptr with last_io_error() set.
+     */
+    static HotStartFile* read_legacy(const std::string& path, const SimulationContext& ctx);
+
+    /**
      * @brief Probe the native hot-start magic without parsing records.
      *
      * Does not validate version, checksum or trailing records. Declared noexcept; exceptions during
@@ -429,6 +474,18 @@ public:
      *     false for missing/short/legacy files.
      */
     static bool is_native_file(const std::string& path) noexcept;
+
+    /**
+     * @brief Test whether a hot start may be written to @p path without destroying other data.
+     *
+     * A missing or empty file, or one that starts with the native or a SWMM5 hot start stamp, may
+     * be written. Anything else, such as a GeoPackage, an HDF5 file or a directory, is refused so
+     * it stays byte-identical; last_io_error() then names the path.
+     *
+     * @param[in] path Borrowed UTF-8 destination path.
+     * @return True when a hot start writer may create or replace the file.
+     */
+    static bool may_write_hotstart(const std::string& path) noexcept;
 
     // -----------------------------------------------------------------------
     // Apply
@@ -593,6 +650,23 @@ public:
     /** @brief Description of the most recent I/O error (empty = none). */
     static const std::string& last_io_error() noexcept;
 
+    /**
+     * @brief Encode a native hot start exactly as write_file() would write it, checksum included.
+     * @param[in] hs Coherent representation, as for write_file().
+     * @param[out] bytes Receives the file's bytes.
+     * @return False for a guarded encoding failure.
+     */
+    static bool encode(const HotStartFile& hs, std::string& bytes);
+
+    /**
+     * @brief Check and parse native hot start bytes, as read_file() does with a file's content.
+     * @param[out] hs Representation to fill.
+     * @param[in] bytes Borrowed bytes, checksum included.
+     * @param[in] label Name used in messages and stored as hs.path, such as a record's identity.
+     * @return False with last_io_error() set for a corrupt, truncated or unsupported input.
+     */
+    static bool decode(HotStartFile& hs, const std::string& bytes, const std::string& label);
+
 private:
     // -----------------------------------------------------------------------
     // Binary I/O helpers
@@ -602,13 +676,13 @@ private:
      * @brief Serialize a native hot-start representation with a trailing IEEE CRC32.
      *
      * Builds the full body in memory, then writes it and its checksum. Numeric POD encoding uses native
-     * machine representation; no byte-order conversion despite the intended little-endian format. Does
-     * not create directories, atomically stage, fsync or validate opaque state semantics; allocation
-     * exceptions can propagate.
+     * machine representation; no byte-order conversion despite the intended little-endian format.
+     * Writes through io::AtomicOutputFile, so the destination is replaced only on commit. Does not
+     * create directories or validate opaque state semantics; allocation exceptions can propagate.
      *
      * @param[in] hs Coherent header/version and record arrays; caller ensures all count/length
      *     narrowing and represented feature state are valid.
-     * @param[in] path UTF-8 destination opened directly with binary truncation.
+     * @param[in] path UTF-8 destination, replaced only when the staged write commits.
      * @return True for successful stream write, false for guarded encoding/IO failure; some low-level
      *     false paths do not replace last_io_error().
      */
@@ -616,7 +690,7 @@ private:
     /**
      * @brief Read and check a native hot-start file into an existing representation.
      *
-     * Reads entire file into memory, supports versions 1..18 and native numeric representation. String
+     * Reads entire file into memory, supports versions 1..19 and native numeric representation. String
      * lengths are bounded at 4096 bytes including stored NUL; embedded engine payload bounded at 512
      * MiB. Checks serialized shape bounds where implemented, without proving model compatibility or
      * opaque payload semantics. Allocation exceptions can propagate.

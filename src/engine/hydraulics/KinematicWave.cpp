@@ -246,6 +246,25 @@ void KWSolver::init(int n_conduits, const XSectGroups& /*groups*/) {
     y2_.assign(un, 0.0);
 }
 
+void KWSolver::seedInitialState(const SimulationContext& ctx) {
+    const auto& links = ctx.links;
+    const auto& CD = ctx.link_subtypes.conduits;
+    for (int j = 0; j < ctx.n_links() && j < n_conduits_; ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        if (links.type[uj] != LinkType::CONDUIT || links.xsect_shape[uj] == XsectShape::DUMMY)
+            continue;
+        const int cr = ctx.link_subtypes.conduit_row(j);
+        if (cr < 0 || links.flow[uj] == 0.0)
+            continue;
+        const double barrels =
+            static_cast<double>(std::max(CD.barrels[static_cast<std::size_t>(cr)], 1));
+        const double a = xsect::getAofY(buildXSP_KW(ctx, uj), links.depth[uj]);
+        q1_[uj] = q2_[uj] = links.flow[uj] / barrels;
+        a1_[uj] = a2_[uj] = a;
+        y1_[uj] = y2_[uj] = links.depth[uj];
+    }
+}
+
 // ============================================================================
 // Per-conduit Newton solve
 // ============================================================================
@@ -327,11 +346,16 @@ int KWSolver::solveConduit(int idx, const XSectParams& xs, double q_full, double
     double aHi = 1.0;
     double fHi = 1.0 + C1 + C2;
     // xsect_getAmax: Amax[type]*aFull, or aBot for IRREGULAR / CUSTOM
-    // (the kernel's getAmax is the ratio Amax[type]).
-    double aLo = (xs.type == static_cast<int>(XSectShape::IRREGULAR) ||
-                  xs.type == static_cast<int>(XSectShape::CUSTOM))
-                     ? xs.a_bot / a_full
-                     : xsect::getAmax(xs);
+    // (the kernel's getAmax is the ratio Amax[type]). Legacy divides that
+    // area by aFull again, and the round trip is not always the ratio: for a
+    // 10-inch circle it comes back 1 ulp above 0.9756. The bracket end feeds
+    // the root finder's start guess and bisection, so the ratio itself took
+    // another path as a full pipe receded (benchmarks 487-nodes-copper).
+    const double a_max = (xs.type == static_cast<int>(XSectShape::IRREGULAR) ||
+                          xs.type == static_cast<int>(XSectShape::CUSTOM))
+                             ? xs.a_bot
+                             : xsect::getAmax(xs) * a_full;
+    double aLo = a_max / a_full;
     double fLo;
     if (aLo < aHi)
         fLo = (beta1 * xs.s_max) + (C1 * aLo) + C2;

@@ -98,6 +98,26 @@ from ._exceptions import (
 _SECONDS_PER_DAY = 86400.0
 
 
+def backend_info(solver, backend: str) -> dict:
+    """Whether a compute backend is installed and usable on this machine, without a model.
+
+    *solver* is a :class:`BackendSolver` (or its integer value); *backend* is a name as written
+    in an input file: ``"CPU"``, ``"AUTO"``, ``"OMP"``, ``"CUDA"``, ``"HIP"`` or ``"SYCL"``.
+    Returns ``usable`` (bool), ``device_name``, ``device_mem_bytes`` (0 when unknown) and
+    ``reason`` (empty when usable). A model that asks for an unusable backend still runs on the
+    CPU solver.
+    """
+    cdef SWMM_BackendInfo info
+    cdef bytes name = str(backend).encode("utf-8")
+    _check(swmm_backend_info(int(solver), name, &info))
+    return {
+        "usable": info.usable != 0,
+        "device_name": (<bytes>info.device_name).decode("utf-8", "replace"),
+        "device_mem_bytes": int(info.device_mem_bytes),
+        "reason": (<bytes>info.reason).decode("utf-8", "replace"),
+    }
+
+
 def abi_tag() -> str:
     """Return the immutable C ABI identity of the engine loaded by these bindings.
 
@@ -139,6 +159,14 @@ cdef inline object _days_to_td(double days):
 # =============================================================================
 # C trampolines for step callbacks
 # =============================================================================
+
+cdef extern from "openswmm/engine/openswmm_engine.h":
+    ctypedef void (*SWMM_PhaseCallback)(SWMM_Engine, int, double, double, void*) noexcept
+    int swmm_set_phase_callback(SWMM_Engine, SWMM_PhaseCallback, void*)
+
+cdef void _phase_trampoline(SWMM_Engine engine, int phase, double start,
+                            double end, void* user_data) noexcept with gil:
+    (<object>user_data)(phase, start, end)
 
 cdef void _step_begin_trampoline(SWMM_Engine engine, double sim_time,
                                   double dt, void* user_data) noexcept with gil:
@@ -212,6 +240,10 @@ cdef class Solver:
         self._step_end_cb = None
         self._warning_cb = None
         self._progress_cb = None
+        self._phase_cb = None
+        self._split_cb = None
+        self._material_transport_cb = None
+        self._material_peer = None
         self._options = None
         self._userflags = None
         self._events_view = None
@@ -334,6 +366,33 @@ cdef class Solver:
         self._access.raise_callback_error()
         _check_engine(rc, self._handle)
 
+    def open_simulation_period(self) -> None:
+        """Open the configured model only as far as its simulation period.
+
+        A metadata open (see :meth:`open_metadata`) that leaves out the 2D
+        mesh and every row that addresses its cells: the built-in reader
+        skips the mesh sections and the per-cell ones, and a
+        ``[2D_MESH_FILE]`` is not read, so a large 2D model opens in a
+        fraction of the time and memory. The start and end times are the
+        ones :meth:`open_metadata` gives. Other answers can differ: there is
+        no 2D mesh, the ``[GW_*]`` rows are not checked, heat overrides
+        scoped ``CELL2D`` or ``MESH_TAG`` are dropped, and a mesh or cell row
+        a full open would refuse is not detected. Close and open normally
+        before initializing a simulation.
+
+        :raises EngineError: On C API failure (specific subclass per code).
+        """
+        self._access.require_idle()
+        if self._handle == NULL:
+            self.create()
+        cdef bytes b_inp = self._inp.encode('utf-8')
+        with self._operation():
+            rc = swmm_engine_open_simulation_period(<SWMM_Engine><size_t>self.handle, b_inp)
+        self._generation += 1
+        self._surface2d = None
+        self._access.raise_callback_error()
+        _check_engine(rc, self._handle)
+
     def open_results(self, *, surface=None, bint live=False):
         """Open independent result readers for this solver's configured files.
 
@@ -374,7 +433,7 @@ cdef class Solver:
         with self._operation():
             rc = swmm_engine_initialize(<SWMM_Engine><size_t>self.handle)
         self._access.raise_callback_error()
-        _check(rc)
+        _check_engine(rc, self._handle)
 
     def start(self, bint save_results=True) -> None:
         """Start the simulation; transition to ``STARTED``.
@@ -386,7 +445,7 @@ cdef class Solver:
         with self._operation():
             rc = swmm_engine_start(<SWMM_Engine><size_t>self.handle, 1 if save_results else 0)
         self._access.raise_callback_error()
-        _check(rc)
+        _check_engine(rc, self._handle)
 
     def advance_to(self, double seconds) -> timedelta:
         """Advance to exact elapsed seconds and settle both 2D domains."""
@@ -401,6 +460,24 @@ cdef class Solver:
         self._access.raise_callback_error()
         _check(rc)
         return _days_to_td(self._elapsed)
+
+    @property
+    def split(self):
+        """Experimental native water peer and owned phase/packet snapshots."""
+        from ._split import SplitParticipant
+        return SplitParticipant(self)
+
+    @property
+    def passive_exchange(self):
+        """Experimental integrated passive exchange and exact V1 observations."""
+        from ._passive_exchange import PassiveExchange
+        return PassiveExchange(self)
+
+    @property
+    def material_split(self):
+        """Experimental in-process material peer and schema-10 packet codec."""
+        from ._split import MaterialSplitParticipant
+        return MaterialSplitParticipant(self)
 
     @property
     def coupling(self):
@@ -477,15 +554,26 @@ cdef class Solver:
         _check_engine(rc, self._handle)
         self._generation += 1
         self._surface2d = None
+        if self._material_peer is not None:
+            (<Solver>self._material_peer)._material_peer = None
+        self._material_peer = None
 
     def destroy(self) -> None:
         """Destroy the engine handle. Idempotent."""
         self._access.require_idle()
+        if self._material_peer is not None:
+            (<Solver>self._material_peer)._access.require_idle()
         if self._handle != NULL:
             swmm_engine_destroy(<SWMM_Engine><size_t>self.handle)
             self._handle = NULL
             self._generation += 1
             self._surface2d = None
+            self._phase_cb = None
+            self._split_cb = None
+            self._material_transport_cb = None
+            if self._material_peer is not None:
+                (<Solver>self._material_peer)._material_peer = None
+            self._material_peer = None
 
     # ------------------------------------------------------------------
     # Iteration helpers
@@ -666,7 +754,18 @@ cdef class Solver:
 
     def _operation(self, expected=0):
         """Internal nonblocking guard for native calls that release the GIL."""
-        return self._access.operation(self, expected)
+        if self._material_peer is None:
+            return self._access.operation(self, expected)
+        from contextlib import ExitStack
+        stack = ExitStack()
+        try:
+            stack.enter_context(self._access.operation(self, expected))
+            if self._material_peer is not None:
+                stack.enter_context((<Solver>self._material_peer)._access.operation(self._material_peer))
+        except BaseException:
+            stack.close()
+            raise
+        return stack
 
     def _bump_generation(self) -> None:
         """Increment the staleness counter. Called by collection-level
@@ -948,6 +1047,52 @@ cdef class Solver:
             self._userflags = UserFlags(self)
         return self._userflags
 
+    def frozen_ground_rows(self, bint mesh=False) -> dict:
+        """Authored frozen-ground rows as ``{name: values}``.
+
+        ``mesh=False`` reads ``[FROZEN_GROUND]`` (names are subcatchments or ``*``);
+        ``mesh=True`` reads ``[2D_FROZEN_GROUND]``. Each value is a 10-tuple: thickness (m),
+        conductivity (W/m/K), heat capacity (J/m3/K), freezable water content, deep
+        temperature (C), deep depth (m), initial temperature (C), exponent, snow conductivity
+        (W/m/K) and snow density (kg/m3).
+        """
+        cdef SWMM_Engine h = <SWMM_Engine><size_t>self.handle
+        cdef int n = 0, i
+        cdef double v[10]
+        cdef _TextBufs t
+        _check(swmm_frozen_ground_count(h, 1 if mesh else 0, &n))
+        rows = {}
+        _tb_open(&t, 1)
+        try:
+            for i in range(n):
+                while True:
+                    _check(swmm_frozen_ground_get(h, 1 if mesh else 0, i, t.p[0], t.size, v))
+                    if not _tb_retry(&t):
+                        break
+                rows[_tb_str(&t, 0)] = tuple(v[k] for k in range(10))
+        finally:
+            _tb_close(&t)
+        return rows
+
+    def set_frozen_ground(self, str name, values, bint mesh=False) -> None:
+        """Add or replace one frozen-ground row (see :meth:`frozen_ground_rows`).
+
+        The row is authored input and takes effect when the model is next initialized.
+        """
+        cdef SWMM_Engine h = <SWMM_Engine><size_t>self.handle
+        cdef double v[10]
+        cdef int k
+        if len(values) != 10:
+            raise ValueError("a frozen-ground row has ten values")
+        for k in range(10):
+            v[k] = values[k]
+        _check(swmm_frozen_ground_set(h, 1 if mesh else 0, name.encode("utf-8"), v))
+
+    def remove_frozen_ground(self, str name, bint mesh=False) -> None:
+        """Remove the frozen-ground row with this name."""
+        cdef SWMM_Engine h = <SWMM_Engine><size_t>self.handle
+        _check(swmm_frozen_ground_remove(h, 1 if mesh else 0, name.encode("utf-8")))
+
     @property
     def events(self):
         """``solver.events`` — a :class:`EventsView` ``MutableSequence``.
@@ -1161,10 +1306,40 @@ cdef class Solver:
         return self._hotstart
 
     @property
+    def restart(self):
+        """``solver.restart`` — the ``[RESTART]`` section: the saved state the run
+        starts from and where it records its own (see
+        :class:`~openswmm.engine._hotstart.RestartSettings`)."""
+        from ._hotstart import RestartSettings
+        return RestartSettings(self)
+
+    @property
     def transport(self):
         """ARD transport configuration and authored boundary/source rows."""
         from ._transport import Transport
         return Transport(self)
+
+    def fv_device_supported(self) -> tuple:
+        """Whether the model's options are in the 1D finite volume device backend's scope.
+
+        Returns ``(supported, why)``: *why* names the first option out of scope, and is empty
+        when supported. A model out of scope still runs; the CPU solver integrates it.
+        """
+        cdef int supported = 0
+        cdef int size = 256
+        cdef char* why
+        while True:
+            why = <char*>malloc(size)
+            if why == NULL:
+                raise MemoryError()
+            try:
+                why[0] = 0
+                _check(swmm_fv_device_supported(self._handle, &supported, why, size))
+                if strlen(why) < <size_t>(size - 1) or size >= 64 * 1024:
+                    return supported != 0, (<bytes>why).decode("utf-8", "replace")
+            finally:
+                free(why)
+            size *= 2
 
     @property
     def thread_info(self):
@@ -1272,6 +1447,21 @@ cdef class Solver:
     # ------------------------------------------------------------------
     # Callbacks
     # ------------------------------------------------------------------
+
+    def set_phase_callback(self, callback) -> None:
+        """Read-only observer(phase, start_seconds, end_seconds); None unregisters.
+
+        Do not mutate or recursively advance/close/destroy an engine in this
+        callback. The first Python failure is raised after the native step returns.
+        """
+        self._access.require_idle()
+        if callback is None:
+            _check(swmm_set_phase_callback(self._handle, NULL, NULL))
+            self._phase_cb = None
+        else:
+            state = Callback(self._access, callback)
+            _check(swmm_set_phase_callback(self._handle, _phase_trampoline, <void*>state))
+            self._phase_cb = state
 
     def set_step_begin_callback(self, callback) -> None:
         """Register a callback invoked at the start of each timestep.

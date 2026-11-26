@@ -30,6 +30,7 @@
  */
 
 #include "QualityRouting.hpp"
+#include "PassiveStorageExchange.hpp"
 #include "MsxLidReactions.hpp"
 
 #include "../transport/components/EulerianArdComponent/ArdConfig.hpp"
@@ -48,6 +49,7 @@
 #include <cmath>
 #include <algorithm>
 #include <vector>
+#include <stdexcept>
 
 // OpenMP support — graceful degradation when not available
 #if defined(SWMM_USE_OPENMP)
@@ -144,7 +146,9 @@ bool linkIsDry(const SimulationContext& ctx, int link) {
  */
 bool nodeIsReactor(const SimulationContext& ctx, int node) {
     const auto ui = static_cast<std::size_t>(node);
-    return ctx.nodes.type[ui] == NodeType::STORAGE || ctx.nodes.old_volume[ui] > ZERO_VOLUME;
+    // A SEMI_IMPLICIT junction holding surcharge water (NodeData::held_volume) mixes over it.
+    return ctx.nodes.type[ui] == NodeType::STORAGE ||
+           ctx.nodes.old_volume[ui] + ctx.nodes.old_held_volume[ui] > ZERO_VOLUME;
 }
 
 // Review B1 (2026-10-15): one owner for the storage evaporation factor, so the
@@ -235,7 +239,8 @@ void updateUntreatedStorageHrt(SimulationContext& ctx, double dt) {
  */
 bool nodeIsDry(const SimulationContext& ctx, int node, double q_in) {
     const auto ui = static_cast<std::size_t>(node);
-    return (ctx.nodes.volume[ui] <= ZERO_VOLUME || ctx.nodes.depth[ui] <= ZERO_DEPTH) &&
+    return (ctx.nodes.volume[ui] + ctx.nodes.held_volume[ui] <= ZERO_VOLUME ||
+            ctx.nodes.depth[ui] <= ZERO_DEPTH) &&
            q_in <= LEGACY_ZERO;
 }
 
@@ -543,16 +548,18 @@ void QualitySolver::assembleExternalLoads(SimulationContext& ctx, double dt) {
     if (ctx.options.routing_model == RoutingModel::FV) {
         // Gross carriers are required by every scalar family. A withdrawal
         // removes an accepted mixture; it never shrinks a source numerator's carrier.
-        for(int i=0;i<ctx.n_nodes();++i) {
-            double q=ctx.nodes.user_lat_flow[i];
-            if(static_cast<std::size_t>(i)<ctx.forcing.node_lat_inflow_mode.size()) {
-                if(ctx.forcing.node_lat_inflow_mode[i]==ForcingMode::OVERRIDE)q=ctx.forcing.node_lat_inflow_value[i];
-                else if(ctx.forcing.node_lat_inflow_mode[i]==ForcingMode::ADD)q+=ctx.forcing.node_lat_inflow_value[i];
+        for (int i = 0; i < ctx.n_nodes(); ++i) {
+            double q = ctx.nodes.user_lat_flow[i];
+            if (static_cast<std::size_t>(i) < ctx.forcing.node_lat_inflow_mode.size()) {
+                if (ctx.forcing.node_lat_inflow_mode[i] == ForcingMode::OVERRIDE)
+                    q = ctx.forcing.node_lat_inflow_value[i];
+                else if (ctx.forcing.node_lat_inflow_mode[i] == ForcingMode::ADD)
+                    q += ctx.forcing.node_lat_inflow_value[i];
             }
-            if(q>0) {
-                ctx.nodes.qual_vol_in[i]+=q*dt;
-                addAgeVolume(ctx,i,q,WaterAgeSource::EXTERNAL_INFLOW);
-                addTempVolume(ctx,i,q,HeatSource::EXTERNAL_INFLOW);
+            if (q > 0) {
+                ctx.nodes.qual_vol_in[i] += q * dt;
+                addAgeVolume(ctx, i, q, WaterAgeSource::EXTERNAL_INFLOW);
+                addTempVolume(ctx, i, q, HeatSource::EXTERNAL_INFLOW);
             }
         }
         return;
@@ -591,9 +598,9 @@ void QualitySolver::assembleExternalLoads(SimulationContext& ctx, double dt) {
             // lat_flow carries the signed 2D coupling too; take it back out.
             const double coupling =
                 ui < nodes.coupling_inflow.size() ? nodes.coupling_inflow[ui] : 0.0;
-            const double lat_net_pos =
-                (ui < nodes.lat_flow.size()) ? std::max(0.0, nodes.lat_flow[ui] - coupling) * dt
-                                             : 0.0;
+            const double lat_net_pos = (ui < nodes.lat_flow.size())
+                                           ? std::max(0.0, nodes.lat_flow[ui] - coupling) * dt
+                                           : 0.0;
             const double corr = lat_net_pos - qual_vol_lat_[ui];
             if (corr < 0.0)
                 nodes.qual_vol_in[ui] += corr;
@@ -646,7 +653,11 @@ void QualitySolver::addCouplingLoads(SimulationContext& ctx, double dt) {
 
     for (int i = 0; i < ctx.n_nodes(); ++i) {
         auto ui = static_cast<std::size_t>(i);
-        const double q = nodes.coupling_inflow[ui];
+        // The carrier is the gross water that brought the coupling mass in when the 2D router
+        // queues it (NodeData::coupling_drain_queue); otherwise the net inflow.
+        const double q = nodes.coupling_gross && ui < nodes.coupling_drain_inflow.size()
+                             ? nodes.coupling_drain_inflow[ui]
+                             : nodes.coupling_inflow[ui];
         if (q > 0.0) {
             nodes.qual_vol_in[ui] += q * dt;
             // S4: when the surface carries the row, the tuple's own
@@ -822,6 +833,22 @@ void QualitySolver::addExtInflowLoads(SimulationContext& ctx, double dt) {
  * repeat calls can double-book loads.
  */
 void QualitySolver::execute(SimulationContext& ctx, double dt) {
+    execute(ctx, dt, static_cast<PassiveStorageExchange*>(nullptr));
+}
+
+void QualitySolver::execute(SimulationContext& ctx, double dt, PassiveStorageExchange& exchange) {
+    try {
+        exchange.begin(ctx, dt);
+        if (n_pollutants_ != 1)
+            throw std::invalid_argument("Passive storage exchange: solver pollutant count differs");
+        execute(ctx, dt, &exchange);
+    } catch (...) {
+        exchange.fail();
+        throw;
+    }
+}
+
+void QualitySolver::execute(SimulationContext& ctx, double dt, PassiveStorageExchange* exchange) {
     // R4: an MSX-only model (a reactions component and no [POLLUTANTS]) is a
     // legitimate shape — EPANET-MSX decks routinely declare no legacy
     // pollutant. Every stage below is a no-op at np == 0, so letting it
@@ -839,17 +866,22 @@ void QualitySolver::execute(SimulationContext& ctx, double dt) {
         return;
 
     assembleExternalLoads(ctx, dt);
-    if (ctx.options.routing_model==RoutingModel::FV && fv_transport_.execute(ctx,dt)) {
-        updateUntreatedStorageHrt(ctx,dt);
-        if(transport::legacyReactionsActive(ctx)) {
-            transport::reactLegacyNodes(ctx,dt);
-            transport::reactLegacyLinks(ctx,dt);
-        } else fv_transport_.applyPollutantDecay(ctx,dt);
-        applyLinkQualityForcing(ctx,n_pollutants_,dt);
-        if(transport::heat::bedExchangeEnabled(ctx)) {
-            const int np=ctx.links.conc_n_pollutants,nm=ctx.reactions.n_species(),nt=np+nm;
-            if(np>0)transport::heat::applyBedSoluteExchange(ctx,ctx.links.conc.data(),np,0,nt,dt);
-            if(nm>0)transport::heat::applyBedSoluteExchange(ctx,ctx.reactions.msx_link_conc.data(),nm,np,nt,dt);
+    if (ctx.options.routing_model == RoutingModel::FV && fv_transport_.execute(ctx, dt)) {
+        updateUntreatedStorageHrt(ctx, dt);
+        if (transport::legacyReactionsActive(ctx)) {
+            transport::reactLegacyNodes(ctx, dt);
+            transport::reactLegacyLinks(ctx, dt);
+        } else
+            fv_transport_.applyPollutantDecay(ctx, dt);
+        applyLinkQualityForcing(ctx, n_pollutants_, dt);
+        if (transport::heat::bedExchangeEnabled(ctx)) {
+            const int np = ctx.links.conc_n_pollutants, nm = ctx.reactions.n_species(),
+                      nt = np + nm;
+            if (np > 0)
+                transport::heat::applyBedSoluteExchange(ctx, ctx.links.conc.data(), np, 0, nt, dt);
+            if (nm > 0)
+                transport::heat::applyBedSoluteExchange(ctx, ctx.reactions.msx_link_conc.data(), nm,
+                                                        np, nt, dt);
         }
         return;
     }
@@ -910,7 +942,9 @@ void QualitySolver::execute(SimulationContext& ctx, double dt) {
         lidnode::prepareOutletQuality(ctx, dt, true);
     } else {
         accumulateLinkLoads(ctx, dt);
-        mixAtNodes(ctx, dt);
+        if (exchange)
+            exchange->prepare(ctx, dt);
+        mixAtNodes(ctx, dt, exchange);
     }
     // R4b (transport half): MSX element state advects on the same CSTR
     // mirror family as age and heat. It runs BEFORE the react stages —
@@ -982,6 +1016,8 @@ void QualitySolver::execute(SimulationContext& ctx, double dt) {
             transport::heat::applyBedSoluteExchange(ctx, ctx.reactions.msx_link_conc.data(), nm,
                                                     (np > 0 ? np : 0), nt, dt);
     }
+    if (exchange)
+        exchange->commit(ctx);
 }
 
 // ============================================================================
@@ -1571,7 +1607,8 @@ void QualitySolver::accumulateLinkLoads(SimulationContext& ctx, double dt) {
  * conversion, hydraulic water advance or engine clock change. Caller serializes quality phases;
  * repeat calls can double-book loads.
  */
-void QualitySolver::mixAtNodes(SimulationContext& ctx, double dt) {
+void QualitySolver::mixAtNodes(SimulationContext& ctx, double dt,
+                               const PassiveStorageExchange* exchange) {
     int np = n_pollutants_;
     auto& nodes = ctx.nodes;
     auto& poll = ctx.pollutants;
@@ -1594,7 +1631,8 @@ void QualitySolver::mixAtNodes(SimulationContext& ctx, double dt) {
 #endif
     for (int i = 0; i < ctx.n_nodes(); ++i) {
         auto ui = static_cast<size_t>(i);
-        const double v_old = nodes.old_volume[ui];
+        // Including the surcharge water a SEMI_IMPLICIT junction holds (NodeData::held_volume).
+        const double v_old = nodes.old_volume[ui] + nodes.old_held_volume[ui];
         const double v_in = nodes.qual_vol_in[ui];
         const bool is_storage = (nodes.type[ui] == NodeType::STORAGE);
         const bool zero_bf = zero_bf_opt && nodes.type[ui] == NodeType::OUTFALL;
@@ -1735,8 +1773,29 @@ void QualitySolver::mixAtNodes(SimulationContext& ctx, double dt) {
             // capped at max(c, cIn), and the whole thing is skipped when the
             // inflow is below the effective zero.
             double c_new;
-            if (q_in <= LEGACY_ZERO) {
+            if (exchange && exchange->prepared_->affected[ui]) {
+                // A funded gross receipt is distinct from ordinary loads and
+                // the legacy queue. All affected pools were preflighted before
+                // this single mixing pass; no source clamp can refund a debit.
+                const double amount = exchange->prepared_->amount[ui];
+                c_new = exchange->changingVolume() ? (c1 * v_old + amount) / nodes.volume[ui]
+                        : amount == 0              ? c1
+                                                   : (c1 * v_old + amount) / v_old;
+            } else if (q_in <= LEGACY_ZERO) {
                 c_new = c1;
+                // A positive coupling amount can arrive with exactly zero
+                // carrier water. In a passive wet, unchanged storage pool it
+                // joins the retained inventory, including ordinary signed
+                // co-loads after the available-mass clamp above. LID and
+                // reaction/treatment owners keep their existing mixing and
+                // inventory rules, including the pre-decay withdrawal budget.
+                if (is_storage && !dry && !lidnode::active(ctx, i) && !reactions_active &&
+                    !any_treatment && k == 0.0 && v_old > ZERO_VOLUME && v_in == 0.0 &&
+                    nodes.volume[ui] == v_old && ui < nodes.coupling_inflow.size() &&
+                    nodes.coupling_inflow[ui] == 0.0 && idx < nodes.coupling_qual_inflow.size() &&
+                    nodes.coupling_qual_inflow[idx] > 0.0) {
+                    c_new = (c1 * v_old + mass_in) / v_old;
+                }
             } else {
                 const double c_in = mass_in / v_in;
                 const double c_max = std::max(c1, c_in);
@@ -1747,7 +1806,8 @@ void QualitySolver::mixAtNodes(SimulationContext& ctx, double dt) {
 
             if (dry) {
                 if (up < mb.qual_routing_final_dry.size())
-                    mb.qual_routing_final_dry[up] += c_new * nodes.volume[ui];
+                    mb.qual_routing_final_dry[up] +=
+                        c_new * (nodes.volume[ui] + nodes.held_volume[ui]);
                 c_new = 0.0;
             }
 
@@ -2110,7 +2170,10 @@ void applyNodeTreatment(SimulationContext& ctx, int j, double dt, double q_raw, 
         double q = q_raw * ucf_flow; // flow in user units
         // legacy passes vAvg = (oldVolume + newVolume)/2 as the V process
         // variable (qualrout.c:121, 141) — not the end-of-step volume.
-        double v = (nodes.old_volume[uj] + nodes.volume[uj]) * 0.5; // ft3
+        // Including a SEMI_IMPLICIT junction's held surcharge water (NodeData::held_volume).
+        double v = (nodes.old_volume[uj] + nodes.old_held_volume[uj] + nodes.volume[uj] +
+                    nodes.held_volume[uj]) *
+                   0.5; // ft3
         double d_ft = (nodes.depth[uj] + nodes.old_depth[uj]) * 0.5;
         double d = d_ft * ucf_length; // depth in user units
 
@@ -2148,21 +2211,12 @@ void applyNodeTreatment(SimulationContext& ctx, int j, double dt, double q_raw, 
         for (int p = 0; p < np; ++p)
             treat.removal[static_cast<std::size_t>(p)] = -1.0;
 
-        // 4b. What a BARE pollutant name reads. legacy getVariableValue
-        // (treatmnt.c:344-351) gives Cin[p] when THAT pollutant's treatment
-        // at this node is a removal equation, and the node's current
-        // concentration otherwise — so the choice depends on the OTHER
-        // pollutant's equation type, not this one's. Resolved here, where the
-        // per-pollutant compiled expressions are in hand, and handed to the
-        // evaluator as a plain array.
-        std::vector<double> cpollut(static_cast<std::size_t>(np), 0.0);
-        for (int p = 0; p < np; ++p) {
-            const auto up2 = static_cast<std::size_t>(p);
-            const auto ci = uj * static_cast<std::size_t>(np) + up2;
-            const bool p_is_removal = ci < treat.compiled.size() && treat.compiled[ci].is_removal;
-            cpollut[up2] =
-                p_is_removal ? treat.cin[up2] : ((ci < nodes.conc.size()) ? nodes.conc[ci] : 0.0);
-        }
+        // 4b. What a bare pollutant name reads: the inflow concentrations in
+        // a removal (R =) expression, the node's concentrations before
+        // treatment in a concentration (C =) expression (SWMM 5 Reference
+        // Manual Vol. III, section 5.4.2). The evaluated expression's type
+        // decides, not the named pollutant's own equation.
+        const double* c_nodes = nodes.conc.data() + uj * static_cast<std::size_t>(np);
 
         // 5. Evaluate treatment for each pollutant (with co-treatment + cycle detection)
         //    Uses the legacy getRemoval() pattern:
@@ -2235,9 +2289,9 @@ void applyNodeTreatment(SimulationContext& ctx, int j, double dt, double q_raw, 
                 if (x < 0.0 || x > 1.0)
                     x = 0.0;
 
-            double result =
-                treatment::evaluate(expr, c_in, dt, hrt_hours, q, v, d, treat.cin.data(),
-                                    r_view.data(), np, area, cpollut.data());
+            double result = treatment::evaluate(expr, c_in, dt, hrt_hours, q, v, d,
+                                                treat.cin.data(), r_view.data(), np, area,
+                                                expr.is_removal ? treat.cin.data() : c_nodes);
             result = std::max(result, 0.0);
 
             if (expr.is_removal) {
@@ -2270,7 +2324,7 @@ void applyNodeTreatment(SimulationContext& ctx, int j, double dt, double q_raw, 
         // Legacy mass loss formula (treatmnt.c lines 262-263):
         //   massLost = (Cin*q*tStep + oldQual*oldVol - cOut*(q*tStep + oldVol)) / tStep
         // where q is in ft3/s (internal), oldQual/oldVol are pre-quality-step values.
-        double v_old = nodes.old_volume[uj];
+        double v_old = nodes.old_volume[uj] + nodes.old_held_volume[uj];
         for (int p = 0; p < np; ++p) {
             double R = treat.removal[static_cast<std::size_t>(p)];
             if (R <= 0.0)

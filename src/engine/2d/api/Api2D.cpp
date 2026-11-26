@@ -132,6 +132,11 @@ int swmm_2d_set_auto_backend_cpu(SWMM_Engine engine, int enabled) {
     return SWMM_OK;
 }
 
+int swmm_2d_set_results_file(SWMM_Engine engine, const char* path) {
+    GET_ENGINE(engine);
+    return eng->setSurfaceResultsFile(path);
+}
+
 int swmm_2d_prepare_for_edit(SWMM_Engine engine) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
@@ -151,7 +156,8 @@ int swmm_2d_geometry_scale_to_si(SWMM_Engine engine, double* scale) {
     const auto& options = router2d.options();
     const bool us =
         openswmm::ucf::getUnitSystem(static_cast<int>(eng->context().options.flow_units)) == 0;
-    *scale = options.mesh_units_si || options.mesh_scaled_to_si || !us ? 1.0 : 0.3048;
+    *scale =
+        options.mesh_units_si || options.mesh_scaled_to_si || !us ? 1.0 : openswmm::ucf::FT_TO_M;
     return SWMM_OK;
 }
 
@@ -303,6 +309,10 @@ int swmm_2d_cell_get_neighbours(SWMM_Engine engine, int idx, int* n, int* nv) {
     if (!n || !nv)
         return SWMM_ERR_BADPARAM;
     auto& m = router2d.mesh();
+    // Before initialize the neighbours are not built yet: build them now
+    // (they used to read as -1 for every edge of a parsed mesh).
+    if (!m.neighbours_built())
+        openswmm::twoD::buildCellNeighbours(m);
     *nv = m.cell_vertex_count(idx);
     for (int k = 0; k < openswmm::twoD::kMaxCellVerts; ++k)
         n[k] = (k < *nv) ? m.cell_neighbour(idx, k) : -2;
@@ -367,6 +377,28 @@ int swmm_2d_set_triangle_init_depth(SWMM_Engine engine, int idx, double d) {
     return SWMM_OK;
 }
 
+int swmm_2d_triangle_get_init_hgl(SWMM_Engine engine, int idx, double* hgl) {
+    GET_ENGINE(engine);
+    CHECK_2D_MESH(eng);
+    CHECK_TRI_IDX(idx, router2d);
+    if (!hgl)
+        return SWMM_ERR_BADPARAM;
+
+    *hgl = router2d.mesh().tri_init_hgl[idx];
+    return SWMM_OK;
+}
+
+int swmm_2d_set_triangle_init_hgl(SWMM_Engine engine, int idx, double hgl) {
+    GET_ENGINE(engine);
+    CHECK_2D_MESH(eng);
+    CHECK_TRI_IDX(idx, router2d);
+    if (std::isinf(hgl))
+        return SWMM_ERR_BADPARAM;
+
+    router2d.mesh().tri_init_hgl.set(idx, hgl); // NaN clears the prescription
+    return SWMM_OK;
+}
+
 int swmm_2d_triangle_get_init_velocity(SWMM_Engine engine, int idx, double* u, double* v) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
@@ -386,8 +418,8 @@ int swmm_2d_set_triangle_init_velocity(SWMM_Engine engine, int idx, double u, do
     if (!std::isfinite(u) || !std::isfinite(v))
         return SWMM_ERR_BADPARAM;
 
-    router2d.mesh().tri_init_u[idx] = u;
-    router2d.mesh().tri_init_v[idx] = v;
+    router2d.mesh().tri_init_u.set(idx, u);
+    router2d.mesh().tri_init_v.set(idx, v);
     return SWMM_OK;
 }
 
@@ -398,9 +430,9 @@ int swmm_2d_set_vertex_tag(SWMM_Engine engine, int idx, const char* tag) {
 
     auto& m = router2d.mesh();
     if (!tag || tag[0] == '\0')
-        m.vtag[idx].clear();
+        m.vtag.set(idx, {});
     else
-        m.vtag[idx] = tag;
+        m.vtag.set(idx, tag);
     return SWMM_OK;
 }
 
@@ -411,9 +443,9 @@ int swmm_2d_set_triangle_tag(SWMM_Engine engine, int idx, const char* tag) {
 
     auto& m = router2d.mesh();
     if (!tag || tag[0] == '\0')
-        m.tri_tag[idx].clear();
+        m.tri_tag.set(idx, {});
     else
-        m.tri_tag[idx] = tag;
+        m.tri_tag.set(idx, tag);
     return SWMM_OK;
 }
 
@@ -544,14 +576,14 @@ int swmm_2d_set_vertex_coupled_node(SWMM_Engine engine, int vertex_idx, const ch
     auto& m = router2d.mesh();
     if (!node_name || node_name[0] == '\0') {
         // A cleared coupling forgets its row: defaults, nothing authored.
-        m.vert_coupled_node_name[vertex_idx].clear();
+        m.vert_coupled_node_name.set(vertex_idx, {});
         m.vert_coupled_node[vertex_idx] = -1;
         m.vert_coupling_cd[vertex_idx] = 0.65;
         m.vert_coupling_cd_set[vertex_idx] = 0;
         m.vert_coupling_area[vertex_idx] = 1.0;
         m.vert_coupling_area_set[vertex_idx] = 0;
     } else {
-        m.vert_coupled_node_name[vertex_idx] = node_name;
+        m.vert_coupled_node_name.set(vertex_idx, node_name);
         // Resolve against the live model now; -1 (unknown) is tolerated —
         // the .inp writer emits the stored name regardless, so the coupling
         // survives a save even before the node exists / is re-resolved.
@@ -590,7 +622,7 @@ int swmm_2d_add_triangle_coupling(SWMM_Engine engine, int tri_idx, const char* n
     m.tri_couplings.push_back(std::move(row));
 
     // Keep the legacy per-triangle mirror coherent (last row wins).
-    m.tri_coupled_node_name[tri_idx] = node_name;
+    m.tri_coupled_node_name.set(tri_idx, node_name);
     m.tri_coupled_node[tri_idx] = m.tri_couplings.back().node;
     m.tri_coupling_cd[tri_idx] = m.tri_couplings.back().cd;
     m.tri_coupling_area[tri_idx] = m.tri_couplings.back().area;
@@ -604,7 +636,7 @@ int swmm_2d_clear_triangle_couplings(SWMM_Engine engine) {
     auto& m = router2d.mesh();
     m.tri_couplings.clear();
     for (int t = 0; t < m.n_triangles(); ++t) {
-        m.tri_coupled_node_name[t].clear();
+        m.tri_coupled_node_name.set(t, {});
         m.tri_coupled_node[t] = -1;
         m.tri_coupling_cd[t] = 0.65;
         m.tri_coupling_area[t] = 1.0;
@@ -719,7 +751,7 @@ int swmm_2d_get_coupling_flux(SWMM_Engine engine, int idx, double* flux) {
     if (!flux)
         return SWMM_ERR_BADPARAM;
 
-    *flux = router2d.state().coupling_flux[idx];
+    *flux = router2d.couplingFlux(idx);
     return SWMM_OK;
 }
 
@@ -770,7 +802,7 @@ int swmm_2d_get_net_source(SWMM_Engine engine, int idx, double* net_source) {
     if (!net_source)
         return SWMM_ERR_BADPARAM;
 
-    *net_source = router2d.state().net_source[idx];
+    *net_source = router2d.netSource(idx);
     return SWMM_OK;
 }
 
@@ -864,8 +896,7 @@ int swmm_2d_get_coupling_fluxes_bulk(SWMM_Engine engine, double* fluxes) {
     if (!fluxes)
         return SWMM_ERR_BADPARAM;
 
-    auto& s = router2d.state();
-    std::memcpy(fluxes, s.coupling_flux.data(), s.coupling_flux.size() * sizeof(double));
+    router2d.copyCouplingFluxes(fluxes);
     return SWMM_OK;
 }
 
@@ -934,7 +965,11 @@ int swmm_2d_set_edge_conveyance(SWMM_Engine engine, int tri, int edge, double co
     auto& mesh = router2d.mesh();
     mesh.edge_conveyance[openswmm::twoD::MeshData::slot(tri, edge)] = conveyance;
 
-    // Q3 silent partner mirroring — interior edges only.
+    // Q3 silent partner mirroring — interior edges only. Before initialize
+    // the neighbours are built here (they used to read as -1, so the partner
+    // slot of an interior edge was left unchanged).
+    if (!mesh.neighbours_built())
+        openswmm::twoD::buildCellNeighbours(mesh);
     int nbr_tri = -1, nbr_edge = -1;
     if (partnerSlot(mesh, tri, edge, nbr_tri, nbr_edge)) {
         mesh.edge_conveyance[openswmm::twoD::MeshData::slot(nbr_tri, nbr_edge)] = conveyance;
@@ -1282,13 +1317,16 @@ int swmm_2d_force_rainfall(SWMM_Engine engine, int idx, double value, int mode, 
         return SWMM_ERR_BADPARAM;
     if (forcingOwned(router2d, 1, idx))
         return SWMM_ERR_BADPARAM;
+    if (eng->livePassiveExchange() && eng->livePassiveExchange()->preflightsHistory())
+        return SWMM_ERR_LIFECYCLE;
     router2d.prepareOneShotForcing(eng->context());
 
     auto& s = const_cast<openswmm::twoD::SurfaceStateData&>(router2d.state());
-    s.rainfall_forced[idx] = static_cast<int8_t>(mode);
-    s.rainfall_force_val[idx] = value;
-    s.rainfall_persist[idx] = static_cast<int8_t>(persist);
+    s.rainfall_forced.set(idx, static_cast<int8_t>(mode));
+    s.rainfall_force_val.set(idx, value);
+    s.rainfall_persist.set(idx, static_cast<int8_t>(persist));
     s.forcing_dirty = true;
+    s.forcing_step_sync = true;
     s.forcing_ever_set = true;
     return SWMM_OK;
 }
@@ -1301,16 +1339,19 @@ int swmm_2d_force_rainfall_uniform(SWMM_Engine engine, double value, int mode, i
         return SWMM_ERR_BADPARAM;
     if (forcingOwned(router2d, 1, -1))
         return SWMM_ERR_BADPARAM;
+    if (eng->livePassiveExchange() && eng->livePassiveExchange()->preflightsHistory())
+        return SWMM_ERR_LIFECYCLE;
     router2d.prepareOneShotForcing(eng->context());
 
     auto& s = const_cast<openswmm::twoD::SurfaceStateData&>(router2d.state());
     int nt = router2d.mesh().n_triangles();
     for (int i = 0; i < nt; ++i) {
-        s.rainfall_forced[i] = static_cast<int8_t>(mode);
-        s.rainfall_force_val[i] = value;
-        s.rainfall_persist[i] = static_cast<int8_t>(persist);
+        s.rainfall_forced.set(i, static_cast<int8_t>(mode));
+        s.rainfall_force_val.set(i, value);
+        s.rainfall_persist.set(i, static_cast<int8_t>(persist));
     }
     s.forcing_dirty = true;
+    s.forcing_step_sync = true;
     s.forcing_ever_set = true;
     return SWMM_OK;
 }
@@ -1324,13 +1365,16 @@ int swmm_2d_force_evap(SWMM_Engine engine, int idx, double value, int mode, int 
         return SWMM_ERR_BADPARAM;
     if (forcingOwned(router2d, 2, idx))
         return SWMM_ERR_BADPARAM;
+    if (eng->livePassiveExchange() && eng->livePassiveExchange()->preflightsHistory())
+        return SWMM_ERR_LIFECYCLE;
     router2d.prepareOneShotForcing(eng->context());
 
     auto& s = const_cast<openswmm::twoD::SurfaceStateData&>(router2d.state());
-    s.evap_forced[idx] = static_cast<int8_t>(mode);
-    s.evap_force_val[idx] = value;
-    s.evap_persist[idx] = static_cast<int8_t>(persist);
+    s.evap_forced.set(idx, static_cast<int8_t>(mode));
+    s.evap_force_val.set(idx, value);
+    s.evap_persist.set(idx, static_cast<int8_t>(persist));
     s.forcing_dirty = true;
+    s.forcing_step_sync = true;
     s.forcing_ever_set = true;
     return SWMM_OK;
 }
@@ -1343,16 +1387,19 @@ int swmm_2d_force_evap_uniform(SWMM_Engine engine, double value, int mode, int p
         return SWMM_ERR_BADPARAM;
     if (forcingOwned(router2d, 2, -1))
         return SWMM_ERR_BADPARAM;
+    if (eng->livePassiveExchange() && eng->livePassiveExchange()->preflightsHistory())
+        return SWMM_ERR_LIFECYCLE;
     router2d.prepareOneShotForcing(eng->context());
 
     auto& s = const_cast<openswmm::twoD::SurfaceStateData&>(router2d.state());
     int nt = router2d.mesh().n_triangles();
     for (int i = 0; i < nt; ++i) {
-        s.evap_forced[i] = static_cast<int8_t>(mode);
-        s.evap_force_val[i] = value;
-        s.evap_persist[i] = static_cast<int8_t>(persist);
+        s.evap_forced.set(i, static_cast<int8_t>(mode));
+        s.evap_force_val.set(i, value);
+        s.evap_persist.set(i, static_cast<int8_t>(persist));
     }
     s.forcing_dirty = true;
+    s.forcing_step_sync = true;
     s.forcing_ever_set = true;
     return SWMM_OK;
 }
@@ -1364,13 +1411,16 @@ int swmm_2d_force_coupling_flux(SWMM_Engine engine, int idx, double value, int m
     if (!std::isfinite(value) || mode < SWMM_FORCING_NONE || mode > SWMM_FORCING_ADD ||
         (persist != SWMM_FORCING_RESET && persist != SWMM_FORCING_PERSIST))
         return SWMM_ERR_BADPARAM;
+    if (eng->livePassiveExchange() && eng->livePassiveExchange()->preflightsHistory())
+        return SWMM_ERR_LIFECYCLE;
     router2d.prepareOneShotForcing(eng->context());
 
     auto& s = const_cast<openswmm::twoD::SurfaceStateData&>(router2d.state());
-    s.coupling_forced[idx] = static_cast<int8_t>(mode);
-    s.coupling_force_val[idx] = value;
-    s.coupling_persist[idx] = static_cast<int8_t>(persist);
+    s.coupling_forced.set(idx, static_cast<int8_t>(mode));
+    s.coupling_force_val.set(idx, value);
+    s.coupling_persist.set(idx, static_cast<int8_t>(persist));
     s.forcing_dirty = true;
+    s.forcing_step_sync = true;
     s.forcing_ever_set = true;
     return SWMM_OK;
 }
@@ -1378,22 +1428,25 @@ int swmm_2d_force_coupling_flux(SWMM_Engine engine, int idx, double value, int m
 int swmm_2d_force_clear_all(SWMM_Engine engine) {
     GET_ENGINE(engine);
     CHECK_2D_ACTIVE(eng);
+    if (eng->livePassiveExchange() && eng->livePassiveExchange()->preflightsHistory())
+        return SWMM_ERR_LIFECYCLE;
     router2d.prepareOneShotForcing(eng->context());
 
     auto& s = const_cast<openswmm::twoD::SurfaceStateData&>(router2d.state());
     int nt = router2d.mesh().n_triangles();
     for (int i = 0; i < nt; ++i) {
-        s.rainfall_forced[i] = 0;
-        s.rainfall_force_val[i] = 0.0;
-        s.rainfall_persist[i] = 0;
-        s.evap_forced[i] = 0;
-        s.evap_force_val[i] = 0.0;
-        s.evap_persist[i] = 0;
-        s.coupling_forced[i] = 0;
-        s.coupling_force_val[i] = 0.0;
-        s.coupling_persist[i] = 0;
+        s.rainfall_forced.set(i, 0);
+        s.rainfall_force_val.set(i, 0.0);
+        s.rainfall_persist.set(i, 0);
+        s.evap_forced.set(i, 0);
+        s.evap_force_val.set(i, 0.0);
+        s.evap_persist.set(i, 0);
+        s.coupling_forced.set(i, 0);
+        s.coupling_force_val.set(i, 0.0);
+        s.coupling_persist.set(i, 0);
     }
     s.forcing_dirty = true;
+    s.forcing_step_sync = true;
     s.forcing_ever_set = true;
     return SWMM_OK;
 }
@@ -1475,6 +1528,19 @@ int swmm_2d_boundary_edge_count(SWMM_Engine engine, int* count) {
     if ((idx) < 0 || static_cast<std::size_t>(idx) >= (vec).size())                                \
     return SWMM_ERR_BADPARAM
 
+int swmm_2d_edge_is_exterior(SWMM_Engine engine, int cell, int edge, int* exterior) {
+    GET_ENGINE(engine);
+    CHECK_2D_MESH(eng);
+    CHECK_TRI_IDX(cell, router2d);
+    CHECK_EDGE_IDX(cell, edge, router2d);
+    if (!exterior)
+        return SWMM_ERR_BADPARAM;
+    const int slot = openswmm::twoD::MeshData::slot(cell, edge);
+    CHECK_BC_SIZED(router2d.boundary().edge_is_exterior, slot);
+    *exterior = router2d.boundary().edge_is_exterior[slot] ? 1 : 0;
+    return SWMM_OK;
+}
+
 int swmm_2d_get_edge_bc_type(SWMM_Engine engine, int tri_idx, int edge, int* bc_type) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
@@ -1509,6 +1575,11 @@ static int prepareBoundaryEdit(openswmm::SWMMEngine* eng, openswmm::twoD::Surfac
     if (state != openswmm::EngineState::OPENED && state != openswmm::EngineState::BUILDING &&
         state != openswmm::EngineState::INITIALIZED && state != openswmm::EngineState::RUNNING)
         return SWMM_ERR_LIFECYCLE;
+    // Interior edges take no boundary condition. Before initialize the
+    // neighbours are built here (they used to read as -1, letting an
+    // interior-edge edit through).
+    if (!router.mesh().neighbours_built())
+        openswmm::twoD::buildCellNeighbours(router.mesh());
     if (router.mesh().cell_neighbour(cell, edge) >= 0)
         return SWMM_ERR_BADPARAM;
     const int slot = openswmm::twoD::MeshData::slot(cell, edge);
@@ -1518,8 +1589,11 @@ static int prepareBoundaryEdit(openswmm::SWMMEngine* eng, openswmm::twoD::Surfac
     if (owner != router.boundary().runtime_owner.end() && !owner->second.empty())
         return SWMM_ERR_BADPARAM;
     if (router.isActive()) {
-        if (router.options().wall_drag_enabled) return SWMM_ERR_LIFECYCLE;
+        if (router.options().wall_drag_enabled)
+            return SWMM_ERR_LIFECYCLE;
         if (!eng->runtimeUpdateAllowed() || !router.runtimeCpuAvailable())
+            return SWMM_ERR_LIFECYCLE;
+        if (eng->livePassiveExchange() && eng->livePassiveExchange()->preflightsHistory())
             return SWMM_ERR_LIFECYCLE;
         router.prepareOneShotForcing(eng->context());
         if (save) {
@@ -1623,50 +1697,69 @@ int swmm_2d_set_edge_bc_head(SWMM_Engine engine, int tri_idx, int edge, double h
     if (router2d.isActive()) {
         const int slot = openswmm::twoD::MeshData::slot(tri_idx, edge);
         router2d.boundary().edge_bc_tseries[slot] = -1;
-        router2d.boundary().edge_bc_tseries_name[slot].clear();
+        router2d.boundary().edge_bc_tseries_name.set(slot, {});
     }
     return SWMM_OK;
 }
-
-
 
 int swmm_2d_set_edge_bc_group(SWMM_Engine engine, int tri_idx, int edge, const char* group) {
     GET_ENGINE(engine);
     CHECK_2D_MESH(eng);
     CHECK_TRI_IDX(tri_idx, router2d);
     CHECK_EDGE_IDX(tri_idx, edge, router2d);
-    if (!group) return SWMM_ERR_BADPARAM;
+    if (!group)
+        return SWMM_ERR_BADPARAM;
     if (router2d.isActive() || (eng->context().state != openswmm::EngineState::OPENED &&
-                              eng->context().state != openswmm::EngineState::BUILDING))
+                                eng->context().state != openswmm::EngineState::BUILDING))
         return SWMM_ERR_LIFECYCLE;
     const int slot = openswmm::twoD::MeshData::slot(tri_idx, edge);
     CHECK_BC_SIZED(router2d.boundary().edge_bc_type, slot);
-    if (group[0] && !router2d.boundary().edge_is_exterior[slot]) return SWMM_ERR_BADPARAM;
-    for (const char* c=group; *c; ++c)
-        if (std::isspace(static_cast<unsigned char>(*c)) || *c==';' || *c=='*' || *c=='[' || *c==']')
+    if (group[0] && !router2d.boundary().edge_is_exterior[slot])
+        return SWMM_ERR_BADPARAM;
+    for (const char* c = group; *c; ++c)
+        if (std::isspace(static_cast<unsigned char>(*c)) || *c == ';' || *c == '*' || *c == '[' ||
+            *c == ']')
             return SWMM_ERR_BADPARAM;
     try {
-        auto& rows=router2d.pendingBCRows();
-        bool found=false;
-        for(auto& row:rows) if(row.tri==tri_idx && row.edge==edge) {
-            row.group=group; found=true;
-        }
-        if(found || !group[0]) return SWMM_OK;
+        auto& rows = router2d.pendingBCRows();
+        bool found = false;
+        for (auto& row : rows)
+            if (row.tri == tri_idx && row.edge == edge) {
+                row.group = group;
+                found = true;
+            }
+        if (found || !group[0])
+            return SWMM_OK;
         openswmm::twoD::PendingBoundaryRow row;
-        row.tri=tri_idx; row.edge=edge; row.group=group;
-        const auto& b=router2d.boundary(); row.bc_type=b.edge_bc_type[slot];
-        switch(static_cast<openswmm::twoD::BoundaryType>(row.bc_type)) {
-        case openswmm::twoD::BoundaryType::WALL: row.param1=b.edge_wall_drag[slot]; break;
-        case openswmm::twoD::BoundaryType::NORMAL_FLOW: row.param1=b.edge_bed_slope[slot]; break;
+        row.tri = tri_idx;
+        row.edge = edge;
+        row.group = group;
+        const auto& b = router2d.boundary();
+        row.bc_type = b.edge_bc_type[slot];
+        switch (static_cast<openswmm::twoD::BoundaryType>(row.bc_type)) {
+        case openswmm::twoD::BoundaryType::WALL:
+            row.param1 = b.edge_wall_drag[slot];
+            break;
+        case openswmm::twoD::BoundaryType::NORMAL_FLOW:
+            row.param1 = b.edge_bed_slope[slot];
+            break;
         case openswmm::twoD::BoundaryType::SPECIFIED_STAGE:
-            row.param1=b.edge_bc_head[slot]; row.name=b.edge_bc_tseries_name[slot]; break;
+            row.param1 = b.edge_bc_head[slot];
+            row.name = b.edge_bc_tseries_name[slot];
+            break;
         case openswmm::twoD::BoundaryType::SPECIFIED_FLOW:
-            row.param1=b.edge_bc_flow[slot]; row.name=b.edge_bc_flow_tseries_name[slot]; break;
-        case openswmm::twoD::BoundaryType::RATING_CURVE: row.name=b.edge_bc_rating_curve_name[slot]; break;
+            row.param1 = b.edge_bc_flow[slot];
+            row.name = b.edge_bc_flow_tseries_name[slot];
+            break;
+        case openswmm::twoD::BoundaryType::RATING_CURVE:
+            row.name = b.edge_bc_rating_curve_name[slot];
+            break;
         }
         rows.push_back(std::move(row));
         return SWMM_OK;
-    } catch (...) { return SWMM_ERR_NOMEM; }
+    } catch (...) {
+        return SWMM_ERR_NOMEM;
+    }
 }
 
 int swmm_2d_get_edge_wall_drag(SWMM_Engine engine, int tri_idx, int edge, double* cw) {
@@ -1674,8 +1767,10 @@ int swmm_2d_get_edge_wall_drag(SWMM_Engine engine, int tri_idx, int edge, double
     CHECK_2D_MESH(eng);
     CHECK_TRI_IDX(tri_idx, router2d);
     CHECK_EDGE_IDX(tri_idx, edge, router2d);
-    if (!cw) return SWMM_ERR_BADPARAM;
-    CHECK_BC_SIZED(router2d.boundary().edge_wall_drag, openswmm::twoD::MeshData::slot(tri_idx, edge));
+    if (!cw)
+        return SWMM_ERR_BADPARAM;
+    CHECK_BC_SIZED(router2d.boundary().edge_wall_drag,
+                   openswmm::twoD::MeshData::slot(tri_idx, edge));
     *cw = router2d.boundary().edge_wall_drag[openswmm::twoD::MeshData::slot(tri_idx, edge)];
     return SWMM_OK;
 }
@@ -1685,30 +1780,35 @@ int swmm_2d_set_edge_wall_drag(SWMM_Engine engine, int tri_idx, int edge, double
     CHECK_2D_MESH(eng);
     CHECK_TRI_IDX(tri_idx, router2d);
     CHECK_EDGE_IDX(tri_idx, edge, router2d);
-    if (!std::isfinite(cw) || cw < 0) return SWMM_ERR_BADPARAM;
+    if (!std::isfinite(cw) || cw < 0)
+        return SWMM_ERR_BADPARAM;
     if (router2d.isActive() || (eng->context().state != openswmm::EngineState::OPENED &&
-                              eng->context().state != openswmm::EngineState::BUILDING))
+                                eng->context().state != openswmm::EngineState::BUILDING))
         return SWMM_ERR_LIFECYCLE;
     const int slot = openswmm::twoD::MeshData::slot(tri_idx, edge);
     CHECK_BC_SIZED(router2d.boundary().edge_wall_drag, slot);
     if (cw > 0 && (!router2d.boundary().edge_is_exterior[slot] ||
-                  router2d.boundary().edge_bc_type[slot] != 0)) return SWMM_ERR_BADPARAM;
+                   router2d.boundary().edge_bc_type[slot] != 0))
+        return SWMM_ERR_BADPARAM;
     router2d.boundary().edge_wall_drag[slot] = cw;
     // Preserve the authoring value when initialize re-drains retained rows.
-    if (router2d.boundary().edge_bc_type[slot] == 0 &&
-        router2d.boundary().edge_is_exterior[slot]) {
+    if (router2d.boundary().edge_bc_type[slot] == 0 && router2d.boundary().edge_is_exterior[slot]) {
         openswmm::twoD::PendingBoundaryRow row;
-        row.tri = tri_idx; row.edge = edge; row.param1 = cw;
+        row.tri = tri_idx;
+        row.edge = edge;
+        row.param1 = cw;
         auto& rows = router2d.pendingBCRows();
         bool found = false;
-        for (auto& old : rows) if (old.tri == tri_idx && old.edge == edge) {
-            found = true;
-            row.group = old.group;
-            old.param1 = cw;
-            old.bc_type = 0;
-            old.name.clear();
-        }
-        if (!found) rows.push_back(std::move(row));
+        for (auto& old : rows)
+            if (old.tri == tri_idx && old.edge == edge) {
+                found = true;
+                row.group = old.group;
+                old.param1 = cw;
+                old.bc_type = 0;
+                old.name.clear();
+            }
+        if (!found)
+            rows.push_back(std::move(row));
     }
     return SWMM_OK;
 }
@@ -1777,10 +1877,10 @@ int swmm_2d_set_edge_bc_tseries_name(SWMM_Engine engine, int tri_idx, int edge, 
     const int idx = openswmm::twoD::MeshData::slot(tri_idx, edge);
     auto& b = router2d.boundary();
     if (!name || name[0] == '\0') {
-        b.edge_bc_tseries_name[idx].clear();
+        b.edge_bc_tseries_name.set(idx, {});
         b.edge_bc_tseries[idx] = -1;
     } else {
-        b.edge_bc_tseries_name[idx] = name;
+        b.edge_bc_tseries_name.set(idx, name);
         b.edge_bc_tseries[idx] = -2; // deferred resolution
     }
     router2d.invalidateBoundaryNames();
@@ -1877,9 +1977,9 @@ int swmm_2d_set_edge_bc_flow(SWMM_Engine engine, int tri_idx, int edge, double f
     if (router2d.isActive()) {
         const int slot = openswmm::twoD::MeshData::slot(tri_idx, edge);
         router2d.boundary().edge_bc_flow_tseries[slot] = -1;
-        router2d.boundary().edge_bc_flow_tseries_name[slot].clear();
+        router2d.boundary().edge_bc_flow_tseries_name.set(slot, {});
         router2d.boundary().edge_bc_rating_curve[slot] = -1;
-        router2d.boundary().edge_bc_rating_curve_name[slot].clear();
+        router2d.boundary().edge_bc_rating_curve_name.set(slot, {});
     }
     return SWMM_OK;
 }
@@ -1899,10 +1999,10 @@ int swmm_2d_set_edge_bc_flow_tseries_name(SWMM_Engine engine, int tri_idx, int e
     const int idx = openswmm::twoD::MeshData::slot(tri_idx, edge);
     auto& b = router2d.boundary();
     if (!name || name[0] == '\0') {
-        b.edge_bc_flow_tseries_name[idx].clear();
+        b.edge_bc_flow_tseries_name.set(idx, {});
         b.edge_bc_flow_tseries[idx] = -1;
     } else {
-        b.edge_bc_flow_tseries_name[idx] = name;
+        b.edge_bc_flow_tseries_name.set(idx, name);
         b.edge_bc_flow_tseries[idx] = -2;
     }
     router2d.invalidateBoundaryNames();
@@ -1924,10 +2024,10 @@ int swmm_2d_set_edge_bc_rating_curve_name(SWMM_Engine engine, int tri_idx, int e
     const int idx = openswmm::twoD::MeshData::slot(tri_idx, edge);
     auto& b = router2d.boundary();
     if (!name || name[0] == '\0') {
-        b.edge_bc_rating_curve_name[idx].clear();
+        b.edge_bc_rating_curve_name.set(idx, {});
         b.edge_bc_rating_curve[idx] = -1;
     } else {
-        b.edge_bc_rating_curve_name[idx] = name;
+        b.edge_bc_rating_curve_name.set(idx, name);
         b.edge_bc_rating_curve[idx] = -2;
     }
     router2d.invalidateBoundaryNames();

@@ -32,6 +32,8 @@
 #include <vector>
 
 #include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/engine/openswmm_massbalance.h>
+#include <openswmm/engine/openswmm_model.h>
 #include <openswmm/engine/openswmm_subcatchments.h>
 
 #include "hydrology/LID.hpp"
@@ -77,7 +79,7 @@ static constexpr double kEvap1em4[1] = {1e-4};
 static SimulationContext makeLidContext(const std::string& type_code,
                                         const std::array<double, 5>& surface,
                                         const std::array<double, 7>& soil,
-                                        const std::array<double, 4>& storage,
+                                        const std::array<double, 5>& storage,
                                         const std::array<double, 6>& drain, double area = 1000.0,
                                         double width = 50.0, double init_sat = 0.0) {
     SimulationContext ctx;
@@ -501,6 +503,110 @@ TEST(LIDBarrel, WaterBalanceConserved) {
     double stored = g.wb_final_vol[0] - g.wb_init_vol[0];
 
     EXPECT_NEAR(in, out + stored, 1e-6) << "Water balance should be conserved for rain barrel";
+}
+
+// Issue #203. Four half-impervious one-acre subcatchments send roof runoff to a 0.1-acre
+// barrel and receive 2 inches in 2 hours. A covered barrel returns the rain on its
+// footprint to the pervious area instead of storing it.
+TEST(LIDBarrel, CoveredFlagInpRoundTripReproducesLegacyRunoff) {
+    std::filesystem::create_directories("lid_area_out");
+    const char* saved = "lid_area_out/rain_barrel_covered.inp";
+    SWMMEngine engine;
+    ASSERT_EQ(swmm_engine_open(&engine, "lid_rain_barrel_covered.inp",
+                               "lid_area_out/covered_input.rpt", "lid_area_out/covered_input.out",
+                               nullptr),
+              SWMM_OK);
+    ASSERT_EQ(swmm_model_write(&engine, saved), SWMM_OK);
+
+    SWMMEngine reopened;
+    ASSERT_EQ(swmm_engine_open(&reopened, saved, "lid_area_out/covered.rpt",
+                               "lid_area_out/covered.out", nullptr),
+              SWMM_OK)
+        << swmm_get_last_error_msg(&reopened);
+    ASSERT_EQ(swmm_engine_initialize(&reopened), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(&reopened, 0), SWMM_OK);
+    double elapsed;
+    do {
+        ASSERT_EQ(swmm_engine_step(&reopened, &elapsed), SWMM_OK);
+    } while (elapsed > 0.0);
+
+    // Reference runoff depths (inches) from the legacy solver with this deck.
+    struct Case {
+        const char* subcatch;
+        double inches;
+    };
+    for (const Case c : {Case{"S_omitted", 0.896}, Case{"S_no", 0.896}, Case{"S_yes", 1.096},
+                         Case{"S_lower", 1.096}}) {
+        SCOPED_TRACE(c.subcatch);
+        int idx = swmm_subcatch_index(&reopened, c.subcatch);
+        double volume;
+        ASSERT_EQ(swmm_subcatch_get_stat_runoff_vol(&reopened, idx, &volume), SWMM_OK);
+        EXPECT_NEAR(volume * 12.0 / 43560.0, c.inches, 0.001);
+    }
+}
+
+// Issue #205. A covered barrel returns only the rain on its own area, and only to a
+// pervious area that exists; otherwise the rain leaves at the outlet. Before the fix S_imperv
+// and S_full lost that rain, and S_two and S_mixed returned it over every LID unit's area.
+TEST(LIDBarrel, CoveredRainReturnConservesWater) {
+    std::filesystem::create_directories("lid_area_out");
+    SWMMEngine engine;
+    ASSERT_EQ(swmm_engine_open(&engine, "lid_rain_barrel_covered_return.inp",
+                               "lid_area_out/covered_return.rpt", "lid_area_out/covered_return.out",
+                               nullptr),
+              SWMM_OK);
+    ASSERT_EQ(swmm_engine_initialize(&engine), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(&engine, 0), SWMM_OK);
+    double elapsed;
+    do {
+        ASSERT_EQ(swmm_engine_step(&engine, &elapsed), SWMM_OK);
+    } while (elapsed > 0.0);
+    ASSERT_EQ(swmm_engine_end(&engine), SWMM_OK);
+
+    // Reference runoff depths (inches) from the legacy solver with this deck.
+    struct Case {
+        const char* subcatch;
+        double acres, inches;
+    };
+    for (const Case c : {Case{"S_imperv", 1.0, 0.200}, Case{"S_two", 1.0, 1.197},
+                         Case{"S_mixed", 1.0, 0.997}, Case{"S_full", 0.1, 2.000}}) {
+        SCOPED_TRACE(c.subcatch);
+        int idx = swmm_subcatch_index(&engine, c.subcatch);
+        double volume;
+        ASSERT_EQ(swmm_subcatch_get_stat_runoff_vol(&engine, idx, &volume), SWMM_OK);
+        EXPECT_NEAR(volume * 12.0 / (43560.0 * c.acres), c.inches, 0.001);
+    }
+    double error = 1.0;
+    ASSERT_EQ(swmm_get_runoff_continuity_error(&engine, &error), SWMM_OK);
+    EXPECT_LT(std::fabs(error), 0.001);
+}
+
+// Issue #206. Barrel overflow (S_return) and covered-barrel rain (S_covered) returned to the
+// pervious area join its ponded water. Leaving them out of the mixing volume created mass.
+TEST(LIDBarrel, ReturnedOutflowKeepsRunoffQualityBalance) {
+    std::filesystem::create_directories("lid_area_out");
+    SWMMEngine engine;
+    ASSERT_EQ(swmm_engine_open(&engine, "lid_return_quality.inp", "lid_area_out/return_quality.rpt",
+                               "lid_area_out/return_quality.out", nullptr),
+              SWMM_OK);
+    ASSERT_EQ(swmm_engine_initialize(&engine), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(&engine, 0), SWMM_OK);
+    double elapsed;
+    do {
+        ASSERT_EQ(swmm_engine_step(&engine, &elapsed), SWMM_OK);
+    } while (elapsed > 0.0);
+    ASSERT_EQ(swmm_engine_end(&engine), SWMM_OK);
+
+    // Reference runoff quality totals (lb) from the legacy solver with this deck.
+    const auto& mb = engine.context().mass_balance;
+    EXPECT_NEAR(mb.qual_wet_deposition[0], 9.058, 0.002);
+    EXPECT_NEAR(mb.qual_bmp_removal[0], 4.105, 0.002);
+    EXPECT_NEAR(mb.qual_runoff_load[0], 4.953, 0.002);
+    const double in =
+        mb.qual_init_buildup[0] + mb.qual_surface_buildup[0] + mb.qual_wet_deposition[0];
+    const double out = mb.qual_sweeping[0] + mb.qual_infil_loss[0] + mb.qual_bmp_removal[0] +
+                       mb.qual_runoff_load[0] + mb.qual_final_buildup[0];
+    EXPECT_LT(std::fabs(1.0 - out / in), 0.005);
 }
 
 // ============================================================================
@@ -1282,6 +1388,43 @@ TEST(LIDStorageClog, CloggingReducesExfiltration) {
 // Phase 3: Pavement regeneration
 // ============================================================================
 
+// Issue #199. Five one-acre pavements receive the same 24-hour, 1 in/h storm.
+TEST(LIDPavementRegen, InpRoundTripReproducesLegacyRunoff) {
+    std::filesystem::create_directories("lid_area_out");
+    const char* saved = "lid_area_out/pavement_regen.inp";
+    SWMMEngine engine;
+    ASSERT_EQ(swmm_engine_open(&engine, "lid_pavement_regen.inp", "lid_area_out/regen_input.rpt",
+                               "lid_area_out/regen_input.out", nullptr),
+              SWMM_OK);
+    ASSERT_EQ(swmm_model_write(&engine, saved), SWMM_OK);
+
+    SWMMEngine reopened;
+    ASSERT_EQ(swmm_engine_open(&reopened, saved, "lid_area_out/regen.rpt", "lid_area_out/regen.out",
+                               nullptr),
+              SWMM_OK)
+        << swmm_get_last_error_msg(&reopened);
+    ASSERT_EQ(swmm_engine_initialize(&reopened), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(&reopened, 0), SWMM_OK);
+    double elapsed;
+    do {
+        ASSERT_EQ(swmm_engine_step(&reopened, &elapsed), SWMM_OK);
+    } while (elapsed > 0.0);
+
+    // Reference runoff depths (inches) from the legacy solver with this deck.
+    struct Case {
+        const char* subcatch;
+        double inches;
+    };
+    for (const Case c : {Case{"S_omitted", 19.372}, Case{"S_zero", 19.372}, Case{"S_half", 7.777},
+                         Case{"S_full", 0.0}, Case{"S_disabled", 19.372}}) {
+        SCOPED_TRACE(c.subcatch);
+        int idx = swmm_subcatch_index(&reopened, c.subcatch);
+        double volume;
+        ASSERT_EQ(swmm_subcatch_get_stat_runoff_vol(&reopened, idx, &volume), SWMM_OK);
+        EXPECT_NEAR(volume * 12.0 / 43560.0, c.inches, 0.01);
+    }
+}
+
 TEST(LIDPavementRegen, RegenerationReducesClogging) {
     LIDGroupSoA g;
     g.type = LIDType::PERM_PAVEMENT;
@@ -1888,4 +2031,126 @@ TEST(LidRunoffAreaTest, FullCoverageByReplicateUnitsShedsNothing) {
     ASSERT_GT(vol_ref, 0.0);
     EXPECT_LT(vol_full, 0.02 * vol_ref) << "fully LID-covered subcatchment shed "
                                         << vol_full / vol_ref << "x its bare twin (issue #131)";
+}
+
+// Issue #201. A one-acre subcatchment fully covered by permeable pavement takes 24 in of
+// rain. The Subcatchment Runoff Summary printed 0.00 Total Infil (and Total Evap) because
+// the per-subcatchment statistics held only the non-LID subareas' losses, while the
+// continuity table and the LID Performance Summary carried the LID infiltration. Legacy
+// books Vinfil + VlidInfil and a Vevap that includes the LID units (subcatch.c:770).
+TEST(LIDRunoffSummary, TotalInfilAndEvapIncludeLidShares) {
+    std::filesystem::create_directories("lid_area_out");
+    const char* inp = "lid_area_out/issue201_full_pp.inp";
+    const char* rpt = "lid_area_out/issue201_full_pp.rpt";
+    {
+        std::ofstream f(inp, std::ios::trunc);
+        f << "[OPTIONS]\nFLOW_UNITS CFS\nINFILTRATION HORTON\nFLOW_ROUTING KINWAVE\n"
+             "START_DATE 01/01/2020\nSTART_TIME 00:00:00\nEND_DATE 01/03/2020\n"
+             "END_TIME 00:00:00\nREPORT_STEP 00:15:00\nWET_STEP 00:05:00\nDRY_STEP 01:00:00\n"
+             "ROUTING_STEP 60\n\n[EVAPORATION]\nCONSTANT 0.1\nDRY_ONLY NO\n\n"
+             "[RAINGAGES]\nRG1 INTENSITY 1:00 1.0 TIMESERIES RAIN24\n\n"
+             "[SUBCATCHMENTS]\nS1 RG1 OF1 1 100 200 1 0\n\n"
+             "[SUBAREAS]\nS1 0.012 0.1 0.05 0.1 25 OUTLET\n\n"
+             "[INFILTRATION]\nS1 3.0 0.5 4 7 0\n\n"
+             "[LID_CONTROLS]\nPP PP\nPP SURFACE 0 0 0.01 1 5\nPP PAVEMENT 6 0.15 0 100 0 0 0\n"
+             "PP SOIL 12 0.5 0.2 0.1 0.5 10 3.5\nPP STORAGE 12 0.75 0.5 0 NO\n"
+             "PP DRAIN 0 0.5 6 6 0 0\n\n"
+             "[LID_USAGE]\nS1 PP 1 43560 0 0 0 0\n\n"
+             "[OUTFALLS]\nOF1 0 FREE NO\n\n[TIMESERIES]\n";
+        for (int h = 0; h < 24; ++h)
+            f << "RAIN24 " << h << ":00 1.0\n";
+        f << "RAIN24 24:00 0.0\n\n[REPORT]\nSUBCATCHMENTS ALL\n";
+    }
+
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, inp, rpt, "lid_area_out/issue201_full_pp.out", nullptr), SWMM_OK)
+        << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK);
+    double elapsed = 0.0;
+    do {
+        ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
+    } while (elapsed > 0.0);
+
+    // The statistics the summary prints equal the runoff ledger (one subcatchment).
+    const auto& ctx = static_cast<SWMMEngine*>(e)->context();
+    const double stat_infil = ctx.subcatches.stat_infil_vol[0];
+    const double stat_evap = ctx.subcatches.stat_evap_vol[0];
+    EXPECT_GT(ctx.mass_balance.runoff_infil, 0.1 * 43560.0); // more than 0.1 in infiltrated
+    EXPECT_GT(ctx.mass_balance.runoff_evap, 0.0);
+    EXPECT_NEAR(stat_infil, ctx.mass_balance.runoff_infil, 1e-6 * ctx.mass_balance.runoff_infil);
+    EXPECT_NEAR(stat_evap, ctx.mass_balance.runoff_evap, 1e-6 * ctx.mass_balance.runoff_evap);
+
+    swmm_engine_end(e);
+    swmm_engine_report(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+
+    // The report's Total Infil column matches the continuity table's Infiltration Loss.
+    std::ifstream in(rpt);
+    std::string line, s1_row;
+    double continuity_infil_in = -1.0;
+    bool in_summary = false;
+    while (std::getline(in, line)) {
+        if (continuity_infil_in < 0.0 && line.find("Infiltration Loss ....") != std::string::npos) {
+            std::istringstream ss(line.substr(line.find("....") + 1));
+            std::string dots;
+            double vol = 0.0, depth = 0.0;
+            ss >> dots >> vol >> depth;
+            continuity_infil_in = depth;
+        }
+        if (line.find("Subcatchment Runoff Summary") != std::string::npos)
+            in_summary = true;
+        if (in_summary && line.rfind("  S1 ", 0) == 0) {
+            s1_row = line;
+            break;
+        }
+    }
+    ASSERT_FALSE(s1_row.empty()) << "no S1 row in the Subcatchment Runoff Summary";
+    std::istringstream row(s1_row);
+    std::string name;
+    double precip = 0.0, runon = 0.0, evap = 0.0, infil = 0.0;
+    row >> name >> precip >> runon >> evap >> infil;
+    EXPECT_NEAR(precip, 24.0, 0.01);
+    EXPECT_GT(continuity_infil_in, 0.1);
+    EXPECT_NEAR(infil, continuity_infil_in, 0.006) << s1_row;
+    EXPECT_GT(evap, 0.0) << s1_row;
+}
+
+// Issue #215. Legacy opens each [LID_USAGE] report file while reading the input and
+// stops with ERROR 305 when it cannot (lid.c:564). The engine opened it at the first
+// save and, when that failed, finished the run without the report or any message.
+TEST(LIDReportFile, UnopenableReportFileIsError305BeforeAnyStep) {
+    std::filesystem::create_directories("lid_area_out");
+    const char* inp = "lid_area_out/issue215_rptfile.inp";
+    {
+        std::ofstream f(inp, std::ios::trunc);
+        f << "[OPTIONS]\nFLOW_UNITS CFS\nINFILTRATION HORTON\nFLOW_ROUTING KINWAVE\n"
+             "START_DATE 01/01/2020\nSTART_TIME 00:00:00\nEND_DATE 01/01/2020\n"
+             "END_TIME 02:00:00\nREPORT_STEP 00:15:00\nWET_STEP 00:05:00\nDRY_STEP 01:00:00\n"
+             "ROUTING_STEP 60\n\n[RAINGAGES]\nRG1 INTENSITY 1:00 1.0 TIMESERIES RAIN\n\n"
+             "[SUBCATCHMENTS]\nS1 RG1 OF1 1 100 200 1 0\n\n"
+             "[SUBAREAS]\nS1 0.012 0.1 0.05 0.1 25 OUTLET\n\n"
+             "[INFILTRATION]\nS1 3.0 0.5 4 7 0\n\n"
+             "[LID_CONTROLS]\nPP PP\nPP SURFACE 0 0 0.01 1 5\nPP PAVEMENT 6 0.15 0 100 0 0 0\n"
+             "PP SOIL 12 0.5 0.2 0.1 0.5 10 3.5\nPP STORAGE 12 0.75 0.5 0 NO\n"
+             "PP DRAIN 0 0.5 6 6 0 0\n\n"
+             "[LID_USAGE]\nS1 PP 1 43560 0 0 0 0 \"lid_area_out/no_such_dir/pp.txt\"\n\n"
+             "[OUTFALLS]\nOF1 0 FREE NO\n\n[TIMESERIES]\nRAIN 0:00 1.0\nRAIN 1:00 0.0\n";
+    }
+    std::filesystem::remove_all("lid_area_out/no_such_dir");
+
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, inp, "lid_area_out/issue215_rptfile.rpt",
+                               "lid_area_out/issue215_rptfile.out", nullptr),
+              SWMM_OK)
+        << swmm_get_last_error_msg(e);
+    int rc = swmm_engine_initialize(e);
+    if (rc == SWMM_OK)
+        rc = swmm_engine_start(e, 1);
+    EXPECT_NE(rc, SWMM_OK) << "an unopenable LID report file must stop the run before any step";
+    const std::string msg = swmm_get_last_error_msg(e);
+    EXPECT_NE(msg.find("305"), std::string::npos) << msg;
+    EXPECT_NE(msg.find("no_such_dir/pp.txt"), std::string::npos) << msg;
+    swmm_engine_destroy(e);
 }

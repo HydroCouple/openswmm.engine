@@ -51,6 +51,8 @@ struct Rig {
         mesh.vy = {0, 0, 2};
         mesh.vz = {10, 10, 10};
         mesh.resize_triangles(1);
+        mesh.size_neighbours();
+        mesh.size_geometry();
         mesh.set_triangle(0, 0, 1, 2);
         mesh.tri_area[0] = 2;
         mesh.tri_cz[0] = 10;
@@ -147,7 +149,7 @@ TEST(AquiferReceiving, AcceptedDeliveryClosesEachSoilAndClosureWithoutRejection)
 TEST(AquiferOwnership, MixedDefaultsSkipCoveredCellsAndExplicitConflictIsAtomic) {
     MeshData mesh;
     mesh.resize_triangles(3);
-    mesh.tri_tag = {"soil", "soil", "paved"};
+    mesh.tri_tag.assign({"soil", "soil", "paved"});
     Infil2D bank;
     Infil2DRow row;
     row.has_method = true;

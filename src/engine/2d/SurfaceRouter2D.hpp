@@ -50,6 +50,7 @@
 #include "subsurface/SubsurfaceSolver.hpp" // G1: the two-zone GW kernel
 #include "heat/ChannelGround.hpp"
 #include "infil/Infil2D.hpp"
+#include "../hydrology/FrozenGround.hpp"
 #include "mesh/RainfallInterpolator.hpp"
 
 #include <memory>
@@ -67,6 +68,13 @@ namespace openswmm::runoff {
 class SourceWaterDriver;
 }
 namespace openswmm {
+namespace detail {
+class CompletedSourceArchive;
+}
+namespace quality {
+class PeerPassiveStorageProducer;
+class PeerPassiveStorageWindow;
+}
 struct SimulationContext;
 struct HeatState;
 namespace climate {
@@ -78,6 +86,7 @@ class SWMMEngine;
 
 namespace openswmm::twoD {
 class CommonSourceStage;
+class ExplicitInertialSolver;
 class SourceResultHistory;
 
 /**
@@ -223,6 +232,9 @@ public:
      * serially after native routers/LID initialize.
      */
     void setJointSourceStage(SimulationContext& ctx, CommonSourceStage& stage, Router& hydraulic);
+    // Accepted external hydraulics are validated by the engine split phase owner;
+    // no hydraulic solver/context is shared and this does not enable recovery.
+    void setExternalSourceStage(SimulationContext& ctx, CommonSourceStage& stage);
     /**
      * @brief Attach a fresh borrowed accepted-source history recorder through the CPU source
      * marcher.
@@ -1133,6 +1145,18 @@ public:
      * consumption, ownership transfer or synchronization occurs in this query.
      */
     const std::vector<double>& infilCumulative() const noexcept { return infil_cum_applied_; }
+    /// Frozen ground on the mesh ([2D_FROZEN_GROUND]): per-cell slab enthalpy (J/m2) and the
+    /// infiltration factor the held rates were scaled by. Both empty when the model is off.
+    const std::vector<double>& frozenGroundEnthalpy() const noexcept {
+        return state_.frost_enthalpy;
+    }
+    const std::vector<double>& frozenGroundFactor() const noexcept { return state_.frost_open; }
+    /// The slab a cell uses, or null for a cell that no [2D_FROZEN_GROUND] row covers.
+    const frost::Slab* frozenGroundSlab(std::size_t cell) const noexcept {
+        return cell < frost_slab_of_.size() && frost_slab_of_[cell] >= 0
+                   ? &frost_slabs_[static_cast<std::size_t>(frost_slab_of_[cell])]
+                   : nullptr;
+    }
 
     /*!
      * \brief Signed cumulative coupling exchange per cell (m³).
@@ -1151,6 +1175,22 @@ public:
      * ownership transfer or synchronization occurs in this query.
      */
     const std::vector<double>& couplingCumulative() const noexcept { return coupling_cum_applied_; }
+    /// Borrow the solver's latest signed point volumes for diagnostics, including a completed
+    /// advance whose live seal refused. No posting, queue consumption or reconstruction.
+    const std::vector<double>& couplingExchangeVolumes() const noexcept;
+    /// Report-only m/s: held forcing plus accepted native junction exchange averaged over
+    /// the latest completed surface advance. These queries never alter solver forcing arrays.
+    double couplingFlux(int cell) const noexcept;
+    void copyCouplingFluxes(double* values) const noexcept;
+    /// Stored net source diagnostic plus the otherwise omitted native exchange, m/s.
+    double netSource(int cell) const noexcept;
+    void copyNetSources(double* values) const noexcept;
+    bool hasOutfallCoupling() const noexcept {
+        for (const auto& point : coupling_points_)
+            if (point.is_outfall)
+                return true;
+        return false;
+    }
 
     /**
      * @brief Ledger-consistent cumulative rainfall volume per cell (m³).
@@ -1302,9 +1342,9 @@ public:
     /**
      * @brief Get total exchange flow (sum of coupling flows, m³/s).
      *
-     * @details Sum the current held surface coupling source-rate field over cell areas.
-     * @return Sum coupling_flux[i]*area[i] in m3/s, positive into surface. This is not the
-     * accepted per-point integrated drain receipt and does not consume any queue.
+     * @details Sum held coupling forcing and accepted native junction exchange rates.
+     * @return m3/s, positive into surface. Native junction receipts are averaged over the
+     * latest completed surface advance. Does not consume or reapply exchange receipts.
      * @note Requires matching prepared cell arrays; active flag is not checked. Read-only, no
      * validation, reconstruction, allocation, physical or clock change.
      */
@@ -1370,6 +1410,19 @@ public:
 private:
     friend class openswmm::SWMMEngine;
     struct RestartState;
+    struct MaterialRestart;
+    double material_publisher_ms_ = -1;
+    std::string materialCheckpointBytes(const SimulationContext&, bool outputs = false) const;
+    std::shared_ptr<MaterialRestart>
+    prepareMaterialCheckpoint(const SimulationContext&, std::string, bool outputs = false) const;
+    const SurfaceStateData& materialCheckpointState(const std::shared_ptr<MaterialRestart>&) const;
+    void validateMaterialCheckpoint(const SimulationContext&,
+                                    const quality::PeerPassiveStorageProducer&, double initial,
+                                    double loss, double gain, const std::array<double, 2>& window,
+                                    bool outputs = false, bool reported_now = false,
+                                    const std::shared_ptr<MaterialRestart>& = {}) const;
+    void installMaterialCheckpoint(SimulationContext&, std::shared_ptr<MaterialRestart>) noexcept;
+    static void checkpointMaterialBalance(detail::CompletedSourceArchive&, SimulationContext&);
     /**
      * @brief Encode the qualified completed router/CPU/source and optional joint/channel
      * boundary.
@@ -1429,7 +1482,8 @@ private:
      * No physics/calendar advance; definition documents complete qualification and installed
      * identities. Exclusive lifecycle access.
      */
-    void attachCommonSourceStage(SimulationContext&, CommonSourceStage&, Router*);
+    void attachCommonSourceStage(SimulationContext&, CommonSourceStage&, Router*,
+                                 bool external = false);
     /**
      * @brief Test whether the router has attached standalone second-order checkpoint ownership.
      * @return True for nonnull source context, reconstruction order 2 and no common stage.
@@ -1508,6 +1562,22 @@ private:
      * allocation/checked lookup may throw under inconsistent layout.
      */
     std::string sourceBoundary(const SimulationContext& ctx) const;
+    std::string liveCheckpointModel(const SimulationContext& ctx) const;
+    std::string coupledWaterProfile(const SimulationContext& ctx,
+                                    const SurfaceStateData& surface) const;
+    std::string liveCheckpointBoundary(const SimulationContext& ctx) const;
+    std::string validateLivePhysical(const ExplicitInertialSolver& cpu,
+                                     const SurfaceStateData& state, double completed, double total,
+                                     double pending) const;
+    void attachLiveCheckpoint(SimulationContext& ctx, Router& hydraulic);
+    std::string liveCheckpointBytes(const SimulationContext& ctx, std::string& result) const;
+    std::string loadLiveCheckpointBytes(SimulationContext& ctx, std::string bytes,
+                                        const std::array<double, 6>* engine_boundary,
+                                        const std::vector<double>* engine_rainfall,
+                                        const double* engine_storage, bool engine_routed,
+                                        const std::function<void()>* before_install,
+                                        double* inspect_source_end);
+
     /**
      * @brief Encode immutable router report/weather, coupling policy and authored boundary
      * identity.
@@ -1518,7 +1588,7 @@ private:
      * copy. Allocation/archive can throw. Requires matching stable initialized views; no
      * physical/calendar change.
      */
-    std::string sourceRouterModel(const SimulationContext& ctx) const;
+    std::string sourceRouterModel(const SimulationContext& ctx, bool passive_joint = false) const;
     /**
      * @brief Drain pending [2D_BOUNDARY_CONDITIONS] / [2D_EDGE_CONVEYANCE] rows into
      * BoundaryData / mesh edge slots and flip pending_rows_drained. Shared by initialize() and
@@ -1559,6 +1629,18 @@ private:
     /// MassBalance2D::infil_out; empty when no [2D_INFILTRATION*] model
     /// resolved.
     std::vector<double> infil_cum_applied_;
+
+    /// [2D_FROZEN_GROUND]: the authored rows (`*` and mesh tags) and, per cell, the row it
+    /// resolved to (-1 for none). The slab enthalpy and the factor handed to
+    /// Infil2D::updateRates and to the aquifer's intake capacity live in the surface state
+    /// (`frost_enthalpy`, `frost_open`) so the mesh checkpoint carries them. Everything is
+    /// empty (no per-step work) without the section.
+    std::vector<frost::Slab> frost_slabs_;
+    std::vector<int> frost_slab_of_;
+    /// Seed the mesh slabs from ctx.frozen_ground.mesh_rows; throws on an invalid section.
+    void initializeFrozenGround(const SimulationContext& ctx);
+    /// Advance the mesh slabs over `dt` seconds with the held rates just published.
+    void advanceFrozenGround(const SimulationContext& ctx, double dt);
 
     /// C1: SIGNED cumulative coupling exchange volume per cell (m³).
     /// + = received from the 1D node, − = abstracted by it. Drained from
@@ -1626,6 +1708,7 @@ private:
     /// COUPLING_EQUALIZE: each coupled node's 1D surface area (m²) for the
     /// coming advance, published on the state.
     std::vector<double> node_pond_area_m2_;
+    std::vector<double> node_spill_volume_; ///< backs SurfaceStateData::node_spill_volume
     /**
      * @brief Relax tracking-mode coupled pond area toward wet footprint while preserving
      * above-rim volume.
@@ -1652,6 +1735,7 @@ private:
      * pointer clear; prepared point indices/layouts and exclusive state required. Later vector
      * rebuild/move invalidates views.
      */
+    void publishSpillVolumes(const SimulationContext& ctx);
     void publishEqualizeAreas(const SimulationContext& ctx, double window);
     /// S4: published 1D node row values `[node * n_species + s]` (pollutant
     /// conc, MSX conc, age, temperature), refreshed once per batch by
@@ -1744,7 +1828,16 @@ private:
      * no router-wide rollback/replay contract. Call exactly once per pending interval and
      * serialize access.
      */
-    void coAdvanceStep(SimulationContext& ctx, double dt, double t);
+    enum class BatchPhase { ADVANCE, REPORT, FINAL };
+    void coAdvanceStep(SimulationContext& ctx, double dt, double t,
+                       BatchPhase phase = BatchPhase::ADVANCE);
+    std::string livePassiveProfile() const;
+    std::string changingVolumeProfile(const SimulationContext& ctx, const SurfaceStateData& surface,
+                                      bool integrated = true) const;
+    quality::LivePassiveStorageExchange* live_passive_exchange_ = nullptr;
+    quality::PeerPassiveStorageProducer* peer_passive_exchange_ = nullptr;
+    quality::PeerPassiveStorageWindow* peer_window_ = nullptr;
+    bool paired_water_checkpoint_ = false;
     /**
      * @brief G-X4: freeze the aquifer's side of the conduit exchange (table elevation relative
      * to the conduit invert, conductivity, path length and the gain budget) into the conduit

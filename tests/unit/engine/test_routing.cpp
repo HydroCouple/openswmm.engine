@@ -28,6 +28,7 @@
 #include <gtest/gtest.h>
 #include <cmath>
 #include <fstream>
+#include <numbers>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -37,7 +38,9 @@
 #include "hydraulics/Routing.hpp"
 #include "hydraulics/XSectBatch.hpp"
 #include "hydraulics/ForceMain.hpp"
+#include "hydraulics/HydClosureKernels.hpp"
 #include "hydraulics/Node.hpp"
+#include "core/Constants.hpp"
 #include "core/SimulationContext.hpp"
 
 #ifndef BENCHMARK_DATA_DIR
@@ -81,6 +84,22 @@ TEST(DWConstants, SlotCrownCutoff) {
 
 TEST(DWConstants, SlotWidthFactor) {
     EXPECT_DOUBLE_EQ(SLOT_WIDTH_FACTOR, 0.001);
+}
+
+// ============================================================================
+// Froude number: one definition for DW and FV
+// ============================================================================
+
+TEST(FroudeNumber, IsLegacyLinkGetFroudeForm) {
+    // legacy link.c: fabs(v) / sqrt(GRAVITY * y), in that order. The FV path
+    // used to compute |v| * INV_SQRT_GRAVITY / sqrt(y) with a mistyped
+    // INV_SQRT_GRAVITY = 0.17622692584 (1/sqrt(32.2) = 0.17622684421...),
+    // 4.6e-7 relative high; that constant no longer exists.
+    for (double v : {-3.2, 0.0, 0.75, 12.0})
+        for (double y : {0.01, 0.4, 2.5, 30.0})
+            EXPECT_EQ(hydkernels::froudeNumber(v, y), std::fabs(v) / std::sqrt(32.2 * y))
+                << "v=" << v << " y=" << y;
+    EXPECT_NE(hydkernels::froudeNumber(1.0, 1.0), 0.17622692584);
 }
 
 // ============================================================================
@@ -398,7 +417,8 @@ TEST(XSectGeometry, CircularAreaAtHalfDepth) {
     // where theta = pi (180 deg) → area = pi*D^2/8 = pi*16/8 = 2*pi ≈ 6.283
     double a = xsect::getAofY(xs, 2.0);
     double expected =
-        M_PI * 4.0; // pi * r^2 / 2 = pi * 4 / 2... Actually A = pi*R^2 at half = pi*4/2 = 2pi
+        std::numbers::pi *
+        4.0; // pi * r^2 / 2 = pi * 4 / 2... Actually A = pi*R^2 at half = pi*4/2 = 2pi
     EXPECT_NEAR(a, xs.a_full / 2.0, 0.01 * xs.a_full);
 }
 
@@ -408,7 +428,7 @@ TEST(XSectGeometry, CircularFullArea) {
     xsect::setParams(xs, static_cast<int>(XSectShape::CIRCULAR), p, 1.0);
 
     // Full area = pi*D^2/4 = pi*9/4 ≈ 7.069
-    double expected = M_PI * 9.0 / 4.0;
+    double expected = std::numbers::pi * 9.0 / 4.0;
     EXPECT_NEAR(xs.a_full, expected, 0.01);
 }
 
@@ -636,8 +656,8 @@ protected:
             ctx.links.xsect_shape[i] = XsectShape::CIRCULAR;
             ctx.links.xsect_batch_shape[i] = static_cast<int>(XSectShape::CIRCULAR);
             ctx.links.xsect_y_full[i] = 2.0;
-            ctx.links.xsect_a_full[i] = M_PI; // π·1²
-            ctx.links.xsect_r_full[i] = 0.5;  // full-flow hyd. radius D/4 (2 ft pipe)
+            ctx.links.xsect_a_full[i] = constants::PI; // π·1², as setParams computes it
+            ctx.links.xsect_r_full[i] = 0.5;           // full-flow hyd. radius D/4 (2 ft pipe)
             ctx.links.xsect_w_max[i] = 2.0;
             C.roughness[cr] = 0.013;
             C.length[cr] = 400.0;
@@ -944,6 +964,95 @@ TEST_F(AASkipFlagTest, SemiImplicitSumdqdhDampsDepthUpdate) {
         << "sumdqdh term must damp, not amplify, the depth update";
 }
 
+// ============================================================================
+// Anderson mixing exclusions decided from the current evaluation
+//
+// Each test computes the plain Picard update of J0 once (setNodeDepthForTest),
+// restores the input depth, seeds a history whose residual has the opposite
+// sign (mixing coefficient 0.5), and runs one node-update pass. A node that
+// must not be mixed keeps the plain update exactly.
+// ============================================================================
+
+namespace {
+/// J0 state: input depth y, inflow q (cfs) at old_net_inflow q, surface area, sumdqdh.
+void setJ0(SimulationContext& ctx, DWSolver& solver, double y, double q, double area,
+           double sumdqdh) {
+    ctx.nodes.old_depth[0] = y;
+    ctx.nodes.depth[0] = y;
+    ctx.nodes.head[0] = ctx.nodes.invert_elev[0] + y;
+    ctx.nodes.inflow[0] = q;
+    ctx.nodes.outflow[0] = 0.0;
+    ctx.nodes.old_net_inflow[0] = q;
+    solver.nodeNewSurfAreaDataMut()[0] = area;
+    solver.nodeSumDqdh(0) = sumdqdh;
+}
+} // namespace
+
+TEST_F(AASkipFlagTest, AndersonKeepsPlainUpdateAtFloodLimit) {
+    // SEMI_IMPLICIT: a surcharged junction is eligible, so only the flood
+    // limit (J0 full depth 6 ft, no surcharge depth, no ponding) can stop the mix.
+    initSolver(SurchargeMethod::EXTRAN, NodeContinuity::SEMI_IMPLICIT);
+    solver.execute(ctx, 10.0);
+    ASSERT_EQ(solver.aaSkipFlags()[0], 0);
+    const double dt = 10.0;
+    const double y = 5.98;
+
+    // Plain update: 5.98 + 500 ft3 / 50 ft2, relaxed, is far above 6 ft -> capped, overflow.
+    setJ0(ctx, solver, y, 50.0, 50.0, 0.0);
+    solver.setNodeDepthForTest(ctx, 0, dt, /*step=*/1);
+    const double g = ctx.nodes.depth[0];
+    const double overflow = ctx.nodes.overflow[0];
+    ASSERT_DOUBLE_EQ(g, 6.0);
+    ASSERT_GT(overflow, 0.0);
+    const double r = g - y;
+    ASSERT_LE(std::fabs(r), 20.0 * solver.head_tol);
+
+    setJ0(ctx, solver, y, 50.0, 50.0, 0.0);
+    solver.seedAndersonHistoryForTest(0, 6.0, 6.0 - r); // previous residual -r
+    solver.updateNodeDepthsForTest(ctx, dt, /*step=*/1);
+    EXPECT_EQ(ctx.nodes.depth[0], g) << "a blend below the flood limit books no overflow";
+    EXPECT_EQ(ctx.nodes.overflow[0], overflow) << "the plain update's flooding must be kept";
+
+    // Control: below the flood limit the same kind of history is mixed.
+    setJ0(ctx, solver, 3.0, 0.5, 50.0, 0.0);
+    solver.setNodeDepthForTest(ctx, 0, dt, /*step=*/1);
+    const double g_low = ctx.nodes.depth[0];
+    const double r_low = g_low - 3.0;
+    ASSERT_GT(std::fabs(r_low), 1e-6);
+    ASSERT_LE(std::fabs(r_low), 20.0 * solver.head_tol);
+    setJ0(ctx, solver, 3.0, 0.5, 50.0, 0.0);
+    solver.seedAndersonHistoryForTest(0, 3.0, 3.0 - r_low);
+    solver.updateNodeDepthsForTest(ctx, dt, /*step=*/1);
+    EXPECT_NEAR(ctx.nodes.depth[0], 0.5 * g_low + 0.5 * (3.0 - r_low), 1e-12)
+        << "an eligible node must still be mixed";
+}
+
+TEST_F(AASkipFlagTest, ExtranExplicitSkipsMixWhenCurrentEvaluationSurcharges) {
+    // EXTRAN + EXPLICIT: the history evaluation was below the crown (skip flag
+    // clear), but this evaluation's input is above it, so the update takes the
+    // dQ/dH surcharge branch. Mixing the two branches is what the surcharge
+    // exclusion forbids.
+    initSolver(SurchargeMethod::EXTRAN, NodeContinuity::EXPLICIT);
+    solver.execute(ctx, 10.0);
+    ASSERT_EQ(solver.aaSkipFlags()[0], 0) << "precondition: previous evaluation not surcharged";
+    const double dt = 10.0;
+    const double y = 2.1; // J0 crown depth is 2 ft
+
+    setJ0(ctx, solver, y, 0.05, 50.0, 5.0);
+    solver.setNodeDepthForTest(ctx, 0, dt, /*step=*/1);
+    ASSERT_EQ(solver.nodeSurchargedFlag(0), 1);
+    const double g = ctx.nodes.depth[0];
+    const double r = g - y;
+    ASSERT_GT(std::fabs(r), 1e-6);
+    ASSERT_LE(std::fabs(r), 20.0 * solver.head_tol);
+
+    setJ0(ctx, solver, y, 0.05, 50.0, 5.0);
+    solver.seedAndersonHistoryForTest(0, 1.9, 1.9 - r); // free-surface history, residual -r
+    solver.updateNodeDepthsForTest(ctx, dt, /*step=*/1);
+    EXPECT_EQ(ctx.nodes.depth[0], g)
+        << "a surcharge-branch update must not be blended with a free-surface one";
+}
+
 TEST(DPS, DeltaAsFromDhs) {
     // Head-first form of Eq. 19: dAs = T_s · dhs, where T_s = g·A_C·P²/c_pT².
     // In the link-node solver, dhs is set by the node-depth update and dAs
@@ -976,7 +1085,7 @@ TEST(DPS, InitialPreissmannNumber) {
     double alpha = 3.0;
 
     // Circular pipe D=3ft: A_full = pi*9/4, T_w = 3ft
-    double A_full = M_PI * 9.0 / 4.0;
+    double A_full = std::numbers::pi * 9.0 / 4.0;
     double T_w = 3.0;
     double l_D = A_full / T_w;            // hydraulic depth
     double c_g = std::sqrt(32.174 * l_D); // gravity-wave celerity
@@ -1735,18 +1844,21 @@ TEST(DWSolverGVF, BackwaterM1Benchmark) {
 // The Ritter (1892) exact solution is evaluated at t ∈ {2,4,6,8} s, all
 // before the wet front reaches the downstream boundary (t_max ≈ 11.0 s).
 //
-// Assertions (initial targets — calibrate after first clean baseline run):
+// Analytical targets:
 //   Dam-station spot check : |h[25] − 4h₀/9| / h₀ < 10 %   (all 4 times)
 //   L₁(h) wet region       : mean error < 5 % of h₀ = 0.05 ft (all 4 times)
-//   Front position error   : < 3 Δx = 15 ft                  (all 4 times)
+//   Front position error   : < 3 Δx = 15 ft from the exact position of the
+//                            0.01 ft depth the front is detected at
 // ============================================================================
 
 // Shared driver: builds the strip, runs the DW solver to t=8 s, and checks the
 // solver depths against the Ritter reference at t in {2,4,6,8} s using the
 // supplied tolerances. Two tests below call it: a regression baseline pinned to
-// the solver's current (known-imperfect) dry-bed behaviour, and a DISABLED test
-// carrying the true analytical targets (it auto-enables when the wet/dry front
-// handling is fixed). See README.md and docs/TODO_LEGACY_ALIGNMENT.md.
+// the solver's current dry-bed behavior, and a DISABLED test carrying the
+// analytical targets. The dynamic-wave formulation is SWMM 5's and matches
+// SWMM 5.2.4 on this strip to three decimals, lagging front included, so the
+// analytical targets are met by the finite-volume routing instead
+// (FvEngine.RitterDryBedFrontOnAJunctionChain). See README.md.
 /**
  * @brief Compare the dynamic-wave dry-bed strip against supplied Ritter error bounds.
  *
@@ -1899,10 +2011,10 @@ static void runRitterDryBed(double tol_dam_ft, double tol_l1_ft, double tol_fron
     const int check_each = 4; // every 2 s
 
     // Tolerances (tol_dam_ft, tol_l1_ft, tol_front_ft) are supplied by the
-    // caller. The Preissmann implicit scheme cannot resolve the Ritter
-    // rarefaction origin (SKIP_DRY freezes the wet/dry front), so the baseline
-    // caller pins generous regression thresholds while the analytical caller
-    // carries the true targets. See README.md for details.
+    // caller. The SWMM 5 dynamic-wave formulation does not resolve the Ritter
+    // rarefaction or its front, so the baseline caller pins regression
+    // thresholds while the analytical caller carries the true targets. See
+    // README.md for details.
     const double h_wet_tol = 0.01; // exclude near-dry nodes from L1
 
     for (int step = 1; step <= n_steps; ++step) {
@@ -1964,8 +2076,12 @@ static void runRitterDryBed(double tol_dam_ft, double tol_l1_ft, double tol_fron
         }
 
         // ── Front position error ─────────────────────────────────────────
-        // Analytical front: xi_f = 2*c0*t  →  node index = (x_d + xi_f)/dx
-        const double xi_front_ref = 2.0 * c0 * t;
+        // The solver front below is where the depth last exceeds h_wet_tol, so
+        // the reference is the exact position of that depth, not the zero-depth
+        // tip 2*c0*t: h = (2*c0 - xi/t)^2 / (9g) = h_wet_tol gives
+        // xi = (2*c0 - 3*sqrt(g*h_wet_tol)) * t. (Against the tip, the exact
+        // depths sampled at the nodes score 13.3 ft off at 8 s.)
+        const double xi_front_ref = (2.0 * c0 - 3.0 * std::sqrt(g * h_wet_tol)) * t;
         const double x_front_ref = x_d + xi_front_ref; // absolute
         // Solver front: first node where depth drops below h_wet_tol
         double x_front_solver = x_d + xi_front_ref; // fallback
@@ -1984,19 +2100,20 @@ static void runRitterDryBed(double tol_dam_ft, double tol_l1_ft, double tol_fron
 }
 
 // Regression baseline: tolerances pinned to the solver's CURRENT dry-bed
-// behaviour, NOT the Ritter analytical solution. The Preissmann scheme cannot
-// resolve the rarefaction origin (engine gap, see README.md), so these
-// generous thresholds only guard against further regression — passing here does
-// NOT mean the solver reproduces Ritter.
+// behavior, NOT the Ritter analytical solution (worst values: dam station
+// 0.35 ft off at 2 s, L1 0.063 ft and front 44.7 ft behind at 8 s). These
+// thresholds only guard against further regression — passing here does NOT
+// mean the solver reproduces Ritter.
 TEST(DWSolverRitter, DryBedRegressionBaseline) {
-    runRitterDryBed(/*tol_dam_ft=*/0.40, /*tol_l1_ft=*/0.10, /*tol_front_ft=*/65.0);
+    runRitterDryBed(/*tol_dam_ft=*/0.40, /*tol_l1_ft=*/0.10, /*tol_front_ft=*/50.0);
 }
 
-// True analytical-verification targets from the benchmark provenance metrics
-// (dam-station |h - 4h0/9| within 10% of h0 = 0.10 ft, L1 < 0.05 ft, front
-// within 3*dx = 15 ft). DISABLED because the current wet/dry handling cannot
-// meet them; remove the DISABLED_ prefix once the engine gap is fixed so this
-// becomes a genuine Ritter analytical check.
+// Analytical targets from the benchmark provenance metrics (dam-station
+// |h - 4h0/9| within 10% of h0 = 0.10 ft, L1 < 0.05 ft, front within
+// 3*dx = 15 ft). DISABLED as a record of what dynamic wave does not meet:
+// the formulation is SWMM 5's, and changing its front behavior would leave
+// 5.2.4 parity on every wetting event. Dry-bed fronts are FLOW_ROUTING FV's
+// job (FvEngine.RitterDryBedFrontOnAJunctionChain).
 TEST(DWSolverRitter, DISABLED_DryBedMatchesRitterAnalytical) {
     runRitterDryBed(/*tol_dam_ft=*/0.10, /*tol_l1_ft=*/0.05, /*tol_front_ft=*/15.0);
 }

@@ -23,6 +23,7 @@
  * @license   Apache-2.0
  */
 
+#include "../../../core/Constants.hpp"
 #include "ArdEngine.hpp"
 #include "../ReactionModule/ReactionSources.hpp"
 #include "../../../core/CompletedSourceArchive.hpp"
@@ -230,8 +231,6 @@ constexpr double kTempCeilC = 100.0;
 constexpr double kZeroVolumeFt3 = 0.0353147;
 
 // --- E3 Fischer auto-computation guards (all internal ft units) -------------
-/// g (ft/s²) for the shear velocity U* = √(g·Y·S).
-constexpr double kGravity = 32.174;
 /// Slope floor: a dead-flat conduit has S = 0 and the formula divides by
 /// U* — the same reason legacy SWMM floors conduit slopes. Physics below
 /// this floor is dominated by mixing the formula does not model anyway.
@@ -320,7 +319,7 @@ bool ArdEngine::init(SimulationContext& ctx) {
         const double ucf_len0 =
             ucf::Ucf[ucf::LENGTH][ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units))];
         mesh_opts.cell_length /= ucf_len0;
-        mesh_opts.slot_celerity /= ucf_len0;
+        mesh_opts.slot_celerity = fv::slotCelerityInternal(mesh_opts.slot_celerity, ucf_len0);
         mesh_opts.dispersion /= ucf_len0 * ucf_len0;
         if (ctx.ard_config.configured && ctx.ard_config.target_dx > 0.0) {
             if (ctx.options.routing_model == RoutingModel::FV) {
@@ -435,7 +434,7 @@ bool ArdEngine::init(SimulationContext& ctx) {
         double length = 0.0;
         for (int i = 0; i < n; ++i)
             length += mesh_.cell_dx[static_cast<std::size_t>(b + i)];
-        const double vol = ctx.links.volume[static_cast<std::size_t>(link)];
+        const double vol = ctx.links.old_volume[static_cast<std::size_t>(link)];
         const double a0 = (length > 0.0) ? vol / length : 0.0;
         for (int i = 0; i < n; ++i) {
             const auto uc = static_cast<std::size_t>(b + i);
@@ -471,7 +470,8 @@ bool ArdEngine::init(SimulationContext& ctx) {
         // The store is the water the continuity equation attributes to the
         // node (node::storeVolume), not nodes.volume: the routers book that
         // in legacy's convention, which is 0 for a junction below its rim.
-        node_vol_[und] = node::storeVolume(ctx.nodes, nd);
+        node_vol_[und] =
+            node::storeVolume(ctx.nodes, nd, ctx.nodes.old_depth[und], ctx.nodes.old_volume[und]);
         for (int s = 0; s < np; ++s)
             node_mass_[und * uns + static_cast<std::size_t>(s)] =
                 ctx.nodes.conc[und * unp + static_cast<std::size_t>(s)] * node_vol_[und];
@@ -638,7 +638,7 @@ void ArdEngine::updateTransportRows(SimulationContext& ctx) {
         if (ts >= 0 && ts < static_cast<int>(ctx.tables.count()))
             r = table_tseries_lookup_cursor(ctx.tables[ts],
                                             ctx.current_date) /
-                kLitersPerFt3; // ts values are species mass/s
+                ucf::FT3_TO_L_EXACT; // ts values are species mass/s
         // P1.4: the sign is CARRIED. This was `std::max(0.0, r)`, which
         // silently zeroed a negative rate before the apply loop ever saw
         // it — so a [TRANSPORT_SOURCES] extraction row did nothing at all,
@@ -820,7 +820,7 @@ void ArdEngine::updateDispersion(SimulationContext& ctx) {
                         const double b_w = a / y;
                         const double s =
                             std::max(std::fabs(ctx.link_subtypes.conduits.slope[ucr]), kMinSlope);
-                        const double ustar = std::sqrt(kGravity * y * s);
+                        const double ustar = std::sqrt(constants::GRAVITY * y * s);
                         d = 0.011 * vel * vel * b_w * b_w / (y * ustar);
                     }
                 }
@@ -1165,7 +1165,9 @@ void ArdEngine::substep(SimulationContext& ctx, double dt_sub, double load_frac)
                     const double cnode =
                         (!fresh_outfall && vol > kMinStoreVol)
                             ? node_mass_[und * uns + static_cast<std::size_t>(s)] / vol
-                            : 0.0;
+                            : ((s == temp_row_ && und < ctx.heat_state.node_temp.size())
+                                   ? ctx.heat_state.node_temp[und]
+                                   : 0.0);
                     f_phi_flux_[static_cast<std::size_t>(s) * unf + uf] = fq * cnode;
                 }
             }
@@ -1423,7 +1425,8 @@ void ArdEngine::step(SimulationContext& ctx, double dt) {
     for (int nd = 0; nd < nn; ++nd) {
         const auto und = static_cast<std::size_t>(nd);
         const double v_old = node_vol_[und];
-        const double v_new = node::storeVolume(ctx.nodes, nd); // see initialize
+        const double v_new =
+            node::storeVolume(ctx.nodes, nd, ctx.nodes.old_depth[und], ctx.nodes.old_volume[und]);
 
         // Water that leaves the SYSTEM — outfall discharge, flooding — rides no
         // mesh face, so the store never saw it go. Preserving mass across the
@@ -1445,6 +1448,15 @@ void ArdEngine::step(SimulationContext& ctx, double dt) {
         } else if (v_new <= kMinStoreVol) {
             for (int s = 0; s < ns; ++s)
                 node_mass_[und * uns + static_cast<std::size_t>(s)] = 0.0;
+        }
+        // A hydraulic resynchronization can introduce water the projected
+        // faces did not represent. Temperature follows the held water state,
+        // including a dry store's configured initial temperature.
+        if (temp_row_ >= 0 && v_new > v_old &&
+            (v_old <= kMinStoreVol || v_new / v_old - 1.0 > kResyncNoiseRel)) {
+            const double held =
+                und < ctx.heat_state.node_temp.size() ? ctx.heat_state.node_temp[und] : 0.0;
+            node_mass_[und * uns + static_cast<std::size_t>(temp_row_)] += (v_new - v_old) * held;
         }
         node_vol_[und] = v_new;
     }
@@ -1706,8 +1718,6 @@ void ArdEngine::applyBedSoluteExchange(SimulationContext& ctx, double dt) {
             bed.cell_temp = std::move(keep_temp);
     }
 
-    constexpr double kSqFtToSqM = 0.09290304;
-    constexpr double kCuFtToCuM = 0.028316846592;
     const auto unc = static_cast<std::size_t>(ncells);
     const auto une = static_cast<std::size_t>(n_exch);
 
@@ -1732,12 +1742,12 @@ void ArdEngine::applyBedSoluteExchange(SimulationContext& ctx, double dt) {
         const double rh = fv::kernels::hydRadOfDepth(g, h);
         if (!(rh > 0.0))
             continue;
-        const double bed_m2 = (area_x / rh) * mesh_.cell_dx[c] * kSqFtToSqM;
+        const double bed_m2 = (area_x / rh) * mesh_.cell_dx[c] * ucf::FT2_TO_M2_EXACT;
 
         // PE2: the parent link's bed material (cells resolve to their link,
         // D-PE1), so the ARD bed and the LEGACY/LARD beds read one config.
         const auto& sd_c = heat::sedimentFor(ctx, HeatElement::link(cellLink(c)));
-        const double vol_w = vol_ft3 * kCuFtToCuM;
+        const double vol_w = vol_ft3 * ucf::FT3_TO_M3_EXACT;
         const double vol_b = bed_m2 * sd_c.bed_thickness;
         const double q_exch = heat::bedExchangeQ(sd_c, bed_m2);
         if (!(q_exch > 0.0) || !(vol_b > 0.0))
@@ -1796,9 +1806,6 @@ void ArdEngine::applyHeatFluxes(SimulationContext& ctx, double dt) {
     // them (SolarRadiation.hpp).
     heat::updateSolarForcing(ctx, dt);
 
-    constexpr double kSqFtToSqM = 0.09290304;
-    constexpr double kCuFtToCuM = 0.028316846592;
-
     const double rho = ctx.options.water_density;
     const double cp = ctx.options.water_specific_heat;
 
@@ -1850,7 +1857,7 @@ void ArdEngine::applyHeatFluxes(SimulationContext& ctx, double dt) {
         if (g.is_open) {
             const double width = fv::kernels::widthOfDepth(g, h);
             if (width > 0.0)
-                surf_m2 = width * mesh_.cell_dx[c] * kSqFtToSqM;
+                surf_m2 = width * mesh_.cell_dx[c] * ucf::FT2_TO_M2_EXACT;
         }
 
         const double t_w = state_.cell_phi[tr * unc + c];
@@ -1864,7 +1871,8 @@ void ArdEngine::applyHeatFluxes(SimulationContext& ctx, double dt) {
         // link derivation one level up.
         if (bed_on && c < ctx.bed_state.cell_temp.size()) {
             const double rh = fv::kernels::hydRadOfDepth(g, h);
-            const double bed_m2 = (rh > 0.0) ? (area_x / rh) * mesh_.cell_dx[c] * kSqFtToSqM : 0.0;
+            const double bed_m2 =
+                (rh > 0.0) ? (area_x / rh) * mesh_.cell_dx[c] * ucf::FT2_TO_M2_EXACT : 0.0;
             // PE2: the parent link's bed attributes and boundary.
             const auto& sd_c = heat::sedimentFor(ctx, ce);
             const heat::BedCoupling bc = heat::bedCouplingFromContact(
@@ -1890,7 +1898,7 @@ void ArdEngine::applyHeatFluxes(SimulationContext& ctx, double dt) {
         // handoff); fixed here with the same relaxT the other bindings use.
         state_.cell_phi[tr * unc + c] +=
             heat::relaxT(flux_out(ce, t_w), flux_out(ce, t_w + heat::kProbeC), heat::kProbeC,
-                         surf_m2, vol_ft3 * kCuFtToCuM, dt, rho, cp);
+                         surf_m2, vol_ft3 * ucf::FT3_TO_M3_EXACT, dt, rho, cp);
     }
 
     // ---- Node stores ----------------------------------------------------
@@ -1911,9 +1919,9 @@ void ArdEngine::applyHeatFluxes(SimulationContext& ctx, double dt) {
         const HeatElement ne = HeatElement::node(nd);
         // relaxT, same as the cell loop above — the node stores had the same
         // explicit step and the same thin-volume failure mode.
-        const double dT =
-            heat::relaxT(flux_out(ne, t_w), flux_out(ne, t_w + heat::kProbeC), heat::kProbeC,
-                         area_ft2 * kSqFtToSqM, vol_ft3 * kCuFtToCuM, dt, rho, cp);
+        const double dT = heat::relaxT(flux_out(ne, t_w), flux_out(ne, t_w + heat::kProbeC),
+                                       heat::kProbeC, area_ft2 * ucf::FT2_TO_M2_EXACT,
+                                       vol_ft3 * ucf::FT3_TO_M3_EXACT, dt, rho, cp);
         // The store carries MASS (conc x volume), so a temperature
         // change of dT is a mass change of dT x volume.
         node_mass_[und * uns + tr] += dT * vol_ft3;
@@ -2013,16 +2021,26 @@ void ArdEngine::publish(SimulationContext& ctx) {
     for (int nd = 0; nd < nn; ++nd) {
         const auto und = static_cast<std::size_t>(nd);
         const double vol = node_vol_[und];
+        int donor = -1;
+        if (und < mesh_.node_kind.size() && mesh_.node_kind[und] == fv::kNodeVirtual &&
+            und < mesh_.node_vj_face.size()) {
+            const int face = mesh_.node_vj_face[und];
+            if (face >= 0)
+                donor = face_q_[face] >= 0 ? mesh_.face_cl[face] : mesh_.face_cr[face];
+        }
         for (int s = 0; s < ns; ++s) {
             const double conc =
-                (vol > 1.0e-12) ? node_mass_[und * uns + static_cast<std::size_t>(s)] / vol : 0.0;
+                donor >= 0
+                    ? state_.cell_phi[static_cast<std::size_t>(s) * unc + donor]
+                    : ((vol > 1.0e-12) ? node_mass_[und * uns + static_cast<std::size_t>(s)] / vol
+                                       : 0.0);
             if (s == age_row_) {
                 if (und < ctx.water_age_state.node_age.size())
                     ctx.water_age_state.node_age[und] = conc;
             } else if (s == temp_row_) {
                 // The link loop's ZeroVolume hold, node-store edition — the
                 // same deck read 2.8e+36 degC at an outfall store here.
-                if (und < ctx.heat_state.node_temp.size() && vol > kZeroVolumeFt3)
+                if (und < ctx.heat_state.node_temp.size() && (donor >= 0 || vol > kZeroVolumeFt3))
                     ctx.heat_state.node_temp[und] = conc;
             } else if (s < np) {
                 ctx.nodes.conc[und * unp + static_cast<std::size_t>(s)] = conc;

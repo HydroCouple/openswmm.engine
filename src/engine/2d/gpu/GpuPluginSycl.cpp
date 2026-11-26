@@ -51,6 +51,7 @@
  */
 
 #include "../solver/GpuPluginAbi.h"
+#include "../solver/SurfaceCapabilities.hpp"
 #include "../solver/ISurfaceSolver.hpp"
 #include "GpuPluginSupport.hpp"
 #include <mutex>
@@ -86,6 +87,7 @@ extern "C" OPENSWMM_GPU_ABI int openswmm_gpu_probe(OpenSwmmGpuProbe* out) {
         return 1;
     std::memset(out, 0, sizeof(*out));
     out->abi_version = OPENSWMM_GPU_ABI_VERSION;
+    out->capabilities = openswmm::twoD::kKokkosSurfaceCapabilities;
     out->vendor = OPENSWMM_GPU_VENDOR_SYCL;
 
     try {
@@ -113,4 +115,9 @@ extern "C" OPENSWMM_GPU_ABI int openswmm_gpu_probe(OpenSwmmGpuProbe* out) {
 extern "C" OPENSWMM_GPU_ABI void*
 openswmm_make_gpu_explicit_solver(const OpenSwmmGpuProbe* /*probe*/) {
     return openswmm::twoD::gpu::plugin::make([] { ensureKokkosInitialized(); });
+}
+
+extern "C" OPENSWMM_GPU_ABI void* openswmm_make_gpu_network_marcher(const OpenSwmmGpuProbe* probe) {
+    (void)probe;
+    return openswmm::twoD::gpu::plugin::makeNetworkMarcher([] { ensureKokkosInitialized(); });
 }

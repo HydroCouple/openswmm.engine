@@ -10,6 +10,7 @@
  * @license   Apache-2.0
  */
 
+#include "Constants.hpp"
 #include "SWMMEngine.hpp"
 #include "HotStartManager.hpp"
 #include "../hydrology/surface/NativeSnow.hpp"
@@ -18,7 +19,10 @@
 #include "ReactionCheckpoint.hpp"
 #include "QualityCheckpoint.hpp"
 #include "CheckpointInspection.hpp"
+#include "SplitExecution.hpp"
+#include "../quality/PeerPassiveStorageExchange.hpp"
 #include "DateTime.hpp"
+#include "../hydrology/Gage.hpp"
 #include "FileIO.hpp"
 #include "../io/CheckpointFile.hpp"
 #include "../io/CheckpointDirectory.hpp"
@@ -38,6 +42,7 @@
 #include "../io/Hdf5Mutex.hpp"
 #endif
 #endif
+#include "../transport/components/LidLayerCommon.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -52,6 +57,9 @@ namespace {
 using Archive = detail::CompletedSourceArchive;
 constexpr uint64_t maxBytes = 64 * 1024 * 1024;
 constexpr const char* magicName = "OpenSWMM accepted water-only engine session";
+/// A [RESTART] continuation record: the continuation model at the record's time around the
+/// engine checkpoint (SWMMEngine::wrapContinuationRecord).
+constexpr const char* continuationMagic = "OpenSWMM continuation record v1";
 constexpr const char* fileMagic = "OpenSWMM file-backed water engine session";
 constexpr const char* streamMagic = "OpenSWMM engine session with source stream";
 /**
@@ -671,7 +679,7 @@ CheckpointInspection::Reports inspectReports(std::string bytes, bool mesh,
                 grid * step_ms == next_report_ms,
             "Invalid inspected report grid.");
     const auto completed = static_cast<int>(grid) - 1;
-    const double ratio = mesh && cadence > 0 ? cadence * 86400 / step : 1;
+    const double ratio = mesh && cadence > 0 ? cadence * constants::SEC_PER_DAY_INT / step : 1;
     require(std::isfinite(ratio) && ratio >= 1 && ratio <= std::numeric_limits<int>::max(),
             "Invalid inspected report cadence.");
     const auto stride = static_cast<int>(std::round(ratio));
@@ -1137,6 +1145,51 @@ std::string SWMMEngine::saveNativeHotstart(const std::string& path) const {
     return saved ? std::string{} : HotStartManager::last_io_error();
 }
 
+// Runtime forcing channels a checkpoint saves and restores, with climate evaporation: each entry's
+// mode, value and persistence, so a run continued from it applies the persistent forcing and any
+// one-step forcing not yet applied, as the run that saved it would. The other channels are refused
+// by name (checkCheckpointProfile) until their restore is tested.
+#define RESTORED_FORCING(X)                                                                        \
+    X(node_lat_inflow)                                                                             \
+    X(node_head_boundary)                                                                          \
+    X(link_flow)                                                                                   \
+    X(link_setting)                                                                                \
+    X(subcatch_rainfall)                                                                           \
+    X(subcatch_evap)                                                                               \
+    X(gage_rainfall)
+
+namespace {
+constexpr uint32_t forcingVersion =
+    10000; ///< Added to the checkpoint version when it holds forcing.
+
+/** Whether any restored channel holds a forcing. */
+bool restoredForcingActive(const ForcingData& f) {
+    const auto any = [](const std::vector<ForcingMode>& modes) {
+        return std::any_of(modes.begin(), modes.end(),
+                           [](ForcingMode m) { return m != ForcingMode::NONE; });
+    };
+    bool active = f.climate_evap_mode != ForcingMode::NONE;
+#define ACTIVE(c) active = active || any(f.c##_mode);
+    RESTORED_FORCING(ACTIVE)
+#undef ACTIVE
+    return active;
+}
+
+/** Whether a saved channel has the live channel's length, known modes and finite values. */
+template <class Modes, class Values, class Persist>
+bool forcingChannelValid(const Modes& modes, const Values& values, const Persist& persist,
+                         std::size_t n) {
+    if (modes.size() != n || values.size() != n || persist.size() != n)
+        return false;
+    for (std::size_t i = 0; i < n; ++i) {
+        const int m = static_cast<int>(modes[i]), k = static_cast<int>(persist[i]);
+        if (m < 0 || m > 2 || k < 0 || k > 1 || !std::isfinite(values[i]))
+            return false;
+    }
+    return true;
+}
+} // namespace
+
 struct SWMMEngine::RestartState {
     SimulationContext::MassBalance balance;
     SimulationContext::RoutingStepStats stats;
@@ -1156,6 +1209,8 @@ struct SWMMEngine::RestartState {
     HeatState heat;
     BedZoneState bed;
     bool heat_profile = false;
+    bool layer_profile = false;
+    LidLayerSpeciesState lid_layers;
     bool rk2_profile = false;
     bool reaction_profile = false;
     ReactionData reaction;
@@ -1164,7 +1219,13 @@ struct SWMMEngine::RestartState {
     std::unique_ptr<transport::ArdEngine> prepared_ard;
     std::unique_ptr<lard::LagrangianSolver> prepared_lard;
     std::vector<double> snow_rain, snow_snow;
+    // Frozen-ground slab state; carried only when the model has a [FROZEN_GROUND] section.
+    bool frost_profile = false;
+    std::vector<double> frost_enthalpy, frost_initial, frost_surface, frost_deep, frost_water;
     std::array<double, 6> boundary;
+    // Runtime forcing of the restored channels; carried only when one holds a forcing.
+    bool forcing_profile = false;
+    ForcingData forcing;
     double controls_remaining;
     std::vector<TableCursor> cursors;
     std::vector<controls::ControlEngine::PendingAction> pending;
@@ -1212,6 +1273,9 @@ struct SWMMEngine::RestartState {
         RUNOFF_ENGINE(COPY)
 #undef COPY
         heat_profile = e.ctx_.options.heat_transport;
+        layer_profile = heat_profile || e.ctx_.options.water_age;
+        if (layer_profile)
+            lid_layers = e.ctx_.lid_layer_state;
 #ifdef OPENSWMM_HAS_2D
         rk2_profile = e.surface_router_.standaloneRk2Checkpointing();
 #endif
@@ -1236,6 +1300,18 @@ struct SWMMEngine::RestartState {
             snow = e.snow_;
             snow_rain = e.snow_rain_;
             snow_snow = e.snow_snow_;
+        }
+        forcing_profile = restoredForcingActive(e.ctx_.forcing);
+        if (forcing_profile)
+            forcing = e.ctx_.forcing;
+        frost_profile = e.ctx_.frozen_ground.enabled();
+        if (frost_profile) {
+            const auto& f = e.ctx_.frozen_ground;
+            frost_enthalpy = f.enthalpy;
+            frost_initial = f.initial_j;
+            frost_surface = f.surface_j;
+            frost_deep = f.deep_j;
+            frost_water = f.water_j;
         }
         int at = 0;
         for (const auto* row : {e.ctx_.max_courant_crit, e.ctx_.max_flow_turns,
@@ -1338,6 +1414,12 @@ struct SWMMEngine::RestartState {
             }
             a(snow_rain, snow_snow);
         }
+        if (frost_profile) {
+            std::string profile = "frozen ground slab state v1";
+            a(profile);
+            require(profile == "frozen ground slab state v1", "Unsupported frozen-ground record.");
+            a(frost_enthalpy, frost_initial, frost_surface, frost_deep, frost_water);
+        }
 #define F(v) a(v);
         RUNOFF_ENGINE(F)
 #undef F
@@ -1361,6 +1443,9 @@ struct SWMMEngine::RestartState {
             heatState(a, heat);
             bedZoneState(a, bed);
         }
+        if (layer_profile)
+            a(lid_layers.n_units, lid_layers.n_species, lid_layers.group_offset, lid_layers.value,
+              lid_layers.vol_prev, lid_layers.drain_value, lid_layers.inflow_value);
         if (reaction_profile) {
             detail::reactionState(a, reaction);
             a(ard_attempted, ard_bytes, lard_bytes);
@@ -1370,6 +1455,16 @@ struct SWMMEngine::RestartState {
         if (spatial)
             fields(a, source_totals);
 #endif
+        if (forcing_profile) {
+            std::string marker = "engine runtime forcing v1";
+            a(marker);
+            require(marker == "engine runtime forcing v1",
+                    "Unsupported engine runtime forcing record.");
+#define CHANNEL(c) a(forcing.c##_mode, forcing.c##_value, forcing.c##_persist);
+            RESTORED_FORCING(CHANNEL)
+#undef CHANNEL
+            a(forcing.climate_evap_mode, forcing.climate_evap_value, forcing.climate_evap_persist);
+        }
     }
     /**
      * @brief Validate staged engine inventories against a matching initialized model.
@@ -1384,6 +1479,20 @@ struct SWMMEngine::RestartState {
      *     profile configuration.
      */
     void validate(const SWMMEngine& e) const {
+        if (forcing_profile) {
+            const auto& live = e.ctx_.forcing;
+#define SHAPE(c)                                                                                   \
+    require(forcingChannelValid(forcing.c##_mode, forcing.c##_value, forcing.c##_persist,          \
+                                live.c##_mode.size()),                                             \
+            "Engine checkpoint runtime forcing " #c " differs from the model.");
+            RESTORED_FORCING(SHAPE)
+#undef SHAPE
+            const std::array<ForcingMode, 1> mode{forcing.climate_evap_mode};
+            const std::array<double, 1> value{forcing.climate_evap_value};
+            const std::array<ForcingPersist, 1> persist{forcing.climate_evap_persist};
+            require(forcingChannelValid(mode, value, persist, 1),
+                    "Engine checkpoint runtime forcing climate_evap is invalid.");
+        }
         const double time = boundary[0], elapsed = boundary[2],
                      duration = e.ctx_.options.totalDurationMs();
         require(time >= 0 && elapsed >= 0 && elapsed <= duration &&
@@ -1425,6 +1534,29 @@ struct SWMMEngine::RestartState {
                     "Reaction sweeping-clock shape differs.");
             finite(subcatch.sweep_last_swept);
             finite(subcatch.sweep_last_date);
+        }
+        if (layer_profile) {
+            const auto offsets = transport::buildOffsets(e.lid_);
+            const int units = offsets.empty() ? 0 : offsets.back();
+            require(
+                lid_layers.n_units == units &&
+                    (units == 0 || (lid_layers.n_species == static_cast<int>(LidSpecies::COUNT_) &&
+                                    lid_layers.group_offset == offsets)),
+                "Engine LID-layer checkpoint layout differs.");
+            const auto rows = std::size_t(lid_layers.n_units) * LidLayerSpeciesState::kLayerCount;
+            const auto scalars =
+                std::size_t(lid_layers.n_units) * std::size_t(lid_layers.n_species);
+            require(lid_layers.value.size() == rows * lid_layers.n_species &&
+                        lid_layers.vol_prev.size() == rows &&
+                        lid_layers.drain_value.size() == scalars &&
+                        lid_layers.inflow_value.size() == scalars,
+                    "Engine LID-layer checkpoint shape differs.");
+            finite(lid_layers.value);
+            finite(lid_layers.vol_prev);
+            finite(lid_layers.drain_value);
+            finite(lid_layers.inflow_value);
+            for (double water : lid_layers.vol_prev)
+                require(water >= 0, "Negative LID-layer checkpoint water.");
         }
         if (heat_profile) {
             const auto same_size = [&](const auto& saved, std::size_t model, const char* message) {
@@ -1507,6 +1639,12 @@ struct SWMMEngine::RestartState {
         require(runoff_interp >= 0 && runoff_interp <= 1 && std::isfinite(runoff_interp),
                 "Invalid engine runoff interpolation.");
         const auto ns = std::size_t(e.ctx_.n_subcatches());
+        if (frost_profile)
+            for (const auto* row :
+                 {&frost_enthalpy, &frost_initial, &frost_surface, &frost_deep, &frost_water}) {
+                require(row->size() == ns, "Invalid frozen-ground state shape.");
+                finite(*row);
+            }
         if (snow_context) {
             for (const auto* row : {&snow_rain, &snow_snow}) {
                 require(row->empty() || row->size() == ns, "Invalid snow forcing buffer shape.");
@@ -1785,11 +1923,35 @@ struct SWMMEngine::RestartState {
         ENGINE(COPY)
         RUNOFF_ENGINE(COPY)
 #undef COPY
+        // The forcing the saved run held, and none when it held none.
+        if (forcing_profile) {
+#define MOVE(c)                                                                                    \
+    e.ctx_.forcing.c##_mode = std::move(forcing.c##_mode);                                         \
+    e.ctx_.forcing.c##_value = std::move(forcing.c##_value);                                       \
+    e.ctx_.forcing.c##_persist = std::move(forcing.c##_persist);
+            RESTORED_FORCING(MOVE)
+#undef MOVE
+            e.ctx_.forcing.climate_evap_mode = forcing.climate_evap_mode;
+            e.ctx_.forcing.climate_evap_value = forcing.climate_evap_value;
+            e.ctx_.forcing.climate_evap_persist = forcing.climate_evap_persist;
+        } else
+            e.ctx_.forcing.clear_all();
         if (snow_context) {
             e.snow_ = std::move(snow);
             e.ctx_.snowpacks.runtime = std::move(snow_context->snowpacks.runtime);
             e.snow_rain_ = std::move(snow_rain);
             e.snow_snow_ = std::move(snow_snow);
+        }
+        if (frost_profile) {
+            auto& f = e.ctx_.frozen_ground;
+            f.enthalpy = std::move(frost_enthalpy);
+            f.initial_j = std::move(frost_initial);
+            f.surface_j = std::move(frost_surface);
+            f.deep_j = std::move(frost_deep);
+            f.water_j = std::move(frost_water);
+            for (std::size_t i = 0; i < f.enthalpy.size(); ++i)
+                if (f.active[i])
+                    f.derive(i);
         }
         e.runoff_ = std::move(runoff);
         e.lid_ = std::move(lid);
@@ -1813,6 +1975,8 @@ struct SWMMEngine::RestartState {
                 row[i] = tops[at++];
         e.ctx_.climate_state = climate;
         e.ctx_.dt_controls_remaining = controls_remaining;
+        if (layer_profile)
+            e.ctx_.lid_layer_state = std::move(lid_layers);
         if (heat_profile) {
             e.ctx_.heat_state = std::move(heat);
             e.ctx_.bed_state = std::move(bed);
@@ -1854,6 +2018,26 @@ struct SWMMEngine::RestartState {
 };
 
 void SWMMEngine::checkCheckpointProfile(bool attaching_surface) const {
+#ifdef OPENSWMM_HAS_2D
+    if (live_passive_exchange_ || surface_router_.paired_water_checkpoint_) {
+        if (live_passive_exchange_)
+            checkLivePassiveExchange();
+        if (surface_router_.paired_water_checkpoint_) {
+            require(
+                !split_ && !process_component_host_ && !runtime_water_driver_ &&
+                    !runtime_pipeline_ && !source_delivery_ && !source_stage_ &&
+                    !engine_source_stream_ && !engine_source_history_ && exchange_target_ < 0 &&
+                    pending_hotstart_checkpoint_.empty() && ctx_.files.hotstart_saves.empty(),
+                "Coupled water checkpoint excludes split, process, source and runtime owners and public hotstarts.");
+            const auto error = surface_router_.coupledWaterProfile(ctx_, surface_router_.state_);
+            require(error.empty(), error.c_str());
+        }
+        require(
+            !save_results_ && !checkpoint_output_ && !checkpoint_surface_output_ &&
+                !surface_output_plugin_,
+            "Live checkpoint currently supports native physical state without output continuation.");
+    }
+#endif
     bool advancing_catchments = false;
 #ifdef OPENSWMM_HAS_2D
     advancing_catchments =
@@ -1867,7 +2051,8 @@ void SWMMEngine::checkCheckpointProfile(bool attaching_surface) const {
             "Engine session checkpoint does not yet support runtime advance/coupling targets.");
     require(
         ctx_.state == EngineState::RUNNING && ctx_.error_code == 0 && do_routing_ &&
-            save_results_ == (checkpoint_output_ ? 1 : 0),
+            checkpoint_output_ ==
+                (save_results_ != 0 && !out_path_.empty()), // binary results written
         "Engine checkpoint requires a running qualified session with its prepared output mode.");
     if (checkpoint_output_)
         require(binary_output_plugin_ && binary_output_plugin_->checkpoint_fresh_ &&
@@ -1934,7 +2119,11 @@ void SWMMEngine::checkCheckpointProfile(bool attaching_surface) const {
         require(!checkpoint_surface_output_, "Mesh output checkpoint support is unavailable.");
 #endif
         require(
-            attaching_surface || surface_router_.standaloneRk2Checkpointing() ||
+            attaching_surface ||
+                ((live_passive_exchange_ || surface_router_.paired_water_checkpoint_) &&
+                 surface_router_.joint_hydraulic_ == &router_ &&
+                 surface_router_.source_context_ == &ctx_) ||
+                surface_router_.standaloneRk2Checkpointing() ||
                 (surface_router_.joint_hydraulic_ == &router_ && surface_router_.common_stage_ &&
                  (surface_router_.common_stage_->meshOnly() ||
                   (source_delivery_ && source_stage_ == surface_router_.common_stage_))),
@@ -1957,18 +2146,33 @@ void SWMMEngine::checkCheckpointProfile(bool attaching_surface) const {
     for (const auto& t : ctx_.tables.tables)
         require(!t.is_file_based && !t.file_handle,
                 "Engine checkpoint cannot recover file-backed tables.");
+    // Runtime forcing of the RESTORED_FORCING channels and climate evaporation is saved; the
+    // others are refused by name until their restore is tested.
     const auto& f = ctx_.forcing;
-    for (const auto* row :
-         {&f.node_lat_inflow_mode, &f.node_head_boundary_mode, &f.node_quality_mode,
-          &f.node_temperature_mode, &f.node_age_mode, &f.link_flow_mode, &f.link_setting_mode,
-          &f.link_seepage_mode, &f.link_quality_mode, &f.subcatch_rainfall_mode,
-          &f.subcatch_evap_mode, &f.subcatch_snowfall_mode, &f.gage_rainfall_mode})
+    for (const auto& [row, message] :
+         {std::pair{&f.node_temperature_mode,
+                    "Engine checkpoint cannot recover runtime node temperature forcing."},
+          std::pair{&f.node_age_mode, "Engine checkpoint cannot recover runtime node age forcing."},
+          std::pair{&f.node_quality_mode,
+                    "Engine checkpoint cannot recover runtime node quality forcing."},
+          std::pair{&f.link_quality_mode,
+                    "Engine checkpoint cannot recover runtime link quality forcing."},
+          std::pair{&f.link_seepage_mode,
+                    "Engine checkpoint cannot recover runtime link seepage forcing."},
+          std::pair{&f.subcatch_snowfall_mode,
+                    "Engine checkpoint cannot recover runtime subcatchment snowfall forcing."}})
         for (auto mode : *row)
-            require(mode == ForcingMode::NONE, "Engine checkpoint cannot recover runtime forcing.");
+            require(mode == ForcingMode::NONE, message);
     require(f.climate_temperature_mode == ForcingMode::NONE &&
-                f.climate_wind_mode == ForcingMode::NONE &&
-                f.climate_evap_mode == ForcingMode::NONE,
-            "Engine checkpoint cannot recover runtime climate forcing.");
+                f.climate_wind_mode == ForcingMode::NONE,
+            "Engine checkpoint cannot recover runtime climate temperature or wind forcing.");
+    // Per-element air temperature, humidity, wind and shortwave forcing is no more recoverable:
+    // without this a persistent one passed the check and was gone after a restore.
+    for (const auto* channels : {f.elem_air_temp, f.elem_humidity, f.elem_wind, f.elem_shortwave})
+        for (int kind = 0; kind < 2; ++kind)
+            for (auto mode : channels[kind].mode)
+                require(mode == ForcingMode::NONE,
+                        "Engine checkpoint cannot recover runtime element climate forcing.");
     require(ctx_.n_subcatches() == 0 || ctx_.options.ignore_groundwater,
             "Runoff session checkpoint currently requires IGNORE_GROUNDWATER.");
     for (int aquifer : ctx_.subcatches.gw_aquifer)
@@ -2016,11 +2220,29 @@ void SWMMEngine::checkCheckpointProfile(bool attaching_surface) const {
     router_.checkCheckpointProfile(ctx_);
 }
 std::string SWMMEngine::checkpointModel() const {
+    return continuationModel(-1.0, nullptr);
+}
+std::string
+SWMMEngine::continuationModel(double record_time,
+                              std::vector<std::pair<std::string, std::string>>* parts) const {
+    // A negative record time is checkpointModel(): the whole identity, end date and all points.
+    const bool cut = record_time >= 0.0;
     Archive a;
     auto o = ctx_.options;
+    if (cut) {
+        o.end_date = 0.0;
+        o.total_duration_ms = 0.0;
+    }
 #define F(v) field(a, o.v);
     OPTIONS(F)
 #undef F
+    if (parts) {
+        Archive part;
+#define F(v) field(part, o.v);
+        OPTIONS(F)
+#undef F
+        parts->emplace_back("its [OPTIONS]", part.bytes());
+    }
     if (o.heat_transport) {
         auto heat = ctx_.heat_config;
         heatConfig(a, heat);
@@ -2050,8 +2272,56 @@ std::string SWMMEngine::checkpointModel() const {
     a.sequence(patterns, [&](auto& p) { fields(a, p.type, p.factors); });
     auto count = ctx_.n_tables();
     a(count);
-    for (auto t : ctx_.tables.tables)
+    // A series only rain gages read (INTENSITY or VOLUME: each point holds for its own interval)
+    // is not read before a record by its points after it. Any other series is interpolated
+    // towards its first point at or after the record, so that point is kept too.
+    std::vector<char> rain_only(ctx_.tables.tables.size(), 0);
+    if (cut) {
+        const auto& g = ctx_.gages;
+        std::vector<char> cumulative(rain_only.size(), 0);
+        for (std::size_t j = 0; j < g.ts_index.size(); ++j) {
+            const int k = g.ts_index[j];
+            if (k < 0 || k >= static_cast<int>(rain_only.size()) || j >= g.source.size() ||
+                g.source[j] != RainSource::TIMESERIES || j >= g.rain_type.size())
+                continue;
+            if (g.rain_type[j] == 0 || g.rain_type[j] == 1)
+                rain_only[static_cast<std::size_t>(k)] = 1;
+            else
+                cumulative[static_cast<std::size_t>(k)] = 1; // a rate from the next point
+        }
+        for (std::size_t k = 0; k < rain_only.size(); ++k)
+            if (cumulative[k])
+                rain_only[k] = 0;
+        const auto read_elsewhere = [&](const std::string& name) {
+            return name == o.humidity_ts_name || name == ctx_.options.evap_ts_name ||
+                   name == ctx_.options.temp_ts_name ||
+                   std::find(ctx_.ext_inflows.ts_name.begin(), ctx_.ext_inflows.ts_name.end(),
+                             name) != ctx_.ext_inflows.ts_name.end();
+        };
+        for (std::size_t k = 0; k < rain_only.size(); ++k)
+            if (rain_only[k] && read_elsewhere(ctx_.tables.tables[k].id))
+                rain_only[k] = 0;
+    }
+    constexpr double half_ms = 0.5 / constants::MSEC_PER_DAY;
+    for (std::size_t k = 0; k < ctx_.tables.tables.size(); ++k) {
+        auto t = ctx_.tables.tables[k];
+        if (cut && t.type == TableType::TIMESERIES && t.num_cols <= 1) {
+            std::size_t keep = 0;
+            while (keep < t.x.size() && t.x[keep] < record_time - half_ms)
+                ++keep;
+            if (!rain_only[k] && keep < t.x.size())
+                ++keep;
+            t.x.resize(keep);
+            t.y.resize(std::min(keep, t.y.size()));
+        }
         a(t.id, t.type, t.x, t.y, t.n_relative, t.rel_anchor, t.num_cols, t.column_ids);
+        if (parts) {
+            Archive part;
+            part(t.id, t.type, t.x, t.y, t.n_relative, t.rel_anchor, t.num_cols, t.column_ids);
+            parts->emplace_back(
+                (t.type == TableType::TIMESERIES ? "time series " : "curve ") + t.id, part.bytes());
+        }
+    }
     auto cr = controls_.rules_;
     auto named = controls_.named_vars_;
     a.sequence(cr, [&](auto& r) {
@@ -2125,16 +2395,37 @@ std::string SWMMEngine::checkpointModel() const {
         auto used = gage::gageIsUsed(ctx_, i);
         a(used);
     }
-    a(lc.names, lc.lid_type, lc.surface, lc.soil, lc.pavement, lc.storage, lc.drain, lc.drainmat,
-      lc.removals, lu.subcatch_index, lu.lid_index, lu.number, lu.area, lu.width, lu.init_sat,
-      lu.from_imperv, lu.to_perv, lu.drain_to, lu.from_perv);
+    a(lc.names, lc.lid_type, lc.surface, lc.soil);
+    // Keep the model identity of older checkpoints when all degrees are zero.
+    if (std::any_of(lc.pavement.begin(), lc.pavement.end(),
+                    [](const auto& p) { return p[6] != 0.0; }))
+        a(lc.pavement);
+    else
+        a.sequence(lc.pavement, [&](auto& p) { a(p[0], p[1], p[2], p[3], p[4], p[5]); });
+    // Keep the model identity of older checkpoints when no rain barrel is covered.
+    if (std::any_of(lc.storage.begin(), lc.storage.end(),
+                    [](const auto& s) { return s[4] != 0.0; }))
+        a(lc.storage);
+    else
+        a.sequence(lc.storage, [&](auto& s) { a(s[0], s[1], s[2], s[3]); });
+    a(lc.drain, lc.drainmat, lc.removals, lu.subcatch_index, lu.lid_index, lu.number, lu.area,
+      lu.width, lu.init_sat, lu.from_imperv, lu.to_perv, lu.drain_to, lu.from_perv);
     auto runoff = runoff_;
     auto lid = lid_.waterTrial();
     runoff.checkpoint(a, true);
     lid.checkpoint(a, true);
-    auto hydraulic = router_.checkpointModel(ctx_);
+    auto hydraulic = router_.checkpointModel(ctx_, cut);
     a(hydraulic);
+    if (parts)
+        parts->emplace_back("its network", hydraulic);
 #ifdef OPENSWMM_HAS_2D
+    if (live_passive_exchange_ || surface_router_.paired_water_checkpoint_) {
+        std::string profile = surface_router_.paired_water_checkpoint_
+                                  ? "paired native water transfer owner v1"
+                                  : "paired native passive transfer owner v1";
+        auto live = surface_router_.liveCheckpointModel(ctx_);
+        a(profile, live);
+    }
     if (source_delivery_) {
         auto bridge = *source_delivery_;
         bridge.checkpoint(a, true, source_stage_->sources());
@@ -2152,6 +2443,26 @@ std::string SWMMEngine::checkpointModel() const {
 #endif
     require(a.bytes().size() <= maxBytes, "Engine checkpoint model exceeds its size limit.");
     return a.bytes();
+}
+double SWMMEngine::nextContinuationRecordMs() const noexcept {
+    if (!restart_store_ || !ctx_.restart.record_continuation ||
+        restart_next_ >= restart_due_.size())
+        return std::numeric_limits<double>::infinity();
+    // Whole milliseconds, as the end of a run is (its total duration is exact whole-second ms
+    // from the date and time parts; a dated record's combined serials miss by a fraction).
+    return std::round(restart_due_[restart_next_].first);
+}
+std::string SWMMEngine::wrapContinuationRecord(std::string checkpoint, double record_time) const {
+    std::vector<std::pair<std::string, std::string>> parts;
+    auto model = continuationModel(record_time, &parts);
+    std::string magic = continuationMagic;
+    auto count = static_cast<uint32_t>(parts.size());
+    Archive out;
+    out(magic, record_time, model, count);
+    for (auto& [label, bytes] : parts)
+        out(label, bytes);
+    out(checkpoint);
+    return out.bytes();
 }
 void SWMMEngine::checkCheckpointBoundary() const {
     require(checkpoint_enabled_ && checkpoint_ready_,
@@ -2185,6 +2496,24 @@ std::string SWMMEngine::enableCheckpointing() {
 #endif
     );
 }
+#ifdef OPENSWMM_HAS_2D
+std::string SWMMEngine::enableCoupledWaterCheckpointing() {
+    if (ctx_.state != EngineState::RUNNING || step_active_ || runtime_pipeline_ ||
+        checkpoint_enabled_ || live_passive_exchange_ || surface_router_.source_context_ ||
+        surface_router_.joint_hydraulic_ || ctx_.current_time != 0)
+        return "Attach coupled water checkpoints at a fresh running native boundary.";
+    surface_router_.paired_water_checkpoint_ = true;
+    const auto error = enableCheckpointing();
+    if (!error.empty()) {
+        surface_router_.paired_water_checkpoint_ = false;
+        surface_router_.source_context_ = nullptr;
+        surface_router_.joint_hydraulic_ = nullptr;
+        surface_router_.source_router_model_.clear();
+        surface_router_.source_boundary_ready_ = false;
+    }
+    return error;
+}
+#endif
 std::string SWMMEngine::prepareOutputCheckpointing() {
     try {
         require(ctx_.state == EngineState::INITIALIZED && !step_active_ && !runtime_pipeline_ &&
@@ -2380,6 +2709,13 @@ std::string SWMMEngine::enableCheckpointingImpl(
     const bool aquifer_owned = router_.checkpoint_aquifer_session_;
     const bool fresh_router = router_.checkpoint_context_ == nullptr;
     try {
+#ifdef OPENSWMM_HAS_2D
+        require(!live_passive_exchange_ || !stage,
+                "Live checkpoint cannot also attach a source stage.");
+#endif
+        require(
+            !split_,
+            "Split participants require coordinated graph recovery; native checkpoint attachment is unavailable.");
         require(!step_active_ && !runtime_pipeline_ && exchange_target_ < 0 &&
                     !checkpoint_enabled_ && ctx_.current_time == 0,
                 "Enable engine checkpointing at start's initial session boundary.");
@@ -2438,7 +2774,9 @@ std::string SWMMEngine::enableCheckpointingImpl(
             require(initial.bytes() == matching.bytes(),
                     "Spatial source initial water differs from the live engine.");
         }
-        checkCheckpointProfile(stage != nullptr || rk2_attachment);
+        checkCheckpointProfile(stage != nullptr || rk2_attachment ||
+                               live_passive_exchange_ != nullptr ||
+                               surface_router_.paired_water_checkpoint_);
 #else
         checkCheckpointProfile();
 #endif
@@ -2458,6 +2796,8 @@ std::string SWMMEngine::enableCheckpointingImpl(
 #ifdef OPENSWMM_HAS_2D
         if (stage)
             surface_router_.setJointSourceStage(ctx_, *stage, router_);
+        else if (live_passive_exchange_ || surface_router_.paired_water_checkpoint_)
+            surface_router_.attachLiveCheckpoint(ctx_, router_);
         else if (rk2_attachment) {
             // The hydraulic router owns its accepted calendar and any disjoint
             // water-only network stores; the mesh has no shared exchanges.
@@ -2476,7 +2816,9 @@ std::string SWMMEngine::enableCheckpointingImpl(
             source_delivery_ = std::move(bridge);
             if (stage->sources().snow().active()) {
                 double initial = 0;
-                for (int sc = 0; sc < ctx_.n_subcatches(); ++sc) {
+                // The engine's snow arrays are empty when no subcatchment has a
+                // snowpack (a pack-less source holds no snow volume either).
+                for (int sc = 0; sc < snow_.state().n_subcatch; ++sc) {
                     snow_.state().enabled[sc] = !ownsSpatialSource(sc);
                     if (!ownsSpatialSource(sc)) {
                         const double area =
@@ -2531,12 +2873,16 @@ std::string SWMMEngine::checkpointBytes(std::string& result, bool include_output
         state.archive(payload);
         std::string hydraulic;
         // New report-statistics schema; keep profile/output offsets distinct from old files.
-        uint32_t version = 103;
+        uint32_t version = state.forcing_profile ? 103 + forcingVersion : 103;
         std::string error;
 #ifdef OPENSWMM_HAS_2D
         if (surface_router_.isActive()) {
             version = source_delivery_ ? 105 : 104;
             error = surface_router_.checkpointBytes(ctx_, hydraulic);
+            if (live_passive_exchange_)
+                version = live_passive_exchange_->receipts().changingVolume() ? 3005 : 3003;
+            if (surface_router_.paired_water_checkpoint_)
+                version = 3004;
         } else
 #endif
             error = router_.checkpointBytes(ctx_, hydraulic);
@@ -2547,7 +2893,9 @@ std::string SWMMEngine::checkpointBytes(std::string& result, bool include_output
             version += 40;
 #endif
         if (ctx_.options.heat_transport)
-            version += 80;
+            version += 180;
+        else if (ctx_.options.water_age)
+            version += 100;
         if (ctx_.reactions.configured)
             version += 1000;
         require(error.empty(), error.c_str());
@@ -2973,11 +3321,49 @@ std::string SWMMEngine::loadCheckpointBytes(std::string checkpoint,
                                             const std::string& binary_file,
                                             const std::string& mesh_file, uint64_t whole_binding,
                                             CheckpointInspection* inspection) {
+    continuation_restore_ = router_.accept_continuation_model_ = false;
     try {
         CheckpointInspection summary;
         require(!step_active_ && !runtime_pipeline_ && exchange_target_ < 0 &&
                     ctx_.current_time == 0,
                 "Engine restore requires an identically initialized fresh session.");
+        {
+            // A continuation record may continue into a model with a later end and the time
+            // series' points after the record; anything else must be the saved model.
+            std::string first;
+            Archive probe(checkpoint);
+            probe(first);
+            if (first == continuationMagic) {
+                Archive in(std::move(checkpoint));
+                std::string magic, saved;
+                double record_time = 0.0;
+                uint32_t count = 0;
+                in(magic, record_time, saved, count);
+                std::vector<std::pair<std::string, std::string>> saved_parts(count);
+                for (auto& [label, bytes] : saved_parts)
+                    in(label, bytes);
+                in(checkpoint);
+                in.finish();
+                std::vector<std::pair<std::string, std::string>> parts;
+                if (continuationModel(record_time, &parts) != saved) {
+                    std::string where = "its network or another part of the model";
+                    for (std::size_t k = 0; k < std::max(parts.size(), saved_parts.size()); ++k)
+                        if (k >= parts.size() || k >= saved_parts.size() ||
+                            parts[k] != saved_parts[k]) {
+                            where = k < parts.size() ? parts[k].first : saved_parts[k].first;
+                            break;
+                        }
+                    const std::string message =
+                        "[RESTART] the record was saved from a model that differs from this one "
+                        "in " +
+                        where +
+                        "; a continued run may change only its end date and the "
+                        "time series after the record";
+                    require(false, message.c_str());
+                }
+                continuation_restore_ = router_.accept_continuation_model_ = true;
+            }
+        }
 #ifdef OPENSWMM_HAS_2D
         require(!engine_source_history_,
                 "Restore the engine checkpoint before attaching its source history.");
@@ -3008,7 +3394,12 @@ std::string SWMMEngine::loadCheckpointBytes(std::string checkpoint,
         uint32_t expected_version = 103;
 #ifdef OPENSWMM_HAS_2D
         if (surface_router_.isActive())
-            expected_version = source_delivery_ ? 105 : 104;
+            expected_version =
+                surface_router_.paired_water_checkpoint_ ? 3004
+                : live_passive_exchange_
+                    ? (live_passive_exchange_->receipts().changingVolume() ? 3005 : 3003)
+                : source_delivery_ ? 105
+                                   : 104;
         if (surface_router_.runtimeWaterCheckpointing())
             expected_version += 20;
         if (runtime_water_driver_)
@@ -3021,13 +3412,19 @@ std::string SWMMEngine::loadCheckpointBytes(std::string checkpoint,
             expected_version += 6;
 #endif
         if (ctx_.options.heat_transport)
-            expected_version += 80;
+            expected_version += 180;
+        else if (ctx_.options.water_age)
+            expected_version += 100;
         if (ctx_.reactions.configured)
             expected_version += 1000;
-        require(magic == magicName && version == expected_version && model == checkpoint_model_ &&
-                    crc == checksum(bytes),
+        const bool forced = version == expected_version + forcingVersion;
+        if (forced)
+            expected_version += forcingVersion;
+        require(magic == magicName && version == expected_version &&
+                    (model == checkpoint_model_ || continuation_restore_) && crc == checksum(bytes),
                 "Engine checkpoint format/model/checksum differs.");
         RestartState state(*this);
+        state.forcing_profile = forced;
         Archive payload(std::move(bytes));
         state.archive(payload);
         std::string hydraulic;
@@ -3100,7 +3497,7 @@ std::string SWMMEngine::loadCheckpointBytes(std::string checkpoint,
         std::unique_ptr<WaterDriver::PreparedRestore> prepared_driver;
         if (runtime_water_driver_) {
             if (inspection)
-                summary.driver.emplace();
+                summary.driver = CheckpointInspection::Driver{};
             prepared_driver =
                 prepareDriver(*runtime_water_driver_, state.boundary[0], hydraulic,
                               std::move(driver), inspection ? &*summary.driver : nullptr);
@@ -3108,8 +3505,41 @@ std::string SWMMEngine::loadCheckpointBytes(std::string checkpoint,
 #endif
         std::shared_ptr<DefaultOutputPlugin::PreparedCheckpoint> prepared_output;
         std::function<void()> publish_output;
+        // The report the saving run wrote at the record's own time read the rain that starts then,
+        // which its series did not hold; the continued model's does (refreshGageLookahead), so the
+        // report gets the rainfall the uninterrupted run wrote. Everything else in it is the same.
+        const auto rewrite_report_rain = [&] {
+            const double last_ms = ctx_.next_report_ms - 1000.0 * ctx_.options.report_step;
+            if (!continuation_restore_ || !checkpoint_output_ || files ||
+                ctx_.n_subcatches() == 0 || std::abs(last_ms - ctx_.elapsed_ms) >= 0.5)
+                return;
+            const double date =
+                datetime::addSeconds(ctx_.options.start_date, (last_ms + 1.0) / 1000.0);
+            if (date < ctx_.options.report_start)
+                return;
+            // As postOutputSnapshot: the gage's report rainfall in its own units, and the
+            // float32 area-weighted system sum over the round-tripped areas.
+            std::vector<double> rain(static_cast<std::size_t>(ctx_.n_subcatches()), 0.0);
+            const double ucf_land = ucf::UCF(ucf::LANDAREA, ctx_.options);
+            float total_area = 0.0f, a_rain = 0.0f;
+            for (int i = 0; i < ctx_.n_subcatches(); ++i) {
+                const auto ui = static_cast<std::size_t>(i);
+                const int g = ctx_.subcatches.gage[ui];
+                rain[ui] =
+                    g >= 0 && g < ctx_.n_gages() ? gage::getReportRainfall(ctx_, g, date) : 0.0;
+                const double area = (ctx_.subcatches.area[ui] / ucf_land) * ucf_land;
+                total_area += static_cast<float>(area);
+                a_rain += static_cast<float>(static_cast<float>(rain[ui]) * area);
+            }
+            if (total_area > 0.0)
+                a_rain /= total_area;
+            require(io_thread_.flush() == 0, "Cannot rewrite the report after failed writes.");
+            binary_output_plugin_->rewriteLastReportRain(rain, a_rain);
+        };
         if (checkpoint_output_) {
             require(io_thread_.flush() == 0, "Cannot restore failed output writes.");
+            // A continued run writes the report at the record's own time itself: it reads the
+            // rain that starts then, which the saving run's series did not hold.
             prepared_output = files ? binary_output_plugin_->prepareFileCheckpoint(
                                           ctx_, state.boundary[4], binary_file)
                                     : binary_output_plugin_->prepareCheckpoint(
@@ -3213,6 +3643,9 @@ std::string SWMMEngine::loadCheckpointBytes(std::string checkpoint,
                 *source_delivery_ = std::move(*bridge);
             }
             state.install(*this);
+            if (continuation_restore_)
+                gage::refreshGageLookahead(ctx_);
+            rewrite_report_rain();
             return {};
         }
 #endif
@@ -3229,7 +3662,642 @@ std::string SWMMEngine::loadCheckpointBytes(std::string checkpoint,
             publish_output();
         router_.installCheckpoint(ctx_, std::move(routing));
         state.install(*this);
+        if (continuation_restore_)
+            gage::refreshGageLookahead(ctx_);
+        rewrite_report_rain();
         return {};
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+}
+
+#ifdef OPENSWMM_HAS_2D
+namespace {
+struct MaterialPairArchive {
+    std::uint32_t version;
+    std::string model, body;
+};
+MaterialPairArchive materialPairArchive(const std::string& bytes) {
+    require(!bytes.empty() && bytes.size() <= maxBytes,
+            "Material pair archive exceeds its size bound.");
+    Archive envelope(bytes);
+    std::string magic;
+    std::uint32_t endian, word, crc;
+    MaterialPairArchive out;
+    envelope(magic, out.version, endian, word, out.model, crc, out.body);
+    envelope.finish();
+    require(magic == "OpenSWMM material network/surface numerical checkpoint" &&
+                (out.version == 1 || out.version == 2) && endian == 0x01020304 &&
+                word == sizeof(long) && !out.model.empty() && !out.body.empty() &&
+                crc == checksum(out.body),
+            "Material pair format/platform/checksum differs.");
+    return out;
+}
+struct MaterialSplitState {
+    std::uint64_t sequence;
+    bool report_flush;
+    double output_start, output_dt, prepared_dt, requested_dt, weather_since;
+    std::vector<SplitGageSample> weather;
+    explicit MaterialSplitState(const SplitExecution& s)
+        : sequence(s.sequence), report_flush(s.report_flush), output_start(s.output_start),
+          output_dt(s.output_dt), prepared_dt(s.prepared_dt), requested_dt(s.requested_dt),
+          weather_since(s.weather_since), weather(s.weather) {}
+    void archive(Archive& a) {
+        a(sequence, report_flush, output_start, output_dt, prepared_dt, requested_dt,
+          weather_since);
+        a.sequence(weather, [&](auto& w) {
+            a(w.start);
+            a.fixed(w.rates);
+        });
+        require(weather.size() <= 4096, "Material weather history exceeds its bound.");
+    }
+    void validate(double time) const {
+        require(sequence < std::numeric_limits<std::uint64_t>::max() / 2 &&
+                    ((time == 0) == (sequence == 0)),
+                "Material checkpoint phase sequence differs.");
+        for (double value : {output_start, output_dt, prepared_dt, requested_dt})
+            require(std::isfinite(value) && value >= 0 && value <= time,
+                    "Material checkpoint split clock differs.");
+        require(std::isfinite(weather_since) && weather_since >= -1 && weather_since <= time,
+                "Material weather cursor differs.");
+        double previous = -1;
+        for (const auto& w : weather) {
+            require(w.rates.empty() && w.start >= 0 && w.start <= time && w.start >= previous,
+                    "Material weather journal differs.");
+            previous = w.start;
+        }
+    }
+    void install(SplitExecution& s) noexcept {
+        s.sequence = sequence;
+        s.report_flush = report_flush;
+        s.output_start = output_start;
+        s.output_dt = output_dt;
+        s.prepared_dt = prepared_dt;
+        s.requested_dt = requested_dt;
+        s.weather_since = weather_since;
+        s.weather = std::move(weather);
+    }
+};
+void materialContext(const SimulationContext& model, SimulationContext& c,
+                     const std::array<double, 6>& clocks) {
+    for (const auto& n : model.node_names.names())
+        c.node_names.add(n);
+    for (const auto& n : model.pollutant_names.names())
+        c.pollutant_names.add(n);
+    c.allocate_objects();
+    c.options = model.options;
+    c.pollutants = model.pollutants;
+    c.nodes = model.nodes;
+    c.node_subtypes = model.node_subtypes;
+    c.coupled_node = model.coupled_node;
+    c.mass_balance_2d = model.mass_balance_2d;
+    c.current_time = clocks[0];
+    c.current_date = clocks[1];
+    c.elapsed_ms = clocks[2];
+    c.old_elapsed_ms = clocks[3];
+    c.next_report_ms = clocks[4];
+    c.climate_state.evap_rate = clocks[5];
+}
+void materialMirrors(const SimulationContext& n, const SimulationContext& s) {
+#define MIRROR(v)                                                                                  \
+    require(n.nodes.v == s.nodes.v, "Material mirrored native node columns differ: " #v);
+    MIRROR(head)
+    MIRROR(depth)
+    MIRROR(volume)
+    MIRROR(full_volume)
+    MIRROR(rpt_full_volume)
+    MIRROR(ponded_area)
+    MIRROR(inflow)
+    MIRROR(outflow)
+    MIRROR(coupling_inflow)
+    MIRROR(lat_flow)
+    MIRROR(coupling_queue)
+    MIRROR(coupling_volume)
+    MIRROR(conc)
+#undef MIRROR
+}
+void materialWaterHistory(const quality::PeerPassiveStorageFunding& owner,
+                          const SimulationContext& surface, double to_native, double to_si) {
+    double incoming = 0, outgoing = 0;
+    for (const auto& receipt : owner.receipts().receipts()) {
+        std::vector<double> booked(surface.n_nodes(), 0);
+        std::vector<unsigned char> seen(booked.size(), 0);
+        for (const auto& p : receipt.proof.points)
+            booked.at(p.node) += p.exchange_si * to_native;
+        // Native updateMassBalance deduplicates in physical point order and
+        // converts the already accumulated native per-node booking back to SI.
+        for (const auto& p : receipt.proof.points)
+            if (!seen.at(p.node)) {
+                seen[p.node] = 1;
+                const double volume = booked[p.node] * to_si;
+                if (volume > 0)
+                    outgoing += volume;
+                else
+                    incoming += -volume;
+            }
+    }
+    require(incoming == surface.mass_balance_2d.coupling_1d_to_2d_in &&
+                outgoing == surface.mass_balance_2d.coupling_2d_to_1d_out,
+            "Material surface directional water history differs from native bookings.");
+}
+}
+#endif
+std::string SWMMEngine::validateMaterialPairCheckpointEnvelope(const std::string& bytes) {
+#ifdef OPENSWMM_HAS_2D
+    try {
+        materialPairArchive(bytes);
+        return {};
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+#else
+    return "Material pair checkpoint requires the surface build.";
+#endif
+}
+bool SWMMEngine::materialPairCheckpointAccessReady(bool attached) const noexcept {
+    if (!split_ || !split_->material || split_->role != SWMM_SPLIT_NETWORK ||
+        !split_->material_pair)
+        return false;
+    const auto& p = *split_->material_pair;
+    const auto* peer = p.surface;
+    if (p.network != this || !peer || !peer->split_ ||
+        peer->split_->material_pair != split_->material_pair || p.active || p.transporting)
+        return false;
+    if (attached && (!p.checkpoint_enabled || !p.checkpoint_accepted))
+        return false;
+    for (const auto* e : {this, peer})
+        if (e->ctx_.state != EngineState::RUNNING || e->ctx_.error_code || e->step_active_ ||
+            e->runtime_pipeline_ || e->split_->reporting || e->split_->awaiting_report ||
+            e->split_->material_acceptance_pending || e->split_->failed || e->split_->finished ||
+            e->split_->material_finalized)
+            return false;
+    return true;
+}
+std::string SWMMEngine::prepareMaterialPairOutputCheckpointing() {
+#ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
+    if (!split_ || !split_->material ||
+        (split_->role != SWMM_SPLIT_NETWORK && split_->role != SWMM_SPLIT_SURFACE) ||
+        split_->material_pair || ctx_.state != EngineState::INITIALIZED || step_active_ ||
+        runtime_pipeline_ || checkpoint_output_ || checkpoint_surface_output_ ||
+        checkpoint_enabled_)
+        return "Prepare each configured material output role once before start.";
+    return split_->role == SWMM_SPLIT_NETWORK ? prepareOutputCheckpointing()
+                                              : prepareSurfaceOutputCheckpointing();
+#else
+    return "Material output checkpoint requires HDF5 output support.";
+#endif
+}
+std::string SWMMEngine::materialPairModel() const {
+#ifndef OPENSWMM_HAS_2D
+    throw std::invalid_argument("Material pair checkpoint requires the surface build.");
+#else
+    const auto& peer = *split_->material_pair->surface;
+    Archive a;
+    std::string marker = "closed material network/surface numerical pair v1";
+    auto network = checkpointModel(), surface = peer.checkpointModel(),
+         mesh = peer.surface_router_.liveCheckpointModel(peer.ctx_);
+    auto input = split_->model;
+    auto footprint = peer.ctx_.nodes.ponded_area;
+    auto depth = peer.ctx_.nodes.full_depth;
+    auto initial_water = peer.ctx_.mass_balance_2d.init_storage;
+    if (split_->material_pair->checkpoint_outputs)
+        marker = "closed material network/surface numerical pair with outputs v2";
+    a(marker, input, network, surface, mesh, footprint, depth, initial_water);
+#ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
+    if (split_->material_pair->checkpoint_outputs) {
+        std::lock_guard<std::recursive_mutex> lock(io::resultHdf5Mutex());
+        const auto& w = *peer.surface_output_plugin_;
+        auto compressed = w.compression_;
+        auto vars = w.report_vars_;
+        auto filter = w.species_filter_;
+        auto cadence = w.report_2d_step_days_;
+        const auto equal = H5Tequal(w.storage_type_, H5T_IEEE_F32LE);
+        require(equal >= 0, "Cannot inspect material mesh precision.");
+        bool single = equal > 0;
+        a(compressed, vars, filter, cadence, single);
+    }
+#endif
+    return a.bytes();
+#endif
+}
+void SWMMEngine::checkMaterialPairBoundary() const {
+#ifndef OPENSWMM_HAS_2D
+    throw std::invalid_argument("Material pair checkpoint requires the surface build.");
+#else
+    require(split_ && split_->role == SWMM_SPLIT_NETWORK && split_->material &&
+                split_->material_pair,
+            "Material checkpoint requires its bound network role.");
+    const auto& pair = *split_->material_pair;
+    auto* surface = pair.surface;
+    require(pair.checkpoint_enabled && pair.checkpoint_accepted && pair.network == this &&
+                surface && surface->split_ &&
+                surface->split_->material_pair == split_->material_pair && !pair.active &&
+                !pair.transporting,
+            "Material checkpoint requires an acknowledged inactive pair.");
+    for (const auto* e : {this, static_cast<const SWMMEngine*>(surface)}) {
+        const auto& s = *e->split_;
+        require(
+            e->ctx_.state == EngineState::RUNNING && !e->ctx_.error_code && !e->step_active_ &&
+                !e->runtime_pipeline_ && e->exchange_target_ < 0 && !e->checkpoint_enabled_ &&
+                !e->process_component_host_ && !e->live_passive_exchange_ && !e->source_delivery_ &&
+                !e->source_stage_ && !e->runtime_water_driver_ && !e->engine_source_stream_ &&
+                !e->engine_source_history_ && e->ctx_.plugin_specs.empty() && !s.failed &&
+                s.geometry && s.material && s.settled_reports && !s.finished &&
+                !s.material_finalized && !s.material_acceptance_pending && !s.awaiting_report &&
+                !s.reporting && !s.routing_prepared && !s.source_prepared && !s.lid_prepared &&
+                !s.lid_trial && !s.source_count && !s.aquifer && !s.spatial_sources &&
+                s.lid_nodes.empty() && s.mapped_outfalls.empty(),
+            "Material checkpoint has unsupported outputs, providers or unfinished native work.");
+        if (!pair.checkpoint_outputs)
+            require(!e->save_results_ && !e->surface_output_plugin_ &&
+                        e->surface_router_.options_.output_file.empty(),
+                    "Material outputs-off checkpoint has an output writer.");
+        else {
+#ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
+            require(
+                !e->ctx_.options.rpt_averages && e->rpt_path_.empty() &&
+                    e->plugins_.output_plugins().size() == 1,
+                "Material output checkpoint excludes averaging, text reports and extra writers.");
+            if (e == this)
+                require(
+                    e->save_results_ && e->checkpoint_output_ && !e->checkpoint_surface_output_ &&
+                        e->binary_output_plugin_ && e->binary_output_plugin_->checkpoint_fresh_ &&
+                        e->binary_output_plugin_->out_file_ &&
+                        e->plugins_.output_plugins().front() == e->binary_output_plugin_ &&
+                        !e->surface_output_plugin_,
+                    "Material network checkpoint requires its prepared built-in binary writer.");
+            else
+                require(!e->save_results_ && !e->checkpoint_output_ &&
+                            e->checkpoint_surface_output_ && e->surface_output_plugin_ &&
+                            e->surface_output_plugin_->checkpoint_fresh_ &&
+                            e->surface_output_plugin_->checkpoint_material_ &&
+                            e->plugins_.output_plugins().front() == e->surface_output_plugin_,
+                        "Material surface checkpoint requires its prepared pollutant mesh writer.");
+#else
+            require(false, "Material output checkpoint requires HDF5 output support.");
+#endif
+        }
+        RestartState state(*e);
+        state.validate(*e);
+    }
+    require(surface->split_->role == SWMM_SPLIT_SURFACE &&
+                split_->sequence == surface->split_->sequence &&
+                ctx_.current_time == surface->ctx_.current_time &&
+                ctx_.elapsed_ms == surface->ctx_.elapsed_ms &&
+                ctx_.current_date == surface->ctx_.current_date &&
+                ctx_.next_report_ms == surface->ctx_.next_report_ms &&
+                ctx_.nodes.conc == surface->ctx_.nodes.conc &&
+                ctx_.coupling_delivery_remaining == surface->ctx_.coupling_delivery_remaining &&
+                pair.checkpoint_model == materialPairModel(),
+            "Material pair model or accepted role boundary differs.");
+    std::string routing;
+    auto error = router_.checkpointBytes(ctx_, routing);
+    require(error.empty(), error.c_str());
+    materialMirrors(ctx_, surface->ctx_);
+    if (ctx_.current_time > 0) {
+        SimulationContext a, b;
+        a.mass_balance_2d = ctx_.mass_balance_2d;
+        b.mass_balance_2d = surface->ctx_.mass_balance_2d;
+        Archive first, second;
+        twoD::SurfaceRouter2D::checkpointMaterialBalance(first, a);
+        twoD::SurfaceRouter2D::checkpointMaterialBalance(second, b);
+        require(first.bytes() == second.bytes(), "Material role surface balances differ.");
+    }
+    quality::PeerPassiveStorageCheckpoint::save(*split_->material_issuer,
+                                                *surface->split_->material_producer);
+    materialWaterHistory(*split_->material_issuer, surface->ctx_,
+                         surface->surface_router_.options_.flow_2d_to_1d,
+                         surface->surface_router_.options_.vol_1d_to_2d);
+    surface->surface_router_.validateMaterialCheckpoint(
+        surface->ctx_, *surface->split_->material_producer, pair.initial_material,
+        pair.initial_loss, pair.initial_gain, split_->material_issuer->lastWindow(),
+        pair.checkpoint_outputs, split_->material_issuer->reportPublishedAt(ctx_.elapsed_ms));
+#endif
+}
+std::string SWMMEngine::enableMaterialPairCheckpoint(bool outputs) {
+#ifndef OPENSWMM_HAS_2D
+    return "Material pair checkpoint requires the surface build.";
+#else
+    bool attached = false;
+    bool old_owned = router_.checkpoint_owned_session_;
+    try {
+        require(materialPairCheckpointAccessReady(false) && split_->role == SWMM_SPLIT_NETWORK &&
+                    split_->material_pair && split_->material_pair->surface &&
+                    !split_->material_pair->checkpoint_enabled && !router_.checkpoint_context_ &&
+                    ctx_.current_time == 0 &&
+                    split_->material_pair->surface->ctx_.current_time == 0,
+                "Attach material checkpoints to a fresh bound pair only.");
+        auto& pair = *split_->material_pair;
+        auto& peer = *pair.surface;
+#ifndef OPENSWMM_HAS_2D_HDF5_OUTPUT
+        require(!outputs, "Material output checkpoint requires HDF5 output support.");
+#else
+        require(!outputs || (checkpoint_output_ && peer.checkpoint_surface_output_ &&
+                             peer.surface_output_plugin_),
+                "Prepare both material output writers before start.");
+#endif
+        router_.checkpoint_owned_session_ = true;
+        router_.enableCheckpointing(ctx_);
+        attached = true;
+        pair.checkpoint_outputs = outputs;
+#ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
+        if (outputs)
+            peer.surface_output_plugin_->checkpoint_material_ = true;
+#endif
+        const auto& tr = peer.surface_router_.state_.transport;
+        pair.initial_material = tr.totalIncludingLedgers(0);
+        pair.initial_loss = tr.lost_coupling.at(0);
+        pair.initial_gain = tr.gained_coupling.at(0);
+        pair.checkpoint_model = materialPairModel();
+        pair.checkpoint_enabled = pair.checkpoint_accepted = true;
+        checkMaterialPairBoundary();
+#ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
+        if (outputs) {
+            require(io_thread_.flush() == 0 && peer.io_thread_.flush() == 0,
+                    "Cannot attach failed material writers.");
+            binary_output_plugin_->checkpointBytes(ctx_, ctx_.next_report_ms);
+            SimulationSnapshot snap;
+            peer.fillSurfaceSnapshot(snap);
+            snap.sim_time = peer.ctx_.current_time;
+            peer.surface_output_plugin_->checkpointBytes(peer.ctx_, peer.ctx_.next_report_ms, snap);
+        }
+#endif
+        material_checkpoint_network_ = true;
+        return {};
+    } catch (const std::exception& e) {
+        if (attached && split_ && split_->material_pair) {
+            auto& p = *split_->material_pair;
+            p.checkpoint_enabled = false;
+            p.checkpoint_accepted = false;
+#ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
+            if (p.checkpoint_outputs && p.surface && p.surface->surface_output_plugin_)
+                p.surface->surface_output_plugin_->checkpoint_material_ = false;
+#endif
+            p.checkpoint_outputs = false;
+        }
+        if (attached) {
+            router_.checkpoint_context_ = nullptr;
+            router_.checkpoint_model_.clear();
+            router_.checkpoint_ready_ = false;
+            material_checkpoint_network_ = false;
+        }
+        router_.checkpoint_owned_session_ = old_owned;
+        return e.what();
+    }
+#endif
+}
+std::string SWMMEngine::materialPairCheckpointBytes(std::string& result) const {
+    try {
+        checkMaterialPairBoundary();
+#ifdef OPENSWMM_HAS_2D
+        const auto& pair = *split_->material_pair;
+        auto& peer = *pair.surface;
+        RestartState network(*this), surface(peer);
+        Archive payload;
+        std::string role = "network";
+        payload(role);
+        network.archive(payload);
+        role = "surface";
+        payload(role);
+        surface.archive(payload);
+        std::string routing;
+        auto error = router_.checkpointBytes(ctx_, routing);
+        require(error.empty(), error.c_str());
+        payload(routing);
+        auto nodes = peer.ctx_.nodes;
+        // Same absent no-LID history canonicalization as the native Router.
+        if (nodes.lid_drain_qual_load_old.empty())
+            nodes.lid_drain_qual_load_old.assign(std::size_t(peer.ctx_.n_nodes()), 0.);
+        Router::checkpointNodeColumns(payload, nodes, true);
+        auto footprint = nodes.ponded_area;
+        double delivery = ctx_.coupling_delivery_remaining,
+               peer_delivery = peer.ctx_.coupling_delivery_remaining;
+        auto balance = ctx_.mass_balance_2d;
+        SimulationContext balance_context;
+        balance_context.mass_balance_2d = balance;
+        twoD::SurfaceRouter2D::checkpointMaterialBalance(payload, balance_context);
+        balance_context.mass_balance_2d = peer.ctx_.mass_balance_2d;
+        twoD::SurfaceRouter2D::checkpointMaterialBalance(payload, balance_context);
+        payload(footprint, delivery, peer_delivery);
+        auto mesh =
+            peer.surface_router_.materialCheckpointBytes(peer.ctx_, pair.checkpoint_outputs);
+        auto owners = quality::PeerPassiveStorageCheckpoint::save(*split_->material_issuer,
+                                                                  *peer.split_->material_producer);
+        payload(mesh, owners);
+#ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
+        if (pair.checkpoint_outputs) {
+            require(io_thread_.flush() == 0 && peer.io_thread_.flush() == 0,
+                    "Cannot checkpoint failed material output writes.");
+            auto binary = binary_output_plugin_->checkpointBytes(ctx_, ctx_.next_report_ms);
+            SimulationSnapshot snap;
+            peer.fillSurfaceSnapshot(snap);
+            snap.sim_time = peer.ctx_.current_time;
+            auto surface_output = peer.surface_output_plugin_->checkpointBytes(
+                peer.ctx_, peer.ctx_.next_report_ms, snap);
+            Archive output;
+            std::string label = "OpenSWMM material pair output prefixes v1";
+            output(label, binary, surface_output);
+            auto output_bytes = output.bytes();
+            payload(output_bytes);
+        }
+#endif
+        MaterialSplitState n(*split_), s(*peer.split_);
+        n.archive(payload);
+        s.archive(payload);
+        auto first = split_->identity, second = peer.split_->identity;
+        payload(first, second);
+        auto bytes = payload.bytes(), model = pair.checkpoint_model;
+        std::string magic = "OpenSWMM material network/surface numerical checkpoint";
+        std::uint32_t version = pair.checkpoint_outputs ? 2 : 1, endian = 0x01020304,
+                      word = sizeof(long), crc = checksum(bytes);
+        Archive out;
+        out(magic, version, endian, word, model, crc, bytes);
+        require(out.bytes().size() <= maxBytes, "Material pair checkpoint exceeds its size bound.");
+        result = out.bytes();
+        return {};
+#else
+        return "Material pair checkpoint requires the surface build.";
+#endif
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+}
+std::string SWMMEngine::restoreMaterialPairCheckpoint(const std::string& bytes,
+                                                      double expected_seconds) {
+    try {
+        checkMaterialPairBoundary();
+#ifdef OPENSWMM_HAS_2D
+        auto& pair = *split_->material_pair;
+        auto& peer = *pair.surface;
+        require(ctx_.current_time == 0 && peer.ctx_.current_time == 0 && split_->sequence == 0 &&
+                    peer.split_->sequence == 0,
+                "Material pair restore requires two fresh bound targets.");
+        auto envelope = materialPairArchive(bytes);
+        require(envelope.version == (pair.checkpoint_outputs ? 2u : 1u) &&
+                    envelope.model == pair.checkpoint_model,
+                "Material pair model/output mode differs.");
+        RestartState n(*this), s(peer);
+        Archive in(std::move(envelope.body));
+        std::string role;
+        in(role);
+        require(role == "network", "Material checkpoint network role differs.");
+        n.archive(in);
+        in(role);
+        require(role == "surface", "Material checkpoint surface role differs.");
+        s.archive(in);
+        n.validate(*this);
+        s.validate(peer);
+        require(n.boundary == s.boundary, "Material incoming role clocks differ.");
+        require(expected_seconds == -1 ||
+                    (std::isfinite(expected_seconds) && expected_seconds >= 0 &&
+                     expected_seconds == n.boundary[2] / 1000.0),
+                "Material component/native accepted seconds differ.");
+        std::string routing;
+        in(routing);
+        auto prepared_router =
+            router_.prepareCheckpointBytes(ctx_, std::move(routing), &n.boundary);
+        SimulationContext incoming, source;
+        materialContext(ctx_, incoming, n.boundary);
+        materialContext(peer.ctx_, source, s.boundary);
+        Router::copyCheckpointContext(prepared_router, incoming);
+        if (source.nodes.lid_drain_qual_load_old.empty())
+            source.nodes.lid_drain_qual_load_old.assign(std::size_t(source.n_nodes()), 0.);
+        Router::checkpointNodeColumns(in, source.nodes, true);
+        for (double value : source.nodes.lid_drain_qual_load_old)
+            require(value == 0, "Material source contains unowned old LID quality load.");
+        twoD::SurfaceRouter2D::checkpointMaterialBalance(in, incoming);
+        twoD::SurfaceRouter2D::checkpointMaterialBalance(in, source);
+        require(source.mass_balance_2d.init_storage == peer.ctx_.mass_balance_2d.init_storage,
+                "Material surface initial water differs from its fresh model anchor.");
+        std::vector<double> footprint;
+        in(footprint, incoming.coupling_delivery_remaining, source.coupling_delivery_remaining);
+        require(footprint == peer.ctx_.nodes.ponded_area &&
+                    incoming.coupling_delivery_remaining == source.coupling_delivery_remaining,
+                "Material decoded footprint/delivery differs.");
+        for (int node = 0; node < source.n_nodes(); ++node)
+            require(source.nodes.volume[node] > 0 && source.nodes.old_volume[node] >= 0 &&
+                        source.nodes.depth[node] > 0 && source.nodes.conc[node] >= 0 &&
+                        source.nodes.conc_old[node] >= 0 &&
+                        source.nodes.full_volume[node] == peer.ctx_.nodes.full_volume[node] &&
+                        source.nodes.rpt_full_volume[node] ==
+                            peer.ctx_.nodes.rpt_full_volume[node] &&
+                        std::abs(source.nodes.head[node] - source.nodes.invert_elev[node] -
+                                 source.nodes.depth[node]) <=
+                            1e-11 * std::max(1., std::abs(source.nodes.head[node])),
+                    "Invalid material source native node inventory.");
+        materialMirrors(incoming, source);
+        SimulationContext balances;
+        Archive first_balance, second_balance;
+        balances.mass_balance_2d = incoming.mass_balance_2d;
+        twoD::SurfaceRouter2D::checkpointMaterialBalance(first_balance, balances);
+        balances.mass_balance_2d =
+            n.boundary[0] > 0 ? source.mass_balance_2d : ctx_.mass_balance_2d;
+        twoD::SurfaceRouter2D::checkpointMaterialBalance(second_balance, balances);
+        require(first_balance.bytes() == second_balance.bytes(),
+                "Material decoded role surface balance differs.");
+        if (n.boundary[0] > 0)
+            Router::validateSessionStorage(prepared_router, ctx_, n.balance.routing_final_storage,
+                                           n.stats.sum_iterations > 0);
+        Router::validateJointDelivery(incoming.nodes, ctx_.coupled_node,
+                                      incoming.coupling_delivery_remaining);
+        std::string mesh, owners;
+        in(mesh, owners);
+        auto prepared_surface = peer.surface_router_.prepareMaterialCheckpoint(
+            source, std::move(mesh), pair.checkpoint_outputs);
+        auto prepared_owners = quality::PeerPassiveStorageCheckpoint::prepare(
+            split_->material_issuer, peer.split_->material_producer, incoming, source,
+            peer.surface_router_.materialCheckpointState(prepared_surface), owners);
+        materialWaterHistory(prepared_owners.funding(), source,
+                             peer.surface_router_.options_.flow_2d_to_1d,
+                             peer.surface_router_.options_.vol_1d_to_2d);
+#ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
+        std::shared_ptr<DefaultOutputPlugin::PreparedCheckpoint> prepared_binary;
+        std::shared_ptr<twoD::Default2DOutputPlugin::PreparedCheckpoint> prepared_mesh_output;
+        if (pair.checkpoint_outputs) {
+            std::string binary, mesh_output, output_bytes, label;
+            in(output_bytes);
+            Archive output(std::move(output_bytes));
+            output(label, binary, mesh_output);
+            output.finish();
+            require(label == "OpenSWMM material pair output prefixes v1",
+                    "Material output role envelope differs.");
+            require(io_thread_.flush() == 0 && peer.io_thread_.flush() == 0,
+                    "Cannot restore failed material output writes.");
+            prepared_binary =
+                binary_output_plugin_->prepareCheckpoint(ctx_, n.boundary[4], std::move(binary));
+            SimulationSnapshot snap;
+            peer.fillSurfaceSnapshot(snap);
+            snap.sim_time = s.boundary[0];
+            prepared_mesh_output = peer.surface_output_plugin_->prepareCheckpoint(
+                peer.ctx_, s.boundary[4], snap, nullptr, std::move(mesh_output));
+        }
+#endif
+        MaterialSplitState ns(*split_), ss(*peer.split_);
+        ns.archive(in);
+        ss.archive(in);
+        std::uint64_t old_first, old_second;
+        in(old_first, old_second);
+        in.finish();
+        ns.validate(n.boundary[0]);
+        ss.validate(s.boundary[0]);
+        require(ns.sequence == ss.sequence && old_first && old_second && old_first != old_second,
+                "Material archived role sequence/identity differs.");
+        auto fresh = [&]() {
+            std::uint64_t value;
+            do {
+                value = quality::PeerPassiveStorageCheckpoint::recoveryIdentity();
+            } while (value == old_first || value == old_second || value == split_->identity ||
+                     value == peer.split_->identity);
+            return value;
+        };
+        auto first = fresh(), second = fresh();
+        while (second == first)
+            second = fresh();
+        prepared_owners.rekey(first, second, old_first, old_second);
+        peer.surface_router_.validateMaterialCheckpoint(
+            source, prepared_owners.producer(), pair.initial_material, pair.initial_loss,
+            pair.initial_gain, prepared_owners.funding().lastWindow(), pair.checkpoint_outputs,
+            prepared_owners.funding().reportPublishedAt(source.elapsed_ms), prepared_surface);
+        checkMaterialPairBoundary();
+        prepared_owners.validateTarget();
+        // Complete validation precedes all publication. Stable target objects,
+        // native channels and callbacks survive; only owned runtime is replaced.
+        static_assert(std::is_nothrow_move_assignable_v<NodeData> &&
+                      std::is_nothrow_copy_assignable_v<SimulationContext::MassBalance2D>);
+#ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
+        std::unique_lock<std::recursive_mutex> output_lock(io::resultHdf5Mutex(), std::defer_lock);
+        if (pair.checkpoint_outputs) {
+            output_lock.lock();
+            io::CheckpointOutputPublication publication(
+                {binary_output_plugin_->checkpointPublication(*prepared_binary),
+                 peer.surface_output_plugin_->checkpointPublication(*prepared_mesh_output)});
+            publication.publish();
+            binary_output_plugin_->adoptCheckpoint(*prepared_binary);
+            peer.surface_output_plugin_->adoptCheckpoint(*prepared_mesh_output);
+        }
+#endif
+        router_.installCheckpoint(ctx_, std::move(prepared_router));
+        n.install(*this);
+        peer.ctx_.nodes = std::move(source.nodes);
+        s.install(peer);
+        peer.surface_router_.installMaterialCheckpoint(peer.ctx_, std::move(prepared_surface));
+        ctx_.coupling_delivery_remaining = incoming.coupling_delivery_remaining;
+        peer.ctx_.coupling_delivery_remaining = source.coupling_delivery_remaining;
+        ctx_.mass_balance_2d = incoming.mass_balance_2d;
+        ns.install(*split_);
+        ss.install(*peer.split_);
+        split_->identity = first;
+        split_->peer = second;
+        peer.split_->identity = second;
+        peer.split_->peer = first;
+        prepared_owners.install();
+        peer.surface_router_.peer_passive_exchange_ = peer.split_->material_producer.get();
+        checkpoint_ready_ = peer.checkpoint_ready_ = false;
+        pair.checkpoint_accepted = true;
+        return {};
+#else
+        return "Material pair checkpoint requires the surface build.";
+#endif
     } catch (const std::exception& e) {
         return e.what();
     }

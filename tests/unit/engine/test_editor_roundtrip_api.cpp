@@ -43,8 +43,16 @@
 #include <openswmm/engine/openswmm_pollutants.h>
 #include <openswmm/engine/openswmm_subcatchments.h>
 #include <openswmm/engine/openswmm_infrastructure.h>
+#include <openswmm/engine/openswmm_nodes.h>
+#include <openswmm/engine/openswmm_links.h>
+#include <openswmm/engine/openswmm_tables.h>
+#include <openswmm/engine/openswmm_gages.h>
 
 #include <string>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <limits>
 
 namespace {
 
@@ -74,6 +82,98 @@ void destroy(SWMM_Engine e) {
 }
 
 } // namespace
+
+TEST(EditorDividerRecord, ValidatesBeforeMutationAndKeepsProjectFlowUnits) {
+    auto e = makeEngine();
+    ASSERT_NE(e, nullptr);
+    ASSERT_EQ(swmm_options_set(e, "FLOW_UNITS", "CMS"), SWMM_OK);
+    ASSERT_EQ(swmm_node_add(e, "D", SWMM_NODE_DIVIDER), SWMM_OK);
+    ASSERT_EQ(swmm_node_add(e, "N", SWMM_NODE_JUNCTION), SWMM_OK);
+    ASSERT_EQ(swmm_link_add(e, "L", SWMM_LINK_CONDUIT), SWMM_OK);
+    ASSERT_EQ(swmm_link_set_nodes(e, 0, 0, 1), SWMM_OK);
+    ASSERT_EQ(swmm_curve_add(e, "Division", 2), SWMM_OK);
+    SWMM_DividerParams value{3, 0, 0, 2.125, 1.5, 1.25}, got{};
+    ASSERT_EQ(swmm_node_set_divider_params(e, 0, &value), SWMM_OK);
+    ASSERT_EQ(swmm_node_get_divider_params(e, 0, &got), SWMM_OK);
+    EXPECT_EQ(got.method, 3);
+    EXPECT_EQ(got.diversion_link, 0);
+    EXPECT_EQ(got.curve, 0);
+    EXPECT_DOUBLE_EQ(got.cutoff_flow, 2.125);
+    EXPECT_DOUBLE_EQ(got.weir_height, 1.5);
+    EXPECT_DOUBLE_EQ(got.weir_coefficient, 1.25);
+    value.weir_height = 0;
+    EXPECT_EQ(swmm_node_set_divider_params(e, 0, &value), SWMM_ERR_BADPARAM);
+    ASSERT_EQ(swmm_node_get_divider_params(e, 0, &got), SWMM_OK);
+    EXPECT_DOUBLE_EQ(got.weir_height, 1.5);
+    EXPECT_EQ(swmm_node_get_divider_params(e, 1, &got), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_node_get_divider_params(e, 0, nullptr), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_node_set_divider_params(nullptr, 0, &value), SWMM_ERR_BADHANDLE);
+    value = got;
+    value.method = 2;
+    value.curve = -1;
+    EXPECT_EQ(swmm_node_set_divider_params(e, 0, &value), SWMM_ERR_BADPARAM);
+    destroy(e);
+}
+
+TEST(EditorSubcatchOutlet, TargetsAreExclusiveAndCascadeCyclesAreRejected) {
+    auto e = makeEngine();
+    ASSERT_NE(e, nullptr);
+    ASSERT_EQ(swmm_node_add(e, "N", SWMM_NODE_JUNCTION), SWMM_OK);
+    for (const char* id : {"A", "B", "C"})
+        ASSERT_EQ(swmm_subcatch_add(e, id), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_set_outlet(e, 0, 0), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_set_outlet_subcatch(e, 0, 1), SWMM_OK);
+    int node = -2, sc = -2;
+    ASSERT_EQ(swmm_subcatch_get_outlet(e, 0, &node), SWMM_OK);
+    EXPECT_EQ(node, -1);
+    ASSERT_EQ(swmm_subcatch_set_outlet_subcatch(e, 1, 2), SWMM_OK);
+    EXPECT_EQ(swmm_subcatch_set_outlet_subcatch(e, 2, 0), SWMM_ERR_BADPARAM);
+    ASSERT_EQ(swmm_subcatch_get_outlet_subcatch(e, 2, &sc), SWMM_OK);
+    EXPECT_EQ(sc, -1);
+    ASSERT_EQ(swmm_subcatch_set_outlet(e, 0, 0), SWMM_OK);
+    ASSERT_EQ(swmm_subcatch_get_outlet_subcatch(e, 0, &sc), SWMM_OK);
+    EXPECT_EQ(sc, -1);
+    EXPECT_EQ(swmm_subcatch_set_outlet(e, 0, 99), SWMM_ERR_BADPARAM);
+    ASSERT_EQ(swmm_subcatch_get_outlet(e, 0, &node), SWMM_OK);
+    EXPECT_EQ(node, 0);
+    ASSERT_EQ(swmm_node_add(e, "B", SWMM_NODE_JUNCTION), SWMM_OK);
+    EXPECT_EQ(swmm_subcatch_set_outlet_subcatch(e, 0, 1), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_subcatch_set_outlet(e, 0, 1), SWMM_ERR_BADPARAM);
+    ASSERT_EQ(swmm_subcatch_get_outlet(e, 0, &node), SWMM_OK);
+    EXPECT_EQ(node, 0);
+    destroy(e);
+}
+
+TEST(EditorRainSource, EmptySeriesRestoresAnUnconfiguredAssignment) {
+    auto e = makeEngine();
+    ASSERT_NE(e, nullptr);
+    ASSERT_EQ(swmm_gage_add(e, "G"), SWMM_OK);
+    ASSERT_EQ(swmm_timeseries_add(e, "Rain"), SWMM_OK);
+    ASSERT_EQ(swmm_gage_set_timeseries(e, 0, "Rain"), SWMM_OK);
+    ASSERT_EQ(swmm_gage_set_timeseries(e, 0, ""), SWMM_OK);
+    char id[64]{};
+    ASSERT_EQ(swmm_gage_get_timeseries(e, 0, id, sizeof(id)), SWMM_OK);
+    EXPECT_STREQ(id, "");
+    EXPECT_EQ(swmm_gage_set_timeseries(e, 0, nullptr), SWMM_ERR_BADPARAM);
+    destroy(e);
+}
+
+TEST(EditorRainSource, SavedFileSourceDoesNotRevertToALatentSeries) {
+    auto e = makeEngine();
+    ASSERT_NE(e, nullptr);
+    ASSERT_EQ(swmm_gage_add(e, "G"), SWMM_OK);
+    ASSERT_EQ(swmm_timeseries_add(e, "Rain"), SWMM_OK);
+    ASSERT_EQ(swmm_gage_set_timeseries(e, 0, "Rain"), SWMM_OK);
+    ASSERT_EQ(swmm_gage_set_filename(e, 0, "rain.csv", "Station"), SWMM_OK);
+    const char* path = "editor_rain_source_roundtrip.inp";
+    ASSERT_EQ(swmm_model_write(e, path), SWMM_OK);
+    std::ifstream file(path);
+    const std::string saved((std::istreambuf_iterator<char>(file)),
+                            std::istreambuf_iterator<char>());
+    EXPECT_NE(saved.find("FILE "), std::string::npos);
+    EXPECT_EQ(saved.find("TIMESERIES Rain"), std::string::npos);
+    destroy(e);
+}
 
 // ---------------------------------------------------------------------------
 // Pollutant units
@@ -289,6 +389,19 @@ TEST(EditorRoundtripApi, LidLayersAndTypeRoundTrip) {
     EXPECT_DOUBLE_EQ(p_fi, 0.0);
     EXPECT_DOUBLE_EQ(p_ksat, 100.0);
 
+    // Older setters preserve the degree. A rejected update is atomic.
+    ASSERT_EQ(swmm_lid_set_pavement_ex(e, 1, 6, 0.15, 0, 2, 5, 0.125, 0.5), SWMM_OK);
+    ASSERT_EQ(swmm_lid_set_pavement(e, 1, 7, 0.15, 0, 2, 5, 0.125), SWMM_OK);
+    for (double invalid : {-0.1, 1.1, std::numeric_limits<double>::quiet_NaN()})
+        EXPECT_EQ(swmm_lid_set_pavement_ex(e, 1, 8, 0.15, 0, 2, 5, 0.125, invalid),
+                  SWMM_ERR_BADPARAM);
+    double degree = -1.0;
+    ASSERT_EQ(swmm_lid_get_pavement_ex(e, 1, &p_thick, nullptr, nullptr, nullptr, nullptr, nullptr,
+                                       &degree),
+              SWMM_OK);
+    EXPECT_DOUBLE_EQ(p_thick, 7.0);
+    EXPECT_DOUBLE_EQ(degree, 0.5);
+
     // DRAINMAT (3 vals) round-trips on a green-roof control.
     ASSERT_EQ(swmm_lid_add(e, "GR1", /*GREEN_ROOF*/ 2), SWMM_OK);
     ASSERT_EQ(swmm_lid_set_drainmat(e, 2, /*thick*/ 1.0, /*void_frac*/ 0.5, /*roughness*/ 0.1),
@@ -307,5 +420,35 @@ TEST(EditorRoundtripApi, LidLayersAndTypeRoundTrip) {
     EXPECT_EQ(swmm_lid_get_surface(e, 9, &storage, &roughness, &slope), SWMM_ERR_BADINDEX);
     EXPECT_EQ(swmm_lid_set_pavement(e, 9, 1, 0.1, 0, 1, 0, 0), SWMM_ERR_BADINDEX);
     EXPECT_EQ(swmm_lid_set_drainmat(e, 0, -1.0, 0.5, 0.1), SWMM_ERR_BADPARAM);
+    destroy(e);
+}
+
+// Issue #207: the rain barrel covered flag is an extra STORAGE field. It accepts 0
+// or 1, survives the three-value storage setter and reaches the saved model.
+TEST(EditorRoundtripApi, RainBarrelCoveredFlagSetGetAndSave) {
+    SWMM_Engine e = makeEngine();
+    ASSERT_EQ(swmm_lid_add(e, "RB1", /*RAIN_BARREL*/ 5), SWMM_OK);
+    ASSERT_EQ(swmm_lid_set_storage(e, 0, /*thick*/ 36.0, /*void_frac*/ 0.75, /*ksat*/ 0.0),
+              SWMM_OK);
+    double covered = -1.0;
+    ASSERT_EQ(swmm_lid_get_extra(e, 0, SWMM_LID_STORAGE_COVERED, &covered), SWMM_OK);
+    EXPECT_DOUBLE_EQ(covered, 0.0);
+    ASSERT_EQ(swmm_lid_set_extra(e, 0, SWMM_LID_STORAGE_COVERED, 1.0), SWMM_OK);
+    for (double invalid : {0.5, 2.0, -1.0, std::numeric_limits<double>::quiet_NaN()})
+        EXPECT_EQ(swmm_lid_set_extra(e, 0, SWMM_LID_STORAGE_COVERED, invalid), SWMM_ERR_BADPARAM);
+    ASSERT_EQ(swmm_lid_set_storage(e, 0, 30.0, 0.75, 0.0), SWMM_OK);
+    ASSERT_EQ(swmm_lid_get_extra(e, 0, SWMM_LID_STORAGE_COVERED, &covered), SWMM_OK);
+    EXPECT_DOUBLE_EQ(covered, 1.0);
+
+    std::filesystem::create_directories("lid_area_out");
+    const char* path = "lid_area_out/editor_rain_barrel_covered.inp";
+    ASSERT_EQ(swmm_model_write(e, path), SWMM_OK);
+    std::ifstream file(path);
+    const std::string saved((std::istreambuf_iterator<char>(file)),
+                            std::istreambuf_iterator<char>());
+    const auto at = saved.find(" STORAGE ");
+    ASSERT_NE(at, std::string::npos);
+    const auto end = saved.find('\n', at);
+    EXPECT_EQ(saved.substr(end - 4, 4), " YES") << saved.substr(at, end - at);
     destroy(e);
 }

@@ -38,10 +38,14 @@
 
 #include <gtest/gtest.h>
 #include <algorithm>
+#include <clocale>
 #include <cmath>
 #include <cctype>
 #include <cstdlib>
+#include <limits>
+#include <utility>
 #include <vector>
+#include <sstream>
 #include <string>
 #include <numeric>
 
@@ -52,14 +56,20 @@
 #include "2d/mesh/MeshBuilder.hpp"
 #include "2d/mesh/VertexReconstruction.hpp"
 #include "2d/solver/SurfaceFluxCalculator.hpp"
+#include "2d/solver/InertialEdges.hpp"
 #include "2d/input/SectionHandlers2D.hpp"
 #include "2d/solver/SurfaceSolverFactory.hpp"
 #include "2d/solver/ISurfaceSolver.hpp"
+#include "core/SimulationContext.hpp"
+#include "input/InputReader.hpp"
+#include "input/SectionRegistry.hpp"
 
 #include "platform_test_support.hpp"
 
 #ifdef OPENSWMM_HAS_2D
 #include "2d/output/Default2DOutputPlugin.hpp"
+#include "2d/heat/MeshCheckpointState.hpp"
+#include "core/CompletedSourceArchive.hpp"
 #include "core/SimulationContext.hpp"
 #include <openswmm/plugin_sdk/SimulationSnapshot.hpp>
 #include <hdf5.h>
@@ -250,7 +260,7 @@ TEST(MeshBuilder, RecomputeVertexZDependentsUpdatesIncidentTriangles) {
             const int va = endpoints[e][0];
             const int vb = endpoints[e][1];
             const double expected = 0.5 * (mesh.vz[va] + mesh.vz[vb]);
-            EXPECT_NEAR(mesh.edge_mz[MeshData::slot(t, e)], expected, 1e-12)
+            EXPECT_NEAR(mesh.edge_mz(MeshData::slot(t, e)), expected, 1e-12)
                 << "t=" << t << " e=" << e;
         }
     }
@@ -302,6 +312,265 @@ TEST(V_E3_Parser, EmptyLineIsSilentlySkipped) {
     std::vector<openswmm::twoD::SurfaceRouter2D::PendingBoundaryRow> rows;
     EXPECT_TRUE(openswmm::twoD::parse2DBoundaryConditionsLine({}, rows).empty());
     EXPECT_EQ(rows.size(), 0u);
+}
+
+// The per-slot boundary values are held only where they differ from the
+// default, yet read, write and archive exactly like the dense arrays they
+// replaced (mesh open plan I3).
+TEST(BoundaryData, SlotValuesStoreOnlyWhatDiffersFromTheDefault) {
+    openswmm::twoD::SlotValues<double> v;
+    v.assign(8, 0.0);
+    EXPECT_EQ(v.size(), 8u);
+    EXPECT_EQ(v.stored(), 0u);
+    v[3] = 1.5;
+    v[3] += 0.25;
+    v[3] *= 2.0;
+    v[5] = v[3]; // a reference object copies the value, not the binding
+    v[6] = 0.0;  // the default is not stored
+    EXPECT_DOUBLE_EQ(v[3], 3.5);
+    EXPECT_DOUBLE_EQ(std::as_const(v)[5], 3.5);
+    EXPECT_EQ(v.stored(), 2u);
+    v[5] = 0.0; // back to the default: dropped
+    EXPECT_EQ(v.stored(), 1u);
+    // Bit-for-bit, so a dense copy is exactly what a dense array would hold.
+    v[1] = -0.0;
+    v[2] = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_EQ(v.stored(), 3u);
+    const auto dense = v.dense();
+    ASSERT_EQ(dense.size(), 8u);
+    EXPECT_TRUE(std::signbit(dense[1]));
+    EXPECT_TRUE(std::isnan(dense[2]));
+    EXPECT_DOUBLE_EQ(dense[3], 3.5);
+    EXPECT_FALSE(std::signbit(dense[0]));
+    openswmm::twoD::SlotValues<double> back;
+    back.assign(dense);
+    EXPECT_EQ(back.size(), 8u);
+    EXPECT_EQ(back.stored(), 3u);
+    // A non-const SlotValues hands back a proxy, which std::signbit does not accept.
+    EXPECT_TRUE(std::signbit(static_cast<double>(back[1])));
+    // The stored slots, in slot order whatever order they were written in.
+    const auto entries = v.entries();
+    ASSERT_EQ(entries.size(), 3u);
+    EXPECT_EQ(entries[0].first, 1u);
+    EXPECT_EQ(entries[1].first, 2u);
+    EXPECT_EQ(entries[2].first, 3u);
+    EXPECT_DOUBLE_EQ(entries[2].second, 3.5);
+    EXPECT_THROW(std::as_const(v).at(8), std::out_of_range);
+    EXPECT_THROW(v.at(8) = 1.0, std::out_of_range);
+
+    // The table indices default to -1 ("none"), before and after a resize.
+    BoundaryData b;
+    EXPECT_EQ(std::as_const(b).edge_bc_tseries[0], -1);
+    b.resize(12);
+    b.edge_bc_rating_curve[7] = -2;
+    b.edge_bc_rating_curve.edit([](std::size_t slot, int& curve) {
+        EXPECT_EQ(slot, 7u);
+        curve = -1; // resolved to "none": dropped
+    });
+    EXPECT_EQ(b.edge_bc_rating_curve.stored(), 0u);
+    b.edge_bc_head[2] = 4.0;
+    b.resize(12); // a resize starts again from the defaults
+    EXPECT_EQ(b.edge_bc_head.stored(), 0u);
+    EXPECT_DOUBLE_EQ(b.edge_bc_head[2], 0.0);
+}
+
+// A mesh's tags and coupled node names are stored once per distinct string
+// and read back exactly as the string-per-element array they replaced
+// (working set plan W1).
+TEST(MeshData, InternedStringsReadBackAsOneStringPerElement) {
+    openswmm::twoD::InternedStrings v;
+    v.resize(5);
+    v.set(1, "road");
+    v.set(3, "road");
+    v.set(4, "roof");
+    EXPECT_EQ(v.size(), 5u);
+    EXPECT_EQ(v[0], "");
+    EXPECT_EQ(v[1], "road");
+    EXPECT_EQ(v[3], "road");
+    EXPECT_EQ(v[4], "roof");
+    v.set(4, ""); // cleared
+    v.set(1, "yard");
+    v.resize(7); // keeps what is there, new elements empty
+    const std::vector<std::string> expected{"", "yard", "", "road", "", "", ""};
+    EXPECT_EQ(v.dense(), expected);
+    v.resize(2);
+    EXPECT_EQ(v.dense(), (std::vector<std::string>{"", "yard"}));
+    openswmm::twoD::InternedStrings back;
+    back.assign(expected);
+    EXPECT_EQ(back.dense(), expected);
+    EXPECT_TRUE(back.interned());
+
+    // A column with more distinct strings than 2 bytes can index (a unique tag
+    // per vertex) falls back to one string per element and reads the same.
+    openswmm::twoD::InternedStrings many;
+    const std::size_t n = 70000;
+    many.resize(n);
+    for (std::size_t i = 0; i < n; ++i)
+        many.set(i, "v" + std::to_string(i));
+    EXPECT_FALSE(many.interned());
+    EXPECT_EQ(many.size(), n);
+    EXPECT_EQ(many[0], "v0");
+    EXPECT_EQ(many[65534], "v65534");
+    EXPECT_EQ(many[65535], "v65535");
+    EXPECT_EQ(many[69999], "v69999");
+    many.set(12, "");
+    many.resize(n + 1);
+    EXPECT_EQ(many[12], "");
+    EXPECT_EQ(many[n], "");
+    EXPECT_EQ(many[n - 1], "v69999");
+}
+
+// The API's per-cell forcing overrides take no memory until one is set, and
+// read and archive as the plain arrays they replaced (working set plan W3).
+TEST(SurfaceState, ForcingOverridesAreAllocatedOnFirstUse) {
+    openswmm::twoD::SurfaceStateData state;
+    state.resize(6, 8);
+    EXPECT_EQ(state.rainfall_forced.size(), 6u);
+    EXPECT_FALSE(state.rainfall_forced.allocated());
+    EXPECT_FALSE(state.rainfall_force_val.allocated());
+    EXPECT_EQ(state.rainfall_forced[3], 0);
+    EXPECT_DOUBLE_EQ(state.evap_force_val[5], 0.0);
+    state.rainfall_force_val.set(2, 0.0); // the default: still nothing to store
+    EXPECT_FALSE(state.rainfall_force_val.allocated());
+    state.rainfall_force_val.set(2, 1.5e-6);
+    state.rainfall_forced.set(2, 1);
+    EXPECT_TRUE(state.rainfall_force_val.allocated());
+    EXPECT_FALSE(state.evap_force_val.allocated());
+    EXPECT_DOUBLE_EQ(state.rainfall_force_val[2], 1.5e-6);
+    EXPECT_DOUBLE_EQ(state.rainfall_force_val[1], 0.0);
+    EXPECT_EQ(state.rainfall_force_val.dense(),
+              (std::vector<double>{0.0, 0.0, 1.5e-6, 0.0, 0.0, 0.0}));
+    EXPECT_EQ(state.evap_force_val.dense(), std::vector<double>(6, 0.0));
+    openswmm::twoD::LazyArray<double> back;
+    back.assign(std::vector<double>(4, 0.0));
+    EXPECT_EQ(back.size(), 4u);
+    EXPECT_FALSE(back.allocated());
+    back.assign(std::vector<double>{0.0, -0.0, 0.0});
+    EXPECT_TRUE(back.allocated()); // bit for bit: a negative zero is kept
+    // A non-const SlotValues hands back a proxy, which std::signbit does not accept.
+    EXPECT_TRUE(std::signbit(static_cast<double>(back[1])));
+    state.resize(6, 8); // a resize starts again from nothing
+    EXPECT_FALSE(state.rainfall_force_val.allocated());
+    EXPECT_EQ(state.rainfall_forced[2], 0);
+}
+
+// A mesh's initial HGL and velocity arrays take no memory unless authored,
+// and grow, fill and rescale as the plain arrays did (working set plan W4).
+TEST(MeshData, InitialHglAndVelocityAreAllocatedWhenAuthored) {
+    MeshData mesh;
+    mesh.resize_triangles(4);
+    EXPECT_EQ(mesh.tri_init_hgl.size(), 4u);
+    EXPECT_FALSE(mesh.tri_init_hgl.allocated());
+    EXPECT_FALSE(mesh.tri_init_u.allocated());
+    EXPECT_TRUE(std::isnan(mesh.tri_init_hgl[2]));
+    EXPECT_DOUBLE_EQ(mesh.tri_init_v[3], 0.0);
+    mesh.tri_init_hgl.set(1, std::numeric_limits<double>::quiet_NaN()); // "not prescribed"
+    EXPECT_FALSE(mesh.tri_init_hgl.allocated());
+    mesh.tri_init_hgl.transform([](double h) { return h * 0.3048; }); // NaN stays NaN
+    EXPECT_FALSE(mesh.tri_init_hgl.allocated());
+    EXPECT_TRUE(std::isnan(mesh.tri_init_hgl[0]));
+    mesh.tri_init_hgl.set(1, 10.0);
+    mesh.resize_triangles(6); // keeps what is there, new cells unprescribed
+    EXPECT_EQ(mesh.tri_init_hgl.size(), 6u);
+    EXPECT_DOUBLE_EQ(mesh.tri_init_hgl[1], 10.0);
+    EXPECT_TRUE(std::isnan(mesh.tri_init_hgl[5]));
+    mesh.tri_init_hgl.transform([](double h) { return h * 0.5; });
+    EXPECT_DOUBLE_EQ(mesh.tri_init_hgl[1], 5.0);
+    EXPECT_TRUE(std::isnan(mesh.tri_init_hgl[0]));
+    mesh.tri_init_u.fill(0.25);
+    EXPECT_EQ(mesh.tri_init_u.dense(), std::vector<double>(6, 0.25));
+    mesh.tri_init_u.fill(0.0); // back to the default: released
+    EXPECT_FALSE(mesh.tri_init_u.allocated());
+    EXPECT_EQ(mesh.tri_init_u.dense(), std::vector<double>(6, 0.0));
+}
+
+// Edge midpoints are computed from the vertices where read (working set plan
+// W6a): the same values the builder stored, 0 on a triangle's padding slot,
+// and 0 for cells that were sized before any vertex exists.
+TEST(MeshData, EdgeMidpointsComeFromTheVertices) {
+    MeshData mesh;
+    mesh.resize_vertices(3);
+    mesh.vx = {0.0, 4.0, 0.0};
+    mesh.vy = {0.0, 0.0, 2.0};
+    mesh.vz = {1.0, 3.0, 7.0};
+    mesh.resize_triangles(1);
+    mesh.set_triangle(0, 0, 1, 2);
+    EXPECT_TRUE(mesh.edge_mid_values(0).empty()); // no geometry yet: nothing to archive
+    buildMeshTopology(mesh);
+    // Edge e is opposite vertex e.
+    EXPECT_DOUBLE_EQ(mesh.edge_mx(MeshData::slot(0, 0)), 2.0);
+    EXPECT_DOUBLE_EQ(mesh.edge_my(MeshData::slot(0, 0)), 1.0);
+    EXPECT_DOUBLE_EQ(mesh.edge_mz(MeshData::slot(0, 0)), 5.0);
+    EXPECT_DOUBLE_EQ(mesh.edge_mx(MeshData::slot(0, 1)), 0.0);
+    EXPECT_DOUBLE_EQ(mesh.edge_mz(MeshData::slot(0, 1)), 4.0);
+    EXPECT_DOUBLE_EQ(mesh.edge_mz(MeshData::slot(0, 2)), 2.0);
+    EXPECT_DOUBLE_EQ(mesh.edge_mz(MeshData::slot(0, 3)), 0.0); // padding slot
+    EXPECT_EQ(mesh.edge_mid_values(2), (std::vector<double>{5.0, 4.0, 2.0, 0.0}));
+    // The centroid-to-edge distance (W6b) is (midpoint - centroid) . normal: 2A / (3 L) on a
+    // triangle, 0 on the padding slot.
+    for (int e = 0; e < 3; ++e) {
+        const auto slot = MeshData::slot(0, e);
+        EXPECT_NEAR(mesh.edge_dist_c(slot), 2.0 * mesh.tri_area[0] / (3.0 * mesh.edge_length[slot]),
+                    1e-12);
+    }
+    EXPECT_EQ(mesh.edge_dist_c(MeshData::slot(0, 3)), 0.0);
+    EXPECT_EQ(mesh.edge_dist_c_values().size(), 4u);
+    mesh.vz[2] = 9.0; // a bed edit shows without a refresh
+    EXPECT_DOUBLE_EQ(mesh.edge_mz(MeshData::slot(0, 0)), 6.0);
+
+    MeshData bare; // cells sized by hand, no vertices: zero geometry, as size_geometry() says
+    bare.resize_triangles(2);
+    bare.size_geometry();
+    EXPECT_EQ(bare.edge_mid_values(0), std::vector<double>(8, 0.0));
+    EXPECT_DOUBLE_EQ(bare.edge_mz(MeshData::slot(1, 2)), 0.0);
+    EXPECT_EQ(bare.edge_dist_c_values(), std::vector<double>(8, 0.0));
+    EXPECT_FALSE(std::signbit(bare.edge_dist_c(MeshData::slot(1, 2))));
+}
+
+// The solver's per-edge arrays that only one mode reads are built only when
+// asked for, and the VFR pair built later equals the pair built up front
+// (working set plan W9a).
+TEST(InertialEdges, ModeSpecificArraysAreBuiltOnlyWhenNeeded) {
+    MeshData mesh;
+    mesh.resize_vertices(5);
+    mesh.vx = {0.0, 10.0, 10.0, 0.0, 5.0};
+    mesh.vy = {0.0, 0.0, 10.0, 10.0, 5.0};
+    mesh.vz = {1.0, 2.0, 4.0, 3.0, 0.5};
+    mesh.resize_triangles(4);
+    mesh.set_triangle(0, 0, 1, 4);
+    mesh.set_triangle(1, 1, 2, 4);
+    mesh.set_triangle(2, 2, 3, 4);
+    mesh.set_triangle(3, 3, 0, 4);
+    mesh.mannings_n = {0.02, 0.03, 0.04, 0.05};
+    buildMeshTopology(mesh);
+
+    InertialEdges all, lean;
+    all.build(mesh);
+    ASSERT_EQ(all.ne, 4);
+    EXPECT_EQ(all.ze_lo.size(), 4u);
+    EXPECT_EQ(all.n_face.size(), 4u);
+    EXPECT_EQ(all.n2_face.size(), 4u);
+
+    lean.build(mesh, {false, false, true}); // the inertial law with MEAN faces
+    EXPECT_EQ(lean.ne, 4);
+    EXPECT_TRUE(lean.ze_lo.empty());
+    EXPECT_TRUE(lean.ze_hi.empty());
+    EXPECT_TRUE(lean.n_face.empty());
+    EXPECT_EQ(lean.n2_face, all.n2_face);
+    EXPECT_EQ(lean.zface, all.zface);
+    EXPECT_EQ(lean.xi, all.xi);
+
+    lean.buildVfrFaces(mesh); // the face mode switched to VFR_FACE after the build
+    EXPECT_EQ(lean.ze_lo, all.ze_lo);
+    EXPECT_EQ(lean.ze_hi, all.ze_hi);
+    lean.buildVfrFaces(mesh); // already there: unchanged
+    EXPECT_EQ(lean.ze_lo, all.ze_lo);
+
+    InertialEdges diffusive;
+    diffusive.build(mesh, {true, true, false});
+    EXPECT_EQ(diffusive.n_face, all.n_face);
+    EXPECT_TRUE(diffusive.n2_face.empty());
+    EXPECT_EQ(diffusive.ze_hi, all.ze_hi);
 }
 
 TEST(BoundaryData, ResizeInitialisesAllSlotsIncludingV_E4andV_E5) {
@@ -378,6 +647,7 @@ TEST(MeshBuilder, ValidationRejectsDuplicateVertices) {
     mesh.vz = {0.0, 0.0, 0.0};
 
     mesh.resize_triangles(1);
+    mesh.size_geometry(); // validateMesh reads tri_area
     // Degenerate: two vertices are the same index
     mesh.set_triangle(0, 0, 0, 2);
     mesh.mannings_n[0] = 0.035;
@@ -396,6 +666,7 @@ TEST(MeshBuilder, ValidationRejectsOutOfRangeIndex) {
     mesh.vz = {0.0, 0.0, 0.0};
 
     mesh.resize_triangles(1);
+    mesh.size_geometry();           // validateMesh reads tri_area
     mesh.set_triangle(0, 0, 1, 99); // out of range
     mesh.mannings_n[0] = 0.035;
     mesh.tri_area[0] = 1.0;
@@ -1129,8 +1400,9 @@ TEST(InputParsing, Parse2DOptionsLine) {
         const char* tok;
         Backend2D want;
     } backends[] = {
-        {"cpu", Backend2D::CPU}, {"OMP", Backend2D::OMP},   {"Cuda", Backend2D::CUDA},
-        {"HIP", Backend2D::HIP}, {"sycl", Backend2D::SYCL}, {"auto", Backend2D::AUTO},
+        {"cpu", Backend2D::CPU},   {"OMP", Backend2D::OMP},   {"Cuda", Backend2D::CUDA},
+        {"HIP", Backend2D::HIP},   {"sycl", Backend2D::SYCL}, {"Metal", Backend2D::METAL},
+        {"auto", Backend2D::AUTO},
     };
     for (const auto& b : backends) {
         err = parse2DOptionsLine({"BACKEND", b.tok}, opts);
@@ -1141,8 +1413,8 @@ TEST(InputParsing, Parse2DOptionsLine) {
             c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
         EXPECT_EQ(format2DOptionValue(opts, "BACKEND"), upper) << b.tok;
     }
-    err = parse2DOptionsLine({"BACKEND", "METAL"}, opts);
-    EXPECT_FALSE(err.empty()) << "BACKEND METAL must be rejected";
+    err = parse2DOptionsLine({"BACKEND", "VULKAN"}, opts);
+    EXPECT_FALSE(err.empty()) << "BACKEND VULKAN must be rejected";
     EXPECT_EQ(opts.backend, Backend2D::AUTO)
         << "a rejected token must not clobber the previous value";
 }
@@ -1309,7 +1581,7 @@ TEST(InputParsing, Parse2DInitialVelocity) {
 TEST(InputParsing, Parse2DVertexNodeMap) {
     MeshData mesh;
     mesh.resize_vertices(3);
-    mesh.vtag[1] = "inlet";
+    mesh.vtag.set(1, "inlet");
 
     // By index
     auto err = parse2DVertexNodeMapLine({"0", "J1"}, mesh);
@@ -1328,7 +1600,7 @@ TEST(InputParsing, Parse2DTriangleNodeMap) {
     MeshData mesh;
     mesh.resize_vertices(3);
     mesh.resize_triangles(2);
-    mesh.tri_tag[1] = "road_surface";
+    mesh.tri_tag.set(1, "road_surface");
 
     auto err = parse2DTriangleNodeMapLine({"0", "J3"}, mesh);
     EXPECT_TRUE(err.empty()) << err;
@@ -1345,6 +1617,427 @@ TEST(InputParsing, Parse2DVertexNodeMapRejectsOutOfRange) {
 
     auto err = parse2DVertexNodeMapLine({"99", "J1"}, mesh);
     EXPECT_FALSE(err.empty());
+}
+
+// ============================================================================
+// Node-map tag lookup through the section reader (mesh open plan E1).
+//
+// [2D_VERTEX_NODE_MAP] / [2D_TRIANGLE_NODE_MAP] rows name their vertex or
+// cell by index or by tag. These pin the resolution rules through the real
+// section path (InputReader -> register2DSections), which is where a tag
+// index would live: an in-range index wins over an equal tag; an
+// out-of-range number falls back to a numeric tag; duplicate tags resolve to
+// the FIRST row; the match is exact and case-sensitive; vertex rows
+// overwrite, cell rows append.
+// ============================================================================
+
+namespace {
+
+/// One 2D read of `text` through the main reader's 2D registrations.
+struct SectionRead2D {
+    MeshData mesh;
+    SolverOptions2D opts;
+    std::vector<SurfaceRouter2D::PendingBoundaryRow> bc;
+    std::vector<SurfaceRouter2D::PendingEdgeConveyanceRow> ec;
+    std::vector<SurfaceRouter2D::PendingInitialQualityRow> iq;
+    std::vector<SurfaceRouter2D::PendingInitialBedQualityRow> ibq;
+    std::vector<SurfaceRouter2D::PendingBoundaryQualityRow> bq;
+    openswmm::SimulationContext ctx;
+    bool ok = false;
+
+    explicit SectionRead2D(const std::string& text) {
+        openswmm::input::SectionRegistry registry;
+        register2DSections(mesh, opts, bc, ec, iq, ibq, bq, registry);
+        openswmm::input::InputReader reader(registry);
+        std::istringstream in(text);
+        ok = reader.read_stream(in, ctx);
+    }
+};
+
+// Vertices: tag A twice (0 and 2), numeric tag 5001 (3), lower-case b (4),
+// and tag "2" on vertex 5 so the index 2 and the tag "2" name different
+// vertices. Cells: tag T twice (0 and 1), numeric tag 7001 (2), and tag "1"
+// on cell 3.
+const char* const kTaggedMesh = "[2D_VERTICES]\n"
+                                "0 0 0 A\n"
+                                "1 0 0 B\n"
+                                "0 1 0 A\n"
+                                "1 1 0 5001\n"
+                                "2 2 0 b\n"
+                                "3 3 0 2\n"
+                                "[2D_TRIANGLES]\n"
+                                "0 1 3 0.03 0 T\n"
+                                "1 3 2 0.03 0 T\n"
+                                "2 3 4 0.03 0 7001\n"
+                                "3 4 5 0.03 0 1\n";
+
+} // namespace
+
+TEST(NodeMapTagLookup, VertexMapResolvesIndexTagAndFirstDuplicate) {
+    const SectionRead2D r(std::string(kTaggedMesh) +
+                          "[2D_VERTEX_NODE_MAP]\n"
+                          "A J1\n"       // tag A: first row (vertex 0), not 2
+                          "5001 J2\n"    // out-of-range number: tag 5001 (vertex 3)
+                          "2 J3\n"       // in-range index 2 wins over tag "2" (vertex 5)
+                          "A J4 0.6\n"); // vertex rows overwrite: vertex 0 -> J4
+    ASSERT_TRUE(r.ok) << r.ctx.error_message;
+    ASSERT_EQ(r.mesh.n_vertices(), 6);
+    EXPECT_EQ(r.mesh.vert_coupled_node_name[0], "J4");
+    EXPECT_EQ(r.mesh.vert_coupled_node_name[1], "");
+    EXPECT_EQ(r.mesh.vert_coupled_node_name[2], "J3");
+    EXPECT_EQ(r.mesh.vert_coupled_node_name[3], "J2");
+    EXPECT_EQ(r.mesh.vert_coupled_node_name[4], "");
+    EXPECT_EQ(r.mesh.vert_coupled_node_name[5], "");
+    EXPECT_EQ(r.mesh.vert_coupling_cd[0], 0.6);
+    EXPECT_EQ(r.mesh.vert_coupling_cd_set[0], 1);
+}
+
+TEST(NodeMapTagLookup, TriangleMapResolvesIndexTagAndAppends) {
+    const SectionRead2D r(std::string(kTaggedMesh) +
+                          "[2D_TRIANGLE_NODE_MAP]\n"
+                          "T J1\n"    // tag T: first row (cell 0), not 1
+                          "7001 J2\n" // out-of-range number: tag 7001 (cell 2)
+                          "1 J3\n"    // in-range index 1 wins over tag "1" (cell 3)
+                          "T J5\n");  // cell rows append: a second coupling on cell 0
+    ASSERT_TRUE(r.ok) << r.ctx.error_message;
+    ASSERT_EQ(r.mesh.n_triangles(), 4);
+    ASSERT_EQ(r.mesh.tri_couplings.size(), 4u);
+    const int want_tri[] = {0, 2, 1, 0};
+    const char* const want_node[] = {"J1", "J2", "J3", "J5"};
+    for (std::size_t i = 0; i < 4; ++i) {
+        EXPECT_EQ(r.mesh.tri_couplings[i].tri, want_tri[i]) << "row " << i;
+        EXPECT_EQ(r.mesh.tri_couplings[i].node_name, want_node[i]) << "row " << i;
+    }
+    // The per-cell mirror keeps the last row per cell.
+    EXPECT_EQ(r.mesh.tri_coupled_node_name[0], "J5");
+    EXPECT_EQ(r.mesh.tri_coupled_node_name[1], "J3");
+    EXPECT_EQ(r.mesh.tri_coupled_node_name[2], "J2");
+    EXPECT_EQ(r.mesh.tri_coupled_node_name[3], "");
+}
+
+TEST(NodeMapTagLookup, VertexTagMatchIsCaseSensitive) {
+    // "a" matches neither A (vertices 0, 2) nor anything else.
+    const SectionRead2D r(std::string(kTaggedMesh) + "[2D_VERTEX_NODE_MAP]\na J1\n");
+    EXPECT_FALSE(r.ok);
+    EXPECT_NE(r.ctx.error_message.find("Unknown vertex index or tag: a"), std::string::npos)
+        << r.ctx.error_message;
+    EXPECT_EQ(r.mesh.vert_coupled_node_name[0], "");
+}
+
+TEST(NodeMapTagLookup, TriangleTagMatchIsCaseSensitive) {
+    const SectionRead2D r(std::string(kTaggedMesh) + "[2D_TRIANGLE_NODE_MAP]\nt J1\n");
+    EXPECT_FALSE(r.ok);
+    EXPECT_NE(r.ctx.error_message.find("Unknown triangle index or tag: t"), std::string::npos)
+        << r.ctx.error_message;
+    EXPECT_TRUE(r.mesh.tri_couplings.empty());
+}
+
+TEST(NodeMapTagLookup, TagRowsSeeOnlyVerticesReadSoFar) {
+    // A map section read before more vertices arrive (repeated headers) must
+    // resolve against the vertices read so far, then see the later ones.
+    const SectionRead2D r("[2D_VERTICES]\n0 0 0 P\n"
+                          "[2D_VERTEX_NODE_MAP]\nP J1\n"
+                          "[2D_VERTICES]\n1 0 0 Q\n0 1 0 P\n"
+                          "[2D_VERTEX_NODE_MAP]\nQ J2\nP J3\n");
+    ASSERT_TRUE(r.ok) << r.ctx.error_message;
+    ASSERT_EQ(r.mesh.n_vertices(), 3);
+    EXPECT_EQ(r.mesh.vert_coupled_node_name[0], "J3"); // P is still vertex 0
+    EXPECT_EQ(r.mesh.vert_coupled_node_name[1], "J2");
+    EXPECT_EQ(r.mesh.vert_coupled_node_name[2], "");
+}
+
+// ============================================================================
+// 2D number tokens (mesh open plan E3c, §8 Q2): C-locale, today's syntax.
+// ============================================================================
+
+TEST(InputParsing, NumbersKeepStrtodSyntax) {
+    MeshData mesh;
+    ASSERT_TRUE(parse2DVertexLine({"+1.5", "0x1p3", "1e400"}, mesh).empty());
+    ASSERT_TRUE(parse2DVertexLine({"-inf", "nan", "1e-400"}, mesh).empty());
+    ASSERT_TRUE(parse2DVertexLine({".5", "5.", "1E+2"}, mesh).empty());
+    EXPECT_EQ(mesh.vx[0], 1.5);
+    EXPECT_EQ(mesh.vy[0], 8.0);
+    EXPECT_TRUE(std::isinf(mesh.vz[0]) && mesh.vz[0] > 0); // overflow reads as inf, as strtod
+    EXPECT_TRUE(std::isinf(mesh.vx[1]) && mesh.vx[1] < 0);
+    EXPECT_TRUE(std::isnan(mesh.vy[1]));
+    EXPECT_EQ(mesh.vz[1], 0.0); // underflow
+    EXPECT_EQ(mesh.vx[2], 0.5);
+    EXPECT_EQ(mesh.vy[2], 5.0);
+    EXPECT_EQ(mesh.vz[2], 100.0);
+    EXPECT_FALSE(parse2DVertexLine({"1..2", "0", "0"}, mesh).empty());
+    EXPECT_FALSE(parse2DVertexLine({"1x", "0", "0"}, mesh).empty());
+    EXPECT_FALSE(parse2DVertexLine({"", "0", "0"}, mesh).empty());
+
+    // Integer indices: +, leading zeros; long values are narrowed as strtoll + static_cast do.
+    ASSERT_TRUE(parse2DTriangleLine({"+0", "0001", "2", "0.03"}, mesh).empty());
+    EXPECT_EQ(mesh.cell_v[0], 0);
+    EXPECT_EQ(mesh.cell_v[1], 1);
+    ASSERT_TRUE(parse2DTriangleLine({"4294967297", "-7", "2", "0.03"}, mesh).empty());
+    EXPECT_EQ(mesh.cell_v[kMaxCellVerts + 0],
+              static_cast<int>(std::strtoll("4294967297", nullptr, 10)));
+    EXPECT_EQ(mesh.cell_v[kMaxCellVerts + 1], -7);
+    EXPECT_FALSE(parse2DTriangleLine({"1.0", "2", "3", "0.03"}, mesh).empty());
+    EXPECT_FALSE(parse2DTriangleLine({"0x1", "2", "3", "0.03"}, mesh).empty());
+}
+
+TEST(InputParsing, NumbersIgnoreTheProcessLocale) {
+    // A Qt application calls setlocale(LC_ALL, ""); under a comma-decimal
+    // LC_NUMERIC, std::strtod stops at the '.'. The 2D parsers must not.
+    const std::string saved = std::setlocale(LC_NUMERIC, nullptr);
+    const char* comma = nullptr;
+    for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "de_DE", "fr_FR.UTF-8", "fr_FR"}) {
+        if (std::setlocale(LC_NUMERIC, name) != nullptr &&
+            *std::localeconv()->decimal_point == ',') {
+            comma = name;
+            break;
+        }
+    }
+    if (comma == nullptr) {
+        std::setlocale(LC_NUMERIC, saved.c_str());
+        GTEST_SKIP() << "no comma-decimal locale installed";
+    }
+    MeshData mesh;
+    const std::string err = parse2DVertexLine({"0.5", "-1.25e2", "+.75"}, mesh);
+    const std::string err_hex = parse2DVertexLine({"0x1.8p1", "inf", "2.5E-3"}, mesh);
+    std::setlocale(LC_NUMERIC, saved.c_str());
+    ASSERT_TRUE(err.empty()) << comma << ": " << err;
+    ASSERT_TRUE(err_hex.empty()) << comma << ": " << err_hex;
+    EXPECT_EQ(mesh.vx[0], 0.5);
+    EXPECT_EQ(mesh.vy[0], -125.0);
+    EXPECT_EQ(mesh.vz[0], 0.75);
+    EXPECT_EQ(mesh.vx[1], 3.0);
+    EXPECT_TRUE(std::isinf(mesh.vy[1]));
+    EXPECT_EQ(mesh.vz[1], 0.0025);
+}
+
+// ============================================================================
+// UTF-8 byte-order mark (mesh open plan F1): Notepad and many Windows tools
+// start a file with EF BB BF. It used to hide the first section header and a
+// first-line `;; UNITS:` marker, in the .inp reader and the mesh-file reader.
+// ============================================================================
+
+TEST(Utf8Bom, InpReaderSeesTheFirstHeader) {
+    const SectionRead2D r("\xEF\xBB\xBF[2D_VERTICES]\n0 0 1\n10 0 1\n");
+    ASSERT_TRUE(r.ok) << r.ctx.error_message;
+    EXPECT_EQ(r.mesh.n_vertices(), 2);
+}
+
+TEST(Utf8Bom, MeshFileReaderSeesTheFirstHeader) {
+    MeshData mesh;
+    SolverOptions2D opts;
+    std::vector<SurfaceRouter2D::PendingBoundaryRow> bc;
+    std::vector<SurfaceRouter2D::PendingEdgeConveyanceRow> ec;
+    const std::string err =
+        load2DMeshExternalFile(mesh, opts, bc, ec, nullptr, "mesh_bom/bom_header.2dm", "");
+    ASSERT_TRUE(err.empty()) << err;
+    EXPECT_EQ(mesh.n_vertices(), 3);
+    EXPECT_EQ(mesh.n_triangles(), 1);
+    EXPECT_FALSE(opts.mesh_units_si);
+}
+
+TEST(Utf8Bom, UnitsMarkerOnTheFirstLineIsRead) {
+    MeshData mesh;
+    SolverOptions2D opts;
+    std::vector<SurfaceRouter2D::PendingBoundaryRow> bc;
+    std::vector<SurfaceRouter2D::PendingEdgeConveyanceRow> ec;
+    const std::string err =
+        load2DMeshExternalFile(mesh, opts, bc, ec, nullptr, "mesh_bom/bom_units.2dm", "");
+    ASSERT_TRUE(err.empty()) << err;
+    EXPECT_TRUE(opts.mesh_units_si);
+    EXPECT_EQ(mesh.n_vertices(), 3);
+
+    SolverOptions2D prescanned;
+    prescan2DUnitsHeader("mesh_bom/bom_units.2dm", prescanned); // the .inp-side scan
+    EXPECT_TRUE(prescanned.mesh_units_si);
+}
+
+// ============================================================================
+// Ctrl-Z (mesh open plan F4): a text-mode read on Windows ends a file at the
+// first 0x1A byte. Both readers keep that rule there and nowhere else, so a
+// row after a Ctrl-Z counts except on Windows.
+// ============================================================================
+
+TEST(CtrlZ, BothReadersEndTheFileThereOnlyOnWindows) {
+#if defined(_WIN32)
+    constexpr int kVertices = 2;
+#else
+    constexpr int kVertices = 3;
+#endif
+    MeshData inp_mesh;
+    SolverOptions2D inp_opts;
+    std::vector<SurfaceRouter2D::PendingBoundaryRow> bc;
+    std::vector<SurfaceRouter2D::PendingEdgeConveyanceRow> ec;
+    std::vector<SurfaceRouter2D::PendingInitialQualityRow> iq;
+    std::vector<SurfaceRouter2D::PendingInitialBedQualityRow> ibq;
+    std::vector<SurfaceRouter2D::PendingBoundaryQualityRow> bq;
+    openswmm::input::SectionRegistry registry;
+    register2DSections(inp_mesh, inp_opts, bc, ec, iq, ibq, bq, registry);
+    openswmm::input::InputReader reader(registry);
+    openswmm::SimulationContext ctx;
+    ASSERT_TRUE(reader.read("mesh_ctrlz/ctrlz.inp", ctx)) << ctx.error_message;
+    EXPECT_EQ(inp_mesh.n_vertices(), kVertices);
+
+    MeshData mesh;
+    SolverOptions2D opts;
+    const std::string err =
+        load2DMeshExternalFile(mesh, opts, bc, ec, nullptr, "mesh_ctrlz/ctrlz.2dm", "");
+    ASSERT_TRUE(err.empty()) << err;
+    EXPECT_EQ(mesh.n_vertices(), kVertices);
+}
+
+// ============================================================================
+// The main .inp reader on line views (mesh open plan E3-inline): InputReader
+// reads the whole text once and walks it with views. A view handler and a
+// string handler must get the same lines, by the rules of the former getline
+// loop, whether the text comes from read_text or read_stream.
+// ============================================================================
+
+namespace {
+
+/// The sections one read handed out, and the lines its observer saw.
+struct LineCapture {
+    std::vector<std::string> title, views, strings, observed;
+    int lines_read = -1;
+    bool ok = false;
+
+    LineCapture(const std::string& text, bool through_stream) {
+        openswmm::input::SectionRegistry registry;
+        registry.register_custom("TITLE",
+                                 [this](openswmm::SimulationContext&,
+                                        const std::vector<std::string>& lines) { title = lines; });
+        registry.register_custom_views("VIEWS", [this](openswmm::SimulationContext&,
+                                                       const std::vector<std::string_view>& lines) {
+            views.assign(lines.begin(), lines.end());
+        });
+        registry.register_custom(
+            "STRINGS", [this](openswmm::SimulationContext&, const std::vector<std::string>& lines) {
+                strings = lines;
+            });
+        openswmm::input::InputReader reader(registry);
+        reader.set_line_observer([this](std::string_view line) { observed.emplace_back(line); });
+        openswmm::SimulationContext ctx;
+        if (through_stream) {
+            std::istringstream in(text);
+            ok = reader.read_stream(in, ctx);
+        } else {
+            ok = reader.read_text(text, ctx);
+        }
+        lines_read = reader.lines_read();
+    }
+};
+
+} // namespace
+
+TEST(InputReaderText, ViewAndStringHandlersGetTheSameLines) {
+    const std::string text = "stray text before any header\r\n"
+                             "[TITLE]\r\n"
+                             "  [Draft] a title; with a semicolon\r\n"
+                             "[VIEWS]   ; a header comment\r\n"
+                             "  a 1 ; trailing comment\r\n"
+                             " \t \r\n"
+                             ";; note \r\n"
+                             "[STRINGS]\n"
+                             "  a 1 ; trailing comment\n"
+                             ";; note \n"
+                             "b 2"; // no final newline
+    for (const bool through_stream : {false, true}) {
+        SCOPED_TRACE(through_stream ? "read_stream" : "read_text");
+        const LineCapture c(text, through_stream);
+        ASSERT_TRUE(c.ok);
+        EXPECT_EQ(c.title, (std::vector<std::string>{"  [Draft] a title; with a semicolon"}));
+        EXPECT_EQ(c.views, (std::vector<std::string>{"a 1", ";; note"}));
+        EXPECT_EQ(c.strings, (std::vector<std::string>{"a 1", ";; note", "b 2"}));
+        EXPECT_EQ(c.lines_read, 11);
+        // The observer gets every line untrimmed, its '\r' still on.
+        ASSERT_EQ(c.observed.size(), 11u);
+        EXPECT_EQ(c.observed[0], "stray text before any header\r");
+        EXPECT_EQ(c.observed[5], " \t \r");
+        EXPECT_EQ(c.observed[10], "b 2");
+    }
+}
+
+TEST(InputReaderText, EmptyAndBomOnlyTextsReadNothing) {
+    for (const std::string text : {std::string(), std::string("\xEF\xBB\xBF")}) {
+        const LineCapture c(text, false);
+        EXPECT_TRUE(c.ok);
+        EXPECT_EQ(c.lines_read, text.empty() ? 0 : 1);
+        EXPECT_TRUE(c.views.empty());
+        EXPECT_TRUE(c.strings.empty());
+        ASSERT_EQ(c.observed.size(), text.empty() ? 0u : 1u);
+        if (!text.empty())
+            EXPECT_EQ(c.observed[0], ""); // the BOM is not part of the line
+    }
+}
+
+// The simulation-period open (mesh open plan §10.2) drops the 2D mesh sections
+// while reading: a skipped section is neither kept, dispatched nor reported as
+// unknown, and the sections around it read as before. An empty list turns it off.
+TEST(InputReaderText, SkippedSectionsAreDroppedWhileReading) {
+    const std::string text = "[VIEWS]\na 1\n[MESH]\n0 0 1\n;; note\n[ROWS]\nr 1\n"
+                             "[UNREGISTERED]\nu 1\n[STRINGS]\nb 2\n";
+    for (const bool skipping : {true, false}) {
+        for (const bool through_stream : {false, true}) {
+            SCOPED_TRACE(std::string(skipping ? "skipping" : "not skipping") +
+                         (through_stream ? ", read_stream" : ", read_text"));
+            std::vector<std::string> views, strings;
+            int mesh_rows = -1, rows = -1, observed = 0;
+            openswmm::input::SectionRegistry registry;
+            registry.register_custom_views(
+                "VIEWS", [&](openswmm::SimulationContext&, const std::vector<std::string_view>& l) {
+                    views.assign(l.begin(), l.end());
+                });
+            registry.register_custom_views(
+                "MESH", [&](openswmm::SimulationContext&, const std::vector<std::string_view>& l) {
+                    mesh_rows = int(l.size());
+                });
+            registry.register_custom(
+                "ROWS", [&](openswmm::SimulationContext&, const std::vector<std::string>& l) {
+                    rows = int(l.size());
+                });
+            registry.register_custom("STRINGS",
+                                     [&](openswmm::SimulationContext&,
+                                         const std::vector<std::string>& l) { strings = l; });
+            openswmm::input::InputReader reader(registry);
+            if (skipping)
+                reader.set_sections_to_skip({"MESH", "ROWS", "UNREGISTERED"});
+            reader.set_line_observer([&](std::string_view) { ++observed; });
+            openswmm::SimulationContext ctx;
+            std::istringstream in(text);
+            ASSERT_TRUE(through_stream ? reader.read_stream(in, ctx) : reader.read_text(text, ctx));
+            EXPECT_EQ(views, std::vector<std::string>{"a 1"});
+            EXPECT_EQ(strings, std::vector<std::string>{"b 2"});
+            EXPECT_EQ(mesh_rows, skipping ? -1 : 2);
+            EXPECT_EQ(rows, skipping ? -1 : 1);
+            EXPECT_EQ(reader.skipped_sections(), skipping
+                                                     ? std::vector<std::string>{}
+                                                     : std::vector<std::string>{"UNREGISTERED"});
+            EXPECT_EQ(reader.lines_read(), 11);
+            EXPECT_EQ(observed, 11); // the observer still sees every line
+        }
+    }
+}
+
+// The simulation-period open skips twoD::meshSectionTags(): the main
+// registry's 2D sections that take line views, which are the mesh rows and
+// every row that addresses a cell. A new such section must join the list.
+TEST(MeshSectionTags, AreTheMainRegistrysViewSections) {
+    MeshData mesh;
+    SolverOptions2D opts;
+    std::vector<SurfaceRouter2D::PendingBoundaryRow> bc;
+    std::vector<SurfaceRouter2D::PendingEdgeConveyanceRow> ec;
+    std::vector<SurfaceRouter2D::PendingInitialQualityRow> iq;
+    std::vector<SurfaceRouter2D::PendingInitialBedQualityRow> ibq;
+    std::vector<SurfaceRouter2D::PendingBoundaryQualityRow> bq;
+    openswmm::input::SectionRegistry registry;
+    register2DSections(mesh, opts, bc, ec, iq, ibq, bq, registry);
+    std::vector<std::string> views;
+    for (const auto& tag : registry.registered_tags())
+        if (registry.takes_views(tag))
+            views.push_back(tag);
+    std::vector<std::string> expected = meshSectionTags();
+    std::sort(views.begin(), views.end());
+    std::sort(expected.begin(), expected.end());
+    EXPECT_EQ(views, expected);
 }
 
 // ============================================================================
@@ -1448,12 +2141,125 @@ TEST(SurfaceState, VelocityEnvelopesExcludeUnavailableSamples) {
     state.update_statistics({1.0, 1.0}, 1.0);
     EXPECT_TRUE(std::isnan(state.stat_max_velocity[0]));
     EXPECT_EQ(state.stat_max_velocity[1], 0.0); // A valid still/dry cell.
-    state.face_vx[0] = 3.; state.face_vy[0] = 4.;
+    state.face_vx[0] = 3.;
+    state.face_vy[0] = 4.;
     state.update_statistics({1.0, 1.0}, 1.0);
     EXPECT_EQ(state.stat_max_velocity[0], 5.0);
     state.face_vx[0] = state.face_vy[0] = missing;
     state.update_statistics({1.0, 1.0}, 1.0);
     EXPECT_EQ(state.stat_max_velocity[0], 5.0);
+}
+
+// Whole-run statistics (max/min head, time-weighted means, times of maximum, peak velocity)
+// written to the ENVELOPES group: 2D result statistics plan 2026-11-14 §4.
+TEST(SurfaceState, UpdateStatisticsTracksRunStatistics) {
+    SurfaceStateData state;
+    state.resize(2, 1);
+    const double missing = std::numeric_limits<double>::quiet_NaN();
+    // No sample yet: NaN where a statistic needs one, zero integrals and clock.
+    EXPECT_TRUE(std::isnan(state.stat_max_head[0]));
+    EXPECT_TRUE(std::isnan(state.stat_min_head[0]));
+    EXPECT_TRUE(std::isnan(state.stat_time_max_depth[0]));
+    EXPECT_TRUE(std::isnan(state.stat_peak_vx[0]));
+    EXPECT_EQ(state.stat_depth_time[0], 0.0);
+    EXPECT_EQ(state.stat_elapsed, 0.0);
+
+    // Span 1 (10 s): cell 0 wet and moving; cell 1 dry with an unresolved velocity.
+    state.depth = {0.4, 0.0};
+    state.head = {10.4, 5.0};
+    state.face_vx = {3.0, missing};
+    state.face_vy = {4.0, missing};
+    state.update_statistics({1.0, 1.0}, 10.0);
+    // Span 2 (30 s): cell 0 deeper but slower, cell 1 wet with a velocity.
+    state.depth = {0.6, 0.2};
+    state.head = {10.6, 5.2};
+    state.face_vx = {0.0, -1.0};
+    state.face_vy = {1.0, 0.0};
+    state.update_statistics({1.0, 1.0}, 30.0);
+    // Span 3 (20 s): both drain.
+    state.depth = {0.1, 0.0};
+    state.head = {10.1, 5.0};
+    state.face_vx = {0.0, 0.0};
+    state.face_vy = {0.0, 0.0};
+    state.update_statistics({1.0, 1.0}, 20.0);
+
+    EXPECT_EQ(state.stat_elapsed, 60.0);
+    EXPECT_DOUBLE_EQ(state.stat_max_head[0], 10.6);
+    EXPECT_DOUBLE_EQ(state.stat_min_head[0], 10.1);
+    EXPECT_DOUBLE_EQ(state.stat_max_head[1], 5.2);
+    EXPECT_DOUBLE_EQ(state.stat_min_head[1], 5.0);
+    // ∫ depth dt = 0.4·10 + 0.6·30 + 0.1·20 and 0.2·30.
+    EXPECT_DOUBLE_EQ(state.stat_depth_time[0], 24.0);
+    EXPECT_DOUBLE_EQ(state.stat_depth_time[1], 6.0);
+    // The unresolved velocity of span 1 adds nothing.
+    EXPECT_DOUBLE_EQ(state.stat_vx_time[0], 30.0);
+    EXPECT_DOUBLE_EQ(state.stat_vy_time[0], 40.0 + 30.0);
+    EXPECT_DOUBLE_EQ(state.stat_vx_time[1], -30.0);
+    EXPECT_DOUBLE_EQ(state.stat_vy_time[1], 0.0);
+    // Times are the end of the span that set the maximum.
+    EXPECT_EQ(state.stat_time_max_depth[0], 40.0);
+    EXPECT_EQ(state.stat_time_max_depth[1], 40.0);
+    EXPECT_EQ(state.stat_time_max_velocity[0], 10.0);
+    EXPECT_EQ(state.stat_peak_vx[0], 3.0);
+    EXPECT_EQ(state.stat_peak_vy[0], 4.0);
+    // Cell 1's first finite speed (span 2's 1 m/s) is its maximum; span 3's 0 does not replace it.
+    EXPECT_EQ(state.stat_time_max_velocity[1], 40.0);
+    EXPECT_EQ(state.stat_peak_vx[1], -1.0);
+    EXPECT_EQ(state.stat_peak_vy[1], 0.0);
+}
+
+TEST(SurfaceState, NeverWetCellHasNoTimeOfMaximumDepth) {
+    SurfaceStateData state;
+    state.resize(1, 1);
+    state.head = {3.0};
+    state.update_statistics({1.0}, 5.0);
+    EXPECT_TRUE(std::isnan(state.stat_time_max_depth[0]));
+    EXPECT_EQ(state.stat_max_head[0], 3.0);
+    // A dry still cell has a valid zero speed, so its time of maximum speed is set.
+    EXPECT_EQ(state.stat_time_max_velocity[0], 5.0);
+}
+
+TEST(SurfaceState, RunStatisticsCheckpointRoundTripsAndOldPayloadsRestart) {
+    using Archive = openswmm::detail::CompletedSourceArchive;
+    SurfaceStateData state;
+    state.resize(2, 1);
+    state.depth = {0.3, 0.1};
+    state.head = {2.3, 4.1};
+    state.face_vx = {1.0, 0.0};
+    state.face_vy = {0.0, 2.0};
+    state.update_statistics({1.0, 1.0}, 15.0);
+
+    Archive out;
+    checkpoint::meshStatistics(out, state, true);
+    SurfaceStateData restored;
+    restored.resize(2, 1);
+    Archive in(out.bytes());
+    checkpoint::meshStatistics(in, restored, true);
+    in.finish();
+    EXPECT_EQ(restored.stat_elapsed, 15.0);
+    EXPECT_EQ(restored.stat_max_head, state.stat_max_head);
+    EXPECT_EQ(restored.stat_min_head, state.stat_min_head);
+    EXPECT_EQ(restored.stat_depth_time, state.stat_depth_time);
+    EXPECT_EQ(restored.stat_vx_time, state.stat_vx_time);
+    EXPECT_EQ(restored.stat_vy_time, state.stat_vy_time);
+    EXPECT_EQ(restored.stat_time_max_depth, state.stat_time_max_depth);
+    EXPECT_EQ(restored.stat_time_max_velocity, state.stat_time_max_velocity);
+    EXPECT_EQ(restored.stat_peak_vx, state.stat_peak_vx);
+    EXPECT_EQ(restored.stat_peak_vy, state.stat_peak_vy);
+
+    // A checkpoint whose format predates the block (its version or marker says so) reads none:
+    // the statistics restart from their no-sample state instead of keeping stale values.
+    Archive old(std::string{});
+    checkpoint::meshStatistics(old, state, false);
+    old.finish();
+    EXPECT_EQ(state.stat_elapsed, 0.0);
+    EXPECT_TRUE(std::isnan(state.stat_max_head[0]));
+    EXPECT_EQ(state.stat_depth_time[0], 0.0);
+
+    // An infinite statistic is refused.
+    restored.stat_max_head[1] = std::numeric_limits<double>::infinity();
+    Archive bad;
+    EXPECT_THROW(checkpoint::meshStatistics(bad, restored, true), std::runtime_error);
 }
 
 TEST(SurfaceState, ClearResetForcings) {
@@ -1465,13 +2271,13 @@ TEST(SurfaceState, ClearResetForcings) {
     // expiry sweep is skipped without it (it is dead work on every deck that
     // never forces anything), so a direct-write test must stamp it too.
     state.forcing_ever_set = true;
-    state.rainfall_forced[0] = 1;
-    state.rainfall_force_val[0] = 0.001;
-    state.rainfall_persist[0] = 0; // RESET
+    state.rainfall_forced.set(0, 1);
+    state.rainfall_force_val.set(0, 0.001);
+    state.rainfall_persist.set(0, 0); // RESET
 
-    state.rainfall_forced[1] = 1;
-    state.rainfall_force_val[1] = 0.002;
-    state.rainfall_persist[1] = 1; // PERSIST
+    state.rainfall_forced.set(1, 1);
+    state.rainfall_force_val.set(1, 0.002);
+    state.rainfall_persist.set(1, 1); // PERSIST
 
     state.clear_reset_forcings();
 
@@ -1542,10 +2348,23 @@ TEST(MeshData, ResizeTriangles) {
 
     EXPECT_EQ(mesh.n_triangles(), 3);
     EXPECT_EQ(mesh.cell_nv.size(), 3u);
-    EXPECT_EQ(mesh.edge_length.size(), 12u); // 3 * kMaxCellVerts (padded)
+    EXPECT_EQ(mesh.edge_conveyance.size(), 12u); // authored, 3 * kMaxCellVerts (padded)
     EXPECT_EQ(mesh.n_quads(), 0);
     EXPECT_EQ(mesh.edge_stride(), 3); // public stride stays 3 for all-tri
     EXPECT_EQ(mesh.mannings_n.size(), 3u);
+
+    // The derived arrays are MeshBuilder's (mesh open plan E4): resize leaves
+    // them unallocated, size_neighbours / size_geometry size them.
+    EXPECT_TRUE(mesh.cell_nbr.empty());
+    EXPECT_TRUE(mesh.edge_length.empty());
+    EXPECT_TRUE(mesh.tri_area.empty());
+    EXPECT_FALSE(mesh.neighbours_built());
+    EXPECT_FALSE(mesh.geometry_built());
+    mesh.size_neighbours();
+    mesh.size_geometry();
+    EXPECT_TRUE(mesh.neighbours_built());
+    EXPECT_TRUE(mesh.geometry_built());
+    EXPECT_EQ(mesh.edge_length.size(), 12u);
 
     // Default neighbours are -1; the padding slot of a triangle is -2 and
     // its padding vertex is -1.
@@ -1733,7 +2552,7 @@ TEST(RecomputeAllZDependents, MatchesPerVertexFormBitwise) {
     for (int t = 0; t < a.n_triangles(); ++t) {
         EXPECT_EQ(a.tri_cz[t], b.tri_cz[t]) << "tri_cz diverged at triangle " << t;
         for (int e = 0; e < 3; ++e)
-            EXPECT_EQ(a.edge_mz[MeshData::slot(t, e)], b.edge_mz[MeshData::slot(t, e)])
+            EXPECT_EQ(a.edge_mz(MeshData::slot(t, e)), b.edge_mz(MeshData::slot(t, e)))
                 << "edge_mz diverged at triangle " << t << " edge " << e;
     }
 }

@@ -177,9 +177,9 @@ static void ensure_lid_capacity(LidControlStore& lc, int idx) {
     if (lc.soil.size() < n)
         lc.soil.resize(n, {0, 0, 0, 0, 0, 0, 0});
     if (lc.pavement.size() < n)
-        lc.pavement.resize(n, {0, 0, 0, 0, 0, 0});
+        lc.pavement.resize(n);
     if (lc.storage.size() < n)
-        lc.storage.resize(n, {0, 0, 0, 0});
+        lc.storage.resize(n);
     if (lc.drain.size() < n)
         lc.drain.resize(n, {0, 0, 0, 0, 0, 0});
     if (lc.drainmat.size() < n)
@@ -878,16 +878,29 @@ void handle_lid_controls(SimulationContext& ctx, const std::vector<std::string>&
             for (std::size_t i = 0; i < 7 && (i + 2) < tok.size(); ++i)
                 ctx.lid_controls.soil[idx][i] = to_double(tok[2 + i]);
         } else if (layer == "PAVEMENT") {
+            double degree = 0.0;
+            if (tok.size() > 8 &&
+                (!parse_double_strict(tok[8], degree) || !(degree >= 0.0 && degree <= 1.0))) {
+                ctx.errors.push_back(format_error(ERR_NUMBER, tok[8]));
+                continue;
+            }
+            auto& pavement = ctx.lid_controls.pavement[idx];
             for (std::size_t i = 0; i < 6 && (i + 2) < tok.size(); ++i)
-                ctx.lid_controls.pavement[idx][i] = to_double(tok[2 + i]);
+                pavement[i] = to_double(tok[2 + i]);
+            pavement[6] = degree;
         } else if (layer == "STORAGE") {
+            auto& storage = ctx.lid_controls.storage[idx];
             for (std::size_t i = 0; i < 4 && (i + 2) < tok.size(); ++i)
-                ctx.lid_controls.storage[idx][i] = to_double(tok[2 + i]);
+                storage[i] = to_double(tok[2 + i]);
+            // Legacy readStorageData: covered only when the optional token matches YES.
+            storage[4] =
+                tok.size() > 6 && Tokenizer::to_upper(tok[6]).starts_with("YES") ? 1.0 : 0.0;
         } else if (layer == "DRAIN") {
             for (std::size_t i = 0; i < 6 && (i + 2) < tok.size(); ++i)
                 ctx.lid_controls.drain[idx][i] = to_double(tok[2 + i]);
             ctx.lid_controls.drain_curve.resize(ctx.lid_controls.names.size());
-            if (tok.size() > 8) ctx.lid_controls.drain_curve[idx] = tok[8];
+            if (tok.size() > 8)
+                ctx.lid_controls.drain_curve[idx] = tok[8];
         } else if (layer == "DRAINMAT") {
             for (std::size_t i = 0; i < 3 && (i + 2) < tok.size(); ++i)
                 ctx.lid_controls.drainmat[idx][i] = to_double(tok[2 + i]);
@@ -976,7 +989,7 @@ void handle_lid_usage(SimulationContext& ctx, const std::vector<std::string>& li
         // RptFile `*` is legacy's "no report file" (lid.c:475). Kept as a path
         // it resolved to <inp dir>/* and the run wrote a file named `*`.
         ctx.lid_usage.rpt_file.push_back(tok.size() > 8 && tok[8] != "*" ? tok[8] : std::string{});
-        ctx.lid_usage.drain_to.push_back(tok.size() > 9 ? tok[9] : std::string{});
+        ctx.lid_usage.drain_to.push_back(tok.size() > 9 && tok[9] != "*" ? tok[9] : std::string{});
         ctx.lid_usage.from_perv.push_back(tok.size() > 10 ? to_double(tok[10]) : 0.0);
     }
 }

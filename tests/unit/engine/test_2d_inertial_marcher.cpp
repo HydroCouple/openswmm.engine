@@ -43,6 +43,7 @@
  */
 
 #include <gtest/gtest.h>
+#include "2d/coupling/NodeCoupling.hpp"
 #include "2d/solver/SurfaceSolverFactory.hpp"
 #include <cmath>
 #include <array>
@@ -211,6 +212,7 @@ static void checkLakeAtRestExactFlatAndVfr(double reference_step) {
             return 0.05 * x + 0.11 * y + 0.3 * std::sin(0.7 * x);
         });
         SolverOptions2D opts;
+        opts.momentum = Momentum2D::LOCAL_INERTIAL;
         opts.theta_reference_step = reference_step;
         opts.cell_closure = closure;
         auto state = makeState(mesh);
@@ -239,8 +241,12 @@ static void checkLakeAtRestExactFlatAndVfr(double reference_step) {
     }
 }
 
-TEST(InertialMarcher, LakeAtRestExactFlatAndVfr) { checkLakeAtRestExactFlatAndVfr(0.0); }
-TEST(InertialMomentum, LakeAtRestExactFlatAndVfr) { checkLakeAtRestExactFlatAndVfr(1.0); }
+TEST(InertialMarcher, LakeAtRestExactFlatAndVfr) {
+    checkLakeAtRestExactFlatAndVfr(0.0);
+}
+TEST(InertialMomentum, LakeAtRestExactFlatAndVfr) {
+    checkLakeAtRestExactFlatAndVfr(1.0);
+}
 
 // ---------------------------------------------------------------------------
 // C-property / dry wall: a puddle whose surface sits BELOW the interface bed
@@ -250,6 +256,7 @@ TEST(InertialMarcher, DryNeighbourWallNoCreep) {
     // Step bed: left half z = 0, right half z = 2. Puddle η = 1 on the left.
     auto mesh = makeGridMesh(8, 4, 2.0, [](double x, double) { return (x < 8.0) ? 0.0 : 2.0; });
     SolverOptions2D opts;
+    opts.momentum = Momentum2D::LOCAL_INERTIAL;
     auto state = makeState(mesh);
     seedSurface(mesh, opts, state, /*eta=*/1.0);
     const std::vector<double> v0 = state.volume;
@@ -278,6 +285,7 @@ TEST(InertialMarcher, DryNeighbourWallNoCreep) {
 static void checkClosedBasinConservationAndPositivity(double reference_step) {
     auto mesh = makeGridMesh(10, 10, 2.0, [](double, double) { return 0.0; });
     SolverOptions2D opts;
+    opts.momentum = Momentum2D::LOCAL_INERTIAL;
     opts.theta_reference_step = reference_step;
     auto state = makeState(mesh);
     // Column of water in the corner quarter.
@@ -306,8 +314,12 @@ static void checkClosedBasinConservationAndPositivity(double reference_step) {
     solver.finalize();
 }
 
-TEST(InertialMarcher, ClosedBasinConservationAndPositivity) { checkClosedBasinConservationAndPositivity(0.0); }
-TEST(InertialMomentum, ClosedBasinConservationAndPositivity) { checkClosedBasinConservationAndPositivity(1.0); }
+TEST(InertialMarcher, ClosedBasinConservationAndPositivity) {
+    checkClosedBasinConservationAndPositivity(0.0);
+}
+TEST(InertialMomentum, ClosedBasinConservationAndPositivity) {
+    checkClosedBasinConservationAndPositivity(1.0);
+}
 
 // ---------------------------------------------------------------------------
 // Manning steady uniform slope: rain over an inclined strip draining through a
@@ -322,6 +334,7 @@ static void checkManningSteadySlopeRainOutflow(double reference_step) {
     const int nx = 40, ny = 4;
     auto mesh = makeGridMesh(nx, ny, dx, [&](double x, double) { return S * x; }, n_man);
     SolverOptions2D opts;
+    opts.momentum = Momentum2D::LOCAL_INERTIAL;
     opts.theta_reference_step = reference_step;
     auto state = makeState(mesh);
 
@@ -336,7 +349,7 @@ static void checkManningSteadySlopeRainOutflow(double reference_step) {
             const int idx = MeshData::slot(i, e);
             if (nbrs[e] >= 0)
                 continue;
-            if (mesh.edge_mx[idx] < 1.0e-9) { // x = 0 boundary
+            if (mesh.edge_mx(idx) < 1.0e-9) { // x = 0 boundary
                 boundary.edge_bc_type[idx] = static_cast<int8_t>(BoundaryType::NORMAL_FLOW);
                 boundary.edge_bed_slope[idx] = S;
                 ++outlet_slots;
@@ -404,8 +417,12 @@ static void checkManningSteadySlopeRainOutflow(double reference_step) {
     solver.finalize();
 }
 
-TEST(InertialMarcher, ManningSteadySlopeRainOutflow) { checkManningSteadySlopeRainOutflow(0.0); }
-TEST(InertialMomentum, ManningSteadySlopeRainOutflow) { checkManningSteadySlopeRainOutflow(1.0); }
+TEST(InertialMarcher, ManningSteadySlopeRainOutflow) {
+    checkManningSteadySlopeRainOutflow(0.0);
+}
+TEST(InertialMomentum, ManningSteadySlopeRainOutflow) {
+    checkManningSteadySlopeRainOutflow(1.0);
+}
 
 // ---------------------------------------------------------------------------
 // Steady-slope surface smoothness: the same rain-fed inclined strip as the
@@ -424,6 +441,7 @@ static void checkSteadySlopeNoCheckerboard(double reference_step) {
     for (const auto closure : {CellClosure2D::FLAT, CellClosure2D::VFR}) {
         auto mesh = makeGridMesh(nx, ny, dx, [&](double x, double) { return S * x; }, n_man);
         SolverOptions2D opts;
+        opts.momentum = Momentum2D::LOCAL_INERTIAL;
         opts.theta_reference_step = reference_step;
         opts.cell_closure = closure;
         auto state = makeState(mesh);
@@ -437,7 +455,7 @@ static void checkSteadySlopeNoCheckerboard(double reference_step) {
                 const int idx = MeshData::slot(i, e);
                 if (nbrs[e] >= 0)
                     continue;
-                if (mesh.edge_mx[idx] < 1.0e-9) {
+                if (mesh.edge_mx(idx) < 1.0e-9) {
                     boundary.edge_bc_type[idx] = static_cast<int8_t>(BoundaryType::NORMAL_FLOW);
                     boundary.edge_bed_slope[idx] = S;
                 }
@@ -492,8 +510,12 @@ static void checkSteadySlopeNoCheckerboard(double reference_step) {
     }
 }
 
-TEST(InertialMarcher, SteadySlopeNoCheckerboard) { checkSteadySlopeNoCheckerboard(0.0); }
-TEST(InertialMomentum, SteadySlopeNoCheckerboard) { checkSteadySlopeNoCheckerboard(1.0); }
+TEST(InertialMarcher, SteadySlopeNoCheckerboard) {
+    checkSteadySlopeNoCheckerboard(0.0);
+}
+TEST(InertialMomentum, SteadySlopeNoCheckerboard) {
+    checkSteadySlopeNoCheckerboard(1.0);
+}
 
 // ---------------------------------------------------------------------------
 // SPECIFIED_STAGE tailwater: a flat DRY basin with a stage BC along x = 0.
@@ -507,6 +529,7 @@ TEST(InertialMomentum, SteadySlopeNoCheckerboard) { checkSteadySlopeNoCheckerboa
 TEST(InertialMarcher, SpecifiedStageFillAndDrawdownLedger) {
     auto mesh = makeGridMesh(8, 8, 1.0, [](double, double) { return 0.0; });
     SolverOptions2D opts;
+    opts.momentum = Momentum2D::LOCAL_INERTIAL;
     auto state = makeState(mesh); // dry everywhere
 
     BoundaryData boundary;
@@ -519,7 +542,7 @@ TEST(InertialMarcher, SpecifiedStageFillAndDrawdownLedger) {
             const int idx = MeshData::slot(i, e);
             if (nbrs[e] >= 0)
                 continue;
-            if (mesh.edge_mx[idx] < 1.0e-9) { // x = 0 boundary
+            if (mesh.edge_mx(idx) < 1.0e-9) { // x = 0 boundary
                 boundary.edge_bc_type[idx] = static_cast<int8_t>(BoundaryType::SPECIFIED_STAGE);
                 boundary.edge_bc_head[idx] = 0.5;
                 bc_slots.push_back(idx);
@@ -605,6 +628,7 @@ TEST(InertialMarcher, FroudeClampSteepFace) {
     const double S = 0.10; // 10 % street grade
     auto mesh = makeGridMesh(20, 3, 1.0, [&](double x, double) { return -S * x; }, 0.015);
     SolverOptions2D opts;
+    opts.momentum = Momentum2D::LOCAL_INERTIAL;
     auto state = makeState(mesh);
     for (int i = 0; i < mesh.n_triangles(); ++i) {
         if (mesh.tri_cx[i] < 3.0) { // reservoir at the top
@@ -673,6 +697,7 @@ TEST(InertialMarcher, LakeAtRestExactVfrFace) {
             return 0.05 * x + 0.11 * y + 0.3 * std::sin(0.7 * x);
         });
         SolverOptions2D opts;
+        opts.momentum = Momentum2D::LOCAL_INERTIAL;
         opts.cell_closure = closure;
         opts.face_reconstruction = FaceDepth2D::VFR_FACE;
         auto state = makeState(mesh);
@@ -697,6 +722,7 @@ TEST(InertialMarcher, LakeAtRestExactVfrFace) {
 TEST(InertialMarcher, DryNeighbourWallNoCreepVfrFace) {
     auto mesh = makeGridMesh(8, 4, 2.0, [](double x, double) { return (x < 8.0) ? 0.0 : 2.0; });
     SolverOptions2D opts;
+    opts.momentum = Momentum2D::LOCAL_INERTIAL;
     opts.face_reconstruction = FaceDepth2D::VFR_FACE;
     auto state = makeState(mesh);
     seedSurface(mesh, opts, state, /*eta=*/1.0);
@@ -741,6 +767,7 @@ TEST(InertialMarcher, ThinCrestRetentionVfrFace) {
     {
         auto mesh = makeGridMesh(8, 4, 2.0, ridgeZ);
         SolverOptions2D opts;
+        opts.momentum = Momentum2D::LOCAL_INERTIAL;
         opts.face_reconstruction = FaceDepth2D::VFR_FACE;
         auto state = makeState(mesh);
         seedLeftPool(mesh, opts, state);
@@ -762,7 +789,8 @@ TEST(InertialMarcher, ThinCrestRetentionVfrFace) {
     // MEAN leaks through the centroid-diluted crest (the documented defect).
     {
         auto mesh = makeGridMesh(8, 4, 2.0, ridgeZ);
-        SolverOptions2D opts; // default MEAN
+        SolverOptions2D opts;
+        opts.momentum = Momentum2D::LOCAL_INERTIAL; // default MEAN
         auto state = makeState(mesh);
         seedLeftPool(mesh, opts, state);
 
@@ -849,8 +877,8 @@ struct ExplicitInertialSolverTestAccess {
                     for (std::size_t e = 0; e < count; ++e)
                         values.push_back(solver.face_accum_[e * stride + side]);
             } else {
-                for (const auto* row : {&solver.facc_L_, &solver.facc_R_,
-                                       &solver.macc_x_L_, &solver.macc_x_R_})
+                for (const auto* row :
+                     {&solver.facc_L_, &solver.facc_R_, &solver.macc_x_L_, &solver.macc_x_R_})
                     values.insert(values.end(), row->begin(), row->end());
             }
         }(s);
@@ -866,9 +894,17 @@ namespace {
 struct CoupledRkRig {
     MeshData mesh = makeGridMesh(1, 1, 4., [](double, double) { return 0.; });
     SurfaceStateData state = makeState(mesh);
-    SolverOptions2D opts;
+    SolverOptions2D opts = [] { // LOCAL_INERTIAL: not the default since 2026-11-13
+        SolverOptions2D o;
+        o.momentum = Momentum2D::LOCAL_INERTIAL;
+        return o;
+    }();
     ExplicitInertialSolver solver;
     SubsurfaceSolver gw;
+    openswmm::NodeData node;                           ///< One held 1D node for junction points.
+    std::vector<openswmm::twoD::CouplingPoint> points; ///< Filled before init() to couple cells.
+    double hg0 = .6;                                   ///< Initial saturated height, m.
+    std::vector<GwNodeBed> beds;                       ///< Filled before init() for node beds.
     /**
      * @brief Initialize the owned two-cell coupled RK2 water fixture.
      *
@@ -895,6 +931,12 @@ struct CoupledRkRig {
         opts.lts_tiers = 1;
         opts.max_timestep = dt;
         seedSurface(mesh, opts, state, pond);
+        if (!points.empty() || !beds.empty()) {
+            opts.len_1d_to_2d = opts.vol_1d_to_2d = opts.flow_2d_to_1d = 1;
+            state.nodes_1d = &node;
+        }
+        if (!points.empty())
+            state.node_coupling = &points;
         solver.initialize(mesh, state, opts);
         SubsurfaceConfig cfg;
         cfg.options.authored = true;
@@ -907,11 +949,14 @@ struct CoupledRkRig {
         GwAquiferRow row;
         row.Ks = ks;
         row.zs = 2;
-        row.hg0 = .6;
+        row.hg0 = hg0;
         row.c_loss = deep;
         cfg.rows = {row};
+        cfg.node_beds = beds;
         std::vector<std::string> warnings;
-        ASSERT_EQ(gw.initialize(mesh, solver.inertialEdges(), opts, {}, 0, cfg, warnings), "");
+        ASSERT_EQ(gw.initialize(mesh, solver.inertialEdges(), opts, {},
+                                beds.empty() ? 0 : int(node.count()), cfg, warnings),
+                  "");
         ASSERT_TRUE(gw.rk2ProfileError().empty());
         solver.setSubsurface(&gw);
     }
@@ -947,7 +992,7 @@ GwResolvedBoundary rk2FlowEdge(const CoupledRkRig& rig, int cell, const GwSource
         result.edge = edge;
         result.signal = signal;
         result.length = rig.mesh.edge_length[slot];
-        result.distance = rig.mesh.edge_dist_c[slot];
+        result.distance = rig.mesh.edge_dist_c(slot);
         return result;
     }
     throw std::runtime_error("Test cell has no exterior edge");
@@ -983,7 +1028,8 @@ TEST(CoupledGroundwaterRk2, SurfaceInfiltrationAndAquiferAdvanceTogetherAndRefin
         r.init(dt, .005, .0005, .2);
         auto& water = r.gw.state();
         for (int i = 0; i < water.n_cells; ++i) {
-            water.hu[i] = .35 * (water.zs[i] - water.hg[i]);
+            // Wetter than the RUSSO hydrostatic column, so it drains to the table.
+            water.hu[i] = .44 * (water.zs[i] - water.hg[i]);
             water.wetting_front[i] = .1;
         }
         water.led_init_storage = water.storage();
@@ -1174,6 +1220,328 @@ TEST(CoupledGroundwaterRk2, SingularIntakeStartupAndBoundedWellsConserveThroughW
     }
 }
 
+namespace {
+/// A coupled rig whose first cell exchanges with one held node through an orifice point.
+struct JunctionRkRig : CoupledRkRig {
+    JunctionRkRig(double node_head, double ponded) {
+        node.resize(1);
+        node.head[0] = node_head;
+        node.depth[0] = 2;
+        node.full_volume[0] = 10;
+        node.volume[0] = 10 + ponded;
+        points.push_back({0, -1, 0, .7, .01, false, false});
+    }
+};
+} // namespace
+
+TEST(CoupledGroundwaterRk2, JunctionDrainClosesSurfaceAquiferAndNodeWater) {
+    JunctionRkRig r(-1, 0);
+    r.init(.05, .005, 0, .2);
+    const double initial = r.total();
+    double drained = 0;
+    for (int k = 0; k < 20; ++k) {
+        ASSERT_NO_THROW(r.solver.advance(.05 * k, .05 * (k + 1))) << k;
+        ASSERT_EQ(r.solver.last_coupling_exchange().size(), 1u);
+        EXPECT_GT(r.solver.last_coupling_exchange()[0], 0) << k;
+        drained += r.solver.last_coupling_exchange()[0];
+    }
+    EXPECT_GT(drained, .01);
+    EXPECT_NEAR(r.total() + drained, initial, 1e-12 * initial);
+    EXPECT_NEAR(-r.state.coupling_applied[0], drained, 1e-12 * drained);
+}
+
+TEST(CoupledGroundwaterRk2, JunctionSpillStaysWithinThePondedBudgetAndClosesWater) {
+    const double ponded = .004;
+    JunctionRkRig r(1, ponded);
+    r.init(.05, .005, 0, .2);
+    const double initial = r.total();
+    double spilled = 0;
+    for (int k = 0; k < 4; ++k) {
+        ASSERT_NO_THROW(r.solver.advance(.05 * k, .05 * (k + 1))) << k;
+        const double given = -r.solver.last_coupling_exchange()[0];
+        EXPECT_GT(given, 0) << k;
+        EXPECT_LE(given, ponded) << k; // the node is held, so each advance has the same budget
+        spilled += given;
+    }
+    EXPECT_NEAR(r.total() - spilled, initial, 1e-12 * initial);
+}
+
+TEST(CoupledGroundwaterRk2, JunctionSpillOntoADryCellClosesWater) {
+    for (double hg0_gap : {1.4, .02}) { // a deep table, then one that saturates under the spill
+        JunctionRkRig r(1, .05);
+        r.hg0 = 2 - hg0_gap;
+        r.init(.05, .005, 0, 0);
+        const double initial = r.total();
+        double spilled = 0, rejected = 0;
+        for (int k = 0; k < 200; ++k) {
+            try {
+                r.solver.advance(.05 * k, .05 * (k + 1));
+            } catch (const std::exception& e) {
+                FAIL() << k << ' ' << e.what();
+            }
+            spilled -= r.solver.last_coupling_exchange()[0];
+            ASSERT_NEAR(r.total() - spilled, initial, 1e-12 * initial) << hg0_gap << ' ' << k;
+            // The surface's own ledger: spill in, infiltration out, aquifer return in.
+            double surface = 0, infiltrated = 0, pending = 0;
+            for (int i = 0; i < r.mesh.n_cells(); ++i) {
+                surface += r.state.volume[i];
+                infiltrated += r.state.infil_applied[i] * r.mesh.tri_area[i];
+                pending += r.gw.state().xacc_to_surface[i];
+            }
+            const double returned = r.gw.state().led_dunne + r.gw.state().led_reject - pending;
+            ASSERT_NEAR(surface, spilled - infiltrated + returned, 1e-12 * initial)
+                << hg0_gap << ' ' << k;
+            rejected = std::max(rejected, r.gw.state().led_reject);
+        }
+        EXPECT_GT(spilled, .5);
+        EXPECT_EQ(rejected > 0, hg0_gap < 1); // the shallow table refuses part of the intake
+    }
+}
+
+// Both stages of a step see the node's ponded budget. The first takes all of it and books what
+// the orifice asked for beyond it; the second finds nothing left. The step is their average.
+TEST(CoupledGroundwaterRk2, JunctionSpillShortfallIsAveragedOverTheTwoStages) {
+    const double ponded = 1e-4, dt = .05;
+    JunctionRkRig r(1, ponded);
+    r.init(dt, .005, 0, .2);
+    const double want = -computeNodeCouplingQ(r.points[0], r.mesh, r.state, r.node, r.opts) * dt;
+    ASSERT_GT(want, 10 * ponded);
+    r.solver.advance(0, dt);
+    RecordProperty("steps", int(r.solver.last_num_steps()));
+    const double budget = r.node.volume[0] - r.node.full_volume[0];
+    EXPECT_DOUBLE_EQ(r.solver.last_coupling_exchange()[0], -.5 * budget);
+    EXPECT_NEAR(r.solver.spillDeficit(), .5 * (want - budget), 1e-2 * want);
+}
+
+TEST(CoupledGroundwaterRk2, JunctionFullStepAndTwoHalfStepsDifferAtThirdLocalOrder) {
+    double previous = 0;
+    for (double dt : {.4, .2, .1, .05, .025}) {
+        JunctionRkRig full(-1, 0), half(-1, 0);
+        full.init(.4, .005, .0005, .2);
+        half.init(.4, .005, .0005, .2);
+        for (auto* r : {&full, &half}) {
+            auto& w = r->gw.state();
+            for (int i = 0; i < w.n_cells; ++i) {
+                w.hu[i] = .35 * (w.zs[i] - w.hg[i]);
+                w.wetting_front[i] = .1;
+            }
+            w.led_init_storage = w.storage();
+        }
+        full.solver.advance(0, dt);
+        const double whole = full.solver.last_coupling_exchange()[0];
+        half.solver.advance(0, dt / 2);
+        double parts = half.solver.last_coupling_exchange()[0];
+        half.solver.advance(dt / 2, dt);
+        parts += half.solver.last_coupling_exchange()[0];
+        double error = std::abs(whole - parts);
+        for (int i = 0; i < 2; ++i)
+            error += std::abs(full.state.volume[i] - half.state.volume[i]) +
+                     std::abs(full.gw.state().hg[i] - half.gw.state().hg[i]);
+        RecordProperty("junction_difference_" + std::to_string(int(dt * 1000)), error);
+        if (previous > 0 && dt <= .1)
+            EXPECT_GT(previous / error, 7.) << dt;
+        previous = error;
+    }
+}
+
+namespace {
+/// The coupled rig with one held 1D node whose bed exchanges with the aquifer under cell 0.
+/// The aquifer bottom is at -2 m and the initial table at -1.4 m.
+struct BedRkRig : CoupledRkRig {
+    /// @param[in] depth Node water depth above its -1.9 m invert, m.
+    /// @param[in] volume Node stored volume, m3 (the recharge budget of one advance).
+    explicit BedRkRig(double depth, double volume = 50) {
+        node.resize(1);
+        node.invert_elev[0] = -1.9;
+        node.depth[0] = depth;
+        node.head[0] = node.invert_elev[0] + depth;
+        node.volume[0] = volume;
+        GwNodeBed bed;
+        bed.node = 0;
+        bed.cell = 0;
+        bed.area = 2;
+        beds.push_back(bed);
+    }
+    /// One advance; returns the volume the aquifer gave the node (m3, negative = recharge).
+    double advance(double from, double to) {
+        gw.resetNodeExchangeVolumes();
+        solver.advance(from, to);
+        return gw.nodeExchangeVolumes()[0];
+    }
+};
+} // namespace
+
+TEST(CoupledGroundwaterRk2, NodeBedDrainAndRechargeCloseAquiferAndNodeWater) {
+    for (double depth : {.1, 1.3}) { // node head below the table, then above it
+        BedRkRig r(depth);
+        r.init(.05, .005, 0);
+        ASSERT_EQ(r.gw.nodeBeds().size(), 1u);
+        const double initial = r.total();
+        double given = 0;
+        for (int k = 0; k < 20; ++k) {
+            double moved = 0;
+            ASSERT_NO_THROW(moved = r.advance(.05 * k, .05 * (k + 1))) << k;
+            EXPECT_TRUE(depth < 1 ? moved > 0 : moved < 0) << k;
+            given += moved;
+        }
+        EXPECT_GT(std::abs(given), 1e-4);
+        // What the node received is what the surface and aquifer lost, and what the aquifer's
+        // own node ledger and the per-bed series booked.
+        EXPECT_NEAR(r.total() + given, initial, 1e-12 * initial) << depth;
+        EXPECT_NEAR(r.gw.state().led_node, given, 1e-12 * std::abs(given)) << depth;
+        EXPECT_NEAR(r.gw.bedExchangeCumulative()[0], given, 1e-12 * std::abs(given)) << depth;
+        EXPECT_EQ(r.gw.state().nacc[0], 0) << depth; // nothing left pending between steps
+    }
+}
+
+// The node's stored volume is the recharge budget of one advance; the two stages share it.
+TEST(CoupledGroundwaterRk2, NodeBedRechargeStaysWithinTheNodeVolume) {
+    const double held = 2e-4;
+    BedRkRig r(1.3, held);
+    r.init(.05, .005, 0);
+    double moved = 0;
+    ASSERT_NO_THROW(moved = r.advance(0, .2));
+    EXPECT_LT(moved, 0);
+    EXPECT_LE(-moved, held * (1 + 1e-12));
+    EXPECT_GT(-moved, .25 * held);
+}
+
+// Absolute check against the conductance law itself: over a short time the exchanged volume is
+// conductance x head difference x time, at the rate the bed starts with.
+TEST(CoupledGroundwaterRk2, NodeBedExchangeMatchesTheConductanceLaw) {
+    for (double depth : {.1, 1.3}) {
+        BedRkRig r(depth);
+        r.init(.01, .005, 0);
+        const auto& w = r.gw.state();
+        const double table = w.z_bed[0] + w.hg[0], pipe = r.node.invert_elev[0] + depth;
+        const double conductance = w.Ks[0] * r.gw.nodeBeds()[0].area / (.5 * w.zs[0]);
+        const double rate = conductance * (table - pipe); // m3/s, + out of the aquifer
+        double given = 0;
+        for (int k = 0; k < 10; ++k)
+            given += r.advance(.01 * k, .01 * (k + 1));
+        RecordProperty("bed_rate_" + std::to_string(int(depth * 10)), given / .1);
+        EXPECT_NEAR(given, rate * .1, .02 * std::abs(rate * .1)) << depth;
+    }
+}
+
+TEST(CoupledGroundwaterRk2, NodeBedFullStepAndTwoHalfStepsDifferAtThirdLocalOrder) {
+    for (double depth : {.1, 1.3}) {
+        double previous = 0;
+        for (double dt : {.4, .2, .1, .05, .025}) {
+            BedRkRig full(depth), half(depth);
+            full.init(.4, .005, .0005);
+            half.init(.4, .005, .0005);
+            const double whole = full.advance(0, dt);
+            double parts = half.advance(0, dt / 2);
+            parts += half.advance(dt / 2, dt);
+            double error = std::abs(whole - parts);
+            for (int i = 0; i < 2; ++i)
+                error += std::abs(full.gw.state().hg[i] - half.gw.state().hg[i]);
+            RecordProperty("bed_difference_" + std::to_string(int(depth * 10)) + "_" +
+                               std::to_string(int(dt * 1000)),
+                           error);
+            if (previous > 0 && dt <= .1)
+                EXPECT_GT(previous / error, 7.) << depth << ' ' << dt;
+            previous = error;
+        }
+    }
+}
+
+namespace {
+/// Two flat cells under FULL_SWE at order 2 with one held 1D node on cell 0 and no aquifer.
+struct SurfaceJunctionRig {
+    MeshData mesh = makeGridMesh(1, 1, 4., [](double, double) { return 0.; });
+    SurfaceStateData state = makeState(mesh);
+    SolverOptions2D opts;
+    ExplicitInertialSolver solver;
+    openswmm::NodeData node;
+    std::vector<openswmm::twoD::CouplingPoint> points;
+    /**
+     * @param[in] dt Maximum mesh time step, s.
+     * @param[in] pond Initial free surface over the flat zero bed, m.
+     * @param[in] node_head Held node head, m.
+     * @param[in] ponded Node volume above its full volume, m3 (the spill budget).
+     */
+    void init(double dt, double pond, double node_head, double ponded) {
+        opts.momentum = Momentum2D::FULL_SWE;
+        opts.reconstruction_order = 2;
+        opts.lts_tiers = 1;
+        opts.max_timestep = dt;
+        opts.len_1d_to_2d = opts.vol_1d_to_2d = opts.flow_2d_to_1d = 1;
+        seedSurface(mesh, opts, state, pond);
+        node.resize(1);
+        node.head[0] = node_head;
+        node.depth[0] = 2;
+        node.full_volume[0] = 10;
+        node.volume[0] = 10 + ponded;
+        points.push_back({0, -1, 0, .7, .01, false, false});
+        state.nodes_1d = &node;
+        state.node_coupling = &points;
+        solver.initialize(mesh, state, opts);
+    }
+};
+} // namespace
+
+// Evaluating the junction law after a stage's own cell update is a first-order split: a full
+// step and two half steps then differ at second local order (ratio 4 under step halving).
+// Evaluated at the stage's starting state they differ at third local order (ratio 8).
+TEST(SecondOrderJunction, FullStepAndTwoHalfStepsDifferAtThirdLocalOrder) {
+    double previous = 0;
+    for (double dt : {.4, .2, .1, .05, .025}) {
+        SurfaceJunctionRig full, half;
+        full.init(.4, .2, -1, 0);
+        half.init(.4, .2, -1, 0);
+        full.solver.advance(0, dt);
+        ASSERT_EQ(full.solver.last_num_steps(), 2) << dt; // one two-stage step
+        const double whole = full.solver.last_coupling_exchange()[0];
+        half.solver.advance(0, dt / 2);
+        double parts = half.solver.last_coupling_exchange()[0];
+        half.solver.advance(dt / 2, dt);
+        parts += half.solver.last_coupling_exchange()[0];
+        double error = std::abs(whole - parts);
+        for (int i = 0; i < 2; ++i)
+            error += std::abs(full.state.volume[i] - half.state.volume[i]);
+        RecordProperty("junction_difference_" + std::to_string(int(dt * 1000)), error);
+        if (previous > 0 && dt <= .1)
+            EXPECT_GT(previous / error, 7.) << dt;
+        previous = error;
+    }
+}
+
+TEST(SecondOrderJunction, DrainAndSpillBookExactlyWhatTheCellsReceive) {
+    for (double node_head : {-1., 1.}) {
+        SurfaceJunctionRig r;
+        r.init(.05, .2, node_head, .004);
+        const double initial = totalVolume(r.state, r.mesh.n_cells());
+        double exchanged = 0;
+        for (int k = 0; k < 8; ++k) {
+            r.solver.advance(.05 * k, .05 * (k + 1));
+            const double moved = r.solver.last_coupling_exchange()[0];
+            EXPECT_TRUE(node_head < 0 ? moved > 0 : moved < 0) << k;
+            if (node_head > 0)
+                EXPECT_LE(-moved, .004) << k; // the node is held: the same budget every advance
+            exchanged += moved;
+        }
+        const double final_volume = totalVolume(r.state, r.mesh.n_cells());
+        EXPECT_NEAR(final_volume + exchanged, initial, 1e-13 * initial) << node_head;
+        EXPECT_NEAR(-r.state.coupling_applied[0], exchanged, 1e-12 * std::abs(exchanged));
+    }
+}
+
+// The second stage sees the spill budget reduced by all of the first stage's draw, and the
+// step books half of each stage: a budget the first stage exhausts gives half of it.
+TEST(SecondOrderJunction, ExhaustedSpillBudgetGivesHalfOfItPerStep) {
+    const double ponded = 1e-4, dt = .05;
+    SurfaceJunctionRig r;
+    r.init(dt, .2, 1, ponded);
+    const double want = -computeNodeCouplingQ(r.points[0], r.mesh, r.state, r.node, r.opts) * dt;
+    ASSERT_GT(want, 10 * ponded);
+    r.solver.advance(0, dt);
+    const double budget = r.node.volume[0] - r.node.full_volume[0];
+    EXPECT_DOUBLE_EQ(r.solver.last_coupling_exchange()[0], -.5 * budget);
+    EXPECT_NEAR(r.solver.spillDeficit(), .5 * (want - budget), 1e-2 * want);
+}
+
 TEST(CoupledGroundwaterRk2, UnsupportedOwnersRefuseBeforeAnyNumericalMutation) {
     CoupledRkRig r;
     r.init(.05, .005, 0, .2);
@@ -1253,7 +1621,8 @@ TEST(CoupledGroundwaterRk2, FullStepAndTwoHalfStepsDifferAtThirdLocalOrder) {
         for (auto* r : {&full, &half}) {
             auto& w = r->gw.state();
             for (int i = 0; i < w.n_cells; ++i) {
-                w.hu[i] = .35 * (w.zs[i] - w.hg[i]);
+                // Wetter than hydrostatic, so the column drains (drainage sign).
+                w.hu[i] = .44 * (w.zs[i] - w.hg[i]);
                 w.wetting_front[i] = .1;
             }
             w.led_init_storage = w.storage();
@@ -2551,7 +2920,9 @@ TEST(CoupledGroundwaterRk2, SigmaInvalidLayerAndBulkStatesRefuseWithoutMutationA
     }
 }
 
-TEST(CoupledGroundwaterRk2, SigmaCapillaryTransportRetainsSecondTemporalOrder) {
+TEST(CoupledGroundwaterRk2, SigmaCapillaryColumnConvergesAtFirstOrderUnderRk2) {
+    // The capillary column (S2, 2026-11-19) is backward Euler in each RK2 stage, so the coupled
+    // trajectory converges at first order; it still differs from the kinematic column's.
     const auto trajectory = [](double dt, bool capillary) {
         CoupledRkRig r;
         r.init(dt, .003, .01, .2, "NONE", GwClosure::SIGMA, SoilChar::GARDNER, 4, capillary);
@@ -2581,9 +2952,9 @@ TEST(CoupledGroundwaterRk2, SigmaCapillaryTransportRetainsSecondTemporalOrder) {
             error += std::pow(actual[i] - reference[i], 2);
         error = std::sqrt(error);
         RecordProperty("sigma_capillary_error_" + std::to_string(int(dt * 1000)), error);
-        EXPECT_LT(error, 1e-4);
+        EXPECT_LT(error, 2e-3);
         if (previous > 0)
-            EXPECT_GT(previous / error, 3.5);
+            EXPECT_GT(previous / error, 1.8);
         previous = error;
     }
 }
@@ -2699,6 +3070,57 @@ void seedRkQuality(CoupledRkRig& r, double concentration, double kd = 0) {
                     (s == t.age_row ? 5 : concentration) * r.state.volume[i];
 }
 }
+// G5: the router books a routing step's conduit seepage once. Both stages apply the receipt,
+// so the averaged step delivers it exactly once (a single application would deliver half).
+TEST(CoupledGroundwaterRk2, LinkSeepageReceiptIsDeliveredExactlyOnce) {
+    for (double receipt : {.02, -.01}) { // a leaking conduit, then a gaining one
+        CoupledRkRig r;
+        r.init(.05, .005, 0);
+        const double initial = r.total();
+        r.gw.bookLinkSeepage(0, receipt);
+        ASSERT_NO_THROW(r.solver.advance(0, .2)); // four steps; the first consumes the receipt
+        EXPECT_NEAR(r.total() - initial, receipt, 1e-12 * initial) << receipt;
+        EXPECT_NEAR(r.gw.state().led_link, receipt, 1e-14) << receipt;
+        EXPECT_EQ(r.gw.state().lacc[0], 0) << receipt;
+        // A second routing step's receipt is delivered the same way.
+        r.gw.bookLinkSeepage(0, receipt);
+        ASSERT_NO_THROW(r.solver.advance(.2, .4));
+        EXPECT_NEAR(r.total() - initial, 2 * receipt, 1e-12 * initial) << receipt;
+    }
+}
+
+TEST(CoupledGroundwaterRk2, LinkSeepageCarriesItsSpeciesMassExactlyOnce) {
+    CoupledRkRig r;
+    r.init(.05, .005, 0);
+    initRkQuality(r, false);
+    seedRkQuality(r, 1);
+    auto& t = r.gw.transport();
+    const double initial = t.storage(0), water = .02, mass = water * 7;
+    r.gw.bookLinkSeepage(0, water);
+    r.gw.bookLinkSeepageMass(0, 0, mass);
+    ASSERT_NO_THROW(r.solver.advance(0, .2));
+    EXPECT_NEAR(t.storage(0) - initial, mass, 1e-12 * initial);
+    EXPECT_NEAR(t.gained_link[0], mass, 1e-14);
+    for (double pending : t.lacc_mass)
+        EXPECT_EQ(pending, 0);
+}
+
+// Layered contact transport books seepage through further slots that are not staged.
+TEST(CoupledGroundwaterRk2, LinkSeepageWithLayeredTransportIsRefusedByName) {
+    CoupledRkRig r;
+    r.init(.05, .005, 0, 0, "AUTO", GwClosure::SIGMA);
+    initRkQuality(r, true);
+    seedRkQuality(r, 1);
+    r.gw.bookLinkSeepage(0, .02);
+    try {
+        r.solver.advance(0, .05);
+        FAIL() << "accepted";
+    } catch (const std::exception& error) {
+        EXPECT_NE(std::string(error.what()).find("link seepage"), std::string::npos)
+            << error.what();
+    }
+}
+
 TEST(CoupledGroundwaterRk2, PassiveStirredAquiferMatchesAnalyticalRetardedMixing) {
     for (GwClosure closure : {GwClosure::CLOSED_FORM, GwClosure::ENSLAVED, GwClosure::SIGMA})
         for (bool layered : {false, true}) {
@@ -2819,7 +3241,9 @@ TEST(CoupledGroundwaterRk2, PassiveSharedSurfaceLayerTransportRefinesAndClosesEv
                 continue;
             const auto trajectory = [&](double dt) {
                 CoupledRkRig r;
-                r.init(dt, .003, .001, .2, "NONE", closure, SoilChar::GARDNER, 4, true);
+                // The kinematic column: second order here is the RK2 coupling's. The capillary
+                // column is backward Euler in each stage, first order (S2, 2026-11-19).
+                r.init(dt, .003, .001, .2, "NONE", closure, SoilChar::GARDNER, 4, false);
                 initRkQuality(r, layered, true, true);
                 seedRkQuality(r, 2, .001);
                 auto& t = r.gw.transport();
@@ -5842,7 +6266,7 @@ TEST(CoupledGroundwaterRk2, PorousThermalSeriesCheckpointBindsValuesAnchorAndLat
             uint32_t version = 0, endian = 0, long_bytes = 0, crc = 0;
             current(magic, version, endian, long_bytes, payload, crc);
             current.finish();
-            ASSERT_EQ(version, 4);
+            ASSERT_EQ(version, 5); // 5: with the mesh run statistics
             version = 3;
             openswmm::detail::CompletedSourceArchive historical;
             historical(magic, version, endian, long_bytes, payload, crc);
@@ -6949,6 +7373,7 @@ TEST(CoupledGroundwaterRk2,
 TEST(CoupledGroundwaterRk2, ContactAreaUsesClippedTriangleAndQuadPlanesAndHasNoArtificialWetFloor) {
     auto mesh = makeGridMesh(1, 1, 4, [](double x, double) { return x / 4; });
     SolverOptions2D opts;
+    opts.momentum = Momentum2D::LOCAL_INERTIAL;
     opts.cell_closure = CellClosure2D::VFR;
     EXPECT_NEAR(inertial::cellWetArea(mesh, opts, 0, 8 * .008 / 3), 8 * .04, 1e-12);
     EXPECT_NEAR(inertial::cellWetArea(mesh, opts, 1, 8 * (.2 - 1. / 3 + .512 / 3)), 8 * .36, 1e-12);
@@ -9068,7 +9493,7 @@ TEST(CoupledGroundwaterRk2, GroundBoundaryHeadHasIndependentAnalyticalSecondOrde
         const int slot = MeshData::slot(0, r.gw.runtimeSources().rows[0].boundary_edge);
         const double coefficient =
             .02 * r.mesh.edge_length[slot] /
-            (2 * r.mesh.edge_dist_c[slot] * (w.theta_s[0] - w.theta_r[0]) * w.area[0]);
+            (2 * r.mesh.edge_dist_c(slot) * (w.theta_s[0] - w.theta_r[0]) * w.area[0]);
         const double exact = .8 * std::tanh(std::atanh(.6 / .8) + coefficient * .8 * 2);
         ASSERT_NO_THROW(r.solver.advance(0, 2));
         const double error = std::abs(w.hg[0] - exact);
@@ -9665,15 +10090,23 @@ TEST(CoupledGroundwaterRk2, SurfaceBoundaryChangedDescriptorAndCorruptReceiptRef
                before = rk2Output("surface-boundary-corrupt-before.chk"),
                after = rk2Output("surface-boundary-corrupt-after.chk");
     ASSERT_EQ(a.solver.saveCheckpoint(good.string()), "");
-    for (double* value : {&bb.edge_bc_flow[slot], &b.state.transport.runtime_bc_conc[slot][0]}) {
-        const auto old = *value;
-        *value += .001;
+    // The flow is held per stored slot (no address to take), the concentration densely.
+    double* const conc = &b.state.transport.runtime_bc_conc[slot][0];
+    for (int which = 0; which < 2; ++which) {
+        const double old = which ? *conc : double(bb.edge_bc_flow[slot]);
+        const auto put = [&](double value) {
+            if (which)
+                *conc = value;
+            else
+                bb.edge_bc_flow[slot] = value;
+        };
+        put(old + .001);
         b.solver.refreshBoundaries();
         ASSERT_EQ(b.solver.saveCheckpoint(before.string()), "");
         EXPECT_FALSE(b.solver.loadCheckpoint(good.string()).empty());
         ASSERT_EQ(b.solver.saveCheckpoint(after.string()), "");
         EXPECT_EQ(rk2File(before), rk2File(after));
-        *value = old;
+        put(old);
         b.solver.refreshBoundaries();
     }
     openswmm::detail::CompletedSourceArchive original(rk2File(good));
@@ -10381,15 +10814,23 @@ TEST(CoupledGroundwaterRk2, AuthoredSurfaceChangedDescriptorAndCorruptReceiptRef
                before = rk2Output("authored-surface-corrupt-before.chk"),
                after = rk2Output("authored-surface-corrupt-after.chk");
     ASSERT_EQ(a.solver.saveCheckpoint(good.string()), "");
-    for (double* value : {&bb.edge_bc_flow[slot], &b.state.transport.bc_quality_rows[0].conc}) {
-        const auto old = *value;
-        *value += .001;
+    // The flow is held per stored slot (no address to take), the concentration densely.
+    double* const conc = &b.state.transport.bc_quality_rows[0].conc;
+    for (int which = 0; which < 2; ++which) {
+        const double old = which ? *conc : double(bb.edge_bc_flow[slot]);
+        const auto put = [&](double value) {
+            if (which)
+                *conc = value;
+            else
+                bb.edge_bc_flow[slot] = value;
+        };
+        put(old + .001);
         b.solver.refreshBoundaries();
         ASSERT_EQ(b.solver.saveCheckpoint(before.string()), "");
         EXPECT_FALSE(b.solver.loadCheckpoint(good.string()).empty());
         ASSERT_EQ(b.solver.saveCheckpoint(after.string()), "");
         EXPECT_EQ(rk2File(before), rk2File(after));
-        *value = old;
+        put(old);
         b.solver.refreshBoundaries();
     }
     openswmm::detail::CompletedSourceArchive original(rk2File(good));
@@ -10524,7 +10965,7 @@ int setRkSurfaceSignal(CoupledRkRig& r, BoundaryData& boundary,
         table.y.push_back(stage ? values[k] : values[k] / r.mesh.edge_length[slot]);
     }
     (stage ? boundary.edge_bc_tseries : boundary.edge_bc_flow_tseries)[slot] = index;
-    (stage ? boundary.edge_bc_tseries_name : boundary.edge_bc_flow_tseries_name)[slot] = name;
+    (stage ? boundary.edge_bc_tseries_name : boundary.edge_bc_flow_tseries_name).set(slot, name);
     return slot;
 }
 /**
@@ -10880,7 +11321,7 @@ TEST(CoupledGroundwaterRk2,
     EXPECT_EQ(rk2File(before), rk2File(after));
     setRkSurfaceBoundary(r, boundary, 0, true, .22, {7, 3});
     boundary.edge_bc_tseries[slot] = -1;
-    boundary.edge_bc_tseries_name[slot].clear();
+    boundary.edge_bc_tseries_name.set(slot, {});
     r.solver.refreshBoundaries();
     ASSERT_NO_THROW(r.solver.advance(0, 1.5));
 }
@@ -10895,8 +11336,8 @@ TEST(CoupledGroundwaterRk2, SurfaceSeriesCopiedOverrideAndClearKeepExactComponen
         const auto override = [&](CoupledRkRig& r, BoundaryData& boundary) {
             setRkSurfaceBoundary(r, boundary, 0, stage, stage ? .23 : -.003, {-4});
             boundary.edge_bc_tseries[slot] = boundary.edge_bc_flow_tseries[slot] = -1;
-            boundary.edge_bc_tseries_name[slot].clear();
-            boundary.edge_bc_flow_tseries_name[slot].clear();
+            boundary.edge_bc_tseries_name.set(slot, {});
+            boundary.edge_bc_flow_tseries_name.set(slot, {});
             r.solver.refreshBoundaries();
         };
         for (auto* r : {&a, &b}) {
@@ -11129,7 +11570,7 @@ int setRkRatingBoundary(CoupledRkRig& r, BoundaryData& boundary,
     table.y = flows;
     boundary.edge_bc_type[slot] = int8_t(BoundaryType::RATING_CURVE);
     boundary.edge_bc_rating_curve[slot] = index;
-    boundary.edge_bc_rating_curve_name[slot] = name;
+    boundary.edge_bc_rating_curve_name.set(slot, name);
     r.solver.refreshBoundaries();
     return slot;
 }
@@ -11418,7 +11859,7 @@ TEST(CoupledGroundwaterRk2,
         auto& boundary = r == &a ? ba : bb;
         setRkSurfaceBoundary(*r, boundary, 0, false, -.003, {-4});
         boundary.edge_bc_rating_curve[slot] = -1;
-        boundary.edge_bc_rating_curve_name[slot].clear();
+        boundary.edge_bc_rating_curve_name.set(slot, {});
         r->solver.refreshBoundaries();
     }
     const auto good = rk2Output("surface-state-rating-override.chk"),
@@ -11465,7 +11906,7 @@ TEST(CoupledGroundwaterRk2,
     EXPECT_EQ(rk2File(before), rk2File(after));
     setRkSurfaceBoundary(r, boundary, 0, false, -.0001, {-8});
     boundary.edge_bc_rating_curve[slot] = -1;
-    boundary.edge_bc_rating_curve_name[slot].clear();
+    boundary.edge_bc_rating_curve_name.set(slot, {});
     r.solver.refreshBoundaries();
     ASSERT_NO_THROW(r.solver.advance(0, 1));
 }
@@ -11833,8 +12274,12 @@ TEST(CoupledGroundwaterRk2, AtmosphericColumnsKeepShapeAndRefusalRecoveryIndepen
             ctx.heat_state.shortwave_now = 500;
             ctx.heat_state.cloud_now = 0;
             auto& rc = ctx.heat_config.radiative;
-            rc.emiss_water = 1; rc.emiss_landcover = 0; rc.lw_reflection = 0;
-            rc.sky_view = 1; rc.albedo = 0; rc.shade_factor = 0;
+            rc.emiss_water = 1;
+            rc.emiss_landcover = 0;
+            rc.lw_reflection = 0;
+            rc.sky_view = 1;
+            rc.albedo = 0;
+            rc.shade_factor = 0;
         }
         void advance() {
             const double end = elapsed + .1;
@@ -11844,7 +12289,8 @@ TEST(CoupledGroundwaterRk2, AtmosphericColumnsKeepShapeAndRefusalRecoveryIndepen
         }
         std::string save(const std::filesystem::path& path) {
             const auto error = water.solver.saveCheckpoint(path.string());
-            if (!error.empty()) throw std::runtime_error(error);
+            if (!error.empty())
+                throw std::runtime_error(error);
             return rk2File(path);
         }
     };
@@ -11852,20 +12298,25 @@ TEST(CoupledGroundwaterRk2, AtmosphericColumnsKeepShapeAndRefusalRecoveryIndepen
     for (int layers : {1, 33, 8}) {
         const bool sigma = layers == 33;
         Owner reference(layers, sigma, true);
-        for (int step = 0; step < 3; ++step) reference.advance();
+        for (int step = 0; step < 3; ++step)
+            reference.advance();
         const auto expected = reference.save(rk2Output("atmos-reuse-reference.chk"));
         Owner other(33, true, false);
-        other.advance(); other.advance();
+        other.advance();
+        other.advance();
         Owner small(1, false, true);
-        small.advance(); small.advance();
+        small.advance();
+        small.advance();
         Owner actual(layers, sigma, true);
-        for (int step = 0; step < 3; ++step) actual.advance();
+        for (int step = 0; step < 3; ++step)
+            actual.advance();
         const auto saved = rk2Output("atmos-reuse-owner-" + std::to_string(index++) + ".chk");
         EXPECT_EQ(actual.save(saved), expected);
         Owner restored(layers, sigma, true);
         ASSERT_EQ(restored.water.solver.loadCheckpoint(saved.string()), "");
         EXPECT_EQ(restored.save(rk2Output("atmos-reuse-roundtrip.chk")), expected);
-        if (layers != 8) continue;
+        if (layers != 8)
+            continue;
         const double accepted = actual.water.state.transport.cell_mass[1];
         actual.water.state.transport.cell_mass[1] = -300 * actual.water.state.volume[1];
         const auto invalid = actual.save(rk2Output("atmos-reuse-invalid-before.chk"));
@@ -11873,7 +12324,8 @@ TEST(CoupledGroundwaterRk2, AtmosphericColumnsKeepShapeAndRefusalRecoveryIndepen
                      std::runtime_error);
         EXPECT_EQ(actual.save(rk2Output("atmos-reuse-invalid-after.chk")), invalid);
         actual.water.state.transport.cell_mass[1] = accepted;
-        actual.advance(); reference.advance();
+        actual.advance();
+        reference.advance();
         EXPECT_EQ(actual.save(rk2Output("atmos-reuse-recovered.chk")),
                   reference.save(rk2Output("atmos-reuse-recovery-reference.chk")));
     }
@@ -11883,6 +12335,7 @@ TEST(IndependentGroundwaterClock, TwelveRungsCloseWaterAndTracerAtVariableRoutin
     auto mesh = makeGridMesh(18, 1, 1., [](double, double) { return 2.; });
     auto surface = makeState(mesh);
     SolverOptions2D options;
+    options.momentum = Momentum2D::LOCAL_INERTIAL;
     options.lts_tiers = 4;
     options.max_timestep = .2;
     options.groundwater = 1;
@@ -11977,10 +12430,59 @@ TEST(IndependentGroundwaterClock, TwelveRungsCloseWaterAndTracerAtVariableRoutin
     EXPECT_LT(solver.last_step_size(), .051);
 }
 
+// A groundwater check cadence finer than the surface's own step used to land every check with a
+// global step of every active cell, so a tiered surface did the work of an untiered one. The
+// checks now end the substeps of a tiered cycle: same firings, coarse tiers on longer steps.
+TEST(IndependentGroundwaterClock, FineCheckCadenceKeepsTheSurfaceTiers) {
+    long evaluations[2] = {};
+    unsigned long long firings[2] = {};
+    for (int run = 0; run < 2; ++run) {
+        // Still water over a step in the bed: 4 m deep on the left, 0.05 m on the right.
+        auto mesh = makeGridMesh(8, 8, 2., [](double x, double) { return x < 8. ? 0. : 3.95; });
+        auto surface = makeState(mesh);
+        SolverOptions2D opts;
+        opts.momentum = Momentum2D::LOCAL_INERTIAL;
+        opts.max_timestep = 5.;
+        opts.groundwater = 1;
+        opts.lts_tiers = run == 0 ? 1 : 3;
+        seedSurface(mesh, opts, surface, 4.);
+        ExplicitInertialSolver solver;
+        solver.initialize(mesh, surface, opts);
+        SubsurfaceConfig config;
+        config.options.authored = config.options.independent_clock = true;
+        config.options.gw_et = "NONE";
+        config.options.closure = GwClosure::ENSLAVED;
+        config.options.base_step = config.options.max_step = .0625; // every cell at the ceiling
+        config.options.base_step_set = true;
+        GwAquiferRow r;
+        r.zs = 2;
+        r.hg0 = 1;
+        r.theta_s = .45;
+        r.theta_r = .1;
+        r.Ks = 1e-7;
+        r.alpha = 2;
+        config.rows = {r};
+        SubsurfaceSolver gw;
+        std::vector<std::string> warnings;
+        ASSERT_EQ(gw.initialize(mesh, solver.inertialEdges(), opts, {}, 0, config, warnings), "");
+        solver.setSubsurface(&gw, 8.);
+        for (int start = 0; start < 8; ++start)
+            solver.advance(start, start + 1);
+        evaluations[run] = solver.run_stats().nrhs;
+        firings[run] = gw.clockState()->firings[int(GwClosure::ENSLAVED)];
+        for (int i = 0; i < mesh.n_triangles(); ++i)
+            EXPECT_EQ(gw.cellCompletedTime(i), 8.);
+    }
+    EXPECT_EQ(firings[0], 128u * 256u); // 128 cells on the 0.03125 s check cadence for 8 s
+    EXPECT_EQ(firings[1], firings[0]);
+    EXPECT_LT(evaluations[1], .8 * evaluations[0]);
+}
+
 TEST(IndependentGroundwaterClock, FastSurfaceDoesNotForceTheSlowAquiferAtWindowEnds) {
     auto mesh = makeGridMesh(1, 1, 1., [](double, double) { return 2.; });
     auto surface = makeState(mesh);
     SolverOptions2D opts;
+    opts.momentum = Momentum2D::LOCAL_INERTIAL;
     opts.max_timestep = .05;
     opts.groundwater = 1;
     opts.lts_tiers = 3;

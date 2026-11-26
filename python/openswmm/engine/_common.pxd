@@ -52,9 +52,18 @@ cdef extern from "openswmm_engine.h":
 
     # --- Engine lifecycle ---
     cdef const char* swmm_engine_abi_tag() noexcept nogil
+    # Compute backends (a backend's plugin, device and the 1D device scope)
+    ctypedef struct SWMM_BackendInfo:
+        int usable
+        char device_name[128]
+        unsigned long long device_mem_bytes
+        char reason[256]
+    cdef int swmm_backend_info(int solver, const char* backend, SWMM_BackendInfo* out)
+    cdef int swmm_fv_device_supported(SWMM_Engine e, int* supported, char* why, int buflen)
     cdef SWMM_Engine swmm_engine_create()
     cdef int  swmm_engine_open(SWMM_Engine e, const char* inp, const char* rpt, const char* out, const char* input_plugin_lib)
     cdef int  swmm_engine_open_metadata(SWMM_Engine e, const char* inp)
+    cdef int  swmm_engine_open_simulation_period(SWMM_Engine e, const char* inp)
     cdef int  swmm_engine_initialize(SWMM_Engine e)
     cdef int  swmm_engine_start(SWMM_Engine e, int save_results)
     # NOTE: step/stride may invoke registered step_begin/step_end callbacks.
@@ -563,6 +572,15 @@ cdef extern from "openswmm_subcatchments.h":
     cdef int swmm_subcatch_get_groundwater(SWMM_Engine e, int idx, double* gw)
     cdef int swmm_subcatch_get_rainfall(SWMM_Engine e, int idx, double* rainfall)
     cdef int swmm_subcatch_get_snow_depth(SWMM_Engine e, int idx, double* depth)
+    cdef int swmm_subcatch_get_frozen_ground(SWMM_Engine e, int idx, int* active,
+                                             double* temperature, double* frozen_fraction,
+                                             double* infiltration_factor)
+    cdef int swmm_frozen_ground_count(SWMM_Engine e, int target, int* count)
+    cdef int swmm_frozen_ground_get(SWMM_Engine e, int target, int idx, char* name,
+                                    int name_size, double* values)
+    cdef int swmm_frozen_ground_set(SWMM_Engine e, int target, const char* name,
+                                    const double* values)
+    cdef int swmm_frozen_ground_remove(SWMM_Engine e, int target, const char* name)
     cdef int swmm_subcatch_get_evap(SWMM_Engine e, int idx, double* evap)
     cdef int swmm_subcatch_get_infil(SWMM_Engine e, int idx, double* infil)
     # Runtime forcing
@@ -648,6 +666,7 @@ cdef extern from "openswmm_gages.h":
 cdef extern from "openswmm_massbalance.h":
     cdef int swmm_get_runoff_continuity_error(SWMM_Engine e, double* error)
     cdef int swmm_get_routing_continuity_error(SWMM_Engine e, double* error)
+    cdef int swmm_get_routing_report_continuity_error(SWMM_Engine e, double* error)
     cdef int swmm_get_quality_continuity_error(SWMM_Engine e, int pollutant_idx, double* error)
     cdef int swmm_get_runoff_total(SWMM_Engine e, int component, double* volume)
     cdef int swmm_get_routing_total(SWMM_Engine e, int component, double* volume)
@@ -668,18 +687,40 @@ cdef extern from "openswmm_hotstart.h":
     cdef int swmm_hotstart_open(const char* path, SWMM_HotStart* hs) nogil
     cdef int swmm_hotstart_apply(SWMM_Engine e, SWMM_HotStart hs) nogil
     cdef int swmm_hotstart_close(SWMM_HotStart hs) nogil
+    cdef int swmm_hotstart_open_legacy(SWMM_Engine model, const char* path, SWMM_HotStart* hs) nogil
     # Modify
     cdef int swmm_hotstart_set_node_depth(SWMM_HotStart hs, const char* node_id, double depth)
     cdef int swmm_hotstart_set_node_head(SWMM_HotStart hs, const char* node_id, double head)
     cdef int swmm_hotstart_set_link_flow(SWMM_HotStart hs, const char* link_id, double flow)
     cdef int swmm_hotstart_set_link_depth(SWMM_HotStart hs, const char* link_id, double depth)
     cdef int swmm_hotstart_set_subcatch_runoff(SWMM_HotStart hs, const char* subcatch_id, double runoff)
+    cdef int swmm_hotstart_set_node_state(SWMM_HotStart hs, const char* node_id, double depth)
+    cdef int swmm_hotstart_set_link_state(SWMM_HotStart hs, const char* link_id, double flow, double depth)
     # Metadata
     cdef int swmm_hotstart_get_sim_time(SWMM_HotStart hs, double* sim_time)
     cdef int swmm_hotstart_get_start_date(SWMM_HotStart hs, double* start_date)
     cdef int swmm_hotstart_get_crs(SWMM_HotStart hs, char* buf, int buflen)
     cdef int swmm_hotstart_node_count(SWMM_HotStart hs)
     cdef int swmm_hotstart_link_count(SWMM_HotStart hs)
+    # Contents and per-object records
+    cdef int swmm_hotstart_get_contents(SWMM_HotStart hs, int* flags)
+    cdef int swmm_hotstart_get_version(SWMM_HotStart hs, int* version)
+    cdef int swmm_hotstart_get_saved_at(SWMM_HotStart hs, long long* seconds)
+    cdef int swmm_hotstart_get_end_date(SWMM_HotStart hs, double* end_date)
+    cdef int swmm_hotstart_subcatch_count(SWMM_HotStart hs)
+    cdef int swmm_hotstart_get_node(SWMM_HotStart hs, int index, char* id, int id_len,
+                                    double* depth, double* head, double* volume, double* age)
+    cdef int swmm_hotstart_get_link(SWMM_HotStart hs, int index, char* id, int id_len,
+                                    double* flow, double* depth, double* volume, double* age)
+    cdef int swmm_hotstart_get_subcatch(SWMM_HotStart hs, int index, char* id, int id_len,
+                                        double* runoff, double* gw_flow,
+                                        double* gw_upper_moisture, double* gw_lower_depth)
+    cdef int swmm_hotstart_species_count(SWMM_HotStart hs)
+    cdef int swmm_hotstart_get_species(SWMM_HotStart hs, int index, char* name, int name_len)
+    cdef int swmm_hotstart_get_node_species(SWMM_HotStart hs, int node_index, int species_index,
+                                            double* value)
+    cdef int swmm_hotstart_get_link_species(SWMM_HotStart hs, int link_index, int species_index,
+                                            double* value)
     # Warnings
     cdef int swmm_hotstart_warning_count(SWMM_HotStart hs)
     cdef const char* swmm_hotstart_warning(SWMM_HotStart hs, int index)
@@ -695,6 +736,20 @@ cdef extern from "openswmm_hotstart.h":
     cdef int swmm_hotstart_saves_add(SWMM_Engine e, const char* path, double datetime)
     cdef int swmm_hotstart_saves_remove(SWMM_Engine e, int idx)
     cdef int swmm_hotstart_saves_clear(SWMM_Engine e)
+
+cdef extern from "openswmm_restart.h":
+    # [RESTART] settings and read-only inspection of GeoPackage/HDF5 restart files.
+    cdef int swmm_restart_get(SWMM_Engine e, const char* key, char* buf, int buflen)
+    cdef int swmm_restart_set(SWMM_Engine e, const char* key, const char* value)
+    cdef int swmm_restart_record_at_count(SWMM_Engine e, int* count)
+    cdef int swmm_restart_record_at_get(SWMM_Engine e, int idx, double* datetime)
+    cdef int swmm_restart_record_at_add(SWMM_Engine e, double datetime)
+    cdef int swmm_restart_record_at_clear(SWMM_Engine e)
+    cdef int swmm_restart_uses_checkpoint(SWMM_Engine e, int* uses)
+    cdef int swmm_restart_probe(const char* path, int* backend)
+    cdef int swmm_restart_inspect_json(const char* path, char* utf8, size_t capacity,
+                                       size_t* required) nogil
+    cdef const char* swmm_restart_last_error()
 
 cdef extern from "openswmm_pollutants.h":
     # Identity
@@ -884,6 +939,7 @@ cdef extern from "openswmm_infrastructure.h":
         int    curve_kind
     cdef int swmm_inlet_get_design(SWMM_Engine e, int idx, SWMM_InletDesign* out)
     cdef int swmm_inlet_set_design(SWMM_Engine e, int idx, const SWMM_InletDesign* design)
+    cdef int swmm_inlet_validate_design(SWMM_Engine e, const SWMM_InletDesign* design, SWMM_InletDesign* normalized)
     cdef int swmm_inlet_get_comment(SWMM_Engine e, int idx, char* buf, int buflen)
     cdef int swmm_inlet_set_comment(SWMM_Engine e, int idx, const char* text)
     # Inlet usage rows — one per placement, hosted by a conduit
@@ -961,13 +1017,16 @@ cdef extern from "openswmm_infrastructure.h":
     cdef int swmm_lid_get_removal(SWMM_Engine e, int idx, int constituent, double* percent)
     cdef int swmm_lid_set_removal(SWMM_Engine e, int idx, int constituent, double percent)
     cdef int swmm_lid_set_pavement(SWMM_Engine e, int idx, double thick, double void_ratio, double frac_imperv, double ksat, double clog_factor, double regen_days)
+    cdef int swmm_lid_set_pavement_ex(SWMM_Engine e, int idx, double thick, double void_ratio, double frac_imperv, double ksat, double clog_factor, double regen_days, double regen_degree)
     cdef int swmm_lid_set_drainmat(SWMM_Engine e, int idx, double thick, double void_frac, double roughness)
     cdef int swmm_lid_get_type(SWMM_Engine e, int idx, int* type)
+    cdef int swmm_lid_set_type(SWMM_Engine e, int idx, int type)
     cdef int swmm_lid_get_surface(SWMM_Engine e, int idx, double* storage, double* roughness, double* slope)
     cdef int swmm_lid_get_soil(SWMM_Engine e, int idx, double* thick, double* porosity, double* fc, double* wp, double* ksat, double* kslope)
     cdef int swmm_lid_get_storage(SWMM_Engine e, int idx, double* thick, double* void_frac, double* ksat)
     cdef int swmm_lid_get_drain(SWMM_Engine e, int idx, double* coeff, double* expon, double* offset)
     cdef int swmm_lid_get_pavement(SWMM_Engine e, int idx, double* thick, double* void_ratio, double* frac_imperv, double* ksat, double* clog_factor, double* regen_days)
+    cdef int swmm_lid_get_pavement_ex(SWMM_Engine e, int idx, double* thick, double* void_ratio, double* frac_imperv, double* ksat, double* clog_factor, double* regen_days, double* regen_degree)
     cdef int swmm_lid_get_drainmat(SWMM_Engine e, int idx, double* thick, double* void_frac, double* roughness)
     cdef int swmm_lid_count(SWMM_Engine e)
     # LID usage
@@ -1067,6 +1126,21 @@ cdef extern from "openswmm_statistics.h":
     cdef int swmm_stat_link_max_filling_bulk(SWMM_Engine e, double* buf, int count) nogil
     cdef int swmm_stat_link_vol_flow_bulk(SWMM_Engine e, double* buf, int count) nogil
     cdef int swmm_stat_link_surcharge_time_bulk(SWMM_Engine e, double* buf, int count) nogil
+    # Report summary tables (the .rpt sections), readable in ENDED.
+    cdef int swmm_summary_table_title(SWMM_Engine e, int table, char* buf, int buflen)
+    cdef int swmm_summary_column_count(SWMM_Engine e, int table, int* count)
+    cdef int swmm_summary_column(SWMM_Engine e, int table, int column, char* name,
+                                 int name_len, char* units, int units_len)
+    cdef int swmm_summary_row_count(SWMM_Engine e, int table, int* count)
+    cdef int swmm_summary_row(SWMM_Engine e, int table, int row, int* object_type,
+                              int* object_index, char* label, int label_len)
+    cdef int swmm_summary_value(SWMM_Engine e, int table, int row, int column, double* value)
+    cdef int swmm_summary_rows_read(SWMM_Engine e, int table, int* object_types,
+                                    int* object_indices, int capacity)
+    cdef int swmm_summary_values_read(SWMM_Engine e, int table, double* values,
+                                      int capacity)
+    cdef int swmm_summary_labels_read(SWMM_Engine e, int table, char* buf, int buflen,
+                                      int* needed)
 
 cdef extern from "openswmm_spatial.h":
     # CRS
@@ -1245,11 +1319,46 @@ cdef extern from "openswmm_edit.h":
     cdef int swmm_landuse_delete  (SWMM_Engine e, int idx, SWMM_ImpactReport* out)
     cdef int swmm_hydrograph_delete(SWMM_Engine e, const char* uh_name, SWMM_ImpactReport* out)
 
+    # Recorded deletes: delete as above and record how to undo the delete exactly
+    ctypedef void* SWMM_DeleteRecord
+    cdef int swmm_node_delete_recorded    (SWMM_Engine e, int idx, SWMM_ImpactReport* out,
+                                           SWMM_DeleteRecord* record_out)
+    cdef int swmm_link_delete_recorded    (SWMM_Engine e, int idx, SWMM_ImpactReport* out,
+                                           SWMM_DeleteRecord* record_out)
+    cdef int swmm_subcatch_delete_recorded(SWMM_Engine e, int idx, SWMM_ImpactReport* out,
+                                           SWMM_DeleteRecord* record_out)
+    cdef int swmm_gage_delete_recorded    (SWMM_Engine e, int idx, SWMM_ImpactReport* out,
+                                           SWMM_DeleteRecord* record_out)
+    cdef int swmm_node_delete_many_recorded    (SWMM_Engine e, const int* indices, int n,
+                                                SWMM_ImpactReport* out,
+                                                SWMM_DeleteRecord* record_out)
+    cdef int swmm_link_delete_many_recorded    (SWMM_Engine e, const int* indices, int n,
+                                                SWMM_ImpactReport* out,
+                                                SWMM_DeleteRecord* record_out)
+    cdef int swmm_subcatch_delete_many_recorded(SWMM_Engine e, const int* indices, int n,
+                                                SWMM_ImpactReport* out,
+                                                SWMM_DeleteRecord* record_out)
+    cdef int swmm_gage_delete_many_recorded    (SWMM_Engine e, const int* indices, int n,
+                                                SWMM_ImpactReport* out,
+                                                SWMM_DeleteRecord* record_out)
+    cdef int  swmm_delete_record_restore(SWMM_Engine e, SWMM_DeleteRecord record)
+    cdef void swmm_delete_record_destroy(SWMM_DeleteRecord record)
+
     # In-place type conversion
     cdef int swmm_node_convert(SWMM_Engine e, int idx, int new_type,
                                 SWMM_ConversionResult* out)
     cdef int swmm_link_convert(SWMM_Engine e, int idx, int new_type,
                                 SWMM_ConversionResult* out)
+
+    # Batch conversion with a preview; node targets 4 and 5 are the virtual and inlet roles
+    cdef struct SWMM_TypeChange:
+        int                   source_type
+        int                   status
+        int                   dependency_node
+        SWMM_ConversionResult details
+    cdef int swmm_convert_types(SWMM_Engine e, int nodes, int target, const int* indices,
+                                int count, int design, int capture, int placement, int apply,
+                                SWMM_TypeChange* results)
 
     # Conduit split / virtual-junction fusion (refactored engine only)
     cdef int swmm_conduit_split(SWMM_Engine e, int link_idx, double t,
@@ -1617,6 +1726,11 @@ cdef extern from "openswmm_process_components.h":
                                          char* config_buf, int config_len,
                                          char* resolved_buf, int resolved_len)
     cdef int swmm_process_component_find(SWMM_Engine e, const char* id)
+    cdef int swmm_process_component_argument_count(SWMM_Engine e, int idx)
+    cdef int swmm_process_component_argument_get(SWMM_Engine e, int idx, int argument,
+        char* key, int key_length, char* value, int value_length)
+    cdef int swmm_process_component_argument_set(SWMM_Engine e, int idx,
+        const char* key, const char* value)
     cdef int swmm_process_component_register(SWMM_Engine e, const char* id,
                                               const char* config_path)
     cdef int swmm_process_component_remove(SWMM_Engine e, int idx)
@@ -2006,3 +2120,71 @@ cdef extern from "openswmm_climate.h":
         double adjust_temperature[12]
     int swmm_climate_preview_evaporation(SWMM_Engine, double, double, double, SWMM_EvapPreviewSample*, int, int*, SWMM_EvapPreviewSummary*, char*, int) nogil
     int swmm_climate_preview_evaporation_with_config(SWMM_Engine, const SWMM_EvapPreviewConfig*, double, double, double, SWMM_EvapPreviewSample*, int, int*, SWMM_EvapPreviewSummary*, char*, int) nogil
+
+
+cdef extern from "openswmm/engine/openswmm_nodes.h":
+    ctypedef struct SWMM_DividerParams:
+        int method
+        int diversion_link
+        int curve
+        double cutoff_flow
+        double weir_height
+        double weir_coefficient
+    int swmm_node_get_divider_params(SWMM_Engine, int, SWMM_DividerParams*)
+    int swmm_node_set_divider_params(SWMM_Engine, int, const SWMM_DividerParams*)
+
+cdef extern from "openswmm/engine/openswmm_2d.h":
+    ctypedef struct SWMM_NodeCoupling2DParam:
+        const char* key
+        const char* value
+    int swmm_node_validate_2d_coupling(SWMM_Engine, int, int, int, const SWMM_NodeCoupling2DParam*, int)
+    int swmm_node_replace_2d_coupling(SWMM_Engine, int, int, int, const SWMM_NodeCoupling2DParam*, int)
+
+cdef extern from "openswmm/engine/openswmm_infrastructure.h":
+    ctypedef struct SWMM_LidUsageRecord:
+        int subcatch_idx
+        int control_idx
+        int number
+        double area
+        double width
+        double init_sat
+        double from_imperv
+        int to_perv
+        double from_perv
+        const char* report_file
+        const char* report_file_resolved
+        const char* drain_to
+    ctypedef struct SWMM_StorageLidState:
+        int control
+        double saturation
+        int bottom
+        double max_depth_ft
+    ctypedef struct SWMM_StorageLidAnchor:
+        int link
+        int layer
+        int top
+        double offset_up_ft
+        double offset_down_ft
+        double crest_ft
+    int swmm_inlet_usage_validate(SWMM_Engine, const SWMM_InletUsage*)
+    int swmm_lid_usage_get_record(SWMM_Engine, int, SWMM_LidUsageRecord*)
+    int swmm_lid_usage_validate_record(SWMM_Engine, const SWMM_LidUsageRecord*)
+    int swmm_lid_usage_replace_subcatch(SWMM_Engine, int, const SWMM_LidUsageRecord*, int)
+    int swmm_storage_lid_get(SWMM_Engine, int, SWMM_StorageLidState*)
+    int swmm_storage_lid_anchor_get(SWMM_Engine, int, SWMM_StorageLidAnchor*)
+    int swmm_storage_lid_prepare(SWMM_Engine, int, int, double, int, SWMM_StorageLidState*, SWMM_StorageLidAnchor*, int, int*)
+    int swmm_storage_lid_validate(SWMM_Engine, int, const SWMM_StorageLidState*, const SWMM_StorageLidAnchor*, int)
+    int swmm_storage_lid_replace(SWMM_Engine, int, const SWMM_StorageLidState*, const SWMM_StorageLidAnchor*, int)
+
+
+cdef extern from "openswmm/engine/openswmm_controls.h":
+    int swmm_control_replace_program(SWMM_Engine, const char* const*, int, int, char*, int)
+cdef extern from "openswmm/engine/openswmm_tables.h":
+    int swmm_table_validate_points(SWMM_Engine, int, const double*, const double*, int, int, double)
+    int swmm_table_replace_points(SWMM_Engine, int, const double*, const double*, int, int, double, const char*)
+cdef extern from "openswmm/engine/openswmm_infrastructure.h":
+    int swmm_lid_validate_type(SWMM_Engine, int, int)
+    int swmm_lid_get_extra(SWMM_Engine, int, int, double*)
+    int swmm_lid_set_extra(SWMM_Engine, int, int, double)
+    const char* swmm_lid_get_drain_curve(SWMM_Engine, int)
+    int swmm_lid_node_validate_flow(SWMM_Engine, int, const SWMM_LidNodeLayer*, int, const SWMM_LidLayerTreatment*, int, const SWMM_LidRichardsOptions*, const SWMM_LidRichardsMaterial*)

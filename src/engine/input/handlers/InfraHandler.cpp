@@ -37,7 +37,9 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace openswmm::input {
 
@@ -140,7 +142,7 @@ int find_inlet_design(const SimulationContext& ctx, std::string_view name) {
 struct UsageTail {
     int num_inlets = 1;
     int placement = 0; ///< 0=AUTOMATIC 1=ON_GRADE 2=ON_SAG
-    double clog_factor = 1.0;
+    double pct_clogged = 0.0;
     double flow_limit = 0.0;
     double local_depress = 0.0;
     double local_width = 0.0;
@@ -149,7 +151,7 @@ struct UsageTail {
 /**
  * @brief Parse optional inlet count, clogging, flow limit, geometry and placement.
  *
- * Requires count>=1, percent clog[0,99] (stored as 1-pct/100), flow/depression/width[0,1e30], known
+ * Requires count>=1, percent clog[0,99] (kept as authored), flow/depression/width[0,1e30], known
  * placement token. Numeric parsing is permissive and comparisons do not independently reject all
  * NaNs. Physical values remain project flow/length units.
  *
@@ -181,10 +183,8 @@ bool parse_inlet_usage_tail(SimulationContext& ctx, const std::vector<std::strin
         }
     }
     if (tok.size() > first + 1) {
-        double pct = 0.0;
-        if (!num(first + 1, pct, 0.0, 99.0))
+        if (!num(first + 1, out.pct_clogged, 0.0, 99.0))
             return false;
-        out.clog_factor = 1.0 - pct / 100.0;
     }
     if (tok.size() > first + 2 && !num(first + 2, out.flow_limit, 0.0, 1.0e30))
         return false;
@@ -217,7 +217,7 @@ void apply_usage_tail(InletUsageStore& u, int row, const UsageTail& t) {
     const auto ur = static_cast<std::size_t>(row);
     u.num_inlets[ur] = t.num_inlets;
     u.placement[ur] = t.placement;
-    u.clog_factor[ur] = t.clog_factor;
+    u.pct_clogged[ur] = t.pct_clogged;
     u.flow_limit[ur] = t.flow_limit;
     u.local_depress[ur] = t.local_depress;
     u.local_width[ur] = t.local_width;
@@ -487,8 +487,10 @@ void handle_inlet_junctions(SimulationContext& ctx, const std::vector<std::strin
  *
  * Keyword-prefix forms TEMP/EVAP/RAIN/CONDUCT need twelve values; conductivity<=0 defaults one.
  * Temperature/evap offsets stay authored project units, rainfall/conductivity are factors.
- * N-PERV/DSTORE/INFIL require currently known subcatchment and time-pattern names;
- * unresolved/short/unknown rows silently skip. Grows assignment vectors but does not clear previous
+ * N-PERV/DSTORE/INFIL name a subcatchment and a time pattern; a row naming one not read yet (the
+ * writer puts [ADJUSTMENTS] before [SUBCATCHMENTS] and [PATTERNS]) is deferred for InputReader to
+ * replay once the whole deck is read, and a name still unknown then is ERROR 209, as in legacy
+ * SWMM. Short and unknown-keyword rows skip. Grows assignment vectors but does not clear previous
  * entries, apply adjustments, convert units or set runtime pattern flags.
  *
  * @param[in,out] ctx Authored context stores/errors updated incrementally; caller maintains
@@ -553,6 +555,8 @@ void handle_adjustments(SimulationContext& ctx, const std::vector<std::string>& 
                 if (usi >= ctx.subcatch_n_perv_pattern.size())
                     ctx.subcatch_n_perv_pattern.resize(usi + 1, -1);
                 ctx.subcatch_n_perv_pattern[usi] = pi;
+            } else {
+                ctx.deferred_section_rows.emplace_back("ADJUSTMENTS", line);
             }
         } else if (kw("DSTORE") && tok.size() >= 3) {
             const int si = ctx.subcatch_names.find(tok[1]);
@@ -562,6 +566,8 @@ void handle_adjustments(SimulationContext& ctx, const std::vector<std::string>& 
                 if (usi >= ctx.subcatch_d_store_pattern.size())
                     ctx.subcatch_d_store_pattern.resize(usi + 1, -1);
                 ctx.subcatch_d_store_pattern[usi] = pi;
+            } else {
+                ctx.deferred_section_rows.emplace_back("ADJUSTMENTS", line);
             }
         } else if (kw("INFIL") && tok.size() >= 3) {
             const int si = ctx.subcatch_names.find(tok[1]);
@@ -571,6 +577,8 @@ void handle_adjustments(SimulationContext& ctx, const std::vector<std::string>& 
                 if (usi >= ctx.subcatch_infil_pattern.size())
                     ctx.subcatch_infil_pattern.resize(usi + 1, -1);
                 ctx.subcatch_infil_pattern[usi] = pi;
+            } else {
+                ctx.deferred_section_rows.emplace_back("ADJUSTMENTS", line);
             }
         }
     }
@@ -592,6 +600,45 @@ void handle_adjustments(SimulationContext& ctx, const std::vector<std::string>& 
  * @param[in] lines Borrowed section rows, tokenized synchronously; stored strings copied and
  *     physical values retained in authored project units.
  */
+namespace {
+void parse_frozen_ground(SimulationContext& ctx, const std::vector<std::string>& lines,
+                         std::vector<std::pair<std::string, frost::Slab>>& rows) {
+    for (const auto& line : lines) {
+        const auto tok = Tokenizer::tokenize(line);
+        if (tok.empty())
+            continue;
+        if (tok.size() > 1 + frost::kColumns) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            continue;
+        }
+        frost::Slab row;
+        double* const column[frost::kColumns] = {
+            &row.thickness,         &row.conductivity, &row.heat_capacity, &row.water_content,
+            &row.deep_temp,         &row.deep_depth,   &row.init_temp,     &row.exponent,
+            &row.snow_conductivity, &row.snow_density};
+        bool ok = true;
+        for (std::size_t k = 1; k < tok.size() && ok; ++k) {
+            const double v = to_double(tok[k], std::numeric_limits<double>::quiet_NaN());
+            if (!std::isfinite(v)) {
+                ctx.errors.push_back(format_error(ERR_NUMBER, tok[k]));
+                ok = false;
+            }
+            *column[k - 1] = v;
+        }
+        if (ok)
+            rows.emplace_back(tok[0], row);
+    }
+}
+} // namespace
+
+void handle_frozen_ground(SimulationContext& ctx, const std::vector<std::string>& lines) {
+    parse_frozen_ground(ctx, lines, ctx.frozen_ground.rows);
+}
+
+void handle_2d_frozen_ground(SimulationContext& ctx, const std::vector<std::string>& lines) {
+    parse_frozen_ground(ctx, lines, ctx.frozen_ground.mesh_rows);
+}
+
 void handle_events(SimulationContext& ctx, const std::vector<std::string>& lines) {
     // Format: StartDate  StartTime  EndDate  EndTime
     for (const auto& line : lines) {

@@ -101,29 +101,13 @@ inline EdgeKey makeEdgeKey(int va, int vb) {
  */
 inline void computeQuadVfr(MeshData& mesh, int t);
 
-} // anonymous namespace
-
-void buildMeshTopology(MeshData& mesh) {
-    (void)buildMeshTopologyCancellable(mesh, {});
-}
-
-bool buildMeshTopologyCancellable(MeshData& mesh, const std::function<bool(int)>& progress) {
+/**
+ * @brief Fill cell_nbr from the cell connectivity (cell_nbr must already be sized).
+ * @param[in] report Progress callback (start %, width %, cell, count) returning true to cancel.
+ * @return False if cancelled.
+ */
+template <class Report> bool fillCellNeighbours(MeshData& mesh, const Report& report) {
     const int nt = mesh.n_triangles();
-    const auto cancelled = [&](int value) { return progress && progress(value); };
-    const auto report = [&](int start, int width, int cell, int count) {
-        if (!progress)
-            return false;
-        const int stride = std::max(1, count / 100);
-        if ((cell + 1) % stride != 0 && cell + 1 != count)
-            return false;
-        const int pct = count > 0 ? start + width * (cell + 1) / count : start + width;
-        return cancelled(pct);
-    };
-    if (cancelled(0))
-        return false;
-
-    // --- 1. Build edge-neighbour adjacency ---
-
     // Map: sorted vertex pair → first cell that claimed this edge
     std::unordered_map<EdgeKey, EdgeRecord, EdgeKeyHash> edge_map;
     edge_map.reserve(static_cast<std::size_t>(nt) * kMaxCellVerts);
@@ -159,6 +143,43 @@ bool buildMeshTopologyCancellable(MeshData& mesh, const std::function<bool(int)>
         if (report(10, 25, t, nt))
             return false;
     }
+    return true;
+}
+
+} // anonymous namespace
+
+void buildCellNeighbours(MeshData& mesh) {
+    mesh.size_neighbours();
+    (void)fillCellNeighbours(mesh, [](int, int, int, int) { return false; });
+}
+
+void buildMeshTopology(MeshData& mesh) {
+    (void)buildMeshTopologyCancellable(mesh, {});
+}
+
+bool buildMeshTopologyCancellable(MeshData& mesh, const std::function<bool(int)>& progress) {
+    const int nt = mesh.n_triangles();
+    const auto cancelled = [&](int value) { return progress && progress(value); };
+    const auto report = [&](int start, int width, int cell, int count) {
+        if (!progress)
+            return false;
+        const int stride = std::max(1, count / 100);
+        if ((cell + 1) % stride != 0 && cell + 1 != count)
+            return false;
+        const int pct = count > 0 ? start + width * (cell + 1) / count : start + width;
+        return cancelled(pct);
+    };
+    if (cancelled(0))
+        return false;
+
+    // The derived arrays are not allocated at parse (MeshData::resize_triangles);
+    // size them here. Every element is written below.
+    mesh.size_neighbours();
+    mesh.size_geometry();
+
+    // --- 1. Build edge-neighbour adjacency ---
+    if (!fillCellNeighbours(mesh, report))
+        return false;
 
     // --- 2. Compute cell geometry ---
 
@@ -227,22 +248,19 @@ bool buildMeshTopologyCancellable(MeshData& mesh, const std::function<bool(int)>
             int idx = MeshData::slot(t, e);
             if (e >= nv) {
                 // Padding slot: zero geometry, so a stray read is inert.
-                mesh.edge_mx[idx] = mesh.edge_my[idx] = mesh.edge_mz[idx] = 0.0;
                 mesh.edge_length[idx] = 0.0;
                 mesh.edge_nx[idx] = mesh.edge_ny[idx] = 0.0;
-                mesh.edge_dist_c[idx] = 0.0;
                 continue;
             }
             int va, vb;
             mesh.cell_edge_vertices(t, e, va, vb);
 
-            double ax = mesh.vx[va], ay = mesh.vy[va], az = mesh.vz[va];
-            double bx = mesh.vx[vb], by = mesh.vy[vb], bz = mesh.vz[vb];
+            double ax = mesh.vx[va], ay = mesh.vy[va];
+            double bx = mesh.vx[vb], by = mesh.vy[vb];
 
-            // Edge midpoint
-            mesh.edge_mx[idx] = 0.5 * (ax + bx);
-            mesh.edge_my[idx] = 0.5 * (ay + by);
-            mesh.edge_mz[idx] = 0.5 * (az + bz);
+            // Edge midpoint (MeshData::edge_mx / edge_my give the same values on demand)
+            const double mid_x = 0.5 * (ax + bx);
+            const double mid_y = 0.5 * (ay + by);
 
             // Edge length (planimetric)
             double dx = bx - ax;
@@ -255,8 +273,8 @@ bool buildMeshTopologyCancellable(MeshData& mesh, const std::function<bool(int)>
             double ny = -dx;
 
             // Ensure outward: dot product with (midpoint - centroid) should be positive
-            double to_mid_x = mesh.edge_mx[idx] - cx;
-            double to_mid_y = mesh.edge_my[idx] - cy;
+            double to_mid_x = mid_x - cx;
+            double to_mid_y = mid_y - cy;
             if (nx * to_mid_x + ny * to_mid_y < 0.0) {
                 nx = -nx;
                 ny = -ny;
@@ -271,8 +289,8 @@ bool buildMeshTopologyCancellable(MeshData& mesh, const std::function<bool(int)>
                 mesh.edge_nx[idx] = 0.0;
                 mesh.edge_ny[idx] = 0.0;
             }
-            // Centroid → edge normal distance (the ghost-cell arm).
-            mesh.edge_dist_c[idx] = to_mid_x * mesh.edge_nx[idx] + to_mid_y * mesh.edge_ny[idx];
+            // The centroid → edge normal distance (the ghost-cell arm) is
+            // MeshData::edge_dist_c(): to_mid · n over these same values.
         }
         if (report(65, 35, t, nt))
             return false;
@@ -414,28 +432,21 @@ inline void recomputeCellZ(MeshData& mesh, int t) {
         const double z2 = mesh.vz[v2];
 
         mesh.tri_cz[t] = (z0 + z1 + z2) / 3.0;
-
-        // Edge e (0..2) is opposite vertex e; its endpoints are the other two
-        // vertices of the triangle (same convention as cell_edge_vertices).
-        mesh.edge_mz[MeshData::slot(t, 0)] = 0.5 * (z1 + z2);
-        mesh.edge_mz[MeshData::slot(t, 1)] = 0.5 * (z2 + z0);
-        mesh.edge_mz[MeshData::slot(t, 2)] = 0.5 * (z0 + z1);
         return;
     }
     double zsum = 0.0;
     for (int k = 0; k < nv; ++k)
         zsum += mesh.vz[mesh.cell_vertex(t, k)];
     mesh.tri_cz[t] = zsum / static_cast<double>(nv);
-    for (int e = 0; e < nv; ++e) {
-        int va, vb;
-        mesh.cell_edge_vertices(t, e, va, vb);
-        mesh.edge_mz[MeshData::slot(t, e)] = 0.5 * (mesh.vz[va] + mesh.vz[vb]);
-    }
     computeQuadVfr(mesh, t);
 }
 } // namespace
 
 void recomputeVertexZDependents(MeshData& mesh, int vidx) {
+    // Before buildMeshTopology there are no derived Z arrays to update; the
+    // build computes them from vz.
+    if (!mesh.geometry_built())
+        return;
     const int nt = mesh.n_triangles();
     for (int t = 0; t < nt; ++t) {
         const int nv = mesh.cell_vertex_count(t);
@@ -449,6 +460,8 @@ void recomputeVertexZDependents(MeshData& mesh, int vidx) {
 }
 
 void recomputeAllZDependents(MeshData& mesh) {
+    if (!mesh.geometry_built()) // as recomputeVertexZDependents
+        return;
     const int nt = mesh.n_triangles();
     for (int t = 0; t < nt; ++t) {
         // Identical body to recomputeVertexZDependents above, minus the

@@ -76,6 +76,7 @@
 
 #ifndef OPENSWMM_QUALITY_LARD_RWPT_DISPERSION_HPP
 #define OPENSWMM_QUALITY_LARD_RWPT_DISPERSION_HPP
+#include "../../core/Constants.hpp"
 #include "../../core/CompletedSourceArchive.hpp"
 
 #include <algorithm>
@@ -333,7 +334,7 @@ public:
         // Friction: Manning S_f at the link's own n → u*. Regime by Re.
         const double sf = (n_manning * ubar) * (n_manning * ubar) /
                           (2.208 * std::pow(std::max(rh, 1.0e-3), 4.0 / 3.0));
-        const double ustar = std::sqrt(32.174 * std::max(rh, 1.0e-3) * sf);
+        const double ustar = std::sqrt(constants::GRAVITY * std::max(rh, 1.0e-3) * sf);
         const bool turbulent = (ubar * 4.0 * rh / kNuWater) >= kReTurb;
 
         // Segment boundaries in volume coordinates, front → back.
@@ -408,7 +409,7 @@ public:
                 const int stepdir = (j_to > j_from) ? 1 : -1;
                 while (j != j_to) {
                     const int jn = j + stepdir;
-                    // Quantum = upwind conc x the PENETRATION past this
+                    // Quantum = concentration difference x the PENETRATION past this
                     // boundary (capped at the particle's own water, V/N).
                     // A fixed V/N quantum let random-walk RE-crossings each
                     // move a full share while the limiter zeroed the
@@ -419,7 +420,8 @@ public:
                     const double bnd = bounds_[static_cast<std::size_t>(std::max(j, jn))];
                     const double pen = std::min(std::abs(z - bnd), vshare);
                     for (int s = 0; s < ns; ++s)
-                        delta[static_cast<std::size_t>(s)] = segs.seg_conc(l, j, s) * pen;
+                        delta[static_cast<std::size_t>(s)] =
+                            std::max(0.0, segs.seg_conc(l, j, s) - segs.seg_conc(l, jn, s)) * pen;
                     exchange(segs, l, j, jn, delta.data(), ns);
                     j = jn;
                 }
@@ -481,7 +483,10 @@ private:
                 continue;
             const double cj = segs.seg_conc(l, j, s);
             const double cn = segs.seg_conc(l, jn, s);
-            const double take = std::min({delta[s], cj * vj, std::max(0.0, (cj - cn)) * vn});
+            // Equalization is the maximum transfer that cannot reverse
+            // the gradient. This also works for signed temperature rows.
+            const double equalize = std::max(0.0, cj - cn) * vj * vn / (vj + vn);
+            const double take = std::min(delta[s], equalize);
             if (take <= 0.0)
                 continue;
             segs.set_seg_conc(l, j, s, (cj * vj - take) / vj);

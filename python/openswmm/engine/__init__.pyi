@@ -37,6 +37,7 @@ from ._coupling import Coupling as Coupling, DomainSources as DomainSources, Run
 from ._solver import (
     Solver as Solver,
     abi_tag as abi_tag,
+    backend_info as backend_info,
     run as run,
     run_with_callback as run_with_callback,
 )
@@ -64,6 +65,8 @@ from ._exceptions import (
 from ._model import ModelBuilder as ModelBuilder
 from ._edit import (
     ConversionResult as ConversionResult,
+    TypeChange as TypeChange,
+    DeleteRecord as DeleteRecord,
     ImpactEntry as ImpactEntry,
     ModelEditor as ModelEditor,
 )
@@ -85,6 +88,9 @@ from ._gages import Gages as Gages
 # Simulation state & I/O
 # =============================================================================
 from ._hotstart import HotStart as HotStart
+from ._hotstart import RestartSettings as RestartSettings
+from ._hotstart import inspect_restart_file as inspect_restart_file
+from ._hotstart import probe_restart_file as probe_restart_file
 from ._massbalance import MassBalance as MassBalance
 from ._statistics import Statistics as Statistics
 from ._output_reader import OutputReader as OutputReader
@@ -175,6 +181,7 @@ from ._enums import (
     BuildupFunc as BuildupFunc,
     ConcentrationUnits as ConcentrationUnits,
     LidType as LidType,
+    LidExtraField as LidExtraField,
     WashoffFunc as WashoffFunc,
     # Transport processes — heat, water age, reactions
     HeatFluxModule as HeatFluxModule,
@@ -230,7 +237,7 @@ __all__: list[str]
 
 # Native climate, transport, writer and unit-system selectors.
 from ._enums import (
-    Heat2DValue as Heat2DValue, EvapPreviewStatus as EvapPreviewStatus, EvapType as EvapType, TempSource as TempSource, WindType as WindType, HumidityType as HumidityType, HumidityVar as HumidityVar, HeatElemKind as HeatElemKind, InpProfile as InpProfile, TransportDispersionMode as TransportDispersionMode, UnitSystem as UnitSystem
+    Heat2DValue as Heat2DValue, EvapPreviewStatus as EvapPreviewStatus, EvapType as EvapType, TempSource as TempSource, WindType as WindType, HumidityType as HumidityType, HumidityVar as HumidityVar, HeatElemKind as HeatElemKind, InpProfile as InpProfile, TransportDispersionMode as TransportDispersionMode, UnitSystem as UnitSystem, BackendSolver as BackendSolver
 )
 
 from ._transport import (Transport as Transport, ThreadInfo as ThreadInfo, EffectiveThreads as EffectiveThreads, TransportCell as TransportCell, TransportRow as TransportRow, ConduitDispersion as ConduitDispersion, transport_domain_name as transport_domain_name, transport_class_name as transport_class_name)
@@ -270,3 +277,18 @@ from ._enums import (
 )
 
 from ._lid_nodes import LidNodeLayer as LidNodeLayer, LidNodeLayerKind as LidNodeLayerKind, LidLayerTreatment as LidLayerTreatment
+
+from ._split import (
+    SplitParticipant as SplitParticipant, SplitFrame as SplitFrame,
+    MaterialSplitParticipant as MaterialSplitParticipant,
+)
+from ._passive_exchange import (
+    PassiveExchange as PassiveExchange, PassiveAmount as PassiveAmount,
+    PassiveStatus as PassiveStatus, PassivePool as PassivePool,
+    PassiveReceipt as PassiveReceipt, PassiveRow as PassiveRow, PassiveLeg as PassiveLeg,
+)
+from ._enums import SplitRole as SplitRole, SplitPhase as SplitPhase
+from ._statistics import (
+    ReportTable as ReportTable, SummaryColumn as SummaryColumn, SummaryRow as SummaryRow,
+)
+from ._enums import SummaryTable as SummaryTable, SummaryObject as SummaryObject

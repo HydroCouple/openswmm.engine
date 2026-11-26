@@ -27,6 +27,7 @@
  */
 
 #include "PluginFactory.hpp"
+#include <openswmm_abi_tag.h>
 #include "BuiltinPluginInfos.hpp"
 
 // Slice RC.1 — GeoPackage is registered as an explicit built-in so it
@@ -342,6 +343,18 @@ IPluginComponentInfo* PluginFactory::load_library(const std::string& path,
         return nullptr;
     }
 
+    // Probe a C string before calling any C++ interface from the library.
+    using AbiFn = const char* (*)();
+    auto abi_fn = reinterpret_cast<AbiFn>(platform_sym(handle, "openswmm_plugin_abi_tag"));
+    const char* abi = abi_fn ? abi_fn() : nullptr;
+    if (!abi || std::strcmp(abi, OPENSWMM_ENGINE_ABI_TAG) != 0) {
+        if (warn_cb)
+            warn_cb("PluginFactory: incompatible or missing plugin ABI tag in '" + path +
+                    "'; rebuild the plugin against this engine SDK.");
+        platform_unload(handle);
+        return nullptr;
+    }
+
     IPluginComponentInfo* info = factory_fn();
     if (!info) {
         if (warn_cb) {
@@ -437,7 +450,8 @@ std::vector<PluginFactory::ComponentEntry> PluginFactory::discovered_components(
 // ============================================================================
 
 int PluginFactory::load_plugins(const std::vector<PluginSpec>& specs,
-                                std::function<void(const std::string&)> warn_cb, const SimulationContext* io) {
+                                std::function<void(const std::string&)> warn_cb,
+                                const SimulationContext* io) {
     int loaded = 0;
 
     for (const auto& spec : specs) {
@@ -491,12 +505,16 @@ int PluginFactory::initialize_all(SimulationContext& /*ctx*/) {
     auto initialize = [&](auto* plugin, const std::vector<std::string>& args) {
         const auto it = instance_info_.find(plugin);
         const int rc = plugin->initialize(args, it == instance_info_.end() ? nullptr : it->second);
-        if (rc != 0) last_err = rc;
+        if (rc != 0)
+            last_err = rc;
     };
     for (std::size_t i = 0; i < output_plugins_.size(); ++i)
-        initialize(output_plugins_[i], i < init_args_.size() ? init_args_[i] : std::vector<std::string>{});
-    for (auto* plugin : report_plugins_) initialize(plugin, instance_args_[plugin]);
-    for (auto* plugin : state_io_plugins_) initialize(plugin, instance_args_[plugin]);
+        initialize(output_plugins_[i],
+                   i < init_args_.size() ? init_args_[i] : std::vector<std::string>{});
+    for (auto* plugin : report_plugins_)
+        initialize(plugin, instance_args_[plugin]);
+    for (auto* plugin : state_io_plugins_)
+        initialize(plugin, instance_args_[plugin]);
     return last_err;
 }
 
@@ -621,16 +639,18 @@ int PluginFactory::write_summary_all(SimulationContext& ctx) {
 // ============================================================================
 
 void PluginFactory::add_output_plugin(IOutputPlugin* plugin, std::vector<std::string> args,
-                                       IPluginComponentInfo* info) {
-    if (info) instance_info_[plugin] = info;
+                                      IPluginComponentInfo* info) {
+    if (info)
+        instance_info_[plugin] = info;
     output_plugins_.push_back(plugin);
     init_args_.push_back(std::move(args));
 }
 
 void PluginFactory::add_report_plugin(IReportPlugin* plugin, std::vector<std::string> args,
-                                       IPluginComponentInfo* info) {
+                                      IPluginComponentInfo* info) {
     instance_args_[plugin] = std::move(args);
-    if (info) instance_info_[plugin] = info;
+    if (info)
+        instance_info_[plugin] = info;
     report_plugins_.push_back(plugin);
 }
 

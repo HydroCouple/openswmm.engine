@@ -89,7 +89,8 @@ TEST(ProcessPerf, NestedTimersBookSelfTimeAndCountCalls) {
         {
             perf::ProcessTimer child(perf::ProcessPhase::gw_cells);
             perf::SigmaEvaluations firing;
-            for (int i = 0; i < 40; ++i) firing.evaluate();
+            for (int i = 0; i < 40; ++i)
+                firing.evaluate();
         }
     }
     const double wall = perf::since(start);
@@ -121,14 +122,49 @@ TEST(ProcessPerf, ParallelScopesAndExceptionExitRetainCounts) {
                 perf::count(perf::ProcessCounter::water_trial_copies);
             }
         });
-    for (auto& thread : threads) thread.join();
+    for (auto& thread : threads)
+        thread.join();
     EXPECT_EQ(perf::process_calls[std::size_t(perf::ProcessPhase::surface_species)].load(), 8000);
     EXPECT_EQ(perf::value(perf::ProcessCounter::water_trial_copies), 8000);
     try {
         perf::ProcessTimer timer(perf::ProcessPhase::gw_cells);
         throw 1;
-    } catch (int) {}
+    } catch (int) {
+    }
     EXPECT_EQ(perf::process_calls[std::size_t(perf::ProcessPhase::gw_cells)].load(), 1);
+}
+
+TEST(ProcessPerf, PerItemScopesAreExactAfterAFold) {
+    if (!perf::enabled())
+        GTEST_SKIP() << "run with OPENSWMM_PERF=1";
+    perf::reset_process();
+    const auto phase = std::size_t(perf::ProcessPhase::surface_species_cells);
+    // Scopes on this thread stay in its own block until a fold.
+    for (int i = 0; i < 500; ++i)
+        perf::ProcessTimer timer(perf::ProcessPhase::surface_species_cells,
+                                 perf::ProcessTimer::PerItem{});
+    EXPECT_EQ(perf::process_calls[phase].load(), 0);
+    // A thread that ends folds its block without being asked.
+    std::vector<std::thread> threads;
+    for (int worker = 0; worker < 8; ++worker)
+        threads.emplace_back([] {
+            for (int i = 0; i < 1000; ++i)
+                perf::ProcessTimer timer(perf::ProcessPhase::surface_species_cells,
+                                         perf::ProcessTimer::PerItem{});
+        });
+    for (auto& thread : threads)
+        thread.join();
+    EXPECT_EQ(perf::process_calls[phase].load(), 8000);
+    perf::fold_thread_process_totals();
+    EXPECT_EQ(perf::process_calls[phase].load(), 8500);
+    EXPECT_GE(perf::process_seconds[phase].load(), 0);
+    // Clearing the totals also clears what the threads still hold.
+    for (int i = 0; i < 10; ++i)
+        perf::ProcessTimer timer(perf::ProcessPhase::surface_species_cells,
+                                 perf::ProcessTimer::PerItem{});
+    perf::reset_process();
+    perf::fold_thread_process_totals();
+    EXPECT_EQ(perf::process_calls[phase].load(), 0);
 }
 
 TEST(ProcessPerf, DisabledProfilingDoesNotAccumulate) {
@@ -204,9 +240,11 @@ TEST(ProcessPerf, SimultaneousRegistrationsInvalidateOneCohort) {
     std::vector<std::thread> threads;
     for (int i = 0; i < 8; ++i)
         threads.emplace_back([&, i] { perf::begin_process_model(&models[i]); });
-    for (auto& thread : threads) thread.join();
+    for (auto& thread : threads)
+        thread.join();
     EXPECT_FALSE(perf::process_attribution_valid.load());
-    for (auto& model : models) perf::end_process_model(&model, false);
+    for (auto& model : models)
+        perf::end_process_model(&model, false);
     perf::begin_process_model(&models[0]);
     EXPECT_TRUE(perf::process_attribution_valid.load());
     perf::end_process_model(&models[0], false);

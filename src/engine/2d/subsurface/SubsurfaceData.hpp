@@ -143,11 +143,24 @@ struct GwOptions {
     bool independent_clock = false;
     bool binds_surface_dt = false;             // SHARED always includes groundwater stability
     double base_step = 1.0, max_step = 3600.0; // seconds
+    /// False for `GW_BASE_STEP AUTO` (the default): the solver chooses
+    /// kNodeBaseStep when a node bed exchanges with the aquifer and
+    /// kDefaultBaseStep otherwise. The authored value is kept here; the
+    /// solver's own copy holds the resolved one.
+    bool base_step_set = false;
+    static constexpr double kDefaultBaseStep = 1.0; ///< s, AUTO without node exchange
+    static constexpr double kNodeBaseStep = 0.125;  ///< s, AUTO with an exchanging node bed
     double budget_fraction = 0.5, head_tolerance = 0.05;
     SoilChar soil_char = SoilChar::RUSSO;
     GwClosure closure = GwClosure::AUTO;
-    int m_layers = 8;               ///< σ layers under closure B (global default)
-    bool capillary_diff = false;    ///< closure B optional diffusive term (D-N3: OFF)
+    int m_layers = 8; ///< σ layers under closure B (global default)
+    /// Closure B: the implicit capillary (Darcy) column, default since 2026-11-19 (S2); NO keeps
+    /// the explicit gravity-only (kinematic) column.
+    bool capillary_diff = true;
+    /// F-5: cap aquifer faces by one ratio per donor (order-independent, parallel face loop)
+    /// instead of sequentially against the water earlier faces left. Default since 2026-11-19;
+    /// GW_FACE_CAP SEQUENTIAL restores the order-dependent rule.
+    bool face_cap_ratio = true;
     double c_gw = 0.5;              ///< saturated stability safety factor
     double c_col = 0.9;             ///< column stability safety factor
     bool force_closed_form = false; ///< suppress the αL ≥ 5 auto-override
@@ -244,6 +257,12 @@ struct SubsurfaceState {
     std::vector<double> q0_last;    ///< recharge (m/s), + down, − capillary rise
     std::vector<double> qnode_last; ///< node exchange (m³/s), + into the pipe
     std::vector<double> qlat_last;  ///< net lateral Darcy into the cell (m³/s)
+    /// Darcy specific discharge (m/s): x/y of the cell reconstruction
+    /// Σ_f outflow_f·(m⃗_f − c⃗) / (A·hg0) over the face volumes of the last firing
+    /// (held): gathered interior faces plus applied HEAD/FLOW and boundary-head
+    /// edges. Zero when hg0 < 1 cm. Display diagnostic; not checkpointed, so it
+    /// reads zero after a restart until the cell fires again.
+    std::vector<double> qx_last, qy_last;
     std::vector<double> qdeep_last; ///< deep loss (m/s)
     std::vector<double> qet_last;   ///< subsurface ET (m/s, ≥ 0 out)
     std::vector<double> dunne_last; ///< saturation-excess to the surface (m³/s)

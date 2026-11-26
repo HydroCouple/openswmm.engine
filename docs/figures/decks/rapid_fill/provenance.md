@@ -6,7 +6,7 @@
 | Copied from | `studies/mixed_flow_closures/decks/e2_rapid_fill_2006.inp` (untracked study folder), 2026-09-20 |
 | Study plan | `plans/MIXED_FLOW_CLOSURES_TPA_UF_PLAN_2026-08-29.md`, experiment e2 (2006 parameterization) |
 | Used by | the Application Manual's filling-pipe chapter; figures `workflow_ch2_rapid_fill_pressure_9p9`, `workflow_ch2_rapid_fill_front` |
-| Changed on copy | nothing: byte-identical to the study deck |
+| Changed on copy | nothing at the time. 2026-11-25: `REPORT_STEP` respelled as the fractional clock `0:00:00.05` (the engine reads a bare decimal token as hours since 63b59b41; the old spelling gave a 3-minute report step and a one-frame `.out`). The rebuilt study deck additionally runs 60 s instead of 5 min. |
 
 ## The experiment
 
@@ -30,9 +30,14 @@ the solution — so the deck doubles as a virtual-junction composition check.
 | `e2_velocity_9p9.csv` | velocity, m/s | x = 9.9 m (link `C2`) |
 | `e2_surgetank_level.csv` | water level, m | surge tank (node `ST`) |
 
-All three were digitised from the figures of the published paper at native
-raster resolution; each file's header records the figure, the extraction and
-any datum shift applied. The pressure series is gauge head at the transducer:
+The file headers identify different publications: `e2_pressure_9p9.csv` cites
+Vasconcelos et al. (2006), Fig. 3; `e2_velocity_9p9.csv` and
+`e2_surgetank_level.csv` cite Pinto et al. (2025), Figs. 6–7. They describe
+digitisation at native raster resolution and record extraction/datum details.
+The 2006 deck and the later study parameterization must be distinguished when
+scoring these traces. Cross-publication equivalence, time alignment and raster
+uncertainty have not been established.
+The pressure series is gauge head at the transducer:
 the paper plots head *variation*, and the initial water level of 0.073 m has
 been added back.
 

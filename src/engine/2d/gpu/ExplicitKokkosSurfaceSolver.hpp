@@ -59,9 +59,23 @@
 
 #include "../solver/ISurfaceSolver.hpp"
 #include "../solver/InertialEdges.hpp"
+#include "../../data/ReactionTokens.hpp"
 #include "KokkosTypes.hpp"
 #include "KokkosPerfCounters.hpp"
 
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+#include "metal/FaceClient.hpp"
+#include <memory>
+#endif
+
+namespace openswmm::twoD::gpu {
+
+struct CellClosure; // device copy of the volume/free-surface closure inputs (defined in the .cpp)
+struct SpeciesRows; // device transport rows and their kernels (KokkosSpeciesKernels.hpp)
+} // namespace openswmm::twoD::gpu
+namespace openswmm {
+struct ReactionData;
+}
 namespace openswmm::twoD::gpu {
 
 class ExplicitKokkosSurfaceSolver final : public ISurfaceSolver {
@@ -72,7 +86,13 @@ public:
      * initialize(). Default counters/flags do not prove runtime availability or allocate mesh
      * state.
      */
-    ExplicitKokkosSurfaceSolver() = default;
+    explicit ExplicitKokkosSurfaceSolver(bool metal = false)
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+        : metal_requested_(metal)
+#endif
+    {
+        (void)metal;
+    }
     /**
      * @brief Retire optional telemetry through finalize() then release owned Kokkos view
      * handles.
@@ -133,13 +153,36 @@ public:
      * @brief Upload authoritative host volumes while retaining device momentum.
      * @param[in] t0 Retained interface time, ignored by this implementation.
      * @note If initialized, uploads authoritative host volumes while preserving
-     * interior/boundary momentum and side accumulators, reconstructs device head/depth and
-     * forces an active-set/tier rebuild on the next advance. Does not immediately copy
-     * reconstructed fields back or reset producer ledgers/cumulative counters. Requires
-     * compatible shapes, initialized Kokkos and exclusive solver/host access; copy/kernel
-     * failures are not rolled back.
+     * interior/boundary momentum and side accumulators, reconstructs head/depth on the device
+     * and the host, and rebuilds the active set and tiers at the next advance, as the CPU
+     * marcher does. Does not reset producer ledgers/cumulative counters. Requires compatible
+     * shapes, initialized Kokkos and exclusive solver/host access; copy/kernel failures are not
+     * rolled back.
      */
     void resyncFromVolumes(double t0) override;
+    /**
+     * @brief Upload host volume edits that touch only pinned cells, keeping the active set.
+     * @param[in] t0 Retained interface time, ignored by this implementation.
+     * @note As resyncFromVolumes() without the rebuild: the router's outfall transfers land in
+     * cells pinned by pinExternalSourceCells(), which are always active on tier zero, and a
+     * rebuild after every transfer would change the step schedule the CPU marcher takes.
+     */
+    void syncPinnedVolumes(double t0) override;
+    /**
+     * @brief Publish FULL_SWE cell velocity from the momentum of the last publication.
+     * @return True under FULL_SWE after writing state.face_vx/face_vy; false otherwise.
+     * @note Host arithmetic on the momentum copied back at the last publication and the
+     * state's current depth, as ExplicitInertialSolver::publishMomentumVelocity.
+     */
+    bool publishMomentumVelocity() override;
+    /**
+     * @brief Keep cells that receive external transfers (outfalls) active on tier zero.
+     * @param[in] cells Valid zero-based surface cells; duplicates are harmless.
+     * @throws std::out_of_range A cell outside the mesh; no pin is written then.
+     * @note If initialized, sets the device pin flags and forces an active-set/tier rebuild on
+     * the next advance, matching ExplicitInertialSolver::pinExternalSourceCells.
+     */
+    void pinExternalSourceCells(const std::vector<int>& cells) override;
     /**
      * @brief Write optional telemetry and retire the marcher activation flag.
      * @note If initialized, dumps performance counters and optionally overwrites the configured
@@ -176,6 +219,11 @@ public:
         return exch_host_;
     }
     /**
+     * @brief Span of the advance whose exchange last_coupling_exchange() holds.
+     * @return Seconds, set when the exchange is copied back at publication; zero before.
+     */
+    double last_coupling_interval() const noexcept override { return exch_span_; }
+    /**
      * @brief Snapshot accumulated Kokkos marcher work and active-tier telemetry.
      * @return Value snapshot of cumulative substeps/face work, last duration, telemetry-sample
      * active fraction statistics and stored tier occupancy. Not a live device query; mean
@@ -192,13 +240,17 @@ public:
     bool is_initialized() const noexcept override { return initialized_; }
 
 private:
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    bool metal_requested_;
+    std::unique_ptr<metal::SurfaceClient> metal_swe_;
+    std::unique_ptr<metal::FaceClient> metal_faces_;
+#endif
     friend struct ExplicitKokkosSurfaceSolverTestAccess;
     kperf::Counters perf_counters_;
     // Host-side handles (owned by SurfaceRouter2D; outlive the solver).
     MeshData* mesh_ = nullptr;
     SurfaceStateData* state_ = nullptr;
     SolverOptions2D* opts_ = nullptr;
-    void refreshConveyance(); ///< Upload changed face factors and refresh LI cell discharge.
     InertialEdges edges_; ///< host CSR build; mirrored below
     DView d_conveyance_;  ///< mutable ψ, separate from immutable edge geometry
 
@@ -212,6 +264,41 @@ private:
     IView d_cL_, d_cR_, d_slotL_, d_slotR_, d_cell_ptr_, d_cell_edge_;
     DView d_xi_, d_inv_dx_, d_zface_, d_ze_lo_, d_ze_hi_, d_nx_, d_ny_, d_mx_, d_my_;
     DView d_n2_, d_sign_, d_lchar_;
+    DView d_n_face_; ///< ½(n_L+n_R) per face (DIFFUSIVE_WAVE)
+    // Mixed meshes: vertex count per cell, the quad two-plane closure tables (six elevations
+    // and two sub-triangle areas per cell) and the centroid-to-edge distance per slot. The
+    // last three are empty on an all-triangle mesh.
+    IView d_nv_;
+    DView d_quad_z_, d_quad_a_, d_slot_dist_;
+    // FULL_SWE: momentum side accumulators (m⁴/s), the positivity length, per-slot outward
+    // normals, WALL slots per cell (CSR), the halo's outer ring and per-boundary conveyance.
+    DView d_fmxL_, d_fmxR_, d_fmyL_, d_fmyR_;
+    DView d_lpos_, d_slot_nx_, d_slot_ny_, d_bc_conv_;
+    IView d_wall_ptr_, d_wall_slot_, d_frontier_;
+    // FULL_SWE second order: limited gradients (eta and depth share d_gex_/d_gey_, depth in the
+    // second half), per-vertex velocity bounds, CSR arms, slot midpoints, and the state the
+    // two-stage step blends with.
+    DView d_gex_, d_gey_, d_gux_, d_guy_, d_gvx_, d_gvy_, d_vbounds_;
+    DView d_arm_x_, d_arm_y_, d_slot_mx_, d_slot_my_;
+    DView d_rk_v0_, d_rk_qx0_, d_rk_qy0_, d_rk_inf0_, d_rk_cpl0_, d_rk_evap0_;
+    DView d_rk_bc_accum0_, d_rk_bc_in0_, d_rk_bc_out0_, d_rk_bc_req0_;
+    /// Junction rates a second-order stage evaluated at its starting state (one per point).
+    DView d_rk_exq_;
+    /// Node draw of the step so far, accumulated at half weight per stage.
+    DView d_rk_drawn_half_;
+    bool rk_exchange_stage_ = false;
+    // Optional momentum physics (Coriolis, turbulence, wall drag). Stress work arrays, the
+    // least-squares stencil of each cell (five entries), the cells whose stencil must be
+    // borrowed from a neighbor, each cell's edges in ascending edge order, the wall-drag slots
+    // grouped by cell, and the state held for the boundary edges of one cell firing.
+    DView d_ph_rx_, d_ph_ry_, d_ph_sx_, d_ph_sy_, d_ph_tx_, d_ph_ty_, d_ph_x0_, d_ph_y0_;
+    DView d_ph_oldx_, d_ph_oldy_, d_ph_visc_, d_ph_bx_, d_ph_by_, d_ph_term_, d_ph_walld_;
+    DView d_ph_etx_, d_ph_ety_, d_ph_ebx_, d_ph_eby_, d_ph_stgx_, d_ph_stgy_;
+    IView d_ph_conn_, d_ph_stid_, d_ph_stn_, d_ph_single_, d_ph_sedge_;
+    IView d_wd_slot_, d_wd_group_;
+    DView d_wd_cw_, d_wd_removed_;
+    DView d_held_vol_, d_held_qx_, d_held_qy_;
+    DView d_dw_slope_; ///< largest face |Δη|/Δx per cell (DIFFUSIVE_WAVE step bound)
 
     // ---- device state -----------------------------------------------------
     DView d_volume_, d_head_, d_depth_;
@@ -254,6 +341,9 @@ private:
     DView d_bc_q_; ///< prognostic boundary-edge discharge (m²/s, inflow-
                    ///< positive) — mirrors ExplicitInertialSolver::bc_q_
     std::vector<int> bc_cell_host_, bc_slot_host_;
+    IView d_bc_run_ptr_; ///< CSR over boundary entries: one run per boundary cell
+    int n_bc_runs_ = 0;
+    int bc_run_max_ = 0; ///< longest run (OPENSWMM_PERF report)
 
     // Live junction exchange (windowless coupling).
     IView d_cp_cell_, d_cp_vertex_, d_cp_node_;
@@ -262,11 +352,44 @@ private:
     // coefficients {c_w, c_sw, c_oi, c_oo, h_eps}; COUPLING_HEAD cell runs.
     IView d_cp_law_, d_cp_head_b_, d_cp_head_e_, d_head_cells_, d_cp_eq_;
     DView d_cp_geo_, d_cp_coef_;
+    /// Independent exchange-point groups (CSR): points sharing a cell or a
+    /// node stay in one group, in ascending point order.
+    IView d_cp_group_ptr_, d_cp_group_item_;
+    int n_cp_groups_ = 0;
+    int cp_group_max_ = 0;   ///< largest group (OPENSWMM_PERF report)
     DView d_node_pond_area_; ///< COUPLING_EQUALIZE 1D area per node (m²)
     DView d_exch_, d_node_drawn_;
     DView d_node_head_, d_node_depth_, d_node_volume_;
     DView d_node_invert_, d_node_fulldepth_;
     std::vector<double> exch_host_;
+    double exch_span_ = 0.0; ///< advance span exch_host_ covers (s)
+
+    // ---- transport rows (species, age, temperature) -------------------------
+    // Empty for a water-only model. Layouts follow SurfaceTransportState: cell mass is
+    // [row * nt + cell], face accumulators [face * ns + row], per-entry arrays [entry * ns + row].
+    bool species_ = false; ///< the model carries transport rows
+    int ns_ = 0;           ///< rows carried
+    DView d_cmass_, d_saccL_, d_saccR_, d_rain_conc_, d_csrc_, d_runoff_;
+    DView d_species_ledger_; ///< per-cell rain, coupling and infiltration mass since publication
+    DView d_species_ledger_runs_; ///< d_species_ledger_ summed over runs of cells
+    IView d_binds_;               ///< per-face dispersion limiter binds since publication
+    DView d_bc_conc_, d_bc_gain_, d_bc_loss_, d_bc_req_mass_, d_bc_app_mass_;
+    DView d_exch_mass_, d_exch_spill_, d_cp_gain_, d_node_conc_;
+    bool has_csrc_ = false, has_runoff_ = false, has_node_conc_ = false;
+    // What the two-stage step blends the rows and their totals with.
+    DView d_rk_cmass0_, d_rk_runoff0_, d_rk_exm0_, d_rk_exs0_, d_rk_led0_;
+    DView d_rk_bcg0_, d_rk_bcl0_, d_rk_bcrm0_, d_rk_bcam0_, d_rk_cpg0_;
+    std::vector<double> species_host_; ///< drain scratch
+
+    // The reaction stage on the device (SurfaceReactionStage): the compiled reaction system
+    // as device arrays, decided once, plus per-cell results the host folds.
+    bool rx_checked_ = false; ///< the reaction system was examined
+    bool rx_device_ = false;  ///< it is within the device subset and uploaded
+    Kokkos::View<RxToken*, MemSpace> d_rx_pool_;
+    Kokkos::View<RxExprSpan*, MemSpace> d_rx_term_, d_rx_expr_;
+    Kokkos::View<unsigned char*, MemSpace> d_rx_needed_;
+    IView d_rx_rate_, d_rx_formula_, d_rx_status_;
+    DView d_rx_atol_, d_rx_rtol_, d_rx_coef_, d_rx_decay_, d_rx_removed_;
 
     // ---- host mirrors / control -------------------------------------------
     std::array<int, 9> tier_off_{};  ///< cells_compact_ segment offsets
@@ -275,6 +398,21 @@ private:
     double dt0_ = 0.0;
     int K_ = 1;
     bool have_perot_ = false;
+    bool diffusive_ = false;    ///< MOMENTUM_EQUATION DIFFUSIVE_WAVE
+    bool has_quads_ = false;    ///< the mesh holds at least one quadrilateral cell
+    bool swe_ = false;          ///< MOMENTUM_EQUATION FULL_SWE
+    bool second_order_ = false; ///< RECONSTRUCTION_ORDER 2 (MUSCL faces, SSP-RK2 step)
+    bool physics_ = false;      ///< Coriolis, turbulence or wall drag is enabled
+    int n_wall_drag_ = 0, n_wall_groups_ = 0;
+    double wall_drag_energy_ = 0.0; ///< kinetic energy removed by wall drag, per unit density
+    double ph_last_limit_ = 0.0;    ///< last diffusion step bound, seconds
+    unsigned long long ph_substeps_ = 0, ph_retries_ = 0;
+    bool muscl_ = false;         ///< second order with the MUSCL reconstruction enabled
+    bool front_rebuild_ = false; ///< widened halo and breach-triggered rebuild
+    bool front_breach_ = false;  ///< a wetting front reached the halo's outer ring
+    double h_on_front_ = 0.0;    ///< activation depth the breach test uses, m
+    std::vector<double> qcx_host_, qcy_host_; ///< FULL_SWE cell momentum at publication
+    std::vector<double> bc_conv_host_;        ///< per-boundary edge conveyance
     double t_last_sync_ = 0.0;
     int cycles_since_rebuild_ = 1000;
     double last_dt_ = 0.0;
@@ -287,6 +425,7 @@ private:
 
     // ---- internals (public for nvcc extended-lambda access) ----------------
 public:
+    void refreshConveyance(); ///< Upload changed face factors and refresh LI cell discharge.
     /**
      * @brief Launch reconstruction of every device cell head/depth from canonical device volume.
      * @note Uses prepared triangle geometry and selected FLAT/VFR closure. Changes only device
@@ -359,6 +498,132 @@ public:
      */
     void fireFaces(int tier, double dt_f, bool global_step = false);
     /**
+     * @brief DIFFUSIVE_WAVE face kernel: Manning quasi-steady discharge with the positivity share.
+     * @param[in] lo First index into the compact edge list.
+     * @param[in] hi One past the last index into the compact edge list.
+     * @param[in] dt_f Finite positive face step, seconds.
+     * @param[in] global_step True for a tail step, where every face fires once.
+     * @note Mirrors ExplicitInertialSolver::fireFacesDiffusive face for face; each face writes
+     * only its own discharge and side accumulators. Called by fireFaces().
+     */
+    void fireFacesDiffusive(int lo, int hi, double dt_f, bool global_step);
+    /**
+     * @brief Bundle the views and flags of the cell volume/free-surface closure for a kernel.
+     * @return A device-copyable value; capture it by value in a kernel lambda.
+     */
+    CellClosure closure() const;
+    /**
+     * @brief Bundle the transport-row views and constants for a kernel.
+     * @return A device-copyable value; capture it by value in a kernel lambda. Its views are
+     * empty for a water-only model.
+     */
+    SpeciesRows speciesRows() const;
+    /**
+     * @brief Upload the transport rows and their source concentrations for one advance.
+     * @throws std::runtime_error Surface heat exchange or a live passive exchange is attached;
+     * both need the CPU marcher.
+     * @note Uploads cell mass (the host edits it between advances: aging, reactions, washoff),
+     * rain, coupling, boundary and node concentrations and the runoff volumes, and zeroes the
+     * per-advance exchange totals. No-op for a water-only model.
+     */
+    void pushSpecies();
+    /**
+     * @brief Copy the transport rows back and fold their per-slot totals into the host ledgers.
+     * @note Cell mass, runoff volume and the per-point exchange totals are copied; rainfall,
+     * coupling and infiltration totals are summed on the device over fixed runs of cells
+     * (kSpeciesLedgerRun) and the run sums folded here in run order; boundary totals are folded
+     * in entry order. All are added to the cumulative ledgers; boundary receipts stay additive until the router drains
+     * them. No-op for a water-only model.
+     */
+    void publishSpecies();
+    /**
+     * @brief Run the stage the router requested for the end of this advance on the device rows:
+     * aging, first-order decay and, for a reaction system within the device subset, its
+     * reactions.
+     * @note Follows SurfaceRouter2D::applyAgingAndReactions and transport::reactArdStage cell
+     * for cell: wet cells react on concentrations and write mass back; the decayed mass is
+     * written per cell and summed on the host in cell order. Sets the stage's @c done flag, or
+     * leaves it false so the host runs the stage (a reaction system outside the subset). Dry
+     * cells are skipped, so a failure the host would report for a dry cell is not reported.
+     */
+    void runReactionStage();
+    /**
+     * @brief Examine the reaction system once and upload it when the device can integrate it.
+     * @param[in] rx Compiled reaction system whose species are the rows after the pollutants.
+     * @note Device subset: RATE and FORMULA species under the EUL or RK5 solver, within the
+     * kDeviceMax* sizes. Prints which side runs the reactions.
+     */
+    void buildReactionProgram(const ReactionData& rx);
+    /**
+     * @brief FULL_SWE face kernel: first-order Godunov flux with hydrostatic reconstruction.
+     * @param[in] lo First index into the compact edge list.
+     * @param[in] hi One past the last index into the compact edge list.
+     * @param[in] dt_f Finite positive face step, seconds.
+     * @param[in] global_step True for a tail step, where every face fires once.
+     * @throws std::runtime_error An active cell's pressure or momentum flux is not finite;
+     * nothing is booked.
+     * @note Mirrors ExplicitInertialSolver::fireFacesSwe face for face; each face writes only
+     * its own mass flux and its mass and momentum side accumulators. Called by fireFaces().
+     */
+    void fireFacesSwe(int lo, int hi, double dt_f, bool global_step);
+    /**
+     * @brief Limited gradients of free surface, velocity and depth for the active cells.
+     * @note Mirrors ExplicitInertialSolver::computeLimitedGradientsSwe: inverse-distance least
+     * squares over connected wet neighbors, Barth-Jespersen limiting at the faces, vertex bounds
+     * on the velocity and a positivity limit on the depth. Each cell writes only its own
+     * gradients.
+     */
+    void computeLimitedGradientsSwe();
+    /**
+     * @brief One SSP-RK2 (Heun) step of the whole active set: two global Euler stages, then the
+     * average with the beginning state.
+     * @param[in] dt Finite positive step, seconds.
+     * @note Mirrors the surface-only path of ExplicitInertialSolver::runRk2Step. Averages
+     * volume, momentum, the applied-source ledgers, boundary accumulators and exchange volumes,
+     * and counts two steps.
+     */
+    void runRk2Step(double dt);
+    /**
+     * @brief One globally stepped interval with the optional momentum physics split around it.
+     * @param[in] limit Largest admissible interval, seconds.
+     * @return The interval taken, at most @p limit.
+     * @throws std::runtime_error A coupled source owner is present, or no interval satisfies the
+     * wave CFL after the first physics half.
+     * @note Mirrors ExplicitInertialSolver::runMomentumStep.
+     */
+    double runMomentumStep(double limit);
+    /// Wall drag, half a rotation, turbulent mixing, half a rotation, wall drag over @p seconds.
+    void applyMomentumPhysics(double seconds);
+    /// Rotate every cell's momentum by @p angle radians (Coriolis).
+    void physicsRotate(double angle);
+    /// Quadratic wall drag over @p seconds; returns the kinetic energy removed per unit density.
+    double physicsWallDrag(double seconds);
+    /**
+     * @brief Eddy-viscosity stress divergence of a momentum field and its diffusion step bound.
+     * @param[in] qx X unit discharge per cell.
+     * @param[in] qy Y unit discharge per cell.
+     * @param[out] rx X momentum tendency per cell.
+     * @param[out] ry Y momentum tendency per cell.
+     * @param[in] cs Smagorinsky coefficient, or zero.
+     * @param[in] background Background eddy viscosity, m²/s.
+     * @param[in] depth_coefficient Depth mixing-length coefficient, or zero.
+     * @return Diffusion step bound, seconds (infinite when nothing mixes).
+     * @note Mirrors MomentumPhysics2D::evaluate, keeping its summation orders.
+     */
+    double physicsEvaluate(const DView& qx, const DView& qy, const DView& rx, const DView& ry,
+                           double cs, double background, double depth_coefficient);
+    /// Heun sub-steps of turbulent mixing over @p seconds (MomentumPhysics2D::advance).
+    void physicsAdvance(double cs, double seconds, double background, double depth_coefficient);
+    /// Kinetic energy per unit density of a momentum field, summed in cell order on the host.
+    double physicsEnergy(const DView& qx, const DView& qy);
+    /**
+     * @brief Refresh each active cell's largest face surface slope for the DIFFUSIVE_WAVE step
+     * bound.
+     * @note Mirrors ExplicitInertialSolver::refreshDiffusiveSlopes; inactive cells keep their
+     * previous value, which no reduction reads.
+     */
+    void refreshDiffusiveSlopes();
+    /**
      * @brief Fire one device cell tier or a global tail selection.
      * @param[in] tier Valid tier index [0,K_), called k in the definition; unchecked.
      * @param[in] dt_c Finite positive accepted firing duration s.
@@ -372,6 +637,14 @@ public:
      * fields remain unchanged until publication.
      */
     void fireCells(int tier, double dt_c, bool global_step = false);
+    /**
+     * @brief Junction exchange of one tier-0 pass, serial within a point group on device.
+     * @param[in] dt_c Finite positive duration s of the pass.
+     * @param[in] pass 0 evaluates the law on the current state and applies it; 1 only keeps
+     * each point's rate; 2 applies the kept rates and books half of what moves. A second-order
+     * stage runs pass 1 before its faces and pass 2 after its cells.
+     */
+    void fireExchange(double dt_c, int pass);
     /**
      * @brief Execute accepted binary local-time substeps using the current compact tier lists.
      * @param[in] dt0 Finite positive base duration s, already bounded by CFL.

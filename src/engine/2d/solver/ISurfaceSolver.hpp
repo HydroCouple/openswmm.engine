@@ -136,6 +136,46 @@ public:
     virtual void resyncFromVolumes(double t0) { reinitialize(t0); }
 
     /**
+     * @brief Take host edits to state.volume that touch only pinned cells.
+     *
+     * The router's outfall transfers edit the volume of cells pinned by
+     * pinExternalSourceCells(). Those cells are always active on tier zero, so the active set
+     * and tier ladder stay valid and are kept; resyncFromVolumes() would rebuild them and change
+     * the step schedule. The default suits a backend that reads state.volume directly.
+     *
+     * @param[in] t0 Finite elapsed simulation time, seconds.
+     * @note Requires initialized retained model arrays, exclusive solver access, and that every
+     * edited cell is pinned. A backend with its own copy of the volumes uploads them and
+     * refreshes head and depth. Backend errors may propagate.
+     */
+    virtual void syncPinnedVolumes(double t0) { (void)t0; }
+
+    /**
+     * @brief Publish the cell velocity of a momentum-carrying closure into state.face_vx/face_vy.
+     *
+     * FULL_SWE owns cell momentum, so its velocity is that momentum over the depth; a
+     * reconstruction from face mass fluxes would turn wetting-front transfers into spurious
+     * speeds. Other closures have no cell momentum and return false, and the caller
+     * reconstructs the velocity from the published edge fluxes.
+     *
+     * @return True when face_vx/face_vy were written.
+     * @note Requires initialized retained model arrays and exclusive solver access. Uses the
+     * state's current depth; does not advance or change solver state.
+     */
+    virtual bool publishMomentumVelocity() { return false; }
+
+    /**
+     * @brief Keep cells that receive external transfers (outfalls) active on tier zero.
+     *
+     * @param[in] cells Valid zero-based surface cells; duplicates are harmless.
+     * @note Call after initialize(). Pins persist for the run and force an active-set/tier
+     * rebuild on the next advance, so the transfers land in cells that always fire at the
+     * fastest cadence. The default is a no-op for backends without a local time-stepping ladder.
+     * Serialize with stepping.
+     */
+    virtual void pinExternalSourceCells(const std::vector<int>& cells) { (void)cells; }
+
+    /**
      * @brief Release all backend resources.
      *
      * @post Releases backend-owned buffers and invalidates initialization state; caller retains
@@ -179,6 +219,15 @@ public:
         static const std::vector<double> kEmpty;
         return kEmpty;
     }
+
+    /**
+     * @brief Duration of the completed advance that last_coupling_exchange() covers.
+     *
+     * @return Seconds; zero (the default) when no live exchange has been published, so callers
+     * turn the exchange volumes into rates only when this is positive.
+     * @note Read only between solver mutations.
+     */
+    virtual double last_coupling_interval() const noexcept { return 0.0; }
 
     /// Cumulative marcher statistics over the whole run — the throughput
     /// numbers the "2D Solver Statistics" report block reads.
