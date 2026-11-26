@@ -708,3 +708,35 @@ TEST(LinkPolygonRuntime, RoutingContinuesCleanlyAfterAFaceSectionChange) {
     EXPECT_GT(q1, 0.5) << "the 1 cfs inflow no longer reaches the downstream conduit";
     EXPECT_EQ(swmm_engine_end(r.e), 0);
 }
+
+// A POLYGON link evaluates only through its compiled boundary. The velocity
+// getter builds its own section, so it has to be handed that boundary too —
+// without it the area reads zero and the link reports no velocity at all.
+TEST(LinkPolygonRuntime, VelocityIsReadThroughTheCompiledBoundary) {
+    const std::string inp = writeModel("velocity", "FV");
+    FvRun r;
+    ASSERT_NO_FATAL_FAILURE(r.open(inp, "velocity"));
+    ASSERT_NO_FATAL_FAILURE(stepTo(r.e, 0.02));
+
+    std::vector<double> x, y;
+    circlePolyline(4.0, 32, x, y);
+    double displaced = 0.0;
+    ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(), static_cast<int>(x.size()),
+                                    /*CONSERVE_DEPTH=*/0, &displaced),
+              SWMM_OK);
+    ASSERT_NO_FATAL_FAILURE(stepTo(r.e, 0.06));
+
+    double q = 0.0, d = 0.0, v = 0.0;
+    ASSERT_EQ(swmm_link_get_flow(r.e, r.link, &q), SWMM_OK);
+    ASSERT_EQ(swmm_link_get_depth(r.e, r.link, &d), SWMM_OK);
+    ASSERT_EQ(swmm_link_get_velocity(r.e, r.link, &v), SWMM_OK);
+    ASSERT_GT(q, 0.0);
+    ASSERT_GT(d, 0.0);
+
+    // Area of the 4 ft circle at the published depth; the inscribed 32-gon is
+    // within 1% of it, so 3% separates a right answer from a zero-area one.
+    const double rad = 2.0;
+    const double th = 2.0 * std::acos(1.0 - d / rad);
+    const double area = 0.5 * rad * rad * (th - std::sin(th));
+    EXPECT_NEAR(v, q / area, 0.03 * q / area);
+}

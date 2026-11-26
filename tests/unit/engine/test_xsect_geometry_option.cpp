@@ -187,8 +187,7 @@ void readShapes(const std::string& mode, Full& circ, Full& fmain, Full& egg) {
 
 // Under EXACT a circle's full values must describe the circle the solver routes
 // through — and a FORCE_MAIN is that same circle, so its section factor is the
-// Manning A*R^(2/3), not LEGACY's Hazen-Williams A*R^0.63 (issue #166), and its
-// full flow equals a CIRCULAR pipe's of the same size.
+// Manning A*R^(2/3) and its full flow equals a CIRCULAR pipe's of the same size.
 TEST(XsectGeometryOption, ExactCirclesTakeTheirFullValuesFromTheCompiledCircle) {
     Full circ, fmain, egg;
     readShapes("EXACT", circ, fmain, egg);
@@ -212,7 +211,6 @@ TEST(XsectGeometryOption, ExactLeavesTabulatedShapesOnTheirLegacyTables) {
     EXPECT_EQ(eggE.s_full, eggL.s_full);
     EXPECT_EQ(eggE.a_half, eggL.a_half);
     EXPECT_EQ(eggE.a_at_full, eggL.a_at_full);
-    // and under LEGACY nothing changes: the force main keeps its LEGACY factor
-    EXPECT_GT(fmainL.s_full, circL.s_full * 1.04)
-        << "LEGACY must keep EPA's A*R^0.63 for FORCE_MAIN (5.2% high at 1 ft)";
+    // LEGACY gives a force main the circular pipe's section factor too (issue #166)
+    EXPECT_NEAR(fmainL.s_full, circL.s_full, 1e-12 * circL.s_full);
 }
