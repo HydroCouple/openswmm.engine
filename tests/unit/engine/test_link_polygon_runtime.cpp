@@ -32,6 +32,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -39,8 +40,12 @@
 #include <openswmm/engine/openswmm_links.h>
 
 // White-box: the face-section tests below read the solver's live mesh.
+#include <openswmm/engine/openswmm_hotstart.h>
+
+#include "core/HotStartManager.hpp"
 #include "core/SWMMEngine.hpp"
 #include "hydraulics/fv/NetworkMeshData.hpp"
+#include "transport/components/ReactionModule/ReactionGeometry.hpp"
 
 namespace fs = std::filesystem;
 
@@ -59,8 +64,10 @@ std::string outDir() {
 /// long enough that the pipes carry real water when the section is changed.
 /// @param hotstart_out  if non-empty, adds a `[FILES] SAVE HOTSTART` line so
 ///        the end-of-run save (and its geometry-change warning) can be tested.
+/// @param polygon_c0  declares C0 as a POLYGON tracing the same 4 ft circle
+///        (four quarter-arc bulges), so the section is compiled at input.
 std::string writeModel(const std::string& name, const char* routing,
-                       const std::string& hotstart_out = "") {
+                       const std::string& hotstart_out = "", bool polygon_c0 = false) {
     const std::string path = outDir() + "/" + name + ".inp";
     std::ofstream os(path);
     os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         " << routing
@@ -75,10 +82,19 @@ std::string writeModel(const std::string& name, const char* routing,
           "[CONDUITS]\n"
           "C0  J0  J1  200.0  0.013  0  0  0\n"
           "C1  J1  O1  200.0  0.013  0  0  0\n\n"
-          "[XSECTIONS]\n"
-          "C0  CIRCULAR  4.0  0  0  0  1\n"
-          "C1  CIRCULAR  4.0  0  0  0  1\n\n"
-          "[INFLOWS]\nJ0  FLOW  \"\"  FLOW  1.0  1.0  12.0\n\n"
+          "[XSECTIONS]\n";
+    if (polygon_c0)
+        os << "C0  POLYGON   1.0  0  0  0  1  PCIRC\n";
+    else
+        os << "C0  CIRCULAR  4.0  0  0  0  1\n";
+    os << "C1  CIRCULAR  4.0  0  0  0  1\n\n";
+    if (polygon_c0) {
+        const double b = std::tan(kPi / 8.0);
+        os.precision(17);
+        os << "[CURVES]\nPCIRC  XPOLYGON  2  0  " << b << "  0  2  " << b << "\n"
+           << "PCIRC  -2  0  " << b << "  0  -2  " << b << "\n\n";
+    }
+    os << "[INFLOWS]\nJ0  FLOW  \"\"  FLOW  1.0  1.0  12.0\n\n"
           "[TIMESERIES]\n\n[REPORT]\nINPUT  NO\nCONTROLS  NO\n";
     return path;
 }
@@ -739,4 +755,42 @@ TEST(LinkPolygonRuntime, VelocityIsReadThroughTheCompiledBoundary) {
     const double th = 2.0 * std::acos(1.0 - d / rad);
     const double area = 0.5 * rad * rad * (th - std::sin(th));
     EXPECT_NEAR(v, q / area, 0.03 * q / area);
+}
+
+TEST(LinkPolygonRuntime, ReactionWallAreaIsReadThroughTheCompiledBoundary) {
+    FvRun r;
+    ASSERT_NO_FATAL_FAILURE(r.open(writeModel("wall_area", "FV", "", true), "wall_area"));
+    const auto& c = static_cast<openswmm::SWMMEngine*>(r.e)->context();
+
+    // Full-pipe wall of a 4 ft circle, 200 ft long: circumference x length.
+    const double wall = openswmm::transport::reactionWallArea(c, true, r.link, true);
+    EXPECT_NEAR(wall, kPi * 4.0 * 200.0, 1e-3 * kPi * 4.0 * 200.0);
+}
+
+TEST(LinkPolygonRuntime, HotStartDerivesVolumeThroughTheCompiledBoundary) {
+    // Initialized, not started: a hot start is applied before the run begins.
+    const std::string inp = writeModel("hotstart_volume", "FV", "", true);
+    FvRun r;
+    r.e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(r.e, inp.c_str(), (outDir() + "/hotstart_volume.rpt").c_str(),
+                               (outDir() + "/hotstart_volume.out").c_str(), nullptr),
+              0);
+    ASSERT_EQ(swmm_engine_initialize(r.e), 0);
+    r.link = swmm_link_index(r.e, "C0");
+    ASSERT_GE(r.link, 0);
+    auto& c = static_cast<openswmm::SWMMEngine*>(r.e)->context();
+
+    // An edited link record carries no volume; the restart derives it from the
+    // section: half of a 4 ft circle, 200 ft long.
+    const std::string path = outDir() + "/hotstart_volume.hsf";
+    std::unique_ptr<openswmm::HotStartFile> saved(openswmm::HotStartManager::save(c, path));
+    ASSERT_NE(saved, nullptr) << openswmm::HotStartManager::last_io_error();
+    SWMM_HotStart hs = nullptr;
+    ASSERT_EQ(swmm_hotstart_open(path.c_str(), &hs), SWMM_OK);
+    ASSERT_EQ(swmm_hotstart_set_link_state(hs, "C0", 1.0, 2.0), SWMM_OK);
+    ASSERT_EQ(swmm_hotstart_apply(r.e, hs), SWMM_OK);
+    EXPECT_EQ(swmm_hotstart_close(hs), SWMM_OK);
+
+    const double half = 0.5 * kPi * 2.0 * 2.0 * 200.0;
+    EXPECT_NEAR(c.links.volume[static_cast<std::size_t>(r.link)], half, 1e-3 * half);
 }
