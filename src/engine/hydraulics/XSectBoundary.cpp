@@ -23,6 +23,7 @@
  * @license  Apache-2.0
  */
 
+#include "../core/Constants.hpp"
 #include "XSectBoundary.hpp"
 
 #include <algorithm>
@@ -31,15 +32,12 @@
 #include <limits>
 #include <vector>
 
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-
 namespace openswmm::xsboundary {
 
 namespace {
 
-constexpr double kTwoPi = 2.0 * M_PI;
+constexpr double kPi = constants::PI_EXACT;
+constexpr double kTwoPi = 2.0 * kPi;
 
 bool allFinite(const double* a, int n) noexcept {
     for (int i = 0; i < n; ++i) {
@@ -58,7 +56,7 @@ int arcCrossingAngles(const BElem& e, double y, double theta_out[2]) noexcept {
     const double hi = std::max(e.a0, e.a1);
     const double clamped = std::clamp(s, -1.0, 1.0);
     const double thetaA = std::asin(clamped);   // in [-pi/2, pi/2]
-    const double thetaB = M_PI - thetaA;         // in [pi/2, 3pi/2]
+    const double thetaB = kPi - thetaA;         // in [pi/2, 3pi/2]
 
     int count = 0;
     double found[2] = {0.0, 0.0};
@@ -99,7 +97,7 @@ bool sweepHits(const BElem& e, double base) noexcept {
 double elemMinY(const BElem& e) noexcept {
     if (e.radius == 0.0) return std::min(e.y0, e.y1);
     const double m = std::min(e.y0, e.y1);
-    return sweepHits(e, -0.5 * M_PI) ? std::min(m, e.cy - e.radius) : m;
+    return sweepHits(e, -0.5 * kPi) ? std::min(m, e.cy - e.radius) : m;
 }
 
 /// True maximum y over the whole element — the mirror of elemMinY, counting an
@@ -109,7 +107,7 @@ double elemMinY(const BElem& e) noexcept {
 double elemMaxY(const BElem& e) noexcept {
     if (e.radius == 0.0) return std::max(e.y0, e.y1);
     const double m = std::max(e.y0, e.y1);
-    return sweepHits(e, 0.5 * M_PI) ? std::max(m, e.cy + e.radius) : m;
+    return sweepHits(e, 0.5 * kPi) ? std::max(m, e.cy + e.radius) : m;
 }
 
 int orientation(double ax, double ay, double bx, double by,
@@ -394,7 +392,7 @@ void findCriticalHeights(const BElem* elems, int n,
         const BElem& e = elems[i];
         if (e.radius == 0.0) continue;
         for (int top = 0; top < 2; ++top) {
-            const double base = (top != 0) ? 0.5 * M_PI : -0.5 * M_PI;
+            const double base = (top != 0) ? 0.5 * kPi : -0.5 * kPi;
             if (!sweepHits(e, base)) continue;
 
             double y_t = clampY((top != 0) ? (e.cy + e.radius)

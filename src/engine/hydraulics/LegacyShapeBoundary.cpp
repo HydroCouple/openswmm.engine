@@ -24,6 +24,7 @@
  */
 
 #include "LegacyShapeBoundary.hpp"
+#include "../core/Constants.hpp"
 #include "XSectKernels.hpp"
 
 #include <cmath>
@@ -34,7 +35,7 @@ namespace openswmm::xsboundary {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
+constexpr double kPi = constants::PI_EXACT;
 
 /// Four quarter-arc points, each bulging by tan(pi/8) (a 90-degree sweep) —
 /// a TRUE circle, replacing the 51-point A_Circ/W_Circ/R_Circ tables.

@@ -51,6 +51,7 @@
 #include <functional>
 #include <type_traits>
 
+#include "../core/Constants.hpp"
 #include "XSectBoundary.hpp"
 
 // Portable kernel-function marker — same convention as FvKernels.hpp and
@@ -141,8 +142,7 @@ constexpr double kFitTol = 1.0e-9;
 ///       (7 ms/4M). So the refinement pass pays for itself twice.
 constexpr int kTargetCoeff = 8;
 
-/// Compile-time pi, spelled locally so the header stays dependency-free.
-constexpr double kPi = 3.14159265358979323846;
+constexpr double kPi = constants::PI_EXACT;
 
 /// Exponent tags above this are treated as the 3/2 (square-root branch) case.
 /// Only 1.0 and 1.5 are ever emitted by findCriticalHeights, so the midpoint
