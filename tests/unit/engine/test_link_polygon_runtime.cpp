@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Copyright 2026 Caleb Buahin
+// Copyright 2026 Corinne Wiesner-Friedman
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -21,6 +21,10 @@
  * @details Covers the plan's tests 23 (time-varying geometry, and the overflow
  *          judgement) and 24 (repeated updates), plus the Gap D refusal and the
  *          boundary-validation rejects.
+ *
+ * @author   Corinne Wiesner-Friedman, assisted by Claude (Anthropic)
+ * @copyright Copyright (c) 2026 Corinne Wiesner-Friedman.
+ * @license  Apache-2.0
  */
 
 #include <gtest/gtest.h>

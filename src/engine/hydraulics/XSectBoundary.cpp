@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Copyright 2026 Caleb Buahin
+// Copyright 2026 Corinne Wiesner-Friedman
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -17,6 +17,10 @@
 /**
  * @file XSectBoundary.cpp
  * @ingroup engine_hydraulics
+ *
+ * @author   Corinne Wiesner-Friedman, assisted by Claude (Anthropic)
+ * @copyright Copyright (c) 2026 Corinne Wiesner-Friedman.
+ * @license  Apache-2.0
  */
 
 #include "XSectBoundary.hpp"

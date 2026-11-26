@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Copyright 2026 Caleb Buahin
+// Copyright 2026 Corinne Wiesner-Friedman
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -38,8 +38,8 @@
  * @see XSectBoundary.hpp for the exact boundary and its critical heights.
  * @ingroup engine_hydraulics
  *
- * @author   Caleb Buahin <caleb.buahin@gmail.com>
- * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
+ * @author   Corinne Wiesner-Friedman, assisted by Claude (Anthropic)
+ * @copyright Copyright (c) 2026 Corinne Wiesner-Friedman.
  * @license  Apache-2.0
  */
 
