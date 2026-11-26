@@ -37,9 +37,9 @@
 #include "xsect_tables.hpp"
 #include "XSectKernels.hpp" // xsect::shape — the shared analytic formulas
 #include "XSectLookup.hpp"
-#include "ChebSectionBatch.hpp"  // chebsec::cheb*Batch — the fused cheb path
+#include "ChebSectionBatch.hpp" // chebsec::cheb*Batch — the fused cheb path
 #include "../core/SimulationContext.hpp"
-#include "Link.hpp"           // link::translateShape — refreshLink's group check
+#include "Link.hpp" // link::translateShape — refreshLink's group check
 #include "../math/SIMD.hpp"
 
 // Belt-and-suspenders against FMA contraction fusing a `mul`+`add` into a single
@@ -289,9 +289,11 @@ void XSectGroups::attachChebSections(const SimulationContext& ctx) {
         bool any = false;
         for (int k = 0; k < g.count && !any; ++k) {
             int link_j = g.link_idx[static_cast<std::size_t>(k)];
-            if (ctx.links.xsect_cheb_idx[static_cast<std::size_t>(link_j)] >= 0) any = true;
+            if (ctx.links.xsect_cheb_idx[static_cast<std::size_t>(link_j)] >= 0)
+                any = true;
         }
-        if (!any || g.count == 0) continue;
+        if (!any || g.count == 0)
+            continue;
 
         auto uc = static_cast<std::size_t>(g.count);
         g.cheb.resize(uc, nullptr);
@@ -314,7 +316,7 @@ void XSectGroups::attachChebSections(const SimulationContext& ctx) {
                 g.a_full[uk] = cs.a_full;
                 g.r_full[uk] = cs.r_full;
                 g.s_full[uk] = cs.s_full;
-                g.w_max[uk]  = cs.w_max;
+                g.w_max[uk] = cs.w_max;
             }
         }
     }
@@ -337,16 +339,17 @@ bool XSectGroups::refreshLink(const SimulationContext& ctx, int link_j) {
     std::size_t slot = 0;
     for (auto& g : groups_) {
         for (int k = 0; k < g.count; ++k) {
-            if (g.link_idx[static_cast<std::size_t>(k)] != link_j) continue;
+            if (g.link_idx[static_cast<std::size_t>(k)] != link_j)
+                continue;
             found = &g;
             slot = static_cast<std::size_t>(k);
             break;
         }
-        if (found) break;
+        if (found)
+            break;
     }
-    if (!found ||
-        found->shape != static_cast<XSectShape>(link::translateShape(want))) {
-        return false;   // caller must rebuild — the link moved between groups
+    if (!found || found->shape != static_cast<XSectShape>(link::translateShape(want))) {
+        return false; // caller must rebuild — the link moved between groups
     }
 
     // Same group: refresh this element's scalars and compiled-boundary pointer
@@ -364,23 +367,24 @@ bool XSectGroups::refreshLink(const SimulationContext& ctx, int link_j) {
         const auto& cs = ctx.cheb_sections[static_cast<std::size_t>(ci)];
         if (g.cheb.size() != static_cast<std::size_t>(g.count))
             g.cheb.resize(static_cast<std::size_t>(g.count), nullptr);
-        g.cheb[slot]       = &cs;
-        g.y_full[slot]     = cs.y_full;
+        g.cheb[slot] = &cs;
+        g.y_full[slot] = cs.y_full;
         g.inv_y_full[slot] = (cs.y_full > 0.0) ? 1.0 / cs.y_full : 0.0;
-        g.a_full[slot]     = cs.a_full;
-        g.r_full[slot]     = cs.r_full;
-        g.s_full[slot]     = cs.s_full;
-        g.w_max[slot]      = cs.w_max;
+        g.a_full[slot] = cs.a_full;
+        g.r_full[slot] = cs.r_full;
+        g.s_full[slot] = cs.s_full;
+        g.w_max[slot] = cs.w_max;
         return true;
     }
 
-    if (!g.cheb.empty()) g.cheb[slot] = nullptr;
-    g.y_full[slot]     = ctx.links.xsect_y_full[uj];
-    g.inv_y_full[slot] = (ctx.links.xsect_y_full[uj] > 0.0)
-                       ? 1.0 / ctx.links.xsect_y_full[uj] : 0.0;
-    g.a_full[slot]     = ctx.links.xsect_a_full[uj];
-    g.r_full[slot]     = ctx.links.xsect_r_full[uj];
-    g.w_max[slot]      = ctx.links.xsect_w_max[uj];
+    if (!g.cheb.empty())
+        g.cheb[slot] = nullptr;
+    g.y_full[slot] = ctx.links.xsect_y_full[uj];
+    g.inv_y_full[slot] =
+        (ctx.links.xsect_y_full[uj] > 0.0) ? 1.0 / ctx.links.xsect_y_full[uj] : 0.0;
+    g.a_full[slot] = ctx.links.xsect_a_full[uj];
+    g.r_full[slot] = ctx.links.xsect_r_full[uj];
+    g.w_max[slot] = ctx.links.xsect_w_max[uj];
     return true;
 }
 
@@ -998,7 +1002,8 @@ static inline XSectParams paramsAt(const ShapeGroup& g, int k) {
     xs.a_bot = g.a_bot[uk];
     xs.s_bot = g.s_bot[uk];
     xs.r_bot = g.r_bot[uk];
-    if (uk < g.cheb.size()) xs.cheb = g.cheb[uk];
+    if (uk < g.cheb.size())
+        xs.cheb = g.cheb[uk];
     return xs;
 }
 
@@ -1011,7 +1016,8 @@ static inline XSectParams paramsAt(const ShapeGroup& g, int k) {
 ///       PostParseResolver.cpp:2112), leaving a null entry beside valid ones.
 static inline bool cheb_has_gaps(const ShapeGroup& g, int lo, int n) {
     for (int k = lo; k < lo + n; ++k) {
-        if (!g.cheb[static_cast<std::size_t>(k)]) return true;
+        if (!g.cheb[static_cast<std::size_t>(k)])
+            return true;
     }
     return false;
 }
@@ -1814,7 +1820,8 @@ void XSectGroups::setBypassMask(const std::uint8_t* bypassed_by_link) const {
             // most groups are partially bypassed most of the time. Same
             // class of silent EXACT bypass as the two Phase 5 found in the
             // kernels themselves, reached through a third route.
-            if (!g.cheb.empty()) p.cheb.resize(uc, nullptr);
+            if (!g.cheb.empty())
+                p.cheb.resize(uc, nullptr);
         }
     }
 
@@ -1865,7 +1872,8 @@ void XSectGroups::setBypassMask(const std::uint8_t* bypassed_by_link) const {
                 p.hrad_tables[un] = g.hrad_tables[uk];
                 p.width_tables[un] = g.width_tables[uk];
             }
-            if (has_cheb) p.cheb[un] = g.cheb[uk];
+            if (has_cheb)
+                p.cheb[un] = g.cheb[uk];
             ++n;
         }
         p.count = n; // the kernels and gather/scatter read the view's count

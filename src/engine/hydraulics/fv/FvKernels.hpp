@@ -66,7 +66,7 @@
 #include "../../core/Constants.hpp"
 #include "FvOptions.hpp"
 #include "NetworkMeshData.hpp"
-#include "../ChebSectionBatch.hpp"   // chebAWRofY — the fused closure path
+#include "../ChebSectionBatch.hpp" // chebAWRofY — the fused closure path
 
 // Portable kernel-function marker — identical convention to
 // 2d/solver/InertialKernels.hpp:45. Host builds get plain `inline`; the GPU
@@ -233,14 +233,17 @@ OPENSWMM_KERNEL_FN double i1OfDepth(const FvGeometry& g, double h, double area_a
  *       I₁), so this is the convenience entry point and the invariant the
  *       acceptance test pins, not a performance path.
  */
-OPENSWMM_KERNEL_FN void closureAll(const FvGeometry& g, double h,
-                                   double* a, double* w, double* r,
+OPENSWMM_KERNEL_FN void closureAll(const FvGeometry& g, double h, double* a, double* w, double* r,
                                    double* i1) noexcept {
     const ClosureEval e = closureEval(g.closure_tbl, h);
-    if (a)  *a  = e.a;
-    if (w)  *w  = e.t;
-    if (i1) *i1 = e.i1;
-    if (r)  *r  = hydRadOfDepth(g, h);
+    if (a)
+        *a = e.a;
+    if (w)
+        *w = e.t;
+    if (i1)
+        *i1 = e.i1;
+    if (r)
+        *r = hydRadOfDepth(g, h);
 }
 
 OPENSWMM_KERNEL_FN double depthOfArea(const FvGeometry& g, double a) noexcept {

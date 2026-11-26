@@ -175,15 +175,17 @@ namespace openswmm::chebsec {
  *       (possibly negatively signed) zero leaves a double bit-unchanged.
  *       chebAll() relies on the same property across four fields.
  */
-OPENSWMM_KERNEL_FN void chebEval2(const double* ca, int na,
-                                  const double* cb, int nb, double u,
+OPENSWMM_KERNEL_FN void chebEval2(const double* ca, int na, const double* cb, int nb, double u,
                                   double& a_out, double& b_out) noexcept {
     const double x = 2.0 * u - 1.0;
     const double x2 = 2.0 * x;
     const int n = (na > nb) ? na : nb;
 
     double a = ca[0], b = cb[0];
-    if (n > 1) { a += ca[1] * x; b += cb[1] * x; }
+    if (n > 1) {
+        a += ca[1] * x;
+        b += cb[1] * x;
+    }
     double t_prev = 1.0, t_cur = x;
     for (int k = 2; k < n; ++k) {
         const double t = x2 * t_cur - t_prev;
@@ -213,14 +215,20 @@ OPENSWMM_KERNEL_FN void chebEval2(const double* ca, int na,
  *       clamping a positive number changes nothing while a non-positive one
  *       takes the zero branch either way.
  */
-OPENSWMM_KERNEL_FN void chebARofY(const ChebSection& s, double y,
-                                  double& A, double& R) noexcept {
-    if (s.n_pieces <= 0 || y <= 0.0) { A = 0.0; R = 0.0; return; }
-    if (y >= s.y_full) { A = s.a_full; R = s.r_full; return; }
+OPENSWMM_KERNEL_FN void chebARofY(const ChebSection& s, double y, double& A, double& R) noexcept {
+    if (s.n_pieces <= 0 || y <= 0.0) {
+        A = 0.0;
+        R = 0.0;
+        return;
+    }
+    if (y >= s.y_full) {
+        A = s.a_full;
+        R = s.r_full;
+        return;
+    }
     const ChebPiece& pc = s.piece[chebPieceOfY(s, y)];
     double a = 0.0, p = 0.0;
-    chebEval2(chebCoef(s, pc.off_a), pc.n_a, chebCoef(s, pc.off_p), pc.n_p,
-             chebUofY(pc, y), a, p);
+    chebEval2(chebCoef(s, pc.off_a), pc.n_a, chebCoef(s, pc.off_p), pc.n_p, chebUofY(pc, y), a, p);
     A = a;
     R = (p > 0.0) ? a / p : 0.0;
 }
@@ -250,9 +258,12 @@ OPENSWMM_KERNEL_FN void chebARofY(const ChebSection& s, double y,
  *       "w_full" scalar the way chebRofY has r_full, so this mirrors its
  *       actual code path rather than shortcutting through one).
  */
-OPENSWMM_KERNEL_FN void chebAWofY(const ChebSection& s, double y,
-                                  double& A, double& W) noexcept {
-    if (s.n_pieces <= 0 || y <= 0.0) { A = 0.0; W = 0.0; return; }
+OPENSWMM_KERNEL_FN void chebAWofY(const ChebSection& s, double y, double& A, double& W) noexcept {
+    if (s.n_pieces <= 0 || y <= 0.0) {
+        A = 0.0;
+        W = 0.0;
+        return;
+    }
     if (y >= s.y_full) {
         const ChebPiece& top = s.piece[s.n_pieces - 1];
         A = s.a_full;
@@ -262,8 +273,7 @@ OPENSWMM_KERNEL_FN void chebAWofY(const ChebSection& s, double y,
     }
     const ChebPiece& pc = s.piece[chebPieceOfY(s, y)];
     double a = 0.0, w = 0.0;
-    chebEval2(chebCoef(s, pc.off_a), pc.n_a, chebCoef(s, pc.off_w), pc.n_w,
-             chebUofY(pc, y), a, w);
+    chebEval2(chebCoef(s, pc.off_a), pc.n_a, chebCoef(s, pc.off_w), pc.n_w, chebUofY(pc, y), a, w);
     A = a;
     W = (w > 0.0) ? w : 0.0;
 }
@@ -287,18 +297,21 @@ OPENSWMM_KERNEL_FN void chebAWofY(const ChebSection& s, double y,
  *       document: the surplus coefficients are zero, so the extra terms add
  *       `0.0 * T_k`.
  */
-OPENSWMM_KERNEL_FN void chebEval3(const double* ca, int na,
-                                  const double* cb, int nb,
-                                  const double* cc, int nc, double u,
-                                  double& a_out, double& b_out,
+OPENSWMM_KERNEL_FN void chebEval3(const double* ca, int na, const double* cb, int nb,
+                                  const double* cc, int nc, double u, double& a_out, double& b_out,
                                   double& c_out) noexcept {
     const double x = 2.0 * u - 1.0;
     const double x2 = 2.0 * x;
     int n = (na > nb) ? na : nb;
-    if (nc > n) n = nc;
+    if (nc > n)
+        n = nc;
 
     double a = ca[0], b = cb[0], c = cc[0];
-    if (n > 1) { a += ca[1] * x; b += cb[1] * x; c += cc[1] * x; }
+    if (n > 1) {
+        a += ca[1] * x;
+        b += cb[1] * x;
+        c += cc[1] * x;
+    }
     double t_prev = 1.0, t_cur = x;
     for (int k = 2; k < n; ++k) {
         const double t = x2 * t_cur - t_prev;
@@ -338,9 +351,14 @@ OPENSWMM_KERNEL_FN void chebEval3(const double* ca, int na,
  *       carries the crown perimeter JUMP that extrapolating the fitted P
  *       series would miss (ChebSection::p_full).
  */
-OPENSWMM_KERNEL_FN void chebAWRofY(const ChebSection& s, double y,
-                                   double& A, double& W, double& R) noexcept {
-    if (s.n_pieces <= 0 || y <= 0.0) { A = 0.0; W = 0.0; R = 0.0; return; }
+OPENSWMM_KERNEL_FN void chebAWRofY(const ChebSection& s, double y, double& A, double& W,
+                                   double& R) noexcept {
+    if (s.n_pieces <= 0 || y <= 0.0) {
+        A = 0.0;
+        W = 0.0;
+        R = 0.0;
+        return;
+    }
     if (y >= s.y_full) {
         const ChebPiece& top = s.piece[s.n_pieces - 1];
         A = s.a_full;
@@ -351,10 +369,8 @@ OPENSWMM_KERNEL_FN void chebAWRofY(const ChebSection& s, double y,
     }
     const ChebPiece& pc = s.piece[chebPieceOfY(s, y)];
     double a = 0.0, w = 0.0, p = 0.0;
-    chebEval3(chebCoef(s, pc.off_a), pc.n_a,
-              chebCoef(s, pc.off_w), pc.n_w,
-              chebCoef(s, pc.off_p), pc.n_p,
-              chebUofY(pc, y), a, w, p);
+    chebEval3(chebCoef(s, pc.off_a), pc.n_a, chebCoef(s, pc.off_w), pc.n_w, chebCoef(s, pc.off_p),
+              pc.n_p, chebUofY(pc, y), a, w, p);
     A = a;
     W = (w > 0.0) ? w : 0.0;
     R = (p > 0.0) ? a / p : 0.0;
@@ -370,27 +386,30 @@ OPENSWMM_KERNEL_FN void chebAWRofY(const ChebSection& s, double y,
 // the fused two-field path becomes reachable at all.
 
 /// Flow area at each depth. Bit-identical to chebAofY() per element.
-inline void chebAofYBatch(const ChebSection* const* cheb, const double* y,
-                          double* A, std::size_t n) noexcept {
+inline void chebAofYBatch(const ChebSection* const* cheb, const double* y, double* A,
+                          std::size_t n) noexcept {
     for (std::size_t i = 0; i < n; ++i) {
-        if (cheb[i]) A[i] = chebAofY(*cheb[i], y[i]);
+        if (cheb[i])
+            A[i] = chebAofY(*cheb[i], y[i]);
     }
 }
 
 /// Top width at each depth. Bit-identical to chebWofY() per element.
-inline void chebWofYBatch(const ChebSection* const* cheb, const double* y,
-                          double* W, std::size_t n) noexcept {
+inline void chebWofYBatch(const ChebSection* const* cheb, const double* y, double* W,
+                          std::size_t n) noexcept {
     for (std::size_t i = 0; i < n; ++i) {
-        if (cheb[i]) W[i] = chebWofY(*cheb[i], y[i]);
+        if (cheb[i])
+            W[i] = chebWofY(*cheb[i], y[i]);
     }
 }
 
 /// Hydraulic radius at each depth. Bit-identical to chebRofY() per element,
 /// reached through chebARofY so that A and P share one basis recurrence.
-inline void chebRofYBatch(const ChebSection* const* cheb, const double* y,
-                          double* R, std::size_t n) noexcept {
+inline void chebRofYBatch(const ChebSection* const* cheb, const double* y, double* R,
+                          std::size_t n) noexcept {
     for (std::size_t i = 0; i < n; ++i) {
-        if (!cheb[i]) continue;
+        if (!cheb[i])
+            continue;
         double a = 0.0, r = 0.0;
         chebARofY(*cheb[i], y[i], a, r);
         R[i] = r;
@@ -399,10 +418,11 @@ inline void chebRofYBatch(const ChebSection* const* cheb, const double* y,
 
 /// Flow area and hydraulic radius together — **the hot path**, and the reason
 /// this header exists. One piece scan and one basis recurrence for both.
-inline void chebARofYBatch(const ChebSection* const* cheb, const double* y,
-                           double* A, double* R, std::size_t n) noexcept {
+inline void chebARofYBatch(const ChebSection* const* cheb, const double* y, double* A, double* R,
+                           std::size_t n) noexcept {
     for (std::size_t i = 0; i < n; ++i) {
-        if (!cheb[i]) continue;
+        if (!cheb[i])
+            continue;
         chebARofY(*cheb[i], y[i], A[i], R[i]);
     }
 }
@@ -411,11 +431,11 @@ inline void chebARofYBatch(const ChebSection* const* cheb, const double* y,
 /// element.
 /// @note This is the entry point Phase 6's FV wiring wants: closureAll()
 ///       needs A, W, R and I1 at one depth, which is exactly one call here.
-inline void chebAllBatch(const ChebSection* const* cheb, const double* y,
-                         double* A, double* W, double* P, double* I1,
-                         std::size_t n) noexcept {
+inline void chebAllBatch(const ChebSection* const* cheb, const double* y, double* A, double* W,
+                         double* P, double* I1, std::size_t n) noexcept {
     for (std::size_t i = 0; i < n; ++i) {
-        if (cheb[i]) chebAll(*cheb[i], y[i], &A[i], &W[i], &P[i], &I1[i]);
+        if (cheb[i])
+            chebAll(*cheb[i], y[i], &A[i], &W[i], &P[i], &I1[i]);
     }
 }
 

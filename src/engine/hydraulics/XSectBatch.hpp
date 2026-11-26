@@ -70,7 +70,9 @@ namespace openswmm {
 // Forward declaration
 struct SimulationContext;
 
-namespace chebsec { struct ChebSection; }
+namespace chebsec {
+struct ChebSection;
+}
 
 // ============================================================================
 // Cross-section shape codes (matches legacy enums.h XsectType)

@@ -99,8 +99,7 @@ namespace openswmm::xsboundary {
  *          otherwise out of this module's scope) and the caller should keep
  *          evaluating it through the ordinary table/formula dispatch.
  */
-bool buildLegacyBoundary(XSectShape shape, const XSectParams& xs,
-                         std::vector<BElem>& out);
+bool buildLegacyBoundary(XSectShape shape, const XSectParams& xs, std::vector<BElem>& out);
 
 } // namespace openswmm::xsboundary
 

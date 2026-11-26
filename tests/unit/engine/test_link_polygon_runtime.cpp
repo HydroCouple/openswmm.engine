@@ -102,8 +102,8 @@ std::string writeModel(const std::string& name, const char* routing,
 /// Circle of diameter d, invert at y = 0, truncated below by a flat bed at
 /// `fill`·d — the sediment case test 23 asks for. Returned counter-clockwise
 /// as an inscribed polyline; `nseg` segments approximate the wetted arc.
-void sedimentedCircle(double d, double fill, int nseg,
-                      std::vector<double>& x, std::vector<double>& y) {
+void sedimentedCircle(double d, double fill, int nseg, std::vector<double>& x,
+                      std::vector<double>& y) {
     x.clear();
     y.clear();
     const double r = 0.5 * d;
@@ -111,8 +111,10 @@ void sedimentedCircle(double d, double fill, int nseg,
     // th = 0 is the invert and th = pi the crown. The bed cuts the circle where
     // y = fill*d, i.e. cos th = 1 - 2*fill.
     double c = 1.0 - 2.0 * fill;
-    if (c < -1.0) c = -1.0;
-    if (c > 1.0) c = 1.0;
+    if (c < -1.0)
+        c = -1.0;
+    if (c > 1.0)
+        c = 1.0;
     const double th0 = std::acos(c);
     // Walk the surviving arc from one bed corner, over the crown, to the other.
     // The closing chord back along the flat bed is implicit — fromPolyline
@@ -125,8 +127,7 @@ void sedimentedCircle(double d, double fill, int nseg,
 }
 
 /// Plain circle as a polyline, for the "no fill" reference.
-void circlePolyline(double d, int nseg,
-                    std::vector<double>& x, std::vector<double>& y) {
+void circlePolyline(double d, int nseg, std::vector<double>& x, std::vector<double>& y) {
     x.clear();
     y.clear();
     const double r = 0.5 * d;
@@ -143,14 +144,20 @@ void stepTo(SWMM_Engine e, double t_target) {
     while (t < t_target) {
         const int rc = swmm_engine_step(e, &t);
         ASSERT_EQ(rc, 0);
-        if (t <= 0.0) break;
+        if (t <= 0.0)
+            break;
     }
 }
 
 struct FvRun {
     SWMM_Engine e = nullptr;
     int link = -1;
-    ~FvRun() { if (e) { swmm_engine_close(e); swmm_engine_destroy(e); } }
+    ~FvRun() {
+        if (e) {
+            swmm_engine_close(e);
+            swmm_engine_destroy(e);
+        }
+    }
 
     void open(const std::string& inp, const std::string& tag) {
         e = swmm_engine_create();
@@ -165,7 +172,7 @@ struct FvRun {
     }
 };
 
-}  // namespace
+} // namespace
 
 // ---------------------------------------------------------------------------
 // Test 23 — mid-run sediment fill under CONSERVE_DEPTH.
@@ -175,7 +182,7 @@ TEST(LinkPolygonRuntime, SedimentFillDisplacesExactlyTheReportedVolume) {
     const std::string inp = writeModel("sediment", "FV");
     FvRun r;
     ASSERT_NO_FATAL_FAILURE(r.open(inp, "sediment"));
-    ASSERT_NO_FATAL_FAILURE(stepTo(r.e, 0.02));   // ~30 min: the pipe is wet
+    ASSERT_NO_FATAL_FAILURE(stepTo(r.e, 0.02)); // ~30 min: the pipe is wet
 
     double vol_before = 0.0;
     ASSERT_EQ(swmm_link_get_volume(r.e, r.link, &vol_before), SWMM_OK);
@@ -191,9 +198,9 @@ TEST(LinkPolygonRuntime, SedimentFillDisplacesExactlyTheReportedVolume) {
     sedimentedCircle(4.0, 0.25, 32, x, y);
 
     double displaced = -1.0;
-    ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(),
-                                    static_cast<int>(x.size()), /*CONSERVE_DEPTH=*/0,
-                                    &displaced), SWMM_OK);
+    ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(), static_cast<int>(x.size()),
+                                    /*CONSERVE_DEPTH=*/0, &displaced),
+              SWMM_OK);
 
     // Solid material intruded, so water must have LEFT the conduit.
     EXPECT_GT(displaced, 0.0);
@@ -250,17 +257,16 @@ TEST(LinkPolygonRuntime, ShrinkingUnderConserveVolumeSurchargesAndLosesNoWater) 
     circlePolyline(0.6, 48, x, y);
 
     double displaced = -1.0;
-    ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(),
-                                    static_cast<int>(x.size()), /*CONSERVE_VOLUME=*/1,
-                                    &displaced), SWMM_OK);
+    ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(), static_cast<int>(x.size()),
+                                    /*CONSERVE_VOLUME=*/1, &displaced),
+              SWMM_OK);
 
     // Nothing left the conduit — exactly zero, not merely small.
     EXPECT_DOUBLE_EQ(displaced, 0.0);
 
     double vol_after = 0.0;
     ASSERT_EQ(swmm_link_get_volume(r.e, r.link, &vol_after), SWMM_OK);
-    EXPECT_NEAR(vol_after, vol_before, 1.0e-9 * vol_before)
-        << "CONSERVE_VOLUME moved water";
+    EXPECT_NEAR(vol_after, vol_before, 1.0e-9 * vol_before) << "CONSERVE_VOLUME moved water";
 
     // And the run continues rather than producing a non-finite depth.
     ASSERT_NO_FATAL_FAILURE(stepTo(r.e, 0.05));
@@ -288,9 +294,10 @@ TEST(LinkPolygonRuntime, RepeatedUpdatesShrinkMonotonicallyAndStayValid) {
         sedimentedCircle(4.0, fill, 40, x, y);
 
         double displaced = 0.0;
-        ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(),
-                                        static_cast<int>(x.size()), 0, &displaced),
-                  SWMM_OK) << "update " << k << " (fill " << fill << ") was rejected";
+        ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(), static_cast<int>(x.size()),
+                                        0, &displaced),
+                  SWMM_OK)
+            << "update " << k << " (fill " << fill << ") was rejected";
 
         // Full area must decrease monotonically as the bed rises. Read it back
         // through the geometry the engine actually installed, not the input.
@@ -300,10 +307,8 @@ TEST(LinkPolygonRuntime, RepeatedUpdatesShrinkMonotonicallyAndStayValid) {
 
         double full_depth = 0.0, g2 = 0, g3 = 0, g4 = 0;
         int shape = -1;
-        ASSERT_EQ(swmm_link_get_xsect(r.e, r.link, &shape, &full_depth, &g2, &g3, &g4),
-                  SWMM_OK);
-        EXPECT_LT(full_depth, prev_full + 1.0e-12)
-            << "full depth grew at update " << k;
+        ASSERT_EQ(swmm_link_get_xsect(r.e, r.link, &shape, &full_depth, &g2, &g3, &g4), SWMM_OK);
+        EXPECT_LT(full_depth, prev_full + 1.0e-12) << "full depth grew at update " << k;
         prev_full = full_depth;
 
         double t = 0.0;
@@ -333,8 +338,8 @@ TEST(LinkPolygonRuntime, HotstartWarningCountsDistinctLinksNotChanges) {
     for (int k = 0; k < 5; ++k) {
         sedimentedCircle(4.0, 0.01 + 0.01 * k, 24, x, y);
         double displaced = 0.0;
-        ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(),
-                                        static_cast<int>(x.size()), 0, &displaced),
+        ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(), static_cast<int>(x.size()),
+                                        0, &displaced),
                   SWMM_OK);
         double t = 0.0;
         ASSERT_EQ(swmm_engine_step(r.e, &t), 0);
@@ -370,8 +375,8 @@ TEST(LinkPolygonRuntime, MidRunChangeIsRefusedUnderDynwave) {
     std::vector<double> x, y;
     circlePolyline(3.0, 32, x, y);
     double displaced = -1.0;
-    EXPECT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(),
-                                    static_cast<int>(x.size()), 0, &displaced),
+    EXPECT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(), static_cast<int>(x.size()), 0,
+                                    &displaced),
               SWMM_ERR_GEOMETRY)
         << "DYNWAVE accepted a mid-run section change it cannot reconcile";
     EXPECT_DOUBLE_EQ(displaced, 0.0);
@@ -429,15 +434,15 @@ TEST(LinkPolygonRuntime, GetPolygonRoundTripsTheInstalledBoundary) {
     // A link that carries no compiled boundary reports so rather than
     // returning a stale or empty success.
     int n = 0;
-    EXPECT_EQ(swmm_link_get_polygon(r.e, r.link, nullptr, nullptr, &n),
-              SWMM_ERR_GEOMETRY);
+    EXPECT_EQ(swmm_link_get_polygon(r.e, r.link, nullptr, nullptr, &n), SWMM_ERR_GEOMETRY);
     EXPECT_EQ(n, 0);
 
     std::vector<double> x, y;
     circlePolyline(4.0, 24, x, y);
     double d = 0.0;
-    ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(),
-                                    static_cast<int>(x.size()), 1, &d), SWMM_OK);
+    ASSERT_EQ(
+        swmm_link_set_polygon(r.e, r.link, x.data(), y.data(), static_cast<int>(x.size()), 1, &d),
+        SWMM_OK);
 
     n = 0;
     ASSERT_EQ(swmm_link_get_polygon(r.e, r.link, nullptr, nullptr, &n), SWMM_OK);
@@ -446,8 +451,7 @@ TEST(LinkPolygonRuntime, GetPolygonRoundTripsTheInstalledBoundary) {
     // A buffer that is too small must fail loudly and still report the count.
     std::vector<double> rx(static_cast<std::size_t>(n)), ry(static_cast<std::size_t>(n));
     int small = n - 1;
-    EXPECT_EQ(swmm_link_get_polygon(r.e, r.link, rx.data(), ry.data(), &small),
-              SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_link_get_polygon(r.e, r.link, rx.data(), ry.data(), &small), SWMM_ERR_BADPARAM);
     EXPECT_EQ(small, n);
 
     ASSERT_EQ(swmm_link_get_polygon(r.e, r.link, rx.data(), ry.data(), &n), SWMM_OK);
@@ -470,7 +474,6 @@ TEST(LinkPolygonRuntime, GetPolygonRoundTripsTheInstalledBoundary) {
     }
     EXPECT_EQ(swmm_engine_end(r.e), 0);
 }
-
 
 // ---------------------------------------------------------------------------
 // Face sections after a run-time change (PR #157 review, item 1).
@@ -508,14 +511,14 @@ int cellRule(const Mesh& m, int f) {
 
 int conduitRow(const Mesh& m, int link) {
     for (int r = 0; r < m.n_conduits(); ++r)
-        if (m.conduit_link[static_cast<std::size_t>(r)] == link) return r;
+        if (m.conduit_link[static_cast<std::size_t>(r)] == link)
+            return r;
     return -1;
 }
 
 bool ownsCell(const Mesh& m, int r, int c) {
     const auto ur = static_cast<std::size_t>(r);
-    return c >= m.conduit_cell_begin[ur] &&
-           c < m.conduit_cell_begin[ur] + m.conduit_cell_count[ur];
+    return c >= m.conduit_cell_begin[ur] && c < m.conduit_cell_begin[ur] + m.conduit_cell_count[ur];
 }
 
 bool touches(const Mesh& m, int r, int f) {
@@ -526,13 +529,16 @@ bool touches(const Mesh& m, int r, int f) {
 /// The other face at f's node when that node is clean degree-2, else -1.
 int partner(const Mesh& m, int f) {
     const int node = m.face_node[static_cast<std::size_t>(f)];
-    if (node < 0) return -1;
+    if (node < 0)
+        return -1;
     const auto un = static_cast<std::size_t>(node);
     const int nb = m.node_face_ptr[un], ne = m.node_face_ptr[un + 1];
-    if (ne - nb != 2) return -1;
+    if (ne - nb != 2)
+        return -1;
     for (int k = nb; k < ne; ++k) {
         const int fp = m.node_face_idx[static_cast<std::size_t>(k)];
-        if (fp != f) return fp;
+        if (fp != f)
+            return fp;
     }
     return -1;
 }
@@ -540,8 +546,7 @@ int partner(const Mesh& m, int f) {
 struct MeshSnapshot {
     std::vector<int> face_geom, cell_geom, conduit_section;
     explicit MeshSnapshot(const Mesh& m)
-        : face_geom(m.face_geom), cell_geom(m.cell_geom),
-          conduit_section(m.conduit_section) {}
+        : face_geom(m.face_geom), cell_geom(m.cell_geom), conduit_section(m.conduit_section) {}
 };
 
 /// Everything a run-time change of conduit row r must (and must not) do,
@@ -565,10 +570,12 @@ void expectRebuildEquivalent(const Mesh& m, const MeshSnapshot& before, int r) {
 
     std::vector<bool> affected(static_cast<std::size_t>(m.n_faces()), false);
     for (int f = 0; f < m.n_faces(); ++f) {
-        if (!touches(m, r, f)) continue;
+        if (!touches(m, r, f))
+            continue;
         affected[static_cast<std::size_t>(f)] = true;
         const int fp = partner(m, f);
-        if (fp >= 0) affected[static_cast<std::size_t>(fp)] = true;
+        if (fp >= 0)
+            affected[static_cast<std::size_t>(fp)] = true;
     }
     for (int f = 0; f < m.n_faces(); ++f) {
         const auto uf = static_cast<std::size_t>(f);
@@ -594,9 +601,11 @@ std::string writeChain(const std::string& name, const std::vector<double>& diam)
     const std::size_t n = diam.size();
     for (std::size_t i = 0; i < n; ++i)
         os << "J" << i << "  " << 40.0 - 0.4 * static_cast<double>(i) << "  12.0  0  0  0\n";
-    os << "\n[OUTFALLS]\nO1  " << 40.0 - 0.4 * static_cast<double>(n) << "  FREE  NO\n\n[CONDUITS]\n";
+    os << "\n[OUTFALLS]\nO1  " << 40.0 - 0.4 * static_cast<double>(n)
+       << "  FREE  NO\n\n[CONDUITS]\n";
     for (std::size_t i = 0; i < n; ++i)
-        os << "C" << i << "  J" << i << "  " << (i + 1 < n ? "J" + std::to_string(i + 1) : std::string("O1"))
+        os << "C" << i << "  J" << i << "  "
+           << (i + 1 < n ? "J" + std::to_string(i + 1) : std::string("O1"))
            << "  200.0  0.013  0  0  0\n";
     os << "\n[XSECTIONS]\n";
     for (std::size_t i = 0; i < n; ++i)
@@ -610,7 +619,7 @@ void openChain(FvRun& r, const std::string& name, const std::vector<double>& dia
     ASSERT_NO_FATAL_FAILURE(r.open(writeChain(name, diam), name));
 }
 
-}  // namespace
+} // namespace
 
 TEST(LinkPolygonRuntime, FacesFollowTheNewSectionWhenTheOldOneWasShared) {
     // Both conduits are 4 ft circles, so they share ONE section and no face
@@ -631,8 +640,9 @@ TEST(LinkPolygonRuntime, FacesFollowTheNewSectionWhenTheOldOneWasShared) {
     std::vector<double> x, y;
     sedimentedCircle(4.0, 0.1, 40, x, y);
     double displaced = 0.0;
-    ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(),
-                                    static_cast<int>(x.size()), 0, &displaced), SWMM_OK);
+    ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(), static_cast<int>(x.size()), 0,
+                                    &displaced),
+              SWMM_OK);
     expectRebuildEquivalent(m, before, c0);
     EXPECT_EQ(m.conduit_section[static_cast<std::size_t>(c1)],
               before.conduit_section[static_cast<std::size_t>(c1)]);
@@ -653,20 +663,23 @@ TEST(LinkPolygonRuntime, AveragedFacesRevertOnlyAtTheChangedConduitsNodes) {
 
     int averaged = 0;
     for (int f = 0; f < m.n_faces(); ++f)
-        if (m.face_geom[static_cast<std::size_t>(f)] != cellRule(m, f)) ++averaged;
+        if (m.face_geom[static_cast<std::size_t>(f)] != cellRule(m, f))
+            ++averaged;
     ASSERT_EQ(averaged, 4) << "precondition: two averaged pairs (J1 and J2)";
 
     const MeshSnapshot before(m);
     std::vector<double> x, y;
     sedimentedCircle(4.0, 0.1, 40, x, y);
     double displaced = 0.0;
-    ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(),
-                                    static_cast<int>(x.size()), 0, &displaced), SWMM_OK);
+    ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(), static_cast<int>(x.size()), 0,
+                                    &displaced),
+              SWMM_OK);
     expectRebuildEquivalent(m, before, c0);
 
     int still_averaged = 0;
     for (int f = 0; f < m.n_faces(); ++f)
-        if (m.face_geom[static_cast<std::size_t>(f)] != cellRule(m, f)) ++still_averaged;
+        if (m.face_geom[static_cast<std::size_t>(f)] != cellRule(m, f))
+            ++still_averaged;
     EXPECT_EQ(still_averaged, 2) << "only the J2 pair, which C0 does not touch, stays averaged";
     EXPECT_EQ(swmm_engine_end(r.e), 0);
 }
@@ -683,9 +696,10 @@ TEST(LinkPolygonRuntime, FaceSectionsStayConsistentAcrossRepeatedUpdates) {
         const MeshSnapshot before(m);
         sedimentedCircle(4.0, 0.05 + 0.05 * k, 40, x, y);
         double displaced = 0.0;
-        ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(),
-                                        static_cast<int>(x.size()), 0, &displaced),
-                  SWMM_OK) << "update " << k;
+        ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(), static_cast<int>(x.size()),
+                                        0, &displaced),
+                  SWMM_OK)
+            << "update " << k;
         SCOPED_TRACE("update " + std::to_string(k));
         expectRebuildEquivalent(m, before, c0);
         double t = 0.0;
@@ -705,8 +719,9 @@ TEST(LinkPolygonRuntime, RoutingContinuesCleanlyAfterAFaceSectionChange) {
     std::vector<double> x, y;
     sedimentedCircle(4.0, 0.15, 40, x, y);
     double displaced = 0.0;
-    ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(),
-                                    static_cast<int>(x.size()), 0, &displaced), SWMM_OK);
+    ASSERT_EQ(swmm_link_set_polygon(r.e, r.link, x.data(), y.data(), static_cast<int>(x.size()), 0,
+                                    &displaced),
+              SWMM_OK);
     const std::vector<int> faces_after_change = m.face_geom;
 
     ASSERT_NO_FATAL_FAILURE(stepTo(r.e, 0.06));

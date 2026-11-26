@@ -269,9 +269,8 @@ public:
      *          this can be reconciled against — see the C API's
      *          SWMM_ERR_GEOMETRY contract.
      */
-    bool refreshConduitGeometry(SimulationContext& ctx, int link_j,
-                                fv::GeomChangePolicy policy, double t_now,
-                                double bed_offset, double* displaced);
+    bool refreshConduitGeometry(SimulationContext& ctx, int link_j, fv::GeomChangePolicy policy,
+                                double t_now, double bed_offset, double* displaced);
 
     /**
      * @brief Report the topological cycle diagnostic from the most recent initialization.

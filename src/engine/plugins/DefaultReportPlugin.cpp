@@ -909,8 +909,7 @@ void DefaultReportPlugin::write_preamble(std::FILE* f, const SimulationContext& 
             std::fprintf(f, "\n  Pressure Closure ......... TPA");
         }
 
-        const char* xg_name = (opt.xsect_geometry == XsectGeometryMode::EXACT)
-                              ? "EXACT" : "LEGACY";
+        const char* xg_name = (opt.xsect_geometry == XsectGeometryMode::EXACT) ? "EXACT" : "LEGACY";
         std::fprintf(f, "\n  Cross-Section Geometry ... %s", xg_name);
 
         // promptperf.md Phase C diagnostic: a compiled ChebSection is shared
@@ -923,7 +922,8 @@ void DefaultReportPlugin::write_preamble(std::FILE* f, const SimulationContext& 
         if (!ctx.cheb_sections.empty()) {
             int n_compiled = 0;
             for (std::size_t li = 0; li < ctx.links.xsect_cheb_idx.size(); ++li)
-                if (ctx.links.xsect_cheb_idx[li] >= 0) ++n_compiled;
+                if (ctx.links.xsect_cheb_idx[li] >= 0)
+                    ++n_compiled;
             std::fprintf(f, "\n  Compiled Cross-Sections .. %d link%s -> %d unique section%s",
                          n_compiled, (n_compiled == 1 ? "" : "s"),
                          static_cast<int>(ctx.cheb_sections.size()),

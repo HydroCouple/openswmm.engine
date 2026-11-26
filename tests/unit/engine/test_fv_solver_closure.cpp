@@ -258,17 +258,17 @@ TEST(FvClosure, OpenSectionsGetNoSlotAndExtendVertically) {
 namespace {
 
 void expectClosureAllMatchesUnfused(const FvGeometry& g, double h) {
-    const double a_ref  = k::areaOfDepth(g, h);
-    const double w_ref  = k::widthOfDepth(g, h);
-    const double r_ref  = k::hydRadOfDepth(g, h);
+    const double a_ref = k::areaOfDepth(g, h);
+    const double w_ref = k::widthOfDepth(g, h);
+    const double r_ref = k::hydRadOfDepth(g, h);
     const double i1_ref = k::i1OfDepth(g, h, a_ref);
 
     double a, w, r, i1;
     k::closureAll(g, h, &a, &w, &r, &i1);
 
-    EXPECT_EQ(a, a_ref)   << "A mismatch at h=" << h;
-    EXPECT_EQ(w, w_ref)   << "W mismatch at h=" << h;
-    EXPECT_EQ(r, r_ref)   << "R mismatch at h=" << h;
+    EXPECT_EQ(a, a_ref) << "A mismatch at h=" << h;
+    EXPECT_EQ(w, w_ref) << "W mismatch at h=" << h;
+    EXPECT_EQ(r, r_ref) << "R mismatch at h=" << h;
     EXPECT_EQ(i1, i1_ref) << "I1 mismatch at h=" << h;
 }
 
@@ -277,13 +277,13 @@ void expectClosureAllMatchesUnfused(const FvGeometry& g, double h) {
 TEST(FvClosure, F1_ClosureAllIsBitIdenticalToUnfusedPath_Circular) {
     const FvGeometry g = makeCircular(3.0);
     expectClosureAllMatchesUnfused(g, 0.0);
-    expectClosureAllMatchesUnfused(g, -1.0);       // dry, negative depth
+    expectClosureAllMatchesUnfused(g, -1.0); // dry, negative depth
     for (int i = 0; i <= 4000; ++i) {
         const double h = g.y_full * 2.0 * static_cast<double>(i) / 4000.0;
         expectClosureAllMatchesUnfused(g, h);
     }
-    expectClosureAllMatchesUnfused(g, g.y_crown);   // exactly at the taper start
-    expectClosureAllMatchesUnfused(g, g.y_full);    // exactly at the crown
+    expectClosureAllMatchesUnfused(g, g.y_crown); // exactly at the taper start
+    expectClosureAllMatchesUnfused(g, g.y_full);  // exactly at the crown
 }
 
 TEST(FvClosure, F1_ClosureAllIsBitIdenticalToUnfusedPath_OpenRect) {
@@ -321,10 +321,10 @@ FvGeometry makeCompiledCircular(double d, openswmm::chebsec::ChebSection& cs,
                                 double celerity = 100.0) {
     XSectParams xs = circular(d);
     std::vector<openswmm::xsboundary::BElem> elems;
-    EXPECT_TRUE(openswmm::xsboundary::buildLegacyBoundary(
-        openswmm::XSectShape::CIRCULAR, xs, elems));
-    EXPECT_EQ(openswmm::chebsec::compile(cs, elems.data(),
-                                         static_cast<int>(elems.size()), false), 0);
+    EXPECT_TRUE(
+        openswmm::xsboundary::buildLegacyBoundary(openswmm::XSectShape::CIRCULAR, xs, elems));
+    EXPECT_EQ(openswmm::chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()), false),
+              0);
     xs.cheb = &cs;
     FvGeometry g;
     buildGeometry(xs, false, celerity, g);
@@ -354,8 +354,7 @@ TEST(FvClosureCompiled, DepthAreaRoundTripsInsideTheTaperBand) {
     openswmm::chebsec::ChebSection cs{};
     const FvGeometry g = makeCompiledCircular(3.0, cs);
     for (int i = 0; i <= 2000; ++i) {
-        const double h = g.y_crown +
-                         (g.y_full - g.y_crown) * static_cast<double>(i) / 2000.0;
+        const double h = g.y_crown + (g.y_full - g.y_crown) * static_cast<double>(i) / 2000.0;
         const double a = k::areaOfDepth(g, h);
         EXPECT_NEAR(k::depthOfArea(g, a), h, 1.0e-9);
     }
@@ -387,8 +386,8 @@ TEST(FvClosureCompiled, FusedClosureAllMatchesTheIndividualAccessors) {
         const double h = g.y_full * 1.4 * static_cast<double>(i) / 1000.0;
         double A = 0.0, W = 0.0, R = 0.0, I1 = 0.0;
         k::closureAll(g, h, &A, &W, &R, &I1);
-        EXPECT_EQ(A, k::areaOfDepth(g, h))   << "at h=" << h;
-        EXPECT_EQ(W, k::widthOfDepth(g, h))  << "at h=" << h;
+        EXPECT_EQ(A, k::areaOfDepth(g, h)) << "at h=" << h;
+        EXPECT_EQ(W, k::widthOfDepth(g, h)) << "at h=" << h;
         EXPECT_EQ(R, k::hydRadOfDepth(g, h)) << "at h=" << h;
         EXPECT_EQ(I1, k::i1OfDepth(g, h, A)) << "at h=" << h;
     }
@@ -405,7 +404,7 @@ TEST(FvClosureCompiled, ExactI1TableAgreesWithFineQuadrature) {
     const FvGeometry g = makeCompiledCircular(3.0, cs);
 
     auto refI1 = [&](double h) {
-        const int m = 20000;                 // even -> composite Simpson
+        const int m = 20000; // even -> composite Simpson
         const double dh = h / static_cast<double>(m);
         double s = k::areaOfDepth(g, 0.0) + k::areaOfDepth(g, h);
         for (int i = 1; i < m; ++i)
@@ -417,10 +416,11 @@ TEST(FvClosureCompiled, ExactI1TableAgreesWithFineQuadrature) {
     // refinement term is (h - h_i) = 0, so this reads the stored value and
     // isolates the closed form from the between-node interpolation (which is
     // second-order and unchanged by this work).
-    const int n = openswmm::fv::kClosurePanels + 1;   // nodes = panels + 1
+    const int n = openswmm::fv::kClosurePanels + 1; // nodes = panels + 1
     const double dh = g.y_full / static_cast<double>(openswmm::fv::kClosurePanels);
     for (int i : {1, 2, 4, 8, 16, 32, 64, 96, 128}) {
-        if (i > n - 1) continue;
+        if (i > n - 1)
+            continue;
         const double h = static_cast<double>(i) * dh;
         const double got = k::i1OfDepth(g, h, k::areaOfDepth(g, h));
         const double ref = refI1(h);
@@ -434,8 +434,7 @@ TEST(FvClosureCompiled, ExactI1TableAgreesWithFineQuadrature) {
         // RELATIVE one. Judging it locally would be holding the fit to a
         // tolerance it never claimed.
         EXPECT_NEAR(got, ref, 5.0e-9 * g.i1_crown)
-            << "I1 node mismatch at h=" << h << " (I1=" << got
-            << " ref=" << ref << ")";
+            << "I1 node mismatch at h=" << h << " (I1=" << got << " ref=" << ref << ")";
     }
 
     // Is the closed form actually BETTER than the Simpson quadrature it
@@ -453,8 +452,7 @@ TEST(FvClosureCompiled, ExactI1TableAgreesWithFineQuadrature) {
             const double h0 = static_cast<double>(i - 1) * dh;
             double sum = k::areaOfDepth(g, h0) + k::areaOfDepth(g, h0 + dh);
             for (int q = 1; q < 2 * kSub; ++q)
-                sum += ((q & 1) ? 4.0 : 2.0) *
-                       k::areaOfDepth(g, h0 + static_cast<double>(q) * hs);
+                sum += ((q & 1) ? 4.0 : 2.0) * k::areaOfDepth(g, h0 + static_cast<double>(q) * hs);
             acc += sum * hs / 3.0;
         }
         return acc;
@@ -463,7 +461,7 @@ TEST(FvClosureCompiled, ExactI1TableAgreesWithFineQuadrature) {
         const double h = static_cast<double>(node) * dh;
         const double ref = refI1(h);
         const double e_exact = std::fabs(g.closure_tbl.I1[node] - ref);
-        const double e_simp  = std::fabs(simpsonNode(node) - ref);
+        const double e_simp = std::fabs(simpsonNode(node) - ref);
         // Was EXPECT_LT(e_exact, e_simp) -- "the closed form beats Simpson
         // near the invert". The FvClosure rework made the stored node value
         // the exact integral of the panel cubic, so BOTH quantities now sit
@@ -471,8 +469,8 @@ TEST(FvClosureCompiled, ExactI1TableAgreesWithFineQuadrature) {
         // noise. The property that still carries content is that the stored
         // node value agrees with an independent fine Simpson reference.
         EXPECT_LT(e_exact, 1.0e-12 * g.a_crown * g.y_full)
-            << "stored I1 node disagrees with the Simpson reference: node "
-            << node << " h=" << h << " err=" << e_exact;
+            << "stored I1 node disagrees with the Simpson reference: node " << node << " h=" << h
+            << " err=" << e_exact;
         (void)e_simp;
     }
 
@@ -497,22 +495,25 @@ namespace {
 /// Box `w` wide and `h_wall` tall closed by a triangular roof rising to a
 /// POINT: the top width falls to zero LINEARLY at the crown. Compiled and
 /// wrapped as an FvGeometry the way PostParseResolver + buildGeometry would.
-FvGeometry makePointedRoof(openswmm::chebsec::ChebSection& cs,
-                           double w, double h_wall, double h_apex,
-                           double celerity = 100.0) {
+FvGeometry makePointedRoof(openswmm::chebsec::ChebSection& cs, double w, double h_wall,
+                           double h_apex, double celerity = 100.0) {
     const double hw = 0.5 * w;
     const double px[5] = {-hw, hw, hw, 0.0, -hw};
     const double py[5] = {0.0, 0.0, h_wall, h_apex, h_wall};
     std::vector<openswmm::xsboundary::BElem> elems;
     EXPECT_EQ(openswmm::xsboundary::fromPolyline(px, py, 5, elems), 0);
-    EXPECT_EQ(openswmm::chebsec::compile(cs, elems.data(),
-                                         static_cast<int>(elems.size()), false), 0);
+    EXPECT_EQ(openswmm::chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()), false),
+              0);
     XSectParams xs{};
-    xs.type   = static_cast<int>(openswmm::XSectShape::POLYGON);
-    xs.y_full = cs.y_full; xs.a_full = cs.a_full; xs.r_full = cs.r_full;
-    xs.w_max  = cs.w_max;  xs.yw_max = cs.yw_max;
-    xs.s_full = cs.s_full; xs.s_max  = cs.s_max;
-    xs.cheb   = &cs;
+    xs.type = static_cast<int>(openswmm::XSectShape::POLYGON);
+    xs.y_full = cs.y_full;
+    xs.a_full = cs.a_full;
+    xs.r_full = cs.r_full;
+    xs.w_max = cs.w_max;
+    xs.yw_max = cs.yw_max;
+    xs.s_full = cs.s_full;
+    xs.s_max = cs.s_max;
+    xs.cheb = &cs;
     FvGeometry g;
     buildGeometry(xs, false, celerity, g);
     return g;
@@ -544,14 +545,13 @@ TEST(FvClosureCompiled, VanishingTopWidthStaysFiniteThroughTheClosure) {
         const double h = 1.5 * g.y_full * static_cast<double>(i) / 40000.0;
         double A = 0.0, W = 0.0, R = 0.0, I1 = 0.0;
         k::closureAll(g, h, &A, &W, &R, &I1);
-        ASSERT_TRUE(std::isfinite(A) && std::isfinite(W) &&
-                    std::isfinite(R) && std::isfinite(I1))
-            << "non-finite closure at h=" << h << " A=" << A << " W=" << W
-            << " R=" << R << " I1=" << I1;
+        ASSERT_TRUE(std::isfinite(A) && std::isfinite(W) && std::isfinite(R) && std::isfinite(I1))
+            << "non-finite closure at h=" << h << " A=" << A << " W=" << W << " R=" << R
+            << " I1=" << I1;
         ASSERT_GE(A, 0.0) << "negative area at h=" << h;
-        if (h <= 1.0e-9) continue;         // the invert itself is legitimately dry
-        ASSERT_GT(W, 0.0) << "top width reached zero at h=" << h
-                          << " — celerity would be infinite";
+        if (h <= 1.0e-9)
+            continue; // the invert itself is legitimately dry
+        ASSERT_GT(W, 0.0) << "top width reached zero at h=" << h << " — celerity would be infinite";
         min_w = std::min(min_w, W);
         const double cel = std::sqrt(32.2 * A / W);
         ASSERT_TRUE(std::isfinite(cel)) << "non-finite celerity at h=" << h;
@@ -561,13 +561,11 @@ TEST(FvClosureCompiled, VanishingTopWidthStaysFiniteThroughTheClosure) {
     // The floor is the slot width itself, not some arbitrary epsilon — that
     // is the mechanism, so assert the mechanism.
     EXPECT_GE(min_w, g.t_slot * (1.0 - 1.0e-12))
-        << "width fell below the slot floor (min=" << min_w
-        << " t_slot=" << g.t_slot << ")";
+        << "width fell below the slot floor (min=" << min_w << " t_slot=" << g.t_slot << ")";
     // And the celerity the floor buys is the DESIGN celerity, so a future
     // change to the ramp that technically keeps W > 0 but lets it collapse
     // by orders would still be caught here.
-    EXPECT_LT(max_cel, 1.05 * 100.0)
-        << "slot celerity overshot its design value: " << max_cel;
+    EXPECT_LT(max_cel, 1.05 * 100.0) << "slot celerity overshot its design value: " << max_cel;
 }
 
 // ---------------------------------------------------------------------------
@@ -589,9 +587,9 @@ FvGeometry makePolygonCircle(openswmm::chebsec::ChebSection& cs, double d,
     const double pb[4] = {b, b, b, b};
     std::vector<openswmm::xsboundary::BElem> elems;
     EXPECT_EQ(openswmm::xsboundary::fromArcSpec(px, py, pb, 4, elems), 0);
-    EXPECT_EQ(openswmm::chebsec::compile(cs, elems.data(),
-                                         static_cast<int>(elems.size()), false), 0);
-    XSectParams xs = circular(d);       // identical scalars, per PostParseResolver
+    EXPECT_EQ(openswmm::chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()), false),
+              0);
+    XSectParams xs = circular(d); // identical scalars, per PostParseResolver
     xs.cheb = &cs;
     FvGeometry g;
     buildGeometry(xs, false, celerity, g);
@@ -601,8 +599,10 @@ FvGeometry makePolygonCircle(openswmm::chebsec::ChebSection& cs, double d,
 /// Exact circular-segment area — the outside ground truth neither backend
 /// is built from.
 double trueCircleArea(double h, double d) {
-    if (h <= 0.0) return 0.0;
-    if (h >= d) return 0.25 * 3.14159265358979323846 * d * d;
+    if (h <= 0.0)
+        return 0.0;
+    if (h >= d)
+        return 0.25 * 3.14159265358979323846 * d * d;
     const double th = 2.0 * std::acos(1.0 - 2.0 * h / d);
     return (d * d / 8.0) * (th - std::sin(th));
 }
@@ -640,19 +640,18 @@ TEST(FvClosureCompiled, PolygonCircleAndLegacyCircularShareTheSlotClosureExactly
     const double d = 3.0;
     openswmm::chebsec::ChebSection cs{};
     const FvGeometry g_poly = makePolygonCircle(cs, d);
-    const FvGeometry g_leg  = makeCircular(d);
+    const FvGeometry g_leg = makeCircular(d);
 
     // The slot is parametrized off scalars both modes share, so these must
     // match before the sweep means anything.
-    ASSERT_EQ(g_poly.y_full,  g_leg.y_full);
+    ASSERT_EQ(g_poly.y_full, g_leg.y_full);
     ASSERT_EQ(g_poly.y_crown, g_leg.y_crown);
-    ASSERT_EQ(g_poly.t_slot,  g_leg.t_slot);
+    ASSERT_EQ(g_poly.t_slot, g_leg.t_slot);
     ASSERT_EQ(g_poly.a_crown, g_leg.a_crown);
 
     for (int i = 0; i <= 1500; ++i) {
-        const double h = g_leg.y_full +
-                         0.5 * g_leg.y_full * static_cast<double>(i) / 1500.0;
-        EXPECT_EQ(k::areaOfDepth(g_poly, h),  k::areaOfDepth(g_leg, h))
+        const double h = g_leg.y_full + 0.5 * g_leg.y_full * static_cast<double>(i) / 1500.0;
+        EXPECT_EQ(k::areaOfDepth(g_poly, h), k::areaOfDepth(g_leg, h))
             << "area diverged above the crown at h=" << h;
         EXPECT_EQ(k::widthOfDepth(g_poly, h), k::widthOfDepth(g_leg, h))
             << "width diverged above the crown at h=" << h;
@@ -674,7 +673,8 @@ TEST(FvClosureCompiled, PolygonCircleAndLegacyCircularShareTheSlotClosureExactly
         const double h = 0.999 * d * static_cast<double>(i) / 1000.0;
         EXPECT_EQ(k::areaOfDepth(g_poly, h), k::areaOfDepth(g_leg, h))
             << "FV evaluates CIRCULAR in closed form in both modes; they "
-               "should not diverge below the crown either, at h=" << h;
+               "should not diverge below the crown either, at h="
+            << h;
     }
 }
 
@@ -687,13 +687,13 @@ TEST(FvClosureCompiled, DepthAreaRoundTripsInBothGeometryBackends) {
     const double d = 3.0;
     openswmm::chebsec::ChebSection cs{};
     const FvGeometry g_poly = makePolygonCircle(cs, d);
-    const FvGeometry g_leg  = makeCircular(d);
+    const FvGeometry g_leg = makeCircular(d);
 
     for (int i = 1; i <= 3000; ++i) {
         const double h = 1.5 * d * static_cast<double>(i) / 3000.0;
         SCOPED_TRACE(::testing::Message() << "h=" << h);
         EXPECT_NEAR(k::depthOfArea(g_poly, k::areaOfDepth(g_poly, h)), h, 1.0e-8);
-        EXPECT_NEAR(k::depthOfArea(g_leg,  k::areaOfDepth(g_leg,  h)), h, 1.0e-8);
+        EXPECT_NEAR(k::depthOfArea(g_leg, k::areaOfDepth(g_leg, h)), h, 1.0e-8);
     }
 }
 
@@ -714,18 +714,19 @@ TEST(FvClosureCompiled, WhereTheBackendsDisagreeTheCompiledOneIsRight) {
     const double d = 3.0;
     openswmm::chebsec::ChebSection cs{};
     const FvGeometry g_poly = makePolygonCircle(cs, d);
-    const FvGeometry g_leg  = makeCircular(d);
+    const FvGeometry g_leg = makeCircular(d);
 
     double sum_leg = 0.0, sum_poly = 0.0;
     int poly_closer = 0, n = 0;
     for (int i = 1; i < 1000; ++i) {
         const double h = d * static_cast<double>(i) / 1000.0;
         const double a_true = trueCircleArea(h, d);
-        const double e_leg  = std::fabs(k::areaOfDepth(g_leg,  h) - a_true);
+        const double e_leg = std::fabs(k::areaOfDepth(g_leg, h) - a_true);
         const double e_poly = std::fabs(k::areaOfDepth(g_poly, h) - a_true);
         sum_leg += e_leg;
         sum_poly += e_poly;
-        if (e_poly < e_leg) ++poly_closer;
+        if (e_poly < e_leg)
+            ++poly_closer;
         ++n;
     }
     // SUPERSEDED. This asserted the compiled boundary beats the legacy
@@ -747,12 +748,10 @@ TEST(FvClosureCompiled, WhereTheBackendsDisagreeTheCompiledOneIsRight) {
     // GOTHIC), where secgeom falls through to the cheb-aware evaluator and
     // EXACT genuinely changes the answer, is the way to restore the original
     // intent and is left as follow-up.
-    EXPECT_EQ(poly_closer, 0)
-        << "the two backends should be identical for a circle, so neither is "
-           "strictly closer at any depth";
+    EXPECT_EQ(poly_closer, 0) << "the two backends should be identical for a circle, so neither is "
+                                 "strictly closer at any depth";
     EXPECT_DOUBLE_EQ(sum_poly, sum_leg)
-        << "compiled mean error " << (sum_poly / n)
-        << " vs legacy " << (sum_leg / n);
+        << "compiled mean error " << (sum_poly / n) << " vs legacy " << (sum_leg / n);
 
     // Away from the invert the closure must still track the true circle.
     double worst_mid = 0.0;
@@ -760,12 +759,9 @@ TEST(FvClosureCompiled, WhereTheBackendsDisagreeTheCompiledOneIsRight) {
         const double h = 0.20 * d + 0.70 * d * static_cast<double>(i) / 500.0;
         const double a_true = trueCircleArea(h, d);
         ASSERT_GT(a_true, 0.0);
-        worst_mid = std::max(worst_mid,
-                             std::fabs(k::areaOfDepth(g_poly, h) - a_true) / a_true);
+        worst_mid = std::max(worst_mid, std::fabs(k::areaOfDepth(g_poly, h) - a_true) / a_true);
     }
     EXPECT_LT(worst_mid, 1.0e-3)
-        << "FV circular closure drifted from the analytic circle mid-range: "
-        << worst_mid;
-    std::printf("[fv] circular closure worst rel err, 0.2<=y/D<=0.9: %.3e\n",
-                worst_mid);
+        << "FV circular closure drifted from the analytic circle mid-range: " << worst_mid;
+    std::printf("[fv] circular closure worst rel err, 0.2<=y/D<=0.9: %.3e\n", worst_mid);
 }

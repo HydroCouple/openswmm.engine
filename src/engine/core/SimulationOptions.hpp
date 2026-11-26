@@ -178,10 +178,7 @@ enum class NodeContinuity : int {
  * XSECT_GEOMETRY  EXACT
  * @endcode
  */
-enum class XsectGeometryMode : int {
-    LEGACY = 0,
-    EXACT  = 1
-};
+enum class XsectGeometryMode : int { LEGACY = 0, EXACT = 1 };
 
 // ============================================================================
 // SimulationOptions struct

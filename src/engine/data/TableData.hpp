@@ -184,7 +184,7 @@ struct Table {
      *          6-token continuation row (divisible by both 2 and 3) as
      *          triples even when every sibling row in the curve was pairs.
      */
-    int                  xpolygon_stride = 0;
+    int xpolygon_stride = 0;
 
     // ---- Time-only (relative) timeseries rows ----
     // Legacy SWMM seeds every timeseries' lastDate with StartDate+StartTime

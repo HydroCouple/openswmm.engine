@@ -932,9 +932,11 @@ struct XsectEval {
     // the piece three more times (chebdAdY, chebPofY, chebdPdY) for quantities
     // that all live on the same piece at the same u.
     OPENSWMM_KERNEL_FN double cheb_getdSdA(const XSectParams& xs, double a) const {
-        if (a <= 0.0 || !xs.cheb) return 0.0;
+        if (a <= 0.0 || !xs.cheb)
+            return 0.0;
         double r = 0.0, dPdA = 0.0;
-        if (!chebsec::chebRdPdA(*xs.cheb, a, &r, &dPdA)) return generic_getdSdA(xs, a);
+        if (!chebsec::chebRdPdA(*xs.cheb, a, &r, &dPdA))
+            return generic_getdSdA(xs, a);
         // cbrt(r)^2 rather than pow(r, 2/3): same quantity to within an ulp,
         // measured 5.5 ns against 19.2 for the pow. Confined to the compiled
         // path on purpose — the legacy formulas keep their pow, because their
@@ -2201,7 +2203,8 @@ struct XsectEval {
         // section regardless of xs.type — set unconditionally for POLYGON,
         // and for any other shape once XSECT_GEOMETRY EXACT compiles it too.
         // Every dispatcher below carries this same early return.
-        if (xs.cheb) return chebsec::chebAofY(*xs.cheb, y);
+        if (xs.cheb)
+            return chebsec::chebAofY(*xs.cheb, y);
         if (y <= 0.0)
             return 0.0;
         // A section with no (or not-yet-set) full depth has no area. Guard the
@@ -2289,7 +2292,8 @@ struct XsectEval {
      * @return ft top width.
      */
     OPENSWMM_KERNEL_FN double getWofY(const XSectParams& xs, double y) const {
-        if (xs.cheb) return chebsec::chebWofY(*xs.cheb, y);
+        if (xs.cheb)
+            return chebsec::chebWofY(*xs.cheb, y);
         double y_norm = y / xs.y_full;
 
         switch (static_cast<XSectShape>(xs.type)) {
@@ -2369,7 +2373,8 @@ struct XsectEval {
      * @return ft hydraulic radius.
      */
     OPENSWMM_KERNEL_FN double getRofY(const XSectParams& xs, double y) const {
-        if (xs.cheb) return chebsec::chebRofY(*xs.cheb, y);
+        if (xs.cheb)
+            return chebsec::chebRofY(*xs.cheb, y);
         double y_norm = y / xs.y_full;
 
         switch (static_cast<XSectShape>(xs.type)) {
@@ -2436,7 +2441,8 @@ struct XsectEval {
      * @return ft depth.
      */
     OPENSWMM_KERNEL_FN double getYofA(const XSectParams& xs, double a) const {
-        if (xs.cheb) return chebsec::chebYofA(*xs.cheb, a);
+        if (xs.cheb)
+            return chebsec::chebYofA(*xs.cheb, a);
         if (a <= 0.0)
             return 0.0;
         double alpha = a / xs.a_full;
@@ -2521,10 +2527,12 @@ struct XsectEval {
             // branch below uses — forced here because several shapes ahead
             // of default: (CIRCULAR, EGGSHAPED, ...) have explicit
             // table-lookup cases that would otherwise intercept first.
-            if (a == 0.0) return 0.0;
-            double r = getRofA(xs, a);   // redirects through xs.cheb itself
-            if (r < TINY) return 0.0;
-            const double cr = std::cbrt(r);   // see cheb_getdSdA on cbrt vs pow
+            if (a == 0.0)
+                return 0.0;
+            double r = getRofA(xs, a); // redirects through xs.cheb itself
+            if (r < TINY)
+                return 0.0;
+            const double cr = std::cbrt(r); // see cheb_getdSdA on cbrt vs pow
             return a * cr * cr;
         }
         double alpha = a / xs.a_full;
@@ -2586,7 +2594,8 @@ struct XsectEval {
     OPENSWMM_KERNEL_FN double getRofA(const XSectParams& xs, double a) const {
         if (a <= 0.0)
             return 0.0;
-        if (xs.cheb) return chebsec::chebRofA(*xs.cheb, a);
+        if (xs.cheb)
+            return chebsec::chebRofA(*xs.cheb, a);
         switch (static_cast<XSectShape>(xs.type)) {
         case XSectShape::HORIZ_ELLIPSE:
         case XSectShape::VERT_ELLIPSE:
@@ -2641,7 +2650,8 @@ struct XsectEval {
      * @return ft^(2/3) derivative.
      */
     OPENSWMM_KERNEL_FN double getdSdA(const XSectParams& xs, double a) const {
-        if (xs.cheb) return cheb_getdSdA(xs, a);
+        if (xs.cheb)
+            return cheb_getdSdA(xs, a);
         switch (static_cast<XSectShape>(xs.type)) {
         case XSectShape::FORCE_MAIN:
         case XSectShape::CIRCULAR:
@@ -2736,7 +2746,7 @@ struct XsectEval {
                            ? xs.a_bot
                            : xs.a_full * getAmax(xs);
         if ((s <= xs.s_max && s >= xs.s_full) && xs.s_max != xs.s_full) {
-            a1 = xs.a_full;   // sFull < sMax: root lies between aFull and aMax
+            a1 = xs.a_full; // sFull < sMax: root lies between aFull and aMax
             a2 = a_max;
         } else {
             a1 = 0.0;
@@ -2774,7 +2784,7 @@ struct XsectEval {
                     // Bellinge it moved the .out file. Bit-identity here is a
                     // verification tool this project depends on, so the
                     // grouping is load-bearing, not stylistic.
-                    *f  = ((r < TINY) ? 0.0 : aa * cr * cr) - s;
+                    *f = ((r < TINY) ? 0.0 : aa * cr * cr) - s;
                     *df = (5.0 / 3.0 - (2.0 / 3.0) * dPdA * r) * cr * cr;
                     return;
                 }
@@ -2804,7 +2814,8 @@ struct XsectEval {
             return 0.0;
         if (s > xs.s_max)
             s = xs.s_max;
-        if (xs.cheb) return generic_getAofS(xs, s);
+        if (xs.cheb)
+            return generic_getAofS(xs, s);
 
         switch (static_cast<XSectShape>(xs.type)) {
         case XSectShape::DUMMY:
@@ -2864,7 +2875,8 @@ struct XsectEval {
             // (ChebSection::a_max), mirroring how CUSTOM/IRREGULAR store an
             // absolute xs.a_bot. Divide back to the ratio every caller of
             // this function expects (they all multiply by xs.a_full).
-            if (xs.a_full <= 0.0) return 1.0;
+            if (xs.a_full <= 0.0)
+                return 1.0;
             return xs.cheb->a_max / xs.a_full;
         }
         if (xs.type >= 0 && xs.type <= 25)
@@ -2900,7 +2912,8 @@ struct XsectEval {
                 a = getAofY(xs, yc);
                 w = getWofY(xs, yc);
             }
-            if (w > 0.0) return a * std::sqrt(GRAVITY * a / w) - qTarget;
+            if (w > 0.0)
+                return a * std::sqrt(GRAVITY * a / w) - qTarget;
             return -qTarget;
         };
 
@@ -2962,32 +2975,34 @@ struct XsectEval {
             // Ridder is used rather than Newton because the bracket is already
             // in hand and dW/dy is not among the compiled series.
             if (xs.cheb && y_hi > y_lo) {
-                const double yr = findroot_Ridder(
-                    y_lo, y_hi, kYcritTolCheb * xs.y_full,
-                    [&](double yc) { return qCritical(yc, q); });
-                if (yr > kRidderFailed) y = yr;
+                const double yr = findroot_Ridder(y_lo, y_hi, kYcritTolCheb * xs.y_full,
+                                                  [&](double yc) { return qCritical(yc, q); });
+                if (yr > kRidderFailed)
+                    y = yr;
             }
         } else {
             // --- Ridder's method (legacy getYcritRidder)
             double y1 = 0.0;
             double y2 = 0.99 * xs.y_full;
             double q2 = qCritical(y2, 0.0);
-            if (q2 < q) return xs.y_full;
+            if (q2 < q)
+                return xs.y_full;
             double q0 = qCritical(y0, 0.0);
             double q1 = qCritical(0.5 * xs.y_full, 0.0);
             if (q0 > q) {
                 y2 = y0;
-                if (q1 < q) y1 = 0.5 * xs.y_full;
+                if (q1 < q)
+                    y1 = 0.5 * xs.y_full;
             } else {
                 y1 = y0;
-                if (q1 > q) y2 = 0.5 * xs.y_full;
+                if (q1 > q)
+                    y2 = 0.5 * xs.y_full;
             }
             // Same reasoning as the enumeration branch above: legacy's 0.001 ft
             // absolute tolerance is the shapes' own table accuracy, not this
             // root finder's limit, so a compiled boundary tightens it.
             const double tol = xs.cheb ? (kYcritTolCheb * xs.y_full) : 0.001;
-            y = findroot_Ridder(y1, y2, tol,
-                                [&](double yc) { return qCritical(yc, q); });
+            y = findroot_Ridder(y1, y2, tol, [&](double yc) { return qCritical(yc, q); });
         }
         return std::min(y, xs.y_full);
     }
@@ -3012,7 +3027,8 @@ struct XsectEval {
         double q2g = q * q / GRAVITY;
         if (q2g == 0.0)
             return 0.0;
-        if (xs.cheb) return generic_getYcrit(xs, q, q2g);
+        if (xs.cheb)
+            return generic_getYcrit(xs, q, q2g);
 
         double y;
         switch (static_cast<XSectShape>(xs.type)) {
@@ -3077,10 +3093,10 @@ struct XsectEval {
     /// here because their boundary was compiled with the SAME is_open value
     /// isOpen(int) would have returned — see PostParseResolver).
     OPENSWMM_KERNEL_FN bool isOpen(const XSectParams& xs) const {
-        if (xs.cheb) return xs.cheb->is_open;
+        if (xs.cheb)
+            return xs.cheb->is_open;
         return isOpen(xs.type);
     }
-
 };
 
 /// The host-bound table set and evaluator: `hostTables()` binds every pointer

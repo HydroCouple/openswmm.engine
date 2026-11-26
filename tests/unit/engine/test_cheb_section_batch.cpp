@@ -66,15 +66,24 @@ constexpr double kPiL = 3.14159265358979323846;
 
 BElem arcOf(double cx, double cy, double r, double a0, double a1) {
     BElem e{};
-    e.cx = cx; e.cy = cy; e.radius = r; e.a0 = a0; e.a1 = a1;
-    e.x0 = cx + r * std::cos(a0); e.y0 = cy + r * std::sin(a0);
-    e.x1 = cx + r * std::cos(a1); e.y1 = cy + r * std::sin(a1);
+    e.cx = cx;
+    e.cy = cy;
+    e.radius = r;
+    e.a0 = a0;
+    e.a1 = a1;
+    e.x0 = cx + r * std::cos(a0);
+    e.y0 = cy + r * std::sin(a0);
+    e.x1 = cx + r * std::cos(a1);
+    e.y1 = cy + r * std::sin(a1);
     return e;
 }
 
 BElem segOf(double x0, double y0, double x1, double y1) {
     BElem e{};
-    e.x0 = x0; e.y0 = y0; e.x1 = x1; e.y1 = y1;
+    e.x0 = x0;
+    e.y0 = y0;
+    e.x1 = x1;
+    e.y1 = y1;
     return e;
 }
 
@@ -89,12 +98,8 @@ std::vector<BElem> benchedOf(double w, double h, double r) {
     const double hw = 0.5 * w;
     const double top = r + h;
     return {
-        arcOf(0.0, r, r, kPiL, 2.0 * kPiL),
-        segOf(r, r, hw, r),
-        segOf(hw, r, hw, top),
-        segOf(hw, top, -hw, top),
-        segOf(-hw, top, -hw, r),
-        segOf(-hw, r, -r, r),
+        arcOf(0.0, r, r, kPiL, 2.0 * kPiL), segOf(r, r, hw, r),      segOf(hw, r, hw, top),
+        segOf(hw, top, -hw, top),           segOf(-hw, top, -hw, r), segOf(-hw, r, -r, r),
     };
 }
 
@@ -117,18 +122,18 @@ std::vector<BElem> gothicOf(double d) {
 /// not from the closed-loop perimeter, so the crown case differs in kind.
 std::vector<BElem> openBoxOf(double w, double h) {
     const double hw = 0.5 * w;
-    return {segOf(-hw, 0.0, hw, 0.0), segOf(hw, 0.0, hw, h),
-            segOf(hw, h, -hw, h), segOf(-hw, h, -hw, 0.0)};
+    return {segOf(-hw, 0.0, hw, 0.0), segOf(hw, 0.0, hw, h), segOf(hw, h, -hw, h),
+            segOf(-hw, h, -hw, 0.0)};
 }
 
 /// A built-in shape reconstructed the way XSECT_GEOMETRY EXACT does it.
-bool compileLegacyShape(XSectShape shape, const double geom[4],
-                        ChebSection& cs) {
+bool compileLegacyShape(XSectShape shape, const double geom[4], ChebSection& cs) {
     XSectParams xs{};
     double p[4] = {geom[0], geom[1], geom[2], geom[3]};
     xsect::setParams(xs, static_cast<int>(shape), p, 1.0);
     std::vector<BElem> elems;
-    if (!xsboundary::buildLegacyBoundary(shape, xs, elems)) return false;
+    if (!xsboundary::buildLegacyBoundary(shape, xs, elems))
+        return false;
     cs = ChebSection{};
     return compile(cs, elems.data(), static_cast<int>(elems.size()), false) == 0;
 }
@@ -139,12 +144,12 @@ std::vector<double> depthGrid(const ChebSection& s) {
     for (int i = 0; i <= 60; ++i) {
         y.push_back(s.y_full * static_cast<double>(i) / 60.0);
     }
-    for (int p = 0; p < s.n_pieces; ++p) {           // the seams themselves
+    for (int p = 0; p < s.n_pieces; ++p) { // the seams themselves
         y.push_back(s.piece[p].y_lo);
         y.push_back(s.piece[p].y_hi);
     }
-    y.push_back(s.y_full);                            // crown, exactly
-    y.push_back(std::nextafter(s.y_full, 0.0));       // one ulp below it
+    y.push_back(s.y_full);                      // crown, exactly
+    y.push_back(std::nextafter(s.y_full, 0.0)); // one ulp below it
     y.push_back(s.y_full * 1.0000001);
     y.push_back(s.y_full * 1.5);
     y.push_back(s.y_full * 10.0);
@@ -173,20 +178,17 @@ void expectBatchMatchesScalar(const char* what, const ChebSection& s) {
     // goal ("every batch entry point against the scalar accessor it stands
     // in for") was not actually being met for area or width).
     const double kUnset = -12345.0;
-    std::vector<double> bA(n, kUnset), bW(n, kUnset), bP(n, kUnset),
-                        bI(n, kUnset), bR(n, kUnset), bA1(n, kUnset),
-                        bW1(n, kUnset), bA2(n, kUnset), bR2(n, kUnset);
+    std::vector<double> bA(n, kUnset), bW(n, kUnset), bP(n, kUnset), bI(n, kUnset), bR(n, kUnset),
+        bA1(n, kUnset), bW1(n, kUnset), bA2(n, kUnset), bR2(n, kUnset);
 
     chebAofYBatch(secs.data(), y.data(), bA1.data(), n);
     chebWofYBatch(secs.data(), y.data(), bW1.data(), n);
     chebRofYBatch(secs.data(), y.data(), bR.data(), n);
     chebARofYBatch(secs.data(), y.data(), bA2.data(), bR2.data(), n);
-    chebAllBatch(secs.data(), y.data(), bA.data(), bW.data(), bP.data(),
-                 bI.data(), n);
+    chebAllBatch(secs.data(), y.data(), bA.data(), bW.data(), bP.data(), bI.data(), n);
 
     for (std::size_t i = 0; i < n; ++i) {
-        SCOPED_TRACE(::testing::Message() << "y = " << y[i]
-                                          << "  (y_full = " << s.y_full << ")");
+        SCOPED_TRACE(::testing::Message() << "y = " << y[i] << "  (y_full = " << s.y_full << ")");
         double a = 0.0, w = 0.0, p = 0.0, i1 = 0.0;
         chebAll(s, y[i], &a, &w, &p, &i1);
 
@@ -298,9 +300,8 @@ TEST(ChebSectionBatch, NullSectionEntriesAreLeftUntouched) {
     // A/W below — see the comment in expectBatchMatchesScalar about why
     // sharing a buffer with chebAllBatch silently stops exercising the
     // single-field batch's own null-skip behavior.
-    std::vector<double> A(n, kSentinel), W(n, kSentinel), P(n, kSentinel),
-                        I(n, kSentinel), R(n, kSentinel),
-                        A1(n, kSentinel), W1(n, kSentinel);
+    std::vector<double> A(n, kSentinel), W(n, kSentinel), P(n, kSentinel), I(n, kSentinel),
+        R(n, kSentinel), A1(n, kSentinel), W1(n, kSentinel);
 
     chebAofYBatch(secs, y, A1.data(), n);
     chebWofYBatch(secs, y, W1.data(), n);
@@ -347,8 +348,7 @@ TEST(ChebSectionBatch, MatchesScalarAcrossAMixedPoolOfSections) {
     bs.push_back(circleOf(9.0));
     for (std::size_t k = 0; k < pool.size(); ++k) {
         const bool open = (k == 4);
-        ASSERT_EQ(compile(pool[k], bs[k].data(),
-                          static_cast<int>(bs[k].size()), open), 0)
+        ASSERT_EQ(compile(pool[k], bs[k].data(), static_cast<int>(bs[k].size()), open), 0)
             << "pool section " << k;
     }
 
@@ -408,8 +408,7 @@ TEST(ChebSectionBatch, ForwardRecurrenceAgreesWithClenshaw) {
             b1 = t;
         }
         const double ref = x * b1 - b2 + c[0];
-        EXPECT_NEAR(chebEval(c, 20, u), ref, 1.0e-14 * (1.0 + std::fabs(ref)))
-            << "u = " << u;
+        EXPECT_NEAR(chebEval(c, 20, u), ref, 1.0e-14 * (1.0 + std::fabs(ref))) << "u = " << u;
     }
 }
 
@@ -459,10 +458,11 @@ TEST(ChebSectionBatch, BypassMaskPackedViewKeepsCompiledBoundaries) {
     for (int k = 0; k < kN; ++k) {
         const int li = g.link_idx[static_cast<std::size_t>(k)];
         std::vector<BElem> elems;
-        ASSERT_TRUE(xsboundary::buildLegacyBoundary(
-            XSectShape::CIRCULAR, params[static_cast<std::size_t>(li)], elems));
+        ASSERT_TRUE(xsboundary::buildLegacyBoundary(XSectShape::CIRCULAR,
+                                                    params[static_cast<std::size_t>(li)], elems));
         ASSERT_EQ(compile(sections[static_cast<std::size_t>(k)], elems.data(),
-                          static_cast<int>(elems.size()), false), 0);
+                          static_cast<int>(elems.size()), false),
+                  0);
         g.cheb[static_cast<std::size_t>(k)] = &sections[static_cast<std::size_t>(k)];
     }
 
@@ -497,7 +497,8 @@ TEST(ChebSectionBatch, BypassMaskPackedViewKeepsCompiledBoundaries) {
     groups.setBypassMask(nullptr);
 
     for (int i = 0; i < kN; ++i) {
-        if (mask[i]) continue;                    // not written; nothing to check
+        if (mask[i])
+            continue; // not written; nothing to check
         SCOPED_TRACE(::testing::Message() << "surviving link " << i);
         EXPECT_EQ(ma1[i], a1[i]);
         EXPECT_EQ(ma2[i], a2[i]);
@@ -533,7 +534,11 @@ TEST(ChebSectionBatch, PieceLocalDerivativeMatchesTheSectionLevelOne) {
     //     exactly zero. Storing the series once is what makes the first claim
     //     hold everywhere it matters, rather than leaving each call site to
     //     rebuild it and drift.
-    struct Case { const char* name; std::vector<BElem> b; bool open; };
+    struct Case {
+        const char* name;
+        std::vector<BElem> b;
+        bool open;
+    };
     std::vector<Case> cases;
     cases.push_back({"circle", circleOf(4.0), false});
     cases.push_back({"benched", benchedOf(6.0, 4.0, 1.0), false});
@@ -557,16 +562,16 @@ TEST(ChebSectionBatch, PieceLocalDerivativeMatchesTheSectionLevelOne) {
             // that actually exist in the pool.
             const int nd = std::max(0, pc.n_a - 1);
             double cmax = 0.0;
-            for (int i = 0; i < nd; ++i) cmax = std::max(cmax, std::fabs(dc[i]));
+            for (int i = 0; i < nd; ++i)
+                cmax = std::max(cmax, std::fabs(dc[i]));
             const double* c_da = chebCoef(s, pc.off_da);
             for (int i = 0; i < nd; ++i) {
                 EXPECT_NEAR(c_da[i], dc[i], 1e-14 * std::max(cmax, 1.0))
                     << "piece " << p << " coefficient " << i;
             }
 
-            for (int i = 1; i < 40; ++i) {          // strictly inside the piece
-                const double y = pc.y_lo +
-                                 (pc.y_hi - pc.y_lo) * static_cast<double>(i) / 40.0;
+            for (int i = 1; i < 40; ++i) { // strictly inside the piece
+                const double y = pc.y_lo + (pc.y_hi - pc.y_lo) * static_cast<double>(i) / 40.0;
                 EXPECT_EQ(chebdAdYOnPiece(pc, c_da, y), chebdAdY(s, y))
                     << "piece " << p << " at y = " << y;
                 EXPECT_NEAR(chebdAdYOnPiece(pc, dc, y), chebdAdY(s, y),
@@ -582,7 +587,11 @@ TEST(ChebSectionBatch, InvertingAreaRoundTripsThroughTheForwardSeries) {
     // do: y(A(y)) == y to the fit's own accuracy, on every piece, for shapes
     // whose inverse behaves differently (a smooth circle, a benched section
     // with a real kink, an open channel with no crown).
-    struct Case { const char* name; std::vector<BElem> b; bool open; };
+    struct Case {
+        const char* name;
+        std::vector<BElem> b;
+        bool open;
+    };
     std::vector<Case> cases;
     cases.push_back({"circle", circleOf(4.0), false});
     cases.push_back({"benched", benchedOf(6.0, 4.0, 1.0), false});
@@ -634,15 +643,12 @@ TEST(ChebSectionBatch, GetYcritOnACompiledSectionMatchesTheAnalyticCircle) {
     double p[4] = {d, 0.0, 0.0, 0.0};
 
     XSectParams legacy{};
-    ASSERT_EQ(xsect::setParams(legacy, static_cast<int>(XSectShape::CIRCULAR),
-                               p, 1.0), 0);
+    ASSERT_EQ(xsect::setParams(legacy, static_cast<int>(XSectShape::CIRCULAR), p, 1.0), 0);
 
     std::vector<BElem> elems;
-    ASSERT_TRUE(xsboundary::buildLegacyBoundary(XSectShape::CIRCULAR, legacy,
-                                                elems));
+    ASSERT_TRUE(xsboundary::buildLegacyBoundary(XSectShape::CIRCULAR, legacy, elems));
     ChebSection cs{};
-    ASSERT_EQ(compile(cs, elems.data(), static_cast<int>(elems.size()), false),
-              0);
+    ASSERT_EQ(compile(cs, elems.data(), static_cast<int>(elems.size()), false), 0);
     XSectParams compiled = legacy;
     compiled.cheb = &cs;
 
@@ -672,23 +678,28 @@ TEST(ChebSectionBatch, GetYcritOnACompiledSectionMatchesTheAnalyticCircle) {
 // ---------------------------------------------------------------------------
 namespace {
 
-void expectFusedNewtonProbeMatchesUnfused(const std::vector<BElem>& elems,
-                                          bool is_open, const char* what) {
+void expectFusedNewtonProbeMatchesUnfused(const std::vector<BElem>& elems, bool is_open,
+                                          const char* what) {
     SCOPED_TRACE(what);
     ChebSection cs{};
     ASSERT_EQ(compile(cs, elems.data(), static_cast<int>(elems.size()), is_open), 0);
 
     XSectParams xs{};
-    xs.type = static_cast<int>(XSectShape::CIRCULAR);   // ignored once cheb is set
-    xs.y_full = cs.y_full;  xs.a_full = cs.a_full;  xs.w_max = cs.w_max;
-    xs.r_full = cs.r_full;  xs.s_full = cs.s_full;  xs.s_max = cs.s_max;
-    xs.cheb   = &cs;
+    xs.type = static_cast<int>(XSectShape::CIRCULAR); // ignored once cheb is set
+    xs.y_full = cs.y_full;
+    xs.a_full = cs.a_full;
+    xs.w_max = cs.w_max;
+    xs.r_full = cs.r_full;
+    xs.s_full = cs.s_full;
+    xs.s_max = cs.s_max;
+    xs.cheb = &cs;
 
     int n_fused = 0;
     for (int i = 1; i < 200; ++i) {
         const double a = cs.a_full * (static_cast<double>(i) / 200.0);
         double r = 0.0, dPdA = 0.0;
-        if (!chebRdPdA(cs, a, &r, &dPdA)) continue;   // fallback arm, not fused
+        if (!chebRdPdA(cs, a, &r, &dPdA))
+            continue; // fallback arm, not fused
         ++n_fused;
 
         // The load-bearing identity: the fused probe's R is the SAME double
@@ -705,17 +716,17 @@ void expectFusedNewtonProbeMatchesUnfused(const std::vector<BElem>& elems,
         // and what the exact EXPECT_EQ on r above pins here. Asserting
         // exactness on a recomputed expression would only pin the compiler.
         const double cr = std::cbrt(r);
-        const double s_fused  = (r < 1.0e-6) ? 0.0 : a * cr * cr;
+        const double s_fused = (r < 1.0e-6) ? 0.0 : a * cr * cr;
         const double ds_fused = (5.0 / 3.0 - (2.0 / 3.0) * dPdA * r) * cr * cr;
-        const double s_ref  = openswmm::xsect::getSofA(xs, a);
+        const double s_ref = openswmm::xsect::getSofA(xs, a);
         const double ds_ref = openswmm::xsect::getdSdA(xs, a);
-        EXPECT_NEAR(s_fused,  s_ref,  8.0 * std::fabs(s_ref)  * 2.3e-16) << "a = " << a;
+        EXPECT_NEAR(s_fused, s_ref, 8.0 * std::fabs(s_ref) * 2.3e-16) << "a = " << a;
         EXPECT_NEAR(ds_fused, ds_ref, 8.0 * std::fabs(ds_ref) * 2.3e-16) << "a = " << a;
     }
     EXPECT_GT(n_fused, 100) << "fused arm barely exercised — test is vacuous";
 }
 
-}  // namespace
+} // namespace
 
 TEST(ChebSectionBatch, FusedSectionFactorProbeMatchesTheSeparateAccessors) {
     expectFusedNewtonProbeMatchesUnfused(circleOf(4.0), false, "circle d=4");
@@ -728,10 +739,9 @@ TEST(ChebSectionBatch, FusedSectionFactorProbeMatchesOnATabulatedShape) {
     // inverse's root orders) differs from the circle's.
     double p[4] = {4.0, 0.0, 0.0, 0.0};
     XSectParams legacy{};
-    ASSERT_EQ(openswmm::xsect::setParams(
-                  legacy, static_cast<int>(XSectShape::EGGSHAPED), p, 1.0), 0);
+    ASSERT_EQ(openswmm::xsect::setParams(legacy, static_cast<int>(XSectShape::EGGSHAPED), p, 1.0),
+              0);
     std::vector<BElem> elems;
-    ASSERT_TRUE(openswmm::xsboundary::buildLegacyBoundary(
-        XSectShape::EGGSHAPED, legacy, elems));
+    ASSERT_TRUE(openswmm::xsboundary::buildLegacyBoundary(XSectShape::EGGSHAPED, legacy, elems));
     expectFusedNewtonProbeMatchesUnfused(elems, false, "eggshaped");
 }

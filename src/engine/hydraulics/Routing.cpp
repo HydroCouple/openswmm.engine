@@ -373,7 +373,7 @@ void fillXSectParamsArray(SimulationContext& ctx, std::vector<XSectParams>& out)
     }
 }
 
-}  // namespace
+} // namespace
 
 void Router::init(SimulationContext& ctx, RouteModel model) {
     checkpoint_context_ = nullptr;
@@ -2420,12 +2420,14 @@ void Router::publishFv(SimulationContext& ctx, double dt) {
 // Router::refreshConduitGeometry — run-time cross-section change (Phase 7)
 // ============================================================================
 
-bool Router::refreshConduitGeometry(SimulationContext& ctx, int link_j,
-                                    fv::GeomChangePolicy policy, double t_now,
-                                    double bed_offset, double* displaced) {
-    if (displaced) *displaced = 0.0;
-    if (model_ != RouteModel::FV || !fv_solver_) return false;
-    if (link_j < 0 || link_j >= ctx.n_links()) return false;
+bool Router::refreshConduitGeometry(SimulationContext& ctx, int link_j, fv::GeomChangePolicy policy,
+                                    double t_now, double bed_offset, double* displaced) {
+    if (displaced)
+        *displaced = 0.0;
+    if (model_ != RouteModel::FV || !fv_solver_)
+        return false;
+    if (link_j < 0 || link_j >= ctx.n_links())
+        return false;
 
     // Batch SoA first: the FV closure is built from an XSectParams assembled
     // out of the same link fields, so a stale group entry would otherwise be
@@ -2443,16 +2445,19 @@ bool Router::refreshConduitGeometry(SimulationContext& ctx, int link_j,
     // skipped conduits the context still carries.
     int row = -1;
     for (int r = 0; r < fv_mesh_.n_conduits(); ++r) {
-        if (fv_mesh_.conduit_link[static_cast<std::size_t>(r)] == link_j) { row = r; break; }
+        if (fv_mesh_.conduit_link[static_cast<std::size_t>(r)] == link_j) {
+            row = r;
+            break;
+        }
     }
-    if (row < 0) return false;
+    if (row < 0)
+        return false;
 
     const auto ur = static_cast<std::size_t>(row);
-    XSectParams xs = link::buildXSectParams(ctx.links,
-                                            static_cast<std::size_t>(link_j),
-                                            &ctx.transect_tables,
-                                            &ctx.cheb_sections);
-    if (!(xs.y_full > 0.0) || !(xs.a_full > 0.0)) return false;
+    XSectParams xs = link::buildXSectParams(ctx.links, static_cast<std::size_t>(link_j),
+                                            &ctx.transect_tables, &ctx.cheb_sections);
+    if (!(xs.y_full > 0.0) || !(xs.a_full > 0.0))
+        return false;
 
     fv::FvGeometry g_new{};
     // mesh.geom is indexed by SECTION (sections are shared between conduits
@@ -2467,7 +2472,8 @@ bool Router::refreshConduitGeometry(SimulationContext& ctx, int link_j,
     // divides by t_slot, so t_slot == 0 turns any surcharged cell into an
     // infinite depth. buildGeometry only produces that from a degenerate
     // section, and refusing here converts a mid-run NaN into a rejected call.
-    if (!(g_new.t_slot > 0.0)) return false;
+    if (!(g_new.t_slot > 0.0))
+        return false;
 
     // Friction and loss scalars are per-CONDUIT, not per-section — and since
     // the shared-section refactor they LIVE per conduit, on the mesh
@@ -2498,7 +2504,8 @@ bool Router::refreshConduitGeometry(SimulationContext& ctx, int link_j,
         ctx.links.volume[static_cast<std::size_t>(link_j)] = v;
     }
 
-    if (displaced) *displaced = vol;
+    if (displaced)
+        *displaced = vol;
     return true;
 }
 

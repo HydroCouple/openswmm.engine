@@ -69,7 +69,7 @@ using openswmm::transect::TransectData;
 struct XSectHandle {
     XSectParams params{};
     TransectData table{};                    ///< Owned; only populated for tabulated shapes.
-    openswmm::chebsec::ChebSection cheb{}; ///< Owned; only populated for a compiled boundary.
+    openswmm::chebsec::ChebSection cheb{};   ///< Owned; only populated for a compiled boundary.
     XsectShape shape = XsectShape::CIRCULAR; ///< Public (storage) shape code.
     int unit_system = 0;                     ///< 0 = US, 1 = SI.
     int flow_units = 0;                      ///< FlowUnits code (0..5).
@@ -228,7 +228,8 @@ bool is_tabulated(XsectShape s) {
  * @return True when s is within the contiguous enum range; does not validate shape parameters.
  */
 bool valid_shape(int s) {
-    return s >= static_cast<int>(XsectShape::CIRCULAR) && s <= static_cast<int>(XsectShape::POLYGON);
+    return s >= static_cast<int>(XsectShape::CIRCULAR) &&
+           s <= static_cast<int>(XsectShape::POLYGON);
 }
 
 // ============================================================================
@@ -645,8 +646,8 @@ SWMM_ENGINE_API int swmm_link_create_xsect(SWMM_Engine engine, int link_idx, SWM
 
     // buildXSectParams reads the geometry the engine actually resolved, so a
     // link handle reflects the model rather than re-deriving from raw geoms.
-    h->params = openswmm::link::buildXSectParams(ctx.links, uidx, &ctx.transect_tables,
-                                                 &ctx.cheb_sections);
+    h->params =
+        openswmm::link::buildXSectParams(ctx.links, uidx, &ctx.transect_tables, &ctx.cheb_sections);
 
     // ...but it takes the shape from links.xsect_batch_shape, which is a
     // hot-loop cache that SWMMEngine::initialize() fills — and then only for

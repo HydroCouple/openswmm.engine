@@ -3603,35 +3603,40 @@ void resolve_cross_references(SimulationContext& ctx) {
         const double ucf_len = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(us)];
         for (int j = 0; j < n_links; ++j) {
             auto uj = static_cast<std::size_t>(j);
-            if (ctx.links.xsect_shape[uj] != XsectShape::POLYGON) continue;
+            if (ctx.links.xsect_shape[uj] != XsectShape::POLYGON)
+                continue;
 
             const auto& cname = ctx.links.pump_curve_name[uj];
-            if (cname.empty()) continue;
+            if (cname.empty())
+                continue;
 
             int ci = ctx.find_curve(cname);
-            if (ci < 0 || ci >= n_tables) continue;
+            if (ci < 0 || ci >= n_tables)
+                continue;
 
             // Geom1 = scale (raw, display length units — 0/unset means "no
             // scale given", taken as 1.0 rather than collapsing the section
             // to zero size). Geom2 = open-channel flag (0/1).
             double scale = ctx.links.xsect_geom1[uj];
-            if (scale <= 0.0) scale = 1.0;
+            if (scale <= 0.0)
+                scale = 1.0;
             scale /= ucf_len;
             const bool is_open = ctx.links.xsect_geom2[uj] != 0.0;
 
             const auto memo = polygon_memo.find({ci, scale, is_open});
             if (memo != polygon_memo.end()) {
                 const auto& shared = ctx.cheb_sections[static_cast<std::size_t>(memo->second)];
-                ctx.links.xsect_y_full[uj]   = shared.y_full;
-                ctx.links.xsect_a_full[uj]   = shared.a_full;
-                ctx.links.xsect_r_full[uj]   = shared.r_full;
-                ctx.links.xsect_w_max[uj]    = shared.w_max;
+                ctx.links.xsect_y_full[uj] = shared.y_full;
+                ctx.links.xsect_a_full[uj] = shared.a_full;
+                ctx.links.xsect_r_full[uj] = shared.r_full;
+                ctx.links.xsect_w_max[uj] = shared.w_max;
                 ctx.links.xsect_cheb_idx[uj] = memo->second;
                 continue;
             }
 
             const auto& tbl = ctx.tables.tables[static_cast<std::size_t>(ci)];
-            if (tbl.x.size() < 3) continue;   // too few points; a_full stays 0
+            if (tbl.x.size() < 3)
+                continue; // too few points; a_full stays 0
 
             // Scale the raw curve coordinates (bulge is a dimensionless
             // angle ratio, tan(theta/4) — it does NOT scale).
@@ -3647,7 +3652,7 @@ void resolve_cross_references(SimulationContext& ctx) {
                                              static_cast<int>(px.size()), elems);
             if (rc != 0) {
                 ctx.errors.push_back(format_error(ERR_CURVE_SEQUENCE, cname,
-                    "POLYGON boundary error " + std::to_string(rc)));
+                                                  "POLYGON boundary error " + std::to_string(rc)));
                 continue;
             }
 
@@ -3655,7 +3660,7 @@ void resolve_cross_references(SimulationContext& ctx) {
             rc = chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()), is_open);
             if (rc != 0) {
                 ctx.errors.push_back(format_error(ERR_CURVE_SEQUENCE, cname,
-                    "POLYGON compile error " + std::to_string(rc)));
+                                                  "POLYGON compile error " + std::to_string(rc)));
                 continue;
             }
 
@@ -3663,10 +3668,10 @@ void resolve_cross_references(SimulationContext& ctx) {
             ctx.cheb_sections.push_back(cs);
             ctx.cheb_boundaries.push_back(std::move(elems));
 
-            ctx.links.xsect_y_full[uj]   = cs.y_full;
-            ctx.links.xsect_a_full[uj]   = cs.a_full;
-            ctx.links.xsect_r_full[uj]   = cs.r_full;
-            ctx.links.xsect_w_max[uj]    = cs.w_max;
+            ctx.links.xsect_y_full[uj] = cs.y_full;
+            ctx.links.xsect_a_full[uj] = cs.a_full;
+            ctx.links.xsect_r_full[uj] = cs.r_full;
+            ctx.links.xsect_w_max[uj] = cs.w_max;
             ctx.links.xsect_cheb_idx[uj] = cheb_idx;
             polygon_memo.emplace(std::tuple<int, double, bool>{ci, scale, is_open}, cheb_idx);
         }
@@ -3817,18 +3822,22 @@ void resolve_cross_references(SimulationContext& ctx) {
             // s_max/yw_max directly — no separate y_full-scaling step needed.
             a_full = ctx.links.xsect_a_full[uj];
             r_full = ctx.links.xsect_r_full[uj];
-            w_max  = ctx.links.xsect_w_max[uj];
+            w_max = ctx.links.xsect_w_max[uj];
             int ci = ctx.links.xsect_cheb_idx[uj];
             if (ci >= 0 && static_cast<std::size_t>(ci) < ctx.cheb_sections.size()) {
                 const auto& cs = ctx.cheb_sections[static_cast<std::size_t>(ci)];
-                y_full = cs.y_full; a_full = cs.a_full; r_full = cs.r_full;
-                w_max  = cs.w_max;  s_full = cs.s_full; s_max  = cs.s_max;
+                y_full = cs.y_full;
+                a_full = cs.a_full;
+                r_full = cs.r_full;
+                w_max = cs.w_max;
+                s_full = cs.s_full;
+                s_max = cs.s_max;
                 yw_max = cs.yw_max;
             } else {
                 // Not resolved (bad curve name, compile error, etc.) —
                 // fallback matches CUSTOM's own unresolved fallback.
                 s_full = a_full * std::pow(r_full, 2.0 / 3.0);
-                s_max  = s_full;
+                s_max = s_full;
                 yw_max = y_full;
             }
             break;
@@ -3948,18 +3957,18 @@ void resolve_cross_references(SimulationContext& ctx) {
                                           xs.type == static_cast<int>(XSectShape::FORCE_MAIN);
                 if (ctx.options.xsect_geometry == XsectGeometryMode::EXACT && exact_circle) {
                     const int batch_shape = xs.type;
-                    const auto key = std::tuple<int, double, double>{
-                        batch_shape, xs.y_full, xs.w_max};
+                    const auto key =
+                        std::tuple<int, double, double>{batch_shape, xs.y_full, xs.w_max};
                     const auto memo = legacy_exact_memo.find(key);
                     if (memo != legacy_exact_memo.end()) {
                         ctx.links.xsect_cheb_idx[uj] = memo->second;
                     } else {
                         std::vector<xsboundary::BElem> elems;
-                        if (xsboundary::buildLegacyBoundary(
-                                static_cast<XSectShape>(batch_shape), xs, elems)) {
+                        if (xsboundary::buildLegacyBoundary(static_cast<XSectShape>(batch_shape),
+                                                            xs, elems)) {
                             chebsec::ChebSection cs{};
-                            const int crc = chebsec::compile(
-                                cs, elems.data(), static_cast<int>(elems.size()), false);
+                            const int crc = chebsec::compile(cs, elems.data(),
+                                                             static_cast<int>(elems.size()), false);
                             if (crc == 0) {
                                 const int cheb_idx = static_cast<int>(ctx.cheb_sections.size());
                                 ctx.cheb_sections.push_back(cs);
@@ -4211,7 +4220,8 @@ void resolve_cross_references(SimulationContext& ctx) {
         // self-intersecting, |bulge| <= 1) are enforced by fromArcSpec. This
         // also keeps the "mirror ONLY legacy's monotonicity test" intent
         // above intact, legacy having no XPOLYGON curve type at all.
-        if (tbl.type == TableType::CURVE_XPOLYGON) continue;
+        if (tbl.type == TableType::CURVE_XPOLYGON)
+            continue;
         const bool is_ts = (tbl.type == TableType::TIMESERIES);
         for (std::size_t k = 1; k < tbl.x.size(); ++k) {
             if (tbl.x[k] - tbl.x[k - 1] <= 0.0) {

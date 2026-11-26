@@ -48,15 +48,24 @@ constexpr double kPi = 3.14159265358979323846;
 
 BElem makeArc(double cx, double cy, double r, double a0, double a1) {
     BElem e{};
-    e.cx = cx; e.cy = cy; e.radius = r; e.a0 = a0; e.a1 = a1;
-    e.x0 = cx + r * std::cos(a0); e.y0 = cy + r * std::sin(a0);
-    e.x1 = cx + r * std::cos(a1); e.y1 = cy + r * std::sin(a1);
+    e.cx = cx;
+    e.cy = cy;
+    e.radius = r;
+    e.a0 = a0;
+    e.a1 = a1;
+    e.x0 = cx + r * std::cos(a0);
+    e.y0 = cy + r * std::sin(a0);
+    e.x1 = cx + r * std::cos(a1);
+    e.y1 = cy + r * std::sin(a1);
     return e;
 }
 
 BElem makeSeg(double x0, double y0, double x1, double y1) {
     BElem e{};
-    e.x0 = x0; e.y0 = y0; e.x1 = x1; e.y1 = y1;
+    e.x0 = x0;
+    e.y0 = y0;
+    e.x1 = x1;
+    e.y1 = y1;
     return e;
 }
 
@@ -156,7 +165,7 @@ TEST(XSectBoundary, ArcCircleMatchesAnalyticExactlyPolylineDoesNot) {
     const BElem arc = makeArc(0.0, r, r, -0.5 * kPi, 1.5 * kPi);
     std::vector<BElem> chain = {arc};
 
-    const double y = 0.5 * d;   // half-full: exact A = pi*r^2/2
+    const double y = 0.5 * d; // half-full: exact A = pi*r^2/2
     const ExactProps pa = evalExact(chain.data(), 1, y);
     const double analytic = 0.5 * kPi * r * r;
     EXPECT_NEAR(pa.area, analytic, 1.0e-13);
@@ -185,7 +194,7 @@ TEST(XSectBoundary, ArcCircleMatchesAnalyticExactlyPolylineDoesNot) {
 TEST(XSectBoundary, FourQuarterArcBulgesFormAFullCircle) {
     // Four points on a unit circle at 0, 90, 180, 270 degrees, each segment
     // bulging by tan(pi/8) (a 90-degree arc) traces the full circle CCW.
-    const double b = std::tan(0.25 * kPi / 2.0);   // tan(theta/4), theta = pi/2
+    const double b = std::tan(0.25 * kPi / 2.0); // tan(theta/4), theta = pi/2
     const double x[4] = {1.0, 0.0, -1.0, 0.0};
     const double y[4] = {0.0, 1.0, 0.0, -1.0};
     const double bulge[4] = {b, b, b, b};
@@ -199,7 +208,8 @@ TEST(XSectBoundary, FourQuarterArcBulgesFormAFullCircle) {
     // The enclosed area, from Green's theorem over the whole closed chain —
     // no horizontal clip involved, so exact on any platform.
     double total = 0.0;
-    for (const BElem& e : chain) total += greenArea(e);
+    for (const BElem& e : chain)
+        total += greenArea(e);
     EXPECT_NEAR(total, kPi, 1.0e-12);
 
     // The width -> 0 / area -> pi limit at the crown, checked just BELOW it.
@@ -212,11 +222,10 @@ TEST(XSectBoundary, FourQuarterArcBulgesFormAFullCircle) {
     // width 4.2e-8 and area pi + 4.2e-8 there, while macOS read exactly 0
     // and pi. A micro-step below the crown pins the same limit with the
     // circular-segment closed forms, on any libm.
-    const double dc = 1.0 - 1.0e-6;   // height above the centre, just under r
+    const double dc = 1.0 - 1.0e-6; // height above the centre, just under r
     const ExactProps near_top = evalExact(chain.data(), 4, 1.0 + dc);
     EXPECT_NEAR(near_top.width, 2.0 * std::sqrt(1.0 - dc * dc), 1.0e-10);
-    EXPECT_NEAR(near_top.area,
-                dc * std::sqrt(1.0 - dc * dc) + std::asin(dc) + 0.5 * kPi, 1.0e-10);
+    EXPECT_NEAR(near_top.area, dc * std::sqrt(1.0 - dc * dc) + std::asin(dc) + 0.5 * kPi, 1.0e-10);
 
     // A GENERIC depth (not the y=1.0 equator, which after the shift lands
     // exactly on two of the four vertex heights at once — a critical-height
@@ -227,7 +236,7 @@ TEST(XSectBoundary, FourQuarterArcBulgesFormAFullCircle) {
     const double d = 0.3;
     const ExactProps generic = evalExact(chain.data(), 4, 1.0 + d);
     const double width_ref = 2.0 * std::sqrt(1.0 - d * d);
-    const double area_ref  = d * std::sqrt(1.0 - d * d) + std::asin(d) + 0.5 * kPi;
+    const double area_ref = d * std::sqrt(1.0 - d * d) + std::asin(d) + 0.5 * kPi;
     EXPECT_NEAR(generic.width, width_ref, 1.0e-10);
     EXPECT_NEAR(generic.area, area_ref, 1.0e-10);
 }
@@ -240,7 +249,7 @@ TEST(XSectBoundary, NegativeBulgeConcaveNotchStillGivesCorrectArea) {
     // Points CCW: (0,0) -> (4,0) [concave notch] -> (4,4) -> (0,4) -> close.
     const double x[4] = {0.0, 4.0, 4.0, 0.0};
     const double y[4] = {0.0, 0.0, 4.0, 4.0};
-    const double b = -0.4142135623730951;   // tan(45deg/4)*(-1)-ish, |b|<1
+    const double b = -0.4142135623730951; // tan(45deg/4)*(-1)-ish, |b|<1
     const double bulge[4] = {b, 0.0, 0.0, 0.0};
 
     std::vector<BElem> chain;
@@ -248,8 +257,8 @@ TEST(XSectBoundary, NegativeBulgeConcaveNotchStillGivesCorrectArea) {
     ASSERT_EQ(chain[0].radius > 0.0, true);
     EXPECT_LT(chain[0].a1, chain[0].a0) << "concave (negative-bulge) arc must have a1 < a0";
 
-    const double theta = 4.0 * std::atan(b);   // negative
-    const double c = 4.0;                      // chord length
+    const double theta = 4.0 * std::atan(b); // negative
+    const double c = 4.0;                    // chord length
     const double r = c / (2.0 * std::fabs(std::sin(0.5 * theta)));
     // Circular-segment area cut OUT by the notch (theta magnitude, minor segment).
     const double notch_area = 0.5 * r * r * (std::fabs(theta) - std::sin(std::fabs(theta)));
@@ -308,7 +317,8 @@ TEST(XSectBoundary, ClockwiseInputIsReorientedCCW) {
     std::vector<BElem> out;
     ASSERT_EQ(fromPolyline(x, y, 4, out), 0);
     double area = 0.0;
-    for (const BElem& e : out) area += greenArea(e);
+    for (const BElem& e : out)
+        area += greenArea(e);
     EXPECT_GT(area, 0.0);
     EXPECT_NEAR(area, 15.0, 1.0e-12);
 }
@@ -326,9 +336,9 @@ TEST(XSectBoundary, ClockwiseArcSpecReorientsAndNegatesBulges) {
     // A user tracing clockwise writes each arc's bulge by ITS OWN sweep
     // direction (DXF convention: CCW positive), so the CW circle carries
     // negative bulges and the CW notch square's notch flips sign.
-    const double b = std::tan(0.25 * kPi / 2.0);   // tan(theta/4), theta = pi/2
+    const double b = std::tan(0.25 * kPi / 2.0); // tan(theta/4), theta = pi/2
 
-    {   // Pure arcs: the 4-point unit circle, CCW vs CW.
+    { // Pure arcs: the 4-point unit circle, CCW vs CW.
         const double xf[4] = {1.0, 0.0, -1.0, 0.0};
         const double yf[4] = {0.0, 1.0, 0.0, -1.0};
         const double bf[4] = {b, b, b, b};
@@ -338,7 +348,7 @@ TEST(XSectBoundary, ClockwiseArcSpecReorientsAndNegatesBulges) {
         std::vector<BElem> ccw, cw;
         ASSERT_EQ(fromArcSpec(xf, yf, bf, 4, ccw), 0);
         ASSERT_EQ(fromArcSpec(xr, yr, br, 4, cw), 0);
-        for (double q : {0.3, 1.0 + 0.3, 2.0}) {   // generic depths + full
+        for (double q : {0.3, 1.0 + 0.3, 2.0}) { // generic depths + full
             const ExactProps pf = evalExact(ccw.data(), 4, q);
             const ExactProps pr = evalExact(cw.data(), 4, q);
             EXPECT_NEAR(pr.area, pf.area, 1.0e-12) << "at y=" << q;
@@ -347,7 +357,7 @@ TEST(XSectBoundary, ClockwiseArcSpecReorientsAndNegatesBulges) {
         }
     }
 
-    {   // Mixed segments + one arc: the concave-notch square, CCW vs CW.
+    { // Mixed segments + one arc: the concave-notch square, CCW vs CW.
         const double nb = 0.4142135623730951;
         const double xf[4] = {0.0, 4.0, 4.0, 0.0};
         const double yf[4] = {0.0, 0.0, 4.0, 4.0};
@@ -389,10 +399,10 @@ TEST(XSectBoundary, ClockwiseArcSpecReorientsAndNegatesBulges) {
 
 namespace {
 
-const CriticalHeight* critAt(const std::vector<CriticalHeight>& v, double y,
-                             double tol = 1.0e-9) {
+const CriticalHeight* critAt(const std::vector<CriticalHeight>& v, double y, double tol = 1.0e-9) {
     for (const CriticalHeight& c : v) {
-        if (std::fabs(c.y - y) <= tol) return &c;
+        if (std::fabs(c.y - y) <= tol)
+            return &c;
     }
     return nullptr;
 }
@@ -467,9 +477,8 @@ TEST(XSectBoundary, PointedArchCrownIsAnalyticNotFifteen) {
     const double a = 1.0, R = 2.0;
     const double apex = std::sqrt(3.0) * a;
     const std::vector<BElem> arch = {
-        makeSeg(-a, 0.0, a, 0.0),
-        makeArc(-a, 0.0, R, 0.0, kPi / 3.0),          // springing -> apex
-        makeArc(a, 0.0, R, 2.0 * kPi / 3.0, kPi),     // apex -> springing
+        makeSeg(-a, 0.0, a, 0.0), makeArc(-a, 0.0, R, 0.0, kPi / 3.0), // springing -> apex
+        makeArc(a, 0.0, R, 2.0 * kPi / 3.0, kPi),                      // apex -> springing
     };
     std::vector<CriticalHeight> crit;
     findCriticalHeights(arch.data(), static_cast<int>(arch.size()), crit);
@@ -533,8 +542,8 @@ TEST(XSectBoundary, OppositeCurvatureHorizontalTangencyIsFifteenOnBothSides) {
     // An OPEN two-element chain on purpose — this isolates the exponent rule
     // from any closed-boundary bookkeeping.
     const std::vector<BElem> s_curve = {
-        makeArc(0.0, 0.0, 1.0, 0.25 * kPi, 0.5 * kPi),    // ends at ITS top, y=1
-        makeArc(0.0, 2.0, 1.0, -0.5 * kPi, -0.25 * kPi),  // starts at ITS bottom, y=1
+        makeArc(0.0, 0.0, 1.0, 0.25 * kPi, 0.5 * kPi),   // ends at ITS top, y=1
+        makeArc(0.0, 2.0, 1.0, -0.5 * kPi, -0.25 * kPi), // starts at ITS bottom, y=1
     };
     std::vector<CriticalHeight> crit;
     findCriticalHeights(s_curve.data(), 2, crit);
@@ -552,8 +561,8 @@ TEST(XSectBoundary, TangencyWithinSnapDistanceOfAnEndpointMergesKeepingFifteen) 
     // with a piece of width 5e-10.
     const double d = 5.0e-10;
     const std::vector<BElem> chain = {
-        makeArc(0.0, 1.0 + d, 1.0, kPi, 2.0 * kPi),   // bottom tangency at y = d
-        makeSeg(0.0, 0.0, 1.0, 0.0),                  // endpoint at y = 0
+        makeArc(0.0, 1.0 + d, 1.0, kPi, 2.0 * kPi), // bottom tangency at y = d
+        makeSeg(0.0, 0.0, 1.0, 0.0),                // endpoint at y = 0
     };
     std::vector<CriticalHeight> crit;
     findCriticalHeights(chain.data(), 2, crit);
@@ -576,7 +585,8 @@ TEST(XSectBoundary, ShiftsMinYToZeroIncludingArcInterior) {
     double y_min = std::numeric_limits<double>::infinity();
     for (const BElem& e : out) {
         y_min = std::min({y_min, e.y0, e.y1});
-        if (e.radius != 0.0) y_min = std::min(y_min, e.cy - e.radius);
+        if (e.radius != 0.0)
+            y_min = std::min(y_min, e.cy - e.radius);
     }
     EXPECT_NEAR(y_min, 0.0, 1.0e-12);
 }

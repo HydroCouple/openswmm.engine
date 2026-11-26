@@ -1098,9 +1098,8 @@ SWMM_ENGINE_API int swmm_link_get_velocity(SWMM_Engine engine, int idx, double* 
         // never diluted by Preissmann-slot area.
         double v_internal = 0.0;
         if (ctx.links.xsect_y_full[uidx] > 0.0) {
-            const openswmm::XSectParams xs =
-                openswmm::link::buildXSectParams(ctx.links, uidx, &ctx.transect_tables,
-                                                 &ctx.cheb_sections);
+            const openswmm::XSectParams xs = openswmm::link::buildXSectParams(
+                ctx.links, uidx, &ctx.transect_tables, &ctx.cheb_sections);
             const int cr = ctx.link_subtypes.conduit_row(idx);
             const int nb =
                 (cr >= 0) ? ctx.link_subtypes.conduits.barrels[static_cast<std::size_t>(cr)] : 1;
@@ -1309,9 +1308,8 @@ SWMM_ENGINE_API int swmm_link_get_velocities_bulk(SWMM_Engine engine, double* bu
         // across barrels) so bulk vs scalar stays bit-equivalent.
         double v_internal = 0.0;
         if (ctx.links.xsect_y_full[ui] > 0.0) {
-            const openswmm::XSectParams xs =
-                openswmm::link::buildXSectParams(ctx.links, ui, &ctx.transect_tables,
-                                                 &ctx.cheb_sections);
+            const openswmm::XSectParams xs = openswmm::link::buildXSectParams(
+                ctx.links, ui, &ctx.transect_tables, &ctx.cheb_sections);
             const int cr = ctx.link_subtypes.conduit_row(i);
             const int nb =
                 (cr >= 0) ? ctx.link_subtypes.conduits.barrels[static_cast<std::size_t>(cr)] : 1;
@@ -1976,20 +1974,23 @@ SWMM_ENGINE_API int swmm_link_set_tag(SWMM_Engine engine, int idx, const char* t
  * Polygon cross-section (Phase 7) — exact boundary, changeable at run time
  * ========================================================================= */
 
-SWMM_ENGINE_API int swmm_link_set_polygon(SWMM_Engine engine, int link,
-                                          const double* x, const double* y,
-                                          int n, int policy,
+SWMM_ENGINE_API int swmm_link_set_polygon(SWMM_Engine engine, int link, const double* x,
+                                          const double* y, int n, int policy,
                                           double* displaced_volume_out) {
-    if (displaced_volume_out) *displaced_volume_out = 0.0;
+    if (displaced_volume_out)
+        *displaced_volume_out = 0.0;
     CHECK_HANDLE(engine);
     auto* eng = to_engine(engine);
     auto& ctx = eng->context();
     CHECK_READABLE(ctx);
     CHECK_INDEX(link >= 0 && link < ctx.n_links());
-    if (!x || !y || n < 3) return SWMM_ERR_BADPARAM;
-    if (policy != 0 && policy != 1) return SWMM_ERR_BADPARAM;
+    if (!x || !y || n < 3)
+        return SWMM_ERR_BADPARAM;
+    if (policy != 0 && policy != 1)
+        return SWMM_ERR_BADPARAM;
     const auto uj = static_cast<std::size_t>(link);
-    if (ctx.links.type[uj] != openswmm::LinkType::CONDUIT) return SWMM_ERR_BADPARAM;
+    if (ctx.links.type[uj] != openswmm::LinkType::CONDUIT)
+        return SWMM_ERR_BADPARAM;
 
     const bool running = (ctx.state == openswmm::EngineState::RUNNING);
 
@@ -2021,8 +2022,10 @@ SWMM_ENGINE_API int swmm_link_set_polygon(SWMM_Engine engine, int link,
     // invert — a flat sediment bed is wider there than the round invert it
     // replaced — which is the opposite of what the caller asked for.
     double bed_offset = yi[0];
-    for (int i = 1; i < n; ++i) bed_offset = std::min(bed_offset, yi[static_cast<std::size_t>(i)]);
-    if (bed_offset < 0.0) bed_offset = 0.0;   // below the invert: no bed rise
+    for (int i = 1; i < n; ++i)
+        bed_offset = std::min(bed_offset, yi[static_cast<std::size_t>(i)]);
+    if (bed_offset < 0.0)
+        bed_offset = 0.0; // below the invert: no bed rise
 
     std::vector<openswmm::xsboundary::BElem> elems;
     if (openswmm::xsboundary::fromPolyline(xi.data(), yi.data(), n, elems) != 0)
@@ -2036,7 +2039,8 @@ SWMM_ENGINE_API int swmm_link_set_polygon(SWMM_Engine engine, int link,
     if (openswmm::chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()),
                                    /*is_open=*/false) != 0)
         return SWMM_ERR_GEOMETRY;
-    if (!(cs.y_full > 0.0) || !(cs.a_full > 0.0)) return SWMM_ERR_GEOMETRY;
+    if (!(cs.y_full > 0.0) || !(cs.a_full > 0.0))
+        return SWMM_ERR_GEOMETRY;
 
     // Append rather than overwrite. ctx.cheb_sections is a std::deque precisely
     // so existing raw pointers into it stay valid across growth — the batch
@@ -2047,14 +2051,14 @@ SWMM_ENGINE_API int swmm_link_set_polygon(SWMM_Engine engine, int link,
     const int cheb_idx = static_cast<int>(ctx.cheb_sections.size()) - 1;
     const auto& stored = ctx.cheb_sections[static_cast<std::size_t>(cheb_idx)];
 
-    ctx.links.xsect_shape[uj]     = openswmm::XsectShape::POLYGON;
-    ctx.links.xsect_cheb_idx[uj]  = cheb_idx;
-    ctx.links.xsect_y_full[uj]    = stored.y_full;
-    ctx.links.xsect_a_full[uj]    = stored.a_full;
-    ctx.links.xsect_w_max[uj]     = stored.w_max;
-    ctx.links.xsect_r_full[uj]    = stored.r_full;
-    ctx.links.xsect_s_full[uj]    = stored.s_full;
-    ctx.links.xsect_s_max[uj]     = stored.s_max;
+    ctx.links.xsect_shape[uj] = openswmm::XsectShape::POLYGON;
+    ctx.links.xsect_cheb_idx[uj] = cheb_idx;
+    ctx.links.xsect_y_full[uj] = stored.y_full;
+    ctx.links.xsect_a_full[uj] = stored.a_full;
+    ctx.links.xsect_w_max[uj] = stored.w_max;
+    ctx.links.xsect_r_full[uj] = stored.r_full;
+    ctx.links.xsect_s_full[uj] = stored.s_full;
+    ctx.links.xsect_s_max[uj] = stored.s_max;
     ++ctx.xsect_generation;
 
     // Conveyance, full flow and the derived conduit scalars are all functions
@@ -2062,13 +2066,13 @@ SWMM_ENGINE_API int swmm_link_set_polygon(SWMM_Engine engine, int link,
     // uses recomputes them.
     openswmm::input::recompute_conduit_flow_properties(ctx, link);
 
-    if (!running) return SWMM_OK;   // Router::init has not run; nothing cached yet
+    if (!running)
+        return SWMM_OK; // Router::init has not run; nothing cached yet
 
     double displaced_ft3 = 0.0;
     const auto pol = (policy == 0) ? openswmm::fv::GeomChangePolicy::CONSERVE_DEPTH
                                    : openswmm::fv::GeomChangePolicy::CONSERVE_VOLUME;
-    if (!eng->router().refreshConduitGeometry(ctx, link, pol,
-                                              0.001 * ctx.elapsed_ms, bed_offset,
+    if (!eng->router().refreshConduitGeometry(ctx, link, pol, 0.001 * ctx.elapsed_ms, bed_offset,
                                               &displaced_ft3))
         return SWMM_ERR_GEOMETRY;
 
@@ -2079,8 +2083,7 @@ SWMM_ENGINE_API int swmm_link_set_polygon(SWMM_Engine engine, int link,
     // otherwise inflate that count to the number of CALLS rather than the
     // number of LINKS. A linear scan is fine — this fires only on an explicit,
     // rare API call, never on the routing hot path, so the list stays small.
-    if (std::find(ctx.xsect_runtime_changed_links.begin(),
-                  ctx.xsect_runtime_changed_links.end(),
+    if (std::find(ctx.xsect_runtime_changed_links.begin(), ctx.xsect_runtime_changed_links.end(),
                   link) == ctx.xsect_runtime_changed_links.end())
         ctx.xsect_runtime_changed_links.push_back(link);
     if (displaced_volume_out)
@@ -2088,13 +2091,14 @@ SWMM_ENGINE_API int swmm_link_set_polygon(SWMM_Engine engine, int link,
     return SWMM_OK;
 }
 
-SWMM_ENGINE_API int swmm_link_get_polygon(SWMM_Engine engine, int link,
-                                          double* x, double* y, int* n) {
+SWMM_ENGINE_API int swmm_link_get_polygon(SWMM_Engine engine, int link, double* x, double* y,
+                                          int* n) {
     CHECK_HANDLE(engine);
     auto& ctx = to_engine(engine)->context();
     CHECK_READABLE(ctx);
     CHECK_INDEX(link >= 0 && link < ctx.n_links());
-    if (!n) return SWMM_ERR_BADPARAM;
+    if (!n)
+        return SWMM_ERR_BADPARAM;
 
     const auto uj = static_cast<std::size_t>(link);
     const int ci = ctx.links.xsect_cheb_idx[uj];
@@ -2106,8 +2110,10 @@ SWMM_ENGINE_API int swmm_link_get_polygon(SWMM_Engine engine, int link,
     const int have = static_cast<int>(elems.size());
     const int cap = *n;
     *n = have;
-    if (!x || !y) return SWMM_OK;          // count query
-    if (cap < have) return SWMM_ERR_BADPARAM;
+    if (!x || !y)
+        return SWMM_OK; // count query
+    if (cap < have)
+        return SWMM_ERR_BADPARAM;
 
     for (int i = 0; i < have; ++i) {
         const auto ui = static_cast<std::size_t>(i);

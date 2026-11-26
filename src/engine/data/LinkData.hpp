@@ -218,7 +218,7 @@ struct LinkData {
      *          xsect_curve, which stays reserved for the transect-table
      *          index used by IRREGULAR/CUSTOM/STREET_XSECT.
      */
-    std::vector<int>        xsect_cheb_idx;
+    std::vector<int> xsect_cheb_idx;
 
     // Phase 6: conduit-config fields (roughness, length, slope, mod_length,
     // barrels, beta, rough_factor, q_full, q_max) moved to ConduitData in

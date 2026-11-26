@@ -387,11 +387,27 @@ MeshBuildReport buildNetworkMesh(SimulationContext& ctx, const FvOptions& opts,
         // different compiled boundaries — e.g. two POLYGON curves with the
         // same envelope but a different profile — and without this, the
         // second link would silently inherit the first's tabulated geometry.
-        return GeomKey{
-            x.type,   x.culvert_code, x.transect, x.y_full,   x.w_max,     x.yw_max,
-            x.a_full, x.r_full,       x.s_full,   x.s_max,    x.y_bot,     x.a_bot,
-            x.s_bot,  x.r_bot,        x.area_tbl, x.hrad_tbl, x.width_tbl, x.transect_tbl_size,
-            static_cast<const void*>(x.cheb), barrels, is_open};
+        return GeomKey{x.type,
+                       x.culvert_code,
+                       x.transect,
+                       x.y_full,
+                       x.w_max,
+                       x.yw_max,
+                       x.a_full,
+                       x.r_full,
+                       x.s_full,
+                       x.s_max,
+                       x.y_bot,
+                       x.a_bot,
+                       x.s_bot,
+                       x.r_bot,
+                       x.area_tbl,
+                       x.hrad_tbl,
+                       x.width_tbl,
+                       x.transect_tbl_size,
+                       static_cast<const void*>(x.cheb),
+                       barrels,
+                       is_open};
     };
     std::map<GeomKey, int> geom_memo; // key -> conduit row already tabulated
 
@@ -425,8 +441,8 @@ MeshBuildReport buildNetworkMesh(SimulationContext& ctx, const FvOptions& opts,
 
         mesh.conduit_link[ur] = j;
 
-        XSectParams xs = link::buildXSectParams(ctx.links, uj, &ctx.transect_tables,
-                                                &ctx.cheb_sections);
+        XSectParams xs =
+            link::buildXSectParams(ctx.links, uj, &ctx.transect_tables, &ctx.cheb_sections);
         if (xs.y_full <= 0.0 || xs.a_full <= 0.0) {
             // A control volume needs a real section. A link whose geometry
             // never resolved cannot be marched. (DUMMY shapes are handled

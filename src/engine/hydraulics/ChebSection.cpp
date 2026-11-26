@@ -43,20 +43,22 @@ using xsboundary::ExactProps;
 // ===========================================================================
 
 double chebNode(int n, int j) noexcept {
-    const double theta = kPi * (2.0 * static_cast<double>(j) + 1.0) /
-                         (2.0 * static_cast<double>(n));
+    const double theta =
+        kPi * (2.0 * static_cast<double>(j) + 1.0) / (2.0 * static_cast<double>(n));
     return 0.5 * (1.0 + std::cos(theta));
 }
 
 void chebFitSamples(const double* f, int n, double* c) noexcept {
-    for (int k = 0; k < n; ++k) c[k] = 0.0;
-    if (n <= 0) return;
+    for (int k = 0; k < n; ++k)
+        c[k] = 0.0;
+    if (n <= 0)
+        return;
     const double scale = 2.0 / static_cast<double>(n);
     for (int k = 0; k < n; ++k) {
         double sum = 0.0;
         for (int j = 0; j < n; ++j) {
-            const double theta = kPi * (2.0 * static_cast<double>(j) + 1.0) /
-                                 (2.0 * static_cast<double>(n));
+            const double theta =
+                kPi * (2.0 * static_cast<double>(j) + 1.0) / (2.0 * static_cast<double>(n));
             sum += f[j] * std::cos(static_cast<double>(k) * theta);
         }
         c[k] = scale * sum;
@@ -65,7 +67,8 @@ void chebFitSamples(const double* f, int n, double* c) noexcept {
 }
 
 void chebFit(const std::function<double(double)>& f, int n, double* c) {
-    if (n <= 0) return;
+    if (n <= 0)
+        return;
     std::vector<double> samples(static_cast<std::size_t>(n));
     for (int j = 0; j < n; ++j) {
         samples[static_cast<std::size_t>(j)] = f(chebNode(n, j));
@@ -74,25 +77,33 @@ void chebFit(const std::function<double(double)>& f, int n, double* c) {
 }
 
 int chebChop(double* c, int n, double tol) {
-    if (n <= 0) return 0;
+    if (n <= 0)
+        return 0;
     double cmax = 0.0;
-    for (int i = 0; i < n; ++i) cmax = std::max(cmax, std::fabs(c[i]));
+    for (int i = 0; i < n; ++i)
+        cmax = std::max(cmax, std::fabs(c[i]));
     if (!(cmax > 0.0)) {
-        for (int i = 1; i < n; ++i) c[i] = 0.0;
+        for (int i = 1; i < n; ++i)
+            c[i] = 0.0;
         return 1;
     }
     const double thr = tol * cmax;
     int m = n;
-    while (m > 1 && std::fabs(c[m - 1]) <= thr) --m;
-    for (int i = m; i < n; ++i) c[i] = 0.0;
+    while (m > 1 && std::fabs(c[m - 1]) <= thr)
+        --m;
+    for (int i = m; i < n; ++i)
+        c[i] = 0.0;
     return m;
 }
 
 double bernsteinRho(const double* c, int n) noexcept {
-    if (n < 4) return 0.0;
+    if (n < 4)
+        return 0.0;
     double cmax = 0.0;
-    for (int i = 0; i < n; ++i) cmax = std::max(cmax, std::fabs(c[i]));
-    if (!(cmax > 0.0)) return 0.0;
+    for (int i = 0; i < n; ++i)
+        cmax = std::max(cmax, std::fabs(c[i]));
+    if (!(cmax > 0.0))
+        return 0.0;
 
     // Two things live below this floor and both must be excluded: the
     // structural zeros of an even/odd function (log of which is -inf, the
@@ -104,19 +115,26 @@ double bernsteinRho(const double* c, int n) noexcept {
     int m = 0;
     for (int k = 1; k < n; ++k) {
         const double a = std::fabs(c[k]);
-        if (a <= floor_abs) continue;
+        if (a <= floor_abs)
+            continue;
         const double x = static_cast<double>(k);
         const double y = std::log(a);
-        sx += x; sy += y; sxx += x * x; sxy += x * y;
+        sx += x;
+        sy += y;
+        sxx += x * x;
+        sxy += x * y;
         ++m;
     }
-    if (m < 3) return 0.0;
+    if (m < 3)
+        return 0.0;
 
     const double dm = static_cast<double>(m);
     const double denom = dm * sxx - sx * sx;
-    if (!(std::fabs(denom) > 0.0)) return 0.0;
+    if (!(std::fabs(denom) > 0.0))
+        return 0.0;
     const double slope = (dm * sxy - sx * sy) / denom;
-    if (!std::isfinite(slope)) return 0.0;
+    if (!std::isfinite(slope))
+        return 0.0;
     return std::exp(-slope);
 }
 
@@ -207,7 +225,8 @@ bool fitPiece(RawPiece& pc, const BElem* elems, int n) {
     bool resolved = false;
     for (int deg = 8; deg <= kMaxChebCoeff; deg *= 2) {
         resolved = fitPieceAtDegree(pc, elems, n, deg);
-        if (resolved) break;
+        if (resolved)
+            break;
     }
     pc.rho_a = bernsteinRho(pc.c_a, pc.n_a);
     return resolved;
@@ -225,16 +244,19 @@ bool fitPiece(RawPiece& pc, const BElem* elems, int n) {
 /// machine precision. What the guard is actually for is a REAL reversal, orders
 /// above this floor, which would make y(A) multi-valued.
 bool pieceIsMonotone(const RawPiece& pc) {
-    const double* dc = pc.c_da;   // built by fitPieceAtDegree
+    const double* dc = pc.c_da; // built by fitPieceAtDegree
     const int nd = pc.n_a - 1;
-    if (nd < 1) return true;                    // constant A: flat, not falling
+    if (nd < 1)
+        return true; // constant A: flat, not falling
     double scale = 0.0;
-    for (int i = 0; i < pc.n_a; ++i) scale = std::max(scale, std::fabs(pc.c_a[i]));
+    for (int i = 0; i < pc.n_a; ++i)
+        scale = std::max(scale, std::fabs(pc.c_a[i]));
     const double n2 = static_cast<double>(pc.n_a) * static_cast<double>(pc.n_a);
     const double tol = -kFitTol * n2 * std::max(scale, 1.0);
     for (int i = 0; i <= 200; ++i) {
         const double u = static_cast<double>(i) / 200.0;
-        if (chebEval(dc, nd, u) < tol) return false;
+        if (chebEval(dc, nd, u) < tol)
+            return false;
     }
     return true;
 }
@@ -273,11 +295,14 @@ bool pieceIsMonotone(const RawPiece& pc) {
 ///       anyway or fails to, and failing to is safe — see fitPieceInverse.
 int inverseRootOrder(const RawPiece& pc, bool at_hi) {
     const double e = at_hi ? pc.exp_hi : pc.exp_lo;
-    if (e > kExpSplit) return 3;
+    if (e > kExpSplit)
+        return 3;
 
     double w_ref = 0.0;
-    for (int i = 0; i < pc.n_w; ++i) w_ref = std::max(w_ref, std::fabs(pc.c_w[i]));
-    if (!(w_ref > 0.0)) return 2;
+    for (int i = 0; i < pc.n_w; ++i)
+        w_ref = std::max(w_ref, std::fabs(pc.c_w[i]));
+    if (!(w_ref > 0.0))
+        return 2;
 
     const double w_end = chebEval(pc.c_w, pc.n_w, at_hi ? 1.0 : 0.0);
     return (w_end > 1.0e-6 * w_ref) ? 1 : 2;
@@ -294,13 +319,21 @@ double uOfAOnPiece(const RawPiece& pc, const double* dc, double a) {
     double lo = 0.0, hi = 1.0, u = 0.5;
     for (int it = 0; it < 100; ++it) {
         const double f = chebEval(pc.c_a, pc.n_a, u) - a;
-        if (f > 0.0) hi = u; else lo = u;
-        if (hi - lo <= 1.0e-16) break;
+        if (f > 0.0)
+            hi = u;
+        else
+            lo = u;
+        if (hi - lo <= 1.0e-16)
+            break;
 
         const double d = chebEval(dc, pc.n_a - 1, u);
         double un = (d > 0.0) ? (u - f / d) : (0.5 * (lo + hi));
-        if (!(un > lo && un < hi)) un = 0.5 * (lo + hi);
-        if (std::fabs(un - u) <= 1.0e-16) { u = un; break; }
+        if (!(un > lo && un < hi))
+            un = 0.5 * (lo + hi);
+        if (std::fabs(un - u) <= 1.0e-16) {
+            u = un;
+            break;
+        }
         u = un;
     }
     return u;
@@ -355,7 +388,8 @@ void fitPieceInverse(RawPiece& pc) {
     pc.inv_at_hi = false;
 
     const double da = pc.a_hi - pc.a_lo;
-    if (!(da > 0.0)) return;
+    if (!(da > 0.0))
+        return;
     pc.inv_span_a = 1.0 / da;
 
     const int k_lo = inverseRootOrder(pc, false);
@@ -367,7 +401,8 @@ void fitPieceInverse(RawPiece& pc) {
     // Newton fallback answers it, because the case does not arise for any
     // shape in the catalogue (test_cheb_section asserts full inverse coverage
     // and will say so if that ever stops being true).
-    if (k_lo > 1 && k_hi > 1) return;
+    if (k_lo > 1 && k_hi > 1)
+        return;
 
     pc.inv_at_hi = (k_hi > 1);
     pc.inv_k = pc.inv_at_hi ? k_hi : k_lo;
@@ -377,8 +412,8 @@ void fitPieceInverse(RawPiece& pc) {
     const auto sample = [&](int deg, double* su) {
         for (int j = 0; j < deg; ++j) {
             const double t = chebNode(deg, j);
-            const double sa = pc.inv_at_hi ? (1.0 - ipow123(1.0 - t, pc.inv_k))
-                                           : ipow123(t, pc.inv_k);
+            const double sa =
+                pc.inv_at_hi ? (1.0 - ipow123(1.0 - t, pc.inv_k)) : ipow123(t, pc.inv_k);
             su[j] = uOfAOnPiece(pc, dc, pc.a_lo + sa * da);
         }
     };
@@ -401,7 +436,8 @@ void fitPieceInverse(RawPiece& pc) {
         chebFitSamples(su, d, c);
         const int m = chebChop(c, d, kFitTol);
         if (m < d) {
-            for (int i = 0; i < kMaxChebCoeff; ++i) pc.c_u[i] = (i < d) ? c[i] : 0.0;
+            for (int i = 0; i < kMaxChebCoeff; ++i)
+                pc.c_u[i] = (i < d) ? c[i] : 0.0;
             pc.n_u = m;
             return;
         }
@@ -412,15 +448,18 @@ void fitPieceInverse(RawPiece& pc) {
 
 int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
     out = ChebSection{};
-    if (n < 1) return 1;
+    if (n < 1)
+        return 1;
 
     std::vector<CriticalHeight> crit;
     xsboundary::findCriticalHeights(elems, n, crit);
-    if (crit.size() < 2) return 3;
+    if (crit.size() < 2)
+        return 3;
 
     out.is_open = is_open;
     out.y_full = crit.back().y;
-    if (!(out.y_full > 0.0)) return 3;
+    if (!(out.y_full > 0.0))
+        return 3;
 
     // Build-time working set (promptperf.md Phase B): every piece is fitted,
     // subdivided, refined and inverse-fitted here in the pre-Phase-B, unpacked
@@ -445,8 +484,10 @@ int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
     int err = 0;
     std::function<void(double, double, double, double, int)> emit =
         [&](double y_lo, double y_hi, double e_lo, double e_hi, int depth) {
-            if (err) return;
-            if (!(y_hi - y_lo > 1.0e-13 * out.y_full)) return;   // degenerate
+            if (err)
+                return;
+            if (!(y_hi - y_lo > 1.0e-13 * out.y_full))
+                return; // degenerate
 
             // NORMALIZATION — no piece may be singular at BOTH ends.
             //
@@ -483,8 +524,7 @@ int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
             pc.inv_span = 1.0 / (y_hi - y_lo);
             const bool resolved = fitPiece(pc, elems, n);
 
-            const bool poor = (!resolved) ||
-                              (pc.rho_a > 0.0 && pc.rho_a < 1.2);
+            const bool poor = (!resolved) || (pc.rho_a > 0.0 && pc.rho_a < 1.2);
             if (poor && depth < 3) {
                 const double mid = 0.5 * (y_lo + y_hi);
                 // The midpoint of a piece is a generic depth: analytic, so it
@@ -494,17 +534,24 @@ int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
                 return;
             }
 
-            if (n_build >= kMaxPieces) { err = 5; return; }
-            if (!pieceIsMonotone(pc)) { err = 6; return; }
+            if (n_build >= kMaxPieces) {
+                err = 5;
+                return;
+            }
+            if (!pieceIsMonotone(pc)) {
+                err = 6;
+                return;
+            }
             build[n_build++] = pc;
         };
 
     for (std::size_t i = 0; i + 1 < crit.size(); ++i) {
-        emit(crit[i].y, crit[i + 1].y,
-             crit[i].exp_above, crit[i + 1].exp_below, 0);
-        if (err) return err;
+        emit(crit[i].y, crit[i + 1].y, crit[i].exp_above, crit[i + 1].exp_below, 0);
+        if (err)
+            return err;
     }
-    if (n_build < 1) return 3;
+    if (n_build < 1)
+        return 3;
 
     // ---- refinement: spend spare piece slots on lower degree --------------
     //
@@ -519,41 +566,54 @@ int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
     // Always splitting the piece with the LARGEST series keeps this
     // independent of the order pieces were built in, and the loop is bounded
     // by kMaxPieces so it cannot spin.
-    for (int guard = 0; guard < 2 * kMaxPieces && n_build < kMaxPieces;
-         ++guard) {
+    for (int guard = 0; guard < 2 * kMaxPieces && n_build < kMaxPieces; ++guard) {
         int worst = -1;
         int worst_n = kTargetCoeff;
         for (int p = 0; p < n_build; ++p) {
             const RawPiece& c = build[p];
             int nmax = c.n_a;
-            if (c.n_w > nmax) nmax = c.n_w;
-            if (c.n_p > nmax) nmax = c.n_p;
-            if (c.n_i1 > nmax) nmax = c.n_i1;
-            if (nmax > worst_n) { worst_n = nmax; worst = p; }
+            if (c.n_w > nmax)
+                nmax = c.n_w;
+            if (c.n_p > nmax)
+                nmax = c.n_p;
+            if (c.n_i1 > nmax)
+                nmax = c.n_i1;
+            if (nmax > worst_n) {
+                worst_n = nmax;
+                worst = p;
+            }
         }
-        if (worst < 0) break;                      // every piece under target
+        if (worst < 0)
+            break; // every piece under target
 
         const RawPiece src = build[worst];
         const double mid = 0.5 * (src.y_lo + src.y_hi);
-        if (!(mid - src.y_lo > 1.0e-13 * out.y_full)) break;
+        if (!(mid - src.y_lo > 1.0e-13 * out.y_full))
+            break;
 
         RawPiece lo{}, hi{};
-        lo.y_lo = src.y_lo; lo.y_hi = mid;
-        lo.exp_lo = src.exp_lo; lo.exp_hi = 1.0;   // the midpoint is generic
+        lo.y_lo = src.y_lo;
+        lo.y_hi = mid;
+        lo.exp_lo = src.exp_lo;
+        lo.exp_hi = 1.0; // the midpoint is generic
         lo.inv_span = 1.0 / (mid - src.y_lo);
-        hi.y_lo = mid; hi.y_hi = src.y_hi;
-        hi.exp_lo = 1.0; hi.exp_hi = src.exp_hi;
+        hi.y_lo = mid;
+        hi.y_hi = src.y_hi;
+        hi.exp_lo = 1.0;
+        hi.exp_hi = src.exp_hi;
         hi.inv_span = 1.0 / (src.y_hi - mid);
         fitPiece(lo, elems, n);
         fitPiece(hi, elems, n);
 
-        if (!pieceIsMonotone(lo) || !pieceIsMonotone(hi)) break;
+        if (!pieceIsMonotone(lo) || !pieceIsMonotone(hi))
+            break;
 
         // If neither half came out shorter than the parent, splitting is not
         // buying anything here and would just burn the remaining budget.
         const int lo_n = std::max({lo.n_a, lo.n_w, lo.n_p, lo.n_i1});
         const int hi_n = std::max({hi.n_a, hi.n_w, hi.n_p, hi.n_i1});
-        if (std::max(lo_n, hi_n) >= worst_n) break;
+        if (std::max(lo_n, hi_n) >= worst_n)
+            break;
 
         for (int p = n_build; p > worst + 1; --p) {
             build[p] = build[p - 1];
@@ -578,7 +638,8 @@ int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
     // Done last, once the piece set is final: the refinement pass above can
     // still split a piece, and a split changes both the area bracket and the
     // series the inverse is fitted against.
-    for (int p = 0; p < n_build; ++p) fitPieceInverse(build[p]);
+    for (int p = 0; p < n_build; ++p)
+        fitPieceInverse(build[p]);
 
     // ---- pack: RawPiece[] -> ChebSection::piece[]/coef[] -------------------
     //
@@ -601,10 +662,13 @@ int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
     for (int p = 0; p < n_build; ++p) {
         const RawPiece& rp = build[p];
         ChebPiece& pc = out.piece[p];
-        pc.y_lo = rp.y_lo; pc.y_hi = rp.y_hi;
-        pc.exp_lo = rp.exp_lo; pc.exp_hi = rp.exp_hi;
+        pc.y_lo = rp.y_lo;
+        pc.y_hi = rp.y_hi;
+        pc.exp_lo = rp.exp_lo;
+        pc.exp_hi = rp.exp_hi;
         pc.inv_span = rp.inv_span;
-        pc.a_lo = rp.a_lo; pc.a_hi = rp.a_hi;
+        pc.a_lo = rp.a_lo;
+        pc.a_hi = rp.a_hi;
         pc.inv_span_a = rp.inv_span_a;
         pc.rho_a = rp.rho_a;
         pc.inv_k = static_cast<std::int8_t>(rp.inv_k);
@@ -617,10 +681,13 @@ int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
 
         const int nmax4 = std::max({rp.n_a, rp.n_w, rp.n_p, rp.n_i1});
 
-        auto packAt = [&](const double* src, int len, int stored_len,
-                          std::uint16_t& off) -> bool {
-            if (stored_len <= 0) { off = 0; return true; }
-            if (out.n_coef + stored_len > kMaxPoolCoeff) return false;
+        auto packAt = [&](const double* src, int len, int stored_len, std::uint16_t& off) -> bool {
+            if (stored_len <= 0) {
+                off = 0;
+                return true;
+            }
+            if (out.n_coef + stored_len > kMaxPoolCoeff)
+                return false;
             off = static_cast<std::uint16_t>(out.n_coef);
             for (int i = 0; i < stored_len; ++i) {
                 out.coef[out.n_coef + i] = (i < len) ? src[i] : 0.0;
@@ -634,12 +701,11 @@ int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
         ok = ok && packAt(rp.c_w, rp.n_w, nmax4, pc.off_w);
         ok = ok && packAt(rp.c_p, rp.n_p, nmax4, pc.off_p);
         ok = ok && packAt(rp.c_i1, rp.n_i1, nmax4, pc.off_i1);
-        ok = ok && packAt(rp.c_da, std::max(0, rp.n_a - 1),
-                          std::max(0, rp.n_a - 1), pc.off_da);
-        ok = ok && packAt(rp.c_dp, std::max(0, rp.n_p - 1),
-                          std::max(0, rp.n_p - 1), pc.off_dp);
+        ok = ok && packAt(rp.c_da, std::max(0, rp.n_a - 1), std::max(0, rp.n_a - 1), pc.off_da);
+        ok = ok && packAt(rp.c_dp, std::max(0, rp.n_p - 1), std::max(0, rp.n_p - 1), pc.off_dp);
         ok = ok && packAt(rp.c_u, rp.n_u, rp.n_u, pc.off_u);
-        if (!ok) return 9;   // pool exhausted — see kMaxPoolCoeff
+        if (!ok)
+            return 9; // pool exhausted — see kMaxPoolCoeff
     }
 
     // ---- scalars ---------------------------------------------------------
@@ -674,7 +740,8 @@ int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
             out.p_full = chebEval(chebCoef(out, top.off_p), top.n_p, 1.0);
         } else {
             out.p_full = 0.0;
-            for (int i = 0; i < n; ++i) out.p_full += xsboundary::arcLength(elems[i]);
+            for (int i = 0; i < n; ++i)
+                out.p_full += xsboundary::arcLength(elems[i]);
         }
     }
     out.r_full = (out.p_full > 0.0) ? out.a_full / out.p_full : 0.0;
@@ -686,10 +753,12 @@ int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
     out.s_max = 0.0;
     out.a_max = out.a_full;
     for (int i = 1; i <= kScan; ++i) {
-        const double y = out.y_full * static_cast<double>(i) /
-                         static_cast<double>(kScan);
+        const double y = out.y_full * static_cast<double>(i) / static_cast<double>(kScan);
         const double w = chebWofY(out, y);
-        if (w > out.w_max) { out.w_max = w; out.yw_max = y; }
+        if (w > out.w_max) {
+            out.w_max = w;
+            out.yw_max = y;
+        }
 
         const double a = chebAofY(out, y);
         const double p = chebPofY(out, y);
@@ -697,13 +766,15 @@ int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
             const double sfac = a * std::pow(a / p, 2.0 / 3.0);
             if (sfac > out.s_max) {
                 out.s_max = sfac;
-                if (!is_open) out.a_max = a;
+                if (!is_open)
+                    out.a_max = a;
             }
         }
     }
     // An open channel's section factor rises all the way to the top, so its
     // conveyance is single-valued and a_max is simply a_full.
-    if (is_open) out.a_max = out.a_full;
+    if (is_open)
+        out.a_max = out.a_full;
 
     return 0;
 }

@@ -601,19 +601,21 @@ TEST(FvAnalytic, CompiledSectionIsAtLeastAsWellBalancedAsLegacy) {
     // cited as such in three places, and dissolved once the mechanism was
     // actually traced instead of attributed.
     auto bed = [](double x) {
-        if (x < 150.0) return 10.0 - 0.02 * x;
-        if (x < 300.0) return 7.0 + 0.02 * (x - 150.0);
+        if (x < 150.0)
+            return 10.0 - 0.02 * x;
+        if (x < 300.0)
+            return 7.0 + 0.02 * (x - 150.0);
         return 10.0 - 0.01 * (x - 300.0);
     };
-    const double eta = 9.0;                 // partly full over the low reach
+    const double eta = 9.0; // partly full over the low reach
 
     openswmm::chebsec::ChebSection cs{};
     XSectParams xs_legacy = circular(4.0);
     std::vector<openswmm::xsboundary::BElem> elems;
-    ASSERT_TRUE(openswmm::xsboundary::buildLegacyBoundary(
-        openswmm::XSectShape::CIRCULAR, xs_legacy, elems));
-    ASSERT_EQ(openswmm::chebsec::compile(cs, elems.data(),
-                                         static_cast<int>(elems.size()), false), 0);
+    ASSERT_TRUE(openswmm::xsboundary::buildLegacyBoundary(openswmm::XSectShape::CIRCULAR, xs_legacy,
+                                                          elems));
+    ASSERT_EQ(openswmm::chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()), false),
+              0);
     XSectParams xs_cheb = xs_legacy;
     xs_cheb.cheb = &cs;
 
@@ -628,22 +630,24 @@ TEST(FvAnalytic, CompiledSectionIsAtLeastAsWellBalancedAsLegacy) {
         for (int i = 0; i < ch.n; ++i) {
             const auto ui = static_cast<std::size_t>(i);
             const double h = ch.state.cell_h[ui];
-            if (h <= k::kDryDepth) continue;
-            if (h < ch.mesh.geom[0].y_full) ++partly;
+            if (h <= k::kDryDepth)
+                continue;
+            if (h < ch.mesh.geom[0].y_full)
+                ++partly;
             worst = std::max(worst, std::fabs(ch.mesh.cell_zb[ui] + h - eta));
         }
-        if (partly_full_out) *partly_full_out = partly;
+        if (partly_full_out)
+            *partly_full_out = partly;
         return worst;
     };
 
     int partly_cheb = 0, partly_legacy = 0;
-    const double drift_cheb   = worstDrift(xs_cheb,   &partly_cheb);
+    const double drift_cheb = worstDrift(xs_cheb, &partly_cheb);
     const double drift_legacy = worstDrift(xs_legacy, &partly_legacy);
 
     // Non-vacuity: the compiled depth inversion must actually have run, which
     // it only does for cells below the crown.
-    EXPECT_GT(partly_cheb, 10)
-        << "no partly-full cell — the compiled depth inversion never ran";
+    EXPECT_GT(partly_cheb, 10) << "no partly-full cell — the compiled depth inversion never ran";
 
     // Backend parity. Both modes now sit at the floating-point floor, so the
     // comparison is between two rounding-noise values and cannot be a strict
@@ -652,14 +656,13 @@ TEST(FvAnalytic, CompiledSectionIsAtLeastAsWellBalancedAsLegacy) {
     // insensitive to which mode happens to land on exact zero.
     EXPECT_LE(drift_cheb, std::max(drift_legacy, 1.0e-12))
         << "compiled geometry is LESS well-balanced than the legacy tables "
-           "(compiled=" << drift_cheb << " legacy=" << drift_legacy << ")";
+           "(compiled="
+        << drift_cheb << " legacy=" << drift_legacy << ")";
 
     // The real target, now that it is achievable: the same 1e-9 every other
     // lake-at-rest gate in this suite demands. Both modes measure ~1e-15.
-    EXPECT_LT(drift_cheb, 1.0e-9)
-        << "compiled free-surface drift regressed: " << drift_cheb;
-    EXPECT_LT(drift_legacy, 1.0e-9)
-        << "tabulated free-surface drift regressed: " << drift_legacy;
+    EXPECT_LT(drift_cheb, 1.0e-9) << "compiled free-surface drift regressed: " << drift_cheb;
+    EXPECT_LT(drift_legacy, 1.0e-9) << "tabulated free-surface drift regressed: " << drift_legacy;
 }
 
 // ---------------------------------------------------------------------------
@@ -671,16 +674,15 @@ namespace {
 /// Compile an OPEN rectangular channel as a POLYGON boundary — the same
 /// section rectOpen() builds from a shape code, reached instead through the
 /// arc/line boundary compiler.
-XSectParams polygonRectOpen(openswmm::chebsec::ChebSection& cs,
-                            double width, double y_full) {
+XSectParams polygonRectOpen(openswmm::chebsec::ChebSection& cs, double width, double y_full) {
     const double hw = 0.5 * width;
     const double px[4] = {-hw, hw, hw, -hw};
     const double py[4] = {0.0, 0.0, y_full, y_full};
     std::vector<openswmm::xsboundary::BElem> elems;
     EXPECT_EQ(openswmm::xsboundary::fromPolyline(px, py, 4, elems), 0);
-    EXPECT_EQ(openswmm::chebsec::compile(cs, elems.data(),
-                                         static_cast<int>(elems.size()),
-                                         /*is_open=*/true), 0);
+    EXPECT_EQ(openswmm::chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()),
+                                         /*is_open=*/true),
+              0);
     XSectParams xs = rectOpen(width, y_full);
     xs.cheb = &cs;
     return xs;
@@ -695,9 +697,9 @@ XSectParams polygonCircle(openswmm::chebsec::ChebSection& cs, double d) {
     const double pb[4] = {b, b, b, b};
     std::vector<openswmm::xsboundary::BElem> elems;
     EXPECT_EQ(openswmm::xsboundary::fromArcSpec(px, py, pb, 4, elems), 0);
-    EXPECT_EQ(openswmm::chebsec::compile(cs, elems.data(),
-                                         static_cast<int>(elems.size()),
-                                         /*is_open=*/false), 0);
+    EXPECT_EQ(openswmm::chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()),
+                                         /*is_open=*/false),
+              0);
     XSectParams xs = circular(d);
     xs.cheb = &cs;
     return xs;
@@ -715,9 +717,10 @@ TEST(FvAnalytic, LakeAtRestOverASlopeBreakOnAPolygonChannel) {
     // identical 1e-9 the shape-code version asserts is the whole point; a
     // relaxed tolerance here would be conceding exactly what is being denied.
     auto bed = [](double x) {
-        if (x < 200.0) return 10.0 - 0.02 * x;
-        if (x < 400.0) return 6.0 + 0.03 * (x - 200.0) +
-                              1.5 * std::exp(-std::pow((x - 300.0) / 30.0, 2));
+        if (x < 200.0)
+            return 10.0 - 0.02 * x;
+        if (x < 400.0)
+            return 6.0 + 0.03 * (x - 200.0) + 1.5 * std::exp(-std::pow((x - 300.0) / 30.0, 2));
         return 12.0 - 0.01 * (x - 400.0);
     };
     openswmm::chebsec::ChebSection cs{};
@@ -747,12 +750,11 @@ TEST(FvAnalytic, LakeAtRestOverASlopeBreakOnAPolygonChannel) {
     for (int i = 0; i < ch.n; ++i) {
         const auto ui = static_cast<std::size_t>(i);
         const double h = ch.state.cell_h[ui];
-        if (h <= k::kDryDepth) continue;
+        if (h <= k::kDryDepth)
+            continue;
         ++wet;
-        EXPECT_NEAR(ch.mesh.cell_zb[ui] + h, eta, 1.0e-9)
-            << "free surface drifted at cell " << i;
-        EXPECT_NEAR(ch.state.cell_q[ui], 0.0, 1.0e-9)
-            << "spurious discharge at cell " << i;
+        EXPECT_NEAR(ch.mesh.cell_zb[ui] + h, eta, 1.0e-9) << "free surface drifted at cell " << i;
+        EXPECT_NEAR(ch.state.cell_q[ui], 0.0, 1.0e-9) << "spurious discharge at cell " << i;
     }
     EXPECT_GT(wet, 50) << "too few wet cells for this to mean anything";
 }
@@ -778,7 +780,7 @@ TEST(FvAnalytic, LakeAtRestWhilePressurizedOnAPolygonCircle) {
     ASSERT_NE(ch.mesh.geom[0].xs.cheb, nullptr) << "boundary not attached";
     ASSERT_GT(ch.mesh.geom[0].t_slot, 0.0) << "a closed section needs a slot";
 
-    const double eta = 20.0;                     // ~7 ft above the crown
+    const double eta = 20.0; // ~7 ft above the crown
     seedLevel(ch, eta);
     FvOptions o = defaultOptions();
     run(ch, o, 300.0, 30.0);

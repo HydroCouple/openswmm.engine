@@ -987,8 +987,10 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
 
         } else if (key == "XSECT_GEOMETRY") {
             const std::string xg = norm(val);
-            if      (xg == "LEGACY") opt.xsect_geometry = XsectGeometryMode::LEGACY;
-            else if (xg == "EXACT")  opt.xsect_geometry = XsectGeometryMode::EXACT;
+            if (xg == "LEGACY")
+                opt.xsect_geometry = XsectGeometryMode::LEGACY;
+            else if (xg == "EXACT")
+                opt.xsect_geometry = XsectGeometryMode::EXACT;
 
         } else if (key == "VIRTUAL_JUNCTION_MOMENTUM") {
             // RETIRED 2026-08-14. FULL is accepted and warned for one release,

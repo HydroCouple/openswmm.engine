@@ -511,7 +511,7 @@ static const std::pair<std::string_view, XsectShape> SHAPE_WORDS[] = {
     {"CUSTOM", XsectShape::CUSTOM},
     {"FORCE_MAIN", XsectShape::FORCE_MAIN},
     {"STREET", XsectShape::STREET_XSECT},
-    {"POLYGON",         XsectShape::POLYGON},
+    {"POLYGON", XsectShape::POLYGON},
 };
 
 // Legacy findmatch(tok[1], XsectTypeWords): first keyword that prefixes the
@@ -716,8 +716,7 @@ void handle_xsections(SimulationContext& ctx, const std::vector<std::string>& li
 
         // Culvert code (optional, token 7). Not for POLYGON — token 7 there
         // is the boundary curve name, not a number.
-        if (tok.size() > 7 && cr >= 0 &&
-            ctx.links.xsect_shape[idx] != XsectShape::POLYGON) {
+        if (tok.size() > 7 && cr >= 0 && ctx.links.xsect_shape[idx] != XsectShape::POLYGON) {
             int cc = static_cast<int>(to_double(tok[7]));
             if (cc > 0)
                 ctx.link_subtypes.conduits.culvert_code[static_cast<std::size_t>(cr)] = cc;

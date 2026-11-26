@@ -279,13 +279,13 @@ void handle_timeseries(SimulationContext& ctx, const std::vector<std::string>& l
 // ============================================================================
 
 static const std::unordered_map<std::string, TableType> CURVE_TYPE_MAP = {
-    {"STORAGE", TableType::CURVE_STORAGE}, {"DIVERSION", TableType::CURVE_DIVERSION},
-    {"RATING", TableType::CURVE_RATING},   {"SHAPE", TableType::CURVE_SHAPE},
-    {"CONTROL", TableType::CURVE_CONTROL}, {"TIDAL", TableType::CURVE_TIDAL},
-    {"WEIR", TableType::CURVE_WEIR},       {"PUMP1", TableType::CURVE_PUMP1},
-    {"PUMP2", TableType::CURVE_PUMP2},     {"PUMP3", TableType::CURVE_PUMP3},
-    {"PUMP4", TableType::CURVE_PUMP4},     {"PUMP5", TableType::CURVE_PUMP5},
-    {"XPOLYGON",  TableType::CURVE_XPOLYGON},
+    {"STORAGE", TableType::CURVE_STORAGE},   {"DIVERSION", TableType::CURVE_DIVERSION},
+    {"RATING", TableType::CURVE_RATING},     {"SHAPE", TableType::CURVE_SHAPE},
+    {"CONTROL", TableType::CURVE_CONTROL},   {"TIDAL", TableType::CURVE_TIDAL},
+    {"WEIR", TableType::CURVE_WEIR},         {"PUMP1", TableType::CURVE_PUMP1},
+    {"PUMP2", TableType::CURVE_PUMP2},       {"PUMP3", TableType::CURVE_PUMP3},
+    {"PUMP4", TableType::CURVE_PUMP4},       {"PUMP5", TableType::CURVE_PUMP5},
+    {"XPOLYGON", TableType::CURVE_XPOLYGON},
 };
 
 /**
@@ -375,9 +375,7 @@ void handle_curves(SimulationContext& ctx, const std::vector<std::string>& lines
             // BoundaryError::MALFORMED_CURVE_ROW).
             const std::size_t n_tok = tok.size() - data_start;
             if (tbl.xpolygon_stride == 0 && n_tok > 0) {
-                tbl.xpolygon_stride = (n_tok % 3 == 0) ? 3
-                                    : (n_tok % 2 == 0) ? 2
-                                    : 0;
+                tbl.xpolygon_stride = (n_tok % 3 == 0) ? 3 : (n_tok % 2 == 0) ? 2 : 0;
                 if (tbl.xpolygon_stride == 0)
                     ctx.errors.push_back(format_error(ERR_CURVE_SEQUENCE, current_name));
             }

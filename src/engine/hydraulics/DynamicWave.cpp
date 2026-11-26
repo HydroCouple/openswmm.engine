@@ -839,7 +839,7 @@ void DWSolver::init(int n_nodes, int n_links, const XSectGroups& groups,
                 (cheb_i >= 0 && static_cast<std::size_t>(cheb_i) < ctx.cheb_sections.size()) &&
                 ctx.cheb_sections[static_cast<std::size_t>(cheb_i)].is_open;
         } else {
-        is_open_[uj] = isOpenShape(shape); // legacy xsect_isOpen (Amax == 1)
+            is_open_[uj] = isOpenShape(shape); // legacy xsect_isOpen (Amax == 1)
         }
         is_force_main_[uj] = (shape == XsectShape::FORCE_MAIN);
         has_losses_[uj] =

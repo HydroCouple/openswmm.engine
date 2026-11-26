@@ -722,12 +722,12 @@ void ExplicitFvSolver::reinitialize(double /*t0*/) {
     refreshNodeAreas();
 }
 
-double ExplicitFvSolver::refreshConduitGeometry(int conduit,
-                                                const FvGeometry& g_new,
-                                                double /*t_now*/,
-                                                GeomChangePolicy policy) {
-    if (!mesh_ || !state_) return 0.0;
-    if (conduit < 0 || conduit >= mesh_->n_conduits()) return 0.0;
+double ExplicitFvSolver::refreshConduitGeometry(int conduit, const FvGeometry& g_new,
+                                                double /*t_now*/, GeomChangePolicy policy) {
+    if (!mesh_ || !state_)
+        return 0.0;
+    if (conduit < 0 || conduit >= mesh_->n_conduits())
+        return 0.0;
     const auto ur = static_cast<std::size_t>(conduit);
 
     // The OLD closure must outlive the swap: CONSERVE_DEPTH inverts area in it
@@ -766,7 +766,8 @@ double ExplicitFvSolver::refreshConduitGeometry(int conduit,
     for (int i = 0; i < nc; ++i) {
         const auto uc = static_cast<std::size_t>(c0 + i);
         double a_old = state_->cell_a[uc];
-        if (a_old < 0.0) a_old = 0.0;
+        if (a_old < 0.0)
+            a_old = 0.0;
         mesh_->cell_zb[uc] += dz;
 
         if (policy == GeomChangePolicy::CONSERVE_DEPTH) {
@@ -780,7 +781,8 @@ double ExplicitFvSolver::refreshConduitGeometry(int conduit,
             // a bed that rises above the old surface leaves no water at all,
             // and all of it is displaced.
             double h_new = h_old - dz;
-            if (h_new < 0.0) h_new = 0.0;
+            if (h_new < 0.0)
+                h_new = 0.0;
             const double a_new = k::areaOfDepth(g, h_new);
             state_->cell_a[uc] = a_new;
             displaced += (a_old - a_new) * mesh_->cell_dx[uc];
@@ -828,14 +830,17 @@ double ExplicitFvSolver::refreshConduitGeometry(int conduit,
     const int nfaces = mesh_->n_faces();
     for (int f = 0; f < nfaces; ++f) {
         const auto uf = static_cast<std::size_t>(f);
-        if (!ownsCell(mesh_->face_cl[uf]) && !ownsCell(mesh_->face_cr[uf])) continue;
+        if (!ownsCell(mesh_->face_cl[uf]) && !ownsCell(mesh_->face_cr[uf]))
+            continue;
         mesh_->face_geom[uf] = cellRule(uf);
         const int node = mesh_->face_node[uf];
-        if (node < 0) continue;                       // interior or spliced face
+        if (node < 0)
+            continue; // interior or spliced face
         const auto un = static_cast<std::size_t>(node);
         const int nb = mesh_->node_face_ptr[un];
         const int ne = mesh_->node_face_ptr[un + 1];
-        if (ne - nb != 2) continue;                   // averaging needs degree 2
+        if (ne - nb != 2)
+            continue; // averaging needs degree 2
         for (int k = nb; k < ne; ++k) {
             const int fp = mesh_->node_face_idx[static_cast<std::size_t>(k)];
             if (fp != f)

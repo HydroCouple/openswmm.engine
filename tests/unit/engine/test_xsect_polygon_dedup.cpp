@@ -78,8 +78,8 @@ int addSquareCurve(SimulationContext& ctx, const std::string& name) {
 /// Registers one CONDUIT link with a POLYGON cross-section referencing
 /// curve `curve_name`, scale `scale` (Geom1) and open/closed flag `is_open`
 /// (Geom2) — mirrors PostParseResolver's own reading of those two fields.
-void addPolygonLink(SimulationContext& ctx, int idx, const std::string& curve_name,
-                     double scale, bool is_open) {
+void addPolygonLink(SimulationContext& ctx, int idx, const std::string& curve_name, double scale,
+                    bool is_open) {
     auto uj = static_cast<std::size_t>(idx);
     const auto cr = static_cast<std::size_t>(
         ctx.link_subtypes.set_link_type(ctx.links, idx, LinkType::CONDUIT));
@@ -135,7 +135,7 @@ TEST(PolygonSectionDedup, DifferingOpenFlagCompilesSeparateSections) {
            "alias one compiled ChebSection";
 
     const auto& closed = ctx.cheb_sections[static_cast<std::size_t>(ctx.links.xsect_cheb_idx[0])];
-    const auto& open    = ctx.cheb_sections[static_cast<std::size_t>(ctx.links.xsect_cheb_idx[1])];
+    const auto& open = ctx.cheb_sections[static_cast<std::size_t>(ctx.links.xsect_cheb_idx[1])];
     EXPECT_FALSE(closed.is_open);
     EXPECT_TRUE(open.is_open);
 
@@ -185,6 +185,6 @@ TEST(PolygonSectionDedup, DifferingScaleCompilesSeparateSections) {
     EXPECT_EQ(static_cast<int>(ctx.cheb_sections.size()), 2);
 
     const auto& small = ctx.cheb_sections[static_cast<std::size_t>(ctx.links.xsect_cheb_idx[0])];
-    const auto& big    = ctx.cheb_sections[static_cast<std::size_t>(ctx.links.xsect_cheb_idx[1])];
+    const auto& big = ctx.cheb_sections[static_cast<std::size_t>(ctx.links.xsect_cheb_idx[1])];
     EXPECT_LT(small.y_full, big.y_full);
 }

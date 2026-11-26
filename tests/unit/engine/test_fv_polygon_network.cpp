@@ -104,10 +104,9 @@ std::string writeModel(const std::string& name, bool polygon, double d) {
 
     if (polygon) {
         os << "[CURVES]\n;;Name  Type      X  Y  Bulge\n"
-           << "PCIRC   XPOLYGON  " << r << "  0.0  " << b
-           << "   0.0  " << r << "  " << b << "\n"
-           << "PCIRC             " << -r << "  0.0  " << b
-           << "   0.0  " << -r << "  " << b << "\n\n";
+           << "PCIRC   XPOLYGON  " << r << "  0.0  " << b << "   0.0  " << r << "  " << b << "\n"
+           << "PCIRC             " << -r << "  0.0  " << b << "   0.0  " << -r << "  " << b
+           << "\n\n";
     }
 
     os << "[XSECTIONS]\n";
@@ -116,22 +115,23 @@ std::string writeModel(const std::string& name, bool polygon, double d) {
         os << "C0  POLYGON   1.0  0  0  0  1  PCIRC\n";
     else
         os << "C0  CIRCULAR  " << d << "  0  0  0  1\n";
-    os << "C1  CIRCULAR  " << d << "  0  0  0  1\n\n"
+    os << "C1  CIRCULAR  " << d
+       << "  0  0  0  1\n\n"
           "[INFLOWS]\nJ0  FLOW  \"\"  FLOW  1.0  1.0  12.0\n\n"
           "[TIMESERIES]\n\n[REPORT]\nINPUT  YES\nCONTROLS  NO\n";
     return path;
 }
 
 struct Result {
-    double peak_outflow   = 0.0;   ///< max |Q| in the downstream conduit (cfs)
-    double routed_volume  = 0.0;   ///< cumulative outfall discharge
-    double continuity_err = 0.0;   ///< routing continuity error (fraction)
-    int    c0_poly_n      = 0;     ///< vertex count reported for the swapped link
+    double peak_outflow = 0.0;   ///< max |Q| in the downstream conduit (cfs)
+    double routed_volume = 0.0;  ///< cumulative outfall discharge
+    double continuity_err = 0.0; ///< routing continuity error (fraction)
+    int c0_poly_n = 0;           ///< vertex count reported for the swapped link
     // Straight from the report file's Cross Section Summary — the geometry
     // a modeller reads off the run, for the swapped conduit C0.
-    double c0_full_area   = 0.0;
-    double c0_full_depth  = 0.0;
-    double c0_hyd_rad     = 0.0;
+    double c0_full_area = 0.0;
+    double c0_full_depth = 0.0;
+    double c0_hyd_rad = 0.0;
     std::string rpt_path;
 };
 
@@ -186,10 +186,11 @@ Result runModel(const std::string& inp, const std::string& tag) {
 /// so it reports the COMPILED geometry for a POLYGON, not the input tokens.
 /// Columns, per DefaultReportPlugin: name, shape, full depth, full area,
 /// hydraulic radius, max width, barrels, full flow.
-bool readXSectSummary(const std::string& rpt, const std::string& conduit,
-                      double* full_depth, double* full_area, double* hyd_rad) {
+bool readXSectSummary(const std::string& rpt, const std::string& conduit, double* full_depth,
+                      double* full_area, double* hyd_rad) {
     std::ifstream is(rpt);
-    if (!is) return false;
+    if (!is)
+        return false;
     std::string line;
     bool in_table = false;
     while (std::getline(is, line)) {
@@ -197,15 +198,18 @@ bool readXSectSummary(const std::string& rpt, const std::string& conduit,
             in_table = true;
             continue;
         }
-        if (!in_table) continue;
+        if (!in_table)
+            continue;
         std::istringstream ss(line);
         std::string name, shape;
         double fd = 0.0, fa = 0.0, hr = 0.0;
-        if (!(ss >> name >> shape >> fd >> fa >> hr)) continue;
-        if (name != conduit) continue;
+        if (!(ss >> name >> shape >> fd >> fa >> hr))
+            continue;
+        if (name != conduit)
+            continue;
         *full_depth = fd;
-        *full_area  = fa;
-        *hyd_rad    = hr;
+        *full_area = fa;
+        *hyd_rad = hr;
         return true;
     }
     return false;
@@ -253,16 +257,14 @@ TEST(FvPolygonNetwork, PolygonCircleRoutesLikeTheBuiltInCircularConduit) {
     // and the routed comparisons are the part that pins the routing.
     const double d = 4.0;
     const std::string inp_circ = writeModel("net_circular", false, d);
-    const std::string inp_poly = writeModel("net_polygon",  true,  d);
+    const std::string inp_poly = writeModel("net_polygon", true, d);
 
     const Result rc = runModel(inp_circ, "net_circular");
-    const Result rp = runModel(inp_poly,  "net_polygon");
+    const Result rp = runModel(inp_poly, "net_polygon");
 
     // --- the pair really is an A/B ----------------------------------------
-    EXPECT_EQ(rp.c0_poly_n, 4)
-        << "POLYGON conduit did not resolve to a 4-arc compiled boundary";
-    EXPECT_EQ(rc.c0_poly_n, 0)
-        << "the CIRCULAR conduit unexpectedly carries a compiled boundary";
+    EXPECT_EQ(rp.c0_poly_n, 4) << "POLYGON conduit did not resolve to a 4-arc compiled boundary";
+    EXPECT_EQ(rc.c0_poly_n, 0) << "the CIRCULAR conduit unexpectedly carries a compiled boundary";
 
     // --- the POLYGON really is the intended CIRCLE -------------------------
     // Read back from the report file, and by AREA/hydraulic radius rather
@@ -283,13 +285,13 @@ TEST(FvPolygonNetwork, PolygonCircleRoutesLikeTheBuiltInCircularConduit) {
     ASSERT_TRUE(readXSectSummary(rc.rpt_path, "C0", &fd_c, &fa_c, &hr_c))
         << "no Cross Section Summary row for C0 in " << rc.rpt_path;
 
-    const double a_true = 0.25 * 3.14159265358979323846 * d * d;   // 12.566
-    const double r_true = 0.25 * d;                                // 1.000
+    const double a_true = 0.25 * 3.14159265358979323846 * d * d; // 12.566
+    const double r_true = 0.25 * d;                              // 1.000
     // The report prints 2 decimals, so compare at that resolution — enough
     // to separate a circle from a diamond by a mile, which is the job.
     EXPECT_NEAR(fa_p, a_true, 0.01) << "POLYGON full area is not the circle's";
     EXPECT_NEAR(hr_p, r_true, 0.01) << "POLYGON hydraulic radius is not the circle's";
-    EXPECT_NEAR(fd_p, d, 0.01)      << "POLYGON full depth is not the diameter";
+    EXPECT_NEAR(fd_p, d, 0.01) << "POLYGON full depth is not the diameter";
     EXPECT_NEAR(fa_c, a_true, 0.01) << "CIRCULAR full area disagrees with pi*d^2/4";
     EXPECT_NEAR(hr_c, r_true, 0.01) << "CIRCULAR hydraulic radius disagrees with d/4";
 
@@ -299,11 +301,9 @@ TEST(FvPolygonNetwork, PolygonCircleRoutesLikeTheBuiltInCircularConduit) {
 
     // --- the routed result tracks -----------------------------------------
     EXPECT_LT(relDiff(rc.peak_outflow, rp.peak_outflow), 1.0e-3)
-        << "peak outflow: circular=" << rc.peak_outflow
-        << " polygon=" << rp.peak_outflow;
+        << "peak outflow: circular=" << rc.peak_outflow << " polygon=" << rp.peak_outflow;
     EXPECT_LT(relDiff(rc.routed_volume, rp.routed_volume), 1.0e-3)
-        << "routed volume: circular=" << rc.routed_volume
-        << " polygon=" << rp.routed_volume;
+        << "routed volume: circular=" << rc.routed_volume << " polygon=" << rp.routed_volume;
 
     // --- continuity is a property of the SCHEME, not of the geometry -------
     // Unlike the two above, this one genuinely should not care which section
@@ -311,20 +311,16 @@ TEST(FvPolygonNetwork, PolygonCircleRoutesLikeTheBuiltInCircularConduit) {
     // update itself. The plan's 0.01% is asserted as an absolute difference
     // in the error FRACTION, which is how a report reader compares two runs.
     EXPECT_LT(std::fabs(rc.continuity_err - rp.continuity_err), 1.0e-4)
-        << "continuity: circular=" << rc.continuity_err
-        << " polygon=" << rp.continuity_err;
+        << "continuity: circular=" << rc.continuity_err << " polygon=" << rp.continuity_err;
     EXPECT_LT(std::fabs(rp.continuity_err), 0.02)
-        << "POLYGON run's own continuity error is too large: "
-        << rp.continuity_err;
+        << "POLYGON run's own continuity error is too large: " << rp.continuity_err;
 
-    std::printf("[fv-net] peak Q: circ=%.6f poly=%.6f (rel %.2e)\n",
-                rc.peak_outflow, rp.peak_outflow,
-                relDiff(rc.peak_outflow, rp.peak_outflow));
-    std::printf("[fv-net] volume: circ=%.6f poly=%.6f (rel %.2e)\n",
-                rc.routed_volume, rp.routed_volume,
-                relDiff(rc.routed_volume, rp.routed_volume));
-    std::printf("[fv-net] continuity: circ=%.6f%% poly=%.6f%%\n",
-                100.0 * rc.continuity_err, 100.0 * rp.continuity_err);
-    std::printf("[fv-net] C0 geometry: circ A=%.2f R=%.2f | poly A=%.2f R=%.2f\n",
-                fa_c, hr_c, fa_p, hr_p);
+    std::printf("[fv-net] peak Q: circ=%.6f poly=%.6f (rel %.2e)\n", rc.peak_outflow,
+                rp.peak_outflow, relDiff(rc.peak_outflow, rp.peak_outflow));
+    std::printf("[fv-net] volume: circ=%.6f poly=%.6f (rel %.2e)\n", rc.routed_volume,
+                rp.routed_volume, relDiff(rc.routed_volume, rp.routed_volume));
+    std::printf("[fv-net] continuity: circ=%.6f%% poly=%.6f%%\n", 100.0 * rc.continuity_err,
+                100.0 * rp.continuity_err);
+    std::printf("[fv-net] C0 geometry: circ A=%.2f R=%.2f | poly A=%.2f R=%.2f\n", fa_c, hr_c, fa_p,
+                hr_p);
 }

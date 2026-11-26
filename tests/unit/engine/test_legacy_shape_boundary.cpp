@@ -72,7 +72,8 @@ bool tryBuildExact(XSectShape shape, const double geom[4], XSectParams& legacy,
     xsect::setParams(legacy, static_cast<int>(shape), p, 1.0);
 
     std::vector<BElem> elems;
-    if (!xsboundary::buildLegacyBoundary(shape, legacy, elems)) return false;
+    if (!xsboundary::buildLegacyBoundary(shape, legacy, elems))
+        return false;
 
     cs = chebsec::ChebSection{};
     if (chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()), false) != 0)
@@ -93,20 +94,17 @@ bool tryBuildExact(XSectShape shape, const double geom[4], XSectParams& legacy,
 // ===========================================================================
 
 TEST(LegacyShapeBoundary, SupportedShapesAllBuildAndCompile) {
-    struct Case { XSectShape shape; double geom[4]; };
+    struct Case {
+        XSectShape shape;
+        double geom[4];
+    };
     const Case cases[] = {
-        {XSectShape::CIRCULAR,       {2.0, 0, 0, 0}},
-        {XSectShape::FORCE_MAIN,     {2.0, 100.0, 0, 0}},
-        {XSectShape::EGGSHAPED,      {3.0, 0, 0, 0}},
-        {XSectShape::HORSESHOE,      {3.0, 0, 0, 0}},
-        {XSectShape::GOTHIC,         {3.0, 0, 0, 0}},
-        {XSectShape::CATENARY,       {3.0, 0, 0, 0}},
-        {XSectShape::SEMIELLIPTICAL, {3.0, 0, 0, 0}},
-        {XSectShape::BASKETHANDLE,   {3.0, 0, 0, 0}},
-        {XSectShape::SEMICIRCULAR,   {3.0, 0, 0, 0}},
-        {XSectShape::ARCH,           {3.0, 4.0, 0, 0}},
-        {XSectShape::HORIZ_ELLIPSE,  {2.0, 3.0, 0, 0}},
-        {XSectShape::VERT_ELLIPSE,   {3.0, 2.0, 0, 0}},
+        {XSectShape::CIRCULAR, {2.0, 0, 0, 0}},        {XSectShape::FORCE_MAIN, {2.0, 100.0, 0, 0}},
+        {XSectShape::EGGSHAPED, {3.0, 0, 0, 0}},       {XSectShape::HORSESHOE, {3.0, 0, 0, 0}},
+        {XSectShape::GOTHIC, {3.0, 0, 0, 0}},          {XSectShape::CATENARY, {3.0, 0, 0, 0}},
+        {XSectShape::SEMIELLIPTICAL, {3.0, 0, 0, 0}},  {XSectShape::BASKETHANDLE, {3.0, 0, 0, 0}},
+        {XSectShape::SEMICIRCULAR, {3.0, 0, 0, 0}},    {XSectShape::ARCH, {3.0, 4.0, 0, 0}},
+        {XSectShape::HORIZ_ELLIPSE, {2.0, 3.0, 0, 0}}, {XSectShape::VERT_ELLIPSE, {3.0, 2.0, 0, 0}},
     };
     for (const auto& c : cases) {
         XSectParams legacy, exact;
@@ -125,21 +123,25 @@ TEST(LegacyShapeBoundary, SupportedShapesAllBuildAndCompile) {
 // ===========================================================================
 
 TEST(LegacyShapeBoundary, OutOfScopeShapesDeclineRatherThanSilentlyNoOp) {
-    struct Case { XSectShape shape; double geom[4]; };
+    struct Case {
+        XSectShape shape;
+        double geom[4];
+    };
     const Case cases[] = {
-        {XSectShape::RECT_CLOSED,  {2.0, 3.0, 0, 0}},
-        {XSectShape::RECT_OPEN,    {2.0, 3.0, 0, 0}},
-        {XSectShape::TRAPEZOIDAL,  {2.0, 1.0, 1.0, 1.0}},
-        {XSectShape::TRIANGULAR,   {2.0, 3.0, 0, 0}},
-        {XSectShape::PARABOLIC,    {2.0, 3.0, 0, 0}},
-        {XSectShape::POWERFUNC,    {2.0, 3.0, 2.0, 0}},
+        {XSectShape::RECT_CLOSED, {2.0, 3.0, 0, 0}},
+        {XSectShape::RECT_OPEN, {2.0, 3.0, 0, 0}},
+        {XSectShape::TRAPEZOIDAL, {2.0, 1.0, 1.0, 1.0}},
+        {XSectShape::TRIANGULAR, {2.0, 3.0, 0, 0}},
+        {XSectShape::PARABOLIC, {2.0, 3.0, 0, 0}},
+        {XSectShape::POWERFUNC, {2.0, 3.0, 2.0, 0}},
         {XSectShape::FILLED_CIRCULAR, {4.0, 1.0, 0, 0}},
     };
     for (const auto& c : cases) {
         XSectParams legacy, exact;
         chebsec::ChebSection cs;
         EXPECT_FALSE(tryBuildExact(c.shape, c.geom, legacy, cs, exact))
-            << "shape " << static_cast<int>(c.shape) << " has no table error to remove — "
+            << "shape " << static_cast<int>(c.shape)
+            << " has no table error to remove — "
                "buildLegacyBoundary must decline, not silently succeed with nothing gained";
     }
 }
@@ -167,9 +169,9 @@ TEST(LegacyShapeBoundary, CircularExactDivergesFromLegacyTableAtLowFill) {
     ASSERT_GT(aL, 0.0);
     const double rel_diff = std::fabs(aL - aE) / aL;
 
-    EXPECT_GT(rel_diff, 1.0e-4)
-        << "legacy=" << aL << " exact=" << aE << " — EXACT must be measurably "
-           "different from LEGACY here, or it silently is not engaging";
+    EXPECT_GT(rel_diff, 1.0e-4) << "legacy=" << aL << " exact=" << aE
+                                << " — EXACT must be measurably "
+                                   "different from LEGACY here, or it silently is not engaging";
     // But not absurdly different either — both describe the same physical
     // pipe, so this is a bound against a sign error or unit mixup, not a
     // tight accuracy assertion (that belongs in test_cheb_section.cpp).
@@ -236,6 +238,5 @@ TEST(LegacyShapeBoundary, GothicExactDivergesFromLegacyTable) {
     const double wE = xsect::getWofY(exact, y);
     ASSERT_GT(wL, 0.0);
     const double rel_diff = std::fabs(wL - wE) / wL;
-    EXPECT_GT(rel_diff, 1.0e-3)
-        << "legacy=" << wL << " exact=" << wE;
+    EXPECT_GT(rel_diff, 1.0e-3) << "legacy=" << wL << " exact=" << wE;
 }

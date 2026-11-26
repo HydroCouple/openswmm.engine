@@ -90,7 +90,8 @@ int translateShape(XsectShape s) {
         return static_cast<int>(XSectShape::STREET_XSECT);
     case XsectShape::DUMMY:
         return static_cast<int>(XSectShape::DUMMY);
-        case XsectShape::POLYGON:         return static_cast<int>(XSectShape::POLYGON);
+    case XsectShape::POLYGON:
+        return static_cast<int>(XSectShape::POLYGON);
     default:
         return static_cast<int>(XSectShape::DUMMY);
     }

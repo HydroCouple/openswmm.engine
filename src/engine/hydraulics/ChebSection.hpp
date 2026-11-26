@@ -163,11 +163,11 @@ constexpr double kExpSplit = 1.25;
  *          point in place and the fit stalls several orders short.
  */
 struct ChebPiece {
-    double y_lo = 0.0;      ///< lower depth of the interval (ft)
-    double y_hi = 0.0;      ///< upper depth of the interval (ft)
-    double exp_lo = 1.0;    ///< map tag at y_lo (1.0 analytic / 1.5 sqrt-branch)
-    double exp_hi = 1.0;    ///< map tag at y_hi
-    double inv_span = 0.0;  ///< 1 / (y_hi - y_lo)
+    double y_lo = 0.0;     ///< lower depth of the interval (ft)
+    double y_hi = 0.0;     ///< upper depth of the interval (ft)
+    double exp_lo = 1.0;   ///< map tag at y_lo (1.0 analytic / 1.5 sqrt-branch)
+    double exp_hi = 1.0;   ///< map tag at y_hi
+    double inv_span = 0.0; ///< 1 / (y_hi - y_lo)
 
     /// A(y_lo), taken from this piece's own fitted series so the area-ordered
     /// piece scan in chebYofA agrees exactly with chebAofY.
@@ -179,9 +179,9 @@ struct ChebPiece {
     /// A(y_hi) from this piece's own series, so [a_lo, a_hi] is exactly the
     /// range the fit below covers.
     double a_hi = 0.0;
-    double inv_span_a = 0.0;  ///< 1 / (a_hi - a_lo)
+    double inv_span_a = 0.0; ///< 1 / (a_hi - a_lo)
 
-    double rho_a = 0.0;  ///< measured Bernstein parameter for A (diagnostic)
+    double rho_a = 0.0; ///< measured Bernstein parameter for A (diagnostic)
 
     /// Retained coefficient counts. n_u == 0 means this piece has no compiled
     /// inverse and chebYofA must fall back to its Newton solve — a safety
@@ -204,9 +204,9 @@ struct ChebPiece {
     ///       length. compile() is the only place that must keep this in sync;
     ///       see its packing pass.
     std::uint16_t off_a = 0, off_w = 0, off_p = 0, off_i1 = 0;
-    std::uint16_t off_da = 0;  ///< d(c_a)/du, n_a-1 terms (chebDeriv's convention)
-    std::uint16_t off_dp = 0;  ///< d(c_p)/du, n_p-1 terms
-    std::uint16_t off_u = 0;   ///< fit variable u as a function of t(A), n_u terms
+    std::uint16_t off_da = 0; ///< d(c_a)/du, n_a-1 terms (chebDeriv's convention)
+    std::uint16_t off_dp = 0; ///< d(c_p)/du, n_p-1 terms
+    std::uint16_t off_u = 0;  ///< fit variable u as a function of t(A), n_u terms
 
     // -- the compiled INVERSE, u(A) ----------------------------------------
     //
@@ -298,19 +298,19 @@ struct ChebPiece {
  *       inversion was gone.
  */
 struct ChebSection {
-    int  n_pieces = 0;
-    int  n_coef = 0;     ///< used length of coef[] below (diagnostic + the
-                         ///< pack cursor compile() advances as it fills it)
+    int n_pieces = 0;
+    int n_coef = 0; ///< used length of coef[] below (diagnostic + the
+                    ///< pack cursor compile() advances as it fills it)
     bool is_open = false;
 
-    double y_full = 0.0;   ///< full depth (ft)
-    double w_max = 0.0;    ///< widest top width (ft)
-    double yw_max = 0.0;   ///< depth at which w_max occurs (ft)
-    double a_full = 0.0;   ///< area at y_full (ft^2)
-    double r_full = 0.0;   ///< hydraulic radius at y_full (ft)
-    double s_full = 0.0;   ///< section factor at y_full
-    double s_max = 0.0;    ///< maximum section factor
-    double a_max = 0.0;    ///< area at which s_max occurs (ft^2)
+    double y_full = 0.0; ///< full depth (ft)
+    double w_max = 0.0;  ///< widest top width (ft)
+    double yw_max = 0.0; ///< depth at which w_max occurs (ft)
+    double a_full = 0.0; ///< area at y_full (ft^2)
+    double r_full = 0.0; ///< hydraulic radius at y_full (ft)
+    double s_full = 0.0; ///< section factor at y_full
+    double s_max = 0.0;  ///< maximum section factor
+    double a_max = 0.0;  ///< area at which s_max occurs (ft^2)
 
     /// Wetted perimeter AT y_full (ft).
     /// @note NOT simply "the fitted P(y) series evaluated at its own y_full
@@ -413,8 +413,7 @@ double bernsteinRho(const double* c, int n) noexcept;
  *       loud build-time failure into cells that quietly reconstruct the wrong
  *       free surface. Error 6 is returned instead.
  */
-int compile(ChebSection& out, const xsboundary::BElem* elems, int n,
-            bool is_open = false);
+int compile(ChebSection& out, const xsboundary::BElem* elems, int n, bool is_open = false);
 
 // ===========================================================================
 // Coordinate map — shared by the compiler and the accessors
@@ -428,9 +427,14 @@ int compile(ChebSection& out, const xsboundary::BElem* elems, int n,
 OPENSWMM_KERNEL_FN double mapSofU(double u, double e_lo, double e_hi) noexcept {
     const bool lo = (e_lo > kExpSplit);
     const bool hi = (e_hi > kExpSplit);
-    if (lo && hi) return 0.5 * (1.0 - std::cos(kPi * u));
-    if (lo)       return u * u;
-    if (hi)       { const double v = 1.0 - u; return 1.0 - v * v; }
+    if (lo && hi)
+        return 0.5 * (1.0 - std::cos(kPi * u));
+    if (lo)
+        return u * u;
+    if (hi) {
+        const double v = 1.0 - u;
+        return 1.0 - v * v;
+    }
     return u;
 }
 
@@ -441,12 +445,16 @@ OPENSWMM_KERNEL_FN double mapUofS(double s, double e_lo, double e_hi) noexcept {
     const double sc = (s < 0.0) ? 0.0 : ((s > 1.0) ? 1.0 : s);
     if (lo && hi) {
         double t = 1.0 - 2.0 * sc;
-        if (t < -1.0) t = -1.0;
-        if (t > 1.0) t = 1.0;
+        if (t < -1.0)
+            t = -1.0;
+        if (t > 1.0)
+            t = 1.0;
         return std::acos(t) / kPi;
     }
-    if (lo) return std::sqrt(sc);
-    if (hi) return 1.0 - std::sqrt(1.0 - sc);
+    if (lo)
+        return std::sqrt(sc);
+    if (hi)
+        return 1.0 - std::sqrt(1.0 - sc);
     return sc;
 }
 
@@ -458,9 +466,12 @@ OPENSWMM_KERNEL_FN double mapUofS(double s, double e_lo, double e_hi) noexcept {
 OPENSWMM_KERNEL_FN double mapDsDu(double u, double e_lo, double e_hi) noexcept {
     const bool lo = (e_lo > kExpSplit);
     const bool hi = (e_hi > kExpSplit);
-    if (lo && hi) return 0.5 * kPi * std::sin(kPi * u);
-    if (lo)       return 2.0 * u;
-    if (hi)       return 2.0 * (1.0 - u);
+    if (lo && hi)
+        return 0.5 * kPi * std::sin(kPi * u);
+    if (lo)
+        return 2.0 * u;
+    if (hi)
+        return 2.0 * (1.0 - u);
     return 1.0;
 }
 
@@ -486,11 +497,13 @@ OPENSWMM_KERNEL_FN double mapDsDu(double u, double e_lo, double e_hi) noexcept {
 ///       (see its own note); this makes the single-field accessors agree
 ///       with it instead of reaching the same value by a different rounding.
 OPENSWMM_KERNEL_FN double chebEval(const double* c, int n, double u) noexcept {
-    if (n <= 0) return 0.0;
+    if (n <= 0)
+        return 0.0;
     const double x = 2.0 * u - 1.0;
     const double x2 = 2.0 * x;
     double a = c[0];
-    if (n > 1) a += c[1] * x;
+    if (n > 1)
+        a += c[1] * x;
     double t_prev = 1.0, t_cur = x;
     for (int k = 2; k < n; ++k) {
         const double t = x2 * t_cur - t_prev;
@@ -512,8 +525,10 @@ OPENSWMM_KERNEL_FN const double* chebCoef(const ChebSection& s, int off) noexcep
 /// Exact derivative coefficients, d/du on [0,1]. @p dc holds n entries; the
 /// derivative series has degree n-2, so evaluate it with n-1 coefficients.
 OPENSWMM_KERNEL_FN void chebDeriv(const double* c, int n, double* dc) noexcept {
-    for (int i = 0; i < n; ++i) dc[i] = 0.0;
-    if (n < 2) return;
+    for (int i = 0; i < n; ++i)
+        dc[i] = 0.0;
+    if (n < 2)
+        return;
     dc[n - 2] = 2.0 * static_cast<double>(n - 1) * c[n - 1];
     for (int k = n - 2; k >= 1; --k) {
         const double nxt = (k + 1 < n) ? dc[k + 1] : 0.0;
@@ -521,7 +536,8 @@ OPENSWMM_KERNEL_FN void chebDeriv(const double* c, int n, double* dc) noexcept {
     }
     dc[0] *= 0.5;
     // d/dx -> d/du, since x = 2u - 1.
-    for (int i = 0; i < n; ++i) dc[i] *= 2.0;
+    for (int i = 0; i < n; ++i)
+        dc[i] *= 2.0;
 }
 
 /// Index of the piece containing depth @p y.
@@ -547,8 +563,10 @@ OPENSWMM_KERNEL_FN void chebDeriv(const double* c, int n, double* dc) noexcept {
 OPENSWMM_KERNEL_FN int chebPieceOfY(const ChebSection& s, double y) noexcept {
     int p = 0;
     for (int i = 1; i < s.n_pieces; ++i) {
-        if (y >= s.piece[i].y_lo) p = i;
-        else break;
+        if (y >= s.piece[i].y_lo)
+            p = i;
+        else
+            break;
     }
     return p;
 }
@@ -567,8 +585,10 @@ OPENSWMM_KERNEL_FN double chebUofY(const ChebPiece& pc, double y) noexcept {
 OPENSWMM_KERNEL_FN int chebPieceOfA(const ChebSection& s, double a) noexcept {
     int p = 0;
     for (int i = 1; i < s.n_pieces; ++i) {
-        if (a >= s.piece[i].a_lo) p = i;
-        else break;
+        if (a >= s.piece[i].a_lo)
+            p = i;
+        else
+            break;
     }
     return p;
 }
@@ -582,27 +602,26 @@ OPENSWMM_KERNEL_FN int chebPieceOfA(const ChebSection& s, double a) noexcept {
 ///          Then one Chebyshev series. The root is a hardware sqrt or cbrt,
 ///          never an inverse trig call: compile() guarantees at most one end
 ///          of a piece is singular, exactly as it does for the forward map.
-OPENSWMM_KERNEL_FN double chebUofA(const ChebSection& s, const ChebPiece& pc,
-                                   double a) noexcept {
+OPENSWMM_KERNEL_FN double chebUofA(const ChebSection& s, const ChebPiece& pc, double a) noexcept {
     double sa = (a - pc.a_lo) * pc.inv_span_a;
-    if (sa < 0.0) sa = 0.0;
-    else if (sa > 1.0) sa = 1.0;
+    if (sa < 0.0)
+        sa = 0.0;
+    else if (sa > 1.0)
+        sa = 1.0;
 
     double t;
     if (pc.inv_at_hi) {
         const double v = 1.0 - sa;
-        t = 1.0 - ((pc.inv_k == 1) ? v
-                                   : (pc.inv_k == 2) ? std::sqrt(v)
-                                                     : std::cbrt(v));
+        t = 1.0 - ((pc.inv_k == 1) ? v : (pc.inv_k == 2) ? std::sqrt(v) : std::cbrt(v));
     } else {
-        t = (pc.inv_k == 1) ? sa
-                            : (pc.inv_k == 2) ? std::sqrt(sa)
-                                              : std::cbrt(sa);
+        t = (pc.inv_k == 1) ? sa : (pc.inv_k == 2) ? std::sqrt(sa) : std::cbrt(sa);
     }
 
     double u = chebEval(chebCoef(s, pc.off_u), pc.n_u, t);
-    if (u < 0.0) u = 0.0;
-    else if (u > 1.0) u = 1.0;
+    if (u < 0.0)
+        u = 0.0;
+    else if (u > 1.0)
+        u = 1.0;
     return u;
 }
 
@@ -613,14 +632,17 @@ OPENSWMM_KERNEL_FN double chebYofU(const ChebPiece& pc, double u) noexcept {
 }
 
 OPENSWMM_KERNEL_FN double chebAofY(const ChebSection& s, double y) noexcept {
-    if (y <= 0.0 || s.n_pieces <= 0) return 0.0;
-    if (y >= s.y_full) return s.a_full;
+    if (y <= 0.0 || s.n_pieces <= 0)
+        return 0.0;
+    if (y >= s.y_full)
+        return s.a_full;
     const ChebPiece& pc = s.piece[chebPieceOfY(s, y)];
     return chebEval(chebCoef(s, pc.off_a), pc.n_a, chebUofY(pc, y));
 }
 
 OPENSWMM_KERNEL_FN double chebWofY(const ChebSection& s, double y) noexcept {
-    if (y <= 0.0 || s.n_pieces <= 0) return 0.0;
+    if (y <= 0.0 || s.n_pieces <= 0)
+        return 0.0;
     const double yy = (y >= s.y_full) ? s.y_full : y;
     const ChebPiece& pc = s.piece[chebPieceOfY(s, yy)];
     const double w = chebEval(chebCoef(s, pc.off_w), pc.n_w, chebUofY(pc, yy));
@@ -628,24 +650,28 @@ OPENSWMM_KERNEL_FN double chebWofY(const ChebSection& s, double y) noexcept {
 }
 
 OPENSWMM_KERNEL_FN double chebPofY(const ChebSection& s, double y) noexcept {
-    if (y <= 0.0 || s.n_pieces <= 0) return 0.0;
+    if (y <= 0.0 || s.n_pieces <= 0)
+        return 0.0;
     // At or above the crown, P jumps for a closed shape (see ChebSection::
     // p_full) — read the compile()-computed true value rather than
     // extrapolating the fit, which only ever captures the below-crown limit.
-    if (y >= s.y_full) return s.p_full;
+    if (y >= s.y_full)
+        return s.p_full;
     const ChebPiece& pc = s.piece[chebPieceOfY(s, y)];
     const double p = chebEval(chebCoef(s, pc.off_p), pc.n_p, chebUofY(pc, y));
     return (p > 0.0) ? p : 0.0;
 }
 
 OPENSWMM_KERNEL_FN double chebRofY(const ChebSection& s, double y) noexcept {
-    if (y >= s.y_full) return s.r_full;
+    if (y >= s.y_full)
+        return s.r_full;
     const double p = chebPofY(s, y);
     return (p > 0.0) ? chebAofY(s, y) / p : 0.0;
 }
 
 OPENSWMM_KERNEL_FN double chebI1ofY(const ChebSection& s, double y) noexcept {
-    if (y <= 0.0 || s.n_pieces <= 0) return 0.0;
+    if (y <= 0.0 || s.n_pieces <= 0)
+        return 0.0;
     if (y >= s.y_full) {
         // Above the crown A is constant at a_full, so I1 continues linearly.
         const ChebPiece& top = s.piece[s.n_pieces - 1];
@@ -681,12 +707,14 @@ OPENSWMM_KERNEL_FN double chebdAdYOnPiece(const ChebPiece& pc, const double* dc,
     // does dA/du (A goes like u^3 there) — the true width is zero at a smooth
     // tangency, so returning 0 is the correct limit rather than a guard.
     const double dydu = mapDsDu(u, pc.exp_lo, pc.exp_hi) / pc.inv_span;
-    if (!(dydu > 1.0e-300)) return 0.0;
+    if (!(dydu > 1.0e-300))
+        return 0.0;
     return dAdu / dydu;
 }
 
 OPENSWMM_KERNEL_FN double chebdAdY(const ChebSection& s, double y) noexcept {
-    if (y <= 0.0 || y >= s.y_full || s.n_pieces <= 0) return 0.0;
+    if (y <= 0.0 || y >= s.y_full || s.n_pieces <= 0)
+        return 0.0;
     const ChebPiece& pc = s.piece[chebPieceOfY(s, y)];
     return chebdAdYOnPiece(pc, chebCoef(s, pc.off_da), y);
 }
@@ -697,13 +725,15 @@ OPENSWMM_KERNEL_FN double chebdAdY(const ChebSection& s, double y) noexcept {
 ///       which needs dR/dA = 1/P - (A/P^2)*dP/dA analytically (no finite
 ///       differences) and dP/dA = (dP/dy)/(dA/dy).
 OPENSWMM_KERNEL_FN double chebdPdY(const ChebSection& s, double y) noexcept {
-    if (y <= 0.0 || y >= s.y_full || s.n_pieces <= 0) return 0.0;
+    if (y <= 0.0 || y >= s.y_full || s.n_pieces <= 0)
+        return 0.0;
     const ChebPiece& pc = s.piece[chebPieceOfY(s, y)];
     const double u = chebUofY(pc, y);
     const double dPdu = chebEval(chebCoef(s, pc.off_dp), pc.n_p - 1, u);
 
     const double dydu = mapDsDu(u, pc.exp_lo, pc.exp_hi) / pc.inv_span;
-    if (!(dydu > 1.0e-300)) return 0.0;
+    if (!(dydu > 1.0e-300))
+        return 0.0;
     return dPdu / dydu;
 }
 
@@ -720,21 +750,29 @@ OPENSWMM_KERNEL_FN double chebdPdY(const ChebSection& s, double y) noexcept {
 ///       and the bracket never leaves it — so it is computed once here rather
 ///       than inside chebdAdY on every iteration. That alone was 2.3x on this
 ///       function, bit for bit identical.
-OPENSWMM_KERNEL_FN double chebYofASolve(const ChebSection& s,
-                                        const ChebPiece& pc, double a) noexcept {
+OPENSWMM_KERNEL_FN double chebYofASolve(const ChebSection& s, const ChebPiece& pc,
+                                        double a) noexcept {
     double lo = pc.y_lo, hi = pc.y_hi;
     double y = 0.5 * (lo + hi);
     const double* ca = chebCoef(s, pc.off_a);
     const double* cda = chebCoef(s, pc.off_da);
     for (int it = 0; it < 40; ++it) {
         const double f = chebEval(ca, pc.n_a, chebUofY(pc, y)) - a;
-        if (f > 0.0) hi = y; else lo = y;
-        if (hi - lo <= 1.0e-15 * s.y_full) break;
+        if (f > 0.0)
+            hi = y;
+        else
+            lo = y;
+        if (hi - lo <= 1.0e-15 * s.y_full)
+            break;
 
         const double d = chebdAdYOnPiece(pc, cda, y);
         double y_next = (d > 0.0) ? (y - f / d) : (0.5 * (lo + hi));
-        if (!(y_next > lo && y_next < hi)) y_next = 0.5 * (lo + hi);
-        if (std::fabs(y_next - y) <= 1.0e-15 * s.y_full) { y = y_next; break; }
+        if (!(y_next > lo && y_next < hi))
+            y_next = 0.5 * (lo + hi);
+        if (std::fabs(y_next - y) <= 1.0e-15 * s.y_full) {
+            y = y_next;
+            break;
+        }
         y = y_next;
     }
     return y;
@@ -754,36 +792,41 @@ OPENSWMM_KERNEL_FN double chebYofASolve(const ChebSection& s,
 ///       it. Compiling u(A) is the same trick in a representation that is
 ///       seven orders more accurate.
 OPENSWMM_KERNEL_FN double chebYofA(const ChebSection& s, double a) noexcept {
-    if (a <= 0.0 || s.n_pieces <= 0) return 0.0;
-    if (a >= s.a_full) return s.y_full;
+    if (a <= 0.0 || s.n_pieces <= 0)
+        return 0.0;
+    if (a >= s.a_full)
+        return s.y_full;
 
     const ChebPiece& pc = s.piece[chebPieceOfA(s, a)];
-    if (pc.n_u > 0) return chebYofU(pc, chebUofA(s, pc, a));
+    if (pc.n_u > 0)
+        return chebYofU(pc, chebUofA(s, pc, a));
     return chebYofASolve(s, pc, a);
 }
 
 /// Top width from area.
 OPENSWMM_KERNEL_FN double chebWofA(const ChebSection& s, double a) noexcept {
-    if (a <= 0.0 || s.n_pieces <= 0) return 0.0;
-    if (a >= s.a_full) return chebWofY(s, s.y_full);
+    if (a <= 0.0 || s.n_pieces <= 0)
+        return 0.0;
+    if (a >= s.a_full)
+        return chebWofY(s, s.y_full);
 
     const ChebPiece& pc = s.piece[chebPieceOfA(s, a)];
-    const double u = (pc.n_u > 0) ? chebUofA(s, pc, a)
-                                  : chebUofY(pc, chebYofASolve(s, pc, a));
+    const double u = (pc.n_u > 0) ? chebUofA(s, pc, a) : chebUofY(pc, chebYofASolve(s, pc, a));
     const double w = chebEval(chebCoef(s, pc.off_w), pc.n_w, u);
     return (w > 0.0) ? w : 0.0;
 }
 
 /// Wetted perimeter from area.
 OPENSWMM_KERNEL_FN double chebPofA(const ChebSection& s, double a) noexcept {
-    if (a <= 0.0 || s.n_pieces <= 0) return 0.0;
+    if (a <= 0.0 || s.n_pieces <= 0)
+        return 0.0;
     // At and above the crown the section is full: p_full, not the fitted
     // limit. See ChebSection::p_full for why those differ.
-    if (a >= s.a_full) return s.p_full;
+    if (a >= s.a_full)
+        return s.p_full;
 
     const ChebPiece& pc = s.piece[chebPieceOfA(s, a)];
-    const double u = (pc.n_u > 0) ? chebUofA(s, pc, a)
-                                  : chebUofY(pc, chebYofASolve(s, pc, a));
+    const double u = (pc.n_u > 0) ? chebUofA(s, pc, a) : chebUofY(pc, chebYofASolve(s, pc, a));
     const double p = chebEval(chebCoef(s, pc.off_p), pc.n_p, u);
     return (p > 0.0) ? p : 0.0;
 }
@@ -797,26 +840,27 @@ OPENSWMM_KERNEL_FN double chebPofA(const ChebSection& s, double a) noexcept {
 ///       routing scheme that conserves A is asking what the wetted radius is
 ///       for the A it is holding.
 OPENSWMM_KERNEL_FN double chebRofA(const ChebSection& s, double a) noexcept {
-    if (a <= 0.0 || s.n_pieces <= 0) return 0.0;
-    if (a >= s.a_full) return s.r_full;
+    if (a <= 0.0 || s.n_pieces <= 0)
+        return 0.0;
+    if (a >= s.a_full)
+        return s.r_full;
 
     const ChebPiece& pc = s.piece[chebPieceOfA(s, a)];
-    const double u = (pc.n_u > 0) ? chebUofA(s, pc, a)
-                                  : chebUofY(pc, chebYofASolve(s, pc, a));
+    const double u = (pc.n_u > 0) ? chebUofA(s, pc, a) : chebUofY(pc, chebYofASolve(s, pc, a));
     const double p = chebEval(chebCoef(s, pc.off_p), pc.n_p, u);
     return (p > 0.0) ? a / p : 0.0;
 }
 
 /// Hydrostatic first moment from area.
 OPENSWMM_KERNEL_FN double chebI1ofA(const ChebSection& s, double a) noexcept {
-    if (a <= 0.0 || s.n_pieces <= 0) return 0.0;
+    if (a <= 0.0 || s.n_pieces <= 0)
+        return 0.0;
     if (a >= s.a_full) {
         const ChebPiece& top = s.piece[s.n_pieces - 1];
         return chebEval(chebCoef(s, top.off_i1), top.n_i1, 1.0);
     }
     const ChebPiece& pc = s.piece[chebPieceOfA(s, a)];
-    const double u = (pc.n_u > 0) ? chebUofA(s, pc, a)
-                                  : chebUofY(pc, chebYofASolve(s, pc, a));
+    const double u = (pc.n_u > 0) ? chebUofA(s, pc, a) : chebUofY(pc, chebYofASolve(s, pc, a));
     return chebEval(chebCoef(s, pc.off_i1), pc.n_i1, u);
 }
 
@@ -833,19 +877,21 @@ OPENSWMM_KERNEL_FN double chebI1ofA(const ChebSection& s, double a) noexcept {
 ///       more usefully, avoids dividing each derivative separately by a
 ///       Jacobian that vanishes at a horizontal tangency. Same value, better
 ///       conditioned exactly where the old form was worst.
-OPENSWMM_KERNEL_FN bool chebRdPdA(const ChebSection& s, double a,
-                                  double* R, double* dPdA) noexcept {
-    if (a <= 0.0 || s.n_pieces <= 0 || a >= s.a_full) return false;
+OPENSWMM_KERNEL_FN bool chebRdPdA(const ChebSection& s, double a, double* R,
+                                  double* dPdA) noexcept {
+    if (a <= 0.0 || s.n_pieces <= 0 || a >= s.a_full)
+        return false;
 
     const ChebPiece& pc = s.piece[chebPieceOfA(s, a)];
-    const double u = (pc.n_u > 0) ? chebUofA(s, pc, a)
-                                  : chebUofY(pc, chebYofASolve(s, pc, a));
+    const double u = (pc.n_u > 0) ? chebUofA(s, pc, a) : chebUofY(pc, chebYofASolve(s, pc, a));
 
     const double p = chebEval(chebCoef(s, pc.off_p), pc.n_p, u);
-    if (!(p > 0.0)) return false;
+    if (!(p > 0.0))
+        return false;
 
     const double dAdu = chebEval(chebCoef(s, pc.off_da), pc.n_a - 1, u);
-    if (!(dAdu > 0.0)) return false;
+    if (!(dAdu > 0.0))
+        return false;
     const double dPdu = chebEval(chebCoef(s, pc.off_dp), pc.n_p - 1, u);
 
     *R = a / p;
@@ -867,30 +913,38 @@ OPENSWMM_KERNEL_FN bool chebRdPdA(const ChebSection& s, double a,
  * @note Pass nullptr for any output not wanted — the cost of a field is its
  *       dot product, and skipping it skips that.
  */
-OPENSWMM_KERNEL_FN void chebAllOfA(const ChebSection& s, double a,
-                                   double* y, double* W, double* P,
+OPENSWMM_KERNEL_FN void chebAllOfA(const ChebSection& s, double a, double* y, double* W, double* P,
                                    double* I1) noexcept {
     if (s.n_pieces <= 0 || a <= 0.0) {
-        if (y) *y = 0.0;
-        if (W) *W = 0.0;
-        if (P) *P = 0.0;
-        if (I1) *I1 = 0.0;
+        if (y)
+            *y = 0.0;
+        if (W)
+            *W = 0.0;
+        if (P)
+            *P = 0.0;
+        if (I1)
+            *I1 = 0.0;
         return;
     }
     if (a >= s.a_full) {
         const ChebPiece& top = s.piece[s.n_pieces - 1];
-        if (y) *y = s.y_full;
-        if (W) { const double w = chebEval(chebCoef(s, top.off_w), top.n_w, 1.0);
-                 *W = (w > 0.0) ? w : 0.0; }
-        if (P) *P = s.p_full;
-        if (I1) *I1 = chebEval(chebCoef(s, top.off_i1), top.n_i1, 1.0);
+        if (y)
+            *y = s.y_full;
+        if (W) {
+            const double w = chebEval(chebCoef(s, top.off_w), top.n_w, 1.0);
+            *W = (w > 0.0) ? w : 0.0;
+        }
+        if (P)
+            *P = s.p_full;
+        if (I1)
+            *I1 = chebEval(chebCoef(s, top.off_i1), top.n_i1, 1.0);
         return;
     }
 
     const ChebPiece& pc = s.piece[chebPieceOfA(s, a)];
-    const double u = (pc.n_u > 0) ? chebUofA(s, pc, a)
-                                  : chebUofY(pc, chebYofASolve(s, pc, a));
-    if (y) *y = chebYofU(pc, u);
+    const double u = (pc.n_u > 0) ? chebUofA(s, pc, a) : chebUofY(pc, chebYofASolve(s, pc, a));
+    if (y)
+        *y = chebYofU(pc, u);
 
     const double x = 2.0 * u - 1.0;
     const double x2 = 2.0 * x;
@@ -901,9 +955,12 @@ OPENSWMM_KERNEL_FN void chebAllOfA(const ChebSection& s, double a,
     // for THIS piece (see ChebPiece::off_a) — so the loop carries no
     // per-field length test, exactly as chebAll does.
     int nmax = 0;
-    if (W && pc.n_w > nmax) nmax = pc.n_w;
-    if (P && pc.n_p > nmax) nmax = pc.n_p;
-    if (I1 && pc.n_i1 > nmax) nmax = pc.n_i1;
+    if (W && pc.n_w > nmax)
+        nmax = pc.n_w;
+    if (P && pc.n_p > nmax)
+        nmax = pc.n_p;
+    if (I1 && pc.n_i1 > nmax)
+        nmax = pc.n_i1;
 
     const double* cw = chebCoef(s, pc.off_w);
     const double* cp = chebCoef(s, pc.off_p);
@@ -924,9 +981,12 @@ OPENSWMM_KERNEL_FN void chebAllOfA(const ChebSection& s, double a,
         ai += ci1[k] * t;
     }
 
-    if (W) *W = (aw > 0.0) ? aw : 0.0;
-    if (P) *P = (ap > 0.0) ? ap : 0.0;
-    if (I1) *I1 = ai;
+    if (W)
+        *W = (aw > 0.0) ? aw : 0.0;
+    if (P)
+        *P = (ap > 0.0) ? ap : 0.0;
+    if (I1)
+        *I1 = ai;
 }
 
 /**
@@ -935,11 +995,13 @@ OPENSWMM_KERNEL_FN void chebAllOfA(const ChebSection& s, double a,
  *          This is the measured win over four separate accessor calls; do not
  *          split it back up.
  */
-OPENSWMM_KERNEL_FN void chebAll(const ChebSection& s, double y,
-                                double* A, double* W, double* P,
+OPENSWMM_KERNEL_FN void chebAll(const ChebSection& s, double y, double* A, double* W, double* P,
                                 double* I1) noexcept {
     if (s.n_pieces <= 0 || y <= 0.0) {
-        *A = 0.0; *W = 0.0; *P = 0.0; *I1 = 0.0;
+        *A = 0.0;
+        *W = 0.0;
+        *P = 0.0;
+        *I1 = 0.0;
         return;
     }
     if (y >= s.y_full) {
@@ -948,10 +1010,11 @@ OPENSWMM_KERNEL_FN void chebAll(const ChebSection& s, double y,
         *W = chebEval(chebCoef(s, top.off_w), top.n_w, 1.0);
         // s.p_full, not the fitted extrapolation — see ChebSection::p_full.
         *P = s.p_full;
-        *I1 = chebEval(chebCoef(s, top.off_i1), top.n_i1, 1.0) +
-              s.a_full * (y - s.y_full);
-        if (*W < 0.0) *W = 0.0;
-        if (*P < 0.0) *P = 0.0;
+        *I1 = chebEval(chebCoef(s, top.off_i1), top.n_i1, 1.0) + s.a_full * (y - s.y_full);
+        if (*W < 0.0)
+            *W = 0.0;
+        if (*P < 0.0)
+            *P = 0.0;
         return;
     }
 
@@ -967,9 +1030,12 @@ OPENSWMM_KERNEL_FN void chebAll(const ChebSection& s, double y,
     // circular pipe. The forward recurrence is safe here where Clenshaw would
     // normally be preferred: |T_k(x)| <= 1 for |x| <= 1, so it cannot grow.
     int n = pc.n_a;
-    if (pc.n_w > n) n = pc.n_w;
-    if (pc.n_p > n) n = pc.n_p;
-    if (pc.n_i1 > n) n = pc.n_i1;
+    if (pc.n_w > n)
+        n = pc.n_w;
+    if (pc.n_p > n)
+        n = pc.n_p;
+    if (pc.n_i1 > n)
+        n = pc.n_i1;
     // Reading past a field's own retained count is safe and deliberate:
     // off_a/off_w/off_p/off_i1 are packed as one common per-piece block,
     // zero-padded out to exactly this max (see ChebPiece::off_a) — n here IS

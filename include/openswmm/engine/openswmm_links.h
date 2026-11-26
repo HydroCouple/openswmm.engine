@@ -1790,10 +1790,9 @@ SWMM_ENGINE_API int swmm_link_set_tag(SWMM_Engine engine, int idx, const char* t
  *
  * @since 6.0.0
  */
-SWMM_ENGINE_API int swmm_link_set_polygon(SWMM_Engine engine, int link,
-                                           const double* x, const double* y,
-                                           int n, int policy,
-                                           double* displaced_volume_out);
+SWMM_ENGINE_API int swmm_link_set_polygon(SWMM_Engine engine, int link, const double* x,
+                                          const double* y, int n, int policy,
+                                          double* displaced_volume_out);
 
 /**
  * @brief Read back a conduit's polygon boundary.
@@ -1822,8 +1821,8 @@ SWMM_ENGINE_API int swmm_link_set_polygon(SWMM_Engine engine, int link,
  *
  * @since 6.0.0
  */
-SWMM_ENGINE_API int swmm_link_get_polygon(SWMM_Engine engine, int link,
-                                           double* x, double* y, int* n);
+SWMM_ENGINE_API int swmm_link_get_polygon(SWMM_Engine engine, int link, double* x, double* y,
+                                          int* n);
 
 #ifdef __cplusplus
 } /* extern "C" */

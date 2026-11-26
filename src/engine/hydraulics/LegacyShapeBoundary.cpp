@@ -42,7 +42,8 @@ constexpr double kPi = constants::PI_EXACT;
 /// Diameter = xs.y_full (already the resolved full depth for both CIRCULAR
 /// and FORCE_MAIN).
 bool buildCircle(double y_full, std::vector<BElem>& out) {
-    if (y_full <= 0.0) return false;
+    if (y_full <= 0.0)
+        return false;
     // fromArcSpec requires n >= 3, so a circle needs at least 3 points — two
     // antipodal points with bulge=1 each (a valid *closed loop* in principle)
     // is rejected outright. Four quarter-arc points, each bulging by
@@ -50,7 +51,7 @@ bool buildCircle(double y_full, std::vector<BElem>& out) {
     // test_xsect_boundary.cpp's FourQuarterArcBulgesFormAFullCircle already
     // proves traces an exact circle CCW.
     const double r = 0.5 * y_full;
-    const double b = std::tan(0.25 * kPi / 2.0);   // tan(theta/4), theta = pi/2
+    const double b = std::tan(0.25 * kPi / 2.0); // tan(theta/4), theta = pi/2
     const double x[4] = {r, 0.0, -r, 0.0};
     const double y[4] = {0.0, r, 0.0, -r};
     const double bulge[4] = {b, b, b, b};
@@ -97,18 +98,20 @@ constexpr int kMaxTablePoints = 13;
 ///       in that function and not something to special-case there). The
 ///       same check runs once more after the loop for the closing edge
 ///       (last point vs. first — fromPolyline closes the loop implicitly).
-bool buildFromWidthTable(const double* w_table, int n, double y_full,
-                         double w_max, std::vector<BElem>& out) {
-    if (n < 2 || y_full <= 0.0 || w_max <= 0.0) return false;
+bool buildFromWidthTable(const double* w_table, int n, double y_full, double w_max,
+                         std::vector<BElem>& out) {
+    if (n < 2 || y_full <= 0.0 || w_max <= 0.0)
+        return false;
 
     // Thinned index list: index 0 and n-1 exact, interior evenly spaced.
     const int m = (n <= kMaxTablePoints) ? n : kMaxTablePoints;
     std::vector<int> idx(static_cast<std::size_t>(m));
     for (int k = 0; k < m; ++k) {
-        idx[static_cast<std::size_t>(k)] = (m == 1) ? 0 :
-            static_cast<int>(std::lround(static_cast<double>(k) *
-                                         static_cast<double>(n - 1) /
-                                         static_cast<double>(m - 1)));
+        idx[static_cast<std::size_t>(k)] =
+            (m == 1)
+                ? 0
+                : static_cast<int>(std::lround(static_cast<double>(k) * static_cast<double>(n - 1) /
+                                               static_cast<double>(m - 1)));
     }
 
     std::vector<double> px, py;
@@ -120,7 +123,8 @@ bool buildFromWidthTable(const double* w_table, int n, double y_full,
         if (!px.empty()) {
             const double dx = x - px.back();
             const double dy = y - py.back();
-            if (dx * dx + dy * dy < kCoincidentTol) return;
+            if (dx * dx + dy * dy < kCoincidentTol)
+                return;
         }
         px.push_back(x);
         py.push_back(y);
@@ -131,14 +135,16 @@ bool buildFromWidthTable(const double* w_table, int n, double y_full,
         const int i = idx[static_cast<std::size_t>(k)];
         const double y_norm = static_cast<double>(i) * inv_n1;
         double half_w = 0.5 * w_table[i] * w_max;
-        if (half_w < 0.0) half_w = 0.0;
+        if (half_w < 0.0)
+            half_w = 0.0;
         appendIfDistinct(half_w, y_norm * y_full);
     }
     for (int k = m - 1; k >= 0; --k) {
         const int i = idx[static_cast<std::size_t>(k)];
         const double y_norm = static_cast<double>(i) * inv_n1;
         double half_w = 0.5 * w_table[i] * w_max;
-        if (half_w < 0.0) half_w = 0.0;
+        if (half_w < 0.0)
+            half_w = 0.0;
         appendIfDistinct(-half_w, y_norm * y_full);
     }
     // Closing edge: drop the last point if it coincides with the first —
@@ -157,38 +163,40 @@ bool buildFromWidthTable(const double* w_table, int n, double y_full,
 
 } // namespace
 
-bool buildLegacyBoundary(XSectShape shape, const XSectParams& xs,
-                         std::vector<BElem>& out) {
+bool buildLegacyBoundary(XSectShape shape, const XSectParams& xs, std::vector<BElem>& out) {
     const xsect::XsectTables& tbl = xsect::hostTables();
 
     switch (shape) {
-        case XSectShape::CIRCULAR:
-        case XSectShape::FORCE_MAIN:
-            return buildCircle(xs.y_full, out);
+    case XSectShape::CIRCULAR:
+    case XSectShape::FORCE_MAIN:
+        return buildCircle(xs.y_full, out);
 
-        case XSectShape::EGGSHAPED:
-            return buildFromWidthTable(tbl.W_Egg, tbl.N_W_Egg, xs.y_full, xs.w_max, out);
-        case XSectShape::HORSESHOE:
-            return buildFromWidthTable(tbl.W_Horseshoe, tbl.N_W_Horseshoe, xs.y_full, xs.w_max, out);
-        case XSectShape::GOTHIC:
-            return buildFromWidthTable(tbl.W_Gothic, tbl.N_W_Gothic, xs.y_full, xs.w_max, out);
-        case XSectShape::CATENARY:
-            return buildFromWidthTable(tbl.W_Catenary, tbl.N_W_Catenary, xs.y_full, xs.w_max, out);
-        case XSectShape::SEMIELLIPTICAL:
-            return buildFromWidthTable(tbl.W_SemiEllip, tbl.N_W_SemiEllip, xs.y_full, xs.w_max, out);
-        case XSectShape::BASKETHANDLE:
-            return buildFromWidthTable(tbl.W_BasketHandle, tbl.N_W_BasketHandle, xs.y_full, xs.w_max, out);
-        case XSectShape::SEMICIRCULAR:
-            return buildFromWidthTable(tbl.W_SemiCirc, tbl.N_W_SemiCirc, xs.y_full, xs.w_max, out);
-        case XSectShape::ARCH:
-            return buildFromWidthTable(tbl.W_Arch, tbl.N_W_Arch, xs.y_full, xs.w_max, out);
-        case XSectShape::HORIZ_ELLIPSE:
-            return buildFromWidthTable(tbl.W_HorizEllipse, tbl.N_W_HorizEllipse, xs.y_full, xs.w_max, out);
-        case XSectShape::VERT_ELLIPSE:
-            return buildFromWidthTable(tbl.W_VertEllipse, tbl.N_W_VertEllipse, xs.y_full, xs.w_max, out);
+    case XSectShape::EGGSHAPED:
+        return buildFromWidthTable(tbl.W_Egg, tbl.N_W_Egg, xs.y_full, xs.w_max, out);
+    case XSectShape::HORSESHOE:
+        return buildFromWidthTable(tbl.W_Horseshoe, tbl.N_W_Horseshoe, xs.y_full, xs.w_max, out);
+    case XSectShape::GOTHIC:
+        return buildFromWidthTable(tbl.W_Gothic, tbl.N_W_Gothic, xs.y_full, xs.w_max, out);
+    case XSectShape::CATENARY:
+        return buildFromWidthTable(tbl.W_Catenary, tbl.N_W_Catenary, xs.y_full, xs.w_max, out);
+    case XSectShape::SEMIELLIPTICAL:
+        return buildFromWidthTable(tbl.W_SemiEllip, tbl.N_W_SemiEllip, xs.y_full, xs.w_max, out);
+    case XSectShape::BASKETHANDLE:
+        return buildFromWidthTable(tbl.W_BasketHandle, tbl.N_W_BasketHandle, xs.y_full, xs.w_max,
+                                   out);
+    case XSectShape::SEMICIRCULAR:
+        return buildFromWidthTable(tbl.W_SemiCirc, tbl.N_W_SemiCirc, xs.y_full, xs.w_max, out);
+    case XSectShape::ARCH:
+        return buildFromWidthTable(tbl.W_Arch, tbl.N_W_Arch, xs.y_full, xs.w_max, out);
+    case XSectShape::HORIZ_ELLIPSE:
+        return buildFromWidthTable(tbl.W_HorizEllipse, tbl.N_W_HorizEllipse, xs.y_full, xs.w_max,
+                                   out);
+    case XSectShape::VERT_ELLIPSE:
+        return buildFromWidthTable(tbl.W_VertEllipse, tbl.N_W_VertEllipse, xs.y_full, xs.w_max,
+                                   out);
 
-        default:
-            return false;
+    default:
+        return false;
     }
 }
 

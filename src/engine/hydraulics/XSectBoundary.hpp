@@ -73,13 +73,13 @@ struct BElem {
 
 /// Exact section properties at one depth, from evalExact().
 struct ExactProps {
-    double area  = 0.0; ///< wetted area (ft²)
+    double area = 0.0;  ///< wetted area (ft²)
     double perim = 0.0; ///< wetted perimeter — WALL elements only, excludes
-                         ///< the free-surface cut (ft)
+                        ///< the free-surface cut (ft)
     double width = 0.0; ///< top width — sum of the wet spans at depth y (ft)
-    double ybar  = 0.0; ///< centroid height of the wetted area above invert (ft)
-    double i1    = 0.0; ///< hydrostatic first moment A(y)*(y - ybar(y)) (ft³)
-    int    ncomp = 0;   ///< number of disjoint wetted components at this depth
+    double ybar = 0.0;  ///< centroid height of the wetted area above invert (ft)
+    double i1 = 0.0;    ///< hydrostatic first moment A(y)*(y - ybar(y)) (ft³)
+    int ncomp = 0;      ///< number of disjoint wetted components at this depth
 };
 
 /// Error codes returned by the boundary-construction functions below. 5 and 6
@@ -87,12 +87,12 @@ struct ExactProps {
 /// monotone) and are never returned here; 8 is raised by the [CURVES] row
 /// parser, not by fromArcSpec itself, which takes already-parsed arrays.
 enum class BoundaryError : int {
-    OK                  = 0,
-    TOO_FEW_POINTS      = 1, ///< n < 3
-    SELF_INTERSECTING   = 2, ///< non-adjacent chords cross
-    ZERO_AREA           = 3, ///< |signed area| below tolerance
-    NON_FINITE          = 4, ///< a NaN/Inf coordinate or bulge
-    BULGE_TOO_LARGE     = 7, ///< |bulge| > 1 (arc sweep would exceed pi)
+    OK = 0,
+    TOO_FEW_POINTS = 1,      ///< n < 3
+    SELF_INTERSECTING = 2,   ///< non-adjacent chords cross
+    ZERO_AREA = 3,           ///< |signed area| below tolerance
+    NON_FINITE = 4,          ///< a NaN/Inf coordinate or bulge
+    BULGE_TOO_LARGE = 7,     ///< |bulge| > 1 (arc sweep would exceed pi)
     MALFORMED_CURVE_ROW = 8, ///< raised by the [CURVES] text parser, not here
 };
 
@@ -214,9 +214,9 @@ ExactProps evalExact(const BElem* elems, int n, double y);
  *          This function computes the tag rather than assuming it.
  */
 struct CriticalHeight {
-    double y         = 0.0;  ///< height above the invert (ft)
-    double exp_above = 1.0;  ///< map selector for A just ABOVE this height
-    double exp_below = 1.0;  ///< map selector for A just BELOW this height
+    double y = 0.0;         ///< height above the invert (ft)
+    double exp_above = 1.0; ///< map selector for A just ABOVE this height
+    double exp_below = 1.0; ///< map selector for A just BELOW this height
 };
 
 /**
@@ -313,8 +313,7 @@ struct CriticalHeight {
  *
  * @see evalExact
  */
-void findCriticalHeights(const BElem* elems, int n,
-                         std::vector<CriticalHeight>& out);
+void findCriticalHeights(const BElem* elems, int n, std::vector<CriticalHeight>& out);
 
 // ===========================================================================
 // Construction
@@ -326,8 +325,7 @@ void findCriticalHeights(const BElem* elems, int n,
  * @returns 0 (OK) or one of BoundaryError's TOO_FEW_POINTS / SELF_INTERSECTING
  *          / ZERO_AREA / NON_FINITE.
  */
-int fromPolyline(const double* x, const double* y, int n,
-                 std::vector<BElem>& out);
+int fromPolyline(const double* x, const double* y, int n, std::vector<BElem>& out);
 
 /**
  * @brief Build a closed boundary chain from points with optional DXF-style

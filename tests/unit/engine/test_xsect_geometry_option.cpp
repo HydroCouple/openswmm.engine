@@ -71,7 +71,7 @@ std::string writeModel() {
     return path;
 }
 
-}  // namespace
+} // namespace
 
 TEST(XsectGeometryOption, DefaultsToLegacyAndRoundTripsCaseInsensitively) {
     SWMM_Engine e = swmm_engine_create();
@@ -134,7 +134,8 @@ std::string writeShapes(const std::string& mode) {
     fs::create_directories(d, ec);
     const std::string path = d + "/xsect_geometry_shapes_" + mode + ".inp";
     std::ofstream os(path);
-    os << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING DYNWAVE\nXSECT_GEOMETRY " << mode << "\n"
+    os << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING DYNWAVE\nXSECT_GEOMETRY " << mode
+       << "\n"
           "START_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 00:10:00\n"
           "REPORT_STEP 00:05:00\nROUTING_STEP 5\n\n"
           "[JUNCTIONS]\nJ0 41.0 12.0 0 0 0\n\n"
@@ -148,16 +149,17 @@ std::string writeShapes(const std::string& mode) {
 }
 
 struct Full {
-    double a_full = 0, r_full = 0, s_full = 0;  // what the engine stores (full flow = s_full * beta)
-    double a_at_full = 0, s_at_full = 0;         // the routed geometry, read at full depth
-    double a_half = 0;                           // the routed geometry at half depth
+    double a_full = 0, r_full = 0, s_full = 0; // what the engine stores (full flow = s_full * beta)
+    double a_at_full = 0, s_at_full = 0;       // the routed geometry, read at full depth
+    double a_half = 0;                         // the routed geometry at half depth
 };
 
 Full fullOf(SWMM_Engine e, const char* id) {
     Full f;
     SWMM_XSect xs = nullptr;
     EXPECT_EQ(swmm_link_create_xsect(e, swmm_link_index(e, id), &xs), SWMM_OK) << id;
-    if (!xs) return f;
+    if (!xs)
+        return f;
     double y_full = 0, w_max = 0, a_max = 0;
     swmm_xsect_full_properties(xs, &y_full, &f.a_full, &f.r_full, &w_max, &f.s_full, &a_max);
     swmm_xsect_area_of_depth(xs, y_full, &f.a_at_full);
@@ -173,9 +175,9 @@ void readShapes(const std::string& mode, Full& circ, Full& fmain, Full& egg) {
     const std::string base = inp.substr(0, inp.size() - 4);
     SWMM_Engine e = swmm_engine_create();
     ASSERT_NE(e, nullptr);
-    ASSERT_EQ(swmm_engine_open(e, inp.c_str(), (base + ".rpt").c_str(), (base + ".out").c_str(),
-                               nullptr),
-              SWMM_OK);
+    ASSERT_EQ(
+        swmm_engine_open(e, inp.c_str(), (base + ".rpt").c_str(), (base + ".out").c_str(), nullptr),
+        SWMM_OK);
     circ = fullOf(e, "CIRC");
     fmain = fullOf(e, "FMAIN");
     egg = fullOf(e, "EGG");
@@ -183,7 +185,7 @@ void readShapes(const std::string& mode, Full& circ, Full& fmain, Full& egg) {
     swmm_engine_destroy(e);
 }
 
-}  // namespace
+} // namespace
 
 // Under EXACT a circle's full values must describe the circle the solver routes
 // through — and a FORCE_MAIN is that same circle, so its section factor is the

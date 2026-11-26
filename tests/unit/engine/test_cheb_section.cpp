@@ -54,15 +54,24 @@ constexpr double kPiL = 3.14159265358979323846;
 
 BElem arcOf(double cx, double cy, double r, double a0, double a1) {
     BElem e{};
-    e.cx = cx; e.cy = cy; e.radius = r; e.a0 = a0; e.a1 = a1;
-    e.x0 = cx + r * std::cos(a0); e.y0 = cy + r * std::sin(a0);
-    e.x1 = cx + r * std::cos(a1); e.y1 = cy + r * std::sin(a1);
+    e.cx = cx;
+    e.cy = cy;
+    e.radius = r;
+    e.a0 = a0;
+    e.a1 = a1;
+    e.x0 = cx + r * std::cos(a0);
+    e.y0 = cy + r * std::sin(a0);
+    e.x1 = cx + r * std::cos(a1);
+    e.y1 = cy + r * std::sin(a1);
     return e;
 }
 
 BElem segOf(double x0, double y0, double x1, double y1) {
     BElem e{};
-    e.x0 = x0; e.y0 = y0; e.x1 = x1; e.y1 = y1;
+    e.x0 = x0;
+    e.y0 = y0;
+    e.x1 = x1;
+    e.y1 = y1;
     return e;
 }
 
@@ -77,29 +86,25 @@ std::vector<BElem> benchedOf(double w, double h, double r) {
     const double hw = 0.5 * w;
     const double top = r + h;
     return {
-        arcOf(0.0, r, r, kPiL, 2.0 * kPiL),
-        segOf(r, r, hw, r),
-        segOf(hw, r, hw, top),
-        segOf(hw, top, -hw, top),
-        segOf(-hw, top, -hw, r),
-        segOf(-hw, r, -r, r),
+        arcOf(0.0, r, r, kPiL, 2.0 * kPiL), segOf(r, r, hw, r),      segOf(hw, r, hw, top),
+        segOf(hw, top, -hw, top),           segOf(-hw, top, -hw, r), segOf(-hw, r, -r, r),
     };
 }
 
 int totalCoeffs(const ChebSection& s) {
     int t = 0;
-    for (int p = 0; p < s.n_pieces; ++p) t += s.piece[p].n_a;
+    for (int p = 0; p < s.n_pieces; ++p)
+        t += s.piece[p].n_a;
     return t;
 }
 
 /// Worst |A_fit - A_exact| over the interior of the depth range.
-double maxAreaError(const ChebSection& s, const std::vector<BElem>& b,
-                    double lo_frac, double hi_frac, int samples = 400) {
+double maxAreaError(const ChebSection& s, const std::vector<BElem>& b, double lo_frac,
+                    double hi_frac, int samples = 400) {
     double worst = 0.0;
     for (int i = 0; i <= samples; ++i) {
-        const double f = lo_frac + (hi_frac - lo_frac) *
-                                       static_cast<double>(i) /
-                                       static_cast<double>(samples);
+        const double f =
+            lo_frac + (hi_frac - lo_frac) * static_cast<double>(i) / static_cast<double>(samples);
         const double y = f * s.y_full;
         const double got = chebAofY(s, y);
         const double ref = evalExact(b.data(), static_cast<int>(b.size()), y).area;
@@ -159,10 +164,12 @@ TEST(ChebSection, BernsteinRhoMatchesTheAnalyticEllipseParameter) {
     for (int i = 0; i < 4; ++i) {
         const double a = as[i];
         double c[64];
-        chebFit([a](double u) {
-            const double x = 2.0 * u - 1.0;
-            return 1.0 / (x * x + a * a);
-        }, 64, c);
+        chebFit(
+            [a](double u) {
+                const double x = 2.0 * u - 1.0;
+                return 1.0 / (x * x + a * a);
+            },
+            64, c);
         const double rho = bernsteinRho(c, 64);
         ASSERT_TRUE(std::isfinite(rho)) << "NaN trap for a=" << a;
         EXPECT_NEAR(rho, want[i], 0.01 * want[i]) << "a=" << a;
@@ -191,13 +198,12 @@ TEST(ChebSection, CircularPipeCompilesToAFewCoefficientsAtTheDesignTolerance) {
     // machine precision: the series is deliberately chopped early because the
     // last orders cost more than they are worth. See kFitTol's trade table.
     const double err = maxAreaError(s, circ, 1e-4, 1.0 - 1e-4) / s.a_full;
-    EXPECT_LT(err, 20.0 * kFitTol)
-        << "relative |dA| = " << err << " with " << totalCoeffs(s)
-        << " coefficients over " << s.n_pieces << " pieces";
+    EXPECT_LT(err, 20.0 * kFitTol) << "relative |dA| = " << err << " with " << totalCoeffs(s)
+                                   << " coefficients over " << s.n_pieces << " pieces";
     // ...and still vastly better than the 51-point table it replaces (1.4e-2).
     EXPECT_LT(err, 1.0e-5);
-    std::printf("[cheb] circle: %d piece(s), %d A-coefficients, max|dA| = %.3e\n",
-                s.n_pieces, totalCoeffs(s), err);
+    std::printf("[cheb] circle: %d piece(s), %d A-coefficients, max|dA| = %.3e\n", s.n_pieces,
+                totalCoeffs(s), err);
 }
 
 TEST(ChebSection, StretchedCoordinateBeatsIdentityByOrders_TrapSetter) {
@@ -214,19 +220,20 @@ TEST(ChebSection, StretchedCoordinateBeatsIdentityByOrders_TrapSetter) {
 
     // Deliberately wrong: identity map, full budget.
     double c[kMaxChebCoeff];
-    chebFit([&](double u) {
-        return evalExact(circ.data(), static_cast<int>(circ.size()), u * 4.0).area;
-    }, kMaxChebCoeff, c);
+    chebFit(
+        [&](double u) {
+            return evalExact(circ.data(), static_cast<int>(circ.size()), u * 4.0).area;
+        },
+        kMaxChebCoeff, c);
     double bad = 0.0;
     for (int i = 0; i <= 400; ++i) {
         const double u = 1e-4 + (1.0 - 2e-4) * static_cast<double>(i) / 400.0;
-        const double ref =
-            evalExact(circ.data(), static_cast<int>(circ.size()), u * 4.0).area;
+        const double ref = evalExact(circ.data(), static_cast<int>(circ.size()), u * 4.0).area;
         bad = std::max(bad, std::fabs(chebEval(c, kMaxChebCoeff, u) - ref));
     }
 
-    std::printf("[cheb] circle stretched = %.3e, identity = %.3e (%.0f x worse)\n",
-                good, bad, bad / std::max(good, 1e-300));
+    std::printf("[cheb] circle stretched = %.3e, identity = %.3e (%.0f x worse)\n", good, bad,
+                bad / std::max(good, 1e-300));
     EXPECT_GT(bad, 1000.0 * good) << "stretched " << good << " vs identity " << bad;
 }
 
@@ -241,18 +248,18 @@ TEST(ChebSection, BenchedSectionNeedsTheCriticalHeightSplit_TrapSetter) {
     EXPECT_GE(s.n_pieces, 2) << "must split at the springing line";
 
     const double split_err = maxAreaError(s, b, 1e-4, 1.0 - 1e-4) / s.a_full;
-    EXPECT_LT(split_err, 20.0 * kFitTol)
-        << "with " << totalCoeffs(s) << " coefficients";
+    EXPECT_LT(split_err, 20.0 * kFitTol) << "with " << totalCoeffs(s) << " coefficients";
 
     double c[kMaxChebCoeff];
-    chebFit([&](double u) {
-        return evalExact(b.data(), static_cast<int>(b.size()), u * s.y_full).area;
-    }, kMaxChebCoeff, c);
+    chebFit(
+        [&](double u) {
+            return evalExact(b.data(), static_cast<int>(b.size()), u * s.y_full).area;
+        },
+        kMaxChebCoeff, c);
     double one_err = 0.0;
     for (int i = 0; i <= 400; ++i) {
         const double u = 1e-4 + (1.0 - 2e-4) * static_cast<double>(i) / 400.0;
-        const double ref =
-            evalExact(b.data(), static_cast<int>(b.size()), u * s.y_full).area;
+        const double ref = evalExact(b.data(), static_cast<int>(b.size()), u * s.y_full).area;
         one_err = std::max(one_err, std::fabs(chebEval(c, kMaxChebCoeff, u) - ref));
     }
 
@@ -273,14 +280,10 @@ namespace {
 /// documented for a round low-flow channel under a box.
 std::vector<BElem> filletedBoxOf(double w, double h, double r) {
     return {
-        segOf(r, 0.0, w - r, 0.0),
-        arcOf(w - r, r, r, -0.5 * kPiL, 0.0),
-        segOf(w, r, w, h - r),
-        arcOf(w - r, h - r, r, 0.0, 0.5 * kPiL),
-        segOf(w - r, h, r, h),
-        arcOf(r, h - r, r, 0.5 * kPiL, kPiL),
-        segOf(0.0, h - r, 0.0, r),
-        arcOf(r, r, r, kPiL, 1.5 * kPiL),
+        segOf(r, 0.0, w - r, 0.0), arcOf(w - r, r, r, -0.5 * kPiL, 0.0),
+        segOf(w, r, w, h - r),     arcOf(w - r, h - r, r, 0.0, 0.5 * kPiL),
+        segOf(w - r, h, r, h),     arcOf(r, h - r, r, 0.5 * kPiL, kPiL),
+        segOf(0.0, h - r, 0.0, r), arcOf(r, r, r, kPiL, 1.5 * kPiL),
     };
 }
 
@@ -316,8 +319,8 @@ TEST(ChebSection, FilletedCornersTriggerAdaptiveSubdivision) {
     const double err = maxAreaError(s, b, 1e-4, 1.0 - 1e-4) / s.a_full;
     EXPECT_LT(err, 20.0 * kFitTol)
         << "relative |dA| = " << err << " with " << s.n_pieces << " pieces";
-    std::printf("[cheb] filleted box: %d piece(s) (baseline %d), max|dA|/A = %.3e\n",
-                s.n_pieces, baseline_pieces, err);
+    std::printf("[cheb] filleted box: %d piece(s) (baseline %d), max|dA|/A = %.3e\n", s.n_pieces,
+                baseline_pieces, err);
 }
 
 TEST(ChebSection, NoCompiledPieceIsSingularAtBothEnds_Invariant) {
@@ -377,7 +380,8 @@ TEST(ChebSection, AreaInvertsBackToDepth) {
         for (int i = 1; i < 300; ++i) {
             const double y = s.y_full * static_cast<double>(i) / 300.0;
             const double a = chebAofY(s, y);
-            if (a / s.a_full < 1e-6) continue;
+            if (a / s.a_full < 1e-6)
+                continue;
             EXPECT_NEAR(chebYofA(s, a), y, 1e-7 * s.y_full) << "at y=" << y;
         }
     }
@@ -398,8 +402,7 @@ TEST(ChebSection, I1MatchesAFineQuadratureWithoutDoingOne) {
             const double y0 = static_cast<double>(i) * step;
             ref += 0.5 * (chebAofY(s, y0) + chebAofY(s, y0 + step)) * step;
         }
-        EXPECT_NEAR(chebI1ofY(s, y), ref, 1e-6 * std::max(1.0, ref))
-            << "at y/y_full=" << f;
+        EXPECT_NEAR(chebI1ofY(s, y), ref, 1e-6 * std::max(1.0, ref)) << "at y/y_full=" << f;
     }
 }
 
@@ -486,15 +489,15 @@ TEST(ChebSection, PerimeterAndHydraulicRadiusMatchTheExactBoundary) {
             const double f = 1e-4 + (1.0 - 2e-4) * static_cast<double>(i) / 400.0;
             const double y = f * s.y_full;
             const auto ref = evalExact(b.data(), static_cast<int>(b.size()), y);
-            if (ref.perim <= 0.0) continue;
+            if (ref.perim <= 0.0)
+                continue;
 
-            EXPECT_NEAR(chebPofY(s, y), ref.perim,
-                       20.0 * kFitTol * std::max(1.0, ref.perim))
+            EXPECT_NEAR(chebPofY(s, y), ref.perim, 20.0 * kFitTol * std::max(1.0, ref.perim))
                 << "P at y=" << y;
             // Independent of chebAofY/chebPofY's own division: reference R is
             // computed straight from evalExact's area and perimeter.
             EXPECT_NEAR(chebRofY(s, y), ref.area / ref.perim,
-                       1e-6 * std::max(1.0, ref.area / ref.perim))
+                        1e-6 * std::max(1.0, ref.area / ref.perim))
                 << "R at y=" << y;
         }
     }
@@ -520,9 +523,8 @@ namespace {
 ///   y=0           +---+                 +---+
 ///              (left channel)      (right channel)
 std::vector<BElem> twinChannelsOf(double y_merge, double box_top) {
-    const double x[12] = {-2.5, -1.0, -1.0, 1.0, 1.0, 2.5,
-                           2.5,  3.0,  3.0, -3.0, -3.0, -2.5};
-    const double y[12] = {0.0, 0.0, y_merge, y_merge, 0.0, 0.0,
+    const double x[12] = {-2.5, -1.0, -1.0, 1.0, 1.0, 2.5, 2.5, 3.0, 3.0, -3.0, -3.0, -2.5};
+    const double y[12] = {0.0,     0.0,     y_merge, y_merge, 0.0,     0.0,
                           y_merge, y_merge, box_top, box_top, y_merge, y_merge};
     std::vector<BElem> out;
     EXPECT_EQ(openswmm::xsboundary::fromPolyline(x, y, 12, out), 0);
@@ -570,7 +572,7 @@ TEST(ChebSection, TwinChannelsMergeIntoOneComponentAndCompileExactly) {
     ChebSection s;
     ASSERT_EQ(compile(s, tw.data(), n, false), 0);
     EXPECT_NEAR(s.y_full, box_top, 1e-12);
-    EXPECT_NEAR(s.a_full, 21.0, 1e-9);   // 2*(1.5*1) box-channels + 6*3 upper box
+    EXPECT_NEAR(s.a_full, 21.0, 1e-9); // 2*(1.5*1) box-channels + 6*3 upper box
 
     double worst_a = 0.0, worst_w = 0.0;
     for (int i = 0; i <= 4000; ++i) {
@@ -595,8 +597,7 @@ TEST(ChebSection, TwinChannelsMergeIntoOneComponentAndCompileExactly) {
         ASSERT_GE(a, prev) << "A fell through the merge";
         prev = a;
     }
-    std::printf("[cheb] twin channels: %d piece(s), max|dA| = %.3e\n",
-                s.n_pieces, worst_a);
+    std::printf("[cheb] twin channels: %d piece(s), max|dA| = %.3e\n", s.n_pieces, worst_a);
 }
 
 // ---------------------------------------------------------------------------
@@ -632,10 +633,13 @@ TEST(ChebSection, WidthStaysNonNegativeWhereItCollapsesToZero) {
     // root (W ~ sqrt(delta), tag 1.5). The round case is the one whose fit
     // is built on a stretched coordinate, so it is the one where an
     // overshoot would be least obvious.
-    struct Case { const char* name; std::vector<BElem> b; };
+    struct Case {
+        const char* name;
+        std::vector<BElem> b;
+    };
     const Case cases[] = {
         {"pointed crown", pointedRoofOf(4.0, 2.0, 3.0)},
-        {"round crown",   circleOf(3.0)},
+        {"round crown", circleOf(3.0)},
     };
     for (const auto& c : cases) {
         SCOPED_TRACE(c.name);
@@ -664,8 +668,12 @@ namespace {
 XSectParams paramsFor(const ChebSection& s) {
     XSectParams xs{};
     xs.type = static_cast<int>(XSectShape::POLYGON);
-    xs.y_full = s.y_full; xs.a_full = s.a_full; xs.r_full = s.r_full;
-    xs.w_max = s.w_max; xs.s_full = s.s_full; xs.s_max = s.s_max;
+    xs.y_full = s.y_full;
+    xs.a_full = s.a_full;
+    xs.r_full = s.r_full;
+    xs.w_max = s.w_max;
+    xs.s_full = s.s_full;
+    xs.s_max = s.s_max;
     xs.cheb = &s;
     return xs;
 }
@@ -680,7 +688,10 @@ double analyticYcrit(const std::vector<BElem>& b, double y_full, double q) {
         const double mid = 0.5 * (lo + hi);
         const auto p = evalExact(b.data(), static_cast<int>(b.size()), mid);
         const double f = p.area * std::sqrt(g * p.area / p.width) - q;
-        if (f > 0.0) hi = mid; else lo = mid;
+        if (f > 0.0)
+            hi = mid;
+        else
+            lo = mid;
     }
     return 0.5 * (lo + hi);
 }
@@ -734,8 +745,7 @@ TEST(ChebSection, CriticalDepthOnACompiledCircleMatchesTheAnalyticFormula) {
     // only what the solver itself contributes.
     double p[4] = {d, 0.0, 0.0, 0.0};
     XSectParams legacy{};
-    ASSERT_EQ(xsect::setParams(legacy, static_cast<int>(XSectShape::CIRCULAR),
-                               p, 1.0), 0);
+    ASSERT_EQ(xsect::setParams(legacy, static_cast<int>(XSectShape::CIRCULAR), p, 1.0), 0);
     ASSERT_EQ(legacy.cheb, nullptr);
 
     auto legacySelfYcrit = [&](double q) {
@@ -744,10 +754,11 @@ TEST(ChebSection, CriticalDepthOnACompiledCircleMatchesTheAnalyticFormula) {
             const double mid = 0.5 * (lo + hi);
             const double a = xsect::getAofY(legacy, mid);
             const double w = xsect::getWofY(legacy, mid);
-            const double f = (w > 0.0)
-                                 ? a * std::sqrt(32.2 * a / w) - q
-                                 : -q;
-            if (f > 0.0) hi = mid; else lo = mid;
+            const double f = (w > 0.0) ? a * std::sqrt(32.2 * a / w) - q : -q;
+            if (f > 0.0)
+                hi = mid;
+            else
+                lo = mid;
         }
         return 0.5 * (lo + hi);
     };
@@ -755,15 +766,13 @@ TEST(ChebSection, CriticalDepthOnACompiledCircleMatchesTheAnalyticFormula) {
     double worst_legacy = 0.0;
     for (double q : {1.0, 10.0, 40.0, 80.0}) {
         const double yc_legacy = xsect::getYcrit(legacy, q);
-        worst_legacy = std::max(worst_legacy,
-                                std::fabs(yc_legacy - legacySelfYcrit(q)));
+        worst_legacy = std::max(worst_legacy, std::fabs(yc_legacy - legacySelfYcrit(q)));
     }
     EXPECT_GT(worst_legacy, 1.0e-4)
         << "LEGACY getYcrit resolved its own Qc to " << worst_legacy
         << " ft — far sharper than the 25-step enumeration can manage, so the "
            "compiled-only polish has leaked into the legacy path";
-    EXPECT_LT(worst_legacy, dy_step)
-        << "LEGACY getYcrit worse than one enumeration step";
+    EXPECT_LT(worst_legacy, dy_step) << "LEGACY getYcrit worse than one enumeration step";
 }
 
 TEST(ChebSection, NonMonotoneConveyanceRoundTripsOnBothSidesOfAMax) {
@@ -800,7 +809,10 @@ TEST(ChebSection, NonMonotoneConveyanceRoundTripsOnBothSidesOfAMax) {
     double lo = 0.0, hi = s.a_max;
     for (int it = 0; it < 100; ++it) {
         const double mid = 0.5 * (lo + hi);
-        if (xsect::getSofA(xs, mid) < s.s_full) lo = mid; else hi = mid;
+        if (xsect::getSofA(xs, mid) < s.s_full)
+            lo = mid;
+        else
+            hi = mid;
     }
     const double a_star = 0.5 * (lo + hi);
 
@@ -844,10 +856,9 @@ TEST(ChebSection, CompileOfALargeBoundaryIsFastEnoughForMidRunUpdates) {
     const auto t0 = std::chrono::steady_clock::now();
     ChebSection s;
     ASSERT_EQ(compile(s, b.data(), static_cast<int>(b.size())), 0);
-    const double ms = std::chrono::duration<double, std::milli>(
-                          std::chrono::steady_clock::now() - t0).count();
-    std::printf("[cheb] compile(48-element boundary) = %.2f ms, %d pieces\n",
-                ms, s.n_pieces);
+    const double ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("[cheb] compile(48-element boundary) = %.2f ms, %d pieces\n", ms, s.n_pieces);
     EXPECT_LT(ms, 50.0);
 }
 
@@ -901,9 +912,9 @@ TEST(ChebSection, EvaluationCostAgainstTableLookupAndTheAnalyticPath_Information
     std::vector<double> tA(kTableN), tW(kTableN), tP(kTableN), tI1(kTableN);
     for (int i = 0; i < kTableN; ++i) {
         const double y = s.y_full * static_cast<double>(i) / (kTableN - 1);
-        tA[static_cast<std::size_t>(i)]  = chebAofY(s, y);
-        tW[static_cast<std::size_t>(i)]  = chebWofY(s, y);
-        tP[static_cast<std::size_t>(i)]  = chebPofY(s, y);
+        tA[static_cast<std::size_t>(i)] = chebAofY(s, y);
+        tW[static_cast<std::size_t>(i)] = chebWofY(s, y);
+        tP[static_cast<std::size_t>(i)] = chebPofY(s, y);
         tI1[static_cast<std::size_t>(i)] = chebI1ofY(s, y);
     }
 
@@ -915,7 +926,7 @@ TEST(ChebSection, EvaluationCostAgainstTableLookupAndTheAnalyticPath_Information
     for (int i = 0; i < kSamples; ++i)
         ys[static_cast<std::size_t>(i)] = s.y_full * static_cast<double>(i) / kSamples;
 
-    constexpr int kReps = 200;   // kSamples * kReps ~= 819200 evaluations each
+    constexpr int kReps = 200; // kSamples * kReps ~= 819200 evaluations each
 
     // --- fused chebAll: one piece scan, one basis recurrence, four fields ---
     double sink = 0.0;
@@ -943,10 +954,8 @@ TEST(ChebSection, EvaluationCostAgainstTableLookupAndTheAnalyticPath_Information
     for (int r = 0; r < kReps; ++r) {
         for (double y : ys) {
             const double f = y / s.y_full;
-            sink += xsect::lookup(f, tA.data(), kTableN) +
-                    xsect::lookup(f, tW.data(), kTableN) +
-                    xsect::lookup(f, tP.data(), kTableN) +
-                    xsect::lookup(f, tI1.data(), kTableN);
+            sink += xsect::lookup(f, tA.data(), kTableN) + xsect::lookup(f, tW.data(), kTableN) +
+                    xsect::lookup(f, tP.data(), kTableN) + xsect::lookup(f, tI1.data(), kTableN);
         }
     }
     const auto t2 = std::chrono::steady_clock::now();
@@ -958,38 +967,41 @@ TEST(ChebSection, EvaluationCostAgainstTableLookupAndTheAnalyticPath_Information
     for (int r = 0; r < kReps; ++r) {
         for (double y : ys) {
             double c = 1.0 - 2.0 * y / d;
-            if (c < -1.0) c = -1.0;
-            if (c > 1.0) c = 1.0;
+            if (c < -1.0)
+                c = -1.0;
+            if (c > 1.0)
+                c = 1.0;
             const double th = 2.0 * std::acos(c);
-            const double A  = (d * d / 8.0) * (th - std::sin(th));
-            const double W  = d * std::sin(0.5 * th);
-            const double P  = 0.5 * d * th;
+            const double A = (d * d / 8.0) * (th - std::sin(th));
+            const double W = d * std::sin(0.5 * th);
+            const double P = 0.5 * d * th;
             sink += A + W + P;
         }
     }
     const auto t3 = std::chrono::steady_clock::now();
 
     const double n_evals = static_cast<double>(kSamples) * kReps;
-    const double ns_cheb  = std::chrono::duration<double, std::nano>(t1 - t0).count() / n_evals;
+    const double ns_cheb = std::chrono::duration<double, std::nano>(t1 - t0).count() / n_evals;
     const double ns_table = std::chrono::duration<double, std::nano>(t2 - t1).count() / n_evals;
-    const double ns_circ  = std::chrono::duration<double, std::nano>(t3 - t2).count() / n_evals;
+    const double ns_circ = std::chrono::duration<double, std::nano>(t3 - t2).count() / n_evals;
 
     std::printf("[cheb] eval cost/depth: chebAll(4 fields)=%.2f ns, "
                 "4x512-table=%.2f ns, circular-analytic(3 fields)=%.2f ns\n",
                 ns_cheb, ns_table, ns_circ);
-    std::printf("[cheb] pieces=%d, total A-coefficients=%d (%.1f/piece), sink=%.6e\n",
-                s.n_pieces, totalCoeffs(s),
-                static_cast<double>(totalCoeffs(s)) / s.n_pieces, sink);
+    std::printf("[cheb] pieces=%d, total A-coefficients=%d (%.1f/piece), sink=%.6e\n", s.n_pieces,
+                totalCoeffs(s), static_cast<double>(totalCoeffs(s)) / s.n_pieces, sink);
 
     // The one assertion: loose enough to survive real machine variance
     // (this project's own perf tests elsewhere use similarly wide margins —
     // see test 25's 50 ms bound against a ~0.6 ms measurement) while still
     // catching the class of regression that matters, e.g. an accidental
     // linear-or-worse piece rescan per field instead of one shared pass.
-    EXPECT_LT(ns_cheb, 3.0 * ns_table)
-        << "fused chebAll (" << ns_cheb << " ns) is more than 3x a naive "
-           "four-table lookup (" << ns_table << " ns) — investigate before "
-           "assuming this is just a slow machine";
+    EXPECT_LT(ns_cheb, 3.0 * ns_table) << "fused chebAll (" << ns_cheb
+                                       << " ns) is more than 3x a naive "
+                                          "four-table lookup ("
+                                       << ns_table
+                                       << " ns) — investigate before "
+                                          "assuming this is just a slow machine";
 }
 
 TEST(ChebSection, IsTriviallyCopyableAndBounded) {
@@ -1016,8 +1028,8 @@ TEST(ChebSection, IsTriviallyCopyableAndBounded) {
     // regression test that would catch a change silently reintroducing the
     // old per-piece reservation.
     static_assert(std::is_trivially_copyable_v<ChebSection>);
-    std::printf("[cheb] sizeof(ChebSection) = %zu bytes (%.1f kB)\n",
-                sizeof(ChebSection), sizeof(ChebSection) / 1024.0);
+    std::printf("[cheb] sizeof(ChebSection) = %zu bytes (%.1f kB)\n", sizeof(ChebSection),
+                sizeof(ChebSection) / 1024.0);
     EXPECT_LE(sizeof(ChebSection), 20u * 1024u);
 }
 
@@ -1034,16 +1046,15 @@ std::vector<BElem> gothicOf(double d) {
     const double cy = r;
     const double R = 2.0 * r;
     const double crown_y = cy + std::sqrt(R * R - r * r);
-    return {arcOf(0.0, cy, r, kPiL, 2.0 * kPiL),
-            arcOf(-r, cy, R, 0.0, std::atan2(crown_y - cy, r)),
+    return {arcOf(0.0, cy, r, kPiL, 2.0 * kPiL), arcOf(-r, cy, R, 0.0, std::atan2(crown_y - cy, r)),
             arcOf(r, cy, R, std::atan2(crown_y - cy, -r), kPiL)};
 }
 
 /// Closed box — flat invert, flat crown. Nothing singular anywhere.
 std::vector<BElem> boxOf(double w, double h) {
     const double hw = 0.5 * w;
-    return {segOf(-hw, 0.0, hw, 0.0), segOf(hw, 0.0, hw, h),
-            segOf(hw, h, -hw, h), segOf(-hw, h, -hw, 0.0)};
+    return {segOf(-hw, 0.0, hw, 0.0), segOf(hw, 0.0, hw, h), segOf(hw, h, -hw, h),
+            segOf(-hw, h, -hw, 0.0)};
 }
 
 /// V-notch — the width goes to zero LINEARLY at the invert, so A ~ y^2 there.
@@ -1062,13 +1073,14 @@ TEST(ChebSection, EveryPieceOfEveryShapeCompilesAnInverse) {
     // comment points at: it asserts the fallback is dead code for every shape
     // the compiler is actually asked to handle, so a future change that starts
     // tripping it says so here rather than as an unexplained slowdown.
-    const struct { const char* name; std::vector<BElem> b; bool open; } cases[] = {
-        {"circle", circleOf(4.0), false},
-        {"benched", benchedOf(6.0, 3.0, 1.0), false},
-        {"gothic", gothicOf(4.0), false},
-        {"box", boxOf(5.0, 3.0), false},
-        {"v-notch", vNotchOf(4.0, 2.0), true},
-        {"48-gon", ngonOf(48), false},
+    const struct {
+        const char* name;
+        std::vector<BElem> b;
+        bool open;
+    } cases[] = {
+        {"circle", circleOf(4.0), false},      {"benched", benchedOf(6.0, 3.0, 1.0), false},
+        {"gothic", gothicOf(4.0), false},      {"box", boxOf(5.0, 3.0), false},
+        {"v-notch", vNotchOf(4.0, 2.0), true}, {"48-gon", ngonOf(48), false},
     };
     for (const auto& c : cases) {
         SCOPED_TRACE(c.name);
@@ -1101,7 +1113,8 @@ TEST(ChebSection, InverseRootOrderFollowsTheGeometryNotTheForwardTag) {
     ChebSection box;
     const auto bb = boxOf(5.0, 3.0);
     ASSERT_EQ(compile(box, bb.data(), static_cast<int>(bb.size())), 0);
-    for (int p = 0; p < box.n_pieces; ++p) EXPECT_EQ(box.piece[p].inv_k, 1);
+    for (int p = 0; p < box.n_pieces; ++p)
+        EXPECT_EQ(box.piece[p].inv_k, 1);
 
     // V-notch invert: forward tag 1.0, inverse root order 2.
     ChebSection vee;
@@ -1121,8 +1134,12 @@ TEST(ChebSection, CompiledInverseAgreesWithTheNewtonSolveItReplaces) {
     // order zero imperfect, and the k-th root magnifies that. Neither figure
     // is close to mattering — the legacy inverse TABLE this replaces carries
     // ~1.4e-2, and ~4.1e-1 below 5% of full depth.
-    const struct { const char* name; std::vector<BElem> b; bool open; double tol; }
-    cases[] = {
+    const struct {
+        const char* name;
+        std::vector<BElem> b;
+        bool open;
+        double tol;
+    } cases[] = {
         {"circle", circleOf(4.0), false, 1e-7},
         {"benched", benchedOf(6.0, 3.0, 1.0), false, 1e-7},
         {"gothic", gothicOf(4.0), false, 1e-7},
@@ -1202,8 +1219,7 @@ TEST(ChebSection, RAndDPdAMatchAFiniteDifferenceOfTheSeries) {
 
             const double h = 1e-6 * s.a_full;
             const double fd = (chebPofA(s, a + h) - chebPofA(s, a - h)) / (2.0 * h);
-            EXPECT_NEAR(dpda, fd, 1e-4 * std::max(std::fabs(fd), 1.0))
-                << "at f = " << f;
+            EXPECT_NEAR(dpda, fd, 1e-4 * std::max(std::fabs(fd), 1.0)) << "at f = " << f;
         }
     }
 }
