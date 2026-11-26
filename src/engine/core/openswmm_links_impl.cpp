@@ -1099,7 +1099,8 @@ SWMM_ENGINE_API int swmm_link_get_velocity(SWMM_Engine engine, int idx, double* 
         double v_internal = 0.0;
         if (ctx.links.xsect_y_full[uidx] > 0.0) {
             const openswmm::XSectParams xs =
-                openswmm::link::buildXSectParams(ctx.links, uidx, &ctx.transect_tables);
+                openswmm::link::buildXSectParams(ctx.links, uidx, &ctx.transect_tables,
+                                                 &ctx.cheb_sections);
             const int cr = ctx.link_subtypes.conduit_row(idx);
             const int nb =
                 (cr >= 0) ? ctx.link_subtypes.conduits.barrels[static_cast<std::size_t>(cr)] : 1;
@@ -1309,7 +1310,8 @@ SWMM_ENGINE_API int swmm_link_get_velocities_bulk(SWMM_Engine engine, double* bu
         double v_internal = 0.0;
         if (ctx.links.xsect_y_full[ui] > 0.0) {
             const openswmm::XSectParams xs =
-                openswmm::link::buildXSectParams(ctx.links, ui, &ctx.transect_tables);
+                openswmm::link::buildXSectParams(ctx.links, ui, &ctx.transect_tables,
+                                                 &ctx.cheb_sections);
             const int cr = ctx.link_subtypes.conduit_row(i);
             const int nb =
                 (cr >= 0) ? ctx.link_subtypes.conduits.barrels[static_cast<std::size_t>(cr)] : 1;
