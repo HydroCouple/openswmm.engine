@@ -23,6 +23,7 @@ retroactive.
 
 ## [Unreleased]
 
+- **`[OPTIONS] DW_BACKEND` names where `FLOW_ROUTING DYNWAVE` runs.** It takes `CPU`, `AUTO` (the default), `OMP`, `CUDA`, `HIP` or `SYCL` in any case, through the input file, the options API, the `.inp` and GeoPackage writers, and the `OPENSWMM_DW_BACKEND` environment variable, which overrides it (an unrecognised value acts as `CPU`). There is no device dynamic wave solver yet: every value runs the CPU solver, and `OMP`, `CUDA`, `HIP` or `SYCL` add WARNING 111 saying so. Results are unchanged, and a model without the key runs as before. `DwBackendOption.*`.
 - **The Link Pollutant Load Summary reports the net load carried in each link's direction.** SWMM 5 summed
   |Q| C dt, so mass that sloshed back and forth through a reversing link was counted each way: in the reporter's
   model one link reported 20.0 lb against a net 2.6 lb, and another 12.2 lb against 9.8 lb. The load is now
