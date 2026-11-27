@@ -23,6 +23,7 @@ retroactive.
 
 ## [Unreleased]
 
+- **`[OPTIONS] DW_BACKEND` names where `FLOW_ROUTING DYNWAVE` runs.** It takes `CPU`, `AUTO` (the default), `OMP`, `CUDA`, `HIP` or `SYCL` in any case, through the input file, the options API, the `.inp` and GeoPackage writers, and the `OPENSWMM_DW_BACKEND` environment variable, which overrides it (an unrecognised value acts as `CPU`). There is no device dynamic wave solver yet: every value runs the CPU solver, and `OMP`, `CUDA`, `HIP` or `SYCL` add WARNING 111 saying so. Results are unchanged, and a model without the key runs as before. `DwBackendOption.*`.
 - **The Curve Number inter-event clock runs through ponded periods without rain.** SWMM 5 advanced the
   inter-event time only when no water was ponded; while a pond infiltrated at the last rainfall rate the clock
   stood still. A catchment whose storage filled during a storm and whose depression storage then stayed ponded
