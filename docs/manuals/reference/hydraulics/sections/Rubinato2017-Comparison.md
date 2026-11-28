@@ -191,51 +191,88 @@ both runs, but the ordinary 1D continuity error is about 35.93%. Passing
 this anti-choking check does not establish spatial convergence. Exchange is
 delivered to one cell even when the opening covers several cells.
 
-## Long-window check of the 0.5 s shaft table — 23 November 2026
+## Long-window check of the 0.5 s shaft table — 23-24 November 2026
 
-The 21 October table samples each row once, over 240-300 s. The 240-300 s
-rates of six shaft rows no longer reproduce that archive with the current
-engine: S3_1, S3_2, S3_5, S4_2, S4_6 and S4_7 differ by 0.13 to 0.74 L/s.
-The difference starts at one change of 16 November 2026, which limits the
-cell speed used for the local-inertial time step. It alters the sequence of
-2D steps, not the exchange law.
+The 21 October table samples each row once, over 240-300 s. Those rates no
+longer reproduce with the current engine for six shaft rows (S3_1, S3_2,
+S3_5, S4_2, S4_6 and S4_7 differed by 0.13 to 0.74 L/s on 23 November),
+and the dry-floodplain rows were not steady at all: the exchange of S4_6
+fell from about 4.1 to about 1 L/s for minutes at a time and recovered.
 
-`PhysicalShaftSensitivity` now runs each row for 900 s and also reports the
-mean rate over 300-900 s, the smallest and largest one-minute rate in that
-span, and whether those rates stay within 2% of the mean. The 240-300 s and
-180-240 s columns keep their meaning. **29/36** rows are steady by that
-measure: all 15 S1, 2 of 5 S2, all 8 S3 and 4 of 8 S4. The other seven are:
+The cause was the limit on a sewer-to-surface spill. A spill may take only
+the water the manhole holds above its rim during one routing step. That
+limit was read from dynamic wave's booked node volume, a running sum of
+step volume changes. With the manhole head held by the nearby fixed
+outfall, the sum drifted to about an eighth of the pond the node's depth
+holds and throttled the spill. The limit now uses the pond the depth holds
+(§9.7.1). A single late window on such a row followed the sequence of 2D
+steps, which is why a time-step change of 16 November moved the values.
 
-| Case | \f$Q_e\f$ (L/s) | Q 240-300 s (L/s) | Mean Q 300-900 s (L/s) | One-minute Q range (L/s) |
-|---|---|---|---|---|
-| S2_2_SHAFT | 0.25 | -0.327 | -0.264 | -0.337 to -0.190 |
-| S2_3_SHAFT | 0.28 | -0.143 | -0.145 | -0.163 to -0.142 |
-| S2_5_SHAFT | 0.32 | -0.147 | -0.147 | -0.149 to -0.146 |
-| S4_1_SHAFT | 1.74 | +2.008 | +1.499 | +0.899 to +2.020 |
-| S4_4_SHAFT | 3.18 | +3.479 | +2.627 | +2.122 to +3.464 |
-| S4_6_SHAFT | 3.82 | +3.144 | +2.349 | +0.956 to +4.138 |
-| S4_7_SHAFT | 4.10 | +3.363 | +4.425 | +4.316 to +4.470 |
+`PhysicalShaftSensitivity` runs each row for 900 s and reports the mean
+rate over 300-900 s, the smallest and largest one-minute rate in that span,
+and whether those rates stay within 2% of the mean. The 240-300 s and
+180-240 s columns keep their meaning. With the corrected limit **33/36**
+rows were steady: all 15 S1, 2 of 5 S2, all 8 S3 and all 8 S4. The four S4
+rows that were not:
 
-Signed rates are positive to the surface. The four S4 rows do not settle:
-their exchange drops for minutes at a time and recovers. In S4_6 it falls
-from about 4.1 to about 1 L/s while the cell that receives the exchange
-holds about 0.3 mm of water and its neighbors about 5 mm. A single late
-window is therefore not a steady rate for these rows, and its value follows
-the 2D step sequence. Over 1,800 s the same S4_6 deck stays flat with any
-one of these changes, each to a different rate:
+| Case | \f$Q_e\f$ (L/s) | Before: mean Q (one-minute range) (L/s) | After: mean Q (one-minute range) (L/s) |
+|---|---|---|---|
+| S4_1_SHAFT | 1.74 | 1.499 (0.899 to 2.020) | 2.023 (2.020 to 2.027) |
+| S4_4_SHAFT | 3.18 | 2.627 (2.122 to 3.464) | 3.480 (3.475 to 3.496) |
+| S4_6_SHAFT | 3.82 | 2.349 (0.956 to 4.138) | 4.128 (4.124 to 4.134) |
+| S4_7_SHAFT | 4.10 | 4.425 (4.316 to 4.470) | 4.460 (4.455 to 4.468) |
 
-| S4_6_SHAFT change | Q (L/s) |
-|---|---|
-| `CFL_NUMBER 0.35` | 3.90 |
-| `MAX_TIMESTEP 0.05` | 4.09 |
-| `MOMENTUM_EQUATION FULL_SWE` | 3.72 |
-| `COUPLING_EQUALIZE NO` | 6.76 |
+Rates are positive to the surface. The other S3 and S4 means change by
+0.005 L/s or less and the S1 and S2 rows, which drain to the sewer, do not
+change. Three submerged-weir rows stayed outside the 2% measure: S2_2
+(-0.337 to -0.190 L/s around -0.264), S2_3 (-0.163 to -0.142) and S2_5
+(-0.149 to -0.146). That was the decks, not the law: at the default head
+tolerance (0.005 ft, 1.5 mm) the node head wandered about 3 mm either way
+across the law's free/submerged band, 0.1 h_s or about 1 mm on this rig, so
+S2_2 drained a whole 0.5 s step at the free-weir rate (0.8 L/s) every few
+steps and the submerged rate (0.13 L/s) between. Two engine-side remedies
+were built and set aside (damping the node update, and an exchange solved at
+the head the step leaves the node at): the first passes the burst back and
+forth with the surface, the second ignores that the pipes pin the node head
+and moved the S4 spill rows 20% away from the measurements. With
+`HEAD_TOLERANCE 0.00001`, as the archived comparison below uses, **36/36**
+rows are steady, every other row moves by at most 0.005 L/s and S2_2 settles
+at -0.134 L/s (-0.1344 to -0.1344), the same bias as the other S2 rows.
 
-In S4_6 the settled rate is set by the head-equalization cap, not by the
-exchange equation alone: removing the cap raises it from about 4.1 to
-6.76 L/s against a measured 3.82 L/s. The 21 October tables and figures
-above remain a dated archive and are not regenerated here. This check adds
-no experimental qualification.
+The S2 rows then stood at 0.46 to 0.54 of the measured rates, and that
+divides into three factors. The paper's own submerged-weir equation at the
+paper's measured heads gives 0.81 to 0.83 of the measurement. The model's
+surface head over the shaft is 0.86 to 0.88 of the measured sensor depth
+(the flume runs at the normal depth of the reconstructed inflow under its
+`NORMAL_FLOW` outlet, where the rig's depth was 12 to 15% higher), which
+takes the equation to 0.73 to 0.78 of itself. And the routed law was 0.76 to
+0.81 of the paper's equation at the model's own heads: the regularized root
+phi bends below a head of 0.02 m, a field scale, and the rig's 6.5 to 7.8 mm
+head differences sit below that knee (phi/sqrt = 0.81 at 7.7 mm). The
+law-only test has always scaled that head to the rig (0.02/6); the routed
+model could not until `[2D_NODE_COUPLING] H_EPS` authored it. The test decks
+now set `H_EPS=0.0033333`: S2_2 to S2_5 rise by 1.22 to 1.30 (S2_2 to
+-0.164 L/s) and the S2 bias is -34.5 to -39.9%, within a few points of the
+paper's equation at the model's heads. The S1 rows rise too, from +4.4 to
++9.2% to +15.1 to +26.0%: their free-weir root phi(h_s) was inside the same
+knee at 8 to 11 mm, and the paper's free-weir equation at the measured heads
+is itself +8.3 to +17.7%, so the earlier S1 fit was two biases cancelling.
+S3 and S4 are unchanged to four decimals. S2_1, with the sewer head at the
+crest, was still the free-weir form in the routed law (+212%), where the
+paper classified that row as submerged: the free-to-submerged blend ran
+from the crest to a tenth of the surface depth above it. A manhole full to
+its rim passes no free nappe, so since 27 November the blend runs from the
+regularization head below the crest to the crest and the weir is drowned at
+the crest (§9.7.1); S2_1 then drains at -0.154 L/s (-36.0%), the same bias
+as the other S2 rows, and no other row moves.
+
+Over 300-900 s the shaft bias \f$100(|Q_{model}|/Q_e-1)\f$ is +15.1 to
++26.0% for S1, -39.9 to -34.5% for S2, -6.5 to -0.2% for S3 and +6.5 to
++16.2% for S4. In S4_6 the settled rate is set by the head-equalization
+cap, not by the exchange equation alone: with `COUPLING_EQUALIZE NO` the
+uncorrected engine gave 6.76 L/s against a measured 3.82 L/s. The
+21 October tables and figures above remain a dated archive and are not
+regenerated here. This check adds no experimental qualification.
 
 ## Synthetic transient demonstration
 

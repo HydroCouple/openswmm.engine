@@ -186,6 +186,16 @@ else()
     message(STATUS "OpenSWMM Engine: OpenMP not found — single-threaded solver")
 endif()
 
+# ---- Runoff / infiltration / 2D subsurface event counters ----
+# core/RunoffProfile.hpp: per-subarea and per-layer counters printed on the
+# [PERF-PROCESS-COUNTS] line under OPENSWMM_PERF=1. They sit in the hot kernels,
+# so a shipping build compiles them out.
+option(OPENSWMM_RUNOFF_PROFILE "Compile the runoff / infiltration / ODE / 2D subsurface event counters (profiling builds only)" OFF)
+if(OPENSWMM_RUNOFF_PROFILE)
+    target_compile_definitions(openswmm_engine PRIVATE OPENSWMM_RUNOFF_PROFILE)
+    message(STATUS "OpenSWMM Engine: runoff profile counters compiled in")
+endif()
+
 # ---- Platform-specific DLL loading ----
 # Emscripten: dlopen() is in libc (returns NULL without -sMAIN_MODULE), no -ldl.
 if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
@@ -540,6 +550,16 @@ if(OPENSWMM_BUILD_2D)
     if(OPENSWMM_ENABLE_METAL_FACES)
         set_property(SOURCE 2d/solver/SurfaceSolverFactory.cpp APPEND PROPERTY
             COMPILE_DEFINITIONS OPENSWMM_ENABLE_METAL_FACES)
+    endif()
+    # WebGPU marcher (browser build). Only its own TU includes webgpu.h; the factory sees a
+    # plain C++ header. The emdawnwebgpu port supplies the C API and its JavaScript glue.
+    if(OPENSWMM_ENABLE_WEBGPU)
+        list(APPEND OPENSWMM_2D_SOURCES 2d/webgpu/WebGpuSurfaceSolver.cpp)
+        set_property(SOURCE 2d/solver/SurfaceSolverFactory.cpp APPEND PROPERTY
+            COMPILE_DEFINITIONS OPENSWMM_ENABLE_WEBGPU)
+        set_property(SOURCE 2d/webgpu/WebGpuSurfaceSolver.cpp APPEND PROPERTY
+            COMPILE_OPTIONS --use-port=emdawnwebgpu)
+        target_link_options(openswmm_engine PUBLIC --use-port=emdawnwebgpu)
     endif()
 
     # Default2DOutputPlugin writes the [2D_OPTIONS] OUTPUT_FILE results as

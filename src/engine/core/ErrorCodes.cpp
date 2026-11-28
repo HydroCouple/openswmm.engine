@@ -238,6 +238,7 @@ static const std::unordered_map<int, const char*>& warning_table() {
         {11, "non-matching attributes in Control Rule %s"},
         {12, "inlet removed due to unsupported shape for Conduit %s"},
         {13, "parameters for same month provided more than once for Unit Hydrograph %s"},
+        {14, "link opening extends above maximum depth of Storage Node %s"},
 
         // New 6.0
         {101, "Time Series %s has duplicate x values."},
@@ -254,6 +255,8 @@ static const std::unordered_map<int, const char*>& warning_table() {
         {108, "the Preissmann slot width cap (5% of the section top width) "
               "overrides the requested FV_SLOT_CELERITY for %s; celerities "
               "below the cap-implied value have no effect there."},
+        {109, "undefined object %s in the [REPORT] section was ignored."},
+        {110, "land use coverages of Subcatchment %s add to more than 100 percent."},
     };
     return table;
 }

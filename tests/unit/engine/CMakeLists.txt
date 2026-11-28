@@ -124,6 +124,11 @@ add_gtest_unit(test_engine_parser_core
     test_section_registry.cpp
     test_ignore_flags.cpp
 )
+# Issue #96: keywords and section headers are read as legacy findmatch() reads them.
+add_gtest_unit(test_engine_keyword_prefix test_keyword_prefix_parity.cpp)
+target_compile_definitions(test_engine_keyword_prefix PRIVATE
+    KEYWORD_PREFIX_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/keyword_prefix"
+    KEYWORD_PREFIX_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/keyword_prefix_out")
 add_gtest_unit(test_engine_inp_path_spaces   test_inp_path_spaces.cpp)
 add_gtest_unit(test_engine_binary_model_refused test_binary_model_refused.cpp)
 add_gtest_unit(test_engine_options
@@ -356,6 +361,7 @@ add_gtest_unit(test_engine_fv_closure
     test_dw_unsteady_friction.cpp
     test_fv_tpa_closure.cpp
     test_dw_tpa.cpp
+    test_tpa_continuity.cpp
 )
 add_gtest_unit(test_engine_fv_pressurized_implicit test_fv_pressurized_implicit.cpp)
 add_gtest_unit(test_engine_fv_pressure_reference test_fv_pressure_reference.cpp)
@@ -393,6 +399,13 @@ if(TARGET OpenMP::OpenMP_CXX)
     target_link_libraries(test_engine_snow PRIVATE OpenMP::OpenMP_CXX)
     target_compile_definitions(test_engine_snow PRIVATE SWMM_USE_OPENMP)
 endif()
+# RUNOFF_ODE_SOLVER EXACT (Track 1C): the exact ponded-depth step against a tight reference,
+# the drain-through branch, and the option through the input file and the C API.
+add_gtest_unit(test_engine_runoff_ode_exact test_runoff_ode_exact.cpp)
+# [2D_OPTIONS] LAZY_SOURCE_LANDING (Track 3D): REBUILD closes continuity and matches STEP.
+add_gtest_unit(test_engine_2d_lazy_landing test_2d_lazy_landing.cpp)
+# [2D_OPTIONS] INFIL_MEMORY (Track 3C): APPLIED keeps the kernel history consistent with the ledger.
+add_gtest_unit(test_engine_2d_infil_memory test_2d_infil_memory.cpp)
 add_gtest_unit(test_engine_subcatch_scale_factors test_subcatch_scale_factors.cpp)
 
 # Issue #158 — CUMULATIVE rain-gage format. The intensity is the rise since the
@@ -1016,6 +1029,12 @@ if(OPENSWMM_BUILD_2D)
     # Outfalls on the 2D surface: flap-gated tailwater, TAILWATER_RELAX,
     # COUPLING_HEAD sampling, SPREAD delivery, the tailwater report.
     add_gtest_unit(test_engine_2d_outfall_boundary test_2d_outfall_boundary.cpp)
+    # A SPECIFIED_FLOW inflow under FULL_SWE admits at most a critical inflow
+    # (issue #214): kernel pin of swe::boundaryFlux plus two mild-slope strips
+    # whose steady inlet depth is the Manning normal depth.
+    add_gtest_unit(test_engine_2d_inflow_boundary test_2d_inflow_boundary.cpp)
+    target_compile_definitions(test_engine_2d_inflow_boundary PRIVATE
+        OPENSWMM_INFLOW_BC_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
     # 1D↔2D coupling unit-system equivalence — runs the same physical coupled
     # model in CMS and CFS and asserts matching 2D depths/continuity. Guards the
     # always-feet⇄metres coupling factors (the 1D side is always feet-internal).
@@ -1242,6 +1261,12 @@ if(OPENSWMM_BUILD_2D)
     add_gtest_unit(test_engine_common_source_stage test_common_source_stage.cpp)
     add_gtest_unit(test_engine_sigma_conservation test_sigma_conservation.cpp)
     add_gtest_unit(test_engine_sigma_porewater_map test_sigma_porewater_map.cpp)
+    # Track 4A (2026-11-26): the parallel cell sweep and the ratio face loop
+    # equal the serial answers bit for bit; lateral Darcy converges under mesh
+    # refinement. Outputs under tests/output/gw2d_parallel_sweeps.
+    add_gtest_unit(test_engine_gw2d_parallel_sweeps test_gw2d_parallel_sweeps.cpp)
+    target_compile_definitions(test_engine_gw2d_parallel_sweeps PRIVATE
+        OPENSWMM_GW2D_SWEEP_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
     target_compile_definitions(test_engine_common_source_stage PRIVATE OPENSWMM_R4_STAGE_OUT="${PROJECT_SOURCE_DIR}/tests/verification/surface_r4_stage_2026-10-06/models")
     target_compile_definitions(test_engine_source_water_driver PRIVATE OPENSWMM_R4_WATER_OUT="${PROJECT_SOURCE_DIR}/tests/verification/surface_r4_water_2026-10-05/models")
     target_compile_definitions(test_engine_source_clock_groups PRIVATE OPENSWMM_R4_CLOCK_OUT="${PROJECT_SOURCE_DIR}/tests/verification/surface_r4_clocks_2026-10-05/models")
@@ -1330,6 +1355,8 @@ add_test(NAME test_engine_perf_timers_disabled
 set_tests_properties(test_engine_perf_timers_disabled PROPERTIES LABELS "unit")
 add_gtest_unit(test_engine_fv_tpa_closure test_fv_tpa_closure.cpp)
 add_gtest_unit(test_engine_dw_tpa test_dw_tpa.cpp)
+# TPA conserves water on a pumped force main at least as well as EXTRAN (TPA mass-conservation plan).
+add_gtest_unit(test_engine_tpa_continuity test_tpa_continuity.cpp)
 # Preissmann slot area monotonic in head under SURCHARGE_METHOD SLOT (code review CON-18, #171).
 add_gtest_unit(test_engine_dw_slot_area_monotonic test_dw_slot_area_monotonic.cpp)
 # Analytic scheme gates: exact lake-at-rest over a slope break AND while
@@ -1417,6 +1444,55 @@ add_test(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/data
 )
 set_tests_properties(test_engine_xsect_parity PROPERTIES LABELS "unit")
+
+# Issue #27 (USEPA #160): the masonry shape tables of both engines agree with one
+# another and the egg and horseshoe with their geometry. Built like
+# test_engine_xsect_parity above: legacy xsect.c compiled in, with the stub globals.
+add_executable(test_engine_xsect_masonry_tables
+    test_xsect_masonry_tables.cpp
+    ${PROJECT_SOURCE_DIR}/src/legacy/engine/xsect.c
+    ${PROJECT_SOURCE_DIR}/src/legacy/engine/findroot.c
+    legacy_xsect_stubs.c
+)
+target_link_libraries(test_engine_xsect_masonry_tables
+    PRIVATE
+        GTest::gtest GTest::gtest_main GTest::gmock
+        $<IF:$<BOOL:${MSVC}>,openswmm_engine_internal,openswmm_engine>
+)
+target_include_directories(test_engine_xsect_masonry_tables
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/src/engine
+        ${PROJECT_SOURCE_DIR}/src/legacy/engine
+        ${PROJECT_BINARY_DIR}/src/legacy/engine   # generated legacy_version.h
+)
+if(MSVC)
+    target_compile_options(test_engine_xsect_masonry_tables PRIVATE /EHsc)
+endif()
+if(OPENSWMM_FAST_XSECT_LOOKUP)
+    target_compile_definitions(test_engine_xsect_masonry_tables PRIVATE SWMM_XSECT_FAST_LOOKUP)
+endif()
+set_target_properties(test_engine_xsect_masonry_tables PROPERTIES
+    CXX_STANDARD 20
+    CXX_STANDARD_REQUIRED ON
+    RUNTIME_OUTPUT_DIRECTORY ${TEST_BIN_DIRECTORY}
+    INSTALL_RPATH "${LIB_ROOT}"
+)
+openswmm_stage_test_runtime_deps(test_engine_xsect_masonry_tables)
+add_test(
+    NAME    test_engine_xsect_masonry_tables
+    COMMAND $<TARGET_FILE:test_engine_xsect_masonry_tables>
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/data
+)
+set_tests_properties(test_engine_xsect_masonry_tables PROPERTIES LABELS "unit")
+# The generator's check mode: both engines' masonry tables, their constants and the
+# manual's Appendix F are what the script writes (about 2 s).
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME test_engine_xsect_masonry_tables_generated
+        COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/gen_xsect_masonry_tables.py --check)
+    set_tests_properties(test_engine_xsect_masonry_tables_generated PROPERTIES LABELS "unit")
+endif()
 
 # HDF5 model writer (only when the format is built). Links the HDF5 headers
 # directly: the engine keeps them PRIVATE, because a consumer with its own
@@ -1956,6 +2032,18 @@ endif()
 # A kinematic-wave conduit with an initial flow starts carrying it, as in
 # legacy (benchmarks 193-h-h-si-units-elements).
 add_gtest_unit(test_engine_kw_initial_flow test_kw_initial_flow.cpp)
+# A kinematic-wave solve brackets the outlet area where legacy does
+# (benchmarks 487-nodes-copper).
+add_gtest_unit(test_engine_kw_bracket_area test_kw_bracket_area.cpp)
+# A legacy hot start gives junctions and outfalls the volume legacy does
+# (benchmarks wq-extran1).
+add_gtest_unit(test_engine_hotstart_legacy_node_volume test_hotstart_legacy_node_volume.cpp)
+# A weir between two equal heads runs in reverse, as in legacy
+# (benchmarks 392-nodes).
+add_gtest_unit(test_engine_weir_equal_heads test_weir_equal_heads.cpp)
+# Under IGNORE_ROUTING a conduit with an initial flow starts as legacy's
+# does (benchmarks 3525-nodes).
+add_gtest_unit(test_engine_ignore_routing_initial_state test_ignore_routing_initial_state.cpp)
 # A pollutant name in a treatment expression reads the concentration the
 # expression's type calls for (Reference Manual Vol. III 5.4.2), in both
 # engines (benchmarks 193-h-h-si-units-elements).

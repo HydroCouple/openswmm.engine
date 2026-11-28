@@ -166,7 +166,8 @@ enum class CouplingPondMode2D : int8_t { FOOTPRINT = 0, CHAMBER = 1, TRACKING = 
  * The OPENSWMM_2D_BACKEND environment variable, when set, overrides this
  * option (same precedence as OPENSWMM_FV_BACKEND over FV_BACKEND).
  *
- * Parsed from [2D_OPTIONS] BACKEND (AUTO|CPU|OMP|CUDA|HIP|SYCL).
+ * Parsed from [2D_OPTIONS] BACKEND (AUTO|CPU|OMP|CUDA|HIP|SYCL|METAL|WEBGPU). AUTO never
+ * selects WEBGPU; a build without it runs the CPU marcher with a notice.
  */
 enum class Backend2D : int8_t {
     CPU = 0,  ///< Built-in marcher (OpenMP-threaded on the host), no plugin.
@@ -175,7 +176,8 @@ enum class Backend2D : int8_t {
     CUDA = 3, ///< Kokkos CUDA device plugin (NVIDIA).
     HIP = 4,  ///< Kokkos HIP device plugin (AMD).
     SYCL = 5,
-    METAL = 6 ///< Apple GPU face flux through Kokkos SYCL.
+    METAL = 6, ///< Apple GPU face flux through Kokkos SYCL.
+    WEBGPU = 7 ///< Browser build only: the WebGPU marcher (WebGpuSurfaceSolver); opt-in.
 };
 
 /**
@@ -301,6 +303,23 @@ struct SolverOptions2D {
     /// AUTO (default): YES for FULL_SWE / DIFFUSIVE_WAVE, NO for
     /// LOCAL_INERTIAL (which stays bit-identical to its pre-2026-09 results).
     int front_rebuild = -1; ///< -1 AUTO, 0 NO, 1 YES
+    /// [2D_OPTIONS] LAZY_SOURCE_LANDING STEP|REBUILD — when the cells outside the
+    /// flux-active set (the lazy tier) receive their held rain, evaporation and
+    /// infiltration. STEP (default): at the end of every advance, an O(cells) pass per
+    /// routing step. REBUILD: only when the active set is rebuilt (every
+    /// kRebuildEveryCycles macro cycles), at report instants and at the end of the run,
+    /// over the accumulated span; the same held rates are applied in fewer, larger
+    /// steps, so a cell's depth-dependent sinks differ slightly and inactive cells'
+    /// depths lag between landings. Host marcher only; a run with an attached common
+    /// source stage (checkpointable) keeps STEP. Track 3D, 2026-11-27.
+    int lazy_source_landing = 0; ///< 0 STEP, 1 REBUILD
+    /// [2D_OPTIONS] INFIL_MEMORY OFFER|APPLIED — what advances a cell's infiltration kernel
+    /// history. APPLIED (default since 2026-11-27): the depth the surface actually infiltrated
+    /// over the accounted span; a cell that dried mid-hold is re-advanced from its pre-refresh
+    /// snapshot by the applied depth, so its capacity memory agrees with the mass-balance
+    /// ledger. OFFER (the scheme before, kept for comparison): the held rate times the step at
+    /// each INFIL_STEP refresh, whatever the surface then delivers. Track 3C.
+    int infil_memory = 1; ///< 0 OFFER, 1 APPLIED
     /// [2D_OPTIONS] RECONSTRUCTION_ORDER 1|2 — FULL_SWE only: 1 = piecewise
     /// constant (first-order Godunov, forward Euler); 2 = MUSCL on (eta, h, u, v)
     /// with limited Green-Gauss / wet-shoreline gradients + SSP-RK2

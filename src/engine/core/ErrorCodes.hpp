@@ -254,7 +254,7 @@ enum CffiWarnCode : int {
 };
 
 // ============================================================================
-// Warning codes — matching legacy text.h WARN01–WARN13
+// Warning codes — matching legacy text.h WARN01–WARN14
 // ============================================================================
 
 enum WarnCode : int {
@@ -276,6 +276,7 @@ enum WarnCode : int {
     WARN_INLET_REMOVED = 12,     ///< inlet removed due to unsupported shape for Conduit %s
     WARN_UH_PARAMS_REPEATED =
         13, ///< parameters for same month provided more than once for Unit Hydrograph %s
+    WARN_LINK_ABOVE_STORAGE = 14, ///< link opening extends above maximum depth of Storage Node %s
 
     // --- New 6.0 warnings (100+) ---
     WARN_TIMESERIES_DUPLICATE_X = 101, ///< Time Series %s has duplicate x values
@@ -288,6 +289,8 @@ enum WarnCode : int {
     WARN_RAIN_CSV_ROWS_SKIPPED =
         107,                ///< unreadable row(s) skipped in rainfall CSV for Rain Gage %s
     WARN_FV_SLOT_CAP = 108, ///< slot width cap (5% of top width) overrides FV_SLOT_CELERITY for %s
+    WARN_REPORT_OBJECT_UNDEFINED = 109, ///< undefined object %s in [REPORT] was ignored
+    WARN_COVERAGE_OVER_100 = 110, ///< land use coverages of Subcatchment %s exceed 100 percent
 };
 
 // ============================================================================

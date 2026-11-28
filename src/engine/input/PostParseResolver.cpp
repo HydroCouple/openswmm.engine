@@ -113,6 +113,9 @@ using openswmm::WARN_NEGATIVE_OFFSET;
 using openswmm::WARN_MIN_ELEV_DROP;
 using openswmm::WARN_REGULATOR_CREST_LOW;
 using openswmm::WARN_MAX_DEPTH_INCREASED;
+using openswmm::WARN_LINK_ABOVE_STORAGE;
+using openswmm::WARN_INLET_REMOVED;
+using openswmm::WARN_REPORT_OBJECT_UNDEFINED;
 
 // -------------------------------------------------------------------------
 // Load external FILE timeseries from disk
@@ -2007,9 +2010,10 @@ bool ij_is_drop_design(const SimulationContext& ctx, int design_idx) {
  *
  * CUSTOM requires DIVERSION/RATING curve, otherwise errors. Clears pending design/capture names
  * after attempted resolution; node-host capture cannot be absent/self/virtual. Determines host
- * conduit/street for either usage host kind. Incompatible conduit-host shapes append warning and
- * disarm design=-1; node-host incompatibility remains for explicit validation. Incremental
- * mutations persist despite later errors; no runtime inlet solver initialization.
+ * conduit/street for either usage host kind. A conduit-hosted usage whose design the host shape
+ * cannot take appends WARNING 12 and is erased; node-host incompatibility remains for explicit
+ * validation. Incremental mutations persist despite later errors; no runtime inlet solver
+ * initialization.
  *
  * @param[in,out] ctx Coherent model context modified incrementally; caller serializes
  *     parsing/initialization and supplies aligned name/data columns.
@@ -2042,6 +2046,7 @@ static void resolve_inlet_references(SimulationContext& ctx) {
     }
 
     // --- Usage rows: pending names, host conduit, street, shape ---
+    std::vector<int> removed;
     for (int r = 0; r < ctx.inlet_usages.count(); ++r) {
         const auto ur = static_cast<std::size_t>(r);
         auto& U = ctx.inlet_usages;
@@ -2095,24 +2100,24 @@ static void resolve_inlet_references(SimulationContext& ctx) {
                                   : U.link_index[ur];
         U.street_index[ur] = ij_street_of_link(ctx, host_link);
 
-        // Shape compatibility, LINK-hosted rows only. Legacy simply drops an
-        // incompatible conduit usage with WARNING 12 rather than refusing the
-        // model, so this is a warning and the row is disarmed by clearing its
-        // design. A node-hosted row keeps its design: an inlet junction has a
-        // dedicated rule (623) which validate_inlet_junctions below reports,
-        // and disarming the row here would mask it behind 633.
+        // Shape compatibility, LINK-hosted rows only. Legacy removes an
+        // incompatible conduit usage with WARNING 12 (inlet.c inlet_validate)
+        // rather than refusing the model, so the row is warned about here and
+        // erased below: neither the inlet solver nor the Street Inlet Flow
+        // Summary sees it. A node-hosted row keeps its design: an inlet
+        // junction has a dedicated rule (623) which validate_inlet_junctions
+        // below reports, and removing the row here would mask it behind 633.
         if (host_node < 0 && U.design_index[ur] >= 0 &&
             !edit::ij_usage_shape_ok(ctx, U.design_index[ur], host_link)) {
-            const std::string host = (host_link >= 0)
-                                         ? ("Link " + ctx.link_names.name_of(host_link))
-                                         : std::string("an unknown host");
-            ctx.warnings.push_back(
-                format_error(ERR_INLET_USAGE_SHAPE,
-                             ctx.inlets.names[static_cast<std::size_t>(U.design_index[ur])],
-                             "(" + host + "; the inlet is ignored)"));
-            U.design_index[ur] = -1;
+            ctx.warnings.push_back(format_warning(
+                WARN_INLET_REMOVED,
+                (host_link >= 0) ? ctx.link_names.name_of(host_link) : std::string()));
+            removed.push_back(r);
         }
     }
+    // Last row first, so the indices still to erase stay valid.
+    for (auto it = removed.rbegin(); it != removed.rend(); ++it)
+        ctx.inlet_usages.erase_row(*it);
 }
 
 /**
@@ -2766,6 +2771,16 @@ void resolve_cross_references(SimulationContext& ctx) {
         };
         for (const auto& name : ctx.ext_inflows.pattern_name)
             check(name);
+        // A pollutant inflow's type is CONCEN or MASS (legacy inflow.c ERR_KEYWORD otherwise;
+        // InflowsHandler has already read the legacy prefix forms). FLOW is what this engine
+        // stores when a row gives no type.
+        for (int i = 0; i < ctx.ext_inflows.count(); ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            const std::string& type = ctx.ext_inflows.inflow_type[ui];
+            if (ctx.pollutant_names.find(ctx.ext_inflows.constituent[ui]) >= 0 &&
+                type != "CONCEN" && type != "MASS" && type != "FLOW")
+                ctx.errors.push_back(format_error(ERR_KEYWORD, type));
+        }
         for (int i = 0; i < ctx.dwf_inflows.count(); ++i) {
             const auto ui = static_cast<std::size_t>(i);
             check(ctx.dwf_inflows.pat1[ui]);
@@ -4068,6 +4083,10 @@ void resolve_cross_references(SimulationContext& ctx) {
     std::vector<double> authored_full_depth(ctx.nodes.full_depth.begin(),
                                             ctx.nodes.full_depth.end());
 
+    // A storage node with no surcharge depth keeps its full depth below a
+    // higher crown; it is flagged here for WARNING 14 (issue #6, USEPA #207).
+    std::vector<char> crown_above_storage(static_cast<std::size_t>(n_nodes), 0);
+
     // Extend a node's full depth to a connected link's crown.
     // Legacy link_validate (link.c:446-466): every node EXCEPT a storage node
     // with no surcharge depth. Virtual junctions are a v6 concept and stay
@@ -4078,8 +4097,11 @@ void resolve_cross_references(SimulationContext& ctx) {
         auto un = static_cast<std::size_t>(n);
         if (ctx.nodes.is_virtual[un])
             return;
-        if (ctx.nodes.type[un] == NodeType::STORAGE && !(ctx.nodes.sur_depth[un] > 0.0))
+        if (ctx.nodes.type[un] == NodeType::STORAGE && !(ctx.nodes.sur_depth[un] > 0.0)) {
+            if (crown > ctx.nodes.full_depth[un])
+                crown_above_storage[un] = 1;
             return;
+        }
         if (crown <= ctx.nodes.full_depth[un])
             return;
         ctx.nodes.full_depth[un] = crown;
@@ -4137,6 +4159,9 @@ void resolve_cross_references(SimulationContext& ctx) {
         if (ctx.nodes.full_depth[un] > authored_full_depth[un] && authored_full_depth[un] > 0.0) {
             ctx.warnings.push_back(
                 format_warning(WARN_MAX_DEPTH_INCREASED, ctx.node_names.name_of(n)));
+        } else if (crown_above_storage[un]) {
+            ctx.warnings.push_back(
+                format_warning(WARN_LINK_ABOVE_STORAGE, ctx.node_names.name_of(n)));
         }
     }
 
@@ -4145,7 +4170,9 @@ void resolve_cross_references(SimulationContext& ctx) {
     // -------------------------------------------------------------------------
     // Propagate rpt_subcatchments / rpt_nodes / rpt_links from SimulationOptions
     // to per-object rpt_flag vectors.  ALL → every object; SOME → named objects;
-    // NONE → no objects.
+    // NONE → no objects. A name that matches nothing is WARNING 109 and the run
+    // goes on: legacy stops with ERROR 209 (report.c:173), which USEPA #171 /
+    // issue #21 asked to soften, and the engine had been dropping it silently.
     {
         auto& opts = ctx.options;
 
@@ -4157,6 +4184,8 @@ void resolve_cross_references(SimulationContext& ctx) {
                 int idx = ctx.subcatch_names.find(name);
                 if (idx >= 0)
                     ctx.subcatches.rpt_flag[static_cast<std::size_t>(idx)] = 1;
+                else
+                    ctx.warnings.push_back(format_warning(WARN_REPORT_OBJECT_UNDEFINED, name));
             }
         }
         // NONE (0): leave all zeros
@@ -4169,6 +4198,8 @@ void resolve_cross_references(SimulationContext& ctx) {
                 int idx = ctx.node_names.find(name);
                 if (idx >= 0)
                     ctx.nodes.rpt_flag[static_cast<std::size_t>(idx)] = 1;
+                else
+                    ctx.warnings.push_back(format_warning(WARN_REPORT_OBJECT_UNDEFINED, name));
             }
         }
 
@@ -4180,6 +4211,8 @@ void resolve_cross_references(SimulationContext& ctx) {
                 int idx = ctx.link_names.find(name);
                 if (idx >= 0)
                     ctx.links.rpt_flag[static_cast<std::size_t>(idx)] = 1;
+                else
+                    ctx.warnings.push_back(format_warning(WARN_REPORT_OBJECT_UNDEFINED, name));
             }
         }
     }

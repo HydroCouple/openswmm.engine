@@ -1629,6 +1629,13 @@ private:
     /// MassBalance2D::infil_out; empty when no [2D_INFILTRATION*] model
     /// resolved.
     std::vector<double> infil_cum_applied_;
+    /// INFIL_MEMORY APPLIED: per cell, the held offer (m) and the applied depth (m) accounted
+    /// since the last refresh, and the accounted span (s); consumed by Infil2D::commitApplied.
+    std::vector<double> infil_offered_since_, infil_applied_since_;
+    double infil_span_since_ = 0.0;
+    /// accumulateMassBalance scratch: per-block partial sums (rain, infiltration, storage,
+    /// snow rain), four per block of kMassBalanceBlock cells.
+    std::vector<double> mb_block_partials_;
 
     /// [2D_FROZEN_GROUND]: the authored rows (`*` and mesh tags) and, per cell, the row it
     /// resolved to (-1 for none). The slab enthalpy and the factor handed to
@@ -1708,6 +1715,7 @@ private:
     /// COUPLING_EQUALIZE: each coupled node's 1D surface area (m²) for the
     /// coming advance, published on the state.
     std::vector<double> node_pond_area_m2_;
+    std::vector<double> node_spill_volume_; ///< backs SurfaceStateData::node_spill_volume
     /**
      * @brief Relax tracking-mode coupled pond area toward wet footprint while preserving
      * above-rim volume.
@@ -1734,6 +1742,7 @@ private:
      * pointer clear; prepared point indices/layouts and exclusive state required. Later vector
      * rebuild/move invalidates views.
      */
+    void publishSpillVolumes(const SimulationContext& ctx);
     void publishEqualizeAreas(const SimulationContext& ctx, double window);
     /// S4: published 1D node row values `[node * n_species + s]` (pollutant
     /// conc, MSX conc, age, temperature), refreshed once per batch by

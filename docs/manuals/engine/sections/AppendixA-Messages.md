@@ -402,7 +402,7 @@ ERROR 633:     Inlet Junction xxx has no inlet design assigned.
 An inlet junction without a design captures nothing and should be an ordinary virtual junction.
 
 ERROR 635:     Inlet xxx cannot be used with the cross section of yyy.
-The inlet type is not compatible with the conduit's shape; see ERROR 623 for which shapes each type allows.
+The inlet type is not compatible with the conduit's shape; see ERROR 623 for which shapes each type allows. This error refuses such a pair when it is made through the API. An [INLET_USAGE] row in an input file that pairs them is not refused: the inlet is removed with WARNING 12.
 
 ## A.6 Warning Messages
 WARNING 01:     wet weather time step reduced to recording interval for Rain Gage xxx.
@@ -450,6 +450,9 @@ Curb and gutter inlets can only be placed in conduits with a Street shaped cross
 WARNING 13:     parameters for same month provided more than once for Unit Hydrograph xxx.
 Two or more rows of the [HYDROGRAPHS] section give parameters for the same month of the same unit hydrograph. The last row read wins; the earlier ones are discarded.
 
+WARNING 14:     link opening extends above maximum depth of Storage Node xxx.
+The top of a conduit, orifice, weir or outlet connected to the storage node is higher than the node's maximum depth. A junction's maximum depth is raised to the top of its highest link (WARNING 02), and so is a storage node's when it has a surcharge depth. A storage node without one keeps the maximum depth it was given, so its water level never reaches the part of the opening above that depth, and water that would rise higher leaves the node as flooding. Check the node's maximum depth and the link's offset and height.
+
 WARNING 101:     Time Series xxx has duplicate x values.
 The series repeats a time or an abscissa. Interpolation uses the first of each duplicate, which is rarely what was meant.
 
@@ -473,3 +476,9 @@ One or more rows of an external rainfall CSV could not be parsed and were skippe
 
 WARNING 108:     slot width cap overrides FV_SLOT_CELERITY for xxx.
 The Preissmann slot width computed from FV_SLOT_CELERITY exceeded the cap of 5 % of the conduit's top width and was clamped to it.
+
+WARNING 109:     undefined object xxx in the [REPORT] section was ignored.
+A SUBCATCHMENTS, NODES or LINKS entry in the [REPORT] section names an object the model does not have. The name is skipped and the run goes on; EPA SWMM 5 stops with ERROR 209 instead.
+
+WARNING 110:     land use coverages of Subcatchment xxx add to more than 100 percent.
+The [COVERAGES] percentages given for the subcatchment sum to more than 100. Each land use's buildup and washoff are scaled by its own coverage, so the excess loads the subcatchment more than once. The run goes on with the values as given; EPA SWMM 5 accepts them without a message.
