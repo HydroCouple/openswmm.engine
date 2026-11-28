@@ -53,6 +53,7 @@ protected:
     bool reviewed_sources = false;
     bool joint_richards = false;
     bool joint_aquifer_gain = false;
+    bool aquifer_gain = false; // table at the ground, drained by the node
     bool classical_lids = false;
     bool classical_mesh = true;
     int classical_bottom = 2;
@@ -162,6 +163,7 @@ Ordinary BOTTOM 0 .1
                 override_model.erase(override_model.find(bed), bed.size());
         }
         if (gaining) {
+            aquifer_gain = true;
             const std::string from = "SINK 0 .325 .024";
             override_model.replace(override_model.find(from), from.size(), "SINK -.2 .325 .024");
             override_model.replace(override_model.find("HG0 1"), 5, "HG0 2");
@@ -1174,7 +1176,18 @@ COUPLING_SYNC )"
             if (stopAfter > 1) {
                 EXPECT_GT(rain, 0);
                 EXPECT_GT(wet, 0);
-                EXPECT_GT(infil, 0);
+                if (aquifer_gain) {
+                    // The table starts at the ground and the node drains it; intake can
+                    // only follow a firing that has lowered the table. A saturated
+                    // CLOSED_FORM cell steps at its saturated-zone bound (70 s here) since
+                    // the column stopped bounding the step (2026-11-27), so it fires once,
+                    // at the end of this 8 s window: the gain to the node is booked and
+                    // nothing has entered yet (a 3 min window shows 1.6e-6 m3 following).
+                    double node = 0;
+                    ASSERT_EQ(swmm_gw2d_get_ledger(surface.value, SWMM_GW2D_LED_NODE, &node), 0);
+                    EXPECT_GT(node, 0);
+                } else
+                    EXPECT_GT(infil, 0);
                 EXPECT_TRUE(peer.source_pending);
                 EXPECT_TRUE(peer.source_active);
             }
@@ -1694,6 +1707,7 @@ TEST_F(EngineSplit, JointRichardsCompeting) {
 TEST_F(EngineSplit, JointRichardsAquiferGain) {
     richardsModel(0, true);
     joint_aquifer_gain = true;
+    aquifer_gain = true;
     const std::string from = "SINK 0 .325 .024";
     override_model.replace(override_model.find(from), from.size(), "SINK -.2 .325 .024");
     const auto water = override_model.find("HG0 1");
