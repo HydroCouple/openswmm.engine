@@ -25,6 +25,7 @@
  */
 
 #include "SoilCharacteristic.hpp"
+#include "../Math2D.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -75,16 +76,16 @@ double effectiveSaturation(const Params& p, double psi) noexcept {
         // Gardner's exponential retention: Se = e^(−αψ). Not
         // Mualem-consistent (the reason Russo is the default), but it is
         // the form that yields eq. 22.
-        return clampSe(std::exp(-p.alpha * psi));
+        return clampSe(libm::exp(-p.alpha * psi));
     case SoilChar::RUSSO:
         // Russo (1988) retention consistent with Mualem at L = 0.5:
         // Se = [ (1 + ½αψ)·e^(−½αψ) ]^(2/(2+L))  →  with L = 0.5 the
         // exponent is 4/5. Kr below is then the Mualem integral of it.
         {
             const double a = 0.5 * p.alpha * psi;
-            const double base = (1.0 + a) * std::exp(-a);
+            const double base = (1.0 + a) * libm::exp(-a);
             const double expo = 2.0 / (2.0 + p.vg_L);
-            return clampSe(std::pow(std::max(base, kSeMin), expo));
+            return clampSe(libm::pow(std::max(base, kSeMin), expo));
         }
     case SoilChar::BROOKS_COREY:
         // Se = 1 for ψ ≤ ψ_b, else (ψ_b/ψ)^λ. The branch at the
@@ -93,13 +94,13 @@ double effectiveSaturation(const Params& p, double psi) noexcept {
             const double pb = std::max(p.psi_b, kPsiEps);
             if (psi <= pb)
                 return 1.0;
-            return clampSe(std::pow(pb / psi, p.lambda));
+            return clampSe(libm::pow(pb / psi, p.lambda));
         }
     case SoilChar::VAN_GENUCHTEN: {
         const double n = std::max(p.vg_n, 1.0 + 1.0e-6);
         const double m = 1.0 - 1.0 / n;
-        const double ap = std::pow(p.alpha * psi, n);
-        return clampSe(std::pow(1.0 + ap, -m));
+        const double ap = libm::pow(p.alpha * psi, n);
+        return clampSe(libm::pow(1.0 + ap, -m));
     }
     }
     return 1.0;
@@ -114,13 +115,13 @@ double relativeConductivity(const Params& p, double psi) noexcept {
         return 1.0;
     switch (p.law) {
     case SoilChar::GARDNER:
-        return std::clamp(std::exp(-p.alpha * psi), 0.0, 1.0);
+        return std::clamp(libm::exp(-p.alpha * psi), 0.0, 1.0);
     case SoilChar::RUSSO: {
         // Kr = [ (1 + ½αψ)·e^(−½αψ) ]² — Russo's own form, which is
         // exactly the Mualem integral of his retention curve. This is
         // why he costs the same as Gardner: one exp, no quadrature.
         const double a = 0.5 * p.alpha * psi;
-        const double t = (1.0 + a) * std::exp(-a);
+        const double t = (1.0 + a) * libm::exp(-a);
         return std::clamp(t * t, 0.0, 1.0);
     }
     case SoilChar::BROOKS_COREY: {
@@ -128,14 +129,14 @@ double relativeConductivity(const Params& p, double psi) noexcept {
         if (psi <= pb)
             return 1.0;
         const double e = 2.0 + 3.0 * p.lambda;
-        return std::clamp(std::pow(pb / psi, e), 0.0, 1.0);
+        return std::clamp(libm::pow(pb / psi, e), 0.0, 1.0);
     }
     case SoilChar::VAN_GENUCHTEN: {
         const double n = std::max(p.vg_n, 1.0 + 1.0e-6);
         const double m = 1.0 - 1.0 / n;
         const double se = clampSe(effectiveSaturation(p, psi));
-        const double inner = 1.0 - std::pow(1.0 - std::pow(se, 1.0 / m), m);
-        return std::clamp(std::pow(se, p.vg_L) * inner * inner, 0.0, 1.0);
+        const double inner = 1.0 - libm::pow(1.0 - libm::pow(se, 1.0 / m), m);
+        return std::clamp(libm::pow(se, p.vg_L) * inner * inner, 0.0, 1.0);
     }
     }
     return 1.0;
@@ -177,7 +178,7 @@ void curveBatch(const Params& p, const double* psi, int n, Curve* out) noexcept 
             // Se = Kr = e^(−αψ): one exponential carries both values and both slopes.
             double e[kChunk];
             for (int i = 0; i < m; ++i)
-                e[i] = std::exp(-p.alpha * xs[i]);
+                e[i] = libm::exp(-p.alpha * xs[i]);
             for (int i = 0; i < m; ++i) {
                 if (wet[i])
                     continue;
@@ -194,11 +195,11 @@ void curveBatch(const Params& p, const double* psi, int n, Curve* out) noexcept 
             double a[kChunk], e[kChunk], se[kChunk];
             for (int i = 0; i < m; ++i) {
                 a[i] = 0.5 * p.alpha * xs[i];
-                e[i] = std::exp(-a[i]);
+                e[i] = libm::exp(-a[i]);
             }
             for (int i = 0; i < m; ++i) {
                 const double t = (1.0 + a[i]) * e[i];
-                se[i] = std::pow(std::max(t, kSeMin), expo);
+                se[i] = libm::pow(std::max(t, kSeMin), expo);
             }
             for (int i = 0; i < m; ++i) {
                 if (wet[i])
@@ -218,9 +219,9 @@ void curveBatch(const Params& p, const double* psi, int n, Curve* out) noexcept 
             const double e = 2.0 + 3.0 * p.lambda;
             double se[kChunk], kr[kChunk];
             for (int i = 0; i < m; ++i)
-                se[i] = std::pow(xs[i] > pb ? pb / xs[i] : 1.0, p.lambda);
+                se[i] = libm::pow(xs[i] > pb ? pb / xs[i] : 1.0, p.lambda);
             for (int i = 0; i < m; ++i)
-                kr[i] = std::pow(xs[i] > pb ? pb / xs[i] : 1.0, e);
+                kr[i] = libm::pow(xs[i] > pb ? pb / xs[i] : 1.0, e);
             for (int i = 0; i < m; ++i) {
                 if (wet[i] || xs[i] < pb)
                     continue;
@@ -245,19 +246,19 @@ void curveBatch(const Params& p, const double* psi, int n, Curve* out) noexcept 
             const double mm = 1.0 - 1.0 / n_;
             double ap[kChunk], se_raw[kChunk], g[kChunk], gm[kChunk], seL[kChunk];
             for (int i = 0; i < m; ++i)
-                ap[i] = std::pow(p.alpha * xs[i], n_);
+                ap[i] = libm::pow(p.alpha * xs[i], n_);
             for (int i = 0; i < m; ++i)
-                se_raw[i] = std::pow(1.0 + ap[i], -mm);
+                se_raw[i] = libm::pow(1.0 + ap[i], -mm);
             // Kr = Se^L (1 − (1 − Se^(1/m))^m)², with Se^(1/m) = 1/u off the floor, so
             // 1 − Se^(1/m) = ap/u and d(ap/u)/dψ = dap/u².
             for (int i = 0; i < m; ++i) {
                 const bool open = se_raw[i] > kSeMin;
-                g[i] = open ? ap[i] / (1.0 + ap[i]) : 1.0 - std::pow(clampSe(se_raw[i]), 1.0 / mm);
+                g[i] = open ? ap[i] / (1.0 + ap[i]) : 1.0 - libm::pow(clampSe(se_raw[i]), 1.0 / mm);
             }
             for (int i = 0; i < m; ++i)
-                gm[i] = std::pow(std::max(g[i], 0.0), mm);
+                gm[i] = libm::pow(std::max(g[i], 0.0), mm);
             for (int i = 0; i < m; ++i)
-                seL[i] = std::pow(clampSe(se_raw[i]), p.vg_L);
+                seL[i] = libm::pow(clampSe(se_raw[i]), p.vg_L);
             for (int i = 0; i < m; ++i) {
                 if (wet[i])
                     continue;
@@ -313,7 +314,7 @@ void suctionAtSaturationBatch(const Params& p, const double* Se, int n, double* 
         case SoilChar::GARDNER:
             for (int i = 0; i < m; ++i)
                 if (todo[i])
-                    out[i] = -std::log(se[i]) / alpha;
+                    out[i] = -libm::log(se[i]) / alpha;
             break;
         case SoilChar::RUSSO: {
             // (1 + a)·e^(−a) = t = se^((2+L)/2) has no elementary inverse. Its logarithm,
@@ -331,7 +332,7 @@ void suctionAtSaturationBatch(const Params& p, const double* Se, int n, double* 
             double ell[kChunk], a[kChunk];
             bool active[kChunk];
             for (int i = 0; i < m; ++i) {
-                ell[i] = todo[i] ? -0.5 * (2.0 + p.vg_L) * std::log(se[i]) : 0.0;
+                ell[i] = todo[i] ? -0.5 * (2.0 + p.vg_L) * libm::log(se[i]) : 0.0;
                 active[i] = todo[i];
             }
             for (int i = 0; i < m; ++i) {
@@ -341,7 +342,7 @@ void suctionAtSaturationBatch(const Params& p, const double* Se, int n, double* 
                     const double s = std::sqrt(2.0 * ell[i]);
                     a[i] = s + s * s / 3.0;
                 } else {
-                    a[i] = ell[i] + std::log1p(ell[i]);
+                    a[i] = ell[i] + libm::log1p(ell[i]);
                 }
             }
             for (int it = 0; it < 8; ++it) {
@@ -349,7 +350,7 @@ void suctionAtSaturationBatch(const Params& p, const double* Se, int n, double* 
                 for (int i = 0; i < m; ++i) {
                     if (!active[i])
                         continue;
-                    const double g = std::log1p(a[i]) - a[i] + ell[i];
+                    const double g = libm::log1p(a[i]) - a[i] + ell[i];
                     const double g1 = -a[i] / (1.0 + a[i]);
                     const double g2 = -1.0 / ((1.0 + a[i]) * (1.0 + a[i]));
                     const double denom = 2.0 * g1 * g1 - g * g2;
@@ -381,7 +382,7 @@ void suctionAtSaturationBatch(const Params& p, const double* Se, int n, double* 
             const double inv_lambda = -1.0 / std::max(p.lambda, 1.0e-6);
             for (int i = 0; i < m; ++i)
                 if (todo[i])
-                    out[i] = pb * std::pow(se[i], inv_lambda);
+                    out[i] = pb * libm::pow(se[i], inv_lambda);
             break;
         }
         case SoilChar::VAN_GENUCHTEN: {
@@ -389,10 +390,10 @@ void suctionAtSaturationBatch(const Params& p, const double* Se, int n, double* 
             const double mm = 1.0 - 1.0 / n_;
             double t[kChunk];
             for (int i = 0; i < m; ++i)
-                t[i] = todo[i] ? std::pow(se[i], -1.0 / mm) - 1.0 : 0.0;
+                t[i] = todo[i] ? libm::pow(se[i], -1.0 / mm) - 1.0 : 0.0;
             for (int i = 0; i < m; ++i)
                 if (todo[i])
-                    out[i] = std::pow(std::max(t[i], 0.0), 1.0 / n_) / alpha;
+                    out[i] = libm::pow(std::max(t[i], 0.0), 1.0 / n_) / alpha;
             break;
         }
         }
@@ -434,7 +435,7 @@ static double saturationIntegral(const Params& p, double Lc) noexcept {
     switch (p.law) {
     case SoilChar::GARDNER:
         // ∫₀ᴸ e^(−αψ) dψ = (1 − e^(−αL))/α — exactly eq. 39's hᵤ*.
-        return (1.0 - std::exp(-p.alpha * Lc)) / std::max(p.alpha, kPsiEps);
+        return (1.0 - libm::exp(-p.alpha * Lc)) / std::max(p.alpha, kPsiEps);
     case SoilChar::BROOKS_COREY: {
         // ∫₀ᴸ Se dψ = ψ_b + ∫_{ψ_b}^{L} (ψ_b/ψ)^λ dψ  (L > ψ_b)
         const double pb = std::max(p.psi_b, kPsiEps);
@@ -442,8 +443,8 @@ static double saturationIntegral(const Params& p, double Lc) noexcept {
             return Lc;
         const double lam = std::max(p.lambda, 1.0e-6);
         if (std::fabs(lam - 1.0) < 1.0e-9)
-            return pb + pb * std::log(Lc / pb);
-        return pb + pb * (std::pow(Lc / pb, 1.0 - lam) - 1.0) / (1.0 - lam);
+            return pb + pb * libm::log(Lc / pb);
+        return pb + pb * (libm::pow(Lc / pb, 1.0 - lam) - 1.0) / (1.0 - lam);
     }
     case SoilChar::RUSSO:
     case SoilChar::VAN_GENUCHTEN:
@@ -489,7 +490,7 @@ double rechargeQ0(const Params& p, double L, double hu) noexcept {
         // Eq. 22's form, with the drainage sign: a column holding more than
         // hydrostatic storage drains down (+), a drier one draws water up.
         // The header records the factored identity.
-        const double e = std::exp(-p.alpha * Lc);
+        const double e = libm::exp(-p.alpha * Lc);
         const double den = p.alpha * Lc * (1.0 - e);
         if (!(std::fabs(den) > 1.0e-300))
             return 0.0;
@@ -520,12 +521,12 @@ double rechargeQ0AtLength(const Params& p, double L, double hu) noexcept {
     if (L >= kLMin)
         return rechargeQ0(p, L, hu);
     const double span = std::max(p.theta_s - p.theta_r, 1e-12);
-    const double equilibrium =
-        p.law == SoilChar::GARDNER ? -std::expm1(-p.alpha * L) / p.alpha : saturationIntegral(p, L);
+    const double equilibrium = p.law == SoilChar::GARDNER ? -libm::expm1(-p.alpha * L) / p.alpha
+                                                          : saturationIntegral(p, L);
     // Same rate floor as the legacy law, but never invent the water or
     // residual storage belonging to the missing part of a millimetre.
     const double rate = p.law == SoilChar::GARDNER
-                            ? p.Ks / (kLMin * -std::expm1(-p.alpha * kLMin))
+                            ? p.Ks / (kLMin * -libm::expm1(-p.alpha * kLMin))
                             : conductivity(p, .5 * kLMin) / saturationIntegral(p, kLMin);
     const double disequilibrium = (hu - p.theta_r * L - span * equilibrium) / span;
     const double q = rate * disequilibrium;
@@ -540,7 +541,7 @@ double rechargeRate(const Params& p, double L) noexcept {
     // The same rate coefficient rechargeQ0() and rechargeQ0AtLength() apply to the
     // saturation-scale disequilibrium, divided by the scale: dq₀/dhᵤ.
     const double rate = p.law == SoilChar::GARDNER
-                            ? p.Ks / (Lc * -std::expm1(-p.alpha * Lc))
+                            ? p.Ks / (Lc * -libm::expm1(-p.alpha * Lc))
                             : conductivity(p, .5 * Lc) / saturationIntegral(p, Lc);
     const double C = rate / span;
     return std::isfinite(C) && C > 0. ? C : 0.;

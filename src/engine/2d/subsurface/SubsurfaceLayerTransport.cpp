@@ -11,6 +11,7 @@
  */
 
 #include "core/ProcessPerf.hpp"
+#include "../Math2D.hpp"
 #include "SubsurfaceSolver.hpp"
 #include "LayerTransport.hpp"
 #include "../data/SolverOptions2D.hpp"
@@ -268,7 +269,7 @@ void SubsurfaceSolver::fireLayerSpecies(int cell, const CellFlux& f) {
         }
         tr_.internal_recharge[s] += internal;
         if (!euler && tr_.decay[k] > 0 && !intensive) {
-            const double keep = std::exp(-tr_.decay[k] * f.dt);
+            const double keep = libm::exp(-tr_.decay[k] * f.dt);
             double removed = tr_.sat_mass[k] * (1 - keep);
             tr_.sat_mass[k] *= keep;
             for (int j = 0; j < layers; ++j) {

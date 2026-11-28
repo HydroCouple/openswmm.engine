@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Copyright 2026 Caleb Buahin
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * @file      test_portable_math.cpp
+ * @brief     The portable exp/expm1/log/log1p/pow: accuracy, special cases, portability.
+ *
+ * @details Four gates: every reference case (scripts/gen_portable_math_tables.py, 60-digit
+ *   decimal) within 1 ulp; the C99 Annex F special values bit for bit against the system
+ *   libm; a million pseudo-random arguments per function within 3 ulp of the system libm
+ *   (both sides are within 1 ulp of the truth); and a hash of the results over a fixed sweep
+ *   that every platform must reproduce, which is the point of the functions.
+ *
+ * @author    Caleb Buahin <caleb.buahin@gmail.com>
+ * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
+ * @license   Apache-2.0
+ */
+
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "math/PortableMath.hpp"
+
+namespace {
+
+namespace pm = openswmm::pmath;
+
+std::uint64_t bits(double d) {
+    std::uint64_t u;
+    std::memcpy(&u, &d, sizeof u);
+    return u;
+}
+
+/// Doubles on one ordered integer line, so a difference counts ulps.
+std::int64_t ordered(double d) {
+    const std::uint64_t u = bits(d);
+    return (u >> 63) ? -static_cast<std::int64_t>(u & 0x7fffffffffffffffULL)
+                     : static_cast<std::int64_t>(u);
+}
+
+/// Distance in ulps; +-0 are equal, two nans are equal, a nan or an infinity against anything
+/// else is far away.
+double ulps(double a, double b) {
+    if (std::isnan(a) && std::isnan(b))
+        return 0.0;
+    if (std::isnan(a) || std::isnan(b))
+        return 1.0e300;
+    if (a == b)
+        return 0.0;
+    if (std::isinf(a) || std::isinf(b))
+        return 1.0e300;
+    return std::fabs(static_cast<double>(ordered(a) - ordered(b)));
+}
+
+double parse(const std::string& s) {
+    return std::strtod(s.c_str(), nullptr);
+}
+
+struct Case {
+    std::string f;
+    double x, y, expected;
+};
+
+std::vector<Case> referenceCases() {
+    std::ifstream in(std::string(PORTABLE_MATH_DATA_DIR) + "/reference.tsv");
+    std::vector<Case> out;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#')
+            continue;
+        std::istringstream row(line);
+        std::string f, x, y, e;
+        std::getline(row, f, '\t');
+        std::getline(row, x, '\t');
+        std::getline(row, y, '\t');
+        std::getline(row, e, '\t');
+        out.push_back({f, parse(x), y == "-" ? 0.0 : parse(y), parse(e)});
+    }
+    return out;
+}
+
+double call(const std::string& f, double x, double y) {
+    if (f == "exp")
+        return pm::exp(x);
+    if (f == "expm1")
+        return pm::expm1(x);
+    if (f == "log")
+        return pm::log(x);
+    if (f == "log1p")
+        return pm::log1p(x);
+    return pm::pow(x, y);
+}
+
+double callStd(const std::string& f, double x, double y) {
+    if (f == "exp")
+        return std::exp(x);
+    if (f == "expm1")
+        return std::expm1(x);
+    if (f == "log")
+        return std::log(x);
+    if (f == "log1p")
+        return std::log1p(x);
+    return std::pow(x, y);
+}
+
+/// xorshift64*: a fixed sequence on every platform.
+struct Rng {
+    std::uint64_t s = 0x9E3779B97F4A7C15ULL;
+    std::uint64_t next() {
+        s ^= s >> 12;
+        s ^= s << 25;
+        s ^= s >> 27;
+        return s * 0x2545F4914F6CDD1DULL;
+    }
+    double uniform() { return static_cast<double>(next() >> 11) * 0x1p-53; }
+    double uniform(double lo, double hi) { return lo + (hi - lo) * uniform(); }
+    double logUniform(double lo, double hi) {
+        return std::exp(uniform(std::log(lo), std::log(hi)));
+    }
+};
+
+} // namespace
+
+TEST(PortableMath, ReferenceCasesWithinOneUlp) {
+    const auto cases = referenceCases();
+    ASSERT_GE(cases.size(), 2000u) << "reference.tsv missing or short";
+    std::map<std::string, double> worst;
+    std::map<std::string, int> count;
+    for (const Case& c : cases) {
+        const double got = call(c.f, c.x, c.y);
+        const double d = ulps(got, c.expected);
+        worst[c.f] = std::max(worst[c.f], d);
+        ++count[c.f];
+        EXPECT_LE(d, 1.0) << c.f << "(" << std::hexfloat << c.x << ", " << c.y << ") = " << got
+                          << ", expected " << c.expected;
+    }
+    for (const auto& [f, w] : worst) {
+        RecordProperty(f + "_max_ulp", std::to_string(w));
+        std::cout << "  " << f << ": " << count[f] << " cases, max " << w << " ulp\n";
+    }
+}
+
+TEST(PortableMath, ExactValues) {
+    EXPECT_EQ(bits(pm::exp(0.0)), bits(1.0));
+    EXPECT_EQ(bits(pm::exp(-0.0)), bits(1.0));
+    EXPECT_EQ(bits(pm::expm1(0.0)), bits(0.0));
+    EXPECT_EQ(bits(pm::expm1(-0.0)), bits(-0.0));
+    EXPECT_EQ(bits(pm::log(1.0)), bits(0.0));
+    EXPECT_EQ(bits(pm::log1p(0.0)), bits(0.0));
+    EXPECT_EQ(bits(pm::log1p(-0.0)), bits(-0.0));
+    EXPECT_EQ(pm::pow(4.0, 0.5), 2.0);
+    EXPECT_EQ(pm::pow(9.0, 0.5), 3.0);
+    EXPECT_EQ(pm::pow(2.0, 10.0), 1024.0);
+    EXPECT_EQ(pm::pow(10.0, 2.0), 100.0);
+    EXPECT_EQ(pm::pow(0.5, 2.0), 0.25);
+    EXPECT_EQ(pm::pow(2.0, 1023.0), 0x1p1023);
+    EXPECT_EQ(pm::pow(2.0, -1074.0), 0x1p-1074);
+    EXPECT_EQ(pm::pow(0.5, 1074.0), 0x1p-1074);
+    EXPECT_EQ(pm::pow(-2.0, 3.0), -8.0);
+    EXPECT_EQ(pm::pow(-2.0, 2.0), 4.0);
+    EXPECT_EQ(pm::exp(709.782712893384), 0x1.fffffffffff2ap+1023);
+    EXPECT_EQ(pm::exp(709.79), std::numeric_limits<double>::infinity());
+    EXPECT_EQ(pm::exp(-745.2), 0.0);
+    EXPECT_EQ(pm::exp(-744.4400719213812), 0x1p-1074); // ln(2^-1074)
+    EXPECT_EQ(pm::expm1(-37.5), -1.0);
+    EXPECT_EQ(pm::expm1(-40.0), -1.0);
+}
+
+TEST(PortableMath, SpecialValuesMatchTheSystemLibm) {
+    const double inf = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double big = std::numeric_limits<double>::max();
+    const double tiny = std::numeric_limits<double>::denorm_min();
+    const double unary[] = {0.0,  -0.0,     1.0,   -1.0,   inf,       -inf, nan,
+                            tiny, -tiny,    big,   -big,   0x1p-1022, 0.5,  2.0,
+                            -0.5, 1.0e-300, 745.0, -745.0, -37.5,     710.0};
+    for (const char* f : {"exp", "expm1", "log", "log1p"})
+        for (double x : unary) {
+            const double a = call(f, x, 0.0), b = callStd(f, x, 0.0);
+            if (std::isnan(a) || std::isnan(b))
+                EXPECT_TRUE(std::isnan(a) && std::isnan(b)) << f << "(" << x << ")";
+            else
+                EXPECT_EQ(bits(a), bits(b)) << f << "(" << x << ") = " << a << " vs " << b;
+        }
+    const double bases[] = {0.0,  -0.0, 1.0,   -1.0, inf,  -inf, nan,  2.0,      -2.0,     0.5,
+                            -0.5, tiny, -tiny, big,  -big, 3.0,  -3.0, 1.0e-300, -1.0e-300};
+    const double exponents[] = {0.0,      -0.0,   1.0,     -1.0,      inf,          -inf,
+                                nan,      2.0,    -2.0,    3.0,       -3.0,         0.5,
+                                -0.5,     1.5,    0x1p53,  -0x1p53,   0x1p53 + 2.0, 1.0e-70,
+                                -1.0e-70, 1.0e20, -1.0e20, 1.0 / 3.0, 1023.0,       -1075.0};
+    for (double x : bases)
+        for (double y : exponents) {
+            const double a = pm::pow(x, y), b = std::pow(x, y);
+            if (std::isnan(a) || std::isnan(b))
+                EXPECT_TRUE(std::isnan(a) && std::isnan(b)) << "pm::pow(" << x << ", " << y << ")";
+            else
+                EXPECT_EQ(bits(a), bits(b))
+                    << "pm::pow(" << x << ", " << y << ") = " << a << " vs " << b;
+        }
+}
+
+TEST(PortableMath, RandomArgumentsNearTheSystemLibm) {
+    Rng rng;
+    constexpr int n = 1000000;
+    std::map<std::string, double> worst;
+    auto check = [&](const char* f, double x, double y) {
+        const double d = ulps(call(f, x, y), callStd(f, x, y));
+        worst[f] = std::max(worst[f], d);
+        if (d > 3.0)
+            ADD_FAILURE() << f << "(" << std::hexfloat << x << ", " << y << "): " << d
+                          << " ulp from libm";
+    };
+    for (int i = 0; i < n; ++i) {
+        check("exp", rng.uniform(-745.0, 709.7), 0.0);
+        check("expm1",
+              (i & 1) ? rng.uniform(-40.0, 40.0)
+                      : ((i & 2) ? 1.0 : -1.0) * rng.logUniform(1.0e-18, 1.0),
+              0.0);
+        check("log", rng.logUniform(1.0e-308, 1.0e308), 0.0);
+        check("log1p",
+              (i & 1) ? rng.uniform(-1.0 + 1.0e-9, 1.0e6)
+                      : ((i & 2) ? 1.0 : -1.0) * rng.logUniform(1.0e-18, 0.5),
+              0.0);
+        if (i & 1)
+            check("pow", rng.logUniform(1.0e-5, 1.0e5), rng.uniform(-20.0, 20.0));
+        else
+            check("pow", 1.0 + ((i & 2) ? 1.0 : -1.0) * rng.logUniform(1.0e-15, 1.0e-2),
+                  ((i & 4) ? 1.0 : -1.0) * rng.logUniform(1.0, 1.0e10));
+    }
+    for (const auto& [f, w] : worst)
+        std::cout << "  " << f << ": max " << w << " ulp from the system libm\n";
+}
+
+TEST(PortableMath, SameBitsOnEveryPlatform) {
+    // FNV-1a over the result bits of a fixed sweep. The constants were taken on arm64 macOS;
+    // Linux, Windows and x86-64 macOS must reproduce them, or the functions are not portable.
+    auto fnv = [](std::uint64_t h, double v) {
+        std::uint64_t b = bits(v);
+        for (int i = 0; i < 8; ++i) {
+            h ^= b & 0xff;
+            h *= 0x100000001b3ULL;
+            b >>= 8;
+        }
+        return h;
+    };
+    Rng rng;
+    std::uint64_t h_exp = 0xcbf29ce484222325ULL, h_expm1 = h_exp, h_log = h_exp, h_log1p = h_exp,
+                  h_pow = h_exp;
+    for (int i = 0; i < 20000; ++i) {
+        const double a = rng.uniform(-745.0, 709.7), b = rng.logUniform(1.0e-300, 1.0e300),
+                     c = rng.uniform(-1.0 + 1.0e-6, 50.0), d = rng.logUniform(1.0e-4, 1.0e4),
+                     e = rng.uniform(-40.0, 40.0);
+        h_exp = fnv(h_exp, pm::exp(a));
+        h_expm1 = fnv(h_expm1, pm::expm1(a / 20.0));
+        h_log = fnv(h_log, pm::log(b));
+        h_log1p = fnv(h_log1p, pm::log1p(c));
+        h_pow = fnv(h_pow, pm::pow(d, e));
+    }
+    std::cout << std::hex << "  hashes: exp " << h_exp << " expm1 " << h_expm1 << " log " << h_log
+              << " log1p " << h_log1p << " pow " << h_pow << std::dec << "\n";
+    const std::uint64_t kExp = PORTABLE_MATH_HASH_EXP, kExpm1 = PORTABLE_MATH_HASH_EXPM1,
+                        kLog = PORTABLE_MATH_HASH_LOG, kLog1p = PORTABLE_MATH_HASH_LOG1P,
+                        kPow = PORTABLE_MATH_HASH_POW;
+    EXPECT_EQ(h_exp, kExp);
+    EXPECT_EQ(h_expm1, kExpm1);
+    EXPECT_EQ(h_log, kLog);
+    EXPECT_EQ(h_log1p, kLog1p);
+    EXPECT_EQ(h_pow, kPow);
+}

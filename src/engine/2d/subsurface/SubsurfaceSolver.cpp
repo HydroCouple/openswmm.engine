@@ -61,6 +61,7 @@
 #include "../../core/Constants.hpp"
 #include "core/ProcessPerf.hpp"
 #include "core/RunoffProfile.hpp"
+#include "../Math2D.hpp"
 #include "SubsurfaceSolver.hpp"
 #include "../coupling/Rk2RuntimeSources.hpp"
 #include "GroundwaterDispersion.hpp"
@@ -172,7 +173,7 @@ double frontIntake(double F, double B, double Ks, double dt) noexcept {
         const double y = x / (F + B);
         const double remainder =
             y < 1e-3 ? y * y * (0.5 - y / 3.0 + y * y / 4.0 - y * y * y / 5.0 + y * y * y * y / 6.0)
-                     : y - std::log1p(y);
+                     : y - libm::log1p(y);
         return F * y + B * remainder;
     };
     double lo = 0.0, hi = target + std::sqrt(2.0 * B * target);
@@ -2896,7 +2897,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
         if (!(opts_ && opts_->reconstruction_order == 2)) {
             const double x = soil::rechargeRate(p, L0) * dt;
             if (x > 0.0) {
-                const double phi = x > 1.0e-6 ? -std::expm1(-x) / x : 1.0 - 0.5 * x;
+                const double phi = x > 1.0e-6 ? -libm::expm1(-x) / x : 1.0 - 0.5 * x;
                 q0 = q0 * phi + (q_in - q_et) * (1.0 - phi);
             }
         }
@@ -4964,7 +4965,7 @@ void SubsurfaceSolver::fireCellSpecies(int i, const CellFlux& f) {
         //     by construction and a temperature does not decay.
         const double kdec = tr_.decay.empty() ? 0.0 : tr_.decay[k];
         if (!euler && kdec > 0.0 && f.dt > 0.0 && s != tr_.age_row && s != tr_.temp_row) {
-            const double keep = std::exp(-kdec * f.dt);
+            const double keep = libm::exp(-kdec * f.dt);
             const double gone = (msat + muns) * (1.0 - keep);
             msat *= keep;
             muns *= keep;

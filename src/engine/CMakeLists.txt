@@ -575,6 +575,14 @@ if(OPENSWMM_BUILD_2D)
 
     target_sources(openswmm_engine PRIVATE ${OPENSWMM_2D_SOURCES})
 
+    if(OPENSWMM_PORTABLE_2D_MATH)
+        # 2d/Math2D.hpp routes the subsurface's exp/expm1/log/log1p/pow to math/PortableMath.
+        target_compile_definitions(openswmm_engine PRIVATE OPENSWMM_PORTABLE_2D_MATH=1)
+        if(TARGET openswmm_engine_internal)
+            target_compile_definitions(openswmm_engine_internal PRIVATE OPENSWMM_PORTABLE_2D_MATH=1)
+        endif()
+    endif()
+
     if(OPENSWMM_2D_HDF5_OUTPUT)
         # Prefer vcpkg's hdf5-config.cmake (CONFIG mode) since CMake's bundled
         # FindHDF5.cmake hunts for h5cc/well-known layouts and misses vcpkg installs.
