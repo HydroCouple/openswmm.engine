@@ -55,6 +55,7 @@
  */
 
 #include "DynamicWave.hpp"
+#include "dw/DwDeviceMarcher.hpp"
 #include "SurfaceExchange.hpp"
 #include "Node.hpp"
 #include "Outfall.hpp"
@@ -1551,8 +1552,11 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
     bool converged_final = false;
     int unconv_shared = 0; // shared team tally (see updateNodeDepthsTeam)
     const bool has_nc = static_cast<bool>(non_conduit_fn);
+    // A device marcher runs the loop below in its place (executeOnDevice); the region is then
+    // inactive and its loop runs no iteration.
+    const bool on_device = device_ && deviceStepAllowed(ctx);
 
-#pragma omp parallel num_threads(num_threads_) if (num_threads_ > 1) default(shared)
+#pragma omp parallel num_threads(num_threads_) if (num_threads_ > 1 && !on_device) default(shared)
     {
 #if defined(__APPLE__)
         // One-time per pool thread (thread_local latch inside): QoS pin to
@@ -1564,7 +1568,7 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
         int t_steps = 0;          // per-thread replica of legacy `Steps`
         bool t_converged = false; // per-thread replica of `converged`
 
-        while (t_steps < max_trials) {
+        while (!on_device && t_steps < max_trials) {
             // Step 0: init node states (team `omp for nowait` — overlaps with
             // geometry STEP A, which touches none of its outputs).
             initNodeStates(ctx);
@@ -1692,6 +1696,9 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
             converged_final = t_converged;
         }
     } // end persistent parallel region (implicit barrier)
+
+    if (on_device)
+        steps_final = executeOnDevice(ctx, dt, converged_final);
 
     steps = steps_final;
     converged = converged_final;
@@ -5025,8 +5032,13 @@ double DWSolver::getRoutingStep(SimulationContext& ctx, double fixed_step, doubl
     int min_link = -1; // index of CFL-critical link
     int min_node = -1; // index of CFL-critical node
 
+    // A device marcher searches the links and nodes in place of the two loops below.
+    const bool on_device = static_cast<bool>(device_);
+    if (on_device)
+        courantStepOnDevice(ctx, fixed_step, courant_factor, dt_min, min_link, min_node);
+
     // Link-based CFL (matching legacy getLinkStep with CourantFactor per-link)
-    for (int j = 0; j < n_links_; ++j) {
+    for (int j = 0; !on_device && j < n_links_; ++j) {
         double t = getLinkStep(ctx, j);
         if (t <= 0.0 || t > 1.0e9)
             continue;
@@ -5040,7 +5052,7 @@ double DWSolver::getRoutingStep(SimulationContext& ctx, double fixed_step, doubl
     }
 
     // Node-based CFL (matching legacy getNodeStep)
-    for (int i = 0; i < n_nodes_; ++i) {
+    for (int i = 0; !on_device && i < n_nodes_; ++i) {
         auto ui = static_cast<std::size_t>(i);
         if (ctx.nodes.type[ui] == NodeType::OUTFALL)
             continue;

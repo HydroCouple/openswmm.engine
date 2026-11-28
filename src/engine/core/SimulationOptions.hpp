@@ -548,9 +548,11 @@ struct SimulationOptions {
     bool anderson_accel = false;
 
     /** @brief Where FLOW_ROUTING DYNWAVE runs ([OPTIONS] DW_BACKEND).
-     *  @details The FV_BACKEND tokens without METAL. Every value runs the CPU solver in this
-     *           version; OMP, CUDA, HIP and SYCL add one warning saying so. The
-     *           OPENSWMM_DW_BACKEND environment variable overrides the key at run time.
+     *  @details The FV_BACKEND tokens without METAL. CPU and AUTO run the CPU solver. OMP,
+     *           CUDA, HIP and SYCL run the Picard loop on that Kokkos plugin for a model inside
+     *           its scope (DWSolver::deviceScope), and otherwise the CPU solver with one warning
+     *           saying why. The OPENSWMM_DW_BACKEND environment variable overrides the key at
+     *           run time.
      *  @code
      *  DW_BACKEND  AUTO   ;; CPU / AUTO (default) / OMP / CUDA / HIP / SYCL
      *  @endcode
