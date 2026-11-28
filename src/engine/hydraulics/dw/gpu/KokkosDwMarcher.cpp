@@ -785,8 +785,8 @@ void KokkosDwMarcher::report() const {
     if (steps_ > 0)
         std::fprintf(stderr,
                      "[openswmm DW] %s marcher: %ld routing steps, %ld Picard iterations, %ld "
-                     "changed elements uploaded\n",
-                     kLabel, steps_, iterations_, uploaded_);
+                     "changed elements uploaded, concurrency %d\n",
+                     kLabel, steps_, iterations_, uploaded_, ExecSpace().concurrency());
 }
 
 IDwDeviceMarcher* makeKokkosDwMarcher() {
