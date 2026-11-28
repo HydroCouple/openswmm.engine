@@ -4,8 +4,9 @@
  * @brief     Gates for the `[OPTIONS] DW_BACKEND` key of FLOW_ROUTING DYNWAVE.
  *
  * @details `DW_BACKEND` selects where the classic dynamic wave solver runs, the way `FV_BACKEND`
- *          does for the finite-volume router. In this version the key is only accepted and
- *          carried: device tokens run the CPU solver and say so with one warning. The gates are
+ *          does for the finite-volume router. The models here are outside the device solver's
+ *          scope, so device tokens run the CPU solver and say so with one warning
+ *          (tests/gpu/check_dw_device_identity.py checks the device path). The gates are
  *
  *            1. tokens `CPU AUTO OMP CUDA HIP SYCL` in any letter case; any other token is
  *               rejected the way an unknown `FV_BACKEND` token is (including `METAL`, which only
