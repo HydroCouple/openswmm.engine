@@ -78,7 +78,7 @@ int kokkosOmpThreads();
  */
 void setKokkosOmpThreads(int n);
 
-/// Explicit THREADS requests are honoured up to this many threads per logical
+/// Explicit THREADS requests are honored up to this many threads per logical
 /// CPU (deliberate oversubscription stays allowed); larger requests are
 /// lowered to the ceiling with a warning. Guards against typos such as
 /// THREADS 99999999, which otherwise asked OpenMP for a ~1e8-thread team.

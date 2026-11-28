@@ -459,10 +459,11 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
             for (int k = 0; k < nv; ++k) {
                 const int v = mesh_.cell_vertex(t, k);
                 if (v < 0 || v >= nv_total)
-                    throw std::runtime_error(
-                        std::string("2D mesh validation failed: ") + (nv == 4 ? "Quad " : "Triangle ") +
-                        std::to_string(t) + " has out-of-range vertex index " + std::to_string(v) +
-                        " (mesh has " + std::to_string(nv_total) + " vertices)");
+                    throw std::runtime_error(std::string("2D mesh validation failed: ") +
+                                             (nv == 4 ? "Quad " : "Triangle ") + std::to_string(t) +
+                                             " has out-of-range vertex index " + std::to_string(v) +
+                                             " (mesh has " + std::to_string(nv_total) +
+                                             " vertices)");
             }
         }
     }

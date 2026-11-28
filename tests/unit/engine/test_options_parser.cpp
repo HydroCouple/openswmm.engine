@@ -283,8 +283,8 @@ TEST(OptionsParserTest, ThreadsPlainAndLegacyPrefix) {
 }
 
 TEST(OptionsParserTest, ThreadsOutOfIntRangeIsAnError) {
-    for (const char* v : {"99999999999", "2147483648", "-2147483649",
-                          "99999999999999999999999", "-1"}) {
+    for (const char* v :
+         {"99999999999", "2147483648", "-2147483649", "99999999999999999999999", "-1"}) {
         SimulationContext ctx;
         const int before = ctx.options.num_threads;
         parse(ctx, {std::string("THREADS  ") + v});

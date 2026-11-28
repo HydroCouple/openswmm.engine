@@ -83,8 +83,7 @@ int hostReservedThreads() {
 bool isOversubscribed(int threads) {
     const int logical = logicalCpus();
     // 64-bit sum: threads and the reservation are each at most INT_MAX.
-    return logical > 0 &&
-           static_cast<long long>(threads) + hostReservedThreads() > logical;
+    return logical > 0 && static_cast<long long>(threads) + hostReservedThreads() > logical;
 }
 
 int maxExplicitThreads() {
@@ -117,8 +116,8 @@ int resolveRequested(int requested, const char* what, std::vector<std::string>* 
         std::snprintf(buf, sizeof buf,
                       "THREADS = %d is above this machine's ceiling of %d for the %s "
                       "(%d per logical processor, at least %d); using %d.",
-                      requested, ceiling, what, kMaxThreadsPerLogicalCpu,
-                      kMaxThreadsUnknownCpus, nt);
+                      requested, ceiling, what, kMaxThreadsPerLogicalCpu, kMaxThreadsUnknownCpus,
+                      nt);
         warnings->emplace_back(buf);
     }
     const int logical = logicalCpus();

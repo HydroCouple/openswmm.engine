@@ -1,7 +1,7 @@
 ;; fuzz_inp_open regression (2026-11-24): the triangles name vertex 4 but
 ;; [2D_VERTICES] defines only 0-3. Before the fix, SurfaceRouter2D::initialize
 ;; read past the vertex arrays in buildMeshTopology (ASan container-overflow);
-;; it must now fail initialisation with an out-of-range vertex index error.
+;; it must now fail initialization with an out-of-range vertex index error.
 [OPTIONS]
 FLOW_UNITS           CMS
 FLOW_ROUTING         DYNWAVE

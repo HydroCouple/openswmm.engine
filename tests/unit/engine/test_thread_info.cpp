@@ -170,7 +170,7 @@ TEST(ThreadInfo, ExplicitAboveLogicalIsHonouredAndWarned) {
     EXPECT_FALSE(ti::isOversubscribed(logical));
 }
 
-// Deliberate oversubscription is honoured (above), but only up to a ceiling:
+// Deliberate oversubscription is honored (above), but only up to a ceiling:
 // THREADS 2147483647 must not ask the runtime for a 2^31 team (fuzz F2).
 TEST(ThreadInfo, ExplicitAboveCeilingIsLoweredAndWarned) {
     const int ceiling = ti::maxExplicitThreads();

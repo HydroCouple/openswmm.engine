@@ -44,8 +44,8 @@ namespace {
 // One scratch directory per process; the fuzzer reuses it for every input.
 const fs::path& scratch_dir() {
     static const fs::path dir = [] {
-        fs::path d = fs::temp_directory_path() /
-                     ("openswmm_fuzz_" + std::to_string(OPENSWMM_FUZZ_PID));
+        fs::path d =
+            fs::temp_directory_path() / ("openswmm_fuzz_" + std::to_string(OPENSWMM_FUZZ_PID));
         std::error_code ec;
         fs::create_directories(d, ec);
         return d;
@@ -53,7 +53,7 @@ const fs::path& scratch_dir() {
     return dir;
 }
 
-}  // namespace
+} // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     // Decks above 1 MiB add parse time without reaching new code.
@@ -71,8 +71,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     SWMM_Engine engine = swmm_engine_create();
     if (!engine)
         return 0;
-    if (swmm_engine_open(engine, inp.string().c_str(), rpt.string().c_str(),
-                         out.string().c_str(), nullptr) == SWMM_OK) {
+    if (swmm_engine_open(engine, inp.string().c_str(), rpt.string().c_str(), out.string().c_str(),
+                         nullptr) == SWMM_OK) {
         (void)swmm_engine_initialize(engine);
     }
     swmm_engine_destroy(engine);
@@ -91,7 +91,8 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "cannot read %s\n", argv[i]);
             return 2;
         }
-        std::vector<char> buf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        std::vector<char> buf((std::istreambuf_iterator<char>(f)),
+                              std::istreambuf_iterator<char>());
         LLVMFuzzerTestOneInput(reinterpret_cast<const uint8_t*>(buf.data()), buf.size());
         ++ran;
     }
