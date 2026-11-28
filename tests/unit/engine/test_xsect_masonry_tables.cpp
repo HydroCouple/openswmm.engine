@@ -47,6 +47,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -117,9 +118,9 @@ struct Section {
 };
 
 Section legacySection(const Shape& s) {
-    auto* x = new LegacyTXsect{}; // lives for the test process; a handful of them
+    auto x = std::make_shared<LegacyTXsect>(); // shared with the lambdas below
     double p[4] = {kYFull, 0, 0, 0};
-    if (!xsect_setParams(x, static_cast<int>(s.type), p, 1.0))
+    if (!xsect_setParams(x.get(), static_cast<int>(s.type), p, 1.0))
         ADD_FAILURE() << "legacy xsect_setParams refused " << s.name;
     Section e;
     e.engine = "5.3.0";
@@ -128,16 +129,16 @@ Section legacySection(const Shape& s) {
     e.rFull = x->rFull;
     e.sFull = x->sFull;
     e.wMax = x->wMax;
-    e.A = [x](double y) { return xsect_getAofY(x, y); };
-    e.W = [x](double y) { return xsect_getWofY(x, y); };
-    e.R = [x](double y) { return xsect_getRofY(x, y); };
-    e.YofA = [x](double a) { return xsect_getYofA(x, a); };
-    e.SofA = [x](double a) { return xsect_getSofA(x, a); };
+    e.A = [x](double y) { return xsect_getAofY(x.get(), y); };
+    e.W = [x](double y) { return xsect_getWofY(x.get(), y); };
+    e.R = [x](double y) { return xsect_getRofY(x.get(), y); };
+    e.YofA = [x](double a) { return xsect_getYofA(x.get(), a); };
+    e.SofA = [x](double a) { return xsect_getSofA(x.get(), a); };
     return e;
 }
 
 Section refactoredSection(const Shape& s) {
-    auto* x = new XSectParams{};
+    auto x = std::make_shared<XSectParams>();
     double p[4] = {kYFull, 0, 0, 0};
     if (xsect::setParams(*x, static_cast<int>(s.type), p, 1.0) != 0)
         ADD_FAILURE() << "xsect::setParams refused " << s.name;
