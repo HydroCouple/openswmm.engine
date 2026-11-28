@@ -18,3 +18,12 @@ add_executable(openswmm_faces_cpu_control EXCLUDE_FROM_ALL FaceWorker.cpp)
 target_compile_definitions(openswmm_faces_cpu_control PRIVATE OPENSWMM_FACE_CPU_CONTROL)
 target_link_libraries(openswmm_faces_cpu_control PRIVATE Kokkos::kokkos)
 target_compile_features(openswmm_faces_cpu_control PRIVATE cxx_std_20)
+
+# Device-resident first-order FULL_SWE step benchmark (whole-substep program, phase 1), on Metal
+# and on the CPU control. Its mesh comes from bench/bench_scenario.cpp, built against the engine.
+foreach(_bench openswmm_metal_bench openswmm_metal_bench_cpu_control)
+    add_executable(${_bench} EXCLUDE_FROM_ALL bench/MetalBench.cpp)
+    target_link_libraries(${_bench} PRIVATE Kokkos::kokkos)
+    target_compile_features(${_bench} PRIVATE cxx_std_20)
+endforeach()
+target_compile_definitions(openswmm_metal_bench_cpu_control PRIVATE OPENSWMM_FACE_CPU_CONTROL)
