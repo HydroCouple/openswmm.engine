@@ -20,12 +20,13 @@
  *
  * @details These DWSolver members connect the classic dynamic wave solver to a device marcher
  *          (DwDeviceMarcher.hpp). deviceScope() says whether a model is inside the device path's
- *          scope; attachDeviceMarcher() binds a marcher to the network; deviceArrays() points a
- *          step::Arrays at the solver's and the context's arrays; executeOnDevice() and
- *          courantStepOnDevice() run a routing step's Picard loop and the Courant step search on
- *          the marcher, called from DWSolver::execute and DWSolver::getRoutingStep;
- *          deviceStepAllowed() detaches the marcher when an input outside the scope appears
- *          during the run.
+ *          scope; attachDeviceMarcher() binds a marcher to the network; deviceArrays() and
+ *          solverArrays() point a step::Arrays at the solver's and the context's arrays;
+ *          executeOnDevice() and courantStepOnDevice() run a routing step's Picard loop and the
+ *          Courant step search on the marcher, called from DWSolver::execute and
+ *          DWSolver::getRoutingStep; pullDeviceState() brings solver-only arrays back to the
+ *          host; deviceStepAllowed() detaches the marcher when an input outside the scope
+ *          appears during the run.
  *
  * @see DwDeviceMarcher.hpp, ../DynamicWave.hpp
  * @ingroup engine_hydraulics
@@ -127,10 +128,58 @@ std::string DWSolver::deviceScope(const SimulationContext& ctx) const {
     return {};
 }
 
-step::Arrays DWSolver::deviceArrays(SimulationContext& ctx) {
+step::Arrays DWSolver::solverArrays() {
     step::Arrays A;
     A.n_nodes = n_nodes_;
     A.n_conduits = n_conduits_;
+    A.area_old = area_old_.data();
+    A.node_converged = xnode_.converged.data();
+    A.node_sumdqdh = xnode_.sumdqdh.data();
+    A.node_new_surf_area = xnode_.new_surf_area.data();
+    A.node_old_surf_area = xnode_.old_surf_area.data();
+    A.node_is_surcharged = xnode_.is_surcharged.data();
+    A.node_dydt = xnode_.dYdT.data();
+    A.conduit_q1 = q1_.data();
+    A.conduit_bypassed = bypassed_.data();
+    A.depth1 = depth1_.data();
+    A.depth2 = depth2_.data();
+    A.depth_mid = depth_mid_.data();
+    A.h1 = h1_.data();
+    A.h2 = h2_.data();
+    A.fasnh = fasnh_.data();
+    A.width1 = width1_.data();
+    A.width2 = width2_.data();
+    A.width_mid = width_mid_.data();
+    A.surf_area1 = surf_area1_.data();
+    A.surf_area2 = surf_area2_.data();
+    A.area1 = area1_.data();
+    A.area2 = area2_.data();
+    A.area_mid = area_mid_.data();
+    A.hrad1 = hrad1_.data();
+    A.hrad_mid = hrad_mid_.data();
+    A.wcap_d1 = wcap_d1_.data();
+    A.wcap_d2 = wcap_d2_.data();
+    A.wcap_dm = wcap_dm_.data();
+    A.new_flow = new_flow_.data();
+    A.dqdh = dqdh_.data();
+    A.velocity = velocity_.data();
+    A.froude = froude_.data();
+    A.sigma = sigma_.data();
+    static_assert(sizeof(MomentumCategory) == sizeof(std::uint8_t) &&
+                      static_cast<std::uint8_t>(MomentumCategory::SKIP_DRY) == step::kSkipDry &&
+                      static_cast<std::uint8_t>(MomentumCategory::MANNING_OPEN) ==
+                          step::kManningOpen &&
+                      static_cast<std::uint8_t>(MomentumCategory::MANNING_CLOSED_FS) ==
+                          step::kManningClosedFs &&
+                      static_cast<std::uint8_t>(MomentumCategory::MANNING_CLOSED_FULL) ==
+                          step::kManningClosedFull,
+                  "step::k* momentum codes must match MomentumCategory");
+    A.category = reinterpret_cast<std::uint8_t*>(category_.data());
+    return A;
+}
+
+step::Arrays DWSolver::deviceArrays(SimulationContext& ctx) {
+    step::Arrays A = solverArrays();
     A.surcharge_method = static_cast<int>(surcharge_method);
     A.omega = omega;
     A.normal_flow_ltd = ctx.options.normal_flow_ltd;
@@ -196,7 +245,6 @@ step::Arrays DWSolver::deviceArrays(SimulationContext& ctx) {
 
     A.conduit_setting = ctx.links.setting.data();
     A.conduit_old_flow = ctx.links.old_flow.data();
-    A.area_old = area_old_.data();
 
     A.node_depth = ctx.nodes.depth.data();
     A.node_head = ctx.nodes.head.data();
@@ -205,57 +253,15 @@ step::Arrays DWSolver::deviceArrays(SimulationContext& ctx) {
     A.node_held_volume = ctx.nodes.held_volume.data();
     A.node_inflow = ctx.nodes.inflow.data();
     A.node_outflow = ctx.nodes.outflow.data();
-    A.node_converged = xnode_.converged.data();
-    A.node_sumdqdh = xnode_.sumdqdh.data();
-    A.node_new_surf_area = xnode_.new_surf_area.data();
-    A.node_old_surf_area = xnode_.old_surf_area.data();
-    A.node_is_surcharged = xnode_.is_surcharged.data();
-    A.node_dydt = xnode_.dYdT.data();
-    A.conduit_q1 = q1_.data();
-    A.conduit_bypassed = bypassed_.data();
 
-    A.depth1 = depth1_.data();
-    A.depth2 = depth2_.data();
-    A.depth_mid = depth_mid_.data();
-    A.h1 = h1_.data();
-    A.h2 = h2_.data();
-    A.fasnh = fasnh_.data();
-    A.width1 = width1_.data();
-    A.width2 = width2_.data();
-    A.width_mid = width_mid_.data();
-    A.surf_area1 = surf_area1_.data();
-    A.surf_area2 = surf_area2_.data();
-    A.area1 = area1_.data();
-    A.area2 = area2_.data();
-    A.area_mid = area_mid_.data();
-    A.hrad1 = hrad1_.data();
-    A.hrad_mid = hrad_mid_.data();
     // FlowClass is an int8_t enumeration, stored as the kernels' codes.
     A.flow_class = reinterpret_cast<std::int8_t*>(ctx.links.flow_class.data());
-    A.wcap_d1 = wcap_d1_.data();
-    A.wcap_d2 = wcap_d2_.data();
-    A.wcap_dm = wcap_dm_.data();
 
     // In scope, conduit c is link c and ConduitData row c (deviceScope).
     A.link_flow = ctx.links.flow.data();
     A.link_dqdh = ctx.links.dqdh.data();
     A.link_depth = ctx.links.depth.data();
     A.link_volume = ctx.links.volume.data();
-    A.new_flow = new_flow_.data();
-    A.dqdh = dqdh_.data();
-    A.velocity = velocity_.data();
-    A.froude = froude_.data();
-    A.sigma = sigma_.data();
-    static_assert(sizeof(MomentumCategory) == sizeof(std::uint8_t) &&
-                      static_cast<std::uint8_t>(MomentumCategory::SKIP_DRY) == step::kSkipDry &&
-                      static_cast<std::uint8_t>(MomentumCategory::MANNING_OPEN) ==
-                          step::kManningOpen &&
-                      static_cast<std::uint8_t>(MomentumCategory::MANNING_CLOSED_FS) ==
-                          step::kManningClosedFs &&
-                      static_cast<std::uint8_t>(MomentumCategory::MANNING_CLOSED_FULL) ==
-                          step::kManningClosedFull,
-                  "step::k* momentum codes must match MomentumCategory");
-    A.category = reinterpret_cast<std::uint8_t*>(category_.data());
     auto& conduits = ctx.link_subtypes.conduits;
     A.full_state = conduits.full_state.data();
     A.inlet_control = conduits.inlet_control.data();
@@ -265,9 +271,41 @@ step::Arrays DWSolver::deviceArrays(SimulationContext& ctx) {
     return A;
 }
 
+DwDeviceLink::DwDeviceLink(const DwDeviceLink& other) {
+    if (other.marcher && other.current && other.host_groups != kDwPullAll)
+        throw std::logic_error(
+            "copy of a dynamic wave solver whose state is on the device; pull it first");
+}
+
+DwDeviceLink& DwDeviceLink::operator=(const DwDeviceLink& other) {
+    if (this != &other) {
+        DwDeviceLink copy(other);
+        *this = std::move(copy);
+    }
+    return *this;
+}
+
+void DWSolver::pullDeviceState(unsigned groups) const {
+    if (!device_.marcher || !device_.current)
+        return;
+    const unsigned missing = groups & kDwPullAll & ~device_.host_groups;
+    if (missing == 0)
+        return;
+    DwDevicePull request;
+    request.groups = missing;
+    // The solver is never a const object: Router and RestartState own it as a plain member.
+    request.host = const_cast<DWSolver*>(this)->solverArrays();
+    const DwDeviceResult r = device_.marcher->pull(request);
+    if (!r.ok)
+        throw std::runtime_error(std::string("dynamic wave device state download failed: ") +
+                                 (r.error ? r.error : "unknown error"));
+    device_.host_groups |= r.pulled;
+}
+
 void DWSolver::attachDeviceMarcher(std::shared_ptr<IDwDeviceMarcher> marcher,
                                    const SimulationContext& ctx) {
-    device_.reset();
+    // Called after init(), which has replaced every array: the old device state is dropped.
+    device_ = DwDeviceLink{};
     if (!marcher)
         return;
     static_assert(step::kOutfallFree == static_cast<int>(OutfallType::FREE) &&
@@ -282,6 +320,7 @@ void DWSolver::attachDeviceMarcher(std::shared_ptr<IDwDeviceMarcher> marcher,
     o.type.assign(nn, step::kOutfallFree);
     o.offset.assign(nn, 0.0);
     o.stage.assign(nn, 0.0);
+    o.nodes.clear();
     // deviceScope() has checked every outfall has a row of type FREE, NORMAL or FIXED; the
     // outfall-to-link map (outfall::buildOutfallLinkMap) is built before init().
     const auto& outs = ctx.node_subtypes.outfalls;
@@ -290,6 +329,7 @@ void DWSolver::attachDeviceMarcher(std::shared_ptr<IDwDeviceMarcher> marcher,
         if (ctx.nodes.type[ui] != NodeType::OUTFALL)
             continue;
         o.is_outfall[ui] = 1;
+        o.nodes.push_back(i);
         const auto r = static_cast<std::size_t>(ctx.node_subtypes.outfall_row(i));
         o.flap[ui] = outs.has_flap_gate[r] ? 1 : 0;
         o.link[ui] = outs.link_idx[r];
@@ -300,7 +340,7 @@ void DWSolver::attachDeviceMarcher(std::shared_ptr<IDwDeviceMarcher> marcher,
     DwDeviceNetwork network;
     network.host = deviceArrays(const_cast<SimulationContext&>(ctx));
     marcher->bind(network);
-    device_ = std::move(marcher);
+    device_.marcher = std::move(marcher);
 }
 
 bool DWSolver::deviceStepAllowed(SimulationContext& ctx) {
@@ -329,12 +369,14 @@ bool DWSolver::deviceStepAllowed(SimulationContext& ctx) {
     if (!why)
         return true;
 
-    std::string token = device_->label();
+    std::string token = device_.marcher->label();
     for (char& c : token)
         c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     ctx.warnings.push_back(
         format_warning(WARN_DW_BACKEND_CPU, token, std::string("(") + why + " during the run)"));
-    device_.reset();
+    // The CPU loop runs from here on, on the host's arrays.
+    pullDeviceState(kDwPullAll);
+    device_ = DwDeviceLink{};
     return false;
 }
 
@@ -342,11 +384,24 @@ int DWSolver::executeOnDevice(SimulationContext& ctx, double dt, bool& converged
     DwDeviceStep step;
     step.dt = dt;
     step.max_trials = max_trials;
+    step.upload_all = !device_.current;
+    // swmm_node_set_head_boundary can make an outfall FIXED at a new stage during the run; the
+    // marcher uploads the rows that changed.
+    const auto& outs = ctx.node_subtypes.outfalls;
+    for (const int i : device_outfalls_.nodes) {
+        const auto r = static_cast<std::size_t>(ctx.node_subtypes.outfall_row(i));
+        device_outfalls_.type[static_cast<std::size_t>(i)] = static_cast<int>(outs.bc_type[r]);
+        device_outfalls_.stage[static_cast<std::size_t>(i)] = outs.param[r];
+    }
     step.host = deviceArrays(ctx);
-    const DwDeviceResult r = device_->execute(step);
+    // From here the device holds the latest solver-only arrays, also when the call fails.
+    device_.current = true;
+    device_.host_groups = 0;
+    const DwDeviceResult r = device_.marcher->execute(step);
     if (!r.ok)
         throw std::runtime_error(std::string("dynamic wave device loop failed: ") +
                                  (r.error ? r.error : "unknown error"));
+    device_.host_groups = r.pulled;
     converged = r.converged;
     return r.iterations;
 }
@@ -356,11 +411,16 @@ void DWSolver::courantStepOnDevice(SimulationContext& ctx, double fixed_step, do
     DwCourantStep in;
     in.fixed_step = fixed_step;
     in.courant_factor = courant_factor;
+    in.upload_all = !device_.current;
     in.host = deviceArrays(ctx);
-    const DwCourantResult r = device_->courantStep(in);
+    const DwCourantResult r = device_.marcher->courantStep(in);
     if (!r.ok)
         throw std::runtime_error(std::string("dynamic wave device Courant step failed: ") +
                                  (r.error ? r.error : "unknown error"));
+    if (in.upload_all) {
+        device_.current = true;
+        device_.host_groups = kDwPullAll;
+    }
     dt_min = r.dt;
     min_link = r.link;
     min_node = r.node;
