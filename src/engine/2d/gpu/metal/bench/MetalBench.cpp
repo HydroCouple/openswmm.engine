@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -389,35 +390,88 @@ int probeReductions(const Space& sp, int n) {
     return 0;
 }
 
-/// --probe-launch: the cost of a kernel launch on this queue, unfenced and fenced, for an empty
-/// body at 1 and at n items (separates launch overhead from the step's arithmetic).
+/// One launch path's cost: 2,000 launches back to back then one fence (throughput), and 500
+/// launches each followed by a fence (latency), after 50 warm-up launches.
+template <class Launch, class Fence>
+void timeLaunches(const char* path, int items, const Launch& launch, const Fence& fence) {
+    constexpr int reps = 2000;
+    for (int w = 0; w < 50; ++w)
+        launch(items);
+    fence();
+    auto t0 = std::chrono::steady_clock::now();
+    for (int r = 0; r < reps; ++r)
+        launch(items);
+    fence();
+    const double unfenced = seconds(t0) / reps;
+    t0 = std::chrono::steady_clock::now();
+    for (int r = 0; r < reps / 4; ++r) {
+        launch(items);
+        fence();
+    }
+    const double fenced = seconds(t0) / (reps / 4);
+    std::printf("probe launch %-18s %6d items: %8.2f us unfenced, %8.2f us fenced\n", path, items,
+                1e6 * unfenced, 1e6 * fenced);
+}
+
+/// An in-order queue on the same context and device with AdaptiveCpp's coarse-grained events.
+sycl::queue coarseEventsQueue(const sycl::queue& like) {
+    return sycl::queue(
+        like.get_context(), like.get_device(),
+        sycl::property_list{sycl::property::queue::in_order{},
+                            sycl::property::queue::AdaptiveCpp_coarse_grained_events{}});
+}
+
+/// --probe-launch: the cost of a kernel launch, unfenced and fenced, for a one-statement body at
+/// 1 and at n items, through five submission paths: Kokkos with a View capture (as the bench's
+/// kernels), Kokkos with a raw-pointer capture, raw SYCL on Kokkos' own queue, raw SYCL on an
+/// in-order queue with AdaptiveCpp's coarse-grained events, and Kokkos on that queue. It then
+/// checks that every launch ran (each adds 1 to the cells it covers).
 int probeLaunch(const Space& sp, int n) {
     FView x("probe_launch", n);
+    float* const p = x.data();
+    sycl::queue& kq = sp.sycl_queue();
+    sycl::queue cq = coarseEventsQueue(kq);
+    const Space csp(cq);
+    const auto kokkosView = [&](int m) {
+        Kokkos::parallel_for(
+            "probe_launch", Kokkos::RangePolicy<Space>(sp, 0, m),
+            KOKKOS_LAMBDA(int i) { x(i) += 1.0f; });
+    };
+    const auto kokkosPointer = [&](int m) {
+        Kokkos::parallel_for(
+            "probe_launch_pointer", Kokkos::RangePolicy<Space>(sp, 0, m),
+            KOKKOS_LAMBDA(int i) { p[i] += 1.0f; });
+    };
+    const auto syclKokkosQueue = [&](int m) {
+        kq.parallel_for(sycl::range<1>(m), [=](sycl::id<1> i) { p[i[0]] += 1.0f; });
+    };
+    const auto syclCoarseEvents = [&](int m) {
+        cq.parallel_for(sycl::range<1>(m), [=](sycl::id<1> i) { p[i[0]] += 1.0f; });
+    };
+    const auto kokkosCoarseEvents = [&](int m) {
+        Kokkos::parallel_for(
+            "probe_launch_coarse", Kokkos::RangePolicy<Space>(csp, 0, m),
+            KOKKOS_LAMBDA(int i) { x(i) += 1.0f; });
+    };
+    const auto kokkosFence = [&] { sp.fence(); };
+    const auto kokkosQueueWait = [&] { kq.wait(); };
+    const auto coarseQueueWait = [&] { cq.wait(); };
+    const auto coarseSpaceFence = [&] { csp.fence(); };
+    constexpr int paths = 5, launches_per_path = 50 + 2000 + 500;
     for (int items : {1, n}) {
-        constexpr int reps = 2000;
-        for (int w = 0; w < 50; ++w)
-            Kokkos::parallel_for(
-                "probe_launch", Kokkos::RangePolicy<Space>(sp, 0, items),
-                KOKKOS_LAMBDA(int i) { x(i) += 1.0f; });
-        sp.fence();
-        auto t0 = std::chrono::steady_clock::now();
-        for (int r = 0; r < reps; ++r)
-            Kokkos::parallel_for(
-                "probe_launch", Kokkos::RangePolicy<Space>(sp, 0, items),
-                KOKKOS_LAMBDA(int i) { x(i) += 1.0f; });
-        sp.fence();
-        const double unfenced = seconds(t0) / reps;
-        t0 = std::chrono::steady_clock::now();
-        for (int r = 0; r < reps / 4; ++r) {
-            Kokkos::parallel_for(
-                "probe_launch", Kokkos::RangePolicy<Space>(sp, 0, items),
-                KOKKOS_LAMBDA(int i) { x(i) += 1.0f; });
-            sp.fence();
-        }
-        const double fenced = seconds(t0) / (reps / 4);
-        std::printf("probe launch, %d items: %.2f us unfenced, %.2f us fenced\n", items,
-                    1e6 * unfenced, 1e6 * fenced);
+        timeLaunches("kokkos_view", items, kokkosView, kokkosFence);
+        timeLaunches("kokkos_pointer", items, kokkosPointer, kokkosFence);
+        timeLaunches("sycl_kokkos_queue", items, syclKokkosQueue, kokkosQueueWait);
+        timeLaunches("sycl_coarse_events", items, syclCoarseEvents, coarseQueueWait);
+        timeLaunches("kokkos_coarse_events", items, kokkosCoarseEvents, coarseSpaceFence);
     }
+    auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), x);
+    const float want_first = 2.0f * paths * launches_per_path,
+                want_last = paths * launches_per_path;
+    std::printf("probe launch completion: x[0] %.0f (want %.0f), x[n-1] %.0f (want %.0f) -> %s\n",
+                h(0), want_first, h(n - 1), want_last,
+                h(0) == want_first && h(n - 1) == want_last ? "every launch ran"
+                                                            : "LAUNCHES MISSING");
     return 0;
 }
 
@@ -580,8 +634,14 @@ int main(int argc, char** argv) {
         }
         Kokkos::ScopeGuard guard(
             Kokkos::InitializationSettings{}.set_device_id(static_cast<int>(it - devices.begin())));
-        const Space sp;
-        std::printf("device: %s\n", it->get_info<sycl::info::device::name>().c_str());
+        // OPENSWMM_BENCH_COARSE_EVENTS=1 runs everything on an in-order queue with AdaptiveCpp's
+        // coarse-grained events (same context and device as Kokkos' default queue).
+        const char* coarse = std::getenv("OPENSWMM_BENCH_COARSE_EVENTS");
+        const bool coarse_events = coarse != nullptr && std::string(coarse) == "1";
+        const Space base;
+        const Space sp = coarse_events ? Space(coarseEventsQueue(base.sycl_queue())) : base;
+        std::printf("device: %s%s\n", it->get_info<sycl::info::device::name>().c_str(),
+                    coarse_events ? " (coarse-grained events)" : "");
         return run(sp, mesh, argc, argv);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "openswmm_metal_bench: %s\n", e.what());
