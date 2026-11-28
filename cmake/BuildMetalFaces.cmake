@@ -1,8 +1,11 @@
 # Configure the Metal translation units with acpp without changing the engine compiler.
 include(ExternalProject)
 include("${CMAKE_CURRENT_LIST_DIR}/FetchKokkosMetal.cmake")
-find_program(OPENSWMM_ACPP_EXECUTABLE NAMES acpp REQUIRED)
+find_program(OPENSWMM_ACPP_EXECUTABLE NAMES acpp
+    HINTS "${CMAKE_CURRENT_LIST_DIR}/../toolchains/metal/install/bin" REQUIRED)
 find_program(_openswmm_metal_ninja NAMES ninja REQUIRED)
+# Check a local Kokkos checkout here so a wrong revision stops the configure, not the build.
+openswmm_metal_kokkos_source(_openswmm_metal_kokkos)
 set(OPENSWMM_METAL_SDK "${CMAKE_OSX_SYSROOT}" CACHE STRING "macOS SDK supported by AdaptiveCpp")
 set(_metal_build "${CMAKE_CURRENT_BINARY_DIR}/metal-build")
 set(_openswmm_metal_executable "${_metal_build}/openswmm_metal_faces")
@@ -17,7 +20,7 @@ ExternalProject_Add(openswmm_metal_worker_build
         "-DCMAKE_OSX_SYSROOT:STRING=${OPENSWMM_METAL_SDK}"
         "-DCMAKE_OSX_DEPLOYMENT_TARGET:STRING=${CMAKE_OSX_DEPLOYMENT_TARGET}"
         -DCMAKE_OSX_ARCHITECTURES:STRING=arm64 -DCMAKE_BUILD_TYPE:STRING=Release
-        "-DOPENSWMM_KOKKOS_SOURCE_DIR:PATH=${OPENSWMM_KOKKOS_SOURCE_DIR}"
+        "-DOPENSWMM_KOKKOS_SOURCE_DIR:PATH=${_openswmm_metal_kokkos}"
         "-DOPENSWMM_KOKKOS_GIT_REPOSITORY:STRING=${OPENSWMM_KOKKOS_GIT_REPOSITORY}"
         "-DOPENSWMM_KOKKOS_GIT_TAG:STRING=${OPENSWMM_KOKKOS_GIT_TAG}"
     BUILD_COMMAND "${CMAKE_COMMAND}" --build <BINARY_DIR> --target openswmm_metal_faces --parallel 4

@@ -71,6 +71,10 @@ __pycache__/
 /install/
 python/docs/_build/
 
+# Local compiler toolchains: the Metal worker's AdaptiveCpp build and Kokkos checkout in
+# toolchains/metal/, which cmake/BuildMetalFaces.cmake looks in first.
+/toolchains/
+
 # --- IDE ---
 .idea/
 .vscode/

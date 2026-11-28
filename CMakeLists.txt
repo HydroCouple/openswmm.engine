@@ -130,7 +130,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
        (NOT DEFINED OPENSWMM_GPU_BACKEND OR OPENSWMM_GPU_BACKEND STREQUAL "omp") AND
        (CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
         (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")))
-        find_program(OPENSWMM_ACPP_EXECUTABLE NAMES acpp)
+        find_program(OPENSWMM_ACPP_EXECUTABLE NAMES acpp
+            HINTS "${CMAKE_CURRENT_LIST_DIR}/toolchains/metal/install/bin")
         if(OPENSWMM_ACPP_EXECUTABLE)
             get_filename_component(_openswmm_acpp_bin "${OPENSWMM_ACPP_EXECUTABLE}" REALPATH)
             get_filename_component(_openswmm_acpp_bin "${_openswmm_acpp_bin}" DIRECTORY)
