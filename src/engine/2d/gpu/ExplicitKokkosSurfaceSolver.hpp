@@ -348,6 +348,8 @@ private:
     std::vector<double> coupling_applied_host_; ///< drain scratch (nt)
     DView d_edge_flux_;                         ///< kMaxCellVerts·nt flat slots (published)
     IView d_active_, d_pin_t0_, d_tier_, d_face_tier_;
+    IView d_pin_cells_;                          ///< pin_cells_host_ on the device
+    DView d_pin_vol_, d_pin_head_, d_pin_depth_; ///< the pinned cells' edited state (np)
     IView d_cells_compact_, d_edges_compact_; ///< per-tier segments
     IView d_scratch_;                         ///< seed flags scratch (nt)
     DView d_dtcell_;                          ///< per-cell CFL dt (rebuild scratch)
@@ -434,6 +436,16 @@ private:
     double h_on_front_ = 0.0;    ///< activation depth the breach test uses, m
     std::vector<double> qcx_host_, qcy_host_; ///< FULL_SWE cell momentum at publication
     std::vector<double> bc_conv_host_;        ///< per-boundary edge conveyance
+    /// The forcing arrays as last uploaded (plan S1): pushForcings uploads one only when the host
+    /// array differs from its shadow, so a window without a forcing change moves nothing.
+    std::vector<double> rain_shadow_, evap_shadow_, coup_shadow_, infil_shadow_;
+    std::vector<double> rain_snow_host_, evap_snow_host_; ///< snow-adjusted rates, nt scratch
+    std::vector<int> bc_type_host_;                       ///< per-advance boundary scratch (nbc)
+    std::vector<double> bc_slope_host_, bc_head_host_, bc_flow_host_;
+    /// Cells pinned to tier zero (pinExternalSourceCells), ascending and unique: the outfall
+    /// cells whose host volume edits syncPinnedVolumes uploads as a list.
+    std::vector<int> pin_cells_host_;
+    std::vector<double> pin_vol_host_, pin_head_host_, pin_depth_host_;
     double t_last_sync_ = 0.0;
     int cycles_since_rebuild_ = 1000;
     double last_dt_ = 0.0;

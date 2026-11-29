@@ -201,6 +201,41 @@ void devRefresh(const DView& d, const std::vector<double>& v) {
     Kokkos::deep_copy(d, h);
 }
 
+/// devRefresh for an int view (boundary types), the same direct path on a host-resident space.
+void devRefresh(const IView& d, const std::vector<int>& v) {
+    if constexpr (kHostResident) {
+        if (!v.empty())
+            std::memcpy(d.data(), v.data(), v.size() * sizeof(int));
+        kperf::count_direct(kperf::Direct::ToDevice, v.size() * sizeof(int));
+        return;
+    }
+    Kokkos::View<const int*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>> h(
+        v.data(), v.size());
+    Kokkos::deep_copy(d, h);
+}
+
+/**
+ * @brief Upload a host forcing array only when it changed since its last upload (plan S1).
+ *
+ * @param[in] d The device view the array mirrors.
+ * @param[in] v The host array as the router holds it now.
+ * @param[in,out] shadow The copy uploaded last; replaced when v differs.
+ * @note The router rewrites rain and evaporation on a 30 s cadence, infiltration on INFIL_STEP
+ * and the coupling forcing every window, so most windows change two or three of the four arrays
+ * not at all. The compare is bitwise (an unchanged array costs one memcmp and crosses nothing;
+ * -0.0 against 0.0 re-uploads), so the device holds the same bits either way. Compared against a
+ * host-side epoch, the shadow cannot miss a writer; its cost per unchanged array is one read of
+ * the array, the same as the copy it replaces on a host-resident space.
+ */
+void devRefreshIfChanged(const DView& d, const std::vector<double>& v,
+                         std::vector<double>& shadow) {
+    if (shadow.size() == v.size() &&
+        (v.empty() || std::memcmp(shadow.data(), v.data(), v.size() * sizeof(double)) == 0))
+        return;
+    shadow = v;
+    devRefresh(d, v);
+}
+
 /**
  * @brief Copy a device view back into a host vector.
  *
@@ -702,6 +737,12 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     d_coup_ = DView("coup", nt);
     d_evap_ = DView("evap", nt);
     d_infil_ = DView("infil", nt);
+    rain_shadow_.clear(); // fresh views: the first pushForcings uploads every array
+    evap_shadow_.clear();
+    coup_shadow_.clear();
+    infil_shadow_.clear();
+    pin_cells_host_.clear();
+    d_pin_cells_ = IView();
     d_evap_applied_ = DView("evap_applied", nt);
     evap_applied_host_.assign(static_cast<std::size_t>(nt), 0.0);
     d_infil_applied_ = DView("infil_applied", nt);
@@ -779,6 +820,10 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     d_bc_head_ = DView("bc_head", nbc);
     d_bc_flow_ = DView("bc_flow", nbc);
     d_bc_q_ = DView("bc_q", nbc);
+    bc_type_host_.assign(nbc, 0);
+    bc_slope_host_.assign(nbc, 0.0);
+    bc_head_host_.assign(nbc, 0.0);
+    bc_flow_host_.assign(nbc, 0.0);
 
     // Coupling points (non-outfall; owned by the router, frozen topology).
     const std::size_t np = state.node_coupling ? state.node_coupling->size() : 0;
@@ -3436,42 +3481,41 @@ double ExplicitKokkosSurfaceSolver::runMomentumStep(double limit) {
 // ===========================================================================
 
 void ExplicitKokkosSurfaceSolver::pushForcings() {
+    // Each forcing array crosses only when the host changed it (devRefreshIfChanged).
     if (state_->snow.active()) {
-        auto rain = state_->rainfall, evap = state_->evap_rate;
-        for (int i = 0; i < int(rain.size()); ++i) {
-            rain[i] = state_->liquidRainfall(i);
-            evap[i] = state_->exposedEvaporation(i);
+        const int nt = static_cast<int>(state_->rainfall.size());
+        rain_snow_host_.resize(nt);
+        evap_snow_host_.resize(nt);
+        for (int i = 0; i < nt; ++i) {
+            rain_snow_host_[i] = state_->liquidRainfall(i);
+            evap_snow_host_[i] = state_->exposedEvaporation(i);
         }
-        devRefresh(d_rain_, rain);
-        devRefresh(d_evap_, evap);
+        devRefreshIfChanged(d_rain_, rain_snow_host_, rain_shadow_);
+        devRefreshIfChanged(d_evap_, evap_snow_host_, evap_shadow_);
     } else {
-        devRefresh(d_rain_, state_->rainfall);
-        devRefresh(d_evap_, state_->evap_rate);
+        devRefreshIfChanged(d_rain_, state_->rainfall, rain_shadow_);
+        devRefreshIfChanged(d_evap_, state_->evap_rate, evap_shadow_);
     }
-    devRefresh(d_coup_, state_->coupling_flux);
+    devRefreshIfChanged(d_coup_, state_->coupling_flux, coup_shadow_);
     // Held INFIL_STEP rate (plan §5.5, D-I1) — republished host-side by
     // Infil2D::updateRates, so it uploads with the other held forcings.
-    devRefresh(d_infil_, state_->infil_rate);
+    devRefreshIfChanged(d_infil_, state_->infil_rate, infil_shadow_);
 
-    // Boundary values were resolved host-side for this batch.
+    // Boundary values were resolved host-side for this batch (perimeter-sized, every advance).
     const int nbc = static_cast<int>(bc_cell_host_.size());
     if (nbc > 0 && state_->boundary) {
-        std::vector<int> ty(nbc);
-        std::vector<double> sl(nbc), hd(nbc), fl(nbc);
         const auto& b = *state_->boundary;
         for (int k = 0; k < nbc; ++k) {
             const int idx = bc_slot_host_[k];
-            ty[k] = static_cast<int>(b.edge_bc_type[idx]);
-            sl[k] = b.edge_bed_slope[idx];
-            hd[k] = b.edge_bc_head[idx];
-            fl[k] = b.edge_bc_flow[idx];
+            bc_type_host_[k] = static_cast<int>(b.edge_bc_type[idx]);
+            bc_slope_host_[k] = b.edge_bed_slope[idx];
+            bc_head_host_[k] = b.edge_bc_head[idx];
+            bc_flow_host_[k] = b.edge_bc_flow[idx];
         }
-        Kokkos::View<const int*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>> hty(
-            ty.data(), ty.size());
-        Kokkos::deep_copy(d_bc_type_, hty);
-        devRefresh(d_bc_slope_, sl);
-        devRefresh(d_bc_head_, hd);
-        devRefresh(d_bc_flow_, fl);
+        devRefresh(d_bc_type_, bc_type_host_);
+        devRefresh(d_bc_slope_, bc_slope_host_);
+        devRefresh(d_bc_head_, bc_head_host_);
+        devRefresh(d_bc_flow_, bc_flow_host_);
     }
 }
 
@@ -4227,13 +4271,49 @@ void ExplicitKokkosSurfaceSolver::syncPinnedVolumes(double /*t0*/) {
     kperf::Scope performance_scope(perf_counters_);
     if (!initialized_)
         return;
-    devRefresh(d_volume_, state_->volume);
-    reconstructAllDev();
-    hostRefresh(state_->head, d_head_);
-    hostRefresh(state_->depth, d_depth_);
     // No rebuild: the edited cells are pinned, so they are always active on
     // tier zero. Rebuilding after every transfer changed the dt0 schedule.
+    const int np = static_cast<int>(pin_cells_host_.size());
+    if (np == 0) {
+        // Nothing is pinned, so under the contract nothing was edited; keep the whole-array path
+        // for a caller outside it.
+        devRefresh(d_volume_, state_->volume);
+        reconstructAllDev();
+        hostRefresh(state_->head, d_head_);
+        hostRefresh(state_->depth, d_depth_);
+    } else {
+        // The edit as a (cell, volume) list (plan S1): only the pinned cells changed on the
+        // host, and every other cell's head and depth already are the closure of its unchanged
+        // volume, so reconstructing them again would reproduce the bits the host holds.
+        for (int k = 0; k < np; ++k)
+            pin_vol_host_[k] = state_->volume[pin_cells_host_[k]];
+        devRefresh(d_pin_vol_, pin_vol_host_);
+        auto cells = d_pin_cells_;
+        auto pv = d_pin_vol_, ph = d_pin_head_, pd = d_pin_depth_;
+        auto vol = d_volume_, head = d_head_, depth = d_depth_;
+        const CellClosure cell = closure();
+        Kokkos::parallel_for(
+            "pinnedVolumes", Kokkos::RangePolicy<ExecSpace>(0, np), KOKKOS_LAMBDA(int k) {
+                const int i = cells(k);
+                vol(i) = pv(k);
+                double e, d;
+                cell.etaDepth(i, vol(i), e, d);
+                head(i) = e;
+                depth(i) = d;
+                ph(k) = e;
+                pd(k) = d;
+            });
+        Kokkos::fence();
+        hostRefresh(pin_head_host_, d_pin_head_);
+        hostRefresh(pin_depth_host_, d_pin_depth_);
+        for (int k = 0; k < np; ++k) {
+            const int i = pin_cells_host_[k];
+            state_->head[i] = pin_head_host_[k];
+            state_->depth[i] = pin_depth_host_[k];
+        }
+    }
 #ifdef OPENSWMM_ENABLE_METAL_FACES
+    // The Metal window holds its own copy of the state: resend it after the edit (P3.4).
     if (metal_window_)
         resetWindow(false);
 #endif
@@ -4251,6 +4331,19 @@ void ExplicitKokkosSurfaceSolver::pinExternalSourceCells(const std::vector<int>&
     for (const int c : cells)
         pin(c) = 1;
     Kokkos::deep_copy(d_pin_t0_, pin);
+    // The list syncPinnedVolumes uploads: every pinned cell so far, ascending and unique.
+    pin_cells_host_.insert(pin_cells_host_.end(), cells.begin(), cells.end());
+    std::sort(pin_cells_host_.begin(), pin_cells_host_.end());
+    pin_cells_host_.erase(std::unique(pin_cells_host_.begin(), pin_cells_host_.end()),
+                          pin_cells_host_.end());
+    const std::size_t np = pin_cells_host_.size();
+    d_pin_cells_ = devCopy("pin_cells", pin_cells_host_);
+    d_pin_vol_ = DView("pin_vol", np);
+    d_pin_head_ = DView("pin_head", np);
+    d_pin_depth_ = DView("pin_depth", np);
+    pin_vol_host_.assign(np, 0.0);
+    pin_head_host_.assign(np, 0.0);
+    pin_depth_host_.assign(np, 0.0);
     cycles_since_rebuild_ = 1000;
 }
 
