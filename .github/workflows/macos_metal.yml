@@ -12,6 +12,7 @@ on:
       - 'src/engine/2d/data/**'
       - 'include/openswmm/engine/**'
       - 'tests/gpu/check_metal_fv.py'
+      - 'tests/gpu/check_metal_window.py'
       - 'tests/gpu/data/fv_device/coupled_chamber.inp'
       - 'src/engine/CMakeLists.txt'
       - 'CMakeLists.txt'
@@ -31,6 +32,7 @@ on:
       - 'src/engine/2d/data/**'
       - 'include/openswmm/engine/**'
       - 'tests/gpu/check_metal_fv.py'
+      - 'tests/gpu/check_metal_window.py'
       - 'tests/gpu/data/fv_device/coupled_chamber.inp'
       - 'src/engine/CMakeLists.txt'
       - 'CMakeLists.txt'
@@ -140,4 +142,17 @@ jobs:
           ACPP_VISIBILITY_MASK=omp "$python" "${args[@]}" --operator sycl-cpu-control --plugin-dir "$control"
           if [ "$REQUIRE_METAL" = 1 ]; then
             "$python" "${args[@]}" --operator metal --plugin-dir "$engine"
+          fi
+      - name: Check the surface window protocol
+        shell: bash
+        env:
+          REQUIRE_METAL: ${{ inputs.hardware && '1' || '0' }}
+        run: |
+          python="$RUNNER_TEMP/fv-python/bin/python"
+          engine="$GITHUB_WORKSPACE/build/darwin-metal/src/engine"
+          check=(tests/gpu/check_metal_window.py --worker)
+          "$python" "${check[@]}" "$engine/openswmm_metal_faces" --hidden-only
+          ACPP_VISIBILITY_MASK=omp "$python" "${check[@]}" "$engine/2d/gpu/metal-build/openswmm_faces_cpu_control"
+          if [ "$REQUIRE_METAL" = 1 ]; then
+            "$python" "${check[@]}" "$engine/openswmm_metal_faces"
           fi

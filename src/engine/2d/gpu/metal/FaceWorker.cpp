@@ -5,6 +5,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <utility>
+#include <vector>
 
 #if !defined(KOKKOS_IMPL_SYCL_ADAPTIVECPP_METAL) || !defined(SYCL_EXT_ACPP_BACKEND_METAL)
 #error The face worker requires Kokkos SYCL with AdaptiveCpp Metal
@@ -116,6 +119,236 @@ void serve(const Space& space, FaceOperation op, Evaluate evaluate) {
                  static_cast<unsigned long long>(sweeps),
                  static_cast<unsigned long long>(evaluations), operation_name(op));
 }
+
+// Surface window mode (FaceProtocol.hpp). Each request is read whole and checked against the
+// protocol before anything is stored, so a refused or malformed one changes nothing and the
+// stream stays in step. The window body runs no step yet: it answers a zero-length window with
+// ΔV = 0, the uploaded momentum and zero ledgers.
+class WindowServer {
+    using Words = Kokkos::View<std::uint32_t*, Space::memory_space>;
+    using HostWords = Kokkos::View<std::uint32_t*, Kokkos::HostSpace, Kokkos::MemoryUnmanaged>;
+    struct Received {
+        std::uint32_t id;
+        std::vector<std::uint32_t> words;
+    };
+
+    const Space space_;
+    WindowInit sizes_{};
+    bool have_init_ = false;
+    std::vector<Words> device_ = std::vector<Words>(kWindowArrayCount);
+    std::int32_t cycles_since_rebuild_ = 1000;
+    double dt0_ = 0.0;
+    std::uint64_t windows_ = 0, requests_ = 0;
+
+    static std::uint32_t group(WindowOp op) {
+        return op == WindowOp::init ? kInit : op == WindowOp::reset ? kReset : kWindow;
+    }
+    static const char* opName(WindowOp op) {
+        return op == WindowOp::init ? "init" : op == WindowOp::reset ? "reset" : "window";
+    }
+    // Every option outside the window path's scope, named as the input file names it.
+    static std::string outOfScope(const WindowInit& s) {
+        std::string uses;
+        const auto add = [&](const std::string& what) {
+            uses += (uses.empty() ? "" : ", ") + what;
+        };
+        if (s.momentum == WindowMomentum::local_inertial)
+            add("MOMENTUM_EQUATION LOCAL_INERTIAL");
+        else if (s.momentum == WindowMomentum::diffusive_wave)
+            add("MOMENTUM_EQUATION DIFFUSIVE_WAVE");
+        else if (s.momentum != WindowMomentum::full_swe)
+            add("an unknown momentum equation");
+        if (s.order != 1)
+            add("RECONSTRUCTION_ORDER " + std::to_string(s.order));
+        if (s.tiers != 1)
+            add("LTS_TIERS " + std::to_string(s.tiers));
+        for (const auto& [bit, what] :
+             {std::pair{feature_species, "pollutant transport rows"},
+              std::pair{feature_groundwater, "2D groundwater"}, std::pair{feature_heat, "2D heat"},
+              std::pair{feature_momentum_physics, "momentum physics"},
+              std::pair{feature_advection, "ADVECTION YES"}})
+            if (s.features & bit)
+                add(what);
+        if (s.features & ~std::uint32_t{0x1f})
+            add("an unknown model feature");
+        return uses.empty() ? uses
+                            : "Metal surface window requires FULL_SWE, first order, one LTS tier "
+                              "and water only; this model uses " +
+                                  uses;
+    }
+    static void reply(WindowOp op, WindowStatus status, const std::string& message) {
+        const WindowHeader h{op, kSurfaceWindowVersion, 0, status};
+        WindowError e{};
+        std::snprintf(e.message, sizeof(e.message), "%s", message.c_str());
+        write_bytes(STDIN_FILENO, &h, sizeof(h));
+        write_bytes(STDIN_FILENO, &e, sizeof(e));
+    }
+    void upload(const Received& r) {
+        auto& view = device_[r.id];
+        if (view.extent(0) != r.words.size())
+            view = Words(Kokkos::view_alloc(Kokkos::WithoutInitializing,
+                                            std::string(kWindowArrays[r.id].name)),
+                         r.words.size());
+        Kokkos::deep_copy(space_, view,
+                          HostWords(const_cast<std::uint32_t*>(r.words.data()), r.words.size()));
+    }
+    void writeArray(std::uint32_t id, std::vector<std::uint32_t>& words) {
+        const ArrayHeader a{id, kWindowArrays[id].type, words.size()};
+        write_bytes(STDIN_FILENO, &a, sizeof(a));
+        write_bytes(STDIN_FILENO, words.data(), words.size() * sizeof(std::uint32_t));
+    }
+
+    // Reads one request's arrays. Returns the first contract error, or "" when every array is
+    // known, belongs to the op, has its type and its extent, and the op's required ones are all
+    // there. The bytes of every array are consumed either way.
+    std::string readArrays(WindowOp op, std::uint32_t n_arrays, const WindowInit& sizes,
+                           std::vector<Received>& got) {
+        std::string error;
+        std::vector<bool> seen(kWindowArrayCount, false);
+        for (std::uint32_t i = 0; i < n_arrays; ++i) {
+            ArrayHeader a;
+            read_bytes(STDIN_FILENO, &a, sizeof(a));
+            if (a.type != ElementType::f32 && a.type != ElementType::i32)
+                throw std::runtime_error("surface window array of unknown element type");
+            if (a.count > INT32_MAX)
+                throw std::runtime_error("surface window array too large");
+            Received r{a.id, std::vector<std::uint32_t>(a.count)};
+            read_bytes(STDIN_FILENO, r.words.data(), r.words.size() * sizeof(std::uint32_t));
+            if (!error.empty())
+                continue;
+            if (a.id >= kWindowArrayCount) {
+                error = "unknown surface window array id " + std::to_string(a.id);
+                continue;
+            }
+            const WindowArraySpec& spec = kWindowArrays[a.id];
+            const std::uint64_t want = window_extent(sizes, spec.extent);
+            if (!(spec.groups & group(op)))
+                error = std::string("array ") + spec.name + " does not belong in a " + opName(op) +
+                        " request";
+            else if (a.type != spec.type)
+                error = std::string("array ") + spec.name + " must be " +
+                        (spec.type == ElementType::f32 ? "f32" : "i32");
+            else if (a.count != want)
+                error = std::string("array ") + spec.name + " has " + std::to_string(a.count) +
+                        " elements; the init's sizes give " + std::to_string(want);
+            else if (seen[a.id])
+                error = std::string("array ") + spec.name + " sent twice";
+            seen[a.id] = true;
+            got.push_back(std::move(r));
+        }
+        for (std::uint32_t id = 0; id < kWindowArrayCount && error.empty(); ++id) {
+            const std::uint32_t g = kWindowArrays[id].groups;
+            const bool required = (g & group(op)) && !(op == WindowOp::window && (g & kOptional));
+            if (required && !seen[id])
+                error = std::string(opName(op)) + " request lacks array " + kWindowArrays[id].name;
+        }
+        return error;
+    }
+
+public:
+    explicit WindowServer(const Space& space) : space_(space) {}
+
+    void serve() {
+        WindowHeader h;
+        while (read_bytes(STDIN_FILENO, &h, sizeof(h), true)) {
+            ++requests_;
+            if (h.version != kSurfaceWindowVersion) {
+                // The scalars that follow may have another layout: answer and end the session.
+                reply(h.op, WindowStatus::bad_request,
+                      "surface window protocol version " + std::to_string(h.version) +
+                          "; this worker speaks " + std::to_string(kSurfaceWindowVersion));
+                return;
+            }
+            WindowInit init{};
+            WindowRequest request{};
+            WindowReset reset{};
+            switch (h.op) {
+            case WindowOp::init:
+                read_bytes(STDIN_FILENO, &init, sizeof(init));
+                break;
+            case WindowOp::window:
+                read_bytes(STDIN_FILENO, &request, sizeof(request));
+                break;
+            case WindowOp::reset:
+                read_bytes(STDIN_FILENO, &reset, sizeof(reset));
+                break;
+            default:
+                throw std::runtime_error("unknown surface window op");
+            }
+            std::vector<Received> got;
+            std::string error;
+            WindowStatus status = WindowStatus::bad_request;
+            if (h.op != WindowOp::init && !have_init_) {
+                std::vector<Received> discard;
+                readArrays(h.op, h.n_arrays, sizes_, discard);
+                error = std::string(opName(h.op)) + " request before init";
+            } else {
+                error = readArrays(h.op, h.n_arrays, h.op == WindowOp::init ? init : sizes_, got);
+                if (h.op == WindowOp::init) {
+                    if (const std::string scope = outOfScope(init); !scope.empty()) {
+                        error = scope;
+                        status = WindowStatus::refused;
+                    }
+                } else if (h.op == WindowOp::window && error.empty() &&
+                           request.t_target != request.t_current) {
+                    error = "this worker answers zero-length windows only";
+                }
+            }
+            if (!error.empty()) {
+                reply(h.op, status, error);
+                continue;
+            }
+            if (h.op == WindowOp::init) {
+                // A new init replaces the mesh and every array the last one left.
+                device_.assign(kWindowArrayCount, Words());
+                sizes_ = init;
+                have_init_ = true;
+                cycles_since_rebuild_ = 1000;
+                dt0_ = 0.0;
+            } else if (h.op == WindowOp::reset) {
+                cycles_since_rebuild_ = reset.cycles_since_rebuild;
+            } else {
+                cycles_since_rebuild_ = request.cycles_since_rebuild;
+            }
+            for (const Received& r : got)
+                upload(r);
+            space_.fence();
+            std::uint32_t n_out = 0;
+            if (h.op == WindowOp::window)
+                for (const WindowArraySpec& spec : kWindowArrays)
+                    n_out += (spec.groups & kResult) ? 1u : 0u;
+            const WindowHeader out{h.op, kSurfaceWindowVersion, n_out, WindowStatus::ok};
+            write_bytes(STDIN_FILENO, &out, sizeof(out));
+            if (h.op != WindowOp::window)
+                continue;
+            ++windows_;
+            const WindowResult result{request.t_current,     0.0, dt0_, 0, 0, 0,
+                                      cycles_since_rebuild_, 0,   0,    -1};
+            write_bytes(STDIN_FILENO, &result, sizeof(result));
+            constexpr std::uint32_t qx = window_array("qx"), qy = window_array("qy");
+            constexpr std::uint32_t qx_out = window_array("qx_out"),
+                                    qy_out = window_array("qy_out");
+            for (std::uint32_t id = 0; id < kWindowArrayCount; ++id) {
+                const WindowArraySpec& spec = kWindowArrays[id];
+                if (!(spec.groups & kResult))
+                    continue;
+                std::vector<std::uint32_t> words(window_extent(sizes_, spec.extent), 0u);
+                if (id == qx_out || id == qy_out) {
+                    Kokkos::deep_copy(space_, HostWords(words.data(), words.size()),
+                                      device_[id == qx_out ? qx : qy]);
+                    space_.fence();
+                }
+                writeArray(id, words);
+            }
+        }
+    }
+    void report() const {
+        std::fprintf(stderr, "face_worker_complete windows=%llu requests=%llu domain=%s\n",
+                     static_cast<unsigned long long>(windows_),
+                     static_cast<unsigned long long>(requests_),
+                     operation_name(FaceOperation::surface_window));
+    }
+};
 }
 int main(int argc, char** argv) {
     using namespace openswmm::twoD::metal;
@@ -126,6 +359,8 @@ int main(int argc, char** argv) {
                 op = FaceOperation::surface_fv;
             else if (std::strcmp(argv[1], "network-fv") == 0)
                 op = FaceOperation::network_fv;
+            else if (std::strcmp(argv[1], "surface-window") == 0)
+                op = FaceOperation::surface_window;
             else if (std::strcmp(argv[1], "local-inertial") != 0)
                 return 2;
         } else if (argc != 1)
@@ -170,6 +405,12 @@ int main(int argc, char** argv) {
         case FaceOperation::network_fv:
             serve<NetworkInput, NetworkOutput>(space, op, NetworkFlux{});
             break;
+        case FaceOperation::surface_window: {
+            WindowServer server(space);
+            server.serve();
+            server.report();
+            break;
+        }
         }
         return 0;
     } catch (const std::exception& e) {
