@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 using namespace openswmm::twoD;
@@ -288,6 +289,12 @@ struct ExplicitKokkosSurfaceSolverTestAccess {
      * @return Refreshed base timestep times 2^tier divided by the cell CFL interval; values at most one
      *     satisfy this fixture bound.
      */
+    /// Write a non-finite cell momentum into the device state (the finite-range fixture).
+    static void poisonMomentum(ExplicitKokkosSurfaceSolver& s, int i) {
+        auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, s.d_qcx_);
+        h(i) = std::numeric_limits<double>::quiet_NaN();
+        Kokkos::deep_copy(s.d_qcx_, h);
+    }
     static double checkBound(ExplicitKokkosSurfaceSolver& s, int i, double depth) {
         auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, s.d_depth_);
         h(i) = depth;
@@ -1799,6 +1806,34 @@ void sweChecks() {
             }
 }
 /**
+ * @brief A non-finite FULL_SWE state is refused although no kernel reduces over the cells any
+ * more: the cell-writing kernels record it and the next poll raises the finite-range error.
+ *
+ * Advances a wet four-tier FULL_SWE fixture, poisons one cell's device momentum with a NaN and
+ * requires the next advance to throw the error naming a cell of the mesh.
+ */
+void sweRangeRefusal() {
+    auto m = mesh(8, 0, true, true);
+    auto s = state(m, .1);
+    auto o = options(4);
+    o.momentum = Momentum2D::FULL_SWE;
+    gpu::ExplicitKokkosSurfaceSolver kk;
+    kk.initialize(m, s, o);
+    kk.advance(0.0, 0.5);
+    KA::poisonMomentum(kk, 3);
+    std::string message;
+    try {
+        kk.advance(0.5, 1.0);
+    } catch (const std::runtime_error& e) {
+        message = e.what();
+    }
+    const std::string prefix = "FULL_SWE pressure or momentum exceeds finite range at cell ";
+    require(message.rfind(prefix, 0) == 0, "non-finite FULL_SWE state refused");
+    const int cell = std::stoi(message.substr(prefix.size()));
+    require(cell >= 0 && cell < m.n_cells(), "refusal names a cell of the mesh");
+    std::cout << "FULL_SWE range refusal (cell " << cell << ") PASS\n";
+}
+/**
  * @brief Verify external host volume injection reactivates dry CPU/device flow consistently.
  *
  * Advances an initially dry four-tier fixture, injects 1 m3 into cell zero at t=1 s, resynchronizes
@@ -2038,6 +2073,7 @@ int main(int argc, char** argv) {
         nodeExchange();
         externalVolumeResync();
         sweChecks();
+        sweRangeRefusal();
         auto initial = device(std::vector<double>{7., -3., 0.});
         auto live = device(std::vector<double>{11., 5., 2.});
         sk::averageLedger(initial, live);

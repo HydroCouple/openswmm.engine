@@ -292,6 +292,10 @@ private:
     DView d_fmxL_, d_fmxR_, d_fmyL_, d_fmyR_;
     DView d_lpos_, d_slot_nx_, d_slot_ny_, d_bc_conv_;
     IView d_wall_ptr_, d_wall_slot_, d_frontier_;
+    /// Step control written by the cell-writing kernels and read once per macro cycle
+    /// (pollControl): [0] the lowest cell whose FULL_SWE state left the finite range (nt when
+    /// none), [1] nonzero once a wetting front reached the halo's outer ring.
+    IView d_ctrl_;
     // FULL_SWE second order: limited gradients (eta and depth share d_gex_/d_gey_, depth in the
     // second half), per-vertex velocity bounds, CSR arms, slot midpoints, and the state the
     // two-stage step blends with.
@@ -470,6 +474,14 @@ public:
      * positive geometry and exclusive ordered launches. No local fence.
      */
     void lazySourcesDev(double t);
+    /**
+     * @brief Read the step-control packet the cell kernels wrote since the last poll.
+     * @note One small device-to-host read per macro cycle in place of a reduction per firing.
+     * Throws the FULL_SWE finite-range error when a kernel flagged a cell; raises
+     * front_breach_ when the breach flag is set. The breach flag is cleared by the frontier
+     * kernel of the next rebuild; the bad-cell slot is never cleared, since the run ends.
+     */
+    void pollControl();
     /**
      * @brief Settle device receipts/sources and rebuild active halos, CFL tiers and compact
      * lists.

@@ -237,6 +237,20 @@ void zeroFill(const DView& d) {
     }
 }
 
+/**
+ * @brief FULL_SWE finite-range test of one cell state: the face kernel's pressure and kinetic
+ * fluxes must be finite for it (the serial marcher's scan, ExplicitInertialSolver).
+ * @note Evaluated by every kernel that writes a cell, which records the cell in d_ctrl_(0);
+ * pollControl() raises the error once per macro cycle. A failure is therefore reported at most
+ * one cycle after the firing that would have refused it, and names the lowest cell found out of
+ * range by then (plan D3).
+ */
+KOKKOS_INLINE_FUNCTION bool sweOutOfRange(double h, double eta, double qx, double qy, double dry) {
+    return !(h >= 0) || !Kokkos::isfinite(eta) || !Kokkos::isfinite(qx) || !Kokkos::isfinite(qy) ||
+           !Kokkos::isfinite(.5 * swe::kGravity * h * h) ||
+           (h > dry && !Kokkos::isfinite((qx / h) * qx + (qy / h) * qy));
+}
+
 // ---------------------------------------------------------------------------
 // Device twins of the small host-only helpers (bodies copied verbatim from
 // SurfaceFluxCalculator.cpp / NodeCoupling.cpp — bit-identical math).
@@ -623,6 +637,13 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     front_rebuild_ = (opts.front_rebuild < 0) ? swe_ : (opts.front_rebuild != 0);
     front_breach_ = false;
     d_frontier_ = IView("frontier", front_rebuild_ ? nt : 0);
+    d_ctrl_ = IView("ctrl", 2);
+    {
+        Kokkos::View<int*, Kokkos::HostSpace> ctrl0("ctrl_init", 2);
+        ctrl0(0) = nt; // no cell out of range
+        ctrl0(1) = 0;  // no breach
+        Kokkos::deep_copy(d_ctrl_, ctrl0);
+    }
     d_fmxL_ = DView("fmxL", swe_ ? ne : 0);
     d_fmxR_ = DView("fmxR", swe_ ? ne : 0);
     d_fmyL_ = DView("fmyL", swe_ ? ne : 0);
@@ -1263,6 +1284,7 @@ void ExplicitKokkosSurfaceSolver::syncAndRebuild(double t) {
             }
         }
         auto frontier = d_frontier_;
+        auto ctrl = d_ctrl_;
         Kokkos::parallel_for(
             "frontier", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
                 int f = 0;
@@ -1272,6 +1294,8 @@ void ExplicitKokkosSurfaceSolver::syncAndRebuild(double t) {
                         f = active(j) ? 0 : 1;
                     }
                 frontier(i) = f;
+                if (i == 0)
+                    ctrl(1) = 0; // the breach flag starts over with the new outer ring
             });
         front_breach_ = false;
     }
@@ -1488,6 +1512,23 @@ void ExplicitKokkosSurfaceSolver::refreshDt0() {
         Kokkos::Min<double>(fresh));
     if (fresh < dt0_)
         dt0_ = fresh;
+}
+
+void ExplicitKokkosSurfaceSolver::pollControl() {
+    int ctrl[2];
+    if constexpr (kHostResident) {
+        Kokkos::fence();
+        ctrl[0] = d_ctrl_(0);
+        ctrl[1] = d_ctrl_(1);
+    } else {
+        Kokkos::View<int*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>> h(ctrl, 2);
+        Kokkos::deep_copy(h, d_ctrl_);
+    }
+    if (ctrl[0] < mesh_->n_triangles())
+        throw std::runtime_error("FULL_SWE pressure or momentum exceeds finite range at cell " +
+                                 std::to_string(ctrl[0]));
+    if (ctrl[1] != 0)
+        front_breach_ = true;
 }
 
 void ExplicitKokkosSurfaceSolver::collapseToGlobalDt() {
@@ -1807,30 +1848,12 @@ void ExplicitKokkosSurfaceSolver::fireFacesDiffusive(int lo, int hi, double dt_f
 // The arithmetic and its order follow ExplicitInertialSolver::fireFacesSwe.
 void ExplicitKokkosSurfaceSolver::fireFacesSwe(int lo, int hi, double dt_f, bool global_step) {
     const int nt = mesh_->n_triangles();
-    auto active = d_active_;
     auto head = d_head_, depth = d_depth_, vol = d_volume_;
     auto qcx = d_qcx_, qcy = d_qcy_;
     const double dry = opts_->dry_depth;
-    // A finite water proposal can still exceed the pressure/kinetic-flux range
-    // of double precision. Refuse it before booking any face. The lowest
-    // offending active cell is reported, as the serial marcher's scan does.
-    int bad = nt;
-    Kokkos::parallel_reduce(
-        "swe_range", Kokkos::RangePolicy<ExecSpace>(0, nt),
-        KOKKOS_LAMBDA(int i, int& first) {
-            if (!active(i))
-                return;
-            const double h = depth(i), qx = qcx(i), qy = qcy(i);
-            if (!(h >= 0) || !Kokkos::isfinite(head(i)) || !Kokkos::isfinite(qx) ||
-                !Kokkos::isfinite(qy) || !Kokkos::isfinite(.5 * swe::kGravity * h * h) ||
-                (h > dry && !Kokkos::isfinite((qx / h) * qx + (qy / h) * qy)))
-                if (i < first)
-                    first = i;
-        },
-        Kokkos::Min<int>(bad));
-    if (bad < nt)
-        throw std::runtime_error("FULL_SWE pressure or momentum exceeds finite range at cell " +
-                                 std::to_string(bad));
+    // The finite-range check of this state (sweOutOfRange) is written by the kernels that
+    // produced it and read once per macro cycle by pollControl(), not reduced over every cell
+    // before each firing.
 
     if (second_order_)
         computeLimitedGradientsSwe();
@@ -2259,6 +2282,10 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
     const int lo = global_step ? 0 : tier_off_[k];
     const int hi = global_step ? tier_off_[K_] : tier_off_[k + 1];
     auto list = d_cells_compact_;
+    auto ctrl = d_ctrl_;
+    auto frontier = d_frontier_;
+    const bool front = front_rebuild_;
+    const double h_on = h_on_front_;
     auto vol = d_volume_, head = d_head_, depth = d_depth_;
     auto faccL = d_faccL_, faccR = d_faccR_;
     auto ptr = d_cell_ptr_, edge = d_cell_edge_;
@@ -2415,24 +2442,14 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                         qcx(i) = 0.0;
                         qcy(i) = 0.0;
                     }
+                    if (sweOutOfRange(h_new, head(i), qcx(i), qcy(i), dry))
+                        Kokkos::atomic_min(&ctrl(0), i);
                 }
+                // The wetting front reached the halo's outer ring: rebuild next cycle. Read by
+                // pollControl() with the range check, in place of a reduction per firing.
+                if (front && frontier(i) && depth(i) >= h_on)
+                    Kokkos::atomic_store(&ctrl(1), 1);
             });
-        if (front_rebuild_ && !front_breach_) {
-            // The wetting front reached the halo's outer ring: rebuild next cycle.
-            auto frontier = d_frontier_;
-            const double h_on = h_on_front_;
-            int breached = 0;
-            Kokkos::parallel_reduce(
-                "front_breach", Kokkos::RangePolicy<ExecSpace>(lo, hi),
-                KOKKOS_LAMBDA(int idx, int& any) {
-                    const int i = list(idx);
-                    if (frontier(i) && depth(i) >= h_on)
-                        any = 1;
-                },
-                Kokkos::Max<int>(breached));
-            // Max<int> starts from the lowest int, so "no cell" is not zero.
-            front_breach_ = breached > 0;
-        }
     }
     if (k != 0)
         return;
@@ -2586,6 +2603,8 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                     bc_last_dt(kk) = dt_c;
                     if (f == 0.0) {
                         bc_q(kk) = 0.0;
+                        if (swe && sweOutOfRange(depth(i), head(i), qcx(i), qcy(i), dry))
+                            Kokkos::atomic_min(&ctrl(0), i);
                         continue;
                     }
                     // Volume-space clamp; booked flux re-derived from the
@@ -2666,6 +2685,8 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                         qcx(i) += fo * (mxb - cxv(i)) * inv_a;
                         qcy(i) += fo * (myb - cyv(i)) * inv_a;
                     }
+                    if (swe && sweOutOfRange(depth(i), head(i), qcx(i), qcy(i), dry))
+                        Kokkos::atomic_min(&ctrl(0), i);
                 }
             });
     }
@@ -2682,6 +2703,9 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
 // stages (== ExplicitInertialSolver, rk_exchange_stage_).
 void ExplicitKokkosSurfaceSolver::fireExchange(double dt_c, int pass) {
     auto vol = d_volume_, head = d_head_, depth = d_depth_;
+    auto qcx = d_qcx_, qcy = d_qcy_;
+    auto ctrl = d_ctrl_;
+    const bool swe = swe_;
     const bool vfr = (opts_->cell_closure == CellClosure2D::VFR);
     const double dry = opts_->dry_depth;
     const CellClosure cell = closure();
@@ -2874,6 +2898,8 @@ void ExplicitKokkosSurfaceSolver::fireExchange(double dt_c, int pass) {
                     cell.etaDepth(ci, vol(ci), e2, d2);
                     head(ci) = e2;
                     depth(ci) = d2;
+                    if (swe && sweOutOfRange(d2, e2, qcx(ci), qcy(ci), dry))
+                        Kokkos::atomic_min(&ctrl(0), ci);
                 }
             });
     }
@@ -4043,6 +4069,7 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
 
     Kokkos::Profiling::pushRegion("openswmm_2d_advance_march");
     while (t < t_target) {
+        pollControl();
         if (cycles_since_rebuild >= kRebuildEveryCycles ||
             (front_breach_ && cycles_since_rebuild > 0)) {
             syncAndRebuild(t);
@@ -4116,6 +4143,7 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
         t = t_target;           // exact landing — no 1-ulp re-entry
         break;
     }
+    pollControl(); // the last cycle's range check and breach, before anything is published
 
     cycles_since_rebuild_ = cycles_since_rebuild;
     settleAccumulatorsDev();
