@@ -2727,6 +2727,7 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
                                           std::function<void(const std::string&)> warn_cb,
                                           std::vector<double>* runoff,
                                           LegacySpeciesTrailer* species) {
+    tl_last_io_error.clear();
     if (!ctx.reactions.lid_controls.empty()) {
         tl_last_io_error = "LID reaction inventories require a full native engine checkpoint";
         return 1;
@@ -2758,6 +2759,15 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
     const auto incompatible = [](std::string why) {
         tl_last_io_error = std::move(why);
         return 3;
+    };
+    // A section that ends before its records do returns 4, which SWMMEngine
+    // reports as ERROR 335, legacy's error for reading a hot start file
+    // (hotstart.c readDouble at end of file in the runoff section). Legacy's
+    // readFloat does not test for the end of the file, so it runs on from a
+    // routing section cut short; the engine refuses that file too, with a reason.
+    const auto truncated = [&path](const char* what) {
+        tl_last_io_error = std::string("hotstart ") + what + " truncated in '" + path + "'";
+        return 4;
     };
 
     // --- detect version from the file stamp (hotstart_is_valid) ---
@@ -2841,10 +2851,8 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
             runoff->resize(legacy_runoff_size(ctx, nLand));
             file.read(reinterpret_cast<char*>(runoff->data()),
                       static_cast<std::streamsize>(runoff->size() * sizeof(double)));
-            if (!file) {
-                tl_last_io_error = "Hotstart runoff section truncated in '" + path + "'";
-                return 1;
-            }
+            if (!file)
+                return truncated("runoff section");
         }
     }
 
@@ -2883,10 +2891,8 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
             skip_doubles += nd;
         }
         file.seekg(skip_doubles * static_cast<std::streamoff>(sizeof(double)), std::ios::cur);
-        if (!file) {
-            tl_last_io_error = "Hotstart runoff section truncated in '" + path + "'";
-            return 1;
-        }
+        if (!file)
+            return truncated("runoff section");
     } else if (version == 2 && nSub > 0) {
         // fileVersion 2 has no separate runoff section; legacy readRouting()
         // instead reads 2 floats (GW moisture content, water-table elevation)
@@ -2894,10 +2900,8 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
         file.seekg(static_cast<std::streamoff>(nSub) * 2 *
                        static_cast<std::streamoff>(sizeof(float)),
                    std::ios::cur);
-        if (!file) {
-            tl_last_io_error = "Hotstart v2 groundwater block truncated in '" + path + "'";
-            return 1;
-        }
+        if (!file)
+            return truncated("v2 groundwater block");
     }
 
     auto& nodes = ctx.nodes;
@@ -2909,22 +2913,22 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
         const auto ui = static_cast<std::size_t>(i);
         float depth = 0.0f, lat = 0.0f;
         if (!read_pod(file, depth))
-            return 1;
+            return truncated("node records");
         if (!read_pod(file, lat))
-            return 1;
+            return truncated("node records");
         nodes.depth[ui] = static_cast<double>(depth);
         nodes.lat_flow[ui] = static_cast<double>(lat);
         if (version >= 4 && nodes.type[ui] == NodeType::STORAGE) {
             float hrt = 0.0f;
             if (!read_pod(file, hrt))
-                return 1;
+                return truncated("node records");
             if (ui < nodes.hrt.size())
                 nodes.hrt[ui] = static_cast<double>(hrt);
         }
         for (int j = 0; j < nPollut; ++j) {
             float q = 0.0f;
             if (!read_pod(file, q))
-                return 1;
+                return truncated("node records");
             const auto qi = ui * static_cast<std::size_t>(nPollut) + j;
             nodes.conc[qi] = nodes.conc_old[qi] = static_cast<double>(q);
         }
@@ -2932,7 +2936,7 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
             for (int j = 0; j < nPollut; ++j) {
                 float q = 0.0f;
                 if (!read_pod(file, q))
-                    return 1;
+                    return truncated("node records");
             }
     }
 
@@ -2941,11 +2945,11 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
         const auto ui = static_cast<std::size_t>(i);
         float flow = 0.0f, depth = 0.0f, setting = 0.0f;
         if (!read_pod(file, flow))
-            return 1;
+            return truncated("link records");
         if (!read_pod(file, depth))
-            return 1;
+            return truncated("link records");
         if (!read_pod(file, setting))
-            return 1;
+            return truncated("link records");
         links.flow[ui] = static_cast<double>(flow);
         links.depth[ui] = static_cast<double>(depth);
         links.setting[ui] = static_cast<double>(setting);
@@ -2953,7 +2957,7 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
         for (int j = 0; j < nPollut; ++j) {
             float q = 0.0f;
             if (!read_pod(file, q))
-                return 1;
+                return truncated("link records");
             const auto qi = ui * static_cast<std::size_t>(nPollut) + j;
             links.conc[qi] = links.conc_old[qi] = static_cast<double>(q);
         }
@@ -3035,7 +3039,6 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
         }
     }
 
-    (void)flowUnits;
     (void)nLand;
     (void)warn_cb;
     tl_last_io_error.clear();

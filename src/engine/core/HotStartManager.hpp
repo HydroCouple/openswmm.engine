@@ -555,7 +555,8 @@ public:
      *                section is skipped with a warning.
      * @returns 0 on success; 3 when the file is not a SWMM5 hot start file, its
      *          header is cut short, or its object counts or flow units differ
-     *          from the model's (legacy ERROR 333); another non-zero code
+     *          from the model's (legacy ERROR 333); 4 when a section ends
+     *          before its records do (legacy ERROR 335); another non-zero code
      *          otherwise. The description is in last_io_error().
      * @param[out] species Optional trailer destination for deferred surface-species application; NULL discards it.
      * @note Parsing applies records incrementally; later failure does not roll back earlier context mutations.

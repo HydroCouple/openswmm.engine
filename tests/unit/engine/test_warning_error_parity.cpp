@@ -579,6 +579,69 @@ TEST(WarningErrorParity, IncompatibleHotstartIsError333) {
     }
 }
 
+// #219 follow-up. A USE HOTSTART file that ends inside its records is refused
+// as ERROR 335, legacy's error for reading a hot start file, with the section
+// that was cut short. Legacy reports it for a runoff section cut short
+// (hotstart.c readDouble); its readFloat never tests for the end of the file,
+// so it runs on from routing records cut short, where the engine refuses the
+// file. The engine refused all three, but node and link records cut short
+// were reported with no reason at all. The cut files are made here from the
+// legacy-written fixtures: header 39 bytes, then for subcatchments.hsf a
+// runoff section of 80, and node records of 16 and link records of 12.
+TEST(WarningErrorParity, TruncatedHotstartIsError335) {
+    struct Case {
+        const char* name;
+        const char* deck; ///< hotstart_compat/ deck that uses the cut file
+        const char* source;
+        std::size_t keep; ///< bytes of the source file kept
+        const char* reason;
+    };
+    const Case cases[] = {
+        {"cut_runoff", "sources/subcatchments.inp", "subcatchments.hsf", 80,
+         "hotstart runoff section truncated in"},
+        {"cut_nodes", "model.inp", "matching.hsf", 50, "hotstart node records truncated in"},
+        {"cut_links", "model.inp", "matching.hsf", 60, "hotstart link records truncated in"},
+    };
+    const std::filesystem::path out = "hotstart_compat_out";
+    std::filesystem::create_directories(out);
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        std::string bytes, deck;
+        {
+            std::ifstream f(std::filesystem::path("hotstart_compat") / c.source, std::ios::binary);
+            ASSERT_TRUE(f.is_open());
+            std::stringstream ss;
+            ss << f.rdbuf();
+            bytes = ss.str();
+        }
+        ASSERT_LT(c.keep, bytes.size());
+        const auto hsf = std::filesystem::absolute(out) / (std::string(c.name) + ".hsf");
+        std::ofstream(hsf, std::ios::binary)
+            .write(bytes.data(), static_cast<std::streamsize>(c.keep));
+        {
+            std::ifstream f(std::filesystem::path("hotstart_compat") / c.deck);
+            ASSERT_TRUE(f.is_open());
+            std::stringstream ss;
+            ss << f.rdbuf();
+            deck = ss.str();
+        }
+        // The source decks SAVE their hot start file; this run USEs the cut one.
+        // The match starts a line: model.inp names SAVE HOTSTART in a comment.
+        const std::string use = "USE HOTSTART \"" + hsf.generic_string() + "\"";
+        if (const auto at = deck.find("\nSAVE HOTSTART"); at != std::string::npos)
+            deck.replace(at + 1, deck.find('\n', at + 1) - at - 1, use);
+        else
+            deck += "\n[FILES]\n" + use + "\n";
+        const auto inp = out / (std::string(c.name) + ".inp");
+        std::ofstream(inp) << deck;
+        std::string rpt_text;
+        open_model(inp.string(), (out / (std::string(c.name) + ".rpt")).string(), rpt_text);
+        EXPECT_TRUE(contains(rpt_text, "ERROR 335: error in reading from hot start interface file"))
+            << rpt_text;
+        EXPECT_TRUE(contains(rpt_text, c.reason)) << rpt_text;
+    }
+}
+
 // Issue #36 (USEPA #104). Legacy removes an inlet whose design its conduit's
 // shape cannot host, with WARNING 12 (inlet_validate). The engine printed the
 // warning as "ERROR 635", and the usage stayed behind in the Street Inlet

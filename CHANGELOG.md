@@ -23,6 +23,13 @@ retroactive.
 
 ## [Unreleased]
 
+- **A `USE HOTSTART` file that ends inside its records is reported as ERROR 335, with the section that was cut
+  short.** Legacy and EPA SWMM 5.2.4 report `ERROR 335: error in reading from hot start interface file` for a
+  runoff section cut short; the engine refused such a file without a code. Node or link records cut short were
+  refused with no reason at all, or with the reason left over from an earlier read on the same thread. Legacy
+  runs on from those (its float reader never tests for the end of the file); the engine still refuses them, now
+  as ERROR 335 with e.g. `(USE HOTSTART: hotstart node records truncated in '<file>')`. Gate
+  `WarningErrorParity.TruncatedHotstartIsError335`. (#219 follow-up)
 - **A `USE HOTSTART` file that does not fit the model is reported as ERROR 333, as legacy and EPA SWMM 5.2.4
   report it.** The report used to give the mismatch without an error code, so tools that scan it for `ERROR` lines
   saw a run stop for no stated reason. A file that is not a SWMM5 hot start file, whose header is cut short, or

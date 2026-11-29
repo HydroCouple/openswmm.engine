@@ -1844,12 +1844,14 @@ int SWMMEngine::initialize() noexcept {
         }
         if (rc != 0) {
             // A legacy file whose header the model cannot use is legacy's
-            // ERROR 333 (hotstart.c initializeFromHotstartFile), in the report
-            // as well as through the API; the reader's reason follows it.
+            // ERROR 333 (hotstart.c initializeFromHotstartFile), and one whose
+            // records end early is ERROR 335 (readDouble), in the report as
+            // well as through the API; the reader's reason follows the code.
             const std::string why = HotStartManager::last_io_error();
-            const std::string msg =
-                rc == 3 ? format_error(ERR_HOTSTART_COMPAT, "", "(USE HOTSTART: " + why + ")")
-                        : "USE HOTSTART: " + why;
+            const std::string detail = "(USE HOTSTART: " + why + ")";
+            const std::string msg = rc == 3   ? format_error(ERR_HOTSTART_COMPAT, "", detail)
+                                    : rc == 4 ? format_error(ERR_HOTSTART_READ, "", detail)
+                                              : "USE HOTSTART: " + why;
             set_error(CFFI_ERR_HOTSTART, msg.c_str());
             return CFFI_ERR_HOTSTART;
         }
