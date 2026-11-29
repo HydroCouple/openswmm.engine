@@ -193,6 +193,7 @@ void devRefresh(const DView& d, const std::vector<double>& v) {
     if constexpr (kHostResident) {
         if (!v.empty())
             std::memcpy(d.data(), v.data(), v.size() * sizeof(double));
+        kperf::count_direct(kperf::Direct::ToDevice, v.size() * sizeof(double));
         return;
     }
     Kokkos::View<const double*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>> h(
@@ -215,6 +216,7 @@ void hostRefresh(std::vector<double>& v, const DView& d) {
     if constexpr (kHostResident) {
         if (!v.empty())
             std::memcpy(v.data(), d.data(), v.size() * sizeof(double));
+        kperf::count_direct(kperf::Direct::ToHost, v.size() * sizeof(double));
         return;
     }
     Kokkos::View<double*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>> h(v.data(),
@@ -227,10 +229,12 @@ void hostRefresh(std::vector<double>& v, const DView& d) {
  * @param[in] d Writable view; on a host-resident space a plain fill, otherwise deep_copy(d, 0).
  */
 void zeroFill(const DView& d) {
-    if constexpr (kHostResident)
+    if constexpr (kHostResident) {
         std::fill_n(d.data(), d.extent(0), 0.0);
-    else
+        kperf::count_direct(kperf::Direct::Fill, d.extent(0) * sizeof(double));
+    } else {
         Kokkos::deep_copy(d, 0.0);
+    }
 }
 
 // ---------------------------------------------------------------------------

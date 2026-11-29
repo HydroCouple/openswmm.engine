@@ -88,6 +88,10 @@ struct Counters {
     long n_deep_copy = 0;
     unsigned long long bytes_h2d = 0, bytes_d2h = 0, bytes_same = 0;
     unsigned long long bytes_fill = 0; ///< scalar fills of a view: no host array crosses
+    /// Direct copies and fills on a host-resident space (devRefresh, hostRefresh, zeroFill):
+    /// a memcpy or fill_n that never reaches the deep_copy callback above.
+    long n_direct = 0;
+    unsigned long long bytes_direct_h2d = 0, bytes_direct_d2h = 0, bytes_direct_fill = 0;
     std::vector<KernelEntry> kernels;  ///< indexed by kernel id
     std::map<std::string, std::uint64_t> label_id;
 };
@@ -316,6 +320,30 @@ inline void count_advance() {
         ++g.n_advance;
 }
 
+/// Which way a direct (non-Kokkos) copy moved bytes, for count_direct().
+enum class Direct { ToDevice, ToHost, Fill };
+
+/**
+ * @brief Count one direct copy or fill of a host-resident device view.
+ * @param[in] kind Host-to-device refresh, device-to-host refresh or a scalar fill.
+ * @param[in] bytes Bytes moved or filled.
+ * @post No-op without an active Scope or with profiling off; otherwise increments the direct
+ * count and the matching byte total. These paths bypass Kokkos::deep_copy, so the deep_copy
+ * callback never sees them.
+ */
+inline void count_direct(Direct kind, std::size_t bytes) {
+    if (!active || !perf::enabled())
+        return;
+    auto& g = *active;
+    ++g.n_direct;
+    if (kind == Direct::ToDevice)
+        g.bytes_direct_h2d += bytes;
+    else if (kind == Direct::ToHost)
+        g.bytes_direct_d2h += bytes;
+    else
+        g.bytes_direct_fill += bytes;
+}
+
 /**
  * @brief One [PERF-2D-KOKKOS] summary line plus one line per kernel label, sorted by host-side
  * dispatch wall descending. Same key=value contract as [PERF-FV] / [PERF-LOAD]; tests/benchmarks
@@ -341,6 +369,16 @@ inline void dump() {
                  g.n_advance, g.n_launch, g.n_launch / adv, g.n_fence, g.sec_fence, g.n_deep_copy,
                  g.bytes_h2d, g.bytes_d2h, g.bytes_same, g.bytes_fill, g.bytes_h2d / adv,
                  g.bytes_d2h / adv);
+    // Host-resident backends copy outside Kokkos; the two lines together are every byte that
+    // crossed between the host arrays and the solver's views.
+    std::fprintf(stderr,
+                 "[PERF-2D-KOKKOS-DIRECT] direct_copies=%ld direct_h2d_bytes=%llu "
+                 "direct_d2h_bytes=%llu direct_fill_bytes=%llu direct_copies_per_advance=%.1f "
+                 "direct_h2d_bytes_per_advance=%.0f direct_d2h_bytes_per_advance=%.0f "
+                 "crossing_bytes_per_advance=%.0f\n",
+                 g.n_direct, g.bytes_direct_h2d, g.bytes_direct_d2h, g.bytes_direct_fill,
+                 g.n_direct / adv, g.bytes_direct_h2d / adv, g.bytes_direct_d2h / adv,
+                 (g.bytes_h2d + g.bytes_d2h + g.bytes_direct_h2d + g.bytes_direct_d2h) / adv);
     std::vector<const KernelEntry*> order;
     order.reserve(g.kernels.size());
     for (const auto& k : g.kernels)
