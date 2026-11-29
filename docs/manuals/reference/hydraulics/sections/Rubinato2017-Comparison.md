@@ -11,7 +11,7 @@ The synthetic forcing is not a replay of the measured transient events.
 ## Report, data and runnable models
 
 - [Illustrated five-page comparison report](rubinato2017_review.pdf)
-- [Experimental/simulated plots and animated T9 viewer](rubinato2017_results.html)
+- [Experimental/simulated plots and animated T9 viewer](https://www.hydrocouple.org/openswmm.engine/rubinato2017_results.html)
 - [Printable four-figure review supplement](rubinato2017_visual_supplement.pdf)
 - [PNG/SVG figures, offline viewer and plotted data](rubinato2017_visuals.zip)
 - [All 36 measured rows and both full-engine comparisons](rubinato2017_steady_comparison.csv)
@@ -342,7 +342,7 @@ present depth-averaged coupling description.
 The three maps use actual saved cell depths and a common 0–25 mm colour
 scale. The orange ring marks the manhole. Constant surface inflow continues,
 so the plotted surface water includes both inflow and surcharge. The
-[interactive viewer](rubinato2017_results.html) plays all 60 saved frames
+[interactive viewer](https://www.hydrocouple.org/openswmm.engine/rubinato2017_results.html) plays all 60 saved frames
 with a synchronised hydrograph cursor and gross spill/drainback totals.
 It also allows the steady comparison to be inspected by regime. It works
 offline and can export its plotted data. Saved depths are spaced 10 s apart;
