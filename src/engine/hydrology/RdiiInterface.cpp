@@ -285,7 +285,6 @@ int RdiiInterfaceFile::openForWrite(const std::string& path, int rdii_step,
     binary_ = true;
     rdii_step_ = (rdii_step > 0) ? rdii_step : 300;
     node_idx_ = node_idx;
-    flows_.assign(node_idx_.size(), 0.0f);
 
     std::fwrite(RDII_FILE_STAMP, sizeof(char), std::strlen(RDII_FILE_STAMP), fp_);
     const std::int32_t step = static_cast<std::int32_t>(rdii_step_);
@@ -298,19 +297,15 @@ int RdiiInterfaceFile::openForWrite(const std::string& path, int rdii_step,
 }
 
 // ============================================================================
-// saveFlows — legacy saveRdiiFlows(): date (float64) + flows (float32 × N)
+// saveRecord — legacy saveRdiiFlows(): date (float64) + flows (float32 × N)
 // ============================================================================
 
-void RdiiInterfaceFile::saveFlows(double current_date, const std::vector<double>& node_flows) {
+void RdiiInterfaceFile::saveRecord(double tick_date, const float* flows) {
     if (!fp_ || !writing_)
         return;
 
-    for (std::size_t i = 0; i < node_idx_.size(); ++i) {
-        const auto j = static_cast<std::size_t>(node_idx_[i]);
-        flows_[i] = (j < node_flows.size()) ? static_cast<float>(node_flows[j]) : 0.0f;
-    }
-    std::fwrite(&current_date, sizeof(double), 1, fp_);
-    std::fwrite(flows_.data(), sizeof(float), flows_.size(), fp_);
+    std::fwrite(&tick_date, sizeof(double), 1, fp_);
+    std::fwrite(flows, sizeof(float), node_idx_.size(), fp_);
 }
 
 // ============================================================================

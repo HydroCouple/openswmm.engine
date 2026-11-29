@@ -47,6 +47,10 @@ namespace openswmm {
 
 struct SimulationContext;
 
+namespace rdii_iface {
+class RdiiInterfaceFile;
+}
+
 namespace rdii {
 
 struct UnitHydParams {
@@ -265,6 +269,13 @@ public:
      * serialize access and copy before retaining a snapshot. */
     const std::vector<double>& nodeFlows() const { return node_rdii_flow_; }
 
+    /** @brief Mirror every generated strict-grid row into a `[FILES] SAVE RDII` interface
+     * file, as legacy saveRdiiFlows() does inside the createRdiiFile() loop.
+     * @param file Writer opened by the caller with rdiiNodeList() as its node order, or
+     * nullptr to stop. Not owned and not reset by init(); the caller clears it before
+     * closing the writer. Ticks with every node below 0.0001 cfs write nothing. */
+    void setSaveFile(rdii_iface::RdiiInterfaceFile* file) { save_file_ = file; }
+
     /** @brief Copy sorted unique node indices currently stored in group assignment vectors.
      * @return Independent sorted vector, including negative invalid indices if present.
      * Uses the vectors rather than group count, so init with no new assignments can
@@ -298,6 +309,7 @@ private:
     double next_tick_ = 0.0;        ///< Next un-emitted tick (elapsed sec)
     std::vector<int> grid_node_;    ///< Column → node index (sorted unique)
     std::vector<float> grid_flows_; ///< Emitted rows × grid_node_.size(), REAL4
+    rdii_iface::RdiiInterfaceFile* save_file_ = nullptr; ///< [FILES] SAVE RDII sink, not owned
 
     /** @brief Consume queued rain chunks and append one generated strict-grid row.
      * @param[in,out] ctx Compatible model/units/start date/current climate and ft3 RDII
@@ -307,7 +319,8 @@ private:
      * stamp IA with chunk month and ring with tick month, then convolve triangular
      * ordinates at mid-chunk lags. Converts project rainfall/land area to cfs, sums per
      * node, zeroes q<0.0001 cfs and stores float32. Produced ft3 uses thresholded unrounded
-     * q*grid_step, including final tick. Requires prevalidated in-range node assignments,
+     * q*grid_step, including final tick. A row with any flow is also written to the
+     * save file when one is set. Requires prevalidated in-range node assignments,
      * positive steps and aligned arrays. Does not update next_tick_ itself or route flows;
      * partial queues/ledgers/grid can remain after failure. */
     void emitTick(SimulationContext& ctx, double T);

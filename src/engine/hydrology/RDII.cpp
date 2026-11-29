@@ -25,6 +25,7 @@
  */
 
 #include "RDII.hpp"
+#include "RdiiInterface.hpp"
 #include "../core/SimulationContext.hpp"
 #include "../core/Constants.hpp"
 #include "../core/UnitConversion.hpp"
@@ -727,6 +728,8 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
 
     // Threshold + float32 quantization per node (legacy getNodeRdii writes
     // REAL4 records; ZERO_RDII zeroes trace flows) and append the grid row.
+    const std::size_t row_start = grid_flows_.size();
+    bool has_rdii = false; // legacy getNodeRdii() return value
     for (std::size_t col = 0; col < grid_node_.size(); ++col) {
         auto un = static_cast<std::size_t>(grid_node_[col]);
         double q = (un < node_rdii_flow_.size()) ? node_rdii_flow_[un] : 0.0;
@@ -734,12 +737,19 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
             q = 0.0;
         // Legacy TotalRdiiVol uses the unrounded generated flow, including
         // the final driver tick; routed volume uses the float32 interface.
-        if (q > 0.0)
+        if (q > 0.0) {
             ctx.mass_balance.rdii_produced += q * grid_step_;
+            has_rdii = true;
+        }
         float qf = static_cast<float>(q);
         node_rdii_flow_[un] = static_cast<double>(qf);
         grid_flows_.push_back(qf);
     }
+
+    // [FILES] SAVE RDII — legacy saveRdiiFlows(): one record per tick with
+    // RDII, dated at the tick (currentDate) with this tick's REAL4 flows.
+    if (save_file_ && has_rdii)
+        save_file_->saveRecord(tick_date, grid_flows_.data() + row_start);
 }
 
 // ---------------------------------------------------------------------------

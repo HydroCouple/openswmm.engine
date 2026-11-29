@@ -46,8 +46,12 @@
 #include <openswmm/engine/openswmm_output.h>
 
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -89,16 +93,12 @@ std::string errors(SWMM_Engine e) {
     return s;
 }
 
-} // namespace
-
-TEST(RdiiCursorParity, TwoChunksOnEveryThirdTickAfterDay8192) {
-    fs::create_directories(kOut);
-    const fs::path rpt = kOut / "model.rpt", out = kOut / "model.out";
-
+/// Run `inp` to completion through the C API, writing `rpt` and `out`.
+void runDeck(const fs::path& inp, const fs::path& rpt, const fs::path& out) {
     SWMM_Engine e = swmm_engine_create();
     ASSERT_NE(e, nullptr);
-    ASSERT_EQ(swmm_engine_open(e, kDeck.string().c_str(), rpt.string().c_str(),
-                               out.string().c_str(), nullptr),
+    ASSERT_EQ(swmm_engine_open(e, inp.string().c_str(), rpt.string().c_str(), out.string().c_str(),
+                               nullptr),
               SWMM_OK)
         << errors(e);
     ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK) << errors(e);
@@ -112,6 +112,16 @@ TEST(RdiiCursorParity, TwoChunksOnEveryThirdTickAfterDay8192) {
     ASSERT_EQ(swmm_engine_report(e), SWMM_OK) << errors(e);
     swmm_engine_close(e);
     swmm_engine_destroy(e);
+}
+
+} // namespace
+
+TEST(RdiiCursorParity, TwoChunksOnEveryThirdTickAfterDay8192) {
+    fs::create_directories(kOut);
+    const fs::path rpt = kOut / "model.rpt", out = kOut / "model.out";
+    runDeck(kDeck, rpt, out);
+    if (HasFatalFailure())
+        return;
 
     SWMM_Output o = swmm_output_open(out.string().c_str());
     ASSERT_NE(o, nullptr);
@@ -143,4 +153,72 @@ TEST(RdiiCursorParity, TwoChunksOnEveryThirdTickAfterDay8192) {
             << "1970-10-05 " << pin.hour << ":" << pin.minute << " " << pin.note;
     }
     swmm_output_close(o);
+}
+
+// Legacy createRdiiFile() saves one record per RdiiStep tick with RDII at or
+// above 0.0001 cfs: the tick's date (currentDate) and the flows generated on
+// that tick (saveRdiiFlows). Before the fix the engine wrote one record per
+// runoff substep, dated at the substep's start, carrying the newest tick's
+// flows: 6-hour gaps in dry weather, zero-flow records, and every wet-weather
+// record labeled one tick early.
+TEST(RdiiCursorParity, SaveRdiiFileMatchesLegacyRecords) {
+    fs::create_directories(kOut);
+    const fs::path deck = kOut / "model_save_rdii.inp", rdii = kOut / "model.rdii";
+    {
+        std::ifstream in(kDeck);
+        std::ofstream o(deck);
+        o << in.rdbuf() << "\n[FILES]\nSAVE RDII \"" << rdii.generic_string() << "\"\n";
+    }
+    runDeck(deck, kOut / "model_save_rdii.rpt", kOut / "model_save_rdii.out");
+    if (HasFatalFailure())
+        return;
+
+    // Legacy's records (tests/verification/issue220_2026-11-29/rdii_file_to_csv.py
+    // dumped them from its interface file with exact round-trip precision).
+    std::vector<std::pair<double, float>> expected;
+    {
+        std::ifstream csv(kDeck.parent_path() / "legacy_rdii_records.csv");
+        ASSERT_TRUE(csv.is_open());
+        std::string line;
+        while (std::getline(csv, line)) {
+            if (line.empty() || line[0] == ';' || line.rfind("date,", 0) == 0)
+                continue;
+            const std::size_t comma = line.find(',');
+            ASSERT_NE(comma, std::string::npos) << line;
+            expected.emplace_back(std::strtod(line.c_str(), nullptr),
+                                  std::strtof(line.c_str() + comma + 1, nullptr));
+        }
+    }
+    ASSERT_EQ(expected.size(), 208u);
+
+    // The engine's file: legacy openNewRdiiFile()/saveRdiiFlows() layout.
+    std::ifstream f(rdii, std::ios::binary);
+    ASSERT_TRUE(f.is_open()) << rdii;
+    char stamp[10];
+    f.read(stamp, sizeof stamp);
+    ASSERT_EQ(std::string(stamp, sizeof stamp), "SWMM5-RDII");
+    std::int32_t step = 0, n_nodes = 0, node_index = -1;
+    f.read(reinterpret_cast<char*>(&step), sizeof step);
+    f.read(reinterpret_cast<char*>(&n_nodes), sizeof n_nodes);
+    ASSERT_EQ(step, 900);
+    ASSERT_EQ(n_nodes, 1);
+    f.read(reinterpret_cast<char*>(&node_index), sizeof node_index);
+    EXPECT_EQ(node_index, 0) << "Sewer is the deck's first node";
+
+    std::vector<std::pair<double, float>> records;
+    for (;;) {
+        double date = 0.0;
+        float flow = 0.0f;
+        f.read(reinterpret_cast<char*>(&date), sizeof date);
+        f.read(reinterpret_cast<char*>(&flow), sizeof flow);
+        if (!f)
+            break;
+        records.emplace_back(date, flow);
+    }
+    ASSERT_EQ(records.size(), expected.size())
+        << "one record per 900-s tick with RDII, 1970-10-03 20:15 .. 1970-10-06 00:00";
+    for (std::size_t i = 0; i < records.size(); ++i) {
+        EXPECT_EQ(records[i].first, expected[i].first) << "record " << i << " date";
+        EXPECT_FLOAT_EQ(records[i].second, expected[i].second) << "record " << i << " flow";
+    }
 }

@@ -2256,6 +2256,8 @@ int SWMMEngine::start(int save_results) noexcept {
             }
             // rc == -2: model has no RDII inflows — nothing to save;
             // legacy leaves the slot inert in that case too.
+            if (rc == 0)
+                rdii_.setSaveFile(&rdii_iface_file_); // records written per RDII tick
         }
     }
 
@@ -3591,11 +3593,6 @@ void SWMMEngine::stepRunoff(double dt_routing) {
                 // (legacy rdii_openRdii() skips createRdiiFile()).
             } else {
                 rdii_.advance(ctx_, new_runoff_time_);
-                // [FILES] SAVE RDII: export the freshly computed flows
-                // (legacy saveRdiiFlows(): date + per-node cfs).
-                if (rdii_iface_file_.isOpen() && rdii_iface_file_.isWriting()) {
-                    rdii_iface_file_.saveFlows(abs_time, rdii_.nodeFlows());
-                }
             }
         }
 
@@ -10393,6 +10390,7 @@ int SWMMEngine::close() noexcept {
     iface_.closeFiles();
 
     // Close the RDII interface file (no-op if never opened)
+    rdii_.setSaveFile(nullptr);
     rdii_iface_file_.close();
 
     // Phase 1b: close the runoff interface file (no-op if never opened).
