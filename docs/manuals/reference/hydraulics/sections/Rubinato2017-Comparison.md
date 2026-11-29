@@ -351,9 +351,11 @@ maximum is 24.803 mm. No measured transient hydrograph is implied.
 
 ## Interpretation limits and further qualification
 
-The law-only check scales the root regularisation head to 0.02/6 m, while
-the routed model retains 0.02 m, inside the rig's millimetre-scale head
-range. Wet-stencil head sampling is not the paper's average over all cells
+The law-only check scales the root regularization head to 0.02/6 m. Since
+27 November the routed test decks set the same head with
+`[2D_NODE_COUPLING] H_EPS=0.0033333`; the 21 October archive and the
+downloadable examples keep the 0.02 m default, inside the rig's
+millimeter-scale head range. Wet-stencil head sampling is not the paper's average over all cells
 inside the opening. The nearest-centroid surface probe is displaced from
 the exact transducer location, and treating the remote pipe pressure as
 manhole head omits local losses. These are modelling limitations, not
