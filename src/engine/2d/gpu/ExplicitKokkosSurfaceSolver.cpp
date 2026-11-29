@@ -2375,6 +2375,11 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
         Kokkos::parallel_for(
             "fireCells", Kokkos::RangePolicy<ExecSpace>(lo, hi), KOKKOS_LAMBDA(int idx) {
                 const int i = list(idx);
+                // The state the faces of this substep read, as the pre-firing scan examined it:
+                // a non-finite momentum makes a NaN face flux, and the landing below would turn
+                // that into an emptied cell with zero momentum, which no writer's check sees.
+                if (swe && sweOutOfRange(depth(i), head(i), qcx(i), qcy(i), dry))
+                    Kokkos::atomic_min(&ctrl(0), i);
                 // FULL_SWE keeps the wall flux at the same beginning state as
                 // the interior faces.
                 const double wall_h0 = swe ? depth(i) : 0.0;
