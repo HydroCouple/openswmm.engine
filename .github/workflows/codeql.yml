@@ -5,7 +5,7 @@ permissions:
 
 on:
   push:
-    branches: [main]                         # drop develop — covered by PR
+    branches: [main, swmm6_rel]              # drop develop — covered by PR
     paths: ['src/**', 'include/**', 'python/**', 'CMakeLists.txt', 'vcpkg.json']
   pull_request:
     branches: [main]
@@ -20,7 +20,8 @@ env:
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
-    runs-on: ubuntu-latest
+    # Pinned: on ubuntu-26.04 (GCC 15) CodeQL extracted 0 of 432 C++ files.
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       actions: read
@@ -41,13 +42,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
-
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
-        with:
-          languages: ${{ matrix.language }}
-          build-mode: ${{ matrix.build-mode }}
-          config-file: ./.github/codeql/codeql-config.yml
 
       # ── C/C++ build pipeline (mirrors unit_testing.yml) ────────────────
       - name: Checkout vcpkg
@@ -101,6 +95,17 @@ jobs:
           -DOPENSWMM_BUILD_BENCHMARKS=OFF
           -DOPENSWMM_BUILD_PYTHON=OFF
 
+      # Initialized after Configure so the tracer sees only the project build:
+      # vcpkg compiles its ports during Configure, and tracing that step put
+      # HDF5/SQLite/SUNDIALS sources into the database (paths-ignore does not
+      # filter a traced C/C++ build).
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          config-file: ./.github/codeql/codeql-config.yml
+
       - name: Build
         if: matrix.language == 'c-cpp'
         run: cmake --build build-codeql --config Debug
@@ -108,4 +113,22 @@ jobs:
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v3
         with:
+          category: "/language:${{ matrix.language }}"
+          output: sarif-results
+          upload: failure-only
+
+      # The legacy EPA tree is compiled with the project, so its findings reach
+      # the SARIF despite paths-ignore. They are not acted on (see
+      # codeql-config.yml), so drop them before upload.
+      - name: Drop legacy-tree results
+        run: |
+          for f in sarif-results/*.sarif; do
+            jq '.runs[].results |= map(select((.locations[0].physicalLocation.artifactLocation.uri // "") | startswith("src/legacy/") | not))' "$f" > "$f.tmp"
+            mv "$f.tmp" "$f"
+          done
+
+      - name: Upload SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: sarif-results
           category: "/language:${{ matrix.language }}"
