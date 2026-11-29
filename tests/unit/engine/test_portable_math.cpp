@@ -16,7 +16,7 @@
 
 /**
  * @file      test_portable_math.cpp
- * @brief     The portable exp/expm1/log/log1p/pow: accuracy, special cases, portability.
+ * @brief     The portable exp/expm1/log/log1p/pow/cbrt/hypot: accuracy, special cases, portability.
  *
  * @details Four gates: every reference case (scripts/gen_portable_math_tables.py, 60-digit
  *   decimal) within 1 ulp; the C99 Annex F special values bit for bit against the system
@@ -46,6 +46,7 @@
 #include <vector>
 
 #include "math/PortableMath.hpp"
+#include "math/PortableMathKernels.hpp"
 
 namespace {
 
@@ -114,6 +115,10 @@ double call(const std::string& f, double x, double y) {
         return pm::log(x);
     if (f == "log1p")
         return pm::log1p(x);
+    if (f == "cbrt")
+        return pm::cbrt(x);
+    if (f == "hypot")
+        return pm::hypot(x, y);
     return pm::pow(x, y);
 }
 
@@ -126,6 +131,10 @@ double callStd(const std::string& f, double x, double y) {
         return std::log(x);
     if (f == "log1p")
         return std::log1p(x);
+    if (f == "cbrt")
+        return std::cbrt(x);
+    if (f == "hypot")
+        return std::hypot(x, y);
     return std::pow(x, y);
 }
 
@@ -197,6 +206,16 @@ TEST(PortableMath, ExactValues) {
     EXPECT_EQ(pm::exp(-744.4400719213812), 0x1p-1074); // ln(2^-1074)
     EXPECT_EQ(pm::expm1(-37.5), -1.0);
     EXPECT_EQ(pm::expm1(-40.0), -1.0);
+    EXPECT_EQ(pm::cbrt(8.0), 2.0);
+    EXPECT_EQ(pm::cbrt(-27.0), -3.0);
+    EXPECT_EQ(pm::cbrt(0.125), 0.5);
+    EXPECT_EQ(pm::cbrt(1e-9), 1e-3);
+    EXPECT_EQ(pm::cbrt(1000.0), 10.0);
+    EXPECT_EQ(pm::hypot(3.0, 4.0), 5.0);
+    EXPECT_EQ(pm::hypot(-5.0, 12.0), 13.0);
+    EXPECT_EQ(pm::hypot(0x1p1000, 0x1p1000), 0x1p1000 * std::sqrt(2.0));
+    EXPECT_EQ(pm::hypot(std::numeric_limits<double>::max(), 1.0),
+              std::numeric_limits<double>::max());
 }
 
 TEST(PortableMath, SpecialValuesMatchTheSystemLibm) {
@@ -236,6 +255,19 @@ TEST(PortableMath, SpecialValuesMatchTheSystemLibm) {
             what << "pm::pow(" << x << ", " << y << ")";
             same(pm::pow(x, y), std::pow(x, y), what.str());
         }
+    for (double x : unary) {
+        std::ostringstream what;
+        what << "cbrt(" << x << ")";
+        same(pm::cbrt(x), std::cbrt(x), what.str());
+    }
+    // hypot(±inf, nan) is +inf (Annex F); a nan with anything finite is nan; zeros give +0.
+    const double sides[] = {0.0, -0.0, 1.0, -1.0, inf, -inf, nan, tiny, big, -big, 3.0, -4.0};
+    for (double x : sides)
+        for (double y : sides) {
+            std::ostringstream what;
+            what << "hypot(" << x << ", " << y << ")";
+            same(pm::hypot(x, y), std::hypot(x, y), what.str());
+        }
 }
 
 TEST(PortableMath, RandomArgumentsNearTheSystemLibm) {
@@ -265,6 +297,13 @@ TEST(PortableMath, RandomArgumentsNearTheSystemLibm) {
         else
             check("pow", 1.0 + ((i & 2) ? 1.0 : -1.0) * rng.logUniform(1.0e-15, 1.0e-2),
                   ((i & 4) ? 1.0 : -1.0) * rng.logUniform(1.0, 1.0e10));
+    }
+    // cbrt and hypot from their own stream, so the sweep above keeps its draws.
+    Rng more;
+    more.s = 0xD1B54A32D192ED03ULL;
+    for (int i = 0; i < n; ++i) {
+        check("cbrt", ((i & 1) ? 1.0 : -1.0) * more.logUniform(1.0e-300, 1.0e300), 0.0);
+        check("hypot", more.uniform(-10.0, 10.0), more.logUniform(1.0e-8, 1.0e8));
     }
     for (const auto& [f, w] : worst)
         std::cout << "  " << f << ": max " << w << " ulp from the system libm\n";
@@ -309,4 +348,22 @@ TEST(PortableMath, SameBitsOnEveryPlatform) {
     EXPECT_EQ(h_log, kLog);
     EXPECT_EQ(h_log1p, kLog1p);
     EXPECT_EQ(h_pow, kPow);
+
+    // cbrt and hypot (2026-11-29), from their own stream so the hashes above keep their sweep:
+    // the depths and speeds the 2D surface marcher sees and the whole range.
+    Rng more;
+    more.s = 0x94D049BB133111EBULL;
+    std::uint64_t h_in2 = 0xcbf29ce484222325ULL, h_cbrt = h_in2, h_hypot = h_in2;
+    for (int i = 0; i < 20000; ++i) {
+        const double h = more.logUniform(1.0e-12, 1.0e2), w = more.logUniform(1.0e-300, 1.0e300),
+                     u = more.uniform(-10.0, 10.0), v = more.logUniform(1.0e-8, 1.0e8);
+        h_in2 = fnv(fnv(fnv(fnv(h_in2, h), w), u), v);
+        h_cbrt = fnv(fnv(h_cbrt, pm::cbrt(h)), pm::cbrt(-w));
+        h_hypot = fnv(h_hypot, pm::hypot(u, v));
+    }
+    std::cout << std::hex << "  hashes: inputs2 " << h_in2 << " cbrt " << h_cbrt << " hypot "
+              << h_hypot << std::dec << "\n";
+    EXPECT_EQ(h_in2, std::uint64_t(PORTABLE_MATH_HASH_INPUTS2));
+    EXPECT_EQ(h_cbrt, std::uint64_t(PORTABLE_MATH_HASH_CBRT));
+    EXPECT_EQ(h_hypot, std::uint64_t(PORTABLE_MATH_HASH_HYPOT));
 }
