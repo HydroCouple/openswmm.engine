@@ -50,12 +50,14 @@
 #ifdef OPENSWMM_ENABLE_METAL_FACES
 #include "../../../2d/gpu/metal/FaceClient.hpp"
 #endif
+#include <algorithm>
 #include <cfloat>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <string>
 
@@ -84,15 +86,31 @@ template <class T> DevView<T> alloc(const char* name, int n) {
                       static_cast<std::size_t>(n > 0 ? n : 0));
 }
 
+// On a host-resident execution space (OpenMP, Serial) the marcher's views live in host memory,
+// and Kokkos::deep_copy runs a parallel kernel and a fence for what is a memcpy: up to 65 of them
+// per routing step (plan N1; the surface plugin made the same change in df3be04f). Copy and
+// fill directly there; a real device space keeps deep_copy.
+constexpr bool kHostResident = Kokkos::SpaceAccessibility<Kokkos::HostSpace, MemSpace>::accessible;
+
 template <class T> void copyIn(const DevView<T>& dev, const T* host) {
     if (dev.extent(0) == 0 || host == nullptr)
         return;
+    if constexpr (kHostResident) {
+        std::memcpy(dev.data(), host, dev.extent(0) * sizeof(T));
+        return;
+    }
     Kokkos::deep_copy(dev, HostConst<T>(host, dev.extent(0)));
 }
 
 template <class T> void copyOut(T* host, const DevView<T>& dev) {
     if (dev.extent(0) == 0 || host == nullptr)
         return;
+    if constexpr (kHostResident) {
+        // The caller's fence (perf stop or the step's end) has completed the kernels that wrote dev.
+        Kokkos::fence();
+        std::memcpy(host, dev.data(), dev.extent(0) * sizeof(T));
+        return;
+    }
     Kokkos::deep_copy(HostMut<T>(host, dev.extent(0)), dev);
 }
 
@@ -106,6 +124,10 @@ template <class T> DevView<T> upload(const char* name, const T* host, int n) {
 template <class T> void fill(const DevView<T>& dev, T value) {
     if (dev.extent(0) == 0)
         return;
+    if constexpr (kHostResident) {
+        std::fill_n(dev.data(), dev.extent(0), value);
+        return;
+    }
     Kokkos::deep_copy(dev, value);
 }
 
