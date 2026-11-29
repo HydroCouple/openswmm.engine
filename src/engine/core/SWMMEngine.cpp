@@ -1843,8 +1843,14 @@ int SWMMEngine::initialize() noexcept {
                 &hotstart_runoff_, &hotstart_species_);
         }
         if (rc != 0) {
-            set_error(CFFI_ERR_HOTSTART,
-                      ("USE HOTSTART: " + HotStartManager::last_io_error()).c_str());
+            // A legacy file whose header the model cannot use is legacy's
+            // ERROR 333 (hotstart.c initializeFromHotstartFile), in the report
+            // as well as through the API; the reader's reason follows it.
+            const std::string why = HotStartManager::last_io_error();
+            const std::string msg =
+                rc == 3 ? format_error(ERR_HOTSTART_COMPAT, "", "(USE HOTSTART: " + why + ")")
+                        : "USE HOTSTART: " + why;
+            set_error(CFFI_ERR_HOTSTART, msg.c_str());
             return CFFI_ERR_HOTSTART;
         }
         hotstart_loaded = !deferred_hotstart;

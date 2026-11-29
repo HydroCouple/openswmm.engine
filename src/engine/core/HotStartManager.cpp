@@ -223,6 +223,11 @@ template <typename T> static bool read_pod(std::istream& is, T& v) {
     return is.good();
 }
 
+/// Legacy's word for a hotstart header's flow-units code, or the code itself if it has none.
+static std::string flowUnitsWord(int32_t code) {
+    return (code >= 0 && code < 6) ? ucf::FlowUnitWords[code] : std::to_string(code);
+}
+
 /**
  * @brief Decode a bounded length-prefixed string and discard its final stored byte.
  *
@@ -2608,6 +2613,12 @@ HotStartFile* HotStartManager::read_legacy(const std::string& path, const Simula
             std::to_string(ctx.n_links()) + " and " + std::to_string(ctx.n_pollutants()) + ".";
         return nullptr;
     }
+    if (flowUnits != static_cast<int32_t>(ctx.options.flow_units)) {
+        tl_last_io_error = "The hotstart file was written in " + flowUnitsWord(flowUnits) +
+                           " flow units; the model uses " +
+                           flowUnitsWord(static_cast<int32_t>(ctx.options.flow_units)) + ".";
+        return nullptr;
+    }
     const double nan = std::numeric_limits<double>::quiet_NaN();
     auto hs = std::make_unique<HotStartFile>();
     hs->legacy_version = version;
@@ -2739,15 +2750,23 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
         return 1;
     }
 
+    // Legacy reports every header problem below as ERROR 333 (hotstart.c
+    // hotstart_is_valid, initializeFromHotstartFile): a stamp it does not
+    // recognize, a header cut short (its counts stay -1, which no model has),
+    // or object counts or flow units other than the model's. They return 3,
+    // which SWMMEngine reports as that error with the reason after it.
+    const auto incompatible = [](std::string why) {
+        tl_last_io_error = std::move(why);
+        return 3;
+    };
+
     // --- detect version from the file stamp (hotstart_is_valid) ---
     // Versions 2-4 use a 15-char stamp "SWMM5-HOTSTART<n>"; version 1 uses the
     // 14-char "SWMM5-HOTSTART".
     char stamp[16] = {};
     file.read(stamp, 15);
-    if (!file) {
-        tl_last_io_error = "Hotstart file '" + path + "' too small for header";
-        return 1;
-    }
+    if (!file)
+        return incompatible("'" + path + "' is too small for a hotstart header");
     int version = 0;
     if (std::memcmp(stamp, "SWMM5-HOTSTART4", 15) == 0)
         version = 4;
@@ -2762,44 +2781,31 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
         file.read(s14, 14);
         if (file && std::memcmp(s14, "SWMM5-HOTSTART", 14) == 0)
             version = 1;
-        else {
-            tl_last_io_error = "'" + path + "' is not a legacy EPA SWMM5 hotstart file";
-            return 2;
-        }
+        else
+            return incompatible("'" + path + "' is not a legacy EPA SWMM5 hotstart file");
     }
 
     // --- header object counts (legacy initializeFromHotstartFile) ---
     int32_t nSub = 0, nLand = 0, nNodes = 0, nLinks = 0, nPollut = 0, flowUnits = 0;
-    if (version >= 2) {
-        if (!read_pod(file, nSub))
-            return 1;
-    } else
+    if ((version >= 2 && !read_pod(file, nSub)) || (version >= 3 && !read_pod(file, nLand)) ||
+        !read_pod(file, nNodes) || !read_pod(file, nLinks) || !read_pod(file, nPollut) ||
+        !read_pod(file, flowUnits))
+        return incompatible("hotstart header truncated in '" + path + "'");
+    if (version < 2)
         nSub = ctx.n_subcatches();
-    if (version >= 3) {
-        if (!read_pod(file, nLand))
-            return 1;
-    }
-    if (!read_pod(file, nNodes))
-        return 1;
-    if (!read_pod(file, nLinks))
-        return 1;
-    if (!read_pod(file, nPollut))
-        return 1;
-    if (!read_pod(file, flowUnits))
-        return 1;
 
-    if (nNodes != ctx.n_nodes() || nLinks != ctx.n_links()) {
-        tl_last_io_error = "Hotstart node/link count mismatch (file " + std::to_string(nNodes) +
-                           "/" + std::to_string(nLinks) + " vs model " +
-                           std::to_string(ctx.n_nodes()) + "/" + std::to_string(ctx.n_links()) +
-                           ")";
-        return 3;
-    }
+    if (nNodes != ctx.n_nodes() || nLinks != ctx.n_links())
+        return incompatible("node/link count mismatch, file " + std::to_string(nNodes) + "/" +
+                            std::to_string(nLinks) + " vs model " + std::to_string(ctx.n_nodes()) +
+                            "/" + std::to_string(ctx.n_links()));
 
-    if (nPollut != ctx.n_pollutants()) {
-        tl_last_io_error = "Hotstart pollutant count mismatch";
-        return 3;
-    }
+    if (nPollut != ctx.n_pollutants())
+        return incompatible("pollutant count mismatch, file " + std::to_string(nPollut) +
+                            " vs model " + std::to_string(ctx.n_pollutants()));
+
+    if (flowUnits != static_cast<int32_t>(ctx.options.flow_units))
+        return incompatible("flow units mismatch, file " + flowUnitsWord(flowUnits) + " vs model " +
+                            flowUnitsWord(static_cast<int32_t>(ctx.options.flow_units)));
 
     // --- runoff (subcatchment) section ---
     // Legacy initializeFromHotstartFile() calls readRunoff() BEFORE readRouting()
@@ -2819,19 +2825,15 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
     // NULL) — the same "model must match the file" assumption legacy
     // readRunoff() itself relies on, since the file records subcatchment state
     // positionally with no per-object type tags.
-    if (nSub != ctx.n_subcatches()) {
-        tl_last_io_error = "Hotstart subcatchment count mismatch (file " + std::to_string(nSub) +
-                           " vs model " + std::to_string(ctx.n_subcatches()) + ")";
-        return 3;
-    }
+    if (nSub != ctx.n_subcatches())
+        return incompatible("subcatchment count mismatch, file " + std::to_string(nSub) +
+                            " vs model " + std::to_string(ctx.n_subcatches()));
 
     // Legacy initializeFromHotstartFile refuses a land-use count that differs
     // from the model's: the runoff section is positional per land use.
-    if (runoff && version >= 3 && nLand != ctx.n_landuses()) {
-        tl_last_io_error = "Hotstart land use count mismatch (file " + std::to_string(nLand) +
-                           " vs model " + std::to_string(ctx.n_landuses()) + ")";
-        return 3;
-    }
+    if (runoff && version >= 3 && nLand != ctx.n_landuses())
+        return incompatible("land use count mismatch, file " + std::to_string(nLand) +
+                            " vs model " + std::to_string(ctx.n_landuses()));
 
     if (runoff) {
         runoff->clear();

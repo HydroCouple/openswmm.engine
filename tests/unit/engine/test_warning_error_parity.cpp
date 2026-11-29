@@ -522,6 +522,63 @@ TEST(WarningErrorParity, UnopenableHotstartIsError331) {
     EXPECT_TRUE(contains(rpt_text, "warnerr_hotstart_missing_no_such_file.hsf")) << rpt_text;
 }
 
+// Issue #219. Legacy refuses a USE HOTSTART file that is not a SWMM5 hot start
+// file, or whose header holds other object counts or flow units than the model,
+// with "ERROR 333: incompatible data found in hot start interface file."
+// (hotstart.c hotstart_is_valid, initializeFromHotstartFile). The engine stopped
+// too, but its report gave the mismatch without an error code, and it ran a file
+// written in other flow units as if it matched. Each file in hotstart_compat/
+// was written by openswmm-legacy with SAVE HOTSTART from the deck of the same
+// name in hotstart_compat/sources/, which differs from hotstart_compat/model.inp
+// in one header field; legacy and EPA SWMM 5.2.4 report ERROR 333 for each of
+// them and accept matching.hsf.
+TEST(WarningErrorParity, IncompatibleHotstartIsError333) {
+    struct Case {
+        const char* file;
+        const char* reason; ///< The engine's detail after the legacy message
+    };
+    const Case cases[] = {
+        {"nodes_links", "node/link count mismatch, file 3/2 vs model 2/1"},
+        {"pollutants", "pollutant count mismatch, file 1 vs model 0"},
+        {"flow_units", "flow units mismatch, file CMS vs model CFS"},
+        {"subcatchments", "subcatchment count mismatch, file 1 vs model 0"},
+        {"land_uses", "land use count mismatch, file 1 vs model 0"},
+        {"not_a_hotstart", "is not a legacy EPA SWMM5 hotstart file"},
+        {"matching", nullptr},
+    };
+    const std::filesystem::path out = "hotstart_compat_out";
+    std::filesystem::create_directories(out);
+    std::string model;
+    {
+        std::ifstream f("hotstart_compat/model.inp");
+        ASSERT_TRUE(f.is_open());
+        std::stringstream ss;
+        ss << f.rdbuf();
+        model = ss.str();
+    }
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.file);
+        const auto hsf =
+            std::filesystem::absolute("hotstart_compat") / (std::string(c.file) + ".hsf");
+        ASSERT_TRUE(std::filesystem::exists(hsf));
+        const auto inp = out / (std::string(c.file) + ".inp");
+        {
+            std::ofstream f(inp);
+            f << model << "\n[FILES]\nUSE HOTSTART \"" << hsf.generic_string() << "\"\n";
+        }
+        std::string rpt_text;
+        open_model(inp.string(), (out / (std::string(c.file) + ".rpt")).string(), rpt_text);
+        if (!c.reason) {
+            EXPECT_FALSE(contains(rpt_text, "ERROR")) << rpt_text;
+            continue;
+        }
+        EXPECT_TRUE(
+            contains(rpt_text, "ERROR 333: incompatible data found in hot start interface file"))
+            << rpt_text;
+        EXPECT_TRUE(contains(rpt_text, c.reason)) << rpt_text;
+    }
+}
+
 // Issue #36 (USEPA #104). Legacy removes an inlet whose design its conduit's
 // shape cannot host, with WARNING 12 (inlet_validate). The engine printed the
 // warning as "ERROR 635", and the usage stayed behind in the Street Inlet

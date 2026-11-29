@@ -23,6 +23,15 @@ retroactive.
 
 ## [Unreleased]
 
+- **A `USE HOTSTART` file that does not fit the model is reported as ERROR 333, as legacy and EPA SWMM 5.2.4
+  report it.** The report used to give the mismatch without an error code, so tools that scan it for `ERROR` lines
+  saw a run stop for no stated reason. A file that is not a SWMM5 hot start file, whose header is cut short, or
+  whose subcatchment, land use, node, link or pollutant counts or flow units differ from the model's now reads
+  `ERROR 333: incompatible data found in hot start interface file`, followed by the reason, e.g.
+  `(USE HOTSTART: node/link count mismatch, file 61/61 vs model 145/143)`. A file written in other flow units
+  used to be applied as if it matched; it is now refused, by `swmm_hotstart_open_legacy()` too. Gate
+  `WarningErrorParity.IncompatibleHotstartIsError333`, on hot start files written by openswmm-legacy for one
+  header field each. (#219)
 - **Results change for every `CLOSURE CLOSED_FORM` mesh aquifer, under both clocks: the
   closed-form column relaxes at the rate of Richards' equation.** The relaxation rate of the
   bulk unsaturated store toward its hydrostatic equilibrium is now the zeroth-moment rate of
