@@ -1,4 +1,5 @@
-"""Compare explicit 1D/2D FV worker selections with the double-precision host plugin."""
+"""Compare explicit 1D/2D FV worker selections, and the single-tier surface window, with the
+double-precision host plugin."""
 import argparse
 import contextlib
 import ctypes as ct
@@ -74,10 +75,12 @@ def network_fields(library, path):
 
 
 def run(args, root, network, surface, *, receipt_trace=False, tiers=1, momentum="FULL_SWE",
-        terrace=False):
+        terrace=False, window=False, refused=None):
     name = f"{network}-{surface}" + ("-trace" if receipt_trace else "")
     if terrace:
         name += f"-terrace-{momentum.lower()}-k{tiers}"
+    if window:
+        name += "-window"
     directory = root / name
     directory.mkdir()
     (directory / "model.inp").write_text(make_model(network, surface, tiers, momentum, terrace))
@@ -89,6 +92,9 @@ def run(args, root, network, surface, *, receipt_trace=False, tiers=1, momentum=
                OPENSWMM_2D_THREADS="2", OMP_PROC_BIND="false")
     if receipt_trace:
         env["OPENSWMM_FV_RECEIPT_TRACE"] = str(directory / "trace.csv")
+    if window:
+        # The whole one-tier advance on the worker (ExplicitKokkosSurfaceSolver advanceWindow).
+        env["OPENSWMM_2D_METAL_WINDOW"] = "1"
     if args.hidden_only:
         env["ACPP_VISIBILITY_MASK"] = "omp"
     result = subprocess.run([args.cli, "model.inp", "model.rpt", "model.out"], cwd=directory,
@@ -103,13 +109,19 @@ def run(args, root, network, surface, *, receipt_trace=False, tiers=1, momentum=
         assert "no Metal GPU available for OpenSWMM face flow" in result.stdout, result.stdout
         assert "face_worker_complete" not in result.stdout, result.stdout
         return
+    if refused:
+        assert 0 < result.returncode < 128, result.stdout
+        assert refused in result.stdout, result.stdout
+        print(directory.name, "refused:", refused)
+        return
     assert result.returncode == 0, result.stdout
-    surface_domain = "local-inertial" if momentum == "LOCAL_INERTIAL" else "surface-fv"
+    surface_domain = ("surface-window" if window else
+                      "local-inertial" if momentum == "LOCAL_INERTIAL" else "surface-fv")
     expected = {domain for domain, token in (("network-fv", network), (surface_domain, surface))
                 if token == "METAL"}
     started = re.findall(r"face_operator=(\S+) queue_device=(.+?) domain=(\S+)", result.stdout)
-    completed = re.findall(r"face_worker_complete sweeps=([1-9]\d*) evaluations=([1-9]\d*) domain=(\S+)",
-                           result.stdout)
+    completed = re.findall(r"face_worker_complete (?:sweeps|windows)=([1-9]\d*) "
+                           r"(?:evaluations|requests)=([1-9]\d*) .*?domain=(\S+)", result.stdout)
     assert all(backend == args.operator for backend, _, _ in started), started
     assert {domain for _, _, domain in started} == expected, result.stdout
     assert {domain for _, _, domain in completed} == expected, result.stdout
@@ -120,21 +132,23 @@ def run(args, root, network, surface, *, receipt_trace=False, tiers=1, momentum=
             fields[name] = h5[name][:]
     assert fields["Mesh2_face_depth"].shape[0] > 1
     assert np.max(abs(fields["link_flow"])) > 0 and np.max(abs(fields["Mesh2_face_vy"])) > 0
+    report = (directory / "model.rpt").read_text(errors="replace")
+    fields["internal_steps"] = int(re.search(r"Internal Steps \.+\s+(\d+)", report).group(1))
+    error = re.search(r"2D Surface Routing Continuity.*?Continuity Error \(%\) \.+\s+(\S+)",
+                      report, re.S)
+    fields["continuity"] = float(error.group(1))
     if terrace:
-        report = (directory / "model.rpt").read_text()
         stats = re.split(r"\n\s*\n", report.split("2D Solver Statistics", 1)[1], maxsplit=1)[0]
         occupied = [int(k) for k, share in re.findall(r"LTS Tier (\d) Occupancy \(%\) \.\s+(\S+)", stats)
                     if float(share) > 0]
         assert len(occupied) > 1, f"{name}: one LTS tier only\n{stats}"
-        error = re.search(r"2D Surface Routing Continuity.*?Continuity Error \(%\) \.+\s+(\S+)",
-                          report, re.S)
-        assert error and abs(float(error.group(1))) < 1e-3, f"{name}: 2D continuity {error and error.group(1)}"
+        assert abs(fields["continuity"]) < 1e-3, f"{name}: 2D continuity {fields['continuity']}"
     return fields
 
 
 def assert_parity(actual, reference, label, atol=1e-5, names=None):
     np.testing.assert_array_equal(actual["time"], reference["time"])
-    for name in names or reference.keys() - {"time"}:
+    for name in names or reference.keys() - {"time", "internal_steps", "continuity"}:
         assert np.isfinite(actual[name]).all() and np.isfinite(reference[name]).all(), name
         # Velocity near a wet/dry interface is sensitive to division by depth. In the
         # 2 to 6 mm deep cell that drains into the chamber, FP32 velocities differ from
@@ -160,6 +174,7 @@ def main():
         if args.hidden_only:
             run(args, root, "METAL", "OMP")
             run(args, root, "OMP", "METAL")
+            run(args, root, "OMP", "METAL", window=True)
             print("PASS explicit 1D and 2D Metal requests rejected the hidden GPU")
             return
         run(args, root, "METAL", "OMP", receipt_trace=True)
@@ -167,6 +182,18 @@ def main():
         for network, surface in (("METAL", "OMP"), ("OMP", "METAL"), ("METAL", "METAL")):
             actual = run(args, root, network, surface)
             assert_parity(actual, reference, f"{network}/{surface}")
+        # The single-tier FULL_SWE window on the worker against the same double reference: depth
+        # within 2e-4 m at every report time (the cell state is FP32 for the whole window; the
+        # chamber's velocities in its 2 to 6 mm cell differ by up to 0.04 m/s), the same internal
+        # step count and 2D continuity at 0.000 %. A tiered model is refused with a message.
+        actual = run(args, root, "OMP", "METAL", window=True)
+        assert_parity(actual, reference, "window", atol=2e-4, names=("Mesh2_face_depth",))
+        assert actual["internal_steps"] == reference["internal_steps"], \
+            (actual["internal_steps"], reference["internal_steps"])
+        assert abs(actual["continuity"]) < 5e-4, actual["continuity"]
+        run(args, root, "OMP", "METAL", window=True, tiers=4, terrace=True,
+            refused="Metal surface window requires FULL_SWE, first order, one LTS tier and water "
+                    "only; this model uses LTS_TIERS 4")
         for momentum in ("LOCAL_INERTIAL", "FULL_SWE"):
             tiered = dict(tiers=4, momentum=momentum, terrace=True)
             reference = run(args, root, "OMP", "OMP", **tiered)
@@ -179,7 +206,7 @@ def main():
             assert_parity(actual, reference, f"LTS_TIERS 4 {momentum}", atol=2e-4,
                           names=("Mesh2_face_depth", "Mesh2_face_vx", "Mesh2_face_vy"))
     print(f"PASS 1D, 2D and coupled FV face routing and hydraulic parity, single and multiple "
-          f"LTS tiers ({args.operator})")
+          f"LTS tiers, and the single-tier surface window ({args.operator})")
 
 
 if __name__ == "__main__":

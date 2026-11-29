@@ -2,6 +2,7 @@
 #include <Kokkos_Core.hpp>
 #include <sycl/sycl.hpp>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -129,8 +130,15 @@ void serve(const Space& space, FaceOperation op, Evaluate evaluate) {
 // the plugin's advance, changes nothing and returns ΔV = 0, the uploaded momentum and zero
 // ledgers.
 class WindowServer {
-    using Words = Kokkos::View<std::uint32_t*, Space::memory_space>;
-    using HostWords = Kokkos::View<std::uint32_t*, Kokkos::HostSpace, Kokkos::MemoryUnmanaged>;
+    // Every array the host exchanges with the worker lives in shared USM (Metal shared storage),
+    // which the CPU addresses directly: uploads, fills and readbacks are host memcpy and memset
+    // while the queue is idle, and the queue carries kernels only. AdaptiveCpp's Metal queue
+    // chains a host-to-device staging copy behind a pending device-to-host copy through CPU-signaled
+    // shared events; with the window's readbacks followed by the next window's uploads that chain
+    // stalled now and then and the Metal watchdog aborted it (kIOGPUCommandBufferCallbackErrorTimeout
+    // on a memcpy, Bellinge 6 h under load, P3.5).
+    using Shared = Kokkos::SYCLSharedUSMSpace;
+    using Words = Kokkos::View<std::uint32_t*, Shared>;
     struct Received {
         std::uint32_t id;
         std::vector<std::uint32_t> words;
@@ -170,7 +178,12 @@ class WindowServer {
     bool have_init_ = false;
     std::vector<Words> device_ = std::vector<Words>(kWindowArrayCount);
     std::vector<Words> own_ = std::vector<Words>(own_count);
-    Kokkos::View<window::WindowControl, Space::memory_space> control_{"window_control"};
+    Kokkos::View<window::WindowControl, Shared> control_{
+        Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("window_control"))};
+    // Iterations per batch (run): adapted to about kBatchSeconds of device work.
+    static constexpr double kBatchSeconds = 0.05;
+    static constexpr std::int64_t kMinBatch = 8, kMaxBatch = 1024;
+    std::int64_t max_batch_ = 64;
     // The counts and the breach flag of the worker's active mask and frontier.
     std::int32_t n_active_ = 0, n_faces_on_ = 0, front_breach_ = 0;
     // The init's cell areas and the cells of the boundary slots and points (host copies), which
@@ -230,8 +243,8 @@ class WindowServer {
             view = Words(Kokkos::view_alloc(Kokkos::WithoutInitializing,
                                             std::string(kWindowArrays[r.id].name)),
                          r.words.size());
-        Kokkos::deep_copy(space_, view,
-                          HostWords(const_cast<std::uint32_t*>(r.words.data()), r.words.size()));
+        if (!r.words.empty())
+            std::memcpy(view.data(), r.words.data(), r.words.size() * sizeof(std::uint32_t));
     }
     void writeArray(std::uint32_t id, std::vector<std::uint32_t>& words) {
         const ArrayHeader a{id, kWindowArrays[id].type, words.size()};
@@ -316,7 +329,15 @@ class WindowServer {
     }
     void allocateOwn() {
         for (std::uint32_t k = 0; k < own_count; ++k)
-            own_[k] = Words("window_state", (k >= own_dv ? 2 : 1) * ownExtent(Own(k))); // zeroed
+            own_[k] =
+                Words(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("window_state")),
+                      (k >= own_dv ? 2 : 1) * ownExtent(Own(k)));
+        for (const Words& v : own_)
+            zero(v);
+    }
+    static void zero(const Words& v) {
+        if (v.extent(0) > 0)
+            std::memset(v.data(), 0, v.extent(0) * sizeof(std::uint32_t));
     }
     template <class T = float> T* own(Own k) const { return reinterpret_cast<T*>(own_[k].data()); }
     template <class T = float> const T* in(std::string_view name) const {
@@ -443,7 +464,7 @@ class WindowServer {
     // Runs the window on the device and returns its scalars; the arrays stay on the device.
     WindowResult run(const WindowRequest& request) {
         for (std::uint32_t k = own_drawn; k < own_count; ++k)
-            Kokkos::deep_copy(space_, own_[k], 0u);
+            zero(own_[k]);
         const window::Window w = bind();
         // The closure's depth of the uploaded volume (V/A under both closures).
         Kokkos::parallel_for(
@@ -464,20 +485,28 @@ class WindowServer {
         c.n_faces_on = n_faces_on_;
         c.front_breach = front_breach_;
         c.bad = -1;
-        const auto control = Kokkos::create_mirror_view(control_);
-        control() = c;
-        Kokkos::deep_copy(space_, control_, control);
+        *control_.data() = c;
+        // Iterations go out in batches between control readbacks: as many as the window still
+        // needs, but no more than about kBatchSeconds of device work. The Metal watchdog aborts a
+        // command stream that runs too long (kIOGPUCommandBufferCallbackErrorTimeout: Bellinge's
+        // 27,628 cells at 4,096 iterations), so the cap follows the measured batch time.
         std::int64_t batch =
             c.dt0 > 0.0f ? static_cast<std::int64_t>(std::ceil(span / c.dt0)) + 2 : 8;
         for (;;) {
-            batch = std::clamp<std::int64_t>(batch, 2, 4096);
+            batch = std::clamp<std::int64_t>(batch, 2, max_batch_);
+            const auto start = std::chrono::steady_clock::now();
             for (std::int64_t k = 0; k < batch; ++k)
                 window::iterate(space_, w);
             iterations_ += static_cast<std::uint64_t>(batch);
-            Kokkos::deep_copy(space_, control, control_);
             space_.fence();
-            c = control();
+            c = *control_.data();
             ++readbacks_;
+            const double seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            if (batch >= max_batch_ / 2 && seconds > 0.0)
+                max_batch_ = std::clamp<std::int64_t>(
+                    static_cast<std::int64_t>(static_cast<double>(batch) * kBatchSeconds / seconds),
+                    kMinBatch, kMaxBatch);
             if (c.phase == window::finished)
                 break;
             const double left = double(c.t_target - c.t) / 4294967296.0;
@@ -606,6 +635,7 @@ public:
                 allocateOwn();
                 n_active_ = n_faces_on_ = front_breach_ = 0;
             }
+            space_.fence(); // the host writes shared memory the last kernels read
             forced_ = n_forced_ = 0;
             for (const Received& r : got) {
                 if (r.id == window_array("cell_area"))
@@ -628,7 +658,7 @@ public:
                 for (const WindowArraySpec& spec : kWindowArrays)
                     n_out += (spec.groups & kResult) ? 1u : 0u;
             if (h.op == WindowOp::reset && (reset.flags & reset_clear_face_discharge))
-                Kokkos::deep_copy(space_, own_[own_q], 0u);
+                zero(own_[own_q]);
             if (h.op != WindowOp::window) {
                 const WindowHeader out{h.op, kSurfaceWindowVersion, 0, WindowStatus::ok};
                 write_bytes(STDIN_FILENO, &out, sizeof(out));
@@ -644,7 +674,7 @@ public:
             } else {
                 // Like the plugin's advance: nothing moves, no ledger books.
                 for (std::uint32_t k = own_dv; k < own_count; ++k)
-                    Kokkos::deep_copy(space_, own_[k], 0u);
+                    zero(own_[k]);
             }
             const WindowHeader out{h.op, kSurfaceWindowVersion, n_out, WindowStatus::ok};
             write_bytes(STDIN_FILENO, &out, sizeof(out));
@@ -657,8 +687,7 @@ public:
                 const auto [source, units] = resultArray(id);
                 std::vector<std::uint32_t> words((units != Units::none ? 2 : 1) * n, 0u);
                 if (!words.empty())
-                    Kokkos::deep_copy(space_, HostWords(words.data(), words.size()), source);
-                space_.fence();
+                    std::memcpy(words.data(), source.data(), words.size() * sizeof(std::uint32_t));
                 if (units != Units::none) {
                     // An exact sum of depth units, times its cell's area, rounded once to FP32.
                     for (std::uint64_t k = 0; k < n; ++k) {
