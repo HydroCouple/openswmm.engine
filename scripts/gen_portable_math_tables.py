@@ -271,7 +271,11 @@ def d_pow(x: float, y: float) -> float:
 
 
 def log_uniform(rng: random.Random, lo: float, hi: float) -> float:
-    return math.exp(rng.uniform(math.log(lo), math.log(hi)))
+    """Log-uniform over about [lo, hi) from exact operations only, a mantissa times a power
+    of two. math.exp and math.log follow the platform libm: the rows they made differed on
+    x86-64 macOS and Windows and failed the --check gate there."""
+    kmin, kmax = math.frexp(lo)[1] - 1, math.frexp(hi)[1] - 1
+    return math.ldexp(1.0 + rng.random(), rng.randint(kmin, kmax))
 
 
 def reference_rows() -> list[str]:
@@ -287,7 +291,7 @@ def reference_rows() -> list[str]:
     xs += [rng.uniform(700.0, 709.78) for _ in range(20)]
     xs += [rng.uniform(-745.0, -700.0) for _ in range(20)]
     xs += [0.0, -0.0, H("0x1p-54"), -H("0x1p-54"), H("0x1p-60"), 1.0, -1.0, 2.0, -2.0, 0.5, -0.5,
-           math.log(2) / 256, -math.log(2) / 256, math.log(2), -math.log(2),
+           to_double(LN2) / 256, -to_double(LN2) / 256, to_double(LN2), -to_double(LN2),
            709.782712893384, -745.1332191019412, -708.3964185322641, -37.5, -38.0,
            H("0x1.62e42fefa39efp-4"), -H("0x1.62e42fefa39efp-4"), H("0x1.7p-4"), -H("0x1.7p-4"),
            math.inf, -math.inf, math.nan, 4.9e-324, -4.9e-324, 2.2250738585072014e-308]

@@ -1502,9 +1502,10 @@ endif()
 add_gtest_unit(test_engine_portable_math test_portable_math.cpp)
 target_compile_definitions(test_engine_portable_math PRIVATE
     PORTABLE_MATH_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/portable_math"
+    PORTABLE_MATH_HASH_INPUTS=0x49e3e084bf791fe5ULL
     PORTABLE_MATH_HASH_EXP=0x1427074f9da2aa62ULL PORTABLE_MATH_HASH_EXPM1=0x0c2b408c4a352715ULL
-    PORTABLE_MATH_HASH_LOG=0xe3a362df041f01a1ULL
-    PORTABLE_MATH_HASH_LOG1P=0x9adfb14cd9294b36ULL PORTABLE_MATH_HASH_POW=0x1068e7c8c2019702ULL)
+    PORTABLE_MATH_HASH_LOG=0xf10d05d12d0cf29dULL
+    PORTABLE_MATH_HASH_LOG1P=0x9adfb14cd9294b36ULL PORTABLE_MATH_HASH_POW=0x27b3c2f7ec7604abULL)
 if(Python3_Interpreter_FOUND)
     add_test(NAME test_engine_portable_math_generated
         COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/gen_portable_math_tables.py --check)

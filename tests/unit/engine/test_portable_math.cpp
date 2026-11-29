@@ -20,9 +20,13 @@
  *
  * @details Four gates: every reference case (scripts/gen_portable_math_tables.py, 60-digit
  *   decimal) within 1 ulp; the C99 Annex F special values bit for bit against the system
- *   libm; a million pseudo-random arguments per function within 3 ulp of the system libm
- *   (both sides are within 1 ulp of the truth); and a hash of the results over a fixed sweep
- *   that every platform must reproduce, which is the point of the functions.
+ *   libm, and the ordinary arguments listed beside them within 2 ulp of it (libms disagree by
+ *   an ulp at such points: glibc returns expm1(1) one ulp low, the UCRT expm1(-0.5)); a
+ *   million pseudo-random arguments per function within 3 ulp of the system libm (both sides
+ *   are within 1 ulp of the truth); and a hash of the results over a fixed sweep that every
+ *   platform must reproduce, which is the point of the functions. The sweeps take their
+ *   arguments from exact operations only: an argument made with the system exp differs by an
+ *   ulp between libms, and pow(x, y) moves by about y ulp with it.
  *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -136,8 +140,15 @@ struct Rng {
     }
     double uniform() { return static_cast<double>(next() >> 11) * 0x1p-53; }
     double uniform(double lo, double hi) { return lo + (hi - lo) * uniform(); }
+    /// Log-uniform over about [lo, hi) from one draw and exact operations only, a mantissa
+    /// times a power of two. Made with the system exp and log, the arguments differed by an
+    /// ulp between libms and the pow sweep gave four hashes on four platforms.
     double logUniform(double lo, double hi) {
-        return std::exp(uniform(std::log(lo), std::log(hi)));
+        const std::uint64_t r = next();
+        const int kmin = std::ilogb(lo), kmax = std::ilogb(hi);
+        const int k =
+            kmin + static_cast<int>((r & 0x7ff) % static_cast<std::uint64_t>(kmax - kmin + 1));
+        return std::ldexp(1.0 + static_cast<double>(r >> 11) * 0x1p-53, k);
     }
 };
 
@@ -196,13 +207,22 @@ TEST(PortableMath, SpecialValuesMatchTheSystemLibm) {
     const double unary[] = {0.0,  -0.0,     1.0,   -1.0,   inf,       -inf, nan,
                             tiny, -tiny,    big,   -big,   0x1p-1022, 0.5,  2.0,
                             -0.5, 1.0e-300, 745.0, -745.0, -37.5,     710.0};
+    // Zero, +-1 and infinity are settled by Annex F. An inexact result is a correctly rounded
+    // or one-ulp-off double on either side (glibc returns expm1(1) and log1p(2) one ulp low,
+    // the UCRT expm1(-0.5)), so those agree to 2 ulp.
+    auto same = [](double a, double b, const std::string& what) {
+        if (std::isnan(a) || std::isnan(b))
+            EXPECT_TRUE(std::isnan(a) && std::isnan(b)) << what;
+        else if (b == 0.0 || std::fabs(b) == 1.0 || std::isinf(b))
+            EXPECT_EQ(bits(a), bits(b)) << what << " = " << a << " vs " << b;
+        else
+            EXPECT_LE(ulps(a, b), 2.0) << what << " = " << std::hexfloat << a << " vs " << b;
+    };
     for (const char* f : {"exp", "expm1", "log", "log1p"})
         for (double x : unary) {
-            const double a = call(f, x, 0.0), b = callStd(f, x, 0.0);
-            if (std::isnan(a) || std::isnan(b))
-                EXPECT_TRUE(std::isnan(a) && std::isnan(b)) << f << "(" << x << ")";
-            else
-                EXPECT_EQ(bits(a), bits(b)) << f << "(" << x << ") = " << a << " vs " << b;
+            std::ostringstream what;
+            what << f << "(" << x << ")";
+            same(call(f, x, 0.0), callStd(f, x, 0.0), what.str());
         }
     const double bases[] = {0.0,  -0.0, 1.0,   -1.0, inf,  -inf, nan,  2.0,      -2.0,     0.5,
                             -0.5, tiny, -tiny, big,  -big, 3.0,  -3.0, 1.0e-300, -1.0e-300};
@@ -212,12 +232,9 @@ TEST(PortableMath, SpecialValuesMatchTheSystemLibm) {
                                 -1.0e-70, 1.0e20, -1.0e20, 1.0 / 3.0, 1023.0,       -1075.0};
     for (double x : bases)
         for (double y : exponents) {
-            const double a = pm::pow(x, y), b = std::pow(x, y);
-            if (std::isnan(a) || std::isnan(b))
-                EXPECT_TRUE(std::isnan(a) && std::isnan(b)) << "pm::pow(" << x << ", " << y << ")";
-            else
-                EXPECT_EQ(bits(a), bits(b))
-                    << "pm::pow(" << x << ", " << y << ") = " << a << " vs " << b;
+            std::ostringstream what;
+            what << "pm::pow(" << x << ", " << y << ")";
+            same(pm::pow(x, y), std::pow(x, y), what.str());
         }
 }
 
@@ -256,6 +273,8 @@ TEST(PortableMath, RandomArgumentsNearTheSystemLibm) {
 TEST(PortableMath, SameBitsOnEveryPlatform) {
     // FNV-1a over the result bits of a fixed sweep. The constants were taken on arm64 macOS;
     // Linux, Windows and x86-64 macOS must reproduce them, or the functions are not portable.
+    // The arguments' own hash tells a sweep that differs (a test defect) from a function that
+    // does.
     auto fnv = [](std::uint64_t h, double v) {
         std::uint64_t b = bits(v);
         for (int i = 0; i < 8; ++i) {
@@ -267,22 +286,24 @@ TEST(PortableMath, SameBitsOnEveryPlatform) {
     };
     Rng rng;
     std::uint64_t h_exp = 0xcbf29ce484222325ULL, h_expm1 = h_exp, h_log = h_exp, h_log1p = h_exp,
-                  h_pow = h_exp;
+                  h_pow = h_exp, h_in = h_exp;
     for (int i = 0; i < 20000; ++i) {
         const double a = rng.uniform(-745.0, 709.7), b = rng.logUniform(1.0e-300, 1.0e300),
                      c = rng.uniform(-1.0 + 1.0e-6, 50.0), d = rng.logUniform(1.0e-4, 1.0e4),
                      e = rng.uniform(-40.0, 40.0);
+        h_in = fnv(fnv(fnv(fnv(fnv(h_in, a), b), c), d), e);
         h_exp = fnv(h_exp, pm::exp(a));
         h_expm1 = fnv(h_expm1, pm::expm1(a / 20.0));
         h_log = fnv(h_log, pm::log(b));
         h_log1p = fnv(h_log1p, pm::log1p(c));
         h_pow = fnv(h_pow, pm::pow(d, e));
     }
-    std::cout << std::hex << "  hashes: exp " << h_exp << " expm1 " << h_expm1 << " log " << h_log
-              << " log1p " << h_log1p << " pow " << h_pow << std::dec << "\n";
-    const std::uint64_t kExp = PORTABLE_MATH_HASH_EXP, kExpm1 = PORTABLE_MATH_HASH_EXPM1,
-                        kLog = PORTABLE_MATH_HASH_LOG, kLog1p = PORTABLE_MATH_HASH_LOG1P,
-                        kPow = PORTABLE_MATH_HASH_POW;
+    std::cout << std::hex << "  hashes: inputs " << h_in << " exp " << h_exp << " expm1 " << h_expm1
+              << " log " << h_log << " log1p " << h_log1p << " pow " << h_pow << std::dec << "\n";
+    const std::uint64_t kIn = PORTABLE_MATH_HASH_INPUTS, kExp = PORTABLE_MATH_HASH_EXP,
+                        kExpm1 = PORTABLE_MATH_HASH_EXPM1, kLog = PORTABLE_MATH_HASH_LOG,
+                        kLog1p = PORTABLE_MATH_HASH_LOG1P, kPow = PORTABLE_MATH_HASH_POW;
+    EXPECT_EQ(h_in, kIn);
     EXPECT_EQ(h_exp, kExp);
     EXPECT_EQ(h_expm1, kExpm1);
     EXPECT_EQ(h_log, kLog);
