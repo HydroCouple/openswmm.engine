@@ -102,9 +102,9 @@ jobs:
             -DOPENSWMM_2D_HDF5_OUTPUT=OFF -DOPENSWMM_PORTABLE_2D_MATH=ON
           # No module scan: clang-tidy cannot read the build-time module maps.
           # No 2D HDF5 writer: it needs HDF5 1.14, and Ubuntu 24.04 ships 1.10.
-          # Portable 2D math on: the shipping default is off (the system libm is faster), so
-          # these two legs are where the subsurface's portable-libm path is compiled, analyzed
-          # and run through the subsurface suites under the sanitizers.
+          # Portable 2D math pinned on (the default since 2026-11-29) so these two legs keep
+          # compiling, analyzing and sanitizing the subsurface's portable-libm path whatever
+          # the default becomes.
       - name: Analyze engine and CLI translation units
         if: matrix.check == 'clang-tidy'
         run: run-clang-tidy-19 -p build/quality -j 2 -quiet '/src/(engine|cli)/'

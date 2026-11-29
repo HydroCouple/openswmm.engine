@@ -18,13 +18,14 @@
  * @file      Math2D.hpp
  * @brief     The exp, expm1, log, log1p and pow the 2D subsurface calls.
  *
- * @details With the CMake option `OPENSWMM_PORTABLE_2D_MATH` these are the portable
- *   functions of math/PortableMath.hpp, which give the same bits on every platform; without it
- *   (the default) they are the system libm's, which on this machine are the faster: Apple's
- *   and glibc's use the hardware fused multiply-add that portability forbids, so the portable
- *   log, log1p and pow cost 1.5 to 1.9 times as much per call and a sigma-column aquifer deck
- *   runs 1.2 to 1.5 times longer (2026-11-28, M1 Max, one thread). The two choices differ in
- *   the last bit only; both are within 1 ulp of the exact value.
+ * @details With the CMake option `OPENSWMM_PORTABLE_2D_MATH` (ON by default since
+ *   2026-11-29) these are the portable functions of math/PortableMath.hpp, which give the same
+ *   bits on every platform, so a 2D aquifer run is one result on macOS, Linux, Windows and
+ *   WebAssembly. With the option OFF they are the system libm's, which are the faster where
+ *   they use the hardware fused multiply-add that portability forbids: Apple's and glibc's
+ *   portable log, log1p and pow cost 1.5 to 1.9 times as much per call and a sigma-column
+ *   aquifer deck runs 1.2 to 1.5 times longer (2026-11-28, M1 Max, one thread). The two
+ *   choices differ in the last bit only; both are within 1 ulp of the exact value.
  *
  *   Only the 2D subsurface calls through here. The 1D hydrology and hydraulics call the system
  *   libm directly: their results are bit-identical to the legacy engine on the same platform.
