@@ -487,6 +487,12 @@ public:
      */
     void lazySourcesDev(double t);
     /**
+     * @brief Upload every host volume and bring back the closure's head and depth (the whole-array
+     * resync). resyncFromVolumes always takes it; syncPinnedVolumes takes it only when no cell is
+     * pinned, since its contract limits the edit to the pinned cells.
+     */
+    void uploadAllVolumes();
+    /**
      * @brief Read the step-control packet the cell kernels wrote since the last poll.
      * @note One small device-to-host read per macro cycle in place of a reduction per firing.
      * Throws the FULL_SWE finite-range error when a kernel flagged a cell; raises

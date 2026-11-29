@@ -1834,6 +1834,38 @@ void sweRangeRefusal() {
     std::cout << "FULL_SWE range refusal (cell " << cell << ") PASS\n";
 }
 /**
+ * @brief An arbitrary volume edit reaches the device although some cells are pinned.
+ *
+ * Pins the last cell on both marchers (as the router pins outfall cells), advances a dry four-tier
+ * fixture to t=1 s, injects 1 m3 into cell zero, which is NOT pinned, resynchronizes with
+ * resyncFromVolumes and advances to t=2 s. The edit must reach the device whole: the volumes must
+ * agree with the CPU marcher and the water must be conserved. syncPinnedVolumes uploads only the
+ * pinned cells; resyncFromVolumes must never take that path.
+ */
+void pinnedResync() {
+    auto m = mesh(4);
+    auto a = state(m, 0.0), b = a;
+    auto o = options(4);
+    ExplicitInertialSolver cpu;
+    gpu::ExplicitKokkosSurfaceSolver device_solver;
+    cpu.initialize(m, a, o);
+    device_solver.initialize(m, b, o);
+    const std::vector<int> pinned{m.n_cells() - 1};
+    cpu.pinExternalSourceCells(pinned);
+    device_solver.pinExternalSourceCells(pinned);
+    cpu.advance(0, 1);
+    device_solver.advance(0, 1);
+    a.volume[0] = b.volume[0] = 1.0;
+    cpu.resyncFromVolumes(1);
+    device_solver.resyncFromVolumes(1);
+    cpu.advance(1, 2);
+    device_solver.advance(1, 2);
+    near(sum(a.volume), 1.0, "CPU resync with pins conservation");
+    near(sum(b.volume), 1.0, "Kokkos resync with pins conservation");
+    compare(a.volume, b.volume, "resync with pins CPU/Kokkos parity", 2e-9);
+    std::cout << "External volume resync with pinned cells PASS\n";
+}
+/**
  * @brief Verify external host volume injection reactivates dry CPU/device flow consistently.
  *
  * Advances an initially dry four-tier fixture, injects 1 m3 into cell zero at t=1 s, resynchronizes
@@ -2072,6 +2104,7 @@ int main(int argc, char** argv) {
         boundaryReversal();
         nodeExchange();
         externalVolumeResync();
+        pinnedResync();
         sweChecks();
         sweRangeRefusal();
         auto initial = device(std::vector<double>{7., -3., 0.});

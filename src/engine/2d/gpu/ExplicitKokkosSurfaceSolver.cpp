@@ -4264,12 +4264,27 @@ bool ExplicitKokkosSurfaceSolver::publishMomentumVelocity() {
     return true;
 }
 
-void ExplicitKokkosSurfaceSolver::resyncFromVolumes(double t0) {
-    syncPinnedVolumes(t0);
-    // An arbitrary volume edit can wet an inactive cell: rebuild the active
-    // set and tiers at the next advance, as the CPU marcher does.
-    if (initialized_)
-        cycles_since_rebuild_ = 1000;
+void ExplicitKokkosSurfaceSolver::uploadAllVolumes() {
+    devRefresh(d_volume_, state_->volume);
+    reconstructAllDev();
+    hostRefresh(state_->head, d_head_);
+    hostRefresh(state_->depth, d_depth_);
+}
+
+void ExplicitKokkosSurfaceSolver::resyncFromVolumes(double /*t0*/) {
+    kperf::Scope performance_scope(perf_counters_);
+    if (!initialized_)
+        return;
+    // An arbitrary volume edit: any cell may have changed, pinned or not, so the whole array
+    // goes up (never the pinned list of syncPinnedVolumes).
+    uploadAllVolumes();
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    if (metal_window_)
+        resetWindow(false);
+#endif
+    // The edit can wet an inactive cell: rebuild the active set and tiers at the next advance,
+    // as the CPU marcher does.
+    cycles_since_rebuild_ = 1000;
 }
 
 void ExplicitKokkosSurfaceSolver::syncPinnedVolumes(double /*t0*/) {
@@ -4282,10 +4297,7 @@ void ExplicitKokkosSurfaceSolver::syncPinnedVolumes(double /*t0*/) {
     if (np == 0) {
         // Nothing is pinned, so under the contract nothing was edited; keep the whole-array path
         // for a caller outside it.
-        devRefresh(d_volume_, state_->volume);
-        reconstructAllDev();
-        hostRefresh(state_->head, d_head_);
-        hostRefresh(state_->depth, d_depth_);
+        uploadAllVolumes();
     } else {
         // The edit as a (cell, volume) list (plan S1): only the pinned cells changed on the
         // host, and every other cell's head and depth already are the closure of its unchanged
