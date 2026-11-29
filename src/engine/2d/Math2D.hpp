@@ -20,8 +20,9 @@
  *
  * @details With the CMake option `OPENSWMM_PORTABLE_2D_MATH` (ON by default since
  *   2026-11-29) these are the portable functions of math/PortableMath.hpp, which give the same
- *   bits on every platform, so a 2D aquifer run is one result on macOS, Linux, Windows and
- *   WebAssembly. With the option OFF they are the system libm's, which are the faster where
+ *   bits on every platform, so the subsurface's own arithmetic is one result on macOS, Linux,
+ *   Windows and WebAssembly. A 2D run is not yet: the surface marcher (Manning's cbrt, hypot),
+ *   2D quality and heat still call the system libm. With the option OFF they are the system libm's, which are the faster where
  *   they use the hardware fused multiply-add that portability forbids: Apple's and glibc's
  *   portable log, log1p and pow cost 1.5 to 1.9 times as much per call and a sigma-column
  *   aquifer deck runs 1.2 to 1.5 times longer (2026-11-28, M1 Max, one thread). The two
