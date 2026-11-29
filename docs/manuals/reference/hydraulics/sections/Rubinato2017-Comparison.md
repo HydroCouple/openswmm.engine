@@ -274,6 +274,47 @@ uncorrected engine gave 6.76 L/s against a measured 3.82 L/s. The
 21 October tables and figures above remain a dated archive and are not
 regenerated here. This check adds no experimental qualification.
 
+## Outlet reconstruction sensitivity — 28 November 2026
+
+The flume ends in a `NORMAL_FLOW` edge, so the surface over the manhole runs
+at the normal depth of the reconstructed inflow \f$Q_1\f$, not at the depth
+the rig ran at. To see how much of each scenario's bias that depth sets, the
+36 `PhysicalShaftSensitivity` decks above (900 s, `HEAD_TOLERANCE 0.00001`,
+`H_EPS=0.0033333`) were rerun with the outlet edge as `SPECIFIED_STAGE`. Each
+row's stage was solved, between the outlet bed and 5 cm above it, until the
+model depth at the paper's surface sensor, 0.46 m upstream of the manhole,
+matched the measured \f$h_s\f$. S4 has no measured \f$h_s\f$ and was not
+rerun.
+
+| Scenario | Rows | Model sensor depth minus measured, `NORMAL_FLOW` (mm) | Bias, `NORMAL_FLOW` (%) | Bias at the measured sensor depth (%) |
+|---|---|---|---|---|
+| S1 | 15 | +0.59 to +0.68 | +15.1 to +26.0 | +8.2 to +20.6, stage at the bed (depth not reached) |
+| S2 | 5 | -2.07 to -1.05 | -39.9 to -34.5 | -21.9 to -15.8 |
+| S3 | 8 | -4.52 to -2.92 | -6.5 to -0.2 | -18.8 to -13.0 |
+| S4 | 8 | no measured \f$h_s\f$ | +6.5 to +16.2 | not rerun |
+
+The `NORMAL_FLOW` biases are those of the long-window check above. At the
+measured depth S2 drains at 0.78 to 0.84 of the measurement, about what the
+paper's own submerged-weir equation gives at the paper's measured heads
+(0.81 to 0.83), so the S2 shortfall is mostly the reconstruction's shallow
+surface. S3 moves the other way: under `NORMAL_FLOW` its surface is 2.9 to 4.5 mm
+shallower than measured, and at the measured depth the spill falls 13 to 19% short, so its
+near-zero bias is two errors cancelling. S1 cannot reach its measured depth:
+with the stage at the outlet bed the sensor still reads 0.24 to 0.51 mm
+too deep, because the upstream depth is set by the reconstructed inflow and the
+flume's friction, not by the outlet. The excess under `NORMAL_FLOW`, 5.5 to
+8.6% of the measured depth, is worth 8 to 13% to a free weir, whose rate goes
+as the head to the 1.5 power. That is enough to account for the model's
+excess over the paper's free-weir equation at the measured heads (+8.3 to
++17.7%).
+
+The outlet stays `NORMAL_FLOW` in the test decks. A stage outlet brings S2
+to the paper's equation but turns S3 into a 13 to 19% shortfall and cannot
+set S1's depth, so it would trade one reconstruction artifact for another
+rather than isolate the exchange law. The difference between the last two
+columns measures how much of each bias the reconstructed surface carries.
+This study adds no experimental qualification.
+
 ## Synthetic transient demonstration
 
 The nine synthetic events use Table 1's peak ratios and durations, constant
