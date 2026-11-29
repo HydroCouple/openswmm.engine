@@ -5217,6 +5217,8 @@ bool SubsurfaceSolver::fireGwCellsParallel(const std::vector<int>& cells, double
     // reaction laws (one shared workspace). Cells with sources, boundaries or
     // paired receipts touch shared receipts and the shared gather fraction, so
     // they fire serially after the parallel part, journaled like the rest.
+    // Self-timed (OPENSWMM_PERF): the scan below runs for every batch, admitted or not.
+    perf::ProcessTimer eligibility_timer(perf::ProcessPhase::gw_sweep_eligibility);
     const int threads = opts_ ? opts_->num_threads : 1;
     const int count = static_cast<int>(cells.size());
     if (threads < 2 || count < 512) {
@@ -5244,6 +5246,7 @@ bool SubsurfaceSolver::fireGwCellsParallel(const std::vector<int>& cells, double
     std::vector<unsigned char> is_serial(static_cast<std::size_t>(count), 0);
     for (const int k : serial)
         is_serial[static_cast<std::size_t>(k)] = 1;
+    eligibility_timer.stop();
 
     // gatherNode's shared scratch: the serial sweep's first gather clears the
     // previous owner's bed slots, and every later gather clears its
@@ -5308,6 +5311,8 @@ bool SubsurfaceSolver::fireGwCellsParallel(const std::vector<int>& cells, double
         }
     }
     journal_ = nullptr;
+    // Self-timed (OPENSWMM_PERF), through the bed scratch settlement below.
+    perf::ProcessTimer replay_timer(perf::ProcessPhase::gw_journal_replay);
     // Replay in list order. The thread journals, concatenated in thread order,
     // are in list order; merge them with the serial journal position by position.
     const auto replay = [&](const LedgerJournal& j, std::size_t m) {
@@ -5344,6 +5349,7 @@ bool SubsurfaceSolver::fireGwCellsParallel(const std::vector<int>& cells, double
         for (const auto b : cell_beds_[cells[static_cast<std::size_t>(k)]])
             bed_gathered_[b] = 0.0;
     bed_gathered_cell_ = cells.back();
+    replay_timer.stop();
     // As in the serial loop, a failure leaves the firings that did complete in
     // place for the caller's enclosing transaction; report the earliest one.
     const auto first = std::min_element(error_at.begin(), error_at.end());

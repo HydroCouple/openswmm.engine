@@ -37,6 +37,10 @@ enum class ProcessPhase : std::size_t {
     gw_species,
     gw_reactions,
     gw_sigma_map,
+    // The parallel cell sweep's own accounting (fireGwCellsParallel): the per-batch eligibility
+    // scan and the replay of the per-thread ledger journals in list order.
+    gw_sweep_eligibility,
+    gw_journal_replay,
     heat_columns,
     surface_quality,
     // The 2D source path around the marcher: the rain / evaporation forcing
@@ -117,6 +121,8 @@ inline constexpr std::array<ProcessPhaseName, std::size_t(ProcessPhase::count)> 
      {"GW2D", "species"},
      {"GW2D", "reactions"},
      {"GW2D", "sigma_map"},
+     {"GW2D", "sweep_eligibility"},
+     {"GW2D", "journal_replay"},
      {"GW2D", "heat_columns"},
      {"2D", "quality"},
      {"2D", "rain_forcing"},
