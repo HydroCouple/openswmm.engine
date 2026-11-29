@@ -16,7 +16,9 @@
  *          2026-11-27 had the aquifer zero their held rate and refuse their water), the memory
  *          scheme is exercised there too, and a managed checkpoint session admits the mesh
  *          (2026-11-29: the common source stage awards the kernel cells' held rate as LOST
- *          intake).
+ *          intake), carries the kernel histories, the APPLIED snapshot and the offered/applied
+ *          ledgers in its checkpoint so a restored session continues bit for bit, and refuses a
+ *          checkpoint written under the other INFIL_MEMORY word.
  *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -37,6 +39,10 @@
 #include <openswmm/engine/openswmm_checkpoint.h>
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_infil2d.h>
+
+#include "core/SWMMEngine.hpp"
+
+using openswmm::SWMMEngine;
 
 namespace fs = std::filesystem;
 
@@ -275,4 +281,120 @@ TEST(InfilMemory, ManagedCheckpointSessionAdmitsKernelCells) {
     }
     EXPECT_NE(infil_by_memory[0], infil_by_memory[1])
         << "APPLIED and OFFER agree inside the session, so the kernel ledger is not exercised";
+}
+
+namespace {
+// The kernel state a checkpoint must carry: per cell the bank's method and six-slot history, the
+// bank's cumulative depth and the router's applied cumulative depth.
+std::vector<double> kernelState(const SWMMEngine& e) {
+    std::vector<double> v;
+    const auto& infil = e.surfaceRouter2D().infil();
+    for (int i = 0; i < 4; ++i) {
+        int method = 0;
+        double state[6];
+        infil.bank().pack(i, method, state);
+        v.push_back(method);
+        v.insert(v.end(), state, state + 6);
+    }
+    v.insert(v.end(), infil.cumulative().begin(), infil.cumulative().end());
+    const auto& cum = e.surfaceRouter2D().infilCumulative();
+    v.insert(v.end(), cum.begin(), cum.end());
+    return v;
+}
+
+// Open two engines on the gage-rain deck under `memory` and start a managed session on each;
+// returns the deck stem. Earlier files of the stem are removed first (a session refuses to
+// overwrite the outputs of an earlier run).
+std::string openSessions(const fs::path& dir, const char* memory, const char* what, SWMMEngine& a,
+                         SWMMEngine& b) {
+    fs::create_directories(dir);
+    const std::string stem = std::string(what) + "_" + memory;
+    for (const auto& entry : fs::directory_iterator(dir))
+        if (entry.path().filename().string().rfind(stem, 0) == 0)
+            fs::remove_all(entry.path());
+    const fs::path inp = dir / (stem + ".inp");
+    std::ofstream(inp) << model(memory, true);
+    for (SWMMEngine* e : {&a, &b}) {
+        const std::string tag = stem + (e == &a ? "_a" : "_b");
+        if (e->open(inp.string().c_str(), (dir / (tag + ".rpt")).string().c_str(), nullptr) !=
+            SWMM_OK)
+            throw std::runtime_error(tag + ": open failed");
+        const std::string error =
+            e->startCheckpointSession(SWMM_CHECKPOINT_OUTPUT_NONE, "", false, "");
+        if (!error.empty())
+            throw std::runtime_error(tag + ": " + error);
+    }
+    return stem;
+}
+
+// Step the engine until `seconds` of simulation have elapsed.
+void runUntil(SWMMEngine& e, double seconds) {
+    double elapsed = 0.0;
+    for (int guard = 0; guard < 100000; ++guard) {
+        if (e.step(&elapsed) != SWMM_OK || elapsed <= 0.0)
+            throw std::runtime_error("step failed");
+        if (elapsed * 86400.0 >= seconds)
+            return;
+    }
+    throw std::runtime_error("step guard");
+}
+} // namespace
+
+// The router checkpoint carries the kernel histories, the pre-refresh snapshot and the
+// offered/applied ledgers (2026-11-29): a session saved inside a hold, after two refreshes, and
+// restored into a fresh session continues bit for bit to the end under both words. A fresh engine
+// differs from the running one before the restore, so the comparison can fail.
+TEST(InfilMemory, ARestoredSessionContinuesTheKernelMemoryBitIdentically) {
+    const fs::path dir = fs::current_path() / "test_2d_infil_memory_artifacts";
+    for (const char* memory : {"OFFER", "APPLIED"}) {
+        SWMMEngine a, b;
+        std::string stem;
+        ASSERT_NO_THROW(stem = openSessions(dir, memory, "restart", a, b));
+        // 650 s: the third hold is live (refreshes at 300 and 600 s), its ledgers are mid-span
+        // and, under APPLIED, the kernels hold a pre-refresh snapshot.
+        ASSERT_NO_THROW(runUntil(a, 650.0)) << stem;
+        ASSERT_NE(kernelState(a), kernelState(b)) << stem;
+        const fs::path path = dir / (stem + ".bin");
+        ASSERT_EQ(a.saveCheckpoint(path.string()), "") << stem;
+        ASSERT_EQ(b.loadCheckpoint(path.string()), "") << stem;
+        EXPECT_EQ(kernelState(a), kernelState(b)) << stem;
+        EXPECT_EQ(a.surfaceRouter2D().state().infil_rate, b.surfaceRouter2D().state().infil_rate)
+            << stem;
+        for (;;) {
+            double ea = 0, eb = 0;
+            ASSERT_EQ(a.step(&ea), SWMM_OK) << stem;
+            ASSERT_EQ(b.step(&eb), SWMM_OK) << stem;
+            ASSERT_EQ(ea, eb) << stem;
+            ASSERT_EQ(kernelState(a), kernelState(b)) << stem << " at " << ea * 86400.0 << " s";
+            if (ea <= 0.0)
+                break;
+        }
+        EXPECT_EQ(a.surfaceRouter2D().state().depth, b.surfaceRouter2D().state().depth) << stem;
+        EXPECT_EQ(a.context().mass_balance_2d.infil_out, b.context().mass_balance_2d.infil_out)
+            << stem;
+        EXPECT_GT(a.context().mass_balance_2d.infil_out, 0.0) << stem;
+        a.end();
+        b.end();
+        a.close();
+        b.close();
+    }
+}
+
+// The two memory schemes keep different histories, so a checkpoint written under one word is
+// refused by a model under the other, by name.
+TEST(InfilMemory, ACheckpointWrittenUnderOneMemoryWordIsRefusedByTheOther) {
+    const fs::path dir = fs::current_path() / "test_2d_infil_memory_artifacts";
+    SWMMEngine a, unused_a, b, unused_b;
+    std::string stem_a, stem_b;
+    ASSERT_NO_THROW(stem_a = openSessions(dir, "APPLIED", "cross", a, unused_a));
+    ASSERT_NO_THROW(stem_b = openSessions(dir, "OFFER", "cross", b, unused_b));
+    ASSERT_NO_THROW(runUntil(a, 650.0));
+    const fs::path path = dir / (stem_a + ".bin");
+    ASSERT_EQ(a.saveCheckpoint(path.string()), "");
+    const std::string error = b.loadCheckpoint(path.string());
+    EXPECT_NE(error.find("infiltration memory profile"), std::string::npos) << error;
+    for (SWMMEngine* e : {&a, &unused_a, &b, &unused_b}) {
+        e->end();
+        e->close();
+    }
 }

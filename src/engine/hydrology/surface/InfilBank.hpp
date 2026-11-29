@@ -146,6 +146,13 @@ public:
      * owners. No accepted clock/store change or portable interchange guarantee. */
     void checkpoint(detail::CompletedSourceArchive& archive,
                     bool model); // internal accepted-boundary IO
+    /** @brief Stream the applied-memory snapshot (snapshot() payloads and their validity flags)
+     * after checkpoint(archive, false). Separate from checkpoint() so the 1D source archive, whose
+     * banks never snapshot, keeps its layout; the 2D router checkpoint of cells with their own
+     * kernels streams both (2026-11-29). On read the shape must be empty or one 7-slot record per
+     * entry with 0/1 flags and finite values.
+     * @throws std::runtime_error On a shape or value that does not fit this bank. */
+    void checkpointSnapshot(detail::CompletedSourceArchive& archive);
     /** @brief Check restored method/material identity and selected physical state ranges.
      * @param model Compatible independently qualified original bank. Requires equal
      * methods/owners/constants and per-method vector sizes, exact parameter identity;

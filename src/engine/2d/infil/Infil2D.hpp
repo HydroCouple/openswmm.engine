@@ -356,6 +356,8 @@ public:
      * edits are not validated here. No allocation or ownership transfer.
      */
     surface::InfilBank& bank() noexcept { return bank_; }
+    /// Read-only view of bank(), for checkpoint copies.
+    const surface::InfilBank& bank() const noexcept { return bank_; }
 
     /**
      * @brief True when at least one cell resolved to a model.

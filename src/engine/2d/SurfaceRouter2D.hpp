@@ -755,6 +755,21 @@ public:
         return joint_hydraulic_ && !outfall_exchange_.points_.empty();
     }
     /**
+     * @brief Router checkpoints of a mesh whose cells run their own [2D_INFILTRATION*] kernels
+     * carry the kernel state (Infil2D bank histories, the INFIL_MEMORY snapshot and ledgers): a
+     * distinct checkpoint version (2026-11-29).
+     *
+     * @return True when the resolved infiltration rows hold at least one cell with a method,
+     * i.e. one the 2D aquifer does not own. Read-only and allocation-free.
+     */
+    bool kernelInfiltrationCheckpointing() const noexcept;
+    /**
+     * @brief The profile string the kernel-infiltration checkpoint block starts with. It names
+     * the [2D_OPTIONS] INFIL_MEMORY word, so a checkpoint written under one word is refused by a
+     * model under the other: the two schemes keep different histories.
+     */
+    std::string kernelInfiltrationProfile() const;
+    /**
      * @brief Coupled-outfall delivery and tailwater records (report).
      *
      * @details Borrow coupled outfall reservations, accepted receipts and tailwater diagnostics.
