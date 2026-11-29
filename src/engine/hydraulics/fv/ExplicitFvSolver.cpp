@@ -52,12 +52,21 @@ int ompMinEnv(const char* name, int dflt) {
     const char* e = std::getenv(name);
     return (e && e[0]) ? std::atoi(e) : dflt;
 }
-const int kOmpMinFaces = ompMinEnv("OPENSWMM_FV_OMP_MIN_FACES", 4096);
+/// Face flux loops (the global pass and each LTS firing): each face writes only
+/// its own flux and states, so the loop is bit-identical at any thread count.
+/// Measured 2026-11-29 on Bellinge (10 h, THREADS 8, quiet, cell gate 2,048;
+/// due faces per firing by LTS level 160 / 1,244 / 3,592 / 4,400 / 4,608 /
+/// 5,075): router step 146.8 s at 4,096, 142.7 s at 2,048. At 1,024 the gain
+/// over 2,048 was not steady and system time rose.
+const int kOmpMinFaces = ompMinEnv("OPENSWMM_FV_OMP_MIN_FACES", 2048);
 
-/// Same trade for the per-cell loops (depth refresh, cell update). Kept at the
-/// face threshold: a conduit mesh carries comparable cell and face counts, and
-/// the per-item work is the same order.
-const int kOmpMinCells = ompMinEnv("OPENSWMM_FV_OMP_MIN_CELLS", 4096);
+/// The per-cell loops (depth refresh, cell update, LTS cell firing): each
+/// writes only its own cell. Measured the same way with the face gate at 4,096
+/// (due cells per firing 64 / 768 / 2,693 / 3,457 / 3,655 / 4,060 of 4,060):
+/// wall 244.7 s at 4,096 against 218.9 s at 2,048 (the global cell update
+/// 21.7 to 8.5 s). Under a machine load of 91 the threaded run lost; the
+/// variables restore 4,096 there.
+const int kOmpMinCells = ompMinEnv("OPENSWMM_FV_OMP_MIN_CELLS", 2048);
 
 /// Node solves (Phase 3d): each junction's algebraic solve re-evaluates only
 /// its own incident faces and writes only its own head, so the loop is
