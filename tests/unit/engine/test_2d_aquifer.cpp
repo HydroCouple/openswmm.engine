@@ -380,6 +380,39 @@ TEST(Aquifer2D, AuthoredSectionResolvesAndTheKernelConserves) {
     finish(r);
 }
 
+// Aquifer-owned cells compute their own receiving capacity: a [2D_AQUIFER] deck with no
+// [2D_INFILTRATION*] row still takes the surface's water (Infil2D::resolveImpl marks the owned
+// cells EXTERNAL and active; the runoff program's Phase 0 memo of 2026-11-26 read this the other
+// way). What does silence the aquifer is INFILTRATION NO, which until 2026-11-29 said nothing.
+TEST(Aquifer2D, RowlessAquiferRechargesAndInfiltrationNoWarnsThatItWillNot) {
+    const char* needle = "INFILTRATION NO with a [2D_AQUIFER] covering 2 cell(s)";
+    std::string body = deck(aquiferSection());
+    const auto at = body.find("[2D_INFILTRATION_DEFAULTS]");
+    ASSERT_NE(at, std::string::npos);
+    const auto end = body.find("\n\n", at);
+    ASSERT_NE(end, std::string::npos);
+    body.erase(at, end + 2 - at);
+    ASSERT_EQ(body.find("[2D_INFILTRATION"), std::string::npos);
+
+    DeckRun rowless = openDeck("rowless_aquifer", body);
+    ASSERT_TRUE(rowless.opened);
+    ASSERT_TRUE(run(rowless));
+    EXPECT_FALSE(warnedAbout(rowless, needle));
+    double infil_in = 0.0;
+    ASSERT_EQ(swmm_gw2d_get_ledger(rowless.e, SWMM_GW2D_LED_INFIL_IN, &infil_in), SWMM_OK);
+    EXPECT_GT(infil_in, 0.0) << "the ponded cells did not recharge the aquifer without a row";
+    finish(rowless);
+
+    DeckRun off =
+        openDeck("rowless_aquifer_infiltration_no", deck(aquiferSection(), "INFILTRATION NO\n"));
+    ASSERT_TRUE(off.opened);
+    ASSERT_TRUE(run(off));
+    EXPECT_TRUE(warnedAbout(off, needle));
+    ASSERT_EQ(swmm_gw2d_get_ledger(off.e, SWMM_GW2D_LED_INFIL_IN, &infil_in), SWMM_OK);
+    EXPECT_EQ(infil_in, 0.0);
+    finish(off);
+}
+
 // ---------------------------------------------------------------------------
 // A2 — the three sections survive a save/reload
 // ---------------------------------------------------------------------------

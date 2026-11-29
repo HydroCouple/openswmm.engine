@@ -1828,6 +1828,19 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
                 "/ [2D_INFILTRATION] row resolved to a method — no cell "
                 "infiltrates this run.");
         }
+        // Aquifer-owned cells need no infiltration row (they compute their own
+        // receiving capacity), but INFILTRATION NO takes their ownership away
+        // with everything else, and until 2026-11-29 an aquifer deck that said
+        // NO lost its recharge in silence.
+        if (subsurface_.active() && options_.infiltration == 0) {
+            const auto& covered = subsurface_.coverage();
+            const long n_covered = std::count(covered.begin(), covered.end(), uint8_t{1});
+            ctx.warnings.push_back(
+                "[2D_OPTIONS] INFILTRATION NO with a [2D_AQUIFER] covering " +
+                std::to_string(n_covered) +
+                " cell(s): no surface water enters the aquifer this run — rain and ponding "
+                "stay on the mesh and the aquifer receives no recharge.");
+        }
     }
 
     // S1/S2 — [2D_INITIAL_QUALITY]: seed species MASS = conc x cell volume,
