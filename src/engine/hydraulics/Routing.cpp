@@ -33,6 +33,7 @@
 #include "fv/NetworkSolverFactory.hpp"
 #include "../core/Constants.hpp"
 #include "../core/ErrorCodes.hpp"
+#include "../core/PerfTimers.hpp"
 #include "../core/ThreadInfo.hpp"
 #include "../core/UnitConversion.hpp"
 #include "Outfall.hpp"
@@ -1682,6 +1683,8 @@ int Router::stepFv(SimulationContext& ctx, double dt,
                    dynwave::DWSolver::NonConduitFlowFunc non_conduit_fn) {
     if (!fv_solver_)
         return 0;
+    // Self time: the forcing assembly and publishFv; the solver's phases are its own.
+    perf::GatedTimer _pt(perf::sec_fv_router);
 
     const int nn = ctx.n_nodes();
     const int nl = ctx.n_links();

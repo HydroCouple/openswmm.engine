@@ -2781,6 +2781,7 @@ void ExplicitFvSolver::updateCells(double dt, const FvStepForcing& forcing) {
         cell_u_[uc] = q_new / a_new;
     }
     perf::count(perf::n_fv_invert, n_inv);
+    perf::count(perf::n_fv_invert_cellstep, n_inv);
 }
 
 // ===========================================================================
@@ -2922,6 +2923,8 @@ void ExplicitFvSolver::solveAlgebraicNode(int n, double dt, const FvStepForcing&
         return;
     }
     perf::count(perf::n_fv_alg_solve);
+    const long lts_solve = all_faces_live_ ? 0L : 1L; // fireFaces' due set, not the global path
+    perf::count(perf::n_fv_lts_alg_solve, lts_solve);
     const int b = mesh_->node_face_ptr[un];
     const int e = mesh_->node_face_ptr[un + 1];
     const double invert = mesh_->node_invert[un];
@@ -2991,6 +2994,7 @@ void ExplicitFvSolver::solveAlgebraicNode(int n, double dt, const FvStepForcing&
     double h_last = std::numeric_limits<double>::quiet_NaN();
     auto residual = [&](double h) -> double {
         perf::count(perf::n_fv_alg_resid);
+        perf::count(perf::n_fv_lts_alg_resid, lts_solve);
         state_->node_head[un] = h;
         h_last = h;
         double r = q_ext;
@@ -3009,6 +3013,7 @@ void ExplicitFvSolver::solveAlgebraicNode(int n, double dt, const FvStepForcing&
                 // the residual count so the multiplier is measured, not assumed.
                 if (la || ra) {
                     perf::count(perf::n_fv_alg_flux);
+                    perf::count(perf::n_fv_lts_alg_flux, lts_solve);
                     computeFaceFlux(f, true);
                 }
             }
@@ -3998,6 +4003,7 @@ void ExplicitFvSolver::restoreState() {
     // substep, so nothing should be pending here; a rolled-back step must not
     // leave any to be booked against the restored state.
     std::fill(face_lat_spill_.begin(), face_lat_spill_.end(), 0.0);
+    perf::count(perf::n_fv_invert_restore, static_cast<long>(mesh_->n_cells()));
     if (tpa_)
         state_->cell_tpa = save_tpa_; // BEFORE refreshDepths: h(A)
                                       // is regime-dependent (#156)
@@ -4068,6 +4074,7 @@ PressurizedView ExplicitFvSolver::pressView(const FvStepForcing& forcing) {
 }
 
 bool ExplicitFvSolver::takeSubstep(double dt, const FvStepForcing& forcing) {
+    perf::GatedTimer _pt(perf::sec_fv_substep_other);
     if (tpa_)
         updateTpaFlags(); // once per substep, before reconstruction;
                           // rolled back with the state on rejection
@@ -4745,6 +4752,11 @@ void ExplicitFvSolver::fireFaces(const std::vector<int>& faces, double dt0) {
         live_stamp_[static_cast<std::size_t>(faces[static_cast<std::size_t>(i)])] = live_gen_;
 
     perf::CounterBatch counters;
+    // Phase timers of this pass. All but the node-solve timer stay open to the
+    // end of the function, so a later one nests inside an earlier one and self
+    // time leaves each phase its own part.
+    perf::GatedTimer _pt_flux(perf::sec_fv_lts_flux);
+    perf::count(perf::n_fv_lts_face_gate, (n >= kOmpMinFaces) ? 1L : 0L);
 #ifdef SWMM_USE_OPENMP
 #pragma omp parallel for schedule(static) if (n >= kOmpMinFaces) private(counters)
 #endif
@@ -4757,6 +4769,7 @@ void ExplicitFvSolver::fireFaces(const std::vector<int>& faces, double dt0) {
     // correction lands in f_mass_, which is what gets booked into both incident
     // accumulators below.
     if (forcing_) {
+        perf::GatedTimer _pt_nodes(perf::sec_fv_lts_nodes);
         static thread_local std::vector<char> touched;
         static thread_local std::vector<int> touched_nodes;
         // Clear only the previous discovery set; capacities can be shared by
@@ -4772,6 +4785,7 @@ void ExplicitFvSolver::fireFaces(const std::vector<int>& faces, double dt0) {
                 touched_nodes.push_back(nd);
             }
         }
+        perf::count(perf::n_fv_lts_touched, static_cast<long>(touched_nodes.size()));
         // Face order, deduplicated by the bitmap: the node solves are
         // independent, so the visiting order does not affect the result.
         // Algebraic junctions share one tier across their incident faces
@@ -4790,6 +4804,7 @@ void ExplicitFvSolver::fireFaces(const std::vector<int>& faces, double dt0) {
     // multiplied by its own step. The volume a control volume can supply is
     // what it has published PLUS what has already accumulated for it — the
     // published value alone is stale by up to one coarse step.
+    perf::GatedTimer _pt_positivity(perf::sec_fv_lts_positivity);
     static thread_local std::vector<double> out_cell, out_node;
     static thread_local std::vector<std::size_t> exporting_cells, exporting_nodes;
     static thread_local bool previous_sparse = false;
@@ -4890,6 +4905,7 @@ void ExplicitFvSolver::fireFaces(const std::vector<int>& faces, double dt0) {
 
     // Book. The IDENTICAL scaled flux enters both incident accumulators, which
     // is what makes the tier interface conserve exactly.
+    perf::GatedTimer _pt_book(perf::sec_fv_lts_book);
     for (const int f : faces) {
         const auto uf = static_cast<std::size_t>(f);
         const int cl = mesh_->face_cl[uf];
@@ -4951,6 +4967,7 @@ void ExplicitFvSolver::fireFaces(const std::vector<int>& faces, double dt0) {
 
 void ExplicitFvSolver::fireCells(const std::vector<int>& cells, double dt0,
                                  const FvStepForcing& forcing) {
+    perf::GatedTimer _pt(perf::sec_fv_lts_cells);
     // Each due cell appears once and owns its state, closure and accumulator
     // writes. A finite spill rim exists only on a node face with one incident
     // cell; spills are gathered later by fireNodes in the original order.
@@ -5051,6 +5068,8 @@ void ExplicitFvSolver::fireCells(const std::vector<int>& cells, double dt0,
         cell_u_[uc] = q_new / a_new;
     };
     const int n = static_cast<int>(cells.size());
+    perf::count(perf::n_fv_invert_ltscell, static_cast<long>(n)); // one inversion per due cell
+    perf::count(perf::n_fv_lts_cell_gate, (n >= kOmpMinCells) ? 1L : 0L);
     perf::CounterBatch counters;
 #ifdef SWMM_USE_OPENMP
     // Avoid entering a serialized OpenMP region for small due sets.
@@ -5067,6 +5086,7 @@ void ExplicitFvSolver::fireCells(const std::vector<int>& cells, double dt0,
 
 void ExplicitFvSolver::fireNodes(const std::vector<int>& nodes, double dt0,
                                  const FvStepForcing& forcing) {
+    perf::GatedTimer _pt(perf::sec_fv_lts_nodeupdate);
     // Both ends of a structure link are pinned to tier 0 (assignTiers), so a
     // dummy's two nodes always fire in the same window with the same dt — the
     // source and the sink integrate the identical discharge over the identical
@@ -5142,6 +5162,7 @@ bool ExplicitFvSolver::macroCycleCellsAdmissible(double dt0) {
     // Only the crown crossing is tested. Free-surface speed drift and wetting
     // are what tier grading absorbs; holding every cell to its taken step
     // rejected nearly every cycle of a dry-weather sewer (Bellinge, 2026-11-02).
+    perf::GatedTimer _pt(perf::sec_fv_lts_admissible);
     const int nc = mesh_->n_cells();
     bool ok = true;
     for (int c = 0; c < nc; ++c) {
@@ -5152,6 +5173,7 @@ bool ExplicitFvSolver::macroCycleCellsAdmissible(double dt0) {
         const FvGeometry& g = mesh_->geom[static_cast<std::size_t>(mesh_->cell_geom[uc])];
         if (!tpaCell(uc) && (g.is_open || state_->cell_h[uc] < g.y_crown))
             continue;
+        perf::count(perf::n_fv_lts_adm_cell);
         const double dt_post = cellStableDt(c);
         if (stepAdmissible(dt_post, static_cast<double>(1 << k) * dt0))
             continue;
@@ -5167,6 +5189,7 @@ bool ExplicitFvSolver::macroCycleCellsAdmissible(double dt0) {
 
 void ExplicitFvSolver::runMacroCycle(double dt0, int nsub, const FvStepForcing& forcing,
                                      double t_elapsed) {
+    perf::GatedTimer _pt(perf::sec_fv_lts_cycle);
     if (tpa_)
         updateTpaFlags(); // once per macro cycle (#156); the caller's
                           // saveState precedes this, so rejection
@@ -5206,6 +5229,9 @@ void ExplicitFvSolver::runMacroCycle(double dt0, int nsub, const FvStepForcing& 
         const auto jf =
             static_cast<std::size_t>(std::min((s == 0) ? K - 1 : trailing_zeros(s), K - 1));
         const auto jv = static_cast<std::size_t>(std::min(trailing_zeros(s + 1), K - 1));
+        perf::count_lts_firing(jf, static_cast<long>(due_f_upto_[jf].size()), jv,
+                               static_cast<long>(due_c_upto_[jv].size()),
+                               static_cast<long>(due_n_upto_[jv].size()));
 
         if (opts_.order >= 2)
             reconstructState();
@@ -5286,6 +5312,7 @@ void ExplicitFvSolver::settleAccumulators() {
     // heads stopped being overwritten by invert+depth (Routing.cpp).
     if (tpa_)
         updateTpaFlags();
+    perf::count(perf::n_fv_invert_settle, static_cast<long>(nc));
     refreshDepths();
 }
 
@@ -5374,6 +5401,7 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
                                      const FvStepForcing& forcing) {
     if (!mesh_ || t_target <= t_current)
         return t_target;
+    perf::GatedTimer _pt(perf::sec_fv_advance);
     forcing_ = &forcing;
 
     // Per-routing-step bookkeeping.
@@ -5395,8 +5423,10 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
     // wrote cell_a since the last advance() (see state_clean_). The solver's
     // own last update left cell_h/cell_eta_/cell_u_ as exactly what this call
     // would recompute, so skipping it is bit-identical.
-    if (!state_clean_)
+    if (!state_clean_) {
+        perf::count(perf::n_fv_invert_entry, static_cast<long>(mesh_->n_cells()));
         refreshDepths();
+    }
     // Re-seed the node volume ledger from the head the engine currently holds,
     // so external edits (API writes, hot start, an outfall stage) take effect.
     // With the junction area fixed at init this is EXACT — it reproduces the
