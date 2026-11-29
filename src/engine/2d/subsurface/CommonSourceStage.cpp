@@ -785,7 +785,10 @@ std::string CommonSourceStage::checkpointBoundary() const {
  * without translation.
  * @details Uses remaining mesh weather footprints and private source trials, consumes only
  * returns available by start, attributes physical emergence to local owners and numerical
- * refunds to their original donors, and plans shared finite aquifer intake. A second bounded
+ * refunds to their original donors, and plans shared finite aquifer intake. A cell the aquifer
+ * does not cover infiltrates by the held rate of its own [2D_INFILTRATION*] kernel, water-limited
+ * beside its evaporation and outflow and booked as LOST water outside the exchange (2026-11-29),
+ * so a managed session admits such cells beside the aquifer. A second bounded
  * private-source trial withdraws actual water/species against awards; denied capacity is not
  * moved to another cell. Receiver booking precedes donor adoption. Successful settlement updates
  * mesh water/head/depth, source state, infiltration/coupling/weather/species/provider/ET
@@ -960,6 +963,11 @@ std::string CommonSourceStage::advance(double start, double end) {
         int cell;
         double rain, evap, out, incoming, available, requested_infil, et_rate;
         std::vector<double> mass, rain_mass;
+        // A cell the aquifer does not cover runs its own [2D_INFILTRATION*] kernel (or has no
+        // infiltration at all): its held rate is its capacity and its water-limited intake is
+        // awarded here as LOST water, outside the aquifer exchange, which refuses such cells.
+        bool kernel = false;
+        double kernel_infil = 0;
     };
     std::vector<MeshTrial> mesh_trials;
     std::vector<int> mesh_index(mesh_->n_cells(), -1);
@@ -994,11 +1002,16 @@ std::string CommonSourceStage::advance(double start, double end) {
         const double evap = evapSink(et_rate, surface_->depth[i], options_->dry_depth) * w * dt;
         const double out = std::max(-coupling, 0.0);
         const auto* prescribed = surface_->runtime_forcings.get(3, i);
+        // Kernel cells (2026-11-29): the aquifer's capacity is zero for a cell it does not cover,
+        // so the held rate SurfaceRouter2D::Infil2D published for the cell is the capacity, as
+        // the ordinary marcher source takes it (ExplicitInertialSolver::prepareCellSources).
+        const bool kernel = !prescribed && !gw_->covers(i);
         const double cap =
-            (prescribed
-                 ? std::max(0.0,
-                            infilSink(prescribed->rate, surface_->depth[i], options_->dry_depth))
-                 : gw_->sourceInfiltrationCapacity(i, std::max(0.0, surface_->depth[i]), dt)) *
+            (prescribed ? std::max(0.0, infilSink(prescribed->rate, surface_->depth[i],
+                                                  options_->dry_depth))
+             : kernel   ? std::max(0.0, infilSink(surface_->infil_rate[i], surface_->depth[i],
+                                                  options_->dry_depth))
+                      : gw_->sourceInfiltrationCapacity(i, std::max(0.0, surface_->depth[i]), dt)) *
             w * dt;
         const double sum = cap + evap + out,
                      scale = sum > available && sum > 0 ? available / sum : 1;
@@ -1011,7 +1024,9 @@ std::string CommonSourceStage::advance(double start, double end) {
                         cap,
                         et_rate,
                         std::vector<double>(ntransport, 0),
-                        std::vector<double>(ntransport, 0)};
+                        std::vector<double>(ntransport, 0),
+                        kernel,
+                        kernel ? cap * scale : 0.0};
         const auto& tr = surface_->transport;
         for (int p = 0; p < ntransport; ++p) {
             const double opening = tr.cell_mass[tr.idx(p, i)];
@@ -1023,7 +1038,8 @@ std::string CommonSourceStage::advance(double start, double end) {
         }
         mesh_index[i] = int(mesh_trials.size());
         mesh_trials.push_back(std::move(trial));
-        if (w > 0)
+        // A kernel cell's intake is not a request of the aquifer exchange.
+        if (w > 0 && !kernel)
             requests.push_back({SurfaceDonorKind::MESH, "cell:" + std::to_string(i), -1, i, w,
                                 std::max(0.0, surface_->depth[i]), cap * scale, cap * scale});
     }
@@ -1205,6 +1221,12 @@ std::string CommonSourceStage::advance(double start, double end) {
     std::vector<std::vector<double>> consumed_mass(donors_.size(), std::vector<double>(np, 0));
     std::vector<std::vector<double>> mesh_mass(mesh_trials.size(),
                                                std::vector<double>(ntransport, 0));
+    for (std::size_t j = 0; j < mesh_trials.size(); ++j) {
+        const auto& m = mesh_trials[j];
+        if (m.kernel && m.kernel_infil > 0 && m.available > 0)
+            for (int p = 0; p < ntransport; ++p)
+                mesh_mass[j][p] += m.mass[p] * (m.kernel_infil / m.available);
+    }
     for (const auto& a : exchange_.awards()) {
         double volume = a.maximum;
         std::vector<double> mass(ntransport, 0);
@@ -1345,7 +1367,8 @@ std::string CommonSourceStage::advance(double start, double end) {
         return error;
     }
     for (const auto& m : mesh_trials) {
-        const double infil = mesh_awarded[m.cell], A = mesh_->tri_area[m.cell];
+        const double infil = m.kernel ? m.kernel_infil : mesh_awarded[m.cell],
+                     A = mesh_->tri_area[m.cell];
         if (auto* row = const_cast<RuntimeForcing*>(surface_->runtime_forcings.get(3, m.cell))) {
             const auto extra =
                 runtime_catchment_forcing_ ? provider_intake[m.cell] : std::pair<double, double>{};

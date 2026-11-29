@@ -14,7 +14,9 @@
  *          input error. A second deck rains from a gage onto two Horton cells beside two
  *          aquifer-owned cells: the kernel cells keep their own intake (two defects fixed
  *          2026-11-27 had the aquifer zero their held rate and refuse their water), the memory
- *          scheme is exercised there too, and a managed checkpoint session refuses the mesh by name.
+ *          scheme is exercised there too, and a managed checkpoint session admits the mesh
+ *          (2026-11-29: the common source stage awards the kernel cells' held rate as LOST
+ *          intake).
  *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -244,12 +246,33 @@ TEST(InfilMemory, KernelCellsKeepTheirRateBesideAnAquifer) {
         << "APPLIED and OFFER agree on this deck, so a lost memory could not be detected";
 }
 
-// A managed checkpoint session awards infiltration through the 2D aquifer only, so a mesh with
-// its own infiltration kernels is refused at attachment rather than run with their intake
-// dropped. The refusal names the reason. (The INFIL_MEMORY snapshot therefore has no checkpoint
-// to live in yet; see the manual's INFIL_MEMORY row.)
-TEST(InfilMemory, ManagedCheckpointSessionRefusesKernelCellsByName) {
+// A managed checkpoint session admits the mesh (2026-11-29): the common source stage takes the
+// kernel cells' held rate as their capacity and awards it as LOST intake outside the aquifer
+// exchange, so they infiltrate in a session as they do outside one and the applied-memory scheme
+// runs on their ledger (OFFER and APPLIED differ on this deck).
+TEST(InfilMemory, ManagedCheckpointSessionAdmitsKernelCells) {
     const fs::path dir = fs::current_path() / "test_2d_infil_memory_artifacts";
-    Session s(dir, "session_refused", "APPLIED");
-    EXPECT_NE(s.error.find("aquifer-owned cells"), std::string::npos) << s.error;
+    double infil_by_memory[2] = {0.0, 0.0};
+    for (int k = 0; k < 2; ++k) {
+        const char* memory = k == 0 ? "OFFER" : "APPLIED";
+        Session s(dir, std::string("session_") + memory, memory);
+        ASSERT_TRUE(s.error.empty()) << memory << ": " << s.error;
+        double elapsed = 0.0;
+        for (int guard = 0; guard < 100000; ++guard)
+            if (swmm_engine_step(s.eng, &elapsed) != SWMM_OK || elapsed <= 0.0)
+                break;
+        double init = 0, final_storage = 0, rain = 0, infil = 0, cont = 0;
+        ASSERT_EQ(swmm_2d_get_mass_balance(s.eng, &init, &final_storage, &rain, nullptr, nullptr,
+                                           nullptr, nullptr, nullptr, nullptr, nullptr),
+                  SWMM_OK);
+        ASSERT_EQ(swmm_infil2d_get_total_volume(s.eng, &infil), SWMM_OK);
+        ASSERT_EQ(swmm_2d_get_continuity_error(s.eng, &cont), SWMM_OK);
+        EXPECT_GT(rain, 0.0) << memory;
+        EXPECT_GT(infil, 1e-3 * rain) << memory << ": the Horton cells infiltrated " << infil
+                                      << " m3 of " << rain << " m3 of rain inside the session";
+        EXPECT_LT(std::fabs(cont), 0.1) << memory << ": 2D continuity error (%)";
+        infil_by_memory[k] = infil;
+    }
+    EXPECT_NE(infil_by_memory[0], infil_by_memory[1])
+        << "APPLIED and OFFER agree inside the session, so the kernel ledger is not exercised";
 }

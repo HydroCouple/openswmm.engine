@@ -1343,11 +1343,12 @@ std::string SurfaceRouter2D::sourceBoundary(const SimulationContext& ctx) const 
     }
     const auto& infiltration_rows = infil_.resolvedRows();
     if (!infiltration_rows.empty() && infiltration_rows.size() != mesh_.tri_area.size())
-        return "Router checkpoint requires complete aquifer-owned infiltration rows.";
+        return "Router checkpoint requires complete infiltration rows.";
+    // Cells running their own [2D_INFILTRATION*] kernel beside the aquifer are admitted
+    // (2026-11-29): the common source stage awards their held rate as LOST intake.
     for (int i = 0; i < mesh_.n_cells(); ++i)
-        if (state_.coupling_flux[i] != 0 || state_.coupling_forced[i] != 0 ||
-            (!infiltration_rows.empty() && infiltration_rows[i].has_method))
-            return "Router checkpoint requires aquifer-owned cells without external coupling donors.";
+        if (state_.coupling_flux[i] != 0 || state_.coupling_forced[i] != 0)
+            return "Router checkpoint requires cells without external coupling donors.";
     const auto* cpu = dynamic_cast<ExplicitInertialSolver*>(solver_.get());
     if (!cpu)
         return "Router checkpoint requires the first-order CPU marcher.";
@@ -1531,12 +1532,10 @@ void SurfaceRouter2D::attachCommonSourceStage(SimulationContext& ctx, CommonSour
             throw std::invalid_argument(
                 "Joint source attachment requires a supported exchange profile without head ramps or transported node/link beds.");
     }
-    const auto& infiltration_rows = infil_.resolvedRows();
     for (int i = 0; i < mesh_.n_cells(); ++i) {
-        if (state_.coupling_flux[i] != 0 || state_.coupling_forced[i] != 0 ||
-            (!infiltration_rows.empty() && infiltration_rows[i].has_method))
+        if (state_.coupling_flux[i] != 0 || state_.coupling_forced[i] != 0)
             throw std::invalid_argument(
-                "Router source attachment requires aquifer-owned cells without external coupling donors.");
+                "Router source attachment requires cells without external coupling donors.");
         for (int k = 0; k < mesh_.cell_vertex_count(i); ++k)
             if (!stage.runtimeBoundariesEnabled() && mesh_.cell_neighbour(i, k) < 0 &&
                 boundary_.edge_bc_type.at(MeshData::slot(i, k)) != int8_t(BoundaryType::WALL))
