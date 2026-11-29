@@ -155,14 +155,24 @@ struct RDIIGroupSoA {
 
     std::vector<int> rain_interval; ///< Rain processing interval (sec) per group
 
+    /// A gage rate recorded for the chunk starting at `start_sec`.
+    struct ChunkRate {
+        double start_sec; ///< Chunk start (elapsed sec, a multiple of rain_interval)
+        double rate;      ///< Gage rate current at that start (project depth/hr)
+    };
+
     // Strict-grid driver state (legacy createRdiiFile embedded at runtime).
     // Chunk starts advance in rain_interval steps from simulation start;
     // rates are recorded per chunk while the runoff substep containing the
     // chunk's start is current (the substep never crosses a gage entry
     // boundary, so the current gage rate IS the rate at the chunk start).
-    std::vector<double> gage_elapsed;               ///< Chunk cursor (sec, legacy UHGroup.gageDate)
-    std::vector<double> rate_recorded_until;        ///< Chunk starts with recorded rates (sec)
-    std::vector<std::vector<double>> pending_rates; ///< FIFO of recorded chunk rates
+    // The cursor that decides WHICH chunks a tick processes is the legacy
+    // DateTime `gage_date` (UHGroup.gageDate), not the exact seconds: see
+    // RDIISolver::emitTick for the 8192-day rounding it reproduces.
+    std::vector<double> gage_elapsed;                  ///< Next chunk start (exact sec)
+    std::vector<double> gage_date;                     ///< Next chunk start as a legacy DateTime
+    std::vector<double> rate_recorded_until;           ///< Chunk starts with recorded rates (sec)
+    std::vector<std::vector<ChunkRate>> pending_rates; ///< FIFO of recorded chunk rates
 
     /** @brief Reset group metadata/queues and resize response objects.
      * @param n Nonnegative assignment count with 3*n and allocations representable.
