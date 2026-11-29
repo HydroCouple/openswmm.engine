@@ -23,6 +23,24 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change for every `CLOSURE CLOSED_FORM` mesh aquifer, under both clocks: the
+  closed-form column relaxes at the rate of Richards' equation.** The relaxation rate of the
+  bulk unsaturated store toward its hydrostatic equilibrium is now the zeroth-moment rate of
+  Richards' equation linearized about rest, `C = L / ∫₀ᴸ (L − s)[θ(s) − θ(L)]/K(s) ds`
+  (Gardner in closed form, the other laws by the four-point rule the equilibrium already
+  used, Brooks-Corey's saturated foot exact). It replaces Qu and Duffy's (2007) eq. 22 rate
+  for Gardner and the engine's own `K(L/2)/u*` guess for Russo, Brooks-Corey and van
+  Genuchten; the equilibrium (eq. 39) is unchanged, so a column at rest still does not
+  move. On a closure ladder against the engine's Richards column (four laws, αL 1 to 8,
+  three departures from rest), over the AUTO range (αL below 5) the old rate reached 90 % of
+  the table's change 2 to 19 times later than the column for a column wetter than rest or
+  wetted at the top (van Genuchten had not finished in six hours); the new one takes 0.8 to
+  1.7 times the column's time, most cases within a third, and lands on the same table to
+  0.1 mm. For a column drier than rest the new rate is within a factor of 1.8 of the column
+  for Brooks-Corey and van Genuchten and 2 to 14 times slower for Gardner and Russo (was 3 to
+  64), whose Richards columns refill as a wetting front from the table within a minute, which
+  one linear rate cannot follow. Reference manual Hydrology 9 §9.3 carries the derivation.
+  ENSLAVED and SIGMA results are unchanged.
 - **Results change for `CLOSED_FORM` cells under `GW_ET NONE` or `BOUNDARY_ET`: the
   closed-form column's water-table face runs both ways under every `GW_ET` value**, as the
   capillary SIGMA column's has since 2026-11-19. A column drier than hydrostatic rest draws

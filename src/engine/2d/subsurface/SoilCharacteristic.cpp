@@ -478,40 +478,80 @@ double enslavedStorage(const Params& p, double L) noexcept {
     return equilibriumStorage(p, L);
 }
 
+namespace {
+/**
+ * @brief The closed-form column's relaxation rate `C` (1/s, on the water scale): the
+ * zeroth-moment rate of Richards' equation linearized about hydrostatic rest (2026-11-29;
+ * the header's @ref soilchar_q0).
+ *
+ * With `z` up from the table and the rest suction `ψ₀ = z`, a perturbation `δh` obeys
+ * `c₀ ∂δh/∂t = ∂/∂z (K₀ ∂δh/∂z)` with `K₀ = K(z)`, `c₀ = −dθ/dψ` at `z`, `δh(0) = 0` and
+ * `∂δh/∂z(L) = 0` (the gravity term's perturbation vanishes at rest). The one first-order rate
+ * that reproduces the time integral of a uniform excess exactly is
+ *
+ *     C(L) = L / ∫₀ᴸ (L − s)·[θ(s) − θ(L)] / K(s) ds .
+ *
+ * Gardner closes: `C = Ks / ((θ_s − θ_r)·L·g(αL))`, `g(x) = 1/2 + e^{−x}/x − (1 − e^{−x})/x²`
+ * (`→ x/3`, the constant-diffusivity `3K/(cL²)`; `→ 1/2`, i.e. `2Ks/((θ_s−θ_r)L)`, for a thick
+ * column). The other laws take the 4-point Gauss–Legendre rule equilibriumStorage() uses, with
+ * one `curve()` per node for θ and K together; Brooks–Corey's saturated foot `[0, ψ_b]`
+ * (θ = θ_s, K = Ks) is integrated exactly.
+ *
+ * `C` is capped at `10⁴·Ks/((θ_s − θ_r)·L)`, a column refilling in 10⁻⁴ of its unit-gradient
+ * time. Only a Brooks–Corey column that is all capillary fringe (`L ≤ ψ_b`) reaches it: there
+ * the linearized column has no capacity and the rate diverges, and the exact relaxation step
+ * then delivers the whole disequilibrium within the firing (as it should).
+ *
+ * @param[in] p  Validated SI soil law.
+ * @param[in] Lc Column thickness in m, already floored by the caller.
+ * @return `C` in 1/s; zero for a collapsed column.
+ */
+double relaxationRate(const Params& p, double Lc) noexcept {
+    const double span = std::max(p.theta_s - p.theta_r, 1.0e-12);
+    const double cap = 1.0e4 * p.Ks / (span * Lc);
+    if (!(cap > 0.0) || !std::isfinite(cap))
+        return 0.0;
+    if (p.law == SoilChar::GARDNER) {
+        const double a = std::max(p.alpha, kPsiEps);
+        const double x = a * Lc;
+        double g;
+        if (x < 1.0e-2) {
+            // Series of g(x): the three terms cancel to O(x) and lose digits below this.
+            g = x * (1.0 / 3.0 + x * (-1.0 / 8.0 + x * (1.0 / 30.0 - x / 144.0)));
+        } else {
+            const double one_minus_e = -libm::expm1(-x);
+            g = 0.5 + (1.0 - one_minus_e) / x - one_minus_e / (x * x);
+        }
+        const double C = p.Ks / (span * Lc * g);
+        return std::isfinite(C) ? std::min(C, cap) : cap;
+    }
+    const double theta_top = waterContent(p, Lc);
+    double lo = 0.0, acc = 0.0;
+    if (p.law == SoilChar::BROOKS_COREY) {
+        lo = std::min(std::max(p.psi_b, kPsiEps), Lc);
+        acc = (p.theta_s - theta_top) / p.Ks * (Lc * lo - 0.5 * lo * lo);
+    }
+    const double len = Lc - lo;
+    if (len > 0.0) {
+        double sum = 0.0;
+        for (int g = 0; g < 4; ++g) {
+            const double s = lo + kGlX[g] * len;
+            const Curve c = curve(p, s);
+            const double K = std::max(p.Ks * c.Kr, 1.0e-300);
+            sum += kGlW[g] * (Lc - s) * (p.theta_r + span * c.Se - theta_top) / K;
+        }
+        acc += sum * len;
+    }
+    const double C = acc > 0.0 ? Lc / acc : cap;
+    return std::isfinite(C) ? std::min(C, cap) : cap;
+}
+} // namespace
+
 double rechargeQ0(const Params& p, double L, double hu) noexcept {
     const double Lc = std::max(L, kLMin);
-
-    // `hu` arrives as metres of WATER. Eq. 22 is written on the saturation
-    // scale, so convert once, here, at the only place that needs it.
-    const double span = std::max(p.theta_s - p.theta_r, 1.0e-12);
-    const double hu_se = (hu - p.theta_r * Lc) / span;
-
-    if (p.law == SoilChar::GARDNER) {
-        // Eq. 22's form, with the drainage sign: a column holding more than
-        // hydrostatic storage drains down (+), a drier one draws water up.
-        // The header records the factored identity.
-        const double e = libm::exp(-p.alpha * Lc);
-        const double den = p.alpha * Lc * (1.0 - e);
-        if (!(std::fabs(den) > 1.0e-300))
-            return 0.0;
-        const double q = p.Ks * (p.alpha * hu_se - (1.0 - e)) / den;
-        return std::isfinite(q) ? q : 0.0;
-    }
-
-    // The generalised relaxation form (see the header's @warning — the rate
-    // below is ours, the equilibrium is the law's):
-    //     q₀ = C(L)·[hᵤ − hᵤ*(L)],   C(L) = K̄ / (L · hᵤ*(L)/L)  →  K̄/hᵤ*
-    // where K̄ is the conductivity at the column's mean suction. Reducing to
-    // Gardner: K̄ → Ks·e^(−αL/2) and hᵤ* → (1−e^(−αL))/α gives the same order
-    // and the same limits, which is the consistency this rests on.
-    // Relaxation on the SATURATION scale, so the rate constant means the
-    // same thing it does for Gardner, then reported as a water flux.
-    const double hu_eq_se = saturationIntegral(p, Lc);
-    if (!(hu_eq_se > 1.0e-12))
-        return 0.0;
-    const double Kbar = conductivity(p, 0.5 * Lc);
-    const double C = Kbar / hu_eq_se;
-    const double q = C * (hu_se - hu_eq_se);
+    // `hu` and equilibriumStorage() are metres of WATER and relaxationRate() is the water-scale
+    // rate, so the relaxation needs no change of scale (the header's @ref soilchar_q0).
+    const double q = relaxationRate(p, Lc) * (hu - equilibriumStorage(p, Lc));
     return std::isfinite(q) ? q : 0.0;
 }
 
@@ -520,31 +560,18 @@ double rechargeQ0AtLength(const Params& p, double L, double hu) noexcept {
         return 0.;
     if (L >= kLMin)
         return rechargeQ0(p, L, hu);
-    const double span = std::max(p.theta_s - p.theta_r, 1e-12);
-    const double equilibrium = p.law == SoilChar::GARDNER ? -libm::expm1(-p.alpha * L) / p.alpha
-                                                          : saturationIntegral(p, L);
     // Same rate floor as the legacy law, but never invent the water or
     // residual storage belonging to the missing part of a millimetre.
-    const double rate = p.law == SoilChar::GARDNER
-                            ? p.Ks / (kLMin * -libm::expm1(-p.alpha * kLMin))
-                            : conductivity(p, .5 * kLMin) / saturationIntegral(p, kLMin);
-    const double disequilibrium = (hu - p.theta_r * L - span * equilibrium) / span;
-    const double q = rate * disequilibrium;
+    const double q = relaxationRate(p, kLMin) * (hu - equilibriumStorage(p, L));
     return std::isfinite(q) ? q : 0.;
 }
 
 double rechargeRate(const Params& p, double L) noexcept {
     if (!(L > 0.0))
         return 0.;
-    const double Lc = std::max(L, kLMin);
-    const double span = std::max(p.theta_s - p.theta_r, 1e-12);
-    // The same rate coefficient rechargeQ0() and rechargeQ0AtLength() apply to the
-    // saturation-scale disequilibrium, divided by the scale: dq₀/dhᵤ.
-    const double rate = p.law == SoilChar::GARDNER
-                            ? p.Ks / (Lc * -libm::expm1(-p.alpha * Lc))
-                            : conductivity(p, .5 * Lc) / saturationIntegral(p, Lc);
-    const double C = rate / span;
-    return std::isfinite(C) && C > 0. ? C : 0.;
+    // The coefficient rechargeQ0() and rechargeQ0AtLength() apply to the water-scale
+    // disequilibrium: dq₀/dhᵤ exactly, the closed form being linear in hᵤ.
+    return relaxationRate(p, std::max(L, kLMin));
 }
 
 double alphaL(const Params& p, double L) noexcept {

@@ -2107,6 +2107,55 @@ TEST(Aquifer2D, ClosedFormColumnRelaxesTowardEquilibriumAfterRain) {
             }
 }
 
+// The closed-form rate is the zeroth-moment rate of Richards' equation linearized about rest,
+// C = L / ∫₀ᴸ (L − s)[θ(s) − θ(L)]/K(s) ds (SoilCharacteristic.hpp, "How q₀ is computed"):
+// Gardner's closed form and the other laws' four-point rule against a fine Simpson rule, over the
+// AUTO closed-form range αL ≤ 5 and the forced αL = 8; the thin-column and fringe limits.
+TEST(Aquifer2D, RechargeRateIsTheZerothMomentRateOfTheLinearizedColumn) {
+    using namespace openswmm::twoD;
+    const auto reference = [](const soil::Params& p, double L) {
+        const int n = 20000;
+        const double h = L / n, theta_top = soil::waterContent(p, L);
+        const auto f = [&](double s) {
+            return (L - s) * (soil::waterContent(p, s) - theta_top) / soil::conductivity(p, s);
+        };
+        double acc = f(0.) + f(L);
+        for (int k = 1; k < n; ++k)
+            acc += (k % 2 ? 4. : 2.) * f(k * h);
+        return L / (acc * h / 3.);
+    };
+    for (auto law :
+         {SoilChar::GARDNER, SoilChar::RUSSO, SoilChar::BROOKS_COREY, SoilChar::VAN_GENUCHTEN}) {
+        soil::Params p;
+        p.law = law;
+        p.Ks = 1e-3;
+        p.theta_s = .45;
+        p.theta_r = .1;
+        p.alpha = 2;
+        for (double L : {.25, .5, 1., 2., 2.5, 4.}) {
+            const double C = soil::rechargeRate(p, L), ref = reference(p, L);
+            const double tol = law == SoilChar::GARDNER ? 1e-7 : (L <= 2.5 ? .02 : .05);
+            EXPECT_NEAR(C, ref, tol * ref) << "law " << int(law) << " L " << L;
+        }
+    }
+    soil::Params g;
+    g.law = SoilChar::GARDNER;
+    g.Ks = 1e-3;
+    g.theta_s = .45;
+    g.theta_r = .1;
+    g.alpha = 2;
+    // α = 2, L = 2 m: 3.2231e-3 1/s, against the 1.0007e-3 of Qu & Duffy's (2007) eq. 22 that the
+    // engine used until 2026-11-29. A thin column tends to the constant-diffusivity 3K/(cL²).
+    EXPECT_NEAR(soil::rechargeRate(g, 2.), 3.22314e-3, 1e-7);
+    EXPECT_NEAR(soil::rechargeRate(g, 1e-3), 3 * g.Ks / ((g.theta_s - g.theta_r) * g.alpha * 1e-6),
+                2e-3 * 3 * g.Ks / ((g.theta_s - g.theta_r) * g.alpha * 1e-6));
+    // A Brooks-Corey column that is all capillary fringe has no capacity: the rate is the cap.
+    soil::Params bc = g;
+    bc.law = SoilChar::BROOKS_COREY;
+    EXPECT_DOUBLE_EQ(soil::rechargeRate(bc, .1), 1e4 * bc.Ks / ((bc.theta_s - bc.theta_r) * .1));
+    EXPECT_LT(soil::rechargeRate(bc, .25), 1e4 * bc.Ks / ((bc.theta_s - bc.theta_r) * .25));
+}
+
 // A closed-form column drier than hydrostatic rest draws water up from the table under EVERY
 // GW_ET value (2026-11-29): GW_ET selects the demand at the column top only, so with no demand
 // NONE and BOTH give the same run to the bit, on both clocks. Until then NONE and BOUNDARY_ET
