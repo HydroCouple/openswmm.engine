@@ -75,6 +75,16 @@ elseif(OPENSWMM_GPU_BACKEND STREQUAL "omp")
     target_link_libraries(openswmm_gpu_omp PRIVATE Kokkos::kokkos)
     target_compile_definitions(openswmm_gpu_omp PRIVATE
         OPENSWMM_GPU_EXECSPACE_OPENMP OPENSWMM_GPU_PLUGIN_BUILD)
+    if(OPENSWMM_PORTABLE_2D_MATH)
+        # The plugin carries its own copy of the soil law for the CLOSED_FORM recharge operator.
+        # It must call the portable functions the engine's copy calls, or its recharge differs
+        # from the CPU's in the last bit wherever the system libm differs from them (macOS
+        # x86-64 did, on GwRechargePlugin.ActualStatusAndSourceKnotsPreserveCanonicalCpuState).
+        target_sources(openswmm_gpu_omp PRIVATE ../../math/PortableMath.cpp)
+        # Math2D.hpp includes "math/PortableMath.hpp" from the engine source root.
+        target_include_directories(openswmm_gpu_omp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+        target_compile_definitions(openswmm_gpu_omp PRIVATE OPENSWMM_PORTABLE_2D_MATH=1)
+    endif()
     # MSVC's legacy `/openmp` (OpenMP 2.0/2.5) lacks omp_get_level(), which
     # Kokkos' OpenMP backend (<OpenMP/Kokkos_OpenMP_Instance.hpp>) calls — it
     # fails to compile with C3861. `/openmp:llvm` provides OpenMP 3.0+ runtime

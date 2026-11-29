@@ -1582,6 +1582,33 @@ TEST(CoupledGroundwaterRk2, FailedAdvanceRestoresTheWholeCallBeforeRetry) {
     EXPECT_NEAR(r.total(), initial, 1e-10 * initial);
 }
 
+namespace {
+/**
+ * @brief Give every cell a soil without a capillary fringe and empty its column to residual.
+ *
+ * Gardner in the limit α → ∞ (α = 1e13 1/m): the soil drains to residual right above the table,
+ * so its hydrostatic storage exceeds θ_r·L by (θ_s − θ_r)/α = 3.5e-14 m, the most the column can
+ * ever take from the table, and the saturated zone evolves alone with specific yield θ_s − θ_r:
+ * the Dupuit–Boussinesq setting of the analytic references below. Until 2026-11-29 a residual
+ * Russo column under GW_ET NONE gave the same isolation; since then the closed form's table face
+ * runs both ways, and such a column is far drier than rest and draws the table up.
+ *
+ * Requires a CLOSED_FORM rig. Replaces the soil law and α, hu and led_init_storage of every cell;
+ * call after the tables are placed. Does not clear pending transfers or other ledgers.
+ *
+ * @param[in,out] rig Initialized CLOSED_FORM groundwater rig.
+ */
+void capillaryFreeColumns(CoupledRkRig& rig) {
+    auto& w = rig.gw.state();
+    for (int cell = 0; cell < w.n_cells; ++cell) {
+        w.soil_char[cell] = static_cast<int8_t>(SoilChar::GARDNER);
+        w.alpha[cell] = 1e13;
+        w.hu[cell] = w.theta_r[cell] * (w.zs[cell] - w.hg[cell]);
+    }
+    w.led_init_storage = w.storage();
+}
+} // namespace
+
 TEST(CoupledGroundwaterRk2, LateralDarcyRelaxationMatchesAnAnalyticalNonlinearDonorSolution) {
     double previous = 0;
     for (double dt : {.8, .4, .2, .1}) {
@@ -1590,9 +1617,7 @@ TEST(CoupledGroundwaterRk2, LateralDarcyRelaxationMatchesAnAnalyticalNonlinearDo
         auto& w = r.gw.state();
         w.hg[0] = .8;
         w.hg[1] = .4;
-        for (int i = 0; i < 2; ++i)
-            w.hu[i] = w.theta_r[i] * (w.zs[i] - w.hg[i]);
-        w.led_init_storage = w.storage();
+        capillaryFreeColumns(r);
         const double initial = r.total();
         const auto& edges = r.solver.inertialEdges();
         ASSERT_EQ(edges.ne, 1);
@@ -2012,10 +2037,8 @@ TEST(CoupledGroundwaterRk2, ConstantHeadEdgesConvergeToTheExactUnconfinedSolutio
             SCOPED_TRACE(dt);
             CoupledRkRig r;
             r.init(dt, .02, 0, 0, "NONE");
+            capillaryFreeColumns(r);
             auto& w = r.gw.state();
-            for (int cell = 0; cell < w.n_cells; ++cell)
-                w.hu[cell] = w.theta_r[cell] * (w.zs[cell] - w.hg[cell]);
-            w.led_init_storage = w.storage();
             const double initial = r.total();
             GwSourceSignal signal;
             signal.constant = w.z_bed[0] + head;
@@ -2139,7 +2162,7 @@ TEST(CoupledGroundwaterRk2, TimedClippedHeadEdgesMatchAnIndependentScalarReferen
         SCOPED_TRACE(dt);
         CoupledRkRig r;
         r.init(dt, .02, 0, 0, "NONE");
-        residualGround(r);
+        capillaryFreeColumns(r);
         auto& w = r.gw.state();
         const auto edges = rk2HeadEdges(r, rk2HeadCycle(w.z_bed[0]));
         r.gw.setBoundaries(edges);
@@ -9484,10 +9507,8 @@ TEST(CoupledGroundwaterRk2, GroundBoundaryHeadHasIndependentAnalyticalSecondOrde
     for (double dt : {.4, .2, .1, .05}) {
         CoupledRkRig r;
         r.init(dt, .02, 0, 0, "NONE", GwClosure::CLOSED_FORM, SoilChar::GARDNER);
+        capillaryFreeColumns(r);
         auto& w = r.gw.state();
-        for (int i = 0; i < w.n_cells; ++i)
-            w.hu[i] = w.theta_r[i] * (w.zs[i] - w.hg[i]);
-        w.led_init_storage = w.storage();
         setRkGroundBoundary(r, true, w.z_bed[0] + .8);
         const double initial = r.total();
         const int slot = MeshData::slot(0, r.gw.runtimeSources().rows[0].boundary_edge);
