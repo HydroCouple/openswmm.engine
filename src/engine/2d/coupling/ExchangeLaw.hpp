@@ -47,6 +47,10 @@
  *          the heads meet. ε is a parameter: 0.02 m at field scale, scaled
  *          with the structure for a laboratory rig.
  *
+ *          The functions and structs are templates on the real type: the
+ *          engine uses double (Geometry, Coefficients, Result), the FP32 Metal
+ *          worker float.
+ *
  * @see plans/1D2D_FINE_SCALE_COUPLING_PLAN_2026-10-19.md §3 and §0R (R1–R6)
  * @ingroup engine_2d
  *
@@ -59,6 +63,7 @@
 #define OPENSWMM_ENGINE_2D_EXCHANGE_LAW_HPP
 
 #include <cmath>
+#include <type_traits>
 
 #include "../../core/Constants.hpp"
 
@@ -73,20 +78,22 @@ namespace openswmm::twoD::exchange {
 constexpr double kSigmaBand = 0.1; ///< submergence blend width
 
 /// A coupling point's structure, SI.
-struct Geometry {
-    double z_crest = 0.0; ///< crest / rim elevation (m, 2D frame)
-    double l_weir = 0.0;  ///< weir crest length (m)
-    double a_orif = 0.0;  ///< orifice / open area (m²)
+template <class Real> struct GeometryT {
+    Real z_crest = Real(0.0); ///< crest / rim elevation (m, 2D frame)
+    Real l_weir = Real(0.0);  ///< weir crest length (m)
+    Real a_orif = Real(0.0);  ///< orifice / open area (m²)
 };
+using Geometry = GeometryT<double>;
 
 /// Discharge coefficients and the φ regularisation head.
-struct Coefficients {
-    double c_w = 0.540;  ///< free weir
-    double c_sw = 0.360; ///< submerged weir
-    double c_oi = 0.167; ///< orifice, surface → sewer
-    double c_oo = 0.160; ///< orifice, sewer → surface
-    double h_eps = 0.02; ///< φ regularisation head (m)
+template <class Real> struct CoefficientsT {
+    Real c_w = Real(0.540);  ///< free weir
+    Real c_sw = Real(0.360); ///< submerged weir
+    Real c_oi = Real(0.167); ///< orifice, surface → sewer
+    Real c_oo = Real(0.160); ///< orifice, sewer → surface
+    Real h_eps = Real(0.02); ///< φ regularization head (m)
 };
+using Coefficients = CoefficientsT<double>;
 
 /**
  * @brief C¹-regularised √x: √x for x ≥ ε, (3/(2√ε))x − x²/(2ε^{3/2}) below.
@@ -96,13 +103,13 @@ struct Coefficients {
  * @return Regularized square root in sqrt(m).
  * @note Pure host/device scalar evaluation; invalid eps is not checked.
  */
-OPENSWMM_EXCHANGE_HD double phi(double x, double eps) {
-    if (!(x > 0.0))
-        return 0.0;
+template <class Real> OPENSWMM_EXCHANGE_HD Real phi(Real x, Real eps) {
+    if (!(x > Real(0.0)))
+        return Real(0.0);
     if (x >= eps)
         return std::sqrt(x);
-    const double inv_sqrt_e = 1.0 / std::sqrt(eps);
-    return (1.5 * inv_sqrt_e) * x - (0.5 * inv_sqrt_e / eps) * x * x;
+    const Real inv_sqrt_e = Real(1.0) / std::sqrt(eps);
+    return (Real(1.5) * inv_sqrt_e) * x - (Real(0.5) * inv_sqrt_e / eps) * x * x;
 }
 
 /**
@@ -115,13 +122,13 @@ OPENSWMM_EXCHANGE_HD double phi(double x, double eps) {
  * clamped negative branch.
  * @note Pure host/device scalar evaluation; invalid eps is not checked.
  */
-OPENSWMM_EXCHANGE_HD double dphi(double x, double eps) {
-    if (!(x > 0.0))
-        return 1.5 / std::sqrt(eps);
+template <class Real> OPENSWMM_EXCHANGE_HD Real dphi(Real x, Real eps) {
+    if (!(x > Real(0.0)))
+        return Real(1.5) / std::sqrt(eps);
     if (x >= eps)
-        return 0.5 / std::sqrt(x);
-    const double inv_sqrt_e = 1.0 / std::sqrt(eps);
-    return 1.5 * inv_sqrt_e - (inv_sqrt_e / eps) * x;
+        return Real(0.5) / std::sqrt(x);
+    const Real inv_sqrt_e = Real(1.0) / std::sqrt(eps);
+    return Real(1.5) * inv_sqrt_e - (inv_sqrt_e / eps) * x;
 }
 
 /**
@@ -131,9 +138,9 @@ OPENSWMM_EXCHANGE_HD double dphi(double x, double eps) {
  * @return Dimensionless Hermite blend in [0,1], with zero slope at both endpoints.
  * @note Pure host/device calculation with no retained state.
  */
-OPENSWMM_EXCHANGE_HD double smoothstep(double t) {
-    t = t < 0.0 ? 0.0 : (t > 1.0 ? 1.0 : t);
-    return t * t * (3.0 - 2.0 * t);
+template <class Real> OPENSWMM_EXCHANGE_HD Real smoothstep(Real t) {
+    t = t < Real(0.0) ? Real(0.0) : (t > Real(1.0) ? Real(1.0) : t);
+    return t * t * (Real(3.0) - Real(2.0) * t);
 }
 
 /**
@@ -144,9 +151,9 @@ OPENSWMM_EXCHANGE_HD double smoothstep(double t) {
  * @return Nondecreasing value in [0, x], with zero slope at 0 and unit slope from eps on.
  * @note Pure host/device calculation with no retained state.
  */
-OPENSWMM_EXCHANGE_HD double softclip(double x, double eps) {
-    if (!(x > 0.0))
-        return 0.0;
+template <class Real> OPENSWMM_EXCHANGE_HD Real softclip(Real x, Real eps) {
+    if (!(x > Real(0.0)))
+        return Real(0.0);
     if (x >= eps)
         return x;
     return x * smoothstep(x / eps);
@@ -160,13 +167,13 @@ OPENSWMM_EXCHANGE_HD double softclip(double x, double eps) {
  * @return d(softclip)/dx in [0, 1.5].
  * @note Pure host/device calculation with no retained state.
  */
-OPENSWMM_EXCHANGE_HD double dsoftclip(double x, double eps) {
-    if (!(x > 0.0))
-        return 0.0;
+template <class Real> OPENSWMM_EXCHANGE_HD Real dsoftclip(Real x, Real eps) {
+    if (!(x > Real(0.0)))
+        return Real(0.0);
     if (x >= eps)
-        return 1.0;
-    const double u = x / eps;
-    return smoothstep(u) + 6.0 * u * u * (1.0 - u);
+        return Real(1.0);
+    const Real u = x / eps;
+    return smoothstep(u) + Real(6.0) * u * u * (Real(1.0) - u);
 }
 
 /**
@@ -182,28 +189,30 @@ OPENSWMM_EXCHANGE_HD double dsoftclip(double x, double eps) {
  * candidate is nonpositive.
  * @pre wa and wb refer to separate output scalars. No pointer/state ownership or allocation.
  */
-OPENSWMM_EXCHANGE_HD double softmin(double a, double b, double& wa, double& wb) {
-    wa = wb = 0.0;
-    if (!(a > 0.0) || !(b > 0.0))
-        return 0.0;
+template <class Real>
+OPENSWMM_EXCHANGE_HD Real softmin(std::type_identity_t<Real> a, std::type_identity_t<Real> b,
+                                  Real& wa, Real& wb) {
+    wa = wb = Real(0.0);
+    if (!(a > Real(0.0)) || !(b > Real(0.0)))
+        return Real(0.0);
     const bool a_min = a <= b;
-    const double lo = a_min ? a : b;
-    const double r = lo / (a_min ? b : a);
-    double r16 = r * r;
+    const Real lo = a_min ? a : b;
+    const Real r = lo / (a_min ? b : a);
+    Real r16 = r * r;
     r16 *= r16;
     r16 *= r16;
     r16 *= r16;
-    const double root = std::sqrt(std::sqrt(std::sqrt(std::sqrt(1.0 + r16))));
-    const double s = 1.0 / root; // Q / min
-    const double q = lo * s;
+    const Real root = std::sqrt(std::sqrt(std::sqrt(std::sqrt(Real(1.0) + r16))));
+    const Real s = Real(1.0) / root; // Q / min
+    const Real q = lo * s;
     // ∂Q/∂x = (Q/x)^17 for each argument x.
-    double s17 = s * s;
+    Real s17 = s * s;
     s17 *= s17;
     s17 *= s17;
     s17 *= s17;
     s17 *= s;
-    const double rs = r * s;
-    double rs17 = rs * rs;
+    const Real rs = r * s;
+    Real rs17 = rs * rs;
     rs17 *= rs17;
     rs17 *= rs17;
     rs17 *= rs17;
@@ -221,10 +230,11 @@ OPENSWMM_EXCHANGE_HD double softmin(double a, double b, double& wa, double& wb) 
 /// Exchange Q (m³/s) and its head sensitivity G = −∂Q/∂h1 ≥ 0 (blend-weight
 /// derivatives dropped, as for the gate and wet ramps: G is a pure damping
 /// term on the 1D node continuity denominator and must never go negative).
-struct Result {
-    double q = 0.0;
-    double g = 0.0;
+template <class Real> struct ResultT {
+    Real q = Real(0.0);
+    Real g = Real(0.0);
 };
+using Result = ResultT<double>;
 
 /**
  * @brief Evaluate the bidirectional regularized weir/orifice exchange and damping.
@@ -238,45 +248,47 @@ struct Result {
  * @note Inputs are not validated. Pure host/device calculation; no availability limiter, ledger
  * mutation, or retained references.
  */
-OPENSWMM_EXCHANGE_HD Result exchange(const Geometry& geo, const Coefficients& c, double h2,
-                                     double h1) {
-    Result r;
-    const double s2g = std::sqrt(2.0 * constants::GRAVITY_SI);
-    const double z = geo.z_crest;
-    const double eps = c.h_eps;
+template <class Real>
+OPENSWMM_EXCHANGE_HD ResultT<Real>
+exchange(const GeometryT<Real>& geo, const CoefficientsT<Real>& c, std::type_identity_t<Real> h2,
+         std::type_identity_t<Real> h1) {
+    ResultT<Real> r;
+    const Real s2g = std::sqrt(Real(2.0 * constants::GRAVITY_SI));
+    const Real z = geo.z_crest;
+    const Real eps = c.h_eps;
 
     if (h2 > h1) {
-        const double hs = h2 - z;
-        if (!(hs > 0.0))
+        const Real hs = h2 - z;
+        if (!(hs > Real(0.0)))
             return r;
         // Drowned at the crest, free ε below it; up to the crest the submerged forms see the
         // crest as their downstream level and over the ε above it ease onto the sewer head.
-        const double S = smoothstep(1.0 + (h1 - z) / eps);
-        const double clip = 0.25 * eps;                  // a numerical smoothing, kept narrow
-        const double dh_s = hs - softclip(h1 - z, clip); // ≥ h2 − h1 > 0
+        const Real S = smoothstep(Real(1.0) + (h1 - z) / eps);
+        const Real clip = Real(0.25) * eps;            // a numerical smoothing, kept narrow
+        const Real dh_s = hs - softclip(h1 - z, clip); // ≥ h2 − h1 > 0
 
-        const double weir_free = (2.0 / 3.0) * c.c_w * geo.l_weir * s2g * hs * phi(hs, eps);
-        const double weir_sub = c.c_sw * geo.l_weir * s2g * hs * phi(dh_s, eps);
-        const double orif_free = c.c_oi * geo.a_orif * s2g * phi(hs, eps);
-        const double orif_sub = c.c_oi * geo.a_orif * s2g * phi(dh_s, eps);
-        const double qw = (1.0 - S) * weir_free + S * weir_sub;
-        const double qo = (1.0 - S) * orif_free + S * orif_sub;
+        const Real weir_free = Real(2.0 / 3.0) * c.c_w * geo.l_weir * s2g * hs * phi(hs, eps);
+        const Real weir_sub = c.c_sw * geo.l_weir * s2g * hs * phi(dh_s, eps);
+        const Real orif_free = c.c_oi * geo.a_orif * s2g * phi(hs, eps);
+        const Real orif_sub = c.c_oi * geo.a_orif * s2g * phi(dh_s, eps);
+        const Real qw = (Real(1.0) - S) * weir_free + S * weir_sub;
+        const Real qo = (Real(1.0) - S) * orif_free + S * orif_sub;
 
-        double ww = 0.0, wo = 0.0;
+        Real ww = Real(0.0), wo = Real(0.0);
         r.q = softmin(qw, qo, ww, wo);
         // Only the submerged forms depend on h1, and only above the crest.
-        const double dc = dsoftclip(h1 - z, clip);
-        const double dqw = S * c.c_sw * geo.l_weir * s2g * hs * dphi(dh_s, eps) * dc;
-        const double dqo = S * c.c_oi * geo.a_orif * s2g * dphi(dh_s, eps) * dc;
+        const Real dc = dsoftclip(h1 - z, clip);
+        const Real dqw = S * c.c_sw * geo.l_weir * s2g * hs * dphi(dh_s, eps) * dc;
+        const Real dqo = S * c.c_oi * geo.a_orif * s2g * dphi(dh_s, eps) * dc;
         r.g = ww * dqw + wo * dqo;
         return r;
     }
     if (h1 > h2 && h1 > z) {
-        const double head_dry = h1 - z;
-        const double S = (h2 > z) ? smoothstep((h2 - z) / (kSigmaBand * head_dry)) : 0.0;
-        const double k = c.c_oo * geo.a_orif * s2g;
-        r.q = -k * ((1.0 - S) * phi(head_dry, eps) + S * phi(h1 - h2, eps));
-        r.g = k * ((1.0 - S) * dphi(head_dry, eps) + S * dphi(h1 - h2, eps));
+        const Real head_dry = h1 - z;
+        const Real S = (h2 > z) ? smoothstep((h2 - z) / (Real(kSigmaBand) * head_dry)) : Real(0.0);
+        const Real k = c.c_oo * geo.a_orif * s2g;
+        r.q = -k * ((Real(1.0) - S) * phi(head_dry, eps) + S * phi(h1 - h2, eps));
+        r.g = k * ((Real(1.0) - S) * dphi(head_dry, eps) + S * dphi(h1 - h2, eps));
         return r;
     }
     return r;

@@ -29,6 +29,7 @@
 #define OPENSWMM_ENGINE_2D_POND_MODEL_HPP
 
 #include <cmath>
+#include <type_traits>
 
 #if defined(KOKKOS_INLINE_FUNCTION)
 #define OPENSWMM_POND_HD KOKKOS_INLINE_FUNCTION
@@ -144,9 +145,11 @@ OPENSWMM_POND_HD double depthForVolume(double v, double a_eq, double band) {
  * @note Pure per-exchange cap. No mutation or allocation; the surface is reevaluated each
  * substep and only the frozen 1D node area enters this cap.
  */
-OPENSWMM_POND_HD double equalizeCap(double dh, double window, double a1) {
-    if (!(window > 0.0) || !(a1 > 0.0))
-        return HUGE_VAL;
+template <class Real>
+OPENSWMM_POND_HD Real equalizeCap(Real dh, std::type_identity_t<Real> window,
+                                  std::type_identity_t<Real> a1) {
+    if (!(window > Real(0.0)) || !(a1 > Real(0.0)))
+        return Real(HUGE_VAL);
     return std::fabs(dh) * a1 / window;
 }
 

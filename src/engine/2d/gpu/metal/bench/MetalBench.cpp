@@ -26,10 +26,14 @@
 #error The Metal benchmark requires Kokkos SYCL with AdaptiveCpp Metal
 #endif
 #define OPENSWMM_KERNEL_FN KOKKOS_INLINE_FUNCTION
+#include "../../../mesh/VfrClosure.hpp"
+#include "../../../solver/InertialKernels.hpp"
 #include "../../../solver/SweKernels.hpp"
 #include "BenchMesh.hpp"
 
 namespace {
+namespace twoD = openswmm::twoD;
+namespace inertial = openswmm::twoD::inertial;
 namespace swe = openswmm::twoD::swe;
 namespace bench = openswmm::twoD::metal::bench;
 using Space = Kokkos::SYCL;
@@ -37,107 +41,10 @@ using Mem = Space::memory_space;
 using FView = Kokkos::View<float*, Mem>;
 using IView = Kokkos::View<int*, Mem>;
 using Scalar = Kokkos::View<float, Mem>;
-constexpr float kG = static_cast<float>(swe::kGravity);
 
-// FP32 ports (benchmark only) of the double kernels the cell update calls: mesh/VfrClosure.hpp
-// vfrSort3 / vfrMeanDepthFromEtaExact / vfrStageAtWetFraction / vfrEtaFromMeanDepth,
-// swe::frictionUpdate and inertial::cellCflDt. Same branches and order; the Newton tolerance is
-// scaled to FP32 (the double code's 1e-12 is below FP32 resolution).
-constexpr float kFlatRelief = 1.0e-9f;
-KOKKOS_INLINE_FUNCTION void sort3(float& z1, float& z2, float& z3) {
-    if (z1 > z2) {
-        const float t = z1;
-        z1 = z2;
-        z2 = t;
-    }
-    if (z2 > z3) {
-        const float t = z2;
-        z2 = z3;
-        z3 = t;
-    }
-    if (z1 > z2) {
-        const float t = z1;
-        z1 = z2;
-        z2 = t;
-    }
-}
-KOKKOS_INLINE_FUNCTION float meanDepthExact(float z1, float z2, float z3, float eta) {
-    const float zbar = (z1 + z2 + z3) / 3.0f, relief = z3 - z1;
-    if (relief < kFlatRelief)
-        return eta > zbar ? eta - zbar : 0.0f;
-    if (eta <= z1)
-        return 0.0f;
-    if (eta >= z3)
-        return eta - zbar;
-    if (eta <= z2) {
-        const float d21 = z2 - z1;
-        if (d21 < kFlatRelief)
-            return 0.0f;
-        const float t = eta - z1;
-        return t * t * t / (3.0f * d21 * relief);
-    }
-    const float d32 = z3 - z2, t = z3 - eta;
-    return (eta - zbar) + t * t * t / (3.0f * relief * d32);
-}
-KOKKOS_INLINE_FUNCTION float stageAtWetFraction(float z1, float z2, float z3, float eps) {
-    const float relief = z3 - z1, d21 = z2 - z1;
-    if (eps <= d21 / relief)
-        return z1 + Kokkos::sqrt(eps * d21 * relief);
-    return z3 - Kokkos::sqrt((1.0f - eps) * relief * (z3 - z2));
-}
-KOKKOS_INLINE_FUNCTION float etaFromMeanDepth(float z1, float z2, float z3, float h, float eps) {
-    const float zbar = (z1 + z2 + z3) / 3.0f, relief = z3 - z1;
-    if (relief < kFlatRelief)
-        return zbar + (h > 0.0f ? h : 0.0f);
-    if (h >= z3 - zbar)
-        return zbar + h;
-    if (eps > 0.0f) {
-        const float eta_s = stageAtWetFraction(z1, z2, z3, eps);
-        const float h_s = meanDepthExact(z1, z2, z3, eta_s);
-        const float hp = h > 0.0f ? h : 0.0f;
-        if (hp <= h_s)
-            return eta_s - (h_s - hp) / eps;
-    } else if (!(h > 0.0f)) {
-        return z1;
-    }
-    const float d21 = z2 - z1;
-    if (h <= d21 * d21 / (3.0f * relief))
-        return z1 + Kokkos::cbrt(3.0f * h * d21 * relief);
-    if (z3 - z2 < kFlatRelief)
-        return zbar + h;
-    const float d32 = z3 - z2, denom = 3.0f * relief * d32;
-    float lo = z2, hi = z3, eta = zbar + h;
-    if (eta <= lo || eta >= hi)
-        eta = 0.5f * (lo + hi);
-    for (int it = 0; it < 64; ++it) {
-        const float dz3 = z3 - eta;
-        const float f = (eta - zbar) + dz3 * dz3 * dz3 / denom - h;
-        if (f > 0.0f)
-            hi = eta;
-        else
-            lo = eta;
-        const float df = 1.0f - dz3 * dz3 / (relief * d32);
-        float next = df > 1.0e-12f ? eta - f / df : 0.5f * (lo + hi);
-        if (next <= lo || next >= hi)
-            next = 0.5f * (lo + hi);
-        if (Kokkos::fabs(next - eta) < 1.0e-6f * (1.0f + relief))
-            return next;
-        eta = next;
-    }
-    return eta;
-}
-KOKKOS_INLINE_FUNCTION void friction(float& qx, float& qy, float h, float n, float dt) {
-    if (!(h > 0.0f)) {
-        qx = qy = 0.0f;
-        return;
-    }
-    const float qm = Kokkos::sqrt(qx * qx + qy * qy);
-    if (qm == 0.0f)
-        return;
-    const float den = 1.0f + kG * dt * n * n * qm / (h * h * Kokkos::cbrt(h));
-    qx /= den;
-    qy /= den;
-}
+// The cell update calls the engine's device functions instantiated for float: mesh/VfrClosure.hpp
+// vfrSort3 / vfrEtaFromMeanDepth (whose Newton takes its FP32 tolerance from
+// vfrNewtonTolerance), swe::frictionUpdate, inertial::qMagnitude and inertial::cellCflDt.
 
 struct Device {
     int n = 0, nf = 0;
@@ -191,7 +98,7 @@ Device build(const bench::Mesh& m) {
     for (int i = 0; i < d.n; ++i) {
         inv[i] = m.area[i] > 1e-30 ? 1.0 / m.area[i] : 0.0;
         float a = float(m.dz[3 * i]), b = float(m.dz[3 * i + 1]), c = float(m.dz[3 * i + 2]);
-        sort3(a, b, c);
+        twoD::vfrSort3(a, b, c);
         z1[i] = a, z2[i] = b, z3[i] = c;
     }
     d.area = upload("area", m.area), d.inv_area = upload("inv_area", inv);
@@ -220,7 +127,8 @@ void closeCells(const Space& sp, const Device& d) {
         "close", Kokkos::RangePolicy<Space>(sp, 0, d.n), KOKKOS_LAMBDA(int i) {
             const float hn = d.vol(i) * d.inv_area(i);
             d.h(i) = hn;
-            d.eta(i) = d.nv(i) == 4 ? hn : etaFromMeanDepth(d.z1(i), d.z2(i), d.z3(i), hn, d.mwf);
+            d.eta(i) =
+                d.nv(i) == 4 ? hn : twoD::vfrEtaFromMeanDepth(d.z1(i), d.z2(i), d.z3(i), hn, d.mwf);
         });
 }
 
@@ -235,9 +143,8 @@ void cfl(const Space& sp, const Device& d, int slot) {
             }
             float dt = 1.0e30f;
             if (hi > d.dry) {
-                const float speed = hi > 1.0e-6f ? Kokkos::sqrt(qx * qx + qy * qy) / hi : 0.0f;
-                const float c = Kokkos::sqrt(kG * hi) + speed;
-                dt = c > 1.0e-12f ? d.cfl * d.lpos(i) / c : 1.0e30f;
+                const float speed = hi > 1.0e-6f ? inertial::qMagnitude(qx, qy) / hi : 0.0f;
+                dt = inertial::cellCflDt(d.cfl, d.lpos(i), hi, speed);
             }
             dt = dt < d.dt_max ? dt : d.dt_max;
             d.dtcell(i) = dt;
@@ -300,7 +207,8 @@ void cells(const Space& sp, const Device& d, int slot) {
             d.vol(i) = V;
             const float hn = V * d.inv_area(i);
             d.h(i) = hn;
-            d.eta(i) = d.nv(i) == 4 ? hn : etaFromMeanDepth(d.z1(i), d.z2(i), d.z3(i), hn, d.mwf);
+            d.eta(i) =
+                d.nv(i) == 4 ? hn : twoD::vfrEtaFromMeanDepth(d.z1(i), d.z2(i), d.z3(i), hn, d.mwf);
             if (h0 > d.dry) {
                 for (int w = d.wall_ptr(i); w < d.wall_ptr(i + 1); ++w) {
                     const float nx = d.wnx(w), ny = d.wny(w);
@@ -320,7 +228,7 @@ void cells(const Space& sp, const Device& d, int slot) {
             if (hn > d.dry) {
                 const float A = d.area(i);
                 float qx = (A * qx0 + dmx) / A, qy = (A * qy0 + dmy) / A;
-                friction(qx, qy, hn, d.manning(i), dt);
+                swe::frictionUpdate(qx, qy, hn, d.manning(i), dt);
                 d.qx(i) = qx;
                 d.qy(i) = qy;
             } else {

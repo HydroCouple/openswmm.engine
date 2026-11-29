@@ -45,7 +45,9 @@
  *          Header-only, dependency-free (standard math only): shared by the CPU
  *          solvers, the flux calculator, the vertex render reconstruction and
  *          (eventually) the Kokkos kernels — the single source of truth for
- *          the closure.
+ *          the closure. The functions are templates on the real type: the
+ *          solvers instantiate them with double, the FP32 Metal worker with
+ *          float. The double instantiation is the historical double code.
  *
  * @see plans/2d/2D_VFR_SOLVER_CLOSURE_PLAN.md
  * @ingroup engine_2d
@@ -59,6 +61,7 @@
 #define OPENSWMM_ENGINE_2D_VFR_CLOSURE_HPP
 
 #include <cmath>
+#include <type_traits>
 
 // Portable kernel-function marker (P5 Kokkos port) — see InertialKernels.hpp.
 // Host builds: plain inline. The GPU plugin defines OPENSWMM_KERNEL_FN to
@@ -75,6 +78,20 @@ namespace openswmm::twoD {
 inline constexpr double kVfrFlatRelief = 1.0e-9;
 
 /**
+ * @brief Step tolerance of the safeguarded Newton in vfrEtaFromMeanDepth.
+ *
+ * @param[in] relief Cell relief z3 − z1, m.
+ * @return 1e-12·(1 + relief) in double. 1e-12 is below FP32 resolution, so float uses
+ * 1e-6·(1 + relief), the tolerance of the Metal bench's first FP32 port.
+ */
+template <class Real> OPENSWMM_KERNEL_FN Real vfrNewtonTolerance(Real relief) noexcept {
+    if constexpr (std::is_same_v<Real, float>)
+        return 1.0e-6f * (1.0f + relief);
+    else
+        return 1.0e-12 * (1.0 + relief);
+}
+
+/**
  * @brief Sort three vertex elevations in place so z1 <= z2 <= z3.
  *
  * @param[in,out] z1 First elevation in metres; becomes the minimum.
@@ -82,19 +99,19 @@ inline constexpr double kVfrFlatRelief = 1.0e-9;
  * @param[in,out] z3 Third elevation in metres; becomes the maximum.
  * @note References must refer to distinct finite scalar values. No allocation or shared state.
  */
-OPENSWMM_KERNEL_FN void vfrSort3(double& z1, double& z2, double& z3) noexcept {
+template <class Real> OPENSWMM_KERNEL_FN void vfrSort3(Real& z1, Real& z2, Real& z3) noexcept {
     if (z1 > z2) {
-        const double t = z1;
+        const Real t = z1;
         z1 = z2;
         z2 = t;
     }
     if (z2 > z3) {
-        const double t = z2;
+        const Real t = z2;
         z2 = z3;
         z3 = t;
     }
     if (z1 > z2) {
-        const double t = z1;
+        const Real t = z1;
         z1 = z2;
         z2 = t;
     }
@@ -114,25 +131,26 @@ OPENSWMM_KERNEL_FN void vfrSort3(double& z1, double& z2, double& z3) noexcept {
  * @note Pure scalar host/device calculation; no allocation, retained storage, or solver state
  * mutation.
  */
-OPENSWMM_KERNEL_FN double vfrWetFraction(double z1, double z2, double z3, double eta) noexcept {
-    const double relief = z3 - z1;
-    if (relief < kVfrFlatRelief)
-        return (eta > z1) ? 1.0 : 0.0;
+template <class Real>
+OPENSWMM_KERNEL_FN Real vfrWetFraction(Real z1, Real z2, Real z3, Real eta) noexcept {
+    const Real relief = z3 - z1;
+    if (relief < Real(kVfrFlatRelief))
+        return (eta > z1) ? Real(1.0) : Real(0.0);
     if (eta <= z1)
-        return 0.0;
+        return Real(0.0);
     if (eta >= z3)
-        return 1.0;
+        return Real(1.0);
     if (eta <= z2) {
-        const double d21 = z2 - z1;
-        if (d21 < kVfrFlatRelief)
-            return 0.0; // measure-zero band z1==z2
-        const double t = eta - z1;
+        const Real d21 = z2 - z1;
+        if (d21 < Real(kVfrFlatRelief))
+            return Real(0.0); // measure-zero band z1==z2
+        const Real t = eta - z1;
         return t * t / (d21 * relief);
     }
     // z2 < eta < z3 (z3 > z2 strictly here)
-    const double d32 = z3 - z2;
-    const double t = z3 - eta;
-    return 1.0 - t * t / (relief * d32);
+    const Real d32 = z3 - z2;
+    const Real t = z3 - eta;
+    return Real(1.0) - t * t / (relief * d32);
 }
 
 /**
@@ -148,26 +166,26 @@ OPENSWMM_KERNEL_FN double vfrWetFraction(double z1, double z2, double z3, double
  * @note Pure scalar host/device calculation; no allocation, retained storage, or solver state
  * mutation.
  */
-OPENSWMM_KERNEL_FN double vfrMeanDepthFromEtaExact(double z1, double z2, double z3,
-                                                   double eta) noexcept {
-    const double zbar = (z1 + z2 + z3) / 3.0;
-    const double relief = z3 - z1;
-    if (relief < kVfrFlatRelief)
-        return (eta > zbar) ? (eta - zbar) : 0.0;
+template <class Real>
+OPENSWMM_KERNEL_FN Real vfrMeanDepthFromEtaExact(Real z1, Real z2, Real z3, Real eta) noexcept {
+    const Real zbar = (z1 + z2 + z3) / Real(3.0);
+    const Real relief = z3 - z1;
+    if (relief < Real(kVfrFlatRelief))
+        return (eta > zbar) ? (eta - zbar) : Real(0.0);
     if (eta <= z1)
-        return 0.0;
+        return Real(0.0);
     if (eta >= z3)
         return eta - zbar;
     if (eta <= z2) {
-        const double d21 = z2 - z1;
-        if (d21 < kVfrFlatRelief)
-            return 0.0; // measure-zero band z1==z2
-        const double t = eta - z1;
-        return t * t * t / (3.0 * d21 * relief);
+        const Real d21 = z2 - z1;
+        if (d21 < Real(kVfrFlatRelief))
+            return Real(0.0); // measure-zero band z1==z2
+        const Real t = eta - z1;
+        return t * t * t / (Real(3.0) * d21 * relief);
     }
-    const double d32 = z3 - z2;
-    const double t = z3 - eta;
-    return (eta - zbar) + t * t * t / (3.0 * relief * d32);
+    const Real d32 = z3 - z2;
+    const Real t = z3 - eta;
+    return (eta - zbar) + t * t * t / (Real(3.0) * relief * d32);
 }
 
 /**
@@ -183,15 +201,15 @@ OPENSWMM_KERNEL_FN double vfrMeanDepthFromEtaExact(double z1, double z2, double 
  * @note Pure scalar host/device calculation; no allocation, retained storage, or solver state
  * mutation.
  */
-OPENSWMM_KERNEL_FN double vfrStageAtWetFraction(double z1, double z2, double z3,
-                                                double eps) noexcept {
-    const double relief = z3 - z1;
-    const double d21 = z2 - z1;
+template <class Real>
+OPENSWMM_KERNEL_FN Real vfrStageAtWetFraction(Real z1, Real z2, Real z3, Real eps) noexcept {
+    const Real relief = z3 - z1;
+    const Real d21 = z2 - z1;
     // Lower branch reaches wet fraction (z2−z1)/(z3−z1) at η = z2.
     if (eps <= d21 / relief)
         return z1 + std::sqrt(eps * d21 * relief);
-    const double d32 = z3 - z2;
-    return z3 - std::sqrt((1.0 - eps) * relief * d32);
+    const Real d32 = z3 - z2;
+    return z3 - std::sqrt((Real(1.0) - eps) * relief * d32);
 }
 
 /**
@@ -211,17 +229,18 @@ OPENSWMM_KERNEL_FN double vfrStageAtWetFraction(double z1, double z2, double z3,
  * @note Pure scalar host/device calculation; no allocation, retained storage, or solver state
  * mutation.
  */
-OPENSWMM_KERNEL_FN double vfrMeanDepthFromEta(double z1, double z2, double z3, double eta,
-                                              double eps) noexcept {
-    const double relief = z3 - z1;
-    if (eps <= 0.0 || relief < kVfrFlatRelief)
+template <class Real>
+OPENSWMM_KERNEL_FN Real vfrMeanDepthFromEta(Real z1, Real z2, Real z3, Real eta,
+                                            Real eps) noexcept {
+    const Real relief = z3 - z1;
+    if (eps <= Real(0.0) || relief < Real(kVfrFlatRelief))
         return vfrMeanDepthFromEtaExact(z1, z2, z3, eta);
-    const double eta_s = vfrStageAtWetFraction(z1, z2, z3, eps);
+    const Real eta_s = vfrStageAtWetFraction(z1, z2, z3, eps);
     if (eta >= eta_s)
         return vfrMeanDepthFromEtaExact(z1, z2, z3, eta);
-    const double h_s = vfrMeanDepthFromEtaExact(z1, z2, z3, eta_s);
-    const double h = h_s - eps * (eta_s - eta);
-    return (h > 0.0) ? h : 0.0;
+    const Real h_s = vfrMeanDepthFromEtaExact(z1, z2, z3, eta_s);
+    const Real h = h_s - eps * (eta_s - eta);
+    return (h > Real(0.0)) ? h : Real(0.0);
 }
 
 /**
@@ -246,14 +265,15 @@ OPENSWMM_KERNEL_FN double vfrMeanDepthFromEta(double z1, double z2, double z3, d
  * @note Pure scalar host/device calculation; no allocation, retained storage, or solver state
  * mutation.
  */
-OPENSWMM_KERNEL_FN double vfrEtaFromMeanDepth(double z1, double z2, double z3, double mean_depth,
-                                              double eps) noexcept {
-    const double zbar = (z1 + z2 + z3) / 3.0;
-    const double relief = z3 - z1;
+template <class Real>
+OPENSWMM_KERNEL_FN Real vfrEtaFromMeanDepth(Real z1, Real z2, Real z3, Real mean_depth,
+                                            Real eps) noexcept {
+    const Real zbar = (z1 + z2 + z3) / Real(3.0);
+    const Real relief = z3 - z1;
 
     // Flat (or degenerate) cell: the flat closure is exact.
-    if (relief < kVfrFlatRelief)
-        return zbar + ((mean_depth > 0.0) ? mean_depth : 0.0);
+    if (relief < Real(kVfrFlatRelief))
+        return zbar + ((mean_depth > Real(0.0)) ? mean_depth : Real(0.0));
 
     // Fully wet: flat closure is exact. Checked FIRST — it is the dominant case
     // in deep water (e.g. flooded urban meshes) and skips the ε-tail's sqrt/cubic
@@ -264,50 +284,50 @@ OPENSWMM_KERNEL_FN double vfrEtaFromMeanDepth(double z1, double z2, double z3, d
         return zbar + mean_depth;
 
     // Regularized tail: below the switch depth h_s the closure is linear.
-    double eta_s = z1, h_s = 0.0;
-    if (eps > 0.0) {
+    Real eta_s = z1, h_s = Real(0.0);
+    if (eps > Real(0.0)) {
         eta_s = vfrStageAtWetFraction(z1, z2, z3, eps);
         h_s = vfrMeanDepthFromEtaExact(z1, z2, z3, eta_s);
-        const double h = (mean_depth > 0.0) ? mean_depth : 0.0;
+        const Real h = (mean_depth > Real(0.0)) ? mean_depth : Real(0.0);
         if (h <= h_s)
             return eta_s - (h_s - h) / eps;
-    } else if (!(mean_depth > 0.0)) {
+    } else if (!(mean_depth > Real(0.0))) {
         return z1; // exact relation, dry limit
     }
 
     // Lower branch (z1 < η ≤ z2): closed-form cube root.
-    const double d21 = z2 - z1;
-    const double h_at_z2 = d21 * d21 / (3.0 * relief);
+    const Real d21 = z2 - z1;
+    const Real h_at_z2 = d21 * d21 / (Real(3.0) * relief);
     if (mean_depth <= h_at_z2)
-        return z1 + std::cbrt(3.0 * mean_depth * d21 * relief);
+        return z1 + std::cbrt(Real(3.0) * mean_depth * d21 * relief);
 
     // z2 == z3 (to rounding): the upper branch is an empty interval — the
     // fully-wet check above and h_at_z2 meet at R/3 — but 1-ulp slivers must
     // not reach the 1/(relief·d32) divisions below.
-    if (z3 - z2 < kVfrFlatRelief)
+    if (z3 - z2 < Real(kVfrFlatRelief))
         return zbar + mean_depth;
 
     // Upper branch (z2 < η < z3): safeguarded Newton on the bracket [z2, z3].
     // h̄ is strictly increasing (dh̄/dη = A_wet/A > 0 here) so this converges
     // unconditionally. Mirrors the pre-existing render-path iteration.
-    const double d32 = z3 - z2;
-    const double denom = 3.0 * relief * d32;
-    double lo = z2, hi = z3;
-    double eta = zbar + mean_depth; // flat-closure initial guess
+    const Real d32 = z3 - z2;
+    const Real denom = Real(3.0) * relief * d32;
+    Real lo = z2, hi = z3;
+    Real eta = zbar + mean_depth; // flat-closure initial guess
     if (eta <= lo || eta >= hi)
-        eta = 0.5 * (lo + hi);
+        eta = Real(0.5) * (lo + hi);
     for (int it = 0; it < 64; ++it) {
-        const double dz3 = z3 - eta;
-        const double f = (eta - zbar) + dz3 * dz3 * dz3 / denom - mean_depth;
-        if (f > 0.0)
+        const Real dz3 = z3 - eta;
+        const Real f = (eta - zbar) + dz3 * dz3 * dz3 / denom - mean_depth;
+        if (f > Real(0.0))
             hi = eta;
         else
             lo = eta;
-        const double df = 1.0 - dz3 * dz3 / (relief * d32); // A_wet/A
-        double next = (df > 1.0e-12) ? eta - f / df : 0.5 * (lo + hi);
+        const Real df = Real(1.0) - dz3 * dz3 / (relief * d32); // A_wet/A
+        Real next = (df > Real(1.0e-12)) ? eta - f / df : Real(0.5) * (lo + hi);
         if (next <= lo || next >= hi)
-            next = 0.5 * (lo + hi); // safeguard
-        if (std::abs(next - eta) < 1.0e-12 * (1.0 + relief))
+            next = Real(0.5) * (lo + hi); // safeguard
+        if (std::abs(next - eta) < vfrNewtonTolerance(relief))
             return next;
         eta = next;
     }
@@ -329,8 +349,9 @@ OPENSWMM_KERNEL_FN double vfrEtaFromMeanDepth(double z1, double z2, double z3, d
  * @note Pure scalar host/device calculation; no allocation, retained storage, or solver state
  * mutation.
  */
-OPENSWMM_KERNEL_FN double vfrDryEta(double z1, double z2, double z3, double eps) noexcept {
-    return vfrEtaFromMeanDepth(z1, z2, z3, 0.0, eps);
+template <class Real>
+OPENSWMM_KERNEL_FN Real vfrDryEta(Real z1, Real z2, Real z3, Real eps) noexcept {
+    return vfrEtaFromMeanDepth(z1, z2, z3, Real(0.0), eps);
 }
 
 /**
