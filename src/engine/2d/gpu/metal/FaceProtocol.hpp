@@ -81,7 +81,7 @@ static_assert(sizeof(FaceRequest) == 16 && sizeof(FaceInput) == 32 && sizeof(Fac
 // A response with another status carries a WindowError in place of its scalars and no arrays;
 // the worker stays up and the request changed nothing. kSurfaceWindowVersion changes whenever
 // any of this does.
-constexpr std::uint32_t kSurfaceWindowVersion = 1;
+constexpr std::uint32_t kSurfaceWindowVersion = 2;
 enum class WindowOp : std::uint32_t { init = 1, window = 2, reset = 3 };
 enum class WindowStatus : std::uint32_t {
     ok = 0,
@@ -112,10 +112,16 @@ enum WindowFeature : std::uint32_t {
     feature_momentum_physics = 1u << 3,
     feature_advection = 1u << 4,
 };
+// Elevations are cell-local: each cell's datum is its mean bed elevation cz, and heads (eta),
+// vertex beds and boundary stages travel relative to it. Every difference between two datums is
+// taken in double on the host: face_dz (cR's datum minus cL's), st_dz (a head-stencil cell's datum
+// minus its point's) and the coupling point elevations (crest, crown, 1D head, the pseudo-Laplacian
+// constant), which are relative to the datum of the point's cell. FP32 then resolves millimeter
+// heads on a mesh at any absolute elevation.
 struct WindowInit {
     // Sizes the array extents refer to.
-    std::uint32_t n_cells, n_faces, n_vertices, n_csr, n_walls, n_bc_slots, n_bc_runs, n_points,
-        n_point_groups, n_head_cells, n_stencil, n_nodes;
+    std::uint32_t n_cells, n_faces, n_csr, n_walls, n_bc_slots, n_bc_runs, n_points, n_point_groups,
+        n_stencil, n_nodes;
     // Scope: anything but FULL_SWE, order 1, one tier and no feature bit is refused.
     WindowMomentum momentum;
     std::uint32_t order, tiers, features;
@@ -123,8 +129,13 @@ struct WindowInit {
     double dry_depth, cfl_number, max_timestep, h_move, exchange_beta, vfr_min_wet_frac,
         len_1d_to_2d, vol_1d_to_2d;
 };
+// The window's scalar state comes from the host (the plugin's own members: the last window's
+// result, or 1000 cycles after a reinitialization or a pin); the active mask, the frontier and the
+// face discharge stay on the worker.
 struct WindowRequest {
-    double t_current, t_target, t_last_sync, coupling_window;
+    double t_current, t_target, t_last_sync;
+    double coupling_window; // the COUPLING_EQUALIZE window in s; 0 when the nodes have no pond area
+    double dt0;             // the base step the window starts from (refreshDt0 only tightens it)
     std::int32_t cycles_since_rebuild;
     std::uint32_t reserved; // 0
 };
@@ -140,7 +151,7 @@ struct WindowReset {
     std::uint32_t reserved; // 0
 };
 static_assert(sizeof(WindowHeader) == 16 && sizeof(ArrayHeader) == 16 &&
-              sizeof(WindowInit) == 136 && sizeof(WindowRequest) == 40 &&
+              sizeof(WindowInit) == 128 && sizeof(WindowRequest) == 48 &&
               sizeof(WindowResult) == 64 && sizeof(WindowReset) == 8);
 
 // The arrays, after the plugin's device views (Phase 3 inventory, section 3). The id on the wire is
@@ -152,10 +163,10 @@ enum class WindowExtent : std::uint32_t {
     cells_plus_one,
     cell_slots,
     cell_vertices,
+    cell_quad_z,
+    cell_quad_a,
     faces,
     csr,
-    vertices,
-    vertices_plus_one,
     walls,
     bc_slots,
     bc_runs_plus_one,
@@ -163,9 +174,9 @@ enum class WindowExtent : std::uint32_t {
     points_x3,
     points_x5,
     point_groups_plus_one,
-    head_cells,
     stencil,
     nodes,
+    any, // any count (step_dt)
 };
 enum WindowGroup : std::uint32_t {
     kInit = 1,
@@ -180,11 +191,22 @@ struct WindowArraySpec {
     ElementType type;
     WindowExtent extent;
 };
+// How a coupling point forms its surface head h2 (cp_mode), relative to the datum of its cell,
+// from its head stencil [cp_head_b, cp_head_e) of (st_cell, st_weight, st_dz):
+enum WindowHeadMode : std::int32_t {
+    head_cell = 0,          // the cell's head
+    head_weighted = 1,      // sum of st_weight * (eta + st_dz) plus cp_const (pseudo-Laplacian)
+    head_wet_mean = 2,      // depth-weighted mean of eta + st_dz over wet cells, else cp_const
+    head_wet_mean_cell = 3, // the same, else the cell's head
+};
 constexpr WindowArraySpec kWindowArrays[] = {
-    // Closure, per cell: area, the cell's vertex z relative to its datum (triangles sorted, as the
-    // VFR closure takes them; quads in their own order), vertex count, quad sub-areas.
+    // Closure, per cell: area; a triangle's vertex beds and a quad's two sorted sub-triangle bed
+    // triples (MeshData::quad_vfr_z) relative to the datum, with the sub-triangle areas; the vertex
+    // count, the positivity length and Manning's n.
     {"cell_area", kInit, ElementType::f32, WindowExtent::cells},
     {"cell_vertex_z", kInit, ElementType::f32, WindowExtent::cell_vertices},
+    {"cell_quad_z", kInit, ElementType::f32, WindowExtent::cell_quad_z},
+    {"cell_quad_a", kInit, ElementType::f32, WindowExtent::cell_quad_a},
     {"cell_nv", kInit, ElementType::i32, WindowExtent::cells},
     {"cell_lpos", kInit, ElementType::f32, WindowExtent::cells},
     {"cell_manning_n", kInit, ElementType::f32, WindowExtent::cells},
@@ -194,6 +216,7 @@ constexpr WindowArraySpec kWindowArrays[] = {
     {"face_xi", kInit, ElementType::f32, WindowExtent::faces},
     {"face_nx", kInit, ElementType::f32, WindowExtent::faces},
     {"face_ny", kInit, ElementType::f32, WindowExtent::faces},
+    {"face_dz", kInit, ElementType::f32, WindowExtent::faces},
     {"cell_ptr", kInit, ElementType::i32, WindowExtent::cells_plus_one},
     {"cell_edge", kInit, ElementType::i32, WindowExtent::csr},
     {"cell_sign", kInit, ElementType::f32, WindowExtent::csr},
@@ -207,34 +230,38 @@ constexpr WindowArraySpec kWindowArrays[] = {
     {"bc_cell", kInit, ElementType::i32, WindowExtent::bc_slots},
     {"bc_slot", kInit, ElementType::i32, WindowExtent::bc_slots},
     {"bc_run_ptr", kInit, ElementType::i32, WindowExtent::bc_runs_plus_one},
-    // Coupling points, their groups and the vertex stencil.
+    // Coupling points: the law, the head stencil (WindowHeadMode) and the availability stencil
+    // [cp_avail_b, cp_avail_e) whose deepest cell gates a drain, the elevations relative to the
+    // datum of the point's cell (cp_geo's crest, cp_crown, cp_const), and the groups.
     {"cp_cell", kInit, ElementType::i32, WindowExtent::points},
-    {"cp_vertex", kInit, ElementType::i32, WindowExtent::points},
     {"cp_node", kInit, ElementType::i32, WindowExtent::points},
     {"cp_law", kInit, ElementType::i32, WindowExtent::points},
     {"cp_eq", kInit, ElementType::i32, WindowExtent::points},
+    {"cp_mode", kInit, ElementType::i32, WindowExtent::points},
     {"cp_head_b", kInit, ElementType::i32, WindowExtent::points},
     {"cp_head_e", kInit, ElementType::i32, WindowExtent::points},
+    {"cp_avail_b", kInit, ElementType::i32, WindowExtent::points},
+    {"cp_avail_e", kInit, ElementType::i32, WindowExtent::points},
+    {"cp_const", kInit, ElementType::f32, WindowExtent::points},
     {"cp_cd", kInit, ElementType::f32, WindowExtent::points},
     {"cp_area", kInit, ElementType::f32, WindowExtent::points},
     {"cp_geo", kInit, ElementType::f32, WindowExtent::points_x3},
     {"cp_coef", kInit, ElementType::f32, WindowExtent::points_x5},
-    {"head_cells", kInit, ElementType::i32, WindowExtent::head_cells},
+    {"cp_crown", kInit, ElementType::f32, WindowExtent::points},
     {"cp_group_ptr", kInit, ElementType::i32, WindowExtent::point_groups_plus_one},
     {"cp_group_item", kInit, ElementType::i32, WindowExtent::points},
-    {"vs_ptr", kInit, ElementType::i32, WindowExtent::vertices_plus_one},
-    {"vs_idx", kInit, ElementType::i32, WindowExtent::stencil},
-    // Nodes.
-    {"node_invert", kInit, ElementType::f32, WindowExtent::nodes},
-    {"node_full_depth", kInit, ElementType::f32, WindowExtent::nodes},
-    {"node_full_volume", kInit, ElementType::f32, WindowExtent::nodes},
-    // State: every window and every reset. eta is cell-local (head minus the cell datum).
+    {"st_cell", kInit, ElementType::i32, WindowExtent::stencil},
+    {"st_weight", kInit, ElementType::f32, WindowExtent::stencil},
+    {"st_dz", kInit, ElementType::f32, WindowExtent::stencil},
+    // State: every window and every reset.
     {"volume", kWindow | kReset, ElementType::f32, WindowExtent::cells},
     {"eta", kWindow | kReset, ElementType::f32, WindowExtent::cells},
     {"qx", kWindow | kReset, ElementType::f32, WindowExtent::cells},
     {"qy", kWindow | kReset, ElementType::f32, WindowExtent::cells},
     {"pin_t0", kInit | kWindow | kOptional, ElementType::i32, WindowExtent::cells},
-    // Forcings, boundary values and node state, every window.
+    // Forcings, boundary values and node state, every window: the point's 1D head times
+    // len_1d_to_2d relative to its datum, and per node the depth and the ponded volume above the
+    // spill base (taken in double).
     {"rain", kWindow, ElementType::f32, WindowExtent::cells},
     {"evaporation", kWindow, ElementType::f32, WindowExtent::cells},
     {"coupling", kWindow, ElementType::f32, WindowExtent::cells},
@@ -244,11 +271,15 @@ constexpr WindowArraySpec kWindowArrays[] = {
     {"bc_head", kWindow, ElementType::f32, WindowExtent::bc_slots},
     {"bc_flow", kWindow, ElementType::f32, WindowExtent::bc_slots},
     {"bc_conv", kWindow, ElementType::f32, WindowExtent::bc_slots},
-    {"node_head", kWindow, ElementType::f32, WindowExtent::nodes},
+    {"cp_head_1d", kWindow, ElementType::f32, WindowExtent::points},
     {"node_depth", kWindow, ElementType::f32, WindowExtent::nodes},
-    {"node_volume", kWindow, ElementType::f32, WindowExtent::nodes},
+    {"node_ponded", kWindow, ElementType::f32, WindowExtent::nodes},
     {"node_pond_area", kWindow, ElementType::f32, WindowExtent::nodes},
     {"conveyance", kInit | kWindow | kOptional, ElementType::f32, WindowExtent::faces},
+    // Test only (check_metal_window.py --replay --matched): the double plugin's own step sizes for
+    // the window, which the worker then takes in place of its step policy. A worker accepts it
+    // only when started with OPENSWMM_METAL_WINDOW_REPLAY set; the host plugin never sends it.
+    {"step_dt", kWindow | kOptional, ElementType::f32, WindowExtent::any},
     // Returned with every window: the volume change (added in double on the host), the momentum,
     // the face fluxes and activity, and the window's ledgers.
     {"dvolume", kResult, ElementType::f32, WindowExtent::cells},
@@ -285,14 +316,14 @@ inline std::uint64_t window_extent(const WindowInit& s, WindowExtent e) {
     case WindowExtent::cell_slots:
     case WindowExtent::cell_vertices:
         return 4 * std::uint64_t{s.n_cells};
+    case WindowExtent::cell_quad_z:
+        return 6 * std::uint64_t{s.n_cells};
+    case WindowExtent::cell_quad_a:
+        return 2 * std::uint64_t{s.n_cells};
     case WindowExtent::faces:
         return s.n_faces;
     case WindowExtent::csr:
         return s.n_csr;
-    case WindowExtent::vertices:
-        return s.n_vertices;
-    case WindowExtent::vertices_plus_one:
-        return std::uint64_t{s.n_vertices} + 1;
     case WindowExtent::walls:
         return s.n_walls;
     case WindowExtent::bc_slots:
@@ -307,12 +338,12 @@ inline std::uint64_t window_extent(const WindowInit& s, WindowExtent e) {
         return 5 * std::uint64_t{s.n_points};
     case WindowExtent::point_groups_plus_one:
         return std::uint64_t{s.n_point_groups} + 1;
-    case WindowExtent::head_cells:
-        return s.n_head_cells;
     case WindowExtent::stencil:
         return s.n_stencil;
     case WindowExtent::nodes:
         return s.n_nodes;
+    case WindowExtent::any:
+        return 0;
     }
     throw std::invalid_argument("unknown surface window extent");
 }

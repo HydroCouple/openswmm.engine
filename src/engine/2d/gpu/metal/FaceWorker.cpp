@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -16,6 +17,7 @@
 #define OPENSWMM_KERNEL_FN KOKKOS_INLINE_FUNCTION
 #include "../../solver/SweKernels.hpp"
 #include "../../../hydraulics/fv/FvKernels.hpp"
+#include "SurfaceWindow.hpp"
 
 namespace openswmm::twoD::metal {
 KOKKOS_INLINE_FUNCTION FaceOutput flux(FaceInput f, StepParams p) {
@@ -122,8 +124,9 @@ void serve(const Space& space, FaceOperation op, Evaluate evaluate) {
 
 // Surface window mode (FaceProtocol.hpp). Each request is read whole and checked against the
 // protocol before anything is stored, so a refused or malformed one changes nothing and the
-// stream stays in step. The window body runs no step yet: it answers a zero-length window with
-// ΔV = 0, the uploaded momentum and zero ledgers.
+// stream stays in step. A window runs on the device (SurfaceWindow.hpp); a zero-length one, like
+// the plugin's advance, changes nothing and returns ΔV = 0, the uploaded momentum and zero
+// ledgers.
 class WindowServer {
     using Words = Kokkos::View<std::uint32_t*, Space::memory_space>;
     using HostWords = Kokkos::View<std::uint32_t*, Kokkos::HostSpace, Kokkos::MemoryUnmanaged>;
@@ -131,14 +134,48 @@ class WindowServer {
         std::uint32_t id;
         std::vector<std::uint32_t> words;
     };
+    // Device arrays the worker owns: the window state that lives across windows and the window's
+    // sums. Index names follow the plugin's views.
+    enum Own : std::uint32_t {
+        own_h,
+        own_active,
+        own_seed,
+        own_frontier,
+        own_q,
+        own_faccL,
+        own_faccR,
+        own_fmxL,
+        own_fmxR,
+        own_fmyL,
+        own_fmyR,
+        own_bc_last_flow,
+        own_bc_last_dt,
+        own_drawn,
+        // The window sums, int64 volume units (two words an element).
+        own_dv,
+        own_evap,
+        own_infil,
+        own_coup,
+        own_bc_accum,
+        own_bc_in,
+        own_bc_out,
+        own_bc_req,
+        own_exch,
+        own_count
+    };
 
     const Space space_;
     WindowInit sizes_{};
     bool have_init_ = false;
     std::vector<Words> device_ = std::vector<Words>(kWindowArrayCount);
-    std::int32_t cycles_since_rebuild_ = 1000;
-    double dt0_ = 0.0;
-    std::uint64_t windows_ = 0, requests_ = 0;
+    std::vector<Words> own_ = std::vector<Words>(own_count);
+    Kokkos::View<window::WindowControl, Space::memory_space> control_{"window_control"};
+    // The counts and the breach flag of the worker's active mask and frontier.
+    std::int32_t n_active_ = 0, n_faces_on_ = 0, front_breach_ = 0;
+    // Replay at matched steps (step_dt) is accepted only under OPENSWMM_METAL_WINDOW_REPLAY.
+    const bool replay_ = std::getenv("OPENSWMM_METAL_WINDOW_REPLAY") != nullptr;
+    std::int32_t forced_ = 0, n_forced_ = 0;
+    std::uint64_t windows_ = 0, requests_ = 0, iterations_ = 0, readbacks_ = 0;
 
     static std::uint32_t group(WindowOp op) {
         return op == WindowOp::init ? kInit : op == WindowOp::reset ? kReset : kWindow;
@@ -228,9 +265,12 @@ class WindowServer {
             else if (a.type != spec.type)
                 error = std::string("array ") + spec.name + " must be " +
                         (spec.type == ElementType::f32 ? "f32" : "i32");
-            else if (a.count != want)
+            else if (spec.extent != WindowExtent::any && a.count != want)
                 error = std::string("array ") + spec.name + " has " + std::to_string(a.count) +
                         " elements; the init's sizes give " + std::to_string(want);
+            else if (a.id == window_array("step_dt") && !replay_)
+                error = "array step_dt is a replay test array; this worker takes it only when "
+                        "started with OPENSWMM_METAL_WINDOW_REPLAY";
             else if (seen[a.id])
                 error = std::string("array ") + spec.name + " sent twice";
             seen[a.id] = true;
@@ -243,6 +283,242 @@ class WindowServer {
                 error = std::string(opName(op)) + " request lacks array " + kWindowArrays[id].name;
         }
         return error;
+    }
+
+    std::uint64_t ownExtent(Own k) const {
+        switch (k) {
+        case own_q:
+        case own_faccL:
+        case own_faccR:
+        case own_fmxL:
+        case own_fmxR:
+        case own_fmyL:
+        case own_fmyR:
+            return sizes_.n_faces;
+        case own_bc_last_flow:
+        case own_bc_last_dt:
+        case own_bc_accum:
+        case own_bc_in:
+        case own_bc_out:
+        case own_bc_req:
+            return sizes_.n_bc_slots;
+        case own_drawn:
+            return sizes_.n_nodes;
+        case own_exch:
+            return sizes_.n_points;
+        default:
+            return sizes_.n_cells;
+        }
+    }
+    void allocateOwn() {
+        for (std::uint32_t k = 0; k < own_count; ++k)
+            own_[k] = Words("window_state", (k >= own_dv ? 2 : 1) * ownExtent(Own(k))); // zeroed
+    }
+    template <class T = float> T* own(Own k) const { return reinterpret_cast<T*>(own_[k].data()); }
+    template <class T = float> const T* in(std::string_view name) const {
+        return reinterpret_cast<const T*>(device_[window_array(name)].data());
+    }
+    template <class T = float> T* state(std::string_view name) const {
+        return reinterpret_cast<T*>(device_[window_array(name)].data());
+    }
+    window::Window bind() const {
+        window::Window w{};
+        const WindowInit& s = sizes_;
+        w.nc = static_cast<int>(s.n_cells);
+        w.nf = static_cast<int>(s.n_faces);
+        w.nruns = static_cast<int>(s.n_bc_runs);
+        w.ngroups = static_cast<int>(s.n_point_groups);
+        w.dry = static_cast<float>(s.dry_depth);
+        w.cfl = static_cast<float>(s.cfl_number);
+        w.dt_max = static_cast<float>(s.max_timestep);
+        w.beta = static_cast<float>(s.exchange_beta);
+        w.beta3 = static_cast<float>(s.exchange_beta / 3.0);
+        w.beta4 = static_cast<float>(s.exchange_beta / 4.0);
+        w.mwf = static_cast<float>(s.vfr_min_wet_frac);
+        w.len12 = static_cast<float>(s.len_1d_to_2d);
+        w.vol12 = static_cast<float>(s.vol_1d_to_2d);
+        // The plugin's activation band (syncAndRebuild), taken in double.
+        const double band = std::min(0.001, 0.5 * s.h_move);
+        w.h_on = static_cast<float>(s.h_move + band);
+        w.h_off = static_cast<float>(std::max(0.0, s.h_move - band));
+        w.vfr = s.vfr_closure != 0;
+        w.front = s.front_rebuild != 0;
+        w.area = in("cell_area");
+        w.vz = in("cell_vertex_z");
+        w.qz = in("cell_quad_z");
+        w.qa = in("cell_quad_a");
+        w.lpos = in("cell_lpos");
+        w.mann = in("cell_manning_n");
+        w.nv = in<int>("cell_nv");
+        w.cl = in<int>("face_cl");
+        w.cr = in<int>("face_cr");
+        w.xi = in("face_xi");
+        w.nx = in("face_nx");
+        w.ny = in("face_ny");
+        w.dz = in("face_dz");
+        w.cptr = in<int>("cell_ptr");
+        w.cedge = in<int>("cell_edge");
+        w.csign = in("cell_sign");
+        w.slen = in("slot_length");
+        w.snx = in("slot_nx");
+        w.sny = in("slot_ny");
+        w.wptr = in<int>("wall_ptr");
+        w.wslot = in<int>("wall_slot");
+        w.bc_cell = in<int>("bc_cell");
+        w.bc_slot = in<int>("bc_slot");
+        w.bc_run = in<int>("bc_run_ptr");
+        w.cp_cell = in<int>("cp_cell");
+        w.cp_node = in<int>("cp_node");
+        w.cp_law = in<int>("cp_law");
+        w.cp_eq = in<int>("cp_eq");
+        w.cp_mode = in<int>("cp_mode");
+        w.cp_hb = in<int>("cp_head_b");
+        w.cp_he = in<int>("cp_head_e");
+        w.cp_ab = in<int>("cp_avail_b");
+        w.cp_ae = in<int>("cp_avail_e");
+        w.cp_const = in("cp_const");
+        w.cp_cd = in("cp_cd");
+        w.cp_area = in("cp_area");
+        w.cp_geo = in("cp_geo");
+        w.cp_coef = in("cp_coef");
+        w.cp_crown = in("cp_crown");
+        w.g_ptr = in<int>("cp_group_ptr");
+        w.g_item = in<int>("cp_group_item");
+        w.st_cell = in<int>("st_cell");
+        w.st_w = in("st_weight");
+        w.st_dz = in("st_dz");
+        w.rain = in("rain");
+        w.evap = in("evaporation");
+        w.coup = in("coupling");
+        w.infil = in("infiltration");
+        w.bc_type = in<int>("bc_type");
+        w.bc_slope = in("bc_slope");
+        w.bc_head = in("bc_head");
+        w.bc_flow = in("bc_flow");
+        w.bc_conv = in("bc_conv");
+        w.h1d = in("cp_head_1d");
+        w.nd = in("node_depth");
+        w.ponded = in("node_ponded");
+        w.pond_area = in("node_pond_area");
+        w.conv = in("conveyance");
+        w.pin = in<int>("pin_t0");
+        w.forced_dt = in("step_dt");
+        w.forced = forced_;
+        w.n_forced = n_forced_;
+        w.vol = state("volume");
+        w.eta = state("eta");
+        w.qx = state("qx");
+        w.qy = state("qy");
+        w.h = own(own_h);
+        w.active = own<int>(own_active);
+        w.seed = own<int>(own_seed);
+        w.frontier = own<int>(own_frontier);
+        w.q = own(own_q);
+        w.faccL = own(own_faccL);
+        w.faccR = own(own_faccR);
+        w.fmxL = own(own_fmxL);
+        w.fmxR = own(own_fmxR);
+        w.fmyL = own(own_fmyL);
+        w.fmyR = own(own_fmyR);
+        w.bc_last_flow = own(own_bc_last_flow);
+        w.bc_last_dt = own(own_bc_last_dt);
+        w.drawn = own(own_drawn);
+        w.dv = own<std::int64_t>(own_dv);
+        w.evap_app = own<std::int64_t>(own_evap);
+        w.infil_app = own<std::int64_t>(own_infil);
+        w.coup_app = own<std::int64_t>(own_coup);
+        w.bc_accum = own<std::int64_t>(own_bc_accum);
+        w.bc_in = own<std::int64_t>(own_bc_in);
+        w.bc_out = own<std::int64_t>(own_bc_out);
+        w.bc_req = own<std::int64_t>(own_bc_req);
+        w.exch = own<std::int64_t>(own_exch);
+        w.c = control_.data();
+        return w;
+    }
+
+    // Runs the window on the device and returns its scalars; the arrays stay on the device.
+    WindowResult run(const WindowRequest& request) {
+        for (std::uint32_t k = own_drawn; k < own_count; ++k)
+            Kokkos::deep_copy(space_, own_[k], 0u);
+        const window::Window w = bind();
+        // The closure's depth of the uploaded volume (V/A under both closures).
+        Kokkos::parallel_for(
+            "window_start", Kokkos::RangePolicy<Space>(space_, 0, w.nc), KOKKOS_LAMBDA(int i) {
+                const float v = w.vol[i] > 0.0f ? w.vol[i] : 0.0f;
+                w.h[i] = w.area[i] > 1.0e-30f ? v / w.area[i] : 0.0f;
+            });
+        window::WindowControl c{};
+        const double span = request.t_target - request.t_current;
+        c.t_target = std::llround(span * 4294967296.0);
+        c.lazy_base = static_cast<float>(request.t_current -
+                                         std::min(request.t_last_sync, request.t_current));
+        c.eq_window = static_cast<float>(request.coupling_window);
+        c.cycles = request.cycles_since_rebuild;
+        c.phase = window::loop;
+        c.dt0 = static_cast<float>(request.dt0);
+        c.n_active = n_active_;
+        c.n_faces_on = n_faces_on_;
+        c.front_breach = front_breach_;
+        c.bad = -1;
+        const auto control = Kokkos::create_mirror_view(control_);
+        control() = c;
+        Kokkos::deep_copy(space_, control_, control);
+        std::int64_t batch =
+            c.dt0 > 0.0f ? static_cast<std::int64_t>(std::ceil(span / c.dt0)) + 2 : 8;
+        for (;;) {
+            batch = std::clamp<std::int64_t>(batch, 2, 4096);
+            for (std::int64_t k = 0; k < batch; ++k)
+                window::iterate(space_, w);
+            iterations_ += static_cast<std::uint64_t>(batch);
+            Kokkos::deep_copy(space_, control, control_);
+            space_.fence();
+            c = control();
+            ++readbacks_;
+            if (c.phase == window::finished)
+                break;
+            const double left = double(c.t_target - c.t) / 4294967296.0;
+            batch = c.dt0 > 0.0f ? static_cast<std::int64_t>(std::ceil(left / c.dt0)) + 2 : 8;
+        }
+        n_active_ = c.n_active;
+        n_faces_on_ = c.n_faces_on;
+        front_breach_ = c.front_breach;
+        WindowResult r{};
+        r.t_end = request.t_target;
+        r.last_dt = c.last_dt;
+        r.dt0 = c.dt0;
+        r.steps = r.substeps = c.steps;
+        r.face_passes = c.face_passes;
+        r.cycles_since_rebuild = c.cycles;
+        r.n_active = c.n_active;
+        r.front_breach = c.front_breach ? 1u : 0u;
+        r.bad_cell = c.bad;
+        return r;
+    }
+    // The device array a result id returns, and whether it holds int64 volume units.
+    std::pair<const Words&, bool> resultArray(std::uint32_t id) const {
+        static constexpr std::pair<std::string_view, Own> kOwned[] = {
+            {"dvolume", own_dv},
+            {"face_q", own_q},
+            {"active", own_active},
+            {"bc_accum", own_bc_accum},
+            {"exchange", own_exch},
+            {"bc_in", own_bc_in},
+            {"bc_out", own_bc_out},
+            {"bc_requested", own_bc_req},
+            {"bc_last_flow", own_bc_last_flow},
+            {"bc_last_dt", own_bc_last_dt},
+            {"evap_applied", own_evap},
+            {"infil_applied", own_infil},
+            {"coupling_applied", own_coup}};
+        const std::string_view name = kWindowArrays[id].name;
+        if (name == "qx_out")
+            return {device_[window_array("qx")], false};
+        if (name == "qy_out")
+            return {device_[window_array("qy")], false};
+        for (const auto& [n, k] : kOwned)
+            if (n == name)
+                return {own_[k], k >= own_dv};
+        throw std::logic_error("surface window result without an array");
     }
 
 public:
@@ -289,9 +565,6 @@ public:
                         error = scope;
                         status = WindowStatus::refused;
                     }
-                } else if (h.op == WindowOp::window && error.empty() &&
-                           request.t_target != request.t_current) {
-                    error = "this worker answers zero-length windows only";
                 }
             }
             if (!error.empty()) {
@@ -303,49 +576,77 @@ public:
                 device_.assign(kWindowArrayCount, Words());
                 sizes_ = init;
                 have_init_ = true;
-                cycles_since_rebuild_ = 1000;
-                dt0_ = 0.0;
-            } else if (h.op == WindowOp::reset) {
-                cycles_since_rebuild_ = reset.cycles_since_rebuild;
-            } else {
-                cycles_since_rebuild_ = request.cycles_since_rebuild;
+                allocateOwn();
+                n_active_ = n_faces_on_ = front_breach_ = 0;
             }
-            for (const Received& r : got)
+            forced_ = n_forced_ = 0;
+            for (const Received& r : got) {
+                if (r.id == window_array("step_dt")) {
+                    forced_ = 1;
+                    n_forced_ = static_cast<std::int32_t>(r.words.size());
+                    if (r.words.empty())
+                        continue;
+                }
                 upload(r);
+            }
             space_.fence();
             std::uint32_t n_out = 0;
             if (h.op == WindowOp::window)
                 for (const WindowArraySpec& spec : kWindowArrays)
                     n_out += (spec.groups & kResult) ? 1u : 0u;
+            if (h.op != WindowOp::window) {
+                const WindowHeader out{h.op, kSurfaceWindowVersion, 0, WindowStatus::ok};
+                write_bytes(STDIN_FILENO, &out, sizeof(out));
+                continue;
+            }
+            ++windows_;
+            WindowResult result{
+                request.t_current, 0.0, request.dt0, 0, 0, 0, request.cycles_since_rebuild,
+                n_active_,         0,   -1};
+            const bool steps = request.t_target > request.t_current;
+            if (steps) {
+                result = run(request);
+            } else {
+                // Like the plugin's advance: nothing moves, no ledger books.
+                for (std::uint32_t k = own_dv; k < own_count; ++k)
+                    Kokkos::deep_copy(space_, own_[k], 0u);
+            }
             const WindowHeader out{h.op, kSurfaceWindowVersion, n_out, WindowStatus::ok};
             write_bytes(STDIN_FILENO, &out, sizeof(out));
-            if (h.op != WindowOp::window)
-                continue;
-            ++windows_;
-            const WindowResult result{request.t_current,     0.0, dt0_, 0, 0, 0,
-                                      cycles_since_rebuild_, 0,   0,    -1};
             write_bytes(STDIN_FILENO, &result, sizeof(result));
-            constexpr std::uint32_t qx = window_array("qx"), qy = window_array("qy");
-            constexpr std::uint32_t qx_out = window_array("qx_out"),
-                                    qy_out = window_array("qy_out");
             for (std::uint32_t id = 0; id < kWindowArrayCount; ++id) {
                 const WindowArraySpec& spec = kWindowArrays[id];
                 if (!(spec.groups & kResult))
                     continue;
-                std::vector<std::uint32_t> words(window_extent(sizes_, spec.extent), 0u);
-                if (id == qx_out || id == qy_out) {
-                    Kokkos::deep_copy(space_, HostWords(words.data(), words.size()),
-                                      device_[id == qx_out ? qx : qy]);
-                    space_.fence();
+                const std::uint64_t n = window_extent(sizes_, spec.extent);
+                const auto [source, units] = resultArray(id);
+                std::vector<std::uint32_t> words((units ? 2 : 1) * n, 0u);
+                if (!words.empty())
+                    Kokkos::deep_copy(space_, HostWords(words.data(), words.size()), source);
+                space_.fence();
+                if (units) {
+                    // An exact sum of volume units, rounded once to FP32.
+                    for (std::uint64_t k = 0; k < n; ++k) {
+                        std::int64_t sum;
+                        std::memcpy(&sum, &words[2 * k], sizeof sum);
+                        const float value = static_cast<float>(static_cast<double>(sum) /
+                                                               window::kUnitsPerCubicMeter);
+                        std::memcpy(&words[k], &value, sizeof value);
+                    }
+                    words.resize(n);
                 }
                 writeArray(id, words);
             }
         }
     }
     void report() const {
-        std::fprintf(stderr, "face_worker_complete windows=%llu requests=%llu domain=%s\n",
+        std::fprintf(stderr,
+                     "face_worker_complete windows=%llu requests=%llu iterations=%llu "
+                     "readbacks=%llu domain=%s\n",
                      static_cast<unsigned long long>(windows_),
                      static_cast<unsigned long long>(requests_),
+                     static_cast<unsigned long long>(iterations_),
+                     static_cast<unsigned long long>(readbacks_),
                      operation_name(FaceOperation::surface_window));
     }
 };
@@ -406,7 +707,13 @@ int main(int argc, char** argv) {
             serve<NetworkInput, NetworkOutput>(space, op, NetworkFlux{});
             break;
         case FaceOperation::surface_window: {
-            WindowServer server(space);
+            // An in-order queue with AdaptiveCpp's coarse-grained events: about 5-12 us a launch
+            // on Metal instead of about 45 us (Phase 2a), and the window launches many.
+            sycl::queue window_queue(
+                space.sycl_queue().get_context(), space.sycl_queue().get_device(),
+                sycl::property_list{sycl::property::queue::in_order{},
+                                    sycl::property::queue::AdaptiveCpp_coarse_grained_events{}});
+            WindowServer server{Space(window_queue)};
             server.serve();
             server.report();
             break;

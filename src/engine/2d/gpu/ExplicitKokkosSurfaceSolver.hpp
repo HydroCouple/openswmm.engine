@@ -244,6 +244,17 @@ private:
     bool metal_requested_;
     std::unique_ptr<metal::SurfaceClient> metal_swe_;
     std::unique_ptr<metal::FaceClient> metal_faces_;
+    // Surface window protocol (FaceProtocol.hpp): the init and window requests packed from this
+    // solver's state. Under OPENSWMM_2D_WINDOW_DUMP=<folder>, each advance writes them there with
+    // this solver's own result for the window, the reference the Metal window is checked against.
+    std::vector<char> packWindowInit() const;
+    std::vector<char> packWindowRequest(double t_current, double t_target) const;
+    void dumpWindowResult(double t_target) const;
+    std::string window_dump_dir_;
+    long window_dump_count_ = 0;
+    long window_dump_passes0_ = 0;
+    std::vector<double> window_dump_v0_;
+    std::vector<double> window_dump_dts_; ///< this window's step sizes (K = 1)
 #endif
     friend struct ExplicitKokkosSurfaceSolverTestAccess;
     kperf::Counters perf_counters_;

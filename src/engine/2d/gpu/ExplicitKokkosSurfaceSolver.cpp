@@ -302,6 +302,74 @@ KOKKOS_INLINE_FUNCTION double devWetRamp(double d, double dry_depth) {
 
 } // anonymous namespace
 
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+namespace {
+namespace mw = openswmm::twoD::metal;
+
+template <class V> std::vector<double> hostValues(const V& v) {
+    const auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), v);
+    std::vector<double> out(h.extent(0));
+    for (std::size_t k = 0; k < out.size(); ++k)
+        out[k] = static_cast<double>(h(k));
+    return out;
+}
+
+/// One surface window message (FaceProtocol.hpp): the arrays first, then the header and the op's
+/// scalars in front of them.
+class WindowMessage {
+    std::vector<char> arrays_;
+    std::uint32_t n_ = 0;
+    void put(const void* p, std::size_t bytes) {
+        const auto* c = static_cast<const char*>(p);
+        arrays_.insert(arrays_.end(), c, c + bytes);
+    }
+
+public:
+    template <class T> void array(std::string_view name, const std::vector<T>& values) {
+        const std::uint32_t id = mw::window_array(name);
+        const mw::ElementType type = mw::kWindowArrays[id].type;
+        const mw::ArrayHeader h{id, type, values.size()};
+        put(&h, sizeof h);
+        for (const T x : values) {
+            if (type == mw::ElementType::f32) {
+                const float f = static_cast<float>(x);
+                put(&f, sizeof f);
+            } else {
+                const std::int32_t i = static_cast<std::int32_t>(x);
+                put(&i, sizeof i);
+            }
+        }
+        ++n_;
+    }
+    std::vector<char> finish(mw::WindowOp op, const void* scalars, std::size_t bytes) const {
+        const mw::WindowHeader h{op, mw::kSurfaceWindowVersion, n_, mw::WindowStatus::ok};
+        std::vector<char> out(sizeof h + bytes);
+        std::memcpy(out.data(), &h, sizeof h);
+        std::memcpy(out.data() + sizeof h, scalars, bytes);
+        out.insert(out.end(), arrays_.begin(), arrays_.end());
+        return out;
+    }
+};
+
+void writeFile(const std::string& path, const void* data, std::size_t bytes) {
+    std::FILE* f = openswmm::io::fopen_utf8(path, "wb");
+    if (!f || std::fwrite(data, 1, bytes, f) != bytes || std::fclose(f) != 0)
+        throw std::runtime_error("OPENSWMM_2D_WINDOW_DUMP: cannot write " + path);
+}
+
+std::string dumpName(const std::string& dir, long index, const char* ext) {
+    char name[32];
+    std::snprintf(name, sizeof name, "/w%05ld.%s", index, ext);
+    return dir + name;
+}
+
+/// The datum of point k: the mean bed of its cell (zero for a point that never fires).
+double pointDatum(const CouplingPoint& cp, const MeshData& m) {
+    return cp.cell_idx >= 0 ? m.tri_cz[static_cast<std::size_t>(cp.cell_idx)] : 0.0;
+}
+} // namespace
+#endif
+
 // ===========================================================================
 // initialize
 // ===========================================================================
@@ -966,6 +1034,11 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     telemetry_.clear();
     if (const char* p = std::getenv("OPENSWMM_2D_MARCHER_TELEMETRY"))
         telemetry_path_ = p;
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    window_dump_count_ = 0;
+    if (const char* p = std::getenv("OPENSWMM_2D_WINDOW_DUMP"))
+        window_dump_dir_ = p;
+#endif
 #ifdef OPENSWMM_ENABLE_METAL_FACES
     if (metal_requested_) {
         if (diffusive_ || second_order_ || opts.advection || species_) {
@@ -3930,6 +4003,19 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
     zeroFill(d_node_drawn_);
     last_steps_ = 0;
     int cycles_since_rebuild = cycles_since_rebuild_;
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    if (!window_dump_dir_.empty()) {
+        if (window_dump_count_ == 0) {
+            const std::vector<char> init = packWindowInit();
+            writeFile(window_dump_dir_ + "/init.req", init.data(), init.size());
+        }
+        const std::vector<char> req = packWindowRequest(t_current, t_target);
+        writeFile(dumpName(window_dump_dir_, window_dump_count_, "req"), req.data(), req.size());
+        window_dump_v0_ = hostValues(d_volume_);
+        window_dump_passes0_ = face_passes_;
+        window_dump_dts_.clear();
+    }
+#endif
     Kokkos::Profiling::popRegion();
 
     Kokkos::Profiling::pushRegion("openswmm_2d_advance_march");
@@ -3968,6 +4054,10 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
             t += nsub_full * dt0_;
             last_dt_ = dt0_;
             ++cycles_since_rebuild;
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+            if (!window_dump_dir_.empty())
+                window_dump_dts_.push_back(dt0_);
+#endif
             continue;
         }
 
@@ -3993,6 +4083,10 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
             fireCells(0, dt_tail, true);
             ++substeps_run_;
             ++last_steps_;
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+            if (!window_dump_dir_.empty())
+                window_dump_dts_.push_back(dt_tail);
+#endif
         }
         last_dt_ = dt_tail;
         ++cycles_since_rebuild; // preserve the CPU rebuild cadence
@@ -4010,6 +4104,10 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
             lazySourcesDev(t_target);
         }
     }
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    if (!window_dump_dir_.empty())
+        dumpWindowResult(t_target), ++window_dump_count_;
+#endif
     Kokkos::Profiling::popRegion();
 
     Kokkos::Profiling::pushRegion("openswmm_2d_advance_publish");
@@ -4160,5 +4258,288 @@ ISurfaceSolver::RunStats ExplicitKokkosSurfaceSolver::run_stats() const noexcept
         s.tier_cells[k] = tier_occupancy_[static_cast<std::size_t>(k)];
     return s;
 }
+
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+std::vector<char> ExplicitKokkosSurfaceSolver::packWindowInit() const {
+    const MeshData& m = *mesh_;
+    const int nt = m.n_triangles();
+    const std::size_t unt = static_cast<std::size_t>(nt);
+    const auto& cz = m.tri_cz;
+    WindowMessage msg;
+    std::vector<double> vz(4 * unt, 0.0), qz(6 * unt, 0.0), qa(2 * unt, 0.0);
+    std::vector<int> nv(unt);
+    for (std::size_t i = 0; i < unt; ++i) {
+        nv[i] = m.cell_nv[i];
+        for (int k = 0; k < std::min(nv[i], kMaxCellVerts); ++k)
+            vz[4 * i + k] = m.vz[static_cast<std::size_t>(m.cell_v[4 * i + k])] - cz[i];
+        if (has_quads_ && nv[i] == 4) {
+            for (int k = 0; k < 6; ++k)
+                qz[6 * i + k] = m.quad_vfr_z[6 * i + k] - cz[i];
+            qa[2 * i] = m.quad_vfr_a[2 * i];
+            qa[2 * i + 1] = m.quad_vfr_a[2 * i + 1];
+        }
+    }
+    msg.array("cell_area", m.tri_area);
+    msg.array("cell_vertex_z", vz);
+    msg.array("cell_quad_z", qz);
+    msg.array("cell_quad_a", qa);
+    msg.array("cell_nv", nv);
+    msg.array("cell_lpos", edges_.cell_lpos);
+    msg.array("cell_manning_n", m.mannings_n);
+    const int ne = edges_.ne;
+    std::vector<double> dz(static_cast<std::size_t>(ne));
+    for (int e = 0; e < ne; ++e)
+        dz[e] =
+            cz[static_cast<std::size_t>(edges_.cR[e])] - cz[static_cast<std::size_t>(edges_.cL[e])];
+    msg.array("face_cl", edges_.cL);
+    msg.array("face_cr", edges_.cR);
+    msg.array("face_xi", edges_.xi);
+    msg.array("face_nx", edges_.nx);
+    msg.array("face_ny", edges_.ny);
+    msg.array("face_dz", dz);
+    msg.array("cell_ptr", edges_.cell_ptr);
+    msg.array("cell_edge", edges_.cell_edge);
+    msg.array("cell_sign", std::vector<double>(edges_.cell_sign.begin(), edges_.cell_sign.end()));
+    msg.array("slot_length", m.edge_length);
+    msg.array("slot_nx", m.edge_nx);
+    msg.array("slot_ny", m.edge_ny);
+    const std::vector<double> wall_ptr = hostValues(d_wall_ptr_),
+                              wall_slot = hostValues(d_wall_slot_);
+    msg.array("wall_ptr", wall_ptr);
+    msg.array("wall_slot", wall_slot);
+    msg.array("bc_cell", bc_cell_host_);
+    msg.array("bc_slot", bc_slot_host_);
+    msg.array("bc_run_ptr", hostValues(d_bc_run_ptr_));
+
+    // Coupling points, each on the datum of its cell (as WebGpuSurfaceSolver::initialize): its
+    // head stencil in couplingHead2D's order of precedence, its availability stencil, and every
+    // elevation relative to that datum, the differences taken here in double.
+    const std::size_t np = exch_host_.size();
+    std::vector<int> cell(np), node(np), law(np), eq(np), mode(np), hb(np), he(np), ab(np), ae(np);
+    std::vector<int> st_cell;
+    std::vector<double> cst(np, 0.0), cd(np), area(np), geo(3 * np), coef(5 * np), crown(np, 0.0);
+    std::vector<double> st_w, st_dz;
+    const bool vfr = opts_->cell_closure == CellClosure2D::VFR;
+    const std::vector<int>* head_cells = state_->coupling_head_cells;
+    for (std::size_t k = 0; k < np; ++k) {
+        const CouplingPoint& cp = (*state_->node_coupling)[k];
+        const int ci = cp.cell_idx, vtx = cp.vertex_idx;
+        const double zp = pointDatum(cp, m);
+        auto entry = [&](int t, double w, double offset) {
+            st_cell.push_back(t);
+            st_w.push_back(w);
+            st_dz.push_back(offset);
+        };
+        cell[k] = ci;
+        node[k] = cp.node_idx;
+        law[k] = cp.law;
+        eq[k] = cp.equalize ? 1 : 0;
+        hb[k] = static_cast<int>(st_cell.size());
+        if (ci < 0) {
+            mode[k] = mw::head_cell;
+        } else if (cp.head_end > cp.head_begin && head_cells) {
+            mode[k] = mw::head_wet_mean_cell;
+            for (int p = cp.head_begin; p < cp.head_end; ++p) {
+                const int t = (*head_cells)[static_cast<std::size_t>(p)];
+                entry(t, 0.0, cz[static_cast<std::size_t>(t)] - zp);
+            }
+        } else if (vtx < 0) {
+            mode[k] = mw::head_cell;
+        } else if (vfr) {
+            mode[k] = mw::head_wet_mean;
+            cst[k] = m.vz[static_cast<std::size_t>(vtx)] - zp;
+            for (int p = m.vert_stencil_ptr[vtx]; p < m.vert_stencil_ptr[vtx + 1]; ++p) {
+                const int t = m.vert_stencil_idx[p];
+                entry(t, 0.0, cz[static_cast<std::size_t>(t)] - zp);
+            }
+        } else {
+            mode[k] = mw::head_weighted;
+            double c = -zp;
+            for (int p = m.vert_stencil_ptr[vtx]; p < m.vert_stencil_ptr[vtx + 1]; ++p) {
+                const int t = m.vert_stencil_idx[p];
+                entry(t, m.vert_stencil_wt[p], 0.0);
+                c += m.vert_stencil_wt[p] * cz[static_cast<std::size_t>(t)];
+            }
+            cst[k] = c;
+        }
+        he[k] = static_cast<int>(st_cell.size());
+        ab[k] = he[k];
+        if (vtx >= 0) {
+            for (int p = m.vert_stencil_ptr[vtx]; p < m.vert_stencil_ptr[vtx + 1]; ++p)
+                entry(m.vert_stencil_idx[p], 0.0, 0.0);
+        } else if (ci >= 0) {
+            entry(ci, 0.0, 0.0);
+        }
+        ae[k] = static_cast<int>(st_cell.size());
+        cd[k] = cp.cd;
+        area[k] = cp.area;
+        geo[3 * k + 0] = cp.geo.z_crest - zp;
+        geo[3 * k + 1] = cp.geo.l_weir;
+        geo[3 * k + 2] = cp.geo.a_orif;
+        coef[5 * k + 0] = cp.coef.c_w;
+        coef[5 * k + 1] = cp.coef.c_sw;
+        coef[5 * k + 2] = cp.coef.c_oi;
+        coef[5 * k + 3] = cp.coef.c_oo;
+        coef[5 * k + 4] = cp.coef.h_eps;
+        if (state_->nodes_1d) {
+            const auto ni = static_cast<std::size_t>(cp.node_idx);
+            const auto& nodes = *state_->nodes_1d;
+            crown[k] = (nodes.invert_elev[ni] + nodes.full_depth[ni]) * opts_->len_1d_to_2d - zp;
+        }
+    }
+    msg.array("cp_cell", cell);
+    msg.array("cp_node", node);
+    msg.array("cp_law", law);
+    msg.array("cp_eq", eq);
+    msg.array("cp_mode", mode);
+    msg.array("cp_head_b", hb);
+    msg.array("cp_head_e", he);
+    msg.array("cp_avail_b", ab);
+    msg.array("cp_avail_e", ae);
+    msg.array("cp_const", cst);
+    msg.array("cp_cd", cd);
+    msg.array("cp_area", area);
+    msg.array("cp_geo", geo);
+    msg.array("cp_coef", coef);
+    msg.array("cp_crown", crown);
+    msg.array("cp_group_ptr", hostValues(d_cp_group_ptr_));
+    msg.array("cp_group_item", hostValues(d_cp_group_item_));
+    msg.array("st_cell", st_cell);
+    msg.array("st_weight", st_w);
+    msg.array("st_dz", st_dz);
+    msg.array("pin_t0", hostValues(d_pin_t0_));
+    msg.array("conveyance", hostValues(d_conveyance_));
+
+    mw::WindowInit init{};
+    init.n_cells = static_cast<std::uint32_t>(nt);
+    init.n_faces = static_cast<std::uint32_t>(ne);
+    init.n_csr = static_cast<std::uint32_t>(edges_.cell_ptr[unt]);
+    init.n_walls = static_cast<std::uint32_t>(wall_slot.size());
+    init.n_bc_slots = static_cast<std::uint32_t>(bc_cell_host_.size());
+    init.n_bc_runs = static_cast<std::uint32_t>(n_bc_runs_);
+    init.n_points = static_cast<std::uint32_t>(np);
+    init.n_point_groups = static_cast<std::uint32_t>(n_cp_groups_);
+    init.n_stencil = static_cast<std::uint32_t>(st_cell.size());
+    init.n_nodes = static_cast<std::uint32_t>(d_node_head_.extent(0));
+    init.momentum = swe_         ? mw::WindowMomentum::full_swe
+                    : diffusive_ ? mw::WindowMomentum::diffusive_wave
+                                 : mw::WindowMomentum::local_inertial;
+    init.order = second_order_ ? 2u : 1u;
+    init.tiers = static_cast<std::uint32_t>(K_);
+    init.features = (species_ ? mw::feature_species : 0u) |
+                    (physics_ ? mw::feature_momentum_physics : 0u) |
+                    (opts_->advection ? mw::feature_advection : 0u);
+    init.vfr_closure = vfr ? 1u : 0u;
+    init.front_rebuild = front_rebuild_ ? 1u : 0u;
+    init.dry_depth = opts_->dry_depth;
+    init.cfl_number = opts_->cfl_number;
+    init.max_timestep = opts_->max_timestep;
+    init.h_move = opts_->h_move;
+    init.exchange_beta = opts_->exchange_beta;
+    init.vfr_min_wet_frac = opts_->vfr_min_wet_frac;
+    init.len_1d_to_2d = opts_->len_1d_to_2d;
+    init.vol_1d_to_2d = opts_->vol_1d_to_2d;
+    return msg.finish(mw::WindowOp::init, &init, sizeof init);
+}
+
+std::vector<char> ExplicitKokkosSurfaceSolver::packWindowRequest(double t_current,
+                                                                 double t_target) const {
+    const MeshData& m = *mesh_;
+    const auto& cz = m.tri_cz;
+    WindowMessage msg;
+    std::vector<double> eta = hostValues(d_head_);
+    for (std::size_t i = 0; i < eta.size(); ++i)
+        eta[i] -= cz[i];
+    msg.array("volume", hostValues(d_volume_));
+    msg.array("eta", eta);
+    msg.array("qx", hostValues(d_qcx_));
+    msg.array("qy", hostValues(d_qcy_));
+    msg.array("pin_t0", hostValues(d_pin_t0_));
+    msg.array("rain", hostValues(d_rain_));
+    msg.array("evaporation", hostValues(d_evap_));
+    msg.array("coupling", hostValues(d_coup_));
+    msg.array("infiltration", hostValues(d_infil_));
+    const std::size_t nbc = bc_cell_host_.size();
+    std::vector<double> bc_head = hostValues(d_bc_head_);
+    for (std::size_t k = 0; k < nbc; ++k)
+        bc_head[k] -= cz[static_cast<std::size_t>(bc_cell_host_[k])];
+    msg.array("bc_type", hostValues(d_bc_type_));
+    msg.array("bc_slope", hostValues(d_bc_slope_));
+    msg.array("bc_head", bc_head);
+    msg.array("bc_flow", hostValues(d_bc_flow_));
+    msg.array("bc_conv", nbc > 0 ? hostValues(d_bc_conv_) : std::vector<double>{});
+    const std::size_t np = exch_host_.size();
+    const std::vector<double> nh = hostValues(d_node_head_);
+    std::vector<double> h1d(np, 0.0);
+    for (std::size_t k = 0; k < np && !nh.empty(); ++k) {
+        const CouplingPoint& cp = (*state_->node_coupling)[k];
+        h1d[k] =
+            nh[static_cast<std::size_t>(cp.node_idx)] * opts_->len_1d_to_2d - pointDatum(cp, m);
+    }
+    const std::vector<double> nv = hostValues(d_node_volume_), nfv = hostValues(d_node_fullvol_);
+    std::vector<double> ponded(nv.size());
+    for (std::size_t n = 0; n < nv.size(); ++n)
+        ponded[n] = nv[n] > nfv[n] ? nv[n] - nfv[n] : 0.0;
+    msg.array("cp_head_1d", h1d);
+    msg.array("node_depth", hostValues(d_node_depth_));
+    msg.array("node_ponded", ponded);
+    msg.array("node_pond_area", hostValues(d_node_pond_area_));
+    msg.array("conveyance", hostValues(d_conveyance_));
+    mw::WindowRequest req{};
+    req.t_current = t_current;
+    req.t_target = t_target;
+    req.t_last_sync = t_last_sync_;
+    req.coupling_window = state_->node_pond_area_m2 ? state_->coupling_window_s : 0.0;
+    req.dt0 = dt0_;
+    req.cycles_since_rebuild = cycles_since_rebuild_;
+    return msg.finish(mw::WindowOp::window, &req, sizeof req);
+}
+
+// The reference: this solver's own result for the window, in double, in the layout of a window
+// response (WindowResult, then every kResult array in table order, count doubles each); dvolume is
+// the change of the double volume over the window.
+void ExplicitKokkosSurfaceSolver::dumpWindowResult(double t_target) const {
+    mw::WindowResult r{};
+    r.t_end = t_target;
+    r.last_dt = last_dt_;
+    r.dt0 = dt0_;
+    r.steps = r.substeps = static_cast<std::uint64_t>(last_steps_);
+    r.face_passes = static_cast<std::uint64_t>(face_passes_ - window_dump_passes0_);
+    r.cycles_since_rebuild = cycles_since_rebuild_;
+    r.n_active = n_active_;
+    r.front_breach = front_breach_ ? 1u : 0u;
+    r.bad_cell = -1;
+    std::vector<double> dv = hostValues(d_volume_);
+    for (std::size_t i = 0; i < dv.size(); ++i)
+        dv[i] -= window_dump_v0_[i];
+    const std::size_t nbc = bc_cell_host_.size();
+    const std::vector<std::vector<double>> arrays = {dv,
+                                                     hostValues(d_qcx_),
+                                                     hostValues(d_qcy_),
+                                                     hostValues(d_q_),
+                                                     hostValues(d_active_),
+                                                     hostValues(d_bc_accum_),
+                                                     hostValues(d_exch_),
+                                                     hostValues(d_bc_in_),
+                                                     hostValues(d_bc_out_),
+                                                     hostValues(d_bc_requested_),
+                                                     hostValues(d_bc_last_flow_),
+                                                     nbc > 0 ? hostValues(d_bc_last_dt_)
+                                                             : std::vector<double>{},
+                                                     hostValues(d_evap_applied_),
+                                                     hostValues(d_infil_applied_),
+                                                     hostValues(d_coupling_applied_)};
+    std::vector<char> out(sizeof r);
+    std::memcpy(out.data(), &r, sizeof r);
+    for (const auto& a : arrays) {
+        const auto* c = reinterpret_cast<const char*>(a.data());
+        out.insert(out.end(), c, c + a.size() * sizeof(double));
+    }
+    writeFile(dumpName(window_dump_dir_, window_dump_count_, "ref"), out.data(), out.size());
+    // The step sizes, for a replay at matched steps (check_metal_window.py --matched).
+    writeFile(dumpName(window_dump_dir_, window_dump_count_, "dts"), window_dump_dts_.data(),
+              window_dump_dts_.size() * sizeof(double));
+}
+#endif
 
 } // namespace openswmm::twoD::gpu
