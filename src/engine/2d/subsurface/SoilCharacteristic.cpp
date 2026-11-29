@@ -479,10 +479,16 @@ double enslavedStorage(const Params& p, double L) noexcept {
 }
 
 namespace {
+/// The closed-form column's rate and equilibrium, from one pass over the soil functions.
+struct Relaxation {
+    double rate = 0.0;        ///< `C`, 1/s, on the water scale
+    double equilibrium = 0.0; ///< `hᵤ*(Lc)`, m of water: equilibriumStorage(p, Lc) to the bit
+};
+
 /**
- * @brief The closed-form column's relaxation rate `C` (1/s, on the water scale): the
- * zeroth-moment rate of Richards' equation linearized about hydrostatic rest (2026-11-29;
- * the header's @ref soilchar_q0).
+ * @brief The closed-form column's relaxation rate `C` (1/s, on the water scale) and its
+ * equilibrium storage. The rate is the zeroth-moment rate of Richards' equation linearized about
+ * hydrostatic rest (2026-11-29; the header's @ref soilchar_q0).
  *
  * With `z` up from the table and the rest suction `ψ₀ = z`, a perturbation `δh` obeys
  * `c₀ ∂δh/∂t = ∂/∂z (K₀ ∂δh/∂z)` with `K₀ = K(z)`, `c₀ = −dθ/dψ` at `z`, `δh(0) = 0` and
@@ -495,23 +501,41 @@ namespace {
  * (`→ x/3`, the constant-diffusivity `3K/(cL²)`; `→ 1/2`, i.e. `2Ks/((θ_s−θ_r)L)`, for a thick
  * column). The other laws take the 4-point Gauss–Legendre rule equilibriumStorage() uses, with
  * one `curve()` per node for θ and K together; Brooks–Corey's saturated foot `[0, ψ_b]`
- * (θ = θ_s, K = Ks) is integrated exactly.
+ * (θ = θ_s, K = Ks) is integrated exactly. For Russo and van Genuchten the nodes are the
+ * equilibrium's own, so the equilibrium comes out of the same pass, equilibriumStorage() to the
+ * bit (same nodes, weights, saturations and summation order); Gardner's and Brooks–Corey's
+ * equilibria are closed form.
  *
  * `C` is capped at `10⁴·Ks/((θ_s − θ_r)·L)`, a column refilling in 10⁻⁴ of its unit-gradient
  * time. Only a Brooks–Corey column that is all capillary fringe (`L ≤ ψ_b`) reaches it: there
  * the linearized column has no capacity and the rate diverges, and the exact relaxation step
  * then delivers the whole disequilibrium within the firing (as it should).
  *
+ * fireCell asks for the recharge and then for the rate of the same column within one firing,
+ * and a 19 602-cell deck asks every step, so the last column is remembered per thread: the
+ * second ask costs nothing and returns the same bits.
+ *
  * @param[in] p  Validated SI soil law.
  * @param[in] Lc Column thickness in m, already floored by the caller.
- * @return `C` in 1/s; zero for a collapsed column.
+ * @return Rate in 1/s (zero for a collapsed column or `Ks = 0`) and equilibrium in m of water.
  */
-double relaxationRate(const Params& p, double Lc) noexcept {
+Relaxation relaxation(const Params& p, double Lc) noexcept {
+    struct Memo {
+        Params p;
+        double L = -1.0;
+        Relaxation r;
+    };
+    static thread_local Memo memo;
+    if (memo.L == Lc && memo.p.law == p.law && memo.p.Ks == p.Ks && memo.p.theta_s == p.theta_s &&
+        memo.p.theta_r == p.theta_r && memo.p.alpha == p.alpha && memo.p.psi_b == p.psi_b &&
+        memo.p.lambda == p.lambda && memo.p.vg_n == p.vg_n && memo.p.vg_L == p.vg_L)
+        return memo.r;
+    Relaxation r;
     const double span = std::max(p.theta_s - p.theta_r, 1.0e-12);
     const double cap = 1.0e4 * p.Ks / (span * Lc);
-    if (!(cap > 0.0) || !std::isfinite(cap))
-        return 0.0;
-    if (p.law == SoilChar::GARDNER) {
+    if (!(cap > 0.0) || !std::isfinite(cap)) {
+        r.equilibrium = equilibriumStorage(p, Lc);
+    } else if (p.law == SoilChar::GARDNER) {
         const double a = std::max(p.alpha, kPsiEps);
         const double x = a * Lc;
         double g;
@@ -523,35 +547,46 @@ double relaxationRate(const Params& p, double Lc) noexcept {
             g = 0.5 + (1.0 - one_minus_e) / x - one_minus_e / (x * x);
         }
         const double C = p.Ks / (span * Lc * g);
-        return std::isfinite(C) ? std::min(C, cap) : cap;
-    }
-    const double theta_top = waterContent(p, Lc);
-    double lo = 0.0, acc = 0.0;
-    if (p.law == SoilChar::BROOKS_COREY) {
-        lo = std::min(std::max(p.psi_b, kPsiEps), Lc);
-        acc = (p.theta_s - theta_top) / p.Ks * (Lc * lo - 0.5 * lo * lo);
-    }
-    const double len = Lc - lo;
-    if (len > 0.0) {
-        double sum = 0.0;
-        for (int g = 0; g < 4; ++g) {
-            const double s = lo + kGlX[g] * len;
-            const Curve c = curve(p, s);
-            const double K = std::max(p.Ks * c.Kr, 1.0e-300);
-            sum += kGlW[g] * (Lc - s) * (p.theta_r + span * c.Se - theta_top) / K;
+        r.rate = std::isfinite(C) ? std::min(C, cap) : cap;
+        r.equilibrium = equilibriumStorage(p, Lc);
+    } else {
+        const double theta_top = waterContent(p, Lc);
+        const bool shared = p.law != SoilChar::BROOKS_COREY;
+        double lo = 0.0, acc = 0.0, acc_se = 0.0;
+        if (!shared) {
+            lo = std::min(std::max(p.psi_b, kPsiEps), Lc);
+            acc = (p.theta_s - theta_top) / p.Ks * (Lc * lo - 0.5 * lo * lo);
         }
-        acc += sum * len;
+        const double len = Lc - lo;
+        if (len > 0.0) {
+            double sum = 0.0;
+            for (int g = 0; g < 4; ++g) {
+                const double s = lo + kGlX[g] * len;
+                const Curve c = curve(p, s);
+                const double K = std::max(p.Ks * c.Kr, 1.0e-300);
+                sum += kGlW[g] * (Lc - s) * (p.theta_r + span * c.Se - theta_top) / K;
+                acc_se += kGlW[g] * c.Se;
+            }
+            acc += sum * len;
+        }
+        const double C = acc > 0.0 ? Lc / acc : cap;
+        r.rate = std::isfinite(C) ? std::min(C, cap) : cap;
+        r.equilibrium = shared ? p.theta_r * Lc + (p.theta_s - p.theta_r) * (acc_se * Lc)
+                               : equilibriumStorage(p, Lc);
     }
-    const double C = acc > 0.0 ? Lc / acc : cap;
-    return std::isfinite(C) ? std::min(C, cap) : cap;
+    memo.p = p;
+    memo.L = Lc;
+    memo.r = r;
+    return r;
 }
 } // namespace
 
 double rechargeQ0(const Params& p, double L, double hu) noexcept {
     const double Lc = std::max(L, kLMin);
-    // `hu` and equilibriumStorage() are metres of WATER and relaxationRate() is the water-scale
-    // rate, so the relaxation needs no change of scale (the header's @ref soilchar_q0).
-    const double q = relaxationRate(p, Lc) * (hu - equilibriumStorage(p, Lc));
+    // `hu` and the equilibrium are metres of WATER and the rate is the water-scale one, so the
+    // relaxation needs no change of scale (the header's @ref soilchar_q0).
+    const Relaxation r = relaxation(p, Lc);
+    const double q = r.rate * (hu - r.equilibrium);
     return std::isfinite(q) ? q : 0.0;
 }
 
@@ -562,7 +597,7 @@ double rechargeQ0AtLength(const Params& p, double L, double hu) noexcept {
         return rechargeQ0(p, L, hu);
     // Same rate floor as the legacy law, but never invent the water or
     // residual storage belonging to the missing part of a millimetre.
-    const double q = relaxationRate(p, kLMin) * (hu - equilibriumStorage(p, L));
+    const double q = relaxation(p, kLMin).rate * (hu - equilibriumStorage(p, L));
     return std::isfinite(q) ? q : 0.;
 }
 
@@ -571,7 +606,7 @@ double rechargeRate(const Params& p, double L) noexcept {
         return 0.;
     // The coefficient rechargeQ0() and rechargeQ0AtLength() apply to the water-scale
     // disequilibrium: dq₀/dhᵤ exactly, the closed form being linear in hᵤ.
-    return relaxationRate(p, std::max(L, kLMin));
+    return relaxation(p, std::max(L, kLMin)).rate;
 }
 
 double alphaL(const Params& p, double L) noexcept {
