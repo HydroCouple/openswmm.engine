@@ -526,6 +526,21 @@ private:
     double censusDt(bool press_edit = false) const;
     void reconstructState();
     /**
+     * @brief The part of a one-cell face's flux that the node head does not enter.
+     *
+     * z* (built from stored beds), the velocity the ghost inherits from the cell, and the cell
+     * side's reconstructed state and own-section moment. A node solve's trial heads move only the
+     * ghost, so solveAlgebraicNode resolves these once per face and reuses them for every later
+     * trial and for the final full flux: the same arguments to the same functions, the same bits.
+     */
+    struct NodeFaceMemo {
+        bool valid = false;
+        double zstar = 0.0;
+        double u_int = 0.0;
+        kernels::FaceState cell;
+        double i1_cell = 0.0;
+    };
+    /**
      * @brief Evaluate one native shared hydraulic face receipt and side corrections.
      *
      * Reconstructs both sides in common face geometry, chooses far-cell ghosts for active pass-through
@@ -539,8 +554,11 @@ private:
      * @param[in] mass_only True for algebraic trial residuals: writes f_mass only among hydraulic face
      *     arrays; can still latch inlet_control telemetry. False also stores momentum, states, side
      *     corrections and optional species fan records.
+     * @param[in,out] memo Null, or for a face with exactly one cell side, the node solve's memo of
+     *     that side: filled when not yet valid, otherwise read in place of z*, the ghost velocity and
+     *     the cell side, so that only the ghost is reconstructed.
      */
-    void computeFaceFlux(int face, bool mass_only = false);
+    void computeFaceFlux(int face, bool mass_only = false, NodeFaceMemo* memo = nullptr);
     /**
      * @brief Forward shared scalar reconstruction/FCT preparation using current limited water flux.
      *

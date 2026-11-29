@@ -1838,80 +1838,104 @@ void ExplicitFvSolver::computeFluxes() {
     total_flux_ += n_act;
 }
 
-void ExplicitFvSolver::computeFaceFlux(int f, bool mass_only) {
+void ExplicitFvSolver::computeFaceFlux(int f, bool mass_only, NodeFaceMemo* memo) {
     {
         const auto uf = static_cast<std::size_t>(f);
         const int cl = mesh_->face_cl[uf];
         const int cr = mesh_->face_cr[uf];
         const int nd = mesh_->face_node[uf];
 
-        // Pass 1: resolve each side's reconstructed bed, so the hydrostatic
-        // z* = max(z_L, z_R) is built from the values the flux will actually
-        // use. At first order these are the cell-centred beds and this is a
-        // no-op; at second order taking z* from the cell CENTRES instead would
-        // reintroduce the very imbalance the reconstruction removes.
-        k::FaceState probe;
-        double zl = 0.0, zr = 0.0, i1probe = 0.0;
-        if (cl >= 0 && cr >= 0 &&
-            (opts_.order < 2 || (!cell_ho2_[static_cast<std::size_t>(cl)] &&
-                                 !cell_ho2_[static_cast<std::size_t>(cr)]))) {
-            // Centred physical sides use exactly these stored beds. Resolve
-            // them without traversing the general ghost/geometry path twice.
-            zl = mesh_->cell_zb[static_cast<std::size_t>(cl)];
-            zr = mesh_->cell_zb[static_cast<std::size_t>(cr)];
-        } else {
-            faceSide(f, cl, nd, 0.0, mesh_->face_dir_l[uf], 0.0, probe, i1probe, zl, true);
-            faceSide(f, cr, nd, 0.0, mesh_->face_dir_r[uf], 0.0, probe, i1probe, zr, true);
-        }
-        const double zstar = std::max(zl, zr);
-
-        // The ghost inherits the interior cell's velocity, expressed in the
-        // face frame — resolve it first, regardless of which side the node is on.
-        const int interior = (cl >= 0) ? cl : cr;
-        double u_int = (interior >= 0) ? static_cast<double>((cl >= 0) ? mesh_->face_dir_l[uf]
-                                                                       : mesh_->face_dir_r[uf]) *
-                                             cell_u_[static_cast<std::size_t>(interior)]
-                                       : 0.0;
-
-        // PASS-THROUGH junction: the ghost carries the FAR cell's velocity —
-        // the water that actually arrives through the node — instead of its
-        // own side's, which never transmitted momentum across the interface
-        // (bump-subcritical L1 0.105 → 0.008 with this treatment; see the
-        // matching depth/bed presentation in faceSide).
-        if (nd >= 0 && !node_pass_.empty() && node_pass_[static_cast<std::size_t>(nd)] &&
-            algebraicActive(nd)) {
-            const auto und2 = static_cast<std::size_t>(nd);
-            const int nb2 = mesh_->node_face_ptr[und2];
-            const int ne2 = mesh_->node_face_ptr[und2 + 1];
-            double s_this = 0.0, s_far = 0.0;
-            int oc = -1;
-            std::size_t uof = 0;
-            for (int p2 = nb2; p2 < ne2; ++p2) {
-                const auto up2 = static_cast<std::size_t>(p2);
-                const int of = mesh_->node_face_idx[up2];
-                if (of == f) {
-                    s_this = mesh_->node_face_sign[up2];
-                    continue;
-                }
-                uof = static_cast<std::size_t>(of);
-                s_far = mesh_->node_face_sign[up2];
-                oc = (mesh_->face_cl[uof] >= 0) ? mesh_->face_cl[uof] : mesh_->face_cr[uof];
-            }
-            if (oc >= 0 && s_this != 0.0 && s_far != 0.0) {
-                // Through-flow continuity: inflow at the far face is outflow
-                // here; map the far cell's velocity from its face frame into
-                // this one.
-                const double odir = (mesh_->face_cl[uof] >= 0)
-                                        ? static_cast<double>(mesh_->face_dir_l[uof])
-                                        : static_cast<double>(mesh_->face_dir_r[uof]);
-                u_int = -s_this * s_far * odir * cell_u_[static_cast<std::size_t>(oc)];
-            }
-        }
-
         k::FaceState L, R;
         double i1l = 0.0, i1r = 0.0, zdummy = 0.0;
-        faceSide(f, cl, nd, zstar, mesh_->face_dir_l[uf], u_int, L, i1l, zdummy, false);
-        faceSide(f, cr, nd, zstar, mesh_->face_dir_r[uf], u_int, R, i1r, zdummy, false);
+        if (memo != nullptr && memo->valid) {
+            // A later trial head of one node solve: z*, the ghost velocity and the cell side
+            // are the first trial's (NodeFaceMemo); only the ghost reads the node head.
+            if (cl >= 0) {
+                L = memo->cell;
+                i1l = memo->i1_cell;
+                faceSide(f, cr, nd, memo->zstar, mesh_->face_dir_r[uf], memo->u_int, R, i1r, zdummy,
+                         false);
+            } else {
+                faceSide(f, cl, nd, memo->zstar, mesh_->face_dir_l[uf], memo->u_int, L, i1l, zdummy,
+                         false);
+                R = memo->cell;
+                i1r = memo->i1_cell;
+            }
+        } else {
+            // Pass 1: resolve each side's reconstructed bed, so the hydrostatic
+            // z* = max(z_L, z_R) is built from the values the flux will actually
+            // use. At first order these are the cell-centred beds and this is a
+            // no-op; at second order taking z* from the cell CENTRES instead would
+            // reintroduce the very imbalance the reconstruction removes.
+            k::FaceState probe;
+            double zl = 0.0, zr = 0.0, i1probe = 0.0;
+            if (cl >= 0 && cr >= 0 &&
+                (opts_.order < 2 || (!cell_ho2_[static_cast<std::size_t>(cl)] &&
+                                     !cell_ho2_[static_cast<std::size_t>(cr)]))) {
+                // Centred physical sides use exactly these stored beds. Resolve
+                // them without traversing the general ghost/geometry path twice.
+                zl = mesh_->cell_zb[static_cast<std::size_t>(cl)];
+                zr = mesh_->cell_zb[static_cast<std::size_t>(cr)];
+            } else {
+                faceSide(f, cl, nd, 0.0, mesh_->face_dir_l[uf], 0.0, probe, i1probe, zl, true);
+                faceSide(f, cr, nd, 0.0, mesh_->face_dir_r[uf], 0.0, probe, i1probe, zr, true);
+            }
+            const double zstar = std::max(zl, zr);
+
+            // The ghost inherits the interior cell's velocity, expressed in the
+            // face frame — resolve it first, regardless of which side the node is on.
+            const int interior = (cl >= 0) ? cl : cr;
+            double u_int = (interior >= 0)
+                               ? static_cast<double>((cl >= 0) ? mesh_->face_dir_l[uf]
+                                                               : mesh_->face_dir_r[uf]) *
+                                     cell_u_[static_cast<std::size_t>(interior)]
+                               : 0.0;
+
+            // PASS-THROUGH junction: the ghost carries the FAR cell's velocity —
+            // the water that actually arrives through the node — instead of its
+            // own side's, which never transmitted momentum across the interface
+            // (bump-subcritical L1 0.105 → 0.008 with this treatment; see the
+            // matching depth/bed presentation in faceSide).
+            if (nd >= 0 && !node_pass_.empty() && node_pass_[static_cast<std::size_t>(nd)] &&
+                algebraicActive(nd)) {
+                const auto und2 = static_cast<std::size_t>(nd);
+                const int nb2 = mesh_->node_face_ptr[und2];
+                const int ne2 = mesh_->node_face_ptr[und2 + 1];
+                double s_this = 0.0, s_far = 0.0;
+                int oc = -1;
+                std::size_t uof = 0;
+                for (int p2 = nb2; p2 < ne2; ++p2) {
+                    const auto up2 = static_cast<std::size_t>(p2);
+                    const int of = mesh_->node_face_idx[up2];
+                    if (of == f) {
+                        s_this = mesh_->node_face_sign[up2];
+                        continue;
+                    }
+                    uof = static_cast<std::size_t>(of);
+                    s_far = mesh_->node_face_sign[up2];
+                    oc = (mesh_->face_cl[uof] >= 0) ? mesh_->face_cl[uof] : mesh_->face_cr[uof];
+                }
+                if (oc >= 0 && s_this != 0.0 && s_far != 0.0) {
+                    // Through-flow continuity: inflow at the far face is outflow
+                    // here; map the far cell's velocity from its face frame into
+                    // this one.
+                    const double odir = (mesh_->face_cl[uof] >= 0)
+                                            ? static_cast<double>(mesh_->face_dir_l[uof])
+                                            : static_cast<double>(mesh_->face_dir_r[uof]);
+                    u_int = -s_this * s_far * odir * cell_u_[static_cast<std::size_t>(oc)];
+                }
+            }
+
+            faceSide(f, cl, nd, zstar, mesh_->face_dir_l[uf], u_int, L, i1l, zdummy, false);
+            faceSide(f, cr, nd, zstar, mesh_->face_dir_r[uf], u_int, R, i1r, zdummy, false);
+            if (memo != nullptr) {
+                memo->valid = true;
+                memo->zstar = zstar;
+                memo->u_int = u_int;
+                memo->cell = (cl >= 0) ? L : R;
+                memo->i1_cell = (cl >= 0) ? i1l : i1r;
+            }
+        }
 
         // Mass-only trial (plan Phase 1c): the algebraic node solve reads back
         // f_mass_ alone per trial head. Same reconstruction, same wave speeds,
@@ -2992,6 +3016,15 @@ void ExplicitFvSolver::solveAlgebraicNode(int n, double dt, const FvStepForcing&
     // live and the balance is complete.
     double h_best = 0.0, r_best = std::numeric_limits<double>::infinity();
     double h_last = std::numeric_limits<double>::quiet_NaN();
+    // The first trial resolves each one-cell incident face's cell side; the later trials and
+    // finalize() reuse it (NodeFaceMemo). Faces past the first kMemoFaces go without.
+    constexpr int kMemoFaces = 8;
+    std::array<NodeFaceMemo, kMemoFaces> memo;
+    auto memoFor = [&](int p, std::size_t uf) -> NodeFaceMemo* {
+        if (p - b >= kMemoFaces || (mesh_->face_cl[uf] >= 0) == (mesh_->face_cr[uf] >= 0))
+            return nullptr;
+        return &memo[static_cast<std::size_t>(p - b)];
+    };
     auto residual = [&](double h) -> double {
         perf::count(perf::n_fv_alg_resid);
         perf::count(perf::n_fv_lts_alg_resid, lts_solve);
@@ -3014,7 +3047,7 @@ void ExplicitFvSolver::solveAlgebraicNode(int n, double dt, const FvStepForcing&
                 if (la || ra) {
                     perf::count(perf::n_fv_alg_flux);
                     perf::count(perf::n_fv_lts_alg_flux, lts_solve);
-                    computeFaceFlux(f, true);
+                    computeFaceFlux(f, true, memoFor(p, uf));
                 }
             }
             r += mesh_->node_face_sign[up] * f_mass_[uf];
@@ -3045,7 +3078,7 @@ void ExplicitFvSolver::solveAlgebraicNode(int n, double dt, const FvStepForcing&
             const bool la = (cl >= 0) && cell_active_[static_cast<std::size_t>(cl)];
             const bool ra = (cr >= 0) && cell_active_[static_cast<std::size_t>(cr)];
             if (la || ra)
-                computeFaceFlux(f);
+                computeFaceFlux(f, false, memoFor(p, uf));
         }
         state_->node_head[un] = keep;
     };
