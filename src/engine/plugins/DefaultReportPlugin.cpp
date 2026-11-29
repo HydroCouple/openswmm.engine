@@ -66,7 +66,6 @@
 #include <ctime>
 #include <cmath>
 #include <vector>
-#include <cstring>
 
 namespace openswmm {
 
@@ -3487,24 +3486,27 @@ void DefaultReportPlugin::write_timing(std::FILE* f, const SimulationContext& ct
         // "< 1 sec" rather than seconds-since-the-epoch.
         std::time_t wall_start = (ctx.wall_start != 0) ? ctx.wall_start : wall_end;
 
-        {
-            const char* ct = std::ctime(&wall_start);
-            if (ct) {
-                std::strncpy(begin_str, ct, sizeof(begin_str) - 1);
-                char* nl = std::strchr(begin_str, '\n');
-                if (nl)
-                    *nl = '\0';
-            }
-        }
-        {
-            const char* ct = std::ctime(&wall_end);
-            if (ct) {
-                std::strncpy(end_str, ct, sizeof(end_str) - 1);
-                char* nl = std::strchr(end_str, '\n');
-                if (nl)
-                    *nl = '\0';
-            }
-        }
+        // The text ctime() gives ("Sun Nov 29 14:05:09 2026"), built from a
+        // reentrant localtime so engines on other threads do not share
+        // ctime's static buffer. Names are fixed, as in ctime, not localized.
+        const auto stamp = [](std::time_t t, char* out, std::size_t n) {
+            static const char* const days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+            static const char* const months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                                 "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+            std::tm tm{};
+#ifdef _WIN32
+            if (localtime_s(&tm, &t) != 0)
+                return;
+#else
+            if (!localtime_r(&t, &tm))
+                return;
+#endif
+            std::snprintf(out, n, "%s %s %2d %02d:%02d:%02d %d", days[tm.tm_wday],
+                          months[tm.tm_mon], tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
+                          tm.tm_year + 1900);
+        };
+        stamp(wall_start, begin_str, sizeof(begin_str));
+        stamp(wall_end, end_str, sizeof(end_str));
 
         std::fprintf(f, "\n\n  Analysis begun on:  %s", begin_str);
         std::fprintf(f, "\n  Analysis ended on:  %s", end_str);

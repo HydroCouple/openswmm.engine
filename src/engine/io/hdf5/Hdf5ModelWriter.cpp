@@ -246,8 +246,14 @@ void write_root_attrs(hid_t file, const SimulationContext& ctx, int us) {
     checked_attr(file, "units_convention", std::string("authored"));
 
     std::time_t now = std::time(nullptr);
+    std::tm utc{};
+#ifdef _WIN32
+    gmtime_s(&utc, &now);
+#else
+    gmtime_r(&now, &utc);
+#endif
     char stamp[32] = {0};
-    std::strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%SZ", std::gmtime(&now));
+    std::strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%SZ", &utc);
     checked_attr(file, "created_utc", std::string(stamp));
 
     std::string title;

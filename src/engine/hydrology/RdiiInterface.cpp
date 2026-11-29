@@ -135,7 +135,7 @@ int RdiiInterfaceFile::readTextHeader(SimulationContext& ctx) {
     // Line 1: "SWMM5 ..." magic
     if (!std::fgets(line, MAXLINE, fp_))
         return -2;
-    if (std::sscanf(line, "%s", s1) != 1 || std::strncmp(s1, "SWMM5", 5) != 0)
+    if (std::sscanf(line, "%1024s", s1) != 1 || std::strncmp(s1, "SWMM5", 5) != 0)
         return -2;
 
     // Line 2: title (skipped)
@@ -155,7 +155,7 @@ int RdiiInterfaceFile::readTextHeader(SimulationContext& ctx) {
     // Line 5: "FLOW <units>"
     if (!std::fgets(line, MAXLINE, fp_))
         return -2;
-    if (std::sscanf(line, "%s %s", s1, s2) < 2)
+    if (std::sscanf(line, "%1024s %1024s", s1, s2) < 2)
         return -2;
     static const char* flow_words[] = {"CFS", "GPM", "MGD", "CMS", "LPS", "MLD"};
     flow_units_ = -1;
@@ -182,7 +182,7 @@ int RdiiInterfaceFile::readTextHeader(SimulationContext& ctx) {
     for (int i = 0; i < n_nodes; ++i) {
         if (!std::fgets(line, MAXLINE, fp_))
             return -2;
-        if (std::sscanf(line, "%s", s1) != 1)
+        if (std::sscanf(line, "%1024s", s1) != 1)
             return -2;
         const int j = ctx.node_names.find(s1);
         if (j < 0)
@@ -222,8 +222,8 @@ bool RdiiInterfaceFile::readNextRecord() {
         for (std::size_t i = 0; i < flows_.size(); ++i) {
             if (!std::fgets(line, MAXLINE, fp_))
                 return false;
-            if (std::sscanf(line, "%s %d %d %d %d %d %d %lf", s, &yr, &mon, &day, &hr, &mn, &sec,
-                            &x) < 8)
+            if (std::sscanf(line, "%1024s %d %d %d %d %d %d %lf", s, &yr, &mon, &day, &hr, &mn,
+                            &sec, &x) < 8)
                 return false;
             // Convert declared units → cfs (legacy: x / Qcf[RdiiFlowUnits])
             flows_[i] = static_cast<float>(x / ucf::Qcf[flow_units_]);

@@ -142,9 +142,9 @@ private:
     /** @brief Append wall-clock begin/end and elapsed analysis timing.
      * @param f Required writable borrowed stream, not closed here.
      * @param ctx Supplies wall_start (including input/initialization time); zero uses
-     * current end time, resulting in less-than-one-second display. Uses local ctime()
-     * text and integer duration formatting; serialize callers relying on shared C
-     * time-conversion storage. Write failures are not reported. */
+     * current end time, resulting in less-than-one-second display. Uses ctime()-style
+     * local text and integer duration formatting, converted with a reentrant
+     * localtime. Write failures are not reported. */
     void write_timing(std::FILE* f, const SimulationContext& ctx);
 };
 
