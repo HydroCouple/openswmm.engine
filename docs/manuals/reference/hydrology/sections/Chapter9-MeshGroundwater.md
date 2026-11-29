@@ -570,26 +570,31 @@ where the column accepts none of it and the surface routes it.
 ## 9.8 Evapotranspiration modes
 
 `GW_ET` — in `[2D_AQUIFER_OPTIONS]`, or as a `[2D_OPTIONS]` alias folded into
-the same option at open — selects how the subsurface meets evaporative demand:
+the same option at open — selects whether the subsurface meets evaporative
+demand at the top of the unsaturated column:
 
-| Mode | Capillary rise (negative \f$q_0\f$) | Demand at the column top |
-|---|---|---|
-| `NONE` | Suppressed: a negative \f$q_0\f$ is zeroed | None |
-| `CAPILLARY_RISE` | Allowed | None |
-| `BOUNDARY_ET` | Suppressed | Yes |
-| `BOTH` | Allowed | Yes |
+| Mode | Demand at the column top |
+|---|---|
+| `NONE` | None |
+| `CAPILLARY_RISE` | None (accepted for older decks; the same as `NONE`) |
+| `BOUNDARY_ET` | Yes |
+| `BOTH` | Yes |
 
 The default, `AUTO`, is `BOTH` for a mesh aquifer and `NONE` under
 `MODE PER_SUBCATCH`.
 
-The capillary σ column (`CAPILLARY_DIFF YES`, §9.4.4) is the exception to the
-middle column: its table face follows suction in both directions under every
-mode, limited by what the saturated zone holds, and `GW_ET` selects only whether
-it meets demand at its top. A face that passes water down only leaves a column
-drier than rest after its table rises, and a column saturated at its foot (a
-Brooks-Corey capillary fringe) then has no yield at all, so a table gaining
-water has no nearby water balance. The kinematic σ column has no upward flux
-under any mode.
+Capillary rise is not an evapotranspiration mode. The water-table face of every
+closure runs both ways under every mode, limited by what the saturated zone
+holds — the capillary σ column (`CAPILLARY_DIFF YES`, §9.4.4) since 2026-11-19
+and `CLOSED_FORM` since 2026-11-29: a column drier than hydrostatic rest draws
+water up (the negative branch of (9-4)), a wetter one drains, and the column and
+the table are one pressure-continuous system. Until those dates `NONE` and
+`BOUNDARY_ET` zeroed the upward flux, so a column left drier than rest by a
+rising table stayed dry, and a σ column saturated at its foot (a Brooks-Corey
+capillary fringe) had no yield at all, so a table gaining water had no nearby
+water balance. The kinematic σ column (`CAPILLARY_DIFF NO`) has no upward flux
+under any mode: its table face is free drainage. `ENSLAVED` has no column state
+to be drier than rest.
 
 **The demand** is the surface cell's evaporation rate of Chapter 8 §8.5 — zero
 under the default `[2D_OPTIONS] EVAPORATION YES` with no forcing, the
@@ -616,7 +621,7 @@ closure that governs recharge downward governs capillary rise upward. The
 wilting point survives; the lower-zone depth does not. Capillary rise is capped
 by what the table holds (§9.4.2) and counted as the negative share of recharge.
 
-<!-- source: src/engine/2d/subsurface/SubsurfaceSolver.cpp:689-712 (demand, stress, psi_w), :753 (NONE zeroes capillary rise), :740, :870-881 (column ET), :897-899, :910-942; src/engine/2d/subsurface/SigmaColumn.cpp:184-193 (column-side stress at Se = 0.01); src/engine/2d/subsurface/SubsurfaceData.hpp:124-125; src/engine/2d/data/SolverOptions2D.hpp:326-333 (alias); src/engine/core/SWMMEngine.cpp:310-320 (alias fold); src/engine/2d/SurfaceRouter2D.cpp:1380-1401 (the surface evap_rate); plans/TWO_ZONE_GROUNDWATER_FV_INTEGRATION_PLAN.md:179-200 (§2.8); plans/TWO_ZONE_GROUNDWATER_EXPLICIT_LTS_PLAN_2026-08-15.md:646-652 (§7) -->
+<!-- source: src/engine/2d/subsurface/SubsurfaceSolver.cpp:689-712 (demand, stress, psi_w), :740, :870-881 (column ET), :897-899, :910-942; src/engine/2d/subsurface/SigmaColumn.cpp:184-193 (column-side stress at Se = 0.01); src/engine/2d/subsurface/SubsurfaceData.hpp:124-125; src/engine/2d/data/SolverOptions2D.hpp:326-333 (alias); src/engine/core/SWMMEngine.cpp:310-320 (alias fold); src/engine/2d/SurfaceRouter2D.cpp:1380-1401 (the surface evap_rate); plans/TWO_ZONE_GROUNDWATER_FV_INTEGRATION_PLAN.md:179-200 (§2.8); plans/TWO_ZONE_GROUNDWATER_EXPLICIT_LTS_PLAN_2026-08-15.md:646-652 (§7) -->
 
 ## 9.9 Time stepping and local time stepping
 
@@ -877,7 +882,7 @@ it is \f$m \times\f$ the cell count per step and off by default.
 | Conduit seepage | `LINK_SEEPAGE NONE` | Seepage stays a system loss | \status{Implemented} |
 | Return flow | `DUNNE YES` (default) | Table-at-ground excess to the surface | \status{Implemented} |
 | Return flow | `DUNNE NO` | Compatibility only; rejection still returns | \status{Implemented} |
-| ET | `GW_ET NONE`, `CAPILLARY_RISE`, `BOUNDARY_ET`, `BOTH` | §9.8 | \status{Implemented} |
+| ET | `GW_ET NONE`, `BOUNDARY_ET`, `BOTH` (`CAPILLARY_RISE` accepted, the same as `NONE`) | §9.8: demand at the column top only; capillary rise belongs to the recharge law under every mode | \status{Implemented} |
 | Time stepping | Standalone CLOSED_FORM/ENSLAVED/SIGMA transport/age/water-temperature FULL_SWE SSP-RK2 | Global tier, conserved equilibrium-water blends for ENSLAVED and layer-water blends with starting-state ALE velocity for SIGMA, knot-aligned wells and HEAD/FLOW quality edges, canonical bulk/layer species and age ledgers, symmetric groundwater/surface reactions, rollback and exact component checkpoint; a porous profile supports stored soil energy, midpoint/lateral conduction, chemical/age inventories and phase-aware reactions with sensible/latent soil ET and constant, project-series or held AIR thermal boundaries; a fully covered COUPLED/GROUND_COLUMN finite-contact profile also supports RK2 heat, chemical/age contact and reactions with nonlinear radiation, sensible atmosphere and accepted surface latent cooling; copied surface/groundwater sources, runtime aquifer HEAD/FLOW edges and rain/quality/ET/paired infiltration and authored surface STAGE/FLOW, in-memory series/rating, normal-flow boundaries and copied overrides use bounded stages, shared expiry and component continuation, with accepted rain reports; managed standalone RK2 sessions preserve native weather/calendar state, pending batches, copied prescriptions and numerical, binary or combined mesh-HDF5 history; disjoint water-only or qualified native LEGACY pollutant networks also preserve their actual hydraulic/quality state; independent owned degree-day/UEB snow supports water delivery with native or cached weather, full point/ledger restart and all four output modes; zero transport rows, heat disabled, no soil contact or copied weather are required; further heat, wider network quality and shared RK2 network owners remain guarded | \status{Experimental} |
 | Time stepping | Shared tier ladder, height `LTS_TIERS` | §9.9 | \status{Implemented} |
 | Time stepping | `GW_CLOCK INDEPENDENT` | Per-cell dyadic periods on an absolute clock, dated receipts, budget-triggered early updates; first-order integration only (§9.9.1) | \status{Experimental} |

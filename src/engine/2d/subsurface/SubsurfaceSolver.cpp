@@ -346,8 +346,9 @@ std::string SubsurfaceSolver::initialize(const MeshData& mesh, const InertialEdg
         return "GW_CLOCK INDEPENDENT requires first-order groundwater integration (RECONSTRUCTION_ORDER 1).";
     if (options_.gw_et == "AUTO")
         options_.gw_et = options_.per_subcatch ? "NONE" : "BOTH";
+    // GW_ET selects the demand at the column top only. Every closure's table face runs both
+    // ways under every value (2026-11-29): CAPILLARY_RISE is accepted and means NONE.
     et_boundary_ = options_.gw_et == "BOUNDARY_ET" || options_.gw_et == "BOTH";
-    et_caprise_ = options_.gw_et == "CAPILLARY_RISE" || options_.gw_et == "BOTH";
     if (options_.link_seepage == GwLinkMode::DEFAULT)
         options_.link_seepage = options_.per_subcatch ? GwLinkMode::AUTO : GwLinkMode::TWO_WAY;
     options_.wilting_suction =
@@ -2849,7 +2850,6 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
 
     // Surface-cadence demand has already paid actual surface evaporation.
     const bool et_boundary = et_boundary_;
-    const bool et_caprise = et_caprise_;
     const double budget = options_.per_subcatch
                               ? std::max(0.0, surf.exposedEvaporation(i)) * A * dt
                               : takeClockAmount(i, GwSlot::et, state_.et_pending, u);
@@ -2914,10 +2914,10 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
         // the floor does not bind (every deck that was already right).
         theta_bot = ts - Sy;
     }
-    // The capillary column and the table are one pressure-continuous system:
-    // its table face runs both ways whatever GW_ET says (see `q0_min` below).
-    if (cl != GwClosure::ENSLAVED && !et_caprise && !implicit_column && q0 < 0.0)
-        q0 = 0.0; // GW_ET NONE: no capillary rise
+    // The column and the table are one pressure-continuous system, so the table face runs
+    // both ways whatever GW_ET says (the capillary column since 2026-11-19, see `q0_min`
+    // below; the closed form since 2026-11-29). Until then GW_ET NONE and BOUNDARY_ET zeroed a
+    // negative closed-form q0, so a column left drier than rest by a rising table stayed dry.
 
     // Availability, the same idiom as every other flux here: a column may not
     // hand down more than it holds above residual, and the table may not hand

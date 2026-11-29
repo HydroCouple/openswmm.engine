@@ -2107,6 +2107,73 @@ TEST(Aquifer2D, ClosedFormColumnRelaxesTowardEquilibriumAfterRain) {
             }
 }
 
+// A closed-form column drier than hydrostatic rest draws water up from the table under EVERY
+// GW_ET value (2026-11-29): GW_ET selects the demand at the column top only, so with no demand
+// NONE and BOTH give the same run to the bit, on both clocks. Until then NONE and BOUNDARY_ET
+// zeroed a negative q0, and a column left drier than rest by a rising table stayed dry.
+TEST(Aquifer2D, ClosedFormDrierThanRestDrawsWaterUpUnderEveryGwEtMode) {
+    using namespace openswmm::twoD;
+    const auto deckFor = [](const char* law, const char* clock, const char* et) {
+        std::ostringstream m;
+        m << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
+             "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 06:00:00\nREPORT_STEP 00:15:00\n"
+             "WET_STEP 00:01:00\nDRY_STEP 00:01:00\nROUTING_STEP 5\n"
+             "[JUNCTIONS]\nJ1 -5.0 4.0 0 0 0\n[OUTFALLS]\nO1 -5.5 FREE NO\n"
+             "[CONDUITS]\nC1 J1 O1 30.0 0.013 0 0 0\n[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n"
+             "[COORDINATES]\nJ1 50.0 50.0\nO1 60.0 60.0\n"
+             "[2D_OPTIONS]\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP 5\nEVAPORATION NO\n"
+             "[2D_VERTICES]\n0 0 0\n10 0 0\n10 10 0\n"
+             "[2D_TRIANGLES]\n0 1 2 .03 0\n"
+             "[2D_AQUIFER_OPTIONS]\nCLOSURE CLOSED_FORM\nGW_ET "
+          << et << "\nSOIL_CHAR " << law << "\nGW_CLOCK " << clock
+          << "\n[2D_AQUIFER]\n* 36 3 .40 .05 2 HG0 1\n[REPORT]\nINPUT NO\n";
+        return m.str();
+    };
+    for (const auto& [law, kind] :
+         {std::pair{"GARDNER", SoilChar::GARDNER}, std::pair{"RUSSO", SoilChar::RUSSO}})
+        for (const char* clock : {"SHARED", "INDEPENDENT"}) {
+            double hg_none = 0, hu_none = 0;
+            for (const char* et : {"NONE", "BOTH"}) {
+                const std::string tag = std::string("caprise-") + law + "-" + clock + "-" + et;
+                auto r = openDeck(tag, deckFor(law, clock, et));
+                ASSERT_TRUE(r.opened) << tag;
+                ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << tag;
+                ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK) << tag;
+                r.started = true;
+                auto& s = r.eng->surfaceRouter2D().subsurface().state();
+                soil::Params p;
+                p.law = kind;
+                p.Ks = 36e-3 / 3600;
+                p.theta_s = .40;
+                p.theta_r = .05;
+                p.alpha = 2;
+                const double L0 = s.zs[0] - s.hg[0], hg0 = s.hg[0];
+                ASSERT_NEAR(s.hu[0], soil::equilibriumStorage(p, L0), 1e-12) << tag;
+                // Half the water above residual: drier than rest.
+                s.hu[0] = s.theta_r[0] * L0 + .5 * (s.hu[0] - s.theta_r[0] * L0);
+                const double gap0 = soil::equilibriumStorage(p, L0) - s.hu[0];
+                const double water0 = s.theta_s[0] * s.hg[0] + s.hu[0];
+                double elapsed = 0;
+                while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0.0) {
+                }
+                EXPECT_LT(s.hg[0], hg0 - 1e-3) << tag; // the table fell: water went up
+                EXPECT_GT(s.led_caprise, 0.) << tag;   // and was booked as capillary rise
+                EXPECT_LT(std::abs(s.hu[0] - soil::equilibriumStorage(p, s.zs[0] - s.hg[0])),
+                          gap0)
+                    << tag; // toward rest
+                EXPECT_NEAR(s.theta_s[0] * s.hg[0] + s.hu[0], water0, 1e-9) << tag;
+                if (std::string(et) == "NONE") {
+                    hg_none = s.hg[0];
+                    hu_none = s.hu[0];
+                } else {
+                    EXPECT_DOUBLE_EQ(s.hg[0], hg_none) << tag;
+                    EXPECT_DOUBLE_EQ(s.hu[0], hu_none) << tag;
+                }
+                finish(r);
+            }
+        }
+}
+
 TEST(Aquifer2D, LinkSeepageOptionRoundTripsAndPreservesLegacyAuto) { // G-X3
     DeckRun r = openDeck("seep_rt", seepDeck("LINK_SEEPAGE NONE", 1.0, 9.0));
     ASSERT_TRUE(r.opened);

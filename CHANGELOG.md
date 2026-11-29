@@ -23,6 +23,15 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change for `CLOSED_FORM` cells under `GW_ET NONE` or `BOUNDARY_ET`: the
+  closed-form column's water-table face runs both ways under every `GW_ET` value**, as the
+  capillary SIGMA column's has since 2026-11-19. A column drier than hydrostatic rest draws
+  water up from the table (booked as capillary rise), limited by what the saturated zone
+  holds; under those two modes a negative recharge was zeroed, so a column left drier than
+  rest by a rising table stayed dry. `GW_ET` now selects only whether the subsurface meets
+  evaporative demand at the column top; `CAPILLARY_RISE` is accepted and means `NONE`. With
+  no demand, `NONE` and `BOTH` give the same run to the bit, on both clocks. ENSLAVED and
+  SIGMA results are unchanged.
 - **`[FILES] SAVE RDII` writes the records legacy writes.** One record per RDII tick
   with flow, dated at the tick and holding that tick's flows, as legacy
   `saveRdiiFlows()` does inside its `createRdiiFile()` loop. The file used to hold one

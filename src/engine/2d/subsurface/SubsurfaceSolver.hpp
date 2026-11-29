@@ -2087,7 +2087,7 @@ private:
     std::vector<uint8_t> covered_;
     /// Derived scratch owner; reconstructed from bed_gathered_ on checkpoint restore.
     int bed_gathered_cell_ = -1;
-    bool et_boundary_ = false, et_caprise_ = false;
+    bool et_boundary_ = false;
     std::vector<int> reaction_rows_;
 
     // Nonphysical, pointer-free work storage. Snapshots do not copy its capacity;
