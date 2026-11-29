@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <utility>
 #include <vector>
 #include <crt_externs.h>
 
@@ -108,6 +110,8 @@ public:
             throw;
         }
     }
+    /// The socket to the worker, for a client that speaks its own request format.
+    int channel() const noexcept { return channel_; }
     WorkerClient(const WorkerClient&) = delete;
     WorkerClient& operator=(const WorkerClient&) = delete;
     ~WorkerClient() { close_worker(); }
@@ -129,4 +133,57 @@ public:
 using FaceClient = WorkerClient<FaceInput, FaceOutput, FaceOperation::local_inertial>;
 using SurfaceClient = WorkerClient<SurfaceInput, SurfaceOutput, FaceOperation::surface_fv>;
 using NetworkClient = WorkerClient<NetworkInput, NetworkOutput, FaceOperation::network_fv>;
+
+// Surface window mode (FaceProtocol.hpp): requests the plugin packs go out whole; responses come
+// back as the window's scalars and its arrays by wire id.
+class WindowClient {
+    WorkerClient<std::uint8_t, std::uint8_t, FaceOperation::surface_window> worker_;
+
+public:
+    const std::string& device() const noexcept { return worker_.device; }
+    /**
+     * @brief Send one packed request and read the worker's response.
+     * @param[in] message A whole request: WindowHeader, the op's scalars and its arrays.
+     * @param[out] arrays For a window, every returned array by wire id (others empty).
+     * @return The window's scalars (zero for init and reset).
+     * @throws std::invalid_argument The worker refused an init outside its scope (its message).
+     * @throws std::runtime_error Any other refusal or a broken stream.
+     */
+    WindowResult request(const std::vector<char>& message,
+                         std::vector<std::vector<std::uint32_t>>* arrays = nullptr) {
+        const int fd = worker_.channel();
+        WindowHeader sent;
+        std::memcpy(&sent, message.data(), sizeof(sent));
+        write_bytes(fd, message.data(), message.size());
+        WindowHeader h;
+        read_bytes(fd, &h, sizeof(h));
+        if (h.op != sent.op || h.version != kSurfaceWindowVersion)
+            throw std::runtime_error("unexpected Metal surface window response");
+        if (h.status != WindowStatus::ok) {
+            WindowError e;
+            read_bytes(fd, &e, sizeof(e));
+            e.message[sizeof(e.message) - 1] = 0;
+            if (h.status == WindowStatus::refused)
+                throw std::invalid_argument(e.message);
+            throw std::runtime_error(std::string("Metal surface window: ") + e.message);
+        }
+        WindowResult r{};
+        if (h.op != WindowOp::window)
+            return r;
+        read_bytes(fd, &r, sizeof(r));
+        if (arrays)
+            arrays->assign(kWindowArrayCount, {});
+        for (std::uint32_t k = 0; k < h.n_arrays; ++k) {
+            ArrayHeader a;
+            read_bytes(fd, &a, sizeof(a));
+            if (a.id >= kWindowArrayCount || a.count > INT32_MAX)
+                throw std::runtime_error("unexpected Metal surface window array");
+            std::vector<std::uint32_t> words(a.count);
+            read_bytes(fd, words.data(), words.size() * sizeof(std::uint32_t));
+            if (arrays)
+                (*arrays)[a.id] = std::move(words);
+        }
+        return r;
+    }
+};
 }

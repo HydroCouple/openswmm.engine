@@ -27,7 +27,7 @@ from pathlib import Path
 import numpy as np
 
 SURFACE_WINDOW = 0x53574632 + 3
-VERSION = 2
+VERSION = 3
 INIT, WINDOW, RESET = 1, 2, 3
 OK, REFUSED, BAD_REQUEST = 0, 1, 2
 F32, I32 = 1, 2
@@ -159,7 +159,7 @@ def step_dt_message():
 def reset_message(cycles):
     names = [n for n, g, *_ in ARRAYS if g & G_RESET]
     blocks = [array_block(n, MESH) for n in names]
-    return struct.pack("<4I", RESET, VERSION, len(blocks), OK) + struct.pack("<iI", cycles, 0) + \
+    return struct.pack("<4I", RESET, VERSION, len(blocks), OK) + struct.pack("<iI", cycles, 1) + \
         b"".join(blocks)
 
 

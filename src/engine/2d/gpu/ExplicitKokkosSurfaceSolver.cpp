@@ -1040,7 +1040,13 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
         window_dump_dir_ = p;
 #endif
 #ifdef OPENSWMM_ENABLE_METAL_FACES
-    if (metal_requested_) {
+    if (const char* window = std::getenv("OPENSWMM_2D_METAL_WINDOW");
+        metal_requested_ && window && std::strcmp(window, "1") == 0) {
+        // The whole advance runs on the worker. Its init refuses, with a message naming them,
+        // the settings outside the window path's scope (FaceWorker.cpp outOfScope).
+        metal_window_ = std::make_unique<metal::WindowClient>();
+        metal_window_->request(packWindowInit());
+    } else if (metal_requested_) {
         if (diffusive_ || second_order_ || opts.advection || species_) {
             std::string uses;
             for (const auto& [on, what] :
@@ -4015,6 +4021,19 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
         window_dump_passes0_ = face_passes_;
         window_dump_dts_.clear();
     }
+    if (metal_window_) {
+        Kokkos::Profiling::popRegion();
+        Kokkos::Profiling::pushRegion("openswmm_2d_advance_metal_window");
+        advanceWindow(t_current, t_target);
+        if (!window_dump_dir_.empty())
+            ++window_dump_count_; // the requests only: this solver ran no window of its own
+        Kokkos::Profiling::popRegion();
+        Kokkos::Profiling::pushRegion("openswmm_2d_advance_publish");
+        runReactionStage();
+        publishAndCopyBack(t_current, t_target);
+        Kokkos::Profiling::popRegion();
+        return t_target;
+    }
 #endif
     Kokkos::Profiling::popRegion();
 
@@ -4145,6 +4164,10 @@ void ExplicitKokkosSurfaceSolver::reinitialize(double /*t0*/) {
     hostRefresh(state_->head, d_head_);
     hostRefresh(state_->depth, d_depth_);
     cycles_since_rebuild_ = 1000;
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    if (metal_window_)
+        resetWindow(true);
+#endif
 }
 
 bool ExplicitKokkosSurfaceSolver::publishMomentumVelocity() {
@@ -4178,6 +4201,10 @@ void ExplicitKokkosSurfaceSolver::syncPinnedVolumes(double /*t0*/) {
     hostRefresh(state_->depth, d_depth_);
     // No rebuild: the edited cells are pinned, so they are always active on
     // tier zero. Rebuilding after every transfer changed the dt0 schedule.
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    if (metal_window_)
+        resetWindow(false);
+#endif
 }
 
 void ExplicitKokkosSurfaceSolver::pinExternalSourceCells(const std::vector<int>& cells) {
@@ -4231,6 +4258,7 @@ void ExplicitKokkosSurfaceSolver::finalize() {
 #ifdef OPENSWMM_ENABLE_METAL_FACES
     metal_faces_.reset();
     metal_swe_.reset();
+    metal_window_.reset();
 #endif
     initialized_ = false;
 }
@@ -4428,7 +4456,8 @@ std::vector<char> ExplicitKokkosSurfaceSolver::packWindowInit() const {
     init.tiers = static_cast<std::uint32_t>(K_);
     init.features = (species_ ? mw::feature_species : 0u) |
                     (physics_ ? mw::feature_momentum_physics : 0u) |
-                    (opts_->advection ? mw::feature_advection : 0u);
+                    (opts_->advection ? mw::feature_advection : 0u) |
+                    (state_->heat.enabled ? mw::feature_heat : 0u);
     init.vfr_closure = vfr ? 1u : 0u;
     init.front_rebuild = front_rebuild_ ? 1u : 0u;
     init.dry_depth = opts_->dry_depth;
@@ -4539,6 +4568,105 @@ void ExplicitKokkosSurfaceSolver::dumpWindowResult(double t_target) const {
     // The step sizes, for a replay at matched steps (check_metal_window.py --matched).
     writeFile(dumpName(window_dump_dir_, window_dump_count_, "dts"), window_dump_dts_.data(),
               window_dump_dts_.size() * sizeof(double));
+}
+
+std::vector<char> ExplicitKokkosSurfaceSolver::packWindowReset(bool clear_face_discharge) const {
+    const auto& cz = mesh_->tri_cz;
+    WindowMessage msg;
+    std::vector<double> eta = hostValues(d_head_);
+    for (std::size_t i = 0; i < eta.size(); ++i)
+        eta[i] -= cz[i];
+    msg.array("volume", hostValues(d_volume_));
+    msg.array("eta", eta);
+    msg.array("qx", hostValues(d_qcx_));
+    msg.array("qy", hostValues(d_qcy_));
+    const mw::WindowReset reset{cycles_since_rebuild_,
+                                clear_face_discharge ? mw::reset_clear_face_discharge : 0u};
+    return msg.finish(mw::WindowOp::reset, &reset, sizeof reset);
+}
+
+// The window on the worker (FaceProtocol.hpp). The host keeps its double state: the window's
+// volume change is added in double, head and depth come from this solver's own closure, and the
+// momentum, face discharge, activity and ledgers land in the views publishAndCopyBack reads.
+void ExplicitKokkosSurfaceSolver::advanceWindow(double t_current, double t_target) {
+    std::vector<std::vector<std::uint32_t>> out;
+    const mw::WindowResult r = metal_window_->request(packWindowRequest(t_current, t_target), &out);
+    if (r.bad_cell >= 0)
+        throw std::runtime_error("FULL_SWE pressure or momentum exceeds finite range at cell " +
+                                 std::to_string(r.bad_cell));
+    const auto values = [&](std::string_view name) {
+        const std::uint32_t id = mw::window_array(name);
+        const std::vector<std::uint32_t>& words = out[id];
+        std::vector<double> v(words.size());
+        for (std::size_t k = 0; k < words.size(); ++k) {
+            if (mw::kWindowArrays[id].type == mw::ElementType::f32) {
+                float x;
+                std::memcpy(&x, &words[k], sizeof x);
+                v[k] = x;
+            } else {
+                std::int32_t x;
+                std::memcpy(&x, &words[k], sizeof x);
+                v[k] = x;
+            }
+        }
+        return v;
+    };
+    std::vector<double> vol(static_cast<std::size_t>(mesh_->n_triangles()));
+    hostRefresh(vol, d_volume_);
+    const std::vector<double> dv = values("dvolume");
+    for (std::size_t i = 0; i < vol.size(); ++i) {
+        // A cell the device emptied can land a rounding below zero; the closure reads it as dry.
+        const double v = vol[i] + dv[i];
+        vol[i] = v > 0.0 ? v : 0.0;
+    }
+    devRefresh(d_volume_, vol);
+    reconstructAllDev();
+    devRefresh(d_qcx_, values("qx_out"));
+    devRefresh(d_qcy_, values("qy_out"));
+    devRefresh(d_q_, values("face_q"));
+    {
+        const std::vector<double> active = values("active");
+        auto h = Kokkos::create_mirror_view(d_active_);
+        for (std::size_t i = 0; i < active.size(); ++i)
+            h(i) = static_cast<int>(active[i]);
+        Kokkos::deep_copy(d_active_, h);
+    }
+    // Zeroed at each advance's start (A8): the window's own.
+    devRefresh(d_bc_accum_, values("bc_accum"));
+    devRefresh(d_exch_, values("exchange"));
+    devRefresh(d_bc_last_flow_, values("bc_last_flow"));
+    devRefresh(d_bc_last_dt_, values("bc_last_dt"));
+    // Drained by publishAndCopyBack (or kept accumulating there when it does not drain them).
+    const auto accumulate = [&](const DView& d, std::string_view name) {
+        std::vector<double> v(d.extent(0));
+        hostRefresh(v, d);
+        const std::vector<double> add = values(name);
+        for (std::size_t k = 0; k < v.size(); ++k)
+            v[k] += add[k];
+        devRefresh(d, v);
+    };
+    accumulate(d_bc_in_, "bc_in");
+    accumulate(d_bc_out_, "bc_out");
+    accumulate(d_bc_requested_, "bc_requested");
+    accumulate(d_evap_applied_, "evap_applied");
+    accumulate(d_infil_applied_, "infil_applied");
+    accumulate(d_coupling_applied_, "coupling_applied");
+    last_dt_ = r.last_dt;
+    dt0_ = r.dt0;
+    last_steps_ = static_cast<long>(r.steps);
+    substeps_run_ += static_cast<long>(r.substeps);
+    face_passes_ += static_cast<long>(r.face_passes);
+    cycles_since_rebuild_ = r.cycles_since_rebuild;
+    n_active_ = r.n_active;
+    front_breach_ = r.front_breach != 0;
+    t_last_sync_ = t_target; // the window ends with its lazy sources or a rebuild at t_target
+    // One activity sample per window (the worker does not report its rebuilds).
+    telemetry_.emplace_back(t_target, n_active_);
+    tier_occupancy_[0] += n_active_;
+}
+
+void ExplicitKokkosSurfaceSolver::resetWindow(bool clear_face_discharge) {
+    metal_window_->request(packWindowReset(clear_face_discharge));
 }
 #endif
 

@@ -244,11 +244,17 @@ private:
     bool metal_requested_;
     std::unique_ptr<metal::SurfaceClient> metal_swe_;
     std::unique_ptr<metal::FaceClient> metal_faces_;
+    // OPENSWMM_2D_METAL_WINDOW=1 with the Metal backend: each advance runs as one window on the
+    // Metal worker (Phase 3 P3.4); the face offload above is not used then.
+    std::unique_ptr<metal::WindowClient> metal_window_;
+    void advanceWindow(double t_current, double t_target);
+    void resetWindow(bool clear_face_discharge);
     // Surface window protocol (FaceProtocol.hpp): the init and window requests packed from this
     // solver's state. Under OPENSWMM_2D_WINDOW_DUMP=<folder>, each advance writes them there with
     // this solver's own result for the window, the reference the Metal window is checked against.
     std::vector<char> packWindowInit() const;
     std::vector<char> packWindowRequest(double t_current, double t_target) const;
+    std::vector<char> packWindowReset(bool clear_face_discharge) const;
     void dumpWindowResult(double t_target) const;
     std::string window_dump_dir_;
     long window_dump_count_ = 0;

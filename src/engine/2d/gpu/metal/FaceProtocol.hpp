@@ -81,7 +81,7 @@ static_assert(sizeof(FaceRequest) == 16 && sizeof(FaceInput) == 32 && sizeof(Fac
 // A response with another status carries a WindowError in place of its scalars and no arrays;
 // the worker stays up and the request changed nothing. kSurfaceWindowVersion changes whenever
 // any of this does.
-constexpr std::uint32_t kSurfaceWindowVersion = 2;
+constexpr std::uint32_t kSurfaceWindowVersion = 3;
 enum class WindowOp : std::uint32_t { init = 1, window = 2, reset = 3 };
 enum class WindowStatus : std::uint32_t {
     ok = 0,
@@ -146,9 +146,13 @@ struct WindowResult {
     std::uint32_t front_breach;
     std::int32_t bad_cell; // lowest cell outside the finite range; -1 when none
 };
+// The host's own state after reinitialize, resyncFromVolumes or syncPinnedVolumes. reinitialize
+// also zeroes the face discharge (reset_clear_face_discharge), the one face state the worker keeps
+// across windows; the other two keep it, as the plugin does.
+enum WindowResetFlags : std::uint32_t { reset_clear_face_discharge = 1u << 0 };
 struct WindowReset {
     std::int32_t cycles_since_rebuild;
-    std::uint32_t reserved; // 0
+    std::uint32_t flags; // WindowResetFlags
 };
 static_assert(sizeof(WindowHeader) == 16 && sizeof(ArrayHeader) == 16 &&
               sizeof(WindowInit) == 128 && sizeof(WindowRequest) == 48 &&

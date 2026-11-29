@@ -17,9 +17,12 @@
 // - Heads are cell-local (FaceProtocol.hpp): a face adds face_dz to its right cell's eta, and a
 //   coupling point works on the datum of its cell.
 // - Each cell's volume change over the window and every ledger are exact sums: each increment the
-//   plugin books is rounded once to an integer number of volume units (2^-30 m3, or 2^-30 m for
-//   the infiltration depth) and added as an int64, as WebGpuKernels.hpp does. The host adds the
-//   window's change to its double volume, and its ledgers agree with it. A compensated (Kahan)
+//   plugin books is rounded once to an integer number of depth units (2^-40 m) of the cell it
+//   applies to and added as an int64, the idea of WebGpuKernels.hpp's integer water. Units of the
+//   cell's depth rather than of volume keep the resolution in step with the cell: in 2^-30 m3 a
+//   0.02 m2 laboratory cell resolved 4.7e-8 m per increment, and a thin front's small steps
+//   rounded to nothing (P3.4, Rubinato S4_6). The host adds the window's change to its double
+//   volume, and its ledgers agree with it. A compensated (Kahan)
 //   FP32 sum would not do: the AdaptiveCpp Metal JIT compiles with fast math and folds the
 //   compensation away (P3.3 probe, 2026-11-29). The FP32 volume the device steps with is not
 //   returned.
@@ -104,8 +107,8 @@ struct Window {
     float *vol, *eta, *h, *qx, *qy;
     int *active, *seed, *frontier;
     float *q, *faccL, *faccR, *fmxL, *fmxR, *fmyL, *fmyR;
-    // Window sums in volume units (kUnitsPerCubicMeter) and the boundary values that persist
-    // across windows.
+    // Window sums in depth units (kUnitsPerMeter) of their cell (a boundary slot's and a point's:
+    // its cell's), and the boundary values that persist across windows.
     std::int64_t *dv, *evap_app, *infil_app, *coup_app, *bc_accum, *bc_in, *bc_out, *bc_req, *exch;
     float *bc_last_flow, *bc_last_dt, *drawn;
     WindowControl* c;
@@ -122,12 +125,12 @@ KOKKOS_INLINE_FUNCTION float bitsFloat(std::int32_t b) {
     return x;
 }
 /// Volume units of the window sums: 2^30 per m3 (WebGpuKernels.hpp's unit).
-inline constexpr float kUnitsPerCubicMeter = 0x1p30f;
-/// x rounded once to whole volume units. Every increment is converted once, and the same integer
-/// goes to the volume change and to its ledger, so the two agree exactly whatever the compiler
-/// does with the FP32 expressions.
-KOKKOS_INLINE_FUNCTION std::int64_t units(float x) {
-    return static_cast<std::int64_t>(Kokkos::round(x * kUnitsPerCubicMeter));
+inline constexpr float kUnitsPerMeter = 0x1p40f;
+/// The volume x of a cell of area `area`, rounded once to whole depth units. Every increment is
+/// converted once, and the same integer goes to the volume change and to its ledger, so the two
+/// agree exactly whatever the compiler does with the FP32 expressions.
+KOKKOS_INLINE_FUNCTION std::int64_t units(float x, float area) {
+    return static_cast<std::int64_t>(Kokkos::round(x / area * kUnitsPerMeter));
 }
 /// The plugin's CellClosure::etaDepth in the cell's frame.
 KOKKOS_INLINE_FUNCTION void close(const Window& w, int i) {
@@ -146,15 +149,17 @@ KOKKOS_INLINE_FUNCTION void close(const Window& w, int i) {
 /// part, not of the volume).
 KOKKOS_INLINE_FUNCTION std::int64_t bookSources(const Window& w, int i,
                                                 const gpu::SourceBudgetT<float>& b, float given) {
-    const std::int64_t coupling = units(b.coupling), evaporation = units(b.evaporation);
-    w.infil_app[i] += units(b.infiltration / w.area[i]);
+    const float A = w.area[i];
+    const std::int64_t coupling = units(b.coupling, A), evaporation = units(b.evaporation, A);
+    const std::int64_t infiltration = units(b.infiltration, A); // infil_app is a depth
+    w.infil_app[i] += infiltration;
     w.coup_app[i] += coupling;
     w.evap_app[i] += evaporation;
     if (!b.applied)
         return 0;
     if (b.volume == 0.0f)
-        return units(-given);
-    return units(b.rain) + coupling - units(b.infiltration) - evaporation;
+        return units(-given, A);
+    return units(b.rain, A) + coupling - infiltration - evaporation;
 }
 KOKKOS_INLINE_FUNCTION int neighbor(const Window& w, int i, int p) {
     const int e = w.cedge[p];
@@ -496,7 +501,8 @@ inline void iterate(const Space& sp, const Window& w) {
             const float given = landed > 0.0f ? landed : 0.0f;
             const auto b = gpu::sourceBudget<float>(given, h0, w.area[i], dt, w.dry, w.rain[i],
                                                     w.coup[i], w.infil[i], w.evap[i]);
-            w.dv[i] += units(flux) + units(given - landed) + bookSources(w, i, b, given);
+            w.dv[i] += units(flux, w.area[i]) + units(given - landed, w.area[i]) +
+                       bookSources(w, i, b, given);
             w.vol[i] = b.volume;
             close(w, i);
             // Momentum: A q + the face bookings + the wall pressure at the beginning state, then
@@ -562,7 +568,7 @@ inline void iterate(const Space& sp, const Window& w) {
                 w.bc_last_dt[kk] = dt;
                 if (f == 0.0f)
                     continue;
-                w.bc_req[kk] += units(dt * f);
+                w.bc_req[kk] += units(dt * f, w.area[i]);
                 const float v_old = w.vol[i];
                 float v_new = v_old + dt * f;
                 if (v_new < 0.0f)
@@ -576,8 +582,8 @@ inline void iterate(const Space& sp, const Window& w) {
                 }
                 if (f != 0.0f) {
                     w.vol[i] = v_new;
-                    w.bc_accum[kk] += units(dt * f);
-                    const std::int64_t applied = units(v_new - v_old);
+                    w.bc_accum[kk] += units(dt * f, w.area[i]);
+                    const std::int64_t applied = units(v_new - v_old, w.area[i]);
                     if (applied > 0)
                         w.bc_in[kk] += applied;
                     else
@@ -672,13 +678,13 @@ inline void iterate(const Space& sp, const Window& w) {
                     w.drawn[ni] += take;
                     Q = -take / dt;
                 }
-                const std::int64_t moved = units(Q * dt); // + leaves the cell
+                const std::int64_t moved = units(Q * dt, w.area[ci]); // + leaves the cell
                 const float v_old = w.vol[ci];
                 float v = v_old - Q * dt;
                 std::int64_t taken = moved;
                 if (v < 0.0f) {
                     v = 0.0f;
-                    taken = units(v_old);
+                    taken = units(v_old, w.area[ci]);
                 }
                 w.vol[ci] = v;
                 w.coup_app[ci] -= moved;

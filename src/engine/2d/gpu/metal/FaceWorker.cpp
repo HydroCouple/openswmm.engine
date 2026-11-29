@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -151,7 +152,7 @@ class WindowServer {
         own_bc_last_flow,
         own_bc_last_dt,
         own_drawn,
-        // The window sums, int64 volume units (two words an element).
+        // The window sums, int64 depth units of their cell (two words an element).
         own_dv,
         own_evap,
         own_infil,
@@ -172,6 +173,9 @@ class WindowServer {
     Kokkos::View<window::WindowControl, Space::memory_space> control_{"window_control"};
     // The counts and the breach flag of the worker's active mask and frontier.
     std::int32_t n_active_ = 0, n_faces_on_ = 0, front_breach_ = 0;
+    // The init's cell areas and the cells of the boundary slots and points (host copies), which
+    // convert the returned sums.
+    std::vector<std::uint32_t> host_area_, host_bc_cell_, host_cp_cell_;
     // Replay at matched steps (step_dt) is accepted only under OPENSWMM_METAL_WINDOW_REPLAY.
     const bool replay_ = std::getenv("OPENSWMM_METAL_WINDOW_REPLAY") != nullptr;
     std::int32_t forced_ = 0, n_forced_ = 0;
@@ -494,31 +498,54 @@ class WindowServer {
         r.bad_cell = c.bad;
         return r;
     }
-    // The device array a result id returns, and whether it holds int64 volume units.
-    std::pair<const Words&, bool> resultArray(std::uint32_t id) const {
-        static constexpr std::pair<std::string_view, Own> kOwned[] = {
-            {"dvolume", own_dv},
-            {"face_q", own_q},
-            {"active", own_active},
-            {"bc_accum", own_bc_accum},
-            {"exchange", own_exch},
-            {"bc_in", own_bc_in},
-            {"bc_out", own_bc_out},
-            {"bc_requested", own_bc_req},
-            {"bc_last_flow", own_bc_last_flow},
-            {"bc_last_dt", own_bc_last_dt},
-            {"evap_applied", own_evap},
-            {"infil_applied", own_infil},
-            {"coupling_applied", own_coup}};
+    // How a returned array converts: as stored, or an int64 sum of depth units (SurfaceWindow.hpp)
+    // of a cell's (cells), a boundary slot's cell's (slots) or a point's cell's (points) area,
+    // times that area for a volume; infil_applied is a depth (cell_depth).
+    enum class Units { none, cells, cell_depth, slots, points };
+    std::pair<const Words&, Units> resultArray(std::uint32_t id) const {
+        static constexpr std::tuple<std::string_view, Own, Units> kOwned[] = {
+            {"dvolume", own_dv, Units::cells},
+            {"face_q", own_q, Units::none},
+            {"active", own_active, Units::none},
+            {"bc_accum", own_bc_accum, Units::slots},
+            {"exchange", own_exch, Units::points},
+            {"bc_in", own_bc_in, Units::slots},
+            {"bc_out", own_bc_out, Units::slots},
+            {"bc_requested", own_bc_req, Units::slots},
+            {"bc_last_flow", own_bc_last_flow, Units::none},
+            {"bc_last_dt", own_bc_last_dt, Units::none},
+            {"evap_applied", own_evap, Units::cells},
+            {"infil_applied", own_infil, Units::cell_depth},
+            {"coupling_applied", own_coup, Units::cells}};
         const std::string_view name = kWindowArrays[id].name;
         if (name == "qx_out")
-            return {device_[window_array("qx")], false};
+            return {device_[window_array("qx")], Units::none};
         if (name == "qy_out")
-            return {device_[window_array("qy")], false};
-        for (const auto& [n, k] : kOwned)
+            return {device_[window_array("qy")], Units::none};
+        for (const auto& [n, k, u] : kOwned)
             if (n == name)
-                return {own_[k], k >= own_dv};
+                return {own_[k], u};
         throw std::logic_error("surface window result without an array");
+    }
+    // The area each element of a units array converts with.
+    double unitArea(Units u, std::uint64_t k) const {
+        // The init checks extents, not indices: a cell outside the mesh converts with no area.
+        const auto area = [&](std::int32_t cell) {
+            float a = 0.0f;
+            if (cell >= 0 && static_cast<std::size_t>(cell) < host_area_.size())
+                std::memcpy(&a, &host_area_[static_cast<std::size_t>(cell)], sizeof a);
+            return static_cast<double>(a);
+        };
+        switch (u) {
+        case Units::cells:
+            return area(static_cast<std::int32_t>(k));
+        case Units::slots:
+            return area(static_cast<std::int32_t>(host_bc_cell_[k]));
+        case Units::points:
+            return area(static_cast<std::int32_t>(host_cp_cell_[k]));
+        default:
+            return 1.0;
+        }
     }
 
 public:
@@ -581,6 +608,12 @@ public:
             }
             forced_ = n_forced_ = 0;
             for (const Received& r : got) {
+                if (r.id == window_array("cell_area"))
+                    host_area_ = r.words;
+                else if (r.id == window_array("bc_cell"))
+                    host_bc_cell_ = r.words;
+                else if (r.id == window_array("cp_cell"))
+                    host_cp_cell_ = r.words;
                 if (r.id == window_array("step_dt")) {
                     forced_ = 1;
                     n_forced_ = static_cast<std::int32_t>(r.words.size());
@@ -594,6 +627,8 @@ public:
             if (h.op == WindowOp::window)
                 for (const WindowArraySpec& spec : kWindowArrays)
                     n_out += (spec.groups & kResult) ? 1u : 0u;
+            if (h.op == WindowOp::reset && (reset.flags & reset_clear_face_discharge))
+                Kokkos::deep_copy(space_, own_[own_q], 0u);
             if (h.op != WindowOp::window) {
                 const WindowHeader out{h.op, kSurfaceWindowVersion, 0, WindowStatus::ok};
                 write_bytes(STDIN_FILENO, &out, sizeof(out));
@@ -620,17 +655,19 @@ public:
                     continue;
                 const std::uint64_t n = window_extent(sizes_, spec.extent);
                 const auto [source, units] = resultArray(id);
-                std::vector<std::uint32_t> words((units ? 2 : 1) * n, 0u);
+                std::vector<std::uint32_t> words((units != Units::none ? 2 : 1) * n, 0u);
                 if (!words.empty())
                     Kokkos::deep_copy(space_, HostWords(words.data(), words.size()), source);
                 space_.fence();
-                if (units) {
-                    // An exact sum of volume units, rounded once to FP32.
+                if (units != Units::none) {
+                    // An exact sum of depth units, times its cell's area, rounded once to FP32.
                     for (std::uint64_t k = 0; k < n; ++k) {
                         std::int64_t sum;
                         std::memcpy(&sum, &words[2 * k], sizeof sum);
-                        const float value = static_cast<float>(static_cast<double>(sum) /
-                                                               window::kUnitsPerCubicMeter);
+                        const float value = sum == 0 ? 0.0f
+                                                     : static_cast<float>(static_cast<double>(sum) /
+                                                                          window::kUnitsPerMeter *
+                                                                          unitArea(units, k));
                         std::memcpy(&words[k], &value, sizeof value);
                     }
                     words.resize(n);
