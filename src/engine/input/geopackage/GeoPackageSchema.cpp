@@ -543,6 +543,7 @@ CREATE TABLE IF NOT EXISTS subcatch_adjustments (
 
 -- Pollutants. dwf_conc/init_conc (iteration 4): the [POLLUTANTS] Cdwf and
 -- Cinit columns — absent in older files, read back as 0 via column_exists.
+-- inflow_conc (#29): the Cinflow column, added to older files by add_missing.
 CREATE TABLE IF NOT EXISTS pollutants (
     fid             INTEGER PRIMARY KEY AUTOINCREMENT,
     simulation_id   TEXT NOT NULL,
@@ -557,6 +558,7 @@ CREATE TABLE IF NOT EXISTS pollutants (
     co_fraction     REAL,
     dwf_conc        REAL DEFAULT 0,
     init_conc       REAL DEFAULT 0,
+    inflow_conc     REAL DEFAULT 0,
     UNIQUE(simulation_id, pollutant_id)
 );
 
@@ -1477,6 +1479,7 @@ void create_schema(sqlite3* db) {
             exec(db, std::string("ALTER TABLE ") + table + " ADD COLUMN " + column + " " + type);
     };
     add_missing("nodes", "storage_area", "REAL NOT NULL DEFAULT 0");
+    add_missing("pollutants", "inflow_conc", "REAL DEFAULT 0");
     add_missing("hotstart_slots", "save_format", "TEXT CHECK(save_format IN ('LEGACY','NATIVE'))");
     add_missing("hotstart_slots", "num_subcatch", "INTEGER");
     add_missing("hotstart_slots", "num_landuses", "INTEGER");

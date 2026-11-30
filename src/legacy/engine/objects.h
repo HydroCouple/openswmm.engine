@@ -784,18 +784,19 @@ typedef struct {
 // POLLUTANT OBJECT
 //-----------------
 typedef struct {
-    char* ID;          // Pollutant ID
-    int units;         // units
-    double mcf;        // mass conversion factor
-    double dwfConcen;  // dry weather sanitary flow concen.
-    double pptConcen;  // precip. concen.
-    double gwConcen;   // groundwater concen.
-    double rdiiConcen; // RDII concen.
-    double initConcen; // initial concen. in conveyance network
-    double kDecay;     // decay constant (1/sec)
-    int coPollut;      // co-pollutant index
-    double coFraction; // co-pollutant fraction
-    int snowOnly;      // TRUE if buildup occurs only under snow
+    char* ID;            // Pollutant ID
+    int units;           // units
+    double mcf;          // mass conversion factor
+    double dwfConcen;    // dry weather sanitary flow concen.
+    double inflowConcen; // direct external (FLOW) inflow concen. (#29)
+    double pptConcen;    // precip. concen.
+    double gwConcen;     // groundwater concen.
+    double rdiiConcen;   // RDII concen.
+    double initConcen;   // initial concen. in conveyance network
+    double kDecay;       // decay constant (1/sec)
+    int coPollut;        // co-pollutant index
+    double coFraction;   // co-pollutant fraction
+    int snowOnly;        // TRUE if buildup occurs only under snow
 } TPollut;
 
 //------------------------

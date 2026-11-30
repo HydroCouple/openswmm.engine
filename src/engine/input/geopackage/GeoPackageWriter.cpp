@@ -1475,8 +1475,9 @@ static void write_pollutants(sqlite3* db, const SimulationContext& ctx, const st
     // Crdii/Cdwf/Cinit fields now round-trip.
     auto stmt = prepare(
         db, "INSERT INTO pollutants (simulation_id, pollutant_id, units, rain_conc, gw_conc, "
-            "decay_coeff, snow_only, co_pollutant, co_fraction, ii_conc, dwf_conc, init_conc) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
+            "decay_coeff, snow_only, co_pollutant, co_fraction, ii_conc, dwf_conc, init_conc, "
+            "inflow_conc) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)");
 
     int n = ctx.pollutant_names.size();
     for (int i = 0; i < n; ++i) {
@@ -1501,6 +1502,7 @@ static void write_pollutants(sqlite3* db, const SimulationContext& ctx, const st
         bind_double(stmt.get(), 10, safe_dbl(ctx.pollutants.c_rdii, i));
         bind_double(stmt.get(), 11, safe_dbl(ctx.pollutants.c_dwf, i));
         bind_double(stmt.get(), 12, safe_dbl(ctx.pollutants.init_conc, i));
+        bind_double(stmt.get(), 13, safe_dbl(ctx.pollutants.c_inflow, i));
         checked_model_step(db, stmt.get());
     }
 }

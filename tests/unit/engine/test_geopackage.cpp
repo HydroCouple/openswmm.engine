@@ -307,6 +307,7 @@ protected:
             ctx.pollutants.c_gw.resize(n);
             ctx.pollutants.c_rdii.resize(n);
             ctx.pollutants.c_dwf.resize(n);
+            ctx.pollutants.c_inflow.resize(n);
             ctx.pollutants.init_conc.resize(n);
             ctx.pollutants.k_decay.resize(n);
             ctx.pollutants.snow_only.resize(n);
@@ -319,6 +320,7 @@ protected:
             // Iteration 4 — the three previously-dropped fields.
             ctx.pollutants.c_rdii[idx] = 2.5;
             ctx.pollutants.c_dwf[idx] = 3.5;
+            ctx.pollutants.c_inflow[idx] = 7.25; // [POLLUTANTS] Cinflow (#29)
             ctx.pollutants.init_conc[idx] = 4.5;
             ctx.pollutants.k_decay[idx] = 0.1;
         }
@@ -1685,6 +1687,7 @@ TEST_F(GeoPackageTest, PollutantsRoundTrip) {
     // Iteration 4 — Crdii/Cdwf/Cinit no longer drop on a .gpkg round-trip.
     EXPECT_DOUBLE_EQ(ctx_in.pollutants.c_rdii[tss], 2.5);
     EXPECT_DOUBLE_EQ(ctx_in.pollutants.c_dwf[tss], 3.5);
+    EXPECT_DOUBLE_EQ(ctx_in.pollutants.c_inflow[tss], 7.25);
     EXPECT_DOUBLE_EQ(ctx_in.pollutants.init_conc[tss], 4.5);
 }
 

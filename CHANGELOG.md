@@ -23,6 +23,16 @@ retroactive.
 
 ## [Unreleased]
 
+- **A `[POLLUTANTS]` row can give a default concentration for direct inflows: `Cinflow`, the 13th column
+  (after `Mwt`), in openswmm-legacy 5.3.0 and OpenSWMM 6.0.** Rainfall, groundwater, RDII and dry weather flow
+  each had a global concentration; direct `[INFLOWS]` FLOW inflows did not, so a tracer on baseflows needed a
+  CONCEN row at every node. Every FLOW inflow now carries `q * Cinflow` for a pollutant unless the node has its own
+  CONCEN or MASS row for it, which displaces the default (as a `[DWF]` pollutant row displaces `Cdwf`). The
+  writer emits the column outside the SWMM 5 profile, the GeoPackage schema gains `inflow_conc` (older files
+  migrate), the C API gains `swmm_pollutant_get/set_inflow_conc` and the legacy API `swmm_POLLUT_INFLOW_CONCEN`,
+  Python exposes `Pollutant.inflow_conc`. A negative value is ERROR 211 in both engines. Results change only for
+  files that use the column. Gates `PollutInflowConcen.*` and `test_legacy_solver_pollut_inflow_concen`.
+  (#29, EPA SWMM #157)
 - **The input reference gives the `[STREETS]` gutter depression `a` and the `[INLET_USAGE]` local depression
   `aLocal` in feet or meters.** Both were described as inches or millimeters, as in the EPA SWMM 5.2 manual, while
   both engines (and EPA SWMM 5.2.4) read them as lengths like the other street dimensions. The manual now says ft

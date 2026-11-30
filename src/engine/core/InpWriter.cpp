@@ -4130,13 +4130,27 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
     // [POLLUTANTS]
     if (ctx.n_pollutants() > 0) {
         sec(f, "POLLUTANTS");
-        std::fprintf(f, ";;%-16s %-8s %-10s %-10s %-10s %-10s %-10s %-16s %-10s %-10s %-10s\n",
-                     "Name", "Units", "Crain", "Cgw", "Crdii", "Kdecay", "SnowOnly", "CoPollut",
-                     "CoFrac", "Cdwf", "Cinit");
-        std::fprintf(f, ";;%-16s %-8s %-10s %-10s %-10s %-10s %-10s %-16s %-10s %-10s %-10s\n",
-                     "----------------", "--------", "----------", "----------", "----------",
-                     "----------", "----------", "----------------", "----------", "----------",
-                     "----------");
+        if (swmm5) {
+            std::fprintf(f, ";;%-16s %-8s %-10s %-10s %-10s %-10s %-10s %-16s %-10s %-10s %-10s\n",
+                         "Name", "Units", "Crain", "Cgw", "Crdii", "Kdecay", "SnowOnly", "CoPollut",
+                         "CoFrac", "Cdwf", "Cinit");
+            std::fprintf(f, ";;%-16s %-8s %-10s %-10s %-10s %-10s %-10s %-16s %-10s %-10s %-10s\n",
+                         "----------------", "--------", "----------", "----------", "----------",
+                         "----------", "----------", "----------------", "----------", "----------",
+                         "----------");
+        } else {
+            std::fprintf(f,
+                         ";;%-16s %-8s %-10s %-10s %-10s %-10s %-10s %-16s %-10s %-10s %-10s %-10s "
+                         "%-10s\n",
+                         "Name", "Units", "Crain", "Cgw", "Crdii", "Kdecay", "SnowOnly", "CoPollut",
+                         "CoFrac", "Cdwf", "Cinit", "Mwt", "Cinflow");
+            std::fprintf(f,
+                         ";;%-16s %-8s %-10s %-10s %-10s %-10s %-10s %-16s %-10s %-10s %-10s %-10s "
+                         "%-10s\n",
+                         "----------------", "--------", "----------", "----------", "----------",
+                         "----------", "----------", "----------------", "----------", "----------",
+                         "----------", "----------", "----------");
+        }
         for (int p = 0; p < ctx.n_pollutants(); ++p) {
             auto u = static_cast<size_t>(p);
             write_obj_comment(f, ctx.pollutants.comments, u);
@@ -4152,11 +4166,16 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 ctx.pollutants.snow_only[u] ? "YES" : "NO",
                 ctx.pollutants.co_pollut[u] >= 0 ? pN(ctx, ctx.pollutants.co_pollut[u]) : "*",
                 ctx.pollutants.co_frac[u], ctx.pollutants.c_dwf[u], ctx.pollutants.init_conc[u]);
-            if (!swmm5)
-                std::fprintf(f, " %.17g", ctx.pollutants.mwt[u]);
-            else if (ctx.pollutants.mwt[u] != 1.0)
-                note("Pollutant " + ctx.pollutant_names.name_of(p) +
-                     ": molecular weight omitted (SWMM 5.x profile)");
+            if (!swmm5) {
+                std::fprintf(f, " %.17g %.17g", ctx.pollutants.mwt[u], ctx.pollutants.c_inflow[u]);
+            } else {
+                if (ctx.pollutants.mwt[u] != 1.0)
+                    note("Pollutant " + ctx.pollutant_names.name_of(p) +
+                         ": molecular weight omitted (SWMM 5.x profile)");
+                if (ctx.pollutants.c_inflow[u] != 0.0)
+                    note("Pollutant " + ctx.pollutant_names.name_of(p) +
+                         ": direct inflow concentration (Cinflow) omitted (SWMM 5.x profile)");
+            }
             std::fprintf(f, "\n");
         }
     }

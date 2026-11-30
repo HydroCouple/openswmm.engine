@@ -1406,6 +1406,8 @@ cdef extern from "openswmm_forcing.h":
     # Pollutant DWF concentration
     cdef int swmm_pollutant_set_dwf_conc(SWMM_Engine e, int idx, double conc)
     cdef int swmm_pollutant_get_dwf_conc(SWMM_Engine e, int idx, double* conc)
+    cdef int swmm_pollutant_set_inflow_conc(SWMM_Engine e, int idx, double conc)
+    cdef int swmm_pollutant_get_inflow_conc(SWMM_Engine e, int idx, double* conc)
     # Gage forcing
     cdef int swmm_forcing_gage_rainfall(SWMM_Engine e, int idx, double value, int mode, int persist)
     # Clear

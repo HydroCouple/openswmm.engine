@@ -1611,7 +1611,7 @@ Purpose:
 Identifies the pollutants being analyzed.
 
 Format:
-Name Units Crain Cgw Cii Kd (Sflag CoPoll CoFract Cdwf Cinit)
+Name Units Crain Cgw Cii Kd (Sflag CoPoll CoFract Cdwf Cinit (Mwt Cinflow))
 
 Parameters:
 Name    name assigned to a pollutant.
@@ -1625,11 +1625,14 @@ CoPoll    name of a co-pollutant (default is no co-pollutant designated by a *).
 CoFract    fraction of the co-pollutant’s concentration (default is 0).
 Cdwf     pollutant concentration in dry weather flow (default is 0).
 Cinit     pollutant concentration throughout the conveyance system at the start of the simulation (default is 0).
+Mwt    (OpenSWMM extension) molecular weight of the pollutant, used by the reaction module's unit conversions (default is 1). openswmm-legacy and EPA SWMM 5 read past this column.
+Cinflow    (OpenSWMM extension, in openswmm-legacy and OpenSWMM 6.0) default pollutant concentration of direct inflows: every FLOW inflow in the [INFLOWS] section carries it unless the node has its own CONCEN or MASS row for the pollutant (default is 0).
 Remarks:
 FLOW  is a reserved word and cannot be used to name a pollutant.
 Parameters Sflag through Cinit can be omitted if they assume their default values. If there is no co-pollutant but non-default values for Cdwf or Cinit, then enter an asterisk (*) for the co-pollutant name.
 When pollutant X has a co-pollutant Y, it means that fraction CoFract of pollutant Y’s runoff concentration is added to pollutant X’s runoff concentration when wash off from a subcatchment is computed.
 The dry weather flow concentration can be overridden for any specific node of the conveyance system by editing the node’s Inflows property (see the [INFLOWS] section). 
+Cinflow does for direct inflows what Cdwf does for dry weather flow: it is applied at every node whose [INFLOWS] FLOW inflow has no CONCEN or MASS row for the pollutant, and a node's own row replaces it there, including an explicit row of zero. Both openswmm-legacy and OpenSWMM 6.0 read it; EPA SWMM 5 ignores the two extra columns, so a file that uses them still runs there, without the default inflow load. Mwt must be present (1 if unused) when Cinflow is given, since the columns are positional.
 ### Section: [LANDUSES] {#engine_manual_sect_LANDUSES}
 
 Purpose:

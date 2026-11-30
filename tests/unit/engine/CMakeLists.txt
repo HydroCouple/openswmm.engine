@@ -597,6 +597,7 @@ target_compile_definitions(test_engine_exfiltration PRIVATE
 )
 # Issue #14: [TEMPERATURE] INTERPOLATION LEGACY|CONTINUOUS of a climate file's daily extremes.
 add_gtest_unit(test_engine_temp_interpolation test_temp_interpolation.cpp)
+add_gtest_unit(test_engine_pollut_inflow_concen test_pollut_inflow_concen.cpp)
 # Presence guard: fails (does not skip) if any manufactured benchmark
 # reference.csv is missing or truncated, so the data-driven benchmark tests'
 # GTEST_SKIP()-on-missing fallback cannot silently drop coverage in CI.

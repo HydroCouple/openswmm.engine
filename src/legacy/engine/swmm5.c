@@ -1541,6 +1541,8 @@ double getPollutValue(int property, int index) {
         return Pollut[index].rdiiConcen;
     case swmm_POLLUT_DWF_CONCEN:
         return Pollut[index].dwfConcen;
+    case swmm_POLLUT_INFLOW_CONCEN:
+        return Pollut[index].inflowConcen;
     case swmm_POLLUT_KDECAY:
         // stored internally in 1/sec; report in 1/day (INP units)
         return Pollut[index].kDecay * SECperDAY;
@@ -1590,6 +1592,11 @@ int setPollutValue(int property, int index, double value) {
         if (value < 0.0)
             return ERR_API_PROPERTY_VALUE;
         Pollut[index].dwfConcen = value;
+        return 0;
+    case swmm_POLLUT_INFLOW_CONCEN:
+        if (value < 0.0)
+            return ERR_API_PROPERTY_VALUE;
+        Pollut[index].inflowConcen = value;
         return 0;
     case swmm_POLLUT_KDECAY:
         // accept 1/day (INP units); store internally as 1/sec

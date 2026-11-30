@@ -519,9 +519,16 @@ void InflowSolver::computeAll(SimulationContext& ctx, double current_date, doubl
             if (p < 0 || p >= np || ni < 0 || ni >= ctx.n_nodes())
                 continue;
 
+            const double q = ctx.nodes.ext_inflow[static_cast<std::size_t>(ni)];
             double w = row_value(ui);
             if (kind == static_cast<int>(ExtInflowKind::CONCEN))
-                w *= ctx.nodes.ext_inflow[static_cast<std::size_t>(ni)];
+                w *= q;
+            // The row displaces the [POLLUTANTS] Cinflow default that
+            // QualityRouting adds for every FLOW inflow (#29), as a [DWF]
+            // pollutant row displaces the Cdwf default (legacy routing.c).
+            const double c_glob = ctx.pollutants.c_inflow[static_cast<std::size_t>(p)];
+            if (q > 0.0 && c_glob > 0.0)
+                w -= q * c_glob;
 
             const auto idx = static_cast<std::size_t>(ni) * static_cast<std::size_t>(np) +
                              static_cast<std::size_t>(p);

@@ -217,6 +217,18 @@ void handle_pollutants(SimulationContext& ctx, const std::vector<std::string>& l
         if (tok.size() > 11)
             ctx.pollutants.mwt[idx] = to_double(tok[11]);
 
+        // Cinflow: default concentration of direct FLOW inflows (#29), the 13th
+        // column so that Mwt keeps its place; legacy refuses a negative value as
+        // ERROR 211 (landuse.c), so does this reader.
+        if (tok.size() > 12) {
+            const double c_inflow = to_double(tok[12]);
+            if (!(c_inflow >= 0.0)) {
+                ctx.errors.push_back(format_error(ERR_NUMBER, tok[12]));
+                continue;
+            }
+            ctx.pollutants.c_inflow[idx] = c_inflow;
+        }
+
         // Cinit
         if (tok.size() > 10)
             ctx.pollutants.init_conc[idx] = to_double(tok[10]);

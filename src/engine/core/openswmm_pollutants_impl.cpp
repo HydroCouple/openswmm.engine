@@ -137,6 +137,7 @@ SWMM_ENGINE_API int swmm_pollutant_add(SWMM_Engine engine, const char* id, int u
     ctx.pollutants.c_gw.resize(un, 0.0);
     ctx.pollutants.c_rdii.resize(un, 0.0);
     ctx.pollutants.c_dwf.resize(un, 0.0);
+    ctx.pollutants.c_inflow.resize(un, 0.0);
     ctx.pollutants.init_conc.resize(un, 0.0);
     ctx.pollutants.co_pollut.resize(un, -1);
     ctx.pollutants.co_frac.resize(un, 0.0);
@@ -401,6 +402,25 @@ SWMM_ENGINE_API int swmm_pollutant_get_dwf_conc(SWMM_Engine engine, int idx, dou
     CHECK_INDEX(idx >= 0 && idx < ctx.n_pollutants());
     if (conc)
         *conc = ctx.pollutants.c_dwf[static_cast<std::size_t>(idx)];
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_pollutant_set_inflow_conc(SWMM_Engine engine, int idx, double conc) {
+    CHECK_HANDLE(engine);
+    auto& ctx = to_engine(engine)->context();
+    CHECK_INDEX(idx >= 0 && idx < ctx.n_pollutants());
+    if (!(conc >= 0.0))
+        return SWMM_ERR_BADPARAM;
+    ctx.pollutants.c_inflow[static_cast<std::size_t>(idx)] = conc;
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_pollutant_get_inflow_conc(SWMM_Engine engine, int idx, double* conc) {
+    CHECK_HANDLE(engine);
+    const auto& ctx = to_engine(engine)->context();
+    CHECK_INDEX(idx >= 0 && idx < ctx.n_pollutants());
+    if (conc)
+        *conc = ctx.pollutants.c_inflow[static_cast<std::size_t>(idx)];
     return SWMM_OK;
 }
 
