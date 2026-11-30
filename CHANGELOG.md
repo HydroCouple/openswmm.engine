@@ -23,6 +23,12 @@ retroactive.
 
 ## [Unreleased]
 
+- **Report columns never run together.** A flow, volume or pollutant load wider than its summary-table column
+  fused with the value before it (`321741.00321741.00` in a Node Inflow Summary, unreadable for people and
+  parsers). Both engines now print such a value in exponent form in the same width (`2.5e+06` in the 9-character
+  flow column); a value that fits prints exactly as before, so every report that fit is byte-identical. Covers
+  the flow, volume and load columns of the node, link, outfall, storage, pumping, runoff and washoff summaries.
+  Gates `ReportWideNumbers.*` and `test_legacy_solver_report_wide_numbers`. (#35, EPA SWMM #109)
 - **A `[POLLUTANTS]` row can give a default concentration for direct inflows: `Cinflow`, the 13th column
   (after `Mwt`), in openswmm-legacy 5.3.0 and OpenSWMM 6.0.** Rainfall, groundwater, RDII and dry weather flow
   each had a global concentration; direct `[INFLOWS]` FLOW inflows did not, so a tracer on baseflows needed a

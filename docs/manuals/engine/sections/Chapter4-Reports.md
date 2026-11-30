@@ -30,6 +30,8 @@ A Status Report is available for viewing after each simulation. It contains:
  
 The engine writes the following tables to the `.rpt` file. Items marked with an asterisk are also available as per-object time series in the binary output file, so a client can colour a map or draw a plot from them.
 
+Numbers are printed in fixed-width columns. A flow, volume or load too wide for its column (a flow of 2,500,000 cfs in the 9-character flow column, for example) is printed in exponent form in the same width, `2.5e+06`, so that columns never run together; a value that fits is printed exactly as EPA SWMM 5 prints it.
+
 
 
 
