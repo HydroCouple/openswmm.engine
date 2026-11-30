@@ -238,7 +238,7 @@ struct SurfaceRouter2D::RestartState {
      * changed.
      */
     RestartState(const SurfaceRouter2D& r, const SimulationContext& c) {
-        r.ensureHostLedgers(ISurfaceSolver::kLedgerAll); // a device backend's ledgers, pulled
+        r.ensureHostLedgers(ISurfaceSolver::kHostAll); // a device backend's arrays, pulled
 #define COPY(v) v = r.v;
         ROUTER_FIELDS(COPY)
 #undef COPY

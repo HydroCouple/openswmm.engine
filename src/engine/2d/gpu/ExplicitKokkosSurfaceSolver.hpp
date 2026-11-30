@@ -188,6 +188,10 @@ public:
     bool foldLedgers(const LedgerFold& fold) override;
     void ensureHost(unsigned fields) noexcept override;
     void ledgersChangedOnHost(unsigned fields) noexcept override;
+    /// Plan S4: volume, head, depth, edge_flux and the momentum stay on the device between
+    /// publications; readers pull whole arrays (ensureHost) or the registered cells only.
+    void registerHostCells(const std::vector<int>& cells) override;
+    void ensureHostCells(unsigned fields) noexcept override;
     /**
      * @brief Write optional telemetry and retire the marcher activation flag.
      * @note If initialized, dumps performance counters and optionally overwrites the configured
@@ -473,6 +477,23 @@ private:
     bool cum_host_stale_ = false, memory_host_stale_ = false, subcatch_host_stale_ = false;
     /// Size each mirror to its bound vector, uploading the host contents on a shape change.
     void syncLedgerMirrors();
+    /// Host residency of the surface arrays (plan S4). After a publish the state arrays volume,
+    /// head, depth and edge_flux and the momentum copies are stale until a reader asks: ensureHost
+    /// pulls whole arrays, ensureHostCells only the registered reader cells (coupling, outfall,
+    /// boundary) and the boundary slots of edge_flux. With OPENSWMM_2D_POISON_STALE set, the
+    /// stale arrays are filled with NaN first, so a reader that forgot to ask fails loudly.
+    unsigned host_valid_ = 0;       ///< HostField bits whose whole host array is current
+    unsigned host_list_valid_ = 0;  ///< HostField bits current at the registered cells only
+    std::vector<int> router_cells_; ///< the cells the router registered
+    std::vector<int>
+        host_cells_; ///< router cells, pinned cells and boundary cells: ascending, unique
+    bool host_cells_dirty_ = true; ///< host_cells_ must be rebuilt from its three sources
+    bool poison_stale_ = false;
+    IView d_host_cells_;
+    DView d_gather_; ///< gather scratch: the reader cells, or the boundary slots
+    std::vector<double> gather_host_;
+    void markHostStale(); ///< after a publish: every surface array stale (NaN under the switch)
+    void rebuildHostCells();
     double t_last_sync_ = 0.0;
     int cycles_since_rebuild_ = 1000;
     double last_dt_ = 0.0;
@@ -492,6 +513,8 @@ public:
     /// adds each subcatchment's applied infiltration volume in ascending cell order first.
     void ledgerBlockFold(bool consume, bool infiltration, int nblocks);
     void ledgerSubcatchFold(int nblocks);
+    /// Plan S4 gather: host[k] = view(index(k)) for k < n, through d_gather_.
+    void gatherToHost(std::vector<double>& host, const DView& view, const IView& index, int n);
     /**
      * @brief Launch reconstruction of every device cell head/depth from canonical device volume.
      * @note Uses prepared triangle geometry and selected FLAT/VFR closure. Changes only device

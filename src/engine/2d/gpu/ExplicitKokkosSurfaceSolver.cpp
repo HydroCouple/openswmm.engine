@@ -29,6 +29,7 @@
 #include "../../core/FileIO.hpp" // issue #7: UTF-8 paths on Windows
 
 #include <algorithm>
+#include <limits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -441,7 +442,7 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
         throw std::invalid_argument("Kokkos marcher does not implement: " +
                                     surfaceCapabilityNames(lacking));
     if (initialized_)
-        ensureHost(kLedgerAll); // a second initialize: the device's ledgers go to the host first
+        ensureHost(kHostAll); // a second initialize: the device's arrays go to the host first
     mesh_ = &mesh;
     state_ = &state;
     opts_ = &opts;
@@ -760,6 +761,14 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     d_coupling_host_ = DView("coupling_host", nt);
     host_applied_dirty_ = true;
     cum_host_stale_ = memory_host_stale_ = subcatch_host_stale_ = false;
+    // Plan S4: the host arrays are the source at initialize, so they are current; the reader
+    // cell list is rebuilt once the router has registered its cells and the pins are known.
+    host_valid_ = kHostSurface;
+    host_list_valid_ = 0;
+    host_cells_dirty_ = true;
+    d_host_cells_ = IView();
+    d_gather_ = DView();
+    poison_stale_ = std::getenv("OPENSWMM_2D_POISON_STALE") != nullptr;
     d_evap_applied_ = DView("evap_applied", nt);
     evap_applied_host_.assign(static_cast<std::size_t>(nt), 0.0);
     d_infil_applied_ = DView("infil_applied", nt);
@@ -3606,14 +3615,9 @@ void ExplicitKokkosSurfaceSolver::publishAndCopyBack(double t_current, double t_
     }
     Kokkos::fence();
 
-    hostRefresh(state_->volume, d_volume_);
-    hostRefresh(state_->head, d_head_);
-    hostRefresh(state_->depth, d_depth_);
-    hostRefresh(state_->edge_flux, d_edge_flux_);
-    if (swe_) {
-        hostRefresh(qcx_host_, d_qcx_);
-        hostRefresh(qcy_host_, d_qcy_);
-    }
+    // Plan S4: volume, head, depth, edge_flux and the momentum stay on the device; the readers
+    // pull them (ensureHost, ensureHostCells) at their own cadence.
+    markHostStale();
     if (!exch_host_.empty())
         hostRefresh(exch_host_, d_exch_);
     exch_span_ = span; // == ExplicitInertialSolver::exch_tau_ at publication
@@ -4251,6 +4255,7 @@ void ExplicitKokkosSurfaceSolver::reinitialize(double /*t0*/) {
     reconstructAllDev();
     hostRefresh(state_->head, d_head_);
     hostRefresh(state_->depth, d_depth_);
+    host_valid_ |= kHostVolume | kHostHead | kHostDepth | kHostMomentum;
     cycles_since_rebuild_ = 1000;
 #ifdef OPENSWMM_ENABLE_METAL_FACES
     if (metal_window_)
@@ -4261,6 +4266,7 @@ void ExplicitKokkosSurfaceSolver::reinitialize(double /*t0*/) {
 bool ExplicitKokkosSurfaceSolver::publishMomentumVelocity() {
     if (!initialized_ || !swe_)
         return false;
+    ensureHost(kHostMomentum | kHostDepth);
     const double dry = opts_->dry_depth;
     const int nt = mesh_->n_triangles();
     for (int i = 0; i < nt; ++i) {
@@ -4276,6 +4282,7 @@ void ExplicitKokkosSurfaceSolver::uploadAllVolumes() {
     reconstructAllDev();
     hostRefresh(state_->head, d_head_);
     hostRefresh(state_->depth, d_depth_);
+    host_valid_ |= kHostVolume | kHostHead | kHostDepth;
 }
 
 void ExplicitKokkosSurfaceSolver::resyncFromVolumes(double /*t0*/) {
@@ -4479,6 +4486,23 @@ void ExplicitKokkosSurfaceSolver::ensureHost(unsigned fields) noexcept {
             evaporation += fold_out_host_[3 * static_cast<std::size_t>(b) + 2];
         state_->evap_loss_total += evaporation;
     }
+    // Plan S4: the surface arrays, whole, when a reader wants more than the registered cells.
+    if (const unsigned want = fields & kHostSurface & ~host_valid_) {
+        Kokkos::fence();
+        if (want & kHostVolume)
+            hostRefresh(state_->volume, d_volume_);
+        if (want & kHostHead)
+            hostRefresh(state_->head, d_head_);
+        if (want & kHostDepth)
+            hostRefresh(state_->depth, d_depth_);
+        if (want & kHostEdgeFlux)
+            hostRefresh(state_->edge_flux, d_edge_flux_);
+        if ((want & kHostMomentum) && swe_) {
+            hostRefresh(qcx_host_, d_qcx_);
+            hostRefresh(qcy_host_, d_qcy_);
+        }
+        host_valid_ |= want;
+    }
     if ((fields & kLedgerCumulative) && cum_host_stale_) {
         pull(ledgers_.infil_cumulative, d_infil_cum_);
         pull(ledgers_.coupling_cumulative, d_coupling_cum_);
@@ -4626,6 +4650,103 @@ void ExplicitKokkosSurfaceSolver::ledgerBlockFold(bool consume, bool infiltratio
         });
 }
 
+// ===========================================================================
+// Host residency of the surface arrays (plan S4)
+// ===========================================================================
+
+void ExplicitKokkosSurfaceSolver::markHostStale() {
+    host_valid_ = 0;
+    host_list_valid_ = 0;
+    // OPENSWMM_2D_HOST_EAGER=1: pull everything at every publish, as before plan S4. A fallback
+    // for a host owner this plan has not routed, and the bisection switch of its gate.
+    static const bool eager = std::getenv("OPENSWMM_2D_HOST_EAGER") != nullptr;
+    if (eager) {
+        ensureHost(kHostSurface);
+        return;
+    }
+    if (!poison_stale_)
+        return;
+    // The test switch: a reader that does not ask for the array sees NaN, not old water.
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    std::fill(state_->volume.begin(), state_->volume.end(), nan);
+    std::fill(state_->head.begin(), state_->head.end(), nan);
+    std::fill(state_->depth.begin(), state_->depth.end(), nan);
+    std::fill(state_->edge_flux.begin(), state_->edge_flux.end(), nan);
+    std::fill(qcx_host_.begin(), qcx_host_.end(), nan);
+    std::fill(qcy_host_.begin(), qcy_host_.end(), nan);
+}
+
+void ExplicitKokkosSurfaceSolver::registerHostCells(const std::vector<int>& cells) {
+    router_cells_ = cells;
+    host_cells_dirty_ = true;
+}
+
+void ExplicitKokkosSurfaceSolver::rebuildHostCells() {
+    const int nt = mesh_->n_triangles();
+    host_cells_ = router_cells_;
+    host_cells_.insert(host_cells_.end(), pin_cells_host_.begin(), pin_cells_host_.end());
+    host_cells_.insert(host_cells_.end(), bc_cell_host_.begin(), bc_cell_host_.end());
+    host_cells_.erase(std::remove_if(host_cells_.begin(), host_cells_.end(),
+                                     [nt](int c) { return c < 0 || c >= nt; }),
+                      host_cells_.end());
+    std::sort(host_cells_.begin(), host_cells_.end());
+    host_cells_.erase(std::unique(host_cells_.begin(), host_cells_.end()), host_cells_.end());
+    d_host_cells_ = devCopy("host_cells", host_cells_);
+    host_cells_dirty_ = false;
+}
+
+void ExplicitKokkosSurfaceSolver::gatherToHost(std::vector<double>& host, const DView& view,
+                                               const IView& index, int n) {
+    if (d_gather_.extent(0) < static_cast<std::size_t>(n))
+        d_gather_ = DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("gather")),
+                          static_cast<std::size_t>(n));
+    auto out = d_gather_;
+    Kokkos::parallel_for(
+        "gather_host_cells", Kokkos::RangePolicy<ExecSpace>(0, n),
+        KOKKOS_LAMBDA(int k) { out(k) = view(index(k)); });
+    Kokkos::fence();
+    host.resize(static_cast<std::size_t>(n));
+    hostRefresh(host, d_gather_);
+}
+
+void ExplicitKokkosSurfaceSolver::ensureHostCells(unsigned fields) noexcept {
+    if (!initialized_)
+        return;
+    const unsigned want = fields & (kHostVolume | kHostHead | kHostDepth | kHostEdgeFlux) &
+                          ~host_valid_ & ~host_list_valid_;
+    if (!want)
+        return;
+    kperf::Scope performance_scope(perf_counters_);
+    if (host_cells_dirty_)
+        rebuildHostCells();
+    const int nl = static_cast<int>(host_cells_.size());
+    const auto scatter = [&](std::vector<double>& array, const DView& view) {
+        gatherToHost(gather_host_, view, d_host_cells_, nl);
+        for (int k = 0; k < nl; ++k)
+            array[static_cast<std::size_t>(host_cells_[static_cast<std::size_t>(k)])] =
+                gather_host_[static_cast<std::size_t>(k)];
+    };
+    if (nl > 0) {
+        if (want & kHostVolume)
+            scatter(state_->volume, d_volume_);
+        if (want & kHostHead)
+            scatter(state_->head, d_head_);
+        if (want & kHostDepth)
+            scatter(state_->depth, d_depth_);
+    }
+    if (want & kHostEdgeFlux) {
+        const int nbc = static_cast<int>(bc_slot_host_.size());
+        if (nbc > 0) {
+            gatherToHost(gather_host_, d_edge_flux_, d_bc_slot_, nbc);
+            for (int k = 0; k < nbc; ++k)
+                state_->edge_flux[static_cast<std::size_t>(
+                    bc_slot_host_[static_cast<std::size_t>(k)])] =
+                    gather_host_[static_cast<std::size_t>(k)];
+        }
+    }
+    host_list_valid_ |= want;
+}
+
 void ExplicitKokkosSurfaceSolver::pinExternalSourceCells(const std::vector<int>& cells) {
     kperf::Scope performance_scope(perf_counters_);
     if (!initialized_)
@@ -4651,6 +4772,7 @@ void ExplicitKokkosSurfaceSolver::pinExternalSourceCells(const std::vector<int>&
     pin_vol_host_.assign(np, 0.0);
     pin_head_host_.assign(np, 0.0);
     pin_depth_host_.assign(np, 0.0);
+    host_cells_dirty_ = true; // the pinned cells belong to the reader cell list (plan S4)
 #ifdef OPENSWMM_ENABLE_METAL_FACES
     window_static_stale_ = true;
 #endif
@@ -4661,7 +4783,7 @@ void ExplicitKokkosSurfaceSolver::finalize() {
     kperf::Scope performance_scope(perf_counters_);
     if (!initialized_)
         return;
-    ensureHost(kLedgerAll); // the end-of-run readers take the ledgers from the host arrays
+    ensureHost(kHostAll); // the end-of-run readers take everything from the host arrays
     kperf::dump();
     // The same end-of-run diagnostics as the serial marcher.
     if (n_wall_drag_ > 0)

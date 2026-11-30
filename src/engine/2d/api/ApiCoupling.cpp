@@ -485,6 +485,7 @@ int swmm_coupling_apply_frame(SWMM_Engine h, const SWMM_CouplingFrame* f) {
                 return SWMM_ERR_PLUGIN;
         }
         if (runtime_options.momentum == Momentum2D::FULL_SWE && bc) {
+            router.ensureHostSurface(openswmm::twoD::ISurfaceSolver::kHostAll);
             auto candidate = router.state();
             candidate.boundary = &*bc;
             candidate.transport.runtime_bc_conc = *concentrations;

@@ -588,7 +588,7 @@ void marcher() {
                     for (double end : {.93282250995272253, 1.8656450199054451, 2.0}) {
                         cpu.advance(t, end);
                         kk.advance(t, end);
-                        kk.ensureHost(ISurfaceSolver::kLedgerApplied);
+                        kk.ensureHost(ISurfaceSolver::kHostAll);
                         std::cout << "step smoothing_ref=" << reference_step << " tiers=" << tiers
                                   << " case=" << scenario << " end=" << end
                                   << " cpu=" << cpu.last_num_steps()
@@ -722,7 +722,7 @@ void modeParity(Momentum2D mode, const char* name, int order = 1) {
                         }
                         cpu.advance(t, end);
                         kk.advance(t, end);
-                        kk.ensureHost(ISurfaceSolver::kLedgerApplied);
+                        kk.ensureHost(ISurfaceSolver::kHostAll);
                         const std::string tag =
                             std::string(name) + " shape=" + std::to_string(shape) +
                             (vfr ? " VFR" : " FLAT") + " tiers=" + std::to_string(tiers) +
@@ -931,7 +931,7 @@ void speciesParity(Momentum2D mode, const char* name, int order = 1, int groundw
                         }
                         cpu.advance(t, end);
                         kk.advance(t, end);
-                        kk.ensureHost(ISurfaceSolver::kLedgerApplied);
+                        kk.ensureHost(ISurfaceSolver::kHostAll);
                         const std::string tag =
                             std::string(name) + " rows shape=" + std::to_string(shape) +
                             (vfr ? " VFR" : " FLAT") + " tiers=" + std::to_string(tiers) +
@@ -1040,6 +1040,7 @@ void speciesExchange() {
                     for (double end : {.37, .91}) {
                         cpu.advance(t, end);
                         kk.advance(t, end);
+                        kk.ensureHost(ISurfaceSolver::kHostAll);
                         const std::string tag =
                             std::string("exchange rows mode=") +
                             std::to_string(static_cast<int>(mode)) +
@@ -1239,6 +1240,7 @@ void reactionStage() {
                 stage.reactions = c.reactions ? &cb.reactions : nullptr;
                 cpu.advance(t, end);
                 kk.advance(t, end);
+                kk.ensureHost(ISurfaceSolver::kHostAll);
                 hostStage(ca, m, a, oa, dt);
                 const std::string tag = std::string("reaction stage ") + c.name +
                                         " mode=" + std::to_string(static_cast<int>(mode)) + " ";
@@ -1357,6 +1359,7 @@ void physicsParity() {
                     for (double end : {.93282250995272253, 1.8656450199054451, 2.5}) {
                         cpu.advance(t, end);
                         kk.advance(t, end);
+                        kk.ensureHost(ISurfaceSolver::kHostAll);
                         const std::string tag =
                             std::string("physics ") + labels[physics] +
                             " order=" + std::to_string(order) + " shape=" + std::to_string(shape) +
@@ -1425,6 +1428,7 @@ void wallDragOrder() {
         for (double end : {.4, .9, 1.5}) {
             cpu.advance(t, end);
             kk.advance(t, end);
+            kk.ensureHost(ISurfaceSolver::kHostAll);
             require(cpu.last_num_steps() == kk.last_num_steps(), "wall drag order steps");
             exact(b.volume, a.volume, "wall drag order volume");
             require(cpu.publishMomentumVelocity() && kk.publishMomentumVelocity(),
@@ -1488,6 +1492,7 @@ void boundaries() {
                     const double end = t + .37;
                     cpu.advance(t, end);
                     kk.advance(t, end);
+                    kk.ensureHost(ISurfaceSolver::kHostAll);
                     compare(b.volume, a.volume, "boundary storage", 2e-9);
                     compare(b.edge_flux, a.edge_flux, "boundary flux", 2e-9);
                     double incoming = 0, outgoing = 0;
@@ -1548,18 +1553,21 @@ void boundaryReversal() {
     bc.edge_bc_flow[slot] = .02;
     Access::boundarySubstep(kk, .1);
     Access::publish(kk, .2);
+    kk.ensureHost(ISurfaceSolver::kHostAll);
     const double expected = .002 * m.edge_length[slot];
     near(s.boundary_in_applied[0], expected, "reversal inflow");
     near(s.boundary_out_applied[0], expected, "reversal outflow");
     near(s.edge_flux[slot], 0, "reversal mean flux");
     near(sum(s.volume), initial, "reversal storage");
     Access::publish(kk, .2);
+    kk.ensureHost(ISurfaceSolver::kHostAll);
     near(s.boundary_in_applied[0], expected, "no repeated inflow publication");
     near(s.boundary_out_applied[0], expected, "no repeated outflow publication");
     const double available = s.volume[0];
     bc.edge_bc_flow[slot] = 1000.;
     Access::boundarySubstep(kk, .1);
     Access::publish(kk, .1);
+    kk.ensureHost(ISurfaceSolver::kHostAll);
     near(s.volume[0], 0, "boundary availability floor");
     near(s.boundary_out_applied[0], expected + available, "clamped applied boundary outflow");
     require(-s.boundary_requested[0] > s.boundary_out_applied[0],
@@ -1619,7 +1627,7 @@ void nodeExchange() {
                 for (double end : {.37, .91}) {
                     cpu.advance(t, end);
                     kk.advance(t, end);
-                    kk.ensureHost(ISurfaceSolver::kLedgerApplied);
+                    kk.ensureHost(ISurfaceSolver::kHostAll);
                     compare(b.volume, a.volume, "node exchange storage", 2e-9);
                     compare(kk.last_coupling_exchange(), cpu.last_coupling_exchange(),
                             "node exchange ledger", 2e-9);
@@ -1824,10 +1832,12 @@ void sweRangeRefusal() {
     gpu::ExplicitKokkosSurfaceSolver kk;
     kk.initialize(m, s, o);
     kk.advance(0.0, 0.5);
+    kk.ensureHost(ISurfaceSolver::kHostAll);
     KA::poisonMomentum(kk, 3);
     std::string message;
     try {
         kk.advance(0.5, 1.0);
+        kk.ensureHost(ISurfaceSolver::kHostAll);
     } catch (const std::runtime_error& e) {
         message = e.what();
     }
@@ -1876,8 +1886,8 @@ void ledgerFold() {
     folded.bindLedgers(ledgers);
     a.coupling_applied[nt - 1] = b.coupling_applied[nt - 1] = 0.25;
     drained.advance(0, 1.0);
+    drained.ensureHost(ISurfaceSolver::kHostAll);
     folded.advance(0, 1.0);
-    drained.ensureHost(ISurfaceSolver::kLedgerApplied);
     const int block = ISurfaceSolver::kLedgerBlock;
     const int nblocks = (nt + block - 1) / block;
     require(nblocks == 2, "two fold blocks");
@@ -1887,7 +1897,7 @@ void ledgerFold() {
     fold.nblocks = nblocks;
     fold.infiltration = true;
     require(folded.foldLedgers(fold), "the Kokkos marcher folds its ledgers");
-    folded.ensureHost(ISurfaceSolver::kLedgerAll);
+    folded.ensureHost(ISurfaceSolver::kHostAll);
     for (int blk = 0; blk < nblocks; ++blk) {
         double infil = 0.0, storage = 0.0;
         const int stop = (blk + 1) * block < nt ? (blk + 1) * block : nt;
@@ -1909,10 +1919,10 @@ void ledgerFold() {
     near(b.evap_loss_total, a.evap_loss_total, "fold evaporation", 1e-13);
     // A second window adds where the drained arrays add; the mirrors go on from where they were.
     drained.advance(1.0, 2.0);
+    drained.ensureHost(ISurfaceSolver::kHostAll);
     folded.advance(1.0, 2.0);
-    drained.ensureHost(ISurfaceSolver::kLedgerApplied);
     require(folded.foldLedgers(fold), "the second fold");
-    folded.ensureHost(ISurfaceSolver::kLedgerAll);
+    folded.ensureHost(ISurfaceSolver::kHostAll);
     exact(infil_cum, a.infil_applied, "second fold cumulative infiltration ");
     exact(coupling_cum, a.coupling_applied, "second fold cumulative coupling ");
     std::cout << "Ledger fold (two blocks, pinned host coupling) PASS\n";
@@ -1939,11 +1949,13 @@ void pinnedResync() {
     device_solver.pinExternalSourceCells(pinned);
     cpu.advance(0, 1);
     device_solver.advance(0, 1);
+    device_solver.ensureHost(ISurfaceSolver::kHostAll);
     a.volume[0] = b.volume[0] = 1.0;
     cpu.resyncFromVolumes(1);
     device_solver.resyncFromVolumes(1);
     cpu.advance(1, 2);
     device_solver.advance(1, 2);
+    device_solver.ensureHost(ISurfaceSolver::kHostAll);
     near(sum(a.volume), 1.0, "CPU resync with pins conservation");
     near(sum(b.volume), 1.0, "Kokkos resync with pins conservation");
     compare(a.volume, b.volume, "resync with pins CPU/Kokkos parity", 2e-9);
@@ -1966,11 +1978,13 @@ void externalVolumeResync() {
     device_solver.initialize(m, b, o);
     cpu.advance(0, 1);
     device_solver.advance(0, 1);
+    device_solver.ensureHost(ISurfaceSolver::kHostAll);
     a.volume[0] = b.volume[0] = 1.0;
     cpu.resyncFromVolumes(1);
     device_solver.resyncFromVolumes(1);
     cpu.advance(1, 2);
     device_solver.advance(1, 2);
+    device_solver.ensureHost(ISurfaceSolver::kHostAll);
     near(sum(a.volume), 1.0, "CPU external transfer conservation");
     near(sum(b.volume), 1.0, "Kokkos external transfer conservation");
     require(a.volume[0] < 1.0 && b.volume[0] < 1.0, "external transfer activates faces");
@@ -2038,6 +2052,7 @@ void edgeConveyance() {
                     const auto lengths = cpu.inertialEdges().cell_lchar;
                     cpu.advance(0, .001);
                     kk.advance(0, .001);
+                    kk.ensureHost(ISurfaceSolver::kHostAll);
                     compare(a.volume, b.volume, "conveyance initial volume");
                     compare(a.edge_flux, b.edge_flux, "conveyance initial flux");
                     double flux = 0, volume = 0;
@@ -2061,6 +2076,7 @@ void edgeConveyance() {
                         const auto before = b.volume;
                         cpu.advance(t, t + .017);
                         kk.advance(t, t + .017);
+                        kk.ensureHost(ISurfaceSolver::kHostAll);
                         compare(a.volume, b.volume, "runtime conveyance volume");
                         compare(a.edge_flux, b.edge_flux, "runtime conveyance flux");
                         near(sum(b.volume), 1.6, "conveyance water conservation");
@@ -2105,9 +2121,11 @@ void edgeConveyance() {
         kk.initialize(m, b, o);
         cpu.advance(0, .001);
         kk.advance(0, .001);
+        kk.ensureHost(ISurfaceSolver::kHostAll);
         std::fill(m.edge_conveyance.begin(), m.edge_conveyance.end(), .3);
         cpu.advance(.001, .002);
         kk.advance(.001, .002);
+        kk.ensureHost(ISurfaceSolver::kHostAll);
         compare(a.volume, b.volume, "conveyance inlet volume");
         compare(a.edge_flux, b.edge_flux, "conveyance inlet flux");
     }

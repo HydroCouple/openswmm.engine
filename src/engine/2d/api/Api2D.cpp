@@ -56,7 +56,9 @@ int inactive2DError(openswmm::SWMMEngine& eng) {
 #define CHECK_2D_ACTIVE(eng)                                                                       \
     auto& router2d = eng->surfaceRouter2D();                                                       \
     if (!router2d.isActive())                                                                      \
-    return inactive2DError(*eng)
+        return inactive2DError(*eng);                                                              \
+    router2d.ensureHostSurface(openswmm::twoD::ISurfaceSolver::kHostAll) /* plan S4: a device    \
+        backend's arrays are pulled once per window, on the first read */
 
 // Mesh-data edit/query guard: requires a parsed mesh but NOT an initialized
 // solver, so these operations work in the OPENED state the GUI keeps the

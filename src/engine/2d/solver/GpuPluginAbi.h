@@ -104,7 +104,9 @@ extern "C" {
  * layout changes; the bump keeps a core from attaching a marcher built against other headers. */
 /* v17: ISurfaceSolver adds the ledger residency entry points (bindLedgers, foldLedgers,
  * ensureHost, ledgersChangedOnHost), so the vtable changes. Rebuild surface plugins. */
-#define OPENSWMM_GPU_ABI_VERSION 17
+/* v18: ISurfaceSolver adds registerHostCells and ensureHostCells (the surface arrays stay on the
+ * device between publications), so the vtable changes. Rebuild surface plugins. */
+#define OPENSWMM_GPU_ABI_VERSION 18
 
 /**
  * @name Surface solver capabilities (OpenSwmmGpuProbe::capabilities)

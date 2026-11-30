@@ -165,6 +165,19 @@ public:
         kLedgerAll = 0xFu
     };
 
+    /// Surface arrays a device backend keeps resident between publications (plan S4): the masks
+    /// of ensureHost (whole arrays) and ensureHostCells (the registered reader cells only). They
+    /// share the mask space with LedgerField.
+    enum HostField : unsigned {
+        kHostVolume = 1u << 8,
+        kHostHead = 1u << 9,
+        kHostDepth = 1u << 10,
+        kHostEdgeFlux = 1u << 11, ///< state.edge_flux; ensureHostCells refreshes the boundary slots
+        kHostMomentum = 1u << 12, ///< the FULL_SWE cell momentum behind publishMomentumVelocity
+        kHostSurface = 0x1F00u,
+        kHostAll = kLedgerAll | kHostSurface
+    };
+
     /// The router's ledgers a backend may hold on the device (bindLedgers). The router owns the
     /// vectors; a null pointer or an empty vector means the ledger is not tracked.
     struct LedgerBindings {
@@ -225,6 +238,21 @@ public:
      * the next fold (kLedgerApplied). The default is a no-op.
      */
     virtual void ledgersChangedOnHost(unsigned fields) noexcept { (void)fields; }
+
+    /**
+     * @brief Name the cells host readers touch between publications (plan S4, section 6.5).
+     * @note The router registers every coupling point's cell and vertex stencil and the outfall
+     * cells; a backend adds its pinned and boundary cells. ensureHostCells then gathers only
+     * these. The default ignores the list (the host arrays are the backend's own).
+     */
+    virtual void registerHostCells(const std::vector<int>& cells) { (void)cells; }
+
+    /**
+     * @brief Make the named HostField arrays current at the registered cells only (and
+     * state.edge_flux at the boundary slots), for the readers that run between windows.
+     * @note A whole-array reader calls ensureHost instead. The default is a no-op.
+     */
+    virtual void ensureHostCells(unsigned fields) noexcept { (void)fields; }
 
     /**
      * @brief Publish the cell velocity of a momentum-carrying closure into state.face_vx/face_vy.

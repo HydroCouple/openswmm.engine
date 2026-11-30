@@ -1281,7 +1281,7 @@ bool captureAquiferBlock(const SimulationContext& ctx, HotStartFile& hs) {
     hs.gw_interface.push_back(tr ? tr->node_out_mass : std::vector<double>{});
     const auto* router = ctx.twod_io.surface_router;
     if (router) {
-        router->ensureHostLedgers(twoD::ISurfaceSolver::kLedgerAll);
+        router->ensureHostLedgers(twoD::ISurfaceSolver::kHostAll);
         const auto& surf = router->state();
         hs.gw_interface.push_back(surf.volume);
         hs.gw_interface.push_back(surf.head);

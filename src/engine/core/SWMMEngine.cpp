@@ -3960,10 +3960,12 @@ void SWMMEngine::stepRunoff(double dt_routing) {
             // S7: the same relations on the 2D cells' land-use coverages —
             // buildup, washoff into the cell rows, sweeping — at the runoff
             // cadence, on the runoff calendar (dry days, sweep season).
-            if (surface_router_.surfaceQuality().active())
+            if (surface_router_.surfaceQuality().active()) {
+                surface_router_.ensureHostSurface(twoD::ISurfaceSolver::kHostAll);
                 surface_router_.surfaceQuality().step(
                     ctx_, surface_router_.mesh(), surface_router_.state(), dt_runoff,
                     datetime::addSeconds(ctx_.options.start_date, old_runoff_time_), is_raining);
+            }
 #endif
         }
 
@@ -8746,6 +8748,8 @@ void SWMMEngine::fillSurfaceSnapshot(SimulationSnapshot& snap) const noexcept {
 #ifdef OPENSWMM_HAS_2D
     if (!surface_router_.isActive())
         return;
+    surface_router_.ensureHostSurface(
+        twoD::ISurfaceSolver::kHostAll); // the report reads everything
     const auto& st = surface_router_.state();
     const auto& msh = surface_router_.mesh();
     snap.surface_tri_count = msh.n_triangles();

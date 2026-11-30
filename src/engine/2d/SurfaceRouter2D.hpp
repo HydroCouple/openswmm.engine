@@ -1217,6 +1217,22 @@ public:
         if (solver_)
             solver_->ledgersChangedOnHost(fields);
     }
+    /**
+     * @brief Make the named surface arrays current on the host (ISurfaceSolver::HostField).
+     * @note Plan S4: a device backend keeps volume, head, depth, edge_flux and its momentum
+     * between publications; a whole-array reader (the 30 s refresh, the report, the API, a
+     * checkpoint) calls this first. No-op for a backend that writes the host arrays itself.
+     */
+    void ensureHostSurface(unsigned fields) const noexcept {
+        if (solver_)
+            solver_->ensureHost(fields);
+    }
+    /// The same for the registered reader cells only: coupling, outfall and boundary cells, and
+    /// the boundary slots of edge_flux, for the readers that run between windows.
+    void ensureHostCells(unsigned fields) const noexcept {
+        if (solver_)
+            solver_->ensureHostCells(fields);
+    }
     /// Borrow the solver's latest signed point volumes for diagnostics, including a completed
     /// advance whose live seal refused. No posting, queue consumption or reconstruction.
     const std::vector<double>& couplingExchangeVolumes() const noexcept;
@@ -1740,6 +1756,10 @@ private:
     std::vector<CouplingPoint> coupling_points_;
     OutfallExchange outfall_exchange_;
     bool outfall_state_changed_ = false;
+    /// Plan S4: the device already holds the pending outfall edits (uploaded when they were made),
+    /// so the window start need not upload them again. Not a checkpoint field: a restored flag
+    /// above uploads at the window start as before.
+    bool pinned_edits_uploaded_ = false;
     /// Non-outfall coupling points only — the live in-marcher exchange list.
     /// Stable storage that state_.node_coupling points at; built once in
     /// initialize().
