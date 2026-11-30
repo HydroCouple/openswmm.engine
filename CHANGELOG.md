@@ -23,6 +23,20 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change in the last bits for 2D runs with `CORIOLIS LATITUDE` or `CORIOLIS CONSTANT_F`:
+  the Coriolis term uses a portable sin and cos, so a 2D run with Coriolis is one result on every
+  platform.** The system sin and cos differ in the last bit between macOS, glibc, the Windows UCRT
+  and musl, and the Coriolis rotation called them twice per step. `openswmm::pmath::sin` and `cos`
+  (`src/engine/math/PortableMathKernels.hpp`) port musl's, within 1 ulp, for arguments below
+  2^20·π/2; the rotation angle (half a step times f) and the latitude never come near that bound,
+  and larger arguments fall back to the system libm. Over 10.3 million arguments they give musl's
+  own bits under Emscripten and the same bits natively on arm64 and x86-64. The CPU marcher, the
+  Kokkos OpenMP plugin and the latitude's f all use them, so the two backends stay bit-identical;
+  `Aquifer2D.TwoDimensionalOnlyRunIsOneResultOnEveryPlatform` gains a surface-only Coriolis case
+  (the optional momentum physics refuses an aquifer) whose final state every CI platform must
+  reproduce. Runs without Coriolis are unchanged. The reported cell
+  slope and aspect (atan2) and the WebGPU backend's single-precision trigonometry still use the
+  system functions.
 - **The routing accuracy lists name every element above SWMM 5's threshold, and the Node Inflow and Link Flow
   summaries carry the same statistics for every element; reports change for every dynamic-wave model.** Highest
   Continuity Errors, Time-Step Critical Elements, Highest Flow Instability Indexes and Most Frequent Nonconverging

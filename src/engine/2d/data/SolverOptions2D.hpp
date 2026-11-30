@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "../../core/FilePathPair.hpp"
+#include "../../math/PortableMathKernels.hpp"
 
 namespace openswmm::twoD {
 
@@ -292,7 +293,8 @@ struct SolverOptions2D {
     double coriolisParameter() const noexcept {
         return coriolis == Coriolis2D::CONSTANT_F ? coriolis_f
                : coriolis == Coriolis2D::LATITUDE
-                   ? 1.4584231711061317e-4 * std::sin(coriolis_latitude * 0.017453292519943295)
+                   ? 1.4584231711061317e-4 *
+                         ::openswmm::pmath::sin(coriolis_latitude * 0.017453292519943295)
                    : 0.0;
     }
     /// [2D_OPTIONS] FRONT_REBUILD AUTO|YES|NO — rebuild the flux-active set

@@ -18,7 +18,9 @@ namespace openswmm::twoD {
 void MomentumPhysics2D::rotate(std::vector<double>& qx, std::vector<double>& qy, double angle) {
     if (angle == 0)
         return;
-    const double c = std::cos(angle), s = std::sin(angle);
+    // Portable sin and cos (math/PortableMathKernels.hpp): the system ones differ in the last bit
+    // between libms, and the Kokkos plugin's physicsRotate() must give the same c and s.
+    const double c = ::openswmm::pmath::cos(angle), s = ::openswmm::pmath::sin(angle);
     for (std::size_t i = 0; i < qx.size(); ++i) {
         const double x = qx[i], y = qy[i];
         qx[i] = c * x + s * y;

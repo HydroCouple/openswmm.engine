@@ -2235,7 +2235,9 @@ TEST(Aquifer2D, ClosedFormDrierThanRestDrawsWaterUpUnderEveryGwEtMode) {
 // Russo aquifer under both closures (the portable exp, log and pow of the soil laws), one thread,
 // no 1D coupling. The hash of the final double state is pinned on arm64 macOS; Linux, Windows and
 // x86-64 macOS must reproduce it. Elevations and parameters are exact binary fractions, so parsing
-// cannot differ either.
+// cannot differ either. A third case (2026-11-30) runs the surface alone with Coriolis at latitude
+// 37.5°, so the rotation's sin and cos and the latitude's f are pinned too (the optional momentum
+// physics refuses an aquifer).
 TEST(Aquifer2D, TwoDimensionalOnlyRunIsOneResultOnEveryPlatform) {
     std::ostringstream m;
     m << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
@@ -2246,26 +2248,36 @@ TEST(Aquifer2D, TwoDimensionalOnlyRunIsOneResultOnEveryPlatform) {
          "[RAINGAGES]\nRG1 INTENSITY 0:05 1.0 TIMESERIES RAIN\n"
          "[TIMESERIES]\nRAIN 0:00 60\nRAIN 0:15 60\nRAIN 0:20 0\n"
          "[2D_OPTIONS]\nMOMENTUM_EQUATION FULL_SWE\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\n"
-         "MAX_TIMESTEP 2\nEVAPORATION NO\nRAINFALL_MODE SYSTEM\nREPORT_2D NO\n"
-         "[2D_VERTICES]\n";
+         "MAX_TIMESTEP 2\nEVAPORATION NO\nRAINFALL_MODE SYSTEM\nREPORT_2D NO\n";
+    std::ostringstream mesh;
+    mesh << "[2D_VERTICES]\n";
     // 5 × 5 vertices 4 m apart, sloping 1/64 down in x and 1/128 in y: exact binary fractions.
     for (int j = 0; j < 5; ++j)
         for (int i = 0; i < 5; ++i)
-            m << 4 * i << " " << 4 * j << " " << 2.0 - 0.0625 * i - 0.03125 * j << "\n";
-    m << "[2D_TRIANGLES]\n";
+            mesh << 4 * i << " " << 4 * j << " " << 2.0 - 0.0625 * i - 0.03125 * j << "\n";
+    mesh << "[2D_TRIANGLES]\n";
     for (int j = 0; j < 4; ++j)
         for (int i = 0; i < 4; ++i) {
             const int v = 5 * j + i;
-            m << v << " " << v + 1 << " " << v + 6 << " 0.03125 0\n"
-              << v << " " << v + 6 << " " << v + 5 << " 0.03125 0\n";
+            mesh << v << " " << v + 1 << " " << v + 6 << " 0.03125 0\n"
+                 << v << " " << v + 6 << " " << v + 5 << " 0.03125 0\n";
         }
     std::string hashes;
-    for (const char* closure : {"CLOSED_FORM", "SIGMA"}) {
+    struct Case {
+        const char* closure;
+        bool coriolis;
+    };
+    for (const Case c : {Case{"CLOSED_FORM", false}, Case{"SIGMA", false}, Case{nullptr, true}}) {
+        const std::string label = c.closure ? c.closure : "SURFACE-CORIOLIS";
         std::ostringstream d;
-        d << m.str() << "[2D_AQUIFER_OPTIONS]\nCLOSURE " << closure
-          << "\nGW_ET NONE\nNODE_ENROLMENT ROWS\nLINK_SEEPAGE NONE\nSOIL_CHAR RUSSO\n"
-             "[2D_AQUIFER]\n* 18 2 .4375 .0625 2 HG0 .75\n[REPORT]\nINPUT NO\n";
-        const std::string tag = std::string("one-result-") + closure;
+        d << m.str() << (c.coriolis ? "CORIOLIS LATITUDE\nCORIOLIS_LATITUDE 37.5\n" : "")
+          << mesh.str();
+        if (c.closure)
+            d << "[2D_AQUIFER_OPTIONS]\nCLOSURE " << c.closure
+              << "\nGW_ET NONE\nNODE_ENROLMENT ROWS\nLINK_SEEPAGE NONE\nSOIL_CHAR RUSSO\n"
+                 "[2D_AQUIFER]\n* 18 2 .4375 .0625 2 HG0 .75\n";
+        d << "[REPORT]\nINPUT NO\n";
+        const std::string tag = "one-result-" + label;
         auto r = openDeck(tag, d.str());
         ASSERT_TRUE(r.opened) << tag;
         ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << tag;
@@ -2293,17 +2305,20 @@ TEST(Aquifer2D, TwoDimensionalOnlyRunIsOneResultOnEveryPlatform) {
         mix(sf.face_vx);
         mix(sf.face_vy);
         mix(sf.edge_flux);
-        mix(s.hg);
-        mix(s.hu);
-        mix(s.theta_sigma);
+        if (c.closure) {
+            mix(s.hg);
+            mix(s.hu);
+            mix(s.theta_sigma);
+        }
         double surface = 0;
         for (double v : sf.volume)
             surface += v;
-        EXPECT_GT(surface, 0.) << tag;        // water is on the mesh
-        EXPECT_GT(s.led_infil_in, 0.) << tag; // and has entered the aquifer
+        EXPECT_GT(surface, 0.) << tag; // water is on the mesh
+        if (c.closure)
+            EXPECT_GT(s.led_infil_in, 0.) << tag; // and has entered the aquifer
         std::ostringstream hex;
         hex << std::hex << h;
-        std::cout << "  " << closure << " state hash " << hex.str() << "\n";
+        std::cout << "  " << label << " state hash " << hex.str() << "\n";
         hashes += hex.str() + " ";
         finish(r);
     }

@@ -3012,7 +3012,7 @@ void ExplicitKokkosSurfaceSolver::runMacroCycle(double dt0, int nsub) {
 void ExplicitKokkosSurfaceSolver::physicsRotate(double angle) {
     if (angle == 0)
         return;
-    const double c = std::cos(angle), s = std::sin(angle);
+    const double c = ::openswmm::pmath::cos(angle), s = ::openswmm::pmath::sin(angle);
     auto qx = d_qcx_, qy = d_qcy_;
     Kokkos::parallel_for(
         "ph_rotate", Kokkos::RangePolicy<ExecSpace>(0, mesh_->n_triangles()), KOKKOS_LAMBDA(int i) {

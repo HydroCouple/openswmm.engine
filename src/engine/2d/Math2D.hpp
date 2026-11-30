@@ -20,9 +20,10 @@
  *
  * @details With the CMake option `OPENSWMM_PORTABLE_2D_MATH` (ON by default since
  *   2026-11-29) these are the portable functions of math/PortableMath.hpp, which give the same
- *   bits on every platform. Together with the surface marcher's cbrt and hypot, which are portable
- *   in every build (math/PortableMathKernels.hpp, header-inline so the kernels stay single-source
- *   with the device plugins), a 2D-only model is meant to be one result on every platform;
+ *   bits on every platform. Together with the surface marcher's cbrt and hypot and the Coriolis
+ *   term's sin and cos, which are portable in every build (math/PortableMathKernels.hpp,
+ *   header-inline so the kernels stay single-source with the device plugins), a 2D-only model is
+ *   meant to be one result on every platform;
  *   Aquifer2D.TwoDimensionalOnlyRunIsOneResultOnEveryPlatform pins it. With the option OFF they are the system libm's, which are the faster where
  *   they use the hardware fused multiply-add that portability forbids: Apple's and glibc's
  *   portable log, log1p and pow cost 1.5 to 1.9 times as much per call and a sigma-column
@@ -32,8 +33,8 @@
  *   The 2D subsurface, the 2D surface quality, the mesh and porous heat and the surface decay call
  *   through here. The 1D hydrology and hydraulics call the system libm directly: their results are
  *   bit-identical to the legacy engine on the same platform, so a model coupled to the 1D network
- *   is not one result across platforms. The setup trigonometry (rotation, Coriolis latitude) and
- *   the reported slope and aspect also remain the system's.
+ *   is not one result across platforms. The reported cell slope and aspect (atan2) and the WebGPU
+ *   backend's single-precision trigonometry remain the system's; neither moves the double state.
  *
  * @ingroup engine_2d
  *
