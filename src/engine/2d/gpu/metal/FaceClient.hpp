@@ -66,9 +66,15 @@ public:
         bool initialized = false;
         try {
             int on = 1;
+            // macOS gives AF_UNIX streams 8 KB buffers, so a request or result of a few MB
+            // crossed in hundreds of hand-offs between the processes (P3.6: about 7 ms of each
+            // Bellinge window). 4 MB holds a whole message; the bytes are the same either way.
+            int buffer = 4 << 20;
             for (const auto fd : sockets) {
                 if (::fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 ||
-                    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on)) < 0)
+                    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on)) < 0 ||
+                    ::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buffer, sizeof(buffer)) < 0 ||
+                    ::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buffer, sizeof(buffer)) < 0)
                     throw std::system_error(errno, std::generic_category(),
                                             "configure face socket");
             }

@@ -252,10 +252,13 @@ private:
     // Surface window protocol (FaceProtocol.hpp): the init and window requests packed from this
     // solver's state. Under OPENSWMM_2D_WINDOW_DUMP=<folder>, each advance writes them there with
     // this solver's own result for the window, the reference the Metal window is checked against.
+    // A window request carries pin_t0 and conveyance (optional there) only with with_static; the
+    // worker keeps the last ones it received. window_static_stale_ says either changed since.
     std::vector<char> packWindowInit() const;
-    std::vector<char> packWindowRequest(double t_current, double t_target) const;
+    std::vector<char> packWindowRequest(double t_current, double t_target, bool with_static) const;
     std::vector<char> packWindowReset(bool clear_face_discharge) const;
     void dumpWindowResult(double t_target) const;
+    bool window_static_stale_ = false;
     std::string window_dump_dir_;
     long window_dump_count_ = 0;
     long window_dump_passes0_ = 0;

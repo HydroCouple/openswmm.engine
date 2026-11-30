@@ -1117,6 +1117,7 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
         // the settings outside the window path's scope (FaceWorker.cpp outOfScope).
         metal_window_ = std::make_unique<metal::WindowClient>();
         metal_window_->request(packWindowInit());
+        window_static_stale_ = false;
     } else if (metal_requested_) {
         if (diffusive_ || second_order_ || opts.advection || species_) {
             std::string uses;
@@ -1639,6 +1640,9 @@ void ExplicitKokkosSurfaceSolver::refreshConveyance() {
     if (!edges_.refreshConveyance(*mesh_))
         return;
     devRefresh(d_conveyance_, edges_.conveyance);
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    window_static_stale_ = true;
+#endif
     auto conv = d_conveyance_, q = d_q_;
     Kokkos::parallel_for(
         "close_faces", Kokkos::RangePolicy<ExecSpace>(0, edges_.ne), KOKKOS_LAMBDA(int e) {
@@ -4098,7 +4102,7 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
             const std::vector<char> init = packWindowInit();
             writeFile(window_dump_dir_ + "/init.req", init.data(), init.size());
         }
-        const std::vector<char> req = packWindowRequest(t_current, t_target);
+        const std::vector<char> req = packWindowRequest(t_current, t_target, true);
         writeFile(dumpName(window_dump_dir_, window_dump_count_, "req"), req.data(), req.size());
         window_dump_v0_ = hostValues(d_volume_);
         window_dump_passes0_ = face_passes_;
@@ -4333,11 +4337,8 @@ void ExplicitKokkosSurfaceSolver::syncPinnedVolumes(double /*t0*/) {
             state_->depth[i] = pin_depth_host_[k];
         }
     }
-#ifdef OPENSWMM_ENABLE_METAL_FACES
-    // The Metal window holds its own copy of the state: resend it after the edit (P3.4).
-    if (metal_window_)
-        resetWindow(false);
-#endif
+    // The Metal window needs no reset here: the next window request uploads the
+    // volume, head and momentum again, and the worker runs nothing in between.
 }
 
 void ExplicitKokkosSurfaceSolver::pinExternalSourceCells(const std::vector<int>& cells) {
@@ -4365,6 +4366,9 @@ void ExplicitKokkosSurfaceSolver::pinExternalSourceCells(const std::vector<int>&
     pin_vol_host_.assign(np, 0.0);
     pin_head_host_.assign(np, 0.0);
     pin_depth_host_.assign(np, 0.0);
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    window_static_stale_ = true;
+#endif
     cycles_since_rebuild_ = 1000;
 }
 
@@ -4617,8 +4621,8 @@ std::vector<char> ExplicitKokkosSurfaceSolver::packWindowInit() const {
     return msg.finish(mw::WindowOp::init, &init, sizeof init);
 }
 
-std::vector<char> ExplicitKokkosSurfaceSolver::packWindowRequest(double t_current,
-                                                                 double t_target) const {
+std::vector<char> ExplicitKokkosSurfaceSolver::packWindowRequest(double t_current, double t_target,
+                                                                 bool with_static) const {
     const MeshData& m = *mesh_;
     const auto& cz = m.tri_cz;
     WindowMessage msg;
@@ -4629,7 +4633,8 @@ std::vector<char> ExplicitKokkosSurfaceSolver::packWindowRequest(double t_curren
     msg.array("eta", eta);
     msg.array("qx", hostValues(d_qcx_));
     msg.array("qy", hostValues(d_qcy_));
-    msg.array("pin_t0", hostValues(d_pin_t0_));
+    if (with_static)
+        msg.array("pin_t0", hostValues(d_pin_t0_));
     msg.array("rain", hostValues(d_rain_));
     msg.array("evaporation", hostValues(d_evap_));
     msg.array("coupling", hostValues(d_coup_));
@@ -4659,7 +4664,8 @@ std::vector<char> ExplicitKokkosSurfaceSolver::packWindowRequest(double t_curren
     msg.array("node_depth", hostValues(d_node_depth_));
     msg.array("node_ponded", ponded);
     msg.array("node_pond_area", hostValues(d_node_pond_area_));
-    msg.array("conveyance", hostValues(d_conveyance_));
+    if (with_static)
+        msg.array("conveyance", hostValues(d_conveyance_));
     mw::WindowRequest req{};
     req.t_current = t_current;
     req.t_target = t_target;
@@ -4736,7 +4742,9 @@ std::vector<char> ExplicitKokkosSurfaceSolver::packWindowReset(bool clear_face_d
 // momentum, face discharge, activity and ledgers land in the views publishAndCopyBack reads.
 void ExplicitKokkosSurfaceSolver::advanceWindow(double t_current, double t_target) {
     std::vector<std::vector<std::uint32_t>> out;
-    const mw::WindowResult r = metal_window_->request(packWindowRequest(t_current, t_target), &out);
+    const mw::WindowResult r =
+        metal_window_->request(packWindowRequest(t_current, t_target, window_static_stale_), &out);
+    window_static_stale_ = false;
     if (r.bad_cell >= 0)
         throw std::runtime_error("FULL_SWE pressure or momentum exceeds finite range at cell " +
                                  std::to_string(r.bad_cell));

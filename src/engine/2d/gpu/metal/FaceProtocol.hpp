@@ -146,9 +146,11 @@ struct WindowResult {
     std::uint32_t front_breach;
     std::int32_t bad_cell; // lowest cell outside the finite range; -1 when none
 };
-// The host's own state after reinitialize, resyncFromVolumes or syncPinnedVolumes. reinitialize
-// also zeroes the face discharge (reset_clear_face_discharge), the one face state the worker keeps
-// across windows; the other two keep it, as the plugin does.
+// The host's own state after reinitialize, which also zeroes the face discharge
+// (reset_clear_face_discharge), the one face state the worker keeps across windows. The host
+// sends none after resyncFromVolumes or syncPinnedVolumes: those keep the face discharge, as the
+// OMP path does, and the next window request uploads the same state. A reset without the flag
+// keeps the face discharge.
 enum WindowResetFlags : std::uint32_t { reset_clear_face_discharge = 1u << 0 };
 struct WindowReset {
     std::int32_t cycles_since_rebuild;
