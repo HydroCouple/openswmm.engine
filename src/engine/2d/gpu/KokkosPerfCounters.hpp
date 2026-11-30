@@ -92,7 +92,7 @@ struct Counters {
     /// a memcpy or fill_n that never reaches the deep_copy callback above.
     long n_direct = 0;
     unsigned long long bytes_direct_h2d = 0, bytes_direct_d2h = 0, bytes_direct_fill = 0;
-    std::vector<KernelEntry> kernels;  ///< indexed by kernel id
+    std::vector<KernelEntry> kernels; ///< indexed by kernel id
     std::map<std::string, std::uint64_t> label_id;
 };
 

@@ -184,7 +184,7 @@ private:
     int next_year_ = -1;
     int next_month_ = -1;
     double (*target_)[32] = file_data_; ///< Buffer the line parsers fill
-    double day_offset_ = 0.0; // see setDayOffset()
+    double day_offset_ = 0.0;           // see setDayOffset()
 
     // GHCND header-derived field positions
     int field_pos_[4] = {-1, -1, -1, -1}; // column start for TMIN,TMAX,EVAP,WIND

@@ -350,9 +350,9 @@ private:
     IView d_active_, d_pin_t0_, d_tier_, d_face_tier_;
     IView d_pin_cells_;                          ///< pin_cells_host_ on the device
     DView d_pin_vol_, d_pin_head_, d_pin_depth_; ///< the pinned cells' edited state (np)
-    IView d_cells_compact_, d_edges_compact_; ///< per-tier segments
-    IView d_scratch_;                         ///< seed flags scratch (nt)
-    DView d_dtcell_;                          ///< per-cell CFL dt (rebuild scratch)
+    IView d_cells_compact_, d_edges_compact_;    ///< per-tier segments
+    IView d_scratch_;                            ///< seed flags scratch (nt)
+    DView d_dtcell_;                             ///< per-cell CFL dt (rebuild scratch)
 
     // Boundary edges (non-WALL): built host-side at initialize.
     IView d_bc_cell_, d_bc_slot_, d_bc_type_;
