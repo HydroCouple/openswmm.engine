@@ -10,13 +10,13 @@ The synthetic forcing is not a replay of the measured transient events.
 
 ## Report, data and runnable models
 
-- [Illustrated five-page comparison report](rubinato2017_review.pdf)
+- [Illustrated five-page comparison report](https://www.hydrocouple.org/openswmm.engine/rubinato2017_review.pdf)
 - [Experimental/simulated plots and animated T9 viewer](https://www.hydrocouple.org/openswmm.engine/rubinato2017_results.html)
-- [Printable four-figure review supplement](rubinato2017_visual_supplement.pdf)
-- [PNG/SVG figures, offline viewer and plotted data](rubinato2017_visuals.zip)
-- [All 36 measured rows and both full-engine comparisons](rubinato2017_steady_comparison.csv)
-- [Scenario summaries, routing-step checks and binary identifiers](rubinato2017_results_summary.json)
-- [Five portable example models and reference tables](rubinato2017_examples.zip)
+- [Printable four-figure review supplement](https://www.hydrocouple.org/openswmm.engine/rubinato2017_visual_supplement.pdf)
+- [PNG/SVG figures, offline viewer and plotted data](https://www.hydrocouple.org/openswmm.engine/rubinato2017_visuals.zip)
+- [All 36 measured rows and both full-engine comparisons](https://www.hydrocouple.org/openswmm.engine/rubinato2017_steady_comparison.csv)
+- [Scenario summaries, routing-step checks and binary identifiers](https://www.hydrocouple.org/openswmm.engine/rubinato2017_results_summary.json)
+- [Five portable example models and reference tables](https://www.hydrocouple.org/openswmm.engine/rubinato2017_examples.zip)
 - [SWMMVis T11 walkthrough](https://www.hydrocouple.org/openswmm.gui/de/d42/tutorial_rubinato_exchange.html)
 
 The downloads preserve the 21 October 2026 CPU comparison. The PDF retains
@@ -97,9 +97,9 @@ Orange triangles show the first timestep halving, blue circles the final
 halving, and green shading the region below 1%. The ordinate is logarithmic.
 This check does not establish spatial convergence or independent validation.
 
-Download the [follow-up report, figures and plotted data](rubinato2017_momentum.zip),
-[all 36 rows at three steps](rubinato2017_momentum_comparison.csv), or
-[heads, separate volume ledgers and binary/source identifiers](rubinato2017_momentum_data.json).
+Download the [follow-up report, figures and plotted data](https://www.hydrocouple.org/openswmm.engine/rubinato2017_momentum.zip),
+[all 36 rows at three steps](https://www.hydrocouple.org/openswmm.engine/rubinato2017_momentum_comparison.csv), or
+[heads, separate volume ledgers and binary/source identifiers](https://www.hydrocouple.org/openswmm.engine/rubinato2017_momentum_data.json).
 The previous report, plots and synthetic transient viewer remain the dated
 21 October record. Their outputs have not been replaced by new transient runs.
 
