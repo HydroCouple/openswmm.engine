@@ -313,7 +313,7 @@ void handle_temperature(SimulationContext& ctx, const std::vector<std::string>& 
         // SNOWMELT); any other key is read as legacy climate_readParams reads TempKeyWords,
         // with findmatch, and is ERROR 205 when it begins with none of them.
         static constexpr std::string_view kTempWords[] = {"TIMESERIES", "FILE", "WINDSPEED",
-                                                          "SNOWMELT", "ADC"};
+                                                          "SNOWMELT",   "ADC",  "INTERPOLATION"};
         std::string key = Tokenizer::to_upper(tok[0]);
         const bool own_key = key == "SITE" || key == "SNOWMELT_MODEL" || key == "SNOW_STEP" ||
                              key == "MET_FILE" || key == "SHORTWAVE" || key == "LONGWAVE" ||
@@ -360,6 +360,18 @@ void handle_temperature(SimulationContext& ctx, const std::vector<std::string>& 
                     continue;
                 }
                 ctx.options.temp_units = units;
+            }
+        } else if (key == "INTERPOLATION") {
+            // INTERPOLATION LEGACY | CONTINUOUS: how a climate file's daily
+            // extremes become hourly temperatures (#14, EPA SWMM #187).
+            if (tok.size() < 2) {
+                ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            } else if (legacy_strcomp(tok[1], "LEGACY")) {
+                ctx.options.temp_interp = 0;
+            } else if (legacy_strcomp(tok[1], "CONTINUOUS")) {
+                ctx.options.temp_interp = 1;
+            } else {
+                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[1]));
             }
         } else if (key == "WINDSPEED" && tok.size() >= 2) {
             // Legacy: FILE compared as a whole word (strcomp); any other word is the monthly

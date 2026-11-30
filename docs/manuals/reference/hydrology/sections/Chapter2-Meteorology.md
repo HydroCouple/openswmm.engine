@@ -865,6 +865,19 @@ between the maximum of the previous day and the minimum of the present,
 2) between the minimum and maximum of the present, and 3) between the
 maximum of the present and minimum of the following day.
 
+Two schemes are available through the `INTERPOLATION` line of the
+`[TEMPERATURE]` section. The default, `LEGACY`, is the SWMM 5 scheme,
+which the SWMM 4 code before it also used: the night-time sinusoid after
+the maximum decays toward the *current* day's minimum and does not use
+the following day at all, while the pre-sunrise sinusoid rises from the
+*following* day's minimum. The two sinusoids therefore meet at midnight
+only when consecutive days have the same minimum; on a cold front the
+temperature can step by 20 °F at midnight. `CONTINUOUS` applies the three
+periods as described above, each as a half-cosine between the two
+extremes it joins, so the temperature is continuous across midnight and
+never leaves the range of those extremes. It requires the following
+day's minimum, which the engine reads one day ahead in the climate file.
+
 ![](hydrology/media/media/hydrology-image4.png "ii_01")
 <p><span id="_Toc426447667"
 class="anchor"></span><strong>Figure 2-1 Sinusoidal interpolation of

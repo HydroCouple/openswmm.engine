@@ -443,6 +443,7 @@ Specifies daily air temperatures, monthly wind speed, and various snowmelt param
 Formats:
 TIMESERIES    Tseries
 FILE    Fname (Start) (Units)
+INTERPOLATION    LEGACY / CONTINUOUS
 WINDSPEED     MONTHLY s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12
 WINDSPEED    FILE
 SNOWMELT         Stemp  ATIwt  RNM  Elev  Lat  DTLong
@@ -471,6 +472,7 @@ Remarks:
 Use the TIMESERIES line to read air temperature from a time series or the FILE line to read it from an external Climate file. Climate files are discussed in @ref engine_manual_ch3_files. If neither format is used, then air temperature remains constant at 70 degrees F.
 Enclose the Climate file name in double quotes if it contains spaces and include its full path if it resides in a different directory than the SWMM input file.
 Temperatures supplied from NOAA's latest Climate Data Online GHCN files should have their units (C or F) specified. Older versions of these files listed temperatures in tenths of a degree C (C10). An asterisk can be entered for the Start date if it defaults to the beginning of the file.
+The INTERPOLATION line selects how a Climate file's daily maximum and minimum become the temperature at each time step. LEGACY (the default) is the SWMM 5 scheme: the minimum at sunrise, the maximum three hours before sunset, and sinusoids between them that end each night at the current day's minimum and restart at midnight from the next day's, so consecutive days with different minima meet with a step at midnight. CONTINUOUS follows the three periods described in the Hydrology Reference: from the previous day's maximum to the current minimum, from the minimum to the maximum, and from the maximum to the next day's minimum at its sunrise, each a half-cosine, so the temperature is continuous across midnight and always lies between the two extremes it joins. CONTINUOUS reads one day ahead in the Climate file. The line has no effect on temperatures taken from a time series.
 Wind speed can be specified either by monthly average values or by the same Climate file used for air temperature. If neither option appears, then wind speed is assumed to be 0.
 Separate Areal Depletion Curves (ADC) can be defined for impervious and pervious subareas. The ADC parameters will default to 1.0 (meaning no depletion) if no data are supplied for a particular type of subarea.
 

@@ -768,6 +768,12 @@ struct SimulationOptions {
      *           {"C10","C","F"} in climate.c) and ClimateFile TempUnits enum. */
     int temp_units = -1;
 
+    /** @brief [TEMPERATURE] INTERPOLATION of a climate file's daily extremes into
+     *  hourly values: 0 = LEGACY (the SWMM 5 sinusoids, which meet at midnight only
+     *  when consecutive days match), 1 = CONTINUOUS (the manual's three periods, the
+     *  night ending at the next day's minimum; #14). */
+    int temp_interp = 0;
+
     /** @brief Wind speed type: 0=MONTHLY, 1=FILE. */
     int wind_type = 0;
 

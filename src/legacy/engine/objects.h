@@ -166,6 +166,7 @@ typedef struct {
     double elev;            // elev. of study area (ft)
     double anglat;          // latitude (degrees)
     double dtlong;          // longitude correction (hours)
+    int interp;             // hourly interpolation of daily max/min (TempInterpType)
     //-----------------------------
     double ta;        // air temperature (deg F)
     double tmax;      // previous day's max. temp. (deg F)

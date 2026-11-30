@@ -3351,13 +3351,32 @@ void SWMMEngine::stepRunoff(double dt_routing) {
 
                     if (doy != ctx_.climate_state.last_temp_doy) {
                         // New day: update sunrise/sunset params and roll over prev max.
-                        ctx_.climate_state.prev_tmax =
-                            ctx_.climate_state.has_minmax ? ctx_.climate_state.tmax_daily : tmax;
-                        ctx_.climate_state.tmin_daily = tmin;
-                        ctx_.climate_state.tmax_daily = tmax;
-                        ctx_.climate_state.has_minmax = true;
-                        ctx_.climate_state.last_temp_doy = doy;
-                        climate::updateTempTimes(ctx_.climate_state, doy);
+                        auto& cs = ctx_.climate_state;
+                        const bool had_day = cs.has_minmax;
+                        const double prev_hrss = cs.hrss;
+                        cs.prev_tmax = had_day ? cs.tmax_daily : tmax;
+                        cs.tmin_daily = tmin;
+                        cs.tmax_daily = tmax;
+                        cs.has_minmax = true;
+                        cs.last_temp_doy = doy;
+                        climate::updateTempTimes(cs, doy);
+                        cs.temp_interp = ctx_.options.temp_interp;
+                        if (cs.temp_interp == 1) {
+                            // CONTINUOUS (#14): the night runs from this day's
+                            // maximum to the NEXT day's minimum at its sunrise,
+                            // the morning from the previous day's maximum at its
+                            // hour. Without a record for tomorrow the night ends
+                            // at this day's minimum, as the legacy sinusoid does.
+                            cs.prev_hrss = had_day ? prev_hrss : cs.hrss;
+                            cs.next_hrsr = climate::sunriseHour(cs, doy + 1);
+                            cs.next_tmin = tmin;
+                            climate::DailyClimateRecord next;
+                            if (climate_file_.getNextDayRecord(abs_time, next) &&
+                                !std::isnan(next.tmin)) {
+                                const int mon_next = datetime::monthOfYear(abs_time + 1.0) - 1;
+                                cs.next_tmin = next.tmin + cs.adjust_temp[mon_next];
+                            }
+                        }
                     } else {
                         // Same day: refresh min/max (unchanged; tmax may update).
                         ctx_.climate_state.tmin_daily = tmin;

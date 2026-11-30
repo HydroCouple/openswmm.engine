@@ -217,9 +217,40 @@ void updateTempTimes(ClimateState& state, int doy) {
     state.dydif = 24.0 + hrsr - hrss; // sunset-to-next-sunrise span
 }
 
+double sunriseHour(const ClimateState& state, int doy) {
+    const double decl = 0.40928 * std::cos(0.017202 * (172.0 - doy));
+    const double arg = -std::tan(decl) * std::tan(state.latitude * PI / 180.0);
+    if (arg >= 1.0)
+        return 12.0;
+    if (arg <= -1.0)
+        return 0.0;
+    return 12.0 - 3.8197 * std::acos(arg) + state.dtlong;
+}
+
 double getSubdailyTemp(const ClimateState& state, double hour) {
     double tmin = state.tmin_daily;
     double tmax = state.tmax_daily;
+    if (state.temp_interp == 1) {
+        // CONTINUOUS (#14, EPA SWMM #187): the hydrology manual's three periods,
+        // each a half-cosine between the bracketing extremes, so the curve is
+        // continuous across midnight: previous day's maximum at its hour ->
+        // this minimum at sunrise -> this maximum -> the NEXT day's minimum at
+        // its sunrise. The legacy sinusoids below end the night at THIS day's
+        // minimum and restart at midnight from the next day's, a step of up
+        // to 20 F between consecutive winter days.
+        auto half_cosine = [](double from, double to, double x, double span) {
+            if (span <= 1e-10)
+                return to;
+            return from + (to - from) * (1.0 - std::cos(PI * x / span)) * 0.5;
+        };
+        if (hour < state.hrsr)
+            return half_cosine(state.prev_tmax, tmin, hour + 24.0 - state.prev_hrss,
+                               24.0 + state.hrsr - state.prev_hrss);
+        if (hour <= state.hrss)
+            return half_cosine(tmin, tmax, hour - state.hrsr, state.hrss - state.hrsr);
+        return half_cosine(tmax, state.next_tmin, hour - state.hrss,
+                           24.0 + state.next_hrsr - state.hrss);
+    }
     double tave = (tmin + tmax) / 2.0;
     double trng = (tmax - tmin) / 2.0;
     // Trng1: overnight range using previous day's max → current min

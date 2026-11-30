@@ -182,6 +182,12 @@ struct ClimateState {
     double dtlong = 0.0;     ///< Longitude correction (hrs); 0 = solar time
     bool has_minmax = false; ///< True when tmin_daily/tmax_daily are valid
     int last_temp_doy = -1;  ///< Day-of-year when hrsr/hrss were last computed
+    // [TEMPERATURE] INTERPOLATION (#14): 0 = LEGACY, 1 = CONTINUOUS, which runs the
+    // night from this day's maximum to the next day's minimum at its sunrise.
+    int temp_interp = 0;     ///< 0 = LEGACY sinusoids, 1 = CONTINUOUS half-cosines
+    double prev_hrss = 15.0; ///< Previous day's hour of maximum temperature
+    double next_tmin = 0.0;  ///< Next day's minimum temperature (deg F)
+    double next_hrsr = 6.0;  ///< Next day's sunrise hour
 };
 
 // ============================================================================
@@ -225,6 +231,12 @@ void updateDailyClimate(ClimateState& state, int day_of_year, int month);
  * minus three hours and the longitude correction. Call before getSubdailyTemp for
  * the selected day; no general finite/range validation or output normalization. */
 void updateTempTimes(ClimateState& state, int doy);
+
+/** @brief Sunrise hour of a day of the year, as updateTempTimes() computes hrsr.
+ * @param state Finite latitude degrees north and dtlong hour correction; not modified.
+ * @param doy Day of the year; a value past the year's end continues the declination curve.
+ * @return Hour in [0,24] (12 for a polar night, 0 for a midnight sun). */
+double sunriseHour(const ClimateState& state, int doy);
 
 /** @brief Evaluate the three-segment native diurnal temperature curve.
  * @param state Borrowed finite daily min/max/previous-max temperatures in F and

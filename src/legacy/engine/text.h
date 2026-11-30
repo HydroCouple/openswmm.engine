@@ -153,6 +153,9 @@
 #define w_WINDSPEED "WINDSPEED"
 #define w_SNOWMELT "SNOWMELT"
 #define w_ADC "ADC"
+#define w_INTERPOLATION "INTERPOLATION"
+#define w_LEGACY "LEGACY"
+#define w_CONTINUOUS "CONTINUOUS"
 #define w_PLOWABLE "PLOWABLE"
 
 // Evaporation Data Options
