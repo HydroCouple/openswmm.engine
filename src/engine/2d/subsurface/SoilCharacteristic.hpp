@@ -63,9 +63,9 @@
  * e^(−x))/x²` (`3Ks/((θ_s−θ_r)αL²)`, the constant-diffusivity limit, for a thin column;
  * `2Ks/((θ_s−θ_r)L)` for a thick one); the other laws by the 4-point rule the equilibrium uses,
  * Brooks–Corey's saturated foot integrated exactly. See SoilCharacteristic.cpp
- * `relaxation()` for the cap that a Brooks–Corey column entirely within its capillary fringe
- * needs, and for the shared quadrature and the per-thread memo that keep the rate's cost at the
- * old law's.
+ * `relaxation()` for the cap, `100·Ks/((θ_s − θ_r)·L)`, that thin near-saturated columns (capillary
+ * fringe, where the linearized capacity vanishes) reach, and for the shared quadrature and the
+ * per-thread memo that keep the rate's cost at the old law's.
  *
  * Before 2026-11-29 the rate was Qu & Duffy's eq. 22 for Gardner, `Ks/((θ_s−θ_r)L(1 − e^(−αL)))`,
  * and `K(L/2)/u*(L)` on the saturation scale for the other laws — the engine's own guess. Against

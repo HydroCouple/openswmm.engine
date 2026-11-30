@@ -153,10 +153,15 @@ For Gardner this closes, \f$C = K_s / \bigl((\theta_s - \theta_r)\, L\, g(\alpha
 with \f$g(x) = \tfrac12 + e^{-x}/x - (1 - e^{-x})/x^2\f$: \f$3K_s/((\theta_s-\theta_r)\alpha L^2)\f$,
 the constant-diffusivity limit, for a thin column, and \f$2K_s/((\theta_s-\theta_r)L)\f$
 for a thick one. The other laws take the four-point Gauss–Legendre rule of (9-2),
-Brooks–Corey's saturated foot \f$[0, \psi_b]\f$ integrated exactly; a Brooks–Corey
-column entirely within its capillary fringe has no unsaturated capacity, so the
-rate is capped at \f$10^4 K_s/((\theta_s-\theta_r)L)\f$ and the exact relaxation step
-of §9.9 then delivers the whole disequilibrium within the firing.
+Brooks–Corey's saturated foot \f$[0, \psi_b]\f$ integrated exactly. A thin column near
+saturation is capillary fringe: its linearized capacity vanishes and the rate diverges
+(a Brooks–Corey column within its air-entry suction; at \f$\alpha = 2\f$ m⁻¹ Russo below
+about 0.25 m, van Genuchten below 0.12 m, Gardner below 1.5 cm). The rate is therefore
+capped at \f$100\,K_s/((\theta_s-\theta_r)L)\f$, a hundred times the rate at which
+gravity drains the column's pore volume; in the calibrated range it stays below a third of
+the cap. The shared and independent clocks integrate the relaxation exactly (§9.9) and
+would take any rate; the RK2 profile steps it explicitly under \f$0.9/C\f$, and with a cap
+of \f$10^4\f$ a near-saturated column there took about \f$10^4\f$ times the old law's steps.
 
 **Before 2026-11-29** the rate was Qu and Duffy's equation 22 for Gardner,
 \f$K_s/\bigl((\theta_s-\theta_r)\,L\,(1 - e^{-\alpha L})\bigr)\f$, and for the other

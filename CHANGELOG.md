@@ -67,7 +67,7 @@ retroactive.
   for Brooks-Corey and van Genuchten and 2 to 14 times slower for Gardner and Russo (was 3 to
   64), whose Richards columns refill as a wetting front from the table within a minute, which
   one linear rate cannot follow. Reference manual Hydrology 9 §9.3 carries the derivation.
-  ENSLAVED and SIGMA results are unchanged.
+  ENSLAVED and SIGMA results are unchanged. The rate is capped at 100·Ks/((θs − θr)·L) (since the evening of 2026-11-29; 10⁴ before), which only thin near-saturated columns reach (capillary fringe: Russo below about 0.25 m at α = 2, Brooks-Corey within its air-entry suction); at 10⁴ the RK2 profile, which steps the relaxation explicitly, took about 10⁴ times the old law's steps on such a column (two `CoupledGroundwaterRk2` cases went from 3 and 6 ms to 26 and 13 s), and at 100 it takes about 100 times (0.25 and 0.06 s). The calibrated range is not affected.
 - **Results change for `CLOSED_FORM` cells under `GW_ET NONE` or `BOUNDARY_ET`: the
   closed-form column's water-table face runs both ways under every `GW_ET` value**, as the
   capillary SIGMA column's has since 2026-11-19. A column drier than hydrostatic rest draws

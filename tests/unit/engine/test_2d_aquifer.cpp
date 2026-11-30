@@ -2134,6 +2134,11 @@ TEST(Aquifer2D, RechargeRateIsTheZerothMomentRateOfTheLinearizedColumn) {
         p.alpha = 2;
         for (double L : {.25, .5, 1., 2., 2.5, 4.}) {
             const double C = soil::rechargeRate(p, L), ref = reference(p, L);
+            const double cap = 100 * p.Ks / ((p.theta_s - p.theta_r) * L);
+            if (ref >= cap) { // a thin near-saturated column: the cap (Russo at 0.25 m)
+                EXPECT_DOUBLE_EQ(C, cap) << "law " << int(law) << " L " << L;
+                continue;
+            }
             const double tol = law == SoilChar::GARDNER ? 1e-7 : (L <= 2.5 ? .02 : .05);
             EXPECT_NEAR(C, ref, tol * ref) << "law " << int(law) << " L " << L;
         }
@@ -2145,15 +2150,17 @@ TEST(Aquifer2D, RechargeRateIsTheZerothMomentRateOfTheLinearizedColumn) {
     g.theta_r = .1;
     g.alpha = 2;
     // α = 2, L = 2 m: 3.2231e-3 1/s, against the 1.0007e-3 of Qu & Duffy's (2007) eq. 22 that the
-    // engine used until 2026-11-29. A thin column tends to the constant-diffusivity 3K/(cL²).
+    // engine used until 2026-11-29. A thin column tends to the constant-diffusivity 3K/(cL²),
+    // close to it at αL = 0.1 (1/g = 31.1 against 30) and capped below 1.5 cm.
     EXPECT_NEAR(soil::rechargeRate(g, 2.), 3.22314e-3, 1e-7);
-    EXPECT_NEAR(soil::rechargeRate(g, 1e-3), 3 * g.Ks / ((g.theta_s - g.theta_r) * g.alpha * 1e-6),
-                2e-3 * 3 * g.Ks / ((g.theta_s - g.theta_r) * g.alpha * 1e-6));
+    EXPECT_NEAR(soil::rechargeRate(g, .05), 3 * g.Ks / ((g.theta_s - g.theta_r) * g.alpha * .0025),
+                .05 * 3 * g.Ks / ((g.theta_s - g.theta_r) * g.alpha * .0025));
+    EXPECT_DOUBLE_EQ(soil::rechargeRate(g, 1e-3), 100 * g.Ks / ((g.theta_s - g.theta_r) * 1e-3));
     // A Brooks-Corey column that is all capillary fringe has no capacity: the rate is the cap.
     soil::Params bc = g;
     bc.law = SoilChar::BROOKS_COREY;
-    EXPECT_DOUBLE_EQ(soil::rechargeRate(bc, .1), 1e4 * bc.Ks / ((bc.theta_s - bc.theta_r) * .1));
-    EXPECT_LT(soil::rechargeRate(bc, .25), 1e4 * bc.Ks / ((bc.theta_s - bc.theta_r) * .25));
+    EXPECT_DOUBLE_EQ(soil::rechargeRate(bc, .1), 100 * bc.Ks / ((bc.theta_s - bc.theta_r) * .1));
+    EXPECT_LT(soil::rechargeRate(bc, .25), 100 * bc.Ks / ((bc.theta_s - bc.theta_r) * .25));
 }
 
 // A closed-form column drier than hydrostatic rest draws water up from the table under EVERY

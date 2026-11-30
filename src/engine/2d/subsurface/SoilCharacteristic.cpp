@@ -506,10 +506,16 @@ struct Relaxation {
  * bit (same nodes, weights, saturations and summation order); Gardner's and Brooks–Corey's
  * equilibria are closed form.
  *
- * `C` is capped at `10⁴·Ks/((θ_s − θ_r)·L)`, a column refilling in 10⁻⁴ of its unit-gradient
- * time. Only a Brooks–Corey column that is all capillary fringe (`L ≤ ψ_b`) reaches it: there
- * the linearized column has no capacity and the rate diverges, and the exact relaxation step
- * then delivers the whole disequilibrium within the firing (as it should).
+ * `C` is capped at `100·Ks/((θ_s − θ_r)·L)`: a column relaxes at most a hundred times faster than
+ * gravity drains its pore volume at Ks. Only thin near-saturated columns reach it, where the soil
+ * is capillary fringe and the linearized capacity vanishes, so the rate diverges: Brooks–Corey
+ * within its air-entry suction, and at α = 2 1/m Russo below about 0.25 m, van Genuchten below
+ * about 0.12 m and Gardner below about 1.5 cm (Gardner's rate grows as 3Ks/((θ_s − θ_r)αL²)).
+ * In the calibrated range (αL ≥ 1, L ≥ 0.5 m) the rate stays below a third of the cap. The
+ * shared and independent clocks integrate the relaxation exactly and would take any rate, but
+ * the RK2 profile steps it explicitly under 0.9/C: with a cap of 10⁴ (2026-11-29, a84fa61a) a
+ * near-saturated column there took about 10⁴ times the old law's steps and the sanitizer job's
+ * inertial-marcher suite ran past its 900 s limit.
  *
  * fireCell asks for the recharge and then for the rate of the same column within one firing,
  * and a 19 602-cell deck asks every step, so the last column is remembered per thread: the
@@ -532,7 +538,7 @@ Relaxation relaxation(const Params& p, double Lc) noexcept {
         return memo.r;
     Relaxation r;
     const double span = std::max(p.theta_s - p.theta_r, 1.0e-12);
-    const double cap = 1.0e4 * p.Ks / (span * Lc);
+    const double cap = 1.0e2 * p.Ks / (span * Lc);
     if (!(cap > 0.0) || !std::isfinite(cap)) {
         r.equilibrium = equilibriumStorage(p, Lc);
     } else if (p.law == SoilChar::GARDNER) {
