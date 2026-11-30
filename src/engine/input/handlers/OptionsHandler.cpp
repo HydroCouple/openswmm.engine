@@ -1034,6 +1034,10 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
             const std::string av = norm(val);
             opt.anderson_accel = (av == "YES" || av == "TRUE" || av == "1");
 
+        } else if (key == "DW_BACKEND") {
+            // An unknown token leaves the value unchanged, as for FV_BACKEND.
+            parseDwBackend(norm(val), opt.dw_backend);
+
         } else if (key == "LINK_OFFSETS") {
             const std::string lv = norm(val);
             if (lv == "DEPTH")
