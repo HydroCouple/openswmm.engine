@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **An invalid cross section is ERROR 119 in OpenSWMM 6.0, as in openswmm-legacy 5.3.0.** Since #188, legacy
+  5.3.0 reports a cross section its shape rules refuse, a Geom1 of zero or less included, as `ERROR 119:
+  invalid cross section for Link C1`; 6.0 still reported it as `ERROR 211: invalid number`, so the two
+  engines refused the same deck with different codes (31 benchmark decks). 6.0 now reports ERROR 119 too,
+  keeping the value or geometry it adds for want of a line number: `ERROR 119: invalid cross section for Link
+  C1 (Geom1 0 in [XSECTIONS] must be > 0)` and `ERROR 119: invalid cross section for Link C1 (Geom1-4: 1 1.2 0
+  0)`. A Geom1 that is not a number stays ERROR 211 naming it, as in both legacy engines. EPA SWMM 5.2.4
+  reports these as ERROR 211 with an empty token. Gate `XsectErrorNamesLink.EveryRefusalIsErrorCode119LikeLegacy`.
 - **Documented limitation: under `CLOSURE CLOSED_FORM`, a water table rising under a column at rest
   peaks 9 to 28 % lower than in the Richards column and settles up to 1.8 times later.** On a 2 m
   column given a 600 s saturated inflow pulse, the closed-form table peaked at 3.9, 7.8 and 9.1 mm

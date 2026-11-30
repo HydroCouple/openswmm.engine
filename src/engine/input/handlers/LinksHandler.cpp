@@ -644,18 +644,25 @@ void handle_xsections(SimulationContext& ctx, const std::vector<std::string>& li
             ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
             continue;
         }
-        // Legacy xsect_setParams (xsect.c:233) refuses Geom1 <= 0 for every
-        // shape but DUMMY, and link.c:250 reports it as ERR_XSECT naming the
-        // link (code review IO-13). v6 reports parse errors without a line
-        // number, so its message names the value, the column and
-        // the link. (CUSTOM's own Geom1 test is link.c:226.)
+        // Legacy link.c reads Geom1 with getDouble, so a token that is not a
+        // number is ERROR 211 naming it; xsect_setParams (xsect.c:233) then
+        // refuses Geom1 <= 0 for every shape but DUMMY, and link.c:250
+        // reports that as ERR_XSECT naming the link (code review IO-13).
+        // v6 reports parse errors without a line number, so its messages
+        // also name the value and the column. (CUSTOM's own Geom1 test is
+        // link.c:226.)
         if (ctx.links.xsect_shape[idx] != XsectShape::IRREGULAR &&
             ctx.links.xsect_shape[idx] != XsectShape::STREET_XSECT &&
             ctx.links.xsect_shape[idx] != XsectShape::CUSTOM &&
             ctx.links.xsect_shape[idx] != XsectShape::DUMMY && !(to_double(tok[2]) > 0.0)) {
-            ctx.errors.push_back(
-                format_error(ERR_NUMBER, tok[2],
-                             "for Geom1 of link " + tok[0] + " in [XSECTIONS] (must be > 0)"));
+            double geom1 = 0.0;
+            if (!parse_double_strict(tok[2], geom1))
+                ctx.errors.push_back(
+                    format_error(ERR_NUMBER, tok[2],
+                                 "for Geom1 of link " + tok[0] + " in [XSECTIONS] (must be > 0)"));
+            else
+                ctx.errors.push_back(format_error(
+                    ERR_XSECT, tok[0], "(Geom1 " + tok[2] + " in [XSECTIONS] must be > 0)"));
             continue;
         }
 
