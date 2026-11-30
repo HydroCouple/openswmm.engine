@@ -173,6 +173,13 @@ public:
             std::fprintf(stderr, "[openswmm 2D] plugin cell read failed\n");
         }
     }
+    /// Plan S5: the 30 s refresh on the device, forwarded like the rest.
+    bool saveStateOnDevice() override {
+        return owner_->invoke([&] { return solver_->saveStateOnDevice(); });
+    }
+    bool refreshStatisticsOnDevice(double dt, double span) override {
+        return owner_->invoke([&] { return solver_->refreshStatisticsOnDevice(dt, span); });
+    }
     /**
      * @brief Release plugin backend resources on the execution-owner thread.
      * @post Synchronously finalizes plugin resources on the owner thread, then refreshes cached

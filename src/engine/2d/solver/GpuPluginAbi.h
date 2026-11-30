@@ -106,7 +106,9 @@ extern "C" {
  * ensureHost, ledgersChangedOnHost), so the vtable changes. Rebuild surface plugins. */
 /* v18: ISurfaceSolver adds registerHostCells and ensureHostCells (the surface arrays stay on the
  * device between publications), so the vtable changes. Rebuild surface plugins. */
-#define OPENSWMM_GPU_ABI_VERSION 18
+/* v19: ISurfaceSolver adds saveStateOnDevice and refreshStatisticsOnDevice (the 30 s continuity,
+ * velocity and statistics on the device), so the vtable changes. Rebuild surface plugins. */
+#define OPENSWMM_GPU_ABI_VERSION 19
 
 /**
  * @name Surface solver capabilities (OpenSwmmGpuProbe::capabilities)

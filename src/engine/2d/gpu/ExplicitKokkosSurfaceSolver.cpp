@@ -1163,6 +1163,7 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
             metal_faces_ = std::make_unique<metal::FaceClient>();
     }
 #endif
+    buildStatisticsArrays(mesh, state); // plan S5: the refresh arrays and the per-slot geometry
     initialized_ = true;
 }
 
@@ -1665,6 +1666,8 @@ void ExplicitKokkosSurfaceSolver::refreshConveyance() {
     if (!edges_.refreshConveyance(*mesh_))
         return;
     devRefresh(d_conveyance_, edges_.conveyance);
+    if (d_slot_conv_.extent(0) == mesh_->edge_conveyance.size())
+        devRefresh(d_slot_conv_, mesh_->edge_conveyance); // the velocity least squares (plan S5)
 #ifdef OPENSWMM_ENABLE_METAL_FACES
     window_static_stale_ = true;
 #endif
@@ -4266,14 +4269,10 @@ void ExplicitKokkosSurfaceSolver::reinitialize(double /*t0*/) {
 bool ExplicitKokkosSurfaceSolver::publishMomentumVelocity() {
     if (!initialized_ || !swe_)
         return false;
-    ensureHost(kHostMomentum | kHostDepth);
-    const double dry = opts_->dry_depth;
-    const int nt = mesh_->n_triangles();
-    for (int i = 0; i < nt; ++i) {
-        const double h = state_->depth[i];
-        state_->face_vx[i] = h > dry ? -qcx_host_[i] / h : 0;
-        state_->face_vy[i] = h > dry ? -qcy_host_[i] / h : 0;
-    }
+    // Plan S5: the velocity is formed where the momentum lives and pulled for the host reader.
+    momentumVelocityDev();
+    host_valid_ &= ~unsigned(kHostVelocity);
+    ensureHost(kHostVelocity);
     return true;
 }
 
@@ -4450,6 +4449,39 @@ void ExplicitKokkosSurfaceSolver::ledgersChangedOnHost(unsigned fields) noexcept
         upload(d_subcatch_recharge_, ledgers_.subcatch_recharge);
         subcatch_host_stale_ = false;
     }
+    // Plan S5: the host rewrote a refresh array (a host-side refresh, a restore): the device copy
+    // follows, and the host copy counts as current.
+    const auto pushIf = [](const DView& d, const std::vector<double>& host) {
+        if (!host.empty() && host.size() == d.extent(0))
+            devRefresh(d, host);
+    };
+    if (fields & kHostStats) {
+        pushIf(d_cont_err_, state_->cell_continuity_err);
+        pushIf(d_stat_max_depth_, state_->stat_max_depth);
+        pushIf(d_stat_max_velocity_, state_->stat_max_velocity);
+        pushIf(d_stat_max_cont_err_, state_->stat_max_cont_err);
+        pushIf(d_stat_cum_volume_, state_->stat_cum_volume);
+        pushIf(d_stat_max_head_, state_->stat_max_head);
+        pushIf(d_stat_min_head_, state_->stat_min_head);
+        pushIf(d_stat_depth_time_, state_->stat_depth_time);
+        pushIf(d_stat_vx_time_, state_->stat_vx_time);
+        pushIf(d_stat_vy_time_, state_->stat_vy_time);
+        pushIf(d_stat_time_max_depth_, state_->stat_time_max_depth);
+        pushIf(d_stat_time_max_velocity_, state_->stat_time_max_velocity);
+        pushIf(d_stat_peak_vx_, state_->stat_peak_vx);
+        pushIf(d_stat_peak_vy_, state_->stat_peak_vy);
+        host_valid_ |= kHostStats;
+    }
+    if (fields & kHostVelocity) {
+        pushIf(d_face_vx_, state_->face_vx);
+        pushIf(d_face_vy_, state_->face_vy);
+        host_valid_ |= kHostVelocity;
+    }
+    if (fields & kHostSpanStart) {
+        pushIf(d_old_volume_, state_->old_volume);
+        pushIf(d_old_depth_, state_->old_depth);
+        host_valid_ |= kHostSpanStart;
+    }
 }
 
 void ExplicitKokkosSurfaceSolver::ensureHost(unsigned fields) noexcept {
@@ -4500,6 +4532,35 @@ void ExplicitKokkosSurfaceSolver::ensureHost(unsigned fields) noexcept {
         if ((want & kHostMomentum) && swe_) {
             hostRefresh(qcx_host_, d_qcx_);
             hostRefresh(qcy_host_, d_qcy_);
+        }
+        // Plan S5: the refresh arrays, each only when its device copy exists.
+        const auto pullIf = [](std::vector<double>& host, const DView& d) {
+            if (!host.empty() && host.size() == d.extent(0))
+                hostRefresh(host, d);
+        };
+        if (want & kHostStats) {
+            pullIf(state_->cell_continuity_err, d_cont_err_);
+            pullIf(state_->stat_max_depth, d_stat_max_depth_);
+            pullIf(state_->stat_max_velocity, d_stat_max_velocity_);
+            pullIf(state_->stat_max_cont_err, d_stat_max_cont_err_);
+            pullIf(state_->stat_cum_volume, d_stat_cum_volume_);
+            pullIf(state_->stat_max_head, d_stat_max_head_);
+            pullIf(state_->stat_min_head, d_stat_min_head_);
+            pullIf(state_->stat_depth_time, d_stat_depth_time_);
+            pullIf(state_->stat_vx_time, d_stat_vx_time_);
+            pullIf(state_->stat_vy_time, d_stat_vy_time_);
+            pullIf(state_->stat_time_max_depth, d_stat_time_max_depth_);
+            pullIf(state_->stat_time_max_velocity, d_stat_time_max_velocity_);
+            pullIf(state_->stat_peak_vx, d_stat_peak_vx_);
+            pullIf(state_->stat_peak_vy, d_stat_peak_vy_);
+        }
+        if (want & kHostVelocity) {
+            pullIf(state_->face_vx, d_face_vx_);
+            pullIf(state_->face_vy, d_face_vy_);
+        }
+        if (want & kHostSpanStart) {
+            pullIf(state_->old_volume, d_old_volume_);
+            pullIf(state_->old_depth, d_old_depth_);
         }
         host_valid_ |= want;
     }
@@ -4653,6 +4714,296 @@ void ExplicitKokkosSurfaceSolver::ledgerBlockFold(bool consume, bool infiltratio
 // ===========================================================================
 // Host residency of the surface arrays (plan S4)
 // ===========================================================================
+
+// ===========================================================================
+// The 30 s refresh on the device (plan S5)
+// ===========================================================================
+//
+// computeCellContinuity, computeFaceVelocity and SurfaceStateData::update_statistics, expression
+// for expression: each kernel visits one cell and its edge slots in the host loop's order, so the
+// results carry the host's bits (the rates are the ones the plugin itself uploaded, which equal the
+// host's resolved rates unless a runtime forcing overlay is active; the router keeps the host path
+// then). The results stay on the device and cross at the report step.
+
+void ExplicitKokkosSurfaceSolver::buildStatisticsArrays(const MeshData& mesh,
+                                                        const SurfaceStateData& state) {
+    const std::size_t nt = static_cast<std::size_t>(mesh.n_triangles());
+    const std::size_t n3 = nt * static_cast<std::size_t>(kMaxCellVerts);
+    const auto fresh = [](const char* name, const std::vector<double>& host) {
+        DView d(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string(name)), host.size());
+        if (!host.empty())
+            devRefresh(d, host); // the host arrays are the source at initialize
+        return d;
+    };
+    d_old_volume_ = fresh("old_volume", state.old_volume);
+    d_old_depth_ = fresh("old_depth", state.old_depth);
+    d_cont_err_ = fresh("cell_continuity_err", state.cell_continuity_err);
+    d_face_vx_ = fresh("face_vx", state.face_vx);
+    d_face_vy_ = fresh("face_vy", state.face_vy);
+    d_stat_max_depth_ = fresh("stat_max_depth", state.stat_max_depth);
+    d_stat_max_velocity_ = fresh("stat_max_velocity", state.stat_max_velocity);
+    d_stat_max_cont_err_ = fresh("stat_max_cont_err", state.stat_max_cont_err);
+    d_stat_cum_volume_ = fresh("stat_cum_volume", state.stat_cum_volume);
+    d_stat_max_head_ = fresh("stat_max_head", state.stat_max_head);
+    d_stat_min_head_ = fresh("stat_min_head", state.stat_min_head);
+    d_stat_depth_time_ = fresh("stat_depth_time", state.stat_depth_time);
+    d_stat_vx_time_ = fresh("stat_vx_time", state.stat_vx_time);
+    d_stat_vy_time_ = fresh("stat_vy_time", state.stat_vy_time);
+    d_stat_time_max_depth_ = fresh("stat_time_max_depth", state.stat_time_max_depth);
+    d_stat_time_max_velocity_ = fresh("stat_time_max_velocity", state.stat_time_max_velocity);
+    d_stat_peak_vx_ = fresh("stat_peak_vx", state.stat_peak_vx);
+    d_stat_peak_vy_ = fresh("stat_peak_vy", state.stat_peak_vy);
+    // The per-slot geometry the velocity least squares reads, in MeshData::slot order.
+    std::vector<int> nbr(n3, -1), bc(n3, -1), nv(nt, 0);
+    std::vector<double> len(n3, 0.0), mz(n3, 0.0), conv(n3, 1.0), vnx(n3, 0.0), vny(n3, 0.0),
+        zlo(n3, 0.0), zhi(n3, 0.0);
+    for (std::size_t i = 0; i < nt; ++i) {
+        const int c = static_cast<int>(i);
+        nv[i] = mesh.cell_vertex_count(c);
+        for (int k = 0; k < nv[i]; ++k) {
+            const std::size_t s = static_cast<std::size_t>(MeshData::slot(c, k));
+            nbr[s] = mesh.cell_neighbour(c, k);
+            len[s] = mesh.edge_length[s];
+            mz[s] = mesh.edge_mz(s);
+            conv[s] = s < mesh.edge_conveyance.size() ? mesh.edge_conveyance[s] : 1.0;
+            vnx[s] = mesh.edge_nx[s];
+            vny[s] = mesh.edge_ny[s];
+            int va, vb;
+            mesh.cell_edge_vertices(c, k, va, vb);
+            const double za = mesh.vz[static_cast<std::size_t>(va)];
+            const double zb = mesh.vz[static_cast<std::size_t>(vb)];
+            zlo[s] = (za < zb) ? za : zb;
+            zhi[s] = (za < zb) ? zb : za;
+        }
+    }
+    for (std::size_t k = 0; k < bc_slot_host_.size(); ++k)
+        bc[static_cast<std::size_t>(bc_slot_host_[k])] = static_cast<int>(k);
+    d_slot_nbr_ = devCopy("slot_nbr", nbr);
+    d_slot_bc_ = devCopy("slot_bc", bc);
+    d_cell_nv_ = devCopy("cell_nv", nv);
+    d_slot_len_ = devCopy("slot_len", len);
+    d_slot_mz_ = devCopy("slot_mz", mz);
+    d_slot_conv_ = devCopy("slot_conv", conv);
+    d_slot_vnx_ = devCopy("slot_vnx", vnx);
+    d_slot_vny_ = devCopy("slot_vny", vny);
+    d_slot_zlo_ = devCopy("slot_zlo", zlo);
+    d_slot_zhi_ = devCopy("slot_zhi", zhi);
+}
+
+bool ExplicitKokkosSurfaceSolver::saveStateOnDevice() {
+    if (!initialized_ || d_old_volume_.extent(0) != d_volume_.extent(0) ||
+        d_old_depth_.extent(0) != d_depth_.extent(0))
+        return false;
+    kperf::Scope performance_scope(perf_counters_);
+    Kokkos::deep_copy(d_old_volume_, d_volume_);
+    Kokkos::deep_copy(d_old_depth_, d_depth_);
+    host_valid_ &= ~unsigned(kHostSpanStart);
+    if (poison_stale_) {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        std::fill(state_->old_volume.begin(), state_->old_volume.end(), nan);
+        std::fill(state_->old_depth.begin(), state_->old_depth.end(), nan);
+    }
+    return true;
+}
+
+bool ExplicitKokkosSurfaceSolver::refreshStatisticsOnDevice(double dt, double span) {
+    const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
+    if (!initialized_ || d_cont_err_.extent(0) != nt || d_stat_max_depth_.extent(0) != nt ||
+        d_face_vx_.extent(0) != nt || d_old_volume_.extent(0) != nt)
+        return false;
+    kperf::Scope performance_scope(perf_counters_);
+    statsContinuityDev(dt);
+    if (swe_)
+        momentumVelocityDev();
+    else
+        statsVelocityDev();
+    statsEnvelopesDev(span);
+    Kokkos::fence();
+    const double now = state_->stat_elapsed + span; // SurfaceStateData::update_statistics
+    state_->stat_elapsed = now;
+    host_valid_ &= ~unsigned(kHostStats | kHostVelocity);
+    if (poison_stale_) {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        for (std::vector<double>* v :
+             {&state_->cell_continuity_err, &state_->face_vx, &state_->face_vy,
+              &state_->stat_max_depth, &state_->stat_max_velocity, &state_->stat_max_cont_err,
+              &state_->stat_cum_volume, &state_->stat_max_head, &state_->stat_min_head,
+              &state_->stat_depth_time, &state_->stat_vx_time, &state_->stat_vy_time,
+              &state_->stat_time_max_depth, &state_->stat_time_max_velocity, &state_->stat_peak_vx,
+              &state_->stat_peak_vy})
+            std::fill(v->begin(), v->end(), nan);
+    }
+    return true;
+}
+
+void ExplicitKokkosSurfaceSolver::statsContinuityDev(double dt) {
+    const int nt = mesh_->n_triangles();
+    auto err = d_cont_err_;
+    if (dt <= 0.0) {
+        Kokkos::deep_copy(err, 0.0);
+        return;
+    }
+    const double inv_dt = 1.0 / dt;
+    const double dry = opts_->dry_depth;
+    const int kv = kMaxCellVerts;
+    auto ef = d_edge_flux_, vol = d_volume_, old_vol = d_old_volume_, depth = d_depth_;
+    auto area = d_tri_area_, rain = d_rain_, coup = d_coup_, evap = d_evap_, infil = d_infil_;
+    auto nv = d_cell_nv_;
+    Kokkos::parallel_for(
+        "stats_continuity", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
+            double flux_sum = 0.0;
+            for (int e = 0; e < nv(i); ++e)
+                flux_sum += ef(i * kv + e);
+            const double source = (rain(i) + coup(i) - sourceSink(evap(i), depth(i), dry) -
+                                   sourceSink(infil(i), depth(i), dry)) *
+                                  area(i);
+            const double storage_rate = (vol(i) - old_vol(i)) * inv_dt;
+            err(i) = storage_rate - (flux_sum + source);
+        });
+}
+
+void ExplicitKokkosSurfaceSolver::statsVelocityDev() {
+    const int nt = mesh_->n_triangles();
+    const double dry = opts_->dry_depth;
+    const double missing = std::numeric_limits<double>::quiet_NaN();
+    const bool vfr_face = opts_->face_reconstruction == FaceDepth2D::VFR_FACE;
+    const bool diffusive = diffusive_;
+    const int bt_stage = static_cast<int>(BoundaryType::SPECIFIED_STAGE);
+    const int kv = kMaxCellVerts;
+    auto vx = d_face_vx_, vy = d_face_vy_, depth = d_depth_, head = d_head_, ef = d_edge_flux_;
+    auto cz = d_tri_cz_;
+    auto nv = d_cell_nv_, nbr = d_slot_nbr_, sbc = d_slot_bc_;
+    auto len = d_slot_len_, mz = d_slot_mz_, conv = d_slot_conv_, nx = d_slot_vnx_;
+    auto ny = d_slot_vny_, zlo = d_slot_zlo_, zhi = d_slot_zhi_;
+    auto bc_type = d_bc_type_;
+    auto bc_head = d_bc_head_;
+    Kokkos::parallel_for(
+        "stats_velocity", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
+            const double h = depth(i);
+            vx(i) = missing;
+            vy(i) = missing;
+            if (!Kokkos::isfinite(h))
+                return;
+            if (h <= 0.0 || h < dry) {
+                vx(i) = 0.0;
+                vy(i) = 0.0;
+                return;
+            }
+            double a00 = 0.0, a01 = 0.0, a11 = 0.0, b0 = 0.0, b1 = 0.0;
+            bool known = true;
+            for (int e = 0; e < nv(i); ++e) {
+                const int idx = i * kv + e;
+                const int j = nbr(idx);
+                const double flow = ef(idx);
+                const double length = len(idx);
+                if (!Kokkos::isfinite(flow)) {
+                    known = false;
+                    break;
+                }
+                double eta = head(i);
+                double hf = h;
+                if (j >= 0) {
+                    const double hj = head(j);
+                    eta = (eta < hj) ? hj : eta; // std::max(eta, head[j])
+                    hf = inertial::faceFlowDepth(eta, eta, mz(idx));
+                } else if (sbc(idx) >= 0 && bc_type(sbc(idx)) == bt_stage) {
+                    const double stage = bc_head(sbc(idx));
+                    eta = (eta < stage) ? stage : eta;
+                    if (diffusive) {
+                        const double lift = stage - cz(i);
+                        hf = head(i) > stage ? h : ((lift < 0.0) ? 0.0 : lift);
+                    } else {
+                        hf = inertial::faceFlowDepth(eta, eta, cz(i));
+                    }
+                }
+                if (vfr_face)
+                    hf = inertial::faceDepthFromEta(eta, zlo(idx), zhi(idx));
+                const double porosity = j >= 0 ? conv(idx) : 1.0;
+                const double area_e = length * hf * porosity;
+                if (!Kokkos::isfinite(area_e)) {
+                    known = false;
+                    break;
+                }
+                if (length <= 1e-12 || hf <= dry || area_e <= 0.0) {
+                    if (flow != 0.0) {
+                        known = false;
+                        break;
+                    }
+                    continue;
+                }
+                const double nxe = nx(idx), nye = ny(idx);
+                a00 += area_e * nxe * nxe;
+                a01 += area_e * nxe * nye;
+                a11 += area_e * nye * nye;
+                b0 += nxe * flow;
+                b1 += nye * flow;
+            }
+            const double det = a00 * a11 - a01 * a01;
+            const double trace = a00 + a11;
+            if (!known || !(det > 1e-10 * trace * trace))
+                return;
+            const double ux = (a11 * b0 - a01 * b1) / det;
+            const double uy = (a00 * b1 - a01 * b0) / det;
+            if (Kokkos::isfinite(ux) && Kokkos::isfinite(uy)) {
+                vx(i) = ux;
+                vy(i) = uy;
+            }
+        });
+}
+
+void ExplicitKokkosSurfaceSolver::momentumVelocityDev() {
+    const int nt = mesh_->n_triangles();
+    const double dry = opts_->dry_depth;
+    auto vx = d_face_vx_, vy = d_face_vy_, depth = d_depth_, qcx = d_qcx_, qcy = d_qcy_;
+    Kokkos::parallel_for(
+        "momentum_velocity", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
+            const double h = depth(i);
+            vx(i) = h > dry ? -qcx(i) / h : 0.0;
+            vy(i) = h > dry ? -qcy(i) / h : 0.0;
+        });
+}
+
+void ExplicitKokkosSurfaceSolver::statsEnvelopesDev(double span) {
+    const int nt = mesh_->n_triangles();
+    const double dt = span;
+    const double now = state_->stat_elapsed + dt; // the sample stands for the end of the span
+    auto depth = d_depth_, head = d_head_, vol = d_volume_, vx = d_face_vx_, vy = d_face_vy_;
+    auto err = d_cont_err_;
+    auto smd = d_stat_max_depth_, smv = d_stat_max_velocity_, smce = d_stat_max_cont_err_;
+    auto scv = d_stat_cum_volume_, smh = d_stat_max_head_, smnh = d_stat_min_head_;
+    auto sdt = d_stat_depth_time_, svx = d_stat_vx_time_, svy = d_stat_vy_time_;
+    auto stmd = d_stat_time_max_depth_, stmv = d_stat_time_max_velocity_;
+    auto spx = d_stat_peak_vx_, spy = d_stat_peak_vy_;
+    Kokkos::parallel_for(
+        "stats_envelopes", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
+            if (depth(i) > smd(i)) {
+                smd(i) = depth(i);
+                stmd(i) = now;
+            }
+            const double speed = Kokkos::sqrt(vx(i) * vx(i) + vy(i) * vy(i));
+            if (Kokkos::isfinite(speed) && (!Kokkos::isfinite(smv(i)) || speed > smv(i))) {
+                smv(i) = speed;
+                stmv(i) = now;
+                spx(i) = vx(i);
+                spy(i) = vy(i);
+            }
+            const double aerr = Kokkos::abs(err(i));
+            if (aerr > smce(i))
+                smce(i) = aerr;
+            scv(i) += vol(i) * dt;
+            if (Kokkos::isfinite(head(i))) {
+                if (!(head(i) <= smh(i)))
+                    smh(i) = head(i);
+                if (!(head(i) >= smnh(i)))
+                    smnh(i) = head(i);
+            }
+            sdt(i) += depth(i) * dt;
+            if (Kokkos::isfinite(speed)) {
+                svx(i) += vx(i) * dt;
+                svy(i) += vy(i) * dt;
+            }
+        });
+}
 
 void ExplicitKokkosSurfaceSolver::markHostStale() {
     host_valid_ = 0;

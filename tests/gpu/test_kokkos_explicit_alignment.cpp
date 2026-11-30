@@ -21,6 +21,7 @@
 #include "2d/gpu/KokkosSweKernels.hpp"
 #include "2d/mesh/MeshBuilder.hpp"
 #include "2d/solver/ExplicitInertialSolver.hpp"
+#include "2d/solver/SurfaceFluxCalculator.hpp"
 #include "2d/solver/InertialKernels.hpp"
 #include <bit>
 #include <cmath>
@@ -1848,6 +1849,107 @@ void sweRangeRefusal() {
     std::cout << "FULL_SWE range refusal (cell " << cell << ") PASS\n";
 }
 /**
+ * @brief The 30 s refresh on the device (plan S5) carries the host's bits.
+ *
+ * Two Kokkos marchers run the same windows on a 5 x 5 mesh with rain, infiltration, evaporation
+ * and a SPECIFIED_STAGE boundary, for each momentum equation, with triangles and with mixed quads,
+ * flat and VFR. One saves its span start and refreshes on the device; the other is drained after
+ * each window and refreshed with the host functions (computeCellContinuity, computeFaceVelocity
+ * or the published momentum velocity, update_statistics). The continuity residual, the velocity,
+ * the span start and every statistics envelope must agree bit for bit over two windows.
+ */
+void statisticsRefresh() {
+    for (auto mode : {Momentum2D::LOCAL_INERTIAL, Momentum2D::DIFFUSIVE_WAVE, Momentum2D::FULL_SWE})
+        for (int shape : {0, 2})
+            for (bool vfr : {false, true}) {
+                auto m = mesh(5, shape, false, vfr);
+                const int nt = m.n_cells();
+                auto a = state(m, .05), b = a;
+                auto o = options(2);
+                o.momentum = mode;
+                if (vfr) {
+                    o.cell_closure = CellClosure2D::VFR;
+                    o.face_reconstruction = FaceDepth2D::VFR_FACE;
+                }
+                BoundaryData ba;
+                ba.resize(nt * kMaxCellVerts);
+                for (int i = 0; i < nt; ++i)
+                    for (int e = 0; e < m.cell_vertex_count(i); ++e)
+                        if (m.cell_neighbour(i, e) < 0) {
+                            const int slot = MeshData::slot(i, e);
+                            ba.edge_bc_type[slot] =
+                                static_cast<int8_t>(BoundaryType::SPECIFIED_STAGE);
+                            ba.edge_bed_slope[slot] = .001;
+                            ba.edge_bc_head[slot] = .3;
+                        }
+                auto bb = ba;
+                a.boundary = &ba;
+                b.boundary = &bb;
+                for (int i = 0; i < nt; ++i) {
+                    a.rainfall[i] = b.rainfall[i] = 1e-5;
+                    a.infil_rate[i] = b.infil_rate[i] = 2e-5;
+                    a.evap_rate[i] = b.evap_rate[i] = 1e-6;
+                }
+                gpu::ExplicitKokkosSurfaceSolver device_side, host_side;
+                device_side.initialize(m, a, o);
+                host_side.initialize(m, b, o);
+                const std::string tag =
+                    std::string(mode == Momentum2D::FULL_SWE         ? "FULL_SWE"
+                                : mode == Momentum2D::DIFFUSIVE_WAVE ? "DIFFUSIVE_WAVE"
+                                                                     : "LOCAL_INERTIAL") +
+                    " shape=" + std::to_string(shape) + (vfr ? " VFR " : " FLAT ");
+                double t = 0;
+                for (double end : {.4, .8}) {
+                    const double dt = end - t;
+                    require(device_side.saveStateOnDevice(), (tag + "device save_state").c_str());
+                    // The host path as the router runs it: pull, compute, hand the results back,
+                    // so the next pull does not bring the device's stale copies over them.
+                    host_side.ensureHost(ISurfaceSolver::kHostAll);
+                    b.save_state();
+                    host_side.ledgersChangedOnHost(ISurfaceSolver::kHostSpanStart);
+                    device_side.advance(t, end);
+                    host_side.advance(t, end);
+                    require(device_side.refreshStatisticsOnDevice(dt, dt),
+                            (tag + "device refresh").c_str());
+                    host_side.ensureHost(ISurfaceSolver::kHostAll);
+                    computeCellContinuity(m, b, o, dt);
+                    if (!(mode == Momentum2D::FULL_SWE && host_side.publishMomentumVelocity()))
+                        computeFaceVelocity(m, b, o);
+                    b.update_statistics(m.tri_area, dt);
+                    host_side.ledgersChangedOnHost(ISurfaceSolver::kHostStats |
+                                                   ISurfaceSolver::kHostVelocity);
+                    device_side.ensureHost(ISurfaceSolver::kHostAll);
+                    exact(a.old_volume, b.old_volume, tag + "span start volume");
+                    exact(a.old_depth, b.old_depth, tag + "span start depth");
+                    exact(a.cell_continuity_err, b.cell_continuity_err,
+                          tag + "continuity residual");
+                    exact(a.face_vx, b.face_vx, tag + "velocity x");
+                    exact(a.face_vy, b.face_vy, tag + "velocity y");
+                    exact(a.stat_max_depth, b.stat_max_depth, tag + "max depth");
+                    exact(a.stat_max_velocity, b.stat_max_velocity, tag + "max velocity");
+                    exact(a.stat_max_cont_err, b.stat_max_cont_err, tag + "max continuity error");
+                    exact(a.stat_cum_volume, b.stat_cum_volume, tag + "cumulative volume");
+                    exact(a.stat_max_head, b.stat_max_head, tag + "max head");
+                    exact(a.stat_min_head, b.stat_min_head, tag + "min head");
+                    exact(a.stat_depth_time, b.stat_depth_time, tag + "depth time");
+                    exact(a.stat_vx_time, b.stat_vx_time, tag + "vx time");
+                    exact(a.stat_vy_time, b.stat_vy_time, tag + "vy time");
+                    exact(a.stat_time_max_depth, b.stat_time_max_depth, tag + "time of max depth");
+                    exact(a.stat_time_max_velocity, b.stat_time_max_velocity,
+                          tag + "time of max velocity");
+                    exact(a.stat_peak_vx, b.stat_peak_vx, tag + "peak vx");
+                    exact(a.stat_peak_vy, b.stat_peak_vy, tag + "peak vy");
+                    require(a.stat_elapsed == b.stat_elapsed, (tag + "stat_elapsed").c_str());
+                    t = end;
+                }
+                double moved = 0;
+                for (int i = 0; i < nt; ++i)
+                    moved += std::abs(a.cell_continuity_err[i]) + std::abs(a.stat_max_depth[i]);
+                require(moved > 0.0, (tag + "the refresh saw water").c_str());
+                std::cout << "Statistics refresh on the device " << tag << "PASS\n";
+            }
+}
+/**
  * @brief The device fold of the applied ledgers (plan S3) forms the router's block partials.
  *
  * Two Kokkos marchers run one rain, infiltration and evaporation window on a 46 x 46 mesh (4,232
@@ -2208,6 +2310,7 @@ int main(int argc, char** argv) {
         externalVolumeResync();
         pinnedResync();
         ledgerFold();
+        statisticsRefresh();
         sweChecks();
         sweRangeRefusal();
         auto initial = device(std::vector<double>{7., -3., 0.});

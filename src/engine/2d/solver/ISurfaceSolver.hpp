@@ -174,7 +174,10 @@ public:
         kHostDepth = 1u << 10,
         kHostEdgeFlux = 1u << 11, ///< state.edge_flux; ensureHostCells refreshes the boundary slots
         kHostMomentum = 1u << 12, ///< the FULL_SWE cell momentum behind publishMomentumVelocity
-        kHostSurface = 0x1F00u,
+        kHostStats = 1u << 13,    ///< the stat_* envelopes and cell_continuity_err (plan S5)
+        kHostVelocity = 1u << 14, ///< face_vx, face_vy
+        kHostSpanStart = 1u << 15, ///< old_volume, old_depth: the continuity span's start
+        kHostSurface = 0xFF00u,
         kHostAll = kLedgerAll | kHostSurface
     };
 
@@ -253,6 +256,27 @@ public:
      * @note A whole-array reader calls ensureHost instead. The default is a no-op.
      */
     virtual void ensureHostCells(unsigned fields) noexcept { (void)fields; }
+
+    /**
+     * @brief Snapshot volume and depth on the device as the start of a continuity span
+     * (SurfaceStateData::save_state), plan S5.
+     * @return false when the backend keeps no device copies: the router runs the host save_state.
+     */
+    virtual bool saveStateOnDevice() { return false; }
+
+    /**
+     * @brief The 30 s refresh on the device (plan S5): the per-cell continuity residual over
+     * @p dt against the saved start of the span, the cell velocity (the least squares of the edge
+     * fluxes, or the published momentum under FULL_SWE) and the statistics envelopes over
+     * @p span, with state.stat_elapsed advanced by @p span. The same expressions in the same
+     * order as computeCellContinuity, computeFaceVelocity and SurfaceStateData::update_statistics.
+     * @return false when unsupported: the router runs the host path.
+     */
+    virtual bool refreshStatisticsOnDevice(double dt, double span) {
+        (void)dt;
+        (void)span;
+        return false;
+    }
 
     /**
      * @brief Publish the cell velocity of a momentum-carrying closure into state.face_vx/face_vy.

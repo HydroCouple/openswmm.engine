@@ -2660,8 +2660,15 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
     // old — and every other batch's two full-mesh memcpys were pure cost.
     const bool refresh_due = refreshDue(ctx, dt);
     if (refresh_due) {
-        ensureHostSurface(ISurfaceSolver::kHostSurface);
-        state_.save_state();
+        // Plan S5: the span start is saved on the device when the backend holds the arrays and no
+        // runtime forcing overlay is active (the overlay resolves its rates on the host only).
+        const bool device_save =
+            solver_ && !state_.runtime_forcings.active() && solver_->saveStateOnDevice();
+        if (!device_save) {
+            ensureHostSurface(ISurfaceSolver::kHostVolume | ISurfaceSolver::kHostDepth);
+            state_.save_state();
+            ledgersChangedOnHost(ISurfaceSolver::kHostSpanStart);
+        }
     }
 
     if (!state_.coupling_native.empty())
@@ -3259,16 +3266,24 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
     // state.head directly, not these derived fields.
     co_refresh_elapsed_ += dt;
     if (refresh_due) {
-        ensureHostSurface(ISurfaceSolver::kHostSurface);
-        // dt, not the refresh span: old_volume was snapshotted at the top of
-        // THIS batch, and the flux/source rates the residual is measured
-        // against are this batch's end-of-step values.
-        computeCellContinuity(mesh_, state_, options_, dt);
-        if (!(options_.momentum == Momentum2D::FULL_SWE && solver_->publishMomentumVelocity()))
-            computeFaceVelocity(mesh_, state_, options_);
-        // The cumulative envelopes DO integrate over the refresh span: this
-        // sample stands for the whole window in stat_cum_volume.
-        state_.update_statistics(mesh_.tri_area, co_refresh_elapsed_, options_.num_threads);
+        // Plan S5: on the device when the backend holds the arrays and no runtime forcing overlay
+        // is active; otherwise the host path, which first pulls whatever the device holds and
+        // then hands its results back, so either side can take the next refresh.
+        const bool device_stats = solver_ && !state_.runtime_forcings.active() &&
+                                  solver_->refreshStatisticsOnDevice(dt, co_refresh_elapsed_);
+        if (!device_stats) {
+            ensureHostSurface(ISurfaceSolver::kHostSurface);
+            // dt, not the refresh span: old_volume was snapshotted at the top of
+            // THIS batch, and the flux/source rates the residual is measured
+            // against are this batch's end-of-step values.
+            computeCellContinuity(mesh_, state_, options_, dt);
+            if (!(options_.momentum == Momentum2D::FULL_SWE && solver_->publishMomentumVelocity()))
+                computeFaceVelocity(mesh_, state_, options_);
+            // The cumulative envelopes DO integrate over the refresh span: this
+            // sample stands for the whole window in stat_cum_volume.
+            state_.update_statistics(mesh_.tri_area, co_refresh_elapsed_, options_.num_threads);
+            ledgersChangedOnHost(ISurfaceSolver::kHostStats | ISurfaceSolver::kHostVelocity);
+        }
         co_refresh_elapsed_ = 0.0;
     }
 

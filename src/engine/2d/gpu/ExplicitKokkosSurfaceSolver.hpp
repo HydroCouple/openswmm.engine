@@ -192,6 +192,9 @@ public:
     /// publications; readers pull whole arrays (ensureHost) or the registered cells only.
     void registerHostCells(const std::vector<int>& cells) override;
     void ensureHostCells(unsigned fields) noexcept override;
+    /// Plan S5: the 30 s refresh on the device.
+    bool saveStateOnDevice() override;
+    bool refreshStatisticsOnDevice(double dt, double span) override;
     /**
      * @brief Write optional telemetry and retire the marcher activation flag.
      * @note If initialized, dumps performance counters and optionally overwrites the configured
@@ -494,6 +497,19 @@ private:
     std::vector<double> gather_host_;
     void markHostStale(); ///< after a publish: every surface array stale (NaN under the switch)
     void rebuildHostCells();
+    /// The 30 s refresh on the device (plan S5): the continuity residual, the cell velocity and
+    /// the statistics envelopes, with the span start, computed where the arrays live and pulled at
+    /// the report step (kHostStats, kHostVelocity, kHostSpanStart).
+    DView d_old_volume_, d_old_depth_, d_cont_err_, d_face_vx_, d_face_vy_;
+    DView d_stat_max_depth_, d_stat_max_velocity_, d_stat_max_cont_err_, d_stat_cum_volume_;
+    DView d_stat_max_head_, d_stat_min_head_, d_stat_depth_time_, d_stat_vx_time_, d_stat_vy_time_;
+    DView d_stat_time_max_depth_, d_stat_time_max_velocity_, d_stat_peak_vx_, d_stat_peak_vy_;
+    /// Per-slot geometry of the velocity least squares (computeFaceVelocity's reads): neighbor
+    /// cell, boundary edge index, length, face elevation, conveyance, outward normal and endpoint
+    /// elevations; per cell, the vertex count.
+    IView d_slot_nbr_, d_slot_bc_, d_cell_nv_;
+    DView d_slot_len_, d_slot_mz_, d_slot_conv_, d_slot_vnx_, d_slot_vny_, d_slot_zlo_, d_slot_zhi_;
+    void buildStatisticsArrays(const MeshData& mesh, const SurfaceStateData& state);
     double t_last_sync_ = 0.0;
     int cycles_since_rebuild_ = 1000;
     double last_dt_ = 0.0;
@@ -515,6 +531,12 @@ public:
     void ledgerSubcatchFold(int nblocks);
     /// Plan S4 gather: host[k] = view(index(k)) for k < n, through d_gather_.
     void gatherToHost(std::vector<double>& host, const DView& view, const IView& index, int n);
+    /// Plan S5 kernels: the continuity residual over dt, the least-squares cell velocity (LI and
+    /// DW), the momentum velocity (FULL_SWE) and the statistics envelopes over the span.
+    void statsContinuityDev(double dt);
+    void statsVelocityDev();
+    void momentumVelocityDev();
+    void statsEnvelopesDev(double span);
     /**
      * @brief Launch reconstruction of every device cell head/depth from canonical device volume.
      * @note Uses prepared triangle geometry and selected FLAT/VFR closure. Changes only device
