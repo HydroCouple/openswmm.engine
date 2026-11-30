@@ -533,17 +533,6 @@ enum TempType {
 };
 
 /*!
- * \enum TempInterpType
- * \brief How a climate file's daily extremes become hourly temperatures (#14)
- */
-enum TempInterpType {
-    /*! \brief SWMM 5 sinusoids; the night ends at the current day's minimum */
-    LEGACY_INTERP,
-    /*! \brief Three half-cosines; the night ends at the next day's minimum */
-    CONTINUOUS_INTERP
-};
-
-/*!
 * \enum WindType
 * \brief Enumeration of wind speed data type options
 */

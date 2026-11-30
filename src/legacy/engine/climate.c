@@ -196,44 +196,28 @@ static double Tmin;
  */
 static double Tmax;
 /*!
- * \var Trng
- * \brief 1/2 range of daily temperatures
- */
-static double Trng;
-/*!
- * \var Trng1
- * \brief Previous day's max - current day's min temperature
- */
-static double Trng1;
-
-/*!
  * \var TminNext
- * \brief Next day's min. temp. (deg F), CONTINUOUS interpolation
+ * \brief Next day's min. temp. (deg F)
  */
 static double TminNext;
 
 /*!
  * \var HrsrNext
- * \brief Next day's sunrise hour, CONTINUOUS interpolation
+ * \brief Next day's sunrise hour
  */
 static double HrsrNext;
 
 /*!
  * \var HrssPrev
- * \brief Previous day's hour of max. temp., CONTINUOUS interpolation
+ * \brief Previous day's hour of max. temp.
  */
 static double HrssPrev;
 
 /*!
  * \var TmaxPrev
- * \brief Previous day's max. temp. (deg F), CONTINUOUS interpolation
+ * \brief Previous day's max. temp. (deg F)
  */
 static double TmaxPrev;
-/*!
- * \var Tave
- * \brief Average daily temperature (deg F)
- */
-static double Tave;
 /*!
  * \var Hrsr
  * \brief Time of min. temp. (hrs)
@@ -244,21 +228,6 @@ static double Hrsr;
  * \brief Time of max. temp. (hrs)
  */
 static double Hrss;
-/*!
- * \var Hrday
- * \brief Avg. of min/max temp times
- */
-static double Hrday;
-/*!
- * \var Dhrdy
- * \brief Hrs. between min. & max. temp. times
- */
-static double Dhrdy;
-/*!
- * \var Dydif
- * \brief Hrs. between max. & min. temp. times
- */
-static double Dydif;
 /*!
  * \var LastDay
  * \brief Date of last day with temp. data
@@ -684,17 +653,6 @@ int climate_readParams(char* tok[], int ntoks) {
                 return error_setInpError(ERR_NUMBER, tok[j + 2]);
             Snow.adc[i][j] = y;
         }
-        break;
-
-    case 5: // Hourly interpolation of daily max/min temperatures (#14)
-        if (ntoks < 2)
-            return error_setInpError(ERR_ITEMS, "");
-        if (match(tok[1], w_LEGACY))
-            Temp.interp = LEGACY_INTERP;
-        else if (match(tok[1], w_CONTINUOUS))
-            Temp.interp = CONTINUOUS_INTERP;
-        else
-            return error_setInpError(ERR_KEYWORD, tok[1]);
         break;
     }
     return 0;
@@ -1142,16 +1100,14 @@ void updateFileValues(DateTime theDate) {
 
 /*
  * @see Declaration contract for setFileTminNext().
- * \note local function. Finds the next day's min. temp. in the file for
- *       CONTINUOUS interpolation, reading the following month ahead when the
- *       current day is the last of its month (#14).
+ * \note local function. Finds the next day's min. temp. in the file, which
+ *       the night's temperature runs to, reading the following month ahead
+ *       when the current day is the last of its month (#14).
  */
 void setFileTminNext() {
     int y, m;
 
     FileTminNext = MISSING;
-    if (Temp.interp != CONTINUOUS_INTERP)
-        return;
     if (FileDay < FileLastDay) {
         FileTminNext = FileData[TMIN][FileDay + 1];
         return;
@@ -1203,16 +1159,14 @@ void setTemp(DateTime theDate) {
             hrssPrev = Hrss;
             TmaxPrev = hadDay ? Temp.tmax : Tmax;
             updateTempTimes(day);
-            if (Temp.interp == CONTINUOUS_INTERP) {
-                // --- the night runs to the next day's min. at its sunrise;
-                //     with no record for tomorrow it ends at today's min.
-                HrssPrev = hadDay ? hrssPrev : Hrss;
-                HrsrNext = getSunriseHour(day + 1);
-                if (FileTminNext == MISSING)
-                    TminNext = Tmin;
-                else
-                    TminNext = FileTminNext + Adjust.temp[datetime_monthOfYear(theDay + 1.0) - 1];
-            }
+            // --- the night runs to the next day's min. at its sunrise;
+            //     with no record for tomorrow it ends at today's min.
+            HrssPrev = hadDay ? hrssPrev : Hrss;
+            HrsrNext = getSunriseHour(day + 1);
+            if (FileTminNext == MISSING)
+                TminNext = Tmin;
+            else
+                TminNext = FileTminNext + Adjust.temp[datetime_monthOfYear(theDay + 1.0) - 1];
             if (Evap.type == TEMPERATURE_EVAP) {
                 updateTempMoveAve(Tmin, Tmax);
                 FileValue[EVAP] = getTempEvap(day, Tma.tAve, Tma.tRng);
@@ -1230,17 +1184,10 @@ void setTemp(DateTime theDate) {
     }
 
     // --- for min/max daily temps. from climate file,
-    //     compute hourly temp. by sinusoidal interp.
+    //     interpolate the hourly temp. between the daily extremes
     if (Temp.dataSource == FILE_TEMP) {
         hour = (theDate - theDay) * 24.0;
-        if (Temp.interp == CONTINUOUS_INTERP)
-            Temp.ta = getContinuousTemp(hour);
-        else if (hour < Hrsr)
-            Temp.ta = Tmin + Trng1 / 2.0 * sin(PI / Dydif * (Hrsr - hour));
-        else if (hour >= Hrsr && hour <= Hrss)
-            Temp.ta = Tave + Trng * sin(PI / Dhrdy * (Hrday - hour));
-        else
-            Temp.ta = Tmax - Trng * sin(PI / Dydif * (hour - Hrss));
+        Temp.ta = getContinuousTemp(hour);
     }
 
     // --- for user-supplied temperature time series,
@@ -1368,15 +1315,6 @@ void updateTempTimes(int day) {
     hrang = 3.8197 * arg;
     Hrsr = 12.0 - hrang + Temp.dtlong;
     Hrss = 12.0 + hrang + Temp.dtlong - 3.0;
-    Dhrdy = Hrsr - Hrss;
-    Dydif = 24.0 + Hrsr - Hrss;
-    Hrday = (Hrsr + Hrss) / 2.0;
-    Tave = (Tmin + Tmax) / 2.0;
-    Trng = (Tmax - Tmin) / 2.0;
-    if (Temp.tmax == MISSING)
-        Trng1 = Tmax - Tmin;
-    else
-        Trng1 = Temp.tmax - Tmin;
     Temp.tmax = Tmax;
 }
 
@@ -1402,13 +1340,14 @@ double getSunriseHour(int day) {
 
 /*
  * @see Declaration contract for getContinuousTemp().
- * \note local function. CONTINUOUS interpolation (#14, EPA SWMM #187): the
- *       hydrology manual's three periods, each a half-cosine between the
- *       bracketing extremes, so the curve is continuous across midnight:
- *       previous day's max. at its hour -> today's min. at sunrise -> today's
- *       max. -> the next day's min. at its sunrise. The legacy sinusoids end
- *       the night at today's min. and restart at midnight from the next
- *       day's, a step of up to 20 deg F between consecutive winter days.
+ * \note local function. Hourly temperature from the daily extremes (#14,
+ *       EPA SWMM #187): the hydrology manual's three periods, each a
+ *       half-cosine between the bracketing extremes, so the curve is
+ *       continuous across midnight: previous day's max. at its hour ->
+ *       today's min. at sunrise -> today's max. -> the next day's min. at its
+ *       sunrise. The SWMM 5 sinusoids ended the night at today's min. and
+ *       restarted at midnight from the next day's, a step of up to 20 deg F
+ *       between consecutive winter days.
  */
 double getContinuousTemp(double hour) {
     double from, to, x, span;

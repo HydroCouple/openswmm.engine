@@ -168,26 +168,22 @@ struct ClimateState {
     int humidity_ts_index = -1;  ///< Humidity / dew-point timeseries table index
     int recovery_pat_index = -1; ///< Recovery pattern index in ctx.patterns
 
-    // Sub-daily sinusoidal temperature interpolation (Gap #9)
-    // Valid only when temperature comes from a daily min/max source.
-    // @see Legacy: setTemp() / updateTempTimes() in climate.c
+    // Sub-daily temperature from a daily min/max source (Gap #9, #14): the
+    // previous day's maximum at its hour -> this minimum at sunrise -> this
+    // maximum -> the next day's minimum at its sunrise, a half-cosine between
+    // each pair, so the curve is continuous across midnight.
+    // @see Legacy: setTemp() / updateTempTimes() / getContinuousTemp() in climate.c
     double tmin_daily = 0.0; ///< Current day's minimum temperature (deg F)
     double tmax_daily = 0.0; ///< Current day's maximum temperature (deg F)
     double prev_tmax = 0.0;  ///< Previous day's maximum temperature (deg F)
     double hrsr = 6.0;       ///< Sunrise hour (time of min temp), 0-24
     double hrss = 15.0;      ///< Sunset-3 hour (time of max temp), 0-24
-    double hrday = 10.5;     ///< Mid-hour between hrsr and hrss
-    double dhrdy = -9.0;     ///< hrsr - hrss (negative)
-    double dydif = 15.0;     ///< 24 + hrsr - hrss (hours from max to next min)
-    double dtlong = 0.0;     ///< Longitude correction (hrs); 0 = solar time
-    bool has_minmax = false; ///< True when tmin_daily/tmax_daily are valid
-    int last_temp_doy = -1;  ///< Day-of-year when hrsr/hrss were last computed
-    // [TEMPERATURE] INTERPOLATION (#14): 0 = LEGACY, 1 = CONTINUOUS, which runs the
-    // night from this day's maximum to the next day's minimum at its sunrise.
-    int temp_interp = 0;     ///< 0 = LEGACY sinusoids, 1 = CONTINUOUS half-cosines
     double prev_hrss = 15.0; ///< Previous day's hour of maximum temperature
     double next_tmin = 0.0;  ///< Next day's minimum temperature (deg F)
     double next_hrsr = 6.0;  ///< Next day's sunrise hour
+    double dtlong = 0.0;     ///< Longitude correction (hrs); 0 = solar time
+    bool has_minmax = false; ///< True when tmin_daily/tmax_daily are valid
+    int last_temp_doy = -1;  ///< Day-of-year when hrsr/hrss were last computed
 };
 
 // ============================================================================
@@ -224,7 +220,7 @@ void updateDailyClimate(ClimateState& state, int day_of_year, int month);
 
 /** @brief Derive daily sinusoidal temperature timing from latitude and season.
  * @param[in,out] state Finite latitude degrees north and dtlong hour correction;
- * writes hrsr, hrss, hrday, dhrdy and dydif. Does not update temperature, has_minmax,
+ * writes hrsr and hrss. Does not update temperature, has_minmax,
  * last_temp_doy or any simulation date; caller manages those markers.
  * @param doy Ordinal [1,366], not validated.
  * Polar night uses noon/noon, midnight sun uses zero/24; ordinary maxima use sunset
@@ -238,14 +234,28 @@ void updateTempTimes(ClimateState& state, int doy);
  * @return Hour in [0,24] (12 for a polar night, 0 for a midnight sun). */
 double sunriseHour(const ClimateState& state, int doy);
 
-/** @brief Evaluate the three-segment native diurnal temperature curve.
- * @param state Borrowed finite daily min/max/previous-max temperatures in F and
- * consistent timing from updateTempTimes(). has_minmax is not checked here.
- * @param hour Finite local clock hour, normally [0,24]; not normalized/clamped.
- * @return Fahrenheit from the pre-sunrise, daytime or post-maximum sinusoid.
- * Near-zero timing denominators use +1/-1-hour fallbacks. No finite-input checks,
- * clamping to min/max, calendar lookup or state mutation occurs. */
+/** @brief Evaluate the three-segment diurnal temperature curve.
+ * @param state Borrowed finite daily min/max, previous-max and next-min temperatures in
+ * F, the timing from updateTempTimes() and prev_hrss/next_hrsr. has_minmax is not
+ * checked here.
+ * @param hour Finite local clock hour, normally [0,24]; hour 24 continues the night onto
+ * the next day's curve, so consecutive days meet without a step; not normalized/clamped.
+ * @return Fahrenheit from the half-cosine joining the two extremes that bracket the hour:
+ * prev_tmax at prev_hrss -> tmin at hrsr -> tmax at hrss -> next_tmin at next_hrsr + 24.
+ * A segment of zero length returns its end value. No finite-input checks, calendar
+ * lookup or state mutation occurs; the value never leaves the range of the two extremes
+ * it joins. (#14, EPA SWMM #187: the SWMM 5 sinusoids ended the night at this day's
+ * minimum and restarted at midnight from the next day's.) */
 double getSubdailyTemp(const ClimateState& state, double hour);
+
+/** @brief Mean of getSubdailyTemp() over the hours [a,b] of one day, in closed form.
+ * @param state As for getSubdailyTemp(); all temperatures in the same units.
+ * @param a Start local hour in [0,24].
+ * @param b End local hour with a<b<=24.
+ * @return Mean in the state's temperature units: each half-cosine segment integrates
+ * exactly over its overlap with [a,b]. Input validity, interval length and finite output
+ * are not checked. (Defined with the UEB snow forcing, its only engine caller.) */
+double meanDailyTemperature(const ClimateState& state, double a, double b);
 
 /** @brief Bound one scalar evaporation rate by each ponded-water supply rate.
  * @param evap_rate Finite potential ft/s, normally nonnegative; no floor at zero.

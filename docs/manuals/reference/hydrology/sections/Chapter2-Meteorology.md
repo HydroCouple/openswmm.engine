@@ -865,18 +865,19 @@ between the maximum of the previous day and the minimum of the present,
 2) between the minimum and maximum of the present, and 3) between the
 maximum of the present and minimum of the following day.
 
-Two schemes are available through the `INTERPOLATION` line of the
-`[TEMPERATURE]` section. The default, `LEGACY`, is the SWMM 5 scheme,
-which the SWMM 4 code before it also used: the night-time sinusoid after
-the maximum decays toward the *current* day's minimum and does not use
-the following day at all, while the pre-sunrise sinusoid rises from the
-*following* day's minimum. The two sinusoids therefore meet at midnight
-only when consecutive days have the same minimum; on a cold front the
-temperature can step by 20 °F at midnight. `CONTINUOUS` applies the three
-periods as described above, each as a half-cosine between the two
-extremes it joins, so the temperature is continuous across midnight and
-never leaves the range of those extremes. It requires the following
-day's minimum, which the engine reads one day ahead in the climate file.
+Each of the three periods is a half-cosine between the two extremes it
+joins: the previous day's maximum at its hour, the present minimum at
+sunrise, the present maximum three hours before sunset, and the
+following day's minimum at its sunrise. The temperature is therefore
+continuous across midnight and never leaves the range of the extremes
+it joins. The following day's minimum is read one day ahead in the
+climate file; on the file's last day the night ends at that day's own
+minimum. SWMM 5 (and the SWMM 4 code before it) did not implement the
+third period as described: its night-time sinusoid after the maximum
+decayed toward the *current* day's minimum while the pre-sunrise
+sinusoid rose from the *following* day's minimum, so the two met at
+midnight only when consecutive days had the same minimum and a cold
+front arrived as a step of up to 20 °F in one time step.
 
 ![](hydrology/media/media/hydrology-image4.png "ii_01")
 <p><span id="_Toc426447667"

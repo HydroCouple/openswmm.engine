@@ -3331,7 +3331,8 @@ void SWMMEngine::stepRunoff(double dt_routing) {
                     (9. / 5.) * ctx_.climate_state.temperature_src + constants::F_AT_0C;
             ctx_.climate_state.temperature_src += ctx_.climate_state.adjust_temp[mon];
         } else if (ctx_.options.temp_source == 2 && climate_file_.isOpen()) {
-            // Temperature from climate file (Gap #9: sub-daily sinusoidal interp)
+            // Temperature from climate file (Gap #9: sub-daily interpolation of
+            // the daily extremes, #14)
             climate::DailyClimateRecord rec;
             if (climate_file_.getRecord(abs_time, rec)) {
                 // legacy updateFileValues (climate.c:1127-1132) keeps EACH
@@ -3360,22 +3361,19 @@ void SWMMEngine::stepRunoff(double dt_routing) {
                         cs.has_minmax = true;
                         cs.last_temp_doy = doy;
                         climate::updateTempTimes(cs, doy);
-                        cs.temp_interp = ctx_.options.temp_interp;
-                        if (cs.temp_interp == 1) {
-                            // CONTINUOUS (#14): the night runs from this day's
-                            // maximum to the NEXT day's minimum at its sunrise,
-                            // the morning from the previous day's maximum at its
-                            // hour. Without a record for tomorrow the night ends
-                            // at this day's minimum, as the legacy sinusoid does.
-                            cs.prev_hrss = had_day ? prev_hrss : cs.hrss;
-                            cs.next_hrsr = climate::sunriseHour(cs, doy + 1);
-                            cs.next_tmin = tmin;
-                            climate::DailyClimateRecord next;
-                            if (climate_file_.getNextDayRecord(abs_time, next) &&
-                                !std::isnan(next.tmin)) {
-                                const int mon_next = datetime::monthOfYear(abs_time + 1.0) - 1;
-                                cs.next_tmin = next.tmin + cs.adjust_temp[mon_next];
-                            }
+                        // #14: the night runs from this day's maximum to the
+                        // NEXT day's minimum at its sunrise, the morning from
+                        // the previous day's maximum at its hour. Without a
+                        // record for tomorrow the night ends at this day's
+                        // minimum.
+                        cs.prev_hrss = had_day ? prev_hrss : cs.hrss;
+                        cs.next_hrsr = climate::sunriseHour(cs, doy + 1);
+                        cs.next_tmin = tmin;
+                        climate::DailyClimateRecord next;
+                        if (climate_file_.getNextDayRecord(abs_time, next) &&
+                            !std::isnan(next.tmin)) {
+                            const int mon_next = datetime::monthOfYear(abs_time + 1.0) - 1;
+                            cs.next_tmin = next.tmin + cs.adjust_temp[mon_next];
                         }
                     } else {
                         // Same day: refresh min/max (unchanged; tmax may update).
@@ -3383,7 +3381,7 @@ void SWMMEngine::stepRunoff(double dt_routing) {
                         ctx_.climate_state.tmax_daily = tmax;
                     }
 
-                    // Sub-daily sinusoidal interpolation (Gap #9).
+                    // Sub-daily interpolation (Gap #9, #14).
                     // hour = fractional part of OADate × 24.
                     double hour = (abs_time - std::floor(abs_time)) * 24.0;
                     ctx_.climate_state.temperature_src =

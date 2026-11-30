@@ -982,7 +982,6 @@ void setDefaults() {
     Temp.elev = 0.0;
     Temp.anglat = 40.0;
     Temp.dtlong = 0.0;
-    Temp.interp = LEGACY_INTERP;
     Temp.tmax = MISSING;
 
     // Wind speed data

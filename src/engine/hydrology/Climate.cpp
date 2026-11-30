@@ -212,9 +212,6 @@ void updateTempTimes(ClimateState& state, int doy) {
 
     state.hrsr = hrsr;
     state.hrss = hrss;
-    state.hrday = (hrsr + hrss) / 2.0;
-    state.dhrdy = hrsr - hrss;        // negative (~-9 to -12)
-    state.dydif = 24.0 + hrsr - hrss; // sunset-to-next-sunrise span
 }
 
 double sunriseHour(const ClimateState& state, int doy) {
@@ -228,55 +225,27 @@ double sunriseHour(const ClimateState& state, int doy) {
 }
 
 double getSubdailyTemp(const ClimateState& state, double hour) {
-    double tmin = state.tmin_daily;
-    double tmax = state.tmax_daily;
-    if (state.temp_interp == 1) {
-        // CONTINUOUS (#14, EPA SWMM #187): the hydrology manual's three periods,
-        // each a half-cosine between the bracketing extremes, so the curve is
-        // continuous across midnight: previous day's maximum at its hour ->
-        // this minimum at sunrise -> this maximum -> the NEXT day's minimum at
-        // its sunrise. The legacy sinusoids below end the night at THIS day's
-        // minimum and restart at midnight from the next day's, a step of up
-        // to 20 F between consecutive winter days.
-        auto half_cosine = [](double from, double to, double x, double span) {
-            if (span <= 1e-10)
-                return to;
-            return from + (to - from) * (1.0 - std::cos(PI * x / span)) * 0.5;
-        };
-        if (hour < state.hrsr)
-            return half_cosine(state.prev_tmax, tmin, hour + 24.0 - state.prev_hrss,
-                               24.0 + state.hrsr - state.prev_hrss);
-        if (hour <= state.hrss)
-            return half_cosine(tmin, tmax, hour - state.hrsr, state.hrss - state.hrsr);
-        return half_cosine(tmax, state.next_tmin, hour - state.hrss,
-                           24.0 + state.next_hrsr - state.hrss);
-    }
-    double tave = (tmin + tmax) / 2.0;
-    double trng = (tmax - tmin) / 2.0;
-    // Trng1: overnight range using previous day's max → current min
-    double trng1 = state.prev_tmax - tmin;
-
-    double hrsr = state.hrsr;
-    double hrss = state.hrss;
-    double hrday = state.hrday;
-    double dhrdy = state.dhrdy; // negative
-    double dydif = state.dydif;
-
-    double ta;
-    if (hour < hrsr) {
-        // Zone 1: before sunrise — sinusoidal rise toward tmin
-        double denom = (std::fabs(dydif) > 1e-10) ? dydif : 1.0;
-        ta = tmin + (trng1 / 2.0) * std::sin(PI / denom * (hrsr - hour));
-    } else if (hour <= hrss) {
-        // Zone 2: sunrise to sunset-3 — sinusoid peaking at tmax (at hrss)
-        double denom = (std::fabs(dhrdy) > 1e-10) ? dhrdy : -1.0;
-        ta = tave + trng * std::sin(PI / denom * (hrday - hour));
-    } else {
-        // Zone 3: after sunset-3 — sinusoidal decay from tmax toward next sunrise
-        double denom = (std::fabs(dydif) > 1e-10) ? dydif : 1.0;
-        ta = tmax - trng * std::sin(PI / denom * (hour - hrss));
-    }
-    return ta;
+    // #14 (EPA SWMM #187): the hydrology manual's three periods, each a
+    // half-cosine between the bracketing extremes, so the curve is continuous
+    // across midnight: previous day's maximum at its hour -> this minimum at
+    // sunrise -> this maximum -> the NEXT day's minimum at its sunrise. The
+    // SWMM 5 sinusoids ended the night at THIS day's minimum and restarted at
+    // midnight from the next day's, a step of up to 20 F between consecutive
+    // winter days. Legacy getContinuousTemp() is the same curve.
+    const double tmin = state.tmin_daily;
+    const double tmax = state.tmax_daily;
+    auto half_cosine = [](double from, double to, double x, double span) {
+        if (span <= 1e-10)
+            return to;
+        return from + (to - from) * (1.0 - std::cos(PI * x / span)) * 0.5;
+    };
+    if (hour < state.hrsr)
+        return half_cosine(state.prev_tmax, tmin, hour + 24.0 - state.prev_hrss,
+                           24.0 + state.hrsr - state.prev_hrss);
+    if (hour <= state.hrss)
+        return half_cosine(tmin, tmax, hour - state.hrsr, state.hrss - state.hrsr);
+    return half_cosine(tmax, state.next_tmin, hour - state.hrss,
+                       24.0 + state.next_hrsr - state.hrss);
 }
 
 } // namespace climate

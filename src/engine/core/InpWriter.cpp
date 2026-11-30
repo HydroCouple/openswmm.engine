@@ -2392,9 +2392,6 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                     std::fprintf(f, " %s", kUnitsWords[opts.temp_units]);
                 }
                 std::fprintf(f, "\n");
-                // EPA SWMM 5 does not know the keyword; openswmm-legacy does.
-                if (!swmm5 && opts.temp_interp == 1)
-                    std::fprintf(f, "INTERPOLATION CONTINUOUS\n");
             }
 
             if (opts.wind_type == 0) {

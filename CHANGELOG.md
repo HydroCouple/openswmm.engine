@@ -62,15 +62,19 @@ retroactive.
   rate within the remaining storage. Results change only for catchments that stay ponded without rain long
   enough to reach the drying time. Gates `CurveNumInterEvent.*` and `test_legacy_solver_cn_interevent`.
   (#7, EPA SWMM #206)
-- **`[TEMPERATURE] INTERPOLATION LEGACY | CONTINUOUS` chooses how a climate file's daily extremes become
-  hourly temperatures.** The SWMM 5 sinusoids end each night at the current day's minimum and restart at
-  midnight from the next day's, so consecutive days with different minima meet with a step: Lawrence MA's
-  3 February 2023 (minimum -10 F after a day at 22 F) dropped 19.6 F in one 15-minute step, in legacy, EPA
-  SWMM 5.2.4 and OpenSWMM 6.0 alike. CONTINUOUS follows the Hydrology Reference's three periods, each a
-  half-cosine between the extremes it joins, the night ending at the next day's minimum at its sunrise, so the
-  temperature is continuous across midnight and stays between the extremes; the climate file is read one day
-  ahead for it. LEGACY stays the default and is bit-identical, in openswmm-legacy 5.3.0 and 6.0 alike. Gates
-  `TempInterpolation.*` and `test_legacy_solver_temp_interpolation`. (#14, EPA SWMM #187)
+- **Results change for every model that takes its temperature from a climate file: the daily extremes
+  now become sub-daily temperatures without a step at midnight.** The SWMM 5 sinusoids end each night at
+  the current day's minimum and restart at midnight from the next day's, so consecutive days with different
+  minima meet with a step: Lawrence MA's 3 February 2023 (minimum -10 F after a day at 22 F) dropped 19.6 F
+  in one 15-minute step, in legacy, EPA SWMM 5.2.4 and OpenSWMM 6.0 alike. Both engines now follow the
+  Hydrology Reference's three periods, each a half-cosine between the extremes it joins, the night ending at
+  the next day's minimum at its sunrise, so the temperature is continuous across midnight and stays between
+  the extremes; the climate file is read one day ahead for it, in openswmm-legacy 5.3.0 and 6.0 alike, and
+  the UEB snow forcing and the evaporation preview integrate and sample the same curve. The SWMM 5 scheme is
+  not kept as an option: the `INTERPOLATION LEGACY | CONTINUOUS` row of swmm6_rel 29a5ccee (never released)
+  is gone and reads as an unknown keyword (ERROR 205). Temperatures from a time series are unchanged. Gates
+  `ClimateFileTemperature.*`, `SubdailyTemp9.ConsecutiveDaysMeetAtMidnight` and
+  `test_legacy_solver_temp_interpolation`, which pin the same values in both engines. (#14, EPA SWMM #187)
 - **Results change for every 2D model, in the last bits: the 2D surface, its quality and its heat use the portable math.** Manning's cube root on every surface face (FULL_SWE, local inertial and diffusive kernels, the flux calculator, the Kokkos plugin, the cell closure and the pond model) and `hypot` for cell speeds, wall distances, edge, link and section lengths and groundwater dispersion now call a portable `cbrt` and `hypot` (`src/engine/math/PortableMathKernels.hpp`, adapted from musl: plain IEEE arithmetic and the correctly rounded `sqrt`, no fused multiply-add, header-inline so the CPU marcher, the Kokkos OpenMP plugin and the Metal worker's double CPU control share them; the Metal window's single-precision kernels keep their own `float` math) in every build. The 2D surface quality's buildup and washoff (`pow`, `exp`, `log`), the mesh and porous heat (`expm1`, `exp`, `log`) and the surface decay (`exp`) follow `OPENSWMM_PORTABLE_2D_MATH` like the subsurface; the mixing-length `pow(x, 2)` is now a product. Against Apple's libm the two new functions differ in the last bit on 11–13 % of arguments, and such differences moved a stiff 2D deck's outflow by percent between libms (2026-10-11). `test_engine_portable_math` checks `cbrt` and `hypot` within 1 ulp of a 60-digit reference and pins a cross-platform hash; `Aquifer2D.TwoDimensionalOnlyRunIsOneResultOnEveryPlatform` pins the final state of a 2D-only rain-on-slope run over a Russo aquifer, under both closures, which every CI platform must reproduce. A model coupled to the 1D network still inherits the system libm through the 1D side (legacy parity), and the setup trigonometry (rotation, Coriolis latitude) and the reported slope and aspect remain the system's. 1D results are unchanged (parity corpus 30/30).
 - **Storage exfiltration keeps its widest bank area above the point where a storage curve stops widening.**
   Legacy took the bank area as `MIN(area, bankMaxArea) - btmArea`, where `bankMaxArea` is the area at the top of

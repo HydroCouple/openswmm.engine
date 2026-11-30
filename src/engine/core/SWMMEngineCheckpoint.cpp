@@ -842,9 +842,9 @@ CheckpointInspection::Reports inspectReports(std::string bytes, bool mesh,
     X(prev_tmax)                                                                                   \
     X(hrsr)                                                                                        \
     X(hrss)                                                                                        \
-    X(hrday)                                                                                       \
-    X(dhrdy)                                                                                       \
-    X(dydif)                                                                                       \
+    X(prev_hrss)                                                                                   \
+    X(next_tmin)                                                                                   \
+    X(next_hrsr)                                                                                   \
     X(dtlong)                                                                                      \
     X(has_minmax)                                                                                  \
     X(last_temp_doy)
