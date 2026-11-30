@@ -28,9 +28,11 @@
 //   returned.
 // - The settles the plugin runs at K = 1 move nothing (inventory 5.6) and are not run; the tier
 //   pull-down does nothing at K = 1 and is not run either.
-// The kernels take the window's pointers by value (a trivially copyable struct well under
-// Kokkos' 1,800 B functor limit) and run on an in-order queue with AdaptiveCpp's coarse-grained
-// events.
+// Each kernel takes one pointer to the window's struct, which lives in shared memory
+// (FaceWorker.cpp): AdaptiveCpp expands a struct passed by value into one kernel argument per
+// field, and on Metal more than six arguments cost an argument encoder and an argument buffer on
+// every launch (P3.6: about 100 us of CPU each). The kernels run on an in-order queue with
+// AdaptiveCpp's coarse-grained events.
 #pragma once
 #include <Kokkos_Core.hpp>
 #include <cstdint>
@@ -206,10 +208,12 @@ template <class Body> void single(const Space& sp, const char* name, const Body&
 }
 
 /// One iteration of the plugin's window loop: the rebuild or the dt0 refresh, then at most one
-/// step (faces, cells, boundary runs, exchange), or the window's end.
-inline void iterate(const Space& sp, const Window& w) {
+/// step (faces, cells, boundary runs, exchange), or the window's end. wp points to the window in
+/// shared memory; the host reads only its sizes.
+inline void iterate(const Space& sp, const Window* wp) {
     single(
         sp, "window_begin", KOKKOS_LAMBDA() {
+            const Window& w = *wp;
             WindowControl& c = *w.c;
             c.rebuild = c.refresh = c.lazy = c.step = 0;
             if (c.phase == finished)
@@ -260,7 +264,8 @@ inline void iterate(const Space& sp, const Window& w) {
             c.bad_pending = w.nc;
         });
     cells(
-        sp, "window_lazy", w.nc, KOKKOS_LAMBDA(int i) {
+        sp, "window_lazy", wp->nc, KOKKOS_LAMBDA(int i) {
+            const Window& w = *wp;
             const WindowControl& c = *w.c;
             if (!c.lazy || w.active[i])
                 return;
@@ -273,7 +278,8 @@ inline void iterate(const Space& sp, const Window& w) {
             close(w, i);
         });
     cells(
-        sp, "window_seed", w.nc, KOKKOS_LAMBDA(int i) {
+        sp, "window_seed", wp->nc, KOKKOS_LAMBDA(int i) {
+            const Window& w = *wp;
             WindowControl& c = *w.c;
             if (!c.rebuild)
                 return;
@@ -284,7 +290,8 @@ inline void iterate(const Space& sp, const Window& w) {
                 Kokkos::atomic_add(&c.n_seed, 1);
         });
     cells(
-        sp, "window_halo", w.nc, KOKKOS_LAMBDA(int i) {
+        sp, "window_halo", wp->nc, KOKKOS_LAMBDA(int i) {
+            const Window& w = *wp;
             if (!w.c->rebuild)
                 return;
             int on = w.seed[i];
@@ -297,7 +304,8 @@ inline void iterate(const Space& sp, const Window& w) {
     for (int ring = 1; ring < kFrontHaloRings; ++ring) {
         const bool to_seed = ring % 2 == 1;
         cells(
-            sp, "window_ring", w.nc, KOKKOS_LAMBDA(int i) {
+            sp, "window_ring", wp->nc, KOKKOS_LAMBDA(int i) {
+                const Window& w = *wp;
                 const WindowControl& c = *w.c;
                 if (!c.rebuild || !w.front || c.n_seed == 0 || c.n_seed == w.nc)
                     return;
@@ -310,7 +318,8 @@ inline void iterate(const Space& sp, const Window& w) {
             });
     }
     cells(
-        sp, "window_frontier", w.nc, KOKKOS_LAMBDA(int i) {
+        sp, "window_frontier", wp->nc, KOKKOS_LAMBDA(int i) {
+            const Window& w = *wp;
             if (!w.c->rebuild || !w.front)
                 return;
             int f = 0;
@@ -320,7 +329,8 @@ inline void iterate(const Space& sp, const Window& w) {
             w.frontier[i] = f;
         });
     cells(
-        sp, "window_face_mask", w.nf, KOKKOS_LAMBDA(int e) {
+        sp, "window_face_mask", wp->nf, KOKKOS_LAMBDA(int e) {
+            const Window& w = *wp;
             WindowControl& c = *w.c;
             if (!c.rebuild)
                 return;
@@ -330,7 +340,8 @@ inline void iterate(const Space& sp, const Window& w) {
                 w.q[e] = 0.0f;
         });
     cells(
-        sp, "window_cfl", w.nc, KOKKOS_LAMBDA(int i) {
+        sp, "window_cfl", wp->nc, KOKKOS_LAMBDA(int i) {
+            const Window& w = *wp;
             WindowControl& c = *w.c;
             if (!w.active[i])
                 return;
@@ -360,6 +371,7 @@ inline void iterate(const Space& sp, const Window& w) {
         });
     single(
         sp, "window_decide", KOKKOS_LAMBDA() {
+            const Window& w = *wp;
             WindowControl& c = *w.c;
             if (c.rebuild) {
                 const float mn = bitsFloat(c.dt_bits);
@@ -435,7 +447,8 @@ inline void iterate(const Space& sp, const Window& w) {
             }
         });
     cells(
-        sp, "window_faces", w.nf, KOKKOS_LAMBDA(int e) {
+        sp, "window_faces", wp->nf, KOKKOS_LAMBDA(int e) {
+            const Window& w = *wp;
             const WindowControl& c = *w.c;
             const int a = w.cl[e], b = w.cr[e];
             if (!c.step || !w.active[a] || !w.active[b])
@@ -476,7 +489,8 @@ inline void iterate(const Space& sp, const Window& w) {
             w.fmyR[e] += (fmy + cRy) * xdt;
         });
     cells(
-        sp, "window_cells", w.nc, KOKKOS_LAMBDA(int i) {
+        sp, "window_cells", wp->nc, KOKKOS_LAMBDA(int i) {
+            const Window& w = *wp;
             WindowControl& c = *w.c;
             if (!c.step || !w.active[i])
                 return;
@@ -539,7 +553,8 @@ inline void iterate(const Space& sp, const Window& w) {
                 Kokkos::atomic_max(&c.front_breach, 1);
         });
     cells(
-        sp, "window_bc", w.nruns, KOKKOS_LAMBDA(int run) {
+        sp, "window_bc", wp->nruns, KOKKOS_LAMBDA(int run) {
+            const Window& w = *wp;
             const WindowControl& c = *w.c;
             if (!c.step)
                 return;
@@ -594,7 +609,8 @@ inline void iterate(const Space& sp, const Window& w) {
             }
         });
     cells(
-        sp, "window_exchange", w.ngroups, KOKKOS_LAMBDA(int group) {
+        sp, "window_exchange", wp->ngroups, KOKKOS_LAMBDA(int group) {
+            const Window& w = *wp;
             const WindowControl& c = *w.c;
             if (!c.step)
                 return;

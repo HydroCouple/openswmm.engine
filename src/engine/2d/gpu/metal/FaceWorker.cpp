@@ -180,6 +180,10 @@ class WindowServer {
     std::vector<Words> own_ = std::vector<Words>(own_count);
     Kokkos::View<window::WindowControl, Shared> control_{
         Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("window_control"))};
+    // The window's pointers and sizes; every kernel reads them through one pointer to here
+    // (SurfaceWindow.hpp).
+    Kokkos::View<window::Window, Shared> window_{
+        Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("window"))};
     // Iterations per batch (run): adapted to about kBatchSeconds of device work.
     static constexpr double kBatchSeconds = 0.05;
     static constexpr std::int64_t kMinBatch = 8, kMaxBatch = 1024;
@@ -465,10 +469,12 @@ class WindowServer {
     WindowResult run(const WindowRequest& request) {
         for (std::uint32_t k = own_drawn; k < own_count; ++k)
             zero(own_[k]);
-        const window::Window w = bind();
+        *window_.data() = bind(); // the device is idle: serve() fenced before the upload
+        const window::Window* wp = window_.data();
         // The closure's depth of the uploaded volume (V/A under both closures).
         Kokkos::parallel_for(
-            "window_start", Kokkos::RangePolicy<Space>(space_, 0, w.nc), KOKKOS_LAMBDA(int i) {
+            "window_start", Kokkos::RangePolicy<Space>(space_, 0, wp->nc), KOKKOS_LAMBDA(int i) {
+                const window::Window& w = *wp;
                 const float v = w.vol[i] > 0.0f ? w.vol[i] : 0.0f;
                 w.h[i] = w.area[i] > 1.0e-30f ? v / w.area[i] : 0.0f;
             });
@@ -496,7 +502,7 @@ class WindowServer {
             batch = std::clamp<std::int64_t>(batch, 2, max_batch_);
             const auto start = std::chrono::steady_clock::now();
             for (std::int64_t k = 0; k < batch; ++k)
-                window::iterate(space_, w);
+                window::iterate(space_, wp);
             iterations_ += static_cast<std::uint64_t>(batch);
             space_.fence();
             c = *control_.data();
