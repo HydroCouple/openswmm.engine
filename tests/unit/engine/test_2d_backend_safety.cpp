@@ -464,6 +464,9 @@ TEST(BackendSafety, ConcurrentRealPluginModelsRetainSeparateState) {
                 solver->initialize(mesh, state, options);
                 for (int i = 0; i < 10; ++i)
                     solver->advance(i * .01, (i + 1) * .01);
+                // The plugin keeps the surface arrays on the device until a reader asks (plan
+                // S4): a direct caller pulls them itself before reading the state.
+                solver->ensureHost(ISurfaceSolver::kHostAll);
                 if (state.volume[0] < 0 || state.volume[1] <= 0)
                     throw std::runtime_error("invalid closed-basin redistribution");
                 const double error = std::abs(state.volume[0] + state.volume[1] - .1 * (run + 1));
