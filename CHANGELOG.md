@@ -23,6 +23,17 @@ retroactive.
 
 ## [Unreleased]
 
+- **The Curve Number inter-event clock runs through ponded periods without rain.** SWMM 5 advanced the
+  inter-event time only when no water was ponded; while a pond infiltrated at the last rainfall rate the clock
+  stood still. A catchment whose storage filled during a storm and whose depression storage then stayed ponded
+  (no evaporation) never began a new event, and at the next storm its potential cumulative infiltration was
+  already below the actual one, so it infiltrated nothing at all: in the reporter's model the CN 87 catchment
+  infiltrated nothing in a second day-long storm a week after the first, while its CN 86 twin infiltrated
+  normally. The clock now advances in every period without rainfall, as the Hydrology Reference (4.5.3,
+  step 2) describes, in openswmm-legacy 5.3.0 and OpenSWMM 6.0 alike; a pond still infiltrates at the last
+  rate within the remaining storage. Results change only for catchments that stay ponded without rain long
+  enough to reach the drying time. Gates `CurveNumInterEvent.*` and `test_legacy_solver_cn_interevent`.
+  (#7, EPA SWMM #206)
 - **`[TEMPERATURE] INTERPOLATION LEGACY | CONTINUOUS` chooses how a climate file's daily extremes become
   hourly temperatures.** The SWMM 5 sinusoids end each night at the current day's minimum and restart at
   midnight from the next day's, so consecutive days with different minima meet with a step: Lawrence MA's

@@ -519,18 +519,22 @@ double curvenum_getInfil(CurveNumState& state, double precip, double depth, doub
     }
     // --- Case of no rainfall ---
     else {
-        // If there is ponded water, use previous infil rate
-        if (depth > MIN_TOTAL_DEPTH && state.S > 0.0) {
+        // Ponded water keeps infiltrating at the last rate, within the
+        // remaining storage ...
+        if (depth > MIN_TOTAL_DEPTH && state.f > 0.0) {
             OPENSWMM_RUNOFF_PROFILE_COUNT(infil_cn_pond);
             f1 = state.f;
             if (f1 * dt > state.S)
                 f1 = state.S / dt;
-        }
-        // Otherwise update inter-event time
-        else {
+        } else {
             OPENSWMM_RUNOFF_PROFILE_COUNT(infil_cn_dry);
-            state.T += dt;
         }
+        // ... and the inter-event time advances in every period without
+        // rainfall (Hydrology Reference 4.5.3, step 2). SWMM 5 advanced it
+        // only with no pond, so a catchment whose storage filled and whose
+        // depression storage stayed ponded never began a new event and
+        // infiltrated nothing in the next storm (#7, EPA SWMM #206).
+        state.T += dt;
     }
 
     // --- If there is some infiltration ---
