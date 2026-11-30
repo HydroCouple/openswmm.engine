@@ -199,6 +199,29 @@ a wetting front or capillary rise matters, closure B — which integrates the re
 Richards flux and needs none of this — is the answer. The caveat concerns the
 recharge closure only.
 
+**A table rising under a column at rest: an accepted limitation (2026-11-30).**
+This is where the closed form departs most from the Richards column. A saturated
+inflow of \f$2 \times 10^{-6}\f$ m/s for 600 s under a 2 m column at rest (the
+ladder's soils, three hours) raises the closed-form table to a peak of 3.9, 7.8
+and 9.1 mm for Gardner, Russo and van Genuchten, against 4.3, 8.9 and 12.6 mm in
+the 32-layer column: 9, 12 and 28 % lower. The closed-form table reaches 90 % of
+its final change 1.2, 1.3 and 1.8 times later (480, 440 and 350 s against 410,
+345 and 195 s). The soil just above the table is near saturation (the capillary
+fringe), so a little water raises the Richards column's table far and fast
+(Gillham, 1984). The bulk store has no fringe: its yield is
+\f$\theta_s - \theta_{bot}\f$, set by the bulk mean through the handover pairing
+of §9.4.2. No choice of rate closes the gap. `ENSLAVED`, the closed form at an
+infinite rate, rises less still (3.5, 6.7 and 5.9 mm) and settles later, so a
+faster rate moves the closed form away from the column in both peak and timing,
+and a slower one raises the peak only by slowing the settling. The fringe's
+yield is a property of the profile, which only a resolved column carries. Where
+a rising table's peak or timing matters, set `CLOSURE SIGMA` on those cells; on
+the 19 602-cell aquifer bench deck at one thread `SIGMA` ran in 49.8 s against
+13.9 s for `CLOSED_FORM`. Lowering the AUTO cut at \f$\alpha L = 5\f$ (§9.4.1)
+would move every cell near the cut to `SIGMA` at that cost, and a closed form
+with a second, fringe store beside the bulk store would need a new state
+variable, a checkpoint layout change and its own derivation; neither is built.
+
 **The dimensionless group** read by the closure selection is \f$\alpha L\f$,
 the column thickness in capillary lengths; for Brooks–Corey the law's own
 inverse length replaces \f$\alpha\f$ (\f$\alpha L \equiv L/\psi_b\f$).
@@ -890,7 +913,7 @@ it is \f$m \times\f$ the cell count per step and off by default.
 | Soil characteristic | `BROOKS_COREY` | Air-entry branch, closed-form equilibrium storage; recharge by (9-3) with the rate (9-4), the saturated foot exact | \status{Implemented} |
 | Soil characteristic | `VAN_GENUCHTEN` | Rosetta/UNSODA parameters, quadrature equilibrium; recharge by (9-3) with the rate (9-4) | \status{Implemented} |
 | Closure | `AUTO` | Per-cell selection from \f$\alpha L\f$ at 1 and 5 | \status{Implemented} |
-| Closure | `CLOSED_FORM` | Bulk \f$h_u\f$ with quasi-steady recharge and the handover term | \status{Implemented} |
+| Closure | `CLOSED_FORM` | Bulk \f$h_u\f$ with quasi-steady recharge and the handover term; a table rising under a column at rest peaks 9 to 28 % lower than in the Richards column and settles up to 1.8 times later (§9.3, accepted) | \status{Implemented} |
 | Closure | `ENSLAVED` | \f$h_u\f$ algebraic in \f$h_g\f$; bracketed volume solve | \status{Implemented} |
 | Closure | `SIGMA` | Explicit ALE σ column, first-order upwind | \status{Implemented} |
 | Closure | `SIGMA` with MUSCL reconstruction | Recorded follow-up in the column's contract | \status{Planned} |

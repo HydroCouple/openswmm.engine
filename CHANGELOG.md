@@ -23,6 +23,17 @@ retroactive.
 
 ## [Unreleased]
 
+- **Documented limitation: under `CLOSURE CLOSED_FORM`, a water table rising under a column at rest
+  peaks 9 to 28 % lower than in the Richards column and settles up to 1.8 times later.** On a 2 m
+  column given a 600 s saturated inflow pulse, the closed-form table peaked at 3.9, 7.8 and 9.1 mm
+  (Gardner, Russo, van Genuchten) against 4.3, 8.9 and 12.6 mm in the 32-layer `SIGMA` column, and
+  reached 90 % of its change 1.2 to 1.8 times later. The difference is the yield of the capillary
+  fringe (Gillham, 1984), a property of the soil profile that the bulk store does not carry.
+  `ENSLAVED`, the closed form at an infinite rate, rises less still, so no relaxation rate closes
+  the gap; a deficit-side front law was evaluated and rejected on that ground. The limitation is
+  accepted. Set `CLOSURE SIGMA` on cells where a rising table's peak or timing matters: on the
+  19 602-cell aquifer bench deck at one thread it costs about 3.6 times the closed form's run time.
+  No result changes. Reference manual Hydrology 9 §9.3.
 - **The Link Pollutant Load Summary reports the net load carried in each link's direction.** SWMM 5 summed
   |Q| C dt, so mass that sloshed back and forth through a reversing link was counted each way: in the reporter's
   model one link reported 20.0 lb against a net 2.6 lb, and another 12.2 lb against 9.8 lb. The load is now

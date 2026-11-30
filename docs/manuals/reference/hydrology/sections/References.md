@@ -225,6 +225,9 @@ Bay (Oakland-Berkeley Area) I/I Study." Proceedings of the 1983
 International Symposium on Urban Hydrology, Hydraulics and Sediment
 Control. University of Kentucky, July 25-28, 1983, Lexington, KY, 1983.
 
+Gillham, R.W., "The Capillary Fringe and Its Effect on Water-Table
+Response", *Journal of Hydrology*, Vol. 67, pp. 307-324, 1984.
+
 GironÃ¡s, J., L.A. Roesner, and J. Davis, "Storm Water Management Model
 Applications Manual", EPA/600/R-09/077, U.S. Environmental Protection
 Agency, Cincinnati, OH, July, 2009.

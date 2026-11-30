@@ -85,6 +85,14 @@
  *          closure B (the σ column, which integrates the real Richards flux and needs none of
  *          this). The closure ladder's numbers are in the plan memo above.
  *
+ * @note A water table rising under a column at rest is the closed form's largest departure from
+ *       the σ column, accepted as a limitation on 2026-11-30. Its peak rise is 9–28 % lower than
+ *       the 32-layer column's (Gardner, Russo, van Genuchten; L = 2 m), and it reaches 90 % of its
+ *       change up to 1.8x later. The σ column's capillary fringe yields little water per meter of
+ *       rise (Gillham 1984), while the bulk store's yield is θ_s − θ_bot. ENSLAVED, this closure at
+ *       an infinite rate, rises less still, so no rate law closes the gap. Use CLOSURE SIGMA where
+ *       a rising table's peak or timing matters (Hydrology manual §9.3).
+ *
  * @ingroup engine_2d
  *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
