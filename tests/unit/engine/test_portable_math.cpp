@@ -16,7 +16,8 @@
 
 /**
  * @file      test_portable_math.cpp
- * @brief     The portable exp/expm1/log/log1p/pow/cbrt/hypot: accuracy, special cases, portability.
+ * @brief     The portable exp/expm1/log/log1p/pow/cbrt/hypot/sin/cos: accuracy, special cases,
+ *            portability.
  *
  * @details Four gates: every reference case (scripts/gen_portable_math_tables.py, 60-digit
  *   decimal) within 1 ulp; the C99 Annex F special values bit for bit against the system
@@ -119,6 +120,10 @@ double call(const std::string& f, double x, double y) {
         return pm::cbrt(x);
     if (f == "hypot")
         return pm::hypot(x, y);
+    if (f == "sin")
+        return pm::sin(x);
+    if (f == "cos")
+        return pm::cos(x);
     return pm::pow(x, y);
 }
 
@@ -135,6 +140,10 @@ double callStd(const std::string& f, double x, double y) {
         return std::cbrt(x);
     if (f == "hypot")
         return std::hypot(x, y);
+    if (f == "sin")
+        return std::sin(x);
+    if (f == "cos")
+        return std::cos(x);
     return std::pow(x, y);
 }
 
@@ -216,6 +225,12 @@ TEST(PortableMath, ExactValues) {
     EXPECT_EQ(pm::hypot(0x1p1000, 0x1p1000), 0x1p1000 * std::sqrt(2.0));
     EXPECT_EQ(pm::hypot(std::numeric_limits<double>::max(), 1.0),
               std::numeric_limits<double>::max());
+    EXPECT_EQ(bits(pm::sin(0.0)), bits(0.0));
+    EXPECT_EQ(bits(pm::sin(-0.0)), bits(-0.0));
+    EXPECT_EQ(pm::cos(0.0), 1.0);
+    EXPECT_EQ(pm::cos(-0.0), 1.0);
+    EXPECT_EQ(pm::sin(0x1p-30), 0x1p-30); // below 2^-26 sin(x) rounds to x
+    EXPECT_EQ(pm::cos(0x1p-30), 1.0);     // below 2^-27·√2 cos(x) rounds to 1
 }
 
 TEST(PortableMath, SpecialValuesMatchTheSystemLibm) {
@@ -268,6 +283,15 @@ TEST(PortableMath, SpecialValuesMatchTheSystemLibm) {
             what << "hypot(" << x << ", " << y << ")";
             same(pm::hypot(x, y), std::hypot(x, y), what.str());
         }
+    // sin and cos: ±0, the subnormals and tiny values they return unchanged (or 1), and the
+    // infinities and nan (nan). ±max takes the system libm by design (beyond 2^20·π/2), so it is
+    // the same bits. Ordinary arguments are the reference cases' and the sweep's business.
+    for (double x : {0.0, -0.0, inf, -inf, nan, tiny, -tiny, 0x1p-1022, 1.0e-300, big, -big})
+        for (const char* f : {"sin", "cos"}) {
+            std::ostringstream what;
+            what << f << "(" << x << ")";
+            same(call(f, x, 0.0), callStd(f, x, 0.0), what.str());
+        }
 }
 
 TEST(PortableMath, RandomArgumentsNearTheSystemLibm) {
@@ -304,6 +328,16 @@ TEST(PortableMath, RandomArgumentsNearTheSystemLibm) {
     for (int i = 0; i < n; ++i) {
         check("cbrt", ((i & 1) ? 1.0 : -1.0) * more.logUniform(1.0e-300, 1.0e300), 0.0);
         check("hypot", more.uniform(-10.0, 10.0), more.logUniform(1.0e-8, 1.0e8));
+    }
+    // sin and cos from their own stream, up to 9π/4, where the libms agree with the truth to an
+    // ulp. Beyond it Apple's x86-64 libm is up to 3 ulp from the port, which the reference cases
+    // show within 1 ulp of the exact value up to 1.6e6.
+    Rng trig;
+    trig.s = 0xBF58476D1CE4E5B9ULL;
+    for (int i = 0; i < n; ++i) {
+        const double x = trig.uniform(-7.0685834705770345, 7.0685834705770345);
+        check("sin", x, 0.0);
+        check("cos", x, 0.0);
     }
     for (const auto& [f, w] : worst)
         std::cout << "  " << f << ": max " << w << " ulp from the system libm\n";
@@ -366,4 +400,25 @@ TEST(PortableMath, SameBitsOnEveryPlatform) {
     EXPECT_EQ(h_in2, std::uint64_t(PORTABLE_MATH_HASH_INPUTS2));
     EXPECT_EQ(h_cbrt, std::uint64_t(PORTABLE_MATH_HASH_CBRT));
     EXPECT_EQ(h_hypot, std::uint64_t(PORTABLE_MATH_HASH_HYPOT));
+
+    // sin and cos (2026-11-30), from their own stream: the medium range below 2^20·π/2, the
+    // Coriolis half-step angles 0.5·dt·f and latitudes in radians. Finite results only: the nan
+    // of sin(inf) is negative on x86 and positive on arm64.
+    Rng trig;
+    trig.s = 0x2545F4914F6CDD1DULL;
+    std::uint64_t h_in3 = 0xcbf29ce484222325ULL, h_sin = h_in3, h_cos = h_in3;
+    for (int i = 0; i < 20000; ++i) {
+        const double u = trig.uniform(-1.6e6, 1.6e6),
+                     a = 0.5 * trig.logUniform(1.0e-4, 120.0) *
+                         trig.uniform(-1.4584231711061317e-4, 1.4584231711061317e-4),
+                     lat = trig.uniform(-90.0, 90.0) * 0.017453292519943295;
+        h_in3 = fnv(fnv(fnv(h_in3, u), a), lat);
+        h_sin = fnv(fnv(fnv(h_sin, pm::sin(u)), pm::sin(a)), pm::sin(lat));
+        h_cos = fnv(fnv(fnv(h_cos, pm::cos(u)), pm::cos(a)), pm::cos(lat));
+    }
+    std::cout << std::hex << "  hashes: inputs3 " << h_in3 << " sin " << h_sin << " cos " << h_cos
+              << std::dec << "\n";
+    EXPECT_EQ(h_in3, std::uint64_t(PORTABLE_MATH_HASH_INPUTS3));
+    EXPECT_EQ(h_sin, std::uint64_t(PORTABLE_MATH_HASH_SIN));
+    EXPECT_EQ(h_cos, std::uint64_t(PORTABLE_MATH_HASH_COS));
 }

@@ -1513,8 +1513,8 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(test_engine_xsect_masonry_tables_generated PROPERTIES LABELS "unit")
 endif()
 
-# Portable exp/expm1/log/log1p/pow/cbrt/hypot: reference cases, Annex F specials, a libm sweep and the
-# cross-platform hash; the generator's check mode keeps the tables and the cases current.
+# Portable exp/expm1/log/log1p/pow/cbrt/hypot/sin/cos: reference cases, Annex F specials, a libm
+# sweep and the cross-platform hash; the generator's check mode keeps the tables and the cases current.
 add_gtest_unit(test_engine_portable_math test_portable_math.cpp)
 target_compile_definitions(test_engine_portable_math PRIVATE
     PORTABLE_MATH_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/portable_math"
@@ -1523,7 +1523,9 @@ target_compile_definitions(test_engine_portable_math PRIVATE
     PORTABLE_MATH_HASH_LOG=0xf10d05d12d0cf29dULL
     PORTABLE_MATH_HASH_LOG1P=0x9adfb14cd9294b36ULL PORTABLE_MATH_HASH_POW=0x27b3c2f7ec7604abULL
     PORTABLE_MATH_HASH_INPUTS2=0x0eb56c5ad1c5298cULL PORTABLE_MATH_HASH_CBRT=0xd3dc001392856109ULL
-    PORTABLE_MATH_HASH_HYPOT=0x0f574b799ea8f0aeULL)
+    PORTABLE_MATH_HASH_HYPOT=0x0f574b799ea8f0aeULL
+    PORTABLE_MATH_HASH_INPUTS3=0xac58e360a6ed3b88ULL PORTABLE_MATH_HASH_SIN=0x4636f330c5fd6f1fULL
+    PORTABLE_MATH_HASH_COS=0x9ee82e82b03dfc19ULL)
 if(Python3_Interpreter_FOUND)
     add_test(NAME test_engine_portable_math_generated
         COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/gen_portable_math_tables.py --check)
