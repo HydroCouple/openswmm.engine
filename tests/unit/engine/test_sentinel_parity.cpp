@@ -583,6 +583,20 @@ TEST(SentinelParityRainFile, StartDateRoundTrips) {
     EXPECT_TRUE(contains(text, "STA1 IN 01/02/2020")) << text;
 }
 
+// A [FILES] USE / SAVE RAINFALL row names SWMM 5's collated binary rainfall
+// interface file (its layout is documented in the engine manual, issue #15).
+// This engine reads the rainfall data files directly, so the row is reported
+// with a warning and the run proceeds exactly as without it.
+TEST(SentinelParityRainFile, InterfaceFileRowIsWarnedAndIgnored) {
+    const std::string stem = "_sentinel_raingage_file_use_iface";
+    std::ofstream(stem + ".inp") << read_file("sentinel_raingage_file_nostart.inp")
+                                 << "\n[FILES]\nUSE RAINFALL \"_sentinel_rain_iface.rif\"\n";
+    std::string rpt;
+    ASSERT_EQ(run_model(stem, rpt), SWMM_OK);
+    EXPECT_NE(rpt.find("USE RAINFALL is not supported"), std::string::npos) << rpt;
+    EXPECT_DOUBLE_EQ(runoff_volume(stem), runoff_volume("sentinel_raingage_file_nostart"));
+}
+
 // Legacy project_readInput (project.c:191) refuses a reporting step shorter
 // than the routing step with ERROR 195. v6 accepted it and emitted one report
 // per routing step, so the report grid fell behind the routing clock and the

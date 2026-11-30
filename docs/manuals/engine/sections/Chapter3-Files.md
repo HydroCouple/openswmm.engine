@@ -146,6 +146,22 @@ The rainfall interface file collates a series of separate rain gage files into a
 
 - The rainfall interface file should not be confused with a rainfall data file. The latter is an external text file that provides rainfall time series data for a single rain gage. The former is a binary file created internally by SWMM that processes all of the rainfall data files used by a project.
 
+The rainfall interface file can also be written by other software, for example to collate hundreds of gages without a SWMM run. Its layout, as `openswmm-legacy` (and EPA SWMM 5.2) writes and reads it, is a sequence of fields with no padding between them, in the machine's native byte order, with byte offsets counted from 0 at the start of the file:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 10 bytes | the file stamp `SWMM5-RAIN`, with no terminating NUL |
+| 10 | 4-byte integer | the number of rain gages in the file, N |
+| 14 + 1037 k | 1025 bytes | gage k's recording station ID (the ID in the rainfall data file, not the SWMM rain gage name): a NUL-terminated string in a fixed field of MAXMSG + 1 bytes; the bytes after the terminator are not meaningful |
+| 14 + 1037 k + 1025 | 4-byte integer | gage k's recording interval in seconds |
+| 14 + 1037 k + 1029 | 4-byte integer | the byte at which gage k's rain records start |
+| 14 + 1037 k + 1033 | 4-byte integer | the byte after gage k's last rain record (its end byte + 1) |
+| 14 + 1037 N onward | 12 bytes per record | each gage's records in turn: the period's start date and time as an 8-byte double (days since 12/30/1899 00:00, the SWMM date encoding) followed by the rainfall depth in inches as a 4-byte float, one record per recording interval with non-zero rainfall |
+
+A gage whose rainfall data file cannot be read stops the run with an error and the file is deleted, so a saved file always has every header filled. The earlier SWMM 5 source comment gave the station field as 80 bytes, its size before MAXMSG grew to 1024 in SWMM 5.2; a file written with 80-byte fields does not read in 5.2 or in `openswmm-legacy`.
+
+OpenSWMM 6.0 reads rainfall data files directly and neither writes nor reads the rainfall interface file: a `[FILES] USE RAINFALL` or `SAVE RAINFALL` line is reported with a warning and otherwise ignored.
+
 The runoff interface file can be used to save the runoff results generated from a simulation run. If runoff is not affected in future runs, the user can request that SWMM use this interface file to supply runoff results without having to repeat the runoff calculations again.
 
 ## Hot Start Files

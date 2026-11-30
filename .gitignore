@@ -119,7 +119,7 @@ tests/unit/engine/data/new_site_drainage.rpt
 tests/unit/engine/data/street_xsect.out
 tests/unit/engine/data/street_xsect.rpt
 tests/unit/engine/data/warnerr_*.rpt
-tests/unit/legacy/engine/data/_storage_shapes_*
+tests/unit/legacy/engine/data/_*
 tests/unit/legacy/engine/data/hotstart/site_drainage_model.out
 tests/unit/legacy/engine/data/hotstart/site_drainage_model.rpt
 tests/unit/legacy/engine/data/hotstart/site_drainage_model_layout.html

@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **The binary rainfall interface file's layout is documented, in `rain.c` and in the engine manual's
+  interface-file chapter, as the engine writes it.** The source comment gave the station-ID field as
+  "(MAXMSG+1 (=80) bytes)", its size before MAXMSG grew to 1024 in SWMM 5.2, so a file written to it did not
+  read. The layout is a 10-byte stamp, a 4-byte gage count, one 1037-byte header per gage (a 1025-byte
+  NUL-terminated station ID, the interval, the start byte and the end byte + 1 of its records) and 12-byte
+  records (8-byte SWMM date, 4-byte float inches); `test_legacy_solver_rain_interface_layout` writes a file
+  and reads it back from that description, and OpenSWMM 6.0's `USE / SAVE RAINFALL` warning (the file is not
+  used there; rain data files are read directly) is pinned. (#15, EPA SWMM #186)
 - **An invalid cross section is ERROR 119 in OpenSWMM 6.0, as in openswmm-legacy 5.3.0.** Since #188, legacy
   5.3.0 reports a cross section its shape rules refuse, a Geom1 of zero or less included, as `ERROR 119:
   invalid cross section for Link C1`; 6.0 still reported it as `ERROR 211: invalid number`, so the two
