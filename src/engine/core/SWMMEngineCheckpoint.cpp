@@ -949,6 +949,7 @@ CheckpointInspection::Reports inspectReports(std::string bytes, bool mesh,
     X(rpt_input)                                                                                   \
     X(rpt_continuity)                                                                              \
     X(rpt_flowstats)                                                                               \
+    X(rpt_stats_count)                                                                             \
     X(rpt_controls)                                                                                \
     X(rpt_averages)                                                                                \
     X(rpt_link_steps)                                                                              \

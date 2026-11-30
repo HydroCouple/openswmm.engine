@@ -836,6 +836,11 @@ struct SimulationOptions {
     /** @brief Report flow statistics (default true). */
     bool rpt_flowstats = true;
 
+    /** @brief [REPORT] STATS_COUNT: entries listed in each accuracy list (Highest Continuity
+     *  Errors, Time-Step Critical Elements, Highest Flow Instability Indexes, Most Frequent
+     *  Nonconverging Nodes); 0 = ALL, the default (#41). SWMM 5 lists five. */
+    int rpt_stats_count = 0;
+
     /** @brief Report control actions (default false). */
     bool rpt_controls = false;
 

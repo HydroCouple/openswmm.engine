@@ -640,6 +640,8 @@ static void read_options(sqlite3* db, SimulationContext& ctx, const std::string&
             ctx.options.rpt_continuity = (val == "YES");
         else if (key == "RPT_FLOWSTATS")
             ctx.options.rpt_flowstats = (val == "YES");
+        else if (key == "RPT_STATS_COUNT")
+            ctx.options.rpt_stats_count = val == "ALL" ? 0 : std::max(0, std::atoi(val.c_str()));
         else if (key == "RPT_CONTROLS")
             ctx.options.rpt_controls = (val == "YES");
         else if (key == "RPT_AVERAGES")

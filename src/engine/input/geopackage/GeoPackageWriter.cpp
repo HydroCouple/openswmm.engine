@@ -433,6 +433,8 @@ static void write_options(sqlite3* db, const SimulationContext& ctx, const std::
     insert("RPT_CONTROLS", opts.rpt_controls ? "YES" : "NO");
     insert("RPT_AVERAGES", opts.rpt_averages ? "YES" : "NO");
     insert("RPT_LINK_STEPS", opts.rpt_link_steps ? "YES" : "NO");
+    insert("RPT_STATS_COUNT",
+           opts.rpt_stats_count > 0 ? std::to_string(opts.rpt_stats_count) : std::string("ALL"));
     if (opts.rpt_subcatchments == 0)
         insert("RPT_SUBCATCHMENTS", "NONE");
     else if (opts.rpt_subcatchments == 1)

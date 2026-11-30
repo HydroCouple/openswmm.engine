@@ -1309,6 +1309,8 @@ SWMM_ENGINE_API int swmm_options_get(SWMM_Engine engine, const char* key, char* 
         val = opt.rpt_averages ? "YES" : "NO";
     else if (k == "RPT_LINK_STEPS")
         val = opt.rpt_link_steps ? "YES" : "NO";
+    else if (k == "RPT_STATS_COUNT") // ALL or n (#41)
+        val = opt.rpt_stats_count > 0 ? std::to_string(opt.rpt_stats_count) : "ALL";
     else if (k == "RPT_SUBCATCHMENTS") {
         if (opt.rpt_subcatchments == 0)
             val = "NONE";
@@ -1942,6 +1944,18 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
                 if (b < 0)
                     return SWMM_ERR_BADPARAM;
                 opt.rpt_link_steps = (b == 1);
+            } else if (k == "RPT_STATS_COUNT") { // ALL or n >= 1 (#41)
+                std::string u = v;
+                for (auto& c : u)
+                    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                if (u == "ALL") {
+                    opt.rpt_stats_count = 0;
+                } else {
+                    const int n = stoi_strict(v);
+                    if (n < 1)
+                        return SWMM_ERR_BADPARAM;
+                    opt.rpt_stats_count = n;
+                }
             } else if (k == "RPT_SUBCATCHMENTS")
                 parse_selector(opt.rpt_subcatchments, opt.rpt_subcatch_names);
             else if (k == "RPT_NODES")

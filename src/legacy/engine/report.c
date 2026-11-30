@@ -80,6 +80,8 @@ extern REAL4* LinkResults;     //  "
 extern char ErrString[81];     // defined in ERROR.C
 
 extern TNodeStats* NodeStats;
+extern double* NodeInflow;  // defined in MASSBAL.C
+extern double* NodeOutflow; //  "
 
 //-----------------------------------------------------------------------------
 //  Local functions
@@ -112,6 +114,18 @@ int report_readOptions(char* tok[], int ntoks) {
     k = (char)findmatch(tok[0], ReportWords);
     if (k < 0)
         return error_setInpError(ERR_KEYWORD, tok[0]);
+
+    // --- STATS_COUNT n | ALL: entries per accuracy list (#41)
+    if (k == 10) {
+        if (strcomp(tok[1], w_ALL)) {
+            RptFlags.statsCount = 0;
+            return 0;
+        }
+        if (!getInt(tok[1], &m) || m < 1)
+            return error_setInpError(ERR_NUMBER, tok[1]);
+        RptFlags.statsCount = m;
+        return 0;
+    }
 
     // --- keyword not SUBCATCHMENT, NODE, or LINK
     if (k < 2 || k > 4) {
@@ -938,41 +952,46 @@ void report_QualErrors(int p1, int p2, TRoutingTotals* QualTotals) {
 /**
  * @brief Report highest continuity errors and Courant-critical network elements.
  * @par Implementation arguments
- * - maxMassBalErrs (in): Borrowed nMaxStats array of node continuity
- * error records; negative indices are skipped and values are percentages.
- * - maxCourantCrit (in): Borrowed nMaxStats array of node/link critical-step
- * records with valid objType/index or negative unused indices; values are percentages.
- * - nMaxStats (in): Number of records in each array; <= 0 writes nothing.
+ * - maxMassBalErrs (in): Borrowed array of nMassBalErrs node continuity error
+ * records, largest magnitude first; values are percentages. Each line also gives
+ * the node's error volume in the Node Inflow Summary's volume units (#41).
+ * - nMassBalErrs (in): Number of records; 0 writes no continuity section.
+ * - maxCourantCrit (in): Borrowed array of nCourantCrit node/link critical-step
+ * records with valid objType/index; values are percentages.
+ * - nCourantCrit (in): Number of records; 0 writes "None".
  * @note Writes only for dynamic-wave networks with links. Courant statistics
  * also require a nonzero CourantFactor. Arrays are neither changed nor retained.
  */
-void report_writeMaxStats(TMaxStats maxMassBalErrs[], TMaxStats maxCourantCrit[], int nMaxStats)
+void report_writeMaxStats(TMaxStats maxMassBalErrs[], int nMassBalErrs, TMaxStats maxCourantCrit[],
+                          int nCourantCrit)
 //
-//  Input:   maxMassBal[] = nodes with highest mass balance errors
-//           maxCourantCrit[] = nodes most often Courant time step critical
-//           maxLinkTimes[] = links most often Courant time step critical
-//           nMaxStats = number of most critical nodes/links saved
+//  Input:   maxMassBalErrs[] = nodes with highest mass balance errors
+//           nMassBalErrs = number of entries in maxMassBalErrs[]
+//           maxCourantCrit[] = nodes & links most often Courant time step critical
+//           nCourantCrit = number of entries in maxCourantCrit[]
 //  Output:  none
 //  Purpose: lists nodes & links with highest mass balance errors and
-//           time Courant time step critical
+//           time Courant time step critical, as many as [REPORT]
+//           STATS_COUNT allows (all of them by default, #41)
 //
 {
     int i, j, k;
+    double vcf;
 
     if (RouteModel != DW || Nobjects[LINK] == 0)
         return;
-    if (nMaxStats <= 0)
-        return;
-    if (maxMassBalErrs[0].index >= 0) {
+    if (nMassBalErrs > 0) {
+        // --- each node's error also as a volume, in the units of the Node
+        //     Inflow Summary's volume columns (#41)
+        vcf = (UnitSystem == US ? 7.48 : 28.317) / 1.0e6;
         WRITE("");
         WRITE("*************************");
         WRITE("Highest Continuity Errors");
         WRITE("*************************");
-        for (i = 0; i < nMaxStats; i++) {
+        for (i = 0; i < nMassBalErrs; i++) {
             j = maxMassBalErrs[i].index;
-            if (j < 0)
-                continue;
-            fprintf(Frpt.file, "\n  Node %s (%.2f%%)", Node[j].ID, maxMassBalErrs[i].value);
+            fprintf(Frpt.file, "\n  Node %s (%.2f%%, %.3g %s)", Node[j].ID, maxMassBalErrs[i].value,
+                    (NodeInflow[j] - NodeOutflow[j]) * vcf, VolUnitsWords[UnitSystem]);
         }
         WRITE("");
     }
@@ -984,7 +1003,7 @@ void report_writeMaxStats(TMaxStats maxMassBalErrs[], TMaxStats maxCourantCrit[]
     WRITE("Time-Step Critical Elements");
     WRITE("***************************");
     k = 0;
-    for (i = 0; i < nMaxStats; i++) {
+    for (i = 0; i < nCourantCrit; i++) {
         j = maxCourantCrit[i].index;
         if (j < 0)
             continue;

@@ -969,6 +969,7 @@ void setDefaults() {
     RptFlags.input = FALSE;
     RptFlags.continuity = TRUE;
     RptFlags.flowStats = TRUE;
+    RptFlags.statsCount = 0; // ALL
     RptFlags.controls = FALSE;
     RptFlags.subcatchments = FALSE;
     RptFlags.nodes = FALSE;

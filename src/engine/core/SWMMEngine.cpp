@@ -6471,7 +6471,11 @@ void SWMMEngine::updateStatistics(double dt_routing) noexcept {
         {
             double dq = ctx_.links.flow[uj] - ctx_.links.old_flow[uj];
             int old_sign = ctx_.links.stat_flow_turn_sign[uj];
-            int new_sign = (dq > 0.0) ? 1 : ((dq < 0.0) ? -1 : 0);
+            // Legacy SGN (macros.h) is +1 for a zero change, so a step with no
+            // change still arms the next falling step as a turn. A 0 here
+            // undercounted turns against legacy and EPA SWMM 5.2.4 (found
+            // when the Link Flow Summary gained the index, #41).
+            int new_sign = (dq < 0.0) ? -1 : 1;
             ctx_.links.stat_flow_turn_sign[uj] = new_sign;
             if (std::fabs(dq) > 0.001 && old_sign * new_sign < 0)
                 ++ctx_.links.stat_flow_turns[uj];

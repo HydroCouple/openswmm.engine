@@ -335,6 +335,7 @@
 #define w_FLOWSTATS "FLOWSTATS"
 #define w_CONTROLS "CONTROL"
 #define w_NODESTATS "NODESTATS"
+#define w_STATS_COUNT "STATS_COUNT"
 #define w_AVERAGES "AVERAGES"
 
 // Interface File Types

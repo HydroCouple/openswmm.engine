@@ -846,6 +846,7 @@ typedef struct {
     char controls;      // TRUE if control actions reported
     char averages;      // TRUE if report step averaged results used
     int linesPerPage;   // number of lines printed per page
+    int statsCount;     // entries per accuracy list, 0 = ALL ([REPORT] STATS_COUNT, #41)
 } TRptFlags;
 
 //-------------------------------

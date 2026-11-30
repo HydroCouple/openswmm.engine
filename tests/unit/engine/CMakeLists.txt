@@ -194,6 +194,7 @@ add_gtest_unit(test_engine_report
     test_report_link_steps.cpp
     test_report_section.cpp
     test_report_tables.cpp
+    test_report_stats_lists.cpp
 )
 add_gtest_unit(test_engine_ard
     test_ard_transport.cpp

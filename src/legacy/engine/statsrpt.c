@@ -83,6 +83,7 @@ void writeNodeFlooding(void);
 void writeStorageVolumes(void);
 void writeOutfallLoads(void);
 void writeLinkFlows(void);
+static void writeLinkFlowCells(int j);
 void writeFlowClass(void);
 void writeLinkSurcharge(void);
 void writePumpFlows(void);
@@ -125,6 +126,24 @@ static void writeFixed(int width, int prec, double x) {
  */
 static void writeFlow(double x) {
     writeFixed(9, FlowPrec, x);
+}
+
+/**
+ * @brief Pads the current report row with spaces to a fixed width, so that
+ *        columns appended after a row of variable length line up (#41).
+ * @param[in] rowStart File position just after the row's newline (ftell);
+ *            measured after the newline so that a text-mode CR+LF cannot
+ *            count toward the row.
+ * @param[in] width Width the row is padded to.
+ */
+static void padRowTo(long rowStart, int width) {
+    long n;
+    if (rowStart < 0) {
+        fprintf(Frpt.file, " ");
+        return;
+    }
+    for (n = ftell(Frpt.file) - rowStart; n < width; n++)
+        fputc(' ', Frpt.file);
 }
 
 /**
@@ -449,6 +468,7 @@ void writeNodeDepths() {
 void writeNodeFlows() {
     int j;
     int days1, hrs1, mins1;
+    long rowStart;
 
     WRITE("");
     WRITE("*******************");
@@ -458,19 +478,27 @@ void writeNodeFlows() {
 
     fprintf(
         Frpt.file,
-        "\n  -------------------------------------------------------------------------------------------------"
+        "\n  -----------------------------------------------------------------------------------------"
+        "------------------------------------"
         "\n                                  Maximum  Maximum                  Lateral       Total        Flow"
+        "            Flow   Time-Step"
         "\n                                  Lateral    Total  Time of Max      Inflow      Inflow     Balance"
+        "         Balance    Critical"
         "\n                                   Inflow   Inflow   Occurrence      Volume      Volume       Error"
-        "\n  Node                 Type           %3s      %3s  days hr:min    %8s    %8s     Percent",
+        "    Error Volume        Time"
+        "\n  Node                 Type           %3s      %3s  days hr:min    %8s    %8s     Percent"
+        "        %8s     Percent",
         FlowUnitWords[FlowUnits], FlowUnitWords[FlowUnits], VolUnitsWords[UnitSystem],
-        VolUnitsWords[UnitSystem]);
+        VolUnitsWords[UnitSystem], VolUnitsWords[UnitSystem]);
     fprintf(
         Frpt.file,
-        "\n  -------------------------------------------------------------------------------------------------");
+        "\n  -----------------------------------------------------------------------------------------"
+        "------------------------------------");
 
     for (j = 0; j < Nobjects[NODE]; j++) {
-        fprintf(Frpt.file, "\n  %-20s", Node[j].ID);
+        fprintf(Frpt.file, "\n");
+        rowStart = ftell(Frpt.file);
+        fprintf(Frpt.file, "  %-20s", Node[j].ID);
         fprintf(Frpt.file, " %-9s", NodeTypeWords[Node[j].type]);
         getElapsedTime(NodeStats[j].maxInflowDate, &days1, &hrs1, &mins1);
         writeFlow(NodeStats[j].maxLatFlow * UCF(FLOW));
@@ -483,6 +511,12 @@ void writeNodeFlows() {
             fprintf(Frpt.file, " %s", VolUnitsWords2[UnitSystem]);
         } else
             writeFixed(12, 3, (NodeInflow[j] - NodeOutflow[j]) / NodeOutflow[j] * 100.);
+
+        // --- the flow balance error as a volume and the share of time steps
+        //     the node was Courant critical, for every node (#41)
+        padRowTo(rowStart, 103);
+        fprintf(Frpt.file, "%12.3g", (NodeInflow[j] - NodeOutflow[j]) * Vcf);
+        writeFixed(12, 2, stats_getCourantCritPercent(NODE, j));
     }
     WRITE("");
 }
@@ -812,8 +846,8 @@ void writeOutfallLoads()
  * @brief Writes simulation statistics for links to report file.
  */
 void writeLinkFlows() {
-    int j, k, days, hrs, mins;
-    double v, fullDepth;
+    int j;
+    long rowStart;
 
     if (Nobjects[LINK] == 0)
         return;
@@ -825,74 +859,100 @@ void writeLinkFlows() {
 
     fprintf(Frpt.file,
             "\n  -----------------------------------------------------------------------------"
+            "------------------------"
             "\n                                 Maximum  Time of Max   Maximum    Max/    Max/"
-            "\n                                  |Flow|   Occurrence   |Veloc|    Full    Full");
+            "   Time-Step        Flow"
+            "\n                                  |Flow|   Occurrence   |Veloc|    Full    Full"
+            "    Critical Instability");
     if (UnitSystem == US)
         fprintf(Frpt.file,
-                "\n  Link                 Type          %3s  days hr:min    ft/sec    Flow   Depth",
+                "\n  Link                 Type          %3s  days hr:min    ft/sec    Flow   Depth"
+                "     Percent       Index",
                 FlowUnitWords[FlowUnits]);
     else
         fprintf(Frpt.file,
-                "\n  Link                 Type          %3s  days hr:min     m/sec    Flow   Depth",
+                "\n  Link                 Type          %3s  days hr:min     m/sec    Flow   Depth"
+                "     Percent       Index",
                 FlowUnitWords[FlowUnits]);
     fprintf(Frpt.file,
-            "\n  -----------------------------------------------------------------------------");
+            "\n  -----------------------------------------------------------------------------"
+            "------------------------");
 
     for (j = 0; j < Nobjects[LINK]; j++) {
-        // --- print link ID
-        k = Link[j].subIndex;
-        fprintf(Frpt.file, "\n  %-20s", Link[j].ID);
+        fprintf(Frpt.file, "\n");
+        rowStart = ftell(Frpt.file);
+        writeLinkFlowCells(j);
 
-        // --- print link type
-        if (Link[j].xsect.type == DUMMY)
-            fprintf(Frpt.file, " DUMMY   ");
-        else if (Link[j].xsect.type == IRREGULAR)
-            fprintf(Frpt.file, " CHANNEL ");
-        else
-            fprintf(Frpt.file, " %-7s ", LinkTypeWords[Link[j].type]);
-
-        // --- print max. flow & time of occurrence
-        getElapsedTime(LinkStats[j].maxFlowDate, &days, &hrs, &mins);
-        writeFlow(LinkStats[j].maxFlow * UCF(FLOW));
-        fprintf(Frpt.file, "  %4d  %02d:%02d", days, hrs, mins);
-
-        // --- print max flow / flow capacity for pumps
-        if (Link[j].type == PUMP && Link[j].qFull > 0.0) {
-            fprintf(Frpt.file, "          ");
-            fprintf(Frpt.file, "  %6.2f", LinkStats[j].maxFlow / Link[j].qFull);
-            continue;
-        }
-
-        // --- stop printing for dummy conduits
-        if (Link[j].xsect.type == DUMMY)
-            continue;
-
-        // --- stop printing for outlet links (since they don't have xsections)
-        if (Link[j].type == OUTLET)
-            continue;
-
-        // --- print max velocity & max/full flow for conduits
-        if (Link[j].type == CONDUIT) {
-            v = LinkStats[j].maxVeloc * UCF(LENGTH);
-            if (v > 50.0)
-                fprintf(Frpt.file, "    >50.00");
-            else
-                fprintf(Frpt.file, "   %7.2f", v);
-            fprintf(Frpt.file, "  %6.2f",
-                    LinkStats[j].maxFlow / Link[j].qFull / (double)Conduit[k].barrels);
-        } else
-            fprintf(Frpt.file, "                  ");
-
-        // --- print max/full depth
-        fullDepth = Link[j].xsect.yFull;
-        if (Link[j].type == ORIFICE && Orifice[k].type == BOTTOM_ORIFICE)
-            fullDepth = 0.0;
-        if (fullDepth > 0.0) {
-            fprintf(Frpt.file, "  %6.2f", LinkStats[j].maxDepth / fullDepth);
-        } else
-            fprintf(Frpt.file, "        ");
+        // --- the share of time steps the link was Courant critical and its
+        //     flow instability index, for every link (#41)
+        padRowTo(rowStart, 79);
+        writeFixed(12, 2, stats_getCourantCritPercent(LINK, j));
+        writeFixed(12, 0, stats_getFlowInstability(j));
     }
     WRITE("");
+}
+
+/**
+ * @brief Writes a link's cells of the Link Flow Summary, whose number varies
+ *        with the link's type (a pump, dummy or outlet row stops early).
+ * @param[in] j Link index.
+ */
+void writeLinkFlowCells(int j) {
+    int k, days, hrs, mins;
+    double v, fullDepth;
+
+    // --- print link ID
+    k = Link[j].subIndex;
+    fprintf(Frpt.file, "  %-20s", Link[j].ID);
+
+    // --- print link type
+    if (Link[j].xsect.type == DUMMY)
+        fprintf(Frpt.file, " DUMMY   ");
+    else if (Link[j].xsect.type == IRREGULAR)
+        fprintf(Frpt.file, " CHANNEL ");
+    else
+        fprintf(Frpt.file, " %-7s ", LinkTypeWords[Link[j].type]);
+
+    // --- print max. flow & time of occurrence
+    getElapsedTime(LinkStats[j].maxFlowDate, &days, &hrs, &mins);
+    writeFlow(LinkStats[j].maxFlow * UCF(FLOW));
+    fprintf(Frpt.file, "  %4d  %02d:%02d", days, hrs, mins);
+
+    // --- print max flow / flow capacity for pumps
+    if (Link[j].type == PUMP && Link[j].qFull > 0.0) {
+        fprintf(Frpt.file, "          ");
+        fprintf(Frpt.file, "  %6.2f", LinkStats[j].maxFlow / Link[j].qFull);
+        return;
+    }
+
+    // --- stop printing for dummy conduits
+    if (Link[j].xsect.type == DUMMY)
+        return;
+
+    // --- stop printing for outlet links (since they don't have xsections)
+    if (Link[j].type == OUTLET)
+        return;
+
+    // --- print max velocity & max/full flow for conduits
+    if (Link[j].type == CONDUIT) {
+        v = LinkStats[j].maxVeloc * UCF(LENGTH);
+        if (v > 50.0)
+            fprintf(Frpt.file, "    >50.00");
+        else
+            fprintf(Frpt.file, "   %7.2f", v);
+        fprintf(Frpt.file, "  %6.2f",
+                LinkStats[j].maxFlow / Link[j].qFull / (double)Conduit[k].barrels);
+    } else
+        fprintf(Frpt.file, "                  ");
+
+    // --- print max/full depth
+    fullDepth = Link[j].xsect.yFull;
+    if (Link[j].type == ORIFICE && Orifice[k].type == BOTTOM_ORIFICE)
+        fullDepth = 0.0;
+    if (fullDepth > 0.0) {
+        fprintf(Frpt.file, "  %6.2f", LinkStats[j].maxDepth / fullDepth);
+    } else
+        fprintf(Frpt.file, "        ");
 }
 
 //=============================================================================

@@ -23,6 +23,19 @@ retroactive.
 
 ## [Unreleased]
 
+- **The routing accuracy lists name every element above SWMM 5's threshold, and the Node Inflow and Link Flow
+  summaries carry the same statistics for every element; reports change for every dynamic-wave model.** Highest
+  Continuity Errors, Time-Step Critical Elements, Highest Flow Instability Indexes and Most Frequent Nonconverging
+  Nodes listed only the five largest, too few to debug a large unstable model. They now list every element whose
+  value passes SWMM 5's own threshold (a continuity error or time-step criticality above 1 %, an instability index
+  above 1, any nonconvergence), ranked as before; a new `[REPORT] STATS_COUNT n | ALL` (default ALL; 5 reproduces
+  SWMM 5) caps them, and is ERROR 211 below 1. Each continuity line also gives the error volume, the Node Inflow
+  Summary gains the flow balance error volume and the time-step-critical share of every node, and the Link Flow
+  Summary the time-step-critical share and the flow instability index of every link (also in the summary-table C
+  API). openswmm-legacy 5.3.0 and OpenSWMM 6.0 alike. OpenSWMM 6.0 also counted fewer flow turns than legacy: a step
+  with no flow change reset its sign to 0, where legacy's `SGN` (and EPA SWMM 5.2.4's) gives +1, so the next
+  falling step was not a turn; it now matches. Gates `ReportStatsLists.*` and
+  `test_legacy_solver_report_stats_lists`. (#41, EPA SWMM #32)
 - **Report columns never run together.** A flow, volume or pollutant load wider than its summary-table column
   fused with the value before it (`321741.00321741.00` in a Node Inflow Summary, unreadable for people and
   parsers). Both engines now print such a value in exponent form in the same width (`2.5e+06` in the 9-character

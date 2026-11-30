@@ -38,7 +38,8 @@ struct ReportRow {
     std::string label;     ///< the report's text column: node/link type, LID control name, or ""
     std::vector<double> values; ///< one per column; NaN where the report prints nothing
     std::uint64_t blank = 0;    ///< bit c set: the report leaves column c blank
-    bool truncated = false;     ///< the report ends the line after its last printed column
+    bool truncated = false;     ///< the row's classic cells end after its last printed column (the
+                                ///< Link Flow Summary's appended columns still follow, #41)
     double date = 0.0; ///< absolute date of the row's maximum, as elapsedToParts() takes it
 
     /** @return Whether the report prints column @p column of this row. */

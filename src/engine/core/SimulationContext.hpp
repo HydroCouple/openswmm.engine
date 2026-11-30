@@ -1752,6 +1752,15 @@ struct SimulationContext {
     /// Top-5 nodes with highest continuity errors.
     MaxStats max_mass_bal_errs[MAX_STATS] = {};
 
+    /// The ranked accuracy lists the report prints (#41): every element whose statistic exceeds
+    /// the magnitude SWMM 5's slots started at (1 for time-step criticality and flow turns, 0 for
+    /// nonconvergence), largest first and earlier elements first on a tie (SWMM 5's insertion
+    /// order), cut to options.rpt_stats_count (0 = ALL). The first five equal the fixed arrays
+    /// above, which the checkpoint keeps. Filled by finalize_max_stats(); not checkpointed.
+    std::vector<MaxStats> courant_crit_list;
+    std::vector<MaxStats> flow_turns_list;
+    std::vector<MaxStats> non_converged_list;
+
     struct RoutingStepStats {
         double min_step = 1.0e30; ///< Minimum routing time step used (sec)
         double max_step = 0.0;    ///< Maximum routing time step used (sec)
@@ -2188,39 +2197,90 @@ struct SimulationContext {
             max_flow_turns[k] = MaxStats{1, -1, -1.0};
             max_non_converged[k] = MaxStats{0, -1, 0.0};
         }
+        courant_crit_list.clear();
+        flow_turns_list.clear();
+        non_converged_list.clear();
 
         // Flow instability over the steps after the report start.
-        const long rpt_steps = routing_stats.report_steps;
-        if (rpt_steps > 2) {
-            double z = 100.0 / (2.0 / 3.0 * static_cast<double>(rpt_steps - 2));
+        if (routing_stats.report_steps > 2) {
             for (int j = 0; j < n_links(); ++j) {
-                double x =
-                    static_cast<double>(links.stat_flow_turns[static_cast<std::size_t>(j)]) * z;
+                const double x = flow_instability_index(j);
                 updateMaxStats(max_flow_turns, 1, j, x);
+                addRanked(flow_turns_list, 1, j, x, 1.0);
             }
         }
+        finishRanked(flow_turns_list);
 
         // The rest are over all routed (non-steady) steps.
         const long step_count = routing_stats.n_steps;
         const bool dw = options.routing_model == RoutingModel::DYNWAVE;
         if (dw) {
-            for (int j = 0; j < n_nodes(); ++j)
-                updateMaxStats(max_non_converged, 0, j,
-                               static_cast<double>(
-                                   nodes.stat_non_converged_count[static_cast<std::size_t>(j)]) /
-                                   static_cast<double>(step_count));
+            for (int j = 0; j < n_nodes(); ++j) {
+                const double x = static_cast<double>(
+                                     nodes.stat_non_converged_count[static_cast<std::size_t>(j)]) /
+                                 static_cast<double>(step_count);
+                updateMaxStats(max_non_converged, 0, j, x);
+                addRanked(non_converged_list, 0, j, x, 0.0);
+            }
         }
+        finishRanked(non_converged_list);
         if (!dw || options.variable_step == 0.0 || step_count == 0)
             return;
-        const double inv_steps = 1.0 / static_cast<double>(step_count);
         for (int j = 0; j < n_nodes(); ++j) {
-            double x = nodes.stat_time_courant_critical[static_cast<std::size_t>(j)] * inv_steps;
-            updateMaxStats(max_courant_crit, 0, j, 100.0 * x);
+            const double x = courant_critical_percent(0, j);
+            updateMaxStats(max_courant_crit, 0, j, x);
+            addRanked(courant_crit_list, 0, j, x, 1.0);
         }
         for (int j = 0; j < n_links(); ++j) {
-            double x = links.stat_time_courant_critical[static_cast<std::size_t>(j)] * inv_steps;
-            updateMaxStats(max_courant_crit, 1, j, 100.0 * x);
+            const double x = courant_critical_percent(1, j);
+            updateMaxStats(max_courant_crit, 1, j, x);
+            addRanked(courant_crit_list, 1, j, x, 1.0);
         }
+        finishRanked(courant_crit_list);
+    }
+
+    /// Percent of the routed steps at which node (obj_type 0) or link (1) @p idx was Courant
+    /// time-step critical; 0 without a variable dynamic-wave step (#41; legacy
+    /// stats_getCourantCritPercent). The Time-Step Critical Elements list ranks this value.
+    double courant_critical_percent(int obj_type, int idx) const {
+        const long step_count = routing_stats.n_steps;
+        if (options.routing_model != RoutingModel::DYNWAVE || options.variable_step == 0.0 ||
+            step_count == 0)
+            return 0.0;
+        const double inv_steps = 1.0 / static_cast<double>(step_count);
+        const auto u = static_cast<std::size_t>(idx);
+        const double t = obj_type == 0 ? nodes.stat_time_courant_critical[u]
+                                       : links.stat_time_courant_critical[u];
+        return 100.0 * (t * inv_steps);
+    }
+
+    /// Flow instability index of link @p j over the steps after the report start; 0 over fewer
+    /// than three report steps (#41; legacy stats_getFlowInstability). The Highest Flow
+    /// Instability Indexes list ranks this value.
+    double flow_instability_index(int j) const {
+        const long rpt_steps = routing_stats.report_steps;
+        if (rpt_steps <= 2)
+            return 0.0;
+        const double z = 100.0 / (2.0 / 3.0 * static_cast<double>(rpt_steps - 2));
+        return static_cast<double>(links.stat_flow_turns[static_cast<std::size_t>(j)]) * z;
+    }
+
+    /// Append a ranked-list candidate when its magnitude exceeds @p floor (a NaN never does).
+    static void addRanked(std::vector<MaxStats>& list, int obj_type, int idx, double value,
+                          double floor) {
+        if (std::fabs(value) > floor)
+            list.push_back(MaxStats{obj_type, idx, value});
+    }
+
+    /// Rank a list as SWMM 5's insertion did (largest magnitude first, earlier first on a tie)
+    /// and cut it to options.rpt_stats_count (0 = ALL).
+    void finishRanked(std::vector<MaxStats>& list) const {
+        std::stable_sort(list.begin(), list.end(), [](const MaxStats& a, const MaxStats& b) {
+            return std::fabs(a.value) > std::fabs(b.value);
+        });
+        if (options.rpt_stats_count > 0 &&
+            list.size() > static_cast<std::size_t>(options.rpt_stats_count))
+            list.resize(static_cast<std::size_t>(options.rpt_stats_count));
     }
 
     /**
