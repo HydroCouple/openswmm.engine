@@ -683,13 +683,20 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     front_rebuild_ = (opts.front_rebuild < 0) ? swe_ : (opts.front_rebuild != 0);
     front_breach_ = false;
     d_frontier_ = IView("frontier", front_rebuild_ ? nt : 0);
-    d_ctrl_ = IView("ctrl", 2);
+    d_ctrl_ = DView("ctrl", 3);
     {
-        Kokkos::View<int*, Kokkos::HostSpace> ctrl0("ctrl_init", 2);
-        ctrl0(0) = nt; // no cell out of range
-        ctrl0(1) = 0;  // no breach
+        Kokkos::View<double*, Kokkos::HostSpace> ctrl0("ctrl_init", 3);
+        ctrl0(0) = nt;     // no cell out of range
+        ctrl0(1) = 0.0;    // no breach
+        ctrl0(2) = 1.0e30; // no CFL candidate yet (plan S6)
         Kokkos::deep_copy(d_ctrl_, ctrl0);
     }
+    dt_candidate_pending_ = false;
+    d_edge_scratch_ =
+        IView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("edge_scratch")), ne);
+    d_front_pack_ = IView();
+    d_front_fix_ = IView();
+    front_tier_host_.assign(static_cast<std::size_t>(nt), -1);
     d_fmxL_ = DView("fmxL", swe_ ? ne : 0);
     d_fmxR_ = DView("fmxR", swe_ ? ne : 0);
     d_fmyL_ = DView("fmyL", swe_ ? ne : 0);
@@ -1375,7 +1382,7 @@ void ExplicitKokkosSurfaceSolver::syncAndRebuild(double t) {
                     }
                 frontier(i) = f;
                 if (i == 0)
-                    ctrl(1) = 0; // the breach flag starts over with the new outer ring
+                    ctrl(1) = 0.0; // the breach flag starts over with the new outer ring
             });
         front_breach_ = false;
     }
@@ -1458,30 +1465,9 @@ void ExplicitKokkosSurfaceSolver::syncAndRebuild(double t) {
         // only once per macro cycle. Pull each dry active cell down to the
         // finest tier among its active neighbors. The serial marcher does this
         // as a Gauss-Seidel sweep over the edges, whose result depends on the
-        // edge order, so it runs on the host in that same order.
-        auto tier_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), tier);
-        auto active_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), active);
-        auto depth_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), depth);
-        const double dry_depth = opts_->dry_depth;
-        for (int ring = 0; ring < kFrontHaloRings; ++ring) {
-            bool changed = false;
-            for (int e = 0; e < ne; ++e) {
-                const int a = edges_.cL[e], b = edges_.cR[e];
-                if (!active_h(a) || !active_h(b))
-                    continue;
-                if (depth_h(a) <= dry_depth && tier_h(a) > tier_h(b)) {
-                    tier_h(a) = tier_h(b);
-                    changed = true;
-                }
-                if (depth_h(b) <= dry_depth && tier_h(b) > tier_h(a)) {
-                    tier_h(b) = tier_h(a);
-                    changed = true;
-                }
-            }
-            if (!changed)
-                break;
-        }
-        Kokkos::deep_copy(tier, tier_h);
+        // edge order, so it runs on the host in that same order: since plan S6
+        // over the compact list of the edges that can act (frontPullDown).
+        frontPullDown();
     }
 
     // Face tiers (min of incident, both-active) + stale-momentum zero.
@@ -1503,51 +1489,198 @@ void ExplicitKokkosSurfaceSolver::syncAndRebuild(double t) {
     }
 
     // Compact per-tier lists (ascending order == serial push_back order).
-    auto cells_c = d_cells_compact_;
-    auto edges_c = d_edges_compact_;
-    int cell_base = 0, edge_base = 0;
-    n_active_ = 0;
-    for (int k = 0; k < K; ++k) {
-        tier_off_[k] = cell_base;
-        int count = 0;
-        Kokkos::parallel_scan(
-            "compact_cells", Kokkos::RangePolicy<ExecSpace>(0, nt),
-            KOKKOS_LAMBDA(int i, int& upd, bool fin) {
-                const int f = (active(i) && tier(i) == k) ? 1 : 0;
-                if (fin && f)
-                    cells_c(cell_base + upd) = i;
-                upd += f;
-            },
-            count);
-        cell_base += count;
-        tier_occupancy_[static_cast<std::size_t>(k)] += count;
-        n_active_ += count;
-
-        ftier_off_[k] = edge_base;
-        int fcount = 0;
-        Kokkos::parallel_scan(
-            "compact_edges", Kokkos::RangePolicy<ExecSpace>(0, ne),
-            KOKKOS_LAMBDA(int e, int& upd, bool fin) {
-                const int f = (ftier(e) == k) ? 1 : 0;
-                if (fin && f)
-                    edges_c(edge_base + upd) = e;
-                upd += f;
-            },
-            fcount);
-        edge_base += fcount;
-    }
-    tier_off_[K] = cell_base;
-    ftier_off_[K] = edge_base;
+    compactByTier(); // plan S6: one keyed scan per list instead of one plain scan per tier
 
     telemetry_.emplace_back(t, n_active_);
 }
 
+namespace {
+/// Per-tier running counts of a keyed compaction scan (plan S6); nine slots cover K <= 8 tiers.
+struct TierCounts {
+    int c[9];
+    KOKKOS_INLINE_FUNCTION TierCounts() {
+        for (int k = 0; k < 9; ++k)
+            c[k] = 0;
+    }
+    KOKKOS_INLINE_FUNCTION TierCounts& operator+=(const TierCounts& o) {
+        for (int k = 0; k < 9; ++k)
+            c[k] += o.c[k];
+        return *this;
+    }
+};
+
+/// One scan over cells or faces: each kept item learns its position within its tier (ascending
+/// index, as the per-tier scans listed them) and the scan's total counts every tier.
+struct KeyedCompaction {
+    using value_type = TierCounts;
+    IView key, keep, pos;
+    int sentinel;
+    KOKKOS_INLINE_FUNCTION void operator()(int i, value_type& upd, bool final_pass) const {
+        if (keep.extent(0) != 0 && !keep(i))
+            return;
+        const int k = key(i);
+        if (k < 0 || k >= sentinel)
+            return;
+        if (final_pass)
+            pos(i) = upd.c[k];
+        upd.c[k] += 1;
+    }
+    KOKKOS_INLINE_FUNCTION void join(value_type& dst, const value_type& src) const { dst += src; }
+    KOKKOS_INLINE_FUNCTION void init(value_type& v) const {
+        for (int k = 0; k < 9; ++k)
+            v.c[k] = 0;
+    }
+};
+} // namespace
+
+void ExplicitKokkosSurfaceSolver::compactByTier() {
+    const int nt = mesh_->n_triangles();
+    const int ne = edges_.ne;
+    const int K = K_;
+    auto active = d_active_, tier = d_tier_, ftier = d_face_tier_;
+    auto cells_c = d_cells_compact_, edges_c = d_edges_compact_;
+    auto cell_pos = d_scratch_, edge_pos = d_edge_scratch_;
+    // Cells: active ones keyed by tier.
+    TierCounts cells;
+    Kokkos::parallel_scan("compact_cells_keyed", Kokkos::RangePolicy<ExecSpace>(0, nt),
+                          KeyedCompaction{tier, active, cell_pos, K}, cells);
+    Kokkos::Array<int, 9> off{};
+    off[0] = 0;
+    for (int k = 0; k < K; ++k) {
+        tier_off_[k] = off[k];
+        off[k + 1] = off[k] + cells.c[k];
+        tier_occupancy_[static_cast<std::size_t>(k)] += cells.c[k];
+    }
+    tier_off_[K] = off[K];
+    n_active_ = off[K];
+    Kokkos::parallel_for(
+        "compact_cells_place", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
+            if (active(i))
+                cells_c(off[tier(i)] + cell_pos(i)) = i;
+        });
+    // Faces: keyed by face tier, the sentinel K excluded.
+    TierCounts faces;
+    Kokkos::parallel_scan("compact_edges_keyed", Kokkos::RangePolicy<ExecSpace>(0, ne),
+                          KeyedCompaction{ftier, IView(), edge_pos, K}, faces);
+    Kokkos::Array<int, 9> foff{};
+    foff[0] = 0;
+    for (int k = 0; k < K; ++k) {
+        ftier_off_[k] = foff[k];
+        foff[k + 1] = foff[k] + faces.c[k];
+    }
+    ftier_off_[K] = foff[K];
+    Kokkos::parallel_for(
+        "compact_edges_place", Kokkos::RangePolicy<ExecSpace>(0, ne), KOKKOS_LAMBDA(int e) {
+            const int k = ftier(e);
+            if (k < K)
+                edges_c(foff[k] + edge_pos(e)) = e;
+        });
+}
+
+void ExplicitKokkosSurfaceSolver::frontPullDown() {
+    // The host pass walked every edge in ascending order, lowering a dry cell's tier to its
+    // neighbor's where both are active, for up to kFrontHaloRings passes. Activity and dryness
+    // do not change during the pass, so only edges with both cells active and one of them dry
+    // can ever act: the same pass over that compact list, in the same order, lowers the same
+    // tiers. Six ints per candidate cross instead of three cell-sized arrays.
+    const int ne = edges_.ne;
+    const double dry_depth = opts_->dry_depth;
+    auto active = d_active_, tier = d_tier_;
+    auto depth = d_depth_;
+    auto cL = d_cL_, cR = d_cR_;
+    auto list = d_edge_scratch_;
+    int count = 0;
+    Kokkos::parallel_scan(
+        "front_candidates", Kokkos::RangePolicy<ExecSpace>(0, ne),
+        KOKKOS_LAMBDA(int e, int& upd, bool fin) {
+            const int a = cL(e), b = cR(e);
+            const int f =
+                (active(a) && active(b) && (depth(a) <= dry_depth || depth(b) <= dry_depth)) ? 1
+                                                                                             : 0;
+            if (fin && f)
+                list(upd) = e;
+            upd += f;
+        },
+        count);
+    if (count == 0)
+        return;
+    const std::size_t words = 6 * static_cast<std::size_t>(count);
+    if (d_front_pack_.extent(0) < words)
+        d_front_pack_ = IView(
+            Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("front_pack")), words);
+    auto pack = d_front_pack_;
+    Kokkos::parallel_for(
+        "front_pack", Kokkos::RangePolicy<ExecSpace>(0, count), KOKKOS_LAMBDA(int k) {
+            const int e = list(k), a = cL(e), b = cR(e);
+            pack(6 * k) = a;
+            pack(6 * k + 1) = b;
+            pack(6 * k + 2) = depth(a) <= dry_depth ? 1 : 0;
+            pack(6 * k + 3) = depth(b) <= dry_depth ? 1 : 0;
+            pack(6 * k + 4) = tier(a);
+            pack(6 * k + 5) = tier(b);
+        });
+    Kokkos::fence();
+    auto pack_h = Kokkos::create_mirror_view_and_copy(
+        Kokkos::HostSpace(), Kokkos::subview(d_front_pack_, std::make_pair(std::size_t(0), words)));
+    std::vector<int>& tier_of = front_tier_host_; // -1 outside the candidate cells
+    for (int k = 0; k < count; ++k) {
+        tier_of[static_cast<std::size_t>(pack_h(6 * k))] = pack_h(6 * k + 4);
+        tier_of[static_cast<std::size_t>(pack_h(6 * k + 1))] = pack_h(6 * k + 5);
+    }
+    for (int ring = 0; ring < kFrontHaloRings; ++ring) {
+        bool changed = false;
+        for (int k = 0; k < count; ++k) {
+            const std::size_t a = static_cast<std::size_t>(pack_h(6 * k));
+            const std::size_t b = static_cast<std::size_t>(pack_h(6 * k + 1));
+            if (pack_h(6 * k + 2) && tier_of[a] > tier_of[b]) {
+                tier_of[a] = tier_of[b];
+                changed = true;
+            }
+            if (pack_h(6 * k + 3) && tier_of[b] > tier_of[a]) {
+                tier_of[b] = tier_of[a];
+                changed = true;
+            }
+        }
+        if (!changed)
+            break;
+    }
+    front_fix_host_.clear();
+    for (int k = 0; k < count; ++k)
+        for (int side = 0; side < 2; ++side) {
+            const std::size_t c = static_cast<std::size_t>(pack_h(6 * k + side));
+            if (tier_of[c] >= 0 && tier_of[c] != pack_h(6 * k + 4 + side)) {
+                front_fix_host_.push_back(static_cast<int>(c));
+                front_fix_host_.push_back(tier_of[c]);
+                tier_of[c] = -1; // written once; the sentinel also clears the entry
+            }
+        }
+    for (int k = 0; k < count; ++k) {
+        tier_of[static_cast<std::size_t>(pack_h(6 * k))] = -1;
+        tier_of[static_cast<std::size_t>(pack_h(6 * k + 1))] = -1;
+    }
+    if (front_fix_host_.empty())
+        return;
+    d_front_fix_ = devCopy("front_fix", front_fix_host_);
+    auto fix = d_front_fix_;
+    Kokkos::parallel_for(
+        "front_fix",
+        Kokkos::RangePolicy<ExecSpace>(0, static_cast<int>(front_fix_host_.size() / 2)),
+        KOKKOS_LAMBDA(int k) { tier(fix(2 * k)) = fix(2 * k + 1); });
+}
+
 void ExplicitKokkosSurfaceSolver::refreshDt0() {
+    launchDtCandidate();
+    pollControl();
+}
+
+void ExplicitKokkosSurfaceSolver::launchDtCandidate() {
     // Tighten-only dt0_ refresh between rebuilds (== serial marcher): depths
     // evolve for up to kRebuildEveryCycles macro cycles on a frozen dt0_, so
     // the realized CFL could exceed the configured bound. Tightening is safe
     // (every tier still satisfies dt_cell ≥ 2^k·dt0); growth waits for the
-    // syncAndRebuild tier reassignment.
+    // syncAndRebuild tier reassignment. Plan S6: the minimum is reduced into
+    // the control packet and applied by pollControl, so the cycle's one
+    // readback carries it.
     const int nt = mesh_->n_triangles();
     if (n_active_ == 0)
         return;
@@ -1562,7 +1695,9 @@ void ExplicitKokkosSurfaceSolver::refreshDt0() {
     const bool perot = have_perot_, diffusive = diffusive_, swe = swe_;
     const double alpha = opts_->cfl_number, dry = opts_->dry_depth;
     const double fr_max = opts_->froude_max, dh_eps = opts_->flux_dh_eps;
-    double fresh = 1.0e30;
+    // The minimum lands in the control packet on the device; pollControl reads it with the
+    // range check and the breach flag in one readback, then applies it to dt0_.
+    auto candidate = Kokkos::subview(d_ctrl_, 2);
     Kokkos::parallel_reduce(
         "cfl_refresh", Kokkos::RangePolicy<ExecSpace>(0, nt),
         KOKKOS_LAMBDA(int i, double& mn) {
@@ -1589,26 +1724,32 @@ void ExplicitKokkosSurfaceSolver::refreshDt0() {
             if (dt < mn)
                 mn = dt;
         },
-        Kokkos::Min<double>(fresh));
-    if (fresh < dt0_)
-        dt0_ = fresh;
+        Kokkos::Min<double, MemSpace>(candidate));
+    dt_candidate_pending_ = true;
 }
 
 void ExplicitKokkosSurfaceSolver::pollControl() {
-    int ctrl[2];
+    double ctrl[3];
     if constexpr (kHostResident) {
         Kokkos::fence();
         ctrl[0] = d_ctrl_(0);
         ctrl[1] = d_ctrl_(1);
+        ctrl[2] = d_ctrl_(2);
     } else {
-        Kokkos::View<int*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>> h(ctrl, 2);
+        Kokkos::View<double*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>> h(ctrl,
+                                                                                            3);
         Kokkos::deep_copy(h, d_ctrl_);
     }
     if (ctrl[0] < mesh_->n_triangles())
         throw std::runtime_error("FULL_SWE pressure or momentum exceeds finite range at cell " +
-                                 std::to_string(ctrl[0]));
-    if (ctrl[1] != 0)
+                                 std::to_string(static_cast<int>(ctrl[0])));
+    if (ctrl[1] != 0.0)
         front_breach_ = true;
+    if (dt_candidate_pending_) {
+        if (ctrl[2] < dt0_) // refreshDt0's `if (fresh < dt0_) dt0_ = fresh`
+            dt0_ = ctrl[2];
+        dt_candidate_pending_ = false;
+    }
 }
 
 void ExplicitKokkosSurfaceSolver::collapseToGlobalDt() {
@@ -2419,7 +2560,7 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                 // a non-finite momentum makes a NaN face flux, and the landing below would turn
                 // that into an emptied cell with zero momentum, which no writer's check sees.
                 if (swe && sweOutOfRange(depth(i), head(i), qcx(i), qcy(i), dry))
-                    Kokkos::atomic_min(&ctrl(0), i);
+                    Kokkos::atomic_min(&ctrl(0), static_cast<double>(i));
                 // FULL_SWE keeps the wall flux at the same beginning state as
                 // the interior faces.
                 const double wall_h0 = swe ? depth(i) : 0.0;
@@ -2533,12 +2674,12 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                         qcy(i) = 0.0;
                     }
                     if (sweOutOfRange(h_new, head(i), qcx(i), qcy(i), dry))
-                        Kokkos::atomic_min(&ctrl(0), i);
+                        Kokkos::atomic_min(&ctrl(0), static_cast<double>(i));
                 }
                 // The wetting front reached the halo's outer ring: rebuild next cycle. Read by
                 // pollControl() with the range check, in place of a reduction per firing.
                 if (front && frontier(i) && depth(i) >= h_on)
-                    Kokkos::atomic_store(&ctrl(1), 1);
+                    Kokkos::atomic_store(&ctrl(1), 1.0);
             });
     }
     if (k != 0)
@@ -2694,7 +2835,7 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                     if (f == 0.0) {
                         bc_q(kk) = 0.0;
                         if (swe && sweOutOfRange(depth(i), head(i), qcx(i), qcy(i), dry))
-                            Kokkos::atomic_min(&ctrl(0), i);
+                            Kokkos::atomic_min(&ctrl(0), static_cast<double>(i));
                         continue;
                     }
                     // Volume-space clamp; booked flux re-derived from the
@@ -2776,7 +2917,7 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                         qcy(i) += fo * (myb - cyv(i)) * inv_a;
                     }
                     if (swe && sweOutOfRange(depth(i), head(i), qcx(i), qcy(i), dry))
-                        Kokkos::atomic_min(&ctrl(0), i);
+                        Kokkos::atomic_min(&ctrl(0), static_cast<double>(i));
                 }
             });
     }
@@ -2989,7 +3130,7 @@ void ExplicitKokkosSurfaceSolver::fireExchange(double dt_c, int pass) {
                     head(ci) = e2;
                     depth(ci) = d2;
                     if (swe && sweOutOfRange(d2, e2, qcx(ci), qcy(ci), dry))
-                        Kokkos::atomic_min(&ctrl(0), ci);
+                        Kokkos::atomic_min(&ctrl(0), static_cast<double>(ci));
                 }
             });
     }
@@ -4139,13 +4280,15 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
 
     Kokkos::Profiling::pushRegion("openswmm_2d_advance_march");
     while (t < t_target) {
+        // Plan S6: the cycle's CFL candidate is reduced into the control packet first, so the one
+        // readback below carries it with the range check and the breach flag; a rebuild forms its
+        // own dt0 and the candidate it read does not matter.
+        launchDtCandidate();
         pollControl();
         if (cycles_since_rebuild >= kRebuildEveryCycles ||
             (front_breach_ && cycles_since_rebuild > 0)) {
             syncAndRebuild(t);
             cycles_since_rebuild = 0;
-        } else {
-            refreshDt0();
         }
         if (physics_) {
             const double dt = runMomentumStep(std::min(dt0_, t_target - t));

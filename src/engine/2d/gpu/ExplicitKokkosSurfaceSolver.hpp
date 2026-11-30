@@ -310,7 +310,10 @@ private:
     /// Step control written by the cell-writing kernels and read once per macro cycle
     /// (pollControl): [0] the lowest cell whose FULL_SWE state left the finite range (nt when
     /// none), [1] nonzero once a wetting front reached the halo's outer ring.
-    IView d_ctrl_;
+    /// [2] the CFL candidate of the next macro cycle (plan S6), reduced into the packet so the one
+    /// readback per cycle carries the range check, the breach flag and the step bound together.
+    DView d_ctrl_;
+    bool dt_candidate_pending_ = false; ///< launchDtCandidate ran since the last pollControl
     // FULL_SWE second order: limited gradients (eta and depth share d_gex_/d_gey_, depth in the
     // second half), per-vertex velocity bounds, CSR arms, slot midpoints, and the state the
     // two-stage step blends with.
@@ -367,6 +370,10 @@ private:
     DView d_pin_vol_, d_pin_head_, d_pin_depth_; ///< the pinned cells' edited state (np)
     IView d_cells_compact_, d_edges_compact_;    ///< per-tier segments
     IView d_scratch_;                            ///< seed flags scratch (nt)
+    IView d_edge_scratch_;                       ///< edge compaction scratch (ne), plan S6
+    IView d_front_pack_; ///< the compact front-edge pack: 6 ints per candidate edge (plan S6)
+    IView d_front_fix_;  ///< (cell, tier) pairs the front pull-down lowered
+    std::vector<int> front_tier_host_, front_fix_host_; ///< host side of the front pull-down
     DView d_dtcell_;                             ///< per-cell CFL dt (rebuild scratch)
 
     // Boundary edges (non-WALL): built host-side at initialize.
@@ -578,6 +585,12 @@ public:
      * kernel of the next rebuild; the bad-cell slot is never cleared, since the run ends.
      */
     void pollControl();
+    /// Plan S6: reduce the next macro cycle's CFL candidate into the control packet (no host wait;
+    /// pollControl applies it), compact the active cells and faces by tier with one keyed scan
+    /// each, and lower the dry front cells' tiers over the compact list of the edges that can act.
+    void launchDtCandidate();
+    void compactByTier();
+    void frontPullDown();
     /**
      * @brief Settle device receipts/sources and rebuild active halos, CFL tiers and compact
      * lists.
