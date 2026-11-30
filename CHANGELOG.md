@@ -23,6 +23,10 @@ retroactive.
 
 ## [Unreleased]
 
+- **The input reference gives the `[STREETS]` gutter depression `a` and the `[INLET_USAGE]` local depression
+  `aLocal` in feet or meters.** Both were described as inches or millimeters, as in the EPA SWMM 5.2 manual, while
+  both engines (and EPA SWMM 5.2.4) read them as lengths like the other street dimensions. The manual now says ft
+  or m; no engine behavior changes. (#34, EPA SWMM #111)
 - **The Doxygen build is warning-free and now fails on any warning.** `EXCLUDE_PATTERNS = */SWMM*` had
   excluded the four `SWMMEngine*` core files, so the engine's main class was missing from the generated
   documentation and its documented out-of-line definitions could not be matched; the legacy `climate.c`

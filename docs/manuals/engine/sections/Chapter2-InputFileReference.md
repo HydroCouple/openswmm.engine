@@ -1464,7 +1464,7 @@ Tcrown     distance from street’s curb to its crown (ft or m)
 Hcurb     curb height (ft or m)
 Sx     street cross slope (%)
 nRoad     Manning’s roughness coefficient (n) of the road surface
-a     gutter depression height (in or mm) (default = 0)
+a     gutter depression height (ft or m) (default = 0)
 W     depressed gutter width (ft or m) (default = 0)
 Sides     1 for single sided street or 2 for two-sided street (default = 2)
 Tback     street backing width (ft or m) (default = 0)
@@ -1542,7 +1542,7 @@ Node     name of the sewer node receiving flow captured by the inlet.
 Number     number of replicate inlets placed on each side of the street.
 %Clogged     degree to which inlet capacity is reduced due to clogging (%).
 Qmax     maximum flow that the inlet can capture (flow units).
-aLocal     height of local gutter depression (in or mm).
+aLocal     height of local gutter depression (ft or m).
 wLocal     width of local gutter depression (ft or m).
 Placement     AUTOMATIC, ON_GRADE, or ON_SAG.
 
