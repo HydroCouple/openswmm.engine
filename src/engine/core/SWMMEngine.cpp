@@ -6477,13 +6477,17 @@ void SWMMEngine::updateStatistics(double dt_routing) noexcept {
                 ++ctx_.links.stat_flow_turns[uj];
         }
 
-        // Link pollutant loads: load += |flow| * conc * dt
+        // Link pollutant loads: load += flow * conc * dt with the flow's sign,
+        // the net mass carried from node1 to node2. Reverse flow carries mass
+        // back and counts against it; summing |flow| counted sloshing mass
+        // once each way (#20, EPA SWMM #173; legacy qualrout.c).
         if (np > 0 && q > 0.0) {
+            const double q_signed = ctx_.links.flow[uj];
             auto base = uj * static_cast<std::size_t>(np);
             for (int p = 0; p < np; ++p) {
                 auto idx = base + static_cast<std::size_t>(p);
                 if (idx < ctx_.links.stat_total_load.size() && idx < ctx_.links.conc.size()) {
-                    ctx_.links.stat_total_load[idx] += q * ctx_.links.conc[idx] * dt_routing;
+                    ctx_.links.stat_total_load[idx] += q_signed * ctx_.links.conc[idx] * dt_routing;
                 }
             }
         }

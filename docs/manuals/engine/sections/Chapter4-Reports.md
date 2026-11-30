@@ -142,7 +142,7 @@ Hours that conduit flows above full normal flow
 Hours that conduit is capacity limited*
 
 Note: only conduits with one or more non-zero entries are listed and a conduit is considered capacity limited if its upstream end is full and the HGL slope is greater than the conduit slope. 
-Link Pollutant Loads    Total mass load (in lbs or kg) of each pollutant carried by the link over the entire simulation period
+Link Pollutant Loads    Net mass load (in lbs or kg) of each pollutant carried by the link in its defined direction, from its upstream to its downstream node, over the entire simulation period. Flow in the reverse direction carries mass back and reduces the total, so a link whose flow is mostly reversed shows a negative load. For a pollutant in counts the log10 of the magnitude is shown.
 Pumping    Percent of time that the pump is on line
 Number of pump start-ups
 Minimum flow pumped (flow units)

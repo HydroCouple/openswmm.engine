@@ -23,6 +23,15 @@ retroactive.
 
 ## [Unreleased]
 
+- **The Link Pollutant Load Summary reports the net load carried in each link's direction.** SWMM 5 summed
+  |Q| C dt, so mass that sloshed back and forth through a reversing link was counted each way: in the reporter's
+  model one link reported 20.0 lb against a net 2.6 lb, and another 12.2 lb against 9.8 lb. The load is now
+  Q C dt with the flow's sign, the mass carried from the upstream to the downstream node less what reverse flow
+  carried back, in openswmm-legacy 5.3.0 and OpenSWMM 6.0 alike; a link whose flow is mostly reversed shows a
+  negative load, and a count pollutant shows the log10 of the magnitude. Node inflow loads were always booked
+  to the receiving node and are unchanged, as are all results files; only this report table changes, and only
+  for links that reverse. Gates `LinkLoadReversal.*` and `test_legacy_solver_link_load_reversal`.
+  (#20, EPA SWMM #173)
 - **The Curve Number inter-event clock runs through ponded periods without rain.** SWMM 5 advanced the
   inter-event time only when no water was ponded; while a pond infiltrated at the last rainfall rate the clock
   stood still. A catchment whose storage filled during a storm and whose depression storage then stayed ponded

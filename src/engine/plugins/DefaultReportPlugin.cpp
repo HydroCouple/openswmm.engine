@@ -3449,8 +3449,8 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
                     ((idx < ctx.links.stat_total_load.size()) ? ctx.links.stat_total_load[idx]
                                                               : 0.0) *
                     mass_cf[up];
-                if (isCount(p) && x > 0.0)
-                    x = std::log10(x);
+                if (isCount(p) && x != 0.0)
+                    x = std::log10(std::fabs(x)); // the net load can be negative
                 std::fprintf(f, x < 10000.0 ? "%14.3f" : "%14.3e", x);
             }
         }

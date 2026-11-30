@@ -384,6 +384,8 @@ target_compile_definitions(test_engine_infiltration PRIVATE
 )
 # Issue #7: the Curve Number inter-event clock runs through ponded no-rain periods.
 add_gtest_unit(test_engine_cn_interevent test_cn_interevent.cpp)
+# Issue #20: the Link Pollutant Load Summary is the net load in the link's direction.
+add_gtest_unit(test_engine_link_load_reversal test_link_load_reversal.cpp)
 add_gtest_unit(test_engine_ode_solver       test_ode_solver.cpp)
 target_compile_definitions(test_engine_ode_solver PRIVATE
     "BENCHMARK_DATA_DIR=\"${PROJECT_SOURCE_DIR}/tests/benchmarks\""

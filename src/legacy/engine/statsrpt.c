@@ -1054,7 +1054,7 @@ void writeLinkLoads() {
         for (p = 0; p < Nobjects[POLLUT]; p++) {
             x = Link[j].totalLoad[p] * LperFT3 * Pollut[p].mcf;
             if (Pollut[p].units == COUNT)
-                x = LOG10(x);
+                x = LOG10(fabs(x)); // the net load can be negative
             if (x < 10000.)
                 fprintf(Frpt.file, "%14.3f", x);
             else
