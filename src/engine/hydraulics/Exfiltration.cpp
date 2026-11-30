@@ -256,15 +256,24 @@ void ExfilSolver::computeAll(SimulationContext& ctx, double dt) {
                       lidnode::bottomCloggingFactor(ctx, ctx.node_subtypes.storage_row(ni));
 
         // Bank exfiltration (only above bank_min_depth): the bank area is
-        // the surface area (capped at the largest area the curve reaches)
-        // LESS the bottom area (exfil.c:191 `MIN(area, bankMaxArea) -
-        // btmArea`), and only when positive.
+        // the surface area, capped at bank_max_area (the area at the top of
+        // the curve's first rising run, bank_max_depth), LESS the bottom
+        // area, and only when positive (legacy exfil_getLoss). Above
+        // bank_max_depth it is bank_max_area less the bottom area: the banks
+        // below stay wet, so a curve that narrows again (an underground
+        // chamber) does not lose bank as it fills (#23, EPA SWMM #167). For a
+        // curve that does not narrow, both give the same value.
         if (depth > soa_.bank_min_depth[uk]) {
-            double area = openswmm::node::getSurfArea(
-                ctx.nodes, soa_.node_idx[uk], depth, &ctx.tables,
-                openswmm::ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units)),
-                &ctx.node_subtypes);
-            area = std::min(area, soa_.bank_max_area[uk]) - soa_.btm_area[uk];
+            double area;
+            if (depth > soa_.bank_max_depth[uk]) {
+                area = soa_.bank_max_area[uk] - soa_.btm_area[uk];
+            } else {
+                area = openswmm::node::getSurfArea(
+                    ctx.nodes, soa_.node_idx[uk], depth, &ctx.tables,
+                    openswmm::ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units)),
+                    &ctx.node_subtypes);
+                area = std::min(area, soa_.bank_max_area[uk]) - soa_.btm_area[uk];
+            }
             if (area > 0.0) {
                 double bank_depth = depth;
                 if (soa_.bank_ga[uk].IMDmax != 0.0) {

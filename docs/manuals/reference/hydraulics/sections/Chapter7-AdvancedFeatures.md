@@ -416,9 +416,17 @@ depths can be found from the storage unit's storage curve. The effective
 area over which vertical seepage through the sloped sides occurs is
 computed as:
 
--
-\f[A_{side} = min\left\{ A\left( Y^{t} \right),\ A\left( d_{\max} \right) \right\} - A_{btm}\f]   
-(7-18)
+| **Condition** | **Value** | **Equation** |
+|---|---|---|
+| for \f$Y^{t} \leq d_{\max}\f$ | \f$\min\left\{ A\left( Y^{t} \right),\ A\left( d_{\max} \right) \right\} - A_{btm}\f$ | (7-18) |
+| for \f$Y^{t} > d_{\max}\f$ | \f$A\left( d_{\max} \right) - A_{btm}\f$ | |
+
+Above *d<sub>max</sub>* the sloped sides below it stay wet. A unit whose
+storage curve narrows again above *d<sub>max</sub>*, such as an underground
+chamber, therefore keeps the side area it has at *d<sub>max</sub>*. EPA SWMM
+5.2.4 used the first expression at every depth, so the side area, and the
+seepage with it, shrank as such a unit filled. For a curve that does not
+narrow, the two expressions give the same area.
 
 <u>Total Storage Loss</u>
 

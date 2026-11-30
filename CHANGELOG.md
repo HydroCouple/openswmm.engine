@@ -23,6 +23,16 @@ retroactive.
 
 ## [Unreleased]
 
+- **Storage exfiltration keeps its widest bank area above the point where a storage curve stops widening.**
+  Legacy took the bank area as `MIN(area, bankMaxArea) - btmArea`, where `bankMaxArea` is the area at the top of
+  the curve's first rising run. For a curve that narrows again above that depth, such as an underground chamber,
+  the bank area, and the exfiltration with it, shrank as the unit filled, although the walls below the widest
+  point stay wet. Above that depth the bank area is now `bankMaxArea - btmArea`, in openswmm-legacy 5.3.0 and
+  OpenSWMM 6.0 alike, so the two keep parity; EPA SWMM 5.2.4 is unchanged. A curve that does not narrow gives
+  bit-identical results, and none of the 160 exfiltrating tabular storages in the benchmark corpus narrows.
+  On a chamber that widens to 2 ft and narrows above it, fed 0.06 cfs, exfiltration rises from 0.080 to
+  0.191 acre-ft over two days. Gate `StorageExfilGeometry.ChamberBankAreaStaysAtItsWidestAboveThePeak`.
+  (#23, EPA SWMM #167)
 - **A `USE HOTSTART` file that ends inside its records is reported as ERROR 335, with the section that was cut
   short.** Legacy and EPA SWMM 5.2.4 report `ERROR 335: error in reading from hot start interface file` for a
   runoff section cut short; the engine refused such a file without a code. Node or link records cut short were
