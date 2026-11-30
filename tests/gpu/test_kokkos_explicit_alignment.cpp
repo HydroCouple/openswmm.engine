@@ -588,6 +588,7 @@ void marcher() {
                     for (double end : {.93282250995272253, 1.8656450199054451, 2.0}) {
                         cpu.advance(t, end);
                         kk.advance(t, end);
+                        kk.ensureHost(ISurfaceSolver::kLedgerApplied);
                         std::cout << "step smoothing_ref=" << reference_step << " tiers=" << tiers
                                   << " case=" << scenario << " end=" << end
                                   << " cpu=" << cpu.last_num_steps()
@@ -721,6 +722,7 @@ void modeParity(Momentum2D mode, const char* name, int order = 1) {
                         }
                         cpu.advance(t, end);
                         kk.advance(t, end);
+                        kk.ensureHost(ISurfaceSolver::kLedgerApplied);
                         const std::string tag =
                             std::string(name) + " shape=" + std::to_string(shape) +
                             (vfr ? " VFR" : " FLAT") + " tiers=" + std::to_string(tiers) +
@@ -929,6 +931,7 @@ void speciesParity(Momentum2D mode, const char* name, int order = 1, int groundw
                         }
                         cpu.advance(t, end);
                         kk.advance(t, end);
+                        kk.ensureHost(ISurfaceSolver::kLedgerApplied);
                         const std::string tag =
                             std::string(name) + " rows shape=" + std::to_string(shape) +
                             (vfr ? " VFR" : " FLAT") + " tiers=" + std::to_string(tiers) +
@@ -1616,6 +1619,7 @@ void nodeExchange() {
                 for (double end : {.37, .91}) {
                     cpu.advance(t, end);
                     kk.advance(t, end);
+                    kk.ensureHost(ISurfaceSolver::kLedgerApplied);
                     compare(b.volume, a.volume, "node exchange storage", 2e-9);
                     compare(kk.last_coupling_exchange(), cpu.last_coupling_exchange(),
                             "node exchange ledger", 2e-9);
@@ -1832,6 +1836,86 @@ void sweRangeRefusal() {
     const int cell = std::stoi(message.substr(prefix.size()));
     require(cell >= 0 && cell < m.n_cells(), "refusal names a cell of the mesh");
     std::cout << "FULL_SWE range refusal (cell " << cell << ") PASS\n";
+}
+/**
+ * @brief The device fold of the applied ledgers (plan S3) forms the router's block partials.
+ *
+ * Two Kokkos marchers run one rain, infiltration and evaporation window on a 46 x 46 mesh (4,232
+ * cells, two fold blocks) with the last cell pinned and a host-written coupling volume there, as
+ * the outfall exchange leaves between windows. The first is drained as a direct driver sees it
+ * (ensureHost: the applied depths and volumes land in the state arrays); the second is bound to
+ * router-style ledgers and folded. The fold's infiltration and storage partials must equal the
+ * host's block sums of the drained arrays bit for bit, the bound cumulative arrays must hold the
+ * drained values (the host-written coupling included), and the evaporation totals must agree.
+ */
+void ledgerFold() {
+    auto m = mesh(46);
+    const int nt = m.n_cells();
+    auto a = state(m, 0.05), b = a;
+    for (int i = 0; i < nt; ++i) {
+        a.rainfall[i] = b.rainfall[i] = 1e-5;
+        a.infil_rate[i] = b.infil_rate[i] = 2e-5;
+        a.evap_rate[i] = b.evap_rate[i] = 1e-6;
+    }
+    auto o = options(2);
+    gpu::ExplicitKokkosSurfaceSolver drained, folded;
+    drained.initialize(m, a, o);
+    folded.initialize(m, b, o);
+    const std::vector<int> pinned{nt - 1};
+    drained.pinExternalSourceCells(pinned);
+    folded.pinExternalSourceCells(pinned);
+    std::vector<double> infil_cum(static_cast<std::size_t>(nt), 0.0),
+        infil_since = infil_cum, coupling_cum = infil_cum, recharge;
+    std::vector<int> cell_subcatch;
+    ISurfaceSolver::LedgerBindings ledgers;
+    ledgers.infil_cumulative = &infil_cum;
+    ledgers.infil_applied_since = &infil_since;
+    ledgers.coupling_cumulative = &coupling_cum;
+    ledgers.subcatch_recharge = &recharge;
+    ledgers.cell_subcatch = &cell_subcatch;
+    folded.bindLedgers(ledgers);
+    a.coupling_applied[nt - 1] = b.coupling_applied[nt - 1] = 0.25;
+    drained.advance(0, 1.0);
+    folded.advance(0, 1.0);
+    drained.ensureHost(ISurfaceSolver::kLedgerApplied);
+    const int block = ISurfaceSolver::kLedgerBlock;
+    const int nblocks = (nt + block - 1) / block;
+    require(nblocks == 2, "two fold blocks");
+    std::vector<double> partials(static_cast<std::size_t>(4 * nblocks), 0.0);
+    ISurfaceSolver::LedgerFold fold;
+    fold.block_partials = partials.data();
+    fold.nblocks = nblocks;
+    fold.infiltration = true;
+    require(folded.foldLedgers(fold), "the Kokkos marcher folds its ledgers");
+    folded.ensureHost(ISurfaceSolver::kLedgerAll);
+    for (int blk = 0; blk < nblocks; ++blk) {
+        double infil = 0.0, storage = 0.0;
+        const int stop = (blk + 1) * block < nt ? (blk + 1) * block : nt;
+        for (int i = blk * block; i < stop; ++i) {
+            if (a.infil_applied[i] != 0.0)
+                infil += a.infil_applied[i] * m.tri_area[i];
+            storage += a.volume[i];
+        }
+        require(partials[4 * blk + 1] == infil, "fold infiltration partial bits");
+        require(partials[4 * blk + 2] == storage, "fold storage partial bits");
+    }
+    require(partials[1] > 0.0 && partials[5] > 0.0, "the fold booked infiltration in both blocks");
+    exact(infil_cum, a.infil_applied, "fold cumulative infiltration ");
+    exact(infil_since, a.infil_applied, "fold infiltration memory ");
+    exact(coupling_cum, a.coupling_applied, "fold cumulative coupling ");
+    require(coupling_cum[nt - 1] != 0.0 && b.coupling_applied[nt - 1] == 0.0,
+            "the fold consumed the host-written coupling at the pinned cell");
+    require(a.evap_loss_total > 0.0, "evaporation applied");
+    near(b.evap_loss_total, a.evap_loss_total, "fold evaporation", 1e-13);
+    // A second window adds where the drained arrays add; the mirrors go on from where they were.
+    drained.advance(1.0, 2.0);
+    folded.advance(1.0, 2.0);
+    drained.ensureHost(ISurfaceSolver::kLedgerApplied);
+    require(folded.foldLedgers(fold), "the second fold");
+    folded.ensureHost(ISurfaceSolver::kLedgerAll);
+    exact(infil_cum, a.infil_applied, "second fold cumulative infiltration ");
+    exact(coupling_cum, a.coupling_applied, "second fold cumulative coupling ");
+    std::cout << "Ledger fold (two blocks, pinned host coupling) PASS\n";
 }
 /**
  * @brief An arbitrary volume edit reaches the device although some cells are pinned.
@@ -2105,6 +2189,7 @@ int main(int argc, char** argv) {
         nodeExchange();
         externalVolumeResync();
         pinnedResync();
+        ledgerFold();
         sweChecks();
         sweRangeRefusal();
         auto initial = device(std::vector<double>{7., -3., 0.});

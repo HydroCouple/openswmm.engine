@@ -440,6 +440,8 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
             ~kKokkosSurfaceCapabilities)
         throw std::invalid_argument("Kokkos marcher does not implement: " +
                                     surfaceCapabilityNames(lacking));
+    if (initialized_)
+        ensureHost(kLedgerAll); // a second initialize: the device's ledgers go to the host first
     mesh_ = &mesh;
     state_ = &state;
     opts_ = &opts;
@@ -744,6 +746,20 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     infil_shadow_.clear();
     pin_cells_host_.clear();
     d_pin_cells_ = IView();
+    // Plan S3: the ledger mirrors follow the bound vectors lazily (syncLedgerMirrors); whatever the
+    // state arrays hold at initialize is pending for the first fold, as the host's drain saw it.
+    d_infil_cum_ = DView();
+    d_infil_since_ = DView();
+    d_coupling_cum_ = DView();
+    d_subcatch_recharge_ = DView();
+    d_subcatch_ptr_ = IView();
+    d_subcatch_cells_ = IView();
+    d_fold_out_ = DView();
+    d_pin_coupling_ = DView();
+    d_infil_host_ = DView("infil_host", nt);
+    d_coupling_host_ = DView("coupling_host", nt);
+    host_applied_dirty_ = true;
+    cum_host_stale_ = memory_host_stale_ = subcatch_host_stale_ = false;
     d_evap_applied_ = DView("evap_applied", nt);
     evap_applied_host_.assign(static_cast<std::size_t>(nt), 0.0);
     d_infil_applied_ = DView("infil_applied", nt);
@@ -3621,26 +3637,9 @@ void ExplicitKokkosSurfaceSolver::publishAndCopyBack(double t_current, double t_
     zeroFill(d_bc_out_);
     zeroFill(d_bc_requested_);
 
-    // Fixed cell-order host fold avoids a floating-point device sum and drains
-    // only once per publication, including exact macro-cycle landings.
-    hostRefresh(evap_applied_host_, d_evap_applied_);
-    for (double v : evap_applied_host_)
-        state_->evap_loss_total += v;
-    zeroFill(d_evap_applied_);
-
-    // Drain the applied-infiltration accumulator ADDITIVELY: the host array is
-    // consumed and zeroed by the mass balance on the routing-step cadence,
-    // which need not line up with this publish.
-    if (state_->infil_applied.size() == infil_applied_host_.size()) {
-        hostRefresh(infil_applied_host_, d_infil_applied_);
-        for (std::size_t i = 0; i < infil_applied_host_.size(); ++i)
-            state_->infil_applied[i] += infil_applied_host_[i];
-        zeroFill(d_infil_applied_);
-        hostRefresh(coupling_applied_host_, d_coupling_applied_);
-        for (std::size_t i = 0; i < coupling_applied_host_.size(); ++i)
-            state_->coupling_applied[i] += coupling_applied_host_[i];
-        zeroFill(d_coupling_applied_);
-    }
+    // The applied infiltration, coupling and evaporation stay on the device (plan S3): the
+    // router's mass-balance read folds them there (foldLedgers), and a direct reader drains
+    // them into the state arrays with ensureHost(kLedgerApplied).
     publishSpecies();
 }
 
@@ -4341,6 +4340,292 @@ void ExplicitKokkosSurfaceSolver::syncPinnedVolumes(double /*t0*/) {
     // volume, head and momentum again, and the worker runs nothing in between.
 }
 
+// ===========================================================================
+// Ledger residency (plan S3)
+// ===========================================================================
+//
+// The applied ledgers (d_infil_applied_, d_coupling_applied_, d_evap_applied_) used to cross to
+// the host at every publish, where the router drained them into its cumulative arrays and domain
+// totals. They now stay on the device until the router asks for the fold, which adds them into
+// device mirrors of the router's cumulative arrays and returns the window's totals as the block
+// partials the router's own pass formed: cells in ascending order within a block of kLedgerBlock
+// cells, blocks added in order on the host, so infiltration, coupling and storage keep their bits.
+// Evaporation changes association (plan D2): the publish summed the cells in one serial order; the
+// fold sums each block in cell order and the blocks in block order.
+//
+// The host's share of an applied ledger (the outfall edits of coupling_applied at pinned cells,
+// or the whole state arrays after ensureHost or a restore) crosses to the device at the fold and
+// is added before the device's share, as the host's drain `state[i] += device[i]` added it.
+
+void ExplicitKokkosSurfaceSolver::bindLedgers(const LedgerBindings& bindings) {
+    ledgers_ = bindings;
+    if (initialized_)
+        syncLedgerMirrors();
+}
+
+void ExplicitKokkosSurfaceSolver::syncLedgerMirrors() {
+    const auto mirror = [](DView& d, const std::vector<double>* v, const char* name) {
+        const std::size_t n = v ? v->size() : 0;
+        if (d.extent(0) == n)
+            return;
+        d = DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string(name)), n);
+        if (n > 0)
+            devRefresh(d, *v);
+    };
+    mirror(d_infil_cum_, ledgers_.infil_cumulative, "infil_cumulative");
+    mirror(d_infil_since_, ledgers_.infil_applied_since, "infil_applied_since");
+    mirror(d_coupling_cum_, ledgers_.coupling_cumulative, "coupling_cumulative");
+    mirror(d_subcatch_recharge_, ledgers_.subcatch_recharge, "subcatch_recharge");
+    const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
+    const std::size_t nsub = d_subcatch_recharge_.extent(0);
+    const std::vector<int>* cell_subcatch = ledgers_.cell_subcatch;
+    if (nsub > 0 && cell_subcatch && cell_subcatch->size() == nt) {
+        if (d_subcatch_ptr_.extent(0) != nsub + 1) {
+            // The cells of each subcatchment in ascending order: the host pass visits them so.
+            std::vector<int> ptr(nsub + 1, 0);
+            for (std::size_t i = 0; i < nt; ++i) {
+                const int s = (*cell_subcatch)[i];
+                if (s >= 0 && static_cast<std::size_t>(s) < nsub)
+                    ++ptr[static_cast<std::size_t>(s) + 1];
+            }
+            for (std::size_t s = 0; s < nsub; ++s)
+                ptr[s + 1] += ptr[s];
+            std::vector<int> cells(static_cast<std::size_t>(ptr[nsub]));
+            std::vector<int> next(ptr.begin(), ptr.end() - 1);
+            for (std::size_t i = 0; i < nt; ++i) {
+                const int s = (*cell_subcatch)[i];
+                if (s >= 0 && static_cast<std::size_t>(s) < nsub)
+                    cells[static_cast<std::size_t>(next[static_cast<std::size_t>(s)]++)] =
+                        static_cast<int>(i);
+            }
+            d_subcatch_ptr_ =
+                IView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("subcatch_ptr")),
+                      nsub + 1);
+            devRefresh(d_subcatch_ptr_, ptr);
+            d_subcatch_cells_ = IView(
+                Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("subcatch_cells")),
+                cells.size());
+            devRefresh(d_subcatch_cells_, cells);
+        }
+    } else if (d_subcatch_ptr_.extent(0) != 0) {
+        d_subcatch_ptr_ = IView();
+        d_subcatch_cells_ = IView();
+    }
+    const std::size_t nblocks = (nt + kLedgerBlock - 1) / kLedgerBlock;
+    if (d_fold_out_.extent(0) != 3 * nblocks + nsub) {
+        d_fold_out_ =
+            DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("ledger_fold_out")),
+                  3 * nblocks + nsub);
+        fold_out_host_.assign(3 * nblocks + nsub, 0.0);
+    }
+}
+
+void ExplicitKokkosSurfaceSolver::ledgersChangedOnHost(unsigned fields) noexcept {
+    if (fields & kLedgerApplied)
+        host_applied_dirty_ = true; // the state arrays hold pending values until the next fold
+    if (!initialized_)
+        return; // the first fold or ensureHost after initialize uploads the bound arrays
+    syncLedgerMirrors();
+    const auto upload = [](const DView& d, const std::vector<double>* v) {
+        if (v && !v->empty() && v->size() == d.extent(0))
+            devRefresh(d, *v);
+    };
+    if (fields & kLedgerCumulative) {
+        upload(d_infil_cum_, ledgers_.infil_cumulative);
+        upload(d_coupling_cum_, ledgers_.coupling_cumulative);
+        cum_host_stale_ = false;
+    }
+    if (fields & kLedgerMemory) {
+        upload(d_infil_since_, ledgers_.infil_applied_since);
+        memory_host_stale_ = false;
+    }
+    if (fields & kLedgerSubcatch) {
+        upload(d_subcatch_recharge_, ledgers_.subcatch_recharge);
+        subcatch_host_stale_ = false;
+    }
+}
+
+void ExplicitKokkosSurfaceSolver::ensureHost(unsigned fields) noexcept {
+    if (!initialized_)
+        return;
+    kperf::Scope performance_scope(perf_counters_);
+    syncLedgerMirrors();
+    const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
+    const auto pull = [](std::vector<double>* v, const DView& d) {
+        if (v && !v->empty() && v->size() == d.extent(0))
+            hostRefresh(*v, d);
+    };
+    if (fields & kLedgerApplied) {
+        // What the publish drained before the ledgers stayed on the device: the pending applied
+        // depths and volumes added into the state arrays, the evaporation into its total.
+        Kokkos::fence();
+        if (state_->infil_applied.size() == nt && state_->coupling_applied.size() == nt) {
+            hostRefresh(infil_applied_host_, d_infil_applied_);
+            for (std::size_t i = 0; i < nt; ++i)
+                state_->infil_applied[i] += infil_applied_host_[i];
+            zeroFill(d_infil_applied_);
+            hostRefresh(coupling_applied_host_, d_coupling_applied_);
+            for (std::size_t i = 0; i < nt; ++i)
+                state_->coupling_applied[i] += coupling_applied_host_[i];
+            zeroFill(d_coupling_applied_);
+            host_applied_dirty_ = true;
+        }
+        const int nblocks = static_cast<int>((nt + kLedgerBlock - 1) / kLedgerBlock);
+        ledgerBlockFold(false, false, nblocks);
+        Kokkos::fence();
+        hostRefresh(fold_out_host_, d_fold_out_);
+        double evaporation = 0.0;
+        for (int b = 0; b < nblocks; ++b)
+            evaporation += fold_out_host_[3 * static_cast<std::size_t>(b) + 2];
+        state_->evap_loss_total += evaporation;
+    }
+    if ((fields & kLedgerCumulative) && cum_host_stale_) {
+        pull(ledgers_.infil_cumulative, d_infil_cum_);
+        pull(ledgers_.coupling_cumulative, d_coupling_cum_);
+        cum_host_stale_ = false;
+    }
+    if ((fields & kLedgerMemory) && memory_host_stale_) {
+        pull(ledgers_.infil_applied_since, d_infil_since_);
+        memory_host_stale_ = false;
+    }
+    if ((fields & kLedgerSubcatch) && subcatch_host_stale_) {
+        pull(ledgers_.subcatch_recharge, d_subcatch_recharge_);
+        subcatch_host_stale_ = false;
+    }
+}
+
+bool ExplicitKokkosSurfaceSolver::foldLedgers(const LedgerFold& fold) {
+    if (!initialized_ || !fold.block_partials)
+        return false;
+    kperf::Scope performance_scope(perf_counters_);
+    const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
+    const int nblocks = static_cast<int>((nt + kLedgerBlock - 1) / kLedgerBlock);
+    if (fold.nblocks != nblocks || state_->infil_applied.size() != nt ||
+        state_->coupling_applied.size() != nt)
+        return false;
+    syncLedgerMirrors();
+    // 1. The host's share of the applied ledgers.
+    if (host_applied_dirty_) {
+        devRefresh(d_infil_host_, state_->infil_applied);
+        devRefresh(d_coupling_host_, state_->coupling_applied);
+        std::fill(state_->infil_applied.begin(), state_->infil_applied.end(), 0.0);
+        std::fill(state_->coupling_applied.begin(), state_->coupling_applied.end(), 0.0);
+        host_applied_dirty_ = false;
+    } else if (const int np = static_cast<int>(pin_cells_host_.size()); np > 0) {
+        // Under the pin contract (syncPinnedVolumes) the outfall edits are the only host writes
+        // between folds, and they land at pinned cells.
+        pin_coupling_host_.resize(static_cast<std::size_t>(np));
+        for (int k = 0; k < np; ++k) {
+            double& v = state_->coupling_applied[static_cast<std::size_t>(
+                pin_cells_host_[static_cast<std::size_t>(k)])];
+            pin_coupling_host_[static_cast<std::size_t>(k)] = v;
+            v = 0.0;
+        }
+        if (d_pin_coupling_.extent(0) != static_cast<std::size_t>(np))
+            d_pin_coupling_ = DView(
+                Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("pin_coupling")), np);
+        devRefresh(d_pin_coupling_, pin_coupling_host_);
+        auto cells = d_pin_cells_;
+        auto pinned = d_pin_coupling_, host_share = d_coupling_host_;
+        Kokkos::parallel_for(
+            "pinnedCoupling", Kokkos::RangePolicy<ExecSpace>(0, np),
+            KOKKOS_LAMBDA(int k) { host_share(cells(k)) = pinned(k); });
+    }
+    // 2. The subcatchment share, before the block fold clears the applied depths.
+    const bool route_aq = fold.infiltration && d_subcatch_recharge_.extent(0) > 0 &&
+                          d_subcatch_ptr_.extent(0) == d_subcatch_recharge_.extent(0) + 1;
+    if (route_aq)
+        ledgerSubcatchFold(nblocks);
+    // 3. The block fold: cumulative arrays on the device, the partials out.
+    ledgerBlockFold(true, fold.infiltration, nblocks);
+    Kokkos::fence();
+    hostRefresh(fold_out_host_, d_fold_out_);
+    double evaporation = 0.0;
+    for (int b = 0; b < nblocks; ++b) {
+        const std::size_t ub = static_cast<std::size_t>(b);
+        fold.block_partials[4 * ub + 1] = fold_out_host_[3 * ub];
+        fold.block_partials[4 * ub + 2] = fold_out_host_[3 * ub + 1];
+        evaporation += fold_out_host_[3 * ub + 2];
+    }
+    state_->evap_loss_total += evaporation;
+    if (route_aq) {
+        std::vector<double>& recharge = *ledgers_.subcatch_recharge;
+        for (std::size_t s = 0; s < recharge.size(); ++s)
+            recharge[s] = fold_out_host_[3 * static_cast<std::size_t>(nblocks) + s];
+        subcatch_host_stale_ = false;
+    }
+    cum_host_stale_ = memory_host_stale_ = true;
+    return true;
+}
+
+void ExplicitKokkosSurfaceSolver::ledgerSubcatchFold(int nblocks) {
+    auto ptr = d_subcatch_ptr_, cells = d_subcatch_cells_;
+    auto applied_dev = d_infil_applied_, applied_host = d_infil_host_;
+    auto area = d_tri_area_;
+    auto recharge = d_subcatch_recharge_, out = d_fold_out_;
+    const int base = 3 * nblocks;
+    Kokkos::parallel_for(
+        "ledger_subcatch", Kokkos::RangePolicy<ExecSpace>(0, static_cast<int>(recharge.extent(0))),
+        KOKKOS_LAMBDA(int s) {
+            double r = recharge(s);
+            for (int p = ptr(s); p < ptr(s + 1); ++p) {
+                const int i = cells(p);
+                const double applied = applied_host(i) + applied_dev(i);
+                if (applied != 0.0)
+                    r += applied * area(i);
+            }
+            recharge(s) = r;
+            out(base + s) = r;
+        });
+}
+
+void ExplicitKokkosSurfaceSolver::ledgerBlockFold(bool consume, bool infiltration, int nblocks) {
+    const int nt = mesh_->n_triangles();
+    const int block = kLedgerBlock;
+    auto infil_dev = d_infil_applied_, infil_host = d_infil_host_;
+    auto coupling_dev = d_coupling_applied_, coupling_host = d_coupling_host_;
+    auto evap = d_evap_applied_;
+    auto vol = d_volume_, area = d_tri_area_;
+    auto cum = d_infil_cum_, since = d_infil_since_, coupling_cum = d_coupling_cum_;
+    auto out = d_fold_out_;
+    const bool track_cum = cum.extent(0) == static_cast<std::size_t>(nt);
+    const bool track_memory = since.extent(0) == static_cast<std::size_t>(nt);
+    const bool track_coupling = coupling_cum.extent(0) == static_cast<std::size_t>(nt);
+    Kokkos::parallel_for(
+        "ledger_fold", Kokkos::RangePolicy<ExecSpace>(0, nblocks), KOKKOS_LAMBDA(int b) {
+            const int first = b * block;
+            const int last = first + block < nt ? first + block : nt;
+            double infil_b = 0.0, storage_b = 0.0, evap_b = 0.0;
+            for (int i = first; i < last; ++i) {
+                evap_b += evap(i);
+                evap(i) = 0.0;
+                if (!consume)
+                    continue;
+                // The host pass's `applied`: what its drain had added into state.infil_applied.
+                const double applied = infil_host(i) + infil_dev(i);
+                if (infiltration) {
+                    if (track_memory)
+                        since(i) += applied;
+                    if (applied != 0.0) {
+                        infil_b += applied * area(i);
+                        if (track_cum)
+                            cum(i) += applied;
+                    }
+                }
+                if (track_coupling)
+                    coupling_cum(i) += coupling_host(i) + coupling_dev(i);
+                storage_b += vol(i);
+                infil_dev(i) = 0.0;
+                infil_host(i) = 0.0;
+                coupling_dev(i) = 0.0;
+                coupling_host(i) = 0.0;
+            }
+            out(3 * b) = infil_b;
+            out(3 * b + 1) = storage_b;
+            out(3 * b + 2) = evap_b;
+        });
+}
+
 void ExplicitKokkosSurfaceSolver::pinExternalSourceCells(const std::vector<int>& cells) {
     kperf::Scope performance_scope(perf_counters_);
     if (!initialized_)
@@ -4376,6 +4661,7 @@ void ExplicitKokkosSurfaceSolver::finalize() {
     kperf::Scope performance_scope(perf_counters_);
     if (!initialized_)
         return;
+    ensureHost(kLedgerAll); // the end-of-run readers take the ledgers from the host arrays
     kperf::dump();
     // The same end-of-run diagnostics as the serial marcher.
     if (n_wall_drag_ > 0)

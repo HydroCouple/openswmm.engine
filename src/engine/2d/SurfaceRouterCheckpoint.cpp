@@ -238,6 +238,7 @@ struct SurfaceRouter2D::RestartState {
      * changed.
      */
     RestartState(const SurfaceRouter2D& r, const SimulationContext& c) {
+        r.ensureHostLedgers(ISurfaceSolver::kLedgerAll); // a device backend's ledgers, pulled
 #define COPY(v) v = r.v;
         ROUTER_FIELDS(COPY)
 #undef COPY
@@ -493,6 +494,7 @@ struct SurfaceRouter2D::RestartState {
     r.v = std::move(v);
         ROUTER_FIELDS(MOVE)
 #undef MOVE
+        r.ledgersChangedOnHost(ISurfaceSolver::kLedgerAll);
         c.current_time = current_time;
         c.current_date = current_date;
         c.elapsed_ms = elapsed_ms;

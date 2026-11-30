@@ -2120,6 +2120,17 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // model resolved). Coupling has no "not configured" state — a mesh with
     // no coupling points simply reports zeros, which is the true answer.
     coupling_cum_applied_.assign(static_cast<std::size_t>(mesh_.n_triangles()), 0.0);
+    // Plan S3: a backend that keeps the ledgers on the device mirrors these vectors from here on
+    // and folds the applied ledgers into them at every mass-balance read.
+    if (solver_) {
+        ISurfaceSolver::LedgerBindings ledgers;
+        ledgers.infil_cumulative = &infil_cum_applied_;
+        ledgers.infil_applied_since = &infil_applied_since_;
+        ledgers.coupling_cumulative = &coupling_cum_applied_;
+        ledgers.subcatch_recharge = &subcatch_recharge_;
+        ledgers.cell_subcatch = &cell_subcatch_;
+        solver_->bindLedgers(ledgers);
+    }
 
     subsurface_.prepareClock();
     active_ = true;
@@ -2808,11 +2819,13 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
             // INFIL_MEMORY APPLIED: commit the histories to what the surface took over the
             // span accounted so far, then let the refresh start the next offer.
             if (infil_.appliedMemory() && !infil_applied_since_.empty()) {
+                ensureHostLedgers(ISurfaceSolver::kLedgerMemory);
                 infil_.commitApplied(infil_applied_since_, infil_offered_since_, infil_span_since_,
                                      surface::infiltrationFactors(ctx, t), options_.num_threads);
                 std::fill(infil_offered_since_.begin(), infil_offered_since_.end(), 0.0);
                 std::fill(infil_applied_since_.begin(), infil_applied_since_.end(), 0.0);
                 infil_span_since_ = 0.0;
+                ledgersChangedOnHost(ISurfaceSolver::kLedgerMemory);
             }
             infil_.updateRates(mesh_, state_, infil_elapsed_, surface::infiltrationFactors(ctx, t),
                                options_.num_threads,
@@ -4528,10 +4541,18 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
     // partials summed in cell order, then added in block order, so the result does not depend
     // on the thread count (it differs from the old single running sum in the last bits). The
     // SUBCATCH_AQUIFER share scatters to subcatchments and keeps the blocks on one thread.
-    constexpr int kMassBalanceBlock = 4096;
+    constexpr int kMassBalanceBlock = ISurfaceSolver::kLedgerBlock;
     const int nblocks = (nt + kMassBalanceBlock - 1) / kMassBalanceBlock;
     mb_block_partials_.assign(static_cast<std::size_t>(nblocks) * 4, 0.0);
     double* partials = mb_block_partials_.data();
+    // Plan S3: a backend that keeps the applied ledgers on the device folds them there and hands
+    // back the infiltration and storage partials of each block; the pass below then forms only
+    // the terms that read host arrays (rain, snow, the offered infiltration of the memory).
+    ISurfaceSolver::LedgerFold device_fold_request;
+    device_fold_request.block_partials = partials;
+    device_fold_request.nblocks = nblocks;
+    device_fold_request.infiltration = do_infil;
+    const bool device_fold = solver_ && solver_->foldLedgers(device_fold_request);
     const int mb_threads = route_aq ? 1 : std::max(1, std::min(options_.num_threads, nblocks));
 #if defined(SWMM_USE_OPENMP)
 #pragma omp parallel for schedule(static) num_threads(mb_threads) if (mb_threads > 1)
@@ -4560,6 +4581,12 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
                     (state_.snow.owns(i) ? state_.liquidRainfall(i) : rain_rate) * weather_area;
                 rain_cum_[ui] += rain_rate * weather_area * dt;
             }
+            // The offered infiltration of the memory reads host arrays only, so it stays here
+            // whichever side folds the applied ledgers.
+            if (do_infil && track_memory)
+                infil_offered_since_[ui] += state_.infil_rate[ui] * dt;
+            if (device_fold)
+                continue; // the backend consumed the applied ledgers and summed the storage
             if (do_infil) {
                 // APPLIED depth (m) the marcher actually removed since the last
                 // read — not a re-derivation at the accepted end-of-step depth.
@@ -4567,10 +4594,8 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
                 // routing step.
                 // A cell that applied nothing adds only zeros below: skip its writes.
                 const double applied = state_.infil_applied[ui];
-                if (track_memory) {
-                    infil_offered_since_[ui] += state_.infil_rate[ui] * dt;
+                if (track_memory)
                     infil_applied_since_[ui] += applied;
-                }
                 if (applied != 0.0) {
                     state_.infil_applied[ui] = 0.0;
                     infil_b += applied * area;
@@ -4602,8 +4627,10 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
             storage_b += state_.volume[ui];
         }
         partials[4 * b] = rain_b;
-        partials[4 * b + 1] = infil_b;
-        partials[4 * b + 2] = storage_b;
+        if (!device_fold) {
+            partials[4 * b + 1] = infil_b;
+            partials[4 * b + 2] = storage_b;
+        }
         partials[4 * b + 3] = snow_b;
     }
     for (int b = 0; b < nblocks; ++b) {

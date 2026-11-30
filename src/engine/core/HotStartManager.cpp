@@ -1281,6 +1281,7 @@ bool captureAquiferBlock(const SimulationContext& ctx, HotStartFile& hs) {
     hs.gw_interface.push_back(tr ? tr->node_out_mass : std::vector<double>{});
     const auto* router = ctx.twod_io.surface_router;
     if (router) {
+        router->ensureHostLedgers(twoD::ISurfaceSolver::kLedgerAll);
         const auto& surf = router->state();
         hs.gw_interface.push_back(surf.volume);
         hs.gw_interface.push_back(surf.head);
@@ -1640,6 +1641,7 @@ void restoreAquiferBlock(const HotStartFile& hs, SimulationContext& ctx,
                 }
             if (router) {
                 router->restoreInfiltration(rows[26], rows[27][0]);
+                router->ledgersChangedOnHost(twoD::ISurfaceSolver::kLedgerApplied);
                 router->state().transport.cell_mass = rows[28];
                 router->subsurface().restorePendingSurface();
             }

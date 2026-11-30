@@ -183,6 +183,11 @@ public:
      * the next advance, matching ExplicitInertialSolver::pinExternalSourceCells.
      */
     void pinExternalSourceCells(const std::vector<int>& cells) override;
+    /// Plan S3: the router's ledgers stay on the device between folds (ISurfaceSolver).
+    void bindLedgers(const LedgerBindings& bindings) override;
+    bool foldLedgers(const LedgerFold& fold) override;
+    void ensureHost(unsigned fields) noexcept override;
+    void ledgersChangedOnHost(unsigned fields) noexcept override;
     /**
      * @brief Write optional telemetry and retire the marcher activation flag.
      * @note If initialized, dumps performance counters and optionally overwrites the configured
@@ -449,6 +454,25 @@ private:
     /// cells whose host volume edits syncPinnedVolumes uploads as a list.
     std::vector<int> pin_cells_host_;
     std::vector<double> pin_vol_host_, pin_head_host_, pin_depth_host_;
+    /// Ledger residency (plan S3). The router's cumulative arrays are mirrored on the device and
+    /// pulled on demand (ensureHost); the applied ledgers above drain into them at each fold
+    /// instead of crossing to the host. The host's share of an applied ledger (the outfall edits
+    /// at pinned cells, or the whole state arrays after ensureHost or a restore) is uploaded at
+    /// the fold and added as the host's own `state[i] += device[i]` added it.
+    LedgerBindings ledgers_;
+    DView d_infil_cum_, d_infil_since_, d_coupling_cum_, d_subcatch_recharge_;
+    DView d_infil_host_, d_coupling_host_; ///< host-written applied entries awaiting the fold (nt)
+    DView d_pin_coupling_;                 ///< the pinned cells' host coupling_applied (np)
+    IView d_subcatch_ptr_, d_subcatch_cells_; ///< the cells of each subcatchment, ascending (CSR)
+    /// Fold output: per block infiltration, storage and evaporation, then the recharge per
+    /// subcatchment.
+    DView d_fold_out_;
+    std::vector<double> fold_out_host_, pin_coupling_host_;
+    /// The state arrays hold pending applied values: the next fold uploads them whole.
+    bool host_applied_dirty_ = true;
+    bool cum_host_stale_ = false, memory_host_stale_ = false, subcatch_host_stale_ = false;
+    /// Size each mirror to its bound vector, uploading the host contents on a shape change.
+    void syncLedgerMirrors();
     double t_last_sync_ = 0.0;
     int cycles_since_rebuild_ = 1000;
     double last_dt_ = 0.0;
@@ -462,6 +486,12 @@ private:
     // ---- internals (public for nvcc extended-lambda access) ----------------
 public:
     void refreshConveyance(); ///< Upload changed face factors and refresh LI cell discharge.
+    /// Plan S3 fold kernels. The block fold sums each kLedgerBlock-cell block in cell order into
+    /// d_fold_out_ (infiltration volume, storage, evaporation) and, when consuming, adds the
+    /// pending applied ledgers into the cumulative mirrors and clears them; the subcatchment fold
+    /// adds each subcatchment's applied infiltration volume in ascending cell order first.
+    void ledgerBlockFold(bool consume, bool infiltration, int nblocks);
+    void ledgerSubcatchFold(int nblocks);
     /**
      * @brief Launch reconstruction of every device cell head/depth from canonical device volume.
      * @note Uses prepared triangle geometry and selected FLAT/VFR closure. Changes only device
