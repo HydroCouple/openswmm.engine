@@ -91,14 +91,20 @@ ReportTable linkFlow(const SimulationContext& ctx, int only_row = kAllRows);
 ReportTable flowClassification(const SimulationContext& ctx, int only_row = kAllRows);
 ReportTable conduitSurcharge(const SimulationContext& ctx, int only_row = kAllRows);
 ReportTable pumping(const SimulationContext& ctx, int only_row = kAllRows);
-/** @param usage LID usage whose wb_* water balance is final (ctx.lid_usage after report()). */
+/** @brief The LID Performance Summary.
+ * @param ctx Engine context after end().
+ * @param usage LID usage whose wb_* water balance is final (ctx.lid_usage after report()).
+ * @param only_row kAllRows, kNoRows, or the zero-based row to compute, as for the other builders. */
 ReportTable lidPerformance(const SimulationContext& ctx, const LidUsageStore& usage,
                            int only_row = kAllRows);
 /** @} */
 
 /**
  * @brief Build table @p table (a SWMM_SummaryTable value in [0, SWMM_SUMMARY_TABLE_COUNT)).
+ * @param ctx Engine context after end().
+ * @param table The SWMM_SummaryTable value selecting the builder.
  * @param lid_usage As lidPerformance().
+ * @param only_row kAllRows, kNoRows, or the zero-based row to compute, as for the builders.
  */
 ReportTable build(const SimulationContext& ctx, int table, const LidUsageStore& lid_usage,
                   int only_row = kAllRows);

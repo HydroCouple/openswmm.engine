@@ -83,6 +83,8 @@ public:
 
     /**
      * @brief Read one record's bytes and check their length and digest.
+     * @param[in] run_id The run that holds the record, as the catalog lists it.
+     * @param[in] record_id The record within that run, as the catalog lists it.
      * @param[out] bytes Receives the record's native hot start bytes.
      */
     virtual std::string read(const std::string& run_id, const std::string& record_id,
@@ -91,6 +93,7 @@ public:
     /**
      * @brief Register the recording run, with a model snapshot where the container keeps one.
      * @param[in] ctx Model being run; read only.
+     * @param[in] run The run's identity and description as recorded in the catalog.
      */
     virtual std::string beginRun(const SimulationContext& ctx, const RunInfo& run) = 0;
 

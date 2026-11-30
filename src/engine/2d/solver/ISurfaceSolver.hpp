@@ -196,7 +196,7 @@ public:
     /// One mass-balance fold (plan S3). The backend adds its pending applied ledgers into the bound
     /// cumulative arrays on the device and writes the window's infiltration volume and storage as
     /// block partials, kLedgerBlock cells each in cell order, into slots 1 and 2 of every 4-double
-    /// block of @ref block_partials: the layout of SurfaceRouter2D::accumulateMassBalance.
+    /// block of `block_partials`: the layout of SurfaceRouter2D::accumulateMassBalance.
     struct LedgerFold {
         double* block_partials = nullptr; ///< 4 doubles per block; the backend writes slots 1 and 2
         int nblocks = 0;                  ///< (cells + kLedgerBlock - 1) / kLedgerBlock

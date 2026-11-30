@@ -518,6 +518,10 @@ struct Router::RestartState {
      * @param[in] thermal_lid_state Producer-compatible flag selecting LID thermal energy payload.
      * @param[in] thermal_lid_contact_receipts Producer-compatible flag selecting LID ground energy
      *     receipt payload.
+     * @param[in] gross_coupling Producer-compatible flag selecting the gross 2D coupling node
+     *     columns.
+     * @param[in] held Producer-compatible flag selecting the held surcharge-volume node column
+     *     (version 7); false zeroes it on read.
      */
     void archive(Archive& a, bool thermal_lid_state, bool thermal_lid_contact_receipts,
                  bool gross_coupling = true, bool held = true) {

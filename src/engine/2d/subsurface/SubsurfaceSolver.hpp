@@ -665,6 +665,8 @@ public:
      * @param[in] accepted_end Negative selects time+dt, otherwise exact completed end s for
      * reviewed source/LID cells using their own previous completion. Must advance every selected
      * owner.
+     * @param[in] origin Which marcher path requested the firing (direct tier, macro step, tail or
+     * RK2 stage); recorded in the clock telemetry only, never consulted by the physics.
      * @throws std::runtime_error Richards-owned beds lack enabled joint LID receipt acceptance,
      * or a cell/forcing/thermal preflight rejects later work.
      * @note Invokes fireGwCellList and increments tier telemetry only after success. Earlier

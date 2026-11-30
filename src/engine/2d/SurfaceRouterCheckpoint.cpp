@@ -320,6 +320,8 @@ struct SurfaceRouter2D::RestartState {
      * @param[in] r Stable prepared live router model supplying mesh/cadence/owner identity.
      * @param[in] c Exact attached prepared context supplying gage/native/outfall model and
      * initial storage.
+     * @param[in] material True also validates the joint material-transport state archived with
+     * the candidate; false checks the water state alone.
      * @throws std::runtime_error On shape, nonfinite/negative water, completed/report clock,
      * unsupported exchange, boundary slots, joint delivery/outfall feedback or pre-finalization
      * statistics mismatch.

@@ -1301,6 +1301,8 @@ public:
      * all marcher firings/checkpoints, with matching cell/edge/row identity; callable after
      * initialize and before first advance. Stores pointer only; does not initialize, settle or
      * refresh row mapping.
+     * @param[in] end The groundwater kernel's own end time (s) when it runs an independent clock
+     * that the marcher must finish exactly; -1 (the default) leaves no such end.
      * @note Requires exclusive completed owner boundary. Replacing a running owner with pending
      * receipts is unsupported without the enclosing coordinated transaction.
      */

@@ -673,7 +673,7 @@ void prescan2DUnitsHeader(const std::string& inp_path, SolverOptions2D& opts);
  * @brief Apply one line's `;; UNITS: <value>` marker, if it carries one: the check
  * prescan2DUnitsHeader makes on every line, for a reader that already walks the file.
  *
- * @param[in] line Raw line; surrounding whitespace, including a trailing '\r', is ignored.
+ * @param[in] line Raw line; surrounding whitespace, including a trailing carriage return, is ignored.
  * @param[in,out] opts mesh_units_si set true on a recognised metric value ("SI (m)", "m",
  * "metre(s)", "meter(s)", case-insensitive); anything else leaves it unchanged, never false.
  */

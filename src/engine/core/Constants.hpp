@@ -74,7 +74,7 @@ constexpr double PI = 3.141592654;
 
 /// Full-precision pi for the parts with no legacy counterpart (2D meshes and
 /// exchange structures, FV section geometry, solar geometry, radiation).
-/// Written as a literal so GPU kernel translation units need no <numbers>;
+/// Written as a literal so GPU kernel translation units need no `<numbers>` header;
 /// test_constants_legacy_parity.cpp asserts it equals std::numbers::pi.
 constexpr double PI_EXACT = 3.14159265358979323846;
 

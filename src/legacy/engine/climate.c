@@ -534,9 +534,6 @@ static void parseGhcndFileLine(void);
  * \return Climate variable value in SWMM's internal units
  */
 static double convertGhcndValue(int var, double v);
-/*!
- * \}
- */
 
 /*!
  * @see Declaration contract for climate_readParams().
@@ -1970,5 +1967,11 @@ void updateTempMoveAve(double tmin, double tmax) {
             Tma.front = 0;
     }
 }
+
+// The Climate_Local_Function group closes here so that its members' definitions
+// above belong to it as their prototypes do (Doxygen matches the two by group).
+/*!
+ * \}
+ */
 
 /** @} */ // Climate_File_Constants_and_Shared_Variables

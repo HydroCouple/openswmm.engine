@@ -23,6 +23,13 @@ retroactive.
 
 ## [Unreleased]
 
+- **The Doxygen build is warning-free and now fails on any warning.** `EXCLUDE_PATTERNS = */SWMM*` had
+  excluded the four `SWMMEngine*` core files, so the engine's main class was missing from the generated
+  documentation and its documented out-of-line definitions could not be matched; the legacy `climate.c`
+  local-function group closed before its definitions; 27 functions lacked `@param` lines; a few comments
+  carried stray Doxygen commands. All fixed; `docs/Doxyfile` sets `WARN_AS_ERROR = FAIL_ON_WARNINGS` and the
+  Documentation workflow carries Doxygen's exit status, so a new undocumented parameter or bad command fails
+  CI. (#18, EPA SWMM #180)
 - **The binary rainfall interface file's layout is documented, in `rain.c` and in the engine manual's
   interface-file chapter, as the engine writes it.** The source comment gave the station-ID field as
   "(MAXMSG+1 (=80) bytes)", its size before MAXMSG grew to 1024 in SWMM 5.2, so a file written to it did not

@@ -213,7 +213,10 @@ Curve curve(const Params& p, double psi) noexcept;
  * independent calls of one function pipeline at 2.6 ns (`exp`) and 8 ns (`pow`) each
  * (2026-11-26, Apple M1 Max). curve() is this with n = 1, so the two agree bit for bit.
  *
- * @param[in] psi n finite suction magnitudes (m); @param[out] out n curves. No allocation.
+ * @param[in] p Borrowed validated SI soil law, as for curve().
+ * @param[in] psi n finite suction magnitudes (m).
+ * @param[in] n Number of elements in @p psi and @p out.
+ * @param[out] out n curves. No allocation.
  */
 void curveBatch(const Params& p, const double* psi, int n, Curve* out) noexcept;
 
@@ -237,7 +240,10 @@ double suctionAtSaturation(const Params& p, double Se) noexcept;
  * elements so the `log1p` calls are independent. Same per-element iterates and results as the
  * scalar form, which is this with n = 1.
  *
- * @param[in] Se n finite saturations; @param[out] psi n suctions (m). No allocation.
+ * @param[in] p Borrowed validated SI soil law, as for suctionAtSaturation().
+ * @param[in] Se n finite saturations.
+ * @param[in] n Number of elements in @p Se and @p psi.
+ * @param[out] psi n suctions (m). No allocation.
  */
 void suctionAtSaturationBatch(const Params& p, const double* Se, int n, double* psi) noexcept;
 

@@ -422,6 +422,8 @@ public:
      * @param[in] path UTF-8 destination path overwritten by native binary serialization.
      * @param[in] engine_checkpoint Owned-by-caller opaque accepted-boundary SWMMEngine checkpoint bytes
      *     copied into the file; empty requests a partial native save.
+     * @param[out] bytes Optional; when non-null the file is encoded into this string instead of
+     *     being written to @p path.
      * @return Heap-allocated file on success, caller deletes it; NULL on handled refusal/IO failure
      *     with last_io_error().
      */

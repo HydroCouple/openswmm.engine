@@ -72,6 +72,8 @@ OdeWorkspace& workspace(int n);
 /**
  * @brief Evaluate one Cash-Karp trial step in the thread-local workspace.
  * @tparam F Callable with the DerivFunc argument convention.
+ * @param[in,out] ws_ This thread's workspace holding y, dydx, the trial state and the stage
+ * buffers.
  * @param[in] x Independent variable at the current state.
  * @param[in] n Positive equation count, no larger than allocated workspace.
  * @param[in] h Trial step in x units; may be negative.
@@ -124,6 +126,8 @@ template <typename F> void rkck(OdeWorkspace& ws_, double x, int n, double h, F&
 /**
  * @brief Reject and shrink trial RK45 steps until local error is acceptable.
  * @tparam F Callable with the DerivFunc argument convention.
+ * @param[in,out] ws_ This thread's workspace holding y, dydx, yscal and the trial buffers; y is
+ * committed on acceptance.
  * @param[in,out] x Non-null current coordinate; advanced only on acceptance.
  * @param[in] n Positive equation count covered by thread-local workspace.
  * @param[in] htry Initial attempted step, in x units.

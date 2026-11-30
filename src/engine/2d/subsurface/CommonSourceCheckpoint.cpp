@@ -288,6 +288,8 @@ void publish(const std::string& path, const std::string& bytes) {
  * @param[in,out] a Sequential archive with matching prepared model and fixed extents.
  * @param[in,out] s Surface runtime state, progressively decoded on read and validated in both
  * modes.
+ * @param[in] statistics True also archives the statistics block (meshStatistics()); false writes
+ * or reads a payload without it.
  * @throws std::runtime_error On unsupported profiles, shape/value or participant errors.
  * @note Delegates to meshStateImpl(); no rollback, model reconstruction or pointer ownership
  * transfer occurs. Callers stage private state before publishing a restore.
