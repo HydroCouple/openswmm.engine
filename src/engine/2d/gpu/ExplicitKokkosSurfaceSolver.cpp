@@ -659,7 +659,8 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
                             len2 > 0
                                 ? std::clamp(((px - g[0]) * dx + (py - g[1]) * dy) / len2, 0.0, 1.0)
                                 : 0.0;
-                        best = std::min(best, std::hypot(px - g[0] - t * dx, py - g[1] - t * dy));
+                        best = std::min(
+                            best, ::openswmm::pmath::hypot(px - g[0] - t * dx, py - g[1] - t * dy));
                     }
                     wall_distance[c] = best;
                 }
@@ -2586,7 +2587,7 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                         // drains the domain, negative feeds it.
                         if (S != 0.0 && depth(i) > 0.0 && h_out > 0.0 && n > 0.0) {
                             const double sgnS = (S > 0.0) ? 1.0 : -1.0;
-                            const double h53 = h_out * std::cbrt(h_out * h_out);
+                            const double h53 = h_out * ::openswmm::pmath::cbrt(h_out * h_out);
                             f = -sgnS * (h53 * std::sqrt(S < 0.0 ? -S : S) / n) * L;
                         }
                     } else if (ty == bt_flow || ty == bt_rating) {
@@ -3162,7 +3163,8 @@ double ExplicitKokkosSurfaceSolver::physicsEvaluate(const DView& qx, const DView
             const double vorticity = std::fabs(vx - uy);
             if (depth_coefficient > 0) {
                 const double a = depth_coefficient * h(i), b = kappa * walld(i);
-                visc(i) = background + Kokkos::pow((b < a) ? b : a, 2.0) * vorticity;
+                const double l = (b < a) ? b : a; // squared as a product, as the CPU solver does
+                visc(i) = background + l * l * vorticity;
             } else {
                 visc(i) = background + cs * cs * area(i) * strain;
             }
@@ -3221,7 +3223,8 @@ double ExplicitKokkosSurfaceSolver::physicsEvaluate(const DView& qx, const DView
                     const double vorticity = std::fabs(vx - uy);
                     if (depth_coefficient > 0) {
                         const double a = depth_coefficient * h(i), b = kappa * walld(i);
-                        visc(i) = background + Kokkos::pow((b < a) ? b : a, 2.0) * vorticity;
+                        const double l = (b < a) ? b : a;
+                        visc(i) = background + l * l * vorticity;
                     } else {
                         visc(i) = background + cs * cs * area(i) * strain;
                     }
@@ -3251,8 +3254,8 @@ double ExplicitKokkosSurfaceSolver::physicsEvaluate(const DView& qx, const DView
             double gy[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
             int count = 0;
             const double fx = emx(e), fy = emy(e);
-            const double di = Kokkos::hypot(fx - cx(i), fy - cy(i));
-            const double dj = Kokkos::hypot(fx - cx(j), fy - cy(j));
+            const double di = ::openswmm::pmath::hypot(fx - cx(i), fy - cy(i));
+            const double dj = ::openswmm::pmath::hypot(fx - cx(j), fy - cy(j));
             const double wi = dj / (di + dj), wj = 1 - wi;
             for (int side = 0; side < 2; ++side) {
                 const int cell = side == 0 ? i : j;
@@ -3455,8 +3458,9 @@ double ExplicitKokkosSurfaceSolver::runMomentumStep(double limit) {
             "ph_wave_cfl", Kokkos::RangePolicy<ExecSpace>(0, nt),
             KOKKOS_LAMBDA(int i, double& mn) {
                 if (depth(i) > dry) {
-                    const double s = inertial::cellCflDt(alpha, lpos(i), depth(i),
-                                                         Kokkos::hypot(qcx(i), qcy(i)) / depth(i));
+                    const double s =
+                        inertial::cellCflDt(alpha, lpos(i), depth(i),
+                                            ::openswmm::pmath::hypot(qcx(i), qcy(i)) / depth(i));
                     if (s < mn)
                         mn = s;
                 }

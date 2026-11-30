@@ -52,6 +52,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <type_traits>
 
 #if defined(__CUDACC__) || defined(__HIPCC__)
 #define OPENSWMM_PMATH_KERNEL_FN __host__ __device__ inline
@@ -151,6 +152,28 @@ OPENSWMM_PMATH_KERNEL_FN double hypot(double x, double y) noexcept {
     detail::squareSplit(x, hx, lx);
     detail::squareSplit(y, hy, ly);
     return z * std::sqrt(ly + lx + hy + hx);
+}
+
+/**
+ * @brief cbrt for a kernel's `Real`: the portable function for double, the system one otherwise.
+ *
+ * The 2D surface kernels are templates on `Real`; the Metal window instantiates them with float
+ * and keeps its own single-precision arithmetic, so only the double instantiation (the CPU
+ * marcher, the Kokkos OpenMP plugin, the Metal worker's double CPU control) is made portable.
+ */
+template <class Real> OPENSWMM_PMATH_KERNEL_FN Real kernelCbrt(Real x) noexcept {
+    if constexpr (std::is_same_v<Real, double>)
+        return cbrt(x);
+    else
+        return std::cbrt(x);
+}
+
+/// hypot for a kernel's `Real`; see kernelCbrt().
+template <class Real> OPENSWMM_PMATH_KERNEL_FN Real kernelHypot(Real x, Real y) noexcept {
+    if constexpr (std::is_same_v<Real, double>)
+        return hypot(x, y);
+    else
+        return std::hypot(x, y);
 }
 
 } // namespace openswmm::pmath

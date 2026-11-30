@@ -31,6 +31,7 @@
 #include "../../core/Constants.hpp"
 #include "core/ProcessPerf.hpp"
 #include "ExplicitInertialSolver.hpp"
+#include "../Math2D.hpp"
 #include "../../quality/PassiveStorageAdmission.hpp"
 #include "../coupling/Rk2RuntimeSources.hpp"
 #include "core/FileIO.hpp" // issue #7: UTF-8 paths on Windows
@@ -4130,7 +4131,7 @@ void ExplicitInertialSolver::advanceRk2SurfaceReactions(double seconds) {
     const double decay_interval = rk_reactions_ ? .5 * seconds : seconds;
     std::vector<double> decay_keep(tr.n_pollut);
     for (int row = 0; row < tr.n_pollut; ++row)
-        decay_keep[row] = std::exp(-rk_decay_[row] * decay_interval);
+        decay_keep[row] = ::openswmm::twoD::libm::exp(-rk_decay_[row] * decay_interval);
     for (int cell = 0; cell < tr.n_cells; ++cell) {
         const double volume = state_->volume[cell];
         if (!(volume > opts_->dry_depth * mesh_->tri_area[cell]))
@@ -4313,9 +4314,9 @@ double ExplicitInertialSolver::runMomentumStep(double limit, double time) {
         for (int i = 0; i < mesh_->n_cells(); ++i)
             if (state_->depth[i] > opts_->dry_depth)
                 stable = std::min(
-                    stable,
-                    inertial::cellCflDt(opts_->cfl_number, edges_.cell_lpos[i], state_->depth[i],
-                                        std::hypot(qcx_[i], qcy_[i]) / state_->depth[i]));
+                    stable, inertial::cellCflDt(
+                                opts_->cfl_number, edges_.cell_lpos[i], state_->depth[i],
+                                ::openswmm::pmath::hypot(qcx_[i], qcy_[i]) / state_->depth[i]));
         if (dt <= stable)
             break;
         if (trial == 39) {

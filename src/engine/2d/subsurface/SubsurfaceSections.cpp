@@ -26,6 +26,7 @@
  */
 
 #include "SubsurfaceSections.hpp"
+#include "../../math/PortableMathKernels.hpp"
 #include "../../hydrology/LID.hpp"
 #include "../../hydrology/LidNode.hpp"
 #include "FootprintGeometry.hpp"
@@ -902,7 +903,7 @@ public:
             *begin = t_lo;
         if (end)
             *end = t_hi;
-        return (t_hi - t_lo) * std::hypot(dx, dy);
+        return (t_hi - t_lo) * ::openswmm::pmath::hypot(dx, dy);
     }
     /**
      * @brief Test whether a point lies within line-distance tolerance of any cell supporting
@@ -920,7 +921,8 @@ public:
         for (int i = 0, j = nv - 1; i < nv; j = i++) {
             const auto a = std::size_t(m_.cell_vertex(c, j)), b = std::size_t(m_.cell_vertex(c, i));
             const double dx = m_.vx[b] - m_.vx[a], dy = m_.vy[b] - m_.vy[a];
-            if (std::abs(dx * (y - m_.vy[a]) - dy * (x - m_.vx[a])) <= 1e-10 * std::hypot(dx, dy))
+            if (std::abs(dx * (y - m_.vy[a]) - dy * (x - m_.vx[a])) <=
+                1e-10 * ::openswmm::pmath::hypot(dx, dy))
                 return true;
         }
         return false;
@@ -1103,7 +1105,7 @@ MeshPolylineMapping mapMeshPolyline(const MeshData& mesh, const std::vector<doub
         const int segment_width = segment_end - segment_start;
         if (poll(segment_start))
             return out;
-        const double length = std::hypot(x[p] - x[p - 1], y[p] - y[p - 1]);
+        const double length = ::openswmm::pmath::hypot(x[p] - x[p - 1], y[p] - y[p - 1]);
         if (!(length > 0))
             continue;
         if (!std::isfinite(length) || !std::isfinite(out.length + length)) {
@@ -1434,7 +1436,7 @@ std::vector<GwLinkShare> resolveLinkSeepage(SimulationContext& ctx, const MeshDa
 
         double L = 0.0;
         for (std::size_t k = 1; k < px.size(); ++k)
-            L += std::hypot(px[k] - px[k - 1], py[k] - py[k - 1]);
+            L += ::openswmm::pmath::hypot(px[k] - px[k - 1], py[k] - py[k - 1]);
         if (L <= 0.0)
             continue;
 
@@ -1459,7 +1461,7 @@ std::vector<GwLinkShare> resolveLinkSeepage(SimulationContext& ctx, const MeshDa
         double sum = 0.0;
         for (std::size_t k = 1; k < px.size(); ++k) {
             const double x0 = px[k - 1], y0 = py[k - 1], x1 = px[k], y1 = py[k];
-            const double segment_length = std::hypot(x1 - x0, y1 - y0);
+            const double segment_length = ::openswmm::pmath::hypot(x1 - x0, y1 - y0);
             if (segment_length <= 0)
                 continue;
             for (const int c : locator.candidates(x0, y0, x1, y1)) {

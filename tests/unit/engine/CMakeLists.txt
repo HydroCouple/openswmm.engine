@@ -1282,8 +1282,12 @@ if(OPENSWMM_BUILD_2D)
     target_compile_definitions(test_engine_surface_et_budget PRIVATE OPENSWMM_R3_OUT="${PROJECT_SOURCE_DIR}/tests/verification/surface_r3_2026-10-05/models")
     add_gtest_unit(test_engine_surface_aquifer_receiving test_surface_aquifer_receiving.cpp)
     target_compile_definitions(test_engine_surface_aquifer_receiving PRIVATE OPENSWMM_R2_OUT="${PROJECT_SOURCE_DIR}/tests/verification/surface_r2_2026-10-05/models")
+    # AQUIFER_2D_ONE_RESULT_HASHES: the final-state hashes of the 2D-only run
+    # (Aquifer2D.TwoDimensionalOnlyRunIsOneResultOnEveryPlatform), CLOSED_FORM then SIGMA, taken on
+    # arm64 macOS; every CI platform must reproduce them.
     target_compile_definitions(test_engine_2d_aquifer PRIVATE
-        OPENSWMM_AQUIFER_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+        OPENSWMM_AQUIFER_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output"
+        AQUIFER_2D_ONE_RESULT_HASHES="ebb2198c34471ed4 31fe3d7535682068 ")
     # T7.1 (2026-09-20) — the transported tuple INSIDE the two-zone kernel:
     # the gate-6 conservation stub on tri / quad / mixed meshes, the surface
     # seam in both directions, ET up-concentration, and the groundwater row

@@ -13,6 +13,7 @@
  */
 
 #include "SurfaceRouter2D.hpp"
+#include "Math2D.hpp"
 #include "../transport/components/HeatFluxModules/HeatOverrides.hpp"
 #include "../hydrology/LidNode.hpp"
 #include "../hydraulics/Routing.hpp"
@@ -2898,7 +2899,7 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
                 const double k = ctx.pollutants.k_decay[p];
                 if (k != 0.0) {
                     stage.decays[p] = 1;
-                    stage.decay_factor[p] = std::exp(-k * dt);
+                    stage.decay_factor[p] = ::openswmm::twoD::libm::exp(-k * dt);
                 }
             }
             stage.reactions =

@@ -1146,7 +1146,8 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
                         len2 > 0
                             ? std::clamp(((px - g[0]) * dx + (py - g[1]) * dy) / len2, 0.0, 1.0)
                             : 0.0;
-                    best = std::min(best, std::hypot(px - g[0] - t * dx, py - g[1] - t * dy));
+                    best = std::min(
+                        best, ::openswmm::pmath::hypot(px - g[0] - t * dx, py - g[1] - t * dy));
                 }
                 face_g[off_walld + c] = static_cast<float>(best);
             }

@@ -61,6 +61,7 @@
 #include <type_traits>
 
 #include "../../core/Constants.hpp"
+#include "../../math/PortableMathKernels.hpp"
 
 #ifndef OPENSWMM_KERNEL_FN
 #define OPENSWMM_KERNEL_FN inline
@@ -450,7 +451,7 @@ OPENSWMM_KERNEL_FN void frictionUpdate(Real& qx, Real& qy, std::type_identity_t<
     const Real qm = std::sqrt(qx * qx + qy * qy);
     if (qm == Real(0.0))
         return;
-    const Real h73 = h * h * std::cbrt(h);
+    const Real h73 = h * h * ::openswmm::pmath::kernelCbrt(h);
     const Real den = Real(1.0) + Real(kGravity) * dt * n * n * qm / h73;
     qx /= den;
     qy /= den;
@@ -466,7 +467,7 @@ OPENSWMM_KERNEL_FN void frictionUpdate(Real& qx, Real& qy, std::type_identity_t<
  * mutation. Caller supplies finite valid physical inputs; no general validation.
  */
 template <class Real> OPENSWMM_KERNEL_FN Real criticalDepth(Real q) noexcept {
-    return std::cbrt(q * q / Real(kGravity));
+    return ::openswmm::pmath::kernelCbrt(q * q / Real(kGravity));
 }
 
 /**
@@ -610,7 +611,7 @@ boundaryFlux(int type, Real length, Real nx, Real ny, Real eta_i, Real h_i, Real
         prescribed_mass = true;
         if (S != Real(0.0) && h_i > Real(0.0) && n_man > Real(0.0)) {
             const Real sgnS = (S > Real(0.0)) ? Real(1.0) : Real(-1.0);
-            const Real h53 = h_i * std::cbrt(h_i * h_i);
+            const Real h53 = h_i * ::openswmm::pmath::kernelCbrt(h_i * h_i);
             q_prescribed = sgnS * h53 * std::sqrt(std::fabs(S)) / n_man; // outward +
             un_g = q_prescribed / h_i;
             ut_g = u_t;

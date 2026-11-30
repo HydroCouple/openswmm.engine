@@ -2223,6 +2223,86 @@ TEST(Aquifer2D, ClosedFormDrierThanRestDrawsWaterUpUnderEveryGwEtMode) {
         }
 }
 
+// A 2D-only model is one result on every platform (2026-11-29): rain on a sloped 5 × 5 grid of
+// 32 cells routed by FULL_SWE (Manning's cbrt on every face, hypot for the cell speeds) over a
+// Russo aquifer under both closures (the portable exp, log and pow of the soil laws), one thread,
+// no 1D coupling. The hash of the final double state is pinned on arm64 macOS; Linux, Windows and
+// x86-64 macOS must reproduce it. Elevations and parameters are exact binary fractions, so parsing
+// cannot differ either.
+TEST(Aquifer2D, TwoDimensionalOnlyRunIsOneResultOnEveryPlatform) {
+    std::ostringstream m;
+    m << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
+         "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 00:40:00\nREPORT_STEP 00:05:00\n"
+         "WET_STEP 00:01:00\nDRY_STEP 00:01:00\nROUTING_STEP 5\nTHREADS 1\n"
+         "[JUNCTIONS]\nJ1 -5.0 4.0 0 0 0\n[OUTFALLS]\nO1 -5.5 FREE NO\n"
+         "[CONDUITS]\nC1 J1 O1 30.0 0.013 0 0 0\n[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n"
+         "[RAINGAGES]\nRG1 INTENSITY 0:05 1.0 TIMESERIES RAIN\n"
+         "[TIMESERIES]\nRAIN 0:00 60\nRAIN 0:15 60\nRAIN 0:20 0\n"
+         "[2D_OPTIONS]\nMOMENTUM_EQUATION FULL_SWE\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\n"
+         "MAX_TIMESTEP 2\nEVAPORATION NO\nRAINFALL_MODE SYSTEM\nREPORT_2D NO\n"
+         "[2D_VERTICES]\n";
+    // 5 × 5 vertices 4 m apart, sloping 1/64 down in x and 1/128 in y: exact binary fractions.
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i)
+            m << 4 * i << " " << 4 * j << " " << 2.0 - 0.0625 * i - 0.03125 * j << "\n";
+    m << "[2D_TRIANGLES]\n";
+    for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i) {
+            const int v = 5 * j + i;
+            m << v << " " << v + 1 << " " << v + 6 << " 0.03125 0\n"
+              << v << " " << v + 6 << " " << v + 5 << " 0.03125 0\n";
+        }
+    std::string hashes;
+    for (const char* closure : {"CLOSED_FORM", "SIGMA"}) {
+        std::ostringstream d;
+        d << m.str() << "[2D_AQUIFER_OPTIONS]\nCLOSURE " << closure
+          << "\nGW_ET NONE\nNODE_ENROLMENT ROWS\nLINK_SEEPAGE NONE\nSOIL_CHAR RUSSO\n"
+             "[2D_AQUIFER]\n* 18 2 .4375 .0625 2 HG0 .75\n[REPORT]\nINPUT NO\n";
+        const std::string tag = std::string("one-result-") + closure;
+        auto r = openDeck(tag, d.str());
+        ASSERT_TRUE(r.opened) << tag;
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << tag;
+        ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK) << tag;
+        r.started = true;
+        double elapsed = 0;
+        while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0.0) {
+        }
+        const auto& router = r.eng->surfaceRouter2D();
+        const auto& sf = router.state();
+        const auto& s = router.subsurface().state();
+        std::uint64_t h = 0xcbf29ce484222325ULL;
+        const auto mix = [&h](const std::vector<double>& values) {
+            for (double v : values) {
+                std::uint64_t b = std::bit_cast<std::uint64_t>(v);
+                for (int k = 0; k < 8; ++k) {
+                    h ^= b & 0xff;
+                    h *= 0x100000001b3ULL;
+                    b >>= 8;
+                }
+            }
+        };
+        mix(sf.depth);
+        mix(sf.volume);
+        mix(sf.face_vx);
+        mix(sf.face_vy);
+        mix(sf.edge_flux);
+        mix(s.hg);
+        mix(s.hu);
+        mix(s.theta_sigma);
+        double surface = 0;
+        for (double v : sf.volume)
+            surface += v;
+        EXPECT_GT(surface, 0.) << tag;        // water is on the mesh
+        EXPECT_GT(s.led_infil_in, 0.) << tag; // and has entered the aquifer
+        std::ostringstream hex;
+        hex << std::hex << h;
+        std::cout << "  " << closure << " state hash " << hex.str() << "\n";
+        hashes += hex.str() + " ";
+        finish(r);
+    }
+    EXPECT_EQ(hashes, std::string(AQUIFER_2D_ONE_RESULT_HASHES)) << hashes;
+}
+
 TEST(Aquifer2D, LinkSeepageOptionRoundTripsAndPreservesLegacyAuto) { // G-X3
     DeckRun r = openDeck("seep_rt", seepDeck("LINK_SEEPAGE NONE", 1.0, 9.0));
     ASSERT_TRUE(r.opened);

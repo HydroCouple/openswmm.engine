@@ -31,6 +31,8 @@
 #include <cmath>
 #include <type_traits>
 
+#include "../../math/PortableMathKernels.hpp"
+
 #if defined(KOKKOS_INLINE_FUNCTION)
 #define OPENSWMM_POND_HD KOKKOS_INLINE_FUNCTION
 #else
@@ -104,7 +106,7 @@ OPENSWMM_POND_HD double depthForVolume(double v, double a_eq, double band) {
         return v / a_eq + 0.5 * band;
     // t³ − t⁴/2 = r on [0, 1], monotone: safeguarded Newton from t ≈ ∛r.
     const double r = v / (a_eq * band);
-    double lo = 0.0, hi = 1.0, t = std::cbrt(r);
+    double lo = 0.0, hi = 1.0, t = ::openswmm::pmath::cbrt(r);
     if (t > 1.0)
         t = 1.0;
     for (int it = 0; it < 60; ++it) {

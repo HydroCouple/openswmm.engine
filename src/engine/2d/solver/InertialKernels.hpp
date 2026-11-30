@@ -58,6 +58,7 @@
 #include <type_traits>
 
 #include "../../core/Constants.hpp"
+#include "../../math/PortableMathKernels.hpp"
 #include "../data/MeshData.hpp"
 #include "../data/SolverOptions2D.hpp"
 #include "../mesh/VfrClosure.hpp"
@@ -495,7 +496,7 @@ OPENSWMM_KERNEL_FN double faceFlowDepthVfr(double etaL, double etaR, double z_lo
 OPENSWMM_KERNEL_FN double inertialFaceUpdate(double q, double qhat, double hf, double dt,
                                              double slope, double n2, double q_mag,
                                              double adv = 0.0) noexcept {
-    const double h73 = hf * hf * std::cbrt(hf);
+    const double h73 = hf * hf * ::openswmm::pmath::kernelCbrt(hf);
     const double num = qhat - dt * (kGravity * hf * slope + adv);
     const double den = 1.0 + kGravity * dt * n2 * q_mag / h73;
     return num / den;

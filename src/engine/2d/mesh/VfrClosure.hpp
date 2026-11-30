@@ -63,6 +63,8 @@
 #include <cmath>
 #include <type_traits>
 
+#include "../../math/PortableMathKernels.hpp"
+
 // Portable kernel-function marker (P5 Kokkos port) — see InertialKernels.hpp.
 // Host builds: plain inline. The GPU plugin defines OPENSWMM_KERNEL_FN to
 // KOKKOS_INLINE_FUNCTION before including so the identical closure bodies are
@@ -299,7 +301,7 @@ OPENSWMM_KERNEL_FN Real vfrEtaFromMeanDepth(Real z1, Real z2, Real z3, Real mean
     const Real d21 = z2 - z1;
     const Real h_at_z2 = d21 * d21 / (Real(3.0) * relief);
     if (mean_depth <= h_at_z2)
-        return z1 + std::cbrt(Real(3.0) * mean_depth * d21 * relief);
+        return z1 + ::openswmm::pmath::kernelCbrt(Real(3.0) * mean_depth * d21 * relief);
 
     // z2 == z3 (to rounding): the upper branch is an empty interval — the
     // fully-wet check above and h_at_z2 meet at R/3 — but 1-ulp slivers must
