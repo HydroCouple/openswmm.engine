@@ -397,6 +397,14 @@ public:
     int lts_tiers() const noexcept { return lts_tiers_; }
 
     /**
+     * @brief Read one cell's tier from the most recent local-time-stepping assignment.
+     *
+     * @param[in] cell Valid zero-based cell index of the initialized mesh; unchecked.
+     * @return Tier k (the cell advances at 2^k·dt0); zero before the first assignment.
+     */
+    int cellTier(int cell) const noexcept { return cell_tier_[static_cast<std::size_t>(cell)]; }
+
+    /**
      * @brief Whether a device marcher can integrate a model with these options.
      *
      * The marcher covers the solver's global-step path only: first order, forward Euler, slot
@@ -1706,6 +1714,18 @@ private:
     std::vector<double> cell_dt_cap_;
     int tier_cap_hold_ = 0;
     static constexpr int kTierCapHoldCycles = kRetierEveryCycles;
+
+    /// FV_LTS_CROWN_TIER (FV_LTS_CROWN_TIER_PLAN_2026-11-29). retier_count_ counts assignTiers
+    /// calls; cell_up_retier_ holds, per cell, its value when the cell last crossed up into the
+    /// slot (depth from below y_full to at or above it, closed non-TPA cells, stamped in
+    /// updateCells and fireCells). For the next kCrownTierHoldRetiers re-tiers the cell is held on
+    /// tier 0, the global path's step: a cell that just crossed is the one that rings across its
+    /// crown, and the overshoot of each crossing is proportional to its step. Never stamped while
+    /// the option is off, so a run without an up-crossing is bit-identical either way.
+    std::vector<long> cell_up_retier_;
+    long retier_count_ = 0;
+    static constexpr long kCrownTierHoldRetiers = 8;
+    static constexpr long kNeverCrossedUp = -1000000L;
 
     /// Pending ∫F dt per control volume, in the cell's OWN axis for momentum.
     /// These are the tier-interface flux accumulators: a face books into them

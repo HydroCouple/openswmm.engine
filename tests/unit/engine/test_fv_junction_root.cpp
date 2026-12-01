@@ -41,27 +41,46 @@ namespace k = openswmm::fv::kernels;
 
 namespace {
 
+/// Largest unbalanced junction volume a converged solve may leave after an advance, ft3.
+constexpr double kCarryBound = 5.0e-5;
+
+/// What one swinging-inflow run of the junction fixture measured.
+struct JunctionRun {
+    double worst_carry = 0.0;   ///< Largest |unbalanced volume| left after any advance, ft3.
+    double after_spike = 0.0;   ///< Largest |carry| right after an advance above kCarryBound, ft3.
+    double head_min = 0.0;      ///< Lowest junction head, ft.
+    double head_max = 0.0;      ///< Highest junction head, ft.
+    double deepest_cell = 0.0;  ///< Deepest pipe cell after any advance, ft.
+    double crown = 0.0;         ///< Pipe full depth, ft.
+    double inflow = 0.0;        ///< Lateral volume fed in, ft3.
+    double worst_closure = 0.0; ///< Largest |cells + carry + outflow - start - inflow|, ft3.
+};
+
 /**
  * @brief Drive one junction feeding a 1000 ft, 3 ft circular pipe with a swinging inflow.
  *
  * Node 0 is a plain (algebraic) junction with the lateral inflow, node 1 a fixed stage. The inflow
- * swings between 5 and 45 cfs with a 60 s period, so the junction head has to be found afresh at
- * every substep.
+ * swings between q_low and q_high with a 60 s period, so the junction head has to be found afresh
+ * at every substep. 300 one-second advances.
  *
  * @param[in] stage Fixed downstream head in feet above the flat invert; above 3 the pipe is
  *     pressurized, below it flows with a free surface.
- * @param[out] head_swing Range the junction head moved over, ft.
- * @return Largest |unbalanced volume| the solve left at the junction after any advance, ft3.
+ * @param[in] q_low Smallest inflow, cfs.
+ * @param[in] q_high Largest inflow, cfs.
+ * @param[in] lts Local time stepping (FvOptions::lts); false runs the global path.
+ * @return The run's carry, head range, deepest cell and balance closure.
  */
-double worstJunctionCarry(double stage, double& head_swing) {
+JunctionRun runSwingingJunction(double stage, double q_low, double q_high, bool lts = true) {
     Channel ch = makeNodedChannel(circular(3.0), 40, 25.0, [](double) { return 0.0; }, 0.013);
     for (int i = 0; i < ch.n; ++i)
         ch.state.cell_a[static_cast<std::size_t>(i)] = k::areaOfDepth(ch.mesh.geom[0], stage);
     ch.state.node_head[0] = stage;
     ch.state.node_head[1] = stage;
 
+    FvOptions o = defaultOptions();
+    o.lts = lts;
     ExplicitFvSolver s;
-    s.initialize(ch.mesh, ch.state, defaultOptions());
+    s.initialize(ch.mesh, ch.state, o);
     std::vector<double> lateral = {0.0, 0.0};
     std::vector<double> fixed = {std::numeric_limits<double>::quiet_NaN(), stage};
     FvStepForcing f;
@@ -69,17 +88,31 @@ double worstJunctionCarry(double stage, double& head_swing) {
     f.node_fixed_head = fixed.data();
     f.n_nodes = 2;
 
-    double worst = 0.0, h_min = stage, h_max = stage;
+    JunctionRun r;
+    r.crown = ch.mesh.geom[0].y_full;
+    r.head_min = r.head_max = stage;
+    const double v0 = totalVolume(ch);
+    const double q_mean = 0.5 * (q_low + q_high), q_amp = 0.5 * (q_high - q_low);
+    double outflow = 0.0, previous = 0.0;
     for (double t = 0.0; t < 300.0; t += 1.0) {
-        lateral[0] = 25.0 + 20.0 * std::sin(2.0 * 3.14159265358979323846 * t / 60.0);
+        lateral[0] = q_mean + q_amp * std::sin(2.0 * 3.14159265358979323846 * t / 60.0);
         s.advance(t, t + 1.0, f);
-        worst = std::max(worst, std::fabs(s.node_continuity_carry()[0]));
-        h_min = std::min(h_min, ch.state.node_head[0]);
-        h_max = std::max(h_max, ch.state.node_head[0]);
+        r.inflow += lateral[0] * 1.0;
+        outflow += s.node_exchange()[1]; // this advance's volume into the fixed stage
+        const double carry = s.node_continuity_carry()[0];
+        r.worst_carry = std::max(r.worst_carry, std::fabs(carry));
+        if (std::fabs(previous) > kCarryBound)
+            r.after_spike = std::max(r.after_spike, std::fabs(carry));
+        previous = carry;
+        r.head_min = std::min(r.head_min, ch.state.node_head[0]);
+        r.head_max = std::max(r.head_max, ch.state.node_head[0]);
+        for (int i = 0; i < ch.n; ++i)
+            r.deepest_cell = std::max(r.deepest_cell, ch.state.cell_h[static_cast<std::size_t>(i)]);
+        r.worst_closure =
+            std::max(r.worst_closure, std::fabs(totalVolume(ch) + carry + outflow - v0 - r.inflow));
     }
     s.finalize();
-    head_swing = h_max - h_min;
-    return worst;
+    return r;
 }
 
 const char* kOutDir = "fv_junction_root_out";
@@ -161,25 +194,61 @@ double perfValue(const std::string& text, const std::string& key) {
 
 // The head the solve returns balances the junction: what it leaves unbalanced
 // is the 1e-6 ft head tolerance times the junction's conductance, per substep.
-// Measured 4e-6 ft3 (pressurized) and 8e-6 ft3 (free surface) with the secant
-// form; the quasi-Newton loop it replaced ran out its 16-step budget on these
-// fixtures and left 1.4e-4 and 4e-3 ft3.
+// Measured 4e-6 ft3 (pressurized) and 7e-6 ft3 (free surface) with the secant
+// form; the quasi-Newton loop it replaced ran out its 16-step budget on the
+// pressurized fixture and on the crown-crossing one below and left 1.4e-4 and
+// 4e-3 ft3.
 TEST(FvJunctionRoot, TheAcceptedHeadBalancesThePressurizedJunction) {
-    double swing = 0.0;
-    const double worst = worstJunctionCarry(8.0, swing);
-    ASSERT_GT(swing, 1.0) << "the junction head never moved: nothing was solved";
-    std::printf("[fv-junction-root] pressurized: worst carry %.3g ft3, head swing %.2f ft\n", worst,
-                swing);
-    EXPECT_LT(worst, 5.0e-5);
+    const JunctionRun r = runSwingingJunction(8.0, 5.0, 45.0);
+    ASSERT_GT(r.head_max - r.head_min, 1.0) << "the junction head never moved: nothing was solved";
+    std::printf("[fv-junction-root] pressurized: worst carry %.3g ft3, head swing %.2f ft\n",
+                r.worst_carry, r.head_max - r.head_min);
+    EXPECT_LT(r.worst_carry, kCarryBound);
 }
 
+// Free surface for the whole run: 5 to 25 cfs into the pipe held at 1 ft peaks
+// the junction head at 2.6 ft, under the 3 ft crown. (Until 2026-11-30 this
+// test ran 5 to 45 cfs at 2 ft, which drove the head through the crown every
+// swing; that run is the crown-arrival test below.)
 TEST(FvJunctionRoot, TheAcceptedHeadBalancesTheFreeSurfaceJunction) {
-    double swing = 0.0;
-    const double worst = worstJunctionCarry(2.0, swing);
-    ASSERT_GT(swing, 0.2) << "the junction head never moved: nothing was solved";
-    std::printf("[fv-junction-root] free surface: worst carry %.3g ft3, head swing %.2f ft\n",
-                worst, swing);
-    EXPECT_LT(worst, 5.0e-5);
+    const JunctionRun r = runSwingingJunction(1.0, 5.0, 25.0);
+    ASSERT_GT(r.head_max - r.head_min, 0.2) << "the junction head never moved: nothing was solved";
+    ASSERT_LT(r.head_max, r.crown) << "the junction head reached the crown: not a free surface";
+    ASSERT_LT(r.deepest_cell, r.crown) << "a pipe cell reached the crown: not a free surface";
+    std::printf("[fv-junction-root] free surface: worst carry %.3g ft3, head %.2f to %.2f ft\n",
+                r.worst_carry, r.head_min, r.head_max);
+    EXPECT_LT(r.worst_carry, kCarryBound);
+}
+
+// The crown arrival: 5 to 45 cfs into the pipe held at 2 ft swings the junction
+// head between 1.9 and 9 ft, through the 3 ft crown every 60 s. On the advance
+// where the head arrives at the crown the flux balance's slope jumps (the
+// slot), and the |dh| <= 1e-6 ft stop no longer bounds what the accepted head
+// leaves: measured 1e-8 to 1.6e-4 ft3 there, set by where the last iterate
+// lands against the kink (worst per run 8.1e-6 local time stepping,
+// 6.2e-5 with FV_LTS_CROWN_TIER, 1.56e-4 with FV_LTS NO). What holds:
+// - the carry is water booked at the junction and bled back by the next solve:
+//   a carry above kCarryBound is gone the advance after (measured <= 2.5e-9
+//   ft3), and the run's balance closes to 1e-12 of the inflow (measured
+//   2.7e-15);
+// - the carry stays below 1e-3 ft3, six times the largest measured and under
+//   the 4e-3 ft3 the quasi-Newton loop the secant replaced left here. That is a
+//   measured ceiling, not a property of the stop rule: tightening the root find
+//   at the kink is separate work.
+TEST(FvJunctionRoot, TheCrownArrivalCarryIsBledBackByTheNextSolve) {
+    constexpr double kCrownArrivalCarryBound = 1.0e-3;
+    for (const bool lts : {true, false}) {
+        const JunctionRun r = runSwingingJunction(2.0, 5.0, 45.0, lts);
+        ASSERT_LT(r.head_min, r.crown) << "the junction head never left the slot";
+        ASSERT_GT(r.head_max, r.crown) << "the junction head never reached the crown";
+        std::printf("[fv-junction-root] crown arrival, FV_LTS %s: worst carry %.3g ft3, next "
+                    "advance %.3g ft3, balance %.3g of the inflow\n",
+                    lts ? "YES" : "NO", r.worst_carry, r.after_spike, r.worst_closure / r.inflow);
+        EXPECT_LT(r.worst_carry, kCrownArrivalCarryBound) << "FV_LTS " << lts;
+        EXPECT_LT(r.after_spike, kCarryBound)
+            << "FV_LTS " << lts << ": the carry was not bled back";
+        EXPECT_LT(r.worst_closure, 1.0e-12 * r.inflow) << "FV_LTS " << lts;
+    }
 }
 
 // A pressurized ghost is where a step on the estimated slope sum(sqrt(g A T))

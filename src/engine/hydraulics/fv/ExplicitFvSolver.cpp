@@ -213,6 +213,8 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
     cell_tier_.assign(nc, 0);
     node_tier_.assign(nn, 0);
     face_tier_.assign(nf, 0);
+    cell_up_retier_.assign(nc, kNeverCrossedUp);
+    retier_count_ = 0;
     relax_beta_.assign(nf, 0.0);
     acc_a_.clear();
     acc_q_.clear();
@@ -736,6 +738,7 @@ void ExplicitFvSolver::reinitialize(double /*t0*/) {
     lts_valid_ = false;
     cell_dt_cap_.clear();
     tier_cap_hold_ = 0;
+    std::fill(cell_up_retier_.begin(), cell_up_retier_.end(), kNeverCrossedUp);
     lists_valid_ = false;
     census_count_ = 0;
     dt_cache_ = 0.0;
@@ -2629,6 +2632,7 @@ void ExplicitFvSolver::updateCells(double dt, const FvStepForcing& forcing) {
     const int nc = mesh_->n_cells();
     const int nf = mesh_->n_faces();
     const int ns = state_->n_species;
+    const bool crown_tier = opts_.lts && opts_.lts_crown_tier; // stamps up-crossings
 
     // Cell-local update: every write is indexed by this cell (state cell_a /
     // cell_h / cell_q / cell_phi, cell_eta_, cell_u_, cell_q_int_), the face
@@ -2795,6 +2799,11 @@ void ExplicitFvSolver::updateCells(double dt, const FvStepForcing& forcing) {
         ++n_inv;
         const bool tpa_cell = tpaCell(uc); // regime-consistent closure (#156)
         const double h_new = tpa_cell ? k::tpaDepthOfArea(g, a_new) : k::depthOfArea(g, a_new);
+        if (!tpa_cell && !g.is_open && state_->cell_h[uc] < g.y_full && h_new >= g.y_full) {
+            perf::count(perf::n_fv_crown_upcross);
+            if (crown_tier) // FV_LTS_CROWN_TIER: crossed up into the slot
+                cell_up_retier_[uc] = retier_count_;
+        }
         state_->cell_a[uc] = a_new;
         state_->cell_h[uc] = h_new;
         cell_eta_[uc] = mesh_->cell_zb[uc] + h_new;
@@ -4625,6 +4634,27 @@ int ExplicitFvSolver::assignTiers(double& dt0, int k_cap_override) {
         const auto uc = static_cast<std::size_t>(c);
         cell_tier_[uc] = static_cast<std::uint8_t>(tier_of(dt_cell[uc]));
     }
+    // FV_LTS_CROWN_TIER: a closed cell that crossed up into the slot within the last
+    // kCrownTierHoldRetiers re-tiers steps at dt0, the global path's step. Each crossing overshoots
+    // the slot in proportion to the cell's step, and the cell that just crossed is the one that
+    // rings across its crown (FV_LTS_SPIKE_MECHANISM_2026-11-29: 99 % of the Bellinge jumps came
+    // from cells that had up-crossed within 8 re-tiers). The grading below then brings the
+    // neighbors to within one level, as for any fine cell.
+    ++retier_count_;
+    perf::count(perf::n_fv_lts_retier);
+    if (opts_.lts_crown_tier) {
+        long held = 0;
+        for (int c = 0; c < nc; ++c) {
+            const auto uc = static_cast<std::size_t>(c);
+            if (cell_tier_[uc] == 0 || retier_count_ - cell_up_retier_[uc] > kCrownTierHoldRetiers)
+                continue;
+            if (tpaCell(uc) || mesh_->geom[static_cast<std::size_t>(mesh_->cell_geom[uc])].is_open)
+                continue;
+            cell_tier_[uc] = 0;
+            ++held;
+        }
+        perf::count(perf::n_fv_crown_tier, held);
+    }
     for (int n = 0; n < nn; ++n) {
         const auto un = static_cast<std::size_t>(n);
         node_tier_[un] = static_cast<std::uint8_t>(tier_of(dt_node[un]));
@@ -5033,6 +5063,7 @@ void ExplicitFvSolver::fireFaces(const std::vector<int>& faces, double dt0) {
 void ExplicitFvSolver::fireCells(const std::vector<int>& cells, double dt0,
                                  const FvStepForcing& forcing) {
     perf::GatedTimer _pt(perf::sec_fv_lts_cells);
+    const bool crown_tier = opts_.lts_crown_tier; // stamps up-crossings (FV_LTS_CROWN_TIER)
     // Each due cell appears once and owns its state, closure and accumulator
     // writes. A finite spill rim exists only on a node face with one incident
     // cell; spills are gathered later by fireNodes in the original order.
@@ -5107,6 +5138,11 @@ void ExplicitFvSolver::fireCells(const std::vector<int>& cells, double dt0,
         perf::count(perf::n_fv_invert);
         const bool tpa_cell = tpaCell(uc); // regime-consistent closure (#156)
         const double h_new = tpa_cell ? k::tpaDepthOfArea(g, a_new) : k::depthOfArea(g, a_new);
+        if (!tpa_cell && !g.is_open && state_->cell_h[uc] < g.y_full && h_new >= g.y_full) {
+            perf::count(perf::n_fv_crown_upcross);
+            if (crown_tier) // FV_LTS_CROWN_TIER: crossed up into the slot
+                cell_up_retier_[uc] = retier_count_;
+        }
         state_->cell_a[uc] = a_new;
         state_->cell_h[uc] = h_new;
         cell_eta_[uc] = mesh_->cell_zb[uc] + h_new;

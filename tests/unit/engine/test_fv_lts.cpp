@@ -263,6 +263,60 @@ CrownSurge runCrownSurge(bool lts, double window) {
     return r;
 }
 
+struct CrownTierTrace {
+    std::vector<int> wall_tier;     ///< the wall cell's tier at each window end
+    std::vector<char> wall_in_slot; ///< whether it stood in the slot then
+    double peak_over = 0.0;         ///< max over window ends and cells of h - y_full (ft)
+    double vol_drift = 0.0;
+    int tiers = 1;
+};
+
+/**
+ * @brief Drive a nearly full sealed pipe into its wall and record the wall cell's tier.
+ *
+ * The crown-surge reach with 80 ft coarse cells: ten 1 ft cells set dt0, forty 80 ft cells tier
+ * coarse, every cell starts at 0.95 of the crown moving at 3 ft/s, so the wall cell fills past its
+ * crown. Pressurized, an 80 ft cell's own step is two levels above dt0, so without
+ * FV_LTS_CROWN_TIER it is tiered coarse after it crosses. Runs 20 s in 1 s windows; no file output.
+ *
+ * @param[in] crown_tier FvOptions::lts_crown_tier.
+ * @return The wall cell's tier and slot state at each window end, the water drift, the tier count.
+ */
+CrownTierTrace runCrownTierTrace(bool crown_tier, bool lts = true) {
+    Channel ch = makeGradedChannel(
+        circular(1.0), 50, [](int i) { return (i < 10) ? 1.0 : 80.0; }, [](double) { return 0.0; },
+        0.013);
+    const FvGeometry& g = ch.mesh.geom[0];
+    for (int i = 0; i < ch.n; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        ch.state.cell_a[ui] = k::areaOfDepth(g, 0.95 * g.y_crown);
+        ch.state.cell_q[ui] = 3.0 * ch.state.cell_a[ui];
+    }
+    openswmm::fv::FvOptions o = defaultOptions();
+    o.lts = lts;
+    o.lts_max_tiers = 6;
+    o.lts_crown_tier = crown_tier;
+    openswmm::fv::ExplicitFvSolver s;
+    s.initialize(ch.mesh, ch.state, o);
+    const double v0 = totalVol(ch);
+    openswmm::fv::FvStepForcing f;
+    f.n_nodes = 0;
+    CrownTierTrace r;
+    for (double t = 0.0; t < 20.0; t += 1.0) {
+        s.advance(t, t + 1.0, f);
+        r.tiers = std::max(r.tiers, s.lts_tiers());
+        r.wall_tier.push_back(s.cellTier(ch.n - 1));
+        r.wall_in_slot.push_back(
+            static_cast<char>(ch.state.cell_h[static_cast<std::size_t>(ch.n - 1)] >= g.y_full));
+        for (int i = 0; i < ch.n; ++i)
+            r.peak_over =
+                std::max(r.peak_over, ch.state.cell_h[static_cast<std::size_t>(i)] - g.y_full);
+    }
+    r.vol_drift = std::fabs(totalVol(ch) - v0) / v0;
+    s.finalize();
+    return r;
+}
+
 } // namespace
 
 // ===========================================================================
@@ -426,6 +480,78 @@ TEST(FvLts, ACoarseCellCrossingTheCrownMidCycleTracksGlobalStepping) {
                     "%ld cycles rejected\n",
                     window, glob.peak_head, tier.peak_head, tier.rejected);
     }
+}
+
+// FV_LTS_CROWN_TIER (FV_LTS_CROWN_TIER_PLAN_2026-11-29): a cell that has just crossed up into the
+// slot steps at dt0, the global path's step, for the next re-tiers; without the hold it keeps the
+// coarse tier its own pressurized step gives it, and each re-crossing overshoots in proportion.
+TEST(FvLts, ACellThatJustCrossedIntoTheSlotStepsAtTheBaseStep) {
+    const CrownTierTrace off = runCrownTierTrace(/*crown_tier=*/false);
+    const CrownTierTrace on = runCrownTierTrace(/*crown_tier=*/true);
+    ASSERT_GT(on.tiers, 2) << "the fixture must tier";
+    // The wall cell's first window end in the slot.
+    auto first_in_slot = [](const CrownTierTrace& r) {
+        for (std::size_t w = 0; w < r.wall_in_slot.size(); ++w)
+            if (r.wall_in_slot[w])
+                return static_cast<int>(w);
+        return -1;
+    };
+    const int w_off = first_in_slot(off), w_on = first_in_slot(on);
+    ASSERT_GE(w_off, 0) << "the wall cell never crossed its crown";
+    ASSERT_GE(w_on, 0);
+    EXPECT_GT(off.wall_tier[static_cast<std::size_t>(w_off)], 0)
+        << "without the hold the crossed cell must sit on a coarse tier, or this proves nothing";
+    EXPECT_EQ(on.wall_tier[static_cast<std::size_t>(w_on)], 0)
+        << "the cell that just crossed is not on tier 0";
+    EXPECT_LT(on.vol_drift, 1.0e-12);
+    // The largest overshoot over the crown stays within 5 % of the global path's. (On this reach
+    // the peak is the first, momentum-driven crossing, which the parent's schedule also resolves;
+    // the ringing that LTS amplified is measured on the Bellinge gates.)
+    const CrownTierTrace glob = runCrownTierTrace(/*crown_tier=*/true, /*lts=*/false);
+    EXPECT_LE(on.peak_over, 1.05 * glob.peak_over)
+        << "peak over the crown " << on.peak_over << " ft against the global path's "
+        << glob.peak_over << " ft";
+    std::printf("[fv-lts] crown tier: wall cell first in the slot at window %d; tier %d without "
+                "the hold, %d with it; drift %.2e; peak over the crown: global %.4f ft, LTS "
+                "without the hold %.4f ft, with it %.4f ft\n",
+                w_on, off.wall_tier[static_cast<std::size_t>(w_off)],
+                on.wall_tier[static_cast<std::size_t>(w_on)], on.vol_drift, glob.peak_over,
+                off.peak_over, on.peak_over);
+}
+
+// A model whose closed cells never reach their crowns is not touched by FV_LTS_CROWN_TIER, bit for
+// bit: a dam break in a 3 ft pipe, well below the crown, on a graded reach that tiers.
+TEST(FvLts, TheCrownTierLeavesARunWithoutACrownCrossingUntouched) {
+    auto run = [](bool crown_tier) {
+        Channel ch =
+            makeGradedChannel(circular(3.0), 100, gradedDx, [](double) { return 0.0; }, 0.013);
+        for (int i = 0; i < ch.n; ++i)
+            ch.state.cell_a[static_cast<std::size_t>(i)] =
+                k::areaOfDepth(ch.mesh.geom[0], (i < 50) ? 1.2 : 0.4);
+        openswmm::fv::FvOptions o = defaultOptions();
+        o.lts = true;
+        o.lts_max_tiers = 6;
+        o.lts_crown_tier = crown_tier;
+        openswmm::fv::ExplicitFvSolver s;
+        s.initialize(ch.mesh, ch.state, o);
+        openswmm::fv::FvStepForcing f;
+        f.n_nodes = 0;
+        int tiers = 1;
+        for (double t = 0.0; t < 120.0; t += 5.0) {
+            s.advance(t, t + 5.0, f);
+            tiers = std::max(tiers, s.lts_tiers());
+        }
+        s.finalize();
+        EXPECT_GT(tiers, 1) << "the reach must tier";
+        double h_max = 0.0;
+        for (int i = 0; i < ch.n; ++i)
+            h_max = std::max(h_max, ch.state.cell_h[static_cast<std::size_t>(i)]);
+        EXPECT_LT(h_max, ch.mesh.geom[0].y_crown) << "the fixture must stay below the crown";
+        return std::make_pair(ch.state.cell_a, ch.state.cell_q);
+    };
+    const auto on = run(true), off = run(false);
+    EXPECT_EQ(on.first, off.first) << "cell areas differ";
+    EXPECT_EQ(on.second, off.second) << "cell discharges differ";
 }
 
 // ===========================================================================

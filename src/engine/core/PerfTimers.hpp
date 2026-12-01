@@ -161,6 +161,9 @@ enum FvCounter : std::size_t {
     n_fv_invert_restore,  //   in restoreState,
     n_fv_invert_ltscell,  //   fireCells,
     n_fv_invert_cellstep, //   updateCells (global path)
+    n_fv_lts_retier,      // assignTiers calls that assigned tiers
+    n_fv_crown_tier,      // cells FV_LTS_CROWN_TIER moved to tier 0, summed over re-tiers
+    n_fv_crown_upcross,   // closed cells crossing up into the slot (both paths)
     n_fv_counter_count
 };
 using FvCounts = std::array<long, n_fv_counter_count>;
@@ -299,7 +302,8 @@ inline void dump_fv() noexcept {
         "n.fire=%ld n.duefaces=%ld n.duecells=%ld n.duenodes=%ld n.facegate=%ld "
         "n.cellgate=%ld n.touched=%ld n.ltssolve=%ld n.ltsresidual=%ld n.ltsfaceflux=%ld "
         "n.admcells=%ld n.invert.entry=%ld n.invert.settle=%ld n.invert.restore=%ld "
-        "n.invert.ltscell=%ld n.invert.cellstep=%ld n.invert.other=%ld "
+        "n.invert.ltscell=%ld n.invert.cellstep=%ld n.invert.other=%ld n.retier=%ld n.crowntier=%ld "
+        "n.upcross=%ld "
         "faces_per_fire=%.1f cells_per_fire=%.1f nodes_per_fire=%.1f touched_per_fire=%.1f "
         "ltsresid_per_solve=%.2f ltsflux_per_solve=%.2f",
         alltotal, sec_1d_step - alltotal, sec_fv_ltsfire, sec_fv_lts_flux, sec_fv_lts_nodes,
@@ -310,7 +314,8 @@ inline void dump_fv() noexcept {
         value(n_fv_lts_touched), solves, value(n_fv_lts_alg_resid), value(n_fv_lts_alg_flux),
         value(n_fv_lts_adm_cell), value(n_fv_invert_entry), value(n_fv_invert_settle),
         value(n_fv_invert_restore), value(n_fv_invert_ltscell), value(n_fv_invert_cellstep),
-        invert_other, per(value(n_fv_lts_due_face), fires), per(value(n_fv_lts_due_cell), fires),
+        invert_other, value(n_fv_lts_retier), value(n_fv_crown_tier), value(n_fv_crown_upcross),
+        per(value(n_fv_lts_due_face), fires), per(value(n_fv_lts_due_cell), fires),
         per(value(n_fv_lts_due_node), fires), per(value(n_fv_lts_touched), fires),
         per(value(n_fv_lts_alg_resid), solves), per(value(n_fv_lts_alg_flux), solves));
     for (std::size_t j = 0; j < kFvLtsLevels; ++j)

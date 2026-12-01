@@ -2015,6 +2015,7 @@ file.
 | `FV_COMPACTION` | `YES` | Skip dry, inactive parts of the network. Results-transparent. |
 | `FV_LTS` | `YES` | Local time stepping (§8.5.6). `NO` forces one global substep size. |
 | `FV_LTS_MAX_TIERS` | 6 | Cap on the tier spread; 6 allows 64×. |
+| `FV_LTS_CROWN_TIER` | `YES` | `YES` or `NO`; read only under `FV_LTS`. A closed (not TPA-flagged) cell that crosses up into the slot steps at the base step \f$\Delta t_0\f$ for the next 8 re-tiers of local time stepping (§8.5.6). Each crossing overshoots the slot in proportion to the cell's step, and its free-surface tier would give it several times the base step; the cell that has just crossed is the one that rings across its crown. `NO` keeps the free-surface tier. A run in which no cell crosses up is bit-identical either way. |
 | `FV_CFL_CENSUS_INTERVAL` | 1 | Substeps between full Courant censuses. 1 recomputes every substep. |
 | `FV_BACKEND` | `AUTO` | `CPU`, `AUTO`, `OMP`, `CUDA`, `HIP` or `SYCL`. `CPU` and `AUTO` run the built-in solver; the others run the substep loop on a Kokkos plugin (§8.9.1). |
 | `FV_MIN_PARALLEL_CELLS` | 20000 | Reserved. `AUTO` does not select a plugin at any mesh size. |

@@ -40,6 +40,13 @@ retroactive.
   (`FvEngine.AnOverloadedPassThroughJunctionFloodsAtItsRim`). On Bellinge (1D, 5 h storm) routing continuity
   stays 0.000 %, flooding moves from 1.276 to 1.234 10^6 L, and junction peaks more than 10 m above the rim go from
   22 to 11. Gate `FvRapidFill.FilledPipeChainKeepsTheFrictionHeadDrop`. (#224)
+- **FV local time stepping: a pipe cell that has just crossed into its Preissmann slot steps at the base step
+  (`FV_LTS_CROWN_TIER`, default `YES`).** Each crossing of a small pipe's crown overshoots the slot in
+  proportion to the cell's step, and local time stepping gave such cells their free-surface tier, several times
+  the base step, so their slot heads rang far above everything around them and the router published them as
+  junction stages ("spikes"). A closed cell that crosses up into the slot is now held on tier 0 for the next 8
+  re-tiers. Models whose cells never reach their crowns, and every run with `FV_LTS NO`, give identical results;
+  surcharging FV models under local time stepping change. `FV_LTS_CROWN_TIER NO` restores the previous schedule.
 - **Results change under `SURCHARGE_METHOD SLOT` wherever a conduit end rises above or falls below its crown.** Since
   the slot area became the integral of the Sjoberg width (CON-18, #171), a node whose head crossed the crown in one
   step, as a filling bore carries it, took the slot width at its new depth (the narrowest on a rising step) as its

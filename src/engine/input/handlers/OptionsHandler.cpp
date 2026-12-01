@@ -968,6 +968,10 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
         } else if (key == "FV_LTS_MAX_TIERS") {
             opt.fv.lts_max_tiers = std::max(1, static_cast<int>(to_double(val)));
 
+        } else if (key == "FV_LTS_CROWN_TIER") {
+            const std::string bv = norm(val);
+            opt.fv.lts_crown_tier = !(bv == "NO" || bv == "FALSE" || bv == "0" || bv == "OFF");
+
         } else if (key == "FV_CFL_CENSUS_INTERVAL") {
             opt.fv.cfl_census_interval = std::max(1, static_cast<int>(to_double(val)));
 
