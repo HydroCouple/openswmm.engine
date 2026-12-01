@@ -812,6 +812,11 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     d_host_cells_ = IView();
     d_gather_ = DView();
     poison_stale_ = std::getenv("OPENSWMM_2D_POISON_STALE") != nullptr;
+    fail_reader_at_ = 0;
+    if (const char* n = std::getenv("OPENSWMM_2D_FAIL_READER"))
+        fail_reader_at_ = std::atoi(n); // test hook: the n-th cell read of this solver throws
+    reader_calls_ = 0;
+    reader_error_.clear();
     d_evap_applied_ = DView("evap_applied", nt);
     evap_applied_host_.assign(static_cast<std::size_t>(nt), 0.0);
     d_infil_applied_ = DView("infil_applied", nt);
@@ -4412,6 +4417,7 @@ void ExplicitKokkosSurfaceSolver::publishSpecies() {
 
 double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
     kperf::Scope performance_scope(perf_counters_);
+    throwPendingReaderError();
     if (!initialized_ || t_target <= t_current)
         return t_target;
     kperf::count_advance();
@@ -4750,7 +4756,7 @@ void ExplicitKokkosSurfaceSolver::syncLedgerMirrors() {
     }
 }
 
-void ExplicitKokkosSurfaceSolver::ledgersChangedOnHost(unsigned fields) noexcept {
+void ExplicitKokkosSurfaceSolver::ledgersChangedOnHostUnguarded(unsigned fields) {
     if (fields & kLedgerApplied)
         host_applied_dirty_ = true; // the state arrays hold pending values until the next fold
     if (!initialized_)
@@ -4808,7 +4814,54 @@ void ExplicitKokkosSurfaceSolver::ledgersChangedOnHost(unsigned fields) noexcept
     }
 }
 
+void ExplicitKokkosSurfaceSolver::noteReaderFailure(const char* entry, const char* what) noexcept {
+    std::fprintf(stderr, "[openswmm 2D] plugin %s failed: %s\n", entry, what);
+    if (reader_error_.empty())
+        reader_error_ = std::string(entry) + ": " + what;
+}
+
+void ExplicitKokkosSurfaceSolver::throwPendingReaderError() const {
+    if (!reader_error_.empty())
+        throw std::runtime_error("2D plugin reader failed earlier in the run; " + reader_error_);
+}
+
+// The reader entry points are noexcept (ISurfaceSolver): a Kokkos exception inside one ended the
+// process in std::terminate with nothing on stderr (Windows CUDA, a deep_copy extent mismatch).
+// Each runs its body under a catch that records the first failure; the next advance or fold
+// raises it, so the engine ends the run with an error that names the message.
 void ExplicitKokkosSurfaceSolver::ensureHost(unsigned fields) noexcept {
+    try {
+        ensureHostUnguarded(fields);
+    } catch (const std::exception& e) {
+        noteReaderFailure("ensureHost", e.what());
+    } catch (...) {
+        noteReaderFailure("ensureHost", "unknown exception");
+    }
+}
+
+void ExplicitKokkosSurfaceSolver::ensureHostCells(unsigned fields) noexcept {
+    try {
+        if (fail_reader_at_ > 0 && ++reader_calls_ == fail_reader_at_)
+            throw std::runtime_error("test hook: OPENSWMM_2D_FAIL_READER reader failure");
+        ensureHostCellsUnguarded(fields);
+    } catch (const std::exception& e) {
+        noteReaderFailure("ensureHostCells", e.what());
+    } catch (...) {
+        noteReaderFailure("ensureHostCells", "unknown exception");
+    }
+}
+
+void ExplicitKokkosSurfaceSolver::ledgersChangedOnHost(unsigned fields) noexcept {
+    try {
+        ledgersChangedOnHostUnguarded(fields);
+    } catch (const std::exception& e) {
+        noteReaderFailure("ledgersChangedOnHost", e.what());
+    } catch (...) {
+        noteReaderFailure("ledgersChangedOnHost", "unknown exception");
+    }
+}
+
+void ExplicitKokkosSurfaceSolver::ensureHostUnguarded(unsigned fields) {
     if (!initialized_)
         return;
     kperf::Scope performance_scope(perf_counters_);
@@ -4906,6 +4959,7 @@ void ExplicitKokkosSurfaceSolver::ensureHost(unsigned fields) noexcept {
 bool ExplicitKokkosSurfaceSolver::foldLedgers(const LedgerFold& fold) {
     if (!initialized_ || !fold.block_partials)
         return false;
+    throwPendingReaderError();
     kperf::Scope performance_scope(perf_counters_);
     const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
     const int nblocks = static_cast<int>((nt + kLedgerBlock - 1) / kLedgerBlock);
@@ -5388,7 +5442,7 @@ void ExplicitKokkosSurfaceSolver::gatherToHost(std::vector<double>& host, const 
                                                                 static_cast<std::size_t>(n))));
 }
 
-void ExplicitKokkosSurfaceSolver::ensureHostCells(unsigned fields) noexcept {
+void ExplicitKokkosSurfaceSolver::ensureHostCellsUnguarded(unsigned fields) {
     if (!initialized_)
         return;
     const unsigned want = fields & (kHostVolume | kHostHead | kHostDepth | kHostEdgeFlux) &

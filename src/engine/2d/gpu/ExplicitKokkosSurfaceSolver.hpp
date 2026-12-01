@@ -501,10 +501,22 @@ private:
         host_cells_; ///< router cells, pinned cells and boundary cells: ascending, unique
     bool host_cells_dirty_ = true; ///< host_cells_ must be rebuilt from its three sources
     bool poison_stale_ = false;
+    std::string reader_error_; ///< the first reader failure, raised by the next throwing entry
+    int fail_reader_at_ = 0;   ///< test hook OPENSWMM_2D_FAIL_READER: the n-th cell read throws
+    int reader_calls_ = 0;
     IView d_host_cells_;
     DView d_gather_; ///< gather scratch: the reader cells, or the boundary slots
     std::vector<double> gather_host_;
     void markHostStale(); ///< after a publish: every surface array stale (NaN under the switch)
+    /// The reader entry points are noexcept (ISurfaceSolver); a Kokkos failure inside one (an
+    /// extent mismatch, device memory, a launch) must not end the process in std::terminate. Each
+    /// public reader runs its unguarded body under a catch that records the first failure, and the
+    /// next entry that may throw raises it, so the engine ends the run with an error naming it.
+    void ensureHostUnguarded(unsigned fields);
+    void ensureHostCellsUnguarded(unsigned fields);
+    void ledgersChangedOnHostUnguarded(unsigned fields);
+    void noteReaderFailure(const char* entry, const char* what) noexcept;
+    void throwPendingReaderError() const;
     void rebuildHostCells();
     /// The window packets (plan S7): one pinned host buffer and one device buffer each way per
     /// window, laid out as the Metal window protocol lays out a request and a result

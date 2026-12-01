@@ -26,6 +26,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <numeric>
@@ -2106,6 +2107,33 @@ void pinnedEdit() {
     std::cout << "Pinned edit upload PASS\n";
 }
 /**
+ * @brief A failure inside a noexcept reader is recorded and raised by the next advance.
+ *
+ * The reader entry points of ISurfaceSolver are noexcept; a Kokkos exception inside one used to
+ * end the process in std::terminate with no message (Windows CUDA). With OPENSWMM_2D_FAIL_READER=1
+ * the first ensureHostCells of a solver throws a test-hook exception: the call must return, and
+ * the next advance must throw an error that names the hook.
+ */
+void readerFailureIsRaised() {
+    setenv("OPENSWMM_2D_FAIL_READER", "1", 1);
+    auto m = mesh(4);
+    auto s = state(m, 0.01);
+    auto o = options(1);
+    gpu::ExplicitKokkosSurfaceSolver device_solver;
+    device_solver.initialize(m, s, o);
+    unsetenv("OPENSWMM_2D_FAIL_READER");
+    device_solver.ensureHostCells(ISurfaceSolver::kHostVolume); // throws inside; must return
+    bool raised = false;
+    try {
+        device_solver.advance(0, 1);
+    } catch (const std::runtime_error& e) {
+        raised = std::string(e.what()).find("test hook") != std::string::npos;
+        require(raised, (std::string("the advance raised another error: ") + e.what()).c_str());
+    }
+    require(raised, "the advance after a failed reader did not raise the reader's error");
+    std::cout << "Reader failure raised PASS\n";
+}
+/**
  * @brief Verify external host volume injection reactivates dry CPU/device flow consistently.
  *
  * Advances an initially dry four-tier fixture, injects 1 m3 into cell zero at t=1 s, resynchronizes
@@ -2352,6 +2380,7 @@ int main(int argc, char** argv) {
         externalVolumeResync();
         pinnedResync();
         pinnedEdit();
+        readerFailureIsRaised();
         ledgerFold();
         statisticsRefresh();
         sweChecks();
