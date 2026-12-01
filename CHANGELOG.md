@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **Reported Max Depth is the largest reported depth under `[REPORT] AVERAGES`.** With averages on, the binary output
+  stores each report period's average depth, and the Node Depth Summary's Reported Max Depth is the largest of those
+  (legacy output_saveAvgResults). OpenSWMM 6.0 took the depth interpolated to each report time instead, below its own
+  output's maximum (the reporter's InletTest of USEPA #139: P4 5.46 ft against 5.67 ft). openswmm-legacy (with EPA
+  SWMM 5.2.4) multiplied the average, already in report units, by the length conversion again, so SI depths read 0.3048
+  of it, and read the reported nodes' averages by node index, past their end when a node was not reported (a crash on
+  a four-node SI deck reporting two). Both engines now take every node's period average in report units; legacy
+  averages every node and writes the reported ones. Gate `MCReportParity.ReportedMaxDepthIsTheLargestPeriodAverage`.
 - **Finite-volume routing runs a model with street inlets and pollutants.** The FV quality transport mixes over the
   water the solver accepted and requires every node and conduit to close; a street inlet moves water between its
   street and capture nodes' lateral flows, which no solver flux shows, so both nodes missed it by the same volume and

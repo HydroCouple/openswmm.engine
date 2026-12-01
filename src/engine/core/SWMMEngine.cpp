@@ -7910,20 +7910,29 @@ void SWMMEngine::postOutputSnapshot(double /*dt_step*/) {
 
         // legacy output_saveNodeResults -> stats_updateMaxNodeDepth: the
         // largest REPORTED depth of every node — interpolated to the report
-        // time, in display units, as the REAL4 the .out stores. (Averages
-        // mode, where legacy takes the period average, is not reproduced.)
+        // time, in display units, as the REAL4 the .out stores. Under
+        // [REPORT] AVERAGES the .out stores the period's average depth, and
+        // legacy output_saveAvgResults takes the maximum of those.
         {
             const double span = ctx_.elapsed_ms - ctx_.old_elapsed_ms;
             const double f = reportWeight(span);
             const double f1 = 1.0 - f;
             const double ucf_len = ucf::UCF(ucf::LENGTH, ctx_.options);
+            const bool averaged = ctx_.options.rpt_averages && avg_.n_steps > 0;
+            const float n_avg = static_cast<float>(avg_.n_steps);
             for (int i = 0; i < ctx_.n_nodes(); ++i) {
                 const auto ui = static_cast<std::size_t>(i);
-                const float z = static_cast<float>(
-                    (f1 * ctx_.nodes.old_depth[ui] + f * ctx_.nodes.depth[ui]) * ucf_len);
+                const float z =
+                    averaged
+                        ? avg_.node_depth[ui] / n_avg
+                        : static_cast<float>(
+                              (f1 * ctx_.nodes.old_depth[ui] + f * ctx_.nodes.depth[ui]) * ucf_len);
                 if (z > ctx_.nodes.stat_max_rpt_depth[ui])
                     ctx_.nodes.stat_max_rpt_depth[ui] = z;
             }
+            // No snapshot will take (and reset) this period's averages.
+            if (ctx_.options.rpt_averages && !(save_results_ && !plugins_.empty()))
+                avg_.reset();
         }
 
         // Routing interface file: write one outfall row per reporting step
