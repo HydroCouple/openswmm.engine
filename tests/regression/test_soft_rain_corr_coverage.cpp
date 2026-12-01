@@ -270,6 +270,7 @@ RunResult runCase(const std::string& inp_text, const char* tag, bool with_soft) 
                 out.ok = false;
         }
     }
+    if (rom) std::printf("[L1d] %s split_steps=%ld max_k=%d fallbacks=%ld\n", tag, eng->rom1dFlowSplit().split_steps, eng->rom1dFlowSplit().max_k, eng->rom1dFlowSplit().fallbacks);
     cleanup();
     return out;
 }

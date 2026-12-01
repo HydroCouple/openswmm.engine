@@ -178,6 +178,7 @@ Run runCase(const std::string& inp, const std::string& tag, bool rom_on, bool st
                     tag.c_str(), st.solves, st.newton_iters, st.armijo_failures, st.factorisations, st.port_evals,
                     st.jacobi_fallbacks, st.jacobi_failed);
     }
+    if (rom) std::printf("[L1d] %s split_steps=%ld max_k=%d fallbacks=%ld\n", tag.c_str(), eng->rom1dFlowSplit().split_steps, eng->rom1dFlowSplit().max_k, eng->rom1dFlowSplit().fallbacks);
     cleanup();
     return out;
 }

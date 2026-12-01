@@ -63,12 +63,26 @@ struct FlowEdge {
 /// `pinned` (optional, size n): nodes whose head cannot move -- a junction
 /// overflowing at its rim, where surplus water spills -- get phi = 0, like an
 /// outfall, and relay nothing upstream.
+///
+/// `preset` (optional, size n; L-1d): nodes whose phi is GIVEN on entry (phi is
+/// then sized n and holds their values, every other entry is zeroed). They are
+/// not updated and their outgoing edges are ignored; everything else is solved
+/// as usual from them. Null preset: exactly the code path without it.
 inline int solveFlowResponse(int n, const std::vector<FlowEdge>& edges,
                              std::vector<double>& phi, int max_passes = 50,
-                             const std::vector<char>* pinned = nullptr) {
+                             const std::vector<char>* pinned = nullptr,
+                             const std::vector<char>* preset = nullptr) {
     const auto un = static_cast<std::size_t>(std::max(n, 0));
+    std::vector<double> given;
+    if (preset) given = phi;
     phi.assign(un, 0.0);
     if (n <= 0) return 0;
+    auto is_preset = [&](int i) {
+        return preset && static_cast<std::size_t>(i) < preset->size() && (*preset)[static_cast<std::size_t>(i)] != 0;
+    };
+    if (preset)
+        for (int i = 0; i < n; ++i)
+            if (is_preset(i) && static_cast<std::size_t>(i) < given.size()) phi[static_cast<std::size_t>(i)] = given[static_cast<std::size_t>(i)];
 
     // Outgoing edges per node (CSR).
     std::vector<int> start(un + 1, 0);
@@ -106,6 +120,7 @@ inline int solveFlowResponse(int n, const std::vector<FlowEdge>& edges,
     std::vector<std::vector<int>> feeders(un);
     for (const auto& e : edges) {
         if (e.up < 0 || e.up >= n || e.dn < 0 || e.dn >= n) continue;
+        if (is_preset(e.up)) continue;
         ++pending[static_cast<std::size_t>(e.up)];
         feeders[static_cast<std::size_t>(e.dn)].push_back(e.up);
     }
@@ -115,7 +130,7 @@ inline int solveFlowResponse(int n, const std::vector<FlowEdge>& edges,
     std::vector<char> done(un, 0);
     for (std::size_t h = 0; h < queue.size(); ++h) {
         const int i = queue[h];
-        phi[static_cast<std::size_t>(i)] = update(i);
+        if (!is_preset(i)) phi[static_cast<std::size_t>(i)] = update(i);
         done[static_cast<std::size_t>(i)] = 1;
         for (int f : feeders[static_cast<std::size_t>(i)])
             if (--pending[static_cast<std::size_t>(f)] == 0) queue.push_back(f);
@@ -127,7 +142,7 @@ inline int solveFlowResponse(int n, const std::vector<FlowEdge>& edges,
     for (; passes < max_passes; ++passes) {
         double change = 0.0, scale = 0.0;
         for (int i = 0; i < n; ++i) {
-            if (done[static_cast<std::size_t>(i)]) continue;
+            if (done[static_cast<std::size_t>(i)] || is_preset(i)) continue;
             const double v = update(i);
             change = std::max(change, std::fabs(v - phi[static_cast<std::size_t>(i)]));
             scale = std::max(scale, std::fabs(v));

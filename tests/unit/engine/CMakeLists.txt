@@ -158,6 +158,7 @@ add_gtest_unit(test_engine_spectral_rom1d    test_spectral_rom1d.cpp)
 # PR H10 — threshold-crossing probability + gap-statistic bimodality flag.
 add_gtest_unit(test_engine_rom_threshold     test_rom_threshold.cpp)
 add_gtest_unit(test_engine_rom_flow_response test_rom_flow_response.cpp)
+add_gtest_unit(test_engine_rom_flow_split test_rom_flow_split.cpp)
 add_gtest_unit(test_engine_rom_additive_channel test_rom_additive_channel.cpp)
 add_gtest_unit(test_engine_ph_operator test_ph_operator.cpp)
 # PR H5 — surcharged-regime sensitivity attenuation (alpha ramp).

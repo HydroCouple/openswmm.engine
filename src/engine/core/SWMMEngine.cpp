@@ -14337,6 +14337,7 @@ void SWMMEngine::buildROM1D() noexcept {
     rom1d_add_state_.clear();
     rom1d_add_kappa_.clear();
     rom1d_add_split_.reset();
+    rom1d_fs_solver_ = uncertainty::FlowResponseSolver{};
 
     // Generic registered-parameter path (PARAMETER_REGISTRY.md §6). MANNINGS_N/
     // RAINFALL are the built-in path handled above; every other active 1D spec
@@ -14883,7 +14884,7 @@ bool SWMMEngine::computeRom1dFlowSource() noexcept {
         if (ui < ctx_.nodes.overflow.size() && ctx_.nodes.overflow[ui] > 0.0)
             rom1d_fs_pinned_[static_cast<std::size_t>(a)] = 1;
     }
-    uncertainty::solveFlowResponse(na, edges, rom1d_fs_phi_, 50, &rom1d_fs_pinned_);
+    rom1d_fs_solver_.solve(na, edges, rom1d_fs_phi_, &rom1d_fs_pinned_);
     rom1d_->setPinnedNodes(&rom1d_fs_pinned_);
     std::copy(rom1d_fs_phi_.begin(), rom1d_fs_phi_.end(), rom1d_sens_buf_.begin());
     return true;

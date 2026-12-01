@@ -93,6 +93,7 @@
 #include "../uncertainty/RomPhaseCoordinate.hpp"
 #include "../uncertainty/RomDirectionalOperator.hpp"
 #include "../uncertainty/RomFlowResponse.hpp"
+#include "../uncertainty/RomFlowSplit.hpp"
 #include "../uncertainty/RomAdditiveChannel.hpp"
 #include "../uncertainty/RomPortGraph.hpp"
 #include "../uncertainty/RomAdmissionClosure.hpp"
@@ -1295,6 +1296,7 @@ private:
     void refreshRom1dBandFlags() noexcept;
     std::vector<uncertainty::FlowEdge> rom1d_fs_edges_;   ///< flowing links, oriented (scratch)
     std::vector<double> rom1d_fs_phi_;                    ///< phi per active node (scratch)
+    uncertainty::FlowResponseSolver rom1d_fs_solver_;     ///< L-1d: flow response below a flow split (sweep elsewhere)
     /// Fill rom1d_sens_buf_ with phi = dh/d(ln n): the head shift that lets
     /// every conduit carry its deterministic flow again after its roughness
     /// rises. Returns false (buffer untouched) when the solve is singular.
@@ -1473,6 +1475,8 @@ public:
     const uncertainty::CsrGraph& rom1dConductance() const noexcept { return rom1d_h18_Lc_; }
     /// Diagnostic: the last flow-response field phi per active node (H17).
     const std::vector<double>& rom1dFlowResponse() const noexcept { return rom1d_fs_phi_; }
+    /// L-1d: counters of the flow-split solver (split_steps, last_k, max_k, closed_nodes, fallbacks).
+    const uncertainty::FlowResponseSolver& rom1dFlowSplit() const noexcept { return rom1d_fs_solver_; }
     /// PR H17: Manning sensitivity from the steady linearized flow response
     /// instead of depth x a fixed elasticity (internal hook while measured).
     bool& rom1dFlowSource() noexcept { return rom1d_flow_source_; }

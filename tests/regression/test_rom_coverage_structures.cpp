@@ -144,6 +144,8 @@ struct RunResult {
     std::map<std::string, std::vector<int>> flag;   // H17 step 4 (ROM run)
     std::vector<double> times;
     bool ok = false;
+    long split_steps = -1, split_fallbacks = -1;   // L-1d: flow-split solver counters (ROM run)
+    int split_max_k = 0;
 };
 
 RunResult runCase(const std::string& inp_text, const std::string& tag, bool with_rom,
@@ -319,9 +321,50 @@ RunResult runCase(const std::string& inp_text, const std::string& tag, bool with
                         smin, smax, res_max, off_max, wasted, nk);
         }
     }
+    if (rom) {
+        const auto& fsp = eng->rom1dFlowSplit();
+        out.split_steps = fsp.split_steps;
+        out.split_fallbacks = fsp.fallbacks;
+        out.split_max_k = fsp.max_k;
+        std::printf("[L1d] %s split_steps=%ld max_k=%d fallbacks=%ld\n", tag.c_str(), fsp.split_steps,
+                    fsp.max_k, fsp.fallbacks);
+    }
     out.ok = !out.times.empty();
     cleanup();
     return out;
+}
+
+// ---------------------------------------------------------------------------
+// L-1d fixtures (data/l1_diag/l1b/fixture.py): a pressurized 0.3 m chain
+// J1..J5 -> fixed-stage outfall. C: a weir diverts D1 (a flow split at the head
+// of the chain; the chain is then a pipe between two held heads). B: the same
+// chain fed by a fixed DWF at J1 (no split; the H17 sweep is exact).
+// ---------------------------------------------------------------------------
+std::string fixtureInp(char which, double dwf) {
+    const double n0 = 0.013;
+    std::ostringstream s;
+    s << "[TITLE]\nL-1d fixture " << which << "\n[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\n"
+         "START_DATE 01/01/2025\nSTART_TIME 00:00:00\nREPORT_START_DATE 01/01/2025\nREPORT_START_TIME 00:00:00\n"
+         "END_DATE 01/01/2025\nEND_TIME 02:05:00\nREPORT_STEP 00:01:00\nROUTING_STEP 0:00:10\n"
+         "MAX_TRIALS 8\nHEAD_TOLERANCE 0.0015\nTHREADS 1\n[JUNCTIONS]\n";
+    char buf[96];
+    for (int i = 1; i <= 5; ++i) {
+        std::snprintf(buf, sizeof buf, "J%d %.2f 10 0.3 0 0\n", i, 100.0 - 0.1 * (i - 1));
+        s << buf;
+    }
+    if (which == 'C') s << "D1 100.10 10 2.0 0 0\n";
+    s << "[OUTFALLS]\nO1 99.40 FIXED 100.60 NO\n";
+    if (which == 'C') s << "O2 99.00 FREE NO\n";
+    s << "[CONDUITS]\n";
+    if (which == 'C') s << "C0 D1 J1 100 " << n0 << " 0 0 0 0\n";
+    for (int i = 1; i <= 4; ++i) s << "C" << i << " J" << i << " J" << i + 1 << " 100 " << n0 << " 0 0 0 0\n";
+    s << "C5 J5 O1 100 " << n0 << " 0 0 0 0\n[XSECTIONS]\n";
+    if (which == 'C') s << "C0 CIRCULAR 0.3 0 0 0 1\nW1 RECT_OPEN 1.0 1.0 0 0\n";
+    for (int i = 1; i <= 5; ++i) s << "C" << i << " CIRCULAR 0.3 0 0 0 1\n";
+    if (which == 'C') s << "[WEIRS]\nW1 D1 O2 TRANSVERSE 2.0 1.84 NO 0 0\n[DWF]\nD1 FLOW 0.2\n";
+    if (which == 'B') { std::snprintf(buf, sizeof buf, "[DWF]\nJ1 FLOW %.6f\n", dwf); s << buf; }
+    s << "[REPORT]\nNODES ALL\nLINKS ALL\n";
+    return s.str();
 }
 
 }  // namespace
@@ -385,6 +428,9 @@ TEST(RomCoverageStructures, Example8ConduitManningBandsVsMonteCarlo) {
     RunResult rom = runCase(deck(base, 1.0, true), "rom", true, names, end_s);
     ASSERT_TRUE(rom.ok) << "ROM run";
     ASSERT_FALSE(rom.q05.empty()) << "ROM produced no quantiles";
+    // L-1: W1 beside Or1 at JI6 is a flow split with the weir-fed channel below it.
+    EXPECT_GT(rom.split_steps, 0) << "Example 8 has a flow split: the direct law must run";
+    EXPECT_EQ(rom.split_fallbacks, 0) << "the direct solve must never fall back silently";
 
     std::size_t n_s = rom.times.size();
     for (const auto& r : mc) n_s = std::min(n_s, r.times.size());
@@ -462,4 +508,64 @@ TEST(RomCoverageStructures, Example8ConduitManningBandsVsMonteCarlo) {
     if (n_mat > 0)
         std::printf("[H17] material spreads only (MC width >= 0.05 ft): samples=%d member-coverage=%.3f width-med=%.3f\n",
                     n_mat, mat_cov / n_mat, med(mat_ratios));
+}
+
+// L-1d: below a flow split the Manning response of the branch is a pipe between
+// two held heads (RomFlowSplit.hpp). Before the law the ROM was 76.7x too wide on
+// fixture C (the H17 sweep read the branch as a pipe with a free downstream end).
+// Fixture B has no split: the sweep is exact (ratio 1.0) and the split solver
+// must not be entered.
+TEST(RomCoverageStructures, DiversionBelowWeirVsMonteCarlo) {
+    if (std::getenv("H17_ONE_INP")) GTEST_SKIP() << "one-member dump mode";
+    const double end_s = 7500.0;   // 02:05:00
+    const std::set<std::string> names = {"J1", "J2", "J3", "J4", "J5", "D1"};
+    struct Case { char which; double dwf; const char* tag; };
+    for (const Case& cs : {Case{'C', 0.0, "divC"}, Case{'B', 0.05951748788356781, "divB"}}) {
+        const std::string base = fixtureInp(cs.which, cs.dwf);
+        std::vector<RunResult> mc(kMcRuns);
+        for (int i = 0; i < kMcRuns; ++i) {
+            const double mult = (1.0 - kPert) + (i + 0.5) / kMcRuns * 2.0 * kPert;
+            mc[i] = runCase(deck(base, mult, false), std::string(cs.tag) + "_mc" + std::to_string(i), false, names, end_s);
+            ASSERT_TRUE(mc[i].ok) << cs.which << " MC run " << i;
+        }
+        RunResult rom = runCase(deck(base, 1.0, true), std::string(cs.tag) + "_rom", true, names, end_s);
+        ASSERT_TRUE(rom.ok) << cs.which << " ROM run";
+        ASSERT_FALSE(rom.q05.empty());
+        std::size_t n_s = rom.times.size();
+        for (const auto& r : mc) n_s = std::min(n_s, r.times.size());
+        double cov_sum = 0; int n_cov = 0;
+        std::vector<double> ratios_all;
+        for (const char* nm : {"J1", "J2", "J3", "J4", "J5", "D1"}) {
+            if (cs.which == 'B' && std::string(nm) == "D1") continue;
+            if (!rom.q05.count(nm)) continue;
+            double mcw = 0, rw = 0; int n = 0;
+            for (std::size_t k = 0; k < n_s; ++k) {
+                if (rom.times[k] < 3900.0 || std::isnan(rom.q05.at(nm)[k])) continue;   // second hour
+                std::vector<double> hv(kMcRuns);
+                for (int i = 0; i < kMcRuns; ++i) hv[i] = mc[i].heads.at(nm)[k];
+                std::sort(hv.begin(), hv.end());
+                mcw += mcq::quantileMidpoint(hv, 0.95) - mcq::quantileMidpoint(hv, 0.05);
+                rw += rom.q95.at(nm)[k] - rom.q05.at(nm)[k];
+                cov_sum += mcq::intervalCoverage(hv, rom.q05.at(nm)[k], rom.q95.at(nm)[k]);
+                ++n_cov; ++n;
+            }
+            ASSERT_GT(n, 0);
+            const double ratio = rw / std::max(mcw, 1e-12);
+            ratios_all.push_back(ratio);
+            std::printf("[L1d] case %c %-3s ROM/MC width = %.3f (MC %.4f ft, ROM %.4f ft)\n", cs.which, nm, ratio, mcw / n, rw / n);
+            if (cs.which == 'C') {
+                EXPECT_GE(ratio, 0.5) << nm;
+                EXPECT_LE(ratio, 1.5) << nm << " (before L-1d: 76.7 on J1..J5, 5.4 on D1)";
+            } else {
+                EXPECT_GE(ratio, 0.9) << nm;
+                EXPECT_LE(ratio, 1.1) << nm << " (the sweep is exact without a split)";
+            }
+        }
+        std::sort(ratios_all.begin(), ratios_all.end());
+        mcq::reportCalibration(cs.which == 'C' ? "L-1d diversion (case C)" : "L-1d no split (case B)",
+                               n_cov ? cov_sum / n_cov : 0.0, ratios_all.empty() ? 0.0 : ratios_all[ratios_all.size() / 2], "-");
+        EXPECT_EQ(rom.split_fallbacks, 0) << "the direct solve must never fall back silently";
+        if (cs.which == 'C') EXPECT_GT(rom.split_steps, 0) << "case C has a split: the law must run";
+        else                 EXPECT_EQ(rom.split_steps, 0) << "case B has no split: bit-identical to the sweep";
+    }
 }
