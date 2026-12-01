@@ -375,6 +375,20 @@ public:
      */
     const std::vector<double>& cell_flow_integral() const noexcept { return cell_q_int_; }
 
+    /// Plan N3: what Router::publishFv reduces over each conduit row, formed on the device for the
+    /// last routing step while the cell arrays stayed there. Null when the host holds the cells
+    /// (CPU solver, a CPU-loop step, after ensureHostCells, OPENSWMM_FV_PULL_CELLS).
+    struct PublishPacket {
+        std::vector<double> sum_len, q_len, a_len, slot_vol;
+        std::vector<double> diverged; ///< per conduit: a cell may be a divergence offender
+    };
+    const PublishPacket* publishPacket() const noexcept {
+        return publish_valid_ ? &publish_ : nullptr;
+    }
+    /// Plan N3: bring the cell and face arrays back from the device before a host reader or writer
+    /// touches them; a no-op when they are on the host.
+    void ensureHostCells();
+
     /**
      * @brief Evaluate native node storage volume from depth.
      *
@@ -1814,9 +1828,13 @@ private:
     bool device_note_printed_ = false;
     long device_advances_ = 0;
     long device_fallbacks_ = 0;
-    long device_alternate_tick_ = 0;      ///< OPENSWMM_FV_DEVICE_ALTERNATE: routing steps seen
-    bool alternate_note_printed_ = false; ///< its one-line note
-    substep::Arrays dev_host_{};          ///< mesh half, pointing at host vectors
+    long device_alternate_tick_ = 0;           ///< OPENSWMM_FV_DEVICE_ALTERNATE: routing steps seen
+    PublishPacket publish_;                    ///< plan N3: the last device step's per-conduit sums
+    bool publish_valid_ = false;               ///< publish_ describes the last routing step
+    bool cells_on_device_ = false;             ///< the cell and face arrays were not pulled
+    void pointStateArrays(substep::Arrays& h); ///< the host state arrays the marcher reads/writes
+    bool alternate_note_printed_ = false;      ///< its one-line note
+    substep::Arrays dev_host_{};               ///< mesh half, pointing at host vectors
     std::vector<int> dev_face_npos_, dev_node_face_sorted_, dev_node_struct_ptr_,
         dev_node_struct_idx_, dev_node_vj_face_;
     std::vector<double> dev_struct_q_, dev_struct_q_cap_, dev_fixed_nan_, dev_node_qdummy_;

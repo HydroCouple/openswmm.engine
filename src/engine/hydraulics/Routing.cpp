@@ -50,6 +50,9 @@
 
 #include <cmath>
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 
@@ -2125,6 +2128,17 @@ void Router::refreshFvStructureFlows(SimulationContext& ctx,
 void Router::publishFv(SimulationContext& ctx, double dt) {
     auto* impl = dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get());
     const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
+    // Plan N3: a device marcher that kept the cells on the device formed the per-row sums there,
+    // in this loop's order and arithmetic. OPENSWMM_FV_PUBLISH_CHECK=1 (test switch) pulls the
+    // cells as well and reports the rows whose host sums differ from the packet's.
+    const auto* packet = impl ? impl->publishPacket() : nullptr;
+    static const bool check_packet = std::getenv("OPENSWMM_FV_PUBLISH_CHECK") != nullptr;
+    const fv::ExplicitFvSolver::PublishPacket checked =
+        (packet && check_packet) ? *packet : fv::ExplicitFvSolver::PublishPacket{};
+    if (packet && check_packet) {
+        impl->ensureHostCells();
+        packet = nullptr; // the host loop below runs; the comparison follows per row
+    }
 
     // ---- links ------------------------------------------------------------
     for (int r = 0; r < fv_mesh_.n_conduits(); ++r) {
@@ -2141,19 +2155,39 @@ void Router::publishFv(SimulationContext& ctx, double dt) {
         // (FvGeometry::barrel_scale), so nothing here is scaled by the count.
         double sum_len = 0.0, q_len = 0.0, a_len = 0.0, vol = 0.0;
         double slot_vol = 0.0;
-        for (int c = begin; c < begin + count; ++c) {
-            const auto uc = static_cast<std::size_t>(c);
-            const double dx = fv_mesh_.cell_dx[uc];
-            const double q =
-                (impl && dt > 0.0) ? impl->cell_flow_integral()[uc] / dt : fv_state_.cell_q[uc];
-            sum_len += dx;
-            q_len += q * dx;
-            a_len += fv_state_.cell_a[uc] * dx;
-            vol += fv_state_.cell_a[uc] * dx;
-            // Slot share of the cell's storage: area above a_crown is water
-            // standing in the Preissmann slot (the crown-band taper's tiny
-            // content lives inside a_crown and is deliberately not counted).
-            slot_vol += std::max(0.0, fv_state_.cell_a[uc] - g.a_crown) * dx;
+        if (packet) {
+            sum_len = packet->sum_len[ur];
+            q_len = packet->q_len[ur];
+            a_len = packet->a_len[ur];
+            vol = a_len; // the same sum
+            slot_vol = packet->slot_vol[ur];
+        } else {
+            for (int c = begin; c < begin + count; ++c) {
+                const auto uc = static_cast<std::size_t>(c);
+                const double dx = fv_mesh_.cell_dx[uc];
+                const double q =
+                    (impl && dt > 0.0) ? impl->cell_flow_integral()[uc] / dt : fv_state_.cell_q[uc];
+                sum_len += dx;
+                q_len += q * dx;
+                a_len += fv_state_.cell_a[uc] * dx;
+                vol += fv_state_.cell_a[uc] * dx;
+                // Slot share of the cell's storage: area above a_crown is water
+                // standing in the Preissmann slot (the crown-band taper's tiny
+                // content lives inside a_crown and is deliberately not counted).
+                slot_vol += std::max(0.0, fv_state_.cell_a[uc] - g.a_crown) * dx;
+            }
+        }
+        if (check_packet && !checked.sum_len.empty()) {
+            const double pk[4] = {checked.sum_len[ur], checked.q_len[ur], checked.a_len[ur],
+                                  checked.slot_vol[ur]};
+            const double host[4] = {sum_len, q_len, a_len, slot_vol};
+            const char* names[4] = {"sum_len", "q_len", "a_len", "slot_vol"};
+            for (int i = 0; i < 4; ++i)
+                if (std::memcmp(&pk[i], &host[i], sizeof(double)) != 0)
+                    std::fprintf(stderr,
+                                 "[openswmm FV] publish packet differs: row %d link %d %s host "
+                                 "%.17g packet %.17g\n",
+                                 r, j, names[i], host[i], pk[i]);
         }
         const double q_mean = (sum_len > 0.0) ? q_len / sum_len : 0.0;
         const double a_mean = (sum_len > 0.0) ? a_len / sum_len : 0.0;

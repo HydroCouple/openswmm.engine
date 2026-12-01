@@ -63,6 +63,30 @@ struct FvDeviceMesh {
     /// Sizes, mesh, static solver flags and options. Its state and forcing
     /// pointers are ignored here; the marcher points them at its own storage.
     substep::Arrays host{};
+
+    /// Plan N3: the cells of each conduit row, ascending (first cell, count), for the publish
+    /// kernel. Null when the caller does not use the publish packet.
+    const int* conduit_cell_begin = nullptr;
+    const int* conduit_cell_count = nullptr;
+};
+
+/// Plan N3: what Router::publishFv reduces over each conduit row's cells, formed on the device in
+/// the host loop's order and arithmetic. Host arrays of n_conduits each; the host keeps the
+/// divisions and everything it derives from them.
+struct FvPublishPacket {
+    double* sum_len = nullptr;  ///< sum(dx)
+    double* q_len = nullptr;    ///< sum(q·dx), q = cell_q_int/dt when dt > 0, else cell_q
+    double* a_len = nullptr;    ///< sum(a·dx)
+    double* slot_vol = nullptr; ///< sum(max(0, a − a_crown)·dx)
+    /// Every cell's depth (n_cells): the one cell array the publish reads at arbitrary cells (the
+    /// conduit end cells' dry and end-full flags, the node stage of storage-less junctions, the
+    /// virtual junctions' spliced faces), so it comes down with the packet and the host arrays of
+    /// the other eight stay where they are.
+    double* cell_h = nullptr;
+    /// Per conduit row: nonzero when any of its cells is non-finite or beyond the divergence
+    /// bounds of FvDeviceAdvance, the pre-screen of the solver's end-of-step divergence scan (which
+    /// then pulls the cells and runs as it always did; no flag means no cell can be an offender).
+    double* diverged = nullptr;
 };
 
 /// One advance() worth of state and forcing, on the host. The marcher copies
@@ -75,6 +99,16 @@ struct FvDeviceAdvance {
     /// State, ledgers and forcing, all host arrays sized as in FvDeviceMesh.
     /// The mesh pointers are ignored.
     substep::Arrays host{};
+
+    /// Plan N3: with keep_cells_on_device and a filled packet, the marcher forms the per-conduit
+    /// publish values on the device and leaves the cell and face arrays there; `host`'s cell and
+    /// face pointers are then not written until pullCells.
+    FvPublishPacket publish{};
+    bool keep_cells_on_device = false;
+    /// The divergence scan's bounds (ExplicitFvSolver::kDivergedVelocity, kDivergedDepth) for the
+    /// packet's pre-screen flag.
+    double diverged_velocity = 0.0;
+    double diverged_depth = 0.0;
 };
 
 /// What the substep loop reports back, mirroring the CPU loop's locals.
@@ -87,6 +121,7 @@ struct FvDeviceResult {
     double dt_cache = 0.0; ///< what suggested_step() reports
     bool ok = true;        ///< false: `error` says why; state is unspecified
     const char* error = nullptr;
+    bool cells_on_device = false; ///< plan N3: the cell and face arrays were not pulled
 };
 
 /**
@@ -105,6 +140,10 @@ public:
 
     /// Integrate one routing step on the device.
     virtual FvDeviceResult advance(const FvDeviceAdvance& step) = 0;
+
+    /// Plan N3: copy the cell and face arrays of the last advance into its host arrays (a CPU-loop
+    /// step, a dirty-state refresh, any host reader of them). A no-op when they are already there.
+    virtual void pullCells(const substep::Arrays& host) = 0;
 
     /// Short backend label for logs, e.g. "omp" or "cuda".
     virtual const char* label() const noexcept = 0;

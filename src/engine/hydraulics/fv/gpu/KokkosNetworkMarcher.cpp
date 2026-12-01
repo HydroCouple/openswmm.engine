@@ -244,6 +244,7 @@ public:
     ~KokkosNetworkMarcher() override { report(); }
     void bind(const FvDeviceMesh& mesh) override;
     FvDeviceResult advance(const FvDeviceAdvance& step) override;
+    void pullCells(const substep::Arrays& host) override;
     const char* label() const noexcept override {
 #ifdef OPENSWMM_ENABLE_METAL_FACES
         if (network_)
@@ -264,10 +265,13 @@ public:
     // host changed it, and zero the step's ledgers on the device.
     void pushDoubles(const DevView<double>& dev, const double* host, std::vector<double>& shadow);
     void zeroLedgers(unsigned mask);
+    /// Plan N3: the per-conduit publish sums, the node arrays and the structure ledgers in one
+    /// packet, one kernel and one copy down.
+    void packResult(double dt, const FvDeviceAdvance& step);
 
 private:
     void pushStep(const substep::Arrays& h);
-    void pullStep(const substep::Arrays& h);
+    void pullStep(const substep::Arrays& h, bool cells);
     void report() const;
     template <class T> void pushBytes(const DevView<T>& dev, const T* host, std::vector<T>& shadow);
     template <class T> void pullArray(T* host, const DevView<T>& dev, std::vector<T>* shadow);
@@ -293,6 +297,14 @@ private:
     std::vector<double> sparse_val_host_;
     DevView<int> sparse_idx_;
     DevView<double> sparse_val_;
+    /// Plan N3: the conduit rows' cell ranges, the result packet and whether the cell and face
+    /// arrays are on the device only (their shadows are then cleared: they no longer describe it).
+    DevView<int> conduit_cell_begin_, conduit_cell_count_;
+    bool have_conduit_ranges_ = false;
+    int n_node_faces_ = 0;
+    DevView<double> pack_;
+    std::vector<double> pack_host_;
+    bool cells_resident_ = false;
 
 #ifdef OPENSWMM_ENABLE_METAL_FACES
     std::unique_ptr<twoD::metal::NetworkClient> network_;
@@ -616,6 +628,18 @@ void KokkosNetworkMarcher::bind(const FvDeviceMesh& mesh) {
     d_.absorb = absorb_.data();
     d_.dep = dep_.data();
 
+    // Plan N3: the conduit rows for the publish kernel and the result packet (seven values per
+    // conduit, ten per node, two per structure).
+    have_conduit_ranges_ = mesh.conduit_cell_begin != nullptr && mesh.conduit_cell_count != nullptr;
+    if (have_conduit_ranges_) {
+        conduit_cell_begin_ = upload("fv_conduit_cell_begin", mesh.conduit_cell_begin, n_conduits_);
+        conduit_cell_count_ = upload("fv_conduit_cell_count", mesh.conduit_cell_count, n_conduits_);
+    }
+    n_node_faces_ = mesh.n_node_faces;
+    pack_ = alloc<double>("fv_result_packet", 6 * n_conduits_ + 10 * nn + 2 * ns + nc);
+    pack_host_.assign(pack_.extent(0), 0.0);
+    cells_resident_ = false;
+
     // Plan N2: the shadows start empty, so the first step uploads everything; the sparse edit
     // scratch holds the longest list pushDoubles accepts.
     resetShadows();
@@ -821,15 +845,18 @@ void KokkosNetworkMarcher::pushStep(const substep::Arrays& h) {
     pushBytes(node_lat_div_, h.node_lat_div, sh_node_lat_div_);
     pushDoubles(node_surf_area_, h.node_surf_area, sh_node_surf_area_);
 
-    // State and ledgers.
-    pushDoubles(cell_a_, h.cell_a, sh_cell_a_);
-    pushDoubles(cell_q_, h.cell_q, sh_cell_q_);
-    pushDoubles(cell_h_, h.cell_h, sh_cell_h_);
-    pushDoubles(cell_eta_, h.cell_eta, sh_cell_eta_);
-    pushDoubles(cell_u_, h.cell_u, sh_cell_u_);
-    pushDoubles(cell_ah_, h.cell_ah, sh_cell_ah_);
-    pushDoubles(cell_t_, h.cell_t, sh_cell_t_);
-    pushDoubles(cell_i1_, h.cell_i1, sh_cell_i1_);
+    // State and ledgers. Plan N3: while the cell and face arrays live on the device only, the host
+    // copies are stale and never compared; a host writer pulls them first (pullCells).
+    if (!cells_resident_) {
+        pushDoubles(cell_a_, h.cell_a, sh_cell_a_);
+        pushDoubles(cell_q_, h.cell_q, sh_cell_q_);
+        pushDoubles(cell_h_, h.cell_h, sh_cell_h_);
+        pushDoubles(cell_eta_, h.cell_eta, sh_cell_eta_);
+        pushDoubles(cell_u_, h.cell_u, sh_cell_u_);
+        pushDoubles(cell_ah_, h.cell_ah, sh_cell_ah_);
+        pushDoubles(cell_t_, h.cell_t, sh_cell_t_);
+        pushDoubles(cell_i1_, h.cell_i1, sh_cell_i1_);
+    }
     pushLedger(cell_q_int_, h.cell_q_int, sh_cell_q_int_, kZeroQInt, zero);
     pushDoubles(node_volume_, h.node_volume, sh_node_volume_);
     pushDoubles(node_head_, h.node_head, sh_node_head_);
@@ -842,7 +869,8 @@ void KokkosNetworkMarcher::pushStep(const substep::Arrays& h) {
     pushDoubles(node_qstruct_, h.node_qstruct, sh_node_qstruct_);
     if (d_.have_dummy)
         pushDoubles(node_qdummy_, h.node_qdummy, sh_node_qdummy_);
-    pushDoubles(face_lat_spill_, h.face_lat_spill, sh_face_lat_spill_);
+    if (!cells_resident_)
+        pushDoubles(face_lat_spill_, h.face_lat_spill, sh_face_lat_spill_);
     pushLedger(struct_applied_vol_, h.struct_applied_vol, sh_struct_applied_vol_, kZeroApplied,
                zero);
     pushLedger(dummy_vol_, h.dummy_vol, sh_dummy_vol_, kZeroDummyVol, zero);
@@ -859,17 +887,27 @@ void KokkosNetworkMarcher::pushStep(const substep::Arrays& h) {
     zeroLedgers(zero);
 }
 
-void KokkosNetworkMarcher::pullStep(const substep::Arrays& h) {
+void KokkosNetworkMarcher::pullStep(const substep::Arrays& h, bool cells) {
     // Each pull also refreshes the array's shadow: the host now holds what the device holds.
-    pullArray(h.cell_a, cell_a_, &sh_cell_a_);
-    pullArray(h.cell_q, cell_q_, &sh_cell_q_);
-    pullArray(h.cell_h, cell_h_, &sh_cell_h_);
-    pullArray(h.cell_eta, cell_eta_, &sh_cell_eta_);
-    pullArray(h.cell_u, cell_u_, &sh_cell_u_);
-    pullArray(h.cell_ah, cell_ah_, &sh_cell_ah_);
-    pullArray(h.cell_t, cell_t_, &sh_cell_t_);
-    pullArray(h.cell_i1, cell_i1_, &sh_cell_i1_);
-    pullArray(h.cell_q_int, cell_q_int_, &sh_cell_q_int_);
+    if (cells) {
+        pullArray(h.cell_a, cell_a_, &sh_cell_a_);
+        pullArray(h.cell_q, cell_q_, &sh_cell_q_);
+        pullArray(h.cell_h, cell_h_, &sh_cell_h_);
+        pullArray(h.cell_eta, cell_eta_, &sh_cell_eta_);
+        pullArray(h.cell_u, cell_u_, &sh_cell_u_);
+        pullArray(h.cell_ah, cell_ah_, &sh_cell_ah_);
+        pullArray(h.cell_t, cell_t_, &sh_cell_t_);
+        pullArray(h.cell_i1, cell_i1_, &sh_cell_i1_);
+        pullArray(h.cell_q_int, cell_q_int_, &sh_cell_q_int_);
+        pullArray(h.f_mass, f_mass_);
+        pullArray(h.f_mom, f_mom_);
+        pullArray(h.f_corr_l, f_corr_l_);
+        pullArray(h.f_corr_r, f_corr_r_);
+        pullArray(h.f_state_l, f_state_l_);
+        pullArray(h.f_state_r, f_state_r_);
+        pullArray(h.relax_beta, relax_beta_);
+        pullArray(h.face_lat_spill, face_lat_spill_, &sh_face_lat_spill_);
+    }
     pullArray(h.node_volume, node_volume_, &sh_node_volume_);
     pullArray(h.node_head, node_head_, &sh_node_head_);
     pullArray(h.node_carry, node_carry_, &sh_node_carry_);
@@ -881,6 +919,25 @@ void KokkosNetworkMarcher::pullStep(const substep::Arrays& h) {
     pullArray(h.node_qstruct, node_qstruct_, &sh_node_qstruct_);
     if (d_.have_dummy)
         pullArray(h.node_qdummy, node_qdummy_, &sh_node_qdummy_);
+    pullArray(h.struct_applied_vol, struct_applied_vol_, &sh_struct_applied_vol_);
+    pullArray(h.dummy_vol, dummy_vol_, &sh_dummy_vol_);
+    pullArray(h.inlet_control, inlet_control_, &sh_inlet_control_);
+}
+
+void KokkosNetworkMarcher::pullCells(const substep::Arrays& h) {
+    if (!cells_resident_)
+        return;
+    const auto t0 = perf_.start();
+    Kokkos::fence();
+    pullArray(h.cell_a, cell_a_, &sh_cell_a_);
+    pullArray(h.cell_q, cell_q_, &sh_cell_q_);
+    pullArray(h.cell_h, cell_h_, &sh_cell_h_);
+    pullArray(h.cell_eta, cell_eta_, &sh_cell_eta_);
+    pullArray(h.cell_u, cell_u_, &sh_cell_u_);
+    pullArray(h.cell_ah, cell_ah_, &sh_cell_ah_);
+    pullArray(h.cell_t, cell_t_, &sh_cell_t_);
+    pullArray(h.cell_i1, cell_i1_, &sh_cell_i1_);
+    pullArray(h.cell_q_int, cell_q_int_, &sh_cell_q_int_);
     pullArray(h.f_mass, f_mass_);
     pullArray(h.f_mom, f_mom_);
     pullArray(h.f_corr_l, f_corr_l_);
@@ -889,9 +946,122 @@ void KokkosNetworkMarcher::pullStep(const substep::Arrays& h) {
     pullArray(h.f_state_r, f_state_r_);
     pullArray(h.relax_beta, relax_beta_);
     pullArray(h.face_lat_spill, face_lat_spill_, &sh_face_lat_spill_);
-    pullArray(h.struct_applied_vol, struct_applied_vol_, &sh_struct_applied_vol_);
-    pullArray(h.dummy_vol, dummy_vol_, &sh_dummy_vol_);
-    pullArray(h.inlet_control, inlet_control_, &sh_inlet_control_);
+    cells_resident_ = false;
+    perf_.stop(kPull, t0);
+}
+
+// ---------------------------------------------------------------------------
+// Plan N3: the result packet
+// ---------------------------------------------------------------------------
+//
+// Router::publishFv reduces each conduit row's cells to the sums it publishes from; the only other
+// host readers of the cell and face arrays between routing steps are a CPU-loop step and a
+// dirty-state refresh, which ask with pullCells. So the step's end forms those sums on the device,
+// in the host loop's order and arithmetic, and sends them down with the node arrays and the
+// structure ledgers in one packet: one kernel, one copy, and the nine cell and seven face arrays
+// stay where they are.
+
+void KokkosNetworkMarcher::packResult(double dt, const FvDeviceAdvance& step) {
+    const FvPublishPacket& out = step.publish;
+    const substep::Arrays& h = step.host;
+    const substep::Arrays D = d_;
+    const int ncd = n_conduits_, nn = D.n_nodes, ns = D.n_structs, nc = D.n_cells;
+    const int o_q = ncd, o_a = 2 * ncd, o_slot = 3 * ncd, o_ic = 4 * ncd, o_div = 5 * ncd,
+              o_node = 6 * ncd, o_struct = 6 * ncd + 10 * nn, o_ch = 6 * ncd + 10 * nn + 2 * ns;
+    const double div_u = step.diverged_velocity, div_h = step.diverged_depth;
+    const auto ch = cell_h_;
+    const bool dummy = D.have_dummy;
+    const auto cb = conduit_cell_begin_, cc = conduit_cell_count_;
+    const auto ic = inlet_control_;
+    const auto nv = node_volume_, nh = node_head_, ncar = node_carry_, nx = node_exch_,
+               ni = node_in_, no = node_out_, fl = flood_vol_, um = unmet_, nq = node_qstruct_,
+               nqd = node_qdummy_;
+    const auto ap = struct_applied_vol_, dv = dummy_vol_;
+    const auto pack = pack_;
+    const int n = std::max({ncd, nn, ns, nc});
+    Kokkos::parallel_for(
+        "fv1d_pack_result", Range(0, n), KOKKOS_LAMBDA(const int k) {
+            if (k < ncd) {
+                const int begin = cb(k), count = cc(k);
+                double sum_len = 0.0, q_len = 0.0, a_len = 0.0, slot_vol = 0.0;
+                bool diverged = false;
+                if (begin >= 0 && count > 0) {
+                    const double a_crown = D.geom[D.conduit_section[k]].a_crown;
+                    for (int c = begin; c < begin + count; ++c) {
+                        const double dx = D.cell_dx[c];
+                        const double q = (dt > 0.0) ? D.cell_q_int[c] / dt : D.cell_q[c];
+                        sum_len += dx;
+                        q_len += q * dx;
+                        a_len += D.cell_a[c] * dx;
+                        const double above = D.cell_a[c] - a_crown;
+                        slot_vol += (above > 0.0 ? above : 0.0) * dx;
+                        // The divergence scan's necessary condition for any offender.
+                        diverged = diverged || !substep::finite(D.cell_a[c]) ||
+                                   !substep::finite(D.cell_q[c]) || !substep::finite(D.cell_h[c]) ||
+                                   std::fabs(D.cell_u[c]) > div_u || std::fabs(D.cell_h[c]) > div_h;
+                    }
+                }
+                pack(k) = sum_len;
+                pack(o_q + k) = q_len;
+                pack(o_a + k) = a_len;
+                pack(o_slot + k) = slot_vol;
+                pack(o_ic + k) = static_cast<double>(ic(k));
+                pack(o_div + k) = diverged ? 1.0 : 0.0;
+            }
+            if (k < nn) {
+                pack(o_node + k) = nv(k);
+                pack(o_node + nn + k) = nh(k);
+                pack(o_node + 2 * nn + k) = ncar(k);
+                pack(o_node + 3 * nn + k) = nx(k);
+                pack(o_node + 4 * nn + k) = ni(k);
+                pack(o_node + 5 * nn + k) = no(k);
+                pack(o_node + 6 * nn + k) = fl(k);
+                pack(o_node + 7 * nn + k) = um(k);
+                pack(o_node + 8 * nn + k) = nq(k);
+                pack(o_node + 9 * nn + k) = dummy ? nqd(k) : 0.0;
+            }
+            if (k < ns) {
+                pack(o_struct + k) = ap(k);
+                pack(o_struct + ns + k) = dv(k);
+            }
+            if (k < nc)
+                pack(o_ch + k) = ch(k);
+        });
+    ++perf_.launches;
+    copyOut(pack_host_.data(), pack_);
+    ++perf_.copies_out;
+    const double* p = pack_host_.data();
+    const auto take = [&](double* dst, int off, int count, std::vector<double>* shadow) {
+        if (dst == nullptr || count <= 0)
+            return;
+        std::memcpy(dst, p + off, static_cast<std::size_t>(count) * sizeof(double));
+        if (shadow != nullptr)
+            shadow->assign(dst, dst + count);
+    };
+    take(out.sum_len, 0, ncd, nullptr);
+    take(out.q_len, o_q, ncd, nullptr);
+    take(out.a_len, o_a, ncd, nullptr);
+    take(out.slot_vol, o_slot, ncd, nullptr);
+    take(out.diverged, o_div, ncd, nullptr);
+    take(out.cell_h, o_ch, nc, &sh_cell_h_); // the host's cell_h is current again
+    if (h.inlet_control != nullptr && ncd > 0) {
+        for (int k = 0; k < ncd; ++k)
+            h.inlet_control[k] = static_cast<std::uint8_t>(p[o_ic + k]);
+        sh_inlet_control_.assign(h.inlet_control, h.inlet_control + ncd);
+    }
+    take(h.node_volume, o_node, nn, &sh_node_volume_);
+    take(h.node_head, o_node + nn, nn, &sh_node_head_);
+    take(h.node_carry, o_node + 2 * nn, nn, &sh_node_carry_);
+    take(h.node_exch, o_node + 3 * nn, nn, &sh_node_exch_);
+    take(h.node_in, o_node + 4 * nn, nn, &sh_node_in_);
+    take(h.node_out, o_node + 5 * nn, nn, &sh_node_out_);
+    take(h.flood_vol, o_node + 6 * nn, nn, &sh_flood_vol_);
+    take(h.unmet, o_node + 7 * nn, nn, &sh_unmet_);
+    take(h.node_qstruct, o_node + 8 * nn, nn, &sh_node_qstruct_);
+    if (dummy)
+        take(h.node_qdummy, o_node + 9 * nn, nn, &sh_node_qdummy_);
+    take(h.struct_applied_vol, o_struct, ns, &sh_struct_applied_vol_);
+    take(h.dummy_vol, o_struct + ns, ns, &sh_dummy_vol_);
 }
 
 double KokkosNetworkMarcher::census() {
@@ -1194,7 +1364,20 @@ FvDeviceResult KokkosNetworkMarcher::advance(const FvDeviceAdvance& step) {
 
         Kokkos::fence();
         t0 = perf_.start();
-        pullStep(step.host);
+        // Plan N3: with the publish packet requested, the cell and face arrays stay on the device
+        // and their shadows no longer describe it (cleared, so the next step's ledger zeroing and
+        // a later pullCells see them as unknown); otherwise everything comes down as before.
+        if (step.keep_cells_on_device && have_conduit_ranges_ && step.publish.sum_len != nullptr) {
+            packResult(t_target - step.t_current, step);
+            for (auto* s : {&sh_cell_a_, &sh_cell_q_, &sh_cell_eta_, &sh_cell_u_, &sh_cell_ah_,
+                            &sh_cell_t_, &sh_cell_i1_, &sh_cell_q_int_, &sh_face_lat_spill_})
+                s->clear(); // cell_h came down with the packet and keeps its shadow
+            cells_resident_ = true;
+        } else {
+            pullStep(step.host, true);
+            cells_resident_ = false;
+        }
+        r.cells_on_device = cells_resident_;
         perf_.stop(kPull, t0);
         r.t_reached = t;
         r.steps = steps;
