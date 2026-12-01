@@ -4044,3 +4044,80 @@ any other closure.
 For upstream (deterministic model, not the sidecar): at RECONSTRUCTION_ORDER 1, FULL_SWE's steady depth on films
 with dz ≳ h is nearly insensitive to Manning's n (prototype elasticity 0.016–0.13 against Manning's 0.6), so
 roughness hardly shapes shallow sheet flow on steep cells. RECONSTRUCTION_ORDER 2 is untested here.
+
+### L-1 lateral cluster: flow-split law (2026-12-01, a1cbc364)
+
+Lands as specified in `notes/L1_LATERALS_SPEC.md` (causes: `L1_LATERALS_CAUSE.md`, `L1_LATERALS_CAUSE_R2.md`;
+acceptance ruling §7). Flow-split reaches are solved with held continuity (`RomFlowSplit.hpp`,
+`FlowResponseSolver`); outside the split reach the sweep is unchanged.
+
+**Premise correction.** The item was first recorded as "absent in `demo_off_premerge`". That is wrong: the
+over-wide cluster dates from H17 (2026-10-12), before the merge.
+
+**Gates (off → on, printed digits).** All identical except Ex8, which moved 0.825/0.985 → 0.827/0.985
+(`split_steps` 5,593; fallbacks 0 everywhere). Fixture C 76.7 → 0.964; fixture B stays 1.000. Unit flow-split
+7/7; mutation checks pass.
+
+**Bellinge vs mc_v4 (old → new).**
+
+| class | old | new |
+|---|---|---|
+| 1D all | 0.951/1.269 | 0.949/1.191 (CAL) |
+| trunk | 0.847/1.326 | 0.825/1.067 (CAL, margin 0.025) |
+| storage | 0.783/0.821 | 0.786/0.850 |
+| near-rim | 0.871/1.138 | 0.863/1.057 |
+| far | 0.959/1.290 | 0.958/1.207 |
+| 2D street | 0.658/0.185 | 0.636/0.183 |
+| Brier | 0.0372/0.1105 | 0.0261/0.1146 (not like for like) |
+| LATERAL_CLUSTER | 6.27 | 1.90 |
+
+The Brier no-skill reference moved 0.1105 → 0.1146 between the two scorings and the 2D street coverage
+fell 0.658 → 0.636; neither is chased.
+
+**Cluster, per node** (metres; widths are the ROM's nearest-rank q05–q95 over 50 members; median 05–10 h,
+30 reports). `Manning target` = 0.36·|φ|; `full band` includes the H11 phase part.
+
+| node | MC span | Manning target / MC | Manning + rain / MC | phase part | full band | full / MC | before L-1 / MC |
+|---|---|---|---|---|---|---|---|
+| G65F070 | 0.149 | 0.20 | 0.76 | 0.132 | 0.203 | 1.36 | 5.22 |
+| G65F080 | 0.141 | 0.24 | 0.87 | 0.131 | 0.208 | 1.48 | 6.08 |
+| G65F090 | 0.132 | 0.23 | 0.91 | 0.130 | 0.196 | 1.49 | 6.99 |
+| G65F110 | 0.139 | 0.22 | 0.89 | 0.130 | 0.184 | 1.33 | 7.09 |
+| G65F120 | 0.135 | 0.19 | 0.98 | 0.127 | 0.175 | 1.30 | 7.68 |
+| G65F130 | 0.123 | 0.17 | 1.05 | 0.122 | 0.172 | 1.39 | 8.89 |
+| G70F010 | 0.115 | 0.15 | 1.10 | 0.119 | 0.179 | 1.56 | 10.07 |
+| G70F030 | 0.103 | 0.15 | 1.16 | 0.113 | 0.170 | 1.65 | 12.38 |
+| G70F040 | 0.096 | 0.14 | 1.20 | 0.108 | 0.152 | 1.58 | 13.98 |
+| G70F100 | 0.389 | 1.25 | 1.29 | 0.000 | 0.502 | 1.29 | 4.58 |
+
+Source: `data/l1_diag/l1b2/rebased_metric.txt` (the probe reproduces `demo_off.uncertainty.csv` to 0.03 mm).
+
+**Acceptance.** The criterion as written (full band ≤ 1.5 × MC span on ≥ 8 of 10 nodes) is **not met: 7 of 10**
+(G70F010 / 030 / 040 at 1.56 / 1.65 / 1.58). Its premise was wrong: it took the cluster band to be Manning
+target + rain. The excess at the three missing nodes is the H11 phase part at T̄ capped at 7,200 s, 0.11–0.13 m
+at the nine laterals, as large as the MC span itself. This is pre-existing and acts with or without the law.
+The re-based criterion (same 1.5 × floor, ≥ 8 of 10, same denominator and window) is **met 10 of 10** on both:
+the Manning target band (0.14–0.24; G70F100 1.25) and the band without the phase part (0.76–1.29).
+The full-band cell is not dropped; it carries over to L-8.
+
+**Residuals, by measurement (not fixed by this item).**
+- Phase part at a capped T̄ (sets the medians): L-8.
+- Single-report Manning spikes (06:41, 08:01; the φ field jumps when a split or K switches, or a filling reach
+  gets a large negative steady target, e.g. 06:01 G60F010 −6.2 m vs MC −0.2 m): L-9.
+- Manning + rain at 1.6 × MC in 06:30–08:00 with the 07:21 rain spike at crown entry: L-2.
+- After the deterministic weirs stop (09:31–09:51, 3 of 30 reports) the sweep φ returns (3.5–4.5 m) and no split
+  reaches the cluster; no worse than before the law (sweep 5.8–6.9 m): L-10.
+
+**Trunk.** Coverage 0.847 → 0.825 (floor 0.80). Without the phase part the trunk band is 0.58 / 0.39 / 0.57 of
+MC in 06:30–08:00 / 08:00–09:24 / 09:24–10:00; the phase part covers the peak and nothing covers the recession
+(L-9). Order constraint: L-8 must not land before L-9, and L-2 must be scored against the trunk cell before it lands.
+
+**Cost.** Not measured cleanly. `demo_off` took 4,198 s against 2,426 s before, but it shared the machine with the
+gate set and the full ctest. A clean timing is owed (H-1).
+
+**Environmental ctest reds.** `test_engine_material_pair` and `test_engine_public_passive_accounting` fail only
+because stale gitignored outputs under `tests/verification/*_2026-11-07/` exist, and the checkpoint refuses to
+overwrite them. Both pass with fresh output directories and at HEAD.
+
+**Open (owner decisions, not resolved here).** Accept the re-based criterion; L-10 as a separate item; priority of
+L-9 vs L-8 vs L-2; cost of the law; the Brier reference shift and the 2D street coverage dip.
