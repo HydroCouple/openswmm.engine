@@ -588,6 +588,22 @@ public:
                               const std::function<bool(int)>& overflow_kept = {}) const;
 
     /**
+     * @brief Take captured pollutant mass back out of the routing outflow total.
+     *
+     * The engine books a node's negative lateral flow as mass leaving the system. A street node
+     * whose lateral is negative because its inlet captures flow sends that mass to the capture
+     * node instead, so for every inlet with a net capture q > 0 at a bypass node with a negative
+     * lateral, q times the node's current concentration times dt comes back out of the outflow
+     * total (legacy inlet_adjustQualOutflows, its second loop). Call after the system outflows are
+     * booked, and only where lateral withdrawals are booked (not under the FV transport path).
+     *
+     * @param[in,out] ctx Borrowed current lateral flows, concentrations and pollutant outflow
+     *     totals; only `mass_balance.qual_routing_outflow` changes.
+     * @param[in] dt Routing seconds.
+     */
+    void adjustCapturedQualOutflows(SimulationContext& ctx, double dt) const;
+
+    /**
      * @brief Publish retained inlet statistics to model usage and reporting stores.
      *
      * Copies ft3 captured/bypass/backflow totals, peak cfs and legacy period/efficiency sums; does not

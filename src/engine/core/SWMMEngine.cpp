@@ -6850,6 +6850,11 @@ void SWMMEngine::updateRoutingMassBalance(double dt_routing) noexcept {
     // statistics (updateStatistics) run after both, as stats_updateFlowStats.
     inlet_.adjustFloodingTotals(ctx_, dt_routing,
                                 [this](int j) { return router_.fvNodeKeepsOverflow(j); });
+    // The captured share of a street node's negative lateral stays inside the
+    // system (legacy inlet_adjustQualOutflows, routing.c:259-260); it was
+    // booked as outflow with the lateral withdrawal above.
+    if (ctx_.n_pollutants() > 0 && !ctx_.options.ignore_quality && !quality_.fvTransportAccepted())
+        inlet_.adjustCapturedQualOutflows(ctx_, dt_routing);
 
     t_nodes.stop();
     perf::ProcessTimer t_links(perf::ProcessPhase::step_massbal_links);

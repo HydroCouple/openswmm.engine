@@ -1407,6 +1407,33 @@ void InletSolver::adjustFloodingTotals(SimulationContext& ctx, double dt,
 }
 
 // ============================================================================
+// adjustCapturedQualOutflows() — legacy inlet_adjustQualOutflows, second loop
+// ============================================================================
+
+void InletSolver::adjustCapturedQualOutflows(SimulationContext& ctx, double dt) const {
+    const int ni = soa_.count;
+    const int np = ctx.n_pollutants();
+    if (ni == 0 || np == 0)
+        return;
+    auto& nodes = ctx.nodes;
+    auto& mb = ctx.mass_balance;
+    const int nn = ctx.n_nodes();
+    const auto unp = static_cast<std::size_t>(np);
+    // Legacy walks its inlet list (the [INLET_USAGE] rows in reverse).
+    for (int ii = ni - 1; ii >= 0; --ii) {
+        const auto ui = static_cast<std::size_t>(ii);
+        const int j = soa_.bypass_node[ui];
+        if (j < 0 || j >= nn)
+            continue;
+        const auto uj = static_cast<std::size_t>(j);
+        const double q = soa_.flow_capture[ui] - soa_.backflow[ui];
+        if (q > 0.0 && nodes.lat_flow[uj] < 0.0)
+            for (std::size_t p = 0; p < unp; ++p)
+                mb.qual_routing_outflow[p] -= q * nodes.conc[uj * unp + p] * dt;
+    }
+}
+
+// ============================================================================
 // gatherStats() — publish to InletUsageStore + ctx.inlet_diag for the report
 // ============================================================================
 

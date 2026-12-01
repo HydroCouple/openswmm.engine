@@ -112,3 +112,41 @@ TEST(InletSubmergence, BothEnginesReachTheSameSewerHeads) {
     for (std::size_t k = 0; k < legacy.size(); ++k)
         ASSERT_NEAR(current[k], legacy[k], 1.e-9) << "P2 depth after step " << k + 1;
 }
+
+TEST(InletSubmergence, CapturedPollutantMassStaysInTheSystem) {
+    // The TSS variant: a street node whose inlet captures flow has a negative lateral, booked as
+    // mass leaving the system; the captured share goes to the sewer and must come back out of the
+    // outflow total (legacy inlet_adjustQualOutflows). 6.0 had not ported that: -14.4 % against
+    // legacy's -1.27 %.
+    const char* deck = "inlet_submergence/inlet_test_extran_tss.inp";
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, deck, "inlet_submergence/_is32_tss_v6.rpt",
+                               "inlet_submergence/_is32_tss_v6.out", nullptr),
+              SWMM_OK);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK);
+    double t = 0.0;
+    while (swmm_engine_step(e, &t) == SWMM_OK && t > 0.0) {
+    }
+    EXPECT_EQ(swmm_engine_end(e), SWMM_OK);
+    double current = 1.0;
+    EXPECT_EQ(swmm_get_quality_continuity_error(e, 0, &current), SWMM_OK);
+    EXPECT_EQ(swmm_engine_report(e), SWMM_OK);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+
+    ASSERT_EQ(swmm_open(deck, "inlet_submergence/_is32_tss_legacy.rpt",
+                        "inlet_submergence/_is32_tss_legacy.out"),
+              0);
+    ASSERT_EQ(swmm_start(1), 0);
+    while (swmm_step(&t) == 0 && t > 0.0) {
+    }
+    swmm_end();
+    float runoffErr = 0, flowErr = 0, qualErr = 100;
+    swmm_getMassBalErr(&runoffErr, &flowErr, &qualErr);
+    swmm_report();
+    swmm_close();
+
+    EXPECT_LT(std::fabs(qualErr), 3.0f) << "legacy TSS continuity " << qualErr << " %";
+    EXPECT_NEAR(100.0 * current, qualErr, 0.1) << "TSS continuity, 6.0 against legacy (%)";
+}

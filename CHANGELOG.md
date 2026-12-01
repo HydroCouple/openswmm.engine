@@ -23,6 +23,13 @@ retroactive.
 
 ## [Unreleased]
 
+- **Quality continuity changes for 6.0 models with street inlets and pollutants.** A street node whose inlet captures
+  flow has a negative lateral, which the mass balance books as pollutant mass leaving the system; the captured share
+  goes to the sewer instead, and openswmm-legacy (like SWMM 5) takes it back out of the outflow total
+  (`inlet_adjustQualOutflows`). OpenSWMM 6.0 had ported only the flooding half of that routine, so captured mass was
+  booked as lost: the reporter's InletTest of USEPA #139 with a 100 mg/L TSS inflow read -14.4 % quality continuity
+  against legacy's -1.27 %; it now reads legacy's. Gate `InletSubmergence.CapturedPollutantMassStaysInTheSystem`.
+  (#32)
 - **Results change under dynamic wave for every street inlet whose sewer node reaches street level.** As in
   L. Rossman's `inlet_improvement` revision of EPA SWMM (dae725b1, 2023, never released), a node that receives
   captured flow no longer surcharges or floods, and its inlet passes water by the head difference between the street
