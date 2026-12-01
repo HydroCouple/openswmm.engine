@@ -7,7 +7,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <string>
+#include <sys/select.h>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -197,6 +199,18 @@ class WindowServer {
     const bool replay_ = std::getenv("OPENSWMM_METAL_WINDOW_REPLAY") != nullptr;
     std::int32_t forced_ = 0, n_forced_ = 0;
     std::uint64_t windows_ = 0, requests_ = 0, iterations_ = 0, readbacks_ = 0;
+    // Keep-warm. Between windows the host runs the 1D step, several times longer than a window, and
+    // the GPU, idle most of the time, stays in its low performance states: the window's kernels then
+    // take about twice as long as at the top clock (P3.10). While the worker waits for the next
+    // request, one threadgroup spins on its own queue with two command buffers in flight (with one,
+    // the GPU idles between them and stays at its lowest state). It writes only its own scratch,
+    // stops as soon as a request arrives, or after kWarmIdle without one (a paused run), and runs
+    // on a GPU only. OPENSWMM_METAL_WINDOW_KEEP_WARM=0 turns it off.
+    static constexpr int kWarmLanes = 32;
+    static constexpr int kWarmSteps = 16384; // dependent FMAs a lane: about 0.5 ms at the top clock
+    static constexpr auto kWarmIdle = std::chrono::seconds(1);
+    std::optional<sycl::queue> warm_;
+    float* warm_scratch_ = nullptr;
 
     static std::uint32_t group(WindowOp op) {
         return op == WindowOp::init ? kInit : op == WindowOp::reset ? kReset : kWindow;
@@ -584,11 +598,62 @@ class WindowServer {
     }
 
 public:
-    explicit WindowServer(const Space& space) : space_(space) {}
+    explicit WindowServer(const Space& space) : space_(space) {
+        const char* keep_warm = std::getenv("OPENSWMM_METAL_WINDOW_KEEP_WARM");
+        const sycl::queue& q = space_.sycl_queue();
+        if (q.get_device().is_gpu() && !(keep_warm && std::strcmp(keep_warm, "0") == 0)) {
+            // Without coarse-grained events every launch is committed at once, which the two
+            // spins in flight need.
+            warm_.emplace(q.get_context(), q.get_device(),
+                          sycl::property_list{sycl::property::queue::in_order{}});
+            warm_scratch_ = sycl::malloc_device<float>(kWarmLanes, *warm_);
+        }
+    }
+    ~WindowServer() {
+        if (warm_) {
+            warm_->wait();
+            sycl::free(warm_scratch_, *warm_);
+        }
+    }
+    WindowServer(const WindowServer&) = delete;
+    WindowServer& operator=(const WindowServer&) = delete;
+
+    // Spins until a request (or the end of the session) is waiting, or kWarmIdle passes. The last
+    // spins finish on their own queue while the next window starts.
+    void keepWarm() {
+        if (!warm_ || !have_init_)
+            return;
+        const auto spin = [this] {
+            float* out = warm_scratch_;
+            return warm_->parallel_for(sycl::range<1>(kWarmLanes), [=](sycl::id<1> i) {
+                float x = static_cast<float>(i[0]);
+                for (int k = 0; k < kWarmSteps; ++k)
+                    x = sycl::fma(x, 1.0000001f, 0.5f);
+                out[i[0]] = x;
+            });
+        };
+        sycl::event flight[2] = {spin(), spin()};
+        const auto start = std::chrono::steady_clock::now();
+        while (std::chrono::steady_clock::now() - start < kWarmIdle) {
+            fd_set in;
+            FD_ZERO(&in);
+            FD_SET(STDIN_FILENO, &in);
+            timeval pace{0, 200}; // refill a finished spin at about this pace
+            if (select(STDIN_FILENO + 1, &in, nullptr, nullptr, &pace) != 0)
+                break; // readable, or an error the next read reports
+            for (sycl::event& e : flight)
+                if (e.get_info<sycl::info::event::command_execution_status>() ==
+                    sycl::info::event_command_status::complete)
+                    e = spin();
+        }
+    }
 
     void serve() {
         WindowHeader h;
-        while (read_bytes(STDIN_FILENO, &h, sizeof(h), true)) {
+        for (;;) {
+            keepWarm();
+            if (!read_bytes(STDIN_FILENO, &h, sizeof(h), true))
+                break;
             ++requests_;
             if (h.version != kSurfaceWindowVersion) {
                 // The scalars that follow may have another layout: answer and end the session.
