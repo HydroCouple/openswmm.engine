@@ -23,6 +23,11 @@ retroactive.
 
 ## [Unreleased]
 
+- **A run on a reopened engine handle prints the same Flow Routing Continuity as on a fresh handle.** The printed flow
+  terms integrate each routing step's rates over two half steps, the first with the previous step's rates; the engine
+  kept those rates from the previous run on the handle, so a reopened run's first step added half a step of the last
+  run's final flows (50 cfs of dry weather flow at 30 s steps: 0.689 against 0.671 acre-feet). A run now starts with
+  no previous step. Gate `ComponentMetadata.ReopenedHandleStartsItsRoutingTotalsAfresh`.
 - **Reported Max Depth is the largest reported depth under `[REPORT] AVERAGES`.** With averages on, the binary output
   stores each report period's average depth, and the Node Depth Summary's Reported Max Depth is the largest of those
   (legacy output_saveAvgResults). OpenSWMM 6.0 took the depth interpolated to each report time instead, below its own

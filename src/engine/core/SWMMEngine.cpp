@@ -13320,6 +13320,9 @@ double SWMMEngine::reportedNodeVolume(int i, double depth, double volume) const 
 void SWMMEngine::initMassBalance() noexcept {
     // 14. Mass balance: record initial storage (nodes + links, matching legacy)
     ctx_.mass_balance.reset();
+    // A run starts with no previous routing step: its first half-step update
+    // reads zero rates (legacy massbal_open), also on a reopened handle.
+    routing_prev_rates_ = {};
     ctx_.outfall_exports.water_m3.assign(ctx_.n_nodes(), 0.0);
     ctx_.outfall_exports.reverse_m3.assign(ctx_.n_nodes(), 0.0);
     ctx_.outfall_exports.heat_j.assign(ctx_.n_nodes(), 0.0);

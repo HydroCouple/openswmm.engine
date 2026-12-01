@@ -211,6 +211,29 @@ TEST(ComponentMetadata, ReopenedHandleReportsTheNewModelsSections) {
     EXPECT_EQ(reportBody(directory / "wide_reused.rpt"), reportBody(directory / "wide_fresh.rpt"));
 }
 
+// The printed routing continuity integrates each step's rates over two half
+// steps, the first with the previous step's rates (legacy
+// massbal_updateRoutingTotals). A run on a reopened handle starts with no
+// previous step, as on a fresh handle; the last run's final rates opened it
+// (50 cfs over 15 s here: 0.017 ac-ft more Dry Weather Inflow and Outflow).
+TEST(ComponentMetadata, ReopenedHandleStartsItsRoutingTotalsAfresh) {
+    const auto directory = fixture("reopen-totals");
+    std::string text = slurp(directory / "model.inp");
+    for (const auto& [from, to] : {std::pair<std::string, std::string>{"J FLOW 1\n", "J FLOW 50\n"},
+                                   {"ROUTING_STEP 10\n", "ROUTING_STEP 30\n"}}) {
+        ASSERT_NE(text.find(from), std::string::npos) << from;
+        text.replace(text.find(from), from.size(), to);
+    }
+    std::ofstream(directory / "model.inp") << text;
+    Engine reused, fresh;
+    const auto inp = directory / "model.inp";
+    runToEnd(reused.value, inp, directory / "first.rpt", directory / "first.out");
+    runToEnd(reused.value, inp, directory / "again.rpt", directory / "again.out");
+    runToEnd(fresh.value, inp, directory / "alone.rpt", directory / "alone.out");
+    EXPECT_EQ(reportBody(directory / "first.rpt"), reportBody(directory / "alone.rpt"));
+    EXPECT_EQ(reportBody(directory / "again.rpt"), reportBody(directory / "alone.rpt"));
+}
+
 TEST(ComponentMetadata, ValidatesHandlesPathsAndStrictInputEvenAfterLenientSelection) {
     Engine e;
     EXPECT_EQ(swmm_engine_open_metadata(nullptr, "x"), SWMM_ERR_BADHANDLE);
