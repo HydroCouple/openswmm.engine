@@ -129,6 +129,21 @@ public:
                               quality::FvTransportWater& out) const;
 
     /**
+     * @brief Add a node-to-node transfer the solver's fluxes do not show to an accepted graph.
+     *
+     * Water a street inlet moves between two nodes' lateral flows, for one. Booked by the graph's
+     * own rule: an outfall donor is a boundary import, an outfall receiver exports it.
+     *
+     * @param[in] ctx Model state (node types).
+     * @param[in,out] out Graph published by acceptedQualityWater for the same step.
+     * @param[in] donor Donor node index.
+     * @param[in] receiver Receiver node index.
+     * @param[in] volume Transferred volume (ft3); nothing is added unless positive.
+     */
+    void addAcceptedQualityTransfer(const SimulationContext& ctx, quality::FvTransportWater& out,
+                                    std::size_t donor, std::size_t receiver, double volume) const;
+
+    /**
      * @brief Dispatch one prepared hydraulic routing interval and publish its current state.
      *
      * Caller snapshots old node/link state and assembles lateral/external forcing before entry; this

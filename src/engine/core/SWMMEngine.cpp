@@ -5906,8 +5906,18 @@ void SWMMEngine::stepRouting(double dt_routing) {
     if (split_error)
         std::rethrow_exception(split_error);
     if (ctx_.options.routing_model == RoutingModel::FV &&
-        ctx_.options.quality_solver == QualitySolverKind::LEGACY)
+        ctx_.options.quality_solver == QualitySolverKind::LEGACY) {
         router_.acceptedQualityWater(ctx_, dt_routing, quality_.fvWater());
+        // A street inlet moves water between its two nodes' lateral flows,
+        // which the solver's fluxes do not show: without it neither node's
+        // water closed and FV quality refused every model with inlets.
+        if (quality_.fvWater().ready)
+            inlet_.forEachStepExchange([this](int donor, int receiver, double v) {
+                router_.addAcceptedQualityTransfer(ctx_, quality_.fvWater(),
+                                                   static_cast<std::size_t>(donor),
+                                                   static_cast<std::size_t>(receiver), v);
+            });
+    }
     lidnode::finishStep(ctx_);
     tracePhase(SWMM_PHASE_NETWORK_ROUTED, ctx_.current_time, dt_routing);
     // Legacy counts a step as non-converging from the ACTUAL final Picard flag,

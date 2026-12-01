@@ -23,6 +23,13 @@ retroactive.
 
 ## [Unreleased]
 
+- **Finite-volume routing runs a model with street inlets and pollutants.** The FV quality transport mixes over the
+  water the solver accepted and requires every node and conduit to close; a street inlet moves water between its
+  street and capture nodes' lateral flows, which no solver flux shows, so both nodes missed it by the same volume and
+  the run stopped at the first capture ("FV quality accepted-water graph does not close"). The water each inlet moved
+  over the step, through every per-cycle re-solve, is now a transfer in that graph carrying the donor's mixture: the
+  reporter's InletTest of USEPA #139 with 100 mg/L TSS completes under FV, its sewer nodes carry 100 mg/L and quality
+  continuity is 0.00 %. Gate `InletSubmergence.FiniteVolumeQualityCarriesCapturedMass`. (#32)
 - **The Quality Routing Continuity block reads the same in both engines.** OpenSWMM 6.0 printed its exact quality
   ledger (each step's rate times the step), where SWMM 5 integrates each step's rates over two half steps, as 6.0
   already did for the Flow Routing Continuity block: on a deck with steady CONCEN and MASS inflows 6.0 printed

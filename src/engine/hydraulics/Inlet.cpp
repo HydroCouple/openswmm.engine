@@ -123,6 +123,7 @@ void InletSoA::resize(int n) {
     backflow.assign(un, 0.0);
     backflow_ratio.assign(un, 0.0);
     iterate.assign(un, 0);
+    step_net_vol.assign(un, 0.0);
 
     flow_periods.assign(un, 0);
     capture_periods.assign(un, 0);
@@ -1002,6 +1003,7 @@ void InletSolver::computeAll(SimulationContext& ctx, double dt,
     for (int ii = ni - 1; ii >= 0; --ii) {
         const auto ui = static_cast<std::size_t>(ii);
         soa_.flow_capture[ui] = 0.0;
+        soa_.step_net_vol[ui] = 0.0;
         soa_.q_approach[ui] = 0.0;
         soa_.backflow[ui] = 0.0;
 
@@ -1079,6 +1081,7 @@ void InletSolver::computeAll(SimulationContext& ctx, double dt,
 
         // Volume statistics (Gap #68) — cumulative over the whole run.
         bookVolumeStats(ii, dt, 1.0);
+        soa_.step_net_vol[ui] = (qcap - qbf) * dt;
 
         // Legacy performance statistics, gated on the reporting window
         // (inlet.c:648-649).
@@ -1244,6 +1247,7 @@ void InletSolver::iterateSubmerged(SimulationContext& ctx, double dt,
         const auto uh = static_cast<std::size_t>(soa_.bypass_node[ui]);
         const auto uc = static_cast<std::size_t>(soa_.node_idx[ui]);
         bookVolumeStats(ii, remaining, -1.0);
+        soa_.step_net_vol[ui] -= (soa_.flow_capture[ui] - soa_.backflow[ui]) * remaining;
         nodes.lat_flow[uh] += soa_.flow_capture[ui] - soa_.backflow[ui];
         nodes.lat_flow[uc] -= soa_.flow_capture[ui] - soa_.backflow[ui];
         bool submerged = false;
@@ -1261,6 +1265,26 @@ void InletSolver::iterateSubmerged(SimulationContext& ctx, double dt,
         nodes.lat_flow[uh] -= soa_.flow_capture[ui] - soa_.backflow[ui];
         nodes.lat_flow[uc] += soa_.flow_capture[ui] - soa_.backflow[ui];
         bookVolumeStats(ii, remaining, 1.0);
+        soa_.step_net_vol[ui] += (soa_.flow_capture[ui] - soa_.backflow[ui]) * remaining;
+    }
+}
+
+// ============================================================================
+// forEachStepExchange() — the step's street<->capture water, for FV transport
+// ============================================================================
+
+void InletSolver::forEachStepExchange(const std::function<void(int, int, double)>& fn) const {
+    for (int ii = 0; ii < soa_.count; ++ii) {
+        const auto ui = static_cast<std::size_t>(ii);
+        const double v = ui < soa_.step_net_vol.size() ? soa_.step_net_vol[ui] : 0.0;
+        const int street = soa_.bypass_node[ui];
+        const int capture = soa_.node_idx[ui];
+        if (street < 0 || capture < 0)
+            continue;
+        if (v > 0.0)
+            fn(street, capture, v);
+        else if (v < 0.0)
+            fn(capture, street, -v);
     }
 }
 

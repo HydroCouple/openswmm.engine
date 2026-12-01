@@ -1700,7 +1700,11 @@ stage, against the heads the solver has reached, and the new value
 holds for the rest of the routing step. On the street of the original
 report the upper sewer node then peaks at 5.34 ft, where the
 reporter's model of the same openings as side orifices peaks at
-5.10 ft under finite-volume routing.
+5.10 ft under finite-volume routing. The exchange runs through the two
+nodes' lateral flows, which no face flux shows, so the quality transport
+that mixes over the water the solver accepted takes it as a transfer from
+the street node to the capture node (or back, for backflow), carrying the
+donor's mixture.
 
 Control *rules* are not re-evaluated at substep cadence; they run on the
 engine's own rule step, which is tuned for routing-step cadence. Only

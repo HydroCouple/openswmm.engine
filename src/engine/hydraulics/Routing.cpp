@@ -2531,6 +2531,25 @@ void Router::publishFv(SimulationContext& ctx, double dt) {
 } // namespace openswmm
 
 namespace openswmm {
+void Router::addAcceptedQualityTransfer(const SimulationContext& ctx,
+                                        quality::FvTransportWater& out, std::size_t donor,
+                                        std::size_t receiver, double v) const {
+    if (v <= 0 || donor == receiver)
+        return;
+    const std::size_t nn = ctx.n_nodes();
+    auto& w = out.water;
+    if (donor < nn && ctx.nodes.type[donor] == NodeType::OUTFALL) {
+        // A reservoir's returning water uses its prescribed/held boundary
+        // quality, independently of this window's exported mixture.
+        out.boundary_imports.push_back({donor, receiver, v});
+        w.source_volume[receiver] += v;
+    } else {
+        w.transfers.push_back({donor, receiver, v});
+        if (receiver < nn && ctx.nodes.type[receiver] == NodeType::OUTFALL)
+            w.exported[receiver] += v;
+    }
+}
+
 void Router::acceptedQualityWater(const SimulationContext& ctx, double dt,
                                   quality::FvTransportWater& out) const {
     out.ready = false;
@@ -2600,18 +2619,7 @@ void Router::acceptedQualityWater(const SimulationContext& ctx, double dt,
         }
     }
     auto transfer = [&](std::size_t donor, std::size_t receiver, double v) {
-        if (v <= 0 || donor == receiver)
-            return;
-        if (donor < nn && ctx.nodes.type[donor] == NodeType::OUTFALL) {
-            // A reservoir's returning water uses its prescribed/held boundary
-            // quality, independently of this window's exported mixture.
-            out.boundary_imports.push_back({donor, receiver, v});
-            w.source_volume[receiver] += v;
-        } else {
-            w.transfers.push_back({donor, receiver, v});
-            if (receiver < nn && ctx.nodes.type[receiver] == NodeType::OUTFALL)
-                w.exported[receiver] += v;
-        }
+        addAcceptedQualityTransfer(ctx, out, donor, receiver, v);
     };
     auto cellcv = [&](int c) {
         return nn + static_cast<std::size_t>(fv_mesh_.conduit_link[fv_mesh_.cell_conduit[c]]);

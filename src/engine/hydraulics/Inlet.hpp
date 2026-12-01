@@ -490,6 +490,9 @@ struct InletSoA {
     std::vector<double> backflow;       ///< Backflow from the capture node (cfs)
     std::vector<double> backflow_ratio; ///< inlet backflow / capture-node overflow
     std::vector<uint8_t> iterate;       ///< 1: exchange re-solved in each DW iteration (#32)
+    /// Net water the inlet moved from its street node to its capture node over the routing step
+    /// (ft3; negative: backflow), through every re-solve of the step.
+    std::vector<double> step_net_vol;
 
     // --- legacy statistics (inlet.c:78-87, updateInletStats :985) ------------
     std::vector<int> flow_periods;
@@ -578,6 +581,18 @@ public:
      */
     void iterateSubmerged(SimulationContext& ctx, double dt,
                           const std::function<double(int)>& node_storage_area, double remaining);
+
+    /**
+     * @brief Visit the water each inlet moved between its two nodes over the routing step.
+     *
+     * The exchange runs through the nodes' lateral flows, which carry no donor of their own, so
+     * a transport that mixes over accepted water transfers (the native FV quality transport)
+     * takes it from here. Inlets that moved nothing are skipped.
+     *
+     * @param[in] fn Called as fn(donor node, receiver node, volume ft3 > 0): street to capture
+     *     node, or capture to street node for backflow.
+     */
+    void forEachStepExchange(const std::function<void(int, int, double)>& fn) const;
 
     /**
      * @brief Add pollutant inflow volume and mass-rate contributions for net inlet exchange.

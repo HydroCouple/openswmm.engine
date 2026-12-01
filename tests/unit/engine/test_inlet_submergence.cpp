@@ -202,6 +202,37 @@ TEST(InletSubmergence, CaptureNodeAboveItsRimKeepsItsWater) {
     EXPECT_NEAR(100.0 * err, flowErr, 1.e-3) << "routing continuity, 6.0 against legacy (%)";
 }
 
+TEST(InletSubmergence, FiniteVolumeQualityCarriesCapturedMass) {
+    // The FV quality transport mixes over the water the solver accepted. An inlet's exchange runs
+    // through its two nodes' lateral flows, which no solver flux shows, so S2 and P2 missed it by
+    // the same volume and the run stopped at the first capture ("FV quality accepted-water graph
+    // does not close").
+    const char* deck = "inlet_submergence/inlet_test_fv_tss.inp";
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, deck, "inlet_submergence/_is32_fv_tss_v6.rpt",
+                               "inlet_submergence/_is32_fv_tss_v6.out", nullptr),
+              SWMM_OK);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK);
+    const int p2 = swmm_node_index(e, "P2");
+    double t = 0.0, peak = 0.0;
+    int rc = SWMM_OK;
+    while ((rc = swmm_engine_step(e, &t)) == SWMM_OK && t > 0.0) {
+        double c = 0.0;
+        swmm_node_get_quality(e, p2, 0, &c);
+        peak = std::fmax(peak, c);
+    }
+    EXPECT_EQ(rc, SWMM_OK) << swmm_get_last_error_msg(e);
+    EXPECT_EQ(swmm_engine_end(e), SWMM_OK);
+    double err = 1.0;
+    EXPECT_EQ(swmm_get_quality_continuity_error(e, 0, &err), SWMM_OK);
+    EXPECT_EQ(swmm_engine_report(e), SWMM_OK) << swmm_get_last_error_msg(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    EXPECT_NEAR(peak, 100.0, 0.5) << "P2's TSS (mg/L); the inflows carry 100 mg/L";
+    EXPECT_LT(std::fabs(err), 0.01) << "TSS continuity error " << 100.0 * err << " %";
+}
+
 TEST(InletSubmergence, CapturedPollutantMassStaysInTheSystem) {
     // The TSS variant: a street node whose inlet captures flow has a negative lateral, booked as
     // mass leaving the system; the captured share goes to the sewer and must come back out of the
