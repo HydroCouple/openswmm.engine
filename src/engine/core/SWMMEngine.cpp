@@ -13235,6 +13235,12 @@ double SWMMEngine::reportedNodeVolume(int i, double depth, double volume) const 
     if (!(fd > 0.0))
         return 0.0;
 
+    // A street inlet's capture node rises above its rim without flooding (#32)
+    // and the dynamic wave books the water above the rim in its volume
+    // (DWSolver::commitNodeDepthState, legacy setNodeDepth).
+    if (depth > fd && ui < ctx_.inlet_capture_node.size() && ctx_.inlet_capture_node[ui] != 0)
+        return volume;
+
     // A PONDING node holds real water above its rim, and both solvers write
     // that volume directly rather than deriving it from depth (DW
     // getFloodedDepth, FV applyNodeCapacity). Reporting the rim relation

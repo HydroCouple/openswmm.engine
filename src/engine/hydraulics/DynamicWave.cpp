@@ -5034,6 +5034,16 @@ void DWSolver::commitNodeDepthState(SimulationContext& ctx, int node_idx, double
         // Legacy node_getVolume default branch: fullVolume * (depth / fullDepth)
         nodes.volume[ui] = (t.full_depth > 0.0) ? t.rpt_full_volume * (y_new / t.full_depth) : 0.0;
     }
+    // PARITY dynwave.c setNodeDepth (#32): a street inlet's capture node rises
+    // above its rim without flooding, and the junction's volume curve stops at
+    // the rim, so the water its depth update stored there (MIN_SURFAREA per
+    // foot) is booked as volume. Unbooked, a capture node 8.6 ft over its rim
+    // left 2.8 % of a run's inflow out of the routing balance. SEMI_IMPLICIT
+    // books it in held_volume instead.
+    if (y_new > t.full_depth && !t.is_storage && !holds_surcharge &&
+        ui < ctx.inlet_capture_node.size() && ctx.inlet_capture_node[ui] != 0 &&
+        nodes.type[ui] == NodeType::JUNCTION)
+        nodes.volume[ui] += (y_new - t.full_depth) * min_surf_area_;
     double held = 0.0;
     if (holds_surcharge && y_new > t.y_crown) {
         if (y_new >= y_max) {

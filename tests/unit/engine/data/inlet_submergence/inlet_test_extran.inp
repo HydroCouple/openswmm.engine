@@ -4,7 +4,7 @@
 ;; EXTRAN so the result can be compared with EPA's inlet_improvement build (dae725b1) exactly.
 ;; Under dynamic wave a capture node neither surcharges nor floods and the inlet passes water by the
 ;; street-to-sewer head difference, backwards once the sewer is higher: P2 rises above its rim to about
-;; 5.2 ft, nothing floods, routing continuity 0.75 % in both engines (dae725b1: 0.751 %). Before, P2
+;; 5.2 ft, nothing floods, routing continuity 0.74 % in both engines (dae725b1: 0.751 %). Before, P2
 ;; was held at its 3.94 ft rim and flooded. Shared by test_inlet_submergence.cpp (6.0) and
 ;; test_solver_inlet_submergence.cpp (5.3.0).
 [TITLE]

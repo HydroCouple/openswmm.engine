@@ -23,6 +23,15 @@ retroactive.
 
 ## [Unreleased]
 
+- **Routing continuity closes when a street inlet's capture node rises far above its rim.** A capture node no longer
+  floods under dynamic wave, but a junction's own volume ends at its rim while the node update raises its depth over
+  MIN_SURFAREA, so the water standing above the rim was in no node's volume: one grate over a 1 ft capture junction
+  draining through a 0.25 ft pipe rose 8.6 ft over the rim and read +2.8 % routing continuity in both engines (EPA's
+  dae725b1 build: 2.804 %). That water is now the capture node's stored volume, (depth - full depth) x MIN_SURFAREA:
+  -0.21 % (EPA SWMM 5.2.4, which floods the node: -0.49 %). The reporter's InletTest of USEPA #139 moves from 0.751 %
+  to 0.743 % (EXTRAN) and from -0.220 % to -0.232 % (SLOT); depths are unchanged. openswmm-legacy 5.3.0 and OpenSWMM
+  6.0 alike. Gates `InletSubmergence.CaptureNodeAboveItsRimKeepsItsWater` and
+  `InletCaptureDeck.SurchargedCaptureNodeBackflowClosesContinuity`. (#32)
 - **Results change under finite-volume routing for every street inlet whose sewer node reaches street level.** The
   submerged-inlet scheme of dynamic wave now applies under `FLOW_ROUTING FV` too: a capture node has no rim (it
   neither floods nor ponds) and its inlet passes water by the head difference between the street and capture nodes,

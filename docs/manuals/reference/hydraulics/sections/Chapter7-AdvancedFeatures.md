@@ -1577,6 +1577,14 @@ invert, and negative once it exceeds the street's head.
 Backflow leaves the capture node's lateral inflow and joins the street
 node's.
 
+A junction's own volume ends at its rim (SWMM books none for a plain
+junction), while the dynamic wave node update raises its depth over its
+surface area, at least the minimum surface area. A capture node above
+its rim therefore books the water standing there,
+\f$(y - y_{full}) A_{min}\f$, as stored volume; left out, a capture node
+8.6 ft over its 1 ft rim put 2.8 % of a run's inflow outside the routing
+balance.
+
 The exchange is computed from the two heads and held over the routing
 step, while those heads move with it. A capture node above its crown
 stores only a narrow slot's width under SLOT surcharging, so an exchange

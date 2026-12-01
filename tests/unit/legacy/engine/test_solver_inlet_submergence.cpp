@@ -6,7 +6,7 @@
  *   curb inlets drain to sewer nodes P2 and P4 whose rims sit at the street flowline. A capture node
  *   neither surcharges nor floods and its inlet passes water by the street-to-sewer head difference,
  *   back onto the street once the sewer is higher, so P2 rises above its 3.94 ft rim (about 5.2 ft)
- *   and nothing floods; before, P2 was held at the rim and flooded. Routing continuity is 0.75 %
+ *   and nothing floods; before, P2 was held at the rim and flooded. Routing continuity is 0.74 %
  *   (dae725b1: 0.751 %).
  *
  *   Under SLOT surcharging (the reporter's deck as posted) the exchange is limited to the volume

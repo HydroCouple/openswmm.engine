@@ -1077,6 +1077,10 @@ void setNodeDepth(int i, double dt) {
         yNew = getFloodedDepth(i, canPond, dV, yNew, yMax, dt);
     } else
         Node[i].newVolume = node_getVolume(i, yNew);
+    // --- a capture node above its rim holds the water its depth update
+    //     stored there (the junction's volume curve stops at the rim) (#32)
+    if (Node[i].inlet == CAPTURE && Node[i].type == JUNCTION && yNew > Node[i].fullDepth)
+        Node[i].newVolume += (yNew - Node[i].fullDepth) * MinSurfArea;
 
     // --- compute change in depth w.r.t. time
     Xnode[i].dYdT = fabs(yNew - yOld) / dt;

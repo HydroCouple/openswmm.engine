@@ -163,6 +163,45 @@ TEST(InletSubmergence, FiniteVolumeCaptureNodeRisesWithoutChatter) {
     EXPECT_LT(std::fabs(err), 0.01) << "routing continuity error " << 100.0 * err << " %";
 }
 
+TEST(InletSubmergence, CaptureNodeAboveItsRimKeepsItsWater) {
+    // MH1 rises 8.6 ft over its 1 ft rim. Its depth update stores MIN_SURFAREA per foot above the
+    // rim, which the junction's volume curve (zero) did not book: +2.8 % routing continuity in
+    // both engines before.
+    const char* deck = "inlet_submergence/capture_above_rim.inp";
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, deck, "inlet_submergence/_is32_rim_v6.rpt",
+                               "inlet_submergence/_is32_rim_v6.out", nullptr),
+              SWMM_OK);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK);
+    double t = 0.0;
+    while (swmm_engine_step(e, &t) == SWMM_OK && t > 0.0) {
+    }
+    EXPECT_EQ(swmm_engine_end(e), SWMM_OK);
+    double err = 1.0;
+    EXPECT_EQ(swmm_get_routing_report_continuity_error(e, &err), SWMM_OK);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    EXPECT_LT(std::fabs(err), 0.01) << "6.0 routing continuity error " << 100.0 * err << " %";
+
+    ASSERT_EQ(swmm_open(deck, "inlet_submergence/_is32_rim_legacy.rpt",
+                        "inlet_submergence/_is32_rim_legacy.out"),
+              0);
+    ASSERT_EQ(swmm_start(1), 0);
+    const int mh1 = swmm_getIndex(swmm_NODE, "MH1");
+    double peak = 0.0;
+    while (swmm_step(&t) == 0 && t > 0.0)
+        peak = std::fmax(peak, swmm_getValue(swmm_NODE_DEPTH, mh1));
+    swmm_end();
+    float runoffErr = 0, flowErr = 100, qualErr = 0;
+    swmm_getMassBalErr(&runoffErr, &flowErr, &qualErr);
+    swmm_report();
+    swmm_close();
+    EXPECT_GT(peak, 5.0) << "MH1 peaked at " << peak << " ft; its rim is 1 ft";
+    EXPECT_LT(std::fabs(flowErr), 1.0f) << "legacy routing continuity error " << flowErr << " %";
+    EXPECT_NEAR(100.0 * err, flowErr, 1.e-3) << "routing continuity, 6.0 against legacy (%)";
+}
+
 TEST(InletSubmergence, CapturedPollutantMassStaysInTheSystem) {
     // The TSS variant: a street node whose inlet captures flow has a negative lateral, booked as
     // mass leaving the system; the captured share goes to the sewer and must come back out of the
