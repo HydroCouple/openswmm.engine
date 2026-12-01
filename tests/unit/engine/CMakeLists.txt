@@ -1383,6 +1383,8 @@ add_gtest_unit(test_engine_tpa_continuity test_tpa_continuity.cpp)
 add_gtest_unit(test_engine_dw_slot_area_monotonic test_dw_slot_area_monotonic.cpp)
 # SLOT routing continuity when a bore front carries nodes across the crown (#225).
 add_gtest_unit(test_engine_dw_slot_rapid_fill test_dw_slot_rapid_fill.cpp)
+# A capture node's overflow returns through its own inlets, as in EPA SWMM 5.2.4 (#32).
+add_gtest_unit(test_engine_inlet_backflow_ratio test_inlet_backflow_ratio.cpp)
 # Analytic scheme gates: exact lake-at-rest over a slope break AND while
 # pressurized, Ritter (dry) and Stoker (wet) dam break vs. the closed-form
 # solutions incl. shock SPEED, and mass conservation to machine precision over

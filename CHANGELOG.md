@@ -23,6 +23,16 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change for every model with street inlets on two or more capture nodes whose capture nodes flood.**
+  A capture node's overflow returns to the street through the inlets that drain into it, split by open area (or by
+  count for custom inlets), as in EPA SWMM 5.2.4. openswmm-legacy's refactor had pooled every inlet of the model into
+  one bucket (and wrote node indices into the file's Manning roughness), and OpenSWMM 6.0 copied the pooling for
+  parity, so a node with one inlet returned only its share of the whole model's inlet area and the rest of its
+  overflow left the model unbooked: EPA Example 7 with inlets read 3.64 % routing continuity (5.2.4: 0.01 %), the
+  reporter's InletTest of USEPA #139 under EXTRAN 12.1 % (5.2.4: 1.7 %), a two-capture-node KINWAVE deck 32.8 %
+  (5.2.4: -0.53 %).
+  Both engines now read 0.03 %, 1.6 % and -0.53 %; the inlet parity set passes against EPA SWMM 5.2.4. Gates
+  `InletBackflowRatio.*` and `test_legacy_solver_inlet_backflow_ratio`. (#32)
 - **Results change for a FLOW or CONCEN `[INFLOWS]` row whose Mfactor is not 1.** OpenSWMM 6.0 multiplied such a
   row by its Mfactor, which SWMM 5 (and openswmm-legacy) reads for a MASS row only, so `J9 FLOW Hydro FLOW 0.5 1`
   halved J9's inflow. On the #41 chain of short conduits that alone moved 6.0's dynamic-wave variable step off

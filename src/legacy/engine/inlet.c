@@ -1785,8 +1785,9 @@ void getBackflowRatios()
         return;
 
     // --- Finds each inlet's contribution to its capture node
+    //     (indexed by nodeIndex: the file-scope n is Manning's roughness)
     for (inlet = FirstInlet; inlet != NULL; inlet = inlet->nextInlet) {
-        n = inlet->nodeIndex;
+        nodeIndex = inlet->nodeIndex;
         inletNodes[nodeIndex].numInletLinks++;
         area = getInletArea(inlet);
         if (area > 0.0) {
@@ -1799,8 +1800,8 @@ void getBackflowRatios()
     // --- find fraction of capture node's overflow that becomes inlet backflow
     for (inlet = FirstInlet; inlet != NULL; inlet = inlet->nextInlet) {
         // --- f is ratio of links with standard inlets to all inlet links
-        //     connected to receptor node n
-        n = inlet->nodeIndex;
+        //     connected to the receptor node
+        nodeIndex = inlet->nodeIndex;
         f = (double)inletNodes[nodeIndex].numStdInletLinks /
             (double)inletNodes[nodeIndex].numInletLinks;
 

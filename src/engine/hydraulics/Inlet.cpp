@@ -1168,66 +1168,64 @@ void InletSolver::updateStats(int ii, double q) {
 // computeBackflowRatios() — legacy getBackflowRatios (inlet.c:1805)
 // ============================================================================
 //
-// PARITY NOTE (plan D-E6): legacy assigns the capture-node index to the
-// file-scope Manning roughness `n` (`n = inlet->nodeIndex;`) and then indexes
-// its per-node accumulator with the local `nodeIndex`, which is initialised to
-// 0 and never advanced (inlet.c:1836/1853). Every inlet in the model therefore
-// lands in slot 0 and every ratio is read back out of that one slot: the
-// backflow of ANY capture node is split across ALL of the model's inlets by
-// open area, not among the inlets that actually drain into it.
-//
-// That is a bug, but it is the oracle's behaviour and it is observable —
-// example7-inlets' four one-inlet capture nodes get ratio 0.2 (their share of
-// the whole model's grate area), not the 1.0 a per-node grouping gives, which
-// changes every backflow and split the deck from routing step 287. Reproduced
-// deliberately; the grouping v6 used to do is the documented divergence.
+// A capture node's overflow returns to the street through the inlets that
+// drain into it, split among them by open area (standard inlets) or by count
+// (custom inlets), as EPA SWMM 5.2.4 does. openswmm-legacy had pooled every
+// inlet of the model into one bucket (a refactor indexed its per-node
+// accumulator with a variable left at 0), so a node with one inlet returned
+// only its share of the whole model's inlet area and the rest of its overflow
+// left the model unbooked (InletTest of USEPA #139: 12 % routing continuity
+// error against 5.2.4's 1.7 %); 6.0 had copied the pooling for parity.
 
 void InletSolver::computeBackflowRatios() {
     const int ni = soa_.count;
     if (ni == 0)
         return;
 
-    // One aggregate bucket — legacy's inletNodes[0] (see the note above).
-    int n_links = 0;     // total inlet usages in the model
-    int n_std_links = 0; // those with a standard (area > 0) inlet
-    int n_custom = 0;    // sum of num_inlets over the custom ones
-    double total_area = 0.0;
+    int nn = 0;
+    for (int ii = 0; ii < ni; ++ii)
+        nn = std::max(nn, soa_.node_idx[static_cast<std::size_t>(ii)] + 1);
+    if (nn == 0)
+        return;
+    std::vector<int> n_links(static_cast<std::size_t>(nn), 0);     // inlet usages per node
+    std::vector<int> n_std_links(static_cast<std::size_t>(nn), 0); // with a standard inlet
+    std::vector<int> n_custom(static_cast<std::size_t>(nn), 0);    // custom inlets per node
+    std::vector<double> total_area(static_cast<std::size_t>(nn), 0.0);
 
     // Legacy walks its inlet list, which is the [INLET_USAGE] rows in REVERSE
-    // (inlet.c:441 prepends); the area sum is a float accumulation, so the
-    // order is part of the answer.
+    // (inlet.c prepends); the area sum is a float accumulation, so the order
+    // is part of the answer.
     for (int ii = ni - 1; ii >= 0; --ii) {
         const int m = soa_.node_idx[static_cast<std::size_t>(ii)];
         if (m < 0)
             continue;
-        n_links++;
+        const auto um = static_cast<std::size_t>(m);
+        n_links[um]++;
         const double area = getInletArea(designOf(ii), usageOf(ii));
         if (area > 0.0) {
-            n_std_links++;
-            total_area += area;
+            n_std_links[um]++;
+            total_area[um] += area;
         } else {
-            n_custom += soa_.num_inlets[static_cast<std::size_t>(ii)];
+            n_custom[um] += soa_.num_inlets[static_cast<std::size_t>(ii)];
         }
     }
-    if (n_links == 0)
-        return;
-
-    // f = share of usages carrying a standard inlet (legacy inlet.c:1851-1853)
-    const double f = static_cast<double>(n_std_links) / static_cast<double>(n_links);
 
     for (int ii = ni - 1; ii >= 0; --ii) {
         const auto ui = static_cast<std::size_t>(ii);
         soa_.backflow_ratio[ui] = 0.0;
-        if (soa_.node_idx[ui] < 0)
+        const int m = soa_.node_idx[ui];
+        if (m < 0)
             continue;
-
+        const auto um = static_cast<std::size_t>(m);
+        // f = share of the node's usages carrying a standard inlet
+        const double f = static_cast<double>(n_std_links[um]) / static_cast<double>(n_links[um]);
         const double area = getInletArea(designOf(ii), usageOf(ii));
         if (area > 0.0) {
-            if (total_area > 0.0)
-                soa_.backflow_ratio[ui] = area / total_area * f;
-        } else if (n_custom > 0) {
+            if (total_area[um] > 0.0)
+                soa_.backflow_ratio[ui] = area / total_area[um] * f;
+        } else if (n_custom[um] > 0) {
             soa_.backflow_ratio[ui] = static_cast<double>(soa_.num_inlets[ui]) /
-                                      static_cast<double>(n_custom) * (1.0 - f);
+                                      static_cast<double>(n_custom[um]) * (1.0 - f);
         }
     }
 }
