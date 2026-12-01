@@ -403,15 +403,16 @@ TEST(PortableMath, SameBitsOnEveryPlatform) {
 
     // sin and cos (2026-11-30), from their own stream: the medium range below 2^20·π/2, the
     // Coriolis half-step angles 0.5·dt·f and latitudes in radians. Finite results only: the nan
-    // of sin(inf) is negative on x86 and positive on arm64.
+    // of sin(inf) is negative on x86 and positive on arm64. One draw per declarator: the two
+    // operands of a product are evaluated in an unspecified order, and MSVC drew the second
+    // first, so the Windows sweep had other arguments.
     Rng trig;
     trig.s = 0x2545F4914F6CDD1DULL;
     std::uint64_t h_in3 = 0xcbf29ce484222325ULL, h_sin = h_in3, h_cos = h_in3;
     for (int i = 0; i < 20000; ++i) {
-        const double u = trig.uniform(-1.6e6, 1.6e6),
-                     a = 0.5 * trig.logUniform(1.0e-4, 120.0) *
-                         trig.uniform(-1.4584231711061317e-4, 1.4584231711061317e-4),
-                     lat = trig.uniform(-90.0, 90.0) * 0.017453292519943295;
+        const double u = trig.uniform(-1.6e6, 1.6e6), g = trig.logUniform(1.0e-4, 120.0),
+                     w = trig.uniform(-1.4584231711061317e-4, 1.4584231711061317e-4),
+                     a = 0.5 * g * w, lat = trig.uniform(-90.0, 90.0) * 0.017453292519943295;
         h_in3 = fnv(fnv(fnv(h_in3, u), a), lat);
         h_sin = fnv(fnv(fnv(h_sin, pm::sin(u)), pm::sin(a)), pm::sin(lat));
         h_cos = fnv(fnv(fnv(h_cos, pm::cos(u)), pm::cos(a)), pm::cos(lat));
