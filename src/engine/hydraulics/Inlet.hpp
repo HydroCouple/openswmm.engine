@@ -568,12 +568,16 @@ public:
      * own heads (#32). The cumulative volume statistics follow the final exchange; the legacy
      * performance counters keep the start-of-step values, as legacy does.
      *
+     * Under native FV routing it is called at the top of each solver cycle instead, and the new
+     * exchange holds only for the rest of the step.
+     *
      * @param[in,out] ctx Live hydraulic state; modifies nodes.lat_flow at the inlets' nodes.
      * @param[in] dt Routing interval in seconds.
      * @param[in] node_storage_area Storage area (ft2) of a node for the exchange limiter.
+     * @param[in] remaining Seconds of the step the new exchange holds for (dt under dynamic wave).
      */
     void iterateSubmerged(SimulationContext& ctx, double dt,
-                          const std::function<double(int)>& node_storage_area);
+                          const std::function<double(int)>& node_storage_area, double remaining);
 
     /**
      * @brief Add pollutant inflow volume and mass-rate contributions for net inlet exchange.

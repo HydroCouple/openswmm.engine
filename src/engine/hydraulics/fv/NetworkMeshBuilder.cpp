@@ -306,6 +306,33 @@ MeshBuildReport buildNetworkMesh(SimulationContext& ctx, const FvOptions& opts,
         mesh.node_area[ui] = (fd > 0.0 && fvol > 0.0) ? fvol / fd : constants::MIN_SURFAREA;
     }
 
+    // A street inlet's capture node has no rim under FV routing either (issue
+    // #32, EPA dae725b1): it never floods or ponds, and its water returns to
+    // the street through the inlet by the head difference across it
+    // (inlet::InletSolver::computeAll). A surcharge depth this large keeps
+    // every rim formula finite and also marks the node sealed.
+    if (ctx.options.routing_model == RoutingModel::FV) {
+        constexpr double kCaptureSurDepth = 1.0e4; // ft
+        const auto& usages = ctx.inlet_usages;
+        if (usages.count() > 0)
+            mesh.node_inlet.assign(static_cast<std::size_t>(n_nodes), uint8_t{0});
+        for (int k = 0; k < usages.count(); ++k) {
+            const auto uk = static_cast<std::size_t>(k);
+            const int m = usages.node_index[uk];
+            if (m < 0 || m >= n_nodes)
+                continue;
+            mesh.node_sur_depth[static_cast<std::size_t>(m)] = kCaptureSurDepth;
+            mesh.node_can_pond[static_cast<std::size_t>(m)] = 0;
+            mesh.node_inlet[static_cast<std::size_t>(m)] = 1;
+            // The street (bypass) node: the inlet conduit's downstream end.
+            const int li = usages.link_index[uk];
+            const int j =
+                (li >= 0) ? ctx.links.node2[static_cast<std::size_t>(li)] : usages.node_host[uk];
+            if (j >= 0 && j < n_nodes)
+                mesh.node_inlet[static_cast<std::size_t>(j)] = 1;
+        }
+    }
+
     // Flatten STORAGE geometry into a monotone depth→volume table so the solver
     // can invert volume → depth without reaching into SimulationContext (the
     // GPU plugin cannot). The engine's own node::getVolume remains the

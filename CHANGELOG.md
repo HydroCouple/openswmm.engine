@@ -23,6 +23,16 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change under finite-volume routing for every street inlet whose sewer node reaches street level.** The
+  submerged-inlet scheme of dynamic wave now applies under `FLOW_ROUTING FV` too: a capture node has no rim (it
+  neither floods nor ponds) and its inlet passes water by the head difference between the street and capture nodes,
+  limited to the volume that brings the two heads level. Both nodes keep their own storage (never spliced out as
+  pass-through junctions or solved as storage-less ones), as a structure's end nodes do, and under
+  `FV_STRUCTURE_COUPLING SUBSTEP` (the default) a submerged inlet's exchange is re-solved against the solver's heads
+  with the outfall stages. The FV solver had held a capture node at its rim and returned its flooding through the
+  inlet: on the reporter's InletTest of USEPA #139 the upper sewer node sat at 4.07 ft against its 3.94 ft rim and
+  flooded for 3.2 h; it now peaks at 5.34 ft (the reporter's orifice model under FV: 5.10 ft) with no flooding and
+  -0.03 % routing continuity. Gate `InletSubmergence.FiniteVolumeCaptureNodeRisesWithoutChatter`. (#32)
 - **A submerged street inlet no longer makes its sewer node chatter under dynamic wave.** Once a capture node's
   head reaches the street, the inlet's exchange between the street and sewer nodes may not carry their heads past
   their common level within a routing step (|q| dt <= |H_street - H_sewer| S1 S2 / (S1 + S2), S the two nodes'

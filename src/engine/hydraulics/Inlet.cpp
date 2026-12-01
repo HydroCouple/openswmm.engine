@@ -964,8 +964,9 @@ void InletSolver::computeAll(SimulationContext& ctx, double dt,
     const int nn = ctx.n_nodes();
     const int nl = ctx.n_links();
     const bool is_dw = (ctx.options.routing_model == RoutingModel::DYNWAVE);
-    // Head-difference exchange through the inlet (#32): dynamic wave.
-    const bool head_rule = is_dw;
+    // Head-difference exchange through the inlet (#32): dynamic wave, and the
+    // finite-volume solver, whose capture nodes have no rim either.
+    const bool head_rule = is_dw || ctx.options.routing_model == RoutingModel::FV;
     const bool report_on = (ctx.current_date > ctx.options.report_start);
 
     // Sized in init(); re-sized only if the model grew through the edit API.
@@ -1231,7 +1232,8 @@ void InletSolver::bookVolumeStats(int ii, double dt, double sign) {
 // ============================================================================
 
 void InletSolver::iterateSubmerged(SimulationContext& ctx, double dt,
-                                   const std::function<double(int)>& node_storage_area) {
+                                   const std::function<double(int)>& node_storage_area,
+                                   double remaining) {
     const int ni = soa_.count;
     auto& nodes = ctx.nodes;
     // Legacy walks its inlet list (the [INLET_USAGE] rows in reverse).
@@ -1241,7 +1243,7 @@ void InletSolver::iterateSubmerged(SimulationContext& ctx, double dt,
             continue;
         const auto uh = static_cast<std::size_t>(soa_.bypass_node[ui]);
         const auto uc = static_cast<std::size_t>(soa_.node_idx[ui]);
-        bookVolumeStats(ii, dt, -1.0);
+        bookVolumeStats(ii, remaining, -1.0);
         nodes.lat_flow[uh] += soa_.flow_capture[ui] - soa_.backflow[ui];
         nodes.lat_flow[uc] -= soa_.flow_capture[ui] - soa_.backflow[ui];
         bool submerged = false;
@@ -1258,7 +1260,7 @@ void InletSolver::iterateSubmerged(SimulationContext& ctx, double dt,
         soa_.backflow[ui] = qbf;
         nodes.lat_flow[uh] -= soa_.flow_capture[ui] - soa_.backflow[ui];
         nodes.lat_flow[uc] += soa_.flow_capture[ui] - soa_.backflow[ui];
-        bookVolumeStats(ii, dt, 1.0);
+        bookVolumeStats(ii, remaining, 1.0);
     }
 }
 

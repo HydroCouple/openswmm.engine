@@ -269,7 +269,9 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
     // booked as flooding (Bellinge G80F66X, 2026-11-03). Their end junctions
     // keep the bucket path with the engine surface area, as DW gives every
     // junction. DUMMY links take their discharge from the solver's own fluxes
-    // and leave their ends eligible.
+    // and leave their ends eligible. A street inlet's capture and street nodes
+    // exchange water by the head difference between them (#32), a source of the
+    // same kind, so they keep the bucket path too.
     std::vector<char> struct_end(nn, 0);
     for (std::size_t s = 0; s < mesh_->struct_link.size(); ++s) {
         if (!mesh_->struct_is_dummy.empty() && mesh_->struct_is_dummy[s])
@@ -277,6 +279,9 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
         struct_end[static_cast<std::size_t>(mesh_->struct_n1[s])] = 1;
         struct_end[static_cast<std::size_t>(mesh_->struct_n2[s])] = 1;
     }
+    for (std::size_t un = 0; un < mesh_->node_inlet.size() && un < nn; ++un)
+        if (mesh_->node_inlet[un])
+            struct_end[un] = 1;
     node_alg_.assign(nn, 0);
     node_carry_.assign(nn, 0.0);
     node_vfull_.assign(nn, 0.0);

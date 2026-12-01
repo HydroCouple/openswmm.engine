@@ -432,8 +432,10 @@ public:
     /**
      * @brief Storage area (ft2) a node offers a street inlet's exchange over a routing step.
      *
-     * Dynamic wave: the surface area its last node update used (DWSolver::nodeSurfArea). Other
-     * routing models: the MIN_SURFAREA default. Read by the inlet exchange limiter (#32).
+     * Dynamic wave: the surface area its last node update used (DWSolver::nodeSurfArea). Native
+     * FV: the node's own area plus half of each incident cell's top width times its length. Other
+     * routing models: the MIN_SURFAREA default. Read between routing steps by the inlet exchange
+     * limiter (#32).
      *
      * @param[in] node Valid node index.
      * @return Storage area in ft2, positive.
@@ -444,6 +446,22 @@ public:
     void setLateralIterate(dynwave::DWSolver::LateralIterateFunc fn) {
         dw_solver_.setLateralIterate(std::move(fn));
     }
+
+    /// Lateral exchange re-solved at the top of each native-FV cycle: (ctx, dt, t_elapsed).
+    using FvLateralRefreshFunc = std::function<void(SimulationContext&, double, double)>;
+
+    /**
+     * @brief Set the lateral exchange the native FV solver re-solves at the top of every cycle.
+     *
+     * Called from refreshFvBoundaryFlows (FV_STRUCTURE_COUPLING SUBSTEP, CPU solver) after the
+     * solver's node heads are published, so a submerged street inlet's exchange follows the heads
+     * through the routing step, as the structure flows do (#32). The callee changes
+     * `ctx.nodes.lat_flow`; the router carries the change into the solver's lateral forcing, which
+     * refreshStructFlows then re-diverts for the new cycle.
+     *
+     * @param[in] fn Callback, or an empty function to clear it.
+     */
+    void setFvLateralRefresh(FvLateralRefreshFunc fn) { fv_lateral_refresh_ = std::move(fn); }
 
     /// Backend label chosen by the FV factory ("cpu (...)", "omp (...)", ...).
     const std::string& fvBackend() const { return fv_backend_; }
@@ -685,6 +703,9 @@ private:
 
     // Per-step forcing buffers, allocated once at init.
     std::vector<double> fv_lateral_, fv_fixed_head_, fv_struct_flow_, fv_cond_loss_;
+    FvLateralRefreshFunc fv_lateral_refresh_; ///< setFvLateralRefresh()
+    double fv_step_dt_ = 0.0;                 ///< routing interval of the FV step in progress
+    std::vector<double> fv_lat_before_;       ///< lat_flow snapshot around the refresh
 
     /// Per-link cap on a DUMMY link's pass-through discharge: the control
     /// setting and FLOW_LIMIT, which the solver cannot see. Negative means

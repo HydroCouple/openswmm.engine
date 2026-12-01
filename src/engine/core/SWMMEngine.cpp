@@ -11558,13 +11558,20 @@ void SWMMEngine::initHydraulics() noexcept {
     inlet_.init(ctx_);
     // A submerged inlet's exchange is re-solved in every dynamic-wave Picard
     // iteration (legacy dynwave_execute -> inlet_iterateSubmerged, #32).
+    // Under native FV routing the same exchange is re-solved at the top of
+    // every solver cycle, against the heads the solver has reached.
     if (ctx_.inlet_usages.count() > 0) {
         router_.setLateralIterate([this](SimulationContext& ctx, double dt) {
-            inlet_.iterateSubmerged(ctx, dt,
-                                    [this](int j) { return router_.inletNodeStorageArea(j); });
+            inlet_.iterateSubmerged(
+                ctx, dt, [this](int j) { return router_.inletNodeStorageArea(j); }, dt);
+        });
+        router_.setFvLateralRefresh([this](SimulationContext& ctx, double dt, double t_elapsed) {
+            inlet_.iterateSubmerged(
+                ctx, dt, [this](int j) { return router_.inletNodeStorageArea(j); }, dt - t_elapsed);
         });
     } else {
         router_.setLateralIterate({});
+        router_.setFvLateralRefresh({});
     }
 
     // 10d. Interface file manager: initialize (files opened later in start())

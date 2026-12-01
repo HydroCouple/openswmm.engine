@@ -1594,7 +1594,8 @@ surface area), and it is recomputed in each iteration of the dynamic
 wave solution (Section 3.2) from that iteration's heads. On the
 reporter's model run as posted (SLOT surcharging) the upper sewer node
 swung by up to 6.3 ft between 5 s steps and peaked at 9.15 ft before
-the exchange was limited and iterated; it now peaks at 5.47 ft.
+the exchange was limited and iterated; it now peaks at 5.47 ft. The
+finite-volume solver applies the same scheme (Chapter 8, §8.6.3).
 
 On the street of the original report (USEPA SWMM issue 139, two
 on-sag curb inlets over sewer nodes whose rims sit at the street

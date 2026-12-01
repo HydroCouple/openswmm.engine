@@ -1448,7 +1448,7 @@ connectivity — there is no user option:
 |---|---|---|---|
 | **Pass-through** | a *clean* junction of degree 2 with nothing injected at it | none | not a state at all: the two end cells present their centred states directly to each other |
 | **Solved algebraic** | every other storage-less junction with at least one conduit face and no pump, orifice, weir or outlet | none | root of the instantaneous flux balance (8-31) |
-| **Bucket** | storage units, junctions with no conduit face (a pump-only wet well), junctions at either end of a pump, orifice, weir or outlet, and junctions demoted by ponding | \f$A_{s}\f$ or a curve | integrated volume ledger, §8.6.5 step 5 |
+| **Bucket** | storage units, junctions with no conduit face (a pump-only wet well), junctions at either end of a pump, orifice, weir or outlet, a street inlet's street and capture nodes, and junctions demoted by ponding | \f$A_{s}\f$ or a curve | integrated volume ledger, §8.6.5 step 5 |
 
 *Clean* means every incident face is a plain conduit face — no culvert
 inlet, no flap gate. A culvert or gate law is head- and
@@ -1684,6 +1684,23 @@ nodes fire at every one; a discharge held for the whole cycle overfills a
 stage keeps the value the cycle opened with, because it bounds faces
 whose booked flux has to describe one forcing. A bucket donor pays out
 only the water it holds, and the link reports the water actually moved.
+
+Street inlets (Chapter 7, §7.6) exchange water between a street node and
+a capture node by the same rules as under dynamic wave. A capture node
+has no rim under finite-volume routing either: it neither floods nor
+ponds, and once its head reaches the street the inlet passes water by
+the head difference between the two nodes, back onto the street when
+the sewer is higher (§7.6.6). That exchange is a held source of the
+same kind as a structure discharge, so both nodes keep the bucket
+ledger, and it is limited to the volume that brings the two heads level
+(§7.6.6), with each node's storage taken as its own area plus half the
+top width times length of each incident end cell. Under `SUBSTEP`
+coupling a submerged inlet's exchange is re-solved with the outfall
+stage, against the heads the solver has reached, and the new value
+holds for the rest of the routing step. On the street of the original
+report the upper sewer node then peaks at 5.34 ft, where the
+reporter's model of the same openings as side orifices peaks at
+5.10 ft under finite-volume routing.
 
 Control *rules* are not re-evaluated at substep cadence; they run on the
 engine's own rule step, which is tuned for routing-step cadence. Only

@@ -1685,6 +1685,7 @@ int Router::stepFv(SimulationContext& ctx, double dt,
         return 0;
     // Self time: the forcing assembly and publishFv; the solver's phases are its own.
     perf::GatedTimer _pt(perf::sec_fv_router);
+    fv_step_dt_ = dt;
 
     const int nn = ctx.n_nodes();
     const int nl = ctx.n_links();
@@ -2019,6 +2020,18 @@ void Router::refreshFvBoundaryFlows(SimulationContext& ctx, double t_elapsed,
         ctx.nodes.head[un] = fv_state_.node_head[un];
     }
 
+    // Street inlets re-solve their exchange against the heads just published
+    // (#32); the change in each node's lateral flow carries into the solver's
+    // lateral forcing, which refreshStructFlows re-diverts for the new cycle.
+    if (fv_lateral_refresh_ && fv_step_dt_ > 0.0) {
+        fv_lat_before_.assign(ctx.nodes.lat_flow.begin(), ctx.nodes.lat_flow.end());
+        fv_lateral_refresh_(ctx, fv_step_dt_, t_elapsed);
+        for (int n = 0; n < nn; ++n) {
+            const auto un = static_cast<std::size_t>(n);
+            fv_lateral_[un] += ctx.nodes.lat_flow[un] - fv_lat_before_[un];
+        }
+    }
+
     // Stage boundaries first — a FREE or NORMAL outfall's depth is a function
     // of the conduit that feeds it, so it moves within the step exactly as the
     // structures do. A TIDAL / TIMESERIES stage is read at the substep's own
@@ -2063,6 +2076,22 @@ bool Router::fvNodeKeepsOverflow(int node) const noexcept {
 }
 
 double Router::inletNodeStorageArea(int node) const noexcept {
+    if (fvNative() && node >= 0 && node < fv_mesh_.n_nodes()) {
+        const auto un = static_cast<std::size_t>(node);
+        double area = fv_mesh_.node_area[un];
+        for (int p = fv_mesh_.node_face_ptr[un]; p < fv_mesh_.node_face_ptr[un + 1]; ++p) {
+            const auto uf =
+                static_cast<std::size_t>(fv_mesh_.node_face_idx[static_cast<std::size_t>(p)]);
+            const int c = (fv_mesh_.face_cl[uf] >= 0) ? fv_mesh_.face_cl[uf] : fv_mesh_.face_cr[uf];
+            if (c < 0)
+                continue;
+            const auto uc = static_cast<std::size_t>(c);
+            const fv::FvGeometry& g =
+                fv_mesh_.geom[static_cast<std::size_t>(fv_mesh_.cell_geom[uc])];
+            area += 0.5 * fv_mesh_.cell_dx[uc] * fv::kernels::widthOfDepth(g, fv_state_.cell_h[uc]);
+        }
+        return std::max(area, constants::MIN_SURFAREA);
+    }
     if (model_ == RouteModel::DYNWAVE && node >= 0)
         return dw_solver_.nodeSurfArea(node);
     return constants::MIN_SURFAREA;

@@ -11,8 +11,9 @@
  * held at the rim and flooded. openswmm-legacy runs the same deck in this process: both engines
  * take the same steps and reach the same P2 depths. Under SLOT surcharging (the reporter's deck as
  * posted) the exchange is limited to the volume that brings the two heads level and recomputed in
- * every dynamic wave iteration, so P2 no longer swings by feet between steps. The working
- * directory is tests/unit/engine/data.
+ * every dynamic wave iteration, so P2 no longer swings by feet between steps. The finite volume
+ * solver (FLOW_ROUTING FV) applies the same scheme. The working directory is
+ * tests/unit/engine/data.
  */
 
 #include <gtest/gtest.h>
@@ -139,6 +140,27 @@ TEST(InletSubmergence, SlotSurchargedCaptureNodeDoesNotChatter) {
     ASSERT_EQ(current.size(), legacy.size() + 1) << "routing step counts differ";
     for (std::size_t k = 0; k < legacy.size(); ++k)
         ASSERT_NEAR(current[k], legacy[k], 1.e-9) << "P2 depth after step " << k + 1;
+}
+
+TEST(InletSubmergence, FiniteVolumeCaptureNodeRisesWithoutChatter) {
+    // Before, FV held P2 at its 3.94 ft rim and flooded it. A capture node without a rim whose
+    // exchange was computed once per routing step peaked at 7.3 ft and swung by 5 ft per step:
+    // spliced out as a pass-through junction it had no head of its own. The reporter's orifice
+    // model under FV peaks at 5.10 ft.
+    double err = 1.0;
+    const std::vector<double> y =
+        currentP2(err, "inlet_submergence/inlet_test_fv.inp", "inlet_submergence/_is32_fv_v6.rpt",
+                  "inlet_submergence/_is32_fv_v6.out");
+    ASSERT_GT(y.size(), 1u);
+    double swing = 0.0;
+    for (std::size_t k = 1; k < y.size(); ++k)
+        swing = std::fmax(swing, std::fabs(y[k] - y[k - 1]));
+    const double peak = *std::max_element(y.begin(), y.end());
+    EXPECT_GT(peak, 4.5) << "P2 peaked at " << peak << " ft; its rim is 3.94 ft";
+    EXPECT_LT(peak, 6.0) << "P2 peaked at " << peak << " ft";
+    EXPECT_LT(swing, 2.0) << "P2 changed by " << swing << " ft in one step";
+    EXPECT_EQ(floodingLoss(readFile("inlet_submergence/_is32_fv_v6.rpt")), 0.0);
+    EXPECT_LT(std::fabs(err), 0.01) << "routing continuity error " << 100.0 * err << " %";
 }
 
 TEST(InletSubmergence, CapturedPollutantMassStaysInTheSystem) {
