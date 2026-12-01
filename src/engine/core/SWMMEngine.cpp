@@ -11556,6 +11556,16 @@ void SWMMEngine::initHydraulics() noexcept {
 
     // 10d. Inlet solver: initialize street inlet data
     inlet_.init(ctx_);
+    // A submerged inlet's exchange is re-solved in every dynamic-wave Picard
+    // iteration (legacy dynwave_execute -> inlet_iterateSubmerged, #32).
+    if (ctx_.inlet_usages.count() > 0) {
+        router_.setLateralIterate([this](SimulationContext& ctx, double dt) {
+            inlet_.iterateSubmerged(ctx, dt,
+                                    [this](int j) { return router_.inletNodeStorageArea(j); });
+        });
+    } else {
+        router_.setLateralIterate({});
+    }
 
     // 10d. Interface file manager: initialize (files opened later in start())
     iface_.init(ctx_);
@@ -13077,7 +13087,9 @@ void SWMMEngine::assembleLateralInflows(double dt_routing) noexcept {
     // both sides of the transfer stay inside the system.
     t_nodes2.stop();
     perf::ProcessTimer t_inlets(perf::ProcessPhase::step_lat_inlets);
-    inlet_.computeAll(ctx_, dt_routing, [this](int j) { return router_.fvNodeKeepsOverflow(j); });
+    inlet_.computeAll(
+        ctx_, dt_routing, [this](int j) { return router_.fvNodeKeepsOverflow(j); },
+        [this](int j) { return router_.inletNodeStorageArea(j); });
 }
 
 // ============================================================================

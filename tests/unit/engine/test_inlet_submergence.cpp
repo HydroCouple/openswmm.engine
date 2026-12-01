@@ -9,8 +9,10 @@
  * water by the street-to-sewer head difference, back onto the street once the sewer is higher. P2
  * therefore rises above its 3.94 ft rim (about 5.2 ft) and the model floods nothing; before, P2 was
  * held at the rim and flooded. openswmm-legacy runs the same deck in this process: both engines
- * take the same steps and reach the same P2 depths. The working directory is
- * tests/unit/engine/data.
+ * take the same steps and reach the same P2 depths. Under SLOT surcharging (the reporter's deck as
+ * posted) the exchange is limited to the volume that brings the two heads level and recomputed in
+ * every dynamic wave iteration, so P2 no longer swings by feet between steps. The working
+ * directory is tests/unit/engine/data.
  */
 
 #include <gtest/gtest.h>
@@ -50,12 +52,12 @@ double floodingLoss(const std::string& rpt) {
 }
 
 /// P2 depth (ft) after every routing step of OpenSWMM 6.0; `err` gets the report continuity.
-std::vector<double> currentP2(double& err) {
+std::vector<double> currentP2(double& err, const char* deck = kDeck,
+                              const char* rpt = "inlet_submergence/_is32_v6.rpt",
+                              const char* out = "inlet_submergence/_is32_v6.out") {
     std::vector<double> y;
     SWMM_Engine e = swmm_engine_create();
-    EXPECT_EQ(swmm_engine_open(e, kDeck, "inlet_submergence/_is32_v6.rpt",
-                               "inlet_submergence/_is32_v6.out", nullptr),
-              SWMM_OK);
+    EXPECT_EQ(swmm_engine_open(e, deck, rpt, out, nullptr), SWMM_OK);
     EXPECT_EQ(swmm_engine_initialize(e), SWMM_OK);
     EXPECT_EQ(swmm_engine_start(e, 1), SWMM_OK);
     const int p2 = swmm_node_index(e, "P2");
@@ -75,11 +77,11 @@ std::vector<double> currentP2(double& err) {
 }
 
 /// P2 depth (ft) after every routing step of openswmm-legacy.
-std::vector<double> legacyP2() {
+std::vector<double> legacyP2(const char* deck = kDeck,
+                             const char* rpt = "inlet_submergence/_is32_legacy.rpt",
+                             const char* out = "inlet_submergence/_is32_legacy.out") {
     std::vector<double> y;
-    EXPECT_EQ(swmm_open(kDeck, "inlet_submergence/_is32_legacy.rpt",
-                        "inlet_submergence/_is32_legacy.out"),
-              0);
+    EXPECT_EQ(swmm_open(deck, rpt, out), 0);
     EXPECT_EQ(swmm_start(1), 0);
     const int p2 = swmm_getIndex(swmm_NODE, "P2");
     double t = 0.0;
@@ -108,6 +110,32 @@ TEST(InletSubmergence, BothEnginesReachTheSameSewerHeads) {
     const std::vector<double> current = currentP2(err);
     const std::vector<double> legacy = legacyP2();
     // swmm_engine_step reports the final step's end; legacy swmm_step reports 0 there.
+    ASSERT_EQ(current.size(), legacy.size() + 1) << "routing step counts differ";
+    for (std::size_t k = 0; k < legacy.size(); ++k)
+        ASSERT_NEAR(current[k], legacy[k], 1.e-9) << "P2 depth after step " << k + 1;
+}
+
+TEST(InletSubmergence, SlotSurchargedCaptureNodeDoesNotChatter) {
+    // Before the exchange was limited and iterated, P2 swung by up to 6 ft between 5 s steps and
+    // peaked near 9.2 ft (EPA's dae725b1 build: 8.7 ft); the reporter's orifice model peaks at
+    // 5.18 ft.
+    const char* deck = "inlet_submergence/inlet_test_slot.inp";
+    double err = 1.0;
+    const std::vector<double> current = currentP2(err, deck, "inlet_submergence/_is32_slot_v6.rpt",
+                                                  "inlet_submergence/_is32_slot_v6.out");
+    ASSERT_GT(current.size(), 1u);
+    double swing = 0.0;
+    for (std::size_t k = 1; k < current.size(); ++k)
+        swing = std::fmax(swing, std::fabs(current[k] - current[k - 1]));
+    const double peak = *std::max_element(current.begin(), current.end());
+    EXPECT_GT(peak, 4.5) << "P2 peaked at " << peak << " ft; its rim is 3.94 ft";
+    EXPECT_LT(peak, 6.0) << "P2 peaked at " << peak << " ft";
+    EXPECT_LT(swing, 1.5) << "P2 changed by " << swing << " ft in one step";
+    EXPECT_EQ(floodingLoss(readFile("inlet_submergence/_is32_slot_v6.rpt")), 0.0);
+    EXPECT_LT(std::fabs(err), 0.015) << "routing continuity error " << 100.0 * err << " %";
+
+    const std::vector<double> legacy = legacyP2(deck, "inlet_submergence/_is32_slot_legacy.rpt",
+                                                "inlet_submergence/_is32_slot_legacy.out");
     ASSERT_EQ(current.size(), legacy.size() + 1) << "routing step counts differ";
     for (std::size_t k = 0; k < legacy.size(); ++k)
         ASSERT_NEAR(current[k], legacy[k], 1.e-9) << "P2 depth after step " << k + 1;

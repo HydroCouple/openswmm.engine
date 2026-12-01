@@ -1597,6 +1597,14 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
         bool t_converged = false; // per-thread replica of `converged`
 
         while (t_steps < max_trials) {
+            // PARITY dynwave.c dynwave_execute (#32): re-solve submerged street
+            // inlet exchanges for this iterate's heads before the node flows are
+            // initialized from them (inlet_iterateSubmerged).
+            if (t_steps > 0 && lateral_iterate_fn_) {
+#pragma omp single
+                lateral_iterate_fn_(ctx, dt);
+            }
+
             // Step 0: init node states (team `omp for nowait` — overlaps with
             // geometry STEP A, which touches none of its outputs).
             initNodeStates(ctx);

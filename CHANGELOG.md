@@ -23,6 +23,17 @@ retroactive.
 
 ## [Unreleased]
 
+- **A submerged street inlet no longer makes its sewer node chatter under dynamic wave.** Once a capture node's
+  head reaches the street, the inlet's exchange between the street and sewer nodes may not carry their heads past
+  their common level within a routing step (|q| dt <= |H_street - H_sewer| S1 S2 / (S1 + S2), S the two nodes'
+  surface areas), and it is recomputed in every dynamic wave iteration of the step against that iteration's heads.
+  Computed once per step from the heads at its start, it overshot a capture node above its crown, which under SLOT
+  surcharging (the default) stores only the slot's width: on the reporter's InletTest of USEPA #139 as posted the
+  upper sewer node swung by up to 6.3 ft between 5 s steps and peaked at 9.15 ft (EPA's dae725b1 build: 8.7 ft); it
+  now peaks at 5.47 ft (the reporter's orifice model: 5.18 ft) and routing continuity is -0.22 %. Results under
+  EXTRAN surcharging are unchanged. openswmm-legacy 5.3.0 and OpenSWMM 6.0 alike, step for step. Gates
+  `InletSubmergence.SlotSurchargedCaptureNodeDoesNotChatter` and
+  `SolverInletSubmergence.SlotSurchargedCaptureNodeDoesNotChatter`. (#32)
 - **Quality continuity changes for 6.0 models with street inlets and pollutants.** A street node whose inlet captures
   flow has a negative lateral, which the mass balance books as pollutant mass leaving the system; the captured share
   goes to the sewer instead, and openswmm-legacy (like SWMM 5) takes it back out of the outflow total

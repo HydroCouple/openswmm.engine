@@ -266,6 +266,14 @@ double dynwave_getRoutingStep(double fixedStep) {
 * @par Implementation arguments
  * - tStep (in): Time step (sec)
 */
+double dynwave_getNodeSurfArea(int i) {
+    if (Xnode == NULL)
+        return MinSurfArea;
+    return MAX(Xnode[i].newSurfArea, MinSurfArea);
+}
+
+//=============================================================================
+
 int dynwave_execute(double tStep) {
     int converged;
 
@@ -280,6 +288,8 @@ int dynwave_execute(double tStep) {
     // --- keep iterating until convergence
     while (Steps < MaxTrials) {
         // --- execute a routing step & check for nodal convergence
+        if (Steps > 0)
+            inlet_iterateSubmerged(tStep);
         initNodeStates();
         findLinkFlows(tStep);
         if (HasConduitLosses)

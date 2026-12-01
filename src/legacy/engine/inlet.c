@@ -106,6 +106,7 @@ struct TInlet {
     double flowCapture;   // captured flow rate (cfs)
     double backflow;      // backflow from capture node (cfs)
     double backflowRatio; // inlet backflow / capture node overflow
+    int iterate;          // TRUE: exchange re-solved in each DW iteration
     TInletStats stats;    // inlet performance statistics
     TInlet* nextInlet;    // next inlet in list
 };
@@ -253,6 +254,7 @@ static double getCurbOrificeFlow(double flowDepth, double openingHeight, double 
 static double getOnSagSlottedFlow(int inletIndex, double depth);
 static double getDepthAboveInlet(TInlet* inlet, double depth);
 static double getOnGradeSubmergedCapturedFlow(TInlet* inlet, double flow, int j, int m);
+static double getInletFlow(TInlet* inlet, int i, int j, int m, double tStep);
 
 //=============================================================================
 
@@ -545,7 +547,7 @@ void inlet_validate() {
  * @param[in] tStep Current flow routing time step (sec).
  */
 void inlet_findCapturedFlows(double tStep) {
-    int i, j, m, placement;
+    int i, j, m;
     double q, qc;
     TInlet* inlet;
 
@@ -568,32 +570,12 @@ void inlet_findCapturedFlows(double tStep) {
         j = Link[i].node2;
         m = inlet->nodeIndex;
 
-        // --- get inlet's placement (ON_GRADE or ON_SAG)
-        placement = getInletPlacement(inlet, j);
-
-        // --- find flow captured by a Custom inlet
-        if (InletDesigns[inlet->designIndex].type == CUSTOM_INLET) {
-            q = fabs(Link[i].newFlow);
-            qc = getCustomCapturedFlow(inlet, q, Node[j].newDepth);
-        }
-
-        // --- find flow captured by on-grade inlet
-        else if (placement == ON_GRADE) {
-            q = fabs(Link[i].newFlow);
-            // --- special case for submerged inlet under DW flow routing
-            if (RouteModel == DW && Node[m].invertElev + Node[m].newDepth >= Node[j].invertElev)
-                qc = getOnGradeSubmergedCapturedFlow(inlet, q, j, m);
-            else
-                qc = getOnGradeCapturedFlow(inlet, q, Node[j].newDepth);
-        }
-
-        // --- find flow captured by on-sag inlet
-        else {
-            q = Node[j].inflow;
-            qc = getOnSagCapturedFlow(inlet, q, Node[j].newDepth);
-        }
-        if (fabs(qc) < FUDGE)
-            qc = 0.0;
+        // --- find the inlet's captured flow (negative: backflow); under DW
+        //     routing an inlet whose sewer head has reached the street is
+        //     re-solved in every iteration of the step (inlet_iterateSubmerged)
+        qc = getInletFlow(inlet, i, j, m, tStep);
+        inlet->iterate =
+            (RouteModel == DW && Node[m].invertElev + Node[m].newDepth >= Node[j].invertElev);
 
         // --- add to total flow captured by inlet's node
         InletFlow[j] += qc;
@@ -2017,4 +1999,108 @@ double getOnGradeSubmergedCapturedFlow(TInlet* inlet, double q, int j, int m) {
 
     // --- sewer sends backflow onto street
     return getOnSagCapturedFlow(inlet, q, Node[j].newDepth);
+}
+
+//=============================================================================
+
+/**
+ * @brief Finds an inlet's captured flow for the current street and sewer node depths.
+ *
+ * @details Custom, on-grade or on-sag capture as placement and design dictate; under DW routing
+ * the head-difference rules of a submerged inlet (getDepthAboveInlet). Once the sewer head reaches
+ * the street the exchange over the step is limited to the volume that brings the two heads to a
+ * common level, |q| tStep <= |h1 - h2| s1 s2 / (s1 + s2) with s1, s2 the nodes' surface areas: a
+ * capture node above its crown stores little more than its pipes' slots, and a larger exchange
+ * overshoots it. Flows below FUDGE are returned as 0.
+ *
+ * @param inlet An inlet object placed in a conduit link.
+ * @param[in] i Index of the inlet's conduit link.
+ * @param[in] j Index of the inlet's street (bypass) node.
+ * @param[in] m Index of the inlet's sewer (capture) node.
+ * @param[in] tStep Routing time step (sec).
+ * @return Captured flow (cfs); negative for backflow from the sewer node.
+ */
+double getInletFlow(TInlet* inlet, int i, int j, int m, double tStep) {
+    int placement;
+    double q, qc;
+    // --- get inlet's placement (ON_GRADE or ON_SAG)
+    placement = getInletPlacement(inlet, j);
+
+    // --- find flow captured by a Custom inlet
+    if (InletDesigns[inlet->designIndex].type == CUSTOM_INLET) {
+        q = fabs(Link[i].newFlow);
+        qc = getCustomCapturedFlow(inlet, q, Node[j].newDepth);
+    }
+
+    // --- find flow captured by on-grade inlet
+    else if (placement == ON_GRADE) {
+        q = fabs(Link[i].newFlow);
+        // --- special case for submerged inlet under DW flow routing
+        if (RouteModel == DW && Node[m].invertElev + Node[m].newDepth >= Node[j].invertElev)
+            qc = getOnGradeSubmergedCapturedFlow(inlet, q, j, m);
+        else
+            qc = getOnGradeCapturedFlow(inlet, q, Node[j].newDepth);
+    }
+
+    // --- find flow captured by on-sag inlet
+    else {
+        q = Node[j].inflow;
+        qc = getOnSagCapturedFlow(inlet, q, Node[j].newDepth);
+    }
+    // --- under DW flow routing, once the sewer head reaches the street the
+    //     exchange over a step may not carry the two heads past their common
+    //     level: a capture node above its crown stores little more than the
+    //     pipe slot, and an explicit exchange overshoots it every step (#32)
+    if (RouteModel == DW && Node[m].invertElev + Node[m].newDepth >= Node[j].invertElev) {
+        double h1 = Node[j].invertElev + Node[j].newDepth;
+        double h2 = Node[m].invertElev + Node[m].newDepth;
+        double s1 = dynwave_getNodeSurfArea(j);
+        double s2 = dynwave_getNodeSurfArea(m);
+        double qLim = fabs(h1 - h2) * (s1 * s2 / (s1 + s2)) / tStep;
+        if (qc > qLim)
+            qc = qLim;
+        else if (qc < -qLim)
+            qc = -qLim;
+    }
+    if (fabs(qc) < FUDGE)
+        qc = 0.0;
+    return qc;
+}
+
+/**
+ * @brief Re-solves the exchange of every submerged inlet for the current iterate's depths.
+ *
+ * @details Called by dynwave_execute() before each iteration after the first. An inlet whose sewer
+ * head had reached the street at the start of the step (inlet->iterate) has its transfer between
+ * its street and sewer nodes' lateral inflows undone, recomputed with getInletFlow() for the
+ * current depths and applied again, so the step converges to an exchange consistent with its own
+ * heads, as an orifice between the two nodes would. Computed once per step, the exchange
+ * overshot the sewer node and its head oscillated by several feet from step to step (#32).
+ *
+ * @param[in] tStep Routing time step (sec).
+ */
+void inlet_iterateSubmerged(double tStep) {
+    TInlet* inlet;
+    int i, j, m;
+    double qc;
+    if (!UsesInlets || RouteModel != DW)
+        return;
+    for (inlet = FirstInlet; inlet != NULL; inlet = inlet->nextInlet) {
+        if (!inlet->iterate)
+            continue;
+        i = inlet->linkIndex;
+        j = Link[i].node2;
+        m = inlet->nodeIndex;
+        Node[j].newLatFlow += inlet->flowCapture - inlet->backflow;
+        Node[m].newLatFlow -= inlet->flowCapture - inlet->backflow;
+        qc = getInletFlow(inlet, i, j, m, tStep);
+        inlet->backflow = 0.0;
+        inlet->flowCapture = 0.0;
+        if (qc < 0.0)
+            inlet->backflow = -qc;
+        else
+            inlet->flowCapture = qc;
+        Node[j].newLatFlow -= inlet->flowCapture - inlet->backflow;
+        Node[m].newLatFlow += inlet->flowCapture - inlet->backflow;
+    }
 }

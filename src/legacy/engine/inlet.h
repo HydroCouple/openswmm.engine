@@ -32,6 +32,7 @@ int inlet_readUsageParams(char* tok[], int ntoks);
 void inlet_validate();
 
 void inlet_findCapturedFlows(double tStep);
+void inlet_iterateSubmerged(double tStep);
 void inlet_adjustQualInflows();
 void inlet_adjustQualOutflows();
 

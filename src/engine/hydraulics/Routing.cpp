@@ -2062,6 +2062,12 @@ bool Router::fvNodeKeepsOverflow(int node) const noexcept {
     return fv_mesh_.node_can_pond[static_cast<std::size_t>(node)] != 0;
 }
 
+double Router::inletNodeStorageArea(int node) const noexcept {
+    if (model_ == RouteModel::DYNWAVE && node >= 0)
+        return dw_solver_.nodeSurfArea(node);
+    return constants::MIN_SURFAREA;
+}
+
 void Router::refreshFvStructureFlows(SimulationContext& ctx,
                                      const std::function<void()>& eval_structures) {
     if (!dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get()))

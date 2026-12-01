@@ -1575,7 +1575,28 @@ invert, and negative once it exceeds the street's head.
   \f$|d|\f$ and takes the sign of \f$d\f$.
 
 Backflow leaves the capture node's lateral inflow and joins the street
-node's. On the street of the original report (USEPA SWMM issue 139, two
+node's.
+
+The exchange is computed from the two heads and held over the routing
+step, while those heads move with it. A capture node above its crown
+stores only a narrow slot's width under SLOT surcharging, so an exchange
+computed once from the heads at the start of the step can overshoot the
+level at which the two heads would meet, reverse on the next step and
+make the sewer head swing by several feet from step to step. Once the
+sewer head reaches the street invert the exchange is therefore limited
+to the volume that brings the two heads level,
+
+\f[|Q_c| \, \Delta t \le |H_s - H_c| \, \frac{A_s A_c}{A_s + A_c}\f]
+
+where \f$A_s\f$ and \f$A_c\f$ are the surface areas of the street and
+capture nodes in the node continuity equation (at least the minimum
+surface area), and it is recomputed in each iteration of the dynamic
+wave solution (Section 3.2) from that iteration's heads. On the
+reporter's model run as posted (SLOT surcharging) the upper sewer node
+swung by up to 6.3 ft between 5 s steps and peaked at 9.15 ft before
+the exchange was limited and iterated; it now peaks at 5.47 ft.
+
+On the street of the original report (USEPA SWMM issue 139, two
 on-sag curb inlets over sewer nodes whose rims sit at the street
 flowline), run with EXTRAN surcharging, the upper sewer node now peaks
 5.19 ft deep, 1.25 ft above its rim, where the reporter's model of the

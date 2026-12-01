@@ -429,6 +429,22 @@ public:
      */
     bool fvNodeKeepsOverflow(int node) const noexcept;
 
+    /**
+     * @brief Storage area (ft2) a node offers a street inlet's exchange over a routing step.
+     *
+     * Dynamic wave: the surface area its last node update used (DWSolver::nodeSurfArea). Other
+     * routing models: the MIN_SURFAREA default. Read by the inlet exchange limiter (#32).
+     *
+     * @param[in] node Valid node index.
+     * @return Storage area in ft2, positive.
+     */
+    double inletNodeStorageArea(int node) const noexcept;
+
+    /// Forward DWSolver::setLateralIterate (dynamic wave only; a no-op otherwise).
+    void setLateralIterate(dynwave::DWSolver::LateralIterateFunc fn) {
+        dw_solver_.setLateralIterate(std::move(fn));
+    }
+
     /// Backend label chosen by the FV factory ("cpu (...)", "omp (...)", ...).
     const std::string& fvBackend() const { return fv_backend_; }
 

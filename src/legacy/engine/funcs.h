@@ -1049,6 +1049,14 @@ double dynwave_getRoutingStep(double fixedStep);
 */
 int dynwave_execute(double tStep);
 
+/**
+ * @brief Node surface area the last dynamic wave node update used.
+ * @param[in] i Valid node index.
+ * @return Surface area (ft2), at least MinSurfArea; MinSurfArea before the first step or when
+ *     dynamic wave routing is not in use.
+ */
+double dynwave_getNodeSurfArea(int i);
+
 /*!
 * \brief Updates flow in conduit link by solving finite difference
 * form of continuity and momentum equations.

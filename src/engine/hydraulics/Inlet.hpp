@@ -489,6 +489,7 @@ struct InletSoA {
     std::vector<double> flow_capture;   ///< Captured flow rate (cfs)
     std::vector<double> backflow;       ///< Backflow from the capture node (cfs)
     std::vector<double> backflow_ratio; ///< inlet backflow / capture-node overflow
+    std::vector<uint8_t> iterate;       ///< 1: exchange re-solved in each DW iteration (#32)
 
     // --- legacy statistics (inlet.c:78-87, updateInletStats :985) ------------
     std::vector<int> flow_periods;
@@ -523,8 +524,8 @@ public:
      *
      * Resets SoA/statistics, converts lengths/flow limits once to ft/cfs and slopes percent to
      * fractions, finds node-host approach links or conduit downstream bypass, resolves AUTOMATIC sag
-     * placement and seeds carried-over side count. Backflow weights deliberately use the legacy global
-     * inlet bucket. No-op after resetting count when no usages; no complete geometry/reference
+     * placement and seeds carried-over side count. Backflow weights split each capture node's
+     * overflow among the inlets that drain into it. No-op after resetting count when no usages; no complete geometry/reference
      * validation. Allocation can leave partial solver state; rerun after authoring edits, serialize all
      * solver use.
      *
@@ -550,9 +551,29 @@ public:
      * @param[in] overflow_kept Optional: true for a capture node that keeps its overflow as pond
      *     water (a pondable node on the native FV solver); its inlets return no backflow. Empty
      *     keeps legacy's rule.
+     * @param[in] node_storage_area Optional storage area (ft2) of a node for the submerged-inlet
+     *     exchange limiter (Router::inletNodeStorageArea); empty applies no limit.
      */
     void computeAll(SimulationContext& ctx, double dt,
-                    const std::function<bool(int)>& overflow_kept = {});
+                    const std::function<bool(int)>& overflow_kept = {},
+                    const std::function<double(int)>& node_storage_area = {});
+
+    /**
+     * @brief Re-solve every submerged inlet's exchange for the current iterate's heads.
+     *
+     * Legacy inlet_iterateSubmerged: called before each dynamic-wave Picard iteration after the
+     * first. An inlet whose sewer head had reached the street at the start of the step has its
+     * transfer between its street and sewer nodes' lateral flows undone, recomputed for the
+     * current depths and applied again, so the step converges to an exchange consistent with its
+     * own heads (#32). The cumulative volume statistics follow the final exchange; the legacy
+     * performance counters keep the start-of-step values, as legacy does.
+     *
+     * @param[in,out] ctx Live hydraulic state; modifies nodes.lat_flow at the inlets' nodes.
+     * @param[in] dt Routing interval in seconds.
+     * @param[in] node_storage_area Storage area (ft2) of a node for the exchange limiter.
+     */
+    void iterateSubmerged(SimulationContext& ctx, double dt,
+                          const std::function<double(int)>& node_storage_area);
 
     /**
      * @brief Add pollutant inflow volume and mass-rate contributions for net inlet exchange.
@@ -702,6 +723,23 @@ private:
      * returns preserve prior weights.
      */
     void computeBackflowRatios();
+
+    /**
+     * @brief One inlet's captured flow for the current depths (negative: backflow).
+     *
+     * Legacy getInletFlow: approach flow, custom/on-grade/on-sag capture with the head-difference
+     * rules of a submerged inlet under `head_rule`, the equalization limit once the sewer head
+     * reaches the street (|q| dt <= |h1 - h2| s1 s2 / (s1 + s2)), and the FUDGE cutoff. Updates
+     * q_approach and the carried-over street side count exactly as legacy's call order does.
+     *
+     * @param[out] submerged True when the sewer head is at or above the street invert under
+     *     `head_rule`.
+     */
+    double captureFlow(SimulationContext& ctx, int ii, double dt, bool head_rule,
+                       const std::function<double(int)>& node_storage_area, bool& submerged);
+
+    /// Add (sign +1) or remove (sign -1) one inlet's step contribution to the volume statistics.
+    void bookVolumeStats(int ii, double dt, double sign);
 };
 
 } // namespace inlet
