@@ -49,11 +49,16 @@ def forced_deck(text, forced):
         written = True
     if not written:
         raise AssertionError("deck has no [OPTIONS] section")
+    # A deck with a 2D surface saves its hot start in the native format: the engine refuses the
+    # SWMM 5 file there, which cannot hold the surface. The two runs are compared byte for byte
+    # either way; a 1D deck keeps the SWMM 5 file, which also carries the control settings.
+    surface = any(line.strip().upper().startswith("[2D_") for line in out)
+    row = "SAVE HOTSTART end_state.hsf" + (" NATIVE" if surface else "")
     files = [i for i, line in enumerate(out) if line.strip().upper().startswith("[FILES]")]
     if files:
-        out.insert(files[0] + 1, "SAVE HOTSTART end_state.hsf")
+        out.insert(files[0] + 1, row)
     else:
-        out += ["", "[FILES]", "SAVE HOTSTART end_state.hsf"]
+        out += ["", "[FILES]", row]
     return "\n".join(out) + "\n"
 
 
