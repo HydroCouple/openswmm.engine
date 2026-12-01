@@ -464,7 +464,7 @@ private:
     std::vector<double> qcx_host_, qcy_host_; ///< FULL_SWE cell momentum at publication
     /// The forcing arrays as last uploaded (plan S1): pushForcings uploads one only when the host
     /// array differs from its shadow, so a window without a forcing change moves nothing.
-    std::vector<double> rain_shadow_, evap_shadow_, coup_shadow_, infil_shadow_;
+    std::vector<double> rain_shadow_, evap_shadow_, coup_shadow_, infil_shadow_, rx_decay_shadow_;
     std::vector<double> rain_snow_host_, evap_snow_host_; ///< snow-adjusted rates, nt scratch
     /// Cells pinned to tier zero (pinExternalSourceCells), ascending and unique: the outfall
     /// cells whose host edits syncPinnedVolumes uploads as one packed list.

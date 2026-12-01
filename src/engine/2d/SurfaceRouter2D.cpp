@@ -4032,7 +4032,6 @@ void SurfaceRouter2D::applyAgingAndReactions(SimulationContext& ctx, double dt) 
     auto& tr = state_.transport;
     if (!tr.active() || !(dt > 0.0))
         return;
-    ensureHostSurface(ISurfaceSolver::kHostVolume); // the aging reads every cell's volume
     const auto nt = static_cast<std::size_t>(tr.n_cells);
 
 #ifdef OPENSWMM_HAS_2D
@@ -4068,6 +4067,9 @@ void SurfaceRouter2D::applyAgingAndReactions(SimulationContext& ctx, double dt) 
             transport::noteNegativeClamp(ctx, "a transport cell");
         return;
     }
+    // The host runs the stage: the aging and the reactions below read every cell's volume (plan
+    // R1.1a: pulled here, below the return above, so a device-run stage costs no copy).
+    ensureHostSurface(ISurfaceSolver::kHostVolume);
 
     // A1a on the surface: d(age)/dt = 1, exactly — the age row is an
     // age-VOLUME, so += dt·V advances the mean age of every cell's water by

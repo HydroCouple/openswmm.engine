@@ -4085,9 +4085,13 @@ void ExplicitKokkosSurfaceSolver::runReactionStage() {
         decay[3 * p + 1] = 1.0 - stage.decay_factor[p];
         decay[3 * p + 2] = stage.decays[p] ? 1.0 : 0.0;
     }
-    if (d_rx_decay_.extent(0) != decay.size())
+    if (d_rx_decay_.extent(0) != decay.size()) {
         d_rx_decay_ = DView("rx_decay", decay.size());
-    devRefresh(d_rx_decay_, decay);
+        rx_decay_shadow_.clear();
+    }
+    // Plan R1.1a: the factors change with the window length and the decay constants only, so on a
+    // fixed-step run the S1 shadow compare skips this upload after the first window.
+    devRefreshIfChanged(d_rx_decay_, decay, rx_decay_shadow_);
     if (round_trip && d_rx_removed_.extent(0) != std::size_t(np) * nt)
         d_rx_removed_ = DView("rx_removed", std::size_t(np) * nt);
     if (round_trip && d_rx_status_.extent(0) != std::size_t(nt))
@@ -5380,7 +5384,8 @@ void ExplicitKokkosSurfaceSolver::gatherToHost(std::vector<double>& host, const 
 
     // d_gather_ only grows (reader cells, then boundary slots); copy its first n entries back
     // since deep_copy refuses views of different sizes. The host array is the one that the reader sees, so it must be updated.
-    hostRefresh(host, Kokkos::subview(d_gather_, std::make_pair(static_cast<std::size_t>(0), static_cast<std::size_t>(n))));
+    hostRefresh(host, Kokkos::subview(d_gather_, std::make_pair(static_cast<std::size_t>(0),
+                                                                static_cast<std::size_t>(n))));
 }
 
 void ExplicitKokkosSurfaceSolver::ensureHostCells(unsigned fields) noexcept {
