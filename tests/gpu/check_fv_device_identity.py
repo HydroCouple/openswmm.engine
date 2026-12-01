@@ -74,6 +74,9 @@ def main():
                         help="extra [OPTIONS] override applied to both runs")
     parser.add_argument("--expect-refusal", default=None, metavar="TEXT",
                         help="the plugin run must report this unsupported item and use the CPU")
+    parser.add_argument("--device-env", action="append", default=[], metavar="KEY=VALUE",
+                        help="extra environment for the device run only (a test switch such as "
+                             "OPENSWMM_FV_DEVICE_ALTERNATE=1)")
     args = parser.parse_args()
     # The engine runs inside each run folder, so every path must be absolute.
     args.engine = args.engine.resolve()
@@ -98,11 +101,15 @@ def main():
     cpu_env = {"OPENSWMM_FV_BACKEND": "cpu"}
     if args.expect_refusal is None:
         cpu_env["OPENSWMM_FV_SETTLE_SNAPSHOT"] = "1"
+    device_env = {"OPENSWMM_FV_BACKEND": args.backend,
+                  "OPENSWMM_GPU_PLUGIN_PATH": str(args.plugin_dir)}
+    for item in args.device_env:
+        key, value = item.split("=", 1)
+        device_env[key] = value
     logs = {}
     for tag, env, threads in (
             ("cpu", cpu_env, args.threads),
-            ("device", {"OPENSWMM_FV_BACKEND": args.backend,
-                        "OPENSWMM_GPU_PLUGIN_PATH": str(args.plugin_dir)}, args.threads)):
+            ("device", device_env, args.threads)):
         folder = args.output / tag
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)

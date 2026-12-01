@@ -1761,7 +1761,9 @@ private:
     bool device_note_printed_ = false;
     long device_advances_ = 0;
     long device_fallbacks_ = 0;
-    substep::Arrays dev_host_{}; ///< mesh half, pointing at host vectors
+    long device_alternate_tick_ = 0;      ///< OPENSWMM_FV_DEVICE_ALTERNATE: routing steps seen
+    bool alternate_note_printed_ = false; ///< its one-line note
+    substep::Arrays dev_host_{};          ///< mesh half, pointing at host vectors
     std::vector<int> dev_face_npos_, dev_node_face_sorted_, dev_node_struct_ptr_,
         dev_node_struct_idx_, dev_node_vj_face_;
     std::vector<double> dev_struct_q_, dev_struct_q_cap_, dev_fixed_nan_, dev_node_qdummy_;

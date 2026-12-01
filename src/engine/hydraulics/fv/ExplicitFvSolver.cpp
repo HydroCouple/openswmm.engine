@@ -625,6 +625,20 @@ bool ExplicitFvSolver::advanceOnDevice(double t_current, double t_target,
         }
         return false;
     }
+    // Test switch (plan N2 gate): every other routing step runs on the CPU loop, so the device
+    // step after it starts from state the host wrote and the identity harness checks the handoff.
+    static const bool alternate = std::getenv("OPENSWMM_FV_DEVICE_ALTERNATE") != nullptr;
+    if (alternate && (++device_alternate_tick_ % 2) == 0) {
+        if (!alternate_note_printed_) {
+            alternate_note_printed_ = true;
+            std::fprintf(stderr,
+                         "[openswmm FV] %s backend alternating with the CPU loop "
+                         "(OPENSWMM_FV_DEVICE_ALTERNATE)\n",
+                         marcher_->label());
+        }
+        ++device_fallbacks_;
+        return false;
+    }
 
     const int nn = mesh_->n_nodes();
     const int ns = static_cast<int>(mesh_->struct_link.size());
