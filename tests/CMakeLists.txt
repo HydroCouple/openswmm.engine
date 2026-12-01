@@ -172,6 +172,9 @@ if(OPENSWMM_BUILD_UNIT_TESTS)
     add_test(NAME test_legacy_solver_slot_area_monotonic
         COMMAND $<TARGET_FILE:test_solver_slot_area_monotonic>
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_slot_rapid_fill
+        COMMAND $<TARGET_FILE:test_solver_slot_rapid_fill>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
     add_test(NAME test_legacy_solver_custom_ellipse
         COMMAND $<TARGET_FILE:test_solver_custom_ellipse>
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
@@ -238,6 +241,7 @@ if(OPENSWMM_BUILD_UNIT_TESTS)
         test_legacy_solver_xsect_error_names_link
         test_legacy_solver_size_code_overrides
         test_legacy_solver_slot_area_monotonic
+        test_legacy_solver_slot_rapid_fill
         test_legacy_solver_custom_ellipse
         test_legacy_solver_transect_right_wall
         test_legacy_solver_transect_si_width_factor

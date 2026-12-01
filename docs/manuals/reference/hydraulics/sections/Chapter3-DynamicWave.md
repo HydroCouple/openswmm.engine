@@ -646,6 +646,22 @@ Section 3.3.2. It also contributes to the conduit's flow area when it
 rises above the full depth. It is not used when computing the conduit's
 hydraulic radius.
 
+Above the full depth the slot adds the integral of equation 3-30 from
+*Y*<sub>full</sub> to *Y* to the flow area, so the area keeps rising with
+depth. Because the slot narrows twentyfold between the crown and
+1.78 *Y*<sub>full</sub>, the width at the new depth is the narrowest one on a
+rising time step. A node whose head crossed the crown in a single step,
+as a filling bore carries it, rose by its inflow divided by that narrow
+width, and the conduit then held the top of the closed section and the
+slot up to the new depth: more water than had entered. For a conduit in
+subcritical flow (case one of Section 3.3.2) each width *W* in equation
+3-21 whose time step reaches above the full depth, at the start of the
+step or at the current trial depth, is therefore the change in flow area
+over the step divided by the change in depth,
+\f$W = \left( A(Y) - A(Y^{t}) \right)/\left( Y - Y^{t} \right)\f$,
+so the water a node's head change stores is the water the conduit
+gains.
+
 ### 3.3.7 Flooding and Ponding
 
 Each non-outfall node is assigned a maximum allowable head *H*<sub>max</sub> by

@@ -23,6 +23,16 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change under `SURCHARGE_METHOD SLOT` wherever a conduit end rises above or falls below its crown.** Since
+  the slot area became the integral of the Sjoberg width (CON-18, #171), a node whose head crossed the crown in one
+  step, as a filling bore carries it, took the slot width at its new depth (the narrowest on a rising step) as its
+  surface area, while the conduit then held the top of the closed section and the slot up to that depth: the
+  benchmarks' rapid-fill pipe (1 m, 500 m, 2 m3/s) read -2.35 % routing continuity, which neither a smaller step
+  (-3.97 % at 0.25 s, -2.05 % at 0.05 s) nor more trials (-4.64 % at 400) reduced, against -0.44 % in EPA SWMM
+  5.2.4. In subcritical flow each surface-area width whose step reaches above the crown is now the change in the
+  conduit's area over the step divided by the change in depth: -0.92 %, falling with the step to -0.52 % at 0.05 s.
+  openswmm-legacy 5.3.0 and OpenSWMM 6.0 alike, byte for byte; EXTRAN, DYNAMIC_SLOT and TPA are unchanged. Gates
+  `SlotRapidFill.*` and `test_legacy_solver_slot_rapid_fill`. (#225)
 - **Results change in the last bits for 2D runs with `CORIOLIS LATITUDE` or `CORIOLIS CONSTANT_F`:
   the Coriolis term uses a portable sin and cos, so a 2D run with Coriolis is one result on every
   platform.** The system sin and cos differ in the last bit between macOS, glibc, the Windows UCRT

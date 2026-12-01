@@ -234,6 +234,38 @@ static double slotArea(double y, double y_full, double w_max) {
     return a;
 }
 
+/**
+ * @brief Top width a SLOT conduit end gives node continuity over a routing step.
+ *
+ * @details Once the step touches the slot (either depth above the crown) the
+ * width is the secant (A(y) - A(y_old)) / (y - y_old) of the area the conduit
+ * books, so the depth change a node takes from its surface area stores the
+ * water the link volume gains. The Sjoberg width falls from 0.20 w_max at the
+ * crown to 0.01 w_max at 1.78 y_full: on a rising step the width at the new
+ * depth is the narrowest on the interval, and a node crossing the crown in
+ * one step booked a fraction of the closed-section and slot area the link
+ * then stored (issue #225). Same as legacy dwflow.c getStepWidth().
+ *
+ * @param[in] xs Closed conduit cross section.
+ * @param[in] y Depth at the current iterate in ft.
+ * @param[in] y_old Depth at the start of the routing step in ft.
+ * @param[in] y_full Full depth in ft.
+ * @param[in] a_full Full area in ft2.
+ * @param[in] w_max Maximum width in ft.
+ * @param[in] w_point Width at y (legacy getWidth), returned when the step stays
+ *     at or below the crown or moves no more than FUDGE.
+ * @return Top width in ft.
+ */
+static double slotStepWidth(const XSectParams& xs, double y, double y_old, double y_full,
+                            double a_full, double w_max, double w_point) {
+    if (std::max(y, y_old) <= y_full || std::fabs(y - y_old) <= FUDGE)
+        return w_point;
+    auto area = [&](double d) {
+        return (d >= y_full) ? a_full + slotArea(d, y_full, w_max) : xsect::getAofY(xs, d);
+    };
+    return (area(y) - area(y_old)) / (y - y_old);
+}
+
 // ============================================================================
 // Dynamic Preissmann Slot (DPS) — geometry override (head-first formulation)
 // Sharior et al. (2023) Eqs. 14, 15, 19 — applied in link-node form.
@@ -2381,6 +2413,25 @@ void DWSolver::computeLinkGeometry(SimulationContext& ctx) {
             double w1 = width1_[uj];
             double wM = width_mid_[uj];
             double w2 = width2_[uj];
+            // PARITY dwflow.c findSurfArea: under SLOT each width is the secant of
+            // the booked area over the step once the step touches the slot
+            // (slotStepWidth, issue #225); the step-start end depths take the
+            // same clamps as STEP A, from the committed node depths.
+            if (surcharge_method == SurchargeMethod::SLOT && !tile_is_open_[uci]) {
+                const double z1 = inv1 + z1_off;
+                const double z2 = inv2 + z2_off;
+                const double y1_old =
+                    std::max(std::max(nodes.old_depth[un1] + inv1, z1) - z1, FUDGE);
+                const double y2_old =
+                    std::max(std::max(nodes.old_depth[un2] + inv2, z2) - z2, FUDGE);
+                const double yM_old = std::max(0.5 * (y1_old + y2_old), FUDGE);
+                const XSectParams& xs = xs_ref();
+                const double af = tile_a_full_[uci];
+                const double wmx = tile_w_max_[uci];
+                w1 = slotStepWidth(xs, y1, y1_old, yf, af, wmx, w1);
+                w2 = slotStepWidth(xs, y2, y2_old, yf, af, wmx, w2);
+                wM = slotStepWidth(xs, depth_mid_[uj], yM_old, yf, af, wmx, wM);
+            }
             // No width floor: legacy assigns the area unconditionally
             // (dwflow.c:550-554). Gating on width_mid_ > FUDGE dropped the
             // whole contribution of a barely-wet conduit, so its end nodes

@@ -1378,6 +1378,8 @@ add_gtest_unit(test_engine_dw_tpa test_dw_tpa.cpp)
 add_gtest_unit(test_engine_tpa_continuity test_tpa_continuity.cpp)
 # Preissmann slot area monotonic in head under SURCHARGE_METHOD SLOT (code review CON-18, #171).
 add_gtest_unit(test_engine_dw_slot_area_monotonic test_dw_slot_area_monotonic.cpp)
+# SLOT routing continuity when a bore front carries nodes across the crown (#225).
+add_gtest_unit(test_engine_dw_slot_rapid_fill test_dw_slot_rapid_fill.cpp)
 # Analytic scheme gates: exact lake-at-rest over a slope break AND while
 # pressurized, Ritter (dry) and Stoker (wet) dam break vs. the closed-form
 # solutions incl. shock SPEED, and mass conservation to machine precision over
