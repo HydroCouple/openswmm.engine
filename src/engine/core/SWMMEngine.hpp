@@ -1191,6 +1191,12 @@ private:
      */
     bool endOfRunNeedsCheckpoint() const;
     /**
+     * @brief True when a SAVE HOTSTART row is written in the EPA SWMM 5 (legacy) format: its
+     *        keyword is LEGACY, or it has none and nothing needs the native file (LID units at
+     *        storage nodes, heat, frozen ground, an independent groundwater clock or water age).
+     */
+    bool hotstartSaveIsLegacy(const HotstartSaveEntry& entry) const;
+    /**
      * @brief Write the end-of-run saves that need a running engine: the [RESTART] END record and
      *        checkpoint-based SAVE HOTSTART rows. Runs once per run.
      * @return Empty on success, otherwise the first failure's reason.

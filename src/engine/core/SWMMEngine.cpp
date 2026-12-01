@@ -2361,6 +2361,21 @@ int SWMMEngine::start(int save_results) noexcept {
                 "LEGACY SAVE HOTSTART cannot preserve age, heat or runtime coupling; use NATIVE.");
             return CFFI_ERR_HOTSTART;
         }
+#ifdef OPENSWMM_HAS_2D
+        // A SWMM 5 file cannot hold the 2D surface. save_legacy_routing refuses it, but the
+        // end-of-run row is written after teardown has made the surface inactive, where that
+        // refusal no longer sees it, so the row is refused here, before the run.
+        if (surface_router_.isActive() && hotstartSaveIsLegacy(entry)) {
+            const std::string& path =
+                !entry.path.absolute.empty() ? entry.path.absolute : entry.path.original;
+            set_error(CFFI_ERR_HOTSTART,
+                      ("SAVE HOTSTART \"" + path +
+                       "\" would be written in the EPA SWMM 5 (LEGACY) format, which cannot "
+                       "preserve the active 2D surface; add NATIVE to the row.")
+                          .c_str());
+            return CFFI_ERR_HOTSTART;
+        }
+#endif
         if (ctx_.options.quality_solver != QualitySolverKind::LEGACY &&
             (ctx_.options.water_age || ctx_.options.heat_transport || ctx_.n_pollutants() > 0 ||
              ctx_.reactions.configured)) {
@@ -9959,9 +9974,7 @@ std::string SWMMEngine::writeHotstartSave(const HotstartSaveEntry& entry) {
 #ifdef OPENSWMM_HAS_2D
     full_continuation |= surface_router_.subsurface().independentClock();
 #endif
-    const bool native = entry.format == HotstartFormat::NATIVE ||
-                        (entry.format == HotstartFormat::AUTO &&
-                         (lid_restart || full_continuation || ctx_.options.water_age));
+    const bool native = !hotstartSaveIsLegacy(entry);
     int rc = 0;
     if (native) {
         std::unique_ptr<HotStartFile> hs;
@@ -9989,6 +10002,19 @@ std::string SWMMEngine::writeHotstartSave(const HotstartSaveEntry& entry) {
     if (rc != 0)
         return "SAVE HOTSTART: '" + sp + "' was not written: " + HotStartManager::last_io_error();
     return {};
+}
+
+bool SWMMEngine::hotstartSaveIsLegacy(const HotstartSaveEntry& entry) const {
+    if (entry.format != HotstartFormat::AUTO)
+        return entry.format == HotstartFormat::LEGACY;
+    const bool lid_restart =
+        std::any_of(ctx_.node_subtypes.storages.lid.begin(), ctx_.node_subtypes.storages.lid.end(),
+                    [](const auto& c) { return c.control >= 0; });
+    bool full_continuation = ctx_.options.heat_transport || ctx_.frozen_ground.enabled();
+#ifdef OPENSWMM_HAS_2D
+    full_continuation |= surface_router_.subsurface().independentClock();
+#endif
+    return !(lid_restart || full_continuation || ctx_.options.water_age);
 }
 
 bool SWMMEngine::endOfRunNeedsCheckpoint() const {

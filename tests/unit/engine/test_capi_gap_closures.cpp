@@ -1060,3 +1060,50 @@ TEST(CapiGapSpatial, AnnotationSectionsReadWriteAndSurviveSave) {
     EXPECT_DOUBLE_EQ(x1, -10.0);
     EXPECT_DOUBLE_EQ(y2, 40.0);
 }
+
+// ---------------------------------------------------------------------------
+// SAVE HOTSTART with an active 2D surface: a SWMM 5 (LEGACY) file cannot hold
+// it. save_legacy_routing refuses one, but the end-of-run row is written after
+// teardown has made the surface inactive, so the refusal never fired and a
+// SWMM 5 file without the surface was written in silence. Such a row is now
+// refused at start; a NATIVE row still runs and writes a native file.
+// ---------------------------------------------------------------------------
+
+#ifdef OPENSWMM_HAS_2D
+TEST(CapiGap2DHotstart, Swmm5RowsAreRefusedAtStartWithAnActiveSurface) {
+    // Working directory is tests/unit/engine/data.
+    const std::string base = slurp("../../../../examples/2d_complete_example.inp");
+    ASSERT_FALSE(base.empty());
+    const fs::path hsf = artifactDir() / "surface_2d.hsf";
+    for (const std::string keyword : {"", " LEGACY"}) {
+        fs::remove(hsf);
+        const fs::path inp = artifactDir() / "surface_2d_hotstart.inp";
+        writeText(inp, base + "\n[FILES]\nSAVE HOTSTART \"" + hsf.generic_string() + "\"" +
+                           keyword + "\n");
+        OpenedDeck d(inp);
+        ASSERT_EQ(d.rc, SWMM_OK) << swmm_get_last_error_msg(d.e);
+        ASSERT_EQ(swmm_engine_initialize(d.e), SWMM_OK) << swmm_get_last_error_msg(d.e);
+        ASSERT_TRUE(cpp(d.e).surfaceRouter2D().isActive());
+        EXPECT_EQ(swmm_engine_start(d.e, 0), SWMM_ERR_HOTSTART)
+            << "row keyword '" << keyword << "'";
+        EXPECT_NE(std::string(swmm_get_last_error_msg(d.e)).find("active 2D surface"),
+                  std::string::npos)
+            << swmm_get_last_error_msg(d.e);
+        EXPECT_FALSE(fs::exists(hsf)) << "row keyword '" << keyword << "'";
+    }
+
+    fs::remove(hsf);
+    const fs::path inp = artifactDir() / "surface_2d_hotstart_native.inp";
+    writeText(inp, base + "\n[FILES]\nSAVE HOTSTART \"" + hsf.generic_string() + "\" NATIVE\n");
+    {
+        OpenedDeck d(inp);
+        ASSERT_EQ(d.rc, SWMM_OK) << swmm_get_last_error_msg(d.e);
+        ASSERT_EQ(swmm_engine_initialize(d.e), SWMM_OK) << swmm_get_last_error_msg(d.e);
+        ASSERT_EQ(swmm_engine_start(d.e, 0), SWMM_OK) << swmm_get_last_error_msg(d.e);
+        ASSERT_EQ(swmm_engine_end(d.e), SWMM_OK) << swmm_get_last_error_msg(d.e);
+    }
+    std::string stamp(14, '\0');
+    std::ifstream(hsf, std::ios::binary).read(stamp.data(), 14);
+    EXPECT_EQ(stamp, "OPENSWMM_HS_V1") << "the NATIVE row did not write a native file";
+}
+#endif
