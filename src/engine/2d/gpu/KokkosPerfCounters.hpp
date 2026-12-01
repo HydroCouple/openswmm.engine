@@ -234,6 +234,8 @@ inline void end_fence(std::uint64_t /*handle*/) {
  * @param[in] dst Destination memory-space handle; a name starting with Host is classified as
  * host.
  * @param[in] src Source memory-space handle, classified by the same prefix rule.
+ * @param[in] dst_label Destination label; a crossing copy to the device is tallied under it with
+ * the h2d: prefix, and a fill under the fill: prefix.
  * @param[in] size Bytes transferred, accumulated without overflow checks.
  * @param[in] src_label Source label. Kokkos reports a scalar fill of a view as a copy from the
  * host space with the label "Scalar" and the whole view's size; those bytes are counted as fills,
@@ -363,6 +365,8 @@ inline bool counting() noexcept {
 
 /**
  * @brief count_direct, with the copy tallied under the label of the view it wrote or read.
+ * @param[in] kind Direction of the copy, or a fill, as count_direct(Direct, std::size_t).
+ * @param[in] bytes Bytes transferred, as count_direct(Direct, std::size_t).
  * @param[in] view The execution-space view of the copy or fill; its label is read only while
  * counting().
  */
