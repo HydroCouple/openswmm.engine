@@ -1556,6 +1556,19 @@ diverted into the two incident cells, half each, as a zero-momentum area
 source. A structure flow or an unbled carry does revoke it, since both
 need a head the fluxes can respond to.
 
+Pressurization alone does not. Between two cells of one section the
+splice carries the pipe's friction gradient straight across the
+junction, where a solved head costs about 0.2 \f$v^{2}/2g\f$ at each one:
+on a filled 1 m pipe of 25 conduits at 2.5 m/s that was 1.34 m of extra
+head over 400 m. The splice has no rim, though, and above the crown its
+cells store only the Preissmann slot, so the water an overloaded pipe
+cannot pass would stand as head instead of flooding. A pressurized
+junction therefore takes the solved path, flooding or ponding at its rim
+as the dynamic wave solver's junction does, once a cell beside it stands
+at the rim, or at once where its two conduits differ in section. In
+practice it keeps that path, since a solved node banks a small residual
+carry every substep.
+
 Where the two conduits of such a junction differ in section, the splice
 poses its one Riemann problem in a section-averaged geometry, and the
 per-side hydrostatic correction becomes the force of the step's wall. The

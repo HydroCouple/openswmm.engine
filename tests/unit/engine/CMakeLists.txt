@@ -1409,6 +1409,8 @@ target_compile_definitions(test_engine_fv_integration PRIVATE
     OPENSWMM_FV_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/regression/data"
     OPENSWMM_FV_UNIT_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
     OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+# A filled FV pipe chain keeps the friction head drop across its junctions (#224).
+add_gtest_unit(test_engine_fv_rapid_fill_head_drop test_fv_rapid_fill_head_drop.cpp)
 
 # Thread-capability query + THREADS resolution rules
 # (THREAD_LIMITS_AND_OVERSUBSCRIPTION_PLAN_2026-09-03): explicit THREADS is

@@ -888,6 +888,39 @@ private:
         return false;
     }
     /**
+     * @brief Whether a pressurized pass-through junction needs the solved path's head state.
+     *
+     * A splice has no head and so no rim: once a cell beside the junction stands at the rim, the
+     * water an overloaded pipe cannot pass has nowhere to go but the Preissmann slot (Bellinge,
+     * 2026-09-05; `FvEngine.AnOverloadedPassThroughJunctionFloodsAtItsRim`), and a width step
+     * leaves a residual the slot turns into head. Between two cells of one section and below the
+     * rim the splice is exact, while the solved path's ghost head costs about 0.2 v^2/2g at every
+     * junction of a pressurized pipe chain (issue #224). No state changes.
+     *
+     * @param[in] un Valid initialized node index with coherent node-face CSR.
+     * @return True when an incident cell is pressurized (incidentPressurized()) and either the
+     *     incident cells' sections differ or a cell's area has reached face_a_rim_ at its face.
+     */
+    bool pressurizedNeedsHead(std::size_t un) const noexcept {
+        if (!incidentPressurized(un))
+            return false;
+        int section = -1;
+        for (int p = mesh_->node_face_ptr[un]; p < mesh_->node_face_ptr[un + 1]; ++p) {
+            const auto uf =
+                static_cast<std::size_t>(mesh_->node_face_idx[static_cast<std::size_t>(p)]);
+            const int c = (mesh_->face_cl[uf] >= 0) ? mesh_->face_cl[uf] : mesh_->face_cr[uf];
+            if (c < 0)
+                continue;
+            const auto uc = static_cast<std::size_t>(c);
+            if (section >= 0 && mesh_->cell_geom[uc] != section)
+                return true;
+            section = mesh_->cell_geom[uc];
+            if (state_->cell_a[uc] >= face_a_rim_[uf])
+                return true;
+        }
+        return false;
+    }
+    /**
      * @brief Integrate global-step cell water, momentum and scalar fields from final face receipts.
      *
      * Requires positivity-limited water fluxes, reconstructed/FCT scalar fluxes, current HO2 slopes and

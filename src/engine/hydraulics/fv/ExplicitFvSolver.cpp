@@ -3338,7 +3338,7 @@ void ExplicitFvSolver::refreshStructFlows(const FvStepForcing& forcing) {
         // the pass-through removes water at it, so its two neighbours are not
         // presenting anything to each other.
         const bool drains = !mesh_->node_dummy_drain.empty() && mesh_->node_dummy_drain[un];
-        // A SURCHARGED degree-2 junction takes the solved path too. The splice
+        // A SURCHARGED degree-2 junction can need the solved path too. The splice
         // has no head state and so no rim: the water an overloaded pipe cannot
         // pass has nowhere to go but the Preissmann slot, and its ~1e-3 m² of
         // storage per pipe turns a tenth of a m³ of excess into a hundred
@@ -3348,17 +3348,26 @@ void ExplicitFvSolver::refreshStructFlows(const FvStepForcing& forcing) {
         // stiff acoustic line, which chatters and still diverged on chains of
         // small pipes. The solved path is the boundary condition DW provides:
         // a ghost head clamped at the rim, the surplus booked as flooding or
-        // ponding. Under pressure the ~1 mm splice accuracy is moot, so the
-        // trade is free. Evaluated here, at the top of a cycle with the
-        // ledger settled, like every other forcing change; the injection cap
-        // covers the cycle in between. Sticky in practice — a solved node
-        // banks a tolerance-scale residual carry every substep, which the
-        // carry test below reads as "not clean" — exactly as a structure flow
-        // has always revoked the splice for good.
+        // ponding. It is not free: its ghost head costs about 0.2 v²/2g at
+        // every junction of a pressurized pipe chain (issue #224: 1.34 m too
+        // much head over 400 m of a filled 1 m pipe), so a junction between
+        // two cells of one section keeps the splice until a cell reaches the
+        // rim (pressurizedNeedsHead). Evaluated here, at the top of a cycle
+        // with the ledger settled, like every other forcing change; the
+        // injection cap covers the cycle in between. Sticky in practice — a
+        // solved node banks a tolerance-scale residual carry every substep,
+        // which the carry test below reads as "not clean" — exactly as a
+        // structure flow has always revoked the splice for good. A prescribed
+        // head revokes it too: the splice would bypass it. The engine pins
+        // only outfalls, which are never pass-through; a caller that pins a
+        // junction (the implicit operator's comparison test) relied on the
+        // pressurized rule for this before #224.
         const bool extracting = forcing.node_withdrawal && forcing.node_withdrawal[un] > 0 &&
                                 forcing.node_lateral && forcing.node_lateral[un] < 0.0;
-        const bool clean = node_pass_static_[un] && !drains && node_qstruct_[un] == 0.0 &&
-                           node_carry_[un] == 0.0 && !incidentPressurized(un) && !extracting;
+        const bool pinned = forcing.node_fixed_head && std::isfinite(forcing.node_fixed_head[un]);
+        const bool clean = node_pass_static_[un] && !drains && !pinned &&
+                           node_qstruct_[un] == 0.0 && node_carry_[un] == 0.0 &&
+                           !pressurizedNeedsHead(un) && !extracting;
         const double lat = forcing.node_lateral ? forcing.node_lateral[un] : 0.0;
         if (clean && lat != 0.0) {
             bool credited = false;

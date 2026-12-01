@@ -23,6 +23,15 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change under `FLOW_ROUTING FV` wherever a junction between two conduits of one section pressurizes.**
+  Every pressurized degree-2 junction left the pass-through splice for the solved path, whose ghost head costs
+  about 0.2 v^2/2g at each junction: on the benchmarks' rapid-fill pipe (1 m, 500 m in 25 conduits, 2 m3/s) the
+  head drop over 400 m read 2.984 m against the friction slope's 1.647 m. Such a junction now keeps the splice
+  until a cell beside it reaches the junction rim (1.529 m); a junction whose two conduits differ in section takes
+  the solved path as soon as it pressurizes, as before, and an overloaded junction still floods at its rim
+  (`FvEngine.AnOverloadedPassThroughJunctionFloodsAtItsRim`). On Bellinge (1D, 5 h storm) routing continuity
+  stays 0.000 %, flooding moves from 1.276 to 1.234 10^6 L, and junction peaks more than 10 m above the rim go from
+  22 to 11. Gate `FvRapidFill.FilledPipeChainKeepsTheFrictionHeadDrop`. (#224)
 - **Results change under `SURCHARGE_METHOD SLOT` wherever a conduit end rises above or falls below its crown.** Since
   the slot area became the integral of the Sjoberg width (CON-18, #171), a node whose head crossed the crown in one
   step, as a filling bore carries it, took the slot width at its new depth (the narrowest on a rising step) as its
