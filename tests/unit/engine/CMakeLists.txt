@@ -814,10 +814,10 @@ set_tests_properties(test_engine_2d_surface PROPERTIES
 
 endif()
 
-# Numeric end-to-end gates require the actual OpenMP plugin, exercise both
-# closures and compare every 2D continuity term against the CPU reference.
-if(OPENSWMM_BUILD_2D AND TARGET openswmm_gpu_omp)
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+# The generated variants of the complete example (VFR closure, an outfall cell, a mixed mesh)
+# are written for every 2D build: a plugin backend without the OpenMP target (CUDA) runs the same
+# continuity cases by hand (plan WINDOWS_CUDA_FOLLOWUP_2026-12-01, W2).
+if(OPENSWMM_BUILD_2D)
     file(READ ${PROJECT_SOURCE_DIR}/examples/2d_complete_example.inp _omp_vfr_inp)
     string(REPLACE "[2D_OPTIONS]" "[2D_OPTIONS]\nCELL_CLOSURE           VFR"
            _omp_vfr_inp "${_omp_vfr_inp}")
@@ -844,6 +844,12 @@ if(OPENSWMM_BUILD_2D AND TARGET openswmm_gpu_omp)
         message(FATAL_ERROR "The mixed-mesh variant of 2d_complete_example.inp was not produced")
     endif()
     file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/2d_complete_example_quad.inp "${_omp_quad_inp}")
+endif()
+
+# Numeric end-to-end gates require the actual OpenMP plugin, exercise both
+# closures and compare every 2D continuity term against the CPU reference.
+if(OPENSWMM_BUILD_2D AND TARGET openswmm_gpu_omp)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
     # The species cases add transport rows (--quality): a decaying pollutant with a rain
     # concentration, water age and dispersion. Their binary output and quality continuity
     # tables must match the CPU run exactly.
