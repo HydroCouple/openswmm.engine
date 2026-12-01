@@ -82,6 +82,45 @@ if("cuda" IN_LIST FEATURES)
         -DKokkos_ENABLE_CUDA_LAMBDA=ON
         -DKokkos_ENABLE_CUDA_CONSTEXPR=ON
         -DKokkos_ENABLE_CUDA_RELOCATABLE_DEVICE_CODE=ON)
+    # nvcc and its release, on Windows. CUDA_PATH (the installer points it at the
+    # newest toolkit; vcpkg passes it through) picks the toolkit; without it, the
+    # newest installed v<major>.<minor> is used. The release decides which GPU
+    # architectures the default build below can target.
+    set(_kokkos_nvcc "")
+    set(_kokkos_cuda_version "")
+    if(VCPKG_TARGET_IS_WINDOWS)
+        if(DEFINED ENV{CUDA_PATH} AND EXISTS "$ENV{CUDA_PATH}/bin/nvcc.exe")
+            set(_kokkos_nvcc "$ENV{CUDA_PATH}/bin/nvcc.exe")
+        else()
+            file(GLOB _cuda_dirs LIST_DIRECTORIES true
+                "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v*")
+            list(SORT _cuda_dirs COMPARE NATURAL ORDER DESCENDING)
+            foreach(_cuda_dir IN LISTS _cuda_dirs)
+                if(EXISTS "${_cuda_dir}/bin/nvcc.exe")
+                    set(_kokkos_nvcc "${_cuda_dir}/bin/nvcc.exe")
+                    break()
+                endif()
+            endforeach()
+        endif()
+        if(NOT _kokkos_nvcc)
+            message(FATAL_ERROR
+                "kokkos[cuda] on Windows: nvcc.exe not found. "
+                "Install the CUDA Toolkit and set CUDA_PATH, or install to the "
+                "default path (C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v<ver>).")
+        endif()
+        execute_process(COMMAND "${_kokkos_nvcc}" --version
+            OUTPUT_VARIABLE _nvcc_out RESULT_VARIABLE _nvcc_rc)
+        if(NOT _nvcc_rc EQUAL 0 OR NOT _nvcc_out MATCHES "release ([0-9]+\\.[0-9]+)")
+            message(FATAL_ERROR "kokkos[cuda]: could not read the CUDA release of ${_kokkos_nvcc}")
+        endif()
+        set(_kokkos_cuda_version "${CMAKE_MATCH_1}")
+        # The device code is C++20 (CMAKE_CUDA_STANDARD below), which nvcc accepts from 12.0.
+        if(_kokkos_cuda_version VERSION_LESS 12.0)
+            message(FATAL_ERROR
+                "kokkos[cuda]: CUDA ${_kokkos_cuda_version} (${_kokkos_nvcc}) is too old; "
+                "the C++20 device code needs CUDA 12.0 or newer. Set CUDA_PATH to a newer toolkit.")
+        endif()
+    endif()
     # GPU architecture. An explicit OPENSWMM_KOKKOS_CUDA_ARCH (a Kokkos_ARCH_*
     # suffix, e.g. AMPERE80) builds for that one architecture; vcpkg clears the
     # environment of its builds, so it only arrives when VCPKG_KEEP_ENV_VARS
@@ -99,11 +138,16 @@ if("cuda" IN_LIST FEATURES)
         # Turing (RTX 20) to Blackwell (RTX 50), so a build made on one card
         # runs on another. A binary for X.y runs on X.z with z >= y, hence one
         # entry per major revision plus 8.9. Kokkos_ARCH_* names the lowest so
-        # Kokkos assumes no newer instruction. 10.0 and 12.0 need CUDA 12.8+.
+        # Kokkos assumes no newer instruction. 10.0 and 12.0 need CUDA 12.8+,
+        # so an older toolkit stops at 9.0 (a Blackwell card then runs the CPU solver).
+        set(_kokkos_cuda_archs "75,80,89,90")
+        if(_kokkos_cuda_version VERSION_GREATER_EQUAL 12.8)
+            string(APPEND _kokkos_cuda_archs ",100,120")
+        endif()
         list(APPEND BACKEND_OPTIONS
             "-DKokkos_ARCH_TURING75=ON"
-            "-DOPENSWMM_KOKKOS_CUDA_ARCHITECTURES=75,80,89,90,100,120")
-        message(STATUS "kokkos[cuda]: building for CUDA architectures 75,80,89,90,100,120")
+            "-DOPENSWMM_KOKKOS_CUDA_ARCHITECTURES=${_kokkos_cuda_archs}")
+        message(STATUS "kokkos[cuda]: CUDA ${_kokkos_cuda_version}, building for CUDA architectures ${_kokkos_cuda_archs}")
     else()
         # nvcc_wrapper takes one architecture. Default to Ada (8.9); the plugin
         # then refuses GPUs of other generations and the CPU solver runs.
@@ -122,37 +166,17 @@ if("cuda" IN_LIST FEATURES)
     # compiles device code with nvcc and host C++ with MSVC; MSVC flags (e.g.
     # -std:c++20 with MSVC colon syntax) are never forwarded to nvcc.
     if(VCPKG_TARGET_IS_WINDOWS)
-        set(_kokkos_nvcc "")
-        if(DEFINED ENV{CUDA_PATH} AND EXISTS "$ENV{CUDA_PATH}/bin/nvcc.exe")
-            set(_kokkos_nvcc "$ENV{CUDA_PATH}/bin/nvcc.exe")
-        else()
-            foreach(_cuda_ver 13.3 13.2 13.1 13.0 12.8 12.6 12.5 12.4)
-                set(_probe
-                    "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v${_cuda_ver}/bin/nvcc.exe")
-                if(EXISTS "${_probe}")
-                    set(_kokkos_nvcc "${_probe}")
-                    break()
-                endif()
-            endforeach()
-        endif()
-        if(_kokkos_nvcc)
-            message(STATUS "kokkos[cuda] Windows: CUDA language mode (MSVC+nvcc), nvcc=${_kokkos_nvcc}")
-            list(APPEND BACKEND_OPTIONS
-                "-DKokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE=ON"
-                "-DCMAKE_CUDA_COMPILER=${_kokkos_nvcc}"
-                "-DCMAKE_CUDA_STANDARD=20"
-                "-DCMAKE_CUDA_STANDARD_REQUIRED=ON"
-                # CUDA 13.x CCCL headers require MSVC standard-conforming preprocessor.
-                # cmake's CUDA language does NOT auto-wrap CMAKE_CXX_FLAGS into -Xcompiler
-                # for nvcc, so the flag must be injected directly via CMAKE_CUDA_FLAGS.
-                # VCPKG_CXX_FLAGS (below) covers regular CXX-only translation units.
-                "-DCMAKE_CUDA_FLAGS=-Xcompiler=/Zc:preprocessor")
-        else()
-            message(FATAL_ERROR
-                "kokkos[cuda] on Windows: nvcc.exe not found. "
-                "Install the CUDA Toolkit and set CUDA_PATH, or install to the "
-                "default path (C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v<ver>).")
-        endif()
+        message(STATUS "kokkos[cuda] Windows: CUDA language mode (MSVC+nvcc), nvcc=${_kokkos_nvcc}")
+        list(APPEND BACKEND_OPTIONS
+            "-DKokkos_ENABLE_COMPILE_AS_CMAKE_LANGUAGE=ON"
+            "-DCMAKE_CUDA_COMPILER=${_kokkos_nvcc}"
+            "-DCMAKE_CUDA_STANDARD=20"
+            "-DCMAKE_CUDA_STANDARD_REQUIRED=ON"
+            # CUDA 13.x CCCL headers require MSVC standard-conforming preprocessor.
+            # cmake's CUDA language does NOT auto-wrap CMAKE_CXX_FLAGS into -Xcompiler
+            # for nvcc, so the flag must be injected directly via CMAKE_CUDA_FLAGS.
+            # VCPKG_CXX_FLAGS (below) covers regular CXX-only translation units.
+            "-DCMAKE_CUDA_FLAGS=-Xcompiler=/Zc:preprocessor")
     endif()
     set(OPENMP_HINTS)  # no libomp needed for the device build
 elseif("rocm" IN_LIST FEATURES)

@@ -147,7 +147,28 @@ elseif(OPENSWMM_GPU_BACKEND STREQUAL "cuda")
         if(OPENSWMM_GPU_CUDA_ARCHITECTURES)
             set(CMAKE_CUDA_ARCHITECTURES ${OPENSWMM_GPU_CUDA_ARCHITECTURES})
         endif()
+        # Compile with the CUDA release Kokkos was built with: relocatable device
+        # code from two releases does not device-link. Unless CMAKE_CUDA_COMPILER or
+        # CUDACXX names an nvcc, take that release's from its default install folder,
+        # so a machine with several toolkits side by side picks the right one.
+        string(REGEX MATCH "^[0-9]+\\.[0-9]+" _kokkos_cuda_release "${Kokkos_CXX_COMPILER_VERSION}")
+        if(_kokkos_cuda_release AND NOT CMAKE_CUDA_COMPILER AND "$ENV{CUDACXX}" STREQUAL "")
+            set(_kokkos_nvcc
+                "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v${_kokkos_cuda_release}/bin/nvcc.exe")
+            if(EXISTS "${_kokkos_nvcc}")
+                set(CMAKE_CUDA_COMPILER "${_kokkos_nvcc}")
+            endif()
+        endif()
         enable_language(CUDA)
+        string(REGEX MATCH "^[0-9]+\\.[0-9]+" _plugin_cuda_release "${CMAKE_CUDA_COMPILER_VERSION}")
+        if(_kokkos_cuda_release AND NOT _plugin_cuda_release VERSION_EQUAL _kokkos_cuda_release)
+            message(FATAL_ERROR
+                "Kokkos was built with CUDA ${_kokkos_cuda_release}, but the GPU plugin would be "
+                "compiled with CUDA ${_plugin_cuda_release} (${CMAKE_CUDA_COMPILER}). Relocatable "
+                "device code from two CUDA releases does not link. Point CMAKE_CUDA_COMPILER at "
+                "CUDA ${_kokkos_cuda_release}'s nvcc, or rebuild Kokkos with CUDA_PATH set to the "
+                "toolkit you want (vcpkg does not rebuild it when only the toolkit changes).")
+        endif()
         # Propagate the C++20 standard to nvcc; nvcc does not inherit CXX_STANDARD.
         set(CMAKE_CUDA_STANDARD 20)
         set(CMAKE_CUDA_STANDARD_REQUIRED ON)
