@@ -60,7 +60,14 @@ jobs:
         if: matrix.language == 'c-cpp'
         working-directory: ${{ env.VCPKG_ROOT }}
         run: |
-          ./bootstrap-vcpkg.sh
+          # The tool download can fail transiently (HTTP 618 from GitHub release
+          # assets, 2026-12-01): retry the bootstrap.
+          for attempt in 1 2 3; do
+            ./bootstrap-vcpkg.sh && [ -f vcpkg ] && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "attempt $attempt of 3 failed: bootstrap-vcpkg" >&2
+            sleep 20
+          done
           chmod +x vcpkg
 
       - name: Export GitHub Actions cache variables
