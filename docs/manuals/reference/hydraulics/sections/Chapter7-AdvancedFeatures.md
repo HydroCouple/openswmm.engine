@@ -1116,11 +1116,15 @@ involved can be summarized as follows:
     lateral inflow seen by the downstream node of the inlet's street
     conduit.
 
-3.  Add any current overflow (i.e., flooding) that an inlet's sewer node
-    experiences onto the lateral inflow for the inlet's street node
-    instead of having it leave the system as it normally would. This
+3.  Under kinematic wave and steady flow routing, add any current
+    overflow (i.e., flooding) that an inlet's sewer node experiences onto
+    the lateral inflow for the inlet's street node instead of having it
+    leave the system as it normally would, split among the inlets that
+    drain into that node by open area (by number for custom inlets). This
     allows for a two-way flow exchange between the street and sewer once
-    the water level in the sewer node reaches the ground elevation.
+    the water level in the sewer node reaches the ground elevation. Under
+    dynamic wave routing the sewer node does not flood; the exchange
+    follows the head difference across the inlet instead (Section 7.6.6).
 
 4.  Apply the usual flow routing step normally taken by SWMM's routing
     methods.
@@ -1541,7 +1545,44 @@ length of the opening is the total length of all four sides and the open
 area is the height of the opening times the total length of all four
 sides.
 
-### 7.6.6 Additional Considerations
+### 7.6.6 Submerged Inlets
+
+Under dynamic wave routing an inlet's sewer node can rise to the street
+and above it. SWMM 5 held such a node at its rim, booked the excess as
+flooding and returned the flooding to the street (Step 3 above), so the
+sewer head could never rise above the street and the exchange through
+the inlet ignored it. Following L. Rossman's revision of the EPA SWMM
+inlet code (2023, never released), a node that receives captured flow
+now neither surcharges nor floods, and the inlet passes water according
+to the head difference across it. With \f$H_s\f$ the head at the
+street node, \f$H_c\f$ the head at the capture node and \f$Z_s\f$ the
+street node's invert, the effective depth over the inlet is
+
+\f[d = \begin{cases} H_s - \max(H_c, Z_s) & H_c < H_s \\ H_s - H_c & H_c \ge H_s \end{cases}\f]
+
+which is the street's flow depth until the sewer head passes the street
+invert, and negative once it exceeds the street's head.
+
+- An on-sag inlet captures the on-sag flow of Section 7.6.4 for a depth
+  \f$|d|\f$, with the sign of \f$d\f$: a negative capture is backflow
+  from the sewer node onto the street.
+- An on-grade inlet whose sewer head has reached the street invert
+  captures the smaller of its on-grade capture (Section 7.6.3) and its
+  on-sag capture for \f$d\f$ while the street is still the higher of the
+  two, and its (negative) on-sag capture for \f$d\f$ once it is not.
+- A custom inlet with a diversion curve captures nothing once its sewer
+  head reaches the street invert; one with a rating curve looks up
+  \f$|d|\f$ and takes the sign of \f$d\f$.
+
+Backflow leaves the capture node's lateral inflow and joins the street
+node's. On the street of the original report (USEPA SWMM issue 139, two
+on-sag curb inlets over sewer nodes whose rims sit at the street
+flowline), run with EXTRAN surcharging, the upper sewer node now peaks
+5.19 ft deep, 1.25 ft above its rim, where the reporter's model of the
+same openings as side orifices peaks at 5.18 ft; SWMM 5 held it at its
+3.94 ft rim and flooded it. Nothing leaves the model as flooding.
+
+### 7.6.7 Additional Considerations
 
 
 

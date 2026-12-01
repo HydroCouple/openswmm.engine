@@ -1385,6 +1385,8 @@ add_gtest_unit(test_engine_dw_slot_area_monotonic test_dw_slot_area_monotonic.cp
 add_gtest_unit(test_engine_dw_slot_rapid_fill test_dw_slot_rapid_fill.cpp)
 # A capture node's overflow returns through its own inlets, as in EPA SWMM 5.2.4 (#32).
 add_gtest_unit(test_engine_inlet_backflow_ratio test_inlet_backflow_ratio.cpp)
+# A street inlet's sewer node rises above the street under dynamic wave (#32, EPA dae725b1).
+add_gtest_unit(test_engine_inlet_submergence test_inlet_submergence.cpp)
 # Analytic scheme gates: exact lake-at-rest over a slope break AND while
 # pressurized, Ritter (dry) and Stoker (wet) dam break vs. the closed-form
 # solutions incl. shock SPEED, and mass conservation to machine precision over

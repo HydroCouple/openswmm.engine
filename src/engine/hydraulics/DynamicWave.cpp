@@ -4400,6 +4400,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
     const bool is_coupled = (ui < ctx.coupled_node.size() && ctx.coupled_node[ui]);
     bool can_pond = (ctx.options.allow_ponding || is_coupled) && (t.ponded_area > 0.0);
     bool is_ponded = (can_pond && y_last > full_depth);
+    const bool is_capture = ui < ctx.inlet_capture_node.size() && ctx.inlet_capture_node[ui] != 0;
 
     nodes.overflow[ui] = 0.0;
     double surf_area = xnode_.new_surf_area[ui];
@@ -4462,7 +4463,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
             depth = std::max(0.0, target) / nodes.storage_area[ui];
             if (can_pond && target > capacity)
                 depth = full_depth + (target - capacity) / t.ponded_area;
-            else if (!can_pond && target > capacity)
+            else if (!can_pond && target > capacity && !is_capture)
                 depth = full_depth + t.sur_depth;
         } else {
             depth = y_last + (target - current) / denom;
@@ -4494,6 +4495,9 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
                                         std::abs(target - current) /
                                             std::min(nodes.storage_area[ui], t.ponded_area) +
                                         1.0);
+                else if (is_capture)
+                    high = std::max(
+                        high, y_last + std::abs(target - current) / nodes.storage_area[ui] + 1.0);
                 depth = std::clamp(depth, low, high);
                 for (int trial = 0; trial < 40; ++trial) {
                     double volume = node::getVolume(nodes, node_idx, depth);
@@ -4509,12 +4513,13 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
                         low = depth;
                     depth = .5 * (low + high);
                 }
-                if (!can_pond && depth > full_depth + t.sur_depth - 1.e-8)
+                if (!can_pond && !is_capture && depth > full_depth + t.sur_depth - 1.e-8)
                     depth = full_depth + t.sur_depth;
             }
         }
         depth = std::max(0.0, depth);
-        const double max_depth = full_depth + (can_pond ? 0.0 : t.sur_depth);
+        const double max_depth = is_capture ? std::numeric_limits<double>::infinity()
+                                            : full_depth + (can_pond ? 0.0 : t.sur_depth);
         if (!can_pond && depth >= max_depth) {
             depth = max_depth;
             nodes.overflow[ui] = std::max(0.0, target - capacity) / dt;
@@ -4527,7 +4532,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
         }
         nodes.depth[ui] = depth;
         nodes.head[ui] = t.invert_elev + depth;
-        xnode_.is_surcharged[ui] = !can_pond && depth > full_depth ? 1 : 0;
+        xnode_.is_surcharged[ui] = !can_pond && !is_capture && depth > full_depth ? 1 : 0;
         xnode_.old_surf_area[ui] = surf_area;
         xnode_.dYdT[ui] = std::abs(depth - y_old) / dt;
         return;
@@ -4594,6 +4599,10 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
         surcharge_method == SurchargeMethod::DYNAMIC_SLOT ||
         surcharge_method == SurchargeMethod::TPA) {
         if (is_ponded) {
+            is_surcharged = false;
+        } else if (is_capture) {
+            // PARITY dynwave.c setNodeDepth (#32): a street inlet's capture
+            // node does not surcharge.
             is_surcharged = false;
         } else if (is_storage) {
             is_surcharged = (t.sur_depth > 0.0 && y_last > full_depth);
@@ -4889,6 +4898,10 @@ double DWSolver::floodLimitDepth(const SimulationContext& ctx, std::size_t ui) c
     const NodeTile& t = node_tile_[ui];
     const bool is_inlet_node = (ui < ctx.nodes.is_inlet.size() && ctx.nodes.is_inlet[ui] != 0);
     if (t.is_virtual != 0 && !is_inlet_node)
+        return std::numeric_limits<double>::infinity();
+    // PARITY dynwave.c setNodeDepth (#32): a street inlet's capture node never
+    // floods; its water returns to the street through the inlet.
+    if (ui < ctx.inlet_capture_node.size() && ctx.inlet_capture_node[ui] != 0)
         return std::numeric_limits<double>::infinity();
 
     const bool is_coupled = (ui < ctx.coupled_node.size() && ctx.coupled_node[ui]);

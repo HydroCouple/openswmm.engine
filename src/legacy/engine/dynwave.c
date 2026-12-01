@@ -918,7 +918,7 @@ void setNodeDepth(int i, double dt) {
             yNew = MAX(0.0, target) / Node[i].storageArea;
             if (canPond && target > capacity)
                 yNew = Node[i].fullDepth + (target - capacity) / Node[i].pondedArea;
-            else if (!canPond && target > capacity)
+            else if (!canPond && target > capacity && Node[i].inlet != CAPTURE)
                 yNew = Node[i].fullDepth + Node[i].surDepth;
         } else {
             yNew = yLast + (target - current) / denom;
@@ -935,6 +935,8 @@ void setNodeDepth(int i, double dt) {
                                    fabs(target - current) /
                                        MIN(Node[i].storageArea, Node[i].pondedArea) +
                                    1.0);
+                else if (Node[i].inlet == CAPTURE)
+                    high = MAX(high, yLast + fabs(target - current) / Node[i].storageArea + 1.0);
                 yNew = MIN(high, MAX(low, yNew));
                 for (trial = 0; trial < 40; ++trial) {
                     double volume = node_getVolume(i, yNew);
@@ -951,12 +953,15 @@ void setNodeDepth(int i, double dt) {
                         low = yNew;
                     yNew = .5 * (low + high);
                 }
-                if (!canPond && yNew > Node[i].fullDepth + Node[i].surDepth - 1.e-8)
+                if (!canPond && Node[i].inlet != CAPTURE &&
+                    yNew > Node[i].fullDepth + Node[i].surDepth - 1.e-8)
                     yNew = Node[i].fullDepth + Node[i].surDepth;
             }
         }
         yNew = MAX(0.0, yNew);
         yMax = Node[i].fullDepth + (canPond ? 0.0 : Node[i].surDepth);
+        if (Node[i].inlet == CAPTURE)
+            yMax += BIG;
         if (!canPond && yNew >= yMax) {
             yNew = yMax;
             Node[i].overflow = MAX(0.0, target - capacity) / dt;
@@ -976,6 +981,10 @@ void setNodeDepth(int i, double dt) {
     if (SurchargeMethod == EXTRAN) {
         // --- ponded nodes don't surcharge
         if (isPonded)
+            isSurcharged = FALSE;
+
+        // --- street inlet capture nodes don't surcharge
+        else if (Node[i].inlet == CAPTURE)
             isSurcharged = FALSE;
 
         // --- closed storage units that are full are in surcharge
@@ -1045,9 +1054,12 @@ void setNodeDepth(int i, double dt) {
     if (yNew < 0)
         yNew = 0.0;
 
-    // --- determine max. non-flooded depth
+    // --- determine max. non-flooded depth (a street inlet's capture node
+    //     never floods: its water returns to the street through the inlet)
     yMax = Node[i].fullDepth;
-    if (canPond == FALSE)
+    if (Node[i].inlet == CAPTURE)
+        yMax += BIG;
+    else if (canPond == FALSE)
         yMax += Node[i].surDepth;
 
     // --- find flooded depth & volume

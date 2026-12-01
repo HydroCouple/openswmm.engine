@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * @file test_inlet_submergence.cpp
+ * @brief A street inlet's sewer node rises above the street under dynamic wave (issue #32).
+ *
+ * The reporter's InletTest of USEPA #139 (under EXTRAN): two on-sag curb inlets drain to sewer
+ * nodes P2 and P4 whose rims sit at the street flowline. As in EPA SWMM's inlet_improvement
+ * (dae725b1), a capture node neither surcharges nor floods under dynamic wave and its inlet passes
+ * water by the street-to-sewer head difference, back onto the street once the sewer is higher. P2
+ * therefore rises above its 3.94 ft rim (about 5.2 ft) and the model floods nothing; before, P2 was
+ * held at the rim and flooded. openswmm-legacy runs the same deck in this process: both engines
+ * take the same steps and reach the same P2 depths. The working directory is
+ * tests/unit/engine/data.
+ */
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/engine/openswmm_nodes.h>
+#include <openswmm/legacy/engine/openswmm_solver.h>
+
+namespace {
+
+const char* kDeck = "inlet_submergence/inlet_test_extran.inp";
+
+std::string readFile(const std::string& path) {
+    std::ifstream in(path);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+/// First number of the "Flooding Loss" row of the Flow Routing Continuity block.
+double floodingLoss(const std::string& rpt) {
+    const auto at = rpt.find("Flow Routing Continuity");
+    const auto row = rpt.find("Flooding Loss", at);
+    if (at == std::string::npos || row == std::string::npos)
+        return std::nan("");
+    std::istringstream line(rpt.substr(rpt.find_first_of("0123456789-", row + 14)));
+    double v = std::nan("");
+    line >> v;
+    return v;
+}
+
+/// P2 depth (ft) after every routing step of OpenSWMM 6.0; `err` gets the report continuity.
+std::vector<double> currentP2(double& err) {
+    std::vector<double> y;
+    SWMM_Engine e = swmm_engine_create();
+    EXPECT_EQ(swmm_engine_open(e, kDeck, "inlet_submergence/_is32_v6.rpt",
+                               "inlet_submergence/_is32_v6.out", nullptr),
+              SWMM_OK);
+    EXPECT_EQ(swmm_engine_initialize(e), SWMM_OK);
+    EXPECT_EQ(swmm_engine_start(e, 1), SWMM_OK);
+    const int p2 = swmm_node_index(e, "P2");
+    double t = 0.0;
+    while (swmm_engine_step(e, &t) == SWMM_OK && t > 0.0) {
+        double d = 0.0;
+        swmm_node_get_depth(e, p2, &d);
+        y.push_back(d);
+    }
+    EXPECT_EQ(swmm_engine_end(e), SWMM_OK);
+    err = 1.0;
+    EXPECT_EQ(swmm_get_routing_report_continuity_error(e, &err), SWMM_OK);
+    EXPECT_EQ(swmm_engine_report(e), SWMM_OK);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    return y;
+}
+
+/// P2 depth (ft) after every routing step of openswmm-legacy.
+std::vector<double> legacyP2() {
+    std::vector<double> y;
+    EXPECT_EQ(swmm_open(kDeck, "inlet_submergence/_is32_legacy.rpt",
+                        "inlet_submergence/_is32_legacy.out"),
+              0);
+    EXPECT_EQ(swmm_start(1), 0);
+    const int p2 = swmm_getIndex(swmm_NODE, "P2");
+    double t = 0.0;
+    while (swmm_step(&t) == 0 && t > 0.0)
+        y.push_back(swmm_getValue(swmm_NODE_DEPTH, p2));
+    swmm_end();
+    swmm_report();
+    swmm_close();
+    return y;
+}
+
+} // namespace
+
+TEST(InletSubmergence, CaptureNodeRisesAboveTheStreetWithoutFlooding) {
+    double err = 1.0;
+    const std::vector<double> y = currentP2(err);
+    ASSERT_FALSE(y.empty());
+    const double peak = *std::max_element(y.begin(), y.end());
+    EXPECT_GT(peak, 4.5) << "P2 peaked at " << peak << " ft; its rim is 3.94 ft";
+    EXPECT_EQ(floodingLoss(readFile("inlet_submergence/_is32_v6.rpt")), 0.0);
+    EXPECT_LT(std::fabs(err), 0.015) << "routing continuity error " << 100.0 * err << " %";
+}
+
+TEST(InletSubmergence, BothEnginesReachTheSameSewerHeads) {
+    double err = 1.0;
+    const std::vector<double> current = currentP2(err);
+    const std::vector<double> legacy = legacyP2();
+    // swmm_engine_step reports the final step's end; legacy swmm_step reports 0 there.
+    ASSERT_EQ(current.size(), legacy.size() + 1) << "routing step counts differ";
+    for (std::size_t k = 0; k < legacy.size(); ++k)
+        ASSERT_NEAR(current[k], legacy[k], 1.e-9) << "P2 depth after step " << k + 1;
+}

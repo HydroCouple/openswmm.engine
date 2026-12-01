@@ -1200,6 +1200,16 @@ struct SimulationContext {
     std::vector<std::uint8_t> coupled_node;
 
     /**
+     * @brief Per-node flag: 1 if the node is the capture (sewer) node of a street inlet, else 0.
+     * @details Populated by inlet::InletSolver::init from the inlet usages (legacy
+     *          `Node[].inlet == CAPTURE`); empty when the model has no inlets. A capture node
+     *          under dynamic wave or finite-volume routing neither surcharges nor floods: its
+     *          water returns to the street through the inlet as backflow once its head exceeds
+     *          the street's (issue #32, EPA SWMM inlet_improvement dae725b1).
+     */
+    std::vector<std::uint8_t> inlet_capture_node;
+
+    /**
      * @brief Above-rim pond of each 2D-coupled junction under dynamic wave
      *        (2D_OPTIONS COUPLING_POND_MODE / COUPLING_RIM_BAND).
      * @details Set by SurfaceRouter2D::initialize; EMPTY reproduces the legacy

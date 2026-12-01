@@ -674,10 +674,12 @@ void InletSolver::init(SimulationContext& ctx) {
     auto& usages = ctx.inlet_usages;
     const int n = usages.count();
     soa_.resize(n);
+    ctx.inlet_capture_node.clear();
     if (n == 0)
         return;
 
     const int nn = ctx.n_nodes();
+    ctx.inlet_capture_node.assign(static_cast<std::size_t>(nn), std::uint8_t{0});
     const int nl = ctx.n_links();
     node_inlet_flow_.assign(static_cast<std::size_t>(nn), 0.0);
     node_inflow_.assign(static_cast<std::size_t>(nn), 0.0);
@@ -716,8 +718,10 @@ void InletSolver::init(SimulationContext& ctx) {
         soa_.host_node[ui] = nh;
         soa_.node_idx[ui] = usages.node_index[ui];
         // legacy inlet.c:512 `Node[inlet->nodeIndex].inlet = CAPTURE`
-        if (soa_.node_idx[ui] >= 0 && soa_.node_idx[ui] < nn)
+        if (soa_.node_idx[ui] >= 0 && soa_.node_idx[ui] < nn) {
             is_capture_node_[static_cast<std::size_t>(soa_.node_idx[ui])] = 1;
+            ctx.inlet_capture_node[static_cast<std::size_t>(soa_.node_idx[ui])] = 1;
+        }
         soa_.num_inlets[ui] = usages.num_inlets[ui];
         soa_.clog_factor[ui] = 1.0 - usages.pct_clogged[ui] / 100.0;
         soa_.flow_limit[ui] = usages.flow_limit[ui] * inv_flow;
@@ -1039,39 +1043,90 @@ void InletSolver::computeAll(SimulationContext& ctx, double dt,
         }
         Geom g = geomOf(ctx, ii, xsp);
 
+        // PARITY inlet.c getDepthAboveInlet (#32, EPA dae725b1): under dynamic
+        // wave the inlet passes water by the head difference between the street
+        // (bypass) node and the sewer (capture) node once the sewer HGL reaches
+        // the street invert; a negative depth drives water back onto the street.
+        const double z_street = nodes.invert_elev[static_cast<std::size_t>(host)];
+        const double h1 = z_street + depth;
+        const double h2 = nodes.invert_elev[static_cast<std::size_t>(capture)] +
+                          nodes.depth[static_cast<std::size_t>(capture)];
+        const double d_eff = (h2 < h1) ? h1 - std::max(h2, z_street) : h1 - h2;
+        const bool submerged = is_dw && h2 >= z_street;
+        // inlet.c getOnSagCapturedFlow: on-sag capture of |d|, signed like d.
+        auto onSag = [&](double dd) {
+            double qs = getOnSagCapturedFlow(d, u, g, dd, nsides_prev_);
+            if (u.num_inlets != 0)
+                nsides_prev_ = g.nsides;
+            return (dd < 0.0) ? -qs : qs;
+        };
+        // inlet.c getOnGradeCapturedFlow (getConduitGeometry runs past both
+        // early returns, inlet.c:1290).
+        auto onGrade = [&]() {
+            const double qg = getOnGradeCapturedFlow(d, u, g, q, depth);
+            if (u.num_inlets != 0 && q >= MIN_RUNOFF_FLOW)
+                nsides_prev_ = g.nsides;
+            return qg;
+        };
+
         double qc = 0.0;
         if (d.type == static_cast<int>(InletType::CUSTOM)) {
             const int ci = soa_.curve_index[ui];
-            if (ci >= 0 && ci < static_cast<int>(ctx.tables.tables.size()))
-                qc = getCustomCapturedFlow(u, g, ctx.tables.tables[static_cast<std::size_t>(ci)],
-                                           soa_.curve_kind[ui], q, depth, ucf_flow, ucf_len);
+            const bool rating = soa_.curve_kind[ui] == static_cast<int>(CurveKind::RATING);
+            if (ci >= 0 && ci < static_cast<int>(ctx.tables.tables.size())) {
+                const Table& curve = ctx.tables.tables[static_cast<std::size_t>(ci)];
+                if (is_dw && rating) {
+                    qc = getCustomCapturedFlow(u, g, curve, soa_.curve_kind[ui], q,
+                                               std::fabs(d_eff), ucf_flow, ucf_len);
+                    if (d_eff < 0.0)
+                        qc = -qc;
+                } else if (!(submerged && !rating)) {
+                    // a diversion curve captures nothing once the inlet is submerged
+                    qc = getCustomCapturedFlow(u, g, curve, soa_.curve_kind[ui], q, depth, ucf_flow,
+                                               ucf_len);
+                }
+            }
         } else if (soa_.is_sag[ui] == 0) {
-            qc = getOnGradeCapturedFlow(d, u, g, q, depth);
-            // getConduitGeometry runs past both early returns (inlet.c:1290).
-            if (u.num_inlets != 0 && q >= MIN_RUNOFF_FLOW)
-                nsides_prev_ = g.nsides;
+            if (submerged) {
+                // inlet.c getOnGradeSubmergedCapturedFlow
+                if (h2 < h1) {
+                    const double q1 = onSag(d_eff);
+                    const double q2 = onGrade();
+                    qc = std::min(q1, q2);
+                } else {
+                    qc = onSag(d_eff);
+                }
+            } else {
+                qc = onGrade();
+            }
         } else {
             // On-sag capture is depth-driven; the approach flow only caps it
             // (second pass). Under non-DW routing legacy feeds the node's
             // accumulated inflow instead of the link flow.
-            qc = getOnSagCapturedFlow(d, u, g, depth, nsides_prev_);
-            if (u.num_inlets != 0)
-                nsides_prev_ = g.nsides;
+            qc = onSag(is_dw ? d_eff : depth);
         }
         if (std::fabs(qc) < INLET_FUDGE)
             qc = 0.0;
-        soa_.flow_capture[ui] = qc;
         node_inlet_flow_[static_cast<std::size_t>(host)] += qc;
 
-        // --- capture node's overflow becomes the inlet's backflow, unless the
-        // node kept it (a pondable node on the native FV solver holds it as
-        // pond water: returning it to the street as well created it)
-        double qbf =
-            (overflow_kept && overflow_kept(capture))
-                ? 0.0
-                : nodes.overflow[static_cast<std::size_t>(capture)] * soa_.backflow_ratio[ui];
-        if (std::fabs(qbf) < INLET_FUDGE)
-            qbf = 0.0;
+        double qbf = 0.0;
+        if (is_dw) {
+            // A negative capture is backflow from the capture node to the street.
+            if (qc < 0.0) {
+                qbf = -qc;
+                qc = 0.0;
+            }
+        } else {
+            // --- capture node's overflow becomes the inlet's backflow, unless the
+            // node kept it (a pondable node on the native FV solver holds it as
+            // pond water: returning it to the street as well created it)
+            qbf = (overflow_kept && overflow_kept(capture))
+                      ? 0.0
+                      : nodes.overflow[static_cast<std::size_t>(capture)] * soa_.backflow_ratio[ui];
+            if (std::fabs(qbf) < INLET_FUDGE)
+                qbf = 0.0;
+        }
+        soa_.flow_capture[ui] = qc;
         soa_.backflow[ui] = qbf;
     }
 
@@ -1111,6 +1166,8 @@ void InletSolver::computeAll(SimulationContext& ctx, double dt,
         // node, add it to the capture node, return any backflow to the bypass.
         nodes.lat_flow[uh] -= (qcap - qbf);
         nodes.lat_flow[static_cast<std::size_t>(capture)] += qcap;
+        if (is_dw)
+            nodes.lat_flow[static_cast<std::size_t>(capture)] -= qbf;
 
         // Volume statistics (Gap #68) — cumulative over the whole run.
         const double qnet = qcap - qbf;

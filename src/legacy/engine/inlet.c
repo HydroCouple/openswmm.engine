@@ -251,6 +251,8 @@ static void findOnSagCurbFlows(int inletIndex, double depth, double openingLengt
 static double getCurbOrificeFlow(double flowDepth, double openingHeight, double openingLength,
                                  int throatAngle);
 static double getOnSagSlottedFlow(int inletIndex, double depth);
+static double getDepthAboveInlet(TInlet* inlet, double depth);
+static double getOnGradeSubmergedCapturedFlow(TInlet* inlet, double flow, int j, int m);
 
 //=============================================================================
 
@@ -544,7 +546,7 @@ void inlet_validate() {
  */
 void inlet_findCapturedFlows(double tStep) {
     int i, j, m, placement;
-    double q;
+    double q, qc;
     TInlet* inlet;
 
     // --- For non-DW routing find conduit flow into each node
@@ -572,30 +574,47 @@ void inlet_findCapturedFlows(double tStep) {
         // --- find flow captured by a Custom inlet
         if (InletDesigns[inlet->designIndex].type == CUSTOM_INLET) {
             q = fabs(Link[i].newFlow);
-            inlet->flowCapture = getCustomCapturedFlow(inlet, q, Node[j].newDepth);
+            qc = getCustomCapturedFlow(inlet, q, Node[j].newDepth);
         }
 
         // --- find flow captured by on-grade inlet
         else if (placement == ON_GRADE) {
             q = fabs(Link[i].newFlow);
-            inlet->flowCapture = getOnGradeCapturedFlow(inlet, q, Node[j].newDepth);
+            // --- special case for submerged inlet under DW flow routing
+            if (RouteModel == DW && Node[m].invertElev + Node[m].newDepth >= Node[j].invertElev)
+                qc = getOnGradeSubmergedCapturedFlow(inlet, q, j, m);
+            else
+                qc = getOnGradeCapturedFlow(inlet, q, Node[j].newDepth);
         }
 
         // --- find flow captured by on-sag inlet
         else {
             q = Node[j].inflow;
-            inlet->flowCapture = getOnSagCapturedFlow(inlet, q, Node[j].newDepth);
+            qc = getOnSagCapturedFlow(inlet, q, Node[j].newDepth);
         }
-        if (fabs(inlet->flowCapture) < FUDGE)
-            inlet->flowCapture = 0.0;
+        if (fabs(qc) < FUDGE)
+            qc = 0.0;
 
         // --- add to total flow captured by inlet's node
-        InletFlow[j] += inlet->flowCapture;
+        InletFlow[j] += qc;
 
-        // --- capture node's overflow becomes inlet's backflow
-        inlet->backflow = Node[m].overflow * inlet->backflowRatio;
-        if (fabs(inlet->backflow) < FUDGE)
+        // --- under DW flow routing, a negative qc is backflow from the
+        //     capture node to the bypass node
+        if (RouteModel == DW) {
             inlet->backflow = 0.0;
+            inlet->flowCapture = 0.0;
+            if (qc < 0.0)
+                inlet->backflow = -qc;
+            else
+                inlet->flowCapture = qc;
+        }
+        // --- otherwise the capture node's overflow becomes the inlet's backflow
+        else {
+            inlet->flowCapture = qc;
+            inlet->backflow = Node[m].overflow * inlet->backflowRatio;
+            if (fabs(inlet->backflow) < FUDGE)
+                inlet->backflow = 0.0;
+        }
     }
 
     // --- make second pass through each inlet
@@ -620,6 +639,8 @@ void inlet_findCapturedFlows(double tStep) {
         //     node, and add any backflow to bypass node)
         Node[j].newLatFlow -= (inlet->flowCapture - inlet->backflow);
         Node[m].newLatFlow += inlet->flowCapture;
+        if (RouteModel == DW)
+            Node[m].newLatFlow -= inlet->backflow;
 
         // --- update inlet's performance if reporting has begun
         if (getDateTime(NewRoutingTime) > ReportStart)
@@ -1547,6 +1568,9 @@ double getOnSagCapturedFlow(TInlet* inlet, double q, double d) {
     if (inlet->flowLimit > 0.0)
         qMax = inlet->flowLimit;
 
+    // --- get effective water depth above inlet
+    d = getDepthAboveInlet(inlet, d);
+
     // --- find nominal flow captured by inlet
     qCaptured = getOnSagInletCapture(designIndex, fabs(d));
 
@@ -1554,6 +1578,8 @@ double getOnSagCapturedFlow(TInlet* inlet, double q, double d) {
     qCaptured *= inlet->clogFactor;
     qCaptured = MIN(qCaptured, qMax);
     qCaptured *= (double)totalInlets;
+    if (d < 0.0)
+        qCaptured = -qCaptured;
     return qCaptured;
 }
 
@@ -1895,6 +1921,15 @@ double getCustomCapturedFlow(TInlet* inlet, double q, double d) {
     if (c >= 0) {
         // --- curve is captured flow v. approach flow
         if (Curve[c].curveType == DIVERSION_CURVE) {
+            // --- under DW flow routing, assume no capture when the inlet
+            //     becomes submerged
+            if (RouteModel == DW) {
+                int m1 = Link[inlet->linkIndex].node2;
+                int m2 = inlet->nodeIndex;
+                if (Node[m2].invertElev + Node[m2].newDepth >= Node[m1].invertElev)
+                    return 0.0;
+            }
+
             // --- add up incrmental capture of each replicate inlet
             for (j = 1; j <= inlet->numInlets; j++) {
                 qIncrement = inlet->clogFactor * table_lookupEx(&Curve[c], qBypassed * UCF(FLOW)) /
@@ -1910,10 +1945,76 @@ double getCustomCapturedFlow(TInlet* inlet, double q, double d) {
 
         // --- curve is captured flow v. downstream node depth
         else if (Curve[c].curveType == RATING_CURVE) {
+            d = getDepthAboveInlet(inlet, d);
             qCaptured = inlet->numInlets * inlet->clogFactor *
-                        table_lookupEx(&Curve[c], d * UCF(LENGTH)) / UCF(FLOW);
+                        table_lookupEx(&Curve[c], fabs(d) * UCF(LENGTH)) / UCF(FLOW);
+            if (d < 0.0)
+                qCaptured = -qCaptured;
         }
         qCaptured *= sides;
     }
     return qCaptured;
+}
+
+//=============================================================================
+
+/**
+ * @brief Finds the net water depth across an inlet that accounts for its capture node's HGL.
+ *
+ * @details Under DW routing, with h1 the street (bypass) node's HGL and h2 the sewer (capture)
+ * node's: h1 - max(h2, street invert) while the sewer is below the street water surface, else
+ * h1 - h2 (negative: the sewer drives water back onto the street). Other routing models return d.
+ *
+ * @param inlet An inlet object placed in a conduit link.
+ * @param[in] d Water depth at the conduit's bypass node (ft).
+ * @return Effective water depth above the inlet (ft); negative when the sewer HGL is higher.
+ */
+double getDepthAboveInlet(TInlet* inlet, double d) {
+    if (RouteModel == DW) {
+        // --- street & sewer node indexes
+        int i = inlet->linkIndex;
+        int j = Link[i].node2;
+        int m = inlet->nodeIndex;
+
+        // --- street & sewer node HGLs
+        double h1 = Node[j].invertElev + d;
+        double h2 = Node[m].invertElev + Node[m].newDepth;
+
+        // --- effective water depth above inlet
+        if (h2 < h1)
+            d = h1 - MAX(h2, Node[j].invertElev);
+        else
+            d = h1 - h2;
+    }
+    return d;
+}
+
+//=============================================================================
+
+/**
+ * @brief Finds the flow captured by an on-grade inlet once its sewer node's HGL reaches the street.
+ *
+ * @details While the street water surface is still above the sewer HGL the inlet captures the
+ * smaller of its on-sag (head-difference) and on-grade (gutter-flow) capture; otherwise its on-sag
+ * capture, which is negative (backflow onto the street).
+ *
+ * @param inlet An inlet object placed in a conduit link.
+ * @param[in] q Flow in the link prior to any inlet capture (cfs).
+ * @param[in] j Index of the inlet's street bypass node.
+ * @param[in] m Index of the inlet's sewer capture node.
+ * @return Captured flow rate (cfs); negative for backflow.
+ */
+double getOnGradeSubmergedCapturedFlow(TInlet* inlet, double q, int j, int m) {
+    double h1 = Node[j].invertElev + Node[j].newDepth; // street node HGL
+    double h2 = Node[m].invertElev + Node[m].newDepth; // sewer node HGL
+
+    // --- street can still send captured flow to sewer
+    if (h2 < h1) {
+        double q1 = getOnSagCapturedFlow(inlet, q, Node[j].newDepth);
+        double q2 = getOnGradeCapturedFlow(inlet, q, Node[j].newDepth);
+        return MIN(q1, q2);
+    }
+
+    // --- sewer sends backflow onto street
+    return getOnSagCapturedFlow(inlet, q, Node[j].newDepth);
 }

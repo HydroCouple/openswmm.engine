@@ -23,6 +23,18 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change under dynamic wave for every street inlet whose sewer node reaches street level.** As in
+  L. Rossman's `inlet_improvement` revision of EPA SWMM (dae725b1, 2023, never released), a node that receives
+  captured flow no longer surcharges or floods, and its inlet passes water by the head difference between the street
+  and the sewer: an on-sag inlet captures for the effective depth H_street - max(H_sewer, Z_street) and returns water
+  to the street once the sewer is higher; an on-grade inlet over a sewer at street level captures the smaller of its
+  on-grade and on-sag capture; a custom diversion-curve inlet captures nothing once submerged. SWMM 5 held such a
+  node at its rim, flooded it and returned the flooding, so the sewer could never rise above the street. On the
+  reporter's InletTest of USEPA #139 under EXTRAN the upper sewer node peaks at 5.19 ft (5.2.4: held at its 3.94 ft
+  rim; the reporter's orifice model: 5.18 ft), nothing floods, and routing continuity is 0.75 % (dae725b1: 0.751 %)
+  and quality continuity -1.27 % (5.2.4: 28.5 %). Kinematic wave and steady flow keep SWMM 5's overflow rule.
+  openswmm-legacy 5.3.0 and OpenSWMM 6.0 alike. Gates `InletSubmergence.*` and
+  `test_legacy_solver_inlet_submergence`. (#32)
 - **Results change for every model with street inlets on two or more capture nodes whose capture nodes flood.**
   A capture node's overflow returns to the street through the inlets that drain into it, split by open area (or by
   count for custom inlets), as in EPA SWMM 5.2.4. openswmm-legacy's refactor had pooled every inlet of the model into

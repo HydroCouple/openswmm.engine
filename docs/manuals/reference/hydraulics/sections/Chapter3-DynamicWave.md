@@ -1195,9 +1195,10 @@ toward the node; at a sag both conduits contribute — using the street
 geometry and the design dimensions exactly as for a conduit-attribute
 inlet. The captured flow leaves the junction as a negative lateral
 inflow and enters the capture node as a positive one; the bypass
-continues down the street. When the capture node floods, its overflow
-returns to the street through the inlet as backflow, so the transfer runs
-in either direction. Placement `AUTOMATIC` resolves by slope: the node is
+continues down the street. The capture node neither surcharges nor
+floods: once its head reaches the street the inlet passes water by the
+head difference across it, back onto the street when the sewer is the
+higher (Section 7.6.6), so the transfer runs in either direction. Placement `AUTOMATIC` resolves by slope: the node is
 a sag when both conduits fall toward it, on-grade otherwise.
 
 **Continuity.** Unlike a plain virtual junction the node is *not*
