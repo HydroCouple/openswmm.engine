@@ -1136,6 +1136,7 @@ const char* const kStandardOptionKeys[] = {
     "RPT_CONTROLS",
     "RPT_AVERAGES",
     "RPT_LINK_STEPS",
+    "RPT_STATS_COUNT",
     "RPT_SUBCATCHMENTS",
     "RPT_NODES",
     "RPT_LINKS",
