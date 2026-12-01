@@ -373,34 +373,41 @@ template <class V> std::vector<double> hostValues(const V& v) {
 class WindowMessage {
     std::vector<char> arrays_;
     std::uint32_t n_ = 0;
-    void put(const void* p, std::size_t bytes) {
-        const auto* c = static_cast<const char*>(p);
-        arrays_.insert(arrays_.end(), c, c + bytes);
-    }
 
 public:
+    // Each array is sized once and its elements converted straight into place: inserting them
+    // four bytes at a time cost about 1 ms of each Bellinge window (P3.6, P3.10).
     template <class T> void array(std::string_view name, const std::vector<T>& values) {
         const std::uint32_t id = mw::window_array(name);
         const mw::ElementType type = mw::kWindowArrays[id].type;
         const mw::ArrayHeader h{id, type, values.size()};
-        put(&h, sizeof h);
-        for (const T x : values) {
-            if (type == mw::ElementType::f32) {
+        static_assert(sizeof(float) == 4 && sizeof(std::int32_t) == 4);
+        const std::size_t at = arrays_.size();
+        arrays_.resize(at + sizeof h + 4 * values.size());
+        char* p = arrays_.data() + at;
+        std::memcpy(p, &h, sizeof h);
+        p += sizeof h;
+        if (type == mw::ElementType::f32)
+            for (const T x : values) {
                 const float f = static_cast<float>(x);
-                put(&f, sizeof f);
-            } else {
-                const std::int32_t i = static_cast<std::int32_t>(x);
-                put(&i, sizeof i);
+                std::memcpy(p, &f, sizeof f);
+                p += sizeof f;
             }
-        }
+        else
+            for (const T x : values) {
+                const std::int32_t i = static_cast<std::int32_t>(x);
+                std::memcpy(p, &i, sizeof i);
+                p += sizeof i;
+            }
         ++n_;
     }
     std::vector<char> finish(mw::WindowOp op, const void* scalars, std::size_t bytes) const {
         const mw::WindowHeader h{op, mw::kSurfaceWindowVersion, n_, mw::WindowStatus::ok};
-        std::vector<char> out(sizeof h + bytes);
+        std::vector<char> out(sizeof h + bytes + arrays_.size());
         std::memcpy(out.data(), &h, sizeof h);
         std::memcpy(out.data() + sizeof h, scalars, bytes);
-        out.insert(out.end(), arrays_.begin(), arrays_.end());
+        if (!arrays_.empty())
+            std::memcpy(out.data() + sizeof h + bytes, arrays_.data(), arrays_.size());
         return out;
     }
 };
