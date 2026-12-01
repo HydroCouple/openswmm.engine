@@ -78,7 +78,20 @@ def main():
     parser.add_argument("--expect-refusal", metavar="TEXT",
                         help="the plugin must be refused with a notice containing TEXT, and the "
                              "run must match the CPU run exactly because it is the CPU marcher")
+    parser.add_argument("--backend", default="omp",
+                        help="plugin backend to compare with the CPU marcher (omp or cuda). Only "
+                             "omp is bit-identical to the CPU; for another backend the binary "
+                             "output and the 2D datasets are reported, not required identical")
     args = parser.parse_args()
+    exact = args.backend == "omp"
+    plugin = {"omp": "OpenMP"}.get(args.backend, args.backend.upper())
+
+    def require_identical(ok, message):
+        if ok:
+            return
+        if exact:
+            raise AssertionError(message)
+        print(f"not identical on {args.backend} (reported, not required): {message.splitlines()[0]}")
     deck = args.input.read_text()
     # LOCAL_INERTIAL is no longer the default closure, so the closure is always pinned.
     extra = "".join(line + "\n" for line in args.option)
@@ -137,7 +150,7 @@ def main():
         if reactions:
             (work / "model.rxn").write_text(reactions)
         report.unlink(missing_ok=True)
-        env = dict(os.environ, OPENSWMM_2D_BACKEND=backend,
+        env = dict(os.environ, OPENSWMM_2D_BACKEND="cpu" if backend == "cpu" else args.backend,
                    OPENSWMM_GPU_PLUGIN_PATH=str(args.plugin_dir.resolve()),
                    OMP_NUM_THREADS="1", OMP_PROC_BIND="false", OPENSWMM_2D_HEAD_RAMP="0")
         binary = work / "model.out"
@@ -151,7 +164,7 @@ def main():
         (work / "run.log").write_text(run.stdout)
         if run.returncode:
             raise AssertionError(f"{backend} exited {run.returncode}: {run.stdout[-4000:]}")
-        selected = "using GPU backend: omp" in run.stdout
+        selected = f"using GPU backend: {args.backend}" in run.stdout
         if backend == "omp" and args.expect_refusal:
             # A configuration outside the plugin's capabilities: it must be refused by name
             # before any plugin is selected. When the capability lands, this case becomes a
@@ -161,21 +174,22 @@ def main():
             if args.expect_refusal not in run.stdout:
                 raise AssertionError(f"refusal notice lacks {args.expect_refusal!r}")
         elif backend == "omp" and not selected:
-            raise AssertionError("OpenMP plugin was not selected; CPU fallback cannot pass")
+            raise AssertionError(f"{plugin} plugin was not selected; CPU fallback cannot pass")
         if backend == "omp" and args.expect_log and args.expect_log not in run.stdout:
-            raise AssertionError(f"OpenMP run log lacks {args.expect_log!r}")
+            raise AssertionError(f"{plugin} run log lacks {args.expect_log!r}")
         results[backend] = continuity(report)
         if args.quality:
             outputs[backend] = binary.read_bytes()
             tables[backend] = quality_tables(report)
     if args.quality:
-        if outputs["cpu"] != outputs["omp"]:
-            raise AssertionError("binary output differs between the CPU and OpenMP runs")
-        if tables["cpu"] != tables["omp"]:
-            raise AssertionError("quality continuity tables differ:\n" + "\n".join(tables["cpu"]) +
-                                 "\n--- OpenMP ---\n" + "\n".join(tables["omp"]))
-        print(f"binary output identical ({len(outputs['cpu'])} bytes); "
-              f"{len(tables['cpu'])} quality continuity table(s) identical")
+        require_identical(outputs["cpu"] == outputs["omp"],
+                          "binary output differs between the CPU and plugin runs")
+        require_identical(tables["cpu"] == tables["omp"],
+                          "quality continuity tables differ:\n" + "\n".join(tables["cpu"]) +
+                          "\n--- plugin ---\n" + "\n".join(tables["omp"]))
+        if outputs["cpu"] == outputs["omp"] and tables["cpu"] == tables["omp"]:
+            print(f"binary output identical ({len(outputs['cpu'])} bytes); "
+                  f"{len(tables['cpu'])} quality continuity table(s) identical")
         # Where h5py is available, also require every 2D dataset but the two boundary totals
         # (summed in a different order) to hold the same bytes, and the rows to be nonzero.
         try:
@@ -194,13 +208,13 @@ def main():
                          numpy.asarray(files["cpu"][n]).tobytes() !=
                          numpy.asarray(files["omp"][n]).tobytes()]
             allowed = {"mass_balance_2d/boundary_in", "mass_balance_2d/boundary_out"}
-            if set(differing) - allowed:
-                raise AssertionError(f"2D datasets differ: {sorted(set(differing) - allowed)}")
+            require_identical(not set(differing) - allowed,
+                              f"2D datasets differ: {sorted(set(differing) - allowed)}")
             conc = numpy.asarray(files["omp"]["Mesh2_face_species_conc"])
             peaks = [float(numpy.nanmax(conc[:, row])) for row in range(conc.shape[1])]
             if min(peaks) <= 0.0:
                 raise AssertionError(f"a transport row stayed zero on the surface: {peaks}")
-            print(f"{len(names)} 2D datasets compared, {len(differing)} boundary totals differ; "
+            print(f"{len(names)} 2D datasets compared, {len(differing)} differ; "
                   f"row peaks {peaks}")
     cpu, omp = results["cpu"], results["omp"]
     if cpu.keys() != omp.keys():
@@ -210,8 +224,8 @@ def main():
         # Reports print three decimals. Allow one unit in the last printed
         # place plus a tight relative tolerance for large volumes.
         if not math.isclose(actual, reference, rel_tol=1e-7, abs_tol=0.0011):
-            raise AssertionError(f"{label}: CPU={reference}, OpenMP={actual}")
-        print(f"{label}: CPU={reference}, OpenMP={actual}")
+            raise AssertionError(f"{label}: CPU={reference}, {plugin}={actual}")
+        print(f"{label}: CPU={reference}, {plugin}={actual}")
     for backend, rows in results.items():
         if rows["Boundary Inflow"] <= 0 or rows["Boundary Outflow"] <= 0:
             raise AssertionError(f"{backend}: fixture must exercise both boundary directions")
