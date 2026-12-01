@@ -1332,6 +1332,39 @@ struct SimulationContext {
         /// rates. The ledger above remains the exact cross-domain authority.
         std::array<double, 11> routing_report{};
 
+        /// Number of time-integrated routing quality terms in `qual_routing_report`.
+        static constexpr std::size_t kQualReportTerms = 9;
+        /// The nine time-integrated routing quality terms of each pollutant (dry weather, wet
+        /// weather, groundwater, RDII, external inflow, outflow, flooding, seepage, reacted;
+        /// pollutant-major) for the printed Quality Routing Continuity block, integrated as
+        /// `routing_report` is: FV accepted-window totals, otherwise legacy half steps. The
+        /// qual_routing_* ledger remains exact.
+        std::vector<double> qual_routing_report;
+        /// The ledger values `qual_routing_report` was last brought up to (same layout).
+        std::vector<double> qual_routing_report_ledger;
+        /// The previous routing step's rates of the same terms (same layout): legacy
+        /// StepQualTotals as the next step's first massbal_updateRoutingTotals(dt/2) read them.
+        std::vector<double> qual_routing_report_rates;
+
+        /// The ledger vectors of the `qual_routing_report` terms, in its order.
+        std::array<const std::vector<double>*, kQualReportTerms> qualReportLedger() const {
+            return {&qual_routing_dw_in, &qual_routing_wet,   &qual_routing_gw_in,
+                    &qual_routing_ii_in, &qual_routing_ex_in, &qual_routing_outflow,
+                    &qual_routing_flood, &qual_routing_seep,  &qual_routing_reacted};
+        }
+
+        /// Printed value of quality report term `k` for pollutant `p`: the integrated copy plus
+        /// any ledger change since it was last brought up to date (the ledger value when the
+        /// copy is not sized).
+        double qualReportTerm(std::size_t p, std::size_t k) const {
+            const std::vector<double>& v = *qualReportLedger()[k];
+            const double now = p < v.size() ? v[p] : 0.0;
+            const std::size_t i = p * kQualReportTerms + k;
+            if (i >= qual_routing_report.size() || i >= qual_routing_report_ledger.size())
+                return now;
+            return qual_routing_report[i] + (now - qual_routing_report_ledger[i]);
+        }
+
         // User-forced volumes (diagnostic — subset of routing_external)
         double routing_forcing_inflow = 0.0; ///< Cumulative user-forced lateral inflow (ft3)
 
@@ -1441,6 +1474,9 @@ struct SimulationContext {
             qual_routing_evap.assign(np, 0.0);
             qual_routing_final_dry.assign(np, 0.0);
             routing_forcing_qual_inflow.assign(np, 0.0);
+            qual_routing_report.assign(np * kQualReportTerms, 0.0);
+            qual_routing_report_ledger.assign(np * kQualReportTerms, 0.0);
+            qual_routing_report_rates.assign(np * kQualReportTerms, 0.0);
         }
 
         /**
@@ -1474,6 +1510,9 @@ struct SimulationContext {
             auto qrseep = std::move(qual_routing_seep);
             auto qrevap = std::move(qual_routing_evap);
             auto qrfd = std::move(qual_routing_final_dry);
+            auto qrrp = std::move(qual_routing_report);
+            auto qrrl = std::move(qual_routing_report_ledger);
+            auto qrrr = std::move(qual_routing_report_rates);
             auto qrfqi = std::move(routing_forcing_qual_inflow);
             *this = MassBalance{};
             qual_init_buildup = std::move(qi);
@@ -1498,6 +1537,9 @@ struct SimulationContext {
             qual_routing_seep = std::move(qrseep);
             qual_routing_evap = std::move(qrevap);
             qual_routing_final_dry = std::move(qrfd);
+            qual_routing_report = std::move(qrrp);
+            qual_routing_report_ledger = std::move(qrrl);
+            qual_routing_report_rates = std::move(qrrr);
             routing_forcing_qual_inflow = std::move(qrfqi);
             // Zero out the quality vectors (except init_buildup which is
             // computed once during initQuality and must survive reset)
@@ -1511,9 +1553,11 @@ struct SimulationContext {
                             &qual_routing_ii_in,     &qual_routing_dw_in,
                             &qual_routing_gw_in,     &qual_routing_ex_in,
                             &qual_routing_seep,      &qual_routing_evap,
-                            &qual_routing_final_dry, &routing_forcing_qual_inflow}) {
+                            &qual_routing_final_dry, &routing_forcing_qual_inflow,
+                            &qual_routing_report,    &qual_routing_report_ledger}) {
                 std::fill(v->begin(), v->end(), 0.0);
             }
+            std::fill(qual_routing_report_rates.begin(), qual_routing_report_rates.end(), 0.0);
         }
 
         /// Runoff continuity error (fraction).

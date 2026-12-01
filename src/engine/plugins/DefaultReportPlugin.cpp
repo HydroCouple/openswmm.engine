@@ -1717,13 +1717,14 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
         std::vector<std::array<double, 12>> vals(static_cast<std::size_t>(np));
         double max_err = 0.0;
         for (int p = 0; p < np; ++p) {
-            std::array<double, 11> raw = {
-                at(mb.qual_routing_dw_in, p),   at(mb.qual_routing_wet, p),
-                at(mb.qual_routing_gw_in, p),   at(mb.qual_routing_ii_in, p),
-                at(mb.qual_routing_ex_in, p),   at(mb.qual_routing_outflow, p),
-                at(mb.qual_routing_flood, p),   at(mb.qual_routing_seep, p),
-                at(mb.qual_routing_reacted, p), at(mb.qual_routing_init, p),
-                at(mb.qual_routing_final, p)};
+            // The time-integrated terms as legacy integrates them (qual_routing_report),
+            // then the initial and final stored mass.
+            std::array<double, 11> raw{};
+            const auto up = static_cast<std::size_t>(p);
+            for (std::size_t k = 0; k < SimulationContext::MassBalance::kQualReportTerms; ++k)
+                raw[k] = mb.qualReportTerm(up, k);
+            raw[9] = at(mb.qual_routing_init, p);
+            raw[10] = at(mb.qual_routing_final, p);
             const double in_ = raw[0] + raw[1] + raw[2] + raw[3] + raw[4] + raw[9];
             const double out_ = raw[6] + raw[5] + raw[8] + raw[7] + raw[10];
             double err = 0.0;

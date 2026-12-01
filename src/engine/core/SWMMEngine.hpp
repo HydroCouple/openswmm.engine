@@ -1810,6 +1810,19 @@ private:
     std::array<double, 11> routing_prev_rates_{};
 
     /**
+     * @brief Bring the printed quality continuity terms up to the ledger for one routing step.
+     *
+     * The step's change in each time-integrated quality ledger term is its rate times dt.
+     * Integrated as legacy massbal_updateRoutingTotals does (half of the previous step's rate
+     * and half of this step's, each over dt/2), or as the whole change for FV accepted-window
+     * totals, as the flow terms of `routing_report` are.
+     *
+     * @param dt Routing step in seconds.
+     * @param window_totals True for FV accepted-window totals.
+     */
+    void splitQualityReport(double dt, bool window_totals) noexcept;
+
+    /**
      * @brief Update routing mass balance totals after routing.
      *
      * @param dt_routing  Routing timestep (seconds).

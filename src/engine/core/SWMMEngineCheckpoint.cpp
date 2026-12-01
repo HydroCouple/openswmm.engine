@@ -771,7 +771,10 @@ CheckpointInspection::Reports inspectReports(std::string bytes, bool mesh,
     X(qual_routing_seep)                                                                           \
     X(qual_routing_evap)                                                                           \
     X(qual_routing_final_dry)                                                                      \
-    X(routing_report)
+    X(routing_report)                                                                              \
+    X(qual_routing_report)                                                                         \
+    X(qual_routing_report_ledger)                                                                  \
+    X(qual_routing_report_rates)
 #define STATS(X)                                                                                   \
     X(min_step)                                                                                    \
     X(max_step)                                                                                    \

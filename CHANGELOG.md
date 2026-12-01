@@ -23,6 +23,15 @@ retroactive.
 
 ## [Unreleased]
 
+- **The Quality Routing Continuity block reads the same in both engines.** OpenSWMM 6.0 printed its exact quality
+  ledger (each step's rate times the step), where SWMM 5 integrates each step's rates over two half steps, as 6.0
+  already did for the Flow Routing Continuity block: on a deck with steady CONCEN and MASS inflows 6.0 printed
+  194.444 lbs of TSS External Inflow against 194.432 lbs (EPA SWMM 5.2.4, legacy). The printed quality terms now
+  follow the same half-step rule (FV: accepted-window totals); the ledger behind the API is unchanged.
+  openswmm-legacy (with EPA SWMM 5.2.4) also counted the mass a conduit or node holds when it dries twice in Final
+  Stored Mass, once in each half-step update of the routing totals; it is counted once, as 6.0 does (0.416 -> 0.409
+  lbs on that deck; continuity 0.011 % -> 0.015 %). Gate `DwVariableStepParity.MfactorConvertsOnlyAMassInflow`
+  (whole block, both engines).
 - **Routing continuity closes when a street inlet's capture node rises far above its rim.** A capture node no longer
   floods under dynamic wave, but a junction's own volume ends at its rim while the node update raises its depth over
   MIN_SURFAREA, so the water standing above the rim was in no node's volume: one grate over a 1 ft capture junction

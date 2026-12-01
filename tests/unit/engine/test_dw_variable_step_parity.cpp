@@ -10,9 +10,11 @@
  *          CONCEN rows by, so J9 received half its inflow. Each deck runs in both engines in this
  *          process (as in the report parity tests); the elapsed time after every routing step must
  *          agree to the millisecond. mfactor.inp also carries a CONCEN and a MASS row with
- *          Mfactor != 1: the external water inflow must agree exactly, the pollutant inflow within
- *          0.1 % (the engines differ by 0.006 % on the same deck with every Mfactor at 1, before
- *          and after this fix). The working directory is tests/unit/engine/data.
+ *          Mfactor != 1: the external water inflow must agree exactly, and so must the whole
+ *          Quality Routing Continuity block. 6.0 printed its exact ledger (rate x dt) where legacy
+ *          integrates each step's rates over half steps (TSS External Inflow 194.444 against
+ *          194.432 lbs), and legacy counted the mass of a conduit that dries twice in Final Stored
+ *          Mass (0.416 against 0.409 lbs). The working directory is tests/unit/engine/data.
  *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -73,6 +75,15 @@ std::vector<double> currentSteps(const std::string& inp, const std::string& rpt,
 }
 
 /// First number after the "External Inflow" row of the continuity block titled `block`.
+/// The Quality Routing Continuity block of a report, through its Continuity Error row.
+std::string qualityBlock(const std::string& rpt) {
+    const auto at = rpt.find("Quality Routing Continuity");
+    const auto err = rpt.find("Continuity Error", at);
+    if (at == std::string::npos || err == std::string::npos)
+        return {};
+    return rpt.substr(at, rpt.find('\n', err) - at);
+}
+
 double externalInflow(const std::string& rpt, const std::string& block) {
     const auto at = rpt.find(block);
     if (at == std::string::npos)
@@ -123,8 +134,6 @@ TEST(DwVariableStepParity, MfactorConvertsOnlyAMassInflow) {
     const double water_c = externalInflow(rc, "Flow Routing Continuity");
     ASSERT_FALSE(std::isnan(water_l));
     EXPECT_EQ(water_c, water_l) << "external water inflow (acre-ft)";
-    const double tss_l = externalInflow(rl, "Quality Routing Continuity");
-    const double tss_c = externalInflow(rc, "Quality Routing Continuity");
-    ASSERT_FALSE(std::isnan(tss_l));
-    EXPECT_NEAR(tss_c, tss_l, 1.e-3 * tss_l) << "external TSS inflow (kg)";
+    ASSERT_FALSE(qualityBlock(rl).empty());
+    EXPECT_EQ(qualityBlock(rc), qualityBlock(rl)) << "Quality Routing Continuity";
 }

@@ -2894,6 +2894,7 @@ int SWMMEngine::step(double* elapsed_time) noexcept {
                 }
                 routing_prev_rates_[static_cast<std::size_t>(k)] = rate;
             }
+            splitQualityReport(dt_next, fv_window_totals);
             if (!fv_window_totals || !between_events_)
                 accumulateNodeRoutingTotals(fv_window_totals ? dt_next : dt_next / 2.0);
         }
@@ -6565,6 +6566,32 @@ static double effectiveUserLatFlow(const SimulationContext& ctx, std::size_t uj)
  *          routing mass balance.
  *
  */
+void SWMMEngine::splitQualityReport(double dt, bool window_totals) noexcept {
+    auto& mb = ctx_.mass_balance;
+    constexpr std::size_t nk = SimulationContext::MassBalance::kQualReportTerms;
+    const std::size_t n = mb.qual_routing_report.size();
+    if (n == 0 || mb.qual_routing_report_ledger.size() != n)
+        return;
+    if (mb.qual_routing_report_rates.size() != n)
+        mb.qual_routing_report_rates.assign(n, 0.0);
+    const auto ledger = mb.qualReportLedger();
+    const double half = dt / 2.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::vector<double>& v = *ledger[i % nk];
+        const std::size_t p = i / nk;
+        const double now = p < v.size() ? v[p] : 0.0;
+        const double delta = now - mb.qual_routing_report_ledger[i];
+        mb.qual_routing_report_ledger[i] = now;
+        if (window_totals) {
+            mb.qual_routing_report[i] += delta;
+            continue;
+        }
+        const double rate = (dt > 0.0) ? delta / dt : 0.0;
+        mb.qual_routing_report[i] += mb.qual_routing_report_rates[i] * half + rate * half;
+        mb.qual_routing_report_rates[i] = rate;
+    }
+}
+
 void SWMMEngine::updateRoutingMassBalance(double dt_routing) noexcept {
     // B7. Mass balance update (P8-G12: routing totals)
     //     Accumulate ALL flow paths matching legacy massbal_updateRoutingTotals
