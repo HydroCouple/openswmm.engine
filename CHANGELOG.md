@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change for a FLOW or CONCEN `[INFLOWS]` row whose Mfactor is not 1.** OpenSWMM 6.0 multiplied such a
+  row by its Mfactor, which SWMM 5 (and openswmm-legacy) reads for a MASS row only, so `J9 FLOW Hydro FLOW 0.5 1`
+  halved J9's inflow. On the #41 chain of short conduits that alone moved 6.0's dynamic-wave variable step off
+  legacy's (3,788 steps averaging 5.70 s against 2,451 averaging 8.81 s, as in EPA SWMM 5.2.4); the two now take
+  the same steps and print the same statistics. Every one of the repository's 34 variable-step dynamic-wave decks
+  that both engines run now takes the same steps in each (the others use 6.0-only sections). Use Sfactor to scale a
+  FLOW or CONCEN inflow. Gates `DwVariableStepParity.*`; the #41 report test now compares both engines on the
+  chain deck too.
 - **Results change under `FLOW_ROUTING FV` wherever a junction between two conduits of one section pressurizes.**
   Every pressurized degree-2 junction left the pass-through splice for the solved path, whose ghost head costs
   about 0.2 v^2/2g at each junction: on the benchmarks' rapid-fill pipe (1 m, 500 m in 25 conduits, 2 m3/s) the

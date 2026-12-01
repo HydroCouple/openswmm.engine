@@ -1814,7 +1814,7 @@ Node    name of the node where external inflow enters.
 Pollut    name of a pollutant.
 Tseries    name of a time series in the [TIMESERIES] section describing how external flow or pollutant loading varies with time.
 Type    CONCEN if pollutant inflow is described as a concentration, MASS if it is described as a mass flow rate (default is CONCEN). 
-Mfactor    the factor that converts the inflow’s mass flow rate units into the project’s mass units per second, where the project’s mass units are those specified for the pollutant in the [POLLUTANTS] section (default is 1.0 - see example below).
+Mfactor    the factor that converts the inflow’s mass flow rate units into the project’s mass units per second, where the project’s mass units are those specified for the pollutant in the [POLLUTANTS] section (default is 1.0 - see example below). It is used only when Type is MASS; a FLOW or CONCEN inflow ignores it, so scale those with Sfactor.
 Sfactor    a scaling factor that multiplies the recorded time series values (default is 1.0).
 Base    a constant baseline value added to the time series value (default is 0.0).
 Pat    name of an optional time pattern in the [PATTERNS] section used to adjust the baseline value on a periodic basis.

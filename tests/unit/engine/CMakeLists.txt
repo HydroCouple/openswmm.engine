@@ -196,6 +196,9 @@ add_gtest_unit(test_engine_report
     test_report_tables.cpp
     test_report_stats_lists.cpp
 )
+# OpenSWMM 6.0 takes openswmm-legacy's dynamic-wave variable steps; the [INFLOWS] Mfactor column
+# converts a MASS rate only (legacy inflow_readExtInflow).
+add_gtest_unit(test_engine_dw_variable_step_parity test_dw_variable_step_parity.cpp)
 add_gtest_unit(test_engine_ard
     test_ard_transport.cpp
     test_ard_dispersion.cpp

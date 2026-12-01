@@ -24,12 +24,11 @@
  *          default; the thresholds and the ranking stay SWMM 5's. Each continuity line also gives
  *          the error as a volume, the Node Inflow Summary gains the flow balance error volume and
  *          the time-step-critical share of every node, and the Link Flow Summary the time-step-
- *          critical share and the flow instability index of every link. On fixed_step.inp, whose
- *          hydraulics agree between the engines, both print the same lists and tables
- *          (openswmm-legacy runs in the same process, as in the report parity tests). chain.inp's
- *          variable step already differs between the engines (6.0 takes longer steps on its short
- *          conduits, before and after #41), so there each engine is checked against its own
- *          tables. The working directory is tests/unit/engine/data.
+ *          critical share and the flow instability index of every link. On fixed_step.inp and
+ *          chain.inp both engines print the same lists and tables (openswmm-legacy runs in the
+ *          same process, as in the report parity tests); chain.inp's variable step matches since
+ *          6.0 stopped scaling a FLOW inflow by its Mfactor (test_dw_variable_step_parity.cpp).
+ *          The working directory is tests/unit/engine/data.
  *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
@@ -152,10 +151,13 @@ const char* kTitles[] = {"Highest Continuity Errors", "Time-Step Critical Elemen
 
 TEST(ReportStatsLists, AllIsTheDefaultAndBothEnginesListTheSame) {
     const std::string chain_l = runLegacy("stats_lists/chain.inp", "chain");
+    const std::string chain_c = runCurrent("stats_lists/chain.inp", "chain");
     const std::string fixed_l = runLegacy("stats_lists/fixed_step.inp", "fixed");
     const std::string fixed_c = runCurrent("stats_lists/fixed_step.inp", "fixed");
-    for (const char* t : kTitles)
+    for (const char* t : kTitles) {
         EXPECT_EQ(listEntries(fixed_l, t), listEntries(fixed_c, t)) << t;
+        EXPECT_EQ(listEntries(chain_l, t), listEntries(chain_c, t)) << t;
+    }
     // More than SWMM 5's five wherever the deck has them.
     EXPECT_EQ(listEntries(chain_l, "Time-Step Critical Elements").size(), 7u) << chain_l;
     EXPECT_EQ(listEntries(chain_l, "Highest Flow Instability Indexes").size(), 10u);
@@ -168,8 +170,10 @@ TEST(ReportStatsLists, AllIsTheDefaultAndBothEnginesListTheSame) {
     for (const auto& e : cont)
         EXPECT_NE(e.find(" 10^6 gal)"), std::string::npos) << e;
     // The two widened tables agree too.
-    for (const char* t : {"Node Inflow Summary", "Link Flow Summary"})
+    for (const char* t : {"Node Inflow Summary", "Link Flow Summary"}) {
         EXPECT_EQ(tableRows(fixed_l, t), tableRows(fixed_c, t)) << t;
+        EXPECT_EQ(tableRows(chain_l, t), tableRows(chain_c, t)) << t;
+    }
 }
 
 TEST(ReportStatsLists, StatsCountCapsEveryListInBothEngines) {

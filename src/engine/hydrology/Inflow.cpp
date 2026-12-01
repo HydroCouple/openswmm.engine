@@ -168,9 +168,12 @@ void InflowSolver::init(SimulationContext& ctx) {
         // Unit conversion factor. For a FLOW inflow the timeseries/baseline are
         // in the user's display flow units; convert to internal cfs by dividing
         // by Qcf[flow_units] (matching the DWF path above and legacy
-        // inflow_readExtInflow: x /= UCF(FLOW)). m_factor is the user-supplied
-        // [INFLOWS] conversion-factor column (1.0 unless given). Without this,
-        // metric (CMS/LPS/MLD) direct inflows were applied ~35x too small.
+        // inflow_readExtInflow: x /= UCF(FLOW)). Without this, metric
+        // (CMS/LPS/MLD) direct inflows were applied ~35x too small. The
+        // [INFLOWS] Mfactor column converts a MASS rate only: legacy reads it
+        // for a MASS row and keeps 1.0 for FLOW and CONCEN rows, so a FLOW row
+        // written `FLOW 0.5 1` is not halved (it was, and the halved inflow
+        // moved the variable step off legacy's).
         double cf = ctx.ext_inflows.m_factor[ui];
         const auto& cons = ctx.ext_inflows.constituent[ui];
         // Classify the row. A constituent of FLOW is the node's hydrograph; any
@@ -196,6 +199,7 @@ void InflowSolver::init(SimulationContext& ctx) {
         if (ctx.pollutant_names.find(cons) < 0 && matches_flow_keyword(cons)) {
             ext_inflows_.kind[ui] = static_cast<int>(ExtInflowKind::FLOW);
             ext_inflows_.pollut_idx[ui] = -1;
+            cf = 1.0;
             int fu = static_cast<int>(ctx.options.flow_units);
             if (fu >= 0 && fu < 6)
                 cf /= ucf::Qcf[fu];
@@ -271,6 +275,8 @@ void InflowSolver::init(SimulationContext& ctx) {
             // (inflow.c: "if ( type == MASS_INFLOW ) cf /= LperFT3").
             if (is_mass)
                 cf /= ucf::FT3_TO_L;
+            else
+                cf = 1.0; // legacy: a CONCEN row's Mfactor is not read
         }
         ext_inflows_.conv_factor[ui] = cf;
 
