@@ -218,6 +218,7 @@ struct ExplicitKokkosSurfaceSolverTestAccess {
      */
     static void prepareBoundarySteps(ExplicitKokkosSurfaceSolver& s) {
         s.pushForcings();
+        s.pushWindowRequest(false); // the boundary values ride in the request packet (plan S7)
         s.syncAndRebuild(0.0);
     }
     /**
@@ -232,6 +233,7 @@ struct ExplicitKokkosSurfaceSolverTestAccess {
      */
     static void boundarySubstep(ExplicitKokkosSurfaceSolver& s, double dt) {
         s.pushForcings();
+        s.pushWindowRequest(false);
         s.fireCells(0, dt, true);
     }
     /**
@@ -267,6 +269,7 @@ struct ExplicitKokkosSurfaceSolverTestAccess {
      */
     static int coarse(ExplicitKokkosSurfaceSolver& s) {
         s.pushForcings();
+        s.pushWindowRequest(false);
         s.syncAndRebuild(0.0);
         auto active = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, s.d_active_);
         auto tiers = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, s.d_tier_);

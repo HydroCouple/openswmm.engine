@@ -374,15 +374,13 @@ private:
     IView d_front_pack_; ///< the compact front-edge pack: 6 ints per candidate edge (plan S6)
     IView d_front_fix_;  ///< (cell, tier) pairs the front pull-down lowered
     std::vector<int> front_tier_host_, front_fix_host_; ///< host side of the front pull-down
-    DView d_dtcell_;                             ///< per-cell CFL dt (rebuild scratch)
+    DView d_dtcell_;                                    ///< per-cell CFL dt (rebuild scratch)
 
     // Boundary edges (non-WALL): built host-side at initialize.
     IView d_bc_cell_, d_bc_slot_, d_bc_type_;
     DView d_bc_accum_, d_bc_slope_, d_bc_head_, d_bc_flow_;
     DView d_bc_in_, d_bc_out_; ///< gross applied volumes since publication
-    std::vector<double> bc_in_host_, bc_out_host_;
     DView d_bc_requested_, d_bc_last_flow_, d_bc_last_dt_;
-    std::vector<double> bc_requested_host_, bc_last_flow_host_, bc_last_dt_host_;
     DView d_bc_q_; ///< prognostic boundary-edge discharge (m²/s, inflow-
                    ///< positive) — mirrors ExplicitInertialSolver::bc_q_
     std::vector<int> bc_cell_host_, bc_slot_host_;
@@ -457,13 +455,10 @@ private:
     bool front_breach_ = false;  ///< a wetting front reached the halo's outer ring
     double h_on_front_ = 0.0;    ///< activation depth the breach test uses, m
     std::vector<double> qcx_host_, qcy_host_; ///< FULL_SWE cell momentum at publication
-    std::vector<double> bc_conv_host_;        ///< per-boundary edge conveyance
     /// The forcing arrays as last uploaded (plan S1): pushForcings uploads one only when the host
     /// array differs from its shadow, so a window without a forcing change moves nothing.
     std::vector<double> rain_shadow_, evap_shadow_, coup_shadow_, infil_shadow_;
     std::vector<double> rain_snow_host_, evap_snow_host_; ///< snow-adjusted rates, nt scratch
-    std::vector<int> bc_type_host_;                       ///< per-advance boundary scratch (nbc)
-    std::vector<double> bc_slope_host_, bc_head_host_, bc_flow_host_;
     /// Cells pinned to tier zero (pinExternalSourceCells), ascending and unique: the outfall
     /// cells whose host volume edits syncPinnedVolumes uploads as a list.
     std::vector<int> pin_cells_host_;
@@ -504,6 +499,19 @@ private:
     std::vector<double> gather_host_;
     void markHostStale(); ///< after a publish: every surface array stale (NaN under the switch)
     void rebuildHostCells();
+    /// The window packets (plan S7): one pinned host buffer and one device buffer each way per
+    /// window, laid out as the Metal window protocol lays out a request and a result
+    /// (FaceProtocol.hpp): the per-window arrays in table order, `count` doubles each. Request:
+    /// bc_type, bc_slope, bc_head, bc_flow, bc_conv (FULL_SWE only), node_head, node_depth,
+    /// node_volume, node_pond_area. Result: exchange, bc_in, bc_out, bc_requested, bc_last_flow,
+    /// bc_last_dt, the boundary slots' edge flux, then volume, head and depth at host_cells_.
+    PinnedView req_host_, res_host_;
+    DView d_req_, d_res_;
+    void sizeWindowPackets(); ///< size both packets to the solver's slots, nodes, points and cells
+    /// Fill, upload and unpack the request; with new_window, zero the window accumulators too
+    /// (false: the alignment test's manual substeps, which upload values mid-window).
+    void pushWindowRequest(bool new_window = true);
+    void pullWindowResult(); ///< pack, download and scatter the result; zero the receipts consumed
     /// The 30 s refresh on the device (plan S5): the continuity residual, the cell velocity and
     /// the statistics envelopes, with the span start, computed where the arrays live and pulled at
     /// the report step (kHostStats, kHostVelocity, kHostSpanStart).
@@ -795,24 +803,14 @@ public:
      */
     void runMacroCycle(double dt0, int nsub);
     /**
-     * @brief Upload current held surface/boundary forcing to existing device views.
-     * @note Copies m/s rain, coupling, evaporation and infiltration; active snow substitutes
-     * liquid rain and exposed evaporation. Packs configured boundary type/slope/head m/flow m3/s
-     * by prepared slots. Host shapes must match device extents and borrowed boundary owner
-     * remain alive. Allocates temporary snow/boundary vectors; may fail after partial uploads.
-     * Does not update device water or sample project series. Requires initialized Kokkos and
-     * exclusive stable host/device access.
+     * @brief Upload the held surface forcings that changed since their last upload (plan S1).
+     * @note Compares m/s rain, coupling, evaporation and infiltration against their shadows and
+     * copies the ones that differ; active snow substitutes liquid rain and exposed evaporation.
+     * The boundary values and the node state travel in the window request (pushWindowRequest).
+     * Host shapes must match device extents. Does not update device water or sample project
+     * series. Requires initialized Kokkos and exclusive stable host/device access.
      */
     void pushForcings();
-    /**
-     * @brief Upload frozen live-junction node state for one surface window.
-     * @note No-op without borrowed nodes/device node slots. Copies native node head/depth/volume
-     * arrays to existing matching extents; optional pond area copies only for exact size match.
-     * Does not modify canonical 1D state or reset integrated exchanges. Requires stable borrowed
-     * arrays, initialized Kokkos and serialized copy/launch ordering; failures are not rolled
-     * back.
-     */
-    void pushNodeState();
     /**
      * @brief Publish device water/flux and drain applied receipts additively into host owners.
      * @param[in] t_current Finite elapsed publication interval start s.

@@ -194,7 +194,7 @@ void devRefresh(const DView& d, const std::vector<double>& v) {
     if constexpr (kHostResident) {
         if (!v.empty())
             std::memcpy(d.data(), v.data(), v.size() * sizeof(double));
-        kperf::count_direct(kperf::Direct::ToDevice, v.size() * sizeof(double));
+        kperf::count_direct(kperf::Direct::ToDevice, v.size() * sizeof(double), d);
         return;
     }
     Kokkos::View<const double*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>> h(
@@ -207,7 +207,7 @@ void devRefresh(const IView& d, const std::vector<int>& v) {
     if constexpr (kHostResident) {
         if (!v.empty())
             std::memcpy(d.data(), v.data(), v.size() * sizeof(int));
-        kperf::count_direct(kperf::Direct::ToDevice, v.size() * sizeof(int));
+        kperf::count_direct(kperf::Direct::ToDevice, v.size() * sizeof(int), d);
         return;
     }
     Kokkos::View<const int*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>> h(
@@ -252,7 +252,7 @@ void hostRefresh(std::vector<double>& v, const DView& d) {
     if constexpr (kHostResident) {
         if (!v.empty())
             std::memcpy(v.data(), d.data(), v.size() * sizeof(double));
-        kperf::count_direct(kperf::Direct::ToHost, v.size() * sizeof(double));
+        kperf::count_direct(kperf::Direct::ToHost, v.size() * sizeof(double), d);
         return;
     }
     Kokkos::View<double*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>> h(v.data(),
@@ -267,9 +267,38 @@ void hostRefresh(std::vector<double>& v, const DView& d) {
 void zeroFill(const DView& d) {
     if constexpr (kHostResident) {
         std::fill_n(d.data(), d.extent(0), 0.0);
-        kperf::count_direct(kperf::Direct::Fill, d.extent(0) * sizeof(double));
+        kperf::count_direct(kperf::Direct::Fill, d.extent(0) * sizeof(double), d);
     } else {
         Kokkos::deep_copy(d, 0.0);
+    }
+}
+
+/**
+ * @brief Upload a window packet (plan S7): the pinned host buffer into its device buffer.
+ * @note Asynchronous on the solver's execution space instance on a device backend, so the unpack
+ * kernel queued after it waits for the bytes and the host does not; a memcpy on a host-resident
+ * space. The host buffer is rewritten at the next window only, long after the copy completed.
+ */
+void packetToDevice(const DView& d, const PinnedView& h) {
+    if (d.extent(0) == 0)
+        return;
+    if constexpr (kHostResident) {
+        std::memcpy(d.data(), h.data(), d.extent(0) * sizeof(double));
+        kperf::count_direct(kperf::Direct::ToDevice, d.extent(0) * sizeof(double), d);
+    } else {
+        Kokkos::deep_copy(ExecSpace(), d, h);
+    }
+}
+
+/// Download a window packet: the device buffer into its pinned host buffer, complete on return.
+void packetToHost(const PinnedView& h, const DView& d) {
+    if (d.extent(0) == 0)
+        return;
+    if constexpr (kHostResident) {
+        std::memcpy(h.data(), d.data(), d.extent(0) * sizeof(double));
+        kperf::count_direct(kperf::Direct::ToHost, d.extent(0) * sizeof(double), d);
+    } else {
+        Kokkos::deep_copy(h, d); // fences before and after: the packed bytes are on the host
     }
 }
 
@@ -845,11 +874,7 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     d_bc_requested_ = DView("bc_requested", nbc);
     d_bc_last_flow_ = DView("bc_last_flow", nbc);
     d_bc_last_dt_ = DView("bc_last_dt", nbc);
-    bc_requested_host_.assign(nbc, 0.0);
-    bc_last_flow_host_.assign(nbc, 0.0);
-    bc_last_dt_host_.assign(nbc, 0.0);
-    bc_in_host_.assign(nbc, 0.0);
-    bc_out_host_.assign(nbc, 0.0);
+    d_bc_conv_ = DView("bc_conv", swe_ ? nbc : 0); // FULL_SWE: the slots' conveyance, per window
     state.boundary_receipt_slots = bc_slot_host_;
     state.boundary_in_applied.assign(nbc, 0.0);
     state.boundary_out_applied.assign(nbc, 0.0);
@@ -860,10 +885,6 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     d_bc_head_ = DView("bc_head", nbc);
     d_bc_flow_ = DView("bc_flow", nbc);
     d_bc_q_ = DView("bc_q", nbc);
-    bc_type_host_.assign(nbc, 0);
-    bc_slope_host_.assign(nbc, 0.0);
-    bc_head_host_.assign(nbc, 0.0);
-    bc_flow_host_.assign(nbc, 0.0);
 
     // Coupling points (non-outfall; owned by the router, frozen topology).
     const std::size_t np = state.node_coupling ? state.node_coupling->size() : 0;
@@ -1178,6 +1199,7 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     }
 #endif
     buildStatisticsArrays(mesh, state); // plan S5: the refresh arrays and the per-slot geometry
+    sizeWindowPackets();                // plan S7: the request and result packets
     initialized_ = true;
 }
 
@@ -3689,35 +3711,191 @@ void ExplicitKokkosSurfaceSolver::pushForcings() {
     // Held INFIL_STEP rate (plan §5.5, D-I1) — republished host-side by
     // Infil2D::updateRates, so it uploads with the other held forcings.
     devRefreshIfChanged(d_infil_, state_->infil_rate, infil_shadow_);
-
-    // Boundary values were resolved host-side for this batch (perimeter-sized, every advance).
-    const int nbc = static_cast<int>(bc_cell_host_.size());
-    if (nbc > 0 && state_->boundary) {
-        const auto& b = *state_->boundary;
-        for (int k = 0; k < nbc; ++k) {
-            const int idx = bc_slot_host_[k];
-            bc_type_host_[k] = static_cast<int>(b.edge_bc_type[idx]);
-            bc_slope_host_[k] = b.edge_bed_slope[idx];
-            bc_head_host_[k] = b.edge_bc_head[idx];
-            bc_flow_host_[k] = b.edge_bc_flow[idx];
-        }
-        devRefresh(d_bc_type_, bc_type_host_);
-        devRefresh(d_bc_slope_, bc_slope_host_);
-        devRefresh(d_bc_head_, bc_head_host_);
-        devRefresh(d_bc_flow_, bc_flow_host_);
-    }
 }
 
-void ExplicitKokkosSurfaceSolver::pushNodeState() {
-    if (!state_->nodes_1d || d_node_head_.extent(0) == 0)
+// ===========================================================================
+// Window packets (plan S7)
+// ===========================================================================
+//
+// The per-window arrays used to cross one at a time: the four boundary values and, under
+// FULL_SWE, the boundary conveyance up; the four node arrays up; the exchange and the five
+// boundary receipts down; and the registered reader cells' volume, head and depth whenever a
+// reader asked (plan S4). On a device backend every one is a transfer with its own launch latency,
+// about twenty per window. They now travel as two packets with the request and result layout of
+// the Metal window protocol (FaceProtocol.hpp): the per-window arrays in table order, `count`
+// doubles each, in one pinned host buffer and one device buffer each way. An unpack kernel
+// scatters the request into the views the step kernels read and zeroes the window accumulators;
+// a pack kernel gathers the result and zeroes the receipts it consumed. The nt-sized forcings keep
+// their epoch-gated uploads (plan S1: an unchanged array crosses nothing, which a fixed packet
+// could not offer) and the pinned-cell volume edits keep their list (syncPinnedVolumes: the router
+// needs the device current before the next window), so what crosses per window is the two
+// packets, the forcings that changed and the ledger fold.
+
+void ExplicitKokkosSurfaceSolver::sizeWindowPackets() {
+    const int nbc = static_cast<int>(bc_cell_host_.size());
+    const int nn = static_cast<int>(d_node_head_.extent(0));
+    const int np = static_cast<int>(exch_host_.size());
+    const int nl = static_cast<int>(host_cells_.size());
+    const auto size = [](PinnedView& h, DView& d, const char* name, int n) {
+        if (static_cast<int>(d.extent(0)) == n)
+            return;
+        h = PinnedView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string(name) + "_host"),
+                       static_cast<std::size_t>(n));
+        d = DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string(name)),
+                  static_cast<std::size_t>(n));
+    };
+    size(req_host_, d_req_, "window_request", nbc * (swe_ ? 5 : 4) + 4 * nn);
+    size(res_host_, d_res_, "window_result", np + 6 * nbc + 3 * nl);
+}
+
+void ExplicitKokkosSurfaceSolver::pushWindowRequest(bool new_window) {
+    const int nbc = static_cast<int>(bc_cell_host_.size());
+    const int nn = static_cast<int>(d_node_head_.extent(0));
+    const int np = static_cast<int>(exch_host_.size());
+    const int n = std::max({nbc, nn, np});
+    if (n == 0)
+        return; // no boundary, no nodes, no points: nothing crosses or accumulates per window
+    const int node_off = nbc * (swe_ ? 5 : 4);
+    // Boundary values were resolved host-side for this batch (perimeter-sized, every advance).
+    // Boundary slots are not interior faces: under FULL_SWE their conveyance is read with them.
+    const bool with_bc = nbc > 0 && state_->boundary != nullptr;
+    if (with_bc) {
+        const auto& b = *state_->boundary;
+        for (int k = 0; k < nbc; ++k) {
+            const int idx = bc_slot_host_[static_cast<std::size_t>(k)];
+            req_host_(k) = static_cast<double>(static_cast<int>(b.edge_bc_type[idx]));
+            req_host_(nbc + k) = b.edge_bed_slope[idx];
+            req_host_(2 * nbc + k) = b.edge_bc_head[idx];
+            req_host_(3 * nbc + k) = b.edge_bc_flow[idx];
+            if (swe_)
+                req_host_(4 * nbc + k) = mesh_->edge_conveyance[static_cast<std::size_t>(idx)];
+        }
+    }
+    // The frozen live-junction node state for the window: head, depth, the spillable volume (or
+    // the node volume) and, when the router publishes one, the pond area.
+    const bool with_nodes = nn > 0 && state_->nodes_1d != nullptr;
+    bool with_pond = false;
+    if (with_nodes) {
+        const auto& nodes = *state_->nodes_1d;
+        const std::vector<double>& volume =
+            state_->node_spill_volume ? *state_->node_spill_volume : nodes.volume;
+        with_pond = state_->node_pond_area_m2 &&
+                    state_->node_pond_area_m2->size() == static_cast<std::size_t>(nn);
+        for (int k = 0; k < nn; ++k) {
+            const auto uk = static_cast<std::size_t>(k);
+            req_host_(node_off + k) = nodes.head[uk];
+            req_host_(node_off + nn + k) = nodes.depth[uk];
+            req_host_(node_off + 2 * nn + k) = volume[uk];
+            if (with_pond)
+                req_host_(node_off + 3 * nn + k) = (*state_->node_pond_area_m2)[uk];
+        }
+    }
+    if (with_bc || with_nodes)
+        packetToDevice(d_req_, req_host_);
+    auto req = d_req_;
+    auto bc_type = d_bc_type_;
+    auto bc_slope = d_bc_slope_, bc_head = d_bc_head_, bc_flow = d_bc_flow_, bc_conv = d_bc_conv_;
+    auto node_head = d_node_head_, node_depth = d_node_depth_, node_volume = d_node_volume_;
+    auto node_pond = d_node_pond_area_;
+    auto bc_accum = d_bc_accum_, exch = d_exch_, node_drawn = d_node_drawn_;
+    const bool swe = swe_, zero = new_window;
+    Kokkos::parallel_for(
+        "window_unpack", Kokkos::RangePolicy<ExecSpace>(0, n), KOKKOS_LAMBDA(int k) {
+            if (k < nbc) {
+                if (with_bc) {
+                    bc_type(k) = static_cast<int>(req(k));
+                    bc_slope(k) = req(nbc + k);
+                    bc_head(k) = req(2 * nbc + k);
+                    bc_flow(k) = req(3 * nbc + k);
+                    if (swe)
+                        bc_conv(k) = req(4 * nbc + k);
+                }
+                if (zero)
+                    bc_accum(k) = 0.0;
+            }
+            if (k < nn) {
+                if (with_nodes) {
+                    node_head(k) = req(node_off + k);
+                    node_depth(k) = req(node_off + nn + k);
+                    node_volume(k) = req(node_off + 2 * nn + k);
+                    if (with_pond)
+                        node_pond(k) = req(node_off + 3 * nn + k);
+                }
+                if (zero)
+                    node_drawn(k) = 0.0;
+            }
+            if (k < np && zero)
+                exch(k) = 0.0;
+        });
+}
+
+void ExplicitKokkosSurfaceSolver::pullWindowResult() {
+    if (host_cells_dirty_) { // a registration or a pin since the last publication
+        rebuildHostCells();
+        sizeWindowPackets();
+    }
+    const int nbc = static_cast<int>(bc_cell_host_.size());
+    const int np = static_cast<int>(exch_host_.size());
+    const int nl = static_cast<int>(host_cells_.size());
+    const int n = std::max({nbc, np, nl});
+    if (n == 0)
         return;
-    devRefresh(d_node_head_, state_->nodes_1d->head);
-    devRefresh(d_node_depth_, state_->nodes_1d->depth);
-    devRefresh(d_node_volume_,
-               state_->node_spill_volume ? *state_->node_spill_volume : state_->nodes_1d->volume);
-    if (state_->node_pond_area_m2 &&
-        state_->node_pond_area_m2->size() == d_node_pond_area_.extent(0))
-        devRefresh(d_node_pond_area_, *state_->node_pond_area_m2);
+    const int o_in = np, o_out = np + nbc, o_req = np + 2 * nbc, o_flow = np + 3 * nbc;
+    const int o_dt = np + 4 * nbc, o_flux = np + 5 * nbc, o_vol = np + 6 * nbc;
+    const int o_head = o_vol + nl, o_depth = o_vol + 2 * nl;
+    auto res = d_res_;
+    auto exch = d_exch_;
+    auto bc_in = d_bc_in_, bc_out = d_bc_out_, bc_requested = d_bc_requested_;
+    auto bc_last_flow = d_bc_last_flow_, bc_last_dt = d_bc_last_dt_;
+    auto ef = d_edge_flux_, vol = d_volume_, head = d_head_, depth = d_depth_;
+    auto bc_slot = d_bc_slot_, cells = d_host_cells_;
+    Kokkos::parallel_for(
+        "window_pack", Kokkos::RangePolicy<ExecSpace>(0, n), KOKKOS_LAMBDA(int k) {
+            if (k < np)
+                res(k) = exch(k);
+            if (k < nbc) {
+                // Gross receipts since the last publication: taken, then zeroed for the next.
+                res(o_in + k) = bc_in(k);
+                bc_in(k) = 0.0;
+                res(o_out + k) = bc_out(k);
+                bc_out(k) = 0.0;
+                res(o_req + k) = bc_requested(k);
+                bc_requested(k) = 0.0;
+                res(o_flow + k) = bc_last_flow(k);
+                res(o_dt + k) = bc_last_dt(k);
+                res(o_flux + k) = ef(bc_slot(k));
+            }
+            if (k < nl) {
+                const int c = cells(k);
+                res(o_vol + k) = vol(c);
+                res(o_head + k) = head(c);
+                res(o_depth + k) = depth(c);
+            }
+        });
+    packetToHost(res_host_, d_res_);
+    for (int k = 0; k < np; ++k)
+        exch_host_[static_cast<std::size_t>(k)] = res_host_(k);
+    // Publish plain arrays across the plugin boundary; the engine owns and updates the receipt
+    // map. Keep totals additive until the router consumes them, just like the applied cell
+    // sources.
+    for (int k = 0; k < nbc; ++k) {
+        const auto uk = static_cast<std::size_t>(k);
+        state_->boundary_in_applied[uk] += res_host_(o_in + k);
+        state_->boundary_out_applied[uk] += res_host_(o_out + k);
+        state_->boundary_requested[uk] += res_host_(o_req + k);
+        state_->boundary_last_flow[uk] = res_host_(o_flow + k);
+        state_->boundary_last_dt[uk] = res_host_(o_dt + k);
+        state_->edge_flux[static_cast<std::size_t>(bc_slot_host_[uk])] = res_host_(o_flux + k);
+    }
+    // The registered reader cells (plan S4), current at publication: a reader's ensureHostCells
+    // then finds them valid and crosses nothing.
+    for (int k = 0; k < nl; ++k) {
+        const auto c = static_cast<std::size_t>(host_cells_[static_cast<std::size_t>(k)]);
+        state_->volume[c] = res_host_(o_vol + k);
+        state_->head[c] = res_host_(o_head + k);
+        state_->depth[c] = res_host_(o_depth + k);
+    }
+    host_list_valid_ |= kHostVolume | kHostHead | kHostDepth | kHostEdgeFlux;
 }
 
 void ExplicitKokkosSurfaceSolver::publishAndCopyBack(double t_current, double t_target) {
@@ -3769,28 +3947,10 @@ void ExplicitKokkosSurfaceSolver::publishAndCopyBack(double t_current, double t_
     // Plan S4: volume, head, depth, edge_flux and the momentum stay on the device; the readers
     // pull them (ensureHost, ensureHostCells) at their own cadence.
     markHostStale();
-    if (!exch_host_.empty())
-        hostRefresh(exch_host_, d_exch_);
     exch_span_ = span; // == ExplicitInertialSolver::exch_tau_ at publication
-
-    // Publish plain arrays across the plugin boundary; the engine owns and
-    // updates the receipt map. Keep totals additive until the router consumes
-    // them, just like the applied cell sources below.
-    hostRefresh(bc_in_host_, d_bc_in_);
-    hostRefresh(bc_out_host_, d_bc_out_);
-    hostRefresh(bc_requested_host_, d_bc_requested_);
-    hostRefresh(bc_last_flow_host_, d_bc_last_flow_);
-    hostRefresh(bc_last_dt_host_, d_bc_last_dt_);
-    for (std::size_t k = 0; k < bc_slot_host_.size(); ++k) {
-        state_->boundary_in_applied[k] += bc_in_host_[k];
-        state_->boundary_out_applied[k] += bc_out_host_[k];
-        state_->boundary_requested[k] += bc_requested_host_[k];
-        state_->boundary_last_flow[k] = bc_last_flow_host_[k];
-        state_->boundary_last_dt[k] = bc_last_dt_host_[k];
-    }
-    zeroFill(d_bc_in_);
-    zeroFill(d_bc_out_);
-    zeroFill(d_bc_requested_);
+    // The exchange, the boundary receipts and the registered reader cells come back in the
+    // result packet (plan S7), which also zeroes the receipts it consumed.
+    pullWindowResult();
 
     // The applied infiltration, coupling and evaporation stay on the device (plan S3): the
     // router's mass-balance read folds them there (foldLedgers), and a direct reader drains
@@ -4234,20 +4394,8 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
     Kokkos::Profiling::pushRegion("openswmm_2d_advance_push");
     refreshConveyance();
     pushForcings();
-    pushNodeState();
+    pushWindowRequest();
     pushSpecies();
-    if (swe_ && !bc_slot_host_.empty()) {
-        // Boundary slots are not interior faces: their conveyance is read per advance.
-        bc_conv_host_.resize(bc_slot_host_.size());
-        for (std::size_t k = 0; k < bc_slot_host_.size(); ++k)
-            bc_conv_host_[k] = mesh_->edge_conveyance[static_cast<std::size_t>(bc_slot_host_[k])];
-        if (d_bc_conv_.extent(0) != bc_conv_host_.size())
-            d_bc_conv_ = DView("bc_conv", bc_conv_host_.size());
-        devRefresh(d_bc_conv_, bc_conv_host_);
-    }
-    zeroFill(d_bc_accum_);
-    zeroFill(d_exch_);
-    zeroFill(d_node_drawn_);
     last_steps_ = 0;
     int cycles_since_rebuild = cycles_since_rebuild_;
 #ifdef OPENSWMM_ENABLE_METAL_FACES
