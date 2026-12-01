@@ -145,8 +145,9 @@ public:
      *
      * @param[in] t0 Finite elapsed simulation time, seconds.
      * @note Requires initialized retained model arrays, exclusive solver access, and that every
-     * edited cell is pinned. A backend with its own copy of the volumes uploads them and
-     * refreshes head and depth. Backend errors may propagate.
+     * edited cell is pinned and holds the host closure's head and depth beside its volume (as
+     * OutfallExchange::apply writes them). A backend with its own copy of the arrays uploads
+     * those three values of each pinned cell. Backend errors may propagate.
      */
     virtual void syncPinnedVolumes(double t0) { (void)t0; }
 

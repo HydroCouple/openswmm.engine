@@ -2067,6 +2067,45 @@ void pinnedResync() {
     std::cout << "External volume resync with pinned cells PASS\n";
 }
 /**
+ * @brief A pinned-cell edit reaches the device as the host made it, closure included.
+ *
+ * Pins two cells on both marchers, advances a dry sloped fixture to t=1 s, then edits the pinned
+ * cells as the router's outfall transfer does: a new volume with the host closure's head and depth
+ * (inertial::cellEtaDepth). syncPinnedVolumes carries the three values of each pinned cell to the
+ * device in one upload and copies nothing back (plan R6.1); the next advance must agree with the
+ * CPU marcher and conserve the water. The slope keeps head and depth apart, so a packet that
+ * misplaces either shows.
+ */
+void pinnedEdit() {
+    auto m = mesh(4, 0, false, true);
+    auto a = state(m, 0.0), b = a;
+    auto o = options(4);
+    ExplicitInertialSolver cpu;
+    gpu::ExplicitKokkosSurfaceSolver device_solver;
+    cpu.initialize(m, a, o);
+    device_solver.initialize(m, b, o);
+    const std::vector<int> pinned{0, m.n_cells() - 1};
+    cpu.pinExternalSourceCells(pinned);
+    device_solver.pinExternalSourceCells(pinned);
+    cpu.advance(0, 1);
+    device_solver.advance(0, 1);
+    device_solver.ensureHost(ISurfaceSolver::kHostAll);
+    for (const int c : pinned) {
+        a.volume[c] = b.volume[c] = 0.5;
+        inertial::cellEtaDepth(m, o, c, a.volume[c], a.head[c], a.depth[c]);
+        inertial::cellEtaDepth(m, o, c, b.volume[c], b.head[c], b.depth[c]);
+    }
+    cpu.syncPinnedVolumes(1);
+    device_solver.syncPinnedVolumes(1);
+    cpu.advance(1, 2);
+    device_solver.advance(1, 2);
+    device_solver.ensureHost(ISurfaceSolver::kHostAll);
+    near(sum(a.volume), 1.0, "CPU pinned edit conservation");
+    near(sum(b.volume), 1.0, "Kokkos pinned edit conservation");
+    compare(a.volume, b.volume, "pinned edit CPU/Kokkos parity", 2e-9);
+    std::cout << "Pinned edit upload PASS\n";
+}
+/**
  * @brief Verify external host volume injection reactivates dry CPU/device flow consistently.
  *
  * Advances an initially dry four-tier fixture, injects 1 m3 into cell zero at t=1 s, resynchronizes
@@ -2312,6 +2351,7 @@ int main(int argc, char** argv) {
         nodeExchange();
         externalVolumeResync();
         pinnedResync();
+        pinnedEdit();
         ledgerFold();
         statisticsRefresh();
         sweChecks();

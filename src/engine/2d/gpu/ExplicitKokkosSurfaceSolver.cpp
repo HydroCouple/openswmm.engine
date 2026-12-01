@@ -4610,35 +4610,30 @@ void ExplicitKokkosSurfaceSolver::syncPinnedVolumes(double /*t0*/) {
         // for a caller outside it.
         uploadAllVolumes();
     } else {
-        // The edit as a (cell, volume) list (plan S1): only the pinned cells changed on the
-        // host, and every other cell's head and depth already are the closure of its unchanged
-        // volume, so reconstructing them again would reproduce the bits the host holds.
-        for (int k = 0; k < np; ++k)
-            pin_vol_host_[k] = state_->volume[pin_cells_host_[k]];
-        devRefresh(d_pin_vol_, pin_vol_host_);
+        // The edit as a (cell, volume, head, depth) list (plans S1 and R6.1): only the pinned
+        // cells changed on the host, and the host closed each cell as it edited it
+        // (OutfallExchange::apply), so the device takes the host's three values whole. Every
+        // other cell's head and depth already are the closure of its unchanged volume. The two
+        // copies that brought the device's closure back were a guard that returned the bits the
+        // host already held (S1 mutant B): one upload per sync now, nothing back.
+        for (int k = 0; k < np; ++k) {
+            const int i = pin_cells_host_[k];
+            pin_pack_host_[3 * k] = state_->volume[i];
+            pin_pack_host_[3 * k + 1] = state_->head[i];
+            pin_pack_host_[3 * k + 2] = state_->depth[i];
+        }
+        devRefresh(d_pin_pack_, pin_pack_host_);
         auto cells = d_pin_cells_;
-        auto pv = d_pin_vol_, ph = d_pin_head_, pd = d_pin_depth_;
+        auto pack = d_pin_pack_;
         auto vol = d_volume_, head = d_head_, depth = d_depth_;
-        const CellClosure cell = closure();
         Kokkos::parallel_for(
             "pinnedVolumes", Kokkos::RangePolicy<ExecSpace>(0, np), KOKKOS_LAMBDA(int k) {
                 const int i = cells(k);
-                vol(i) = pv(k);
-                double e, d;
-                cell.etaDepth(i, vol(i), e, d);
-                head(i) = e;
-                depth(i) = d;
-                ph(k) = e;
-                pd(k) = d;
+                vol(i) = pack(3 * k);
+                head(i) = pack(3 * k + 1);
+                depth(i) = pack(3 * k + 2);
             });
         Kokkos::fence();
-        hostRefresh(pin_head_host_, d_pin_head_);
-        hostRefresh(pin_depth_host_, d_pin_depth_);
-        for (int k = 0; k < np; ++k) {
-            const int i = pin_cells_host_[k];
-            state_->head[i] = pin_head_host_[k];
-            state_->depth[i] = pin_depth_host_[k];
-        }
     }
     // The Metal window needs no reset here: the next window request uploads the
     // volume, head and momentum again, and the worker runs nothing in between.
@@ -5415,12 +5410,8 @@ void ExplicitKokkosSurfaceSolver::pinExternalSourceCells(const std::vector<int>&
                           pin_cells_host_.end());
     const std::size_t np = pin_cells_host_.size();
     d_pin_cells_ = devCopy("pin_cells", pin_cells_host_);
-    d_pin_vol_ = DView("pin_vol", np);
-    d_pin_head_ = DView("pin_head", np);
-    d_pin_depth_ = DView("pin_depth", np);
-    pin_vol_host_.assign(np, 0.0);
-    pin_head_host_.assign(np, 0.0);
-    pin_depth_host_.assign(np, 0.0);
+    d_pin_pack_ = DView("pin_pack", 3 * np);
+    pin_pack_host_.assign(3 * np, 0.0);
     host_cells_dirty_ = true; // the pinned cells belong to the reader cell list (plan S4)
 #ifdef OPENSWMM_ENABLE_METAL_FACES
     window_static_stale_ = true;

@@ -161,11 +161,13 @@ public:
      */
     void resyncFromVolumes(double t0) override;
     /**
-     * @brief Upload host volume edits that touch only pinned cells, keeping the active set.
+     * @brief Upload host edits that touch only pinned cells, keeping the active set.
      * @param[in] t0 Retained interface time, ignored by this implementation.
      * @note As resyncFromVolumes() without the rebuild: the router's outfall transfers land in
      * cells pinned by pinExternalSourceCells(), which are always active on tier zero, and a
-     * rebuild after every transfer would change the step schedule the CPU marcher takes.
+     * rebuild after every transfer would change the step schedule the CPU marcher takes. One
+     * upload carries each pinned cell's host volume, head and depth (the host closed the cells it
+     * edited); nothing is copied back (plan R6.1).
      */
     void syncPinnedVolumes(double t0) override;
     /**
@@ -366,11 +368,11 @@ private:
     std::vector<double> coupling_applied_host_; ///< drain scratch (nt)
     DView d_edge_flux_;                         ///< kMaxCellVerts·nt flat slots (published)
     IView d_active_, d_pin_t0_, d_tier_, d_face_tier_;
-    IView d_pin_cells_;                          ///< pin_cells_host_ on the device
-    DView d_pin_vol_, d_pin_head_, d_pin_depth_; ///< the pinned cells' edited state (np)
-    IView d_cells_compact_, d_edges_compact_;    ///< per-tier segments
-    IView d_scratch_;                            ///< seed flags scratch (nt)
-    IView d_edge_scratch_;                       ///< edge compaction scratch (ne), plan S6
+    IView d_pin_cells_; ///< pin_cells_host_ on the device
+    DView d_pin_pack_;  ///< the pinned cells' host volume, head and depth (3·np, plan R6.1)
+    IView d_cells_compact_, d_edges_compact_; ///< per-tier segments
+    IView d_scratch_;                         ///< seed flags scratch (nt)
+    IView d_edge_scratch_;                    ///< edge compaction scratch (ne), plan S6
     IView d_front_pack_; ///< the compact front-edge pack: 6 ints per candidate edge (plan S6)
     IView d_front_fix_;  ///< (cell, tier) pairs the front pull-down lowered
     std::vector<int> front_tier_host_, front_fix_host_; ///< host side of the front pull-down
@@ -460,9 +462,9 @@ private:
     std::vector<double> rain_shadow_, evap_shadow_, coup_shadow_, infil_shadow_;
     std::vector<double> rain_snow_host_, evap_snow_host_; ///< snow-adjusted rates, nt scratch
     /// Cells pinned to tier zero (pinExternalSourceCells), ascending and unique: the outfall
-    /// cells whose host volume edits syncPinnedVolumes uploads as a list.
+    /// cells whose host edits syncPinnedVolumes uploads as one packed list.
     std::vector<int> pin_cells_host_;
-    std::vector<double> pin_vol_host_, pin_head_host_, pin_depth_host_;
+    std::vector<double> pin_pack_host_;
     /// Ledger residency (plan S3). The router's cumulative arrays are mirrored on the device and
     /// pulled on demand (ensureHost); the applied ledgers above drain into them at each fold
     /// instead of crossing to the host. The host's share of an applied ledger (the outfall edits
