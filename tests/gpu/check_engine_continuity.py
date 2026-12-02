@@ -82,6 +82,11 @@ def main():
                         help="plugin backend to compare with the CPU marcher (omp or cuda). Only "
                              "omp is bit-identical to the CPU; for another backend the binary "
                              "output and the 2D datasets are reported, not required identical")
+    parser.add_argument("--timeout", type=float, default=180.0,
+                        help="seconds allowed for each engine run (default 180). A device backend "
+                             "is launch-bound on this 8-cell fixture: the diffusive-wave and "
+                             "second-order cases take 800 s and more on CUDA, so a runner there "
+                             "passes 1200 or more")
     args = parser.parse_args()
     exact = args.backend == "omp"
     plugin = {"omp": "OpenMP"}.get(args.backend, args.backend.upper())
@@ -158,9 +163,16 @@ def main():
         command = [str(args.engine.resolve()), str(inp), str(report)]
         if args.quality:
             command.append(str(binary))
-        run = subprocess.run(command,
-                             cwd=work, env=env, text=True, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, timeout=180)
+        try:
+            run = subprocess.run(command,
+                                 cwd=work, env=env, text=True, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, timeout=args.timeout)
+        except subprocess.TimeoutExpired as slow:
+            (work / "run.log").write_text(slow.stdout if isinstance(slow.stdout, str) else "")
+            raise AssertionError(
+                f"{backend} did not finish within {args.timeout:g} s (--timeout). Before reading "
+                "this as slowness look for a crash: on Windows an aborted engine held by Windows "
+                "Error Reporting looks the same (Application event id 1000)") from None
         (work / "run.log").write_text(run.stdout)
         if run.returncode:
             raise AssertionError(f"{backend} exited {run.returncode}: {run.stdout[-4000:]}")
