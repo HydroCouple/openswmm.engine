@@ -309,7 +309,9 @@ ThermalSolution solveAtmosphericColumnMidpoint(GroundColumnAssembly& a,
     const double slope = derivative(a.temperature);
     if (!std::isfinite(slope) || slope < 0 || !(a.temperature + constants::KELVIN_OFFSET > 0))
         return refused("Invalid atmospheric temperature, weather or heat-transfer derivative.");
-    rate[a.water] += 2 * a.wet * slope;
+    // Formed in double, as it always was; only the sum is extended.
+    const double atmosphere_rate = 2 * a.wet * slope;
+    rate[a.water] += atmosphere_rate;
     long double divisions = 1;
     for (std::size_t i = 0; i < stores.size(); ++i)
         divisions = std::max(divisions, std::ceil(static_cast<long double>(dt) * rate[i] /

@@ -135,7 +135,7 @@ template <bool Packed> struct Batch {
     Batch(std::vector<Column*> c, std::vector<Report*> r)
         : n(c.front()->cells.size()), lanes(c.size()), columns(std::move(c)),
           reports(std::move(r)) {
-        y.resize(n * lanes);
+        y.resize(static_cast<std::size_t>(n) * static_cast<std::size_t>(lanes));
         volume.resize(y.size());
         lower_bound.resize(y.size());
         for (auto* scratch :
@@ -194,7 +194,7 @@ template <bool Packed> struct Batch {
         head.assign(w.size(), 0.0);
         K.assign(w.size(), 0.0);
         if (faces)
-            faces->assign(n * lanes, 0.0);
+            faces->assign(static_cast<std::size_t>(n) * static_cast<std::size_t>(lanes), 0.0);
         if (et)
             et->assign(w.size(), 0.0);
         if (limited)

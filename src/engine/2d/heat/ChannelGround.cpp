@@ -285,8 +285,11 @@ double ChannelGroundState::bedTemperature(int link, double begin, double end) co
             const double weight =
                 along * contact.share * overlap /
                 ((column.depth_edges[j + 1] - column.depth_edges[j]) * column.area);
-            energy += weight * column.energy[j];
-            capacity += weight * ground_->activeCapacity(contact.cell, j);
+            // Each product is formed in double, as it always was; only the sums are extended.
+            const double layer_energy = weight * column.energy[j];
+            const double layer_capacity = weight * ground_->activeCapacity(contact.cell, j);
+            energy += layer_energy;
+            capacity += layer_capacity;
         }
     }
     return capacity > 0 ? double(energy / capacity) : missing;

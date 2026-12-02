@@ -879,10 +879,10 @@ CascadeResult delete_node(SimulationContext& ctx, int node_idx, DeleteRecord* re
         }
         if (record && !taken.empty())
             record->add({}, [member, taken](SimulationContext& c) {
-                auto& s = c.*member;
                 for (auto it = taken.rbegin(); it != taken.rend(); ++it) {
                     auto row = it->second;
-                    soa::put_row(s, std::min(it->first, s.count()), std::move(row));
+                    soa::put_row(c.*member, std::min(it->first, (c.*member).count()),
+                                 std::move(row));
                 }
             });
     };
