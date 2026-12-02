@@ -89,7 +89,9 @@ jobs:
             echo "attempt $attempt of 3 failed: bootstrap-vcpkg" >&2
             sleep 20
           done
-          cmake --preset Darwin-metal -DOPENSWMM_BUILD_UNIT_TESTS=OFF \
+          # OPENSWMM_DEV_TRACE: check_metal_fv.py's first case sets OPENSWMM_FV_RECEIPT_TRACE, which only
+          # such a build reads (3ef7b6d0), and expects the Metal network to refuse the tracking.
+          cmake --preset Darwin-metal -DOPENSWMM_BUILD_UNIT_TESTS=OFF -DOPENSWMM_DEV_TRACE=ON \
             -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
             -DVCPKG_TARGET_TRIPLET=arm64-osx \
             -DOPENSWMM_ACPP_EXECUTABLE="$(command -v acpp)" \
