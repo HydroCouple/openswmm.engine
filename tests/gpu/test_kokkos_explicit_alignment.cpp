@@ -989,6 +989,9 @@ void speciesParity(Momentum2D mode, const char* name, int order = 1, int groundw
                             std::fill(st->coupling_applied.begin(), st->coupling_applied.end(),
                                       0.0);
                         }
+                        // Plan R1.1: the device keeps the masses; a host writer announces a whole
+                        // array it rewrote, as the router's stage does.
+                        kk.ledgersChangedOnHost(ISurfaceSolver::kHostMass);
                         t = end;
                         ++phase;
                     }
@@ -1270,6 +1273,7 @@ void reactionStage() {
                     failed += stage.failed_cells;
                 } else {
                     hostStage(cb, m, b, ob, dt);
+                    kk.ledgersChangedOnHost(ISurfaceSolver::kHostMass); // plan R1.1: a host write
                 }
                 exact(b.volume, a.volume, tag + "volume");
                 exact(b.transport.cell_mass, a.transport.cell_mass, tag + "cell mass");
@@ -2148,6 +2152,35 @@ void readerFailureIsRaised() {
     std::cout << "Reader failure raised PASS\n";
 }
 /**
+ * @brief Reader cells registered between windows come back in the next window's result packet.
+ *
+ * Registers one reader cell and advances a wet sloped fixture one window, then registers every
+ * cell and reads them with the router's outfall mask before the next window: that read rebuilds
+ * the reader list, so the next window's result packet must be sized for the longer list (plan R1.1
+ * fix: the rebuild used to leave it sized for the old list, and the unpack ran past its end). After
+ * the second window the registered cells' volumes from the packet must equal a whole-array pull,
+ * bit for bit. Under OPENSWMM_2D_POISON_STALE a cell the packet did not carry reads NaN.
+ */
+void readerCellsRegisteredBetweenWindows() {
+    auto m = mesh(4, 0, false, true);
+    auto s = state(m, 0.01);
+    auto o = options(1);
+    gpu::ExplicitKokkosSurfaceSolver device_solver;
+    device_solver.initialize(m, s, o);
+    device_solver.registerHostCells({0});
+    device_solver.advance(0, 1);
+    std::vector<int> every(static_cast<std::size_t>(m.n_cells()));
+    std::iota(every.begin(), every.end(), 0);
+    device_solver.registerHostCells(every);
+    device_solver.ensureHostCells(ISurfaceSolver::kHostVolume | ISurfaceSolver::kHostHead |
+                                  ISurfaceSolver::kHostDepth | ISurfaceSolver::kHostTransport);
+    device_solver.advance(1, 2);
+    const std::vector<double> from_packet = s.volume;
+    device_solver.ensureHost(ISurfaceSolver::kHostVolume);
+    compare(from_packet, s.volume, "reader cells registered between windows", 0.0);
+    std::cout << "Reader cells registered between windows PASS\n";
+}
+/**
  * @brief Verify external host volume injection reactivates dry CPU/device flow consistently.
  *
  * Advances an initially dry four-tier fixture, injects 1 m3 into cell zero at t=1 s, resynchronizes
@@ -2395,6 +2428,7 @@ int main(int argc, char** argv) {
         pinnedResync();
         pinnedEdit();
         readerFailureIsRaised();
+        readerCellsRegisteredBetweenWindows();
         ledgerFold();
         statisticsRefresh();
         sweChecks();

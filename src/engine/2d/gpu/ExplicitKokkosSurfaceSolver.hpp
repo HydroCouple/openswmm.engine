@@ -426,6 +426,10 @@ private:
     DView d_bc_conc_, d_bc_gain_, d_bc_loss_, d_bc_req_mass_, d_bc_app_mass_;
     DView d_exch_mass_, d_exch_spill_, d_cp_gain_, d_node_conc_;
     bool has_csrc_ = false, has_runoff_ = false, has_node_conc_ = false;
+    /// Plan R1.1: the species masses and the runoff volumes stay on the device between
+    /// publications. pushSpecies uploads a whole array only after a host writer announced it
+    /// (ledgersChangedOnHost); the pinned-cell edits travel in the pinned pack.
+    bool mass_host_dirty_ = true, runoff_host_dirty_ = true;
     // What the two-stage step blends the rows and their totals with.
     DView d_rk_cmass0_, d_rk_runoff0_, d_rk_exm0_, d_rk_exs0_, d_rk_led0_;
     DView d_rk_bcg0_, d_rk_bcl0_, d_rk_bcrm0_, d_rk_bcam0_, d_rk_cpg0_;
@@ -470,6 +474,9 @@ private:
     /// cells whose host edits syncPinnedVolumes uploads as one packed list.
     std::vector<int> pin_cells_host_;
     std::vector<double> pin_pack_host_;
+    /// Doubles per pinned cell in the pack: volume, head, depth, then the species masses and the
+    /// runoff volume (plan R1.1).
+    int pin_stride_ = 3;
     /// Ledger residency (plan S3). The router's cumulative arrays are mirrored on the device and
     /// pulled on demand (ensureHost); the applied ledgers above drain into them at each fold
     /// instead of crossing to the host. The host's share of an applied ledger (the outfall edits

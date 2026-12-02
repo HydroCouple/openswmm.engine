@@ -108,7 +108,7 @@ extern "C" {
  * device between publications), so the vtable changes. Rebuild surface plugins. */
 /* v19: ISurfaceSolver adds saveStateOnDevice and refreshStatisticsOnDevice (the 30 s continuity,
  * velocity and statistics on the device), so the vtable changes. Rebuild surface plugins. */
-#define OPENSWMM_GPU_ABI_VERSION 19
+#define OPENSWMM_GPU_ABI_VERSION 20
 
 /**
  * @name Surface solver capabilities (OpenSwmmGpuProbe::capabilities)

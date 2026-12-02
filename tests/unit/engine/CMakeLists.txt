@@ -855,7 +855,7 @@ if(OPENSWMM_BUILD_2D AND TARGET openswmm_gpu_omp)
     # tables must match the CPU run exactly.
     foreach(_case default vfr evaporation outfall dw dw_vfr swe swe_vfr quad quad_dw quad_swe
                   swe_o2 quad_swe_o2 species species_dw species_swe species_quad_swe_o2
-                  reactions reactions_swe)
+                  reactions reactions_swe species_outfall)
         set(_input "${PROJECT_SOURCE_DIR}/examples/2d_complete_example.inp")
         set(_extra)
         if(_case STREQUAL "vfr")
@@ -890,6 +890,11 @@ if(OPENSWMM_BUILD_2D AND TARGET openswmm_gpu_omp)
             set(_extra --momentum FULL_SWE --option "RECONSTRUCTION_ORDER 2"
                 --option "CELL_CLOSURE VFR")
         elseif(_case STREQUAL "species")
+            set(_extra --quality)
+        elseif(_case STREQUAL "species_outfall")
+            # Plan R1.1: the outfall cell is pinned and its species masses are edited on the host
+            # every routing step; the device must take them with the water.
+            set(_input "${CMAKE_CURRENT_BINARY_DIR}/2d_complete_example_outfall.inp")
             set(_extra --quality)
         elseif(_case STREQUAL "species_dw")
             set(_extra --quality --momentum DIFFUSIVE_WAVE)

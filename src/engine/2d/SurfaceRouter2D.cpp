@@ -3729,8 +3729,10 @@ void SurfaceRouter2D::advancePostRouting(SimulationContext& ctx, double routing_
     // Consume only the accepted hydraulic exchange, against reservations
     // made before the 1D solve. This also preserves every sample in a batch.
     publishNodeRows(ctx);
+    // Plan R1.1: the exchange also edits the species masses and the runoff volume of the pinned
+    // cells; they come down with the water and go up in the same pinned pack.
     ensureHostCells(ISurfaceSolver::kHostVolume | ISurfaceSolver::kHostHead |
-                    ISurfaceSolver::kHostDepth);
+                    ISurfaceSolver::kHostDepth | ISurfaceSolver::kHostTransport);
     outfall_state_changed_ =
         outfall_exchange_.apply(mesh_, state_, options_, ctx, routing_dt, window_outfall_accum_,
                                 node_row_conc_.empty() ? nullptr : &node_row_conc_,
@@ -4067,9 +4069,10 @@ void SurfaceRouter2D::applyAgingAndReactions(SimulationContext& ctx, double dt) 
             transport::noteNegativeClamp(ctx, "a transport cell");
         return;
     }
-    // The host runs the stage: the aging and the reactions below read every cell's volume (plan
-    // R1.1a: pulled here, below the return above, so a device-run stage costs no copy).
-    ensureHostSurface(ISurfaceSolver::kHostVolume);
+    // The host runs the stage: the aging and the reactions below read every cell's volume and
+    // masses (plan R1.1a: pulled here, below the return above, so a device-run stage costs no
+    // copy; plan R1.1: the masses too, and the writes below are announced).
+    ensureHostSurface(ISurfaceSolver::kHostVolume | ISurfaceSolver::kHostMass);
 
     // A1a on the surface: d(age)/dt = 1, exactly — the age row is an
     // age-VOLUME, so += dt·V advances the mean age of every cell's water by
@@ -4080,6 +4083,7 @@ void SurfaceRouter2D::applyAgingAndReactions(SimulationContext& ctx, double dt) 
         const auto ar = static_cast<std::size_t>(tr.age_row);
         for (std::size_t c = 0; c < nt; ++c)
             tr.cell_mass[ar * nt + c] += dt * state_.volume[c];
+        ledgersChangedOnHost(ISurfaceSolver::kHostMass); // the host rewrote the age row
     }
     if (!ageLocalBedPorewater(state_.heat, dt))
         throw std::runtime_error("Local bed porewater age overflow.");
@@ -4123,6 +4127,7 @@ void SurfaceRouter2D::applyAgingAndReactions(SimulationContext& ctx, double dt) 
         for (std::size_t s = 0; s < n_react; ++s) // age/temp rows do not react
             tr.cell_mass[s * nt + c] = react_phi_[s * nt + c] * v;
     }
+    ledgersChangedOnHost(ISurfaceSolver::kHostMass); // the host rewrote the reacting rows
 }
 
 /**

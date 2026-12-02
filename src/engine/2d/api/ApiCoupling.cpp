@@ -725,6 +725,8 @@ int swmm_2d_get_species_ledger(SWMM_Engine h, int s, int term, double* value) {
         return SWMM_OK;
     }
     if (term == 0) {
+        // Plan R1.1: a device backend holds the masses until a reader asks.
+        eng->surfaceRouter2D().ensureHostSurface(openswmm::twoD::ISurfaceSolver::kHostMass);
         *value = 0.0;
         for (int c = 0; c < tr.n_cells; ++c)
             *value += tr.cell_mass[tr.idx(s, c)];

@@ -806,7 +806,9 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     cum_host_stale_ = memory_host_stale_ = subcatch_host_stale_ = false;
     // Plan S4: the host arrays are the source at initialize, so they are current; the reader
     // cell list is rebuilt once the router has registered its cells and the pins are known.
-    host_valid_ = kHostSurface;
+    // Plan R1.1: the transport rows too, so a pull before the first advance cannot overwrite a host
+    // write made since (the [2D_INITIAL_QUALITY] seeding goes up with mass_host_dirty_).
+    host_valid_ = kHostSurface | kHostTransport;
     host_list_valid_ = 0;
     host_cells_dirty_ = true;
     d_host_cells_ = IView();
@@ -817,6 +819,7 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
         fail_reader_at_ = std::atoi(n); // test hook: the n-th cell read of this solver throws
     reader_calls_ = 0;
     reader_error_.clear();
+    mass_host_dirty_ = runoff_host_dirty_ = true; // the first advance uploads the host's rows
     d_evap_applied_ = DView("evap_applied", nt);
     evap_applied_host_.assign(static_cast<std::size_t>(nt), 0.0);
     d_infil_applied_ = DView("infil_applied", nt);
@@ -3862,10 +3865,8 @@ void ExplicitKokkosSurfaceSolver::pushWindowRequest(bool new_window) {
 }
 
 void ExplicitKokkosSurfaceSolver::pullWindowResult() {
-    if (host_cells_dirty_) { // a registration or a pin since the last publication
+    if (host_cells_dirty_) // a registration or a pin since the last publication
         rebuildHostCells();
-        sizeWindowPackets();
-    }
     const int nbc = static_cast<int>(bc_cell_host_.size());
     const int np = static_cast<int>(exch_host_.size());
     const int nl = static_cast<int>(host_cells_.size());
@@ -4260,7 +4261,13 @@ void ExplicitKokkosSurfaceSolver::pushSpecies() {
                                  "exchange require the CPU marcher.");
     const std::size_t ns = static_cast<std::size_t>(ns_);
     const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
-    devRefresh(d_cmass_, tr.cell_mass);
+    // Plan R1.1: the masses live on the device. The host's copy goes up only after a host writer
+    // announced a whole-array write (ledgersChangedOnHost(kHostMass)); the pinned-cell edits
+    // travelled in the pinned pack as they were made.
+    if (mass_host_dirty_) {
+        devRefresh(d_cmass_, tr.cell_mass);
+        mass_host_dirty_ = false;
+    }
     species_host_.assign(ns, 0.0);
     for (std::size_t r = 0; r < ns && r < tr.rain_conc.size(); ++r)
         species_host_[r] = tr.rain_conc[r];
@@ -4274,10 +4281,15 @@ void ExplicitKokkosSurfaceSolver::pushSpecies() {
     }
     has_runoff_ = tr.cell_runoff_vol.size() == nt;
     if (has_runoff_) {
-        if (d_runoff_.extent(0) != nt)
+        if (d_runoff_.extent(0) != nt) {
             d_runoff_ =
                 DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, "cell_runoff_vol"), nt);
-        devRefresh(d_runoff_, tr.cell_runoff_vol);
+            runoff_host_dirty_ = true;
+        }
+        if (runoff_host_dirty_) {
+            devRefresh(d_runoff_, tr.cell_runoff_vol);
+            runoff_host_dirty_ = false;
+        }
     }
     if (tr.bc_conc.size() == d_bc_conc_.extent(0))
         devRefresh(d_bc_conc_, tr.bc_conc);
@@ -4298,9 +4310,9 @@ void ExplicitKokkosSurfaceSolver::publishSpecies() {
     auto& tr = state_->transport;
     const std::size_t ns = static_cast<std::size_t>(ns_);
     const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
-    hostRefresh(tr.cell_mass, d_cmass_);
-    if (has_runoff_)
-        hostRefresh(tr.cell_runoff_vol, d_runoff_);
+    // Plan R1.1: the masses and the runoff volumes stay on the device. A host reader asks
+    // (ensureHost(kHostMass) whole, ensureHostCells at the registered cells); markHostStale marks
+    // the host copies stale at this publication.
 
     // Fold the per-slot totals on the host, in slot order, so a ledger does
     // not depend on the thread count. `into` adds one row's fold to a ledger
@@ -4653,22 +4665,41 @@ void ExplicitKokkosSurfaceSolver::syncPinnedVolumes(double /*t0*/) {
         // other cell's head and depth already are the closure of its unchanged volume. The two
         // copies that brought the device's closure back were a guard that returned the bits the
         // host already held (S1 mutant B): one upload per sync now, nothing back.
+        // Plan R1.1: each pinned cell's species masses and runoff volume ride in the same pack
+        // (the outfall exchange edits them with the water), so no transport array crosses whole
+        // for a pinned-cell edit.
+        const int stride = pin_stride_;
+        const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
+        const int ns = species_ ? ns_ : 0;
+        const bool runoff = species_ && has_runoff_;
+        const auto& tr = state_->transport;
         for (int k = 0; k < np; ++k) {
             const int i = pin_cells_host_[k];
-            pin_pack_host_[3 * k] = state_->volume[i];
-            pin_pack_host_[3 * k + 1] = state_->head[i];
-            pin_pack_host_[3 * k + 2] = state_->depth[i];
+            double* slot = pin_pack_host_.data() + static_cast<std::size_t>(k) * stride;
+            slot[0] = state_->volume[i];
+            slot[1] = state_->head[i];
+            slot[2] = state_->depth[i];
+            for (int s = 0; s < ns; ++s)
+                slot[3 + s] = tr.cell_mass[static_cast<std::size_t>(s) * nt + i];
+            if (runoff)
+                slot[3 + ns] = tr.cell_runoff_vol[i];
         }
         devRefresh(d_pin_pack_, pin_pack_host_);
         auto cells = d_pin_cells_;
         auto pack = d_pin_pack_;
         auto vol = d_volume_, head = d_head_, depth = d_depth_;
+        auto mass = d_cmass_, runoff_vol = d_runoff_;
         Kokkos::parallel_for(
             "pinnedVolumes", Kokkos::RangePolicy<ExecSpace>(0, np), KOKKOS_LAMBDA(int k) {
                 const int i = cells(k);
-                vol(i) = pack(3 * k);
-                head(i) = pack(3 * k + 1);
-                depth(i) = pack(3 * k + 2);
+                const int base = k * stride;
+                vol(i) = pack(base);
+                head(i) = pack(base + 1);
+                depth(i) = pack(base + 2);
+                for (int s = 0; s < ns; ++s)
+                    mass(static_cast<std::size_t>(s) * nt + i) = pack(base + 3 + s);
+                if (runoff)
+                    runoff_vol(i) = pack(base + 3 + ns);
             });
         Kokkos::fence();
     }
@@ -4759,6 +4790,16 @@ void ExplicitKokkosSurfaceSolver::syncLedgerMirrors() {
 void ExplicitKokkosSurfaceSolver::ledgersChangedOnHostUnguarded(unsigned fields) {
     if (fields & kLedgerApplied)
         host_applied_dirty_ = true; // the state arrays hold pending values until the next fold
+    // Plan R1.1: a host writer rewrote a whole transport array (the host reaction stage, the
+    // washoff step, a restore): the host copy is current and goes up at the next advance.
+    if (fields & kHostMass) {
+        mass_host_dirty_ = true;
+        host_valid_ |= kHostMass;
+    }
+    if (fields & kHostRunoff) {
+        runoff_host_dirty_ = true;
+        host_valid_ |= kHostRunoff;
+    }
     if (!initialized_)
         return; // the first fold or ensureHost after initialize uploads the bound arrays
     syncLedgerMirrors();
@@ -4896,7 +4937,7 @@ void ExplicitKokkosSurfaceSolver::ensureHostUnguarded(unsigned fields) {
         state_->evap_loss_total += evaporation;
     }
     // Plan S4: the surface arrays, whole, when a reader wants more than the registered cells.
-    if (const unsigned want = fields & kHostSurface & ~host_valid_) {
+    if (const unsigned want = fields & (kHostSurface | kHostTransport) & ~host_valid_) {
         Kokkos::fence();
         if (want & kHostVolume)
             hostRefresh(state_->volume, d_volume_);
@@ -4939,6 +4980,11 @@ void ExplicitKokkosSurfaceSolver::ensureHostUnguarded(unsigned fields) {
             pullIf(state_->old_volume, d_old_volume_);
             pullIf(state_->old_depth, d_old_depth_);
         }
+        // Plan R1.1: the transport rows, whole.
+        if ((want & kHostMass) && species_)
+            pullIf(state_->transport.cell_mass, d_cmass_);
+        if ((want & kHostRunoff) && species_ && has_runoff_)
+            pullIf(state_->transport.cell_runoff_vol, d_runoff_);
         host_valid_ |= want;
     }
     if ((fields & kLedgerCumulative) && cum_host_stale_) {
@@ -5390,7 +5436,7 @@ void ExplicitKokkosSurfaceSolver::markHostStale() {
     // for a host owner this plan has not routed, and the bisection switch of its gate.
     static const bool eager = std::getenv("OPENSWMM_2D_HOST_EAGER") != nullptr;
     if (eager) {
-        ensureHost(kHostSurface);
+        ensureHost(kHostSurface | kHostTransport);
         return;
     }
     if (!poison_stale_)
@@ -5403,6 +5449,12 @@ void ExplicitKokkosSurfaceSolver::markHostStale() {
     std::fill(state_->edge_flux.begin(), state_->edge_flux.end(), nan);
     std::fill(qcx_host_.begin(), qcx_host_.end(), nan);
     std::fill(qcy_host_.begin(), qcy_host_.end(), nan);
+    if (species_) {
+        auto& tr = state_->transport;
+        std::fill(tr.cell_mass.begin(), tr.cell_mass.end(), nan);
+        if (has_runoff_)
+            std::fill(tr.cell_runoff_vol.begin(), tr.cell_runoff_vol.end(), nan);
+    }
 }
 
 void ExplicitKokkosSurfaceSolver::registerHostCells(const std::vector<int>& cells) {
@@ -5422,6 +5474,9 @@ void ExplicitKokkosSurfaceSolver::rebuildHostCells() {
     host_cells_.erase(std::unique(host_cells_.begin(), host_cells_.end()), host_cells_.end());
     d_host_cells_ = devCopy("host_cells", host_cells_);
     host_cells_dirty_ = false;
+    // The result packet carries the reader cells (plan S7): it follows the list whoever rebuilt it
+    // (pullWindowResult, or a cell read between windows), or the next unpack overruns it.
+    sizeWindowPackets();
 }
 
 void ExplicitKokkosSurfaceSolver::gatherToHost(std::vector<double>& host, const DView& view,
@@ -5445,7 +5500,8 @@ void ExplicitKokkosSurfaceSolver::gatherToHost(std::vector<double>& host, const 
 void ExplicitKokkosSurfaceSolver::ensureHostCellsUnguarded(unsigned fields) {
     if (!initialized_)
         return;
-    const unsigned want = fields & (kHostVolume | kHostHead | kHostDepth | kHostEdgeFlux) &
+    const unsigned want = fields &
+                          (kHostVolume | kHostHead | kHostDepth | kHostEdgeFlux | kHostTransport) &
                           ~host_valid_ & ~host_list_valid_;
     if (!want)
         return;
@@ -5477,6 +5533,40 @@ void ExplicitKokkosSurfaceSolver::ensureHostCellsUnguarded(unsigned fields) {
                     gather_host_[static_cast<std::size_t>(k)];
         }
     }
+    // Plan R1.1: the species masses and the runoff volumes at the registered cells (the outfall
+    // exchange edits them at the pinned cells every routing step).
+    if ((want & kHostMass) && species_ && nl > 0) {
+        const std::size_t ns = static_cast<std::size_t>(ns_);
+        const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
+        const std::size_t nl_sz = static_cast<std::size_t>(nl);
+        const std::size_t total = ns * nl_sz;
+        if (d_gather_.extent(0) < total)
+            d_gather_ = DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, "gather"), total);
+        auto out = d_gather_, mass = d_cmass_;
+        auto cells = d_host_cells_;
+        Kokkos::parallel_for(
+            "gather_mass", Kokkos::RangePolicy<ExecSpace>(0, static_cast<int>(total)),
+            KOKKOS_LAMBDA(int j) {
+                const std::size_t r = static_cast<std::size_t>(j) / nl_sz;
+                const std::size_t k = static_cast<std::size_t>(j) % nl_sz;
+                out(j) = mass(r * nt + static_cast<std::size_t>(cells(static_cast<int>(k))));
+            });
+        Kokkos::fence();
+        gather_host_.resize(total);
+        hostRefresh(gather_host_,
+                    Kokkos::subview(d_gather_, std::make_pair(0, static_cast<int>(total))));
+        auto& cm = state_->transport.cell_mass;
+        for (std::size_t r = 0; r < ns; ++r)
+            for (std::size_t k = 0; k < nl_sz; ++k)
+                cm[r * nt + static_cast<std::size_t>(host_cells_[k])] = gather_host_[r * nl_sz + k];
+    }
+    if ((want & kHostRunoff) && species_ && has_runoff_ && nl > 0) {
+        gatherToHost(gather_host_, d_runoff_, d_host_cells_, nl);
+        auto& rv = state_->transport.cell_runoff_vol;
+        for (int k = 0; k < nl; ++k)
+            rv[static_cast<std::size_t>(host_cells_[static_cast<std::size_t>(k)])] =
+                gather_host_[static_cast<std::size_t>(k)];
+    }
     host_list_valid_ |= want;
 }
 
@@ -5499,8 +5589,9 @@ void ExplicitKokkosSurfaceSolver::pinExternalSourceCells(const std::vector<int>&
                           pin_cells_host_.end());
     const std::size_t np = pin_cells_host_.size();
     d_pin_cells_ = devCopy("pin_cells", pin_cells_host_);
-    d_pin_pack_ = DView("pin_pack", 3 * np);
-    pin_pack_host_.assign(3 * np, 0.0);
+    pin_stride_ = 3 + (species_ ? ns_ + 1 : 0); // + the species masses and a runoff slot (R1.1)
+    d_pin_pack_ = DView("pin_pack", static_cast<std::size_t>(pin_stride_) * np);
+    pin_pack_host_.assign(static_cast<std::size_t>(pin_stride_) * np, 0.0);
     host_cells_dirty_ = true; // the pinned cells belong to the reader cell list (plan S4)
 #ifdef OPENSWMM_ENABLE_METAL_FACES
     window_static_stale_ = true;

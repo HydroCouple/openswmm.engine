@@ -3987,6 +3987,9 @@ void SWMMEngine::stepRunoff(double dt_routing) {
                 surface_router_.surfaceQuality().step(
                     ctx_, surface_router_.mesh(), surface_router_.state(), dt_runoff,
                     datetime::addSeconds(ctx_.options.start_date, old_runoff_time_), is_raining);
+                // Plan R1.1: the washoff wrote the cell rows and consumed (zeroed) the runoff
+                // volumes on the host; a device backend takes both at the next advance.
+                surface_router_.ledgersChangedOnHost(twoD::ISurfaceSolver::kHostTransport);
             }
 #endif
         }

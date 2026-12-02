@@ -179,7 +179,15 @@ public:
         kHostVelocity = 1u << 14, ///< face_vx, face_vy
         kHostSpanStart = 1u << 15, ///< old_volume, old_depth: the continuity span's start
         kHostSurface = 0xFF00u,
-        kHostAll = kLedgerAll | kHostSurface
+        /// The transport rows (plan R1.1): a device backend keeps the species masses and the
+        /// runoff volumes resident too. ensureHost pulls them whole, ensureHostCells gathers them
+        /// at the registered cells, a host writer of a whole array announces it with
+        /// ledgersChangedOnHost(kHostMass), and an edit at a pinned cell travels with
+        /// syncPinnedVolumes.
+        kHostMass = 1u << 16,   ///< transport.cell_mass, n_species rows of n_cells
+        kHostRunoff = 1u << 17, ///< transport.cell_runoff_vol, where the model sizes it
+        kHostTransport = kHostMass | kHostRunoff,
+        kHostAll = kLedgerAll | kHostSurface | kHostTransport
     };
 
     /// The router's ledgers a backend may hold on the device (bindLedgers). The router owns the

@@ -1641,8 +1641,9 @@ void restoreAquiferBlock(const HotStartFile& hs, SimulationContext& ctx,
                 }
             if (router) {
                 router->restoreInfiltration(rows[26], rows[27][0]);
-                router->ledgersChangedOnHost(twoD::ISurfaceSolver::kLedgerApplied);
                 router->state().transport.cell_mass = rows[28];
+                router->ledgersChangedOnHost(twoD::ISurfaceSolver::kLedgerApplied |
+                                             twoD::ISurfaceSolver::kHostMass);
                 router->subsurface().restorePendingSurface();
             }
         } else
