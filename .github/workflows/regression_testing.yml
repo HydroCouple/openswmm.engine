@@ -29,6 +29,7 @@ jobs:
             shell_ext: .sh
             vcpkg_triplet: x64-linux
             cmake_osx_arch: ""
+            cmake_extra: ""
 
           - os: windows-latest
             alias: Windows-x64
@@ -36,6 +37,16 @@ jobs:
             shell_ext: .bat
             vcpkg_triplet: x64-windows
             cmake_osx_arch: "" 
+            # The test executables without whole-program optimization: under the preset's /GL and
+            # /LTCG, several test links generating code for engine sources at once ran the runner
+            # out of memory (C1002 "compiler is out of heap space in pass 2", 2026-12-02). Unit
+            # Testing builds its Windows tests in Debug, without it, too.
+            cmake_extra: >-
+              -DCMAKE_C_FLAGS_RELEASE="/O2 /Gy /Gw"
+              -DCMAKE_CXX_FLAGS_RELEASE="/O2 /Gy /Gw"
+              -DCMAKE_EXE_LINKER_FLAGS="/OPT:REF /OPT:ICF"
+              -DCMAKE_SHARED_LINKER_FLAGS="/OPT:REF /OPT:ICF"
+              -DCMAKE_MODULE_LINKER_FLAGS="/OPT:REF /OPT:ICF"
           
           - os: macos-latest
             alias: macOS-arm64
@@ -43,6 +54,7 @@ jobs:
             shell_ext: .sh
             vcpkg_triplet: arm64-osx
             cmake_osx_arch: arm64
+            cmake_extra: ""
 
           - os: macos-15-intel
             alias: macOS-x64
@@ -50,6 +62,7 @@ jobs:
             shell_ext: .sh
             vcpkg_triplet: x64-osx
             cmake_osx_arch: x86_64
+            cmake_extra: ""
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -164,6 +177,7 @@ jobs:
           -DOPENSWMM_GPU_BACKEND=omp
           -DOPENSWMM_WITH_HYPRE=ON
           -DCMAKE_OSX_ARCHITECTURES=${{ matrix.cmake_osx_arch }}
+          ${{ matrix.cmake_extra }}
 
       - name: Build (Release)
         run: cmake --build build-${{ matrix.vcpkg_triplet }} --config Release
