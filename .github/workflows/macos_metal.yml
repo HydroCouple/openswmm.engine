@@ -20,7 +20,9 @@ on:
       - 'tests/benchmarks/generated/soa_review_2026-10/pipeline_parallel/mixed_water_t1.inp'
       - '.github/workflows/macos_metal.yml'
   push:
-    branches: [swmm6_rel, 'feature/macos-metal', 'integration/macos-metal-fv']
+    # swmm6_rel is tested through its pull request, as in Unit Testing: a push trigger too queued every
+    # commit twice on the macOS arm64 runners, which GitHub could not supply for either on 2026-12-01.
+    branches: ['feature/macos-metal', 'integration/macos-metal-fv']
     paths:
       - 'cmake/*Metal*'
       - 'src/engine/2d/gpu/**'
@@ -48,6 +50,12 @@ on:
 
 permissions:
   contents: read
+
+# One run per branch or pull request: a newer commit cancels the older run, queued ones included, so a
+# superseded commit stops waiting for a macOS arm64 runner.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
