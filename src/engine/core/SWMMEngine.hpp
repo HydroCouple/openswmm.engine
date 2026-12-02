@@ -1345,7 +1345,7 @@ private:
                                             ///< parser-exposed in this PR, internal knob only
     // ---- PR H11: per-member phase coordinate ------------------------------
     std::vector<double> rom1d_tbar_buf_;   ///< per-active-node travel time T̄(x) (s); refreshed on its own cadence
-    uncertainty::PhaseConfig rom1d_phase_cfg_; ///< dials (enabled/celerity_factor/u_min/caps); not parser-exposed,
+    uncertainty::PhaseConfig rom1d_phase_cfg_; ///< dials (enabled/celerity_factor/max_planes); not parser-exposed,
                                             ///< internal knob only -- matches H5's SurchargeAttenuationConfig
     double rom1d_tbar_last_refresh_ = -1.0e9;    ///< sim time (s) of the last refreshRom1dTravelTime() call
     double rom1d_tbar_refresh_interval_ = 60.0;  ///< min sim time (s) between T̄ refreshes
@@ -1353,6 +1353,13 @@ private:
     /// state (see the definition for the full-node scratch construction and
     /// why this must never be called from buildROM1D()).
     void refreshRom1dTravelTime() noexcept;
+    // L-8c counters (diagnostic): env OPENSWMM_PHASE_REPORT prints a summary at end()
+    // and, when its value is a path, appends one trace row per refresh.
+    long   rom1d_lag_refreshes_ = 0;
+    double rom1d_lag_max_ = 0.0;
+    int    rom1d_lag_cycle_max_ = 0, rom1d_lag_held_max_ = 0, rom1d_lag_sweeps_max_ = 0;
+    long   rom1d_lag_unconverged_ = 0;
+    std::ofstream rom1d_lag_trace_;
     std::ofstream rom1d_csv_;              ///< 1D ROM quantile CSV, written at report intervals
 
     // ---- PR 13b / H6: water-quality decay-rate uncertainty layer ----------

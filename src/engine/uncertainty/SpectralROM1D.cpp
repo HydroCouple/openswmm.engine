@@ -341,14 +341,11 @@ void SpectralROM1D::setTravelTime(const double* tbar_active) {
     auto nn = static_cast<std::size_t>(n_nodes);
     tbar_.assign(tbar_active, tbar_active + nn);
 
-    if (hist_configured_) return;  // periodic refresh: field only, ring untouched
-
-    // First call since construction/clearTravelTime(): size the ring from
-    // this measurement. Horizon = max_i|mm_i − 1| * max_t T̄(t): the largest
-    // phase offset any member can ever need to look back (or reflect
-    // forward) by, given the current LHS design. Sizes the ring's push
-    // spacing so that horizon stays coverable within phase_cfg.max_planes
-    // regardless of the caller's (possibly adaptive) step size.
+    // Horizon = max_i|mm_i − 1| * max_t T̄(t): the largest phase offset any
+    // member can ever need to look back (or reflect forward) by. It is
+    // re-evaluated at EVERY refresh (L-8c §3): the first refresh fires when
+    // all velocities are ~0 (T̄ ≡ 0), so a spacing fixed there would leave the
+    // ring holding only the last max_planes routing steps for the whole run.
     double max_tbar = 0.0;
     for (double t : tbar_) max_tbar = std::max(max_tbar, t);
     double max_dev = 0.0;
@@ -358,6 +355,12 @@ void SpectralROM1D::setTravelTime(const double* tbar_active) {
     const int denom = std::max(1, phase_cfg.max_planes - 2);
     const double min_spacing = horizon / static_cast<double>(denom);
 
+    if (hist_configured_) {  // periodic refresh: raise the spacing, thin, never reset
+        hist_.respace(min_spacing);
+        return;
+    }
+
+    // First call since construction/clearTravelTime(): size the ring.
     hist_.configure(n_nodes, phase_cfg.max_planes, min_spacing);
     // Prime the ring with the most recent deterministic reference so a
     // computeQuantiles() call issued before the next advance() still has at

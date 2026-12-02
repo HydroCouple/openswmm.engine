@@ -394,18 +394,12 @@ struct SpectralROM1D {
      *        reconstruction (RomPhaseCoordinate.hpp).
      *
      * Always copies @p tbar_active (length n_nodes) into the current field.
-     * The internal DetHistoryRing's storage (plane count / push spacing) is
-     * sized ONLY on the FIRST call after construction or clearTravelTime(),
-     * from a horizon derived at that moment: `max_i|mannings_mult_i − 1| ·
-     * max_t tbar_active[t]`. Subsequent calls (the engine's periodic T̄
-     * refresh) update the field values only and leave the ring's existing
-     * configuration and accumulated history untouched -- reconfiguring
-     * (which resets the ring) on every refresh would discard exactly the
-     * lookback history the phase channel needs, since the engine's default
-     * refresh cadence matches typical REPORT_STEP values. A member whose
-     * required lookback exceeds the ring's sized capacity degrades
-     * gracefully (DetHistoryRing clamps to the oldest retained plane) rather
-     * than losing accumulated history outright.
+     * The internal DetHistoryRing is configured on the FIRST call after
+     * construction or clearTravelTime() (horizon `max_i|mannings_mult_i − 1| ·
+     * max_t tbar_active[t]` / (max_planes − 2) as push spacing). Every later
+     * call re-evaluates that spacing and, if it grew, calls
+     * `DetHistoryRing::respace` (thin the stored planes to it; never reset),
+     * so the lookback follows T̄ as the storm develops (L-8c §3).
      *
      * Does NOT itself push a history plane on refresh calls -- pushing
      * happens inside advance() (every step) and once here on the first call

@@ -10054,6 +10054,13 @@ int SWMMEngine::end() noexcept {
         surface_router_.finalize(ctx_);
     }
 
+    if (rom1d_lag_refreshes_ > 0 && std::getenv("OPENSWMM_PHASE_REPORT")) {
+        std::fprintf(stderr,
+            "[PHASE-lag] refreshes=%ld max_T=%.1f cycle_nodes_max=%d held_max=%d sweeps_max=%d unconverged=%ld\n",
+            rom1d_lag_refreshes_, rom1d_lag_max_, rom1d_lag_cycle_max_,
+            rom1d_lag_held_max_, rom1d_lag_sweeps_max_, rom1d_lag_unconverged_);
+        if (rom1d_lag_trace_.is_open()) rom1d_lag_trace_.close();
+    }
     if (rom1d_csv_.is_open()) {
         rom1d_csv_.close();
     }
@@ -16586,44 +16593,81 @@ void SWMMEngine::refreshRom1dTravelTime() noexcept {
 
     const int n_links_full = ctx_.n_links();
     const int n_nodes_full = ctx_.n_nodes();
-    std::vector<int>    n1(static_cast<std::size_t>(n_links_full));
-    std::vector<int>    n2(static_cast<std::size_t>(n_links_full));
-    std::vector<double> len(static_cast<std::size_t>(n_links_full), 0.0);
-    std::vector<double> vel(static_cast<std::size_t>(n_links_full), 0.0);
+    std::vector<int>    eup(static_cast<std::size_t>(n_links_full));
+    std::vector<int>    edn(static_cast<std::size_t>(n_links_full));
+    std::vector<double> absq(static_cast<std::size_t>(n_links_full), 0.0);
+    std::vector<double> lagq(static_cast<std::size_t>(n_links_full), 0.0);
     int n_edges = 0;
 
+    // L-8c: every link is an edge, oriented by the sign of its flow, weighted by
+    // |Q|; a conduit adds |Q|*t_e = (3/5)*L*A*min(f, w) (conduitLagFlow); other
+    // links (structures, pumps) add no lag.
     ensureXspCache();
     for (int j = 0; j < n_links_full; ++j) {
         const auto uj = static_cast<std::size_t>(j);
-        if (ctx_.links.type[uj] != LinkType::CONDUIT) continue;
-        // Phase 6: conduit config lives in the conduits side-table, not the
-        // wide LinkData arrays (conduit_row side-table accessor).
-        const int cr = ctx_.link_subtypes.conduit_row(j);
-        if (cr < 0) continue;
-        const auto ucr = static_cast<std::size_t>(cr);
-        const double L = ctx_.link_subtypes.conduits.mod_length[ucr] > 0.0
-                              ? ctx_.link_subtypes.conduits.mod_length[ucr]
-                              : ctx_.link_subtypes.conduits.length[ucr];
-        if (L <= 0.0) continue;
-        const int nb = ctx_.link_subtypes.conduits.barrels[ucr];
-        // Signed velocity: link::getVelocity divides flow (signed, +ve =
-        // node1->node2) by a positive cross-sectional area, so the sign is
-        // preserved -- exactly the orientation convention computeTravelTime
-        // expects.
-        const double v = link::getVelocity(xsp_cache_[uj], ctx_.links.flow[uj],
-                                            ctx_.links.depth[uj], nb);
+        const double q = ctx_.links.flow[uj];
+        if (!(std::fabs(q) > 0.0)) continue;
+        const bool fwd = q >= 0.0;
+        const int a = ctx_.links.node1[uj], b = ctx_.links.node2[uj];
         const auto ue = static_cast<std::size_t>(n_edges);
-        n1[ue]  = ctx_.links.node1[uj];
-        n2[ue]  = ctx_.links.node2[uj];
-        len[ue] = L;
-        vel[ue] = v;
+        eup[ue] = fwd ? a : b;
+        edn[ue] = fwd ? b : a;
+        absq[ue] = std::fabs(q);
+        lagq[ue] = 0.0;
+        if (ctx_.links.type[uj] == LinkType::CONDUIT) {
+            const int cr = ctx_.link_subtypes.conduit_row(j);
+            if (cr >= 0) {
+                const auto ucr = static_cast<std::size_t>(cr);
+                const double L = ctx_.link_subtypes.conduits.mod_length[ucr] > 0.0
+                                      ? ctx_.link_subtypes.conduits.mod_length[ucr]
+                                      : ctx_.link_subtypes.conduits.length[ucr];
+                const int nb = ctx_.link_subtypes.conduits.barrels[ucr];
+                const double dpt = ctx_.links.depth[uj];
+                // Same area link::getVelocity divides by (zero below its 0.01 ft floor).
+                if (L > 0.0 && dpt > 0.01) {
+                    const double A = xsect::getAofY(xsp_cache_[uj], dpt) *
+                                     static_cast<double>(std::max(nb, 1));
+                    const auto u1 = static_cast<std::size_t>(a), u2 = static_cast<std::size_t>(b);
+                    const double o1 = ctx_.links.offset1[uj], o2 = ctx_.links.offset2[uj];
+                    const double y1 = std::max(ctx_.nodes.depth[u1] - o1, 0.0);
+                    const double y2 = std::max(ctx_.nodes.depth[u2] - o2, 0.0);
+                    const double z1 = ctx_.nodes.invert_elev[u1] + o1;
+                    const double z2 = ctx_.nodes.invert_elev[u2] + o2;
+                    lagq[ue] = uncertainty::conduitLagFlow(
+                        rom1d_phase_cfg_.celerity_factor, L, A, y1, y2, z1, z2,
+                        xsp_cache_[uj].y_full);
+                }
+            }
+        }
         ++n_edges;
     }
 
+    std::vector<double> qpos(static_cast<std::size_t>(n_nodes_full), 0.0);
+    for (int i = 0; i < n_nodes_full; ++i)
+        qpos[static_cast<std::size_t>(i)] = std::max(ctx_.nodes.lat_flow[static_cast<std::size_t>(i)], 0.0);
+
     std::vector<double> tbar_full(static_cast<std::size_t>(n_nodes_full), 0.0);
-    uncertainty::computeTravelTime(n_edges, n1.data(), n2.data(), len.data(),
-                                    vel.data(), n_nodes_full, rom1d_phase_cfg_,
-                                    tbar_full.data());
+    uncertainty::SignalLagStats lag_stats;
+    uncertainty::computeSignalLag(n_edges, eup.data(), edn.data(), absq.data(),
+                                  lagq.data(), n_nodes_full, qpos.data(),
+                                  ctx_.current_time, tbar_full.data(), &lag_stats);
+    if (rom1d_lag_refreshes_ == 0) {
+        const char* e = std::getenv("OPENSWMM_PHASE_REPORT");
+        if (e && *e && std::strcmp(e, "1") != 0) {
+            rom1d_lag_trace_.open(e);
+            rom1d_lag_trace_ << "time_s,max_T,cycle_nodes,held_nodes,sweeps,unconverged\n";
+        }
+    }
+    rom1d_lag_refreshes_ += 1;
+    rom1d_lag_max_ = std::max(rom1d_lag_max_, lag_stats.max_lag);
+    rom1d_lag_cycle_max_ = std::max(rom1d_lag_cycle_max_, lag_stats.cycle_nodes);
+    rom1d_lag_held_max_ = std::max(rom1d_lag_held_max_, lag_stats.held_nodes);
+    rom1d_lag_sweeps_max_ = std::max(rom1d_lag_sweeps_max_, lag_stats.sweeps);
+    if (lag_stats.unconverged) ++rom1d_lag_unconverged_;
+    if (rom1d_lag_trace_.is_open())
+        rom1d_lag_trace_ << ctx_.current_time << ',' << lag_stats.max_lag << ','
+                         << lag_stats.cycle_nodes << ',' << lag_stats.held_nodes << ','
+                         << lag_stats.sweeps << ',' << (lag_stats.unconverged ? 1 : 0) << '\n';
 
     const int n_active = static_cast<int>(rom1d_active_map_.size());
     for (int ai = 0; ai < n_active; ++ai) {

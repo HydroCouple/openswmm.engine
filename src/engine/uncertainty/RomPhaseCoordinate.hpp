@@ -27,20 +27,14 @@
  *          `h_i(x,t) = h_det(x, t − τ_i) + P·δa_i`: one scalar per member,
  *          plus a bounded ring buffer of `h_det` planes.
  *
- *          `T̄(x)` is a PATH INTEGRAL over the deterministic flow graph, not
- *          a solved field: an edge contributes `t_e = L_e / ((5/3)·|u_e|)`
- *          when `|u_e| >= u_min`, oriented by the sign of its flow, and
- *          accumulated downstream by a bounded max-relaxation (handles
- *          reversal, loops, and multi-inflow nodes without a topological
- *          sort). A STAGNANT edge (`|u_e| < u_min`) contributes EXACTLY ZERO
- *          — not infinity. This is the deliberate answer to the `u -> 0`
- *          regime that broke the 2D W3 drain-to-pond fixture: the phase
- *          coordinate models a TRAVELLING kinematic signal, and where there
- *          is no conveyance-driven translation there is no phase error to
- *          model (the amplitude channel, governed by H5's attenuation, is
- *          the operative mechanism there instead). `tau_edge_max` and
- *          `tau_total_max` provide two further saturation layers so nothing
- *          grows without bound in ponding.
+ *          `T̄(x)` is the FLOW-WEIGHTED MEAN signal lag of the water arriving
+ *          at x (L-8c, `docs/uncertainty/notes/L8_PHASE_SPEC.md`): each conduit
+ *          adds `(3/5)·L·A·min(f, w)/|Q|` where f is its free-surface length
+ *          fraction and w its normal-flow fraction (a full conduit or a level
+ *          pool adds none), lateral inflow enters with lag 0, and the mean is
+ *          solved over the oriented flow graph (Kahn pass, Gauss-Seidel on
+ *          cycles). It replaces the longest-path max and its u_min / cap
+ *          constants.
  *
  *          `DetHistoryRing` stores a bounded, evenly-spaced history of
  *          `h_det` planes so a member with `τ_i > 0` can sample
@@ -54,7 +48,7 @@
  *          has settled — the same saturated-regime invariant the existing
  *          coverage gates already measure in.
  *
- *          Both `computeTravelTime` and `DetHistoryRing` are pure / plain-
+ *          Both `computeSignalLag` and `DetHistoryRing` are pure / plain-
  *          array structures with no dependency on DWSolver or
  *          SimulationContext, so they unit-test against hand-built fixtures
  *          independent of the real hydraulics.
@@ -72,105 +66,185 @@
 
 namespace openswmm::uncertainty {
 
-/// Configuration for the phase-coordinate machinery. Physical dials
-/// (`u_min`, `tau_edge_max`, `tau_total_max`) are legitimate calibration
-/// targets against brute-force MC (same category as H5b's `alpha_free` /
-/// `alpha_surcharged` elasticities);
-/// `enabled` is the off switch that preserves pre-H11 bit-identity.
+/// Configuration for the phase-coordinate machinery. `enabled` is the off
+/// switch that preserves pre-H11 bit-identity. The signal-lag law (L-8c) has no
+/// tuning constants: the former u_min / tau_edge_max / tau_total_max /
+/// max_sweeps were deleted with the longest-path max they bounded.
 struct PhaseConfig {
     /// Off switch. false ⇒ engine never refreshes/passes T̄; SpectralROM1D's
     /// unphased computeQuantiles() path runs unchanged.
     bool   enabled         = true;
     /// c_k = celerity_factor * u (Manning kinematic-wave celerity, 5/3).
     double celerity_factor = 5.0 / 3.0;
-    /// Edges with |velocity| below this (ft/s or m/s, matching the caller's
-    /// unit system) are treated as stagnant: contribute t_e = 0, not L/c.
-    double u_min           = 1.0e-3;
-    /// Per-edge cap on t_e (s) — bounds one anomalously slow edge.
-    double tau_edge_max    = 3600.0;
-    /// Whole-path cap on T̄(x) (s) — bounds cumulative saturation.
-    double tau_total_max   = 7200.0;
-    /// Max relaxation sweeps for computeTravelTime's downstream propagation.
-    int    max_sweeps      = 64;
     /// Max planes retained by DetHistoryRing.
     int    max_planes      = 256;
 };
 
-/**
- * @brief Accumulate downstream travel time T̄(x) over a directed flow graph.
- *
- * Per edge e: `u_e = |vel_signed[e]|`; `t_e = (u_e >= cfg.u_min) ?
- * min(len[e] / (cfg.celerity_factor * u_e), cfg.tau_edge_max) : 0.0`.
- * Orientation: `up = (vel_signed[e] >= 0) ? n1[e] : n2[e]`, `dn` the other
- * endpoint. Propagated by bounded max-relaxation:
- *
- *     tbar_full[*] = 0
- *     repeat min(n_nodes_full, cfg.max_sweeps) times, over every edge:
- *         tbar_full[dn] = max(tbar_full[dn], tbar_full[up] + t_e)
- *     tbar_full[*] = min(tbar_full[*], cfg.tau_total_max)
- *
- * `max` over incoming paths (not sum, not first-wins) — the slowest
- * upstream path sets a node's front-arrival time, the conservative choice
- * for band width. The fixed sweep count makes this well-defined and
- * terminating even on a graph with flow cycles (a converged acyclic-flow
- * result is reached in at most `longest_path_edges` sweeps; a cyclic one
- * simply stops relaxing further once the caps saturate it).
- *
- * @param n_edges     Number of edges (conduits).
- * @param n1          Edge endpoint 1 (full node index), length n_edges.
- * @param n2          Edge endpoint 2 (full node index), length n_edges.
- * @param len         Edge length (same units as vel_signed*time), length n_edges.
- * @param vel_signed  Signed velocity per edge (>=0 ⇒ n1->n2 is downstream),
- *                    length n_edges.
- * @param n_nodes_full Length of tbar_full.
- * @param cfg         Phase configuration (celerity_factor, u_min, caps, sweeps).
- * @param tbar_full   Output, length n_nodes_full. Overwritten (not accumulated).
- */
-inline void computeTravelTime(int n_edges, const int* n1, const int* n2,
-                               const double* len, const double* vel_signed,
-                               int n_nodes_full, const PhaseConfig& cfg,
-                               double* tbar_full) noexcept {
-    std::fill(tbar_full, tbar_full + n_nodes_full, 0.0);
-    if (n_edges <= 0 || n_nodes_full <= 0) return;
+/// Counters of one computeSignalLag() solve.
+struct SignalLagStats {
+    int    cycle_nodes = 0;   ///< nodes in or below a flow cycle (Kahn pass could not finalise)
+    int    held_nodes  = 0;   ///< of those: closed circulation with no source, held at T = 0
+    int    sweeps      = 0;   ///< Gauss-Seidel sweeps used
+    bool   unconverged = false;
+    double max_lag     = 0.0; ///< max T(x) after the elapsed-time bound (s)
+};
 
-    // Precompute per-edge (up, dn, t_e) once; reused across every sweep.
-    std::vector<int>    up(static_cast<std::size_t>(n_edges));
-    std::vector<int>    dn(static_cast<std::size_t>(n_edges));
-    std::vector<double> t_e(static_cast<std::size_t>(n_edges));
+/**
+ * @brief Lag-times-flow of one conduit, |Q|·t_e = (1/celerity_factor)·L·A·min(f, w)
+ *        (L-8c §2).
+ *
+ * @param celerity_factor 5/3. @param L length. @param A flow area (all barrels).
+ * @param y1,y2 end depths above the end inverts (>= 0). @param z1,z2 end inverts
+ *        (invert + offset). @param y_full full depth. Returns 0 when A <= 0.
+ *
+ * f = fraction of the length with a free surface (1 if max(y) <= y_full, 0 if
+ * min(y) >= y_full, else linear in the end depths); w = |Δη|/|Δz| capped at 1
+ * (a level pool, whose depth is set from downstream, has w = 0). A full
+ * conduit and a level pool add no lag; a half-drowned one adds half.
+ */
+inline double conduitLagFlow(double celerity_factor, double L, double A,
+                             double y1, double y2, double z1, double z2,
+                             double y_full) noexcept {
+    if (!(A > 0.0) || !(L > 0.0) || !(celerity_factor > 0.0)) return 0.0;
+    const double ymax = std::max(y1, y2), ymin = std::min(y1, y2);
+    double f;
+    if (ymax <= y_full)      f = 1.0;
+    else if (ymin >= y_full) f = 0.0;
+    else                     f = (y_full - ymin) / (ymax - ymin);
+    const double eta1 = z1 + y1, eta2 = z2 + y2;
+    double w;
+    if (z1 != z2) w = std::min(1.0, std::fabs(eta1 - eta2) / std::fabs(z1 - z2));
+    else          w = (eta1 != eta2) ? 1.0 : 0.0;
+    return (1.0 / celerity_factor) * L * A * std::min(f, w);
+}
+
+/**
+ * @brief Flow-weighted signal lag T(x) over a directed flow graph (L-8c §2).
+ *
+ *     W_x  = Σ_{e→x} |Q_e| + q⁺_x
+ *     T(x) = Σ_{e→x} ( |Q_e|·T(up_e) + lagQ_e ) / W_x     (W_x > 0), else 0
+ *     T(x) <- min(T(x), t_elapsed)
+ *
+ * Lateral inflow q⁺ enters with lag 0. Exact (one Kahn pass) for every node
+ * not in or below a flow cycle; those are solved by Gauss-Seidel from T = 0
+ * (row-dominant M-matrix). A cycle with no inflow from outside and no q⁺ is
+ * held at T = 0. Only edges with absQ > 0 take part.
+ *
+ * @param up,dn   edge end nodes, oriented by flow sign (flow runs up -> dn).
+ * @param absQ    |Q_e|;  @param lagQ  |Q_e|·t_e (see conduitLagFlow); 0 for non-conduits.
+ * @param qlat_pos  max(lateral inflow, 0) per node, or nullptr.
+ * @param out     length n_nodes, overwritten.
+ */
+inline void computeSignalLag(int n_edges, const int* up, const int* dn,
+                             const double* absQ, const double* lagQ,
+                             int n_nodes, const double* qlat_pos,
+                             double t_elapsed, double* out,
+                             SignalLagStats* stats = nullptr) {
+    SignalLagStats st;
+    std::fill(out, out + std::max(n_nodes, 0), 0.0);
+    if (n_nodes <= 0) { if (stats) *stats = st; return; }
+    const auto N = static_cast<std::size_t>(n_nodes);
+
+    std::vector<double> W(N, 0.0);
+    std::vector<int> indeg(N, 0), ecount(N, 0);   // ecount: in-edge CSR counts
+    std::vector<int> valid;                         // indices of participating edges
+    valid.reserve(static_cast<std::size_t>(std::max(n_edges, 0)));
     for (int e = 0; e < n_edges; ++e) {
-        const auto ue = static_cast<std::size_t>(e);
-        const bool forward = vel_signed[e] >= 0.0;
-        up[ue] = forward ? n1[e] : n2[e];
-        dn[ue] = forward ? n2[e] : n1[e];
-        const double u = std::fabs(vel_signed[e]);
-        if (u >= cfg.u_min && cfg.celerity_factor > 0.0) {
-            const double c = cfg.celerity_factor * u;
-            t_e[ue] = std::min(len[e] / c, cfg.tau_edge_max);
-        } else {
-            t_e[ue] = 0.0;
+        const int a = up[e], b = dn[e];
+        if (a < 0 || a >= n_nodes || b < 0 || b >= n_nodes) continue;
+        if (!(absQ[e] > 0.0)) continue;
+        valid.push_back(e);
+        W[static_cast<std::size_t>(b)] += absQ[e];
+        ++indeg[static_cast<std::size_t>(b)];
+        ++ecount[static_cast<std::size_t>(a)];      // out-degree for the CSR below
+    }
+    if (qlat_pos)
+        for (std::size_t x = 0; x < N; ++x) W[x] += std::max(qlat_pos[x], 0.0);
+
+    // CSR of out-edges (for Kahn) and in-edges (for Gauss-Seidel).
+    std::vector<int> ooff(N + 1, 0), ioff(N + 1, 0);
+    for (std::size_t x = 0; x < N; ++x) { ooff[x + 1] = ooff[x] + ecount[x]; ioff[x + 1] = ioff[x] + indeg[x]; }
+    std::vector<int> oedge(valid.size()), iedge(valid.size());
+    {
+        std::vector<int> oc(ooff.begin(), ooff.end() - 1), ic(ioff.begin(), ioff.end() - 1);
+        for (int e : valid) {
+            oedge[static_cast<std::size_t>(oc[static_cast<std::size_t>(up[e])]++)] = e;
+            iedge[static_cast<std::size_t>(ic[static_cast<std::size_t>(dn[e])]++)] = e;
+        }
+    }
+    auto solveNode = [&](std::size_t x) {
+        if (!(W[x] > 0.0)) return 0.0;
+        double num = 0.0;
+        for (int k = ioff[x]; k < ioff[x + 1]; ++k) {
+            const int e = iedge[static_cast<std::size_t>(k)];
+            num += absQ[e] * out[up[e]] + lagQ[e];
+        }
+        return num / W[x];
+    };
+
+    // Kahn pass.
+    std::vector<int> rem(indeg), queue;
+    std::vector<char> done(N, 0);
+    queue.reserve(N);
+    for (std::size_t x = 0; x < N; ++x) if (rem[x] == 0) queue.push_back(static_cast<int>(x));
+    for (std::size_t qi = 0; qi < queue.size(); ++qi) {
+        const auto x = static_cast<std::size_t>(queue[qi]);
+        out[x] = solveNode(x);
+        done[x] = 1;
+        for (int k = ooff[x]; k < ooff[x + 1]; ++k) {
+            const auto y = static_cast<std::size_t>(dn[oedge[static_cast<std::size_t>(k)]]);
+            if (--rem[y] == 0) queue.push_back(static_cast<int>(y));
         }
     }
 
-    const int n_sweeps = std::min(n_nodes_full, std::max(1, cfg.max_sweeps));
-    for (int s = 0; s < n_sweeps; ++s) {
-        bool changed = false;
-        for (int e = 0; e < n_edges; ++e) {
-            const auto ue = static_cast<std::size_t>(e);
-            const int u_idx = up[ue];
-            const int d_idx = dn[ue];
-            if (u_idx < 0 || u_idx >= n_nodes_full || d_idx < 0 || d_idx >= n_nodes_full)
-                continue;
-            const double cand = tbar_full[u_idx] + t_e[ue];
-            if (cand > tbar_full[d_idx]) {
-                tbar_full[d_idx] = cand;
-                changed = true;
+    // Nodes in or below a flow cycle.
+    std::vector<int> cyc;
+    for (std::size_t x = 0; x < N; ++x) if (!done[x]) cyc.push_back(static_cast<int>(x));
+    st.cycle_nodes = static_cast<int>(cyc.size());
+    if (!cyc.empty()) {
+        // Reachable from a source: q⁺ > 0, or an in-edge from a finalised node.
+        std::vector<char> reach(N, 0);
+        std::vector<int> stack;
+        for (int xi : cyc) {
+            const auto x = static_cast<std::size_t>(xi);
+            bool seed = qlat_pos && qlat_pos[x] > 0.0;
+            for (int k = ioff[x]; k < ioff[x + 1] && !seed; ++k)
+                if (done[static_cast<std::size_t>(up[iedge[static_cast<std::size_t>(k)]])]) seed = true;
+            if (seed) { reach[x] = 1; stack.push_back(xi); }
+        }
+        while (!stack.empty()) {
+            const auto x = static_cast<std::size_t>(stack.back()); stack.pop_back();
+            for (int k = ooff[x]; k < ooff[x + 1]; ++k) {
+                const auto y = static_cast<std::size_t>(dn[oedge[static_cast<std::size_t>(k)]]);
+                if (!done[y] && !reach[y]) { reach[y] = 1; stack.push_back(static_cast<int>(y)); }
             }
         }
-        if (!changed) break;
+        std::vector<int> gs;
+        for (int xi : cyc) { if (reach[static_cast<std::size_t>(xi)]) gs.push_back(xi); else ++st.held_nodes; }
+        bool converged = gs.empty();
+        // Spec: at most n_nodes sweeps; floored at 1000 so a small cycle
+        // (geometric rate ~ recirculated fraction) can reach 1e-12.
+        const int max_sw = std::max(n_nodes, 1000);
+        for (int sw = 0; sw < max_sw && !converged; ++sw) {
+            double dmax = 0.0, tmax = 0.0;
+            for (int xi : gs) {
+                const auto x = static_cast<std::size_t>(xi);
+                const double t = solveNode(x);
+                dmax = std::max(dmax, std::fabs(t - out[x]));
+                out[x] = t;
+                tmax = std::max(tmax, t);
+            }
+            st.sweeps = sw + 1;
+            if (dmax <= 1.0e-12 * tmax) converged = true;
+        }
+        st.unconverged = !converged;
     }
 
-    for (int i = 0; i < n_nodes_full; ++i)
-        tbar_full[i] = std::min(tbar_full[i], cfg.tau_total_max);
+    for (std::size_t x = 0; x < N; ++x) {
+        out[x] = std::min(out[x], std::max(t_elapsed, 0.0));
+        st.max_lag = std::max(st.max_lag, out[x]);
+    }
+    if (stats) *stats = st;
 }
 
 /// τ_i(x) = (mm_i − 1) · T̄(x). Exactly 0.0 at mm_i == 1.0 for any T̄ — the
@@ -209,6 +283,43 @@ public:
     }
 
     bool empty() const noexcept { return count_ == 0; }
+
+    /// Number of planes currently stored.
+    int count() const noexcept { return count_; }
+    /// Current minimum push spacing (s).
+    double spacing() const noexcept { return min_spacing_; }
+    /// Time of the i-th stored plane, oldest = 0.
+    double timeAtLogical(int i) const noexcept { return timeAt_(i); }
+
+    /// Raise the push spacing to @p s and thin the stored planes to it (L-8c §3).
+    /// Walks newest to oldest, always keeps the newest, keeps an older plane only
+    /// if it is >= s older than the last kept one. Never resets, never lowers the
+    /// spacing; order and the plane values are untouched. No-op when s <= spacing.
+    void respace(double s) noexcept {
+        if (!(s > min_spacing_)) return;
+        min_spacing_ = s;
+        if (count_ < 2) return;
+        std::vector<int> keep;  // logical indices, newest first
+        keep.push_back(count_ - 1);
+        double t_kept = timeAt_(count_ - 1);
+        for (int i = count_ - 2; i >= 0; --i) {
+            if (t_kept - timeAt_(i) >= s) { keep.push_back(i); t_kept = timeAt_(i); }
+        }
+        const int m = static_cast<int>(keep.size());
+        if (m == count_) return;
+        std::vector<double> nt(static_cast<std::size_t>(cap_), 0.0);
+        std::vector<double> np(static_cast<std::size_t>(cap_) * static_cast<std::size_t>(n_nodes_), 0.0);
+        for (int j = 0; j < m; ++j) {            // oldest first
+            const int li = keep[static_cast<std::size_t>(m - 1 - j)];
+            const int slot = slotOf_(li);
+            nt[static_cast<std::size_t>(j)] = times_[static_cast<std::size_t>(slot)];
+            std::copy(&planes_[static_cast<std::size_t>(slot) * static_cast<std::size_t>(n_nodes_)],
+                      &planes_[static_cast<std::size_t>(slot) * static_cast<std::size_t>(n_nodes_)] + n_nodes_,
+                      &np[static_cast<std::size_t>(j) * static_cast<std::size_t>(n_nodes_)]);
+        }
+        times_.swap(nt); planes_.swap(np);
+        head_ = 0; count_ = m;
+    }
 
     /// Store plane at time t (length n_nodes_). Skipped if a plane was
     /// already pushed within min_spacing_ of t (except the very first push,
