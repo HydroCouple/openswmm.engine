@@ -1159,6 +1159,50 @@ TEST(CapiGap2DHotstart, SurfaceWaterResumesFromANativeHotStart) {
     }
 }
 
+TEST(CapiGap2DHotstart, SurfaceWaterResumesFromARestartRecord) {
+    // [RESTART]: a record holds the native hot start bytes, so a model without an aquifer
+    // records its surface (V20), and a run that starts from the record with MODE
+    // INITIAL_CONDITIONS resumes it. (CONTINUE needs the engine checkpoint, which attaches
+    // through the CPU marcher only.)
+    const std::string base = slurp("../../../../examples/2d_complete_example.inp");
+    ASSERT_FALSE(base.empty());
+    const fs::path h5 = artifactDir() / "surface_2d_restart.h5";
+    fs::remove(h5);
+    double final_storage = 0.0;
+    {
+        const fs::path inp = artifactDir() / "surface_2d_restart_record.inp";
+        writeText(inp, base + "\n[RESTART]\nRECORD_FILE \"" + h5.generic_string() +
+                           "\"\nRECORD_FORMAT HDF5\nRECORD_AT END\n");
+        OpenedDeck d(inp);
+        ASSERT_EQ(d.rc, SWMM_OK) << swmm_get_last_error_msg(d.e);
+        ASSERT_EQ(swmm_engine_initialize(d.e), SWMM_OK) << swmm_get_last_error_msg(d.e);
+        ASSERT_EQ(swmm_engine_start(d.e, 0), SWMM_OK) << swmm_get_last_error_msg(d.e);
+        double elapsed = 0.0;
+        int status = SWMM_OK;
+        do {
+            status = swmm_engine_step(d.e, &elapsed);
+        } while (status == SWMM_OK && elapsed > 0.0);
+        ASSERT_EQ(status, SWMM_OK) << swmm_get_last_error_msg(d.e);
+        ASSERT_EQ(swmm_engine_end(d.e), SWMM_OK) << swmm_get_last_error_msg(d.e);
+        final_storage = cpp(d.e).context().mass_balance_2d.final_storage;
+    }
+    ASSERT_TRUE(fs::exists(h5)) << "the END record was not written";
+    EXPECT_GT(final_storage, 0.0);
+    {
+        const fs::path inp = artifactDir() / "surface_2d_restart_use.inp";
+        writeText(inp, base + "\n[RESTART]\nSOURCE_FILE \"" + h5.generic_string() +
+                           "\"\nSOURCE_RECORD LATEST\nMODE INITIAL_CONDITIONS\n");
+        OpenedDeck d(inp);
+        ASSERT_EQ(d.rc, SWMM_OK) << swmm_get_last_error_msg(d.e);
+        ASSERT_EQ(swmm_engine_initialize(d.e), SWMM_OK) << swmm_get_last_error_msg(d.e);
+        ASSERT_EQ(swmm_engine_start(d.e, 0), SWMM_OK) << swmm_get_last_error_msg(d.e);
+        EXPECT_NEAR(cpp(d.e).context().mass_balance_2d.init_storage, final_storage,
+                    1e-9 * std::max(1.0, final_storage))
+            << "the restart record did not resume the surface water";
+        ASSERT_EQ(swmm_engine_end(d.e), SWMM_OK) << swmm_get_last_error_msg(d.e);
+    }
+}
+
 TEST(CapiGap2DHotstart, Swmm5RowsAreRefusedAtStartWithAnActiveSurface) {
     // Working directory is tests/unit/engine/data.
     const std::string base = slurp("../../../../examples/2d_complete_example.inp");
