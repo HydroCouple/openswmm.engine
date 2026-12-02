@@ -37,6 +37,15 @@ retroactive.
 - **`BACKEND METAL` runs the surface window by default for a model in its scope.** `OPENSWMM_2D_METAL_WINDOW=0`
   keeps face offload and `=1` still requires the window; other models use face offload as before. The run names
   the mode: "Metal window (Kokkos SYCL)" or "Metal faces (Kokkos SYCL)".
+- **The macOS arm64 engine package ships the Metal worker with the runtime it needs.** `cmake --install` copies the
+  AdaptiveCpp runtime, its Metal and OpenMP backends, the JIT translators, the LLVM, zstd and OpenMP libraries they
+  load, the Metal device library and their license texts into `lib/OpenSWMMMetal` beside the worker
+  (`scripts/bundle_metal_runtime.py`, about 125 MB, mostly LLVM); a build-tree worker used to need the toolchain that
+  built it. The release workflow builds the worker against the pinned Kokkos fork and checks that the packaged worker
+  starts with that toolchain moved away (`bundle_metal_runtime.py --check`). The worker needs the macOS the bundled
+  LLVM was built for (26 or later); on an older Mac an explicit Metal request fails and AUTO keeps its other
+  choices. The engine and the OpenMP plugin still load on macOS 11.
+
 - **Results change for `FLOW_ROUTING FV` models that start with dry conduits: a conduit between two dry nodes starts
   dry.** SWMM floors every initial link depth at 1e-4 ft, which the dynamic wave carries harmlessly, and the
   finite-volume cells were seeded from that depth, so every dry conduit started with a 1e-4 ft film of water. On a level

@@ -107,7 +107,8 @@ jobs:
             vcpkg_triplet: x64-linux
             cmake_osx_arch: ""
 
-          - os: macos-latest
+          # macos-26: the SDK the Metal toolchain is built and checked with (macos_metal.yml).
+          - os: macos-26
             alias: macOS-arm64
             cmake_preset: Darwin
             shell_ext: .sh
@@ -147,6 +148,31 @@ jobs:
         # the engine zip's bundled libomp loads on macOS 11+. ninja + cmake are
         # preinstalled on the macOS runners.
         run: bash scripts/build_macos_libomp.sh
+
+      # The Apple GPU worker: the AdaptiveCpp toolchain at the HydroCouple Kokkos fork's pin, built as
+      # macos_metal.yml builds it. The install bundles its runtime beside the worker
+      # (scripts/bundle_metal_runtime.py); the worker needs the runner's macOS, the engine stays 11.0.
+      - name: Provision the pinned fork's Metal toolchain (macOS arm64)
+        if: matrix.alias == 'macOS-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset MACOSX_DEPLOYMENT_TARGET
+          # build_macos_libomp.sh installed the engine's macOS 11.0 libomp at Homebrew's libomp prefix.
+          # Set it aside while the fork's script installs Homebrew's libomp for AdaptiveCpp (which
+          # records the keg's Cellar path), then put it back for the engine.
+          omp=/opt/homebrew/opt/libomp
+          if [ -d "$omp" ] && [ ! -L "$omp" ]; then mv "$omp" "$RUNNER_TEMP/engine-libomp"; fi
+          git init -q "$RUNNER_TEMP/kokkos"
+          git -C "$RUNNER_TEMP/kokkos" fetch --depth 1 https://github.com/HydroCouple/kokkos.git "$(cat cmake/KokkosMetalRevision.txt)"
+          git -C "$RUNNER_TEMP/kokkos" checkout --detach FETCH_HEAD
+          bash "$RUNNER_TEMP/kokkos/.github/scripts/install-macos-acpp.sh" "$RUNNER_TEMP/toolchain"
+          if [ -d "$RUNNER_TEMP/engine-libomp" ]; then
+            rm -rf "$omp"
+            mv "$RUNNER_TEMP/engine-libomp" "$omp"
+          fi
+          sdk="${ACPP_APP_SDK:-$(xcrun --show-sdk-path)}"
+          echo "OPENSWMM_METAL_ARGS=-DOPENSWMM_ENABLE_METAL_FACES=ON -DOPENSWMM_ACPP_EXECUTABLE=$RUNNER_TEMP/toolchain/install/bin/acpp -DOPENSWMM_KOKKOS_SOURCE_DIR=$RUNNER_TEMP/kokkos -DOPENSWMM_METAL_SDK=$sdk" >> "$GITHUB_ENV"
 
       - name: Install Ninja (Linux)
         if: runner.os == 'Linux'
@@ -244,6 +270,7 @@ jobs:
           -DOPENSWMM_BUILD_REGRESSION_TESTS=OFF
           -DOPENSWMM_BUILD_BENCHMARKS=OFF
           -DCMAKE_OSX_ARCHITECTURES=${{ matrix.cmake_osx_arch }}
+          ${{ env.OPENSWMM_METAL_ARGS }}
 
       - name: Build and package
         run: cmake --build build-${{ matrix.vcpkg_triplet }} --target package --config Release
@@ -265,6 +292,34 @@ jobs:
             exit 1
           fi
           echo "Kokkos plugin built: $PLUGIN"
+
+      # Gate: the zip's Metal worker runs on a Mac without the toolchain. The hosted runner hides its
+      # GPU, so the worker must stop with exit 77 and its message once the toolchain is moved away;
+      # its bundle must hold only relative loads, valid signatures and the license texts; and the
+      # engine, plugin and their libomp must still load on macOS 11.
+      - name: Verify the packaged Metal worker (macOS arm64)
+        if: matrix.alias == 'macOS-arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          check="$RUNNER_TEMP/package-check"
+          rm -rf "$check"; mkdir -p "$check"
+          unzip -q build-${{ matrix.vcpkg_triplet }}/*.zip -d "$check"
+          worker=$(find "$check" -name openswmm_metal_faces -type f -print -quit)
+          test -n "$worker"
+          python3 -I scripts/bundle_metal_runtime.py --check "$worker"
+          for binary in "$worker" $(find "$check" -name 'libopenswmm.engine.dylib' -o -name 'libopenswmm_gpu_omp.dylib' -o \( -name 'libomp.dylib' -not -path '*/OpenSWMMMetal/*' \)); do
+            minos=$(otool -l "$binary" | awk '/LC_BUILD_VERSION/{b=1} b && /minos/{print $2; exit}')
+            echo "$binary: minos $minos"
+            test "$minos" = "$MACOSX_DEPLOYMENT_TARGET"
+          done
+          mv "$RUNNER_TEMP/toolchain/install" "$RUNNER_TEMP/toolchain/install.offline"
+          trap 'mv "$RUNNER_TEMP/toolchain/install.offline" "$RUNNER_TEMP/toolchain/install"' EXIT
+          status=0
+          ACPP_VISIBILITY_MASK=omp "$worker" </dev/null >"$RUNNER_TEMP/metal-hidden.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/metal-hidden.log"
+          test "$status" = 77
+          grep -F 'no Metal GPU for OpenSWMM face flow' "$RUNNER_TEMP/metal-hidden.log"
 
       - name: Verify Kokkos plugin built (Windows)
         if: runner.os == 'Windows'
