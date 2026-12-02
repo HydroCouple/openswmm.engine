@@ -2966,6 +2966,70 @@ TEST(FvEngine, RitterDryBedFrontOnAJunctionChain) {
 }
 
 /**
+ * @brief A conduit between two dry nodes starts dry, and the bed ahead of a dam break stays dry.
+ *
+ * Legacy initLinkDepths floors every dry conduit at FUDGE (1e-4 ft), which the
+ * dynamic wave carries harmlessly. The finite-volume cells were seeded from that
+ * depth, so every dry cell started with 1e-4 ft of water: on the SWASHES Ritter
+ * deck every node ahead of the front read 3.048e-5 m out to the wall, and the
+ * benchmark front landed 84 cells ahead (#226). Here 0.1 ft is held upstream of
+ * a dry level bed; the front cannot travel past x = 30 ft in 1 s, so every
+ * conduit and node from x = 50 ft on must read exactly zero, at the start and
+ * after 1 s. Pre-fix they read 1e-4 ft.
+ */
+TEST(FvEngine, DryConduitsStartDryAheadOfADamBreak) {
+    const int n = 20, wet_nodes = 6, first_dry_link = 10;
+    const std::string base = outDir() + "/dry_seed_dam_break_fv";
+    {
+        std::ofstream os(base + ".inp");
+        os << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING FV\nSTART_DATE 01/01/2026\n"
+              "END_DATE 01/01/2026\nEND_TIME 00:00:01\nREPORT_STEP 0:00:01\nROUTING_STEP 0.1\n"
+              "VARIABLE_STEP 0\nMIN_SURFAREA 0.01\nMIN_SLOPE 0\nTHREADS 1\n[JUNCTIONS]\n";
+        for (int i = 0; i < n; ++i)
+            os << "J" << i << " 0 10 " << (i < wet_nodes ? 0.1 : 0.0) << " 0 0\n";
+        os << "[OUTFALLS]\nDN 0 FREE NO\n[CONDUITS]\n";
+        for (int i = 0; i < n; ++i)
+            os << "C" << i << " J" << i << " " << (i == n - 1 ? "DN" : "J" + std::to_string(i + 1))
+               << " 5 0.0001 0 0\n";
+        os << "[XSECTIONS]\n";
+        for (int i = 0; i < n; ++i)
+            os << "C" << i << " RECT_OPEN 1 5 0 0 1\n";
+    }
+    openswmm::SWMMEngine engine;
+    ASSERT_EQ(
+        engine.open((base + ".inp").c_str(), (base + ".rpt").c_str(), (base + ".out").c_str()), 0);
+    ASSERT_EQ(engine.initialize(), 0);
+    ASSERT_EQ(engine.start(0), 0);
+    auto& ctx = engine.context();
+    auto expectDryAhead = [&](const char* when) {
+        for (int i = first_dry_link; i < n; ++i) {
+            const int j = ctx.link_names.find("C" + std::to_string(i));
+            ASSERT_GE(j, 0);
+            EXPECT_EQ(ctx.links.depth[static_cast<std::size_t>(j)], 0.0) << "C" << i << " " << when;
+            EXPECT_EQ(ctx.links.volume[static_cast<std::size_t>(j)], 0.0)
+                << "C" << i << " " << when;
+            if (i == first_dry_link)
+                continue;
+            const int nd = ctx.node_names.find("J" + std::to_string(i));
+            ASSERT_GE(nd, 0);
+            EXPECT_EQ(ctx.nodes.depth[static_cast<std::size_t>(nd)], 0.0)
+                << "J" << i << " " << when;
+        }
+    };
+    expectDryAhead("at the start");
+    double elapsed = 0.0;
+    do {
+        ASSERT_EQ(engine.step(&elapsed), 0) << engine.last_error_message();
+    } while (elapsed > 0.0);
+    expectDryAhead("after 1 s");
+    // The dam break itself ran: water left the reservoir.
+    const int dam = ctx.node_names.find("J" + std::to_string(wet_nodes));
+    ASSERT_GE(dam, 0);
+    EXPECT_GT(ctx.nodes.depth[static_cast<std::size_t>(dam)], 0.01);
+    ASSERT_EQ(engine.end(), 0);
+}
+
+/**
  * @brief A pressurized column behind a sealed dead end starts, and stays, at rest.
  *
  * Router::initFv seeded every conduit from links.depth, which legacy

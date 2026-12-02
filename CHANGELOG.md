@@ -23,6 +23,16 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change for `FLOW_ROUTING FV` models that start with dry conduits: a conduit between two dry nodes starts
+  dry.** SWMM floors every initial link depth at 1e-4 ft, which the dynamic wave carries harmlessly, and the
+  finite-volume cells were seeded from that depth, so every dry conduit started with a 1e-4 ft film of water. On a level
+  dry bed the film stayed at rest: on the SWASHES Ritter dam break every node ahead of the front read 3.048e-5 m out to
+  the wall, and the front read 84 stations ahead of the analytic one (now 4). The film was booked as initial storage, so
+  continuity was unaffected. The film had also hidden a gap in `FV_COMPACTION`: a dry junction fed by an inflow or a
+  structure kept its conduit ports off the work list until its head was seen above the invert, so a dry culvert fed
+  120 cfs flooded its inlet on the first step. Those ports are now active while the node is fed, and the run matches the
+  uncompacted one bit for bit. The dynamic wave is unchanged. Gates `FvEngine.DryConduitsStartDryAheadOfADamBreak` and
+  `FvNetwork.FedDryJunctionPortsMatchTheFullSweepUnderCompaction`. (#226)
 - **Results change for 2D `FULL_SWE` models with `RECONSTRUCTION_ORDER 2` and wall boundaries: a lake at rest stays at
   rest.** The reflecting wall flux reads each wall cell's state reconstructed at the wall face midpoint, and the
   Barth-Jespersen limiter bounded only the connected interior faces, so the wall-face extrapolation was unlimited. On a

@@ -1242,7 +1242,10 @@ keeps the front positive and monotone.
 the solver skips faces whose two sides are both dry. The active set is
 seeded from every cell holding water or momentum, plus every cell whose
 boundary node stands above the conduit invert at that end (a dry pipe
-hanging off a full manhole must be evaluated), and is then grown by one
+hanging off a full manhole must be evaluated) or is fed by a lateral
+inflow or a structure (a dry junction receiving inflow rises before the
+next rebuild, and its node solve sends that water into its conduits),
+and is then grown by one
 cell per level for eight levels — the rebuild interval — so a stale
 list remains conservative for exactly the eight substeps it is held.
 Every skipped face is one the full evaluation would give an exactly
@@ -1269,7 +1272,12 @@ banks wet, the correct projection depends on a regime the input file
 does not state (level pool, normal depth, or a linear hydraulic grade
 line), and on a level conduit the average is the correct cell mean of a
 discontinuity — overriding it was measured to move a dam-break initial
-front half a cell downstream. The volume actually seeded is published
+front half a cell downstream. A conduit whose end nodes are both dry
+is seeded dry: SWMM floors the initial link depth at 10<sup>-4</sup> ft,
+which the dynamic wave carries harmlessly, but laid into the cells that
+floor is water, a film that sits at rest on a level dry bed (on the
+SWASHES Ritter dam break it read as a front 84 stations ahead of the
+analytic one). The volume actually seeded is published
 back to the link before the mass balance opens, so the run's
 initial-storage ledger matches the state the solver integrates.
 

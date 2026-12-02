@@ -1565,6 +1565,15 @@ void Router::initFv(SimulationContext& ctx) {
                 const double avg = 0.5 * (y1 + y2);
                 if (avg > g.y_full && avg > init_depth)
                     init_depth = avg;
+                // The same average is also floored at FUDGE (1e-4 ft), which
+                // the dynamic wave carries harmlessly. Seeded into the cells it
+                // is water: every dry conduit started 1e-4 ft deep, and on the
+                // SWASHES Ritter deck that film sat at rest on the dry bed out
+                // to the wall, so the front read 84 cells ahead of the analytic
+                // one (#226). Seed the end-node average where only the floor
+                // lifted it; the VJ branch above never applied the floor.
+                else if (avg < constants::FUDGE && init_depth <= constants::FUDGE)
+                    init_depth = avg;
             }
         }
         const double uniform = fv::kernels::areaOfDepth(g, init_depth);

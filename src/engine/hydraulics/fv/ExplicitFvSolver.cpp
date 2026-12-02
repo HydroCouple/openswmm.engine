@@ -1098,7 +1098,15 @@ void ExplicitFvSolver::rebuildActiveLists() {
         // while updateCells skips its receiver, destroying the transferred water.
         const bool independent_head =
             !node_alg_[un] || (!mesh_->node_can_pond.empty() && mesh_->node_can_pond[un]);
-        if (!independent_head && state_->node_head[un] - mesh_->face_zb[uf] <= k::kDryDepth)
+        // A dry junction that is being fed (a lateral inflow, or a structure
+        // discharging into it) rises between rebuilds, and its next node solve
+        // sends the water into its conduits. Its ports are therefore live now,
+        // not when the head is seen above the invert at the next rebuild: a dry
+        // culvert fed 120 cfs flooded its inlet for the held steps (#226; a
+        // conduit used to start on a 1e-4 ft film that kept it active).
+        const bool fed = (forcing_ && forcing_->node_lateral && forcing_->node_lateral[un] > 0.0) ||
+                         (un < node_qstruct_.size() && node_qstruct_[un] > 0.0);
+        if (!independent_head && !fed && state_->node_head[un] - mesh_->face_zb[uf] <= k::kDryDepth)
             continue;
         const int cell = (mesh_->face_cl[uf] >= 0) ? mesh_->face_cl[uf] : mesh_->face_cr[uf];
         if (cell >= 0)
