@@ -915,7 +915,7 @@ void DWSolver::init(int n_nodes, int n_links, const XSectGroups& groups,
         tpa_latch_.assign(ucn, 0);
         tpa_latch_changed_.assign(ucn, 0);
         tpa_engaged_.assign(ucn, 0);
-        if (const char* path = std::getenv("SWMM_TPA_BUDGET")) {
+        if (const char* path = openswmm::io::trace_env("SWMM_TPA_BUDGET")) {
             if (tpa_budget_file_)
                 std::fclose(tpa_budget_file_);
             tpa_budget_file_ = openswmm::io::fopen_write(path, "w");
@@ -3558,7 +3558,7 @@ void DWSolver::traceLinkTerms(const SimulationContext& ctx, std::size_t uj, doub
         // workers, including the ordinary trace-disabled path.
         static const bool trace_initialized = [] {
             const char* p = std::getenv("SWMM_TRACE_LINK");
-            const char* tr = std::getenv("SWMM_TRACE_RSTEP");
+            const char* tr = openswmm::io::trace_env("SWMM_TRACE_RSTEP");
             const char* sk = std::getenv("SWMM_TRACE_SKIP");
             const char* ls = std::getenv("SWMM_TRACE_LSTEP");
             lf_target = -1;
@@ -4864,7 +4864,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
         static int nf_count = 0;
         if (nf_target == -2) {
             const char* p = std::getenv("SWMM_TRACE_NODE");
-            const char* tr = std::getenv("SWMM_TRACE_RSTEP");
+            const char* tr = openswmm::io::trace_env("SWMM_TRACE_RSTEP");
             const char* sk = std::getenv("SWMM_TRACE_SKIP");
             nf_target = -1;
             if (sk && *sk)

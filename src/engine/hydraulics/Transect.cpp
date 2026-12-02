@@ -245,7 +245,7 @@ void buildTables(TransectData& td, bool add_end_walls) {
     xsect::build_invlookup_lut(td.area_lut, td.area_tbl, N_TRANSECT_TBL);
 
     // --- A3 transect-table parity dump (env-gated), mirrors legacy transect.c
-    if (const char* p = std::getenv("SWMM_TRACE_TRANSECT")) {
+    if (const char* p = openswmm::io::trace_env("SWMM_TRACE_TRANSECT")) {
         if (*p) {
             char fn[512];
             std::snprintf(fn, sizeof(fn), "%s.ref.%s", p, td.name.c_str());

@@ -5934,7 +5934,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
         static bool trace_init = false;
         if (!trace_init) {
             trace_init = true;
-            const char* p = std::getenv("SWMM_TRACE_RSTEP");
+            const char* p = openswmm::io::trace_env("SWMM_TRACE_RSTEP");
             if (p && *p) {
                 trace_file = openswmm::io::fopen_write(p, "w");
                 if (trace_file)
@@ -5986,7 +5986,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
                 if (trace_sn == dump_step) {
                     char fname[512];
                     std::snprintf(fname, sizeof(fname), "%s.dump%ld",
-                                  std::getenv("SWMM_TRACE_RSTEP"), dump_step);
+                                  openswmm::io::trace_env("SWMM_TRACE_RSTEP"), dump_step);
                     if (FILE* df = openswmm::io::fopen_write(fname, "w")) {
                         for (int tj = 0; tj < ctx_.n_links(); ++tj) {
                             auto utj = static_cast<std::size_t>(tj);

@@ -935,7 +935,7 @@ void StructureSolver::computeOrificeFlowK(SimulationContext& ctx, double* node_n
             static int of_rows = 0;
             if (of_target == -2) {
                 const char* p = std::getenv("SWMM_TRACE_ORIF");
-                const char* tr = std::getenv("SWMM_TRACE_RSTEP");
+                const char* tr = openswmm::io::trace_env("SWMM_TRACE_RSTEP");
                 const char* ls = std::getenv("SWMM_TRACE_LSTEP");
                 of_target = -1;
                 if (ls && *ls)

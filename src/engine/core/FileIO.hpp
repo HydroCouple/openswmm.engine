@@ -38,6 +38,7 @@
 #include <cerrno>
 #include <concepts>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -162,6 +163,25 @@ inline std::FILE* fopen_path(const std::filesystem::path& p, const char* mode) {
  */
 inline std::FILE* fopen_utf8(const std::string& utf8, const char* mode) {
     return fopen_path(utf8_path(utf8), mode);
+}
+
+/**
+ * @brief Read the environment variable that names a developer trace file.
+ *
+ * The parity and diagnostic traces write a file wherever an environment variable points. Builds
+ * configured with OPENSWMM_DEV_TRACE=ON honor those variables; every other build, including the
+ * released libraries and wheels, ignores them, so a shipped engine never writes a file named by
+ * its environment.
+ *
+ * @param[in] name Non-null NUL-terminated variable name.
+ * @return The variable's borrowed value in a developer-trace build, otherwise nullptr.
+ */
+inline const char* trace_env([[maybe_unused]] const char* name) {
+#ifdef OPENSWMM_DEV_TRACE
+    return std::getenv(name);
+#else
+    return nullptr;
+#endif
 }
 
 /**

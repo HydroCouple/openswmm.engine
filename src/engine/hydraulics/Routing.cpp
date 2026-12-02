@@ -33,6 +33,7 @@
 #include "fv/NetworkSolverFactory.hpp"
 #include "../core/Constants.hpp"
 #include "../core/ErrorCodes.hpp"
+#include "../core/FileIO.hpp"
 #include "../core/PerfTimers.hpp"
 #include "../core/ThreadInfo.hpp"
 #include "../core/UnitConversion.hpp"
@@ -1648,7 +1649,7 @@ void Router::initFv(SimulationContext& ctx) {
             ctx.nodes.volume[n] =
                 ctx.nodes.type[n] == NodeType::OUTFALL ? 0 : fv_state_.node_volume[n];
 
-    if (std::getenv("OPENSWMM_FV_RECEIPT_TRACE") ||
+    if (openswmm::io::trace_env("OPENSWMM_FV_RECEIPT_TRACE") ||
         (!ctx.options.ignore_quality && ctx.options.quality_solver == QualitySolverKind::LEGACY &&
          (ctx.n_pollutants() > 0 || ctx.reactions.n_species() > 0 || ctx.options.water_age ||
           ctx.options.heat_transport)))
@@ -1860,7 +1861,7 @@ int Router::stepFv(SimulationContext& ctx, double dt,
 
     std::vector<double> trace_start_cells, trace_start_nodes, trace_start_carry;
     auto* trace_native = dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get());
-    const char* trace_path = std::getenv("OPENSWMM_FV_RECEIPT_TRACE");
+    const char* trace_path = openswmm::io::trace_env("OPENSWMM_FV_RECEIPT_TRACE");
     if (trace_path && trace_native) {
         trace_start_cells = fv_state_.cell_a;
         trace_start_nodes = fv_state_.node_volume;
