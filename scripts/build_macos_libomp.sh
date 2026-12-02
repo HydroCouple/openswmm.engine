@@ -51,11 +51,13 @@ base="https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VER}
 # Release-asset requests can fail transiently, with 5xx responses and with codes
 # that --retry alone does not retry (HTTP 618 on 2026-11-30). Retry both
 # downloads on any error before unpacking, while keeping connection/request
-# times bounded.
-curl -fLsS --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 120 \
+# times bounded. A runner's DNS can stay down for minutes: on 2026-12-01 six
+# 20 s resolve timeouts in a row used up the former two-minute window and
+# failed the macos-15-intel wheel, so retries now continue for up to ten.
+curl -fLsS --retry 20 --retry-all-errors --retry-delay 5 --retry-max-time 600 \
   --connect-timeout 20 --max-time 120 \
   -o openmp.src.tar.xz "${base}/openmp-${LLVM_VER}.src.tar.xz"
-curl -fLsS --retry 5 --retry-all-errors --retry-delay 2 --retry-max-time 120 \
+curl -fLsS --retry 20 --retry-all-errors --retry-delay 5 --retry-max-time 600 \
   --connect-timeout 20 --max-time 120 \
   -o cmake.src.tar.xz "${base}/cmake-${LLVM_VER}.src.tar.xz"
 tar xf openmp.src.tar.xz
