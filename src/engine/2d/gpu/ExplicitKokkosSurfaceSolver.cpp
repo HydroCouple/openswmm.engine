@@ -5377,7 +5377,10 @@ void ExplicitKokkosSurfaceSolver::gatherToHost(std::vector<double>& host, const 
         KOKKOS_LAMBDA(int k) { out(k) = view(index(k)); });
     Kokkos::fence();
     host.resize(static_cast<std::size_t>(n));
-    hostRefresh(host, d_gather_);
+
+    // d_gather_ only grows (reader cells, then boundary slots); copy its first n entries back
+    // since deep_copy refuses views of different sizes. The host array is the one that the reader sees, so it must be updated.
+    hostRefresh(host, Kokkos::subview(d_gather_, std::make_pair(static_cast<std::size_t>(0), static_cast<std::size_t>(n))));
 }
 
 void ExplicitKokkosSurfaceSolver::ensureHostCells(unsigned fields) noexcept {
