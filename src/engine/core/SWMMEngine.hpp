@@ -1196,6 +1196,9 @@ private:
      *        storage nodes, heat, frozen ground, an independent groundwater clock or water age).
      */
     bool hotstartSaveIsLegacy(const HotstartSaveEntry& entry) const;
+    /// A 2D surface was active when the run started: its SAVE HOTSTART rows are native (the file
+    /// holds the surface since V20) and the end-of-run rows are written before the 2D teardown.
+    bool surface_hotstart_ = false;
     /**
      * @brief Write the end-of-run saves that need a running engine: the [RESTART] END record and
      *        checkpoint-based SAVE HOTSTART rows. Runs once per run.

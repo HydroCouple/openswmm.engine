@@ -604,7 +604,7 @@ bool HotStartManager::decode(HotStartFile& hs, const std::string& data, const st
     // Header
     if (!read_pod(is, hs.header.version))
         return false;
-    if (hs.header.version < 1u || hs.header.version > 19u) {
+    if (hs.header.version < 1u || hs.header.version > 20u) {
         tl_last_io_error = "Unsupported hot start version " + std::to_string(hs.header.version) +
                            " in '" + path + "'";
         return false;
@@ -1310,6 +1310,51 @@ bool captureAquiferBlock(const SimulationContext& ctx, HotStartFile& hs) {
 }
 
 /**
+ * @brief Capture the 2D surface of a model without an active aquifer (V20).
+ *
+ * The aquifer block carried the surface rows only beside an active aquifer, so a plain surface
+ * was never saved and a continuation started it dry. This block uses the aquifer layout with the
+ * aquifer and ET rows empty: 14 + 7 empty rows, then volume, head, depth, infil_rate,
+ * infil_applied, cumulative infiltration, {elapsed}, cell_mass, 9 empty ET rows, evap_rate,
+ * {evap_loss_total}, and the face fluxes (edge_flux) as row 40. A device backend's arrays are
+ * pulled first.
+ *
+ * @param[in] ctx Borrowed live 2D router attachment.
+ * @param[in,out] hs Borrowed file whose aquifer counts and interface rows are replaced.
+ * @return True when the surface is active and no aquifer is; false otherwise, leaving hs unchanged.
+ */
+bool captureSurfaceBlock(const SimulationContext& ctx, HotStartFile& hs) {
+#ifdef OPENSWMM_HAS_2D
+    const auto* router = ctx.twod_io.surface_router;
+    const twoD::SubsurfaceState* st = ctx.twod_io.aquifer_state;
+    if (!router || !router->isActive() || (st != nullptr && st->active && st->n_cells > 0))
+        return false;
+    router->ensureHostLedgers(twoD::ISurfaceSolver::kHostAll);
+    const auto& surf = router->state();
+    hs.gw_n_cells = 0;
+    hs.gw_interface.assign(21, std::vector<double>{});
+    hs.gw_interface.push_back(surf.volume);
+    hs.gw_interface.push_back(surf.head);
+    hs.gw_interface.push_back(surf.depth);
+    hs.gw_interface.push_back(surf.infil_rate);
+    hs.gw_interface.push_back(surf.infil_applied);
+    hs.gw_interface.push_back(router->infilCumulative());
+    hs.gw_interface.push_back({router->infiltrationElapsed()});
+    hs.gw_interface.push_back(surf.transport.cell_mass);
+    for (int k = 0; k < 9; ++k)
+        hs.gw_interface.emplace_back();
+    hs.gw_interface.push_back(surf.evap_rate);
+    hs.gw_interface.push_back({surf.evap_loss_total});
+    hs.gw_interface.push_back(surf.edge_flux);
+    return true;
+#else
+    (void)ctx;
+    (void)hs;
+    return false;
+#endif
+}
+
+/**
  * @brief Copy active aquifer species masses and per-species accounting ledgers.
  *
  * Flattens thirteen ledger terms per species; does not validate finite values, shapes, unit
@@ -1530,6 +1575,46 @@ void restoreAquiferBlock(const HotStartFile& hs, SimulationContext& ctx,
                          const std::function<void(const std::string&)>& warn) {
 #ifdef OPENSWMM_HAS_2D
     twoD::SubsurfaceState* st = ctx.twod_io.aquifer_state;
+    auto* surface_router = ctx.twod_io.surface_router;
+    const bool surface_only_model =
+        (st == nullptr || !st->active) && surface_router && surface_router->isActive();
+    if (surface_only_model && hs.gw_n_cells == 0 && hs.header.version >= 20u &&
+        !hs.gw_interface.empty()) {
+        // V20: the surface of a model without an aquifer, at the aquifer layout's positions.
+        const auto& rows = hs.gw_interface;
+        auto& surf = surface_router->state();
+        const std::size_t nt = surf.volume.size();
+        const bool sized =
+            rows.size() >= 41 && rows[21].size() == nt && rows[22].size() == nt &&
+            rows[23].size() == nt && rows[24].size() == surf.infil_rate.size() &&
+            rows[25].size() == surf.infil_applied.size() &&
+            rows[26].size() == surface_router->infilCumulative().size() && rows[27].size() == 1 &&
+            (rows[28].empty() || rows[28].size() == surf.transport.cell_mass.size()) &&
+            rows[38].size() == surf.evap_rate.size() && rows[39].size() == 1 &&
+            (rows[40].empty() || rows[40].size() == surf.edge_flux.size());
+        if (!sized) {
+            warn("Hot start: the file's 2D surface does not match this mesh; the surface starts "
+                 "from its initial state.");
+            return;
+        }
+        surf.volume = rows[21];
+        surf.head = rows[22];
+        surf.depth = rows[23];
+        surf.infil_rate = rows[24];
+        surf.infil_applied = rows[25];
+        surface_router->restoreInfiltration(rows[26], rows[27][0]);
+        if (!rows[28].empty())
+            surf.transport.cell_mass = rows[28];
+        surf.evap_rate = rows[38];
+        surf.evap_loss_total = rows[39][0];
+        if (!rows[40].empty())
+            surf.edge_flux = rows[40];
+        surface_router->surfaceRestoredFromHotstart(ctx);
+        return;
+    }
+    if (surface_only_model && hs.gw_interface.empty())
+        warn("Hot start: the file carries no 2D surface (written before V20); the surface starts "
+             "from its initial state.");
     if (st == nullptr || !st->active || hs.gw_n_cells == 0)
         return;
     if (static_cast<int>(hs.gw_n_cells) != st->n_cells) {
@@ -1645,6 +1730,7 @@ void restoreAquiferBlock(const HotStartFile& hs, SimulationContext& ctx,
                 router->ledgersChangedOnHost(twoD::ISurfaceSolver::kLedgerApplied |
                                              twoD::ISurfaceSolver::kHostMass);
                 router->subsurface().restorePendingSurface();
+                router->surfaceRestoredFromHotstart(ctx);
             }
         } else
             warn("Hot start: incompatible V12 surface/aquifer interface dimensions");
@@ -1719,6 +1805,7 @@ HotStartFile* HotStartManager::save(const SimulationContext& ctx, const std::str
         hs->header.version = 4u;
     // V5 (G1) implies V4: the aquifer block sits after the species block, so
     // a reader that stops at V4 still reads a coherent file.
+    bool surface_block = false;
     if (captureAquiferBlock(ctx, *hs)) {
         hs->header.version = 5u;
         if (captureAquiferSpeciesBlock(ctx, *hs)) {
@@ -1728,6 +1815,8 @@ HotStartFile* HotStartManager::save(const SimulationContext& ctx, const std::str
                     hs->gw_species_ledger[i * HotStartFile::kGwSpeciesLedgerTerms + 12] != 0.0)
                     hs->header.version = 7u;
         }
+    } else {
+        surface_block = captureSurfaceBlock(ctx, *hs);
     }
     hs->header.timestamp = static_cast<int64_t>(std::time(nullptr));
     hs->header.sim_time = ctx.current_time;
@@ -1842,6 +1931,9 @@ HotStartFile* HotStartManager::save(const SimulationContext& ctx, const std::str
 #endif
         if (!hs->fv_dry_state.empty())
             hs->header.version = 18u;
+        if (surface_block)
+            hs->header.version =
+                std::max(hs->header.version, 20u); // the 2D surface without an aquifer
     } catch (const std::exception& e) {
         tl_last_io_error = e.what();
         delete hs;
@@ -1924,6 +2016,7 @@ HotStartFile* HotStartManager::save_with_engine_checkpoint(
         hs->header.version = 4u;
     // V5 (G1) implies V4: the aquifer block sits after the species block, so
     // a reader that stops at V4 still reads a coherent file.
+    bool surface_block = false;
     if (captureAquiferBlock(ctx, *hs)) {
         hs->header.version = 5u;
         if (captureAquiferSpeciesBlock(ctx, *hs)) {
@@ -1933,6 +2026,8 @@ HotStartFile* HotStartManager::save_with_engine_checkpoint(
                     hs->gw_species_ledger[i * HotStartFile::kGwSpeciesLedgerTerms + 12] != 0.0)
                     hs->header.version = 7u;
         }
+    } else {
+        surface_block = captureSurfaceBlock(ctx, *hs);
     }
     hs->header.timestamp = static_cast<int64_t>(std::time(nullptr));
     hs->header.sim_time = ctx.current_time;
@@ -2052,6 +2147,9 @@ HotStartFile* HotStartManager::save_with_engine_checkpoint(
 #endif
         if (!hs->fv_dry_state.empty())
             hs->header.version = 18u;
+        if (surface_block)
+            hs->header.version =
+                std::max(hs->header.version, 20u); // the 2D surface without an aquifer
     } catch (const std::exception& e) {
         tl_last_io_error = e.what();
         delete hs;

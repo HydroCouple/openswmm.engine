@@ -1159,6 +1159,16 @@ public:
         ledgersChangedOnHost(ISurfaceSolver::kLedgerCumulative);
     }
     /**
+     * @brief Take the surface arrays a hot start rewrote on the host.
+     * @param[in,out] ctx The 2D mass balance is re-seeded from the restored storage.
+     * @note Called after a hot start assigned volume, head, depth, face fluxes, infiltration and
+     * species masses while the solver already holds the initial state: the solver takes them as
+     * an arbitrary volume edit (a device backend uploads them and rebuilds its active set), the
+     * host-written ledgers, transport rows and face fluxes go up at the next fold and advance,
+     * and the balance's initial storage is the restored one. No-op for an inactive router.
+     */
+    void surfaceRestoredFromHotstart(SimulationContext& ctx);
+    /**
      * @brief Borrow actually applied cumulative infiltration depth.
      * @return Router-owned const reference in m per mesh cell, empty when no model resolved.
      * Valid only during stable router access; initialization, restore, replacement or

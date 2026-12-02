@@ -36,6 +36,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -1065,17 +1066,105 @@ TEST(CapiGapSpatial, AnnotationSectionsReadWriteAndSurviveSave) {
 // SAVE HOTSTART with an active 2D surface: a SWMM 5 (LEGACY) file cannot hold
 // it. save_legacy_routing refuses one, but the end-of-run row is written after
 // teardown has made the surface inactive, so the refusal never fired and a
-// SWMM 5 file without the surface was written in silence. Such a row is now
-// refused at start; a NATIVE row still runs and writes a native file.
+// SWMM 5 file without the surface was written in silence. An explicit LEGACY
+// row is now refused at start; a row without a keyword is native on a 2D model
+// and holds the surface (V20), and a NATIVE row runs as before.
 // ---------------------------------------------------------------------------
 
 #ifdef OPENSWMM_HAS_2D
+namespace {
+/// Scoped OPENSWMM_2D_BACKEND override, restored on destruction.
+struct SurfaceBackendOverride {
+    bool present = false;
+    std::string previous;
+    explicit SurfaceBackendOverride(const char* value) {
+        if (const char* old = std::getenv("OPENSWMM_2D_BACKEND")) {
+            present = true;
+            previous = old;
+        }
+        set(value);
+    }
+    ~SurfaceBackendOverride() { set(present ? previous.c_str() : nullptr); }
+    static void set(const char* value) {
+#ifdef _WIN32
+        _putenv_s("OPENSWMM_2D_BACKEND", value ? value : "");
+#else
+        if (value)
+            setenv("OPENSWMM_2D_BACKEND", value, 1);
+        else
+            unsetenv("OPENSWMM_2D_BACKEND");
+#endif
+    }
+};
+} // namespace
+
+TEST(CapiGap2DHotstart, SurfaceWaterResumesFromANativeHotStart) {
+    // Working directory is tests/unit/engine/data. On the CPU marcher and, where the OpenMP
+    // plugin is available, on the plugin: a row without a keyword writes the native file with
+    // the surface, and the continuation's initial 2D storage is the save's final storage.
+    const std::string base = slurp("../../../../examples/2d_complete_example.inp");
+    ASSERT_FALSE(base.empty());
+    for (const char* backend : {"cpu", "omp"}) {
+        SurfaceBackendOverride select(backend);
+        const fs::path hsf = artifactDir() / (std::string("surface_2d_resume_") + backend + ".hsf");
+        fs::remove(hsf);
+        double final_storage = 0.0;
+        bool plugin_available = true;
+        {
+            const fs::path inp =
+                artifactDir() / (std::string("surface_2d_resume_save_") + backend + ".inp");
+            writeText(inp, base + "\n[FILES]\nSAVE HOTSTART \"" + hsf.generic_string() + "\"\n");
+            OpenedDeck d(inp);
+            ASSERT_EQ(d.rc, SWMM_OK) << swmm_get_last_error_msg(d.e);
+            ASSERT_EQ(swmm_engine_initialize(d.e), SWMM_OK) << swmm_get_last_error_msg(d.e);
+            ASSERT_EQ(swmm_engine_start(d.e, 0), SWMM_OK)
+                << backend << ": " << swmm_get_last_error_msg(d.e);
+            SWMM_2DRunStats stats{};
+            ASSERT_EQ(swmm_2d_get_run_stats(d.e, &stats), SWMM_OK);
+            plugin_available = std::string(stats.backend).find("omp") == 0;
+            double elapsed = 0.0;
+            int status = SWMM_OK;
+            do {
+                status = swmm_engine_step(d.e, &elapsed);
+            } while (status == SWMM_OK && elapsed > 0.0);
+            ASSERT_EQ(status, SWMM_OK) << swmm_get_last_error_msg(d.e);
+            ASSERT_EQ(swmm_engine_end(d.e), SWMM_OK) << swmm_get_last_error_msg(d.e);
+            final_storage = cpp(d.e).context().mass_balance_2d.final_storage;
+        }
+        if (std::string(backend) == "omp" && !plugin_available) {
+            std::cout << "[  SKIPPED ] OpenMP plugin unavailable for the resume case\n";
+            continue;
+        }
+        std::string stamp(14, '\0');
+        std::ifstream(hsf, std::ios::binary).read(stamp.data(), 14);
+        ASSERT_EQ(stamp, "OPENSWMM_HS_V1")
+            << backend << ": the row without a keyword did not write a native file";
+        EXPECT_GT(final_storage, 0.0) << backend;
+        {
+            const fs::path inp =
+                artifactDir() / (std::string("surface_2d_resume_use_") + backend + ".inp");
+            writeText(inp, base + "\n[FILES]\nUSE HOTSTART \"" + hsf.generic_string() + "\"\n");
+            OpenedDeck d(inp);
+            ASSERT_EQ(d.rc, SWMM_OK) << swmm_get_last_error_msg(d.e);
+            ASSERT_EQ(swmm_engine_initialize(d.e), SWMM_OK) << swmm_get_last_error_msg(d.e);
+            ASSERT_EQ(swmm_engine_start(d.e, 0), SWMM_OK)
+                << backend << ": " << swmm_get_last_error_msg(d.e);
+            const auto& mb = cpp(d.e).context().mass_balance_2d;
+            EXPECT_NEAR(mb.init_storage, final_storage, 1e-9 * std::max(1.0, final_storage))
+                << backend << ": the continuation did not resume the surface water";
+            double elapsed = 0.0;
+            ASSERT_EQ(swmm_engine_step(d.e, &elapsed), SWMM_OK) << swmm_get_last_error_msg(d.e);
+            ASSERT_EQ(swmm_engine_end(d.e), SWMM_OK) << swmm_get_last_error_msg(d.e);
+        }
+    }
+}
+
 TEST(CapiGap2DHotstart, Swmm5RowsAreRefusedAtStartWithAnActiveSurface) {
     // Working directory is tests/unit/engine/data.
     const std::string base = slurp("../../../../examples/2d_complete_example.inp");
     ASSERT_FALSE(base.empty());
     const fs::path hsf = artifactDir() / "surface_2d.hsf";
-    for (const std::string keyword : {"", " LEGACY"}) {
+    for (const std::string keyword : {" LEGACY"}) {
         fs::remove(hsf);
         const fs::path inp = artifactDir() / "surface_2d_hotstart.inp";
         writeText(inp, base + "\n[FILES]\nSAVE HOTSTART \"" + hsf.generic_string() + "\"" +

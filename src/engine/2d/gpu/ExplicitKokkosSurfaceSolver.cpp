@@ -4826,6 +4826,11 @@ void ExplicitKokkosSurfaceSolver::ledgersChangedOnHostUnguarded(unsigned fields)
         if (!host.empty() && host.size() == d.extent(0))
             devRefresh(d, host);
     };
+    if (fields & kHostEdgeFlux) {
+        // A hot start rewrote the face fluxes on the host (plan W4).
+        pushIf(d_edge_flux_, state_->edge_flux);
+        host_valid_ |= kHostEdgeFlux;
+    }
     if (fields & kHostStats) {
         pushIf(d_cont_err_, state_->cell_continuity_err);
         pushIf(d_stat_max_depth_, state_->stat_max_depth);

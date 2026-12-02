@@ -2353,6 +2353,9 @@ int SWMMEngine::start(int save_results) noexcept {
         ctx_.nodes.stat_total_inflow_vol[static_cast<std::size_t>(j)] =
             ctx_.nodes.volume[static_cast<std::size_t>(j)];
 
+#ifdef OPENSWMM_HAS_2D
+    surface_hotstart_ = surface_router_.isActive();
+#endif
     for (const auto& entry : ctx_.files.hotstart_saves) {
         if (entry.format == HotstartFormat::LEGACY &&
             (ctx_.options.water_age || ctx_.options.heat_transport || ctx_.runtime_coupling_used)) {
@@ -2363,15 +2366,17 @@ int SWMMEngine::start(int save_results) noexcept {
         }
 #ifdef OPENSWMM_HAS_2D
         // A SWMM 5 file cannot hold the 2D surface. save_legacy_routing refuses it, but the
-        // end-of-run row is written after teardown has made the surface inactive, where that
-        // refusal no longer sees it, so the row is refused here, before the run.
+        // end-of-run row used to be written after teardown had made the surface inactive, where
+        // that refusal no longer saw it, so an explicit LEGACY row is refused here, before the
+        // run. A row without a keyword is native on a 2D model and holds the surface (V20).
         if (surface_router_.isActive() && hotstartSaveIsLegacy(entry)) {
             const std::string& path =
                 !entry.path.absolute.empty() ? entry.path.absolute : entry.path.original;
             set_error(CFFI_ERR_HOTSTART,
                       ("SAVE HOTSTART \"" + path +
-                       "\" would be written in the EPA SWMM 5 (LEGACY) format, which cannot "
-                       "preserve the active 2D surface; add NATIVE to the row.")
+                       "\" asks for the EPA SWMM 5 (LEGACY) format, which cannot preserve the "
+                       "active 2D surface; remove LEGACY (a row without a keyword, or NATIVE, "
+                       "saves the surface in the native file).")
                           .c_str());
             return CFFI_ERR_HOTSTART;
         }
@@ -9896,8 +9901,9 @@ int SWMMEngine::end() noexcept {
     for (std::size_t k = 0; k < ctx_.files.hotstart_saves.size(); ++k) {
         const auto& entry = ctx_.files.hotstart_saves[k];
         if (entry.datetime == 0.0) {
-            // Rows that need the engine checkpoint were written before teardown.
-            if (!endOfRunNeedsCheckpoint() && hotstart_error.empty())
+            // Rows that need the engine checkpoint, and the rows of a 2D model, were written
+            // before teardown (writeEndOfRunCheckpointSaves).
+            if (!endOfRunNeedsCheckpoint() && !surface_hotstart_ && hotstart_error.empty())
                 hotstart_error = writeHotstartSave(entry);
         } else if (k >= hotstart_save_done_.size() || !hotstart_save_done_[k]) {
             int y = 0, mo = 0, d = 0, h = 0, mi = 0, sec = 0;
@@ -10016,6 +10022,8 @@ bool SWMMEngine::hotstartSaveIsLegacy(const HotstartSaveEntry& entry) const {
     bool full_continuation = ctx_.options.heat_transport || ctx_.frozen_ground.enabled();
 #ifdef OPENSWMM_HAS_2D
     full_continuation |= surface_router_.subsurface().independentClock();
+    // A 2D surface saves natively: the native file holds it (V20), the SWMM 5 file cannot.
+    full_continuation |= surface_hotstart_ || surface_router_.isActive();
 #endif
     return !(lid_restart || full_continuation || ctx_.options.water_age);
 }
@@ -10037,7 +10045,9 @@ std::string SWMMEngine::writeEndOfRunCheckpointSaves() {
         if (auto error = recordRestart(0.0); !error.empty())
             return error;
     }
-    if (endOfRunNeedsCheckpoint())
+    // The checkpoint-based rows, and (plan W4) the rows of a 2D model: the native file takes the
+    // surface from the router, which the teardown's finalize makes inactive.
+    if (endOfRunNeedsCheckpoint() || surface_hotstart_)
         for (const auto& entry : ctx_.files.hotstart_saves)
             if (entry.datetime == 0.0)
                 if (auto error = writeHotstartSave(entry); !error.empty())

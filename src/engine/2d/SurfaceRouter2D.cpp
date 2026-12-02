@@ -4233,6 +4233,17 @@ double SurfaceRouter2D::surfaceReactionLoss(int row) const noexcept {
  * @note Requires state.volume extent>=n_cells and stable exclusive/const-consistent model. No
  * physics, allocation or clock change; active flag is not checked.
  */
+void SurfaceRouter2D::surfaceRestoredFromHotstart(SimulationContext& ctx) {
+    if (!active_ || !solver_)
+        return;
+    solver_->resyncFromVolumes(sim_time_);
+    ledgersChangedOnHost(ISurfaceSolver::kLedgerAll | ISurfaceSolver::kHostTransport |
+                         ISurfaceSolver::kHostEdgeFlux);
+    ctx.mass_balance_2d.init_storage = totalVolume();
+    ctx.mass_balance_2d.final_storage = ctx.mass_balance_2d.init_storage;
+    render_dirty_ = true;
+}
+
 double SurfaceRouter2D::totalVolume() const {
     ensureHostSurface(ISurfaceSolver::kHostVolume);
     // Volume is the integrated state — sum it directly (for a partly-wet cell
