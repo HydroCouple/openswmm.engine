@@ -421,8 +421,12 @@ private:
     int ns_ = 0;           ///< rows carried
     DView d_cmass_, d_saccL_, d_saccR_, d_rain_conc_, d_csrc_, d_runoff_;
     DView d_species_ledger_; ///< per-cell rain, coupling and infiltration mass since publication
-    DView d_species_ledger_runs_; ///< d_species_ledger_ summed over runs of cells
-    IView d_binds_;               ///< per-face dispersion limiter binds since publication
+    /// The species result packet (plan R1.2): the ledger rows summed over runs of cells, bc_gain,
+    /// bc_loss, the requested and applied boundary masses, exch_mass, exch_spill, cp_gain and the
+    /// limiter binds summed over runs of faces, in that order.
+    PinnedView species_res_host_;
+    DView d_species_res_;
+    IView d_binds_; ///< per-face dispersion limiter binds since publication
     DView d_bc_conc_, d_bc_gain_, d_bc_loss_, d_bc_req_mass_, d_bc_app_mass_;
     DView d_exch_mass_, d_exch_spill_, d_cp_gain_, d_node_conc_;
     bool has_csrc_ = false, has_runoff_ = false, has_node_conc_ = false;
@@ -694,18 +698,20 @@ public:
      * @brief Upload the transport rows and their source concentrations for one advance.
      * @throws std::runtime_error Surface heat exchange or a live passive exchange is attached;
      * both need the CPU marcher.
-     * @note Uploads cell mass (the host edits it between advances: aging, reactions, washoff),
-     * rain, coupling, boundary and node concentrations and the runoff volumes, and zeroes the
-     * per-advance exchange totals. No-op for a water-only model.
+     * @note Uploads the rain, coupling, boundary and node concentrations every advance, and the
+     * cell masses and runoff volumes only after a host writer announced them (plan R1.1). No-op
+     * for a water-only model.
      */
     void pushSpecies();
     /**
-     * @brief Copy the transport rows back and fold their per-slot totals into the host ledgers.
-     * @note Cell mass, runoff volume and the per-point exchange totals are copied; rainfall,
-     * coupling and infiltration totals are summed on the device over fixed runs of cells
-     * (kSpeciesLedgerRun) and the run sums folded here in run order; boundary totals are folded
-     * in entry order. All are added to the cumulative ledgers; boundary receipts stay additive until the router drains
-     * them. No-op for a water-only model.
+     * @brief Bring the window's transport totals back in one packet and fold them into the host
+     * ledgers.
+     * @note The cell masses and runoff volumes stay on the device (plan R1.1). One kernel sums the
+     * rainfall, coupling and infiltration rows over fixed runs of cells (kSpeciesLedgerRun),
+     * copies the boundary and point totals and zeroes what it read (plan R1.2); the host folds the
+     * run sums in run order and the boundary and point totals in entry order into the cumulative
+     * ledgers. Boundary receipts stay additive until the router drains them. No-op for a
+     * water-only model.
      */
     void publishSpecies();
     /**

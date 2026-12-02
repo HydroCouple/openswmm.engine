@@ -4299,9 +4299,6 @@ void ExplicitKokkosSurfaceSolver::pushSpecies() {
                      state_->node_row_conc->size() == d_node_conc_.extent(0);
     if (has_node_conc_)
         devRefresh(d_node_conc_, *state_->node_row_conc);
-    // Per-advance exchange totals (== the serial marcher's reset).
-    Kokkos::deep_copy(d_exch_mass_, 0.0);
-    Kokkos::deep_copy(d_exch_spill_, 0.0);
 }
 
 void ExplicitKokkosSurfaceSolver::publishSpecies() {
@@ -4314,116 +4311,142 @@ void ExplicitKokkosSurfaceSolver::publishSpecies() {
     // (ensureHost(kHostMass) whole, ensureHostCells at the registered cells); markHostStale marks
     // the host copies stale at this publication.
 
-    // Fold the per-slot totals on the host, in slot order, so a ledger does
-    // not depend on the thread count. `into` adds one row's fold to a ledger
-    // the model sized.
+    // Plan R1.2: everything this publication brings back crosses in one packet, in the form of
+    // the window result packet (plan S7). One kernel sums each ledger row over fixed runs of
+    // cells (one kernel thread per run, in cell order, so a total does not depend on the thread
+    // count), copies the boundary and point arrays and the limiter binds summed over runs of
+    // faces, and zeroes every slot it read. The host then folds in the order it always did.
+    const std::size_t rows = static_cast<std::size_t>(kSpeciesLedgers) * ns;
+    const std::size_t runs = (nt + kSpeciesLedgerRun - 1) / kSpeciesLedgerRun;
+    const std::size_t nbc = bc_slot_host_.size();
+    const std::size_t np = exch_host_.size();
+    const std::size_t ne = opts_->dispersion > 0.0 ? static_cast<std::size_t>(edges_.ne) : 0;
+    const std::size_t bind_runs = (ne + kSpeciesLedgerRun - 1) / kSpeciesLedgerRun;
+    const std::size_t n_ledger = rows * runs, n_bc = nbc * ns, n_pt = np * ns;
+    const std::size_t o_gain = n_ledger, o_loss = o_gain + n_bc, o_req = o_loss + n_bc;
+    const std::size_t o_app = o_req + n_bc, o_exch = o_app + n_bc, o_spill = o_exch + n_pt;
+    const std::size_t o_cp = o_spill + np, o_binds = o_cp + n_pt, total = o_binds + bind_runs;
+    if (d_species_res_.extent(0) != total) {
+        species_res_host_ = PinnedView(
+            Kokkos::view_alloc(Kokkos::WithoutInitializing, "species_result_host"), total);
+        d_species_res_ =
+            DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, "species_result"), total);
+    }
+    {
+        auto res = d_species_res_;
+        auto ledger = d_species_ledger_;
+        auto bc_gain = d_bc_gain_, bc_loss = d_bc_loss_;
+        auto bc_req = d_bc_req_mass_, bc_app = d_bc_app_mass_;
+        auto exch_mass = d_exch_mass_, exch_spill = d_exch_spill_, cp_gain = d_cp_gain_;
+        auto binds = d_binds_;
+        const std::size_t n = std::max({n_ledger, n_bc, n_pt, np, bind_runs});
+        Kokkos::parallel_for(
+            "species_pack", Kokkos::RangePolicy<ExecSpace>(0, static_cast<int>(n)),
+            KOKKOS_LAMBDA(int k) {
+                const std::size_t j = static_cast<std::size_t>(k);
+                if (j < n_ledger) {
+                    const std::size_t row = j / runs;
+                    const std::size_t first = (j % runs) * kSpeciesLedgerRun;
+                    const std::size_t last =
+                        first + kSpeciesLedgerRun < nt ? first + kSpeciesLedgerRun : nt;
+                    double sum = 0.0;
+                    for (std::size_t i = first; i < last; ++i) {
+                        sum += ledger(row * nt + i);
+                        ledger(row * nt + i) = 0.0;
+                    }
+                    res(j) = sum;
+                }
+                if (j < n_bc) {
+                    res(o_gain + j) = bc_gain(j);
+                    bc_gain(j) = 0.0;
+                    res(o_loss + j) = bc_loss(j);
+                    bc_loss(j) = 0.0;
+                    // Receipts since the last publication: taken, then zeroed for the next.
+                    res(o_req + j) = bc_req(j);
+                    bc_req(j) = 0.0;
+                    res(o_app + j) = bc_app(j);
+                    bc_app(j) = 0.0;
+                }
+                if (j < n_pt) {
+                    // Per-advance exchange totals (== the serial marcher's reset at each advance).
+                    res(o_exch + j) = exch_mass(j);
+                    exch_mass(j) = 0.0;
+                    res(o_cp + j) = cp_gain(j);
+                    cp_gain(j) = 0.0;
+                }
+                if (j < np) {
+                    res(o_spill + j) = exch_spill(j);
+                    exch_spill(j) = 0.0;
+                }
+                if (j < bind_runs) {
+                    const std::size_t first = j * kSpeciesLedgerRun;
+                    const std::size_t last =
+                        first + kSpeciesLedgerRun < ne ? first + kSpeciesLedgerRun : ne;
+                    double count = 0.0; // an integer count per run: exact in a double
+                    for (std::size_t e = first; e < last; ++e) {
+                        count += static_cast<double>(binds(e));
+                        binds(e) = 0;
+                    }
+                    res(o_binds + j) = count;
+                }
+            });
+    }
+    packetToHost(species_res_host_, d_species_res_);
+    const double* host = species_res_host_.data();
+
+    // `into` adds one row's fold to a ledger the model sized.
     auto into = [](std::vector<double>& ledger, std::size_t row, double amount) {
         if (row < ledger.size())
             ledger[row] += amount;
     };
-    auto pull = [this](const DView& view) -> const std::vector<double>& {
-        species_host_.resize(view.extent(0));
-        hostRefresh(species_host_, view);
-        return species_host_;
+    // A row's total over `count` entries laid out entry-major (entry * ns + row), in entry order.
+    auto rowSum = [ns](const double* entries, std::size_t count, std::size_t row) {
+        double sum = 0.0;
+        for (std::size_t k = 0; k < count; ++k)
+            sum += entries[k * ns + row];
+        return sum;
     };
     {
-        // Fold each ledger row on the device in fixed runs of cells, one kernel thread per
-        // run in cell order, and finish on the host in run order. The totals do not depend
-        // on the thread count, and one value per run crosses to the host instead of one per
-        // cell. The kernel also clears the slots it has read.
         std::vector<double>* cell_ledgers[kSpeciesLedgers] = {
             &tr.gained_rainfall, &tr.gained_coupling, &tr.lost_infiltration, &tr.lost_coupling};
-        const std::size_t rows = static_cast<std::size_t>(kSpeciesLedgers) * ns;
-        const std::size_t runs = (nt + kSpeciesLedgerRun - 1) / kSpeciesLedgerRun;
-        if (d_species_ledger_runs_.extent(0) != rows * runs)
-            d_species_ledger_runs_ =
-                DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, "species_ledger_runs"),
-                      rows * runs);
-        auto ledger = d_species_ledger_, sums = d_species_ledger_runs_;
-        Kokkos::parallel_for(
-            "species_ledger_fold", Kokkos::RangePolicy<ExecSpace>(0, static_cast<int>(rows * runs)),
-            KOKKOS_LAMBDA(int j) {
-                const std::size_t row = static_cast<std::size_t>(j) / runs;
-                const std::size_t first = (static_cast<std::size_t>(j) % runs) * kSpeciesLedgerRun;
-                const std::size_t last =
-                    first + kSpeciesLedgerRun < nt ? first + kSpeciesLedgerRun : nt;
-                double sum = 0.0;
-                for (std::size_t i = first; i < last; ++i) {
-                    sum += ledger(row * nt + i);
-                    ledger(row * nt + i) = 0.0;
-                }
-                sums(j) = sum;
-            });
-        const auto& host = pull(d_species_ledger_runs_);
         for (std::size_t k = 0; k < static_cast<std::size_t>(kSpeciesLedgers); ++k)
             for (std::size_t r = 0; r < ns; ++r) {
                 double sum = 0.0;
-                const double* run_sums = host.data() + (k * ns + r) * runs;
+                const double* run_sums = host + (k * ns + r) * runs;
                 for (std::size_t i = 0; i < runs; ++i)
                     sum += run_sums[i];
                 into(*cell_ledgers[k], r, sum);
             }
     }
-    const std::size_t nbc = bc_slot_host_.size();
     if (nbc > 0) {
-        auto fold = [&](const DView& view, std::vector<double>& ledger) {
-            const auto& host = pull(view);
-            for (std::size_t r = 0; r < ns; ++r) {
-                double sum = 0.0;
-                for (std::size_t k = 0; k < nbc; ++k)
-                    sum += host[k * ns + r];
-                into(ledger, r, sum);
-            }
-            Kokkos::deep_copy(view, 0.0);
-        };
-        fold(d_bc_gain_, tr.gained_boundary);
-        fold(d_bc_loss_, tr.lost_boundary);
+        for (std::size_t r = 0; r < ns; ++r)
+            into(tr.gained_boundary, r, rowSum(host + o_gain, nbc, r));
+        for (std::size_t r = 0; r < ns; ++r)
+            into(tr.lost_boundary, r, rowSum(host + o_loss, nbc, r));
         // Receipts stay additive until the router drains them.
-        auto receipts = [&](const DView& view, std::vector<double>& pending) {
-            const auto& host = pull(view);
-            for (std::size_t k = 0; k < host.size() && k < pending.size(); ++k)
-                pending[k] += host[k];
-            Kokkos::deep_copy(view, 0.0);
+        auto receipts = [n_bc](const double* entries, std::vector<double>& pending) {
+            for (std::size_t k = 0; k < n_bc && k < pending.size(); ++k)
+                pending[k] += entries[k];
         };
-        receipts(d_bc_req_mass_, state_->boundary_requested_mass);
-        receipts(d_bc_app_mass_, state_->boundary_applied_mass);
+        receipts(host + o_req, state_->boundary_requested_mass);
+        receipts(host + o_app, state_->boundary_applied_mass);
     }
-    const std::size_t np = exch_host_.size();
     if (np > 0) {
         // Drained mass per point this advance: the router hands it to the node.
-        {
-            const auto& host = pull(d_exch_mass_);
-            for (std::size_t r = 0; r < ns; ++r) {
-                double sum = 0.0;
-                for (std::size_t k = 0; k < np; ++k)
-                    sum += host[k * ns + r];
-                into(tr.lost_coupling, r, sum);
-            }
-            if (tr.exch_mass.size() == host.size())
-                tr.exch_mass = host;
-        }
+        for (std::size_t r = 0; r < ns; ++r)
+            into(tr.lost_coupling, r, rowSum(host + o_exch, np, r));
+        if (tr.exch_mass.size() == n_pt)
+            std::copy(host + o_exch, host + o_exch + n_pt, tr.exch_mass.begin());
         if (tr.exch_spill.size() == np)
-            hostRefresh(tr.exch_spill, d_exch_spill_);
-        {
-            const auto& host = pull(d_cp_gain_);
-            for (std::size_t r = 0; r < ns; ++r) {
-                double sum = 0.0;
-                for (std::size_t k = 0; k < np; ++k)
-                    sum += host[k * ns + r];
-                into(tr.gained_coupling, r, sum);
-            }
-            Kokkos::deep_copy(d_cp_gain_, 0.0);
-        }
+            std::copy(host + o_spill, host + o_spill + np, tr.exch_spill.begin());
+        for (std::size_t r = 0; r < ns; ++r)
+            into(tr.gained_coupling, r, rowSum(host + o_cp, np, r));
     }
-    if (opts_->dispersion > 0.0) {
-        // An integer count: the device sum is exact.
-        auto binds = d_binds_;
+    if (bind_runs > 0) {
         long count = 0;
-        Kokkos::parallel_reduce(
-            "dispersion_binds", Kokkos::RangePolicy<ExecSpace>(0, edges_.ne),
-            KOKKOS_LAMBDA(int e, long& n) { n += binds(e); }, count);
+        for (std::size_t i = 0; i < bind_runs; ++i)
+            count += static_cast<long>(host[o_binds + i]);
         tr.dispersion_limiter_binds += count;
-        Kokkos::deep_copy(d_binds_, 0);
     }
 }
 
