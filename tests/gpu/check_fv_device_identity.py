@@ -11,7 +11,6 @@ CPU solver.
 """
 
 import argparse
-import filecmp
 import os
 from pathlib import Path
 import re
@@ -149,6 +148,16 @@ def main():
     elif "not used" in device_log or "backend not used" in device_report:
         raise AssertionError("the device backend stepped aside:\n" + device_log[-2000:])
 
+    def same_file(a, b):
+        """Byte-identical, except that a native hot start file's wall-clock timestamp (header
+        bytes 20-28, after the 16-byte magic and the version) and the CRC32 over the whole file
+        (its last 4 bytes) are left out: the two runs write the file in different seconds."""
+        x, y = a.read_bytes(), b.read_bytes()
+        if (x.startswith(b"OPENSWMM_HS_V1") and y.startswith(b"OPENSWMM_HS_V1") and
+                len(x) == len(y) and len(x) > 32):
+            return x[:20] + x[28:-4] == y[:20] + y[28:-4]
+        return x == y
+
     failures = []
     for item in ("out.out", "end_state.hsf"):
         a, b = args.output / "cpu" / item, args.output / "device" / item
@@ -156,7 +165,7 @@ def main():
             failures.append(f"{item}: missing")
         elif a.stat().st_size == 0:
             failures.append(f"{item}: empty")
-        elif not filecmp.cmp(a, b, shallow=False):
+        elif not same_file(a, b):
             failures.append(f"{item}: differs")
     cpu_lines = stable_report(args.output / "cpu" / "out.rpt")
     dev_lines = stable_report(args.output / "device" / "out.rpt")
