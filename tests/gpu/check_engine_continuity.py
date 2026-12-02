@@ -56,6 +56,49 @@ def quality_tables(report):
     return blocks
 
 
+def compare_h5(cpu, omp):
+    """The 2D datasets of two HDF5 files and the names of those whose bytes differ.
+
+    With h5py every numeric dataset is compared as bytes. Without it, h5diff -r compares every
+    object and the datasets it reports with differences are taken (attributes are not datasets and
+    are left out). Returns (None, None) when neither is available.
+    """
+    try:
+        import h5py
+        import numpy
+    except ImportError:
+        pass
+    else:
+        with h5py.File(cpu, "r") as fc, h5py.File(omp, "r") as fo:
+            names = []
+            fc.visititems(lambda name, item: names.append(name)
+                          if isinstance(item, h5py.Dataset) else None)
+            differing = [n for n in names
+                         if fc[n].dtype.kind in "fiu" and
+                         numpy.asarray(fc[n]).tobytes() != numpy.asarray(fo[n]).tobytes()]
+        return names, differing
+    import shutil
+    if not shutil.which("h5diff") or not shutil.which("h5ls"):
+        return None, None
+    listing = subprocess.run(["h5ls", "-r", str(cpu)], capture_output=True, text=True)
+    names = [line.split()[0].lstrip("/") for line in listing.stdout.splitlines()
+             if " Dataset " in line]
+    diff = subprocess.run(["h5diff", "-r", str(cpu), str(omp)], capture_output=True, text=True)
+    if diff.returncode not in (0, 1):
+        raise AssertionError(f"h5diff failed ({diff.returncode}): {diff.stderr.strip()[:300]}")
+    differing = []
+    current = None
+    for line in diff.stdout.splitlines():
+        m = re.match(r"(dataset|attribute|group)\s*: <([^>]*)>", line)
+        if m:
+            current = m.group(2).lstrip("/") if m.group(1) == "dataset" else None
+            continue
+        m = re.match(r"\s*(\d+) differences? found", line)
+        if m and current is not None and int(m.group(1)) > 0:
+            differing.append(current)
+    return names, differing
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", type=Path, required=True)
@@ -202,32 +245,30 @@ def main():
         if outputs["cpu"] == outputs["omp"] and tables["cpu"] == tables["omp"]:
             print(f"binary output identical ({len(outputs['cpu'])} bytes); "
                   f"{len(tables['cpu'])} quality continuity table(s) identical")
-        # Where h5py is available, also require every 2D dataset but the two boundary totals
-        # (summed in a different order) to hold the same bytes, and the rows to be nonzero.
+        # Require every 2D dataset but the two boundary totals (summed in a different order) to hold
+        # the same bytes: through h5py where it is installed, else through h5diff; and, with h5py,
+        # the transport rows to be nonzero on the surface.
+        h5 = {b: next((args.output / b).resolve().glob("*.h5")) for b in ("cpu", "omp")}
+        allowed = {"mass_balance_2d/boundary_in", "mass_balance_2d/boundary_out"}
+        names, differing = compare_h5(h5["cpu"], h5["omp"])
+        if names is None:
+            print("neither h5py nor h5diff is available: the 2D datasets were not compared")
+        else:
+            require_identical(not set(differing) - allowed,
+                              f"2D datasets differ: {sorted(set(differing) - allowed)}")
+            print(f"{len(names)} 2D datasets compared, {len(differing)} differ")
         try:
             import h5py
             import numpy
         except ImportError:
-            print("h5py not available: the 2D datasets were not compared")
+            pass
         else:
-            files = {b: h5py.File(next((args.output / b).resolve().glob("*.h5")), "r")
-                     for b in ("cpu", "omp")}
-            names = []
-            files["cpu"].visititems(
-                lambda name, item: names.append(name) if isinstance(item, h5py.Dataset) else None)
-            differing = [n for n in names
-                         if files["cpu"][n].dtype.kind in "fiu" and
-                         numpy.asarray(files["cpu"][n]).tobytes() !=
-                         numpy.asarray(files["omp"][n]).tobytes()]
-            allowed = {"mass_balance_2d/boundary_in", "mass_balance_2d/boundary_out"}
-            require_identical(not set(differing) - allowed,
-                              f"2D datasets differ: {sorted(set(differing) - allowed)}")
-            conc = numpy.asarray(files["omp"]["Mesh2_face_species_conc"])
+            with h5py.File(h5["omp"], "r") as f:
+                conc = numpy.asarray(f["Mesh2_face_species_conc"])
             peaks = [float(numpy.nanmax(conc[:, row])) for row in range(conc.shape[1])]
             if min(peaks) <= 0.0:
                 raise AssertionError(f"a transport row stayed zero on the surface: {peaks}")
-            print(f"{len(names)} 2D datasets compared, {len(differing)} differ; "
-                  f"row peaks {peaks}")
+            print(f"row peaks {peaks}")
     cpu, omp = results["cpu"], results["omp"]
     if cpu.keys() != omp.keys():
         raise AssertionError("CPU and plugin continuity rows differ")
