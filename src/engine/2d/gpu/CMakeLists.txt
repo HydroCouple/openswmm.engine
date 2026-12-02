@@ -306,6 +306,15 @@ if(OPENSWMM_INSTALL)
         "Install destination (relative to prefix) for the GPU plugin shared library")
     if(OPENSWMM_ENABLE_METAL_FACES)
         install(PROGRAMS "${_openswmm_metal_executable}" DESTINATION "${OPENSWMM_GPU_PLUGIN_INSTALL_DESTINATION}")
+        # The worker loads the AdaptiveCpp runtime, LLVM and zstd from the build machine; copy them
+        # beside it so the installed worker runs on a Mac without that toolchain.
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        install(CODE "
+            execute_process(
+                COMMAND \"${Python3_EXECUTABLE}\" -B \"${CMAKE_CURRENT_LIST_DIR}/../../../../scripts/bundle_metal_runtime.py\"
+                    \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${OPENSWMM_GPU_PLUGIN_INSTALL_DESTINATION}/openswmm_metal_faces\"
+                    --licenses \"${OPENSWMM_METAL_LICENSES}\"
+                COMMAND_ERROR_IS_FATAL ANY)")
     endif()
     install(TARGETS ${_OPENSWMM_GPU_TARGET}
         LIBRARY DESTINATION "${OPENSWMM_GPU_PLUGIN_INSTALL_DESTINATION}"

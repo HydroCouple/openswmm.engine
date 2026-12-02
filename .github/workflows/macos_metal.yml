@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'cmake/*Metal*'
+      - 'scripts/bundle_metal_runtime.py'
       - 'src/engine/2d/gpu/**'
       - 'src/engine/2d/solver/**'
       - 'src/engine/core/**'
@@ -25,6 +26,7 @@ on:
     branches: ['feature/macos-metal', 'integration/macos-metal-fv']
     paths:
       - 'cmake/*Metal*'
+      - 'scripts/bundle_metal_runtime.py'
       - 'src/engine/2d/gpu/**'
       - 'src/engine/2d/solver/**'
       - 'src/engine/core/**'
@@ -103,6 +105,26 @@ jobs:
           rc=0
           ACPP_VISIBILITY_MASK=omp "$worker" </dev/null || rc=$?
           test "$rc" -eq 77
+      - name: Install the worker and check its bundle without the toolchain
+        shell: bash
+        env:
+          REQUIRE_METAL: ${{ inputs.hardware && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/install"
+          cmake --install build/darwin-metal/src/engine/2d/gpu --prefix "$prefix"
+          worker="$prefix/lib/openswmm_metal_faces"
+          python3 -I scripts/bundle_metal_runtime.py --check "$worker"
+          if [ "$REQUIRE_METAL" != 1 ]; then
+            # The first step's toolchain: hide it so only the bundle can serve the worker.
+            mv "$RUNNER_TEMP/toolchain/install" "$RUNNER_TEMP/toolchain/install.offline"
+            trap 'mv "$RUNNER_TEMP/toolchain/install.offline" "$RUNNER_TEMP/toolchain/install"' EXIT
+          fi
+          status=0
+          ACPP_VISIBILITY_MASK=omp "$worker" </dev/null >"$RUNNER_TEMP/bundle-hidden.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/bundle-hidden.log"
+          test "$status" -eq 77
+          grep -F 'no Metal GPU for OpenSWMM face flow' "$RUNNER_TEMP/bundle-hidden.log"
       - name: Run the CLI and check strict Metal selection
         shell: bash
         env:

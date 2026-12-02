@@ -34,4 +34,16 @@ add_custom_target(openswmm_metal_worker
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_openswmm_metal_executable}" "$<TARGET_FILE_DIR:openswmm_engine>/"
     DEPENDS openswmm_metal_worker_build VERBATIM)
 add_dependencies(openswmm_gpu_omp openswmm_metal_worker)
+# License texts of what the worker links and its install bundles, beyond each bundled library's own:
+# AdaptiveCpp and metal-cpp from the source trees beside the acpp install (the fork's
+# install-macos-acpp.sh and toolchains/metal share that layout), and the Kokkos fork.
+get_filename_component(_openswmm_acpp_prefix "${OPENSWMM_ACPP_EXECUTABLE}" REALPATH)
+get_filename_component(_openswmm_acpp_prefix "${_openswmm_acpp_prefix}/../.." ABSOLUTE)
+if(_openswmm_metal_kokkos)
+    set(_openswmm_kokkos_license "${_openswmm_metal_kokkos}/LICENSE")
+else()
+    set(_openswmm_kokkos_license "${_metal_build}/_deps/kokkos-src/LICENSE")
+endif()
+set(OPENSWMM_METAL_LICENSES "${_openswmm_acpp_prefix}/../acpp/LICENSE"
+    "${_openswmm_acpp_prefix}/../metal-cpp/LICENSE.txt" "${_openswmm_kokkos_license}")
 target_compile_definitions(openswmm_gpu_omp PRIVATE OPENSWMM_ENABLE_METAL_FACES)
