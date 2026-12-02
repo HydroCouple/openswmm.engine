@@ -1897,6 +1897,42 @@ TEST(VirtualJunction, InitialStateSurvivesTheColdStartReset) {
     destroy(e);
 }
 
+TEST(VirtualJunction, InitialStateSeededToAnOutfallStage) {
+    // J_IN (invert 10, 3.5 ft -> head 13.5) -> 100 ft -> MID (VJ, invert 9)
+    // -> 100 ft -> O_OUT, a FIXED outfall at stage 13.5 (invert 8). A level
+    // pool, so MID belongs at depth 4.5 ft. The post-parse seeding reads the
+    // outfall before its stage exists, as a dry node at head 8, and seeds the
+    // midpoint of 13.5 and 8: depth 1.75 ft, a wedge sloping to the outfall
+    // invert. The 240-conduit SWASHES bend chain between a 0.4 m junction and
+    // a 0.4 m stage started that way, and under INERTIAL_DAMPING NONE the
+    // stage landing on a dry chain end flooded the first junction at 718 CMS
+    // on a 2.5 CMS inflow (#227). The solver must start from the pool.
+    std::ostringstream ss;
+    ss << options("DYNWAVE")
+       << "[JUNCTIONS]\n;;Name  Elev  MaxDepth  InitDepth\nJ_IN    10.0  8.0       3.5\n\n"
+          "[VIRTUAL_JUNCTIONS]\n;;Name  Elev\nMID     9.0\n\n"
+          "[OUTFALLS]\n;;Name  Elev  Type   Stage  Gated\nO_OUT   8.0   FIXED  13.5   NO\n\n"
+          "[CONDUITS]\n;;Name  From  To     Length  N      Z1  Z2\n"
+          "C_A     J_IN  MID    100   0.013  0   0\n"
+          "C_B     MID   O_OUT  100   0.013  0   0\n\n"
+          "[XSECTIONS]\n;;Link  Shape      G1    G2   G3  G4  Barrels\n"
+          "C_A     RECT_OPEN  10.0  1.0  0   0   1\n"
+          "C_B     RECT_OPEN  10.0  1.0  0   0   1\n";
+    SWMM_Engine e = openModel("vj_seed_outfall_stage", ss.str(), true);
+    const int mid = swmm_node_index(e, "MID");
+    ASSERT_GE(mid, 0);
+
+    ASSERT_EQ(swmm_engine_initialize(e), 0) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_start(e, 0), 0) << swmm_get_last_error_msg(e);
+
+    double d = -1.0;
+    ASSERT_EQ(swmm_node_get_depth(e, mid, &d), SWMM_OK);
+    EXPECT_NEAR(d, 4.5, 1e-9) << "MID seeded toward the outfall invert, not its stage";
+
+    swmm_engine_end(e);
+    destroy(e);
+}
+
 TEST(VirtualJunction, InitialStateIsNotSeededUnderFv) {
     // The seeding is DYNWAVE-only on purpose. Under FV the initial condition
     // lives in the cells, which Router::initFv lays at a uniform depth taken

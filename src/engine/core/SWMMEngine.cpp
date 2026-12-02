@@ -1730,6 +1730,14 @@ int SWMMEngine::initialize() noexcept {
     if (dw_class_init) {
         outfall::buildOutfallLinkMap(ctx_);
         outfall::setAllOutfallDepths(ctx_, 0.0);
+        // Virtual junctions take the surface between their real neighbors. The
+        // post-parse pass saw every outfall dry (its stage is set just above),
+        // so a chain ending at a FIXED outfall started as a wedge tapering to
+        // the outfall invert; under INERTIAL_DAMPING NONE the stage landing on
+        // that dry end flooded the SWASHES bend chain's first junction at
+        // 718 CMS on a 2.5 CMS inflow (#227). Re-seed now, before the conduits
+        // take their depths from the node depths below.
+        input::seed_virtual_junction_heads(ctx_);
         for (int j = 0; j < ctx_.n_links(); ++j) {
             auto uj = static_cast<std::size_t>(j);
             if (ctx_.links.type[uj] != LinkType::CONDUIT)

@@ -2072,7 +2072,7 @@ Elev    invert elevation (ft or m). The two attached conduits' ends sit on it, s
 MaxDepth    rim depth above the invert (ft or m), used only for drawing the ground line; optional (default 0, meaning none).
 
 Remarks:
-A virtual junction joins exactly two conduits of the same cross section. Its full depth for the solution is the pipe crown, derived from the attached conduits, so MaxDepth never affects results. A row with only a name is ERROR 203 (too few items); a fourth token is ERROR 621 (too many items). The connection rules (two conduits, matching sections, zero offsets, agreeing inverts, no coupling to a 2D surface mesh, DYNWAVE or FV routing) are ERRORs 609 to 619.
+A virtual junction joins exactly two conduits of the same cross section. Its full depth for the solution is the pipe crown, derived from the attached conduits, so MaxDepth never affects results. A row with only a name is ERROR 203 (too few items); a fourth token is ERROR 621 (too many items). The row carries no initial depth: under DYNWAVE a virtual junction starts on the water surface interpolated by distance between the nearest non-virtual nodes along its chain of conduits, using an outfall's initial stage where the chain ends at one, and stays dry when both ends are dry or the interpolated surface is below its invert. Under FV the conduit cells carry the initial condition instead. The connection rules (two conduits, matching sections, zero offsets, agreeing inverts, no coupling to a 2D surface mesh, DYNWAVE or FV routing) are ERRORs 609 to 619.
 
 This section has no counterpart in SWMM 5.
 

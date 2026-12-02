@@ -23,6 +23,15 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change for DYNWAVE models whose chain of virtual junctions ends at a FIXED, TIDAL or TIMESERIES outfall:
+  the chain starts on the pool its real nodes define.** A virtual junction has no initial depth of its own and is
+  seeded on the surface interpolated between the nearest real nodes, but that seeding ran at parse time, before an
+  outfall's stage exists, so it read the outfall as a dry node at its invert. The SWASHES bend chain between a 0.4 m
+  junction and a 0.4 m stage therefore started as a wedge tapering to dry at the outfall, and under `INERTIAL_DAMPING
+  NONE` the stage landing on that dry end flooded the first junction at 718 CMS on a 2.5 CMS inflow (continuity -49 %;
+  the same chain with real junctions started wet reads 0.000 %). The seeding now runs again at initialization, after the
+  outfall stages are set. Chains between junctions, and FV models, are unchanged. Gate
+  `VirtualJunction.InitialStateSeededToAnOutfallStage`. (#227)
 - **On Apple silicon, `[2D_OPTIONS] BACKEND AUTO` runs a model on the Metal surface window where the window is
   faster than the OpenMP plugin.** That is a model with `MOMENTUM_EQUATION FULL_SWE`, `RECONSTRUCTION_ORDER 1`,
   `LTS_TIERS 1` and water only, on a mesh of at least 10,000 cells (`OPENSWMM_2D_MIN_PARALLEL_CELLS_DEVICE`), in a
