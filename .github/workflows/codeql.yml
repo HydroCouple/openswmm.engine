@@ -130,7 +130,7 @@ jobs:
       - name: Drop legacy-tree results
         run: |
           for f in sarif-results/*.sarif; do
-            jq '.runs[].results |= map(select((.locations[0].physicalLocation.artifactLocation.uri // "") | startswith("src/legacy/") | not))' "$f" > "$f.tmp"
+            jq '.runs[].results |= map(select((.locations[0].physicalLocation.artifactLocation.uri // "") | (startswith("src/legacy/") or startswith("build-codeql/vcpkg_installed/")) | not))' "$f" > "$f.tmp"
             mv "$f.tmp" "$f"
           done
 

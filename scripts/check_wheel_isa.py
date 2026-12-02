@@ -150,10 +150,12 @@ def expand(inputs: list[Path], work_dir: Path) -> list[tuple[str, Path]]:
             dest = work_dir / item.name
             shutil.rmtree(dest, ignore_errors=True)
             with tarfile.open(item) as t:
-                if hasattr(tarfile, "data_filter"):  # Python 3.12+, and 3.8-3.11 security releases
-                    t.extractall(dest, filter="data")
-                else:
-                    t.extractall(dest)
+                # The "data" filter refuses members that would land outside dest. It exists in
+                # Python 3.12+ and in the 3.8-3.11 security releases; without it, do not extract.
+                if not hasattr(tarfile, "data_filter"):
+                    sys.exit(f"{item.name}: this Python cannot extract a tar archive safely; "
+                             "use Python 3.12+ or a current 3.8-3.11 security release")
+                t.extractall(dest, filter="data")
             files += [(f"{item.name}: {p.relative_to(dest)}", p)
                       for p in sorted(dest.rglob("*")) if p.is_file() and not p.is_symlink()]
         elif item.is_file():
