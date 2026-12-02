@@ -1,5 +1,5 @@
-"""Compare explicit 1D/2D FV worker selections, and the single-tier surface window, with the
-double-precision host plugin."""
+"""Compare explicit 1D/2D FV worker selections, the single-tier surface window and the 2D AUTO
+selection of that window, with the double-precision host plugin."""
 import argparse
 import contextlib
 import ctypes as ct
@@ -76,25 +76,33 @@ def network_fields(library, path):
 
 def run(args, root, network, surface, *, receipt_trace=False, tiers=1, momentum="FULL_SWE",
         terrace=False, window=False, refused=None):
+    """Run the coupled chamber. window: True requires the surface window
+    (OPENSWMM_2D_METAL_WINDOW=1), False keeps face offload (=0), None leaves the switch unset,
+    which runs the window for a model in its scope."""
     name = f"{network}-{surface}" + ("-trace" if receipt_trace else "")
     if terrace:
         name += f"-terrace-{momentum.lower()}-k{tiers}"
-    if window:
-        name += "-window"
+    if window is not False:
+        name += "-window" if window else "-default"
     directory = root / name
     directory.mkdir()
     (directory / "model.inp").write_text(make_model(network, surface, tiers, momentum, terrace))
     env = os.environ.copy()
     for key in ("OPENSWMM_2D_BACKEND", "OPENSWMM_FV_BACKEND", "OPENSWMM_2D_METAL_FACES",
-                "OPENSWMM_FV_RECEIPT_TRACE"):
+                "OPENSWMM_FV_RECEIPT_TRACE", "OPENSWMM_2D_METAL_WINDOW",
+                "OPENSWMM_2D_MIN_PARALLEL_CELLS_DEVICE"):
         env.pop(key, None)
     env.update(OPENSWMM_GPU_PLUGIN_PATH=str(args.plugin_dir), OMP_NUM_THREADS="2",
                OPENSWMM_2D_THREADS="2", OMP_PROC_BIND="false")
     if receipt_trace:
         env["OPENSWMM_FV_RECEIPT_TRACE"] = str(directory / "trace.csv")
-    if window:
-        # The whole one-tier advance on the worker (ExplicitKokkosSurfaceSolver advanceWindow).
-        env["OPENSWMM_2D_METAL_WINDOW"] = "1"
+    if window is not None:
+        # 1: the whole one-tier advance on the worker (ExplicitKokkosSurfaceSolver advanceWindow);
+        # 0: face offload, which a model in the window's scope otherwise no longer runs.
+        env["OPENSWMM_2D_METAL_WINDOW"] = "1" if window else "0"
+    if surface == "AUTO":
+        # The chamber is far below the 10,000-cell floor at which AUTO considers a device.
+        env["OPENSWMM_2D_MIN_PARALLEL_CELLS_DEVICE"] = "1"
     if args.hidden_only:
         env["ACPP_VISIBILITY_MASK"] = "omp"
     result = subprocess.run([args.cli, "model.inp", "model.rpt", "model.out"], cwd=directory,
@@ -103,6 +111,13 @@ def run(args, root, network, surface, *, receipt_trace=False, tiers=1, momentum=
     if receipt_trace:
         assert 0 < result.returncode < 128, result.stdout
         assert "Metal FV network cannot advance with accepted-water tracking" in result.stdout, result.stdout
+        return
+    if args.hidden_only and surface == "AUTO":
+        # AUTO probes the GPU first and keeps today's selection when there is none.
+        assert result.returncode == 0, result.stdout
+        assert "AUTO did not select the Metal surface window" in result.stdout, result.stdout
+        assert "face_operator" not in result.stdout, result.stdout
+        print(directory.name, "fell back")
         return
     if args.hidden_only:
         assert 0 < result.returncode < 128, result.stdout
@@ -115,15 +130,23 @@ def run(args, root, network, surface, *, receipt_trace=False, tiers=1, momentum=
         print(directory.name, "refused:", refused)
         return
     assert result.returncode == 0, result.stdout
-    surface_domain = ("surface-window" if window else
+    # The chamber is first order and water only: tiers and momentum decide the window's scope.
+    in_scope = momentum == "FULL_SWE" and tiers == 1
+    surface_metal = surface == "METAL" or (surface == "AUTO" and in_scope)
+    windowed = window or (window is None and in_scope)
+    surface_domain = ("surface-window" if windowed else
                       "local-inertial" if momentum == "LOCAL_INERTIAL" else "surface-fv")
-    expected = {domain for domain, token in (("network-fv", network), (surface_domain, surface))
-                if token == "METAL"}
+    expected = {"network-fv"} if network == "METAL" else set()
+    if surface_metal:
+        expected.add(surface_domain)
     started = re.findall(r"face_operator=(\S+) queue_device=(.+?) domain=(\S+)", result.stdout)
     completed = re.findall(r"face_worker_complete (?:sweeps|windows)=([1-9]\d*) "
                            r"(?:evaluations|requests)=([1-9]\d*) .*?domain=(\S+)", result.stdout)
     assert all(backend == args.operator for backend, _, _ in started), started
-    assert {domain for _, _, domain in started} == expected, result.stdout
+    # AUTO first asks a short-lived worker for the GPU: one more start, in the probe's
+    # local-inertial domain, that ends with no work done (so it never counts as completed).
+    probe = {"local-inertial"} if surface == "AUTO" and surface_metal else set()
+    assert {domain for _, _, domain in started} == expected | probe, result.stdout
     assert {domain for _, _, domain in completed} == expected, result.stdout
     print(directory.name, started, completed)
     fields = network_fields(ct.CDLL(str(args.library)), directory / "model.out")
@@ -175,7 +198,9 @@ def main():
             run(args, root, "METAL", "OMP")
             run(args, root, "OMP", "METAL")
             run(args, root, "OMP", "METAL", window=True)
-            print("PASS explicit 1D and 2D Metal requests rejected the hidden GPU")
+            run(args, root, "OMP", "METAL", window=None)
+            run(args, root, "OMP", "AUTO", window=None)
+            print("PASS explicit 1D and 2D Metal requests rejected the hidden GPU; AUTO fell back")
             return
         run(args, root, "METAL", "OMP", receipt_trace=True)
         reference = run(args, root, "OMP", "OMP")
@@ -194,6 +219,14 @@ def main():
         run(args, root, "OMP", "METAL", window=True, tiers=4, terrace=True,
             refused="Metal surface window requires FULL_SWE, first order, one LTS tier and water "
                     "only; this model uses LTS_TIERS 4")
+        # Without the switch, METAL runs the window for this model, and AUTO selects the same
+        # window: byte-identical results and step counts.
+        default = run(args, root, "OMP", "METAL", window=None)
+        auto = run(args, root, "OMP", "AUTO", window=None)
+        for name in ("Mesh2_face_depth", "Mesh2_face_vx", "Mesh2_face_vy", "link_flow"):
+            np.testing.assert_array_equal(default[name], actual[name], err_msg=f"default {name}")
+            np.testing.assert_array_equal(auto[name], actual[name], err_msg=f"AUTO {name}")
+        assert default["internal_steps"] == auto["internal_steps"] == actual["internal_steps"]
         for momentum in ("LOCAL_INERTIAL", "FULL_SWE"):
             tiered = dict(tiers=4, momentum=momentum, terrace=True)
             reference = run(args, root, "OMP", "OMP", **tiered)
@@ -205,8 +238,11 @@ def main():
             # 1e-7 THETA change on the double host moves its link flows by 2e-3 m3/s.
             assert_parity(actual, reference, f"LTS_TIERS 4 {momentum}", atol=2e-4,
                           names=("Mesh2_face_depth", "Mesh2_face_vx", "Mesh2_face_vy"))
+        # Outside the window's scope AUTO never starts the worker (run() checks no Metal domain).
+        run(args, root, "OMP", "AUTO", window=None, tiers=4, terrace=True)
     print(f"PASS 1D, 2D and coupled FV face routing and hydraulic parity, single and multiple "
-          f"LTS tiers, and the single-tier surface window ({args.operator})")
+          f"LTS tiers, the single-tier surface window, by default and under AUTO "
+          f"({args.operator})")
 
 
 if __name__ == "__main__":

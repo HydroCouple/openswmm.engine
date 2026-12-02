@@ -18,6 +18,9 @@
 #include "2d/solver/SurfaceCapabilities.hpp"
 #include "2d/solver/PluginSurfaceSolver.hpp"
 #include "2d/gpu/CudaArchitectureMatch.hpp"
+#ifndef _WIN32
+#include "2d/gpu/metal/FaceProtocol.hpp"
+#endif
 #include <openswmm/engine/openswmm_2d.h>
 #include <openswmm/engine/openswmm_model.h>
 #include <atomic>
@@ -514,3 +517,38 @@ TEST(BackendSafety, CudaDeviceMustMatchABuiltArchitecture) {
     const int unrecorded[] = {0};
     EXPECT_TRUE(cudaDeviceRunsBuiltCode(unrecorded, 1, 12, 0));
 }
+
+#ifndef _WIN32
+// The Metal surface window's scope: the worker refuses an init with it, the plugin picks the
+// window or face offload with it and AUTO starts no worker outside it. Every exclusion is named as
+// the input file names it.
+TEST(BackendSafety, MetalWindowScopeNamesEveryExclusion) {
+    namespace mw = openswmm::twoD::metal;
+    using M = mw::WindowMomentum;
+    EXPECT_EQ(mw::windowOutOfScope(M::full_swe, 1, 1, 0), "");
+    const auto refused = [](M momentum, std::uint32_t order, std::uint32_t tiers,
+                            std::uint32_t features, const std::string& named) {
+        const std::string why = mw::windowOutOfScope(momentum, order, tiers, features);
+        EXPECT_EQ(why.rfind("Metal surface window requires FULL_SWE, first order, one LTS tier "
+                            "and water only; this model uses ",
+                            0),
+                  0u)
+            << why;
+        EXPECT_NE(why.find(named), std::string::npos) << why;
+    };
+    refused(M::local_inertial, 1, 1, 0, "MOMENTUM_EQUATION LOCAL_INERTIAL");
+    refused(M::diffusive_wave, 1, 1, 0, "MOMENTUM_EQUATION DIFFUSIVE_WAVE");
+    refused(M::full_swe, 2, 1, 0, "RECONSTRUCTION_ORDER 2");
+    refused(M::full_swe, 1, 4, 0, "LTS_TIERS 4");
+    refused(M::full_swe, 1, 1, mw::feature_species, "pollutant transport rows");
+    refused(M::full_swe, 1, 1, mw::feature_groundwater, "2D groundwater");
+    refused(M::full_swe, 1, 1, mw::feature_heat, "2D heat");
+    refused(M::full_swe, 1, 1, mw::feature_momentum_physics, "momentum physics");
+    refused(M::full_swe, 1, 1, mw::feature_advection, "ADVECTION YES");
+    refused(M::full_swe, 1, 1, 1u << 5, "an unknown model feature");
+    EXPECT_EQ(mw::windowOutOfScope(M::local_inertial, 1, 4, mw::feature_species),
+              "Metal surface window requires FULL_SWE, first order, one LTS tier and water only; "
+              "this model uses MOMENTUM_EQUATION LOCAL_INERTIAL, LTS_TIERS 4, pollutant transport "
+              "rows");
+}
+#endif

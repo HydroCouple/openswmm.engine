@@ -218,36 +218,6 @@ class WindowServer {
     static const char* opName(WindowOp op) {
         return op == WindowOp::init ? "init" : op == WindowOp::reset ? "reset" : "window";
     }
-    // Every option outside the window path's scope, named as the input file names it.
-    static std::string outOfScope(const WindowInit& s) {
-        std::string uses;
-        const auto add = [&](const std::string& what) {
-            uses += (uses.empty() ? "" : ", ") + what;
-        };
-        if (s.momentum == WindowMomentum::local_inertial)
-            add("MOMENTUM_EQUATION LOCAL_INERTIAL");
-        else if (s.momentum == WindowMomentum::diffusive_wave)
-            add("MOMENTUM_EQUATION DIFFUSIVE_WAVE");
-        else if (s.momentum != WindowMomentum::full_swe)
-            add("an unknown momentum equation");
-        if (s.order != 1)
-            add("RECONSTRUCTION_ORDER " + std::to_string(s.order));
-        if (s.tiers != 1)
-            add("LTS_TIERS " + std::to_string(s.tiers));
-        for (const auto& [bit, what] :
-             {std::pair{feature_species, "pollutant transport rows"},
-              std::pair{feature_groundwater, "2D groundwater"}, std::pair{feature_heat, "2D heat"},
-              std::pair{feature_momentum_physics, "momentum physics"},
-              std::pair{feature_advection, "ADVECTION YES"}})
-            if (s.features & bit)
-                add(what);
-        if (s.features & ~std::uint32_t{0x1f})
-            add("an unknown model feature");
-        return uses.empty() ? uses
-                            : "Metal surface window requires FULL_SWE, first order, one LTS tier "
-                              "and water only; this model uses " +
-                                  uses;
-    }
     static void reply(WindowOp op, WindowStatus status, const std::string& message) {
         const WindowHeader h{op, kSurfaceWindowVersion, 0, status};
         WindowError e{};
@@ -688,7 +658,9 @@ public:
             } else {
                 error = readArrays(h.op, h.n_arrays, h.op == WindowOp::init ? init : sizes_, got);
                 if (h.op == WindowOp::init) {
-                    if (const std::string scope = outOfScope(init); !scope.empty()) {
+                    if (const std::string scope =
+                            windowOutOfScope(init.momentum, init.order, init.tiers, init.features);
+                        !scope.empty()) {
                         error = scope;
                         status = WindowStatus::refused;
                     }

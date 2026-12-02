@@ -258,11 +258,14 @@ private:
     bool metal_requested_;
     std::unique_ptr<metal::SurfaceClient> metal_swe_;
     std::unique_ptr<metal::FaceClient> metal_faces_;
-    // OPENSWMM_2D_METAL_WINDOW=1 with the Metal backend: each advance runs as one window on the
-    // Metal worker (Phase 3 P3.4); the face offload above is not used then. Between windows the
-    // worker keeps the GPU at its working clocks with a one-threadgroup spin (P3.11);
-    // OPENSWMM_METAL_WINDOW_KEEP_WARM=0 turns that off.
+    // With the Metal backend, a model inside the window path's scope (FULL_SWE, first order, one
+    // LTS tier, water only) runs each advance as one window on the Metal worker (Phase 3 P3.4);
+    // the face offload above is not used then. OPENSWMM_2D_METAL_WINDOW=1 requires the window,
+    // =0 keeps face offload. Between windows the worker keeps the GPU at its working clocks with
+    // a one-threadgroup spin (P3.11); OPENSWMM_METAL_WINDOW_KEEP_WARM=0 turns that off.
     std::unique_ptr<metal::WindowClient> metal_window_;
+    // This solver's window scope fields (momentum, order, tiers, features), as the init sends them.
+    void fillWindowScope(metal::WindowInit& init) const;
     void advanceWindow(double t_current, double t_target);
     void resetWindow(bool clear_face_discharge);
     // Surface window protocol (FaceProtocol.hpp): the init and window requests packed from this

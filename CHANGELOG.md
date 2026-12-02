@@ -23,6 +23,20 @@ retroactive.
 
 ## [Unreleased]
 
+- **On Apple silicon, `[2D_OPTIONS] BACKEND AUTO` runs a model on the Metal surface window where the window is
+  faster than the OpenMP plugin.** That is a model with `MOMENTUM_EQUATION FULL_SWE`, `RECONSTRUCTION_ORDER 1`,
+  `LTS_TIERS 1` and water only, on a mesh of at least 10,000 cells (`OPENSWMM_2D_MIN_PARALLEL_CELLS_DEVICE`), in a
+  build with the Metal worker, once a short-lived worker finds a GPU (Bellinge 6 h at one tier: 13.7 s of 2D against
+  28-42 s on the OpenMP plugin). Any other model, and a Mac whose worker finds no GPU, keeps AUTO's earlier choice,
+  with a line saying why ("AUTO did not select the Metal surface window: ..."). AUTO never selects face offload,
+  which is 10-30 % slower than the OpenMP plugin, and `FV_BACKEND AUTO` stays on the CPU. An in-scope model's results
+  change on such a Mac: the window computes in single precision, within the gates of the window's qualification
+  (2D continuity within 0.001 % of the OpenMP plugin). The window's scope is one function shared by the worker, the
+  plugin and the factory (`FaceProtocol.hpp` `windowOutOfScope`); gate `BackendSafety.MetalWindowScopeNamesEveryExclusion`
+  and the AUTO cases of `tests/gpu/check_metal_fv.py`.
+- **`BACKEND METAL` runs the surface window by default for a model in its scope.** `OPENSWMM_2D_METAL_WINDOW=0`
+  keeps face offload and `=1` still requires the window; other models use face offload as before. The run names
+  the mode: "Metal window (Kokkos SYCL)" or "Metal faces (Kokkos SYCL)".
 - **Results change for `FLOW_ROUTING FV` models that start with dry conduits: a conduit between two dry nodes starts
   dry.** SWMM floors every initial link depth at 1e-4 ft, which the dynamic wave carries harmlessly, and the
   finite-volume cells were seeded from that depth, so every dry conduit started with a 1e-4 ft film of water. On a level

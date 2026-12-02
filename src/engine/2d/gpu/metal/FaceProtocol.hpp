@@ -4,9 +4,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <system_error>
 #include <unistd.h>
+#include <utility>
 
 namespace openswmm::twoD::metal {
 
@@ -112,6 +114,39 @@ enum WindowFeature : std::uint32_t {
     feature_momentum_physics = 1u << 3,
     feature_advection = 1u << 4,
 };
+// Every option outside the window path's scope, named as the input file names it; empty when the
+// model is in scope. The worker refuses an init with it, the plugin chooses the window or face
+// offload with it, and the 2D solver factory checks it before AUTO starts a worker.
+inline std::string windowOutOfScope(WindowMomentum momentum, std::uint32_t order,
+                                    std::uint32_t tiers, std::uint32_t features) {
+    std::string uses;
+    const auto add = [&](const std::string& what) { uses += (uses.empty() ? "" : ", ") + what; };
+    if (momentum == WindowMomentum::local_inertial)
+        add("MOMENTUM_EQUATION LOCAL_INERTIAL");
+    else if (momentum == WindowMomentum::diffusive_wave)
+        add("MOMENTUM_EQUATION DIFFUSIVE_WAVE");
+    else if (momentum != WindowMomentum::full_swe)
+        add("an unknown momentum equation");
+    if (order != 1)
+        add("RECONSTRUCTION_ORDER " + std::to_string(order));
+    if (tiers != 1)
+        add("LTS_TIERS " + std::to_string(tiers));
+    const std::pair<std::uint32_t, const char*> named[] = {
+        {feature_species, "pollutant transport rows"},
+        {feature_groundwater, "2D groundwater"},
+        {feature_heat, "2D heat"},
+        {feature_momentum_physics, "momentum physics"},
+        {feature_advection, "ADVECTION YES"}};
+    for (const auto& [bit, what] : named)
+        if (features & bit)
+            add(what);
+    if (features & ~std::uint32_t{0x1f})
+        add("an unknown model feature");
+    return uses.empty() ? uses
+                        : "Metal surface window requires FULL_SWE, first order, one LTS tier "
+                          "and water only; this model uses " +
+                              uses;
+}
 // Elevations are cell-local: each cell's datum is its mean bed elevation cz, and heads (eta),
 // vertex beds and boundary stages travel relative to it. Every difference between two datums is
 // taken in double on the host: face_dz (cR's datum minus cL's), st_dz (a head-stencil cell's datum

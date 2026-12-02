@@ -1171,10 +1171,24 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
         window_dump_dir_ = p;
 #endif
 #ifdef OPENSWMM_ENABLE_METAL_FACES
-    if (const char* window = std::getenv("OPENSWMM_2D_METAL_WINDOW");
-        metal_requested_ && window && std::strcmp(window, "1") == 0) {
-        // The whole advance runs on the worker. Its init refuses, with a message naming them,
-        // the settings outside the window path's scope (FaceWorker.cpp outOfScope).
+    // A model inside the window path's scope runs the whole advance on the worker, any other
+    // face offload. OPENSWMM_2D_METAL_WINDOW=1 requires the window (the worker's init refuses,
+    // naming them, the settings outside its scope: FaceProtocol.hpp windowOutOfScope); =0 keeps
+    // face offload.
+    bool use_window = false;
+    if (metal_requested_) {
+        const char* window = std::getenv("OPENSWMM_2D_METAL_WINDOW");
+        if (window && std::strcmp(window, "1") == 0) {
+            use_window = true;
+        } else if (!window || std::strcmp(window, "0") != 0) {
+            mw::WindowInit scope{};
+            fillWindowScope(scope);
+            use_window =
+                mw::windowOutOfScope(scope.momentum, scope.order, scope.tiers, scope.features)
+                    .empty();
+        }
+    }
+    if (use_window) {
         metal_window_ = std::make_unique<metal::WindowClient>();
         metal_window_->request(packWindowInit());
         window_static_stale_ = false;
@@ -5499,6 +5513,18 @@ ISurfaceSolver::RunStats ExplicitKokkosSurfaceSolver::run_stats() const noexcept
 }
 
 #ifdef OPENSWMM_ENABLE_METAL_FACES
+void ExplicitKokkosSurfaceSolver::fillWindowScope(metal::WindowInit& init) const {
+    init.momentum = swe_         ? mw::WindowMomentum::full_swe
+                    : diffusive_ ? mw::WindowMomentum::diffusive_wave
+                                 : mw::WindowMomentum::local_inertial;
+    init.order = second_order_ ? 2u : 1u;
+    init.tiers = static_cast<std::uint32_t>(K_);
+    init.features = (species_ ? mw::feature_species : 0u) |
+                    (physics_ ? mw::feature_momentum_physics : 0u) |
+                    (opts_->advection ? mw::feature_advection : 0u) |
+                    (state_->heat.enabled ? mw::feature_heat : 0u);
+}
+
 std::vector<char> ExplicitKokkosSurfaceSolver::packWindowInit() const {
     const MeshData& m = *mesh_;
     const int nt = m.n_triangles();
@@ -5660,15 +5686,7 @@ std::vector<char> ExplicitKokkosSurfaceSolver::packWindowInit() const {
     init.n_point_groups = static_cast<std::uint32_t>(n_cp_groups_);
     init.n_stencil = static_cast<std::uint32_t>(st_cell.size());
     init.n_nodes = static_cast<std::uint32_t>(d_node_head_.extent(0));
-    init.momentum = swe_         ? mw::WindowMomentum::full_swe
-                    : diffusive_ ? mw::WindowMomentum::diffusive_wave
-                                 : mw::WindowMomentum::local_inertial;
-    init.order = second_order_ ? 2u : 1u;
-    init.tiers = static_cast<std::uint32_t>(K_);
-    init.features = (species_ ? mw::feature_species : 0u) |
-                    (physics_ ? mw::feature_momentum_physics : 0u) |
-                    (opts_->advection ? mw::feature_advection : 0u) |
-                    (state_->heat.enabled ? mw::feature_heat : 0u);
+    fillWindowScope(init);
     init.vfr_closure = vfr ? 1u : 0u;
     init.front_rebuild = front_rebuild_ ? 1u : 0u;
     init.dry_depth = opts_->dry_depth;
