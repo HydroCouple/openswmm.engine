@@ -2283,6 +2283,8 @@ void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe() {
     auto arm_x = d_arm_x_, arm_y = d_arm_y_;
     auto cvv = d_cell_v_, nvv = d_nv_;
     auto gex = d_gex_, gey = d_gey_, gux = d_gux_, guy = d_guy_, gvx = d_gvx_, gvy = d_gvy_;
+    auto wall_ptr = d_wall_ptr_, wall_slot = d_wall_slot_;
+    auto slot_mx = d_slot_mx_, slot_my = d_slot_my_;
     Kokkos::parallel_for(
         "swe_gradients", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
             if (!active(i))
@@ -2341,6 +2343,17 @@ void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe() {
                     continue;
                 for (int m = 0; m < 4; ++m) {
                     const double wf = wi[m] + gx[m] * arm_x(p) + gy[m] * arm_y(p);
+                    const double lim = swe::bjLimiter(wi[m], wf, lo[m], hiw[m]);
+                    phi[m] = (lim < phi[m]) ? lim : phi[m];
+                }
+            }
+            // Wall faces: the reflecting wall flux reads the reconstructed state at their
+            // midpoints, so they take the same bound (#228; == serial).
+            for (int w = wall_ptr(i); w < wall_ptr(i + 1); ++w) {
+                const int slot = wall_slot(w);
+                const double ax = slot_mx(slot) - cx(i), ay = slot_my(slot) - cy(i);
+                for (int m = 0; m < 4; ++m) {
+                    const double wf = wi[m] + gx[m] * ax + gy[m] * ay;
                     const double lim = swe::bjLimiter(wi[m], wf, lo[m], hiw[m]);
                     phi[m] = (lim < phi[m]) ? lim : phi[m];
                 }

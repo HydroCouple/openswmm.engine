@@ -3155,6 +3155,19 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe() {
                 phi[m] = std::min(phi[m], swe::bjLimiter(wi[m], wf, lo[m], hiw[m]));
             }
         }
+        // The reflecting wall flux reads this cell's state reconstructed at each wall face
+        // midpoint, so the wall faces are bounded by the same neighbor extrema. Unbounded, a lake
+        // at rest on a walled strip (every cell a wall cell) grew from rounding to 0.2 m in 200 s
+        // (#228).
+        for (int w = wall_ptr_[i]; w < wall_ptr_[i + 1]; ++w) {
+            const int slot = wall_slot_[w];
+            const double ax = mesh_->edge_mx(slot) - mesh_->tri_cx[i];
+            const double ay = mesh_->edge_my(slot) - mesh_->tri_cy[i];
+            for (int m = 0; m < 4; ++m) {
+                const double wf = wi[m] + gx[m] * ax + gy[m] * ay;
+                phi[m] = std::min(phi[m], swe::bjLimiter(wi[m], wf, lo[m], hiw[m]));
+            }
+        }
         const int nvc = mesh_->cell_vertex_count(i);
         if (!shore) {
             for (int k = 0; k < nvc; ++k) {

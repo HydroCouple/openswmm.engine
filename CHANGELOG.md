@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change for 2D `FULL_SWE` models with `RECONSTRUCTION_ORDER 2` and wall boundaries: a lake at rest stays at
+  rest.** The reflecting wall flux reads each wall cell's state reconstructed at the wall face midpoint, and the
+  Barth-Jespersen limiter bounded only the connected interior faces, so the wall-face extrapolation was unlimited. On a
+  walled strip, where every cell touches a wall, a closed basin that started exactly at rest left it from rounding level
+  and reached 0.19 m and 1.3 m/s by 200 s (flat bed; 0.18 m over the SWASHES immersed bump), at every CFL the engine
+  accepts. The wall faces now take the same bound as the connected faces, on the CPU and in the Kokkos plugin; both
+  strips stay at rest to 1e-14 m over 1000 s at CFL 0.1-0.5. The manuals also give the gradient fit as the weighted
+  least squares the solver uses, not Green-Gauss. Gate `LakeAtRestOrder2.*`. (#228)
 - **A run on a reopened engine handle prints the same Flow Routing Continuity as on a fresh handle.** The printed flow
   terms integrate each routing step's rates over two half steps, the first with the previous step's rates; the engine
   kept those rates from the previous run on the handle, so a reopened run's first step added half a step of the last

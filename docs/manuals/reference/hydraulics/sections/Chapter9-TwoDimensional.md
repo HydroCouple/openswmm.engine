@@ -286,8 +286,8 @@ remains as a backstop rather than the guarantee. Measured on the SWASHES
 strips of §9.10 the closure runs at roughly two to three times the
 wall-clock of the default. Two further switches belong to it:
 `RECONSTRUCTION_ORDER 2` adds coupled MUSCL reconstruction of
-\f$(\eta,h,u,v)\f$: Green–Gauss in connected wet interiors and a
-conditioned wet-neighbour depth/surface fit at shorelines, with limited
+\f$(\eta,h,u,v)\f$: a weighted least-squares fit to the connected wet
+neighbors (surface and depth only at shorelines), with limited
 face depths, cell-centred shoreline velocity and SSP-RK2 time stepping
 in global-step mode (§9.5.6, §9.5.10). Overland transport rows keep
 second order in time: each stage carries them on its own mass fluxes,
@@ -1593,12 +1593,11 @@ same connected water surface. Boundary faces have no neighbour in the
 interior-face incidence list. Cells with
 \f$h_i\le10\,\texttt{DRY_DEPTH}\f$ retain zero gradients.
 
-For an interior without rejected neighbours, each of the four variables
-uses Green–Gauss integration, with the average of the adjacent cell
-values at an interior face and the cell's own value at a physical
-boundary. A rejected dry, inactive or sill-blocked neighbour selects the
-shoreline path instead. That path fits only \f$\eta\f$ and \f$h\f$ to
-connected wet neighbours. For centroid offsets \f$\mathbf{d}_{ij}\f$,
+Each variable is fitted by inverse-distance-squared weighted least
+squares to the connected wet neighbors. In a wet interior all four
+variables are fitted. A rejected dry, inactive or sill-blocked neighbor
+makes the cell a shoreline cell, which fits only \f$\eta\f$ and
+\f$h\f$. For centroid offsets \f$\mathbf{d}_{ij}\f$,
 
 \f[
 M=\sum_j\frac{\mathbf{d}_{ij}\mathbf{d}_{ij}^{T}}
@@ -1619,8 +1618,12 @@ residual film; keeping the exporting cell's velocity avoids that failure
 observed in the distorted-mesh review.
 
 **Limiting and face-depth positivity.** Barth–Jespersen factors constrain
-each variable using connected wet neighbours and their face midpoints.
-At shoreline or physical-boundary cells, a further check includes every
+each variable using connected wet neighbours and their face midpoints,
+and the midpoints of the cell's wall faces, where the reflecting wall
+flux reads the reconstructed state; all are bounded by the same
+neighbor extrema. Without the wall faces, a lake at rest on a walled
+strip, where every cell touches a wall, left rest from rounding level
+and reached 0.2 m within 200 s. At shoreline or physical-boundary cells, a further check includes every
 face midpoint, including faces omitted from the wet fit. For the already
 limited depth increment \f$\delta h_{if}\f$,
 

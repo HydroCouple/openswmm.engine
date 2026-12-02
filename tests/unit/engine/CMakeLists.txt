@@ -1107,6 +1107,9 @@ if(OPENSWMM_BUILD_2D)
     add_gtest_unit(test_engine_2d_inertial_marcher test_2d_inertial_marcher.cpp)
     add_gtest_unit(test_engine_2d_cpu_correctness test_2d_cpu_correctness.cpp)
     add_gtest_unit(test_engine_2d_swe_reconstruction test_2d_swe_reconstruction.cpp)
+    # RECONSTRUCTION_ORDER 2 lake at rest on walled strips (#228): the wall faces take the
+    # Barth-Jespersen bound.
+    add_gtest_unit(test_engine_2d_lake_at_rest_order2 test_2d_lake_at_rest_order2.cpp)
     add_gtest_unit(test_engine_2d_momentum_physics test_2d_momentum_physics.cpp)
     # Tiered LTS gates: exact conservation at every tier count through a
     # multiscale dam-break, K-tier ≈ global-dt equivalence, and the
