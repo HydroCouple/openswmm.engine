@@ -285,6 +285,10 @@ add_gtest_unit(test_engine_climate
 # open, run and write its .rpt/.out. Windows' narrow file APIs decode in the
 # ANSI code page, so every engine open goes through core/FileIO.hpp.
 add_gtest_unit(test_engine_utf8_paths        test_utf8_paths.cpp)
+# Checkpoint and trace files are created through io::fopen_write, which never leaves
+# them world-writable (CodeQL cpp/world-writable-file-creation) and keeps the "w"/"wbx"
+# semantics the writers rely on.
+add_gtest_unit(test_engine_file_create_mode  test_file_create_mode.cpp)
 add_gtest_unit(test_engine_hotstart          test_hotstart.cpp)
 add_gtest_unit(test_engine_hotstart_save_failures test_hotstart_save_failures.cpp)
 add_gtest_unit(test_engine_restart_records test_restart_records.cpp)

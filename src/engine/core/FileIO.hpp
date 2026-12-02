@@ -35,11 +35,19 @@
 #ifndef OPENSWMM_ENGINE_CORE_FILEIO_HPP
 #define OPENSWMM_ENGINE_CORE_FILEIO_HPP
 
+#include <cerrno>
 #include <concepts>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <type_traits>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 namespace openswmm::io {
 
@@ -154,6 +162,41 @@ inline std::FILE* fopen_path(const std::filesystem::path& p, const char* mode) {
  */
 inline std::FILE* fopen_utf8(const std::string& utf8, const char* mode) {
     return fopen_path(utf8_path(utf8), mode);
+}
+
+/**
+ * @brief Create or truncate a file for writing without making it world-writable.
+ *
+ * std::fopen creates a file with mode 0666 before the umask, so a permissive umask leaves engine
+ * output writable by every user. POSIX builds create the file with 0664 before the umask instead
+ * (owner and group may write, others may only read) and open the stream on that descriptor; a
+ * file that already exists keeps its permissions. Windows has no such mode bits and calls
+ * std::fopen.
+ *
+ * @param[in] path Non-null NUL-terminated native narrow path, exactly as std::fopen takes it.
+ * @param[in] mode Non-null stdio write mode beginning with 'w' ("w", "wb", "wbx"): 'x' refuses an
+ *     existing file, otherwise an existing file is truncated. Append ('a') and update ('+')
+ *     modes are not supported.
+ * @return Owned FILE stream, or nullptr with errno set when the file cannot be created or, on
+ *     POSIX, the mode is not a plain 'w' mode; caller closes with fclose().
+ */
+inline std::FILE* fopen_write(const char* path, const char* mode) {
+#ifdef _WIN32
+    return std::fopen(path, mode);
+#else
+    if (mode[0] != 'w' || std::strchr(mode, '+')) {
+        errno = EINVAL;
+        return nullptr;
+    }
+    const int flags = O_WRONLY | O_CREAT | (std::strchr(mode, 'x') ? O_EXCL : O_TRUNC);
+    const int fd = ::open(path, flags, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH);
+    if (fd < 0)
+        return nullptr;
+    std::FILE* file = ::fdopen(fd, "w");
+    if (!file)
+        ::close(fd);
+    return file;
+#endif
 }
 
 } // namespace openswmm::io

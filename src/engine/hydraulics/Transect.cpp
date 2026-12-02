@@ -25,6 +25,7 @@
  */
 
 #include "../core/Constants.hpp"
+#include "../core/FileIO.hpp"
 #include "Transect.hpp"
 #include "../data/InfraData.hpp"
 #include <cmath>
@@ -248,7 +249,7 @@ void buildTables(TransectData& td, bool add_end_walls) {
         if (*p) {
             char fn[512];
             std::snprintf(fn, sizeof(fn), "%s.ref.%s", p, td.name.c_str());
-            if (FILE* tf = std::fopen(fn, "w")) {
+            if (FILE* tf = openswmm::io::fopen_write(fn, "w")) {
                 std::fprintf(tf, "yFull=%a aFull=%a rFull=%a wMax=%a\n", td.y_full, td.a_full,
                              td.r_full, td.w_max);
                 for (int q = 0; q < N_TRANSECT_TBL; ++q)

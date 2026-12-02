@@ -66,6 +66,7 @@
 #include "AquiferLinkExchange.hpp"      // G-X4
 #include "../2d/coupling/PondModel.hpp" // coupled-junction pond area
 #include "../core/Constants.hpp"
+#include "../core/FileIO.hpp"
 #include "../core/SimulationContext.hpp"
 #include "../core/UnitConversion.hpp"
 #include "../core/ThreadInfo.hpp"
@@ -917,7 +918,7 @@ void DWSolver::init(int n_nodes, int n_links, const XSectGroups& groups,
         if (const char* path = std::getenv("SWMM_TPA_BUDGET")) {
             if (tpa_budget_file_)
                 std::fclose(tpa_budget_file_);
-            tpa_budget_file_ = std::fopen(path, "w");
+            tpa_budget_file_ = openswmm::io::fopen_write(path, "w");
             if (tpa_budget_file_) {
                 const auto un = static_cast<std::size_t>(n_nodes);
                 tpa_budget_dV_.assign(un, 0.0);
@@ -3569,7 +3570,7 @@ void DWSolver::traceLinkTerms(const SimulationContext& ctx, std::size_t uj, doub
                 char fname[512];
                 lf_target = std::atol(p);
                 std::snprintf(fname, sizeof(fname), "%s.link%ld", tr, lf_target);
-                lf = std::fopen(fname, "w");
+                lf = openswmm::io::fopen_write(fname, "w");
                 if (lf)
                     std::fprintf(
                         lf,
@@ -4872,7 +4873,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
                 char fname[512];
                 nf_target = std::atol(p);
                 std::snprintf(fname, sizeof(fname), "%s.node%ld", tr, nf_target);
-                nf = std::fopen(fname, "w");
+                nf = openswmm::io::fopen_write(fname, "w");
                 if (nf)
                     std::fprintf(nf, "n,yOld,yLast,dQ,dV,surfArea,sumdqdh,surch,yNew\n");
             }

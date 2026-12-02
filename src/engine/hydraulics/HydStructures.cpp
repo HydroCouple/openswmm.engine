@@ -26,6 +26,7 @@
 
 #include "HydStructures.hpp"
 #include "../core/Constants.hpp"
+#include "../core/FileIO.hpp"
 #include "../core/SimulationContext.hpp"
 #include "../core/UnitConversion.hpp"
 #include "../math/SIMD.hpp"
@@ -943,7 +944,7 @@ void StructureSolver::computeOrificeFlowK(SimulationContext& ctx, double* node_n
                     char fname[512];
                     of_target = std::atol(p);
                     std::snprintf(fname, sizeof(fname), "%s.orif%ld", tr, of_target);
-                    of = std::fopen(fname, "w");
+                    of = openswmm::io::fopen_write(fname, "w");
                     if (of)
                         std::fprintf(
                             of,

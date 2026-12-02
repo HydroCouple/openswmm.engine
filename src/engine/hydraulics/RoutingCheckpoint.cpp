@@ -15,6 +15,7 @@
 #include "../core/SimulationContext.hpp"
 #include "../core/QualityCheckpoint.hpp"
 #include "../core/DateTime.hpp"
+#include "../core/FileIO.hpp"
 #include "../hydrology/LidNode.hpp"
 #include "Node.hpp"
 #include "../core/UnitConversion.hpp"
@@ -138,7 +139,7 @@ void publish(const std::string& path, const std::string& bytes) {
     }
     static std::atomic<uint64_t> serial{0};
     auto part = path + ".hydraulic-part-" + std::to_string(++serial);
-    FILE* file = std::fopen(part.c_str(), "wbx");
+    FILE* file = openswmm::io::fopen_write(part.c_str(), "wbx");
     require(file, "Cannot create hydraulic checkpoint publication file.");
     bool written = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
     bool closed = std::fclose(file) == 0;

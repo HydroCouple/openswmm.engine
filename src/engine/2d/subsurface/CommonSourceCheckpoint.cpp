@@ -17,6 +17,7 @@
 #include "../data/SurfaceStateData.hpp"
 #include "../data/SolverOptions2D.hpp"
 #include "../../core/CompletedSourceArchive.hpp"
+#include "../../core/FileIO.hpp"
 #include "../../core/SimulationContext.hpp"
 #include <atomic>
 #include <cmath>
@@ -266,7 +267,7 @@ void meshStateImpl(Archive& a, SurfaceStateData& s) {
 void publish(const std::string& path, const std::string& bytes) {
     static std::atomic<uint64_t> serial{0};
     const auto part = path + ".source-part-" + std::to_string(++serial);
-    FILE* file = std::fopen(part.c_str(), "wbx");
+    FILE* file = openswmm::io::fopen_write(part.c_str(), "wbx");
     if (!file)
         throw std::runtime_error("Cannot create source checkpoint publication file.");
     const bool written = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
