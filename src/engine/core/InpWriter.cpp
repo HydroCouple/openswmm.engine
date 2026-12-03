@@ -1208,6 +1208,10 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
         std::fprintf(f, "%-22s %d\n", "RECONSTRUCTION_ORDER", o.reconstruction_order);
     if (o.front_rebuild >= 0)
         std::fprintf(f, "%-22s %s\n", "FRONT_REBUILD", o.front_rebuild ? "YES" : "NO");
+    if (o.lazy_source_landing != 0)
+        std::fprintf(f, "%-22s %s\n", "LAZY_SOURCE_LANDING", "REBUILD");
+    if (o.infil_memory == 0)
+        std::fprintf(f, "%-22s %s\n", "INFIL_MEMORY", "OFFER"); // APPLIED is the default
     std::fprintf(f, "%-22s %.17g\n", "THETA", o.theta);
     if (o.theta_reference_step > 0.0)
         std::fprintf(f, "%-22s %.17g\n", "THETA_REFERENCE_STEP", o.theta_reference_step);
@@ -2051,6 +2055,14 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
         std::fprintf(f, "%-20s %s\n", "FLOW_UNITS", (fu >= 0 && fu <= 5) ? sFlowUnits[fu] : "CFS");
         std::fprintf(f, "%-20s %s\n", "INFILTRATION",
                      (inf >= 0 && inf <= 4) ? sInfilt[inf] : "HORTON");
+        // v6-only ponded-depth integrator: written only when changed from LEGACY, so a
+        // default model's [OPTIONS] round-trips unchanged; 5.x knows only LEGACY.
+        if (o.runoff_ode_solver == RunoffOdeSolver::EXACT) {
+            if (swmm5)
+                note("[OPTIONS] RUNOFF_ODE_SOLVER EXACT dropped (SWMM 5.x profile)");
+            else
+                std::fprintf(f, "%-20s %s\n", "RUNOFF_ODE_SOLVER", "EXACT");
+        }
         {
             const char* routing_word = (rm >= 0 && rm <= 3) ? sRouting[rm] : "DYNWAVE";
             if (swmm5 && rm == 3) { // FV has no 5.x counterpart
@@ -4092,6 +4104,9 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
         std::fprintf(f, "%-20s %s\n", "AVERAGES", ctx.options.rpt_averages ? "YES" : "NO");
         if (ctx.options.rpt_link_steps && !swmm5) // v6-only key; 5.x rejects it
             std::fprintf(f, "%-20s %s\n", "LINK_STEPS", "YES");
+        // STATS_COUNT (#41): ALL is the default and needs no row; 5.x rejects the key.
+        if (ctx.options.rpt_stats_count > 0 && !swmm5)
+            std::fprintf(f, "%-20s %d\n", "STATS_COUNT", ctx.options.rpt_stats_count);
         if (ctx.options.rpt_subcatchments == 0)
             std::fprintf(f, "%-20s %s\n", "SUBCATCHMENTS", "NONE");
         else if (ctx.options.rpt_subcatchments == 1)
@@ -4118,13 +4133,27 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
     // [POLLUTANTS]
     if (ctx.n_pollutants() > 0) {
         sec(f, "POLLUTANTS");
-        std::fprintf(f, ";;%-16s %-8s %-10s %-10s %-10s %-10s %-10s %-16s %-10s %-10s %-10s\n",
-                     "Name", "Units", "Crain", "Cgw", "Crdii", "Kdecay", "SnowOnly", "CoPollut",
-                     "CoFrac", "Cdwf", "Cinit");
-        std::fprintf(f, ";;%-16s %-8s %-10s %-10s %-10s %-10s %-10s %-16s %-10s %-10s %-10s\n",
-                     "----------------", "--------", "----------", "----------", "----------",
-                     "----------", "----------", "----------------", "----------", "----------",
-                     "----------");
+        if (swmm5) {
+            std::fprintf(f, ";;%-16s %-8s %-10s %-10s %-10s %-10s %-10s %-16s %-10s %-10s %-10s\n",
+                         "Name", "Units", "Crain", "Cgw", "Crdii", "Kdecay", "SnowOnly", "CoPollut",
+                         "CoFrac", "Cdwf", "Cinit");
+            std::fprintf(f, ";;%-16s %-8s %-10s %-10s %-10s %-10s %-10s %-16s %-10s %-10s %-10s\n",
+                         "----------------", "--------", "----------", "----------", "----------",
+                         "----------", "----------", "----------------", "----------", "----------",
+                         "----------");
+        } else {
+            std::fprintf(f,
+                         ";;%-16s %-8s %-10s %-10s %-10s %-10s %-10s %-16s %-10s %-10s %-10s %-10s "
+                         "%-10s\n",
+                         "Name", "Units", "Crain", "Cgw", "Crdii", "Kdecay", "SnowOnly", "CoPollut",
+                         "CoFrac", "Cdwf", "Cinit", "Mwt", "Cinflow");
+            std::fprintf(f,
+                         ";;%-16s %-8s %-10s %-10s %-10s %-10s %-10s %-16s %-10s %-10s %-10s %-10s "
+                         "%-10s\n",
+                         "----------------", "--------", "----------", "----------", "----------",
+                         "----------", "----------", "----------------", "----------", "----------",
+                         "----------", "----------", "----------");
+        }
         for (int p = 0; p < ctx.n_pollutants(); ++p) {
             auto u = static_cast<size_t>(p);
             write_obj_comment(f, ctx.pollutants.comments, u);
@@ -4140,11 +4169,16 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 ctx.pollutants.snow_only[u] ? "YES" : "NO",
                 ctx.pollutants.co_pollut[u] >= 0 ? pN(ctx, ctx.pollutants.co_pollut[u]) : "*",
                 ctx.pollutants.co_frac[u], ctx.pollutants.c_dwf[u], ctx.pollutants.init_conc[u]);
-            if (!swmm5)
-                std::fprintf(f, " %.17g", ctx.pollutants.mwt[u]);
-            else if (ctx.pollutants.mwt[u] != 1.0)
-                note("Pollutant " + ctx.pollutant_names.name_of(p) +
-                     ": molecular weight omitted (SWMM 5.x profile)");
+            if (!swmm5) {
+                std::fprintf(f, " %.17g %.17g", ctx.pollutants.mwt[u], ctx.pollutants.c_inflow[u]);
+            } else {
+                if (ctx.pollutants.mwt[u] != 1.0)
+                    note("Pollutant " + ctx.pollutant_names.name_of(p) +
+                         ": molecular weight omitted (SWMM 5.x profile)");
+                if (ctx.pollutants.c_inflow[u] != 0.0)
+                    note("Pollutant " + ctx.pollutant_names.name_of(p) +
+                         ": direct inflow concentration (Cinflow) omitted (SWMM 5.x profile)");
+            }
             std::fprintf(f, "\n");
         }
     }

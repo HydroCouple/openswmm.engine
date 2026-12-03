@@ -489,6 +489,10 @@ struct InletSoA {
     std::vector<double> flow_capture;   ///< Captured flow rate (cfs)
     std::vector<double> backflow;       ///< Backflow from the capture node (cfs)
     std::vector<double> backflow_ratio; ///< inlet backflow / capture-node overflow
+    std::vector<uint8_t> iterate;       ///< 1: exchange re-solved in each DW iteration (#32)
+    /// Net water the inlet moved from its street node to its capture node over the routing step
+    /// (ft3; negative: backflow), through every re-solve of the step.
+    std::vector<double> step_net_vol;
 
     // --- legacy statistics (inlet.c:78-87, updateInletStats :985) ------------
     std::vector<int> flow_periods;
@@ -523,8 +527,8 @@ public:
      *
      * Resets SoA/statistics, converts lengths/flow limits once to ft/cfs and slopes percent to
      * fractions, finds node-host approach links or conduit downstream bypass, resolves AUTOMATIC sag
-     * placement and seeds carried-over side count. Backflow weights deliberately use the legacy global
-     * inlet bucket. No-op after resetting count when no usages; no complete geometry/reference
+     * placement and seeds carried-over side count. Backflow weights split each capture node's
+     * overflow among the inlets that drain into it. No-op after resetting count when no usages; no complete geometry/reference
      * validation. Allocation can leave partial solver state; rerun after authoring edits, serialize all
      * solver use.
      *
@@ -550,9 +554,45 @@ public:
      * @param[in] overflow_kept Optional: true for a capture node that keeps its overflow as pond
      *     water (a pondable node on the native FV solver); its inlets return no backflow. Empty
      *     keeps legacy's rule.
+     * @param[in] node_storage_area Optional storage area (ft2) of a node for the submerged-inlet
+     *     exchange limiter (Router::inletNodeStorageArea); empty applies no limit.
      */
     void computeAll(SimulationContext& ctx, double dt,
-                    const std::function<bool(int)>& overflow_kept = {});
+                    const std::function<bool(int)>& overflow_kept = {},
+                    const std::function<double(int)>& node_storage_area = {});
+
+    /**
+     * @brief Re-solve every submerged inlet's exchange for the current iterate's heads.
+     *
+     * Legacy inlet_iterateSubmerged: called before each dynamic-wave Picard iteration after the
+     * first. An inlet whose sewer head had reached the street at the start of the step has its
+     * transfer between its street and sewer nodes' lateral flows undone, recomputed for the
+     * current depths and applied again, so the step converges to an exchange consistent with its
+     * own heads (#32). The cumulative volume statistics follow the final exchange; the legacy
+     * performance counters keep the start-of-step values, as legacy does.
+     *
+     * Under native FV routing it is called at the top of each solver cycle instead, and the new
+     * exchange holds only for the rest of the step.
+     *
+     * @param[in,out] ctx Live hydraulic state; modifies nodes.lat_flow at the inlets' nodes.
+     * @param[in] dt Routing interval in seconds.
+     * @param[in] node_storage_area Storage area (ft2) of a node for the exchange limiter.
+     * @param[in] remaining Seconds of the step the new exchange holds for (dt under dynamic wave).
+     */
+    void iterateSubmerged(SimulationContext& ctx, double dt,
+                          const std::function<double(int)>& node_storage_area, double remaining);
+
+    /**
+     * @brief Visit the water each inlet moved between its two nodes over the routing step.
+     *
+     * The exchange runs through the nodes' lateral flows, which carry no donor of their own, so
+     * a transport that mixes over accepted water transfers (the native FV quality transport)
+     * takes it from here. Inlets that moved nothing are skipped.
+     *
+     * @param[in] fn Called as fn(donor node, receiver node, volume ft3 > 0): street to capture
+     *     node, or capture to street node for backflow.
+     */
+    void forEachStepExchange(const std::function<void(int, int, double)>& fn) const;
 
     /**
      * @brief Add pollutant inflow volume and mass-rate contributions for net inlet exchange.
@@ -586,6 +626,22 @@ public:
      */
     void adjustFloodingTotals(SimulationContext& ctx, double dt,
                               const std::function<bool(int)>& overflow_kept = {}) const;
+
+    /**
+     * @brief Take captured pollutant mass back out of the routing outflow total.
+     *
+     * The engine books a node's negative lateral flow as mass leaving the system. A street node
+     * whose lateral is negative because its inlet captures flow sends that mass to the capture
+     * node instead, so for every inlet with a net capture q > 0 at a bypass node with a negative
+     * lateral, q times the node's current concentration times dt comes back out of the outflow
+     * total (legacy inlet_adjustQualOutflows, its second loop). Call after the system outflows are
+     * booked, and only where lateral withdrawals are booked (not under the FV transport path).
+     *
+     * @param[in,out] ctx Borrowed current lateral flows, concentrations and pollutant outflow
+     *     totals; only `mass_balance.qual_routing_outflow` changes.
+     * @param[in] dt Routing seconds.
+     */
+    void adjustCapturedQualOutflows(SimulationContext& ctx, double dt) const;
 
     /**
      * @brief Publish retained inlet statistics to model usage and reporting stores.
@@ -686,6 +742,23 @@ private:
      * returns preserve prior weights.
      */
     void computeBackflowRatios();
+
+    /**
+     * @brief One inlet's captured flow for the current depths (negative: backflow).
+     *
+     * Legacy getInletFlow: approach flow, custom/on-grade/on-sag capture with the head-difference
+     * rules of a submerged inlet under `head_rule`, the equalization limit once the sewer head
+     * reaches the street (|q| dt <= |h1 - h2| s1 s2 / (s1 + s2)), and the FUDGE cutoff. Updates
+     * q_approach and the carried-over street side count exactly as legacy's call order does.
+     *
+     * @param[out] submerged True when the sewer head is at or above the street invert under
+     *     `head_rule`.
+     */
+    double captureFlow(SimulationContext& ctx, int ii, double dt, bool head_rule,
+                       const std::function<double(int)>& node_storage_area, bool& submerged);
+
+    /// Add (sign +1) or remove (sign -1) one inlet's step contribution to the volume statistics.
+    void bookVolumeStats(int ii, double dt, double sign);
 };
 
 } // namespace inlet

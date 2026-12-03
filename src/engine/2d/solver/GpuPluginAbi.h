@@ -102,7 +102,13 @@ extern "C" {
 /* v16: plugins export the 1D network substep marcher factory
  * (openswmm_make_gpu_network_marcher / openswmm_destroy_gpu_network_marcher). No existing
  * layout changes; the bump keeps a core from attaching a marcher built against other headers. */
-#define OPENSWMM_GPU_ABI_VERSION 16
+/* v17: ISurfaceSolver adds the ledger residency entry points (bindLedgers, foldLedgers,
+ * ensureHost, ledgersChangedOnHost), so the vtable changes. Rebuild surface plugins. */
+/* v18: ISurfaceSolver adds registerHostCells and ensureHostCells (the surface arrays stay on the
+ * device between publications), so the vtable changes. Rebuild surface plugins. */
+/* v19: ISurfaceSolver adds saveStateOnDevice and refreshStatisticsOnDevice (the 30 s continuity,
+ * velocity and statistics on the device), so the vtable changes. Rebuild surface plugins. */
+#define OPENSWMM_GPU_ABI_VERSION 20
 
 /**
  * @name Surface solver capabilities (OpenSwmmGpuProbe::capabilities)

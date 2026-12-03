@@ -485,6 +485,7 @@ int swmm_coupling_apply_frame(SWMM_Engine h, const SWMM_CouplingFrame* f) {
                 return SWMM_ERR_PLUGIN;
         }
         if (runtime_options.momentum == Momentum2D::FULL_SWE && bc) {
+            router.ensureHostSurface(openswmm::twoD::ISurfaceSolver::kHostAll);
             auto candidate = router.state();
             candidate.boundary = &*bc;
             candidate.transport.runtime_bc_conc = *concentrations;
@@ -724,6 +725,8 @@ int swmm_2d_get_species_ledger(SWMM_Engine h, int s, int term, double* value) {
         return SWMM_OK;
     }
     if (term == 0) {
+        // Plan R1.1: a device backend holds the masses until a reader asks.
+        eng->surfaceRouter2D().ensureHostSurface(openswmm::twoD::ISurfaceSolver::kHostMass);
         *value = 0.0;
         for (int c = 0; c < tr.n_cells; ++c)
             *value += tr.cell_mass[tr.idx(s, c)];

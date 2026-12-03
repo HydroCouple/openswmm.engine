@@ -286,8 +286,8 @@ remains as a backstop rather than the guarantee. Measured on the SWASHES
 strips of §9.10 the closure runs at roughly two to three times the
 wall-clock of the default. Two further switches belong to it:
 `RECONSTRUCTION_ORDER 2` adds coupled MUSCL reconstruction of
-\f$(\eta,h,u,v)\f$: Green–Gauss in connected wet interiors and a
-conditioned wet-neighbour depth/surface fit at shorelines, with limited
+\f$(\eta,h,u,v)\f$: a weighted least-squares fit to the connected wet
+neighbors (surface and depth only at shorelines), with limited
 face depths, cell-centred shoreline velocity and SSP-RK2 time stepping
 in global-step mode (§9.5.6, §9.5.10). Overland transport rows keep
 second order in time: each stage carries them on its own mass fluxes,
@@ -1325,11 +1325,11 @@ substep loop within it (rendered diagram)*
 
 Implementation:
 @ref openswmm::twoD::ExplicitInertialSolver::advance drives the loop;
-@ref openswmm::twoD::ExplicitInertialSolver::fireFaces,
-@ref openswmm::twoD::ExplicitInertialSolver::fireCells,
-@ref openswmm::twoD::ExplicitInertialSolver::syncAndRebuild,
-@ref openswmm::twoD::ExplicitInertialSolver::settleAccumulators and
-@ref openswmm::twoD::ExplicitInertialSolver::refreshDt0 implement the
+`openswmm::twoD::ExplicitInertialSolver::fireFaces`,
+`openswmm::twoD::ExplicitInertialSolver::fireCells`,
+`openswmm::twoD::ExplicitInertialSolver::syncAndRebuild`,
+`openswmm::twoD::ExplicitInertialSolver::settleAccumulators` and
+`openswmm::twoD::ExplicitInertialSolver::refreshDt0` implement the
 numbered steps. The face layout and CSR incidence are built by
 @ref openswmm::twoD::InertialEdges::build
 (`src/engine/2d/solver/InertialEdges.cpp`); the scalar kernels live in
@@ -1449,12 +1449,12 @@ Implementation: the face-wet tests are
 @ref openswmm::twoD::inertial::faceFlowDepth and
 @ref openswmm::twoD::inertial::faceFlowDepthVfr over
 @ref openswmm::twoD::inertial::faceDepthFromEta; the positivity share
-is applied in @ref openswmm::twoD::ExplicitInertialSolver::fireFaces
+is applied in `openswmm::twoD::ExplicitInertialSolver::fireFaces`
 with the scale factor of
 @ref openswmm::twoD::inertial::positivityScale; the hysteretic
 activation, halo and lazy source passes are
-@ref openswmm::twoD::ExplicitInertialSolver::syncAndRebuild and
-@ref openswmm::twoD::ExplicitInertialSolver::lazySourcesOnly; the
+`openswmm::twoD::ExplicitInertialSolver::syncAndRebuild` and
+`openswmm::twoD::ExplicitInertialSolver::lazySourcesOnly`; the
 evaporation taper is @ref openswmm::twoD::evapSink
 (`src/engine/2d/solver/SurfaceFluxCalculator.hpp`). The slope deadband
 is `kEtaDeadband` in `src/engine/2d/solver/InertialKernels.hpp`.
@@ -1593,12 +1593,11 @@ same connected water surface. Boundary faces have no neighbour in the
 interior-face incidence list. Cells with
 \f$h_i\le10\,\texttt{DRY_DEPTH}\f$ retain zero gradients.
 
-For an interior without rejected neighbours, each of the four variables
-uses Green–Gauss integration, with the average of the adjacent cell
-values at an interior face and the cell's own value at a physical
-boundary. A rejected dry, inactive or sill-blocked neighbour selects the
-shoreline path instead. That path fits only \f$\eta\f$ and \f$h\f$ to
-connected wet neighbours. For centroid offsets \f$\mathbf{d}_{ij}\f$,
+Each variable is fitted by inverse-distance-squared weighted least
+squares to the connected wet neighbors. In a wet interior all four
+variables are fitted. A rejected dry, inactive or sill-blocked neighbor
+makes the cell a shoreline cell, which fits only \f$\eta\f$ and
+\f$h\f$. For centroid offsets \f$\mathbf{d}_{ij}\f$,
 
 \f[
 M=\sum_j\frac{\mathbf{d}_{ij}\mathbf{d}_{ij}^{T}}
@@ -1619,8 +1618,12 @@ residual film; keeping the exporting cell's velocity avoids that failure
 observed in the distorted-mesh review.
 
 **Limiting and face-depth positivity.** Barth–Jespersen factors constrain
-each variable using connected wet neighbours and their face midpoints.
-At shoreline or physical-boundary cells, a further check includes every
+each variable using connected wet neighbours and their face midpoints,
+and the midpoints of the cell's wall faces, where the reflecting wall
+flux reads the reconstructed state; all are bounded by the same
+neighbor extrema. Without the wall faces, a lake at rest on a walled
+strip, where every cell touches a wall, left rest from rounding level
+and reached 0.2 m within 200 s. At shoreline or physical-boundary cells, a further check includes every
 face midpoint, including faces omitted from the wet fit. For the already
 limited depth increment \f$\delta h_{if}\f$,
 
@@ -1686,7 +1689,7 @@ Hydrology §9.11 and the groundwater transport design for the exact profile.
 Implementation: `src/engine/2d/solver/SweKernels.hpp` — `faceFlux`
 (first order), `faceFluxReconBed` (second order; `faceFluxRecon` retains the constant-bed compatibility entry point), `hllcFlux`, `waveSpeeds`,
 `bjLimiter`, `frictionUpdate`; the face firing is
-@ref openswmm::twoD::ExplicitInertialSolver::fireFacesSwe, the momentum
+`openswmm::twoD::ExplicitInertialSolver::fireFacesSwe`, the momentum
 gather and wall booking are the `FULL_SWE` branch of `fireCells`, the
 gradients are `computeLimitedGradientsSwe` and the two-stage step is
 `runRk2Step` in `src/engine/2d/solver/ExplicitInertialSolver.cpp`; the
@@ -1745,7 +1748,7 @@ a diffusive front cannot outrun the fixed rebuild cadence (§9.5.7).
 
 Implementation: `src/engine/2d/solver/DiffusiveKernels.hpp` —
 `faceDischarge` is (9-42) and `cellDiffusiveDt` is (9-43); the face
-firing is @ref openswmm::twoD::ExplicitInertialSolver::fireFacesDiffusive
+firing is `openswmm::twoD::ExplicitInertialSolver::fireFacesDiffusive`
 and the slope census `refreshDiffusiveSlopes` in
 `src/engine/2d/solver/ExplicitInertialSolver.cpp`.
 
@@ -1978,13 +1981,26 @@ surface depth hs = max(h2-z,0), crest perimeter L and opening area A:
 - Outward flow uses an orifice rate with coefficient Coo and blends the
   dry-surface head h1-z into the wet-surface difference h1-h2.
 
-The free/submerged transition is smoothed over a submergence ratio of 0.1.
+The free/submerged transition is smoothed over the band of sewer heads from
+ε below the crest to the crest, ε the regularization head below (`H_EPS`): a
+manhole full to its rim passes no free nappe, so the weir is drowned once the
+sewer head reaches the crest (Rubinato et al. measured their h_p = Z_crest row
+as a submerged weir, a third of the free rate) and free once that head stands
+ε lower. Up to the crest the submerged forms take the crest as their
+downstream level, and over the ε/4 above it they ease onto the sewer head
+through a C¹ clip, so the drain never rises with the sewer head nor falls with
+the surface head. Before 27 November 2026 the band sat above the crest, over
+a tenth of the surface depth, and a sewer head at the crest drained at the
+free rate.
 The regularised root phi equals sqrt(x) above its head threshold and is
-quadratic below, with a finite derivative at zero. The routed implementation
-uses a 0.02 m threshold. That is a numerical regularisation scale, and is
-large relative to the heads of the Rubinato laboratory rig. A comparison
-using a smaller threshold only in the isolated law test does not validate
-the routed model at that scale.
+quadratic below, with a finite derivative at zero. The threshold is 0.02 m
+unless a node authors `H_EPS` (a length in project units). That is a
+numerical regularization scale at the field scale, and it is large relative
+to the heads of the Rubinato laboratory rig: at the rig's 7.7 mm head
+differences the default root reads 0.81 of sqrt(x), and the routed model's
+submerged-weir drains stood at 0.76 to 0.81 of the paper's equation at the
+model's own heads until the test decks set `H_EPS` to 0.02/6, the scale the
+isolated law test had always used.
 
 The dynamic-wave head sensitivity is a nonnegative damping approximation:
 blend-weight and availability-ramp derivatives are dropped. It should not
@@ -2090,6 +2106,7 @@ tailwater relaxation is in seconds.
 | `LAW` | `ORIFICE` or `WEIR_ORIFICE`; absent inherits global `COUPLING_LAW`. Orifice mode retains map/global Cd and area; the weir geometry/crest/preset inputs do not redefine it |
 | `COEFFS` | `DEFAULT`, `RUBINATO2017`, `RUBINATO2017_LOWER`, `RUBINATO2017_UPPER`; absent inherits the global preset, subject to the `OPEN` rule below |
 | `CW`, `CSW` | Positive overrides for free-weir and submerged-weir drainage coefficients |
+| `H_EPS` | Positive regularization head of the law's root, project length units; default 0.02 m. Scale it with the structure on a laboratory rig |
 | `COI`, `COO` | Positive overrides for surface-to-sewer and sewer-to-surface orifice coefficients |
 | `SPREAD` | Outfalls only: nonnegative discharge radius, default 0. Expands receivers to connected cells within the radius that are wet or below/equal to the highest original receiving bed; discharge is area weighted. Withdrawal uses original donor reservations |
 | `TAILWATER_RELAX` | Outfalls only: nonnegative relaxation time, default 0. Cached head updates by \f$h_{tw}\leftarrow h_{tw}+\min(1,\Delta t/\tau)(h_{2D}-h_{tw})\f$ for positive τ; zero applies the current surface head immediately. First initialization uses the surface head |
@@ -2391,11 +2408,11 @@ helpers); outfall accumulation and tailwater caching are
 `OutfallExchange` and
 @ref openswmm::twoD::updateOutfallBoundaries; the in-marcher exchange
 loop is the tier-0 tail of
-@ref openswmm::twoD::ExplicitInertialSolver::fireCells; the batch
+`openswmm::twoD::ExplicitInertialSolver::fireCells`; the batch
 orchestration and booking are
 @ref openswmm::twoD::SurfaceRouter2D::advancePostRouting,
-@ref openswmm::twoD::SurfaceRouter2D::coAdvanceStep and
-@ref openswmm::twoD::SurfaceRouter2D::accumulateMassBalance; the
+`openswmm::twoD::SurfaceRouter2D::coAdvanceStep` and
+`openswmm::twoD::SurfaceRouter2D::accumulateMassBalance`; the
 forcing entry points are declared in
 `include/openswmm/engine/openswmm_2d.h`.
 

@@ -26,6 +26,7 @@
 #include "GpkgGeometry.hpp"
 
 #include "core/NodeCoupling2D.hpp"
+#include "core/ErrorCodes.hpp"
 #include "core/SimulationContext.hpp"
 #include "core/UnitConversion.hpp"
 #include "data/NodeData.hpp"
@@ -585,6 +586,8 @@ static void read_options(sqlite3* db, SimulationContext& ctx, const std::string&
             ctx.options.anderson_accel = (std::stoi(val) != 0);
         else if (key == "SURCHARGE_METHOD")
             ctx.options.surcharge_method = std::stoi(val);
+        else if (key == "RUNOFF_ODE_SOLVER")
+            ctx.options.runoff_ode_solver = static_cast<RunoffOdeSolver>(std::stoi(val));
         else if (key == "UNSTEADY_FRICTION")
             ctx.options.unsteady_friction = std::stoi(val); // issue #156
         else if (key == "UF_K3")
@@ -637,6 +640,8 @@ static void read_options(sqlite3* db, SimulationContext& ctx, const std::string&
             ctx.options.rpt_continuity = (val == "YES");
         else if (key == "RPT_FLOWSTATS")
             ctx.options.rpt_flowstats = (val == "YES");
+        else if (key == "RPT_STATS_COUNT")
+            ctx.options.rpt_stats_count = val == "ALL" ? 0 : std::max(0, std::atoi(val.c_str()));
         else if (key == "RPT_CONTROLS")
             ctx.options.rpt_controls = (val == "YES");
         else if (key == "RPT_AVERAGES")
@@ -1486,6 +1491,7 @@ static void read_pollutants(sqlite3* db, SimulationContext& ctx, const std::stri
     const bool hasIi = column_exists(db, "pollutants", "ii_conc");
     const bool hasDwf = column_exists(db, "pollutants", "dwf_conc");
     const bool hasInit = column_exists(db, "pollutants", "init_conc");
+    const bool hasInflow = column_exists(db, "pollutants", "inflow_conc"); // #29
     std::string sql = "SELECT pollutant_id, units, rain_conc, gw_conc, decay_coeff, "
                       "snow_only, co_pollutant, co_fraction";
     if (hasIi)
@@ -1494,6 +1500,8 @@ static void read_pollutants(sqlite3* db, SimulationContext& ctx, const std::stri
         sql += ", dwf_conc";
     if (hasInit)
         sql += ", init_conc";
+    if (hasInflow)
+        sql += ", inflow_conc";
     sql += " FROM pollutants WHERE simulation_id = ?";
     auto stmt = prepare(db, sql);
     bind_text(stmt.get(), 1, sim_id);
@@ -1525,6 +1533,7 @@ static void read_pollutants(sqlite3* db, SimulationContext& ctx, const std::stri
         grow(ctx.pollutants.c_gw);
         grow(ctx.pollutants.c_rdii);
         grow(ctx.pollutants.c_dwf);
+        grow(ctx.pollutants.c_inflow);
         grow(ctx.pollutants.init_conc);
         grow(ctx.pollutants.k_decay);
         grow(ctx.pollutants.snow_only);
@@ -1532,10 +1541,17 @@ static void read_pollutants(sqlite3* db, SimulationContext& ctx, const std::stri
             ctx.pollutants.co_pollut.resize(n, -1);
         grow(ctx.pollutants.co_frac);
 
+        // The writer stores units as the code 0 (MG/L), 1 (UG/L) or 2 (#/L). Any other value is
+        // ERROR 205, as an unknown [POLLUTANTS] unit is in an input file; the row keeps a valid
+        // MG/L placeholder (never an out-of-range enum) with its declaration marked invalid.
         const auto unit_code = column_text(stmt.get(), 1);
-        ctx.pollutants.unit_declaration_valid[idx] =
-            unit_code == "0" || unit_code == "1" || unit_code == "2";
-        ctx.pollutants.units[idx] = static_cast<MassUnits>(column_int(stmt.get(), 1));
+        const bool unit_ok = unit_code == "0" || unit_code == "1" || unit_code == "2";
+        ctx.pollutants.unit_declaration_valid[idx] = unit_ok;
+        ctx.pollutants.units[idx] =
+            unit_ok ? static_cast<MassUnits>(column_int(stmt.get(), 1)) : MassUnits::MG_PER_L;
+        if (!unit_ok)
+            ctx.errors.push_back(
+                format_error(ERR_KEYWORD, unit_code, "(the units code of pollutant " + name + ")"));
         ctx.pollutants.c_rain[idx] = column_double(stmt.get(), 2);
         ctx.pollutants.c_gw[idx] = column_double(stmt.get(), 3);
         // Column is file units (1/day) — pre-KD1 files stored the deck
@@ -1557,6 +1573,8 @@ static void read_pollutants(sqlite3* db, SimulationContext& ctx, const std::stri
             ctx.pollutants.c_dwf[idx] = column_double(stmt.get(), c++);
         if (hasInit)
             ctx.pollutants.init_conc[idx] = column_double(stmt.get(), c++);
+        if (hasInflow)
+            ctx.pollutants.c_inflow[idx] = column_double(stmt.get(), c++);
     }
 }
 

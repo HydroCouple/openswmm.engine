@@ -19,16 +19,20 @@ A Status Report is available for viewing after each simulation. It contains:
 - the two-dimensional surface and the two-dimensional aquifer, when the project carries a mesh (the *2D Surface Routing Continuity* and *2D Aquifer Continuity* blocks)
 - solver statistics for the finite-volume and two-dimensional solvers: substeps, flux evaluations, local-time-stepping cycles fired and rejected, and the active fraction of faces or cells (the *FV Solver Statistics* and *2D Solver Statistics* blocks)
 - when transport species are enabled, which species classes are carried on each domain; and, when the project carries `[GW_*]` sections, the warning that they are authored but inert this release
-- the names of the nodes with the highest individual flow continuity errors
+- the names of the nodes with the highest individual flow continuity errors, each with its error as a percent and as a volume
 - the names of the conduits that most often determined the size of the time step used for flow routing (only when the Variable Time Step option is used)
 - the names of the links with the highest Flow Instability Index values
 - the names of the nodes with the highest frequency of non-convergence
 - information on the range of routing time steps taken and the percentage of these that were considered steady state.
 
+The four lists of names (continuity errors, time-step critical elements, flow instability and non-convergence) contain every element whose value passes the SWMM 5 threshold — a continuity error above 1 %, time-step critical at more than 1 % of the steps, a Flow Instability Index above 1, any non-convergence — largest first. SWMM 5 listed only the five largest; the [REPORT] STATS_COUNT line caps each list again (STATS_COUNT 5 reproduces SWMM 5's lists). The Node Inflow and Link Flow tables also carry the time-step-critical share of every node and link, the flow balance error volume of every node and the Flow Instability Index of every link, so values below the cap remain visible.
+
 ## 4.2 Summary Tables
 
  
 The engine writes the following tables to the `.rpt` file. Items marked with an asterisk are also available as per-object time series in the binary output file, so a client can colour a map or draw a plot from them.
+
+Numbers are printed in fixed-width columns. A flow, volume or load too wide for its column (a flow of 2,500,000 cfs in the 9-character flow column, for example) is printed in exponent form in the same width, `2.5e+06`, so that columns never run together; a value that fits is printed exactly as EPA SWMM 5 prints it.
 
 
 
@@ -81,6 +85,8 @@ Time of maximum total inflow
 Total lateral inflow volume (million gallons or million liters)*
 Total inflow volume (million gallons or million liters)
 Flow balance error (%)
+Flow balance error volume (million gallons or million liters)
+Percent of routing time steps at which the node was time step critical
 Note: Total inflow consists of lateral inflow plus inflow from connecting links.
 Node Surcharge    Hours surcharged
 Maximum height of surcharge above node’s crown (ft or m)
@@ -121,6 +127,8 @@ Time of maximum flow
 Maximum velocity (ft/sec or m/sec)*
 Ratio of maximum flow to full normal flow
 Ratio of maximum flow depth to full depth*
+Percent of routing time steps at which the link was time step critical
+Flow Instability Index (the link's flow turns, the reversals in the sign of its flow change, as a percent of two-thirds of the report steps)
 Flow Classification
 (Dynamic Wave
  Routing Only)    Ratio of adjusted conduit length to actual length
@@ -142,7 +150,7 @@ Hours that conduit flows above full normal flow
 Hours that conduit is capacity limited*
 
 Note: only conduits with one or more non-zero entries are listed and a conduit is considered capacity limited if its upstream end is full and the HGL slope is greater than the conduit slope. 
-Link Pollutant Loads    Total mass load (in lbs or kg) of each pollutant carried by the link over the entire simulation period
+Link Pollutant Loads    Net mass load (in lbs or kg) of each pollutant carried by the link in its defined direction, from its upstream to its downstream node, over the entire simulation period. Flow in the reverse direction carries mass back and reduces the total, so a link whose flow is mostly reversed shows a negative load. For a pollutant in counts the log10 of the magnitude is shown.
 Pumping    Percent of time that the pump is on line
 Number of pump start-ups
 Minimum flow pumped (flow units)

@@ -168,6 +168,7 @@
             "generator": "Ninja",
             "binaryDir": "${sourceDir}/build/darwin-debug",
             "cacheVariables": {
+                "OPENSWMM_DEV_TRACE": "ON",
                 "CMAKE_BUILD_TYPE": "Debug",
                 "CMAKE_C_FLAGS": "-Wall -Wextra -Werror=implicit-function-declaration -fno-fast-math -ffp-contract=off -fno-math-errno -fvisibility=hidden",
                 "CMAKE_CXX_FLAGS": "-Wall -Wextra -fno-fast-math -ffp-contract=off -fno-math-errno -fvisibility=hidden",
@@ -285,6 +286,7 @@
             "description": "macOS Release build with unit + regression tests + geopackage",
             "binaryDir": "${sourceDir}/build/darwin-tests-release",
             "cacheVariables": {
+                "OPENSWMM_DEV_TRACE": "ON",
                 "VCPKG_MANIFEST_FEATURES": "tests;geopackage",
                 "OPENSWMM_BUILD_UNIT_TESTS": "ON",
                 "OPENSWMM_BUILD_REGRESSION_TESTS": "ON",

@@ -119,3 +119,27 @@ TEST(MCReportParity, RunonPumpFloodStorageAndFlowClassSummariesMatchLegacy) {
 TEST(MCReportParity, GroundwaterTableUsesAbsoluteElevationAndLegacyPrecision) {
     compareSections("mc_storm_parity/groundwater_month_horton", {"Groundwater Summary"});
 }
+
+TEST(MCReportParity, ReportedMaxDepthIsTheLargestPeriodAverage) {
+    // [REPORT] AVERAGES with a 1-minute report step over 10 s routing steps, in SI units, with two
+    // of the four nodes reported (deck header). Both engines print the same Node Depth Summary, and
+    // each junction's Reported Max Depth is a period average, at most its Maximum Depth and close to
+    // it: legacy's SI value was 0.3048 of the average, 6.0's an instantaneous depth.
+    const std::string base = "report_averages/reported_max_depth";
+    compareSections(base, {"Node Depth Summary"});
+    int checked = 0;
+    for (const auto& row : section(readReport(base + ".report_new.rpt"), "Node Depth Summary")) {
+        std::istringstream words(row);
+        std::vector<std::string> w;
+        for (std::string t; words >> t;)
+            w.push_back(t);
+        if (w.size() != 8 || w[1] != "JUNCTION")
+            continue;
+        const double max_depth = std::stod(w[3]);
+        const double reported = std::stod(w[7]);
+        EXPECT_LE(reported, max_depth) << w[0];
+        EXPECT_GT(reported, 0.9 * max_depth) << w[0];
+        ++checked;
+    }
+    EXPECT_EQ(checked, 3);
+}

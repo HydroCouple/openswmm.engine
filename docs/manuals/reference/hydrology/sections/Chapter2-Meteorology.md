@@ -865,6 +865,20 @@ between the maximum of the previous day and the minimum of the present,
 2) between the minimum and maximum of the present, and 3) between the
 maximum of the present and minimum of the following day.
 
+Each of the three periods is a half-cosine between the two extremes it
+joins: the previous day's maximum at its hour, the present minimum at
+sunrise, the present maximum three hours before sunset, and the
+following day's minimum at its sunrise. The temperature is therefore
+continuous across midnight and never leaves the range of the extremes
+it joins. The following day's minimum is read one day ahead in the
+climate file; on the file's last day the night ends at that day's own
+minimum. SWMM 5 (and the SWMM 4 code before it) did not implement the
+third period as described: its night-time sinusoid after the maximum
+decayed toward the *current* day's minimum while the pre-sunrise
+sinusoid rose from the *following* day's minimum, so the two met at
+midnight only when consecutive days had the same minimum and a cold
+front arrived as a step of up to 20 °F in one time step.
+
 ![](hydrology/media/media/hydrology-image4.png "ii_01")
 <p><span id="_Toc426447667"
 class="anchor"></span><strong>Figure 2-1 Sinusoidal interpolation of
@@ -1171,7 +1185,8 @@ units or km/hour for metric units. The default monthly values are all 0.
 The NCDC has compiled average monthly wind speeds for various locations
 throughout the US which can be found at:
 
-[http://www.ncdc.noaa.gov/sites/default/files/attachments/wind1996.pdf](%20http:/www.ncdc.noaa.gov/sites/default/files/attachments/wind1996.pdf).
+[http://www.ncdc.noaa.gov/sites/default/files/attachments/wind1996.pdf](https://web.archive.org/web/20220420220420/https://www.ncdc.noaa.gov/sites/default/files/attachments/wind1996.pdf)
+(an Internet Archive copy; the NCDC site has been retired).
 
 For the NCDC GHCN-Daily climate file, one can request that records for
 the average daily wind speed data element AWND or the 24-hour wind

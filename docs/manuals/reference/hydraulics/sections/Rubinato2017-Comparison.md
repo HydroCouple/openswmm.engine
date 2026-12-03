@@ -10,13 +10,13 @@ The synthetic forcing is not a replay of the measured transient events.
 
 ## Report, data and runnable models
 
-- [Illustrated five-page comparison report](rubinato2017_review.pdf)
-- [Experimental/simulated plots and animated T9 viewer](rubinato2017_results.html)
-- [Printable four-figure review supplement](rubinato2017_visual_supplement.pdf)
-- [PNG/SVG figures, offline viewer and plotted data](rubinato2017_visuals.zip)
-- [All 36 measured rows and both full-engine comparisons](rubinato2017_steady_comparison.csv)
-- [Scenario summaries, routing-step checks and binary identifiers](rubinato2017_results_summary.json)
-- [Five portable example models and reference tables](rubinato2017_examples.zip)
+- [Illustrated five-page comparison report](https://www.hydrocouple.org/openswmm.engine/rubinato2017_review.pdf)
+- [Experimental/simulated plots and animated T9 viewer](https://www.hydrocouple.org/openswmm.engine/rubinato2017_results.html)
+- [Printable four-figure review supplement](https://www.hydrocouple.org/openswmm.engine/rubinato2017_visual_supplement.pdf)
+- [PNG/SVG figures, offline viewer and plotted data](https://www.hydrocouple.org/openswmm.engine/rubinato2017_visuals.zip)
+- [All 36 measured rows and both full-engine comparisons](https://www.hydrocouple.org/openswmm.engine/rubinato2017_steady_comparison.csv)
+- [Scenario summaries, routing-step checks and binary identifiers](https://www.hydrocouple.org/openswmm.engine/rubinato2017_results_summary.json)
+- [Five portable example models and reference tables](https://www.hydrocouple.org/openswmm.engine/rubinato2017_examples.zip)
 - [SWMMVis T11 walkthrough](https://www.hydrocouple.org/openswmm.gui/de/d42/tutorial_rubinato_exchange.html)
 
 The downloads preserve the 21 October 2026 CPU comparison. The PDF retains
@@ -97,9 +97,9 @@ Orange triangles show the first timestep halving, blue circles the final
 halving, and green shading the region below 1%. The ordinate is logarithmic.
 This check does not establish spatial convergence or independent validation.
 
-Download the [follow-up report, figures and plotted data](rubinato2017_momentum.zip),
-[all 36 rows at three steps](rubinato2017_momentum_comparison.csv), or
-[heads, separate volume ledgers and binary/source identifiers](rubinato2017_momentum_data.json).
+Download the [follow-up report, figures and plotted data](https://www.hydrocouple.org/openswmm.engine/rubinato2017_momentum.zip),
+[all 36 rows at three steps](https://www.hydrocouple.org/openswmm.engine/rubinato2017_momentum_comparison.csv), or
+[heads, separate volume ledgers and binary/source identifiers](https://www.hydrocouple.org/openswmm.engine/rubinato2017_momentum_data.json).
 The previous report, plots and synthetic transient viewer remain the dated
 21 October record. Their outputs have not been replaced by new transient runs.
 
@@ -212,7 +212,7 @@ steps, which is why a time-step change of 16 November moved the values.
 rate over 300-900 s, the smallest and largest one-minute rate in that span,
 and whether those rates stay within 2% of the mean. The 240-300 s and
 180-240 s columns keep their meaning. With the corrected limit **33/36**
-rows are steady: all 15 S1, 2 of 5 S2, all 8 S3 and all 8 S4. The four S4
+rows were steady: all 15 S1, 2 of 5 S2, all 8 S3 and all 8 S4. The four S4
 rows that were not:
 
 | Case | \f$Q_e\f$ (L/s) | Before: mean Q (one-minute range) (L/s) | After: mean Q (one-minute range) (L/s) |
@@ -224,17 +224,96 @@ rows that were not:
 
 Rates are positive to the surface. The other S3 and S4 means change by
 0.005 L/s or less and the S1 and S2 rows, which drain to the sewer, do not
-change. Three submerged-weir rows stay outside the 2% measure: S2_2
+change. Three submerged-weir rows stayed outside the 2% measure: S2_2
 (-0.337 to -0.190 L/s around -0.264), S2_3 (-0.163 to -0.142) and S2_5
-(-0.149 to -0.146).
+(-0.149 to -0.146). That was the decks, not the law: at the default head
+tolerance (0.005 ft, 1.5 mm) the node head wandered about 3 mm either way
+across the law's free/submerged band, 0.1 h_s or about 1 mm on this rig, so
+S2_2 drained a whole 0.5 s step at the free-weir rate (0.8 L/s) every few
+steps and the submerged rate (0.13 L/s) between. Two engine-side remedies
+were built and set aside (damping the node update, and an exchange solved at
+the head the step leaves the node at): the first passes the burst back and
+forth with the surface, the second ignores that the pipes pin the node head
+and moved the S4 spill rows 20% away from the measurements. With
+`HEAD_TOLERANCE 0.00001`, as the archived comparison below uses, **36/36**
+rows are steady, every other row moves by at most 0.005 L/s and S2_2 settles
+at -0.134 L/s (-0.1344 to -0.1344), the same bias as the other S2 rows.
 
-Over 300-900 s the shaft bias \f$100(|Q_{model}|/Q_e-1)\f$ is +4.4 to
-+9.2% for S1, -54.0 to +214.3% for S2, -6.5 to -0.2% for S3 and +6.5 to
-+16.3% for S4. In S4_6 the settled rate is set by the head-equalization
+The S2 rows then stood at 0.46 to 0.54 of the measured rates, and that
+divides into three factors. The paper's own submerged-weir equation at the
+paper's measured heads gives 0.81 to 0.83 of the measurement. The model's
+surface head over the shaft is 0.86 to 0.88 of the measured sensor depth
+(the flume runs at the normal depth of the reconstructed inflow under its
+`NORMAL_FLOW` outlet, where the rig's depth was 12 to 15% higher), which
+takes the equation to 0.73 to 0.78 of itself. And the routed law was 0.76 to
+0.81 of the paper's equation at the model's own heads: the regularized root
+phi bends below a head of 0.02 m, a field scale, and the rig's 6.5 to 7.8 mm
+head differences sit below that knee (phi/sqrt = 0.81 at 7.7 mm). The
+law-only test has always scaled that head to the rig (0.02/6); the routed
+model could not until `[2D_NODE_COUPLING] H_EPS` authored it. The test decks
+now set `H_EPS=0.0033333`: S2_2 to S2_5 rise by 1.22 to 1.30 (S2_2 to
+-0.164 L/s) and the S2 bias is -34.5 to -39.9%, within a few points of the
+paper's equation at the model's heads. The S1 rows rise too, from +4.4 to
++9.2% to +15.1 to +26.0%: their free-weir root phi(h_s) was inside the same
+knee at 8 to 11 mm, and the paper's free-weir equation at the measured heads
+is itself +8.3 to +17.7%, so the earlier S1 fit was two biases cancelling.
+S3 and S4 are unchanged to four decimals. S2_1, with the sewer head at the
+crest, was still the free-weir form in the routed law (+212%), where the
+paper classified that row as submerged: the free-to-submerged blend ran
+from the crest to a tenth of the surface depth above it. A manhole full to
+its rim passes no free nappe, so since 27 November the blend runs from the
+regularization head below the crest to the crest and the weir is drowned at
+the crest (§9.7.1); S2_1 then drains at -0.154 L/s (-36.0%), the same bias
+as the other S2 rows, and no other row moves.
+
+Over 300-900 s the shaft bias \f$100(|Q_{model}|/Q_e-1)\f$ is +15.1 to
++26.0% for S1, -39.9 to -34.5% for S2, -6.5 to -0.2% for S3 and +6.5 to
++16.2% for S4. In S4_6 the settled rate is set by the head-equalization
 cap, not by the exchange equation alone: with `COUPLING_EQUALIZE NO` the
 uncorrected engine gave 6.76 L/s against a measured 3.82 L/s. The
 21 October tables and figures above remain a dated archive and are not
 regenerated here. This check adds no experimental qualification.
+
+## Outlet reconstruction sensitivity — 28 November 2026
+
+The flume ends in a `NORMAL_FLOW` edge, so the surface over the manhole runs
+at the normal depth of the reconstructed inflow \f$Q_1\f$, not at the depth
+the rig ran at. To see how much of each scenario's bias that depth sets, the
+36 `PhysicalShaftSensitivity` decks above (900 s, `HEAD_TOLERANCE 0.00001`,
+`H_EPS=0.0033333`) were rerun with the outlet edge as `SPECIFIED_STAGE`. Each
+row's stage was solved, between the outlet bed and 5 cm above it, until the
+model depth at the paper's surface sensor, 0.46 m upstream of the manhole,
+matched the measured \f$h_s\f$. S4 has no measured \f$h_s\f$ and was not
+rerun.
+
+| Scenario | Rows | Model sensor depth minus measured, `NORMAL_FLOW` (mm) | Bias, `NORMAL_FLOW` (%) | Bias at the measured sensor depth (%) |
+|---|---|---|---|---|
+| S1 | 15 | +0.59 to +0.68 | +15.1 to +26.0 | +8.2 to +20.6, stage at the bed (depth not reached) |
+| S2 | 5 | -2.07 to -1.05 | -39.9 to -34.5 | -21.9 to -15.8 |
+| S3 | 8 | -4.52 to -2.92 | -6.5 to -0.2 | -18.8 to -13.0 |
+| S4 | 8 | no measured \f$h_s\f$ | +6.5 to +16.2 | not rerun |
+
+The `NORMAL_FLOW` biases are those of the long-window check above. At the
+measured depth S2 drains at 0.78 to 0.84 of the measurement, about what the
+paper's own submerged-weir equation gives at the paper's measured heads
+(0.81 to 0.83), so the S2 shortfall is mostly the reconstruction's shallow
+surface. S3 moves the other way: under `NORMAL_FLOW` its surface is 2.9 to 4.5 mm
+shallower than measured, and at the measured depth the spill falls 13 to 19% short, so its
+near-zero bias is two errors cancelling. S1 cannot reach its measured depth:
+with the stage at the outlet bed the sensor still reads 0.24 to 0.51 mm
+too deep, because the upstream depth is set by the reconstructed inflow and the
+flume's friction, not by the outlet. The excess under `NORMAL_FLOW`, 5.5 to
+8.6% of the measured depth, is worth 8 to 13% to a free weir, whose rate goes
+as the head to the 1.5 power. That is enough to account for the model's
+excess over the paper's free-weir equation at the measured heads (+8.3 to
++17.7%).
+
+The outlet stays `NORMAL_FLOW` in the test decks. A stage outlet brings S2
+to the paper's equation but turns S3 into a 13 to 19% shortfall and cannot
+set S1's depth, so it would trade one reconstruction artifact for another
+rather than isolate the exchange law. The difference between the last two
+columns measures how much of each bias the reconstructed surface carries.
+This study adds no experimental qualification.
 
 ## Synthetic transient demonstration
 
@@ -263,7 +342,7 @@ present depth-averaged coupling description.
 The three maps use actual saved cell depths and a common 0–25 mm colour
 scale. The orange ring marks the manhole. Constant surface inflow continues,
 so the plotted surface water includes both inflow and surcharge. The
-[interactive viewer](rubinato2017_results.html) plays all 60 saved frames
+[interactive viewer](https://www.hydrocouple.org/openswmm.engine/rubinato2017_results.html) plays all 60 saved frames
 with a synchronised hydrograph cursor and gross spill/drainback totals.
 It also allows the steady comparison to be inspected by regime. It works
 offline and can export its plotted data. Saved depths are spaced 10 s apart;
@@ -272,9 +351,11 @@ maximum is 24.803 mm. No measured transient hydrograph is implied.
 
 ## Interpretation limits and further qualification
 
-The law-only check scales the root regularisation head to 0.02/6 m, while
-the routed model retains 0.02 m, inside the rig's millimetre-scale head
-range. Wet-stencil head sampling is not the paper's average over all cells
+The law-only check scales the root regularization head to 0.02/6 m. Since
+27 November the routed test decks set the same head with
+`[2D_NODE_COUPLING] H_EPS=0.0033333`; the 21 October archive and the
+downloadable examples keep the 0.02 m default, inside the rig's
+millimeter-scale head range. Wet-stencil head sampling is not the paper's average over all cells
 inside the opening. The nearest-centroid surface probe is displaced from
 the exact transducer location, and treating the remote pipe pressure as
 manhole head omits local losses. These are modelling limitations, not

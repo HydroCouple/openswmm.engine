@@ -67,6 +67,7 @@
 #include "AquiferLinkExchange.hpp"      // G-X4
 #include "../2d/coupling/PondModel.hpp" // coupled-junction pond area
 #include "../core/Constants.hpp"
+#include "../core/FileIO.hpp"
 #include "../core/SimulationContext.hpp"
 #include "../core/UnitConversion.hpp"
 #include "../core/ThreadInfo.hpp"
@@ -233,6 +234,38 @@ static double slotArea(double y, double y_full, double w_max) {
     if (y > 1.78 * y_full)
         a += (y - 1.78 * y_full) * 0.01 * w_max;
     return a;
+}
+
+/**
+ * @brief Top width a SLOT conduit end gives node continuity over a routing step.
+ *
+ * @details Once the step touches the slot (either depth above the crown) the
+ * width is the secant (A(y) - A(y_old)) / (y - y_old) of the area the conduit
+ * books, so the depth change a node takes from its surface area stores the
+ * water the link volume gains. The Sjoberg width falls from 0.20 w_max at the
+ * crown to 0.01 w_max at 1.78 y_full: on a rising step the width at the new
+ * depth is the narrowest on the interval, and a node crossing the crown in
+ * one step booked a fraction of the closed-section and slot area the link
+ * then stored (issue #225). Same as legacy dwflow.c getStepWidth().
+ *
+ * @param[in] xs Closed conduit cross section.
+ * @param[in] y Depth at the current iterate in ft.
+ * @param[in] y_old Depth at the start of the routing step in ft.
+ * @param[in] y_full Full depth in ft.
+ * @param[in] a_full Full area in ft2.
+ * @param[in] w_max Maximum width in ft.
+ * @param[in] w_point Width at y (legacy getWidth), returned when the step stays
+ *     at or below the crown or moves no more than FUDGE.
+ * @return Top width in ft.
+ */
+static double slotStepWidth(const XSectParams& xs, double y, double y_old, double y_full,
+                            double a_full, double w_max, double w_point) {
+    if (std::max(y, y_old) <= y_full || std::fabs(y - y_old) <= FUDGE)
+        return w_point;
+    auto area = [&](double d) {
+        return (d >= y_full) ? a_full + slotArea(d, y_full, w_max) : xsect::getAofY(xs, d);
+    };
+    return (area(y) - area(y_old)) / (y - y_old);
 }
 
 // ============================================================================
@@ -899,10 +932,10 @@ void DWSolver::init(int n_nodes, int n_links, const XSectGroups& groups,
         tpa_latch_.assign(ucn, 0);
         tpa_latch_changed_.assign(ucn, 0);
         tpa_engaged_.assign(ucn, 0);
-        if (const char* path = std::getenv("SWMM_TPA_BUDGET")) {
+        if (const char* path = openswmm::io::trace_env("SWMM_TPA_BUDGET")) {
             if (tpa_budget_file_)
                 std::fclose(tpa_budget_file_);
-            tpa_budget_file_ = std::fopen(path, "w");
+            tpa_budget_file_ = openswmm::io::fopen_write(path, "w");
             if (tpa_budget_file_) {
                 const auto un = static_cast<std::size_t>(n_nodes);
                 tpa_budget_dV_.assign(un, 0.0);
@@ -1582,6 +1615,14 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
         bool t_converged = false; // per-thread replica of `converged`
 
         while (t_steps < max_trials) {
+            // PARITY dynwave.c dynwave_execute (#32): re-solve submerged street
+            // inlet exchanges for this iterate's heads before the node flows are
+            // initialized from them (inlet_iterateSubmerged).
+            if (t_steps > 0 && lateral_iterate_fn_) {
+#pragma omp single
+                lateral_iterate_fn_(ctx, dt);
+            }
+
             // Step 0: init node states (team `omp for nowait` — overlaps with
             // geometry STEP A, which touches none of its outputs).
             initNodeStates(ctx);
@@ -2412,6 +2453,25 @@ void DWSolver::computeLinkGeometry(SimulationContext& ctx) {
             double w1 = width1_[uj];
             double wM = width_mid_[uj];
             double w2 = width2_[uj];
+            // PARITY dwflow.c findSurfArea: under SLOT each width is the secant of
+            // the booked area over the step once the step touches the slot
+            // (slotStepWidth, issue #225); the step-start end depths take the
+            // same clamps as STEP A, from the committed node depths.
+            if (surcharge_method == SurchargeMethod::SLOT && !tile_is_open_[uci]) {
+                const double z1 = inv1 + z1_off;
+                const double z2 = inv2 + z2_off;
+                const double y1_old =
+                    std::max(std::max(nodes.old_depth[un1] + inv1, z1) - z1, FUDGE);
+                const double y2_old =
+                    std::max(std::max(nodes.old_depth[un2] + inv2, z2) - z2, FUDGE);
+                const double yM_old = std::max(0.5 * (y1_old + y2_old), FUDGE);
+                const XSectParams& xs = xs_ref();
+                const double af = tile_a_full_[uci];
+                const double wmx = tile_w_max_[uci];
+                w1 = slotStepWidth(xs, y1, y1_old, yf, af, wmx, w1);
+                w2 = slotStepWidth(xs, y2, y2_old, yf, af, wmx, w2);
+                wM = slotStepWidth(xs, depth_mid_[uj], yM_old, yf, af, wmx, wM);
+            }
             // No width floor: legacy assigns the area unconditionally
             // (dwflow.c:550-554). Gating on width_mid_ > FUDGE dropped the
             // whole contribution of a barely-wet conduit, so its end nodes
@@ -3540,7 +3600,7 @@ void DWSolver::traceLinkTerms(const SimulationContext& ctx, std::size_t uj, doub
         // workers, including the ordinary trace-disabled path.
         static const bool trace_initialized = [] {
             const char* p = std::getenv("SWMM_TRACE_LINK");
-            const char* tr = std::getenv("SWMM_TRACE_RSTEP");
+            const char* tr = openswmm::io::trace_env("SWMM_TRACE_RSTEP");
             const char* sk = std::getenv("SWMM_TRACE_SKIP");
             const char* ls = std::getenv("SWMM_TRACE_LSTEP");
             lf_target = -1;
@@ -3552,7 +3612,7 @@ void DWSolver::traceLinkTerms(const SimulationContext& ctx, std::size_t uj, doub
                 char fname[512];
                 lf_target = std::atol(p);
                 std::snprintf(fname, sizeof(fname), "%s.link%ld", tr, lf_target);
-                lf = std::fopen(fname, "w");
+                lf = openswmm::io::fopen_write(fname, "w");
                 if (lf)
                     std::fprintf(
                         lf,
@@ -4391,6 +4451,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
     const bool is_coupled = (ui < ctx.coupled_node.size() && ctx.coupled_node[ui]);
     bool can_pond = (ctx.options.allow_ponding || is_coupled) && (t.ponded_area > 0.0);
     bool is_ponded = (can_pond && y_last > full_depth);
+    const bool is_capture = ui < ctx.inlet_capture_node.size() && ctx.inlet_capture_node[ui] != 0;
 
     nodes.overflow[ui] = 0.0;
     double surf_area = xnode_.new_surf_area[ui];
@@ -4453,7 +4514,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
             depth = std::max(0.0, target) / nodes.storage_area[ui];
             if (can_pond && target > capacity)
                 depth = full_depth + (target - capacity) / t.ponded_area;
-            else if (!can_pond && target > capacity)
+            else if (!can_pond && target > capacity && !is_capture)
                 depth = full_depth + t.sur_depth;
         } else {
             depth = y_last + (target - current) / denom;
@@ -4485,6 +4546,9 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
                                         std::abs(target - current) /
                                             std::min(nodes.storage_area[ui], t.ponded_area) +
                                         1.0);
+                else if (is_capture)
+                    high = std::max(
+                        high, y_last + std::abs(target - current) / nodes.storage_area[ui] + 1.0);
                 depth = std::clamp(depth, low, high);
                 for (int trial = 0; trial < 40; ++trial) {
                     double volume = node::getVolume(nodes, node_idx, depth);
@@ -4500,12 +4564,13 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
                         low = depth;
                     depth = .5 * (low + high);
                 }
-                if (!can_pond && depth > full_depth + t.sur_depth - 1.e-8)
+                if (!can_pond && !is_capture && depth > full_depth + t.sur_depth - 1.e-8)
                     depth = full_depth + t.sur_depth;
             }
         }
         depth = std::max(0.0, depth);
-        const double max_depth = full_depth + (can_pond ? 0.0 : t.sur_depth);
+        const double max_depth = is_capture ? std::numeric_limits<double>::infinity()
+                                            : full_depth + (can_pond ? 0.0 : t.sur_depth);
         if (!can_pond && depth >= max_depth) {
             depth = max_depth;
             nodes.overflow[ui] = std::max(0.0, target - capacity) / dt;
@@ -4518,7 +4583,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
         }
         nodes.depth[ui] = depth;
         nodes.head[ui] = t.invert_elev + depth;
-        xnode_.is_surcharged[ui] = !can_pond && depth > full_depth ? 1 : 0;
+        xnode_.is_surcharged[ui] = !can_pond && !is_capture && depth > full_depth ? 1 : 0;
         xnode_.old_surf_area[ui] = surf_area;
         xnode_.dYdT[ui] = std::abs(depth - y_old) / dt;
         return;
@@ -4585,6 +4650,10 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
         surcharge_method == SurchargeMethod::DYNAMIC_SLOT ||
         surcharge_method == SurchargeMethod::TPA) {
         if (is_ponded) {
+            is_surcharged = false;
+        } else if (is_capture) {
+            // PARITY dynwave.c setNodeDepth (#32): a street inlet's capture
+            // node does not surcharge.
             is_surcharged = false;
         } else if (is_storage) {
             is_surcharged = (t.sur_depth > 0.0 && y_last > full_depth);
@@ -4837,7 +4906,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
         static int nf_count = 0;
         if (nf_target == -2) {
             const char* p = std::getenv("SWMM_TRACE_NODE");
-            const char* tr = std::getenv("SWMM_TRACE_RSTEP");
+            const char* tr = openswmm::io::trace_env("SWMM_TRACE_RSTEP");
             const char* sk = std::getenv("SWMM_TRACE_SKIP");
             nf_target = -1;
             if (sk && *sk)
@@ -4846,7 +4915,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
                 char fname[512];
                 nf_target = std::atol(p);
                 std::snprintf(fname, sizeof(fname), "%s.node%ld", tr, nf_target);
-                nf = std::fopen(fname, "w");
+                nf = openswmm::io::fopen_write(fname, "w");
                 if (nf)
                     std::fprintf(nf, "n,yOld,yLast,dQ,dV,surfArea,sumdqdh,surch,yNew\n");
             }
@@ -4880,6 +4949,10 @@ double DWSolver::floodLimitDepth(const SimulationContext& ctx, std::size_t ui) c
     const NodeTile& t = node_tile_[ui];
     const bool is_inlet_node = (ui < ctx.nodes.is_inlet.size() && ctx.nodes.is_inlet[ui] != 0);
     if (t.is_virtual != 0 && !is_inlet_node)
+        return std::numeric_limits<double>::infinity();
+    // PARITY dynwave.c setNodeDepth (#32): a street inlet's capture node never
+    // floods; its water returns to the street through the inlet.
+    if (ui < ctx.inlet_capture_node.size() && ctx.inlet_capture_node[ui] != 0)
         return std::numeric_limits<double>::infinity();
 
     const bool is_coupled = (ui < ctx.coupled_node.size() && ctx.coupled_node[ui]);
@@ -5004,6 +5077,16 @@ void DWSolver::commitNodeDepthState(SimulationContext& ctx, int node_idx, double
         // Legacy node_getVolume default branch: fullVolume * (depth / fullDepth)
         nodes.volume[ui] = (t.full_depth > 0.0) ? t.rpt_full_volume * (y_new / t.full_depth) : 0.0;
     }
+    // PARITY dynwave.c setNodeDepth (#32): a street inlet's capture node rises
+    // above its rim without flooding, and the junction's volume curve stops at
+    // the rim, so the water its depth update stored there (MIN_SURFAREA per
+    // foot) is booked as volume. Unbooked, a capture node 8.6 ft over its rim
+    // left 2.8 % of a run's inflow out of the routing balance. SEMI_IMPLICIT
+    // books it in held_volume instead.
+    if (y_new > t.full_depth && !t.is_storage && !holds_surcharge &&
+        ui < ctx.inlet_capture_node.size() && ctx.inlet_capture_node[ui] != 0 &&
+        nodes.type[ui] == NodeType::JUNCTION)
+        nodes.volume[ui] += (y_new - t.full_depth) * min_surf_area_;
     double held = 0.0;
     if (holds_surcharge && y_new > t.y_crown) {
         if (y_new >= y_max) {

@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'cmake/*Metal*'
+      - 'scripts/bundle_metal_runtime.py'
       - 'src/engine/2d/gpu/**'
       - 'src/engine/2d/solver/**'
       - 'src/engine/core/**'
@@ -12,6 +13,7 @@ on:
       - 'src/engine/2d/data/**'
       - 'include/openswmm/engine/**'
       - 'tests/gpu/check_metal_fv.py'
+      - 'tests/gpu/check_metal_window.py'
       - 'tests/gpu/data/fv_device/coupled_chamber.inp'
       - 'src/engine/CMakeLists.txt'
       - 'CMakeLists.txt'
@@ -19,9 +21,12 @@ on:
       - 'tests/benchmarks/generated/soa_review_2026-10/pipeline_parallel/mixed_water_t1.inp'
       - '.github/workflows/macos_metal.yml'
   push:
-    branches: [swmm6_rel, 'feature/macos-metal', 'integration/macos-metal-fv']
+    # swmm6_rel is tested through its pull request, as in Unit Testing: a push trigger too queued every
+    # commit twice on the macOS arm64 runners, which GitHub could not supply for either on 2026-12-01.
+    branches: ['feature/macos-metal', 'integration/macos-metal-fv']
     paths:
       - 'cmake/*Metal*'
+      - 'scripts/bundle_metal_runtime.py'
       - 'src/engine/2d/gpu/**'
       - 'src/engine/2d/solver/**'
       - 'src/engine/core/**'
@@ -31,6 +36,7 @@ on:
       - 'src/engine/2d/data/**'
       - 'include/openswmm/engine/**'
       - 'tests/gpu/check_metal_fv.py'
+      - 'tests/gpu/check_metal_window.py'
       - 'tests/gpu/data/fv_device/coupled_chamber.inp'
       - 'src/engine/CMakeLists.txt'
       - 'CMakeLists.txt'
@@ -46,6 +52,12 @@ on:
 
 permissions:
   contents: read
+
+# One run per branch or pull request: a newer commit cancels the older run, queued ones included, so a
+# superseded commit stops waiting for a macOS arm64 runner.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -71,8 +83,17 @@ jobs:
       - name: Build OpenSWMM and its Metal worker through the macOS preset
         run: |
           export VCPKG_ROOT="$GITHUB_WORKSPACE/vcpkg"
-          "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
-          cmake --preset Darwin-metal -DOPENSWMM_BUILD_UNIT_TESTS=OFF \
+          # The tool download can fail transiently (HTTP 618 from GitHub release
+          # assets, 2026-12-01): retry the bootstrap.
+          for attempt in 1 2 3; do
+            "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics && [ -f "$VCPKG_ROOT/vcpkg" ] && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "attempt $attempt of 3 failed: bootstrap-vcpkg" >&2
+            sleep 20
+          done
+          # OPENSWMM_DEV_TRACE: check_metal_fv.py's first case sets OPENSWMM_FV_RECEIPT_TRACE, which only
+          # such a build reads (3ef7b6d0), and expects the Metal network to refuse the tracking.
+          cmake --preset Darwin-metal -DOPENSWMM_BUILD_UNIT_TESTS=OFF -DOPENSWMM_DEV_TRACE=ON \
             -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
             -DVCPKG_TARGET_TRIPLET=arm64-osx \
             -DOPENSWMM_ACPP_EXECUTABLE="$(command -v acpp)" \
@@ -84,6 +105,26 @@ jobs:
           rc=0
           ACPP_VISIBILITY_MASK=omp "$worker" </dev/null || rc=$?
           test "$rc" -eq 77
+      - name: Install the worker and check its bundle without the toolchain
+        shell: bash
+        env:
+          REQUIRE_METAL: ${{ inputs.hardware && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          prefix="$RUNNER_TEMP/install"
+          cmake --install build/darwin-metal/src/engine/2d/gpu --prefix "$prefix"
+          worker="$prefix/lib/openswmm_metal_faces"
+          python3 -I scripts/bundle_metal_runtime.py --check "$worker"
+          if [ "$REQUIRE_METAL" != 1 ]; then
+            # The first step's toolchain: hide it so only the bundle can serve the worker.
+            mv "$RUNNER_TEMP/toolchain/install" "$RUNNER_TEMP/toolchain/install.offline"
+            trap 'mv "$RUNNER_TEMP/toolchain/install.offline" "$RUNNER_TEMP/toolchain/install"' EXIT
+          fi
+          status=0
+          ACPP_VISIBILITY_MASK=omp "$worker" </dev/null >"$RUNNER_TEMP/bundle-hidden.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/bundle-hidden.log"
+          test "$status" -eq 77
+          grep -F 'no Metal GPU for OpenSWMM face flow' "$RUNNER_TEMP/bundle-hidden.log"
       - name: Run the CLI and check strict Metal selection
         shell: bash
         env:
@@ -140,4 +181,17 @@ jobs:
           ACPP_VISIBILITY_MASK=omp "$python" "${args[@]}" --operator sycl-cpu-control --plugin-dir "$control"
           if [ "$REQUIRE_METAL" = 1 ]; then
             "$python" "${args[@]}" --operator metal --plugin-dir "$engine"
+          fi
+      - name: Check the surface window protocol
+        shell: bash
+        env:
+          REQUIRE_METAL: ${{ inputs.hardware && '1' || '0' }}
+        run: |
+          python="$RUNNER_TEMP/fv-python/bin/python"
+          engine="$GITHUB_WORKSPACE/build/darwin-metal/src/engine"
+          check=(tests/gpu/check_metal_window.py --worker)
+          "$python" "${check[@]}" "$engine/openswmm_metal_faces" --hidden-only
+          ACPP_VISIBILITY_MASK=omp "$python" "${check[@]}" "$engine/2d/gpu/metal-build/openswmm_faces_cpu_control"
+          if [ "$REQUIRE_METAL" = 1 ]; then
+            "$python" "${check[@]}" "$engine/openswmm_metal_faces"
           fi

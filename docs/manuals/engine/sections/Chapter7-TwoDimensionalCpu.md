@@ -196,9 +196,9 @@ choice from the reviewed workloads, not a hardware-independent optimum.
 
 *Figure 7-2 Face-local species storage, cell-owned gathering and the conditional fused source pass. Both routes preserve the same physical budgets.*
 
-**Restrict additional reconstruction work to where it is needed.** Wet
-interiors use the Green–Gauss path. Only shoreline stencils attempt the
-conditioned least-squares fit, and only for elevation and depth. A small
+**Restrict additional reconstruction work to where it is needed.** Every
+connected wet stencil uses the conditioned weighted least-squares fit;
+shoreline stencils fit only elevation and depth. A small
 connectivity mask is reused across stencil passes. Fully connected wet
 interiors already have positive bounded face depths; omitted shoreline
 and boundary faces require the extra positivity check. Thin or poorly

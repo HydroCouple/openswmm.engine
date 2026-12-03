@@ -26,6 +26,9 @@ if(WIN32 AND OPENSWMM_GPU_BACKEND STREQUAL "cuda")
     enable_language(CUDA)
     set_source_files_properties(test_kokkos_explicit_alignment.cpp "${_solver}" PROPERTIES LANGUAGE CUDA)
     set_target_properties(test_kokkos_explicit_alignment PROPERTIES CUDA_STANDARD 20 CUDA_STANDARD_REQUIRED ON CUDA_SEPARABLE_COMPILATION ON)
+    # The plugin's directory sets CMAKE_CUDA_ARCHITECTURES for itself only; without
+    # a list here CMake refuses the target ("CUDA_ARCHITECTURES is empty").
+    set_target_properties(test_kokkos_explicit_alignment PROPERTIES CUDA_ARCHITECTURES "${OPENSWMM_GPU_CUDA_ARCHITECTURES}")
     target_compile_options(test_kokkos_explicit_alignment PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/Zc:preprocessor>)
 endif()
 if(MSVC)

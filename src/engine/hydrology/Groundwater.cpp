@@ -501,7 +501,7 @@ bool gwf_is_variable(const std::string& upper) {
     // is already upper-cased by the caller and GW_VAR_NAMES are upper-case.
     for (const char* v : GW_VAR_NAMES) {
         std::size_t k = 0;
-        while (v[k] && k < upper.size() && upper[k] == v[k])
+        while (k < upper.size() && v[k] && upper[k] == v[k])
             ++k;
         if (v[k] == '\0')
             return true; // whole variable name is a prefix of `upper`

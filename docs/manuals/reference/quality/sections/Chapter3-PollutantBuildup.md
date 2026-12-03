@@ -538,13 +538,13 @@ concentrations and loads.
 
 | Study | Statistic | Single Family Residential | Multi-Family Residential | Commercial | Industrial | All Data |
 |-------|-----------|---------------------------|---------------------------|------------|------------|----------|
-| Chicago<sup>(1)</sup> | Mean | 10 | 31 | 51 | 92 | 44 |
+| Chicago (1) | Mean | 10 | 31 | 51 | 92 | 44 |
 | | Range | 5-27 | 17-43 | 80-151 | 80-151 | 5-15 |
 | | N | 60 | 93 | 126 | 55 | 334 |
-| Washington<sup>(2)</sup> | Mean | — | — | 38 | — | 38 |
+| Washington (2) | Mean | — | — | 38 | — | 38 |
 | | Range | — | — | 10-103 | — | 10-103 |
 | | N | — | — | 22 | — | 22 |
-| Multi-City<sup>(3)</sup> | Mean | 51 | 44 | 13 | 81 | 49 |
+| Multi-City (3) | Mean | 51 | 44 | 13 | 81 | 49 |
 | | Range | 1-268 | 2-217 | 1-73 | 1-423 | 1-423 |
 | | N | 14 | 8 | 10 | 12 | 44 |
 | All Data | Mean | 17 | 32 | 47 | 90 | 45 |

@@ -106,6 +106,23 @@ inline double sec_fv_ltsfire = 0.0;     // fireFaces (LTS face pass)
 inline double sec_fv_settle = 0.0;      // settleAccumulators
 inline double sec_fv_tier = 0.0;        // assignTiers
 
+// The LTS path inside and around fireFaces, plus the scopes that bracket the
+// phases above, so that `step` minus the sum leaves only Router::step's work
+// outside the FV call. Printed on the [PERF-FV-LTS] line (dump_fv). fireFaces'
+// four children leave `sec_fv_ltsfire` with the live-stamp pass alone; the
+// [PERF-FV] line still reports `ltsfire` as the whole of fireFaces.
+inline double sec_fv_lts_flux = 0.0;       // fireFaces: due-set face flux loop
+inline double sec_fv_lts_nodes = 0.0;      // fireFaces: touched-node discovery + solveNodes
+inline double sec_fv_lts_positivity = 0.0; // fireFaces: volume positivity (+ dummy refresh)
+inline double sec_fv_lts_book = 0.0;       // fireFaces: booking into the accumulators
+inline double sec_fv_lts_cells = 0.0;      // fireCells
+inline double sec_fv_lts_nodeupdate = 0.0; // fireNodes
+inline double sec_fv_lts_admissible = 0.0; // macroCycleCellsAdmissible
+inline double sec_fv_lts_cycle = 0.0;      // runMacroCycle's own loop
+inline double sec_fv_substep_other = 0.0;  // takeSubstep outside its timed phases
+inline double sec_fv_advance = 0.0;        // ExplicitFvSolver::advanceImpl's own work
+inline double sec_fv_router = 0.0;         // Router::stepFv outside the FV solver
+
 // Each worker accumulates into a private CounterBatch. Only the completed
 // batch is merged, once per worker/phase; no atomics on individual operations.
 enum FvCounter : std::size_t {
@@ -127,12 +144,39 @@ enum FvCounter : std::size_t {
     n_fv_geom_hydrad,
     n_fv_macro_cycles,
     n_fv_macro_rejected,
+    // LTS path ([PERF-FV-LTS]). A firing is one substep of a macro cycle.
+    n_fv_lts_fire,        // firings, accepted and rejected cycles alike
+    n_fv_lts_due_face,    // due faces, summed over firings
+    n_fv_lts_due_cell,    // due cells, summed over firings
+    n_fv_lts_due_node,    // due nodes, summed over firings
+    n_fv_lts_face_gate,   // firings whose due faces reach kOmpMinFaces
+    n_fv_lts_cell_gate,   // firings whose due cells reach kOmpMinCells
+    n_fv_lts_touched,     // nodes solved by fireFaces, summed over firings
+    n_fv_lts_alg_solve,   // the LTS share of n_fv_alg_solve
+    n_fv_lts_alg_resid,   // the LTS share of n_fv_alg_resid
+    n_fv_lts_alg_flux,    // the LTS share of n_fv_alg_flux
+    n_fv_lts_adm_cell,    // cellStableDt calls in macroCycleCellsAdmissible
+    n_fv_invert_entry,    // n_fv_invert by caller: refreshDepths at advance entry,
+    n_fv_invert_settle,   //   in settleAccumulators,
+    n_fv_invert_restore,  //   in restoreState,
+    n_fv_invert_ltscell,  //   fireCells,
+    n_fv_invert_cellstep, //   updateCells (global path)
+    n_fv_lts_retier,      // assignTiers calls that assigned tiers
+    n_fv_crown_tier,      // cells FV_LTS_CROWN_TIER moved to tier 0, summed over re-tiers
+    n_fv_crown_upcross,   // closed cells crossing up into the slot (both paths)
     n_fv_counter_count
 };
 using FvCounts = std::array<long, n_fv_counter_count>;
 inline FvCounts fv_counts{};
 inline thread_local FvCounts* local_fv_counts = nullptr;
 inline std::mutex fv_counts_mutex;
+
+// Firings by tier level, written from the serial macro-cycle loop only: the
+// face level of a firing is the coarsest tier whose faces open in it, the
+// volume level the coarsest tier whose cells and nodes close in it.
+inline constexpr std::size_t kFvLtsLevels = 8;
+inline std::array<long, kFvLtsLevels> fv_lts_face_fires{}, fv_lts_face_due{};
+inline std::array<long, kFvLtsLevels> fv_lts_cell_fires{}, fv_lts_cell_due{};
 
 // Read/reset only between worksharing regions. Like the existing phase
 // timers, totals describe one profiled simulation at a time.
@@ -161,7 +205,14 @@ inline void reset_fv() noexcept {
     sec_fv_structref = sec_fv_bndcallback = 0.0;
     sec_fv_rebuild = sec_fv_reconstruct = sec_fv_ltsfire = 0.0;
     sec_fv_settle = sec_fv_tier = 0.0;
+    sec_fv_lts_flux = sec_fv_lts_nodes = sec_fv_lts_positivity = sec_fv_lts_book = 0.0;
+    sec_fv_lts_cells = sec_fv_lts_nodeupdate = sec_fv_lts_admissible = sec_fv_lts_cycle = 0.0;
+    sec_fv_substep_other = sec_fv_advance = sec_fv_router = 0.0;
     fv_counts.fill(0);
+    fv_lts_face_fires.fill(0);
+    fv_lts_face_due.fill(0);
+    fv_lts_cell_fires.fill(0);
+    fv_lts_cell_due.fill(0);
 }
 
 /**
@@ -175,14 +226,24 @@ inline void reset_fv() noexcept {
  *          time and is itself the useful signal when a phase is missing. It
  *          cannot be negative; if it ever is, a timer is nested inside a scope
  *          that does not go through GatedTimer.
-
+ *
+ *          A second line, `[PERF-FV-LTS]`, carries the phases added for the
+ *          Bellinge FV plan's Phase 0: fireFaces split four ways (`ltsfire` on
+ *          the first line stays the whole of fireFaces, their sum plus
+ *          `fire.stamp`), the other LTS scopes, and the bracketing scopes
+ *          (`substep_other`, `advance`, `router`). Its `alltotal` is every
+ *          phase on both lines and `untimed` is `step` minus that: Router::step
+ *          outside Router::stepFv. The first line keeps its keys and meanings.
+ *
  * @note Emits to stderr whenever called; the caller checks enabled() and serializes access to totals. Printing failures are not returned.
  */
 inline void dump_fv() noexcept {
+    const double ltsfire = sec_fv_ltsfire + sec_fv_lts_flux + sec_fv_lts_nodes +
+                           sec_fv_lts_positivity + sec_fv_lts_book;
     const double total = sec_fv_census + sec_fv_flux + sec_fv_nodesolve + sec_fv_positivity +
                          sec_fv_cellupdate + sec_fv_nodeupdate + sec_fv_refreshdep +
                          sec_fv_savestate + sec_fv_restore + sec_fv_structref + sec_fv_bndcallback +
-                         sec_fv_rebuild + sec_fv_reconstruct + sec_fv_ltsfire + sec_fv_settle +
+                         sec_fv_rebuild + sec_fv_reconstruct + ltsfire + sec_fv_settle +
                          sec_fv_tier;
     std::fprintf(
         stderr,
@@ -201,7 +262,7 @@ inline void dump_fv() noexcept {
         "algresid_per_solve=%.2f algflux_per_solve=%.2f\n",
         sec_1d_step, total, sec_fv_census, sec_fv_flux, sec_fv_nodesolve, sec_fv_positivity,
         sec_fv_cellupdate, sec_fv_nodeupdate, sec_fv_refreshdep, sec_fv_savestate, sec_fv_restore,
-        sec_fv_structref, sec_fv_bndcallback, sec_fv_rebuild, sec_fv_reconstruct, sec_fv_ltsfire,
+        sec_fv_structref, sec_fv_bndcallback, sec_fv_rebuild, sec_fv_reconstruct, ltsfire,
         sec_fv_settle, sec_fv_tier, value(n_fv_substep), value(n_fv_census),
         value(n_fv_census_face), value(n_fv_invert), value(n_fv_savestate), value(n_fv_restore),
         value(n_fv_structref), value(n_fv_alg_visit), value(n_fv_alg_passthru),
@@ -220,6 +281,51 @@ inline void dump_fv() noexcept {
         (value(n_fv_alg_solve) > 0)
             ? static_cast<double>(value(n_fv_alg_flux)) / static_cast<double>(value(n_fv_alg_solve))
             : 0.0);
+
+    const double alltotal = total + sec_fv_lts_cells + sec_fv_lts_nodeupdate +
+                            sec_fv_lts_admissible + sec_fv_lts_cycle + sec_fv_substep_other +
+                            sec_fv_advance + sec_fv_router;
+    const auto per = [](long a, long b) {
+        return (b > 0) ? static_cast<double>(a) / static_cast<double>(b) : 0.0;
+    };
+    const long fires = value(n_fv_lts_fire);
+    const long solves = value(n_fv_lts_alg_solve);
+    const long invert_other = value(n_fv_invert) - value(n_fv_invert_entry) -
+                              value(n_fv_invert_settle) - value(n_fv_invert_restore) -
+                              value(n_fv_invert_ltscell) - value(n_fv_invert_cellstep);
+    std::fprintf(
+        stderr,
+        "[PERF-FV-LTS] alltotal=%.4f untimed=%.4f "
+        "fire.stamp=%.4f fire.flux=%.4f fire.nodesolve=%.4f fire.positivity=%.4f "
+        "fire.book=%.4f firecells=%.4f firenodes=%.4f admissible=%.4f cycle=%.4f "
+        "substep_other=%.4f advance=%.4f router=%.4f "
+        "n.fire=%ld n.duefaces=%ld n.duecells=%ld n.duenodes=%ld n.facegate=%ld "
+        "n.cellgate=%ld n.touched=%ld n.ltssolve=%ld n.ltsresidual=%ld n.ltsfaceflux=%ld "
+        "n.admcells=%ld n.invert.entry=%ld n.invert.settle=%ld n.invert.restore=%ld "
+        "n.invert.ltscell=%ld n.invert.cellstep=%ld n.invert.other=%ld n.retier=%ld n.crowntier=%ld "
+        "n.upcross=%ld "
+        "faces_per_fire=%.1f cells_per_fire=%.1f nodes_per_fire=%.1f touched_per_fire=%.1f "
+        "ltsresid_per_solve=%.2f ltsflux_per_solve=%.2f",
+        alltotal, sec_1d_step - alltotal, sec_fv_ltsfire, sec_fv_lts_flux, sec_fv_lts_nodes,
+        sec_fv_lts_positivity, sec_fv_lts_book, sec_fv_lts_cells, sec_fv_lts_nodeupdate,
+        sec_fv_lts_admissible, sec_fv_lts_cycle, sec_fv_substep_other, sec_fv_advance,
+        sec_fv_router, fires, value(n_fv_lts_due_face), value(n_fv_lts_due_cell),
+        value(n_fv_lts_due_node), value(n_fv_lts_face_gate), value(n_fv_lts_cell_gate),
+        value(n_fv_lts_touched), solves, value(n_fv_lts_alg_resid), value(n_fv_lts_alg_flux),
+        value(n_fv_lts_adm_cell), value(n_fv_invert_entry), value(n_fv_invert_settle),
+        value(n_fv_invert_restore), value(n_fv_invert_ltscell), value(n_fv_invert_cellstep),
+        invert_other, value(n_fv_lts_retier), value(n_fv_crown_tier), value(n_fv_crown_upcross),
+        per(value(n_fv_lts_due_face), fires), per(value(n_fv_lts_due_cell), fires),
+        per(value(n_fv_lts_due_node), fires), per(value(n_fv_lts_touched), fires),
+        per(value(n_fv_lts_alg_resid), solves), per(value(n_fv_lts_alg_flux), solves));
+    for (std::size_t j = 0; j < kFvLtsLevels; ++j)
+        if (fv_lts_face_fires[j] > 0 || fv_lts_cell_fires[j] > 0)
+            std::fprintf(
+                stderr,
+                " lvl%zu.facefires=%ld lvl%zu.faces=%ld lvl%zu.cellfires=%ld lvl%zu.cells=%ld", j,
+                fv_lts_face_fires[j], j, fv_lts_face_due[j], j, fv_lts_cell_fires[j], j,
+                fv_lts_cell_due[j]);
+    std::fputc('\n', stderr);
 }
 
 /**
@@ -301,27 +407,44 @@ inline void dump_load() noexcept {
                  sec_mesh2d_dispatch);
 }
 
-// Adds the elapsed wall time between construction and destruction to `acc`.
+// Adds the elapsed wall time between construction and destruction to `acc`
+// when OPENSWMM_PERF is set.
+//
+// Gated like GatedTimer because the accumulators are process globals: an
+// ungated += meant every engine wrote them on every open/step whether or not
+// anyone was profiling, which is a data race whenever a host runs engines on
+// two threads (ThreadSanitizer, test_engine_concurrent, 2026-11-25:
+// sec_open_validate in open(), sec_1d_step in stepRouting()). Nothing reads
+// these totals unless OPENSWMM_PERF is set, so gating loses no output.
+// Profiling several concurrent engines still shares the totals, as the
+// one-profiled-simulation-at-a-time contract above already states.
 struct ScopedTimer {
-    double* acc;
+    double* acc = nullptr;
     std::chrono::steady_clock::time_point t0;
     /**
-     * @brief Start an unconditional wall timer against a borrowed accumulator.
+     * @brief Start a profiling-gated wall timer against a borrowed accumulator.
      *
-     * Reads the clock even when profiling is disabled. Nested ScopedTimers include child time, unlike
-     * GatedTimer. Do not copy; destruction must occur before a is destroyed.
+     * When profiling is disabled, stores no accumulator and reads no clock. Nested ScopedTimers
+     * include child time, unlike GatedTimer. Do not copy; destruction must occur before a is
+     * destroyed.
      *
      * @param[in,out] a Caller-owned seconds accumulator that must outlive this timer; updates are not
      *     synchronized.
      */
-    explicit ScopedTimer(double& a) noexcept : acc(&a), t0(std::chrono::steady_clock::now()) {}
+    explicit ScopedTimer(double& a) noexcept {
+        if (enabled()) {
+            acc = &a;
+            t0 = std::chrono::steady_clock::now();
+        }
+    }
     /**
      * @brief Add complete elapsed wall seconds to the borrowed accumulator.
      *
-     * No environment check and no locking; nested timer intervals can overlap.
+     * No-op when disabled at construction. No locking; nested timer intervals can overlap.
      */
     ~ScopedTimer() noexcept {
-        *acc += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (acc)
+            *acc += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     }
     /**
      * @brief Prevent copying an active ScopedTimer scope.
@@ -499,6 +622,36 @@ inline void count(FvCounter counter, long n = 1) noexcept {
         (*local_fv_counts)[counter] += n;
     else
         fv_counts[counter] += n;
+}
+
+/**
+ * @brief Count one macro-cycle firing: its due-set sizes, binned by its tier levels.
+ *
+ * No-op when profiling is disabled. Serial callers only: the level bins are written without a
+ * batch. A level at or above kFvLtsLevels is counted in the totals and not binned.
+ *
+ * @param[in] face_level Coarsest tier whose faces open in this firing.
+ * @param[in] faces Due faces of the firing.
+ * @param[in] volume_level Coarsest tier whose cells and nodes close in this firing.
+ * @param[in] cells Due cells of the firing.
+ * @param[in] nodes Due nodes of the firing.
+ */
+inline void count_lts_firing(std::size_t face_level, long faces, std::size_t volume_level,
+                             long cells, long nodes) noexcept {
+    if (!enabled())
+        return;
+    count(n_fv_lts_fire);
+    count(n_fv_lts_due_face, faces);
+    count(n_fv_lts_due_cell, cells);
+    count(n_fv_lts_due_node, nodes);
+    if (face_level < kFvLtsLevels) {
+        ++fv_lts_face_fires[face_level];
+        fv_lts_face_due[face_level] += faces;
+    }
+    if (volume_level < kFvLtsLevels) {
+        ++fv_lts_cell_fires[volume_level];
+        fv_lts_cell_due[volume_level] += cells;
+    }
 }
 
 } // namespace openswmm::perf

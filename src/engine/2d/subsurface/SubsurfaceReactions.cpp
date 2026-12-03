@@ -11,6 +11,7 @@
  */
 
 #include "core/ProcessPerf.hpp"
+#include "../Math2D.hpp"
 #include "SubsurfaceSolver.hpp"
 #include "../data/SolverOptions2D.hpp"
 #include "../../core/SimulationContext.hpp"
@@ -441,7 +442,7 @@ void SubsurfaceSolver::advanceRk2Reactions(double seconds) {
                     const double rate = tr_.decay[k];
                     if (!(rate > 0))
                         continue;
-                    const double keep = std::exp(-rate * interval);
+                    const double keep = libm::exp(-rate * interval);
                     double removed = 0;
                     const auto apply = [&](double& mass) {
                         removed += mass * (1 - keep);

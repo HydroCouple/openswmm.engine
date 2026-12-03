@@ -68,6 +68,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../../core/PerfTimers.hpp"
@@ -88,7 +89,14 @@ struct Counters {
     long n_deep_copy = 0;
     unsigned long long bytes_h2d = 0, bytes_d2h = 0, bytes_same = 0;
     unsigned long long bytes_fill = 0; ///< scalar fills of a view: no host array crosses
-    std::vector<KernelEntry> kernels;  ///< indexed by kernel id
+    /// Direct copies and fills on a host-resident space (devRefresh, hostRefresh, zeroFill):
+    /// a memcpy or fill_n that never reaches the deep_copy callback above.
+    long n_direct = 0;
+    unsigned long long bytes_direct_h2d = 0, bytes_direct_d2h = 0, bytes_direct_fill = 0;
+    /// Every copy that crossed between the host and the device, and every direct copy or fill on
+    /// a host-resident space, per view label with an h2d:, d2h: or fill: prefix (plan S7).
+    std::map<std::string, long> copies_by_label;
+    std::vector<KernelEntry> kernels; ///< indexed by kernel id
     std::map<std::string, std::uint64_t> label_id;
 };
 
@@ -226,16 +234,19 @@ inline void end_fence(std::uint64_t /*handle*/) {
  * @param[in] dst Destination memory-space handle; a name starting with Host is classified as
  * host.
  * @param[in] src Source memory-space handle, classified by the same prefix rule.
+ * @param[in] dst_label Destination label; a crossing copy to the device is tallied under it with
+ * the h2d: prefix, and a fill under the fill: prefix.
  * @param[in] size Bytes transferred, accumulated without overflow checks.
  * @param[in] src_label Source label. Kokkos reports a scalar fill of a view as a copy from the
  * host space with the label "Scalar" and the whole view's size; those bytes are counted as fills,
  * not as host-to-device traffic.
- * @par Unnamed callback arguments The destination label and raw pointers are ignored; pointers
- * are neither dereferenced nor retained.
- * @post Active counters increment deep-copy count and fill, H2D, D2H or same-space bytes. No
- * fence/timing/allocation occurs. Same counter object requires serialized callback access.
+ * @par Unnamed callback arguments The raw pointers are ignored; they are neither dereferenced
+ * nor retained.
+ * @post Active counters increment deep-copy count and fill, H2D, D2H or same-space bytes, and
+ * with profiling on the crossing copies and fills are tallied under the view label they filled
+ * or read. No fence/timing occurs. Same counter object requires serialized callback access.
  */
-inline void begin_deep_copy(Kokkos_Profiling_SpaceHandle dst, const char*, const void*,
+inline void begin_deep_copy(Kokkos_Profiling_SpaceHandle dst, const char* dst_label, const void*,
                             Kokkos_Profiling_SpaceHandle src, const char* src_label, const void*,
                             std::uint64_t size) {
     if (!active)
@@ -244,13 +255,20 @@ inline void begin_deep_copy(Kokkos_Profiling_SpaceHandle dst, const char*, const
     ++g.n_deep_copy;
     const bool dst_host = std::strncmp(dst.name, "Host", 4) == 0;
     const bool src_host = std::strncmp(src.name, "Host", 4) == 0;
-    if (src_label != nullptr && std::strcmp(src_label, "Scalar") == 0)
+    const auto tally = [&g](const char* prefix, const char* label) {
+        if (label != nullptr && perf::enabled())
+            ++g.copies_by_label[std::string(prefix) + label];
+    };
+    if (src_label != nullptr && std::strcmp(src_label, "Scalar") == 0) {
         g.bytes_fill += size;
-    else if (src_host && !dst_host)
+        tally("fill:", dst_label);
+    } else if (src_host && !dst_host) {
         g.bytes_h2d += size;
-    else if (dst_host && !src_host)
+        tally("h2d:", dst_label);
+    } else if (dst_host && !src_host) {
         g.bytes_d2h += size;
-    else
+        tally("d2h:", src_label);
+    } else
         g.bytes_same += size; // OMP backend: all
 }
 
@@ -316,6 +334,52 @@ inline void count_advance() {
         ++g.n_advance;
 }
 
+/// Which way a direct (non-Kokkos) copy moved bytes, for count_direct().
+enum class Direct { ToDevice, ToHost, Fill };
+
+/**
+ * @brief Count one direct copy or fill of a host-resident device view.
+ * @param[in] kind Host-to-device refresh, device-to-host refresh or a scalar fill.
+ * @param[in] bytes Bytes moved or filled.
+ * @post No-op without an active Scope or with profiling off; otherwise increments the direct
+ * count and the matching byte total. These paths bypass Kokkos::deep_copy, so the deep_copy
+ * callback never sees them.
+ */
+inline void count_direct(Direct kind, std::size_t bytes) {
+    if (!active || !perf::enabled())
+        return;
+    auto& g = *active;
+    ++g.n_direct;
+    if (kind == Direct::ToDevice)
+        g.bytes_direct_h2d += bytes;
+    else if (kind == Direct::ToHost)
+        g.bytes_direct_d2h += bytes;
+    else
+        g.bytes_direct_fill += bytes;
+}
+
+/// True while a Scope is active and profiling is on: the labeled tallies below are worth forming.
+inline bool counting() noexcept {
+    return active != nullptr && perf::enabled();
+}
+
+/**
+ * @brief count_direct, with the copy tallied under the label of the view it wrote or read.
+ * @param[in] kind Direction of the copy, or a fill, as count_direct(Direct, std::size_t).
+ * @param[in] bytes Bytes transferred, as count_direct(Direct, std::size_t).
+ * @param[in] view The execution-space view of the copy or fill; its label is read only while
+ * counting().
+ */
+template <class View> inline void count_direct(Direct kind, std::size_t bytes, const View& view) {
+    if (!counting())
+        return;
+    count_direct(kind, bytes);
+    const char* prefix = kind == Direct::ToDevice ? "h2d:"
+                         : kind == Direct::ToHost ? "d2h:"
+                                                  : "fill:";
+    ++active->copies_by_label[prefix + view.label()];
+}
+
 /**
  * @brief One [PERF-2D-KOKKOS] summary line plus one line per kernel label, sorted by host-side
  * dispatch wall descending. Same key=value contract as [PERF-FV] / [PERF-LOAD]; tests/benchmarks
@@ -341,6 +405,25 @@ inline void dump() {
                  g.n_advance, g.n_launch, g.n_launch / adv, g.n_fence, g.sec_fence, g.n_deep_copy,
                  g.bytes_h2d, g.bytes_d2h, g.bytes_same, g.bytes_fill, g.bytes_h2d / adv,
                  g.bytes_d2h / adv);
+    // Host-resident backends copy outside Kokkos; the two lines together are every byte that
+    // crossed between the host arrays and the solver's views.
+    std::fprintf(stderr,
+                 "[PERF-2D-KOKKOS-DIRECT] direct_copies=%ld direct_h2d_bytes=%llu "
+                 "direct_d2h_bytes=%llu direct_fill_bytes=%llu direct_copies_per_advance=%.1f "
+                 "direct_h2d_bytes_per_advance=%.0f direct_d2h_bytes_per_advance=%.0f "
+                 "crossing_bytes_per_advance=%.0f\n",
+                 g.n_direct, g.bytes_direct_h2d, g.bytes_direct_d2h, g.bytes_direct_fill,
+                 g.n_direct / adv, g.bytes_direct_h2d / adv, g.bytes_direct_d2h / adv,
+                 (g.bytes_h2d + g.bytes_d2h + g.bytes_direct_h2d + g.bytes_direct_d2h) / adv);
+    // Every copy that crossed, by the view it filled or read: what the window packets carry
+    // (plan S7) and what still crosses on its own.
+    std::vector<std::pair<std::string, long>> copies(g.copies_by_label.begin(),
+                                                     g.copies_by_label.end());
+    std::sort(copies.begin(), copies.end(),
+              [](const auto& a, const auto& b) { return a.second > b.second; });
+    for (const auto& [name, n] : copies)
+        std::fprintf(stderr, "[PERF-2D-KOKKOS-COPY] name=%s n=%ld per_advance=%.2f\n", name.c_str(),
+                     n, n / adv);
     std::vector<const KernelEntry*> order;
     order.reserve(g.kernels.size());
     for (const auto& k : g.kernels)

@@ -64,6 +64,7 @@
 #define WARN11 "WARNING 11: non-matching attributes in Control Rule"
 #define WARN12 "WARNING 12: inlet removed due to unsupported shape for Conduit"
 #define WARN13 "WARNING 13: parameters for same month provided more than once for Unit Hydrograph"
+#define WARN14 "WARNING 14: link opening extends above maximum depth of Storage Node"
 
 // Analysis Option Keywords
 #define w_FLOW_UNITS "FLOW_UNITS"
@@ -334,6 +335,7 @@
 #define w_FLOWSTATS "FLOWSTATS"
 #define w_CONTROLS "CONTROL"
 #define w_NODESTATS "NODESTATS"
+#define w_STATS_COUNT "STATS_COUNT"
 #define w_AVERAGES "AVERAGES"
 
 // Interface File Types

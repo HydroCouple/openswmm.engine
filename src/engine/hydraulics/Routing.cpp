@@ -33,6 +33,9 @@
 #include "fv/NetworkSolverFactory.hpp"
 #include "../core/Constants.hpp"
 #include "../core/ErrorCodes.hpp"
+#include "../core/FileIO.hpp"
+#include "../core/PerfTimers.hpp"
+#include "../core/ThreadInfo.hpp"
 #include "../core/UnitConversion.hpp"
 #include "Outfall.hpp"
 #include "AquiferLinkExchange.hpp" // G-X4
@@ -48,6 +51,9 @@
 
 #include <cmath>
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 
@@ -756,7 +762,11 @@ void Router::accumulateLinkStepStats(SimulationContext& ctx, double dt, bool in_
 void Router::initNodeFlows(SimulationContext& ctx, double dt, double evap_rate) {
     auto& nodes = ctx.nodes;
     int n = ctx.n_nodes();
-    for (int i = 0; i < n; ++i) {
+    // Track 1A (2026-11-26): every node writes only its own rows, so the pass
+    // runs in parallel when the node count warrants it; storage nodes, whose
+    // losses read curve tables through the shared lookup cursor, follow in a
+    // serial pass in index order. Bit for bit the serial loop's results.
+    const auto init_node = [&](int i) {
         auto ui = static_cast<std::size_t>(i);
 
         // Compute storage node losses (evaporation + seepage)
@@ -858,6 +868,21 @@ void Router::initNodeFlows(SimulationContext& ctx, double dt, double evap_rate) 
         } else {
             nodes.overflow[ui] = 0.0;
         }
+    };
+    const int threads = threadinfo::perObjectThreads(ctx.options.num_threads, n);
+    if (threads > 1) {
+#if defined(SWMM_USE_OPENMP)
+#pragma omp parallel for schedule(static) num_threads(threads)
+#endif
+        for (int i = 0; i < n; ++i)
+            if (nodes.type[static_cast<std::size_t>(i)] != NodeType::STORAGE)
+                init_node(i);
+        for (int i = 0; i < n; ++i)
+            if (nodes.type[static_cast<std::size_t>(i)] == NodeType::STORAGE)
+                init_node(i);
+    } else {
+        for (int i = 0; i < n; ++i)
+            init_node(i);
     }
 }
 
@@ -1520,6 +1545,15 @@ void Router::initFv(SimulationContext& ctx) {
                 const double avg = 0.5 * (y1 + y2);
                 if (avg > g.y_full && avg > init_depth)
                     init_depth = avg;
+                // The same average is also floored at FUDGE (1e-4 ft), which
+                // the dynamic wave carries harmlessly. Seeded into the cells it
+                // is water: every dry conduit started 1e-4 ft deep, and on the
+                // SWASHES Ritter deck that film sat at rest on the dry bed out
+                // to the wall, so the front read 84 cells ahead of the analytic
+                // one (#226). Seed the end-node average where only the floor
+                // lifted it; the VJ branch above never applied the floor.
+                else if (avg < constants::FUDGE && init_depth <= constants::FUDGE)
+                    init_depth = avg;
             }
         }
         const double uniform = fv::kernels::areaOfDepth(g, init_depth);
@@ -1604,7 +1638,7 @@ void Router::initFv(SimulationContext& ctx) {
             ctx.nodes.volume[n] =
                 ctx.nodes.type[n] == NodeType::OUTFALL ? 0 : fv_state_.node_volume[n];
 
-    if (std::getenv("OPENSWMM_FV_RECEIPT_TRACE") ||
+    if (openswmm::io::trace_env("OPENSWMM_FV_RECEIPT_TRACE") ||
         (!ctx.options.ignore_quality && ctx.options.quality_solver == QualitySolverKind::LEGACY &&
          (ctx.n_pollutants() > 0 || ctx.reactions.n_species() > 0 || ctx.options.water_age ||
           ctx.options.heat_transport)))
@@ -1642,6 +1676,9 @@ int Router::stepFv(SimulationContext& ctx, double dt,
                    dynwave::DWSolver::NonConduitFlowFunc non_conduit_fn) {
     if (!fv_solver_)
         return 0;
+    // Self time: the forcing assembly and publishFv; the solver's phases are its own.
+    perf::GatedTimer _pt(perf::sec_fv_router);
+    fv_step_dt_ = dt;
 
     const int nn = ctx.n_nodes();
     const int nl = ctx.n_links();
@@ -1813,7 +1850,7 @@ int Router::stepFv(SimulationContext& ctx, double dt,
 
     std::vector<double> trace_start_cells, trace_start_nodes, trace_start_carry;
     auto* trace_native = dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get());
-    const char* trace_path = std::getenv("OPENSWMM_FV_RECEIPT_TRACE");
+    const char* trace_path = openswmm::io::trace_env("OPENSWMM_FV_RECEIPT_TRACE");
     if (trace_path && trace_native) {
         trace_start_cells = fv_state_.cell_a;
         trace_start_nodes = fv_state_.node_volume;
@@ -1976,6 +2013,18 @@ void Router::refreshFvBoundaryFlows(SimulationContext& ctx, double t_elapsed,
         ctx.nodes.head[un] = fv_state_.node_head[un];
     }
 
+    // Street inlets re-solve their exchange against the heads just published
+    // (#32); the change in each node's lateral flow carries into the solver's
+    // lateral forcing, which refreshStructFlows re-diverts for the new cycle.
+    if (fv_lateral_refresh_ && fv_step_dt_ > 0.0) {
+        fv_lat_before_.assign(ctx.nodes.lat_flow.begin(), ctx.nodes.lat_flow.end());
+        fv_lateral_refresh_(ctx, fv_step_dt_, t_elapsed);
+        for (int n = 0; n < nn; ++n) {
+            const auto un = static_cast<std::size_t>(n);
+            fv_lateral_[un] += ctx.nodes.lat_flow[un] - fv_lat_before_[un];
+        }
+    }
+
     // Stage boundaries first — a FREE or NORMAL outfall's depth is a function
     // of the conduit that feeds it, so it moves within the step exactly as the
     // structures do. A TIDAL / TIMESERIES stage is read at the substep's own
@@ -2019,6 +2068,28 @@ bool Router::fvNodeKeepsOverflow(int node) const noexcept {
     return fv_mesh_.node_can_pond[static_cast<std::size_t>(node)] != 0;
 }
 
+double Router::inletNodeStorageArea(int node) const noexcept {
+    if (fvNative() && node >= 0 && node < fv_mesh_.n_nodes()) {
+        const auto un = static_cast<std::size_t>(node);
+        double area = fv_mesh_.node_area[un];
+        for (int p = fv_mesh_.node_face_ptr[un]; p < fv_mesh_.node_face_ptr[un + 1]; ++p) {
+            const auto uf =
+                static_cast<std::size_t>(fv_mesh_.node_face_idx[static_cast<std::size_t>(p)]);
+            const int c = (fv_mesh_.face_cl[uf] >= 0) ? fv_mesh_.face_cl[uf] : fv_mesh_.face_cr[uf];
+            if (c < 0)
+                continue;
+            const auto uc = static_cast<std::size_t>(c);
+            const fv::FvGeometry& g =
+                fv_mesh_.geom[static_cast<std::size_t>(fv_mesh_.cell_geom[uc])];
+            area += 0.5 * fv_mesh_.cell_dx[uc] * fv::kernels::widthOfDepth(g, fv_state_.cell_h[uc]);
+        }
+        return std::max(area, constants::MIN_SURFAREA);
+    }
+    if (model_ == RouteModel::DYNWAVE && node >= 0)
+        return dw_solver_.nodeSurfArea(node);
+    return constants::MIN_SURFAREA;
+}
+
 void Router::refreshFvStructureFlows(SimulationContext& ctx,
                                      const std::function<void()>& eval_structures) {
     if (!dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get()))
@@ -2047,6 +2118,17 @@ void Router::refreshFvStructureFlows(SimulationContext& ctx,
 void Router::publishFv(SimulationContext& ctx, double dt) {
     auto* impl = dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get());
     const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
+    // Plan N3: a device marcher that kept the cells on the device formed the per-row sums there,
+    // in this loop's order and arithmetic. OPENSWMM_FV_PUBLISH_CHECK=1 (test switch) pulls the
+    // cells as well and reports the rows whose host sums differ from the packet's.
+    const auto* packet = impl ? impl->publishPacket() : nullptr;
+    static const bool check_packet = std::getenv("OPENSWMM_FV_PUBLISH_CHECK") != nullptr;
+    const fv::ExplicitFvSolver::PublishPacket checked =
+        (packet && check_packet) ? *packet : fv::ExplicitFvSolver::PublishPacket{};
+    if (packet && check_packet) {
+        impl->ensureHostCells();
+        packet = nullptr; // the host loop below runs; the comparison follows per row
+    }
 
     // ---- links ------------------------------------------------------------
     for (int r = 0; r < fv_mesh_.n_conduits(); ++r) {
@@ -2063,19 +2145,39 @@ void Router::publishFv(SimulationContext& ctx, double dt) {
         // (FvGeometry::barrel_scale), so nothing here is scaled by the count.
         double sum_len = 0.0, q_len = 0.0, a_len = 0.0, vol = 0.0;
         double slot_vol = 0.0;
-        for (int c = begin; c < begin + count; ++c) {
-            const auto uc = static_cast<std::size_t>(c);
-            const double dx = fv_mesh_.cell_dx[uc];
-            const double q =
-                (impl && dt > 0.0) ? impl->cell_flow_integral()[uc] / dt : fv_state_.cell_q[uc];
-            sum_len += dx;
-            q_len += q * dx;
-            a_len += fv_state_.cell_a[uc] * dx;
-            vol += fv_state_.cell_a[uc] * dx;
-            // Slot share of the cell's storage: area above a_crown is water
-            // standing in the Preissmann slot (the crown-band taper's tiny
-            // content lives inside a_crown and is deliberately not counted).
-            slot_vol += std::max(0.0, fv_state_.cell_a[uc] - g.a_crown) * dx;
+        if (packet) {
+            sum_len = packet->sum_len[ur];
+            q_len = packet->q_len[ur];
+            a_len = packet->a_len[ur];
+            vol = a_len; // the same sum
+            slot_vol = packet->slot_vol[ur];
+        } else {
+            for (int c = begin; c < begin + count; ++c) {
+                const auto uc = static_cast<std::size_t>(c);
+                const double dx = fv_mesh_.cell_dx[uc];
+                const double q =
+                    (impl && dt > 0.0) ? impl->cell_flow_integral()[uc] / dt : fv_state_.cell_q[uc];
+                sum_len += dx;
+                q_len += q * dx;
+                a_len += fv_state_.cell_a[uc] * dx;
+                vol += fv_state_.cell_a[uc] * dx;
+                // Slot share of the cell's storage: area above a_crown is water
+                // standing in the Preissmann slot (the crown-band taper's tiny
+                // content lives inside a_crown and is deliberately not counted).
+                slot_vol += std::max(0.0, fv_state_.cell_a[uc] - g.a_crown) * dx;
+            }
+        }
+        if (check_packet && !checked.sum_len.empty()) {
+            const double pk[4] = {checked.sum_len[ur], checked.q_len[ur], checked.a_len[ur],
+                                  checked.slot_vol[ur]};
+            const double host[4] = {sum_len, q_len, a_len, slot_vol};
+            const char* names[4] = {"sum_len", "q_len", "a_len", "slot_vol"};
+            for (int i = 0; i < 4; ++i)
+                if (std::memcmp(&pk[i], &host[i], sizeof(double)) != 0)
+                    std::fprintf(stderr,
+                                 "[openswmm FV] publish packet differs: row %d link %d %s host "
+                                 "%.17g packet %.17g\n",
+                                 r, j, names[i], host[i], pk[i]);
         }
         const double q_mean = (sum_len > 0.0) ? q_len / sum_len : 0.0;
         const double a_mean = (sum_len > 0.0) ? a_len / sum_len : 0.0;
@@ -2512,6 +2614,25 @@ bool Router::refreshConduitGeometry(SimulationContext& ctx, int link_j, fv::Geom
 } // namespace openswmm
 
 namespace openswmm {
+void Router::addAcceptedQualityTransfer(const SimulationContext& ctx,
+                                        quality::FvTransportWater& out, std::size_t donor,
+                                        std::size_t receiver, double v) const {
+    if (v <= 0 || donor == receiver)
+        return;
+    const std::size_t nn = ctx.n_nodes();
+    auto& w = out.water;
+    if (donor < nn && ctx.nodes.type[donor] == NodeType::OUTFALL) {
+        // A reservoir's returning water uses its prescribed/held boundary
+        // quality, independently of this window's exported mixture.
+        out.boundary_imports.push_back({donor, receiver, v});
+        w.source_volume[receiver] += v;
+    } else {
+        w.transfers.push_back({donor, receiver, v});
+        if (receiver < nn && ctx.nodes.type[receiver] == NodeType::OUTFALL)
+            w.exported[receiver] += v;
+    }
+}
+
 void Router::acceptedQualityWater(const SimulationContext& ctx, double dt,
                                   quality::FvTransportWater& out) const {
     out.ready = false;
@@ -2581,18 +2702,7 @@ void Router::acceptedQualityWater(const SimulationContext& ctx, double dt,
         }
     }
     auto transfer = [&](std::size_t donor, std::size_t receiver, double v) {
-        if (v <= 0 || donor == receiver)
-            return;
-        if (donor < nn && ctx.nodes.type[donor] == NodeType::OUTFALL) {
-            // A reservoir's returning water uses its prescribed/held boundary
-            // quality, independently of this window's exported mixture.
-            out.boundary_imports.push_back({donor, receiver, v});
-            w.source_volume[receiver] += v;
-        } else {
-            w.transfers.push_back({donor, receiver, v});
-            if (receiver < nn && ctx.nodes.type[receiver] == NodeType::OUTFALL)
-                w.exported[receiver] += v;
-        }
+        addAcceptedQualityTransfer(ctx, out, donor, receiver, v);
     };
     auto cellcv = [&](int c) {
         return nn + static_cast<std::size_t>(fv_mesh_.conduit_link[fv_mesh_.cell_conduit[c]]);

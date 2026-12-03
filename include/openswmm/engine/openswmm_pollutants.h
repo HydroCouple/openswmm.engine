@@ -78,7 +78,8 @@ SWMM_ENGINE_API const char* swmm_pollutant_id(SWMM_Engine engine, int idx);
  * @param[in] engine Engine handle (SWMM_STATE_BUILDING).
  * @param[in] id Unique null-terminated identifier for the new pollutant.
  * @param[in] units Concentration units code (0=MG/L, 1=UG/L, 2=#/L).
- * @returns SWMM_OK on success, or an error code.
+ * @returns SWMM_OK on success; SWMM_ERR_BADPARAM for a null or duplicate id or a units code other
+ *     than 0, 1 or 2; or another error code.
  *
  *
  * @note A null engine returns SWMM_ERR_BADHANDLE. Requires BUILDING or OPENED, not BUILDING alone.
@@ -323,6 +324,37 @@ SWMM_ENGINE_API int swmm_pollutant_set_dwf_conc(SWMM_Engine engine, int idx, dou
  *     this pollutant row units without conversion.
  */
 SWMM_ENGINE_API int swmm_pollutant_get_dwf_conc(SWMM_Engine engine, int idx, double* conc);
+
+/**
+ * @brief Set the default concentration of direct [INFLOWS] FLOW inflows (the [POLLUTANTS]
+ *        Cinflow column, #29).
+ *
+ * Applied at every node whose FLOW inflow has no CONCEN/MASS row for this pollutant; a row
+ * displaces it. Settable while the simulation runs; the next routing step uses the new value.
+ *
+ * @param[in] engine Valid engine handle.
+ * @param[in] idx Zero-based pollutant index.
+ * @param[in] conc Concentration in pollutant units, >= 0.
+ * @returns SWMM_OK on success, or an error code.
+ *
+ * @note A null engine returns SWMM_ERR_BADHANDLE. A failed pollutant index check returns
+ *     SWMM_ERR_BADINDEX. A negative or NaN concentration returns SWMM_ERR_BADPARAM and leaves the
+ *     value unchanged, as legacy refuses a negative Cinflow (ERROR 211).
+ */
+SWMM_ENGINE_API int swmm_pollutant_set_inflow_conc(SWMM_Engine engine, int idx, double conc);
+
+/**
+ * @brief Get the default concentration of direct [INFLOWS] FLOW inflows (Cinflow).
+ *
+ * @param[in] engine Valid engine handle.
+ * @param[in] idx Zero-based pollutant index.
+ * @param[out] conc Receives the concentration in pollutant units.
+ * @returns SWMM_OK on success, or an error code.
+ *
+ * @note conc may be NULL to suppress that output. A null engine returns SWMM_ERR_BADHANDLE. A
+ *     failed pollutant index check returns SWMM_ERR_BADINDEX.
+ */
+SWMM_ENGINE_API int swmm_pollutant_get_inflow_conc(SWMM_Engine engine, int idx, double* conc);
 
 /**
  * @brief Set the molecular weight of a pollutant.

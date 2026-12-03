@@ -55,8 +55,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
 
 #include "../../core/Constants.hpp"
+#include "../../math/PortableMathKernels.hpp"
 #include "../data/MeshData.hpp"
 #include "../data/SolverOptions2D.hpp"
 #include "../mesh/VfrClosure.hpp"
@@ -123,7 +125,7 @@ OPENSWMM_KERNEL_FN double momentumBlendFraction(double theta, double dt,
  * @note Pure host/device arithmetic: no allocation, exceptions, retained pointers or model state
  * mutation. Caller supplies finite valid physical inputs; no general validation.
  */
-OPENSWMM_KERNEL_FN double qMagnitude(double x, double y) noexcept {
+template <class Real> OPENSWMM_KERNEL_FN Real qMagnitude(Real x, Real y) noexcept {
     return std::sqrt(x * x + y * y);
 }
 
@@ -148,11 +150,14 @@ OPENSWMM_KERNEL_FN double qMagnitude(double x, double y) noexcept {
  * outputs. Quad storage is dereferenced only in VFR branches; other geometry is unchecked. No
  * allocation or source-state mutation.
  */
-OPENSWMM_KERNEL_FN void etaDepthScalar(double area, double cz, double z1, double z2, double z3,
-                                       bool vfr, double vfr_min_wet_frac, double V, double& eta,
-                                       double& depth) noexcept {
-    const double v = (V > 0.0) ? V : 0.0;
-    depth = (area > 1.0e-30) ? v / area : 0.0;
+template <class Real>
+OPENSWMM_KERNEL_FN void
+etaDepthScalar(std::type_identity_t<Real> area, std::type_identity_t<Real> cz,
+               std::type_identity_t<Real> z1, std::type_identity_t<Real> z2,
+               std::type_identity_t<Real> z3, bool vfr, std::type_identity_t<Real> vfr_min_wet_frac,
+               std::type_identity_t<Real> V, Real& eta, Real& depth) noexcept {
+    const Real v = (V > Real(0.0)) ? V : Real(0.0);
+    depth = (area > Real(1.0e-30)) ? v / area : Real(0.0);
     if (vfr) {
         vfrSort3(z1, z2, z3);
         eta = vfrEtaFromMeanDepth(z1, z2, z3, depth, vfr_min_wet_frac);
@@ -212,11 +217,14 @@ OPENSWMM_KERNEL_FN double volumeFromEtaScalar(double area, double cz, double z1,
  * outputs. Quad storage is dereferenced only in VFR branches; other geometry is unchecked. No
  * allocation or source-state mutation.
  */
-OPENSWMM_KERNEL_FN void etaDepthQuadScalar(double area, double cz, const double* zs, double A1,
-                                           double A2, bool vfr, double vfr_min_wet_frac, double V,
-                                           double& eta, double& depth) noexcept {
-    const double v = (V > 0.0) ? V : 0.0;
-    depth = (area > 1.0e-30) ? v / area : 0.0;
+template <class Real>
+OPENSWMM_KERNEL_FN void
+etaDepthQuadScalar(std::type_identity_t<Real> area, std::type_identity_t<Real> cz, const Real* zs,
+                   std::type_identity_t<Real> A1, std::type_identity_t<Real> A2, bool vfr,
+                   std::type_identity_t<Real> vfr_min_wet_frac, std::type_identity_t<Real> V,
+                   Real& eta, Real& depth) noexcept {
+    const Real v = (V > Real(0.0)) ? V : Real(0.0);
+    depth = (area > Real(1.0e-30)) ? v / area : Real(0.0);
     if (vfr)
         eta = quadEtaFromMeanDepth(zs, A1, A2, depth, vfr_min_wet_frac);
     else
@@ -488,7 +496,7 @@ OPENSWMM_KERNEL_FN double faceFlowDepthVfr(double etaL, double etaR, double z_lo
 OPENSWMM_KERNEL_FN double inertialFaceUpdate(double q, double qhat, double hf, double dt,
                                              double slope, double n2, double q_mag,
                                              double adv = 0.0) noexcept {
-    const double h73 = hf * hf * std::cbrt(hf);
+    const double h73 = hf * hf * ::openswmm::pmath::kernelCbrt(hf);
     const double num = qhat - dt * (kGravity * hf * slope + adv);
     const double den = 1.0 + kGravity * dt * n2 * q_mag / h73;
     return num / den;
@@ -580,9 +588,12 @@ OPENSWMM_KERNEL_FN double cflCellSpeed(double qx, double qy, double h, double fr
  * @note Pure host/device arithmetic: no allocation, exceptions, retained pointers or model state
  * mutation. Caller supplies finite valid physical inputs; no general validation.
  */
-OPENSWMM_KERNEL_FN double cellCflDt(double alpha, double lchar, double h, double speed) noexcept {
-    const double c = std::sqrt(kGravity * h) + speed;
-    return (c > 1.0e-12) ? alpha * lchar / c : 1.0e30;
+template <class Real>
+OPENSWMM_KERNEL_FN Real cellCflDt(std::type_identity_t<Real> alpha,
+                                  std::type_identity_t<Real> lchar, Real h,
+                                  std::type_identity_t<Real> speed) noexcept {
+    const Real c = std::sqrt(Real(kGravity) * h) + speed;
+    return (c > Real(1.0e-12)) ? alpha * lchar / c : Real(1.0e30);
 }
 
 /**

@@ -152,7 +152,7 @@ class FvRoutingOptions(unittest.TestCase):
                 "FV_TIME_INTEGRATION", "FV_SLOT_CELERITY", "FV_DISPERSION",
                 "FV_STRUCTURE_COUPLING", "FV_COMPACTION", "FV_BACKEND",
                 "FV_MIN_PARALLEL_CELLS", "FV_PRESSURE_CLOSURE",
-                "FV_LTS", "FV_LTS_MAX_TIERS", "FV_CFL_CENSUS_INTERVAL",
+                "FV_LTS", "FV_LTS_MAX_TIERS", "FV_LTS_CROWN_TIER", "FV_CFL_CENSUS_INTERVAL",
                 "FV_NODE_FEEDBACK_DT",
                 # Accepted by swmm_options_get all along; listed since iteration is native
                 # (swmm_options_key_at) instead of a hand-kept Python list.

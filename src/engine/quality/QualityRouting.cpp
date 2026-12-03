@@ -743,6 +743,23 @@ void QualitySolver::addExtInflowLoads(SimulationContext& ctx, double dt) {
             qual_vol_lat_[ui] += q * dt;
             addAgeVolume(ctx, i, q, WaterAgeSource::EXTERNAL_INFLOW);
             addTempVolume(ctx, i, q, HeatSource::EXTERNAL_INFLOW);
+
+            // [POLLUTANTS] Cinflow (#29): the default load of every FLOW inflow,
+            // q * c_inflow, as legacy addExternalInflows() adds q * inflowConcen.
+            // A node's own CONCEN/MASS row displaces it through the pass-2
+            // adjustment in InflowSolver (Inflow.cpp), as the DWF default is.
+            for (int p = 0; p < np; ++p) {
+                const double c = ctx.pollutants.c_inflow[static_cast<std::size_t>(p)];
+                if (c <= 0.0)
+                    continue;
+                const double w = q * c;
+                const auto nd_idx = ui * static_cast<std::size_t>(np) + static_cast<std::size_t>(p);
+                if (nd_idx < nodes.qual_mass_in.size())
+                    nodes.qual_mass_in[nd_idx] += w;
+                const auto pi = static_cast<std::size_t>(p);
+                if (pi < ctx.mass_balance.qual_routing_ex_in.size())
+                    ctx.mass_balance.qual_routing_ex_in[pi] += w * dt;
+            }
         }
 
         if (nodes.ext_qual_mass.empty())

@@ -17,6 +17,7 @@
 #include "../data/SurfaceStateData.hpp"
 #include "../data/SolverOptions2D.hpp"
 #include "../../core/CompletedSourceArchive.hpp"
+#include "../../core/FileIO.hpp"
 #include "../../core/SimulationContext.hpp"
 #include <atomic>
 #include <cmath>
@@ -266,7 +267,7 @@ void meshStateImpl(Archive& a, SurfaceStateData& s) {
 void publish(const std::string& path, const std::string& bytes) {
     static std::atomic<uint64_t> serial{0};
     const auto part = path + ".source-part-" + std::to_string(++serial);
-    FILE* file = std::fopen(part.c_str(), "wbx");
+    FILE* file = openswmm::io::fopen_write(part.c_str(), "wbx");
     if (!file)
         throw std::runtime_error("Cannot create source checkpoint publication file.");
     const bool written = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
@@ -288,6 +289,8 @@ void publish(const std::string& path, const std::string& bytes) {
  * @param[in,out] a Sequential archive with matching prepared model and fixed extents.
  * @param[in,out] s Surface runtime state, progressively decoded on read and validated in both
  * modes.
+ * @param[in] statistics True also archives the statistics block (meshStatistics()); false writes
+ * or reads a payload without it.
  * @throws std::runtime_error On unsupported profiles, shape/value or participant errors.
  * @note Delegates to meshStateImpl(); no rollback, model reconstruction or pointer ownership
  * transfer occurs. Callers stage private state before publishing a restore.

@@ -22,6 +22,7 @@
 #include "../core/SimulationContext.hpp"
 #include "../core/QualityCheckpoint.hpp"
 #include "../core/DateTime.hpp"
+#include "../core/FileIO.hpp"
 #include "../hydraulics/Routing.hpp"
 #include "../hydrology/LidNode.hpp"
 #include <cstdlib>
@@ -117,7 +118,7 @@ void publish(const std::string& path, const std::string& bytes, const char* expe
     }
     static std::atomic<uint64_t> serial{0};
     const auto part = path + ".router-part-" + std::to_string(++serial);
-    FILE* file = std::fopen(part.c_str(), "wbx");
+    FILE* file = openswmm::io::fopen_write(part.c_str(), "wbx");
     if (!file)
         throw std::runtime_error("Cannot create router checkpoint publication file.");
     const bool written = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
@@ -238,6 +239,7 @@ struct SurfaceRouter2D::RestartState {
      * changed.
      */
     RestartState(const SurfaceRouter2D& r, const SimulationContext& c) {
+        r.ensureHostLedgers(ISurfaceSolver::kHostAll); // a device backend's arrays, pulled
 #define COPY(v) v = r.v;
         ROUTER_FIELDS(COPY)
 #undef COPY
@@ -319,6 +321,8 @@ struct SurfaceRouter2D::RestartState {
      * @param[in] r Stable prepared live router model supplying mesh/cadence/owner identity.
      * @param[in] c Exact attached prepared context supplying gage/native/outfall model and
      * initial storage.
+     * @param[in] material True also validates the joint material-transport state archived with
+     * the candidate; false checks the water state alone.
      * @throws std::runtime_error On shape, nonfinite/negative water, completed/report clock,
      * unsupported exchange, boundary slots, joint delivery/outfall feedback or pre-finalization
      * statistics mismatch.
@@ -493,6 +497,7 @@ struct SurfaceRouter2D::RestartState {
     r.v = std::move(v);
         ROUTER_FIELDS(MOVE)
 #undef MOVE
+        r.ledgersChangedOnHost(ISurfaceSolver::kLedgerAll);
         c.current_time = current_time;
         c.current_date = current_date;
         c.elapsed_ms = elapsed_ms;
@@ -1137,6 +1142,20 @@ std::string SurfaceRouter2D::loadLiveCheckpointBytes(
     return {};
 }
 
+bool SurfaceRouter2D::kernelInfiltrationCheckpointing() const noexcept {
+    if (!infil_.active())
+        return false;
+    // Aquifer-owned cells resolve to no method (their rows are skipped); a row with a method is
+    // a cell running its own kernel.
+    const auto& rows = infil_.resolvedRows();
+    return std::any_of(rows.begin(), rows.end(), [](const Infil2DRow& r) { return r.has_method; });
+}
+
+std::string SurfaceRouter2D::kernelInfiltrationProfile() const {
+    return std::string("2D kernel infiltration v1 INFIL_MEMORY ") +
+           (options_.infil_memory != 0 ? "APPLIED" : "OFFER");
+}
+
 std::string SurfaceRouter2D::sourceRouterModel(const SimulationContext& ctx,
                                                bool passive_joint) const {
     Archive a;
@@ -1343,11 +1362,13 @@ std::string SurfaceRouter2D::sourceBoundary(const SimulationContext& ctx) const 
     }
     const auto& infiltration_rows = infil_.resolvedRows();
     if (!infiltration_rows.empty() && infiltration_rows.size() != mesh_.tri_area.size())
-        return "Router checkpoint requires complete aquifer-owned infiltration rows.";
+        return "Router checkpoint requires complete infiltration rows.";
+    // Cells running their own [2D_INFILTRATION*] kernel beside the aquifer are admitted
+    // (2026-11-29): the common source stage awards their held rate as LOST intake and the
+    // checkpoint carries their kernel histories (kernelInfiltrationCheckpointing()).
     for (int i = 0; i < mesh_.n_cells(); ++i)
-        if (state_.coupling_flux[i] != 0 || state_.coupling_forced[i] != 0 ||
-            (!infiltration_rows.empty() && infiltration_rows[i].has_method))
-            return "Router checkpoint requires aquifer-owned cells without external coupling donors.";
+        if (state_.coupling_flux[i] != 0 || state_.coupling_forced[i] != 0)
+            return "Router checkpoint requires cells without external coupling donors.";
     const auto* cpu = dynamic_cast<ExplicitInertialSolver*>(solver_.get());
     if (!cpu)
         return "Router checkpoint requires the first-order CPU marcher.";
@@ -1531,12 +1552,10 @@ void SurfaceRouter2D::attachCommonSourceStage(SimulationContext& ctx, CommonSour
             throw std::invalid_argument(
                 "Joint source attachment requires a supported exchange profile without head ramps or transported node/link beds.");
     }
-    const auto& infiltration_rows = infil_.resolvedRows();
     for (int i = 0; i < mesh_.n_cells(); ++i) {
-        if (state_.coupling_flux[i] != 0 || state_.coupling_forced[i] != 0 ||
-            (!infiltration_rows.empty() && infiltration_rows[i].has_method))
+        if (state_.coupling_flux[i] != 0 || state_.coupling_forced[i] != 0)
             throw std::invalid_argument(
-                "Router source attachment requires aquifer-owned cells without external coupling donors.");
+                "Router source attachment requires cells without external coupling donors.");
         for (int k = 0; k < mesh_.cell_vertex_count(i); ++k)
             if (!stage.runtimeBoundariesEnabled() && mesh_.cell_neighbour(i, k) < 0 &&
                 boundary_.edge_bc_type.at(MeshData::slot(i, k)) != int8_t(BoundaryType::WALL))
@@ -1673,6 +1692,19 @@ std::string SurfaceRouter2D::checkpointBytes(const SimulationContext& ctx,
         Archive state;
         snapshot.archive(state);
         state(cpu);
+        if (kernelInfiltrationCheckpointing()) {
+            // Kernel cells (2026-11-29): the bank's histories and cumulative depths, the
+            // INFIL_MEMORY APPLIED pre-refresh snapshot and the offered/applied ledgers of the span
+            // since the last refresh. The held rates travel in the CPU surface state.
+            std::string profile = kernelInfiltrationProfile();
+            state(profile);
+            auto bank = infil_.bank();
+            bank.checkpoint(state, false);
+            bank.checkpointSnapshot(state);
+            auto offered = infil_offered_since_, applied = infil_applied_since_;
+            double span = infil_span_since_;
+            state(offered, applied, span);
+        }
         if (channel_ground_.active()) {
             std::string profile = "routed channel thermal and species receipts v2";
             state(profile);
@@ -1700,6 +1732,8 @@ std::string SurfaceRouter2D::checkpointBytes(const SimulationContext& ctx,
             version += 2;
         if (outfallTailwaterCheckpointing())
             version += 8; // coupled outfalls carry their tailwater record
+        if (kernelInfiltrationCheckpointing())
+            version += 16; // cells with their own infiltration kernels carry the kernel state
         Archive file;
         file(magic, version, endian, longBytes, model, payload, crc);
         if (file.bytes().size() > maxBytes)
@@ -1798,7 +1832,8 @@ std::string SurfaceRouter2D::loadCheckpointBytes(
             version !=
                 (joint_hydraulic_ ? 2u : 1u) + (runtimeWaterCheckpointing() ? 2u : 0u) +
                     ((runtimeBoundaryCheckpointing() || standaloneRk2Checkpointing()) ? 2u : 0u) +
-                    (outfallTailwaterCheckpointing() ? 8u : 0u) ||
+                    (outfallTailwaterCheckpointing() ? 8u : 0u) +
+                    (kernelInfiltrationCheckpointing() ? 16u : 0u) ||
             endian != 0x01020304 || longBytes != sizeof(long))
             return "Unsupported router checkpoint version/platform.";
         if (model != source_router_model_)
@@ -1811,6 +1846,41 @@ std::string SurfaceRouter2D::loadCheckpointBytes(
         snapshot.archive(state);
         std::string cpu, hydraulic;
         state(cpu);
+        surface::InfilBank kernel_bank;
+        std::vector<double> kernel_offered, kernel_applied;
+        double kernel_span = 0;
+        if (kernelInfiltrationCheckpointing()) {
+            std::string profile;
+            state(profile);
+            if (profile != kernelInfiltrationProfile())
+                return "Router checkpoint infiltration memory profile differs: saved \"" + profile +
+                       "\", model \"" + kernelInfiltrationProfile() + "\".";
+            kernel_bank = infil_.bank();
+            kernel_bank.checkpoint(state, false);
+            kernel_bank.checkpointSnapshot(state);
+            kernel_bank.validateCheckpoint(infil_.bank());
+            state(kernel_offered, kernel_applied, kernel_span);
+            const std::size_t n_memory = infil_.appliedMemory() ? mesh_.tri_area.size() : 0;
+            if (kernel_offered.size() != n_memory || kernel_applied.size() != n_memory)
+                return "Router checkpoint infiltration memory ledger shape differs.";
+            for (const auto* row : {&kernel_offered, &kernel_applied})
+                for (double v : *row)
+                    if (!std::isfinite(v) || v < 0)
+                        return "Invalid router checkpoint infiltration memory ledger.";
+            // The span accounted since the last refresh runs from one routing step (the refresh
+            // step itself) to the whole INFIL_STEP (the step before the next refresh).
+            if (!std::isfinite(kernel_span) || kernel_span < 0 ||
+                kernel_span > infil_.stepSeconds() * (1 + 1e-9))
+                return "Invalid router checkpoint infiltration memory span.";
+        }
+        const auto install_kernel = [&]() noexcept {
+            if (!kernelInfiltrationCheckpointing())
+                return;
+            infil_.bank() = std::move(kernel_bank);
+            infil_offered_since_ = std::move(kernel_offered);
+            infil_applied_since_ = std::move(kernel_applied);
+            infil_span_since_ = kernel_span;
+        };
         if (channel.active()) {
             std::string profile;
             state(profile);
@@ -1924,6 +1994,7 @@ std::string SurfaceRouter2D::loadCheckpointBytes(
             }
             if (joint_hydraulic_)
                 joint_hydraulic_->installCheckpoint(ctx, std::move(prepared));
+            install_kernel();
             snapshot.install(*this, ctx);
             return {};
         }
@@ -1946,6 +2017,7 @@ std::string SurfaceRouter2D::loadCheckpointBytes(
         if (joint_hydraulic_)
             joint_hydraulic_->installCheckpoint(ctx, std::move(prepared));
         channel_ground_ = std::move(channel);
+        install_kernel();
         snapshot.install(*this, ctx);
         return {};
     } catch (const std::exception& e) {

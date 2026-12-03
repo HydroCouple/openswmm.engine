@@ -4540,6 +4540,9 @@ TEST(GwIntegrated, AvailableOpenmpPluginIsExecutedByASurfaceOnlyPositiveControl)
         status = swmm_engine_step(r.e, &elapsed);
     } while (status == SWMM_OK && elapsed > 0);
     ASSERT_EQ(status, SWMM_OK) << completionErrors(r);
+    // The plugin keeps the cell volumes on the device until a reader asks (plan S4); the engine's
+    // readers ask through the router, and so must a test that sums the state array itself.
+    r.eng->surfaceRouter2D().ensureHostSurface(openswmm::twoD::ISurfaceSolver::kHostVolume);
     EXPECT_NEAR(std::accumulate(surface.volume.begin(), surface.volume.end(), 0.), initial, 1e-10);
     ASSERT_EQ(swmm_2d_get_run_stats(r.e, &stats), SWMM_OK);
     EXPECT_GT(stats.steps, 0);

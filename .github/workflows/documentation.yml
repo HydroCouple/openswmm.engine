@@ -33,7 +33,7 @@ concurrency:
 #   Referential integrity, tables, math delimiters, images, [SECTION] and
 #   error-code coverage, status badges, Mermaid blocks. Runs the negative
 #   suite too, so a check that silently stopped failing is caught here.
-#   Doxygen runs with WARN_AS_ERROR = NO (header warnings would drown it), so
+#   Doxygen runs with WARN_AS_ERROR = FAIL_ON_WARNINGS (#18: the tree is warning-free), and
 #   this job is what actually fails the build on a broken manual.
 # ─────────────────────────────────────────────────────────────────────────────
 jobs:
@@ -124,14 +124,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y graphviz wget tar
 
-      - name: Install Doxygen 1.13.2
+      - name: Install Doxygen 1.17.0
         run: |
-          DOXYGEN_VERSION=1.13.2
-          # Doxygen release TAGS use underscores (Release_1_13_2) while the
-          # asset filename uses dots (doxygen-1.13.2.linux.bin.tar.gz). Building
+          DOXYGEN_VERSION=1.17.0
+          DOXYGEN_SHA256=75419ef4f446fc1c24ef12514b574e66e898ee6f527c6ae2ad84f91a905823c2
+          # Doxygen release TAGS use underscores (Release_1_17_0) while the
+          # asset filename uses dots (doxygen-1.17.0.linux.bin.tar.gz). Building
           # the tag with dots 404s, so derive the underscore form explicitly.
           DOXYGEN_TAG="Release_${DOXYGEN_VERSION//./_}"
           wget -q "https://github.com/doxygen/doxygen/releases/download/${DOXYGEN_TAG}/doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz"
+          echo "${DOXYGEN_SHA256}  doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz" | sha256sum --check
           tar -xzf doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz
           sudo mv doxygen-${DOXYGEN_VERSION}/bin/doxygen /usr/local/bin/doxygen
           doxygen --version
@@ -167,13 +169,18 @@ jobs:
         # the published site, which is the Doxygen output — the Python docs
         # land under /python and would put it one level too deep.
         working-directory: docs
+        # WARN_AS_ERROR = FAIL_ON_WARNINGS in docs/Doxyfile: Doxygen writes every
+        # warning, then exits non-zero if there was one (#18). pipefail carries
+        # that status through tee.
         run: |
+          set -o pipefail
           doxygen Doxyfile 2>&1 | tee doxygen.log
           cp CNAME html/
 
       - name: Fail on manual-scoped Doxygen problems
-        # WARN_AS_ERROR stays NO (the C++ headers carry ~1,200 warnings), so
-        # the gate is scoped: a missing image/input path, a page label declared
+        # Doxygen itself fails the build on any warning (FAIL_ON_WARNINGS, #18);
+        # these patterns name the manual-scoped problems that must never recur
+        # and make them readable in the log: a missing image/input path, a page label declared
         # twice (which silently re-points every @ref at the wrong page), a
         # dangling @ref into any manual or the GUI tagfile, and a \snippet
         # whose marker pair is broken. Each pattern has been seen to fire.

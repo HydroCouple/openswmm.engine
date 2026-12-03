@@ -381,13 +381,15 @@ TEST(SentinelParityRegulators, EveryTypeOnItsOwnShapeOpens) {
 }
 
 // A row whose Geom1 is 0 on an allowed shape: the [XSECTIONS] handler reports
-// the number (legacy's only message, since it stops reading there) and the
-// shape check, which sees no dimension, adds ERROR 143. v6 reports every
-// error it finds, so both are expected.
+// the cross section (ERROR 119, legacy's only message, since it stops reading
+// there) and the shape check, which sees no dimension, adds ERROR 143. v6
+// reports every error it finds, so both are expected.
 TEST(SentinelParityRegulators, Geom1ZeroOnAnAllowedShapeReportsBoth) {
     std::string rpt;
     EXPECT_NE(run_model("sentinel_regulator_geom1_zero", rpt), SWMM_OK);
-    EXPECT_TRUE(contains(rpt, "ERROR 211: invalid number 0 for Geom1 of link W_TR")) << rpt;
+    EXPECT_TRUE(contains(
+        rpt, "ERROR 119: invalid cross section for Link W_TR (Geom1 0 in [XSECTIONS] must be > 0)"))
+        << rpt;
     EXPECT_TRUE(contains(rpt, "ERROR 143: Regulator W_TR has invalid cross-section shape.")) << rpt;
     for (const char* link : {"OR_C", "OR_R", "W_SF", "W_VN", "W_TZ", "W_RD"})
         EXPECT_FALSE(contains(rpt, std::string("Regulator ") + link)) << link << "\n" << rpt;
@@ -579,4 +581,47 @@ TEST(SentinelParityRainFile, StartDateSkipsEarlierRecords) {
 TEST(SentinelParityRainFile, StartDateRoundTrips) {
     const std::string text = rewritten("sentinel_raingage_file_startdate");
     EXPECT_TRUE(contains(text, "STA1 IN 01/02/2020")) << text;
+}
+
+// A [FILES] USE / SAVE RAINFALL row names SWMM 5's collated binary rainfall
+// interface file (its layout is documented in the engine manual, issue #15).
+// This engine reads the rainfall data files directly, so the row is reported
+// with a warning and the run proceeds exactly as without it.
+TEST(SentinelParityRainFile, InterfaceFileRowIsWarnedAndIgnored) {
+    const std::string stem = "_sentinel_raingage_file_use_iface";
+    std::ofstream(stem + ".inp") << read_file("sentinel_raingage_file_nostart.inp")
+                                 << "\n[FILES]\nUSE RAINFALL \"_sentinel_rain_iface.rif\"\n";
+    std::string rpt;
+    ASSERT_EQ(run_model(stem, rpt), SWMM_OK);
+    EXPECT_NE(rpt.find("USE RAINFALL is not supported"), std::string::npos) << rpt;
+    EXPECT_DOUBLE_EQ(runoff_volume(stem), runoff_volume("sentinel_raingage_file_nostart"));
+}
+
+// Legacy project_readInput (project.c:191) refuses a reporting step shorter
+// than the routing step with ERROR 195. v6 accepted it and emitted one report
+// per routing step, so the report grid fell behind the routing clock and the
+// binary output's time axis lagged the simulation (the mixed-flow study's
+// water-hammer deck: the frame stamped 60 ms held the state at 90 ms). The
+// check runs at initialize beside ERROR 191/193, where v6 handles legacy's
+// other project_readInput date checks; the equal-step twin still runs.
+TEST(SentinelParityOptions, ReportStepShorterThanRoutingStepIs195) {
+    const std::string stem = "sentinel_report_step_short";
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, (stem + ".inp").c_str(), (stem + ".rpt").c_str(),
+                               (stem + ".out").c_str(), nullptr),
+              SWMM_OK);
+    EXPECT_NE(swmm_engine_initialize(e), SWMM_OK);
+    const std::string msg = swmm_get_last_error_msg(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    EXPECT_TRUE(contains(msg, "ERROR 195: reporting time step or duration is less than routing "
+                              "time step."))
+        << msg;
+    EXPECT_TRUE(contains(read_file(stem + ".rpt"), "ERROR 195")) << read_file(stem + ".rpt");
+}
+
+TEST(SentinelParityOptions, ReportStepEqualToRoutingStepRuns) {
+    std::string rpt;
+    EXPECT_EQ(run_model("sentinel_report_step_equal", rpt), SWMM_OK) << rpt;
+    EXPECT_FALSE(contains(rpt, "ERROR")) << rpt;
 }

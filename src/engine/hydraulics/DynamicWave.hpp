@@ -284,6 +284,36 @@ public:
      */
     int execute(SimulationContext& ctx, double dt, NonConduitFlowFunc non_conduit_fn = nullptr);
 
+    /// Callback that re-solves lateral exchanges for the current iterate: (ctx, dt).
+    using LateralIterateFunc = std::function<void(SimulationContext&, double)>;
+
+    /**
+     * @brief Set the exchange re-solved before every Picard iteration after the first.
+     *
+     * Legacy dynwave_execute calls inlet_iterateSubmerged() at the top of each iteration but the
+     * first, so a submerged street inlet's exchange converges with the heads it depends on (#32).
+     * The callback runs on the team's single thread before the node flows are initialized from
+     * `nodes.lat_flow`, and may change only lateral flows and inlet state.
+     *
+     * @param[in] fn Callback, or an empty function to clear it.
+     */
+    void setLateralIterate(LateralIterateFunc fn) { lateral_iterate_fn_ = std::move(fn); }
+
+    /**
+     * @brief Surface area a node update last used, floored at the MIN_SURFAREA option.
+     *
+     * Legacy dynwave_getNodeSurfArea: between routing steps this is the previous step's final
+     * surface area (the node's own area plus its conduits' half widths).
+     *
+     * @param[in] node Valid node index.
+     * @return Surface area in ft2.
+     */
+    double nodeSurfArea(int node) const noexcept {
+        const auto un = static_cast<std::size_t>(node);
+        const double a = un < xnode_.new_surf_area.size() ? xnode_.new_surf_area[un] : 0.0;
+        return std::max(a, min_surf_area_);
+    }
+
     /**
      * @brief Report the final Picard convergence flag from the most recent execute.
      *
@@ -497,6 +527,7 @@ private:
     /// dy oscillation and the 99.74 % vs 73.27 % non-convergence gap.
     /// Set in `init()` from `ctx.options.min_surf_area`.
     double min_surf_area_ = constants::MIN_SURFAREA;
+    LateralIterateFunc lateral_iterate_fn_; ///< setLateralIterate()
 
     // Pre-allocated width-capping buffers (avoids thread_local per-call allocation)
     std::vector<double> wcap_d1_, wcap_d2_, wcap_dm_;

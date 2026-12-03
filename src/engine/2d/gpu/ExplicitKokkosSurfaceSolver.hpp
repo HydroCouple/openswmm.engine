@@ -161,11 +161,13 @@ public:
      */
     void resyncFromVolumes(double t0) override;
     /**
-     * @brief Upload host volume edits that touch only pinned cells, keeping the active set.
+     * @brief Upload host edits that touch only pinned cells, keeping the active set.
      * @param[in] t0 Retained interface time, ignored by this implementation.
      * @note As resyncFromVolumes() without the rebuild: the router's outfall transfers land in
      * cells pinned by pinExternalSourceCells(), which are always active on tier zero, and a
-     * rebuild after every transfer would change the step schedule the CPU marcher takes.
+     * rebuild after every transfer would change the step schedule the CPU marcher takes. One
+     * upload carries each pinned cell's host volume, head and depth (the host closed the cells it
+     * edited); nothing is copied back (plan R6.1).
      */
     void syncPinnedVolumes(double t0) override;
     /**
@@ -183,6 +185,18 @@ public:
      * the next advance, matching ExplicitInertialSolver::pinExternalSourceCells.
      */
     void pinExternalSourceCells(const std::vector<int>& cells) override;
+    /// Plan S3: the router's ledgers stay on the device between folds (ISurfaceSolver).
+    void bindLedgers(const LedgerBindings& bindings) override;
+    bool foldLedgers(const LedgerFold& fold) override;
+    void ensureHost(unsigned fields) noexcept override;
+    void ledgersChangedOnHost(unsigned fields) noexcept override;
+    /// Plan S4: volume, head, depth, edge_flux and the momentum stay on the device between
+    /// publications; readers pull whole arrays (ensureHost) or the registered cells only.
+    void registerHostCells(const std::vector<int>& cells) override;
+    void ensureHostCells(unsigned fields) noexcept override;
+    /// Plan S5: the 30 s refresh on the device.
+    bool saveStateOnDevice() override;
+    bool refreshStatisticsOnDevice(double dt, double span) override;
     /**
      * @brief Write optional telemetry and retire the marcher activation flag.
      * @note If initialized, dumps performance counters and optionally overwrites the configured
@@ -244,6 +258,31 @@ private:
     bool metal_requested_;
     std::unique_ptr<metal::SurfaceClient> metal_swe_;
     std::unique_ptr<metal::FaceClient> metal_faces_;
+    // With the Metal backend, a model inside the window path's scope (FULL_SWE, first order, one
+    // LTS tier, water only) runs each advance as one window on the Metal worker (Phase 3 P3.4);
+    // the face offload above is not used then. OPENSWMM_2D_METAL_WINDOW=1 requires the window,
+    // =0 keeps face offload. Between windows the worker keeps the GPU at its working clocks with
+    // a one-threadgroup spin (P3.11); OPENSWMM_METAL_WINDOW_KEEP_WARM=0 turns that off.
+    std::unique_ptr<metal::WindowClient> metal_window_;
+    // This solver's window scope fields (momentum, order, tiers, features), as the init sends them.
+    void fillWindowScope(metal::WindowInit& init) const;
+    void advanceWindow(double t_current, double t_target);
+    void resetWindow(bool clear_face_discharge);
+    // Surface window protocol (FaceProtocol.hpp): the init and window requests packed from this
+    // solver's state. Under OPENSWMM_2D_WINDOW_DUMP=<folder>, each advance writes them there with
+    // this solver's own result for the window, the reference the Metal window is checked against.
+    // A window request carries pin_t0 and conveyance (optional there) only with with_static; the
+    // worker keeps the last ones it received. window_static_stale_ says either changed since.
+    std::vector<char> packWindowInit() const;
+    std::vector<char> packWindowRequest(double t_current, double t_target, bool with_static) const;
+    std::vector<char> packWindowReset(bool clear_face_discharge) const;
+    void dumpWindowResult(double t_target) const;
+    bool window_static_stale_ = false;
+    std::string window_dump_dir_;
+    long window_dump_count_ = 0;
+    long window_dump_passes0_ = 0;
+    std::vector<double> window_dump_v0_;
+    std::vector<double> window_dump_dts_; ///< this window's step sizes (K = 1)
 #endif
     friend struct ExplicitKokkosSurfaceSolverTestAccess;
     kperf::Counters perf_counters_;
@@ -275,6 +314,13 @@ private:
     DView d_fmxL_, d_fmxR_, d_fmyL_, d_fmyR_;
     DView d_lpos_, d_slot_nx_, d_slot_ny_, d_bc_conv_;
     IView d_wall_ptr_, d_wall_slot_, d_frontier_;
+    /// Step control written by the cell-writing kernels and read once per macro cycle
+    /// (pollControl): [0] the lowest cell whose FULL_SWE state left the finite range (nt when
+    /// none), [1] nonzero once a wetting front reached the halo's outer ring.
+    /// [2] the CFL candidate of the next macro cycle (plan S6), reduced into the packet so the one
+    /// readback per cycle carries the range check, the breach flag and the step bound together.
+    DView d_ctrl_;
+    bool dt_candidate_pending_ = false; ///< launchDtCandidate ran since the last pollControl
     // FULL_SWE second order: limited gradients (eta and depth share d_gex_/d_gey_, depth in the
     // second half), per-vertex velocity bounds, CSR arms, slot midpoints, and the state the
     // two-stage step blends with.
@@ -327,17 +373,21 @@ private:
     std::vector<double> coupling_applied_host_; ///< drain scratch (nt)
     DView d_edge_flux_;                         ///< kMaxCellVerts·nt flat slots (published)
     IView d_active_, d_pin_t0_, d_tier_, d_face_tier_;
+    IView d_pin_cells_; ///< pin_cells_host_ on the device
+    DView d_pin_pack_;  ///< the pinned cells' host volume, head and depth (3·np, plan R6.1)
     IView d_cells_compact_, d_edges_compact_; ///< per-tier segments
     IView d_scratch_;                         ///< seed flags scratch (nt)
-    DView d_dtcell_;                          ///< per-cell CFL dt (rebuild scratch)
+    IView d_edge_scratch_;                    ///< edge compaction scratch (ne), plan S6
+    IView d_front_pack_; ///< the compact front-edge pack: 6 ints per candidate edge (plan S6)
+    IView d_front_fix_;  ///< (cell, tier) pairs the front pull-down lowered
+    std::vector<int> front_tier_host_, front_fix_host_; ///< host side of the front pull-down
+    DView d_dtcell_;                                    ///< per-cell CFL dt (rebuild scratch)
 
     // Boundary edges (non-WALL): built host-side at initialize.
     IView d_bc_cell_, d_bc_slot_, d_bc_type_;
     DView d_bc_accum_, d_bc_slope_, d_bc_head_, d_bc_flow_;
     DView d_bc_in_, d_bc_out_; ///< gross applied volumes since publication
-    std::vector<double> bc_in_host_, bc_out_host_;
     DView d_bc_requested_, d_bc_last_flow_, d_bc_last_dt_;
-    std::vector<double> bc_requested_host_, bc_last_flow_host_, bc_last_dt_host_;
     DView d_bc_q_; ///< prognostic boundary-edge discharge (m²/s, inflow-
                    ///< positive) — mirrors ExplicitInertialSolver::bc_q_
     std::vector<int> bc_cell_host_, bc_slot_host_;
@@ -371,11 +421,19 @@ private:
     int ns_ = 0;           ///< rows carried
     DView d_cmass_, d_saccL_, d_saccR_, d_rain_conc_, d_csrc_, d_runoff_;
     DView d_species_ledger_; ///< per-cell rain, coupling and infiltration mass since publication
-    DView d_species_ledger_runs_; ///< d_species_ledger_ summed over runs of cells
-    IView d_binds_;               ///< per-face dispersion limiter binds since publication
+    /// The species result packet (plan R1.2): the ledger rows summed over runs of cells, bc_gain,
+    /// bc_loss, the requested and applied boundary masses, exch_mass, exch_spill, cp_gain and the
+    /// limiter binds summed over runs of faces, in that order.
+    PinnedView species_res_host_;
+    DView d_species_res_;
+    IView d_binds_; ///< per-face dispersion limiter binds since publication
     DView d_bc_conc_, d_bc_gain_, d_bc_loss_, d_bc_req_mass_, d_bc_app_mass_;
     DView d_exch_mass_, d_exch_spill_, d_cp_gain_, d_node_conc_;
     bool has_csrc_ = false, has_runoff_ = false, has_node_conc_ = false;
+    /// Plan R1.1: the species masses and the runoff volumes stay on the device between
+    /// publications. pushSpecies uploads a whole array only after a host writer announced it
+    /// (ledgersChangedOnHost); the pinned-cell edits travel in the pinned pack.
+    bool mass_host_dirty_ = true, runoff_host_dirty_ = true;
     // What the two-stage step blends the rows and their totals with.
     DView d_rk_cmass0_, d_rk_runoff0_, d_rk_exm0_, d_rk_exs0_, d_rk_led0_;
     DView d_rk_bcg0_, d_rk_bcl0_, d_rk_bcrm0_, d_rk_bcam0_, d_rk_cpg0_;
@@ -412,7 +470,86 @@ private:
     bool front_breach_ = false;  ///< a wetting front reached the halo's outer ring
     double h_on_front_ = 0.0;    ///< activation depth the breach test uses, m
     std::vector<double> qcx_host_, qcy_host_; ///< FULL_SWE cell momentum at publication
-    std::vector<double> bc_conv_host_;        ///< per-boundary edge conveyance
+    /// The forcing arrays as last uploaded (plan S1): pushForcings uploads one only when the host
+    /// array differs from its shadow, so a window without a forcing change moves nothing.
+    std::vector<double> rain_shadow_, evap_shadow_, coup_shadow_, infil_shadow_, rx_decay_shadow_;
+    std::vector<double> rain_snow_host_, evap_snow_host_; ///< snow-adjusted rates, nt scratch
+    /// Cells pinned to tier zero (pinExternalSourceCells), ascending and unique: the outfall
+    /// cells whose host edits syncPinnedVolumes uploads as one packed list.
+    std::vector<int> pin_cells_host_;
+    std::vector<double> pin_pack_host_;
+    /// Doubles per pinned cell in the pack: volume, head, depth, then the species masses and the
+    /// runoff volume (plan R1.1).
+    int pin_stride_ = 3;
+    /// Ledger residency (plan S3). The router's cumulative arrays are mirrored on the device and
+    /// pulled on demand (ensureHost); the applied ledgers above drain into them at each fold
+    /// instead of crossing to the host. The host's share of an applied ledger (the outfall edits
+    /// at pinned cells, or the whole state arrays after ensureHost or a restore) is uploaded at
+    /// the fold and added as the host's own `state[i] += device[i]` added it.
+    LedgerBindings ledgers_;
+    DView d_infil_cum_, d_infil_since_, d_coupling_cum_, d_subcatch_recharge_;
+    DView d_infil_host_, d_coupling_host_; ///< host-written applied entries awaiting the fold (nt)
+    DView d_pin_coupling_;                 ///< the pinned cells' host coupling_applied (np)
+    IView d_subcatch_ptr_, d_subcatch_cells_; ///< the cells of each subcatchment, ascending (CSR)
+    /// Fold output: per block infiltration, storage and evaporation, then the recharge per
+    /// subcatchment.
+    DView d_fold_out_;
+    std::vector<double> fold_out_host_, pin_coupling_host_;
+    /// The state arrays hold pending applied values: the next fold uploads them whole.
+    bool host_applied_dirty_ = true;
+    bool cum_host_stale_ = false, memory_host_stale_ = false, subcatch_host_stale_ = false;
+    /// Size each mirror to its bound vector, uploading the host contents on a shape change.
+    void syncLedgerMirrors();
+    /// Host residency of the surface arrays (plan S4). After a publish the state arrays volume,
+    /// head, depth and edge_flux and the momentum copies are stale until a reader asks: ensureHost
+    /// pulls whole arrays, ensureHostCells only the registered reader cells (coupling, outfall,
+    /// boundary) and the boundary slots of edge_flux. With OPENSWMM_2D_POISON_STALE set, the
+    /// stale arrays are filled with NaN first, so a reader that forgot to ask fails loudly.
+    unsigned host_valid_ = 0;       ///< HostField bits whose whole host array is current
+    unsigned host_list_valid_ = 0;  ///< HostField bits current at the registered cells only
+    std::vector<int> router_cells_; ///< the cells the router registered
+    std::vector<int>
+        host_cells_; ///< router cells, pinned cells and boundary cells: ascending, unique
+    bool host_cells_dirty_ = true; ///< host_cells_ must be rebuilt from its three sources
+    bool poison_stale_ = false;
+    std::string reader_error_; ///< the first reader failure, raised by the next throwing entry
+    int fail_reader_at_ = 0;   ///< test hook OPENSWMM_2D_FAIL_READER: the n-th cell read throws
+    int reader_calls_ = 0;
+    IView d_host_cells_;
+    DView d_gather_; ///< gather scratch: the reader cells, or the boundary slots
+    std::vector<double> gather_host_;
+    void markHostStale(); ///< after a publish: every surface array stale (NaN under the switch)
+    /// The reader entry points are noexcept (ISurfaceSolver); a Kokkos failure inside one (an
+    /// extent mismatch, device memory, a launch) must not end the process in std::terminate. Each
+    /// public reader runs its unguarded body under a catch that records the first failure, and the
+    /// next entry that may throw raises it, so the engine ends the run with an error naming it.
+    void ensureHostUnguarded(unsigned fields);
+    void ledgersChangedOnHostUnguarded(unsigned fields);
+    void noteReaderFailure(const char* entry, const char* what) noexcept;
+    void throwPendingReaderError() const;
+    void rebuildHostCells();
+    /// The window packets (plan S7): one pinned host buffer and one device buffer each way per
+    /// window, laid out as the Metal window protocol lays out a request and a result
+    /// (FaceProtocol.hpp): the per-window arrays in table order, `count` doubles each. Request:
+    /// bc_type, bc_slope, bc_head, bc_flow, bc_conv (FULL_SWE only), node_head, node_depth,
+    /// node_volume, node_pond_area. Result: exchange, bc_in, bc_out, bc_requested, bc_last_flow,
+    /// bc_last_dt, the boundary slots' edge flux, then volume, head and depth at host_cells_.
+    PinnedView req_host_, res_host_;
+    DView d_req_, d_res_;
+    void sizeWindowPackets(); ///< size both packets to the solver's slots, nodes, points and cells
+    /// The 30 s refresh on the device (plan S5): the continuity residual, the cell velocity and
+    /// the statistics envelopes, with the span start, computed where the arrays live and pulled at
+    /// the report step (kHostStats, kHostVelocity, kHostSpanStart).
+    DView d_old_volume_, d_old_depth_, d_cont_err_, d_face_vx_, d_face_vy_;
+    DView d_stat_max_depth_, d_stat_max_velocity_, d_stat_max_cont_err_, d_stat_cum_volume_;
+    DView d_stat_max_head_, d_stat_min_head_, d_stat_depth_time_, d_stat_vx_time_, d_stat_vy_time_;
+    DView d_stat_time_max_depth_, d_stat_time_max_velocity_, d_stat_peak_vx_, d_stat_peak_vy_;
+    /// Per-slot geometry of the velocity least squares (computeFaceVelocity's reads): neighbor
+    /// cell, boundary edge index, length, face elevation, conveyance, outward normal and endpoint
+    /// elevations; per cell, the vertex count.
+    IView d_slot_nbr_, d_slot_bc_, d_cell_nv_;
+    DView d_slot_len_, d_slot_mz_, d_slot_conv_, d_slot_vnx_, d_slot_vny_, d_slot_zlo_, d_slot_zhi_;
+    void buildStatisticsArrays(const MeshData& mesh, const SurfaceStateData& state);
     double t_last_sync_ = 0.0;
     int cycles_since_rebuild_ = 1000;
     double last_dt_ = 0.0;
@@ -426,6 +563,26 @@ private:
     // ---- internals (public for nvcc extended-lambda access) ----------------
 public:
     void refreshConveyance(); ///< Upload changed face factors and refresh LI cell discharge.
+    /// Plan S3 fold kernels. The block fold sums each kLedgerBlock-cell block in cell order into
+    /// d_fold_out_ (infiltration volume, storage, evaporation) and, when consuming, adds the
+    /// pending applied ledgers into the cumulative mirrors and clears them; the subcatchment fold
+    /// adds each subcatchment's applied infiltration volume in ascending cell order first.
+    void ledgerBlockFold(bool consume, bool infiltration, int nblocks);
+    void ledgerSubcatchFold(int nblocks);
+    /// Plan S4 gather: host[k] = view(index(k)) for k < n, through d_gather_.
+    void gatherToHost(std::vector<double>& host, const DView& view, const IView& index, int n);
+    /// Fill, upload and unpack the request; with new_window, zero the window accumulators too
+    /// (false: the alignment test's manual substeps, which upload values mid-window).
+    void pushWindowRequest(bool new_window = true);
+    void pullWindowResult(); ///< pack, download and scatter the result; zero the receipts consumed
+    /// The body of ensureHostCells, run under its reader guard (see ensureHostUnguarded).
+    void ensureHostCellsUnguarded(unsigned fields);
+    /// Plan S5 kernels: the continuity residual over dt, the least-squares cell velocity (LI and
+    /// DW), the momentum velocity (FULL_SWE) and the statistics envelopes over the span.
+    void statsContinuityDev(double dt);
+    void statsVelocityDev();
+    void momentumVelocityDev();
+    void statsEnvelopesDev(double span);
     /**
      * @brief Launch reconstruction of every device cell head/depth from canonical device volume.
      * @note Uses prepared triangle geometry and selected FLAT/VFR closure. Changes only device
@@ -453,6 +610,26 @@ public:
      * positive geometry and exclusive ordered launches. No local fence.
      */
     void lazySourcesDev(double t);
+    /**
+     * @brief Upload every host volume and bring back the closure's head and depth (the whole-array
+     * resync). resyncFromVolumes always takes it; syncPinnedVolumes takes it only when no cell is
+     * pinned, since its contract limits the edit to the pinned cells.
+     */
+    void uploadAllVolumes();
+    /**
+     * @brief Read the step-control packet the cell kernels wrote since the last poll.
+     * @note One small device-to-host read per macro cycle in place of a reduction per firing.
+     * Throws the FULL_SWE finite-range error when a kernel flagged a cell; raises
+     * front_breach_ when the breach flag is set. The breach flag is cleared by the frontier
+     * kernel of the next rebuild; the bad-cell slot is never cleared, since the run ends.
+     */
+    void pollControl();
+    /// Plan S6: reduce the next macro cycle's CFL candidate into the control packet (no host wait;
+    /// pollControl applies it), compact the active cells and faces by tier with one keyed scan
+    /// each, and lower the dry front cells' tiers over the compact list of the edges that can act.
+    void launchDtCandidate();
+    void compactByTier();
+    void frontPullDown();
     /**
      * @brief Settle device receipts/sources and rebuild active halos, CFL tiers and compact
      * lists.
@@ -522,18 +699,20 @@ public:
      * @brief Upload the transport rows and their source concentrations for one advance.
      * @throws std::runtime_error Surface heat exchange or a live passive exchange is attached;
      * both need the CPU marcher.
-     * @note Uploads cell mass (the host edits it between advances: aging, reactions, washoff),
-     * rain, coupling, boundary and node concentrations and the runoff volumes, and zeroes the
-     * per-advance exchange totals. No-op for a water-only model.
+     * @note Uploads the rain, coupling, boundary and node concentrations every advance, and the
+     * cell masses and runoff volumes only after a host writer announced them (plan R1.1). No-op
+     * for a water-only model.
      */
     void pushSpecies();
     /**
-     * @brief Copy the transport rows back and fold their per-slot totals into the host ledgers.
-     * @note Cell mass, runoff volume and the per-point exchange totals are copied; rainfall,
-     * coupling and infiltration totals are summed on the device over fixed runs of cells
-     * (kSpeciesLedgerRun) and the run sums folded here in run order; boundary totals are folded
-     * in entry order. All are added to the cumulative ledgers; boundary receipts stay additive until the router drains
-     * them. No-op for a water-only model.
+     * @brief Bring the window's transport totals back in one packet and fold them into the host
+     * ledgers.
+     * @note The cell masses and runoff volumes stay on the device (plan R1.1). One kernel sums the
+     * rainfall, coupling and infiltration rows over fixed runs of cells (kSpeciesLedgerRun),
+     * copies the boundary and point totals and zeroes what it read (plan R1.2); the host folds the
+     * run sums in run order and the boundary and point totals in entry order into the cumulative
+     * ledgers. Boundary receipts stay additive until the router drains them. No-op for a
+     * water-only model.
      */
     void publishSpecies();
     /**
@@ -657,24 +836,14 @@ public:
      */
     void runMacroCycle(double dt0, int nsub);
     /**
-     * @brief Upload current held surface/boundary forcing to existing device views.
-     * @note Copies m/s rain, coupling, evaporation and infiltration; active snow substitutes
-     * liquid rain and exposed evaporation. Packs configured boundary type/slope/head m/flow m3/s
-     * by prepared slots. Host shapes must match device extents and borrowed boundary owner
-     * remain alive. Allocates temporary snow/boundary vectors; may fail after partial uploads.
-     * Does not update device water or sample project series. Requires initialized Kokkos and
-     * exclusive stable host/device access.
+     * @brief Upload the held surface forcings that changed since their last upload (plan S1).
+     * @note Compares m/s rain, coupling, evaporation and infiltration against their shadows and
+     * copies the ones that differ; active snow substitutes liquid rain and exposed evaporation.
+     * The boundary values and the node state travel in the window request (pushWindowRequest).
+     * Host shapes must match device extents. Does not update device water or sample project
+     * series. Requires initialized Kokkos and exclusive stable host/device access.
      */
     void pushForcings();
-    /**
-     * @brief Upload frozen live-junction node state for one surface window.
-     * @note No-op without borrowed nodes/device node slots. Copies native node head/depth/volume
-     * arrays to existing matching extents; optional pond area copies only for exact size match.
-     * Does not modify canonical 1D state or reset integrated exchanges. Requires stable borrowed
-     * arrays, initialized Kokkos and serialized copy/launch ordering; failures are not rolled
-     * back.
-     */
-    void pushNodeState();
     /**
      * @brief Publish device water/flux and drain applied receipts additively into host owners.
      * @param[in] t_current Finite elapsed publication interval start s.

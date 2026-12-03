@@ -60,6 +60,8 @@
 
 #include "../../core/Constants.hpp"
 #include "core/ProcessPerf.hpp"
+#include "core/RunoffProfile.hpp"
+#include "../Math2D.hpp"
 #include "SubsurfaceSolver.hpp"
 #include "../coupling/Rk2RuntimeSources.hpp"
 #include "GroundwaterDispersion.hpp"
@@ -171,7 +173,7 @@ double frontIntake(double F, double B, double Ks, double dt) noexcept {
         const double y = x / (F + B);
         const double remainder =
             y < 1e-3 ? y * y * (0.5 - y / 3.0 + y * y / 4.0 - y * y * y / 5.0 + y * y * y * y / 6.0)
-                     : y - std::log1p(y);
+                     : y - libm::log1p(y);
         return F * y + B * remainder;
     };
     double lo = 0.0, hi = target + std::sqrt(2.0 * B * target);
@@ -344,8 +346,9 @@ std::string SubsurfaceSolver::initialize(const MeshData& mesh, const InertialEdg
         return "GW_CLOCK INDEPENDENT requires first-order groundwater integration (RECONSTRUCTION_ORDER 1).";
     if (options_.gw_et == "AUTO")
         options_.gw_et = options_.per_subcatch ? "NONE" : "BOTH";
+    // GW_ET selects the demand at the column top only. Every closure's table face runs both
+    // ways under every value (2026-11-29): CAPILLARY_RISE is accepted and means NONE.
     et_boundary_ = options_.gw_et == "BOUNDARY_ET" || options_.gw_et == "BOTH";
-    et_caprise_ = options_.gw_et == "CAPILLARY_RISE" || options_.gw_et == "BOTH";
     if (options_.link_seepage == GwLinkMode::DEFAULT)
         options_.link_seepage = options_.per_subcatch ? GwLinkMode::AUTO : GwLinkMode::TWO_WAY;
     options_.wilting_suction =
@@ -564,7 +567,7 @@ void SubsurfaceSolver::refreshCellBound(int i, const MeshData& mesh, const Inert
                 continue; // no-flow face
             const double Ke = harmonic(state_.Ks[u], state_.Ks[ju]);
             const double Te = std::max({state_.hg[u], state_.hg[ju], 0.01 * zs});
-            sumT += Ke * Te * edges.xi[eu] * edges.inv_dx[eu];
+            sumT += Ke * Te * edges.xi[eu] * edges.inv_dx_normal[eu];
         }
     }
     if (u < cell_boundaries_.size())
@@ -617,14 +620,17 @@ void SubsurfaceSolver::refreshCellBound(int i, const MeshData& mesh, const Inert
         dt_u = sigma::columnDtLimit(p, &state_.theta_sigma[u], state_.m_layers, n, L, Ldot,
                                     options_.c_col);
     } else if (cl == GwClosure::CLOSED_FORM) {
-        // The closed form is a relaxation ẏ = −C·(y − y*); its stiffness
-        // is C = ∂q₀/∂hᵤ (dhᵤ/dt = … − q₀). Taken numerically so every soil
-        // law is covered by one expression rather than four differentiations.
-        const double hu = state_.hu[u];
-        const double d = std::max(1.0e-6 * std::max(hu, 1.0e-3), 1.0e-9);
-        const double C = (soil::rechargeQ0(p, L, hu + d) - soil::rechargeQ0(p, L, hu)) / d;
-        if (C > kTiny)
-            dt_u = options_.c_col / C;
+        // The closed form is a relaxation ẏ = −C·(y − y*). fireCell integrates it
+        // exactly over the firing (2026-11-27), so the column sets no step bound; the
+        // forward-Euler bound c_col/C it used to set reached ~1e-4 s for a 1 mm column
+        // at Ks 1e-2 m/s. The RK2 profile still steps the flux explicitly and keeps it.
+        if (opts_ && opts_->reconstruction_order == 2) {
+            const double hu = state_.hu[u];
+            const double d = std::max(1.0e-6 * std::max(hu, 1.0e-3), 1.0e-9);
+            const double C = (soil::rechargeQ0(p, L, hu + d) - soil::rechargeQ0(p, L, hu)) / d;
+            if (C > kTiny)
+                dt_u = options_.c_col / C;
+        }
     }
     // ENSLAVED has no unsaturated state, so no unsaturated step bound —
     // that is the whole point of the reduction.
@@ -786,6 +792,11 @@ void SubsurfaceSolver::fireGwFaceListByRatio(std::span<const int> list, double s
         threads = std::max(1, opts_->num_threads);
 #endif
     (void)threads;
+    if (threads > 1) {
+        OPENSWMM_RUNOFF_PROFILE_COUNT(gw2d_faces_parallel);
+    } else {
+        OPENSWMM_RUNOFF_PROFILE_COUNT(gw2d_faces_serial);
+    }
     static thread_local std::vector<unsigned char> tls_touched, tls_bind, tls_mobile_ok;
     static thread_local std::vector<int> tls_cells, tls_donor;
     static thread_local std::vector<double> tls_q, tls_avail_w, tls_demand_w, tls_avail_m,
@@ -885,7 +896,7 @@ void SubsurfaceSolver::fireGwFaceListByRatio(std::span<const int> list, double s
         const std::size_t don = (dH > 0.0) ? l : r;
         const double T = state_.hg[don];
         const double K = harmonic(state_.Ks[l], state_.Ks[r]);
-        double Q = K * T * E.xi[eu] * E.inv_dx[eu] * dH;
+        double Q = K * T * E.xi[eu] * E.inv_dx_normal[eu] * dH;
         const double Sy = std::max(face_yield[don], kSyFloor);
         const int nf = std::max(1, cell_nface_[don]);
         const double cap =
@@ -970,7 +981,7 @@ void SubsurfaceSolver::fireGwFaceListByRatio(std::span<const int> list, double s
                                                    gradient(int(r), s), ca, cb, B);
             if (porous_temperature) {
                 const double alpha = .5 * (tr_.alpha_L[l] + tr_.alpha_L[r]);
-                dMd = alpha * std::abs(Q) * E.inv_dx[eu] * dt * (ca - cb);
+                dMd = alpha * std::abs(Q) * E.inv_dx_normal[eu] * dt * (ca - cb);
             }
             if (dMd == 0.0)
                 continue;
@@ -1275,7 +1286,7 @@ void SubsurfaceSolver::fireGwFaceList(std::span<const int> list, double shared_d
 
         const double K = harmonic(state_.Ks[l], state_.Ks[r]);
 
-        double Q = K * T * E.xi[eu] * E.inv_dx[eu] * dH; // m³/s, + is L→R
+        double Q = K * T * E.xi[eu] * E.inv_dx_normal[eu] * dH; // m³/s, + is L→R
 
         // Positivity: no face may take more than its share of the donor's
         // drainable water in one step. The share is split across the donor's
@@ -1433,7 +1444,7 @@ void SubsurfaceSolver::fireGwFaceList(std::span<const int> list, double shared_d
                             // molecular phase heat, so only mechanical mixing
                             // rides this accepted water-temperature packet.
                             const double alpha = .5 * (tr_.alpha_L[l] + tr_.alpha_L[r]);
-                            dMd = alpha * std::abs(Q) * E.inv_dx[eu] * dt * (ca - cb);
+                            dMd = alpha * std::abs(Q) * E.inv_dx_normal[eu] * dt * (ca - cb);
                         }
                         if (dMd == 0.0)
                             continue;
@@ -2435,7 +2446,9 @@ void SubsurfaceSolver::publishCellInfiltration(int i, SurfaceStateData& surf, do
     state_.infil_capacity[u] = rate;
     state_.infil_refresh[u] = time;
     state_.infil_interval[u] = interval;
-    if (u < surf.infil_rate.size())
+    // Only the cells this aquifer covers take its rate: a cell that runs its own
+    // infiltration kernel keeps the rate the kernel refresh just published.
+    if (covers(i) && u < surf.infil_rate.size())
         surf.infil_rate[u] = rate;
 }
 
@@ -2837,7 +2850,6 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
 
     // Surface-cadence demand has already paid actual surface evaporation.
     const bool et_boundary = et_boundary_;
-    const bool et_caprise = et_caprise_;
     const double budget = options_.per_subcatch
                               ? std::max(0.0, surf.exposedEvaporation(i)) * A * dt
                               : takeClockAmount(i, GwSlot::et, state_.et_pending, u);
@@ -2875,6 +2887,20 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
         q0 = q_in - q_et;
     } else if (L0 > 0.0) {
         q0 = rawRecharge(i, p, std::max(L0, kTiny));
+        // Exact relaxation over the firing (2026-11-27). q0 is C·(hᵤ − hᵤ*) at the old
+        // state; with s = q_in − q_et the column ODE is linear in hᵤ, so its mean flux
+        // over dt is q0·φ + s·(1 − φ), φ = (1 − e^{−C dt})/(C dt). A column whose
+        // relaxation is far shorter than dt (thin and permeable) passes its intake
+        // straight through instead of forcing the step down to c_col/C. The RK2
+        // profile averages two stage fluxes itself; a flux already integrated over
+        // dt would take it to first order, so it keeps the explicit flux and its bound.
+        if (!(opts_ && opts_->reconstruction_order == 2)) {
+            const double x = soil::rechargeRate(p, L0) * dt;
+            if (x > 0.0) {
+                const double phi = x > 1.0e-6 ? -libm::expm1(-x) / x : 1.0 - 0.5 * x;
+                q0 = q0 * phi + (q_in - q_et) * (1.0 - phi);
+            }
+        }
         // G-X4 (2026-09-20): …and when the FLOOR binds, the pairing above is
         // the floored number, not the raw content. A column already at θ_s
         // just under the table (θ_s − θ_bot → 0) otherwise loses
@@ -2888,10 +2914,10 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
         // the floor does not bind (every deck that was already right).
         theta_bot = ts - Sy;
     }
-    // The capillary column and the table are one pressure-continuous system:
-    // its table face runs both ways whatever GW_ET says (see `q0_min` below).
-    if (cl != GwClosure::ENSLAVED && !et_caprise && !implicit_column && q0 < 0.0)
-        q0 = 0.0; // GW_ET NONE: no capillary rise
+    // The column and the table are one pressure-continuous system, so the table face runs
+    // both ways whatever GW_ET says (the capillary column since 2026-11-19, see `q0_min`
+    // below; the closed form since 2026-11-29). Until then GW_ET NONE and BOUNDARY_ET zeroed a
+    // negative closed-form q0, so a column left drier than rest by a rising table stayed dry.
 
     // Availability, the same idiom as every other flux here: a column may not
     // hand down more than it holds above residual, and the table may not hand
@@ -4939,7 +4965,7 @@ void SubsurfaceSolver::fireCellSpecies(int i, const CellFlux& f) {
         //     by construction and a temperature does not decay.
         const double kdec = tr_.decay.empty() ? 0.0 : tr_.decay[k];
         if (!euler && kdec > 0.0 && f.dt > 0.0 && s != tr_.age_row && s != tr_.temp_row) {
-            const double keep = std::exp(-kdec * f.dt);
+            const double keep = libm::exp(-kdec * f.dt);
             const double gone = (msat + muns) * (1.0 - keep);
             msat *= keep;
             muns *= keep;
@@ -5191,13 +5217,20 @@ bool SubsurfaceSolver::fireGwCellsParallel(const std::vector<int>& cells, double
     // reaction laws (one shared workspace). Cells with sources, boundaries or
     // paired receipts touch shared receipts and the shared gather fraction, so
     // they fire serially after the parallel part, journaled like the rest.
+    // Self-timed (OPENSWMM_PERF): the scan below runs for every batch, admitted or not.
+    perf::ProcessTimer eligibility_timer(perf::ProcessPhase::gw_sweep_eligibility);
     const int threads = opts_ ? opts_->num_threads : 1;
     const int count = static_cast<int>(cells.size());
-    if (threads < 2 || count < 512 || heat_.active() || tr_.n_layers > 0 || clock_state_ ||
-        independentClock() || lid_receipts_enabled_ ||
-        (opts_ && opts_->reconstruction_order == 2) || (reactions_ && !reactors_.empty()) ||
-        !runtime_sources_.rows.empty())
+    if (threads < 2 || count < 512) {
+        OPENSWMM_RUNOFF_PROFILE_COUNT(gw2d_cells_serial_small);
         return false;
+    }
+    if (heat_.active() || tr_.n_layers > 0 || clock_state_ || independentClock() ||
+        lid_receipts_enabled_ || (opts_ && opts_->reconstruction_order == 2) ||
+        (reactions_ && !reactors_.empty()) || !runtime_sources_.rows.empty()) {
+        OPENSWMM_RUNOFF_PROFILE_COUNT(gw2d_cells_serial_profile);
+        return false;
+    }
     std::vector<int> serial; // list positions fired by fireListedCell
     for (int k = 0; k < count; ++k) {
         const auto u = static_cast<std::size_t>(cells[static_cast<std::size_t>(k)]);
@@ -5205,11 +5238,15 @@ bool SubsurfaceSolver::fireGwCellsParallel(const std::vector<int>& cells, double
             (u < cell_boundaries_.size() && !cell_boundaries_[u].empty()))
             serial.push_back(k);
     }
-    if (count - static_cast<int>(serial.size()) < 512)
+    if (count - static_cast<int>(serial.size()) < 512) {
+        OPENSWMM_RUNOFF_PROFILE_COUNT(gw2d_cells_serial_small);
         return false;
+    }
+    OPENSWMM_RUNOFF_PROFILE_COUNT(gw2d_cells_parallel);
     std::vector<unsigned char> is_serial(static_cast<std::size_t>(count), 0);
     for (const int k : serial)
         is_serial[static_cast<std::size_t>(k)] = 1;
+    eligibility_timer.stop();
 
     // gatherNode's shared scratch: the serial sweep's first gather clears the
     // previous owner's bed slots, and every later gather clears its
@@ -5274,6 +5311,8 @@ bool SubsurfaceSolver::fireGwCellsParallel(const std::vector<int>& cells, double
         }
     }
     journal_ = nullptr;
+    // Self-timed (OPENSWMM_PERF), through the bed scratch settlement below.
+    perf::ProcessTimer replay_timer(perf::ProcessPhase::gw_journal_replay);
     // Replay in list order. The thread journals, concatenated in thread order,
     // are in list order; merge them with the serial journal position by position.
     const auto replay = [&](const LedgerJournal& j, std::size_t m) {
@@ -5310,6 +5349,7 @@ bool SubsurfaceSolver::fireGwCellsParallel(const std::vector<int>& cells, double
         for (const auto b : cell_beds_[cells[static_cast<std::size_t>(k)]])
             bed_gathered_[b] = 0.0;
     bed_gathered_cell_ = cells.back();
+    replay_timer.stop();
     // As in the serial loop, a failure leaves the firings that did complete in
     // place for the caller's enclosing transaction; report the earliest one.
     const auto first = std::min_element(error_at.begin(), error_at.end());

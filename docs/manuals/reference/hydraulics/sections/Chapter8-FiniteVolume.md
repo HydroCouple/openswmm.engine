@@ -291,7 +291,7 @@ bit-identical results.
 @ref openswmm::fv::kernels::widthOfDepth and
 @ref openswmm::fv::kernels::i1OfDepth; the inversion is
 @ref openswmm::fv::kernels::depthOfArea with the fallback
-@ref openswmm::fv::kernels::depthOfAreaBracketed, all in
+`openswmm::fv::kernels::depthOfAreaBracketed`, all in
 `src/engine/hydraulics/fv/FvKernels.hpp`. The tables are the `i1_tbl`
 and `h_tbl` members of @ref openswmm::fv::FvGeometry
 (`src/engine/hydraulics/fv/NetworkMeshData.hpp`, `kI1Samples` = 129),
@@ -562,7 +562,7 @@ therefore no longer required for it (@ref hydraulics_ref_ch10_planned
 `tpaDepthOfArea`, `tpaAreaOfDepth` and `tpaI1OfDepth` in
 `src/engine/hydraulics/fv/FvKernels.hpp`; the flag transitions, venting
 sweep and regime refresh are
-@ref openswmm::fv::ExplicitFvSolver::updateTpaFlags; the implicit-set
+`openswmm::fv::ExplicitFvSolver::updateTpaFlags`; the implicit-set
 rules are `cellPressurized` and `ghostPressurized` in
 `src/engine/hydraulics/fv/PressurizedHeadSolver.hpp`. Gates:
 `tests/unit/engine/test_fv_tpa_closure.cpp`. The dynamic wave solver
@@ -697,11 +697,11 @@ puts both decks on the same numbers. A second artifact met on the way was
 not the solver's either: with a `REPORT_STEP` shorter than the
 `ROUTING_STEP` the report grid falls behind the routing clock (one report
 per routing step) and the output interpolation extrapolated (770 m of
-head in the binary output where the solution peaked at 99.5 m). The
-interpolation weight is now bounded, so a lagging report carries a state
-the step held; the grid still lags, so a water-hammer deck should keep
-`ROUTING_STEP` at or below `REPORT_STEP` (legacy refuses the reverse
-outright, ERROR 195).
+head in the binary output where the solution peaked at 99.5 m). Such a
+deck is now refused at initialization with ERROR 195, as SWMM 5 refuses
+it; a water-hammer deck that needs fine reports sets `ROUTING_STEP` at
+or below `REPORT_STEP`, which costs the finite-volume solver nothing
+since it substeps at its own Courant limit.
 
 **E4, the V-shaped pipe.** The explicit slot (C1) is the only configuration positive at
 both stations — NSE 0.35 at 3.00 m, 0.34 at 8.52 m, the first slosh
@@ -851,7 +851,7 @@ baseline). It has no effect on the hydraulics.
 @ref openswmm::fv::kernels::physicalFlux, and the species flux is
 @ref openswmm::fv::kernels::speciesFlux, all in
 `src/engine/hydraulics/fv/FvKernels.hpp`. Faces are assembled by
-@ref openswmm::fv::ExplicitFvSolver::computeFaceFlux in
+`openswmm::fv::ExplicitFvSolver::computeFaceFlux` in
 `src/engine/hydraulics/fv/ExplicitFvSolver.cpp`.
 
 ### 8.5.4 Friction, local losses and positivity {#hydraulics_ref_ch8_friction_positivity}
@@ -969,10 +969,10 @@ property either.
 @ref openswmm::fv::kernels::localLossUpdate and
 @ref openswmm::fv::kernels::positivityScale in
 `src/engine/hydraulics/fv/FvKernels.hpp`; the force-main branch is
-@ref openswmm::fv::ExplicitFvSolver::frictionFor, which evaluates
+`openswmm::fv::ExplicitFvSolver::frictionFor`, which evaluates
 `hydkernels::fricSlopeDW` / `hydkernels::fricSlopeHW` from
 `src/engine/hydraulics/HydClosureKernels.hpp`; the outflow scan is
-@ref openswmm::fv::ExplicitFvSolver::limitPositivity.
+`openswmm::fv::ExplicitFvSolver::limitPositivity`.
 
 ### 8.5.5 Time stepping {#hydraulics_ref_ch8_time_stepping}
 
@@ -1242,7 +1242,10 @@ keeps the front positive and monotone.
 the solver skips faces whose two sides are both dry. The active set is
 seeded from every cell holding water or momentum, plus every cell whose
 boundary node stands above the conduit invert at that end (a dry pipe
-hanging off a full manhole must be evaluated), and is then grown by one
+hanging off a full manhole must be evaluated) or is fed by a lateral
+inflow or a structure (a dry junction receiving inflow rises before the
+next rebuild, and its node solve sends that water into its conduits),
+and is then grown by one
 cell per level for eight levels — the rebuild interval — so a stale
 list remains conservative for exactly the eight substeps it is held.
 Every skipped face is one the full evaluation would give an exactly
@@ -1269,7 +1272,12 @@ banks wet, the correct projection depends on a regime the input file
 does not state (level pool, normal depth, or a linear hydraulic grade
 line), and on a level conduit the average is the correct cell mean of a
 discontinuity — overriding it was measured to move a dam-break initial
-front half a cell downstream. The volume actually seeded is published
+front half a cell downstream. A conduit whose end nodes are both dry
+is seeded dry: SWMM floors the initial link depth at 10<sup>-4</sup> ft,
+which the dynamic wave carries harmlessly, but laid into the cells that
+floor is water, a film that sits at rest on a level dry bed (on the
+SWASHES Ritter dam break it read as a front 84 stations ahead of the
+analytic one). The volume actually seeded is published
 back to the link before the mass balance opens, so the run's
 initial-storage ledger matches the state the solver integrates.
 
@@ -1322,11 +1330,11 @@ front (left) and an emerged bank acting as a wall (right)*
 `kEtaDeadband` in `src/engine/hydraulics/fv/FvKernels.hpp`; the dry-bed
 signal speeds are @ref openswmm::fv::kernels::waveSpeeds and the null
 face state is produced in
-@ref openswmm::fv::ExplicitFvSolver::faceSide. Dry-cell zeroing is in
-@ref openswmm::fv::ExplicitFvSolver::updateCells and
-@ref openswmm::fv::ExplicitFvSolver::refreshDepths; compaction in
-@ref openswmm::fv::ExplicitFvSolver::rebuildActiveLists
-(`kRebuildInterval` = 8); shoreline seeding in @ref Router::initFv
+`openswmm::fv::ExplicitFvSolver::faceSide`. Dry-cell zeroing is in
+`openswmm::fv::ExplicitFvSolver::updateCells` and
+`openswmm::fv::ExplicitFvSolver::refreshDepths`; compaction in
+`openswmm::fv::ExplicitFvSolver::rebuildActiveLists`
+(`kRebuildInterval` = 8); shoreline seeding in `Router::initFv`
 (`src/engine/hydraulics/Routing.cpp`).
 
 ### 8.5.9 Data layout and the order of operations
@@ -1418,12 +1426,12 @@ copied into device memory without owning containers.
 @ref openswmm::fv::NetworkStateData
 (`src/engine/hydraulics/fv/NetworkMeshData.hpp`), built by
 `src/engine/hydraulics/fv/NetworkMeshBuilder.cpp`. The substep pipeline
-is @ref openswmm::fv::ExplicitFvSolver::takeSubstep and
+is `openswmm::fv::ExplicitFvSolver::takeSubstep` and
 @ref openswmm::fv::ExplicitFvSolver::advance; the macro cycle is
-@ref openswmm::fv::ExplicitFvSolver::runMacroCycle with
-@ref openswmm::fv::ExplicitFvSolver::fireFaces,
-@ref openswmm::fv::ExplicitFvSolver::fireCells and
-@ref openswmm::fv::ExplicitFvSolver::fireNodes, all in
+`openswmm::fv::ExplicitFvSolver::runMacroCycle` with
+`openswmm::fv::ExplicitFvSolver::fireFaces`,
+`openswmm::fv::ExplicitFvSolver::fireCells` and
+`openswmm::fv::ExplicitFvSolver::fireNodes`, all in
 `src/engine/hydraulics/fv/ExplicitFvSolver.cpp`. The kernel bodies live
 in `src/engine/hydraulics/fv/FvKernels.hpp` behind the
 `OPENSWMM_KERNEL_FN` marker.
@@ -1448,7 +1456,7 @@ connectivity — there is no user option:
 |---|---|---|---|
 | **Pass-through** | a *clean* junction of degree 2 with nothing injected at it | none | not a state at all: the two end cells present their centred states directly to each other |
 | **Solved algebraic** | every other storage-less junction with at least one conduit face and no pump, orifice, weir or outlet | none | root of the instantaneous flux balance (8-31) |
-| **Bucket** | storage units, junctions with no conduit face (a pump-only wet well), junctions at either end of a pump, orifice, weir or outlet, and junctions demoted by ponding | \f$A_{s}\f$ or a curve | integrated volume ledger, §8.6.5 step 5 |
+| **Bucket** | storage units, junctions with no conduit face (a pump-only wet well), junctions at either end of a pump, orifice, weir or outlet, a street inlet's street and capture nodes, and junctions demoted by ponding | \f$A_{s}\f$ or a curve | integrated volume ledger, §8.6.5 step 5 |
 
 *Clean* means every incident face is a plain conduit face — no culvert
 inlet, no flap gate. A culvert or gate law is head- and
@@ -1555,6 +1563,19 @@ this, because a manhole pour carries no directed momentum: the inflow is
 diverted into the two incident cells, half each, as a zero-momentum area
 source. A structure flow or an unbled carry does revoke it, since both
 need a head the fluxes can respond to.
+
+Pressurization alone does not. Between two cells of one section the
+splice carries the pipe's friction gradient straight across the
+junction, where a solved head costs about 0.2 \f$v^{2}/2g\f$ at each one:
+on a filled 1 m pipe of 25 conduits at 2.5 m/s that was 1.34 m of extra
+head over 400 m. The splice has no rim, though, and above the crown its
+cells store only the Preissmann slot, so the water an overloaded pipe
+cannot pass would stand as head instead of flooding. A pressurized
+junction therefore takes the solved path, flooding or ponding at its rim
+as the dynamic wave solver's junction does, once a cell beside it stands
+at the rim, or at once where its two conduits differ in section. In
+practice it keeps that path, since a solved node banks a small residual
+carry every substep.
 
 Where the two conduits of such a junction differ in section, the splice
 poses its one Riemann problem in a section-averaged geometry, and the
@@ -1672,6 +1693,27 @@ stage keeps the value the cycle opened with, because it bounds faces
 whose booked flux has to describe one forcing. A bucket donor pays out
 only the water it holds, and the link reports the water actually moved.
 
+Street inlets (Chapter 7, §7.6) exchange water between a street node and
+a capture node by the same rules as under dynamic wave. A capture node
+has no rim under finite-volume routing either: it neither floods nor
+ponds, and once its head reaches the street the inlet passes water by
+the head difference between the two nodes, back onto the street when
+the sewer is higher (§7.6.6). That exchange is a held source of the
+same kind as a structure discharge, so both nodes keep the bucket
+ledger, and it is limited to the volume that brings the two heads level
+(§7.6.6), with each node's storage taken as its own area plus half the
+top width times length of each incident end cell. Under `SUBSTEP`
+coupling a submerged inlet's exchange is re-solved with the outfall
+stage, against the heads the solver has reached, and the new value
+holds for the rest of the routing step. On the street of the original
+report the upper sewer node then peaks at 5.34 ft, where the
+reporter's model of the same openings as side orifices peaks at
+5.10 ft under finite-volume routing. The exchange runs through the two
+nodes' lateral flows, which no face flux shows, so the quality transport
+that mixes over the water the solver accepted takes it as a transfer from
+the street node to the capture node (or back, for backflow), carrying the
+donor's mixture.
+
 Control *rules* are not re-evaluated at substep cadence; they run on the
 engine's own rule step, which is tuned for routing-step cadence. Only
 the head-dependent discharge of the structures those rules set is
@@ -1724,7 +1766,7 @@ describe the same run. Conduits capped at any point in a routing step
 are flagged in the report's inlet-control column.
 
 **Implementation.**
-@ref openswmm::fv::ExplicitFvSolver::computeFaceFlux applies the cap
+`openswmm::fv::ExplicitFvSolver::computeFaceFlux` applies the cap
 through `hydkernels::culvertInflow`
 (`src/engine/hydraulics/HydClosureKernels.hpp`); the resolved curve is
 the `culvert_curve` member of @ref openswmm::fv::FvGeometry, filled by
@@ -1819,17 +1861,17 @@ switch that produced those numbers is retired; asking for it warns and
 is ignored).
 
 **Implementation.**
-@ref openswmm::fv::ExplicitFvSolver::relaxNodeFluxes and
-@ref openswmm::fv::ExplicitFvSolver::relaxOneNode implement step 2;
-@ref openswmm::fv::ExplicitFvSolver::updateNodes and
-@ref openswmm::fv::ExplicitFvSolver::fireNodes carry the ledger on the
+`openswmm::fv::ExplicitFvSolver::relaxNodeFluxes` and
+`openswmm::fv::ExplicitFvSolver::relaxOneNode` implement step 2;
+`openswmm::fv::ExplicitFvSolver::updateNodes` and
+`openswmm::fv::ExplicitFvSolver::fireNodes` carry the ledger on the
 global and tiered paths;
-@ref openswmm::fv::ExplicitFvSolver::applyNodeCapacity implements
+`openswmm::fv::ExplicitFvSolver::applyNodeCapacity` implements
 step 6; the storage relation is
 @ref openswmm::fv::ExplicitFvSolver::nodeVolumeFromDepth and
-@ref openswmm::fv::ExplicitFvSolver::nodeDepthFromVolume with the
-slope @ref openswmm::fv::ExplicitFvSolver::nodeStorageSlope; the bound
-(8-32) is @ref openswmm::fv::ExplicitFvSolver::nodeStableDt. Options
+`openswmm::fv::ExplicitFvSolver::nodeDepthFromVolume` with the
+slope `openswmm::fv::ExplicitFvSolver::nodeStorageSlope`; the bound
+(8-32) is `openswmm::fv::ExplicitFvSolver::nodeStableDt`. Options
 are declared in `src/engine/hydraulics/fv/FvOptions.hpp`.
 
 ## 8.7 Reporting
@@ -2002,6 +2044,7 @@ file.
 | `FV_COMPACTION` | `YES` | Skip dry, inactive parts of the network. Results-transparent. |
 | `FV_LTS` | `YES` | Local time stepping (§8.5.6). `NO` forces one global substep size. |
 | `FV_LTS_MAX_TIERS` | 6 | Cap on the tier spread; 6 allows 64×. |
+| `FV_LTS_CROWN_TIER` | `YES` | `YES` or `NO`; read only under `FV_LTS`. A closed (not TPA-flagged) cell that crosses up into the slot steps at the base step \f$\Delta t_0\f$ for the next 8 re-tiers of local time stepping (§8.5.6). Each crossing overshoots the slot in proportion to the cell's step, and its free-surface tier would give it several times the base step; the cell that has just crossed is the one that rings across its crown. `NO` keeps the free-surface tier. A run in which no cell crosses up is bit-identical either way. |
 | `FV_CFL_CENSUS_INTERVAL` | 1 | Substeps between full Courant censuses. 1 recomputes every substep. |
 | `FV_BACKEND` | `AUTO` | `CPU`, `AUTO`, `OMP`, `CUDA`, `HIP` or `SYCL`. `CPU` and `AUTO` run the built-in solver; the others run the substep loop on a Kokkos plugin (§8.9.1). |
 | `FV_MIN_PARALLEL_CELLS` | 20000 | Reserved. `AUTO` does not select a plugin at any mesh size. |

@@ -140,6 +140,46 @@ public:
     void pinExternalSourceCells(const std::vector<int>& cells) override {
         owner_->invoke([&] { solver_->pinExternalSourceCells(cells); });
     }
+    /// Plan S3: the ledger residency entry points, forwarded on the controlling thread. The two
+    /// noexcept ones report a failed dispatch instead of propagating it.
+    void bindLedgers(const LedgerBindings& bindings) override {
+        owner_->invoke([&] { solver_->bindLedgers(bindings); });
+    }
+    bool foldLedgers(const LedgerFold& fold) override {
+        return owner_->invoke([&] { return solver_->foldLedgers(fold); });
+    }
+    void ensureHost(unsigned fields) noexcept override {
+        try {
+            owner_->invoke([&] { solver_->ensureHost(fields); });
+        } catch (...) {
+            std::fprintf(stderr, "[openswmm 2D] plugin ledger read failed\n");
+        }
+    }
+    void ledgersChangedOnHost(unsigned fields) noexcept override {
+        try {
+            owner_->invoke([&] { solver_->ledgersChangedOnHost(fields); });
+        } catch (...) {
+            std::fprintf(stderr, "[openswmm 2D] plugin ledger update failed\n");
+        }
+    }
+    /// Plan S4: the reader cells and the sparse pull, forwarded like the ledger entry points.
+    void registerHostCells(const std::vector<int>& cells) override {
+        owner_->invoke([&] { solver_->registerHostCells(cells); });
+    }
+    void ensureHostCells(unsigned fields) noexcept override {
+        try {
+            owner_->invoke([&] { solver_->ensureHostCells(fields); });
+        } catch (...) {
+            std::fprintf(stderr, "[openswmm 2D] plugin cell read failed\n");
+        }
+    }
+    /// Plan S5: the 30 s refresh on the device, forwarded like the rest.
+    bool saveStateOnDevice() override {
+        return owner_->invoke([&] { return solver_->saveStateOnDevice(); });
+    }
+    bool refreshStatisticsOnDevice(double dt, double span) override {
+        return owner_->invoke([&] { return solver_->refreshStatisticsOnDevice(dt, span); });
+    }
     /**
      * @brief Release plugin backend resources on the execution-owner thread.
      * @post Synchronously finalizes plugin resources on the owner thread, then refreshes cached

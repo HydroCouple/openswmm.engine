@@ -61,6 +61,20 @@ namespace openswmm::input {
 void resolve_cross_references(SimulationContext& ctx);
 
 /**
+ * @brief Seed each DYNWAVE virtual junction's initial head from the surface interpolated
+ *        between the nearest non-virtual nodes along its chain of conduits.
+ *
+ * Distance-weighted linear interpolation; requires at least one wet endpoint and leaves a
+ * virtual junction dry when the interpolated surface sits below its invert. Writes init_depth,
+ * depth, old_depth and head. Decks without virtual junctions, and FV models, are untouched.
+ * Called at post-parse and again from SWMMEngine::initialize after the outfall stages are set,
+ * so a chain ending at an outfall is seeded to its stage, not its invert (#227).
+ *
+ * @param[in,out] ctx Fully parsed simulation context with node depths and heads populated.
+ */
+void seed_virtual_junction_heads(SimulationContext& ctx);
+
+/**
  * @brief (Re)load every FILE-source rain gage's data from disk.
  *
  * @details Runs as part of resolve_cross_references() during open(). Exposed

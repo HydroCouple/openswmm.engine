@@ -27,6 +27,7 @@ inline thread_local char error[512]{};
  * @tparam Initialize Callable type invocable with no arguments.
  * @param[in] initialize Borrowed/copied synchronous initialization callable; not retained. May
  * throw to refuse construction.
+ * @param[in] metal True builds the Metal-backed marcher, false the default Kokkos one.
  * @return Owned ISurfaceSolver pointer as void*, or NULL on any exception, with bounded text
  * copied to the calling thread's error buffer.
  * @note Clears the previous diagnostic first. Requires the plugin's controlling thread;
@@ -50,6 +51,7 @@ template <class Initialize> void* make(Initialize initialize, bool metal = false
  * @brief Create the 1D network substep marcher after the backend runtime is initialized.
  *
  * @param[in] initialize Callable that initializes the backend's Kokkos runtime; may throw.
+ * @param[in] metal True builds the Metal-backed network marcher, false the default Kokkos one.
  * @return Owning openswmm::fv::IFvDeviceMarcher* as void*, or nullptr with `error` set.
  */
 template <class Initialize>

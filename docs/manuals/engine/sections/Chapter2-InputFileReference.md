@@ -85,7 +85,7 @@ The input file for command line SWMM has the same format as the project file use
 
 
 
-Section keywords can appear in mixed lower and upper case. The sections can appear in any arbitrary order in the input file, and not all sections must be present. Each section can contain one or more lines of data. Blank lines may appear anywhere in the file. A semicolon (;) can be used to indicate that what follows on the line is a comment, not data. Data items can appear in any column of a line. Observe how in Figure D-1 these features were used to create a tabular appearance for the data, complete with column headings.
+Section keywords can appear in mixed lower and upper case. A section header or a keyword is read as SWMM 5 reads it: a word that begins with the keyword is that keyword, so `[CURVE]` is `[CURVES]`, `FIXED_STAGE` is FIXED and `END_DATEZ` is END_DATE. A word that begins with none of the keywords allowed in its place is ERROR 205. Keywords this engine adds to SWMM 5 are matched as written. SWMM 5 compares a few keywords as whole words, and so does this engine: NONE and ALL in [REPORT], YES and NO after DRY_ONLY, FILE in [TIMESERIES] and after WINDSPEED, HEAD after an outlet's rating type, and the relational operators in [CONTROLS]. The sections can appear in any arbitrary order in the input file, and not all sections must be present. Each section can contain one or more lines of data. Blank lines may appear anywhere in the file. A semicolon (;) can be used to indicate that what follows on the line is a comment, not data. Data items can appear in any column of a line. Observe how in Figure D-1 these features were used to create a tabular appearance for the data, complete with column headings.
 
 An option is available in the [OPTIONS] section to choose flow units from among cubic feet per second (CFS), gallons per minute (GPM), million gallons per day (MGD), cubic meters per second (CMS), liters per second, (LPS), or million liters per day (MLD). If cubic feet or gallons are chosen for flow units, then US units must be used for all other quantities. If cubic meters or liters are chosen, then metric units must be used for all other quantities. Exceptions are pollutant concentration and Manning’s roughness coefficient (n) which are always expressed in metric units. The default flow units are CFS. @ref manual_reference_tables provides a complete listing of measurement units.
 
@@ -112,7 +112,7 @@ Keyword  Value
 
 Parameters:
 
-Every keyword below is matched case-insensitively by the parser (`OptionsHandler.cpp`, `handle_options()`); only the first value token after the keyword is read. A keyword the parser does not recognise is not an error: it is stored upper-cased in the extension-options map (`SimulationOptions::ext_options`), a non-fatal "Unknown option keyword" warning is written to the report file, and the value stays available to plugins through `swmm_options_get_ext()`. An unrecognised value of FLOW_UNITS, INFILTRATION, FLOW_ROUTING, QUALITY_SOLVER, OUTFALL_BACKFLOW_QUALITY or DISPERSION is stored the same way but without a warning; an unrecognised value of any other enumerated keyword is silently ignored and the default stands. Boolean spellings differ by key: the IGNORE_* keys, ALLOW_PONDING, SKIP_STEADY_STATE and WRITE_ABSOLUTE_PATHS take YES, TRUE or 1 as true and anything else as false; FV_COMPACTION, FV_LTS and FV_NODE_FEEDBACK_DT take NO, FALSE, 0 or OFF as false and anything else as true; the remaining switches list their accepted spellings in the Values column.
+Every keyword below is matched case-insensitively by the parser (`OptionsHandler.cpp`, `handle_options()`); only the first value token after the keyword is read. A keyword that begins with a SWMM 5 option keyword is that option, as in SWMM 5 (`ROUTING_STEPZ` is ROUTING_STEP). Any other keyword the parser does not recognize is not an error: it is stored upper-cased in the extension-options map (`SimulationOptions::ext_options`), a non-fatal "Unknown option keyword" warning is written to the report file, and the value stays available to plugins through `swmm_options_get_ext()`. An unrecognized value of FLOW_UNITS, INFILTRATION, FLOW_ROUTING, QUALITY_SOLVER, OUTFALL_BACKFLOW_QUALITY or DISPERSION is stored the same way but without a warning; an unrecognized value of any other enumerated keyword is silently ignored and the default stands. Boolean spellings differ by key: the IGNORE_* keys, ALLOW_PONDING, SKIP_STEADY_STATE and WRITE_ABSOLUTE_PATHS take YES, TRUE or 1 as true and anything else as false; FV_COMPACTION, FV_LTS and FV_NODE_FEEDBACK_DT take NO, FALSE, 0 or OFF as false and anything else as true; the remaining switches list their accepted spellings in the Values column.
 
 Three sections carry a keyword spelled `DISPERSION`, and they mean different things. In `[OPTIONS]`, `DISPERSION RWPT` or `OFF` is the switch for random-walk particle dispersion under `QUALITY_SOLVER LAGRANGIAN` (quality §7.4.1); it takes no coefficient and warns under any other quality solver. In `[TRANSPORT_OPTIONS]`, `DISPERSION OFF`, `FISCHER` or a number sets the longitudinal dispersion coefficient of the Eulerian ARD engine, in project length squared per second (quality §7.3.3). In `[2D_OPTIONS]`, `DISPERSION` is the isotropic species dispersion coefficient of the 2D surface in m²/s, default 0, with negative values refused. (A fourth, `[GW_TRANSPORT_OPTIONS] DISPERSION YES` or `NO`, is a switch of the groundwater-transport sections, which are authored but inert.) The table below documents only the `[OPTIONS]` key.
 
@@ -122,6 +122,7 @@ Three sections carry a keyword spelled `DISPERSION`, and they mean different thi
 |---|---|---|---|
 | FLOW_UNITS | CFS / GPM / MGD / CMS / LPS / MLD | CFS | Selects the flow unit; a US unit puts every other quantity in US customary units, a metric unit in SI. Concentrations and Manning's n stay metric. |
 | INFILTRATION | HORTON / MOD_HORTON / MODIFIED_HORTON / GREEN_AMPT / MOD_GREEN_AMPT / MODIFIED_GREEN_AMPT / CURVE_NUMBER | HORTON | Selects the subcatchment infiltration model. MOD_HORTON and MOD_GREEN_AMPT are this engine's aliases of the legacy MODIFIED_* spellings. |
+| RUNOFF_ODE_SOLVER | LEGACY / EXACT | LEGACY | Integrator for the subarea ponded-depth equation (hydrology §3.4). LEGACY is SWMM 5's adaptive Cash-Karp RK45 at tolerance 1e-4 and reproduces it bit for bit. EXACT evaluates the equation's exact solution from tabulated universal curves: no step control, error near 1e-10 relative, about a fifth of LEGACY's cost per solve; its results differ from LEGACY by LEGACY's own solver error (about 1e-4 relative in depth and runoff). Not written to SWMM 5.x profile files. |
 | FLOW_ROUTING | STEADY / NF / KINWAVE / XKINWAVE / KW / EKW / KINEMATIC_WAVE / DYNWAVE / DW / DYNAMIC_WAVE / FV / FINITE_VOLUME / NONE / NO_ROUTING | DYNWAVE | Selects the conveyance routing method; FV is the explicit finite-volume solver (hydraulics Chapter 8). Legacy spellings match as prefixes (STEADYFLOW is STEADY); NONE and NO_ROUTING set IGNORE_ROUTING. |
 | LINK_OFFSETS | DEPTH / ELEVATION | DEPTH | Sets whether link offsets are distances above the node invert (DEPTH) or absolute elevations (ELEVATION). |
 | ALLOW_PONDING | YES / NO | NO | Lets excess water pond atop nodes and re-enter as conditions permit; a node also needs a non-zero Ponded Area for ponding to occur. |
@@ -162,7 +163,7 @@ Three sections carry a keyword spelled `DISPERSION`, and they mean different thi
 
 | Keyword | Values | Default | Description |
 |---|---|---|---|
-| REPORT_STEP | HH:MM:SS | 00:15:00 | Interval at which computed results are written to the binary output file. |
+| REPORT_STEP | HH:MM:SS | 00:15:00 | Interval at which computed results are written to the binary output file. After it is clamped to the run's duration it must not be shorter than ROUTING_STEP as written (ERROR 195, as in SWMM 5). |
 | REPORT_SIGNED_HEADS | YES / TRUE / ON / 1 / NO | NO | Writes the true signed piezometric head to the output HEAD field, needed to see sub-atmospheric TPA heads; NO keeps legacy bit-parity. DEPTH stays floored either way. |
 
 #### Dynamic wave solver
@@ -215,6 +216,7 @@ These keys are read only under FLOW_ROUTING FV; under any other routing model th
 | FV_COMPACTION | YES / NO / FALSE / 0 / OFF | YES | Skips dry, inactive parts of the network; results-transparent by contract. Hydraulics §8.5.9. |
 | FV_LTS | YES / NO / FALSE / 0 / OFF | YES | Local time stepping: stiff cells substep at their own power-of-two tier; NO forces one global substep. Hydraulics §8.5.6. |
 | FV_LTS_MAX_TIERS | number | 6 | Cap on the local-time-stepping tier spread; 6 allows a 64-fold spread, and the hard ceiling is 8. Hydraulics §8.5.6. |
+| FV_LTS_CROWN_TIER | YES / NO | YES | Read only when FV_LTS is on. A closed pipe cell that crosses up into its Preissmann slot steps at the network's base step for the next 8 re-tiers, so its repeated crossings overshoot no more than they would under global stepping; NO keeps the coarser tier of its free-surface speed. A model whose cells never cross their crowns is unaffected. Hydraulics §8.9. |
 | FV_NODE_FEEDBACK_DT | YES / NO / FALSE / 0 / OFF | NO | Bounds the explicit step by the algebraic-junction feedback limit at pressurised junctions; removes oscillation at 10 to 14 times the wall cost. Hydraulics §8.6.1. |
 | FV_CFL_CENSUS_INTERVAL | number | 1 | Substeps between full Courant censuses; 1 recomputes every substep. Hydraulics §8.5.5. |
 | FV_BACKEND | CPU / AUTO / OMP / CUDA / HIP / SYCL | AUTO | Where the substep loop runs. CPU and AUTO use the built-in solver. OMP, CUDA, HIP and SYCL name a Kokkos plugin: the loop then steps globally with every cell active and holds structure and boundary flows over the routing step, whatever FV_LTS, FV_COMPACTION and FV_STRUCTURE_COUPLING say. A model outside the plugin's scope, or a plugin or device that is absent, runs on the CPU solver with a notice. The OPENSWMM_FV_BACKEND environment variable overrides the key. Hydraulics §8.9.1. |
@@ -284,10 +286,10 @@ CONTINUITY        YES / NO
 FLOWSTATS        YES / NO
 CONTROLS            YES / NO
 LINK_STEPS        YES / NO
+STATS_COUNT      ALL / n
 SUBCATCHMENTS    ALL / NONE / &lt;list of subcatchment names&gt;
 NODES                ALL / NONE / &lt;list of node names&gt;
 LINKS                ALL / NONE / &lt;list of link names&gt;
-LID                Name  Subcatch  Fname
 
 Remarks:
 Setting DISABLED to YES disables all reporting (except for error and warning messages) regardless of what other reporting options are chosen.  The default is NO.
@@ -296,11 +298,12 @@ CONTINUITY specifies if continuity checks should be reported or not. The default
 FLOWSTATS specifies whether summary flow statistics should be reported or not. The default is YES.
 CONTROLS specifies whether all control actions taken during a simulation should be listed or not. The default is NO.
 LINK_STEPS (OpenSWMM extension) adds a Conduit Time Step Summary table: for each reported conduit, the minimum, time-weighted average and maximum local time step, the percent of time spent in each of five step ranges below the routing step ((RS/2, RS], (RS/4, RS/2], ..., up to RS/16), and the percent of routing steps in which both end nodes converged. Under DYNWAVE the step is the CFL step each conduit allows (Courant factor applied, capped at the routing step); all conduits still advance at the global step, and dry conduits are not sampled. Under FV it is the local time step each conduit actually took (its finest cell under local time stepping, otherwise the global substep), and the convergence column is blank because the scheme is explicit. Other routing methods print "Not available". The default is NO; the key is not written when exporting to SWMM 5.
+STATS_COUNT (OpenSWMM extension, in openswmm-legacy and OpenSWMM 6.0) caps how many elements each of the four routing accuracy lists names (Highest Continuity Errors, Time-Step Critical Elements, Highest Flow Instability Indexes and Most Frequent Nonconverging Nodes). The default, ALL, lists every element whose value passes SWMM 5's threshold; a whole number n of 1 or more lists the n largest, and 5 reproduces SWMM 5's lists. Any other value is ERROR 211. EPA SWMM 5 does not know the line, and a file written for it omits the line.
 SUBCATCHMENTS gives a list of subcatchments whose results are to be reported. The default is NONE.
 NODES gives a list of nodes whose results are to be reported. The default is NONE.
 LINKS gives a list of links whose results are to be reported. The default is NONE.
-LID specifies that the LID control Name in subcatchment Subcatch should have a detailed performance report for it written to file Fname.
-The SUBCATCHMENTS, NODES, LINKS, and LID lines can be repeated multiple times. 
+The SUBCATCHMENTS, NODES and LINKS lines can be repeated multiple times.
+A key that begins with one of these keys is that key (`NODESZ` is NODES), and any other key is ERROR 205, as in SWMM 5. The SWMM 5.0 line `LID Name Subcatch Fname` is such a key: EPA SWMM 5.2 and this engine refuse it, and a LID unit's report file is named in [LID_USAGE]. A name in the lists that is not an object of the model is WARNING 109 and is ignored, where SWMM 5 stops with ERROR 209.
 ### Section: [FILES] {#engine_manual_sect_FILES}
 
 Purpose:
@@ -322,7 +325,7 @@ LEGACY / NATIVE  (OpenSWMM extension) is the optional file format of a saved Hot
 
 Remarks:
 Refer to @ref engine_manual_ch3_files for a description of interface files. Rainfall, Runoff, and RDII files can either be used or saved in a run, but not both. A run can both use and save a Hot Start file (with different names).
-A LEGACY save is refused when age, heat, LID-layer scalars, UEB snow, an active 2D surface or runtime coupling would be lost. Record-format NATIVE saves cannot preserve heat, conventional LID-layer scalars or ARD/LAGRANGIAN transport inventories; those combinations require a qualified full engine checkpoint. CLI SAVE HOTSTART requests using ARD/LAGRANGIAN transport currently fail explicitly. Thermal CLI saves also fail if a full checkpoint cannot be prepared. An unsupported save never replaces an existing restart file.
+A LEGACY save is refused when age, heat, LID-layer scalars, UEB snow, an active 2D surface or runtime coupling would be lost. With an active 2D surface a row without a keyword is written in the native format, which also holds the water on the 2D surface (volumes, heads, depths, face fluxes, the infiltration state and the species masses), so a run that uses the file resumes the surface; an explicit LEGACY row is refused when the run starts, since the SWMM 5 file cannot hold the surface. The FULL_SWE momentum is not held: a continuation of a FULL_SWE run starts its momentum at rest. Record-format NATIVE saves cannot preserve heat, conventional LID-layer scalars or ARD/LAGRANGIAN transport inventories; those combinations require a qualified full engine checkpoint. CLI SAVE HOTSTART requests using ARD/LAGRANGIAN transport currently fail explicitly. Thermal CLI saves also fail if a full checkpoint cannot be prepared. An unsupported save never replaces an existing restart file.
 
 A Hot Start file that cannot be written, for example because its folder does not exist, stops the run with an error that names the file; the run does not finish with a warning. An existing file that is not a Hot Start file, such as a GeoPackage or an HDF5 file, is never overwritten: the save is refused and the file is left unchanged. To keep restart states in such a file, use the [RESTART] section — see @ref engine_manual_sect_RESTART.
 
@@ -433,7 +436,7 @@ Use only one of the above formats (CONSTANT, MONTHLY, TIMESERIES, TEMPERATURE, o
 TEMPERATURE indicates that evaporation rates will be computed from the daily air temperatures contained in an external climate file whose name is provided in the [TEMPERATURE] section. This method also uses the site’s latitude, which can also be specified in the [TEMPERATURE] section.
 FILE indicates that evaporation data will be read directly from the same external climate file used for air     temperatures as specified in the [TEMPERATURE] section. Supplying monthly pan coefficients for these data is optional.
 RECOVERY identifies an optional monthly time pattern of multipliers used to modify infiltration recovery rates during dry periods. For example, if the normal infiltration recovery rate was 1% during a specific time period and a pattern factor of 0.8 applied to this period, then the actual recovery rate would be 0.8%.
-DRY_ONLY determines if evaporation only occurs during periods with no precipitation. The default is NO.
+DRY_ONLY determines if evaporation only occurs during periods with no precipitation. The default is NO. As in SWMM 5, the value is compared as a whole word: any word other than YES or NO is ERROR 205.
 The evaporation rates provided in this section are potential rates. The actual amount of water evaporated will depend on the amount available as a simulation progresses.
  
 ### Section: [TEMPERATURE] {#engine_manual_sect_TEMPERATURE}
@@ -472,6 +475,7 @@ Remarks:
 Use the TIMESERIES line to read air temperature from a time series or the FILE line to read it from an external Climate file. Climate files are discussed in @ref engine_manual_ch3_files. If neither format is used, then air temperature remains constant at 70 degrees F.
 Enclose the Climate file name in double quotes if it contains spaces and include its full path if it resides in a different directory than the SWMM input file.
 Temperatures supplied from NOAA's latest Climate Data Online GHCN files should have their units (C or F) specified. Older versions of these files listed temperatures in tenths of a degree C (C10). An asterisk can be entered for the Start date if it defaults to the beginning of the file.
+A Climate file's daily maximum and minimum become the temperature at each time step as the Hydrology Reference describes: the minimum occurs at sunrise and the maximum three hours before sunset, and between each pair of consecutive extremes, from the previous day's maximum to the current minimum, from the minimum to the maximum, and from the maximum to the next day's minimum at its sunrise, the temperature follows a half-cosine, so it is continuous across midnight and always lies between the two extremes it joins. The next day's minimum is read one day ahead in the Climate file; on the last day of the file the night ends at that day's own minimum. (EPA SWMM 5 ends each night at the current day's minimum and restarts at midnight from the next day's, a step whenever consecutive minima differ.) Temperatures taken from a time series are used as given.
 Wind speed can be specified either by monthly average values or by the same Climate file used for air temperature. If neither option appears, then wind speed is assumed to be 0.
 Separate Areal Depletion Curves (ADC) can be defined for impervious and pervious subareas. The ADC parameters will default to 1.0 (meaning no depletion) if no data are supplied for a particular type of subarea.
 
@@ -1360,6 +1364,7 @@ Provides cross-section geometric data for conduit and regulator links of the dra
 
 Formats:
 Link    Shape            Geom1 Geom2 Geom3 Geom4 (Barrels Culvert)
+Link    CUSTOM          Geom1 Curve Geom3 Geom4 (Barrels Culvert)
 Link    IRREGULAR    Tsect
 Link    STREET          Street
 Link    POLYGON       Scale Open 0 0 Barrels Bcurve
@@ -1415,7 +1420,7 @@ POLYGON    Scale7    Open/Closed Flag7    -    -
 5Size code of a standard arch pipe as listed in Appendix A13. Leave blank (or 0) if the pipe has custom dimensions).
 6Set to zero to use a standard modified baskethandle shape whose top radius is half the base width.
 7Full height is not entered for a POLYGON shape — it is computed from the referenced Boundary Curve, scaled by Geom1.
-The CUSTOM shape is a closed conduit whose width versus height is described by a user-supplied Shape Curve.
+The CUSTOM shape is a closed conduit whose width versus height is described by a user-supplied Shape Curve. Geom3 and Geom4 are not used by the shape but must still be present (enter 0) so that Barrels and Culvert fall in their columns: a row such as `C1 CUSTOM 10 MyCurve 2` stops the run with ERROR 203 (too few items), in this engine and in SWMM 5 alike. The SWMM 5.2 User's Manual shows the shorter form `Link CUSTOM Geom1 Curve (Barrels)`, which neither engine reads.
 The POLYGON shape describes a cross-section as an exact boundary of straight segments and circular arcs, given by an XPOLYGON curve in the [CURVES] section (see the example below). Unlike CUSTOM, a POLYGON boundary need not be symmetrical and may be either open or closed. Because the boundary is exact rather than a normalized table, a bench or shelf reproduces its top-width discontinuity exactly rather than smoothing it through interpolation. A boundary whose segments or arcs cross themselves is rejected with an error rather than accepted and silently mis-evaluated.
 An IRREGULAR cross-section is used to model an open channel whose geometry is described by a Transect object.
 A STREET cross-section is used to model street conduits and inlet flow capture (see the [INLETS] and [INLETS_USAGE] sections).
@@ -1475,7 +1480,7 @@ Tcrown     distance from street’s curb to its crown (ft or m)
 Hcurb     curb height (ft or m)
 Sx     street cross slope (%)
 nRoad     Manning’s roughness coefficient (n) of the road surface
-a     gutter depression height (in or mm) (default = 0)
+a     gutter depression height (ft or m) (default = 0)
 W     depressed gutter width (ft or m) (default = 0)
 Sides     1 for single sided street or 2 for two-sided street (default = 2)
 Tback     street backing width (ft or m) (default = 0)
@@ -1553,7 +1558,7 @@ Node     name of the sewer node receiving flow captured by the inlet.
 Number     number of replicate inlets placed on each side of the street.
 %Clogged     degree to which inlet capacity is reduced due to clogging (%).
 Qmax     maximum flow that the inlet can capture (flow units).
-aLocal     height of local gutter depression (in or mm).
+aLocal     height of local gutter depression (ft or m).
 wLocal     width of local gutter depression (ft or m).
 Placement     AUTOMATIC, ON_GRADE, or ON_SAG.
 
@@ -1622,11 +1627,11 @@ Purpose:
 Identifies the pollutants being analyzed.
 
 Format:
-Name Units Crain Cgw Cii Kd (Sflag CoPoll CoFract Cdwf Cinit)
+Name Units Crain Cgw Cii Kd (Sflag CoPoll CoFract Cdwf Cinit (Mwt Cinflow))
 
 Parameters:
 Name    name assigned to a pollutant.
-Units    concentration units (MG/L for milligrams per liter, UG/L for micrograms per liter, or #/L for direct count per liter).
+Units    concentration units (MG/L for milligrams per liter, UG/L for micrograms per liter, or #/L for direct count per liter). Any other unit is ERROR 205, as in SWMM 5.
 Crain    concentration of the pollutant in rainfall (concentration units).
 Cgw    concentration of the pollutant in groundwater (concentration units).
 Cii    concentration of the pollutant in rainfall-dependent infiltration and inflow (concentration units).
@@ -1636,11 +1641,14 @@ CoPoll    name of a co-pollutant (default is no co-pollutant designated by a *).
 CoFract    fraction of the co-pollutant’s concentration (default is 0).
 Cdwf     pollutant concentration in dry weather flow (default is 0).
 Cinit     pollutant concentration throughout the conveyance system at the start of the simulation (default is 0).
+Mwt    (OpenSWMM extension) molecular weight of the pollutant, used by the reaction module's unit conversions (default is 1). openswmm-legacy and EPA SWMM 5 read past this column.
+Cinflow    (OpenSWMM extension, in openswmm-legacy and OpenSWMM 6.0) default pollutant concentration of direct inflows: every FLOW inflow in the [INFLOWS] section carries it unless the node has its own CONCEN or MASS row for the pollutant (default is 0).
 Remarks:
 FLOW  is a reserved word and cannot be used to name a pollutant.
 Parameters Sflag through Cinit can be omitted if they assume their default values. If there is no co-pollutant but non-default values for Cdwf or Cinit, then enter an asterisk (*) for the co-pollutant name.
 When pollutant X has a co-pollutant Y, it means that fraction CoFract of pollutant Y’s runoff concentration is added to pollutant X’s runoff concentration when wash off from a subcatchment is computed.
 The dry weather flow concentration can be overridden for any specific node of the conveyance system by editing the node’s Inflows property (see the [INFLOWS] section). 
+Cinflow does for direct inflows what Cdwf does for dry weather flow: it is applied at every node whose [INFLOWS] FLOW inflow has no CONCEN or MASS row for the pollutant, and a node's own row replaces it there, including an explicit row of zero. Both openswmm-legacy and OpenSWMM 6.0 read it; EPA SWMM 5 ignores the two extra columns, so a file that uses them still runs there, without the default inflow load. Mwt must be present (1 if unused) when Cinflow is given, since the columns are positional.
 ### Section: [LANDUSES] {#engine_manual_sect_LANDUSES}
 
 Purpose:
@@ -1672,6 +1680,7 @@ Remarks:
 More than one pair of land use - percentage values can be entered per line. If more than one line is needed, then the subcatchment name must still be entered first on the succeeding lines.
 If a land use does not pertain to a subcatchment, then it does not have to be entered.
 If no land uses are associated with a subcatchment then no pollutants will appear in the runoff from the subcatchment.
+The percentages for a subcatchment should not add to more than 100. Each land use's buildup and washoff are scaled by its own coverage, so an excess loads the subcatchment more than once; the run goes on with the values as given, after WARNING 110.
 
 
 
@@ -1819,7 +1828,7 @@ Node    name of the node where external inflow enters.
 Pollut    name of a pollutant.
 Tseries    name of a time series in the [TIMESERIES] section describing how external flow or pollutant loading varies with time.
 Type    CONCEN if pollutant inflow is described as a concentration, MASS if it is described as a mass flow rate (default is CONCEN). 
-Mfactor    the factor that converts the inflow’s mass flow rate units into the project’s mass units per second, where the project’s mass units are those specified for the pollutant in the [POLLUTANTS] section (default is 1.0 - see example below).
+Mfactor    the factor that converts the inflow’s mass flow rate units into the project’s mass units per second, where the project’s mass units are those specified for the pollutant in the [POLLUTANTS] section (default is 1.0 - see example below). It is used only when Type is MASS; a FLOW or CONCEN inflow ignores it, so scale those with Sfactor.
 Sfactor    a scaling factor that multiplies the recorded time series values (default is 1.0).
 Base    a constant baseline value added to the time series value (default is 0.0).
 Pat    name of an optional time pattern in the [PATTERNS] section used to adjust the baseline value on a periodic basis.
@@ -2078,13 +2087,15 @@ Purpose:
 Declares junction nodes that exist only to join two conduits, with no physical structure of their own.
 
 Format:
-    Name
+    Name  Elev  (MaxDepth)
 
 Parameters:
-Name    name of a junction declared in the [JUNCTIONS] section.
+Name    name of the virtual junction. The row declares the node; it is not listed in [JUNCTIONS].
+Elev    invert elevation (ft or m). The two attached conduits' ends sit on it, since their offsets at a virtual junction must be zero.
+MaxDepth    rim depth above the invert (ft or m), used only for drawing the ground line; optional (default 0, meaning none).
 
 Remarks:
-One token per line. Invert elevation and maximum depth are not read here — they are derived from the two attached conduits after parsing, so a virtual junction never imposes a node geometry of its own on the solution. Supplying any extra token is a parse error (ERROR 609).
+A virtual junction joins exactly two conduits of the same cross section. Its full depth for the solution is the pipe crown, derived from the attached conduits, so MaxDepth never affects results. A row with only a name is ERROR 203 (too few items); a fourth token is ERROR 621 (too many items). The row carries no initial depth: under DYNWAVE a virtual junction starts on the water surface interpolated by distance between the nearest non-virtual nodes along its chain of conduits, using an outfall's initial stage where the chain ends at one, and stays dry when both ends are dry or the interpolated surface is below its invert. Under FV the conduit cells carry the initial condition instead. The connection rules (two conduits, matching sections, zero offsets, agreeing inverts, no coupling to a 2D surface mesh, DYNWAVE or FV routing) are ERRORs 609 to 619.
 
 This section has no counterpart in SWMM 5.
 
@@ -2526,7 +2537,7 @@ Solver
 |---|---|---|---|
 | MOMENTUM_EQUATION | LOCAL_INERTIAL (LI) / FULL_SWE (SWE, FULL) / DIFFUSIVE_WAVE (DW, DIFFUSIVE) | LOCAL_INERTIAL | Face law of the explicit marcher. LOCAL_INERTIAL is the de Almeida and Bates update; FULL_SWE is the conservative shallow-water form with the convective term (hydrostatic reconstruction, rotated HLLC flux, shock capturing); DIFFUSIVE_WAVE is the Manning quasi-steady flux with no inertia. |
 | INTEGRATOR | EXPLICIT | EXPLICIT | The explicit marcher is the only 2D integrator. Any other value is a retired selection (see the Retired keys table). |
-| RECONSTRUCTION_ORDER | 1 / 2 | 1 | FULL_SWE only. 1 is piecewise constant (first-order Godunov, forward Euler); 2 reconstructs (eta, h, u, v), using limited Green-Gauss gradients in connected wet interiors and a conditioned eta/depth fit with cell-centred velocity at shorelines; SSP-RK2 uses global stepping (LTS_TIERS is reduced to 1 with a warning). Active surface transport keeps order 2, with the rows carried upwind in space and averaged by the two-stage step; groundwater RK2 supports only standalone CPU passive pollutant/age CLOSED_FORM/ENSLAVED/SIGMA with authored wells and HEAD/FLOW edges (Hydrology §9.11). See @ref engine_manual_2d_cpu and @ref hydraulics_ref_ch9_two_dimensional §9.5.10. |
+| RECONSTRUCTION_ORDER | 1 / 2 | 1 | FULL_SWE only. 1 is piecewise constant (first-order Godunov, forward Euler); 2 reconstructs (eta, h, u, v), using limited weighted least-squares gradients over connected wet neighbors, with only eta and depth fitted (cell-centered velocity) at shorelines; SSP-RK2 uses global stepping (LTS_TIERS is reduced to 1 with a warning). Active surface transport keeps order 2, with the rows carried upwind in space and averaged by the two-stage step; groundwater RK2 supports only standalone CPU passive pollutant/age CLOSED_FORM/ENSLAVED/SIGMA with authored wells and HEAD/FLOW edges (Hydrology §9.11). See @ref engine_manual_2d_cpu and @ref hydraulics_ref_ch9_two_dimensional §9.5.10. |
 | THETA | (0, 1] | 0.8 | Face-update weighting of the local-inertial law: 1 is the pure Bates 2010 update, below 1 blends the reconstructed neighbour discharge to damp thin-film checkerboarding. |
 | THETA_REFERENCE_STEP | finite seconds ≥ 0 | 0 | Zero applies THETA on each face firing. A positive interval makes THETA the retention over that many seconds; each face uses `theta_eff = exp(log(THETA)*dt_face/reference_step)`. The actual local face step and window tails are used. THETA=1 disables blending. Positive values persist in model files and checkpoint identities; zero is omitted by the writer. |
 | FROUDE_MAX | > 0 | 1.5 | Clamp on the face Froude number of the local-inertial law. The same bound limits the cell speed in its CFL time step. |
@@ -2536,7 +2547,7 @@ Solver
 | FLUX_DH_EPS | number, metres | 0.004 | Head-difference floor below which the diffusive flux is linearised. 0 restores the bare square root. Always metres. |
 | LIMITER_EPSILON | number | 1.0e-6 | Regularisation of the slope limiter applied to the reported gradient fields. |
 | ADVECTION | YES / ON / TRUE / NO / OFF / FALSE | NO | Deprecated spelling of MOMENTUM_EQUATION FULL_SWE (2026-09-06). Still honoured so an old deck keeps its physics; a file load warns and names the replacement. |
-| BACKEND | AUTO / CPU / OMP / CUDA / HIP / SYCL / METAL / WEBGPU | AUTO | Which marcher implementation runs the mesh. CPU is the built-in host marcher; OMP, CUDA, HIP and SYCL name a Kokkos plugin and bypass the mesh-size floors (an absent plugin or device falls back to CPU with a notice). WEBGPU names the browser build's WebGPU marcher (experimental, never chosen by AUTO): LOCAL_INERTIAL, DIFFUSIVE_WAVE and FULL_SWE (RECONSTRUCTION_ORDER 1 or 2) with local time stepping and FRONT_REBUILD, FLAT or VFR cells, MEAN or VFR_FACE faces, triangles and quadrilaterals, every boundary type, the live 1D–2D junction exchange and coupled outfalls, and the optional momentum physics (Coriolis, turbulence, WALL_DRAG; its mixing sub-steps accept a kinetic-energy rise below 1e-5 relative, against 1e-13 on CPU, so step schedules can differ), and the transport rows (pollutants, MSX species, water age and passive temperature, with DISPERSION, boundary quality and the junction exchange; their mass is f32, conserved to f32 rounding, and aging, decay and reactions run on the host; COUPLED_HEAT stays on CPU); f32 dynamics with water booked in exact integer volume units. A model outside that scope, or a build or browser without WebGPU, runs on CPU with a notice. AUTO picks a device plugin above the device floor, the OpenMP plugin above its own floor, else CPU. The OPENSWMM_2D_BACKEND environment variable overrides the key. |
+| BACKEND | AUTO / CPU / OMP / CUDA / HIP / SYCL / METAL / WEBGPU | AUTO | Which marcher implementation runs the mesh. CPU is the built-in host marcher; OMP, CUDA, HIP and SYCL name a Kokkos plugin and bypass the mesh-size floors (an absent plugin or device falls back to CPU with a notice). METAL (Apple silicon builds with the Metal worker) runs first-order, water-only LOCAL_INERTIAL or FULL_SWE on the GPU: a model with FULL_SWE, RECONSTRUCTION_ORDER 1 and LTS_TIERS 1 runs each advance as one GPU window, any other through GPU face fluxes (slower than OMP); an unsupported model or a Mac without a usable GPU stops the run with an error. WEBGPU names the browser build's WebGPU marcher (experimental, never chosen by AUTO): LOCAL_INERTIAL, DIFFUSIVE_WAVE and FULL_SWE (RECONSTRUCTION_ORDER 1 or 2) with local time stepping and FRONT_REBUILD, FLAT or VFR cells, MEAN or VFR_FACE faces, triangles and quadrilaterals, every boundary type, the live 1D–2D junction exchange and coupled outfalls, and the optional momentum physics (Coriolis, turbulence, WALL_DRAG; its mixing sub-steps accept a kinetic-energy rise below 1e-5 relative, against 1e-13 on CPU, so step schedules can differ), and the transport rows (pollutants, MSX species, water age and passive temperature, with DISPERSION, boundary quality and the junction exchange; their mass is f32, conserved to f32 rounding, and aging, decay and reactions run on the host; COUPLED_HEAT stays on CPU); f32 dynamics with water booked in exact integer volume units. A model outside that scope, or a build or browser without WebGPU, runs on CPU with a notice. AUTO picks, in order: the Metal window on a Metal build, for a model inside its scope above the device floor once a GPU is found; a device plugin above the device floor; the OpenMP plugin above its own floor; else CPU. The OPENSWMM_2D_BACKEND environment variable overrides the key. |
 
 Optional rotating flow and horizontal mixing
 
@@ -2567,6 +2578,7 @@ Wetting and drying
 | DRY_DEPTH | number, metres | 0.001 | Depth below which a cell is dry. Also drives the coupling and outfall wet ramps and the evaporation taper. Always metres. |
 | H_MOVE | >= 0, metres | 0.003 | Flux-activation depth: a cell below it is source-only (rain accumulates, no face flux). The on/off hysteresis band is the smaller of 1 mm and half of H_MOVE. Always metres. |
 | FRONT_REBUILD | AUTO / YES / ON / NO / OFF | AUTO | Rebuild the flux-active set as soon as a wetting front reaches the edge of the active halo instead of waiting for the fixed rebuild cadence. AUTO is YES for FULL_SWE and DIFFUSIVE_WAVE and NO for LOCAL_INERTIAL. |
+| LAZY_SOURCE_LANDING | STEP / REBUILD | STEP | When cells outside the flux-active set receive their held rain, evaporation and infiltration. STEP applies them at the end of every advance, a pass over every cell per routing step. REBUILD applies them only when the active set is rebuilt (every few macro cycles), at report instants and at the end of the run, over the accumulated span: the same held rates in fewer, larger steps. Measured on a 19 602-cell rain-on-grid Horton deck at one thread: the 2D time halves; total infiltration moved by 0.04 %, the 2D-to-1D drain by 0.4 %. Inactive cells' depths lag between landings. Host marcher only; a run with an attached common source stage keeps STEP. |
 
 Coupling to the 1D network
 
@@ -2592,6 +2604,7 @@ Rainfall, evaporation and infiltration
 | EVAPORATION | NO / OFF / YES / ON / FORCING / CLIMATE | YES | NO zeroes the mesh evaporation sink. YES applies only per-cell forcing supplied through the API. CLIMATE evaporates every unforced cell at the project [EVAPORATION] rate; forcing still overrides it. |
 | INFILTRATION | YES / ON / NO / OFF / AUTO | AUTO | Process enable for mesh infiltration. AUTO runs it when any [2D_INFILTRATION_DEFAULTS] or [2D_INFILTRATION] row resolves; NO keeps the rows but deactivates them for the run; YES warns when no row resolves. |
 | INFIL_STEP | HH:MM:SS, HH:MM or seconds | 0 (unset) | Infiltration update cadence. Unset falls back to [2D_INFILTRATION_OPTIONS] INFIL_STEP, then to the project WET_STEP. When both are present this key wins. |
+| INFIL_MEMORY | OFFER / APPLIED | APPLIED | What advances a cell's infiltration kernel history (Horton time and excess, Green-Ampt cumulative depth, Curve Number cumulative rain and retention). APPLIED: the kernel is advanced by the depth the surface actually infiltrated over the accounted span (a cell that fell short of its offer is re-advanced from its pre-refresh snapshot with the applied depth as its supply), so the capacity memory agrees with the mass-balance ledger. OFFER, the scheme before 2026-11-27, kept for comparison: at each INFIL_STEP refresh the kernel advances by the held rate times the step, whatever the surface then delivers, so a cell that dries during the hold is remembered as having infiltrated the full offer and presents less capacity afterwards; on a 19 602-cell Curve Number deck that was 6.6 % less infiltration and a third more 2D-to-1D drain than APPLIED. Since 2026-11-29 a managed checkpoint session admits a mesh whose cells run their own infiltration kernels beside a 2D aquifer (its common source stage takes each such cell's held rate as its capacity and books the intake as LOST water), and the router checkpoint carries the kernel histories, the pre-refresh snapshot and the offered/applied ledgers, so a restored session continues the memory exactly; a checkpoint written under one INFIL_MEMORY word is refused by a model under the other. A hot-start restart commits the first span by its offer. |
 | INFIL_DEFAULT_METHOD | NONE / HORTON / MOD_HORTON / GREEN_AMPT / MOD_GREEN_AMPT / CURVE_NUMBER / CONSTANT (the legacy spellings MODIFIED_HORTON, MODIFIED_GREEN_AMPT and CURVE_NUM are accepted) | unset | Method of the mesh-wide `*` row of [2D_INFILTRATION_DEFAULTS]. Unset lets that row govern; NONE drops the `*` row for the run; a method must match the `*` row (its parameters live there) - a mismatch is an initialise error, a missing row a warning. |
 | INFIL_DESTINATION | LOST / SUBCATCH_AQUIFER / AQUIFER_2D | LOST | Destination applied to every infiltration row that did not spell its own DEST column. SUBCATCH_AQUIFER recharges the legacy aquifer of the subcatchment containing the cell; AQUIFER_2D recharges the integrated two-zone aquifer and requires a resolved [2D_AQUIFER]. |
 
@@ -2864,6 +2877,7 @@ Type    NONE, MANHOLE, GRATE, CURB, OPEN or OUTFALL.
 | LAW | ORIFICE / WEIR_ORIFICE | Local exchange law, overriding [2D_OPTIONS] COUPLING_LAW. |
 | SPREAD | >= 0, project length units | OUTFALL discharge spread radius. |
 | TAILWATER_RELAX | >= 0, seconds | OUTFALL tailwater relaxation time. |
+| H_EPS | > 0, project length units | Head below which the WEIR_ORIFICE law's regularized square root bends to a finite slope (Hydraulics §9.7). Default 0.02 m (0.066 ft), a field scale; a laboratory rig scales it with the structure, and the Rubinato tests use 0.02/6 m. Below it the law reads low: at a 7.7 mm head difference the default gives 0.81 of the plain root. |
 
 Remarks:
 NONE accepts no keys and suppresses that node's map rows. OUTFALL accepts
@@ -3233,11 +3247,11 @@ Parameters:
 | CAPILLARY_DIFF | YES / TRUE / 1 / NO / FALSE / 0 | YES | SIGMA column physics. YES: capillary (Darcy) flow on suction, solved implicitly, so a column at rest stays at rest and the column has no stability step limit. NO: the explicit gravity-only (kinematic) column, the default before 2026-11-19; a checkpoint written by an earlier engine on a deck that did not set this key restores only with NO. |
 | GW_FACE_CAP | SEQUENTIAL / RATIO | RATIO | How lateral aquifer faces share a donor cell's drainable water and solute within one face pass. RATIO totals every face's demand on a donor and scales all of them by one ratio when the donor cannot supply it all; the result does not depend on face order or thread count, and the pass runs on `THREADS` workers (models with porous heat, layered transport or LID bed receipts use the same rule on one thread). SEQUENTIAL, the rule before 2026-11-19, caps each face against what the faces before it left, so results depend on face order and the pass runs serially. Both conserve water and mass; they differ only where a donor runs short. |
 | C_GW | (0, 1] | 0.5 | Stability safety factor of the saturated-zone step. |
-| C_COL | (0, 1] | 0.9 | Courant factor of the unsaturated column step: a stability bound for the kinematic column, an accuracy bound for the capillary one. |
+| C_COL | (0, 1] | 0.9 | Courant factor of the unsaturated column step: a stability bound for the kinematic column, an accuracy bound for the capillary one. The closed-form column is integrated exactly and sets no bound, except under `RECONSTRUCTION_ORDER 2`, where it keeps the explicit flux and the bound `C_COL / C`. |
 | FORCE_CLOSED_FORM | YES / TRUE / 1 / NO / FALSE / 0 | NO | Suppress the automatic switch away from CLOSED_FORM on strongly capillary soils. |
 | MODE | MESH / PER_SUBCATCH | MESH | MESH runs one aquifer cell under every mesh cell. PER_SUBCATCH runs one degenerate cell per subcatchment with no lateral flow, exchanging with the outlet node. |
 | DUNNE | YES / TRUE / 1 / NO / FALSE / 0 | YES | Saturation-excess transfer from the aquifer to the surface cell above it. Exists for comparison runs; NO breaks the mass balance between the two domains. |
-| GW_ET | AUTO / NONE / CAPILLARY_RISE / BOUNDARY_ET / BOTH | AUTO | Subsurface evapotranspiration: capillary rise from the water table, removal at the top of the unsaturated column, both, or neither. AUTO is BOTH for a mesh aquifer and NONE under MODE PER_SUBCATCH. The capillary SIGMA column (`CAPILLARY_DIFF YES`) exchanges water with the table in both directions under every value; for it the key selects only the removal at the column top. |
+| GW_ET | AUTO / NONE / CAPILLARY_RISE / BOUNDARY_ET / BOTH | AUTO | Whether the subsurface meets evaporative demand at the top of the unsaturated column (BOUNDARY_ET, BOTH) or not (NONE, CAPILLARY_RISE). AUTO is BOTH for a mesh aquifer and NONE under MODE PER_SUBCATCH. Every closure's water-table face runs both ways under every value: capillary rise into a column drier than rest is part of the recharge law, not of evapotranspiration, so CAPILLARY_RISE is accepted and means NONE. Until 2026-11-29 NONE and BOUNDARY_ET zeroed a CLOSED_FORM column's upward flux. |
 | GW_CLOCK | SHARED / INDEPENDENT | SHARED | SHARED schedules groundwater on the surface time steps. The experimental INDEPENDENT mode schedules each aquifer cell from its stability limit and elapsed simulation time. It requires first-order CPU integration. |
 | GW_BASE_STEP | AUTO / positive seconds | AUTO | Base interval for the independent clock. Cell periods are powers of two times this interval. Stiff cells can take shorter steps. AUTO uses 1 s, and 0.125 s for the cells that hold a node bed exchanging with the aquifer (the ladder's base is then 0.125 s, and every other cell keeps 1 s as its accuracy floor). |
 | GW_BUDGET_FRACTION | (0,1] | 0.5 | Fraction of directional storage/head room consumed before an independent update. |

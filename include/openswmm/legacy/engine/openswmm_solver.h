@@ -399,6 +399,8 @@ typedef enum {
     swmm_POLLUT_SNOW_ONLY,
     /*! \brief Initial conveyance-network concentration (pre-start only) */
     swmm_POLLUT_INIT_CONCEN,
+    /*! \brief Default concentration of direct [INFLOWS] FLOW inflows (cInflow) */
+    swmm_POLLUT_INFLOW_CONCEN,
 } swmm_PollutProperty;
 
 /*!

@@ -23,6 +23,7 @@
  */
 #pragma once
 #include "OdeSolver.hpp"
+#include "../core/RunoffProfile.hpp"
 #include <cmath>
 #include <utility>
 
@@ -71,6 +72,8 @@ OdeWorkspace& workspace(int n);
 /**
  * @brief Evaluate one Cash-Karp trial step in the thread-local workspace.
  * @tparam F Callable with the DerivFunc argument convention.
+ * @param[in,out] ws_ This thread's workspace holding y, dydx, the trial state and the stage
+ * buffers.
  * @param[in] x Independent variable at the current state.
  * @param[in] n Positive equation count, no larger than allocated workspace.
  * @param[in] h Trial step in x units; may be negative.
@@ -123,6 +126,8 @@ template <typename F> void rkck(OdeWorkspace& ws_, double x, int n, double h, F&
 /**
  * @brief Reject and shrink trial RK45 steps until local error is acceptable.
  * @tparam F Callable with the DerivFunc argument convention.
+ * @param[in,out] ws_ This thread's workspace holding y, dydx, yscal and the trial buffers; y is
+ * committed on acceptance.
  * @param[in,out] x Non-null current coordinate; advanced only on acceptance.
  * @param[in] n Positive equation count covered by thread-local workspace.
  * @param[in] htry Initial attempted step, in x units.
@@ -232,6 +237,7 @@ int integrateScalar(double* ystart, double x1, double x2, double eps, double h1,
     double hdid, hnext;
     double x = x1;
     double h = h1;
+    ::openswmm::perf::OdeScalarProfile prof;
 
     for (int nstp = 1; nstp <= MAXSTP; nstp++) {
         derivs(x, &y, &dydx);
@@ -264,6 +270,7 @@ int integrateScalar(double* ystart, double x1, double x2, double eps, double h1,
             errmax /= eps;
 
             if (errmax > 1.0) {
+                prof.reject();
                 htemp = SAFETY * h * std::pow(errmax, PSHRNK);
                 if (h >= 0) {
                     if (htemp > 0.1 * h)
@@ -289,6 +296,7 @@ int integrateScalar(double* ystart, double x1, double x2, double eps, double h1,
                 hnext = 5.0 * h;
             x += (hdid = h);
             y = ytemp;
+            prof.accept();
             break;
         }
         if (underflow)
@@ -298,11 +306,14 @@ int integrateScalar(double* ystart, double x1, double x2, double eps, double h1,
             *ystart = y;
             return ODE_OK;
         }
-        if (std::fabs(hnext) <= 0.0)
+        if (std::fabs(hnext) <= 0.0) {
+            prof.fail();
             return ODE_UNDERFLOW;
+        }
         h = hnext;
     }
     (void)hdid;
+    prof.fail();
     return ODE_MAX_STEPS;
 }
 } // namespace openswmm::ode

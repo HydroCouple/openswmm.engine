@@ -223,6 +223,11 @@ template <typename T> static bool read_pod(std::istream& is, T& v) {
     return is.good();
 }
 
+/// Legacy's word for a hotstart header's flow-units code, or the code itself if it has none.
+static std::string flowUnitsWord(int32_t code) {
+    return (code >= 0 && code < 6) ? ucf::FlowUnitWords[code] : std::to_string(code);
+}
+
 /**
  * @brief Decode a bounded length-prefixed string and discard its final stored byte.
  *
@@ -599,7 +604,7 @@ bool HotStartManager::decode(HotStartFile& hs, const std::string& data, const st
     // Header
     if (!read_pod(is, hs.header.version))
         return false;
-    if (hs.header.version < 1u || hs.header.version > 19u) {
+    if (hs.header.version < 1u || hs.header.version > 20u) {
         tl_last_io_error = "Unsupported hot start version " + std::to_string(hs.header.version) +
                            " in '" + path + "'";
         return false;
@@ -1276,6 +1281,7 @@ bool captureAquiferBlock(const SimulationContext& ctx, HotStartFile& hs) {
     hs.gw_interface.push_back(tr ? tr->node_out_mass : std::vector<double>{});
     const auto* router = ctx.twod_io.surface_router;
     if (router) {
+        router->ensureHostLedgers(twoD::ISurfaceSolver::kHostAll);
         const auto& surf = router->state();
         hs.gw_interface.push_back(surf.volume);
         hs.gw_interface.push_back(surf.head);
@@ -1295,6 +1301,51 @@ bool captureAquiferBlock(const SimulationContext& ctx, HotStartFile& hs) {
         hs.gw_interface.push_back(router->state().evap_rate);
         hs.gw_interface.push_back({router->state().evap_loss_total});
     }
+    return true;
+#else
+    (void)ctx;
+    (void)hs;
+    return false;
+#endif
+}
+
+/**
+ * @brief Capture the 2D surface of a model without an active aquifer (V20).
+ *
+ * The aquifer block carried the surface rows only beside an active aquifer, so a plain surface
+ * was never saved and a continuation started it dry. This block uses the aquifer layout with the
+ * aquifer and ET rows empty: 14 + 7 empty rows, then volume, head, depth, infil_rate,
+ * infil_applied, cumulative infiltration, {elapsed}, cell_mass, 9 empty ET rows, evap_rate,
+ * {evap_loss_total}, and the face fluxes (edge_flux) as row 40. A device backend's arrays are
+ * pulled first.
+ *
+ * @param[in] ctx Borrowed live 2D router attachment.
+ * @param[in,out] hs Borrowed file whose aquifer counts and interface rows are replaced.
+ * @return True when the surface is active and no aquifer is; false otherwise, leaving hs unchanged.
+ */
+bool captureSurfaceBlock(const SimulationContext& ctx, HotStartFile& hs) {
+#ifdef OPENSWMM_HAS_2D
+    const auto* router = ctx.twod_io.surface_router;
+    const twoD::SubsurfaceState* st = ctx.twod_io.aquifer_state;
+    if (!router || !router->isActive() || (st != nullptr && st->active && st->n_cells > 0))
+        return false;
+    router->ensureHostLedgers(twoD::ISurfaceSolver::kHostAll);
+    const auto& surf = router->state();
+    hs.gw_n_cells = 0;
+    hs.gw_interface.assign(21, std::vector<double>{});
+    hs.gw_interface.push_back(surf.volume);
+    hs.gw_interface.push_back(surf.head);
+    hs.gw_interface.push_back(surf.depth);
+    hs.gw_interface.push_back(surf.infil_rate);
+    hs.gw_interface.push_back(surf.infil_applied);
+    hs.gw_interface.push_back(router->infilCumulative());
+    hs.gw_interface.push_back({router->infiltrationElapsed()});
+    hs.gw_interface.push_back(surf.transport.cell_mass);
+    for (int k = 0; k < 9; ++k)
+        hs.gw_interface.emplace_back();
+    hs.gw_interface.push_back(surf.evap_rate);
+    hs.gw_interface.push_back({surf.evap_loss_total});
+    hs.gw_interface.push_back(surf.edge_flux);
     return true;
 #else
     (void)ctx;
@@ -1524,6 +1575,46 @@ void restoreAquiferBlock(const HotStartFile& hs, SimulationContext& ctx,
                          const std::function<void(const std::string&)>& warn) {
 #ifdef OPENSWMM_HAS_2D
     twoD::SubsurfaceState* st = ctx.twod_io.aquifer_state;
+    auto* surface_router = ctx.twod_io.surface_router;
+    const bool surface_only_model =
+        (st == nullptr || !st->active) && surface_router && surface_router->isActive();
+    if (surface_only_model && hs.gw_n_cells == 0 && hs.header.version >= 20u &&
+        !hs.gw_interface.empty()) {
+        // V20: the surface of a model without an aquifer, at the aquifer layout's positions.
+        const auto& rows = hs.gw_interface;
+        auto& surf = surface_router->state();
+        const std::size_t nt = surf.volume.size();
+        const bool sized =
+            rows.size() >= 41 && rows[21].size() == nt && rows[22].size() == nt &&
+            rows[23].size() == nt && rows[24].size() == surf.infil_rate.size() &&
+            rows[25].size() == surf.infil_applied.size() &&
+            rows[26].size() == surface_router->infilCumulative().size() && rows[27].size() == 1 &&
+            (rows[28].empty() || rows[28].size() == surf.transport.cell_mass.size()) &&
+            rows[38].size() == surf.evap_rate.size() && rows[39].size() == 1 &&
+            (rows[40].empty() || rows[40].size() == surf.edge_flux.size());
+        if (!sized) {
+            warn("Hot start: the file's 2D surface does not match this mesh; the surface starts "
+                 "from its initial state.");
+            return;
+        }
+        surf.volume = rows[21];
+        surf.head = rows[22];
+        surf.depth = rows[23];
+        surf.infil_rate = rows[24];
+        surf.infil_applied = rows[25];
+        surface_router->restoreInfiltration(rows[26], rows[27][0]);
+        if (!rows[28].empty())
+            surf.transport.cell_mass = rows[28];
+        surf.evap_rate = rows[38];
+        surf.evap_loss_total = rows[39][0];
+        if (!rows[40].empty())
+            surf.edge_flux = rows[40];
+        surface_router->surfaceRestoredFromHotstart(ctx);
+        return;
+    }
+    if (surface_only_model && hs.gw_interface.empty())
+        warn("Hot start: the file carries no 2D surface (written before V20); the surface starts "
+             "from its initial state.");
     if (st == nullptr || !st->active || hs.gw_n_cells == 0)
         return;
     if (static_cast<int>(hs.gw_n_cells) != st->n_cells) {
@@ -1636,7 +1727,10 @@ void restoreAquiferBlock(const HotStartFile& hs, SimulationContext& ctx,
             if (router) {
                 router->restoreInfiltration(rows[26], rows[27][0]);
                 router->state().transport.cell_mass = rows[28];
+                router->ledgersChangedOnHost(twoD::ISurfaceSolver::kLedgerApplied |
+                                             twoD::ISurfaceSolver::kHostMass);
                 router->subsurface().restorePendingSurface();
+                router->surfaceRestoredFromHotstart(ctx);
             }
         } else
             warn("Hot start: incompatible V12 surface/aquifer interface dimensions");
@@ -1711,6 +1805,7 @@ HotStartFile* HotStartManager::save(const SimulationContext& ctx, const std::str
         hs->header.version = 4u;
     // V5 (G1) implies V4: the aquifer block sits after the species block, so
     // a reader that stops at V4 still reads a coherent file.
+    bool surface_block = false;
     if (captureAquiferBlock(ctx, *hs)) {
         hs->header.version = 5u;
         if (captureAquiferSpeciesBlock(ctx, *hs)) {
@@ -1720,6 +1815,8 @@ HotStartFile* HotStartManager::save(const SimulationContext& ctx, const std::str
                     hs->gw_species_ledger[i * HotStartFile::kGwSpeciesLedgerTerms + 12] != 0.0)
                     hs->header.version = 7u;
         }
+    } else {
+        surface_block = captureSurfaceBlock(ctx, *hs);
     }
     hs->header.timestamp = static_cast<int64_t>(std::time(nullptr));
     hs->header.sim_time = ctx.current_time;
@@ -1834,6 +1931,9 @@ HotStartFile* HotStartManager::save(const SimulationContext& ctx, const std::str
 #endif
         if (!hs->fv_dry_state.empty())
             hs->header.version = 18u;
+        if (surface_block)
+            hs->header.version =
+                std::max(hs->header.version, 20u); // the 2D surface without an aquifer
     } catch (const std::exception& e) {
         tl_last_io_error = e.what();
         delete hs;
@@ -1916,6 +2016,7 @@ HotStartFile* HotStartManager::save_with_engine_checkpoint(
         hs->header.version = 4u;
     // V5 (G1) implies V4: the aquifer block sits after the species block, so
     // a reader that stops at V4 still reads a coherent file.
+    bool surface_block = false;
     if (captureAquiferBlock(ctx, *hs)) {
         hs->header.version = 5u;
         if (captureAquiferSpeciesBlock(ctx, *hs)) {
@@ -1925,6 +2026,8 @@ HotStartFile* HotStartManager::save_with_engine_checkpoint(
                     hs->gw_species_ledger[i * HotStartFile::kGwSpeciesLedgerTerms + 12] != 0.0)
                     hs->header.version = 7u;
         }
+    } else {
+        surface_block = captureSurfaceBlock(ctx, *hs);
     }
     hs->header.timestamp = static_cast<int64_t>(std::time(nullptr));
     hs->header.sim_time = ctx.current_time;
@@ -2044,6 +2147,9 @@ HotStartFile* HotStartManager::save_with_engine_checkpoint(
 #endif
         if (!hs->fv_dry_state.empty())
             hs->header.version = 18u;
+        if (surface_block)
+            hs->header.version =
+                std::max(hs->header.version, 20u); // the 2D surface without an aquifer
     } catch (const std::exception& e) {
         tl_last_io_error = e.what();
         delete hs;
@@ -2609,6 +2715,12 @@ HotStartFile* HotStartManager::read_legacy(const std::string& path, const Simula
             std::to_string(ctx.n_links()) + " and " + std::to_string(ctx.n_pollutants()) + ".";
         return nullptr;
     }
+    if (flowUnits != static_cast<int32_t>(ctx.options.flow_units)) {
+        tl_last_io_error = "The hotstart file was written in " + flowUnitsWord(flowUnits) +
+                           " flow units; the model uses " +
+                           flowUnitsWord(static_cast<int32_t>(ctx.options.flow_units)) + ".";
+        return nullptr;
+    }
     const double nan = std::numeric_limits<double>::quiet_NaN();
     auto hs = std::make_unique<HotStartFile>();
     hs->legacy_version = version;
@@ -2717,6 +2829,7 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
                                           std::function<void(const std::string&)> warn_cb,
                                           std::vector<double>* runoff,
                                           LegacySpeciesTrailer* species) {
+    tl_last_io_error.clear();
     if (!ctx.reactions.lid_controls.empty()) {
         tl_last_io_error = "LID reaction inventories require a full native engine checkpoint";
         return 1;
@@ -2740,15 +2853,32 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
         return 1;
     }
 
+    // Legacy reports every header problem below as ERROR 333 (hotstart.c
+    // hotstart_is_valid, initializeFromHotstartFile): a stamp it does not
+    // recognize, a header cut short (its counts stay -1, which no model has),
+    // or object counts or flow units other than the model's. They return 3,
+    // which SWMMEngine reports as that error with the reason after it.
+    const auto incompatible = [](std::string why) {
+        tl_last_io_error = std::move(why);
+        return 3;
+    };
+    // A section that ends before its records do returns 4, which SWMMEngine
+    // reports as ERROR 335, legacy's error for reading a hot start file
+    // (hotstart.c readDouble at end of file in the runoff section). Legacy's
+    // readFloat does not test for the end of the file, so it runs on from a
+    // routing section cut short; the engine refuses that file too, with a reason.
+    const auto truncated = [&path](const char* what) {
+        tl_last_io_error = std::string("hotstart ") + what + " truncated in '" + path + "'";
+        return 4;
+    };
+
     // --- detect version from the file stamp (hotstart_is_valid) ---
     // Versions 2-4 use a 15-char stamp "SWMM5-HOTSTART<n>"; version 1 uses the
     // 14-char "SWMM5-HOTSTART".
     char stamp[16] = {};
     file.read(stamp, 15);
-    if (!file) {
-        tl_last_io_error = "Hotstart file '" + path + "' too small for header";
-        return 1;
-    }
+    if (!file)
+        return incompatible("'" + path + "' is too small for a hotstart header");
     int version = 0;
     if (std::memcmp(stamp, "SWMM5-HOTSTART4", 15) == 0)
         version = 4;
@@ -2763,44 +2893,31 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
         file.read(s14, 14);
         if (file && std::memcmp(s14, "SWMM5-HOTSTART", 14) == 0)
             version = 1;
-        else {
-            tl_last_io_error = "'" + path + "' is not a legacy EPA SWMM5 hotstart file";
-            return 2;
-        }
+        else
+            return incompatible("'" + path + "' is not a legacy EPA SWMM5 hotstart file");
     }
 
     // --- header object counts (legacy initializeFromHotstartFile) ---
     int32_t nSub = 0, nLand = 0, nNodes = 0, nLinks = 0, nPollut = 0, flowUnits = 0;
-    if (version >= 2) {
-        if (!read_pod(file, nSub))
-            return 1;
-    } else
+    if ((version >= 2 && !read_pod(file, nSub)) || (version >= 3 && !read_pod(file, nLand)) ||
+        !read_pod(file, nNodes) || !read_pod(file, nLinks) || !read_pod(file, nPollut) ||
+        !read_pod(file, flowUnits))
+        return incompatible("hotstart header truncated in '" + path + "'");
+    if (version < 2)
         nSub = ctx.n_subcatches();
-    if (version >= 3) {
-        if (!read_pod(file, nLand))
-            return 1;
-    }
-    if (!read_pod(file, nNodes))
-        return 1;
-    if (!read_pod(file, nLinks))
-        return 1;
-    if (!read_pod(file, nPollut))
-        return 1;
-    if (!read_pod(file, flowUnits))
-        return 1;
 
-    if (nNodes != ctx.n_nodes() || nLinks != ctx.n_links()) {
-        tl_last_io_error = "Hotstart node/link count mismatch (file " + std::to_string(nNodes) +
-                           "/" + std::to_string(nLinks) + " vs model " +
-                           std::to_string(ctx.n_nodes()) + "/" + std::to_string(ctx.n_links()) +
-                           ")";
-        return 3;
-    }
+    if (nNodes != ctx.n_nodes() || nLinks != ctx.n_links())
+        return incompatible("node/link count mismatch, file " + std::to_string(nNodes) + "/" +
+                            std::to_string(nLinks) + " vs model " + std::to_string(ctx.n_nodes()) +
+                            "/" + std::to_string(ctx.n_links()));
 
-    if (nPollut != ctx.n_pollutants()) {
-        tl_last_io_error = "Hotstart pollutant count mismatch";
-        return 3;
-    }
+    if (nPollut != ctx.n_pollutants())
+        return incompatible("pollutant count mismatch, file " + std::to_string(nPollut) +
+                            " vs model " + std::to_string(ctx.n_pollutants()));
+
+    if (flowUnits != static_cast<int32_t>(ctx.options.flow_units))
+        return incompatible("flow units mismatch, file " + flowUnitsWord(flowUnits) + " vs model " +
+                            flowUnitsWord(static_cast<int32_t>(ctx.options.flow_units)));
 
     // --- runoff (subcatchment) section ---
     // Legacy initializeFromHotstartFile() calls readRunoff() BEFORE readRouting()
@@ -2820,19 +2937,15 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
     // NULL) — the same "model must match the file" assumption legacy
     // readRunoff() itself relies on, since the file records subcatchment state
     // positionally with no per-object type tags.
-    if (nSub != ctx.n_subcatches()) {
-        tl_last_io_error = "Hotstart subcatchment count mismatch (file " + std::to_string(nSub) +
-                           " vs model " + std::to_string(ctx.n_subcatches()) + ")";
-        return 3;
-    }
+    if (nSub != ctx.n_subcatches())
+        return incompatible("subcatchment count mismatch, file " + std::to_string(nSub) +
+                            " vs model " + std::to_string(ctx.n_subcatches()));
 
     // Legacy initializeFromHotstartFile refuses a land-use count that differs
     // from the model's: the runoff section is positional per land use.
-    if (runoff && version >= 3 && nLand != ctx.n_landuses()) {
-        tl_last_io_error = "Hotstart land use count mismatch (file " + std::to_string(nLand) +
-                           " vs model " + std::to_string(ctx.n_landuses()) + ")";
-        return 3;
-    }
+    if (runoff && version >= 3 && nLand != ctx.n_landuses())
+        return incompatible("land use count mismatch, file " + std::to_string(nLand) +
+                            " vs model " + std::to_string(ctx.n_landuses()));
 
     if (runoff) {
         runoff->clear();
@@ -2840,10 +2953,8 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
             runoff->resize(legacy_runoff_size(ctx, nLand));
             file.read(reinterpret_cast<char*>(runoff->data()),
                       static_cast<std::streamsize>(runoff->size() * sizeof(double)));
-            if (!file) {
-                tl_last_io_error = "Hotstart runoff section truncated in '" + path + "'";
-                return 1;
-            }
+            if (!file)
+                return truncated("runoff section");
         }
     }
 
@@ -2882,10 +2993,8 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
             skip_doubles += nd;
         }
         file.seekg(skip_doubles * static_cast<std::streamoff>(sizeof(double)), std::ios::cur);
-        if (!file) {
-            tl_last_io_error = "Hotstart runoff section truncated in '" + path + "'";
-            return 1;
-        }
+        if (!file)
+            return truncated("runoff section");
     } else if (version == 2 && nSub > 0) {
         // fileVersion 2 has no separate runoff section; legacy readRouting()
         // instead reads 2 floats (GW moisture content, water-table elevation)
@@ -2893,10 +3002,8 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
         file.seekg(static_cast<std::streamoff>(nSub) * 2 *
                        static_cast<std::streamoff>(sizeof(float)),
                    std::ios::cur);
-        if (!file) {
-            tl_last_io_error = "Hotstart v2 groundwater block truncated in '" + path + "'";
-            return 1;
-        }
+        if (!file)
+            return truncated("v2 groundwater block");
     }
 
     auto& nodes = ctx.nodes;
@@ -2908,22 +3015,22 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
         const auto ui = static_cast<std::size_t>(i);
         float depth = 0.0f, lat = 0.0f;
         if (!read_pod(file, depth))
-            return 1;
+            return truncated("node records");
         if (!read_pod(file, lat))
-            return 1;
+            return truncated("node records");
         nodes.depth[ui] = static_cast<double>(depth);
         nodes.lat_flow[ui] = static_cast<double>(lat);
         if (version >= 4 && nodes.type[ui] == NodeType::STORAGE) {
             float hrt = 0.0f;
             if (!read_pod(file, hrt))
-                return 1;
+                return truncated("node records");
             if (ui < nodes.hrt.size())
                 nodes.hrt[ui] = static_cast<double>(hrt);
         }
         for (int j = 0; j < nPollut; ++j) {
             float q = 0.0f;
             if (!read_pod(file, q))
-                return 1;
+                return truncated("node records");
             const auto qi = ui * static_cast<std::size_t>(nPollut) + j;
             nodes.conc[qi] = nodes.conc_old[qi] = static_cast<double>(q);
         }
@@ -2931,7 +3038,7 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
             for (int j = 0; j < nPollut; ++j) {
                 float q = 0.0f;
                 if (!read_pod(file, q))
-                    return 1;
+                    return truncated("node records");
             }
     }
 
@@ -2940,11 +3047,11 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
         const auto ui = static_cast<std::size_t>(i);
         float flow = 0.0f, depth = 0.0f, setting = 0.0f;
         if (!read_pod(file, flow))
-            return 1;
+            return truncated("link records");
         if (!read_pod(file, depth))
-            return 1;
+            return truncated("link records");
         if (!read_pod(file, setting))
-            return 1;
+            return truncated("link records");
         links.flow[ui] = static_cast<double>(flow);
         links.depth[ui] = static_cast<double>(depth);
         links.setting[ui] = static_cast<double>(setting);
@@ -2952,7 +3059,7 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
         for (int j = 0; j < nPollut; ++j) {
             float q = 0.0f;
             if (!read_pod(file, q))
-                return 1;
+                return truncated("link records");
             const auto qi = ui * static_cast<std::size_t>(nPollut) + j;
             links.conc[qi] = links.conc_old[qi] = static_cast<double>(q);
         }
@@ -3034,7 +3141,6 @@ int HotStartManager::apply_legacy_routing(const std::string& path, SimulationCon
         }
     }
 
-    (void)flowUnits;
     (void)nLand;
     (void)warn_cb;
     tl_last_io_error.clear();

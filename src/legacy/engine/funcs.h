@@ -264,11 +264,13 @@ void report_writeQualError(TRoutingTotals* QualTotals);
 /*!
  * \brief Lists nodes and links with highest mass balance errors and courant time
  *        step violations to report file
- * @param[in] maxMassBalErrs Nodes with highest mass balance errors
- * @param[in] maxCourantCrit Nodes most often Courant time step critical
- * @param[in] nMaxStats Number of most critical nodes/links saved
+ * @param[in] maxMassBalErrs Nodes with highest mass balance errors, largest first
+ * @param[in] nMassBalErrs Number of entries in maxMassBalErrs[]
+ * @param[in] maxCourantCrit Nodes and links most often Courant time step critical
+ * @param[in] nCourantCrit Number of entries in maxCourantCrit[]
  */
-void report_writeMaxStats(TMaxStats maxMassBalErrs[], TMaxStats maxCourantCrit[], int nMaxStats);
+void report_writeMaxStats(TMaxStats maxMassBalErrs[], int nMassBalErrs, TMaxStats maxCourantCrit[],
+                          int nCourantCrit);
 
 /*!
  * \brief Lists links with highest number of flow turns to report (i.e., fraction
@@ -1047,6 +1049,14 @@ double dynwave_getRoutingStep(double fixedStep);
 */
 int dynwave_execute(double tStep);
 
+/**
+ * @brief Node surface area the last dynamic wave node update used.
+ * @param[in] i Valid node index.
+ * @return Surface area (ft2), at least MinSurfArea; MinSurfArea before the first step or when
+ *     dynamic wave routing is not in use.
+ */
+double dynwave_getNodeSurfArea(int i);
+
 /*!
 * \brief Updates flow in conduit link by solving finite difference
 * form of continuity and momentum equations.
@@ -1290,6 +1300,22 @@ void stats_close(void);
 * \brief Reports simulation statistics.
 */
 void stats_report(void);
+
+/*!
+* \brief Percent of the routed time steps at which a node or link was Courant
+*        time step critical (0 without a variable dynamic wave step) (#41).
+* \param[in] objType NODE or LINK
+* \param[in] index Object index
+* \return Percent of time steps
+*/
+double stats_getCourantCritPercent(int objType, int index);
+
+/*!
+* \brief A link's flow instability index (0 over fewer than three report steps) (#41).
+* \param[in] link Link index
+* \return Flow instability index
+*/
+double stats_getFlowInstability(int link);
 
 /*!
 * \brief Updates count of times a node or link was time step-critical.

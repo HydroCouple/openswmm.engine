@@ -59,12 +59,23 @@
 //-----------------------------------------------------------------------------
 //  Shared variables
 //-----------------------------------------------------------------------------
-#define MAX_STATS 5
 static TTimeStepStats TimeStepStats;
-static TMaxStats MaxMassBalErrs[MAX_STATS];
-static TMaxStats MaxCourantCrit[MAX_STATS];
-static TMaxStats MaxFlowTurns[MAX_STATS];
-static TMaxStats MaxNonConverged[MAX_STATS];
+// --- ranked accuracy lists (#41): every element that qualifies, largest
+//     magnitude first, cut to the [REPORT] STATS_COUNT cap (0 = ALL)
+static TMaxStats* MaxMassBalErrs = NULL;
+static TMaxStats* MaxCourantCrit = NULL;
+static TMaxStats* MaxFlowTurns = NULL;
+static TMaxStats* MaxNonConverged = NULL;
+static int NumMassBalErrs = 0;
+static int NumCourantCrit = 0;
+static int NumFlowTurns = 0;
+static int NumNonConverged = 0;
+
+// --- a candidate for a ranked list and its order of insertion
+typedef struct {
+    TMaxStats stat;
+    int seq;
+} TRankedStat;
 static double SysOutfallFlow;
 
 //-----------------------------------------------------------------------------
@@ -106,7 +117,11 @@ extern double* NodeOutflow; // defined in massbal.c
 static void stats_updateNodeStats(int node, double tStep, DateTime aDate);
 static void stats_updateLinkStats(int link, double tStep, DateTime aDate);
 static void stats_findMaxStats(void);
-static void stats_updateMaxStats(TMaxStats maxStats[], int i, int j, double x);
+static void stats_addCandidate(TRankedStat* cand, int* n, int objType, int index, double x,
+                               double floor);
+static int stats_compareRanked(const void* a, const void* b);
+static int stats_finishList(TRankedStat* cand, int n, TMaxStats** list);
+static void stats_freeLists(void);
 
 /*!
 * \brief Opens the simulation statistics system.
@@ -315,6 +330,7 @@ void stats_close() {
         FREE(OutfallStats);
     }
     FREE(PumpStats);
+    stats_freeLists();
 }
 
 /*!
@@ -325,9 +341,9 @@ void stats_report() {
     if (Nobjects[LINK] > 0 && RouteModel != NO_ROUTING) {
         stats_findMaxStats();
         if (!RptFlags.disabled && RptFlags.flowStats) {
-            report_writeMaxStats(MaxMassBalErrs, MaxCourantCrit, MAX_STATS);
-            report_writeMaxFlowTurns(MaxFlowTurns, MAX_STATS);
-            report_writeNonconvergedStats(MaxNonConverged, MAX_STATS);
+            report_writeMaxStats(MaxMassBalErrs, NumMassBalErrs, MaxCourantCrit, NumCourantCrit);
+            report_writeMaxFlowTurns(MaxFlowTurns, NumFlowTurns);
+            report_writeNonconvergedStats(MaxNonConverged, NumNonConverged);
             report_writeTimeStepStats(&TimeStepStats);
         }
     }
@@ -698,34 +714,36 @@ void stats_updateLinkStats(int j, double tStep, DateTime aDate) {
  *        critical.
  */
 void stats_findMaxStats() {
-    int j;
+    int j, n;
     double x, z;
     double stepCount;
+    TRankedStat* cand;
 
-    // --- initialize max. stats arrays
-    for (j = 0; j < MAX_STATS; j++) {
-        MaxMassBalErrs[j].objType = NODE;
-        MaxMassBalErrs[j].index = -1;
-        MaxMassBalErrs[j].value = -1.0;
-        MaxCourantCrit[j].index = -1;
-        MaxCourantCrit[j].value = -1.0;
-        MaxFlowTurns[j].index = -1;
-        MaxFlowTurns[j].value = -1.0;
-        MaxNonConverged[j].index = -1;
-        MaxNonConverged[j].value = 0.0;
-    }
+    // --- one candidate buffer serves every list; a list keeps every
+    //     element whose statistic exceeds the magnitude its slots started
+    //     at in SWMM 5 (1.0 for continuity errors, Courant criticality and
+    //     flow turns, 0.0 for nonconvergence), ranked as SWMM 5's top five
+    //     were (#41)
+    stats_freeLists();
+    n = Nobjects[NODE] + Nobjects[LINK];
+    cand = (TRankedStat*)calloc(n > 0 ? n : 1, sizeof(TRankedStat));
+    if (!cand)
+        return;
 
     // --- find links with most flow turns during reporting period
+    n = 0;
     if (ReportStepCount > 2) {
         stepCount = ReportStepCount;
         z = 100.0 / (2. / 3. * (stepCount - 2.));
         for (j = 0; j < Nobjects[LINK]; j++) {
             x = LinkStats[j].flowTurns * z;
-            stats_updateMaxStats(MaxFlowTurns, LINK, j, x);
+            stats_addCandidate(cand, &n, LINK, j, x, 1.0);
         }
     }
+    NumFlowTurns = stats_finishList(cand, n, &MaxFlowTurns);
 
     // --- find nodes with largest mass balance errors
+    n = 0;
     for (j = 0; j < Nobjects[NODE]; j++) {
         // --- skip terminal nodes and nodes with negligible inflow
         if (Node[j].degree <= 0)
@@ -742,58 +760,142 @@ void stats_findMaxStats() {
             x = -1.0;
         else
             x = 0.0;
-        stats_updateMaxStats(MaxMassBalErrs, NODE, j, 100.0 * x);
+        stats_addCandidate(cand, &n, NODE, j, 100.0 * x, 1.0);
     }
+    NumMassBalErrs = stats_finishList(cand, n, &MaxMassBalErrs);
 
     // --- following stats apply to all (startup + reporting) time periods
     stepCount = TimeStepStats.timeStepCount;
 
     // --- find nodes with highest nonconvergence frequency
+    n = 0;
     if (RouteModel == DW)
         for (j = 0; j < Nobjects[NODE]; j++)
-            stats_updateMaxStats(MaxNonConverged, NODE, j,
-                                 NodeStats[j].nonConvergedCount / stepCount);
+            stats_addCandidate(cand, &n, NODE, j, NodeStats[j].nonConvergedCount / stepCount, 0.0);
+    NumNonConverged = stats_finishList(cand, n, &MaxNonConverged);
 
     // --- stop if not using a variable time step
-    if (RouteModel != DW || CourantFactor == 0.0)
+    if (RouteModel != DW || CourantFactor == 0.0 || stepCount == 0) {
+        FREE(cand);
         return;
+    }
 
-    // --- find nodes most frequently Courant critical
-    if (stepCount == 0)
-        return;
+    // --- find nodes and links most frequently Courant critical
+    n = 0;
     for (j = 0; j < Nobjects[NODE]; j++) {
         x = NodeStats[j].timeCourantCritical / stepCount;
-        stats_updateMaxStats(MaxCourantCrit, NODE, j, 100.0 * x);
+        stats_addCandidate(cand, &n, NODE, j, 100.0 * x, 1.0);
     }
-
-    // --- find links most frequently Courant critical
     for (j = 0; j < Nobjects[LINK]; j++) {
         x = LinkStats[j].timeCourantCritical / stepCount;
-        stats_updateMaxStats(MaxCourantCrit, LINK, j, 100.0 * x);
+        stats_addCandidate(cand, &n, LINK, j, 100.0 * x, 1.0);
     }
+    NumCourantCrit = stats_finishList(cand, n, &MaxCourantCrit);
+    FREE(cand);
 }
 
 //=============================================================================
 
 /**
- * @brief Updates the collection of most critical statistics.
+ * @brief Adds an element's statistic to a ranked list's candidates when its
+ *        magnitude exceeds the list's floor.
  *
- * @param maxStats Array of critical statistics values.
- * @param[in] i Object category (NODE or LINK).
- * @param[in] j Object index.
- * @param[in] x Value of statistic for the object.
+ * @param cand Candidate buffer with room for every node and link.
+ * @param[in,out] n Number of candidates so far.
+ * @param[in] objType Object category (NODE or LINK).
+ * @param[in] index Object index.
+ * @param[in] x Value of the statistic.
+ * @param[in] floor Magnitude the value must exceed (a NaN never does).
  */
-void stats_updateMaxStats(TMaxStats maxStats[], int i, int j, double x) {
-    int k;
-    TMaxStats maxStats1, maxStats2;
-    maxStats1.objType = i;
-    maxStats1.index = j;
-    maxStats1.value = x;
-    for (k = 0; k < MAX_STATS; k++) {
-        if (fabs(maxStats1.value) > fabs(maxStats[k].value)) {
-            maxStats2 = maxStats[k];
-            maxStats[k] = maxStats1;
-            maxStats1 = maxStats2;
-        }
-    }
+void stats_addCandidate(TRankedStat* cand, int* n, int objType, int index, double x, double floor) {
+    if (!(fabs(x) > floor))
+        return;
+    cand[*n].stat.objType = objType;
+    cand[*n].stat.index = index;
+    cand[*n].stat.value = x;
+    cand[*n].seq = *n;
+    (*n)++;
+}
+
+/**
+ * @brief Orders candidates by decreasing magnitude, earlier ones first on a
+ *        tie, as SWMM 5's insertion into its top five did.
+ */
+int stats_compareRanked(const void* a, const void* b) {
+    const TRankedStat* p = (const TRankedStat*)a;
+    const TRankedStat* q = (const TRankedStat*)b;
+    double x = fabs(p->stat.value);
+    double y = fabs(q->stat.value);
+    if (x > y)
+        return -1;
+    if (x < y)
+        return 1;
+    return p->seq - q->seq;
+}
+
+/**
+ * @brief Ranks the candidates and keeps the first STATS_COUNT of them (all
+ *        when the cap is 0, i.e. ALL).
+ *
+ * @param cand Candidates; reordered in place.
+ * @param[in] n Number of candidates.
+ * @param[out] list Receives a new array of the kept entries (NULL if none).
+ * @return Number of entries kept.
+ */
+int stats_finishList(TRankedStat* cand, int n, TMaxStats** list) {
+    int i, count;
+
+    FREE(*list);
+    if (n <= 0)
+        return 0;
+    qsort(cand, n, sizeof(TRankedStat), stats_compareRanked);
+    count = n;
+    if (RptFlags.statsCount > 0 && count > RptFlags.statsCount)
+        count = RptFlags.statsCount;
+    *list = (TMaxStats*)calloc(count, sizeof(TMaxStats));
+    if (!*list)
+        return 0;
+    for (i = 0; i < count; i++)
+        (*list)[i] = cand[i].stat;
+    return count;
+}
+
+/**
+ * @brief Frees the ranked accuracy lists.
+ */
+void stats_freeLists() {
+    FREE(MaxMassBalErrs);
+    FREE(MaxCourantCrit);
+    FREE(MaxFlowTurns);
+    FREE(MaxNonConverged);
+    NumMassBalErrs = NumCourantCrit = NumFlowTurns = NumNonConverged = 0;
+}
+
+/*
+ * @see Declaration contract for stats_getCourantCritPercent().
+ * \note The statistic the Time-Step Critical Elements list ranks (#41).
+ */
+double stats_getCourantCritPercent(int objType, int index) {
+    double stepCount = TimeStepStats.timeStepCount;
+    double t;
+
+    if (RouteModel != DW || CourantFactor == 0.0 || stepCount == 0)
+        return 0.0;
+    t = (objType == NODE) ? NodeStats[index].timeCourantCritical
+                          : LinkStats[index].timeCourantCritical;
+    return 100.0 * (t / stepCount);
+}
+
+/*
+ * @see Declaration contract for stats_getFlowInstability().
+ * \note The statistic the Highest Flow Instability Indexes list ranks (#41).
+ */
+double stats_getFlowInstability(int link) {
+    double stepCount, z;
+
+    if (ReportStepCount <= 2)
+        return 0.0;
+    stepCount = ReportStepCount;
+    z = 100.0 / (2. / 3. * (stepCount - 2.));
+    return LinkStats[link].flowTurns * z;
 }

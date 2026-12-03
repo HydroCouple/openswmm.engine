@@ -540,13 +540,17 @@ public:
                     Json parts = species;
                     for (auto& amount : parts)
                         amount = amount.get<double>() * weight;
-                    rows.push_back(
-                        {{"column", target.at("column")},
-                         {"volume_m3", volume * weight},
-                         {"heat_j", energy * weight},
-                         {"placement", m.definition.value("placement", std::string("uniform"))},
-                         {"species_mass_kg", parts},
-                         {"source_object", m.definition.at("id")}});
+                    Json row = {
+                        {"column", target.at("column")},
+                        {"volume_m3", volume * weight},
+                        {"heat_j", energy * weight},
+                        {"placement", m.definition.value("placement", std::string("uniform"))},
+                        {"species_mass_kg", parts},
+                        {"source_object", m.definition.at("id")}};
+                    // The receiver owns the mesh and checks that face_id names the face at column.
+                    if (target.contains("face_id"))
+                        row["face_id"] = target.at("face_id");
+                    rows.push_back(std::move(row));
                 }
                 water += volume;
                 heat += energy;
@@ -826,8 +830,10 @@ private:
      * ownership. Stores finite epoch Julian day and strictly increasing positive finite
      * elapsed-second schedule; requires existing model, positive integer receiver columns and
      * nonempty outfall map. Optional instance ID must agree with host-assigned identity or
-     * replaces unassigned raw ID. Each outfall target has unique valid0-based column and
-     * positive finite weight, sum1 within1e-12; heat native or finite fixed degC with
+     * replaces unassigned raw ID. Optional crs (the model's [MAP] coordinate system; absent
+     * means the receiving mesh's horizontal CRS) must be a nonempty string. Each outfall target
+     * has unique valid0-based column and positive finite weight, sum1 within1e-12, and an
+     * optional nonempty face_id string carried on every exchange row for the receiver to check; heat native or finite fixed degC with
      * provenance, placement uniform/surface/bed. Does not open model, confirm native outfall IDs
      * or verify receiver geometry; prepare owns those checks. Throws on
      * refusal/read/JSON/allocation, retaining partial config/base/identity/time changes; no
@@ -882,6 +888,11 @@ private:
         const int64_t columns = config_.at("receiver_columns");
         if (columns <= 0)
             throw std::invalid_argument("Receiver column count must be positive");
+        if (config_.contains("crs") &&
+            (!config_.at("crs").is_string() || config_.at("crs").get<std::string>().empty()))
+            throw std::invalid_argument(
+                "crs must be a nonempty coordinate reference system for the model's [MAP] "
+                "coordinates");
         if (!config_.at("outfalls").is_array() || config_.at("outfalls").empty())
             throw std::invalid_argument("Map at least one outfall");
         for (const auto& row : config_.at("outfalls")) {
@@ -894,6 +905,10 @@ private:
                 const double w = target.at("weight");
                 if (c < 0 || c >= columns || !used.insert(c).second || !std::isfinite(w) || w <= 0)
                     throw std::invalid_argument("Invalid or repeated receiver column/weight");
+                if (target.contains("face_id") && (!target.at("face_id").is_string() ||
+                                                   target.at("face_id").get<std::string>().empty()))
+                    throw std::invalid_argument(
+                        "A target's face_id must be a nonempty string naming the receiver face");
                 sum += w;
             }
             if (std::abs(sum - 1) > 1.e-12)

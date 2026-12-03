@@ -393,6 +393,7 @@ static void write_options(sqlite3* db, const SimulationContext& ctx, const std::
     insert("NODE_CONTINUITY", std::to_string(static_cast<int>(opts.node_continuity)));
     insert("ANDERSON_ACCEL", std::to_string(opts.anderson_accel ? 1 : 0));
     insert("SURCHARGE_METHOD", std::to_string(opts.surcharge_method));
+    insert("RUNOFF_ODE_SOLVER", std::to_string(static_cast<int>(opts.runoff_ode_solver)));
     insert("UNSTEADY_FRICTION", std::to_string(opts.unsteady_friction)); // issue #156
     insert_d("UF_K3", opts.uf_k3);
     insert("FV_PRESSURE_CLOSURE", std::to_string(opts.fv.pressure_closure)); // issue #156
@@ -432,6 +433,8 @@ static void write_options(sqlite3* db, const SimulationContext& ctx, const std::
     insert("RPT_CONTROLS", opts.rpt_controls ? "YES" : "NO");
     insert("RPT_AVERAGES", opts.rpt_averages ? "YES" : "NO");
     insert("RPT_LINK_STEPS", opts.rpt_link_steps ? "YES" : "NO");
+    insert("RPT_STATS_COUNT",
+           opts.rpt_stats_count > 0 ? std::to_string(opts.rpt_stats_count) : std::string("ALL"));
     if (opts.rpt_subcatchments == 0)
         insert("RPT_SUBCATCHMENTS", "NONE");
     else if (opts.rpt_subcatchments == 1)
@@ -1474,8 +1477,9 @@ static void write_pollutants(sqlite3* db, const SimulationContext& ctx, const st
     // Crdii/Cdwf/Cinit fields now round-trip.
     auto stmt = prepare(
         db, "INSERT INTO pollutants (simulation_id, pollutant_id, units, rain_conc, gw_conc, "
-            "decay_coeff, snow_only, co_pollutant, co_fraction, ii_conc, dwf_conc, init_conc) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
+            "decay_coeff, snow_only, co_pollutant, co_fraction, ii_conc, dwf_conc, init_conc, "
+            "inflow_conc) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)");
 
     int n = ctx.pollutant_names.size();
     for (int i = 0; i < n; ++i) {
@@ -1500,6 +1504,7 @@ static void write_pollutants(sqlite3* db, const SimulationContext& ctx, const st
         bind_double(stmt.get(), 10, safe_dbl(ctx.pollutants.c_rdii, i));
         bind_double(stmt.get(), 11, safe_dbl(ctx.pollutants.c_dwf, i));
         bind_double(stmt.get(), 12, safe_dbl(ctx.pollutants.init_conc, i));
+        bind_double(stmt.get(), 13, safe_dbl(ctx.pollutants.c_inflow, i));
         checked_model_step(db, stmt.get());
     }
 }

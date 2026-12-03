@@ -103,8 +103,9 @@ char* RainTypeWords[] = {w_INTENSITY, w_VOLUME, w_CUMULATIVE, NULL};
 char* RainUnitsWords[] = {w_INCHES, w_MMETER, NULL};
 char* RelationWords[] = {w_TABULAR,   w_FUNCTIONAL, w_CYLINDRICAL, w_CONICAL,
                          w_PARABOLIC, w_PYRAMIDAL,  NULL};
-char* ReportWords[] = {w_DISABLED,  w_INPUT,    w_SUBCATCH, w_NODE,      w_LINK, w_CONTINUITY,
-                       w_FLOWSTATS, w_CONTROLS, w_AVERAGES, w_NODESTATS, NULL};
+char* ReportWords[] = {w_DISABLED, w_INPUT,      w_SUBCATCH,    w_NODE,
+                       w_LINK,     w_CONTINUITY, w_FLOWSTATS,   w_CONTROLS,
+                       w_AVERAGES, w_NODESTATS,  w_STATS_COUNT, NULL};
 char* RouteModelWords[] = {w_NONE, w_STEADY, w_KINWAVE, w_XKINWAVE, w_DYNWAVE, NULL};
 char* RuleKeyWords[] = {w_RULE, w_IF, w_AND, w_OR, w_THEN, w_ELSE, w_PRIORITY, NULL};
 char* SectWords[] = {

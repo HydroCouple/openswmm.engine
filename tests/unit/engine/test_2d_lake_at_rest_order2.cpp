@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: Apache-2.0
+/**
+ * @file test_2d_lake_at_rest_order2.cpp
+ * @brief RECONSTRUCTION_ORDER 2 keeps a lake at rest on walled strips (issue #228).
+ *
+ * The reporter's 25 m x 2 m strips (flat bed and the SWASHES immersed bump; every triangle touches
+ * a wall) start exactly at rest under FULL_SWE with second-order reconstruction. The reflecting
+ * wall flux reads each wall cell's state reconstructed at the wall face midpoint, which the
+ * Barth-Jespersen limiter did not bound: the surface left rest from rounding level and reached
+ * 0.19 m and 1.3 m/s by 200 s. Every routing step must now hold the surface and velocity at
+ * rounding level. The working directory is tests/unit/engine/data.
+ */
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include "platform_test_support.hpp"
+#include <openswmm/engine/openswmm_2d.h>
+#include <openswmm/engine/openswmm_engine.h>
+
+namespace {
+
+struct Drift {
+    bool ran = false;
+    std::string error;
+    double eta = 0.0;   ///< largest |surface - 0.5 m| over all cells and steps (m)
+    double speed = 0.0; ///< largest cell speed over all cells and steps (m/s)
+    int steps = 0;
+};
+
+/// Run a deck to its end and record the largest departure from rest after every step.
+Drift run(const std::string& base) {
+    Drift d;
+    const std::string deck = "2d_lake_at_rest_order2/" + base + ".inp";
+    const std::string rpt = "2d_lake_at_rest_order2/_" + base + ".rpt";
+    const std::string out = "2d_lake_at_rest_order2/_" + base + ".out";
+    SWMM_Engine e = swmm_engine_create();
+    if (swmm_engine_open(e, deck.c_str(), rpt.c_str(), out.c_str(), nullptr) != SWMM_OK ||
+        swmm_engine_initialize(e) != SWMM_OK || swmm_engine_start(e, 0) != SWMM_OK) {
+        d.error = swmm_get_last_error_msg(e);
+        swmm_engine_destroy(e);
+        return d;
+    }
+    int n = 0;
+    EXPECT_EQ(swmm_2d_cell_count(e, &n), SWMM_OK);
+    std::vector<double> head(static_cast<std::size_t>(n)), vx(head.size()), vy(head.size());
+    double t = 0.0;
+    while (swmm_engine_step(e, &t) == SWMM_OK && t > 0.0) {
+        EXPECT_EQ(swmm_2d_get_heads_bulk(e, head.data()), SWMM_OK);
+        EXPECT_EQ(swmm_2d_get_velocities_bulk(e, vx.data(), vy.data()), SWMM_OK);
+        for (std::size_t i = 0; i < head.size(); ++i) {
+            d.eta = std::max(d.eta, std::fabs(head[i] - 0.5));
+            d.speed = std::max(d.speed, std::hypot(vx[i], vy[i]));
+        }
+        ++d.steps;
+    }
+    swmm_engine_end(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    d.ran = true;
+    return d;
+}
+
+/// Scoped OPENSWMM_2D_BACKEND for one run.
+struct Backend {
+    explicit Backend(const char* mode) { plattest::setEnvVar("OPENSWMM_2D_BACKEND", mode); }
+    ~Backend() { plattest::unsetEnvVar("OPENSWMM_2D_BACKEND"); }
+};
+
+void expectAtRest(const Drift& d) {
+    ASSERT_TRUE(d.ran) << d.error;
+    EXPECT_GT(d.steps, 100);
+    EXPECT_LT(d.eta, 1e-10) << "the surface left rest by " << d.eta << " m";
+    EXPECT_LT(d.speed, 1e-10) << "the water moved at " << d.speed << " m/s";
+}
+
+} // namespace
+
+TEST(LakeAtRestOrder2, FlatWalledStripStaysAtRest) {
+    Backend cpu("cpu");
+    expectAtRest(run("flat_strip_25x2"));
+}
+
+TEST(LakeAtRestOrder2, ImmersedBumpWalledStripStaysAtRest) {
+    Backend cpu("cpu");
+    expectAtRest(run("bump_strip_25x2"));
+}
+
+TEST(LakeAtRestOrder2, KokkosOpenMpBackendKeepsTheStripAtRest) {
+    // The Kokkos plugin limits its gradients the same way; skipped where the plugin is not built.
+    Backend omp("omp");
+    const Drift d = run("bump_strip_25x2");
+    if (!d.ran)
+        GTEST_SKIP() << "OpenMP surface plugin unavailable: " << d.error;
+    expectAtRest(d);
+}

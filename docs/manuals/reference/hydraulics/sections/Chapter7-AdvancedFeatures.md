@@ -416,9 +416,17 @@ depths can be found from the storage unit's storage curve. The effective
 area over which vertical seepage through the sloped sides occurs is
 computed as:
 
--
-\f[A_{side} = min\left\{ A\left( Y^{t} \right),\ A\left( d_{\max} \right) \right\} - A_{btm}\f]   
-(7-18)
+| **Condition** | **Value** | **Equation** |
+|---|---|---|
+| for \f$Y^{t} \leq d_{\max}\f$ | \f$\min\left\{ A\left( Y^{t} \right),\ A\left( d_{\max} \right) \right\} - A_{btm}\f$ | (7-18) |
+| for \f$Y^{t} > d_{\max}\f$ | \f$A\left( d_{\max} \right) - A_{btm}\f$ | |
+
+Above *d<sub>max</sub>* the sloped sides below it stay wet. A unit whose
+storage curve narrows again above *d<sub>max</sub>*, such as an underground
+chamber, therefore keeps the side area it has at *d<sub>max</sub>*. EPA SWMM
+5.2.4 used the first expression at every depth, so the side area, and the
+seepage with it, shrank as such a unit filled. For a curve that does not
+narrow, the two expressions give the same area.
 
 <u>Total Storage Loss</u>
 
@@ -1108,11 +1116,15 @@ involved can be summarized as follows:
     lateral inflow seen by the downstream node of the inlet's street
     conduit.
 
-3.  Add any current overflow (i.e., flooding) that an inlet's sewer node
-    experiences onto the lateral inflow for the inlet's street node
-    instead of having it leave the system as it normally would. This
+3.  Under kinematic wave and steady flow routing, add any current
+    overflow (i.e., flooding) that an inlet's sewer node experiences onto
+    the lateral inflow for the inlet's street node instead of having it
+    leave the system as it normally would, split among the inlets that
+    drain into that node by open area (by number for custom inlets). This
     allows for a two-way flow exchange between the street and sewer once
-    the water level in the sewer node reaches the ground elevation.
+    the water level in the sewer node reaches the ground elevation. Under
+    dynamic wave routing the sewer node does not flood; the exchange
+    follows the head difference across the inlet instead (Section 7.6.6).
 
 4.  Apply the usual flow routing step normally taken by SWMM's routing
     methods.
@@ -1533,7 +1545,74 @@ length of the opening is the total length of all four sides and the open
 area is the height of the opening times the total length of all four
 sides.
 
-### 7.6.6 Additional Considerations
+### 7.6.6 Submerged Inlets
+
+Under dynamic wave routing an inlet's sewer node can rise to the street
+and above it. SWMM 5 held such a node at its rim, booked the excess as
+flooding and returned the flooding to the street (Step 3 above), so the
+sewer head could never rise above the street and the exchange through
+the inlet ignored it. Following L. Rossman's revision of the EPA SWMM
+inlet code (2023, never released), a node that receives captured flow
+now neither surcharges nor floods, and the inlet passes water according
+to the head difference across it. With \f$H_s\f$ the head at the
+street node, \f$H_c\f$ the head at the capture node and \f$Z_s\f$ the
+street node's invert, the effective depth over the inlet is
+
+\f[d = \begin{cases} H_s - \max(H_c, Z_s) & H_c < H_s \\ H_s - H_c & H_c \ge H_s \end{cases}\f]
+
+which is the street's flow depth until the sewer head passes the street
+invert, and negative once it exceeds the street's head.
+
+- An on-sag inlet captures the on-sag flow of Section 7.6.4 for a depth
+  \f$|d|\f$, with the sign of \f$d\f$: a negative capture is backflow
+  from the sewer node onto the street.
+- An on-grade inlet whose sewer head has reached the street invert
+  captures the smaller of its on-grade capture (Section 7.6.3) and its
+  on-sag capture for \f$d\f$ while the street is still the higher of the
+  two, and its (negative) on-sag capture for \f$d\f$ once it is not.
+- A custom inlet with a diversion curve captures nothing once its sewer
+  head reaches the street invert; one with a rating curve looks up
+  \f$|d|\f$ and takes the sign of \f$d\f$.
+
+Backflow leaves the capture node's lateral inflow and joins the street
+node's.
+
+A junction's own volume ends at its rim (SWMM books none for a plain
+junction), while the dynamic wave node update raises its depth over its
+surface area, at least the minimum surface area. A capture node above
+its rim therefore books the water standing there,
+\f$(y - y_{full}) A_{min}\f$, as stored volume; left out, a capture node
+8.6 ft over its 1 ft rim put 2.8 % of a run's inflow outside the routing
+balance.
+
+The exchange is computed from the two heads and held over the routing
+step, while those heads move with it. A capture node above its crown
+stores only a narrow slot's width under SLOT surcharging, so an exchange
+computed once from the heads at the start of the step can overshoot the
+level at which the two heads would meet, reverse on the next step and
+make the sewer head swing by several feet from step to step. Once the
+sewer head reaches the street invert the exchange is therefore limited
+to the volume that brings the two heads level,
+
+\f[|Q_c| \, \Delta t \le |H_s - H_c| \, \frac{A_s A_c}{A_s + A_c}\f]
+
+where \f$A_s\f$ and \f$A_c\f$ are the surface areas of the street and
+capture nodes in the node continuity equation (at least the minimum
+surface area), and it is recomputed in each iteration of the dynamic
+wave solution (Section 3.2) from that iteration's heads. On the
+reporter's model run as posted (SLOT surcharging) the upper sewer node
+swung by up to 6.3 ft between 5 s steps and peaked at 9.15 ft before
+the exchange was limited and iterated; it now peaks at 5.47 ft. The
+finite-volume solver applies the same scheme (Chapter 8, §8.6.3).
+
+On the street of the original report (USEPA SWMM issue 139, two
+on-sag curb inlets over sewer nodes whose rims sit at the street
+flowline), run with EXTRAN surcharging, the upper sewer node now peaks
+5.19 ft deep, 1.25 ft above its rim, where the reporter's model of the
+same openings as side orifices peaks at 5.18 ft; SWMM 5 held it at its
+3.94 ft rim and flooded it. Nothing leaves the model as flooding.
+
+### 7.6.7 Additional Considerations
 
 
 

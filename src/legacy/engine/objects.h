@@ -506,6 +506,7 @@ typedef struct {
     int degree;                 // number of outflow links
     int inlet;                  // is an inlet BYPASS or CAPTURE node
     char updated;               // true if state has been updated
+    char linkAboveFull;         // a link's opening rises above fullDepth (storage, WARN14)
     double crownElev;           // top of highest flowing closed conduit (ft)
     double inflow;              // total inflow (cfs)
     double outflow;             // total outflow (cfs)
@@ -783,18 +784,19 @@ typedef struct {
 // POLLUTANT OBJECT
 //-----------------
 typedef struct {
-    char* ID;          // Pollutant ID
-    int units;         // units
-    double mcf;        // mass conversion factor
-    double dwfConcen;  // dry weather sanitary flow concen.
-    double pptConcen;  // precip. concen.
-    double gwConcen;   // groundwater concen.
-    double rdiiConcen; // RDII concen.
-    double initConcen; // initial concen. in conveyance network
-    double kDecay;     // decay constant (1/sec)
-    int coPollut;      // co-pollutant index
-    double coFraction; // co-pollutant fraction
-    int snowOnly;      // TRUE if buildup occurs only under snow
+    char* ID;            // Pollutant ID
+    int units;           // units
+    double mcf;          // mass conversion factor
+    double dwfConcen;    // dry weather sanitary flow concen.
+    double inflowConcen; // direct external (FLOW) inflow concen. (#29)
+    double pptConcen;    // precip. concen.
+    double gwConcen;     // groundwater concen.
+    double rdiiConcen;   // RDII concen.
+    double initConcen;   // initial concen. in conveyance network
+    double kDecay;       // decay constant (1/sec)
+    int coPollut;        // co-pollutant index
+    double coFraction;   // co-pollutant fraction
+    int snowOnly;        // TRUE if buildup occurs only under snow
 } TPollut;
 
 //------------------------
@@ -844,6 +846,7 @@ typedef struct {
     char controls;      // TRUE if control actions reported
     char averages;      // TRUE if report step averaged results used
     int linesPerPage;   // number of lines printed per page
+    int statsCount;     // entries per accuracy list, 0 = ALL ([REPORT] STATS_COUNT, #41)
 } TRptFlags;
 
 //-------------------------------

@@ -90,6 +90,7 @@
 #include "../InputParseUtils.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -136,8 +137,56 @@ static bool legacyPrefix(const std::string& tok, const char* keyword) {
     return tok.size() >= n && tok.compare(0, n, keyword) == 0;
 }
 
-// legacy OptionWords (keywords.c): project_readOption warns only for a key
-// none of these prefixes.
+// legacy OptionWords (keywords.c), in legacy order. project_readOption reads a
+// key by the first of these it begins with (FLOW_ROUTINGZ is FLOW_ROUTING) and
+// warns only for a key that begins with none of them. No key of this engine's
+// own begins with one, so the mapping cannot take a 6.0 key.
+static const char* const kOptionWords[] = {"FLOW_UNITS",
+                                           "INFILTRATION",
+                                           "FLOW_ROUTING",
+                                           "START_DATE",
+                                           "START_TIME",
+                                           "END_DATE",
+                                           "END_TIME",
+                                           "REPORT_START_DATE",
+                                           "REPORT_START_TIME",
+                                           "SWEEP_START",
+                                           "SWEEP_END",
+                                           "DRY_DAYS",
+                                           "WET_STEP",
+                                           "DRY_STEP",
+                                           "ROUTING_STEP",
+                                           "RULE_STEP",
+                                           "REPORT_STEP",
+                                           "ALLOW_PONDING",
+                                           "INERTIAL_DAMPING",
+                                           "SLOPE_WEIGHTING",
+                                           "VARIABLE_STEP",
+                                           "NORMAL_FLOW_LIMITED",
+                                           "LENGTHENING_STEP",
+                                           "MIN_SURFAREA",
+                                           "COMPATIBILITY",
+                                           "SKIP_STEADY_STATE",
+                                           "TEMPDIR",
+                                           "IGNORE_RAINFALL",
+                                           "FORCE_MAIN_EQUATION",
+                                           "LINK_OFFSETS",
+                                           "MIN_SLOPE",
+                                           "IGNORE_SNOWMELT",
+                                           "IGNORE_GROUNDWATER",
+                                           "IGNORE_ROUTING",
+                                           "IGNORE_QUALITY",
+                                           "MAX_TRIALS",
+                                           "HEAD_TOLERANCE",
+                                           "SYS_FLOW_TOL",
+                                           "LAT_FLOW_TOL",
+                                           "IGNORE_RDII",
+                                           "MINIMUM_STEP",
+                                           "THREADS",
+                                           "SURCHARGE_METHOD",
+                                           "RUNOFF_ODE_SOLVER",
+                                           "OUTFALL_BACKFLOW_QUALITY"};
+
 /**
  * @brief Test whether an uppercased option key has a legacy-recognized prefix.
  *
@@ -148,51 +197,7 @@ static bool legacyPrefix(const std::string& tok, const char* keyword) {
  * @return True for any configured legacy keyword prefix, false otherwise.
  */
 static bool legacy_knows_option(const std::string& key) {
-    static const char* const kWords[] = {"FLOW_UNITS",
-                                         "INFILTRATION",
-                                         "FLOW_ROUTING",
-                                         "START_DATE",
-                                         "START_TIME",
-                                         "END_DATE",
-                                         "END_TIME",
-                                         "REPORT_START_DATE",
-                                         "REPORT_START_TIME",
-                                         "SWEEP_START",
-                                         "SWEEP_END",
-                                         "DRY_DAYS",
-                                         "WET_STEP",
-                                         "DRY_STEP",
-                                         "ROUTING_STEP",
-                                         "RULE_STEP",
-                                         "REPORT_STEP",
-                                         "ALLOW_PONDING",
-                                         "INERTIAL_DAMPING",
-                                         "SLOPE_WEIGHTING",
-                                         "VARIABLE_STEP",
-                                         "NORMAL_FLOW_LIMITED",
-                                         "LENGTHENING_STEP",
-                                         "MIN_SURFAREA",
-                                         "COMPATIBILITY",
-                                         "SKIP_STEADY_STATE",
-                                         "TEMPDIR",
-                                         "IGNORE_RAINFALL",
-                                         "FORCE_MAIN_EQUATION",
-                                         "LINK_OFFSETS",
-                                         "MIN_SLOPE",
-                                         "IGNORE_SNOWMELT",
-                                         "IGNORE_GROUNDWATER",
-                                         "IGNORE_ROUTING",
-                                         "IGNORE_QUALITY",
-                                         "MAX_TRIALS",
-                                         "HEAD_TOLERANCE",
-                                         "SYS_FLOW_TOL",
-                                         "LAT_FLOW_TOL",
-                                         "IGNORE_RDII",
-                                         "MINIMUM_STEP",
-                                         "THREADS",
-                                         "SURCHARGE_METHOD",
-                                         "OUTFALL_BACKFLOW_QUALITY"};
-    for (const char* w : kWords)
+    for (const char* w : kOptionWords)
         if (legacyPrefix(key, w))
             return true;
     return false;
@@ -349,7 +354,9 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
         if (tokens.size() < 2)
             continue;
 
-        const std::string key = norm(tokens[0]);
+        std::string key = norm(tokens[0]);
+        if (const int k = legacyFindmatch(key, kOptionWords); k >= 0)
+            key = kOptionWords[k];
         // Value may be a single token or a multi-token (e.g., quoted CRS string).
         // Reconstruct value as original suffix for tokens[1..end]
         const std::string& val = tokens[1];
@@ -661,11 +668,16 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
 
         } else if (key == "THREADS") {
             // Legacy atoi accepts a numeric prefix (and maps nonnumeric text to zero).
-            const int value = std::atoi(val.c_str());
-            if (value < 0)
+            // strtoll keeps that grammar but reports overflow: atoi on a value
+            // outside int is undefined and in practice wraps (99999999999 became
+            // 1,215,752,191 threads and hung start-up), so such values are
+            // rejected like any other bad number.
+            errno = 0;
+            const long long value = std::strtoll(val.c_str(), nullptr, 10);
+            if (errno == ERANGE || value < 0 || value > std::numeric_limits<int>::max())
                 ctx.errors.push_back(format_error(ERR_NUMBER, val));
             else
-                opt.num_threads = value;
+                opt.num_threads = static_cast<int>(value);
 
             // -----------------------------------------------------------------
             // Boolean flags
@@ -781,6 +793,15 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
                 opt.surcharge_method = 3; // issue #156
             else if (const int m = legacyFindmatch(sv, kSurchargeWords); m >= 0)
                 opt.surcharge_method = m;
+            else
+                ctx.errors.push_back(format_error(ERR_KEYWORD, val));
+
+        } else if (key == "RUNOFF_ODE_SOLVER") {
+            const std::string sv = norm(val);
+            if (sv == "LEGACY")
+                opt.runoff_ode_solver = RunoffOdeSolver::LEGACY;
+            else if (sv == "EXACT")
+                opt.runoff_ode_solver = RunoffOdeSolver::EXACT;
             else
                 ctx.errors.push_back(format_error(ERR_KEYWORD, val));
 
@@ -946,6 +967,10 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
 
         } else if (key == "FV_LTS_MAX_TIERS") {
             opt.fv.lts_max_tiers = std::max(1, static_cast<int>(to_double(val)));
+
+        } else if (key == "FV_LTS_CROWN_TIER") {
+            const std::string bv = norm(val);
+            opt.fv.lts_crown_tier = !(bv == "NO" || bv == "FALSE" || bv == "0" || bv == "OFF");
 
         } else if (key == "FV_CFL_CENSUS_INTERVAL") {
             opt.fv.cfl_census_interval = std::max(1, static_cast<int>(to_double(val)));

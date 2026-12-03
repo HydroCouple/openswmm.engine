@@ -22,6 +22,7 @@
 #include "../coupling/Rk2RuntimeSources.hpp"
 #include "../../data/NodeData.hpp"
 #include "../../core/CompletedSourceArchive.hpp"
+#include "../../core/FileIO.hpp"
 #include "../../core/SimulationContext.hpp"
 #include "../../core/QualityCheckpoint.hpp"
 #include "../../hydrology/surface/SnowCheckpoint.hpp"
@@ -97,7 +98,7 @@ void publish(const std::string& path, const std::string& bytes) {
     }
     static std::atomic<uint64_t> serial{0};
     const auto part = path + ".cpu-source-part-" + std::to_string(++serial);
-    FILE* file = std::fopen(part.c_str(), "wbx");
+    FILE* file = openswmm::io::fopen_write(part.c_str(), "wbx");
     if (!file)
         throw std::runtime_error("Cannot create CPU checkpoint publication file.");
     const bool written = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();

@@ -261,6 +261,8 @@ public:
      * retained with each created capability instance. Explicit IO role selections
      * suppress legacy output/report discovery for that role. Existing instances remain.
      * @param warn_cb Optional synchronous resolution-warning sink.
+     * @param io Optional context whose IO_OUTPUT_WRITER / IO_REPORT_WRITER options name the
+     * selected writers; null or absent options keep the default output/report discovery.
      * @return Count of specs whose metadata resolved, even if factory methods returned
      * no plugin instances. No lifecycle method is called here. Returned raw plugin
      * objects become owned by this factory; allocation/plugin exceptions propagate. */
@@ -362,11 +364,14 @@ public:
      * @param plugin Required nonnull, uniquely owned compatible instance; no null or
      * duplicate checks occur. Factory deletes it on unload.
      * @param args Initialization strings moved into the output's positional args slot.
+     * @param info Optional borrowed component metadata recorded with the instance; may be null.
      * Caller must avoid concurrent dispatch; allocation failure can leave partially appended lists. */
     void add_output_plugin(IOutputPlugin* plugin, std::vector<std::string> args = {},
                            IPluginComponentInfo* info = nullptr);
     /** @brief Adopt a report plugin without lifecycle calls or validation.
      * @param plugin Required nonnull uniquely owned instance, deleted on unload.
+     * @param args Initialization strings moved into the report's positional args slot.
+     * @param info Optional borrowed component metadata recorded with the instance; may be null.
      * Do not insert a duplicate pointer or mutate lists concurrently with dispatch. */
     void add_report_plugin(IReportPlugin* plugin, std::vector<std::string> args = {},
                            IPluginComponentInfo* info = nullptr);

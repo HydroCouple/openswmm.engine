@@ -10,6 +10,7 @@
  */
 
 #include "PorousHeat.hpp"
+#include "../Math2D.hpp"
 #include "../subsurface/SubsurfaceData.hpp"
 #include <algorithm>
 #include <cmath>
@@ -28,9 +29,10 @@ double ThermalMaterial::volumetricCapacity(double theta) const {
     return (1 - porosity) * grain_density * grain_specific_heat + theta * water_heat_capacity;
 }
 double ThermalMaterial::conductivity(double theta) const {
-    return geometric ? std::exp((1 - porosity) * std::log(grain_conductivity) +
-                                theta * std::log(water_conductivity) +
-                                (porosity - theta) * std::log(air_conductivity))
+    return geometric ? ::openswmm::twoD::libm::exp(
+                           (1 - porosity) * ::openswmm::twoD::libm::log(grain_conductivity) +
+                           theta * ::openswmm::twoD::libm::log(water_conductivity) +
+                           (porosity - theta) * ::openswmm::twoD::libm::log(air_conductivity))
                      : (1 - porosity) * grain_conductivity + theta * water_conductivity +
                            (porosity - theta) * air_conductivity;
 }

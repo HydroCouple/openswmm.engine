@@ -101,11 +101,13 @@ int landuse_readParams(int landuseIndex, char* tok[], int ntoks) {
 * - ntoks (in): Number of tokens
 * \return Error code
 * \details Data format is:
-*  ID Units cRain cGW cRDII kDecay (snowOnly coPollut coFrac cDWF cInit)
+*  ID Units cRain cGW cRDII kDecay (snowOnly coPollut coFrac cDWF cInit Mwt cInflow)
+*  Mwt is OpenSWMM 6.0's molecular weight column, read here only to reach cInflow,
+*  the default concentration of direct [INFLOWS] FLOW inflows (#29).
 */
 int landuse_readPollutParams(int pollutIndex, char* tok[], int ntoks) {
     int i, k, coPollut, snowFlag;
-    double x[4], coFrac, cDWF, cInit;
+    double x[4], coFrac, cDWF, cInit, cInflow;
     char* id;
 
     // --- extract pollutant name & units
@@ -136,6 +138,7 @@ int landuse_readPollutParams(int pollutIndex, char* tok[], int ntoks) {
     coFrac = 0.0;
     cDWF = 0.0;
     cInit = 0.0;
+    cInflow = 0.0;
 
     // --- check for snow only flag
     if (ntoks >= 7) {
@@ -167,6 +170,12 @@ int landuse_readPollutParams(int pollutIndex, char* tok[], int ntoks) {
             return error_setInpError(ERR_NUMBER, tok[9]);
     }
 
+    // --- check for direct inflow concen. (tok[11] is 6.0's Mwt, not read here)
+    if (ntoks >= 13) {
+        if (!getDouble(tok[12], &cInflow) || cInflow < 0.0)
+            return error_setInpError(ERR_NUMBER, tok[12]);
+    }
+
     // --- save values for pollutant object
     Pollut[pollutIndex].ID = id;
     Pollut[pollutIndex].units = k;
@@ -184,6 +193,7 @@ int landuse_readPollutParams(int pollutIndex, char* tok[], int ntoks) {
     Pollut[pollutIndex].coPollut = coPollut;
     Pollut[pollutIndex].coFraction = coFrac;
     Pollut[pollutIndex].dwfConcen = cDWF;
+    Pollut[pollutIndex].inflowConcen = cInflow;
     Pollut[pollutIndex].initConcen = cInit;
     return 0;
 }

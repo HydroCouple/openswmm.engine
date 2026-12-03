@@ -135,7 +135,7 @@ int RdiiInterfaceFile::readTextHeader(SimulationContext& ctx) {
     // Line 1: "SWMM5 ..." magic
     if (!std::fgets(line, MAXLINE, fp_))
         return -2;
-    if (std::sscanf(line, "%s", s1) != 1 || std::strncmp(s1, "SWMM5", 5) != 0)
+    if (std::sscanf(line, "%1024s", s1) != 1 || std::strncmp(s1, "SWMM5", 5) != 0)
         return -2;
 
     // Line 2: title (skipped)
@@ -155,7 +155,7 @@ int RdiiInterfaceFile::readTextHeader(SimulationContext& ctx) {
     // Line 5: "FLOW <units>"
     if (!std::fgets(line, MAXLINE, fp_))
         return -2;
-    if (std::sscanf(line, "%s %s", s1, s2) < 2)
+    if (std::sscanf(line, "%1024s %1024s", s1, s2) < 2)
         return -2;
     static const char* flow_words[] = {"CFS", "GPM", "MGD", "CMS", "LPS", "MLD"};
     flow_units_ = -1;
@@ -182,7 +182,7 @@ int RdiiInterfaceFile::readTextHeader(SimulationContext& ctx) {
     for (int i = 0; i < n_nodes; ++i) {
         if (!std::fgets(line, MAXLINE, fp_))
             return -2;
-        if (std::sscanf(line, "%s", s1) != 1)
+        if (std::sscanf(line, "%1024s", s1) != 1)
             return -2;
         const int j = ctx.node_names.find(s1);
         if (j < 0)
@@ -222,8 +222,8 @@ bool RdiiInterfaceFile::readNextRecord() {
         for (std::size_t i = 0; i < flows_.size(); ++i) {
             if (!std::fgets(line, MAXLINE, fp_))
                 return false;
-            if (std::sscanf(line, "%s %d %d %d %d %d %d %lf", s, &yr, &mon, &day, &hr, &mn, &sec,
-                            &x) < 8)
+            if (std::sscanf(line, "%1024s %d %d %d %d %d %d %lf", s, &yr, &mon, &day, &hr, &mn,
+                            &sec, &x) < 8)
                 return false;
             // Convert declared units → cfs (legacy: x / Qcf[RdiiFlowUnits])
             flows_[i] = static_cast<float>(x / ucf::Qcf[flow_units_]);
@@ -285,7 +285,6 @@ int RdiiInterfaceFile::openForWrite(const std::string& path, int rdii_step,
     binary_ = true;
     rdii_step_ = (rdii_step > 0) ? rdii_step : 300;
     node_idx_ = node_idx;
-    flows_.assign(node_idx_.size(), 0.0f);
 
     std::fwrite(RDII_FILE_STAMP, sizeof(char), std::strlen(RDII_FILE_STAMP), fp_);
     const std::int32_t step = static_cast<std::int32_t>(rdii_step_);
@@ -298,19 +297,15 @@ int RdiiInterfaceFile::openForWrite(const std::string& path, int rdii_step,
 }
 
 // ============================================================================
-// saveFlows — legacy saveRdiiFlows(): date (float64) + flows (float32 × N)
+// saveRecord — legacy saveRdiiFlows(): date (float64) + flows (float32 × N)
 // ============================================================================
 
-void RdiiInterfaceFile::saveFlows(double current_date, const std::vector<double>& node_flows) {
+void RdiiInterfaceFile::saveRecord(double tick_date, const float* flows) {
     if (!fp_ || !writing_)
         return;
 
-    for (std::size_t i = 0; i < node_idx_.size(); ++i) {
-        const auto j = static_cast<std::size_t>(node_idx_[i]);
-        flows_[i] = (j < node_flows.size()) ? static_cast<float>(node_flows[j]) : 0.0f;
-    }
-    std::fwrite(&current_date, sizeof(double), 1, fp_);
-    std::fwrite(flows_.data(), sizeof(float), flows_.size(), fp_);
+    std::fwrite(&tick_date, sizeof(double), 1, fp_);
+    std::fwrite(flows, sizeof(float), node_idx_.size(), fp_);
 }
 
 // ============================================================================

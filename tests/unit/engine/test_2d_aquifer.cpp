@@ -380,6 +380,39 @@ TEST(Aquifer2D, AuthoredSectionResolvesAndTheKernelConserves) {
     finish(r);
 }
 
+// Aquifer-owned cells compute their own receiving capacity: a [2D_AQUIFER] deck with no
+// [2D_INFILTRATION*] row still takes the surface's water (Infil2D::resolveImpl marks the owned
+// cells EXTERNAL and active; the runoff program's Phase 0 memo of 2026-11-26 read this the other
+// way). What does silence the aquifer is INFILTRATION NO, which until 2026-11-29 said nothing.
+TEST(Aquifer2D, RowlessAquiferRechargesAndInfiltrationNoWarnsThatItWillNot) {
+    const char* needle = "INFILTRATION NO with a [2D_AQUIFER] covering 2 cell(s)";
+    std::string body = deck(aquiferSection());
+    const auto at = body.find("[2D_INFILTRATION_DEFAULTS]");
+    ASSERT_NE(at, std::string::npos);
+    const auto end = body.find("\n\n", at);
+    ASSERT_NE(end, std::string::npos);
+    body.erase(at, end + 2 - at);
+    ASSERT_EQ(body.find("[2D_INFILTRATION"), std::string::npos);
+
+    DeckRun rowless = openDeck("rowless_aquifer", body);
+    ASSERT_TRUE(rowless.opened);
+    ASSERT_TRUE(run(rowless));
+    EXPECT_FALSE(warnedAbout(rowless, needle));
+    double infil_in = 0.0;
+    ASSERT_EQ(swmm_gw2d_get_ledger(rowless.e, SWMM_GW2D_LED_INFIL_IN, &infil_in), SWMM_OK);
+    EXPECT_GT(infil_in, 0.0) << "the ponded cells did not recharge the aquifer without a row";
+    finish(rowless);
+
+    DeckRun off =
+        openDeck("rowless_aquifer_infiltration_no", deck(aquiferSection(), "INFILTRATION NO\n"));
+    ASSERT_TRUE(off.opened);
+    ASSERT_TRUE(run(off));
+    EXPECT_TRUE(warnedAbout(off, needle));
+    ASSERT_EQ(swmm_gw2d_get_ledger(off.e, SWMM_GW2D_LED_INFIL_IN, &infil_in), SWMM_OK);
+    EXPECT_EQ(infil_in, 0.0);
+    finish(off);
+}
+
 // ---------------------------------------------------------------------------
 // A2 — the three sections survive a save/reload
 // ---------------------------------------------------------------------------
@@ -1462,6 +1495,28 @@ TEST(Aquifer2D, ThinRechargePreservesActualEquilibriumAndLegacyRatesAboveTheFloo
     }
 }
 
+// The closed form is linear in hu, so its rate is the law's slope in storage exactly,
+// below the length floor as well as above it; fireCell's exact relaxation step rests on it.
+TEST(Aquifer2D, RechargeRateIsTheLawsSlopeInStorage) {
+    using namespace openswmm::twoD;
+    for (auto law :
+         {SoilChar::GARDNER, SoilChar::RUSSO, SoilChar::BROOKS_COREY, SoilChar::VAN_GENUCHTEN}) {
+        soil::Params p;
+        p.law = law;
+        for (double length : {1e-4, .001, .01, .1, 1.}) {
+            const double hu = soil::equilibriumStorage(p, length);
+            const double d = 1e-7 * std::max(length, .001);
+            const double slope = (soil::rechargeQ0AtLength(p, length, hu + d) -
+                                  soil::rechargeQ0AtLength(p, length, hu - d)) /
+                                 (2 * d);
+            EXPECT_GT(slope, 0.);
+            EXPECT_NEAR(soil::rechargeRate(p, length), slope, 1e-6 * slope)
+                << "law " << int(law) << " L " << length;
+        }
+        EXPECT_EQ(soil::rechargeRate(p, 0.), 0.);
+    }
+}
+
 TEST(Aquifer2D, IndependentThinFullColumnDoesNotDrainIntoAnInventedMillimetre) {
     for (const char* law : {"GARDNER", "RUSSO", "BROOKS_COREY", "VAN_GENUCHTEN"})
         for (double length : {.00075, .0000005}) {
@@ -1505,7 +1560,9 @@ TEST(Aquifer2D, IndependentThinFullColumnDoesNotDrainIntoAnInventedMillimetre) {
             // Roundoff allowance: 1e-12 of the column's own storage.
             EXPECT_LE(state.led_recharge, excess + 1e-12 * column * state.area[0]);
             EXPECT_DOUBLE_EQ(state.dunne_cumulative[0], 0.);
-            EXPECT_DOUBLE_EQ(state.reject_cumulative[0], 0.);
+            // The exact relaxation step lands a full column on θ_s·L to within roundoff
+            // (a few 1e-18 m); the same allowance as the recharge above.
+            EXPECT_NEAR(state.reject_cumulative[0], 0., 1e-12 * column);
             EXPECT_NEAR(state.liveStorage(), water, 1e-12);
             finish(r);
         }
@@ -2048,6 +2105,224 @@ TEST(Aquifer2D, ClosedFormColumnRelaxesTowardEquilibriumAfterRain) {
                 }
                 finish(r);
             }
+}
+
+// The closed-form rate is the zeroth-moment rate of Richards' equation linearized about rest,
+// C = L / ∫₀ᴸ (L − s)[θ(s) − θ(L)]/K(s) ds (SoilCharacteristic.hpp, "How q₀ is computed"):
+// Gardner's closed form and the other laws' four-point rule against a fine Simpson rule, over the
+// AUTO closed-form range αL ≤ 5 and the forced αL = 8; the thin-column and fringe limits.
+TEST(Aquifer2D, RechargeRateIsTheZerothMomentRateOfTheLinearizedColumn) {
+    using namespace openswmm::twoD;
+    const auto reference = [](const soil::Params& p, double L) {
+        const int n = 20000;
+        const double h = L / n, theta_top = soil::waterContent(p, L);
+        const auto f = [&](double s) {
+            return (L - s) * (soil::waterContent(p, s) - theta_top) / soil::conductivity(p, s);
+        };
+        double acc = f(0.) + f(L);
+        for (int k = 1; k < n; ++k)
+            acc += (k % 2 ? 4. : 2.) * f(k * h);
+        return L / (acc * h / 3.);
+    };
+    for (auto law :
+         {SoilChar::GARDNER, SoilChar::RUSSO, SoilChar::BROOKS_COREY, SoilChar::VAN_GENUCHTEN}) {
+        soil::Params p;
+        p.law = law;
+        p.Ks = 1e-3;
+        p.theta_s = .45;
+        p.theta_r = .1;
+        p.alpha = 2;
+        for (double L : {.25, .5, 1., 2., 2.5, 4.}) {
+            const double C = soil::rechargeRate(p, L), ref = reference(p, L);
+            const double cap = 100 * p.Ks / ((p.theta_s - p.theta_r) * L);
+            if (ref >= cap) { // a thin near-saturated column: the cap (Russo at 0.25 m)
+                EXPECT_DOUBLE_EQ(C, cap) << "law " << int(law) << " L " << L;
+                continue;
+            }
+            const double tol = law == SoilChar::GARDNER ? 1e-7 : (L <= 2.5 ? .02 : .05);
+            EXPECT_NEAR(C, ref, tol * ref) << "law " << int(law) << " L " << L;
+        }
+    }
+    soil::Params g;
+    g.law = SoilChar::GARDNER;
+    g.Ks = 1e-3;
+    g.theta_s = .45;
+    g.theta_r = .1;
+    g.alpha = 2;
+    // α = 2, L = 2 m: 3.2231e-3 1/s, against the 1.0007e-3 of Qu & Duffy's (2007) eq. 22 that the
+    // engine used until 2026-11-29. A thin column tends to the constant-diffusivity 3K/(cL²),
+    // close to it at αL = 0.1 (1/g = 31.1 against 30) and capped below 1.5 cm.
+    EXPECT_NEAR(soil::rechargeRate(g, 2.), 3.22314e-3, 1e-7);
+    EXPECT_NEAR(soil::rechargeRate(g, .05), 3 * g.Ks / ((g.theta_s - g.theta_r) * g.alpha * .0025),
+                .05 * 3 * g.Ks / ((g.theta_s - g.theta_r) * g.alpha * .0025));
+    EXPECT_DOUBLE_EQ(soil::rechargeRate(g, 1e-3), 100 * g.Ks / ((g.theta_s - g.theta_r) * 1e-3));
+    // A Brooks-Corey column that is all capillary fringe has no capacity: the rate is the cap.
+    soil::Params bc = g;
+    bc.law = SoilChar::BROOKS_COREY;
+    EXPECT_DOUBLE_EQ(soil::rechargeRate(bc, .1), 100 * bc.Ks / ((bc.theta_s - bc.theta_r) * .1));
+    EXPECT_LT(soil::rechargeRate(bc, .25), 100 * bc.Ks / ((bc.theta_s - bc.theta_r) * .25));
+}
+
+// A closed-form column drier than hydrostatic rest draws water up from the table under EVERY
+// GW_ET value (2026-11-29): GW_ET selects the demand at the column top only, so with no demand
+// NONE and BOTH give the same run to the bit, on both clocks. Until then NONE and BOUNDARY_ET
+// zeroed a negative q0, and a column left drier than rest by a rising table stayed dry.
+TEST(Aquifer2D, ClosedFormDrierThanRestDrawsWaterUpUnderEveryGwEtMode) {
+    using namespace openswmm::twoD;
+    const auto deckFor = [](const char* law, const char* clock, const char* et) {
+        std::ostringstream m;
+        m << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
+             "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 06:00:00\nREPORT_STEP 00:15:00\n"
+             "WET_STEP 00:01:00\nDRY_STEP 00:01:00\nROUTING_STEP 5\n"
+             "[JUNCTIONS]\nJ1 -5.0 4.0 0 0 0\n[OUTFALLS]\nO1 -5.5 FREE NO\n"
+             "[CONDUITS]\nC1 J1 O1 30.0 0.013 0 0 0\n[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n"
+             "[COORDINATES]\nJ1 50.0 50.0\nO1 60.0 60.0\n"
+             "[2D_OPTIONS]\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\nMAX_TIMESTEP 5\nEVAPORATION NO\n"
+             "[2D_VERTICES]\n0 0 0\n10 0 0\n10 10 0\n"
+             "[2D_TRIANGLES]\n0 1 2 .03 0\n"
+             "[2D_AQUIFER_OPTIONS]\nCLOSURE CLOSED_FORM\nGW_ET "
+          << et << "\nSOIL_CHAR " << law << "\nGW_CLOCK " << clock
+          << "\n[2D_AQUIFER]\n* 36 3 .40 .05 2 HG0 1\n[REPORT]\nINPUT NO\n";
+        return m.str();
+    };
+    for (const auto& [law, kind] :
+         {std::pair{"GARDNER", SoilChar::GARDNER}, std::pair{"RUSSO", SoilChar::RUSSO}})
+        for (const char* clock : {"SHARED", "INDEPENDENT"}) {
+            double hg_none = 0, hu_none = 0;
+            for (const char* et : {"NONE", "BOTH"}) {
+                const std::string tag = std::string("caprise-") + law + "-" + clock + "-" + et;
+                auto r = openDeck(tag, deckFor(law, clock, et));
+                ASSERT_TRUE(r.opened) << tag;
+                ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << tag;
+                ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK) << tag;
+                r.started = true;
+                auto& s = r.eng->surfaceRouter2D().subsurface().state();
+                soil::Params p;
+                p.law = kind;
+                p.Ks = 36e-3 / 3600;
+                p.theta_s = .40;
+                p.theta_r = .05;
+                p.alpha = 2;
+                const double L0 = s.zs[0] - s.hg[0], hg0 = s.hg[0];
+                ASSERT_NEAR(s.hu[0], soil::equilibriumStorage(p, L0), 1e-12) << tag;
+                // Half the water above residual: drier than rest.
+                s.hu[0] = s.theta_r[0] * L0 + .5 * (s.hu[0] - s.theta_r[0] * L0);
+                const double gap0 = soil::equilibriumStorage(p, L0) - s.hu[0];
+                const double water0 = s.theta_s[0] * s.hg[0] + s.hu[0];
+                double elapsed = 0;
+                while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0.0) {
+                }
+                EXPECT_LT(s.hg[0], hg0 - 1e-3) << tag; // the table fell: water went up
+                EXPECT_GT(s.led_caprise, 0.) << tag;   // and was booked as capillary rise
+                EXPECT_LT(std::abs(s.hu[0] - soil::equilibriumStorage(p, s.zs[0] - s.hg[0])),
+                          gap0)
+                    << tag; // toward rest
+                EXPECT_NEAR(s.theta_s[0] * s.hg[0] + s.hu[0], water0, 1e-9) << tag;
+                if (std::string(et) == "NONE") {
+                    hg_none = s.hg[0];
+                    hu_none = s.hu[0];
+                } else {
+                    EXPECT_DOUBLE_EQ(s.hg[0], hg_none) << tag;
+                    EXPECT_DOUBLE_EQ(s.hu[0], hu_none) << tag;
+                }
+                finish(r);
+            }
+        }
+}
+
+// A 2D-only model is one result on every platform (2026-11-29): rain on a sloped 5 × 5 grid of
+// 32 cells routed by FULL_SWE (Manning's cbrt on every face, hypot for the cell speeds) over a
+// Russo aquifer under both closures (the portable exp, log and pow of the soil laws), one thread,
+// no 1D coupling. The hash of the final double state is pinned on arm64 macOS; Linux, Windows and
+// x86-64 macOS must reproduce it. Elevations and parameters are exact binary fractions, so parsing
+// cannot differ either. A third case (2026-11-30) runs the surface alone with Coriolis at latitude
+// 37.5°, so the rotation's sin and cos and the latitude's f are pinned too (the optional momentum
+// physics refuses an aquifer).
+TEST(Aquifer2D, TwoDimensionalOnlyRunIsOneResultOnEveryPlatform) {
+    std::ostringstream m;
+    m << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
+         "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 00:40:00\nREPORT_STEP 00:05:00\n"
+         "WET_STEP 00:01:00\nDRY_STEP 00:01:00\nROUTING_STEP 5\nTHREADS 1\n"
+         "[JUNCTIONS]\nJ1 -5.0 4.0 0 0 0\n[OUTFALLS]\nO1 -5.5 FREE NO\n"
+         "[CONDUITS]\nC1 J1 O1 30.0 0.013 0 0 0\n[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n"
+         "[RAINGAGES]\nRG1 INTENSITY 0:05 1.0 TIMESERIES RAIN\n"
+         "[TIMESERIES]\nRAIN 0:00 60\nRAIN 0:15 60\nRAIN 0:20 0\n"
+         "[2D_OPTIONS]\nMOMENTUM_EQUATION FULL_SWE\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\n"
+         "MAX_TIMESTEP 2\nEVAPORATION NO\nRAINFALL_MODE SYSTEM\nREPORT_2D NO\n";
+    std::ostringstream mesh;
+    mesh << "[2D_VERTICES]\n";
+    // 5 × 5 vertices 4 m apart, sloping 1/64 down in x and 1/128 in y: exact binary fractions.
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i)
+            mesh << 4 * i << " " << 4 * j << " " << 2.0 - 0.0625 * i - 0.03125 * j << "\n";
+    mesh << "[2D_TRIANGLES]\n";
+    for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 4; ++i) {
+            const int v = 5 * j + i;
+            mesh << v << " " << v + 1 << " " << v + 6 << " 0.03125 0\n"
+                 << v << " " << v + 6 << " " << v + 5 << " 0.03125 0\n";
+        }
+    std::string hashes;
+    struct Case {
+        const char* closure;
+        bool coriolis;
+    };
+    for (const Case c : {Case{"CLOSED_FORM", false}, Case{"SIGMA", false}, Case{nullptr, true}}) {
+        const std::string label = c.closure ? c.closure : "SURFACE-CORIOLIS";
+        std::ostringstream d;
+        d << m.str() << (c.coriolis ? "CORIOLIS LATITUDE\nCORIOLIS_LATITUDE 37.5\n" : "")
+          << mesh.str();
+        if (c.closure)
+            d << "[2D_AQUIFER_OPTIONS]\nCLOSURE " << c.closure
+              << "\nGW_ET NONE\nNODE_ENROLMENT ROWS\nLINK_SEEPAGE NONE\nSOIL_CHAR RUSSO\n"
+                 "[2D_AQUIFER]\n* 18 2 .4375 .0625 2 HG0 .75\n";
+        d << "[REPORT]\nINPUT NO\n";
+        const std::string tag = "one-result-" + label;
+        auto r = openDeck(tag, d.str());
+        ASSERT_TRUE(r.opened) << tag;
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << tag;
+        ASSERT_EQ(swmm_engine_start(r.e, 0), SWMM_OK) << tag;
+        r.started = true;
+        double elapsed = 0;
+        while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0.0) {
+        }
+        const auto& router = r.eng->surfaceRouter2D();
+        const auto& sf = router.state();
+        const auto& s = router.subsurface().state();
+        std::uint64_t h = 0xcbf29ce484222325ULL;
+        const auto mix = [&h](const std::vector<double>& values) {
+            for (double v : values) {
+                std::uint64_t b = std::bit_cast<std::uint64_t>(v);
+                for (int k = 0; k < 8; ++k) {
+                    h ^= b & 0xff;
+                    h *= 0x100000001b3ULL;
+                    b >>= 8;
+                }
+            }
+        };
+        mix(sf.depth);
+        mix(sf.volume);
+        mix(sf.face_vx);
+        mix(sf.face_vy);
+        mix(sf.edge_flux);
+        if (c.closure) {
+            mix(s.hg);
+            mix(s.hu);
+            mix(s.theta_sigma);
+        }
+        double surface = 0;
+        for (double v : sf.volume)
+            surface += v;
+        EXPECT_GT(surface, 0.) << tag; // water is on the mesh
+        if (c.closure)
+            EXPECT_GT(s.led_infil_in, 0.) << tag; // and has entered the aquifer
+        std::ostringstream hex;
+        hex << std::hex << h;
+        std::cout << "  " << label << " state hash " << hex.str() << "\n";
+        hashes += hex.str() + " ";
+        finish(r);
+    }
+    EXPECT_EQ(hashes, std::string(AQUIFER_2D_ONE_RESULT_HASHES)) << hashes;
 }
 
 TEST(Aquifer2D, LinkSeepageOptionRoundTripsAndPreservesLegacyAuto) { // G-X3

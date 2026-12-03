@@ -146,6 +146,22 @@ The rainfall interface file collates a series of separate rain gage files into a
 
 - The rainfall interface file should not be confused with a rainfall data file. The latter is an external text file that provides rainfall time series data for a single rain gage. The former is a binary file created internally by SWMM that processes all of the rainfall data files used by a project.
 
+The rainfall interface file can also be written by other software, for example to collate hundreds of gages without a SWMM run. Its layout, as `openswmm-legacy` (and EPA SWMM 5.2) writes and reads it, is a sequence of fields with no padding between them, in the machine's native byte order, with byte offsets counted from 0 at the start of the file:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 10 bytes | the file stamp `SWMM5-RAIN`, with no terminating NUL |
+| 10 | 4-byte integer | the number of rain gages in the file, N |
+| 14 + 1037 k | 1025 bytes | gage k's recording station ID (the ID in the rainfall data file, not the SWMM rain gage name): a NUL-terminated string in a fixed field of MAXMSG + 1 bytes; the bytes after the terminator are not meaningful |
+| 14 + 1037 k + 1025 | 4-byte integer | gage k's recording interval in seconds |
+| 14 + 1037 k + 1029 | 4-byte integer | the byte at which gage k's rain records start |
+| 14 + 1037 k + 1033 | 4-byte integer | the byte after gage k's last rain record (its end byte + 1) |
+| 14 + 1037 N onward | 12 bytes per record | each gage's records in turn: the period's start date and time as an 8-byte double (days since 12/30/1899 00:00, the SWMM date encoding) followed by the rainfall depth in inches as a 4-byte float, one record per recording interval with non-zero rainfall |
+
+A gage whose rainfall data file cannot be read stops the run with an error and the file is deleted, so a saved file always has every header filled. The earlier SWMM 5 source comment gave the station field as 80 bytes, its size before MAXMSG grew to 1024 in SWMM 5.2; a file written with 80-byte fields does not read in 5.2 or in `openswmm-legacy`.
+
+OpenSWMM 6.0 reads rainfall data files directly and neither writes nor reads the rainfall interface file: a `[FILES] USE RAINFALL` or `SAVE RAINFALL` line is reported with a warning and otherwise ignored.
+
 The runoff interface file can be used to save the runoff results generated from a simulation run. If runoff is not affected in future runs, the user can request that SWMM use this interface file to supply runoff results without having to repeat the runoff calculations again.
 
 ## Hot Start Files
@@ -166,7 +182,7 @@ It is also possible to both use and save a hot start file in a single run, start
 
 Hot start files are named in the [FILES] section — see @ref engine_manual_sect_FILES. A SAVE HOTSTART line that gives a date and time writes its file when the simulation clock first reaches that moment, from the state at the end of that time step; the file holds the same state as one saved at the end of a run. If the run ends before that moment the file is not written and the report warns. (EPA SWMM 5.3 writes such a file within the first minute of the run instead, whatever date is given.)
 
-OpenSWMM writes two hot start formats. The EPA SWMM 5 format is the default and holds everything listed above, and OpenSWMM applies all of it when it reads one. The native OpenSWMM format, selected with the NATIVE keyword on a SAVE HOTSTART line (and used automatically when storage nodes carry LID units), holds the node depths and link flows and depths, the runoff, ponded depth, infiltration, groundwater and snowpack state of each subcatchment, the pollutant and reaction species buildup, ponded mass, runoff quality and last sweep of each subcatchment, water age, the concentrations of pollutants and of reaction species, the state of LID units in storage nodes, and the 2D aquifer with the species it carries and the 2D surface state saved with it. It does not hold link control settings, node lateral inflows or storage residence times, which the EPA SWMM 5 format does. A native file written before this subcatchment state was added still loads; its subcatchments start from their initial surface state, with a warning. A USE HOTSTART line reads either format. EPA SWMM 5 cannot read a native file.
+OpenSWMM writes two hot start formats. The EPA SWMM 5 format is the default and holds everything listed above, and OpenSWMM applies all of it when it reads one. The native OpenSWMM format, selected with the NATIVE keyword on a SAVE HOTSTART line (and used automatically when storage nodes carry LID units), holds the node depths and link flows and depths, the runoff, ponded depth, infiltration, groundwater and snowpack state of each subcatchment, the pollutant and reaction species buildup, ponded mass, runoff quality and last sweep of each subcatchment, water age, the concentrations of pollutants and of reaction species, the state of LID units in storage nodes, and the 2D aquifer with the species it carries and the 2D surface state saved with it. It also holds the water on the 2D surface of a model without a 2D aquifer (volumes, heads, depths, face fluxes, the infiltration state and the species masses), so a continuation resumes the surface; the FULL_SWE momentum starts at rest. With an active 2D surface a SAVE HOTSTART row without a keyword is written in this format, and an explicit LEGACY row is refused. It does not hold link control settings, node lateral inflows or storage residence times, which the EPA SWMM 5 format does. A native file written before this subcatchment state was added still loads; its subcatchments start from their initial surface state, with a warning. A USE HOTSTART line reads either format. EPA SWMM 5 cannot read a native file.
 
 ## Restart Records in GeoPackage and HDF5 Files {#engine_manual_ch3_restart_records}
 

@@ -12,6 +12,7 @@
 
 #include "InertialEdges.hpp"
 #include "../data/MeshData.hpp"
+#include "../../math/PortableMathKernels.hpp"
 
 #include <array>
 #include <algorithm>
@@ -81,8 +82,8 @@ void InertialEdges::build(const MeshData& mesh, Needs needs) {
             cL.push_back(t);
             cR.push_back(nb);
             xi.push_back(mesh.edge_length[MeshData::slot(t, e)]);
-            const double ddx =
-                std::hypot(mesh.tri_cx[t] - mesh.tri_cx[nb], mesh.tri_cy[t] - mesh.tri_cy[nb]);
+            const double ddx = ::openswmm::pmath::hypot(mesh.tri_cx[t] - mesh.tri_cx[nb],
+                                                        mesh.tri_cy[t] - mesh.tri_cy[nb]);
             inv_dx.push_back(ddx > 1.0e-12 ? 1.0 / ddx : 0.0);
             zface.push_back(std::max(mesh.tri_cz[t], mesh.tri_cz[nb]));
             slotL.push_back(MeshData::slot(t, e));
@@ -109,7 +110,7 @@ void InertialEdges::build(const MeshData& mesh, Needs needs) {
             {
                 const double dxc = mesh.tri_cx[nb] - mesh.tri_cx[t];
                 const double dyc = mesh.tri_cy[nb] - mesh.tri_cy[t];
-                const double chord = std::hypot(dxc, dyc);
+                const double chord = ::openswmm::pmath::hypot(dxc, dyc);
                 double dn = std::fabs(dxc * mesh.edge_nx[sl] + dyc * mesh.edge_ny[sl]);
                 dn = std::max(dn, 0.3 * chord); // near-degenerate floor
                 inv_dx_normal.push_back(dn > 1.0e-12 ? 1.0 / dn : 0.0);

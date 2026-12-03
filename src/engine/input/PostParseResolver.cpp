@@ -115,6 +115,8 @@ using openswmm::WARN_NEGATIVE_OFFSET;
 using openswmm::WARN_MIN_ELEV_DROP;
 using openswmm::WARN_REGULATOR_CREST_LOW;
 using openswmm::WARN_MAX_DEPTH_INCREASED;
+using openswmm::WARN_LINK_ABOVE_STORAGE;
+using openswmm::WARN_INLET_REMOVED;
 using openswmm::WARN_REPORT_OBJECT_UNDEFINED;
 
 // -------------------------------------------------------------------------
@@ -2010,9 +2012,10 @@ bool ij_is_drop_design(const SimulationContext& ctx, int design_idx) {
  *
  * CUSTOM requires DIVERSION/RATING curve, otherwise errors. Clears pending design/capture names
  * after attempted resolution; node-host capture cannot be absent/self/virtual. Determines host
- * conduit/street for either usage host kind. Incompatible conduit-host shapes append warning and
- * disarm design=-1; node-host incompatibility remains for explicit validation. Incremental
- * mutations persist despite later errors; no runtime inlet solver initialization.
+ * conduit/street for either usage host kind. A conduit-hosted usage whose design the host shape
+ * cannot take appends WARNING 12 and is erased; node-host incompatibility remains for explicit
+ * validation. Incremental mutations persist despite later errors; no runtime inlet solver
+ * initialization.
  *
  * @param[in,out] ctx Coherent model context modified incrementally; caller serializes
  *     parsing/initialization and supplies aligned name/data columns.
@@ -2045,6 +2048,7 @@ static void resolve_inlet_references(SimulationContext& ctx) {
     }
 
     // --- Usage rows: pending names, host conduit, street, shape ---
+    std::vector<int> removed;
     for (int r = 0; r < ctx.inlet_usages.count(); ++r) {
         const auto ur = static_cast<std::size_t>(r);
         auto& U = ctx.inlet_usages;
@@ -2098,24 +2102,24 @@ static void resolve_inlet_references(SimulationContext& ctx) {
                                   : U.link_index[ur];
         U.street_index[ur] = ij_street_of_link(ctx, host_link);
 
-        // Shape compatibility, LINK-hosted rows only. Legacy simply drops an
-        // incompatible conduit usage with WARNING 12 rather than refusing the
-        // model, so this is a warning and the row is disarmed by clearing its
-        // design. A node-hosted row keeps its design: an inlet junction has a
-        // dedicated rule (623) which validate_inlet_junctions below reports,
-        // and disarming the row here would mask it behind 633.
+        // Shape compatibility, LINK-hosted rows only. Legacy removes an
+        // incompatible conduit usage with WARNING 12 (inlet.c inlet_validate)
+        // rather than refusing the model, so the row is warned about here and
+        // erased below: neither the inlet solver nor the Street Inlet Flow
+        // Summary sees it. A node-hosted row keeps its design: an inlet
+        // junction has a dedicated rule (623) which validate_inlet_junctions
+        // below reports, and removing the row here would mask it behind 633.
         if (host_node < 0 && U.design_index[ur] >= 0 &&
             !edit::ij_usage_shape_ok(ctx, U.design_index[ur], host_link)) {
-            const std::string host = (host_link >= 0)
-                                         ? ("Link " + ctx.link_names.name_of(host_link))
-                                         : std::string("an unknown host");
-            ctx.warnings.push_back(
-                format_error(ERR_INLET_USAGE_SHAPE,
-                             ctx.inlets.names[static_cast<std::size_t>(U.design_index[ur])],
-                             "(" + host + "; the inlet is ignored)"));
-            U.design_index[ur] = -1;
+            ctx.warnings.push_back(format_warning(
+                WARN_INLET_REMOVED,
+                (host_link >= 0) ? ctx.link_names.name_of(host_link) : std::string()));
+            removed.push_back(r);
         }
     }
+    // Last row first, so the indices still to erase stay valid.
+    for (auto it = removed.rbegin(); it != removed.rend(); ++it)
+        ctx.inlet_usages.erase_row(*it);
 }
 
 /**
@@ -2175,6 +2179,136 @@ static void validate_inlet_junctions(SimulationContext& ctx) {
         // Rule 629: no conduit-attribute inlet on the same pair (double capture).
         if (ctx.inlet_usages.find_by_link(j1) >= 0 || ctx.inlet_usages.find_by_link(j2) >= 0)
             ctx.errors.push_back(format_error(ERR_IJ_USAGE_ON_PAIR, name));
+    }
+}
+
+// Virtual-junction initial-state seeding (issue #156)
+// [VIRTUAL_JUNCTIONS] carries no init-depth column, so VJs started dry
+// regardless of their neighbors — a deck whose real nodes define an
+// initial pool began with a hole at every splice (found by the mixed-flow
+// study P0 verification: a station VJ drained the Aureli initial pool).
+// Seed each VJ head by distance-weighted linear interpolation between the
+// nearest NON-virtual nodes reached by walking its spliced conduit chain
+// in both directions. Decks without VJs (or with all-dry neighbors) are
+// bitwise untouched.
+//
+// DYNWAVE ONLY, and that restriction is measured, not cautionary. Under FV
+// the initial condition does not live in the node state: Router::initFv
+// lays each conduit's cells at a UNIFORM DEPTH taken from links.depth (the
+// average of the two end-node depths), and only overrides that where one
+// bank is dry across a bed step. Seeding the node alone therefore starts
+// the run with a VJ head that its own adjacent cells contradict, and the
+// junction coupling drives the difference: measured on the study's e3
+// deck (a pressurized 0.094 m pipe, FV_SLOT_CELERITY 300), the flow-
+// routing continuity error went 0.000% -> -19.133% and VJ99's head
+// excursion reached 4371 m. Making FV benefit needs the level-surface
+// both-wet cell projection that Router::initFv deliberately does not do
+// (see the comment block there, and the P0 verification's open issue 2);
+// that is its own change with its own gates, so FV is left exactly as it
+// was rather than half-seeded.
+//
+// Called twice. At post-parse (resolve_cross_references) so a caller that has
+// only opened the model sees the seeded state, and again from
+// SWMMEngine::initialize once the outfall stages are set: at post-parse an
+// outfall has depth 0, so a chain ending at a FIXED outfall was interpolated
+// to the outfall INVERT, a wedge tapering to dry where the real nodes define
+// a pool. On the SWASHES bend chain (0.4 m junction, 0.4 m stage) that wedge
+// under INERTIAL_DAMPING NONE flooded the first junction at 718 CMS on a
+// 2.5 CMS inflow (#227). The second pass recomputes every seeded head from
+// the real endpoints, so the first pass's values never feed it.
+void seed_virtual_junction_heads(SimulationContext& ctx) {
+    const int n_nodes = ctx.n_nodes();
+    const int n_links = ctx.n_links();
+    if (ctx.options.routing_model == RoutingModel::DYNWAVE) {
+        // Incident CONDUITS per node (VJ splices are conduit-only by
+        // validation; a VJ with conduit-degree != 2 is left unseeded here and
+        // rejected later by the mesh builder / DW vjunc validation).
+        std::vector<std::array<int, 2>> inc(static_cast<std::size_t>(n_nodes), {-1, -1});
+        std::vector<int> inc_n(static_cast<std::size_t>(n_nodes), 0);
+        for (int j = 0; j < n_links; ++j) {
+            auto uj = static_cast<std::size_t>(j);
+            if (ctx.links.type[uj] != LinkType::CONDUIT)
+                continue;
+            for (int nd : {ctx.links.node1[uj], ctx.links.node2[uj]}) {
+                if (nd < 0 || nd >= n_nodes)
+                    continue;
+                auto und = static_cast<std::size_t>(nd);
+                if (ctx.nodes.is_virtual[und] == 0)
+                    continue;
+                if (inc_n[und] < 2)
+                    inc[und][inc_n[und]] = j;
+                ++inc_n[und];
+            }
+        }
+        auto walk = [&](int start_vj, int via_link, double& head_out, double& dist_out,
+                        bool& wet_out) -> bool {
+            int node = start_vj, link = via_link;
+            double dist = 0.0;
+            for (int guard = 0; guard <= n_links; ++guard) {
+                auto ul = static_cast<std::size_t>(link);
+                const int cr = ctx.link_subtypes.conduit_row(link);
+                dist += (cr >= 0) ? ctx.link_subtypes.conduits.length[static_cast<std::size_t>(cr)]
+                                  : 0.0;
+                const int other =
+                    (ctx.links.node1[ul] == node) ? ctx.links.node2[ul] : ctx.links.node1[ul];
+                if (other < 0 || other >= n_nodes)
+                    return false;
+                auto uo = static_cast<std::size_t>(other);
+                if (ctx.nodes.is_virtual[uo] == 0) {
+                    head_out = ctx.nodes.head[uo];
+                    dist_out = dist;
+                    wet_out = ctx.nodes.depth[uo] > 0.0;
+                    return true;
+                }
+                if (inc_n[uo] != 2)
+                    return false;
+                link = (inc[uo][0] == link) ? inc[uo][1] : inc[uo][0];
+                if (link < 0)
+                    return false;
+                node = other;
+            }
+            return false; // cycle of VJs (rejected elsewhere)
+        };
+        for (int i = 0; i < n_nodes; ++i) {
+            auto ui = static_cast<std::size_t>(i);
+            if (ctx.nodes.is_virtual[ui] == 0 || inc_n[ui] != 2)
+                continue;
+            double hA = 0.0, dA = 0.0, hB = 0.0, dB = 0.0;
+            bool wetA = false, wetB = false;
+            const bool okA = walk(i, inc[ui][0], hA, dA, wetA);
+            const bool okB = walk(i, inc[ui][1], hB, dB, wetB);
+            // A dry node's head is just its invert — interpolating between two
+            // dry endpoints with differing inverts would MANUFACTURE water on a
+            // dry deck (P1 verification finding: vj_fv_invert_collision seeded
+            // 1 ft from nothing). Seeding requires at least one WET endpoint.
+            if (!(okA && wetA) && !(okB && wetB))
+                continue;
+            double head;
+            if (okA && okB) {
+                const double dt_sum = dA + dB;
+                head = (dt_sum > 0.0) ? (hA * dB + hB * dA) / dt_sum : 0.5 * (hA + hB);
+            } else if (okA) {
+                head = hA;
+            } else if (okB) {
+                head = hB;
+            } else {
+                continue;
+            }
+            const double depth = head - ctx.nodes.invert_elev[ui];
+            if (depth > 0.0) {
+                // init_depth is the field that SURVIVES: SWMMEngine::initialize
+                // calls NodeData::reset_state(), which re-derives depth,
+                // old_depth and head from init_depth on every cold start. A
+                // seeding that wrote only depth/head was visible to a caller
+                // that just opened the model and gone by the first routing
+                // step — measured on the study's e4 deck, where base and
+                // seeded binaries produced byte-identical .out files.
+                ctx.nodes.init_depth[ui] = depth;
+                ctx.nodes.depth[ui] = depth;
+                ctx.nodes.old_depth[ui] = depth;
+                ctx.nodes.head[ui] = head;
+            }
+        }
     }
 }
 
@@ -2311,7 +2445,8 @@ void resolve_cross_references(SimulationContext& ctx) {
         // ---------------------------------------------------------------------
         load_external_rain_files_impl(ctx, series_file_cache);
     }
-    perf::sec_res_extfiles += perf::since(_pt_extfiles0);
+    if (perf::enabled())
+        perf::sec_res_extfiles += perf::since(_pt_extfiles0);
 
     // -------------------------------------------------------------------------
     // Timeseries date offset resolution
@@ -2719,7 +2854,8 @@ void resolve_cross_references(SimulationContext& ctx) {
     // index field, only ts_name, and InflowSolver::init resolves the name
     // itself (hydrology/Inflow.cpp). This used to run find_timeseries() once
     // per external inflow and discard the result.
-    perf::sec_res_tables += perf::since(_pt_tables0);
+    if (perf::enabled())
+        perf::sec_res_tables += perf::since(_pt_tables0);
 
     // -------------------------------------------------------------------------
     // [INFLOWS] / [DWF] / [RDII] node re-resolution
@@ -2767,6 +2903,16 @@ void resolve_cross_references(SimulationContext& ctx) {
         };
         for (const auto& name : ctx.ext_inflows.pattern_name)
             check(name);
+        // A pollutant inflow's type is CONCEN or MASS (legacy inflow.c ERR_KEYWORD otherwise;
+        // InflowsHandler has already read the legacy prefix forms). FLOW is what this engine
+        // stores when a row gives no type.
+        for (int i = 0; i < ctx.ext_inflows.count(); ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            const std::string& type = ctx.ext_inflows.inflow_type[ui];
+            if (ctx.pollutant_names.find(ctx.ext_inflows.constituent[ui]) >= 0 &&
+                type != "CONCEN" && type != "MASS" && type != "FLOW")
+                ctx.errors.push_back(format_error(ERR_KEYWORD, type));
+        }
         for (int i = 0; i < ctx.dwf_inflows.count(); ++i) {
             const auto ui = static_cast<std::size_t>(i);
             check(ctx.dwf_inflows.pat1[ui]);
@@ -3058,119 +3204,9 @@ void resolve_cross_references(SimulationContext& ctx) {
     // -------------------------------------------------------------------------
     // Virtual-junction initial-state seeding (issue #156)
     // -------------------------------------------------------------------------
-    // [VIRTUAL_JUNCTIONS] carries no init-depth column, so VJs started dry
-    // regardless of their neighbors — a deck whose real nodes define an
-    // initial pool began with a hole at every splice (found by the mixed-flow
-    // study P0 verification: a station VJ drained the Aureli initial pool).
-    // Seed each VJ head by distance-weighted linear interpolation between the
-    // nearest NON-virtual nodes reached by walking its spliced conduit chain
-    // in both directions. Runs before the solver initializes; decks without
-    // VJs (or with all-dry neighbors) are bitwise untouched.
-    //
-    // DYNWAVE ONLY, and that restriction is measured, not cautionary. Under FV
-    // the initial condition does not live in the node state: Router::initFv
-    // lays each conduit's cells at a UNIFORM DEPTH taken from links.depth (the
-    // average of the two end-node depths), and only overrides that where one
-    // bank is dry across a bed step. Seeding the node alone therefore starts
-    // the run with a VJ head that its own adjacent cells contradict, and the
-    // junction coupling drives the difference: measured on the study's e3
-    // deck (a pressurized 0.094 m pipe, FV_SLOT_CELERITY 300), the flow-
-    // routing continuity error went 0.000% -> -19.133% and VJ99's head
-    // excursion reached 4371 m. Making FV benefit needs the level-surface
-    // both-wet cell projection that Router::initFv deliberately does not do
-    // (see the comment block there, and the P0 verification's open issue 2);
-    // that is its own change with its own gates, so FV is left exactly as it
-    // was rather than half-seeded.
-    if (ctx.options.routing_model == RoutingModel::DYNWAVE) {
-        // Incident CONDUITS per node (VJ splices are conduit-only by
-        // validation; a VJ with conduit-degree != 2 is left unseeded here and
-        // rejected later by the mesh builder / DW vjunc validation).
-        std::vector<std::array<int, 2>> inc(static_cast<std::size_t>(n_nodes), {-1, -1});
-        std::vector<int> inc_n(static_cast<std::size_t>(n_nodes), 0);
-        for (int j = 0; j < n_links; ++j) {
-            auto uj = static_cast<std::size_t>(j);
-            if (ctx.links.type[uj] != LinkType::CONDUIT)
-                continue;
-            for (int nd : {ctx.links.node1[uj], ctx.links.node2[uj]}) {
-                if (nd < 0 || nd >= n_nodes)
-                    continue;
-                auto und = static_cast<std::size_t>(nd);
-                if (ctx.nodes.is_virtual[und] == 0)
-                    continue;
-                if (inc_n[und] < 2)
-                    inc[und][inc_n[und]] = j;
-                ++inc_n[und];
-            }
-        }
-        auto walk = [&](int start_vj, int via_link, double& head_out, double& dist_out,
-                        bool& wet_out) -> bool {
-            int node = start_vj, link = via_link;
-            double dist = 0.0;
-            for (int guard = 0; guard <= n_links; ++guard) {
-                auto ul = static_cast<std::size_t>(link);
-                const int cr = ctx.link_subtypes.conduit_row(link);
-                dist += (cr >= 0) ? ctx.link_subtypes.conduits.length[static_cast<std::size_t>(cr)]
-                                  : 0.0;
-                const int other =
-                    (ctx.links.node1[ul] == node) ? ctx.links.node2[ul] : ctx.links.node1[ul];
-                if (other < 0 || other >= n_nodes)
-                    return false;
-                auto uo = static_cast<std::size_t>(other);
-                if (ctx.nodes.is_virtual[uo] == 0) {
-                    head_out = ctx.nodes.head[uo];
-                    dist_out = dist;
-                    wet_out = ctx.nodes.depth[uo] > 0.0;
-                    return true;
-                }
-                if (inc_n[uo] != 2)
-                    return false;
-                link = (inc[uo][0] == link) ? inc[uo][1] : inc[uo][0];
-                if (link < 0)
-                    return false;
-                node = other;
-            }
-            return false; // cycle of VJs (rejected elsewhere)
-        };
-        for (int i = 0; i < n_nodes; ++i) {
-            auto ui = static_cast<std::size_t>(i);
-            if (ctx.nodes.is_virtual[ui] == 0 || inc_n[ui] != 2)
-                continue;
-            double hA = 0.0, dA = 0.0, hB = 0.0, dB = 0.0;
-            bool wetA = false, wetB = false;
-            const bool okA = walk(i, inc[ui][0], hA, dA, wetA);
-            const bool okB = walk(i, inc[ui][1], hB, dB, wetB);
-            // A dry node's head is just its invert — interpolating between two
-            // dry endpoints with differing inverts would MANUFACTURE water on a
-            // dry deck (P1 verification finding: vj_fv_invert_collision seeded
-            // 1 ft from nothing). Seeding requires at least one WET endpoint.
-            if (!(okA && wetA) && !(okB && wetB))
-                continue;
-            double head;
-            if (okA && okB) {
-                const double dt_sum = dA + dB;
-                head = (dt_sum > 0.0) ? (hA * dB + hB * dA) / dt_sum : 0.5 * (hA + hB);
-            } else if (okA) {
-                head = hA;
-            } else if (okB) {
-                head = hB;
-            } else {
-                continue;
-            }
-            const double depth = head - ctx.nodes.invert_elev[ui];
-            if (depth > 0.0) {
-                // init_depth is the field that SURVIVES: SWMMEngine::initialize
-                // calls NodeData::reset_state(), which re-derives depth,
-                // old_depth and head from init_depth on every cold start. A
-                // seeding that wrote only depth/head was visible to a caller
-                // that just opened the model and gone by the first routing
-                // step — measured on the study's e4 deck, where base and
-                // seeded binaries produced byte-identical .out files.
-                ctx.nodes.init_depth[ui] = depth;
-                ctx.nodes.depth[ui] = depth;
-                ctx.nodes.head[ui] = head;
-            }
-        }
-    }
+    // See seed_virtual_junction_heads; SWMMEngine::initialize calls it again
+    // once the outfall stages exist (#227).
+    seed_virtual_junction_heads(ctx);
 
     // -------------------------------------------------------------------------
     // Evaporation timeseries resolution
@@ -4008,16 +4044,13 @@ void resolve_cross_references(SimulationContext& ctx) {
                     // width of 0, which has no geometry at all, ran as a
                     // rectangle. rc is what must be tested, not this branch —
                     // DUMMY reaches it with rc == 0, because setParams leaves a
-                    // dummy's fields to the caller. Legacy's empty token leans on
-                    // the line number it prints; v6 has none here, so name the
-                    // link and its geometry.
+                    // dummy's fields to the caller. Legacy prints the line
+                    // number with it; v6 has none here, so it adds the
+                    // geometry.
                     char geom[128];
                     std::snprintf(geom, sizeof(geom), "(Geom1-4: %.10g %.10g %.10g %.10g)", p[0],
                                   p[1], p[2], p[3]);
-                    ctx.errors.push_back(format_error(ERR_NUMBER,
-                                                      "in the cross-section geometry of link " +
-                                                          std::string(ctx.link_names.name_of(j)),
-                                                      geom));
+                    ctx.errors.push_back(format_error(ERR_XSECT, ctx.link_names.name_of(j), geom));
                 }
                 // Invalid geometry — preserve the previous generic fallback.
                 a_full = w_max * y_full;
@@ -4040,7 +4073,8 @@ void resolve_cross_references(SimulationContext& ctx) {
         ctx.links.xsect_yw_max[uj] = yw_max;
     }
 
-    perf::sec_res_xsect += perf::since(_pt_xsect0);
+    if (perf::enabled())
+        perf::sec_res_xsect += perf::since(_pt_xsect0);
 
     // -------------------------------------------------------------------------
     // Conduit slope computation (matches legacy conduit_getSlope in link.c)
@@ -4269,6 +4303,10 @@ void resolve_cross_references(SimulationContext& ctx) {
     std::vector<double> authored_full_depth(ctx.nodes.full_depth.begin(),
                                             ctx.nodes.full_depth.end());
 
+    // A storage node with no surcharge depth keeps its full depth below a
+    // higher crown; it is flagged here for WARNING 14 (issue #6, USEPA #207).
+    std::vector<char> crown_above_storage(static_cast<std::size_t>(n_nodes), 0);
+
     // Extend a node's full depth to a connected link's crown.
     // Legacy link_validate (link.c:446-466): every node EXCEPT a storage node
     // with no surcharge depth. Virtual junctions are a v6 concept and stay
@@ -4279,8 +4317,11 @@ void resolve_cross_references(SimulationContext& ctx) {
         auto un = static_cast<std::size_t>(n);
         if (ctx.nodes.is_virtual[un])
             return;
-        if (ctx.nodes.type[un] == NodeType::STORAGE && !(ctx.nodes.sur_depth[un] > 0.0))
+        if (ctx.nodes.type[un] == NodeType::STORAGE && !(ctx.nodes.sur_depth[un] > 0.0)) {
+            if (crown > ctx.nodes.full_depth[un])
+                crown_above_storage[un] = 1;
             return;
+        }
         if (crown <= ctx.nodes.full_depth[un])
             return;
         ctx.nodes.full_depth[un] = crown;
@@ -4338,6 +4379,9 @@ void resolve_cross_references(SimulationContext& ctx) {
         if (ctx.nodes.full_depth[un] > authored_full_depth[un] && authored_full_depth[un] > 0.0) {
             ctx.warnings.push_back(
                 format_warning(WARN_MAX_DEPTH_INCREASED, ctx.node_names.name_of(n)));
+        } else if (crown_above_storage[un]) {
+            ctx.warnings.push_back(
+                format_warning(WARN_LINK_ABOVE_STORAGE, ctx.node_names.name_of(n)));
         }
     }
 

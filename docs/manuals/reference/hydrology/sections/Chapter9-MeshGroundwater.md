@@ -125,32 +125,61 @@ four-point Gauss–Legendre quadrature for Russo and van Genuchten; \f$L\f$ is
 floored at 1 mm. This integral is the ENSLAVED closure's whole unsaturated
 state and the initial condition of every column.
 
-**The closed-form recharge.** For Gardner, the quasi-steady recharge across the
-table has the form of Qu and Duffy's equation 22, on the saturation scale
-\f$\tilde h_u = (h_u - \theta_r L)/(\theta_s - \theta_r)\f$:
+**The closed-form recharge** is a relaxation of the stored water toward its
+hydrostatic equilibrium (9-2), in metres of water,
 
-\f[ q_0(h_u, h_g) = K_s\, \frac{\alpha\, \tilde h_u - \bigl(1 - e^{-\alpha L}\bigr)}{\alpha L\,\bigl(1 - e^{-\alpha L}\bigr)}, \qquad L = z_s - h_g \f]  (9-3)
+\f[ q_0(h_u, h_g) = C(L)\,\bigl[h_u - h_u^{\ast}(L)\bigr], \qquad L = z_s - h_g \f]  (9-3)
 
-positive downward, negative for capillary rise, smooth in both states. It is
-identical to a relaxation of the stored water toward its hydrostatic
-equilibrium at a conductivity-set rate,
+positive downward, negative for capillary rise, smooth in both states: a column
+holding more than hydrostatic storage drains to the table and a drier one draws
+water up, and with \f$\dot h_u = q^+ - q_{ET} - q_0\f$ the column relaxes
+toward equilibrium. The equilibrium is each law's own; for Gardner it is Qu and
+Duffy's (2007) equation 39 exactly. **Sign corrected 2026-11-18.** Earlier
+engines relaxed away from equilibrium: a wet column drew water up from the
+table instead of draining.
 
-\f[ q_0 = C(L)\,\bigl[\tilde h_u - \tilde\sigma^{\ast}(L)\bigr], \qquad \tilde\sigma^{\ast}(L) = \frac{1 - e^{-\alpha L}}{\alpha}, \quad C(L) = \frac{K_s}{L\,\bigl(1 - e^{-\alpha L}\bigr)} \f]  (9-4)
+**The rate** \f$C(L)\f$ (1/s) is, since 2026-11-29, the zeroth-moment rate of
+Richards' equation linearized about hydrostatic rest. With \f$z\f$ up from the
+table and the rest suction \f$\psi_0 = z\f$, a perturbation \f$\delta h\f$ of the
+pressure head obeys \f$c_0(z)\,\partial_t \delta h = \partial_z \bigl(K_0(z)\,
+\partial_z \delta h\bigr)\f$ with \f$K_0 = K(\psi = z)\f$, \f$c_0 = -d\theta/d\psi\f$
+at \f$z\f$, \f$\delta h = 0\f$ at the table and no flux at the top (the gravity
+term's perturbation vanishes at rest). The one first-order rate that reproduces
+the time integral of a uniform excess exactly is
 
-so a column holding more than hydrostatic storage drains to the table and a
-drier one draws water up; with \f$\dot h_u = q^+ - q_{ET} - q_0\f$ the column
-relaxes toward equilibrium. **Sign corrected 2026-11-18.** Earlier engines used
-\f$C(L)[\tilde\sigma^{\ast} - \tilde h_u]\f$, which drove the column away from
-equilibrium: a wet column drew water up from the table instead of draining.
-Every CLOSED_FORM result changes with the correction, under both clocks.
+\f[ C(L) = \frac{L}{\displaystyle\int_0^{L} \frac{(L - s)\,\bigl[\theta(s) - \theta(L)\bigr]}{K(s)}\, ds} \f]  (9-4)
 
-**The other three laws generalise (9-4)**: the equilibrium is the law's own
-\f$\sigma(L)\f$ from (9-2) and the rate is the conductivity at the column's
-mean suction over that integral,
+For Gardner this closes, \f$C = K_s / \bigl((\theta_s - \theta_r)\, L\, g(\alpha L)\bigr)\f$
+with \f$g(x) = \tfrac12 + e^{-x}/x - (1 - e^{-x})/x^2\f$: \f$3K_s/((\theta_s-\theta_r)\alpha L^2)\f$,
+the constant-diffusivity limit, for a thin column, and \f$2K_s/((\theta_s-\theta_r)L)\f$
+for a thick one. The other laws take the four-point Gauss–Legendre rule of (9-2),
+Brooks–Corey's saturated foot \f$[0, \psi_b]\f$ integrated exactly. A thin column near
+saturation is capillary fringe: its linearized capacity vanishes and the rate diverges
+(a Brooks–Corey column within its air-entry suction; at \f$\alpha = 2\f$ m⁻¹ Russo below
+about 0.25 m, van Genuchten below 0.12 m, Gardner below 1.5 cm). The rate is therefore
+capped at \f$100\,K_s/((\theta_s-\theta_r)L)\f$, a hundred times the rate at which
+gravity drains the column's pore volume; in the calibrated range it stays below a third of
+the cap. The shared and independent clocks integrate the relaxation exactly (§9.9) and
+would take any rate; the RK2 profile steps it explicitly under \f$0.9/C\f$, and with a cap
+of \f$10^4\f$ a near-saturated column there took about \f$10^4\f$ times the old law's steps.
 
-\f[ q_0 = \frac{\bar K}{\sigma(L)}\,\bigl[\tilde h_u - \sigma(L)\bigr], \qquad \bar K = K\!\left(\psi = \tfrac12 L\right) \f]  (9-5)
-
-which for Gardner gives the same order and limits as (9-4).
+**Before 2026-11-29** the rate was Qu and Duffy's equation 22 for Gardner,
+\f$K_s/\bigl((\theta_s-\theta_r)\,L\,(1 - e^{-\alpha L})\bigr)\f$, and for the other
+laws the conductivity at the column's mean suction over the saturation integral,
+\f$K(\psi = L/2)/\sigma(L)\f$ — the engine's own generalisation (the retired
+equation 9-5). Against the engine's Richards column (closure B, the reference),
+on a ladder of the four laws, four thicknesses (\f$\alpha L\f$ 1 to 8) and three
+departures from rest, both relaxed far too slowly. Over the AUTO range
+(\f$\alpha L < 5\f$), for a column wetter than rest or wetted at the top the old
+rates reached 90 % of the table's change 2 to 19 times later than the column (van
+Genuchten had not finished in six hours), the new one 0.8 to 1.7 times, most cases
+within a third, and both land on the same table to 0.1 mm. For a column drier
+than rest the new rate is within a factor of 1.8 of the column for Brooks–Corey
+and van Genuchten and 2 to 14 times slower for Gardner and Russo (was 3 to 64),
+whose Richards columns refill as a wetting front from the table within a minute —
+a front one linear rate cannot follow. Equation 22's equilibrium is kept exactly;
+its rate is not. Every CLOSED_FORM result changes, under both clocks; the ladder
+and its numbers are in the local plan `GW2D_CLOSED_FORM_RATE_TWO_WAY_2026-11-29.md`.
 
 **Columns thinner than 1 mm.** Below 1 mm the rate coefficient keeps its 1 mm
 value, but residual water and equilibrium storage use the actual thickness,
@@ -162,16 +191,36 @@ the column's water above residual. Both clocks use these rules (2026-11-18);
 before, only `GW_CLOCK INDEPENDENT` did, and `SHARED` evaluated the law on a
 1 mm column.
 
-**The Experimental caveat.** The code states, and this manual repeats: (9-5)
-is the engine's generalisation, not the literature's. Gardner reproduces the
-published closed form exactly and is verified against it. Russo, Brooks–Corey
-and van Genuchten reproduce the correct equilibrium and sign, but their
-relaxation *rate* is a modelling choice rather than a published result. The
-closure-ladder benchmark and HYDRUS-1D comparison the plan schedules would
-license them; until those run the three carry \status{Experimental} in §9.11,
-Gardner or Russo are preferred for anything quantitative, and closure B — which
-integrates the real Richards flux and needs none of this — is preferred where
-the answer matters. The caveat concerns the recharge closure only.
+**The caveat.** The rate (9-4) is a derivation for small departures from rest
+with a uniform excess, not a published closed form, and the lumped column has no
+profile: a real column wetted from the top drains later than a uniformly wetted
+one, and a column drier than rest wets from below first. Where recession timing,
+a wetting front or capillary rise matters, closure B — which integrates the real
+Richards flux and needs none of this — is the answer. The caveat concerns the
+recharge closure only.
+
+**A table rising under a column at rest: an accepted limitation (2026-11-30).**
+This is where the closed form departs most from the Richards column. A saturated
+inflow of \f$2 \times 10^{-6}\f$ m/s for 600 s under a 2 m column at rest (the
+ladder's soils, three hours) raises the closed-form table to a peak of 3.9, 7.8
+and 9.1 mm for Gardner, Russo and van Genuchten, against 4.3, 8.9 and 12.6 mm in
+the 32-layer column: 9, 12 and 28 % lower. The closed-form table reaches 90 % of
+its final change 1.2, 1.3 and 1.8 times later (480, 440 and 350 s against 410,
+345 and 195 s). The soil just above the table is near saturation (the capillary
+fringe), so a little water raises the Richards column's table far and fast
+(Gillham, 1984). The bulk store has no fringe: its yield is
+\f$\theta_s - \theta_{bot}\f$, set by the bulk mean through the handover pairing
+of §9.4.2. No choice of rate closes the gap. `ENSLAVED`, the closed form at an
+infinite rate, rises less still (3.5, 6.7 and 5.9 mm) and settles later, so a
+faster rate moves the closed form away from the column in both peak and timing,
+and a slower one raises the peak only by slowing the settling. The fringe's
+yield is a property of the profile, which only a resolved column carries. Where
+a rising table's peak or timing matters, set `CLOSURE SIGMA` on those cells; on
+the 19 602-cell aquifer bench deck at one thread `SIGMA` ran in 49.8 s against
+13.9 s for `CLOSED_FORM`. Lowering the AUTO cut at \f$\alpha L = 5\f$ (§9.4.1)
+would move every cell near the cut to `SIGMA` at that cost, and a closed form
+with a second, fringe store beside the bulk store would need a new state
+variable, a checkpoint layout change and its own derivation; neither is built.
 
 **The dimensionless group** read by the closure selection is \f$\alpha L\f$,
 the column thickness in capillary lengths; for Brooks–Corey the law's own
@@ -199,7 +248,7 @@ The unsaturated store is represented per cell by `CLOSURE` (in
 | \f$\alpha L\f$ | Closure | Reasoning |
 |---|---|---|
 | \f$< 1\f$ | `ENSLAVED` | The column equilibrates far faster than the table moves; its storage is a function of the table |
-| \f$1 \le \alpha L < 5\f$, or `FORCE_CLOSED_FORM YES` | `CLOSED_FORM` | The quasi-steady recharge (9-3)/(9-5) holds |
+| \f$1 \le \alpha L < 5\f$, or `FORCE_CLOSED_FORM YES` | `CLOSED_FORM` | The quasi-steady recharge (9-3) holds |
 | \f$\ge 5\f$ | `SIGMA` | The quasi-steady assumption fails: travel time, profile memory and a localised capillary fringe are the physics, and only a resolved column carries them |
 
 A warning reports how many cells resolved to each. The design record also
@@ -215,7 +264,7 @@ step \f$\Delta t\f$, with the table moving from \f$L_0\f$ to \f$L_1\f$ (§9.5),
 \f[ h_u^{\,1} = h_u^{\,0} + \bigl(q^{+} - q_{ET} - q_0\bigr)\,\Delta t + \theta_{bot}\,(L_1 - L_0) \f]  (9-7)
 
 where \f$q^{+}\f$ is the infiltration delivered from the surface (Chapter 8),
-\f$q_{ET}\f$ the demand of §9.8, \f$q_0\f$ from (9-3) or (9-5), and the last
+\f$q_{ET}\f$ the demand of §9.8, \f$q_0\f$ from (9-3), and the last
 term the **handover** — the water the moving table carries across the zone
 boundary. The slab content is the bulk store's own mean,
 \f$\theta_{bot} = \mathrm{clamp}(h_u^{\,0}/L_0,\ \theta_r,\ \theta_s)\f$, and
@@ -234,7 +283,7 @@ never available rather than invented. The recharge is also capped by
 availability: downward, \f$q_0 \le (h_u - \theta_r L_0)/\Delta t\f$; upward,
 \f$-q_0 \le h_g(\theta_s - \theta_r)/\Delta t\f$. Without the first cap a cell
 that cannot reach equilibrium drains past residual and keeps "delivering" at
-\f$\bar K\f$ forever.
+its rate forever.
 
 ### 9.4.3 `ENSLAVED`
 
@@ -570,26 +619,31 @@ where the column accepts none of it and the surface routes it.
 ## 9.8 Evapotranspiration modes
 
 `GW_ET` — in `[2D_AQUIFER_OPTIONS]`, or as a `[2D_OPTIONS]` alias folded into
-the same option at open — selects how the subsurface meets evaporative demand:
+the same option at open — selects whether the subsurface meets evaporative
+demand at the top of the unsaturated column:
 
-| Mode | Capillary rise (negative \f$q_0\f$) | Demand at the column top |
-|---|---|---|
-| `NONE` | Suppressed: a negative \f$q_0\f$ is zeroed | None |
-| `CAPILLARY_RISE` | Allowed | None |
-| `BOUNDARY_ET` | Suppressed | Yes |
-| `BOTH` | Allowed | Yes |
+| Mode | Demand at the column top |
+|---|---|
+| `NONE` | None |
+| `CAPILLARY_RISE` | None (accepted for older decks; the same as `NONE`) |
+| `BOUNDARY_ET` | Yes |
+| `BOTH` | Yes |
 
 The default, `AUTO`, is `BOTH` for a mesh aquifer and `NONE` under
 `MODE PER_SUBCATCH`.
 
-The capillary σ column (`CAPILLARY_DIFF YES`, §9.4.4) is the exception to the
-middle column: its table face follows suction in both directions under every
-mode, limited by what the saturated zone holds, and `GW_ET` selects only whether
-it meets demand at its top. A face that passes water down only leaves a column
-drier than rest after its table rises, and a column saturated at its foot (a
-Brooks-Corey capillary fringe) then has no yield at all, so a table gaining
-water has no nearby water balance. The kinematic σ column has no upward flux
-under any mode.
+Capillary rise is not an evapotranspiration mode. The water-table face of every
+closure runs both ways under every mode, limited by what the saturated zone
+holds — the capillary σ column (`CAPILLARY_DIFF YES`, §9.4.4) since 2026-11-19
+and `CLOSED_FORM` since 2026-11-29: a column drier than hydrostatic rest draws
+water up (the negative branch of (9-4)), a wetter one drains, and the column and
+the table are one pressure-continuous system. Until those dates `NONE` and
+`BOUNDARY_ET` zeroed the upward flux, so a column left drier than rest by a
+rising table stayed dry, and a σ column saturated at its foot (a Brooks-Corey
+capillary fringe) had no yield at all, so a table gaining water had no nearby
+water balance. The kinematic σ column (`CAPILLARY_DIFF NO`) has no upward flux
+under any mode: its table face is free drainage. `ENSLAVED` has no column state
+to be drier than rest.
 
 **The demand** is the surface cell's evaporation rate of Chapter 8 §8.5 — zero
 under the default `[2D_OPTIONS] EVAPORATION YES` with no forcing, the
@@ -611,12 +665,12 @@ This replaces Chapter 5's three-parameter split — upper-zone fraction,
 lower-zone depth and the `if (infil <= 0)` gate — with one boundary condition
 at the top of the unsaturated zone and one physical path from below: there is
 no separate lower-zone ET term, water reaches the top by capillary rise (the
-negative branch of (9-3)/(9-5), or the σ column's upward propagation), and the
+negative branch of (9-3), or the σ column's upward propagation), and the
 closure that governs recharge downward governs capillary rise upward. The
 wilting point survives; the lower-zone depth does not. Capillary rise is capped
 by what the table holds (§9.4.2) and counted as the negative share of recharge.
 
-<!-- source: src/engine/2d/subsurface/SubsurfaceSolver.cpp:689-712 (demand, stress, psi_w), :753 (NONE zeroes capillary rise), :740, :870-881 (column ET), :897-899, :910-942; src/engine/2d/subsurface/SigmaColumn.cpp:184-193 (column-side stress at Se = 0.01); src/engine/2d/subsurface/SubsurfaceData.hpp:124-125; src/engine/2d/data/SolverOptions2D.hpp:326-333 (alias); src/engine/core/SWMMEngine.cpp:310-320 (alias fold); src/engine/2d/SurfaceRouter2D.cpp:1380-1401 (the surface evap_rate); plans/TWO_ZONE_GROUNDWATER_FV_INTEGRATION_PLAN.md:179-200 (§2.8); plans/TWO_ZONE_GROUNDWATER_EXPLICIT_LTS_PLAN_2026-08-15.md:646-652 (§7) -->
+<!-- source: src/engine/2d/subsurface/SubsurfaceSolver.cpp:689-712 (demand, stress, psi_w), :740, :870-881 (column ET), :897-899, :910-942; src/engine/2d/subsurface/SigmaColumn.cpp:184-193 (column-side stress at Se = 0.01); src/engine/2d/subsurface/SubsurfaceData.hpp:124-125; src/engine/2d/data/SolverOptions2D.hpp:326-333 (alias); src/engine/core/SWMMEngine.cpp:310-320 (alias fold); src/engine/2d/SurfaceRouter2D.cpp:1380-1401 (the surface evap_rate); plans/TWO_ZONE_GROUNDWATER_FV_INTEGRATION_PLAN.md:179-200 (§2.8); plans/TWO_ZONE_GROUNDWATER_EXPLICIT_LTS_PLAN_2026-08-15.md:646-652 (§7) -->
 
 ## 9.9 Time stepping and local time stepping
 
@@ -656,8 +710,17 @@ is the kinematic column's stability bound and the capillary column's accuracy
 bound: the implicit column has no stability bound, so the diffusive time scale
 \f$\Delta z^2/2D\f$ that bounded the explicit capillary sweep it replaced no
 longer limits the step.
-Closure A is a relaxation whose stiffness \f$C = -\partial q_0/\partial h_u\f$
-is taken numerically, so \f$\Delta t_u \le C_{col}/C\f$ covers every soil law;
+Closure A is a linear relaxation with rate \f$C = \partial q_0/\partial h_u\f$
+((9-4); Gardner: \f$K_s/((\theta_s-\theta_r)\,L\,g(\alpha L))\f$, growing as
+\f$3K_s/((\theta_s-\theta_r)\alpha L^2)\f$ as the column thins), and each firing integrates it
+exactly: with \f$s = q_{in} - q_{ET}\f$ the firing's mean recharge is
+\f$q_0\,\varphi + s\,(1-\varphi)\f$, \f$\varphi = (1-e^{-C\Delta t})/(C\Delta t)\f$,
+so the column sets no step bound. For \f$C\Delta t \ll 1\f$ this is the explicit
+flux; a thin permeable column (\f$C\Delta t \gg 1\f$) passes its intake straight
+to the table instead of forcing the step down to \f$C_{col}/C\f$, which reached
+\f$10^{-4}\f$ s at the 1 mm length floor and \f$K_s = 10^{-2}\f$ m/s. The RK2
+coupled profile (`RECONSTRUCTION_ORDER 2`) averages two stage fluxes itself and
+keeps the explicit flux with the bound \f$\Delta t_u \le C_{col}/C\f$.
 `ENSLAVED` has no unsaturated bound. `C_COL` defaults to 0.9.
 
 **Tiers and ordering.** A cell's rung is
@@ -845,12 +908,12 @@ it is \f$m \times\f$ the cell count per step and off by default.
 
 | Family | Alternative | Behaviour | Status |
 |---|---|---|---|
-| Soil characteristic | `GARDNER` | Exponential retention and conductivity; recharge by equation 22 verbatim, verified against it | \status{Implemented} |
-| Soil characteristic | `RUSSO` (default) | Mualem-consistent retention at Gardner's cost; recharge by (9-5), whose rate is the engine's | \status{Experimental} |
-| Soil characteristic | `BROOKS_COREY` | Air-entry branch, closed-form equilibrium storage; recharge by (9-5) | \status{Experimental} |
-| Soil characteristic | `VAN_GENUCHTEN` | Rosetta/UNSODA parameters, quadrature equilibrium; recharge by (9-5) | \status{Experimental} |
+| Soil characteristic | `GARDNER` | Exponential retention and conductivity; equilibrium by equation 39 exactly, rate by (9-4) in closed form | \status{Implemented} |
+| Soil characteristic | `RUSSO` (default) | Mualem-consistent retention at Gardner's cost; recharge by (9-3) with the rate (9-4), 1.0 to 1.7 times the Richards column's relaxation time on the closure ladder for a column wetter than rest | \status{Implemented} |
+| Soil characteristic | `BROOKS_COREY` | Air-entry branch, closed-form equilibrium storage; recharge by (9-3) with the rate (9-4), the saturated foot exact | \status{Implemented} |
+| Soil characteristic | `VAN_GENUCHTEN` | Rosetta/UNSODA parameters, quadrature equilibrium; recharge by (9-3) with the rate (9-4) | \status{Implemented} |
 | Closure | `AUTO` | Per-cell selection from \f$\alpha L\f$ at 1 and 5 | \status{Implemented} |
-| Closure | `CLOSED_FORM` | Bulk \f$h_u\f$ with quasi-steady recharge and the handover term | \status{Implemented} |
+| Closure | `CLOSED_FORM` | Bulk \f$h_u\f$ with quasi-steady recharge and the handover term; a table rising under a column at rest peaks 9 to 28 % lower than in the Richards column and settles up to 1.8 times later (§9.3, accepted) | \status{Implemented} |
 | Closure | `ENSLAVED` | \f$h_u\f$ algebraic in \f$h_g\f$; bracketed volume solve | \status{Implemented} |
 | Closure | `SIGMA` | Explicit ALE σ column, first-order upwind | \status{Implemented} |
 | Closure | `SIGMA` with MUSCL reconstruction | Recorded follow-up in the column's contract | \status{Planned} |
@@ -868,7 +931,7 @@ it is \f$m \times\f$ the cell count per step and off by default.
 | Conduit seepage | `LINK_SEEPAGE NONE` | Seepage stays a system loss | \status{Implemented} |
 | Return flow | `DUNNE YES` (default) | Table-at-ground excess to the surface | \status{Implemented} |
 | Return flow | `DUNNE NO` | Compatibility only; rejection still returns | \status{Implemented} |
-| ET | `GW_ET NONE`, `CAPILLARY_RISE`, `BOUNDARY_ET`, `BOTH` | §9.8 | \status{Implemented} |
+| ET | `GW_ET NONE`, `BOUNDARY_ET`, `BOTH` (`CAPILLARY_RISE` accepted, the same as `NONE`) | §9.8: demand at the column top only; capillary rise belongs to the recharge law under every mode | \status{Implemented} |
 | Time stepping | Standalone CLOSED_FORM/ENSLAVED/SIGMA transport/age/water-temperature FULL_SWE SSP-RK2 | Global tier, conserved equilibrium-water blends for ENSLAVED and layer-water blends with starting-state ALE velocity for SIGMA, knot-aligned wells and HEAD/FLOW quality edges, canonical bulk/layer species and age ledgers, symmetric groundwater/surface reactions, rollback and exact component checkpoint; a porous profile supports stored soil energy, midpoint/lateral conduction, chemical/age inventories and phase-aware reactions with sensible/latent soil ET and constant, project-series or held AIR thermal boundaries; a fully covered COUPLED/GROUND_COLUMN finite-contact profile also supports RK2 heat, chemical/age contact and reactions with nonlinear radiation, sensible atmosphere and accepted surface latent cooling; copied surface/groundwater sources, runtime aquifer HEAD/FLOW edges and rain/quality/ET/paired infiltration and authored surface STAGE/FLOW, in-memory series/rating, normal-flow boundaries and copied overrides use bounded stages, shared expiry and component continuation, with accepted rain reports; managed standalone RK2 sessions preserve native weather/calendar state, pending batches, copied prescriptions and numerical, binary or combined mesh-HDF5 history; disjoint water-only or qualified native LEGACY pollutant networks also preserve their actual hydraulic/quality state; independent owned degree-day/UEB snow supports water delivery with native or cached weather, full point/ledger restart and all four output modes; zero transport rows, heat disabled, no soil contact or copied weather are required; further heat, wider network quality and shared RK2 network owners remain guarded | \status{Experimental} |
 | Time stepping | Shared tier ladder, height `LTS_TIERS` | §9.9 | \status{Implemented} |
 | Time stepping | `GW_CLOCK INDEPENDENT` | Per-cell dyadic periods on an absolute clock, dated receipts, budget-triggered early updates; first-order integration only (§9.9.1) | \status{Experimental} |

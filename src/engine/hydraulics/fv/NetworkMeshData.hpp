@@ -398,6 +398,12 @@ struct NetworkMeshData {
     /// solver ponded on PONDED_AREA alone and ignored the project option.
     std::vector<uint8_t> node_can_pond;
 
+    /// 1 for a street inlet's capture or street (bypass) node. Its exchange through the inlet
+    /// follows the head difference between the two (issue #32), so, like a structure's end node,
+    /// it keeps the storage (bucket) path: never an algebraic or pass-through junction. Empty when
+    /// the model has no inlets.
+    std::vector<uint8_t> node_inlet;
+
     /// 0 regular junction, 1 virtual junction (no volume — its faces were
     /// spliced into interior faces and it owns none), 2 storage, 3 outfall.
     std::vector<uint8_t> node_kind;

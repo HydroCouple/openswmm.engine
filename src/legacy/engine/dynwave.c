@@ -266,6 +266,14 @@ double dynwave_getRoutingStep(double fixedStep) {
 * @par Implementation arguments
  * - tStep (in): Time step (sec)
 */
+double dynwave_getNodeSurfArea(int i) {
+    if (Xnode == NULL)
+        return MinSurfArea;
+    return MAX(Xnode[i].newSurfArea, MinSurfArea);
+}
+
+//=============================================================================
+
 int dynwave_execute(double tStep) {
     int converged;
 
@@ -280,6 +288,8 @@ int dynwave_execute(double tStep) {
     // --- keep iterating until convergence
     while (Steps < MaxTrials) {
         // --- execute a routing step & check for nodal convergence
+        if (Steps > 0)
+            inlet_iterateSubmerged(tStep);
         initNodeStates();
         findLinkFlows(tStep);
         if (HasConduitLosses)
@@ -918,7 +928,7 @@ void setNodeDepth(int i, double dt) {
             yNew = MAX(0.0, target) / Node[i].storageArea;
             if (canPond && target > capacity)
                 yNew = Node[i].fullDepth + (target - capacity) / Node[i].pondedArea;
-            else if (!canPond && target > capacity)
+            else if (!canPond && target > capacity && Node[i].inlet != CAPTURE)
                 yNew = Node[i].fullDepth + Node[i].surDepth;
         } else {
             yNew = yLast + (target - current) / denom;
@@ -935,6 +945,8 @@ void setNodeDepth(int i, double dt) {
                                    fabs(target - current) /
                                        MIN(Node[i].storageArea, Node[i].pondedArea) +
                                    1.0);
+                else if (Node[i].inlet == CAPTURE)
+                    high = MAX(high, yLast + fabs(target - current) / Node[i].storageArea + 1.0);
                 yNew = MIN(high, MAX(low, yNew));
                 for (trial = 0; trial < 40; ++trial) {
                     double volume = node_getVolume(i, yNew);
@@ -951,12 +963,15 @@ void setNodeDepth(int i, double dt) {
                         low = yNew;
                     yNew = .5 * (low + high);
                 }
-                if (!canPond && yNew > Node[i].fullDepth + Node[i].surDepth - 1.e-8)
+                if (!canPond && Node[i].inlet != CAPTURE &&
+                    yNew > Node[i].fullDepth + Node[i].surDepth - 1.e-8)
                     yNew = Node[i].fullDepth + Node[i].surDepth;
             }
         }
         yNew = MAX(0.0, yNew);
         yMax = Node[i].fullDepth + (canPond ? 0.0 : Node[i].surDepth);
+        if (Node[i].inlet == CAPTURE)
+            yMax += BIG;
         if (!canPond && yNew >= yMax) {
             yNew = yMax;
             Node[i].overflow = MAX(0.0, target - capacity) / dt;
@@ -976,6 +991,10 @@ void setNodeDepth(int i, double dt) {
     if (SurchargeMethod == EXTRAN) {
         // --- ponded nodes don't surcharge
         if (isPonded)
+            isSurcharged = FALSE;
+
+        // --- street inlet capture nodes don't surcharge
+        else if (Node[i].inlet == CAPTURE)
             isSurcharged = FALSE;
 
         // --- closed storage units that are full are in surcharge
@@ -1045,9 +1064,12 @@ void setNodeDepth(int i, double dt) {
     if (yNew < 0)
         yNew = 0.0;
 
-    // --- determine max. non-flooded depth
+    // --- determine max. non-flooded depth (a street inlet's capture node
+    //     never floods: its water returns to the street through the inlet)
     yMax = Node[i].fullDepth;
-    if (canPond == FALSE)
+    if (Node[i].inlet == CAPTURE)
+        yMax += BIG;
+    else if (canPond == FALSE)
         yMax += Node[i].surDepth;
 
     // --- find flooded depth & volume
@@ -1055,6 +1077,10 @@ void setNodeDepth(int i, double dt) {
         yNew = getFloodedDepth(i, canPond, dV, yNew, yMax, dt);
     } else
         Node[i].newVolume = node_getVolume(i, yNew);
+    // --- a capture node above its rim holds the water its depth update
+    //     stored there (the junction's volume curve stops at the rim) (#32)
+    if (Node[i].inlet == CAPTURE && Node[i].type == JUNCTION && yNew > Node[i].fullDepth)
+        Node[i].newVolume += (yNew - Node[i].fullDepth) * MinSurfArea;
 
     // --- compute change in depth w.r.t. time
     Xnode[i].dYdT = fabs(yNew - yOld) / dt;

@@ -238,9 +238,10 @@ graph TD
 
 *Figure 1-6 Choosing a groundwater representation*
 
-The mesh aquifer's non-Gardner soil laws are \status{Experimental}: their
-equilibrium is right and their relaxation rate is the engine's own
-generalisation rather than a published result.
+The mesh aquifer's closed-form closure relaxes each law's column at the rate of
+Richards' equation linearized about rest (Hydrology 9 §9.3, since 2026-11-29);
+it is a lumped column with no profile, so where a wetting front or capillary
+rise matters the sigma column is the answer.
 @ref application_manual_ch7_mesh_hydrology "Chapter 7: rain, infiltration and groundwater on the mesh" runs one.
 
 ## 1.7 The formulations, their keys and where they are documented

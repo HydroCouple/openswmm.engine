@@ -61,6 +61,8 @@ struct FvOptions;
  *     backend/device label before successful return.
  * @param[in] n_cells Mesh cell count for AUTO gating; <=0 disables that gate. Explicit backend
  *     requests bypass it.
+ * @param[in] requested_threads Raw [OPTIONS] THREADS handed to a plugin backend; 0 lets it pick
+ *     the machine's performance cores.
  * @return An owning non-null solver on normal return; caller initializes it against the actual
  *     mesh/state/options.
  */

@@ -1196,6 +1196,15 @@ private:
      */
     bool endOfRunNeedsCheckpoint() const;
     /**
+     * @brief True when a SAVE HOTSTART row is written in the EPA SWMM 5 (legacy) format: its
+     *        keyword is LEGACY, or it has none and nothing needs the native file (LID units at
+     *        storage nodes, heat, frozen ground, an independent groundwater clock or water age).
+     */
+    bool hotstartSaveIsLegacy(const HotstartSaveEntry& entry) const;
+    /// A 2D surface was active when the run started: its SAVE HOTSTART rows are native (the file
+    /// holds the surface since V20) and the end-of-run rows are written before the 2D teardown.
+    bool surface_hotstart_ = false;
+    /**
      * @brief Write the end-of-run saves that need a running engine: the [RESTART] END record and
      *        checkpoint-based SAVE HOTSTART rows. Runs once per run.
      * @return Empty on success, otherwise the first failure's reason.
@@ -1499,6 +1508,12 @@ private:
     /// to Node.newLatFlow individually; adding the per-node sum rounds
     /// differently once two units drain to one node.
     std::vector<std::pair<int, double>> lid_drain_q_units_;
+    /// Per-node forced lateral inflow of this routing step (cfs), kept by the parallel pass of
+    /// assembleLateralInflows for the serial accumulation that follows it (Track 1A).
+    std::vector<double> lat_user_q_;
+    /// Per-object terms of computeFinalStorage's sums (ft³), formed in parallel and summed in
+    /// index order (Track 1A).
+    std::vector<double> final_store_terms_;
     std::vector<double> gw_q_interp_; ///< per-subcatch interpolated GW flow (cfs)
     std::vector<int> gw_q_node_;      ///< receiving node for gw_q_interp_ (-1 = skip)
     // Legacy lid_getRunoff volume accumulators, per subcatchment per runoff
@@ -1807,6 +1822,19 @@ private:
     /// continuity terms — legacy StepFlowTotals as they stood when the next
     /// step's first massbal_updateRoutingTotals(dt/2) read them.
     std::array<double, 11> routing_prev_rates_{};
+
+    /**
+     * @brief Bring the printed quality continuity terms up to the ledger for one routing step.
+     *
+     * The step's change in each time-integrated quality ledger term is its rate times dt.
+     * Integrated as legacy massbal_updateRoutingTotals does (half of the previous step's rate
+     * and half of this step's, each over dt/2), or as the whole change for FV accepted-window
+     * totals, as the flow terms of `routing_report` are.
+     *
+     * @param dt Routing step in seconds.
+     * @param window_totals True for FV accepted-window totals.
+     */
+    void splitQualityReport(double dt, bool window_totals) noexcept;
 
     /**
      * @brief Update routing mass balance totals after routing.

@@ -139,7 +139,7 @@ int InterfaceManager::readFileHeader(SimulationContext& ctx) {
     // Line 1: check "SWMM5 Interface File"
     if (!std::fgets(line, MAXLINE, infile_))
         return -1;
-    if (std::sscanf(line, "%s", s1) != 1)
+    if (std::sscanf(line, "%1024s", s1) != 1)
         return -1;
     if (std::strncmp(s1, "SWMM5", 5) != 0)
         return -1;
@@ -168,7 +168,7 @@ int InterfaceManager::readFileHeader(SimulationContext& ctx) {
     // Line 5: FLOW units
     if (!std::fgets(line, MAXLINE, infile_))
         return -1;
-    if (std::sscanf(line, "%s %s", s1, s2) < 2)
+    if (std::sscanf(line, "%1024s %1024s", s1, s2) < 2)
         return -1;
     if (std::strncmp(s1, "FLOW", 4) != 0)
         return -1;
@@ -192,7 +192,7 @@ int InterfaceManager::readFileHeader(SimulationContext& ctx) {
     for (int i = 0; i < n_iface_polluts_; ++i) {
         if (!std::fgets(line, MAXLINE, infile_))
             return -1;
-        if (std::sscanf(line, "%s %s", s1, s2) < 2)
+        if (std::sscanf(line, "%1024s %1024s", s1, s2) < 2)
             return -1;
 
         // Look up this pollutant name in the project
@@ -221,7 +221,7 @@ int InterfaceManager::readFileHeader(SimulationContext& ctx) {
         if (!std::fgets(line, MAXLINE, infile_))
             return -1;
         char name[MAXLINE + 1];
-        if (std::sscanf(line, "%s", name) != 1)
+        if (std::sscanf(line, "%1024s", name) != 1)
             return -1;
         data_.node_idx[static_cast<std::size_t>(i)] = ctx.node_names.find(name);
     }

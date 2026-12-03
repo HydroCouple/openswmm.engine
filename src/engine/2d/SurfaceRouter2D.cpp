@@ -13,6 +13,7 @@
  */
 
 #include "SurfaceRouter2D.hpp"
+#include "Math2D.hpp"
 #include "../transport/components/HeatFluxModules/HeatOverrides.hpp"
 #include "../hydrology/LidNode.hpp"
 #include "../hydraulics/Routing.hpp"
@@ -441,6 +442,31 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         // [2D_INITIAL_HGL] is an elevation on the vz datum (NaN = unset stays NaN).
         mesh_.tri_init_hgl.transform([f](double h) { return h * f; });
         options_.mesh_scaled_to_si = true;
+    }
+
+    // Connectivity must be checked BEFORE the topology build: buildMeshTopology
+    // indexes vx/vy/vz by every cell's vertex ids, and validateMesh (which also
+    // range-checks them) needs the areas that build computes. A deck whose
+    // [2D_TRIANGLES]/[2D_QUADS] row names a vertex [2D_VERTICES] never defined
+    // read past the vertex arrays here (found by fuzz_inp_open, 2026-11-24).
+    // The heat-preview path in openswmm_mesh_heat_impl.cpp already does this.
+    {
+        const int nv_total = mesh_.n_vertices();
+        for (int t = 0; t < mesh_.n_triangles(); ++t) {
+            const int nv = mesh_.cell_vertex_count(t);
+            if (nv != 3 && nv != 4)
+                throw std::runtime_error("2D mesh validation failed: Cell " + std::to_string(t) +
+                                         " has unsupported vertex count " + std::to_string(nv));
+            for (int k = 0; k < nv; ++k) {
+                const int v = mesh_.cell_vertex(t, k);
+                if (v < 0 || v >= nv_total)
+                    throw std::runtime_error(std::string("2D mesh validation failed: ") +
+                                             (nv == 4 ? "Quad " : "Triangle ") + std::to_string(t) +
+                                             " has out-of-range vertex index " + std::to_string(v) +
+                                             " (mesh has " + std::to_string(nv_total) +
+                                             " vertices)");
+            }
+        }
     }
 
     // Build mesh topology (neighbours, edge geometry, areas)
@@ -1180,6 +1206,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     window_outfall_accum_.assign(coupling_points_.size(), 0.0);
     outfall_exchange_.initialize(mesh_, coupling_points_, ctx);
     outfall_state_changed_ = false;
+    pinned_edits_uploaded_ = false;
 
     // Construct the time integrator: the Kokkos marcher plugin when installed
     // and eligible (OPENSWMM_2D_BACKEND policy + small-mesh gate), else the
@@ -1345,7 +1372,13 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         const std::uint64_t required = requiredSurfaceCapabilities(
             options_, mesh_.n_quads() != 0, state_.transport.active(), groundwater_requested,
             porous_heat_requested, surface_heat_requested);
-        solver_ = makeSurfaceSolver(options_, &backend_name_, mesh_.n_triangles(), required);
+        std::vector<std::string> plugin_notes;
+        solver_ = makeSurfaceSolver(options_, &backend_name_, mesh_.n_triangles(), required,
+                                    &plugin_notes);
+        // A plugin the search found but could not use was visible on stderr only;
+        // a GUI user saw the run go to the next candidate without a word.
+        for (const auto& note : plugin_notes)
+            thread_warnings_.emplace_back("2D solver: " + note + "; " + backend_name_ + " used");
         // Say which solver this run is on. Rides the advisory-warning path
         // (code 0) with the thread notices, so it reaches the .rpt and the
         // GUI's warning callback — the backend choice used to be visible on
@@ -1407,6 +1440,18 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
                     cells.push_back(mesh_.vert_stencil_idx[p]);
         }
         solver_->pinExternalSourceCells(cells);
+        // Plan S4: the cells host readers touch between windows (the sparse gather of section
+        // 6.5): every coupling point's cell or vertex stencil, the outfall cells above included.
+        std::vector<int> readers = cells;
+        for (const auto& cp : coupling_points_) {
+            if (cp.vertex_idx < 0)
+                readers.push_back(cp.cell_idx);
+            else
+                for (int p = mesh_.vert_stencil_ptr[cp.vertex_idx];
+                     p < mesh_.vert_stencil_ptr[cp.vertex_idx + 1]; ++p)
+                    readers.push_back(mesh_.vert_stencil_idx[p]);
+        }
+        solver_->registerHostCells(readers);
     }
 
     // G1: the two-zone groundwater kernel, if [2D_AQUIFER] was authored. It
@@ -1797,6 +1842,19 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
                 "/ [2D_INFILTRATION] row resolved to a method — no cell "
                 "infiltrates this run.");
         }
+        // Aquifer-owned cells need no infiltration row (they compute their own
+        // receiving capacity), but INFILTRATION NO takes their ownership away
+        // with everything else, and until 2026-11-29 an aquifer deck that said
+        // NO lost its recharge in silence.
+        if (subsurface_.active() && options_.infiltration == 0) {
+            const auto& covered = subsurface_.coverage();
+            const long n_covered = std::count(covered.begin(), covered.end(), uint8_t{1});
+            ctx.warnings.push_back(
+                "[2D_OPTIONS] INFILTRATION NO with a [2D_AQUIFER] covering " +
+                std::to_string(n_covered) +
+                " cell(s): no surface water enters the aquifer this run — rain and ponding "
+                "stay on the mesh and the aquifer receives no recharge.");
+        }
     }
 
     // S1/S2 — [2D_INITIAL_QUALITY]: seed species MASS = conc x cell volume,
@@ -2009,6 +2067,14 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         else
             backend.diagnostic = "No CLOSED_FORM cells; groundwater operators use CPU";
         subsurface_.setRechargeBackend(std::move(backend));
+        const auto& recharge = subsurface_.rechargeBackend();
+        // The label's first clause names the operator; the rest says what stays on the CPU.
+        const std::string label = recharge.capabilities.label;
+        const std::string recharge_used =
+            recharge.evaluate ? label.substr(0, label.find(';')) : std::string("CPU");
+        for (const auto& note : recharge.rejected)
+            ctx.warnings.push_back("Groundwater recharge: " + note + "; " + recharge_used +
+                                   " used");
         if (subsurface_.rechargeBackend().evaluate)
             ctx.warnings.push_back(
                 "Groundwater raw recharge: Kokkos OpenMP host operator available; water, receipts, transport, reactions and heat remain CPU-owned.");
@@ -2046,12 +2112,17 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         // at the start of a wet step.
         initializeFrozenGround(ctx);
         subsurface_.setFrozenGroundFactor(state_.frost_open.empty() ? nullptr : &state_.frost_open);
+        infil_.setAppliedMemory(options_.infil_memory != 0);
         infil_.updateRates(mesh_, state_, infil_.stepSeconds(),
                            surface::infiltrationFactors(ctx, 0.0), options_.num_threads,
                            state_.frost_open.empty() ? nullptr : &state_.frost_open);
         if (subsurface_.active())
             subsurface_.publishInfiltration(state_, infil_.stepSeconds(), 0.0);
         infil_cum_applied_.assign(static_cast<std::size_t>(mesh_.n_triangles()), 0.0);
+        const std::size_t n_memory = infil_.appliedMemory() ? infil_cum_applied_.size() : 0;
+        infil_offered_since_.assign(n_memory, 0.0);
+        infil_applied_since_.assign(n_memory, 0.0);
+        infil_span_since_ = 0.0;
     } else {
         // Left EMPTY (not zero-filled) so consumers can distinguish "no model"
         // exactly as they do for Infil2D::cumulative().
@@ -2062,6 +2133,17 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // model resolved). Coupling has no "not configured" state — a mesh with
     // no coupling points simply reports zeros, which is the true answer.
     coupling_cum_applied_.assign(static_cast<std::size_t>(mesh_.n_triangles()), 0.0);
+    // Plan S3: a backend that keeps the ledgers on the device mirrors these vectors from here on
+    // and folds the applied ledgers into them at every mass-balance read.
+    if (solver_) {
+        ISurfaceSolver::LedgerBindings ledgers;
+        ledgers.infil_cumulative = &infil_cum_applied_;
+        ledgers.infil_applied_since = &infil_applied_since_;
+        ledgers.coupling_cumulative = &coupling_cum_applied_;
+        ledgers.subcatch_recharge = &subcatch_recharge_;
+        ledgers.cell_subcatch = &cell_subcatch_;
+        solver_->bindLedgers(ledgers);
+    }
 
     subsurface_.prepareClock();
     active_ = true;
@@ -2227,6 +2309,8 @@ void SurfaceRouter2D::updateOutfallsPreRouting(SimulationContext& ctx, double dt
          joint_hydraulic_->checkpoint_step_end_ != ctx.current_time + dt))
         throw std::invalid_argument(
             "Joint outfall preparation requires its tracked hydraulic interval and an unused reservation.");
+    ensureHostCells(ISurfaceSolver::kHostVolume | ISurfaceSolver::kHostHead |
+                    ISurfaceSolver::kHostDepth);
     updateOutfallBoundaries(coupling_points_, mesh_, state_, ctx, options_, dt);
     outfall_exchange_.recordTailwater(ctx, dt);
     outfall_exchange_.prepare(mesh_, state_, options_, ctx, dt);
@@ -2254,6 +2338,7 @@ void SurfaceRouter2D::updateOutfallsPreRouting(SimulationContext& ctx, double dt
 void SurfaceRouter2D::updateTrackingPonds(SimulationContext& ctx, double dt) {
     if (pond_track_ptr_.empty() || !(dt > 0.0))
         return;
+    ensureHostCells(ISurfaceSolver::kHostHead | ISurfaceSolver::kHostDepth);
     const double tau = options_.coupling_pond_relax > 0.0 ? options_.coupling_pond_relax : 5.0 * dt;
     const double alpha = std::min(1.0, dt / tau);
     const double m2_to_ft2 = options_.len_2d_to_1d * options_.len_2d_to_1d;
@@ -2373,6 +2458,7 @@ bool SurfaceRouter2D::refreshDue(const SimulationContext& ctx, double dt) const 
  * render views may be invalidated.
  */
 void SurfaceRouter2D::refreshRenderFields() {
+    ensureHostSurface(ISurfaceSolver::kHostSurface);
     // Output may be requested more often than the 30 s statistics cadence.
     // FULL_SWE owns cell momentum; reconstructing its velocity from Riemann
     // mass fluxes would turn wetting-front transfers into spurious cell speeds.
@@ -2519,6 +2605,15 @@ void SurfaceRouter2D::advanceFrozenGround(const SimulationContext& ctx, double d
 }
 
 void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t, BatchPhase phase) {
+    // LAZY_SOURCE_LANDING REBUILD: a batch that publishes state (a report or final batch, or
+    // an advance batch that ends on a report instant or at the end of the run) must land the
+    // lazy tier at its end.
+    if (options_.lazy_source_landing != 0 && solver_) {
+        const double end_ms = 1000.0 * (sim_time_ + dt) + 0.5;
+        if (phase != BatchPhase::ADVANCE || end_ms >= ctx.next_report_ms ||
+            end_ms >= ctx.options.totalDurationMs())
+            solver_->requestLazyLanding();
+    }
     if (dt <= 0.0)
         return;
     if (peer_passive_exchange_) {
@@ -2550,6 +2645,7 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
     {
         const double window_end_ms = report_window_new_ms_ + 1000.0 * dt;
         if (window_end_ms >= ctx.next_report_ms) {
+            ensureHostSurface(ISurfaceSolver::kHostHead | ISurfaceSolver::kHostDepth);
             std::copy(state_.depth.begin(), state_.depth.end(), report_old_depth_.begin());
             std::copy(state_.head.begin(), state_.head.end(), report_old_head_.begin());
             report_window_old_ms_ = report_window_new_ms_;
@@ -2563,8 +2659,17 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
     // rates, so its snapshot must be one batch old — not one refresh window
     // old — and every other batch's two full-mesh memcpys were pure cost.
     const bool refresh_due = refreshDue(ctx, dt);
-    if (refresh_due)
-        state_.save_state();
+    if (refresh_due) {
+        // Plan S5: the span start is saved on the device when the backend holds the arrays and no
+        // runtime forcing overlay is active (the overlay resolves its rates on the host only).
+        const bool device_save =
+            solver_ && !state_.runtime_forcings.active() && solver_->saveStateOnDevice();
+        if (!device_save) {
+            ensureHostSurface(ISurfaceSolver::kHostVolume | ISurfaceSolver::kHostDepth);
+            state_.save_state();
+            ledgersChangedOnHost(ISurfaceSolver::kHostSpanStart);
+        }
+    }
 
     if (!state_.coupling_native.empty())
         state_.coupling_flux = state_.coupling_native;
@@ -2575,9 +2680,13 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
     if (outfall_state_changed_) {
         // CPU closures were updated only on the affected cells; those cells
         // are permanently pinned, so every backend's active set remains valid.
-        // A plugin backend only needs the edited volumes uploaded.
-        solver_->syncPinnedVolumes(sim_time_);
+        // A plugin backend only needs the edited volumes uploaded; since plan S4 that happens as
+        // the edit is made (advancePostRouting), so only a flag restored from a checkpoint uploads
+        // here.
+        if (!pinned_edits_uploaded_)
+            solver_->syncPinnedVolumes(sim_time_);
         outfall_state_changed_ = false;
+        pinned_edits_uploaded_ = false;
     }
     publishNodeRows(ctx);
     if (subsurface_.active())
@@ -2631,6 +2740,11 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
     for (std::size_t g = 0; !gage_changed && g < n_gages; ++g)
         gage_changed = rates[g] != rain_gage_last_[g];
     if (co_forcing_elapsed_ >= 30.0 || co_forcing_first_ || state_.forcing_dirty || gage_changed) {
+        perf::ProcessTimer rain_timer(perf::ProcessPhase::surface_rain);
+        // LAZY_SOURCE_LANDING REBUILD: the deferred span integrates the rates that held over
+        // it, so land it before this refresh rewrites them.
+        if (options_.lazy_source_landing != 0 && solver_)
+            solver_->landLazySources();
         state_.forcing_dirty = false;
         state_.forcing_step_sync = false;
         updateRainfall(ctx);
@@ -2730,6 +2844,22 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
     if (infil_.active()) {
         infil_elapsed_ += dt;
         if (infil_elapsed_ >= infil_.stepSeconds()) {
+            perf::ProcessTimer infil_timer(perf::ProcessPhase::surface_infil);
+            if (options_.lazy_source_landing != 0 && solver_)
+                solver_->landLazySources(); // the held infiltration rate is about to change
+            // INFIL_MEMORY APPLIED: commit the histories to what the surface took over the
+            // span accounted so far, then let the refresh start the next offer.
+            if (infil_.appliedMemory() && !infil_applied_since_.empty()) {
+                ensureHostLedgers(ISurfaceSolver::kLedgerMemory);
+                infil_.commitApplied(infil_applied_since_, infil_offered_since_, infil_span_since_,
+                                     surface::infiltrationFactors(ctx, t), options_.num_threads);
+                std::fill(infil_offered_since_.begin(), infil_offered_since_.end(), 0.0);
+                std::fill(infil_applied_since_.begin(), infil_applied_since_.end(), 0.0);
+                infil_span_since_ = 0.0;
+                ledgersChangedOnHost(ISurfaceSolver::kLedgerMemory);
+            }
+            ensureHostSurface(
+                ISurfaceSolver::kHostDepth); // the capacity ramps on every cell's depth
             infil_.updateRates(mesh_, state_, infil_elapsed_, surface::infiltrationFactors(ctx, t),
                                options_.num_threads,
                                state_.frost_open.empty() ? nullptr : &state_.frost_open);
@@ -2815,7 +2945,7 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
                 const double k = ctx.pollutants.k_decay[p];
                 if (k != 0.0) {
                     stage.decays[p] = 1;
-                    stage.decay_factor[p] = std::exp(-k * dt);
+                    stage.decay_factor[p] = ::openswmm::twoD::libm::exp(-k * dt);
                 }
             }
             stage.reactions =
@@ -3048,6 +3178,7 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
 
     // Boundary ledger: the marcher published the WINDOW-MEAN applied flux in
     // the boundary slots, so −flux·dt recovers the exact ∫F_applied dt.
+    ensureHostCells(ISurfaceSolver::kHostEdgeFlux); // the boundary slots only
     for (const int idx : bc_nonwall_slots_)
         boundary_.edge_bc_cum_flux[idx] += -state_.edge_flux[idx] * dt;
 
@@ -3135,15 +3266,24 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
     // state.head directly, not these derived fields.
     co_refresh_elapsed_ += dt;
     if (refresh_due) {
-        // dt, not the refresh span: old_volume was snapshotted at the top of
-        // THIS batch, and the flux/source rates the residual is measured
-        // against are this batch's end-of-step values.
-        computeCellContinuity(mesh_, state_, options_, dt);
-        if (!(options_.momentum == Momentum2D::FULL_SWE && solver_->publishMomentumVelocity()))
-            computeFaceVelocity(mesh_, state_, options_);
-        // The cumulative envelopes DO integrate over the refresh span: this
-        // sample stands for the whole window in stat_cum_volume.
-        state_.update_statistics(mesh_.tri_area, co_refresh_elapsed_, options_.num_threads);
+        // Plan S5: on the device when the backend holds the arrays and no runtime forcing overlay
+        // is active; otherwise the host path, which first pulls whatever the device holds and
+        // then hands its results back, so either side can take the next refresh.
+        const bool device_stats = solver_ && !state_.runtime_forcings.active() &&
+                                  solver_->refreshStatisticsOnDevice(dt, co_refresh_elapsed_);
+        if (!device_stats) {
+            ensureHostSurface(ISurfaceSolver::kHostSurface);
+            // dt, not the refresh span: old_volume was snapshotted at the top of
+            // THIS batch, and the flux/source rates the residual is measured
+            // against are this batch's end-of-step values.
+            computeCellContinuity(mesh_, state_, options_, dt);
+            if (!(options_.momentum == Momentum2D::FULL_SWE && solver_->publishMomentumVelocity()))
+                computeFaceVelocity(mesh_, state_, options_);
+            // The cumulative envelopes DO integrate over the refresh span: this
+            // sample stands for the whole window in stat_cum_volume.
+            state_.update_statistics(mesh_.tri_area, co_refresh_elapsed_, options_.num_threads);
+            ledgersChangedOnHost(ISurfaceSolver::kHostStats | ISurfaceSolver::kHostVelocity);
+        }
         co_refresh_elapsed_ = 0.0;
     }
 
@@ -3179,6 +3319,7 @@ void SurfaceRouter2D::computeCouplingConductances(const SimulationContext& ctx,
                                                   std::vector<std::pair<int, double>>& out) const {
     if (!active_)
         return;
+    ensureHostCells(ISurfaceSolver::kHostHead | ISurfaceSolver::kHostDepth);
     // G in SI is m³/s per metre of (2D-frame) 1D head; the 1D consumes ft³/s
     // per ft of its own head: flow_2d_to_1d converts the flow, len_1d_to_2d
     // converts per-metre → per-foot.
@@ -3588,11 +3729,24 @@ void SurfaceRouter2D::advancePostRouting(SimulationContext& ctx, double routing_
     // Consume only the accepted hydraulic exchange, against reservations
     // made before the 1D solve. This also preserves every sample in a batch.
     publishNodeRows(ctx);
+    // Plan R1.1: the exchange also edits the species masses and the runoff volume of the pinned
+    // cells; they come down with the water and go up in the same pinned pack.
+    ensureHostCells(ISurfaceSolver::kHostVolume | ISurfaceSolver::kHostHead |
+                    ISurfaceSolver::kHostDepth | ISurfaceSolver::kHostTransport);
     outfall_state_changed_ =
         outfall_exchange_.apply(mesh_, state_, options_, ctx, routing_dt, window_outfall_accum_,
                                 node_row_conc_.empty() ? nullptr : &node_row_conc_,
                                 common_stage_ ? &coupling_cum_applied_ : nullptr) ||
         outfall_state_changed_;
+    // Plan S4: the device takes the outfall edits now, not at the next window's start. Between the
+    // edit and its upload the host arrays are the truth at the pinned cells, and a whole-array pull
+    // in that gap (the report snapshot, the 30 s refresh) would write the device's pre-edit values
+    // over them, so the upload would then carry the old volumes and lose the transfer. The flag
+    // itself stays until the window start: the checkpoint reads it against the accumulators.
+    if (outfall_state_changed_) {
+        solver_->syncPinnedVolumes(sim_time_);
+        pinned_edits_uploaded_ = true;
+    }
 
     // Windowless co-advance: live in-marcher exchange, no CFL clamp on the
     // 1D, no failure/carry machinery (the marcher's CFL step is known a
@@ -3915,6 +4069,10 @@ void SurfaceRouter2D::applyAgingAndReactions(SimulationContext& ctx, double dt) 
             transport::noteNegativeClamp(ctx, "a transport cell");
         return;
     }
+    // The host runs the stage: the aging and the reactions below read every cell's volume and
+    // masses (plan R1.1a: pulled here, below the return above, so a device-run stage costs no
+    // copy; plan R1.1: the masses too, and the writes below are announced).
+    ensureHostSurface(ISurfaceSolver::kHostVolume | ISurfaceSolver::kHostMass);
 
     // A1a on the surface: d(age)/dt = 1, exactly — the age row is an
     // age-VOLUME, so += dt·V advances the mean age of every cell's water by
@@ -3925,6 +4083,7 @@ void SurfaceRouter2D::applyAgingAndReactions(SimulationContext& ctx, double dt) 
         const auto ar = static_cast<std::size_t>(tr.age_row);
         for (std::size_t c = 0; c < nt; ++c)
             tr.cell_mass[ar * nt + c] += dt * state_.volume[c];
+        ledgersChangedOnHost(ISurfaceSolver::kHostMass); // the host rewrote the age row
     }
     if (!ageLocalBedPorewater(state_.heat, dt))
         throw std::runtime_error("Local bed porewater age overflow.");
@@ -3968,6 +4127,7 @@ void SurfaceRouter2D::applyAgingAndReactions(SimulationContext& ctx, double dt) 
         for (std::size_t s = 0; s < n_react; ++s) // age/temp rows do not react
             tr.cell_mass[s * nt + c] = react_phi_[s * nt + c] * v;
     }
+    ledgersChangedOnHost(ISurfaceSolver::kHostMass); // the host rewrote the reacting rows
 }
 
 /**
@@ -4066,6 +4226,17 @@ double SurfaceRouter2D::surfaceReactionLoss(int row) const noexcept {
     return 0;
 }
 
+void SurfaceRouter2D::surfaceRestoredFromHotstart(SimulationContext& ctx) {
+    if (!active_ || !solver_)
+        return;
+    solver_->resyncFromVolumes(sim_time_);
+    ledgersChangedOnHost(ISurfaceSolver::kLedgerAll | ISurfaceSolver::kHostTransport |
+                         ISurfaceSolver::kHostEdgeFlux);
+    ctx.mass_balance_2d.init_storage = totalVolume();
+    ctx.mass_balance_2d.final_storage = ctx.mass_balance_2d.init_storage;
+    render_dirty_ = true;
+}
+
 /**
  * @brief Sum canonical surface water volume over all prepared mesh cells.
  * @return Surface storage m3, in ascending cell order; no depth*area reconstruction or finite
@@ -4074,6 +4245,7 @@ double SurfaceRouter2D::surfaceReactionLoss(int row) const noexcept {
  * physics, allocation or clock change; active flag is not checked.
  */
 double SurfaceRouter2D::totalVolume() const {
+    ensureHostSurface(ISurfaceSolver::kHostVolume);
     // Volume is the integrated state — sum it directly (for a partly-wet cell
     // V ≠ h̄·A_total, so the old depth×area form would be wrong under VFR).
     double vol = 0.0;
@@ -4313,6 +4485,7 @@ void SurfaceRouter2D::resolveBoundaryValues(SimulationContext& ctx, double t) {
     const int ne = boundary_.size();
     if (ne == 0)
         return;
+    ensureHostCells(ISurfaceSolver::kHostHead | ISurfaceSolver::kHostDepth);
 
     // Compact the non-WALL slots once. A WALL slot resolves to nothing and is
     // ledgered as nothing, but both passes used to switch over all 3*n_tri
@@ -4419,6 +4592,7 @@ void SurfaceRouter2D::resolveBoundaryValues(SimulationContext& ctx, double t) {
  * not safe to retry as a fresh batch.
  */
 void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
+    perf::ProcessTimer process_timer(perf::ProcessPhase::surface_massbal);
     auto& mb = ctx.mass_balance_2d;
     int nt = mesh_.n_triangles();
 
@@ -4433,62 +4607,115 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
     double snow_rain_total = 0;
     const bool route_aq = do_infil && cell_subcatch_.size() == static_cast<std::size_t>(nt) &&
                           !subcatch_recharge_.empty();
-    for (int i = 0; i < nt; ++i) {
-        const auto ui = static_cast<std::size_t>(i);
-        const double area = mesh_.tri_area[ui];
-        const double weather_area = common_stage_ ? common_stage_->meshWeatherArea(i) : area;
-        const double rain_rate =
-            common_stage_ ? std::max(0.0, state_.runtime_forcings.rate(1, i, state_.rainfall[ui]))
-                          : state_.rainfall[ui];
-        if (split_snow) {
-            rain_cum_[ui] += rain_rate * weather_area * dt;
-            snow_rain_total +=
-                state_.snow.owns(i) ? state_.snow.ledgers()[ui].liquid : rain_cum_[ui];
-        } else if (!state_.rk2_rain_pending.empty()) {
-            const double accepted = state_.rk2_rain_pending[ui];
-            rain_vol += accepted / dt;
-            rain_cum_[ui] += accepted;
-            state_.rk2_rain_pending[ui] = 0;
-        } else {
-            rain_vol += (state_.snow.owns(i) ? state_.liquidRainfall(i) : rain_rate) * weather_area;
-            rain_cum_[ui] += rain_rate * weather_area * dt;
-        }
-        if (do_infil) {
-            // APPLIED depth (m) the marcher actually removed since the last
-            // read — not a re-derivation at the accepted end-of-step depth.
-            // Consumed and zeroed here, so this must run exactly once per
-            // routing step.
-            // A cell that applied nothing adds only zeros below: skip its writes.
-            const double applied = state_.infil_applied[ui];
-            if (applied != 0.0) {
-                state_.infil_applied[ui] = 0.0;
-                infil_vol += applied * area;
-                if (track_cum)
-                    infil_cum_applied_[ui] += applied;
-                // U3: the SUBCATCH_AQUIFER share is booked to its subcatchment
-                // here, from the same applied depth, so the recharge and the
-                // 2D ledger can never disagree.
-                if (route_aq && cell_subcatch_[ui] >= 0) {
-                    const auto us = static_cast<std::size_t>(cell_subcatch_[ui]);
-                    if (us < subcatch_recharge_.size()) {
-                        subcatch_recharge_[us] += applied * area;
+    const bool track_coupling = coupling_cum_applied_.size() == static_cast<std::size_t>(nt);
+    const bool track_memory =
+        do_infil && infil_applied_since_.size() == static_cast<std::size_t>(nt);
+    if (track_memory)
+        infil_span_since_ += dt;
+    // Track 3D (2026-11-27): the cells are visited in fixed blocks. Each cell writes only its
+    // own rows, so the blocks run in parallel; the four domain totals are formed as block
+    // partials summed in cell order, then added in block order, so the result does not depend
+    // on the thread count (it differs from the old single running sum in the last bits). The
+    // SUBCATCH_AQUIFER share scatters to subcatchments and keeps the blocks on one thread.
+    constexpr int kMassBalanceBlock = ISurfaceSolver::kLedgerBlock;
+    const int nblocks = (nt + kMassBalanceBlock - 1) / kMassBalanceBlock;
+    mb_block_partials_.assign(static_cast<std::size_t>(nblocks) * 4, 0.0);
+    double* partials = mb_block_partials_.data();
+    // Plan S3: a backend that keeps the applied ledgers on the device folds them there and hands
+    // back the infiltration and storage partials of each block; the pass below then forms only
+    // the terms that read host arrays (rain, snow, the offered infiltration of the memory).
+    ISurfaceSolver::LedgerFold device_fold_request;
+    device_fold_request.block_partials = partials;
+    device_fold_request.nblocks = nblocks;
+    device_fold_request.infiltration = do_infil;
+    const bool device_fold = solver_ && solver_->foldLedgers(device_fold_request);
+    if (!device_fold)
+        ensureHostSurface(ISurfaceSolver::kHostVolume); // the storage term reads every cell
+    const int mb_threads = route_aq ? 1 : std::max(1, std::min(options_.num_threads, nblocks));
+#if defined(SWMM_USE_OPENMP)
+#pragma omp parallel for schedule(static) num_threads(mb_threads) if (mb_threads > 1)
+#endif
+    for (int b = 0; b < nblocks; ++b) {
+        double rain_b = 0.0, infil_b = 0.0, storage_b = 0.0, snow_b = 0.0;
+        const int i_end = std::min(nt, (b + 1) * kMassBalanceBlock);
+        for (int i = b * kMassBalanceBlock; i < i_end; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            const double area = mesh_.tri_area[ui];
+            const double weather_area = common_stage_ ? common_stage_->meshWeatherArea(i) : area;
+            const double rain_rate =
+                common_stage_
+                    ? std::max(0.0, state_.runtime_forcings.rate(1, i, state_.rainfall[ui]))
+                    : state_.rainfall[ui];
+            if (split_snow) {
+                rain_cum_[ui] += rain_rate * weather_area * dt;
+                snow_b += state_.snow.owns(i) ? state_.snow.ledgers()[ui].liquid : rain_cum_[ui];
+            } else if (!state_.rk2_rain_pending.empty()) {
+                const double accepted = state_.rk2_rain_pending[ui];
+                rain_b += accepted / dt;
+                rain_cum_[ui] += accepted;
+                state_.rk2_rain_pending[ui] = 0;
+            } else {
+                rain_b +=
+                    (state_.snow.owns(i) ? state_.liquidRainfall(i) : rain_rate) * weather_area;
+                rain_cum_[ui] += rain_rate * weather_area * dt;
+            }
+            // The offered infiltration of the memory reads host arrays only, so it stays here
+            // whichever side folds the applied ledgers.
+            if (do_infil && track_memory)
+                infil_offered_since_[ui] += state_.infil_rate[ui] * dt;
+            if (device_fold)
+                continue; // the backend consumed the applied ledgers and summed the storage
+            if (do_infil) {
+                // APPLIED depth (m) the marcher actually removed since the last
+                // read — not a re-derivation at the accepted end-of-step depth.
+                // Consumed and zeroed here, so this must run exactly once per
+                // routing step.
+                // A cell that applied nothing adds only zeros below: skip its writes.
+                const double applied = state_.infil_applied[ui];
+                if (track_memory)
+                    infil_applied_since_[ui] += applied;
+                if (applied != 0.0) {
+                    state_.infil_applied[ui] = 0.0;
+                    infil_b += applied * area;
+                    if (track_cum)
+                        infil_cum_applied_[ui] += applied;
+                    // U3: the SUBCATCH_AQUIFER share is booked to its subcatchment
+                    // here, from the same applied depth, so the recharge and the
+                    // 2D ledger can never disagree.
+                    if (route_aq && cell_subcatch_[ui] >= 0) {
+                        const auto us = static_cast<std::size_t>(cell_subcatch_[ui]);
+                        if (us < subcatch_recharge_.size()) {
+                            subcatch_recharge_[us] += applied * area;
+                        }
                     }
                 }
             }
+            // C1: signed per-cell coupling volume (m³), drained on the SAME
+            // once-per-routing-step pass as infil_applied so the two series share
+            // a cadence and can be compared. Positive = the cell received from
+            // the node; negative = the node abstracted from the cell. Kept
+            // per-cell and signed because the domain totals are two unsigned
+            // accumulators that cancel a flip-flopping point to nothing.
+            if (track_coupling) {
+                // Managed returns have their own aquifer ledger, not a 1D spill.
+                if (!common_stage_)
+                    coupling_cum_applied_[ui] += state_.coupling_applied[ui];
+                state_.coupling_applied[ui] = 0.0;
+            }
+            storage_b += state_.volume[ui];
         }
-        // C1: signed per-cell coupling volume (m³), drained on the SAME
-        // once-per-routing-step pass as infil_applied so the two series share
-        // a cadence and can be compared. Positive = the cell received from
-        // the node; negative = the node abstracted from the cell. Kept
-        // per-cell and signed because the domain totals are two unsigned
-        // accumulators that cancel a flip-flopping point to nothing.
-        if (coupling_cum_applied_.size() == static_cast<std::size_t>(nt)) {
-            // Managed returns have their own aquifer ledger, not a 1D spill.
-            if (!common_stage_)
-                coupling_cum_applied_[ui] += state_.coupling_applied[ui];
-            state_.coupling_applied[ui] = 0.0;
+        partials[4 * b] = rain_b;
+        if (!device_fold) {
+            partials[4 * b + 1] = infil_b;
+            partials[4 * b + 2] = storage_b;
         }
-        storage += state_.volume[ui];
+        partials[4 * b + 3] = snow_b;
+    }
+    for (int b = 0; b < nblocks; ++b) {
+        rain_vol += partials[4 * b];
+        infil_vol += partials[4 * b + 1];
+        storage += partials[4 * b + 2];
+        snow_rain_total += partials[4 * b + 3];
     }
 
     // Rainfall inflow (m³): rainfall is m/s after forcings are applied.

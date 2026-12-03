@@ -286,7 +286,8 @@ void prepareQuality(SimulationContext& ctx, double dt) {
                     water[to] += v;
             }
         }
-        state.quality_outlet_conc.assign(ctx.n_links() * np,
+        state.quality_outlet_conc.assign(static_cast<std::size_t>(ctx.n_links()) *
+                                             static_cast<std::size_t>(np),
                                          std::numeric_limits<double>::quiet_NaN());
         for (const auto& port : state.quality_ports)
             if (port.volume < 0) {

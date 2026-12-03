@@ -89,14 +89,30 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: ${{ env.VCPKG_ROOT }}
         run: |
-          .\bootstrap-vcpkg${{ matrix.shell_ext }}
+          # The tool download can fail transiently (HTTP 618 from GitHub release
+          # assets, 2026-12-01): retry the bootstrap.
+          $PSNativeCommandUseErrorActionPreference = $false
+          foreach ($attempt in 1..3) {
+            .\bootstrap-vcpkg${{ matrix.shell_ext }}
+            if ($LASTEXITCODE -eq 0 -and (Test-Path vcpkg.exe)) { break }
+            if ($attempt -eq 3) { exit 1 }
+            Write-Host "attempt $attempt of 3 failed: bootstrap-vcpkg"
+            Start-Sleep -Seconds 20
+          }
           .\vcpkg.exe integrate install
 
       - name: Bootstrap vcpkg (Unix)
         if: runner.os != 'Windows'
         working-directory: ${{ env.VCPKG_ROOT }}
         run: |
-          ./bootstrap-vcpkg${{ matrix.shell_ext }}
+          # The tool download can fail transiently (HTTP 618 from GitHub release
+          # assets, 2026-12-01): retry the bootstrap.
+          for attempt in 1 2 3; do
+            ./bootstrap-vcpkg${{ matrix.shell_ext }} && [ -f vcpkg ] && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "attempt $attempt of 3 failed: bootstrap-vcpkg" >&2
+            sleep 20
+          done
           chmod +x vcpkg
 
       - name: Export GitHub Actions cache variables

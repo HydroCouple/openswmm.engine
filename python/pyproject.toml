@@ -315,7 +315,7 @@ if [ -d /tmp/vcpkg-downloads ]; then
   rm -rf /host/vcpkg/downloads
   mv /tmp/vcpkg-downloads /host/vcpkg/downloads
 fi
-/host/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+retry /host/vcpkg/bootstrap-vcpkg.sh -disableMetrics
 # Features are listed explicitly rather than taken from default-features, so
 # this wheel's dependency set is stated here and does not silently follow a
 # future edit of vcpkg.json. Keep in step with VCPKG_MANIFEST_FEATURES in

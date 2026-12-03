@@ -665,6 +665,8 @@ public:
      * @param[in] accepted_end Negative selects time+dt, otherwise exact completed end s for
      * reviewed source/LID cells using their own previous completion. Must advance every selected
      * owner.
+     * @param[in] origin Which marcher path requested the firing (direct tier, macro step, tail or
+     * RK2 stage); recorded in the clock telemetry only, never consulted by the physics.
      * @throws std::runtime_error Richards-owned beds lack enabled joint LID receipt acceptance,
      * or a cell/forcing/thermal preflight rejects later work.
      * @note Invokes fireGwCellList and increments tier telemetry only after success. Earlier
@@ -2087,7 +2089,7 @@ private:
     std::vector<uint8_t> covered_;
     /// Derived scratch owner; reconstructed from bed_gathered_ on checkpoint restore.
     int bed_gathered_cell_ = -1;
-    bool et_boundary_ = false, et_caprise_ = false;
+    bool et_boundary_ = false;
     std::vector<int> reaction_rows_;
 
     // Nonphysical, pointer-free work storage. Snapshots do not copy its capacity;

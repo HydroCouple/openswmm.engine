@@ -1701,6 +1701,16 @@ TEST(HotStartInspection, LegacyFileReadsAsUseHotstartLoadsIt) {
     other.allocate_objects();
     EXPECT_EQ(HotStartManager::read_legacy(path, other), nullptr);
     EXPECT_NE(HotStartManager::last_io_error().find("another model"), std::string::npos);
+    // So is a file written in other flow units (the fixture's are CFS), by both
+    // readers, as legacy refuses it with ERROR 333 (#219).
+    auto metric = make_legacy_routing_context();
+    metric.options.flow_units = openswmm::FlowUnits::CMS;
+    EXPECT_EQ(HotStartManager::read_legacy(path, metric), nullptr);
+    EXPECT_NE(HotStartManager::last_io_error().find("CFS flow units; the model uses CMS"),
+              std::string::npos)
+        << HotStartManager::last_io_error();
+    EXPECT_EQ(HotStartManager::apply_legacy_routing(path, metric, nullptr, &runoff), 3);
+    EXPECT_EQ(HotStartManager::last_io_error(), "flow units mismatch, file CFS vs model CMS");
     // A native file is not a legacy file.
     openswmm::SWMMEngine native;
     openInitialized(native, "legacy_native", inspectionDeck("0", "0", "0"));

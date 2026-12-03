@@ -1246,6 +1246,16 @@ struct SimulationContext {
     std::vector<std::uint8_t> coupled_node;
 
     /**
+     * @brief Per-node flag: 1 if the node is the capture (sewer) node of a street inlet, else 0.
+     * @details Populated by inlet::InletSolver::init from the inlet usages (legacy
+     *          `Node[].inlet == CAPTURE`); empty when the model has no inlets. A capture node
+     *          under dynamic wave or finite-volume routing neither surcharges nor floods: its
+     *          water returns to the street through the inlet as backflow once its head exceeds
+     *          the street's (issue #32, EPA SWMM inlet_improvement dae725b1).
+     */
+    std::vector<std::uint8_t> inlet_capture_node;
+
+    /**
      * @brief Above-rim pond of each 2D-coupled junction under dynamic wave
      *        (2D_OPTIONS COUPLING_POND_MODE / COUPLING_RIM_BAND).
      * @details Set by SurfaceRouter2D::initialize; EMPTY reproduces the legacy
@@ -1368,6 +1378,39 @@ struct SimulationContext {
         /// rates. The ledger above remains the exact cross-domain authority.
         std::array<double, 11> routing_report{};
 
+        /// Number of time-integrated routing quality terms in `qual_routing_report`.
+        static constexpr std::size_t kQualReportTerms = 9;
+        /// The nine time-integrated routing quality terms of each pollutant (dry weather, wet
+        /// weather, groundwater, RDII, external inflow, outflow, flooding, seepage, reacted;
+        /// pollutant-major) for the printed Quality Routing Continuity block, integrated as
+        /// `routing_report` is: FV accepted-window totals, otherwise legacy half steps. The
+        /// qual_routing_* ledger remains exact.
+        std::vector<double> qual_routing_report;
+        /// The ledger values `qual_routing_report` was last brought up to (same layout).
+        std::vector<double> qual_routing_report_ledger;
+        /// The previous routing step's rates of the same terms (same layout): legacy
+        /// StepQualTotals as the next step's first massbal_updateRoutingTotals(dt/2) read them.
+        std::vector<double> qual_routing_report_rates;
+
+        /// The ledger vectors of the `qual_routing_report` terms, in its order.
+        std::array<const std::vector<double>*, kQualReportTerms> qualReportLedger() const {
+            return {&qual_routing_dw_in, &qual_routing_wet,   &qual_routing_gw_in,
+                    &qual_routing_ii_in, &qual_routing_ex_in, &qual_routing_outflow,
+                    &qual_routing_flood, &qual_routing_seep,  &qual_routing_reacted};
+        }
+
+        /// Printed value of quality report term `k` for pollutant `p`: the integrated copy plus
+        /// any ledger change since it was last brought up to date (the ledger value when the
+        /// copy is not sized).
+        double qualReportTerm(std::size_t p, std::size_t k) const {
+            const std::vector<double>& v = *qualReportLedger()[k];
+            const double now = p < v.size() ? v[p] : 0.0;
+            const std::size_t i = p * kQualReportTerms + k;
+            if (i >= qual_routing_report.size() || i >= qual_routing_report_ledger.size())
+                return now;
+            return qual_routing_report[i] + (now - qual_routing_report_ledger[i]);
+        }
+
         // User-forced volumes (diagnostic — subset of routing_external)
         double routing_forcing_inflow = 0.0; ///< Cumulative user-forced lateral inflow (ft3)
 
@@ -1477,6 +1520,9 @@ struct SimulationContext {
             qual_routing_evap.assign(np, 0.0);
             qual_routing_final_dry.assign(np, 0.0);
             routing_forcing_qual_inflow.assign(np, 0.0);
+            qual_routing_report.assign(np * kQualReportTerms, 0.0);
+            qual_routing_report_ledger.assign(np * kQualReportTerms, 0.0);
+            qual_routing_report_rates.assign(np * kQualReportTerms, 0.0);
         }
 
         /**
@@ -1510,6 +1556,9 @@ struct SimulationContext {
             auto qrseep = std::move(qual_routing_seep);
             auto qrevap = std::move(qual_routing_evap);
             auto qrfd = std::move(qual_routing_final_dry);
+            auto qrrp = std::move(qual_routing_report);
+            auto qrrl = std::move(qual_routing_report_ledger);
+            auto qrrr = std::move(qual_routing_report_rates);
             auto qrfqi = std::move(routing_forcing_qual_inflow);
             *this = MassBalance{};
             qual_init_buildup = std::move(qi);
@@ -1534,6 +1583,9 @@ struct SimulationContext {
             qual_routing_seep = std::move(qrseep);
             qual_routing_evap = std::move(qrevap);
             qual_routing_final_dry = std::move(qrfd);
+            qual_routing_report = std::move(qrrp);
+            qual_routing_report_ledger = std::move(qrrl);
+            qual_routing_report_rates = std::move(qrrr);
             routing_forcing_qual_inflow = std::move(qrfqi);
             // Zero out the quality vectors (except init_buildup which is
             // computed once during initQuality and must survive reset)
@@ -1547,9 +1599,11 @@ struct SimulationContext {
                             &qual_routing_ii_in,     &qual_routing_dw_in,
                             &qual_routing_gw_in,     &qual_routing_ex_in,
                             &qual_routing_seep,      &qual_routing_evap,
-                            &qual_routing_final_dry, &routing_forcing_qual_inflow}) {
+                            &qual_routing_final_dry, &routing_forcing_qual_inflow,
+                            &qual_routing_report,    &qual_routing_report_ledger}) {
                 std::fill(v->begin(), v->end(), 0.0);
             }
+            std::fill(qual_routing_report_rates.begin(), qual_routing_report_rates.end(), 0.0);
         }
 
         /// Runoff continuity error (fraction).
@@ -1797,6 +1851,15 @@ struct SimulationContext {
     MaxStats max_non_converged[MAX_STATS] = {};
     /// Top-5 nodes with highest continuity errors.
     MaxStats max_mass_bal_errs[MAX_STATS] = {};
+
+    /// The ranked accuracy lists the report prints (#41): every element whose statistic exceeds
+    /// the magnitude SWMM 5's slots started at (1 for time-step criticality and flow turns, 0 for
+    /// nonconvergence), largest first and earlier elements first on a tie (SWMM 5's insertion
+    /// order), cut to options.rpt_stats_count (0 = ALL). The first five equal the fixed arrays
+    /// above, which the checkpoint keeps. Filled by finalize_max_stats(); not checkpointed.
+    std::vector<MaxStats> courant_crit_list;
+    std::vector<MaxStats> flow_turns_list;
+    std::vector<MaxStats> non_converged_list;
 
     struct RoutingStepStats {
         double min_step = 1.0e30; ///< Minimum routing time step used (sec)
@@ -2234,39 +2297,90 @@ struct SimulationContext {
             max_flow_turns[k] = MaxStats{1, -1, -1.0};
             max_non_converged[k] = MaxStats{0, -1, 0.0};
         }
+        courant_crit_list.clear();
+        flow_turns_list.clear();
+        non_converged_list.clear();
 
         // Flow instability over the steps after the report start.
-        const long rpt_steps = routing_stats.report_steps;
-        if (rpt_steps > 2) {
-            double z = 100.0 / (2.0 / 3.0 * static_cast<double>(rpt_steps - 2));
+        if (routing_stats.report_steps > 2) {
             for (int j = 0; j < n_links(); ++j) {
-                double x =
-                    static_cast<double>(links.stat_flow_turns[static_cast<std::size_t>(j)]) * z;
+                const double x = flow_instability_index(j);
                 updateMaxStats(max_flow_turns, 1, j, x);
+                addRanked(flow_turns_list, 1, j, x, 1.0);
             }
         }
+        finishRanked(flow_turns_list);
 
         // The rest are over all routed (non-steady) steps.
         const long step_count = routing_stats.n_steps;
         const bool dw = options.routing_model == RoutingModel::DYNWAVE;
         if (dw) {
-            for (int j = 0; j < n_nodes(); ++j)
-                updateMaxStats(max_non_converged, 0, j,
-                               static_cast<double>(
-                                   nodes.stat_non_converged_count[static_cast<std::size_t>(j)]) /
-                                   static_cast<double>(step_count));
+            for (int j = 0; j < n_nodes(); ++j) {
+                const double x = static_cast<double>(
+                                     nodes.stat_non_converged_count[static_cast<std::size_t>(j)]) /
+                                 static_cast<double>(step_count);
+                updateMaxStats(max_non_converged, 0, j, x);
+                addRanked(non_converged_list, 0, j, x, 0.0);
+            }
         }
+        finishRanked(non_converged_list);
         if (!dw || options.variable_step == 0.0 || step_count == 0)
             return;
-        const double inv_steps = 1.0 / static_cast<double>(step_count);
         for (int j = 0; j < n_nodes(); ++j) {
-            double x = nodes.stat_time_courant_critical[static_cast<std::size_t>(j)] * inv_steps;
-            updateMaxStats(max_courant_crit, 0, j, 100.0 * x);
+            const double x = courant_critical_percent(0, j);
+            updateMaxStats(max_courant_crit, 0, j, x);
+            addRanked(courant_crit_list, 0, j, x, 1.0);
         }
         for (int j = 0; j < n_links(); ++j) {
-            double x = links.stat_time_courant_critical[static_cast<std::size_t>(j)] * inv_steps;
-            updateMaxStats(max_courant_crit, 1, j, 100.0 * x);
+            const double x = courant_critical_percent(1, j);
+            updateMaxStats(max_courant_crit, 1, j, x);
+            addRanked(courant_crit_list, 1, j, x, 1.0);
         }
+        finishRanked(courant_crit_list);
+    }
+
+    /// Percent of the routed steps at which node (obj_type 0) or link (1) @p idx was Courant
+    /// time-step critical; 0 without a variable dynamic-wave step (#41; legacy
+    /// stats_getCourantCritPercent). The Time-Step Critical Elements list ranks this value.
+    double courant_critical_percent(int obj_type, int idx) const {
+        const long step_count = routing_stats.n_steps;
+        if (options.routing_model != RoutingModel::DYNWAVE || options.variable_step == 0.0 ||
+            step_count == 0)
+            return 0.0;
+        const double inv_steps = 1.0 / static_cast<double>(step_count);
+        const auto u = static_cast<std::size_t>(idx);
+        const double t = obj_type == 0 ? nodes.stat_time_courant_critical[u]
+                                       : links.stat_time_courant_critical[u];
+        return 100.0 * (t * inv_steps);
+    }
+
+    /// Flow instability index of link @p j over the steps after the report start; 0 over fewer
+    /// than three report steps (#41; legacy stats_getFlowInstability). The Highest Flow
+    /// Instability Indexes list ranks this value.
+    double flow_instability_index(int j) const {
+        const long rpt_steps = routing_stats.report_steps;
+        if (rpt_steps <= 2)
+            return 0.0;
+        const double z = 100.0 / (2.0 / 3.0 * static_cast<double>(rpt_steps - 2));
+        return static_cast<double>(links.stat_flow_turns[static_cast<std::size_t>(j)]) * z;
+    }
+
+    /// Append a ranked-list candidate when its magnitude exceeds @p floor (a NaN never does).
+    static void addRanked(std::vector<MaxStats>& list, int obj_type, int idx, double value,
+                          double floor) {
+        if (std::fabs(value) > floor)
+            list.push_back(MaxStats{obj_type, idx, value});
+    }
+
+    /// Rank a list as SWMM 5's insertion did (largest magnitude first, earlier first on a tie)
+    /// and cut it to options.rpt_stats_count (0 = ALL).
+    void finishRanked(std::vector<MaxStats>& list) const {
+        std::stable_sort(list.begin(), list.end(), [](const MaxStats& a, const MaxStats& b) {
+            return std::fabs(a.value) > std::fabs(b.value);
+        });
+        if (options.rpt_stats_count > 0 &&
+            list.size() > static_cast<std::size_t>(options.rpt_stats_count))
+            list.resize(static_cast<std::size_t>(options.rpt_stats_count));
     }
 
     /**

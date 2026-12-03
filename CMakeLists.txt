@@ -116,21 +116,31 @@ option(OPENSWMM_BUILD_UNIT_TESTS  "Build unit tests only" OFF)
 option(OPENSWMM_BUILD_GPU_TESTS "Build Kokkos parity tests against the current engine (requires unit tests and GPU plugin)" OFF)
 option(OPENSWMM_BUILD_REGRESSION_TESTS "Build regression tests only" OFF)
 option(OPENSWMM_BUILD_BENCHMARKS  "Build Google Benchmark performance tests" OFF)
+option(OPENSWMM_BUILD_FUZZERS     "Build fuzz targets for untrusted inputs (tests/fuzz; libFuzzer when available)" OFF)
 option(OPENSWMM_BUILD_FV_BASELINE "Build the native implicit-FV feasibility baseline driver" OFF)
+option(OPENSWMM_DEV_TRACE        "Honor the developer trace environment variables (SWMM_TRACE_*, SWMM_TPA_BUDGET, OPENSWMM_FV_*_TRACE) that write trace files; leave OFF for released builds" OFF)
 option(OPENSWMM_INSTALL           "Install openswmm libraries" ON)
 option(OPENSWMM_BUILD_PYTHON      "Build Python bindings" OFF)
 option(OPENSWMM_WITH_GEOPACKAGE   "Build GeoPackage I/O library (requires sqlite3)" ON)
 option(OPENSWMM_WITH_HDF5         "Build HDF5 model I/O (requires hdf5)" ON)
 option(OPENSWMM_BUILD_2D          "Build optional 2D surface routing module (explicit local-inertial marcher; HDF5 output)" ON)
 option(OPENSWMM_2D_HDF5_OUTPUT    "With OPENSWMM_BUILD_2D: build the 2D HDF5 results writer ([2D_OPTIONS] OUTPUT_FILE; requires hdf5). OFF builds the 2D module without HDF5 (e.g. WebAssembly); OUTPUT_FILE is then ignored with a warning and 2D results are read through the swmm_2d_* API" ON)
+option(OPENSWMM_PORTABLE_2D_MATH  "With OPENSWMM_BUILD_2D: the 2D subsurface (soil laws, sigma and closed-form columns, layer transport decay), the 2D surface quality, the mesh and porous heat and the surface decay call the portable exp/expm1/log/log1p/pow of math/PortableMath.hpp, which give the same bits on every platform, instead of the system libm; the surface marcher's cbrt and hypot and the Coriolis term's sin and cos are portable in every build (math/PortableMathKernels.hpp). ON is the default since 2026-11-29 and is meant to make a 2D-only model one result on every platform: Aquifer2D.TwoDimensionalOnlyRunIsOneResultOnEveryPlatform pins its final state on arm64 macOS and every CI platform must reproduce it. A model coupled to the 1D network inherits the system libm through the 1D side, which keeps legacy parity; the reported cell slope and aspect (atan2) are the system's. OFF keeps the system libm for the five functions, which is faster where it uses the hardware fused multiply-add that portability forbids: the portable log, log1p and pow cost 1.5-1.9x per call and a one-thread sigma aquifer deck 1.2-1.5x on an M1 Max (2026-11-28). The two differ in the last bit only" ON)
 option(OPENSWMM_BUILD_GPU_PLUGIN  "Build the GPU/Kokkos surface-solver plugin (standalone, dlopen()ed at runtime — never linked into the core). ON by default: a from-source build gets the Kokkos-OpenMP plugin and runtime `auto` uses it (the `gpu` vcpkg feature is in default-features, supplying Kokkos). The portable base build/wheel turns this OFF explicitly and excludes the `gpu` feature (VCPKG_MANIFEST_NO_DEFAULT_FEATURES) to stay Kokkos-free; pip users get OpenMP via the separate `openswmm-gpu-omp` companion wheel. Backend selected via OPENSWMM_GPU_BACKEND (default omp)." ON)
+
+# Developer trace files are written wherever an environment variable points, so only builds that
+# ask for them honor those variables (core/FileIO.hpp io::trace_env).
+if(OPENSWMM_DEV_TRACE)
+    add_compile_definitions(OPENSWMM_DEV_TRACE)
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
     set(_openswmm_metal_default OFF)
     if(OPENSWMM_BUILD_2D AND OPENSWMM_BUILD_GPU_PLUGIN AND
        (NOT DEFINED OPENSWMM_GPU_BACKEND OR OPENSWMM_GPU_BACKEND STREQUAL "omp") AND
        (CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR
         (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")))
-        find_program(OPENSWMM_ACPP_EXECUTABLE NAMES acpp)
+        find_program(OPENSWMM_ACPP_EXECUTABLE NAMES acpp
+            HINTS "${CMAKE_CURRENT_LIST_DIR}/toolchains/metal/install/bin")
         if(OPENSWMM_ACPP_EXECUTABLE)
             get_filename_component(_openswmm_acpp_bin "${OPENSWMM_ACPP_EXECUTABLE}" REALPATH)
             get_filename_component(_openswmm_acpp_bin "${_openswmm_acpp_bin}" DIRECTORY)
@@ -498,6 +508,10 @@ add_subdirectory(src)
 # sees the imported runtime targets created during the engine configure.
 if(OPENSWMM_BUILD_UNIT_TESTS OR OPENSWMM_BUILD_REGRESSION_TESTS)
     add_subdirectory(tests)
+endif()
+
+if(OPENSWMM_BUILD_FUZZERS)
+    add_subdirectory(tests/fuzz)
 endif()
 
 if(OPENSWMM_BUILD_BENCHMARKS)

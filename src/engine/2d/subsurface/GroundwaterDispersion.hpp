@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+
+#include "../../math/PortableMathKernels.hpp"
 namespace openswmm::twoD::dispersion {
 // Inverse-distance least squares; the rank-one limit retains only the
 // resolved direction instead of inventing an unobserved transverse slope.
@@ -79,7 +81,7 @@ struct Tensor {
  */
 inline Tensor tensor(double vx, double vy, double longitudinal, double transverse,
                      double molecular) {
-    const double speed = std::hypot(vx, vy), base = molecular + transverse * speed;
+    const double speed = ::openswmm::pmath::hypot(vx, vy), base = molecular + transverse * speed;
     if (!(speed > 0))
         return {molecular, 0, molecular};
     const double anisotropy = (longitudinal - transverse) / speed;

@@ -29,6 +29,7 @@
 #include "../../core/FileIO.hpp" // issue #7: UTF-8 paths on Windows
 
 #include <algorithm>
+#include <limits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -171,6 +172,14 @@ IView devCopy(const char* name, const std::vector<int>& v) {
     return d;
 }
 
+// On a host-resident execution space (OpenMP, Serial) the "device" views live in host
+// memory, and Kokkos::deep_copy still runs a parallel kernel and a fence for what is a
+// memcpy: ~0.25 ms per 27k-double array on a loaded machine, and the publish does about
+// twenty of them per routing step (Bellinge 6 h: 7.4 s of copies, 3.8 s of fills, against
+// 3.0 s of face fluxes). Copy and fill directly there; a real device space keeps deep_copy.
+constexpr bool kHostResident =
+    Kokkos::SpaceAccessibility<Kokkos::HostSpace, ExecSpace::memory_space>::accessible;
+
 /**
  * @brief Refresh an existing device view from a host vector (no realloc).
  *
@@ -179,12 +188,53 @@ IView devCopy(const char* name, const std::vector<int>& v) {
  * @param[in] v Borrowed host values, stable through synchronous deep_copy; not retained.
  * @note Replaces device contents, without allocation of the destination or shape validation
  * here. Requires initialized Kokkos and serialized view access; Kokkos failure propagates/aborts
- * per runtime.
+ * per runtime. On a host-resident space this is a memcpy.
  */
 void devRefresh(const DView& d, const std::vector<double>& v) {
+    if constexpr (kHostResident) {
+        if (!v.empty())
+            std::memcpy(d.data(), v.data(), v.size() * sizeof(double));
+        kperf::count_direct(kperf::Direct::ToDevice, v.size() * sizeof(double), d);
+        return;
+    }
     Kokkos::View<const double*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>> h(
         v.data(), v.size());
     Kokkos::deep_copy(d, h);
+}
+
+/// devRefresh for an int view (boundary types), the same direct path on a host-resident space.
+void devRefresh(const IView& d, const std::vector<int>& v) {
+    if constexpr (kHostResident) {
+        if (!v.empty())
+            std::memcpy(d.data(), v.data(), v.size() * sizeof(int));
+        kperf::count_direct(kperf::Direct::ToDevice, v.size() * sizeof(int), d);
+        return;
+    }
+    Kokkos::View<const int*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>> h(
+        v.data(), v.size());
+    Kokkos::deep_copy(d, h);
+}
+
+/**
+ * @brief Upload a host forcing array only when it changed since its last upload (plan S1).
+ *
+ * @param[in] d The device view the array mirrors.
+ * @param[in] v The host array as the router holds it now.
+ * @param[in,out] shadow The copy uploaded last; replaced when v differs.
+ * @note The router rewrites rain and evaporation on a 30 s cadence, infiltration on INFIL_STEP
+ * and the coupling forcing every window, so most windows change two or three of the four arrays
+ * not at all. The compare is bitwise (an unchanged array costs one memcmp and crosses nothing;
+ * -0.0 against 0.0 re-uploads), so the device holds the same bits either way. Compared against a
+ * host-side epoch, the shadow cannot miss a writer; its cost per unchanged array is one read of
+ * the array, the same as the copy it replaces on a host-resident space.
+ */
+void devRefreshIfChanged(const DView& d, const std::vector<double>& v,
+                         std::vector<double>& shadow) {
+    if (shadow.size() == v.size() &&
+        (v.empty() || std::memcmp(shadow.data(), v.data(), v.size() * sizeof(double)) == 0))
+        return;
+    shadow = v;
+    devRefresh(d, v);
 }
 
 /**
@@ -195,12 +245,75 @@ void devRefresh(const DView& d, const std::vector<double>& v) {
  * @param[in] d Readable execution-space double view, not modified.
  * @note Copies synchronously through an unmanaged HostSpace view; never resizes v or retains its
  * address. Caller serializes device/host owner access. Kokkos failure propagates/aborts per
- * runtime.
+ * runtime. On a host-resident space this is a memcpy; the caller's fence has already completed
+ * the kernels that wrote d.
  */
 void hostRefresh(std::vector<double>& v, const DView& d) {
+    if constexpr (kHostResident) {
+        if (!v.empty())
+            std::memcpy(v.data(), d.data(), v.size() * sizeof(double));
+        kperf::count_direct(kperf::Direct::ToHost, v.size() * sizeof(double), d);
+        return;
+    }
     Kokkos::View<double*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>> h(v.data(),
                                                                                         v.size());
     Kokkos::deep_copy(h, d);
+}
+
+/**
+ * @brief Zero an execution-space double view.
+ * @param[in] d Writable view; on a host-resident space a plain fill, otherwise deep_copy(d, 0).
+ */
+void zeroFill(const DView& d) {
+    if constexpr (kHostResident) {
+        std::fill_n(d.data(), d.extent(0), 0.0);
+        kperf::count_direct(kperf::Direct::Fill, d.extent(0) * sizeof(double), d);
+    } else {
+        Kokkos::deep_copy(d, 0.0);
+    }
+}
+
+/**
+ * @brief Upload a window packet (plan S7): the pinned host buffer into its device buffer.
+ * @note Asynchronous on the solver's execution space instance on a device backend, so the unpack
+ * kernel queued after it waits for the bytes and the host does not; a memcpy on a host-resident
+ * space. The host buffer is rewritten at the next window only, long after the copy completed.
+ */
+void packetToDevice(const DView& d, const PinnedView& h) {
+    if (d.extent(0) == 0)
+        return;
+    if constexpr (kHostResident) {
+        std::memcpy(d.data(), h.data(), d.extent(0) * sizeof(double));
+        kperf::count_direct(kperf::Direct::ToDevice, d.extent(0) * sizeof(double), d);
+    } else {
+        Kokkos::deep_copy(ExecSpace(), d, h);
+    }
+}
+
+/// Download a window packet: the device buffer into its pinned host buffer, complete on return.
+void packetToHost(const PinnedView& h, const DView& d) {
+    if (d.extent(0) == 0)
+        return;
+    if constexpr (kHostResident) {
+        std::memcpy(h.data(), d.data(), d.extent(0) * sizeof(double));
+        kperf::count_direct(kperf::Direct::ToHost, d.extent(0) * sizeof(double), d);
+    } else {
+        Kokkos::deep_copy(h, d); // fences before and after: the packed bytes are on the host
+    }
+}
+
+/**
+ * @brief FULL_SWE finite-range test of one cell state: the face kernel's pressure and kinetic
+ * fluxes must be finite for it (the serial marcher's scan, ExplicitInertialSolver).
+ * @note Evaluated by every kernel that writes a cell, which records the cell in d_ctrl_(0);
+ * pollControl() raises the error once per macro cycle. A failure is therefore reported at most
+ * one cycle after the firing that would have refused it, and names the lowest cell found out of
+ * range by then (plan D3).
+ */
+KOKKOS_INLINE_FUNCTION bool sweOutOfRange(double h, double eta, double qx, double qy, double dry) {
+    return !(h >= 0) || !Kokkos::isfinite(eta) || !Kokkos::isfinite(qx) || !Kokkos::isfinite(qy) ||
+           !Kokkos::isfinite(.5 * swe::kGravity * h * h) ||
+           (h > dry && !Kokkos::isfinite((qx / h) * qx + (qy / h) * qy));
 }
 
 // ---------------------------------------------------------------------------
@@ -272,6 +385,81 @@ KOKKOS_INLINE_FUNCTION double devWetRamp(double d, double dry_depth) {
 
 } // anonymous namespace
 
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+namespace {
+namespace mw = openswmm::twoD::metal;
+
+template <class V> std::vector<double> hostValues(const V& v) {
+    const auto h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), v);
+    std::vector<double> out(h.extent(0));
+    for (std::size_t k = 0; k < out.size(); ++k)
+        out[k] = static_cast<double>(h(k));
+    return out;
+}
+
+/// One surface window message (FaceProtocol.hpp): the arrays first, then the header and the op's
+/// scalars in front of them.
+class WindowMessage {
+    std::vector<char> arrays_;
+    std::uint32_t n_ = 0;
+
+public:
+    // Each array is sized once and its elements converted straight into place: inserting them
+    // four bytes at a time cost about 1 ms of each Bellinge window (P3.6, P3.10).
+    template <class T> void array(std::string_view name, const std::vector<T>& values) {
+        const std::uint32_t id = mw::window_array(name);
+        const mw::ElementType type = mw::kWindowArrays[id].type;
+        const mw::ArrayHeader h{id, type, values.size()};
+        static_assert(sizeof(float) == 4 && sizeof(std::int32_t) == 4);
+        const std::size_t at = arrays_.size();
+        arrays_.resize(at + sizeof h + 4 * values.size());
+        char* p = arrays_.data() + at;
+        std::memcpy(p, &h, sizeof h);
+        p += sizeof h;
+        if (type == mw::ElementType::f32)
+            for (const T x : values) {
+                const float f = static_cast<float>(x);
+                std::memcpy(p, &f, sizeof f);
+                p += sizeof f;
+            }
+        else
+            for (const T x : values) {
+                const std::int32_t i = static_cast<std::int32_t>(x);
+                std::memcpy(p, &i, sizeof i);
+                p += sizeof i;
+            }
+        ++n_;
+    }
+    std::vector<char> finish(mw::WindowOp op, const void* scalars, std::size_t bytes) const {
+        const mw::WindowHeader h{op, mw::kSurfaceWindowVersion, n_, mw::WindowStatus::ok};
+        std::vector<char> out(sizeof h + bytes + arrays_.size());
+        std::memcpy(out.data(), &h, sizeof h);
+        std::memcpy(out.data() + sizeof h, scalars, bytes);
+        if (!arrays_.empty())
+            std::memcpy(out.data() + sizeof h + bytes, arrays_.data(), arrays_.size());
+        return out;
+    }
+};
+
+void writeFile(const std::string& path, const void* data, std::size_t bytes) {
+    std::FILE* f = openswmm::io::fopen_utf8(path, "wb");
+    if (!f || std::fwrite(data, 1, bytes, f) != bytes || std::fclose(f) != 0)
+        throw std::runtime_error("OPENSWMM_2D_WINDOW_DUMP: cannot write " + path);
+}
+
+std::string dumpName(const std::string& dir, long index, const char* ext) {
+    char name[32];
+    std::snprintf(name, sizeof name, "/w%05ld.%s", index, ext);
+    return dir + name;
+}
+
+/// The datum of point k: the mean bed of its cell (zero for a point that never fires).
+double pointDatum(const CouplingPoint& cp, const MeshData& m) {
+    return cp.cell_idx >= 0 ? m.tri_cz[static_cast<std::size_t>(cp.cell_idx)] : 0.0;
+}
+} // namespace
+#endif
+
 // ===========================================================================
 // initialize
 // ===========================================================================
@@ -289,6 +477,8 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
             ~kKokkosSurfaceCapabilities)
         throw std::invalid_argument("Kokkos marcher does not implement: " +
                                     surfaceCapabilityNames(lacking));
+    if (initialized_)
+        ensureHost(kHostAll); // a second initialize: the device's arrays go to the host first
     mesh_ = &mesh;
     state_ = &state;
     opts_ = &opts;
@@ -508,7 +698,8 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
                             len2 > 0
                                 ? std::clamp(((px - g[0]) * dx + (py - g[1]) * dy) / len2, 0.0, 1.0)
                                 : 0.0;
-                        best = std::min(best, std::hypot(px - g[0] - t * dx, py - g[1] - t * dy));
+                        best = std::min(
+                            best, ::openswmm::pmath::hypot(px - g[0] - t * dx, py - g[1] - t * dy));
                     }
                     wall_distance[c] = best;
                 }
@@ -521,6 +712,20 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     front_rebuild_ = (opts.front_rebuild < 0) ? swe_ : (opts.front_rebuild != 0);
     front_breach_ = false;
     d_frontier_ = IView("frontier", front_rebuild_ ? nt : 0);
+    d_ctrl_ = DView("ctrl", 3);
+    {
+        Kokkos::View<double*, Kokkos::HostSpace> ctrl0("ctrl_init", 3);
+        ctrl0(0) = nt;     // no cell out of range
+        ctrl0(1) = 0.0;    // no breach
+        ctrl0(2) = 1.0e30; // no CFL candidate yet (plan S6)
+        Kokkos::deep_copy(d_ctrl_, ctrl0);
+    }
+    dt_candidate_pending_ = false;
+    d_edge_scratch_ =
+        IView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("edge_scratch")), ne);
+    d_front_pack_ = IView();
+    d_front_fix_ = IView();
+    front_tier_host_.assign(static_cast<std::size_t>(nt), -1);
     d_fmxL_ = DView("fmxL", swe_ ? ne : 0);
     d_fmxR_ = DView("fmxR", swe_ ? ne : 0);
     d_fmyL_ = DView("fmyL", swe_ ? ne : 0);
@@ -579,6 +784,42 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     d_coup_ = DView("coup", nt);
     d_evap_ = DView("evap", nt);
     d_infil_ = DView("infil", nt);
+    rain_shadow_.clear(); // fresh views: the first pushForcings uploads every array
+    evap_shadow_.clear();
+    coup_shadow_.clear();
+    infil_shadow_.clear();
+    pin_cells_host_.clear();
+    d_pin_cells_ = IView();
+    // Plan S3: the ledger mirrors follow the bound vectors lazily (syncLedgerMirrors); whatever the
+    // state arrays hold at initialize is pending for the first fold, as the host's drain saw it.
+    d_infil_cum_ = DView();
+    d_infil_since_ = DView();
+    d_coupling_cum_ = DView();
+    d_subcatch_recharge_ = DView();
+    d_subcatch_ptr_ = IView();
+    d_subcatch_cells_ = IView();
+    d_fold_out_ = DView();
+    d_pin_coupling_ = DView();
+    d_infil_host_ = DView("infil_host", nt);
+    d_coupling_host_ = DView("coupling_host", nt);
+    host_applied_dirty_ = true;
+    cum_host_stale_ = memory_host_stale_ = subcatch_host_stale_ = false;
+    // Plan S4: the host arrays are the source at initialize, so they are current; the reader
+    // cell list is rebuilt once the router has registered its cells and the pins are known.
+    // Plan R1.1: the transport rows too, so a pull before the first advance cannot overwrite a host
+    // write made since (the [2D_INITIAL_QUALITY] seeding goes up with mass_host_dirty_).
+    host_valid_ = kHostSurface | kHostTransport;
+    host_list_valid_ = 0;
+    host_cells_dirty_ = true;
+    d_host_cells_ = IView();
+    d_gather_ = DView();
+    poison_stale_ = std::getenv("OPENSWMM_2D_POISON_STALE") != nullptr;
+    fail_reader_at_ = 0;
+    if (const char* n = std::getenv("OPENSWMM_2D_FAIL_READER"))
+        fail_reader_at_ = std::atoi(n); // test hook: the n-th cell read of this solver throws
+    reader_calls_ = 0;
+    reader_error_.clear();
+    mass_host_dirty_ = runoff_host_dirty_ = true; // the first advance uploads the host's rows
     d_evap_applied_ = DView("evap_applied", nt);
     evap_applied_host_.assign(static_cast<std::size_t>(nt), 0.0);
     d_infil_applied_ = DView("infil_applied", nt);
@@ -641,11 +882,7 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     d_bc_requested_ = DView("bc_requested", nbc);
     d_bc_last_flow_ = DView("bc_last_flow", nbc);
     d_bc_last_dt_ = DView("bc_last_dt", nbc);
-    bc_requested_host_.assign(nbc, 0.0);
-    bc_last_flow_host_.assign(nbc, 0.0);
-    bc_last_dt_host_.assign(nbc, 0.0);
-    bc_in_host_.assign(nbc, 0.0);
-    bc_out_host_.assign(nbc, 0.0);
+    d_bc_conv_ = DView("bc_conv", swe_ ? nbc : 0); // FULL_SWE: the slots' conveyance, per window
     state.boundary_receipt_slots = bc_slot_host_;
     state.boundary_in_applied.assign(nbc, 0.0);
     state.boundary_out_applied.assign(nbc, 0.0);
@@ -937,16 +1174,54 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     if (const char* p = std::getenv("OPENSWMM_2D_MARCHER_TELEMETRY"))
         telemetry_path_ = p;
 #ifdef OPENSWMM_ENABLE_METAL_FACES
+    window_dump_count_ = 0;
+    if (const char* p = std::getenv("OPENSWMM_2D_WINDOW_DUMP"))
+        window_dump_dir_ = p;
+#endif
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    // A model inside the window path's scope runs the whole advance on the worker, any other
+    // face offload. OPENSWMM_2D_METAL_WINDOW=1 requires the window (the worker's init refuses,
+    // naming them, the settings outside its scope: FaceProtocol.hpp windowOutOfScope); =0 keeps
+    // face offload.
+    bool use_window = false;
     if (metal_requested_) {
-        if (diffusive_ || second_order_ || opts.advection || species_)
-            throw std::invalid_argument(
-                "Metal face flow requires first-order water-only flow without advection");
+        const char* window = std::getenv("OPENSWMM_2D_METAL_WINDOW");
+        if (window && std::strcmp(window, "1") == 0) {
+            use_window = true;
+        } else if (!window || std::strcmp(window, "0") != 0) {
+            mw::WindowInit scope{};
+            fillWindowScope(scope);
+            use_window =
+                mw::windowOutOfScope(scope.momentum, scope.order, scope.tiers, scope.features)
+                    .empty();
+        }
+    }
+    if (use_window) {
+        metal_window_ = std::make_unique<metal::WindowClient>();
+        metal_window_->request(packWindowInit());
+        window_static_stale_ = false;
+    } else if (metal_requested_) {
+        if (diffusive_ || second_order_ || opts.advection || species_) {
+            std::string uses;
+            for (const auto& [on, what] :
+                 {std::pair{diffusive_, "MOMENTUM_EQUATION DIFFUSIVE_WAVE"},
+                  std::pair{second_order_, "RECONSTRUCTION_ORDER 2"},
+                  std::pair{opts.advection, "ADVECTION YES"},
+                  std::pair{species_, "pollutant transport rows"}})
+                if (on)
+                    uses += (uses.empty() ? "" : ", ") + std::string(what);
+            throw std::invalid_argument("Metal face flow requires first-order water-only flow "
+                                        "without advection; this model uses " +
+                                        uses);
+        }
         if (swe_)
             metal_swe_ = std::make_unique<metal::SurfaceClient>();
         else
             metal_faces_ = std::make_unique<metal::FaceClient>();
     }
 #endif
+    buildStatisticsArrays(mesh, state); // plan S5: the refresh arrays and the per-slot geometry
+    sizeWindowPackets();                // plan S7: the request and result packets
     initialized_ = true;
 }
 
@@ -1140,6 +1415,7 @@ void ExplicitKokkosSurfaceSolver::syncAndRebuild(double t) {
             }
         }
         auto frontier = d_frontier_;
+        auto ctrl = d_ctrl_;
         Kokkos::parallel_for(
             "frontier", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
                 int f = 0;
@@ -1149,6 +1425,8 @@ void ExplicitKokkosSurfaceSolver::syncAndRebuild(double t) {
                         f = active(j) ? 0 : 1;
                     }
                 frontier(i) = f;
+                if (i == 0)
+                    ctrl(1) = 0.0; // the breach flag starts over with the new outer ring
             });
         front_breach_ = false;
     }
@@ -1231,30 +1509,9 @@ void ExplicitKokkosSurfaceSolver::syncAndRebuild(double t) {
         // only once per macro cycle. Pull each dry active cell down to the
         // finest tier among its active neighbors. The serial marcher does this
         // as a Gauss-Seidel sweep over the edges, whose result depends on the
-        // edge order, so it runs on the host in that same order.
-        auto tier_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), tier);
-        auto active_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), active);
-        auto depth_h = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), depth);
-        const double dry_depth = opts_->dry_depth;
-        for (int ring = 0; ring < kFrontHaloRings; ++ring) {
-            bool changed = false;
-            for (int e = 0; e < ne; ++e) {
-                const int a = edges_.cL[e], b = edges_.cR[e];
-                if (!active_h(a) || !active_h(b))
-                    continue;
-                if (depth_h(a) <= dry_depth && tier_h(a) > tier_h(b)) {
-                    tier_h(a) = tier_h(b);
-                    changed = true;
-                }
-                if (depth_h(b) <= dry_depth && tier_h(b) > tier_h(a)) {
-                    tier_h(b) = tier_h(a);
-                    changed = true;
-                }
-            }
-            if (!changed)
-                break;
-        }
-        Kokkos::deep_copy(tier, tier_h);
+        // edge order, so it runs on the host in that same order: since plan S6
+        // over the compact list of the edges that can act (frontPullDown).
+        frontPullDown();
     }
 
     // Face tiers (min of incident, both-active) + stale-momentum zero.
@@ -1276,51 +1533,198 @@ void ExplicitKokkosSurfaceSolver::syncAndRebuild(double t) {
     }
 
     // Compact per-tier lists (ascending order == serial push_back order).
-    auto cells_c = d_cells_compact_;
-    auto edges_c = d_edges_compact_;
-    int cell_base = 0, edge_base = 0;
-    n_active_ = 0;
-    for (int k = 0; k < K; ++k) {
-        tier_off_[k] = cell_base;
-        int count = 0;
-        Kokkos::parallel_scan(
-            "compact_cells", Kokkos::RangePolicy<ExecSpace>(0, nt),
-            KOKKOS_LAMBDA(int i, int& upd, bool fin) {
-                const int f = (active(i) && tier(i) == k) ? 1 : 0;
-                if (fin && f)
-                    cells_c(cell_base + upd) = i;
-                upd += f;
-            },
-            count);
-        cell_base += count;
-        tier_occupancy_[static_cast<std::size_t>(k)] += count;
-        n_active_ += count;
-
-        ftier_off_[k] = edge_base;
-        int fcount = 0;
-        Kokkos::parallel_scan(
-            "compact_edges", Kokkos::RangePolicy<ExecSpace>(0, ne),
-            KOKKOS_LAMBDA(int e, int& upd, bool fin) {
-                const int f = (ftier(e) == k) ? 1 : 0;
-                if (fin && f)
-                    edges_c(edge_base + upd) = e;
-                upd += f;
-            },
-            fcount);
-        edge_base += fcount;
-    }
-    tier_off_[K] = cell_base;
-    ftier_off_[K] = edge_base;
+    compactByTier(); // plan S6: one keyed scan per list instead of one plain scan per tier
 
     telemetry_.emplace_back(t, n_active_);
 }
 
+namespace {
+/// Per-tier running counts of a keyed compaction scan (plan S6); nine slots cover K <= 8 tiers.
+struct TierCounts {
+    int c[9];
+    KOKKOS_INLINE_FUNCTION TierCounts() {
+        for (int k = 0; k < 9; ++k)
+            c[k] = 0;
+    }
+    KOKKOS_INLINE_FUNCTION TierCounts& operator+=(const TierCounts& o) {
+        for (int k = 0; k < 9; ++k)
+            c[k] += o.c[k];
+        return *this;
+    }
+};
+
+/// One scan over cells or faces: each kept item learns its position within its tier (ascending
+/// index, as the per-tier scans listed them) and the scan's total counts every tier.
+struct KeyedCompaction {
+    using value_type = TierCounts;
+    IView key, keep, pos;
+    int sentinel;
+    KOKKOS_INLINE_FUNCTION void operator()(int i, value_type& upd, bool final_pass) const {
+        if (keep.extent(0) != 0 && !keep(i))
+            return;
+        const int k = key(i);
+        if (k < 0 || k >= sentinel)
+            return;
+        if (final_pass)
+            pos(i) = upd.c[k];
+        upd.c[k] += 1;
+    }
+    KOKKOS_INLINE_FUNCTION void join(value_type& dst, const value_type& src) const { dst += src; }
+    KOKKOS_INLINE_FUNCTION void init(value_type& v) const {
+        for (int k = 0; k < 9; ++k)
+            v.c[k] = 0;
+    }
+};
+} // namespace
+
+void ExplicitKokkosSurfaceSolver::compactByTier() {
+    const int nt = mesh_->n_triangles();
+    const int ne = edges_.ne;
+    const int K = K_;
+    auto active = d_active_, tier = d_tier_, ftier = d_face_tier_;
+    auto cells_c = d_cells_compact_, edges_c = d_edges_compact_;
+    auto cell_pos = d_scratch_, edge_pos = d_edge_scratch_;
+    // Cells: active ones keyed by tier.
+    TierCounts cells;
+    Kokkos::parallel_scan("compact_cells_keyed", Kokkos::RangePolicy<ExecSpace>(0, nt),
+                          KeyedCompaction{tier, active, cell_pos, K}, cells);
+    Kokkos::Array<int, 9> off{};
+    off[0] = 0;
+    for (int k = 0; k < K; ++k) {
+        tier_off_[k] = off[k];
+        off[k + 1] = off[k] + cells.c[k];
+        tier_occupancy_[static_cast<std::size_t>(k)] += cells.c[k];
+    }
+    tier_off_[K] = off[K];
+    n_active_ = off[K];
+    Kokkos::parallel_for(
+        "compact_cells_place", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
+            if (active(i))
+                cells_c(off[tier(i)] + cell_pos(i)) = i;
+        });
+    // Faces: keyed by face tier, the sentinel K excluded.
+    TierCounts faces;
+    Kokkos::parallel_scan("compact_edges_keyed", Kokkos::RangePolicy<ExecSpace>(0, ne),
+                          KeyedCompaction{ftier, IView(), edge_pos, K}, faces);
+    Kokkos::Array<int, 9> foff{};
+    foff[0] = 0;
+    for (int k = 0; k < K; ++k) {
+        ftier_off_[k] = foff[k];
+        foff[k + 1] = foff[k] + faces.c[k];
+    }
+    ftier_off_[K] = foff[K];
+    Kokkos::parallel_for(
+        "compact_edges_place", Kokkos::RangePolicy<ExecSpace>(0, ne), KOKKOS_LAMBDA(int e) {
+            const int k = ftier(e);
+            if (k < K)
+                edges_c(foff[k] + edge_pos(e)) = e;
+        });
+}
+
+void ExplicitKokkosSurfaceSolver::frontPullDown() {
+    // The host pass walked every edge in ascending order, lowering a dry cell's tier to its
+    // neighbor's where both are active, for up to kFrontHaloRings passes. Activity and dryness
+    // do not change during the pass, so only edges with both cells active and one of them dry
+    // can ever act: the same pass over that compact list, in the same order, lowers the same
+    // tiers. Six ints per candidate cross instead of three cell-sized arrays.
+    const int ne = edges_.ne;
+    const double dry_depth = opts_->dry_depth;
+    auto active = d_active_, tier = d_tier_;
+    auto depth = d_depth_;
+    auto cL = d_cL_, cR = d_cR_;
+    auto list = d_edge_scratch_;
+    int count = 0;
+    Kokkos::parallel_scan(
+        "front_candidates", Kokkos::RangePolicy<ExecSpace>(0, ne),
+        KOKKOS_LAMBDA(int e, int& upd, bool fin) {
+            const int a = cL(e), b = cR(e);
+            const int f =
+                (active(a) && active(b) && (depth(a) <= dry_depth || depth(b) <= dry_depth)) ? 1
+                                                                                             : 0;
+            if (fin && f)
+                list(upd) = e;
+            upd += f;
+        },
+        count);
+    if (count == 0)
+        return;
+    const std::size_t words = 6 * static_cast<std::size_t>(count);
+    if (d_front_pack_.extent(0) < words)
+        d_front_pack_ = IView(
+            Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("front_pack")), words);
+    auto pack = d_front_pack_;
+    Kokkos::parallel_for(
+        "front_pack", Kokkos::RangePolicy<ExecSpace>(0, count), KOKKOS_LAMBDA(int k) {
+            const int e = list(k), a = cL(e), b = cR(e);
+            pack(6 * k) = a;
+            pack(6 * k + 1) = b;
+            pack(6 * k + 2) = depth(a) <= dry_depth ? 1 : 0;
+            pack(6 * k + 3) = depth(b) <= dry_depth ? 1 : 0;
+            pack(6 * k + 4) = tier(a);
+            pack(6 * k + 5) = tier(b);
+        });
+    Kokkos::fence();
+    auto pack_h = Kokkos::create_mirror_view_and_copy(
+        Kokkos::HostSpace(), Kokkos::subview(d_front_pack_, std::make_pair(std::size_t(0), words)));
+    std::vector<int>& tier_of = front_tier_host_; // -1 outside the candidate cells
+    for (int k = 0; k < count; ++k) {
+        tier_of[static_cast<std::size_t>(pack_h(6 * k))] = pack_h(6 * k + 4);
+        tier_of[static_cast<std::size_t>(pack_h(6 * k + 1))] = pack_h(6 * k + 5);
+    }
+    for (int ring = 0; ring < kFrontHaloRings; ++ring) {
+        bool changed = false;
+        for (int k = 0; k < count; ++k) {
+            const std::size_t a = static_cast<std::size_t>(pack_h(6 * k));
+            const std::size_t b = static_cast<std::size_t>(pack_h(6 * k + 1));
+            if (pack_h(6 * k + 2) && tier_of[a] > tier_of[b]) {
+                tier_of[a] = tier_of[b];
+                changed = true;
+            }
+            if (pack_h(6 * k + 3) && tier_of[b] > tier_of[a]) {
+                tier_of[b] = tier_of[a];
+                changed = true;
+            }
+        }
+        if (!changed)
+            break;
+    }
+    front_fix_host_.clear();
+    for (int k = 0; k < count; ++k)
+        for (int side = 0; side < 2; ++side) {
+            const std::size_t c = static_cast<std::size_t>(pack_h(6 * k + side));
+            if (tier_of[c] >= 0 && tier_of[c] != pack_h(6 * k + 4 + side)) {
+                front_fix_host_.push_back(static_cast<int>(c));
+                front_fix_host_.push_back(tier_of[c]);
+                tier_of[c] = -1; // written once; the sentinel also clears the entry
+            }
+        }
+    for (int k = 0; k < count; ++k) {
+        tier_of[static_cast<std::size_t>(pack_h(6 * k))] = -1;
+        tier_of[static_cast<std::size_t>(pack_h(6 * k + 1))] = -1;
+    }
+    if (front_fix_host_.empty())
+        return;
+    d_front_fix_ = devCopy("front_fix", front_fix_host_);
+    auto fix = d_front_fix_;
+    Kokkos::parallel_for(
+        "front_fix",
+        Kokkos::RangePolicy<ExecSpace>(0, static_cast<int>(front_fix_host_.size() / 2)),
+        KOKKOS_LAMBDA(int k) { tier(fix(2 * k)) = fix(2 * k + 1); });
+}
+
 void ExplicitKokkosSurfaceSolver::refreshDt0() {
+    launchDtCandidate();
+    pollControl();
+}
+
+void ExplicitKokkosSurfaceSolver::launchDtCandidate() {
     // Tighten-only dt0_ refresh between rebuilds (== serial marcher): depths
     // evolve for up to kRebuildEveryCycles macro cycles on a frozen dt0_, so
     // the realized CFL could exceed the configured bound. Tightening is safe
     // (every tier still satisfies dt_cell ≥ 2^k·dt0); growth waits for the
-    // syncAndRebuild tier reassignment.
+    // syncAndRebuild tier reassignment. Plan S6: the minimum is reduced into
+    // the control packet and applied by pollControl, so the cycle's one
+    // readback carries it.
     const int nt = mesh_->n_triangles();
     if (n_active_ == 0)
         return;
@@ -1335,7 +1739,9 @@ void ExplicitKokkosSurfaceSolver::refreshDt0() {
     const bool perot = have_perot_, diffusive = diffusive_, swe = swe_;
     const double alpha = opts_->cfl_number, dry = opts_->dry_depth;
     const double fr_max = opts_->froude_max, dh_eps = opts_->flux_dh_eps;
-    double fresh = 1.0e30;
+    // The minimum lands in the control packet on the device; pollControl reads it with the
+    // range check and the breach flag in one readback, then applies it to dt0_.
+    auto candidate = Kokkos::subview(d_ctrl_, 2);
     Kokkos::parallel_reduce(
         "cfl_refresh", Kokkos::RangePolicy<ExecSpace>(0, nt),
         KOKKOS_LAMBDA(int i, double& mn) {
@@ -1362,9 +1768,32 @@ void ExplicitKokkosSurfaceSolver::refreshDt0() {
             if (dt < mn)
                 mn = dt;
         },
-        Kokkos::Min<double>(fresh));
-    if (fresh < dt0_)
-        dt0_ = fresh;
+        Kokkos::Min<double, MemSpace>(candidate));
+    dt_candidate_pending_ = true;
+}
+
+void ExplicitKokkosSurfaceSolver::pollControl() {
+    double ctrl[3];
+    if constexpr (kHostResident) {
+        Kokkos::fence();
+        ctrl[0] = d_ctrl_(0);
+        ctrl[1] = d_ctrl_(1);
+        ctrl[2] = d_ctrl_(2);
+    } else {
+        Kokkos::View<double*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>> h(ctrl,
+                                                                                            3);
+        Kokkos::deep_copy(h, d_ctrl_);
+    }
+    if (ctrl[0] < mesh_->n_triangles())
+        throw std::runtime_error("FULL_SWE pressure or momentum exceeds finite range at cell " +
+                                 std::to_string(static_cast<int>(ctrl[0])));
+    if (ctrl[1] != 0.0)
+        front_breach_ = true;
+    if (dt_candidate_pending_) {
+        if (ctrl[2] < dt0_) // refreshDt0's `if (fresh < dt0_) dt0_ = fresh`
+            dt0_ = ctrl[2];
+        dt_candidate_pending_ = false;
+    }
 }
 
 void ExplicitKokkosSurfaceSolver::collapseToGlobalDt() {
@@ -1429,6 +1858,11 @@ void ExplicitKokkosSurfaceSolver::refreshConveyance() {
     if (!edges_.refreshConveyance(*mesh_))
         return;
     devRefresh(d_conveyance_, edges_.conveyance);
+    if (d_slot_conv_.extent(0) == mesh_->edge_conveyance.size())
+        devRefresh(d_slot_conv_, mesh_->edge_conveyance); // the velocity least squares (plan S5)
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    window_static_stale_ = true;
+#endif
     auto conv = d_conveyance_, q = d_q_;
     Kokkos::parallel_for(
         "close_faces", Kokkos::RangePolicy<ExecSpace>(0, edges_.ne), KOKKOS_LAMBDA(int e) {
@@ -1684,30 +2118,12 @@ void ExplicitKokkosSurfaceSolver::fireFacesDiffusive(int lo, int hi, double dt_f
 // The arithmetic and its order follow ExplicitInertialSolver::fireFacesSwe.
 void ExplicitKokkosSurfaceSolver::fireFacesSwe(int lo, int hi, double dt_f, bool global_step) {
     const int nt = mesh_->n_triangles();
-    auto active = d_active_;
     auto head = d_head_, depth = d_depth_, vol = d_volume_;
     auto qcx = d_qcx_, qcy = d_qcy_;
     const double dry = opts_->dry_depth;
-    // A finite water proposal can still exceed the pressure/kinetic-flux range
-    // of double precision. Refuse it before booking any face. The lowest
-    // offending active cell is reported, as the serial marcher's scan does.
-    int bad = nt;
-    Kokkos::parallel_reduce(
-        "swe_range", Kokkos::RangePolicy<ExecSpace>(0, nt),
-        KOKKOS_LAMBDA(int i, int& first) {
-            if (!active(i))
-                return;
-            const double h = depth(i), qx = qcx(i), qy = qcy(i);
-            if (!(h >= 0) || !Kokkos::isfinite(head(i)) || !Kokkos::isfinite(qx) ||
-                !Kokkos::isfinite(qy) || !Kokkos::isfinite(.5 * swe::kGravity * h * h) ||
-                (h > dry && !Kokkos::isfinite((qx / h) * qx + (qy / h) * qy)))
-                if (i < first)
-                    first = i;
-        },
-        Kokkos::Min<int>(bad));
-    if (bad < nt)
-        throw std::runtime_error("FULL_SWE pressure or momentum exceeds finite range at cell " +
-                                 std::to_string(bad));
+    // The finite-range check of this state (sweOutOfRange) is written by the kernels that
+    // produced it and read once per macro cycle by pollControl(), not reduced over every cell
+    // before each firing.
 
     if (second_order_)
         computeLimitedGradientsSwe();
@@ -1889,6 +2305,8 @@ void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe() {
     auto arm_x = d_arm_x_, arm_y = d_arm_y_;
     auto cvv = d_cell_v_, nvv = d_nv_;
     auto gex = d_gex_, gey = d_gey_, gux = d_gux_, guy = d_guy_, gvx = d_gvx_, gvy = d_gvy_;
+    auto wall_ptr = d_wall_ptr_, wall_slot = d_wall_slot_;
+    auto slot_mx = d_slot_mx_, slot_my = d_slot_my_;
     Kokkos::parallel_for(
         "swe_gradients", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
             if (!active(i))
@@ -1947,6 +2365,17 @@ void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe() {
                     continue;
                 for (int m = 0; m < 4; ++m) {
                     const double wf = wi[m] + gx[m] * arm_x(p) + gy[m] * arm_y(p);
+                    const double lim = swe::bjLimiter(wi[m], wf, lo[m], hiw[m]);
+                    phi[m] = (lim < phi[m]) ? lim : phi[m];
+                }
+            }
+            // Wall faces: the reflecting wall flux reads the reconstructed state at their
+            // midpoints, so they take the same bound (#228; == serial).
+            for (int w = wall_ptr(i); w < wall_ptr(i + 1); ++w) {
+                const int slot = wall_slot(w);
+                const double ax = slot_mx(slot) - cx(i), ay = slot_my(slot) - cy(i);
+                for (int m = 0; m < 4; ++m) {
+                    const double wf = wi[m] + gx[m] * ax + gy[m] * ay;
                     const double lim = swe::bjLimiter(wi[m], wf, lo[m], hiw[m]);
                     phi[m] = (lim < phi[m]) ? lim : phi[m];
                 }
@@ -2136,6 +2565,10 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
     const int lo = global_step ? 0 : tier_off_[k];
     const int hi = global_step ? tier_off_[K_] : tier_off_[k + 1];
     auto list = d_cells_compact_;
+    auto ctrl = d_ctrl_;
+    auto frontier = d_frontier_;
+    const bool front = front_rebuild_;
+    const double h_on = h_on_front_;
     auto vol = d_volume_, head = d_head_, depth = d_depth_;
     auto faccL = d_faccL_, faccR = d_faccR_;
     auto ptr = d_cell_ptr_, edge = d_cell_edge_;
@@ -2180,6 +2613,11 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
         Kokkos::parallel_for(
             "fireCells", Kokkos::RangePolicy<ExecSpace>(lo, hi), KOKKOS_LAMBDA(int idx) {
                 const int i = list(idx);
+                // The state the faces of this substep read, as the pre-firing scan examined it:
+                // a non-finite momentum makes a NaN face flux, and the landing below would turn
+                // that into an emptied cell with zero momentum, which no writer's check sees.
+                if (swe && sweOutOfRange(depth(i), head(i), qcx(i), qcy(i), dry))
+                    Kokkos::atomic_min(&ctrl(0), static_cast<double>(i));
                 // FULL_SWE keeps the wall flux at the same beginning state as
                 // the interior faces.
                 const double wall_h0 = swe ? depth(i) : 0.0;
@@ -2292,24 +2730,14 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                         qcx(i) = 0.0;
                         qcy(i) = 0.0;
                     }
+                    if (sweOutOfRange(h_new, head(i), qcx(i), qcy(i), dry))
+                        Kokkos::atomic_min(&ctrl(0), static_cast<double>(i));
                 }
+                // The wetting front reached the halo's outer ring: rebuild next cycle. Read by
+                // pollControl() with the range check, in place of a reduction per firing.
+                if (front && frontier(i) && depth(i) >= h_on)
+                    Kokkos::atomic_store(&ctrl(1), 1.0);
             });
-        if (front_rebuild_ && !front_breach_) {
-            // The wetting front reached the halo's outer ring: rebuild next cycle.
-            auto frontier = d_frontier_;
-            const double h_on = h_on_front_;
-            int breached = 0;
-            Kokkos::parallel_reduce(
-                "front_breach", Kokkos::RangePolicy<ExecSpace>(lo, hi),
-                KOKKOS_LAMBDA(int idx, int& any) {
-                    const int i = list(idx);
-                    if (frontier(i) && depth(i) >= h_on)
-                        any = 1;
-                },
-                Kokkos::Max<int>(breached));
-            // Max<int> starts from the lowest int, so "no cell" is not zero.
-            front_breach_ = breached > 0;
-        }
     }
     if (k != 0)
         return;
@@ -2396,7 +2824,7 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                         // drains the domain, negative feeds it.
                         if (S != 0.0 && depth(i) > 0.0 && h_out > 0.0 && n > 0.0) {
                             const double sgnS = (S > 0.0) ? 1.0 : -1.0;
-                            const double h53 = h_out * std::cbrt(h_out * h_out);
+                            const double h53 = h_out * ::openswmm::pmath::cbrt(h_out * h_out);
                             f = -sgnS * (h53 * std::sqrt(S < 0.0 ? -S : S) / n) * L;
                         }
                     } else if (ty == bt_flow || ty == bt_rating) {
@@ -2463,6 +2891,8 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                     bc_last_dt(kk) = dt_c;
                     if (f == 0.0) {
                         bc_q(kk) = 0.0;
+                        if (swe && sweOutOfRange(depth(i), head(i), qcx(i), qcy(i), dry))
+                            Kokkos::atomic_min(&ctrl(0), static_cast<double>(i));
                         continue;
                     }
                     // Volume-space clamp; booked flux re-derived from the
@@ -2543,6 +2973,8 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                         qcx(i) += fo * (mxb - cxv(i)) * inv_a;
                         qcy(i) += fo * (myb - cyv(i)) * inv_a;
                     }
+                    if (swe && sweOutOfRange(depth(i), head(i), qcx(i), qcy(i), dry))
+                        Kokkos::atomic_min(&ctrl(0), static_cast<double>(i));
                 }
             });
     }
@@ -2559,6 +2991,9 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
 // stages (== ExplicitInertialSolver, rk_exchange_stage_).
 void ExplicitKokkosSurfaceSolver::fireExchange(double dt_c, int pass) {
     auto vol = d_volume_, head = d_head_, depth = d_depth_;
+    auto qcx = d_qcx_, qcy = d_qcy_;
+    auto ctrl = d_ctrl_;
+    const bool swe = swe_;
     const bool vfr = (opts_->cell_closure == CellClosure2D::VFR);
     const double dry = opts_->dry_depth;
     const CellClosure cell = closure();
@@ -2751,6 +3186,8 @@ void ExplicitKokkosSurfaceSolver::fireExchange(double dt_c, int pass) {
                     cell.etaDepth(ci, vol(ci), e2, d2);
                     head(ci) = e2;
                     depth(ci) = d2;
+                    if (swe && sweOutOfRange(d2, e2, qcx(ci), qcy(ci), dry))
+                        Kokkos::atomic_min(&ctrl(0), static_cast<double>(ci));
                 }
             });
     }
@@ -2783,7 +3220,7 @@ void ExplicitKokkosSurfaceSolver::runMacroCycle(double dt0, int nsub) {
 void ExplicitKokkosSurfaceSolver::physicsRotate(double angle) {
     if (angle == 0)
         return;
-    const double c = std::cos(angle), s = std::sin(angle);
+    const double c = ::openswmm::pmath::cos(angle), s = ::openswmm::pmath::sin(angle);
     auto qx = d_qcx_, qy = d_qcy_;
     Kokkos::parallel_for(
         "ph_rotate", Kokkos::RangePolicy<ExecSpace>(0, mesh_->n_triangles()), KOKKOS_LAMBDA(int i) {
@@ -2963,7 +3400,8 @@ double ExplicitKokkosSurfaceSolver::physicsEvaluate(const DView& qx, const DView
             const double vorticity = std::fabs(vx - uy);
             if (depth_coefficient > 0) {
                 const double a = depth_coefficient * h(i), b = kappa * walld(i);
-                visc(i) = background + Kokkos::pow((b < a) ? b : a, 2.0) * vorticity;
+                const double l = (b < a) ? b : a; // squared as a product, as the CPU solver does
+                visc(i) = background + l * l * vorticity;
             } else {
                 visc(i) = background + cs * cs * area(i) * strain;
             }
@@ -3022,7 +3460,8 @@ double ExplicitKokkosSurfaceSolver::physicsEvaluate(const DView& qx, const DView
                     const double vorticity = std::fabs(vx - uy);
                     if (depth_coefficient > 0) {
                         const double a = depth_coefficient * h(i), b = kappa * walld(i);
-                        visc(i) = background + Kokkos::pow((b < a) ? b : a, 2.0) * vorticity;
+                        const double l = (b < a) ? b : a;
+                        visc(i) = background + l * l * vorticity;
                     } else {
                         visc(i) = background + cs * cs * area(i) * strain;
                     }
@@ -3052,8 +3491,8 @@ double ExplicitKokkosSurfaceSolver::physicsEvaluate(const DView& qx, const DView
             double gy[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
             int count = 0;
             const double fx = emx(e), fy = emy(e);
-            const double di = Kokkos::hypot(fx - cx(i), fy - cy(i));
-            const double dj = Kokkos::hypot(fx - cx(j), fy - cy(j));
+            const double di = ::openswmm::pmath::hypot(fx - cx(i), fy - cy(i));
+            const double dj = ::openswmm::pmath::hypot(fx - cx(j), fy - cy(j));
             const double wi = dj / (di + dj), wj = 1 - wi;
             for (int side = 0; side < 2; ++side) {
                 const int cell = side == 0 ? i : j;
@@ -3256,8 +3695,9 @@ double ExplicitKokkosSurfaceSolver::runMomentumStep(double limit) {
             "ph_wave_cfl", Kokkos::RangePolicy<ExecSpace>(0, nt),
             KOKKOS_LAMBDA(int i, double& mn) {
                 if (depth(i) > dry) {
-                    const double s = inertial::cellCflDt(alpha, lpos(i), depth(i),
-                                                         Kokkos::hypot(qcx(i), qcy(i)) / depth(i));
+                    const double s =
+                        inertial::cellCflDt(alpha, lpos(i), depth(i),
+                                            ::openswmm::pmath::hypot(qcx(i), qcy(i)) / depth(i));
                     if (s < mn)
                         mn = s;
                 }
@@ -3287,60 +3727,213 @@ double ExplicitKokkosSurfaceSolver::runMomentumStep(double limit) {
 // ===========================================================================
 
 void ExplicitKokkosSurfaceSolver::pushForcings() {
+    // Each forcing array crosses only when the host changed it (devRefreshIfChanged).
     if (state_->snow.active()) {
-        auto rain = state_->rainfall, evap = state_->evap_rate;
-        for (int i = 0; i < int(rain.size()); ++i) {
-            rain[i] = state_->liquidRainfall(i);
-            evap[i] = state_->exposedEvaporation(i);
+        const int nt = static_cast<int>(state_->rainfall.size());
+        rain_snow_host_.resize(nt);
+        evap_snow_host_.resize(nt);
+        for (int i = 0; i < nt; ++i) {
+            rain_snow_host_[i] = state_->liquidRainfall(i);
+            evap_snow_host_[i] = state_->exposedEvaporation(i);
         }
-        devRefresh(d_rain_, rain);
-        devRefresh(d_evap_, evap);
+        devRefreshIfChanged(d_rain_, rain_snow_host_, rain_shadow_);
+        devRefreshIfChanged(d_evap_, evap_snow_host_, evap_shadow_);
     } else {
-        devRefresh(d_rain_, state_->rainfall);
-        devRefresh(d_evap_, state_->evap_rate);
+        devRefreshIfChanged(d_rain_, state_->rainfall, rain_shadow_);
+        devRefreshIfChanged(d_evap_, state_->evap_rate, evap_shadow_);
     }
-    devRefresh(d_coup_, state_->coupling_flux);
+    devRefreshIfChanged(d_coup_, state_->coupling_flux, coup_shadow_);
     // Held INFIL_STEP rate (plan §5.5, D-I1) — republished host-side by
     // Infil2D::updateRates, so it uploads with the other held forcings.
-    devRefresh(d_infil_, state_->infil_rate);
-
-    // Boundary values were resolved host-side for this batch.
-    const int nbc = static_cast<int>(bc_cell_host_.size());
-    if (nbc > 0 && state_->boundary) {
-        std::vector<int> ty(nbc);
-        std::vector<double> sl(nbc), hd(nbc), fl(nbc);
-        const auto& b = *state_->boundary;
-        for (int k = 0; k < nbc; ++k) {
-            const int idx = bc_slot_host_[k];
-            ty[k] = static_cast<int>(b.edge_bc_type[idx]);
-            sl[k] = b.edge_bed_slope[idx];
-            hd[k] = b.edge_bc_head[idx];
-            fl[k] = b.edge_bc_flow[idx];
-        }
-        Kokkos::View<const int*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>> hty(
-            ty.data(), ty.size());
-        Kokkos::deep_copy(d_bc_type_, hty);
-        devRefresh(d_bc_slope_, sl);
-        devRefresh(d_bc_head_, hd);
-        devRefresh(d_bc_flow_, fl);
-    }
+    devRefreshIfChanged(d_infil_, state_->infil_rate, infil_shadow_);
 }
 
-void ExplicitKokkosSurfaceSolver::pushNodeState() {
-    if (!state_->nodes_1d || d_node_head_.extent(0) == 0)
+// ===========================================================================
+// Window packets (plan S7)
+// ===========================================================================
+//
+// The per-window arrays used to cross one at a time: the four boundary values and, under
+// FULL_SWE, the boundary conveyance up; the four node arrays up; the exchange and the five
+// boundary receipts down; and the registered reader cells' volume, head and depth whenever a
+// reader asked (plan S4). On a device backend every one is a transfer with its own launch latency,
+// about twenty per window. They now travel as two packets with the request and result layout of
+// the Metal window protocol (FaceProtocol.hpp): the per-window arrays in table order, `count`
+// doubles each, in one pinned host buffer and one device buffer each way. An unpack kernel
+// scatters the request into the views the step kernels read and zeroes the window accumulators;
+// a pack kernel gathers the result and zeroes the receipts it consumed. The nt-sized forcings keep
+// their epoch-gated uploads (plan S1: an unchanged array crosses nothing, which a fixed packet
+// could not offer) and the pinned-cell volume edits keep their list (syncPinnedVolumes: the router
+// needs the device current before the next window), so what crosses per window is the two
+// packets, the forcings that changed and the ledger fold.
+
+void ExplicitKokkosSurfaceSolver::sizeWindowPackets() {
+    const int nbc = static_cast<int>(bc_cell_host_.size());
+    const int nn = static_cast<int>(d_node_head_.extent(0));
+    const int np = static_cast<int>(exch_host_.size());
+    const int nl = static_cast<int>(host_cells_.size());
+    const auto size = [](PinnedView& h, DView& d, const char* name, int n) {
+        if (static_cast<int>(d.extent(0)) == n)
+            return;
+        h = PinnedView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string(name) + "_host"),
+                       static_cast<std::size_t>(n));
+        d = DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string(name)),
+                  static_cast<std::size_t>(n));
+    };
+    size(req_host_, d_req_, "window_request", nbc * (swe_ ? 5 : 4) + 4 * nn);
+    size(res_host_, d_res_, "window_result", np + 6 * nbc + 3 * nl);
+}
+
+void ExplicitKokkosSurfaceSolver::pushWindowRequest(bool new_window) {
+    const int nbc = static_cast<int>(bc_cell_host_.size());
+    const int nn = static_cast<int>(d_node_head_.extent(0));
+    const int np = static_cast<int>(exch_host_.size());
+    const int n = std::max({nbc, nn, np});
+    if (n == 0)
+        return; // no boundary, no nodes, no points: nothing crosses or accumulates per window
+    const int node_off = nbc * (swe_ ? 5 : 4);
+    // Boundary values were resolved host-side for this batch (perimeter-sized, every advance).
+    // Boundary slots are not interior faces: under FULL_SWE their conveyance is read with them.
+    const bool with_bc = nbc > 0 && state_->boundary != nullptr;
+    if (with_bc) {
+        const auto& b = *state_->boundary;
+        for (int k = 0; k < nbc; ++k) {
+            const int idx = bc_slot_host_[static_cast<std::size_t>(k)];
+            req_host_(k) = static_cast<double>(static_cast<int>(b.edge_bc_type[idx]));
+            req_host_(nbc + k) = b.edge_bed_slope[idx];
+            req_host_(2 * nbc + k) = b.edge_bc_head[idx];
+            req_host_(3 * nbc + k) = b.edge_bc_flow[idx];
+            if (swe_)
+                req_host_(4 * nbc + k) = mesh_->edge_conveyance[static_cast<std::size_t>(idx)];
+        }
+    }
+    // The frozen live-junction node state for the window: head, depth, the spillable volume (or
+    // the node volume) and, when the router publishes one, the pond area.
+    const bool with_nodes = nn > 0 && state_->nodes_1d != nullptr;
+    bool with_pond = false;
+    if (with_nodes) {
+        const auto& nodes = *state_->nodes_1d;
+        const std::vector<double>& volume =
+            state_->node_spill_volume ? *state_->node_spill_volume : nodes.volume;
+        with_pond = state_->node_pond_area_m2 &&
+                    state_->node_pond_area_m2->size() == static_cast<std::size_t>(nn);
+        for (int k = 0; k < nn; ++k) {
+            const auto uk = static_cast<std::size_t>(k);
+            req_host_(node_off + k) = nodes.head[uk];
+            req_host_(node_off + nn + k) = nodes.depth[uk];
+            req_host_(node_off + 2 * nn + k) = volume[uk];
+            if (with_pond)
+                req_host_(node_off + 3 * nn + k) = (*state_->node_pond_area_m2)[uk];
+        }
+    }
+    if (with_bc || with_nodes)
+        packetToDevice(d_req_, req_host_);
+    auto req = d_req_;
+    auto bc_type = d_bc_type_;
+    auto bc_slope = d_bc_slope_, bc_head = d_bc_head_, bc_flow = d_bc_flow_, bc_conv = d_bc_conv_;
+    auto node_head = d_node_head_, node_depth = d_node_depth_, node_volume = d_node_volume_;
+    auto node_pond = d_node_pond_area_;
+    auto bc_accum = d_bc_accum_, exch = d_exch_, node_drawn = d_node_drawn_;
+    const bool swe = swe_, zero = new_window;
+    Kokkos::parallel_for(
+        "window_unpack", Kokkos::RangePolicy<ExecSpace>(0, n), KOKKOS_LAMBDA(int k) {
+            if (k < nbc) {
+                if (with_bc) {
+                    bc_type(k) = static_cast<int>(req(k));
+                    bc_slope(k) = req(nbc + k);
+                    bc_head(k) = req(2 * nbc + k);
+                    bc_flow(k) = req(3 * nbc + k);
+                    if (swe)
+                        bc_conv(k) = req(4 * nbc + k);
+                }
+                if (zero)
+                    bc_accum(k) = 0.0;
+            }
+            if (k < nn) {
+                if (with_nodes) {
+                    node_head(k) = req(node_off + k);
+                    node_depth(k) = req(node_off + nn + k);
+                    node_volume(k) = req(node_off + 2 * nn + k);
+                    if (with_pond)
+                        node_pond(k) = req(node_off + 3 * nn + k);
+                }
+                if (zero)
+                    node_drawn(k) = 0.0;
+            }
+            if (k < np && zero)
+                exch(k) = 0.0;
+        });
+}
+
+void ExplicitKokkosSurfaceSolver::pullWindowResult() {
+    if (host_cells_dirty_) // a registration or a pin since the last publication
+        rebuildHostCells();
+    const int nbc = static_cast<int>(bc_cell_host_.size());
+    const int np = static_cast<int>(exch_host_.size());
+    const int nl = static_cast<int>(host_cells_.size());
+    const int n = std::max({nbc, np, nl});
+    if (n == 0)
         return;
-    devRefresh(d_node_head_, state_->nodes_1d->head);
-    devRefresh(d_node_depth_, state_->nodes_1d->depth);
-    devRefresh(d_node_volume_,
-               state_->node_spill_volume ? *state_->node_spill_volume : state_->nodes_1d->volume);
-    if (state_->node_pond_area_m2 &&
-        state_->node_pond_area_m2->size() == d_node_pond_area_.extent(0))
-        devRefresh(d_node_pond_area_, *state_->node_pond_area_m2);
+    const int o_in = np, o_out = np + nbc, o_req = np + 2 * nbc, o_flow = np + 3 * nbc;
+    const int o_dt = np + 4 * nbc, o_flux = np + 5 * nbc, o_vol = np + 6 * nbc;
+    const int o_head = o_vol + nl, o_depth = o_vol + 2 * nl;
+    auto res = d_res_;
+    auto exch = d_exch_;
+    auto bc_in = d_bc_in_, bc_out = d_bc_out_, bc_requested = d_bc_requested_;
+    auto bc_last_flow = d_bc_last_flow_, bc_last_dt = d_bc_last_dt_;
+    auto ef = d_edge_flux_, vol = d_volume_, head = d_head_, depth = d_depth_;
+    auto bc_slot = d_bc_slot_, cells = d_host_cells_;
+    Kokkos::parallel_for(
+        "window_pack", Kokkos::RangePolicy<ExecSpace>(0, n), KOKKOS_LAMBDA(int k) {
+            if (k < np)
+                res(k) = exch(k);
+            if (k < nbc) {
+                // Gross receipts since the last publication: taken, then zeroed for the next.
+                res(o_in + k) = bc_in(k);
+                bc_in(k) = 0.0;
+                res(o_out + k) = bc_out(k);
+                bc_out(k) = 0.0;
+                res(o_req + k) = bc_requested(k);
+                bc_requested(k) = 0.0;
+                res(o_flow + k) = bc_last_flow(k);
+                res(o_dt + k) = bc_last_dt(k);
+                res(o_flux + k) = ef(bc_slot(k));
+            }
+            if (k < nl) {
+                const int c = cells(k);
+                res(o_vol + k) = vol(c);
+                res(o_head + k) = head(c);
+                res(o_depth + k) = depth(c);
+            }
+        });
+    packetToHost(res_host_, d_res_);
+    for (int k = 0; k < np; ++k)
+        exch_host_[static_cast<std::size_t>(k)] = res_host_(k);
+    // Publish plain arrays across the plugin boundary; the engine owns and updates the receipt
+    // map. Keep totals additive until the router consumes them, just like the applied cell
+    // sources.
+    for (int k = 0; k < nbc; ++k) {
+        const auto uk = static_cast<std::size_t>(k);
+        state_->boundary_in_applied[uk] += res_host_(o_in + k);
+        state_->boundary_out_applied[uk] += res_host_(o_out + k);
+        state_->boundary_requested[uk] += res_host_(o_req + k);
+        state_->boundary_last_flow[uk] = res_host_(o_flow + k);
+        state_->boundary_last_dt[uk] = res_host_(o_dt + k);
+        state_->edge_flux[static_cast<std::size_t>(bc_slot_host_[uk])] = res_host_(o_flux + k);
+    }
+    // The registered reader cells (plan S4), current at publication: a reader's ensureHostCells
+    // then finds them valid and crosses nothing.
+    for (int k = 0; k < nl; ++k) {
+        const auto c = static_cast<std::size_t>(host_cells_[static_cast<std::size_t>(k)]);
+        state_->volume[c] = res_host_(o_vol + k);
+        state_->head[c] = res_host_(o_head + k);
+        state_->depth[c] = res_host_(o_depth + k);
+    }
+    host_list_valid_ |= kHostVolume | kHostHead | kHostDepth | kHostEdgeFlux;
 }
 
 void ExplicitKokkosSurfaceSolver::publishAndCopyBack(double t_current, double t_target) {
     const int ne = edges_.ne;
-    Kokkos::deep_copy(d_edge_flux_, 0.0);
+    zeroFill(d_edge_flux_);
     {
         auto ef = d_edge_flux_;
         auto cLv = d_cL_, cRv = d_cR_, slotL = d_slotL_, slotR = d_slotR_;
@@ -3384,57 +3977,17 @@ void ExplicitKokkosSurfaceSolver::publishAndCopyBack(double t_current, double t_
     }
     Kokkos::fence();
 
-    hostRefresh(state_->volume, d_volume_);
-    hostRefresh(state_->head, d_head_);
-    hostRefresh(state_->depth, d_depth_);
-    hostRefresh(state_->edge_flux, d_edge_flux_);
-    if (swe_) {
-        hostRefresh(qcx_host_, d_qcx_);
-        hostRefresh(qcy_host_, d_qcy_);
-    }
-    if (!exch_host_.empty())
-        hostRefresh(exch_host_, d_exch_);
+    // Plan S4: volume, head, depth, edge_flux and the momentum stay on the device; the readers
+    // pull them (ensureHost, ensureHostCells) at their own cadence.
+    markHostStale();
     exch_span_ = span; // == ExplicitInertialSolver::exch_tau_ at publication
+    // The exchange, the boundary receipts and the registered reader cells come back in the
+    // result packet (plan S7), which also zeroes the receipts it consumed.
+    pullWindowResult();
 
-    // Publish plain arrays across the plugin boundary; the engine owns and
-    // updates the receipt map. Keep totals additive until the router consumes
-    // them, just like the applied cell sources below.
-    hostRefresh(bc_in_host_, d_bc_in_);
-    hostRefresh(bc_out_host_, d_bc_out_);
-    hostRefresh(bc_requested_host_, d_bc_requested_);
-    hostRefresh(bc_last_flow_host_, d_bc_last_flow_);
-    hostRefresh(bc_last_dt_host_, d_bc_last_dt_);
-    for (std::size_t k = 0; k < bc_slot_host_.size(); ++k) {
-        state_->boundary_in_applied[k] += bc_in_host_[k];
-        state_->boundary_out_applied[k] += bc_out_host_[k];
-        state_->boundary_requested[k] += bc_requested_host_[k];
-        state_->boundary_last_flow[k] = bc_last_flow_host_[k];
-        state_->boundary_last_dt[k] = bc_last_dt_host_[k];
-    }
-    Kokkos::deep_copy(d_bc_in_, 0.0);
-    Kokkos::deep_copy(d_bc_out_, 0.0);
-    Kokkos::deep_copy(d_bc_requested_, 0.0);
-
-    // Fixed cell-order host fold avoids a floating-point device sum and drains
-    // only once per publication, including exact macro-cycle landings.
-    hostRefresh(evap_applied_host_, d_evap_applied_);
-    for (double v : evap_applied_host_)
-        state_->evap_loss_total += v;
-    Kokkos::deep_copy(d_evap_applied_, 0.0);
-
-    // Drain the applied-infiltration accumulator ADDITIVELY: the host array is
-    // consumed and zeroed by the mass balance on the routing-step cadence,
-    // which need not line up with this publish.
-    if (state_->infil_applied.size() == infil_applied_host_.size()) {
-        hostRefresh(infil_applied_host_, d_infil_applied_);
-        for (std::size_t i = 0; i < infil_applied_host_.size(); ++i)
-            state_->infil_applied[i] += infil_applied_host_[i];
-        Kokkos::deep_copy(d_infil_applied_, 0.0);
-        hostRefresh(coupling_applied_host_, d_coupling_applied_);
-        for (std::size_t i = 0; i < coupling_applied_host_.size(); ++i)
-            state_->coupling_applied[i] += coupling_applied_host_[i];
-        Kokkos::deep_copy(d_coupling_applied_, 0.0);
-    }
+    // The applied infiltration, coupling and evaporation stay on the device (plan S3): the
+    // router's mass-balance read folds them there (foldLedgers), and a direct reader drains
+    // them into the state arrays with ensureHost(kLedgerApplied).
     publishSpecies();
 }
 
@@ -3538,9 +4091,13 @@ void ExplicitKokkosSurfaceSolver::runReactionStage() {
         decay[3 * p + 1] = 1.0 - stage.decay_factor[p];
         decay[3 * p + 2] = stage.decays[p] ? 1.0 : 0.0;
     }
-    if (d_rx_decay_.extent(0) != decay.size())
+    if (d_rx_decay_.extent(0) != decay.size()) {
         d_rx_decay_ = DView("rx_decay", decay.size());
-    devRefresh(d_rx_decay_, decay);
+        rx_decay_shadow_.clear();
+    }
+    // Plan R1.1a: the factors change with the window length and the decay constants only, so on a
+    // fixed-step run the S1 shadow compare skips this upload after the first window.
+    devRefreshIfChanged(d_rx_decay_, decay, rx_decay_shadow_);
     if (round_trip && d_rx_removed_.extent(0) != std::size_t(np) * nt)
         d_rx_removed_ = DView("rx_removed", std::size_t(np) * nt);
     if (round_trip && d_rx_status_.extent(0) != std::size_t(nt))
@@ -3704,7 +4261,13 @@ void ExplicitKokkosSurfaceSolver::pushSpecies() {
                                  "exchange require the CPU marcher.");
     const std::size_t ns = static_cast<std::size_t>(ns_);
     const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
-    devRefresh(d_cmass_, tr.cell_mass);
+    // Plan R1.1: the masses live on the device. The host's copy goes up only after a host writer
+    // announced a whole-array write (ledgersChangedOnHost(kHostMass)); the pinned-cell edits
+    // travelled in the pinned pack as they were made.
+    if (mass_host_dirty_) {
+        devRefresh(d_cmass_, tr.cell_mass);
+        mass_host_dirty_ = false;
+    }
     species_host_.assign(ns, 0.0);
     for (std::size_t r = 0; r < ns && r < tr.rain_conc.size(); ++r)
         species_host_[r] = tr.rain_conc[r];
@@ -3718,10 +4281,15 @@ void ExplicitKokkosSurfaceSolver::pushSpecies() {
     }
     has_runoff_ = tr.cell_runoff_vol.size() == nt;
     if (has_runoff_) {
-        if (d_runoff_.extent(0) != nt)
+        if (d_runoff_.extent(0) != nt) {
             d_runoff_ =
                 DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, "cell_runoff_vol"), nt);
-        devRefresh(d_runoff_, tr.cell_runoff_vol);
+            runoff_host_dirty_ = true;
+        }
+        if (runoff_host_dirty_) {
+            devRefresh(d_runoff_, tr.cell_runoff_vol);
+            runoff_host_dirty_ = false;
+        }
     }
     if (tr.bc_conc.size() == d_bc_conc_.extent(0))
         devRefresh(d_bc_conc_, tr.bc_conc);
@@ -3731,9 +4299,6 @@ void ExplicitKokkosSurfaceSolver::pushSpecies() {
                      state_->node_row_conc->size() == d_node_conc_.extent(0);
     if (has_node_conc_)
         devRefresh(d_node_conc_, *state_->node_row_conc);
-    // Per-advance exchange totals (== the serial marcher's reset).
-    Kokkos::deep_copy(d_exch_mass_, 0.0);
-    Kokkos::deep_copy(d_exch_spill_, 0.0);
 }
 
 void ExplicitKokkosSurfaceSolver::publishSpecies() {
@@ -3742,125 +4307,152 @@ void ExplicitKokkosSurfaceSolver::publishSpecies() {
     auto& tr = state_->transport;
     const std::size_t ns = static_cast<std::size_t>(ns_);
     const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
-    hostRefresh(tr.cell_mass, d_cmass_);
-    if (has_runoff_)
-        hostRefresh(tr.cell_runoff_vol, d_runoff_);
+    // Plan R1.1: the masses and the runoff volumes stay on the device. A host reader asks
+    // (ensureHost(kHostMass) whole, ensureHostCells at the registered cells); markHostStale marks
+    // the host copies stale at this publication.
 
-    // Fold the per-slot totals on the host, in slot order, so a ledger does
-    // not depend on the thread count. `into` adds one row's fold to a ledger
-    // the model sized.
+    // Plan R1.2: everything this publication brings back crosses in one packet, in the form of
+    // the window result packet (plan S7). One kernel sums each ledger row over fixed runs of
+    // cells (one kernel thread per run, in cell order, so a total does not depend on the thread
+    // count), copies the boundary and point arrays and the limiter binds summed over runs of
+    // faces, and zeroes every slot it read. The host then folds in the order it always did.
+    const std::size_t rows = static_cast<std::size_t>(kSpeciesLedgers) * ns;
+    const std::size_t runs = (nt + kSpeciesLedgerRun - 1) / kSpeciesLedgerRun;
+    const std::size_t nbc = bc_slot_host_.size();
+    const std::size_t np = exch_host_.size();
+    const std::size_t ne = opts_->dispersion > 0.0 ? static_cast<std::size_t>(edges_.ne) : 0;
+    const std::size_t bind_runs = (ne + kSpeciesLedgerRun - 1) / kSpeciesLedgerRun;
+    const std::size_t n_ledger = rows * runs, n_bc = nbc * ns, n_pt = np * ns;
+    const std::size_t o_gain = n_ledger, o_loss = o_gain + n_bc, o_req = o_loss + n_bc;
+    const std::size_t o_app = o_req + n_bc, o_exch = o_app + n_bc, o_spill = o_exch + n_pt;
+    const std::size_t o_cp = o_spill + np, o_binds = o_cp + n_pt, total = o_binds + bind_runs;
+    if (d_species_res_.extent(0) != total) {
+        species_res_host_ = PinnedView(
+            Kokkos::view_alloc(Kokkos::WithoutInitializing, "species_result_host"), total);
+        d_species_res_ =
+            DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, "species_result"), total);
+    }
+    {
+        auto res = d_species_res_;
+        auto ledger = d_species_ledger_;
+        auto bc_gain = d_bc_gain_, bc_loss = d_bc_loss_;
+        auto bc_req = d_bc_req_mass_, bc_app = d_bc_app_mass_;
+        auto exch_mass = d_exch_mass_, exch_spill = d_exch_spill_, cp_gain = d_cp_gain_;
+        auto binds = d_binds_;
+        const std::size_t n = std::max({n_ledger, n_bc, n_pt, np, bind_runs});
+        Kokkos::parallel_for(
+            "species_pack", Kokkos::RangePolicy<ExecSpace>(0, static_cast<int>(n)),
+            KOKKOS_LAMBDA(int k) {
+                const std::size_t j = static_cast<std::size_t>(k);
+                if (j < n_ledger) {
+                    const std::size_t row = j / runs;
+                    const std::size_t first = (j % runs) * kSpeciesLedgerRun;
+                    const std::size_t last =
+                        first + kSpeciesLedgerRun < nt ? first + kSpeciesLedgerRun : nt;
+                    double sum = 0.0;
+                    for (std::size_t i = first; i < last; ++i) {
+                        sum += ledger(row * nt + i);
+                        ledger(row * nt + i) = 0.0;
+                    }
+                    res(j) = sum;
+                }
+                if (j < n_bc) {
+                    res(o_gain + j) = bc_gain(j);
+                    bc_gain(j) = 0.0;
+                    res(o_loss + j) = bc_loss(j);
+                    bc_loss(j) = 0.0;
+                    // Receipts since the last publication: taken, then zeroed for the next.
+                    res(o_req + j) = bc_req(j);
+                    bc_req(j) = 0.0;
+                    res(o_app + j) = bc_app(j);
+                    bc_app(j) = 0.0;
+                }
+                if (j < n_pt) {
+                    // Per-advance exchange totals (== the serial marcher's reset at each advance).
+                    res(o_exch + j) = exch_mass(j);
+                    exch_mass(j) = 0.0;
+                    res(o_cp + j) = cp_gain(j);
+                    cp_gain(j) = 0.0;
+                }
+                if (j < np) {
+                    res(o_spill + j) = exch_spill(j);
+                    exch_spill(j) = 0.0;
+                }
+                if (j < bind_runs) {
+                    const std::size_t first = j * kSpeciesLedgerRun;
+                    const std::size_t last =
+                        first + kSpeciesLedgerRun < ne ? first + kSpeciesLedgerRun : ne;
+                    double count = 0.0; // an integer count per run: exact in a double
+                    for (std::size_t e = first; e < last; ++e) {
+                        count += static_cast<double>(binds(e));
+                        binds(e) = 0;
+                    }
+                    res(o_binds + j) = count;
+                }
+            });
+    }
+    packetToHost(species_res_host_, d_species_res_);
+    const double* host = species_res_host_.data();
+
+    // `into` adds one row's fold to a ledger the model sized.
     auto into = [](std::vector<double>& ledger, std::size_t row, double amount) {
         if (row < ledger.size())
             ledger[row] += amount;
     };
-    auto pull = [this](const DView& view) -> const std::vector<double>& {
-        species_host_.resize(view.extent(0));
-        hostRefresh(species_host_, view);
-        return species_host_;
+    // A row's total over `count` entries laid out entry-major (entry * ns + row), in entry order.
+    auto rowSum = [ns](const double* entries, std::size_t count, std::size_t row) {
+        double sum = 0.0;
+        for (std::size_t k = 0; k < count; ++k)
+            sum += entries[k * ns + row];
+        return sum;
     };
     {
-        // Fold each ledger row on the device in fixed runs of cells, one kernel thread per
-        // run in cell order, and finish on the host in run order. The totals do not depend
-        // on the thread count, and one value per run crosses to the host instead of one per
-        // cell. The kernel also clears the slots it has read.
         std::vector<double>* cell_ledgers[kSpeciesLedgers] = {
             &tr.gained_rainfall, &tr.gained_coupling, &tr.lost_infiltration, &tr.lost_coupling};
-        const std::size_t rows = static_cast<std::size_t>(kSpeciesLedgers) * ns;
-        const std::size_t runs = (nt + kSpeciesLedgerRun - 1) / kSpeciesLedgerRun;
-        if (d_species_ledger_runs_.extent(0) != rows * runs)
-            d_species_ledger_runs_ =
-                DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, "species_ledger_runs"),
-                      rows * runs);
-        auto ledger = d_species_ledger_, sums = d_species_ledger_runs_;
-        Kokkos::parallel_for(
-            "species_ledger_fold", Kokkos::RangePolicy<ExecSpace>(0, static_cast<int>(rows * runs)),
-            KOKKOS_LAMBDA(int j) {
-                const std::size_t row = static_cast<std::size_t>(j) / runs;
-                const std::size_t first = (static_cast<std::size_t>(j) % runs) * kSpeciesLedgerRun;
-                const std::size_t last =
-                    first + kSpeciesLedgerRun < nt ? first + kSpeciesLedgerRun : nt;
-                double sum = 0.0;
-                for (std::size_t i = first; i < last; ++i) {
-                    sum += ledger(row * nt + i);
-                    ledger(row * nt + i) = 0.0;
-                }
-                sums(j) = sum;
-            });
-        const auto& host = pull(d_species_ledger_runs_);
         for (std::size_t k = 0; k < static_cast<std::size_t>(kSpeciesLedgers); ++k)
             for (std::size_t r = 0; r < ns; ++r) {
                 double sum = 0.0;
-                const double* run_sums = host.data() + (k * ns + r) * runs;
+                const double* run_sums = host + (k * ns + r) * runs;
                 for (std::size_t i = 0; i < runs; ++i)
                     sum += run_sums[i];
                 into(*cell_ledgers[k], r, sum);
             }
     }
-    const std::size_t nbc = bc_slot_host_.size();
     if (nbc > 0) {
-        auto fold = [&](const DView& view, std::vector<double>& ledger) {
-            const auto& host = pull(view);
-            for (std::size_t r = 0; r < ns; ++r) {
-                double sum = 0.0;
-                for (std::size_t k = 0; k < nbc; ++k)
-                    sum += host[k * ns + r];
-                into(ledger, r, sum);
-            }
-            Kokkos::deep_copy(view, 0.0);
-        };
-        fold(d_bc_gain_, tr.gained_boundary);
-        fold(d_bc_loss_, tr.lost_boundary);
+        for (std::size_t r = 0; r < ns; ++r)
+            into(tr.gained_boundary, r, rowSum(host + o_gain, nbc, r));
+        for (std::size_t r = 0; r < ns; ++r)
+            into(tr.lost_boundary, r, rowSum(host + o_loss, nbc, r));
         // Receipts stay additive until the router drains them.
-        auto receipts = [&](const DView& view, std::vector<double>& pending) {
-            const auto& host = pull(view);
-            for (std::size_t k = 0; k < host.size() && k < pending.size(); ++k)
-                pending[k] += host[k];
-            Kokkos::deep_copy(view, 0.0);
+        auto receipts = [n_bc](const double* entries, std::vector<double>& pending) {
+            for (std::size_t k = 0; k < n_bc && k < pending.size(); ++k)
+                pending[k] += entries[k];
         };
-        receipts(d_bc_req_mass_, state_->boundary_requested_mass);
-        receipts(d_bc_app_mass_, state_->boundary_applied_mass);
+        receipts(host + o_req, state_->boundary_requested_mass);
+        receipts(host + o_app, state_->boundary_applied_mass);
     }
-    const std::size_t np = exch_host_.size();
     if (np > 0) {
         // Drained mass per point this advance: the router hands it to the node.
-        {
-            const auto& host = pull(d_exch_mass_);
-            for (std::size_t r = 0; r < ns; ++r) {
-                double sum = 0.0;
-                for (std::size_t k = 0; k < np; ++k)
-                    sum += host[k * ns + r];
-                into(tr.lost_coupling, r, sum);
-            }
-            if (tr.exch_mass.size() == host.size())
-                tr.exch_mass = host;
-        }
+        for (std::size_t r = 0; r < ns; ++r)
+            into(tr.lost_coupling, r, rowSum(host + o_exch, np, r));
+        if (tr.exch_mass.size() == n_pt)
+            std::copy(host + o_exch, host + o_exch + n_pt, tr.exch_mass.begin());
         if (tr.exch_spill.size() == np)
-            hostRefresh(tr.exch_spill, d_exch_spill_);
-        {
-            const auto& host = pull(d_cp_gain_);
-            for (std::size_t r = 0; r < ns; ++r) {
-                double sum = 0.0;
-                for (std::size_t k = 0; k < np; ++k)
-                    sum += host[k * ns + r];
-                into(tr.gained_coupling, r, sum);
-            }
-            Kokkos::deep_copy(d_cp_gain_, 0.0);
-        }
+            std::copy(host + o_spill, host + o_spill + np, tr.exch_spill.begin());
+        for (std::size_t r = 0; r < ns; ++r)
+            into(tr.gained_coupling, r, rowSum(host + o_cp, np, r));
     }
-    if (opts_->dispersion > 0.0) {
-        // An integer count: the device sum is exact.
-        auto binds = d_binds_;
+    if (bind_runs > 0) {
         long count = 0;
-        Kokkos::parallel_reduce(
-            "dispersion_binds", Kokkos::RangePolicy<ExecSpace>(0, edges_.ne),
-            KOKKOS_LAMBDA(int e, long& n) { n += binds(e); }, count);
+        for (std::size_t i = 0; i < bind_runs; ++i)
+            count += static_cast<long>(host[o_binds + i]);
         tr.dispersion_limiter_binds += count;
-        Kokkos::deep_copy(d_binds_, 0);
     }
 }
 
 double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
     kperf::Scope performance_scope(perf_counters_);
+    throwPendingReaderError();
     if (!initialized_ || t_target <= t_current)
         return t_target;
     kperf::count_advance();
@@ -3874,32 +4466,49 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
     Kokkos::Profiling::pushRegion("openswmm_2d_advance_push");
     refreshConveyance();
     pushForcings();
-    pushNodeState();
+    pushWindowRequest();
     pushSpecies();
-    if (swe_ && !bc_slot_host_.empty()) {
-        // Boundary slots are not interior faces: their conveyance is read per advance.
-        bc_conv_host_.resize(bc_slot_host_.size());
-        for (std::size_t k = 0; k < bc_slot_host_.size(); ++k)
-            bc_conv_host_[k] = mesh_->edge_conveyance[static_cast<std::size_t>(bc_slot_host_[k])];
-        if (d_bc_conv_.extent(0) != bc_conv_host_.size())
-            d_bc_conv_ = DView("bc_conv", bc_conv_host_.size());
-        devRefresh(d_bc_conv_, bc_conv_host_);
-    }
-    Kokkos::deep_copy(d_bc_accum_, 0.0);
-    Kokkos::deep_copy(d_exch_, 0.0);
-    Kokkos::deep_copy(d_node_drawn_, 0.0);
     last_steps_ = 0;
     int cycles_since_rebuild = cycles_since_rebuild_;
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    if (!window_dump_dir_.empty()) {
+        if (window_dump_count_ == 0) {
+            const std::vector<char> init = packWindowInit();
+            writeFile(window_dump_dir_ + "/init.req", init.data(), init.size());
+        }
+        const std::vector<char> req = packWindowRequest(t_current, t_target, true);
+        writeFile(dumpName(window_dump_dir_, window_dump_count_, "req"), req.data(), req.size());
+        window_dump_v0_ = hostValues(d_volume_);
+        window_dump_passes0_ = face_passes_;
+        window_dump_dts_.clear();
+    }
+    if (metal_window_) {
+        Kokkos::Profiling::popRegion();
+        Kokkos::Profiling::pushRegion("openswmm_2d_advance_metal_window");
+        advanceWindow(t_current, t_target);
+        if (!window_dump_dir_.empty())
+            ++window_dump_count_; // the requests only: this solver ran no window of its own
+        Kokkos::Profiling::popRegion();
+        Kokkos::Profiling::pushRegion("openswmm_2d_advance_publish");
+        runReactionStage();
+        publishAndCopyBack(t_current, t_target);
+        Kokkos::Profiling::popRegion();
+        return t_target;
+    }
+#endif
     Kokkos::Profiling::popRegion();
 
     Kokkos::Profiling::pushRegion("openswmm_2d_advance_march");
     while (t < t_target) {
+        // Plan S6: the cycle's CFL candidate is reduced into the control packet first, so the one
+        // readback below carries it with the range check and the breach flag; a rebuild forms its
+        // own dt0 and the candidate it read does not matter.
+        launchDtCandidate();
+        pollControl();
         if (cycles_since_rebuild >= kRebuildEveryCycles ||
             (front_breach_ && cycles_since_rebuild > 0)) {
             syncAndRebuild(t);
             cycles_since_rebuild = 0;
-        } else {
-            refreshDt0();
         }
         if (physics_) {
             const double dt = runMomentumStep(std::min(dt0_, t_target - t));
@@ -3928,6 +4537,10 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
             t += nsub_full * dt0_;
             last_dt_ = dt0_;
             ++cycles_since_rebuild;
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+            if (!window_dump_dir_.empty())
+                window_dump_dts_.push_back(dt0_);
+#endif
             continue;
         }
 
@@ -3953,12 +4566,17 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
             fireCells(0, dt_tail, true);
             ++substeps_run_;
             ++last_steps_;
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+            if (!window_dump_dir_.empty())
+                window_dump_dts_.push_back(dt_tail);
+#endif
         }
         last_dt_ = dt_tail;
         ++cycles_since_rebuild; // preserve the CPU rebuild cadence
         t = t_target;           // exact landing — no 1-ulp re-entry
         break;
     }
+    pollControl(); // the last cycle's range check and breach, before anything is published
 
     cycles_since_rebuild_ = cycles_since_rebuild;
     settleAccumulatorsDev();
@@ -3970,6 +4588,10 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
             lazySourcesDev(t_target);
         }
     }
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    if (!window_dump_dir_.empty())
+        dumpWindowResult(t_target), ++window_dump_count_;
+#endif
     Kokkos::Profiling::popRegion();
 
     Kokkos::Profiling::pushRegion("openswmm_2d_advance_publish");
@@ -4006,40 +4628,974 @@ void ExplicitKokkosSurfaceSolver::reinitialize(double /*t0*/) {
     reconstructAllDev();
     hostRefresh(state_->head, d_head_);
     hostRefresh(state_->depth, d_depth_);
+    host_valid_ |= kHostVolume | kHostHead | kHostDepth | kHostMomentum;
     cycles_since_rebuild_ = 1000;
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    if (metal_window_)
+        resetWindow(true);
+#endif
 }
 
 bool ExplicitKokkosSurfaceSolver::publishMomentumVelocity() {
     if (!initialized_ || !swe_)
         return false;
-    const double dry = opts_->dry_depth;
-    const int nt = mesh_->n_triangles();
-    for (int i = 0; i < nt; ++i) {
-        const double h = state_->depth[i];
-        state_->face_vx[i] = h > dry ? -qcx_host_[i] / h : 0;
-        state_->face_vy[i] = h > dry ? -qcy_host_[i] / h : 0;
-    }
+    // Plan S5: the velocity is formed where the momentum lives and pulled for the host reader.
+    momentumVelocityDev();
+    host_valid_ &= ~unsigned(kHostVelocity);
+    ensureHost(kHostVelocity);
     return true;
 }
 
-void ExplicitKokkosSurfaceSolver::resyncFromVolumes(double t0) {
-    syncPinnedVolumes(t0);
-    // An arbitrary volume edit can wet an inactive cell: rebuild the active
-    // set and tiers at the next advance, as the CPU marcher does.
-    if (initialized_)
-        cycles_since_rebuild_ = 1000;
+void ExplicitKokkosSurfaceSolver::uploadAllVolumes() {
+    devRefresh(d_volume_, state_->volume);
+    reconstructAllDev();
+    hostRefresh(state_->head, d_head_);
+    hostRefresh(state_->depth, d_depth_);
+    host_valid_ |= kHostVolume | kHostHead | kHostDepth;
+}
+
+void ExplicitKokkosSurfaceSolver::resyncFromVolumes(double /*t0*/) {
+    kperf::Scope performance_scope(perf_counters_);
+    if (!initialized_)
+        return;
+    // An arbitrary volume edit: any cell may have changed, pinned or not, so the whole array
+    // goes up (never the pinned list of syncPinnedVolumes).
+    uploadAllVolumes();
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    if (metal_window_)
+        resetWindow(false);
+#endif
+    // The edit can wet an inactive cell: rebuild the active set and tiers at the next advance,
+    // as the CPU marcher does.
+    cycles_since_rebuild_ = 1000;
 }
 
 void ExplicitKokkosSurfaceSolver::syncPinnedVolumes(double /*t0*/) {
     kperf::Scope performance_scope(perf_counters_);
     if (!initialized_)
         return;
-    devRefresh(d_volume_, state_->volume);
-    reconstructAllDev();
-    hostRefresh(state_->head, d_head_);
-    hostRefresh(state_->depth, d_depth_);
     // No rebuild: the edited cells are pinned, so they are always active on
     // tier zero. Rebuilding after every transfer changed the dt0 schedule.
+    const int np = static_cast<int>(pin_cells_host_.size());
+    if (np == 0) {
+        // Nothing is pinned, so under the contract nothing was edited; keep the whole-array path
+        // for a caller outside it.
+        uploadAllVolumes();
+    } else {
+        // The edit as a (cell, volume, head, depth) list (plans S1 and R6.1): only the pinned
+        // cells changed on the host, and the host closed each cell as it edited it
+        // (OutfallExchange::apply), so the device takes the host's three values whole. Every
+        // other cell's head and depth already are the closure of its unchanged volume. The two
+        // copies that brought the device's closure back were a guard that returned the bits the
+        // host already held (S1 mutant B): one upload per sync now, nothing back.
+        // Plan R1.1: each pinned cell's species masses and runoff volume ride in the same pack
+        // (the outfall exchange edits them with the water), so no transport array crosses whole
+        // for a pinned-cell edit.
+        const int stride = pin_stride_;
+        const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
+        const int ns = species_ ? ns_ : 0;
+        const bool runoff = species_ && has_runoff_;
+        const auto& tr = state_->transport;
+        for (int k = 0; k < np; ++k) {
+            const int i = pin_cells_host_[k];
+            double* slot = pin_pack_host_.data() + static_cast<std::size_t>(k) * stride;
+            slot[0] = state_->volume[i];
+            slot[1] = state_->head[i];
+            slot[2] = state_->depth[i];
+            for (int s = 0; s < ns; ++s)
+                slot[3 + s] = tr.cell_mass[static_cast<std::size_t>(s) * nt + i];
+            if (runoff)
+                slot[3 + ns] = tr.cell_runoff_vol[i];
+        }
+        devRefresh(d_pin_pack_, pin_pack_host_);
+        auto cells = d_pin_cells_;
+        auto pack = d_pin_pack_;
+        auto vol = d_volume_, head = d_head_, depth = d_depth_;
+        auto mass = d_cmass_, runoff_vol = d_runoff_;
+        Kokkos::parallel_for(
+            "pinnedVolumes", Kokkos::RangePolicy<ExecSpace>(0, np), KOKKOS_LAMBDA(int k) {
+                const int i = cells(k);
+                const int base = k * stride;
+                vol(i) = pack(base);
+                head(i) = pack(base + 1);
+                depth(i) = pack(base + 2);
+                for (int s = 0; s < ns; ++s)
+                    mass(static_cast<std::size_t>(s) * nt + i) = pack(base + 3 + s);
+                if (runoff)
+                    runoff_vol(i) = pack(base + 3 + ns);
+            });
+        Kokkos::fence();
+    }
+    // The Metal window needs no reset here: the next window request uploads the
+    // volume, head and momentum again, and the worker runs nothing in between.
+}
+
+// ===========================================================================
+// Ledger residency (plan S3)
+// ===========================================================================
+//
+// The applied ledgers (d_infil_applied_, d_coupling_applied_, d_evap_applied_) used to cross to
+// the host at every publish, where the router drained them into its cumulative arrays and domain
+// totals. They now stay on the device until the router asks for the fold, which adds them into
+// device mirrors of the router's cumulative arrays and returns the window's totals as the block
+// partials the router's own pass formed: cells in ascending order within a block of kLedgerBlock
+// cells, blocks added in order on the host, so infiltration, coupling and storage keep their bits.
+// Evaporation changes association (plan D2): the publish summed the cells in one serial order; the
+// fold sums each block in cell order and the blocks in block order.
+//
+// The host's share of an applied ledger (the outfall edits of coupling_applied at pinned cells,
+// or the whole state arrays after ensureHost or a restore) crosses to the device at the fold and
+// is added before the device's share, as the host's drain `state[i] += device[i]` added it.
+
+void ExplicitKokkosSurfaceSolver::bindLedgers(const LedgerBindings& bindings) {
+    ledgers_ = bindings;
+    if (initialized_)
+        syncLedgerMirrors();
+}
+
+void ExplicitKokkosSurfaceSolver::syncLedgerMirrors() {
+    const auto mirror = [](DView& d, const std::vector<double>* v, const char* name) {
+        const std::size_t n = v ? v->size() : 0;
+        if (d.extent(0) == n)
+            return;
+        d = DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string(name)), n);
+        if (n > 0)
+            devRefresh(d, *v);
+    };
+    mirror(d_infil_cum_, ledgers_.infil_cumulative, "infil_cumulative");
+    mirror(d_infil_since_, ledgers_.infil_applied_since, "infil_applied_since");
+    mirror(d_coupling_cum_, ledgers_.coupling_cumulative, "coupling_cumulative");
+    mirror(d_subcatch_recharge_, ledgers_.subcatch_recharge, "subcatch_recharge");
+    const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
+    const std::size_t nsub = d_subcatch_recharge_.extent(0);
+    const std::vector<int>* cell_subcatch = ledgers_.cell_subcatch;
+    if (nsub > 0 && cell_subcatch && cell_subcatch->size() == nt) {
+        if (d_subcatch_ptr_.extent(0) != nsub + 1) {
+            // The cells of each subcatchment in ascending order: the host pass visits them so.
+            std::vector<int> ptr(nsub + 1, 0);
+            for (std::size_t i = 0; i < nt; ++i) {
+                const int s = (*cell_subcatch)[i];
+                if (s >= 0 && static_cast<std::size_t>(s) < nsub)
+                    ++ptr[static_cast<std::size_t>(s) + 1];
+            }
+            for (std::size_t s = 0; s < nsub; ++s)
+                ptr[s + 1] += ptr[s];
+            std::vector<int> cells(static_cast<std::size_t>(ptr[nsub]));
+            std::vector<int> next(ptr.begin(), ptr.end() - 1);
+            for (std::size_t i = 0; i < nt; ++i) {
+                const int s = (*cell_subcatch)[i];
+                if (s >= 0 && static_cast<std::size_t>(s) < nsub)
+                    cells[static_cast<std::size_t>(next[static_cast<std::size_t>(s)]++)] =
+                        static_cast<int>(i);
+            }
+            d_subcatch_ptr_ =
+                IView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("subcatch_ptr")),
+                      nsub + 1);
+            devRefresh(d_subcatch_ptr_, ptr);
+            d_subcatch_cells_ = IView(
+                Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("subcatch_cells")),
+                cells.size());
+            devRefresh(d_subcatch_cells_, cells);
+        }
+    } else if (d_subcatch_ptr_.extent(0) != 0) {
+        d_subcatch_ptr_ = IView();
+        d_subcatch_cells_ = IView();
+    }
+    const std::size_t nblocks = (nt + kLedgerBlock - 1) / kLedgerBlock;
+    if (d_fold_out_.extent(0) != 3 * nblocks + nsub) {
+        d_fold_out_ =
+            DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("ledger_fold_out")),
+                  3 * nblocks + nsub);
+        fold_out_host_.assign(3 * nblocks + nsub, 0.0);
+    }
+}
+
+void ExplicitKokkosSurfaceSolver::ledgersChangedOnHostUnguarded(unsigned fields) {
+    if (fields & kLedgerApplied)
+        host_applied_dirty_ = true; // the state arrays hold pending values until the next fold
+    // Plan R1.1: a host writer rewrote a whole transport array (the host reaction stage, the
+    // washoff step, a restore): the host copy is current and goes up at the next advance.
+    if (fields & kHostMass) {
+        mass_host_dirty_ = true;
+        host_valid_ |= kHostMass;
+    }
+    if (fields & kHostRunoff) {
+        runoff_host_dirty_ = true;
+        host_valid_ |= kHostRunoff;
+    }
+    if (!initialized_)
+        return; // the first fold or ensureHost after initialize uploads the bound arrays
+    syncLedgerMirrors();
+    const auto upload = [](const DView& d, const std::vector<double>* v) {
+        if (v && !v->empty() && v->size() == d.extent(0))
+            devRefresh(d, *v);
+    };
+    if (fields & kLedgerCumulative) {
+        upload(d_infil_cum_, ledgers_.infil_cumulative);
+        upload(d_coupling_cum_, ledgers_.coupling_cumulative);
+        cum_host_stale_ = false;
+    }
+    if (fields & kLedgerMemory) {
+        upload(d_infil_since_, ledgers_.infil_applied_since);
+        memory_host_stale_ = false;
+    }
+    if (fields & kLedgerSubcatch) {
+        upload(d_subcatch_recharge_, ledgers_.subcatch_recharge);
+        subcatch_host_stale_ = false;
+    }
+    // Plan S5: the host rewrote a refresh array (a host-side refresh, a restore): the device copy
+    // follows, and the host copy counts as current.
+    const auto pushIf = [](const DView& d, const std::vector<double>& host) {
+        if (!host.empty() && host.size() == d.extent(0))
+            devRefresh(d, host);
+    };
+    if (fields & kHostEdgeFlux) {
+        // A hot start rewrote the face fluxes on the host (plan W4).
+        pushIf(d_edge_flux_, state_->edge_flux);
+        host_valid_ |= kHostEdgeFlux;
+    }
+    if (fields & kHostStats) {
+        pushIf(d_cont_err_, state_->cell_continuity_err);
+        pushIf(d_stat_max_depth_, state_->stat_max_depth);
+        pushIf(d_stat_max_velocity_, state_->stat_max_velocity);
+        pushIf(d_stat_max_cont_err_, state_->stat_max_cont_err);
+        pushIf(d_stat_cum_volume_, state_->stat_cum_volume);
+        pushIf(d_stat_max_head_, state_->stat_max_head);
+        pushIf(d_stat_min_head_, state_->stat_min_head);
+        pushIf(d_stat_depth_time_, state_->stat_depth_time);
+        pushIf(d_stat_vx_time_, state_->stat_vx_time);
+        pushIf(d_stat_vy_time_, state_->stat_vy_time);
+        pushIf(d_stat_time_max_depth_, state_->stat_time_max_depth);
+        pushIf(d_stat_time_max_velocity_, state_->stat_time_max_velocity);
+        pushIf(d_stat_peak_vx_, state_->stat_peak_vx);
+        pushIf(d_stat_peak_vy_, state_->stat_peak_vy);
+        host_valid_ |= kHostStats;
+    }
+    if (fields & kHostVelocity) {
+        pushIf(d_face_vx_, state_->face_vx);
+        pushIf(d_face_vy_, state_->face_vy);
+        host_valid_ |= kHostVelocity;
+    }
+    if (fields & kHostSpanStart) {
+        pushIf(d_old_volume_, state_->old_volume);
+        pushIf(d_old_depth_, state_->old_depth);
+        host_valid_ |= kHostSpanStart;
+    }
+}
+
+void ExplicitKokkosSurfaceSolver::noteReaderFailure(const char* entry, const char* what) noexcept {
+    std::fprintf(stderr, "[openswmm 2D] plugin %s failed: %s\n", entry, what);
+    if (reader_error_.empty())
+        reader_error_ = std::string(entry) + ": " + what;
+}
+
+void ExplicitKokkosSurfaceSolver::throwPendingReaderError() const {
+    if (!reader_error_.empty())
+        throw std::runtime_error("2D plugin reader failed earlier in the run; " + reader_error_);
+}
+
+// The reader entry points are noexcept (ISurfaceSolver): a Kokkos exception inside one ended the
+// process in std::terminate with nothing on stderr (Windows CUDA, a deep_copy extent mismatch).
+// Each runs its body under a catch that records the first failure; the next advance or fold
+// raises it, so the engine ends the run with an error that names the message.
+void ExplicitKokkosSurfaceSolver::ensureHost(unsigned fields) noexcept {
+    try {
+        ensureHostUnguarded(fields);
+    } catch (const std::exception& e) {
+        noteReaderFailure("ensureHost", e.what());
+    } catch (...) {
+        noteReaderFailure("ensureHost", "unknown exception");
+    }
+}
+
+void ExplicitKokkosSurfaceSolver::ensureHostCells(unsigned fields) noexcept {
+    try {
+        if (fail_reader_at_ > 0 && ++reader_calls_ == fail_reader_at_)
+            throw std::runtime_error("test hook: OPENSWMM_2D_FAIL_READER reader failure");
+        ensureHostCellsUnguarded(fields);
+    } catch (const std::exception& e) {
+        noteReaderFailure("ensureHostCells", e.what());
+    } catch (...) {
+        noteReaderFailure("ensureHostCells", "unknown exception");
+    }
+}
+
+void ExplicitKokkosSurfaceSolver::ledgersChangedOnHost(unsigned fields) noexcept {
+    try {
+        ledgersChangedOnHostUnguarded(fields);
+    } catch (const std::exception& e) {
+        noteReaderFailure("ledgersChangedOnHost", e.what());
+    } catch (...) {
+        noteReaderFailure("ledgersChangedOnHost", "unknown exception");
+    }
+}
+
+void ExplicitKokkosSurfaceSolver::ensureHostUnguarded(unsigned fields) {
+    if (!initialized_)
+        return;
+    kperf::Scope performance_scope(perf_counters_);
+    syncLedgerMirrors();
+    const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
+    const auto pull = [](std::vector<double>* v, const DView& d) {
+        if (v && !v->empty() && v->size() == d.extent(0))
+            hostRefresh(*v, d);
+    };
+    if (fields & kLedgerApplied) {
+        // What the publish drained before the ledgers stayed on the device: the pending applied
+        // depths and volumes added into the state arrays, the evaporation into its total.
+        Kokkos::fence();
+        if (state_->infil_applied.size() == nt && state_->coupling_applied.size() == nt) {
+            hostRefresh(infil_applied_host_, d_infil_applied_);
+            for (std::size_t i = 0; i < nt; ++i)
+                state_->infil_applied[i] += infil_applied_host_[i];
+            zeroFill(d_infil_applied_);
+            hostRefresh(coupling_applied_host_, d_coupling_applied_);
+            for (std::size_t i = 0; i < nt; ++i)
+                state_->coupling_applied[i] += coupling_applied_host_[i];
+            zeroFill(d_coupling_applied_);
+            host_applied_dirty_ = true;
+        }
+        const int nblocks = static_cast<int>((nt + kLedgerBlock - 1) / kLedgerBlock);
+        ledgerBlockFold(false, false, nblocks);
+        Kokkos::fence();
+        hostRefresh(fold_out_host_, d_fold_out_);
+        double evaporation = 0.0;
+        for (int b = 0; b < nblocks; ++b)
+            evaporation += fold_out_host_[3 * static_cast<std::size_t>(b) + 2];
+        state_->evap_loss_total += evaporation;
+    }
+    // Plan S4: the surface arrays, whole, when a reader wants more than the registered cells.
+    if (const unsigned want = fields & (kHostSurface | kHostTransport) & ~host_valid_) {
+        Kokkos::fence();
+        if (want & kHostVolume)
+            hostRefresh(state_->volume, d_volume_);
+        if (want & kHostHead)
+            hostRefresh(state_->head, d_head_);
+        if (want & kHostDepth)
+            hostRefresh(state_->depth, d_depth_);
+        if (want & kHostEdgeFlux)
+            hostRefresh(state_->edge_flux, d_edge_flux_);
+        if ((want & kHostMomentum) && swe_) {
+            hostRefresh(qcx_host_, d_qcx_);
+            hostRefresh(qcy_host_, d_qcy_);
+        }
+        // Plan S5: the refresh arrays, each only when its device copy exists.
+        const auto pullIf = [](std::vector<double>& host, const DView& d) {
+            if (!host.empty() && host.size() == d.extent(0))
+                hostRefresh(host, d);
+        };
+        if (want & kHostStats) {
+            pullIf(state_->cell_continuity_err, d_cont_err_);
+            pullIf(state_->stat_max_depth, d_stat_max_depth_);
+            pullIf(state_->stat_max_velocity, d_stat_max_velocity_);
+            pullIf(state_->stat_max_cont_err, d_stat_max_cont_err_);
+            pullIf(state_->stat_cum_volume, d_stat_cum_volume_);
+            pullIf(state_->stat_max_head, d_stat_max_head_);
+            pullIf(state_->stat_min_head, d_stat_min_head_);
+            pullIf(state_->stat_depth_time, d_stat_depth_time_);
+            pullIf(state_->stat_vx_time, d_stat_vx_time_);
+            pullIf(state_->stat_vy_time, d_stat_vy_time_);
+            pullIf(state_->stat_time_max_depth, d_stat_time_max_depth_);
+            pullIf(state_->stat_time_max_velocity, d_stat_time_max_velocity_);
+            pullIf(state_->stat_peak_vx, d_stat_peak_vx_);
+            pullIf(state_->stat_peak_vy, d_stat_peak_vy_);
+        }
+        if (want & kHostVelocity) {
+            pullIf(state_->face_vx, d_face_vx_);
+            pullIf(state_->face_vy, d_face_vy_);
+        }
+        if (want & kHostSpanStart) {
+            pullIf(state_->old_volume, d_old_volume_);
+            pullIf(state_->old_depth, d_old_depth_);
+        }
+        // Plan R1.1: the transport rows, whole.
+        if ((want & kHostMass) && species_)
+            pullIf(state_->transport.cell_mass, d_cmass_);
+        if ((want & kHostRunoff) && species_ && has_runoff_)
+            pullIf(state_->transport.cell_runoff_vol, d_runoff_);
+        host_valid_ |= want;
+    }
+    if ((fields & kLedgerCumulative) && cum_host_stale_) {
+        pull(ledgers_.infil_cumulative, d_infil_cum_);
+        pull(ledgers_.coupling_cumulative, d_coupling_cum_);
+        cum_host_stale_ = false;
+    }
+    if ((fields & kLedgerMemory) && memory_host_stale_) {
+        pull(ledgers_.infil_applied_since, d_infil_since_);
+        memory_host_stale_ = false;
+    }
+    if ((fields & kLedgerSubcatch) && subcatch_host_stale_) {
+        pull(ledgers_.subcatch_recharge, d_subcatch_recharge_);
+        subcatch_host_stale_ = false;
+    }
+}
+
+bool ExplicitKokkosSurfaceSolver::foldLedgers(const LedgerFold& fold) {
+    if (!initialized_ || !fold.block_partials)
+        return false;
+    throwPendingReaderError();
+    kperf::Scope performance_scope(perf_counters_);
+    const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
+    const int nblocks = static_cast<int>((nt + kLedgerBlock - 1) / kLedgerBlock);
+    if (fold.nblocks != nblocks || state_->infil_applied.size() != nt ||
+        state_->coupling_applied.size() != nt)
+        return false;
+    syncLedgerMirrors();
+    // 1. The host's share of the applied ledgers.
+    if (host_applied_dirty_) {
+        devRefresh(d_infil_host_, state_->infil_applied);
+        devRefresh(d_coupling_host_, state_->coupling_applied);
+        std::fill(state_->infil_applied.begin(), state_->infil_applied.end(), 0.0);
+        std::fill(state_->coupling_applied.begin(), state_->coupling_applied.end(), 0.0);
+        host_applied_dirty_ = false;
+    } else if (const int np = static_cast<int>(pin_cells_host_.size()); np > 0) {
+        // Under the pin contract (syncPinnedVolumes) the outfall edits are the only host writes
+        // between folds, and they land at pinned cells.
+        pin_coupling_host_.resize(static_cast<std::size_t>(np));
+        for (int k = 0; k < np; ++k) {
+            double& v = state_->coupling_applied[static_cast<std::size_t>(
+                pin_cells_host_[static_cast<std::size_t>(k)])];
+            pin_coupling_host_[static_cast<std::size_t>(k)] = v;
+            v = 0.0;
+        }
+        if (d_pin_coupling_.extent(0) != static_cast<std::size_t>(np))
+            d_pin_coupling_ = DView(
+                Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("pin_coupling")), np);
+        devRefresh(d_pin_coupling_, pin_coupling_host_);
+        auto cells = d_pin_cells_;
+        auto pinned = d_pin_coupling_, host_share = d_coupling_host_;
+        Kokkos::parallel_for(
+            "pinnedCoupling", Kokkos::RangePolicy<ExecSpace>(0, np),
+            KOKKOS_LAMBDA(int k) { host_share(cells(k)) = pinned(k); });
+    }
+    // 2. The subcatchment share, before the block fold clears the applied depths.
+    const bool route_aq = fold.infiltration && d_subcatch_recharge_.extent(0) > 0 &&
+                          d_subcatch_ptr_.extent(0) == d_subcatch_recharge_.extent(0) + 1;
+    if (route_aq)
+        ledgerSubcatchFold(nblocks);
+    // 3. The block fold: cumulative arrays on the device, the partials out.
+    ledgerBlockFold(true, fold.infiltration, nblocks);
+    Kokkos::fence();
+    hostRefresh(fold_out_host_, d_fold_out_);
+    double evaporation = 0.0;
+    for (int b = 0; b < nblocks; ++b) {
+        const std::size_t ub = static_cast<std::size_t>(b);
+        fold.block_partials[4 * ub + 1] = fold_out_host_[3 * ub];
+        fold.block_partials[4 * ub + 2] = fold_out_host_[3 * ub + 1];
+        evaporation += fold_out_host_[3 * ub + 2];
+    }
+    state_->evap_loss_total += evaporation;
+    if (route_aq) {
+        std::vector<double>& recharge = *ledgers_.subcatch_recharge;
+        for (std::size_t s = 0; s < recharge.size(); ++s)
+            recharge[s] = fold_out_host_[3 * static_cast<std::size_t>(nblocks) + s];
+        subcatch_host_stale_ = false;
+    }
+    cum_host_stale_ = memory_host_stale_ = true;
+    return true;
+}
+
+void ExplicitKokkosSurfaceSolver::ledgerSubcatchFold(int nblocks) {
+    auto ptr = d_subcatch_ptr_, cells = d_subcatch_cells_;
+    auto applied_dev = d_infil_applied_, applied_host = d_infil_host_;
+    auto area = d_tri_area_;
+    auto recharge = d_subcatch_recharge_, out = d_fold_out_;
+    const int base = 3 * nblocks;
+    Kokkos::parallel_for(
+        "ledger_subcatch", Kokkos::RangePolicy<ExecSpace>(0, static_cast<int>(recharge.extent(0))),
+        KOKKOS_LAMBDA(int s) {
+            double r = recharge(s);
+            for (int p = ptr(s); p < ptr(s + 1); ++p) {
+                const int i = cells(p);
+                const double applied = applied_host(i) + applied_dev(i);
+                if (applied != 0.0)
+                    r += applied * area(i);
+            }
+            recharge(s) = r;
+            out(base + s) = r;
+        });
+}
+
+void ExplicitKokkosSurfaceSolver::ledgerBlockFold(bool consume, bool infiltration, int nblocks) {
+    const int nt = mesh_->n_triangles();
+    const int block = kLedgerBlock;
+    auto infil_dev = d_infil_applied_, infil_host = d_infil_host_;
+    auto coupling_dev = d_coupling_applied_, coupling_host = d_coupling_host_;
+    auto evap = d_evap_applied_;
+    auto vol = d_volume_, area = d_tri_area_;
+    auto cum = d_infil_cum_, since = d_infil_since_, coupling_cum = d_coupling_cum_;
+    auto out = d_fold_out_;
+    const bool track_cum = cum.extent(0) == static_cast<std::size_t>(nt);
+    const bool track_memory = since.extent(0) == static_cast<std::size_t>(nt);
+    const bool track_coupling = coupling_cum.extent(0) == static_cast<std::size_t>(nt);
+    Kokkos::parallel_for(
+        "ledger_fold", Kokkos::RangePolicy<ExecSpace>(0, nblocks), KOKKOS_LAMBDA(int b) {
+            const int first = b * block;
+            const int last = first + block < nt ? first + block : nt;
+            double infil_b = 0.0, storage_b = 0.0, evap_b = 0.0;
+            for (int i = first; i < last; ++i) {
+                evap_b += evap(i);
+                evap(i) = 0.0;
+                if (!consume)
+                    continue;
+                // The host pass's `applied`: what its drain had added into state.infil_applied.
+                const double applied = infil_host(i) + infil_dev(i);
+                if (infiltration) {
+                    if (track_memory)
+                        since(i) += applied;
+                    if (applied != 0.0) {
+                        infil_b += applied * area(i);
+                        if (track_cum)
+                            cum(i) += applied;
+                    }
+                }
+                if (track_coupling)
+                    coupling_cum(i) += coupling_host(i) + coupling_dev(i);
+                storage_b += vol(i);
+                infil_dev(i) = 0.0;
+                infil_host(i) = 0.0;
+                coupling_dev(i) = 0.0;
+                coupling_host(i) = 0.0;
+            }
+            out(3 * b) = infil_b;
+            out(3 * b + 1) = storage_b;
+            out(3 * b + 2) = evap_b;
+        });
+}
+
+// ===========================================================================
+// Host residency of the surface arrays (plan S4)
+// ===========================================================================
+
+// ===========================================================================
+// The 30 s refresh on the device (plan S5)
+// ===========================================================================
+//
+// computeCellContinuity, computeFaceVelocity and SurfaceStateData::update_statistics, expression
+// for expression: each kernel visits one cell and its edge slots in the host loop's order, so the
+// results carry the host's bits (the rates are the ones the plugin itself uploaded, which equal the
+// host's resolved rates unless a runtime forcing overlay is active; the router keeps the host path
+// then). The results stay on the device and cross at the report step.
+
+void ExplicitKokkosSurfaceSolver::buildStatisticsArrays(const MeshData& mesh,
+                                                        const SurfaceStateData& state) {
+    const std::size_t nt = static_cast<std::size_t>(mesh.n_triangles());
+    const std::size_t n3 = nt * static_cast<std::size_t>(kMaxCellVerts);
+    const auto fresh = [](const char* name, const std::vector<double>& host) {
+        DView d(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string(name)), host.size());
+        if (!host.empty())
+            devRefresh(d, host); // the host arrays are the source at initialize
+        return d;
+    };
+    d_old_volume_ = fresh("old_volume", state.old_volume);
+    d_old_depth_ = fresh("old_depth", state.old_depth);
+    d_cont_err_ = fresh("cell_continuity_err", state.cell_continuity_err);
+    d_face_vx_ = fresh("face_vx", state.face_vx);
+    d_face_vy_ = fresh("face_vy", state.face_vy);
+    d_stat_max_depth_ = fresh("stat_max_depth", state.stat_max_depth);
+    d_stat_max_velocity_ = fresh("stat_max_velocity", state.stat_max_velocity);
+    d_stat_max_cont_err_ = fresh("stat_max_cont_err", state.stat_max_cont_err);
+    d_stat_cum_volume_ = fresh("stat_cum_volume", state.stat_cum_volume);
+    d_stat_max_head_ = fresh("stat_max_head", state.stat_max_head);
+    d_stat_min_head_ = fresh("stat_min_head", state.stat_min_head);
+    d_stat_depth_time_ = fresh("stat_depth_time", state.stat_depth_time);
+    d_stat_vx_time_ = fresh("stat_vx_time", state.stat_vx_time);
+    d_stat_vy_time_ = fresh("stat_vy_time", state.stat_vy_time);
+    d_stat_time_max_depth_ = fresh("stat_time_max_depth", state.stat_time_max_depth);
+    d_stat_time_max_velocity_ = fresh("stat_time_max_velocity", state.stat_time_max_velocity);
+    d_stat_peak_vx_ = fresh("stat_peak_vx", state.stat_peak_vx);
+    d_stat_peak_vy_ = fresh("stat_peak_vy", state.stat_peak_vy);
+    // The per-slot geometry the velocity least squares reads, in MeshData::slot order.
+    std::vector<int> nbr(n3, -1), bc(n3, -1), nv(nt, 0);
+    std::vector<double> len(n3, 0.0), mz(n3, 0.0), conv(n3, 1.0), vnx(n3, 0.0), vny(n3, 0.0),
+        zlo(n3, 0.0), zhi(n3, 0.0);
+    for (std::size_t i = 0; i < nt; ++i) {
+        const int c = static_cast<int>(i);
+        nv[i] = mesh.cell_vertex_count(c);
+        for (int k = 0; k < nv[i]; ++k) {
+            const std::size_t s = static_cast<std::size_t>(MeshData::slot(c, k));
+            nbr[s] = mesh.cell_neighbour(c, k);
+            len[s] = mesh.edge_length[s];
+            mz[s] = mesh.edge_mz(s);
+            conv[s] = s < mesh.edge_conveyance.size() ? mesh.edge_conveyance[s] : 1.0;
+            vnx[s] = mesh.edge_nx[s];
+            vny[s] = mesh.edge_ny[s];
+            int va, vb;
+            mesh.cell_edge_vertices(c, k, va, vb);
+            const double za = mesh.vz[static_cast<std::size_t>(va)];
+            const double zb = mesh.vz[static_cast<std::size_t>(vb)];
+            zlo[s] = (za < zb) ? za : zb;
+            zhi[s] = (za < zb) ? zb : za;
+        }
+    }
+    for (std::size_t k = 0; k < bc_slot_host_.size(); ++k)
+        bc[static_cast<std::size_t>(bc_slot_host_[k])] = static_cast<int>(k);
+    d_slot_nbr_ = devCopy("slot_nbr", nbr);
+    d_slot_bc_ = devCopy("slot_bc", bc);
+    d_cell_nv_ = devCopy("cell_nv", nv);
+    d_slot_len_ = devCopy("slot_len", len);
+    d_slot_mz_ = devCopy("slot_mz", mz);
+    d_slot_conv_ = devCopy("slot_conv", conv);
+    d_slot_vnx_ = devCopy("slot_vnx", vnx);
+    d_slot_vny_ = devCopy("slot_vny", vny);
+    d_slot_zlo_ = devCopy("slot_zlo", zlo);
+    d_slot_zhi_ = devCopy("slot_zhi", zhi);
+}
+
+bool ExplicitKokkosSurfaceSolver::saveStateOnDevice() {
+    if (!initialized_ || d_old_volume_.extent(0) != d_volume_.extent(0) ||
+        d_old_depth_.extent(0) != d_depth_.extent(0))
+        return false;
+    kperf::Scope performance_scope(perf_counters_);
+    Kokkos::deep_copy(d_old_volume_, d_volume_);
+    Kokkos::deep_copy(d_old_depth_, d_depth_);
+    host_valid_ &= ~unsigned(kHostSpanStart);
+    if (poison_stale_) {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        std::fill(state_->old_volume.begin(), state_->old_volume.end(), nan);
+        std::fill(state_->old_depth.begin(), state_->old_depth.end(), nan);
+    }
+    return true;
+}
+
+bool ExplicitKokkosSurfaceSolver::refreshStatisticsOnDevice(double dt, double span) {
+    const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
+    if (!initialized_ || d_cont_err_.extent(0) != nt || d_stat_max_depth_.extent(0) != nt ||
+        d_face_vx_.extent(0) != nt || d_old_volume_.extent(0) != nt)
+        return false;
+    kperf::Scope performance_scope(perf_counters_);
+    statsContinuityDev(dt);
+    if (swe_)
+        momentumVelocityDev();
+    else
+        statsVelocityDev();
+    statsEnvelopesDev(span);
+    Kokkos::fence();
+    const double now = state_->stat_elapsed + span; // SurfaceStateData::update_statistics
+    state_->stat_elapsed = now;
+    host_valid_ &= ~unsigned(kHostStats | kHostVelocity);
+    if (poison_stale_) {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        for (std::vector<double>* v :
+             {&state_->cell_continuity_err, &state_->face_vx, &state_->face_vy,
+              &state_->stat_max_depth, &state_->stat_max_velocity, &state_->stat_max_cont_err,
+              &state_->stat_cum_volume, &state_->stat_max_head, &state_->stat_min_head,
+              &state_->stat_depth_time, &state_->stat_vx_time, &state_->stat_vy_time,
+              &state_->stat_time_max_depth, &state_->stat_time_max_velocity, &state_->stat_peak_vx,
+              &state_->stat_peak_vy})
+            std::fill(v->begin(), v->end(), nan);
+    }
+    return true;
+}
+
+void ExplicitKokkosSurfaceSolver::statsContinuityDev(double dt) {
+    const int nt = mesh_->n_triangles();
+    auto err = d_cont_err_;
+    if (dt <= 0.0) {
+        Kokkos::deep_copy(err, 0.0);
+        return;
+    }
+    const double inv_dt = 1.0 / dt;
+    const double dry = opts_->dry_depth;
+    const int kv = kMaxCellVerts;
+    auto ef = d_edge_flux_, vol = d_volume_, old_vol = d_old_volume_, depth = d_depth_;
+    auto area = d_tri_area_, rain = d_rain_, coup = d_coup_, evap = d_evap_, infil = d_infil_;
+    auto nv = d_cell_nv_;
+    Kokkos::parallel_for(
+        "stats_continuity", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
+            double flux_sum = 0.0;
+            for (int e = 0; e < nv(i); ++e)
+                flux_sum += ef(i * kv + e);
+            const double source = (rain(i) + coup(i) - sourceSink(evap(i), depth(i), dry) -
+                                   sourceSink(infil(i), depth(i), dry)) *
+                                  area(i);
+            const double storage_rate = (vol(i) - old_vol(i)) * inv_dt;
+            err(i) = storage_rate - (flux_sum + source);
+        });
+}
+
+void ExplicitKokkosSurfaceSolver::statsVelocityDev() {
+    const int nt = mesh_->n_triangles();
+    const double dry = opts_->dry_depth;
+    const double missing = std::numeric_limits<double>::quiet_NaN();
+    const bool vfr_face = opts_->face_reconstruction == FaceDepth2D::VFR_FACE;
+    const bool diffusive = diffusive_;
+    const int bt_stage = static_cast<int>(BoundaryType::SPECIFIED_STAGE);
+    const int kv = kMaxCellVerts;
+    auto vx = d_face_vx_, vy = d_face_vy_, depth = d_depth_, head = d_head_, ef = d_edge_flux_;
+    auto cz = d_tri_cz_;
+    auto nv = d_cell_nv_, nbr = d_slot_nbr_, sbc = d_slot_bc_;
+    auto len = d_slot_len_, mz = d_slot_mz_, conv = d_slot_conv_, nx = d_slot_vnx_;
+    auto ny = d_slot_vny_, zlo = d_slot_zlo_, zhi = d_slot_zhi_;
+    auto bc_type = d_bc_type_;
+    auto bc_head = d_bc_head_;
+    Kokkos::parallel_for(
+        "stats_velocity", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
+            const double h = depth(i);
+            vx(i) = missing;
+            vy(i) = missing;
+            if (!Kokkos::isfinite(h))
+                return;
+            if (h <= 0.0 || h < dry) {
+                vx(i) = 0.0;
+                vy(i) = 0.0;
+                return;
+            }
+            double a00 = 0.0, a01 = 0.0, a11 = 0.0, b0 = 0.0, b1 = 0.0;
+            bool known = true;
+            for (int e = 0; e < nv(i); ++e) {
+                const int idx = i * kv + e;
+                const int j = nbr(idx);
+                const double flow = ef(idx);
+                const double length = len(idx);
+                if (!Kokkos::isfinite(flow)) {
+                    known = false;
+                    break;
+                }
+                double eta = head(i);
+                double hf = h;
+                if (j >= 0) {
+                    const double hj = head(j);
+                    eta = (eta < hj) ? hj : eta; // std::max(eta, head[j])
+                    hf = inertial::faceFlowDepth(eta, eta, mz(idx));
+                } else if (sbc(idx) >= 0 && bc_type(sbc(idx)) == bt_stage) {
+                    const double stage = bc_head(sbc(idx));
+                    eta = (eta < stage) ? stage : eta;
+                    if (diffusive) {
+                        const double lift = stage - cz(i);
+                        hf = head(i) > stage ? h : ((lift < 0.0) ? 0.0 : lift);
+                    } else {
+                        hf = inertial::faceFlowDepth(eta, eta, cz(i));
+                    }
+                }
+                if (vfr_face)
+                    hf = inertial::faceDepthFromEta(eta, zlo(idx), zhi(idx));
+                const double porosity = j >= 0 ? conv(idx) : 1.0;
+                const double area_e = length * hf * porosity;
+                if (!Kokkos::isfinite(area_e)) {
+                    known = false;
+                    break;
+                }
+                if (length <= 1e-12 || hf <= dry || area_e <= 0.0) {
+                    if (flow != 0.0) {
+                        known = false;
+                        break;
+                    }
+                    continue;
+                }
+                const double nxe = nx(idx), nye = ny(idx);
+                a00 += area_e * nxe * nxe;
+                a01 += area_e * nxe * nye;
+                a11 += area_e * nye * nye;
+                b0 += nxe * flow;
+                b1 += nye * flow;
+            }
+            const double det = a00 * a11 - a01 * a01;
+            const double trace = a00 + a11;
+            if (!known || !(det > 1e-10 * trace * trace))
+                return;
+            const double ux = (a11 * b0 - a01 * b1) / det;
+            const double uy = (a00 * b1 - a01 * b0) / det;
+            if (Kokkos::isfinite(ux) && Kokkos::isfinite(uy)) {
+                vx(i) = ux;
+                vy(i) = uy;
+            }
+        });
+}
+
+void ExplicitKokkosSurfaceSolver::momentumVelocityDev() {
+    const int nt = mesh_->n_triangles();
+    const double dry = opts_->dry_depth;
+    auto vx = d_face_vx_, vy = d_face_vy_, depth = d_depth_, qcx = d_qcx_, qcy = d_qcy_;
+    Kokkos::parallel_for(
+        "momentum_velocity", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
+            const double h = depth(i);
+            vx(i) = h > dry ? -qcx(i) / h : 0.0;
+            vy(i) = h > dry ? -qcy(i) / h : 0.0;
+        });
+}
+
+void ExplicitKokkosSurfaceSolver::statsEnvelopesDev(double span) {
+    const int nt = mesh_->n_triangles();
+    const double dt = span;
+    const double now = state_->stat_elapsed + dt; // the sample stands for the end of the span
+    auto depth = d_depth_, head = d_head_, vol = d_volume_, vx = d_face_vx_, vy = d_face_vy_;
+    auto err = d_cont_err_;
+    auto smd = d_stat_max_depth_, smv = d_stat_max_velocity_, smce = d_stat_max_cont_err_;
+    auto scv = d_stat_cum_volume_, smh = d_stat_max_head_, smnh = d_stat_min_head_;
+    auto sdt = d_stat_depth_time_, svx = d_stat_vx_time_, svy = d_stat_vy_time_;
+    auto stmd = d_stat_time_max_depth_, stmv = d_stat_time_max_velocity_;
+    auto spx = d_stat_peak_vx_, spy = d_stat_peak_vy_;
+    Kokkos::parallel_for(
+        "stats_envelopes", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
+            if (depth(i) > smd(i)) {
+                smd(i) = depth(i);
+                stmd(i) = now;
+            }
+            const double speed = Kokkos::sqrt(vx(i) * vx(i) + vy(i) * vy(i));
+            if (Kokkos::isfinite(speed) && (!Kokkos::isfinite(smv(i)) || speed > smv(i))) {
+                smv(i) = speed;
+                stmv(i) = now;
+                spx(i) = vx(i);
+                spy(i) = vy(i);
+            }
+            const double aerr = Kokkos::abs(err(i));
+            if (aerr > smce(i))
+                smce(i) = aerr;
+            scv(i) += vol(i) * dt;
+            if (Kokkos::isfinite(head(i))) {
+                if (!(head(i) <= smh(i)))
+                    smh(i) = head(i);
+                if (!(head(i) >= smnh(i)))
+                    smnh(i) = head(i);
+            }
+            sdt(i) += depth(i) * dt;
+            if (Kokkos::isfinite(speed)) {
+                svx(i) += vx(i) * dt;
+                svy(i) += vy(i) * dt;
+            }
+        });
+}
+
+void ExplicitKokkosSurfaceSolver::markHostStale() {
+    host_valid_ = 0;
+    host_list_valid_ = 0;
+    // OPENSWMM_2D_HOST_EAGER=1: pull everything at every publish, as before plan S4. A fallback
+    // for a host owner this plan has not routed, and the bisection switch of its gate.
+    static const bool eager = std::getenv("OPENSWMM_2D_HOST_EAGER") != nullptr;
+    if (eager) {
+        ensureHost(kHostSurface | kHostTransport);
+        return;
+    }
+    if (!poison_stale_)
+        return;
+    // The test switch: a reader that does not ask for the array sees NaN, not old water.
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    std::fill(state_->volume.begin(), state_->volume.end(), nan);
+    std::fill(state_->head.begin(), state_->head.end(), nan);
+    std::fill(state_->depth.begin(), state_->depth.end(), nan);
+    std::fill(state_->edge_flux.begin(), state_->edge_flux.end(), nan);
+    std::fill(qcx_host_.begin(), qcx_host_.end(), nan);
+    std::fill(qcy_host_.begin(), qcy_host_.end(), nan);
+    if (species_) {
+        auto& tr = state_->transport;
+        std::fill(tr.cell_mass.begin(), tr.cell_mass.end(), nan);
+        if (has_runoff_)
+            std::fill(tr.cell_runoff_vol.begin(), tr.cell_runoff_vol.end(), nan);
+    }
+}
+
+void ExplicitKokkosSurfaceSolver::registerHostCells(const std::vector<int>& cells) {
+    router_cells_ = cells;
+    host_cells_dirty_ = true;
+}
+
+void ExplicitKokkosSurfaceSolver::rebuildHostCells() {
+    const int nt = mesh_->n_triangles();
+    host_cells_ = router_cells_;
+    host_cells_.insert(host_cells_.end(), pin_cells_host_.begin(), pin_cells_host_.end());
+    host_cells_.insert(host_cells_.end(), bc_cell_host_.begin(), bc_cell_host_.end());
+    host_cells_.erase(std::remove_if(host_cells_.begin(), host_cells_.end(),
+                                     [nt](int c) { return c < 0 || c >= nt; }),
+                      host_cells_.end());
+    std::sort(host_cells_.begin(), host_cells_.end());
+    host_cells_.erase(std::unique(host_cells_.begin(), host_cells_.end()), host_cells_.end());
+    d_host_cells_ = devCopy("host_cells", host_cells_);
+    host_cells_dirty_ = false;
+    // The result packet carries the reader cells (plan S7): it follows the list whoever rebuilt it
+    // (pullWindowResult, or a cell read between windows), or the next unpack overruns it.
+    sizeWindowPackets();
+}
+
+void ExplicitKokkosSurfaceSolver::gatherToHost(std::vector<double>& host, const DView& view,
+                                               const IView& index, int n) {
+    if (d_gather_.extent(0) < static_cast<std::size_t>(n))
+        d_gather_ = DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("gather")),
+                          static_cast<std::size_t>(n));
+    auto out = d_gather_;
+    Kokkos::parallel_for(
+        "gather_host_cells", Kokkos::RangePolicy<ExecSpace>(0, n),
+        KOKKOS_LAMBDA(int k) { out(k) = view(index(k)); });
+    Kokkos::fence();
+    host.resize(static_cast<std::size_t>(n));
+
+    // d_gather_ only grows (reader cells, then boundary slots); copy its first n entries back
+    // since deep_copy refuses views of different sizes. The host array is the one that the reader sees, so it must be updated.
+    hostRefresh(host, Kokkos::subview(d_gather_, std::make_pair(static_cast<std::size_t>(0),
+                                                                static_cast<std::size_t>(n))));
+}
+
+void ExplicitKokkosSurfaceSolver::ensureHostCellsUnguarded(unsigned fields) {
+    if (!initialized_)
+        return;
+    const unsigned want = fields &
+                          (kHostVolume | kHostHead | kHostDepth | kHostEdgeFlux | kHostTransport) &
+                          ~host_valid_ & ~host_list_valid_;
+    if (!want)
+        return;
+    kperf::Scope performance_scope(perf_counters_);
+    if (host_cells_dirty_)
+        rebuildHostCells();
+    const int nl = static_cast<int>(host_cells_.size());
+    const auto scatter = [&](std::vector<double>& array, const DView& view) {
+        gatherToHost(gather_host_, view, d_host_cells_, nl);
+        for (int k = 0; k < nl; ++k)
+            array[static_cast<std::size_t>(host_cells_[static_cast<std::size_t>(k)])] =
+                gather_host_[static_cast<std::size_t>(k)];
+    };
+    if (nl > 0) {
+        if (want & kHostVolume)
+            scatter(state_->volume, d_volume_);
+        if (want & kHostHead)
+            scatter(state_->head, d_head_);
+        if (want & kHostDepth)
+            scatter(state_->depth, d_depth_);
+    }
+    if (want & kHostEdgeFlux) {
+        const int nbc = static_cast<int>(bc_slot_host_.size());
+        if (nbc > 0) {
+            gatherToHost(gather_host_, d_edge_flux_, d_bc_slot_, nbc);
+            for (int k = 0; k < nbc; ++k)
+                state_->edge_flux[static_cast<std::size_t>(
+                    bc_slot_host_[static_cast<std::size_t>(k)])] =
+                    gather_host_[static_cast<std::size_t>(k)];
+        }
+    }
+    // Plan R1.1: the species masses and the runoff volumes at the registered cells (the outfall
+    // exchange edits them at the pinned cells every routing step).
+    if ((want & kHostMass) && species_ && nl > 0) {
+        const std::size_t ns = static_cast<std::size_t>(ns_);
+        const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
+        const std::size_t nl_sz = static_cast<std::size_t>(nl);
+        const std::size_t total = ns * nl_sz;
+        if (d_gather_.extent(0) < total)
+            d_gather_ = DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, "gather"), total);
+        auto out = d_gather_, mass = d_cmass_;
+        auto cells = d_host_cells_;
+        Kokkos::parallel_for(
+            "gather_mass", Kokkos::RangePolicy<ExecSpace>(0, static_cast<int>(total)),
+            KOKKOS_LAMBDA(int j) {
+                const std::size_t r = static_cast<std::size_t>(j) / nl_sz;
+                const std::size_t k = static_cast<std::size_t>(j) % nl_sz;
+                out(j) = mass(r * nt + static_cast<std::size_t>(cells(static_cast<int>(k))));
+            });
+        Kokkos::fence();
+        gather_host_.resize(total);
+        hostRefresh(gather_host_,
+                    Kokkos::subview(d_gather_, std::make_pair(0, static_cast<int>(total))));
+        auto& cm = state_->transport.cell_mass;
+        for (std::size_t r = 0; r < ns; ++r)
+            for (std::size_t k = 0; k < nl_sz; ++k)
+                cm[r * nt + static_cast<std::size_t>(host_cells_[k])] = gather_host_[r * nl_sz + k];
+    }
+    if ((want & kHostRunoff) && species_ && has_runoff_ && nl > 0) {
+        gatherToHost(gather_host_, d_runoff_, d_host_cells_, nl);
+        auto& rv = state_->transport.cell_runoff_vol;
+        for (int k = 0; k < nl; ++k)
+            rv[static_cast<std::size_t>(host_cells_[static_cast<std::size_t>(k)])] =
+                gather_host_[static_cast<std::size_t>(k)];
+    }
+    host_list_valid_ |= want;
 }
 
 void ExplicitKokkosSurfaceSolver::pinExternalSourceCells(const std::vector<int>& cells) {
@@ -4054,6 +5610,20 @@ void ExplicitKokkosSurfaceSolver::pinExternalSourceCells(const std::vector<int>&
     for (const int c : cells)
         pin(c) = 1;
     Kokkos::deep_copy(d_pin_t0_, pin);
+    // The list syncPinnedVolumes uploads: every pinned cell so far, ascending and unique.
+    pin_cells_host_.insert(pin_cells_host_.end(), cells.begin(), cells.end());
+    std::sort(pin_cells_host_.begin(), pin_cells_host_.end());
+    pin_cells_host_.erase(std::unique(pin_cells_host_.begin(), pin_cells_host_.end()),
+                          pin_cells_host_.end());
+    const std::size_t np = pin_cells_host_.size();
+    d_pin_cells_ = devCopy("pin_cells", pin_cells_host_);
+    pin_stride_ = 3 + (species_ ? ns_ + 1 : 0); // + the species masses and a runoff slot (R1.1)
+    d_pin_pack_ = DView("pin_pack", static_cast<std::size_t>(pin_stride_) * np);
+    pin_pack_host_.assign(static_cast<std::size_t>(pin_stride_) * np, 0.0);
+    host_cells_dirty_ = true; // the pinned cells belong to the reader cell list (plan S4)
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    window_static_stale_ = true;
+#endif
     cycles_since_rebuild_ = 1000;
 }
 
@@ -4061,6 +5631,7 @@ void ExplicitKokkosSurfaceSolver::finalize() {
     kperf::Scope performance_scope(perf_counters_);
     if (!initialized_)
         return;
+    ensureHost(kHostAll); // the end-of-run readers take everything from the host arrays
     kperf::dump();
     // The same end-of-run diagnostics as the serial marcher.
     if (n_wall_drag_ > 0)
@@ -4093,6 +5664,7 @@ void ExplicitKokkosSurfaceSolver::finalize() {
 #ifdef OPENSWMM_ENABLE_METAL_FACES
     metal_faces_.reset();
     metal_swe_.reset();
+    metal_window_.reset();
 #endif
     initialized_ = false;
 }
@@ -4120,5 +5692,396 @@ ISurfaceSolver::RunStats ExplicitKokkosSurfaceSolver::run_stats() const noexcept
         s.tier_cells[k] = tier_occupancy_[static_cast<std::size_t>(k)];
     return s;
 }
+
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+void ExplicitKokkosSurfaceSolver::fillWindowScope(metal::WindowInit& init) const {
+    init.momentum = swe_         ? mw::WindowMomentum::full_swe
+                    : diffusive_ ? mw::WindowMomentum::diffusive_wave
+                                 : mw::WindowMomentum::local_inertial;
+    init.order = second_order_ ? 2u : 1u;
+    init.tiers = static_cast<std::uint32_t>(K_);
+    init.features = (species_ ? mw::feature_species : 0u) |
+                    (physics_ ? mw::feature_momentum_physics : 0u) |
+                    (opts_->advection ? mw::feature_advection : 0u) |
+                    (state_->heat.enabled ? mw::feature_heat : 0u);
+}
+
+std::vector<char> ExplicitKokkosSurfaceSolver::packWindowInit() const {
+    const MeshData& m = *mesh_;
+    const int nt = m.n_triangles();
+    const std::size_t unt = static_cast<std::size_t>(nt);
+    const auto& cz = m.tri_cz;
+    WindowMessage msg;
+    std::vector<double> vz(4 * unt, 0.0), qz(6 * unt, 0.0), qa(2 * unt, 0.0);
+    std::vector<int> nv(unt);
+    for (std::size_t i = 0; i < unt; ++i) {
+        nv[i] = m.cell_nv[i];
+        for (int k = 0; k < std::min(nv[i], kMaxCellVerts); ++k)
+            vz[4 * i + k] = m.vz[static_cast<std::size_t>(m.cell_v[4 * i + k])] - cz[i];
+        if (has_quads_ && nv[i] == 4) {
+            for (int k = 0; k < 6; ++k)
+                qz[6 * i + k] = m.quad_vfr_z[6 * i + k] - cz[i];
+            qa[2 * i] = m.quad_vfr_a[2 * i];
+            qa[2 * i + 1] = m.quad_vfr_a[2 * i + 1];
+        }
+    }
+    msg.array("cell_area", m.tri_area);
+    msg.array("cell_vertex_z", vz);
+    msg.array("cell_quad_z", qz);
+    msg.array("cell_quad_a", qa);
+    msg.array("cell_nv", nv);
+    msg.array("cell_lpos", edges_.cell_lpos);
+    msg.array("cell_manning_n", m.mannings_n);
+    const int ne = edges_.ne;
+    std::vector<double> dz(static_cast<std::size_t>(ne));
+    for (int e = 0; e < ne; ++e)
+        dz[e] =
+            cz[static_cast<std::size_t>(edges_.cR[e])] - cz[static_cast<std::size_t>(edges_.cL[e])];
+    msg.array("face_cl", edges_.cL);
+    msg.array("face_cr", edges_.cR);
+    msg.array("face_xi", edges_.xi);
+    msg.array("face_nx", edges_.nx);
+    msg.array("face_ny", edges_.ny);
+    msg.array("face_dz", dz);
+    msg.array("cell_ptr", edges_.cell_ptr);
+    msg.array("cell_edge", edges_.cell_edge);
+    msg.array("cell_sign", std::vector<double>(edges_.cell_sign.begin(), edges_.cell_sign.end()));
+    msg.array("slot_length", m.edge_length);
+    msg.array("slot_nx", m.edge_nx);
+    msg.array("slot_ny", m.edge_ny);
+    const std::vector<double> wall_ptr = hostValues(d_wall_ptr_),
+                              wall_slot = hostValues(d_wall_slot_);
+    msg.array("wall_ptr", wall_ptr);
+    msg.array("wall_slot", wall_slot);
+    msg.array("bc_cell", bc_cell_host_);
+    msg.array("bc_slot", bc_slot_host_);
+    msg.array("bc_run_ptr", hostValues(d_bc_run_ptr_));
+
+    // Coupling points, each on the datum of its cell (as WebGpuSurfaceSolver::initialize): its
+    // head stencil in couplingHead2D's order of precedence, its availability stencil, and every
+    // elevation relative to that datum, the differences taken here in double.
+    const std::size_t np = exch_host_.size();
+    std::vector<int> cell(np), node(np), law(np), eq(np), mode(np), hb(np), he(np), ab(np), ae(np);
+    std::vector<int> st_cell;
+    std::vector<double> cst(np, 0.0), cd(np), area(np), geo(3 * np), coef(5 * np), crown(np, 0.0);
+    std::vector<double> st_w, st_dz;
+    const bool vfr = opts_->cell_closure == CellClosure2D::VFR;
+    const std::vector<int>* head_cells = state_->coupling_head_cells;
+    for (std::size_t k = 0; k < np; ++k) {
+        const CouplingPoint& cp = (*state_->node_coupling)[k];
+        const int ci = cp.cell_idx, vtx = cp.vertex_idx;
+        const double zp = pointDatum(cp, m);
+        auto entry = [&](int t, double w, double offset) {
+            st_cell.push_back(t);
+            st_w.push_back(w);
+            st_dz.push_back(offset);
+        };
+        cell[k] = ci;
+        node[k] = cp.node_idx;
+        law[k] = cp.law;
+        eq[k] = cp.equalize ? 1 : 0;
+        hb[k] = static_cast<int>(st_cell.size());
+        if (ci < 0) {
+            mode[k] = mw::head_cell;
+        } else if (cp.head_end > cp.head_begin && head_cells) {
+            mode[k] = mw::head_wet_mean_cell;
+            for (int p = cp.head_begin; p < cp.head_end; ++p) {
+                const int t = (*head_cells)[static_cast<std::size_t>(p)];
+                entry(t, 0.0, cz[static_cast<std::size_t>(t)] - zp);
+            }
+        } else if (vtx < 0) {
+            mode[k] = mw::head_cell;
+        } else if (vfr) {
+            mode[k] = mw::head_wet_mean;
+            cst[k] = m.vz[static_cast<std::size_t>(vtx)] - zp;
+            for (int p = m.vert_stencil_ptr[vtx]; p < m.vert_stencil_ptr[vtx + 1]; ++p) {
+                const int t = m.vert_stencil_idx[p];
+                entry(t, 0.0, cz[static_cast<std::size_t>(t)] - zp);
+            }
+        } else {
+            mode[k] = mw::head_weighted;
+            double c = -zp;
+            for (int p = m.vert_stencil_ptr[vtx]; p < m.vert_stencil_ptr[vtx + 1]; ++p) {
+                const int t = m.vert_stencil_idx[p];
+                entry(t, m.vert_stencil_wt[p], 0.0);
+                c += m.vert_stencil_wt[p] * cz[static_cast<std::size_t>(t)];
+            }
+            cst[k] = c;
+        }
+        he[k] = static_cast<int>(st_cell.size());
+        ab[k] = he[k];
+        if (vtx >= 0) {
+            for (int p = m.vert_stencil_ptr[vtx]; p < m.vert_stencil_ptr[vtx + 1]; ++p)
+                entry(m.vert_stencil_idx[p], 0.0, 0.0);
+        } else if (ci >= 0) {
+            entry(ci, 0.0, 0.0);
+        }
+        ae[k] = static_cast<int>(st_cell.size());
+        cd[k] = cp.cd;
+        area[k] = cp.area;
+        geo[3 * k + 0] = cp.geo.z_crest - zp;
+        geo[3 * k + 1] = cp.geo.l_weir;
+        geo[3 * k + 2] = cp.geo.a_orif;
+        coef[5 * k + 0] = cp.coef.c_w;
+        coef[5 * k + 1] = cp.coef.c_sw;
+        coef[5 * k + 2] = cp.coef.c_oi;
+        coef[5 * k + 3] = cp.coef.c_oo;
+        coef[5 * k + 4] = cp.coef.h_eps;
+        if (state_->nodes_1d) {
+            const auto ni = static_cast<std::size_t>(cp.node_idx);
+            const auto& nodes = *state_->nodes_1d;
+            crown[k] = (nodes.invert_elev[ni] + nodes.full_depth[ni]) * opts_->len_1d_to_2d - zp;
+        }
+    }
+    msg.array("cp_cell", cell);
+    msg.array("cp_node", node);
+    msg.array("cp_law", law);
+    msg.array("cp_eq", eq);
+    msg.array("cp_mode", mode);
+    msg.array("cp_head_b", hb);
+    msg.array("cp_head_e", he);
+    msg.array("cp_avail_b", ab);
+    msg.array("cp_avail_e", ae);
+    msg.array("cp_const", cst);
+    msg.array("cp_cd", cd);
+    msg.array("cp_area", area);
+    msg.array("cp_geo", geo);
+    msg.array("cp_coef", coef);
+    msg.array("cp_crown", crown);
+    msg.array("cp_group_ptr", hostValues(d_cp_group_ptr_));
+    msg.array("cp_group_item", hostValues(d_cp_group_item_));
+    msg.array("st_cell", st_cell);
+    msg.array("st_weight", st_w);
+    msg.array("st_dz", st_dz);
+    msg.array("pin_t0", hostValues(d_pin_t0_));
+    msg.array("conveyance", hostValues(d_conveyance_));
+
+    mw::WindowInit init{};
+    init.n_cells = static_cast<std::uint32_t>(nt);
+    init.n_faces = static_cast<std::uint32_t>(ne);
+    init.n_csr = static_cast<std::uint32_t>(edges_.cell_ptr[unt]);
+    init.n_walls = static_cast<std::uint32_t>(wall_slot.size());
+    init.n_bc_slots = static_cast<std::uint32_t>(bc_cell_host_.size());
+    init.n_bc_runs = static_cast<std::uint32_t>(n_bc_runs_);
+    init.n_points = static_cast<std::uint32_t>(np);
+    init.n_point_groups = static_cast<std::uint32_t>(n_cp_groups_);
+    init.n_stencil = static_cast<std::uint32_t>(st_cell.size());
+    init.n_nodes = static_cast<std::uint32_t>(d_node_head_.extent(0));
+    fillWindowScope(init);
+    init.vfr_closure = vfr ? 1u : 0u;
+    init.front_rebuild = front_rebuild_ ? 1u : 0u;
+    init.dry_depth = opts_->dry_depth;
+    init.cfl_number = opts_->cfl_number;
+    init.max_timestep = opts_->max_timestep;
+    init.h_move = opts_->h_move;
+    init.exchange_beta = opts_->exchange_beta;
+    init.vfr_min_wet_frac = opts_->vfr_min_wet_frac;
+    init.len_1d_to_2d = opts_->len_1d_to_2d;
+    init.vol_1d_to_2d = opts_->vol_1d_to_2d;
+    return msg.finish(mw::WindowOp::init, &init, sizeof init);
+}
+
+std::vector<char> ExplicitKokkosSurfaceSolver::packWindowRequest(double t_current, double t_target,
+                                                                 bool with_static) const {
+    const MeshData& m = *mesh_;
+    const auto& cz = m.tri_cz;
+    WindowMessage msg;
+    std::vector<double> eta = hostValues(d_head_);
+    for (std::size_t i = 0; i < eta.size(); ++i)
+        eta[i] -= cz[i];
+    msg.array("volume", hostValues(d_volume_));
+    msg.array("eta", eta);
+    msg.array("qx", hostValues(d_qcx_));
+    msg.array("qy", hostValues(d_qcy_));
+    if (with_static)
+        msg.array("pin_t0", hostValues(d_pin_t0_));
+    msg.array("rain", hostValues(d_rain_));
+    msg.array("evaporation", hostValues(d_evap_));
+    msg.array("coupling", hostValues(d_coup_));
+    msg.array("infiltration", hostValues(d_infil_));
+    const std::size_t nbc = bc_cell_host_.size();
+    std::vector<double> bc_head = hostValues(d_bc_head_);
+    for (std::size_t k = 0; k < nbc; ++k)
+        bc_head[k] -= cz[static_cast<std::size_t>(bc_cell_host_[k])];
+    msg.array("bc_type", hostValues(d_bc_type_));
+    msg.array("bc_slope", hostValues(d_bc_slope_));
+    msg.array("bc_head", bc_head);
+    msg.array("bc_flow", hostValues(d_bc_flow_));
+    msg.array("bc_conv", nbc > 0 ? hostValues(d_bc_conv_) : std::vector<double>{});
+    const std::size_t np = exch_host_.size();
+    const std::vector<double> nh = hostValues(d_node_head_);
+    std::vector<double> h1d(np, 0.0);
+    for (std::size_t k = 0; k < np && !nh.empty(); ++k) {
+        const CouplingPoint& cp = (*state_->node_coupling)[k];
+        h1d[k] =
+            nh[static_cast<std::size_t>(cp.node_idx)] * opts_->len_1d_to_2d - pointDatum(cp, m);
+    }
+    const std::vector<double> nv = hostValues(d_node_volume_), nfv = hostValues(d_node_fullvol_);
+    std::vector<double> ponded(nv.size());
+    for (std::size_t n = 0; n < nv.size(); ++n)
+        ponded[n] = nv[n] > nfv[n] ? nv[n] - nfv[n] : 0.0;
+    msg.array("cp_head_1d", h1d);
+    msg.array("node_depth", hostValues(d_node_depth_));
+    msg.array("node_ponded", ponded);
+    msg.array("node_pond_area", hostValues(d_node_pond_area_));
+    if (with_static)
+        msg.array("conveyance", hostValues(d_conveyance_));
+    mw::WindowRequest req{};
+    req.t_current = t_current;
+    req.t_target = t_target;
+    req.t_last_sync = t_last_sync_;
+    req.coupling_window = state_->node_pond_area_m2 ? state_->coupling_window_s : 0.0;
+    req.dt0 = dt0_;
+    req.cycles_since_rebuild = cycles_since_rebuild_;
+    return msg.finish(mw::WindowOp::window, &req, sizeof req);
+}
+
+// The reference: this solver's own result for the window, in double, in the layout of a window
+// response (WindowResult, then every kResult array in table order, count doubles each); dvolume is
+// the change of the double volume over the window.
+void ExplicitKokkosSurfaceSolver::dumpWindowResult(double t_target) const {
+    mw::WindowResult r{};
+    r.t_end = t_target;
+    r.last_dt = last_dt_;
+    r.dt0 = dt0_;
+    r.steps = r.substeps = static_cast<std::uint64_t>(last_steps_);
+    r.face_passes = static_cast<std::uint64_t>(face_passes_ - window_dump_passes0_);
+    r.cycles_since_rebuild = cycles_since_rebuild_;
+    r.n_active = n_active_;
+    r.front_breach = front_breach_ ? 1u : 0u;
+    r.bad_cell = -1;
+    std::vector<double> dv = hostValues(d_volume_);
+    for (std::size_t i = 0; i < dv.size(); ++i)
+        dv[i] -= window_dump_v0_[i];
+    const std::size_t nbc = bc_cell_host_.size();
+    const std::vector<std::vector<double>> arrays = {dv,
+                                                     hostValues(d_qcx_),
+                                                     hostValues(d_qcy_),
+                                                     hostValues(d_q_),
+                                                     hostValues(d_active_),
+                                                     hostValues(d_bc_accum_),
+                                                     hostValues(d_exch_),
+                                                     hostValues(d_bc_in_),
+                                                     hostValues(d_bc_out_),
+                                                     hostValues(d_bc_requested_),
+                                                     hostValues(d_bc_last_flow_),
+                                                     nbc > 0 ? hostValues(d_bc_last_dt_)
+                                                             : std::vector<double>{},
+                                                     hostValues(d_evap_applied_),
+                                                     hostValues(d_infil_applied_),
+                                                     hostValues(d_coupling_applied_)};
+    std::vector<char> out(sizeof r);
+    std::memcpy(out.data(), &r, sizeof r);
+    for (const auto& a : arrays) {
+        const auto* c = reinterpret_cast<const char*>(a.data());
+        out.insert(out.end(), c, c + a.size() * sizeof(double));
+    }
+    writeFile(dumpName(window_dump_dir_, window_dump_count_, "ref"), out.data(), out.size());
+    // The step sizes, for a replay at matched steps (check_metal_window.py --matched).
+    writeFile(dumpName(window_dump_dir_, window_dump_count_, "dts"), window_dump_dts_.data(),
+              window_dump_dts_.size() * sizeof(double));
+}
+
+std::vector<char> ExplicitKokkosSurfaceSolver::packWindowReset(bool clear_face_discharge) const {
+    const auto& cz = mesh_->tri_cz;
+    WindowMessage msg;
+    std::vector<double> eta = hostValues(d_head_);
+    for (std::size_t i = 0; i < eta.size(); ++i)
+        eta[i] -= cz[i];
+    msg.array("volume", hostValues(d_volume_));
+    msg.array("eta", eta);
+    msg.array("qx", hostValues(d_qcx_));
+    msg.array("qy", hostValues(d_qcy_));
+    const mw::WindowReset reset{cycles_since_rebuild_,
+                                clear_face_discharge ? mw::reset_clear_face_discharge : 0u};
+    return msg.finish(mw::WindowOp::reset, &reset, sizeof reset);
+}
+
+// The window on the worker (FaceProtocol.hpp). The host keeps its double state: the window's
+// volume change is added in double, head and depth come from this solver's own closure, and the
+// momentum, face discharge, activity and ledgers land in the views publishAndCopyBack reads.
+void ExplicitKokkosSurfaceSolver::advanceWindow(double t_current, double t_target) {
+    std::vector<std::vector<std::uint32_t>> out;
+    const mw::WindowResult r =
+        metal_window_->request(packWindowRequest(t_current, t_target, window_static_stale_), &out);
+    window_static_stale_ = false;
+    if (r.bad_cell >= 0)
+        throw std::runtime_error("FULL_SWE pressure or momentum exceeds finite range at cell " +
+                                 std::to_string(r.bad_cell));
+    const auto values = [&](std::string_view name) {
+        const std::uint32_t id = mw::window_array(name);
+        const std::vector<std::uint32_t>& words = out[id];
+        std::vector<double> v(words.size());
+        for (std::size_t k = 0; k < words.size(); ++k) {
+            if (mw::kWindowArrays[id].type == mw::ElementType::f32) {
+                float x;
+                std::memcpy(&x, &words[k], sizeof x);
+                v[k] = x;
+            } else {
+                std::int32_t x;
+                std::memcpy(&x, &words[k], sizeof x);
+                v[k] = x;
+            }
+        }
+        return v;
+    };
+    std::vector<double> vol(static_cast<std::size_t>(mesh_->n_triangles()));
+    hostRefresh(vol, d_volume_);
+    const std::vector<double> dv = values("dvolume");
+    for (std::size_t i = 0; i < vol.size(); ++i) {
+        // A cell the device emptied can land a rounding below zero; the closure reads it as dry.
+        const double v = vol[i] + dv[i];
+        vol[i] = v > 0.0 ? v : 0.0;
+    }
+    devRefresh(d_volume_, vol);
+    reconstructAllDev();
+    devRefresh(d_qcx_, values("qx_out"));
+    devRefresh(d_qcy_, values("qy_out"));
+    devRefresh(d_q_, values("face_q"));
+    {
+        const std::vector<double> active = values("active");
+        auto h = Kokkos::create_mirror_view(d_active_);
+        for (std::size_t i = 0; i < active.size(); ++i)
+            h(i) = static_cast<int>(active[i]);
+        Kokkos::deep_copy(d_active_, h);
+    }
+    // Zeroed at each advance's start (A8): the window's own.
+    devRefresh(d_bc_accum_, values("bc_accum"));
+    devRefresh(d_exch_, values("exchange"));
+    devRefresh(d_bc_last_flow_, values("bc_last_flow"));
+    devRefresh(d_bc_last_dt_, values("bc_last_dt"));
+    // Drained by publishAndCopyBack (or kept accumulating there when it does not drain them).
+    const auto accumulate = [&](const DView& d, std::string_view name) {
+        std::vector<double> v(d.extent(0));
+        hostRefresh(v, d);
+        const std::vector<double> add = values(name);
+        for (std::size_t k = 0; k < v.size(); ++k)
+            v[k] += add[k];
+        devRefresh(d, v);
+    };
+    accumulate(d_bc_in_, "bc_in");
+    accumulate(d_bc_out_, "bc_out");
+    accumulate(d_bc_requested_, "bc_requested");
+    accumulate(d_evap_applied_, "evap_applied");
+    accumulate(d_infil_applied_, "infil_applied");
+    accumulate(d_coupling_applied_, "coupling_applied");
+    last_dt_ = r.last_dt;
+    dt0_ = r.dt0;
+    last_steps_ = static_cast<long>(r.steps);
+    substeps_run_ += static_cast<long>(r.substeps);
+    face_passes_ += static_cast<long>(r.face_passes);
+    cycles_since_rebuild_ = r.cycles_since_rebuild;
+    n_active_ = r.n_active;
+    front_breach_ = r.front_breach != 0;
+    t_last_sync_ = t_target; // the window ends with its lazy sources or a rebuild at t_target
+    // One activity sample per window (the worker does not report its rebuilds).
+    telemetry_.emplace_back(t_target, n_active_);
+    tier_occupancy_[0] += n_active_;
+}
+
+void ExplicitKokkosSurfaceSolver::resetWindow(bool clear_face_discharge) {
+    metal_window_->request(packWindowReset(clear_face_discharge));
+}
+#endif
 
 } // namespace openswmm::twoD::gpu

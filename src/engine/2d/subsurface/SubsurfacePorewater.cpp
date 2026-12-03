@@ -10,6 +10,7 @@
  */
 
 #include "core/ProcessPerf.hpp"
+#include "../Math2D.hpp"
 #include "SubsurfaceSolver.hpp"
 #include "../data/SolverOptions2D.hpp"
 #include "../heat/PorewaterTransport.hpp"
@@ -562,7 +563,7 @@ void SubsurfaceSolver::fireGroundPorewaterSpecies(int i, const CellFlux& f) noex
                             boundaries_[pulse.boundary].flux_out[r] += pulse.flux_out[r] * scale;
                 }
                 const double decay = euler || r == tr_.age_row ? 0 : tr_.decay[k],
-                             keep = decay > 0 ? std::exp(-decay * f.dt) : 1;
+                             keep = decay > 0 ? libm::exp(-decay * f.dt) : 1;
                 for (std::size_t j = 0; j < nl; ++j) {
                     if (!std::isfinite(advected.mass[j]) || advected.mass[j] < 0)
                         throw std::runtime_error("Invalid accepted porewater species sink.");

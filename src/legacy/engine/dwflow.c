@@ -68,6 +68,8 @@ static void findSurfArea(int link, double q, double length, double* h1, double* 
 static double findLocalLosses(int link, double a1, double a2, double aMid, double q);
 
 static double getWidth(TXsect* xsect, double y);
+static double getStepWidth(TXsect* xsect, double y, double yOld);
+static double getStepStartDepth(int n, double offset);
 static double getSlotWidth(TXsect* xsect, double y);
 static double getArea(TXsect* xsect, double y, double wSlot);
 static double getSlotArea(TXsect* xsect, double y);
@@ -556,6 +558,9 @@ void findSurfArea(int j, double q, double length, double* h1, double* h2, double
     double width1;                  // top width at upstrm end (ft)
     double width2;                  // top width at downstrm end (ft)
     double widthMid;                // top width at midpt. (ft)
+    double oldDepth1;               // upstrm flow depth at step start (ft)
+    double oldDepth2;               // downstrm flow depth at step start (ft)
+    double oldDepthMid;             // midpt. flow depth at step start (ft)
     double surfArea1 = 0.0;         // surface area at upstream node (ft2)
     double surfArea2 = 0.0;         // surface area st downstrm node (ft2)
     double criticalDepth;           // critical flow depth (ft)
@@ -587,9 +592,12 @@ void findSurfArea(int j, double q, double length, double* h1, double* h2, double
         flowDepthMid = 0.5 * (flowDepth1 + flowDepth2);
         if (flowDepthMid < FUDGE)
             flowDepthMid = FUDGE;
-        width1 = getWidth(xsect, flowDepth1);
-        width2 = getWidth(xsect, flowDepth2);
-        widthMid = getWidth(xsect, flowDepthMid);
+        oldDepth1 = getStepStartDepth(n1, Link[j].offset1);
+        oldDepth2 = getStepStartDepth(n2, Link[j].offset2);
+        oldDepthMid = MAX(0.5 * (oldDepth1 + oldDepth2), FUDGE);
+        width1 = getStepWidth(xsect, flowDepth1, oldDepth1);
+        width2 = getStepWidth(xsect, flowDepth2, oldDepth2);
+        widthMid = getStepWidth(xsect, flowDepthMid, oldDepthMid);
         surfArea1 = (width1 + widthMid) * length / 4.;
         surfArea2 = (widthMid + width2) * length / 4. * fasnh;
         break;
@@ -738,6 +746,54 @@ double getWidth(TXsect* xsect, double y) {
     if (y / xsect->yFull >= CrownCutoff && !xsect_isOpen(xsect->type))
         y = CrownCutoff * xsect->yFull;
     return xsect_getWofY(xsect, y);
+}
+
+//=============================================================================
+
+/**
+ * @brief Computes the top width a conduit end gives node continuity over a
+ *        routing step.
+ *
+ * @details Under SLOT, once the step touches the slot (either depth above the
+ * crown), returns the secant (A(y) - A(yOld)) / (y - yOld) of the area the
+ * conduit books (getArea), so the depth change a node takes from its surface
+ * area stores the water the link volume gains. The Sjoberg width falls from
+ * 0.20 wMax at the crown to 0.01 wMax at 1.78 full depths: on a rising step
+ * the width at the new depth is the narrowest on the interval, and a node
+ * crossing the crown in one step booked a fraction of the closed-section and
+ * slot area the link then stored (issue #225). Otherwise, or when the depth
+ * moved no more than FUDGE, returns getWidth(y).
+ *
+ * @param xsect Ptr. to conduit cross section.
+ * @param[in] y Flow depth at the current iterate (ft).
+ * @param[in] yOld Flow depth at the start of the routing step (ft).
+ * @return Top width (ft).
+ */
+double getStepWidth(TXsect* xsect, double y, double yOld) {
+    if (SurchargeMethod == SLOT && !xsect_isOpen(xsect->type) && MAX(y, yOld) > xsect->yFull &&
+        fabs(y - yOld) > FUDGE)
+        return (getArea(xsect, y, getSlotWidth(xsect, y)) -
+                getArea(xsect, yOld, getSlotWidth(xsect, yOld))) /
+               (y - yOld);
+    return getWidth(xsect, y);
+}
+
+//=============================================================================
+
+/**
+ * @brief Computes a conduit end's flow depth at the start of the routing step.
+ *
+ * @details Applies the clamps dwflow_findConduitFlow() applies to the current
+ * depth to the node's depth at the start of the step.
+ *
+ * @param[in] n Node index.
+ * @param[in] offset Conduit offset above the node invert (ft).
+ * @return Flow depth (ft), at least FUDGE.
+ */
+double getStepStartDepth(int n, double offset) {
+    double z = Node[n].invertElev + offset;
+    double h = MAX(Node[n].oldDepth + Node[n].invertElev, z);
+    return MAX(h - z, FUDGE);
 }
 
 //=============================================================================

@@ -63,6 +63,7 @@
 #define OPENSWMM_ENGINE_2D_QUAD_VFR_HPP
 
 #include <cmath>
+#include <type_traits>
 
 #include "VfrClosure.hpp"
 
@@ -71,6 +72,20 @@ namespace openswmm::twoD {
 /// Number of doubles of precomputed elevation data per quad cell: two sorted
 /// sub-triangle triples.
 inline constexpr int kQuadVfrZ = 6;
+
+/**
+ * @brief Step tolerance of the safeguarded Newton in quadEtaFromMeanDepth.
+ *
+ * @param[in] relief Quad relief (highest minus lowest sub-triangle vertex), m.
+ * @return 1e-13·(1 + relief) in double. 1e-13 is below FP32 resolution, so float uses
+ * 1e-6·(1 + relief), the triangle closure's FP32 tolerance (vfrNewtonTolerance).
+ */
+template <class Real> OPENSWMM_KERNEL_FN Real quadVfrNewtonTolerance(Real relief) noexcept {
+    if constexpr (std::is_same_v<Real, float>)
+        return 1.0e-6f * (1.0f + relief);
+    else
+        return 1.0e-13 * (1.0 + relief);
+}
 
 /**
  * @brief Wetted-area fraction of the quad at stage η (dh̄/dη away from the ε-tail).
@@ -107,10 +122,13 @@ OPENSWMM_KERNEL_FN double quadWetFraction(const double* zs, double A1, double A2
  * @return Area-weighted regularized nonnegative mean depth in m.
  * @note Read-only host/device calculation; caller retains all storage.
  */
-OPENSWMM_KERNEL_FN double quadMeanDepthFromEta(const double* zs, double A1, double A2, double eta,
-                                               double eps) noexcept {
-    const double d1 = vfrMeanDepthFromEta(zs[0], zs[1], zs[2], eta, eps);
-    const double d2 = vfrMeanDepthFromEta(zs[3], zs[4], zs[5], eta, eps);
+template <class Real>
+OPENSWMM_KERNEL_FN Real quadMeanDepthFromEta(const Real* zs, std::type_identity_t<Real> A1,
+                                             std::type_identity_t<Real> A2,
+                                             std::type_identity_t<Real> eta,
+                                             std::type_identity_t<Real> eps) noexcept {
+    const Real d1 = vfrMeanDepthFromEta(zs[0], zs[1], zs[2], eta, eps);
+    const Real d2 = vfrMeanDepthFromEta(zs[3], zs[4], zs[5], eta, eps);
     return (A1 * d1 + A2 * d2) / (A1 + A2);
 }
 
@@ -131,23 +149,26 @@ OPENSWMM_KERNEL_FN double quadMeanDepthFromEta(const double* zs, double A1, doub
  * contribute zero.
  * @note Read-only host/device calculation; caller retains all storage.
  */
-OPENSWMM_KERNEL_FN double quadMeanDepthSlope(const double* zs, double A1, double A2, double eta,
-                                             double eps) noexcept {
-    double s = 0.0;
+template <class Real>
+OPENSWMM_KERNEL_FN Real quadMeanDepthSlope(const Real* zs, std::type_identity_t<Real> A1,
+                                           std::type_identity_t<Real> A2,
+                                           std::type_identity_t<Real> eta,
+                                           std::type_identity_t<Real> eps) noexcept {
+    Real s = Real(0.0);
     for (int k = 0; k < 2; ++k) {
-        const double z1 = zs[3 * k], z2 = zs[3 * k + 1], z3 = zs[3 * k + 2];
-        const double A = (k == 0) ? A1 : A2;
-        const double relief = z3 - z1;
-        double w;
-        if (eps <= 0.0 || relief < kVfrFlatRelief) {
+        const Real z1 = zs[3 * k], z2 = zs[3 * k + 1], z3 = zs[3 * k + 2];
+        const Real A = (k == 0) ? A1 : A2;
+        const Real relief = z3 - z1;
+        Real w;
+        if (eps <= Real(0.0) || relief < Real(kVfrFlatRelief)) {
             w = vfrWetFraction(z1, z2, z3, eta);
         } else {
-            const double eta_s = vfrStageAtWetFraction(z1, z2, z3, eps);
+            const Real eta_s = vfrStageAtWetFraction(z1, z2, z3, eps);
             if (eta >= eta_s) {
                 w = vfrWetFraction(z1, z2, z3, eta);
             } else {
-                const double d = vfrMeanDepthFromEta(z1, z2, z3, eta, eps);
-                w = (d > 0.0) ? eps : 0.0;
+                const Real d = vfrMeanDepthFromEta(z1, z2, z3, eta, eps);
+                w = (d > Real(0.0)) ? eps : Real(0.0);
             }
         }
         s += A * w;
@@ -174,19 +195,22 @@ OPENSWMM_KERNEL_FN double quadMeanDepthSlope(const double* zs, double A1, double
  * Newton iterations and returns its final iterate without a convergence code.
  * @note Read-only host/device calculation; caller retains all storage.
  */
-OPENSWMM_KERNEL_FN double quadEtaFromMeanDepth(const double* zs, double A1, double A2,
-                                               double mean_depth, double eps) noexcept {
-    const double A = A1 + A2;
-    const double zbar1 = (zs[0] + zs[1] + zs[2]) / 3.0;
-    const double zbar2 = (zs[3] + zs[4] + zs[5]) / 3.0;
-    const double zw = (A1 * zbar1 + A2 * zbar2) / A;
-    const double ztop = (zs[2] > zs[5]) ? zs[2] : zs[5];
-    const double zlow = (zs[0] < zs[3]) ? zs[0] : zs[3];
-    const double relief = ztop - zlow;
+template <class Real>
+OPENSWMM_KERNEL_FN Real quadEtaFromMeanDepth(const Real* zs, std::type_identity_t<Real> A1,
+                                             std::type_identity_t<Real> A2,
+                                             std::type_identity_t<Real> mean_depth,
+                                             std::type_identity_t<Real> eps) noexcept {
+    const Real A = A1 + A2;
+    const Real zbar1 = (zs[0] + zs[1] + zs[2]) / Real(3.0);
+    const Real zbar2 = (zs[3] + zs[4] + zs[5]) / Real(3.0);
+    const Real zw = (A1 * zbar1 + A2 * zbar2) / A;
+    const Real ztop = (zs[2] > zs[5]) ? zs[2] : zs[5];
+    const Real zlow = (zs[0] < zs[3]) ? zs[0] : zs[3];
+    const Real relief = ztop - zlow;
 
     // Flat (or degenerate) cell: the flat closure is exact.
-    if (relief < kVfrFlatRelief)
-        return zw + ((mean_depth > 0.0) ? mean_depth : 0.0);
+    if (relief < Real(kVfrFlatRelief))
+        return zw + ((mean_depth > Real(0.0)) ? mean_depth : Real(0.0));
 
     // Fully wet: both sub-triangles submerged — flat closure exact.
     if (mean_depth >= ztop - zw)
@@ -194,28 +218,28 @@ OPENSWMM_KERNEL_FN double quadEtaFromMeanDepth(const double* zs, double A1, doub
 
     // Dry limit: the stage at which the regularised sum reaches zero — the
     // lower of the two sub-triangle dry stages (each tail ends at η_s − h_s/ε).
-    const double dry1 = vfrDryEta(zs[0], zs[1], zs[2], eps);
-    const double dry2 = vfrDryEta(zs[3], zs[4], zs[5], eps);
-    const double lo0 = (dry1 < dry2) ? dry1 : dry2;
-    if (!(mean_depth > 0.0))
+    const Real dry1 = vfrDryEta(zs[0], zs[1], zs[2], eps);
+    const Real dry2 = vfrDryEta(zs[3], zs[4], zs[5], eps);
+    const Real lo0 = (dry1 < dry2) ? dry1 : dry2;
+    if (!(mean_depth > Real(0.0)))
         return lo0;
 
     // Safeguarded Newton on the monotone sum over [lo0, ztop].
-    double lo = lo0, hi = ztop;
-    double eta = zw + mean_depth; // flat-closure guess
+    Real lo = lo0, hi = ztop;
+    Real eta = zw + mean_depth; // flat-closure guess
     if (eta <= lo || eta >= hi)
-        eta = 0.5 * (lo + hi);
+        eta = Real(0.5) * (lo + hi);
     for (int it = 0; it < 80; ++it) {
-        const double f = quadMeanDepthFromEta(zs, A1, A2, eta, eps) - mean_depth;
-        if (f > 0.0)
+        const Real f = quadMeanDepthFromEta(zs, A1, A2, eta, eps) - mean_depth;
+        if (f > Real(0.0))
             hi = eta;
         else
             lo = eta;
-        const double df = quadMeanDepthSlope(zs, A1, A2, eta, eps);
-        double next = (df > 1.0e-12) ? eta - f / df : 0.5 * (lo + hi);
+        const Real df = quadMeanDepthSlope(zs, A1, A2, eta, eps);
+        Real next = (df > Real(1.0e-12)) ? eta - f / df : Real(0.5) * (lo + hi);
         if (next <= lo || next >= hi)
-            next = 0.5 * (lo + hi); // safeguard
-        if (std::abs(next - eta) < 1.0e-13 * (1.0 + relief))
+            next = Real(0.5) * (lo + hi); // safeguard
+        if (std::abs(next - eta) < quadVfrNewtonTolerance(relief))
             return next;
         eta = next;
     }
