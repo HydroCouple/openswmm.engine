@@ -524,7 +524,6 @@ private:
     /// public reader runs its unguarded body under a catch that records the first failure, and the
     /// next entry that may throw raises it, so the engine ends the run with an error naming it.
     void ensureHostUnguarded(unsigned fields);
-    void ensureHostCellsUnguarded(unsigned fields);
     void ledgersChangedOnHostUnguarded(unsigned fields);
     void noteReaderFailure(const char* entry, const char* what) noexcept;
     void throwPendingReaderError() const;
@@ -538,10 +537,6 @@ private:
     PinnedView req_host_, res_host_;
     DView d_req_, d_res_;
     void sizeWindowPackets(); ///< size both packets to the solver's slots, nodes, points and cells
-    /// Fill, upload and unpack the request; with new_window, zero the window accumulators too
-    /// (false: the alignment test's manual substeps, which upload values mid-window).
-    void pushWindowRequest(bool new_window = true);
-    void pullWindowResult(); ///< pack, download and scatter the result; zero the receipts consumed
     /// The 30 s refresh on the device (plan S5): the continuity residual, the cell velocity and
     /// the statistics envelopes, with the span start, computed where the arrays live and pulled at
     /// the report step (kHostStats, kHostVelocity, kHostSpanStart).
@@ -576,6 +571,12 @@ public:
     void ledgerSubcatchFold(int nblocks);
     /// Plan S4 gather: host[k] = view(index(k)) for k < n, through d_gather_.
     void gatherToHost(std::vector<double>& host, const DView& view, const IView& index, int n);
+    /// Fill, upload and unpack the request; with new_window, zero the window accumulators too
+    /// (false: the alignment test's manual substeps, which upload values mid-window).
+    void pushWindowRequest(bool new_window = true);
+    void pullWindowResult(); ///< pack, download and scatter the result; zero the receipts consumed
+    /// The body of ensureHostCells, run under its reader guard (see ensureHostUnguarded).
+    void ensureHostCellsUnguarded(unsigned fields);
     /// Plan S5 kernels: the continuity residual over dt, the least-squares cell velocity (LI and
     /// DW), the momentum velocity (FULL_SWE) and the statistics envelopes over the span.
     void statsContinuityDev(double dt);
