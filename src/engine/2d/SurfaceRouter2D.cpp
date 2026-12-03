@@ -4226,13 +4226,6 @@ double SurfaceRouter2D::surfaceReactionLoss(int row) const noexcept {
     return 0;
 }
 
-/**
- * @brief Sum canonical surface water volume over all prepared mesh cells.
- * @return Surface storage m3, in ascending cell order; no depth*area reconstruction or finite
- * repair.
- * @note Requires state.volume extent>=n_cells and stable exclusive/const-consistent model. No
- * physics, allocation or clock change; active flag is not checked.
- */
 void SurfaceRouter2D::surfaceRestoredFromHotstart(SimulationContext& ctx) {
     if (!active_ || !solver_)
         return;
@@ -4244,6 +4237,13 @@ void SurfaceRouter2D::surfaceRestoredFromHotstart(SimulationContext& ctx) {
     render_dirty_ = true;
 }
 
+/**
+ * @brief Sum canonical surface water volume over all prepared mesh cells.
+ * @return Surface storage m3, in ascending cell order; no depth*area reconstruction or finite
+ * repair.
+ * @note Requires state.volume extent>=n_cells and stable exclusive/const-consistent model. No
+ * physics, allocation or clock change; active flag is not checked.
+ */
 double SurfaceRouter2D::totalVolume() const {
     ensureHostSurface(ISurfaceSolver::kHostVolume);
     // Volume is the integrated state — sum it directly (for a partly-wet cell
