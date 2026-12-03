@@ -4140,17 +4140,7 @@ void SurfaceRouter2D::resetWindowAccumulators() {
     outfall_exchange_.resetWindow();
 }
 
-/**
- * @param[in,out] ctx Matching live context for pending physics, solver statistics and warning
- * receipts.
- * @note Flushes remaining batch first; captures solver statistics and finalizes solver
- * internals, then records dispersion limiter advisories, clears source/checkpoint attachments
- * and marks inactive. Retains router mesh/state and solver object for inspection; does not
- * destroy the solver pointer. Delegated advance/finalize or warning allocation can throw after
- * partial cleanup. Must be called serially with borrowed owners still alive, before their
- * destruction.
- */
-void SurfaceRouter2D::finalize(SimulationContext& ctx) {
+void SurfaceRouter2D::flushFinalBatch(SimulationContext& ctx) {
     // Flush the partial sync batch so the 2D clock (and the exchange booking)
     // ends at the simulation end instead of up to one batch short. The
     // marcher always integrates the whole span — no failure/backlog handling.
@@ -4164,6 +4154,20 @@ void SurfaceRouter2D::finalize(SimulationContext& ctx) {
         pending_dt_ = 0.0;
         coAdvanceStep(ctx, span, last_t_, BatchPhase::FINAL);
     }
+}
+
+/**
+ * @param[in,out] ctx Matching live context for pending physics, solver statistics and warning
+ * receipts.
+ * @note Flushes remaining batch first; captures solver statistics and finalizes solver
+ * internals, then records dispersion limiter advisories, clears source/checkpoint attachments
+ * and marks inactive. Retains router mesh/state and solver object for inspection; does not
+ * destroy the solver pointer. Delegated advance/finalize or warning allocation can throw after
+ * partial cleanup. Must be called serially with borrowed owners still alive, before their
+ * destruction.
+ */
+void SurfaceRouter2D::finalize(SimulationContext& ctx) {
+    flushFinalBatch(ctx);
 #ifdef OPENSWMM_HAS_2D
     if (solver_) {
         // Publish cumulative solver statistics BEFORE finalize() frees the

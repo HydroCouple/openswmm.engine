@@ -501,6 +501,15 @@ public:
      * still alive, before their destruction.
      */
     void finalize(SimulationContext& ctx);
+    /**
+     * @brief Close the surface's last partial sync batch as the run's final batch.
+     * @param[in,out] ctx The live context; the batch books its exchanges and balance there.
+     * @note The first step of finalize, callable earlier: an end-of-run hot start save or restart
+     * record of a 2D model takes the surface after it, so the file holds the run's end and not a
+     * state one batch short (plan W4). A second call finds no pending span and returns. Inactive
+     * router or no pending batch returns. Delegated advance failures throw.
+     */
+    void flushFinalBatch(SimulationContext& ctx);
 
     /**
      * @brief Check if the 2D module is active.

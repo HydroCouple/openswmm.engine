@@ -10040,6 +10040,23 @@ std::string SWMMEngine::writeEndOfRunCheckpointSaves() {
     if (end_checkpoint_saves_done_)
         return {};
     end_checkpoint_saves_done_ = true;
+#ifdef OPENSWMM_HAS_2D
+    // Plan W4: a save or an END record of a 2D model holds the surface at the run's end, so the
+    // surface's last partial sync batch closes before the file is written (teardown's finalize
+    // would flush it after, leaving the file one batch short of the final storage). The
+    // checkpoint-based rows and an attached source history keep the accepted-step order.
+    if (surface_hotstart_ && surface_router_.isActive() && !endOfRunNeedsCheckpoint() &&
+        !restartNeedsCheckpoint() && !engine_source_history_ &&
+        ((restart_store_ && restart_end_) ||
+         std::any_of(ctx_.files.hotstart_saves.begin(), ctx_.files.hotstart_saves.end(),
+                     [](const HotstartSaveEntry& e) { return e.datetime == 0.0; }))) {
+        try {
+            surface_router_.flushFinalBatch(ctx_);
+        } catch (const std::exception& e) {
+            return std::string("SAVE HOTSTART: the 2D surface's final batch failed: ") + e.what();
+        }
+    }
+#endif
     if (restart_store_ && restart_end_) {
         restart_end_ = false;
         if (auto error = recordRestart(0.0); !error.empty())
