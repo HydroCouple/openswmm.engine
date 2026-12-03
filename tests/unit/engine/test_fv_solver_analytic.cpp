@@ -321,6 +321,105 @@ TEST(FvAnalytic, SecondOrderSharpensTheDamBreakFront) {
     EXPECT_LT(e2, e1) << "FV_ORDER 2 did not improve on first order (" << e1 << " -> " << e2 << ")";
 }
 
+TEST(FvAnalytic, SecondOrderWithoutAStencilIsFirstOrder) {
+    // A cell whose slopes the reconstruction has to zero — a chain end, an
+    // inactive cell, a dry neighbor — carries no gradient. It used to keep the
+    // second-order face path and the centered bed source anyway: a flat free
+    // surface and a flat velocity over a bed-extrapolated depth, a scheme that
+    // is neither first nor second order. Ordinary junctions end chains, so at
+    // one cell per conduit EVERY cell was such a cell, and FV_ORDER 2 on the
+    // SWASHES transcritical bump read l1 17.8 % against 5.2 % at order 1 with
+    // MINMOD and VANLEER bit-identical (#229). Such a cell is first order now.
+    auto bed = [](double x) { return 10.0 - 0.001 * x; };
+    auto make = [&](int n) {
+        Channel ch = makeWalledChannel(rectOpen(10.0, 10.0), n, 50.0, bed, 0.0);
+        // A tilted surface at rest, so the water sloshes along the sloped bed.
+        for (int i = 0; i < n; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            const double eta = 13.0 - 0.004 * (static_cast<double>(i) + 0.5) * 50.0;
+            ch.state.cell_a[ui] =
+                k::areaOfDepth(ch.mesh.geom[0], std::max(0.0, eta - ch.mesh.cell_zb[ui]));
+            ch.state.cell_q[ui] = 0.0;
+        }
+        return ch;
+    };
+    auto runAt = [&](int n, int order) {
+        Channel ch = make(n);
+        FvOptions o = defaultOptions();
+        o.order = order;
+        run(ch, o, 30.0, 1.0);
+        return ch;
+    };
+    // Two cells: both are chain ends, so neither has a stencil.
+    const Channel a1 = runAt(2, 1), a2 = runAt(2, 2);
+    for (std::size_t i = 0; i < 2; ++i) {
+        EXPECT_NEAR(a2.state.cell_a[i], a1.state.cell_a[i], 1.0e-10) << "cell " << i;
+        EXPECT_NEAR(a2.state.cell_q[i], a1.state.cell_q[i], 1.0e-10) << "cell " << i;
+    }
+    // Three cells: the middle one has a stencil, so order 2 is a different scheme.
+    const Channel b1 = runAt(3, 1), b2 = runAt(3, 2);
+    double diff = 0.0;
+    for (std::size_t i = 0; i < 3; ++i)
+        diff = std::max(diff, std::fabs(b2.state.cell_a[i] - b1.state.cell_a[i]));
+    EXPECT_GT(diff, 1.0e-6) << "order 2 changed nothing where it has a stencil";
+}
+
+TEST(FvAnalytic, SecondOrderSurvivesAnOscillatingDryBank) {
+    // Thacker's planar oscillation in a parabolic bowl, the SWASHES 4.2.1
+    // shape (a 1 m, h0 0.5 m, L 4 m) in feet, from the planar surface at rest.
+    // The wet/dry front climbs and recedes on both banks. The cells beside the
+    // front have no stencil and are first order. On the SWASHES deck of this
+    // bowl, 200 one-cell conduits joined by junctions, FV_ORDER 2 diverged at
+    // 0.6 s (Euler) and 3.2 s (RK2) at -1000 to -2000 ft/s on the dry bank
+    // (#229); that needs the junction chain and is gated by
+    // FvEngine.Order2ThackerBowlRunsToTheEnd. This single walled chain did not
+    // diverge before the fix either; it guards the dry bank at both integrators.
+    const double a = 1.0 / 0.3048, h0 = 0.5 / 0.3048, L = 4.0 / 0.3048;
+    const int n = 200;
+    const double dx = L / n;
+    auto bed = [=](double x) {
+        const double xi = (x - 0.5 * L) / a;
+        return h0 * xi * xi; // datum-anchored: 0 at the center, h0 at |xi| = 1
+    };
+    for (TimeIntegration ti : {TimeIntegration::EULER, TimeIntegration::RK2}) {
+        SCOPED_TRACE(ti == TimeIntegration::RK2 ? "RK2" : "Euler");
+        Channel ch = makeWalledChannel(rectOpen(1.0 / 0.3048, 10.0), n, dx, bed, 0.0);
+        for (int i = 0; i < n; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            const double xi = ((static_cast<double>(i) + 0.5) * dx - 0.5 * L) / a;
+            // SWASHES planar initial surface: eta = h0 (0.75 - xi) in bowl units.
+            const double eta = h0 * (0.75 - xi);
+            ch.state.cell_a[ui] =
+                k::areaOfDepth(ch.mesh.geom[0], std::max(0.0, eta - ch.mesh.cell_zb[ui]));
+            ch.state.cell_q[ui] = 0.0;
+        }
+        const double v0 = totalVolume(ch);
+        FvOptions o = defaultOptions();
+        o.order = 2;
+        o.time_integration = ti;
+        ExplicitFvSolver s;
+        s.initialize(ch.mesh, ch.state, o);
+        FvStepForcing f;
+        f.n_nodes = 0;
+        f.n_links = 0;
+        const double u_bound = 3.0 * std::sqrt(kG * h0); // ~22 ft/s; the analytic peak is ~7
+        double u_max = 0.0;
+        for (double t = 0.0; t < 10.0 - 1.0e-12; t += 0.5) { // ~5 oscillation periods
+            ASSERT_EQ(s.advance(t, t + 0.5, f), t + 0.5);
+            INetworkSolver::Divergence d;
+            ASSERT_FALSE(s.divergence(d))
+                << "diverged at t=" << t << ": " << d.value << " " << d.what;
+            for (int i = 0; i < n; ++i) {
+                const auto ui = static_cast<std::size_t>(i);
+                if (ch.state.cell_a[ui] > k::kDryArea)
+                    u_max = std::max(u_max, std::fabs(ch.state.cell_q[ui] / ch.state.cell_a[ui]));
+            }
+        }
+        EXPECT_LT(u_max, u_bound);
+        EXPECT_NEAR(totalVolume(ch), v0, 1.0e-9 * v0);
+    }
+}
+
 // ===========================================================================
 // §6.2 — Dam break
 // ===========================================================================

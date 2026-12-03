@@ -23,6 +23,15 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change for `FLOW_ROUTING FV` models with `FV_ORDER 2`: a cell without a three-cell stencil is first order.**
+  Ordinary junctions end a cell chain, so a conduit's end cells have no neighbor on one side; such a cell, like a cell
+  beside a dry one, had its slopes zeroed but stayed on the second-order face path with the centered bed source, a scheme
+  of neither order. At one cell per conduit every cell was one: on the SWASHES transcritical bump `FV_ORDER 2` read l1
+  17.8 % against 5.2 % at order 1 with `FV_LIMITER` changing nothing, and the Thacker planar bowl diverged on its dry
+  bank at -1400 ft/s within a second. Those cells now take the first-order faces and no bed source. At one cell per
+  conduit order 2 is order 1 bit for bit; at four cells it is more accurate than order 1 (bump 1.04 % vs 1.21 %,
+  Thacker 4.32 % vs 4.87 %) and the bowl runs to its end. Gates `FvAnalytic.SecondOrderWithoutAStencilIsFirstOrder`,
+  `FvEngine.Order2ThackerBowlRunsToTheEnd`, `FvEngine.Order2WithOneCellPerConduitMatchesOrder1`. (#229)
 - **Results change for DYNWAVE models whose chain of virtual junctions ends at a FIXED, TIDAL or TIMESERIES outfall:
   the chain starts on the pool its real nodes define.** A virtual junction has no initial depth of its own and is
   seeded on the surface interpolated between the nearest real nodes, but that seeding ran at parse time, before an

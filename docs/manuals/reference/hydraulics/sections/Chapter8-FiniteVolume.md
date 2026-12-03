@@ -1167,6 +1167,15 @@ diagram)*
 - The **bed** is taken from its exact per-cell gradient rather than a limited
   one. Depth at a face is then the difference of two separately
   reconstructed quantities, which is what keeps them consistent.
+- A cell **without a three-cell stencil** — the end cell of a chain (an
+  ordinary junction ends a chain; only a virtual junction is crossed), an
+  inactive cell, or a cell with a dry neighbor — is first order outright:
+  centred face states and no centred bed source. Keeping such a cell on the
+  second-order path with zeroed slopes gave it bed-extrapolated face depths
+  under a flat surface and a flat velocity, a scheme of neither order; at one
+  cell per conduit every cell is a chain end, and `FV_ORDER 2` then read a
+  larger error than `FV_ORDER 1` on a steady transcritical bump while the
+  choice of `FV_LIMITER` changed nothing.
 
 Because the two ends of a cell then see different reconstructed depths,
 the hydrostatic flux difference no longer cancels at rest by itself. A
@@ -1235,8 +1244,11 @@ maintained by the outflow scaling (8-26): the donor cell is the binding
 volume, and the scaled flux delivers exactly its remaining volume
 rather than overdrawing it, on both sides of the face at once. Under
 second-order reconstruction, any cell whose three-cell stencil contains
-a dry cell falls back to first order — its slopes are zeroed — which
-keeps the front positive and monotone.
+a dry cell is first order for that substep — centred face states and no
+centred bed source, not merely zeroed slopes — which keeps the front
+positive and monotone. A thin film beside the front left on the
+second-order face path took a bed source its faces did not balance and
+accelerated without bound on a sloping bank.
 
 **Interaction with work-list compaction.** With `FV_COMPACTION YES`
 the solver skips faces whose two sides are both dry. The active set is

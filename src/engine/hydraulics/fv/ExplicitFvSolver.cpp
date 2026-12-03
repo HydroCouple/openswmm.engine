@@ -1607,9 +1607,18 @@ void ExplicitFvSolver::reconstructState() {
         for (int i = b; i < e; ++i) {
             const int c = mesh_->chain_cells[static_cast<std::size_t>(i)];
             const auto uc = static_cast<std::size_t>(c);
+            // A cell without a stencil is FIRST order: not a second-order cell
+            // with zero slopes. The latter still bed-extrapolated its face
+            // depths under a flat surface and a flat velocity and still took
+            // the centred bed source — a scheme of neither order. Ordinary
+            // junctions end chains, so at one cell per conduit every cell was
+            // one: on the SWASHES transcritical bump FV_ORDER 2 read l1 17.8 %
+            // against 5.2 % at order 1, with MINMOD and VANLEER bit-identical
+            // because no slope was ever limited (#229).
             if (i == b || i == e - 1 || !cell_active_[uc] || !cell_ho2_[uc]) {
                 cell_eta_slope_[uc] = 0.0;
                 cell_u_slope_[uc] = 0.0;
+                cell_ho2_[uc] = 0;
                 continue;
             }
             const int cm = mesh_->chain_cells[static_cast<std::size_t>(i - 1)];
@@ -1618,10 +1627,15 @@ void ExplicitFvSolver::reconstructState() {
             const auto up = static_cast<std::size_t>(cp);
             // A dry neighbour carries no usable state; falling back to first
             // order at the wet/dry front is what keeps the front positive.
+            // Fully first order, as above: a thin film beside the front kept
+            // on the second-order face path took a bed source its faces did
+            // not balance, and the SWASHES Thacker bowl diverged on the dry
+            // bank at -1000 to -2000 ft/s (#229).
             if (state_->cell_h[um] <= k::kDryDepth || state_->cell_h[up] <= k::kDryDepth ||
                 state_->cell_h[uc] <= k::kDryDepth) {
                 cell_eta_slope_[uc] = 0.0;
                 cell_u_slope_[uc] = 0.0;
+                cell_ho2_[uc] = 0;
                 continue;
             }
             const double dm = 0.5 * (mesh_->cell_dx[um] + mesh_->cell_dx[uc]);
