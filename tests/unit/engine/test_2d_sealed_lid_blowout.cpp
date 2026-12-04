@@ -75,6 +75,7 @@ struct Deck {
     std::string coupling_row;        ///< optional [2D_NODE_COUPLING] row for J1
     std::string end_time = "00:40:00";
     std::string extra_sections; ///< sections appended to the deck
+    bool storage = false;       ///< J1 is a 1.167 m2 storage node instead of a junction
 };
 
 /**
@@ -101,8 +102,8 @@ std::string deckText(const Deck& d) {
          "VARIABLE_STEP        0.85\n"
          "ALLOW_PONDING        NO\n"
          "\n"
-         "[JUNCTIONS]\n"
-         "J1      0.0   1.0       0          "
+      << (d.storage ? "[STORAGE]\nJ1      0.0   1.0       0          FUNCTIONAL 0 0 1.167 "
+                    : "[JUNCTIONS]\nJ1      0.0   1.0       0          ")
       << d.sur_depth
       << "         0\n"
          "\n"
@@ -481,6 +482,30 @@ TEST(SealedLid2D, BlowoutOpensTheLidAtTheRim) {
     EXPECT_LT(r.max_depth, 1.7) << "the blown node rose past the outfall stage";
     EXPECT_NEAR(r.rpt_cont_1d, r.cont_1d, kReportFollowsLedger);
     EXPECT_LT(std::abs(r.cont_2d), 1e-9);
+}
+
+// An OPEN structure has no lid: a storage node coupled as OPEN (its default) ignores its SurDepth,
+// ponds and spills at the rim, and the run says why. The same storage under a MANHOLE row is
+// covered, so its SurDepth seals it.
+TEST(SealedLid2D, OpenStructureHasNoLid) {
+    Deck d;
+    d.storage = true;
+    d.sur_depth = 0.5;
+    d.stage = 1.6;
+    const LidRun open = runCase("open_storage", d);
+    ASSERT_TRUE(open.ok);
+    EXPECT_EQ(open.blowouts, 0);
+    EXPECT_FALSE(open.sealed_at_end);
+    EXPECT_GT(open.to_2d, 1.0) << "the open storage did not spill at its rim";
+    EXPECT_NE(open.rpt.find("an OPEN structure has no lid"), std::string::npos) << open.rpt;
+    EXPECT_EQ(open.rpt.find("start with a sealed lid"), std::string::npos);
+    EXPECT_LT(std::abs(open.cont_2d), 1e-9);
+
+    d.coupling_row = "J1 MANHOLE";
+    const LidRun covered = runCase("covered_storage", d);
+    ASSERT_TRUE(covered.ok);
+    EXPECT_EQ(covered.blowouts, 1);
+    EXPECT_NE(covered.rpt.find("start with a sealed lid (J1)"), std::string::npos) << covered.rpt;
 }
 
 // A node's BLOWOUT_DURATION overrides the global default; COUPLING_BLOWOUT_DURATION 0 keeps the

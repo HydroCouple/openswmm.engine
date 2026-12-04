@@ -890,9 +890,17 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         // `else` below just adds for subsequent coupling points).
         if (!ctx.coupled_node[ni]) {
             const auto& nname = ctx.node_names.name_of(cp.node_idx);
-            // A surcharge depth seals the lid: no ponding and no exchange until the head
-            // reaches rim + SurDepth (updateSealedLids).
-            if (ctx.nodes.sur_depth[ni] > 0.0) {
+            // A surcharge depth seals a covered structure's lid: no ponding and no exchange until
+            // the head reaches rim + SurDepth (updateSealedLids). An OPEN structure has no lid, so
+            // its SurDepth is ignored, as every coupled node's was before sealed lids.
+            const bool open_structure =
+                nodecoupling2d::effectiveType(ctx, cp.node_idx) == NodeCoupling2DType::OPEN;
+            if (ctx.nodes.sur_depth[ni] > 0.0 && open_structure) {
+                ctx.warnings.push_back("WARNING: 2D-coupled node '" + nname +
+                                       "' has SurDepth > 0 — ignored: an OPEN structure has no "
+                                       "lid, so the node ponds and exchanges at the rim "
+                                       "(invert + full_depth).");
+            } else if (ctx.nodes.sur_depth[ni] > 0.0) {
                 ctx.coupled_lid_sealed[ni] = SimulationContext::kLidSealed;
                 ctx.coupled_lid_nodes.push_back(cp.node_idx);
                 double duration = options_.coupling_blowout_duration;

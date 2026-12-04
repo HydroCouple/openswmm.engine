@@ -29,7 +29,7 @@ retroactive.
   adds a **Coupled Node Blowout Summary** (SurDepth, blowouts, first blowout, hours blown out, state at the end) and
   the 2D results file a `coupling_node_lid_state` int8 `[time, node]` series with a `node_names` attribute, both only
   for a model with sealed lids; mesh-output checkpoints carry the series.
-- **Results change for 2D-coupled MANHOLE, GRATE, CURB and OPEN nodes with `SurDepth > 0`: the lid is sealed until it
+- **Results change for 2D-coupled MANHOLE, GRATE and CURB nodes with `SurDepth > 0`: the lid is sealed until it
   blows out.** `SurDepth` used to be ignored on a coupled node (with a warning); the node now starts with a sealed lid:
   it neither ponds nor exchanges with the mesh and surcharges like a sealed junction. When its head reaches rim +
   `SurDepth` the lid blows out: the head drops to the rim and the node ponds on its footprint and exchanges at the rim
@@ -37,7 +37,8 @@ retroactive.
   `0` keeps the lid open). At expiry the lid is capped at once: the node stops ponding and exchanging, keeps its depth
   as pressure head, and the pond above its rim moves onto the node's coupling cells (booked as 1D coupling outflow and
   2D coupling inflow, with the node's concentrations); a head that reaches rim + `SurDepth` again blows it again. Nodes
-  with `SurDepth = 0` are unchanged. The CPU and Kokkos marchers model sealed lids; the Metal window
+  with `SurDepth = 0` are unchanged, and so are OPEN structures (the storage-node default): they have no lid, so their
+  `SurDepth` is still ignored with a warning. The CPU and Kokkos marchers model sealed lids; the Metal window
   offloads such models to Kokkos, WebGPU runs them on the CPU marcher, and in split execution the network process
   advances the lids and sends their states with every phase. Router checkpoints carry the lid state (version bit 32);
   live and material-pair checkpoints refuse sealed-lid models.

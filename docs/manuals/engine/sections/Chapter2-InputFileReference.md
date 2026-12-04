@@ -2572,7 +2572,7 @@ Coupling to the 1D network
 | COUPLING_POND_RELAX | >= 0, seconds | 0 | Relaxation time for TRACKING; 0 selects five routing steps. |
 | COUPLING_RIM_BAND | DEFAULT or >= 0, metres | DEFAULT | Height above the rim over which pond area ramps in smoothly. DEFAULT selects 0 for FOOTPRINT and 0.05 m for CHAMBER or TRACKING. Always metres. |
 | COUPLING_EQUALIZE | YES / NO / DEFAULT | DEFAULT | Caps an exchange so one coupling window cannot carry the 1D and 2D heads past each other. DEFAULT enables the cap for every junction coupling, as YES does; NO disables it. Before 2026-11-21 DEFAULT enabled it for WEIR_ORIFICE only. |
-| COUPLING_BLOWOUT_DURATION | seconds or HH:MM[:SS], >= 0 | 24:00:00 | How long a sealed lid stays blown before it is capped again. A coupled MANHOLE, GRATE, CURB or OPEN node with SurDepth > 0 is sealed: it neither spills nor drains until its head reaches rim + SurDepth, then the lid blows out and the node exchanges and ponds at the rim. 0 never re-caps. A node's BLOWOUT_DURATION overrides it. |
+| COUPLING_BLOWOUT_DURATION | seconds or HH:MM[:SS], >= 0 | 24:00:00 | How long a sealed lid stays blown before it is capped again. A coupled MANHOLE, GRATE or CURB node with SurDepth > 0 is sealed (an OPEN structure has no lid and ignores SurDepth): it neither spills nor drains until its head reaches rim + SurDepth, then the lid blows out and the node exchanges and ponds at the rim. 0 never re-caps. A node's BLOWOUT_DURATION overrides it. |
 
 Rainfall, evaporation and infiltration
 
@@ -2856,7 +2856,7 @@ Type    NONE, MANHOLE, GRATE, CURB, OPEN or OUTFALL.
 | SPREAD | >= 0, project length units | OUTFALL discharge spread radius. |
 | TAILWATER_RELAX | >= 0, seconds | OUTFALL tailwater relaxation time. |
 | H_EPS | > 0, project length units | Head below which the WEIR_ORIFICE law's regularized square root bends to a finite slope (Hydraulics §9.7). Default 0.02 m (0.066 ft), a field scale; a laboratory rig scales it with the structure, and the Rubinato tests use 0.02/6 m. Below it the law reads low: at a 7.7 mm head difference the default gives 0.81 of the plain root. |
-| BLOWOUT_DURATION | >= 0, seconds or HH:MM[:SS] | How long a blown sealed lid stays open before it is capped again; overrides [2D_OPTIONS] COUPLING_BLOWOUT_DURATION (default 24:00:00). 0 never re-caps. Only nodes with SurDepth > 0 have a sealed lid. Written as HH:MM:SS. |
+| BLOWOUT_DURATION | >= 0, seconds or HH:MM[:SS] | How long a blown sealed lid stays open before it is capped again; overrides [2D_OPTIONS] COUPLING_BLOWOUT_DURATION (default 24:00:00). 0 never re-caps. Only MANHOLE, GRATE and CURB nodes with SurDepth > 0 have a sealed lid; accepted on OPEN, where it has no effect. Written as HH:MM:SS. |
 
 Remarks:
 NONE accepts no keys and suppresses that node's map rows. OUTFALL accepts

@@ -2173,8 +2173,11 @@ represent a spatial average over the physical opening footprint.
 
 #### Sealed lids and blowouts {#hydraulics_ref_sealed_lids}
 
-A 2D-coupled `MANHOLE`, `GRATE`, `CURB` or `OPEN` node with a surcharge depth
+A 2D-coupled `MANHOLE`, `GRATE` or `CURB` node with a surcharge depth
 (`SurDepth` > 0 in `[JUNCTIONS]` or `[STORAGE]`) starts with a **sealed lid**.
+An `OPEN` structure (the default for a storage node) has no lid: its SurDepth
+is ignored with a WARNING and it ponds and exchanges at the rim, as every
+coupled node did before sealed lids.
 While sealed it neither ponds on its mesh footprint nor exchanges water with
 the mesh in either direction: it surcharges like a sealed junction up to
 rim + SurDepth. When its depth reaches full depth + SurDepth the lid **blows
