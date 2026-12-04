@@ -2179,15 +2179,6 @@ retroactive.
   Built-in plugin metadata (`IPluginComponentInfo::license_type`) now reports
   `"Apache-2.0"`.
 
-### Fixed
-
-- **`test_engine_2d_surface` no longer fails in every default build.** The
-  engine compiles its 2D sources only under `OPENSWMM_BUILD_2D`, but the test
-  executable was created unconditionally, so a default build produced a target
-  that could not link (undefined `twoD::validateMesh`, `twoD::is2DOptionKey`)
-  and `make` aborted before finishing. The target is now gated on the same
-  option. A default build completes cleanly and `ctest` reports 160/160.
-
 ### Added
 
 - **Two-component pressure approach (TPA) — sub-atmospheric pressurized flow
