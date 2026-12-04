@@ -23,6 +23,12 @@ retroactive.
 
 ## [Unreleased]
 
+- **A configure with HDF5 on no longer aborts when the `hdf5` CONFIG package exports neither canonical target.**
+  Finding an `hdf5` CONFIG package that defines neither `hdf5::hdf5-shared` nor `hdf5::hdf5-static` raised
+  `FATAL_ERROR` and stopped the configure, for `OPENSWMM_WITH_HDF5` (default ON) and for `OPENSWMM_BUILD_2D` with
+  `OPENSWMM_2D_HDF5_OUTPUT`, on Homebrew among others, although `FindHDF5` resolves those installs. That case now
+  falls through to the module path, the same route taken when no CONFIG package exists. Installs that export a
+  canonical target link exactly as before.
 - **Results change for `FLOW_ROUTING FV` models with `FV_ORDER 2`: a cell without a three-cell stencil is first order.**
   Ordinary junctions end a cell chain, so a conduit's end cells have no neighbor on one side; such a cell, like a cell
   beside a dry one, had its slopes zeroed but stayed on the second-order face path with the centered bed source, a scheme
