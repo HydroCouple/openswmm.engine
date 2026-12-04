@@ -2188,13 +2188,6 @@ retroactive.
   and `make` aborted before finishing. The target is now gated on the same
   option. A default build completes cleanly and `ctest` reports 160/160.
 
-- **`-DOPENSWMM_BUILD_2D=ON` no longer aborts on HDF5 distributions that export
-  non-canonical target names.** Finding an `hdf5` CONFIG package that defines
-  neither `hdf5::hdf5-shared` nor `hdf5::hdf5-static` raised `FATAL_ERROR` and
-  killed the whole configure — on Homebrew among others — even though
-  `FindHDF5` resolves those installs correctly. That case now falls through to
-  the module path, the same route taken when no CONFIG package exists.
-
 ### Added
 
 - **Two-component pressure approach (TPA) — sub-atmospheric pressurized flow
