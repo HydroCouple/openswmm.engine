@@ -2206,7 +2206,9 @@ report and the 2D results file record the lids (§9.9). Router checkpoints
 carry the lid states, timers and statistics, and refuse a checkpoint written
 under other lid nodes, SurDepths or blowout durations; live and material-pair
 checkpoints refuse a model with sealed lids. Split execution advances the lids
-on the network side and hands their states to the surface each phase.
+on the network side and hands their states to the surface each phase; the JSON
+split packet carries the lid nodes, durations and states in its geometry and
+the states and capped-pond releases in each request.
 
 #### Laboratory comparison and qualification
 

@@ -167,6 +167,12 @@ Json encode(const Frame& f, const openswmm::SimulationContext& ctx) {
         j["ponded_area_ft2"] = f.nodes.ponded_area;
         j["pond_area_ft2"] = f.pond_area;
         j["pond_band_ft"] = f.pond_band;
+        // Sealed lids (any schema): the surface resolves them; the network advances them.
+        if (!f.sealed_lid_nodes.empty()) {
+            j["sealed_lid_nodes"] = f.sealed_lid_nodes;
+            j["blowout_duration_s"] = f.blowout_duration;
+            j["lid_state"] = f.lid_state;
+        }
     } else if (f.reply && f.phase == SWMM_SPLIT_SOURCE_PREPARE) {
         // The native bridge offer is carried above; no surface water advances.
     } else if (f.reply && f.phase == SWMM_SPLIT_OUTFALL_PREPARE) {
@@ -188,6 +194,10 @@ Json encode(const Frame& f, const openswmm::SimulationContext& ctx) {
             j["volume_ft3"] = f.nodes.volume;
             j["rim_volume_ft3"] = f.nodes.rpt_full_volume;
             j["flush_on_report"] = f.report_flush;
+            if (!ctx.coupled_lid_nodes.empty()) {
+                j["lid_state"] = f.lid_state;
+                j["lid_release_ft3"] = f.lid_release;
+            }
             if (f.aquifer || !f.mapped_outfalls.empty()) {
                 j["node_inflow_cfs"] = f.nodes.inflow;
                 j["node_outflow_cfs"] = f.nodes.outflow;
@@ -528,6 +538,20 @@ std::unique_ptr<Frame> decode(const Json& j, const openswmm::SimulationContext& 
         }
         if (sources)
             require(j.at("gage_ids") == ctx.gage_names.names(), "Split gage IDs/order differ");
+        if (j.contains("sealed_lid_nodes")) {
+            const auto& lids = j.at("sealed_lid_nodes");
+            require(lids.is_array() && !lids.empty(), "Invalid sealed-lid nodes");
+            for (const auto& n : lids) {
+                require(n.is_number_unsigned() && n.get<uint64_t>() < count,
+                        "Invalid sealed-lid node");
+                f->sealed_lid_nodes.push_back(n.get<int>());
+            }
+            f->blowout_duration = column(j, "blowout_duration_s", count);
+            require(std::all_of(f->blowout_duration.begin(), f->blowout_duration.end(),
+                                [](double x) { return x >= 0; }),
+                    "Negative blowout duration");
+            f->lid_state = flags(j.at("lid_state"), count);
+        }
         f->model = j.at("configuration").get<std::string>();
         const auto& flags = j.at("coupled");
         require(flags.is_array() && flags.size() == count, "Invalid coupling flag count");
@@ -602,6 +626,13 @@ std::unique_ptr<Frame> decode(const Json& j, const openswmm::SimulationContext& 
             f->nodes.volume = column(j, "volume_ft3", count);
             f->nodes.rpt_full_volume = column(j, "rim_volume_ft3", count);
             f->report_flush = j.at("flush_on_report").get<bool>();
+            if (j.contains("lid_state")) {
+                f->lid_state = flags(j.at("lid_state"), count);
+                f->lid_release = column(j, "lid_release_ft3", count);
+                require(std::all_of(f->lid_release.begin(), f->lid_release.end(),
+                                    [](double x) { return x >= 0; }),
+                        "Negative capped-lid release");
+            }
             if (groundwater || !f->mapped_outfalls.empty()) {
                 f->nodes.inflow = column(j, "node_inflow_cfs", count);
                 f->nodes.outflow = column(j, "node_outflow_cfs", count);

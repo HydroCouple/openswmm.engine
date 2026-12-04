@@ -737,8 +737,13 @@ if(OPENSWMM_BUILD_2D AND OPENSWMM_2D_HDF5_OUTPUT)
     find_program(OPENSWMM_SPLIT_H5DIFF NAMES h5diff)
     set_tests_properties(test_engine_split PROPERTIES FIXTURES_SETUP engine_split)
     if(OPENSWMM_SPLIT_H5DIFF)
+        set(_split_json_cases)
+        if(OPENSWMM_WITH_HYDROCOUPLE)
+            # JSON split packets are compiled only into HydroCouple builds (SplitPacket.cpp).
+            set(_split_json_cases SealedLidRecapsAlikeThroughJsonPackets)
+        endif()
         foreach(_case DrainingSurface SpillingNetwork PerStepExchange VariableRouting DrySurface
-                      SealedLidBlowsOutAlike SealedLidRecapsAlike
+                      SealedLidBlowsOutAlike SealedLidRecapsAlike ${_split_json_cases}
                       EarlyFinishFlushesPendingBatch CompetingWithdrawals
                       OutfallDischarge OutfallWithdrawal OutfallFlapGate OutfallOverlap
                       OutfallSpreadRelaxation OutfallMixedNodeExchange OutfallEarlyFinish

@@ -40,7 +40,8 @@ retroactive.
   with `SurDepth = 0` are unchanged, and so are OPEN structures (the storage-node default): they have no lid, so their
   `SurDepth` is still ignored with a warning. The CPU and Kokkos marchers model sealed lids; the Metal window
   offloads such models to Kokkos, WebGPU runs them on the CPU marcher, and in split execution the network process
-  advances the lids and sends their states with every phase. Router checkpoints carry the lid state (version bit 32);
+  advances the lids and sends their states with every phase, in process or as JSON split packets (geometry:
+  `sealed_lid_nodes`, `blowout_duration_s`, `lid_state`; requests: `lid_state`, `lid_release_ft3`). Router checkpoints carry the lid state (version bit 32);
   live and material-pair checkpoints refuse sealed-lid models.
 
 - **Results change for `FLOW_ROUTING FV` models with `FV_ORDER 2`: a cell without a three-cell stencil is first order.**
