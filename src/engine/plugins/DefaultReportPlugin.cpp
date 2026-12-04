@@ -2706,7 +2706,7 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
     // (SurDepth > 0): how often the lid blew out, when it first did, how long
     // it stayed blown out and its state at the end of the run.
     if (!ctx.coupled_lid_nodes.empty()) {
-        static const char* const kLidStates[] = {"-", "SEALED", "BLOWN OUT", "CLOSING"};
+        static const char* const kLidStates[] = {"-", "SEALED", "BLOWN OUT"};
         WRITE(f, "****************************");
         WRITE(f, "Coupled Node Blowout Summary");
         WRITE(f, "****************************");

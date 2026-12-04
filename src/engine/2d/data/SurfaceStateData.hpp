@@ -118,8 +118,8 @@ struct SurfaceStateData {
     double coupling_window_s = 0.0;
     /// Lid states of the 1D nodes (SimulationContext::coupled_lid_sealed, a
     /// SimulationContext::LidState), set by the router when a coupled node has
-    /// SurDepth > 0, else null. A point whose node's lid is sealed or closing
-    /// (nonzero) exchanges nothing in either direction.
+    /// SurDepth > 0, else null. A point whose node's lid is sealed (nonzero)
+    /// exchanges nothing in either direction.
     const std::vector<std::uint8_t>* node_lid_sealed = nullptr;
 
     /// S1 — overland species transport. `transport.active()` is false (and

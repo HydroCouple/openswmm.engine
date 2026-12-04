@@ -397,6 +397,16 @@ public:
     void refreshFvNodePonding(SimulationContext& ctx);
 
     /**
+     * @brief Pay a volume out of an FV node's own state, as the spill-first loop does.
+     * @param[in,out] ctx Live context; the node's head, depth and volume are republished.
+     * @param[in] node Valid node index.
+     * @param[in] volume Volume to take, ft3.
+     * @return The volume paid (at most what the node holds above its floor); 0 unless
+     *     FLOW_ROUTING FV runs on the built-in solver.
+     */
+    double debitFvNode(SimulationContext& ctx, int node, double volume);
+
+    /**
      * @brief Tell whether the native FV solver keeps real water at a plain junction.
      *
      * Ordinary FV junctions are algebraic interfaces whose water stands in the incident cells; an

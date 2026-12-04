@@ -738,6 +738,7 @@ if(OPENSWMM_BUILD_2D AND OPENSWMM_2D_HDF5_OUTPUT)
     set_tests_properties(test_engine_split PROPERTIES FIXTURES_SETUP engine_split)
     if(OPENSWMM_SPLIT_H5DIFF)
         foreach(_case DrainingSurface SpillingNetwork PerStepExchange VariableRouting DrySurface
+                      SealedLidBlowsOutAlike SealedLidRecapsAlike
                       EarlyFinishFlushesPendingBatch CompetingWithdrawals
                       OutfallDischarge OutfallWithdrawal OutfallFlapGate OutfallOverlap
                       OutfallSpreadRelaxation OutfallMixedNodeExchange OutfallEarlyFinish
@@ -1966,6 +1967,7 @@ if(OPENSWMM_WITH_HYDROCOUPLE)
             set_tests_properties(test_engine_component PROPERTIES FIXTURES_SETUP engine_component_surface)
             set(_surface_cases "${CMAKE_CURRENT_SOURCE_DIR}/data/component_engine")
             foreach(_case DrainingSurface SpillingNetwork PerStepExchange VariableRouting DrySurface
+                      SealedLidBlowsOutAlike SealedLidRecapsAlike
                           EarlyFinishFlushesPendingBatch CompetingWithdrawals
                       OutfallDischarge OutfallWithdrawal OutfallFlapGate OutfallOverlap
                       OutfallSpreadRelaxation OutfallMixedNodeExchange OutfallEarlyFinish

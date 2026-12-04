@@ -2182,18 +2182,23 @@ out**: the head drops to the rim, and from that routing step on the node ponds
 on its footprint and exchanges at the rim under its exchange law, as an
 uncapped node does. The lid stays blown out for the node's `BLOWOUT_DURATION`
 (else `COUPLING_BLOWOUT_DURATION`, 24 h by default; 0 never caps it again).
-At the end of that time the lid **closes**: exchange stops at once, and the
-lid seals again once the exchange already queued for the node has arrived and
-its head is back at or below the rim. Water ponded above the rim at that
-moment drains down the node; it is not moved onto the mesh. A closing lid
-whose head reaches rim + SurDepth blows out again, and each blowout is
-counted. A node with SurDepth = 0 takes none of these paths and runs exactly
-as before.
+At the end of that time the lid is **capped** again, exactly then and whatever
+the head: from that routing step on the node neither ponds nor exchanges, and
+its depth stays as the pressure head of a sealed junction. The water ponded
+above the rim at that moment leaves the node before the step and lands on the
+node's coupling cells (spread by cell area, at the node's concentrations); the
+1D balance books it as coupling outflow (as flooding under
+`COUPLING_IN_FLOODING`) and the 2D balance as 1D-to-2D coupling inflow. Under
+FV the node pays the pond from its own state and takes the head its remaining
+volume stands for. Exchange already queued for the node still arrives, and a
+head that reaches rim + SurDepth again blows the lid out again; each blowout is
+counted. A node with SurDepth = 0 takes none of these paths and runs exactly as
+before.
 
 Initialization lists the sealed-lid nodes in a NOTE. During a run,
 `swmm_node_get_2d_lid_state()` and `swmm_node_get_2d_lid_states_bulk()` give
-each node's state (0 no sealed lid, 1 sealed, 2 blown out, 3 closing), the
-time it has been blown out and the time left before it closes. The status
+each node's state (0 no sealed lid, 1 sealed, 2 blown out), the time it has
+been blown out and the time left before it is capped. The status
 report and the 2D results file record the lids (§9.9). Router checkpoints
 carry the lid states, timers and statistics, and refuse a checkpoint written
 under other lid nodes, SurDepths or blowout durations; live and material-pair
@@ -2724,7 +2729,7 @@ the status report are described in @ref hydrology_ref_ch9_mesh_groundwater
 Blowout Summary**: per node its SurDepth, the number of blowouts, the elapsed
 time of the first, the hours spent blown out and the lid state at the end of
 the run. The results file then carries `coupling_node_lid_state`, an int8
-`[time, node]` series of the state codes (1 sealed, 2 blown out, 3 closing)
+`[time, node]` series of the state codes (1 sealed, 2 blown out)
 whose `node_names` attribute lists the lid nodes in column order. It is
 written whatever `REPORT_2D_VARIABLES` selects and is absent from a model
 without sealed lids.

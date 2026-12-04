@@ -342,13 +342,15 @@ public:
      *
      * @details A sealed node whose head has reached rim + SurDepth blows out: its pressure
      * head drops to the rim and it ponds and exchanges at the rim from this step on. A blown
-     * lid whose blowout duration has run out closes before this step (no exchange) and is
-     * sealed once the exchange already queued for the node has arrived and its head is back
-     * at or below the rim; a closing lid whose head reaches rim + SurDepth blows again.
-     * - Argument ctx (in,out): Live node state; lid flags, timers and statistics.
+     * lid whose blowout duration has run out is sealed again before this step: the node stops
+     * ponding and exchanging, keeps its depth as pressure head, and the pond above its rim is
+     * recorded in coupled_lid_release for the engine to take off the node
+     * (SWMMEngine::releaseCappedPonds) and the surface to spread on the node's coupling cells
+     * after the step. A head that reaches rim + SurDepth blows the lid again on a later step.
+     * - Argument ctx (in,out): Live node state; lid flags, timers, statistics and releases.
      * - Argument dt (in): Routing step about to run, s; nonpositive steps change nothing.
      * @return True when a node started or stopped ponding (an FV mesh must refresh its
-     * ponding flags).
+     * ponding flags, and a capped lid's pond must leave its node).
      */
     bool updateSealedLids(SimulationContext& ctx, double dt);
 
@@ -1830,6 +1832,9 @@ private:
     /// coming advance, published on the state.
     std::vector<double> node_pond_area_m2_;
     std::vector<double> node_spill_volume_; ///< backs SurfaceStateData::node_spill_volume
+    /// The coupling cells of each lid that can be capped (CSR over lid_release_node_): where a
+    /// capped lid's pond lands (applyLidReleases). Pinned at initialize.
+    std::vector<int> lid_release_node_, lid_release_ptr_, lid_release_cell_;
     /**
      * @brief Relax tracking-mode coupled pond area toward wet footprint while preserving
      * above-rim volume.
@@ -1857,6 +1862,7 @@ private:
      * rebuild/move invalidates views.
      */
     void publishSpillVolumes(const SimulationContext& ctx);
+    bool applyLidReleases(SimulationContext& ctx);
     void publishEqualizeAreas(const SimulationContext& ctx, double window);
     /// S4: published 1D node row values `[node * n_species + s]` (pollutant
     /// conc, MSX conc, age, temperature), refreshed once per batch by

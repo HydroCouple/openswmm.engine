@@ -15,6 +15,7 @@
 #include <iomanip>
 #include <array>
 #include <set>
+#include <sstream>
 
 namespace {
 namespace fs = std::filesystem;
@@ -1266,6 +1267,25 @@ TEST_F(EngineSplit, PerStepExchange) {
 TEST_F(EngineSplit, SealedLidBlowsOutAlike) {
     junction_sur_depth = .5;
     parity(true);
+}
+// Capped after 20 blown seconds, the lid's pond moves onto the surface and the stage blows the
+// lid again, alike in both runs: the network sends each capped pond with the lid state.
+TEST_F(EngineSplit, SealedLidRecapsAlike) {
+    junction_sur_depth = .5;
+    extra_rows = "\n[2D_OPTIONS]\nCOUPLING_BLOWOUT_DURATION 20\n";
+    parity(true);
+    std::ifstream in(directory / "native.rpt");
+    const std::string rpt{std::istreambuf_iterator<char>(in), {}};
+    const auto at = rpt.find("Coupled Node Blowout Summary");
+    ASSERT_NE(at, std::string::npos) << rpt;
+    std::istringstream rows(rpt.substr(at));
+    std::string line, name;
+    double sur = 0;
+    int count = 0;
+    while (std::getline(rows, line))
+        if (std::istringstream(line) >> name >> sur >> count && name == "J")
+            break;
+    EXPECT_GE(count, 2) << "the lid was not capped and blown again";
 }
 TEST_F(EngineSplit, VariableRouting) {
     parity(true, .7, true);

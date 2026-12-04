@@ -1931,8 +1931,7 @@ std::string SurfaceRouter2D::loadCheckpointBytes(
                              count = lids[5 * k + 2], blown = lids[5 * k + 3],
                              first = lids[5 * k + 4];
                 const bool open = lid == SimulationContext::kLidOpen;
-                if (!(open || lid == SimulationContext::kLidSealed ||
-                      lid == SimulationContext::kLidClosing) ||
+                if (!(open || lid == SimulationContext::kLidSealed) ||
                     (open ? !(remaining >= 0.0) : remaining != -1.0) || !(count >= 0.0) ||
                     count != std::floor(count) || count > 2147483647.0 || !std::isfinite(blown) ||
                     blown < 0.0 || !std::isfinite(first) || first < 0.0 ||

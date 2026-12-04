@@ -1629,7 +1629,7 @@ void Default2DOutputPlugin::createLidDataset(const SimulationSnapshot& snap) {
         createUnlimitedDataset("coupling_node_lid_state", 2, zero, chunk, H5T_NATIVE_INT8);
     writeStringAttr(ds_coupling_lid_state_, "long_name",
                     "sealed-lid state of the 2D-coupled nodes with SurDepth > 0");
-    writeStringAttr(ds_coupling_lid_state_, "codes", "1 sealed, 2 blown out, 3 closing");
+    writeStringAttr(ds_coupling_lid_state_, "codes", "1 sealed, 2 blown out");
     writeStringAttr(ds_coupling_lid_state_, "layout", "[time, node]; node order = node_names");
     if (snap.coupling_lid_node_names) {
         std::string names;

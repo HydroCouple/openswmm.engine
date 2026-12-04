@@ -1274,6 +1274,18 @@ void Router::updateLinkStates(SimulationContext& ctx) {
  * mod_length/rough_factor: the mesh reuses that lengthening as its Δx floor and
  * the friction closure as its rough_factor, so the two must already agree.
  */
+double Router::debitFvNode(SimulationContext& ctx, int node, double volume) {
+    auto* native = dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get());
+    if (model_ != RouteModel::FV || !native)
+        return 0.0;
+    const double paid = native->debitNode(node, volume);
+    const auto un = static_cast<std::size_t>(node);
+    ctx.nodes.head[un] = fv_state_.node_head[un];
+    ctx.nodes.depth[un] = std::max(0.0, fv_state_.node_head[un] - ctx.nodes.invert_elev[un]);
+    ctx.nodes.volume[un] = fv_state_.node_volume[un];
+    return paid;
+}
+
 void Router::refreshFvNodePonding(SimulationContext& ctx) {
     if (model_ != RouteModel::FV || fv_mesh_.n_nodes() == 0)
         return;

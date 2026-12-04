@@ -1136,8 +1136,8 @@ cdef class Surface2D:
         @param node_idx: Node index (0-based).
         @type node_idx: int
         @return: Tuple C{(state, time_blown, remaining)}: state 0 no sealed
-            lid, 1 sealed, 2 blown out, 3 closing; seconds blown out so far;
-            seconds until a blown-out lid closes (-1 never, 0 in any other
+            lid, 1 sealed, 2 blown out; seconds blown out so far; seconds
+            until a blown-out lid is capped again (-1 never, 0 in any other
             state).
         @rtype: tuple[int, float, float]
         @raise EngineError: If the surface router is not active or the index

@@ -104,6 +104,7 @@ std::unique_ptr<Frame> capture(const SimulationContext& ctx, const SplitExecutio
         }
     value->nodes.capture(ctx.nodes);
     value->lid_state = ctx.coupled_lid_sealed;
+    value->lid_release = ctx.coupled_lid_release;
     if (phase == 0) {
         value->model = state.model;
         value->coupled = ctx.coupled_node;
@@ -739,6 +740,7 @@ int SWMMEngine::applySplitGeometry(SWMM_SplitFrame input) noexcept {
         ctx_.coupled_blowout_duration.swap(durations);
         ctx_.coupled_lid_sealed.swap(lids);
         if (!ctx_.coupled_lid_nodes.empty()) {
+            ctx_.coupled_lid_release.assign(nn, 0.0);
             ctx_.coupled_blowout_remaining.assign(nn, -1.0);
             ctx_.coupled_blowout_count.assign(nn, 0);
             ctx_.coupled_time_blown.assign(nn, 0.0);
@@ -1146,10 +1148,13 @@ int SWMMEngine::evaluateSplit(int phase, SWMM_SplitFrame input, SWMM_SplitFrame*
             ctx_.nodes.coupling_volume = request.nodes.coupling_volume;
             ctx_.coupling_delivery_remaining = request.remaining;
             if (!ctx_.coupled_lid_nodes.empty()) {
-                // The network advanced the lids before this phase; the exchange gate follows it.
-                require(request.lid_state.size() == ctx_.coupled_lid_sealed.size(),
+                // The network advanced the lids before this phase; the exchange gate follows it,
+                // and the advance puts the ponds the network took off capped nodes on the mesh.
+                require(request.lid_state.size() == ctx_.coupled_lid_sealed.size() &&
+                            request.lid_release.size() == ctx_.coupled_lid_sealed.size(),
                         "Split sealed-lid state differs");
                 ctx_.coupled_lid_sealed = request.lid_state;
+                ctx_.coupled_lid_release = request.lid_release;
             }
             if (split_->material) {
                 ctx_.nodes.conc = request.material_concentration;

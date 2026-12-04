@@ -25,7 +25,7 @@ retroactive.
 
 - **Sealed-lid outputs.** `swmm_node_get_2d_lid_state()` and `swmm_node_get_2d_lid_states_bulk()` (Python
   `Surface2D.get_node_lid_state()` / `get_node_lid_states()`) give each node's lid state during a run: 0 no sealed lid,
-  1 sealed, 2 blown out, 3 closing, with the time blown out and the time left before the lid closes. The status report
+  1 sealed, 2 blown out, with the time blown out and the time left before the lid is capped. The status report
   adds a **Coupled Node Blowout Summary** (SurDepth, blowouts, first blowout, hours blown out, state at the end) and
   the 2D results file a `coupling_node_lid_state` int8 `[time, node]` series with a `node_names` attribute, both only
   for a model with sealed lids; mesh-output checkpoints carry the series.
@@ -34,9 +34,10 @@ retroactive.
   it neither ponds nor exchanges with the mesh and surcharges like a sealed junction. When its head reaches rim +
   `SurDepth` the lid blows out: the head drops to the rim and the node ponds on its footprint and exchanges at the rim
   for the node's `[2D_NODE_COUPLING]` `BLOWOUT_DURATION` (default `[2D_OPTIONS] COUPLING_BLOWOUT_DURATION`, 24 h;
-  `0` keeps the lid open). At expiry the lid closes (no further exchange) and is sealed again once the water already
-  queued for the node has arrived and its head is back at the rim; a head that reaches rim + `SurDepth` again blows it
-  again. Nodes with `SurDepth = 0` are unchanged. The CPU and Kokkos marchers model sealed lids; the Metal window
+  `0` keeps the lid open). At expiry the lid is capped at once: the node stops ponding and exchanging, keeps its depth
+  as pressure head, and the pond above its rim moves onto the node's coupling cells (booked as 1D coupling outflow and
+  2D coupling inflow, with the node's concentrations); a head that reaches rim + `SurDepth` again blows it again. Nodes
+  with `SurDepth = 0` are unchanged. The CPU and Kokkos marchers model sealed lids; the Metal window
   offloads such models to Kokkos, WebGPU runs them on the CPU marcher, and in split execution the network process
   advances the lids and sends their states with every phase. Router checkpoints carry the lid state (version bit 32);
   live and material-pair checkpoints refuse sealed-lid models.

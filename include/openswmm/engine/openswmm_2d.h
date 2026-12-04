@@ -2882,18 +2882,17 @@ SWMM_ENGINE_API int swmm_node_set_2d_coupling_param(SWMM_Engine engine, int node
  *  A 2D-coupled MANHOLE, GRATE, CURB or OPEN node with SurDepth > 0 starts with a
  *  sealed lid: no ponding and no exchange with the mesh. When its head reaches
  *  rim + SurDepth the lid blows out and the node ponds and exchanges at the rim for
- *  its BLOWOUT_DURATION; then the lid closes and seals again.
+ *  its BLOWOUT_DURATION; then the lid is sealed again at once and the pond above the
+ *  rim moves onto the mesh.
  *  @ingroup engine_2d
  *
  * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
  * Serialize calls with stepping and other engine edits.
  * @param[in] node_idx Zero-based existing node index.
- * @param[out] state Required: 0 no sealed lid, 1 sealed, 2 blown out, 3 closing (capped at
- * the end of its blowout; it seals once the exchange already queued for the node has arrived
- * and its head is back at or below the rim).
+ * @param[out] state Required: 0 no sealed lid, 1 sealed, 2 blown out.
  * @param[out] time_blown Optional: seconds the lid has been blown out so far in the run.
- * @param[out] remaining Optional: seconds until a blown-out lid closes, -1 when it is never
- * capped again (BLOWOUT_DURATION 0), 0 in any other state.
+ * @param[out] remaining Optional: seconds until a blown-out lid is capped again, -1 when it is
+ * never capped again (BLOWOUT_DURATION 0), 0 in any other state.
  * @note Requires an active surface router. A parsed mesh before initialization
  * returns SWMM_ERR_LIFECYCLE; other inactive/no-mesh cases return SWMM_ERR_BADPARAM.
  * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for a null engine;
@@ -2909,7 +2908,7 @@ SWMM_ENGINE_API int swmm_node_get_2d_lid_state(SWMM_Engine engine, int node_idx,
  * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
  * Serialize calls with stepping and other engine edits.
  * @param[out] buf Required caller-owned array of count ints receiving 0 no sealed lid,
- * 1 sealed, 2 blown out or 3 closing per node.
+ * 1 sealed or 2 blown out per node.
  * @param[in] count Positive capacity; writes min(count, node count) codes and leaves any
  * remaining entries unchanged.
  * @note Requires an active surface router. A parsed mesh before initialization

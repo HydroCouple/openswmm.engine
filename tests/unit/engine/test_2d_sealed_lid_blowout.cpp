@@ -18,7 +18,8 @@
  * @file      test_2d_sealed_lid_blowout.cpp
  * @brief     Sealed lids of 2D-coupled nodes with a surcharge depth: the sealed node neither
  *        ponds nor exchanges with the mesh, blows out when its head reaches rim + SurDepth,
- *        then ponds and exchanges at the rim.
+ *        then ponds and exchanges at the rim until its blowout duration runs out, when the lid
+ *        is capped again and the pond above the rim moves onto the mesh.
  *
  * @details One junction J1 (invert 0, rim 1 m) drains through a 0.3 m pipe to outfall O1 and
  *          is mapped to a 10 x 10 m mesh pan whose bed sits at the rim. An outfall stage that
@@ -73,6 +74,7 @@ struct Deck {
     std::string options_2d;          ///< extra [2D_OPTIONS] lines
     std::string coupling_row;        ///< optional [2D_NODE_COUPLING] row for J1
     std::string end_time = "00:40:00";
+    std::string extra_sections; ///< sections appended to the deck
 };
 
 /**
@@ -145,6 +147,7 @@ std::string deckText(const Deck& d) {
          "0         J1    0.7  0.05\n";
     if (!d.coupling_row.empty())
         m << "\n[2D_NODE_COUPLING]\n" << d.coupling_row << "\n";
+    m << d.extra_sections;
     return m.str();
 }
 
@@ -157,10 +160,31 @@ struct LidRun {
     int blowouts = 0;
     bool sealed_at_end = false;
     double time_blown = 0.0, first_blowout = 0.0;
-    double cont_1d = 0.0, cont_2d = 0.0; ///< routing and 2D continuity errors, %
+    /// Continuity errors as fractions (0.01 = 1 %): the routing ledger, the routing table the
+    /// report prints, and the 2D surface.
+    double cont_1d = 0.0, rpt_cont_1d = 0.0, cont_2d = 0.0;
     std::string backend;                 ///< 2D backend the run used
     std::string rpt;
+    /// The first cap: J1's volume above its rim base before the capping step (m3), the 2D
+    /// coupling ledger before and after that step (m3), and J1's depth after it (m).
+    double cap_release = -1.0, to_2d_before_cap = 0.0, to_1d_before_cap = 0.0;
+    double to_2d_after_cap = 0.0, to_1d_after_cap = 0.0, depth_after_cap = -1.0;
+    /// First pollutant: routing continuity error (fraction), the ledger mass the cap took off J1
+    /// (volume above the rim base times J1's concentration, ft3 x concentration), the inflow
+    /// ledger total, and on the mesh the species mass held at the end against what the
+    /// coupling brought in less what it took out.
+    double qual_err = 0.0, cap_mass = 0.0, qual_in = 0.0;
+    double mesh_mass = 0.0, mesh_coupled_mass = 0.0;
 };
+
+constexpr double kFt3ToM3 = 0.028316846592;
+
+/// DW holds a surcharged junction at its full volume (legacy), so while a sealed lid holds a
+/// pressure head the routing ledger stays open by the net inflow that head took: the backwater
+/// deck without its mesh prints the same -88 % in 5.2.4. The DW cases hold the printed routing
+/// table to the ledger (half-step rates, so not exactly), and the cap's own booking is held
+/// against the same deck never capped.
+constexpr double kReportFollowsLedger = 0.005;
 
 /**
  * @brief Run one case to its end and collect the lid state, the coupling ledger and the report.
@@ -196,13 +220,33 @@ LidRun runCase(const std::string& tag, const Deck& d, double rain = 0.0) {
     trace << "elapsed_s,depth_m,sealed,blowouts,remaining_s\n";
     double elapsed = 0.0;
     int seen_blowouts = 0;
+    const bool fv = d.routing == "FV";
+    const auto np = static_cast<std::size_t>(ctx.n_pollutants());
     while (true) {
         swmm_2d_force_rainfall_uniform(e, elapsed * 86400.0 < 600.0 ? rain : 0.0,
                                        SWMM_FORCING_OVERRIDE, SWMM_FORCING_PERSIST);
+        const bool sealed_before =
+            uj < ctx.coupled_lid_sealed.size() && ctx.coupled_lid_sealed[uj] != 0;
+        const double above_base =
+            std::max(0.0, ctx.nodes.volume[uj] -
+                              (fv ? ctx.nodes.full_volume[uj] : ctx.nodes.rpt_full_volume[uj]));
+        const double conc_before = np > 0 ? ctx.nodes.conc[uj * np] : 0.0;
+        const double in_before = ctx.mass_balance_2d.coupling_1d_to_2d_in,
+                     out_before = ctx.mass_balance_2d.coupling_2d_to_1d_out;
         if (swmm_engine_step(e, &elapsed) != SWMM_OK || elapsed <= 0.0)
             break;
         double depth = 0.0;
         swmm_node_get_depth(e, j1, &depth);
+        if (!sealed_before && r.cap_release < 0.0 && uj < ctx.coupled_lid_sealed.size() &&
+            ctx.coupled_lid_sealed[uj] != 0) {
+            r.cap_release = above_base * kFt3ToM3;
+            r.cap_mass = above_base * conc_before;
+            r.to_2d_before_cap = in_before;
+            r.to_1d_before_cap = out_before;
+            r.to_2d_after_cap = ctx.mass_balance_2d.coupling_1d_to_2d_in;
+            r.to_1d_after_cap = ctx.mass_balance_2d.coupling_2d_to_1d_out;
+            r.depth_after_cap = depth;
+        }
         r.max_depth = std::max(r.max_depth, depth);
         const int count = uj < ctx.coupled_blowout_count.size() ? ctx.coupled_blowout_count[uj] : 0;
         if (count > seen_blowouts && r.depth_after_blowout < 0.0)
@@ -226,6 +270,24 @@ LidRun runCase(const std::string& tag, const Deck& d, double rain = 0.0) {
                              nullptr, nullptr, nullptr);
     swmm_2d_get_continuity_error(e, &r.cont_2d);
     swmm_get_routing_continuity_error(e, &r.cont_1d);
+    swmm_get_routing_report_continuity_error(e, &r.rpt_cont_1d);
+    if (np > 0) {
+        swmm_get_quality_continuity_error(e, 0, &r.qual_err);
+        const auto& mb = ctx.mass_balance;
+        for (const auto* v :
+             {&mb.qual_routing_wet, &mb.qual_routing_ii_in, &mb.qual_routing_dw_in,
+              &mb.qual_routing_gw_in, &mb.qual_routing_ex_in, &mb.qual_routing_init})
+            r.qual_in += v->empty() ? 0.0 : v->front();
+        const auto& tr = static_cast<openswmm::SWMMEngine*>(e)->surfaceRouter2D().state().transport;
+        if (tr.n_species > 0) {
+            for (int c = 0; c < tr.n_cells; ++c)
+                r.mesh_mass += tr.cell_mass[tr.idx(0, c)];
+            r.mesh_coupled_mass = tr.gained_coupling[0] - tr.lost_coupling[0];
+        }
+    }
+    std::ofstream(kOutDir / (tag + "_continuity.txt"))
+        << "routing_ledger " << r.cont_1d << "\nrouting_report " << r.rpt_cont_1d << "\nsurface_2d "
+        << r.cont_2d << "\nquality " << r.qual_err << '\n';
     swmm_engine_report(e);
     swmm_engine_close(e);
     swmm_engine_destroy(e);
@@ -349,6 +411,16 @@ Deck recapDeck(const std::string& duration = "00:05:00") {
     return d;
 }
 
+/// The pond deck: blows out near 9.5 min like the re-cap deck, but the stage then settles 0.2 m
+/// above the rim (below rim + SurDepth), so J1 still ponds when its blown time runs out. After
+/// 20 minutes J1 and the pan have nearly reached the stage; after 5 the stage still feeds the
+/// pan through J1.
+Deck pondDeck(const std::string& duration = "00:20:00") {
+    Deck d = recapDeck(duration);
+    d.stage_tail = "STAGE   0:12  1.2\nSTAGE   9:00  1.2\n";
+    return d;
+}
+
 } // namespace
 
 // SurDepth 0 keeps the open lid: rain on the pan drains into J1 and nothing is sealed.
@@ -372,7 +444,7 @@ TEST(SealedLid2D, SealedLidBlocksDrainage) {
     EXPECT_EQ(r.blowouts, 0);
     EXPECT_TRUE(r.sealed_at_end);
     EXPECT_NE(r.rpt.find("start with a sealed lid (J1)"), std::string::npos) << r.rpt;
-    EXPECT_LT(std::abs(r.cont_2d), 0.5);
+    EXPECT_LT(std::abs(r.cont_2d), 1e-9);
 }
 
 // Backed up below rim + SurDepth the sealed node surcharges like a sealed junction: no spill,
@@ -388,7 +460,7 @@ TEST(SealedLid2D, SealedLidHoldsBelowRimPlusSurDepth) {
     EXPECT_EQ(r.to_2d, 0.0) << "a sealed node spilled";
     EXPECT_GT(r.max_depth, 1.5) << "J1 did not surcharge above its rim";
     EXPECT_LT(r.max_depth, 1.7);
-    EXPECT_LT(std::abs(r.cont_1d), 1.0);
+    EXPECT_NEAR(r.rpt_cont_1d, r.cont_1d, kReportFollowsLedger);
 }
 
 // Backed up past rim + SurDepth the lid blows: the head drops to the rim, the node ponds on its
@@ -407,8 +479,8 @@ TEST(SealedLid2D, BlowoutOpensTheLidAtTheRim) {
     ASSERT_GE(r.depth_after_blowout, 0.0);
     EXPECT_LT(r.depth_after_blowout, 1.5) << "the pressure head was not released at the blowout";
     EXPECT_LT(r.max_depth, 1.7) << "the blown node rose past the outfall stage";
-    EXPECT_LT(std::abs(r.cont_1d), 1.0);
-    EXPECT_LT(std::abs(r.cont_2d), 0.5);
+    EXPECT_NEAR(r.rpt_cont_1d, r.cont_1d, kReportFollowsLedger);
+    EXPECT_LT(std::abs(r.cont_2d), 1e-9);
 }
 
 // A node's BLOWOUT_DURATION overrides the global default; COUPLING_BLOWOUT_DURATION 0 keeps the
@@ -437,8 +509,8 @@ TEST(SealedLid2D, BlowoutDurationRecapsTheLid) {
     EXPECT_GE(r.time_blown, 300.0 - 1e-6) << "the lid was capped before BLOWOUT_DURATION";
     EXPECT_LT(r.time_blown, 305.0) << "the lid was not capped when BLOWOUT_DURATION ran out";
     EXPECT_GT(r.to_2d, 1.0);
-    EXPECT_LT(std::abs(r.cont_1d), 1.0);
-    EXPECT_LT(std::abs(r.cont_2d), 0.5);
+    EXPECT_NEAR(r.rpt_cont_1d, r.cont_1d, kReportFollowsLedger);
+    EXPECT_LT(std::abs(r.cont_2d), 1e-9);
 
     // Without the node's key the 24 h default holds: still blown at the end.
     d.coupling_row.clear();
@@ -460,8 +532,74 @@ TEST(SealedLid2D, RecapUnderSurchargeBlowsAgain) {
     ASSERT_TRUE(r.ok);
     EXPECT_GE(r.blowouts, 2);
     EXPECT_LT(r.max_depth, 1.7);
-    EXPECT_LT(std::abs(r.cont_1d), 1.0);
-    EXPECT_LT(std::abs(r.cont_2d), 0.5);
+    EXPECT_NEAR(r.rpt_cont_1d, r.cont_1d, kReportFollowsLedger);
+    EXPECT_LT(std::abs(r.cont_2d), 1e-9);
+}
+
+// Capped while it still ponds, the node keeps its depth as the pressure head of a sealed
+// junction, and its pond moves onto the mesh in that step: the surface gains exactly the volume
+// the node held above its rim, and after the cap water passes the lid in neither direction.
+TEST(SealedLid2D, RecapMovesThePondOntoTheMesh) {
+    const LidRun r = runCase("recap_pond", pondDeck());
+    const LidRun never = runCase("recap_pond_never", pondDeck("0"));
+    ASSERT_TRUE(r.ok && never.ok);
+    EXPECT_FALSE(never.sealed_at_end);
+    EXPECT_EQ(r.blowouts, 1);
+    EXPECT_TRUE(r.sealed_at_end);
+    EXPECT_GE(r.time_blown, 1200.0 - 1e-6);
+    EXPECT_LT(r.time_blown, 1205.0);
+    ASSERT_GT(r.cap_release, 1.0) << "J1 did not pond when its lid was capped";
+    EXPECT_NEAR(r.to_2d_after_cap - r.to_2d_before_cap, r.cap_release, 1e-9 * r.cap_release)
+        << "the mesh did not receive exactly the capped pond";
+    EXPECT_EQ(r.to_2d, r.to_2d_after_cap) << "water spilled through the capped lid";
+    EXPECT_EQ(r.to_1d, r.to_1d_before_cap) << "water drained through the capped lid";
+    EXPECT_GT(r.depth_after_cap, 1.0) << "the capped node lost its pressure head";
+    EXPECT_LT(r.depth_after_cap, 1.5);
+    // The pond left the routing ledger and the printed table as 2D coupling outflow: both
+    // close as they do when the lid is never capped.
+    EXPECT_NEAR(r.cont_1d, never.cont_1d, 1e-3);
+    EXPECT_NEAR(r.rpt_cont_1d, never.rpt_cont_1d, 1e-3);
+    EXPECT_LT(std::abs(r.cont_2d), 1e-9);
+}
+
+// Capped while the stage still pushes water up through the node onto the pan, the sealed
+// junction takes the flow as a surge: its head passes rim + SurDepth within a few steps and the
+// lid blows again. The capping step itself still moved exactly the pond onto the mesh.
+TEST(SealedLid2D, RecapWhileFlowingSurgesAndBlowsAgain) {
+    const LidRun r = runCase("recap_surge", pondDeck("00:05:00"));
+    ASSERT_TRUE(r.ok);
+    EXPECT_GE(r.blowouts, 2);
+    ASSERT_GT(r.cap_release, 1.0);
+    EXPECT_NEAR(r.to_2d_after_cap - r.to_2d_before_cap, r.cap_release, 1e-9 * r.cap_release);
+    EXPECT_EQ(r.to_1d_after_cap, r.to_1d_before_cap);
+    EXPECT_NEAR(r.rpt_cont_1d, r.cont_1d, kReportFollowsLedger);
+    EXPECT_LT(std::abs(r.cont_2d), 1e-9);
+}
+
+// The capped pond carries the node's pollutant: the routing quality balance closes as it does
+// when the lid is never capped, and the mesh holds at the end what the coupling brought it less
+// what the coupling took.
+TEST(SealedLid2D, RecapCarriesThePondPollutant) {
+    const auto withPollutant = [](Deck d) {
+        d.options_2d = "TRANSPORT_POLLUTANTS YES\n";
+        d.extra_sections = "\n[POLLUTANTS]\nP1  MG/L  0  0  0  0  NO  *  0  0  0\n"
+                           "\n[INFLOWS]\nJ1  FLOW  \"\"  FLOW    1.0  1.0  0.005\n"
+                           "J1  P1    \"\"  CONCEN  1.0  1.0  100\n";
+        return d;
+    };
+    const LidRun r = runCase("recap_pond_quality", withPollutant(pondDeck()));
+    const LidRun never = runCase("recap_pond_quality_never", withPollutant(pondDeck("0")));
+    ASSERT_TRUE(r.ok && never.ok);
+    ASSERT_EQ(r.blowouts, 1);
+    ASSERT_GT(r.cap_mass, 0.0);
+    // The pond's mass is a fair share of the run's load, so a cap that lost it would show.
+    const double share = r.cap_mass / r.qual_in;
+    EXPECT_GT(share, 0.02) << r.cap_mass << " of " << r.qual_in;
+    // This deck's quality balance is open with or without a lid (5.2.4 prints -1348 % for it
+    // without the mesh), so the cap is held to the never-capped run, well inside its share.
+    EXPECT_NEAR(r.qual_err, never.qual_err, 0.25 * share);
+    ASSERT_GT(r.mesh_coupled_mass, 0.0);
+    EXPECT_NEAR(r.mesh_mass, r.mesh_coupled_mass, 1e-6 * r.mesh_coupled_mass);
 }
 
 // FV routing seals and blows the lid out the same way.
@@ -481,15 +619,30 @@ TEST(SealedLid2D, FvRoutingSealsAndBlowsOut) {
     ASSERT_TRUE(b.ok);
     EXPECT_EQ(b.blowouts, 1);
     EXPECT_GT(b.to_2d, 1.0);
-    EXPECT_LT(std::abs(b.cont_2d), 0.5);
+    EXPECT_LT(std::abs(b.cont_1d), 1e-9);
+    EXPECT_LT(std::abs(b.cont_2d), 1e-9);
+
+    // Capped while it ponds, the FV node pays its pond out of its own state onto the mesh.
+    Deck capped = pondDeck();
+    capped.routing = "FV";
+    const LidRun c = runCase("fv_recap_pond", capped);
+    ASSERT_TRUE(c.ok);
+    EXPECT_EQ(c.blowouts, 1);
+    EXPECT_TRUE(c.sealed_at_end);
+    ASSERT_GT(c.cap_release, 1.0) << "J1 did not pond when its lid was capped";
+    EXPECT_NEAR(c.to_2d_after_cap - c.to_2d_before_cap, c.cap_release, 1e-9 * c.cap_release);
+    EXPECT_EQ(c.to_2d, c.to_2d_after_cap);
+    EXPECT_EQ(c.to_1d, c.to_1d_before_cap);
+    EXPECT_LT(std::abs(c.cont_1d), 1e-9);
+    EXPECT_LT(std::abs(c.cont_2d), 1e-9);
 }
 
-// The Kokkos marcher gates the exchange from the same lid flags (packed per advance): the
-// OpenMP plugin seals, blows out, closes and reseals the lid on the same steps as the CPU
-// marcher and exchanges the same water to round-off. Skipped where the plugin is not built or
-// not found (set OPENSWMM_GPU_PLUGIN_PATH to the plugin directory).
+// The Kokkos marcher gates the exchange from the same lid flags (packed per advance) and takes
+// the capped pond in the pinned upload: the OpenMP plugin seals, blows out and caps the lid on
+// the same steps as the CPU marcher and exchanges the same water to round-off. Skipped where
+// the plugin is not built or not found (set OPENSWMM_GPU_PLUGIN_PATH to the plugin directory).
 TEST(SealedLid2D, KokkosBackendMatchesCpu) {
-    Deck d = recapDeck();
+    Deck d = pondDeck();
     d.options_2d = "MOMENTUM_EQUATION LOCAL_INERTIAL\n"; // the plugin serves local inertial
     plattest::setEnvVar("OPENSWMM_2D_BACKEND", "cpu");
     const LidRun cpu = runCase("backend_cpu", d);
@@ -505,13 +658,15 @@ TEST(SealedLid2D, KokkosBackendMatchesCpu) {
     EXPECT_EQ(omp.first_blowout, cpu.first_blowout);
     EXPECT_NEAR(omp.time_blown, cpu.time_blown, 1e-9 * cpu.time_blown);
     ASSERT_GT(cpu.to_2d, 1.0);
+    ASSERT_GT(cpu.cap_release, 1.0);
+    EXPECT_NEAR(omp.cap_release, cpu.cap_release, 1e-9 * cpu.cap_release);
     EXPECT_NEAR(omp.to_2d, cpu.to_2d, 1e-9 * cpu.to_2d);
     EXPECT_NEAR(omp.to_1d, cpu.to_1d, 1e-9 * std::max(1.0, cpu.to_1d));
 }
 
 // The router checkpoint carries the lid state. Checkpoints refuse time-series outfalls, so O1 is
-// FIXED above rim + SurDepth: the lid blows at once, closes after each five blown minutes and
-// blows again. A session saved at 700 s, mid-cycle, and restored into a fresh session goes
+// FIXED above rim + SurDepth: the lid blows at once, is capped after each five blown minutes
+// (its pond moving onto the mesh) and blows again. A session saved at 700 s, mid-cycle, and restored into a fresh session goes
 // through the same later blowouts on the same steps, bit for bit. A fresh engine differs from the
 // running one before the restore, so the comparison can fail.
 TEST(SealedLid2D, ARestoredSessionContinuesTheLidState) {

@@ -1783,6 +1783,23 @@ private:
     void assembleLateralInflows(double dt_routing) noexcept;
 
     /**
+     * @brief Take the ponds of the lids capped before this routing step off their nodes.
+     * @param dt_routing Routing step about to run, s (positive).
+     * @details SurfaceRouter2D::updateSealedLids recorded each capped lid's pond in
+     *     coupled_lid_release. DW drops the node's volume by it (the depth stays as pressure
+     *     head); FV pays it from its own node state. The pollutant and reaction-species mass
+     *     leaves at the node's current concentrations; the water waits in lid_release_ft3_
+     *     for updateRoutingMassBalance, which books it like a 1D -> 2D spill so the report's
+     *     continuity table sees it. coupled_lid_release keeps what left, for the 2D surface.
+     *     Call before the hydraulic state rolls.
+     */
+    void releaseCappedPonds(double dt_routing);
+
+    /// Water (ft3) the lids capped this step took off their nodes; booked and cleared by
+    /// updateRoutingMassBalance, zeroed by resetStepMassBalance.
+    double lid_release_ft3_ = 0.0;
+
+    /**
      * @brief Evaluate controls/inflows and advance hydraulic/quality routing.
      *
      * Updates structures, inlet capture, exfiltration and transport using the current decomposed

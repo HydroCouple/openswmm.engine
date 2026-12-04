@@ -1229,17 +1229,23 @@ struct SimulationContext {
      *          like a sealed junction up to rim + SurDepth. When its head reaches that level
      *          the lid blows out (SurfaceRouter2D::updateSealedLids): the head drops to the
      *          rim, the node ponds on its mesh footprint and exchanges at the rim for its
-     *          BLOWOUT_DURATION, then the lid is capped again. coupled_lid_sealed holds a
-     *          LidState; coupled_blowout_remaining is the seconds the blown lid stays open
-     *          (+inf = never capped again; -1 while capped or for a node without a lid).
+     *          BLOWOUT_DURATION, then the lid is capped again at once and the pond above
+     *          the rim moves onto the mesh. coupled_lid_sealed holds a LidState;
+     *          coupled_blowout_remaining is the seconds the blown lid stays open (+inf =
+     *          never capped again; -1 while capped or for a node without a lid).
      */
     enum LidState : std::uint8_t {
-        kLidOpen = 0,    ///< no lid, or a blown lid: ponds and exchanges at the rim
-        kLidSealed = 1,  ///< the lid holds: no pond, no exchange, surcharges to rim + SurDepth
-        kLidClosing = 2, ///< capped at expiry: no exchange; ponds until its pond has drained
+        kLidOpen = 0,   ///< no lid, or a blown lid: ponds and exchanges at the rim
+        kLidSealed = 1, ///< the lid holds: no pond, no exchange, surcharges to rim + SurDepth
     };
     std::vector<std::uint8_t> coupled_lid_sealed;
     std::vector<double> coupled_blowout_remaining;
+    /// Per node: the pond (1D ft3) a lid capped this routing step took off the node, for the
+    /// 2D surface to spread over the node's coupling cells after the step. Set before the step
+    /// (SurfaceRouter2D::updateSealedLids, then SWMMEngine::releaseCappedPonds), consumed by
+    /// SurfaceRouter2D::advancePostRouting; 0 between steps. A split network process sends it
+    /// with each phase request.
+    std::vector<double> coupled_lid_release;
     /// Per node: lid blowouts so far, seconds spent blown, and the date of the first blowout
     /// (0 = none).
     std::vector<int> coupled_blowout_count;
@@ -1255,7 +1261,7 @@ struct SimulationContext {
     /**
      * @brief Whether node i may pond above its rim.
      * @details A 2D-coupled node ponds on its mesh footprint whatever ALLOW_PONDING says,
-     *          unless its sealed lid holds (a closing lid still ponds); any other node ponds
+     *          unless its sealed lid holds; any other node ponds
      *          under ALLOW_PONDING. The caller still requires a positive ponded area.
      */
     bool nodeMayPond(std::size_t i) const noexcept {
@@ -1264,8 +1270,8 @@ struct SimulationContext {
         return options.allow_ponding;
     }
 
-    /// A 2D-coupled node that ponds on its footprint: its lid is open or closing (always, for a
-    /// node without a sealed lid).
+    /// A 2D-coupled node that ponds on its footprint: its lid is open (always, for a node
+    /// without a sealed lid).
     bool coupledPondOpen(std::size_t i) const noexcept {
         return i < coupled_node.size() && coupled_node[i] &&
                !(i < coupled_lid_sealed.size() && coupled_lid_sealed[i] == kLidSealed);
@@ -1273,19 +1279,12 @@ struct SimulationContext {
 
     /**
      * @brief Public lid code of node i, as the C API, the report and the 2D results file give it.
-     * @return 0 no sealed lid, 1 sealed, 2 blown out, 3 closing (capped, pond draining).
+     * @return 0 no sealed lid, 1 sealed, 2 blown out.
      */
     int lidStateCode(int i) const noexcept {
         if (!std::binary_search(coupled_lid_nodes.begin(), coupled_lid_nodes.end(), i))
             return 0;
-        switch (coupled_lid_sealed[static_cast<std::size_t>(i)]) {
-        case kLidSealed:
-            return 1;
-        case kLidClosing:
-            return 3;
-        default:
-            return 2;
-        }
+        return coupled_lid_sealed[static_cast<std::size_t>(i)] == kLidSealed ? 1 : 2;
     }
 
     /**
