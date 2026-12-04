@@ -11121,6 +11121,25 @@ void SWMMEngine::validate_project() noexcept {
         }
     }
 
+    // Legacy link_validate checks, in link order (project_validate runs them after the gages):
+    // ERROR 119 for a force main whose C-factor or roughness height (Geom2) is not positive
+    // (conduit_validate, link.c:1060-1064), and ERROR 122 for a pump whose startup depth is not
+    // above its shutoff depth (pump_validate, link.c:1521-1522). v6 reported neither.
+    for (int j = 0; j < ctx_.n_links(); ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        if (ctx_.links.type[uj] == LinkType::CONDUIT &&
+            ctx_.links.xsect_shape[uj] == XsectShape::FORCE_MAIN &&
+            ctx_.links.xsect_r_bot[uj] <= 0.0)
+            ctx_.errors.push_back(format_error(ERR_XSECT, ctx_.link_names.name_of(j)));
+        const int pr = ctx_.links.type[uj] == LinkType::PUMP ? ctx_.link_subtypes.pump_row(j) : -1;
+        if (pr >= 0) {
+            const auto up = static_cast<std::size_t>(pr);
+            const double on = ctx_.link_subtypes.pumps.startup[up];
+            if (on > 0.0 && on <= ctx_.link_subtypes.pumps.shutoff[up])
+                ctx_.errors.push_back(format_error(ERR_PUMP_LIMITS, ctx_.link_names.name_of(j)));
+        }
+    }
+
     // WARNING 06: dry-weather step increased to the wet-weather step (legacy
     // project.c). Empty object id, matching legacy.
     if (opt.dry_step < opt.wet_step) {
