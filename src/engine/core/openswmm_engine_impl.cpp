@@ -27,15 +27,18 @@
  */
 
 #include "openswmm_api_common.hpp"
+#include "GpuDevice.hpp"
 #include "ThreadInfo.hpp"
 #include "../hydraulics/fv/ExplicitFvSolver.hpp"
 #include "../hydraulics/fv/NetworkSolverFactory.hpp"
 #include "../hydraulics/Routing.hpp"
 #include "../transport/TransportPolicy.hpp" // E2: swmm_get_transport_matrix
 
+#include <cctype>
 #include <cstring>
 #include <exception>
 #include <string>
+#include <vector>
 
 extern "C" {
 
@@ -426,6 +429,79 @@ SWMM_ENGINE_API int swmm_backend_info(int solver, const char* backend, SWMM_Back
     out->device_mem_bytes = probe.device_mem_bytes;
     copy_text(out->device_name, sizeof(out->device_name), probe.device_name);
     copy_text(out->reason, sizeof(out->reason), probe.reason);
+    return SWMM_OK;
+}
+
+namespace {
+/// The plugin backends the device queries take, lower-cased; empty for anything else.
+std::string device_backend(const char* backend) {
+    if (!backend)
+        return {};
+    std::string name(backend);
+    for (char& c : name)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return name == "omp" || name == "cuda" || name == "hip" || name == "sycl" ? name
+                                                                              : std::string();
+}
+} // namespace
+
+SWMM_ENGINE_API int swmm_gpu_set_device(int index) {
+    if (index < -1)
+        return SWMM_ERR_BADPARAM;
+    openswmm::gpudevice::stored().store(index, std::memory_order_relaxed);
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_gpu_get_device(int* index) {
+    if (!index)
+        return SWMM_ERR_BADPARAM;
+    *index = openswmm::gpudevice::requested();
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_gpu_device_count(const char* backend, int* count) {
+    const std::string name = device_backend(backend);
+    if (name.empty() || !count)
+        return SWMM_ERR_BADPARAM;
+    try {
+        *count = static_cast<int>(openswmm::fv::listDevices(name).size());
+    } catch (const std::exception&) {
+        *count = 0;
+    }
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_gpu_device_info(const char* backend, int index, SWMM_GpuDeviceInfo* out) {
+    const std::string name = device_backend(backend);
+    if (name.empty() || !out)
+        return SWMM_ERR_BADPARAM;
+    std::vector<openswmm::fv::DeviceDescription> devices;
+    try {
+        devices = openswmm::fv::listDevices(name);
+    } catch (const std::exception&) {
+    }
+    if (index < 0 || index >= static_cast<int>(devices.size()))
+        return SWMM_ERR_BADINDEX;
+    const auto& d = devices[static_cast<std::size_t>(index)];
+    std::memset(out, 0, sizeof(*out));
+    out->usable = d.usable ? 1 : 0;
+    out->mem_bytes = d.mem_bytes;
+    copy_text(out->name, sizeof(out->name), d.name);
+    copy_text(out->compute, sizeof(out->compute), d.compute);
+    copy_text(out->pci_bus_id, sizeof(out->pci_bus_id), d.pci_bus_id);
+    copy_text(out->reason, sizeof(out->reason), d.reason);
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_gpu_active_device(const char* backend, int* index) {
+    const std::string name = device_backend(backend);
+    if (name.empty() || !index)
+        return SWMM_ERR_BADPARAM;
+    try {
+        *index = openswmm::fv::activeDevice(name);
+    } catch (const std::exception&) {
+        *index = -1;
+    }
     return SWMM_OK;
 }
 

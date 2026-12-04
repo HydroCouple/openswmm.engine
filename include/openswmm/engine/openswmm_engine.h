@@ -730,7 +730,7 @@ typedef struct SWMM_BackendInfo {
  *
  * Looks for the backend's plugin beside the engine library (and on OPENSWMM_GPU_PLUGIN_PATH),
  * checks that it was built for this engine and provides the solver asked about, and asks it for
- * a device. METAL starts a short-lived worker to identify the actual GPU. A plugin found here stays
+ * a device: the one swmm_gpu_set_device() or OPENSWMM_GPU_DEVICE chose, else its first. METAL starts a short-lived worker to identify the actual GPU. A plugin found here stays
  * loaded for the life of the process. "CPU" and "AUTO" are always usable. A model that asks for
  * METAL explicitly requires that worker and fails if it cannot run.
  *
@@ -741,6 +741,69 @@ typedef struct SWMM_BackendInfo {
  * @return SWMM_OK, or SWMM_ERR_BADPARAM for a null argument or an unknown solver.
  */
 SWMM_ENGINE_API int swmm_backend_info(int solver, const char* backend, SWMM_BackendInfo* out);
+
+/** @brief One device a compute backend's plugin can be asked to run on. */
+typedef struct SWMM_GpuDeviceInfo {
+    int usable;                   /**< 1 when the plugin can run on the device, else 0        */
+    char name[128];               /**< device name, e.g. the GPU model                         */
+    unsigned long long mem_bytes; /**< device memory; 0 when unknown or a host backend         */
+    char compute[32];             /**< architecture, e.g. "8.9" or "gfx90a"; empty if unknown  */
+    char pci_bus_id[32];          /**< PCI address, e.g. "0000:65:00.0"; empty if unknown      */
+    char reason[256];             /**< why the device cannot be used; empty if usable          */
+} SWMM_GpuDeviceInfo;
+
+/**
+ * @brief Choose the GPU device this process's device backends (CUDA, HIP, SYCL) run on.
+ *
+ * A machine can hold more than one GPU. The choice belongs to the process, not to a model: Kokkos
+ * starts once per process on one device, so a choice made after a device backend has started
+ * takes effect only after the process restarts (that run warns). The OPENSWMM_GPU_DEVICE
+ * environment variable, when set to a whole number, overrides this value. Host backends (OMP)
+ * ignore it. A device the plugin cannot use makes that backend unusable for the run: the 1D
+ * finite volume solver falls back to the CPU with a warning, and 2D AUTO moves to the next
+ * backend.
+ *
+ * @param[in] index Device index as swmm_gpu_device_info() numbers the backend's devices, or -1
+ *     for each backend's default (its first device).
+ * @return SWMM_OK, or SWMM_ERR_BADPARAM for an index below -1.
+ */
+SWMM_ENGINE_API int swmm_gpu_set_device(int index);
+
+/**
+ * @brief Read the GPU device this process asks for.
+ * @param[out] index Non-null; receives OPENSWMM_GPU_DEVICE when set, else the value of
+ *     swmm_gpu_set_device(), else -1 (each backend's first device).
+ * @return SWMM_OK, or SWMM_ERR_BADPARAM for a null pointer.
+ */
+SWMM_ENGINE_API int swmm_gpu_get_device(int* index);
+
+/**
+ * @brief Count the devices a backend's plugin sees, without starting its parallel runtime.
+ * @param[in] backend Non-null OMP, CUDA, HIP or SYCL, in any case. OMP has one device, the CPU.
+ * @param[out] count Non-null; receives the number of devices, 0 when the plugin is not installed,
+ *     was built for another engine, or sees none (swmm_backend_info() gives the reason).
+ * @return SWMM_OK, or SWMM_ERR_BADPARAM for a null argument or another backend name.
+ */
+SWMM_ENGINE_API int swmm_gpu_device_count(const char* backend, int* count);
+
+/**
+ * @brief Describe one device of a backend's plugin.
+ * @param[in] backend Non-null OMP, CUDA, HIP or SYCL, in any case.
+ * @param[in] index Device index, 0 to swmm_gpu_device_count() - 1.
+ * @param[out] out Non-null caller-owned destination; every field is filled on SWMM_OK.
+ * @return SWMM_OK, SWMM_ERR_BADPARAM for a null argument or another backend name, or
+ *     SWMM_ERR_BADINDEX when the plugin has no such device.
+ */
+SWMM_ENGINE_API int swmm_gpu_device_info(const char* backend, int index, SWMM_GpuDeviceInfo* out);
+
+/**
+ * @brief Read the device a backend's plugin runs on in this process.
+ * @param[in] backend Non-null OMP, CUDA, HIP or SYCL, in any case.
+ * @param[out] index Non-null; receives the device index, or -1 when no run in this process has
+ *     started the backend (or it is not installed).
+ * @return SWMM_OK, or SWMM_ERR_BADPARAM for a null argument or another backend name.
+ */
+SWMM_ENGINE_API int swmm_gpu_active_device(const char* backend, int* index);
 
 /**
  * @brief Ask whether the model's options are ones the 1D finite volume device backend integrates.

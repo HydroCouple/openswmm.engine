@@ -25,6 +25,7 @@
  */
 
 #include <gtest/gtest.h>
+#include "platform_test_support.hpp"
 
 #include <cstring>
 #include <filesystem>
@@ -291,5 +292,91 @@ TEST(FvDeviceFallback, StepsTheDeviceHandsToTheCpuLoopAreCountedAtTheEnd) {
     const Warnings clean =
         runCollectingWarnings("omp_clean", std::string("FV_BACKEND OMP\n") + inflow);
     EXPECT_FALSE(clean.has(105, "routing steps ran on the CPU loop"));
+}
+#endif
+
+// The GPU device a process asks for: swmm_gpu_set_device, overridden by OPENSWMM_GPU_DEVICE.
+TEST(GpuDevice, TheChoiceIsSetReadAndOverriddenByTheEnvironment) {
+    plattest::unsetEnvVar("OPENSWMM_GPU_DEVICE");
+    int index = 99;
+    ASSERT_EQ(swmm_gpu_get_device(&index), SWMM_OK);
+    EXPECT_EQ(index, -1);
+    ASSERT_EQ(swmm_gpu_set_device(2), SWMM_OK);
+    ASSERT_EQ(swmm_gpu_get_device(&index), SWMM_OK);
+    EXPECT_EQ(index, 2);
+    plattest::setEnvVar("OPENSWMM_GPU_DEVICE", "0");
+    ASSERT_EQ(swmm_gpu_get_device(&index), SWMM_OK);
+    EXPECT_EQ(index, 0);
+    plattest::setEnvVar("OPENSWMM_GPU_DEVICE", "second"); // not a number: ignored
+    ASSERT_EQ(swmm_gpu_get_device(&index), SWMM_OK);
+    EXPECT_EQ(index, 2);
+    plattest::unsetEnvVar("OPENSWMM_GPU_DEVICE");
+    EXPECT_EQ(swmm_gpu_set_device(-2), SWMM_ERR_BADPARAM);
+    ASSERT_EQ(swmm_gpu_set_device(-1), SWMM_OK);
+    ASSERT_EQ(swmm_gpu_get_device(&index), SWMM_OK);
+    EXPECT_EQ(index, -1);
+    EXPECT_EQ(swmm_gpu_get_device(nullptr), SWMM_ERR_BADPARAM);
+}
+
+TEST(GpuDevice, BadArgumentsAreRefused) {
+    int n = 0;
+    SWMM_GpuDeviceInfo info{};
+    EXPECT_EQ(swmm_gpu_device_count(nullptr, &n), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_gpu_device_count("OMP", nullptr), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_gpu_device_count("CPU", &n), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_gpu_device_count("METAL", &n), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_gpu_device_info("CUDA", 0, nullptr), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_gpu_device_info("AUTO", 0, &info), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_gpu_active_device("CUDA", nullptr), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_gpu_active_device("bogus", &n), SWMM_ERR_BADPARAM);
+}
+
+// A backend with no plugin or no device has no devices, and no index describes one.
+TEST(GpuDevice, ABackendWithoutADeviceListsNone) {
+    for (const char* backend : {"CUDA", "HIP", "SYCL"}) {
+        SWMM_BackendInfo b{};
+        ASSERT_EQ(swmm_backend_info(SWMM_BACKEND_SOLVER_2D_SURFACE, backend, &b), SWMM_OK);
+        int n = -1;
+        ASSERT_EQ(swmm_gpu_device_count(backend, &n), SWMM_OK) << backend;
+        if (b.usable) {
+            EXPECT_GT(n, 0) << backend;
+            continue;
+        }
+        if (n == 0) {
+            SWMM_GpuDeviceInfo info{};
+            EXPECT_EQ(swmm_gpu_device_info(backend, 0, &info), SWMM_ERR_BADINDEX) << backend;
+        }
+        int active = 7;
+        ASSERT_EQ(swmm_gpu_active_device(backend, &active), SWMM_OK);
+        EXPECT_EQ(active, -1) << backend;
+    }
+}
+
+#if defined(OPENSWMM_TEST_HAVE_OMP_PLUGIN)
+// The OpenMP backend has one device, the CPU; it ignores the GPU device choice, and it reports
+// device 0 once a run has started it.
+TEST(GpuDevice, OpenMpHasOneDeviceAndIgnoresTheGpuChoice) {
+    plattest::unsetEnvVar("OPENSWMM_GPU_DEVICE");
+    int n = 0;
+    ASSERT_EQ(swmm_gpu_device_count("omp", &n), SWMM_OK);
+    EXPECT_EQ(n, 1);
+    SWMM_GpuDeviceInfo info{};
+    ASSERT_EQ(swmm_gpu_device_info("OMP", 0, &info), SWMM_OK);
+    EXPECT_EQ(info.usable, 1);
+    EXPECT_NE(std::string(info.name).find("OpenMP"), std::string::npos) << info.name;
+    EXPECT_EQ(swmm_gpu_device_info("OMP", 1, &info), SWMM_ERR_BADINDEX);
+
+    ASSERT_EQ(swmm_gpu_set_device(3), SWMM_OK);
+    SWMM_BackendInfo b{};
+    ASSERT_EQ(swmm_backend_info(SWMM_BACKEND_SOLVER_FV_NETWORK, "OMP", &b), SWMM_OK);
+    EXPECT_EQ(b.usable, 1) << b.reason;
+    const Warnings w = runCollectingWarnings(
+        "omp_gpu_choice", "FV_BACKEND OMP\n\n[INFLOWS]\nJ1 FLOW \"\" FLOW 1.0 1.0 2.0\n");
+    for (const auto& [code, message] : w.seen)
+        EXPECT_EQ(message.find("GPU device"), std::string::npos) << message;
+    ASSERT_EQ(swmm_gpu_set_device(-1), SWMM_OK);
+    int active = -1;
+    ASSERT_EQ(swmm_gpu_active_device("OMP", &active), SWMM_OK);
+    EXPECT_EQ(active, 0);
 }
 #endif

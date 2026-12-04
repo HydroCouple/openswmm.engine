@@ -2895,6 +2895,20 @@ likewise problem-dependent (§9.7.3: every routing step is a host↔device
 round trip, and the junction-exchange and boundary passes run serially),
 so a model that measures slower on `AUTO` should pin `BACKEND CPU`.
 
+On a machine with more than one GPU the device plugins run on the first
+unless the process asks for another. The environment variable
+`OPENSWMM_GPU_DEVICE`, or `swmm_gpu_set_device` in the API, names a device
+by its index, as `openswmm --list-devices` numbers them. It applies to
+`CUDA`, `HIP` and `SYCL`, for the 2D marcher and the 1D finite-volume
+network alike; the OpenMP plugin has one device and ignores it. The plugin
+checks the device before Kokkos starts: a device it cannot run on (no such
+index, or a CUDA card it has no device code for) makes the backend
+unusable, so a named backend falls back to `CPU` with a notice and `AUTO`
+moves on. Kokkos starts once per process on one device, so a choice made
+after a run has started a device backend takes effect after the process
+restarts; until then each run says which device it used. The choice
+belongs to the machine and is never saved in the model.
+
 The plugins implement the local-inertial, diffusive-wave and full
 shallow-water schemes, the last at first and second order, on triangle,
 quad and mixed meshes, with or without transport rows. On

@@ -57,67 +57,97 @@
 
 namespace {
 std::mutex initialization_mutex;
+
+/**
+ * @brief Describe one CUDA device as the runtime numbers it, without initializing Kokkos.
+ * @param[in] index Device index.
+ * @param[out] out Record to fill.
+ * @return 0 when the plugin can run on the device; 1 when there is no such device or the plugin
+ * has no device code for its architecture, with the reason in out->reason.
+ */
+int describeDevice(int index, OpenSwmmGpuProbe* out) {
+    openswmm::twoD::gpu::plugin::beginProbe(out, OPENSWMM_GPU_VENDOR_CUDA,
+                                            openswmm::twoD::kKokkosSurfaceCapabilities, index);
+    int device_count = 0;
+    if (cudaGetDeviceCount(&device_count) != cudaSuccess || device_count <= 0) {
+        // No usable CUDA device — tell the core to fall back to the CPU solver.
+        std::snprintf(out->device_name, sizeof(out->device_name), "no CUDA device");
+        std::snprintf(out->reason, sizeof(out->reason), "no CUDA device");
+        return 1;
+    }
+    out->device_count = device_count;
+    if (index < 0 || index >= device_count) {
+        std::snprintf(out->reason, sizeof(out->reason),
+                      "CUDA device %d requested; this machine has %d (0 to %d)", index,
+                      device_count, device_count - 1);
+        return 1;
+    }
+
+    cudaDeviceProp prop{};
+    if (cudaGetDeviceProperties(&prop, index) != cudaSuccess) {
+        std::snprintf(out->device_name, sizeof(out->device_name), "CUDA device");
+        return 0;
+    }
+    std::snprintf(out->device_name, sizeof(out->device_name), "%s", prop.name);
+    out->device_mem_bytes = static_cast<unsigned long long>(prop.totalGlobalMem);
+    std::snprintf(out->compute, sizeof(out->compute), "%d.%d", prop.major, prop.minor);
+    char bus[sizeof(out->pci_bus_id)] = {};
+    if (cudaDeviceGetPCIBusId(bus, static_cast<int>(sizeof(bus)), index) == cudaSuccess)
+        std::snprintf(out->pci_bus_id, sizeof(out->pci_bus_id), "%s", bus);
+    constexpr int built[] = {OPENSWMM_GPU_CUDA_ARCHITECTURE_LIST};
+    if (!openswmm::twoD::gpu::cudaDeviceRunsBuiltCode(
+            built, static_cast<int>(sizeof(built) / sizeof(built[0])), prop.major, prop.minor)) {
+        // Kokkos aborts the process on a device with no matching device binary.
+        std::snprintf(out->reason, sizeof(out->reason),
+                      "the CUDA plugin has no device code for %s (compute capability %d.%d; "
+                      "built for %s)",
+                      prop.name, prop.major, prop.minor, OPENSWMM_GPU_CUDA_ARCHITECTURE_TEXT);
+        return 1;
+    }
+    return 0;
+}
+
 /**
  * @brief Initialize the plugin execution runtime once under a process-level mutex.
- * @throws std::runtime_error If Kokkos has already been finalized.
+ * @param[in] requested Device index from the core, or -1 for the default device.
+ * @throws std::runtime_error If Kokkos has already been finalized, or the requested device cannot
+ * be used.
  * @note Existing initialized Kokkos state is reused; this helper does not finalize it.
  * Initialization exceptions propagate to the enclosing factory/operation handler. Caller uses
  * the execution-owner thread.
  */
-void ensureKokkosInitialized() {
-    std::lock_guard<std::mutex> lock(initialization_mutex);
-    if (Kokkos::is_finalized())
-        throw std::runtime_error("Kokkos runtime has already been finalized");
-    if (!Kokkos::is_initialized() && !Kokkos::is_finalized()) {
-        Kokkos::initialize();
-    }
+void ensureKokkosInitialized(int requested) {
+    openswmm::twoD::gpu::plugin::initializeKokkosOnDevice(initialization_mutex, requested,
+                                                          describeDevice);
 }
 } // namespace
 
 extern "C" OPENSWMM_GPU_ABI int openswmm_gpu_probe(OpenSwmmGpuProbe* out) {
     if (out == nullptr)
         return 1;
-    std::memset(out, 0, sizeof(*out));
-    out->abi_version = OPENSWMM_GPU_ABI_VERSION;
-    out->capabilities = openswmm::twoD::kKokkosSurfaceCapabilities;
-    out->vendor = OPENSWMM_GPU_VENDOR_CUDA;
-
-    int device_count = 0;
-    if (cudaGetDeviceCount(&device_count) != cudaSuccess || device_count <= 0) {
-        // No usable CUDA device — tell the core to fall back to the CPU solver.
-        std::strncpy(out->device_name, "no CUDA device", sizeof(out->device_name) - 1);
-        return 1;
+    const int rc = describeDevice(0, out);
+    if (rc != 0 && out->device_count > 0) {
+        std::fprintf(stderr, "[openswmm 2D] %s. The plugin is not used.\n", out->reason);
+        out->device_count = 0;
     }
-    out->device_count = device_count;
-
-    cudaDeviceProp prop{};
-    if (cudaGetDeviceProperties(&prop, 0) == cudaSuccess) {
-        std::strncpy(out->device_name, prop.name, sizeof(out->device_name) - 1);
-        out->device_mem_bytes = static_cast<unsigned long long>(prop.totalGlobalMem);
-        constexpr int built[] = {OPENSWMM_GPU_CUDA_ARCHITECTURE_LIST};
-        if (!openswmm::twoD::gpu::cudaDeviceRunsBuiltCode(
-                built, static_cast<int>(sizeof(built) / sizeof(built[0])), prop.major,
-                prop.minor)) {
-            // Kokkos aborts the process on a device with no matching device binary.
-            std::fprintf(stderr,
-                         "[openswmm 2D] CUDA plugin has no device code for %s (compute "
-                         "capability %d.%d; built for %s). The plugin is not used.\n",
-                         prop.name, prop.major, prop.minor, OPENSWMM_GPU_CUDA_ARCHITECTURE_TEXT);
-            out->device_count = 0;
-            return 1;
-        }
-    } else {
-        std::strncpy(out->device_name, "CUDA device", sizeof(out->device_name) - 1);
-    }
-    return 0; // usable device present
+    return rc;
 }
 
-extern "C" OPENSWMM_GPU_ABI void*
-openswmm_make_gpu_explicit_solver(const OpenSwmmGpuProbe* /*probe*/) {
-    return openswmm::twoD::gpu::plugin::make([] { ensureKokkosInitialized(); });
+extern "C" OPENSWMM_GPU_ABI int openswmm_gpu_probe_device(int index, OpenSwmmGpuProbe* out) {
+    return out == nullptr ? 1 : describeDevice(index, out);
+}
+
+extern "C" OPENSWMM_GPU_ABI int openswmm_gpu_active_device(void) {
+    return Kokkos::is_initialized() ? Kokkos::device_id() : -1;
+}
+
+extern "C" OPENSWMM_GPU_ABI void* openswmm_make_gpu_explicit_solver(const OpenSwmmGpuProbe* probe) {
+    const int device = probe ? probe->requested_device : -1;
+    return openswmm::twoD::gpu::plugin::make([device] { ensureKokkosInitialized(device); });
 }
 
 extern "C" OPENSWMM_GPU_ABI void* openswmm_make_gpu_network_marcher(const OpenSwmmGpuProbe* probe) {
-    (void)probe;
-    return openswmm::twoD::gpu::plugin::makeNetworkMarcher([] { ensureKokkosInitialized(); });
+    const int device = probe ? probe->requested_device : -1;
+    return openswmm::twoD::gpu::plugin::makeNetworkMarcher(
+        [device] { ensureKokkosInitialized(device); });
 }

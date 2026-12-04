@@ -1618,15 +1618,18 @@ void Router::initFv(SimulationContext& ctx) {
         fv_state_.node_head[un] = ctx.nodes.invert_elev[un] + ctx.nodes.depth[un];
     }
 
-    std::string fv_fallback;
-    fv_solver_ =
-        fv::makeNetworkSolver(fv_opts_, &fv_backend_, nc, ctx.options.num_threads, &fv_fallback);
+    std::string fv_fallback, fv_device_notice;
+    fv_solver_ = fv::makeNetworkSolver(fv_opts_, &fv_backend_, nc, ctx.options.num_threads,
+                                       &fv_fallback, &fv_device_notice);
     // A requested device backend that could not be used is said here, not only on stderr: a GUI
     // or library caller never sees stderr and would read a CPU run as a device run.
     if (!fv_fallback.empty())
         fv_warnings_.push_back(
             format_warning(WARN_FV_OPTION_INERT, "FV_BACKEND",
                            "(" + fv_fallback + "; the CPU solver runs instead)"));
+    // The run uses the device, but not the GPU device this process asked for (an advisory, code 0).
+    if (!fv_device_notice.empty())
+        fv_warnings_.push_back("FV backend '" + fv_backend_ + "': " + fv_device_notice);
     if (std::any_of(ctx.nodes.storage_area.begin(), ctx.nodes.storage_area.end(),
                     [](double area) { return area > 0.0; }) &&
         !dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get())) {
