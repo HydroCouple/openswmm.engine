@@ -203,6 +203,32 @@ TEST(TimeseriesTimeModes, DatedRowsAreAbsoluteAndCarryTheDateForward) {
     EXPECT_NEAR(t.x[2], kJan2 + 0.50, 1e-9); // date-less continuation row
 }
 
+// Engine issue #234: legacy reads "1-2-2007" as a date; v6 took it for the time and the hour for
+// the value, then refused the series (ERROR 173).
+TEST(TimeseriesTimeModes, HyphenatedDatesAreDates) {
+    SWMMEngine eng;
+    EXPECT_EQ(
+        eng.open(data("hyphen_dates.inp").c_str(), data("_hyphen_dates.rpt").c_str(), nullptr),
+        SWMM_OK);
+    for (const auto& e : eng.context().errors)
+        ADD_FAILURE() << e;
+    const Table& t = table(eng, "TS_HYPHEN");
+    ASSERT_EQ(t.x.size(), 3u);
+    EXPECT_EQ(t.n_relative, 0);
+    EXPECT_NEAR(t.x[0], kJan2, 1e-9);
+    EXPECT_NEAR(t.x[1], kJan2 + 0.25, 1e-9);
+    EXPECT_NEAR(t.x[2], kJan2 + 0.50, 1e-9); // date-less continuation row
+    EXPECT_DOUBLE_EQ(t.y[0], 1.0);
+    EXPECT_DOUBLE_EQ(t.y[2], 3.0);
+
+    // A date before 1900 encodes below zero and is still a date.
+    const Table& old = table(eng, "TS_OLD");
+    ASSERT_EQ(old.x.size(), 2u);
+    EXPECT_NEAR(old.x[0], openswmm::datetime::encodeDate(1890, 6, 1), 1e-9);
+    EXPECT_NEAR(old.x[1], openswmm::datetime::encodeDate(1890, 6, 1) + 0.5, 1e-9);
+    EXPECT_DOUBLE_EQ(old.y[0], 5.0);
+}
+
 TEST(TimeseriesTimeModes, MixedSeriesShiftsOnlyTheRelativeHead) {
     OpenedFixture f;
     const Table& t = table(f.eng, "TS_MIXED");

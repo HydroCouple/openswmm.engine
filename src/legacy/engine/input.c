@@ -411,9 +411,10 @@ int addObject(int objType, char* id) {
                 errcode = error_setInpError(ERR_DUP_NAME, id);
             Nobjects[CURVE]++;
 
-            // --- check for a conduit shape curve
+            // --- check for a conduit shape curve (a row with no type token
+            //     reaches table_readCurve, which reports ERR_ITEMS)
             id = strtok(NULL, SEPSTR);
-            if (findmatch(id, CurveTypeWords) == SHAPE_CURVE)
+            if (id != NULL && findmatch(id, CurveTypeWords) == SHAPE_CURVE)
                 Nobjects[SHAPE]++;
         }
         break;

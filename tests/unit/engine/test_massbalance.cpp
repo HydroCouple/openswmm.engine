@@ -1818,3 +1818,30 @@ TEST(PumpWetWellTest, KinematicWaveStorageWellPumpsOnlyWhatComesIn) {
         EXPECT_NEAR(r.v6.continuity_pct, r.legacy.continuity_pct, 0.05);
     }
 }
+
+// Two isolated junctions that pond 1 cfs each for an hour (issue #239): J1 has MaxDepth 0, so no
+// link sets its full depth from a crown and it stays 0; J3 has MaxDepth 1. v6 computed J1's depth
+// but reported its volume as 0, so its pond left Final Stored Volume and read as a 50 % error.
+TEST(PondedJunctionVolumeTest, ZeroDepthJunctionKeepsItsPondInFinalStorage) {
+    std::filesystem::create_directories("massbalance_out");
+    const std::string inp = "massbalance_out/ponded_zero_depth.inp";
+    {
+        std::ofstream f(inp, std::ios::trunc);
+        f << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING DYNWAVE\nALLOW_PONDING YES\n"
+             "START_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 01:00:00\n"
+             "REPORT_STEP 00:15:00\nROUTING_STEP 0:00:30\n\n"
+             "[JUNCTIONS]\nJ1 10 0 0 0 1000\nJ2 10 5 0 0 0\nJ3 10 1 0 0 1000\n\n"
+             "[OUTFALLS]\nO1 0 FREE\n\n"
+             "[CONDUITS]\nC1 J2 O1 100 0.013 0 0 0 0\n\n"
+             "[XSECTIONS]\nC1 CIRCULAR 1 0 0 0 1\n\n"
+             "[DWF]\nJ1 FLOW 1.0\nJ3 FLOW 1.0\n\n"
+             "[REPORT]\nINPUT NO\nCONTINUITY YES\n";
+    }
+    const auto r = runBothEngines(inp, "ponded_zero_depth");
+    for (const auto* led : {&r.legacy, &r.v6}) {
+        SCOPED_TRACE(led == &r.legacy ? "legacy 5.3.0" : "6.0");
+        ASSERT_TRUE(led->found);
+        EXPECT_LT(std::fabs(led->continuity_pct), 0.1) << led->continuity_pct;
+        EXPECT_NEAR(led->final_acft, 7200.0 / kAcreFt, 0.002); // both ponds, 2 x 3,600 ft3
+    }
+}

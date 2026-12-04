@@ -2712,7 +2712,7 @@ int outlet_readParams(int j, int k, char* tok[], int ntoks) {
     x[5] = NODE_DEPTH;       //default is depth-based
     s = strtok(tok[4], "/"); //parse token for
     s = strtok(NULL, "/");   //  qualifier term
-    if (strcomp(s, w_HEAD))
+    if (s != NULL && strcomp(s, w_HEAD))
         x[5] = NODE_HEAD; //check if its "HEAD"
 
     // --- get params. for functional outlet device

@@ -185,8 +185,12 @@ void handle_timeseries(SimulationContext& ctx, const std::vector<std::string>& l
             continue;
         }
 
-        // Detect whether tok[1] looks like a date (contains '/')
-        bool has_date = (tok[1].find('/') != std::string::npos);
+        // Detect whether tok[1] is a date. Legacy datetime_strToDate takes '/' or '-' as the
+        // separator (#234: "4-1-1980" read as a time, its hour as the value). A token with a
+        // '-' is a date when it has the month-day-year shape (parse_date returns 0 only when it
+        // does not; dates before 1900 are negative), so a negative decimal hour stays a time.
+        bool has_date = tok[1].find('/') != std::string::npos ||
+                        (tok[1].find('-') != std::string::npos && parse_date(tok[1]) != 0.0);
 
         double x = 0.0;
         double y = 0.0;
@@ -352,6 +356,13 @@ void handle_curves(SimulationContext& ctx, const std::vector<std::string>& lines
         Table& tbl = ctx.tables[current_idx];
         if (is_new_table && !pl.comment.empty())
             tbl.comment = pl.comment;
+
+        // Legacy table_readCurve: a row with nothing after the curve name is
+        // ERROR 203 (too few items); v6 registered the curve and said nothing (#233).
+        if (tok.size() < 2) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, "", "in [CURVES] row " + tok[0]));
+            continue;
+        }
 
         // Data columns: potentially tok[1]/tok[2] (if type present) or tok[1]/tok[2]
         // After the type token, remaining tokens are x-y pairs

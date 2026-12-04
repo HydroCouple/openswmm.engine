@@ -13572,9 +13572,9 @@ double SWMMEngine::reportedNodeVolume(int i, double depth, double volume) const 
     // ponding reports 0, the convention below.
     if (const double base = router_.fvPondBase(i); base > 0.0)
         return volume > base ? volume - base : 0.0;
-    double fd = ctx_.nodes.full_depth[ui];
-    if (!(fd > 0.0))
-        return 0.0;
+    // A junction with no full depth (MaxDepth 0 and no link to set it from a crown) still ponds;
+    // returning 0 for it here dropped its pond from Final Stored Volume (#239).
+    const double fd = ctx_.nodes.full_depth[ui];
 
     // A street inlet's capture node rises above its rim without flooding (#32)
     // and the dynamic wave books the water above the rim in its volume
@@ -13612,7 +13612,8 @@ double SWMMEngine::reportedNodeVolume(int i, double depth, double volume) const 
     // the cells' water and read as a continuity error proportional to
     // junction count — measured −0.005 % per junction on a 120-junction
     // chain, one MIN_SURFAREA·depth per node.)
-
+    if (!(fd > 0.0))
+        return 0.0;
     return ctx_.nodes.rpt_full_volume[ui] * (depth / fd);
 }
 
