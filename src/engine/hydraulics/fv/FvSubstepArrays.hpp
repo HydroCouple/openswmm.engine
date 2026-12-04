@@ -134,6 +134,7 @@ struct Arrays {
     bool has_q_cap = false;
     bool has_conduit_loss = false;
     bool has_withdrawal = false;
+    bool tpa = false; ///< FV_PRESSURE_CLOSURE TPA: cell_tpa holds each cell's regime flag
     const double* node_lateral = nullptr;    ///< zeros when absent
     const double* node_fixed_head = nullptr; ///< NaN when not prescribed
     const double* node_source_max = nullptr;
@@ -179,6 +180,7 @@ struct Arrays {
     double* struct_applied_vol = nullptr;
     double* dummy_vol = nullptr;
     std::uint8_t* inlet_control = nullptr;
+    std::uint8_t* cell_tpa = nullptr; ///< TPA regime flag per cell; null unless tpa
 
     // ---- scratch ----------------------------------------------------------
     double* out_cell = nullptr;
@@ -188,6 +190,8 @@ struct Arrays {
     double* settle_carry = nullptr;
     double* absorb = nullptr; ///< per face: volume a cell took from its node
     std::uint8_t* dep = nullptr;
+    std::uint8_t* tpa_prev = nullptr; ///< flags before this substep's flag pass (tpa)
+    double* tpa_eta_prev = nullptr;   ///< levels before this substep's flag pass (tpa)
 };
 
 } // namespace openswmm::fv::substep

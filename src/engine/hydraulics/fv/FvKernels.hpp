@@ -571,6 +571,19 @@ OPENSWMM_KERNEL_FN double ufUpdate(double q, double a, double u_old, double k3, 
 // Free-surface (unflagged) cells use the table closure above UNCHANGED,
 // including the crown taper. The pair is continuous at A = a_crown, h = y_full.
 
+/// Column-separation vacuum limit, ~1 atm of water column (issue #156): a
+/// sealed TPA reach can sustain sub-atmospheric pressure only to about
+/// hs ≈ −30 ft before the column separates and a vapor cavity forms — modeled
+/// as an unconditional exit to free surface (documented limitation; real
+/// cavity dynamics are out of scope). Shared by the substep entry/exit rule
+/// (updateTpaFlags) and the same-substep floor check (R4d), on the CPU and the
+/// device.
+inline constexpr double kCavHead = 30.0; // ft
+
+/// Exit hysteresis of the TPA flag pass: a flagged cell leaves the pressurized
+/// regime only below a_crown − t_slot·kEpsHead (FUDGE-scale, gate A-G2).
+inline constexpr double kEpsHead = 1.0e-4; // ft
+
 /**
  * @brief Evaluate the signed-pressure TPA area-to-head extension.
  *

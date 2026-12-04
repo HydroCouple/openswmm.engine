@@ -83,13 +83,8 @@ const int kOmpMinCells = ompMinEnv("OPENSWMM_FV_OMP_MIN_CELLS", 2048);
 /// when the machine is loaded (see plan §5k item 4).
 const int kOmpMinNodes = ompMinEnv("OPENSWMM_FV_OMP_MIN_NODES", 256);
 
-/// Column-separation vacuum limit, ~1 atm of water column (issue #156): a
-/// sealed TPA reach can sustain sub-atmospheric pressure only to about
-/// hs ≈ −30 ft before the column separates and a vapor cavity forms — modeled
-/// as an unconditional exit to free surface (documented limitation; real
-/// cavity dynamics are out of scope). Shared by the substep entry/exit rule
-/// (updateTpaFlags) and the same-substep floor check (R4d).
-constexpr double kCavHead = 30.0; // ft
+/// Column-separation vacuum limit (FvKernels.hpp), shared with the device marcher.
+using k::kCavHead;
 
 /// limitSlope moved to transport/fvkernels/SpeciesTransportKernels.hpp
 /// (phase E0) — shared between the species kernels and the hydrodynamic
@@ -191,9 +186,11 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
     if (tpa_) {
         state.cell_tpa.assign(nc, 0);
         tpa_scratch_.assign(nc, 0);
+        tpa_eta_scratch_.assign(nc, 0.0);
     } else {
         state.cell_tpa.clear();
         tpa_scratch_.clear();
+        tpa_eta_scratch_.clear();
     }
 
     withdrawal_rates_.assign(nn, 0.0);
@@ -389,8 +386,6 @@ bool ExplicitFvSolver::deviceSupports(const FvOptions& opts, int n_species, std:
         add("FV_ORDER 2");
     if (opts.time_integration != TimeIntegration::EULER)
         add("FV_TIME_INTEGRATION RK2");
-    if (opts.pressure_closure != 0)
-        add("the TPA pressure closure");
     if (opts.unsteady_friction != 0)
         add("unsteady friction");
     if (opts.pressurized_implicit)
@@ -588,6 +583,7 @@ void ExplicitFvSolver::bindDevice() {
     h.deg1_guard_slot = deg1_guard_slot_;
     h.census_pass_far = census_pass_far_;
     h.have_dummy = !m.struct_is_dummy.empty();
+    h.tpa = tpa_;
     dev_host_ = h;
 
     FvDeviceMesh dm;
@@ -709,6 +705,7 @@ bool ExplicitFvSolver::advanceOnDevice(double t_current, double t_target,
     a.publish.diverged = publish_.diverged.data();
     a.diverged_velocity = kDivergedVelocity;
     a.diverged_depth = kDivergedDepth;
+    a.refresh_cells = device_refresh_pending_;
 
     const FvDeviceResult r = marcher_->advance(a);
     if (!r.ok)
@@ -716,6 +713,7 @@ bool ExplicitFvSolver::advanceOnDevice(double t_current, double t_target,
                                  (r.error ? r.error : "no detail"));
     cells_on_device_ = r.cells_on_device;
     publish_valid_ = r.cells_on_device;
+    device_refresh_pending_ = false;
     if (cells_on_device_) {
         // The test switch: a host reader that forgot ensureHostCells sees NaN, not old water.
         // (The flow integral is left alone: advanceImpl zeroes it before the next upload.)
@@ -780,6 +778,7 @@ void ExplicitFvSolver::pointStateArrays(substep::Arrays& h) {
     h.struct_applied_vol = struct_applied_vol_.data();
     h.dummy_vol = dummy_vol_.data();
     h.inlet_control = inlet_control_.data();
+    h.cell_tpa = tpa_ ? state_->cell_tpa.data() : nullptr;
 }
 
 void ExplicitFvSolver::ensureHostCells() {
@@ -2601,12 +2600,17 @@ void ExplicitFvSolver::computeUfGradients(const std::vector<int>* cells) {
 // free surface is atmospheric (the paper's own assumption): an unsealed node
 // face (SURCHARGE_DEPTH == 0; virtual junctions never reach the node set and
 // are sealed splices by construction, plan §2.2(6)), or a face neighbor that
-// was free-surface last step. Transitions read the PREVIOUS flags via the
-// tpa_scratch_ snapshot, so the pass is order-independent and parallel-safe.
+// was free-surface last step. Transitions read the PREVIOUS flags and levels via
+// the tpa_scratch_ and tpa_eta_scratch_ snapshots, so the pass is
+// order-independent and parallel-safe: a neighbor that changes regime in this
+// pass rewrites its own level, which the vent test must not see (it did before
+// 2026-12-04, so the serial order, and the thread split above kOmpMinCells,
+// decided some vent tests at a pressurization front).
 void ExplicitFvSolver::updateTpaFlags() {
     const int nc = mesh_->n_cells();
     tpa_scratch_ = state_->cell_tpa;
-    constexpr double kEpsHead = 1.0e-4; // ft — FUDGE-scale hysteresis
+    tpa_eta_scratch_ = cell_eta_;
+    using k::kEpsHead; // ft — FUDGE-scale hysteresis (FvKernels.hpp)
 #ifdef SWMM_USE_OPENMP
 #pragma omp parallel for schedule(static) if (nc >= kOmpMinCells)
 #endif
@@ -2654,7 +2658,7 @@ void ExplicitFvSolver::updateTpaFlags() {
                 // sits at the shared face: a free-surface neighbor whose
                 // level is below the shared crown.
                 if (nb >= 0 && tpa_scratch_[static_cast<std::size_t>(nb)] == 0 &&
-                    cell_eta_[static_cast<std::size_t>(nb)] < crown_elev)
+                    tpa_eta_scratch_[static_cast<std::size_t>(nb)] < crown_elev)
                     return true;
             }
             return false;
@@ -2685,7 +2689,7 @@ void ExplicitFvSolver::updateTpaFlags() {
             continue;
         }
         // Column separation floor (the paper's own two-phase boundary; the
-        // kCavHead constant is file-scope, shared with the R4d same-substep
+        // kCavHead constant lives in FvKernels.hpp, shared with the R4d same-substep
         // check in takeSubstep).
         if (a < g.a_crown - g.t_slot * kCavHead) {
             refresh(0); // column separation: exit + regime-true h
@@ -5608,9 +5612,14 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
     // own last update left cell_h/cell_eta_/cell_u_ as exactly what this call
     // would recompute, so skipping it is bit-identical.
     if (!state_clean_) {
-        ensureHostCells(); // plan N3: the areas may live on the device
         perf::count(perf::n_fv_invert_entry, static_cast<long>(mesh_->n_cells()));
-        refreshDepths();
+        // Plan N3: cells that live on the device are refreshed there, before its first substep.
+        // Pulling them here would also bring back the device's flow integral after the fill
+        // above zeroed the host's, and the device would then keep the old step's integral.
+        if (cells_on_device_)
+            device_refresh_pending_ = true;
+        else
+            refreshDepths();
     }
     // Re-seed the node volume ledger from the head the engine currently holds,
     // so external edits (API writes, hot start, an outfall stage) take effect.
@@ -5646,6 +5655,10 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
         // ran before the pull, and the alternating gate published two steps' flow without this).
         ensureHostCells();
         std::fill(cell_q_int_.begin(), cell_q_int_.end(), 0.0);
+        if (device_refresh_pending_) {
+            device_refresh_pending_ = false;
+            refreshDepths();
+        }
     }
 
     while (!on_device && t < t_target) {

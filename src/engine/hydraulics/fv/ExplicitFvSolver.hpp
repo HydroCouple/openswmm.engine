@@ -1553,6 +1553,7 @@ private:
      */
     int passThroughFarCell(int face, int nd) const noexcept;
     std::vector<uint8_t> tpa_scratch_; ///< previous-flag snapshot (sweep)
+    std::vector<double> tpa_eta_scratch_; ///< previous-level snapshot (sweep's vent test)
     std::vector<uint8_t> save_tpa_;    ///< step-rejection snapshot
 
     /**
@@ -1836,6 +1837,7 @@ private:
     PublishPacket publish_;                    ///< plan N3: the last device step's per-conduit sums
     bool publish_valid_ = false;               ///< publish_ describes the last routing step
     bool cells_on_device_ = false;             ///< the cell and face arrays were not pulled
+    bool device_refresh_pending_ = false;      ///< the entry refresh waits for the device
     void pointStateArrays(substep::Arrays& h); ///< the host state arrays the marcher reads/writes
     bool alternate_note_printed_ = false;      ///< its one-line note
     substep::Arrays dev_host_{};               ///< mesh half, pointing at host vectors

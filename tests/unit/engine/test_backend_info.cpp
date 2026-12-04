@@ -160,7 +160,6 @@ TEST(FvDeviceSupported, NamesTheFirstOptionOutOfScope) {
     } cases[] = {
         {"order2", "FV_ORDER 2\n", "FV_ORDER 2"},
         {"rk2", "FV_TIME_INTEGRATION RK2\n", "RK2"},
-        {"tpa", "FV_PRESSURE_CLOSURE TPA\n", "TPA"},
         {"implicit", "FV_PRESSURIZED_IMPLICIT YES\n", "FV_PRESSURIZED_IMPLICIT"},
     };
     for (const auto& c : cases) {
@@ -175,6 +174,18 @@ TEST(FvDeviceSupported, NamesTheFirstOptionOutOfScope) {
     }
 }
 
+TEST(FvDeviceSupported, TheTpaClosureIsInScope) {
+    // The device marcher runs the TPA regime flags since plugin ABI v22.
+    SWMM_Engine e = openDeck("tpa", "FV_PRESSURE_CLOSURE TPA\n");
+    int supported = -1;
+    char why[128] = "x";
+    ASSERT_EQ(swmm_fv_device_supported(e, &supported, why, sizeof(why)), SWMM_OK);
+    EXPECT_EQ(supported, 1);
+    EXPECT_STREQ(why, "");
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+}
+
 TEST(FvDeviceSupported, BadArgumentsAreRefused) {
     int supported = 0;
     EXPECT_EQ(swmm_fv_device_supported(nullptr, &supported, nullptr, 0), SWMM_ERR_BADHANDLE);
@@ -187,14 +198,14 @@ TEST(FvDeviceSupported, BadArgumentsAreRefused) {
 
 TEST(FvDeviceSupported, NamesEveryOptionOutOfScopeAtOnce) {
     // A user who clears one item must not find the next only by trying.
-    SWMM_Engine e = openDeck("three_reasons", "FV_PRESSURE_CLOSURE TPA\nFV_NODE_FEEDBACK_DT YES\n"
+    SWMM_Engine e = openDeck("three_reasons", "FV_ORDER 2\nFV_NODE_FEEDBACK_DT YES\n"
                                               "FV_CFL_CENSUS_INTERVAL 4\n");
     int supported = -1;
     char why[512] = "";
     ASSERT_EQ(swmm_fv_device_supported(e, &supported, why, sizeof(why)), SWMM_OK);
     EXPECT_EQ(supported, 0);
     const std::string text = why;
-    EXPECT_NE(text.find("TPA"), std::string::npos) << text;
+    EXPECT_NE(text.find("FV_ORDER 2"), std::string::npos) << text;
     EXPECT_NE(text.find("node feedback"), std::string::npos) << text;
     EXPECT_NE(text.find("FV_CFL_CENSUS_INTERVAL"), std::string::npos) << text;
     swmm_engine_close(e);

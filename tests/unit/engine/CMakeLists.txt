@@ -1019,6 +1019,61 @@ if(OPENSWMM_BUILD_GPU_PLUGIN AND OPENSWMM_GPU_BACKEND STREQUAL "omp" AND TARGET 
             --output ${CMAKE_CURRENT_BINARY_DIR}/fv_device_refuses_order2)
     set_tests_properties(test_engine_fv_device_refuses_order2 PROPERTIES
         LABELS "unit;gpu;parity" TIMEOUT 400)
+    # FV_PRESSURE_CLOSURE TPA: a filling front entering the regime (it also rejects substeps), a
+    # sealed apex holding a sub-atmospheric column, a tall sealed three-way apex (a solved
+    # junction, a force main) whose column separates, and the pressurized slot decks run under
+    # TPA. Each changes its result against SLOT.
+    set(_fv_device_tpa_filling_surge "${_fv_device_own}/tpa_filling_surge.inp")
+    set(_fv_device_tpa_siphon_apex "${_fv_device_own}/tpa_siphon_apex_drain.inp")
+    set(_fv_device_tpa_tall_siphon_tee "${_fv_device_own}/tpa_tall_siphon_tee.inp")
+    foreach(_case tpa_filling_surge tpa_siphon_apex tpa_tall_siphon_tee)
+        add_test(NAME test_engine_fv_device_${_case}_t1
+            COMMAND ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/gpu/check_fv_device_identity.py
+                --engine $<TARGET_FILE:openswmm>
+                --plugin-dir $<TARGET_FILE_DIR:openswmm_gpu_omp>
+                --input ${_fv_device_${_case}}
+                --threads 1
+                --output ${CMAKE_CURRENT_BINARY_DIR}/fv_device_${_case}_t1)
+        set_tests_properties(test_engine_fv_device_${_case}_t1 PROPERTIES
+            LABELS "unit;gpu;parity" TIMEOUT 400)
+    endforeach()
+    foreach(_case surcharged_tee transmission_main valve_closure)
+        add_test(NAME test_engine_fv_device_${_case}_tpa_t1
+            COMMAND ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/gpu/check_fv_device_identity.py
+                --engine $<TARGET_FILE:openswmm>
+                --plugin-dir $<TARGET_FILE_DIR:openswmm_gpu_omp>
+                --input ${_fv_device_${_case}}
+                --option FV_PRESSURE_CLOSURE=TPA
+                --threads 1
+                --output ${CMAKE_CURRENT_BINARY_DIR}/fv_device_${_case}_tpa_t1)
+        set_tests_properties(test_engine_fv_device_${_case}_tpa_t1 PROPERTIES
+            LABELS "unit;gpu;parity" TIMEOUT 400)
+    endforeach()
+    add_test(NAME test_engine_fv_device_tpa_siphon_apex_t4
+        COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/tests/gpu/check_fv_device_identity.py
+            --engine $<TARGET_FILE:openswmm>
+            --plugin-dir $<TARGET_FILE_DIR:openswmm_gpu_omp>
+            --input ${_fv_device_tpa_siphon_apex}
+            --threads 4
+            --output ${CMAKE_CURRENT_BINARY_DIR}/fv_device_tpa_siphon_apex_t4)
+    set_tests_properties(test_engine_fv_device_tpa_siphon_apex_t4 PROPERTIES
+        LABELS "unit;gpu;parity" TIMEOUT 600 RUN_SERIAL TRUE)
+    # Every other routing step on the CPU loop: the TPA entry refresh moves between the device
+    # and the host with the cells.
+    add_test(NAME test_engine_fv_device_tpa_siphon_apex_alternate
+        COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/tests/gpu/check_fv_device_identity.py
+            --engine $<TARGET_FILE:openswmm>
+            --plugin-dir $<TARGET_FILE_DIR:openswmm_gpu_omp>
+            --input ${_fv_device_tpa_siphon_apex}
+            --threads 1
+            --device-env OPENSWMM_FV_DEVICE_ALTERNATE=1
+            --output ${CMAKE_CURRENT_BINARY_DIR}/fv_device_tpa_siphon_apex_alternate)
+    set_tests_properties(test_engine_fv_device_tpa_siphon_apex_alternate PROPERTIES
+        LABELS "unit;gpu;parity" TIMEOUT 400)
 endif()
 
 # InpWriter [2D_*] emission — end-to-end through the public C API (open a

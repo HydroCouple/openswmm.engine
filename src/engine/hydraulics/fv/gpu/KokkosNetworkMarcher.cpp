@@ -287,7 +287,7 @@ private:
     std::vector<double> sh_node_lateral_, sh_node_fixed_head_, sh_node_source_max_,
         sh_node_withdrawal_, sh_struct_q_, sh_struct_q_cap_, sh_conduit_loss_, sh_cell_qlat_,
         sh_node_surf_area_;
-    std::vector<std::uint8_t> sh_node_pass_, sh_node_lat_div_, sh_inlet_control_;
+    std::vector<std::uint8_t> sh_node_pass_, sh_node_lat_div_, sh_inlet_control_, sh_cell_tpa_;
     std::vector<double> sh_cell_a_, sh_cell_q_, sh_cell_h_, sh_cell_eta_, sh_cell_u_, sh_cell_ah_,
         sh_cell_t_, sh_cell_i1_, sh_cell_q_int_;
     std::vector<double> sh_node_volume_, sh_node_head_, sh_node_carry_, sh_node_exch_, sh_node_in_,
@@ -353,6 +353,7 @@ private:
     DevView<kernels::FaceState> f_state_l_, f_state_r_;
     DevView<double> struct_applied_vol_, dummy_vol_;
     DevView<std::uint8_t> inlet_control_;
+    DevView<std::uint8_t> cell_tpa_; ///< TPA regime flags; empty unless d_.tpa
 
     // ---- scratch and the step-rejection snapshot ------------------------------
     DevView<double> out_cell_, out_node_, node_struct_scale_, dummy_q_, settle_carry_, absorb_;
@@ -361,6 +362,8 @@ private:
     DevView<double> sv_node_volume_, sv_node_head_, sv_node_carry_, sv_node_exch_, sv_node_in_,
         sv_node_out_, sv_flood_vol_, sv_unmet_;
     DevView<double> sv_struct_applied_vol_, sv_dummy_vol_;
+    DevView<std::uint8_t> tpa_prev_, sv_cell_tpa_; ///< TPA flag snapshots; empty unless d_.tpa
+    DevView<double> tpa_eta_prev_;
 };
 
 void KokkosNetworkMarcher::bind(const FvDeviceMesh& mesh) {
@@ -494,6 +497,11 @@ void KokkosNetworkMarcher::bind(const FvDeviceMesh& mesh) {
     struct_applied_vol_ = alloc<double>("fv_struct_applied_vol", ns);
     dummy_vol_ = alloc<double>("fv_dummy_vol", ns);
     inlet_control_ = alloc<std::uint8_t>("fv_inlet_control", n_conduits_);
+    const int n_tpa = h.tpa ? nc : 0;
+    cell_tpa_ = alloc<std::uint8_t>("fv_cell_tpa", n_tpa);
+    tpa_prev_ = alloc<std::uint8_t>("fv_tpa_prev", n_tpa);
+    tpa_eta_prev_ = alloc<double>("fv_tpa_eta_prev", n_tpa);
+    sv_cell_tpa_ = alloc<std::uint8_t>("fv_sv_cell_tpa", n_tpa);
 
     out_cell_ = alloc<double>("fv_out_cell", nc);
     out_node_ = alloc<double>("fv_out_node", nn);
@@ -620,6 +628,9 @@ void KokkosNetworkMarcher::bind(const FvDeviceMesh& mesh) {
     d_.struct_applied_vol = struct_applied_vol_.data();
     d_.dummy_vol = dummy_vol_.data();
     d_.inlet_control = inlet_control_.data();
+    d_.cell_tpa = cell_tpa_.data();
+    d_.tpa_prev = tpa_prev_.data();
+    d_.tpa_eta_prev = tpa_eta_prev_.data();
     d_.out_cell = out_cell_.data();
     d_.out_node = out_node_.data();
     d_.node_struct_scale = node_struct_scale_.data();
@@ -662,7 +673,7 @@ void KokkosNetworkMarcher::resetShadows() {
                     &sh_node_qdummy_,     &sh_face_lat_spill_,  &sh_struct_applied_vol_,
                     &sh_dummy_vol_})
         s->clear();
-    for (auto* s : {&sh_node_pass_, &sh_node_lat_div_, &sh_inlet_control_})
+    for (auto* s : {&sh_node_pass_, &sh_node_lat_div_, &sh_inlet_control_, &sh_cell_tpa_})
         s->clear();
 }
 
@@ -884,6 +895,9 @@ void KokkosNetworkMarcher::pushStep(const substep::Arrays& h) {
         }
     } else
         pushBytes(inlet_control_, h.inlet_control, sh_inlet_control_);
+    // The TPA flags come down after every advance, so the host copy is current even while the
+    // cells stay on the device; a host write (the CPU loop, a hot start) goes up here.
+    pushBytes(cell_tpa_, h.cell_tpa, sh_cell_tpa_);
     zeroLedgers(zero);
 }
 
@@ -922,6 +936,7 @@ void KokkosNetworkMarcher::pullStep(const substep::Arrays& h, bool cells) {
     pullArray(h.struct_applied_vol, struct_applied_vol_, &sh_struct_applied_vol_);
     pullArray(h.dummy_vol, dummy_vol_, &sh_dummy_vol_);
     pullArray(h.inlet_control, inlet_control_, &sh_inlet_control_);
+    pullArray(h.cell_tpa, cell_tpa_, &sh_cell_tpa_);
 }
 
 void KokkosNetworkMarcher::pullCells(const substep::Arrays& h) {
@@ -1130,6 +1145,17 @@ void KokkosNetworkMarcher::takeSubstep(double dt) {
     const int nc = D.n_cells, nf = D.n_faces, nn = D.n_nodes, ns = D.n_structs;
 
     auto t0 = perf_.start();
+    // TPA regime flags, once per substep before the fluxes (ExplicitFvSolver::takeSubstep). The
+    // snapshot is its own launch, so the flag pass reads every neighbor as it stood before it.
+    if (D.tpa) {
+        Kokkos::parallel_for(
+            "fv1d_tpa_snapshot", Range(0, nc),
+            KOKKOS_LAMBDA(const int c) { substep::tpaSnapshotCell(D, c); });
+        Kokkos::parallel_for(
+            "fv1d_tpa_flags", Range(0, nc),
+            KOKKOS_LAMBDA(const int c) { substep::tpaFlagCell(D, c); });
+        perf_.launches += 2;
+    }
 #ifdef OPENSWMM_ENABLE_METAL_FACES
     if (network_)
         metalFaceFluxes();
@@ -1203,6 +1229,13 @@ void KokkosNetworkMarcher::takeSubstep(double dt) {
     Kokkos::parallel_for(
         "fv1d_deposit_node", Range(0, nn),
         KOKKOS_LAMBDA(const int n) { substep::depositNode(D, n); });
+    // The same-substep column-separation floor, after the node update as on the CPU.
+    if (D.tpa) {
+        ++perf_.launches;
+        Kokkos::parallel_for(
+            "fv1d_tpa_floor", Range(0, nc),
+            KOKKOS_LAMBDA(const int c) { substep::tpaFloorCell(D, c); });
+    }
     perf_.stop(kNodes, t0);
 }
 
@@ -1233,6 +1266,12 @@ void KokkosNetworkMarcher::save() {
             sq(c) = cq(c);
             si(c) = ci(c);
         });
+    if (d_.tpa) { // the regime flags roll back with the state (ExplicitFvSolver::saveState)
+        ++perf_.launches;
+        const auto ct = cell_tpa_, sct = sv_cell_tpa_;
+        Kokkos::parallel_for(
+            "fv1d_save_tpa", Range(0, d_.n_cells), KOKKOS_LAMBDA(const int c) { sct(c) = ct(c); });
+    }
     const auto nv = node_volume_, nh = node_head_, ncar = node_carry_, nx = node_exch_,
                ni = node_in_, no = node_out_, fl = flood_vol_, um = unmet_;
     const auto snv = sv_node_volume_, snh = sv_node_head_, sncar = sv_node_carry_,
@@ -1267,6 +1306,14 @@ void KokkosNetworkMarcher::restore() {
     const substep::Arrays D = d_;
     const auto ca = cell_a_, cq = cell_q_, ci = cell_q_int_;
     const auto sa = sv_cell_a_, sq = sv_cell_q_, si = sv_cell_q_int_;
+    // The flags first: the refresh below picks each cell's closure by its flag.
+    if (d_.tpa) {
+        ++perf_.launches;
+        const auto ct = cell_tpa_, sct = sv_cell_tpa_;
+        Kokkos::parallel_for(
+            "fv1d_restore_tpa", Range(0, d_.n_cells),
+            KOKKOS_LAMBDA(const int c) { ct(c) = sct(c); });
+    }
     // Cell depth, surface, velocity and the closure cache are derived, so
     // they are rebuilt from the restored area (ExplicitFvSolver::restoreState).
     Kokkos::parallel_for(
@@ -1311,6 +1358,13 @@ FvDeviceResult KokkosNetworkMarcher::advance(const FvDeviceAdvance& step) {
     try {
         auto t0 = perf_.start();
         pushStep(step.host);
+        if (step.refresh_cells) { // the solver's entry refresh (ExplicitFvSolver::refreshDepths)
+            const substep::Arrays D = d_;
+            Kokkos::parallel_for(
+                "fv1d_refresh_cells", Range(0, D.n_cells),
+                KOKKOS_LAMBDA(const int c) { substep::refreshDepthCell(D, c); });
+            ++perf_.launches;
+        }
         perf_.stop(kPush, t0);
 
         const double t_target = step.t_target;
@@ -1369,6 +1423,7 @@ FvDeviceResult KokkosNetworkMarcher::advance(const FvDeviceAdvance& step) {
         // a later pullCells see them as unknown); otherwise everything comes down as before.
         if (step.keep_cells_on_device && have_conduit_ranges_ && step.publish.sum_len != nullptr) {
             packResult(t_target - step.t_current, step);
+            pullArray(step.host.cell_tpa, cell_tpa_, &sh_cell_tpa_); // the publish reads them
             for (auto* s : {&sh_cell_a_, &sh_cell_q_, &sh_cell_eta_, &sh_cell_u_, &sh_cell_ah_,
                             &sh_cell_t_, &sh_cell_i1_, &sh_cell_q_int_, &sh_face_lat_spill_})
                 s->clear(); // cell_h came down with the packet and keeps its shadow

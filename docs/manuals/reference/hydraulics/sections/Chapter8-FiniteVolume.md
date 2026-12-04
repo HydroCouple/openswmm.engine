@@ -464,7 +464,12 @@ Virtual junctions need no special casing and get the correct physics by
 construction: a virtual junction is spliced out of the mesh (§8.6.2),
 so it can never seed the venting sweep — a splice has no atmosphere
 contact — while contact still propagates across it, because cell chains
-span the splice.
+span the splice. Each cell reads its neighbors' flags and levels as they
+stood before the flag pass, so contact advances one cell per substep and
+the pass gives the same flags in any cell order, at any thread count and
+on a device backend (§8.9.1). Measured on the fifteen TPA decks of
+`test_fv_tpa_closure` on 2026-12-04, this left the binary output, the hot
+start file and the report unchanged from the earlier in-place pass.
 
 **Interaction with `FV_PRESSURIZED_IMPLICIT` (§8.4.4).** The pressurized
 branch (8-34) is the same linear closure the implicit solve exploits, so
@@ -2088,8 +2093,9 @@ flows and outfall stages are evaluated once per routing step and held
 across its substeps. A model whose structures need the substep cadence
 should stay on the CPU solver.
 
-Outside the plugin's scope are `FV_ORDER 2`, `FV_TIME_INTEGRATION RK2`,
-the TPA pressure closure, unsteady friction, `FV_PRESSURIZED_IMPLICIT`,
+The plugin integrates both pressure closures, the slot and TPA (§8.4.5).
+Outside its scope are `FV_ORDER 2`, `FV_TIME_INTEGRATION RK2`,
+unsteady friction, `FV_PRESSURIZED_IMPLICIT`,
 advected species, quality routed on the accepted-water ledger, conduit
 evaporation and seepage, `FV_CFL_CENSUS_INTERVAL` above 1, the node
 feedback bound and the `LINK_STEPS` record. A model that uses one of

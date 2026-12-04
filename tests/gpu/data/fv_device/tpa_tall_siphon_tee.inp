@@ -1,0 +1,54 @@
+[TITLE]
+;;Three tanks joined over a sealed three-way apex 45 ft above them, one leg a force main, drained
+;;through a bottom orifice. The apex is a solved junction (three faces), its head falls below the
+;;invert under TPA, and as the tanks drop the vacuum at the apex passes the column-separation bound
+;;(30 ft below the crown) and the cells leave the regime.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         FV
+FORCE_MAIN_EQUATION  H-W
+START_DATE           01/01/2026
+START_TIME           00:00:00
+END_DATE             01/01/2026
+END_TIME             00:30:00
+REPORT_STEP          00:00:10
+ROUTING_STEP         0.5
+FV_MIN_CELLS         6
+FV_SLOT_CELERITY     100
+FV_PRESSURE_CLOSURE  TPA
+
+[STORAGE]
+;;Name Elev MaxDepth InitDepth Shape      A1 A2 A0
+TA     0.0  60.0     50  FUNCTIONAL 0  0  20
+TB     0.0  60.0     50  FUNCTIONAL 0  0  20
+TC     0.0  60.0     50  FUNCTIONAL 0  0  20
+
+[JUNCTIONS]
+;;Name Elev MaxDepth InitDepth SurDepth
+JS     45.0 2.0      2     100
+
+[OUTFALLS]
+;;Name Elev Type Gated
+O_OUT  0.0  FREE NO
+
+[ORIFICES]
+;;Name    From To    Type   Offset Qcoeff Gated
+OR_DRAIN  TB   O_OUT BOTTOM 0      0.65   NO
+
+[CONDUITS]
+;;Name From To Length N     Z1 Z2
+C_A    TA   JS 60.0   0.013 0  0
+C_B    JS   TB 60.0   0.013 0  0
+C_C    JS   TC 60.0   0.013 0  0
+
+[XSECTIONS]
+;;Link   Shape      G1  G2  G3 G4 Barrels
+C_A      FORCE_MAIN 1.0 130 0  0  1
+C_B      CIRCULAR   1.0 0   0  0  1
+C_C      CIRCULAR   1.0 0   0  0  1
+OR_DRAIN CIRCULAR   0.3 0   0  0
+
+[REPORT]
+NODES ALL
+LINKS ALL

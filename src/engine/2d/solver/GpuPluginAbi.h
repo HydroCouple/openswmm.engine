@@ -113,7 +113,10 @@ extern "C" {
 /* v21: device selection. OpenSwmmGpuProbe gains requested_device (core -> plugin, like
  * requested_threads), device_index, compute, pci_bus_id and reason (appended). Plugins export
  * openswmm_gpu_probe_device and openswmm_gpu_active_device. */
-#define OPENSWMM_GPU_ABI_VERSION 21
+/* v22: the 1D finite volume marcher runs the TPA pressure closure. fv::substep::Arrays gains the
+ * tpa option, the cell_tpa flags and the flag pass's tpa_prev / tpa_eta_prev snapshots;
+ * FvDeviceAdvance gains refresh_cells. */
+#define OPENSWMM_GPU_ABI_VERSION 22
 
 /**
  * @name Surface solver capabilities (OpenSwmmGpuProbe::capabilities)
