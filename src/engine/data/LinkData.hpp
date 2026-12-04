@@ -89,7 +89,8 @@ enum class XsectShape : int16_t {
     CUSTOM = 22,        ///< Shape from CURVE_SHAPE table
     FORCE_MAIN = 23,    ///< Circular force main (Hazen-Williams or D-W)
     STREET_XSECT = 24,  ///< Street cross-section
-    DUMMY = 25          ///< Dummy (no geometry)
+    DUMMY = 25,         ///< Dummy (no geometry)
+    POLYGON = 26        ///< Arc/line boundary from a [CURVES] XPOLYGON entry
 };
 
 /**
@@ -204,6 +205,20 @@ struct LinkData {
      * @details -1 for standard shapes.
      */
     std::vector<int> xsect_curve;
+
+    /**
+     * @brief Index into SimulationContext::cheb_sections, or -1.
+     * @details Set for every POLYGON link (always) and, under `[OPTIONS]
+     *          XSECT_GEOMETRY EXACT`, for every self-contained built-in
+     *          shape too — see PostParseResolver's boundary-reconstruction
+     *          pass. A link with `xsect_cheb_idx >= 0` evaluates entirely
+     *          through the Chebyshev path (XSectParams::cheb), bypassing the
+     *          legacy per-shape table/formula dispatch regardless of
+     *          @ref xsect_shape. Deliberately independent of @ref
+     *          xsect_curve, which stays reserved for the transect-table
+     *          index used by IRREGULAR/CUSTOM/STREET_XSECT.
+     */
+    std::vector<int> xsect_cheb_idx;
 
     // Phase 6: conduit-config fields (roughness, length, slope, mod_length,
     // barrels, beta, rough_factor, q_full, q_max) moved to ConduitData in
@@ -679,6 +694,7 @@ struct LinkData {
         xsect_geom3.assign(un, 0.0);
         xsect_geom4.assign(un, 0.0);
         xsect_curve.assign(un, -1);
+        xsect_cheb_idx.assign(un, -1);
         xsect_r_full.assign(un, 0.0);
         xsect_s_full.assign(un, 0.0);
         xsect_s_max.assign(un, 0.0);
@@ -782,6 +798,7 @@ struct LinkData {
         g(xsect_geom3, 0.0);
         g(xsect_geom4, 0.0);
         g(xsect_curve, -1);
+        g(xsect_cheb_idx, -1);
         g(xsect_r_full, 0.0);
         g(xsect_s_full, 0.0);
         g(xsect_s_max, 0.0);
@@ -898,6 +915,7 @@ struct LinkData {
         r(xsect_geom3);
         r(xsect_geom4);
         r(xsect_curve);
+        r(xsect_cheb_idx);
         r(xsect_r_full);
         r(xsect_s_full);
         r(xsect_s_max);
@@ -985,6 +1003,7 @@ struct LinkData {
         f(&LinkData::xsect_geom3);
         f(&LinkData::xsect_geom4);
         f(&LinkData::xsect_curve);
+        f(&LinkData::xsect_cheb_idx);
         f(&LinkData::xsect_r_full);
         f(&LinkData::xsect_s_full);
         f(&LinkData::xsect_s_max);
@@ -1150,6 +1169,7 @@ struct LinkData {
         xsect_a_full.shrink_to_fit();
         xsect_w_max.shrink_to_fit();
         xsect_curve.shrink_to_fit();
+        xsect_cheb_idx.shrink_to_fit();
         xsect_r_full.shrink_to_fit();
         xsect_s_full.shrink_to_fit();
         xsect_s_max.shrink_to_fit();

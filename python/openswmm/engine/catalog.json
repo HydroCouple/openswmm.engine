@@ -15133,6 +15133,50 @@
    "effect": "read"
   },
   {
+   "path": "link.xsect.polygon",
+   "target": "link.xsect",
+   "name": "polygon",
+   "form": "method",
+   "python": "XSection.polygon",
+   "doc": "Return this link's polygon boundary as (x, y) float64 arrays.",
+   "c": [
+    "swmm_link_get_polygon"
+   ],
+   "returns": "Tuple[NDArray[np.float64], NDArray[np.float64]]",
+   "params": [],
+   "effect": "write"
+  },
+  {
+   "path": "link.xsect.set_polygon",
+   "target": "link.xsect",
+   "name": "set_polygon",
+   "form": "method",
+   "python": "XSection.set_polygon",
+   "doc": "Replace this conduit's cross-section with a closed polygon boundary.",
+   "c": [
+    "swmm_link_set_polygon"
+   ],
+   "returns": "float",
+   "params": [
+    {
+     "name": "x",
+     "type": "Any",
+     "required": true
+    },
+    {
+     "name": "y",
+     "type": "Any",
+     "required": true
+    },
+    {
+     "name": "policy",
+     "type": "GeomChangePolicy",
+     "required": true
+    }
+   ],
+   "effect": "write"
+  },
+  {
    "path": "link.xsect.shape",
    "target": "link.xsect",
    "name": "shape",
@@ -31471,6 +31515,7 @@
    "DEPENDENCY": 15,
    "CANCELLED": 16,
    "BUFSIZE": 17,
+   "GEOMETRY": 18,
    "INTERNAL": 99
   },
   "EvapPreviewStatus": {
@@ -31552,6 +31597,10 @@
    "INTENSITY": 0,
    "VOLUME": 1,
    "CUMULATIVE": 2
+  },
+  "GeomChangePolicy": {
+   "CONSERVE_DEPTH": 0,
+   "CONSERVE_VOLUME": 1
   },
   "GrateType": {
    "P_BAR_50": 0,
@@ -32268,7 +32317,8 @@
    "CUSTOM": 22,
    "FORCE_MAIN": 23,
    "STREET_XSECT": 24,
-   "DUMMY": 25
+   "DUMMY": 25,
+   "POLYGON": 26
   }
  }
 }

@@ -342,6 +342,43 @@ if(OPENSWMM_FAST_XSECT_LOOKUP)
     target_compile_definitions(test_engine_xsect_kernels_parity
                                PRIVATE SWMM_XSECT_FAST_LOOKUP)
 endif()
+# Exact circular-arc/line boundary primitives (Green's theorem area/moment,
+# height queries, evalExact, and the polyline/bulge construction). Build-time
+# geometry compiler input for POLYGON sections — no FvGeometry/XsectEval
+# dependency, so it is a standalone target.
+add_gtest_unit(test_engine_xsect_boundary    test_xsect_boundary.cpp)
+# Piecewise-Chebyshev compression of an exact boundary: the numerical routines,
+# the coordinate map, and the two trap-setters guarding the critical-height
+# split and the sqrt-end stretch.
+add_gtest_unit(test_engine_cheb_section      test_cheb_section.cpp)
+# Batched evaluation of compiled sections (Phase 5B). Speed-only change, so
+# the whole safety argument is that it returns the SAME BITS as the scalar
+# accessors — asserted exactly, not to a tolerance, at dry / below-crown /
+# at-crown / above-crown depths across the shape catalog.
+add_gtest_unit(test_engine_cheb_section_batch test_cheb_section_batch.cpp)
+# Built-in shapes (CIRCULAR/FORCE_MAIN as a true circle; the 10 classic
+# tabulated shapes from their own width table) reconstructed as an exact
+# boundary under XSECT_GEOMETRY EXACT — see the file header for the real bug
+# this suite exists to catch (a silently-declining boundary construction is
+# indistinguishable from LEGACY at full depth, invisible without a partial-
+# depth check or a full-network run).
+add_gtest_unit(test_engine_legacy_shape_boundary test_legacy_shape_boundary.cpp)
+# promptperf.md Phase C: PostParseResolver's POLYGON compiled-section dedup
+# key must cover every parameter chebsec::compile() actually takes, not just
+# (curve, scale) — see the file header for the is_open gap this pins.
+add_gtest_unit(test_engine_xsect_polygon_dedup test_xsect_polygon_dedup.cpp)
+# Phase 7: run-time cross-section change through swmm_link_set_polygon --
+# the CONSERVE_DEPTH/CONSERVE_VOLUME reconciliation, the FV-only refusal
+# (Gap D), boundary rejects, and the get_polygon round-trip.
+add_gtest_unit(test_engine_link_polygon_runtime test_link_polygon_runtime.cpp)
+target_compile_definitions(test_engine_link_polygon_runtime PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
+# XSECT_GEOMETRY through the generic options key API (round trip, refusal
+# after open). Writes its one-conduit model under tests/output/options_api.
+add_gtest_unit(test_engine_xsect_geometry_option test_xsect_geometry_option.cpp)
+target_compile_definitions(test_engine_xsect_geometry_option PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
 # GUI editor round-trip getters/setters (pollutant units, aquifer ET pattern,
 # snowpack surfaces, inlet params/type, LID layers/type).
 add_gtest_unit(test_engine_editor_roundtrip_api test_editor_roundtrip_api.cpp)
@@ -1486,6 +1523,14 @@ add_gtest_unit(test_engine_fv_analytic test_fv_solver_analytic.cpp)
 # coupling and continuity, mixed-flow filling bore vs. Rankine–Hugoniot,
 # compaction results-transparency, and the scalar-transport contracts.
 add_gtest_unit(test_engine_fv_network test_fv_solver_network.cpp)
+# Plan test 22: a POLYGON cross-section routed through a full FV network run,
+# compared against the built-in CIRCULAR conduit it replaces. The only test
+# that exercises POLYGON through the whole input path ([CURVES] parsing ->
+# fromArcSpec -> compile() -> PostParseResolver -> mesh -> FV routing).
+add_gtest_unit(test_engine_fv_polygon_network test_fv_polygon_network.cpp)
+target_compile_definitions(test_engine_fv_polygon_network PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
 # The junction head root find, costed with the engine's own counters.
 add_gtest_unit(test_engine_fv_junction_root test_fv_junction_root.cpp)
 set_tests_properties(test_engine_fv_junction_root PROPERTIES ENVIRONMENT "OPENSWMM_PERF=1")
