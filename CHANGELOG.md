@@ -84,6 +84,11 @@ retroactive.
   starts with that toolchain moved away (`bundle_metal_runtime.py --check`). The worker needs the macOS the bundled
   LLVM was built for (26 or later); on an older Mac an explicit Metal request fails and AUTO keeps its other
   choices. The engine and the OpenMP plugin still load on macOS 11.
+- **`pip install openswmm` on an Apple silicon Mac with macOS 26 or later gets the Metal worker.** The release builds
+  a second set of macOS arm64 wheels with the worker and its runtime beside the engine in `openswmm/engine`, tagged
+  `macosx_26_0_arm64` (about 36 MB more per wheel); pip prefers them on macOS 26 and later, and older Macs keep the
+  `macosx_11_0_arm64` wheels without Metal. The workflow checks each wheel's tag and bundle, and the smoke test checks
+  that pip chooses the Metal wheel and that its worker starts on a runner that never had the toolchain.
 
 - **Results change for `FLOW_ROUTING FV` models that start with dry conduits: a conduit between two dry nodes starts
   dry.** SWMM floors every initial link depth at 1e-4 ft, which the dynamic wave carries harmlessly, and the

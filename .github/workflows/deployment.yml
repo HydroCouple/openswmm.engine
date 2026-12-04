@@ -370,6 +370,11 @@ jobs:
           - windows-2025          # Windows x86_64
           - macos-15              # macOS arm64
           - macos-15-intel        # macOS x86_64
+        include:
+          # macOS 26+ arm64: the same wheels with the Apple GPU worker, tagged macosx_26_0 (the worker
+          # runtime's floor). pip on macOS 26+ prefers them; older Macs keep the macos-15 wheels.
+          - os: macos-26
+            metal: true
     runs-on: ${{ matrix.os }}
     env:
       # A pull request builds and tests one Python; main, tags and the release
@@ -437,6 +442,25 @@ jobs:
             Start-Sleep -Seconds 20
           }
 
+      # The Apple GPU worker for the macosx_26_0 wheels: the pinned fork's toolchain, built at the
+      # wheels' target (Homebrew's macOS 26 bottles of LLVM, libomp and zstd are 26.0 as well). These
+      # wheels link Homebrew's libomp, so cibuildwheel skips the macOS 11.0 libomp build, which would
+      # install through the libomp keg AdaptiveCpp records.
+      - name: Provision the pinned fork's Metal toolchain (macOS 26 wheels)
+        if: matrix.metal
+        shell: bash
+        run: |
+          set -euo pipefail
+          export MACOSX_DEPLOYMENT_TARGET=26.0
+          git init -q "$RUNNER_TEMP/kokkos"
+          git -C "$RUNNER_TEMP/kokkos" fetch --depth 1 https://github.com/HydroCouple/kokkos.git "$(cat cmake/KokkosMetalRevision.txt)"
+          git -C "$RUNNER_TEMP/kokkos" checkout --detach FETCH_HEAD
+          bash "$RUNNER_TEMP/kokkos/.github/scripts/install-macos-acpp.sh" "$RUNNER_TEMP/toolchain"
+          {
+            echo "CIBW_BEFORE_ALL_MACOS=brew install ninja"
+            echo "METAL_SKBUILD_ARGS=SKBUILD_CMAKE_ARGS=\"-DOPENSWMM_ENABLE_METAL_FACES=ON;-DOPENSWMM_ACPP_EXECUTABLE=$RUNNER_TEMP/toolchain/install/bin/acpp;-DOPENSWMM_KOKKOS_SOURCE_DIR=$RUNNER_TEMP/kokkos;-DOPENSWMM_METAL_SDK=$(xcrun --show-sdk-path)\""
+          } >> "$GITHUB_ENV"
+
       - name: Build wheels
         uses: pypa/cibuildwheel@v3.1.4
         with:
@@ -456,11 +480,30 @@ jobs:
           # was not propagating to the x86_64 build's wheel-tag computation
           # (wheel ended up tagged macosx_10_9 despite the toml override).
           # CIBW_ENVIRONMENT_MACOS is read early and applied uniformly.
-          CIBW_ENVIRONMENT_MACOS: MACOSX_DEPLOYMENT_TARGET=11.0 VCPKG_ROOT=${{ github.workspace }}/vcpkg
+          # The macos-26 leg builds at 26.0 with the Metal configure arguments of the step above.
+          CIBW_ENVIRONMENT_MACOS: MACOSX_DEPLOYMENT_TARGET=${{ matrix.metal && '26.0' || '11.0' }} VCPKG_ROOT=${{ github.workspace }}/vcpkg ${{ env.METAL_SKBUILD_ARGS }}
 
       - name: Check wheels for CPU-specific instructions
         if: runner.os == 'Linux'
         run: python3 scripts/check_wheel_isa.py wheelhouse/*.whl
+
+      # Gate: each macOS 26 wheel is tagged macosx_26_0_arm64 and carries the worker beside the engine,
+      # with only bundle-relative loads, valid signatures, the Metal device library and the license texts.
+      - name: Verify the Metal worker in the macOS 26 wheels
+        if: matrix.metal
+        shell: bash
+        run: |
+          set -euo pipefail
+          for wheel in wheelhouse/*.whl; do
+            case "$wheel" in
+              *-macosx_26_0_arm64.whl) ;;
+              *) echo "::error::$wheel is not tagged macosx_26_0_arm64"; exit 1 ;;
+            esac
+            check="$RUNNER_TEMP/wheel-check/$(basename "$wheel" .whl)"
+            mkdir -p "$check"
+            unzip -q "$wheel" -d "$check"
+            python3 -I scripts/bundle_metal_runtime.py --check "$check/openswmm/engine/openswmm_metal_faces"
+          done
 
       - name: Upload Python wheels
         if: always()
@@ -605,6 +648,10 @@ jobs:
           - windows-2025          # Windows x86_64
           - macos-15              # macOS arm64
           - macos-15-intel        # macOS x86_64
+        include:
+          # macOS 26 arm64: pip must choose the Metal wheels over the macos-15 ones beside them.
+          - os: macos-26
+            metal: true
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
@@ -623,10 +670,18 @@ jobs:
           name: python-wheels-${{ matrix.os }}
           path: wheelhouse
 
+      - name: Download the macOS 11 arm64 base wheels beside the Metal ones
+        if: matrix.metal
+        uses: actions/download-artifact@v5
+        with:
+          name: python-wheels-macos-15
+          path: wheelhouse
+
+      # The companion has one macOS arm64 build (macosx_11_0), which the macos-26 leg installs too.
       - name: Download gpu-omp companion wheels
         uses: actions/download-artifact@v5
         with:
-          name: python-gpu-omp-wheels-${{ matrix.os }}
+          name: python-gpu-omp-wheels-${{ matrix.metal && 'macos-15' || matrix.os }}
           path: wheelhouse
 
       - name: Install wheels into a fresh venv and run the example
@@ -671,6 +726,24 @@ jobs:
           "$PY" -c "import os,glob,openswmm,openswmm_gpu_omp as g; p=os.environ.get('OPENSWMM_GPU_PLUGIN_PATH'); assert p, 'no gpu plugin discovered'; d=p.split(os.pathsep)[0]; hits=[f for f in glob.glob(os.path.join(d,'*openswmm_gpu_*')) if f.endswith(('.so','.dylib','.dll'))]; assert hits, 'discovered dir has no plugin binary: '+d; print('OPENSWMM_GPU_PLUGIN_PATH='+p); print('plugin: '+hits[0]); print('companion at '+g.__file__)" | tee -a wheel-smoke-${{ matrix.os }}.txt
           # Run the example model end-to-end via the shared smoke script.
           "$PY" python/smoke_test.py 2>&1 | tee -a wheel-smoke-${{ matrix.os }}.txt
+
+      # Gate: pip installed the macosx_26_0 wheel, and its worker runs on a Mac that never had the
+      # toolchain (this runner): the hosted runner shows no GPU, so the worker must stop with exit 77
+      # and its message after loading its runtime from the wheel.
+      - name: Check pip chose the Metal wheel and its worker runs without the toolchain
+        if: matrix.metal
+        shell: bash
+        run: |
+          set -euo pipefail
+          engine=$(.venv/bin/python -I -c "import os, openswmm; print(os.path.join(os.path.dirname(openswmm.__file__), 'engine'))")
+          worker="$engine/openswmm_metal_faces"
+          test -x "$worker"
+          python3 -I scripts/bundle_metal_runtime.py --check "$worker"
+          status=0
+          ACPP_VISIBILITY_MASK=omp "$worker" </dev/null >metal-hidden.log 2>&1 || status=$?
+          cat metal-hidden.log | tee -a wheel-smoke-${{ matrix.os }}.txt
+          test "$status" = 77
+          grep -F 'no Metal GPU for OpenSWMM face flow' metal-hidden.log
 
       - name: Upload smoke-test output
         if: always()
