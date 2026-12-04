@@ -748,12 +748,14 @@ SWMM_ENGINE_API int swmm_backend_info(int solver, const char* backend, SWMM_Back
  * The device backend covers the solver's global-step path: first order, forward Euler, the slot
  * closure, no advected or legacy-routed quality, no unsteady friction, no implicit pressurized
  * pass. A model outside that scope still runs with a device backend selected; the CPU solver
- * integrates it and the report says so. This query reads the model's current options and does not
- * depend on which backend is selected or installed.
+ * integrates it and the report says so. Conduit evaporation, conduit seepage and the LINK_STEPS
+ * report also count: with any of them the routing steps run on the CPU loop. This query reads the
+ * model's current input and options and does not depend on which backend is selected or installed.
  *
  * @param[in] engine Non-null live engine handle with a model open.
  * @param[out] supported Non-null; receives 1 when the options are in scope, else 0.
- * @param[out] why Optional buffer for the first item out of scope; empty when supported.
+ * @param[out] why Optional buffer for every item out of scope, joined by "; " (truncated to
+ *     buflen); empty when supported.
  * @param[in] buflen Size of `why` in bytes; ignored when `why` is null.
  * @return SWMM_OK, SWMM_ERR_BADHANDLE for a null engine, or SWMM_ERR_BADPARAM for null supported.
  */

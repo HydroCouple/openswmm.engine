@@ -2093,9 +2093,13 @@ the TPA pressure closure, unsteady friction, `FV_PRESSURIZED_IMPLICIT`,
 advected species, quality routed on the accepted-water ledger, conduit
 evaporation and seepage, `FV_CFL_CENSUS_INTERVAL` above 1, the node
 feedback bound and the `LINK_STEPS` record. A model that uses one of
-them still runs on the CPU solver, and the engine says which item it
-was: in a report warning for an option, on the console for the rest. The same happens when the plugin is not installed,
-was built for a different engine, or reports no device. The
+them still runs on the CPU solver, and a report warning, which also
+reaches a client's warning callback, names every such option at once.
+Conduit evaporation, seepage, quality on the ledger and the `LINK_STEPS`
+record send each routing step to the CPU loop as it comes; a warning at
+the end of the run counts those steps and names the first cause. The
+same warning names the reason when the plugin is not installed, was built
+for a different engine, or reports no device. The
 `FV Solver Statistics` block of the report names the backend that ran.
 
 On the OpenMP backend the plugin reproduces the CPU solver bit for bit
@@ -2117,8 +2121,8 @@ the step control or a defect in the surcharged path on the device has
 not been separated, which is why the backend is marked experimental.
 
 `swmm_backend_info` reports whether a backend can be used on the machine
-and `swmm_fv_device_supported` whether a model's options are in scope,
-so a client can say both before a run.
+and `swmm_fv_device_supported` whether a model is in scope, naming every
+item outside it, so a client can say both before a run.
 
 ## 8.10 Choosing between dynamic wave and finite volume
 

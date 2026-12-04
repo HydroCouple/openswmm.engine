@@ -1015,7 +1015,7 @@ if(OPENSWMM_BUILD_GPU_PLUGIN AND OPENSWMM_GPU_BACKEND STREQUAL "omp" AND TARGET 
             --plugin-dir $<TARGET_FILE_DIR:openswmm_gpu_omp>
             --input ${_fv_device_agree_pass}
             --option FV_ORDER=2
-            --expect-refusal "FV_ORDER 2 is outside its scope"
+            --expect-refusal "outside its scope: FV_ORDER 2"
             --output ${CMAKE_CURRENT_BINARY_DIR}/fv_device_refuses_order2)
     set_tests_properties(test_engine_fv_device_refuses_order2 PROPERTIES
         LABELS "unit;gpu;parity" TIMEOUT 400)

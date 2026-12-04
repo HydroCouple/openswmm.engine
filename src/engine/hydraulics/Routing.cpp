@@ -1618,7 +1618,15 @@ void Router::initFv(SimulationContext& ctx) {
         fv_state_.node_head[un] = ctx.nodes.invert_elev[un] + ctx.nodes.depth[un];
     }
 
-    fv_solver_ = fv::makeNetworkSolver(fv_opts_, &fv_backend_, nc, ctx.options.num_threads);
+    std::string fv_fallback;
+    fv_solver_ =
+        fv::makeNetworkSolver(fv_opts_, &fv_backend_, nc, ctx.options.num_threads, &fv_fallback);
+    // A requested device backend that could not be used is said here, not only on stderr: a GUI
+    // or library caller never sees stderr and would read a CPU run as a device run.
+    if (!fv_fallback.empty())
+        fv_warnings_.push_back(
+            format_warning(WARN_FV_OPTION_INERT, "FV_BACKEND",
+                           "(" + fv_fallback + "; the CPU solver runs instead)"));
     if (std::any_of(ctx.nodes.storage_area.begin(), ctx.nodes.storage_area.end(),
                     [](double area) { return area > 0.0; }) &&
         !dynamic_cast<fv::ExplicitFvSolver*>(fv_solver_.get())) {
@@ -1635,9 +1643,9 @@ void Router::initFv(SimulationContext& ctx) {
             if (fv_backend_.rfind("metal", 0) == 0)
                 throw std::runtime_error("Metal FV network does not support " + why);
             fv_native->attachDeviceMarcher(nullptr);
-            fv_warnings_.push_back(format_warning(
-                WARN_FV_OPTION_INERT, "FV backend '" + fv_backend_ + "' not used: " + why +
-                                          " is outside its scope; the CPU solver runs instead"));
+            fv_warnings_.push_back(
+                format_warning(WARN_FV_OPTION_INERT, "FV backend '" + fv_backend_ + "'",
+                               "(outside its scope: " + why + "; the CPU solver runs instead)"));
             fv_backend_ = "cpu (explicit finite volume)";
         }
     }
@@ -2080,6 +2088,52 @@ bool Router::fvNative() const noexcept {
     // The model check: a handle reopened on a DW deck keeps the old FV solver.
     return model_ == RouteModel::FV &&
            dynamic_cast<const fv::ExplicitFvSolver*>(fv_solver_.get()) != nullptr;
+}
+
+std::string fvDeviceStepCauses(const SimulationContext& ctx) {
+    const auto& opt = ctx.options;
+    bool evaporation = opt.evap_type >= 2; // TIMESERIES, TEMPERATURE or FILE
+    for (int m = 0; m < 12; ++m)
+        evaporation = evaporation || opt.evap_values[m] > 0.0 || ctx.adjust_evap[m] > 0.0;
+    bool open_conduit = false;
+    bool seepage = false;
+    const auto& CD = ctx.link_subtypes.conduits;
+    for (int j = 0; j < ctx.n_links(); ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        if (ctx.links.type[uj] != LinkType::CONDUIT)
+            continue;
+        open_conduit =
+            open_conduit || xsect::isOpen(link::translateShape(ctx.links.xsect_shape[uj]));
+        const int cr = ctx.link_subtypes.conduit_row(j);
+        seepage = seepage || (cr >= 0 && static_cast<std::size_t>(cr) < CD.seep_rate.size() &&
+                              CD.seep_rate[static_cast<std::size_t>(cr)] > 0.0);
+    }
+    std::string causes;
+    auto add = [&causes](const char* cause) {
+        if (!causes.empty())
+            causes += "; ";
+        causes += cause;
+    };
+    if (evaporation && open_conduit)
+        add("conduit evaporation");
+    if (seepage)
+        add("conduit seepage");
+    if (opt.rpt_link_steps)
+        add("the LINK_STEPS report");
+    return causes;
+}
+
+std::string Router::fvDeviceFallbackSummary() const {
+    const auto* native = model_ == RouteModel::FV
+                             ? dynamic_cast<const fv::ExplicitFvSolver*>(fv_solver_.get())
+                             : nullptr;
+    if (!native || !native->hasDeviceMarcher() || !native->deviceFallbackReason())
+        return {};
+    const long total = native->deviceAdvances() + native->deviceFallbacks();
+    return format_warning(
+        WARN_FV_OPTION_INERT, "FV backend '" + fv_backend_ + "'",
+        "(" + std::to_string(native->deviceFallbacks()) + " of " + std::to_string(total) +
+            " routing steps ran on the CPU loop: " + native->deviceFallbackReason() + ")");
 }
 
 bool Router::fvNodeKeepsOverflow(int node) const noexcept {

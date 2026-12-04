@@ -431,7 +431,8 @@ BackendProbe probeBackend(const std::string& backend_in, bool surface) {
 }
 
 std::unique_ptr<INetworkSolver> makeNetworkSolver(const FvOptions& opts, std::string* chosen,
-                                                  int n_cells, int requested_threads) {
+                                                  int n_cells, int requested_threads,
+                                                  std::string* fallback) {
     (void)n_cells;
     auto solver = std::make_unique<ExplicitFvSolver>();
     if (chosen)
@@ -464,6 +465,8 @@ std::unique_ptr<INetworkSolver> makeNetworkSolver(const FvOptions& opts, std::st
                      "[openswmm FV] backend '%s' requested but no usable plugin was found "
                      "(%s); using the CPU solver\n",
                      mode.c_str(), reason.c_str());
+        if (fallback)
+            *fallback = "backend '" + mode + "': " + reason;
     }
     return solver;
 }

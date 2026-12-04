@@ -368,6 +368,7 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
     device_note_printed_ = false;
     device_advances_ = 0;
     device_fallbacks_ = 0;
+    device_fallback_reason_ = nullptr;
     if (marcher_)
         bindDevice();
 }
@@ -377,26 +378,32 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
 // ===========================================================================
 
 bool ExplicitFvSolver::deviceSupports(const FvOptions& opts, int n_species, std::string* why) {
-    const char* reason = nullptr;
+    // Every item, not the first: a user who clears one must not find the next only by trying.
+    std::string reasons;
+    auto add = [&reasons](const char* reason) {
+        if (!reasons.empty())
+            reasons += "; ";
+        reasons += reason;
+    };
     if (opts.order >= 2)
-        reason = "FV_ORDER 2";
-    else if (opts.time_integration != TimeIntegration::EULER)
-        reason = "FV_TIME_INTEGRATION RK2";
-    else if (opts.pressure_closure != 0)
-        reason = "the TPA pressure closure";
-    else if (opts.unsteady_friction != 0)
-        reason = "unsteady friction";
-    else if (opts.pressurized_implicit)
-        reason = "FV_PRESSURIZED_IMPLICIT";
-    else if (n_species > 0)
-        reason = "advected species";
-    else if (opts.cfl_census_interval > 1)
-        reason = "FV_CFL_CENSUS_INTERVAL above 1";
-    else if (opts.node_feedback_dt)
-        reason = "the node feedback step bound";
-    if (reason && why)
-        *why = reason;
-    return reason == nullptr;
+        add("FV_ORDER 2");
+    if (opts.time_integration != TimeIntegration::EULER)
+        add("FV_TIME_INTEGRATION RK2");
+    if (opts.pressure_closure != 0)
+        add("the TPA pressure closure");
+    if (opts.unsteady_friction != 0)
+        add("unsteady friction");
+    if (opts.pressurized_implicit)
+        add("FV_PRESSURIZED_IMPLICIT");
+    if (n_species > 0)
+        add("advected species");
+    if (opts.cfl_census_interval > 1)
+        add("FV_CFL_CENSUS_INTERVAL above 1");
+    if (opts.node_feedback_dt)
+        add("the node feedback step bound");
+    if (!reasons.empty() && why)
+        *why = reasons;
+    return reasons.empty();
 }
 
 void ExplicitFvSolver::bindDevice() {
@@ -457,7 +464,7 @@ void ExplicitFvSolver::bindDevice() {
         need(m.node_vol_atop.size(), nn, "node_vol_atop");
     }
     if (!ok) {
-        std::fprintf(stderr, "[openswmm FV] %s backend not used: %s is outside its scope\n",
+        std::fprintf(stderr, "[openswmm FV] %s backend not used: outside its scope: %s\n",
                      marcher_->label(), why.c_str());
         if (std::string_view(marcher_->label()) == "metal")
             throw std::runtime_error("Metal FV network does not support " + why);
@@ -630,6 +637,8 @@ bool ExplicitFvSolver::advanceOnDevice(double t_current, double t_target,
         if (std::string_view(marcher_->label()) == "metal")
             throw std::runtime_error(std::string("Metal FV network cannot advance with ") + why);
         ++device_fallbacks_;
+        if (!device_fallback_reason_)
+            device_fallback_reason_ = why;
         if (!device_note_printed_) {
             device_note_printed_ = true;
             std::fprintf(stderr,

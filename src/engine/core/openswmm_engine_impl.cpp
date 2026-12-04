@@ -30,6 +30,7 @@
 #include "ThreadInfo.hpp"
 #include "../hydraulics/fv/ExplicitFvSolver.hpp"
 #include "../hydraulics/fv/NetworkSolverFactory.hpp"
+#include "../hydraulics/Routing.hpp"
 #include "../transport/TransportPolicy.hpp" // E2: swmm_get_transport_matrix
 
 #include <cstring>
@@ -435,16 +436,25 @@ SWMM_ENGINE_API int swmm_fv_device_supported(SWMM_Engine engine, int* supported,
     if (!supported)
         return SWMM_ERR_BADPARAM;
     const auto& ctx = to_engine(engine)->context();
+    // Every item at once: a caller who clears one must not find the next only by trying.
     std::string reason;
-    bool ok = openswmm::fv::ExplicitFvSolver::deviceSupports(ctx.options.fv, 0, &reason);
+    auto add = [&reason](const std::string& item) {
+        if (item.empty())
+            return;
+        if (!reason.empty())
+            reason += "; ";
+        reason += item;
+    };
+    std::string options;
+    openswmm::fv::ExplicitFvSolver::deviceSupports(ctx.options.fv, 0, &options);
+    add(options);
     // Quality rides on the routed water either as advected species or through
     // the accepted-water ledger; the device loop carries neither.
-    if (ok && !ctx.options.ignore_quality &&
-        (ctx.n_pollutants() > 0 || ctx.reactions.n_species() > 0 || ctx.options.water_age ||
-         ctx.options.heat_transport)) {
-        ok = false;
-        reason = "water quality, age or heat routing";
-    }
+    if (!ctx.options.ignore_quality && (ctx.n_pollutants() > 0 || ctx.reactions.n_species() > 0 ||
+                                        ctx.options.water_age || ctx.options.heat_transport))
+        add("water quality, age or heat routing");
+    add(openswmm::fvDeviceStepCauses(ctx));
+    const bool ok = reason.empty();
     *supported = ok ? 1 : 0;
     if (why && buflen > 0)
         copy_text(why, static_cast<std::size_t>(buflen), ok ? std::string() : reason);

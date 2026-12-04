@@ -63,11 +63,15 @@ struct FvOptions;
  *     requests bypass it.
  * @param[in] requested_threads Raw [OPTIONS] THREADS handed to a plugin backend; 0 lets it pick
  *     the machine's performance cores.
+ * @param[out] fallback Optional; receives why an explicitly requested device backend was not
+ *     used (the CPU solver is returned instead). Left empty when the request was served or none
+ *     was made.
  * @return An owning non-null solver on normal return; caller initializes it against the actual
  *     mesh/state/options.
  */
 std::unique_ptr<INetworkSolver> makeNetworkSolver(const FvOptions& opts, std::string* chosen,
-                                                  int n_cells, int requested_threads = 0);
+                                                  int n_cells, int requested_threads = 0,
+                                                  std::string* fallback = nullptr);
 
 /// Whether a compute backend can be used on this machine, and on what.
 struct BackendProbe {

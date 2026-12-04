@@ -427,7 +427,8 @@ public:
      *
      * @param[in] opts Solver options as they will be passed to initialize.
      * @param[in] n_species Advected species count of the state.
-     * @param[out] why Optional; receives the first unsupported item when the result is false.
+     * @param[out] why Optional; receives every unsupported item, joined by "; ", when the result
+     *     is false.
      * @return True when every option is inside the marcher's scope.
      */
     static bool deviceSupports(const FvOptions& opts, int n_species, std::string* why = nullptr);
@@ -460,6 +461,8 @@ public:
     /// Advances integrated on the device so far, and advances the CPU loop took instead.
     long deviceAdvances() const noexcept { return device_advances_; }
     long deviceFallbacks() const noexcept { return device_fallbacks_; }
+    /// Why the first advance outside the marcher's scope went to the CPU loop; null when none did.
+    const char* deviceFallbackReason() const noexcept { return device_fallback_reason_; }
 
     /**
      * @brief Borrow the run tier-occupancy histogram.
@@ -1828,6 +1831,7 @@ private:
     bool device_note_printed_ = false;
     long device_advances_ = 0;
     long device_fallbacks_ = 0;
+    const char* device_fallback_reason_ = nullptr; ///< first scope reason; a string literal
     long device_alternate_tick_ = 0;           ///< OPENSWMM_FV_DEVICE_ALTERNATE: routing steps seen
     PublishPacket publish_;                    ///< plan N3: the last device step's per-conduit sums
     bool publish_valid_ = false;               ///< publish_ describes the last routing step

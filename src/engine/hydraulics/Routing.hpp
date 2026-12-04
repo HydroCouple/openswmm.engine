@@ -482,6 +482,16 @@ public:
     const std::string& fvBackend() const { return fv_backend_; }
 
     /**
+     * @brief Say how many routing steps of a device run went to the CPU loop, and why.
+     *
+     * A device backend hands a routing step it cannot take (accepted-water tracking for conduit
+     * losses or quality, the conduit step record, ...) to the CPU loop. Call after the run.
+     * @return A formatted warning naming the backend, the count and the first reason; empty when
+     *     no device marcher is attached or every step ran on the device.
+     */
+    std::string fvDeviceFallbackSummary() const;
+
+    /**
      * @brief Borrow accumulated FV initialization warnings.
      *
      * Messages/storage can change on subsequent initialization and expire at Router destruction. Caller
@@ -907,6 +917,21 @@ private:
      */
     int executeSteadyFlow(SimulationContext& ctx, double dt);
 };
+
+/**
+ * @brief Name what in a model sends FV routing steps from a device backend to the CPU loop.
+ *
+ * A device marcher does not carry the accepted-water ledger, so a step with conduit evaporation
+ * or seepage (both charged per step by Router::computeConduitLosses) runs on the CPU loop, and
+ * so does every step while the conduit step record ([REPORT] LINK_STEPS) is on. Read from the
+ * input alone, so it works on an opened, not yet initialized model; evaporation counts when its
+ * source can be nonzero at all (a time series, temperature or file, or any positive monthly value
+ * or adjustment) and the network has an open conduit.
+ *
+ * @param[in] ctx Opened model.
+ * @return The causes joined by "; ", or empty when every step can run on the device.
+ */
+std::string fvDeviceStepCauses(const SimulationContext& ctx);
 
 } // namespace openswmm
 

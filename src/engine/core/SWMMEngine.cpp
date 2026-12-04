@@ -9824,6 +9824,8 @@ int SWMMEngine::end() noexcept {
         const auto s = fv->run_stats();
         auto& rs = ctx_.routing_stats;
         rs.fv_backend = router_.fvBackend();
+        if (const std::string fallback = router_.fvDeviceFallbackSummary(); !fallback.empty())
+            push_report_warning(fallback, WARN_FV_OPTION_INERT);
         rs.fv_nsteps = s.nsteps;
         rs.fv_nflux = s.nflux;
         rs.fv_avg_h = s.avg_h;
@@ -11186,8 +11188,13 @@ void SWMMEngine::initHydraulics() noexcept {
     // the model RUNS TO COMPLETION WITH NO HYDRAULIC ROUTING AT ALL — clean
     // exit, empty report, no message. A DUMMY-shape conduit is enough to
     // trigger it, and DUMMY conduits are common in real models.
-    for (const std::string& w : router_.fvWarnings())
-        ctx_.warnings.push_back(w);
+    // Emitted as well as stored: a caller with a warning callback must hear, for example, that its
+    // device backend request fell back to the CPU, not find it only in the report file.
+    for (const std::string& w : router_.fvWarnings()) {
+        int code = 0;
+        std::sscanf(w.c_str(), " WARNING %d", &code);
+        push_report_warning(w, code);
+    }
     for (const std::string& e : router_.fvErrors())
         ctx_.errors.push_back(e);
 
