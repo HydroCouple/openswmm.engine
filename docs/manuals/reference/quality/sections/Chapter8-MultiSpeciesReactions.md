@@ -306,7 +306,7 @@ The C API for inspecting and editing a reaction system is declared in
 which compiles an expression against the live model vocabulary without
 changing state — the entry point an editor uses to validate as the user types.
 
-### Qualified continuation and surface reactors
+### 8.6.1 Qualified continuation and surface reactors
 
 Full native engine checkpoints preserve the source clock, compiled-model identity,
 LEGACY/ARD/LARD runtime, wet/dry inventories, supported LID inventories and native

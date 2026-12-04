@@ -391,7 +391,7 @@ Once *θ* drops below field capacity, it can only be further reduced by
 upper zone evapotranspiration (to a lower bound of the wilting point
 moisture content).
 
-### 5.3.4 Deep Percolation (f<sub>L</sub>)
+### 5.3.5 Deep Percolation (f<sub>L</sub>)
 
 Deep percolation, f<sub>L</sub>, represents a lumped sink term for
 un-quantified losses from the saturated zone. The two primary losses are
@@ -405,7 +405,7 @@ where *DP* is a recession coefficient derived from inter-event water
 table recession curves. The dependence of f<sub>L</sub> on *d<sub>L</sub>* allows it to
 be a function of the static pressure head above the confining layer.
 
-### 5.3.5 Groundwater Discharge (f<sub>G</sub>)
+### 5.3.6 Groundwater Discharge (f<sub>G</sub>)
 
 Groundwater discharge, f<sub>G</sub>, (lateral flow per horizontal area of the
 groundwater region or cfs/ft²) represents lateral flow from the
@@ -487,7 +487,7 @@ than or equal to *B2*, and *A3* equal to zero. More examples of
 adjusting the flow coefficients and exponents to reproduce specific
 physical conditions are provided in section 5.5 on Parameter Estimation.
 
-### 5.3.6 User-Defined Flux Equations
+### 5.3.7 User-Defined Flux Equations
 
 SWMM also has the ability to employ custom user-defined equations for
 the lateral groundwater discharge flux (f<sub>G</sub>) and the deep percolation
@@ -571,7 +571,7 @@ The following variables are assumed known at the start of each time step of leng
 - h* = minimum water table height for groundwater flow to occur (ft)
 
 *Groundwater flow constants:*
-- A1, B1, A2, B2, and A3 as described in section 5.3.5.
+- A1, B1, A2, B2, and A3 as described in section 5.3.6.
 
 Note that at time 0 the state variables θ and d<sub>L</sub> are initialized with user-supplied values.
 
