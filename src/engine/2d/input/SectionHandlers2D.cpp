@@ -567,6 +567,11 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
             opts.coupling_equalize = -1;
         else
             return "Unknown COUPLING_EQUALIZE: " + val + " (expected YES|NO|DEFAULT)";
+    } else if (iequals(key, "COUPLING_BLOWOUT_DURATION")) {
+        double sec = 0.0;
+        if (!nodecoupling2d::parseValue(NodeCoupling2DKey::BLOWOUT_DURATION, val, sec).empty())
+            return "Invalid COUPLING_BLOWOUT_DURATION value (expected HH:MM:SS or seconds >= 0)";
+        opts.coupling_blowout_duration = sec;
     } else if (iequals(key, "COUPLING_COEFFS")) {
         double preset = 0.0;
         const std::string err = nodecoupling2d::parseValue(NodeCoupling2DKey::COEFFS, val, preset);
@@ -868,6 +873,7 @@ std::span<const char* const> current2DOptionKeys() {
         "COUPLING_POND_RELAX",
         "COUPLING_RIM_BAND",
         "COUPLING_EQUALIZE",
+        "COUPLING_BLOWOUT_DURATION",
         "BACKEND",
         "OUTPUT_PRECISION",
         "OUTPUT_COMPRESSION",
@@ -1057,6 +1063,9 @@ std::string format2DOptionValue(const SolverOptions2D& opts, const std::string& 
         return opts.coupling_rim_band < 0.0 ? "DEFAULT" : fmt_g(opts.coupling_rim_band);
     if (iequals(key, "COUPLING_EQUALIZE"))
         return opts.coupling_equalize < 0 ? "DEFAULT" : (opts.coupling_equalize ? "YES" : "NO");
+    if (iequals(key, "COUPLING_BLOWOUT_DURATION"))
+        return nodecoupling2d::formatValue(NodeCoupling2DKey::BLOWOUT_DURATION,
+                                           opts.coupling_blowout_duration);
     if (iequals(key, "BACKEND")) {
         switch (opts.backend) {
         case Backend2D::CPU:

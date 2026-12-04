@@ -339,6 +339,73 @@ TEST(NodeCoupling2DSection, RegularizationHeadIsAuthoredPerNode) {
     close(e2);
 }
 
+// BLOWOUT_DURATION is an exchange-structure key: a duration read as seconds or clock fields,
+// written as HH:MM:SS, refused on outfalls, on NONE and for negative or malformed values.
+TEST(NodeCoupling2DSection, BlowoutDurationIsAnExchangeStructureKey) {
+    const char* bad[] = {
+        "O1 OUTFALL BLOWOUT_DURATION=01:00:00", // outfalls have no lid
+        "J2 NONE BLOWOUT_DURATION=60",          // NONE takes no keys
+        "J1 MANHOLE BLOWOUT_DURATION=-1",
+        "J1 MANHOLE BLOWOUT_DURATION=x",
+        "J1 MANHOLE BLOWOUT_DURATION=1:75",    // minutes below 60
+        "J1 MANHOLE BLOWOUT_DURATION=1:00:00x" // trailing text
+    };
+    int i = 0;
+    for (const char* row : bad) {
+        int rc = SWMM_OK;
+        SWMM_Engine e = open_text("blowout_bad_" + std::to_string(i++),
+                                  deck(std::string("[2D_NODE_COUPLING]\n") + row + "\n"), &rc);
+        EXPECT_EQ(e, nullptr) << "accepted: " << row;
+        EXPECT_NE(rc, SWMM_OK) << row;
+        close(e);
+    }
+
+    SWMM_Engine e = open_text(
+        "blowout", deck("[2D_NODE_COUPLING]\nJ1 MANHOLE BLOWOUT_DURATION=12:00:00\n"
+                        "J3 GRATE BLOWOUT_DURATION=5400\n"));
+    ASSERT_NE(e, nullptr);
+    EXPECT_EQ(param(e, "J1", "BLOWOUT_DURATION"), "12:00:00");
+    EXPECT_EQ(param(e, "J3", "BLOWOUT_DURATION"), "01:30:00");
+    const int j1 = swmm_node_index(e, "J1"), o1 = swmm_node_index(e, "O1");
+    ASSERT_EQ(swmm_node_set_2d_coupling_param(e, j1, "BLOWOUT_DURATION", "900"), SWMM_OK);
+    EXPECT_EQ(param(e, "J1", "BLOWOUT_DURATION"), "00:15:00");
+    ASSERT_EQ(swmm_node_set_2d_coupling_param(e, j1, "BLOWOUT_DURATION", "0"), SWMM_OK);
+    EXPECT_EQ(param(e, "J1", "BLOWOUT_DURATION"), "00:00:00"); // never re-cap
+    EXPECT_EQ(swmm_node_set_2d_coupling_param(e, j1, "BLOWOUT_DURATION", "-5"), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_node_set_2d_coupling_param(e, j1, "BLOWOUT_DURATION", "abc"),
+              SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_node_set_2d_coupling_param(e, o1, "BLOWOUT_DURATION", "60"), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(param(e, "J1", "BLOWOUT_DURATION"), "00:00:00");
+    ASSERT_EQ(swmm_node_set_2d_coupling_param(e, j1, "BLOWOUT_DURATION", "36:00"), SWMM_OK);
+    EXPECT_EQ(param(e, "J1", "BLOWOUT_DURATION"), "36:00:00");
+
+    const fs::path out = kOut / "blowout_written.inp";
+    ASSERT_EQ(swmm_model_write(e, out.string().c_str()), SWMM_OK);
+    close(e);
+    const std::string text = read_text(out);
+    EXPECT_NE(text.find("BLOWOUT_DURATION=36:00:00"), std::string::npos) << text;
+    EXPECT_NE(text.find("BLOWOUT_DURATION=01:30:00"), std::string::npos) << text;
+    SWMM_Engine e2 = open_text("blowout_reopened", text);
+    ASSERT_NE(e2, nullptr);
+    EXPECT_EQ(param(e2, "J1", "BLOWOUT_DURATION"), "36:00:00");
+    EXPECT_EQ(param(e2, "J3", "BLOWOUT_DURATION"), "01:30:00");
+
+    const fs::path gpkg = kOut / "blowout.gpkg";
+    std::error_code ec;
+    for (const char* sfx : {"", "-wal", "-shm"})
+        fs::remove(gpkg.string() + sfx, ec);
+    const char* kGpkgId = "org.hydrocouple.openswmm.plugins.geopackage";
+    const int rc = swmm_model_write_with_plugin(e2, gpkg.string().c_str(), kGpkgId);
+    close(e2);
+    if (rc != SWMM_OK)
+        GTEST_SKIP() << "geopackage plugin unavailable (rc=" << rc << ")";
+    SWMM_Engine e3 = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e3, gpkg.string().c_str(), "", "", kGpkgId), SWMM_OK);
+    EXPECT_EQ(param(e3, "J1", "BLOWOUT_DURATION"), "36:00:00");
+    EXPECT_EQ(param(e3, "J3", "BLOWOUT_DURATION"), "01:30:00");
+    close(e3);
+}
+
 TEST(NodeCoupling2DSection, ApiEditsValidateAndDropInapplicableKeys) {
     SWMM_Engine e = open_text("api", deck(kSection));
     ASSERT_NE(e, nullptr);

@@ -14,8 +14,10 @@
 #include "NodeCoupling2D.hpp"
 
 #include "SimulationContext.hpp"
+#include "../2d/data/Report2DVars.hpp"
 #include "../input/Tokenizer.hpp"
 
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -28,7 +30,7 @@ constexpr const char* kTypeTokens[] = {"NONE", "MANHOLE", "GRATE", "CURB", "OPEN
 
 constexpr const char* kKeyTokens[kNodeCoupling2DKeys] = {
     "D",   "PERIMETER", "AREA", "CHAMBER_AREA", "LID_OPEN_FRACTION", "CREST", "COEFFS", "CW", "CSW",
-    "COI", "COO",       "LAW",  "SPREAD",       "TAILWATER_RELAX",   "H_EPS"};
+    "COI", "COO",       "LAW",  "SPREAD",       "TAILWATER_RELAX",   "H_EPS", "BLOWOUT_DURATION"};
 
 constexpr const char* kCrestTokens[] = {"NODE_RIM", "MESH_BED", "MAX", "MIN"};
 constexpr const char* kCoeffsTokens[] = {"DEFAULT", "RUBINATO2017", "RUBINATO2017_LOWER",
@@ -106,6 +108,40 @@ bool isOutfallKey(NodeCoupling2DKey k) noexcept {
     return k == NodeCoupling2DKey::SPREAD || k == NodeCoupling2DKey::TAILWATER_RELAX;
 }
 
+/**
+ * @brief Parse a duration strictly: plain seconds, or H:MM or H:MM:SS clock fields.
+ *
+ * A plain number is read as number() reads it (the caller refuses negatives). Clock fields
+ * take unsigned digits; minutes and seconds must be below 60, the hours field is unbounded and
+ * the seconds field may carry a fraction. Blanks and trailing text are refused.
+ *
+ * @param[in] tok Borrowed token.
+ * @param[out] out Seconds when the return value is true; unspecified otherwise.
+ * @return True for a complete finite duration.
+ */
+bool duration(const std::string& tok, double& out) {
+    if (number(tok, out))
+        return true;
+    const auto colon = tok.find(':');
+    if (colon == std::string::npos || colon == 0)
+        return false;
+    auto digits = [](const std::string& s) {
+        return !s.empty() && s.find_first_not_of("0123456789") == std::string::npos;
+    };
+    const std::string h = tok.substr(0, colon);
+    const std::string rest = tok.substr(colon + 1);
+    const auto colon2 = rest.find(':');
+    const std::string m = rest.substr(0, colon2);
+    const std::string sec = colon2 == std::string::npos ? "0" : rest.substr(colon2 + 1);
+    double hv = 0.0, mv = 0.0, sv = 0.0;
+    if (!digits(h) || !digits(m) || !number(h, hv) || !number(m, mv) || !(mv < 60.0) ||
+        sec.empty() || !std::isdigit(static_cast<unsigned char>(sec.front())) ||
+        !number(sec, sv) || !(sv < 60.0))
+        return false;
+    out = hv * 3600.0 + mv * 60.0 + sv;
+    return std::isfinite(out);
+}
+
 } // namespace
 
 const char* typeToken(NodeCoupling2DType t) noexcept {
@@ -153,6 +189,10 @@ std::string parseValue(NodeCoupling2DKey k, const std::string& token, double& ou
             return key + " must be " + choices(kLawTokens) + ": " + token;
         out = i;
         return {};
+    case NodeCoupling2DKey::BLOWOUT_DURATION:
+        if (!duration(token, out) || out < 0.0)
+            return key + " must be a duration >= 0 (seconds or HH:MM:SS): " + token;
+        return {};
     default:
         break;
     }
@@ -188,6 +228,8 @@ std::string formatValue(NodeCoupling2DKey k, double v) {
         return (i >= 0 && i < 4) ? kCoeffsTokens[i] : "";
     case NodeCoupling2DKey::LAW:
         return (i >= 0 && i < 2) ? kLawTokens[i] : "";
+    case NodeCoupling2DKey::BLOWOUT_DURATION:
+        return twoD::report2d::formatStep(v);
     default:
         return shortest(v);
     }

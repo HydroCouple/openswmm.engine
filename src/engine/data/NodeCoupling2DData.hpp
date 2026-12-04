@@ -60,6 +60,7 @@ enum class NodeCoupling2DKey : int {
     SPREAD,            ///< outfall discharge spread radius (length)
     TAILWATER_RELAX,   ///< outfall tailwater relaxation time (s)
     H_EPS,             ///< WEIR_ORIFICE regularization head of the law's square root (length)
+    BLOWOUT_DURATION,  ///< seconds a blown sealed lid stays open before re-capping (0 = never)
     COUNT
 };
 
