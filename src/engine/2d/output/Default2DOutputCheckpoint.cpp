@@ -391,7 +391,7 @@ struct Default2DOutputPlugin::PreparedCheckpoint {
     std::vector<std::pair<hid_t*, hid_t>> datasets;
     hsize_t steps = 0, beds = 0, layers = 0;
     hsize_t gw_species = 0, gw_transport_layers = 0, gw_boundaries = 0;
-    hsize_t species = 0;
+    hsize_t species = 0, lid_nodes = 0;
     std::vector<int> species_rows;
     double next_due = -1;
     bool groundwater = false;
@@ -514,6 +514,8 @@ void Default2DOutputPlugin::validateCheckpoint(hid_t file, const SimulationConte
         reference.createSnowDatasets(snap);
     if (steps > 0 && reference.want(report2d::HEAT) && snap.thermal2d_active)
         reference.createThermalDatasets(snap);
+    if (steps > 0 && !snap.coupling_lid_state.empty())
+        reference.createLidDataset(snap);
     auto expected = links(reference.file_id_), actual = links(file);
     actual.erase("source_history");
     require(actual == expected, "Mesh checkpoint dataset selection differs.");
@@ -811,6 +813,9 @@ void Default2DOutputPlugin::resolveCheckpointDatasets(PreparedCheckpoint& result
         reference.createSnowDatasets(snap);
     if (result.steps > 0 && reference.want(report2d::HEAT) && snap.thermal2d_active)
         reference.createThermalDatasets(snap);
+    if (result.steps > 0 && !snap.coupling_lid_state.empty())
+        reference.createLidDataset(snap);
+    result.lid_nodes = reference.n_lid_nodes_;
     result.heat = reference.heat_created_;
     result.heat_layers = reference.n_heat_layers_;
     result.heat_lid_layers = reference.n_heat_lid_layers_;
@@ -994,6 +999,7 @@ void Default2DOutputPlugin::adoptCheckpoint(PreparedCheckpoint& prepared) noexce
     heat_created_ = prepared.heat;
     n_heat_layers_ = prepared.heat_layers;
     n_heat_lid_layers_ = prepared.heat_lid_layers;
+    n_lid_nodes_ = prepared.lid_nodes;
     source_written_ = std::move(prepared.history);
     state_ = n_steps_ ? PluginState::UPDATING : PluginState::PREPARED;
 }

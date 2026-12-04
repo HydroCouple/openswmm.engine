@@ -23,6 +23,12 @@ retroactive.
 
 ## [Unreleased]
 
+- **Sealed-lid outputs.** `swmm_node_get_2d_lid_state()` and `swmm_node_get_2d_lid_states_bulk()` (Python
+  `Surface2D.get_node_lid_state()` / `get_node_lid_states()`) give each node's lid state during a run: 0 no sealed lid,
+  1 sealed, 2 blown out, 3 closing, with the time blown out and the time left before the lid closes. The status report
+  adds a **Coupled Node Blowout Summary** (SurDepth, blowouts, first blowout, hours blown out, state at the end) and
+  the 2D results file a `coupling_node_lid_state` int8 `[time, node]` series with a `node_names` attribute, both only
+  for a model with sealed lids; mesh-output checkpoints carry the series.
 - **Results change for 2D-coupled MANHOLE, GRATE, CURB and OPEN nodes with `SurDepth > 0`: the lid is sealed until it
   blows out.** `SurDepth` used to be ignored on a coupled node (with a warning); the node now starts with a sealed lid:
   it neither ponds nor exchanges with the mesh and surcharges like a sealed junction. When its head reaches rim +

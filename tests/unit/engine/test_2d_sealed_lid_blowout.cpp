@@ -35,6 +35,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <hdf5.h>
 
 #include <algorithm>
 #include <cmath>
@@ -254,10 +255,16 @@ std::vector<double> lidState(const openswmm::SWMMEngine& e) {
  *     same name are removed (a session refuses to overwrite an earlier report).
  * @return Empty on success, otherwise the open or session error.
  */
-std::string openSession(openswmm::SWMMEngine& e, const std::string& tag, Deck d) {
+std::string openSession(openswmm::SWMMEngine& e, const std::string& tag, Deck d,
+                        int output = SWMM_CHECKPOINT_OUTPUT_NONE) {
     fs::create_directories(kOutDir);
     const fs::path inp = kOutDir / (tag + ".inp"), rpt = kOutDir / (tag + ".rpt");
     fs::remove(rpt);
+    if (output == SWMM_CHECKPOINT_OUTPUT_MESH) {
+        const fs::path h5 = kOutDir / (tag + ".h5");
+        fs::remove(h5); // a mesh checkpoint session needs a new results file
+        d.options_2d += "REPORT_2D YES\nOUTPUT_FILE " + h5.string() + "\n";
+    }
     d.options_2d += "GROUNDWATER AUTO\n\n[2D_AQUIFER_OPTIONS]\nMODE MESH\nNODE_ENROLMENT ROWS\n"
                     "LINK_SEEPAGE NONE\nGW_ET BOUNDARY_ET\n";
     std::ofstream(inp) << deckText(d);
@@ -273,7 +280,51 @@ std::string openSession(openswmm::SWMMEngine& e, const std::string& tag, Deck d)
     row.hg0 = 0.5; // initial saturated thickness, m
     row.alpha = 2;
     cfg.rows.push_back(row);
-    return e.startCheckpointSession(SWMM_CHECKPOINT_OUTPUT_NONE, "", false, "");
+    return e.startCheckpointSession(output, "", false, "");
+}
+
+/// A 2D results file's coupling_node_lid_state series, [time][lid node]; empty if absent.
+std::vector<std::vector<int>> lidSeries(const fs::path& h5, std::string* node_names = nullptr,
+                                        std::string* codes = nullptr) {
+    std::vector<std::vector<int>> rows;
+    const hid_t f = H5Fopen(h5.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+    if (f < 0)
+        return rows;
+    const hid_t ds = H5Lexists(f, "coupling_node_lid_state", H5P_DEFAULT) > 0
+                         ? H5Dopen2(f, "coupling_node_lid_state", H5P_DEFAULT)
+                         : H5I_INVALID_HID;
+    if (ds >= 0) {
+        const hid_t type = H5Dget_type(ds), space = H5Dget_space(ds);
+        hsize_t dims[2] = {0, 0};
+        if (H5Tget_class(type) == H5T_INTEGER && H5Tget_size(type) == 1 &&
+            H5Sget_simple_extent_ndims(space) == 2 &&
+            H5Sget_simple_extent_dims(space, dims, nullptr) == 2) {
+            std::vector<signed char> all(dims[0] * dims[1]);
+            if (!all.empty())
+                H5Dread(ds, H5T_NATIVE_SCHAR, H5S_ALL, H5S_ALL, H5P_DEFAULT, all.data());
+            for (hsize_t t = 0; t < dims[0]; ++t)
+                rows.emplace_back(all.begin() + static_cast<std::ptrdiff_t>(t * dims[1]),
+                                  all.begin() + static_cast<std::ptrdiff_t>((t + 1) * dims[1]));
+        }
+        auto attr = [&](const char* name, std::string* out) {
+            if (!out || H5Aexists(ds, name) <= 0)
+                return;
+            const hid_t a = H5Aopen(ds, name, H5P_DEFAULT), at = H5Aget_type(a);
+            out->assign(H5Tget_size(at), '\0');
+            H5Aread(a, at, out->data());
+            while (!out->empty() && out->back() == '\0')
+                out->pop_back();
+            H5Tclose(at);
+            H5Aclose(a);
+        };
+        attr("node_names", node_names);
+        attr("codes", codes);
+        H5Sclose(space);
+        H5Tclose(type);
+        H5Dclose(ds);
+    }
+    H5Fclose(f);
+    return rows;
 }
 
 /// Step e until `seconds` of simulation have elapsed; false if a step fails or the run ends.
@@ -511,4 +562,129 @@ TEST(SealedLid2D, ACheckpointUnderAnotherBlowoutDurationIsRefused) {
         e->end();
         e->close();
     }
+}
+
+// The C API reports the lid: 0 for a node without one, 1 while sealed, then 2 once blown out
+// with the time blown and the time left adding up to BLOWOUT_DURATION, or -1 left for a lid
+// that is never capped again (BLOWOUT_DURATION 0).
+TEST(SealedLid2D, TheApiReportsTheLidState) {
+    for (const std::string duration : {"00:05:00", "0"}) {
+        const std::string tag = duration == "0" ? "api_never" : "api_five";
+        fs::create_directories(kOutDir);
+        const fs::path inp = kOutDir / (tag + ".inp"), rpt = kOutDir / (tag + ".rpt");
+        std::ofstream(inp) << deckText(recapDeck(duration));
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_EQ(swmm_engine_open(e, inp.string().c_str(), rpt.string().c_str(), nullptr, nullptr),
+                  SWMM_OK);
+        int state = -1;
+        EXPECT_EQ(swmm_node_get_2d_lid_state(e, 0, &state, nullptr, nullptr), SWMM_ERR_LIFECYCLE);
+        ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK);
+        ASSERT_EQ(swmm_engine_start(e, 0), SWMM_OK);
+        const int j1 = swmm_node_index(e, "J1"), o1 = swmm_node_index(e, "O1");
+        double blown = -1.0, remaining = -2.0;
+        ASSERT_EQ(swmm_node_get_2d_lid_state(e, j1, &state, &blown, &remaining), SWMM_OK);
+        EXPECT_EQ(state, 1);
+        EXPECT_EQ(blown, 0.0);
+        EXPECT_EQ(remaining, 0.0);
+        ASSERT_EQ(swmm_node_get_2d_lid_state(e, o1, &state, &blown, &remaining), SWMM_OK);
+        EXPECT_EQ(state, 0);
+        EXPECT_EQ(swmm_node_get_2d_lid_state(e, j1, nullptr, nullptr, nullptr), SWMM_ERR_BADPARAM);
+        EXPECT_EQ(swmm_node_get_2d_lid_state(e, 2, &state, nullptr, nullptr), SWMM_ERR_BADINDEX);
+        std::vector<int> codes(3, -1);
+        EXPECT_EQ(swmm_node_get_2d_lid_states_bulk(e, codes.data(), 0), SWMM_ERR_BADPARAM);
+        double elapsed = 0.0;
+        state = 1;
+        while (state != 2 && swmm_engine_step(e, &elapsed) == SWMM_OK && elapsed > 0.0)
+            ASSERT_EQ(swmm_node_get_2d_lid_state(e, j1, &state, &blown, &remaining), SWMM_OK);
+        ASSERT_EQ(state, 2) << "the lid never blew out";
+        EXPECT_GT(blown, 0.0);
+        if (duration == "0")
+            EXPECT_EQ(remaining, -1.0);
+        else
+            EXPECT_NEAR(blown + remaining, 300.0, 1e-9);
+        ASSERT_EQ(swmm_node_get_2d_lid_states_bulk(e, codes.data(), 3), SWMM_OK);
+        EXPECT_EQ(codes[static_cast<std::size_t>(j1)], 2);
+        EXPECT_EQ(codes[static_cast<std::size_t>(o1)], 0);
+        EXPECT_EQ(codes[2], -1) << "the buffer tail past the node count is left alone";
+        swmm_engine_end(e);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+    }
+}
+
+// The report's Coupled Node Blowout Summary and the 2D results file's coupling_node_lid_state
+// series carry the lid: J1's SurDepth and blowout count, and one int8 code per 2D report step
+// that starts sealed and shows the blowout.
+TEST(SealedLid2D, TheReportAndTheResultsFileCarryTheLidState) {
+    Deck d = recapDeck();
+    const fs::path h5 = kOutDir / "results_lid.h5";
+    fs::create_directories(kOutDir);
+    fs::remove(h5);
+    d.options_2d = "REPORT_2D YES\nOUTPUT_FILE " + h5.string() + "\n";
+    const LidRun r = runCase("results_lid", d);
+    ASSERT_TRUE(r.ok);
+    ASSERT_GE(r.blowouts, 1);
+
+    const auto at = r.rpt.find("Coupled Node Blowout Summary");
+    ASSERT_NE(at, std::string::npos) << r.rpt;
+    std::istringstream rows(r.rpt.substr(at));
+    std::string line;
+    bool found = false;
+    while (!found && std::getline(rows, line)) {
+        std::istringstream words(line);
+        std::string name;
+        double sur = 0.0;
+        int count = -1;
+        if (!(words >> name) || name != "J1")
+            continue;
+        found = true;
+        words >> sur >> count;
+        EXPECT_NEAR(sur, 0.5, 1e-9);
+        EXPECT_EQ(count, r.blowouts);
+    }
+    EXPECT_TRUE(found) << r.rpt.substr(at);
+
+    std::string names, codes;
+    const auto series = lidSeries(h5, &names, &codes);
+    ASSERT_GT(series.size(), 2u);
+    EXPECT_EQ(names, "J1");
+    EXPECT_NE(codes.find("2 blown out"), std::string::npos) << codes;
+    EXPECT_EQ(series.front(), std::vector<int>{1});
+    EXPECT_NE(std::find(series.begin(), series.end(), std::vector<int>{2}), series.end());
+}
+
+// A managed session that checkpoints its 2D results file carries the lid series through a
+// restore: saved at 700 s, mid-cycle, the restored file ends with the same rows as the
+// uninterrupted one.
+TEST(SealedLid2D, ARestoredResultsFileContinuesTheLidSeries) {
+    Deck d = recapDeck();
+    d.fixed_stage = true;
+    const fs::path path = kOutDir / "mesh_cycle.bin";
+    fs::create_directories(kOutDir);
+    for (const auto& entry : fs::directory_iterator(kOutDir))
+        if (entry.path().filename().string().rfind("mesh_cycle", 0) == 0)
+            fs::remove(entry.path());
+    openswmm::SWMMEngine a, b;
+    ASSERT_EQ(openSession(a, "mesh_a", d, SWMM_CHECKPOINT_OUTPUT_MESH), "");
+    ASSERT_EQ(openSession(b, "mesh_b", d, SWMM_CHECKPOINT_OUTPUT_MESH), "");
+    ASSERT_TRUE(runUntil(a, 700.0));
+    ASSERT_GE(lidState(a)[2], 1.0) << "no blowout before the save";
+    ASSERT_EQ(a.saveCheckpoint(path.string()), "");
+    ASSERT_EQ(b.loadCheckpoint(path.string()), "");
+    for (;;) {
+        double ea = 0.0, eb = 0.0;
+        ASSERT_EQ(a.step(&ea), SWMM_OK);
+        ASSERT_EQ(b.step(&eb), SWMM_OK);
+        ASSERT_EQ(ea, eb);
+        if (ea <= 0.0)
+            break;
+    }
+    for (auto* e : {&a, &b}) {
+        e->end();
+        e->close();
+    }
+    const auto sa = lidSeries(kOutDir / "mesh_a.h5"), sb = lidSeries(kOutDir / "mesh_b.h5");
+    ASSERT_GT(sa.size(), 2u);
+    EXPECT_EQ(sa, sb);
+    EXPECT_NE(std::find(sa.begin(), sa.end(), std::vector<int>{2}), sa.end());
 }

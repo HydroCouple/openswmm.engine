@@ -807,6 +807,9 @@ public:
      * @param[in] ctx Node data supplying SurDepth.
      */
     std::string sealedLidProfile(const SimulationContext& ctx) const;
+    /// Names of the sealed-lid nodes, parallel to SimulationContext::coupled_lid_nodes (set by
+    /// initialize).
+    const std::vector<std::string>& lidNodeNames() const noexcept { return lid_node_names_; }
     /**
      * @brief Coupled-outfall delivery and tailwater records (report).
      *
@@ -1777,6 +1780,7 @@ private:
     /// `[2D_AQUIFER]` row resolves.
     SubsurfaceConfig aquifer_cfg_;
     std::vector<std::string> aquifer_node_names_;
+    std::vector<std::string> lid_node_names_;     ///< parallel to ctx.coupled_lid_nodes
     std::vector<std::string> aquifer_link_names_; ///< G-X4
     SubsurfaceSolver subsurface_;
     /// G-X3: the (conduit, cell, length share) table `LINK_SEEPAGE AUTO`

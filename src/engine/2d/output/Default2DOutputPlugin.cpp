@@ -1019,6 +1019,15 @@ int Default2DOutputPlugin::update(const SimulationSnapshot& snap) {
         snap.surface_edge_flux.size() == static_cast<std::size_t>(n_faces_ * edge_stride_))
         extendAndWrite3D(ds_edge_flux_, snap.surface_edge_flux.data(), n_faces_, edge_stride_);
 
+    // Sealed lids of the coupled nodes: written whenever a coupled node has a
+    // sealed lid (SurDepth > 0), whatever REPORT_2D_VARIABLES selects.
+    if (!snap.coupling_lid_state.empty()) {
+        createLidDataset(snap);
+        if (ds_coupling_lid_state_ != H5I_INVALID_HID &&
+            snap.coupling_lid_state.size() == static_cast<std::size_t>(n_lid_nodes_))
+            extendAndWrite2D(ds_coupling_lid_state_, snap.coupling_lid_state.data(), n_lid_nodes_);
+    }
+
     // Overland transport S1: species concentration [nTime, nSpecies, nFace].
     // Created LAZILY on the first step that carries species, and only then:
     // a model with no 2D transport gets no variable, which is the correct
@@ -1606,6 +1615,34 @@ void Default2DOutputPlugin::createThermalDatasets(const SimulationSnapshot& snap
  * partial file/handle/count mutation; no rollback and not all setup statuses are promoted to
  * writer error. Does not change simulation state.
  */
+/**
+ * @brief Create the [nTime, nLid] sealed-lid state series once, sized by the snapshot's lid nodes.
+ * @param[in] snap Snapshot carrying at least one lid state and, optionally, the node names.
+ * @note Caller holds the result HDF5 mutex; a second call is a no-op.
+ */
+void Default2DOutputPlugin::createLidDataset(const SimulationSnapshot& snap) {
+    if (ds_coupling_lid_state_ != H5I_INVALID_HID)
+        return;
+    n_lid_nodes_ = static_cast<hsize_t>(snap.coupling_lid_state.size());
+    hsize_t zero[2] = {0, n_lid_nodes_}, chunk[2] = {64, n_lid_nodes_};
+    ds_coupling_lid_state_ =
+        createUnlimitedDataset("coupling_node_lid_state", 2, zero, chunk, H5T_NATIVE_INT8);
+    writeStringAttr(ds_coupling_lid_state_, "long_name",
+                    "sealed-lid state of the 2D-coupled nodes with SurDepth > 0");
+    writeStringAttr(ds_coupling_lid_state_, "codes", "1 sealed, 2 blown out, 3 closing");
+    writeStringAttr(ds_coupling_lid_state_, "layout", "[time, node]; node order = node_names");
+    if (snap.coupling_lid_node_names) {
+        std::string names;
+        for (hsize_t k = 0; k < n_lid_nodes_ && k < snap.coupling_lid_node_names->size(); ++k) {
+            if (k)
+                names += ",";
+            names += (*snap.coupling_lid_node_names)[static_cast<std::size_t>(k)];
+        }
+        if (!names.empty())
+            writeStringAttr(ds_coupling_lid_state_, "node_names", names.c_str());
+    }
+}
+
 void Default2DOutputPlugin::createSnowDatasets(const SimulationSnapshot& snap) {
     if (!want(report2d::RAINFALL) || snap.surface_snow[0].empty() || ds_snow_[0] >= 0)
         return;
@@ -2234,7 +2271,8 @@ std::vector<hid_t*> Default2DOutputPlugin::checkpointDatasets() {
                             &ds_face_peak_vx_,
                             &ds_face_peak_vy_,
                             &ds_face_time_max_depth_,
-                            &ds_face_time_max_velocity_};
+                            &ds_face_time_max_velocity_,
+                            &ds_coupling_lid_state_};
     for (auto& id : ds_gw_face_)
         ids.push_back(&id);
     for (auto& id : ds_snow_)
@@ -2282,6 +2320,7 @@ void Default2DOutputPlugin::closeDatasets() noexcept {
     closeDS(ds_gw_species_ledger_);
     closeDS(ds_gw_ledger_);
     closeDS(ds_gw_bed_exchange_);
+    closeDS(ds_coupling_lid_state_);
     closeDS(ds_gw_theta_);
     closeDS(ds_gw_layer_mass_);
     closeDS(ds_gw_layer_conc_);

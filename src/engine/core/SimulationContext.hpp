@@ -1272,6 +1272,23 @@ struct SimulationContext {
     }
 
     /**
+     * @brief Public lid code of node i, as the C API, the report and the 2D results file give it.
+     * @return 0 no sealed lid, 1 sealed, 2 blown out, 3 closing (capped, pond draining).
+     */
+    int lidStateCode(int i) const noexcept {
+        if (!std::binary_search(coupled_lid_nodes.begin(), coupled_lid_nodes.end(), i))
+            return 0;
+        switch (coupled_lid_sealed[static_cast<std::size_t>(i)]) {
+        case kLidSealed:
+            return 1;
+        case kLidClosing:
+            return 3;
+        default:
+            return 2;
+        }
+    }
+
+    /**
      * @brief Remaining seconds of the current 1D↔2D coupling delivery window.
      * @details Set by SurfaceRouter2D::fireAdvanceWindow to the length of the
      *          2D advance window whose junction-exchange volumes it just moved

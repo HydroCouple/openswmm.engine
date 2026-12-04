@@ -2702,6 +2702,45 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
         }
     }
 
+    // Coupled Node Blowout Summary: each 2D-coupled node with a sealed lid
+    // (SurDepth > 0): how often the lid blew out, when it first did, how long
+    // it stayed blown out and its state at the end of the run.
+    if (!ctx.coupled_lid_nodes.empty()) {
+        static const char* const kLidStates[] = {"-", "SEALED", "BLOWN OUT", "CLOSING"};
+        WRITE(f, "****************************");
+        WRITE(f, "Coupled Node Blowout Summary");
+        WRITE(f, "****************************");
+        std::fprintf(f, "\n");
+        std::fprintf(
+            f,
+            "\n  ------------------------------------------------------------------------------");
+        std::fprintf(f, "\n  %-20s %10s %10s %14s %10s   %s", "", "Surcharge", "", "First Blowout",
+                     "Hours", "State");
+        std::fprintf(f, "\n  %-20s %10s %10s %14s %10s   %s", "Node", "Depth", "Blowouts",
+                     "days hr:min", "Blown", "at End");
+        std::fprintf(f, "\n  %-20s %10s", "", len_word);
+        std::fprintf(
+            f,
+            "\n  ------------------------------------------------------------------------------");
+        for (const int n : ctx.coupled_lid_nodes) {
+            const auto i = static_cast<std::size_t>(n);
+            std::fprintf(f, "\n  %-20s %10.2f %10d", ctx.node_names.name_of(n).c_str(),
+                         ctx.nodes.sur_depth[i] * len_ucf, ctx.coupled_blowout_count[i]);
+            if (ctx.coupled_first_blowout[i] > 0.0) {
+                int days, hrs, mins;
+                elapsedToParts(ctx.coupled_first_blowout[i], ctx.options.report_start, days, hrs,
+                               mins);
+                std::fprintf(f, "    %4d  %02d:%02d", days, hrs, mins);
+            } else {
+                std::fprintf(f, " %14s", "-");
+            }
+            std::fprintf(f, " %10.2f   %s", ctx.coupled_time_blown[i] / 3600.0,
+                         kLidStates[ctx.lidStateCode(n)]);
+        }
+        WRITE(f, "");
+        WRITE(f, "");
+    }
+
 #endif
 
     // =====================================================================

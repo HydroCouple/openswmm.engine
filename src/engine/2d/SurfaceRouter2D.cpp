@@ -1140,6 +1140,9 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     auto& lid_nodes = ctx.coupled_lid_nodes;
     std::sort(lid_nodes.begin(), lid_nodes.end());
     state_.node_lid_sealed = lid_nodes.empty() ? nullptr : &ctx.coupled_lid_sealed;
+    lid_node_names_.clear();
+    for (const int n : lid_nodes)
+        lid_node_names_.push_back(ctx.node_names.name_of(n));
     if (!lid_nodes.empty()) {
         std::string names;
         for (std::size_t k = 0; k < lid_nodes.size() && k < 5; ++k)

@@ -1182,6 +1182,18 @@ if(OPENSWMM_BUILD_2D)
     add_gtest_unit(test_engine_2d_sealed_lid_blowout test_2d_sealed_lid_blowout.cpp)
     target_compile_definitions(test_engine_2d_sealed_lid_blowout PRIVATE
         OPENSWMM_SEALED_LID_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+    # Reads the coupling_node_lid_state series back from the 2D results file.
+    if(TARGET hdf5::hdf5-shared)
+        target_link_libraries(test_engine_2d_sealed_lid_blowout PRIVATE hdf5::hdf5-shared)
+    elseif(TARGET hdf5::hdf5-static)
+        target_link_libraries(test_engine_2d_sealed_lid_blowout PRIVATE hdf5::hdf5-static)
+    else()
+        if(NOT HDF5_FOUND)
+            find_package(HDF5 REQUIRED COMPONENTS C)
+        endif()
+        target_link_libraries(test_engine_2d_sealed_lid_blowout PRIVATE ${HDF5_C_LIBRARIES})
+        target_include_directories(test_engine_2d_sealed_lid_blowout PRIVATE ${HDF5_INCLUDE_DIRS})
+    endif()
     # Track I — per-cell 2D infiltration (plan §5.5, D-I1…D-I6). Unit gates
     # over Infil2D itself: the SI⇄ft/project-unit adapter (anchored on
     # hand-computed SI values, not on a re-derivation of the adapter), the

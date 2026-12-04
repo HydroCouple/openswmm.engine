@@ -2109,6 +2109,7 @@ tailwater relaxation is in seconds.
 | `H_EPS` | Positive regularization head of the law's root, project length units; default 0.02 m. Scale it with the structure on a laboratory rig |
 | `COI`, `COO` | Positive overrides for surface-to-sewer and sewer-to-surface orifice coefficients |
 | `SPREAD` | Outfalls only: nonnegative discharge radius, default 0. Expands receivers to connected cells within the radius that are wet or below/equal to the highest original receiving bed; discharge is area weighted. Withdrawal uses original donor reservations |
+| `BLOWOUT_DURATION` | Nonnegative time a blown-out sealed lid stays open, seconds or `HH:MM[:SS]`; default `[2D_OPTIONS] COUPLING_BLOWOUT_DURATION` (24:00:00). 0 never caps the lid again. Applies only to a node with SurDepth > 0 (see *Sealed lids and blowouts* below); not to outfalls |
 | `TAILWATER_RELAX` | Outfalls only: nonnegative relaxation time, default 0. Cached head updates by \f$h_{tw}\leftarrow h_{tw}+\min(1,\Delta t/\tau)(h_{2D}-h_{tw})\f$ for positive τ; zero applies the current surface head immediately. First initialization uses the surface head |
 
 For `WEIR_ORIFICE`, coefficient resolution uses the following values before
@@ -2169,6 +2170,35 @@ Verify opening dimensions and rim/terrain datum, inspect map overrides, compare
 routing timesteps and check continuity and exchange hydrographs. Head-sampling
 stencils and delivery cells are numerical supports; they do not automatically
 represent a spatial average over the physical opening footprint.
+
+#### Sealed lids and blowouts {#hydraulics_ref_sealed_lids}
+
+A 2D-coupled `MANHOLE`, `GRATE`, `CURB` or `OPEN` node with a surcharge depth
+(`SurDepth` > 0 in `[JUNCTIONS]` or `[STORAGE]`) starts with a **sealed lid**.
+While sealed it neither ponds on its mesh footprint nor exchanges water with
+the mesh in either direction: it surcharges like a sealed junction up to
+rim + SurDepth. When its depth reaches full depth + SurDepth the lid **blows
+out**: the head drops to the rim, and from that routing step on the node ponds
+on its footprint and exchanges at the rim under its exchange law, as an
+uncapped node does. The lid stays blown out for the node's `BLOWOUT_DURATION`
+(else `COUPLING_BLOWOUT_DURATION`, 24 h by default; 0 never caps it again).
+At the end of that time the lid **closes**: exchange stops at once, and the
+lid seals again once the exchange already queued for the node has arrived and
+its head is back at or below the rim. Water ponded above the rim at that
+moment drains down the node; it is not moved onto the mesh. A closing lid
+whose head reaches rim + SurDepth blows out again, and each blowout is
+counted. A node with SurDepth = 0 takes none of these paths and runs exactly
+as before.
+
+Initialization lists the sealed-lid nodes in a NOTE. During a run,
+`swmm_node_get_2d_lid_state()` and `swmm_node_get_2d_lid_states_bulk()` give
+each node's state (0 no sealed lid, 1 sealed, 2 blown out, 3 closing), the
+time it has been blown out and the time left before it closes. The status
+report and the 2D results file record the lids (§9.9). Router checkpoints
+carry the lid states, timers and statistics, and refuse a checkpoint written
+under other lid nodes, SurDepths or blowout durations; live and material-pair
+checkpoints refuse a model with sealed lids. Split execution advances the lids
+on the network side and hands their states to the surface each phase.
 
 #### Laboratory comparison and qualification
 
@@ -2688,6 +2718,16 @@ on the mesh — are the subject of @ref quality_ref_ch10_mesh_quality
 "Quality Chapter 10"; the groundwater datasets and the aquifer block of
 the status report are described in @ref hydrology_ref_ch9_mesh_groundwater
 "Hydrology Chapter 9".
+
+**Sealed lids.** When a 2D-coupled node has a sealed lid
+(§9.7.1, *Sealed lids and blowouts*), the status report adds a **Coupled Node
+Blowout Summary**: per node its SurDepth, the number of blowouts, the elapsed
+time of the first, the hours spent blown out and the lid state at the end of
+the run. The results file then carries `coupling_node_lid_state`, an int8
+`[time, node]` series of the state codes (1 sealed, 2 blown out, 3 closing)
+whose `node_names` attribute lists the lid nodes in column order. It is
+written whatever `REPORT_2D_VARIABLES` selects and is absent from a model
+without sealed lids.
 
 <!-- source: src/engine/2d/data/Report2DVars.hpp:28-36,63-88; src/engine/2d/data/SolverOptions2D.hpp:167-206,255-270; src/engine/2d/input/SectionHandlers2D.cpp:164-170,273-310; src/engine/2d/output/Default2DOutputPlugin.cpp:58-65,229-256; src/engine/2d/SurfaceRouter2D.cpp:48-52; docs/manuals/reference/hydraulics/sections/Chapter9-TwoDimensional.md:1220-1278 (retained text) -->
 

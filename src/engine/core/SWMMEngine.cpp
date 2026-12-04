@@ -8957,6 +8957,14 @@ void SWMMEngine::fillSurfaceSnapshot(SimulationSnapshot& snap) const noexcept {
                     frost::temperatureOf(*slab, st.frost_enthalpy[i]);
             }
     }
+    // Sealed lids of the coupled nodes (SurDepth > 0), in ascending node order.
+    snap.coupling_lid_state.clear();
+    snap.coupling_lid_node_names = nullptr;
+    if (!ctx_.coupled_lid_nodes.empty()) {
+        for (const int n : ctx_.coupled_lid_nodes)
+            snap.coupling_lid_state.push_back(ctx_.lidStateCode(n));
+        snap.coupling_lid_node_names = &surface_router_.lidNodeNames();
+    }
     // Overland transport S1: species concentration per cell, derived from the
     // mass store behind the hydraulics' own dry threshold. Species-major, one
     // block per species, so the plugin can write a [time, species, face]

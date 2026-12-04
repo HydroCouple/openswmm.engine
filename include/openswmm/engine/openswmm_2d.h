@@ -2877,6 +2877,48 @@ SWMM_ENGINE_API int swmm_node_get_2d_coupling_param(SWMM_Engine engine, int node
 SWMM_ENGINE_API int swmm_node_set_2d_coupling_param(SWMM_Engine engine, int node_idx,
                                                     const char* key, const char* value);
 
+/**
+ * @brief Sealed-lid state of a node during a run.
+ *  A 2D-coupled MANHOLE, GRATE, CURB or OPEN node with SurDepth > 0 starts with a
+ *  sealed lid: no ponding and no exchange with the mesh. When its head reaches
+ *  rim + SurDepth the lid blows out and the node ponds and exchanges at the rim for
+ *  its BLOWOUT_DURATION; then the lid closes and seals again.
+ *  @ingroup engine_2d
+ *
+ * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
+ * Serialize calls with stepping and other engine edits.
+ * @param[in] node_idx Zero-based existing node index.
+ * @param[out] state Required: 0 no sealed lid, 1 sealed, 2 blown out, 3 closing (capped at
+ * the end of its blowout; it seals once the exchange already queued for the node has arrived
+ * and its head is back at or below the rim).
+ * @param[out] time_blown Optional: seconds the lid has been blown out so far in the run.
+ * @param[out] remaining Optional: seconds until a blown-out lid closes, -1 when it is never
+ * capped again (BLOWOUT_DURATION 0), 0 in any other state.
+ * @note Requires an active surface router. A parsed mesh before initialization
+ * returns SWMM_ERR_LIFECYCLE; other inactive/no-mesh cases return SWMM_ERR_BADPARAM.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for a null engine;
+ * SWMM_ERR_BADINDEX for an invalid node index; SWMM_ERR_BADPARAM for a null state.
+ */
+SWMM_ENGINE_API int swmm_node_get_2d_lid_state(SWMM_Engine engine, int node_idx, int* state,
+                                               double* time_blown, double* remaining);
+
+/**
+ * @brief Lid state codes of all nodes in one call (see swmm_node_get_2d_lid_state()).
+ *  @ingroup engine_2d
+ *
+ * @param[in] engine Borrowed live engine handle; all caller storage remains caller-owned.
+ * Serialize calls with stepping and other engine edits.
+ * @param[out] buf Required caller-owned array of count ints receiving 0 no sealed lid,
+ * 1 sealed, 2 blown out or 3 closing per node.
+ * @param[in] count Positive capacity; writes min(count, node count) codes and leaves any
+ * remaining entries unchanged.
+ * @note Requires an active surface router. A parsed mesh before initialization
+ * returns SWMM_ERR_LIFECYCLE; other inactive/no-mesh cases return SWMM_ERR_BADPARAM.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for a null engine; SWMM_ERR_BADPARAM for a
+ * null buffer or a nonpositive count.
+ */
+SWMM_ENGINE_API int swmm_node_get_2d_lid_states_bulk(SWMM_Engine engine, int* buf, int count);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
