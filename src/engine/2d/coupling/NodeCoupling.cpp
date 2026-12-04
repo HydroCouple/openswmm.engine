@@ -280,6 +280,8 @@ double computeNodeCouplingQ(const CouplingPoint& cp, const MeshData& mesh,
                             double h1d_offset_m) noexcept {
     const auto ni = static_cast<std::size_t>(cp.node_idx);
     const int ci = cp.cell_idx;
+    if (state.node_lid_sealed && (*state.node_lid_sealed)[ni])
+        return 0.0; // a sealed lid passes nothing either way
 
     // Provisional-state helpers (per-step decoupled path only; nullptr on the
     // live-RHS path, where CVODE's own state is already current). When given,
@@ -398,6 +400,8 @@ double computeNodeCouplingDQdh1d(const CouplingPoint& cp, const MeshData& mesh,
     // dropped so the sign guarantee — a pure damping term on the 1D node
     // continuity denominator — can never be violated.
     const auto ni = static_cast<std::size_t>(cp.node_idx);
+    if (state.node_lid_sealed && (*state.node_lid_sealed)[ni])
+        return 0.0;
     const double h_2d = couplingHead2D(cp, mesh, state, opts);
     const double h_1d = nodes.head[ni] * opts.len_1d_to_2d;
 

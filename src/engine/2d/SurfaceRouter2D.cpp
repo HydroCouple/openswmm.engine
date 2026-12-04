@@ -51,6 +51,7 @@
 #include <stdexcept>
 #include <cmath>
 #include <algorithm>
+#include <limits>
 #include <numeric>
 #include <unordered_map>
 #include <unordered_set>
@@ -827,6 +828,16 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // flood spreads onto the broader mesh (cells beyond the stencil), which
     // stays single-counted.
     ctx.coupled_node.assign(static_cast<std::size_t>(ctx.n_nodes()), std::uint8_t{0});
+    {
+        const auto n = static_cast<std::size_t>(ctx.n_nodes());
+        ctx.coupled_lid_sealed.assign(n, SimulationContext::kLidOpen);
+        ctx.coupled_blowout_remaining.assign(n, -1.0);
+        ctx.coupled_blowout_count.assign(n, 0);
+        ctx.coupled_time_blown.assign(n, 0.0);
+        ctx.coupled_first_blowout.assign(n, 0.0);
+        ctx.coupled_blowout_duration.assign(n, 0.0);
+        ctx.coupled_lid_nodes.clear();
+    }
 
     // 2D cell areas are SI m²; 1D ponded_area is 1D-internal ft² (the engine
     // works in feet for every project). No dedicated area factor exists, so
@@ -877,11 +888,19 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         // `else` below just adds for subsequent coupling points).
         if (!ctx.coupled_node[ni]) {
             const auto& nname = ctx.node_names.name_of(cp.node_idx);
+            // A surcharge depth seals the lid: no ponding and no exchange until the head
+            // reaches rim + SurDepth (updateSealedLids).
             if (ctx.nodes.sur_depth[ni] > 0.0) {
-                ctx.warnings.push_back("WARNING: 2D-coupled node '" + nname +
-                                       "' has sur_depth > 0 — ignored while the node is "
-                                       "2D-coupled: ponding and the exchange gate start at the "
-                                       "rim (invert + full_depth).");
+                ctx.coupled_lid_sealed[ni] = SimulationContext::kLidSealed;
+                ctx.coupled_lid_nodes.push_back(cp.node_idx);
+                double duration = options_.coupling_blowout_duration;
+                if (const int row = ctx.node_coupling_2d.row_of(cp.node_idx); row >= 0) {
+                    const double v = ctx.node_coupling_2d.params[static_cast<std::size_t>(
+                        row)][static_cast<std::size_t>(NodeCoupling2DKey::BLOWOUT_DURATION)];
+                    if (!std::isnan(v))
+                        duration = v;
+                }
+                ctx.coupled_blowout_duration[ni] = duration;
             }
             if (ctx.nodes.ponded_area[ni] > 0.0) {
                 ctx.warnings.push_back("WARNING: 2D-coupled node '" + nname +
@@ -1117,6 +1136,23 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
                 state_.node_spill_volume = &node_spill_volume_;
             }
         }
+    }
+    auto& lid_nodes = ctx.coupled_lid_nodes;
+    std::sort(lid_nodes.begin(), lid_nodes.end());
+    state_.node_lid_sealed = lid_nodes.empty() ? nullptr : &ctx.coupled_lid_sealed;
+    if (!lid_nodes.empty()) {
+        std::string names;
+        for (std::size_t k = 0; k < lid_nodes.size() && k < 5; ++k)
+            names += (k ? ", " : "") + ctx.node_names.name_of(lid_nodes[k]);
+        if (lid_nodes.size() > 5)
+            names += ", ...";
+        ctx.warnings.push_back(
+            "NOTE: " + std::to_string(lid_nodes.size()) +
+            " 2D-coupled node(s) have SurDepth > 0 and start with a sealed lid (" + names +
+            "): no ponding or exchange with the mesh until the head reaches rim + SurDepth; "
+            "then the lid blows out and the node ponds and exchanges at the rim for its "
+            "BLOWOUT_DURATION (COUPLING_BLOWOUT_DURATION by default), after which it is "
+            "capped again.");
     }
 
     // C3b: vertical-datum-consistency guard for 1D↔2D coupling.
@@ -1369,9 +1405,11 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         // The condition initializeMeshHeat() enables surface heat exchange on.
         const bool surface_heat_requested =
             options_.coupled_heat && ctx.options.heat_transport && state_.transport.temp_row >= 0;
-        const std::uint64_t required = requiredSurfaceCapabilities(
-            options_, mesh_.n_quads() != 0, state_.transport.active(), groundwater_requested,
-            porous_heat_requested, surface_heat_requested);
+        const std::uint64_t required =
+            requiredSurfaceCapabilities(options_, mesh_.n_quads() != 0, state_.transport.active(),
+                                        groundwater_requested, porous_heat_requested,
+                                        surface_heat_requested) |
+            (ctx.coupled_lid_nodes.empty() ? 0 : OPENSWMM_GPU_CAP_SEALED_LIDS);
         std::vector<std::string> plugin_notes;
         solver_ = makeSurfaceSolver(options_, &backend_name_, mesh_.n_triangles(), required,
                                     &plugin_notes);
@@ -2278,7 +2316,8 @@ void SurfaceRouter2D::step(SimulationContext& ctx, double dt, double t) {
     if (!active_)
         return;
 
-    // Pre-routing: update outfall boundaries from 2D state
+    // Pre-routing: sealed lids, then outfall boundaries from 2D state
+    updateSealedLids(ctx, dt);
     updateOutfallsPreRouting(ctx, dt);
 
     // Note: 1D routing happens between pre and post hooks in SWMMEngine
@@ -2317,6 +2356,66 @@ void SurfaceRouter2D::updateOutfallsPreRouting(SimulationContext& ctx, double dt
     // Pre-routing too (before the hydraulic state rolls): the routing step
     // about to run starts from the relaxed pond.
     updateTrackingPonds(ctx, dt);
+}
+
+// Sealed lids (a coupled node with SurDepth > 0). Sealed, the node is a sealed junction: it
+// surcharges up to rim + SurDepth without ponding or exchanging with the mesh. Once its head
+// reaches that level the lid blows out: the pressure head is released to the rim (a sealed
+// node holds no water above its rim, so the rim is the depth its volume stands for once it
+// may pond), and from this step on the node ponds on its footprint and exchanges at the rim.
+// The lid stays open for the node's blowout duration (0 = for good), counted in the routing
+// steps it spends open, and is capped exactly when that runs out.
+//
+// Capping happens in two steps because the exchange reaches the 1D one advance late: each 2D
+// advance queues the volume it exchanged (NodeData::coupling_queue / coupling_volume) and the
+// following routing steps deliver it. At expiry the lid closes (kLidClosing): no further
+// exchange, but the node keeps ponding, so the water already queued for it, and any pond above
+// its rim, stays on its footprint and drains down the node. Once nothing is queued and the
+// head is back at or below the rim the lid is sealed again and the node stops ponding. A head
+// that reaches rim + SurDepth first blows the closing lid again (a new blowout; the node was
+// ponding, so its depth stands for real water and is kept). Reads only the context, so a split
+// network process, whose router holds no mesh, advances the lids the same way.
+bool SurfaceRouter2D::updateSealedLids(SimulationContext& ctx, double dt) {
+    if (ctx.coupled_lid_nodes.empty() || !(dt > 0.0))
+        return false;
+    bool changed = false;
+    auto& nodes = ctx.nodes;
+    for (const int n : ctx.coupled_lid_nodes) {
+        const auto i = static_cast<std::size_t>(n);
+        std::uint8_t& lid = ctx.coupled_lid_sealed[i];
+        double& remaining = ctx.coupled_blowout_remaining[i];
+        if (lid != SimulationContext::kLidOpen) {
+            if (nodes.depth[i] < nodes.full_depth[i] + nodes.sur_depth[i] - 1e-8) {
+                if (lid == SimulationContext::kLidClosing &&
+                    nodes.depth[i] <= nodes.full_depth[i] && nodes.coupling_queue[i] == 0.0 &&
+                    nodes.coupling_volume[i] == 0.0) {
+                    lid = SimulationContext::kLidSealed;
+                    changed = true;
+                }
+                continue;
+            }
+            if (lid == SimulationContext::kLidSealed) {
+                nodes.depth[i] = nodes.full_depth[i];
+                nodes.head[i] = nodes.invert_elev[i] + nodes.full_depth[i];
+                changed = true;
+            }
+            lid = SimulationContext::kLidOpen;
+            remaining = ctx.coupled_blowout_duration[i] > 0.0
+                            ? ctx.coupled_blowout_duration[i]
+                            : std::numeric_limits<double>::infinity();
+            ++ctx.coupled_blowout_count[i];
+            if (ctx.coupled_first_blowout[i] == 0.0)
+                ctx.coupled_first_blowout[i] = ctx.current_date;
+        } else if (!(remaining > 0.0)) {
+            lid = SimulationContext::kLidClosing;
+            remaining = -1.0;
+            continue;
+        }
+        ctx.coupled_time_blown[i] += dt;
+        if (std::isfinite(remaining))
+            remaining = std::max(0.0, remaining - dt);
+    }
+    return changed;
 }
 
 // COUPLING_POND_MODE TRACKING: each coupled pond area relaxes toward the
@@ -2383,6 +2482,10 @@ void SurfaceRouter2D::publishSpillVolumes(const SimulationContext& ctx) {
         return;
     for (const auto& cp : node_coupling_points_) {
         const auto i = static_cast<std::size_t>(cp.node_idx);
+        if (i < ctx.coupled_lid_sealed.size() && ctx.coupled_lid_sealed[i]) {
+            node_spill_volume_[i] = 0.0; // a sealed or closing lid passes nothing
+            continue;
+        }
         const double x = ctx.nodes.depth[i] - ctx.nodes.full_depth[i];
         const bool storage =
             ctx.nodes.type[i] == NodeType::STORAGE || ctx.nodes.storage_area[i] > 0.0;

@@ -23,6 +23,18 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change for 2D-coupled MANHOLE, GRATE, CURB and OPEN nodes with `SurDepth > 0`: the lid is sealed until it
+  blows out.** `SurDepth` used to be ignored on a coupled node (with a warning); the node now starts with a sealed lid:
+  it neither ponds nor exchanges with the mesh and surcharges like a sealed junction. When its head reaches rim +
+  `SurDepth` the lid blows out: the head drops to the rim and the node ponds on its footprint and exchanges at the rim
+  for the node's `[2D_NODE_COUPLING]` `BLOWOUT_DURATION` (default `[2D_OPTIONS] COUPLING_BLOWOUT_DURATION`, 24 h;
+  `0` keeps the lid open). At expiry the lid closes (no further exchange) and is sealed again once the water already
+  queued for the node has arrived and its head is back at the rim; a head that reaches rim + `SurDepth` again blows it
+  again. Nodes with `SurDepth = 0` are unchanged. The CPU and Kokkos marchers model sealed lids; the Metal window
+  offloads such models to Kokkos, WebGPU runs them on the CPU marcher, and in split execution the network process
+  advances the lids and sends their states with every phase. Router checkpoints carry the lid state (version bit 32);
+  live and material-pair checkpoints refuse sealed-lid models.
+
 - **Results change for `FLOW_ROUTING FV` models with `FV_ORDER 2`: a cell without a three-cell stencil is first order.**
   Ordinary junctions end a cell chain, so a conduit's end cells have no neighbor on one side; such a cell, like a cell
   beside a dry one, had its slopes zeroed but stayed on the second-order face path with the centered bed source, a scheme

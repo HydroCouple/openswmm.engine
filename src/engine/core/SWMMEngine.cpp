@@ -5717,6 +5717,10 @@ void SWMMEngine::stepRouting(double dt_routing) {
     // B2c. Pre-routing: update outfall boundary heads from 2D surface state.
     //      Must happen after setOutfallDepths() (called inside router_.step)
     //      but the 2D pre-routing hook modifies outfall heads from 2D state.
+    //      Sealed lids first: a blowout releases the node's pressure head to its rim
+    //      before the step, and FV takes the changed ponding flags from its mesh.
+    if (surface_router_.updateSealedLids(ctx_, dt_routing))
+        router_.refreshFvNodePonding(ctx_);
     surface_router_.updateOutfallsPreRouting(ctx_, dt_routing);
     if (split_ && split_->role == SWMM_SPLIT_NETWORK && !split_->mapped_outfalls.empty())
         splitExchange(SWMM_SPLIT_OUTFALL_PREPARE, dt_routing);
@@ -13369,8 +13373,7 @@ double SWMMEngine::reportedNodeVolume(int i, double depth, double volume) const 
     // is at or below full, which is exactly the ponded/not-ponded distinction.
     // A 2D-coupled node ponds whatever ALLOW_PONDING says (DynamicWave's
     // is_coupled exception), so its pond is reported the same way.
-    const bool can_pond =
-        ctx_.options.allow_ponding || (ui < ctx_.coupled_node.size() && ctx_.coupled_node[ui] != 0);
+    const bool can_pond = ctx_.nodeMayPond(ui);
     if (can_pond && ctx_.nodes.ponded_area[ui] > 0.0 && depth > fd)
         return volume;
 

@@ -548,6 +548,8 @@ std::string metalWindowScope(const SolverOptions2D& opts, std::uint64_t required
         features |= mw::feature_momentum_physics;
     if (opts.advection)
         features |= mw::feature_advection;
+    if (required & OPENSWMM_GPU_CAP_SEALED_LIDS)
+        features |= mw::feature_sealed_lids;
     return mw::windowOutOfScope(momentum, order, tiers, features);
 }
 

@@ -1314,7 +1314,8 @@ Router::prepareCheckpointBytes(const SimulationContext& c, std::string bytes,
     return s;
 }
 void Router::validateSessionStorage(const std::shared_ptr<RestartState>& s,
-                                    const SimulationContext& c, double expected, bool routed) {
+                                    const SimulationContext& c, double expected, bool routed,
+                                    const std::vector<std::uint8_t>* lid_state) {
     // Same reported mobile + retained storage convention as SWMMEngine.
     double volume = 0;
     for (std::size_t n = 0; n < s->nodes.depth.size(); ++n) {
@@ -1329,8 +1330,10 @@ void Router::validateSessionStorage(const std::shared_ptr<RestartState>& s,
         } else if (nodes.storage_area[n] > 0.0) {
             volume += nodes.volume[n];
         } else if (nodes.full_depth[n] > 0) {
-            const bool can_pond =
-                c.options.allow_ponding || (n < c.coupled_node.size() && c.coupled_node[n] != 0);
+            bool can_pond = c.nodeMayPond(n);
+            if (lid_state && n < lid_state->size() && n < c.coupled_node.size() &&
+                c.coupled_node[n])
+                can_pond = (*lid_state)[n] != SimulationContext::kLidSealed;
             volume += (can_pond && nodes.ponded_area[n] > 0 && nodes.depth[n] > nodes.full_depth[n])
                           ? nodes.volume[n]
                           : nodes.rpt_full_volume[n] * (nodes.depth[n] / nodes.full_depth[n]);

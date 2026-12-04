@@ -579,6 +579,9 @@ O OUTFALL SPREAD=2 TAILWATER_RELAX=.8
         model = directory / "model.inp";
         writeModel(false);
     }
+    /// J's SurDepth. 0 keeps J's lid open (it exchanges at the rim); above 0 the lid is sealed
+    /// until J's head reaches rim + SurDepth.
+    double junction_sur_depth = 0;
     void writeModel(bool spill, double sync = .7, bool variable = false, bool dry = false) {
         std::ofstream out(model);
         out << R"([OPTIONS]
@@ -600,7 +603,8 @@ MINIMUM_STEP .001
 VARIABLE_STEP )"
             << (variable ? ".75" : "0") << R"(
 [JUNCTIONS]
-J 0 1 .1 2 10
+J 0 1 .1 )" << junction_sur_depth
+            << R"( 10
 [OUTFALLS]
 O 0 FIXED )" << (spill ? "1.8" : "0")
             << R"( NO
@@ -1256,6 +1260,12 @@ TEST_F(EngineSplit, SpillingNetwork) {
 }
 TEST_F(EngineSplit, PerStepExchange) {
     parity(false, 0);
+}
+// A sealed lid blows out under the spilling stage alike in both runs: the network advances the
+// lid before each routing step and the surface's exchange gate follows the state it sends.
+TEST_F(EngineSplit, SealedLidBlowsOutAlike) {
+    junction_sur_depth = .5;
+    parity(true);
 }
 TEST_F(EngineSplit, VariableRouting) {
     parity(true, .7, true);

@@ -338,6 +338,21 @@ public:
     void updateOutfallsPreRouting(SimulationContext& ctx, double dt = 0.0);
 
     /**
+     * @brief Advance the sealed lids of the coupled nodes over the routing step about to run.
+     *
+     * @details A sealed node whose head has reached rim + SurDepth blows out: its pressure
+     * head drops to the rim and it ponds and exchanges at the rim from this step on. A blown
+     * lid whose blowout duration has run out closes before this step (no exchange) and is
+     * sealed once the exchange already queued for the node has arrived and its head is back
+     * at or below the rim; a closing lid whose head reaches rim + SurDepth blows again.
+     * - Argument ctx (in,out): Live node state; lid flags, timers and statistics.
+     * - Argument dt (in): Routing step about to run, s; nonpositive steps change nothing.
+     * @return True when a node started or stopped ponding (an FV mesh must refresh its
+     * ponding flags).
+     */
+    bool updateSealedLids(SimulationContext& ctx, double dt);
+
+    /**
      * @brief Post-routing hook: compute coupling exchange and advance 2D solver.
      *
      * Must be called AFTER the 1D routing step.
@@ -778,6 +793,20 @@ public:
      * model under the other: the two schemes keep different histories.
      */
     std::string kernelInfiltrationProfile() const;
+    /**
+     * @brief Router checkpoints of a model with sealed lids (2D-coupled nodes with SurDepth > 0)
+     * carry each lid's state, blowout timer and statistics: a distinct checkpoint version.
+     * @param[in] ctx Context holding the lid nodes.
+     * @return True when a lid node exists. Read-only and allocation-free.
+     */
+    static bool sealedLidCheckpointing(const SimulationContext& ctx) noexcept;
+    /**
+     * @brief The profile string the sealed-lid checkpoint block starts with: each lid node's
+     * index, SurDepth and blowout duration, so a checkpoint written under other lids or
+     * durations is refused.
+     * @param[in] ctx Node data supplying SurDepth.
+     */
+    std::string sealedLidProfile(const SimulationContext& ctx) const;
     /**
      * @brief Coupled-outfall delivery and tailwater records (report).
      *

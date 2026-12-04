@@ -1177,6 +1177,11 @@ if(OPENSWMM_BUILD_2D)
     # rederivation, conductance sign + FD parity.
     add_gtest_unit(test_engine_2d_windowless_coupling
                    test_2d_windowless_coupling.cpp)
+    # Sealed lids (SurDepth on a 2D-coupled node): no ponding or exchange while sealed, the
+    # blowout at rim + SurDepth, the blowout duration, DW and FV routing.
+    add_gtest_unit(test_engine_2d_sealed_lid_blowout test_2d_sealed_lid_blowout.cpp)
+    target_compile_definitions(test_engine_2d_sealed_lid_blowout PRIVATE
+        OPENSWMM_SEALED_LID_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
     # Track I — per-cell 2D infiltration (plan §5.5, D-I1…D-I6). Unit gates
     # over Infil2D itself: the SI⇄ft/project-unit adapter (anchored on
     # hand-computed SI values, not on a re-derivation of the adapter), the

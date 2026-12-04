@@ -634,7 +634,8 @@ TEST(BackendSafety, MetalWindowScopeNamesEveryExclusion) {
     refused(M::full_swe, 1, 1, mw::feature_heat, "2D heat");
     refused(M::full_swe, 1, 1, mw::feature_momentum_physics, "momentum physics");
     refused(M::full_swe, 1, 1, mw::feature_advection, "ADVECTION YES");
-    refused(M::full_swe, 1, 1, 1u << 5, "an unknown model feature");
+    refused(M::full_swe, 1, 1, mw::feature_sealed_lids, "sealed lids (SurDepth on a coupled node)");
+    refused(M::full_swe, 1, 1, 1u << 6, "an unknown model feature");
     EXPECT_EQ(mw::windowOutOfScope(M::local_inertial, 1, 4, mw::feature_species),
               "Metal surface window requires FULL_SWE, first order, one LTS tier and water only; "
               "this model uses MOMENTUM_EQUATION LOCAL_INERTIAL, LTS_TIERS 4, pollutant transport "

@@ -579,9 +579,13 @@ private:
      * @param[in] expected Finite enclosing continuity water inventory in native ft3.
      * @param[in] routed True additionally requires previous-water quality receipt shape for every LID
      *     cell stack.
+     * @param[in] lid_state Staged per-node lid states (SimulationContext::LidState) of the
+     *     checkpoint being restored, which decide whether a coupled node ponds; null reads the
+     *     target's c.coupled_lid_sealed.
      */
     static void validateSessionStorage(const std::shared_ptr<RestartState>& s,
-                                       const SimulationContext& c, double expected, bool routed);
+                                       const SimulationContext& c, double expected, bool routed,
+                                       const std::vector<std::uint8_t>* lid_state = nullptr);
     /**
      * @brief Publish a previously validated replacement component state without throwing.
      *

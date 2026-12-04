@@ -1222,6 +1222,56 @@ struct SimulationContext {
     std::vector<double> coupled_pond_band;
 
     /**
+     * @brief Sealed-lid state of the 2D-coupled nodes with a surcharge depth.
+     * @details Set by SurfaceRouter2D::initialize, n_nodes long whenever the model is
+     *          2D-coupled. A coupled MANHOLE, GRATE, CURB or OPEN node with SurDepth > 0
+     *          starts sealed: it neither ponds nor exchanges with the mesh, and surcharges
+     *          like a sealed junction up to rim + SurDepth. When its head reaches that level
+     *          the lid blows out (SurfaceRouter2D::updateSealedLids): the head drops to the
+     *          rim, the node ponds on its mesh footprint and exchanges at the rim for its
+     *          BLOWOUT_DURATION, then the lid is capped again. coupled_lid_sealed holds a
+     *          LidState; coupled_blowout_remaining is the seconds the blown lid stays open
+     *          (+inf = never capped again; -1 while capped or for a node without a lid).
+     */
+    enum LidState : std::uint8_t {
+        kLidOpen = 0,    ///< no lid, or a blown lid: ponds and exchanges at the rim
+        kLidSealed = 1,  ///< the lid holds: no pond, no exchange, surcharges to rim + SurDepth
+        kLidClosing = 2, ///< capped at expiry: no exchange; ponds until its pond has drained
+    };
+    std::vector<std::uint8_t> coupled_lid_sealed;
+    std::vector<double> coupled_blowout_remaining;
+    /// Per node: lid blowouts so far, seconds spent blown, and the date of the first blowout
+    /// (0 = none).
+    std::vector<int> coupled_blowout_count;
+    std::vector<double> coupled_time_blown;
+    std::vector<double> coupled_first_blowout;
+    /// The coupled nodes with a sealed lid, ascending, and per node the blowout duration in
+    /// seconds (its BLOWOUT_DURATION, else COUPLING_BLOWOUT_DURATION; 0 = never capped again).
+    /// Set by SurfaceRouter2D::initialize; a split network process takes them from the
+    /// surface's geometry frame, since it advances the lids itself.
+    std::vector<int> coupled_lid_nodes;
+    std::vector<double> coupled_blowout_duration;
+
+    /**
+     * @brief Whether node i may pond above its rim.
+     * @details A 2D-coupled node ponds on its mesh footprint whatever ALLOW_PONDING says,
+     *          unless its sealed lid holds (a closing lid still ponds); any other node ponds
+     *          under ALLOW_PONDING. The caller still requires a positive ponded area.
+     */
+    bool nodeMayPond(std::size_t i) const noexcept {
+        if (i < coupled_node.size() && coupled_node[i])
+            return !(i < coupled_lid_sealed.size() && coupled_lid_sealed[i] == kLidSealed);
+        return options.allow_ponding;
+    }
+
+    /// A 2D-coupled node that ponds on its footprint: its lid is open or closing (always, for a
+    /// node without a sealed lid).
+    bool coupledPondOpen(std::size_t i) const noexcept {
+        return i < coupled_node.size() && coupled_node[i] &&
+               !(i < coupled_lid_sealed.size() && coupled_lid_sealed[i] == kLidSealed);
+    }
+
+    /**
      * @brief Remaining seconds of the current 1D↔2D coupling delivery window.
      * @details Set by SurfaceRouter2D::fireAdvanceWindow to the length of the
      *          2D advance window whose junction-exchange volumes it just moved
