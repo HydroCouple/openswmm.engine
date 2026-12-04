@@ -16669,6 +16669,107 @@ void SWMMEngine::refreshRom1dTravelTime() noexcept {
                          << lag_stats.cycle_nodes << ',' << lag_stats.held_nodes << ','
                          << lag_stats.sweeps << ',' << (lag_stats.unconverged ? 1 : 0) << '\n';
 
+    // L-8e diagnostic (env-gated, default off, no effect on T): per-node dump of
+    // the nodes with the largest lag. OPENSWMM_PHASE_NODEDUMP=<path> writes the
+    // top 20 nodes at every refresh; <path>.nodes.csv writes every node with
+    // T > 1000 s at every 10th refresh (for chain tracing).
+    if (const char* dpath = std::getenv("OPENSWMM_PHASE_NODEDUMP"); dpath && *dpath) {
+        static std::ofstream dtop, dall;
+        static int dcount = 0;
+        const std::string hdr = "time_s,rank,node,T,capped,cycle,W_in,qlat,n_at_bound,dom_link,dom_type,"
+                                "dom_up_node,dom_T_up,dom_absQ,dom_lagQ,dom_term,dom_f,dom_w\n";
+        if (!dtop.is_open()) {
+            dtop.open(dpath); dtop << hdr;
+            dall.open(std::string(dpath) + ".nodes.csv"); dall << hdr;
+        }
+        const auto N = static_cast<std::size_t>(n_nodes_full);
+        std::vector<double> W(N, 0.0);
+        std::vector<int> indeg(N, 0), elink(static_cast<std::size_t>(n_edges), -1);
+        // edge -> link map (same order as the edge loop above)
+        {
+            int e = 0;
+            for (int j = 0; j < n_links_full; ++j)
+                if (std::fabs(ctx_.links.flow[static_cast<std::size_t>(j)]) > 0.0) elink[static_cast<std::size_t>(e++)] = j;
+        }
+        for (int e = 0; e < n_edges; ++e) {
+            if (!(absq[static_cast<std::size_t>(e)] > 0.0)) continue;
+            W[static_cast<std::size_t>(edn[static_cast<std::size_t>(e)])] += absq[static_cast<std::size_t>(e)];
+            ++indeg[static_cast<std::size_t>(edn[static_cast<std::size_t>(e)])];
+        }
+        for (std::size_t x = 0; x < N; ++x) W[x] += qpos[x];
+        // Kahn: nodes never finalised are in/below a cycle.
+        std::vector<char> cyc(N, 1);
+        {
+            std::vector<int> rem(indeg), q;
+            std::vector<std::vector<int>> outs(N);
+            for (int e = 0; e < n_edges; ++e)
+                if (absq[static_cast<std::size_t>(e)] > 0.0) outs[static_cast<std::size_t>(eup[static_cast<std::size_t>(e)])].push_back(e);
+            for (std::size_t x = 0; x < N; ++x) if (rem[x] == 0) q.push_back(static_cast<int>(x));
+            for (std::size_t qi = 0; qi < q.size(); ++qi) {
+                const auto x = static_cast<std::size_t>(q[qi]);
+                cyc[x] = 0;
+                for (int e : outs[x]) {
+                    const auto y = static_cast<std::size_t>(edn[static_cast<std::size_t>(e)]);
+                    if (--rem[y] == 0) q.push_back(static_cast<int>(y));
+                }
+            }
+        }
+        const double tel = ctx_.current_time;
+        int n_bound = 0;
+        for (std::size_t x = 0; x < N; ++x) if (tbar_full[x] >= tel && tel > 0.0) ++n_bound;
+        // dominant in-edge per node
+        std::vector<int> dom(N, -1);
+        std::vector<double> domterm(N, -1.0);
+        for (int e = 0; e < n_edges; ++e) {
+            const auto ue = static_cast<std::size_t>(e);
+            if (!(absq[ue] > 0.0)) continue;
+            const auto y = static_cast<std::size_t>(edn[ue]);
+            const double term = absq[ue] * tbar_full[static_cast<std::size_t>(eup[ue])] + lagq[ue];
+            if (term > domterm[y]) { domterm[y] = term; dom[y] = e; }
+        }
+        auto row = [&](std::ofstream& f, int rank, std::size_t x) {
+            f << ctx_.current_time << ',' << rank << ',' << ctx_.node_names.name_of(static_cast<int>(x)) << ','
+              << tbar_full[x] << ',' << ((tbar_full[x] >= tel && tel > 0.0) ? 1 : 0) << ',' << int(cyc[x]) << ','
+              << W[x] << ',' << qpos[x] << ',' << n_bound << ',';
+            const int e = dom[x];
+            if (e < 0) { f << ",,,,,,,,\n"; return; }
+            const auto ue = static_cast<std::size_t>(e);
+            const int j = elink[ue];
+            static const char* tn[] = {"CONDUIT", "PUMP", "ORIFICE", "WEIR", "OUTLET"};
+            double fe = -1.0, we = -1.0;
+            if (ctx_.links.type[static_cast<std::size_t>(j)] == LinkType::CONDUIT) {
+                const auto uj = static_cast<std::size_t>(j);
+                const int a = ctx_.links.node1[uj], b = ctx_.links.node2[uj];
+                const double o1 = ctx_.links.offset1[uj], o2 = ctx_.links.offset2[uj];
+                const double y1 = std::max(ctx_.nodes.depth[static_cast<std::size_t>(a)] - o1, 0.0);
+                const double y2 = std::max(ctx_.nodes.depth[static_cast<std::size_t>(b)] - o2, 0.0);
+                const double z1 = ctx_.nodes.invert_elev[static_cast<std::size_t>(a)] + o1;
+                const double z2 = ctx_.nodes.invert_elev[static_cast<std::size_t>(b)] + o2;
+                const double yf = xsp_cache_[uj].y_full;
+                const double ymax = std::max(y1, y2), ymin = std::min(y1, y2);
+                fe = ymax <= yf ? 1.0 : (ymin >= yf ? 0.0 : (yf - ymin) / (ymax - ymin));
+                we = (z1 != z2) ? std::min(1.0, std::fabs((z1 + y1) - (z2 + y2)) / std::fabs(z1 - z2))
+                                : (((z1 + y1) != (z2 + y2)) ? 1.0 : 0.0);
+            }
+            f << ctx_.link_names.name_of(j) << ',' << tn[static_cast<int>(ctx_.links.type[static_cast<std::size_t>(j)])] << ','
+              << ctx_.node_names.name_of(eup[ue]) << ',' << tbar_full[static_cast<std::size_t>(eup[ue])] << ','
+              << absq[ue] << ',' << lagq[ue] << ',' << domterm[x] << ',' << fe << ',' << we << '\n';
+        };
+        std::vector<std::size_t> idx(N);
+        for (std::size_t x = 0; x < N; ++x) idx[x] = x;
+        const std::size_t topn = std::min<std::size_t>(20, N);
+        std::partial_sort(idx.begin(), idx.begin() + static_cast<std::ptrdiff_t>(topn), idx.end(),
+                          [&](std::size_t a, std::size_t b) {
+                              if (tbar_full[a] != tbar_full[b]) return tbar_full[a] > tbar_full[b];
+                              return W[a] < W[b];
+                          });
+        for (std::size_t r = 0; r < topn; ++r) row(dtop, static_cast<int>(r), idx[r]);
+        if (dcount % 10 == 0)
+            for (std::size_t x = 0; x < N; ++x) if (tbar_full[x] > 1000.0) row(dall, -1, x);
+        ++dcount;
+        dtop.flush(); dall.flush();
+    }
+
     const int n_active = static_cast<int>(rom1d_active_map_.size());
     for (int ai = 0; ai < n_active; ++ai) {
         const auto uai = static_cast<std::size_t>(ai);
