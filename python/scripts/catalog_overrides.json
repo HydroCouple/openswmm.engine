@@ -192,6 +192,7 @@
  "exclude_members": [
   "Solver.handle",
   "Solver.generation",
+  "Solver.from_handle",
   "ModelBuilder.transport",
   "ModelBuilder.handle",
   "ModelBuilder.generation"
