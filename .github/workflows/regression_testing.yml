@@ -1,5 +1,8 @@
 name: Regression Testing
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
@@ -26,6 +29,7 @@ jobs:
             shell_ext: .sh
             vcpkg_triplet: x64-linux
             cmake_osx_arch: ""
+            cmake_extra: ""
 
           - os: windows-latest
             alias: Windows-x64
@@ -33,6 +37,16 @@ jobs:
             shell_ext: .bat
             vcpkg_triplet: x64-windows
             cmake_osx_arch: "" 
+            # The test executables without whole-program optimization: under the preset's /GL and
+            # /LTCG, several test links generating code for engine sources at once ran the runner
+            # out of memory (C1002 "compiler is out of heap space in pass 2", 2026-12-02). Unit
+            # Testing builds its Windows tests in Debug, without it, too.
+            cmake_extra: >-
+              -DCMAKE_C_FLAGS_RELEASE="/O2 /Gy /Gw"
+              -DCMAKE_CXX_FLAGS_RELEASE="/O2 /Gy /Gw"
+              -DCMAKE_EXE_LINKER_FLAGS="/OPT:REF /OPT:ICF"
+              -DCMAKE_SHARED_LINKER_FLAGS="/OPT:REF /OPT:ICF"
+              -DCMAKE_MODULE_LINKER_FLAGS="/OPT:REF /OPT:ICF"
           
           - os: macos-latest
             alias: macOS-arm64
@@ -40,6 +54,7 @@ jobs:
             shell_ext: .sh
             vcpkg_triplet: arm64-osx
             cmake_osx_arch: arm64
+            cmake_extra: ""
 
           - os: macos-15-intel
             alias: macOS-x64
@@ -47,6 +62,7 @@ jobs:
             shell_ext: .sh
             vcpkg_triplet: x64-osx
             cmake_osx_arch: x86_64
+            cmake_extra: ""
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -57,7 +73,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: microsoft/vcpkg
-          ref: 2025.02.14
+          ref: 2026.07.29
           path: vcpkg
 
       - name: Install OpenMP (macOS)
@@ -72,14 +88,30 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: ${{ env.VCPKG_ROOT }}
         run: |
-          .\bootstrap-vcpkg${{ matrix.shell_ext }}
+          # The tool download can fail transiently (HTTP 618 from GitHub release
+          # assets, 2026-12-01): retry the bootstrap.
+          $PSNativeCommandUseErrorActionPreference = $false
+          foreach ($attempt in 1..3) {
+            .\bootstrap-vcpkg${{ matrix.shell_ext }}
+            if ($LASTEXITCODE -eq 0 -and (Test-Path vcpkg.exe)) { break }
+            if ($attempt -eq 3) { exit 1 }
+            Write-Host "attempt $attempt of 3 failed: bootstrap-vcpkg"
+            Start-Sleep -Seconds 20
+          }
           .\vcpkg.exe integrate install
 
       - name: Bootstrap vcpkg (Unix)
         if: runner.os != 'Windows'
         working-directory: ${{ env.VCPKG_ROOT }}
         run: |
-          ./bootstrap-vcpkg${{ matrix.shell_ext }}
+          # The tool download can fail transiently (HTTP 618 from GitHub release
+          # assets, 2026-12-01): retry the bootstrap.
+          for attempt in 1 2 3; do
+            ./bootstrap-vcpkg${{ matrix.shell_ext }} && [ -f vcpkg ] && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "attempt $attempt of 3 failed: bootstrap-vcpkg" >&2
+            sleep 20
+          done
           chmod +x vcpkg
 
       - name: Export GitHub Actions cache variables
@@ -108,6 +140,25 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install pytest numpy
 
+      - name: Set up MSVC environment (Windows)
+        # The Windows preset uses the Ninja Multi-Config generator, which needs
+        # cl.exe (and ninja) on PATH — nothing else puts them there. vcpkg's
+        # own port builds locate VS by themselves, so the gap only surfaces at
+        # the outer configure ("CMAKE_C_COMPILER not set").
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Re-pin VCPKG_ROOT (Windows)
+        # vcvars64 (VS 2022 17.6+) exports VCPKG_ROOT pointing at Visual
+        # Studio's bundled vcpkg, and msvc-dev-cmd forwards it to every later
+        # step, overriding the job-level env — so configure would silently
+        # build against VS's port snapshot instead of the pinned checkout.
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "VCPKG_ROOT=${{ github.workspace }}\vcpkg" >> $env:GITHUB_ENV
+
       - name: Configure (Release with tests)
         # The *-tests-release preset sets VCPKG_MANIFEST_FEATURES=tests;geopackage
         # and enables OPENSWMM_BUILD_UNIT_TESTS + OPENSWMM_BUILD_REGRESSION_TESTS
@@ -126,6 +177,7 @@ jobs:
           -DOPENSWMM_GPU_BACKEND=omp
           -DOPENSWMM_WITH_HYPRE=ON
           -DCMAKE_OSX_ARCHITECTURES=${{ matrix.cmake_osx_arch }}
+          ${{ matrix.cmake_extra }}
 
       - name: Build (Release)
         run: cmake --build build-${{ matrix.vcpkg_triplet }} --config Release
@@ -162,6 +214,27 @@ jobs:
         env:
           OPENSWMM_BUILD_DIR: ${{ github.workspace }}/build-${{ matrix.vcpkg_triplet }}
         run: python -m pytest -v --tb=short
+
+      - name: Manual worked-example decks run to completion
+        # The manuals' simulated-tier figures and the Application Manual's
+        # worked examples cite decks under docs/figures/decks/. Every one must
+        # run clean (exit 0, no ERROR in the .rpt) under a per-deck budget, or
+        # the prose is describing a model that no longer works. Linux only:
+        # one platform proves the decks; the figures themselves are committed.
+        if: runner.os == 'Linux'
+        env:
+          OPENSWMM_BUILD_DIR: ${{ github.workspace }}/build-${{ matrix.vcpkg_triplet }}
+        run: >
+          python3 scripts/build_manual_figures.py run-decks
+          --out tests/output/manual_decks_ci --max-seconds 600
+
+      - name: Upload manual deck run summary
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v5
+        with:
+          name: manual-decks-${{ matrix.vcpkg_triplet }}
+          path: tests/output/manual_decks_ci/summary.tsv
+          if-no-files-found: ignore
 
       - name: Install Release tree
         run: >

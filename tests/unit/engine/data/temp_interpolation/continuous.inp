@@ -1,0 +1,57 @@
+[TITLE]
+Issue #14 (EPA SWMM #187): hourly temperature from a climate file's daily max/min, Lawrence MA.
+;;lawrence.dat holds 31 Jan - 7 Feb 2023, so the run crosses a month boundary in the file.
+;;The system air temperature is reported every 15 min; the tests read it from the .out.
+;;Shared by test_temp_interpolation.cpp (6.0) and test_solver_temp_interpolation.cpp (5.3.0).
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         KINWAVE
+START_DATE           01/31/2023
+START_TIME           00:00:00
+REPORT_START_DATE    01/31/2023
+REPORT_START_TIME    00:00:00
+END_DATE             02/07/2023
+END_TIME             00:00:00
+REPORT_STEP          00:15:00
+WET_STEP             00:15:00
+DRY_STEP             00:15:00
+ROUTING_STEP         0:15:00
+THREADS              1
+
+[TEMPERATURE]
+FILE                 "lawrence.dat"
+INTERPOLATION        CONTINUOUS
+SNOWMELT             34  0.5  0.6  0.0  42.7  -71.2
+ADC IMPERVIOUS       1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0
+ADC PERVIOUS         1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0 1.0
+
+[RAINGAGES]
+RG1   INTENSITY   1:00   1.0   TIMESERIES   NoRain
+
+[SUBCATCHMENTS]
+S1    RG1    O1    10    50    500    1    0    SP1
+
+[SUBAREAS]
+S1    0.013   0.1   0.05   0.05   25   OUTLET
+
+[INFILTRATION]
+S1    3.0   0.5   4   7   0
+
+[SNOWPACKS]
+SP1   PLOWABLE    0.001  0.001  32  0.1  0.0  0.0  0.0
+SP1   IMPERVIOUS  0.001  0.001  32  0.1  0.0  0.0  1.0
+SP1   PERVIOUS    0.001  0.001  32  0.1  0.0  0.0  1.0
+
+[OUTFALLS]
+O1    0    FREE    NO
+
+[TIMESERIES]
+NoRain   01/31/2023   00:00   0.0
+
+[REPORT]
+INPUT         NO
+SUBCATCHMENTS NONE
+NODES         NONE
+LINKS         NONE
