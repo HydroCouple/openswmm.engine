@@ -231,7 +231,8 @@ OPENSWMM_KERNEL_FN void refreshDepthCell(const Arrays& A, int c) noexcept {
         A.cell_q[c] = 0.0;
         A.cell_u[c] = 0.0;
     } else if (tpa_cell) {
-        A.cell_u[c] = A.cell_q[c] / std::max(a, k::kDryArea);
+        constexpr double dry_area = k::kDryArea; // local copy: std::max takes const&
+        A.cell_u[c] = A.cell_q[c] / std::max(a, dry_area);
     } else {
         A.cell_u[c] = A.cell_q[c] / a;
     }
