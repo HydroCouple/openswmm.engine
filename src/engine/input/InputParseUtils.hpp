@@ -54,12 +54,16 @@ namespace openswmm::input {
  * Not a whole-token validator; leading whitespace/plus and overflow semantics depend on
  * from_chars_double() backend.
  *
- * @param[in] sv Borrowed character range; trailing nonnumeric bytes are accepted.
+ * @param[in] sv Borrowed character range; trailing nonnumeric bytes are accepted. A single leading
+ *     plus is stripped, as strtod reads it and std::from_chars does not, so `+5` reads 5 on every
+ *     platform.
  * @param[in] def Initial result returned if the backend leaves its destination unchanged.
  * @return Parsed numeric prefix or default; conversion status and final pointer are intentionally
  *     ignored.
  */
 inline double to_double(std::string_view sv, double def = 0.0) noexcept {
+    if (!sv.empty() && sv.front() == '+')
+        sv.remove_prefix(1);
     double v = def;
     openswmm::from_chars_double(sv.data(), sv.data() + sv.size(), v);
     return v;
@@ -72,7 +76,8 @@ inline double to_double(std::string_view sv, double def = 0.0) noexcept {
  * from_chars_double(); use a separate finite/range check when required.
  *
  * @param[in] sv Borrowed token; empty is explicitly accepted as zero. A single leading plus is
- *     stripped before backend conversion.
+ *     stripped before backend conversion. Hexadecimal (`0x10`) is refused on every platform:
+ *     strtod reads it and std::from_chars does not.
  * @param[out] out Written only on success; preserved on partial/failed conversion.
  * @return True after complete conversion or the empty-token zero case; false otherwise.
  */
@@ -86,6 +91,9 @@ inline bool parse_double_strict(std::string_view sv, double& out) noexcept {
         if (sv.empty() || sv.front() == '+' || sv.front() == '-')
             return false;
     }
+    const std::string_view digits = sv.front() == '-' ? sv.substr(1) : sv;
+    if (digits.size() > 1 && digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X'))
+        return false;
     double v = 0.0;
     const auto [ptr, ec] = openswmm::from_chars_double(sv.data(), sv.data() + sv.size(), v);
     if (ec != std::errc{} || ptr != sv.data() + sv.size())
@@ -109,6 +117,48 @@ inline int to_int(std::string_view sv, int def = 0) noexcept {
     if (ec != std::errc{})
         return def;
     return v;
+}
+
+/**
+ * @brief Read an integer field as legacy getInt() does: a whole number, truncated toward zero after
+ *     moving it 0.01 away from zero, so `1.999` reads 2 and `-2.5` reads -2.
+ *
+ * @param[in] sv Borrowed token, checked as parse_double_strict() checks it.
+ * @param[out] out Written only on success.
+ * @return False when the token is not a whole number (out unchanged).
+ */
+inline bool parse_int_legacy(std::string_view sv, int& out) noexcept {
+    double x = 0.0;
+    if (!parse_double_strict(sv, x))
+        return false;
+    out = static_cast<int>(x < 0.0 ? x - 0.01 : x + 0.01);
+    return true;
+}
+
+/**
+ * @brief Legacy's getDouble() loop over a row's numeric fields (benchmarks #10).
+ *
+ * Legacy readers return at a row's first token that is not a whole number, with an error naming
+ * it. Call this where the legacy reader runs that loop, before the row's own checks, and skip the
+ * row when it returns false.
+ *
+ * @param[in,out] errors Sink receiving format_error(code, tok[i]) for the first bad field.
+ * @param[in] tok The row's tokens.
+ * @param[in] fields Token indices read as numbers; those past the row's end are not checked.
+ * @param[in] code Legacy's code for these fields: ERR_NUMBER, except where legacy uses another
+ *     (ERR_NAME in [SUBAREAS]).
+ * @return True when every field the row has is a whole number.
+ */
+inline bool numbers_ok(std::vector<std::string>& errors, const std::vector<std::string>& tok,
+                       std::initializer_list<std::size_t> fields, int code = ERR_NUMBER) {
+    for (const std::size_t i : fields) {
+        double v = 0.0;
+        if (i < tok.size() && !parse_double_strict(tok[i], v)) {
+            errors.push_back(format_error(code, tok[i]));
+            return false;
+        }
+    }
+    return true;
 }
 
 // ============================================================================

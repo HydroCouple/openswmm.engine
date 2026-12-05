@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Copyright 2026 Caleb Buahin
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * @file      test_input_number_fields.cpp
+ * @brief     A word where legacy reads a number, a keyword, a date or a name gets legacy's error
+ *            (benchmarks issue #10).
+ *
+ * @details v6 read a word in a numeric field as 0 and ran; legacy stops with ERROR 211 naming it.
+ *          The sweep takes valid decks, puts `abc` in place of each token after a row's name, and
+ *          reads each such deck with legacy 5.3.0 and with v6 in this process. The first error each
+ *          writes in its report must agree in code, message and line. The decks are the
+ *          keyword_prefix decks and data/number_fields/extras.inp. Rows of [TITLE], [CONTROLS] and
+ *          [OPTIONS] are not swept: v6 already agrees on [OPTIONS], and an [OPTIONS] error crashes
+ *          legacy 5.3.0 in a deck whose [CONTROLS] has an EXPRESSION. There is one TEST per input
+ *          handler file; a file whose phase has not come yet is skipped, with its count. The mutant
+ *          and its reports are written to data/number_fields/ with the `_` prefix that .gitignore
+ *          excludes, and a mismatch keeps them as _mismatch_<handler>_<deck>_L<line>_T<token>.*.
+ */
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "core/ErrorCodes.hpp"
+#include "input/InputParseUtils.hpp"
+
+#include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/legacy/engine/openswmm_solver.h>
+
+namespace {
+
+namespace fs = std::filesystem;
+using Lines = std::vector<std::string>;
+
+const char* const kDecks[] = {"keyword_prefix/network.inp",   "keyword_prefix/nodes.inp",
+                              "keyword_prefix/hydrology.inp", "keyword_prefix/inflows.inp",
+                              "keyword_prefix/inlets.inp",    "number_fields/extras.inp"};
+
+const std::set<std::string> kNotSwept = {"TITLE", "CONTROLS", "OPTIONS"};
+
+/** The sections each input handler file reads. */
+const std::map<std::string, Lines> kSections = {
+    {"Nodes", {"JUNCTIONS", "OUTFALLS", "DIVIDERS", "STORAGE"}},
+    {"Links",
+     {"CONDUITS", "PUMPS", "ORIFICES", "WEIRS", "OUTLETS", "XSECTIONS", "LOSSES", "TRANSECTS"}},
+    {"Catchment", {"SUBCATCHMENTS", "SUBAREAS", "INFILTRATION", "RAINGAGES"}},
+    {"Hydrology",
+     {"EVAPORATION", "TEMPERATURE", "SNOWPACKS", "AQUIFERS", "GROUNDWATER", "GWF", "LID_CONTROLS",
+      "LID_USAGE"}},
+    {"Inflows", {"PATTERNS", "INFLOWS", "DWF", "RDII", "HYDROGRAPHS"}},
+    {"Infra", {"STREETS", "INLETS", "INLET_USAGE", "ADJUSTMENTS"}},
+    {"Quality",
+     {"POLLUTANTS", "LANDUSES", "COVERAGES", "BUILDUP", "WASHOFF", "TREATMENT", "LOADINGS"}},
+    {"Tables", {"TIMESERIES", "CURVES"}},
+    {"Controls", {"REPORT"}}};
+
+/** Handler files whose phase of benchmarks #10 has not come yet. */
+const std::set<std::string> kPending = {"Nodes",   "Links", "Catchment", "Hydrology",
+                                        "Inflows", "Infra", "Quality",   "Tables"};
+
+/** The input handler file that reads @p section, or "" when kSections does not list it. */
+std::string handlerOf(const std::string& section) {
+    for (const auto& [handler, sections] : kSections)
+        if (std::find(sections.begin(), sections.end(), section) != sections.end())
+            return handler;
+    return "";
+}
+
+std::string slurp(const std::string& path) {
+    std::ifstream in(path);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+Lines readLines(const std::string& path) {
+    Lines out;
+    std::istringstream in(slurp(path));
+    for (std::string line; std::getline(in, line);)
+        out.push_back(line);
+    return out;
+}
+
+/**
+ * The report's first error as both engines word it: "ERROR nnn: <message> at line N". v6 keeps
+ * its message's period before " at line" and names the section in full where legacy abbreviates
+ * it, so the period and the section are dropped. Empty when the report has no error.
+ */
+std::string firstError(const std::string& rpt) {
+    const auto at = rpt.find("ERROR ");
+    if (at == std::string::npos)
+        return "";
+    std::string line = rpt.substr(at, rpt.find('\n', at) - at);
+    if (const auto of = line.find(" of ["); of != std::string::npos)
+        line.erase(of);
+    if (const auto p = line.find(". at line "); p != std::string::npos)
+        line.erase(p, 1);
+    return line;
+}
+
+/** Legacy reads @p inp (swmm_open, swmm_close); the first error of its report. */
+std::string legacyFirst(const std::string& inp, const std::string& base) {
+    fs::remove(base + ".rpt");
+    swmm_open(inp.c_str(), (base + ".rpt").c_str(), (base + ".out").c_str());
+    swmm_close();
+    return firstError(slurp(base + ".rpt"));
+}
+
+/** v6 opens @p inp; the first error of its report. A clean open leaves no report behind. */
+std::string v6First(const std::string& inp, const std::string& base) {
+    fs::remove(base + ".rpt");
+    SWMM_Engine e = swmm_engine_create();
+    swmm_engine_open(e, inp.c_str(), (base + ".rpt").c_str(), (base + ".out").c_str(), nullptr);
+    swmm_engine_destroy(e);
+    return firstError(slurp(base + ".rpt"));
+}
+
+const std::string kMutant = "number_fields/_mutant";
+
+struct Sweep {
+    int mutants = 0;
+    Lines mismatches;
+};
+
+/** Every mutant of every row the @p handler file reads, through both engines. */
+Sweep sweep(const std::string& handler) {
+    const std::string keep = "_mismatch_" + handler + "_";
+    for (const auto& f : fs::directory_iterator("number_fields"))
+        if (f.path().filename().string().rfind(keep, 0) == 0)
+            fs::remove(f.path());
+
+    Sweep s;
+    for (const std::string deck : kDecks) {
+        const Lines lines = readLines(deck);
+        std::string stem = deck.substr(0, deck.size() - 4);
+        std::replace(stem.begin(), stem.end(), '/', '_');
+        std::string section;
+        for (std::size_t li = 0; li < lines.size(); ++li) {
+            std::istringstream row(lines[li].substr(0, lines[li].find(';')));
+            Lines tok;
+            for (std::string t; row >> t;)
+                tok.push_back(t);
+            if (tok.empty())
+                continue;
+            if (tok[0].front() == '[') {
+                section = tok[0].substr(1, tok[0].find(']') - 1);
+                continue;
+            }
+            if (kNotSwept.count(section) != 0)
+                continue;
+            const std::string h = handlerOf(section);
+            if (h.empty()) {
+                ADD_FAILURE() << deck << " line " << li + 1 << ": [" << section
+                              << "] has no handler file in kSections";
+                continue;
+            }
+            if (h != handler)
+                continue;
+            for (std::size_t ti = 1; ti < tok.size(); ++ti) {
+                if (tok[ti].front() == '"')
+                    continue;
+                Lines mut = tok;
+                mut[ti] = "abc";
+                std::string text;
+                for (std::size_t i = 0; i < lines.size(); ++i) {
+                    if (i != li) {
+                        text += lines[i] + "\n";
+                        continue;
+                    }
+                    for (const auto& t : mut)
+                        text += t + "  ";
+                    text += "\n";
+                }
+                std::ofstream(kMutant + ".inp") << text;
+                const std::string lg = legacyFirst(kMutant + ".inp", kMutant + ".legacy");
+                const std::string v6 = v6First(kMutant + ".inp", kMutant + ".v6");
+                ++s.mutants;
+                if (lg == v6)
+                    continue;
+                // Owner (2026-12-05): a [REPORT] name not in the model stays v6's WARNING 109.
+                if (section == "REPORT" && lg.rfind("ERROR 209:", 0) == 0 && v6.empty())
+                    continue;
+                const std::string tag = "number_fields/" + keep + stem + "_L" +
+                                        std::to_string(li + 1) + "_T" + std::to_string(ti);
+                for (const char* ext : {".inp", ".legacy.rpt", ".v6.rpt"})
+                    if (fs::exists(kMutant + ext))
+                        fs::copy_file(kMutant + ext, tag + ext,
+                                      fs::copy_options::overwrite_existing);
+                s.mismatches.push_back(deck + " line " + std::to_string(li + 1) + " [" + section +
+                                       "] token " + std::to_string(ti) + " (" + tok[ti] +
+                                       "): legacy '" + lg + "', v6 '" + v6 + "'");
+            }
+        }
+    }
+    return s;
+}
+
+void expectLegacyErrors(const std::string& handler) {
+    const Sweep s = sweep(handler);
+    ASSERT_GT(s.mutants, 0) << handler;
+    if (kPending.count(handler) != 0)
+        GTEST_SKIP() << s.mismatches.size() << " of " << s.mutants << " " << handler
+                     << " mutants differ from legacy; benchmarks #10 phase pending";
+    EXPECT_TRUE(s.mismatches.empty())
+        << s.mismatches.size() << " of " << s.mutants << " " << handler
+        << " mutants differ from legacy (files: data/number_fields/_mismatch_" << handler << "_*)";
+    for (std::size_t i = 0; i < s.mismatches.size() && i < 20; ++i)
+        ADD_FAILURE() << s.mismatches[i];
+}
+
+} // namespace
+
+TEST(NumberFields, NodesMatchLegacy) {
+    expectLegacyErrors("Nodes");
+}
+TEST(NumberFields, LinksMatchLegacy) {
+    expectLegacyErrors("Links");
+}
+TEST(NumberFields, CatchmentMatchesLegacy) {
+    expectLegacyErrors("Catchment");
+}
+TEST(NumberFields, HydrologyMatchesLegacy) {
+    expectLegacyErrors("Hydrology");
+}
+TEST(NumberFields, InflowsMatchLegacy) {
+    expectLegacyErrors("Inflows");
+}
+TEST(NumberFields, InfraMatchesLegacy) {
+    expectLegacyErrors("Infra");
+}
+TEST(NumberFields, QualityMatchesLegacy) {
+    expectLegacyErrors("Quality");
+}
+TEST(NumberFields, TablesMatchLegacy) {
+    expectLegacyErrors("Tables");
+}
+TEST(NumberFields, ReportMatchesLegacy) {
+    expectLegacyErrors("Controls");
+}
+
+TEST(NumberFields, PlusSignReadsItsValueOnEveryPlatform) {
+    using openswmm::input::parse_double_strict;
+    using openswmm::input::to_double;
+    EXPECT_EQ(to_double("+5"), 5.0);
+    EXPECT_EQ(to_double("+2.5e1"), 25.0);
+    double v = 0.0;
+    EXPECT_TRUE(parse_double_strict("+5", v));
+    EXPECT_EQ(v, 5.0);
+}
+
+TEST(NumberFields, OnlyAWholeNumberIsANumber) {
+    using openswmm::input::parse_double_strict;
+    for (const char* ok : {"0", "5", "-5", "+5", ".5", "5.", "1e5", "1E-5", "-0.25"}) {
+        double v = -1.0;
+        EXPECT_TRUE(parse_double_strict(ok, v)) << ok;
+    }
+    for (const char* bad :
+         {"abc", "1.5.3", "1e", "-", ".", "+", "++5", "+-5", "5abc", "0x10", "-0x10", "+0X1"}) {
+        double v = -1.0;
+        EXPECT_FALSE(parse_double_strict(bad, v)) << bad;
+        EXPECT_EQ(v, -1.0) << bad;
+    }
+}
+
+TEST(NumberFields, IntegerFieldReadsAsLegacyGetInt) {
+    using openswmm::input::parse_int_legacy;
+    const std::pair<const char*, int> cases[] = {{"3", 3},     {"1.999", 2},   {"2.5", 2},
+                                                 {"-2.5", -2}, {"-1.995", -2}, {"0", 0}};
+    for (const auto& [token, expected] : cases) {
+        int n = -99;
+        EXPECT_TRUE(parse_int_legacy(token, n)) << token;
+        EXPECT_EQ(n, expected) << token;
+    }
+    int n = -99;
+    EXPECT_FALSE(parse_int_legacy("abc", n));
+    EXPECT_EQ(n, -99);
+}
+
+TEST(NumberFields, FirstBadFieldIsTheRowsError) {
+    using openswmm::format_error;
+    using openswmm::input::numbers_ok;
+    const Lines tok = {"J1", "100", "abc", "xyz"};
+    Lines errors;
+    EXPECT_FALSE(numbers_ok(errors, tok, {1, 2, 3, 9}));
+    EXPECT_EQ(errors, Lines{format_error(openswmm::ERR_NUMBER, "abc")});
+    errors.clear();
+    EXPECT_TRUE(numbers_ok(errors, tok, {1, 9}));
+    EXPECT_TRUE(errors.empty());
+    EXPECT_FALSE(numbers_ok(errors, tok, {3}, openswmm::ERR_NAME));
+    EXPECT_EQ(errors, Lines{format_error(openswmm::ERR_NAME, "xyz")});
+}
+
+TEST(NumberFields, StartDryDaysStaysLenient) {
+    // Legacy reads START_DRY_DAYS with atof (project.c:592): a word reads 0.
+    std::string deck = slurp("number_fields/extras.inp");
+    const std::string options = "[OPTIONS]\n";
+    deck.insert(deck.find(options) + options.size(), "START_DRY_DAYS       abc\n");
+    const std::string inp = "number_fields/_start_dry_days.inp";
+    std::ofstream(inp) << deck;
+    EXPECT_EQ(legacyFirst(inp, "number_fields/_start_dry_days.legacy"), "");
+    EXPECT_EQ(v6First(inp, "number_fields/_start_dry_days.v6"), "");
+}

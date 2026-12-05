@@ -23,6 +23,12 @@ retroactive.
 
 ## [Unreleased]
 
+- **A number written with a leading `+` reads its value on every platform.** Linux and Windows builds read `+5` as
+  0 in most numeric fields, where macOS builds and SWMM 5 read 5; all now read 5. Where the engine checks that a
+  token is a whole number, a hexadecimal number such as `0x10` is now refused on macOS as it already was on Linux and
+  Windows (SWMM 5 reads it). No deck in the engine tests, the benchmarks corpus or the GUI's tests and examples has
+  either. `NumberFields.PlusSignReadsItsValueOnEveryPlatform`, `NumberFields.OnlyAWholeNumberIsANumber`.
+  (openswmm.engine.benchmarks#10)
 - **Input errors are reported as SWMM 5 reports them: in file order, one per row, each with its line and row.** The
   engine reported errors in the order its section handlers and its name resolution after reading raised them, could
   give several for one row (a conduit with two undefined end nodes gave two ERROR 209), read on past a duplicate ID,

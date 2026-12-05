@@ -178,6 +178,8 @@ add_gtest_unit(test_engine_link_validate_checks test_link_validate_checks.cpp)
 add_gtest_unit(test_engine_climate_file_missing test_climate_file_missing.cpp)
 add_gtest_unit(test_engine_routing_loop test_routing_loop.cpp)
 add_gtest_unit(test_engine_input_error_order test_input_error_order.cpp)
+# Benchmarks #10: a word where legacy reads a number gets legacy's error.
+add_gtest_unit(test_engine_input_number_fields test_input_number_fields.cpp)
 add_gtest_unit(test_engine_options
     test_options_parser.cpp
     test_report_options_api.cpp
