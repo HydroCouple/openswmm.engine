@@ -40,6 +40,39 @@ retroactive.
   `swmm_get_error_location_at(engine, index, &line)` gives an error's section and file line, or `""` and 0 for an
   error with no row. On the 31 decks both engines rejected in the 2026-12-04 Nightly, the error codes now agree on
   27, against 3 before. `test_engine_input_error_order`. (openswmm.engine.benchmarks#7)
+- **A `[TEMPERATURE]` climate file that cannot be opened is ERROR 337 in OpenSWMM 6.0, as in SWMM 5.** It was a
+  warning, and the run went on without climate data. As in SWMM 5 it is checked with the checks that run once the
+  input reads cleanly, and the rain-file errors (ERROR 317 and the others) are raised only after those, as SWMM 5
+  raises them when the run starts; with both files missing the two engines had named different files (corpus deck
+  10133299). A model built through the API still fails to finalize on a rain file it cannot open. Gates
+  `ClimateFileMissing.*`. (openswmm.engine.benchmarks#6)
+- **A kinematic-wave or steady-flow model whose links form a loop stops with ERROR 131 in OpenSWMM 6.0, as in SWMM
+  5.** The engine found the loop when it sorted the links, set a message without a code and ran on. It now stops
+  with ERROR 131 and lists the links of each loop in SWMM 5's order (toposort.c findCycles), and, as there, the
+  layout checks that follow the sort (ERROR 115, 133 and the others) do not run. The corpus deck water now stops on
+  ERROR 131 in both engines; OpenSWMM 6.0 had reported ERROR 133. Gates `RoutingLoop.*`.
+  (openswmm.engine.benchmarks#5)
+- **A FORCE_MAIN conduit whose roughness (Geom2) is not positive is ERROR 119, and a pump whose startup depth is
+  above 0 but not above its shutoff depth ERROR 122, in OpenSWMM 6.0 as in SWMM 5.** The engine ran both. As in
+  SWMM 5 they are checked in link order once the input reads cleanly. Gate
+  `LinkValidateChecks.V6RefusesForceMainAndPumpLimits`.
+- **Results change for a ponded junction with no full depth (MaxDepth 0 and no link to set one): its pond is stored
+  volume.** OpenSWMM 6.0 reported 0 volume for such a junction, so its pond dropped out of the Final Stored Volume
+  (a 100 % continuity error on a minimal deck) and its VOLUME result was 0 (two junctions of the 4441-nodes corpus
+  deck). Gate `PondedJunctionVolumeTest.ZeroDepthJunctionKeepsItsPondInFinalStorage`.
+  (openswmm.engine.benchmarks#9)
+- **A `[TIMESERIES]` date written with hyphens (`4-1-1980`) is a date in OpenSWMM 6.0, as in SWMM 5.** The engine
+  read it as the time and the hour as the value, then refused the series with ERROR 173. A token with a `-` is a
+  date when it has the month-day-year shape, so a date before 1900 stays a date and a negative decimal hour stays a
+  time. Gate `TimeseriesTimeModes.HyphenatedDatesAreDates`. (openswmm.engine.benchmarks#4)
+- **A `[CURVES]` row with only a curve name is ERROR 203 (too few items) in both engines.** openswmm-legacy 5.3.0
+  crashed counting the input (the missing type word went to `findmatch`), and OpenSWMM 6.0 registered the curve
+  without a word. Both now report ERROR 203, as SWMM 5's `table_readCurve` does for a short row. Gates
+  `CurveOneTokenRow.*`. (openswmm.engine.benchmarks#3)
+- **openswmm-legacy 5.3.0 runs an `[OUTLETS]` rating type without its qualifier (a bare TABULAR or FUNCTIONAL, as
+  SWMM 5.0 wrote it) as depth-based.** It crashed: the missing qualifier went to `strcomp`. Such an outlet now runs
+  identical to `/DEPTH`, as OpenSWMM 6.0 already did. Gate `SolverOutletBareRating.BareTypeRunsAsDepthBased`.
+  (openswmm.engine.benchmarks#8)
 - **RDII rain chunks book the rain that fell over them, in their own month, on a grid that tiles every
   wet step: results change for RDII models whose shortest unit hydrograph limb does not divide the wet
   step, whose gage records end inside a rain chunk, or whose storms cross a month boundary (both
