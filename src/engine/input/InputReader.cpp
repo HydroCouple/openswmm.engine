@@ -42,6 +42,8 @@
 #include <vector>
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <limits>
 
 namespace openswmm::input {
 
@@ -252,6 +254,9 @@ bool InputReader::read_blocks(LineBlocks& blocks, SimulationContext& ctx) {
     lines_read_ = 0;
     skipped_sections_.clear();
     ctx.unknown_section_headers.clear();
+    const std::size_t first_error = ctx.errors.size();
+    ctx.error_locations.assign(first_error, {});
+    ctx.input_first_pass_failed = false;
 
     // An .inp reports no subcatchments, nodes or links unless [REPORT] names
     // them (legacy RptFlags default FALSE; SWMM manual: default NONE). The
@@ -265,10 +270,12 @@ bool InputReader::read_blocks(LineBlocks& blocks, SimulationContext& ctx) {
     bool skip = false;                        // the section is in sections_to_skip_
     std::vector<std::string_view> view_lines; // its lines then, borrowed from blocks
     std::vector<std::string> section_lines;   // its lines otherwise
+    std::vector<int> line_numbers;            // the file line of each kept line
 
     auto flush_section = [&]() {
         if (!current_tag.empty() && !skip) {
             perf::ScopedTimer _pt(perf::sec_read_dispatch);
+            ctx.input_cursor = {current_tag, &line_numbers, static_cast<std::size_t>(-1)};
             if (views) {
                 registry_.dispatch_views(current_tag, ctx, view_lines);
                 view_lines.clear();
@@ -276,7 +283,10 @@ bool InputReader::read_blocks(LineBlocks& blocks, SimulationContext& ctx) {
                 dispatch_section(current_tag, section_lines, ctx);
                 section_lines.clear();
             }
+            ctx.stamp_input_errors();
+            ctx.input_cursor = {};
         }
+        line_numbers.clear();
         blocks.release_old(); // no view points before the current block now
     };
     const auto keep = [&](std::string_view line) {
@@ -286,6 +296,7 @@ bool InputReader::read_blocks(LineBlocks& blocks, SimulationContext& ctx) {
             view_lines.push_back(line);
         else
             section_lines.emplace_back(line);
+        line_numbers.push_back(lines_read_);
     };
 
     for (std::string_view block = blocks.next(); !block.empty(); block = blocks.next()) {
@@ -393,7 +404,65 @@ bool InputReader::read_blocks(LineBlocks& blocks, SimulationContext& ctx) {
     // that every section has been read.
     replay_deferred_rows(ctx);
 
+    order_input_errors(ctx, first_error);
     return ctx.error_code == 0;
+}
+
+// ============================================================================
+// order_input_errors()
+// ============================================================================
+
+void InputReader::order_input_errors(SimulationContext& ctx, std::size_t first) {
+    auto& errors = ctx.errors;
+    auto& locations = ctx.error_locations;
+    locations.resize(errors.size());
+    if (errors.size() <= first)
+        return;
+
+    // Legacy's first pass registers every object and reads [OPTIONS]; an error there (a
+    // duplicate ID, ERROR 207, or a bad option) ends the read. A duplicate rule name is a
+    // second-pass error ([CONTROLS] is read only then).
+    const auto first_pass = [&](std::size_t i) {
+        const auto& loc = locations[i];
+        if (loc.line != 0 && loc.section == "OPTIONS")
+            return true;
+        int code = 0;
+        std::sscanf(errors[i].c_str(), " ERROR %d", &code);
+        return code == ERR_DUP_NAME && loc.section != "CONTROLS";
+    };
+    std::vector<std::size_t> keep;
+    for (std::size_t i = first; i < errors.size(); ++i)
+        keep.push_back(i);
+    ctx.input_first_pass_failed = std::any_of(keep.begin(), keep.end(), first_pass);
+    if (ctx.input_first_pass_failed)
+        keep.erase(
+            std::remove_if(keep.begin(), keep.end(), [&](std::size_t i) { return !first_pass(i); }),
+            keep.end());
+
+    // File order; errors with no row keep their order after the rest.
+    const auto key = [&](std::size_t i) {
+        return locations[i].line != 0 ? locations[i].line : std::numeric_limits<int>::max();
+    };
+    std::stable_sort(keep.begin(), keep.end(),
+                     [&](std::size_t a, std::size_t b) { return key(a) < key(b); });
+
+    // Legacy reports one error per row: its first.
+    std::vector<std::string> kept_errors;
+    std::vector<SimulationContext::InputLocation> kept_locations;
+    int last_row = 0;
+    for (const std::size_t i : keep) {
+        if (locations[i].exact) {
+            if (locations[i].line == last_row)
+                continue;
+            last_row = locations[i].line;
+        }
+        kept_errors.push_back(std::move(errors[i]));
+        kept_locations.push_back(std::move(locations[i]));
+    }
+    errors.resize(first);
+    locations.resize(first);
+    std::move(kept_errors.begin(), kept_errors.end(), std::back_inserter(errors));
+    std::move(kept_locations.begin(), kept_locations.end(), std::back_inserter(locations));
 }
 
 // ============================================================================

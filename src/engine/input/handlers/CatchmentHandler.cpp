@@ -170,6 +170,7 @@ void handle_subcatchments(SimulationContext& ctx, const std::vector<std::string>
     ctx.subcatches.reserve_to(ctx.subcatches.count() + static_cast<int>(lines.size()));
     ctx.subcatch_names.reserve(static_cast<std::size_t>(ctx.subcatch_names.size()) + lines.size());
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.size() < 7)
             continue;
@@ -266,6 +267,7 @@ void handle_subcatchments(SimulationContext& ctx, const std::vector<std::string>
  */
 void handle_subareas(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 6)
             continue;
@@ -344,6 +346,7 @@ void handle_infiltration(SimulationContext& ctx, const std::vector<std::string>&
     int model = static_cast<int>(ctx.options.infiltration);
 
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 4)
             continue;
@@ -444,6 +447,7 @@ void handle_infiltration(SimulationContext& ctx, const std::vector<std::string>&
  */
 void handle_raingages(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.size() < 5)
             continue;

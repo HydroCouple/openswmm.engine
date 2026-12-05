@@ -239,6 +239,7 @@ void handle_evaporation(SimulationContext& ctx, const std::vector<std::string>& 
     static constexpr std::string_view kEvapWords[] = {
         "CONSTANT", "MONTHLY", "TIMESERIES", "TEMPERATURE", "FILE", "RECOVERY", "DRY_ONLY"};
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.empty())
             continue;
@@ -305,6 +306,7 @@ void handle_evaporation(SimulationContext& ctx, const std::vector<std::string>& 
  */
 void handle_temperature(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.empty())
             continue;
@@ -464,6 +466,7 @@ void handle_temperature(SimulationContext& ctx, const std::vector<std::string>& 
  */
 void handle_snowpacks(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 2)
             continue;
@@ -534,6 +537,7 @@ void handle_snowpacks(SimulationContext& ctx, const std::vector<std::string>& li
  */
 void handle_ueb_options(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         const auto tok = Tokenizer::tokenize(line);
         if (tok.empty())
             continue;
@@ -559,6 +563,7 @@ namespace {
  */
 void meshSnowRows(SimulationContext& ctx, const std::vector<std::string>& lines, int section) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         const auto tokens = Tokenizer::tokenize(line);
         if (tokens.empty())
             continue;
@@ -628,6 +633,7 @@ void handle_mesh_snow_cells(SimulationContext& ctx, const std::vector<std::strin
  */
 void handle_aquifers(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 13)
             continue;
@@ -681,6 +687,7 @@ void handle_aquifers(SimulationContext& ctx, const std::vector<std::string>& lin
  */
 void handle_groundwater(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.empty())
             continue;
@@ -775,6 +782,7 @@ void handle_gwf(SimulationContext& ctx, const std::vector<std::string>& lines) {
     // Format: Subcatch  LATERAL/DEEP  expression...
     // For now, store as extension options keyed by "GWF:<subcatch>:<type>".
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 3)
             continue;
@@ -866,6 +874,7 @@ void handle_gwf(SimulationContext& ctx, const std::vector<std::string>& lines) {
  */
 void handle_lid_controls(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 2)
             continue;
@@ -1016,6 +1025,7 @@ void handle_lid_controls(SimulationContext& ctx, const std::vector<std::string>&
  */
 void handle_lid_usage(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 8)
             continue;

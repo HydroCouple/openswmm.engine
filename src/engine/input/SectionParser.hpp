@@ -51,6 +51,7 @@ namespace openswmm::input {
 struct ParsedLine {
     std::string data;    ///< Stripped data line ready for tokenisation
     std::string comment; ///< Object comment joined with literal "\\n"; "" = none
+    std::size_t row = 0; ///< Index of the row in the section's lines (SimulationContext::input_row)
 };
 
 /**
@@ -69,7 +70,8 @@ inline std::vector<ParsedLine> parse_section(const std::vector<std::string>& raw
     std::vector<ParsedLine> result;
     std::string pending;
 
-    for (const auto& raw : raw_lines) {
+    for (std::size_t row = 0; row < raw_lines.size(); ++row) {
+        const std::string& raw = raw_lines[row];
         if (raw.empty())
             continue;
 
@@ -87,7 +89,7 @@ inline std::vector<ParsedLine> parse_section(const std::vector<std::string>& raw
         }
 
         // Data line — package with accumulated comment
-        result.push_back({raw, std::move(pending)});
+        result.push_back({raw, std::move(pending), row});
         pending.clear();
     }
     return result;

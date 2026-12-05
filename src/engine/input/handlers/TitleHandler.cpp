@@ -46,6 +46,7 @@ void handle_title(SimulationContext& ctx, const std::vector<std::string>& lines)
     ctx.title_notes.clear();
     ctx.title_notes.reserve(lines.size());
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         ctx.title_notes.push_back(line);
     }
 }

@@ -136,6 +136,7 @@ void handle_pollutants(SimulationContext& ctx, const std::vector<std::string>& l
 
     // First pass: register all pollutant names so co-pollutant lookup works
     for (const auto& pl : parsed) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.size() < 2)
             continue;
@@ -152,6 +153,7 @@ void handle_pollutants(SimulationContext& ctx, const std::vector<std::string>& l
 
     // Second pass: populate pollutant properties and comments
     for (const auto& pl : parsed) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.size() < 2)
             continue;
@@ -257,6 +259,7 @@ void handle_pollutants(SimulationContext& ctx, const std::vector<std::string>& l
  */
 void handle_landuses(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.empty())
             continue;
@@ -331,6 +334,7 @@ void handle_coverages(SimulationContext& ctx, const std::vector<std::string>& li
     ctx.subcatches.coverage_n_landuses = n_landuses;
 
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.empty())
             continue;
@@ -401,6 +405,7 @@ void handle_buildup(SimulationContext& ctx, const std::vector<std::string>& line
     }
 
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 5)
             continue;
@@ -518,6 +523,7 @@ void handle_washoff(SimulationContext& ctx, const std::vector<std::string>& line
     }
 
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 5)
             continue;
@@ -596,6 +602,7 @@ void handle_treatment(SimulationContext& ctx, const std::vector<std::string>& li
     }
 
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 3)
             continue;
@@ -646,6 +653,7 @@ void handle_loadings(SimulationContext& ctx, const std::vector<std::string>& lin
     // reactions component's species (msxsurf::resolve); a deck with no
     // [POLLUTANTS] at all may still carry MSX loadings.
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 3)
             continue;
@@ -670,6 +678,7 @@ void handle_loadings(SimulationContext& ctx, const std::vector<std::string>& lin
     }
 
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 3)
             continue;
@@ -724,6 +733,7 @@ void handle_loadings(SimulationContext& ctx, const std::vector<std::string>& lin
  */
 void handle_initial_quality(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.empty())
             continue;

@@ -150,6 +150,7 @@ void handle_conduits(SimulationContext& ctx, const std::vector<std::string>& lin
     ctx.links.reserve_to(ctx.links.count() + static_cast<int>(lines.size()));
     ctx.link_names.reserve(static_cast<std::size_t>(ctx.link_names.size()) + lines.size());
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.size() < 7)
             continue; // Name Node1 Node2 Length Roughness In Out required
@@ -199,6 +200,7 @@ void handle_conduits(SimulationContext& ctx, const std::vector<std::string>& lin
  */
 void handle_pumps(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.size() < 3)
             continue;
@@ -268,6 +270,7 @@ void handle_pumps(SimulationContext& ctx, const std::vector<std::string>& lines)
  */
 void handle_orifices(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.size() < 3)
             continue;
@@ -337,6 +340,7 @@ void handle_orifices(SimulationContext& ctx, const std::vector<std::string>& lin
  */
 void handle_weirs(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.size() < 3)
             continue;
@@ -443,6 +447,7 @@ void handle_weirs(SimulationContext& ctx, const std::vector<std::string>& lines)
  */
 void handle_outlets(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.size() < 3)
             continue;
@@ -602,6 +607,7 @@ static int find_shape_word(std::string_view s) {
  */
 void handle_xsections(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.empty())
             continue;
@@ -801,6 +807,7 @@ void handle_xsections(SimulationContext& ctx, const std::vector<std::string>& li
  */
 void handle_losses(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 2)
             continue; // At minimum: Link Kentry
@@ -868,6 +875,7 @@ void handle_transects(SimulationContext& ctx, const std::vector<std::string>& li
 
     std::string pendingComment;
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         if (!pl.comment.empty())
             pendingComment = pl.comment;
         auto tok = Tokenizer::tokenize(pl.data);

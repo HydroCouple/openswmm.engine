@@ -85,6 +85,7 @@ namespace openswmm::input {
  */
 void handle_map(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.empty())
             continue;
@@ -154,6 +155,7 @@ void handle_vertices(SimulationContext& ctx, const std::vector<std::string>& lin
         ys.clear();
 
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         const auto& tok = split(line);
         if (tok.size() < 3)
             continue;
@@ -227,6 +229,7 @@ void handle_polygons(SimulationContext& ctx, const std::vector<std::string>& lin
         ys.clear();
 
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         const auto& tok = split(line);
         if (tok.size() < 3)
             continue;
@@ -284,6 +287,7 @@ void handle_symbols(SimulationContext& ctx, const std::vector<std::string>& line
         ctx.spatial.gage_y.resize(ng, 0.0);
 
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 3)
             continue;
@@ -321,6 +325,7 @@ void handle_symbols(SimulationContext& ctx, const std::vector<std::string>& line
  */
 void handle_tags(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 3)
             continue;

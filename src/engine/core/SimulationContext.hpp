@@ -1242,6 +1242,72 @@ struct SimulationContext {
     std::vector<std::string> start_errors;
 
     /**
+     * @brief Where an input error was raised: its section and the file line of its row.
+     * @details `line` 0 means no row: the error was raised after reading, or the model came
+     *          from no file. `exact` is false when the section's handler did not say which row
+     *          it was reading; `line` is then the section's first row, which only places the
+     *          error in file order (E3.3, benchmarks issue #7).
+     */
+    struct InputLocation {
+        std::string section; ///< section tag, e.g. "JUNCTIONS"
+        int line = 0;        ///< 1-based file line of the row, 0 = none
+        bool exact = false;  ///< the row is the one the handler was reading
+    };
+
+    /**
+     * @brief Location of each error, index-parallel to errors for the errors InputReader
+     *        read; errors raised later have none (the vector is shorter).
+     */
+    std::vector<InputLocation> error_locations;
+
+    /**
+     * @brief The read ended as legacy's first pass does: on a duplicate ID or an [OPTIONS]
+     *        error, and errors holds only those. SWMMEngine::open reports nothing raised after.
+     */
+    bool input_first_pass_failed = false;
+
+    /**
+     * @brief InputReader's row cursor while it dispatches a section: the section, the file
+     *        line of each row the handler receives (nullptr outside a dispatch), and the row
+     *        the handler is reading (npos until its first input_row call).
+     */
+    struct InputCursor {
+        std::string section;
+        const std::vector<int>* lines = nullptr;
+        std::size_t row = static_cast<std::size_t>(-1);
+    } input_cursor;
+
+    /**
+     * @brief Called first in each pass of a section handler's row loop: errors raised since
+     *        the last call are stamped with the row read until now, then row @p i is current.
+     * @param i Index of the row in the handler's lines.
+     */
+    void input_row(std::size_t i) {
+        stamp_input_errors();
+        input_cursor.row = i;
+    }
+
+    /** @brief input_row for `for (const auto& line : lines)`: the index is line's offset. */
+    template <class Line> void input_row(const std::vector<Line>& lines, const Line& line) {
+        input_row(static_cast<std::size_t>(&line - lines.data()));
+    }
+
+    /** @brief Stamp the errors raised since the last stamp with the cursor's row. */
+    void stamp_input_errors() {
+        if (input_cursor.lines == nullptr || error_locations.size() >= errors.size())
+            return;
+        const std::vector<int>& lines = *input_cursor.lines;
+        InputLocation loc{input_cursor.section, 0, false};
+        if (input_cursor.row < lines.size()) {
+            loc.line = lines[input_cursor.row];
+            loc.exact = true;
+        } else if (!lines.empty()) {
+            loc.line = lines.front();
+        }
+        error_locations.resize(errors.size(), loc);
+    }
+
+    /**
      * @brief [2D_NODE_COUPLING] rows: per-node coupling structure type and its
      *        authored parameters (model data, kept with or without a mesh).
      * @details Nodes without a row take their class default

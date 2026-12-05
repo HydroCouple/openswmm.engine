@@ -101,6 +101,7 @@ void handle_controls(SimulationContext& ctx, const std::vector<std::string>& lin
     };
 
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.empty())
             continue;
@@ -174,6 +175,7 @@ static int parse_report_list(const std::vector<std::string>& tok, std::size_t st
  */
 void handle_report(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 2)
             continue;

@@ -465,6 +465,7 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
             return ctx_.error_code != 0 ? ctx_.error_code : SWMM_ERR_PARSE;
         }
     }
+    const std::size_t n_read_errors = ctx_.errors.size();
 
 #ifdef OPENSWMM_HAS_2D
     // If [2D_MESH_FILE] was present, load the external mesh file now.
@@ -831,6 +832,11 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
             ctx_.errors.push_back("Subcatchment " + ctx_.subcatch_names.name_of(s) +
                                   " has outlet *, which needs the 2D module.");
 #endif
+
+    // Legacy stops after its first pass on a duplicate ID or an [OPTIONS] error, so
+    // nothing found after it is reported (E3.3, benchmarks issue #7).
+    if (ctx_.input_first_pass_failed)
+        ctx_.errors.resize(n_read_errors);
 
     // Project-level sanity checks + step-clamp warnings (legacy project_validate:
     // WARNING 01/06/07). Must run before the fatal gate below so any warnings it

@@ -63,6 +63,7 @@ namespace openswmm::input {
 void handle_streets(SimulationContext& ctx, const std::vector<std::string>& lines) {
     // Format: ID  Tcrown  Hcurb  Sx  nRoad  (Hdep  Wg  Sides  Tback  Sback  nBack)
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 5)
             continue;
@@ -259,6 +260,7 @@ void handle_inlets(SimulationContext& ctx, const std::vector<std::string>& lines
     // retypes it COMBO (there is no COMBO keyword). Any other repeat of a name
     // is a duplicate ID, as for [STREETS].
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.size() < 3)
             continue;
@@ -389,6 +391,7 @@ void handle_inlets(SimulationContext& ctx, const std::vector<std::string>& lines
 void handle_inlet_usage(SimulationContext& ctx, const std::vector<std::string>& lines) {
     // Format: linkID  inletID  nodeID  (#Inlets  %Clog  Qmax  aLocal  wLocal  placement)
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 3)
             continue;
@@ -447,6 +450,7 @@ void handle_inlet_junctions(SimulationContext& ctx, const std::vector<std::strin
     // Tokens 1-3 mirror [VIRTUAL_JUNCTIONS]; tokens 4-11 are the
     // [INLET_USAGE] tail, so both grammars share parse_inlet_usage_tail.
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.size() < 5)
             continue;
@@ -519,6 +523,7 @@ void handle_adjustments(SimulationContext& ctx, const std::vector<std::string>& 
         ctx.subcatch_infil_pattern.resize(ns, -1);
 
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 2)
             continue;
@@ -614,6 +619,7 @@ namespace {
 void parse_frozen_ground(SimulationContext& ctx, const std::vector<std::string>& lines,
                          std::vector<std::pair<std::string, frost::Slab>>& rows) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         const auto tok = Tokenizer::tokenize(line);
         if (tok.empty())
             continue;
@@ -652,6 +658,7 @@ void handle_2d_frozen_ground(SimulationContext& ctx, const std::vector<std::stri
 void handle_events(SimulationContext& ctx, const std::vector<std::string>& lines) {
     // Format: StartDate  StartTime  EndDate  EndTime
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 4)
             continue;

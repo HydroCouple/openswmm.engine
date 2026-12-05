@@ -125,6 +125,7 @@ void handle_files(SimulationContext& ctx, const std::vector<std::string>& lines)
     };
 
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.empty())
             continue;
@@ -238,6 +239,7 @@ void handle_files(SimulationContext& ctx, const std::vector<std::string>& lines)
 void handle_restart(SimulationContext& ctx, const std::vector<std::string>& lines) {
     auto& r = ctx.restart;
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.empty())
             continue;

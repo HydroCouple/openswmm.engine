@@ -107,6 +107,7 @@ static int find_pattern(const PatternData& pat, const std::string& name) noexcep
  */
 void handle_patterns(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 2)
             continue;
@@ -174,6 +175,7 @@ void handle_patterns(SimulationContext& ctx, const std::vector<std::string>& lin
  */
 void handle_inflows(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 3)
             continue;
@@ -224,6 +226,7 @@ void handle_inflows(SimulationContext& ctx, const std::vector<std::string>& line
  */
 void handle_dwf(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 3)
             continue;
@@ -262,6 +265,7 @@ void handle_dwf(SimulationContext& ctx, const std::vector<std::string>& lines) {
  */
 void handle_rdii(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 3)
             continue;
@@ -304,6 +308,7 @@ void handle_rdii(SimulationContext& ctx, const std::vector<std::string>& lines) 
  */
 void handle_hydrographs(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.empty())
             continue;
@@ -419,6 +424,7 @@ void handle_hydrographs(SimulationContext& ctx, const std::vector<std::string>& 
  */
 void handle_rdii_decay(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
         if (tok.size() < 8)
             continue;

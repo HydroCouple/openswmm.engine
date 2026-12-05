@@ -117,6 +117,7 @@ void handle_timeseries(SimulationContext& ctx, const std::vector<std::string>& l
     bool seen_date = false;
 
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.empty())
             continue;
@@ -318,6 +319,7 @@ void handle_curves(SimulationContext& ctx, const std::vector<std::string>& lines
     TableType current_type = TableType::CURVE_RATING;
 
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.empty())
             continue;

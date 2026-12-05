@@ -134,6 +134,7 @@ void handle_junctions(SimulationContext& ctx, const std::vector<std::string>& li
     ctx.nodes.reserve_to(ctx.nodes.count() + static_cast<int>(lines.size()));
     ctx.node_names.reserve(static_cast<std::size_t>(ctx.node_names.size()) + lines.size());
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.empty())
             continue;
@@ -220,6 +221,7 @@ void handle_junctions(SimulationContext& ctx, const std::vector<std::string>& li
  */
 void handle_virtual_junctions(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.empty())
             continue;
@@ -286,6 +288,7 @@ void handle_outfalls(SimulationContext& ctx, const std::vector<std::string>& lin
     ctx.nodes.reserve_to(ctx.nodes.count() + static_cast<int>(lines.size()));
     ctx.node_names.reserve(static_cast<std::size_t>(ctx.node_names.size()) + lines.size());
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.empty())
             continue;
@@ -406,6 +409,7 @@ void handle_outfalls(SimulationContext& ctx, const std::vector<std::string>& lin
  */
 void handle_dividers(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.empty())
             continue;
@@ -535,6 +539,7 @@ void handle_dividers(SimulationContext& ctx, const std::vector<std::string>& lin
  */
 void handle_storage(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& pl : parse_section(lines)) {
+        ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.empty())
             continue;
@@ -672,6 +677,7 @@ void handle_coordinates(SimulationContext& ctx, const std::vector<std::string>& 
     std::vector<std::string> quoted;
 
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         if (line.find('"') == std::string::npos) {
             Tokenizer::tokenize_views_into(line, tok);
         } else {

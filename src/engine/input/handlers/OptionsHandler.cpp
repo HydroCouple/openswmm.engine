@@ -350,6 +350,7 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
     bool got_rpt_date = false, got_rpt_time = false;
 
     for (const auto& raw : lines) {
+        ctx.input_row(lines, raw);
         auto tokens = Tokenizer::tokenize(raw);
         if (tokens.size() < 2)
             continue;

@@ -232,6 +232,18 @@ private:
      *     clear prior objects, errors or error_code and does not roll back partial input.
      */
     void replay_deferred_rows(SimulationContext& ctx);
+
+    /**
+     * @brief Put the errors this read raised in legacy's order (E3.3, benchmarks issue #7).
+     *
+     * If any is a first-pass error (a duplicate ID outside [CONTROLS], or any [OPTIONS] error),
+     * only those are kept and ctx.input_first_pass_failed is set. The rest are stable-sorted by
+     * file line, errors with no row last, and a row keeps only its first error.
+     *
+     * @param[in,out] ctx Its errors from index @p first on are reordered with error_locations.
+     * @param first Number of errors ctx held before this read.
+     */
+    static void order_input_errors(SimulationContext& ctx, std::size_t first);
 };
 
 } /* namespace openswmm::input */
