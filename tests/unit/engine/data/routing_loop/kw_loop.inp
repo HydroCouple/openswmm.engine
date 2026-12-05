@@ -1,0 +1,31 @@
+[TITLE]
+Kinematic-wave links J1-J2-J3 close a loop; both engines refuse the run (benchmarks issue #5)
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         KINWAVE
+START_DATE           01/01/2026
+START_TIME           00:00:00
+END_DATE             01/01/2026
+END_TIME             01:00:00
+
+[JUNCTIONS]
+J1  0  5
+J2  0  5
+J3  0  5
+J4  0  5
+
+[OUTFALLS]
+O1  -1  FREE
+
+[CONDUITS]
+C1  J1  J2  100  0.013  1  0
+C2  J2  J3  100  0.013  1  0
+C3  J3  J1  100  0.013  1  0
+C4  J4  O1  100  0.013  0  0
+
+[XSECTIONS]
+C1  CIRCULAR  1  0  0  0
+C2  CIRCULAR  1  0  0  0
+C3  CIRCULAR  1  0  0  0
+C4  CIRCULAR  1  0  0  0

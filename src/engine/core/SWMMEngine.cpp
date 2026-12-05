@@ -58,6 +58,7 @@
 #include <cassert>
 #include <vector>
 #include "../hydraulics/TimestepController.hpp"
+#include "../hydraulics/TopoSort.hpp"
 #include "../input/PostParseResolver.hpp"
 #ifdef OPENSWMM_HAS_2D
 #include "../2d/gw/GwTransportSections.hpp"        // U4
@@ -11404,15 +11405,37 @@ void SWMMEngine::initHydraulics() noexcept {
     // build-from-wide. See docs/relational/RELATIONAL_NODE_REFACTOR_PLAN.md.
     ctx_.node_subtypes.rebuild_index(ctx_.nodes.count());
 
+    // ERROR 131 (benchmarks issue #5): legacy toposort_sortLinks finds a routing
+    // loop when routing opens and lists each cycle (findCycles); routing_open
+    // then returns, so none of the layout checks below runs. Router::init sorts
+    // the links, and so flags a loop, only for kinematic wave and steady flow.
+    const bool routing_loop = !ctx_.options.ignore_routing && router_.hasCycle();
+    if (routing_loop) {
+        std::string msg = format_error(ERR_LOOP, "");
+        for (const auto& cycle :
+             toposort::findCycles(ctx_.links.node1.data(), ctx_.links.node2.data(), ctx_.n_links(),
+                                  ctx_.n_nodes())) {
+            for (std::size_t i = 0; i < cycle.size(); ++i) {
+                if (i % 5 == 0)
+                    msg += "\n";
+                msg += "  " + ctx_.link_names.names()[static_cast<std::size_t>(cycle[i])];
+                if (i + 1 < cycle.size())
+                    msg += "  -->";
+            }
+        }
+        ctx_.errors.push_back(msg);
+        set_error(SWMM_ERR_PARSE, ctx_.errors.back().c_str());
+    }
+
     // Gap #83: Outfall connectivity + no-outlets validation
     // Gap #84: Conduit adverse slope (non-DW) + regulator from non-storage
     //
-    // Legacy runs all of these, and the routing-loop check below, only from
+    // Legacy runs all of these, and the routing-loop check above, only from
     // routing_open (flowrout_init and toposort_sortLinks), which swmm_start
     // calls only when DoRouting (swmm5.c:743, 760). With IGNORE_ROUTING YES
     // none of them runs: 3525-nodes, a KINWAVE deck with adverse conduits,
     // runs in legacy and failed here with ERROR 115.
-    if (!ctx_.options.ignore_routing) {
+    if (!ctx_.options.ignore_routing && !routing_loop) {
         int n_nl = ctx_.n_nodes();
         int n_ll = ctx_.n_links();
         std::vector<int> n_in(static_cast<std::size_t>(n_nl), 0);
@@ -11545,12 +11568,6 @@ void SWMMEngine::initHydraulics() noexcept {
         }
         // Gap #84b: legacy SWMM5 does not report ERROR 139 for regulators on
         // non-storage nodes in practice, so we suppress this check to match legacy output.
-    }
-
-    // Gap #44: detect routing loop — matching legacy ERR_LOOP in toposort.c
-    if (!ctx_.options.ignore_routing && router_.hasCycle()) {
-        set_error(SWMM_ERR_PARSE, "Routing loop detected: network contains a cycle that cannot "
-                                  "be topologically sorted (KW/STEADY routing only).");
     }
 
 #ifdef OPENSWMM_HAS_2D
