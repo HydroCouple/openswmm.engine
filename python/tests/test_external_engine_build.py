@@ -86,6 +86,19 @@ class TestExternalEngineBuild(unittest.TestCase):
         with self.assertRaises(ImportError):
             import openswmm.legacy.engine  # noqa: F401
 
+    def test_legacy_imports_name_the_engine_reader(self):
+        # Scripts written for the self-contained build import these; the error says why they
+        # are missing here and which reader to use instead.
+        messages = {}
+        for name in ("openswmm.output", "openswmm.solver", "openswmm.legacy"):
+            with self.subTest(name), self.assertRaises(ImportError) as raised:
+                importlib.import_module(name)
+            messages[name] = str(raised.exception)
+            self.assertIn("host application", messages[name])
+            self.assertIn("openswmm.engine.Results", messages[name])
+            self.assertIn(name, messages[name])
+        (Path(artifact_dir(self)) / "messages.json").write_text(json.dumps(messages, indent=1))
+
     def test_local_version_names_the_engine_abi(self):
         import openswmm
         import openswmm.engine
