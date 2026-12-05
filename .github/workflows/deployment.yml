@@ -458,7 +458,12 @@ jobs:
           bash "$RUNNER_TEMP/kokkos/.github/scripts/install-macos-acpp.sh" "$RUNNER_TEMP/toolchain"
           {
             echo "CIBW_BEFORE_ALL_MACOS=brew install ninja"
-            echo "METAL_SKBUILD_ARGS=SKBUILD_CMAKE_ARGS=\"-DOPENSWMM_ENABLE_METAL_FACES=ON;-DOPENSWMM_ACPP_EXECUTABLE=$RUNNER_TEMP/toolchain/install/bin/acpp;-DOPENSWMM_KOKKOS_SOURCE_DIR=$RUNNER_TEMP/kokkos;-DOPENSWMM_METAL_SDK=$(xcrun --show-sdk-path)\""
+            # cibuildwheel tags an arm64 wheel from _PYTHON_HOST_PLATFORM, which it sets to macosx-11.0-arm64
+            # unless the environment names it; MACOSX_DEPLOYMENT_TARGET alone does not change the tag.
+            echo "METAL_CIBW_ENVIRONMENT=_PYTHON_HOST_PLATFORM=macosx-26.0-arm64 SKBUILD_CMAKE_ARGS=\"-DOPENSWMM_ENABLE_METAL_FACES=ON;-DOPENSWMM_ACPP_EXECUTABLE=$RUNNER_TEMP/toolchain/install/bin/acpp;-DOPENSWMM_KOKKOS_SOURCE_DIR=$RUNNER_TEMP/kokkos;-DOPENSWMM_METAL_SDK=$(xcrun --show-sdk-path)\""
+            # The plugin reaches delocate asking for @rpath/libomp.dylib with no rpath to Homebrew's libomp;
+            # delocate also searches DYLD_FALLBACK_LIBRARY_PATH and bundles the copy the engine already uses.
+            echo "CIBW_REPAIR_WHEEL_COMMAND_MACOS=DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/opt/libomp/lib delocate-wheel --require-archs {delocate_archs} -w {dest_dir} -v {wheel}"
           } >> "$GITHUB_ENV"
 
       - name: Build wheels
@@ -481,7 +486,7 @@ jobs:
           # (wheel ended up tagged macosx_10_9 despite the toml override).
           # CIBW_ENVIRONMENT_MACOS is read early and applied uniformly.
           # The macos-26 leg builds at 26.0 with the Metal configure arguments of the step above.
-          CIBW_ENVIRONMENT_MACOS: MACOSX_DEPLOYMENT_TARGET=${{ matrix.metal && '26.0' || '11.0' }} VCPKG_ROOT=${{ github.workspace }}/vcpkg ${{ env.METAL_SKBUILD_ARGS }}
+          CIBW_ENVIRONMENT_MACOS: MACOSX_DEPLOYMENT_TARGET=${{ matrix.metal && '26.0' || '11.0' }} VCPKG_ROOT=${{ github.workspace }}/vcpkg ${{ env.METAL_CIBW_ENVIRONMENT }}
 
       - name: Check wheels for CPU-specific instructions
         if: runner.os == 'Linux'

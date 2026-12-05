@@ -497,6 +497,14 @@ class Surface2D:
         """Author a parameter from its token; None or "" clears it."""
         ...
 
+    def get_node_lid_state(self, node_idx: int) -> tuple[int, float, float]:
+        """Sealed-lid (state, seconds blown out, seconds until capped again) during a run."""
+        ...
+
+    def get_node_lid_states(self) -> npt.NDArray[np.intc]:
+        """Sealed-lid state code of every node (0 none, 1 sealed, 2 blown out)."""
+        ...
+
     # ====================================================================
     # State (depth/velocity) - per triangle bulk arrays
     #
