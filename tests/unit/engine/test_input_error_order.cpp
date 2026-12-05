@@ -17,21 +17,23 @@
 /**
  * @file      test_input_error_order.cpp
  * @brief     Input errors in legacy's order: file order, one per row, and only the first-pass
- *            errors when there are any (E3.3 phase 1, benchmarks issue #7).
+ *            errors when there are any (E3.3 phases 1 and 2, benchmarks issue #7).
  *
  * @details Legacy reads the file twice. Its first pass registers every object and reads
  *          [OPTIONS]; a duplicate ID or a bad option ends the read there. Its second pass reports
  *          the first error of each row, in file order. v6 reported errors in the order its
- *          handlers raised them, several per row, and went on past a duplicate ID. The reader
- *          tests use stand-in section handlers; the engine test runs both engines on a deck in
- *          data/input_error_order/ and writes the reports there with the `_` prefix that
- *          .gitignore excludes.
+ *          handlers raised them, several per row, and went on past a duplicate ID. Errors found
+ *          after reading (undefined names) came after every other, and checks legacy runs only on
+ *          clean input were reported beside input errors. The reader tests use stand-in section
+ *          handlers; the engine tests run both engines on decks in data/input_error_order/ and
+ *          write the reports there with the `_` prefix that .gitignore excludes.
  */
 
 #include <gtest/gtest.h>
 
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/SimulationContext.hpp"
@@ -39,6 +41,10 @@
 #include "input/SectionRegistry.hpp"
 
 #include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/engine/openswmm_links.h>
+#include <openswmm/engine/openswmm_model.h>
+#include <openswmm/engine/openswmm_nodes.h>
+#include <openswmm/engine/openswmm_tables.h>
 #include <openswmm/legacy/engine/openswmm_solver.h>
 
 namespace {
@@ -79,6 +85,42 @@ Lines errorLines(const std::string& rpt) {
         out.push_back(rpt.substr(at, end == std::string::npos ? end : end - at));
         at = end;
     }
+    return out;
+}
+
+/** The error codes of @p lines, in order ("  ERROR 209: ..." gives 209). */
+std::vector<int> codes(const Lines& lines) {
+    std::vector<int> out;
+    for (const auto& line : lines) {
+        const auto at = line.find("ERROR ");
+        if (at != std::string::npos)
+            out.push_back(std::stoi(line.substr(at + 6)));
+    }
+    return out;
+}
+
+/** Legacy runs input_error_order/<name>.inp, which must fail; its report's error lines. */
+Lines legacyErrors(const std::string& name) {
+    const std::string base = "input_error_order/_" + name + "_legacy";
+    EXPECT_NE(swmm_run(("input_error_order/" + name + ".inp").c_str(), (base + ".rpt").c_str(),
+                       (base + ".out").c_str()),
+              0)
+        << name;
+    return errorLines(slurp(base + ".rpt"));
+}
+
+/** v6 opens input_error_order/<name>.inp, which must fail; its API error list. */
+Lines v6Errors(const std::string& name) {
+    const std::string base = "input_error_order/_" + name + "_v6";
+    SWMM_Engine e = swmm_engine_create();
+    EXPECT_NE(swmm_engine_open(e, ("input_error_order/" + name + ".inp").c_str(),
+                               (base + ".rpt").c_str(), (base + ".out").c_str(), nullptr),
+              SWMM_OK)
+        << name;
+    Lines out;
+    for (int i = 0; i < swmm_get_error_count(e); ++i)
+        out.emplace_back(swmm_get_error_at(e, i));
+    swmm_engine_destroy(e);
     return out;
 }
 
@@ -174,4 +216,64 @@ TEST(InputErrorOrder, DuplicateIdIsTheOnlyErrorAsInLegacy) {
     EXPECT_STREQ(swmm_get_error_at(e, 0), "  ERROR 207: duplicate ID name J1.");
     swmm_engine_destroy(e);
     EXPECT_EQ(errorLines(slurp(v6_rpt)), Lines{"ERROR 207: duplicate ID name J1."});
+}
+
+// ---- Phase 2: errors found after reading take their rows' places --------------------------------
+
+TEST(InputErrorOrder, UndefinedNameFoundAfterReadingKeepsItsRowsPlace) {
+    // The gage name resolves after reading; its row comes before the unknown shape's.
+    const Lines legacy = legacyErrors("resolver_row_order");
+    EXPECT_EQ(codes(legacy), (std::vector<int>{209, 205})) << ::testing::PrintToString(legacy);
+    const Lines v6 = v6Errors("resolver_row_order");
+    EXPECT_EQ(codes(v6), codes(legacy)) << ::testing::PrintToString(v6);
+    ASSERT_FALSE(v6.empty());
+    EXPECT_EQ(v6[0], "  ERROR 209: undefined object RG9.");
+}
+
+TEST(InputErrorOrder, ConduitWithTwoUndefinedNodesIsOneError) {
+    const Lines legacy = legacyErrors("two_undefined_nodes");
+    ASSERT_EQ(legacy.size(), 1u) << ::testing::PrintToString(legacy);
+    EXPECT_EQ(legacy[0].rfind("ERROR 209: undefined object J9", 0), 0u) << legacy[0];
+    EXPECT_EQ(v6Errors("two_undefined_nodes"), Lines{"  ERROR 209: undefined object J9."});
+}
+
+TEST(InputErrorOrder, CurveSequenceWaitsForCleanInput) {
+    // Legacy checks curve sequence in project_validate, which an input error skips.
+    const Lines legacy = legacyErrors("curve_sequence_and_shape");
+    EXPECT_EQ(codes(legacy), std::vector<int>{205}) << ::testing::PrintToString(legacy);
+    const Lines v6 = v6Errors("curve_sequence_and_shape");
+    EXPECT_EQ(codes(v6), codes(legacy)) << ::testing::PrintToString(v6);
+}
+
+TEST(InputErrorOrder, CurveSequenceAndAmbiguousOutletReportTogether) {
+    // On clean input both checks run, the curves first.
+    const Lines legacy = legacyErrors("curve_sequence_and_ambiguous_outlet");
+    EXPECT_EQ(codes(legacy), (std::vector<int>{171, 108})) << ::testing::PrintToString(legacy);
+    const Lines v6 = v6Errors("curve_sequence_and_ambiguous_outlet");
+    EXPECT_EQ(codes(v6), codes(legacy)) << ::testing::PrintToString(v6);
+}
+
+TEST(InputErrorOrder, ApiModelWithACurveOutOfSequenceStillFailsToFinalize) {
+    // An opened deck checks curve sequence when it validates; a model built through the API has
+    // no such stage, so finalizing it must still refuse the curve.
+    SWMM_Engine e = swmm_engine_new();
+    ASSERT_NE(e, nullptr);
+    ASSERT_EQ(swmm_node_add(e, "J0", SWMM_NODE_JUNCTION), SWMM_OK);
+    ASSERT_EQ(swmm_node_add(e, "OUT", SWMM_NODE_OUTFALL), SWMM_OK);
+    ASSERT_EQ(swmm_link_add(e, "C1", SWMM_LINK_CONDUIT), SWMM_OK);
+    ASSERT_EQ(swmm_link_set_nodes(e, 0, 0, 1), SWMM_OK);
+    ASSERT_EQ(swmm_node_set_invert_elev(e, 0, 10.0), SWMM_OK);
+    ASSERT_EQ(swmm_node_set_invert_elev(e, 1, 7.0), SWMM_OK);
+    ASSERT_EQ(swmm_link_set_length(e, 0, 400.0), SWMM_OK);
+    ASSERT_EQ(swmm_link_set_xsect(e, 0, SWMM_XSECT_CIRCULAR, 1.5, 0.0, 0.0, 0.0), SWMM_OK);
+    ASSERT_EQ(swmm_curve_add(e, "SC1", 1 /* STORAGE */), SWMM_OK);
+    const int sc1 = swmm_table_index(e, "SC1");
+    ASSERT_GE(sc1, 0);
+    for (const auto& [x, y] : {std::pair{0.0, 10.0}, std::pair{2.0, 20.0}, std::pair{1.0, 30.0}})
+        ASSERT_EQ(swmm_table_add_point(e, sc1, x, y), SWMM_OK);
+    EXPECT_NE(swmm_finalize_model(e), SWMM_OK);
+    const char* msg = swmm_get_last_error_msg(e);
+    EXPECT_NE(std::string(msg ? msg : "").find("ERROR 171"), std::string::npos) << (msg ? msg : "");
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
 }

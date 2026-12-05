@@ -383,17 +383,15 @@ TEST(SentinelParityRegulators, EveryTypeOnItsOwnShapeOpens) {
 
 // A row whose Geom1 is 0 on an allowed shape: the [XSECTIONS] handler reports
 // the cross section (ERROR 119, legacy's only message, since it stops reading
-// there) and the shape check, which sees no dimension, adds ERROR 143. v6
-// reports every error it finds, so both are expected.
-TEST(SentinelParityRegulators, Geom1ZeroOnAnAllowedShapeReportsBoth) {
+// there). The shape check (ERROR 143) is a validation check, which legacy and
+// v6 run only on clean input (E3.3, benchmarks issue #7).
+TEST(SentinelParityRegulators, Geom1ZeroOnAnAllowedShapeReportsOnlyTheCrossSection) {
     std::string rpt;
     EXPECT_NE(run_model("sentinel_regulator_geom1_zero", rpt), SWMM_OK);
     EXPECT_TRUE(contains(
         rpt, "ERROR 119: invalid cross section for Link W_TR (Geom1 0 in [XSECTIONS] must be > 0)"))
         << rpt;
-    EXPECT_TRUE(contains(rpt, "ERROR 143: Regulator W_TR has invalid cross-section shape.")) << rpt;
-    for (const char* link : {"OR_C", "OR_R", "W_SF", "W_VN", "W_TZ", "W_RD"})
-        EXPECT_FALSE(contains(rpt, std::string("Regulator ") + link)) << link << "\n" << rpt;
+    EXPECT_FALSE(contains(rpt, "ERROR 143: Regulator")) << rpt;
 }
 
 // The programmatic builder reaches the same check through swmm_finalize_model,

@@ -399,6 +399,11 @@ SWMM_ENGINE_API int swmm_finalize_model(SWMM_Engine engine) {
     // the programmatically-built model is missing the derived state the router
     // and computational modules depend on.
     openswmm::input::resolve_cross_references(ctx);
+    // An opened deck reports the checks legacy runs in project_validate when it validates (E3.3,
+    // benchmarks issue #7); a built model has no such stage, so they fail it here as before.
+    for (auto& held : ctx.validation_errors)
+        ctx.errors.push_back(std::move(held.second));
+    ctx.validation_errors.clear();
     // An opened deck reports the rain-file errors when its run starts (benchmarks issue #6); a
     // built model has no such stage, so they fail the initialization below as before.
     ctx.errors.insert(ctx.errors.end(), ctx.start_errors.begin(), ctx.start_errors.end());

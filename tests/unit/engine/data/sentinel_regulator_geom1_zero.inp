@@ -1,5 +1,5 @@
 [TITLE]
-A transverse weir on RECT_OPEN with Geom1 0: the number error, then ERROR 143 for the missing dimension
+A transverse weir on RECT_OPEN with Geom1 0: only the cross-section error, as in legacy (the shape check waits for clean input)
 
 [OPTIONS]
 FLOW_UNITS     CFS

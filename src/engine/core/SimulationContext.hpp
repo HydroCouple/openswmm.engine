@@ -1246,12 +1246,16 @@ struct SimulationContext {
      * @details `line` 0 means no row: the error was raised after reading, or the model came
      *          from no file. `exact` is false when the section's handler did not say which row
      *          it was reading; `line` is then the section's first row, which only places the
-     *          error in file order (E3.3, benchmarks issue #7).
+     *          error in file order (E3.3, benchmarks issue #7). An error raised after reading
+     *          names its row by `section` and `object` instead (push_row_error); the open finds
+     *          the line only if it fails (InputReader::locate_row_errors).
      */
     struct InputLocation {
         std::string section; ///< section tag, e.g. "JUNCTIONS"
         int line = 0;        ///< 1-based file line of the row, 0 = none
         bool exact = false;  ///< the row is the one the handler was reading
+        std::string object;  ///< the row's token `token` when the line is still to be found
+        int token = 0;       ///< which token of the row is `object`
     };
 
     /**
@@ -1265,6 +1269,36 @@ struct SimulationContext {
      *        error, and errors holds only those. SWMMEngine::open reports nothing raised after.
      */
     bool input_first_pass_failed = false;
+
+    /** @brief The file lines [first, last] of one section the reader read. */
+    struct InputSectionRange {
+        std::string section;
+        int first = 0;
+        int last = 0;
+    };
+
+    /** @brief Every section the text reader read, in file order (empty for other readers). */
+    std::vector<InputSectionRange> input_section_ranges;
+
+    /**
+     * @brief Push an error raised after reading for the row of [@p section] whose token
+     *        @p token is @p object (legacy raises it while it reads that row).
+     */
+    void push_row_error(std::string msg, std::string section, std::string object, int token = 0) {
+        error_locations.resize(errors.size());
+        errors.push_back(std::move(msg));
+        error_locations.push_back({std::move(section), 0, false, std::move(object), token});
+    }
+
+    /** @brief The point of legacy project_validate at which a held validation error is reported. */
+    enum class ValidationStage { TABLES, LINKS, NODES };
+
+    /**
+     * @brief Errors the resolver finds that legacy raises in project_validate, which runs only
+     *        on clean input: validate_project reports them at their stage, and an open with
+     *        input errors drops them (E3.3, benchmarks issue #7).
+     */
+    std::vector<std::pair<ValidationStage, std::string>> validation_errors;
 
     /**
      * @brief InputReader's row cursor while it dispatches a section: the section, the file

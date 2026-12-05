@@ -59,6 +59,7 @@
 #include <vector>
 #include "../hydraulics/TimestepController.hpp"
 #include "../hydraulics/TopoSort.hpp"
+#include "../input/InputReader.hpp"
 #include "../input/PostParseResolver.hpp"
 #ifdef OPENSWMM_HAS_2D
 #include "../2d/gw/GwTransportSections.hpp"        // U4
@@ -845,7 +846,12 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
     if (ctx_.errors.empty()) {
         perf::ScopedTimer _pt(perf::sec_open_validate);
         validate_project();
+    } else if (inp_path && inp_path[0] != '\0') {
+        // Input errors are reported in file order, one per row (E3.3, benchmarks issue #7):
+        // find the rows of the errors raised after reading.
+        input::InputReader::locate_row_errors(ctx_, inp_path);
     }
+    ctx_.validation_errors.clear();
     // Rain-file errors legacy raises at swmm_start (rain_open), so only once input and
     // validation are clean; a missing climate file (ERROR 337, validation) comes first.
     if (ctx_.errors.empty())
@@ -11049,6 +11055,15 @@ void SWMMEngine::tracePhase(int phase, double start, double duration) noexcept {
 void SWMMEngine::validate_project() noexcept {
     auto& opt = ctx_.options;
 
+    // Errors the resolver held for validation (E3.3, benchmarks issue #7), at legacy's stage.
+    const auto report_held = [this](SimulationContext::ValidationStage stage) {
+        for (const auto& [s, msg] : ctx_.validation_errors)
+            if (s == stage)
+                ctx_.errors.push_back(msg);
+    };
+    // Legacy project_validate checks the curves and time series first (table_validate).
+    report_held(SimulationContext::ValidationStage::TABLES);
+
     // ERROR 337: legacy climate_validate opens a [TEMPERATURE] FILE before it validates the
     // subcatchments, and refuses the run when it cannot (climate_openFile). v6 opened it only at
     // start and ran on without climate data (benchmarks issue #6). Same path as the start-time open.
@@ -11163,6 +11178,9 @@ void SWMMEngine::validate_project() noexcept {
                 ctx_.errors.push_back(format_error(ERR_PUMP_LIMITS, ctx_.link_names.name_of(j)));
         }
     }
+    // Then the rest of link_validate (ERROR 143) and node_validate (ERROR 136).
+    report_held(SimulationContext::ValidationStage::LINKS);
+    report_held(SimulationContext::ValidationStage::NODES);
 
     // WARNING 06: dry-weather step increased to the wet-weather step (legacy
     // project.c). Empty object id, matching legacy.

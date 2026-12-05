@@ -365,6 +365,22 @@ void resolve_external_file_slots(SimulationContext& ctx, const std::string& anch
  * @param[in,out] file_cache Borrowed per-resolution cache shared by gages and time-series
  *     consumers; parsed file objects remain cache-owned.
  */
+/** @brief The section a link of type @p type is defined in (where its row errors belong). */
+static const char* link_section(LinkType type) {
+    switch (type) {
+    case LinkType::PUMP:
+        return "PUMPS";
+    case LinkType::ORIFICE:
+        return "ORIFICES";
+    case LinkType::WEIR:
+        return "WEIRS";
+    case LinkType::OUTLET:
+        return "OUTLETS";
+    default:
+        return "CONDUITS";
+    }
+}
+
 static void load_external_timeseries_files(SimulationContext& ctx, const std::string& inp_dir,
                                            MultiColumnFileCache& file_cache) {
     for (std::size_t t = 0; t < ctx.tables.tables.size(); ++t) {
@@ -433,15 +449,17 @@ static void load_external_timeseries_files(SimulationContext& ctx, const std::st
             if (!pf) {
                 // Loud, not silent: an unreadable FILE series previously
                 // loaded as empty and read 0.0 at every lookup.
-                ctx.errors.push_back(format_error(st == SeriesFileStatus::OPEN_FAILED
-                                                      ? openswmm::ERR_TABLE_FILE_OPEN
-                                                      : openswmm::ERR_TABLE_FILE_READ,
-                                                  tbl.id));
+                ctx.validation_errors.emplace_back(SimulationContext::ValidationStage::TABLES,
+                                                   format_error(st == SeriesFileStatus::OPEN_FAILED
+                                                                    ? openswmm::ERR_TABLE_FILE_OPEN
+                                                                    : openswmm::ERR_TABLE_FILE_READ,
+                                                                tbl.id));
                 continue;
             }
             const int col = col_name.empty() ? pf->first_data_column() : pf->find_column(col_name);
             if (col < 0) {
-                ctx.errors.push_back(
+                ctx.validation_errors.emplace_back(
+                    SimulationContext::ValidationStage::TABLES,
                     format_error(openswmm::ERR_TABLE_FILE_READ, tbl.id,
                                  "column \"" + col_name + "\" not found in " + file_path));
                 continue;
@@ -456,7 +474,8 @@ static void load_external_timeseries_files(SimulationContext& ctx, const std::st
                 tbl.y.push_back(vals[i]);
             }
             if (tbl.x.empty()) {
-                ctx.errors.push_back(
+                ctx.validation_errors.emplace_back(
+                    SimulationContext::ValidationStage::TABLES,
                     format_error(openswmm::ERR_TABLE_FILE_READ, tbl.id, file_path));
                 continue;
             }
@@ -477,7 +496,9 @@ static void load_external_timeseries_files(SimulationContext& ctx, const std::st
                 // Was a silent skip; legacy reports ERROR 361 and fails the
                 // open, so match it — an unloadable series otherwise reads
                 // as 0.0 everywhere with a clean-looking report.
-                ctx.errors.push_back(format_error(openswmm::ERR_TABLE_FILE_OPEN, tbl.id));
+                ctx.validation_errors.emplace_back(
+                    SimulationContext::ValidationStage::TABLES,
+                    format_error(openswmm::ERR_TABLE_FILE_OPEN, tbl.id));
                 continue;
             }
         }
@@ -626,7 +647,9 @@ static void load_external_timeseries_files(SimulationContext& ctx, const std::st
         // rows (wrong delimiter, wrong format) previously produced an
         // empty series that read as 0.0 at every lookup.
         if (tbl.x.empty()) {
-            ctx.errors.push_back(format_error(openswmm::ERR_TABLE_FILE_READ, tbl.id, file_path));
+            ctx.validation_errors.emplace_back(
+                SimulationContext::ValidationStage::TABLES,
+                format_error(openswmm::ERR_TABLE_FILE_READ, tbl.id, file_path));
             continue;
         }
 
@@ -2171,7 +2194,8 @@ static void resolve_inlet_references(SimulationContext& ctx) {
             continue;
         const int c = ctx.find_curve(ctx.inlets.curve_id[ui]);
         if (c < 0) {
-            ctx.errors.push_back(format_error(ERR_NAME, ctx.inlets.curve_id[ui]));
+            ctx.push_row_error(format_error(ERR_NAME, ctx.inlets.curve_id[ui]), "INLETS",
+                               ctx.inlets.names[ui]);
             continue;
         }
         const TableType tt = ctx.tables[c].type;
@@ -2182,9 +2206,9 @@ static void resolve_inlet_references(SimulationContext& ctx) {
         else {
             // Legacy drops the usage (WARN12); the curve itself is the defect,
             // so report it against the only curve-specific parse code we have.
-            ctx.errors.push_back(
-                format_error(ERR_CURVE_SEQUENCE, ctx.inlets.curve_id[ui],
-                             "(a custom inlet needs a DIVERSION or RATING curve)"));
+            ctx.push_row_error(format_error(ERR_CURVE_SEQUENCE, ctx.inlets.curve_id[ui],
+                                            "(a custom inlet needs a DIVERSION or RATING curve)"),
+                               "INLETS", ctx.inlets.names[ui]);
             continue;
         }
         ctx.inlets.curve_index[ui] = c;
@@ -2232,7 +2256,8 @@ static void resolve_inlet_references(SimulationContext& ctx) {
             // inlet_readUsageParams parity) if the node never appeared.
             const int ci = ctx.node_names.find(U.pending_capture_name[ur]);
             if (ci < 0)
-                ctx.errors.push_back(format_error(ERR_NAME, U.pending_capture_name[ur]));
+                ctx.push_row_error(format_error(ERR_NAME, U.pending_capture_name[ur]),
+                                   "INLET_USAGE", ctx.link_names.name_of(U.link_index[ur]));
             U.node_index[ur] = ci;
             U.pending_capture_name[ur].clear();
         }
@@ -2895,7 +2920,8 @@ void resolve_cross_references(SimulationContext& ctx) {
                 // Outlet references neither a node nor a subcatchment — legacy
                 // raises a fatal ERR_NAME (209 undefined object). Surface it so
                 // the open fails instead of silently dropping the outlet.
-                ctx.errors.push_back(format_error(ERR_NAME, name));
+                ctx.push_row_error(format_error(ERR_NAME, name), "SUBCATCHMENTS",
+                                   ctx.subcatch_names.name_of(s));
             }
         }
     }
@@ -2919,7 +2945,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             continue;
         ctx.subcatches.gw_aquifer[us] = ctx.aquifer_names.find(nm);
         if (ctx.subcatches.gw_aquifer[us] < 0)
-            ctx.errors.push_back(format_error(ERR_NAME, nm));
+            ctx.push_row_error(format_error(ERR_NAME, nm), "GROUNDWATER",
+                               ctx.subcatch_names.name_of(si));
     }
     ctx.pending_gw_aquifers.clear();
     for (const auto& [si, nm] : ctx.pending_gw_nodes) {
@@ -2930,7 +2957,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             continue;
         ctx.subcatches.gw_node[us] = ctx.node_names.find(nm);
         if (ctx.subcatches.gw_node[us] < 0)
-            ctx.errors.push_back(format_error(ERR_NAME, nm));
+            ctx.push_row_error(format_error(ERR_NAME, nm), "GROUNDWATER",
+                               ctx.subcatch_names.name_of(si));
     }
     ctx.pending_gw_nodes.clear();
 
@@ -2959,7 +2987,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             // with no pack and no diagnostic: it simply never accumulated
             // snow, and a deck legacy refuses ran to completion. Mirrors the
             // IRREGULAR transect and CUSTOM curve checks.
-            ctx.errors.push_back(format_error(ERR_NAME, name));
+            ctx.push_row_error(format_error(ERR_NAME, name), "SUBCATCHMENTS",
+                               ctx.subcatch_names.name_of(s));
     }
 
     // -------------------------------------------------------------------------
@@ -2986,7 +3015,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             ctx.subcatches.gage[us] = idx;
         } else {
             ctx.subcatches.gage[us] = -1;
-            ctx.errors.push_back(format_error(ERR_NAME, name));
+            ctx.push_row_error(format_error(ERR_NAME, name), "SUBCATCHMENTS",
+                               ctx.subcatch_names.name_of(s));
         }
     }
 
@@ -3047,7 +3077,8 @@ void resolve_cross_references(SimulationContext& ctx) {
         if (S.curve[ur] < 0 && !S.curve_name[ur].empty()) {
             S.curve[ur] = ctx.find_curve(S.curve_name[ur]);
             if (S.curve[ur] < 0)
-                ctx.errors.push_back(format_error(ERR_NAME, S.curve_name[ur]));
+                ctx.push_row_error(format_error(ERR_NAME, S.curve_name[ur]), "STORAGE",
+                                   ctx.node_names.name_of(i));
         }
     }
 
@@ -3062,7 +3093,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             continue;
         const int sc = ctx.subcatch_names.find(name);
         if (sc < 0)
-            ctx.errors.push_back(format_error(ERR_NAME, name));
+            ctx.push_row_error(format_error(ERR_NAME, name), "OUTFALLS",
+                               ctx.node_names.name_of(outfalls.node_idx[r]));
         else
             outfalls.route_to[r] = sc;
     }
@@ -3092,7 +3124,7 @@ void resolve_cross_references(SimulationContext& ctx) {
         const std::string& nm = O.param_name[ur];
         const int t = nm.empty() ? -1 : (is_tidal ? ctx.find_curve(nm) : ctx.find_timeseries(nm));
         if (t < 0) {
-            ctx.errors.push_back(format_error(ERR_NAME, nm));
+            ctx.push_row_error(format_error(ERR_NAME, nm), "OUTFALLS", ctx.node_names.name_of(i));
             continue;
         }
         // Enforce the referent kind legacy got for free from separate
@@ -3100,7 +3132,7 @@ void resolve_cross_references(SimulationContext& ctx) {
         const bool is_ts =
             (ctx.tables.tables[static_cast<std::size_t>(t)].type == TableType::TIMESERIES);
         if (is_tidal == is_ts) {
-            ctx.errors.push_back(format_error(ERR_NAME, nm));
+            ctx.push_row_error(format_error(ERR_NAME, nm), "OUTFALLS", ctx.node_names.name_of(i));
             continue;
         }
         O.param[ur] = static_cast<double>(t);
@@ -3126,7 +3158,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             continue;
         ctx.link_subtypes.pumps.curve[upr] = ctx.find_curve(ctx.links.pump_curve_name[uj]);
         if (ctx.link_subtypes.pumps.curve[upr] < 0)
-            ctx.errors.push_back(format_error(ERR_NAME, ctx.links.pump_curve_name[uj]));
+            ctx.push_row_error(format_error(ERR_NAME, ctx.links.pump_curve_name[uj]), "PUMPS",
+                               ctx.link_names.name_of(j));
     }
 
     // Outlet (TABULAR) rating curve name resolution — curve name stored in
@@ -3148,7 +3181,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             continue;
         ctx.link_subtypes.outlets.curve[uolr] = ctx.find_curve(ctx.links.pump_curve_name[uj]);
         if (ctx.link_subtypes.outlets.curve[uolr] < 0)
-            ctx.errors.push_back(format_error(ERR_NAME, ctx.links.pump_curve_name[uj]));
+            ctx.push_row_error(format_error(ERR_NAME, ctx.links.pump_curve_name[uj]), "OUTLETS",
+                               ctx.link_names.name_of(j));
     }
 
     // Weir discharge-coefficient curve (legacy Weir.cdCurve, the [WEIRS]
@@ -3167,7 +3201,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             continue;
         ctx.link_subtypes.weirs.cd_curve[uwr] = ctx.find_curve(ctx.links.pump_curve_name[uj]);
         if (ctx.link_subtypes.weirs.cd_curve[uwr] < 0)
-            ctx.errors.push_back(format_error(ERR_NAME, ctx.links.pump_curve_name[uj]));
+            ctx.push_row_error(format_error(ERR_NAME, ctx.links.pump_curve_name[uj]), "WEIRS",
+                               ctx.link_names.name_of(j));
     }
 
     // Convert pump startup/shutoff depths from display units → internal (ft)
@@ -3224,7 +3259,8 @@ void resolve_cross_references(SimulationContext& ctx) {
     // Iterate backwards so erase() keeps remaining indices valid.
     {
         auto resolve_node_rows = [&ctx](auto& store, std::vector<int>& idx,
-                                        const std::vector<std::string>& names) {
+                                        const std::vector<std::string>& names,
+                                        const char* section) {
             for (int i = store.count() - 1; i >= 0; --i) {
                 auto ui = static_cast<std::size_t>(i);
                 if (idx[ui] >= 0)
@@ -3234,14 +3270,17 @@ void resolve_cross_references(SimulationContext& ctx) {
                     idx[ui] = ctx.node_names.find(name);
                     if (idx[ui] >= 0)
                         continue;
-                    ctx.errors.push_back(format_error(ERR_NAME, name));
+                    ctx.push_row_error(format_error(ERR_NAME, name), section, name);
                 }
                 store.erase(i); // never expose an unresolved row downstream
             }
         };
-        resolve_node_rows(ctx.ext_inflows, ctx.ext_inflows.node_idx, ctx.ext_inflows.node_name);
-        resolve_node_rows(ctx.dwf_inflows, ctx.dwf_inflows.node_idx, ctx.dwf_inflows.node_name);
-        resolve_node_rows(ctx.rdii_assigns, ctx.rdii_assigns.node_idx, ctx.rdii_assigns.node_name);
+        resolve_node_rows(ctx.ext_inflows, ctx.ext_inflows.node_idx, ctx.ext_inflows.node_name,
+                          "INFLOWS");
+        resolve_node_rows(ctx.dwf_inflows, ctx.dwf_inflows.node_idx, ctx.dwf_inflows.node_name,
+                          "DWF");
+        resolve_node_rows(ctx.rdii_assigns, ctx.rdii_assigns.node_idx, ctx.rdii_assigns.node_name,
+                          "RDII");
     }
 
     // -------------------------------------------------------------------------
@@ -3253,12 +3292,13 @@ void resolve_cross_references(SimulationContext& ctx) {
         std::unordered_map<std::string, int, CiHash, CiEqual> pattern_by_name;
         for (int k = 0; k < ctx.patterns.count(); ++k)
             pattern_by_name.emplace(ctx.patterns.names[static_cast<std::size_t>(k)], k);
-        auto check = [&](const std::string& name) {
+        auto check = [&](const std::string& name, const char* section, const std::string& node) {
             if (!name.empty() && pattern_by_name.find(name) == pattern_by_name.end())
-                ctx.errors.push_back(format_error(ERR_NAME, name));
+                ctx.push_row_error(format_error(ERR_NAME, name), section, node);
         };
-        for (const auto& name : ctx.ext_inflows.pattern_name)
-            check(name);
+        for (int i = 0; i < ctx.ext_inflows.count(); ++i)
+            check(ctx.ext_inflows.pattern_name[static_cast<std::size_t>(i)], "INFLOWS",
+                  ctx.ext_inflows.node_name[static_cast<std::size_t>(i)]);
         // A pollutant inflow's type is CONCEN or MASS (legacy inflow.c ERR_KEYWORD otherwise;
         // InflowsHandler has already read the legacy prefix forms). FLOW is what this engine
         // stores when a row gives no type.
@@ -3267,14 +3307,16 @@ void resolve_cross_references(SimulationContext& ctx) {
             const std::string& type = ctx.ext_inflows.inflow_type[ui];
             if (ctx.pollutant_names.find(ctx.ext_inflows.constituent[ui]) >= 0 &&
                 type != "CONCEN" && type != "MASS" && type != "FLOW")
-                ctx.errors.push_back(format_error(ERR_KEYWORD, type));
+                ctx.push_row_error(format_error(ERR_KEYWORD, type), "INFLOWS",
+                                   ctx.ext_inflows.node_name[ui]);
         }
         for (int i = 0; i < ctx.dwf_inflows.count(); ++i) {
             const auto ui = static_cast<std::size_t>(i);
-            check(ctx.dwf_inflows.pat1[ui]);
-            check(ctx.dwf_inflows.pat2[ui]);
-            check(ctx.dwf_inflows.pat3[ui]);
-            check(ctx.dwf_inflows.pat4[ui]);
+            const std::string& node = ctx.dwf_inflows.node_name[ui];
+            check(ctx.dwf_inflows.pat1[ui], "DWF", node);
+            check(ctx.dwf_inflows.pat2[ui], "DWF", node);
+            check(ctx.dwf_inflows.pat3[ui], "DWF", node);
+            check(ctx.dwf_inflows.pat4[ui], "DWF", node);
         }
     }
 
@@ -3455,19 +3497,21 @@ void resolve_cross_references(SimulationContext& ctx) {
     // loaded silently orphaned and then written back out with '*' end nodes.
     // Runs before any consumer of links.node1/node2 further down this function.
     {
-        auto resolve_end = [&ctx, n_nodes](int& idx, const std::string& name) {
+        auto resolve_end = [&ctx, n_nodes](int li, int& idx, const std::string& name) {
             if (idx >= 0 && idx < n_nodes)
                 return;
             idx = ctx.node_names.find(name);
             if (idx < 0)
-                ctx.errors.push_back(format_error(ERR_NAME, name));
+                ctx.push_row_error(format_error(ERR_NAME, name),
+                                   link_section(ctx.links.type[static_cast<std::size_t>(li)]),
+                                   ctx.link_names.name_of(li));
         };
         for (const auto& [li, names] : ctx.pending_link_nodes) {
             if (li < 0 || li >= ctx.links.count())
                 continue;
             auto ul = static_cast<std::size_t>(li);
-            resolve_end(ctx.links.node1[ul], names.first);
-            resolve_end(ctx.links.node2[ul], names.second);
+            resolve_end(li, ctx.links.node1[ul], names.first);
+            resolve_end(li, ctx.links.node2[ul], names.second);
         }
         ctx.pending_link_nodes.clear();
     }
@@ -3521,7 +3565,8 @@ void resolve_cross_references(SimulationContext& ctx) {
         if (D.link[ur] < 0 && !D.link_name[ur].empty() && D.link_name[ur] != "*") {
             D.link[ur] = ctx.link_names.find(D.link_name[ur]);
             if (D.link[ur] < 0) {
-                ctx.errors.push_back(format_error(ERR_NAME, D.link_name[ur]));
+                ctx.push_row_error(format_error(ERR_NAME, D.link_name[ur]), "DIVIDERS",
+                                   ctx.node_names.name_of(i));
                 bad_name = true;
             }
         }
@@ -3532,7 +3577,9 @@ void resolve_cross_references(SimulationContext& ctx) {
         if (!bad_name && (dl < 0 || dl >= n_links ||
                           (ctx.links.node1[static_cast<std::size_t>(dl)] != i &&
                            ctx.links.node2[static_cast<std::size_t>(dl)] != i)))
-            ctx.errors.push_back(format_error(ERR_DIVIDER_LINK, ctx.node_names.name_of(i)));
+            ctx.validation_errors.emplace_back(
+                SimulationContext::ValidationStage::NODES,
+                format_error(ERR_DIVIDER_LINK, ctx.node_names.name_of(i)));
 
         // Re-resolve diversion curve name → index (TABULAR dividers)
         if (D.curve[ur] < 0 && !D.curve_name[ur].empty())
@@ -3715,7 +3762,9 @@ void resolve_cross_references(SimulationContext& ctx) {
             }
         }
         if (!valid || !(ctx.links.xsect_geom1[uj] > 0.0))
-            ctx.errors.push_back(format_error(ERR_REGULATOR_SHAPE, ctx.link_names.name_of(j)));
+            ctx.validation_errors.emplace_back(
+                SimulationContext::ValidationStage::LINKS,
+                format_error(ERR_REGULATOR_SHAPE, ctx.link_names.name_of(j)));
     }
 
     // -------------------------------------------------------------------------
@@ -3814,7 +3863,8 @@ void resolve_cross_references(SimulationContext& ctx) {
             auto ut = static_cast<std::size_t>(t);
             auto& td = ctx.transect_tables[ut];
             if (!transect::buildFromStore(ctx.transects, t, t_ucf, td)) {
-                ctx.errors.push_back(format_error(ERR_TRANSECT_MANNING, td.name));
+                ctx.push_row_error(format_error(ERR_TRANSECT_MANNING, td.name), "TRANSECTS",
+                                   td.name, 1);
                 continue;
             }
         }
@@ -3843,11 +3893,13 @@ void resolve_cross_references(SimulationContext& ctx) {
                     // degenerate to zero area with no diagnostic — the state a
                     // corrupted save produced. Lenient opens still load for
                     // repair; strict opens must fail loudly.
-                    ctx.errors.push_back(format_error(ERR_NAME, tname));
+                    ctx.push_row_error(format_error(ERR_NAME, tname), "XSECTIONS",
+                                       ctx.link_names.name_of(j));
             } else if (ctx.links.xsect_curve[uj] < 0) {
                 // No name and no resolved index: an IRREGULAR link with no
                 // transect at all is as dead as a dangling one.
-                ctx.errors.push_back(format_error(ERR_NAME, ctx.link_names.name_of(j)));
+                ctx.push_row_error(format_error(ERR_NAME, ctx.link_names.name_of(j)), "XSECTIONS",
+                                   ctx.link_names.name_of(j));
             }
             int ci = ctx.links.xsect_curve[uj];
             if (ci >= 0 && ci < nt) {
@@ -3938,7 +3990,8 @@ void resolve_cross_references(SimulationContext& ctx) {
                 // falling through left the link with no shape table at all, so
                 // it ran at zero area with no diagnostic. Mirrors the IRREGULAR
                 // transect check above.
-                ctx.errors.push_back(format_error(ERR_NAME, cname));
+                ctx.push_row_error(format_error(ERR_NAME, cname), "XSECTIONS",
+                                   ctx.link_names.name_of(j));
             }
         }
     }
@@ -4292,7 +4345,8 @@ void resolve_cross_references(SimulationContext& ctx) {
                     std::snprintf(geom, sizeof(geom), "(Geom1-4: %.10g %.10g %.10g %.10g)",
                                   ctx.links.xsect_geom1[uj], ctx.links.xsect_geom2[uj],
                                   ctx.links.xsect_geom3[uj], ctx.links.xsect_geom4[uj]);
-                    ctx.errors.push_back(format_error(ERR_XSECT, ctx.link_names.name_of(j), geom));
+                    ctx.push_row_error(format_error(ERR_XSECT, ctx.link_names.name_of(j), geom),
+                                       "XSECTIONS", ctx.link_names.name_of(j));
                 }
                 // Invalid geometry — preserve the previous generic fallback.
                 a_full = w_max * y_full;
@@ -4501,7 +4555,8 @@ void resolve_cross_references(SimulationContext& ctx) {
         const bool is_ts = (tbl.type == TableType::TIMESERIES);
         for (std::size_t k = 1; k < tbl.x.size(); ++k) {
             if (tbl.x[k] - tbl.x[k - 1] <= 0.0) {
-                ctx.errors.push_back(
+                ctx.validation_errors.emplace_back(
+                    SimulationContext::ValidationStage::TABLES,
                     format_error(is_ts ? ERR_TIMESERIES_SEQUENCE : ERR_CURVE_SEQUENCE, tbl.id));
                 break;
             }
@@ -4693,12 +4748,14 @@ void resolve_cross_references(SimulationContext& ctx) {
     for (int i = 0; i < ctx.snowpacks.count(); ++i) {
         const auto& removal = ctx.snowpacks.removal[i];
         if (!SnowpackStore::validRemoval(removal.data()))
-            ctx.errors.push_back(
+            ctx.push_row_error(
                 "[SNOWPACKS] " + ctx.snowpacks.names[i] +
-                ": removal values must be nonnegative and fractions sum to at most one.");
+                    ": removal values must be nonnegative and fractions sum to at most one.",
+                "SNOWPACKS", ctx.snowpacks.names[i]);
         if (removal[5] > 0 && ctx.subcatch_names.find(ctx.snowpacks.removal_subcatch[i]) < 0)
-            ctx.errors.push_back("[SNOWPACKS] " + ctx.snowpacks.names[i] +
-                                 ": removal destination was not found.");
+            ctx.push_row_error("[SNOWPACKS] " + ctx.snowpacks.names[i] +
+                                   ": removal destination was not found.",
+                               "SNOWPACKS", ctx.snowpacks.names[i]);
     }
     if (ctx.snowpacks.count() == 0)
         ctx.options.ignore_snow_melt = true; // project.c:221

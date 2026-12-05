@@ -44,6 +44,8 @@
 #include <cctype>
 #include <cstdio>
 #include <limits>
+#include <numeric>
+#include <unordered_map>
 
 namespace openswmm::input {
 
@@ -257,6 +259,7 @@ bool InputReader::read_blocks(LineBlocks& blocks, SimulationContext& ctx) {
     const std::size_t first_error = ctx.errors.size();
     ctx.error_locations.assign(first_error, {});
     ctx.input_first_pass_failed = false;
+    ctx.input_section_ranges.clear();
 
     // An .inp reports no subcatchments, nodes or links unless [REPORT] names
     // them (legacy RptFlags default FALSE; SWMM manual: default NONE). The
@@ -346,6 +349,8 @@ bool InputReader::read_blocks(LineBlocks& blocks, SimulationContext& ctx) {
                 if (!header.empty() && header.back() == ']') {
                     flush_section();
                     current_tag = parse_section_header(header);
+                    if (!ctx.input_section_ranges.empty())
+                        ctx.input_section_ranges.back().last = lines_read_ - 1;
                     // A tag this engine registers is taken as written (6.0-only sections such
                     // as [INLET_JUNCTIONS] and [RDII_DECAY] begin with a legacy word). Any other
                     // tag that begins with a legacy section word is read as that section.
@@ -353,6 +358,7 @@ bool InputReader::read_blocks(LineBlocks& blocks, SimulationContext& ctx) {
                         if (const int k = legacy_section_index(current_tag); k >= 0)
                             current_tag = kLegacySectionTags[k];
                     }
+                    ctx.input_section_ranges.push_back({current_tag, lines_read_, lines_read_});
                     skip = std::find(sections_to_skip_.begin(), sections_to_skip_.end(),
                                      current_tag) != sections_to_skip_.end();
                     views = !skip && !current_tag.empty() && registry_.takes_views(current_tag);
@@ -398,6 +404,8 @@ bool InputReader::read_blocks(LineBlocks& blocks, SimulationContext& ctx) {
 
     // Flush the last section
     flush_section();
+    if (!ctx.input_section_ranges.empty())
+        ctx.input_section_ranges.back().last = lines_read_;
 
     // Sections are dispatched in file order, so a property row naming an object
     // declared further down could not resolve. Give those rows one more pass now
@@ -438,6 +446,17 @@ void InputReader::order_input_errors(SimulationContext& ctx, std::size_t first) 
         keep.erase(
             std::remove_if(keep.begin(), keep.end(), [&](std::size_t i) { return !first_pass(i); }),
             keep.end());
+    order_by_row(ctx, first, std::move(keep));
+}
+
+// ============================================================================
+// order_by_row()
+// ============================================================================
+
+void InputReader::order_by_row(SimulationContext& ctx, std::size_t first,
+                               std::vector<std::size_t> keep) {
+    auto& errors = ctx.errors;
+    auto& locations = ctx.error_locations;
 
     // File order; errors with no row keep their order after the rest.
     const auto key = [&](std::size_t i) {
@@ -548,6 +567,82 @@ void InputReader::dispatch_section(const std::string& tag, const std::vector<std
             ctx.warning_code = 100; // SWMM_WARN_UNKNOWN_SECTION
         }
     }
+}
+
+// ============================================================================
+// locate_row_errors()
+// ============================================================================
+
+void InputReader::locate_row_errors(SimulationContext& ctx, const std::string& path) {
+    auto& errors = ctx.errors;
+    auto& locations = ctx.error_locations;
+    locations.resize(errors.size());
+
+    // Pending rows by (section, token index, object in upper case).
+    const auto key = [](const std::string& section, int token, std::string_view object) {
+        return section + '\x1f' + std::to_string(token) + '\x1f' + Tokenizer::to_upper(object);
+    };
+    std::unordered_map<std::string, std::vector<std::size_t>> pending;
+    std::vector<std::pair<std::string, int>> wanted; // (section, token index) pairs to look at
+    for (std::size_t i = 0; i < errors.size(); ++i) {
+        const auto& loc = locations[i];
+        if (loc.line != 0 || loc.object.empty())
+            continue;
+        pending[key(loc.section, loc.token, loc.object)].push_back(i);
+        if (std::find(wanted.begin(), wanted.end(), std::make_pair(loc.section, loc.token)) ==
+            wanted.end())
+            wanted.emplace_back(loc.section, loc.token);
+    }
+    if (pending.empty())
+        return;
+
+    std::vector<const SimulationContext::InputSectionRange*> ranges; // in file order
+    for (const auto& r : ctx.input_section_ranges)
+        for (const auto& w : wanted)
+            if (w.first == r.section) {
+                ranges.push_back(&r);
+                break;
+            }
+    std::ifstream in(openswmm::io::utf8_path(path), std::ios::binary);
+    if (ranges.empty() || !in)
+        return;
+
+    std::string raw;
+    int line = 0;
+    std::size_t next = 0;
+    while (next < ranges.size() && !pending.empty() && std::getline(in, raw)) {
+        ++line;
+        while (next < ranges.size() && line > ranges[next]->last)
+            ++next;
+        if (next == ranges.size())
+            break;
+        if (line <= ranges[next]->first) // before the range, or its header
+            continue;
+        if (!raw.empty() && raw.back() == '\r')
+            raw.pop_back();
+        const std::string_view row =
+            Tokenizer::trim(Tokenizer::strip_comment(Tokenizer::trim(raw)));
+        if (row.empty())
+            continue;
+        const auto tok = Tokenizer::tokenize(row);
+        const std::string& section = ranges[next]->section;
+        for (const auto& [wsection, token] : wanted) {
+            if (wsection != section || static_cast<std::size_t>(token) >= tok.size())
+                continue;
+            const auto it = pending.find(key(section, token, tok[static_cast<std::size_t>(token)]));
+            if (it == pending.end())
+                continue;
+            for (const std::size_t i : it->second) {
+                locations[i].line = line;
+                locations[i].exact = true;
+            }
+            pending.erase(it);
+        }
+    }
+
+    std::vector<std::size_t> all(errors.size());
+    std::iota(all.begin(), all.end(), std::size_t{0});
+    order_by_row(ctx, 0, std::move(all));
 }
 
 } /* namespace openswmm::input */

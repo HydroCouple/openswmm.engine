@@ -139,6 +139,17 @@ public:
     bool read_text(std::string_view text, SimulationContext& ctx);
 
     /**
+     * @brief Find the rows of the errors raised after reading (SimulationContext::push_row_error)
+     *        in the .inp the reader read, then order every error again (E3.3).
+     * @details One pass over @p path, looking only inside the sections those errors name (the
+     *          ranges the read recorded). Meant for an open that is already failing. Errors
+     *          whose row is not found stay unlocated, after the located ones.
+     * @param[in,out] ctx The context the read filled.
+     * @param[in] path The .inp it read.
+     */
+    static void locate_row_errors(SimulationContext& ctx, const std::string& path);
+
+    /**
      * @brief Call `observer` with every line read, untrimmed (a leading BOM removed, a trailing
      * carriage return kept), in input order.
      *
@@ -244,6 +255,13 @@ private:
      * @param first Number of errors ctx held before this read.
      */
     static void order_input_errors(SimulationContext& ctx, std::size_t first);
+
+    /**
+     * @brief Stable-sort the errors @p keep (indices from @p first on) by file line, errors with
+     *        no row last, keep a row's first error only, and put them back from @p first on.
+     */
+    static void order_by_row(SimulationContext& ctx, std::size_t first,
+                             std::vector<std::size_t> keep);
 };
 
 } /* namespace openswmm::input */
