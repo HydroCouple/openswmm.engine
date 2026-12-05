@@ -23,6 +23,23 @@ retroactive.
 
 ## [Unreleased]
 
+- **Input errors are reported as SWMM 5 reports them: in file order, one per row, each with its line and row.** The
+  engine reported errors in the order its section handlers and its name resolution after reading raised them, could
+  give several for one row (a conduit with two undefined end nodes gave two ERROR 209), read on past a duplicate ID,
+  reported the checks SWMM 5 runs only on clean input (curve sequence ERROR 171, regulator shape 143, divider link
+  136 and others) beside the input errors, and parsed `[CONTROLS]` only when the run initialized, stopping at a
+  rule's first bad line. Now, as in SWMM 5: a duplicate ID (ERROR 207) or a bad `[OPTIONS]` row ends the read and is
+  all that is reported; otherwise each row reports its first error in file order, undefined names included, and
+  each bad `[CONTROLS]` line one error in its place; the checks SWMM 5 runs on clean input run only then, tables
+  first, then links and nodes. A model built through the API still reports them when it is finalized. A rule that
+  sets an orifice, weir or outlet outside 0 to 1 is ERROR 211, and a deck whose rule names an unknown object fails
+  to open with ERROR 209 instead of failing at initialization. A regulator row with Geom1 0 reports only its ERROR
+  119. The status report follows each error that has a row with `at line N of [SECTION] section:` and the row as
+  written, as SWMM 5 does, naming the section in full (`[XSECTIONS]` where SWMM 5 writes `[XSECT]`).
+  `swmm_get_error_at` and `swmm_get_last_error_msg` return the same text as before, in the new order; the new
+  `swmm_get_error_location_at(engine, index, &line)` gives an error's section and file line, or `""` and 0 for an
+  error with no row. On the 31 decks both engines rejected in the 2026-12-04 Nightly, the error codes now agree on
+  27, against 3 before. `test_engine_input_error_order`. (openswmm.engine.benchmarks#7)
 - **RDII rain chunks book the rain that fell over them, in their own month, on a grid that tiles every
   wet step: results change for RDII models whose shortest unit hydrograph limb does not divide the wet
   step, whose gage records end inside a rain chunk, or whose storms cross a month boundary (both

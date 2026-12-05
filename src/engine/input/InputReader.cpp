@@ -642,4 +642,40 @@ void InputReader::locate_row_errors(SimulationContext& ctx, const std::string& p
     order_by_row(ctx, 0, std::move(all));
 }
 
+// ============================================================================
+// read_error_rows()
+// ============================================================================
+
+void InputReader::read_error_rows(SimulationContext& ctx, const std::string& path) {
+    auto& locations = ctx.error_locations;
+    std::vector<int> wanted;
+    for (const auto& loc : locations)
+        if (loc.exact && loc.line > 0)
+            wanted.push_back(loc.line);
+    if (wanted.empty() || path.empty())
+        return;
+    std::sort(wanted.begin(), wanted.end());
+    wanted.erase(std::unique(wanted.begin(), wanted.end()), wanted.end());
+
+    std::ifstream in(openswmm::io::utf8_path(path), std::ios::binary);
+    std::unordered_map<int, std::string> rows;
+    std::string raw;
+    int line = 0;
+    std::size_t next = 0;
+    while (next < wanted.size() && std::getline(in, raw)) {
+        if (++line != wanted[next])
+            continue;
+        if (!raw.empty() && raw.back() == '\r')
+            raw.pop_back();
+        if (line == 1 && raw.rfind("\xEF\xBB\xBF", 0) == 0)
+            raw.erase(0, 3);
+        rows.emplace(line, raw);
+        ++next;
+    }
+    for (auto& loc : locations)
+        if (loc.exact && loc.line > 0)
+            if (const auto it = rows.find(loc.line); it != rows.end())
+                loc.row = it->second;
+}
+
 } /* namespace openswmm::input */

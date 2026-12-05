@@ -1256,6 +1256,7 @@ struct SimulationContext {
         bool exact = false;  ///< the row is the one the handler was reading
         std::string object;  ///< the row's token `token` when the line is still to be found
         int token = 0;       ///< which token of the row is `object`
+        std::string row;     ///< the row as written, for the report (InputReader::read_error_rows)
     };
 
     /**

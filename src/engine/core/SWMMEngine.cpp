@@ -875,6 +875,7 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
         // Input errors are reported in file order, one per row (E3.3, benchmarks issue #7):
         // find the rows of the errors raised after reading.
         input::InputReader::locate_row_errors(ctx_, inp_path ? inp_path : "");
+        input::InputReader::read_error_rows(ctx_, inp_path ? inp_path : "");
     }
     ctx_.validation_errors.clear();
     // Rain-file errors legacy raises at swmm_start (rain_open), so only once input and

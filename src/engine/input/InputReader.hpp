@@ -150,6 +150,14 @@ public:
     static void locate_row_errors(SimulationContext& ctx, const std::string& path);
 
     /**
+     * @brief Keep the text of the row each located error was raised at
+     *        (SimulationContext::InputLocation::row), for the report's legacy context (E3.3).
+     * @param[in,out] ctx The context the read filled.
+     * @param[in] path The .inp it read; empty leaves the rows empty.
+     */
+    static void read_error_rows(SimulationContext& ctx, const std::string& path);
+
+    /**
      * @brief Call `observer` with every line read, untrimmed (a leading BOM removed, a trailing
      * carriage return kept), in input order.
      *

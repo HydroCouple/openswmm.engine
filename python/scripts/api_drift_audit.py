@@ -118,6 +118,7 @@ KNOWN_UNBOUND = frozenset({
     "swmm_gpu_device_count",    # device listing for the GUI's device picker
     "swmm_gpu_device_info",     # device listing for the GUI's device picker
     "swmm_gpu_active_device",   # device listing for the GUI's device picker
+    "swmm_get_error_location_at", # input row of an error, for hosts that open it; Solver.errors has the text
 })
 
 

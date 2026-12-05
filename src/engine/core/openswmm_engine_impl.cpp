@@ -327,6 +327,23 @@ SWMM_ENGINE_API const char* swmm_get_error_at(SWMM_Engine engine, int index) {
     return errs[static_cast<std::size_t>(index)].c_str();
 }
 
+SWMM_ENGINE_API const char* swmm_get_error_location_at(SWMM_Engine engine, int index, int* line) {
+    if (line)
+        *line = 0;
+    if (!engine)
+        return "";
+    const auto& ctx = to_engine(engine)->context();
+    if (index < 0 || index >= static_cast<int>(ctx.errors.size()) ||
+        index >= static_cast<int>(ctx.error_locations.size()))
+        return "";
+    const auto& loc = ctx.error_locations[static_cast<std::size_t>(index)];
+    if (!loc.exact || loc.line <= 0)
+        return "";
+    if (line)
+        *line = loc.line;
+    return loc.section.c_str();
+}
+
 SWMM_ENGINE_API int swmm_get_warning_count(SWMM_Engine engine) {
     if (!engine)
         return 0;

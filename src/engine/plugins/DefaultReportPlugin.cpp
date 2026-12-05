@@ -318,14 +318,24 @@ static const char* unindented(const std::string& m) {
 
 /** @brief Append not-yet-written input errors with the legacy one-hundred-error cap.
  * @param f Required writable borrowed stream.
- * @param errors Borrowed ordered diagnostics.
+ * @param ctx Borrowed context: its ordered errors, and their input rows. An error raised at an
+ * input row is followed, as in legacy report_writeInputErrorMsg, by "at line N of [SECTION]
+ * section:" and the row as written (E3.3, benchmarks issue #7).
  * @param from First unwritten index; entries at/above one hundred are suppressed.
  * A maximum-count notice prints when total exceeds one hundred and from<=100.
  * Does not update the caller's count or report fprintf failure. */
-static void write_errors(std::FILE* f, const std::vector<std::string>& errors, std::size_t from) {
+static void write_errors(std::FILE* f, const SimulationContext& ctx, std::size_t from) {
     constexpr std::size_t kMaxErrs = 100;
-    for (std::size_t i = from; i < errors.size() && i < kMaxErrs; ++i)
+    const auto& errors = ctx.errors;
+    for (std::size_t i = from; i < errors.size() && i < kMaxErrs; ++i) {
         std::fprintf(f, "\n  %s", unindented(errors[i]));
+        if (i >= ctx.error_locations.size())
+            continue;
+        const auto& loc = ctx.error_locations[i];
+        if (loc.exact && loc.line > 0)
+            std::fprintf(f, " at line %d of [%s] section:\n  %s\n", loc.line, loc.section.c_str(),
+                         loc.row.c_str());
+    }
     if (errors.size() > kMaxErrs && from <= kMaxErrs)
         std::fprintf(f, "\n  \n  Maximum error count exceeded.");
 }
@@ -334,7 +344,7 @@ int DefaultReportPlugin::finalize(const SimulationContext& ctx) {
     // Flush any errors/warnings that accumulated during the simulation.
     // This ensures they are persisted even if write_summary() never runs.
     if (file_) {
-        write_errors(file_, ctx.errors, errors_written_);
+        write_errors(file_, ctx, errors_written_);
         errors_written_ = ctx.errors.size();
 
         for (std::size_t i = warnings_written_; i < ctx.warnings.size(); ++i)
@@ -369,7 +379,7 @@ int DefaultReportPlugin::write_summary(const SimulationContext& ctx) {
         write_preamble(f, ctx);
 
         // Write all errors/warnings
-        write_errors(f, ctx.errors, 0);
+        write_errors(f, ctx, 0);
         for (const auto& warn : ctx.warnings)
             std::fprintf(f, "\n  %s", unindented(warn));
     }
@@ -439,7 +449,7 @@ void DefaultReportPlugin::write_preamble(std::FILE* f, const SimulationContext& 
     }
 
     // Errors — matches legacy report_writeErrorMsg() format
-    write_errors(f, ctx.errors, 0);
+    write_errors(f, ctx, 0);
     errors_written_ = ctx.errors.size();
 
     // Warnings — matches legacy report_writeWarningMsg() format

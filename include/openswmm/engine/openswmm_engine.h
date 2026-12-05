@@ -631,6 +631,21 @@ SWMM_ENGINE_API int swmm_get_error_count(SWMM_Engine engine);
  */
 SWMM_ENGINE_API const char* swmm_get_error_at(SWMM_Engine engine, int index);
 /**
+ * @brief Find the input row an accumulated error was raised at.
+ *
+ * An error found while reading an .inp file carries its row, as legacy SWMM reports it ("at line
+ * N of [SECTION] section:"); other errors, and models not read from an .inp file, have none.
+ *
+ * @param[in] engine Non-null live engine handle; caller provides exclusive access on the owning
+ *     thread.
+ * @param[in] index Zero-based message index, as for swmm_get_error_at().
+ * @param[out] line Receives the 1-based file line, or 0 when the error has no row; may be NULL.
+ * @return Engine-owned NUL-terminated section name without brackets (for example "XSECTIONS"),
+ *     or an empty string when the error has no row, for a null engine or an out-of-range index.
+ *     Never free; copy before operations that change the list or destroy the engine.
+ */
+SWMM_ENGINE_API const char* swmm_get_error_location_at(SWMM_Engine engine, int index, int* line);
+/**
  * @brief Count accumulated warning messages.
  *
  * This getter does not clear the list and is distinct from the stored last-error code.

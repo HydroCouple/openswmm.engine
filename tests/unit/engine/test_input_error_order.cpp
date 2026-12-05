@@ -16,8 +16,9 @@
 
 /**
  * @file      test_input_error_order.cpp
- * @brief     Input errors in legacy's order: file order, one per row, and only the first-pass
- *            errors when there are any (E3.3 phases 1 and 2, benchmarks issue #7).
+ * @brief     Input errors in legacy's order and form: file order, one per row, only the
+ *            first-pass errors when there are any, and each with its row (E3.3, benchmarks
+ *            issue #7).
  *
  * @details Legacy reads the file twice. Its first pass registers every object and reads
  *          [OPTIONS]; a duplicate ID or a bad option ends the read there. Its second pass reports
@@ -89,6 +90,15 @@ Lines errorLines(const std::string& rpt) {
     return out;
 }
 
+/** The N of each "at line N of [SECTION] section:" in @p rpt, in order. */
+std::vector<int> atLines(const std::string& rpt) {
+    std::vector<int> out;
+    const std::string key = " at line ";
+    for (auto at = rpt.find(key); at != std::string::npos; at = rpt.find(key, at + 1))
+        out.push_back(std::stoi(rpt.substr(at + key.size())));
+    return out;
+}
+
 /** The error codes of @p lines, in order ("  ERROR 209: ..." gives 209). */
 std::vector<int> codes(const Lines& lines) {
     std::vector<int> out;
@@ -123,6 +133,11 @@ Lines v6Errors(const std::string& name) {
         out.emplace_back(swmm_get_error_at(e, i));
     swmm_engine_destroy(e);
     return out;
+}
+
+/** The report legacyErrors() or v6Errors() wrote for @p name; @p engine is "legacy" or "v6". */
+std::string reportOf(const std::string& name, const std::string& engine) {
+    return slurp("input_error_order/_" + name + "_" + engine + ".rpt");
 }
 
 } // namespace
@@ -216,7 +231,9 @@ TEST(InputErrorOrder, DuplicateIdIsTheOnlyErrorAsInLegacy) {
     ASSERT_EQ(swmm_get_error_count(e), 1);
     EXPECT_STREQ(swmm_get_error_at(e, 0), "  ERROR 207: duplicate ID name J1.");
     swmm_engine_destroy(e);
-    EXPECT_EQ(errorLines(slurp(v6_rpt)), Lines{"ERROR 207: duplicate ID name J1."});
+    EXPECT_EQ(errorLines(slurp(v6_rpt)),
+              Lines{"ERROR 207: duplicate ID name J1. at line 18 of [OUTFALLS] section:"});
+    EXPECT_EQ(atLines(slurp(v6_rpt)), atLines(slurp(legacy_rpt)));
 }
 
 // ---- Phase 2: errors found after reading take their rows' places --------------------------------
@@ -254,11 +271,8 @@ TEST(InputErrorOrder, CurveSequenceAndAmbiguousOutletReportTogether) {
     EXPECT_EQ(codes(v6), codes(legacy)) << ::testing::PrintToString(v6);
 }
 
-TEST(InputErrorOrder, ApiModelWithACurveOutOfSequenceStillFailsToFinalize) {
-    // An opened deck checks curve sequence when it validates; a model built through the API has
-    // no such stage, so finalizing it must still refuse the curve.
-    SWMM_Engine e = swmm_engine_new();
-    ASSERT_NE(e, nullptr);
+/** A model built through the API whose storage curve SC1 is out of sequence. */
+static void buildModelWithACurveOutOfSequence(SWMM_Engine e) {
     ASSERT_EQ(swmm_node_add(e, "J0", SWMM_NODE_JUNCTION), SWMM_OK);
     ASSERT_EQ(swmm_node_add(e, "OUT", SWMM_NODE_OUTFALL), SWMM_OK);
     ASSERT_EQ(swmm_link_add(e, "C1", SWMM_LINK_CONDUIT), SWMM_OK);
@@ -272,6 +286,14 @@ TEST(InputErrorOrder, ApiModelWithACurveOutOfSequenceStillFailsToFinalize) {
     ASSERT_GE(sc1, 0);
     for (const auto& [x, y] : {std::pair{0.0, 10.0}, std::pair{2.0, 20.0}, std::pair{1.0, 30.0}})
         ASSERT_EQ(swmm_table_add_point(e, sc1, x, y), SWMM_OK);
+}
+
+TEST(InputErrorOrder, ApiModelWithACurveOutOfSequenceStillFailsToFinalize) {
+    // An opened deck checks curve sequence when it validates; a model built through the API has
+    // no such stage, so finalizing it must still refuse the curve.
+    SWMM_Engine e = swmm_engine_new();
+    ASSERT_NE(e, nullptr);
+    buildModelWithACurveOutOfSequence(e);
     EXPECT_NE(swmm_finalize_model(e), SWMM_OK);
     const char* msg = swmm_get_last_error_msg(e);
     EXPECT_NE(std::string(msg ? msg : "").find("ERROR 171"), std::string::npos) << (msg ? msg : "");
@@ -307,6 +329,58 @@ TEST(InputErrorOrder, CleanRulesStillOpenAndInitialize) {
               SWMM_OK);
     EXPECT_EQ(swmm_get_error_count(e), 0);
     EXPECT_EQ(swmm_engine_initialize(e), SWMM_OK);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+}
+
+// ---- Phase 3: each input error with its row ----------------------------------------------------
+
+TEST(InputErrorOrder, ReportGivesEachErrorTheLineLegacyGives) {
+    for (const std::string name :
+         {"resolver_row_order", "two_undefined_nodes", "rules_before_cross_section"}) {
+        legacyErrors(name);
+        v6Errors(name);
+        const std::string legacy = reportOf(name, "legacy");
+        const std::string v6 = reportOf(name, "v6");
+        EXPECT_FALSE(atLines(legacy).empty()) << name;
+        EXPECT_EQ(atLines(v6), atLines(legacy)) << name << "\n" << v6;
+    }
+    // The full section name, then the row as written.
+    EXPECT_NE(slurp("input_error_order/_resolver_row_order_v6.rpt")
+                  .find("ERROR 209: undefined object RG9. at line 14 of [SUBCATCHMENTS] section:\n"
+                        "  S1  RG9  J1  1  50  100  0.5  0\n"),
+              std::string::npos);
+}
+
+TEST(InputErrorOrder, LocationApiGivesTheRow) {
+    SWMM_Engine e = swmm_engine_create();
+    EXPECT_NE(swmm_engine_open(e, "input_error_order/resolver_row_order.inp",
+                               "input_error_order/_resolver_row_order_api.rpt",
+                               "input_error_order/_resolver_row_order_api.out", nullptr),
+              SWMM_OK);
+    ASSERT_EQ(swmm_get_error_count(e), 2);
+    int line = -1;
+    EXPECT_STREQ(swmm_get_error_location_at(e, 0, &line), "SUBCATCHMENTS");
+    EXPECT_EQ(line, 14);
+    EXPECT_STREQ(swmm_get_error_location_at(e, 1, &line), "XSECTIONS");
+    EXPECT_EQ(line, 32);
+    EXPECT_STREQ(swmm_get_error_location_at(e, 2, &line), "");
+    EXPECT_EQ(line, 0);
+    EXPECT_STREQ(swmm_get_error_location_at(e, 0, nullptr), "SUBCATCHMENTS");
+    swmm_engine_destroy(e);
+    EXPECT_STREQ(swmm_get_error_location_at(nullptr, 0, &line), "");
+}
+
+TEST(InputErrorOrder, ErrorWithoutARowHasNoLocation) {
+    // A built model has no input rows.
+    SWMM_Engine e = swmm_engine_new();
+    ASSERT_NE(e, nullptr);
+    buildModelWithACurveOutOfSequence(e);
+    EXPECT_NE(swmm_finalize_model(e), SWMM_OK);
+    ASSERT_GT(swmm_get_error_count(e), 0);
+    int line = -1;
+    EXPECT_STREQ(swmm_get_error_location_at(e, 0, &line), "");
+    EXPECT_EQ(line, 0);
     swmm_engine_close(e);
     swmm_engine_destroy(e);
 }
