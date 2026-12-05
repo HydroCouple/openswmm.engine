@@ -82,8 +82,8 @@ namespace openswmm::input {
  * indexing, control compilation or runtime execution here. Allocation failure can leave prior
  * appended blocks.
  *
- * @param[in,out] ctx Context whose control_rules.rule_text receives owned blocks; existing blocks
- *     retained.
+ * @param[in,out] ctx Context whose control_rules.rule_text receives owned blocks, and
+ *     control_rule_lines the file line of each of their lines; existing blocks retained.
  * @param[in] lines Borrowed raw section rows; tokenizer determines empty rows/first keyword,
  *     retained text is copied as authored.
  */
@@ -92,11 +92,14 @@ void handle_controls(SimulationContext& ctx, const std::vector<std::string>& lin
     // end of section. We accumulate lines into a single text block per rule.
 
     std::string current_block;
+    std::vector<int> block_lines; // the file line of each line of current_block
 
     auto flush_block = [&]() {
         if (!current_block.empty()) {
             ctx.control_rules.rule_text.push_back(current_block);
+            ctx.control_rule_lines.push_back(std::move(block_lines));
             current_block.clear();
+            block_lines.clear();
         }
     };
 
@@ -118,6 +121,7 @@ void handle_controls(SimulationContext& ctx, const std::vector<std::string>& lin
             current_block += '\n';
         }
         current_block += line;
+        block_lines.push_back(ctx.input_row_line());
     }
 
     // Flush the last rule block

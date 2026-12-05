@@ -1229,7 +1229,8 @@ void ControlEngine::clearRules() {
     last_parse_error_ = ParseError{};
 }
 
-int ControlEngine::parseRuleText(const std::string& text, SimulationContext& ctx) {
+int ControlEngine::parseRuleText(const std::string& text, SimulationContext& ctx,
+                                 std::vector<ParseError>* line_errors) {
     last_parse_error_ = ParseError{};
 
     // Split the text into lines, keeping each line's 1-based position in the
@@ -1314,11 +1315,11 @@ int ControlEngine::parseRuleText(const std::string& text, SimulationContext& ctx
         return (it == expr_index_.end()) ? -1 : it->second;
     };
 
-    for (const auto& src : lines) {
-        current_line = src.number;
+    // One line of the text: 0, or -1 from fail().
+    const auto parse_line = [&](const SourceLine& src) -> int {
         auto toks = tokenize(src.text);
         if (toks.empty())
-            continue;
+            return 0;
 
         // Legacy input.c: VARIABLE and EXPRESSION by match(), then RuleKeyWords by findmatch.
         std::string keyword = input::legacy_match(toks[0], "VARIABLE") ? std::string("VARIABLE")
@@ -1342,7 +1343,7 @@ int ControlEngine::parseRuleText(const std::string& text, SimulationContext& ctx
                                       var_tok))
                 return fail("in VARIABLE '" + toks[1] + "': " + var_err, var_code, var_tok);
             addNamedVariable(toks[1], var, obj_idx, extra);
-            continue;
+            return 0;
         }
 
         // ---- EXPRESSION keyword (P1-C07) ----
@@ -1372,7 +1373,7 @@ int ControlEngine::parseRuleText(const std::string& text, SimulationContext& ctx
                                     "', which is not a VARIABLE defined above it",
                                 ERR_MATH_EXPR, tk.var_name);
             }
-            continue;
+            return 0;
         }
 
         // ---- RULE keyword ----
@@ -1384,7 +1385,7 @@ int ControlEngine::parseRuleText(const std::string& text, SimulationContext& ctx
                 return fail("RULE is missing its name", ERR_ITEMS);
             current_rule.name = toks[1];
             state = ParseState::IDLE; // wait for IF
-            continue;
+            return 0;
         }
 
         // ---- PRIORITY keyword ----
@@ -1396,7 +1397,7 @@ int ControlEngine::parseRuleText(const std::string& text, SimulationContext& ctx
                 return fail("PRIORITY value '" + toks[1] + "' is not a number", ERR_NUMBER,
                             toks[1]);
             current_rule.priority = p;
-            continue;
+            return 0;
         }
 
         // ---- IF / AND / OR keywords (premises) ----
@@ -1512,7 +1513,7 @@ int ControlEngine::parseRuleText(const std::string& text, SimulationContext& ctx
                 }
 
                 current_rule.premises.push_back(prem);
-                continue;
+                return 0;
             }
 
             // Fall through: AND after THEN/ELSE is handled as action below
@@ -1538,7 +1539,7 @@ int ControlEngine::parseRuleText(const std::string& text, SimulationContext& ctx
             }
 
             if (k >= static_cast<int>(toks.size()))
-                continue;
+                return 0;
 
             // Parse object type (must be a link type)
             std::string obj_type = legacyWord(toks[static_cast<size_t>(k)], kObjectWords);
@@ -1681,6 +1682,12 @@ int ControlEngine::parseRuleText(const std::string& text, SimulationContext& ctx
                         return fail("action value '" + toks[static_cast<size_t>(k)] +
                                         "' is not a number",
                                     ERR_NUMBER, toks[static_cast<size_t>(k)]);
+                    // Legacy addAction (controls.c:1416): a regulator's direct setting is a
+                    // fraction of its full opening.
+                    if (obj_type != "PUMP" && (v < 0.0 || v > 1.0))
+                        return fail(obj_type + " setting '" + toks[static_cast<size_t>(k)] +
+                                        "' must be between 0 and 1",
+                                    ERR_NUMBER, toks[static_cast<size_t>(k)]);
                     action.value = v;
                 }
             }
@@ -1689,8 +1696,19 @@ int ControlEngine::parseRuleText(const std::string& text, SimulationContext& ctx
                 current_rule.then_actions.push_back(action);
             else
                 current_rule.else_actions.push_back(action);
-            continue;
+            return 0;
         }
+        return 0;
+    };
+    for (const auto& src : lines) {
+        current_line = src.number;
+        if (parse_line(src) == 0)
+            continue;
+        if (line_errors == nullptr)
+            return -1;
+        // Keep the rejection and go on with the next line, as legacy's input pass does.
+        line_errors->push_back(last_parse_error_);
+        last_parse_error_ = ParseError{};
     }
 
     // Finish the last rule

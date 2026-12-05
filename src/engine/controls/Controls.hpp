@@ -258,8 +258,12 @@ public:
      * states appended before rejection remain; failure does not rebuild caches, so
      * clear/reparse before evaluation after a rejected append. Successful nonempty
      * input reindexes all actions and rebuilds caches. Extra tokens and otherwise
-     * unhandled lines can be ignored; this is not full structural model validation. */
-    int parseRuleText(const std::string& text, SimulationContext& ctx);
+     * unhandled lines can be ignored; this is not full structural model validation.
+     * @param line_errors When given, a line that fails is recorded there and parsing goes on with
+     * the next line, as legacy's input pass does (E3.3, benchmarks issue #7); the return value is
+     * then the rule count. */
+    int parseRuleText(const std::string& text, SimulationContext& ctx,
+                      std::vector<ParseError>* line_errors = nullptr);
 
     /** @brief Borrow the most recent parser diagnostic without clearing it.
      * @return Member reference valid until destruction; contents change on parse/clear.

@@ -145,7 +145,7 @@ public:
      *          ranges the read recorded). Meant for an open that is already failing. Errors
      *          whose row is not found stay unlocated, after the located ones.
      * @param[in,out] ctx The context the read filled.
-     * @param[in] path The .inp it read.
+     * @param[in] path The .inp it read; empty to only order the errors.
      */
     static void locate_row_errors(SimulationContext& ctx, const std::string& path);
 

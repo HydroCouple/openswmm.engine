@@ -834,6 +834,31 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
                                   " has outlet *, which needs the 2D module.");
 #endif
 
+    // Legacy checks every [CONTROLS] line in its second pass and reports one error per bad
+    // line, so the rules are checked here, with the other input (E3.3, benchmarks issue #7);
+    // initialize() parses them again for the run.
+    if (ctx_.control_rules.count() > 0) {
+        controls::ControlEngine check;
+        std::vector<controls::ParseError> bad;
+        const auto& blocks = ctx_.control_rules.rule_text;
+        const auto& block_lines = ctx_.control_rule_lines;
+        for (std::size_t b = 0; b < blocks.size(); ++b) {
+            bad.clear();
+            check.parseRuleText(blocks[b], ctx_, &bad);
+            for (const auto& pe : bad) {
+                int line = 0;
+                if (b < block_lines.size() && pe.line >= 1 &&
+                    static_cast<std::size_t>(pe.line) <= block_lines[b].size())
+                    line = block_lines[b][static_cast<std::size_t>(pe.line) - 1];
+                ctx_.error_locations.resize(ctx_.errors.size());
+                ctx_.errors.push_back(
+                    format_error(pe.code > 0 ? pe.code : ERR_CONTROL_RULE, pe.token));
+                ctx_.error_locations.push_back({"CONTROLS", line, line > 0});
+            }
+        }
+    }
+    ctx_.control_rule_lines.clear();
+
     // Legacy stops after its first pass on a duplicate ID or an [OPTIONS] error, so
     // nothing found after it is reported (E3.3, benchmarks issue #7).
     if (ctx_.input_first_pass_failed)
@@ -846,10 +871,10 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
     if (ctx_.errors.empty()) {
         perf::ScopedTimer _pt(perf::sec_open_validate);
         validate_project();
-    } else if (inp_path && inp_path[0] != '\0') {
+    } else {
         // Input errors are reported in file order, one per row (E3.3, benchmarks issue #7):
         // find the rows of the errors raised after reading.
-        input::InputReader::locate_row_errors(ctx_, inp_path);
+        input::InputReader::locate_row_errors(ctx_, inp_path ? inp_path : "");
     }
     ctx_.validation_errors.clear();
     // Rain-file errors legacy raises at swmm_start (rain_open), so only once input and

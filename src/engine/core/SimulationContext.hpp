@@ -1326,6 +1326,20 @@ struct SimulationContext {
         input_row(static_cast<std::size_t>(&line - lines.data()));
     }
 
+    /** @brief The file line of the row the handler is reading, 0 when there is none. */
+    int input_row_line() const {
+        return input_cursor.lines != nullptr && input_cursor.row < input_cursor.lines->size()
+                   ? (*input_cursor.lines)[input_cursor.row]
+                   : 0;
+    }
+
+    /**
+     * @brief The file line of each line of each [CONTROLS] block, beside
+     *        control_rules.rule_text, for the open's rule check (E3.3, benchmarks issue #7).
+     *        Filled by the .inp reader and cleared by the open.
+     */
+    std::vector<std::vector<int>> control_rule_lines;
+
     /** @brief Stamp the errors raised since the last stamp with the cursor's row. */
     void stamp_input_errors() {
         if (input_cursor.lines == nullptr || error_locations.size() >= errors.size())

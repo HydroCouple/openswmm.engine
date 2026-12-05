@@ -593,9 +593,6 @@ void InputReader::locate_row_errors(SimulationContext& ctx, const std::string& p
             wanted.end())
             wanted.emplace_back(loc.section, loc.token);
     }
-    if (pending.empty())
-        return;
-
     std::vector<const SimulationContext::InputSectionRange*> ranges; // in file order
     for (const auto& r : ctx.input_section_ranges)
         for (const auto& w : wanted)
@@ -603,14 +600,14 @@ void InputReader::locate_row_errors(SimulationContext& ctx, const std::string& p
                 ranges.push_back(&r);
                 break;
             }
-    std::ifstream in(openswmm::io::utf8_path(path), std::ios::binary);
-    if (ranges.empty() || !in)
-        return;
+    std::ifstream in;
+    if (!ranges.empty() && !path.empty())
+        in.open(openswmm::io::utf8_path(path), std::ios::binary);
 
     std::string raw;
     int line = 0;
     std::size_t next = 0;
-    while (next < ranges.size() && !pending.empty() && std::getline(in, raw)) {
+    while (in.is_open() && next < ranges.size() && !pending.empty() && std::getline(in, raw)) {
         ++line;
         while (next < ranges.size() && line > ranges[next]->last)
             ++next;

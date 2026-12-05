@@ -23,8 +23,9 @@
  *          [OPTIONS]; a duplicate ID or a bad option ends the read there. Its second pass reports
  *          the first error of each row, in file order. v6 reported errors in the order its
  *          handlers raised them, several per row, and went on past a duplicate ID. Errors found
- *          after reading (undefined names) came after every other, and checks legacy runs only on
- *          clean input were reported beside input errors. The reader tests use stand-in section
+ *          after reading (undefined names) came after every other, checks legacy runs only on
+ *          clean input were reported beside input errors, and [CONTROLS] was checked only when
+ *          the run initialized, stopping at a rule's first bad line. The reader tests use stand-in section
  *          handlers; the engine tests run both engines on decks in data/input_error_order/ and
  *          write the reports there with the `_` prefix that .gitignore excludes.
  */
@@ -274,6 +275,38 @@ TEST(InputErrorOrder, ApiModelWithACurveOutOfSequenceStillFailsToFinalize) {
     EXPECT_NE(swmm_finalize_model(e), SWMM_OK);
     const char* msg = swmm_get_last_error_msg(e);
     EXPECT_NE(std::string(msg ? msg : "").find("ERROR 171"), std::string::npos) << (msg ? msg : "");
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+}
+
+// ---- Phase 2b: [CONTROLS] lines are checked with the other input --------------------------------
+
+TEST(InputErrorOrder, EveryBadRuleLineIsAnInputErrorInFileOrder) {
+    const Lines legacy = legacyErrors("rules_before_cross_section");
+    EXPECT_EQ(codes(legacy), (std::vector<int>{209, 209, 209, 209, 205}))
+        << ::testing::PrintToString(legacy);
+    const Lines v6 = v6Errors("rules_before_cross_section");
+    EXPECT_EQ(v6, (Lines{"  ERROR 209: undefined object J9.", "  ERROR 209: undefined object P9.",
+                         "  ERROR 209: undefined object J9.", "  ERROR 209: undefined object P9.",
+                         "  ERROR 205: invalid keyword BOGUS."}));
+}
+
+TEST(InputErrorOrder, RuleLineAfterABadConditionIsStillChecked) {
+    // The condition names no object; the action's setting is above an outlet's full opening.
+    const Lines legacy = legacyErrors("rule_setting_above_one");
+    EXPECT_EQ(codes(legacy), (std::vector<int>{205, 211})) << ::testing::PrintToString(legacy);
+    const Lines v6 = v6Errors("rule_setting_above_one");
+    EXPECT_EQ(codes(v6), codes(legacy)) << ::testing::PrintToString(v6);
+}
+
+TEST(InputErrorOrder, CleanRulesStillOpenAndInitialize) {
+    SWMM_Engine e = swmm_engine_create();
+    EXPECT_EQ(swmm_engine_open(e, "input_error_order/rules_clean.inp",
+                               "input_error_order/_rules_clean_v6.rpt",
+                               "input_error_order/_rules_clean_v6.out", nullptr),
+              SWMM_OK);
+    EXPECT_EQ(swmm_get_error_count(e), 0);
+    EXPECT_EQ(swmm_engine_initialize(e), SWMM_OK);
     swmm_engine_close(e);
     swmm_engine_destroy(e);
 }
