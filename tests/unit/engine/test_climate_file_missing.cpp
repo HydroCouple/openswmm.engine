@@ -31,6 +31,10 @@
 #include <string>
 
 #include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/engine/openswmm_gages.h>
+#include <openswmm/engine/openswmm_links.h>
+#include <openswmm/engine/openswmm_model.h>
+#include <openswmm/engine/openswmm_nodes.h>
 #include <openswmm/legacy/engine/openswmm_solver.h>
 
 namespace {
@@ -83,4 +87,28 @@ TEST(ClimateFileMissing, ClimateFileIsReportedBeforeTheRainfallFile) {
 TEST(ClimateFileMissing, RainfallFileAloneIsStillError317) {
     for (const std::string& rpt : {legacyReport("missing_rain"), v6Report("missing_rain")})
         EXPECT_TRUE(has(rpt, "ERROR 317: cannot open rainfall data file")) << rpt;
+}
+
+TEST(ClimateFileMissing, ApiModelWithAMissingRainFileStillFailsToFinalize) {
+    // An opened deck reports the rainfall file when the run starts; a model built through the
+    // API has no such stage, so finalizing it must still refuse the file.
+    SWMM_Engine e = swmm_engine_new();
+    ASSERT_NE(e, nullptr);
+    ASSERT_EQ(swmm_node_add(e, "J0", SWMM_NODE_JUNCTION), SWMM_OK);
+    ASSERT_EQ(swmm_node_add(e, "OUT", SWMM_NODE_OUTFALL), SWMM_OK);
+    ASSERT_EQ(swmm_link_add(e, "C1", SWMM_LINK_CONDUIT), SWMM_OK);
+    ASSERT_EQ(swmm_link_set_nodes(e, 0, 0, 1), SWMM_OK);
+    ASSERT_EQ(swmm_node_set_invert_elev(e, 0, 10.0), SWMM_OK);
+    ASSERT_EQ(swmm_node_set_invert_elev(e, 1, 7.0), SWMM_OK);
+    ASSERT_EQ(swmm_link_set_length(e, 0, 400.0), SWMM_OK);
+    ASSERT_EQ(swmm_link_set_xsect(e, 0, SWMM_XSECT_CIRCULAR, 1.5, 0.0, 0.0, 0.0), SWMM_OK);
+    ASSERT_EQ(swmm_gage_add(e, "RG1"), SWMM_OK);
+    ASSERT_EQ(swmm_gage_set_filename(e, 0, "climate_file_missing/missing_rain.dat", "RG1"),
+              SWMM_OK);
+    EXPECT_NE(swmm_finalize_model(e), SWMM_OK);
+    const char* msg = swmm_get_last_error_msg(e);
+    EXPECT_TRUE(has(msg ? msg : "", "ERROR 317: cannot open rainfall data file"))
+        << (msg ? msg : "");
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
 }
