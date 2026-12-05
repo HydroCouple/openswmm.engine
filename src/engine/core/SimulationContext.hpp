@@ -1233,6 +1233,15 @@ struct SimulationContext {
     std::vector<std::string> errors;
 
     /**
+     * @brief Rain-file errors legacy raises only when the run starts (rain_open: a gage's data
+     *        file cannot be opened or read, or two gages share a station but not a file).
+     * @details The resolver finds them while it loads the gages; SWMMEngine moves them into
+     *          errors after validate_project, and only when input and validation raised none, so
+     *          a deck with an earlier fault reports what legacy reports (benchmarks issue #6).
+     */
+    std::vector<std::string> start_errors;
+
+    /**
      * @brief [2D_NODE_COUPLING] rows: per-node coupling structure type and its
      *        authored parameters (model data, kept with or without a mesh).
      * @details Nodes without a row take their class default

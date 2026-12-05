@@ -839,6 +839,11 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
         perf::ScopedTimer _pt(perf::sec_open_validate);
         validate_project();
     }
+    // Rain-file errors legacy raises at swmm_start (rain_open), so only once input and
+    // validation are clean; a missing climate file (ERROR 337, validation) comes first.
+    if (ctx_.errors.empty())
+        ctx_.errors.insert(ctx_.errors.end(), ctx_.start_errors.begin(), ctx_.start_errors.end());
+    ctx_.start_errors.clear();
 
     // Post-parse validation errors accumulated during resolution (e.g.
     // ERR_TRANSECT_MANNING 227 for a zero channel Manning's n) are fatal:
@@ -11037,6 +11042,18 @@ void SWMMEngine::tracePhase(int phase, double start, double duration) noexcept {
 void SWMMEngine::validate_project() noexcept {
     auto& opt = ctx_.options;
 
+    // ERROR 337: legacy climate_validate opens a [TEMPERATURE] FILE before it validates the
+    // subcatchments, and refuses the run when it cannot (climate_openFile). v6 opened it only at
+    // start and ran on without climate data (benchmarks issue #6). Same path as the start-time open.
+    if (!opt.temp_file.empty()) {
+        const std::string& path =
+            !opt.temp_file.absolute.empty() ? opt.temp_file.absolute : opt.temp_file.original;
+        if (std::FILE* f = io::fopen_utf8(path, "r"))
+            std::fclose(f);
+        else
+            ctx_.errors.push_back(format_error(ERR_CLIMATE_FILE_OPEN, path));
+    }
+
     // WARNING 01: wet-weather routing step reduced to a rain gage's recording
     // interval (legacy gage_validate / gage.c). Progressively clamp WetStep to
     // the smallest gage interval it exceeds, warning per gage.
@@ -12226,7 +12243,7 @@ void SWMMEngine::initHydrology() noexcept {
             if (!climate_file_.open(climate_path, ctx_.options.temp_file_start, us,
                                     ctx_.options.temp_units)) {
                 ctx_.warnings.push_back("[TEMPERATURE] climate file '" + climate_path +
-                                        "' could not be opened or its format was not recognised — "
+                                        "' could not be opened or its format was not recognized — "
                                         "no climate data will be applied");
             }
             // A FILE start date shifts which file day each simulation day

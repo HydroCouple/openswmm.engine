@@ -1,5 +1,5 @@
 [TITLE]
-A [CURVES] row with nothing after the curve name is ERROR 203 on both engines (engine issue #233)
+A [CURVES] row with nothing after the curve name is refused by both engines (engine issue #233)
 
 [OPTIONS]
 FLOW_UNITS           CFS

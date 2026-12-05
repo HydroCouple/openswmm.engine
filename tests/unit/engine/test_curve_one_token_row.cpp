@@ -50,13 +50,14 @@ TEST(CurveOneTokenRow, LegacyReportsTooFewItemsInsteadOfCrashing) {
     const int rc = swmm_open(kDeck, "curve_one_token/_legacy.rpt", "curve_one_token/_legacy.out");
     swmm_close();
     EXPECT_NE(rc, 0) << "the deck must be rejected";
-    EXPECT_NE(slurp("curve_one_token/_legacy.rpt").find("ERROR 203"), std::string::npos);
+    EXPECT_NE(slurp("curve_one_token/_legacy.rpt").find("ERROR 203: too few items"),
+              std::string::npos);
 }
 
 TEST(CurveOneTokenRow, V6ReportsTooFewItems) {
     SWMM_Engine e = swmm_engine_create();
     EXPECT_NE(swmm_engine_open(e, kDeck, "curve_one_token/_v6.rpt", "", nullptr), SWMM_OK);
     const std::string msg = swmm_get_last_error_msg(e);
-    EXPECT_NE(msg.find("ERROR 203"), std::string::npos) << msg;
+    EXPECT_NE(msg.find("ERROR 203: too few items"), std::string::npos) << msg;
     swmm_engine_destroy(e);
 }

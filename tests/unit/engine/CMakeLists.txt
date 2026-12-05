@@ -175,6 +175,7 @@ endif()
 add_gtest_unit(test_engine_binary_model_refused test_binary_model_refused.cpp)
 add_gtest_unit(test_engine_curve_one_token_row test_curve_one_token_row.cpp)
 add_gtest_unit(test_engine_link_validate_checks test_link_validate_checks.cpp)
+add_gtest_unit(test_engine_climate_file_missing test_climate_file_missing.cpp)
 add_gtest_unit(test_engine_options
     test_options_parser.cpp
     test_report_options_api.cpp

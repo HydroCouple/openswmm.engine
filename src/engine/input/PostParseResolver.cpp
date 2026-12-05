@@ -698,10 +698,10 @@ static void load_rain_file_user_csv(SimulationContext& ctx, int g, const std::st
         pf = file_cache.get_or_parse(ctx.gages.file_path[ug].str(), file_errors, &st);
     }
     if (!pf) {
-        ctx.errors.push_back(format_error(st == SeriesFileStatus::OPEN_FAILED
-                                              ? openswmm::ERR_RAIN_FILE_OPEN
-                                              : openswmm::ERR_RAIN_FILE_FORMAT,
-                                          path));
+        ctx.start_errors.push_back(format_error(st == SeriesFileStatus::OPEN_FAILED
+                                                    ? openswmm::ERR_RAIN_FILE_OPEN
+                                                    : openswmm::ERR_RAIN_FILE_FORMAT,
+                                                path));
         return;
     }
 
@@ -710,7 +710,7 @@ static void load_rain_file_user_csv(SimulationContext& ctx, int g, const std::st
     // the documented default (GageData.hpp col_name) instead of erroring.
     const int col = want.empty() ? pf->first_data_column() : pf->find_column(want);
     if (col < 0) {
-        ctx.errors.push_back(
+        ctx.start_errors.push_back(
             format_error(openswmm::ERR_RAIN_FILE_FORMAT, path + " (column \"" + want + "\")"));
         return;
     }
@@ -1200,8 +1200,9 @@ static void load_external_rain_files_impl(SimulationContext& ctx,
                 // renamed, or left behind by a save-to-another-folder produces a
                 // clean-looking result with no precipitation anywhere. Collect
                 // and continue so every unopenable gage is named, then let the
-                // open-time gate in SWMMEngine fail the load.
-                ctx.errors.push_back(format_error(openswmm::ERR_RAIN_FILE_OPEN, path));
+                // open-time gate in SWMMEngine fail the load. Legacy raises it at
+                // swmm_start (rain_open), after validation, hence start_errors.
+                ctx.start_errors.push_back(format_error(openswmm::ERR_RAIN_FILE_OPEN, path));
                 continue;
             }
         }
@@ -4525,7 +4526,7 @@ void resolve_cross_references(SimulationContext& ctx) {
                 continue;
             if (ieq(ctx.gages.station_id[ui], ctx.gages.station_id[uj]) &&
                 !ieq(ctx.gages.file_path[ui].original, ctx.gages.file_path[uj].original)) {
-                ctx.errors.push_back(
+                ctx.start_errors.push_back(
                     format_error(ERR_RAIN_FILE_CONFLICT, ctx.gage_names.name_of(i)));
                 break;
             }
