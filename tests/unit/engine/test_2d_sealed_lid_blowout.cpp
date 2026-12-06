@@ -164,7 +164,7 @@ struct LidRun {
     /// Continuity errors as fractions (0.01 = 1 %): the routing ledger, the routing table the
     /// report prints, and the 2D surface.
     double cont_1d = 0.0, rpt_cont_1d = 0.0, cont_2d = 0.0;
-    std::string backend;                 ///< 2D backend the run used
+    std::string backend; ///< 2D backend the run used
     std::string rpt;
     /// The first cap: J1's volume above its rim base before the capping step (m3), the 2D
     /// coupling ledger before and after that step (m3), and J1's depth after it (m).
@@ -346,6 +346,7 @@ std::string openSession(openswmm::SWMMEngine& e, const std::string& tag, Deck d,
     return e.startCheckpointSession(output, "", false, "");
 }
 
+#ifdef OPENSWMM_SEALED_LID_RESULTS_FILE_TESTS // reads the 2D HDF5 results file
 /// A 2D results file's coupling_node_lid_state series, [time][lid node]; empty if absent.
 std::vector<std::vector<int>> lidSeries(const fs::path& h5, std::string* node_names = nullptr,
                                         std::string* codes = nullptr) {
@@ -389,6 +390,7 @@ std::vector<std::vector<int>> lidSeries(const fs::path& h5, std::string* node_na
     H5Fclose(f);
     return rows;
 }
+#endif
 
 /// Step e until `seconds` of simulation have elapsed; false if a step fails or the run ends.
 bool runUntil(openswmm::SWMMEngine& e, double seconds) {
@@ -824,6 +826,7 @@ TEST(SealedLid2D, TheReportAndTheResultsFileCarryTheLidState) {
     }
     EXPECT_TRUE(found) << r.rpt.substr(at);
 
+#ifdef OPENSWMM_SEALED_LID_RESULTS_FILE_TESTS
     std::string names, codes;
     const auto series = lidSeries(h5, &names, &codes);
     ASSERT_GT(series.size(), 2u);
@@ -831,12 +834,18 @@ TEST(SealedLid2D, TheReportAndTheResultsFileCarryTheLidState) {
     EXPECT_NE(codes.find("2 blown out"), std::string::npos) << codes;
     EXPECT_EQ(series.front(), std::vector<int>{1});
     EXPECT_NE(std::find(series.begin(), series.end(), std::vector<int>{2}), series.end());
+#else
+    GTEST_SKIP() << "no 2D HDF5 results writer in this build (OPENSWMM_2D_HDF5_OUTPUT=OFF)";
+#endif
 }
 
 // A managed session that checkpoints its 2D results file carries the lid series through a
 // restore: saved at 700 s, mid-cycle, the restored file ends with the same rows as the
 // uninterrupted one.
 TEST(SealedLid2D, ARestoredResultsFileContinuesTheLidSeries) {
+#ifndef OPENSWMM_SEALED_LID_RESULTS_FILE_TESTS
+    GTEST_SKIP() << "no 2D HDF5 results writer in this build (OPENSWMM_2D_HDF5_OUTPUT=OFF)";
+#else
     Deck d = recapDeck();
     d.fixed_stage = true;
     const fs::path path = kOutDir / "mesh_cycle.bin";
@@ -867,4 +876,5 @@ TEST(SealedLid2D, ARestoredResultsFileContinuesTheLidSeries) {
     ASSERT_GT(sa.size(), 2u);
     EXPECT_EQ(sa, sb);
     EXPECT_NE(std::find(sa.begin(), sa.end(), std::vector<int>{2}), sa.end());
+#endif
 }

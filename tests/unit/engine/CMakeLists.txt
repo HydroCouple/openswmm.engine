@@ -1243,6 +1243,11 @@ if(OPENSWMM_BUILD_2D)
     add_gtest_unit(test_engine_2d_sealed_lid_blowout test_2d_sealed_lid_blowout.cpp)
     target_compile_definitions(test_engine_2d_sealed_lid_blowout PRIVATE
         OPENSWMM_SEALED_LID_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+    # The results-file tests need the 2D HDF5 writer; without it they skip.
+    if(OPENSWMM_2D_HDF5_OUTPUT)
+        target_compile_definitions(test_engine_2d_sealed_lid_blowout PRIVATE
+            OPENSWMM_SEALED_LID_RESULTS_FILE_TESTS)
+    endif()
     # Reads the coupling_node_lid_state series back from the 2D results file.
     if(TARGET hdf5::hdf5-shared)
         target_link_libraries(test_engine_2d_sealed_lid_blowout PRIVATE hdf5::hdf5-shared)
