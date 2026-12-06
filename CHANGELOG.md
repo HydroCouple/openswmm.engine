@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **A word in a number field of `[JUNCTIONS]`, `[OUTFALLS]`, `[DIVIDERS]` or `[STORAGE]` is an error, and so is a
+  TABULAR divider's unknown curve, in OpenSWMM 6.0 as in SWMM 5.** OpenSWMM 6.0 read such a word as 0 and ran, and
+  ran a TABULAR divider without its curve. Like SWMM 5, it now reports ERROR 211 naming the word, or ERROR 209 naming
+  the curve, and checks each node row in SWMM 5's order. A node whose row is refused, for any reason, is still
+  defined, as SWMM 5 defines every name before it reads a row, so each row naming it no longer adds an ERROR 209 of
+  its own. Four benchmarks corpus decks whose junction names hold spaces are newly refused, as SWMM 5 refuses them;
+  no deck in the engine tests or the GUI's tests and examples is. `NumberFields.NodesMatchLegacy`,
+  `NumberFields.NodeRowErrorsMatchLegacy`. (openswmm.engine.benchmarks#10)
 - **A word or a cut-short pair in a `[CURVES]` row is an error, and a curve's type is read from its first row only,
   in OpenSWMM 6.0 as in SWMM 5.** OpenSWMM 6.0 read a word in an x or y value as 0, dropped a pair cut short by the
   end of the row, and skipped a type keyword repeated on a later row. Like SWMM 5, it now reports the word and the

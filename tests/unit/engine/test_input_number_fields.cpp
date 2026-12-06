@@ -78,8 +78,8 @@ const std::map<std::string, Lines> kSections = {
     {"Options", {"OPTIONS"}}};
 
 /** Handler files whose phase of benchmarks #10 has not come yet. */
-const std::set<std::string> kPending = {"Nodes",   "Links", "Catchment", "Hydrology",
-                                        "Inflows", "Infra", "Quality"};
+const std::set<std::string> kPending = {"Links",   "Catchment", "Hydrology",
+                                        "Inflows", "Infra",     "Quality"};
 
 /** The input handler file that reads @p section, or "" when kSections does not list it. */
 std::string handlerOf(const std::string& section) {
@@ -404,6 +404,15 @@ void writeCurvesDeck(const std::string& inp, const std::string& rows) {
     std::ofstream(inp) << slurp("number_fields/extras.inp") << "\n[CURVES]\n" << rows;
 }
 
+/** extras.inp with its row @p row (exactly as written there) replaced by @p with, to @p inp. */
+void writeNodeDeck(const std::string& inp, const std::string& row, const std::string& with) {
+    std::string text = slurp("number_fields/extras.inp");
+    const auto at = text.find(row + "\n");
+    if (at != std::string::npos)
+        text.replace(at, row.size(), with);
+    std::ofstream(inp) << text;
+}
+
 /** Every error of the report at @p rpt, each as firstError words it. */
 Lines allErrors(const std::string& rpt) {
     Lines out;
@@ -437,5 +446,32 @@ TEST(NumberFields, CurvesErrorsMatchLegacy) {
         EXPECT_EQ(allErrors("number_fields/_curve_case.v6.rpt"),
                   allErrors("number_fields/_curve_case.legacy.rpt"))
             << rows;
+    }
+}
+
+// Legacy registers every row's name in its counting pass, so a node row it refuses still defines
+// the node and the rows naming it read as before: the refused row's error is the deck's only one.
+// v6 left a node refused for a keyword or too few items undefined, and each row naming it added
+// ERROR 209. The row's checks run in legacy's order (an outfall's invert before its type). Every
+// error of the report is compared.
+TEST(NumberFields, NodeRowErrorsMatchLegacy) {
+    const std::pair<const char*, const char*> cases[] = {
+        {"O1   80   FREE   NO", "O1   80   abc   NO"},
+        {"O1   80   FREE   NO", "O1   80"},
+        {"O1   80   FREE   NO", "O1   abc   xyz   NO"},
+        {"J1   100   10   0   0   0", "J1"},
+        {"J1   100   10   0   0   0", "J1   100   abc   0   0   0"},
+        {"SU1   90   8   0   FUNCTIONAL   100   0   50   0   0   0.5",
+         "SU1   abc   8   0   xyz   100   0   50"}};
+    const std::string inp = "number_fields/_node_case.inp";
+    for (const auto& [row, with] : cases) {
+        writeNodeDeck(inp, row, with);
+        ASSERT_NE(slurp(inp).find(with), std::string::npos) << "run from tests/unit/engine/data";
+        legacyFirst(inp, "number_fields/_node_case.legacy");
+        ASSERT_TRUE(fs::exists("number_fields/_node_case.legacy.rpt")) << with;
+        v6First(inp, "number_fields/_node_case.v6");
+        EXPECT_EQ(allErrors("number_fields/_node_case.v6.rpt"),
+                  allErrors("number_fields/_node_case.legacy.rpt"))
+            << with;
     }
 }

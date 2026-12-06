@@ -3581,9 +3581,16 @@ void resolve_cross_references(SimulationContext& ctx) {
                 SimulationContext::ValidationStage::NODES,
                 format_error(ERR_DIVIDER_LINK, ctx.node_names.name_of(i)));
 
-        // Re-resolve diversion curve name → index (TABULAR dividers)
-        if (D.curve[ur] < 0 && !D.curve_name[ur].empty())
+        // Re-resolve diversion curve name → index (TABULAR dividers). Legacy
+        // divider_readParams: an unknown curve is ERROR 209, read after the
+        // diversion link; v6 left the curve unresolved without a word
+        // (benchmarks #10).
+        if (D.curve[ur] < 0 && !D.curve_name[ur].empty()) {
             D.curve[ur] = ctx.find_curve(D.curve_name[ur]);
+            if (D.curve[ur] < 0 && D.method[ur] == DividerType::TABULAR && !bad_name)
+                ctx.push_row_error(format_error(ERR_NAME, D.curve_name[ur]), "DIVIDERS",
+                                   ctx.node_names.name_of(i));
+        }
     }
 
     // -------------------------------------------------------------------------

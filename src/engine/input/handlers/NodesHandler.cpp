@@ -118,10 +118,11 @@ static void ensure_spatial_capacity(SimulationContext& ctx, int n_nodes) {
  *
  * A row with fewer items than legacy requires appends ERR_ITEMS; duplicate IDs append ERR_DUP_NAME
  * through add_unique and retain the earlier object. New rows and partial field writes are not
- * rolled back on later refusal/allocation. Registers name/grows node before checking optional
- * depth/surcharge/ponded-area values for negativity; rejected values therefore leave a default
- * registered row. Invert may be negative. Stores JUNCTION type, elevations/depths and ponded area
- * without a complete finite/numeric check; post-parse supplies topology/solver initialization.
+ * rolled back on later refusal/allocation. Registers the name before any check, as legacy's
+ * counting pass does, so a refused row leaves a default registered junction. Invert may be
+ * negative. A word in a numeric field appends ERR_NUMBER naming it.
+ * Stores JUNCTION type, elevations/depths and ponded area without a finite check; post-parse
+ * supplies topology/solver initialization.
  *
  * @param[in,out] ctx Model context receiving authored definitions and errors; caller supplies a
  *     coherent BUILDING/input phase and serializes edits.
@@ -138,6 +139,17 @@ void handle_junctions(SimulationContext& ctx, const std::vector<std::string>& li
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.empty())
             continue;
+
+        // Legacy registers every row's name in its counting pass, before it reads any of the
+        // row, so a row refused below still defines its node: later rows naming it find it
+        // instead of adding ERROR 209 there. A second definition (any case spelling) is ERR 207.
+        const std::string& name = tok[0];
+        int idx = add_unique(ctx.node_names, name, ctx.errors);
+        if (idx < 0)
+            continue; // duplicate ID (ERR 207, legacy input.c parity)
+
+        ensure_node_capacity(ctx, idx);
+
         // Legacy junc_readParams (node.c:611): a name without an elevation is
         // ERROR 203. It used to be skipped without a word.
         if (tok.size() < 2) {
@@ -145,14 +157,10 @@ void handle_junctions(SimulationContext& ctx, const std::vector<std::string>& li
             continue;
         }
 
-        const std::string& name = tok[0];
-
-        // Register name; a second definition (any case spelling) is ERR 207
-        int idx = add_unique(ctx.node_names, name, ctx.errors);
-        if (idx < 0)
-            continue; // duplicate ID (ERR 207, legacy input.c parity)
-
-        ensure_node_capacity(ctx, idx);
+        // Legacy junc_readParams then reads the elevation, depths and ponded area with getDouble:
+        // a word in any is ERROR 211 naming it, where v6 read it as 0 (benchmarks #10).
+        if (!numbers_ok(ctx.errors, tok, {1, 2, 3, 4, 5}))
+            continue;
 
         // legacy junc_readParams (node.c): the INVERT ELEVATION may be
         // negative, but max depth, initial depth, surcharge depth and ponded
@@ -271,11 +279,11 @@ void handle_virtual_junctions(SimulationContext& ctx, const std::vector<std::str
  *
  * A row with fewer items than legacy requires appends ERR_ITEMS; duplicate IDs append ERR_DUP_NAME
  * through add_unique and retain the earlier object. New rows and partial field writes are not
- * rolled back on later refusal/allocation. Creates OUTFALL subtype; an unknown boundary type
- * appends ERR_KEYWORD. FIXED stores project-length stage; TIDAL/TIMESERIES retain the boundary
- * table name with unresolved -1. FREE/NORMAL may include a * stage placeholder before gate.
- * Route-to subcatchment is looked up immediately and may stay -1; no target creation or full
- * boundary validation.
+ * rolled back on later refusal/allocation. Creates OUTFALL subtype before any check, as legacy's
+ * counting pass registers the name; an unknown boundary type appends ERR_KEYWORD. FIXED stores
+ * project-length stage; TIDAL/TIMESERIES retain the boundary table name with unresolved -1.
+ * FREE/NORMAL may include a * stage placeholder before gate. Route-to subcatchment is looked up
+ * immediately and may stay -1; no target creation or full boundary validation.
  *
  * @param[in,out] ctx Model context receiving authored definitions and errors; caller supplies a
  *     coherent BUILDING/input phase and serializes edits.
@@ -292,39 +300,43 @@ void handle_outfalls(SimulationContext& ctx, const std::vector<std::string>& lin
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.empty())
             continue;
-        // Legacy outfall_readParams (node.c:1359-1379): three items, an
-        // outfall type it knows (else ERROR 205), and a fourth item for the
-        // stage data of a FIXED, TIDAL or TIMESERIES outfall; fewer is
-        // ERROR 203. Such rows used to be skipped, taken with a zero stage, or
-        // (an unknown type) run as FREE, without a word.
-        if (tok.size() < 3) {
-            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
-            continue;
-        }
-        // Legacy OutfallTypeWords, read with findmatch (FIXED_STAGE is FIXED).
-        const int otype =
-            legacy_findmatch(tok[2], {"FREE", "NORMAL", "FIXED", "TIDAL", "TIMESERIES"});
-        {
-            const bool staged = otype >= 2;
-            if (otype < 0) {
-                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[2]));
-                continue;
-            }
-            if (staged && tok.size() < 4) {
-                ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
-                continue;
-            }
-        }
 
+        // Registered first, as in legacy's counting pass (see handle_junctions), and as an
+        // outfall even when the row is refused below.
         const std::string& name = tok[0];
         int idx = add_unique(ctx.node_names, name, ctx.errors);
         if (idx < 0)
             continue; // duplicate ID (ERR 207, legacy input.c parity)
 
         ensure_node_capacity(ctx, idx);
-
         const auto orow = static_cast<std::size_t>(
             ctx.node_subtypes.set_node_type(ctx.nodes, idx, NodeType::OUTFALL));
+
+        // Legacy outfall_readParams (node.c:1359-1379), in its order: three items, an invert that
+        // is a number (else ERROR 211, benchmarks #10), an outfall type it knows (else
+        // ERROR 205), a fourth item for the stage data of a FIXED, TIDAL or TIMESERIES outfall,
+        // and a FIXED stage that is a number; fewer items is ERROR 203. Such rows used to be
+        // skipped, taken with a zero stage, or (an unknown type) run as FREE, without a word.
+        if (tok.size() < 3) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            continue;
+        }
+        if (!numbers_ok(ctx.errors, tok, {1}))
+            continue;
+        // Legacy OutfallTypeWords, read with findmatch (FIXED_STAGE is FIXED).
+        const int otype =
+            legacy_findmatch(tok[2], {"FREE", "NORMAL", "FIXED", "TIDAL", "TIMESERIES"});
+        if (otype < 0) {
+            ctx.errors.push_back(format_error(ERR_KEYWORD, tok[2]));
+            continue;
+        }
+        if (otype >= 2 && tok.size() < 4) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            continue;
+        }
+        if (otype == 2 && !numbers_ok(ctx.errors, tok, {3}))
+            continue;
+
         auto& O = ctx.node_subtypes.outfalls;
         ctx.nodes.invert_elev[idx] = to_double(tok[1]); // Elev
 
@@ -396,11 +408,12 @@ void handle_outfalls(SimulationContext& ctx, const std::vector<std::string>& lin
  *
  * A row with fewer items than legacy requires appends ERR_ITEMS; duplicate IDs append ERR_DUP_NAME
  * through add_unique and retain the earlier object. New rows and partial field writes are not
- * rolled back on later refusal/allocation. Retains diversion-link name and optional TABULAR curve
+ * rolled back on later refusal/allocation; the DIVIDER subtype is created before any check, as
+ * legacy's counting pass registers the name. Retains diversion-link name and optional TABULAR curve
  * for post-parse resolution. CUTOFF/TABULAR use one method parameter, WEIR uses
  * qMin/dhMax/coefficient, OVERFLOW none; optional depth/initial/surcharge/ponded fields follow that
- * method-dependent tail. An unknown method appends ERR_KEYWORD; numeric parsing is permissive,
- * without full range/topology validation.
+ * method-dependent tail. An unknown method appends ERR_KEYWORD and a word in a numeric field
+ * ERR_NUMBER naming it, without full range/topology validation.
  *
  * @param[in,out] ctx Model context receiving authored definitions and errors; caller supplies a
  *     coherent BUILDING/input phase and serializes edits.
@@ -413,33 +426,9 @@ void handle_dividers(SimulationContext& ctx, const std::vector<std::string>& lin
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.empty())
             continue;
-        // Legacy divider_readParams (node.c:1139-1195): four items, a divider
-        // type it knows (else ERROR 205), five items for a TABULAR or CUTOFF
-        // divider and seven for a WEIR; fewer is ERROR 203. Such rows used to
-        // be skipped, taken with zero parameters, or (an unknown type) run
-        // with the default method, without a word.
-        // Legacy DividerTypeWords, read with findmatch: 0 CUTOFF, 1 TABULAR, 2 WEIR, 3 OVERFLOW.
-        const int dkind = tok.size() >= 4
-                              ? legacy_findmatch(tok[3], {"CUTOFF", "TABULAR", "WEIR", "OVERFLOW"})
-                              : -1;
-        {
-            std::size_t need = 4;
-            if (tok.size() >= 4) {
-                if (dkind == 0 || dkind == 1) {
-                    need = 5;
-                } else if (dkind == 2) {
-                    need = 7;
-                } else if (dkind < 0) {
-                    ctx.errors.push_back(format_error(ERR_KEYWORD, tok[3]));
-                    continue;
-                }
-            }
-            if (tok.size() < need) {
-                ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
-                continue;
-            }
-        }
 
+        // Registered first, as in legacy's counting pass (see handle_junctions), and as a divider
+        // even when the row is refused below.
         const std::string& name = tok[0];
         int idx = add_unique(ctx.node_names, name, ctx.errors);
         if (idx < 0)
@@ -447,9 +436,36 @@ void handle_dividers(SimulationContext& ctx, const std::vector<std::string>& lin
 
         ensure_node_capacity(ctx, idx);
         auto ui = static_cast<std::size_t>(idx);
-
         const auto drow = static_cast<std::size_t>(
             ctx.node_subtypes.set_node_type(ctx.nodes, idx, NodeType::DIVIDER));
+
+        // Legacy divider_readParams (node.c:1139-1195), in its order: four items, an invert that
+        // is a number (else ERROR 211, benchmarks #10), a divider type it knows (else
+        // ERROR 205), five items for a TABULAR or CUTOFF divider and seven for a WEIR, and a
+        // CUTOFF flow or WEIR parameters that are numbers; fewer items is ERROR 203. Such rows
+        // used to be skipped, taken with zero parameters, or (an unknown type) run with the
+        // default method, without a word. The diversion link and a TABULAR curve, names, are
+        // resolved after reading (PostParseResolver).
+        if (tok.size() < 4) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            continue;
+        }
+        if (!numbers_ok(ctx.errors, tok, {1}))
+            continue;
+        // Legacy DividerTypeWords, read with findmatch: 0 CUTOFF, 1 TABULAR, 2 WEIR, 3 OVERFLOW.
+        const int dkind = legacy_findmatch(tok[3], {"CUTOFF", "TABULAR", "WEIR", "OVERFLOW"});
+        if (dkind < 0) {
+            ctx.errors.push_back(format_error(ERR_KEYWORD, tok[3]));
+            continue;
+        }
+        if (tok.size() < (dkind == 2 ? 7u : dkind == 3 ? 4u : 5u)) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            continue;
+        }
+        if ((dkind == 0 && !numbers_ok(ctx.errors, tok, {4})) ||
+            (dkind == 2 && !numbers_ok(ctx.errors, tok, {4, 5, 6})))
+            continue;
+
         auto& D = ctx.node_subtypes.dividers;
         ctx.nodes.invert_elev[ui] = to_double(tok[1]);
 
@@ -503,6 +519,10 @@ void handle_dividers(SimulationContext& ctx, const std::vector<std::string>& lin
         else if (dkind == 2) // WEIR
             tail = 7;
         const int ntoks = static_cast<int>(tok.size());
+        // Legacy reads the tail with getDouble too: a word is ERROR 211 (benchmarks #10).
+        const auto t = static_cast<std::size_t>(tail);
+        if (!numbers_ok(ctx.errors, tok, {t, t + 1, t + 2, t + 3}))
+            continue;
         if (ntoks > tail)
             ctx.nodes.full_depth[ui] = to_double(tok[tail]);
         if (ntoks > tail + 1)
@@ -525,8 +545,9 @@ void handle_dividers(SimulationContext& ctx, const std::vector<std::string>& lin
  *
  * A row with fewer items than legacy requires appends ERR_ITEMS; duplicate IDs append ERR_DUP_NAME
  * through add_unique and retain the earlier object. New rows and partial field writes are not
- * rolled back on later refusal/allocation. Registers STORAGE with elevation/max/initial depth, then
- * TABULAR curve name, FUNCTIONAL coefficients or geometric p1/p2/p3 with derived quadratic
+ * rolled back on later refusal/allocation; the STORAGE subtype is created before any check, as
+ * legacy's counting pass registers the name. Registers STORAGE with elevation/max/initial depth,
+ * then TABULAR curve name, FUNCTIONAL coefficients or geometric p1/p2/p3 with derived quadratic
  * coefficients when valid. An unknown shape appends ERR_KEYWORD; invalid geometric derivation
  * leaves default coefficients. Tail supplies surcharge, evaporation fraction, then bare Ksat or
  * suction/Ksat/IMD. Keeps raw project-unit dimensions/comments; no final geometry/table/finite
@@ -543,15 +564,30 @@ void handle_storage(SimulationContext& ctx, const std::vector<std::string>& line
         auto tok = Tokenizer::tokenize(pl.data);
         if (tok.empty())
             continue;
-        // Legacy storage_readParams (node.c:672-708): six items, a shape it
-        // knows (else ERROR 205), and eight items for every shape but TABULAR
-        // (three shape parameters); fewer is ERROR 203. Rows of four or five
-        // items used to be taken as FUNCTIONAL with zero coefficients, shorter
-        // ones skipped, and an unknown shape run as FUNCTIONAL, without a word.
+
+        // Registered first, as in legacy's counting pass (see handle_junctions), and as a
+        // storage unit even when the row is refused below.
+        const std::string& name = tok[0];
+        int idx = add_unique(ctx.node_names, name, ctx.errors);
+        if (idx < 0)
+            continue; // duplicate ID (ERR 207, legacy input.c parity)
+
+        ensure_node_capacity(ctx, idx);
+        const auto srow = static_cast<std::size_t>(
+            ctx.node_subtypes.set_node_type(ctx.nodes, idx, NodeType::STORAGE));
+
+        // Legacy storage_readParams (node.c:672-708), in its order: six items, an invert and two
+        // depths that are numbers (else ERROR 211, benchmarks #10), a shape it knows (else
+        // ERROR 205), and for every shape but TABULAR eight items and three shape parameters
+        // that are numbers; fewer items is ERROR 203. Rows of four or five items used to be
+        // taken as FUNCTIONAL with zero coefficients, shorter ones skipped, and an unknown shape
+        // run as FUNCTIONAL, without a word.
         if (tok.size() < 6) {
             ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
             continue;
         }
+        if (!numbers_ok(ctx.errors, tok, {1, 2, 3}))
+            continue;
         // The shape word as written first (this engine also writes PARABOLOID), then legacy
         // RelationWords read with findmatch (TABULARZ is TABULAR).
         StorageShape sshape = StorageShape::FUNCTIONAL;
@@ -571,16 +607,9 @@ void handle_storage(SimulationContext& ctx, const std::vector<std::string>& line
             ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
             continue;
         }
+        if (sshape != StorageShape::TABULAR && !numbers_ok(ctx.errors, tok, {5, 6, 7}))
+            continue;
 
-        const std::string& name = tok[0];
-        int idx = add_unique(ctx.node_names, name, ctx.errors);
-        if (idx < 0)
-            continue; // duplicate ID (ERR 207, legacy input.c parity)
-
-        ensure_node_capacity(ctx, idx);
-
-        const auto srow = static_cast<std::size_t>(
-            ctx.node_subtypes.set_node_type(ctx.nodes, idx, NodeType::STORAGE));
         auto& S = ctx.node_subtypes.storages;
         ctx.nodes.invert_elev[idx] = to_double(tok[1]); // Elev
         ctx.nodes.full_depth[idx] = to_double(tok[2]);  // MaxDepth
@@ -630,6 +659,11 @@ void handle_storage(SimulationContext& ctx, const std::vector<std::string>& line
         // Green-Ampt columns were never read, so every .inp storage
         // exfiltration (36 corpus decks) was silently ignored.
         const int param_offset = (sshape == StorageShape::TABULAR) ? 6 : 8;
+        // Legacy reads these with getDouble too (exfil_readStorageParams for the last three): a
+        // word is ERROR 211 (benchmarks #10).
+        const auto po = static_cast<std::size_t>(param_offset);
+        if (!numbers_ok(ctx.errors, tok, {po, po + 1, po + 2, po + 3, po + 4}))
+            continue;
         if (static_cast<int>(tok.size()) > param_offset)
             ctx.nodes.sur_depth[idx] = to_double(tok[param_offset]);
         if (static_cast<int>(tok.size()) > param_offset + 1)
