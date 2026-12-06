@@ -3585,16 +3585,16 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             const bool has_route = (oroute >= 0 && oroute < ctx.n_subcatches());
             // Legacy reads the two trailing columns with EXACT token-count equality:
             // `ntoks == n` assigns the flap gate, `ntoks == n+1` assigns RouteTo
-            // (node.c outfall_readParams). Writing both therefore makes legacy skip
-            // the gate entirely and default it to NO — the combination simply cannot
-            // be expressed in the legacy grammar. We still write both, because our own
-            // reader takes them, but say so rather than losing it silently.
+            // (node.c outfall_readParams), and so does handle_outfalls: a row with
+            // both has no gate. The combination cannot be expressed in the grammar.
+            // Both columns are still written, as authored, and the writer says the
+            // gate is lost rather than losing it silently.
             if (oflap && has_route && warnings)
                 warnings->push_back(
                     "[OUTFALLS] node \"" + ctx.node_names.name_of(j) +
                     "\": a flap gate together with a Route To subcatchment cannot be "
-                    "expressed in SWMM 5.x — a legacy engine reading this file will "
-                    "ignore the flap gate.");
+                    "expressed in an input file — SWMM 5.x and OpenSWMM reading this "
+                    "file ignore the flap gate.");
             std::fprintf(f, "%-16s %.17g %-12s", ctx.node_names.name_of(j).c_str(),
                          ctx.nodes.invert_elev[u], ofName(otype));
             if (stage[0] != '\0')

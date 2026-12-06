@@ -452,13 +452,15 @@ TEST(NumberFields, CurvesErrorsMatchLegacy) {
 // Legacy registers every row's name in its counting pass, so a node row it refuses still defines
 // the node and the rows naming it read as before: the refused row's error is the deck's only one.
 // v6 left a node refused for a keyword or too few items undefined, and each row naming it added
-// ERROR 209. The row's checks run in legacy's order (an outfall's invert before its type). Every
-// error of the report is compared.
+// ERROR 209. The row's checks run in legacy's order (an outfall's invert before its type), and an
+// outfall's gate is read only when it ends the row (a route-to follows it here). Every error of
+// the report is compared.
 TEST(NumberFields, NodeRowErrorsMatchLegacy) {
     const std::pair<const char*, const char*> cases[] = {
         {"O1   80   FREE   NO", "O1   80   abc   NO"},
         {"O1   80   FREE   NO", "O1   80"},
         {"O1   80   FREE   NO", "O1   abc   xyz   NO"},
+        {"O1   80   FREE   NO", "O1   80   FREE   abc   S1"},
         {"J1   100   10   0   0   0", "J1"},
         {"J1   100   10   0   0   0", "J1   100   abc   0   0   0"},
         {"SU1   90   8   0   FUNCTIONAL   100   0   50   0   0   0.5",

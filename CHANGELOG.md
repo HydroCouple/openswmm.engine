@@ -23,6 +23,12 @@ retroactive.
 
 ## [Unreleased]
 
+- **An outfall with a route-to subcatchment has no flap gate, in OpenSWMM 6.0 as in SWMM 5.** SWMM 5 (5.2.4 and
+  5.3.0) reads an outfall's gate only when it ends the row, so a gate followed by a route-to subcatchment is never
+  read; OpenSWMM 6.0 read both and ran a flap gate SWMM 5 does not. Apart from the round-trip test's own deck, no
+  deck in the engine tests, the benchmarks corpus or the GUI's tracked tests and examples has one. The writer still
+  writes both columns of a model given both and warns that the gate is lost.
+  `InpWriterRoundTrip.OutfallGateBeforeRouteToIsNotRead`.
 - **A word in a number field of `[JUNCTIONS]`, `[OUTFALLS]`, `[DIVIDERS]` or `[STORAGE]` is an error, and so is a
   TABULAR divider's unknown curve, in OpenSWMM 6.0 as in SWMM 5.** OpenSWMM 6.0 read such a word as 0 and ran, and
   ran a TABULAR divider without its curve. Like SWMM 5, it now reports ERROR 211 naming the word, or ERROR 209 naming

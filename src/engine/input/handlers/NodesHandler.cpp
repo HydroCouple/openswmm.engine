@@ -282,8 +282,10 @@ void handle_virtual_junctions(SimulationContext& ctx, const std::vector<std::str
  * rolled back on later refusal/allocation. Creates OUTFALL subtype before any check, as legacy's
  * counting pass registers the name; an unknown boundary type appends ERR_KEYWORD. FIXED stores
  * project-length stage; TIDAL/TIMESERIES retain the boundary table name with unresolved -1.
- * FREE/NORMAL may include a * stage placeholder before gate. Route-to subcatchment is looked up
- * immediately and may stay -1; no target creation or full boundary validation.
+ * FREE/NORMAL may include a * stage placeholder before gate.
+ * As in legacy, the gate is read only when it ends the row and the route-to subcatchment only
+ * when that does, so an outfall with a route-to has no gate. Route-to is looked up immediately
+ * and may stay -1; no target creation or full boundary validation.
  *
  * @param[in,out] ctx Model context receiving authored definitions and errors; caller supplies a
  *     coherent BUILDING/input phase and serializes edits.
@@ -377,22 +379,22 @@ void handle_outfalls(SimulationContext& ctx, const std::vector<std::string>& lin
             ++next;
         }
 
-        // Gated (YES/NO; legacy node.c outfall_readParams findmatch, ERROR 205 otherwise)
-        if (tok.size() > next) {
+        // Legacy outfall_readParams reads the gate (YES/NO, else ERROR 205) only when it is the
+        // row's last token, and the route-to subcatchment only when that is: an outfall with a
+        // route-to has no flap gate, whatever its gate column says, in 5.2.4 as in 5.3.0. v6
+        // read both and ran the gate (owner 2026-12-06: no gate, as legacy).
+        if (tok.size() == next + 1) {
             const int gated = legacy_no_yes(tok[next]);
             if (gated < 0) {
                 ctx.errors.push_back(format_error(ERR_KEYWORD, tok[next]));
                 continue;
             }
             O.has_flap_gate[orow] = gated == 1;
-            ++next;
         }
-
-        // Route-to subcatchment (optional last field)
-        if (tok.size() > next && !tok[next].empty() && tok[next] != "*") {
-            int sc = ctx.subcatch_names.find(tok[next]);
+        if (tok.size() == next + 2 && tok[next + 1] != "*") {
+            int sc = ctx.subcatch_names.find(tok[next + 1]);
             O.route_to[orow] = sc; // may be -1 if not yet parsed
-            O.route_to_name[orow] = tok[next];
+            O.route_to_name[orow] = tok[next + 1];
         }
         if (!pl.comment.empty())
             ctx.nodes.comments[static_cast<std::size_t>(idx)] = pl.comment;

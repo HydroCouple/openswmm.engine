@@ -1460,17 +1460,45 @@ TEST(InpWriterRoundTrip, SolverFacingValuesKeepFullPrecision) {
 }
 
 // F7. An outfall with a flap gate AND a Route To subcatchment is not
-// expressible in SWMM 5.x: legacy assigns the gate only when the row has
-// exactly `n` tokens and RouteTo only at `n+1`, so writing both makes a legacy
-// reader drop the gate. Our own reader takes both columns, so the file stays
-// faithful for v6 — the writer says so rather than losing it silently. This is
-// the same treatment swmm_model_write_compat gives a dropped 5.x feature.
+// expressible in an input file: legacy assigns the gate only when the row has
+// exactly `n` tokens and RouteTo only at `n+1`, so a row with both has no gate.
+// v6 reads the row the same way (owner 2026-12-06); it used to take both.
+TEST(InpWriterRoundTrip, OutfallGateBeforeRouteToIsNotRead) {
+    SWMMEngine eng;
+    eng.set_lenient_open(true);
+    ASSERT_EQ(eng.open(data("outfall_gate_and_route.inp").c_str(),
+                       data("_outfall_gate_and_route.inp.rpt").c_str(), nullptr),
+              SWMM_OK);
+    const auto& ctx = eng.context();
+    const auto& O = ctx.node_subtypes.outfalls;
+    const int both = ctx.node_subtypes.outfall_row(ctx.node_names.find("O_BOTH"));
+    const int gate = ctx.node_subtypes.outfall_row(ctx.node_names.find("O_GATE"));
+    ASSERT_GE(both, 0);
+    ASSERT_GE(gate, 0);
+    EXPECT_EQ(O.has_flap_gate[static_cast<std::size_t>(both)], 0) << "gate before a route-to read";
+    EXPECT_EQ(ctx.subcatch_names.name_of(O.route_to[static_cast<std::size_t>(both)]), "S_RECV");
+    EXPECT_EQ(O.has_flap_gate[static_cast<std::size_t>(gate)], 1) << "gate ending its row dropped";
+}
+
+// A model given both (an editor can set them) is still written with both columns, as authored,
+// and the writer says the gate is lost rather than losing it silently. This is the same
+// treatment swmm_model_write_compat gives a dropped 5.x feature.
 TEST(InpWriterRoundTrip, OutfallGatePlusRouteToIsReportedAsInexpressible) {
-    const auto g =
-        writeOnceLenient("outfall_gate_and_route.inp", "_outfall_gate_and_route_rt1.inp");
+    SWMMEngine eng;
+    eng.set_lenient_open(true);
+    ASSERT_EQ(eng.open(data("outfall_gate_and_route.inp").c_str(),
+                       data("_outfall_gate_and_route.inp.rpt").c_str(), nullptr),
+              SWMM_OK);
+    auto& ctx = eng.context();
+    const int r = ctx.node_subtypes.outfall_row(ctx.node_names.find("O_BOTH"));
+    ASSERT_GE(r, 0);
+    ctx.node_subtypes.outfalls.has_flap_gate[static_cast<std::size_t>(r)] = 1;
+    Generation g;
+    const std::string out = data("_outfall_gate_and_route_rt1.inp");
+    ASSERT_EQ(openswmm::inp_writer::writeInpFile(ctx, out, &g.warnings), 0);
+    g.text = slurp(out);
     ASSERT_FALSE(g.text.empty());
 
-    // Both columns are still written — v6 reads them correctly.
     const auto both = row(g.text, "OUTFALLS", "O_BOTH");
     ASSERT_GE(both.size(), 5u);
     EXPECT_EQ(both.at(3), "YES") << "flap gate dropped";
