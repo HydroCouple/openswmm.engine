@@ -1293,6 +1293,8 @@ TEST_F(EngineComponent, SplitWaterComponentsMatchIndependentNativeRuns) {
                              "PerStepExchange",
                              "VariableRouting",
                              "DrySurface",
+                             "SealedLidBlowsOutAlike",
+                             "SealedLidRecapsAlike",
                              "CompetingWithdrawals",
                              "BinaryOnlyRetainsReportFlushes",
                              "EarlyFinishFlushesPendingBatch",

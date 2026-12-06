@@ -1240,6 +1240,11 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
         std::fprintf(f, "%-22s %.17g\n", "COUPLING_RIM_BAND", o.coupling_rim_band);
     if (o.coupling_equalize >= 0)
         std::fprintf(f, "%-22s %s\n", "COUPLING_EQUALIZE", o.coupling_equalize ? "YES" : "NO");
+    if (o.coupling_blowout_duration != twoD::SolverOptions2D{}.coupling_blowout_duration)
+        std::fprintf(f, "%-22s %s\n", "COUPLING_BLOWOUT_DURATION",
+                     nodecoupling2d::formatValue(NodeCoupling2DKey::BLOWOUT_DURATION,
+                                                 o.coupling_blowout_duration)
+                         .c_str());
     if (o.coupling_coeffs != 0)
         std::fprintf(
             f, "%-22s %s\n", "COUPLING_COEFFS",

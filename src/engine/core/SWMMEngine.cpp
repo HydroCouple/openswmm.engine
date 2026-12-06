@@ -5698,6 +5698,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
     //      addIfaceInflows(currentDate), the same +1 ms date.
     iface_.readInflows(ctx_, routing_date);
 
+    bool lids_changed = false; // a sealed lid blew out or was capped (2D builds)
     // B2c. Freeze prior receipts before the actual native lateral drain.
 #ifdef OPENSWMM_HAS_2D
     if (live_passive_exchange_)
@@ -5717,6 +5718,14 @@ void SWMMEngine::stepRouting(double dt_routing) {
     // B2c. Pre-routing: update outfall boundary heads from 2D surface state.
     //      Must happen after setOutfallDepths() (called inside router_.step)
     //      but the 2D pre-routing hook modifies outfall heads from 2D state.
+    //      Sealed lids first: a blowout releases the node's pressure head to its rim
+    //      before the step, a capped lid's pond leaves its node (while FV still lets the
+    //      node pond), and FV takes the changed ponding flags from its mesh.
+    lids_changed = surface_router_.updateSealedLids(ctx_, dt_routing);
+    if (lids_changed) {
+        releaseCappedPonds(dt_routing);
+        router_.refreshFvNodePonding(ctx_);
+    }
     surface_router_.updateOutfallsPreRouting(ctx_, dt_routing);
     if (split_ && split_->role == SWMM_SPLIT_NETWORK && !split_->mapped_outfalls.empty())
         splitExchange(SWMM_SPLIT_OUTFALL_PREPARE, dt_routing);
@@ -5728,7 +5737,8 @@ void SWMMEngine::stepRouting(double dt_routing) {
     const bool has_lid_nodes =
         std::any_of(ctx_.node_subtypes.storages.lid.begin(), ctx_.node_subtypes.storages.lid.end(),
                     [](const auto& c) { return c.control >= 0; });
-    if (!has_lid_nodes && isInSteadyState(action_count)) {
+    // A lid that blew out or was capped changed the node state this step: route it.
+    if (!has_lid_nodes && !lids_changed && isInSteadyState(action_count)) {
         last_step_steady_ = true;
         return;
     }
@@ -6973,6 +6983,9 @@ void SWMMEngine::updateRoutingMassBalance(double dt_routing) noexcept {
             if (ctx_.nodes.coupling_inflow[uj] < 0.0)
                 coupling_out_q += -ctx_.nodes.coupling_inflow[uj];
         }
+        // The ponds of lids capped before this step left like a spill (releaseCappedPonds).
+        coupling_out_q += lid_release_ft3_ / dt_routing;
+        lid_release_ft3_ = 0.0;
         if (runoff_q > 0.0) {
             ctx_.mass_balance.routing_wet_weather += runoff_q * dt_routing;
         }
@@ -8953,6 +8966,14 @@ void SWMMEngine::fillSurfaceSnapshot(SimulationSnapshot& snap) const noexcept {
                     frost::temperatureOf(*slab, st.frost_enthalpy[i]);
             }
     }
+    // Sealed lids of the coupled nodes (SurDepth > 0), in ascending node order.
+    snap.coupling_lid_state.clear();
+    snap.coupling_lid_node_names = nullptr;
+    if (!ctx_.coupled_lid_nodes.empty()) {
+        for (const int n : ctx_.coupled_lid_nodes)
+            snap.coupling_lid_state.push_back(ctx_.lidStateCode(n));
+        snap.coupling_lid_node_names = &surface_router_.lidNodeNames();
+    }
     // Overland transport S1: species concentration per cell, derived from the
     // mass store behind the hydraulics' own dry threshold. Species-major, one
     // block per species, so the plugin can write a [time, species, face]
@@ -9824,6 +9845,8 @@ int SWMMEngine::end() noexcept {
         const auto s = fv->run_stats();
         auto& rs = ctx_.routing_stats;
         rs.fv_backend = router_.fvBackend();
+        if (const std::string fallback = router_.fvDeviceFallbackSummary(); !fallback.empty())
+            push_report_warning(fallback, WARN_FV_OPTION_INERT);
         rs.fv_nsteps = s.nsteps;
         rs.fv_nflux = s.nflux;
         rs.fv_avg_h = s.avg_h;
@@ -10040,6 +10063,23 @@ std::string SWMMEngine::writeEndOfRunCheckpointSaves() {
     if (end_checkpoint_saves_done_)
         return {};
     end_checkpoint_saves_done_ = true;
+#ifdef OPENSWMM_HAS_2D
+    // Plan W4: a save or an END record of a 2D model holds the surface at the run's end, so the
+    // surface's last partial sync batch closes before the file is written (teardown's finalize
+    // would flush it after, leaving the file one batch short of the final storage). The
+    // checkpoint-based rows and an attached source history keep the accepted-step order.
+    if (surface_hotstart_ && surface_router_.isActive() && !endOfRunNeedsCheckpoint() &&
+        !restartNeedsCheckpoint() && !engine_source_history_ &&
+        ((restart_store_ && restart_end_) ||
+         std::any_of(ctx_.files.hotstart_saves.begin(), ctx_.files.hotstart_saves.end(),
+                     [](const HotstartSaveEntry& e) { return e.datetime == 0.0; }))) {
+        try {
+            surface_router_.flushFinalBatch(ctx_);
+        } catch (const std::exception& e) {
+            return std::string("SAVE HOTSTART: the 2D surface's final batch failed: ") + e.what();
+        }
+    }
+#endif
     if (restart_store_ && restart_end_) {
         restart_end_ = false;
         if (auto error = recordRestart(0.0); !error.empty())
@@ -11169,8 +11209,13 @@ void SWMMEngine::initHydraulics() noexcept {
     // the model RUNS TO COMPLETION WITH NO HYDRAULIC ROUTING AT ALL — clean
     // exit, empty report, no message. A DUMMY-shape conduit is enough to
     // trigger it, and DUMMY conduits are common in real models.
-    for (const std::string& w : router_.fvWarnings())
-        ctx_.warnings.push_back(w);
+    // Emitted as well as stored: a caller with a warning callback must hear, for example, that its
+    // device backend request fell back to the CPU, not find it only in the report file.
+    for (const std::string& w : router_.fvWarnings()) {
+        int code = 0;
+        std::sscanf(w.c_str(), " WARNING %d", &code);
+        push_report_warning(w, code);
+    }
     for (const std::string& e : router_.fvErrors())
         ctx_.errors.push_back(e);
 
@@ -12710,6 +12755,7 @@ void SWMMEngine::resetStepMassBalance() noexcept {
     ctx_.mass_balance.step_rdii_inflow = 0.0;
     ctx_.mass_balance.step_ext_inflow = 0.0;
     ctx_.mass_balance.step_ext_withdrawal = 0.0;
+    lid_release_ft3_ = 0.0;
 }
 
 // ============================================================================
@@ -12943,6 +12989,35 @@ void SWMMEngine::assembleRunon() noexcept {
 // ============================================================================
 // assembleLateralInflows — sum decomposed inflow sources into lat_flow
 // ============================================================================
+
+// A capped lid's pond leaves its node before the step. Taken before the hydraulic state rolls,
+// the step starts from the capped node, and the quality solvers, which mix the old volume, hold
+// the node's concentrations in what is left: the removed mass is booked here at those
+// concentrations, as a 1D -> 2D spill's would be.
+void SWMMEngine::releaseCappedPonds(double dt_routing) {
+    auto& nodes = ctx_.nodes;
+    auto& mb = ctx_.mass_balance;
+    const auto np = static_cast<std::size_t>(ctx_.n_pollutants());
+    for (const int n : ctx_.coupled_lid_nodes) {
+        const auto i = static_cast<std::size_t>(n);
+        double& release = ctx_.coupled_lid_release[i];
+        if (!(release > 0.0))
+            continue;
+        if (ctx_.options.routing_model == RoutingModel::FV)
+            release = router_.debitFvNode(ctx_, n, release);
+        else
+            nodes.volume[i] -= release;
+        if (!(release > 0.0))
+            continue;
+        lid_release_ft3_ += release;
+        if (ctx_.options.ignore_quality)
+            continue;
+        for (std::size_t p = 0; p < np && p < mb.qual_routing_outflow.size(); ++p)
+            if (i * np + p < nodes.conc.size())
+                mb.qual_routing_outflow[p] += release * nodes.conc[i * np + p];
+        transport::bookMsxSystemOutflow(ctx_, n, release / dt_routing, false, dt_routing);
+    }
+}
 
 void SWMMEngine::assembleLateralInflows(double dt_routing) noexcept {
     // Sum all decomposed inflow source arrays into nodes.lat_flow[].
@@ -13345,8 +13420,7 @@ double SWMMEngine::reportedNodeVolume(int i, double depth, double volume) const 
     // is at or below full, which is exactly the ponded/not-ponded distinction.
     // A 2D-coupled node ponds whatever ALLOW_PONDING says (DynamicWave's
     // is_coupled exception), so its pond is reported the same way.
-    const bool can_pond =
-        ctx_.options.allow_ponding || (ui < ctx_.coupled_node.size() && ctx_.coupled_node[ui] != 0);
+    const bool can_pond = ctx_.nodeMayPond(ui);
     if (can_pond && ctx_.nodes.ponded_area[ui] > 0.0 && depth > fd)
         return volume;
 

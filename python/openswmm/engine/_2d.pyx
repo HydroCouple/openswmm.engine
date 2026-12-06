@@ -46,7 +46,7 @@ from ._enums import (SurfaceForcingMode, ForcingPersist, SurfaceBoundaryType,
 
 from ._common cimport (_check, _read_engine_index_string, _TextBufs, _tb_open,
                        _tb_retry, _tb_str, _tb_close)
-from ._common cimport SWMM_Engine, SWMM_NodeCoupling2DParam, swmm_node_validate_2d_coupling, swmm_node_replace_2d_coupling
+from ._common cimport SWMM_Engine, SWMM_NodeCoupling2DParam, swmm_node_validate_2d_coupling, swmm_node_replace_2d_coupling, swmm_node_count
 from ._access import resolve_owner
 from ._exceptions import StaleObjectError, raise_for_code
 
@@ -1126,6 +1126,40 @@ cdef class Surface2D:
         cdef bytes bkey = key.encode('utf-8')
         cdef bytes bval = (str(value) if value is not None else "").encode('utf-8')
         _check(swmm_node_set_2d_coupling_param(self._h(), node_idx, bkey, bval))
+
+    def get_node_lid_state(self, int node_idx):
+        """Return a node's sealed-lid state during a run.
+
+        A 2D-coupled node with SurDepth > 0 starts with a sealed lid; when its
+        head reaches rim + SurDepth the lid blows out for its BLOWOUT_DURATION.
+
+        @param node_idx: Node index (0-based).
+        @type node_idx: int
+        @return: Tuple C{(state, time_blown, remaining)}: state 0 no sealed
+            lid, 1 sealed, 2 blown out; seconds blown out so far; seconds
+            until a blown-out lid is capped again (-1 never, 0 in any other
+            state).
+        @rtype: tuple[int, float, float]
+        @raise EngineError: If the surface router is not active or the index
+            is invalid.
+        """
+        cdef int state = 0
+        cdef double time_blown = 0.0
+        cdef double remaining = 0.0
+        _check(swmm_node_get_2d_lid_state(self._h(), node_idx, &state, &time_blown, &remaining))
+        return (state, time_blown, remaining)
+
+    def get_node_lid_states(self):
+        """Return the sealed-lid state code of every node (see L{get_node_lid_state}).
+
+        @return: Array of shape C{(n_nodes,)} with dtype C{intc}.
+        @rtype: np.ndarray
+        @raise EngineError: If the surface router is not active.
+        """
+        cdef int n = swmm_node_count(<SWMM_Engine>self._h())
+        cdef int[::1] values = np.zeros(max(n, 1), dtype=np.intc)
+        _check(swmm_node_get_2d_lid_states_bulk(self._h(), &values[0], max(n, 1)))
+        return np.asarray(values)[:n]
 
     # ====================================================================
     # State (depth/velocity) - per triangle bulk arrays

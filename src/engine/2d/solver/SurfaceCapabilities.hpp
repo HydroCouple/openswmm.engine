@@ -31,7 +31,8 @@ namespace openswmm::twoD {
 inline constexpr std::uint64_t kKokkosSurfaceCapabilities =
     OPENSWMM_GPU_CAP_LOCAL_INERTIAL | OPENSWMM_GPU_CAP_DIFFUSIVE_WAVE | OPENSWMM_GPU_CAP_FULL_SWE |
     OPENSWMM_GPU_CAP_QUADS | OPENSWMM_GPU_CAP_SWE_ORDER2 | OPENSWMM_GPU_CAP_MOMENTUM_PHYSICS |
-    OPENSWMM_GPU_CAP_TRANSPORT_LI | OPENSWMM_GPU_CAP_TRANSPORT_DW | OPENSWMM_GPU_CAP_TRANSPORT_SWE;
+    OPENSWMM_GPU_CAP_TRANSPORT_LI | OPENSWMM_GPU_CAP_TRANSPORT_DW | OPENSWMM_GPU_CAP_TRANSPORT_SWE |
+    OPENSWMM_GPU_CAP_SEALED_LIDS;
 
 /**
  * @brief Capabilities a model requires of a plugin surface solver.
@@ -102,14 +103,15 @@ inline std::string surfaceCapabilityNames(std::uint64_t mask) {
                                             "coupled groundwater",
                                             "porous ground heat",
                                             "surface heat exchange",
-                                            "Metal face worker"};
+                                            "Metal face worker",
+                                            "sealed lids (SurDepth on a coupled node)"};
     std::string out;
     for (int bit = 0; bit < 64; ++bit) {
         if (!(mask & (1ull << bit)))
             continue;
         if (!out.empty())
             out += ", ";
-        out += bit < 14 ? names[bit] : "capability bit " + std::to_string(bit);
+        out += bit < 15 ? names[bit] : "capability bit " + std::to_string(bit);
     }
     return out.empty() ? "none" : out;
 }

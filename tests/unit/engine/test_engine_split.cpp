@@ -2,6 +2,7 @@
 // Independent native participants: only installed public C interfaces are used.
 #include <gtest/gtest.h>
 #include <openswmm/engine/openswmm_split.h>
+#include <openswmm/engine/openswmm_split_packet.h>
 #include <openswmm/engine/openswmm_2d.h>
 #include <openswmm/engine/openswmm_checkpoint.h>
 #include <openswmm/engine/openswmm_massbalance.h>
@@ -15,6 +16,7 @@
 #include <iomanip>
 #include <array>
 #include <set>
+#include <sstream>
 
 namespace {
 namespace fs = std::filesystem;
@@ -31,6 +33,23 @@ struct OwnedFrame {
     SWMM_SplitFrame value = nullptr;
     ~OwnedFrame() { swmm_split_frame_destroy(value); }
 };
+/// Carry a frame across as a JSON packet, as two processes would: `from` encodes it and
+/// `to` decodes it. The caller destroys the decoded frame; nullptr on failure.
+SWMM_SplitFrame transcode(SWMM_Engine from, SWMM_Engine to, SWMM_SplitFrame frame) {
+    char* text = nullptr;
+    if (swmm_split_packet_encode(from, frame, &text) != SWMM_OK || !text) {
+        ADD_FAILURE() << "encode: " << swmm_get_last_error_msg(from);
+        return nullptr;
+    }
+    const std::string packet(text);
+    swmm_split_packet_free(text);
+    SWMM_SplitFrame decoded = nullptr;
+    if (swmm_split_packet_decode(to, packet.data(), packet.size(), &decoded) != SWMM_OK) {
+        ADD_FAILURE() << "decode: " << swmm_get_last_error_msg(to);
+        return nullptr;
+    }
+    return decoded;
+}
 std::string bytes(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), {}};
@@ -579,6 +598,28 @@ O OUTFALL SPREAD=2 TAILWATER_RELAX=.8
         model = directory / "model.inp";
         writeModel(false);
     }
+    /// J's SurDepth. 0 keeps J's lid open (it exchanges at the rim); above 0 the lid is sealed
+    /// until J's head reaches rim + SurDepth.
+    double junction_sur_depth = 0;
+    /// Geometry, requests and replies cross as JSON packets instead of in-process frames.
+    bool json_packets = false;
+    /// Blowouts of `node` in the native run's Coupled Node Blowout Summary.
+    int nativeBlowouts(const std::string& node) {
+        std::ifstream in(directory / "native.rpt");
+        const std::string rpt{std::istreambuf_iterator<char>(in), {}};
+        const auto at = rpt.find("Coupled Node Blowout Summary");
+        EXPECT_NE(at, std::string::npos) << rpt;
+        if (at == std::string::npos)
+            return 0;
+        std::istringstream rows(rpt.substr(at));
+        std::string line, name;
+        double sur = 0;
+        int count = 0;
+        while (std::getline(rows, line))
+            if (std::istringstream(line) >> name >> sur >> count && name == node)
+                return count;
+        return 0;
+    }
     void writeModel(bool spill, double sync = .7, bool variable = false, bool dry = false) {
         std::ofstream out(model);
         out << R"([OPTIONS]
@@ -600,7 +641,8 @@ MINIMUM_STEP .001
 VARIABLE_STEP )"
             << (variable ? ".75" : "0") << R"(
 [JUNCTIONS]
-J 0 1 .1 2 10
+J 0 1 .1 )" << junction_sur_depth
+            << R"( 10
 [OUTFALLS]
 O 0 FIXED )" << (spill ? "1.8" : "0")
             << R"( NO
@@ -677,6 +719,7 @@ COUPLING_SYNC )"
         std::set<double> steps;
         bool pending = false;
         bool replay = false, alias = false, throws = false;
+        bool json = false; ///< requests and replies cross as JSON packets
         static int exchange(SWMM_Engine network, int phase, SWMM_SplitFrame request,
                             SWMM_SplitFrame* reply, void* user) {
             auto& peer = *static_cast<Peer*>(user);
@@ -685,6 +728,13 @@ COUPLING_SYNC )"
             if (peer.alias) {
                 *reply = request;
                 return SWMM_OK;
+            }
+            OwnedFrame decoded_request;
+            if (peer.json) {
+                decoded_request.value = transcode(network, peer.surface, request);
+                if (!decoded_request.value)
+                    return SWMM_ERR_BADPARAM;
+                request = decoded_request.value;
             }
             uint64_t seq = 0;
             double start = 0, dt = 0, h = 0, d = 0, q = 0, direct = 0, remaining = 0;
@@ -751,6 +801,15 @@ COUPLING_SYNC )"
                 EXPECT_NE(swmm_split_evaluate(peer.surface, phase, request, &sentinel), SWMM_OK);
                 EXPECT_EQ(sentinel, *reply);
                 return SWMM_ERR_BADPARAM;
+            }
+            if (peer.json) {
+                // Inspected above as the surface produced it: a decoded receipt carries only
+                // its published quantities (no node heads or queues).
+                const SWMM_SplitFrame evaluated = *reply;
+                *reply = transcode(peer.surface, network, evaluated);
+                swmm_split_frame_destroy(evaluated);
+                if (!*reply)
+                    return SWMM_ERR_BADPARAM;
             }
             return SWMM_OK;
         }
@@ -835,9 +894,22 @@ COUPLING_SYNC )"
         ASSERT_EQ(swmm_split_geometry(surface.value, &geometry.value), SWMM_OK)
             << swmm_get_last_error_msg(surface.value);
         ASSERT_NO_FATAL_FAILURE(init(network));
-        ASSERT_EQ(swmm_split_apply_geometry(network.value, geometry.value), SWMM_OK);
+        if (json_packets) {
+            char* probe = nullptr;
+            const int encoded = swmm_split_packet_encode(surface.value, geometry.value, &probe);
+            swmm_split_packet_free(probe);
+            if (encoded == SWMM_ERR_PLUGIN)
+                GTEST_SKIP() << "JSON split packets need OPENSWMM_WITH_HYDROCOUPLE";
+            OwnedFrame carried;
+            carried.value = transcode(surface.value, network.value, geometry.value);
+            ASSERT_NE(carried.value, nullptr);
+            std::swap(geometry.value, carried.value);
+        }
+        ASSERT_EQ(swmm_split_apply_geometry(network.value, geometry.value), SWMM_OK)
+            << swmm_get_last_error_msg(network.value);
         Peer peer;
         peer.surface = surface.value;
+        peer.json = json_packets;
         peer.trace.open(directory / "phases.csv");
         peer.trace.precision(17);
         if (reviewed_sources) {
@@ -1256,6 +1328,31 @@ TEST_F(EngineSplit, SpillingNetwork) {
 }
 TEST_F(EngineSplit, PerStepExchange) {
     parity(false, 0);
+}
+// A sealed lid blows out under the spilling stage alike in both runs: the network advances the
+// lid before each routing step and the surface's exchange gate follows the state it sends.
+TEST_F(EngineSplit, SealedLidBlowsOutAlike) {
+    junction_sur_depth = .5;
+    parity(true);
+}
+// Capped after 20 blown seconds, the lid's pond moves onto the surface and the stage blows the
+// lid again, alike in both runs: the network sends each capped pond with the lid state.
+TEST_F(EngineSplit, SealedLidRecapsAlike) {
+    junction_sur_depth = .5;
+    extra_rows = "\n[2D_OPTIONS]\nCOUPLING_BLOWOUT_DURATION 20\n";
+    parity(true);
+    EXPECT_GE(nativeBlowouts("J"), 2) << "the lid was not capped and blown again";
+}
+TEST_F(EngineSplit, SealedLidRecapsAlikeThroughJsonPackets) {
+    // The JSON packet carries the sealed-lid state: geometry (which nodes, their durations,
+    // their initial state) and each request (state and capped-pond release).
+    junction_sur_depth = .5;
+    extra_rows = "\n[2D_OPTIONS]\nCOUPLING_BLOWOUT_DURATION 20\n";
+    json_packets = true;
+    parity(true);
+    if (IsSkipped())
+        return;
+    EXPECT_GE(nativeBlowouts("J"), 2) << "the lid was not capped and blown again";
 }
 TEST_F(EngineSplit, VariableRouting) {
     parity(true, .7, true);

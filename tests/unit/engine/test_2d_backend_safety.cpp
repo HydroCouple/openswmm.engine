@@ -22,10 +22,13 @@
 #include "2d/gpu/metal/FaceProtocol.hpp"
 #endif
 #include <openswmm/engine/openswmm_2d.h>
+#include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_model.h>
 #include <atomic>
 #include <future>
 #include <set>
+#include <string>
+#include <vector>
 using namespace openswmm::twoD;
 /**
  * @brief Read the failure-injection plugin's cumulative probe-call count.
@@ -39,6 +42,11 @@ extern "C" int openswmm_test_probe_count();
  *     does not reset it.
  */
 extern "C" int openswmm_test_factory_count();
+/**
+ * @brief Read the requested_device the failure-injection plugin's last factory call was given.
+ * @return The index, -1 for the default device, or -2 before any factory call.
+ */
+extern "C" int openswmm_test_last_requested_device();
 namespace {
 struct Env {
     std::string key, value;
@@ -198,6 +206,87 @@ TEST(BackendSafety, PluginLackingARequiredCapabilityIsSkipped) {
     EXPECT_EQ(label.substr(0, 3), "cpu");
     EXPECT_GT(openswmm_test_probe_count(), probes);
     EXPECT_EQ(openswmm_test_factory_count(), factories);
+}
+// Kokkos aborts the process on a device it cannot use, so a requested GPU device is described by
+// the plugin first: one it refuses never reaches the factory and the note says why; one it can
+// use reaches the factory as requested_device and names the label. No request leaves the
+// backend's default (-1) and the label without an index.
+TEST(BackendSafety, SelectedGpuDeviceIsCheckedBeforeTheFactory) {
+    Env env("OPENSWMM_2D_BACKEND", "cuda"), stale("OPENSWMM_TEST_STALE_GPU", nullptr),
+        none("OPENSWMM_TEST_GPU_NO_CAPABILITIES", nullptr);
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    std::string label;
+    for (const char* refused : {"1", "7"}) {
+        Env device("OPENSWMM_GPU_DEVICE", refused);
+        std::vector<std::string> notes;
+        const int factories = openswmm_test_factory_count();
+        auto s = makeSurfaceSolver(o, &label, 1, 0, &notes);
+        ASSERT_TRUE(s);
+        EXPECT_EQ(label.substr(0, 3), "cpu");
+        EXPECT_EQ(openswmm_test_factory_count(), factories) << refused;
+        bool named = false;
+        for (const auto& note : notes)
+            named = named || note.find(std::string(refused) == "1"
+                                           ? "no device code"
+                                           : "this machine has 2") != std::string::npos;
+        EXPECT_TRUE(named) << refused;
+    }
+    {
+        Env device("OPENSWMM_GPU_DEVICE", "0");
+        const int factories = openswmm_test_factory_count();
+        auto s = makeSurfaceSolver(o, &label, 1);
+        ASSERT_TRUE(s); // the fake factory throws, so the CPU marcher runs
+        EXPECT_EQ(openswmm_test_factory_count(), factories + 1);
+        EXPECT_EQ(openswmm_test_last_requested_device(), 0);
+    }
+    {
+        Env device("OPENSWMM_GPU_DEVICE", nullptr);
+        auto s = makeSurfaceSolver(o, &label, 1);
+        ASSERT_TRUE(s);
+        EXPECT_EQ(openswmm_test_last_requested_device(), -1);
+    }
+}
+// The C API lists a plugin's devices as the plugin numbers them, with its reason for a device it
+// cannot use, and swmm_backend_info answers for the device this process asks for.
+TEST(BackendSafety, DevicesAreListedAndTheChosenOneAnswersForTheBackend) {
+    Env stale("OPENSWMM_TEST_STALE_GPU", nullptr),
+        none("OPENSWMM_TEST_GPU_NO_CAPABILITIES", nullptr), device("OPENSWMM_GPU_DEVICE", nullptr);
+    int n = 0;
+    ASSERT_EQ(swmm_gpu_device_count("cuda", &n), SWMM_OK);
+    ASSERT_EQ(n, 2);
+    SWMM_GpuDeviceInfo d{};
+    ASSERT_EQ(swmm_gpu_device_info("CUDA", 0, &d), SWMM_OK);
+    EXPECT_EQ(d.usable, 1);
+    EXPECT_STREQ(d.name, "fake card 0");
+    EXPECT_STREQ(d.compute, "8.9");
+    EXPECT_STREQ(d.pci_bus_id, "0000:01:00.0");
+    EXPECT_EQ(d.mem_bytes, 1024ull * 1024ull * 1024ull);
+    EXPECT_STREQ(d.reason, "");
+    ASSERT_EQ(swmm_gpu_device_info("CUDA", 1, &d), SWMM_OK);
+    EXPECT_EQ(d.usable, 0);
+    EXPECT_NE(std::string(d.reason).find("no device code"), std::string::npos) << d.reason;
+    EXPECT_EQ(swmm_gpu_device_info("CUDA", 2, &d), SWMM_ERR_BADINDEX);
+
+    SWMM_BackendInfo b{};
+    ASSERT_EQ(swmm_backend_info(SWMM_BACKEND_SOLVER_2D_SURFACE, "CUDA", &b), SWMM_OK);
+    EXPECT_EQ(b.usable, 1) << b.reason;
+    EXPECT_STREQ(b.device_name, "failure injection; no device used");
+    {
+        Env one("OPENSWMM_GPU_DEVICE", "1");
+        ASSERT_EQ(swmm_backend_info(SWMM_BACKEND_SOLVER_2D_SURFACE, "CUDA", &b), SWMM_OK);
+        EXPECT_EQ(b.usable, 0);
+        EXPECT_NE(std::string(b.reason).find("no device code"), std::string::npos) << b.reason;
+    }
+    {
+        Env zero("OPENSWMM_GPU_DEVICE", "0");
+        ASSERT_EQ(swmm_backend_info(SWMM_BACKEND_SOLVER_2D_SURFACE, "CUDA", &b), SWMM_OK);
+        EXPECT_EQ(b.usable, 1) << b.reason;
+        EXPECT_STREQ(b.device_name, "fake card 0 (device 0)");
+    }
+    int active = 5;
+    ASSERT_EQ(swmm_gpu_active_device("CUDA", &active), SWMM_OK);
+    EXPECT_EQ(active, -1);
 }
 TEST(BackendSafety, RequiredCapabilitiesFollowTheModel) {
     SolverOptions2D o;
@@ -545,7 +634,8 @@ TEST(BackendSafety, MetalWindowScopeNamesEveryExclusion) {
     refused(M::full_swe, 1, 1, mw::feature_heat, "2D heat");
     refused(M::full_swe, 1, 1, mw::feature_momentum_physics, "momentum physics");
     refused(M::full_swe, 1, 1, mw::feature_advection, "ADVECTION YES");
-    refused(M::full_swe, 1, 1, 1u << 5, "an unknown model feature");
+    refused(M::full_swe, 1, 1, mw::feature_sealed_lids, "sealed lids (SurDepth on a coupled node)");
+    refused(M::full_swe, 1, 1, 1u << 6, "an unknown model feature");
     EXPECT_EQ(mw::windowOutOfScope(M::local_inertial, 1, 4, mw::feature_species),
               "Metal surface window requires FULL_SWE, first order, one LTS tier and water only; "
               "this model uses MOMENTUM_EQUATION LOCAL_INERTIAL, LTS_TIERS 4, pollutant transport "

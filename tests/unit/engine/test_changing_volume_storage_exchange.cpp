@@ -41,8 +41,8 @@ std::string model(bool positive, bool tail, int threads = 1, int groups = 3,
       << (tail ? .125 : 1. / 1024) << "\nVARIABLE_STEP 0\nREPORT_STEP 00:00:01\nTHREADS " << threads
       << "\nALLOW_PONDING YES\nIGNORE_QUALITY NO\n"
          "[STORAGE]\nTank -10 1 10 FUNCTIONAL 0 0 "
-      << 2 * .02832 / (.3048 * .3048 * .3048) << ' ' << 2 * .02832 / (.3048 * .3048 * .3048)
-      << " 0\n"
+      << 2 * .02832 / (.3048 * .3048 * .3048)
+      << " 0 0\n"
          "[2D_OPTIONS]\nMOMENTUM_EQUATION "
       << momentum << "\nINTEGRATOR EXPLICIT\nBACKEND CPU\nLTS_TIERS 1\nMAX_TIMESTEP "
       << (tail ? .25 : 1. / 512) << "\nCOUPLING_SYNC " << (tail ? .25 : 1. / 512)

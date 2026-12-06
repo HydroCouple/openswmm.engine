@@ -73,6 +73,16 @@ the network. Negative pending water debits it. The Boolean `flush_on_report`
 records the network's binary output policy, which also determines when the
 native surface must flush pending batches.
 
+**Sealed lids (any version).** When the model has 2D-coupled MANHOLE, GRATE or
+CURB nodes with SurDepth > 0, the geometry adds `sealed_lid_nodes` (zero-based
+node indices), `blowout_duration_s` (one nonnegative duration per node, s; 0
+never caps a lid again) and `lid_state` (a 0/1 flag per node, 1 sealed). Each
+request then adds `lid_state` and `lid_release_ft3`, the nonnegative pond
+volume per node that a lid capped in this step moves onto the mesh. The network
+advances the lids; a surface with sealed lids refuses a request without them
+("Split sealed-lid state differs"). A model without sealed lids omits these
+fields.
+
 **Conductance receipts.** `conductance_ft2_per_s` is an ordered array of
 [zero-based node index, nonnegative conductance] pairs. The units are ft³/s per
 foot of head. Preserve repeated indices and row order when accumulating in the

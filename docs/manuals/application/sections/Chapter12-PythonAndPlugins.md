@@ -96,37 +96,6 @@ result file is written for later analysis, not required for it, and it is
 not readable while the run is in progress — there is no flush and no
 single-writer-multiple-reader mode.
 
-## When the behaviour belongs in a plugin
-
-A plugin is loaded by the engine and called back during the run, so it acts
-on every run of a model rather than on the runs a particular script starts.
-The engine ships built-in plugins for input, output, reporting and state IO,
-and a project names extra ones in `[PLUGINS]`
-(@ref engine_manual_sect_PLUGINS). Discovery, version resolution and the
-callback sequence are in
-@ref engine_manual_ch5_plugins "Chapter 5 of the Engine Manual, §5.8".
-
-The rule of thumb:
-
-- A **process component** adds physics — reactions, heat, water age,
-  transport — and is configured from a file the deck names in
-  `[PROCESS_COMPONENTS]` (@ref engine_manual_sect_PROCESS_COMPONENTS).
-  @ref application_manual_ch9_msx "Chapter 9: multi-species reactions" configures one.
-- An **output or report plugin** changes what a run writes without changing
-  what it computes.
-- A **solver plugin** replaces a kernel. The 2D backends are selected this
-  way; a backend that a build does not carry is refused at open rather than
-  silently ignored.
-
-## Where to go next
-
-- @ref engine_manual_ch5_api "Engine Manual, Chapter 5" — the C API, the
-  state machine, user flags, extension options and the plugin interface
-- @ref manual_running — running from the GUI
-- @ref manual_plugins — managing plugins from the GUI
-- @ref application_manual_ch13_planned "Chapter 13" — what is coming
-
-
 ## Authoring and observing the extended Python API
 
 Open a solver explicitly before authoring: the solver context manager starts
@@ -156,8 +125,38 @@ the caller's responsibility. See the
 [editing and live-output guide](python/guide/binding_updates.html) and
 [native-call safety guide](python/guide/native_safety.html) for the contracts.
 
+## When the behaviour belongs in a plugin
+
+A plugin is loaded by the engine and called back during the run, so it acts
+on every run of a model rather than on the runs a particular script starts.
+The engine ships built-in plugins for input, output, reporting and state IO,
+and a project names extra ones in `[PLUGINS]`
+(@ref engine_manual_sect_PLUGINS). Discovery, version resolution and the
+callback sequence are in
+@ref engine_manual_ch5_plugins "Chapter 5 of the Engine Manual, §5.8".
+
+The rule of thumb:
+
+- A **process component** adds physics — reactions, heat, water age,
+  transport — and is configured from a file the deck names in
+  `[PROCESS_COMPONENTS]` (@ref engine_manual_sect_PROCESS_COMPONENTS).
+  @ref application_manual_ch9_msx "Chapter 9: multi-species reactions" configures one.
+- An **output or report plugin** changes what a run writes without changing
+  what it computes.
+- A **solver plugin** replaces a kernel. The 2D backends are selected this
+  way; a backend that a build does not carry is refused at open rather than
+  silently ignored.
+
 Dynamic I/O plugins must export `openswmm_plugin_abi_tag` in addition to
 `openswmm_plugin_info`. Include `<openswmm/plugin_sdk/PluginAbi.hpp>` and invoke
 `OPENSWMM_DECLARE_PLUGIN_ABI()` once in the plugin source. The loader compares
 the installed SDK/build identity before calling the C++ factory. Rebuild older
 plugins against the matching installed engine SDK after this ABI change.
+
+## Where to go next
+
+- @ref engine_manual_ch5_api "Engine Manual, Chapter 5" — the C API, the
+  state machine, user flags, extension options and the plugin interface
+- @ref manual_running — running from the GUI
+- @ref manual_plugins — managing plugins from the GUI
+- @ref application_manual_ch13_planned "Chapter 13" — what is coming

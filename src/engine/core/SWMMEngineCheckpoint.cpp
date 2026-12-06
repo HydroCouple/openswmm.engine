@@ -3991,6 +3991,9 @@ std::string SWMMEngine::enableMaterialPairCheckpoint(bool outputs) {
                     ctx_.current_time == 0 &&
                     split_->material_pair->surface->ctx_.current_time == 0,
                 "Attach material checkpoints to a fresh bound pair only.");
+        require(ctx_.coupled_lid_nodes.empty(),
+                "Material pair checkpoints do not carry sealed-lid state (2D-coupled nodes with "
+                "SurDepth > 0).");
         auto& pair = *split_->material_pair;
         auto& peer = *pair.surface;
 #ifndef OPENSWMM_HAS_2D_HDF5_OUTPUT

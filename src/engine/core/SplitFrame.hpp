@@ -119,6 +119,13 @@ struct SplitFrame {
     } nodes;
     std::vector<uint8_t> coupled;
     std::vector<double> pond_area, pond_band;
+    /// Sealed lids: the lid nodes and their blowout durations (geometry frame only), every
+    /// node's SimulationContext::LidState and the ponds of the lids capped this step, 1D ft3
+    /// (every frame; the network advances the lids and takes the ponds off their nodes).
+    std::vector<int> sealed_lid_nodes;
+    std::vector<double> blowout_duration;
+    std::vector<uint8_t> lid_state;
+    std::vector<double> lid_release;
     SimulationContext::MassBalance2D balance;
     std::vector<std::pair<int, double>> conductance;
 };

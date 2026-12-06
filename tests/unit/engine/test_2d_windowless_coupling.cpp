@@ -403,15 +403,14 @@ TEST_F(WindowlessCoupling2DTest, NonPositiveCouplingCdKeepsTheDefault) {
         << "fallback warning missing";
 }
 
-// A coupled node's SurDepth is ignored (it ponds from the rim and the
-// exchange gate opens at the rim), and the warning has to say so rather than
-// describe a sur_depth-raised spill threshold that does not exist.
-TEST_F(WindowlessCoupling2DTest, SurDepthWarningDescribesTheRim) {
+// A coupled node's SurDepth seals its lid until the head reaches rim + SurDepth, and the run
+// names the sealed nodes instead of warning that SurDepth is ignored.
+TEST_F(WindowlessCoupling2DTest, SurDepthNoteDescribesTheSealedLid) {
     RunResult r = run(dir_, "sur_depth_warning", 1.0, false, 0.5);
     ASSERT_TRUE(r.ok);
-    EXPECT_NE(r.rpt_text.find("has sur_depth > 0 — ignored while the node is 2D-coupled"),
-              std::string::npos)
-        << "sur_depth warning missing or stale";
+    EXPECT_NE(r.rpt_text.find("start with a sealed lid (J1)"), std::string::npos)
+        << "sealed-lid note missing or stale";
+    EXPECT_EQ(r.rpt_text.find("ignored while the node is 2D-coupled"), std::string::npos);
     EXPECT_EQ(r.rpt_text.find("full_depth + sur_depth as the spill threshold"), std::string::npos);
 }
 

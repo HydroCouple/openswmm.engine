@@ -407,6 +407,7 @@ private:
     IView d_cp_group_ptr_, d_cp_group_item_;
     int n_cp_groups_ = 0;
     int cp_group_max_ = 0;   ///< largest group (OPENSWMM_PERF report)
+    DView d_node_sealed_;    ///< 1 while the node's sealed lid holds (no exchange), else 0
     DView d_node_pond_area_; ///< COUPLING_EQUALIZE 1D area per node (m²)
     DView d_exch_, d_node_drawn_;
     DView d_node_head_, d_node_depth_, d_node_volume_;

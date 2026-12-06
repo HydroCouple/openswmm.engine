@@ -464,7 +464,12 @@ Virtual junctions need no special casing and get the correct physics by
 construction: a virtual junction is spliced out of the mesh (§8.6.2),
 so it can never seed the venting sweep — a splice has no atmosphere
 contact — while contact still propagates across it, because cell chains
-span the splice.
+span the splice. Each cell reads its neighbors' flags and levels as they
+stood before the flag pass, so contact advances one cell per substep and
+the pass gives the same flags in any cell order, at any thread count and
+on a device backend (§8.9.1). Measured on the fifteen TPA decks of
+`test_fv_tpa_closure` on 2026-12-04, this left the binary output, the hot
+start file and the report unchanged from the earlier in-place pass.
 
 **Interaction with `FV_PRESSURIZED_IMPLICIT` (§8.4.4).** The pressurized
 branch (8-34) is the same linear closure the implicit solve exploits, so
@@ -2088,14 +2093,19 @@ flows and outfall stages are evaluated once per routing step and held
 across its substeps. A model whose structures need the substep cadence
 should stay on the CPU solver.
 
-Outside the plugin's scope are `FV_ORDER 2`, `FV_TIME_INTEGRATION RK2`,
-the TPA pressure closure, unsteady friction, `FV_PRESSURIZED_IMPLICIT`,
+The plugin integrates both pressure closures, the slot and TPA (§8.4.5).
+Outside its scope are `FV_ORDER 2`, `FV_TIME_INTEGRATION RK2`,
+unsteady friction, `FV_PRESSURIZED_IMPLICIT`,
 advected species, quality routed on the accepted-water ledger, conduit
 evaporation and seepage, `FV_CFL_CENSUS_INTERVAL` above 1, the node
 feedback bound and the `LINK_STEPS` record. A model that uses one of
-them still runs on the CPU solver, and the engine says which item it
-was: in a report warning for an option, on the console for the rest. The same happens when the plugin is not installed,
-was built for a different engine, or reports no device. The
+them still runs on the CPU solver, and a report warning, which also
+reaches a client's warning callback, names every such option at once.
+Conduit evaporation, seepage, quality on the ledger and the `LINK_STEPS`
+record send each routing step to the CPU loop as it comes; a warning at
+the end of the run counts those steps and names the first cause. The
+same warning names the reason when the plugin is not installed, was built
+for a different engine, or reports no device. The
 `FV Solver Statistics` block of the report names the backend that ran.
 
 On the OpenMP backend the plugin reproduces the CPU solver bit for bit
@@ -2117,8 +2127,8 @@ the step control or a defect in the surcharged path on the device has
 not been separated, which is why the backend is marked experimental.
 
 `swmm_backend_info` reports whether a backend can be used on the machine
-and `swmm_fv_device_supported` whether a model's options are in scope,
-so a client can say both before a run.
+and `swmm_fv_device_supported` whether a model is in scope, naming every
+item outside it, so a client can say both before a run.
 
 ## 8.10 Choosing between dynamic wave and finite volume
 

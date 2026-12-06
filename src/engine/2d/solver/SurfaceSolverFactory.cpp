@@ -38,6 +38,7 @@
 #include <cstring>
 #include <stdexcept>
 #include "../data/SolverOptions2D.hpp"
+#include "../../core/GpuDevice.hpp"
 #include "../../core/ThreadInfo.hpp"
 
 #include <algorithm>
@@ -373,6 +374,18 @@ std::unique_ptr<ISurfaceSolver> try_plugin_on_owner(const std::string& backend, 
                                      surfaceCapabilityNames(lacking));
                 continue;
             }
+            // The GPU device this process asks for (GpuDevice.hpp), checked before Kokkos is
+            // asked for it.
+            std::string device_refused;
+            if (!gpudevice::selectDevice(reinterpret_cast<gpudevice::ProbeDeviceFn>(
+                                             platform_sym(h, "openswmm_gpu_probe_device")),
+                                         info, &device_refused)) {
+                std::fprintf(stderr, "[openswmm 2D] plugin %s: %s\n", path.string().c_str(),
+                             device_refused.c_str());
+                if (notes)
+                    notes->push_back("plugin " + path.string() + ": " + device_refused);
+                continue;
+            }
 
             // Host-backend thread count. Auto (0) on Apple Silicon defaults to
             // the performance-core count — efficiency cores drag the fenced
@@ -399,9 +412,18 @@ std::unique_ptr<ISurfaceSolver> try_plugin_on_owner(const std::string& backend, 
             auto* solver = static_cast<ISurfaceSolver*>(raw);
             // Install plugin-owned destruction before any subsequent allocation.
             std::unique_ptr<ISurfaceSolver, PluginSurfaceSolver::Destroy> guard(solver, destroy);
-            const std::string label = backend + " (" + info.device_name + ")";
+            const std::string label = gpudevice::label(backend, info);
             if (chosen)
                 *chosen = label;
+            const std::string elsewhere =
+                gpudevice::mismatch(reinterpret_cast<gpudevice::ActiveDeviceFn>(
+                                        platform_sym(h, "openswmm_gpu_active_device")),
+                                    backend, info);
+            if (!elsewhere.empty()) {
+                std::fprintf(stderr, "[openswmm 2D] %s\n", elsewhere.c_str());
+                if (notes)
+                    notes->push_back(elsewhere);
+            }
 
             // Kokkos initialises once per process: record what the host
             // backend actually runs with and warn when this model asked for
@@ -526,6 +548,8 @@ std::string metalWindowScope(const SolverOptions2D& opts, std::uint64_t required
         features |= mw::feature_momentum_physics;
     if (opts.advection)
         features |= mw::feature_advection;
+    if (required & OPENSWMM_GPU_CAP_SEALED_LIDS)
+        features |= mw::feature_sealed_lids;
     return mw::windowOutOfScope(momentum, order, tiers, features);
 }
 

@@ -1750,9 +1750,7 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
                 .5 * (ctx.nodes.old_net_inflow[i] + ctx.nodes.inflow[i] - ctx.nodes.outflow[i]) *
                 dt;
             double residual = ctx.nodes.old_volume[i] + dv - pipe_delta - ctx.nodes.volume[i];
-            const bool coupled =
-                i < static_cast<int>(ctx.coupled_node.size()) && ctx.coupled_node[i];
-            if (!((ctx.options.allow_ponding || coupled) && ctx.nodes.ponded_area[i] > 0.0))
+            if (!(ctx.nodeMayPond(static_cast<std::size_t>(i)) && ctx.nodes.ponded_area[i] > 0.0))
                 residual -= ctx.nodes.overflow[i] * dt;
             const double tolerance =
                 std::max(4.e-7 * (ctx.nodes.storage_area[i] + xnode_.new_surf_area[i] +
@@ -1840,8 +1838,7 @@ void DWSolver::initNodeStates(SimulationContext& ctx) {
         // ponded_area is the auto-assigned 2D-cell footprint) so the HGL can
         // rise above the crown to track the 2D surface, independent of the
         // global ALLOW_PONDING option. See ctx.coupled_node.
-        const bool node_can_pond =
-            ctx.options.allow_ponding || (ui < ctx.coupled_node.size() && ctx.coupled_node[ui]);
+        const bool node_can_pond = ctx.nodeMayPond(ui);
         const NodeTile& t = node_tile_[ui];
         if (!t.is_storage) {
             // Fast path (bit-exact): non-storage nodes have zero curve area —
@@ -1858,7 +1855,7 @@ void DWSolver::initNodeStates(SimulationContext& ctx) {
             // A 2D-coupled junction with a configured pond (COUPLING_POND_MODE
             // CHAMBER / TRACKING or a COUPLING_RIM_BAND): its area A_eq ramps
             // in C¹ over the band above the rim instead of stepping onto it.
-            if (ui < ctx.coupled_pond_area.size() && ctx.coupled_node[ui])
+            if (ui < ctx.coupled_pond_area.size() && ctx.coupledPondOpen(ui))
                 xnode_.new_surf_area[ui] =
                     twoD::pond::area(nodes.depth[ui] - t.full_depth, ctx.coupled_pond_area[ui],
                                      ctx.coupled_pond_band[ui]);
@@ -4406,8 +4403,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
     // 2D-coupled junctions are an exception: their ponded_area is the auto-
     // assigned 2D-cell footprint, and they must pond above the crown so the
     // 1D HGL tracks the overlying 2D surface — regardless of ALLOW_PONDING.
-    const bool is_coupled = (ui < ctx.coupled_node.size() && ctx.coupled_node[ui]);
-    bool can_pond = (ctx.options.allow_ponding || is_coupled) && (t.ponded_area > 0.0);
+    bool can_pond = ctx.nodeMayPond(ui) && (t.ponded_area > 0.0);
     bool is_ponded = (can_pond && y_last > full_depth);
     const bool is_capture = ui < ctx.inlet_capture_node.size() && ctx.inlet_capture_node[ui] != 0;
 
@@ -4913,8 +4909,7 @@ double DWSolver::floodLimitDepth(const SimulationContext& ctx, std::size_t ui) c
     if (ui < ctx.inlet_capture_node.size() && ctx.inlet_capture_node[ui] != 0)
         return std::numeric_limits<double>::infinity();
 
-    const bool is_coupled = (ui < ctx.coupled_node.size() && ctx.coupled_node[ui]);
-    const bool can_pond = (ctx.options.allow_ponding || is_coupled) && (t.ponded_area > 0.0);
+    const bool can_pond = ctx.nodeMayPond(ui) && (t.ponded_area > 0.0);
 
     // Plan D-E2: an inlet junction's flood threshold is the [INLET_JUNCTIONS]
     // MaxDepth token when one was supplied (carried on NodeData::rim_depth),
@@ -4983,8 +4978,7 @@ void DWSolver::commitNodeDepthState(SimulationContext& ctx, int node_idx, double
     }
 
     // --- Ponding eligibility (same rule as setNodeDepth's entry logic) ---
-    const bool is_coupled = (ui < ctx.coupled_node.size() && ctx.coupled_node[ui]);
-    const bool can_pond = (ctx.options.allow_ponding || is_coupled) && (t.ponded_area > 0.0);
+    const bool can_pond = ctx.nodeMayPond(ui) && (t.ponded_area > 0.0);
 
     // --- Determine max non-flooded depth ---
     const double y_max = floodLimitDepth(ctx, ui);

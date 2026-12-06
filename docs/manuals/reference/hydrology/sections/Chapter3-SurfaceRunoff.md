@@ -825,19 +825,7 @@ uncertainty in these estimates. However, recall the discussion of
 Equation 3-5 in Section 3.8.1. For SWMM, it is common to fix estimates
 of slope and Manning's *n* and calibrate with the subcatchment width.
 
-### 3.8.7 Depression Storage
-
-Depression (retention) storage (depth *d_S* in Figure 3-2) is a volume
-that must be filled prior to the occurrence of runoff on both pervious
-and impervious areas (Viessman and Lewis, 2003). It represents a loss or
-"initial abstraction" caused by such phenomena as surface ponding,
-surface wetting, interception and evaporation. In the SWMM
-rainfall-runoff algorithm (Section 3.1), water stored as depression
-storage on pervious areas is subject to infiltration (and evaporation),
-so that available storage capacity is continuously and rapidly
-replenished. Water stored in depression storage on impervious areas is
-depleted only by evaporation and therefore it takes much longer to
-restore such storage to its full capacity.
+**Table 3-5 Estimates of Manning's roughness coefficient for overland flow.**
 
 | **Source** | **Ground Cover** | **n** | **Range** |
 |------------|------------------|-------|-----------|

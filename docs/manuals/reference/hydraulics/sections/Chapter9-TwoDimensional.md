@@ -366,6 +366,51 @@ New models should not use it.
 
 <!-- source: src/engine/2d/input/SectionHandlers2D.cpp:183-194,230-246; src/engine/2d/data/SolverOptions2D.hpp:195-226; src/engine/2d/solver/ExplicitInertialSolver.cpp:82-134,878-888,911-1003; src/engine/2d/solver/SweKernels.hpp:17-47,171-229,299-309; src/engine/2d/solver/DiffusiveKernels.hpp:17-39,60-81; src/engine/2d/solver/InertialKernels.hpp:268-299; src/engine/2d/solver/SurfaceSolverFactory.cpp:286-301; docs/manuals/reference/hydraulics/sections/Chapter9-TwoDimensional.md:1382-1419 (former §9.11a) -->
 
+### 9.2.4 Optional rotating flow and Smagorinsky horizontal mixing
+
+The CPU full shallow-water solver accepts the following `[2D_OPTIONS]` keys. Defaults preserve the existing solver path.
+
+| Key | Values and units | Default |
+| --- | --- | --- |
+| `CORIOLIS` | `OFF`, `LATITUDE`, `CONSTANT_F` | `OFF` |
+| `CORIOLIS_LATITUDE` | Finite degrees north, −90 to 90; required in latitude mode | Unset |
+| `CORIOLIS_F` | Finite signed s⁻¹; required in direct-parameter mode | Unset |
+| `TURBULENCE_MODEL` | `NONE`, `SMAGORINSKY`, `MIXING_LENGTH` | `NONE` |
+| `SMAGORINSKY_CS` | Finite nonnegative dimensionless value | 0.10 |
+| `EDDY_VISCOSITY_BACKGROUND` | Finite nonnegative m²/s; inactive with `NONE` | 0 |
+| `MIXING_LENGTH_COEFFICIENT` | Finite nonnegative dimensionless value; active only with `MIXING_LENGTH` | 0.5 |
+
+`UNSET` clears either optional Coriolis input through the extended option API. Inactive values can remain authored; the active mode selects the parameter. The input writer omits default process switches and preserves authored parameters. Generic extended-option access also makes the controls available to programmatic clients without changing C ABI option structures.
+
+Qualification is limited to CPU `FULL_SWE`, `LTS_TIERS 1`, first-order or second-order reconstruction. Unsupported momentum modes and coupled surface/source profiles produce a diagnostic. Inertial and diffusive-wave closures and accelerator kernels do not acquire these processes implicitly. A selected accelerator follows the established full-SWE CPU fallback policy.
+
+In a right-handed horizontal frame, Coriolis adds `(f hv, -f hu)` to the two momentum equations, with `f = 2 Ω sin(latitude)` and `Ω = 7.2921158553 × 10⁻⁵ s⁻¹`. Exact local momentum rotations are symmetrically composed around the hydrodynamic step. Isolated rotation preserves kinetic energy up to floating-point roundoff. This source integration is not a claim of exact geostrophic well-balancing; rotating pressure equilibria must be checked for convergence.
+
+For Smagorinsky, `Δ = sqrt(A)`, `νt = ν0 + (Cs Δ)² |S|`, and
+
+`|S| = sqrt(2 ux² + 2 vy² + (uy + vx)²)`.
+
+Here `ν0` is `EDDY_VISCOSITY_BACKGROUND`, a constant horizontal eddy viscosity. With `Cs = 0` it gives constant-viscosity mixing; under Froude similarity a physically equivalent value scales as length^1.5, so one value does not transfer between model scales.
+
+`TURBULENCE_MODEL MIXING_LENGTH` uses the same stress operator with a shear-based mixing length: `νt = ν0 + l² |ω|` with `l = min(c h, κ d)`, where `h` is the cell depth, `c` is `MIXING_LENGTH_COEFFICIENT`, `κ = 0.41`, `d` is the distance from the cell centroid to the nearest mesh boundary edge and `|ω| = |vx − uy|` uses the same least-squares gradients as `|S|`.
+
+- **Depth scale.** A horizontal mixing length tied to depth follows Stansby (2003), whose horizontal length is a multiple of the vertical mixing length; in depth-averaged form this is about half the depth (Stansby 2006), the default `c = 0.5`.
+- **Vorticity.** Mixing-length theory acts on shear. Using `|ω|` instead of `|S|` gives no eddy viscosity in irrotational strain, such as converging flow into a contraction, and keeps it in shear layers and curved jumps. A strain-based depth length put up to several m²/s of viscosity into a deep reservoir and its outlet during UK Test 6A development.
+- **Boundary cap.** `κ d` limits the length near walls, as in common depth-averaged mixing-length models. Here `d` is measured to every exterior edge, including open boundaries; there the cap only acts within about `c h/κ` (≈ 1.2 depths) of the edge.
+- **Mesh dependence.** `νt` depends on depth, distance and the flow, not on cell size, so refining a mesh converges toward a fixed eddy viscosity. The Smagorinsky value falls with cell area.
+
+The model has no transported state and no bed-generated term. It is intended for shallow flows, where horizontal eddies are limited by depth.
+
+The added term is the conservative depth-integrated stress divergence `div(2 h νt S)`. Unrestricted least-squares velocity gradients are separate from shock-limited MUSCL reconstruction. Shared-face gradients include an over-relaxed normal correction reproducing the centroid velocity difference on nonorthogonal cells. Face coefficients use interpolated cell viscosity, connected wet depth and conveyance. Each face transfers equal/opposite momentum; dry sills, holes and zero-conveyance edges transmit no turbulent momentum. Rank-deficient corner gradients borrow a connected complete stencil where available. Otherwise their cell gradient remains zero. Walls and open boundaries have zero turbulent traction; no wall-friction or wall-damping model is included.
+
+The mixing operator is integrated with SSP-RK2 at fixed water storage inside symmetric source splitting. Its timestep uses absolute row sums of the reconstructed face operator, including cross stresses. Nonlinear stage coefficients are reevaluated; a tighter bound or increasing kinetic energy retries the unpublished momentum substep. Viscosity is never clipped to meet a desired timestep. A mesh/state for which no dissipative admissible substep can be found is refused. Both stage checks and energy checks are necessary: conservation alone does not prove a skew-mesh stress discretization is accurate or dissipative.
+
+The optional global mode includes all cells in the schedule and evaluates exterior Riemann states at the same beginning-of-stage time as interior states. This prevents boundary splitting from generating a nonuniform flow in the uniform inertial-oscillation test. The disabled path retains its prior numerical behavior.
+
+`REPORT_2D_VARIABLES TURBULENCE` adds `Mesh2_face_eddy_viscosity` (m²/s) and `Mesh2_face_strain_rate` (s⁻¹) when mixing is enabled. They are computed from the accepted reported state. Root attributes record the effective `f`, turbulence model, the Smagorinsky coefficient and filter or the mixing-length coefficient, and the background viscosity (`eddy_viscosity_background_m2ps`). Optional-process reported velocity comes from accepted cell momentum; edge fluxes continue to represent hydraulic transfers and boundary window means. No plugin snapshot or C ABI structure is enlarged by this output extension.
+
+A depth-averaged closure does not resolve vertical turbulence, nonhydrostatic pressure or three-dimensional obstacle wakes. Bed-generated mixing, dynamic Smagorinsky, scalar turbulent diffusivity and wall damping are separate future closures. Suggested coefficient sensitivity is 0.05, 0.10 and 0.20; mesh and timestep convergence remain necessary. Adding mixing does not automatically resolve the UK Test 6 gauge discrepancy.
+
 ## 9.3 The computational mesh
 
 Unlike the internal discretization of
@@ -1889,6 +1934,50 @@ boundary volume is tracked per edge, outward positive, and enters the
 
 <!-- source: plans/2D_INPUT_FORMAT_SPEC.md:210-235; src/engine/2d/input/SectionHandlers2D.cpp:862-916; src/engine/core/InpWriter.cpp:1025-1045; src/engine/2d/data/BoundaryData.hpp:44-55; src/engine/2d/solver/SurfaceFluxCalculator.cpp:70-83,92-176; src/engine/2d/solver/ExplicitInertialSolver.cpp:1505-1660,1911-2069; src/engine/2d/solver/SweKernels.hpp:313-349; docs/manuals/reference/hydraulics/sections/Chapter9-TwoDimensional.md:880-919 (retained text) -->
 
+### 9.6.1 Selective tangential wall friction
+
+`WALL` remains impermeable and free-slip. Select a solid exterior edge with
+`WALL_DRAG Cw` in `[2D_BOUNDARY_CONDITIONS]` to add tangential traction:
+
+```ini
+[2D_BOUNDARY_CONDITIONS]
+;; TRI EDGE TYPE       PARAM_1 PARAM_2 GROUP
+12     1    WALL_DRAG  0.01    *       THROAT
+```
+
+The example coefficient is a diagnostic value, not a material recommendation.
+The convention is `tau_t/rho = -Cw |u_t| u_t` (no factor of one half; Darcy
+friction factor `f` corresponds to `Cw=f/8`). `Cw` must be finite and
+nonnegative; zero is free-slip. It is independent of bed Manning roughness.
+The finite-volume force uses edge length times wetted wall height; VFR
+integrates the edge endpoint elevations against the current water surface.
+Only wall-parallel momentum is changed. Exact scalar drag decay, composed
+symmetrically over wall faces, removes kinetic energy without reversing the
+wall-parallel component in a single wall update. Normal impermeability and
+resolved pressure/form drag are retained. Do not also assign a duplicate
+empirical contraction/form-loss term for the same resolved geometry.
+
+Initial support: CPU `MOMENTUM_EQUATION FULL_SWE`, `LTS_TIERS 1`, orders 1/2,
+uncoupled surface hydraulics. Smagorinsky may be on or off. Its interior stress
+has zero exterior traction; `WALL_DRAG` supplies the selected wall traction
+once. Unsupported closures, coupling and wall checkpoint profiles are refused.
+Wall coefficients can be authored through `swmm_2d_get_edge_wall_drag` and
+`swmm_2d_set_edge_wall_drag` (OPENED/BUILDING only), and Python
+`Surface2D.get_edge_wall_drag` / `set_edge_wall_drag`. INP, mesh sidecars and
+GeoPackage preserve the prescription. Runtime wall edits are unsupported.
+
+The run log reports selected face count and cumulative wall energy removal
+divided by density, in m5/s2. A constant prescribed Cw is a partial-slip drag
+closure; it is not a smooth/rough log-law wall function or a resolved no-slip
+boundary layer. Mesh, timestep and coefficient sensitivity remain necessary.
+
+For authoring APIs, first call `swmm_2d_prepare_for_edit` (Python
+`Surface2D.prepare_for_edit()`) after opening the model. Positive wall drag
+and nonempty groups are checked against authored edge connectivity, before
+runtime neighbours have been built. Triangle INP/sidecar/GeoPackage wall
+round trips are qualified. For quad wall edge 3, use INP: the existing
+GeoPackage boundary table restricts local edge indices to 0–2.
+
 ## 9.7 Coupling to the one-dimensional network
 
 Coupling is bidirectional and mass-conservative, and it is where a 2D
@@ -2109,6 +2198,7 @@ tailwater relaxation is in seconds.
 | `H_EPS` | Positive regularization head of the law's root, project length units; default 0.02 m. Scale it with the structure on a laboratory rig |
 | `COI`, `COO` | Positive overrides for surface-to-sewer and sewer-to-surface orifice coefficients |
 | `SPREAD` | Outfalls only: nonnegative discharge radius, default 0. Expands receivers to connected cells within the radius that are wet or below/equal to the highest original receiving bed; discharge is area weighted. Withdrawal uses original donor reservations |
+| `BLOWOUT_DURATION` | Nonnegative time a blown-out sealed lid stays open, seconds or `HH:MM[:SS]`; default `[2D_OPTIONS] COUPLING_BLOWOUT_DURATION` (24:00:00). 0 never caps the lid again. Applies only to a node with SurDepth > 0 (see *Sealed lids and blowouts* below); not to outfalls |
 | `TAILWATER_RELAX` | Outfalls only: nonnegative relaxation time, default 0. Cached head updates by \f$h_{tw}\leftarrow h_{tw}+\min(1,\Delta t/\tau)(h_{2D}-h_{tw})\f$ for positive τ; zero applies the current surface head immediately. First initialization uses the surface head |
 
 For `WEIR_ORIFICE`, coefficient resolution uses the following values before
@@ -2169,6 +2259,45 @@ Verify opening dimensions and rim/terrain datum, inspect map overrides, compare
 routing timesteps and check continuity and exchange hydrographs. Head-sampling
 stencils and delivery cells are numerical supports; they do not automatically
 represent a spatial average over the physical opening footprint.
+
+#### Sealed lids and blowouts {#hydraulics_ref_sealed_lids}
+
+A 2D-coupled `MANHOLE`, `GRATE` or `CURB` node with a surcharge depth
+(`SurDepth` > 0 in `[JUNCTIONS]` or `[STORAGE]`) starts with a **sealed lid**.
+An `OPEN` structure (the default for a storage node) has no lid: its SurDepth
+is ignored with a WARNING and it ponds and exchanges at the rim, as every
+coupled node did before sealed lids.
+While sealed it neither ponds on its mesh footprint nor exchanges water with
+the mesh in either direction: it surcharges like a sealed junction up to
+rim + SurDepth. When its depth reaches full depth + SurDepth the lid **blows
+out**: the head drops to the rim, and from that routing step on the node ponds
+on its footprint and exchanges at the rim under its exchange law, as an
+uncapped node does. The lid stays blown out for the node's `BLOWOUT_DURATION`
+(else `COUPLING_BLOWOUT_DURATION`, 24 h by default; 0 never caps it again).
+At the end of that time the lid is **capped** again, exactly then and whatever
+the head: from that routing step on the node neither ponds nor exchanges, and
+its depth stays as the pressure head of a sealed junction. The water ponded
+above the rim at that moment leaves the node before the step and lands on the
+node's coupling cells (spread by cell area, at the node's concentrations); the
+1D balance books it as coupling outflow (as flooding under
+`COUPLING_IN_FLOODING`) and the 2D balance as 1D-to-2D coupling inflow. Under
+FV the node pays the pond from its own state and takes the head its remaining
+volume stands for. Exchange already queued for the node still arrives, and a
+head that reaches rim + SurDepth again blows the lid out again; each blowout is
+counted. A node with SurDepth = 0 takes none of these paths and runs exactly as
+before.
+
+Initialization lists the sealed-lid nodes in a NOTE. During a run,
+`swmm_node_get_2d_lid_state()` and `swmm_node_get_2d_lid_states_bulk()` give
+each node's state (0 no sealed lid, 1 sealed, 2 blown out), the time it has
+been blown out and the time left before it is capped. The status
+report and the 2D results file record the lids (§9.9). Router checkpoints
+carry the lid states, timers and statistics, and refuse a checkpoint written
+under other lid nodes, SurDepths or blowout durations; live and material-pair
+checkpoints refuse a model with sealed lids. Split execution advances the lids
+on the network side and hands their states to the surface each phase; the JSON
+split packet carries the lid nodes, durations and states in its geometry and
+the states and capped-pond releases in each request.
 
 #### Laboratory comparison and qualification
 
@@ -2689,6 +2818,24 @@ on the mesh — are the subject of @ref quality_ref_ch10_mesh_quality
 the status report are described in @ref hydrology_ref_ch9_mesh_groundwater
 "Hydrology Chapter 9".
 
+**Sealed lids.** When a 2D-coupled node has a sealed lid
+(§9.7.1, *Sealed lids and blowouts*), the status report adds a **Coupled Node
+Blowout Summary**: per node its SurDepth, the number of blowouts, the elapsed
+time of the first, the hours spent blown out and the lid state at the end of
+the run. The results file then carries `coupling_node_lid_state`, an int8
+`[time, node]` series of the state codes (1 sealed, 2 blown out)
+whose `node_names` attribute lists the lid nodes in column order. It is
+written whatever `REPORT_2D_VARIABLES` selects and is absent from a model
+without sealed lids.
+
+**Subsecond report steps.** For subsecond reports, use an explicit clock such as
+`REPORT_STEP 0:00:00.1`. Fractional clock seconds are preserved for
+`REPORT_STEP`, `WET_STEP` and `DRY_STEP`, including save/reopen. Bare numeric
+values for these options retain legacy decimal-hour semantics; for example,
+`REPORT_STEP 0.1` means six minutes. `ROUTING_STEP` retains its numeric-second
+convention. The Test 6 sensitivity runner verifies the actual native HDF5
+report grid before starting the long cases.
+
 <!-- source: src/engine/2d/data/Report2DVars.hpp:28-36,63-88; src/engine/2d/data/SolverOptions2D.hpp:167-206,255-270; src/engine/2d/input/SectionHandlers2D.cpp:164-170,273-310; src/engine/2d/output/Default2DOutputPlugin.cpp:58-65,229-256; src/engine/2d/SurfaceRouter2D.cpp:48-52; docs/manuals/reference/hydraulics/sections/Chapter9-TwoDimensional.md:1220-1278 (retained text) -->
 
 ## 9.10 Verification against analytic solutions
@@ -2894,6 +3041,20 @@ built-in path is already threaded. Whether a discrete GPU pays off is
 likewise problem-dependent (§9.7.3: every routing step is a host↔device
 round trip, and the junction-exchange and boundary passes run serially),
 so a model that measures slower on `AUTO` should pin `BACKEND CPU`.
+
+On a machine with more than one GPU the device plugins run on the first
+unless the process asks for another. The environment variable
+`OPENSWMM_GPU_DEVICE`, or `swmm_gpu_set_device` in the API, names a device
+by its index, as `openswmm --list-devices` numbers them. It applies to
+`CUDA`, `HIP` and `SYCL`, for the 2D marcher and the 1D finite-volume
+network alike; the OpenMP plugin has one device and ignores it. The plugin
+checks the device before Kokkos starts: a device it cannot run on (no such
+index, or a CUDA card it has no device code for) makes the backend
+unusable, so a named backend falls back to `CPU` with a notice and `AUTO`
+moves on. Kokkos starts once per process on one device, so a choice made
+after a run has started a device backend takes effect after the process
+restarts; until then each run says which device it used. The choice
+belongs to the machine and is never saved in the model.
 
 The plugins implement the local-inertial, diffusive-wave and full
 shallow-water schemes, the last at first and second order, on triangle,
@@ -3191,102 +3352,3 @@ with application to Voronoi polytopes." *The Computer Journal*, 24(2),
 167–172.
 
 <!-- source: docs/manuals/reference/hydraulics/sections/Chapter9-TwoDimensional.md:1473-1540 (retained entries); new entries cited from src/engine/2d/solver/SweKernels.hpp:17-47 (Audusse, Toro, Liang and Marche), src/engine/2d/solver/DiffusiveKernels.hpp:17-39 (Hunter), src/engine/2d/solver/ExplicitInertialSolver.cpp:1790-1795,1859-1861 (Barth–Jespersen, SSP-RK2), src/engine/2d/solver/InertialKernels.hpp:277-292 (Stelling and Duinmeijer) -->
-
-
-## Optional rotating flow and Smagorinsky horizontal mixing
-
-The CPU full shallow-water solver accepts the following `[2D_OPTIONS]` keys. Defaults preserve the existing solver path.
-
-| Key | Values and units | Default |
-| --- | --- | --- |
-| `CORIOLIS` | `OFF`, `LATITUDE`, `CONSTANT_F` | `OFF` |
-| `CORIOLIS_LATITUDE` | Finite degrees north, −90 to 90; required in latitude mode | Unset |
-| `CORIOLIS_F` | Finite signed s⁻¹; required in direct-parameter mode | Unset |
-| `TURBULENCE_MODEL` | `NONE`, `SMAGORINSKY`, `MIXING_LENGTH` | `NONE` |
-| `SMAGORINSKY_CS` | Finite nonnegative dimensionless value | 0.10 |
-| `EDDY_VISCOSITY_BACKGROUND` | Finite nonnegative m²/s; inactive with `NONE` | 0 |
-| `MIXING_LENGTH_COEFFICIENT` | Finite nonnegative dimensionless value; active only with `MIXING_LENGTH` | 0.5 |
-
-`UNSET` clears either optional Coriolis input through the extended option API. Inactive values can remain authored; the active mode selects the parameter. The input writer omits default process switches and preserves authored parameters. Generic extended-option access also makes the controls available to programmatic clients without changing C ABI option structures.
-
-Qualification is limited to CPU `FULL_SWE`, `LTS_TIERS 1`, first-order or second-order reconstruction. Unsupported momentum modes and coupled surface/source profiles produce a diagnostic. Inertial and diffusive-wave closures and accelerator kernels do not acquire these processes implicitly. A selected accelerator follows the established full-SWE CPU fallback policy.
-
-In a right-handed horizontal frame, Coriolis adds `(f hv, -f hu)` to the two momentum equations, with `f = 2 Ω sin(latitude)` and `Ω = 7.2921158553 × 10⁻⁵ s⁻¹`. Exact local momentum rotations are symmetrically composed around the hydrodynamic step. Isolated rotation preserves kinetic energy up to floating-point roundoff. This source integration is not a claim of exact geostrophic well-balancing; rotating pressure equilibria must be checked for convergence.
-
-For Smagorinsky, `Δ = sqrt(A)`, `νt = ν0 + (Cs Δ)² |S|`, and
-
-`|S| = sqrt(2 ux² + 2 vy² + (uy + vx)²)`.
-
-Here `ν0` is `EDDY_VISCOSITY_BACKGROUND`, a constant horizontal eddy viscosity. With `Cs = 0` it gives constant-viscosity mixing; under Froude similarity a physically equivalent value scales as length^1.5, so one value does not transfer between model scales.
-
-`TURBULENCE_MODEL MIXING_LENGTH` uses the same stress operator with a shear-based mixing length: `νt = ν0 + l² |ω|` with `l = min(c h, κ d)`, where `h` is the cell depth, `c` is `MIXING_LENGTH_COEFFICIENT`, `κ = 0.41`, `d` is the distance from the cell centroid to the nearest mesh boundary edge and `|ω| = |vx − uy|` uses the same least-squares gradients as `|S|`.
-
-- **Depth scale.** A horizontal mixing length tied to depth follows Stansby (2003), whose horizontal length is a multiple of the vertical mixing length; in depth-averaged form this is about half the depth (Stansby 2006), the default `c = 0.5`.
-- **Vorticity.** Mixing-length theory acts on shear. Using `|ω|` instead of `|S|` gives no eddy viscosity in irrotational strain, such as converging flow into a contraction, and keeps it in shear layers and curved jumps. A strain-based depth length put up to several m²/s of viscosity into a deep reservoir and its outlet during UK Test 6A development.
-- **Boundary cap.** `κ d` limits the length near walls, as in common depth-averaged mixing-length models. Here `d` is measured to every exterior edge, including open boundaries; there the cap only acts within about `c h/κ` (≈ 1.2 depths) of the edge.
-- **Mesh dependence.** `νt` depends on depth, distance and the flow, not on cell size, so refining a mesh converges toward a fixed eddy viscosity. The Smagorinsky value falls with cell area.
-
-The model has no transported state and no bed-generated term. It is intended for shallow flows, where horizontal eddies are limited by depth.
-
-The added term is the conservative depth-integrated stress divergence `div(2 h νt S)`. Unrestricted least-squares velocity gradients are separate from shock-limited MUSCL reconstruction. Shared-face gradients include an over-relaxed normal correction reproducing the centroid velocity difference on nonorthogonal cells. Face coefficients use interpolated cell viscosity, connected wet depth and conveyance. Each face transfers equal/opposite momentum; dry sills, holes and zero-conveyance edges transmit no turbulent momentum. Rank-deficient corner gradients borrow a connected complete stencil where available. Otherwise their cell gradient remains zero. Walls and open boundaries have zero turbulent traction; no wall-friction or wall-damping model is included.
-
-The mixing operator is integrated with SSP-RK2 at fixed water storage inside symmetric source splitting. Its timestep uses absolute row sums of the reconstructed face operator, including cross stresses. Nonlinear stage coefficients are reevaluated; a tighter bound or increasing kinetic energy retries the unpublished momentum substep. Viscosity is never clipped to meet a desired timestep. A mesh/state for which no dissipative admissible substep can be found is refused. Both stage checks and energy checks are necessary: conservation alone does not prove a skew-mesh stress discretization is accurate or dissipative.
-
-The optional global mode includes all cells in the schedule and evaluates exterior Riemann states at the same beginning-of-stage time as interior states. This prevents boundary splitting from generating a nonuniform flow in the uniform inertial-oscillation test. The disabled path retains its prior numerical behavior.
-
-`REPORT_2D_VARIABLES TURBULENCE` adds `Mesh2_face_eddy_viscosity` (m²/s) and `Mesh2_face_strain_rate` (s⁻¹) when mixing is enabled. They are computed from the accepted reported state. Root attributes record the effective `f`, turbulence model, the Smagorinsky coefficient and filter or the mixing-length coefficient, and the background viscosity (`eddy_viscosity_background_m2ps`). Optional-process reported velocity comes from accepted cell momentum; edge fluxes continue to represent hydraulic transfers and boundary window means. No plugin snapshot or C ABI structure is enlarged by this output extension.
-
-A depth-averaged closure does not resolve vertical turbulence, nonhydrostatic pressure or three-dimensional obstacle wakes. Bed-generated mixing, dynamic Smagorinsky, scalar turbulent diffusivity and wall damping are separate future closures. Suggested coefficient sensitivity is 0.05, 0.10 and 0.20; mesh and timestep convergence remain necessary. Adding mixing does not automatically resolve the UK Test 6 gauge discrepancy.
-
-
-### Selective tangential wall friction
-
-`WALL` remains impermeable and free-slip. Select a solid exterior edge with
-`WALL_DRAG Cw` in `[2D_BOUNDARY_CONDITIONS]` to add tangential traction:
-
-```ini
-[2D_BOUNDARY_CONDITIONS]
-;; TRI EDGE TYPE       PARAM_1 PARAM_2 GROUP
-12     1    WALL_DRAG  0.01    *       THROAT
-```
-
-The example coefficient is a diagnostic value, not a material recommendation.
-The convention is `tau_t/rho = -Cw |u_t| u_t` (no factor of one half; Darcy
-friction factor `f` corresponds to `Cw=f/8`). `Cw` must be finite and
-nonnegative; zero is free-slip. It is independent of bed Manning roughness.
-The finite-volume force uses edge length times wetted wall height; VFR
-integrates the edge endpoint elevations against the current water surface.
-Only wall-parallel momentum is changed. Exact scalar drag decay, composed
-symmetrically over wall faces, removes kinetic energy without reversing the
-wall-parallel component in a single wall update. Normal impermeability and
-resolved pressure/form drag are retained. Do not also assign a duplicate
-empirical contraction/form-loss term for the same resolved geometry.
-
-Initial support: CPU `MOMENTUM_EQUATION FULL_SWE`, `LTS_TIERS 1`, orders 1/2,
-uncoupled surface hydraulics. Smagorinsky may be on or off. Its interior stress
-has zero exterior traction; `WALL_DRAG` supplies the selected wall traction
-once. Unsupported closures, coupling and wall checkpoint profiles are refused.
-Wall coefficients can be authored through `swmm_2d_get_edge_wall_drag` and
-`swmm_2d_set_edge_wall_drag` (OPENED/BUILDING only), and Python
-`Surface2D.get_edge_wall_drag` / `set_edge_wall_drag`. INP, mesh sidecars and
-GeoPackage preserve the prescription. Runtime wall edits are unsupported.
-
-The run log reports selected face count and cumulative wall energy removal
-divided by density, in m5/s2. A constant prescribed Cw is a partial-slip drag
-closure; it is not a smooth/rough log-law wall function or a resolved no-slip
-boundary layer. Mesh, timestep and coefficient sensitivity remain necessary.
-
-For authoring APIs, first call `swmm_2d_prepare_for_edit` (Python
-`Surface2D.prepare_for_edit()`) after opening the model. Positive wall drag
-and nonempty groups are checked against authored edge connectivity, before
-runtime neighbours have been built. Triangle INP/sidecar/GeoPackage wall
-round trips are qualified. For quad wall edge 3, use INP: the existing
-GeoPackage boundary table restricts local edge indices to 0–2.
-
-For subsecond reports, use an explicit clock such as
-`REPORT_STEP 0:00:00.1`. Fractional clock seconds are preserved for
-`REPORT_STEP`, `WET_STEP` and `DRY_STEP`, including save/reopen. Bare numeric
-values for these options retain legacy decimal-hour semantics; for example,
-`REPORT_STEP 0.1` means six minutes. `ROUTING_STEP` retains its numeric-second
-convention. The Test 6 sensitivity runner verifies the actual native HDF5
-report grid before starting the long cases.

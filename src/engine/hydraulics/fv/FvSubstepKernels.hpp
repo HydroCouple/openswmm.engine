@@ -21,7 +21,7 @@
  *
  * @details These are the bodies of ExplicitFvSolver's GLOBAL-step path
  *          (takeSubstep and the CFL census) for the configuration the device
- *          marcher supports: first order, forward Euler, slot closure, no
+ *          marcher supports: first order, forward Euler, slot or TPA closure, no
  *          species, no unsteady friction, no implicit pressurized pass, no
  *          accepted-water tracking, every cell and face active.
  *
@@ -82,6 +82,11 @@ OPENSWMM_KERNEL_FN bool finite(double x) noexcept {
 /// The one cell a boundary face touches (or the left cell of an interior one).
 OPENSWMM_KERNEL_FN int faceCell(const Arrays& A, int f) noexcept {
     return (A.face_cl[f] >= 0) ? A.face_cl[f] : A.face_cr[f];
+}
+
+/// ExplicitFvSolver::tpaCell: the cell is TPA-flagged (full of water at any head).
+OPENSWMM_KERNEL_FN bool tpaCell(const Arrays& A, int c) noexcept {
+    return A.tpa && A.cell_tpa[c] != 0;
 }
 
 /// ExplicitFvSolver::algebraicActive.
@@ -195,7 +200,7 @@ OPENSWMM_KERNEL_FN double nodeDepthFromVolume(const Arrays& A, int n, double vol
 
 OPENSWMM_KERNEL_FN void cacheClosure(const Arrays& A, int c, const FvGeometry& g, double h,
                                      double* radius) noexcept {
-    if (h > k::kDryDepth) {
+    if (h > k::kDryDepth && !tpaCell(A, c)) {
         const k::ClosureEval e =
             radius ? k::closureEval(g.closure_tbl, h, *radius) : k::closureEval(g.closure_tbl, h);
         A.cell_ah[c] = e.a;
@@ -206,7 +211,7 @@ OPENSWMM_KERNEL_FN void cacheClosure(const Arrays& A, int c, const FvGeometry& g
         A.cell_t[c] = 0.0;
         A.cell_i1[c] = 0.0;
         if (radius)
-            *radius = k::hydRadOfDepth(g, h);
+            *radius = k::hydRadOfDepth(g, tpaCell(A, c) ? g.y_full : h);
     }
 }
 
@@ -216,17 +221,101 @@ OPENSWMM_KERNEL_FN void refreshDepthCell(const Arrays& A, int c) noexcept {
     double a = A.cell_a[c];
     if (a < 0.0)
         a = 0.0;
-    const double h = k::depthOfArea(g, a);
+    const bool tpa_cell = tpaCell(A, c);
+    const double h = tpa_cell ? k::tpaDepthOfArea(g, a) : k::depthOfArea(g, a);
     A.cell_a[c] = a;
     A.cell_h[c] = h;
     A.cell_eta[c] = A.cell_zb[c] + h;
     cacheClosure(A, c, g, h, nullptr);
-    if (h <= k::kDryDepth) {
+    if (!tpa_cell && h <= k::kDryDepth) {
         A.cell_q[c] = 0.0;
         A.cell_u[c] = 0.0;
+    } else if (tpa_cell) {
+        constexpr double dry_area = k::kDryArea; // local copy: std::max takes const&
+        A.cell_u[c] = A.cell_q[c] / std::max(a, dry_area);
     } else {
         A.cell_u[c] = A.cell_q[c] / a;
     }
+}
+
+// ===========================================================================
+// TPA regime flags (ExplicitFvSolver::updateTpaFlags and takeSubstep's R4d floor)
+// ===========================================================================
+// Every cell is active on the device, so the CPU's inactive-cell skip never fires.
+
+/// The snapshot updateTpaFlags reads (tpa_scratch_, tpa_eta_scratch_): its own launch, so
+/// the flag pass sees every neighbor as it stood before any cell changed regime.
+OPENSWMM_KERNEL_FN void tpaSnapshotCell(const Arrays& A, int c) noexcept {
+    A.tpa_prev[c] = A.cell_tpa[c];
+    A.tpa_eta_prev[c] = A.cell_eta[c];
+}
+
+/// updateTpaFlags' refresh: the regime changes and the depth follows its closure.
+OPENSWMM_KERNEL_FN void tpaRefresh(const Arrays& A, int c, const FvGeometry& g, double a,
+                                   std::uint8_t now) noexcept {
+    A.cell_tpa[c] = now;
+    const double h2 = now ? k::tpaDepthOfArea(g, a) : k::depthOfArea(g, a);
+    A.cell_h[c] = h2;
+    A.cell_eta[c] = A.cell_zb[c] + h2;
+    cacheClosure(A, c, g, h2, nullptr);
+}
+
+/// updateTpaFlags' ventedCell: atmosphere reaches the cell through an unsealed node face below
+/// the crown, or through a neighbor that was free surface with its level below the shared crown.
+OPENSWMM_KERNEL_FN bool tpaVented(const Arrays& A, int c, const FvGeometry& g) noexcept {
+    const int faces2[2] = {A.cell_face0[c], A.cell_face1[c]};
+    for (const int f : faces2) {
+        const double crown_elev = A.face_zb[f] + g.y_full;
+        const int nd = A.face_node[f];
+        if (nd >= 0) {
+            if (A.node_sur_depth[nd] <= 0.0 && A.node_head[nd] < crown_elev)
+                return true;
+            continue;
+        }
+        const int nb = (A.face_cl[f] == c) ? A.face_cr[f] : A.face_cl[f];
+        if (nb >= 0 && A.tpa_prev[nb] == 0 && A.tpa_eta_prev[nb] < crown_elev)
+            return true;
+    }
+    return false;
+}
+
+/// One cell of ExplicitFvSolver::updateTpaFlags (after tpaSnapshotCell has run on every cell).
+OPENSWMM_KERNEL_FN void tpaFlagCell(const Arrays& A, int c) noexcept {
+    const FvGeometry& g = A.geom[A.cell_geom[c]];
+    if (g.is_open) {
+        A.cell_tpa[c] = 0;
+        return;
+    }
+    const double a = A.cell_a[c];
+    if (A.tpa_prev[c] == 0) {
+        const std::uint8_t now = (a >= g.a_crown) ? std::uint8_t{1} : std::uint8_t{0};
+        if (now != A.tpa_prev[c])
+            tpaRefresh(A, c, g, a, now);
+        return;
+    }
+    if (a < g.a_crown - g.t_slot * k::kCavHead) {
+        tpaRefresh(A, c, g, a, 0); // column separation: exit + regime-true h
+        return;
+    }
+    if (a > g.a_crown - g.t_slot * k::kEpsHead)
+        return; // stays P
+    if (tpaVented(A, c, g))
+        tpaRefresh(A, c, g, a, 0);
+}
+
+/// One cell of takeSubstep's same-substep column-separation floor (issue #156 R4d).
+OPENSWMM_KERNEL_FN void tpaFloorCell(const Arrays& A, int c) noexcept {
+    if (A.cell_tpa[c] == 0)
+        return;
+    const FvGeometry& g = A.geom[A.cell_geom[c]];
+    const double a = A.cell_a[c];
+    if (a >= g.a_crown - g.t_slot * k::kCavHead)
+        return;
+    A.cell_tpa[c] = 0;
+    const double h2 = k::depthOfArea(g, a);
+    A.cell_h[c] = h2;
+    A.cell_eta[c] = A.cell_zb[c] + h2;
+    cacheClosure(A, c, g, h2, nullptr);
 }
 
 // ===========================================================================
@@ -295,6 +384,39 @@ OPENSWMM_KERNEL_FN void faceSide(const Arrays& A, int face, int cell, int node, 
     if (measure_only) {
         i1_raw = 0.0;
         out = k::FaceState{};
+        return;
+    }
+
+    // TPA pressurized side: a cell side follows its own flag; a node ghost follows the interior
+    // cell's flag only when the node is sealed; a closed-end mirror follows the interior cell.
+    bool tpa_side = false;
+    if (A.tpa) {
+        if (cell >= 0) {
+            tpa_side = tpaCell(A, cell);
+        } else {
+            const int other2 = (A.face_cl[face] >= 0) ? A.face_cl[face] : A.face_cr[face];
+            if (other2 >= 0) {
+                const bool interior_tpa = tpaCell(A, other2);
+                if (node >= 0) {
+                    tpa_side = interior_tpa && A.node_sur_depth[node] > 0.0;
+                } else {
+                    tpa_side = interior_tpa;
+                }
+            }
+        }
+    }
+    if (tpa_side) {
+        i1_raw = k::tpaI1OfDepth(A.geom[gi], eta - z_side);
+        const double h_star_t = eta - zstar; // signed; no clamp
+        double a_t = k::tpaAreaOfDepth(gf, h_star_t);
+        if (a_t < k::kDryArea)
+            a_t = k::kDryArea; // vacuum floor guard
+        out.a = a_t;
+        out.u = u;
+        out.q = a_t * u;
+        out.c = k::celerity(a_t, gf.t_slot); // acoustic celerity
+        out.i1 = k::tpaI1OfDepth(gf, h_star_t);
+        out.press = (A.mixed_wave && A.mw_rh) ? std::uint8_t{1} : std::uint8_t{0};
         return;
     }
 
@@ -644,8 +766,8 @@ OPENSWMM_KERNEL_FN void solveAlgebraicNode(const Arrays& A, int n, double dt) no
                 lowest = eta;
                 any = true;
             }
-            if (A.cell_h[c] <= k::kDryDepth)
-                continue;
+            if (!tpaCell(A, c) && A.cell_h[c] <= k::kDryDepth)
+                continue; // a TPA-flagged cell is full of water at any head
             s += eta;
             ++m;
         }
@@ -678,8 +800,21 @@ OPENSWMM_KERNEL_FN void solveAlgebraicNode(const Arrays& A, int n, double dt) no
             top = std::max(top, (A.face_zb[f] - invert) + 2.0 * g.y_full);
         }
     }
-    const double lo = invert;
+    double lo = invert;
     const double hi = invert + top;
+    // TPA: a sealed node beside a flagged cell carries sub-atmospheric head.
+    if (A.tpa && A.node_sur_depth[n] > 0.0) {
+        bool any_flagged = false;
+        for (int p = b; p < e; ++p) {
+            const int cell = faceCell(A, A.node_face_idx[p]);
+            if (cell >= 0 && tpaCell(A, cell)) {
+                any_flagged = true;
+                break;
+            }
+        }
+        if (any_flagged)
+            lo = invert - 35.0;
+    }
 
     const double h0 = A.node_head[n];
     double h = std::min(std::max(h0, lo), hi);
@@ -944,20 +1079,22 @@ OPENSWMM_KERNEL_FN void updateCell(const Arrays& A, int c, double dt) noexcept {
     if (a_new < 0.0)
         a_new = 0.0;
 
-    const double h_new = k::depthOfArea(g, a_new);
+    const bool tpa_cell = tpaCell(A, c); // regime-consistent closure (#156)
+    const double h_new = tpa_cell ? k::tpaDepthOfArea(g, a_new) : k::depthOfArea(g, a_new);
     A.cell_a[c] = a_new;
     A.cell_h[c] = h_new;
     A.cell_eta[c] = A.cell_zb[c] + h_new;
     double radius;
     cacheClosure(A, c, g, h_new, &radius);
-    if (h_new <= k::kDryDepth) {
+    if ((!tpa_cell && h_new <= k::kDryDepth) || (tpa_cell && a_new <= k::kDryArea)) {
         A.cell_q[c] = 0.0;
         A.cell_u[c] = 0.0;
         return;
     }
     const double u = q_new / a_new;
     q_new = frictionFor(g, A.conduit_roughness[A.cell_conduit[c]],
-                        A.conduit_rough_factor[A.cell_conduit[c]], q_new, u, h_new, dt, radius);
+                        A.conduit_rough_factor[A.cell_conduit[c]], q_new, u,
+                        tpa_cell ? g.y_full : h_new, dt, radius);
     if (k_loss > 0.0)
         q_new = k::localLossUpdate(q_new, u, k_loss, dx, dt);
 
@@ -1339,19 +1476,22 @@ OPENSWMM_KERNEL_FN double censusFace(const Arrays& A, int f) noexcept {
             continue;
         dx_ref = std::min(dx_ref, A.cell_dx[cell]);
         const double h = A.cell_h[cell];
-        if (h <= k::kDryDepth)
+        const bool tpa_c = tpaCell(A, cell); // full of water at any h (#156)
+        if (!tpa_c && h <= k::kDryDepth)
             continue;
-        speed = std::max(speed,
-                         std::fabs(A.cell_u[cell]) + k::celerity(A.cell_a[cell], A.cell_t[cell]));
+        const double t = tpa_c ? A.geom[A.cell_geom[cell]].t_slot : A.cell_t[cell];
+        speed = std::max(speed, std::fabs(A.cell_u[cell]) + k::celerity(A.cell_a[cell], t));
     }
 
     if (nd >= 0) {
         const int other = (cl >= 0) ? cl : cr;
         const int far = A.census_pass_far ? passThroughFarCell(A, f, nd) : -1;
         if (far >= 0) {
-            if (A.cell_h[far] > k::kDryDepth)
-                speed = std::max(speed, std::fabs(A.cell_u[far]) +
-                                            k::celerity(A.cell_a[far], A.cell_t[far]));
+            const bool tpa_f = tpaCell(A, far);
+            if (tpa_f || A.cell_h[far] > k::kDryDepth) {
+                const double t = tpa_f ? A.geom[A.cell_geom[far]].t_slot : A.cell_t[far];
+                speed = std::max(speed, std::fabs(A.cell_u[far]) + k::celerity(A.cell_a[far], t));
+            }
         } else if (other >= 0) {
             const FvGeometry& g = A.geom[A.cell_geom[other]];
             const double hg = A.node_head[nd] - A.face_zb[f];

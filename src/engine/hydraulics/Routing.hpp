@@ -397,6 +397,16 @@ public:
     void refreshFvNodePonding(SimulationContext& ctx);
 
     /**
+     * @brief Pay a volume out of an FV node's own state, as the spill-first loop does.
+     * @param[in,out] ctx Live context; the node's head, depth and volume are republished.
+     * @param[in] node Valid node index.
+     * @param[in] volume Volume to take, ft3.
+     * @return The volume paid (at most what the node holds above its floor); 0 unless
+     *     FLOW_ROUTING FV runs on the built-in solver.
+     */
+    double debitFvNode(SimulationContext& ctx, int node, double volume);
+
+    /**
      * @brief Tell whether the native FV solver keeps real water at a plain junction.
      *
      * Ordinary FV junctions are algebraic interfaces whose water stands in the incident cells; an
@@ -480,6 +490,16 @@ public:
 
     /// Backend label chosen by the FV factory ("cpu (...)", "omp (...)", ...).
     const std::string& fvBackend() const { return fv_backend_; }
+
+    /**
+     * @brief Say how many routing steps of a device run went to the CPU loop, and why.
+     *
+     * A device backend hands a routing step it cannot take (accepted-water tracking for conduit
+     * losses or quality, the conduit step record, ...) to the CPU loop. Call after the run.
+     * @return A formatted warning naming the backend, the count and the first reason; empty when
+     *     no device marcher is attached or every step ran on the device.
+     */
+    std::string fvDeviceFallbackSummary() const;
 
     /**
      * @brief Borrow accumulated FV initialization warnings.
@@ -569,9 +589,13 @@ private:
      * @param[in] expected Finite enclosing continuity water inventory in native ft3.
      * @param[in] routed True additionally requires previous-water quality receipt shape for every LID
      *     cell stack.
+     * @param[in] lid_state Staged per-node lid states (SimulationContext::LidState) of the
+     *     checkpoint being restored, which decide whether a coupled node ponds; null reads the
+     *     target's c.coupled_lid_sealed.
      */
     static void validateSessionStorage(const std::shared_ptr<RestartState>& s,
-                                       const SimulationContext& c, double expected, bool routed);
+                                       const SimulationContext& c, double expected, bool routed,
+                                       const std::vector<std::uint8_t>* lid_state = nullptr);
     /**
      * @brief Publish a previously validated replacement component state without throwing.
      *
@@ -907,6 +931,21 @@ private:
      */
     int executeSteadyFlow(SimulationContext& ctx, double dt);
 };
+
+/**
+ * @brief Name what in a model sends FV routing steps from a device backend to the CPU loop.
+ *
+ * A device marcher does not carry the accepted-water ledger, so a step with conduit evaporation
+ * or seepage (both charged per step by Router::computeConduitLosses) runs on the CPU loop, and
+ * so does every step while the conduit step record ([REPORT] LINK_STEPS) is on. Read from the
+ * input alone, so it works on an opened, not yet initialized model; evaporation counts when its
+ * source can be nonzero at all (a time series, temperature or file, or any positive monthly value
+ * or adjustment) and the network has an open conduit.
+ *
+ * @param[in] ctx Opened model.
+ * @return The causes joined by "; ", or empty when every step can run on the device.
+ */
+std::string fvDeviceStepCauses(const SimulationContext& ctx);
 
 } // namespace openswmm
 

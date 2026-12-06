@@ -29,6 +29,27 @@ retroactive.
   `OPENSWMM_2D_HDF5_OUTPUT`, on Homebrew among others, although `FindHDF5` resolves those installs. That case now
   falls through to the module path, the same route taken when no CONFIG package exists. Installs that export a
   canonical target link exactly as before.
+- **Sealed-lid outputs.** `swmm_node_get_2d_lid_state()` and `swmm_node_get_2d_lid_states_bulk()` (Python
+  `Surface2D.get_node_lid_state()` / `get_node_lid_states()`) give each node's lid state during a run: 0 no sealed lid,
+  1 sealed, 2 blown out, with the time blown out and the time left before the lid is capped. The status report
+  adds a **Coupled Node Blowout Summary** (SurDepth, blowouts, first blowout, hours blown out, state at the end) and
+  the 2D results file a `coupling_node_lid_state` int8 `[time, node]` series with a `node_names` attribute, both only
+  for a model with sealed lids; mesh-output checkpoints carry the series.
+- **Results change for 2D-coupled MANHOLE, GRATE and CURB nodes with `SurDepth > 0`: the lid is sealed until it
+  blows out.** `SurDepth` used to be ignored on a coupled node (with a warning); the node now starts with a sealed lid:
+  it neither ponds nor exchanges with the mesh and surcharges like a sealed junction. When its head reaches rim +
+  `SurDepth` the lid blows out: the head drops to the rim and the node ponds on its footprint and exchanges at the rim
+  for the node's `[2D_NODE_COUPLING]` `BLOWOUT_DURATION` (default `[2D_OPTIONS] COUPLING_BLOWOUT_DURATION`, 24 h;
+  `0` keeps the lid open). At expiry the lid is capped at once: the node stops ponding and exchanging, keeps its depth
+  as pressure head, and the pond above its rim moves onto the node's coupling cells (booked as 1D coupling outflow and
+  2D coupling inflow, with the node's concentrations); a head that reaches rim + `SurDepth` again blows it again. Nodes
+  with `SurDepth = 0` are unchanged, and so are OPEN structures (the storage-node default): they have no lid, so their
+  `SurDepth` is still ignored with a warning. The CPU and Kokkos marchers model sealed lids; the Metal window
+  offloads such models to Kokkos, WebGPU runs them on the CPU marcher, and in split execution the network process
+  advances the lids and sends their states with every phase, in process or as JSON split packets (geometry:
+  `sealed_lid_nodes`, `blowout_duration_s`, `lid_state`; requests: `lid_state`, `lid_release_ft3`). Router checkpoints carry the lid state (version bit 32);
+  live and material-pair checkpoints refuse sealed-lid models.
+
 - **Results change for `FLOW_ROUTING FV` models with `FV_ORDER 2`: a cell without a three-cell stencil is first order.**
   Ordinary junctions end a cell chain, so a conduit's end cells have no neighbor on one side; such a cell, like a cell
   beside a dry one, had its slopes zeroed but stayed on the second-order face path with the centered bed source, a scheme
@@ -69,6 +90,11 @@ retroactive.
   starts with that toolchain moved away (`bundle_metal_runtime.py --check`). The worker needs the macOS the bundled
   LLVM was built for (26 or later); on an older Mac an explicit Metal request fails and AUTO keeps its other
   choices. The engine and the OpenMP plugin still load on macOS 11.
+- **`pip install openswmm` on an Apple silicon Mac with macOS 26 or later gets the Metal worker.** The release builds
+  a second set of macOS arm64 wheels with the worker and its runtime beside the engine in `openswmm/engine`, tagged
+  `macosx_26_0_arm64` (about 36 MB more per wheel); pip prefers them on macOS 26 and later, and older Macs keep the
+  `macosx_11_0_arm64` wheels without Metal. The workflow checks each wheel's tag and bundle, and the smoke test checks
+  that pip chooses the Metal wheel and that its worker starts on a runner that never had the toolchain.
 
 - **Results change for `FLOW_ROUTING FV` models that start with dry conduits: a conduit between two dry nodes starts
   dry.** SWMM floors every initial link depth at 1e-4 ft, which the dynamic wave carries harmlessly, and the

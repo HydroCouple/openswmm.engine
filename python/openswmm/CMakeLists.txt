@@ -80,6 +80,16 @@ if(NOT OPENSWMM_USE_PREBUILT_ENGINE)
                 ".*[Ww]indows[/\\\\][Ss]ys[Ww][Oo][Ww]64.*"
         )
     endif()
+
+    # The engine is added EXCLUDE_FROM_ALL, so its plugin is neither built nor installed here; the other
+    # wheels take it from the openswmm-gpu-omp companion. A Metal build (the macOS 26 arm64 wheels) ships
+    # the plugin with the Apple GPU worker and its runtime beside the engine, since the plugin starts the
+    # worker from its own directory: build the plugin and run its directory's install rules.
+    if(OPENSWMM_ENABLE_METAL_FACES)
+        set_target_properties(openswmm_gpu_omp PROPERTIES EXCLUDE_FROM_ALL FALSE)
+        get_target_property(_openswmm_gpu_dir openswmm_gpu_omp BINARY_DIR)
+        install(SCRIPT "${_openswmm_gpu_dir}/cmake_install.cmake")
+    endif()
 else()
     foreach(_entry
         "OpenSWMMEngine::openswmm_engine|openswmm/engine"

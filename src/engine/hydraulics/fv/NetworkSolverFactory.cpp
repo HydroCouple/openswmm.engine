@@ -22,6 +22,7 @@
 #include "FvOptions.hpp"
 #include "INetworkSolver.hpp"
 #include "../../2d/solver/GpuPluginAbi.h"
+#include "../../core/GpuDevice.hpp"
 #include "../../core/ThreadInfo.hpp"
 
 #include <algorithm>
@@ -229,16 +230,19 @@ struct Located {
  *
  * Applies, in order: the module exists and loads; it was built from this engine's headers and
  * toolchain (the build contract); it exports the probe and the factory symbols the solver needs;
- * its ABI version and vendor match; its probe reports a usable device. Module handles stay cached
- * for the process lifetime. The reason of the candidate that got furthest is kept, so a plugin
- * that is present but unusable is not reported as missing.
+ * its ABI version and vendor match; its probe reports a usable device; it can run on the GPU
+ * device this process asks for (core/GpuDevice.hpp). Module handles stay cached for the process
+ * lifetime. The reason of the candidate that got furthest is kept, so a plugin that is present
+ * but unusable is not reported as missing.
  *
  * @param[in] backend "omp", "cuda", "hip" or "sycl".
  * @param[in] surface True to require the 2D surface solver factory, false for the 1D network
  *     marcher factory.
+ * @param[in] devices True to find the module only for listing its devices: the device probe is
+ *     required instead of a factory, and no device needs to be usable.
  * @return The module handle and its probe record, or a null handle and the reason.
  */
-Located locate_plugin(const std::string& backend, bool surface) {
+Located locate_plugin(const std::string& backend, bool surface, bool devices = false) {
     Located out;
     out.reason = "the " + backend + " plugin is not installed";
     const int expected_vendor = backend == "omp"    ? OPENSWMM_GPU_VENDOR_OPENMP
@@ -273,7 +277,10 @@ Located locate_plugin(const std::string& backend, bool surface) {
                 continue;
             }
             auto probe = reinterpret_cast<ProbeFn>(platform_sym(h, "openswmm_gpu_probe"));
-            const bool factories = surface
+            auto probe_device = reinterpret_cast<gpudevice::ProbeDeviceFn>(
+                platform_sym(h, "openswmm_gpu_probe_device"));
+            const bool factories = devices ? probe_device != nullptr
+                                   : surface
                                        ? (platform_sym(h, "openswmm_make_gpu_explicit_solver") &&
                                           platform_sym(h, "openswmm_destroy_gpu_explicit_solver"))
                                        : (platform_sym(h, "openswmm_make_gpu_network_marcher") &&
@@ -291,10 +298,16 @@ Located locate_plugin(const std::string& backend, bool surface) {
                              path.string() + ")";
                 continue;
             }
-            if (rc != 0 || info.device_count <= 0) {
-                out.reason = info.device_name[0]
+            if (!devices && (rc != 0 || info.device_count <= 0)) {
+                out.reason = info.reason[0] ? "no usable device: " + std::string(info.reason)
+                             : info.device_name[0]
                                  ? "no usable device: " + std::string(info.device_name)
                                  : "no usable device";
+                continue;
+            }
+            std::string device_refused;
+            if (!devices && !gpudevice::selectDevice(probe_device, info, &device_refused)) {
+                out.reason = device_refused;
                 continue;
             }
             out.handle = h;
@@ -315,12 +328,15 @@ Located locate_plugin(const std::string& backend, bool surface) {
  *
  * @param[in] backend Recognized backend suffix used for filenames and the selection label.
  * @param[in] requested_threads Raw [OPTIONS] THREADS (0 = automatic).
- * @param[out] label Optional; receives "<backend> (<device name>)" on success.
+ * @param[out] label Optional; receives "<backend> (<device name>)" on success, with the device
+ *     index after the backend when this process asks for a GPU device.
  * @param[out] reason Optional; receives why no marcher was created.
+ * @param[out] notice Optional; receives why the marcher runs on another device than requested.
  * @return Shared marcher released through its plugin, or null.
  */
 std::shared_ptr<IFvDeviceMarcher> try_plugin(const std::string& backend, int requested_threads,
-                                             std::string* label, std::string* reason) {
+                                             std::string* label, std::string* reason,
+                                             std::string* notice = nullptr) {
     Located found = locate_plugin(backend == "metal" ? "omp" : backend, false);
     if (!found.handle) {
         if (reason)
@@ -354,7 +370,11 @@ std::shared_ptr<IFvDeviceMarcher> try_plugin(const std::string& backend, int req
         return nullptr;
     }
     if (label)
-        *label = backend + " (" + found.info.device_name + ")";
+        *label = gpudevice::label(backend, found.info);
+    if (notice)
+        *notice = gpudevice::mismatch(reinterpret_cast<gpudevice::ActiveDeviceFn>(
+                                          platform_sym(found.handle, "openswmm_gpu_active_device")),
+                                      backend, found.info);
     return std::shared_ptr<IFvDeviceMarcher>(
         static_cast<IFvDeviceMarcher*>(raw),
         [destroy](IFvDeviceMarcher* m) { destroy(static_cast<void*>(m)); });
@@ -425,13 +445,69 @@ BackendProbe probeBackend(const std::string& backend_in, bool surface) {
     out.reason = found.reason;
     if (out.usable) {
         out.device_name = found.info.device_name;
+        if (found.info.requested_device >= 0)
+            out.device_name += " (device " + std::to_string(found.info.requested_device) + ")";
         out.device_mem_bytes = found.info.device_mem_bytes;
     }
     return out;
 }
 
+std::vector<DeviceDescription> listDevices(const std::string& backend_in, std::string* reason) {
+    const std::string backend = lower(backend_in);
+    std::vector<DeviceDescription> out;
+    if (backend != "omp" && backend != "cuda" && backend != "hip" && backend != "sycl") {
+        if (reason)
+            *reason = "'" + backend_in + "' is not a plugin backend";
+        return out;
+    }
+    const Located found = locate_plugin(backend, false, true);
+    if (!found.handle) {
+        if (reason)
+            *reason = found.reason;
+        return out;
+    }
+    auto probe_device = reinterpret_cast<gpudevice::ProbeDeviceFn>(
+        platform_sym(found.handle, "openswmm_gpu_probe_device"));
+    OpenSwmmGpuProbe first{};
+    probe_device(0, &first);
+    const int count = first.abi_version == OPENSWMM_GPU_ABI_VERSION ? first.device_count : 0;
+    if (count <= 0 && reason)
+        *reason = first.reason[0] ? first.reason : "no device";
+    for (int i = 0; i < count; ++i) {
+        OpenSwmmGpuProbe info{};
+        const int rc = probe_device(i, &info);
+        if (info.abi_version != OPENSWMM_GPU_ABI_VERSION ||
+            !std::memchr(info.device_name, '\0', sizeof(info.device_name)) ||
+            !std::memchr(info.compute, '\0', sizeof(info.compute)) ||
+            !std::memchr(info.pci_bus_id, '\0', sizeof(info.pci_bus_id)) ||
+            !std::memchr(info.reason, '\0', sizeof(info.reason)))
+            break;
+        DeviceDescription d;
+        d.usable = rc == 0;
+        d.name = info.device_name;
+        d.mem_bytes = info.device_mem_bytes;
+        d.compute = info.compute;
+        d.pci_bus_id = info.pci_bus_id;
+        d.reason = d.usable ? std::string() : std::string(info.reason);
+        out.push_back(std::move(d));
+    }
+    return out;
+}
+
+int activeDevice(const std::string& backend_in) {
+    const std::string backend = lower(backend_in);
+    if (backend != "omp" && backend != "cuda" && backend != "hip" && backend != "sycl")
+        return -1;
+    const Located found = locate_plugin(backend, false, true);
+    auto active = found.handle ? reinterpret_cast<gpudevice::ActiveDeviceFn>(
+                                     platform_sym(found.handle, "openswmm_gpu_active_device"))
+                               : nullptr;
+    return active ? active() : -1;
+}
+
 std::unique_ptr<INetworkSolver> makeNetworkSolver(const FvOptions& opts, std::string* chosen,
-                                                  int n_cells, int requested_threads) {
+                                                  int n_cells, int requested_threads,
+                                                  std::string* fallback, std::string* notice) {
     (void)n_cells;
     auto solver = std::make_unique<ExplicitFvSolver>();
     if (chosen)
@@ -450,7 +526,7 @@ std::unique_ptr<INetworkSolver> makeNetworkSolver(const FvOptions& opts, std::st
         return solver;
 
     std::string label, reason;
-    if (auto marcher = try_plugin(mode, requested_threads, &label, &reason)) {
+    if (auto marcher = try_plugin(mode, requested_threads, &label, &reason, notice)) {
         solver->attachDeviceMarcher(std::move(marcher));
         if (mode == "metal")
             label = "metal (Kokkos SYCL network faces)";
@@ -464,6 +540,8 @@ std::unique_ptr<INetworkSolver> makeNetworkSolver(const FvOptions& opts, std::st
                      "[openswmm FV] backend '%s' requested but no usable plugin was found "
                      "(%s); using the CPU solver\n",
                      mode.c_str(), reason.c_str());
+        if (fallback)
+            *fallback = "backend '" + mode + "': " + reason;
     }
     return solver;
 }

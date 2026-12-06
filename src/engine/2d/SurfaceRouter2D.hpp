@@ -338,6 +338,23 @@ public:
     void updateOutfallsPreRouting(SimulationContext& ctx, double dt = 0.0);
 
     /**
+     * @brief Advance the sealed lids of the coupled nodes over the routing step about to run.
+     *
+     * @details A sealed node whose head has reached rim + SurDepth blows out: its pressure
+     * head drops to the rim and it ponds and exchanges at the rim from this step on. A blown
+     * lid whose blowout duration has run out is sealed again before this step: the node stops
+     * ponding and exchanging, keeps its depth as pressure head, and the pond above its rim is
+     * recorded in coupled_lid_release for the engine to take off the node
+     * (SWMMEngine::releaseCappedPonds) and the surface to spread on the node's coupling cells
+     * after the step. A head that reaches rim + SurDepth blows the lid again on a later step.
+     * - Argument ctx (in,out): Live node state; lid flags, timers, statistics and releases.
+     * - Argument dt (in): Routing step about to run, s; nonpositive steps change nothing.
+     * @return True when a node started or stopped ponding (an FV mesh must refresh its
+     * ponding flags, and a capped lid's pond must leave its node).
+     */
+    bool updateSealedLids(SimulationContext& ctx, double dt);
+
+    /**
      * @brief Post-routing hook: compute coupling exchange and advance 2D solver.
      *
      * Must be called AFTER the 1D routing step.
@@ -501,6 +518,15 @@ public:
      * still alive, before their destruction.
      */
     void finalize(SimulationContext& ctx);
+    /**
+     * @brief Close the surface's last partial sync batch as the run's final batch.
+     * @param[in,out] ctx The live context; the batch books its exchanges and balance there.
+     * @note The first step of finalize, callable earlier: an end-of-run hot start save or restart
+     * record of a 2D model takes the surface after it, so the file holds the run's end and not a
+     * state one batch short (plan W4). A second call finds no pending span and returns. Inactive
+     * router or no pending batch returns. Delegated advance failures throw.
+     */
+    void flushFinalBatch(SimulationContext& ctx);
 
     /**
      * @brief Check if the 2D module is active.
@@ -769,6 +795,23 @@ public:
      * model under the other: the two schemes keep different histories.
      */
     std::string kernelInfiltrationProfile() const;
+    /**
+     * @brief Router checkpoints of a model with sealed lids (2D-coupled nodes with SurDepth > 0)
+     * carry each lid's state, blowout timer and statistics: a distinct checkpoint version.
+     * @param[in] ctx Context holding the lid nodes.
+     * @return True when a lid node exists. Read-only and allocation-free.
+     */
+    static bool sealedLidCheckpointing(const SimulationContext& ctx) noexcept;
+    /**
+     * @brief The profile string the sealed-lid checkpoint block starts with: each lid node's
+     * index, SurDepth and blowout duration, so a checkpoint written under other lids or
+     * durations is refused.
+     * @param[in] ctx Node data supplying SurDepth.
+     */
+    std::string sealedLidProfile(const SimulationContext& ctx) const;
+    /// Names of the sealed-lid nodes, parallel to SimulationContext::coupled_lid_nodes (set by
+    /// initialize).
+    const std::vector<std::string>& lidNodeNames() const noexcept { return lid_node_names_; }
     /**
      * @brief Coupled-outfall delivery and tailwater records (report).
      *
@@ -1739,6 +1782,7 @@ private:
     /// `[2D_AQUIFER]` row resolves.
     SubsurfaceConfig aquifer_cfg_;
     std::vector<std::string> aquifer_node_names_;
+    std::vector<std::string> lid_node_names_;     ///< parallel to ctx.coupled_lid_nodes
     std::vector<std::string> aquifer_link_names_; ///< G-X4
     SubsurfaceSolver subsurface_;
     /// G-X3: the (conduit, cell, length share) table `LINK_SEEPAGE AUTO`
@@ -1788,6 +1832,9 @@ private:
     /// coming advance, published on the state.
     std::vector<double> node_pond_area_m2_;
     std::vector<double> node_spill_volume_; ///< backs SurfaceStateData::node_spill_volume
+    /// The coupling cells of each lid that can be capped (CSR over lid_release_node_): where a
+    /// capped lid's pond lands (applyLidReleases). Pinned at initialize.
+    std::vector<int> lid_release_node_, lid_release_ptr_, lid_release_cell_;
     /**
      * @brief Relax tracking-mode coupled pond area toward wet footprint while preserving
      * above-rim volume.
@@ -1815,6 +1862,7 @@ private:
      * rebuild/move invalidates views.
      */
     void publishSpillVolumes(const SimulationContext& ctx);
+    bool applyLidReleases(SimulationContext& ctx);
     void publishEqualizeAreas(const SimulationContext& ctx, double window);
     /// S4: published 1D node row values `[node * n_species + s]` (pollutant
     /// conc, MSX conc, age, temperature), refreshed once per batch by

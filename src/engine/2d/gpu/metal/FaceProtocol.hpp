@@ -113,6 +113,7 @@ enum WindowFeature : std::uint32_t {
     feature_heat = 1u << 2,
     feature_momentum_physics = 1u << 3,
     feature_advection = 1u << 4,
+    feature_sealed_lids = 1u << 5,
 };
 // Every option outside the window path's scope, named as the input file names it; empty when the
 // model is in scope. The worker refuses an init with it, the plugin chooses the window or face
@@ -136,11 +137,12 @@ inline std::string windowOutOfScope(WindowMomentum momentum, std::uint32_t order
         {feature_groundwater, "2D groundwater"},
         {feature_heat, "2D heat"},
         {feature_momentum_physics, "momentum physics"},
-        {feature_advection, "ADVECTION YES"}};
+        {feature_advection, "ADVECTION YES"},
+        {feature_sealed_lids, "sealed lids (SurDepth on a coupled node)"}};
     for (const auto& [bit, what] : named)
         if (features & bit)
             add(what);
-    if (features & ~std::uint32_t{0x1f})
+    if (features & ~std::uint32_t{0x3f})
         add("an unknown model feature");
     return uses.empty() ? uses
                         : "Metal surface window requires FULL_SWE, first order, one LTS tier "

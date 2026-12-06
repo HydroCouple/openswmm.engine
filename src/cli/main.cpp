@@ -6,6 +6,7 @@
  *   openswmm <input.inp> <report.rpt> [output.out]
  *   openswmm --help | -h
  *   openswmm --version | -v
+ *   openswmm --list-devices
  *
  * Uses the new data-oriented engine (openswmm_engine) via the C API.
  *
@@ -39,7 +40,8 @@ static void print_help() {
     std::printf("  openswmm --managed <input.inp> <report.rpt> [output.out]\n\n");
     std::printf("OPTIONS:\n");
     std::printf("  --help, -h       Show this help message\n");
-    std::printf("  --version, -v    Show version number\n\n");
+    std::printf("  --version, -v    Show version number\n");
+    std::printf("  --list-devices   List the devices each installed compute backend sees\n\n");
     std::printf("  --managed       Use the native managed source/checkpoint session\n\n");
     std::printf("DESCRIPTION:\n");
     std::printf("  Runs a SWMM simulation using the new data-oriented engine.\n");
@@ -56,6 +58,49 @@ static void print_version() {
 }
 
 /**
+ * @brief Print the devices each installed compute backend's plugin sees, and the one a run uses.
+ *
+ * The GPU device is chosen with the OPENSWMM_GPU_DEVICE environment variable (a device index);
+ * without it each GPU backend runs on its first device.
+ * @return Zero.
+ */
+static int print_devices() {
+    int selected = -1;
+    swmm_gpu_get_device(&selected);
+    if (selected < 0)
+        std::printf("GPU device: each backend's first (set OPENSWMM_GPU_DEVICE to choose)\n");
+    else
+        std::printf("GPU device: %d (OPENSWMM_GPU_DEVICE)\n", selected);
+    for (const char* backend : {"OMP", "CUDA", "HIP", "SYCL"}) {
+        int count = 0;
+        swmm_gpu_device_count(backend, &count);
+        if (count == 0) {
+            SWMM_BackendInfo info{};
+            swmm_backend_info(SWMM_BACKEND_SOLVER_FV_NETWORK, backend, &info);
+            std::printf("%-5s no device: %s\n", backend, info.reason[0] ? info.reason : "none");
+            continue;
+        }
+        std::printf("%-5s %d device%s\n", backend, count, count == 1 ? "" : "s");
+        for (int i = 0; i < count; ++i) {
+            SWMM_GpuDeviceInfo d{};
+            if (swmm_gpu_device_info(backend, i, &d) != SWMM_OK)
+                continue;
+            std::printf("  %d  %s", i, d.name);
+            if (d.compute[0])
+                std::printf("  compute %s", d.compute);
+            if (d.mem_bytes > 0)
+                std::printf("  %.1f GiB", static_cast<double>(d.mem_bytes) / 1073741824.0);
+            if (d.pci_bus_id[0])
+                std::printf("  PCI %s", d.pci_bus_id);
+            if (!d.usable)
+                std::printf("  not usable: %s", d.reason);
+            std::printf("\n");
+        }
+    }
+    return 0;
+}
+
+/**
  * @brief Run one new-engine simulation from command-line paths.
  *
  * Creates an engine, opens files, initializes and runs until step completion/error, prints progress
@@ -68,7 +113,7 @@ static void print_version() {
  *     simulation needs input and report paths.
  * @param[in] argv Borrowed null-terminated argument strings: input, report, optional binary output.
  *     Extra arguments are ignored; an omitted output path disables saved results.
- * @return Zero for help/version or a successful simulation. Otherwise returns 1 for
+ * @return Zero for help/version/device listing or a successful simulation. Otherwise returns 1 for
  *     argument/allocation failures, or the first failing engine call's error code.
  */
 int main(int argc, char* argv[]) {
@@ -87,6 +132,8 @@ int main(int argc, char* argv[]) {
         print_version();
         return 0;
     }
+    if (std::strcmp(argv[1], "--list-devices") == 0)
+        return print_devices();
 
     const bool managed = std::strcmp(argv[1], "--managed") == 0;
     if (managed) {

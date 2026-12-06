@@ -27,14 +27,18 @@
  */
 
 #include "openswmm_api_common.hpp"
+#include "GpuDevice.hpp"
 #include "ThreadInfo.hpp"
 #include "../hydraulics/fv/ExplicitFvSolver.hpp"
 #include "../hydraulics/fv/NetworkSolverFactory.hpp"
+#include "../hydraulics/Routing.hpp"
 #include "../transport/TransportPolicy.hpp" // E2: swmm_get_transport_matrix
 
+#include <cctype>
 #include <cstring>
 #include <exception>
 #include <string>
+#include <vector>
 
 extern "C" {
 
@@ -428,6 +432,79 @@ SWMM_ENGINE_API int swmm_backend_info(int solver, const char* backend, SWMM_Back
     return SWMM_OK;
 }
 
+namespace {
+/// The plugin backends the device queries take, lower-cased; empty for anything else.
+std::string device_backend(const char* backend) {
+    if (!backend)
+        return {};
+    std::string name(backend);
+    for (char& c : name)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return name == "omp" || name == "cuda" || name == "hip" || name == "sycl" ? name
+                                                                              : std::string();
+}
+} // namespace
+
+SWMM_ENGINE_API int swmm_gpu_set_device(int index) {
+    if (index < -1)
+        return SWMM_ERR_BADPARAM;
+    openswmm::gpudevice::stored().store(index, std::memory_order_relaxed);
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_gpu_get_device(int* index) {
+    if (!index)
+        return SWMM_ERR_BADPARAM;
+    *index = openswmm::gpudevice::requested();
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_gpu_device_count(const char* backend, int* count) {
+    const std::string name = device_backend(backend);
+    if (name.empty() || !count)
+        return SWMM_ERR_BADPARAM;
+    try {
+        *count = static_cast<int>(openswmm::fv::listDevices(name).size());
+    } catch (const std::exception&) {
+        *count = 0;
+    }
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_gpu_device_info(const char* backend, int index, SWMM_GpuDeviceInfo* out) {
+    const std::string name = device_backend(backend);
+    if (name.empty() || !out)
+        return SWMM_ERR_BADPARAM;
+    std::vector<openswmm::fv::DeviceDescription> devices;
+    try {
+        devices = openswmm::fv::listDevices(name);
+    } catch (const std::exception&) {
+    }
+    if (index < 0 || index >= static_cast<int>(devices.size()))
+        return SWMM_ERR_BADINDEX;
+    const auto& d = devices[static_cast<std::size_t>(index)];
+    std::memset(out, 0, sizeof(*out));
+    out->usable = d.usable ? 1 : 0;
+    out->mem_bytes = d.mem_bytes;
+    copy_text(out->name, sizeof(out->name), d.name);
+    copy_text(out->compute, sizeof(out->compute), d.compute);
+    copy_text(out->pci_bus_id, sizeof(out->pci_bus_id), d.pci_bus_id);
+    copy_text(out->reason, sizeof(out->reason), d.reason);
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_gpu_active_device(const char* backend, int* index) {
+    const std::string name = device_backend(backend);
+    if (name.empty() || !index)
+        return SWMM_ERR_BADPARAM;
+    try {
+        *index = openswmm::fv::activeDevice(name);
+    } catch (const std::exception&) {
+        *index = -1;
+    }
+    return SWMM_OK;
+}
+
 SWMM_ENGINE_API int swmm_fv_device_supported(SWMM_Engine engine, int* supported, char* why,
                                              int buflen) {
     if (!engine)
@@ -435,16 +512,25 @@ SWMM_ENGINE_API int swmm_fv_device_supported(SWMM_Engine engine, int* supported,
     if (!supported)
         return SWMM_ERR_BADPARAM;
     const auto& ctx = to_engine(engine)->context();
+    // Every item at once: a caller who clears one must not find the next only by trying.
     std::string reason;
-    bool ok = openswmm::fv::ExplicitFvSolver::deviceSupports(ctx.options.fv, 0, &reason);
+    auto add = [&reason](const std::string& item) {
+        if (item.empty())
+            return;
+        if (!reason.empty())
+            reason += "; ";
+        reason += item;
+    };
+    std::string options;
+    openswmm::fv::ExplicitFvSolver::deviceSupports(ctx.options.fv, 0, &options);
+    add(options);
     // Quality rides on the routed water either as advected species or through
     // the accepted-water ledger; the device loop carries neither.
-    if (ok && !ctx.options.ignore_quality &&
-        (ctx.n_pollutants() > 0 || ctx.reactions.n_species() > 0 || ctx.options.water_age ||
-         ctx.options.heat_transport)) {
-        ok = false;
-        reason = "water quality, age or heat routing";
-    }
+    if (!ctx.options.ignore_quality && (ctx.n_pollutants() > 0 || ctx.reactions.n_species() > 0 ||
+                                        ctx.options.water_age || ctx.options.heat_transport))
+        add("water quality, age or heat routing");
+    add(openswmm::fvDeviceStepCauses(ctx));
+    const bool ok = reason.empty();
     *supported = ok ? 1 : 0;
     if (why && buflen > 0)
         copy_text(why, static_cast<std::size_t>(buflen), ok ? std::string() : reason);

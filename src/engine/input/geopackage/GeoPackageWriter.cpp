@@ -2713,6 +2713,8 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
         insert("2D_COUPLING_RIM_BAND", fmt_g17(o.coupling_rim_band));
     if (o.coupling_equalize >= 0)
         insert("2D_COUPLING_EQUALIZE", o.coupling_equalize ? "YES" : "NO");
+    if (o.coupling_blowout_duration != twoD::SolverOptions2D{}.coupling_blowout_duration)
+        insert("2D_COUPLING_BLOWOUT_DURATION", fmt_g17(o.coupling_blowout_duration));
     if (o.coupling_coeffs != 0)
         insert("2D_COUPLING_COEFFS",
                nodecoupling2d::formatValue(NodeCoupling2DKey::COEFFS, o.coupling_coeffs));

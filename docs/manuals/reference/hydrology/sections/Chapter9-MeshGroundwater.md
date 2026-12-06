@@ -7,7 +7,7 @@
 The two-zone aquifer of @ref hydrology_ref_ch5_groundwater "Chapter 5" is
 integrated per subcatchment: one unsaturated moisture content and one
 water-table depth each, lateral outflow by the empirical power function of
-§5.3.5, no communication between neighbouring aquifers, and one feedback to
+§5.3.6, no communication between neighbouring aquifers, and one feedback to
 the rest of the engine — the end-of-step infiltration cap. Four physically
 real processes are therefore not representable in it:
 
@@ -983,7 +983,7 @@ parameter is the same physical quantity:
 | \f$K_s\f$ | saturated hydraulic conductivity \f$K_S\f$ | §5.5.2 |
 | \f$z_s\f$ | \f$E_G - E_B\f$, ground minus aquifer-bottom elevation | §5.2 |
 | `HG0` | initial water-table depth \f$d_L\f$ | §5.2 |
-| \f$c_{loss}\f$ | the deep-percolation coefficient \f$DP\f$ of (5-21) | §5.3.4 |
+| \f$c_{loss}\f$ | the deep-percolation coefficient \f$DP\f$ of (5-21) | §5.3.5 |
 
 **Not carried over.** The percolation equation's conductivity and tension
 slopes (§5.5.2) are replaced by the soil law's own \f$K(\psi)\f$; the ET

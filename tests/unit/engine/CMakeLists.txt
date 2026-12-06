@@ -737,7 +737,13 @@ if(OPENSWMM_BUILD_2D AND OPENSWMM_2D_HDF5_OUTPUT)
     find_program(OPENSWMM_SPLIT_H5DIFF NAMES h5diff)
     set_tests_properties(test_engine_split PROPERTIES FIXTURES_SETUP engine_split)
     if(OPENSWMM_SPLIT_H5DIFF)
+        set(_split_json_cases)
+        if(OPENSWMM_WITH_HYDROCOUPLE)
+            # JSON split packets are compiled only into HydroCouple builds (SplitPacket.cpp).
+            set(_split_json_cases SealedLidRecapsAlikeThroughJsonPackets)
+        endif()
         foreach(_case DrainingSurface SpillingNetwork PerStepExchange VariableRouting DrySurface
+                      SealedLidBlowsOutAlike SealedLidRecapsAlike ${_split_json_cases}
                       EarlyFinishFlushesPendingBatch CompetingWithdrawals
                       OutfallDischarge OutfallWithdrawal OutfallFlapGate OutfallOverlap
                       OutfallSpreadRelaxation OutfallMixedNodeExchange OutfallEarlyFinish
@@ -1015,9 +1021,64 @@ if(OPENSWMM_BUILD_GPU_PLUGIN AND OPENSWMM_GPU_BACKEND STREQUAL "omp" AND TARGET 
             --plugin-dir $<TARGET_FILE_DIR:openswmm_gpu_omp>
             --input ${_fv_device_agree_pass}
             --option FV_ORDER=2
-            --expect-refusal "FV_ORDER 2 is outside its scope"
+            --expect-refusal "outside its scope: FV_ORDER 2"
             --output ${CMAKE_CURRENT_BINARY_DIR}/fv_device_refuses_order2)
     set_tests_properties(test_engine_fv_device_refuses_order2 PROPERTIES
+        LABELS "unit;gpu;parity" TIMEOUT 400)
+    # FV_PRESSURE_CLOSURE TPA: a filling front entering the regime (it also rejects substeps), a
+    # sealed apex holding a sub-atmospheric column, a tall sealed three-way apex (a solved
+    # junction, a force main) whose column separates, and the pressurized slot decks run under
+    # TPA. Each changes its result against SLOT.
+    set(_fv_device_tpa_filling_surge "${_fv_device_own}/tpa_filling_surge.inp")
+    set(_fv_device_tpa_siphon_apex "${_fv_device_own}/tpa_siphon_apex_drain.inp")
+    set(_fv_device_tpa_tall_siphon_tee "${_fv_device_own}/tpa_tall_siphon_tee.inp")
+    foreach(_case tpa_filling_surge tpa_siphon_apex tpa_tall_siphon_tee)
+        add_test(NAME test_engine_fv_device_${_case}_t1
+            COMMAND ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/gpu/check_fv_device_identity.py
+                --engine $<TARGET_FILE:openswmm>
+                --plugin-dir $<TARGET_FILE_DIR:openswmm_gpu_omp>
+                --input ${_fv_device_${_case}}
+                --threads 1
+                --output ${CMAKE_CURRENT_BINARY_DIR}/fv_device_${_case}_t1)
+        set_tests_properties(test_engine_fv_device_${_case}_t1 PROPERTIES
+            LABELS "unit;gpu;parity" TIMEOUT 400)
+    endforeach()
+    foreach(_case surcharged_tee transmission_main valve_closure)
+        add_test(NAME test_engine_fv_device_${_case}_tpa_t1
+            COMMAND ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/gpu/check_fv_device_identity.py
+                --engine $<TARGET_FILE:openswmm>
+                --plugin-dir $<TARGET_FILE_DIR:openswmm_gpu_omp>
+                --input ${_fv_device_${_case}}
+                --option FV_PRESSURE_CLOSURE=TPA
+                --threads 1
+                --output ${CMAKE_CURRENT_BINARY_DIR}/fv_device_${_case}_tpa_t1)
+        set_tests_properties(test_engine_fv_device_${_case}_tpa_t1 PROPERTIES
+            LABELS "unit;gpu;parity" TIMEOUT 400)
+    endforeach()
+    add_test(NAME test_engine_fv_device_tpa_siphon_apex_t4
+        COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/tests/gpu/check_fv_device_identity.py
+            --engine $<TARGET_FILE:openswmm>
+            --plugin-dir $<TARGET_FILE_DIR:openswmm_gpu_omp>
+            --input ${_fv_device_tpa_siphon_apex}
+            --threads 4
+            --output ${CMAKE_CURRENT_BINARY_DIR}/fv_device_tpa_siphon_apex_t4)
+    set_tests_properties(test_engine_fv_device_tpa_siphon_apex_t4 PROPERTIES
+        LABELS "unit;gpu;parity" TIMEOUT 600 RUN_SERIAL TRUE)
+    # Every other routing step on the CPU loop: the TPA entry refresh moves between the device
+    # and the host with the cells.
+    add_test(NAME test_engine_fv_device_tpa_siphon_apex_alternate
+        COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/tests/gpu/check_fv_device_identity.py
+            --engine $<TARGET_FILE:openswmm>
+            --plugin-dir $<TARGET_FILE_DIR:openswmm_gpu_omp>
+            --input ${_fv_device_tpa_siphon_apex}
+            --threads 1
+            --device-env OPENSWMM_FV_DEVICE_ALTERNATE=1
+            --output ${CMAKE_CURRENT_BINARY_DIR}/fv_device_tpa_siphon_apex_alternate)
+    set_tests_properties(test_engine_fv_device_tpa_siphon_apex_alternate PROPERTIES
         LABELS "unit;gpu;parity" TIMEOUT 400)
 endif()
 
@@ -1177,6 +1238,23 @@ if(OPENSWMM_BUILD_2D)
     # rederivation, conductance sign + FD parity.
     add_gtest_unit(test_engine_2d_windowless_coupling
                    test_2d_windowless_coupling.cpp)
+    # Sealed lids (SurDepth on a 2D-coupled node): no ponding or exchange while sealed, the
+    # blowout at rim + SurDepth, the blowout duration, DW and FV routing.
+    add_gtest_unit(test_engine_2d_sealed_lid_blowout test_2d_sealed_lid_blowout.cpp)
+    target_compile_definitions(test_engine_2d_sealed_lid_blowout PRIVATE
+        OPENSWMM_SEALED_LID_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+    # Reads the coupling_node_lid_state series back from the 2D results file.
+    if(TARGET hdf5::hdf5-shared)
+        target_link_libraries(test_engine_2d_sealed_lid_blowout PRIVATE hdf5::hdf5-shared)
+    elseif(TARGET hdf5::hdf5-static)
+        target_link_libraries(test_engine_2d_sealed_lid_blowout PRIVATE hdf5::hdf5-static)
+    else()
+        if(NOT HDF5_FOUND)
+            find_package(HDF5 REQUIRED COMPONENTS C)
+        endif()
+        target_link_libraries(test_engine_2d_sealed_lid_blowout PRIVATE ${HDF5_C_LIBRARIES})
+        target_include_directories(test_engine_2d_sealed_lid_blowout PRIVATE ${HDF5_INCLUDE_DIRS})
+    endif()
     # Track I — per-cell 2D infiltration (plan §5.5, D-I1…D-I6). Unit gates
     # over Infil2D itself: the SI⇄ft/project-unit adapter (anchored on
     # hand-computed SI values, not on a re-derivation of the adapter), the
@@ -1894,6 +1972,7 @@ if(OPENSWMM_WITH_HYDROCOUPLE)
             set_tests_properties(test_engine_component PROPERTIES FIXTURES_SETUP engine_component_surface)
             set(_surface_cases "${CMAKE_CURRENT_SOURCE_DIR}/data/component_engine")
             foreach(_case DrainingSurface SpillingNetwork PerStepExchange VariableRouting DrySurface
+                      SealedLidBlowsOutAlike SealedLidRecapsAlike
                           EarlyFinishFlushesPendingBatch CompetingWithdrawals
                       OutfallDischarge OutfallWithdrawal OutfallFlapGate OutfallOverlap
                       OutfallSpreadRelaxation OutfallMixedNodeExchange OutfallEarlyFinish

@@ -588,6 +588,7 @@ TEST_F(GeoPackageMesh2DTest, OptionsRoundTripFloodingMomentumBackend) {
     opts_.coupling_pond_relax = 15.0;
     opts_.coupling_rim_band = 0.02;
     opts_.coupling_equalize = 1;
+    opts_.coupling_blowout_duration = 21600.0;
     auto ctx = build_ctx_out();
     {
         auto db = create_db();
@@ -608,6 +609,7 @@ TEST_F(GeoPackageMesh2DTest, OptionsRoundTripFloodingMomentumBackend) {
     EXPECT_DOUBLE_EQ(opts_in_.coupling_pond_relax, 15.0);
     EXPECT_DOUBLE_EQ(opts_in_.coupling_rim_band, 0.02);
     EXPECT_EQ(opts_in_.coupling_equalize, 1);
+    EXPECT_DOUBLE_EQ(opts_in_.coupling_blowout_duration, 21600.0);
 }
 
 // ---------------------------------------------------------------------------

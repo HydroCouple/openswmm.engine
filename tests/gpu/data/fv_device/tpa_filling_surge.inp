@@ -1,0 +1,48 @@
+[TITLE]
+;;A partly filled pipe surging into a small storage (test_fv_tpa_closure.cpp, fillingSurgeDeck
+;;at FV_SLOT_CELERITY 25): the cells cross the crown at the filling front and enter TPA.
+
+[OPTIONS]
+FLOW_UNITS           LPS
+FLOW_ROUTING         FV
+LINK_OFFSETS         DEPTH
+START_DATE           01/01/2026
+START_TIME           00:00:00
+END_DATE             01/01/2026
+END_TIME             00:02:00
+REPORT_STEP          00:00:01
+ROUTING_STEP         0.01
+MIN_SURFAREA         0.05
+INERTIAL_DAMPING     NONE
+NORMAL_FLOW_LIMITED  NEITHER
+FV_CELL_LENGTH       0.04
+FV_MIN_CELLS         4
+FV_SLOT_CELERITY     25
+FV_PRESSURE_CLOSURE  TPA
+FV_PRESSURIZED_IMPLICIT NO
+
+[STORAGE]
+;;Name  Elev  MaxDepth InitDepth Shape      A1 A2 A0
+FB      0.0   0.40     0.073     FUNCTIONAL 0  0  0.03
+ST      0.0   1.50     0.073     FUNCTIONAL 0  0  0.005
+
+[OUTFALLS]
+;;Name Elev Type Gated
+DN  0.0  FREE NO
+
+[WEIRS]
+;;Name From To Type CrestHt Cd Gated EC
+OVF     ST    DN TRANSVERSE 1.50 1.84 NO 0
+
+[CONDUITS]
+;;Name From To Length N Zin Zout Q0
+P1      FB    ST 8.00   0.012 0 0 0
+
+[XSECTIONS]
+;;Link Shape Geom1 Geom2 Geom3 Geom4 Barrels
+P1      CIRCULAR 0.094 0 0 0 1
+OVF     RECT_OPEN 0.10 0.19 0 0
+
+[INFLOWS]
+;;Node Constituent Tseries Type Mfactor Sfactor Baseline
+FB      FLOW        ""      FLOW 1.0     1.0     3.1

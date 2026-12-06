@@ -32,6 +32,7 @@
 #include <stdexcept>
 #include <memory>
 #include <vector>
+#include <cstdint>
 
 namespace openswmm::gpkg {
 
