@@ -164,7 +164,7 @@ struct LidRun {
     /// Continuity errors as fractions (0.01 = 1 %): the routing ledger, the routing table the
     /// report prints, and the 2D surface.
     double cont_1d = 0.0, rpt_cont_1d = 0.0, cont_2d = 0.0;
-    std::string backend;                 ///< 2D backend the run used
+    std::string backend; ///< 2D backend the run used
     std::string rpt;
     /// The first cap: J1's volume above its rim base before the capping step (m3), the 2D
     /// coupling ledger before and after that step (m3), and J1's depth after it (m).

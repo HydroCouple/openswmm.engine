@@ -28,9 +28,22 @@ namespace {
 
 constexpr const char* kTypeTokens[] = {"NONE", "MANHOLE", "GRATE", "CURB", "OPEN", "OUTFALL"};
 
-constexpr const char* kKeyTokens[kNodeCoupling2DKeys] = {
-    "D",   "PERIMETER", "AREA", "CHAMBER_AREA", "LID_OPEN_FRACTION", "CREST", "COEFFS", "CW", "CSW",
-    "COI", "COO",       "LAW",  "SPREAD",       "TAILWATER_RELAX",   "H_EPS", "BLOWOUT_DURATION"};
+constexpr const char* kKeyTokens[kNodeCoupling2DKeys] = {"D",
+                                                         "PERIMETER",
+                                                         "AREA",
+                                                         "CHAMBER_AREA",
+                                                         "LID_OPEN_FRACTION",
+                                                         "CREST",
+                                                         "COEFFS",
+                                                         "CW",
+                                                         "CSW",
+                                                         "COI",
+                                                         "COO",
+                                                         "LAW",
+                                                         "SPREAD",
+                                                         "TAILWATER_RELAX",
+                                                         "H_EPS",
+                                                         "BLOWOUT_DURATION"};
 
 constexpr const char* kCrestTokens[] = {"NODE_RIM", "MESH_BED", "MAX", "MIN"};
 constexpr const char* kCoeffsTokens[] = {"DEFAULT", "RUBINATO2017", "RUBINATO2017_LOWER",
@@ -135,8 +148,8 @@ bool duration(const std::string& tok, double& out) {
     const std::string sec = colon2 == std::string::npos ? "0" : rest.substr(colon2 + 1);
     double hv = 0.0, mv = 0.0, sv = 0.0;
     if (!digits(h) || !digits(m) || !number(h, hv) || !number(m, mv) || !(mv < 60.0) ||
-        sec.empty() || !std::isdigit(static_cast<unsigned char>(sec.front())) ||
-        !number(sec, sv) || !(sv < 60.0))
+        sec.empty() || !std::isdigit(static_cast<unsigned char>(sec.front())) || !number(sec, sv) ||
+        !(sv < 60.0))
         return false;
     out = hv * 3600.0 + mv * 60.0 + sv;
     return std::isfinite(out);

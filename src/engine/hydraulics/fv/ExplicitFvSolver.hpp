@@ -1552,9 +1552,9 @@ private:
      *     pass-through/algebraic, or no other face is present.
      */
     int passThroughFarCell(int face, int nd) const noexcept;
-    std::vector<uint8_t> tpa_scratch_; ///< previous-flag snapshot (sweep)
+    std::vector<uint8_t> tpa_scratch_;    ///< previous-flag snapshot (sweep)
     std::vector<double> tpa_eta_scratch_; ///< previous-level snapshot (sweep's vent test)
-    std::vector<uint8_t> save_tpa_;    ///< step-rejection snapshot
+    std::vector<uint8_t> save_tpa_;       ///< step-rejection snapshot
 
     /**
      * @brief Update active cell pressure history from crown filling, venting and column separation.

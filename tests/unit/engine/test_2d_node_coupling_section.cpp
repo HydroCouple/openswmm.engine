@@ -345,8 +345,7 @@ TEST(NodeCoupling2DSection, BlowoutDurationIsAnExchangeStructureKey) {
     const char* bad[] = {
         "O1 OUTFALL BLOWOUT_DURATION=01:00:00", // outfalls have no lid
         "J2 NONE BLOWOUT_DURATION=60",          // NONE takes no keys
-        "J1 MANHOLE BLOWOUT_DURATION=-1",
-        "J1 MANHOLE BLOWOUT_DURATION=x",
+        "J1 MANHOLE BLOWOUT_DURATION=-1",       "J1 MANHOLE BLOWOUT_DURATION=x",
         "J1 MANHOLE BLOWOUT_DURATION=1:75",    // minutes below 60
         "J1 MANHOLE BLOWOUT_DURATION=1:00:00x" // trailing text
     };
@@ -360,9 +359,9 @@ TEST(NodeCoupling2DSection, BlowoutDurationIsAnExchangeStructureKey) {
         close(e);
     }
 
-    SWMM_Engine e = open_text(
-        "blowout", deck("[2D_NODE_COUPLING]\nJ1 MANHOLE BLOWOUT_DURATION=12:00:00\n"
-                        "J3 GRATE BLOWOUT_DURATION=5400\n"));
+    SWMM_Engine e =
+        open_text("blowout", deck("[2D_NODE_COUPLING]\nJ1 MANHOLE BLOWOUT_DURATION=12:00:00\n"
+                                  "J3 GRATE BLOWOUT_DURATION=5400\n"));
     ASSERT_NE(e, nullptr);
     EXPECT_EQ(param(e, "J1", "BLOWOUT_DURATION"), "12:00:00");
     EXPECT_EQ(param(e, "J3", "BLOWOUT_DURATION"), "01:30:00");
@@ -372,8 +371,7 @@ TEST(NodeCoupling2DSection, BlowoutDurationIsAnExchangeStructureKey) {
     ASSERT_EQ(swmm_node_set_2d_coupling_param(e, j1, "BLOWOUT_DURATION", "0"), SWMM_OK);
     EXPECT_EQ(param(e, "J1", "BLOWOUT_DURATION"), "00:00:00"); // never re-cap
     EXPECT_EQ(swmm_node_set_2d_coupling_param(e, j1, "BLOWOUT_DURATION", "-5"), SWMM_ERR_BADPARAM);
-    EXPECT_EQ(swmm_node_set_2d_coupling_param(e, j1, "BLOWOUT_DURATION", "abc"),
-              SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_node_set_2d_coupling_param(e, j1, "BLOWOUT_DURATION", "abc"), SWMM_ERR_BADPARAM);
     EXPECT_EQ(swmm_node_set_2d_coupling_param(e, o1, "BLOWOUT_DURATION", "60"), SWMM_ERR_BADPARAM);
     EXPECT_EQ(param(e, "J1", "BLOWOUT_DURATION"), "00:00:00");
     ASSERT_EQ(swmm_node_set_2d_coupling_param(e, j1, "BLOWOUT_DURATION", "36:00"), SWMM_OK);
