@@ -23,6 +23,19 @@ retroactive.
 
 ## [Unreleased]
 
+- **A word in a number field of a link section (`[CONDUITS]`, `[PUMPS]`, `[ORIFICES]`, `[WEIRS]`, `[OUTLETS]`,
+  `[XSECTIONS]`, `[LOSSES]`, `[TRANSECTS]`) is an error, and so is a link row with too few items, in OpenSWMM 6.0 as in
+  SWMM 5.** OpenSWMM 6.0 read such a word as 0 and ran; it skipped a short conduit or pump row without a word, and read
+  a short orifice, weir, outlet, loss, NC, X1 or GR row with defaults (dropping a GR row's unpaired value). Like SWMM 5,
+  it now reports ERROR 211 naming the word, or ERROR 203, and checks each row in SWMM 5's order; a STREET cross-section
+  whose street is not in `[STREETS]` is ERROR 209. A link or transect whose row is refused is still defined, as SWMM 5
+  defines every name before it reads a row, so its `[XSECTIONS]` row no longer adds an ERROR 209. Valid decks read as
+  before: Barrels and the culvert code are still read as SWMM 5 reads them (`2abc` is 2 barrels), and a CUSTOM shape's
+  Geom3 and Geom4, which SWMM 5 does not read, are not checked. The `[XSECTIONS]` messages keep naming the column and
+  the link, now after the section (`invalid number abc in [XSECTIONS] for Geom2 of link C1`). One benchmarks corpus deck
+  OpenSWMM 6.0 opened is now refused when opened, as SWMM 5 refuses it: trans13a-sw5, whose `[LOSSES]` seepage column
+  held `DEFAULT` and `ALWAYS` (set to 0 in the corpus since); no deck in the engine tests or the GUI's tests and
+  examples is. `NumberFields.LinksMatchLegacy`, `NumberFields.LinkRowErrorsMatchLegacy`. (openswmm.engine.benchmarks#10)
 - **A junction StorageArea under KINWAVE or STEADY routing is ERROR 205 when the deck is opened, as in SWMM 5.**
   OpenSWMM 6.0 refused it only when the run started, with no error code in the report, so a deck that could not run
   still opened. FV routing accepts the area, as DYNWAVE does, but not with a SurDepth on that junction; that is

@@ -123,6 +123,26 @@ double offsetToken(const SimulationContext& ctx, const std::string& tok) {
     return to_double(tok);
 }
 
+/**
+ * @brief numbers_ok for one field that legacy does not read when it starts with '*'.
+ *
+ * Legacy skips such a field for an offset under LINK_OFFSETS ELEVATION (@p star from
+ * ctx.options.link_offsets == 1) and for a weir's optional fields (@p star true); any other token
+ * in it is read with getDouble, so a word is ERROR 211 naming it (benchmarks #10).
+ *
+ * @param[in,out] errors Sink receiving the ERR_NUMBER of a bad field.
+ * @param[in] tok The row's tokens.
+ * @param[in] i Token index; a field past the row's end is not checked.
+ * @param[in] star True where a leading '*' means "not given".
+ * @return True when the field is absent, starred (where allowed) or a whole number.
+ */
+bool number_or_star_ok(std::vector<std::string>& errors, const std::vector<std::string>& tok,
+                       std::size_t i, bool star) {
+    if (star && i < tok.size() && !tok[i].empty() && tok[i][0] == '*')
+        return true;
+    return numbers_ok(errors, tok, {i});
+}
+
 } // namespace
 
 // ============================================================================
@@ -132,12 +152,13 @@ double offsetToken(const SimulationContext& ctx, const std::string& tok) {
 /**
  * @brief Parse conduit length/roughness, offsets and optional initial/limited flow.
  *
- * Short rows skip; duplicate link IDs append ERR_DUP_NAME and preserve the earlier row. Accepted
- * rows register a link, allocate its subtype, retain comments and record both endpoint names for
- * later resolution. Numeric conversion is permissive and full hydraulic/topology validation occurs
- * later. Requires NAME N1 N2 LENGTH ROUGHNESS OFFSET1 OFFSET2. Offset * is preserved as missing
- * under elevation convention. Does not calculate slope, full flow, geometry or apply
- * filled-circular sediment offsets.
+ * Every row registers its link and subtype first, as legacy's counting pass registers the name;
+ * duplicate link IDs append ERR_DUP_NAME and preserve the earlier row. A row with fewer items than
+ * legacy requires appends ERR_ITEMS, and a word in a field legacy reads as a number ERR_NUMBER.
+ * Accepted rows retain comments and record both endpoint names for later resolution; full
+ * hydraulic/topology validation occurs later. Requires NAME N1 N2 LENGTH ROUGHNESS OFFSET1 OFFSET2.
+ * Offset * is preserved as missing under elevation convention. Does not calculate slope, full flow,
+ * geometry or apply filled-circular sediment offsets.
  *
  * @param[in,out] ctx Context with coherent authored link/base/subtype stores; caller serializes
  *     input-phase mutation.
@@ -152,9 +173,13 @@ void handle_conduits(SimulationContext& ctx, const std::vector<std::string>& lin
     for (const auto& pl : parse_section(lines)) {
         ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
-        if (tok.size() < 7)
-            continue; // Name Node1 Node2 Length Roughness In Out required
+        if (tok.empty())
+            continue;
 
+        // Legacy registers every row's name in its counting pass, before it reads any of the
+        // row, so a row refused below still defines its link: the [XSECTIONS] and [LOSSES] rows
+        // naming it find it instead of adding ERROR 209 there. A second definition (any case
+        // spelling) is ERR 207.
         const std::string& name = tok[0];
         int idx = add_unique(ctx.link_names, name, ctx.errors);
         if (idx < 0)
@@ -165,7 +190,20 @@ void handle_conduits(SimulationContext& ctx, const std::vector<std::string>& lin
         const int cr = ctx.link_subtypes.set_link_type(ctx.links, idx, LinkType::CONDUIT);
         const auto ucr = static_cast<std::size_t>(cr);
 
+        // Legacy conduit_readParams: Name Node1 Node2 Length Roughness In Out are required,
+        // else ERROR 203. v6 skipped such a row without a word.
+        if (tok.size() < 7) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            continue;
+        }
+
         set_link_nodes(ctx, idx, tok[1], tok[2]);
+        // Legacy reads the length, roughness, offsets, initial and maximum flow with getDouble:
+        // a word in any is ERROR 211 naming it, where v6 read it as 0 (benchmarks #10).
+        const bool elev = ctx.options.link_offsets == 1;
+        if (!numbers_ok(ctx.errors, tok, {3, 4}) || !number_or_star_ok(ctx.errors, tok, 5, elev) ||
+            !number_or_star_ok(ctx.errors, tok, 6, elev) || !numbers_ok(ctx.errors, tok, {7, 8}))
+            continue;
         ctx.link_subtypes.conduits.length[ucr] = to_double(tok[3]);
         ctx.link_subtypes.conduits.roughness[ucr] = to_double(tok[4]);
         ctx.links.offset1[idx] = offsetToken(ctx, tok[5]);
@@ -186,12 +224,14 @@ void handle_conduits(SimulationContext& ctx, const std::vector<std::string>& lin
 /**
  * @brief Parse pump curves, initial status and start/shutoff depths.
  *
- * Short rows skip; duplicate link IDs append ERR_DUP_NAME and preserve the earlier row. Accepted
- * rows register a link, allocate its subtype, retain comments and record both endpoint names for
- * later resolution. Numeric conversion is permissive and full hydraulic/topology validation occurs
- * later. Curve * leaves unresolved -1 for an ideal pump; other names are retained and looked up as
- * curves. Optional status is ON only for that exact folded token, otherwise OFF; writes setting and
- * target. Does not validate curve type or startup versus shutoff ordering.
+ * Every row registers its link and subtype first, as legacy's counting pass registers the name;
+ * duplicate link IDs append ERR_DUP_NAME and preserve the earlier row. A row with fewer items than
+ * legacy requires appends ERR_ITEMS, and a word in a field legacy reads as a number ERR_NUMBER.
+ * Accepted rows retain comments and record both endpoint names for later resolution; full
+ * hydraulic/topology validation occurs later. Curve * leaves unresolved -1 for an ideal pump; other
+ * names are retained and looked up as curves. Optional status is ON only for that exact folded
+ * token, otherwise OFF; writes setting and target. Does not validate curve type or startup versus
+ * shutoff ordering.
  *
  * @param[in,out] ctx Context with coherent authored link/base/subtype stores; caller serializes
  *     input-phase mutation.
@@ -202,9 +242,10 @@ void handle_pumps(SimulationContext& ctx, const std::vector<std::string>& lines)
     for (const auto& pl : parse_section(lines)) {
         ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
-        if (tok.size() < 3)
+        if (tok.empty())
             continue;
 
+        // Registered before any check, as in handle_conduits.
         const std::string& name = tok[0];
         int idx = add_unique(ctx.link_names, name, ctx.errors);
         if (idx < 0)
@@ -214,6 +255,11 @@ void handle_pumps(SimulationContext& ctx, const std::vector<std::string>& lines)
 
         const int pr = ctx.link_subtypes.set_link_type(ctx.links, idx, LinkType::PUMP);
         const auto upr = static_cast<std::size_t>(pr);
+        // Legacy pump_readParams: a row without both end nodes is ERROR 203.
+        if (tok.size() < 3) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            continue;
+        }
         set_link_nodes(ctx, idx, tok[1], tok[2]);
         // tok[3]: pump curve name — store for deferred resolution.
         // "*" is the ideal-pump placeholder (legacy pump_readParams,
@@ -239,7 +285,9 @@ void handle_pumps(SimulationContext& ctx, const std::vector<std::string>& lines)
             ctx.links.setting[idx] = init_val;
             ctx.links.target_setting[idx] = init_val;
         }
-        // tok[5]: startup depth, tok[6]: shutoff depth
+        // tok[5]: startup depth, tok[6]: shutoff depth (legacy getDouble: a word is ERROR 211)
+        if (!numbers_ok(ctx.errors, tok, {5, 6}))
+            continue;
         if (tok.size() > 5)
             ctx.link_subtypes.pumps.startup[upr] = to_double(tok[5]);
         if (tok.size() > 6)
@@ -256,12 +304,14 @@ void handle_pumps(SimulationContext& ctx, const std::vector<std::string>& lines)
 /**
  * @brief Parse orifice orientation, offset, discharge coefficient and gate timing.
  *
- * Short rows skip; duplicate link IDs append ERR_DUP_NAME and preserve the earlier row. Accepted
- * rows register a link, allocate its subtype, retain comments and record both endpoint names for
- * later resolution. Numeric conversion is permissive and full hydraulic/topology validation occurs
- * later. SIDE maps to1, every other supplied orientation token to BOTTOM0. Offset follows
- * DEPTH/ELEVATION sentinel policy; gate uses tokenizer boolean parsing. Open/close rate is stored
- * as its raw authored scalar; no timing conversion or solver state update here.
+ * Every row registers its link and subtype first, as legacy's counting pass registers the name;
+ * duplicate link IDs append ERR_DUP_NAME and preserve the earlier row. A row with fewer items than
+ * legacy requires appends ERR_ITEMS, and a word in a field legacy reads as a number ERR_NUMBER.
+ * Accepted rows retain comments and record both endpoint names for later resolution; full
+ * hydraulic/topology validation occurs later. SIDE maps to1, every other supplied orientation token
+ * to BOTTOM0. Offset follows DEPTH/ELEVATION sentinel policy; gate uses tokenizer boolean parsing.
+ * Open/close rate is stored as its raw authored scalar; no timing conversion or solver state update
+ * here.
  *
  * @param[in,out] ctx Context with coherent authored link/base/subtype stores; caller serializes
  *     input-phase mutation.
@@ -272,9 +322,10 @@ void handle_orifices(SimulationContext& ctx, const std::vector<std::string>& lin
     for (const auto& pl : parse_section(lines)) {
         ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
-        if (tok.size() < 3)
+        if (tok.empty())
             continue;
 
+        // Registered before any check, as in handle_conduits.
         const std::string& name = tok[0];
         int idx = add_unique(ctx.link_names, name, ctx.errors);
         if (idx < 0)
@@ -284,6 +335,12 @@ void handle_orifices(SimulationContext& ctx, const std::vector<std::string>& lin
 
         const int orr = ctx.link_subtypes.set_link_type(ctx.links, idx, LinkType::ORIFICE);
         const auto uorr = static_cast<std::size_t>(orr);
+        // Legacy orifice_readParams: Name Node1 Node2 Type Offset Cd are required, else
+        // ERROR 203. v6 skipped a row of fewer than 3 and read the rest as defaults.
+        if (tok.size() < 6) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            continue;
+        }
         set_link_nodes(ctx, idx, tok[1], tok[2]);
         // tok[3]: SIDE or BOTTOM → orifice_type (0=BOTTOM, 1=SIDE); legacy
         // orifice_readParams reads OrificeTypeWords with findmatch, ERROR 205 otherwise
@@ -295,6 +352,11 @@ void handle_orifices(SimulationContext& ctx, const std::vector<std::string>& lin
             }
             ctx.link_subtypes.orifices.orifice_type[uorr] = otype == 0 ? 1.0 : 0.0;
         }
+        // Legacy reads the offset and discharge coefficient with getDouble: a word is ERROR 211
+        // (benchmarks #10).
+        if (!number_or_star_ok(ctx.errors, tok, 4, ctx.options.link_offsets == 1) ||
+            !numbers_ok(ctx.errors, tok, {5}))
+            continue;
         // tok[4]: offset (height above invert)
         if (tok.size() > 4)
             ctx.links.offset1[idx] = offsetToken(ctx, tok[4]);
@@ -310,7 +372,9 @@ void handle_orifices(SimulationContext& ctx, const std::vector<std::string>& lin
             }
             ctx.links.has_flap_gate[idx] = gated == 1;
         }
-        // tok[7]: open/close time (seconds)
+        // tok[7]: open/close time (seconds; legacy getDouble, a word is ERROR 211)
+        if (!numbers_ok(ctx.errors, tok, {7}))
+            continue;
         if (tok.size() > 7)
             ctx.link_subtypes.orifices.orate[uorr] = to_double(tok[7]);
         if (!pl.comment.empty())
@@ -325,13 +389,14 @@ void handle_orifices(SimulationContext& ctx, const std::vector<std::string>& lin
 /**
  * @brief Parse weir type, crest/coefficient, surcharge and roadway authoring.
  *
- * Short rows skip; duplicate link IDs append ERR_DUP_NAME and preserve the earlier row. Accepted
- * rows register a link, allocate its subtype, retain comments and record both endpoint names for
- * later resolution. Numeric conversion is permissive and full hydraulic/topology validation occurs
- * later. Unknown type defaults TRANSVERSE; supports SIDEFLOW/V-NOTCH/TRAPEZOIDAL/ROADWAY. Retains
- * optional coefficient curve name for later binding. * preserves defaults for secondary
- * coefficient/surcharge; roadway fields apply only to ROADWAY. No unit conversion or complete
- * type/range validation.
+ * Every row registers its link and subtype first, as legacy's counting pass registers the name;
+ * duplicate link IDs append ERR_DUP_NAME and preserve the earlier row. A row with fewer items than
+ * legacy requires appends ERR_ITEMS, and a word in a field legacy reads as a number ERR_NUMBER.
+ * Accepted rows retain comments and record both endpoint names for later resolution; full
+ * hydraulic/topology validation occurs later. Unknown type defaults TRANSVERSE; supports
+ * SIDEFLOW/V-NOTCH/TRAPEZOIDAL/ROADWAY. Retains optional coefficient curve name for later binding.
+ * * preserves defaults for secondary coefficient/surcharge; roadway fields apply only to ROADWAY.
+ * No unit conversion or complete type/range validation.
  *
  * @param[in,out] ctx Context with coherent authored link/base/subtype stores; caller serializes
  *     input-phase mutation.
@@ -342,9 +407,10 @@ void handle_weirs(SimulationContext& ctx, const std::vector<std::string>& lines)
     for (const auto& pl : parse_section(lines)) {
         ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
-        if (tok.size() < 3)
+        if (tok.empty())
             continue;
 
+        // Registered before any check, as in handle_conduits.
         const std::string& name = tok[0];
         int idx = add_unique(ctx.link_names, name, ctx.errors);
         if (idx < 0)
@@ -354,6 +420,12 @@ void handle_weirs(SimulationContext& ctx, const std::vector<std::string>& lines)
 
         const int wr = ctx.link_subtypes.set_link_type(ctx.links, idx, LinkType::WEIR);
         const auto uwr = static_cast<std::size_t>(wr);
+        // Legacy weir_readParams: Name Node1 Node2 Type Height Cd are required, else ERROR 203.
+        // v6 skipped a row of fewer than 3 and read the rest as defaults.
+        if (tok.size() < 6) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            continue;
+        }
         set_link_nodes(ctx, idx, tok[1], tok[2]);
         // tok[3]: weir type (TRANSVERSE=0, SIDEFLOW=1, V-NOTCH=2, TRAPEZOIDAL=3,
         // ROADWAY=4 — legacy WeirTypeWords order, read with findmatch in
@@ -369,6 +441,11 @@ void handle_weirs(SimulationContext& ctx, const std::vector<std::string>& lines)
             wt = wtype;
             ctx.link_subtypes.weirs.weir_type[uwr] = wt;
         }
+        // Legacy reads the crest height and discharge coefficient with getDouble: a word is
+        // ERROR 211 (benchmarks #10).
+        if (!number_or_star_ok(ctx.errors, tok, 4, ctx.options.link_offsets == 1) ||
+            !numbers_ok(ctx.errors, tok, {5}))
+            continue;
         // tok[4]: crest height (above invert)
         if (tok.size() > 4)
             ctx.link_subtypes.weirs.crest_height[uwr] = offsetToken(ctx, tok[4]);
@@ -384,6 +461,11 @@ void handle_weirs(SimulationContext& ctx, const std::vector<std::string>& lines)
             }
             ctx.links.has_flap_gate[idx] = gated == 1;
         }
+        // Legacy reads the end contractions and the end-section coefficient with getDouble
+        // unless they start with '*': a word is ERROR 211.
+        if (!number_or_star_ok(ctx.errors, tok, 7, true) ||
+            !number_or_star_ok(ctx.errors, tok, 8, true))
+            continue;
         // tok[7]: end contractions
         if (tok.size() > 7)
             ctx.link_subtypes.weirs.end_contractions[uwr] = to_double(tok[7]);
@@ -403,6 +485,8 @@ void handle_weirs(SimulationContext& ctx, const std::vector<std::string>& lines)
         // x[7], x[8]: read for a ROADWAY weir only; an unknown surface word
         // leaves 0 = no surface → the user's Cd is used as is)
         if (wt == 4.0) {
+            if (!numbers_ok(ctx.errors, tok, {10})) // legacy getDouble: a word is ERROR 211
+                continue;
             if (tok.size() > 10)
                 ctx.link_subtypes.weirs.road_width[uwr] = to_double(tok[10]);
             if (tok.size() > 11) {
@@ -432,13 +516,15 @@ void handle_weirs(SimulationContext& ctx, const std::vector<std::string>& lines)
 /**
  * @brief Parse functional/tabular outlet ratings and optional flap gate.
  *
- * Short rows skip; duplicate link IDs append ERR_DUP_NAME and preserve the earlier row. Accepted
- * rows register a link, allocate its subtype, retain comments and record both endpoint names for
- * later resolution. Numeric conversion is permissive and full hydraulic/topology validation occurs
- * later. Crest uses offset sentinel policy and negative DEPTH crests clamp to zero. Rating type
- * detects uppercase TABULAR/DEPTH substrings case-sensitively; other strings imply functional head.
- * Tabular stores a curve name; functional stores coefficient/exponent. Gate position follows rating
- * arity; no rating-curve validation or hydraulic computation.
+ * Every row registers its link and subtype first, as legacy's counting pass registers the name;
+ * duplicate link IDs append ERR_DUP_NAME and preserve the earlier row. A row with fewer items than
+ * legacy requires appends ERR_ITEMS, and a word in a field legacy reads as a number ERR_NUMBER.
+ * Accepted rows retain comments and record both endpoint names for later resolution; full
+ * hydraulic/topology validation occurs later. Crest uses offset sentinel policy and negative DEPTH
+ * crests clamp to zero. Rating type detects uppercase TABULAR/DEPTH substrings case-sensitively;
+ * other strings imply functional head. Tabular stores a curve name; functional stores
+ * coefficient/exponent. Gate position follows rating arity; no rating-curve validation or hydraulic
+ * computation.
  *
  * @param[in,out] ctx Context with coherent authored link/base/subtype stores; caller serializes
  *     input-phase mutation.
@@ -449,9 +535,10 @@ void handle_outlets(SimulationContext& ctx, const std::vector<std::string>& line
     for (const auto& pl : parse_section(lines)) {
         ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
-        if (tok.size() < 3)
+        if (tok.empty())
             continue;
 
+        // Registered before any check, as in handle_conduits.
         const std::string& name = tok[0];
         int idx = add_unique(ctx.link_names, name, ctx.errors);
         if (idx < 0)
@@ -461,7 +548,17 @@ void handle_outlets(SimulationContext& ctx, const std::vector<std::string>& line
 
         const int olr = ctx.link_subtypes.set_link_type(ctx.links, idx, LinkType::OUTLET);
         const auto uolr = static_cast<std::size_t>(olr);
+        // Legacy outlet_readParams: Name Node1 Node2 Offset Type and a curve or coefficient are
+        // required, else ERROR 203. v6 skipped a row of fewer than 3 and read the rest as
+        // defaults.
+        if (tok.size() < 6) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            continue;
+        }
         set_link_nodes(ctx, idx, tok[1], tok[2]);
+        // Legacy reads the offset with getDouble: a word is ERROR 211 (benchmarks #10).
+        if (!number_or_star_ok(ctx.errors, tok, 3, ctx.options.link_offsets == 1))
+            continue;
         if (tok.size() > 3) {
             double crest = offsetToken(ctx, tok[3]);
             // legacy outlet_readParams (link.c:2594) zeroes a negative crest
@@ -501,6 +598,16 @@ void handle_outlets(SimulationContext& ctx, const std::vector<std::string>& line
         }
         int outlet_type = static_cast<int>(ctx.link_subtypes.outlets.outlet_type[uolr]);
         bool is_tabular = (outlet_type >= 2);
+        // Legacy: a FUNCTIONAL rating needs both its coefficient and exponent (ERROR 203) and
+        // reads them with getDouble (a word is ERROR 211).
+        if (!is_tabular) {
+            if (tok.size() < 7) {
+                ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+                continue;
+            }
+            if (!numbers_ok(ctx.errors, tok, {5, 6}))
+                continue;
+        }
         if (tok.size() > 5) {
             if (is_tabular) {
                 // Store curve name in pump_curve_name for PostParseResolver
@@ -594,11 +701,11 @@ static int find_shape_word(std::string_view s) {
  * @brief Assign raw link cross-sections and defer unresolved referenced names.
  *
  * Unknown links defer the complete row for replay; <3 tokens append ERR_ITEMS, unknown shape
- * ERR_KEYWORD. Shape is written before further item/positive Geom1 checks, so later refusal can
- * leave partial changes. IRREGULAR/STREET retain transect/street name, CUSTOM retains shape-curve
- * name and depth. Raw Geom1..4 persist for round trips; optional positive barrel/culvert tokens
- * cast from double and require finite int-representable input. Derived geometry and references
- * resolve later.
+ * ERR_KEYWORD, a word in Geom1..Geom4 ERR_NUMBER. Shape is written before further item/positive
+ * Geom1 checks, so later refusal can leave partial changes. IRREGULAR/STREET retain transect/street
+ * name, CUSTOM retains shape-curve name and depth. Raw Geom1..4 persist for round trips; optional
+ * positive barrel/culvert tokens cast from double and require finite int-representable input.
+ * Derived geometry and references resolve later.
  *
  * @param[in,out] ctx Context with coherent authored link/base/subtype stores; caller serializes
  *     input-phase mutation.
@@ -651,30 +758,41 @@ void handle_xsections(SimulationContext& ctx, const std::vector<std::string>& li
             ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
             continue;
         }
-        // Legacy link.c reads Geom1 with getDouble, so a token that is not a
-        // number is ERROR 211 naming it; xsect_setParams (xsect.c:233) then
-        // refuses Geom1 <= 0 for every shape but DUMMY, and link.c:250
-        // reports that as ERR_XSECT naming the link (code review IO-13).
-        // v6 reports parse errors without a line number, so its messages
-        // also name the value and the column. (CUSTOM's own Geom1 test is
+        // Legacy link.c reads Geom1..Geom4 with getDouble (a CUSTOM shape only
+        // Geom1, then its shape curve), so a token that is not a number is
+        // ERROR 211 naming it (benchmarks #10); v6's message also names the
+        // column and the link, after the " in [" the reports compare up to.
+        // xsect_setParams (xsect.c:233) then refuses Geom1 <= 0 for every
+        // shape but DUMMY, and link.c:250 reports that as ERR_XSECT naming
+        // the link (code review IO-13). (CUSTOM's own Geom1 test is
         // link.c:226.)
         // POLYGON's Geom1 is a Scale, not a full height; 0/blank is
         // documented as "no scale given" and resolves to 1.0
         // (PostParseResolver: `if (scale <= 0.0) scale = 1.0`), so the
         // > 0 test would reject a legal deck.
         if (ctx.links.xsect_shape[idx] != XsectShape::IRREGULAR &&
+            ctx.links.xsect_shape[idx] != XsectShape::STREET_XSECT) {
+            const std::size_t last = ctx.links.xsect_shape[idx] == XsectShape::CUSTOM ? 2 : 5;
+            std::size_t bad = 0;
+            for (std::size_t i = 2; i <= last && bad == 0; ++i) {
+                double v = 0.0;
+                if (!parse_double_strict(tok[i], v))
+                    bad = i;
+            }
+            if (bad != 0) {
+                ctx.errors.push_back(format_error(
+                    ERR_NUMBER, tok[bad],
+                    "in [XSECTIONS] for Geom" + std::to_string(bad - 1) + " of link " + tok[0]));
+                continue;
+            }
+        }
+        if (ctx.links.xsect_shape[idx] != XsectShape::IRREGULAR &&
             ctx.links.xsect_shape[idx] != XsectShape::STREET_XSECT &&
             ctx.links.xsect_shape[idx] != XsectShape::CUSTOM &&
             ctx.links.xsect_shape[idx] != XsectShape::DUMMY &&
             ctx.links.xsect_shape[idx] != XsectShape::POLYGON && !(to_double(tok[2]) > 0.0)) {
-            double geom1 = 0.0;
-            if (!parse_double_strict(tok[2], geom1))
-                ctx.errors.push_back(
-                    format_error(ERR_NUMBER, tok[2],
-                                 "for Geom1 of link " + tok[0] + " in [XSECTIONS] (must be > 0)"));
-            else
-                ctx.errors.push_back(format_error(
-                    ERR_XSECT, tok[0], "(Geom1 " + tok[2] + " in [XSECTIONS] must be > 0)"));
+            ctx.errors.push_back(format_error(ERR_XSECT, tok[0],
+                                              "(Geom1 " + tok[2] + " in [XSECTIONS] must be > 0)"));
             continue;
         }
 
@@ -772,8 +890,8 @@ void handle_xsections(SimulationContext& ctx, const std::vector<std::string>& li
             } else if (ctx.links.xsect_shape[idx] != XsectShape::IRREGULAR &&
                        ctx.links.xsect_shape[idx] != XsectShape::STREET_XSECT) {
                 ctx.errors.push_back(format_error(ERR_NUMBER, tok[6],
-                                                  "for Barrels of link " + tok[0] +
-                                                      " in [XSECTIONS] (must be >= 1)"));
+                                                  "in [XSECTIONS] for Barrels of link " + tok[0] +
+                                                      " (must be >= 1)"));
                 continue;
             }
         }
@@ -795,7 +913,8 @@ void handle_xsections(SimulationContext& ctx, const std::vector<std::string>& li
 /**
  * @brief Assign conduit loss/seepage parameters and a shared link flap flag.
  *
- * Requires link and entry-loss token; unknown links defer the row. For a conduit writes available
+ * Requires link and three loss coefficients (else ERR_ITEMS); unknown links defer the row. A word
+ * in a coefficient or the seepage rate appends ERR_NUMBER. For a conduit writes available
  * inlet/outlet/average loss and seepage (authored rain-rate units); all link classes may receive
  * flap flag. No range/finite validation, sign normalization, unit conversion or resetting of
  * omitted parameters.
@@ -809,8 +928,14 @@ void handle_losses(SimulationContext& ctx, const std::vector<std::string>& lines
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 2)
-            continue; // At minimum: Link Kentry
+        if (tok.empty())
+            continue;
+        // Legacy link_readLossParams: Link Kentry Kexit Kavg are required, else ERROR 203. v6
+        // skipped a row of fewer than 2 and read the rest as defaults.
+        if (tok.size() < 4) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            continue;
+        }
 
         const int idx = ctx.link_names.find(tok[0]);
         if (idx < 0) {
@@ -820,6 +945,22 @@ void handle_losses(SimulationContext& ctx, const std::vector<std::string>& lines
         }
 
         ensure_link_capacity(ctx, idx);
+
+        // Legacy then reads the three coefficients with getDouble, the flap gate, and the
+        // seepage rate with getDouble, in that order: a word in a number is ERROR 211 naming it
+        // (benchmarks #10), and a gate word that is neither YES nor NO ERROR 205.
+        if (!numbers_ok(ctx.errors, tok, {1, 2, 3}))
+            continue;
+        int gated = 0;
+        if (tok.size() > 4) {
+            gated = legacy_no_yes(tok[4]);
+            if (gated < 0) {
+                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[4]));
+                continue;
+            }
+        }
+        if (!numbers_ok(ctx.errors, tok, {5}))
+            continue;
 
         const int cr = ctx.link_subtypes.conduit_row(idx);
         const auto ucr = static_cast<std::size_t>(cr);
@@ -833,14 +974,8 @@ void handle_losses(SimulationContext& ctx, const std::vector<std::string>& lines
             if (tok.size() > 5)
                 ctx.link_subtypes.conduits.seep_rate[ucr] = to_double(tok[5]);
         }
-        if (tok.size() > 4) {
-            const int gated = legacy_no_yes(tok[4]); // legacy link.c: ERROR 205 otherwise
-            if (gated < 0) {
-                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[4]));
-                continue;
-            }
+        if (tok.size() > 4)
             ctx.links.has_flap_gate[idx] = gated == 1;
-        }
     }
 }
 
@@ -854,9 +989,10 @@ void handle_losses(SimulationContext& ctx, const std::vector<std::string>& lines
  * NC tracks active roughness: positive values replace, zero inherits and negatives append
  * ERR_NUMBER. X1 appends a row even after a duplicate-name diagnostic, using active roughness, raw
  * station/elevation modifiers and zero encroachment/comments; zero length/width factors default
- * one. GR appends elevation/station pairs to the most recent stored transect, ignoring incomplete
- * final pair. No declared station-count, ordering, bank or cross-section validation here;
- * allocations can interrupt column alignment.
+ * one. NC rows of fewer than 4 items, X1 of fewer than 10 and GR with an unpaired value append
+ * ERR_ITEMS (an X1 row's transect is stored first), and a word in a number ERR_NUMBER. GR appends
+ * elevation/station pairs to the most recent stored transect. No declared station-count, ordering,
+ * bank or cross-section validation here; allocations can interrupt column alignment.
  *
  * @param[in,out] ctx Context with coherent authored link/base/subtype stores; caller serializes
  *     input-phase mutation.
@@ -899,6 +1035,15 @@ void handle_transects(SimulationContext& ctx, const std::vector<std::string>& li
             // the stored values here wiped a previously declared channel
             // roughness and tripped ERR_TRANSECT_MANNING (227) during
             // validation for input EPA SWMM accepts.
+            //
+            // Legacy transect_readParams needs all three values (ERROR 203) and reads them with
+            // getDouble (a word is ERROR 211, benchmarks #10).
+            if (tok.size() < 4) {
+                ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+                continue;
+            }
+            if (!numbers_ok(ctx.errors, tok, {1, 2, 3}))
+                continue;
             const double n_left = (tok.size() > 1) ? to_double(tok[1]) : 0.0;
             const double n_right = (tok.size() > 2) ? to_double(tok[2]) : 0.0;
             const double n_channel = (tok.size() > 3) ? to_double(tok[3]) : 0.0;
@@ -940,8 +1085,10 @@ void handle_transects(SimulationContext& ctx, const std::vector<std::string>& li
             // routinely emit zero placeholders here. Without the same
             // default-to-one fallback the chart collapses every station to
             // x*0 = 0 (the "vertical line" cross-section bug).
-            if (tok.size() < 3)
+            if (tok.size() < 2) {
+                ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
                 continue;
+            }
 
             const std::string& name = tok[1];
 
@@ -990,8 +1137,33 @@ void handle_transects(SimulationContext& ctx, const std::vector<std::string>& li
 
             ctx.transects.stations.emplace_back();
             ctx.transects.elevations.emplace_back();
+
+            // Legacy registers the transect's name in its counting pass, so it is defined above
+            // whatever follows, and the [XSECTIONS] rows naming it find it. transect_readParams
+            // then needs 10 items (ERROR 203) and reads items 2-9, and 8-10 in the 11-item
+            // layout, with getDouble (a word is ERROR 211, benchmarks #10). v6 read a row of
+            // 3 to 9 items with defaults and skipped a shorter one without a word.
+            if (tok.size() < 10) {
+                ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+                continue;
+            }
+            if (!numbers_ok(ctx.errors, tok, {2, 3, 4, 5, 6, 7, 8, 9, 10}))
+                continue;
         } else if (keyword == "GR") {
             // GR  elev  station  elev  station ... (pairs)
+            //
+            // Legacy transect_readParams refuses a value without its pair (ERROR 203), then
+            // reads each value with getDouble (a word is ERROR 211, benchmarks #10). v6 dropped
+            // the unpaired value and read a word as 0.
+            if ((tok.size() - 1) % 2 != 0) {
+                ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+                continue;
+            }
+            bool all_numbers = true;
+            for (std::size_t i = 1; i < tok.size() && all_numbers; ++i)
+                all_numbers = numbers_ok(ctx.errors, tok, {i});
+            if (!all_numbers)
+                continue;
             if (ctx.transects.names.empty())
                 continue; // No active transect
 

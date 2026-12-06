@@ -78,8 +78,7 @@ const std::map<std::string, Lines> kSections = {
     {"Options", {"OPTIONS"}}};
 
 /** Handler files whose phase of benchmarks #10 has not come yet. */
-const std::set<std::string> kPending = {"Links",   "Catchment", "Hydrology",
-                                        "Inflows", "Infra",     "Quality"};
+const std::set<std::string> kPending = {"Catchment", "Hydrology", "Inflows", "Infra", "Quality"};
 
 /** The input handler file that reads @p section, or "" when kSections does not list it. */
 std::string handlerOf(const std::string& section) {
@@ -405,7 +404,7 @@ void writeCurvesDeck(const std::string& inp, const std::string& rows) {
 }
 
 /** extras.inp with its row @p row (exactly as written there) replaced by @p with, to @p inp. */
-void writeNodeDeck(const std::string& inp, const std::string& row, const std::string& with) {
+void writeExtrasDeck(const std::string& inp, const std::string& row, const std::string& with) {
     std::string text = slurp("number_fields/extras.inp");
     const auto at = text.find(row + "\n");
     if (at != std::string::npos)
@@ -467,13 +466,45 @@ TEST(NumberFields, NodeRowErrorsMatchLegacy) {
          "SU1   abc   8   0   xyz   100   0   50"}};
     const std::string inp = "number_fields/_node_case.inp";
     for (const auto& [row, with] : cases) {
-        writeNodeDeck(inp, row, with);
+        writeExtrasDeck(inp, row, with);
         ASSERT_NE(slurp(inp).find(with), std::string::npos) << "run from tests/unit/engine/data";
         legacyFirst(inp, "number_fields/_node_case.legacy");
         ASSERT_TRUE(fs::exists("number_fields/_node_case.legacy.rpt")) << with;
         v6First(inp, "number_fields/_node_case.v6");
         EXPECT_EQ(allErrors("number_fields/_node_case.v6.rpt"),
                   allErrors("number_fields/_node_case.legacy.rpt"))
+            << with;
+    }
+}
+
+// A link or transect row legacy refuses for too few items still defines its link or transect, as
+// legacy's counting pass registers every name, so the [XSECTIONS] rows naming it read as before.
+// v6 skipped a short link row without a word (its [XSECTIONS] row then failed instead) and read a
+// short weir, X1, NC or GR row with defaults. The NC and GR cases keep an earlier full row, so TR1
+// stays valid: legacy's transect_validate would otherwise add an error that v6 places at the X1
+// row (227) or lacks (223). A word in a geometry field is ERROR 211, but legacy does not read a
+// CUSTOM shape's Geom3 and Geom4, and reads Barrels and the culvert code with atoi ("2abc" is 2, a
+// word in the culvert code is 0). Every error of the report is compared.
+TEST(NumberFields, LinkRowErrorsMatchLegacy) {
+    const std::pair<const char*, const char*> cases[] = {
+        {"C2   J2   J1   400   0.013   0   0", "C2   J2   J1   400"},
+        {"W1   SU1   J1   ROADWAY   1   3.33   NO   0   0   NO   10   PAVED   WC1",
+         "W1   SU1   J1   ROADWAY   1"},
+        {"NC   0.03   0.03   0.015", "NC   0.03   0.03   0.015\nNC   0.03   0.03"},
+        {"X1   TR1   4   0   30   0   0   0   1   1   0", "X1   TR1   4   0   30"},
+        {"GR   10   0   5   10   5   20   10   30", "GR   10   0   5   10\nGR   5   20   10"},
+        {"C1   CIRCULAR   1   0   0   0   1   0", "C1   CIRCULAR   1   0   abc   0   1   0"},
+        {"C2   CUSTOM     2   SC1   0   0   1", "C2   CUSTOM     2   SC1   abc   xyz   1"},
+        {"C1   CIRCULAR   1   0   0   0   1   0", "C1   CIRCULAR   1   0   0   0   2abc   abc"}};
+    const std::string inp = "number_fields/_link_case.inp";
+    for (const auto& [row, with] : cases) {
+        writeExtrasDeck(inp, row, with);
+        ASSERT_NE(slurp(inp).find(with), std::string::npos) << "run from tests/unit/engine/data";
+        legacyFirst(inp, "number_fields/_link_case.legacy");
+        ASSERT_TRUE(fs::exists("number_fields/_link_case.legacy.rpt")) << with;
+        v6First(inp, "number_fields/_link_case.v6");
+        EXPECT_EQ(allErrors("number_fields/_link_case.v6.rpt"),
+                  allErrors("number_fields/_link_case.legacy.rpt"))
             << with;
     }
 }

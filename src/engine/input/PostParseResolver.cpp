@@ -4135,8 +4135,14 @@ void resolve_cross_references(SimulationContext& ctx) {
             int si = -1;
             if (const auto hit = street_by_name.find(sname); hit != street_by_name.end())
                 si = hit->second;
-            if (si < 0)
+            if (si < 0) {
+                // Legacy link_readXsectParams refuses a street that is not in [STREETS] with
+                // ERROR 209 naming it; v6 left the link without a cross-section, silently
+                // (benchmarks #10).
+                ctx.push_row_error(format_error(ERR_NAME, sname), "XSECTIONS",
+                                   ctx.link_names.name_of(j));
                 continue;
+            }
             auto su = static_cast<std::size_t>(si);
 
             if (const auto memo = street_memo.find(si); memo != street_memo.end()) {
