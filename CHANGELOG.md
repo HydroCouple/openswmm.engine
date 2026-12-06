@@ -23,6 +23,11 @@ retroactive.
 
 ## [Unreleased]
 
+- **A junction StorageArea under KINWAVE or STEADY routing is ERROR 205 when the deck is opened, as in SWMM 5.**
+  OpenSWMM 6.0 refused it only when the run started, with no error code in the report, so a deck that could not run
+  still opened. FV routing accepts the area, as DYNWAVE does, but not with a SurDepth on that junction; that is
+  ERROR 205 at open too, where it was refused at start. `JunctionStorage.NonConservativeRoutingModesRefusePositiveArea`,
+  `JunctionStorage.FiniteVolumeUsesPhysicalChambersAndRefusesPressureAllowance`.
 - **An outfall with a route-to subcatchment has no flap gate, in OpenSWMM 6.0 as in SWMM 5.** SWMM 5 (5.2.4 and
   5.3.0) reads an outfall's gate only when it ends the row, so a gate followed by a route-to subcatchment is never
   read; OpenSWMM 6.0 read both and ran a flap gate SWMM 5 does not. Apart from the round-trip test's own deck, no

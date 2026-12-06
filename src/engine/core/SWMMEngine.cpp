@@ -11208,6 +11208,22 @@ void SWMMEngine::validate_project() noexcept {
     report_held(SimulationContext::ValidationStage::LINKS);
     report_held(SimulationContext::ValidationStage::NODES);
 
+    // Legacy node_validate (node.c) ends with ERROR 205 for a junction StorageArea under any
+    // routing but DYNWAVE. v6's finite-volume solver models one too, so FV is accepted, but
+    // without an above-rim pressure allowance (SurDepth). v6 refused both only at start, with
+    // no error code in the report (owner 2026-12-06).
+    for (int i = 0; i < ctx_.n_nodes(); ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        if (ui >= ctx_.nodes.storage_area.size() || !(ctx_.nodes.storage_area[ui] > 0.0))
+            continue;
+        if (opt.routing_model != RoutingModel::DYNWAVE && opt.routing_model != RoutingModel::FV)
+            ctx_.errors.push_back(
+                format_error(ERR_KEYWORD, "Junction StorageArea requires DYNWAVE or FV"));
+        else if (opt.routing_model == RoutingModel::FV && ctx_.nodes.sur_depth[ui] > 0.0)
+            ctx_.errors.push_back(
+                format_error(ERR_KEYWORD, "Junction StorageArea with SurDepth requires DYNWAVE"));
+    }
+
     // WARNING 06: dry-weather step increased to the wet-weather step (legacy
     // project.c). Empty object id, matching legacy.
     if (opt.dry_step < opt.wet_step) {
