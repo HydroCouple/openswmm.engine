@@ -298,12 +298,14 @@ cdef class Solver:
         :param owns: ``False`` (default) borrows the engine. The solver reads
             and edits the host's model, but the host keeps its lifecycle and
             its callbacks: ``create``, ``set_lenient_open``, the ``open``
-            calls, ``initialize``, ``start``, ``advance_to``, ``step``,
-            ``stride``, ``end``, ``report``, ``destroy``, the runoff interface
-            calls, the ``with`` block and every callback setter raise
-            :class:`LifecycleError`. :meth:`close` only lets go of the engine.
-            ``True`` takes ownership: the solver runs and destroys it like an
-            engine it created.
+            calls, ``initialize``, ``start``, ``advance_to`` (also through
+            ``coupling``), ``step``, ``stride``, ``end``, ``report``,
+            ``destroy``, ``split.evaluate``, ``checkpoints.start_session`` and
+            ``checkpoints.restore``, the runoff interface calls, the ``with``
+            block and every callback setter raise :class:`LifecycleError`.
+            :meth:`close` only lets go of the engine. ``True`` takes
+            ownership: the solver runs and destroys it like an engine it
+            created.
         :returns: A :class:`Solver` usable only on the calling thread; any
             other thread gets :class:`LifecycleError`.
         :raises BadHandleError: If ``address`` is null.

@@ -288,6 +288,7 @@ class SplitParticipant(EngineView):
 
     def evaluate(self, int phase, SplitFrame request not None):
         """Evaluate/advance the surface for a native request; return a newly owned reply."""
+        self._owner._refuse_borrowed("split.evaluate()")
         cdef SWMM_Engine h = <SWMM_Engine><size_t>self._address()
         cdef SWMM_SplitFrame result = NULL
         cdef int rc

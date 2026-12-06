@@ -18,7 +18,7 @@ import unittest
 
 try:
     import openswmm.engine._solver as _extension
-    from openswmm.engine import EngineState, Solver
+    from openswmm.engine import EngineState, Solver, SplitFrame
     from openswmm.engine._exceptions import BadHandleError, LifecycleError, StaleObjectError
 except ImportError as _exc:  # pragma: no cover - environment dependent
     raise unittest.SkipTest(f"requires compiled engine: {_exc}")
@@ -139,6 +139,12 @@ class TestBorrowedSolver(unittest.TestCase):
             "report": solver.report,
             "destroy": solver.destroy,
             "run": solver.run,
+            # G-0011: every other call that moves the host's simulated time.
+            "coupling.advance_to": lambda: solver.coupling.advance_to(60.0),
+            "split.evaluate": lambda: solver.split.evaluate(0, SplitFrame()),
+            "checkpoints.start_session": solver.checkpoints.start_session,
+            "checkpoints.restore": lambda: solver.checkpoints.restore(
+                os.path.join(folder, "checkpoint.bin")),
             "__enter__": solver.__enter__,
             "open_runoff_interface_write": lambda: solver.open_runoff_interface_write(iface),
             "open_runoff_interface_read": lambda: solver.open_runoff_interface_read(iface),
@@ -147,9 +153,10 @@ class TestBorrowedSolver(unittest.TestCase):
             "close_runoff_interface": solver.close_runoff_interface,
         }
         for name, call in refused.items():
-            with self.subTest(name), self.assertRaises(LifecycleError) as caught:
-                call()
-            self.assertIn("borrowed", str(caught.exception))
+            with self.subTest(name):
+                with self.assertRaises(LifecycleError) as caught:
+                    call()
+                self.assertIn("borrowed", str(caught.exception))
         self.assertEqual(host.state(), EngineState.OPENED)
         self.assertFalse(os.path.exists(iface))
         self.assertEqual(len(solver.nodes), host.node_count())
