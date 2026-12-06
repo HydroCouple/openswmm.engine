@@ -23,6 +23,13 @@ retroactive.
 
 ## [Unreleased]
 
+- **openswmm-legacy 5.3.0 reports an `[OPTIONS]` error in a deck whose `[CONTROLS]` defines an EXPRESSION, instead
+  of crashing.** The first input pass counts control expressions, which are created only once it succeeds. An
+  `[OPTIONS]` error ends that pass, and closing the project then walked the counted expressions through an array
+  that was never created: `openswmm-legacy` and API callers that close after a failed open got a segmentation fault
+  and an empty report. The legacy worker the GUI runs does not close after a failed open and was not affected. The
+  code is EPA SWMM 5.2.4's, which is not changed. `SolverInputErrors.OptionsErrorWithControlExpressionIsReported`;
+  the number-field sweep now covers `[OPTIONS]` (`NumberFields.OptionsMatchLegacy`).
 - **A number written with a leading `+` reads its value on every platform.** Linux and Windows builds read `+5` as
   0 in most numeric fields, where macOS builds and SWMM 5 read 5; all now read 5. Where the engine checks that a
   token is a whole number, a hexadecimal number such as `0x10` is now refused on macOS as it already was on Linux and

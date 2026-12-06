@@ -23,12 +23,11 @@
  *          The sweep takes valid decks, puts `abc` in place of each token after a row's name, and
  *          reads each such deck with legacy 5.3.0 and with v6 in this process. The first error each
  *          writes in its report must agree in code, message and line. The decks are the
- *          keyword_prefix decks and data/number_fields/extras.inp. Rows of [TITLE], [CONTROLS] and
- *          [OPTIONS] are not swept: v6 already agrees on [OPTIONS], and an [OPTIONS] error crashes
- *          legacy 5.3.0 in a deck whose [CONTROLS] has an EXPRESSION. There is one TEST per input
- *          handler file; a file whose phase has not come yet is skipped, with its count. The mutant
- *          and its reports are written to data/number_fields/ with the `_` prefix that .gitignore
- *          excludes, and a mismatch keeps them as _mismatch_<handler>_<deck>_L<line>_T<token>.*.
+ *          keyword_prefix decks and data/number_fields/extras.inp; rows of [TITLE] and [CONTROLS]
+ *          are not swept. There is one TEST per input handler file; a file whose phase has not come
+ *          yet is skipped, with its count. The mutant and its reports are written to
+ *          data/number_fields/ with the `_` prefix that .gitignore excludes, and a mismatch keeps
+ *          them as _mismatch_<handler>_<deck>_L<line>_T<token>.*.
  */
 
 #include <gtest/gtest.h>
@@ -58,7 +57,7 @@ const char* const kDecks[] = {"keyword_prefix/network.inp",   "keyword_prefix/no
                               "keyword_prefix/hydrology.inp", "keyword_prefix/inflows.inp",
                               "keyword_prefix/inlets.inp",    "number_fields/extras.inp"};
 
-const std::set<std::string> kNotSwept = {"TITLE", "CONTROLS", "OPTIONS"};
+const std::set<std::string> kNotSwept = {"TITLE", "CONTROLS"};
 
 /** The sections each input handler file reads. */
 const std::map<std::string, Lines> kSections = {
@@ -74,7 +73,8 @@ const std::map<std::string, Lines> kSections = {
     {"Quality",
      {"POLLUTANTS", "LANDUSES", "COVERAGES", "BUILDUP", "WASHOFF", "TREATMENT", "LOADINGS"}},
     {"Tables", {"TIMESERIES", "CURVES"}},
-    {"Controls", {"REPORT"}}};
+    {"Controls", {"REPORT"}},
+    {"Options", {"OPTIONS"}}};
 
 /** Handler files whose phase of benchmarks #10 has not come yet. */
 const std::set<std::string> kPending = {"Nodes",   "Links", "Catchment", "Hydrology",
@@ -256,6 +256,9 @@ TEST(NumberFields, TablesMatchLegacy) {
 }
 TEST(NumberFields, ReportMatchesLegacy) {
     expectLegacyErrors("Controls");
+}
+TEST(NumberFields, OptionsMatchLegacy) {
+    expectLegacyErrors("Options");
 }
 
 TEST(NumberFields, PlusSignReadsItsValueOnEveryPlatform) {

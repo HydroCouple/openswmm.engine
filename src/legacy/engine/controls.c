@@ -797,10 +797,13 @@ int controls_create(int n) {
 void controls_delete(void) {
     int i;
 
-    for (i = 0; i < ExpressionCount; i++) {
-        mathexpr_delete(Expression[i].expression);
-        Expression[i].expression = NULL;
-    }
+    // --- an error in the counting pass (e.g. in [OPTIONS]) leaves the
+    //     expressions counted but never created
+    if (Expression)
+        for (i = 0; i < ExpressionCount; i++) {
+            mathexpr_delete(Expression[i].expression);
+            Expression[i].expression = NULL;
+        }
     FREE(Expression);
     FREE(NamedVariable);
 

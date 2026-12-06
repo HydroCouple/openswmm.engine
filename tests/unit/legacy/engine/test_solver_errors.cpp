@@ -336,3 +336,33 @@ TEST(SolverRdiiInputErrors, UnitHydrographWithZeroKRuns) {
                        "../../../engine/data/_sentinel_rdii_k_zero_legacy.out"),
               0);
 }
+
+// ============================================================
+// An [OPTIONS] error in a deck whose [CONTROLS] has an EXPRESSION
+// ============================================================
+
+// The first input pass counts control expressions, and they are created only after it succeeds.
+// An [OPTIONS] error ends that pass, and swmm_close then walked the counted expressions through
+// an array that was never created (SIGSEGV in controls_delete), with nothing in the report.
+TEST(SolverInputErrors, OptionsErrorWithControlExpressionIsReported) {
+    const char* inp = "./_options_error_expression.inp";
+    const char* rpt = "./_options_error_expression.rpt";
+    {
+        std::ofstream f(inp);
+        f << "[OPTIONS]\nFLOW_UNITS  abc\n\n"
+          << "[JUNCTIONS]\nJ1  100  10\n\n"
+          << "[OUTFALLS]\nO1  90  FREE\n\n"
+          << "[CONDUITS]\nC1  J1  O1  100  0.013  0  0\n\n"
+          << "[XSECTIONS]\nC1  CIRCULAR  1  0  0  0\n\n"
+          << "[CONTROLS]\nVARIABLE V1 = NODE J1 DEPTH\nEXPRESSION E1 = V1 * 2\n"
+          << "RULE R1\nIF NODE J1 DEPTH > 1\nTHEN CONDUIT C1 STATUS = CLOSED\n";
+    }
+    EXPECT_NE(swmm_open(inp, rpt, "./_options_error_expression.out"), 0);
+    swmm_close();
+
+    std::ifstream in(rpt);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    EXPECT_NE(ss.str().find("ERROR 205: invalid keyword abc at line 2"), std::string::npos)
+        << ss.str();
+}
