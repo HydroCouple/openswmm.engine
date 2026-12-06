@@ -325,12 +325,14 @@ static_assert(std::size(kCurveTypeWords) == std::size(kCurveTypes));
 /**
  * @brief Append curve coordinate pairs to kind-scoped named tables.
  *
- * Creates/reuses non-TIMESERIES tables independently of a same-named series. New first-row type
- * token uses exact folded lookup; unknown type appends ERR_KEYWORD but still creates a table using
- * current_type (initially RATING, potentially retained from a previous curve). Recognized optional
- * type tokens are consumed on continuation rows without retyping existing table. Raw x/y values
- * remain curve-specific project units; ignores incomplete final pair and performs no ordering/range
- * validation.
+ * Creates/reuses non-TIMESERIES tables independently of a same-named series, row by row as legacy
+ * table_readCurve. A row of fewer than two tokens is ERR_ITEMS. A curve's first row names its type
+ * in tok[1] (legacy findmatch); an unknown type appends ERR_KEYWORD, ends the row and still creates
+ * a table using current_type (initially RATING, potentially retained from a previous curve). The
+ * rest of that row and every later row are x y pairs (an XPOLYGON row is one vertex, X Y or X Y
+ * Bulge): a pair cut short by the row's end is ERR_ITEMS, and a token that is not a whole number (a
+ * type repeated on a later row among them) is ERR_NUMBER; either ends the row, keeping its earlier
+ * pairs. Raw x/y values remain curve-specific project units; performs no ordering/range validation.
  *
  * @param[in,out] ctx Context receiving authored hydrology configuration/deferred references/errors;
  *     caller serializes parsing with coherent current stores.
@@ -348,8 +350,18 @@ void handle_curves(SimulationContext& ctx, const std::vector<std::string>& lines
         if (tok.empty())
             continue;
 
+        // Legacy table_readCurve: a row with nothing after the curve name is
+        // ERROR 203 (too few items); v6 registered the curve and said nothing (#233).
+        // Legacy checks this before anything else, so a curve's first row, the one
+        // that names its type, is its first row of two or more tokens.
+        if (tok.size() < 2) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, "", "in [CURVES] row " + tok[0]));
+            continue;
+        }
+
         const std::string& maybe_name = tok[0];
         bool is_new_table = false;
+        bool bad_type = false;
         // As in [TIMESERIES]: curve rows repeat the curve name, so skip the
         // lookup when this row names the table we are already on. Only the
         // lookup is skipped — the data-column handling below still runs, and
@@ -363,14 +375,14 @@ void handle_curves(SimulationContext& ctx, const std::vector<std::string>& lines
             if (current_idx < 0) {
                 // Type appears in tok[1] on a new curve's first row. Legacy
                 // table_readCurve (table.c) rejects an unknown type keyword with
-                // ERR_KEYWORD; v6 formerly kept the default RATING and mis-parsed
-                // the token as data (e.g. a "GENERAL" curve was silently run).
-                if (tok.size() > 1) {
-                    if (const int k = legacy_findmatch(tok[1], kCurveTypeWords); k >= 0) {
-                        current_type = kCurveTypes[k];
-                    } else {
-                        ctx.errors.push_back(format_error(ERR_KEYWORD, tok[1]));
-                    }
+                // ERR_KEYWORD and reads no more of the row; v6 formerly kept the
+                // default RATING and mis-parsed the token as data (e.g. a "GENERAL"
+                // curve was silently run).
+                if (const int k = legacy_findmatch(tok[1], kCurveTypeWords); k >= 0) {
+                    current_type = kCurveTypes[k];
+                } else {
+                    ctx.errors.push_back(format_error(ERR_KEYWORD, tok[1]));
+                    bad_type = true;
                 }
                 current_idx = ctx.tables.add(current_name, current_type);
                 is_new_table = true;
@@ -382,19 +394,13 @@ void handle_curves(SimulationContext& ctx, const std::vector<std::string>& lines
         Table& tbl = ctx.tables[current_idx];
         if (is_new_table && !pl.comment.empty())
             tbl.comment = pl.comment;
-
-        // Legacy table_readCurve: a row with nothing after the curve name is
-        // ERROR 203 (too few items); v6 registered the curve and said nothing (#233).
-        if (tok.size() < 2) {
-            ctx.errors.push_back(format_error(ERR_ITEMS, "", "in [CURVES] row " + tok[0]));
+        if (bad_type)
             continue;
-        }
 
-        // Data columns: potentially tok[1]/tok[2] (if type present) or tok[1]/tok[2]
-        // After the type token, remaining tokens are x-y pairs
-        std::size_t data_start = 1;
-        if (tok.size() >= 2 && legacy_findmatch(tok[1], kCurveTypeWords) >= 0)
-            data_start = 2; // type token consumed
+        // After the type on a curve's first row, legacy reads every later token as a number,
+        // so a type repeated on a later row is ERROR 211 there, where v6 skipped it; a word
+        // was read as 0 (benchmarks #10).
+        const std::size_t data_start = is_new_table ? 2 : 1;
 
         if (tbl.type == TableType::CURVE_XPOLYGON) {
             // One vertex per row, X Y or X Y Bulge, as the manual states. Any
@@ -404,6 +410,8 @@ void handle_curves(SimulationContext& ctx, const std::vector<std::string>& lines
             // a row of the wrong width was reported without its row.
             const std::size_t n_tok = tok.size() - data_start;
             if (n_tok == 2 || n_tok == 3) {
+                if (!numbers_ok(ctx.errors, tok, {data_start, data_start + 1, data_start + 2}))
+                    continue;
                 tbl.x.push_back(to_double(tok[data_start]));
                 tbl.y.push_back(to_double(tok[data_start + 1]));
                 tbl.bulge.push_back(n_tok == 3 ? to_double(tok[data_start + 2]) : 0.0);
@@ -415,8 +423,14 @@ void handle_curves(SimulationContext& ctx, const std::vector<std::string>& lines
                         std::to_string(n_tok) + " values; a vertex is X Y or X Y Bulge)"));
             }
         } else {
-            // Pairs: x y [x y ...]
-            for (std::size_t i = data_start; i + 1 < tok.size(); i += 2) {
+            // Pairs: x y [x y ...]; a pair cut short by the row's end is ERROR 203.
+            for (std::size_t i = data_start; i < tok.size(); i += 2) {
+                if (i + 1 >= tok.size()) {
+                    ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+                    break;
+                }
+                if (!numbers_ok(ctx.errors, tok, {i, i + 1}))
+                    break;
                 tbl.x.push_back(to_double(tok[i]));
                 tbl.y.push_back(to_double(tok[i + 1]));
             }

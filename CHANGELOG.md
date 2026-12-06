@@ -23,6 +23,13 @@ retroactive.
 
 ## [Unreleased]
 
+- **A word or a cut-short pair in a `[CURVES]` row is an error, and a curve's type is read from its first row only,
+  in OpenSWMM 6.0 as in SWMM 5.** OpenSWMM 6.0 read a word in an x or y value as 0, dropped a pair cut short by the
+  end of the row, and skipped a type keyword repeated on a later row. Like SWMM 5, it now reports the word and the
+  repeated type as ERROR 211 naming the token, and the cut-short pair as ERROR 203. A row holding only the curve's
+  name is still ERROR 203, and the curve's type is then read from its next row, as SWMM 5 reads it. No deck in the engine tests, the benchmarks corpus or the GUI's tests and
+  examples has a `[CURVES]` row SWMM 5 refuses that OpenSWMM 6.0 read before. `NumberFields.TablesMatchLegacy`,
+  `NumberFields.CurvesErrorsMatchLegacy`. (openswmm.engine.benchmarks#10)
 - **A `[TIMESERIES]` row may hold several entries, and a word in one is an error, in OpenSWMM 6.0 as in SWMM 5.**
   SWMM 5 reads any number of `[date] time value` entries from one row; OpenSWMM 6.0 read the first, dropped the
   rest without a word, and read a word in a time or a value as 0. It now reads every entry, stops at a time or a

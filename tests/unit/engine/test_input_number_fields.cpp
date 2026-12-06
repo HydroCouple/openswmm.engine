@@ -79,7 +79,7 @@ const std::map<std::string, Lines> kSections = {
 
 /** Handler files whose phase of benchmarks #10 has not come yet. */
 const std::set<std::string> kPending = {"Nodes",   "Links", "Catchment", "Hydrology",
-                                        "Inflows", "Infra", "Quality",   "Tables"};
+                                        "Inflows", "Infra", "Quality"};
 
 /** The input handler file that reads @p section, or "" when kSections does not list it. */
 std::string handlerOf(const std::string& section) {
@@ -105,7 +105,9 @@ Lines readLines(const std::string& path) {
 /**
  * The report's first error as both engines word it: "ERROR nnn: <message> at line N". v6 keeps
  * its message's period before " at line" and names the section in full where legacy abbreviates
- * it, so the period and the section are dropped. Empty when the report has no error.
+ * it, so the period and the section are dropped. v6 may also say where in its message (" in
+ * [CURVES] row C1"), which legacy leaves to the line number; that is dropped too. Empty when the
+ * report has no error.
  */
 std::string firstError(const std::string& rpt) {
     const auto at = rpt.find("ERROR ");
@@ -114,6 +116,9 @@ std::string firstError(const std::string& rpt) {
     std::string line = rpt.substr(at, rpt.find('\n', at) - at);
     if (const auto of = line.find(" of ["); of != std::string::npos)
         line.erase(of);
+    if (const auto in = line.find(" in ["); in != std::string::npos)
+        if (const auto p = line.find(". at line ", in); p != std::string::npos)
+            line.erase(in, p - in);
     if (const auto p = line.find(". at line "); p != std::string::npos)
         line.erase(p, 1);
     return line;
@@ -389,5 +394,48 @@ TEST(NumberFields, TimeseriesErrorsMatchLegacy) {
         EXPECT_EQ(v6First(inp, "number_fields/_ts_case.v6"),
                   legacyFirst(inp, "number_fields/_ts_case.legacy"))
             << row;
+    }
+}
+
+namespace {
+
+/** extras.inp with a [CURVES] section of @p rows appended, written to @p inp. */
+void writeCurvesDeck(const std::string& inp, const std::string& rows) {
+    std::ofstream(inp) << slurp("number_fields/extras.inp") << "\n[CURVES]\n" << rows;
+}
+
+/** Every error of the report at @p rpt, each as firstError words it. */
+Lines allErrors(const std::string& rpt) {
+    Lines out;
+    const std::string text = slurp(rpt);
+    for (auto at = text.find("ERROR "); at != std::string::npos; at = text.find("ERROR ", at + 1))
+        out.push_back(firstError(text.substr(at)));
+    return out;
+}
+
+} // namespace
+
+// Legacy table_readCurve reads a curve's type from its first row only and every later token as
+// an x y pair, so a type repeated on a later row is ERROR 211 and a pair cut short ERROR 203. A
+// row of the name alone is ERROR 203 before the curve's first row is read, and a curve goes on
+// across [CURVES] sections. Every error of the report is compared, not only the first.
+TEST(NumberFields, CurvesErrorsMatchLegacy) {
+    const char* const cases[] = {"C1  STORAGE  0  10\nC1  STORAGE  5  20\n",
+                                 "C1  STORAGE  0  10  5\n",
+                                 "C1  STORAGE  0  10\nC1  5\n",
+                                 "C1  STORAGE\nC1  0  10\n",
+                                 "C1  STORAGE  0  10\n\n[CURVES]\nC1  5  20\n",
+                                 "C1  GENERAL  0  10\nC1  5  20\n",
+                                 "C1\nC1  STORAGE  0  10\n"};
+    const std::string inp = "number_fields/_curve_case.inp";
+    for (const char* rows : cases) {
+        writeCurvesDeck(inp, rows);
+        ASSERT_TRUE(fs::exists(inp)) << "run from tests/unit/engine/data";
+        legacyFirst(inp, "number_fields/_curve_case.legacy");
+        ASSERT_TRUE(fs::exists("number_fields/_curve_case.legacy.rpt")) << rows;
+        v6First(inp, "number_fields/_curve_case.v6");
+        EXPECT_EQ(allErrors("number_fields/_curve_case.v6.rpt"),
+                  allErrors("number_fields/_curve_case.legacy.rpt"))
+            << rows;
     }
 }
