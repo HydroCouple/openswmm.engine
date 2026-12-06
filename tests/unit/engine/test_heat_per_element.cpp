@@ -585,7 +585,7 @@ TEST(HeatPerElementTest, PerLinkClimateDoesNotReachSnowmelt) {
     // anything.
     const std::string snow = "[SUBCATCHMENTS]\nS1 G1 J0 3.0 50 400 0.5 0 SP1\n\n"
                              "[SUBAREAS]\nS1 0.01 0.1 0.05 0.05 25 OUTLET\n\n"
-                             "[INFILTRATION]\nS1 3.0 0.5 4\n\n"
+                             "[INFILTRATION]\nS1 3.0 0.5 4 0\n\n"
                              "[RAINGAGES]\nG1 INTENSITY 0:05 1.0 TIMESERIES rain_ts\n\n"
                              "[SNOWPACKS]\n"
                              "SP1 PLOWABLE   0.001 0.001 32.0 1.0 2.0 0.0 0.0\n"

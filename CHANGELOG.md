@@ -23,6 +23,34 @@ retroactive.
 
 ## [Unreleased]
 
+- **A word, a negative value or a missing item in a `[SUBCATCHMENTS]`, `[SUBAREAS]`, `[INFILTRATION]` or
+  `[RAINGAGES]` row is an error, in OpenSWMM 6.0 as in SWMM 5.** OpenSWMM 6.0 read a word in a number field as 0 and
+  ran. It read a subcatchment row without CurbLen, an `[INFILTRATION]` row with fewer parameters than its method (a
+  three-parameter Horton row included) and other short rows with defaults; ran a negative area, width or roughness, a
+  scale factor of 0 and a PctRouted above 100; read an unknown `[SUBAREAS]` RouteTo as OUTLET; and ran a gage whose
+  series is not in `[TIMESERIES]` without rain. Like SWMM 5, it now reports ERROR 203, ERROR 211 naming the token
+  (209 for a `[SUBAREAS]` number; 213 for a gage interval SWMM 5 cannot read or that is not positive, and for a
+  series gage's snow catch factor), ERROR 205 for the RouteTo and ERROR 209 naming the missing series, checking each
+  row in SWMM 5's order: when a row's gage, outlet, snow pack or series is not defined anywhere and a number after
+  it is bad too, the error names the undefined object, as SWMM 5's does. An `[INFILTRATION]` row's method is read as
+  SWMM 5 reads it, from the row's last token, so `MOD_HORTON` and `MOD_GREEN_AMPT` there are parameters, not methods.
+  A `[SUBAREAS]` or `[INFILTRATION]` row above its subcatchment's row, which OpenSWMM 6.0 dropped without a word, is
+  read, and one naming no subcatchment is ERROR 209 at its row. A gage saved as `TIMESERIES *` because it had no
+  rain source reopens with ERROR 209, as in SWMM 5; an editor's lenient open still loads it. The compact
+  `FILE "path:column"` gage forms are kept. Three benchmarks corpus decks are now refused at the row SWMM 5 refuses:
+  3060-nodes and 319-h-h-elements (a gage whose series is not in `[TIMESERIES]`) and 1190-nodes (a `[SUBAREAS]` row
+  naming no subcatchment). A number followed by other bytes in the same token, such as a non-breaking space (0xA0),
+  is refused on every platform; SWMM 5 reads it where `char` is signed (Windows, macOS, x86 Linux) and refuses it on
+  ARM Linux, so mainrivers-sw5-feb09ofupdate, whose `[RAINGAGES]` numbers carry such a byte, is refused at its first
+  gage row. The engine's five `examples/hydrocouple/split-*` decks and the test decks with
+  three-parameter Horton rows now carry DryTime 0, the value OpenSWMM 6.0 read in its place.
+  `NumberFields.CatchmentMatchesLegacy`, `NumberFields.CatchmentRowErrorsMatchLegacy`,
+  `NumberFields.CatchmentRangesMatchLegacy`, `NumberFields.SubareasAboveSubcatchmentsAreRead`.
+  (openswmm.engine.benchmarks#10)
+- **A subcatchment whose LID units cover more than its area (ERROR 187), or capture more than all of its impervious
+  or pervious runoff (ERROR 188), is refused when the deck is opened, as in SWMM 5.** OpenSWMM 6.0 ran it. No deck
+  in the benchmarks corpus or the GUI's tests and examples has one; one engine test fixture did and is corrected.
+  `NumberFields.CatchmentMatchesLegacy` (a subcatchment area of 0 under LID units). (openswmm.engine.benchmarks#10)
 - **A word in a number field of a link section (`[CONDUITS]`, `[PUMPS]`, `[ORIFICES]`, `[WEIRS]`, `[OUTLETS]`,
   `[XSECTIONS]`, `[LOSSES]`, `[TRANSECTS]`) is an error, and so is a link row with too few items, in OpenSWMM 6.0 as in
   SWMM 5.** OpenSWMM 6.0 read such a word as 0 and ran; it skipped a short conduit or pump row without a word, and read

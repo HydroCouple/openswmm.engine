@@ -40,7 +40,9 @@
  *            and is deliberately NOT used for defect 5; `inlet_usage.inp` is.
  *          - Defect 9 needs a gage with neither a resolved series index nor a
  *            file path. Any fixture whose gages all resolve leaves the branch
- *            unexecuted. `gage_nosource.inp` names an undefined series.
+ *            unexecuted. `gage_nosource.inp` names an undefined series, which
+ *            a strict open refuses (ERROR 209, as legacy), so it too is opened
+ *            leniently.
  *          - Defects 6, 7 and 8 need the referenced gage / pump curve /
  *            snowpack to be MISSING. Against a model where they all resolve,
  *            the old index-only writer produced exactly the right names and
@@ -61,6 +63,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -604,7 +607,7 @@ TEST(InpWriterRoundTrip, SubcatchmentKeepsItsSnowpack) {
 // ===========================================================================
 
 TEST(InpWriterRoundTrip, AGageWithNoResolvableSourceStillWritesItsRow) {
-    const auto g = gen1("gage_nosource.inp");
+    const auto g = writeOnceLenient("gage_nosource.inp", "_gage_nosource_rt1.inp");
     ASSERT_FALSE(g.text.empty());
 
     ASSERT_EQ(section(g.text, "RAINGAGES").size(), 2u)
@@ -618,10 +621,29 @@ TEST(InpWriterRoundTrip, AGageWithNoResolvableSourceStillWritesItsRow) {
     EXPECT_EQ(row(g.text, "SUBCATCHMENTS", "S2").at(1), "RG2");
 }
 
-TEST(InpWriterRoundTrip, AGageWithNoResolvableSourceStillReopens) {
-    gen1("gage_nosource.inp");
-    Reopened m("_gage_nosource_rt1.inp");
-    EXPECT_NE(m.e, nullptr);
+// The written row refuses as legacy refuses the authored one: readGageSeriesFormat gives
+// ERROR 209 for a series not in [TIMESERIES] (benchmarks #10). The editor's lenient open still
+// loads the gage with its series name, so the user can supply the series.
+TEST(InpWriterRoundTrip, AGageWithNoResolvableSourceReopensWithLegacysError) {
+    writeOnceLenient("gage_nosource.inp", "_gage_nosource_rt1.inp");
+    const std::string written = data("_gage_nosource_rt1.inp");
+
+    SWMMEngine strict;
+    EXPECT_NE(strict.open(written.c_str(), data("_gage_nosource_rt1_strict.rpt").c_str(), nullptr),
+              SWMM_OK);
+    const auto& errors = strict.context().errors;
+    EXPECT_TRUE(std::any_of(errors.begin(), errors.end(), [](const std::string& e) {
+        return e.find("ERROR 209") != std::string::npos && e.find("TSX") != std::string::npos;
+    })) << "no ERROR 209 naming TSX";
+
+    SWMMEngine lenient;
+    lenient.set_lenient_open(true);
+    ASSERT_EQ(
+        lenient.open(written.c_str(), data("_gage_nosource_rt1_lenient.rpt").c_str(), nullptr),
+        SWMM_OK);
+    const int rg2 = lenient.context().gage_names.find("RG2");
+    ASSERT_GE(rg2, 0);
+    EXPECT_EQ(lenient.context().gages.ts_name[static_cast<std::size_t>(rg2)], "TSX");
 }
 
 // ===========================================================================

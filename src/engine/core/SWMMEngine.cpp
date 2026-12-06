@@ -11102,6 +11102,38 @@ void SWMMEngine::validate_project() noexcept {
             ctx_.errors.push_back(format_error(ERR_CLIMATE_FILE_OPEN, path));
     }
 
+    // ERROR 187 / 188: legacy lid_validate (validateLidGroup, lid.c:1181-1187) refuses a
+    // subcatchment whose LID units cover more than its area, or capture more than all of its
+    // impervious or pervious runoff; v6 ran them (benchmarks #10). Sums as legacy forms them:
+    // units in ft2, each subcatchment's rows last to first (addLidUnit prepends).
+    {
+        const auto n_sub = static_cast<std::size_t>(ctx_.n_subcatches());
+        const double ucf_len = ucf::UCF(ucf::LENGTH, opt);
+        std::vector<double> lid_ft2(n_sub, 0.0), from_imperv(n_sub, 0.0), from_perv(n_sub, 0.0);
+        std::vector<char> has_lid(n_sub, 0);
+        const auto& u = ctx_.lid_usage;
+        for (int r = u.count() - 1; r >= 0; --r) {
+            const auto ur = static_cast<std::size_t>(r);
+            const auto s = static_cast<std::size_t>(u.subcatch_index[ur]);
+            if (s >= n_sub)
+                continue;
+            has_lid[s] = 1;
+            lid_ft2[s] += u.area[ur] / (ucf_len * ucf_len) * u.number[ur];
+            from_imperv[s] += u.from_imperv[ur] / 100.0;
+            from_perv[s] += ur < u.from_perv.size() ? u.from_perv[ur] / 100.0 : 0.0;
+        }
+        const double ucf_area = ucf::UCF(ucf::LANDAREA, opt);
+        for (std::size_t s = 0; s < n_sub; ++s) {
+            if (!has_lid[s])
+                continue;
+            const std::string& name = ctx_.subcatch_names.name_of(static_cast<int>(s));
+            if (lid_ft2[s] > 1.001 * (ctx_.subcatches.area[s] / ucf_area))
+                ctx_.errors.push_back(format_error(ERR_LID_AREAS, name));
+            if (from_imperv[s] > 1.001 || from_perv[s] > 1.001)
+                ctx_.errors.push_back(format_error(ERR_LID_CAPTURE_AREA, name));
+        }
+    }
+
     // WARNING 01: wet-weather routing step reduced to a rain gage's recording
     // interval (legacy gage_validate / gage.c). Progressively clamp WetStep to
     // the smallest gage interval it exceeds, warning per gage.

@@ -65,6 +65,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <string>
 
 namespace openswmm::input {
@@ -78,6 +79,23 @@ namespace openswmm::input {
  * @param[in,out] ctx Context with coherent current SubcatchData; other stores are separate.
  * @param[in] idx Nonnegative registered index <INT_MAX; idx+1 must fit.
  */
+/**
+ * @brief Report the current row's @p msg, unless a name legacy checks before it is not yet
+ *        defined: then hold it until every section is read (SimulationContext::hold_row_error).
+ *
+ * @param[in,out] ctx Context receiving the error now or the held error.
+ * @param[in] msg The row's error.
+ * @param[in] names_defined True when every name legacy checks before @p msg is defined; asked now
+ *     and again once the names resolve.
+ */
+static void row_error_after_names(SimulationContext& ctx, std::string msg,
+                                  std::function<bool(const SimulationContext&)> names_defined) {
+    if (names_defined(ctx))
+        ctx.errors.push_back(std::move(msg));
+    else
+        ctx.hold_row_error(std::move(msg), std::move(names_defined));
+}
+
 static void ensure_subcatch_capacity(SimulationContext& ctx, int idx) {
     ctx.subcatches.grow_to(idx + 1);
 }
@@ -151,13 +169,15 @@ static void ensure_gage_capacity(SimulationContext& ctx, int idx) {
 /**
  * @brief Parse subcatchment geometry and authored outlet/gage/snow references.
  *
- * Short rows skip; duplicate IDs append ERR_DUP_NAME through add_unique and retain the earlier
- * object. New rows and partial field writes are not rolled back on later refusal/allocation.
+ * Every row registers its subcatchment first, as legacy's counting pass does; duplicate IDs append
+ * ERR_DUP_NAME through add_unique and retain the earlier object. A row with fewer than 8 items
+ * appends ERR_ITEMS, and a word or an out-of-range value in a field legacy reads as a number
+ * ERR_NUMBER (a negative Area through CurbLen, a scale factor that is not positive). New rows and
+ * partial field writes are not rolled back on later refusal/allocation.
  * Retains names for deferred resolution; immediate outlet lookup prefers node over subcatchment.
- * Converts impervious percentage to a fraction with upper cap100, slope percentage to fraction; no
- * lower cap. Optional curb/snowpack and positive rain/snow scale factors are retained (* means no
- * snowpack). Does not validate drainage topology, nonnegative geometry, gage existence or compute
- * runoff state.
+ * Converts impervious percentage to a fraction with upper cap100, slope percentage to fraction.
+ * Curb length, an optional snowpack and rain/snow scale factors are retained (* means no
+ * snowpack). Does not validate drainage topology, gage existence or compute runoff state.
  *
  * @param[in,out] ctx Model context receiving authored definitions and errors; caller supplies a
  *     coherent BUILDING/input phase and serializes edits.
@@ -172,9 +192,9 @@ void handle_subcatchments(SimulationContext& ctx, const std::vector<std::string>
     for (const auto& pl : parse_section(lines)) {
         ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
-        if (tok.size() < 7)
+        if (tok.empty())
             continue;
-        // Name  Gage  Outlet  Area  %Imperv  Width  %Slope  [CurbLen]
+        // Name  Gage  Outlet  Area  %Imperv  Width  %Slope  CurbLen
         //       [Snowpack] [RainScale] [SnowScale]
         //
         // Snowpack (tok 8) accepts "*" as a placeholder meaning "no snow pack",
@@ -188,6 +208,13 @@ void handle_subcatchments(SimulationContext& ctx, const std::vector<std::string>
             continue; // duplicate ID (ERR 207, legacy input.c parity)
 
         ensure_subcatch_capacity(ctx, idx);
+
+        // Legacy subcatch_readParams needs CurbLen too: fewer than 8 items is ERROR 203. v6
+        // skipped a 7-item row silently (benchmarks #10).
+        if (tok.size() < 8) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
 
         // Gage — resolve index, may be -1 if gage not yet parsed. Store the
         // name so PostParseResolver can re-resolve a forward reference and
@@ -207,6 +234,19 @@ void handle_subcatchments(SimulationContext& ctx, const std::vector<std::string>
                 ctx.subcatches.outlet_subcatch[idx] = sub_idx;
         }
 
+        // Legacy reads Area through CurbLen with getDouble: a word or a negative value is
+        // ERROR 211. It finds the gage and the outlet first, so the error waits for them when
+        // they are defined further down; if one is never defined, its 209 is the row's.
+        const auto gage_and_outlet = [gage = tok[1], outlet = tok[2]](const SimulationContext& c) {
+            return c.gage_names.find(gage) >= 0 &&
+                   (c.node_names.find(outlet) >= 0 || c.subcatch_names.find(outlet) >= 0);
+        };
+        std::vector<std::string> fault;
+        if (!values_ok(fault, tok, {3, 4, 5, 6, 7}, [](double x) { return x >= 0.0; })) {
+            row_error_after_names(ctx, std::move(fault.front()), gage_and_outlet);
+            continue;
+        }
+
         ctx.subcatches.area[idx] = to_double(tok[3]);
         // Legacy subcatch_readParams: fracImperv = MIN(x[4], 100) / 100 — a
         // percentage above 100 (w-wo-rb-2subcatchments writes 5000) is a
@@ -216,9 +256,7 @@ void handle_subcatchments(SimulationContext& ctx, const std::vector<std::string>
         ctx.subcatches.width[idx] = to_double(tok[5]);
         ctx.subcatches.slope[idx] = to_double(tok[6]) / 100.0; // % → fraction
 
-        // Optional CurbLen (column 7)
-        if (tok.size() > 7)
-            ctx.subcatches.curb_length[idx] = to_double(tok[7]);
+        ctx.subcatches.curb_length[idx] = to_double(tok[7]);
 
         // Optional SnowPack (column 8) — store the name for deferred
         // resolution (SNOWPACKS is usually parsed after SUBCATCHMENTS) and
@@ -229,19 +267,21 @@ void handle_subcatchments(SimulationContext& ctx, const std::vector<std::string>
             ctx.subcatches.snowpack[idx] = ctx.snowpack_names.find(tok[8]);
         }
 
-        // Optional rainfall / snowfall scale factors (columns 9, 10).
-        // Both default to 1.0; non-positive values are ignored rather than
-        // silently zeroing a subcatchment's precipitation.
-        if (tok.size() > 9) {
-            double rsf = to_double(tok[9]);
-            if (rsf > 0.0)
-                ctx.subcatches.rain_scale_factor[idx] = rsf;
+        // Optional rainfall / snowfall scale factors (columns 9, 10), both 1.0 by
+        // default. A word or a value that is not positive is ERROR 211, as in legacy;
+        // v6 ignored a non-positive one. Legacy finds the snow pack before them.
+        if (!values_ok(fault, tok, {9, 10}, [](double x) { return x > 0.0; })) {
+            const std::string pack = tok[8] != "*" ? tok[8] : std::string{};
+            row_error_after_names(
+                ctx, std::move(fault.front()), [gage_and_outlet, pack](const SimulationContext& c) {
+                    return gage_and_outlet(c) && (pack.empty() || c.snowpack_names.find(pack) >= 0);
+                });
+            continue;
         }
-        if (tok.size() > 10) {
-            double ssf = to_double(tok[10]);
-            if (ssf > 0.0)
-                ctx.subcatches.snow_scale_factor[idx] = ssf;
-        }
+        if (tok.size() > 9)
+            ctx.subcatches.rain_scale_factor[idx] = to_double(tok[9]);
+        if (tok.size() > 10)
+            ctx.subcatches.snow_scale_factor[idx] = to_double(tok[10]);
 
         if (!pl.comment.empty())
             ctx.subcatches.comments[static_cast<std::size_t>(idx)] = pl.comment;
@@ -255,10 +295,13 @@ void handle_subcatchments(SimulationContext& ctx, const std::vector<std::string>
 /**
  * @brief Assign surface roughness/depression storage and inter-subarea routing.
  *
- * Updates only known subcatchments; short/unknown rows skip silently. Stores authored PctZero and
- * its fraction, project rain-depth depression storage and Manning n. OUTLET/IMPERV/PERV accept
- * keyword-prefix spellings; unknown routing text falls back OUTLET. If routing token exists, absent
- * routed percentage defaults100%; existing rows otherwise persist. No finite/range validation.
+ * Updates only known subcatchments; a row naming one not yet read is deferred to InputReader's
+ * replay, which reports ERR_NAME for one that is never declared. A row with fewer than 7 items
+ * appends ERR_ITEMS, a word or a negative value in a number field ERR_NAME (legacy's code there),
+ * and a PctRouted that is not a number from 0 to 100 ERR_NUMBER. Stores authored PctZero and its
+ * fraction, project rain-depth depression storage and Manning n. OUTLET/IMPERV/PERV accept
+ * keyword-prefix spellings; other routing text appends ERR_KEYWORD. An absent routed percentage
+ * defaults 100%.
  *
  * @param[in,out] ctx Model context receiving authored definitions and errors; caller supplies a
  *     coherent BUILDING/input phase and serializes edits.
@@ -269,12 +312,38 @@ void handle_subareas(SimulationContext& ctx, const std::vector<std::string>& lin
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 6)
+        if (tok.empty())
             continue;
-        // Subcatch  N-Imperv  N-Perv  S-Imperv  S-Perv  PctZero  [RouteTo]
+        // Subcatch  N-Imperv  N-Perv  S-Imperv  S-Perv  PctZero  RouteTo  [PctRouted]
+
+        // Legacy subcatch_readSubareaParams: fewer than 7 items is ERROR 203. v6 skipped a
+        // shorter row silently, or read a 6-item one with no RouteTo (benchmarks #10).
+        if (tok.size() < 7) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
 
         const int idx = ctx.subcatch_names.find(tok[0]);
-        if (idx < 0)
+        if (idx < 0) {
+            // The subcatchment is declared further down the file, or nowhere: InputReader
+            // re-dispatches the row once every section is read, and a row it still cannot
+            // place is ERROR 209, as in legacy. v6 dropped the row silently.
+            ctx.deferred_section_rows.emplace_back("SUBAREAS", line);
+            continue;
+        }
+
+        // Legacy reads the five numbers with getDouble and names a word or a negative value
+        // with ERROR 209, not 211 (subcatch.c), then RouteTo with findmatch (ERROR 205), then
+        // PctRouted (211 unless 0 to 100).
+        if (!values_ok(
+                ctx.errors, tok, {1, 2, 3, 4, 5}, [](double x) { return x >= 0.0; }, ERR_NAME))
+            continue;
+        const int mode = legacy_findmatch(tok[6], {"OUTLET", "IMPERV", "PERV"});
+        if (mode < 0) {
+            ctx.errors.push_back(format_error(ERR_KEYWORD, tok[6]));
+            continue;
+        }
+        if (!values_ok(ctx.errors, tok, {7}, [](double x) { return x >= 0.0 && x <= 100.0; }))
             continue;
 
         ctx.subcatches.n_imperv[idx] = to_double(tok[1]);
@@ -289,37 +358,26 @@ void handle_subareas(SimulationContext& ctx, const std::vector<std::string>& lin
         ctx.subcatches.pct_zero[idx] = to_double(tok[5]);
         ctx.subcatches.frac_imperv_no_store[idx] = to_double(tok[5]) / 100.0;
 
-        // RouteTo: OUTLET (0), IMPERV (1), or PERV (2). Legacy subcatch.c uses
-        // findmatch(tok[6], {"OUTLET","IMPERV","PERV"}) where match() treats the
-        // keyword as a case-insensitive PREFIX of the token — so the full words
-        // "IMPERVIOUS"/"PERVIOUS" that decks actually write map to IMPERV/PERV.
-        // v6 formerly required an EXACT "IMPERV"/"PERV", so the full words fell
-        // through to OUTLET and silently dropped all inter-subarea runon.
-        if (tok.size() > 6) {
-            std::string rt = Tokenizer::to_upper(tok[6]);
-            auto has_prefix = [&](const char* p) { return rt.rfind(p, 0) == 0; };
-            int mode = 0; // OUTLET
-            if (has_prefix("OUTLET"))
-                mode = 0;
-            else if (has_prefix("IMPERV"))
-                mode = 1;
-            else if (has_prefix("PERV"))
-                mode = 2;
-            ctx.subcatches.subarea_routing[idx] = mode;
+        // RouteTo: OUTLET (0), IMPERV (1), or PERV (2), read above with legacy's
+        // findmatch, where match() treats the keyword as a case-insensitive PREFIX
+        // of the token — so the full words "IMPERVIOUS"/"PERVIOUS" that decks
+        // actually write map to IMPERV/PERV. v6 formerly required an EXACT
+        // "IMPERV"/"PERV", so the full words fell through to OUTLET and silently
+        // dropped all inter-subarea runon.
+        ctx.subcatches.subarea_routing[idx] = mode;
 
-            // PctRouted defaults to 100%, then tok[7] overrides. Legacy sets
-            // x[6] = 1.0 up front for EVERY RouteTo (subcatch.c), including
-            // OUTLET; gating the default on `mode != 0` left OUTLET rows at
-            // the array's initialised 0.0. That is inert in the solver —
-            // fOutlet is only overridden for TO_IMPERV/TO_PERV — but the
-            // writer then emitted an explicit "0.00" where the deck had no
-            // column at all, so a later edit of RouteTo to PERVIOUS would
-            // silently mean 0% routed where the original file meant 100%.
-            if (tok.size() > 7)
-                ctx.subcatches.pct_routed[idx] = to_double(tok[7]) / 100.0;
-            else
-                ctx.subcatches.pct_routed[idx] = 1.0;
-        }
+        // PctRouted defaults to 100%, then tok[7] overrides. Legacy sets
+        // x[6] = 1.0 up front for EVERY RouteTo (subcatch.c), including
+        // OUTLET; gating the default on `mode != 0` left OUTLET rows at
+        // the array's initialised 0.0. That is inert in the solver —
+        // fOutlet is only overridden for TO_IMPERV/TO_PERV — but the
+        // writer then emitted an explicit "0.00" where the deck had no
+        // column at all, so a later edit of RouteTo to PERVIOUS would
+        // silently mean 0% routed where the original file meant 100%.
+        if (tok.size() > 7)
+            ctx.subcatches.pct_routed[idx] = to_double(tok[7]) / 100.0;
+        else
+            ctx.subcatches.pct_routed[idx] = 1.0;
     }
 }
 
@@ -330,8 +388,10 @@ void handle_subareas(SimulationContext& ctx, const std::vector<std::string>& lin
 /**
  * @brief Assign and check authored subcatchment infiltration parameters.
  *
- * Updates known rows with >=4 tokens. Default method follows OPTIONS; recognized final method token
- * overrides it. Writes available raw project-unit parameter slots before validation: Horton
+ * Updates known subcatchments; a row naming one not yet read is deferred as in handle_subareas().
+ * Default method follows OPTIONS; a final token legacy's findmatch reads as a method overrides it.
+ * Fewer parameters than the method needs appends ERR_ITEMS, a word in one legacy reads
+ * ERR_NUMBER. Writes available raw project-unit parameter slots before validation: Horton
  * requires nonnegative values/f0>=fmin, Green-Ampt suction>=0/Ksat>0/IMD in[0,1], curve number
  * drying time>0. Failure appends ERR_INFILTRATION but leaves written values. Does not allocate
  * solver state, normalize units or verify every finite input.
@@ -348,38 +408,49 @@ void handle_infiltration(SimulationContext& ctx, const std::vector<std::string>&
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 4)
+        if (tok.empty())
             continue;
-        // Subcatch  Param1  Param2  Param3  [Param4]  [Param5]
+        // Subcatch  Param1  Param2  Param3  [Param4]  [Param5]  [Method]
 
         const int idx = ctx.subcatch_names.find(tok[0]);
-        if (idx < 0)
+        if (idx < 0) {
+            // Deferred as in [SUBAREAS]: the replay reads it once the subcatchment is declared,
+            // or reports ERROR 209 as legacy does. v6 dropped the row silently.
+            ctx.deferred_section_rows.emplace_back("INFILTRATION", line);
             continue;
+        }
 
         // SWMM 5.2 allows a per-subcatchment method override as the LAST
         // token (legacy infil.c:150-155: findmatch against InfilModelWords).
         // Without this the keyword parsed as 0.0 into a parameter slot.
+        // findmatch takes a token that begins with the keyword, and only
+        // legacy's words: MOD_HORTON is not one of them (benchmarks #10).
         std::size_t ntoks = tok.size();
         int row_model = model;
-        {
-            const std::string last = Tokenizer::to_upper(tok[ntoks - 1]);
-            if (last == "HORTON") {
-                row_model = 0;
-                --ntoks;
-            } else if (last == "MOD_HORTON" || last == "MODIFIED_HORTON") {
-                row_model = 1;
-                --ntoks;
-            } else if (last == "GREEN_AMPT") {
-                row_model = 2;
-                --ntoks;
-            } else if (last == "MOD_GREEN_AMPT" || last == "MODIFIED_GREEN_AMPT") {
-                row_model = 3;
-                --ntoks;
-            } else if (last == "CURVE_NUMBER") {
-                row_model = 4;
-                --ntoks;
-            }
+        if (const int m =
+                legacy_findmatch(tok[ntoks - 1], {"HORTON", "MODIFIED_HORTON", "GREEN_AMPT",
+                                                  "MODIFIED_GREEN_AMPT", "CURVE_NUMBER"});
+            m >= 0) {
+            row_model = m;
+            --ntoks;
         }
+
+        // Legacy needs the model's required parameters: Horton's four (a fifth, the maximum
+        // volume, is optional) and three for Green-Ampt and curve number; fewer is ERROR 203.
+        // It reads those with getDouble (a word is ERROR 211) and not the tokens past them.
+        // v6 skipped a row under 4 items silently and read a short Horton row with 0.
+        const auto row_infil = static_cast<InfiltrationModel>(row_model);
+        const bool horton =
+            row_infil == InfiltrationModel::HORTON || row_infil == InfiltrationModel::MOD_HORTON;
+        const std::size_t n = horton ? 5 : 4;
+        if (ntoks < n) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
+        if (!numbers_ok(ctx.errors, tok, {1, 2, 3}) ||
+            (horton && !numbers_ok(ctx.errors, tok, {4})) ||
+            (horton && ntoks > n && !numbers_ok(ctx.errors, tok, {5})))
+            continue;
 
         ctx.subcatches.infil_model[idx] = row_model;
         if (ntoks > 1)
@@ -431,14 +502,17 @@ void handle_infiltration(SimulationContext& ctx, const std::vector<std::string>&
 /**
  * @brief Parse rain-gage recording format, source references and file filters.
  *
- * Short rows skip; duplicate IDs append ERR_DUP_NAME through add_unique and retain the earlier
- * object. New rows and partial field writes are not rolled back on later refusal/allocation. Stores
- * intensity/volume/cumulative format (unknown defaults intensity), interval in rounded integer
- * seconds from decimal hours or H:MM[:SS], snow correction and positive optional scale. Caller
- * input interval must be finite/int-representable. TIMESERIES names defer; FILE accepts path:column
- * or standard station/IN|MM/start-date grammar. Start-date errors append ERR_DATETIME. Paths are
- * authored only: no file IO, path resolution, rain conversion or complete source/interval
- * validation here.
+ * Every row registers its gage first, as legacy's counting pass does; duplicate IDs append
+ * ERR_DUP_NAME through add_unique and retain the earlier object. A row too short for its source
+ * appends ERR_ITEMS, an interval legacy cannot read or that is not positive ERR_DATETIME, and a
+ * word in a number field legacy's code there (ERR_DATETIME for a series gage's SCF, else
+ * ERR_NUMBER, also for a scale factor that is not positive). New rows and partial field writes
+ * are not rolled back on later refusal/allocation. Stores intensity/volume/cumulative format,
+ * interval in rounded integer seconds from decimal hours or H:MM[:SS], snow correction and
+ * optional scale. Caller input interval must be finite/int-representable. TIMESERIES names
+ * defer; FILE accepts path:column or standard station/IN|MM/start-date grammar. Start-date errors
+ * append ERR_DATETIME. Paths are authored only: no file IO, path resolution, rain conversion or
+ * complete source validation here.
  *
  * @param[in,out] ctx Model context receiving authored definitions and errors; caller supplies a
  *     coherent BUILDING/input phase and serializes edits.
@@ -449,7 +523,7 @@ void handle_raingages(SimulationContext& ctx, const std::vector<std::string>& li
     for (const auto& pl : parse_section(lines)) {
         ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
-        if (tok.size() < 5)
+        if (tok.empty())
             continue;
         // Name  Format  Interval  SCF  Source  [SourceName]
 
@@ -459,6 +533,25 @@ void handle_raingages(SimulationContext& ctx, const std::vector<std::string>& li
             continue; // duplicate ID (ERR 207, legacy input.c parity)
 
         ensure_gage_capacity(ctx, idx);
+
+        // Legacy gage_readParams, in its order: fewer than 5 items is ERROR 203, then the
+        // source keyword (205), and a source needs its name: a series, or a file (legacy wants
+        // 8 items for FILE, Station and Units; v6 also reads the compact FILE "path[:col]"
+        // [ScaleFactor] rows of 6.0). v6 skipped a short row silently (benchmarks #10).
+        if (tok.size() < 5) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
+        // (legacy GageDataWords read with findmatch, ERROR 205 otherwise)
+        const int src = legacy_findmatch(tok[4], {"TIMESERIES", "FILE"});
+        if (src < 0) {
+            ctx.errors.push_back(format_error(ERR_KEYWORD, tok[4]));
+            continue;
+        }
+        if (tok.size() < 6) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
 
         // Format: legacy RainTypeWords read with findmatch (gage.c), ERROR 205 otherwise
         const int rain_type = legacy_findmatch(tok[1], {"INTENSITY", "VOLUME", "CUMULATIVE"});
@@ -475,36 +568,56 @@ void handle_raingages(SimulationContext& ctx, const std::vector<std::string>& li
         // 0, which empties the rain window and yields ZERO precipitation on
         // every timeseries/file rain gage. Match legacy datetime_strToTime
         // (decimal hours → fraction of day → seconds).
+        // Legacy reads it as a whole number of hours or with datetime_strToTime; anything
+        // else is ERROR 213.
         const std::string& itok = tok[2];
+        if (!is_legacy_time(itok)) {
+            ctx.errors.push_back(format_error(ERR_DATETIME, itok));
+            continue;
+        }
         double interval_secs = (itok.find(':') != std::string::npos)
                                    ? parse_time_seconds(itok)       // H:MM[:SS] clock duration
                                    : to_double(itok, 0.0) * 3600.0; // decimal hours
+        // An interval that is not positive is ERROR 213 too. Legacy tests it in whole seconds,
+        // rounded, except decimal hours in its file reader (gage.c).
+        double hours = 0.0;
+        const double legacy_secs = (src == 1 && parse_double_strict(itok, hours))
+                                       ? interval_secs
+                                       : std::floor(interval_secs + 0.5);
+        if (legacy_secs <= 0.0) {
+            ctx.errors.push_back(format_error(ERR_DATETIME, itok));
+            continue;
+        }
         ctx.gages.interval_sec[idx] = static_cast<int>(interval_secs + 0.5);
 
-        // Snow correction factor
+        // Snow correction factor. A word is ERROR 213 in legacy's series reader and 211 in
+        // its file reader (gage.c).
+        if (!numbers_ok(ctx.errors, tok, {3}, src == 0 ? ERR_DATETIME : ERR_NUMBER))
+            continue;
         ctx.gages.snow_factor[idx] = to_double(tok[3], 1.0);
 
         // Source: TIMESERIES <name>  or  FILE "<path>"  or  FILE "<path:col>"
-        // (legacy GageDataWords read with findmatch, ERROR 205 otherwise)
-        const int src = legacy_findmatch(tok[4], {"TIMESERIES", "FILE"});
-        if (src < 0) {
-            ctx.errors.push_back(format_error(ERR_KEYWORD, tok[4]));
-            continue;
-        }
-
-        if (src == 0 && tok.size() > 5) {
+        if (src == 0) {
             ctx.gages.source[idx] = RainSource::TIMESERIES;
             ctx.gages.ts_name[idx] = tok[5]; // Store name for deferred resolution
             ctx.gages.ts_index[idx] = ctx.find_timeseries(tok[5]);
             // ts_index may be -1 if TIMESERIES section appears after RAINGAGES
 
-            // Optional trailing rainfall scaling factor (legacy gage.c readGageSeriesFormat tok[6])
-            if (tok.size() > 6) {
-                double sf = to_double(tok[6], 1.0);
-                if (sf > 0.0)
-                    ctx.gages.scale_factor[idx] = sf;
+            // Optional trailing rainfall scaling factor (legacy gage.c readGageSeriesFormat
+            // tok[6]); a word or a value that is not positive is ERROR 211 (v6 ignored a
+            // non-positive one). Legacy finds the series first: one not in [TIMESERIES] is
+            // ERROR 209 (PostParseResolver), so the 211 waits for a series defined further down.
+            std::vector<std::string> fault;
+            if (!values_ok(fault, tok, {6}, [](double x) { return x > 0.0; })) {
+                row_error_after_names(ctx, std::move(fault.front()),
+                                      [series = tok[5]](const SimulationContext& c) {
+                                          return c.find_timeseries(series) >= 0;
+                                      });
+                continue;
             }
-        } else if (src == 1 && tok.size() > 5) {
+            if (tok.size() > 6)
+                ctx.gages.scale_factor[idx] = to_double(tok[6]);
+        } else {
             ctx.gages.source[idx] = RainSource::FILE_RAIN;
 
             // tok[5] already has quotes stripped by the tokenizer.
@@ -565,13 +678,12 @@ void handle_raingages(SimulationContext& ctx, const std::vector<std::string>& li
                     else
                         ctx.errors.push_back(format_error(ERR_DATETIME, tok[8]));
                 }
-                // The trailing scale factor is honoured only when present as a
-                // positive number (a start date token would not parse as one).
-                if (tok.size() > 9) {
-                    double sf = to_double(tok[9], 1.0);
-                    if (sf > 0.0)
-                        ctx.gages.scale_factor[idx] = sf;
-                }
+                // The trailing scale factor: a word or a value that is not positive is
+                // ERROR 211, as in legacy (v6 ignored a non-positive one).
+                if (!values_ok(ctx.errors, tok, {9}, [](double x) { return x > 0.0; }))
+                    continue;
+                if (tok.size() > 9)
+                    ctx.gages.scale_factor[idx] = to_double(tok[9]);
             } else {
                 if (tok.size() > 6) {
                     double sf = to_double(tok[6], 1.0);

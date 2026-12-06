@@ -259,7 +259,7 @@ C2 CIRCULAR .1 0 0 0 1
                                   "CATCH R SINK .0002 45 1 .5 0\n");
             override_model.insert(override_model.find("[INFILTRATION]"),
                                   "CATCH .015 .12 .03 .05 35 OUTLET\n");
-            override_model.insert(override_model.find("[LID_CONTROLS]"), "CATCH 75 5 .3\n");
+            override_model.insert(override_model.find("[LID_CONTROLS]"), "CATCH 75 5 .3 0\n");
             override_model.insert(override_model.find("[2D_OPTIONS]"),
                                   "CATCH 10 10\nCATCH 12 10\nCATCH 12 11\nCATCH 10 11\n");
         }

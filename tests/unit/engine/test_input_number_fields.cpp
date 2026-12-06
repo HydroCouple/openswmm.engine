@@ -78,7 +78,7 @@ const std::map<std::string, Lines> kSections = {
     {"Options", {"OPTIONS"}}};
 
 /** Handler files whose phase of benchmarks #10 has not come yet. */
-const std::set<std::string> kPending = {"Catchment", "Hydrology", "Inflows", "Infra", "Quality"};
+const std::set<std::string> kPending = {"Hydrology", "Inflows", "Infra", "Quality"};
 
 /** The input handler file that reads @p section, or "" when kSections does not list it. */
 std::string handlerOf(const std::string& section) {
@@ -120,6 +120,9 @@ std::string firstError(const std::string& rpt) {
             line.erase(in, p - in);
     if (const auto p = line.find(". at line "); p != std::string::npos)
         line.erase(p, 1);
+    // Legacy's ERROR 235 text ends in a period with no space before " at line" is added.
+    if (const auto p = line.find(".at line "); p != std::string::npos)
+        line.replace(p, 1, " ");
     return line;
 }
 
@@ -147,8 +150,11 @@ struct Sweep {
     Lines mismatches;
 };
 
-/** Every mutant of every row the @p handler file reads, through both engines. */
-Sweep sweep(const std::string& handler) {
+/**
+ * Every mutant of every row the @p handler file reads, through both engines: each token after the
+ * row's name, in turn, becomes each of @p values.
+ */
+Sweep sweep(const std::string& handler, const Lines& values) {
     const std::string keep = "_mismatch_" + handler + "_";
     for (const auto& f : fs::directory_iterator("number_fields"))
         if (f.path().filename().string().rfind(keep, 0) == 0)
@@ -184,44 +190,52 @@ Sweep sweep(const std::string& handler) {
             for (std::size_t ti = 1; ti < tok.size(); ++ti) {
                 if (tok[ti].front() == '"')
                     continue;
-                Lines mut = tok;
-                mut[ti] = "abc";
-                std::string text;
-                for (std::size_t i = 0; i < lines.size(); ++i) {
-                    if (i != li) {
-                        text += lines[i] + "\n";
-                        continue;
+                for (const std::string& value : values) {
+                    Lines mut = tok;
+                    mut[ti] = value;
+                    std::string text;
+                    for (std::size_t i = 0; i < lines.size(); ++i) {
+                        if (i != li) {
+                            text += lines[i] + "\n";
+                            continue;
+                        }
+                        for (const auto& t : mut)
+                            text += t + "  ";
+                        text += "\n";
                     }
-                    for (const auto& t : mut)
-                        text += t + "  ";
-                    text += "\n";
+                    std::ofstream(kMutant + ".inp") << text;
+                    const std::string lg = legacyFirst(kMutant + ".inp", kMutant + ".legacy");
+                    const std::string v6 = v6First(kMutant + ".inp", kMutant + ".v6");
+                    ++s.mutants;
+                    if (lg == v6)
+                        continue;
+                    // Owner (2026-12-05): a [REPORT] name not in the model stays v6's WARNING 109.
+                    if (section == "REPORT" && lg.rfind("ERROR 209:", 0) == 0 && v6.empty())
+                        continue;
+                    const std::string tag = "number_fields/" + keep + stem + "_L" +
+                                            std::to_string(li + 1) + "_T" + std::to_string(ti) +
+                                            (value == "abc" ? "" : "_V" + value);
+                    for (const char* ext : {".inp", ".legacy.rpt", ".v6.rpt"})
+                        if (fs::exists(kMutant + ext))
+                            fs::copy_file(kMutant + ext, tag + ext,
+                                          fs::copy_options::overwrite_existing);
+                    s.mismatches.push_back(deck + " line " + std::to_string(li + 1) + " [" +
+                                           section + "] token " + std::to_string(ti) + " (" +
+                                           tok[ti] + " -> " + value + "): legacy '" + lg +
+                                           "', v6 '" + v6 + "'");
                 }
-                std::ofstream(kMutant + ".inp") << text;
-                const std::string lg = legacyFirst(kMutant + ".inp", kMutant + ".legacy");
-                const std::string v6 = v6First(kMutant + ".inp", kMutant + ".v6");
-                ++s.mutants;
-                if (lg == v6)
-                    continue;
-                // Owner (2026-12-05): a [REPORT] name not in the model stays v6's WARNING 109.
-                if (section == "REPORT" && lg.rfind("ERROR 209:", 0) == 0 && v6.empty())
-                    continue;
-                const std::string tag = "number_fields/" + keep + stem + "_L" +
-                                        std::to_string(li + 1) + "_T" + std::to_string(ti);
-                for (const char* ext : {".inp", ".legacy.rpt", ".v6.rpt"})
-                    if (fs::exists(kMutant + ext))
-                        fs::copy_file(kMutant + ext, tag + ext,
-                                      fs::copy_options::overwrite_existing);
-                s.mismatches.push_back(deck + " line " + std::to_string(li + 1) + " [" + section +
-                                       "] token " + std::to_string(ti) + " (" + tok[ti] +
-                                       "): legacy '" + lg + "', v6 '" + v6 + "'");
             }
         }
     }
     return s;
 }
 
-void expectLegacyErrors(const std::string& handler) {
-    const Sweep s = sweep(handler);
+/**
+ * The sweep of @p handler agrees with legacy. Each token becomes `abc`; a handler file whose
+ * range checks are ported is also swept with `-1` and `0`, legacy's commonest range limits.
+ */
+void expectLegacyErrors(const std::string& handler, const Lines& values = {"abc"}) {
+    const Sweep s = sweep(handler, values);
     ASSERT_GT(s.mutants, 0) << handler;
     if (kPending.count(handler) != 0)
         GTEST_SKIP() << s.mismatches.size() << " of " << s.mutants << " " << handler
@@ -242,7 +256,7 @@ TEST(NumberFields, LinksMatchLegacy) {
     expectLegacyErrors("Links");
 }
 TEST(NumberFields, CatchmentMatchesLegacy) {
-    expectLegacyErrors("Catchment");
+    expectLegacyErrors("Catchment", {"abc", "-1", "0"});
 }
 TEST(NumberFields, HydrologyMatchesLegacy) {
     expectLegacyErrors("Hydrology");
@@ -507,4 +521,117 @@ TEST(NumberFields, LinkRowErrorsMatchLegacy) {
                   allErrors("number_fields/_link_case.legacy.rpt"))
             << with;
     }
+}
+
+// A subcatchment or rain gage row legacy refuses for too few items still defines its object, as
+// legacy's counting pass registers every name, so the rows naming it read as before. v6 skipped a
+// short [SUBCATCHMENTS], [SUBAREAS] or [RAINGAGES] row silently and read a short Horton row with
+// 0; a [SUBAREAS] or [INFILTRATION] row naming no subcatchment was dropped silently, where legacy
+// stops with ERROR 209 at the row. Legacy reads an infiltration method only from its own words
+// (MOD_HORTON is not one, so it is a parameter here), and does not read a Green-Ampt row's tokens
+// past its three parameters. A gage interval of "1abc" is one hour to legacy's datetime_strToTime.
+// Legacy finds a row's gage, outlet, snow pack or series before it reads the numbers after it, so
+// one that is never defined is the row's error even when such a number is bad too; v6 reads those
+// names only after every section, and holds the number's error until then. Every error of the
+// report is compared.
+TEST(NumberFields, CatchmentRowErrorsMatchLegacy) {
+    const std::pair<const char*, const char*> cases[] = {
+        {"S1   G1   J1   5   50   500   0.5   0", "S1   G1   J1   5   50   500   0.5"},
+        {"S1   0.01   0.1   0.05   0.05   25   OUTLET", "S1   0.01   0.1   0.05   0.05   25"},
+        {"S1   0.01   0.1   0.05   0.05   25   OUTLET",
+         "S9   0.01   0.1   0.05   0.05   25   OUTLET"},
+        {"S3   3.0   0.5   0.25   GREEN_AMPT", "S9   3.0   0.5   0.25   GREEN_AMPT"},
+        {"S1   3.0   0.5   4   7   0", "S1   3.0   0.5   4"},
+        {"S1   3.0   0.5   4   7   0", "S1   3.0   0.5   4   MOD_HORTON"},
+        {"S3   3.0   0.5   0.25   GREEN_AMPT", "S3   3.0   0.5   0.25   abc   GREEN_AMPT"},
+        {"G2   VOLUME     1     1.0  TIMESERIES  TS2  1.5",
+         "G2   VOLUME     1     1.0  TIMESERIES"},
+        {"G1   INTENSITY  0:15  1.0  TIMESERIES  TS1", "G1   INTENSITY  0:15  1.0"},
+        {"G1   INTENSITY  0:15  1.0  TIMESERIES  TS1",
+         "G1   INTENSITY  1abc  1.0  TIMESERIES  TS1"},
+        {"S1   G1   J1   5   50   500   0.5   0", "S1   G1   NOWHERE   abc   50   500   0.5   0"},
+        {"S2   G2   J2   5   50   500   0.5   100   *   1.0   1.0",
+         "S2   G2   J2   5   50   500   0.5   100   NOPACK   0   1.0"},
+        {"G2   VOLUME     1     1.0  TIMESERIES  TS2  1.5",
+         "G2   VOLUME     1     1.0  TIMESERIES  TSX  0"}};
+    const std::string inp = "number_fields/_catchment_case.inp";
+    for (const auto& [row, with] : cases) {
+        writeExtrasDeck(inp, row, with);
+        ASSERT_NE(slurp(inp).find(with), std::string::npos) << "run from tests/unit/engine/data";
+        ASSERT_EQ(slurp(inp).find(std::string(row) + "\n"), std::string::npos) << row;
+        legacyFirst(inp, "number_fields/_catchment_case.legacy");
+        ASSERT_TRUE(fs::exists("number_fields/_catchment_case.legacy.rpt")) << with;
+        v6First(inp, "number_fields/_catchment_case.v6");
+        EXPECT_EQ(allErrors("number_fields/_catchment_case.v6.rpt"),
+                  allErrors("number_fields/_catchment_case.legacy.rpt"))
+            << with;
+    }
+}
+
+// Legacy tests each catchment number as it reads it: a negative Area through CurbLen, or a scale
+// factor that is not positive, is ERROR 211; a negative [SUBAREAS] number is ERROR 209 and a
+// PctRouted outside 0 to 100 ERROR 211; a gage interval that is not positive is ERROR 213, in
+// whole seconds rounded except decimal hours in its file reader (0.0001 h is 0 s for a series
+// gage and 0.36 s for a file gage); a gage scale factor that is not positive is ERROR 211. A
+// series gage naming '*', the writer's placeholder for no series, is ERROR 209. v6 read all of
+// these, ignoring a scale factor that was not positive. Every error of the report is compared.
+TEST(NumberFields, CatchmentRangesMatchLegacy) {
+    const std::pair<const char*, const char*> cases[] = {
+        {"S1   G1   J1   5   50   500   0.5   0", "S1   G1   J1   -5   50   500   0.5   0"},
+        {"S1   G1   J1   5   50   500   0.5   0", "S1   G1   J1   5   50   500   0.5   -1"},
+        {"S2   G2   J2   5   50   500   0.5   100   *   1.0   1.0",
+         "S2   G2   J2   5   50   500   0.5   100   *   1.0   0"},
+        {"S1   0.01   0.1   0.05   0.05   25   OUTLET",
+         "S1   0.01   -0.1   0.05   0.05   25   OUTLET"},
+        {"S2   0.01   0.1   0.05   0.05   25   PERVIOUS   50",
+         "S2   0.01   0.1   0.05   0.05   25   PERVIOUS   150"},
+        {"G1   INTENSITY  0:15  1.0  TIMESERIES  TS1",
+         "G1   INTENSITY  0:00  1.0  TIMESERIES  TS1"},
+        {"G2   VOLUME     1     1.0  TIMESERIES  TS2  1.5",
+         "G2   VOLUME     0.0001  1.0  TIMESERIES  TS2  1.5"},
+        {"G2   VOLUME     1     1.0  TIMESERIES  TS2  1.5",
+         "G2   VOLUME     1     1.0  TIMESERIES  TS2  0"},
+        {"G3   CUMULATIVE 0:15  1.0  FILE  \"rain.dat\"  STA1  IN  01/01/2020  1.2",
+         "G3   CUMULATIVE 0.0001  1.0  FILE  \"rain.dat\"  STA1  IN  01/01/2020  1.2"},
+        {"G3   CUMULATIVE 0:15  1.0  FILE  \"rain.dat\"  STA1  IN  01/01/2020  1.2",
+         "G3   CUMULATIVE 0:15  1.0  FILE  \"rain.dat\"  STA1  IN  01/01/2020  -2"},
+        {"G1   INTENSITY  0:15  1.0  TIMESERIES  TS1", "G1   INTENSITY  0:15  1.0  TIMESERIES  *"}};
+    const std::string inp = "number_fields/_catchment_case.inp";
+    for (const auto& [row, with] : cases) {
+        writeExtrasDeck(inp, row, with);
+        ASSERT_NE(slurp(inp).find(with), std::string::npos) << "run from tests/unit/engine/data";
+        ASSERT_EQ(slurp(inp).find(std::string(row) + "\n"), std::string::npos) << row;
+        legacyFirst(inp, "number_fields/_catchment_case.legacy");
+        ASSERT_TRUE(fs::exists("number_fields/_catchment_case.legacy.rpt")) << with;
+        v6First(inp, "number_fields/_catchment_case.v6");
+        EXPECT_EQ(allErrors("number_fields/_catchment_case.v6.rpt"),
+                  allErrors("number_fields/_catchment_case.legacy.rpt"))
+            << with;
+    }
+}
+
+// Legacy registers every subcatchment before it reads a row, so a [SUBAREAS] section above
+// [SUBCATCHMENTS] reads as any other. v6 read sections in file order and dropped such a row
+// silently: S3 kept no roughness. It is now read once every section is in.
+TEST(NumberFields, SubareasAboveSubcatchmentsAreRead) {
+    const std::string inp = "number_fields/_catchment_case.inp";
+    writeExtrasDeck(inp, "ROUTING_STEP         0:00:30",
+                    "ROUTING_STEP         0:00:30\n\n[SUBAREAS]\n"
+                    "S3   0.02   0.1   0.05   0.05   25   OUTLET\n");
+    ASSERT_NE(slurp(inp).find("S3   0.02"), std::string::npos) << "run from tests/unit/engine/data";
+    legacyFirst(inp, "number_fields/_catchment_case.legacy");
+    ASSERT_TRUE(fs::exists("number_fields/_catchment_case.legacy.rpt"));
+    EXPECT_EQ(allErrors("number_fields/_catchment_case.legacy.rpt"), Lines{});
+
+    const std::string base = "number_fields/_catchment_case.v6";
+    fs::remove(base + ".rpt");
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(
+        swmm_engine_open(e, inp.c_str(), (base + ".rpt").c_str(), (base + ".out").c_str(), nullptr),
+        0)
+        << slurp(base + ".rpt");
+    double n = 0.0;
+    EXPECT_EQ(swmm_subcatch_get_n_imperv(e, swmm_subcatch_index(e, "S3"), &n), 0);
+    EXPECT_DOUBLE_EQ(n, 0.02);
+    swmm_engine_destroy(e);
 }

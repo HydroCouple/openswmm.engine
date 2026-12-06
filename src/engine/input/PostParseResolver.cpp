@@ -2871,6 +2871,12 @@ void resolve_cross_references(SimulationContext& ctx) {
         if (ctx.gages.ts_index[ug] < 0 && ctx.gages.source[ug] == RainSource::TIMESERIES &&
             !ctx.gages.ts_name[ug].empty()) {
             ctx.gages.ts_index[ug] = ctx.find_timeseries(ctx.gages.ts_name[ug]);
+            // Legacy readGageSeriesFormat refuses a series not in [TIMESERIES] with ERROR 209
+            // naming it, InpWriter's '*' for a gage with no series too; v6 ran the gage without
+            // rain, silently (benchmarks #10).
+            if (ctx.gages.ts_index[ug] < 0)
+                ctx.push_row_error(format_error(ERR_NAME, ctx.gages.ts_name[ug]), "RAINGAGES",
+                                   ctx.gage_names.name_of(g));
         }
     }
 
@@ -4772,6 +4778,10 @@ void resolve_cross_references(SimulationContext& ctx) {
     }
     if (ctx.snowpacks.count() == 0)
         ctx.options.ignore_snow_melt = true; // project.c:221
+
+    // Every name is bound now: a row error held for a name defined further down is the row's
+    // error when the name is defined, else the 209 raised above for it is (benchmarks #10).
+    ctx.report_held_row_errors();
 
     // -------------------------------------------------------------------------
     // Release excess vector capacity accumulated during parsing

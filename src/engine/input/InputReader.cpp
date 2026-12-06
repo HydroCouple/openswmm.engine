@@ -515,9 +515,13 @@ void InputReader::replay_deferred_rows(SimulationContext& ctx) {
 
     // Anything re-stashed on the replay names an object that does not exist.
     // Legacy SWMM treats that as fatal (ERROR 209), so it must not be silent.
+    // It is the row's error, at the row, as legacy reports it (benchmarks #10).
     for (const auto& row : ctx.deferred_section_rows) {
         auto tok = Tokenizer::tokenize(row.second);
-        ctx.errors.push_back(format_error(ERR_NAME, tok.empty() ? row.second : tok[0]));
+        if (tok.empty())
+            ctx.errors.push_back(format_error(ERR_NAME, row.second));
+        else
+            ctx.push_row_error(format_error(ERR_NAME, tok[0]), row.first, tok[0]);
     }
     ctx.deferred_section_rows.clear();
 }

@@ -2880,12 +2880,14 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 // Neither a resolved series index nor a file path. Dropping the row
                 // entirely would delete the gage while [SUBCATCHMENTS] still names it,
                 // which fails reload with a fatal ERR_NAME (209) on the subcatchment.
-                // Emit the retained series name (or the '*' placeholder, which the gage
-                // resolver tolerates) so the gage definition always survives.
+                // Emit the retained series name (or the '*' placeholder) so the gage
+                // definition always survives. Reading it back is ERROR 209 until the gage
+                // has a series, as in legacy (benchmarks #10).
                 const std::string& tsn = ctx.gages.ts_name[u];
                 if (tsn.empty() && warnings)
                     warnings->push_back("[RAINGAGES] gage \"" + ctx.gage_names.name_of(j) +
-                                        "\": no rainfall source set; wrote 'TIMESERIES *'");
+                                        "\": no rainfall source set; wrote 'TIMESERIES *', "
+                                        "which does not open until one is (ERROR 209)");
                 std::fprintf(f, "%-16s %-12s %-8s     %.17g     TIMESERIES %s",
                              ctx.gage_names.name_of(j).c_str(), fmt, gsb, ctx.gages.snow_factor[u],
                              tsn.empty() ? "*" : tsn.c_str());

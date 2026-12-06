@@ -161,6 +161,32 @@ inline bool numbers_ok(std::vector<std::string>& errors, const std::vector<std::
     return true;
 }
 
+/**
+ * @brief numbers_ok() with legacy's range test on each field (benchmarks #10).
+ *
+ * Legacy tests each field as it reads it (`!getDouble(tok[i], &x) || x < 0.0`), so the row's
+ * first field that is not a whole number or is out of range is its error.
+ *
+ * @param[in,out] errors Sink receiving format_error(code, tok[i]) for the first bad field.
+ * @param[in] tok The row's tokens.
+ * @param[in] fields Token indices read as numbers; those past the row's end are not checked.
+ * @param[in] in_range Legacy's range test on a field's value.
+ * @param[in] code Legacy's code for these fields, as in numbers_ok().
+ * @return True when every field the row has is a whole number in range.
+ */
+template <class InRange>
+bool values_ok(std::vector<std::string>& errors, const std::vector<std::string>& tok,
+               std::initializer_list<std::size_t> fields, InRange in_range, int code = ERR_NUMBER) {
+    for (const std::size_t i : fields) {
+        double v = 0.0;
+        if (i < tok.size() && (!parse_double_strict(tok[i], v) || !in_range(v))) {
+            errors.push_back(format_error(code, tok[i]));
+            return false;
+        }
+    }
+    return true;
+}
+
 // ============================================================================
 // Date/time parsing
 // ============================================================================

@@ -1302,6 +1302,49 @@ struct SimulationContext {
     std::vector<std::pair<ValidationStage, std::string>> validation_errors;
 
     /**
+     * @brief A row error a handler found while a name that one of legacy's earlier checks of the
+     *        row reads was still undefined. Sections are read in file order, but legacy's
+     *        counting pass knows every name first, so the row's first error depends on names
+     *        defined further down (benchmarks #10).
+     */
+    struct HeldRowError {
+        std::string msg;     ///< the error, as the handler formatted it
+        std::string section; ///< the row's section tag
+        int line = 0;        ///< the row's file line
+        /// True when every name legacy checks before @p msg is defined.
+        std::function<bool(const SimulationContext&)> names_defined;
+    };
+
+    /**
+     * @brief Row errors held until the names resolve: resolve_cross_references reports each one
+     *        whose names are defined, at its row; otherwise its ERROR 209 for the name is the
+     *        row's error, as in legacy.
+     */
+    std::vector<HeldRowError> held_row_errors;
+
+    /**
+     * @brief Hold @p msg for the current row while @p names_defined cannot yet be decided.
+     * @param msg The row's error.
+     * @param names_defined Evaluated after every section is read.
+     */
+    void hold_row_error(std::string msg,
+                        std::function<bool(const SimulationContext&)> names_defined) {
+        held_row_errors.push_back(
+            {std::move(msg), input_cursor.section, input_row_line(), std::move(names_defined)});
+    }
+
+    /** @brief Report the held row errors whose names are defined, at their rows. */
+    void report_held_row_errors() {
+        for (auto& h : held_row_errors)
+            if (h.names_defined(*this)) {
+                error_locations.resize(errors.size());
+                errors.push_back(std::move(h.msg));
+                error_locations.push_back({std::move(h.section), h.line, h.line > 0});
+            }
+        held_row_errors.clear();
+    }
+
+    /**
      * @brief InputReader's row cursor while it dispatches a section: the section, the file
      *        line of each row the handler receives (nullptr outside a dispatch), and the row
      *        the handler is reading (npos until its first input_row call).
