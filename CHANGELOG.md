@@ -27,8 +27,8 @@ retroactive.
   Finding an `hdf5` CONFIG package that defines neither `hdf5::hdf5-shared` nor `hdf5::hdf5-static` raised
   `FATAL_ERROR` and stopped the configure, for `OPENSWMM_WITH_HDF5` (default ON) and for `OPENSWMM_BUILD_2D` with
   `OPENSWMM_2D_HDF5_OUTPUT`, on Homebrew among others, although `FindHDF5` resolves those installs. That case now
-  falls through to the module path, the same route taken when no CONFIG package exists. Installs that export a
-  canonical target link exactly as before.
+  falls through to the module path, the same route taken when no CONFIG package exists, and the MSVC unit-test
+  library links the same HDF5 as the engine. Installs that export a canonical target link exactly as before.
 - **Sealed-lid outputs.** `swmm_node_get_2d_lid_state()` and `swmm_node_get_2d_lid_states_bulk()` (Python
   `Surface2D.get_node_lid_state()` / `get_node_lid_states()`) give each node's lid state during a run: 0 no sealed lid,
   1 sealed, 2 blown out, with the time blown out and the time left before the lid is capped. The status report

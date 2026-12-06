@@ -584,7 +584,6 @@ if(OPENSWMM_BUILD_2D)
     endif()
 
     if(OPENSWMM_2D_HDF5_OUTPUT)
-        # Default2DOutputPlugin emits CF-1.11/UGRID-1.0 HDF5 — required dep.
         # Prefer vcpkg's hdf5-config.cmake (CONFIG mode) since CMake's bundled
         # FindHDF5.cmake hunts for h5cc/well-known layouts and misses vcpkg installs.
         # Fall back to FindHDF5 for system installs (Linux distros, Homebrew) that
@@ -627,7 +626,7 @@ if(OPENSWMM_BUILD_2D)
     if(TARGET openswmm_engine_internal)
         target_sources(openswmm_engine_internal PRIVATE ${OPENSWMM_2D_SOURCES})
         if(OPENSWMM_2D_HDF5_OUTPUT)
-            if(hdf5_FOUND)
+            if(_OPENSWMM_HDF5_TARGET)
                 target_link_libraries(openswmm_engine_internal PRIVATE ${_OPENSWMM_HDF5_TARGET})
             else()
                 target_link_libraries(openswmm_engine_internal PRIVATE ${HDF5_C_LIBRARIES})
@@ -711,7 +710,7 @@ if(OPENSWMM_WITH_HDF5)
 
     if(TARGET openswmm_engine_internal)
         target_sources(openswmm_engine_internal PRIVATE ${OPENSWMM_HDF5_SOURCES})
-        if(hdf5_FOUND)
+        if(_OPENSWMM_HDF5_TARGET)
             target_link_libraries(openswmm_engine_internal PRIVATE ${_OPENSWMM_HDF5_TARGET})
         else()
             target_link_libraries(openswmm_engine_internal PRIVATE ${HDF5_C_LIBRARIES})
