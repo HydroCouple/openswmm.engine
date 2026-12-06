@@ -46,6 +46,7 @@
 #include "input/InputParseUtils.hpp"
 
 #include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/engine/openswmm_tables.h>
 #include <openswmm/legacy/engine/openswmm_solver.h>
 
 namespace {
@@ -322,4 +323,71 @@ TEST(NumberFields, StartDryDaysStaysLenient) {
     std::ofstream(inp) << deck;
     EXPECT_EQ(legacyFirst(inp, "number_fields/_start_dry_days.legacy"), "");
     EXPECT_EQ(v6First(inp, "number_fields/_start_dry_days.v6"), "");
+}
+
+namespace {
+
+/** extras.inp with its second [TIMESERIES] row replaced by @p rows, written to @p inp. */
+void writeTimeseriesDeck(const std::string& inp, const std::string& rows) {
+    std::string deck = slurp("number_fields/extras.inp");
+    const std::string last = "TS1   1:00   0.0\n";
+    deck.replace(deck.find(last), last.size(), rows);
+    std::ofstream(inp) << deck;
+}
+
+/** The points v6 reads for TS1 from @p inp. */
+std::vector<std::pair<double, double>> timeseriesPoints(const std::string& inp) {
+    std::vector<std::pair<double, double>> out;
+    SWMM_Engine e = swmm_engine_create();
+    EXPECT_EQ(swmm_engine_open(e, inp.c_str(), "number_fields/_ts_points.rpt",
+                               "number_fields/_ts_points.out", nullptr),
+              SWMM_OK)
+        << inp;
+    const int idx = swmm_table_index(e, "TS1");
+    int n = 0;
+    swmm_table_get_point_count(e, idx, &n);
+    for (int i = 0; i < n; ++i) {
+        double x = 0.0, y = 0.0;
+        swmm_table_get_point(e, idx, i, &x, &y);
+        out.emplace_back(x, y);
+    }
+    swmm_engine_destroy(e);
+    return out;
+}
+
+} // namespace
+
+// Legacy table_readTimeseries reads any number of [date] time value entries from one row; v6
+// read the first and dropped the rest without a word.
+TEST(NumberFields, TimeseriesRowReadsEveryEntry) {
+    const std::string one = "number_fields/_ts_one_row.inp";
+    const std::string rows = "number_fields/_ts_rows.inp";
+    writeTimeseriesDeck(one, "TS1   1:00   0.5   01/01/2020 2:00   0.25   3.5   0.0\n");
+    writeTimeseriesDeck(rows, "TS1   1:00   0.5\nTS1   01/01/2020 2:00   0.25\nTS1   3.5   0.0\n");
+    const auto a = timeseriesPoints(one);
+    EXPECT_EQ(a.size(), 4u);
+    EXPECT_EQ(a, timeseriesPoints(rows));
+    EXPECT_EQ(legacyFirst(one, "number_fields/_ts_one_row.legacy"), "");
+}
+
+// A [TIMESERIES] row that legacy refuses gets legacy's error: too few tokens, or a time or a value
+// legacy cannot read. A leading integer is a time to legacy (`1abc` is 1:00), and an entry cut
+// short by the row's end is dropped without an error.
+TEST(NumberFields, TimeseriesErrorsMatchLegacy) {
+    const char* const rows[] = {"TS1   1.0",
+                                "TS1   1:00   0.0   2:00",
+                                "TS1   01/01/2020   1:00",
+                                "TS1   1:00   0.0   01/01/2020",
+                                "TS1   1:00   0.0   abc   1.0",
+                                "TS1   1:00   0.0   2:00   abc",
+                                "TS1   1abc   0.0",
+                                "TS1   1:-5   0.0",
+                                "TS1   FILE"};
+    const std::string inp = "number_fields/_ts_case.inp";
+    for (const char* row : rows) {
+        writeTimeseriesDeck(inp, std::string(row) + "\n");
+        EXPECT_EQ(v6First(inp, "number_fields/_ts_case.v6"),
+                  legacyFirst(inp, "number_fields/_ts_case.legacy"))
+            << row;
+    }
 }

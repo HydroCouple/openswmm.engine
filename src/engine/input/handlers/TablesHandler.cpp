@@ -80,8 +80,10 @@ namespace openswmm::input {
  * anchors survive interleaving and earlier sections: explicit slash-date rows use OADate, time-only
  * decimal hours/clock values wrap forward when <=prior time-of-day. Pre-date samples stay relative
  * and n_relative marks later start-date offsetting. FILE path:column is retained without loading or
- * marking streaming state. Values parse permissively; no monotonicity/finite/shape validation or
- * rollback of separate x/y appends.
+ * marking streaming state. A row holds any number of [date] time value entries, read as legacy
+ * table_readTimeseries reads them: a row with fewer than three tokens is ERR_ITEMS, a time or value
+ * that legacy cannot read is ERR_NUMBER naming it (the row's entries before it are kept), and an
+ * entry cut short by the row's end is dropped without an error. No monotonicity/finite validation.
  *
  * @param[in,out] ctx Context receiving authored hydrology configuration/deferred references/errors;
  *     caller serializes parsing with coherent current stores.
@@ -93,6 +95,7 @@ void handle_timeseries(SimulationContext& ctx, const std::vector<std::string>& l
     //   Name  Date  Time  Value   (with explicit date)
     //   Name        Time  Value   (date omitted — same day as previous row)
     //   Name  FILE  "path"        (external file reference)
+    // and, as legacy reads them, any number of [Date] Time Value entries on one row.
 
     std::string current_name;
     double last_date = 0.0;
@@ -165,8 +168,11 @@ void handle_timeseries(SimulationContext& ctx, const std::vector<std::string>& l
             continue;
         Table& tbl = ctx.tables[current_idx];
 
-        if (tok.size() < 2)
+        // Legacy table_readTimeseries: a row has at least a time and a value.
+        if (tok.size() < 3) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
             continue;
+        }
 
         // Detect FILE reference
         const std::string tok1_upper = Tokenizer::to_upper(tok[1]);
@@ -186,98 +192,116 @@ void handle_timeseries(SimulationContext& ctx, const std::vector<std::string>& l
             continue;
         }
 
-        // Detect whether tok[1] is a date. Legacy datetime_strToDate takes '/' or '-' as the
-        // separator (#234: "4-1-1980" read as a time, its hour as the value). A token with a
-        // '-' is a date when it has the month-day-year shape (parse_date returns 0 only when it
-        // does not; dates before 1900 are negative), so a negative decimal hour stays a time.
-        bool has_date = tok[1].find('/') != std::string::npos ||
-                        (tok[1].find('-') != std::string::npos && parse_date(tok[1]) != 0.0);
+        // The rest of the row is entries of [Date] Time Value, read in turn as legacy
+        // table_readTimeseries reads them; the row stops at its first bad token (benchmarks #10).
+        std::size_t k = 1;
+        while (k < tok.size()) {
+            // Detect whether tok[k] is a date. Legacy datetime_strToDate takes '/' or '-' as the
+            // separator (#234: "4-1-1980" read as a time, its hour as the value). A token with a
+            // '-' is a date when it has the month-day-year shape (parse_date returns 0 only when
+            // it does not; dates before 1900 are negative), so a negative decimal hour stays a time.
+            std::size_t date_k = 0;
+            if (tok[k].find('/') != std::string::npos ||
+                (tok[k].find('-') != std::string::npos && parse_date(tok[k]) != 0.0))
+                date_k = k++;
+            // An entry cut short by the row's end is dropped: legacy's loop ends there, and its
+            // ERR_ITEMS checks inside the loop cannot be reached.
+            if (k >= tok.size())
+                break;
+            if (!is_legacy_time(tok[k])) {
+                ctx.errors.push_back(format_error(ERR_NUMBER, tok[k]));
+                break;
+            }
+            const std::string& time_tok = tok[k++];
+            if (k >= tok.size())
+                break;
+            double y = 0.0;
+            if (!parse_double_strict(tok[k], y)) {
+                ctx.errors.push_back(format_error(ERR_NUMBER, tok[k]));
+                break;
+            }
+            ++k;
 
-        double x = 0.0;
-        double y = 0.0;
-
-        if (has_date && tok.size() >= 4) {
-            // Name  Date  Time  Value
-            x = parse_datetime(tok[1], tok[2]);
-            // Carry only the DATE (midnight) to subsequent date-less
-            // continuation rows — matching legacy table_readTimeseries, where
-            // aDate holds the date and x = aDate + aTime. Storing the FULL
-            // datetime here corrupted continuation rows (e.g. a row "00:30"
-            // after a dated "10/01/2003 00:25" became 00:25+00:30 = 00:55),
-            // scrambling rain/inflow hydrographs that repeat the date every N
-            // rows.
-            last_date = std::floor(x);
-            seen_date = true;
-            y = to_double(tok[3]);
-        } else if (!has_date && tok.size() >= 3) {
-            // Name  Time  Value  (continuation, uses last_date)
-            //
-            // The time token may be EITHER decimal hours (a bare number such
-            // as "0.25" or "3.0") OR a clock string "HH:MM[:SS]".  This mirrors
-            // legacy table_readTimeseries() / datetime_strToTime(): try a full
-            // decimal parse first — if the whole token is a number it is
-            // decimal hours, converted to a fraction of a day (÷24); otherwise
-            // fall back to the integer HH:MM:SS path.  The previous code only
-            // handled HH:MM:SS, so a bare "0.25" was truncated to 0, dropping
-            // most of the series (e.g. EXTRAN inflow hydrographs).
-            double time_frac = 0.0;
-            const char* tbeg = tok[1].data();
-            const char* tend = tbeg + tok[1].size();
-            double dec_hours = 0.0;
-            auto [dp, dec] = openswmm::from_chars_double(tbeg, tend, dec_hours);
-            if (dec == std::errc{} && dp == tend) {
-                // Whole token is a number → decimal hours → fraction of day.
-                time_frac = dec_hours / 24.0;
+            double x = 0.0;
+            if (date_k != 0) {
+                // Name  Date  Time  Value
+                x = parse_datetime(tok[date_k], time_tok);
+                // Carry only the DATE (midnight) to subsequent date-less
+                // continuation rows — matching legacy table_readTimeseries, where
+                // aDate holds the date and x = aDate + aTime. Storing the FULL
+                // datetime here corrupted continuation rows (e.g. a row "00:30"
+                // after a dated "10/01/2003 00:25" became 00:25+00:30 = 00:55),
+                // scrambling rain/inflow hydrographs that repeat the date every N
+                // rows.
+                last_date = std::floor(x);
+                seen_date = true;
             } else {
-                // Clock format HH:MM[:SS].  Use integer arithmetic matching
-                // legacy datetime_encodeTime() for identical time fractions.
-                unsigned th = 0, tm = 0;
-                double ts = 0.0;
-                const char* tp = tbeg;
-                auto rut = [&](unsigned& out) {
-                    auto [np, ec] = std::from_chars(tp, tend, out);
-                    if (ec != std::errc{})
-                        return;
-                    tp = np;
-                };
-                auto rdt = [&](double& out) {
-                    auto [np, ec] = openswmm::from_chars_double(tp, tend, out);
-                    if (ec != std::errc{})
-                        return;
-                    tp = np;
-                };
-                rut(th);
-                if (tp < tend && *tp == ':') {
-                    ++tp;
-                    rut(tm);
+                // Name  Time  Value  (continuation, uses last_date)
+                //
+                // The time token may be EITHER decimal hours (a bare number such
+                // as "0.25" or "3.0") OR a clock string "HH:MM[:SS]".  This mirrors
+                // legacy table_readTimeseries() / datetime_strToTime(): try a full
+                // decimal parse first — if the whole token is a number it is
+                // decimal hours, converted to a fraction of a day (÷24); otherwise
+                // fall back to the integer HH:MM:SS path.  The previous code only
+                // handled HH:MM:SS, so a bare "0.25" was truncated to 0, dropping
+                // most of the series (e.g. EXTRAN inflow hydrographs).
+                double time_frac = 0.0;
+                const char* tbeg = time_tok.data();
+                const char* tend = tbeg + time_tok.size();
+                double dec_hours = 0.0;
+                auto [dp, dec] = openswmm::from_chars_double(tbeg, tend, dec_hours);
+                if (dec == std::errc{} && dp == tend) {
+                    // Whole token is a number → decimal hours → fraction of day.
+                    time_frac = dec_hours / 24.0;
+                } else {
+                    // Clock format HH:MM[:SS].  Use integer arithmetic matching
+                    // legacy datetime_encodeTime() for identical time fractions.
+                    unsigned th = 0, tm = 0;
+                    double ts = 0.0;
+                    const char* tp = tbeg;
+                    auto rut = [&](unsigned& out) {
+                        auto [np, ec] = std::from_chars(tp, tend, out);
+                        if (ec != std::errc{})
+                            return;
+                        tp = np;
+                    };
+                    auto rdt = [&](double& out) {
+                        auto [np, ec] = openswmm::from_chars_double(tp, tend, out);
+                        if (ec != std::errc{})
+                            return;
+                        tp = np;
+                    };
+                    rut(th);
+                    if (tp < tend && *tp == ':') {
+                        ++tp;
+                        rut(tm);
+                    }
+                    if (tp < tend && *tp == ':') {
+                        ++tp;
+                        rdt(ts);
+                    }
+                    time_frac = datetime::encodeTime(static_cast<int>(th), static_cast<int>(tm),
+                                                     static_cast<int>(ts));
                 }
-                if (tp < tend && *tp == ':') {
-                    ++tp;
-                    rdt(ts);
+
+                // If the time wraps back to 0 (midnight) and we already have
+                // data, increment the day
+                if (!tbl.x.empty() && time_frac <= std::fmod(tbl.x.back(), 1.0)) {
+                    last_date += 1.0;
                 }
-                time_frac = datetime::encodeTime(static_cast<int>(th), static_cast<int>(tm),
-                                                 static_cast<int>(ts));
+                x = last_date + time_frac;
+                // Date-less rows before the series' first explicit date are
+                // elapsed times anchored at the simulation start — count them
+                // so the resolver adds start_date to exactly these rows (and
+                // InpWriter emits them back in time-only form).
+                if (!seen_date)
+                    tbl.n_relative = static_cast<int>(tbl.x.size()) + 1;
             }
 
-            // If the time wraps back to 0 (midnight) and we already have
-            // data, increment the day
-            if (!tbl.x.empty() && time_frac <= std::fmod(tbl.x.back(), 1.0)) {
-                last_date += 1.0;
-            }
-            x = last_date + time_frac;
-            y = to_double(tok[2]);
-            // Date-less rows before the series' first explicit date are
-            // elapsed times anchored at the simulation start — count them
-            // so the resolver adds start_date to exactly these rows (and
-            // InpWriter emits them back in time-only form).
-            if (!seen_date)
-                tbl.n_relative = static_cast<int>(tbl.x.size()) + 1;
-        } else {
-            continue;
+            tbl.x.push_back(x);
+            tbl.y.push_back(y);
         }
-
-        tbl.x.push_back(x);
-        tbl.y.push_back(y);
     }
 }
 

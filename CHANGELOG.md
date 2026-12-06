@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **A `[TIMESERIES]` row may hold several entries, and a word in one is an error, in OpenSWMM 6.0 as in SWMM 5.**
+  SWMM 5 reads any number of `[date] time value` entries from one row; OpenSWMM 6.0 read the first, dropped the
+  rest without a word, and read a word in a time or a value as 0. It now reads every entry, stops at a time or a
+  value SWMM 5 cannot read with ERROR 211 naming it, and reports a row of fewer than three tokens as ERROR 203. As
+  in SWMM 5, an entry cut short by the end of the row is dropped without an error, and a time that starts with an
+  integer reads as that hour (`1abc` is 1:00). No deck in the engine tests, the benchmarks corpus or the GUI's tests
+  and examples has a row SWMM 5 reads differently from before. `NumberFields.TimeseriesRowReadsEveryEntry`,
+  `NumberFields.TimeseriesErrorsMatchLegacy`. (openswmm.engine.benchmarks#10)
 - **openswmm-legacy 5.3.0 reports an `[OPTIONS]` error in a deck whose `[CONTROLS]` defines an EXPRESSION, instead
   of crashing.** The first input pass counts control expressions, which are created only once it succeeds. An
   `[OPTIONS]` error ends that pass, and closing the project then walked the counted expressions through an array

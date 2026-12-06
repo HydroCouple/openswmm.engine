@@ -307,6 +307,44 @@ inline double parse_time_day_fraction(std::string_view sv) {
 }
 
 /**
+ * @brief Whether legacy datetime_strToTime() reads @p sv as a time (benchmarks #10).
+ *
+ * A whole number is decimal hours. Otherwise legacy reads `hr:min:sec` with sscanf("%d:%d:%d"):
+ * a leading integer is enough and the rest of the token is ignored, so `1abc` is one hour and
+ * `abc` is not a time. A negative part refuses it. Only the check; values still come from
+ * parse_time_day_fraction() or the caller's own reading.
+ *
+ * @param[in] sv Borrowed token.
+ * @return True when legacy reads a time from the token.
+ */
+inline bool is_legacy_time(std::string_view sv) noexcept {
+    double hours = 0.0;
+    if (parse_double_strict(sv, hours))
+        return true;
+    const char* p = sv.data();
+    const char* end = p + sv.size();
+    auto read_int = [&](int& out) {
+        const char* q = (p < end && *p == '+') ? p + 1 : p; // %d takes a sign
+        const auto [np, ec] = std::from_chars(q, end, out);
+        if (ec != std::errc{})
+            return false;
+        p = np;
+        return true;
+    };
+    int hr = 0, min = 0, sec = 0;
+    if (!read_int(hr))
+        return false;
+    if (p < end && *p == ':') {
+        ++p;
+        if (read_int(min) && p < end && *p == ':') {
+            ++p;
+            read_int(sec);
+        }
+    }
+    return hr >= 0 && min >= 0 && sec >= 0;
+}
+
+/**
  * @brief Combine the permissive date and decimal-hour/clock parsers.
  *
  * @param[in] date_sv Borrowed date accepted by parse_date(), including its historical failure
