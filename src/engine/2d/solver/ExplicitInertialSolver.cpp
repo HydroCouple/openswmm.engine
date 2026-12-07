@@ -3132,6 +3132,54 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe() {
                 hiw[m] = std::max(hiw[m], wj[m]);
             }
         }
+        // A shoreline cell lost at least one neighbor to the dry side. With two left, the plane
+        // through them is an exact interpolant, and on a skewed stencil the connected face
+        // midpoints lie outside the hull of its data, so the face values take negative weights:
+        // a lake at rest around an emerged bump left rest from rounding at 30 s and reached 1e-2 m
+        // by 200 s (#228). Borrow the wet neighbors of the connected neighbors so the plane is a
+        // least-squares fit again. It stays exact for a linear surface; the first-ring count still
+        // decides the depth positivity scaling below.
+        const int ring1 = count;
+        if (shore && count >= 1 && count < mesh_->cell_vertex_count(i)) {
+            int seen[16], nseen = 0;
+            for (int p = begin; p < end; ++p) {
+                if (!(connected & (1u << (p - begin))))
+                    continue;
+                const int e = ed.cell_edge[p], j = ed.cL[e] == i ? ed.cR[e] : ed.cL[e];
+                const double hj = state_->depth[j], ej = state_->head[j];
+                for (int q = ed.cell_ptr[j]; q < ed.cell_ptr[j + 1] && nseen < 16; ++q) {
+                    const int e2 = ed.cell_edge[q], k = ed.cL[e2] == j ? ed.cR[e2] : ed.cL[e2];
+                    bool skip = (k == i);
+                    for (int r = begin; r < end && !skip; ++r) {
+                        const int e3 = ed.cell_edge[r];
+                        skip = (ed.cL[e3] == i ? ed.cR[e3] : ed.cL[e3]) == k;
+                    }
+                    for (int r = 0; r < nseen && !skip; ++r)
+                        skip = seen[r] == k;
+                    if (skip)
+                        continue;
+                    const double hk = state_->depth[k], ek = state_->head[k];
+                    const double sill = std::max(ej - hj, ek - hk);
+                    if (hk <= dry || !cell_active_[k] || ej - sill <= dry || ek - sill <= dry)
+                        continue;
+                    seen[nseen++] = k;
+                    const double dx = mesh_->tri_cx[k] - mesh_->tri_cx[i];
+                    const double dy = mesh_->tri_cy[k] - mesh_->tri_cy[i];
+                    const double wt = 1.0 / (dx * dx + dy * dy);
+                    xx += wt * dx * dx;
+                    xy += wt * dx * dy;
+                    yy += wt * dy * dy;
+                    const double wk[4] = {ek, qcx_[k] / hk, qcy_[k] / hk, hk};
+                    for (int m = 0; m < 4; ++m) {
+                        bx[m] += wt * dx * (wk[m] - wi[m]);
+                        by[m] += wt * dy * (wk[m] - wi[m]);
+                        lo[m] = std::min(lo[m], wk[m]);
+                        hiw[m] = std::max(hiw[m], wk[m]);
+                    }
+                    ++count;
+                }
+            }
+        }
         if (count < 2)
             continue;
         const double det = xx * yy - xy * xy;
@@ -3187,7 +3235,7 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe() {
                                                     std::min(wi[2], b[2]), std::max(wi[2], b[3])));
             }
         }
-        if (count < nvc) {
+        if (ring1 < nvc) {
             double positive = 1;
             for (int e = 0; e < nvc; ++e) {
                 const int a = mesh_->cell_vertex(i, e), b = mesh_->cell_vertex(i, (e + 1) % nvc);

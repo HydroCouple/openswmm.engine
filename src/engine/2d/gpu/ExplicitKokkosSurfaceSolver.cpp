@@ -2348,6 +2348,51 @@ void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe() {
                     hiw[m] = (hiw[m] < wj[m]) ? wj[m] : hiw[m];
                 }
             }
+            // A shoreline cell with two wet neighbors borrows their wet neighbors so its plane is
+            // a least-squares fit, not an exact interpolant whose face values take negative
+            // weights (#228 emerged bump; == serial). The first-ring count still decides the
+            // depth positivity scaling.
+            const int ring1 = count;
+            if (shore && count >= 1 && count < nvv(i)) {
+                int seen[16], nseen = 0;
+                for (int p = begin; p < end; ++p) {
+                    if (!(connected & (1u << (p - begin))))
+                        continue;
+                    const int e = edge(p), j = cLv(e) == i ? cRv(e) : cLv(e);
+                    const double hj = depth(j), ej = head(j);
+                    for (int q = ptr(j); q < ptr(j + 1) && nseen < 16; ++q) {
+                        const int e2 = edge(q), k = cLv(e2) == j ? cRv(e2) : cLv(e2);
+                        bool skip = (k == i);
+                        for (int r = begin; r < end && !skip; ++r) {
+                            const int e3 = edge(r);
+                            skip = (cLv(e3) == i ? cRv(e3) : cLv(e3)) == k;
+                        }
+                        for (int r = 0; r < nseen && !skip; ++r)
+                            skip = seen[r] == k;
+                        if (skip)
+                            continue;
+                        const double hk = depth(k), ek = head(k);
+                        const double sj = ej - hj, sk = ek - hk;
+                        const double sill = (sj < sk) ? sk : sj;
+                        if (hk <= dry || !active(k) || ej - sill <= dry || ek - sill <= dry)
+                            continue;
+                        seen[nseen++] = k;
+                        const double dx = cx(k) - cx(i), dy = cy(k) - cy(i);
+                        const double wt = 1 / (dx * dx + dy * dy);
+                        xx += wt * dx * dx;
+                        xy += wt * dx * dy;
+                        yy += wt * dy * dy;
+                        const double wk[4] = {ek, qcx(k) / hk, qcy(k) / hk, hk};
+                        for (int m = 0; m < 4; ++m) {
+                            bx[m] += wt * dx * (wk[m] - wi[m]);
+                            by[m] += wt * dy * (wk[m] - wi[m]);
+                            lo[m] = (wk[m] < lo[m]) ? wk[m] : lo[m];
+                            hiw[m] = (hiw[m] < wk[m]) ? wk[m] : hiw[m];
+                        }
+                        ++count;
+                    }
+                }
+            }
             if (count < 2)
                 return;
             const double det = xx * yy - xy * xy;
@@ -2402,7 +2447,7 @@ void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe() {
                     phi[2] = (l2 < phi[2]) ? l2 : phi[2];
                 }
             }
-            if (count < nvc) {
+            if (ring1 < nvc) {
                 double positive = 1;
                 for (int e = 0; e < nvc; ++e) {
                     const int a = cvv(i * kMaxCellVerts + e);
