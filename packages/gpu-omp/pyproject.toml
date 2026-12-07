@@ -93,7 +93,7 @@ test-skip = "*"
 
 [tool.cibuildwheel.linux]
 # Bootstrap vcpkg inside the manylinux/musllinux container and pre-install the
-# engine manifest's `gpu` feature only (Kokkos + sundials[kokkos]); no default
+# engine manifest's `gpu` feature only (Kokkos); no default
 # features. cibuildwheel mounts the repo root at /project (the engine vcpkg.json
 # + overlays live there); this package is built from /project/packages/gpu-omp.
 before-all = """
@@ -163,8 +163,7 @@ retry /host/vcpkg/bootstrap-vcpkg.sh -disableMetrics
   --x-manifest-root /project \
   --x-install-root /host/vcpkg/installed \
   --x-no-default-features \
-  --x-feature gpu \
-  --x-feature hypre
+  --x-feature gpu
 """
 before-build = "pip install ninja"
 environment  = { VCPKG_ROOT = "/host/vcpkg", CMAKE_POLICY_VERSION_MINIMUM = "3.5", VCPKG_FORCE_SYSTEM_BINARIES = "1" }

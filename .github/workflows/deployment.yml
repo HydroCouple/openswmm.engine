@@ -32,7 +32,7 @@ env:
   # in-container clone in pyproject's linux before-all via environment-pass).
   VCPKG_REF: "2026.07.29"
   # macOS minimum target. Set globally so the engine build job AND vcpkg's
-  # dependency builds (SUNDIALS/HDF5/sqlite3) compile at this floor; ignored on
+  # dependency builds (HDF5/sqlite3) compile at this floor; ignored on
   # Linux/Windows. The Python wheels set the same value via cibuildwheel
   # (pyproject [tool.cibuildwheel.macos].environment). Must be ≤ every bundled
   # dylib's minimum or delocate/CPack will ship libs that won't load on 11.x.
@@ -249,22 +249,19 @@ jobs:
 
       - name: Configure (Release)
         # Release packaging skips the test/benchmark targets so vcpkg pulls only
-        # the runtime deps. Kokkos + hypre/AMG are vcpkg/CMake defaults, but
-        # requested EXPLICITLY here so the release zip always ships the
-        # Kokkos-OpenMP plugin and a BoomerAMG-linked engine even if a default
-        # ever flips: VCPKG_MANIFEST_FEATURES "2d;gpu;hypre" pulls Kokkos +
-        # sundials[kokkos] + hypre; OPENSWMM_BUILD_GPU_PLUGIN=ON (omp backend)
-        # builds the plugin (find_package(Kokkos REQUIRED) fails configure if
-        # Kokkos is absent); OPENSWMM_WITH_HYPRE=ON wires BoomerAMG
-        # (find_package(HYPRE REQUIRED) fails configure if hypre is absent).
+        # the runtime deps. Kokkos is a vcpkg/CMake default, but requested
+        # EXPLICITLY here so the release zip always ships the Kokkos-OpenMP
+        # plugin even if a default ever flips: VCPKG_MANIFEST_FEATURES "2d;gpu"
+        # pulls Kokkos; OPENSWMM_BUILD_GPU_PLUGIN=ON (omp backend) builds the
+        # plugin (find_package(Kokkos REQUIRED) fails configure if Kokkos is
+        # absent).
         run: >
           cmake
           --preset=${{ matrix.cmake_preset }}
           -B build-${{ matrix.vcpkg_triplet }}
-          -DVCPKG_MANIFEST_FEATURES="2d;gpu;hypre"
+          -DVCPKG_MANIFEST_FEATURES="2d;gpu"
           -DOPENSWMM_BUILD_GPU_PLUGIN=ON
           -DOPENSWMM_GPU_BACKEND=omp
-          -DOPENSWMM_WITH_HYPRE=ON
           -DOPENSWMM_BUILD_TESTS=OFF
           -DOPENSWMM_BUILD_UNIT_TESTS=OFF
           -DOPENSWMM_BUILD_REGRESSION_TESTS=OFF
@@ -276,9 +273,8 @@ jobs:
         run: cmake --build build-${{ matrix.vcpkg_triplet }} --target package --config Release
 
       # Gate: fail if the Kokkos GPU plugin did not build (silent Kokkos-default
-      # regression). The AMG link is already gated by OPENSWMM_WITH_HYPRE=ON ->
-      # find_package(HYPRE REQUIRED) at configure; this catches a plugin that
-      # configured but failed to produce a binary.
+      # regression); this catches a plugin that configured but failed to
+      # produce a binary.
       - name: Verify Kokkos plugin built (Unix)
         if: runner.os != 'Windows'
         shell: bash
@@ -523,7 +519,7 @@ jobs:
   #  Separate distribution that ships ONLY the Kokkos-OpenMP plugin
   #  (libopenswmm_gpu_omp). Built from packages/gpu-omp/ — its CMakeLists reuses
   #  the engine's real plugin CMake (src/engine/2d/gpu, omp backend) and pulls
-  #  only the vcpkg `gpu` feature (Kokkos + sundials[kokkos]). No GPU driver is
+  #  only the vcpkg `gpu` feature (Kokkos). No GPU driver is
   #  needed (OpenMP), so the same OS/arch matrix as the base wheels applies.
   #  wheel.py-api=py3 ⇒ one py3-none wheel per platform. Independent of `wheels`.
   # ──────────────────────────────────────────────────────────────────────

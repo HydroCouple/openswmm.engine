@@ -151,11 +151,11 @@ jobs:
         shell: pwsh
         run: echo "VCPKG_ROOT=${{ github.workspace }}\vcpkg" >> $env:GITHUB_ENV
 
-      # gpu;hypre are vcpkg default-features and the plugin/hypre CMake options
-      # default ON, but request them EXPLICITLY so the Kokkos `tests/gpu` parity
-      # tests and the BoomerAMG path are always built+exercised here even if an
-      # upstream default flips (find_package(Kokkos/HYPRE REQUIRED) → configure
-      # fails loudly rather than silently dropping Kokkos/AMG).
+      # gpu is a vcpkg default-feature and the plugin CMake option defaults ON,
+      # but request them EXPLICITLY so the Kokkos `tests/gpu` parity tests are
+      # always built+exercised here even if an upstream default flips
+      # (find_package(Kokkos REQUIRED) → configure fails loudly rather than
+      # silently dropping Kokkos).
       # With CMP0184 NEW, CMake adds /RTC1 separately from *_FLAGS_DEBUG.
       # Disable it for this optimized Debug build: MSVC rejects /RTC1 with /O1.
       - name: Configure
@@ -163,12 +163,11 @@ jobs:
           cmake
           --preset=${{ matrix.cmake_preset }}-debug
           -B build-${{ matrix.vcpkg_triplet }}
-          -DVCPKG_MANIFEST_FEATURES="tests;geopackage;gpu;hypre"
+          -DVCPKG_MANIFEST_FEATURES="tests;geopackage;gpu"
           -DOPENSWMM_BUILD_TESTS=OFF
           -DOPENSWMM_BUILD_UNIT_TESTS=ON
           -DOPENSWMM_BUILD_GPU_PLUGIN=ON
           -DOPENSWMM_GPU_BACKEND=omp
-          -DOPENSWMM_WITH_HYPRE=ON
           -DOPENSWMM_WITH_GEOPACKAGE=ON
           ${{ runner.os == 'Windows' && '-DCMAKE_MSVC_RUNTIME_CHECKS=' || '' }}
           "-DCMAKE_C_FLAGS_DEBUG=${{ runner.os == 'Windows' && '/Zi /O1 /DDEBUG' || '-O1 -g -DDEBUG' }}"
@@ -229,10 +228,10 @@ jobs:
           BT="${{ github.workspace }}/vcpkg/buildtrees"
           if [ ! -d "$BT" ]; then echo "No vcpkg buildtrees at $BT"; exit 0; fi
           # Dump the per-package build logs for the deps most likely to fail
-          # here (Kokkos is the current culprit; sundials/hdf5 pull it in).
+          # here (Kokkos is the current culprit).
           # Falls back to every *.log if none of those dirs exist.
           dirs=""
-          for d in kokkos sundials hdf5; do
+          for d in kokkos hdf5; do
             [ -d "$BT/$d" ] && dirs="$dirs $BT/$d"
           done
           [ -z "$dirs" ] && dirs="$BT"
@@ -257,20 +256,19 @@ jobs:
 
       # ── Release build for Python wheel consumption ────────────────────────
       # vcpkg packages are already in the binary cache from the Debug build
-      # above, so this configure is fast (no SUNDIALS recompilation).
+      # above, so this configure is fast (no dependency recompilation).
       - name: Configure (Release, for Python wheel)
         run: >
           cmake
           --preset=${{ matrix.cmake_preset }}
           -B build-${{ matrix.vcpkg_triplet }}-release
-          -DVCPKG_MANIFEST_FEATURES="geopackage;gpu;hypre"
+          -DVCPKG_MANIFEST_FEATURES="geopackage;gpu"
           -DOPENSWMM_BUILD_TESTS=OFF
           -DOPENSWMM_BUILD_UNIT_TESTS=OFF
           -DOPENSWMM_BUILD_REGRESSION_TESTS=OFF
           -DOPENSWMM_BUILD_BENCHMARKS=OFF
           -DOPENSWMM_BUILD_GPU_PLUGIN=ON
           -DOPENSWMM_GPU_BACKEND=omp
-          -DOPENSWMM_WITH_HYPRE=ON
           -DOPENSWMM_WITH_GEOPACKAGE=ON
           -DCMAKE_OSX_ARCHITECTURES=${{ matrix.cmake_osx_arch }}
 

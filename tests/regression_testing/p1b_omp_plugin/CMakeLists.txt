@@ -1,7 +1,7 @@
 # Standalone driver for Phase 1 Gate P1-B: build the REAL openswmm_gpu_omp
 # plugin from src/engine/2d/gpu/CMakeLists.txt (omp backend) against an
-# installed Kokkos + SUNDIALS[kokkos], isolated from the engine build's custom
-# OpenMP finder / IPO / SUNDIALS-config coupling. This exercises the actual
+# installed Kokkos, isolated from the engine build's custom
+# OpenMP finder / IPO coupling. This exercises the actual
 # plugin CMake + sources under review, nothing bespoke.
 #
 #   cmake -S tests/regression_testing/p1b_omp_plugin -B build/p1b-omp \
