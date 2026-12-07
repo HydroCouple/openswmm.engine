@@ -1333,6 +1333,18 @@ struct SimulationContext {
             {std::move(msg), input_cursor.section, input_row_line(), std::move(names_defined)});
     }
 
+    /**
+     * @brief The current row's error @p msg, which legacy finds only after the names
+     *        @p names_defined tests: reported now when they are all defined, held otherwise.
+     */
+    void row_error_after_names(std::string msg,
+                               std::function<bool(const SimulationContext&)> names_defined) {
+        if (names_defined(*this))
+            errors.push_back(std::move(msg));
+        else
+            hold_row_error(std::move(msg), std::move(names_defined));
+    }
+
     /** @brief Report the held row errors whose names are defined, at their rows. */
     void report_held_row_errors() {
         for (auto& h : held_row_errors)
@@ -1383,6 +1395,18 @@ struct SimulationContext {
      *        Filled by the .inp reader and cleared by the open.
      */
     std::vector<std::vector<int>> control_rule_lines;
+
+    /**
+     * @brief Push @p msg, an error legacy writes without a line (report_writeErrorMsg) while it
+     *        reads the current row: it keeps the row's place in file order, before the row's
+     *        own errors, but the report gives it no line.
+     */
+    void push_unlined_error(std::string msg) {
+        stamp_input_errors();
+        error_locations.resize(errors.size());
+        errors.push_back(std::move(msg));
+        error_locations.push_back({input_cursor.section, input_row_line(), false});
+    }
 
     /** @brief Stamp the errors raised since the last stamp with the cursor's row. */
     void stamp_input_errors() {

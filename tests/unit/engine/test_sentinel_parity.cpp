@@ -389,7 +389,7 @@ TEST(SentinelParityRegulators, Geom1ZeroOnAnAllowedShapeReportsOnlyTheCrossSecti
     std::string rpt;
     EXPECT_NE(run_model("sentinel_regulator_geom1_zero", rpt), SWMM_OK);
     EXPECT_TRUE(contains(
-        rpt, "ERROR 119: invalid cross section for Link W_TR (Geom1 0 in [XSECTIONS] must be > 0)"))
+        rpt, "ERROR 119: invalid cross section for Link W_TR in [XSECTIONS] (Geom1 0 must be > 0)"))
         << rpt;
     EXPECT_FALSE(contains(rpt, "ERROR 143: Regulator")) << rpt;
 }

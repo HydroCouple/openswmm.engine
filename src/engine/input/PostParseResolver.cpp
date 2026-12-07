@@ -43,6 +43,7 @@
 #include "../hydraulics/XSectBatch.hpp"
 #include "../hydraulics/LegacyShapeBoundary.hpp"
 #include "../hydraulics/Link.hpp"
+#include "../hydraulics/Node.hpp"
 #include "../hydraulics/Street.hpp"
 #include "../hydraulics/ForceMain.hpp"
 #include "../edit/VirtualJunctionOps.hpp"
@@ -56,6 +57,7 @@
 // SolverOptions2D is only forward-declared in SimulationContext.hpp; the full
 // definition is needed to resolve its mesh_file / output_file slots.
 #include "../2d/data/SolverOptions2D.hpp"
+#include "../2d/data/MeshData.hpp"
 #endif
 #include <algorithm>
 #include <cctype>
@@ -2565,6 +2567,10 @@ StandardSection resolve_standard_section(SimulationContext& ctx, int j, ExactCir
     XSectParams xs;
     double p[4] = {ctx.links.xsect_geom1[uj], ctx.links.xsect_geom2[uj], ctx.links.xsect_geom3[uj],
                    ctx.links.xsect_geom4[uj]};
+    // Legacy link_readXsectParams ignores Geom3 and Geom4 of an open rectangle that is
+    // not a conduit (link.c:255).
+    if (shape == XsectShape::RECT_OPEN && ctx.links.type[uj] != LinkType::CONDUIT)
+        p[2] = p[3] = 0.0;
     const int rc = xsect::setParams(xs, link::translateShape(shape), p, ucf_len);
     if (rc != 0)
         return StandardSection::REFUSED;
@@ -3576,17 +3582,6 @@ void resolve_cross_references(SimulationContext& ctx) {
                 bad_name = true;
             }
         }
-        // legacy divider_validate (node.c:1212-1217): the diversion link must
-        // exist and touch the divider, else ERROR 136. A divider without one
-        // used to run with an undefined split.
-        const int dl = D.link[ur];
-        if (!bad_name && (dl < 0 || dl >= n_links ||
-                          (ctx.links.node1[static_cast<std::size_t>(dl)] != i &&
-                           ctx.links.node2[static_cast<std::size_t>(dl)] != i)))
-            ctx.validation_errors.emplace_back(
-                SimulationContext::ValidationStage::NODES,
-                format_error(ERR_DIVIDER_LINK, ctx.node_names.name_of(i)));
-
         // Re-resolve diversion curve name → index (TABULAR dividers). Legacy
         // divider_readParams: an unknown curve is ERROR 209, read after the
         // diversion link; v6 left the curve unresolved without a word
@@ -3872,12 +3867,18 @@ void resolve_cross_references(SimulationContext& ctx) {
         // parity notes on the legacy transforms live with the helper.
         const int t_us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
         const double t_ucf = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(t_us)];
+        // The .inp reader checks the transects it reads as legacy does (handle_transects); a
+        // transect from elsewhere without channel roughness is refused here.
+        const bool read_transects =
+            std::any_of(ctx.input_section_ranges.begin(), ctx.input_section_ranges.end(),
+                        [](const auto& r) { return r.section == "TRANSECTS"; });
         for (int t = 0; t < nt; ++t) {
             auto ut = static_cast<std::size_t>(t);
             auto& td = ctx.transect_tables[ut];
             if (!transect::buildFromStore(ctx.transects, t, t_ucf, td)) {
-                ctx.push_row_error(format_error(ERR_TRANSECT_MANNING, td.name), "TRANSECTS",
-                                   td.name, 1);
+                if (!read_transects)
+                    ctx.push_row_error(format_error(ERR_TRANSECT_MANNING, td.name), "TRANSECTS",
+                                       td.name, 1);
                 continue;
             }
         }
@@ -4690,6 +4691,13 @@ void resolve_cross_references(SimulationContext& ctx) {
             extend_to_crown(ctx.links.node2[uj], ctx.links.offset2[uj] + y_full);
     }
 
+    const double qcf = ucf::Qcf[static_cast<int>(ctx.options.flow_units)];
+    const int unit_sys = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
+    bool has_2d_surface = false;
+#ifdef OPENSWMM_HAS_2D
+    has_2d_surface = ctx.twod_io.mesh != nullptr && ctx.twod_io.mesh->n_triangles() >= 1 &&
+                     ctx.twod_io.mesh->n_vertices() >= 3;
+#endif
     for (int n = 0; n < n_nodes; ++n) {
         auto un = static_cast<std::size_t>(n);
         if (ctx.nodes.full_depth[un] > authored_full_depth[un] && authored_full_depth[un] > 0.0) {
@@ -4698,6 +4706,49 @@ void resolve_cross_references(SimulationContext& ctx) {
         } else if (crown_above_storage[un]) {
             ctx.warnings.push_back(
                 format_warning(WARN_LINK_ABOVE_STORAGE, ctx.node_names.name_of(n)));
+        }
+        // Then legacy node_validate's errors (node.c:231-240), held for validate_project:
+        // ERROR 138 for an initial depth above the full and surcharge depths, 140 for a storage
+        // unit whose volume at full depth is negative, and for a divider ERROR 136 and 137. A
+        // virtual junction's initial depth is seeded from its pool, not authored, so it is not
+        // checked; nor is a storage unit's under ALLOW_PONDING in a deck with a 2D surface, which
+        // may start ponded above its rim (a 6.0 start legacy cannot read; SWMMEngine keeps that
+        // volume, CON-01).
+        const auto hold = [&](int code) {
+            ctx.validation_errors.emplace_back(SimulationContext::ValidationStage::NODES,
+                                               format_error(code, ctx.node_names.name_of(n)));
+        };
+        const bool ponded_2d_start =
+            has_2d_surface && ctx.options.allow_ponding && ctx.nodes.type[un] == NodeType::STORAGE;
+        if (ctx.nodes.is_virtual[un] == 0 && !ponded_2d_start &&
+            ctx.nodes.init_depth[un] > ctx.nodes.full_depth[un] + ctx.nodes.sur_depth[un])
+            hold(ERR_NODE_DEPTH);
+        if (ctx.nodes.type[un] == NodeType::STORAGE &&
+            node::getVolume(ctx.nodes, n, ctx.nodes.full_depth[un], &ctx.tables, unit_sys,
+                            &ctx.node_subtypes) < 0.0)
+            hold(ERR_STORAGE_VOLUME);
+        const int r =
+            ctx.nodes.type[un] == NodeType::DIVIDER ? ctx.node_subtypes.divider_row(n) : -1;
+        if (r < 0)
+            continue;
+        const auto& D = ctx.node_subtypes.dividers;
+        const auto ur = static_cast<std::size_t>(r);
+        // legacy divider_validate (node.c:1234-1252): the diversion link must exist and touch
+        // the divider, else ERROR 136 (a divider without one used to run with an undefined
+        // split), unless its name is undefined, which is ERROR 209 at its row. A weir divider
+        // whose height or coefficient is not positive, or whose minimum flow is above its full
+        // flow, is ERROR 137.
+        const int dl = D.link[ur];
+        const bool bad_name = dl < 0 && !D.link_name[ur].empty() && D.link_name[ur] != "*";
+        if (!bad_name && (dl < 0 || dl >= n_links ||
+                          (ctx.links.node1[static_cast<std::size_t>(dl)] != n &&
+                           ctx.links.node2[static_cast<std::size_t>(dl)] != n)))
+            hold(ERR_DIVIDER_LINK);
+        if (D.method[ur] == DividerType::WEIR) {
+            const double dh = D.max_depth[ur];
+            const double cw = D.cd[ur];
+            if (dh <= 0.0 || cw <= 0.0 || D.cutoff[ur] > cw * std::pow(dh, 1.5) / qcf)
+                hold(ERR_WEIR_DIVIDER);
         }
     }
 

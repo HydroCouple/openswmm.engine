@@ -23,6 +23,30 @@ retroactive.
 
 ## [Unreleased]
 
+- **A node, link or transect value SWMM 5 refuses is an error in OpenSWMM 6.0 too.** OpenSWMM 6.0 ran a storage unit
+  whose shape or exfiltration parameters are out of range, a negative pump depth, orifice coefficient or close time,
+  weir coefficient, end contractions, end coefficient or road width, or loss coefficient, a cross section
+  `xsect_setParams` refuses for its shape, a CUSTOM depth that is not positive, a negative culvert code, a conduit
+  whose length or roughness is not positive, a node that starts deeper than its full and surcharge depths, a storage
+  unit with a negative volume at full depth, a divider whose link does not touch it or whose weir cannot carry its
+  minimum flow, and transects SWMM 5 refuses (a negative NC value, no channel roughness, a GR station left of the one
+  before it, too few or too many stations, banks out of order, no depth). Like SWMM 5, it now reports ERROR 211 (or
+  203 for two exfiltration items), 119, 111, 113, 138, 140, 136, 137 and 221 to 231, at SWMM 5's row or, for the
+  checks SWMM 5 makes after reading, without a line. A transect is checked at the next NC row and at the end of
+  `[TRANSECTS]`; SWMM 5 skips the last one when no known section follows. When a link or storage row's node or curve
+  is never defined and a field after it is bad too, the error names the undefined object, as SWMM 5's does. Two kinds
+  of node are not checked against their full depth: a virtual junction, whose starting depth is seeded from its pool,
+  and a storage unit under ALLOW_PONDING in a deck with a 2D surface, which may start ponded above its rim, a 6.0
+  start SWMM 5 cannot read. The Geom1 message's detail now follows the section ("invalid cross section for Link W_TR
+  in [XSECTIONS] (Geom1 0 must be > 0)"). The benchmarks corpus decks these checks flag were each refused at an
+  earlier row already. `NumberFields.NodeAndLinkRangesMatchLegacy`,
+  `NumberFields.NodeAndLinkNamesComeBeforeTheirFields`. (openswmm.engine.benchmarks#10)
+- **TRUE, FALSE, 1 and 0 are no longer read as YES and NO.** SWMM 5 reads a flap gate, a weir's can-surcharge flag, a
+  pollutant's snow-only flag and the `[REPORT]` YES/NO options by the word's start (NO or YES, any case) and refuses
+  any other word with ERROR 205; OpenSWMM 6.0 also took TRUE/FALSE/1/0 there. It now refuses them with ERROR 205, as
+  SWMM 5 does. The writer has always written YES and NO. No benchmarks corpus deck that opens uses them; four GUI
+  tests' decks did and now say NO. `InpWriterRoundTrip.AlternateBooleanSpellingsAreRefusedForEveryGate`,
+  `NumberFields.NodesMatchLegacy`, `NumberFields.LinksMatchLegacy`. (openswmm.engine.benchmarks#10)
 - **A word, a negative value or a missing item in a `[SUBCATCHMENTS]`, `[SUBAREAS]`, `[INFILTRATION]` or
   `[RAINGAGES]` row is an error, in OpenSWMM 6.0 as in SWMM 5.** OpenSWMM 6.0 read a word in a number field as 0 and
   ran. It read a subcatchment row without CurbLen, an `[INFILTRATION]` row with fewer parameters than its method (a

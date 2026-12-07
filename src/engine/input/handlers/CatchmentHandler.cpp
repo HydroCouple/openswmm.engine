@@ -79,23 +79,6 @@ namespace openswmm::input {
  * @param[in,out] ctx Context with coherent current SubcatchData; other stores are separate.
  * @param[in] idx Nonnegative registered index <INT_MAX; idx+1 must fit.
  */
-/**
- * @brief Report the current row's @p msg, unless a name legacy checks before it is not yet
- *        defined: then hold it until every section is read (SimulationContext::hold_row_error).
- *
- * @param[in,out] ctx Context receiving the error now or the held error.
- * @param[in] msg The row's error.
- * @param[in] names_defined True when every name legacy checks before @p msg is defined; asked now
- *     and again once the names resolve.
- */
-static void row_error_after_names(SimulationContext& ctx, std::string msg,
-                                  std::function<bool(const SimulationContext&)> names_defined) {
-    if (names_defined(ctx))
-        ctx.errors.push_back(std::move(msg));
-    else
-        ctx.hold_row_error(std::move(msg), std::move(names_defined));
-}
-
 static void ensure_subcatch_capacity(SimulationContext& ctx, int idx) {
     ctx.subcatches.grow_to(idx + 1);
 }
@@ -243,7 +226,7 @@ void handle_subcatchments(SimulationContext& ctx, const std::vector<std::string>
         };
         std::vector<std::string> fault;
         if (!values_ok(fault, tok, {3, 4, 5, 6, 7}, [](double x) { return x >= 0.0; })) {
-            row_error_after_names(ctx, std::move(fault.front()), gage_and_outlet);
+            ctx.row_error_after_names(std::move(fault.front()), gage_and_outlet);
             continue;
         }
 
@@ -272,8 +255,8 @@ void handle_subcatchments(SimulationContext& ctx, const std::vector<std::string>
         // v6 ignored a non-positive one. Legacy finds the snow pack before them.
         if (!values_ok(fault, tok, {9, 10}, [](double x) { return x > 0.0; })) {
             const std::string pack = tok[8] != "*" ? tok[8] : std::string{};
-            row_error_after_names(
-                ctx, std::move(fault.front()), [gage_and_outlet, pack](const SimulationContext& c) {
+            ctx.row_error_after_names(
+                std::move(fault.front()), [gage_and_outlet, pack](const SimulationContext& c) {
                     return gage_and_outlet(c) && (pack.empty() || c.snowpack_names.find(pack) >= 0);
                 });
             continue;
@@ -609,10 +592,10 @@ void handle_raingages(SimulationContext& ctx, const std::vector<std::string>& li
             // ERROR 209 (PostParseResolver), so the 211 waits for a series defined further down.
             std::vector<std::string> fault;
             if (!values_ok(fault, tok, {6}, [](double x) { return x > 0.0; })) {
-                row_error_after_names(ctx, std::move(fault.front()),
-                                      [series = tok[5]](const SimulationContext& c) {
-                                          return c.find_timeseries(series) >= 0;
-                                      });
+                ctx.row_error_after_names(std::move(fault.front()),
+                                          [series = tok[5]](const SimulationContext& c) {
+                                              return c.find_timeseries(series) >= 0;
+                                          });
                 continue;
             }
             if (tok.size() > 6)

@@ -783,39 +783,24 @@ TEST(InpWriterRoundTrip, StructureFlapGatesSurviveAReopen) {
     EXPECT_EQ(oflag, 1) << "[OUTFALLS] gate";
 }
 
-// Gated YES is not the only spelling a deck can carry: Tokenizer::parse_boolean
-// accepts YES/TRUE/1, and [LOSSES] and [OUTFALLS] have always used it. The
-// orifice, weir and outlet sections instead tested a bare
-// to_upper(tok) == "YES", so the same word meant different things depending on
-// which section it appeared in. Every gate in this fixture is spelled TRUE or 1.
-TEST(InpWriterRoundTrip, AlternateBooleanSpellingsAreAcceptedForEveryGate) {
-    const auto g = gen1("flap_gate_spellings.inp");
-    ASSERT_FALSE(g.text.empty());
-
-    // The writer normalises every accepted spelling to YES on the way out.
-    EXPECT_EQ(row(g.text, "ORIFICES", "OR1").at(6), "YES") << "[ORIFICES] TRUE";
-    EXPECT_EQ(row(g.text, "WEIRS", "W1").at(6), "YES") << "[WEIRS] 1";
-    EXPECT_EQ(row(g.text, "OUTLETS", "L1").at(7), "YES") << "[OUTLETS] TRUE";
-    EXPECT_EQ(row(g.text, "LOSSES", "C1").at(4), "YES") << "[LOSSES] TRUE";
-    // FREE outfalls carry no stage-data column, so Gated is the 4th token,
-    // not the 5th — the same left-shift the parser handles at NodesHandler.cpp.
-    EXPECT_EQ(row(g.text, "OUTFALLS", "O1").at(3), "YES") << "[OUTFALLS] 1";
-
-    // And the flags really are set, not merely echoed as text.
-    Reopened r("_flap_gate_spellings_rt1.inp");
-    ASSERT_NE(r.e, nullptr);
-    for (const char* name : {"C1", "OR1", "W1", "L1"}) {
-        const int j = swmm_link_index(r.e, name);
-        ASSERT_GE(j, 0) << name;
-        int flag = -1;
-        EXPECT_EQ(swmm_link_get_flap_gate(r.e, j, &flag), SWMM_OK) << name;
-        EXPECT_EQ(flag, 1) << name << ": alternate spelling did not set the gate";
-    }
-    const int o1 = swmm_node_index(r.e, "O1");
-    ASSERT_GE(o1, 0);
-    int oflag = -1;
-    EXPECT_EQ(swmm_node_get_outfall_flap_gate(r.e, o1, &oflag), SWMM_OK);
-    EXPECT_EQ(oflag, 1) << "[OUTFALLS] gate from the '1' spelling";
+// Legacy reads every flap gate with findmatch over {NO, YES}, so TRUE and 1, which this engine
+// took as YES until benchmarks #10, are ERROR 205 naming the word, row by row, as in legacy. Every
+// gate in this fixture is spelled TRUE or 1.
+TEST(InpWriterRoundTrip, AlternateBooleanSpellingsAreRefusedForEveryGate) {
+    SWMMEngine strict;
+    EXPECT_NE(strict.open(data("flap_gate_spellings.inp").c_str(),
+                          data("_flap_gate_spellings_strict.rpt").c_str(), nullptr),
+              SWMM_OK);
+    const auto& errors = strict.context().errors;
+    const auto count = [&](const std::string& text) {
+        return std::count_if(errors.begin(), errors.end(), [&](const std::string& e) {
+            return e.find(text) != std::string::npos;
+        });
+    };
+    // [ORIFICES], [OUTLETS] and [LOSSES] TRUE; [WEIRS] and [OUTFALLS] 1.
+    EXPECT_EQ(count("ERROR 205: invalid keyword TRUE"), 3);
+    EXPECT_EQ(count("ERROR 205: invalid keyword 1"), 2);
+    EXPECT_EQ(errors.size(), 5u);
 }
 
 // ===========================================================================
@@ -826,8 +811,8 @@ TEST(InpWriterRoundTrip, AlternateBooleanSpellingsAreAcceptedForEveryGate) {
 // ===========================================================================
 
 TEST(InpWriterRoundTrip, TheWriterConvergesAtTheSecondGeneration) {
-    for (const char* fixture : {"hydrology.inp", "section_order.inp", "inlet_usage.inp",
-                                "flap_gates.inp", "flap_gate_spellings.inp"}) {
+    for (const char* fixture :
+         {"hydrology.inp", "section_order.inp", "inlet_usage.inp", "flap_gates.inp"}) {
         const std::string stem(fixture, std::string(fixture).size() - 4);
         writeOnce(fixture, "_" + stem + "_rt1.inp");
         writeOnce("_" + stem + "_rt1.inp", "_" + stem + "_rt2.inp");

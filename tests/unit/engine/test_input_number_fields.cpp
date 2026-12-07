@@ -250,10 +250,10 @@ void expectLegacyErrors(const std::string& handler, const Lines& values = {"abc"
 } // namespace
 
 TEST(NumberFields, NodesMatchLegacy) {
-    expectLegacyErrors("Nodes");
+    expectLegacyErrors("Nodes", {"abc", "-1", "0"});
 }
 TEST(NumberFields, LinksMatchLegacy) {
-    expectLegacyErrors("Links");
+    expectLegacyErrors("Links", {"abc", "-1", "0"});
 }
 TEST(NumberFields, CatchmentMatchesLegacy) {
     expectLegacyErrors("Catchment", {"abc", "-1", "0"});
@@ -495,8 +495,7 @@ TEST(NumberFields, NodeRowErrorsMatchLegacy) {
 // legacy's counting pass registers every name, so the [XSECTIONS] rows naming it read as before.
 // v6 skipped a short link row without a word (its [XSECTIONS] row then failed instead) and read a
 // short weir, X1, NC or GR row with defaults. The NC and GR cases keep an earlier full row, so TR1
-// stays valid: legacy's transect_validate would otherwise add an error that v6 places at the X1
-// row (227) or lacks (223). A word in a geometry field is ERROR 211, but legacy does not read a
+// stays valid. A word in a geometry field is ERROR 211, but legacy does not read a
 // CUSTOM shape's Geom3 and Geom4, and reads Barrels and the culvert code with atoi ("2abc" is 2, a
 // word in the culvert code is 0). Every error of the report is compared.
 TEST(NumberFields, LinkRowErrorsMatchLegacy) {
@@ -519,6 +518,116 @@ TEST(NumberFields, LinkRowErrorsMatchLegacy) {
         v6First(inp, "number_fields/_link_case.v6");
         EXPECT_EQ(allErrors("number_fields/_link_case.v6.rpt"),
                   allErrors("number_fields/_link_case.legacy.rpt"))
+            << with;
+    }
+}
+
+// Legacy's value ranges for nodes, links and transects, as it tests them: a storage shape's
+// parameters and its exfiltration's Green-Ampt parameters (two exfiltration items are ERROR 203),
+// a weir's coefficients, end contractions and road width, a cross section xsect_setParams refuses
+// (ERROR 119; an open rectangle that is not a conduit ignores Geom3), a CUSTOM depth and a culvert
+// code (ERROR 211). Then the checks legacy makes without a line: a conduit's length (111) and
+// roughness (113), link by link, a node's initial depth above its full and surcharge depths (138,
+// with ponding allowed too; only a 2D deck's storage unit may start ponded), a storage unit's
+// negative volume at full depth (140), a divider's link that does not touch it (136) and its
+// weir's parameters (137), and a transect's stations, roughness, banks and depth (223 to 231) when
+// the next NC row or section starts; a station left of the one before it is ERROR 221 at its GR
+// row, as its factor places it, and an NC row's negative or missing channel roughness ERROR 211 or
+// 227 naming nothing. v6 ran all of these. Every error of the report is compared.
+TEST(NumberFields, NodeAndLinkRangesMatchLegacy) {
+    // A divider D1 that both C2 and C3 leave, as kinematic wave requires.
+    const char* const kTwoConduits =
+        "C2   J2   J1   400   0.013   0   0\nC3   J3   J1   400   0.013   0   0";
+    const std::pair<const char*, const char*> cases[] = {
+        {"SU1   90   8   0   FUNCTIONAL   100   0   50   0   0   0.5",
+         "SU1   90   8   0   FUNCTIONAL   100   0   -50   0   0   0.5"},
+        {"SU1   90   8   0   FUNCTIONAL   100   0   50   0   0   0.5",
+         "SU1   90   8   0   FUNCTIONAL   100   0   50   0   0   -0.5"},
+        {"SU1   90   8   0   FUNCTIONAL   100   0   50   0   0   0.5",
+         "SU1   90   8   9   FUNCTIONAL   100   0   50   0   0   0.5"},
+        {"SU1   90   8   0   FUNCTIONAL   100   0   50   0   0   0.5",
+         "SU1   90   8   9   FUNCTIONAL   100   0   50   0   0   0.5\n\n[OPTIONS]\n"
+         "ALLOW_PONDING   YES\n\n[STORAGE]"},
+        {"SU2   90   8   0   CONICAL   20   10   0.5   0   0   4   0.5   0.25",
+         "SU2   90   8   0   CONICAL   0   10   0.5   0   0   4   0.5   0.25"},
+        {"SU2   90   8   0   CONICAL   20   10   0.5   0   0   4   0.5   0.25",
+         "SU2   90   8   0   CONICAL   20   10   0.5   0   0   4   0.5   2"},
+        {"SU2   90   8   0   CONICAL   20   10   0.5   0   0   4   0.5   0.25",
+         "SU2   90   8   0   CONICAL   20   10   0.5   0   0   4   0.5"},
+        {"SU1   90   8   0   FUNCTIONAL   100   0   50   0   0   0.5",
+         "SU1   90   8   0   FUNCTIONAL   -100   0   50   0   0   0.5"},
+        {"C1   J1   O1   400   0.013   0   0   0   0\nC2   J2   J1   400   0.013   0   0",
+         "C1   J1   O1   400   0   0   0   0   0\nC2   J2   J1   0   0.013   0   0"},
+        {kTwoConduits, "C2   D1   J1   400   0.013   0   0\nC3   D1   J1   400   0.013   0   0\n\n"
+                       "[DIVIDERS]\nD1   95   C1   WEIR   0   1.5   1.25   0   0   0   0"},
+        {kTwoConduits, "C2   D1   J1   400   0.013   0   0\nC3   D1   J1   400   0.013   0   0\n\n"
+                       "[DIVIDERS]\nD1   95   C2   WEIR   0   0   1.25   0   0   0   0"},
+        {kTwoConduits, "C2   D1   J1   400   0.013   0   0\nC3   D1   J1   400   0.013   0   0\n\n"
+                       "[DIVIDERS]\nD1   95   C2   WEIR   100   1.5   1.25   0   0   0   0"},
+        {"W1   SU1   J1   ROADWAY   1   3.33   NO   0   0   NO   10   PAVED   WC1",
+         "W1   SU1   J1   ROADWAY   1   3.33   NO   -2   0   NO   10   PAVED   WC1"},
+        {"W1   SU1   J1   ROADWAY   1   3.33   NO   0   0   NO   10   PAVED   WC1",
+         "W1   SU1   J1   ROADWAY   1   3.33   NO   *   0   NO   -10   PAVED   WC1"},
+        {"W1   RECT_OPEN  1   2   0   0", "W1   RECT_OPEN  1   0   0   0"},
+        {"W1   RECT_OPEN  1   2   0   0", "W1   RECT_OPEN  1   2   5   0"},
+        {"C1   CIRCULAR   1   0   0   0   1   0", "C1   RECT_OPEN   1   2   3   0   1   0"},
+        {"C1   CIRCULAR   1   0   0   0   1   0", "C1   TRAPEZOIDAL   1   0   0   0   1   0"},
+        {"C1   CIRCULAR   1   0   0   0   1   0", "C1   CIRCULAR   1   0   0   0   1   -1"},
+        {"C2   CUSTOM     2   SC1   0   0   1", "C2   CUSTOM     0   SC1   0   0   1"},
+        {"GR   10   0   5   10   5   20   10   30", "GR   10   0   5   -1   5   20   10   30"},
+        {"X1   TR1   4   0   30   0   0   0   1   1   0",
+         "X1   TR1   4   0   -1   0   0   0   1   1   0"},
+        {"X1   TR1   4   0   30   0   0   0   1   1   0",
+         "X1   TR1   4   0   30   0   0   0   1   -1   0"},
+        {"NC   0.03   0.03   0.015", "NC   -0.03   0.03   0.015"},
+        {"NC   0.03   0.03   0.015", "NC   0.03   0.03   0"},
+        {"GR   10   0   5   10   5   20   10   30", "GR   10   0"},
+        {"GR   10   0   5   10   5   20   10   30", "GR   10   0   10   30"},
+        {"GR   10   0   5   10   5   20   10   30",
+         "GR   10   0\nNC   0.03   0.03   0.015\nX1   TR2   4   0   30   0   0   0   1   1   0\n"
+         "GR   10   0   5   10   5   20   10   40"}};
+    const std::string inp = "number_fields/_range_case.inp";
+    for (const auto& [row, with] : cases) {
+        writeExtrasDeck(inp, row, with);
+        ASSERT_NE(slurp(inp).find(with), std::string::npos) << "run from tests/unit/engine/data";
+        ASSERT_EQ(slurp(inp).find(std::string(row) + "\n"), std::string::npos) << row;
+        legacyFirst(inp, "number_fields/_range_case.legacy");
+        ASSERT_TRUE(fs::exists("number_fields/_range_case.legacy.rpt")) << with;
+        v6First(inp, "number_fields/_range_case.v6");
+        EXPECT_EQ(allErrors("number_fields/_range_case.v6.rpt"),
+                  allErrors("number_fields/_range_case.legacy.rpt"))
+            << with;
+    }
+}
+
+// Legacy finds a link row's end nodes (and a pump's or a tabular outlet's curve, or a tabular
+// storage unit's curve) before it reads the fields after them, so a name never defined is the
+// row's error even when such a field is bad too; v6 reads those names only after every section,
+// and holds the field's error until then. A curve defined further down the file leaves the field's
+// error the row's. Every error of the report is compared.
+TEST(NumberFields, NodeAndLinkNamesComeBeforeTheirFields) {
+    const std::pair<const char*, const char*> cases[] = {
+        {"C2   J2   J1   400   0.013   0   0", "C2   J2   NOWHERE   abc   0.013   0   0"},
+        {"W1   SU1   J1   ROADWAY   1   3.33   NO   0   0   NO   10   PAVED   WC1",
+         "W1   SU1   NOWHERE   ROADWAY   1   -3.33   NO   0   0   NO   10   PAVED   WC1"},
+        {"[WEIRS]", "[PUMPS]\nP1   J1   NOWHERE   *   ON   -1\n\n[WEIRS]"},
+        {"[WEIRS]", "[PUMPS]\nP1   J1   O1   NOCURVE   xyz\n\n[WEIRS]"},
+        {"[WEIRS]", "[ORIFICES]\nOR1   J1   NOWHERE   SIDE   0   -0.65\n\n[WEIRS]"},
+        {"[WEIRS]", "[OUTLETS]\nOL1   J2   J1   0   TABULAR/HEAD   NOCURVE   xyz\n\n[WEIRS]"},
+        {"[WEIRS]", "[OUTLETS]\nOL1   J2   J1   0   TABULAR/HEAD   SC1   xyz\n\n[WEIRS]"},
+        {"SU1   90   8   0   FUNCTIONAL   100   0   50   0   0   0.5",
+         "SU1   90   8   0   TABULAR   NOCURVE   0   0   abc"},
+        {"SU1   90   8   0   FUNCTIONAL   100   0   50   0   0   0.5",
+         "SU1   90   8   0   TABULAR   SC1   abc"}};
+    const std::string inp = "number_fields/_name_case.inp";
+    for (const auto& [row, with] : cases) {
+        writeExtrasDeck(inp, row, with);
+        ASSERT_NE(slurp(inp).find(with), std::string::npos) << "run from tests/unit/engine/data";
+        legacyFirst(inp, "number_fields/_name_case.legacy");
+        ASSERT_TRUE(fs::exists("number_fields/_name_case.legacy.rpt")) << with;
+        v6First(inp, "number_fields/_name_case.v6");
+        EXPECT_EQ(allErrors("number_fields/_name_case.v6.rpt"),
+                  allErrors("number_fields/_name_case.legacy.rpt"))
             << with;
     }
 }

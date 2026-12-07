@@ -324,6 +324,8 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         return 0;
     }
     case XSectShape::RECT_CLOSED: {
+        if (p[1] <= 0.0)
+            return -1;
         double y = p[0] / ucf;
         double w = p[1] / ucf;
         xs.y_full = y;
@@ -337,6 +339,10 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         return 0;
     }
     case XSectShape::RECT_OPEN: {
+        if (p[1] <= 0.0)
+            return -1;
+        if (p[2] < 0.0 || p[2] > 2.0)
+            return -1; // # of sides to ignore
         double y = p[0] / ucf;
         double w = p[1] / ucf;
         xs.y_full = y;
@@ -350,6 +356,8 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         return 0;
     }
     case XSectShape::TRAPEZOIDAL: {
+        if (p[1] < 0.0 || p[2] < 0.0 || p[3] < 0.0)
+            return -1;
         double y = p[0] / ucf;
         double yb = p[1] / ucf;      // bottom width
         double m1 = p[2], m2 = p[3]; // side slopes
@@ -357,6 +365,8 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         xs.yw_max = y;
         xs.y_bot = yb;
         xs.s_bot = (m1 + m2) / 2.0;
+        if (xs.y_bot == 0.0 && xs.s_bot == 0.0)
+            return -1;
         xs.r_bot = std::sqrt(1.0 + m1 * m1) + std::sqrt(1.0 + m2 * m2);
         xs.w_max = yb + y * (m1 + m2);
         xs.a_full = (yb + xs.s_bot * y) * y;
@@ -366,6 +376,8 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         return 0;
     }
     case XSectShape::TRIANGULAR: {
+        if (p[1] <= 0.0)
+            return -1;
         double y = p[0] / ucf;
         double w = p[1] / ucf;
         xs.y_full = y;
@@ -380,6 +392,8 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         return 0;
     }
     case XSectShape::PARABOLIC: {
+        if (p[1] <= 0.0)
+            return -1;
         double y = p[0] / ucf;
         double w = p[1] / ucf;
         xs.y_full = y;
@@ -393,6 +407,8 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         return 0;
     }
     case XSectShape::POWERFUNC: {
+        if (p[1] <= 0.0 || p[2] <= 0.0)
+            return -1;
         double y = p[0] / ucf;
         double w = p[1] / ucf;
         xs.y_full = y;

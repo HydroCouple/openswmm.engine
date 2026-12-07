@@ -611,6 +611,32 @@ void handle_storage(SimulationContext& ctx, const std::vector<std::string>& line
         }
         if (sshape != StorageShape::TABULAR && !numbers_ok(ctx.errors, tok, {5, 6, 7}))
             continue;
+        // Legacy's ranges for the shape parameters (node.c:721-743): a FUNCTIONAL constant below
+        // zero, a shape's length or width that is not positive, its third parameter below zero,
+        // and a paraboloid of no height are ERROR 211 naming the parameter.
+        if (sshape != StorageShape::TABULAR) {
+            const double y0 = to_double(tok[5]);
+            const double y1 = to_double(tok[6]);
+            const double y2 = to_double(tok[7]);
+            std::size_t bad = 0;
+            if (sshape == StorageShape::FUNCTIONAL)
+                bad = y2 < 0.0 ? 7 : 0;
+            else if (y0 <= 0.0)
+                bad = 5;
+            else if (y1 <= 0.0)
+                bad = 6;
+            else if (y2 < 0.0 || (sshape == StorageShape::PARABOLOID && y2 == 0.0))
+                bad = 7;
+            if (bad != 0) {
+                ctx.errors.push_back(format_error(ERR_NUMBER, tok[bad]));
+                continue;
+            }
+        }
+        // Legacy finds a TABULAR shape's curve before it reads the fields after it, so a curve
+        // never defined is the row's error even when such a field is bad too (benchmarks #10).
+        const auto curve_defined =
+            [curve = sshape == StorageShape::TABULAR ? tok[5] : std::string()](
+                const SimulationContext& c) { return curve.empty() || c.find_curve(curve) >= 0; };
 
         auto& S = ctx.node_subtypes.storages;
         ctx.nodes.invert_elev[idx] = to_double(tok[1]); // Elev
@@ -662,10 +688,30 @@ void handle_storage(SimulationContext& ctx, const std::vector<std::string>& line
         // exfiltration (36 corpus decks) was silently ignored.
         const int param_offset = (sshape == StorageShape::TABULAR) ? 6 : 8;
         // Legacy reads these with getDouble too (exfil_readStorageParams for the last three): a
-        // word is ERROR 211 (benchmarks #10).
+        // word is ERROR 211 (benchmarks #10). Two exfiltration items are ERROR 203, and a Ksat
+        // that is not 0 with parameters Green-Ampt refuses (grnampt_setParams) ERROR 211 naming
+        // no token.
         const auto po = static_cast<std::size_t>(param_offset);
-        if (!numbers_ok(ctx.errors, tok, {po, po + 1, po + 2, po + 3, po + 4}))
+        std::vector<std::string> fault;
+        if (!numbers_ok(fault, tok, {po, po + 1, po + 2, po + 3, po + 4})) {
+            ctx.row_error_after_names(std::move(fault.front()), curve_defined);
             continue;
+        }
+        if (const std::size_t ex = po + 2; tok.size() == ex + 2) {
+            ctx.row_error_after_names(format_error(ERR_ITEMS, tok[0]), curve_defined);
+            continue;
+        } else if (tok.size() >= ex + 3) {
+            const double suction = to_double(tok[ex]);
+            const double ksat = to_double(tok[ex + 1]);
+            const double imd = to_double(tok[ex + 2]);
+            if (ksat != 0.0 && (suction < 0.0 || ksat <= 0.0 || imd < 0.0 || imd > 1.0)) {
+                ctx.row_error_after_names(format_error(ERR_NUMBER, ""), curve_defined);
+                continue;
+            }
+        } else if (tok.size() == ex + 1 && to_double(tok[ex]) < 0.0) {
+            ctx.row_error_after_names(format_error(ERR_NUMBER, ""), curve_defined);
+            continue;
+        }
         if (static_cast<int>(tok.size()) > param_offset)
             ctx.nodes.sur_depth[idx] = to_double(tok[param_offset]);
         if (static_cast<int>(tok.size()) > param_offset + 1)
