@@ -4792,7 +4792,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
 
         // A pondable node that reaches its rim within the step was extrapolated over the area it
         // had below the rim (the links' ends, MIN_SURFAREA, a TPA slot), not over its pond, so
-        // the head can land metres above the rim while the commit books only this step's net
+        // the head can land meters above the rim while the commit books only this step's net
         // inflow as pond volume. Left there, the links and a 2D coupling spill drain a head the
         // ledger never filled and the pond's volume floor makes the water (Bellinge x30 storm,
         // trunk manhole G71F110: 3.2 m below its rim to 2.6 m above in one 10 s step, then
@@ -4832,23 +4832,20 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
                 y_new = full_depth - FUDGE;
             }
 
-            // A 2D-coupled junction that reaches its rim within the step (from below the crown
-            // under EXTRAN or TPA, from anywhere under DYNAMIC_SLOT) was extrapolated over its
-            // below-rim area (the links' ends, MIN_SURFAREA, a TPA slot), not over its mesh
-            // footprint: the head lands metres above the rim while the commit books only this
-            // step's net inflow as pond volume, and the coupling exchange then spills a head the
-            // ledger never filled (the SEMI_IMPLICIT branch above tells the Bellinge story). Cap
-            // it at the rim like the surcharge branch below; the next iteration ponds it over the
-            // footprint. An uncoupled node keeps legacy's uncapped crossing (dynwave.c
-            // setNodeDepth, bit parity), and so does a storage node: its chamber area is real and
-            // bounds the overshoot, and the Rubinato shaft rows (a 0.045 m2 storage node) hold
-            // their rates with it and lose one under the cap. Giving the crossing step the depth
-            // its pond ledger describes (rim + dV / footprint) was tried and rejected: a deep
-            // manhole fills its shaft below the rim with most of that dV, which a junction's
-            // ledger books as nothing, so the head overstated the pond (Bellinge EXPLICIT TPA
-            // -15.1 % against -1.96 % with the cap).
-            if (can_pond && !is_storage && !is_ponded && y_new > full_depth &&
-                ctx.coupledPondOpen(ui)) {
+            // A 2D-coupled node that reaches its rim within the step (from below the crown under
+            // EXTRAN or TPA, from anywhere under DYNAMIC_SLOT, a storage node, which never
+            // surcharges) was extrapolated over its below-rim area (the links' ends, MIN_SURFAREA,
+            // a TPA slot, the chamber), not over its mesh footprint: the head lands meters above
+            // the rim while the commit books only this step's net inflow as pond volume, and the
+            // coupling exchange then spills a head the ledger never filled (the SEMI_IMPLICIT
+            // branch above tells the Bellinge story). Cap it at the rim like the surcharge branch
+            // below; the next iteration ponds it over the footprint. An uncoupled node keeps
+            // legacy's uncapped crossing (dynwave.c setNodeDepth, bit parity). Giving the
+            // crossing step the depth its pond ledger describes (rim + dV / footprint) was tried
+            // and rejected: a deep manhole fills its shaft below the rim with most of that dV,
+            // which a junction's ledger books as nothing, so the head overstated the pond
+            // (Bellinge EXPLICIT TPA -15.1 % against -1.96 % with the cap).
+            if (can_pond && !is_ponded && y_new > full_depth && ctx.coupledPondOpen(ui)) {
                 y_new = full_depth + FUDGE;
             }
         }

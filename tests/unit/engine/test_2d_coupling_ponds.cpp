@@ -461,7 +461,7 @@ SurgeTrace runSurge(const std::string& continuity) {
 } // namespace
 
 // A coupled junction that reaches its rim within one routing step was extrapolated over the area
-// it had below the rim, not over its footprint: the head landed metres above the rim while the
+// it had below the rim, not over its footprint: the head landed meters above the rim while the
 // commit booked only the step's net inflow as pond volume, and the exchange then spilled a head
 // the ledger had never filled while the pond's volume floor made the water (Bellinge x30 storm,
 // -43 % routing continuity). The SEMI_IMPLICIT update and, for coupled nodes, the explicit
