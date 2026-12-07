@@ -4831,6 +4831,26 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
             if (is_ponded && y_new < full_depth) {
                 y_new = full_depth - FUDGE;
             }
+
+            // A 2D-coupled junction that reaches its rim within the step (from below the crown
+            // under EXTRAN or TPA, from anywhere under DYNAMIC_SLOT) was extrapolated over its
+            // below-rim area (the links' ends, MIN_SURFAREA, a TPA slot), not over its mesh
+            // footprint: the head lands metres above the rim while the commit books only this
+            // step's net inflow as pond volume, and the coupling exchange then spills a head the
+            // ledger never filled (the SEMI_IMPLICIT branch above tells the Bellinge story). Cap
+            // it at the rim like the surcharge branch below; the next iteration ponds it over the
+            // footprint. An uncoupled node keeps legacy's uncapped crossing (dynwave.c
+            // setNodeDepth, bit parity), and so does a storage node: its chamber area is real and
+            // bounds the overshoot, and the Rubinato shaft rows (a 0.045 m2 storage node) hold
+            // their rates with it and lose one under the cap. Giving the crossing step the depth
+            // its pond ledger describes (rim + dV / footprint) was tried and rejected: a deep
+            // manhole fills its shaft below the rim with most of that dV, which a junction's
+            // ledger books as nothing, so the head overstated the pond (Bellinge EXPLICIT TPA
+            // -15.1 % against -1.96 % with the cap).
+            if (can_pond && !is_storage && !is_ponded && y_new > full_depth &&
+                ctx.coupledPondOpen(ui)) {
+                y_new = full_depth + FUDGE;
+            }
         }
         // --- Surcharged path: depth change based on dQ/dH (matching legacy) ---
         else {
