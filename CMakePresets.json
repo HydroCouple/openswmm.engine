@@ -187,13 +187,12 @@
         {
             "name": "Windows-cuda",
             "inherits": "Windows",
-            "description": "Windows Release — Kokkos CUDA backend for NVIDIA GPUs from Turing (7.5) to Blackwell (12.0); the architecture list is set in vcpkg-overlays/kokkos/portfile.cmake. Requires CUDA Toolkit 12.8 or later (nvcc on PATH) and MSVC. Disables hypre (needs a CUDA-enabled hypre build). GPU plugin output: openswmm_gpu_cuda.dll.",
+            "description": "Windows Release — Kokkos CUDA backend for NVIDIA GPUs from Turing (7.5) to Blackwell (12.0); the architecture list is set in vcpkg-overlays/kokkos/portfile.cmake. Requires CUDA Toolkit 12.8 or later (nvcc on PATH) and MSVC. GPU plugin output: openswmm_gpu_cuda.dll.",
             "binaryDir": "${sourceDir}/build/windows-cuda",
             "cacheVariables": {
                 "VCPKG_MANIFEST_NO_DEFAULT_FEATURES": "ON",
                 "VCPKG_MANIFEST_FEATURES": "2d;gpu-cuda",
                 "OPENSWMM_GPU_BACKEND": "cuda",
-                "OPENSWMM_WITH_HYPRE": "OFF",
                 "CMAKE_INSTALL_PREFIX": "${sourceDir}/install/Windows"
             },
             "condition": {
@@ -211,7 +210,6 @@
                 "VCPKG_MANIFEST_NO_DEFAULT_FEATURES": "ON",
                 "VCPKG_MANIFEST_FEATURES": "2d;gpu-cuda",
                 "OPENSWMM_GPU_BACKEND": "cuda",
-                "OPENSWMM_WITH_HYPRE": "OFF",
                 "CMAKE_INSTALL_PREFIX": "${sourceDir}/install/Windows"
             },
             "condition": {
