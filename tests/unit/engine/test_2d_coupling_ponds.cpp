@@ -379,3 +379,109 @@ TEST(CouplingPonds, SpillBesideAWithdrawalIsBookedOnce) {
     EXPECT_LT(std::fabs(error - flow), 0.02)
         << "1D quality continuity " << 100.0 * error << " %, flow " << 100.0 * flow << " %";
 }
+
+namespace {
+
+/// What the surge run reports about J1's head against its pond.
+struct SurgeTrace {
+    bool ok = false;
+    double worst_excess = 0.0;   ///< max over steps of (depth - rim) - volume / ponded area, ft
+    double worst_mismatch = 0.0; ///< max over steps of |(depth - rim) - volume / ponded area|, ft
+    double max_above_rim = 0.0;  ///< max depth above the rim, ft
+    int steps_above_rim = 0;     ///< routing steps J1 ended above its rim
+    double error = 0.0;          ///< routing continuity error, fraction
+};
+
+/**
+ * @brief Drive J1 through its rim in one routing step and check its head against its pond.
+ *
+ * The coarse pan deck with its two pulses replaced by a 10 m3/s surge from 0:05:00 to 0:05:20 that
+ * rises within one second (a 2 s ramp parks the node between its crown and its rim, where the
+ * surcharge branch caps the crossing). The first 2 s step lands 7.5 m3 on J1's below-rim area (a
+ * 0.2 m pipe's half length, MIN_SURFAREA), so the node goes from dry to well above its 1 m rim at
+ * once, from below the crown. Above its rim a coupled junction
+ * holds its water on its footprint (25 m2 here; legacy max(oldVolume + dV, 0)), so its depth above
+ * the rim can exceed volume / footprint only by the step it just took.
+ *
+ * @param[in] continuity NODE_CONTINUITY: "EXPLICIT" or "SEMI_IMPLICIT".
+ * @return The trace, also written to kOut/surge_<continuity>_trace.csv; ok is false when the
+ *     surge rows were not placed or the deck did not open.
+ */
+SurgeTrace runSurge(const std::string& continuity) {
+    SurgeTrace t;
+    std::string text = deck("", 2);
+    const std::string pulses =
+        "IN_TS 0:00 0.0\nIN_TS 0:02 0.09\nIN_TS 0:08 0.09\nIN_TS 0:09 0.0\n"
+        "IN_TS 0:14 0.0\nIN_TS 0:15 0.09\nIN_TS 0:20 0.09\nIN_TS 0:21 0.0\nIN_TS 0:40 0.0\n";
+    const auto at = text.find(pulses);
+    if (at == std::string::npos)
+        return t;
+    text.replace(at, pulses.size(),
+                 "IN_TS 0:00 0.0\nIN_TS 0:04:59 0.0\nIN_TS 0:05:00 10.0\nIN_TS 0:05:20 10.0\n"
+                 "IN_TS 0:05:21 0.0\nIN_TS 0:40 0.0\n");
+    text = addRows(text, "[OPTIONS]\n", "NODE_CONTINUITY " + continuity + "\nTHREADS 1\n");
+    fs::create_directories(kOut);
+    const std::string tag = "surge_" + continuity;
+    const fs::path inp = kOut / (tag + ".inp");
+    std::ofstream(inp) << text;
+    openswmm::SWMMEngine engine;
+    if (engine.open(inp.string().c_str(), (kOut / (tag + ".rpt")).string().c_str(), "") != 0 ||
+        engine.initialize() != 0 || engine.start(0) != 0)
+        return t;
+    const auto& ctx = engine.context();
+    const double rim = ctx.nodes.full_depth[0];
+    const double area = ctx.nodes.ponded_area[0];
+    if (!(area > 0.0))
+        return t;
+    double elapsed = 0.0;
+    do {
+        if (engine.step(&elapsed) != 0)
+            return t;
+        const double above = ctx.nodes.depth[0] - rim;
+        if (above > 0.0) {
+            ++t.steps_above_rim;
+            t.max_above_rim = std::max(t.max_above_rim, above);
+            const double excess = above - ctx.nodes.volume[0] / area;
+            t.worst_excess = std::max(t.worst_excess, excess);
+            t.worst_mismatch = std::max(t.worst_mismatch, std::fabs(excess));
+        }
+    } while (elapsed > 0.0);
+    engine.end();
+    t.error = ctx.mass_balance.routing_error();
+    engine.report();
+    engine.close();
+    std::ofstream(kOut / (tag + "_trace.csv"))
+        << "steps_above_rim,max_above_rim_ft,worst_excess_ft,worst_mismatch_ft,routing_error\n"
+        << t.steps_above_rim << "," << t.max_above_rim << "," << t.worst_excess << ","
+        << t.worst_mismatch << "," << t.error << "\n";
+    t.ok = true;
+    return t;
+}
+
+} // namespace
+
+// A coupled junction that reaches its rim within one routing step was extrapolated over the area
+// it had below the rim, not over its footprint: the head landed meters above the rim while the
+// commit booked only the step's net inflow as pond volume, and the exchange then spilled a head
+// the ledger had never filled while the pond's volume floor made the water (Bellinge x30 storm,
+// -43 % routing continuity). The SEMI_IMPLICIT update and, for coupled nodes, the explicit
+// free-surface branch now cap the crossing at the rim, as legacy's surcharge branch always did.
+TEST(CouplingPonds, AJunctionReachingItsRimInOneStepKeepsItsHeadOnItsFootprint) {
+    for (const char* continuity : {"EXPLICIT", "SEMI_IMPLICIT"}) {
+        const SurgeTrace t = runSurge(continuity);
+        ASSERT_TRUE(t.ok) << continuity;
+        ASSERT_GT(t.steps_above_rim, 5) << continuity << ": J1 never ponded; deck defect";
+        EXPECT_GT(t.max_above_rim, 0.3) << continuity << ": the pond stayed shallow";
+        // One step's surge over the footprint: 10 m3/s * 2 s / 25 m2 = 0.8 m = 2.6 ft; the fixed
+        // engine keeps the head within 0.5 ft of its pond either way.
+        EXPECT_LT(t.worst_excess, 1.0) << continuity << ": J1's head stood " << t.worst_excess
+                                       << " ft above the pond its volume describes";
+        EXPECT_LT(t.worst_mismatch, 1.0)
+            << continuity << ": J1's head and its pond disagreed by " << t.worst_mismatch << " ft";
+        // The 200 m3 surge leaves ~2.5 % unbooked under EXPLICIT (the first step's water sits on
+        // the junction's below-rim MIN_SURFAREA, which a junction's legacy volume curve does not
+        // hold; SEMI_IMPLICIT books it in held_volume); the uncapped crossing cost -15 %.
+        EXPECT_LT(std::fabs(t.error), 0.05)
+            << continuity << ": routing continuity " << t.error * 100 << " %";
+    }
+}
