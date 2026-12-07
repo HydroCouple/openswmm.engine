@@ -4789,6 +4789,20 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
         if (is_ponded && y_new < full_depth) {
             y_new = full_depth - FUDGE;
         }
+
+        // A pondable node that reaches its rim within the step was extrapolated over the area it
+        // had below the rim (the links' ends, MIN_SURFAREA, a TPA slot), not over its pond, so
+        // the head can land metres above the rim while the commit books only this step's net
+        // inflow as pond volume. Left there, the links and a 2D coupling spill drain a head the
+        // ledger never filled and the pond's volume floor makes the water (Bellinge x30 storm,
+        // trunk manhole G71F110: 3.2 m below its rim to 2.6 m above in one 10 s step, then
+        // 4.5 m3/s to the mesh for six minutes from an empty node). Legacy's surcharge branch
+        // caps a newly ponded node at its rim (dynwave.c setNodeDepth, kept below); the unified
+        // update does the same, and the next iteration ponds the node over its real area
+        // (initNodeStates runs per iteration).
+        if (can_pond && !is_ponded && y_new > full_depth) {
+            y_new = full_depth + FUDGE;
+        }
     } else {
         // =================================================================
         // Explicit (legacy) two-branch formulation
