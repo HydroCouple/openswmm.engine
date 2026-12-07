@@ -9,7 +9,7 @@
  * @license   Apache-2.0
  */
 
-#include "core/ProcessPerf.hpp"
+#include "core/RunoffProfile.hpp"
 #include "OutfallExchange.hpp"
 #include "../../core/SimulationContext.hpp"
 #include "../../core/CompletedSourceArchive.hpp"
@@ -219,8 +219,10 @@ bool OutfallExchange::apply(const MeshData& mesh, SurfaceStateData& state,
         if (node_volume < 0 && -node_volume > node_weight + 1e-10 * std::max(1.0, node_weight))
             throw std::runtime_error("1D outfall exceeded its reserved surface water budget.");
         const double volume = node_weight > 0 ? node_volume * (point_weight / node_weight) : 0;
-        if (volume == 0)
+        if (volume == 0) {
+            OPENSWMM_RUNOFF_PROFILE_COUNT(outfall_zero_volume);
             continue;
+        }
         if (-volume > p.total + 1e-10 * std::max(1.0, p.total))
             throw std::runtime_error("1D outfall exceeded its reserved surface water budget.");
         // SPREAD: a discharge lands on the own cells plus every cell in the

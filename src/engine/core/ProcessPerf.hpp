@@ -97,6 +97,17 @@ enum class ProcessPhase : std::size_t {
     step_massbal_ww,
     step_final_runoff,
     step_final_routing,
+    // Roof sewershed round 3 (2026-12-07): the per-step passes that scale with
+    // the subcatchment or outfall count whether or not it rains. The runoff
+    // interpolation onto node inflows, the router's node-flow init and
+    // outfall-depth passes, the 2D outfall pre-routing (boundaries, tailwater,
+    // reservation), the node concentration rows and the GPU pinned-cell upload.
+    step_runoff_interp,
+    step_init_node_flows,
+    step_outfall_depths,
+    outfall_pre,
+    surface_node_rows,
+    surface_pinned_sync,
     count
 };
 struct ProcessPhaseName {
@@ -164,7 +175,13 @@ inline constexpr std::array<ProcessPhaseName, std::size_t(ProcessPhase::count)> 
      {"HYD", "step_massbal_links"},
      {"HYD", "step_massbal_ww"},
      {"HYD", "step_final_runoff"},
-     {"HYD", "step_final_routing"}}};
+     {"HYD", "step_final_routing"},
+     {"HYD", "step_runoff_interp"},
+     {"HYD", "step_init_node_flows"},
+     {"HYD", "step_outfall_depths"},
+     {"HYD", "outfall_pre"},
+     {"2D", "node_rows"},
+     {"2D", "pinned_sync"}}};
 inline std::array<std::atomic<double>, std::size_t(ProcessPhase::count)> process_seconds{};
 inline std::array<std::atomic<unsigned long long>, std::size_t(ProcessPhase::count)>
     process_calls{};
@@ -252,6 +269,14 @@ enum class ProcessCounter : std::size_t {
     gw2d_cells_serial_small,
     gw2d_faces_parallel,
     gw2d_faces_serial,
+    // Roof sewershed round 3: subcatchments entering the runoff kernel, those
+    // entering with no rain, run-on, ponded depth or previous runoff (idle),
+    // zero interpolated runoff deliveries to nodes, and outfall coupling points
+    // with no volume to exchange.
+    runoff_sources,
+    runoff_idle_sources,
+    runoff_zero_deliveries,
+    outfall_zero_volume,
     count
 };
 inline constexpr std::array<const char*, std::size_t(ProcessCounter::count)> process_counter_names{
@@ -310,7 +335,11 @@ inline constexpr std::array<const char*, std::size_t(ProcessCounter::count)> pro
      "gw2d.cells.serial_profile",
      "gw2d.cells.serial_small",
      "gw2d.faces.parallel",
-     "gw2d.faces.serial"}};
+     "gw2d.faces.serial",
+     "runoff.sources",
+     "runoff.idle_sources",
+     "runoff.zero_deliveries",
+     "outfall.zero_volume"}};
 inline std::array<std::atomic<unsigned long long>, std::size_t(ProcessCounter::count)>
     process_counts{};
 

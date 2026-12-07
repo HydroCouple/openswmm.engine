@@ -35,6 +35,7 @@
 #include "../core/ErrorCodes.hpp"
 #include "../core/FileIO.hpp"
 #include "../core/PerfTimers.hpp"
+#include "../core/ProcessPerf.hpp"
 #include "../core/ThreadInfo.hpp"
 #include "../core/UnitConversion.hpp"
 #include "Outfall.hpp"
@@ -604,7 +605,10 @@ int Router::stepImpl(SimulationContext& ctx, double dt, double evap_rate,
     //    themselves before step().
 
     // 2. Init node flows from laterals and losses (includes storage evap)
-    initNodeFlows(ctx, dt, evap_rate);
+    {
+        perf::ProcessTimer t_init(perf::ProcessPhase::step_init_node_flows);
+        initNodeFlows(ctx, dt, evap_rate);
+    }
 
     // 2b. Compute conduit evaporation and seepage loss rates.
     // For DYNWAVE this is done PER Picard iteration inside DWSolver::execute
@@ -622,7 +626,10 @@ int Router::stepImpl(SimulationContext& ctx, double dt, double evap_rate,
     // = this step's start), and re-evaluates at the end of THIS step only
     // from iteration 1 on (dynwave.c:600, inside the iteration loop —
     // DynamicWave.cpp's Step 4b). KW/SF set it once at init (flowrout.c:390).
-    outfall::setAllOutfallDepths(ctx, 0.0);
+    {
+        perf::ProcessTimer t_outfalls(perf::ProcessPhase::step_outfall_depths);
+        outfall::setAllOutfallDepths(ctx, 0.0);
+    }
 
     // 4. Dispatch to solver
     int iters = 0;

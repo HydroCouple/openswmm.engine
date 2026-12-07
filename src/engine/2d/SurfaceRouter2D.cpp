@@ -2384,9 +2384,12 @@ void SurfaceRouter2D::updateOutfallsPreRouting(SimulationContext& ctx, double dt
             "Joint outfall preparation requires its tracked hydraulic interval and an unused reservation.");
     ensureHostCells(ISurfaceSolver::kHostVolume | ISurfaceSolver::kHostHead |
                     ISurfaceSolver::kHostDepth);
-    updateOutfallBoundaries(coupling_points_, mesh_, state_, ctx, options_, dt);
-    outfall_exchange_.recordTailwater(ctx, dt);
-    outfall_exchange_.prepare(mesh_, state_, options_, ctx, dt);
+    {
+        perf::ProcessTimer t_pre(perf::ProcessPhase::outfall_pre);
+        updateOutfallBoundaries(coupling_points_, mesh_, state_, ctx, options_, dt);
+        outfall_exchange_.recordTailwater(ctx, dt);
+        outfall_exchange_.prepare(mesh_, state_, options_, ctx, dt);
+    }
     // Pre-routing too (before the hydraulic state rolls): the routing step
     // about to run starts from the relaxed pond.
     updateTrackingPonds(ctx, dt);
@@ -3931,6 +3934,7 @@ void SurfaceRouter2D::advancePostRouting(SimulationContext& ctx, double routing_
     // over them, so the upload would then carry the old volumes and lose the transfer. The flag
     // itself stays until the window start: the checkpoint reads it against the accumulators.
     if (outfall_state_changed_) {
+        perf::ProcessTimer t_sync(perf::ProcessPhase::surface_pinned_sync);
         solver_->syncPinnedVolumes(sim_time_);
         pinned_edits_uploaded_ = true;
     }
@@ -4180,6 +4184,7 @@ void SurfaceRouter2D::publishNodeRows(const SimulationContext& ctx) {
     const auto ns = static_cast<std::size_t>(tr.n_species);
     if (!tr.active() || node_row_conc_.size() != ns * static_cast<std::size_t>(ctx.n_nodes()))
         return;
+    perf::ProcessTimer t_rows(perf::ProcessPhase::surface_node_rows);
     if (peer_passive_exchange_)
         material_publisher_ms_ = ctx.elapsed_ms;
     const auto np = static_cast<std::size_t>(tr.n_pollut);

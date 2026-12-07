@@ -41,6 +41,7 @@
 #include "SimulationContext.hpp"
 #include "PerfTimers.hpp"
 #include "ProcessPerf.hpp"
+#include "RunoffProfile.hpp"
 #include "UnitConversion.hpp"
 #include "../quality/SurfaceSpeciesKernel.hpp"
 #include "../quality/MsxSurfaceQuality.hpp"
@@ -4596,6 +4597,7 @@ void SWMMEngine::stepRunoff(double dt_routing) {
     // TimestepController, matching routing.c:401). Forming f from the
     // seconds-domain clock rounds differently (~1e-11) and perturbs every
     // wet-weather lateral inflow.
+    perf::ProcessTimer t_interp(perf::ProcessPhase::step_runoff_interp);
     double span = new_runoff_ms_ - old_runoff_ms_;
     double f = (span > 0.0) ? (ctx_.elapsed_ms - old_runoff_ms_) / span : 1.0;
     if (f < 0.0)
@@ -4695,6 +4697,8 @@ void SWMMEngine::stepRunoff(double dt_routing) {
         // check noticed, because each balance was self-consistent on its own
         // side of the seam.
         double q = (1.0 - f) * ctx_.subcatches.old_runoff[ui] + f * ctx_.subcatches.runoff[ui];
+        if (q == 0.0)
+            OPENSWMM_RUNOFF_PROFILE_COUNT(runoff_zero_deliveries);
 
         // Scatter to decomposed runoff inflow array
         int out_node = ctx_.subcatches.outlet_node[ui];
