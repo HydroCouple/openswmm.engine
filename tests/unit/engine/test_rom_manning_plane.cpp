@@ -192,3 +192,237 @@ TEST(RomManningPlane, PinnedNodeIsZeroAndRemoved) {
     EXPECT_NEAR(psi[0], e[0].q / e[0].ju, 1e-9);   // upstream: ju Psi_0 = q with Psi_1 = 0
     EXPECT_NEAR(psi[2], 0.0, 1e-9);                // downstream: no inflow deviation left but its own u_in = q
 }
+
+// ============================================================================
+// Revision 2026-12-08 (R2): the conveyance-depth lag, T28-T36.
+// ============================================================================
+namespace {
+
+FlowEdge lagged(int up, int dn, int link, double q, double dh, double kfac) {
+    FlowEdge e = conduit(up, dn, q, dh, kfac);
+    e.link = link;
+    return e;
+}
+
+// tau per edge: 0 where the graph rules say not eligible.
+std::vector<double> lagTaus(const std::vector<FlowEdge>& e, int n_active, const std::vector<char>& pinned, double tau) {
+    std::vector<double> t(e.size(), 0.0);
+    for (std::size_t k = 0; k < e.size(); ++k)
+        if (conduitLagEligible(e[k], n_active, pinned)) t[k] = tau;
+    return t;
+}
+
+// Five-node chain, unequal conduits, last one into an outfall; all free surface (k > 0).
+std::vector<FlowEdge> lagChain() {
+    return {lagged(0, 1, 10, 0.20, 0.9, 1.4), lagged(1, 2, 11, 0.35, 0.5, 1.1), lagged(2, 3, 12, 0.50, 0.7, 2.0),
+            lagged(3, 4, 13, 0.60, 1.1, 0.9), lagged(4, -1, 14, 0.70, 0.8, 1.2)};
+}
+
+}  // namespace
+
+// T28: steady identity. Stepped to steady with the lag the plane equals the plane without it, Y = Psi_up.
+TEST(RomManningPlaneLag, SteadyIdentity) {
+    const auto e = lagChain();
+    const std::vector<double> S(5, 60.0);
+    const std::vector<char> pin(5, 0);
+    const auto ref = steadyPlane(5, e, S);
+    ManningPlane mp;
+    const auto tau = lagTaus(e, 5, pin, 300.0);
+    for (int k = 0; k < 4000; ++k) ASSERT_TRUE(mp.step(5, e, S.data(), 100.0, &pin, &tau));
+    EXPECT_EQ(mp.lagged, 4);
+    for (int k = 0; k < 5; ++k) EXPECT_NEAR(mp.psi[static_cast<std::size_t>(k)], ref[static_cast<std::size_t>(k)], 1e-10) << k;
+    for (const auto& kv : mp.lag.y)
+        EXPECT_NEAR(kv.second.y, mp.psi[static_cast<std::size_t>(kv.second.up)], 1e-10) << kv.first;
+}
+
+// T29: volume. A closed system keeps sum S Psi at zero while its edges are lagged.
+TEST(RomManningPlaneLag, VolumeConserved) {
+    std::vector<FlowEdge> e = {lagged(0, 1, 1, 0.30, 0.8, 1.3), lagged(1, 2, 2, 0.50, 0.6, 1.0), lagged(2, 3, 3, 0.40, 0.9, 1.6)};
+    const std::vector<double> S = {30.0, 45.0, 20.0, 80.0};
+    const std::vector<char> pin(4, 0);
+    const auto tau = lagTaus(e, 4, pin, 400.0);
+    ManningPlane mp;
+    for (int k = 0; k < 200; ++k) {
+        ASSERT_TRUE(mp.step(4, e, S.data(), 25.0, &pin, &tau));
+        double v = 0.0, mag = 0.0;
+        for (int t = 0; t < 4; ++t) { v += S[static_cast<std::size_t>(t)] * mp.psi[static_cast<std::size_t>(t)]; mag += std::fabs(S[static_cast<std::size_t>(t)] * mp.psi[static_cast<std::size_t>(t)]); }
+        ASSERT_NEAR(v, 0.0, 1e-10 * (1.0 + mag)) << "step " << k;
+    }
+    EXPECT_GT(mp.lagged, 0);
+}
+
+// T30: lag time. One eligible conduit: Y follows the backward-Euler recursion with tau = m s / k.
+TEST(RomManningPlaneLag, LagTimeRecursion) {
+    // tau from the helpers: Fr_mid 0.8 -> rho 0.4; W, A, q, k, L, nb given.
+    const double W = 1.2, A = 0.9, q = 0.5, L = 80.0;
+    const int nb = 2;
+    FlowEdge e = lagged(0, 1, 5, q, 0.9, 1.5);
+    const double k = e.ju + e.jd;
+    const double rho = conduitRho(0.8, true);
+    EXPECT_NEAR(rho, 0.4, 1e-12);
+    const double m = conduitMidShare(rho, W, A, q, k);
+    const double tau = conduitLagTime(m, W, L, nb, k);
+    EXPECT_NEAR(tau, m * 0.5 * W * L * nb / k, 1e-12 * tau);
+    ASSERT_GT(tau, 0.0);
+    const std::vector<double> S = {50.0, 70.0};
+    const std::vector<char> pin(2, 0);
+    const std::vector<FlowEdge> el = {e, lagged(1, -1, 6, q, 0.7, 1.0)};
+    const std::vector<double> tv = {tau, 0.0};
+    ManningPlane mp;
+    double y = 0.0;
+    bool have = false;
+    const double dt = 30.0, th = dt / (tau + dt);
+    for (int s = 0; s < 20; ++s) {
+        ASSERT_TRUE(mp.step(2, el, S.data(), dt, &pin, &tv));
+        const double up = mp.psi[0];
+        y = have ? y + th * (up - y) : 0.0 + th * (up - 0.0);   // the state starts at the carried Psi_up (0 before the first solve)
+        have = true;
+        ASSERT_EQ(mp.lag.y.count(5), 1u);
+        EXPECT_NEAR(mp.lag.y[5].y, y, 1e-12) << "step " << s;
+    }
+}
+
+// T31: the mid-depth share.
+TEST(RomManningPlaneLag, MidShare) {
+    const double W = 1.0, A = 1.0, q = 0.4, k = 1.0;
+    EXPECT_NEAR(conduitRho(0.5, true), 1.0, 1e-12);
+    EXPECT_NEAR(conduitRho(0.2, true), 1.0, 1e-12);
+    EXPECT_NEAR(conduitRho(0.75, true), 0.5, 1e-12);
+    EXPECT_NEAR(conduitRho(1.0, true), 0.0, 1e-12);
+    EXPECT_NEAR(conduitRho(2.0, true), 0.0, 1e-12);
+    EXPECT_NEAR(conduitRho(0.3, false), 1.0, 1e-12);          // head_up < head_dn
+    EXPECT_NEAR(conduitMidShare(1.0, W, A, q, k), 1.0, 1e-12);
+    EXPECT_NEAR(conduitMidShare(0.0, W, A, q, k), 0.5 * (W / A) * q / k, 1e-12);   // Fr >= 1
+    EXPECT_NEAR(conduitMidShare(0.5, W, A, q, k), 0.5 + 0.5 * 0.2, 1e-12);          // linear between
+    EXPECT_NEAR(conduitMidShare(0.0, 4.0, A, 3.0, k), 1.0, 1e-12);                   // capped at 1
+}
+
+// T32: eligibility. Not eligible: outfall end, store slot, pinned downstream node, k = 0, structure,
+// store tie, a still conduit. The plane equals the no-lag plane with EXPECT_EQ.
+TEST(RomManningPlaneLag, Eligibility) {
+    const int na = 3;
+    FlowEdge ok = lagged(0, 1, 1, 0.3, 0.8, 1.2);
+    EXPECT_TRUE(conduitLagEligible(ok, na, std::vector<char>(3, 0)));
+    FlowEdge outfall = lagged(1, -1, 2, 0.3, 0.8, 1.2);
+    FlowEdge slot = lagged(1, na + 0, 3, 0.3, 0.8, 1.2);
+    FlowEdge fullp = lagged(0, 1, 4, 0.3, 0.8, 0.0);                 // ju = -jd
+    FlowEdge strct = structure(0, 1, 0.5); strct.link = 5;
+    FlowEdge tie; tie.up = 0; tie.dn = na; tie.conduit = true; tie.q = 0.0; tie.ju = 2.0; tie.jd = -2.0;
+    FlowEdge still = lagged(0, 1, 6, 0.0, 0.8, 1.2);
+    std::vector<char> pin = {0, 1, 0};
+    EXPECT_FALSE(conduitLagEligible(outfall, na, std::vector<char>(3, 0)));
+    EXPECT_FALSE(conduitLagEligible(slot, na, std::vector<char>(3, 0)));
+    EXPECT_FALSE(conduitLagEligible(fullp, na, std::vector<char>(3, 0)));
+    EXPECT_FALSE(conduitLagEligible(strct, na, std::vector<char>(3, 0)));
+    EXPECT_FALSE(conduitLagEligible(tie, na, std::vector<char>(3, 0)));
+    EXPECT_FALSE(conduitLagEligible(still, na, std::vector<char>(3, 0)));
+    EXPECT_FALSE(conduitLagEligible(ok, na, pin));                  // downstream node 1 pinned
+    // None eligible: the lagged plane is the plain plane, bit for bit.
+    const std::vector<FlowEdge> e = {outfall, fullp, strct, tie, still};
+    const std::vector<double> S(4, 25.0);
+    const std::vector<char> nopin(4, 0);
+    const auto tau = lagTaus(e, na, nopin, 500.0);
+    for (double t : tau) EXPECT_EQ(t, 0.0);
+    ManningPlane a, b;
+    for (int k = 0; k < 10; ++k) {
+        ASSERT_TRUE(a.step(4, e, S.data(), 20.0, &nopin));
+        ASSERT_TRUE(b.step(4, e, S.data(), 20.0, &nopin, &tau));
+        for (std::size_t t = 0; t < 4; ++t) ASSERT_EQ(a.psi[t], b.psi[t]);
+    }
+    EXPECT_EQ(b.lagged, 0);
+}
+
+// T33: M-matrix. Random conduit nets with random tau in [0, 1e6] s: every step builds, Psi stays finite
+// (the lag delays the response, so it may overshoot the steady plane; it never adds a negative pivot).
+TEST(RomManningPlaneLag, MMatrix) {
+    unsigned seed = 12345u;
+    auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 16777216.0; };
+    for (int trial = 0; trial < 20; ++trial) {
+        const int n = 6;
+        std::vector<FlowEdge> e;
+        for (int k = 0; k < n; ++k) {
+            // jd = 0 (relay 0, supercritical): the whole edge slope is the kinematic part.
+            FlowEdge x = lagged(k, k + 1 < n ? k + 1 : -1, 100 + k, 0.2 + rnd(), 1.0e12, 0.5 + 2.0 * rnd());
+            e.push_back(x);
+        }
+        std::vector<double> S(static_cast<std::size_t>(n));
+        for (auto& v : S) v = 20.0 + 100.0 * rnd();
+        const std::vector<char> pin(static_cast<std::size_t>(n), 0);
+        const auto steady = steadyPlane(n, e, S);
+        double bound = 0.0;
+        for (double v : steady) bound = std::max(bound, std::fabs(v));
+        std::vector<double> tau(e.size());
+        for (std::size_t k = 0; k < e.size(); ++k) tau[k] = conduitLagEligible(e[k], n, pin) ? 1.0e6 * rnd() : 0.0;
+        ManningPlane mp;
+        for (int s = 0; s < 400; ++s) {
+            ASSERT_TRUE(mp.step(n, e, S.data(), 50.0, &pin, &tau)) << trial << " " << s;
+            for (double v : mp.psi) {
+                ASSERT_TRUE(std::isfinite(v));
+            }
+        }
+    }
+}
+
+// T34: carry. A storage jump at the upstream node leaves Y = Psi_up (both scaled by S_prev / S_now).
+TEST(RomManningPlaneLag, CarryScalesTheState) {
+    const auto e = lagChain();
+    std::vector<double> S(5, 60.0);
+    const std::vector<char> pin(5, 0);
+    const auto tau = lagTaus(e, 5, pin, 300.0);
+    ManningPlane mp;
+    for (int k = 0; k < 3000; ++k) ASSERT_TRUE(mp.step(5, e, S.data(), 100.0, &pin, &tau));
+    for (const auto& kv : mp.lag.y) ASSERT_NEAR(kv.second.y, mp.psi[static_cast<std::size_t>(kv.second.up)], 1e-9);
+    S[2] *= 5.0;                                              // node 2 is the upstream end of link 12
+    ASSERT_TRUE(mp.step(5, e, S.data(), 1.0e-9, &pin, &tau));  // dt -> 0: only the carry acts
+    const auto& st = mp.lag.y[12];
+    ASSERT_EQ(st.up, 2);
+    EXPECT_NEAR(st.y, mp.psi[2], 1e-6 * std::fabs(mp.psi[2]));
+    EXPECT_NEAR(mp.psi[2], 0.2 * steadyPlane(5, e, std::vector<double>(5, 60.0))[2], 1e-6 * std::fabs(mp.psi[2]) + 1e-9);
+}
+
+// T35: reversal and re-entry. A changed upstream node restarts the state at Psi_up; an edge that leaves
+// the lagged set loses its state.
+TEST(RomManningPlaneLag, ReversalAndReentry) {
+    std::vector<FlowEdge> e = {lagged(0, 1, 7, 0.4, 0.8, 1.3), lagged(1, 2, 8, 0.4, 0.8, 1.1), lagged(2, -1, 9, 0.4, 0.8, 1.0)};
+    const std::vector<double> S(3, 40.0);
+    const std::vector<char> pin(3, 0);
+    auto tau = lagTaus(e, 3, pin, 600.0);
+    ManningPlane mp;
+    for (int k = 0; k < 30; ++k) ASSERT_TRUE(mp.step(3, e, S.data(), 40.0, &pin, &tau));
+    ASSERT_EQ(mp.lag.y.count(7), 1u);
+    // Reverse link 7: now 1 -> 0. The stale state must not be used.
+    ManningPlane fresh = mp;
+    fresh.lag.y.erase(7);                                     // only link 7's state is stale
+    std::vector<FlowEdge> r = e;
+    r[0] = lagged(1, 0, 7, 0.4, 0.8, 1.3);
+    auto tr = lagTaus(r, 3, pin, 600.0);
+    ASSERT_TRUE(mp.step(3, r, S.data(), 40.0, &pin, &tr));
+    ASSERT_TRUE(fresh.step(3, r, S.data(), 40.0, &pin, &tr));
+    for (std::size_t t = 0; t < 3; ++t) EXPECT_EQ(mp.psi[t], fresh.psi[t]) << t;
+    EXPECT_EQ(mp.lag.y[7].up, 1);
+    // Link 8 stops being eligible: its state is erased.
+    tr[1] = 0.0;
+    ASSERT_TRUE(mp.step(3, r, S.data(), 40.0, &pin, &tr));
+    EXPECT_EQ(mp.lag.y.count(8), 0u);
+    EXPECT_EQ(mp.lag.y.count(7), 1u);
+}
+
+// T36: the lag with no eligible edge is the plane without it (the hook-off path), and an eligible lag
+// changes the transient.
+TEST(RomManningPlaneLag, OffEqualsNoLagAndOnDiffers) {
+    const auto e = lagChain();
+    const std::vector<double> S(5, 60.0);
+    const std::vector<char> pin(5, 0);
+    const std::vector<double> zero(e.size(), 0.0);
+    const auto tau = lagTaus(e, 5, pin, 300.0);
+    ManningPlane off, nolag, on;
+    for (int k = 0; k < 15; ++k) {
+        ASSERT_TRUE(off.step(5, e, S.data(), 40.0, &pin, nullptr));
+        ASSERT_TRUE(nolag.step(5, e, S.data(), 40.0, &pin, &zero));
+        ASSERT_TRUE(on.step(5, e, S.data(), 40.0, &pin, &tau));
+    }
+    for (std::size_t t = 0; t < 5; ++t) EXPECT_EQ(off.psi[t], nolag.psi[t]);
+    double d = 0.0;
+    for (std::size_t t = 0; t < 5; ++t) d = std::max(d, std::fabs(off.psi[t] - on.psi[t]));
+    EXPECT_GT(d, 1e-4);
+}

@@ -1422,6 +1422,9 @@ public:
     /// of the modal Manning channel, and the outfall pond store in every plane. Default on.
     bool& rom1dManningPlane() noexcept { return rom1d_l9_plane_; }
     bool& rom1dOutfallStore() noexcept { return rom1d_l9_store_; }
+    /// Internal A/B hook (L-9 R2, env L9_LAG=0): the conveyance-depth lag of the Manning plane. Default on.
+    bool& rom1dConduitLag() noexcept { return rom1d_l9_lag_; }
+    int rom1dConduitLagCount() const noexcept { return rom1d_man_.lagged; }
     /// Diagnostics (L-9): the Manning plane's level per active node (unit coefficient), the
     /// current stores and the tied manholes.
     const std::vector<double>& rom1dManningPsi() const noexcept { return rom1d_man_psi_; }
@@ -1516,6 +1519,8 @@ private:
     bool rom1d_qsr_ = true;   ///< H17 quasi-static residual (internal A/B hook)
     bool rom1d_l9_plane_ = true;   ///< L-9 Manning plane (A/B hook)
     bool rom1d_l9_store_ = true;   ///< L-9 outfall store (A/B hook)
+    bool rom1d_l9_lag_ = true;     ///< L-9 R2 conveyance-depth lag (A/B hook)
+    double rom1d_lag_tau_max_ = 0.0;   ///< largest tau_e used (report only)
     uncertainty::ManningPlane rom1d_man_;
     std::vector<double> rom1d_man_psi_;            ///< Manning plane level, active nodes (unit coefficient)
     std::vector<double> rom1d_man_x_;              ///< member coefficients x_i

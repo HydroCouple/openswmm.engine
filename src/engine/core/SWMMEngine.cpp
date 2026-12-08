@@ -10125,7 +10125,7 @@ int SWMMEngine::end() noexcept {
         std::fflush(stdout);
     }
     if (!rom1d_tie_log_.empty() || rom1d_psi_max_ > 0.0) {
-        std::printf("[L9] max |Psi| of the Manning plane %.3f (internal ft per unit coefficient)\n", rom1d_psi_max_);
+        std::printf("[L9] max |Psi| of the Manning plane %.3f (internal ft per unit coefficient); largest lag tau %.0f s\n", rom1d_psi_max_, rom1d_lag_tau_max_);
         for (const auto& [full, tt] : rom1d_tie_log_)
             std::printf("[L9] tied manhole %s first %.0f s last %.0f s\n", ctx_.node_names.name_of(full).c_str(), tt.first, tt.second);
         std::fflush(stdout);
@@ -14413,6 +14413,7 @@ void SWMMEngine::buildROM1D() noexcept {
     // L-9 (L8L9_JOINT_SPEC.md): the Manning plane and the outfall store, on by default.
     if (const char* e = std::getenv("L9_PLANE")) rom1d_l9_plane_ = (*e != '0');
     if (const char* e = std::getenv("L9_STORE")) rom1d_l9_store_ = (*e != '0');
+    if (const char* e = std::getenv("L9_LAG")) rom1d_l9_lag_ = (*e != '0');
     rom1d_->manning_plane = rom1d_l9_plane_;
     rom1d_man_.reset();
     rom1d_man_psi_.clear();
@@ -15185,7 +15186,42 @@ void SWMMEngine::stepRom1dManningPlane(double dt) noexcept {
     rom1d_man_x_ = rom1d_->manningCoefficients();
     if (!rom1d_l9_plane_ || !uncertainty::manningPlaneNeeded(rom1d_man_x_)) return;
     const int nx = na + slots;
-    if (rom1d_man_.step(nx, rom1d_man_edges_x_, rom1d_store_Sx_.data(), dt, &rom1d_pinned_x_)) {
+    // R2: conveyance-depth lag. tau per edge (0 = not eligible): a flowing free-surface conduit
+    // between two solved, unpinned active nodes; outfall / store ends, ties, full pipes and
+    // structures pass through unchanged.
+    std::vector<double> lag_tau;
+    if (rom1d_l9_lag_) {
+        ensureXspCache();
+        lag_tau.assign(rom1d_man_edges_x_.size(), 0.0);
+        const auto& nodes = ctx_.nodes;
+        for (std::size_t k = 0; k < rom1d_man_edges_x_.size(); ++k) {
+            const auto& e = rom1d_man_edges_x_[k];
+            const double kk = e.ju + e.jd;
+            if (!uncertainty::conduitLagEligible(e, na, rom1d_pinned_x_)) continue;
+            const auto uj = static_cast<std::size_t>(e.link);
+            const int crow = ctx_.link_subtypes.conduit_row(e.link);
+            if (crow < 0 || uj >= xsp_cache_.size()) continue;
+            const auto ucr = static_cast<std::size_t>(crow);
+            const XSectParams& xs = xsp_cache_[uj];
+            const double yf = xs.y_full;
+            const double ym = std::clamp(ctx_.links.depth[uj], 0.0, yf > 0.0 ? yf : ctx_.links.depth[uj]);
+            if (!(ym < 0.999 * yf)) continue;
+            const double A = xsect::getAofY(xs, ym), W = xsect::getWofY(xs, ym);
+            if (!(A > 1.0e-9 && W > 1.0e-9)) continue;
+            double L = ctx_.link_subtypes.conduits.mod_length[ucr];
+            if (!(L > 0.0)) L = ctx_.link_subtypes.conduits.length[ucr];
+            const int nb = std::max(ctx_.link_subtypes.conduits.barrels[ucr], 1);
+            const auto upf = static_cast<std::size_t>(rom1d_active_map_[static_cast<std::size_t>(e.up)]);
+            const auto dnf = static_cast<std::size_t>(rom1d_active_map_[static_cast<std::size_t>(e.dn)]);
+            const double fr = (e.q / nb / A) / std::sqrt(constants::GRAVITY * A / W);
+            const double rho = uncertainty::conduitRho(fr, nodes.head[upf] >= nodes.head[dnf]);
+            const double m = uncertainty::conduitMidShare(rho, W, A, e.q, kk);
+            lag_tau[k] = uncertainty::conduitLagTime(m, W, L, nb, kk);
+            rom1d_lag_tau_max_ = std::max(rom1d_lag_tau_max_, lag_tau[k]);
+        }
+    }
+    if (rom1d_man_.step(nx, rom1d_man_edges_x_, rom1d_store_Sx_.data(), dt, &rom1d_pinned_x_,
+                        rom1d_l9_lag_ ? &lag_tau : nullptr)) {
         rom1d_man_psi_.assign(rom1d_man_.psi.begin(), rom1d_man_.psi.begin() + na);
         rom1d_man_on_ = true;
         for (double v : rom1d_man_psi_) rom1d_psi_max_ = std::max(rom1d_psi_max_, std::fabs(v));
