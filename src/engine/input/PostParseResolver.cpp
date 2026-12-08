@@ -4815,20 +4815,14 @@ void resolve_cross_references(SimulationContext& ctx) {
     // -------------------------------------------------------------------------
     if (ctx.aquifers.count() == 0)
         ctx.options.ignore_groundwater = true; // project.c:222
+    // A REMOVAL row's subcatchment never defined is ERROR 209. Its fractions are checked as
+    // legacy's snow_validateSnowmelt checks them (ERROR 182 above 1.01 in all,
+    // SWMMEngine::validate_project) and no further (owner 2026-12-08): a negative fraction or a
+    // transfer with no subcatchment named runs, the transfer moving no snow.
     for (int i = 0; i < ctx.snowpacks.count(); ++i) {
-        const auto& removal = ctx.snowpacks.removal[i];
-        if (!SnowpackStore::validRemoval(removal.data()))
-            ctx.push_row_error(
-                "[SNOWPACKS] " + ctx.snowpacks.names[i] +
-                    ": removal values must be nonnegative and fractions sum to at most one.",
-                "SNOWPACKS", ctx.snowpacks.names[i]);
         const std::string& to = ctx.snowpacks.removal_subcatch[i];
         if (!to.empty() && ctx.subcatch_names.find(to) < 0)
             ctx.push_row_error(format_error(ERR_NAME, to), "SNOWPACKS", to, 8);
-        else if (removal[5] > 0 && ctx.subcatch_names.find(to) < 0)
-            ctx.push_row_error("[SNOWPACKS] " + ctx.snowpacks.names[i] +
-                                   ": removal destination was not found.",
-                               "SNOWPACKS", ctx.snowpacks.names[i]);
     }
     if (ctx.snowpacks.count() == 0)
         ctx.options.ignore_snow_melt = true; // project.c:221

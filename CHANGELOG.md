@@ -23,6 +23,12 @@ retroactive.
 
 ## [Unreleased]
 
+- **Snow removal fractions and an LID unit's ToPerv are read as SWMM 5 reads them.** OpenSWMM 6.0 refused a
+  `[SNOWPACKS]` REMOVAL row with a negative fraction, fractions summing to more than 1 but not more than 1.01, or a
+  transfer fraction with no subcatchment named; SWMM 5 checks only a sum above 1.01 (ERROR 182), and these decks now
+  open, a transfer with no subcatchment moving no snow. A `[LID_USAGE]` ToPerv of 0.5 or 2 now sends the unit's
+  outflow to the pervious area, as any value above 0 does in SWMM 5. `NumberFields.SnowRemovalOpensAsLegacy`,
+  `NumberFields.LidUsageToPervIsANumberAboveZero`. (openswmm.engine.benchmarks#10)
 - **A climate, snow pack, aquifer, groundwater or LID value SWMM 5 refuses is an error in OpenSWMM 6.0 too.**
   OpenSWMM 6.0 read a word in a number field of `[EVAPORATION]`, `[TEMPERATURE]`, `[SNOWPACKS]`, `[AQUIFERS]`,
   `[GROUNDWATER]`, `[LID_CONTROLS]` or `[LID_USAGE]` as 0, skipped short rows, and ran values SWMM 5 refuses. Like

@@ -3202,6 +3202,9 @@ TEST(SnowDegreeDayMelt, ThinNativePacksPreserveMasksThresholdAndOptionalAge) {
         }
 }
 
+// An input row is refused only where legacy's snow_validateSnowmelt refuses it, for fractions
+// summing above 1.01 (ERROR 182); a negative fraction opens, as in legacy (owner 2026-12-08). The
+// API setter, the editor's guard, still refuses both.
 TEST(SnowRemovalReview, InputAndApiRejectInvalidFractionsWithoutChangingValidState) {
     for (const char* fractions : {"0 0.6 0.6 0 0 0", "0 -0.1 0 0 0 0", "0 0.2 0.3 0 0 0"}) {
         std::ofstream("_snow_review_validation.inp")
@@ -3211,11 +3214,12 @@ TEST(SnowRemovalReview, InputAndApiRejectInvalidFractionsWithoutChangingValidSta
         auto e = swmm_engine_create();
         const int result = swmm_engine_open(e, "_snow_review_validation.inp",
                                             "_snow_review_validation.rpt", nullptr, nullptr);
-        if (std::string(fractions) == "0 0.2 0.3 0 0 0") {
-            ASSERT_EQ(result, SWMM_OK);
+        if (std::string(fractions) != "0 0.6 0.6 0 0 0") {
+            ASSERT_EQ(result, SWMM_OK) << fractions;
             auto& ctx = static_cast<openswmm::SWMMEngine*>(e)->context();
             const auto before = ctx.snowpacks.removal[0];
             EXPECT_EQ(swmm_snowpack_set_removal(e, 0, 0, .6, .6, 0, 0, 0), SWMM_ERR_BADPARAM);
+            EXPECT_EQ(swmm_snowpack_set_removal(e, 0, 0, -.1, 0, 0, 0, 0), SWMM_ERR_BADPARAM);
             EXPECT_EQ(ctx.snowpacks.removal[0], before);
         } else {
             EXPECT_NE(result, SWMM_OK);

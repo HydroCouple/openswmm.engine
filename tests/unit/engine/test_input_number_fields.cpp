@@ -47,6 +47,7 @@
 
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_infrastructure.h>
+#include <openswmm/engine/openswmm_subcatchments.h>
 #include <openswmm/engine/openswmm_tables.h>
 #include <openswmm/legacy/engine/openswmm_solver.h>
 
@@ -874,5 +875,73 @@ TEST(NumberFields, LidUsageAboveItsNamesIsRead) {
         0)
         << slurp(base + ".rpt");
     EXPECT_EQ(swmm_lid_usage_count(e), 3);
+    swmm_engine_destroy(e);
+}
+
+// Legacy checks snow removal fractions only for a sum above 1.01 (ERROR 182, snow.c
+// snow_validateSnowmelt). v6 also refused a negative fraction, a sum in (1, 1.01] and a transfer
+// with no subcatchment named; it now opens them as legacy does (owner 2026-12-08).
+TEST(NumberFields, SnowRemovalOpensAsLegacy) {
+    const char* const kRemoval = "SP1   REMOVAL      1.0     0.1     0.0    0.0    0.0    0.5   S2";
+    const std::string inp = "number_fields/_hydrology_case.inp";
+    const std::string base = "number_fields/_hydrology_case.v6";
+    for (const char* with : {"SP1   REMOVAL   1.0   0.1   0.0   0.0   0.405   0.5   S2",
+                             "SP1   REMOVAL   1.0   -0.1   0.0   0.0   0.0   0.5   S2",
+                             "SP1   REMOVAL   1.0   0.1   0.0   0.0   0.0   0.5"}) {
+        writeExtrasDeck(inp, kRemoval, with, "number_fields/hydrology.inp");
+        ASSERT_NE(slurp(inp).find(with), std::string::npos) << "run from tests/unit/engine/data";
+        legacyFirst(inp, "number_fields/_hydrology_case.legacy");
+        ASSERT_TRUE(fs::exists("number_fields/_hydrology_case.legacy.rpt")) << with;
+        EXPECT_EQ(allErrors("number_fields/_hydrology_case.legacy.rpt"), Lines{}) << with;
+        fs::remove(base + ".rpt");
+        SWMM_Engine e = swmm_engine_create();
+        EXPECT_EQ(swmm_engine_open(e, inp.c_str(), (base + ".rpt").c_str(), (base + ".out").c_str(),
+                                   nullptr),
+                  0)
+            << with << "\n"
+            << slurp(base + ".rpt");
+        swmm_engine_destroy(e);
+    }
+}
+
+// Legacy reads a [LID_USAGE] ToPerv as a number and routes a unit's outflow to the pervious area
+// when it is above zero (lid.c:556). v6 read it as an integer, so 0.5 was no and 2 was stored as 2,
+// which the LID solver did not take for yes.
+TEST(NumberFields, LidUsageToPervIsANumberAboveZero) {
+    const std::string inp = "number_fields/_hydrology_case.inp";
+    writeExtrasDeck(inp,
+                    "S1   LB   1   1000   10   0   50   0   \"*\"   J1   20\n"
+                    "S2   LV   1   100    10   0   20   0",
+                    "S1   LB   1   1000   10   0   50   0.5   \"*\"   J1   20\n"
+                    "S2   LV   1   100    10   0   20   0\n"
+                    "S2   LB   1   100    10   0   10   2",
+                    "number_fields/hydrology.inp");
+    ASSERT_NE(slurp(inp).find("S2   LB"), std::string::npos) << "run from tests/unit/engine/data";
+    legacyFirst(inp, "number_fields/_hydrology_case.legacy");
+    ASSERT_TRUE(fs::exists("number_fields/_hydrology_case.legacy.rpt"));
+    EXPECT_EQ(allErrors("number_fields/_hydrology_case.legacy.rpt"), Lines{});
+
+    const std::string base = "number_fields/_hydrology_case.v6";
+    fs::remove(base + ".rpt");
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(
+        swmm_engine_open(e, inp.c_str(), (base + ".rpt").c_str(), (base + ".out").c_str(), nullptr),
+        0)
+        << slurp(base + ".rpt");
+    ASSERT_EQ(swmm_lid_usage_count(e), 3);
+    // Keyed by subcatchment and LID: S1's row names drain outlet J1, defined below it, so it is
+    // read after the others.
+    std::map<std::pair<int, int>, int> to_perv;
+    for (int u = 0; u < 3; ++u) {
+        int subcatch = -1, lid = -1, value = -1;
+        ASSERT_EQ(swmm_lid_usage_get(e, u, &subcatch, &lid, nullptr, nullptr, nullptr, nullptr,
+                                     nullptr, &value, nullptr),
+                  0);
+        to_perv[{subcatch, lid}] = value;
+    }
+    const int s1 = swmm_subcatch_index(e, "S1"), s2 = swmm_subcatch_index(e, "S2");
+    const int lb = swmm_lid_index(e, "LB"), lv = swmm_lid_index(e, "LV");
+    EXPECT_EQ(to_perv,
+              (std::map<std::pair<int, int>, int>{{{s1, lb}, 1}, {{s2, lv}, 0}, {{s2, lb}, 1}}));
     swmm_engine_destroy(e);
 }

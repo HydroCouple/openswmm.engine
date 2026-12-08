@@ -1209,7 +1209,9 @@ void handle_lid_usage(SimulationContext& ctx, const std::vector<std::string>& li
         ctx.lid_usage.width.push_back(to_double(tok[4]));
         ctx.lid_usage.init_sat.push_back(to_double(tok[5]));
         ctx.lid_usage.from_imperv.push_back(to_double(tok[6]));
-        ctx.lid_usage.to_perv.push_back(to_int(tok[7]));
+        // Legacy reads ToPerv as a number and routes to the pervious area when it is above zero
+        // (lid.c:556), so 0.5 and 2 both mean yes.
+        ctx.lid_usage.to_perv.push_back(to_double(tok[7]) > 0.0 ? 1 : 0);
 
         // RptFile `*` is legacy's "no report file" (lid.c:475). Kept as a path
         // it resolved to <inp dir>/* and the run wrote a file named `*`.

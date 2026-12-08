@@ -99,6 +99,9 @@ std::string SourceClockGroups::initialize(const SimulationContext& ctx,
             const int p = ctx.subcatches.snowpack[sc];
             if (p < 0 || p >= int(ctx.snowpacks.removal.size()) || ctx.snowpacks.removal[p][5] <= 0)
                 continue;
+            // A transfer with no subcatchment named moves no snow: there is no pair to join.
+            if (ctx.snowpacks.removal_subcatch[p].empty())
+                continue;
             const int dest = ctx.subcatch_names.find(ctx.snowpacks.removal_subcatch[p]);
             if (dest < 0 || dest >= n)
                 return "Unresolved snow plowing destination.";
