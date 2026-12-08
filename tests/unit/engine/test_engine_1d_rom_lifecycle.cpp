@@ -1215,6 +1215,38 @@ TEST(SwmmEngine1DRomLifecycle, PerModeRatesBuildStorageBasisAndBand) {
     swmm_engine_destroy(h);
 }
 
+// L-9 commit 1 (T24): MIN_SURFAREA is a project-unit option; the ROM floor is ft2.
+TEST(SwmmEngine1DRomLifecycle, MinSurfAreaFloorIsConvertedToSquareFeetOnMetricDeck) {
+    const fs::path dir = fs::current_path() / "1d_rom_lifecycle_out";
+    fs::create_directories(dir);
+    std::string inp = buildChainModel("\n[UNCERTAINTY]\n1D MANNINGS_N 0.20\n");
+    const std::string a = "FLOW_UNITS           CFS\n";
+    const auto at = inp.find(a);
+    ASSERT_NE(at, std::string::npos);
+    inp.replace(at, a.size(), "FLOW_UNITS           CMS\nMIN_SURFAREA         5000.0\n");
+    { std::ofstream f(dir / "l9_minsa.inp"); f << inp; }
+    SWMM_Engine h = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(h, (dir / "l9_minsa.inp").string().c_str(),
+                               (dir / "l9_minsa.rpt").string().c_str(), nullptr, nullptr), SWMM_OK);
+    auto* e = static_cast<openswmm::SWMMEngine*>(h);
+    ASSERT_EQ(swmm_engine_initialize(h), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(h, 0), SWMM_OK);
+    double elapsed = 0.0;
+    for (int n = 0; n < 200 && swmm_engine_step(h, &elapsed) == SWMM_OK && elapsed > 0.0; ++n) {}
+    const auto& S = e->rom1dStorage();
+    ASSERT_FALSE(S.empty());
+    // 2 m2 would read 21.528 ft2 (and 2.0 if read unconverted); the chain's own
+    // conduit storage is ~2,400 ft2 per node, so the floor is made to bind with 5,000 m2.
+    EXPECT_NEAR(2.0 / (0.3048 * 0.3048), 21.528, 1e-3);
+    const double expect = 5000.0 / (0.3048 * 0.3048);
+    double smin = 1e300;
+    for (double s : S) smin = std::min(smin, s);
+    EXPECT_NEAR(smin, expect, 1e-6 * expect);
+    swmm_engine_end(h);
+    swmm_engine_close(h);
+    swmm_engine_destroy(h);
+}
+
 // ============================================================================
 // Structure secant conductance (2026-10-24)
 // ============================================================================

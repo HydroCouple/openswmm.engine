@@ -14964,6 +14964,14 @@ bool SWMMEngine::assembleRom1dConductance(double dt) noexcept {
     return true;
 }
 
+// MIN_SURFAREA is stored in project units (m2 on metric decks); the ROM works in
+// ft2. Same conversion as SWMMEngine.cpp (full_volume setup) and DynamicWave.
+static double romMinSurfAreaFt2(const SimulationOptions& o) noexcept {
+    if (!(o.min_surf_area > 0.0)) return constants::MIN_SURFAREA;
+    const double ucf_len = ucf::Ucf[ucf::LENGTH][ucf::getUnitSystem(static_cast<int>(o.flow_units))];
+    return o.min_surf_area / (ucf_len * ucf_len);
+}
+
 // ============================================================================
 // computeRom1dStorage() — node storage for H18 rates and the H19 channel
 // ============================================================================
@@ -14980,8 +14988,7 @@ void SWMMEngine::computeRom1dStorage() noexcept {
     const auto& nodes = ctx_.nodes;
     ensureXspCache();
     const int unit_sys = ucf::getUnitSystem(static_cast<int>(ctx_.options.flow_units));
-    const double s_min = (ctx_.options.min_surf_area > 0.0) ? ctx_.options.min_surf_area
-                                                            : constants::MIN_SURFAREA;
+    const double s_min = romMinSurfAreaFt2(ctx_.options);
     rom1d_h18_S_.assign(static_cast<std::size_t>(na), 0.0);
     for (int a = 0; a < na; ++a) {
         const int i = rom1d_active_map_[static_cast<std::size_t>(a)];
@@ -15559,7 +15566,7 @@ void SWMMEngine::stepRom1dStorageMembers(double dt, const std::vector<std::vecto
     rom1d_pg_wold_.assign(nb, 0.0);
     {
         const int unit_sys = ucf::getUnitSystem(static_cast<int>(ctx_.options.flow_units));
-        const double s_min = (ctx_.options.min_surf_area > 0.0) ? ctx_.options.min_surf_area : constants::MIN_SURFAREA;
+        const double s_min = romMinSurfAreaFt2(ctx_.options);
         const std::size_t nW = rom1d_store_W_.size();
         for (std::size_t b = 0; b < nb; ++b) {
             const int a = rom1d_nl_nodes_[b];
