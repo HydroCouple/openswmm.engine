@@ -64,7 +64,8 @@ def stamp(wheel: Path) -> Path:
     with zipfile.ZipFile(wheel) as source:
         if MARKER not in source.namelist():
             raise SystemExit(f"{wheel.name} is not an external-engine build: no {MARKER}")
-        tag = re.search(r'^ENGINE_ABI_TAG = "([^"]+)"$', source.read(MARKER).decode(), re.M).group(1)
+        # The marker is written by file(CONFIGURE), which on Windows ends its lines with CRLF.
+        tag = re.search(r'^ENGINE_ABI_TAG = "([^"]+)"\r?$', source.read(MARKER).decode(), re.M).group(1)
         dist_info = next(n.split("/")[0] for n in source.namelist()
                          if n.split("/")[0].endswith(".dist-info"))
         name, version = dist_info[: -len(".dist-info")].split("-", 1)
