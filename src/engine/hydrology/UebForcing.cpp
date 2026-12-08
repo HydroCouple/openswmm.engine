@@ -154,13 +154,13 @@ std::string initializeRadiation(SimulationContext& ctx) {
     if (cfg.site) {
         const auto& site = *cfg.site;
         const auto& solar = ctx.heat_config.solar;
-        const bool conflict =
-            (solar.has_latitude && solar.latitude_deg != site.latitude) ||
-            (solar.has_longitude && solar.longitude_deg != site.longitude) ||
-            (solar.has_timezone && solar.timezone_hours != site.timezone) ||
-            (solar.has_elevation && solar.elevation_m != site.elevation) ||
-            (ctx.options.snow_lat != 0 && ctx.options.snow_lat != site.latitude) ||
-            (ctx.options.snow_elev != 0 && state.elev * .3048 != site.elevation);
+        const bool conflict = (solar.has_latitude && solar.latitude_deg != site.latitude) ||
+                              (solar.has_longitude && solar.longitude_deg != site.longitude) ||
+                              (solar.has_timezone && solar.timezone_hours != site.timezone) ||
+                              (solar.has_elevation && solar.elevation_m != site.elevation) ||
+                              (ctx.options.snow_lat != SimulationOptions::kDefaultSnowLat &&
+                               ctx.options.snow_lat != site.latitude) ||
+                              (ctx.options.snow_elev != 0 && state.elev * .3048 != site.elevation);
         const std::string warning =
             "[TEMPERATURE] SITE overrides conflicting legacy snow/solar site values.";
         if (conflict &&

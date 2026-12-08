@@ -45,6 +45,7 @@
 #include "core/ErrorCodes.hpp"
 #include "input/InputParseUtils.hpp"
 
+#include <openswmm/engine/openswmm_climate.h>
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_infrastructure.h>
 #include <openswmm/engine/openswmm_subcatchments.h>
@@ -944,4 +945,50 @@ TEST(NumberFields, LidUsageToPervIsANumberAboveZero) {
     EXPECT_EQ(to_perv,
               (std::map<std::pair<int, int>, int>{{{s1, lb}, 1}, {{s2, lv}, 0}, {{s2, lb}, 1}}));
     swmm_engine_destroy(e);
+}
+
+namespace {
+
+/** The acre-feet of a report's Runoff Quantity Continuity "Evaporation Loss" row; -1 if none. */
+double runoffEvaporationLoss(const std::string& rpt) {
+    const auto table = rpt.find("Runoff Quantity Continuity");
+    const auto row = rpt.find("Evaporation Loss", table);
+    if (table == std::string::npos || row == std::string::npos)
+        return -1.0;
+    const auto value = rpt.find_first_not_of(". ", row + std::string("Evaporation Loss").size());
+    return std::stod(rpt.substr(value));
+}
+
+} // namespace
+
+// With no [TEMPERATURE] SNOWMELT row legacy's site latitude is 40 degrees (project.c
+// Temp.anglat), and Hargreaves evaporation uses it. v6 took 0, the equator, so a June week
+// evaporated about a fifth less of the depression storage than legacy.
+TEST(NumberFields, LatitudeDefaultsToLegacys40) {
+    const std::string inp = "number_fields/temperature_latitude.inp";
+    ASSERT_TRUE(fs::exists(inp)) << "run from tests/unit/engine/data";
+
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, inp.c_str(), "number_fields/_latitude.v6.rpt",
+                               "number_fields/_latitude.v6.out", nullptr),
+              0)
+        << slurp("number_fields/_latitude.v6.rpt");
+    double latitude = 0.0;
+    ASSERT_EQ(swmm_climate_get_latitude(e, &latitude), 0);
+    EXPECT_EQ(latitude, 40.0);
+    swmm_engine_destroy(e);
+
+    ASSERT_EQ(swmm_run(inp.c_str(), "number_fields/_latitude.legacy.rpt",
+                       "number_fields/_latitude.legacy.out"),
+              0)
+        << slurp("number_fields/_latitude.legacy.rpt");
+    ASSERT_EQ(swmm_engine_run(inp.c_str(), "number_fields/_latitude.v6.rpt",
+                              "number_fields/_latitude.v6.out", nullptr),
+              0)
+        << slurp("number_fields/_latitude.v6.rpt");
+    const double legacy = runoffEvaporationLoss(slurp("number_fields/_latitude.legacy.rpt"));
+    const double v6 = runoffEvaporationLoss(slurp("number_fields/_latitude.v6.rpt"));
+    ASSERT_GT(legacy, 0.0);
+    // v6 evaporates 0.3% less than legacy at any latitude (0 and 40 alike); latitude 0 was 19%.
+    EXPECT_NEAR(v6, legacy, 0.01 * legacy);
 }

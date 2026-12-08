@@ -2508,8 +2508,9 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
     // [TEMPERATURE]
     {
         const auto& opts = ctx.options;
-        bool has_temp = (opts.temp_source > 0 || opts.wind_type > 0 || opts.snow_divt != 34.0 ||
-                         opts.snow_lat != 0.0 || opts.snow_dtlong != 0.0);
+        bool has_temp =
+            (opts.temp_source > 0 || opts.wind_type > 0 || opts.snow_divt != 34.0 ||
+             opts.snow_lat != SimulationOptions::kDefaultSnowLat || opts.snow_dtlong != 0.0);
         for (int i = 0; i < 10 && !has_temp; ++i)
             if (opts.adc_imperv[i] != 1.0 || opts.adc_perv[i] != 1.0)
                 has_temp = true;

@@ -819,8 +819,13 @@ struct SimulationOptions {
     /** @brief Snowmelt: negative melt ratio. */
     double snow_nrg_ratio = 0.6;
 
-    /** @brief Snowmelt: latitude (degrees). */
-    double snow_lat = 0.0;
+    /** @brief Legacy's site latitude when no [TEMPERATURE] SNOWMELT row sets one
+     *  (project.c Temp.anglat = 40). */
+    static constexpr double kDefaultSnowLat = 40.0;
+
+    /** @brief Snowmelt: latitude (degrees). Also the site latitude of Hargreaves
+     *  evaporation and of the daily temperature cycle, as legacy's Temp.anglat. */
+    double snow_lat = kDefaultSnowLat;
 
     /** @brief Snowmelt: longitude/solar-time correction (minutes).
      *  @details Legacy [TEMPERATURE] SNOWMELT longitude field. Stored verbatim
