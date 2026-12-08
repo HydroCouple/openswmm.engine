@@ -3923,7 +3923,8 @@ void SurfaceRouter2D::prepareLidStep(SimulationContext& ctx, double dt, double e
  * physics/owner/allocation can throw after partial receipts, queues and pending-time changes. Do
  * not retry as an idempotent operation; serialize owners.
  */
-void SurfaceRouter2D::advancePostRouting(SimulationContext& ctx, double routing_dt, double t) {
+void SurfaceRouter2D::advancePostRouting(SimulationContext& ctx, double routing_dt, double t,
+                                         bool quality_follows) {
     if (!active_)
         return;
     if (common_stage_) {
@@ -3960,7 +3961,8 @@ void SurfaceRouter2D::advancePostRouting(SimulationContext& ctx, double routing_
     outfall_state_changed_ =
         outfall_exchange_.apply(mesh_, state_, options_, ctx, routing_dt, window_outfall_accum_,
                                 node_row_conc_.empty() ? nullptr : &node_row_conc_,
-                                common_stage_ ? &coupling_cum_applied_ : nullptr) ||
+                                common_stage_ ? &coupling_cum_applied_ : nullptr,
+                                quality_follows) ||
         outfall_state_changed_;
     outfall_state_changed_ = applyLidReleases(ctx) || outfall_state_changed_;
     // Roof subcatchments mapped to cells: this routing step's runoff, held until the batch.
@@ -4208,6 +4210,31 @@ void SurfaceRouter2D::prepareOneShotForcing(SimulationContext& ctx) {
     flushPendingBatch(ctx);
 }
 
+void SurfaceRouter2D::applyOutfallQuality(const SimulationContext& ctx) {
+    auto& discharges = outfall_exchange_.discharge_;
+    if (!active_ || discharges.empty())
+        return;
+    // The batch may have advanced since the water landed: bring the pinned cells back first, as
+    // syncPinnedVolumes uploads their water with the masses.
+    ensureHostCells(ISurfaceSolver::kHostVolume | ISurfaceSolver::kHostHead |
+                    ISurfaceSolver::kHostDepth | ISurfaceSolver::kHostTransport);
+    // Read the node values directly: node_row_conc_ stays the published pre-quality sample the
+    // marcher and the material checkpoint hold it to.
+    auto& tr = state_.transport;
+    discharge_row_.resize(static_cast<std::size_t>(tr.n_species));
+    for (const auto& d : discharges) {
+        nodeRowValues(ctx, d.node, discharge_row_.data());
+        for (int sp = 0; sp < tr.n_species; ++sp) {
+            const double dm = d.volume * discharge_row_[static_cast<std::size_t>(sp)];
+            tr.cell_mass[tr.idx(sp, d.cell)] += dm;
+            tr.gained_coupling[sp] += dm;
+        }
+    }
+    discharges.clear();
+    perf::ProcessTimer t_sync(perf::ProcessPhase::surface_pinned_sync);
+    solver_->syncPinnedVolumes(sim_time_);
+}
+
 /**
  * @brief Refresh the node-major native row cache borrowed by mesh exchange kernels.
  * @param[in] ctx Matching prepared native pollutant/MSX concentrations, age s and temperature
@@ -4225,25 +4252,28 @@ void SurfaceRouter2D::publishNodeRows(const SimulationContext& ctx) {
     perf::ProcessTimer t_rows(perf::ProcessPhase::surface_node_rows);
     if (peer_passive_exchange_)
         material_publisher_ms_ = ctx.elapsed_ms;
+    for (int n = 0; n < ctx.n_nodes(); ++n)
+        nodeRowValues(ctx, n, &node_row_conc_[static_cast<std::size_t>(n) * ns]);
+}
+
+void SurfaceRouter2D::nodeRowValues(const SimulationContext& ctx, int node, double* row) const {
+    const auto& tr = state_.transport;
     const auto np = static_cast<std::size_t>(tr.n_pollut);
     const auto nm = static_cast<std::size_t>(tr.n_msx);
     const auto& conc = ctx.nodes.conc;             // [node * np + p]
     const auto& msx = ctx.reactions.msx_node_conc; // [node * nm_all + m] (LEGACY R4b)
     const auto nm_all = static_cast<std::size_t>(ctx.reactions.n_species());
-    for (int n = 0; n < ctx.n_nodes(); ++n) {
-        const auto un = static_cast<std::size_t>(n);
-        double* row = &node_row_conc_[un * ns];
-        for (std::size_t p = 0; p < np; ++p)
-            row[p] = ((un + 1) * np <= conc.size()) ? conc[un * np + p] : 0.0;
-        for (std::size_t m = 0; m < nm; ++m)
-            row[np + m] = ((un + 1) * nm_all <= msx.size()) ? msx[un * nm_all + m] : 0.0;
-        if (tr.age_row >= 0)
-            row[static_cast<std::size_t>(tr.age_row)] =
-                (un < ctx.water_age_state.node_age.size()) ? ctx.water_age_state.node_age[un] : 0.0;
-        if (tr.temp_row >= 0)
-            row[static_cast<std::size_t>(tr.temp_row)] =
-                (un < ctx.heat_state.node_temp.size()) ? ctx.heat_state.node_temp[un] : 0.0;
-    }
+    const auto un = static_cast<std::size_t>(node);
+    for (std::size_t p = 0; p < np; ++p)
+        row[p] = ((un + 1) * np <= conc.size()) ? conc[un * np + p] : 0.0;
+    for (std::size_t m = 0; m < nm; ++m)
+        row[np + m] = ((un + 1) * nm_all <= msx.size()) ? msx[un * nm_all + m] : 0.0;
+    if (tr.age_row >= 0)
+        row[static_cast<std::size_t>(tr.age_row)] =
+            (un < ctx.water_age_state.node_age.size()) ? ctx.water_age_state.node_age[un] : 0.0;
+    if (tr.temp_row >= 0)
+        row[static_cast<std::size_t>(tr.temp_row)] =
+            (un < ctx.heat_state.node_temp.size()) ? ctx.heat_state.node_temp[un] : 0.0;
 }
 
 /**

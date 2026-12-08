@@ -6078,7 +6078,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
 #ifdef OPENSWMM_HAS_2D
     // B3+. Post-routing: compute 2D↔1D coupling exchange, update rainfall,
     //      advance the 2D solver, transfer outfall discharges to 2D cells.
-    surface_router_.advancePostRouting(ctx_, dt_routing, ctx_.current_time);
+    surface_router_.advancePostRouting(ctx_, dt_routing, ctx_.current_time, true);
     if (split_ && split_->role == SWMM_SPLIT_NETWORK) {
         if (split_->source_returns) {
             // removeSystemOutflows later books the authoritative return and may
@@ -6200,6 +6200,11 @@ void SWMMEngine::stepRouting(double dt_routing) {
                 quality_.execute(ctx_, dt_routing);
         }
     }
+#ifdef OPENSWMM_HAS_2D
+    // The outfalls' discharge water reached the mesh before this quality step; its species follow
+    // at the concentrations updateRoutingMassBalance books the same outflow with.
+    surface_router_.applyOutfallQuality(ctx_);
+#endif
 }
 
 // ============================================================================

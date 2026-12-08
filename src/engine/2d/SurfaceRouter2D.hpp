@@ -380,8 +380,20 @@ public:
      * after completion. No 1D solve/engine clock increment. Invalid chronology throws
      * std::invalid_argument; physics/owner/allocation can throw after partial receipts, queues
      * and pending-time changes. Do not retry as an idempotent operation; serialize owners.
+     * @param[in] quality_follows True when the caller runs the 1D quality step next and then
+     * applyOutfallQuality(): the outfall discharges' species wait for the mixed concentrations.
      */
-    void advancePostRouting(SimulationContext& ctx, double dt, double t);
+    void advancePostRouting(SimulationContext& ctx, double dt, double t,
+                            bool quality_follows = false);
+
+    /**
+     * @brief Add the species of this routing step's outfall discharges, after the 1D quality step.
+     * @param[in] ctx The routing step's node concentrations, after its quality step: the 1D books
+     * each outfall's outflow at them, so the mesh receives the mass the 1D says left.
+     * @note No-op unless advancePostRouting(..., true) deferred a discharge this step. Uploads the
+     * edited pinned cells, as advancePostRouting does after its own edits.
+     */
+    void applyOutfallQuality(const SimulationContext& ctx);
 
     /**
      * @brief Prepare a RESET 2D forcing to apply on the next routing step.
@@ -1884,6 +1896,10 @@ private:
      * admissibility.
      */
     void publishNodeRows(const SimulationContext& ctx);
+    /// One node's native values in node_row_conc_'s row order (pollutants, MSX species, age,
+    /// temperature) into row[0, n_species), zero where the source array is missing.
+    void nodeRowValues(const SimulationContext& ctx, int node, double* row) const;
+    std::vector<double> discharge_row_; ///< applyOutfallQuality's one-node row scratch
     /**
      * @brief S4: aging of the age row and the per-cell reaction stage (pollutant kdecay + MSX
      * via reactArdStage), Lie-split after each advance.

@@ -250,8 +250,10 @@ publish `nodes.conc`, the reaction system its node concentrations, the age
 and heat modules their node states, so the coupling reads one array and is
 engine-independent; nothing is queued back, since the node's CSTR mix already
 takes the spill at the mixed concentration. An outfall discharging onto the
-mesh carries its published values through a per-cell mass-rate density that
-scatters exactly as its volume does. Water arriving this way, or through an
+mesh puts its water on the receiving cells before the 1D quality step and
+the water's species after it, at the concentrations the 1D books the same
+outflow with, so the mesh receives the load the Outfall Loading Summary
+reports. Water arriving this way, or through an
 inflow boundary, is not runoff the cell produced (§10.7). Every pathway is
 ledgered per species.
 

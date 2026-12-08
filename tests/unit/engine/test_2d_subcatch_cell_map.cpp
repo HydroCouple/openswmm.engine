@@ -42,6 +42,7 @@
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_massbalance.h>
 #include <openswmm/engine/openswmm_model.h>
+#include <openswmm/engine/openswmm_statistics.h>
 #include <openswmm/engine/openswmm_subcatchments.h>
 
 #include "2d/coupling/SubcatchCells.hpp"
@@ -605,7 +606,30 @@ struct RoofRun {
     double species_in = 0.0;      ///< 2D species ledger, first row: coupling in
     double species_out = 0.0;     ///< 2D species ledger, first row: coupling out
     double species_storage = 0.0; ///< 2D species ledger, first row: final storage
+    double outfall_load_kg = 0.0; ///< Outfall Loading Summary, System row, first pollutant
 };
+
+/// The System row's first pollutant column of the Outfall Loading Summary (an ENDED engine).
+double outfallLoadKg(SWMM_Engine eng) {
+    int rows = 0, columns = 0, pollutant = -1;
+    swmm_summary_row_count(eng, SWMM_SUMMARY_OUTFALL_LOADING, &rows);
+    swmm_summary_column_count(eng, SWMM_SUMMARY_OUTFALL_LOADING, &columns);
+    for (int c = 0; c < columns && pollutant < 0; ++c) {
+        char units[16] = {};
+        swmm_summary_column(eng, SWMM_SUMMARY_OUTFALL_LOADING, c, nullptr, 0, units, sizeof units);
+        if (std::string(units) == "kg")
+            pollutant = c;
+    }
+    for (int r = 0; r < rows && pollutant >= 0; ++r) {
+        int type = 0;
+        swmm_summary_row(eng, SWMM_SUMMARY_OUTFALL_LOADING, r, &type, nullptr, nullptr, 0);
+        double kg = 0.0;
+        if (type == SWMM_SUMMARY_OBJECT_SYSTEM &&
+            swmm_summary_value(eng, SWMM_SUMMARY_OUTFALL_LOADING, r, pollutant, &kg) == SWMM_OK)
+            return kg;
+    }
+    return 0.0;
+}
 
 /// Write `deck` as dir/name.inp and run it to the end through the C API.
 RoofRun runRoofDeck(const fs::path& dir, const std::string& name, const std::string& deck) {
@@ -638,6 +662,7 @@ RoofRun runRoofDeck(const fs::path& dir, const std::string& name, const std::str
         swmm_2d_get_species_ledger(eng, 0, 8, &r.species_out);
         swmm_2d_get_species_ledger(eng, 0, 0, &r.species_storage);
         swmm_engine_end(eng);
+        r.outfall_load_kg = outfallLoadKg(eng);
         swmm_get_runoff_total(eng, SWMM_RUNOFF_RUNOFF, &r.runoff_ft3);
         swmm_get_runoff_continuity_error(eng, &r.runoff_cont);
         double init_s = 0, rain = 0, c12 = 0, c21 = 0, ofin = 0, bin = 0, bout = 0, evap = 0;
@@ -782,6 +807,14 @@ TEST_F(SubcatchCellMapRun, WashoffReachesTheCellsAsTheRunoffLedgerBooksIt) {
         const auto autos =
             runRoofDeck(dir_, "roof_auto" + tag, withWashoff(roofDeck("auto", sync)));
         ASSERT_TRUE(outfall.ok) << (outfall.errors.empty() ? "run failed" : outfall.errors.front());
+        // The outfall hands the mesh the mass the 1D says left through it: its outflow at the
+        // concentration the 1D quality step mixed, not the step before's (6.8% too much on this
+        // first-flush storm). The report converts loads with legacy's 28.317 L/ft3; the mesh
+        // counts exact cubic metres.
+        EXPECT_GT(outfall.outfall_load_kg, 0.0);
+        const double sent_g = outfall.outfall_load_kg * 1000.0 * (28.316846592 / 28.317);
+        EXPECT_LT(relative(outfall.species_in, sent_g), 1e-12)
+            << outfall.species_in << " g received, " << sent_g << " g sent";
         for (const auto* r : {&cell, &autos}) {
             ASSERT_TRUE(r->ok) << (r->errors.empty() ? std::string("run failed")
                                                      : r->errors.front());

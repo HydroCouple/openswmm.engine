@@ -42,6 +42,7 @@ void OutfallExchange::initialize(const MeshData& mesh, const std::vector<Couplin
     recv_.clear();
     nodes_.clear();
     pending_.clear();
+    discharge_.clear();
     prepared_dt_ = 0;
     prepared_ = false;
     ctx.surface_outfall_link_limit.clear();
@@ -203,7 +204,7 @@ void OutfallExchange::prepare(const MeshData&, const SurfaceStateData& state,
 bool OutfallExchange::apply(const MeshData& mesh, SurfaceStateData& state,
                             const SolverOptions2D& opts, SimulationContext& ctx, double dt,
                             std::vector<double>& accumulated, const std::vector<double>* node_conc,
-                            std::vector<double>* cell_accumulated) {
+                            std::vector<double>* cell_accumulated, bool defer_mass) {
     perf::ProcessTimer process_timer(perf::ProcessPhase::outfall);
     bool changed = false;
     auto& tr = state.transport;
@@ -280,7 +281,12 @@ bool OutfallExchange::apply(const MeshData& mesh, SurfaceStateData& state,
                 q1d.vol[static_cast<std::size_t>(p.node)] += take * to_1d;
                 q1d.any = true;
             }
-            for (int sp = 0; sp < tr.n_species; ++sp) {
+            // The 1D books an outfall's outflow at the concentration its quality step mixes after
+            // this exchange; the species follow at it (SurfaceRouter2D::applyOutfallQuality).
+            const bool deferred = volume > 0 && defer_mass && node_conc && tr.n_species > 0;
+            if (deferred)
+                discharge_.push_back({c, p.node, take});
+            for (int sp = 0; sp < tr.n_species && !deferred; ++sp) {
                 double& mass = tr.cell_mass[tr.idx(sp, c)];
                 if (volume < 0) {
                     const double dm = old > 0 ? mass * (take / old) : 0;
