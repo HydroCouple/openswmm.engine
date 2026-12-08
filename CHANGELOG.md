@@ -34,8 +34,11 @@ retroactive.
 - **The site latitude defaults to SWMM 5's 40 degrees.** With no `[TEMPERATURE]` SNOWMELT row, OpenSWMM 6.0 took
   latitude 0, the equator, for Hargreaves evaporation (`EVAPORATION TEMPERATURE`) and for the daily temperature cycle
   of a climate file; SWMM 5 takes 40 degrees. On a June test week the runoff evaporation loss was 19% below SWMM
-  5's. **Results change** for such models. A GeoPackage saved before this change stores latitude 0 and reopens with
-  it. `NumberFields.LatitudeDefaultsToLegacys40`. (openswmm.engine.benchmarks#10)
+  5's. **Results change** for such models. A GeoPackage saved before this change stores latitude 0 for a model that
+  set none and now reopens at 40, as does one whose model set 0 on purpose; a GeoPackage saved from now on keeps its
+  0. An .inp the older writer saved carries a `SNOWMELT` row with latitude 0 and keeps it.
+  `NumberFields.LatitudeDefaultsToLegacys40`, `GeoPackageTest.LatitudeDefaultsTo40AndAnOlderZeroReadsAsUnset`.
+  (openswmm.engine.benchmarks#10)
 - **A new aquifer starts from SWMM 5's defaults.** `swmm_aquifer_add` created an aquifer with every parameter 0, which
   SWMM 5 refuses (ERROR 109) when the model is opened again. It now starts from SWMM 5's editor defaults (porosity
   0.5, wilting point 0.15, field capacity 0.30, conductivity 5.0, ...), so an aquifer added in the GUI is one SWMM 5

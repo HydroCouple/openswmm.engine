@@ -688,6 +688,37 @@ TEST_F(GeoPackageTest, ClimateSettingsRoundTrip) {
     EXPECT_DOUBLE_EQ(ctx_in.options.adc_imperv[0], 1.0);
 }
 
+// The site latitude defaults to SWMM 5's 40 degrees. Until 2026-12-08 it defaulted to 0 and the
+// writer stored 0 for an unset latitude; a row without snow_lat_revision is such a row, and its 0
+// reads as unset. A latitude the row sets is kept, 0 included once the row is revised.
+TEST_F(GeoPackageTest, LatitudeDefaultsTo40AndAnOlderZeroReadsAsUnset) {
+    const fs::path folder = fs::current_path() / "gpkg_latitude_roundtrip";
+    fs::create_directories(folder);
+    const std::string path = (folder / "latitude.gpkg").string();
+    auto stored = [&](double latitude, const char* edit) {
+        std::remove(path.c_str());
+        auto ctx_out = build_test_context();
+        ctx_out.options.snow_lat = latitude;
+        EXPECT_EQ(write_to_file(path, ctx_out, "clim"), 0);
+        if (edit) {
+            sqlite3* db = nullptr;
+            EXPECT_EQ(sqlite3_open(path.c_str(), &db), SQLITE_OK);
+            EXPECT_EQ(sqlite3_exec(db, edit, nullptr, nullptr, nullptr), SQLITE_OK) << edit;
+            sqlite3_close(db);
+        }
+        SimulationContext ctx_in{};
+        EXPECT_EQ(read_from_file(path, ctx_in, "clim"), 0);
+        return ctx_in.options.snow_lat;
+    };
+    EXPECT_EQ(SimulationOptions{}.snow_lat, 40.0);
+    EXPECT_EQ(stored(40.0, nullptr), 40.0);
+    EXPECT_EQ(stored(0.0, nullptr), 0.0);
+    const char* older = "UPDATE climate_settings SET snow_lat_revision = NULL";
+    EXPECT_EQ(stored(0.0, older), 40.0);
+    EXPECT_EQ(stored(45.5, older), 45.5);
+    EXPECT_EQ(stored(0.0, "ALTER TABLE climate_settings DROP COLUMN snow_lat_revision"), 40.0);
+}
+
 TEST_F(GeoPackageTest, JunctionsRoundTrip) {
     auto ctx_out = build_test_context();
     ASSERT_EQ(write_to_file(db_path_, ctx_out, "test_run"), 0);

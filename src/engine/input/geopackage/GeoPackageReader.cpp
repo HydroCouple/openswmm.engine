@@ -2110,6 +2110,19 @@ static void read_climate_settings(sqlite3* db, SimulationContext& ctx, const std
         if (sqlite3_step(s3.get()) == SQLITE_ROW)
             ctx.options.temp_units = column_int(s3.get(), 0);
     }
+
+    // Until 2026-12-08 the writer stored an unset latitude as 0, this engine's default then;
+    // SWMM 5's is 40 (SimulationOptions::kDefaultSnowLat). Such a row has no snow_lat_revision,
+    // and its 0 reads as unset. A latitude of exactly 0 set in such a file reads as 40 too.
+    bool revised = false;
+    if (column_exists(db, "climate_settings", "snow_lat_revision")) {
+        auto s4 = prepare(db, "SELECT snow_lat_revision FROM climate_settings "
+                              "WHERE simulation_id = ?");
+        bind_text(s4.get(), 1, sim_id);
+        revised = sqlite3_step(s4.get()) == SQLITE_ROW && !column_is_null(s4.get(), 0);
+    }
+    if (!revised && ctx.options.snow_lat == 0.0)
+        ctx.options.snow_lat = SimulationOptions::kDefaultSnowLat;
 }
 
 /**

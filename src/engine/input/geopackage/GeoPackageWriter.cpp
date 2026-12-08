@@ -1353,8 +1353,9 @@ static void write_climate_settings(sqlite3* db, const SimulationContext& ctx,
         prepare(db, "INSERT INTO climate_settings (simulation_id, temp_source, temp_ts_name, "
                     "temp_file, temp_file_start, wind_type, wind_speed, snow_divt, snow_ati_wt, "
                     "snow_nrg_ratio, snow_lat, snow_min_melt, snow_max_melt, "
-                    "adc_imperv, adc_perv, snow_elev, snow_dtlong, temp_units) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                    "adc_imperv, adc_perv, snow_elev, snow_dtlong, temp_units, "
+                    "snow_lat_revision) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
     const auto& opts = ctx.options;
 
     static const char* src_names[] = {"NONE", "TIMESERIES", "FILE"};
@@ -1390,6 +1391,9 @@ static void write_climate_settings(sqlite3* db, const SimulationContext& ctx,
     bind_double(stmt.get(), 16, opts.snow_elev);
     bind_double(stmt.get(), 17, opts.snow_dtlong);
     bind_int(stmt.get(), 18, opts.temp_units);
+    // snow_lat is the model's latitude, 40 when unset as in SWMM 5; rows without this
+    // revision stored an unset latitude as 0.
+    bind_int(stmt.get(), 19, 1);
     checked_model_step(db, stmt.get());
 }
 

@@ -523,6 +523,7 @@ CREATE TABLE IF NOT EXISTS climate_settings (
     snow_dtlong     REAL DEFAULT 0.0,
     adc_imperv      TEXT,
     adc_perv        TEXT,
+    snow_lat_revision INTEGER,
     UNIQUE(simulation_id)
 );
 
@@ -1524,6 +1525,8 @@ void create_schema(sqlite3* db) {
             exec(db, std::string("ALTER TABLE ") + table + " ADD COLUMN " + column + " " + type);
     };
     add_missing("nodes", "storage_area", "REAL NOT NULL DEFAULT 0");
+    // Rows without it stored an unset latitude as 0 (GeoPackageReader read_climate_settings).
+    add_missing("climate_settings", "snow_lat_revision", "INTEGER");
     add_missing("pollutants", "inflow_conc", "REAL DEFAULT 0");
     add_missing("curves", "bulge", "REAL DEFAULT 0");
     add_missing("hotstart_slots", "save_format", "TEXT CHECK(save_format IN ('LEGACY','NATIVE'))");

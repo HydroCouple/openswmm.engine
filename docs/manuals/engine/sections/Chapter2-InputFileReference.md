@@ -465,7 +465,7 @@ Stemp    air temperature at which precipitation falls as snow (deg F or C).
 ATIwt    antecedent temperature index weight (default is 0.5).
 RNM    negative melt ratio (default is 0.6).
 Elev    average elevation of study area above mean sea level (ft or m) (default is 0).
-Lat    latitude of the study area in degrees North (default is 50).
+Lat    latitude of the study area in degrees North (default is 40).
 DTLong    correction, in minutes of time, between true solar time and the standard clock time (default is 0).
 f.0    fraction of area covered by snow when ratio of snow depth to depth at 100% cover is 0
 ...
