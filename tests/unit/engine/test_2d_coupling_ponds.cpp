@@ -404,7 +404,7 @@ struct SurgeTrace {
  * the rim can exceed volume / footprint only by the step it just took.
  *
  * @param[in] continuity NODE_CONTINUITY: "EXPLICIT" or "SEMI_IMPLICIT".
- * @return The trace, also written to kOut/surge_<continuity>_trace.csv; ok is false when the
+ * @return The trace, also written to kOut/surge_<continuity>_rim_trace.csv; ok is false when the
  *     surge rows were not placed or the deck did not open.
  */
 SurgeTrace runSurge(const std::string& continuity) {
@@ -450,7 +450,7 @@ SurgeTrace runSurge(const std::string& continuity) {
     t.error = ctx.mass_balance.routing_error();
     engine.report();
     engine.close();
-    std::ofstream(kOut / (tag + "_trace.csv"))
+    std::ofstream(kOut / (tag + "_rim_trace.csv"))
         << "steps_above_rim,max_above_rim_ft,worst_excess_ft,worst_mismatch_ft,routing_error\n"
         << t.steps_above_rim << "," << t.max_above_rim << "," << t.worst_excess << ","
         << t.worst_mismatch << "," << t.error << "\n";
