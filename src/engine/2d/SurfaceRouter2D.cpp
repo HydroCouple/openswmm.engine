@@ -1411,6 +1411,21 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
             static_cast<std::size_t>(ns) * static_cast<std::size_t>(ctx.n_nodes()), 0.0);
         state_.node_row_conc = &node_row_conc_;
     }
+    // Roof subcatchments mapped to cells wash their pollutants off onto the cells, on the
+    // mesh's pollutant rows, through the species coupling source.
+    if (subcatch_cells_.active() && ctx.n_pollutants() > 0 && !ctx.options.ignore_quality) {
+        auto& tr = state_.transport;
+        if (tr.n_pollut != ctx.n_pollutants())
+            throw std::runtime_error(
+                "[2D_SUBCATCHMENT_CELL_MAP] subcatchments wash their pollutants off onto 2D "
+                "cells, so the mesh must carry them: remove TRANSPORT_POLLUTANTS NO from "
+                "[2D_OPTIONS].");
+        if (tr.coupling_src.empty())
+            tr.coupling_src.assign(static_cast<std::size_t>(tr.n_species) *
+                                       static_cast<std::size_t>(mesh_.n_triangles()),
+                                   0.0);
+        subcatch_cells_.enableWashoff(tr.n_pollut);
+    }
 
     // S7: cell coverages → buildup / washoff / sweeping. Resolved here, once
     // the rows (species layout) and the mesh (tags, areas) are final; an
@@ -3008,10 +3023,13 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
     }
     // Roof subcatchments mapped to cells: the runoff gathered over the batch's routing steps
     // becomes a rate held over the batch, on top of the native or forced base, which every
-    // backend integrates. The ledger books what was handed over as 1D -> 2D inflow.
-    if (subcatch_cells_.active())
+    // backend integrates. The ledger books what was handed over as 1D -> 2D inflow; the
+    // washoff rides the same rate and the surface books it in the species ledger.
+    if (subcatch_cells_.active()) {
         ctx.mass_balance_2d.coupling_1d_to_2d_in +=
             subcatch_cells_.inject(state_.coupling_flux, mesh_, dt);
+        subcatch_cells_.injectMass(state_.transport, mesh_, dt);
+    }
 
     if (rain_report_due) {
         // The spatial mapping is linear: rate×seconds maps to depth (m).

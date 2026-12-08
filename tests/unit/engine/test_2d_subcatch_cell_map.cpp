@@ -37,6 +37,7 @@
 #include <vector>
 
 #include <openswmm/engine/openswmm_2d.h>
+#include <openswmm/engine/openswmm_coupling.h>
 #include <openswmm/engine/openswmm_edit.h>
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_massbalance.h>
@@ -447,13 +448,6 @@ TEST(SubcatchCellMapValidate, EveryRuleNamesTheSubcatchment) {
              row(m, {"R0", "3"});
          },
          "R0 has LID units"},
-        {"pollutants",
-         [](SimulationContext& c, MeshData& m) {
-             c.subcatches.outlet_name[0] = "*";
-             c.pollutant_names.add("TSS");
-             row(m, {"R0", "3"});
-         },
-         "pollutant washoff from subcatchments that deliver to 2D cells is not supported yet"},
         {"reaction species surface washoff",
          [](SimulationContext& c, MeshData& m) {
              c.subcatches.outlet_name[0] = "*";
@@ -608,6 +602,9 @@ struct RoofRun {
     double outfall_out = 0.0; ///< 2D ledger: mesh water drawn into the outfall, m3
     double final_storage = 0.0;
     double cont_2d = 0.0;
+    double species_in = 0.0;      ///< 2D species ledger, first row: coupling in
+    double species_out = 0.0;     ///< 2D species ledger, first row: coupling out
+    double species_storage = 0.0; ///< 2D species ledger, first row: final storage
 };
 
 /// Write `deck` as dir/name.inp and run it to the end through the C API.
@@ -635,6 +632,11 @@ RoofRun runRoofDeck(const fs::path& dir, const std::string& name, const std::str
             break;
     }
     if (!failed) {
+        // Species reads need the running engine; the storm ended long before, so nothing is
+        // pending.
+        swmm_2d_get_species_ledger(eng, 0, 7, &r.species_in);
+        swmm_2d_get_species_ledger(eng, 0, 8, &r.species_out);
+        swmm_2d_get_species_ledger(eng, 0, 0, &r.species_storage);
         swmm_engine_end(eng);
         swmm_get_runoff_total(eng, SWMM_RUNOFF_RUNOFF, &r.runoff_ft3);
         swmm_get_runoff_continuity_error(eng, &r.runoff_cont);
@@ -734,6 +736,96 @@ TEST_F(SubcatchCellMapRun, OpenRefusesBrokenMaps) {
             text += e + "\n";
         EXPECT_NE(text.find(c.message), std::string::npos) << text;
     }
+}
+
+namespace {
+
+/// `deck` with one pollutant, TSS, built up on the roof and washed off by the storm: an
+/// exponential washoff of a 20 kg/ha initial buildup, or with `emc` an event mean concentration
+/// over a buildup too large to run out (washoff never exceeds the buildup).
+std::string withWashoff(std::string deck, double emc = 0.0) {
+    deck += "\n[POLLUTANTS]\nTSS MG/L 0 0 0 0 NO * 0 0 0\n\n"
+            "[LANDUSES]\nROOF\n\n"
+            "[COVERAGES]\nR1 ROOF 100\n\n"
+            "[LOADINGS]\nR1 TSS " +
+            std::string(emc > 0.0 ? "10000" : "20") +
+            "\n\n"
+            "[BUILDUP]\nROOF TSS EXP 50 0.5 0 AREA\n\n";
+    if (emc > 0.0)
+        deck += "[WASHOFF]\nROOF TSS EMC " + std::to_string(emc) + " 0 0 0\n";
+    else
+        deck += "[WASHOFF]\nROOF TSS EXP 0.1 1.5 0 0\n";
+    return deck;
+}
+
+/// The line of the report's Runoff Quality Continuity table that starts with `label`.
+std::string runoffQualityLine(const fs::path& rpt, const std::string& label) {
+    std::ifstream f(rpt);
+    const std::string text{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+    const auto table = text.find("Runoff Quality Continuity");
+    const auto at = table == std::string::npos ? table : text.find(label, table);
+    return at == std::string::npos ? std::string() : text.substr(at, text.find('\n', at) - at);
+}
+
+} // namespace
+
+// Washoff from a roof mapped to cells lands on the mesh's pollutant row as the 1D runoff quality
+// ledger books it, the same ledger the outfall path books, and the 2D species ledger closes.
+// The mesh receives grams (mg/L x m3); the report prints kilograms to three decimals.
+TEST_F(SubcatchCellMapRun, WashoffReachesTheCellsAsTheRunoffLedgerBooksIt) {
+    for (const int sync : {0, 300}) {
+        SCOPED_TRACE("COUPLING_SYNC " + std::to_string(sync));
+        const std::string tag = "_tss_sync" + std::to_string(sync);
+        const auto outfall =
+            runRoofDeck(dir_, "roof_outfall" + tag, withWashoff(roofDeck("outfall", sync)));
+        const auto cell = runRoofDeck(dir_, "roof_cell" + tag, withWashoff(roofDeck("cell", sync)));
+        const auto autos =
+            runRoofDeck(dir_, "roof_auto" + tag, withWashoff(roofDeck("auto", sync)));
+        ASSERT_TRUE(outfall.ok) << (outfall.errors.empty() ? "run failed" : outfall.errors.front());
+        for (const auto* r : {&cell, &autos}) {
+            ASSERT_TRUE(r->ok) << (r->errors.empty() ? std::string("run failed")
+                                                     : r->errors.front());
+            EXPECT_GT(r->species_in, 0.0) << "the storm must wash TSS onto the mesh";
+            EXPECT_EQ(r->species_out, 0.0);
+            EXPECT_LT(relative(r->species_storage, r->species_in), 1e-9)
+                << "a closed mesh keeps every gram it receives";
+        }
+        EXPECT_LT(relative(autos.species_in, cell.species_in), 1e-12);
+        for (const char* label : {"Surface Runoff", "Continuity Error"}) {
+            SCOPED_TRACE(label);
+            const auto expected = runoffQualityLine(dir_ / ("roof_outfall" + tag + ".rpt"), label);
+            EXPECT_FALSE(expected.empty());
+            EXPECT_EQ(runoffQualityLine(dir_ / ("roof_cell" + tag + ".rpt"), label), expected);
+            EXPECT_EQ(runoffQualityLine(dir_ / ("roof_auto" + tag + ".rpt"), label), expected);
+        }
+        const auto line = runoffQualityLine(dir_ / ("roof_cell" + tag + ".rpt"), "Surface Runoff");
+        const double booked_kg = std::stod(line.substr(line.find_last_of('.') - 1));
+        EXPECT_NEAR(cell.species_in / 1000.0, booked_kg, 0.0005) << line;
+    }
+}
+
+// With an event mean concentration every cubic metre of roof water carries the same mass, so the
+// mesh receives that concentration times the water it received, short only of the recession's
+// last litres: below SWMM's minimum runoff (0.001 in/hr) a subcatchment washes nothing off.
+TEST_F(SubcatchCellMapRun, WashoffAtAnEventMeanConcentrationRidesTheWater) {
+    const auto r = runRoofDeck(dir_, "roof_cell_tss_emc", withWashoff(roofDeck("cell"), 100.0));
+    ASSERT_TRUE(r.ok) << (r.errors.empty() ? "run failed" : r.errors.front());
+    EXPECT_LT(relative(r.species_in, 100.0 * r.delivered), 1e-3)
+        << r.species_in << " g on " << r.delivered << " m3";
+}
+
+// Washoff needs the mesh to carry the pollutants.
+TEST_F(SubcatchCellMapRun, WashoffNeedsThePollutantRows) {
+    auto deck = withWashoff(roofDeck("cell"));
+    const std::string key = "RAINFALL_MODE NONE\n";
+    deck.insert(deck.find(key) + key.size(), "TRANSPORT_POLLUTANTS NO\n");
+    const auto r = runRoofDeck(dir_, "roof_tss_untransported", deck);
+    EXPECT_TRUE(r.opened);
+    EXPECT_FALSE(r.ok);
+    std::string text;
+    for (const auto& e : r.errors)
+        text += e + "\n";
+    EXPECT_NE(text.find("remove TRANSPORT_POLLUTANTS NO"), std::string::npos) << text;
 }
 
 // ---------------------------------------------------------------------------

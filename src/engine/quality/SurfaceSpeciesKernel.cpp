@@ -857,9 +857,11 @@ void bookPostLid(SimulationContext& ctx, Block& b, double dt_runoff,
         // legacy's third `outNode >= 0 || outSubcatch == subcatchIndex` site
         // (surfqual.c:363): a subcatchment shedding onto a peer has not
         // delivered its load to the system; the receiver books it on
-        // discharge, and booking it here counts the same mass twice.
+        // discharge, and booking it here counts the same mass twice. A subcatchment delivering
+        // to 2D cells hands its load to the mesh.
         const bool load_reaches_system =
-            (ctx.subcatches.outlet_node[ui] >= 0 || ctx.subcatches.outlet_subcatch[ui] == i);
+            (ctx.subcatches.outlet_node[ui] >= 0 || ctx.subcatches.outlet_subcatch[ui] == i) ||
+            (b.to_surface && ui < b.to_surface->size() && (*b.to_surface)[ui] != 0);
 
         for (int p = 0; p < np; ++p) {
             const auto sq_idx = ui * static_cast<std::size_t>(np) + static_cast<std::size_t>(p);

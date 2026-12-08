@@ -187,10 +187,12 @@ last digit, and the final mesh storage agrees to 3e-16. What it saves is the
 one-dimensional node, link and coupling point per roof, which at hundreds of
 thousands of roofs is a large share of the run.
 
-A mapped roof may not carry LID units yet, the model may not have
-pollutants, reaction species with surface washoff, water age or heat
-transport yet, and live and router
-checkpoints refuse such a model. `tests/benchmarks/scripts/gen_load_bench.py`
+Pollutants washed off a mapped roof land on the same cells as its water,
+on the mesh's pollutant rows, so the mesh must carry them
+(`TRANSPORT_POLLUTANTS` left on). A mapped roof may not carry LID units
+yet, the model may not have reaction species with surface washoff, water
+age or heat transport yet, and live and router checkpoints refuse such a
+model. `tests/benchmarks/scripts/gen_load_bench.py`
 writes large decks of this kind (`roofholes_20k_auto`, and the same roofs
 through outfalls, `roofholes_20k_outfall`).
 

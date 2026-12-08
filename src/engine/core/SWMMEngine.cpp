@@ -5367,6 +5367,9 @@ void SWMMEngine::bookWashoffLoads(double dt_runoff) noexcept {
     if (np > 0) {
         const auto mcf = pollutantSurfaceMcf(ctx_);
         auto b = pollutantSurfaceBlock(ctx_, landuse_solver_, surface_quality_, mcf);
+#ifdef OPENSWMM_HAS_2D
+        b.to_surface = &surface_router_.subcatchCells().mappedMask();
+#endif
         surfacespecies::bookPostLid(ctx_, b, dt_runoff, lid_infil_vol);
     }
     // Multispecies Phase 2: the species' post-LID bookings, same volumes.

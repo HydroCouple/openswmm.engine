@@ -432,9 +432,6 @@ std::vector<std::string> SubcatchCells::validate(SimulationContext& ctx, MeshDat
             errors.add(ctx.subcatch_names.name_of(s) +
                        " has LID units; LID drains from subcatchments that deliver to 2D cells "
                        "are not supported yet");
-    if (any_mapped && ctx.n_pollutants() > 0)
-        errors.add("pollutant washoff from subcatchments that deliver to 2D cells is not "
-                   "supported yet; remove the pollutants or route these subcatchments to nodes");
     // The reaction species' surface washoff is delivered to outlet nodes only.
     if (any_mapped && ctx.reactions.surface.active())
         errors.add("reaction species surface washoff from subcatchments that deliver to 2D cells "
@@ -456,6 +453,8 @@ std::string SubcatchCells::build(const SimulationContext& ctx, const MeshData& m
     sub_.clear();
     weight_.clear();
     pending_.clear();
+    n_pollut_ = 0;
+    pending_mass_.clear();
     const auto n_sub = static_cast<std::size_t>(std::max(ctx.n_subcatches(), 0));
     mapped_.assign(n_sub, 0);
     if (mesh.subcatch_cells.empty())
@@ -533,6 +532,11 @@ std::string SubcatchCells::build(const SimulationContext& ctx, const MeshData& m
     return {};
 }
 
+void SubcatchCells::enableWashoff(int n_pollut) {
+    n_pollut_ = std::max(n_pollut, 0);
+    pending_mass_.assign(cells_.size() * static_cast<std::size_t>(n_pollut_), 0.0);
+}
+
 void SubcatchCells::accumulate(const SimulationContext& ctx, double routing_dt, double ft3_to_m3,
                                int threads) {
     // The same weight and expression the 1D uses for node inflow (SWMMEngine::stepRunoff).
@@ -540,6 +544,13 @@ void SubcatchCells::accumulate(const SimulationContext& ctx, double routing_dt, 
     const double* q_old = ctx.subcatches.old_runoff.data();
     const double* q_new = ctx.subcatches.runoff.data();
     const double scale = routing_dt * ft3_to_m3;
+    // Washoff concentrations [s * np + p]; a missing history counts as zero, as in the 1D.
+    const auto np = static_cast<std::size_t>(n_pollut_);
+    const std::size_t need = static_cast<std::size_t>(std::max(ctx.n_subcatches(), 0)) * np;
+    const double* c_new =
+        np > 0 && ctx.subcatches.conc.size() >= need ? ctx.subcatches.conc.data() : nullptr;
+    const double* c_old =
+        np > 0 && ctx.subcatches.conc_old.size() >= need ? ctx.subcatches.conc_old.data() : nullptr;
     const int n = static_cast<int>(cells_.size());
     const int nthreads = std::max(1, std::min(threads, n / 4096));
     (void)nthreads;
@@ -554,6 +565,18 @@ void SubcatchCells::accumulate(const SimulationContext& ctx, double routing_dt, 
             const double q = (1.0 - f) * q_old[s] + f * q_new[s];
             if (q != 0.0)
                 sum += weight_[static_cast<std::size_t>(j)] * q;
+            // The 1D's node load (QualitySolver::addWetWeatherLoads): while the runoff is
+            // positive, the interpolated product runoff x concentration, positive rates only.
+            if (np == 0 || q <= 0.0)
+                continue;
+            double* mass = pending_mass_.data() + static_cast<std::size_t>(k) * np;
+            for (std::size_t p = 0; p < np; ++p) {
+                const double co = c_old ? c_old[s * np + p] : 0.0;
+                const double cn = c_new ? c_new[s * np + p] : 0.0;
+                const double rate = (1.0 - f) * (q_old[s] * co) + f * (q_new[s] * cn);
+                if (rate > 0.0)
+                    mass[p] += weight_[static_cast<std::size_t>(j)] * rate * scale;
+            }
         }
         if (sum != 0.0)
             pending_[static_cast<std::size_t>(k)] += sum * scale;
@@ -573,6 +596,21 @@ double SubcatchCells::inject(std::vector<double>& coupling_flux, const MeshData&
         pending_[k] = 0.0;
     }
     return delivered;
+}
+
+void SubcatchCells::injectMass(SurfaceTransportState& tr, const MeshData& mesh, double span) {
+    const auto np = static_cast<std::size_t>(n_pollut_);
+    if (np == 0)
+        return;
+    for (std::size_t k = 0; k < cells_.size(); ++k) {
+        const int c = cells_[k];
+        const double per = 1.0 / (mesh.tri_area[static_cast<std::size_t>(c)] * span);
+        for (std::size_t p = 0; p < np; ++p) {
+            double& mass = pending_mass_[k * np + p];
+            tr.coupling_src[tr.idx(static_cast<int>(p), c)] = mass * per;
+            mass = 0.0;
+        }
+    }
 }
 
 void SubcatchCells::clearRates(std::vector<double>& coupling_flux) const noexcept {

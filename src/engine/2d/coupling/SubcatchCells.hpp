@@ -12,6 +12,7 @@
 
 #pragma once
 #include "../data/MeshData.hpp"
+#include "../data/SurfaceTransportState.hpp"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -35,7 +36,9 @@ namespace openswmm::twoD {
  * weight the 1D gives node inflow (SimulationContext::runoff_interp_f), to a pending volume per
  * receiving cell. Each 2D batch, inject() turns the pending volume into a rate held on the
  * cells' coupling source over the batch, which every surface backend integrates; the batch's
- * delivered volume is what the 2D ledger books as 1D -> 2D inflow.
+ * delivered volume is what the 2D ledger books as 1D -> 2D inflow. With enableWashoff(), the
+ * subcatchments' pollutant washoff follows the same path as a mass rate on the cells' species
+ * coupling source.
  */
 class SubcatchCells {
 public:
@@ -45,8 +48,8 @@ public:
      * @param[in,out] mesh Mesh holding the rows; each row's subcatch and cell indices are set.
      * @return Error messages, empty when the rows are usable. A subcatchment with outlet `*`
      * must be mapped, and a mapped subcatchment must have outlet `*`, no LID units and no
-     * groundwater without its own node; the model may not have pollutants, reaction species
-     * surface washoff, WATER_AGE or HEAT_TRANSPORT (this release).
+     * groundwater without its own node; the model may not have reaction species surface
+     * washoff, WATER_AGE or HEAT_TRANSPORT (this release).
      */
     static std::vector<std::string> validate(SimulationContext& ctx, MeshData& mesh);
 
@@ -68,9 +71,20 @@ public:
         return s >= 0 && static_cast<std::size_t>(s) < mapped_.size() &&
                mapped_[static_cast<std::size_t>(s)] != 0;
     }
+    /// Per subcatchment, nonzero when it delivers to cells (valid after build).
+    const std::vector<uint8_t>& mappedMask() const noexcept { return mapped_; }
 
     /**
-     * @brief Add this routing step's runoff to the receiving cells' pending volume.
+     * @brief Carry the subcatchments' pollutant washoff to the receiving cells too.
+     * @param[in] n_pollut Pollutants, the first rows of the mesh's transport state.
+     * @details Call after build(). accumulate() then gathers each pollutant's washoff load beside
+     * the runoff and injectMass() hands it to the cells.
+     */
+    void enableWashoff(int n_pollut);
+
+    /**
+     * @brief Add this routing step's runoff, and washoff when enabled, to the receiving cells'
+     * pending volume and mass.
      * @param[in] ctx Context after the routing step's runoff interpolation.
      * @param[in] routing_dt Routing step, s.
      * @param[in] ft3_to_m3 Volume factor from 1D ft3 to 2D m3.
@@ -87,6 +101,18 @@ public:
      * @return Volume handed to the surface, m3. The pending volume is cleared.
      */
     double inject(std::vector<double>& coupling_flux, const MeshData& mesh, double span);
+
+    /**
+     * @brief Hold the pending washoff on the cells' species coupling source over one batch.
+     * @param[in,out] tr Mesh transport state. The receiving cells' pollutant rows of
+     * coupling_src are replaced, which clears last batch's rates (nothing else writes them).
+     * @param[in] mesh Mesh supplying cell areas.
+     * @param[in] span Batch duration, s; must be positive.
+     * @details The surface adds coupling_src x area x dt while the cell's coupling inflow is
+     * positive, as it is over a batch that carries washoff, and books it as coupling inflow in
+     * the species ledger. The pending mass is cleared. Does nothing without enableWashoff().
+     */
+    void injectMass(SurfaceTransportState& tr, const MeshData& mesh, double span);
 
     /// Zero the receiving cells' coupling rate (the base is zero when no forcing is set).
     void clearRates(std::vector<double>& coupling_flux) const noexcept;
@@ -108,6 +134,8 @@ private:
     std::vector<int> cells_, ptr_, sub_;
     std::vector<double> weight_, pending_;
     std::vector<uint8_t> mapped_;
+    int n_pollut_ = 0;
+    std::vector<double> pending_mass_; ///< [k * n_pollut_ + p], concentration * m3
 };
 
 } // namespace openswmm::twoD
