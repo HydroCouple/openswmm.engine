@@ -110,26 +110,26 @@ struct ExplicitInertialSolverTestAccess {
 }
 namespace {
 constexpr int N = 8;
-MeshData irregular(double angle) {
+MeshData irregular(double angle, int n = N) {
     MeshData m;
     const double co = std::cos(angle), si = std::sin(angle);
-    m.resize_vertices((N + 1) * (N + 1));
-    for (int j = 0; j <= N; ++j)
-        for (int i = 0; i <= N; ++i) {
+    m.resize_vertices((n + 1) * (n + 1));
+    for (int j = 0; j <= n; ++j)
+        for (int i = 0; i <= n; ++i) {
             const double x =
-                i + ((i > 0 && i < N && j > 0 && j < N) ? .17 * std::sin(1.7 * i + 2.3 * j) : 0);
+                i + ((i > 0 && i < n && j > 0 && j < n) ? .17 * std::sin(1.7 * i + 2.3 * j) : 0);
             const double y =
-                j + ((i > 0 && i < N && j > 0 && j < N) ? .13 * std::cos(2.1 * i - 1.4 * j) : 0);
-            const int v = j * (N + 1) + i;
+                j + ((i > 0 && i < n && j > 0 && j < n) ? .13 * std::cos(2.1 * i - 1.4 * j) : 0);
+            const int v = j * (n + 1) + i;
             m.vx[v] = co * x - si * y;
             m.vy[v] = si * x + co * y;
             m.vz[v] = 0;
         }
-    m.resize_triangles(2 * N * N);
+    m.resize_triangles(2 * n * n);
     int c = 0;
-    for (int j = 0; j < N; ++j)
-        for (int i = 0; i < N; ++i) {
-            const int a = j * (N + 1) + i, b = a + 1, d = a + N + 1, e = d + 1;
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            const int a = j * (n + 1) + i, b = a + 1, d = a + n + 1, e = d + 1;
             m.set_triangle(c++, a, b, e);
             m.set_triangle(c++, a, e, d);
         }
@@ -382,6 +382,38 @@ TEST(SweReconstruction, UnrepresentablePressureIsRefusedBeforeAnyFaceBooking) {
     EXPECT_THROW(ExplicitInertialSolverTestAccess::facePass(r.solver), std::runtime_error);
     EXPECT_EQ(r.state.volume, water);
     EXPECT_TRUE(ExplicitInertialSolverTestAccess::zeroBookings(r.solver));
+}
+
+TEST(SweReconstruction, TeamRangeCheckRefusesTheLowestFailingCell) {
+    // 2 * 182^2 = 66,248 active cells: past the 65,536-item gate, so four
+    // threads share the range check. Two cells fail; the refusal must name
+    // the lower one, as the serial check did, and book nothing.
+    MeshData mesh = irregular(0, 182);
+    SurfaceStateData state;
+    state.resize(mesh.n_cells(), mesh.n_vertices());
+    for (int i = 0; i < mesh.n_cells(); ++i) {
+        state.head[i] = state.depth[i] = 2;
+        state.volume[i] = mesh.tri_area[i] * 2;
+    }
+    SolverOptions2D opts;
+    opts.momentum = Momentum2D::FULL_SWE;
+    opts.lts_tiers = 1;
+    opts.num_threads = 4;
+    ExplicitInertialSolver solver;
+    solver.initialize(mesh, state, opts);
+    const int first = 1000, later = mesh.n_cells() - 5;
+    for (const int i : {later, first}) {
+        state.head[i] = state.depth[i] = 1e200;
+        state.volume[i] = 1e200 * mesh.tri_area[i];
+    }
+    std::string message;
+    try {
+        ExplicitInertialSolverTestAccess::facePass(solver);
+    } catch (const std::runtime_error& e) {
+        message = e.what();
+    }
+    EXPECT_EQ(message, "FULL_SWE pressure or momentum exceeds finite range at cell 1000");
+    EXPECT_TRUE(ExplicitInertialSolverTestAccess::zeroBookings(solver));
 }
 
 TEST(SweReconstruction, ClosedBankReleaseDoesNotGenerateRunawayEnergy) {

@@ -2037,13 +2037,40 @@ void ExplicitInertialSolver::fireFacesSwe(const std::vector<int>& faces, double 
     // A finite water proposal can still exceed the pressure/kinetic-flux
     // range of double precision. Refuse it before booking any face so a
     // coupled RK2 trial rolls back instead of collapsing its timestep.
-    for (int i : active_cells_) {
-        const double h = state_->depth[i], qx = qcx_[i], qy = qcy_[i];
-        if (!(h >= 0) || !std::isfinite(state_->head[i]) || !std::isfinite(qx) ||
-            !std::isfinite(qy) || !std::isfinite(.5 * swe::kGravity * h * h) ||
-            (h > opts_->dry_depth && !std::isfinite((qx / h) * qx + (qy / h) * qy)))
-            throw std::runtime_error("FULL_SWE pressure or momentum exceeds finite range at cell " +
-                                     std::to_string(i));
+    // The check runs on every firing of every tier over all active cells. On
+    // a large mesh the serial scan capped the face pass's thread scaling, so
+    // past the compaction gate the team runs it and the lowest failing cell
+    // is refused, as in the serial scan. Below the gate the serial scan
+    // stays: it measured faster there (cache-resident, the fork dominates).
+    const int n_active = static_cast<int>(active_cells_.size());
+    if (useParallelCompaction(n_active, opts_->num_threads)) {
+        const double* OPENSWMM_RESTRICT check_depth = state_->depth.data();
+        const double* OPENSWMM_RESTRICT check_head = state_->head.data();
+        const double check_dry = opts_->dry_depth;
+        int first_bad = n_active;
+#pragma omp parallel for schedule(static) num_threads(opts_->num_threads) reduction(min : first_bad)
+        for (int k = 0; k < n_active; ++k) {
+            const int i = active_cells_[static_cast<std::size_t>(k)];
+            const double h = check_depth[i], qx = qcx_[i], qy = qcy_[i];
+            if (!(h >= 0) || !std::isfinite(check_head[i]) || !std::isfinite(qx) ||
+                !std::isfinite(qy) || !std::isfinite(.5 * swe::kGravity * h * h) ||
+                (h > check_dry && !std::isfinite((qx / h) * qx + (qy / h) * qy)))
+                first_bad = std::min(first_bad, k);
+        }
+        if (first_bad < n_active)
+            throw std::runtime_error(
+                "FULL_SWE pressure or momentum exceeds finite range at cell " +
+                std::to_string(active_cells_[static_cast<std::size_t>(first_bad)]));
+    } else {
+        for (int i : active_cells_) {
+            const double h = state_->depth[i], qx = qcx_[i], qy = qcy_[i];
+            if (!(h >= 0) || !std::isfinite(state_->head[i]) || !std::isfinite(qx) ||
+                !std::isfinite(qy) || !std::isfinite(.5 * swe::kGravity * h * h) ||
+                (h > opts_->dry_depth && !std::isfinite((qx / h) * qx + (qy / h) * qy)))
+                throw std::runtime_error(
+                    "FULL_SWE pressure or momentum exceeds finite range at cell " +
+                    std::to_string(i));
+        }
     }
     const auto& ed = edges_;
     // Distinct owned vectors; these inputs stay read-only through face booking.
