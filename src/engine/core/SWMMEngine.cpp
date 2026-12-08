@@ -37,6 +37,7 @@
 #include "../hydraulics/SurfaceExchange.hpp"
 #include "../hydrology/LidNode.hpp"
 #include <fstream>
+#include <map>
 #ifdef OPENSWMM_HAS_2D
 #include "../uncertainty/GridMappingWeights.hpp"
 #endif
@@ -6032,7 +6033,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
         // untouched (see SpectralROM1D::setTravelTime()'s doc comment for
         // why -- resetting on every refresh would destroy exactly the
         // lookback history the phase channel needs).
-        if (rom1d_phase_cfg_.enabled &&
+        if (rom1d_phase_cfg_.enabled && !rom1d_l9_plane_ &&
             ctx_.current_time - rom1d_tbar_last_refresh_ >= rom1d_tbar_refresh_interval_) {
             refreshRom1dTravelTime();
         }
@@ -6098,11 +6099,21 @@ void SWMMEngine::stepRouting(double dt_routing) {
         // PR H17: the steady linearized flow response replaces depth x alpha.
         const bool flow_src = rom1d_flow_source_ && computeRom1dFlowSource();
         // H19: additive uncertainties at full order, on this step's flow response.
+        // L-9: stores, store-augmented edge lists, the Manning plane (before the rain planes).
+        rom1d_l9_ready_ = false;
+        rom1d_man_on_ = false;
+        if (flow_src) stepRom1dManningPlane(dt_routing);
         stepRom1dAdditiveChannel(dt_routing);
+        rom1d_man_on_ = rom1d_man_on_ && rom1d_l9_plane_;
         // H18: conductance/storage basis and per-mode rates (1/s), then the
         // one-way operator on that basis. Until the first storage-weighted
         // basis exists (no flow yet) the deviations are held: rate 0.
         rom1d_h18_rates_.clear();
+        if (rom1d_l9_plane_) {
+            // L-9: no modal state; advance() only keeps h_det.
+            rom1d_->clearModeRates();
+            rom1d_->advance(dt_routing, 0.0, rom1d_h_buf_.data(), rom1d_sens_buf_.data(), nullptr);
+        } else {
         if (n_regime_edges > 0 && assembleRom1dConductance(dt_routing))
             rom1d_->updateBasis(rom1d_edge_off_.data(), rom1d_edge_n1_.data(),
                                 rom1d_edge_n2_.data(), n_regime_edges, ctx_.current_time,
@@ -6118,6 +6129,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
         rom1d_->advance(dt_routing, rate_scale, rom1d_h_buf_.data(),
                         rom1d_sens_buf_.data(),
                         flow_src ? nullptr : rom1d_alpha_buf_.data());
+        }
         // computeQuantiles() is called only at report boundaries (postOutputSnapshot)
     }
 #endif
@@ -10110,6 +10122,12 @@ int SWMMEngine::end() noexcept {
         byNode("correction-only below invert", rom1d_pg_below_corr_node_);
         byNode("admitted below invert", rom1d_pg_admit_below_node_);
         for (int j : rom1d_pg_envelope_links_) std::printf("[PH-ports] monotone envelope on link %s\n", ctx_.link_names.name_of(j).c_str());
+        std::fflush(stdout);
+    }
+    if (!rom1d_tie_log_.empty() || rom1d_psi_max_ > 0.0) {
+        std::printf("[L9] max |Psi| of the Manning plane %.3f (internal ft per unit coefficient)\n", rom1d_psi_max_);
+        for (const auto& [full, tt] : rom1d_tie_log_)
+            std::printf("[L9] tied manhole %s first %.0f s last %.0f s\n", ctx_.node_names.name_of(full).c_str(), tt.first, tt.second);
         std::fflush(stdout);
     }
     if (!rom1d_sink_cnt_.empty()) {
@@ -14392,6 +14410,13 @@ void SWMMEngine::buildROM1D() noexcept {
     rom1d_->seed(h0.data());
 
     rom1d_->quasi_static_residual = rom1d_qsr_;   // H17: on by default
+    // L-9 (L8L9_JOINT_SPEC.md): the Manning plane and the outfall store, on by default.
+    if (const char* e = std::getenv("L9_PLANE")) rom1d_l9_plane_ = (*e != '0');
+    if (const char* e = std::getenv("L9_STORE")) rom1d_l9_store_ = (*e != '0');
+    rom1d_->manning_plane = rom1d_l9_plane_;
+    rom1d_man_.reset();
+    rom1d_man_psi_.clear();
+    rom1d_add_split_.reset();
     // FLOW_ROUTING FV: roughness and rain bands are calibrated on the FV
     // chains (H18/H19), but front-arrival timing is ~8x wide and pumped
     // networks are a ranking (FV publishes no pump/orifice dQ/dH). Say so.
@@ -14891,8 +14916,9 @@ bool SWMMEngine::computeRom1dFlowSource() noexcept {
         if (ui < ctx_.nodes.overflow.size() && ctx_.nodes.overflow[ui] > 0.0)
             rom1d_fs_pinned_[static_cast<std::size_t>(a)] = 1;
     }
-    rom1d_fs_solver_.solve(na, edges, rom1d_fs_phi_, &rom1d_fs_pinned_);
     rom1d_->setPinnedNodes(&rom1d_fs_pinned_);
+    if (rom1d_l9_plane_) return true;   // L-9: the plane replaces the sweep (no phi)
+    rom1d_fs_solver_.solve(na, edges, rom1d_fs_phi_, &rom1d_fs_pinned_);
     std::copy(rom1d_fs_phi_.begin(), rom1d_fs_phi_.end(), rom1d_sens_buf_.begin());
     return true;
 }
@@ -15019,6 +15045,172 @@ void SWMMEngine::computeRom1dStorage() noexcept {
 }
 
 // ============================================================================
+// stepRom1dManningPlane() -- L-9 (docs/uncertainty/notes/L8L9_JOINT_SPEC.md)
+// ============================================================================
+//
+// Reads the 2D state as the 1D routing step ends, builds the outfall pond stores
+// (RomOutfallStore.hpp), appends them as unknowns n + slot behind the active
+// nodes of the Manning and rain edge lists, ties the coupled manholes standing
+// in a pond to its store (and unpins them), and advances the Manning plane
+// S dPsi/dt = -J Psi + b (RomManningPlane.hpp). A slot exists for every coupled
+// outfall for the whole run; a slot that is not the root of a store is an
+// isolated unknown (S = 1, no edge) that stays 0. Without a 2D module there are
+// no slots and the lists are the old ones bit for bit.
+void SWMMEngine::stepRom1dManningPlane(double dt) noexcept {
+    rom1d_l9_ready_ = false;
+    rom1d_man_on_ = false;
+    rom1d_store_ties_.clear();
+    if (!rom1d_ || !rom1d_->is_ready() || dt <= 0.0) return;
+    const int na = static_cast<int>(rom1d_active_map_.size());
+    const auto un = static_cast<std::size_t>(na);
+    if (na <= 0 || rom1d_->n_ensemble <= 0) return;
+    computeRom1dStorage();
+    if (rom1d_h18_S_.size() != un) return;
+    const auto& f2a = rom1d_->full_to_active;
+    auto act = [&](int full) -> int {
+        return (full >= 0 && full < static_cast<int>(f2a.size())) ? f2a[static_cast<std::size_t>(full)] : -1;
+    };
+
+    int slots = 0;
+    std::vector<int> slot_of_o;                       // per coupled outfall: its store's slot or -1
+    std::vector<double> omega;
+    std::vector<int> o_nodes;
+    std::vector<int> o_of_node;
+    std::vector<double> slotS;
+    rom1d_pinned_x_.assign(un, 0);
+    for (std::size_t a = 0; a < un; ++a) rom1d_pinned_x_[a] = (a < rom1d_fs_pinned_.size()) ? rom1d_fs_pinned_[a] : 0;
+#ifdef OPENSWMM_HAS_2D
+    if (rom1d_l9_store_) {
+        std::vector<std::vector<int>> seeds;
+        surface_router_.romStoreOutfalls(o_nodes, seeds);
+        slots = static_cast<int>(o_nodes.size());
+        if (slots > 0) {
+            const auto& mesh = surface_router_.mesh();
+            const auto& stt = surface_router_.state();
+            const auto& opt = surface_router_.options();
+            uncertainty::StoreMesh m;
+            m.n_cells = mesh.n_triangles();
+            m.n_faces = [&](int c) { return mesh.cell_vertex_count(c); };
+            m.neighbour = [&](int c, int e) { return mesh.cell_neighbour(c, e); };
+            m.mean_depth = [&](int c) { return stt.depth[static_cast<std::size_t>(c)]; };
+            m.area = [&](int c) { return mesh.tri_area[static_cast<std::size_t>(c)]; };
+            m.dvol_deta = [&](int c) { return surface_router_.romCellDvolDeta(c); };
+            uncertainty::StoreParams prm;
+            prm.dry_depth = opt.dry_depth;
+            prm.len = opt.len_1d_to_2d;
+            uncertainty::buildOutfallStores(rom1d_stores_, m, prm, seeds);
+            const auto& st = rom1d_stores_;
+            std::vector<int> slot_of_store(static_cast<std::size_t>(st.n_stores), -1);
+            slot_of_o.assign(static_cast<std::size_t>(slots), -1);
+            omega.assign(static_cast<std::size_t>(slots), 0.0);
+            slotS.assign(static_cast<std::size_t>(slots), 1.0);
+            for (int o = 0; o < slots; ++o) {
+                const int p = st.store_of_outfall[static_cast<std::size_t>(o)];
+                if (p < 0) continue;
+                if (slot_of_store[static_cast<std::size_t>(p)] < 0) {
+                    slot_of_store[static_cast<std::size_t>(p)] = o;
+                    slotS[static_cast<std::size_t>(o)] = std::max(st.S_ft2[static_cast<std::size_t>(p)], 1.0e-6);
+                }
+                slot_of_o[static_cast<std::size_t>(o)] = slot_of_store[static_cast<std::size_t>(p)];
+                const int orow = ctx_.node_subtypes.outfall_row(o_nodes[static_cast<std::size_t>(o)]);
+                if (orow >= 0 && static_cast<std::size_t>(orow) < ctx_.node_subtypes.outfalls.omega_2d.size())
+                    omega[static_cast<std::size_t>(o)] = ctx_.node_subtypes.outfalls.omega_2d[static_cast<std::size_t>(orow)];
+            }
+            o_of_node.assign(static_cast<std::size_t>(ctx_.n_nodes()), -1);
+            for (int o = 0; o < slots; ++o) {
+                const int nd = o_nodes[static_cast<std::size_t>(o)];
+                if (nd >= 0 && nd < ctx_.n_nodes()) o_of_node[static_cast<std::size_t>(nd)] = o;
+            }
+            // Coupled manholes standing in a pond.
+            if (st.n_stores > 0) {
+                std::vector<int> mh_nodes;
+                std::vector<std::vector<int>> mh_sten;
+                std::vector<double> mh_G;
+                surface_router_.romStoreManholes(ctx_, mh_nodes, mh_sten, mh_G);
+                for (std::size_t k = 0; k < mh_nodes.size(); ++k) {
+                    if (!(mh_G[k] > 0.0)) continue;
+                    const int a = act(mh_nodes[k]);
+                    if (a < 0) continue;
+                    const int p = uncertainty::manholeStore(st, m, prm, mh_sten[k]);
+                    if (p < 0 || slot_of_store[static_cast<std::size_t>(p)] < 0) continue;
+                    rom1d_store_ties_.push_back({a, slot_of_store[static_cast<std::size_t>(p)], mh_G[k]});
+                    rom1d_pinned_x_[static_cast<std::size_t>(a)] = 0;
+                    if (static_cast<std::size_t>(a) < rom1d_fs_pinned_.size()) rom1d_fs_pinned_[static_cast<std::size_t>(a)] = 0;
+                }
+            }
+        }
+    }
+#endif
+    // Edge lists: every conduit that drains into a store's outfall now drains into the slot.
+    const auto& links = ctx_.links;
+    auto remap = [&](const std::vector<uncertainty::FlowEdge>& in) {
+        if (slots == 0) return in;
+        std::vector<int> es(in.size(), -1);
+        std::vector<double> eo(in.size(), 0.0);
+        for (std::size_t k = 0; k < in.size(); ++k) {
+            const auto& e = in[k];
+            if (!e.conduit || e.dn >= 0 || e.up < 0 || e.link < 0) continue;
+            const auto ul = static_cast<std::size_t>(e.link);
+            const int n1 = links.node1[ul], n2 = links.node2[ul];
+            const int dn_full = (act(n1) == e.up) ? n2 : n1;
+            if (dn_full < 0 || dn_full >= static_cast<int>(o_of_node.size())) continue;
+            const int o = o_of_node[static_cast<std::size_t>(dn_full)];
+            if (o < 0 || slot_of_o[static_cast<std::size_t>(o)] < 0) continue;
+            es[k] = slot_of_o[static_cast<std::size_t>(o)];
+            eo[k] = omega[static_cast<std::size_t>(o)];
+        }
+        return uncertainty::remapEdgesToStores(in, na, es, eo, rom1d_store_ties_);
+    };
+    rom1d_man_edges_x_ = remap(rom1d_fs_edges_);
+    rom1d_rain_pos_x_ = remap(rom1d_rain_pos_);
+    rom1d_rain_neg_x_ = remap(rom1d_rain_neg_);
+    rom1d_store_slots_ = slots;
+    rom1d_store_Sx_.assign(rom1d_h18_S_.begin(), rom1d_h18_S_.end());
+    rom1d_store_Sx_.insert(rom1d_store_Sx_.end(), slotS.begin(), slotS.end());
+    rom1d_pinned_x_.resize(un + static_cast<std::size_t>(slots), 0);
+    rom1d_l9_ready_ = true;
+
+    // Tie log (diagnostic): OPENSWMM_ADD_SINK_REPORT=1 keeps the first and last time each manhole was tied.
+    static const bool rep = [] { const char* e = std::getenv("OPENSWMM_ADD_SINK_REPORT"); return e && *e == '1'; }();
+    if (rep && !rom1d_store_ties_.empty()) {
+        for (const auto& t : rom1d_store_ties_) {
+            const int full = rom1d_active_map_[static_cast<std::size_t>(t.node)];
+            auto it = rom1d_tie_log_.find(full);
+            if (it == rom1d_tie_log_.end()) rom1d_tie_log_.emplace(full, std::make_pair(ctx_.current_time, ctx_.current_time));
+            else it->second.second = ctx_.current_time;
+        }
+    }
+
+    // The Manning plane.
+    rom1d_man_x_ = rom1d_->manningCoefficients();
+    if (!rom1d_l9_plane_ || !uncertainty::manningPlaneNeeded(rom1d_man_x_)) return;
+    const int nx = na + slots;
+    if (rom1d_man_.step(nx, rom1d_man_edges_x_, rom1d_store_Sx_.data(), dt, &rom1d_pinned_x_)) {
+        rom1d_man_psi_.assign(rom1d_man_.psi.begin(), rom1d_man_.psi.begin() + na);
+        rom1d_man_on_ = true;
+        for (double v : rom1d_man_psi_) rom1d_psi_max_ = std::max(rom1d_psi_max_, std::fabs(v));
+        // OPENSWMM_L9_TRACE=<file>: every 600 s, each store slot's level and volume (S*Psi, ft3 per unit coefficient).
+        static std::FILE* tf = [] {
+            const char* e = std::getenv("OPENSWMM_L9_TRACE");
+            std::FILE* f = (e && *e) ? std::fopen(e, "w") : nullptr;
+            if (f) std::fprintf(f, "t_s,slot,outfall,S_ft2,psi,volume_ft3\n");
+            return f;
+        }();
+        if (tf && ctx_.current_time - rom1d_l9_trace_t_ >= 600.0) {
+            rom1d_l9_trace_t_ = ctx_.current_time;
+            for (int o = 0; o < slots; ++o) {
+                const auto k = static_cast<std::size_t>(na + o);
+                if (!(slotS[static_cast<std::size_t>(o)] > 1.0)) continue;
+                std::fprintf(tf, "%.0f,%d,%s,%.6g,%.6g,%.6g\n", ctx_.current_time, o,
+                             ctx_.node_names.name_of(o_nodes[static_cast<std::size_t>(o)]).c_str(),
+                             rom1d_store_Sx_[k], rom1d_man_.psi[k], rom1d_store_Sx_[k] * rom1d_man_.psi[k]);
+            }
+            std::fflush(tf);
+        }
+    }
+}
+
+// ============================================================================
 // stepRom1dAdditiveChannel() — PR H19 full-order additive channel
 // ============================================================================
 //
@@ -15100,12 +15292,54 @@ void SWMMEngine::stepRom1dAdditiveChannel(double dt) noexcept {
     }
 
     const int P = static_cast<int>(q.size());
+    // L-9: with the stores the planes live on na + slots unknowns (the lists, S and
+    // the pinned set of stepRom1dManningPlane); the ROM gets the first na entries.
+    const bool xl = rom1d_l9_ready_ && rom1d_store_slots_ > 0 &&
+                    rom1d_store_Sx_.size() == un + static_cast<std::size_t>(rom1d_store_slots_);
+    const int nx = xl ? na + rom1d_store_slots_ : na;
+    const auto unx = static_cast<std::size_t>(nx);
+    const std::vector<uncertainty::FlowEdge>& lpos = xl ? rom1d_rain_pos_x_ : rom1d_rain_pos_;
+    const std::vector<uncertainty::FlowEdge>& lneg = xl ? rom1d_rain_neg_x_ : rom1d_rain_neg_;
+    const double* Sx = xl ? rom1d_store_Sx_.data() : rom1d_h18_S_.data();
+    const std::vector<char>* pinx = xl ? &rom1d_pinned_x_ : &rom1d_fs_pinned_;
+    auto runSplit = [&](const std::vector<std::vector<double>>& qq, const std::vector<std::vector<double>>& kk) -> int {
+        if (!xl) return rom1d_add_split_.step(na, lpos, lneg, Sx, dt, pinx, qq, kk, M);
+        std::vector<std::vector<double>> qe = qq;
+        for (auto& v : qe) v.resize(unx, 0.0);
+        const int npl = rom1d_add_split_.step(nx, lpos, lneg, Sx, dt, pinx, qe, kk, M);
+        if (npl > 0) {   // keep the active nodes only (the split's own state is rebuilt every step)
+            std::vector<double> st(static_cast<std::size_t>(npl) * un);
+            for (std::size_t p = 0; p < static_cast<std::size_t>(npl); ++p)
+                std::copy_n(rom1d_add_split_.state.begin() + static_cast<std::ptrdiff_t>(p * unx), un,
+                            st.begin() + static_cast<std::ptrdiff_t>(p * un));
+            rom1d_add_split_.state = std::move(st);
+        }
+        return npl;
+    };
+    // The planes handed to the ROM: the rain planes, then the Manning plane (kappa = x_i).
+    auto handPlanes = [&](int npl) {
+        if (rom1d_man_on_ && rom1d_man_psi_.size() == un && rom1d_man_x_.size() == uM) {
+            std::vector<double> st(static_cast<std::size_t>(npl + 1) * un, 0.0);
+            std::vector<double> kp(uM * static_cast<std::size_t>(npl + 1), 0.0);
+            if (npl > 0) std::copy_n(rom1d_add_state_.begin(), static_cast<std::size_t>(npl) * un, st.begin());
+            std::copy(rom1d_man_psi_.begin(), rom1d_man_psi_.end(), st.begin() + static_cast<std::ptrdiff_t>(npl) * static_cast<std::ptrdiff_t>(un));
+            for (std::size_t i = 0; i < uM; ++i) {
+                for (int p = 0; p < npl; ++p) kp[i * static_cast<std::size_t>(npl + 1) + static_cast<std::size_t>(p)] = rom1d_add_kappa_[i * static_cast<std::size_t>(npl) + static_cast<std::size_t>(p)];
+                kp[i * static_cast<std::size_t>(npl + 1) + static_cast<std::size_t>(npl)] = rom1d_man_x_[i];
+            }
+            rom1d_->setAdditivePlanes(npl + 1, st.data(), kp.data());
+        } else if (npl > 0) {
+            rom1d_->setAdditivePlanes(npl, rom1d_add_state_.data(), rom1d_add_kappa_.data());
+        } else {
+            rom1d_->setAdditivePlanes(0, nullptr, nullptr);
+        }
+    };
     if (P == 0) {
-        rom1d_add_split_.step(na, rom1d_rain_pos_, rom1d_rain_neg_, rom1d_h18_S_.data(), dt, &rom1d_fs_pinned_, q, kap, M);
+        runSplit(q, kap);
         rom1d_add_np_ = 0;
         rom1d_add_state_.clear();
         rom1d_add_kappa_.clear();
-        rom1d_->setAdditivePlanes(0, nullptr, nullptr);
+        handPlanes(0);
         rom1d_->setMemberAdditive(nullptr);
         return;
     }
@@ -15130,8 +15364,7 @@ void SWMMEngine::stepRom1dAdditiveChannel(double dt) noexcept {
     // list (one-sided secants of threshold outlets and pumps, d- = 0 for a
     // closed outlet or dry pipe). Where the lists coincide and the halves never
     // differed this is the single-plane channel bit for bit (SignSplitPlanes).
-    const int np = rom1d_add_split_.step(na, rom1d_add_edges_, rom1d_add_edges_neg_, rom1d_h18_S_.data(), dt,
-                                         &rom1d_fs_pinned_, q, kap, M);
+    const int np = runSplit(q, kap);
     rom1d_add_sweeps_ = rom1d_add_split_.sweeps;
     rom1d_add_np_ = np;
     rom1d_add_state_ = rom1d_add_split_.state;
@@ -15222,7 +15455,7 @@ void SWMMEngine::stepRom1dAdditiveChannel(double dt) noexcept {
             }
         stepRom1dStorageMembers(dt, q2, kap2);
     }
-    rom1d_->setAdditivePlanes(np, rom1d_add_state_.data(), rom1d_add_kappa_.data());
+    handPlanes(np);
     accumulateRom1dSinks();
 }
 

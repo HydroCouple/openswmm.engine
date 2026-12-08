@@ -518,6 +518,9 @@ void setAllOutfallDepths(SimulationContext& ctx, double dt_routing) {
                           : -1.0e30;
         double ramp_2d =
             (orow >= 0) ? ctx.node_subtypes.outfalls.ramp_2d[static_cast<std::size_t>(orow)] : 0.0;
+        if (orow >= 0 &&
+            static_cast<std::size_t>(orow) < ctx.node_subtypes.outfalls.omega_2d.size())
+            ctx.node_subtypes.outfalls.omega_2d[static_cast<std::size_t>(orow)] = 0.0;
         if (h_2d > z_inv && ramp_2d > 0.0) {
             // Blend free (h_standard) → tailwater (h_2d) by wetness.
             // ramp=1 reproduces the legacy max(h_standard, h_2d).
@@ -525,6 +528,10 @@ void setAllOutfallDepths(SimulationContext& ctx, double dt_routing) {
             if (h_blend > h_standard) {
                 h_standard = h_blend;
                 depth = h_standard - z_inv;
+                // L-9: d h_outfall / d h_2d of this step's override (the 1D ROM's outfall store).
+                if (orow >= 0 &&
+                    static_cast<std::size_t>(orow) < ctx.node_subtypes.outfalls.omega_2d.size())
+                    ctx.node_subtypes.outfalls.omega_2d[static_cast<std::size_t>(orow)] = ramp_2d;
             }
         }
 

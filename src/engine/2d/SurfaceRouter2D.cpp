@@ -3175,6 +3175,81 @@ void SurfaceRouter2D::computeCouplingConductances(const SimulationContext& ctx,
     }
 }
 
+void SurfaceRouter2D::romStoreOutfalls(std::vector<int>& nodes,
+                                       std::vector<std::vector<int>>& seeds) const {
+    nodes.clear();
+    seeds.clear();
+    if (!active_)
+        return;
+    for (const auto& cp : coupling_points_) {
+        if (!cp.is_outfall)
+            continue;
+        std::size_t k = 0;
+        while (k < nodes.size() && nodes[k] != cp.node_idx)
+            ++k;
+        if (k == nodes.size()) {
+            nodes.push_back(cp.node_idx);
+            seeds.emplace_back();
+        }
+        auto& cells = seeds[k];
+        if (cp.vertex_idx >= 0) {
+            for (int s = mesh_.vert_stencil_ptr[cp.vertex_idx]; s < mesh_.vert_stencil_ptr[cp.vertex_idx + 1]; ++s)
+                cells.push_back(mesh_.vert_stencil_idx[s]);
+        } else {
+            cells.push_back(cp.cell_idx);
+        }
+        for (int s = cp.head_begin; s < cp.head_end; ++s)
+            if (s >= 0 && s < static_cast<int>(coupling_head_cells_.size()))
+                cells.push_back(coupling_head_cells_[static_cast<std::size_t>(s)]);
+    }
+}
+
+void SurfaceRouter2D::romStoreManholes(const SimulationContext& ctx, std::vector<int>& nodes,
+                                       std::vector<std::vector<int>>& stencils,
+                                       std::vector<double>& G_ft2s) const {
+    nodes.clear();
+    stencils.clear();
+    G_ft2s.clear();
+    if (!active_)
+        return;
+    const double to_1d = options_.flow_2d_to_1d * options_.len_1d_to_2d;
+    for (const auto& cp : node_coupling_points_) {
+        const double g = computeNodeCouplingDQdh1d(cp, mesh_, state_, ctx.nodes, options_) * to_1d;
+        std::vector<int> cells{cp.cell_idx};
+        for (int s = cp.head_begin; s < cp.head_end; ++s)
+            if (s >= 0 && s < static_cast<int>(coupling_head_cells_.size()))
+                cells.push_back(coupling_head_cells_[static_cast<std::size_t>(s)]);
+        // The live list carries no vertex index: take it from the full list.
+        for (const auto& full : coupling_points_) {
+            if (full.is_outfall || full.node_idx != cp.node_idx || full.vertex_idx < 0)
+                continue;
+            for (int s = mesh_.vert_stencil_ptr[full.vertex_idx]; s < mesh_.vert_stencil_ptr[full.vertex_idx + 1]; ++s)
+                cells.push_back(mesh_.vert_stencil_idx[s]);
+        }
+        std::size_t k = 0;
+        while (k < nodes.size() && nodes[k] != cp.node_idx)
+            ++k;
+        if (k == nodes.size()) {
+            nodes.push_back(cp.node_idx);
+            stencils.push_back(std::move(cells));
+            G_ft2s.push_back(g);
+        } else {
+            stencils[k].insert(stencils[k].end(), cells.begin(), cells.end());
+            G_ft2s[k] += g;
+        }
+    }
+}
+
+double SurfaceRouter2D::romCellDvolDeta(int c) const {
+    const double area = mesh_.tri_area[static_cast<std::size_t>(c)];
+    if (options_.cell_closure != CellClosure2D::VFR)
+        return state_.depth[static_cast<std::size_t>(c)] > 0.0 ? area : 0.0;
+    const double eta = state_.head[static_cast<std::size_t>(c)];
+    const double h = 1.0e-3;
+    const double dd = meanDepthFromHead(mesh_, options_, c, eta + h) - meanDepthFromHead(mesh_, options_, c, eta - h);
+    return area * dd / (2.0 * h);
+}
+
 // G-X4 (2026-09-20): freeze the aquifer's side of the conduit exchange for
 // the routing step about to run. The two loss laws then need nothing but the
 // conduit row: a table elevation relative to the conduit's own mid invert, a

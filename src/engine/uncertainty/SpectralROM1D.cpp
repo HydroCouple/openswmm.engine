@@ -183,6 +183,15 @@ void SpectralROM1D::advance(double dt, double K1d,
     auto nn = static_cast<std::size_t>(n_nodes);
     auto nk = static_cast<std::size_t>(n_kept);
 
+    if (manning_plane) {   // L-9: the plane carries the Manning deviation
+        h_det_last_.assign(h_det_active, h_det_active + nn);
+        qsr_r_.clear();
+        qsr_mm1_.clear();
+        std::fill(mode_active.begin(), mode_active.end(), false);
+        n_modes_active = 0;
+        return;
+    }
+
     // Manning-sensitivity reference: the field whose modal content the
     // (mm−1)-scaled steady state tracks. The engine passes the flow-response
     // field phi = dh/d(ln n) (H17); without one, h_det. Additive uncertainties
@@ -742,6 +751,17 @@ void SpectralROM1D::updateBasis(const double* conduit_off, const int* conduit_n1
     }
 
     commitBasisUpdateSuccess_(conduit_off, n_conduits, node_surcharged, sim_time);
+}
+
+std::vector<double> SpectralROM1D::manningCoefficients() const {
+    std::vector<double> x(mannings_mult.size());
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        double v = mannings_mult[i];
+        for (const auto& ep : extra_params_)
+            if (ep.entry == ParamEntry::RATE_MULT && i < ep.column.size()) v *= ep.column[i];
+        x[i] = v - 1.0;
+    }
+    return x;
 }
 
 void SpectralROM1D::setAdditivePlanes(int n_planes, const double* psi, const double* kappa) {

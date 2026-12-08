@@ -153,6 +153,11 @@ struct SpectralROM1D {
     /// (VALIDATION.md "H17 §10"). Applies only when advance() is given a
     /// response field (sens_ref); off only as an internal A/B hook.
     bool quasi_static_residual = true;
+    /// L-9: the engine carries the Manning deviation as a full-order plane (one
+    /// field Psi, member i's deviation x_i * Psi handed over with
+    /// setAdditivePlanes). advance() then only does bookkeeping: no modal state,
+    /// no quasi-static residual (the phase reference needs no travel time).
+    bool manning_plane = false;
 
 
     /// Pre-projected deterministic head: b_coarse[j] = P[:,j]^T * h_det.
@@ -509,6 +514,8 @@ struct SpectralROM1D {
      *        stop spilling are not represented; see VALIDATION.md.
      */
     void setPinnedNodes(const std::vector<char>* pinned_active) noexcept { pinned_ = pinned_active; }
+    /// x_i = mm_i * prod(registered RATE_MULT columns) - 1 (L-9 Manning plane).
+    std::vector<double> manningCoefficients() const;
 
     bool isPinned(int active_node) const noexcept {
         return pinned_ && static_cast<std::size_t>(active_node) < pinned_->size()

@@ -95,6 +95,8 @@
 #include "../uncertainty/RomFlowResponse.hpp"
 #include "../uncertainty/RomFlowSplit.hpp"
 #include "../uncertainty/RomAdditiveChannel.hpp"
+#include "../uncertainty/RomManningPlane.hpp"
+#include "../uncertainty/RomOutfallStore.hpp"
 #include "../uncertainty/RomPortGraph.hpp"
 #include "../uncertainty/RomAdmissionClosure.hpp"
 #include "../uncertainty/UncertaintyEnsemble.hpp"
@@ -1416,6 +1418,18 @@ public:
     int& rom1dModeCountOverride() noexcept { return rom1d_k_modes_override_; }
     /// Internal A/B hook: quasi-static residual of the Manning channel (default on). Set before initialize().
     bool& rom1dQuasiStatic() noexcept { return rom1d_qsr_; }
+    /// Internal A/B hooks (L-9, env L9_PLANE=0 / L9_STORE=0): the full-order Manning plane in place
+    /// of the modal Manning channel, and the outfall pond store in every plane. Default on.
+    bool& rom1dManningPlane() noexcept { return rom1d_l9_plane_; }
+    bool& rom1dOutfallStore() noexcept { return rom1d_l9_store_; }
+    /// Diagnostics (L-9): the Manning plane's level per active node (unit coefficient), the
+    /// current stores and the tied manholes.
+    const std::vector<double>& rom1dManningPsi() const noexcept { return rom1d_man_psi_; }
+    const uncertainty::OutfallStores& rom1dStores() const noexcept { return rom1d_stores_; }
+    const std::vector<uncertainty::StoreTie>& rom1dStoreTies() const noexcept { return rom1d_store_ties_; }
+    const std::vector<double>& rom1dManningPlaneState() const noexcept { return rom1d_man_.psi; }   ///< na + slots entries
+    int rom1dManningBuilds() const noexcept { return rom1d_man_.builds; }
+    int rom1dStoreSlots() const noexcept { return rom1d_store_slots_; }
     /// Diagnostic: solver passes of the last additive-channel step (1 since the direct solve).
     int rom1dAdditiveSweeps() const noexcept { return rom1d_add_sweeps_; }
     /// Diagnostic: number of additive-channel planes on the last step (H19).
@@ -1500,6 +1514,22 @@ public:
 private:
     int rom1d_k_modes_override_ = 0;
     bool rom1d_qsr_ = true;   ///< H17 quasi-static residual (internal A/B hook)
+    bool rom1d_l9_plane_ = true;   ///< L-9 Manning plane (A/B hook)
+    bool rom1d_l9_store_ = true;   ///< L-9 outfall store (A/B hook)
+    uncertainty::ManningPlane rom1d_man_;
+    std::vector<double> rom1d_man_psi_;            ///< Manning plane level, active nodes (unit coefficient)
+    std::vector<double> rom1d_man_x_;              ///< member coefficients x_i
+    bool rom1d_man_on_ = false;                    ///< the plane carries a deviation this step
+    uncertainty::OutfallStores rom1d_stores_;
+    std::vector<uncertainty::StoreTie> rom1d_store_ties_;
+    double rom1d_psi_max_ = 0.0;                   ///< max |Psi| of the Manning plane over the run (report only)
+    double rom1d_l9_trace_t_ = -1.0e30;
+    std::map<int, std::pair<double, double>> rom1d_tie_log_;   ///< tied manhole (full index) -> first, last time (s); report only
+    int rom1d_store_slots_ = 0;                    ///< unknowns appended after the active nodes
+    bool rom1d_l9_ready_ = false;                  ///< the store-augmented lists below belong to this step
+    std::vector<uncertainty::FlowEdge> rom1d_man_edges_x_, rom1d_rain_pos_x_, rom1d_rain_neg_x_;
+    std::vector<double> rom1d_store_Sx_;           ///< S of the augmented system (na + slots)
+    std::vector<char> rom1d_pinned_x_;
     int rom1d_add_sweeps_ = 0;
     int rom1d_add_np_ = 0;
     uncertainty::SignSplitPlanes rom1d_add_split_;   ///< O-16b: the planes' two halves (kappa > 0, kappa < 0)
@@ -1512,6 +1542,8 @@ private:
     void computeRom1dStorage() noexcept;
     /** @brief H19: advance every additive plane one backward-Euler step and hand them to the ROM. */
     void stepRom1dAdditiveChannel(double dt) noexcept;
+    /// L-9: outfall stores, store-augmented edge lists and the Manning plane for this step.
+    void stepRom1dManningPlane(double dt) noexcept;
     /** @brief Per-member stores and ports (PH_STORES_AND_PORTS.md): one implicit
      *  step per member on the whole active network, admitted nodes as stores,
      *  every link touching one as a monotone port, the rest as plane edges; the

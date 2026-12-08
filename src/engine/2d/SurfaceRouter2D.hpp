@@ -1515,6 +1515,17 @@ public:
     const std::vector<CouplingPoint>& nodeCouplingPoints() const noexcept { return node_coupling_points_; }
     double romDiffusivityScale() const { return computeKEff() * options_.rom_diffusivity_scale; }
 
+    /// L-9 outfall store (1D ROM): per coupled outfall node, the cells its 2D stage is
+    /// sampled from (vertex stencil or coupling cell, plus the head-sampling cells).
+    void romStoreOutfalls(std::vector<int>& nodes, std::vector<std::vector<int>>& seeds) const;
+    /// L-9: per coupled non-outfall node, the cells its exchange reads (coupling cell, vertex
+    /// stencil, head-sampling cells) and the coupling slope G in ft2/s (1D native units).
+    void romStoreManholes(const SimulationContext& ctx, std::vector<int>& nodes,
+                          std::vector<std::vector<int>>& stencils, std::vector<double>& G_ft2s) const;
+    /// L-9: dV/d(eta) of cell c in m2 under the configured closure (plain: the area of a wet
+    /// cell; VFR: A times the derivative of the mean depth by a centred +-1 mm difference).
+    double romCellDvolDeta(int c) const;
+
     /// Register the 1D network ROM so coupling fluxes use each member's own
     /// reconstructed 1D head instead of the shared deterministic head.
     /// Non-owning; the 1D ROM must outlive this router. Safe to call with null.

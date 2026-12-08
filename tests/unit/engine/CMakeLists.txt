@@ -749,6 +749,10 @@ if(OPENSWMM_BUILD_2D)
     # bit-identical with the ensemble on or off.
     add_gtest_unit(test_engine_2d_rom_nonintrusive test_2d_rom_nonintrusive.cpp)
 
+    # L-9 (L8L9_JOINT_SPEC.md section 9, T23/T25/T26/T27): the Manning plane and the
+    # outfall store through the engine.
+    add_gtest_unit(test_engine_rom_l9 test_engine_rom_l9.cpp)
+
     # Unit tests for the 2D SpectralROM itself (linear ensemble ROM math).
     # Present on disk since an early mechanical-port pass but never wired
     # into this file until PR H4 needed a home for its GEMM-vs-naive
