@@ -3334,7 +3334,10 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
                 !tr.exch_mass.empty()) {
                 for (std::size_t k = 0; k < n; ++k) {
                     const auto ni = static_cast<std::size_t>(node_coupling_points_[k].node_idx);
-                    if ((ni + 1) * ns > q.size() || (k + 1) * ns > tr.exch_mass.size())
+                    // Each row's queue checks its own bounds below; the pollutant queue is
+                    // strided by pollutants, not by rows.
+                    if (ni >= static_cast<std::size_t>(ctx.n_nodes()) ||
+                        (k + 1) * ns > tr.exch_mass.size())
                         continue;
                     if (gross && ni < ctx.nodes.coupling_drain_queue.size()) {
                         const double spill = k < tr.exch_spill.size() ? tr.exch_spill[k] : 0.0;
