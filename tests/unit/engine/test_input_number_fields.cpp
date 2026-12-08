@@ -963,7 +963,9 @@ double runoffEvaporationLoss(const std::string& rpt) {
 
 // With no [TEMPERATURE] SNOWMELT row legacy's site latitude is 40 degrees (project.c
 // Temp.anglat), and Hargreaves evaporation uses it. v6 took 0, the equator, so a June week
-// evaporated about a fifth less of the depression storage than legacy.
+// evaporated about a fifth less of the depression storage than legacy. The climate file's days
+// differ, so the run also checks that Hargreaves averages the last seven days, as legacy does;
+// v6 averaged the last seven steps and evaporated 1.1% more here.
 TEST(NumberFields, LatitudeDefaultsToLegacys40) {
     const std::string inp = "number_fields/temperature_latitude.inp";
     ASSERT_TRUE(fs::exists(inp)) << "run from tests/unit/engine/data";
@@ -989,6 +991,5 @@ TEST(NumberFields, LatitudeDefaultsToLegacys40) {
     const double legacy = runoffEvaporationLoss(slurp("number_fields/_latitude.legacy.rpt"));
     const double v6 = runoffEvaporationLoss(slurp("number_fields/_latitude.v6.rpt"));
     ASSERT_GT(legacy, 0.0);
-    // v6 evaporates 0.3% less than legacy at any latitude (0 and 40 alike); latitude 0 was 19%.
-    EXPECT_NEAR(v6, legacy, 0.01 * legacy);
+    EXPECT_NEAR(v6, legacy, 0.0005); // the report's three decimals agree
 }

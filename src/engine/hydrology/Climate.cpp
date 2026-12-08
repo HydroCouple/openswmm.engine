@@ -108,6 +108,10 @@ double hargreaves(double latitude, int day_of_year, double t_avg, double t_range
     return e; // mm/day
 }
 
+void pushDailyTemperature(ClimateState& state, double tmin, double tmax) {
+    state.temp_ma.push((tmin + tmax) / 2.0, std::fabs(tmax - tmin));
+}
+
 void updateDailyClimate(ClimateState& state, int day_of_year, int month) {
     // NOTE: Temperature source (timeseries/file) sets state.temperature
     // before this function is called. This routine consumes that effective
@@ -129,9 +133,9 @@ void updateDailyClimate(ClimateState& state, int day_of_year, int month) {
         break;
 
     case EvapMethod::TEMPERATURE: {
-        // Push today's values into 7-day moving average
-        state.temp_ma.push(state.temperature, state.temp_range);
-        // Use smoothed values for Hargreaves (matching legacy Tma)
+        // Hargreaves on the 7-day averages of the daily mean and range (legacy Tma). The
+        // averages change once a day (pushDailyTemperature), so the rate holds through the
+        // day, as legacy's FileValue[EVAP] does; pushing every step averaged 7 steps.
         double e_mm = hargreaves(state.latitude, day_of_year, state.temp_ma.avg_temp(),
                                  state.temp_ma.avg_range());
         // mm/day → ft/sec using SI EVAPRATE factor

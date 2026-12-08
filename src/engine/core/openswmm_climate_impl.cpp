@@ -579,10 +579,9 @@ SWMM_ENGINE_API int swmm_climate_preview_evaporation_with_config(
             evap_next = -1;
     }
 
-    // Hargreaves uses runtime air temperature and a seven-sample moving
-    // average. A daily preview follows the same equation and temperature
-    // conversions, while being explicit that runtime step frequency/forcing
-    // can change the exact result.
+    // Hargreaves uses the seven-day moving average of the climate file's daily
+    // mean and range, pushed once a day as the engine and legacy do, so the
+    // preview's rate does not depend on its sample interval.
     openswmm::climate::ClimateState hargreaves_state;
     hargreaves_state.latitude = latitude;
     hargreaves_state.dtlong = longitude_correction_minutes / 60.0;
@@ -696,6 +695,7 @@ SWMM_ENGINE_API int swmm_climate_preview_evaporation_with_config(
                     hargreaves_state.last_temp_doy = doy;
                     hargreaves_state.prev_tmax = prev_tmax;
                     openswmm::climate::updateTempTimes(hargreaves_state, doy);
+                    openswmm::climate::pushDailyTemperature(hargreaves_state, tmin, tmax);
                     // The night runs to the next day's minimum at its sunrise (#14),
                     // as the engine's curve does; without a record it ends at today's.
                     hargreaves_state.prev_hrss =
@@ -719,7 +719,6 @@ SWMM_ENGINE_API int swmm_climate_preview_evaporation_with_config(
             }
             hargreaves_state.temperature = temperature;
             hargreaves_state.temp_range = range;
-            hargreaves_state.temp_ma.push(temperature, range);
             source = openswmm::climate::hargreaves(latitude, openswmm::datetime::dayOfYear(date),
                                                    hargreaves_state.temp_ma.avg_temp(),
                                                    hargreaves_state.temp_ma.avg_range());

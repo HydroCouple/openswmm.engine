@@ -3490,6 +3490,10 @@ void SWMMEngine::stepRunoff(double dt_routing) {
                         cs.has_minmax = true;
                         cs.last_temp_doy = doy;
                         climate::updateTempTimes(cs, doy);
+                        // legacy setTemp: a new day's extremes enter the Hargreaves
+                        // moving average once (updateTempMoveAve, climate.c:1168).
+                        if (cs.evap_method == climate::EvapMethod::TEMPERATURE)
+                            climate::pushDailyTemperature(cs, tmin, tmax);
                         // #14: the night runs from this day's maximum to the
                         // NEXT day's minimum at its sunrise, the morning from
                         // the previous day's maximum at its hour. Without a
@@ -3520,7 +3524,8 @@ void SWMMEngine::stepRunoff(double dt_routing) {
         }
 
         // A2a'. Climate temperature forcing — applied before
-        // updateDailyClimate so Hargreaves/gamma/ea use the forced value.
+        // updateDailyClimate so gamma/ea use the forced value. Hargreaves
+        // uses the climate file's daily extremes, as legacy's does.
         // An OVERRIDE prescription replaces the data-source value (and
         // bypasses monthly adjustments by design); ADD augments it. The
         // source/default base (temperature_src) is resolved fresh each step so

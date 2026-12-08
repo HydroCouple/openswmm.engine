@@ -22,6 +22,7 @@
 
 #include "hydrology/Climate.hpp"
 #include "core/DateTime.hpp"
+#include "core/UnitConversion.hpp"
 
 using namespace openswmm;
 using namespace openswmm::climate;
@@ -125,8 +126,7 @@ TEST(DailyClimate, TemperatureMethodUsesHargreaves) {
     ClimateState state;
     state.evap_method = EvapMethod::TEMPERATURE;
     state.latitude = 40.0;
-    state.temperature = 80.0;
-    state.temp_range = 20.0;
+    pushDailyTemperature(state, 70.0, 90.0); // mean 80, range 20
 
     updateDailyClimate(state, 180, 6);
 
@@ -305,17 +305,15 @@ TEST(DailyClimate, HargreavesUsesMovingAverage) {
     ClimateState state;
     state.evap_method = EvapMethod::TEMPERATURE;
     state.latitude = 40.0;
-    state.temperature = 80.0;
-    state.temp_range = 20.0;
 
-    // First call seeds the moving average (count=1)
+    // The first day seeds the moving average (count=1)
+    pushDailyTemperature(state, 70.0, 90.0);
     updateDailyClimate(state, 180, 6);
     double rate1 = state.evap_rate;
     EXPECT_GT(rate1, 0.0);
 
-    // Second call with different temp — moving average smooths it
-    state.temperature = 60.0;
-    state.temp_range = 10.0;
+    // A second day with different temperatures — the moving average smooths it
+    pushDailyTemperature(state, 55.0, 65.0);
     updateDailyClimate(state, 181, 6);
     double rate2 = state.evap_rate;
     EXPECT_GT(rate2, 0.0);
@@ -325,13 +323,34 @@ TEST(DailyClimate, HargreavesUsesMovingAverage) {
     ClimateState ref;
     ref.evap_method = EvapMethod::TEMPERATURE;
     ref.latitude = 40.0;
-    ref.temperature = 60.0;
-    ref.temp_range = 10.0;
+    pushDailyTemperature(ref, 55.0, 65.0);
     updateDailyClimate(ref, 181, 6);
     double rate_raw = ref.evap_rate;
 
     // rate2 (smoothed) should differ from rate_raw (unsmoothed single value)
     EXPECT_NE(rate2, rate_raw);
+}
+
+// Legacy computes Hargreaves once a day from the 7-day averages of the daily mean and range
+// (climate.c updateTempMoveAve, getTempEvap) and holds the rate all day. v6 pushed every step's
+// sub-daily temperature, so the "7-day" average covered 7 steps and the rate followed the day's
+// temperature cycle.
+TEST(DailyClimate, HargreavesHoldsThroughTheDay) {
+    ClimateState state;
+    state.evap_method = EvapMethod::TEMPERATURE;
+    state.latitude = 40.0;
+    pushDailyTemperature(state, 60.0, 90.0);
+    state.temperature = 60.0;
+    updateDailyClimate(state, 153, 5);
+    const double dawn = state.evap_rate;
+    EXPECT_GT(dawn, 0.0);
+    for (double t : {75.0, 90.0, 70.0}) {
+        state.temperature = t;
+        updateDailyClimate(state, 153, 5);
+        EXPECT_EQ(state.evap_rate, dawn) << t;
+    }
+    EXPECT_EQ(state.temp_ma.count, 1);
+    EXPECT_EQ(state.evap_rate, hargreaves(40.0, 153, 75.0, 30.0) / ucf::Ucf[ucf::EVAPRATE][1]);
 }
 
 // ============================================================================

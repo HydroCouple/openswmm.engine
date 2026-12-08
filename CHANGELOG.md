@@ -23,11 +23,19 @@ retroactive.
 
 ## [Unreleased]
 
+- **Hargreaves evaporation averages the last seven days, as SWMM 5 does.** With `EVAPORATION TEMPERATURE` and a
+  climate file, OpenSWMM 6.0 added the current temperature to its seven-day average on every climate step, so the
+  average covered the last seven steps and the evaporation rate followed the day's temperature cycle. It now adds
+  each day's minimum and maximum from the climate file once a day and holds the day's rate, as SWMM 5 does.
+  **Results change** for such models: on a June test week whose days differ, the runoff evaporation loss was 1.1%
+  above SWMM 5's and hourly rates were up to 40% off; it now equals SWMM 5's to the report's three decimals.
+  `DailyClimate.HargreavesHoldsThroughTheDay`, `NumberFields.LatitudeDefaultsToLegacys40`.
+  (openswmm.engine.benchmarks#10)
 - **The site latitude defaults to SWMM 5's 40 degrees.** With no `[TEMPERATURE]` SNOWMELT row, OpenSWMM 6.0 took
   latitude 0, the equator, for Hargreaves evaporation (`EVAPORATION TEMPERATURE`) and for the daily temperature cycle
-  of a climate file; SWMM 5 takes 40 degrees. On a June test week the runoff evaporation loss was 19% below SWMM 5's
-  and is now within 0.4%. **Results change** for such models. A GeoPackage saved before this change stores latitude
-  0 and reopens with it. `NumberFields.LatitudeDefaultsToLegacys40`. (openswmm.engine.benchmarks#10)
+  of a climate file; SWMM 5 takes 40 degrees. On a June test week the runoff evaporation loss was 19% below SWMM
+  5's. **Results change** for such models. A GeoPackage saved before this change stores latitude 0 and reopens with
+  it. `NumberFields.LatitudeDefaultsToLegacys40`. (openswmm.engine.benchmarks#10)
 - **A new aquifer starts from SWMM 5's defaults.** `swmm_aquifer_add` created an aquifer with every parameter 0, which
   SWMM 5 refuses (ERROR 109) when the model is opened again. It now starts from SWMM 5's editor defaults (porosity
   0.5, wilting point 0.15, field capacity 0.30, conductivity 5.0, ...), so an aquifer added in the GUI is one SWMM 5
