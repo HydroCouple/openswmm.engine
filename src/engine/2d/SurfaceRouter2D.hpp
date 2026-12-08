@@ -396,6 +396,35 @@ public:
     void applyOutfallQuality(const SimulationContext& ctx);
 
     /**
+     * @brief Bring the species of the junction spills the 1D removed this routing step to what the
+     * 1D booked for them, after its quality step.
+     * @param[in,out] ctx The routing step's node concentrations after its quality step and its
+     * coupling_spill_outflow; a warning is added the first time a correction cannot be applied.
+     * @param[in] dt The routing step, s.
+     * @details The marchers credit a spill in its batch at the node's published row values. The 1D
+     * removes the spill later through its gross spill queue and books it at the node's mixed
+     * concentration. For each point's share of a removed spill this adds the difference between
+     * the two to the point's cell, so the mesh ends with the mass the 1D says left. A negative
+     * difference on an unsigned row is limited to the mass the cell holds; the remainder is not
+     * applied (warned once). Spill queued before the record began (a hot start) keeps its batch
+     * credit.
+     * @note No-op unless advancePostRouting(..., true) ran under the gross queues. Uploads the
+     * edited cells' masses (ISurfaceSolver::syncCellMasses).
+     */
+    void applySpillQuality(SimulationContext& ctx, double dt);
+
+    /**
+     * @brief Under FV routing, book the leaking conduits' species into the aquifer after the 1D
+     * quality step: at the conduit's mixed concentration when the FV transport booked the
+     * seepage at it, else at the concentration read before the step.
+     * @param[in] ctx The routing step's link concentrations after its quality step.
+     * @param[in] fv_quality True when the FV quality transport accepted this routing step.
+     * @note No-op unless advancePostRouting(..., true) deferred a seepage this step. On layered
+     * transport the seepage water is booked here with its species.
+     */
+    void applyLinkSeepageQuality(const SimulationContext& ctx, bool fv_quality);
+
+    /**
      * @brief Prepare a RESET 2D forcing to apply on the next routing step.
      *
      * Flushes any already accumulated macro-window before the new one-shot is recorded, then
@@ -1900,6 +1929,26 @@ private:
     /// temperature) into row[0, n_species), zero where the source array is missing.
     void nodeRowValues(const SimulationContext& ctx, int node, double* row) const;
     std::vector<double> discharge_row_; ///< applyOutfallQuality's one-node row scratch
+    /// True while advancePostRouting runs under the gross queues with the 1D quality step and
+    /// applySpillQuality to follow: the spill record below is kept.
+    bool spill_correction_ = false;
+    /// [k] spill water (1D ft3) node coupling point k put in its node's gross spill queue and the
+    /// 1D has not removed yet, and [k * n_species + s] the species the marcher credited with it
+    /// (concentration x m3) (applySpillQuality).
+    std::vector<double> spill_owed_, spill_credited_;
+    /// [s] negative spill corrections the coupling cells could not supply (concentration x m3).
+    std::vector<double> spill_unapplied_;
+    bool spill_unapplied_warned_ = false;
+    std::vector<int> spill_cells_; ///< applySpillQuality's edited cells
+    /// A leaking conduit's seepage share whose species wait for the FV quality step
+    /// (applyLinkSeepageQuality), with its water volume (m3) and, in seepage_conc_, the row
+    /// values read before that step. Empty between routing steps: not checkpointed.
+    struct DeferredSeepage {
+        std::size_t share;
+        double volume;
+    };
+    std::vector<DeferredSeepage> seepage_deferred_;
+    std::vector<double> seepage_conc_;
     /**
      * @brief S4: aging of the age row and the per-cell reaction stage (pollutant kdecay + MSX
      * via reactArdStage), Lie-split after each advance.

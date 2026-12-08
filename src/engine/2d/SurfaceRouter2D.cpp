@@ -1411,6 +1411,12 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
             static_cast<std::size_t>(ns) * static_cast<std::size_t>(ctx.n_nodes()), 0.0);
         state_.node_row_conc = &node_row_conc_;
     }
+    spill_owed_.clear();
+    spill_credited_.clear();
+    spill_unapplied_.clear();
+    spill_unapplied_warned_ = false;
+    seepage_deferred_.clear();
+    seepage_conc_.clear();
     // Roof subcatchments mapped to cells wash their pollutants off onto the cells, on the
     // mesh's pollutant rows, through the species coupling source.
     if (subcatch_cells_.active() && ctx.n_pollutants() > 0 && !ctx.options.ignore_quality) {
@@ -3337,6 +3343,19 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
                         ctx.nodes.coupling_drain_queue[ni] += drain * options_.flow_2d_to_1d;
                         ctx.nodes.coupling_spill_queue[ni] +=
                             (drain - exch[k]) * options_.flow_2d_to_1d;
+                        // The spill this point queued and the species the marcher credited it
+                        // with, for the correction after the 1D removes it (applySpillQuality).
+                        if (spill_correction_) {
+                            if (spill_owed_.size() != node_coupling_points_.size()) {
+                                spill_owed_.assign(node_coupling_points_.size(), 0.0);
+                                spill_credited_.assign(node_coupling_points_.size() * ns, 0.0);
+                            }
+                            spill_owed_[k] += (drain - exch[k]) * options_.flow_2d_to_1d;
+                            if ((ni + 1) * ns <= node_row_conc_.size())
+                                for (std::size_t sp = 0; sp < ns; ++sp)
+                                    spill_credited_[k * ns + sp] +=
+                                        spill * node_row_conc_[ni * ns + sp];
+                        }
                     }
                     // The exchange flip-flops across the rim within one
                     // window, and the VOLUME side nets (exch_ = ∫Q dt,
@@ -3951,6 +3970,10 @@ void SurfaceRouter2D::advancePostRouting(SimulationContext& ctx, double routing_
             subsurface_.setLidBedClogging(
                 int(b), lidnode::bottomCloggingFactor(ctx, ctx.node_subtypes.storage_row(n)));
     }
+    // Under the gross spill queue the 1D removes each spill later and books it at the node's
+    // mixed concentration; when its quality step follows, applySpillQuality brings the spills'
+    // species to that.
+    spill_correction_ = quality_follows && ctx.nodes.coupling_gross;
     // Consume only the accepted hydraulic exchange, against reservations
     // made before the 1D solve. This also preserves every sample in a batch.
     publishNodeRows(ctx);
@@ -4002,6 +4025,11 @@ void SurfaceRouter2D::advancePostRouting(SimulationContext& ctx, double routing_
         // aquifer can afford it: `gw_gain_max`, frozen before the step, is
         // what the 1D was allowed to ask for.
         const bool two_way = subsurface_.options().link_seepage == GwLinkMode::TWO_WAY;
+        // Under FV routing the quality step books a leaking conduit's seepage at the conduit's
+        // mixed concentration, so the species wait for it (applyLinkSeepageQuality).
+        const bool defer_species = quality_follows &&
+                                   ctx.options.routing_model == RoutingModel::FV &&
+                                   subsurface_.transport().active();
         for (const auto& sh : aquifer_link_shares_) {
             const int cr = ctx.link_subtypes.conduit_row(sh.link);
             if (cr < 0)
@@ -4013,14 +4041,25 @@ void SurfaceRouter2D::advancePostRouting(SimulationContext& ctx, double routing_
             const int barrels = std::max(CD.barrels[ucr], 1);
             const double vol_2d = rate * barrels * routing_dt * options_.vol_1d_to_2d * sh.weight;
             const bool layered_contact = rate > 0 && subsurface_.transport().n_layers > 0;
-            if (layered_contact) {
+            const bool deferred = rate > 0.0 && defer_species;
+            if (deferred) {
                 const auto& gtr = subsurface_.transport();
-                std::vector<double> concentration(gtr.n_species);
+                seepage_deferred_.push_back(
+                    {static_cast<std::size_t>(&sh - aquifer_link_shares_.data()), vol_2d});
                 for (int sp = 0; sp < gtr.n_species; ++sp)
-                    concentration[sp] = linkRowConc(ctx, sh.link, sp, gtr);
-                for (const auto& contact : sh.contacts)
-                    subsurface_.bookLinkContact(sh.cell, vol_2d * contact.weight / sh.weight,
-                                                concentration, contact.begin, contact.end);
+                    seepage_conc_.push_back(linkRowConc(ctx, sh.link, sp, gtr));
+            }
+            if (layered_contact) {
+                // A layered contact books its water and species together, so both wait.
+                if (!deferred) {
+                    const auto& gtr = subsurface_.transport();
+                    std::vector<double> concentration(gtr.n_species);
+                    for (int sp = 0; sp < gtr.n_species; ++sp)
+                        concentration[sp] = linkRowConc(ctx, sh.link, sp, gtr);
+                    for (const auto& contact : sh.contacts)
+                        subsurface_.bookLinkContact(sh.cell, vol_2d * contact.weight / sh.weight,
+                                                    concentration, contact.begin, contact.end);
+                }
             } else
                 subsurface_.bookLinkSeepage(sh.cell, vol_2d);
             // T7.4: …and its quality, for a LEAKING conduit. The 1D
@@ -4032,7 +4071,7 @@ void SurfaceRouter2D::advancePostRouting(SimulationContext& ctx, double routing_
             //     Review F22 (2026-10-15): in the aquifer's conc·m³, i.e.
             //     on `vol_2d`. Booking `rate·barrels·dt·weight` (ft³) made a
             //     leaking pipe deliver 35.31× its own concentration.
-            if (rate > 0.0 && !layered_contact && subsurface_.transport().active()) {
+            if (rate > 0.0 && !layered_contact && !deferred && subsurface_.transport().active()) {
                 const auto& gtr = subsurface_.transport();
                 for (int sp = 0; sp < gtr.n_species; ++sp) {
                     const double c = linkRowConc(ctx, sh.link, sp, gtr);
@@ -4233,6 +4272,104 @@ void SurfaceRouter2D::applyOutfallQuality(const SimulationContext& ctx) {
     discharges.clear();
     perf::ProcessTimer t_sync(perf::ProcessPhase::surface_pinned_sync);
     solver_->syncPinnedVolumes(sim_time_);
+}
+
+void SurfaceRouter2D::applySpillQuality(SimulationContext& ctx, double dt) {
+    const auto& spill = ctx.nodes.coupling_spill_outflow;
+    const auto& queue = ctx.nodes.coupling_spill_queue;
+    const std::size_t points = node_coupling_points_.size();
+    if (!active_ || !spill_correction_ || spill_owed_.size() != points || !(dt > 0.0))
+        return;
+    auto& tr = state_.transport;
+    const auto ns = static_cast<std::size_t>(tr.n_species);
+    spill_cells_.clear();
+    for (std::size_t k = 0; k < points; ++k) {
+        const auto ni = static_cast<std::size_t>(node_coupling_points_[k].node_idx);
+        if (ni < spill.size() && spill[ni] > 0.0 && spill_owed_[k] > 0.0)
+            spill_cells_.push_back(node_coupling_points_[k].cell_idx);
+    }
+    if (spill_cells_.empty())
+        return;
+    ensureHostCells(ISurfaceSolver::kHostMass);
+    if (spill_unapplied_.size() != ns)
+        spill_unapplied_.assign(ns, 0.0);
+    discharge_row_.resize(ns);
+    for (std::size_t k = 0; k < points; ++k) {
+        const auto& cp = node_coupling_points_[k];
+        const auto ni = static_cast<std::size_t>(cp.node_idx);
+        if (!(ni < spill.size() && spill[ni] > 0.0 && spill_owed_[k] > 0.0))
+            continue;
+        // The queue drains in proportion, so the point's part of what the node removed is its
+        // part of the queue before this step; spill queued before the record began (a hot start)
+        // keeps its batch credit.
+        const double removed = spill[ni] * dt;
+        const double part =
+            std::min(spill_owed_[k], removed * spill_owed_[k] / (queue[ni] + removed));
+        const double fraction = part / spill_owed_[k];
+        // The 1D books the spill it removes at the node's concentration after this quality step.
+        nodeRowValues(ctx, cp.node_idx, discharge_row_.data());
+        const double volume = part * options_.vol_1d_to_2d;
+        for (std::size_t sp = 0; sp < ns; ++sp) {
+            double& credited = spill_credited_[k * ns + sp];
+            const double share = credited * fraction;
+            credited -= share;
+            double dm = volume * discharge_row_[sp] - share;
+            if (dm == 0.0)
+                continue;
+            double& mass = tr.cell_mass[tr.idx(static_cast<int>(sp), cp.cell_idx)];
+            if (!tr.signedRow(static_cast<int>(sp)) && mass + dm < 0.0) {
+                spill_unapplied_[sp] += -(mass + dm);
+                dm = -mass;
+            }
+            mass += dm;
+            tr.gained_coupling[sp] += dm;
+        }
+        spill_owed_[k] -= part;
+        if (!(queue[ni] > 0.0)) { // the node's queue is empty: so is the point's record
+            spill_owed_[k] = 0.0;
+            std::fill_n(spill_credited_.begin() + static_cast<std::ptrdiff_t>(k * ns), ns, 0.0);
+        }
+    }
+    if (!spill_unapplied_warned_ && std::any_of(spill_unapplied_.begin(), spill_unapplied_.end(),
+                                                [](double m) { return m > 0.0; })) {
+        spill_unapplied_warned_ = true;
+        ctx.warnings.push_back(
+            "[2D quality] A junction spill's species fell below what its coupling cell was "
+            "credited, and the cell held less than the difference; the remainder was not removed "
+            "from the mesh.");
+    }
+    std::sort(spill_cells_.begin(), spill_cells_.end());
+    spill_cells_.erase(std::unique(spill_cells_.begin(), spill_cells_.end()), spill_cells_.end());
+    solver_->syncCellMasses(spill_cells_);
+}
+
+void SurfaceRouter2D::applyLinkSeepageQuality(const SimulationContext& ctx, bool fv_quality) {
+    if (seepage_deferred_.empty())
+        return;
+    const auto& gtr = subsurface_.transport();
+    const auto ns = static_cast<std::size_t>(gtr.n_species);
+    std::vector<double> concentration(ns);
+    for (std::size_t e = 0; e < seepage_deferred_.size(); ++e) {
+        const auto& d = seepage_deferred_[e];
+        const auto& sh = aquifer_link_shares_[d.share];
+        // The FV transport booked the seepage at the conduit's mixed concentration; any other
+        // quality step booked it at the concentration the step started from.
+        for (std::size_t sp = 0; sp < ns; ++sp)
+            concentration[sp] = fv_quality ? linkRowConc(ctx, sh.link, static_cast<int>(sp), gtr)
+                                           : seepage_conc_[e * ns + sp];
+        if (gtr.n_layers > 0) {
+            for (const auto& contact : sh.contacts)
+                subsurface_.bookLinkContact(sh.cell, d.volume * contact.weight / sh.weight,
+                                            concentration, contact.begin, contact.end);
+        } else {
+            for (std::size_t sp = 0; sp < ns; ++sp)
+                if (concentration[sp] != 0.0)
+                    subsurface_.bookLinkSeepageMass(sh.cell, static_cast<int>(sp),
+                                                    d.volume * concentration[sp]);
+        }
+    }
+    seepage_deferred_.clear();
+    seepage_conc_.clear();
 }
 
 /**

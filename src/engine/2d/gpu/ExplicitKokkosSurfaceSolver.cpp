@@ -4785,6 +4785,41 @@ void ExplicitKokkosSurfaceSolver::syncPinnedVolumes(double /*t0*/) {
     // volume, head and momentum again, and the worker runs nothing in between.
 }
 
+void ExplicitKokkosSurfaceSolver::syncCellMasses(const std::vector<int>& cells) {
+    kperf::Scope performance_scope(perf_counters_);
+    if (!initialized_ || !species_ || cells.empty())
+        return;
+    // The caller made these cells' host masses current and edited them; they go up whole, as
+    // the pinned pack carries the outfall cells' masses.
+    const std::size_t ns = static_cast<std::size_t>(ns_);
+    const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
+    const std::size_t nc = cells.size();
+    const auto& cm = state_->transport.cell_mass;
+    mass_edit_pack_host_.resize(ns * nc);
+    for (std::size_t r = 0; r < ns; ++r)
+        for (std::size_t k = 0; k < nc; ++k)
+            mass_edit_pack_host_[r * nc + k] = cm[r * nt + static_cast<std::size_t>(cells[k])];
+    if (d_mass_edit_cells_.extent(0) != nc) {
+        d_mass_edit_cells_ =
+            IView(Kokkos::view_alloc(Kokkos::WithoutInitializing, "mass_edit_cells"), nc);
+        d_mass_edit_pack_ =
+            DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, "mass_edit_pack"), ns * nc);
+    }
+    devRefresh(d_mass_edit_cells_, cells);
+    devRefresh(d_mass_edit_pack_, mass_edit_pack_host_);
+    auto ids = d_mass_edit_cells_;
+    auto pack = d_mass_edit_pack_;
+    auto mass = d_cmass_;
+    Kokkos::parallel_for(
+        "cellMasses", Kokkos::RangePolicy<ExecSpace>(0, static_cast<int>(ns * nc)),
+        KOKKOS_LAMBDA(int j) {
+            const std::size_t r = static_cast<std::size_t>(j) / nc;
+            const std::size_t k = static_cast<std::size_t>(j) % nc;
+            mass(r * nt + static_cast<std::size_t>(ids(static_cast<int>(k)))) = pack(j);
+        });
+    Kokkos::fence();
+}
+
 // ===========================================================================
 // Ledger residency (plan S3)
 // ===========================================================================
