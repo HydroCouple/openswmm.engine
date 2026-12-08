@@ -1,0 +1,907 @@
+/**
+ * @file      test_2d_subcatch_cell_map.cpp
+ * @brief     [2D_SUBCATCHMENT_CELL_MAP]: roof subcatchments that deliver their runoff straight
+ *            to the 2D cells around their mesh hole.
+ *
+ * @details Buildings are holes cut out of the mesh; each roof is a subcatchment with outlet `*`
+ *          whose runoff lands on the cells that border its hole (AUTO row, shared by edge
+ *          length) or on cells named in the rows. These tests cover the section's row forms,
+ *          every validation error, the hole search (square, L-shaped, merged and missing
+ *          holes, clockwise cells, map-sized coordinates, scaled polygons), the cell-major map,
+ *          the per-step accumulation and per-batch injection, and complete runs: a roof mapped
+ *          to the same cell as today's outfall workaround must hand the 2D the same volume and
+ *          leave the same storage.
+ *
+ *          Decks and a summary are written to ./subcatch_cell_map_out/ (the working directory
+ *          is tests/unit/engine/data) for review; no temp files.
+ *
+ * @author    Caleb Buahin <caleb.buahin@gmail.com>
+ * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
+ * @license   Apache-2.0
+ */
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iterator>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <openswmm/engine/openswmm_2d.h>
+#include <openswmm/engine/openswmm_edit.h>
+#include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/engine/openswmm_massbalance.h>
+#include <openswmm/engine/openswmm_model.h>
+#include <openswmm/engine/openswmm_subcatchments.h>
+
+#include "2d/coupling/SubcatchCells.hpp"
+#include "2d/input/SectionHandlers2D.hpp"
+#include "2d/mesh/MeshBuilder.hpp"
+#include "core/SimulationContext.hpp"
+
+namespace fs = std::filesystem;
+using namespace openswmm;
+using namespace openswmm::twoD;
+
+namespace {
+
+using Square = std::pair<int, int>;
+using Point = std::pair<double, double>;
+
+/// A structured mesh and the cell index of each square's two triangles.
+struct Grid {
+    MeshData mesh;
+    std::map<Square, int> a; ///< (v00, v10, v11): owns the square's bottom and right edges
+    std::map<Square, int> b; ///< (v00, v11, v01): owns the square's top and left edges
+};
+
+/**
+ * @brief nx x ny squares of side d, two triangles each, with the squares in `holes` left out.
+ * @param[in] clockwise Wind every triangle clockwise (the builder accepts either order).
+ */
+Grid makeGrid(int nx, int ny, double d, const std::set<Square>& holes, double x0 = 0.0,
+              double y0 = 0.0, bool clockwise = false) {
+    Grid g;
+    g.mesh.resize_vertices((nx + 1) * (ny + 1));
+    for (int j = 0; j <= ny; ++j)
+        for (int i = 0; i <= nx; ++i) {
+            const auto v = static_cast<std::size_t>(j * (nx + 1) + i);
+            g.mesh.vx[v] = x0 + i * d;
+            g.mesh.vy[v] = y0 + j * d;
+        }
+    std::vector<std::array<int, 3>> tris;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            if (holes.count({i, j}))
+                continue;
+            const int v00 = j * (nx + 1) + i, v10 = v00 + 1, v01 = v00 + nx + 1, v11 = v01 + 1;
+            g.a[{i, j}] = static_cast<int>(tris.size());
+            tris.push_back(clockwise ? std::array{v00, v11, v10} : std::array{v00, v10, v11});
+            g.b[{i, j}] = static_cast<int>(tris.size());
+            tris.push_back(clockwise ? std::array{v00, v01, v11} : std::array{v00, v11, v01});
+        }
+    g.mesh.resize_triangles(static_cast<int>(tris.size()));
+    for (std::size_t c = 0; c < tris.size(); ++c)
+        g.mesh.set_triangle(static_cast<int>(c), tris[c][0], tris[c][1], tris[c][2]);
+    buildMeshTopology(g.mesh);
+    return g;
+}
+
+/// Subcatchments R0..R(n-1), all with `outlet`, sized as the reader sizes them.
+void addRoofs(SimulationContext& ctx, int n, const std::string& outlet = "*") {
+    for (int i = 0; i < n; ++i)
+        ctx.subcatch_names.add("R" + std::to_string(i));
+    ctx.subcatches.resize(n);
+    for (auto& name : ctx.subcatches.outlet_name)
+        name = outlet;
+    ctx.spatial.subcatch_polygon_x.resize(static_cast<std::size_t>(n));
+    ctx.spatial.subcatch_polygon_y.resize(static_cast<std::size_t>(n));
+}
+
+/// Subcatchment s's [POLYGONS] outline, closed explicitly as the reader stores rings.
+void setOutline(SimulationContext& ctx, int s, const std::vector<Point>& ring) {
+    auto& x = ctx.spatial.subcatch_polygon_x[static_cast<std::size_t>(s)];
+    auto& y = ctx.spatial.subcatch_polygon_y[static_cast<std::size_t>(s)];
+    x.clear();
+    y.clear();
+    for (const auto& [px, py] : ring) {
+        x.push_back(px);
+        y.push_back(py);
+    }
+    x.push_back(ring.front().first);
+    y.push_back(ring.front().second);
+}
+
+/// Axis-aligned rectangle outline.
+std::vector<Point> rect(double x0, double y0, double x1, double y1) {
+    return {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
+}
+
+/// Read one row through the section's parser; fails the test on a parse error.
+void row(MeshData& mesh, std::vector<std::string> tokens) {
+    EXPECT_EQ(parse2DSubcatchCellMapLine(tokens, mesh), "") << tokens.front();
+}
+
+/// Validate then build, as the engine does at open and at router initialize.
+std::string resolveAndBuild(SimulationContext& ctx, MeshData& mesh, SubcatchCells& map,
+                            double xy_to_mesh = 1.0) {
+    const auto errors = SubcatchCells::validate(ctx, mesh);
+    if (!errors.empty())
+        return errors.front();
+    return map.build(ctx, mesh, xy_to_mesh);
+}
+
+/// The built map as (cell, subcatchment) -> weight.
+std::map<std::pair<int, int>, double> entries(const SubcatchCells& map) {
+    std::map<std::pair<int, int>, double> out;
+    for (std::size_t k = 0; k < map.cells().size(); ++k)
+        for (int j = map.offsets()[k]; j < map.offsets()[k + 1]; ++j) {
+            const auto uj = static_cast<std::size_t>(j);
+            out[{map.cells()[k], map.subcatchments()[uj]}] += map.weights()[uj];
+        }
+    return out;
+}
+
+/// The validation messages joined, for substring checks.
+std::string validationText(SimulationContext& ctx, MeshData& mesh) {
+    std::string text;
+    for (const auto& e : SubcatchCells::validate(ctx, mesh))
+        text += e + "\n";
+    return text;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Section rows
+// ---------------------------------------------------------------------------
+
+TEST(SubcatchCellMapParse, AutoCellAndFractionForms) {
+    MeshData mesh;
+    EXPECT_EQ(parse2DSubcatchCellMapLine({"R1"}, mesh), "");
+    EXPECT_EQ(parse2DSubcatchCellMapLine({"R2", "415", "0.6"}, mesh), "");
+    EXPECT_EQ(parse2DSubcatchCellMapLine({"R3", "roofA"}, mesh), "");
+    ASSERT_EQ(mesh.subcatch_cells.size(), 3u);
+    const auto& rows = mesh.subcatch_cells;
+    EXPECT_EQ(rows[0].subcatch_name, "R1");
+    EXPECT_TRUE(rows[0].cell_token.empty()) << "one token is the AUTO form";
+    EXPECT_FALSE(rows[0].fraction_set);
+    EXPECT_EQ(rows[1].cell_token, "415");
+    EXPECT_DOUBLE_EQ(rows[1].fraction, 0.6);
+    EXPECT_TRUE(rows[1].fraction_set);
+    EXPECT_EQ(rows[2].cell_token, "roofA");
+    EXPECT_DOUBLE_EQ(rows[2].fraction, 1.0);
+    EXPECT_FALSE(rows[2].fraction_set);
+
+    for (const std::string bad : {"0", "-0.2", "1.5", "abc", "nan", "inf"}) {
+        const auto error = parse2DSubcatchCellMapLine({"R4", "7", bad}, mesh);
+        EXPECT_NE(error.find("Fraction must be a number in (0, 1]"), std::string::npos) << bad;
+    }
+    EXPECT_FALSE(parse2DSubcatchCellMapLine({}, mesh).empty());
+    EXPECT_EQ(mesh.subcatch_cells.size(), 3u) << "a refused row must not be kept";
+}
+
+// ---------------------------------------------------------------------------
+// Hole search and weights
+// ---------------------------------------------------------------------------
+
+// One square roof hole: its four edges belong to four triangles, 10 m each, so each takes a
+// quarter. The same answer for clockwise cells and for map coordinates in the millions.
+TEST(SubcatchCellMapHoles, SquareHoleSharesRunoffByEdgeLength) {
+    struct Case {
+        double x0, y0;
+        bool clockwise;
+    };
+    for (const Case c :
+         {Case{0.0, 0.0, false}, Case{0.0, 0.0, true}, Case{512345.0, 4512345.0, false}}) {
+        SCOPED_TRACE(std::to_string(c.x0) + (c.clockwise ? " clockwise" : ""));
+        Grid g = makeGrid(3, 3, 10.0, {{1, 1}}, c.x0, c.y0, c.clockwise);
+        SimulationContext ctx;
+        addRoofs(ctx, 1);
+        setOutline(ctx, 0, rect(c.x0 + 10, c.y0 + 10, c.x0 + 20, c.y0 + 20));
+        row(g.mesh, {"R0"});
+        SubcatchCells map;
+        ASSERT_EQ(resolveAndBuild(ctx, g.mesh, map), "");
+        EXPECT_TRUE(map.active());
+        EXPECT_TRUE(map.mapped(0));
+        const auto w = entries(map);
+        ASSERT_EQ(w.size(), 4u);
+        for (const int cell : {g.b.at({1, 0}), g.a.at({1, 2}), g.a.at({0, 1}), g.b.at({2, 1})})
+            EXPECT_NEAR(w.at({cell, 0}), 0.25, 1e-12) << "cell " << cell;
+    }
+}
+
+// An L-shaped roof's area centroid lies outside the roof; the search must still land in its
+// hole. Twelve 10 m edges, each owned by a different triangle.
+TEST(SubcatchCellMapHoles, LShapedRoofFindsItsHole) {
+    Grid g = makeGrid(5, 5, 10.0, {{1, 1}, {2, 1}, {3, 1}, {1, 2}, {1, 3}});
+    SimulationContext ctx;
+    addRoofs(ctx, 1);
+    setOutline(ctx, 0, {{10, 10}, {40, 10}, {40, 20}, {20, 20}, {20, 40}, {10, 40}});
+    row(g.mesh, {"R0"});
+    SubcatchCells map;
+    ASSERT_EQ(resolveAndBuild(ctx, g.mesh, map), "");
+    const std::vector<int> expected = {
+        g.b.at({1, 0}), g.b.at({2, 0}), g.b.at({3, 0}), // under the long arm
+        g.b.at({4, 1}),                                 // its end
+        g.a.at({2, 2}), g.a.at({3, 2}),                 // over the long arm
+        g.b.at({2, 2}), g.b.at({2, 3}),                 // right of the short arm
+        g.a.at({1, 4}),                                 // its end
+        g.a.at({0, 1}), g.a.at({0, 2}), g.a.at({0, 3})  // left side
+    };
+    const auto w = entries(map);
+    ASSERT_EQ(w.size(), expected.size());
+    for (const int cell : expected)
+        EXPECT_NEAR(w.at({cell, 0}), 1.0 / 12.0, 1e-12) << "cell " << cell;
+}
+
+// Two roofs drawn inside one hole (a building split into two subcatchments) each spread over
+// the whole hole's edge set, so each receiving cell lists both.
+TEST(SubcatchCellMapHoles, TwoRoofsInOneHoleShareItsEdges) {
+    Grid g = makeGrid(3, 3, 10.0, {{1, 1}});
+    SimulationContext ctx;
+    addRoofs(ctx, 2);
+    setOutline(ctx, 0, rect(10, 10, 15, 20));
+    setOutline(ctx, 1, rect(15, 10, 20, 20));
+    row(g.mesh, {"R0"});
+    row(g.mesh, {"R1"});
+    SubcatchCells map;
+    ASSERT_EQ(resolveAndBuild(ctx, g.mesh, map), "");
+    ASSERT_EQ(map.cells().size(), 4u);
+    for (std::size_t k = 0; k < 4; ++k)
+        EXPECT_EQ(map.offsets()[k + 1] - map.offsets()[k], 2);
+    const auto w = entries(map);
+    for (const int cell : {g.b.at({1, 0}), g.a.at({1, 2}), g.a.at({0, 1}), g.b.at({2, 1})})
+        for (const int s : {0, 1})
+            EXPECT_NEAR(w.at({cell, s}), 0.25, 1e-12);
+}
+
+// A roof whose outline covers meshed cells, lies off the mesh, or has no outline cannot be
+// found by AUTO; each says so and names the roof.
+TEST(SubcatchCellMapHoles, RoofOutsideAnyHoleIsRefused) {
+    for (const auto& outline : {rect(0, 0, 10, 10), rect(100, 100, 110, 110)}) {
+        Grid g = makeGrid(3, 3, 10.0, {{1, 1}});
+        SimulationContext ctx;
+        addRoofs(ctx, 1);
+        setOutline(ctx, 0, outline);
+        row(g.mesh, {"R0"});
+        SubcatchCells map;
+        const auto error = resolveAndBuild(ctx, g.mesh, map);
+        EXPECT_NE(error.find("R0's polygon lies in no mesh hole"), std::string::npos) << error;
+    }
+    Grid g = makeGrid(3, 3, 10.0, {{1, 1}});
+    SimulationContext ctx;
+    addRoofs(ctx, 1);
+    row(g.mesh, {"R0"});
+    SubcatchCells map;
+    const auto error = resolveAndBuild(ctx, g.mesh, map);
+    EXPECT_NE(error.find("R0 has no [POLYGONS] outline"), std::string::npos) << error;
+}
+
+// Outlines are in model units; the mesh is in metres. The factor maps one onto the other.
+TEST(SubcatchCellMapHoles, OutlinesScaleToMeshMetres) {
+    Grid g = makeGrid(3, 3, 10.0, {{1, 1}});
+    SimulationContext ctx;
+    addRoofs(ctx, 1);
+    setOutline(ctx, 0, rect(20, 20, 40, 40)); // half-metre model units
+    row(g.mesh, {"R0"});
+    SubcatchCells map;
+    ASSERT_EQ(resolveAndBuild(ctx, g.mesh, map, 0.5), "");
+    EXPECT_EQ(entries(map).size(), 4u);
+}
+
+// ---------------------------------------------------------------------------
+// Explicit rows and the cell-major map
+// ---------------------------------------------------------------------------
+
+// Cells by index or tag (a number past the last cell is read as a tag), fractions kept,
+// repeated (cell, subcatchment) rows merged, cells ascending.
+TEST(SubcatchCellMapRows, IndicesTagsFractionsAndMerging) {
+    Grid g = makeGrid(3, 3, 10.0, {{1, 1}});
+    const int a00 = g.a.at({0, 0}), b00 = g.b.at({0, 0}), b22 = g.b.at({2, 2});
+    g.mesh.tri_tag.set(static_cast<std::size_t>(a00), "roofA");
+    g.mesh.tri_tag.set(static_cast<std::size_t>(b22), "99");
+    SimulationContext ctx;
+    addRoofs(ctx, 3);
+    row(g.mesh, {"R0", "roofA", "0.6"});
+    row(g.mesh, {"R0", std::to_string(b00), "0.4"});
+    row(g.mesh, {"R1", std::to_string(a00)});
+    row(g.mesh, {"R2", "99", "0.5"});
+    row(g.mesh, {"R2", "99", "0.5"});
+    SubcatchCells map;
+    ASSERT_EQ(resolveAndBuild(ctx, g.mesh, map), "");
+    const auto w = entries(map);
+    ASSERT_EQ(w.size(), 4u);
+    EXPECT_DOUBLE_EQ(w.at({a00, 0}), 0.6);
+    EXPECT_DOUBLE_EQ(w.at({b00, 0}), 0.4);
+    EXPECT_DOUBLE_EQ(w.at({a00, 1}), 1.0);
+    EXPECT_DOUBLE_EQ(w.at({b22, 2}), 1.0);
+    ASSERT_EQ(map.cells().size(), 3u);
+    EXPECT_TRUE(std::is_sorted(map.cells().begin(), map.cells().end()));
+    EXPECT_EQ(map.subcatchments().size(), 4u) << "the repeated R2 row merges into one entry";
+}
+
+// Two routing steps of runoff, interpolated with the routing step's weight, gather per cell;
+// one batch turns them into held rates whose integral is exactly the gathered volume.
+TEST(SubcatchCellMapRows, AccumulateThenInjectHoldsTheBatchVolume) {
+    Grid g = makeGrid(3, 3, 10.0, {{1, 1}});
+    const int a00 = g.a.at({0, 0}), b00 = g.b.at({0, 0});
+    SimulationContext ctx;
+    addRoofs(ctx, 2);
+    setOutline(ctx, 0, rect(10, 10, 20, 20));
+    row(g.mesh, {"R0"});
+    row(g.mesh, {"R1", std::to_string(a00)});
+    SubcatchCells map;
+    ASSERT_EQ(resolveAndBuild(ctx, g.mesh, map), "");
+
+    ctx.subcatches.old_runoff = {2.0, 1.0};
+    ctx.subcatches.runoff = {4.0, 3.0};
+    ctx.runoff_interp_f = 0.25; // q = 2.5 and 1.5
+    map.accumulate(ctx, 30.0, 0.5, 1);
+    ctx.runoff_interp_f = 0.75; // q = 3.5 and 2.5
+    map.accumulate(ctx, 30.0, 0.5, 8);
+    const double v0 = (2.5 + 3.5) * 30.0 * 0.5, v1 = (1.5 + 2.5) * 30.0 * 0.5;
+    double pending = 0.0;
+    for (const double v : map.pending())
+        pending += v;
+    EXPECT_DOUBLE_EQ(pending, v0 + v1);
+
+    std::vector<double> flux(static_cast<std::size_t>(g.mesh.n_cells()), 0.0);
+    flux[static_cast<std::size_t>(b00)] = 7.0; // another source's rate on an unmapped cell
+    const double span = 60.0;
+    EXPECT_DOUBLE_EQ(map.inject(flux, g.mesh, span), v0 + v1);
+    for (const double v : map.pending())
+        EXPECT_EQ(v, 0.0) << "the batch takes the pending volume";
+    double held = 0.0;
+    for (const int c : map.cells())
+        held +=
+            flux[static_cast<std::size_t>(c)] * g.mesh.tri_area[static_cast<std::size_t>(c)] * span;
+    EXPECT_NEAR(held, v0 + v1, 1e-12 * (v0 + v1));
+    EXPECT_NEAR(flux[static_cast<std::size_t>(a00)] *
+                    g.mesh.tri_area[static_cast<std::size_t>(a00)] * span,
+                v1, 1e-12 * v1);
+    EXPECT_DOUBLE_EQ(map.inject(flux, g.mesh, span), 0.0);
+
+    map.clearRates(flux);
+    for (const int c : map.cells())
+        EXPECT_EQ(flux[static_cast<std::size_t>(c)], 0.0);
+    EXPECT_EQ(flux[static_cast<std::size_t>(b00)], 7.0) << "unmapped cells keep their rate";
+}
+
+// ---------------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------------
+
+TEST(SubcatchCellMapValidate, EveryRuleNamesTheSubcatchment) {
+    struct Case {
+        const char* name;
+        void (*setup)(SimulationContext&, MeshData&);
+        const char* message;
+    };
+    const Case cases[] = {
+        {"unknown subcatchment", [](SimulationContext&, MeshData& m) { row(m, {"NOPE"}); },
+         "unknown subcatchment NOPE"},
+        {"unknown cell",
+         [](SimulationContext& c, MeshData& m) {
+             c.subcatches.outlet_name[0] = "*";
+             row(m, {"R0", "zzz"});
+         },
+         "R0: unknown cell index or tag zzz"},
+        {"star without a row",
+         [](SimulationContext& c, MeshData& m) {
+             c.subcatches.outlet_name[0] = "*";
+             c.subcatches.outlet_name[1] = "*";
+             row(m, {"R1", "3"});
+         },
+         "subcatchment R0 has outlet * but no row in this section"},
+        {"mapped with a node outlet", [](SimulationContext&, MeshData& m) { row(m, {"R0", "3"}); },
+         "R0 delivers to 2D cells, so its [SUBCATCHMENTS] outlet must be *"},
+        {"AUTO and cell rows",
+         [](SimulationContext& c, MeshData& m) {
+             c.subcatches.outlet_name[0] = "*";
+             row(m, {"R0"});
+             row(m, {"R0", "3", "1"});
+         },
+         "R0 mixes an AUTO row with cell rows"},
+        {"AUTO twice",
+         [](SimulationContext& c, MeshData& m) {
+             c.subcatches.outlet_name[0] = "*";
+             row(m, {"R0"});
+             row(m, {"R0"});
+         },
+         "R0 repeats its AUTO row"},
+        {"several rows without fractions",
+         [](SimulationContext& c, MeshData& m) {
+             c.subcatches.outlet_name[0] = "*";
+             row(m, {"R0", "3"});
+             row(m, {"R0", "4"});
+         },
+         "R0 has several cell rows, so each needs a fraction"},
+        {"fractions not summing to one",
+         [](SimulationContext& c, MeshData& m) {
+             c.subcatches.outlet_name[0] = "*";
+             row(m, {"R0", "3", "0.5"});
+             row(m, {"R0", "4", "0.4"});
+         },
+         "R0's cell fractions sum to 0.9, not 1"},
+        {"groundwater with no node",
+         [](SimulationContext& c, MeshData& m) {
+             c.subcatches.outlet_name[0] = "*";
+             c.subcatches.gw_aquifer[0] = 0;
+             row(m, {"R0", "3"});
+         },
+         "R0 has groundwater with no receiving node of its own"},
+        {"LID units",
+         [](SimulationContext& c, MeshData& m) {
+             c.subcatches.outlet_name[0] = "*";
+             c.lid_usage.subcatch_index.push_back(0);
+             row(m, {"R0", "3"});
+         },
+         "R0 has LID units"},
+        {"pollutants",
+         [](SimulationContext& c, MeshData& m) {
+             c.subcatches.outlet_name[0] = "*";
+             c.pollutant_names.add("TSS");
+             row(m, {"R0", "3"});
+         },
+         "pollutant washoff from subcatchments that deliver to 2D cells is not supported yet"},
+        {"reaction species surface washoff",
+         [](SimulationContext& c, MeshData& m) {
+             c.subcatches.outlet_name[0] = "*";
+             c.reactions.surface.resolved = true;
+             c.reactions.surface.n_species = 1;
+             row(m, {"R0", "3"});
+         },
+         "reaction species surface washoff from subcatchments that deliver to 2D cells"},
+        {"water age",
+         [](SimulationContext& c, MeshData& m) {
+             c.subcatches.outlet_name[0] = "*";
+             c.options.water_age = true;
+             row(m, {"R0", "3"});
+         },
+         "WATER_AGE is not supported yet"},
+        {"heat transport",
+         [](SimulationContext& c, MeshData& m) {
+             c.subcatches.outlet_name[0] = "*";
+             c.options.heat_transport = true;
+             row(m, {"R0", "3"});
+         },
+         "HEAT_TRANSPORT is not supported yet"},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        Grid g = makeGrid(3, 3, 10.0, {{1, 1}});
+        SimulationContext ctx;
+        addRoofs(ctx, 2, "J1");
+        c.setup(ctx, g.mesh);
+        const auto text = validationText(ctx, g.mesh);
+        EXPECT_NE(text.find("[2D_SUBCATCHMENT_CELL_MAP] "), std::string::npos) << text;
+        EXPECT_NE(text.find(c.message), std::string::npos) << text;
+    }
+
+    // A clean map has nothing to say; groundwater with its own node is fine.
+    Grid g = makeGrid(3, 3, 10.0, {{1, 1}});
+    SimulationContext ctx;
+    addRoofs(ctx, 1);
+    ctx.subcatches.gw_aquifer[0] = 0;
+    ctx.subcatches.gw_node[0] = 0;
+    row(g.mesh, {"R0", "3", "0.25"});
+    row(g.mesh, {"R0", "4", "0.75"});
+    EXPECT_EQ(validationText(ctx, g.mesh), "");
+}
+
+// Rows with no mesh to land on, and a systematic fault over many rows, which is capped so a
+// million-roof model stays readable while the count of the rest is kept.
+TEST(SubcatchCellMapValidate, NoMeshAndCappedErrors) {
+    {
+        MeshData empty;
+        SimulationContext ctx;
+        addRoofs(ctx, 1);
+        row(empty, {"R0", "0"});
+        EXPECT_NE(validationText(ctx, empty).find("needs a 2D mesh"), std::string::npos);
+    }
+    Grid g = makeGrid(3, 3, 10.0, {{1, 1}});
+    SimulationContext ctx;
+    addRoofs(ctx, 1);
+    row(g.mesh, {"R0", "3"});
+    for (int i = 0; i < 60; ++i)
+        row(g.mesh, {"GHOST" + std::to_string(i)});
+    const auto errors = SubcatchCells::validate(ctx, g.mesh);
+    ASSERT_EQ(errors.size(), 51u);
+    EXPECT_NE(errors.back().find("and 10 more errors"), std::string::npos) << errors.back();
+}
+
+// ---------------------------------------------------------------------------
+// Complete runs
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/**
+ * @brief One 100 m2 roof cut out of a 3 x 3 mesh of 10 m squares, delivered three ways.
+ * @param[in] path "outfall": today's workaround, the roof drains to a FREE outfall (with the
+ * dummy junction and conduit an outfall needs) coupled to the triangle right of the hole;
+ * "cell": the same triangle through an explicit row; "auto": the AUTO row and the roof's
+ * outline, spreading over the four triangles around the hole.
+ * @param[in] sync [2D_OPTIONS] COUPLING_SYNC, s; 0 advances the 2D every routing step, more
+ * gathers several routing steps of runoff into one 2D batch.
+ * @details SI units, 1 h storm in a 3 h run, no evaporation, no rain on the mesh, closed mesh
+ * boundary: every cubic metre the roof sheds stays on the mesh. The outfall sits 1 m above the
+ * bed so the ponded mesh never pushes water back into it.
+ */
+std::string roofDeck(const std::string& path, int sync = 0) {
+    std::ostringstream s;
+    s << "[OPTIONS]\n"
+         "FLOW_UNITS           CMS\n"
+         "INFILTRATION         HORTON\n"
+         "FLOW_ROUTING         KINWAVE\n"
+         "START_DATE           01/01/2020\n"
+         "START_TIME           00:00:00\n"
+         "END_DATE             01/01/2020\n"
+         "END_TIME             03:00:00\n"
+         "REPORT_STEP          00:15:00\n"
+         "WET_STEP             00:01:00\n"
+         "DRY_STEP             01:00:00\n"
+         "ROUTING_STEP         0:00:30\n\n"
+         "[EVAPORATION]\nCONSTANT 0.0\n\n"
+         "[TIMESERIES]\n";
+    for (int k = 0; k <= 12; ++k) {
+        const double frac = k <= 6 ? k / 6.0 : (12 - k) / 6.0;
+        s << "RAIN1 01/01/2020 " << (5 * k) / 60 << ":" << std::setw(2) << std::setfill('0')
+          << (5 * k) % 60 << std::setfill(' ') << " " << 50.0 * frac << "\n";
+    }
+    s << "\n[RAINGAGES]\nRG1 INTENSITY 0:05 1.0 TIMESERIES RAIN1\n\n";
+    if (path == "outfall")
+        s << "[JUNCTIONS]\nJ1 1.5 1.0 0 0 0\n\n"
+             "[OUTFALLS]\nO1 1.0 FREE NO\n\n"
+             "[CONDUITS]\nC1 J1 O1 10 0.013 0 0 0\n\n"
+             "[XSECTIONS]\nC1 CIRCULAR 0.1 0 0 0 1\n\n";
+    s << "[SUBCATCHMENTS]\nR1 RG1 " << (path == "outfall" ? "O1" : "*")
+      << " 0.01 100 10 1 0\n\n"
+         "[SUBAREAS]\nR1 0.012 0.1 1.0 2.5 25 OUTLET\n\n"
+         "[INFILTRATION]\nR1 75 12 4 7 0\n\n"
+         "[2D_OPTIONS]\nRAINFALL_MODE NONE\nREPORT_2D NO\nMAX_TIMESTEP 10\n";
+    if (sync > 0)
+        s << "COUPLING_SYNC " << sync << "\n";
+    s << "\n[2D_VERTICES]\n";
+    for (int j = 0; j <= 3; ++j)
+        for (int i = 0; i <= 3; ++i)
+            s << 10 * i << " " << 10 * j << " " << 0.01 * i + 0.005 * j << "\n";
+    s << "\n[2D_TRIANGLES]\n";
+    int right_of_hole = -1, n = 0;
+    for (int j = 0; j < 3; ++j)
+        for (int i = 0; i < 3; ++i) {
+            if (i == 1 && j == 1)
+                continue;
+            const int v00 = j * 4 + i, v10 = v00 + 1, v01 = v00 + 4, v11 = v01 + 1;
+            s << v00 << " " << v10 << " " << v11 << " 0.03\n";
+            if (i == 2 && j == 1)
+                right_of_hole = n + 1; // its B triangle owns the hole's right edge
+            s << v00 << " " << v11 << " " << v01 << " 0.03\n";
+            n += 2;
+        }
+    if (path == "outfall")
+        s << "\n[2D_TRIANGLE_NODE_MAP]\n" << right_of_hole << " O1\n";
+    else if (path == "cell")
+        s << "\n[2D_SUBCATCHMENT_CELL_MAP]\nR1 " << right_of_hole << " 1\n";
+    else
+        s << "\n[2D_SUBCATCHMENT_CELL_MAP]\nR1\n\n[POLYGONS]\n"
+             "R1 10 10\nR1 20 10\nR1 20 20\nR1 10 20\n";
+    return s.str();
+}
+
+struct RoofRun {
+    bool opened = false, ok = false;
+    std::vector<std::string> errors;
+    double runoff_ft3 = 0.0;  ///< 1D runoff ledger: runoff leaving the subcatchments
+    double runoff_cont = 0.0; ///< runoff continuity error, %
+    double delivered = 0.0;   ///< 2D ledger: roof water handed to the mesh, m3
+    double outfall_out = 0.0; ///< 2D ledger: mesh water drawn into the outfall, m3
+    double final_storage = 0.0;
+    double cont_2d = 0.0;
+};
+
+/// Write `deck` as dir/name.inp and run it to the end through the C API.
+RoofRun runRoofDeck(const fs::path& dir, const std::string& name, const std::string& deck) {
+    RoofRun r;
+    const fs::path inp = dir / (name + ".inp"), rpt = dir / (name + ".rpt"),
+                   out = dir / (name + ".out");
+    std::ofstream(inp) << deck;
+    SWMM_Engine eng = swmm_engine_create();
+    const int open = swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(),
+                                      out.string().c_str(), nullptr);
+    for (int i = 0; i < swmm_get_error_count(eng); ++i)
+        r.errors.emplace_back(swmm_get_error_at(eng, i));
+    if (open != SWMM_OK) {
+        swmm_engine_destroy(eng);
+        return r;
+    }
+    r.opened = true;
+    bool failed = swmm_engine_initialize(eng) != SWMM_OK || swmm_engine_start(eng, 1) != SWMM_OK;
+    double elapsed = 0.0;
+    while (!failed) {
+        if (swmm_engine_step(eng, &elapsed) != SWMM_OK)
+            failed = true;
+        else if (elapsed <= 0.0)
+            break;
+    }
+    if (!failed) {
+        swmm_engine_end(eng);
+        swmm_get_runoff_total(eng, SWMM_RUNOFF_RUNOFF, &r.runoff_ft3);
+        swmm_get_runoff_continuity_error(eng, &r.runoff_cont);
+        double init_s = 0, rain = 0, c12 = 0, c21 = 0, ofin = 0, bin = 0, bout = 0, evap = 0;
+        swmm_2d_get_mass_balance(eng, &init_s, &r.final_storage, &rain, &c12, &c21, &ofin,
+                                 &r.outfall_out, &bin, &bout, &evap);
+        r.delivered = c12 + ofin;
+        swmm_2d_get_continuity_error(eng, &r.cont_2d);
+        swmm_engine_report(eng);
+        r.ok = true;
+    }
+    for (int i = 0; i < swmm_get_error_count(eng); ++i)
+        r.errors.emplace_back(swmm_get_error_at(eng, i));
+    swmm_engine_close(eng);
+    swmm_engine_destroy(eng);
+    return r;
+}
+
+double relative(double a, double b) {
+    return std::abs(a - b) / std::max({std::abs(a), std::abs(b), 1e-300});
+}
+
+} // namespace
+
+class SubcatchCellMapRun : public ::testing::Test {
+protected:
+    fs::path dir_;
+    void SetUp() override {
+        dir_ = fs::path("subcatch_cell_map_out");
+        fs::create_directories(dir_);
+    }
+};
+
+// The gate for the feature: a roof mapped to the outfall's own cell hands the 2D the volume
+// the outfall did and leaves the same storage; AUTO spreads the same volume over four cells.
+// The roofs' runoff is computed the same way on every path. Run with a 2D batch per routing
+// step and with 5 min batches (ten routing steps of runoff held for one batch).
+TEST_F(SubcatchCellMapRun, DirectDeliveryEqualsTheOutfallPath) {
+    std::ofstream csv(dir_ / "roof_paths_summary.csv");
+    csv << std::setprecision(17)
+        << "coupling_sync_s,path,runoff_ft3,runoff_continuity_pct,delivered_m3,outfall_out_m3,"
+           "final_storage_m3,continuity_2d\n";
+    for (const int sync : {0, 300}) {
+        SCOPED_TRACE("COUPLING_SYNC " + std::to_string(sync));
+        const std::string tag = "_sync" + std::to_string(sync);
+        const auto outfall = runRoofDeck(dir_, "roof_outfall" + tag, roofDeck("outfall", sync));
+        const auto cell = runRoofDeck(dir_, "roof_cell" + tag, roofDeck("cell", sync));
+        const auto autos = runRoofDeck(dir_, "roof_auto" + tag, roofDeck("auto", sync));
+        for (const auto* r : {&outfall, &cell, &autos}) {
+            ASSERT_TRUE(r->ok) << (r->errors.empty() ? std::string("run failed")
+                                                     : r->errors.front());
+            // 25 mm of storm on 100 m2 is 2.5 m3, less the roof's depression storage.
+            EXPECT_GT(r->delivered, 2.0) << "the storm must put real water on the mesh";
+            EXPECT_LT(std::abs(r->cont_2d), 1e-6);
+        }
+        EXPECT_EQ(outfall.outfall_out, 0.0) << "the outfall sits above the ponded mesh";
+
+        EXPECT_EQ(cell.runoff_ft3, outfall.runoff_ft3) << "runoff does not depend on its outlet";
+        EXPECT_EQ(cell.runoff_cont, outfall.runoff_cont);
+        EXPECT_LT(relative(cell.delivered, outfall.delivered), 1e-9);
+        EXPECT_LT(relative(cell.final_storage, outfall.final_storage), 1e-9);
+        EXPECT_EQ(autos.runoff_ft3, cell.runoff_ft3);
+        EXPECT_LT(relative(autos.delivered, cell.delivered), 1e-12);
+        EXPECT_LT(relative(autos.final_storage, cell.final_storage), 1e-9);
+
+        for (const auto& [name, r] :
+             {std::pair{"outfall", &outfall}, std::pair{"cell", &cell}, std::pair{"auto", &autos}})
+            csv << sync << "," << name << "," << r->runoff_ft3 << "," << r->runoff_cont << ","
+                << r->delivered << "," << r->outfall_out << "," << r->final_storage << ","
+                << r->cont_2d << "\n";
+    }
+}
+
+// The rules hold when a model opens: the run is refused with the rule's message.
+TEST_F(SubcatchCellMapRun, OpenRefusesBrokenMaps) {
+    struct Case {
+        const char* name;
+        std::string deck;
+        const char* message;
+    };
+    auto star_without_row = roofDeck("cell");
+    star_without_row.erase(star_without_row.find("[2D_SUBCATCHMENT_CELL_MAP]"));
+    auto node_outlet = roofDeck("outfall");
+    node_outlet += "\n[2D_SUBCATCHMENT_CELL_MAP]\nR1 0 1\n";
+    auto unknown = roofDeck("cell") + "GHOST 0 1\n";
+    const Case cases[] = {
+        {"roof_star_without_row", star_without_row, "R1 has outlet * but no row"},
+        {"roof_node_outlet", node_outlet, "R1 delivers to 2D cells, so its [SUBCATCHMENTS]"},
+        {"roof_unknown_subcatch", unknown, "unknown subcatchment GHOST"},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        const auto r = runRoofDeck(dir_, c.name, c.deck);
+        EXPECT_FALSE(r.ok);
+        std::string text;
+        for (const auto& e : r.errors)
+            text += e + "\n";
+        EXPECT_NE(text.find(c.message), std::string::npos) << text;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Writer, GeoPackage, rename and delete
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// The AUTO roof R1 plus R2 split over two cells by fraction.
+std::string twoRoofDeck() {
+    std::string deck = roofDeck("auto");
+    const auto after = [&deck](const std::string& line, const std::string& add) {
+        const auto at = deck.find(line);
+        EXPECT_NE(at, std::string::npos) << line;
+        deck.insert(at + line.size(), add);
+    };
+    after("R1 RG1 * 0.01 100 10 1 0\n", "R2 RG1 * 0.01 100 10 1 0\n");
+    after("R1 0.012 0.1 1.0 2.5 25 OUTLET\n", "R2 0.012 0.1 1.0 2.5 25 OUTLET\n");
+    after("R1 75 12 4 7 0\n", "R2 75 12 4 7 0\n");
+    after("[2D_SUBCATCHMENT_CELL_MAP]\nR1\n", "R2 3 0.25\nR2 5 0.75\n");
+    return deck;
+}
+
+std::string readText(const fs::path& path) {
+    std::ifstream f(path);
+    return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+}
+
+/// The data rows of one section, comments and blank lines dropped, spacing collapsed.
+std::vector<std::string> sectionRows(const std::string& text, const std::string& section) {
+    std::vector<std::string> rows;
+    std::istringstream in(text);
+    std::string line;
+    bool inside = false;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.front() == '[') {
+            inside = line.rfind("[" + section + "]", 0) == 0;
+            continue;
+        }
+        std::istringstream words(line);
+        std::string word, row;
+        while (inside && words >> word && word.front() != ';')
+            row += (row.empty() ? "" : " ") + word;
+        if (!row.empty())
+            rows.push_back(row);
+    }
+    return rows;
+}
+
+/// Open a model for editing (no run).
+SWMM_Engine openModel(const fs::path& dir, const std::string& name, const fs::path& inp,
+                      const char* plugin = nullptr) {
+    SWMM_Engine e = swmm_engine_create();
+    if (swmm_engine_open(e, inp.string().c_str(), (dir / (name + ".rpt")).string().c_str(), "",
+                         plugin) != SWMM_OK) {
+        std::string errors;
+        for (int i = 0; i < swmm_get_error_count(e); ++i)
+            errors += std::string(swmm_get_error_at(e, i)) + "\n";
+        ADD_FAILURE() << "opening " << inp.string() << " failed:\n" << errors;
+        swmm_engine_destroy(e);
+        return nullptr;
+    }
+    return e;
+}
+
+void closeModel(SWMM_Engine e) {
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+}
+
+} // namespace
+
+// The writer keeps each row's form (AUTO, cell, fraction) and the `*` outlet; a written model
+// reads back to the same text and runs to the same result.
+TEST_F(SubcatchCellMapRun, WriterRoundTripsTheSection) {
+    const fs::path source = dir_ / "roof_two.inp";
+    std::ofstream(source) << twoRoofDeck();
+    SWMM_Engine e = openModel(dir_, "roof_two", source);
+    ASSERT_NE(e, nullptr);
+    const fs::path first = dir_ / "roof_two_written.inp";
+    ASSERT_EQ(swmm_model_write(e, first.string().c_str()), SWMM_OK);
+    closeModel(e);
+    const std::string text = readText(first);
+    const std::vector<std::string> expected = {"R1", "R2 3 0.25", "R2 5 0.75"};
+    EXPECT_EQ(sectionRows(text, "2D_SUBCATCHMENT_CELL_MAP"), expected) << text;
+    for (const auto& row : sectionRows(text, "SUBCATCHMENTS")) {
+        std::istringstream words(row);
+        std::string name, gage, outlet;
+        words >> name >> gage >> outlet;
+        EXPECT_EQ(outlet, "*") << row;
+    }
+
+    e = openModel(dir_, "roof_two_written", first);
+    ASSERT_NE(e, nullptr);
+    const fs::path second = dir_ / "roof_two_rewritten.inp";
+    ASSERT_EQ(swmm_model_write(e, second.string().c_str()), SWMM_OK);
+    closeModel(e);
+    EXPECT_EQ(readText(second), text) << "write -> read -> write must be byte-equal";
+
+    const auto original = runRoofDeck(dir_, "roof_two_run", twoRoofDeck());
+    const auto reread = runRoofDeck(dir_, "roof_two_written_run", text);
+    ASSERT_TRUE(original.ok && reread.ok);
+    EXPECT_EQ(reread.delivered, original.delivered);
+    EXPECT_EQ(reread.final_storage, original.final_storage);
+}
+
+// A GeoPackage save keeps the section (in the model supplement) and a reopened package writes
+// the same rows.
+TEST_F(SubcatchCellMapRun, GeoPackageRoundTripsTheSection) {
+    const fs::path source = dir_ / "roof_two_gpkg_source.inp";
+    std::ofstream(source) << twoRoofDeck();
+    SWMM_Engine e = openModel(dir_, "roof_two_gpkg_source", source);
+    ASSERT_NE(e, nullptr);
+    const fs::path gpkg = dir_ / "roof_two.gpkg";
+    std::error_code ec;
+    for (const char* sfx : {"", "-wal", "-shm"})
+        fs::remove(gpkg.string() + sfx, ec);
+    const char* kGpkgId = "org.hydrocouple.openswmm.plugins.geopackage";
+    const int rc = swmm_model_write_with_plugin(e, gpkg.string().c_str(), kGpkgId);
+    closeModel(e);
+    if (rc != SWMM_OK)
+        GTEST_SKIP() << "geopackage plugin unavailable (rc=" << rc << ")";
+    e = openModel(dir_, "roof_two_gpkg", gpkg, kGpkgId);
+    ASSERT_NE(e, nullptr);
+    const fs::path written = dir_ / "roof_two_from_gpkg.inp";
+    ASSERT_EQ(swmm_model_write(e, written.string().c_str()), SWMM_OK);
+    closeModel(e);
+    const std::vector<std::string> expected = {"R1", "R2 3 0.25", "R2 5 0.75"};
+    EXPECT_EQ(sectionRows(readText(written), "2D_SUBCATCHMENT_CELL_MAP"), expected);
+}
+
+// Renaming a roof renames its rows; deleting it removes them, and undo puts them back in
+// place. Either way the written model opens.
+TEST_F(SubcatchCellMapRun, RenameAndDeleteKeepTheRowsInStep) {
+    const fs::path source = dir_ / "roof_two_edit.inp";
+    std::ofstream(source) << twoRoofDeck();
+
+    SWMM_Engine e = openModel(dir_, "roof_two_edit", source);
+    ASSERT_NE(e, nullptr);
+    ASSERT_EQ(swmm_subcatch_rename(e, swmm_subcatch_index(e, "R2"), "R2B"), SWMM_OK);
+    const fs::path renamed = dir_ / "roof_two_renamed.inp";
+    ASSERT_EQ(swmm_model_write(e, renamed.string().c_str()), SWMM_OK);
+    closeModel(e);
+    const std::vector<std::string> after_rename = {"R1", "R2B 3 0.25", "R2B 5 0.75"};
+    EXPECT_EQ(sectionRows(readText(renamed), "2D_SUBCATCHMENT_CELL_MAP"), after_rename);
+    e = openModel(dir_, "roof_two_renamed", renamed);
+    EXPECT_NE(e, nullptr) << "the renamed model must open";
+    if (e)
+        closeModel(e);
+
+    e = openModel(dir_, "roof_two_edit", source);
+    ASSERT_NE(e, nullptr);
+    SWMM_DeleteRecord record = nullptr;
+    ASSERT_EQ(swmm_subcatch_delete_recorded(e, swmm_subcatch_index(e, "R1"), nullptr, &record),
+              SWMM_OK);
+    const fs::path deleted = dir_ / "roof_two_deleted.inp";
+    ASSERT_EQ(swmm_model_write(e, deleted.string().c_str()), SWMM_OK);
+    const std::vector<std::string> after_delete = {"R2 3 0.25", "R2 5 0.75"};
+    EXPECT_EQ(sectionRows(readText(deleted), "2D_SUBCATCHMENT_CELL_MAP"), after_delete);
+    ASSERT_EQ(swmm_delete_record_restore(e, record), SWMM_OK);
+    swmm_delete_record_destroy(record);
+    const fs::path restored = dir_ / "roof_two_restored.inp";
+    ASSERT_EQ(swmm_model_write(e, restored.string().c_str()), SWMM_OK);
+    closeModel(e);
+    const std::vector<std::string> original = {"R1", "R2 3 0.25", "R2 5 0.75"};
+    EXPECT_EQ(sectionRows(readText(restored), "2D_SUBCATCHMENT_CELL_MAP"), original);
+    e = openModel(dir_, "roof_two_deleted", deleted);
+    EXPECT_NE(e, nullptr) << "the model without R1 must open";
+    if (e)
+        closeModel(e);
+}

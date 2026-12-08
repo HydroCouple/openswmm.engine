@@ -2503,7 +2503,9 @@ void resolve_cross_references(SimulationContext& ctx) {
         if (us >= ctx.subcatches.outlet_name.size())
             continue;
         const auto& name = ctx.subcatches.outlet_name[us];
-        if (name.empty())
+        // `*`: the subcatchment delivers straight to 2D cells ([2D_SUBCATCHMENT_CELL_MAP]);
+        // the open checks that it is mapped.
+        if (name.empty() || name == "*")
             continue;
 
         // An outlet name matching BOTH a node and a subcatchment is ambiguous

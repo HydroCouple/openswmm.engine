@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Caleb Buahin
+
+/**
+ * @file      SubcatchCells.hpp
+ * @brief     Subcatchments that deliver their runoff straight to 2D mesh cells.
+ *
+ * @author    Caleb Buahin <caleb.buahin@gmail.com>
+ * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
+ * @license   Apache-2.0
+ */
+
+#pragma once
+#include "../data/MeshData.hpp"
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace openswmm {
+struct SimulationContext;
+}
+
+namespace openswmm::twoD {
+
+/**
+ * @brief The [2D_SUBCATCHMENT_CELL_MAP] subcatchments: runoff that lands on mesh cells instead
+ * of an outlet node.
+ *
+ * @details Built for roofs: buildings are holes cut out of the mesh and each roof is a
+ * subcatchment whose runoff spills onto the cells around its hole, with no outfall, junction or
+ * conduit per roof. The map is cell-major: each receiving cell lists the subcatchments that
+ * feed it and their weights, so a loop over cells writes each cell once, in any thread order.
+ *
+ * Each routing step, accumulate() adds the subcatchments' runoff, interpolated with the same
+ * weight the 1D gives node inflow (SimulationContext::runoff_interp_f), to a pending volume per
+ * receiving cell. Each 2D batch, inject() turns the pending volume into a rate held on the
+ * cells' coupling source over the batch, which every surface backend integrates; the batch's
+ * delivered volume is what the 2D ledger books as 1D -> 2D inflow.
+ */
+class SubcatchCells {
+public:
+    /**
+     * @brief Check the authored rows against the model when it opens, and resolve them.
+     * @param[in,out] ctx Model with its subcatchments, outlets, LID and groundwater rows read.
+     * @param[in,out] mesh Mesh holding the rows; each row's subcatch and cell indices are set.
+     * @return Error messages, empty when the rows are usable. A subcatchment with outlet `*`
+     * must be mapped, and a mapped subcatchment must have outlet `*`, no LID units and no
+     * groundwater without its own node; the model may not have pollutants, reaction species
+     * surface washoff, WATER_AGE or HEAT_TRANSPORT (this release).
+     */
+    static std::vector<std::string> validate(SimulationContext& ctx, MeshData& mesh);
+
+    /**
+     * @brief Build the cell-major delivery map from the resolved rows.
+     * @param[in] ctx Model with subcatchment polygons (AUTO rows).
+     * @param[in] mesh Mesh with its topology and geometry built, in SI metres.
+     * @param[in] xy_to_mesh Metres per model coordinate unit (polygons are in model units).
+     * @return Empty on success, else an error naming the first subcatchment that failed.
+     * @details AUTO rows find the mesh hole holding an interior point of the subcatchment's
+     * first polygon ring; the cells along the hole's edges share the runoff by edge length.
+     */
+    std::string build(const SimulationContext& ctx, const MeshData& mesh, double xy_to_mesh);
+
+    /// True when at least one subcatchment delivers to cells.
+    bool active() const noexcept { return !cells_.empty(); }
+    /// True when subcatchment `s` delivers to cells (valid after build).
+    bool mapped(int s) const noexcept {
+        return s >= 0 && static_cast<std::size_t>(s) < mapped_.size() &&
+               mapped_[static_cast<std::size_t>(s)] != 0;
+    }
+
+    /**
+     * @brief Add this routing step's runoff to the receiving cells' pending volume.
+     * @param[in] ctx Context after the routing step's runoff interpolation.
+     * @param[in] routing_dt Routing step, s.
+     * @param[in] ft3_to_m3 Volume factor from 1D ft3 to 2D m3.
+     * @param[in] threads Threads for the cell loop; each cell's sum is serial, so the result
+     * does not depend on it.
+     */
+    void accumulate(const SimulationContext& ctx, double routing_dt, double ft3_to_m3, int threads);
+
+    /**
+     * @brief Hold the pending volume on the cells' coupling source as a rate over one batch.
+     * @param[in,out] coupling_flux Per-cell coupling rate, m/s, + into 2D.
+     * @param[in] mesh Mesh supplying cell areas.
+     * @param[in] span Batch duration, s; must be positive.
+     * @return Volume handed to the surface, m3. The pending volume is cleared.
+     */
+    double inject(std::vector<double>& coupling_flux, const MeshData& mesh, double span);
+
+    /// Zero the receiving cells' coupling rate (the base is zero when no forcing is set).
+    void clearRates(std::vector<double>& coupling_flux) const noexcept;
+
+    /// Pending volume per receiving cell, m3, for checkpoints.
+    std::vector<double>& pending() noexcept { return pending_; }
+    const std::vector<double>& pending() const noexcept { return pending_; }
+
+    /// Receiving cells, in ascending order.
+    const std::vector<int>& cells() const noexcept { return cells_; }
+    /// Row pointers into subcatchments()/weights() for each receiving cell.
+    const std::vector<int>& offsets() const noexcept { return ptr_; }
+    /// Subcatchment of each map entry.
+    const std::vector<int>& subcatchments() const noexcept { return sub_; }
+    /// Share of the subcatchment's runoff that goes to the entry's cell.
+    const std::vector<double>& weights() const noexcept { return weight_; }
+
+private:
+    std::vector<int> cells_, ptr_, sub_;
+    std::vector<double> weight_, pending_;
+    std::vector<uint8_t> mapped_;
+};
+
+} // namespace openswmm::twoD

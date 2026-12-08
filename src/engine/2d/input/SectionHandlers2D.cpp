@@ -1589,6 +1589,29 @@ std::string parse2DTriangleNodeMapLine(const std::vector<std::string>& tokens, M
     return {};
 }
 
+/**
+ * @details Keeps the row as authored; SubcatchCells::validate resolves the subcatchment and
+ * the cell when the model opens. No mesh access, so the row may come before the cells.
+ */
+std::string parse2DSubcatchCellMapLine(const std::vector<std::string>& tokens, MeshData& mesh) {
+    if (tokens.empty())
+        return "Expected SUBCATCH [CELL_INDEX_OR_TAG [FRACTION]]";
+    MeshData::SubcatchCellRow row;
+    row.subcatch_name = tokens[0];
+    if (tokens.size() >= 2)
+        row.cell_token = tokens[1];
+    if (tokens.size() >= 3) {
+        bool ok = false;
+        const double fraction = tryParseDouble(tokens[2], ok);
+        if (!ok || !std::isfinite(fraction) || !(fraction > 0.0) || fraction > 1.0)
+            return "Fraction must be a number in (0, 1]: " + tokens[2];
+        row.fraction = fraction;
+        row.fraction_set = true;
+    }
+    mesh.subcatch_cells.push_back(std::move(row));
+    return {};
+}
+
 // ============================================================================
 // Helper: build a section-level lambda that tokenizes each line and calls
 // a line-oriented parser, reporting errors via the SimulationContext.
@@ -2374,6 +2397,12 @@ void register2DSections(MeshData& mesh, SolverOptions2D& options,
                                         return parse2DTriangleNodeMapLine(tokens, mesh, &ix);
                                     }));
 
+    registry.register_custom_views(
+        "2D_SUBCATCHMENT_CELL_MAP",
+        makeSectionHandler<std::string_view>([&mesh](const std::vector<std::string>& tokens) {
+            return parse2DSubcatchCellMapLine(tokens, mesh);
+        }));
+
     // V-E3 — [2D_BOUNDARY_CONDITIONS] accumulates pending rows; drained
     // during SurfaceRouter2D::initialize() after BoundaryData::resize.
     registry.register_custom_views("2D_BOUNDARY_CONDITIONS",
@@ -2432,11 +2461,19 @@ void register2DSections(MeshData& mesh, SolverOptions2D& options,
 }
 
 const std::vector<std::string>& meshSectionTags() {
-    static const std::vector<std::string> tags{
-        "2D_VERTICES",          "2D_TRIANGLES",           "2D_QUADS",
-        "2D_INITIAL_VELOCITY",  "2D_INITIAL_HGL",         "2D_VERTEX_NODE_MAP",
-        "2D_TRIANGLE_NODE_MAP", "2D_BOUNDARY_CONDITIONS", "2D_EDGE_CONVEYANCE",
-        "2D_INITIAL_QUALITY",   "2D_INITIAL_BED_QUALITY", "2D_BOUNDARY_QUALITY"};
+    static const std::vector<std::string> tags{"2D_VERTICES",
+                                               "2D_TRIANGLES",
+                                               "2D_QUADS",
+                                               "2D_INITIAL_VELOCITY",
+                                               "2D_INITIAL_HGL",
+                                               "2D_VERTEX_NODE_MAP",
+                                               "2D_TRIANGLE_NODE_MAP",
+                                               "2D_BOUNDARY_CONDITIONS",
+                                               "2D_EDGE_CONVEYANCE",
+                                               "2D_INITIAL_QUALITY",
+                                               "2D_INITIAL_BED_QUALITY",
+                                               "2D_BOUNDARY_QUALITY",
+                                               "2D_SUBCATCHMENT_CELL_MAP"};
     return tags;
 }
 
@@ -2665,6 +2702,11 @@ load2DMeshExternalFile(MeshData& mesh, SolverOptions2D& opts,
                                    [&mesh](const std::vector<std::string>& tokens, TagIndex& ix) {
                                        return parse2DTriangleNodeMapLine(tokens, mesh, &ix);
                                    }));
+    mini.register_custom_views(
+        "2D_SUBCATCHMENT_CELL_MAP",
+        makeSectionHandler<std::string_view>([&mesh](const std::vector<std::string>& tokens) {
+            return parse2DSubcatchCellMapLine(tokens, mesh);
+        }));
 
     // V-E3 — external .2dm may carry its own [2D_BOUNDARY_CONDITIONS].
     mini.register_custom_views("2D_BOUNDARY_CONDITIONS",

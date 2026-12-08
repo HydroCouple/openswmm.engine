@@ -793,6 +793,11 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
                                                                surface_router_.gwTransport());
         for (auto& e : gw_errs)
             ctx_.errors.push_back(std::move(e));
+        // [2D_SUBCATCHMENT_CELL_MAP]: subcatchments delivering straight to cells, and the `*`
+        // outlet each of them needs. The period open skips the mesh sections, rows included.
+        if (!skip_2d_mesh)
+            for (auto& e : twoD::SubcatchCells::validate(ctx_, surface_router_.mesh()))
+                ctx_.errors.push_back(std::move(e));
         // T7.1: the rows are inert only where there is no kernel to
         // configure. With a resolved [2D_AQUIFER] they now drive the
         // transported tuple, and the warning would be false. The kernel
@@ -817,6 +822,13 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
                                 "run this simulation.",
                                 0);
     }
+#else
+    // Without the 2D module an outlet of `*` ([2D_SUBCATCHMENT_CELL_MAP]) has nowhere to go.
+    for (int s = 0; s < ctx_.n_subcatches(); ++s)
+        if (static_cast<std::size_t>(s) < ctx_.subcatches.outlet_name.size() &&
+            ctx_.subcatches.outlet_name[static_cast<std::size_t>(s)] == "*")
+            ctx_.errors.push_back("Subcatchment " + ctx_.subcatch_names.name_of(s) +
+                                  " has outlet *, which needs the 2D module.");
 #endif
 
     // Project-level sanity checks + step-clamp warnings (legacy project_validate:
@@ -4951,9 +4963,11 @@ void SWMMEngine::accumulateRunoffMassBalance(double dt_runoff) noexcept {
         // total, the report row and the mass-balance API, and by nothing that
         // routes water. The routed hydrology and every .out column are
         // unaffected.
+        // A subcatchment delivering straight to 2D cells ([2D_SUBCATCHMENT_CELL_MAP]) has left
+        // the runoff system too: the 2D ledger books the same water as 1D -> 2D inflow.
         const bool sheds_to_node = ctx_.subcatches.outlet_node[ui] >= 0;
         const bool sheds_to_self = ctx_.subcatches.outlet_subcatch[ui] == i;
-        if (sheds_to_node || sheds_to_self) {
+        if (sheds_to_node || sheds_to_self || shedsToSurface(i)) {
             ctx_.mass_balance.runoff_runoff += ctx_.subcatches.runoff[ui] * dt_runoff;
         }
 
@@ -11399,6 +11413,17 @@ void SWMMEngine::initHydraulics() noexcept {
         if (split_ && split_->spatial_sources)
             surface_router_.checkpoint_owned_initialization_ = true;
         surface_router_.initialize(ctx_);
+        // Runoff mapped to cells ([2D_SUBCATCHMENT_CELL_MAP]) has no other destination.
+        if (!surface_router_.mesh().subcatch_cells.empty()) {
+            if (!surface_router_.isActive() || ctx_.options.ignore_2d)
+                throw std::runtime_error("[2D_SUBCATCHMENT_CELL_MAP] subcatchments need an "
+                                         "active 2D surface to deliver to.");
+            for (int s = 0; s < ctx_.n_subcatches(); ++s)
+                if (surface_router_.subcatchCells().mapped(s) && ownsSpatialSource(s))
+                    throw std::runtime_error("Subcatchment " + ctx_.subcatch_names.name_of(s) +
+                                             " cannot both deliver to 2D cells and be a spatial "
+                                             "source.");
+        }
         // The 2D router has just assigned each coupled junction's ponding
         // footprint (ctx_.nodes.ponded_area, ctx_.coupled_node). Dynamic wave
         // reads those live; the FV mesh copied them at init and must re-read.
@@ -13568,6 +13593,14 @@ double SWMMEngine::sourceDeliveryRate(int node, bool previous) const {
         return (previous ? split_->source_previous_rates : split_->source_rates)[node];
 #endif
     return 0;
+}
+bool SWMMEngine::shedsToSurface(int s) const noexcept {
+#ifdef OPENSWMM_HAS_2D
+    return surface_router_.subcatchCells().mapped(s);
+#else
+    (void)s;
+    return false;
+#endif
 }
 bool SWMMEngine::ownsSpatialSource(int source) const noexcept {
     const auto* owners = ordinarySourceOwners();

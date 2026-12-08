@@ -1421,6 +1421,9 @@ private:
      * @return True when the ownership map exists and its selected entry is nonnegative.
      */
     bool ownsSpatialSource(int source) const noexcept;
+    /// True when subcatchment `s` delivers its runoff straight to 2D cells
+    /// ([2D_SUBCATCHMENT_CELL_MAP]) rather than to an outlet node.
+    bool shedsToSurface(int s) const noexcept;
 #ifdef OPENSWMM_HAS_2D
     friend class twoD::EngineSourceResultHistory;
     friend class twoD::EngineSourceResultStream;

@@ -229,6 +229,23 @@ std::string parse2DTriangleNodeMapLine(const std::vector<std::string>& tokens, M
                                        TagIndex* tag_index = nullptr);
 
 /**
+ * @brief Parse a single line from the [2D_SUBCATCHMENT_CELL_MAP] section.
+ *
+ * Format: SUBCATCH [CELL_INDEX_OR_TAG [FRACTION]]. A row with the subcatchment alone is the
+ * AUTO form: the subcatchment's runoff goes to the cells around the mesh hole that holds its
+ * polygon.
+ *
+ * @param tokens Whitespace-split tokens from the line.
+ * @param mesh   Mesh data receiving the row.
+ * @return Empty string on success, or error description.
+ *
+ * @details Rows append. Names and cells are kept as authored and resolved when the model opens
+ * (the mesh may still be loading), so the row may precede the cells or sit in a
+ * [2D_MESH_FILE]. A fraction must be a finite number in (0, 1].
+ */
+std::string parse2DSubcatchCellMapLine(const std::vector<std::string>& tokens, MeshData& mesh);
+
+/**
  * @brief V-E3 — parse a single line from the [2D_BOUNDARY_CONDITIONS] section into a
  * SurfaceRouter2D::PendingBoundaryRow appended to
  * @p pending_rows.

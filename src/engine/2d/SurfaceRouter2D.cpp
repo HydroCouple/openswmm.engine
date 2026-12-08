@@ -1273,6 +1273,15 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     // Outfall batch ledger and per-routing-step donor reservations.
     window_outfall_accum_.assign(coupling_points_.size(), 0.0);
     outfall_exchange_.initialize(mesh_, coupling_points_, ctx);
+
+    // Subcatchments that deliver straight to cells ([2D_SUBCATCHMENT_CELL_MAP]). The rows are
+    // resolved again here, so edits made since the model opened are seen, then built against
+    // the mesh's holes in SI coordinates (polygons scale by the mesh's factor).
+    if (!mesh_.subcatch_cells.empty())
+        if (const auto errors = SubcatchCells::validate(ctx, mesh_); !errors.empty())
+            throw std::runtime_error(errors.front());
+    if (auto error = subcatch_cells_.build(ctx, mesh_, options_.mesh_to_si_factor); !error.empty())
+        throw std::runtime_error(error);
     outfall_state_changed_ = false;
     pinned_edits_uploaded_ = false;
 
@@ -2862,6 +2871,8 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
 
     if (!state_.coupling_native.empty())
         state_.coupling_flux = state_.coupling_native;
+    else if (subcatch_cells_.active())
+        subcatch_cells_.clearRates(state_.coupling_flux); // last batch's roof rates; base is 0
 
     // Outfalls were transferred conservatively after EACH 1D routing step.
     // Do not inject their volume again as a held source here. A changed
@@ -2995,6 +3006,12 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
                 state_.coupling_flux[i] += state_.coupling_force_val[i];
         }
     }
+    // Roof subcatchments mapped to cells: the runoff gathered over the batch's routing steps
+    // becomes a rate held over the batch, on top of the native or forced base, which every
+    // backend integrates. The ledger books what was handed over as 1D -> 2D inflow.
+    if (subcatch_cells_.active())
+        ctx.mass_balance_2d.coupling_1d_to_2d_in +=
+            subcatch_cells_.inject(state_.coupling_flux, mesh_, dt);
 
     if (rain_report_due) {
         // The spatial mapping is linear: rate×seconds maps to depth (m).
@@ -3928,6 +3945,9 @@ void SurfaceRouter2D::advancePostRouting(SimulationContext& ctx, double routing_
                                 common_stage_ ? &coupling_cum_applied_ : nullptr) ||
         outfall_state_changed_;
     outfall_state_changed_ = applyLidReleases(ctx) || outfall_state_changed_;
+    // Roof subcatchments mapped to cells: this routing step's runoff, held until the batch.
+    if (subcatch_cells_.active())
+        subcatch_cells_.accumulate(ctx, routing_dt, options_.vol_1d_to_2d, options_.num_threads);
     // Plan S4: the device takes the outfall edits now, not at the next window's start. Between the
     // edit and its upload the host arrays are the truth at the pinned cells, and a whole-array pull
     // in that gap (the report snapshot, the 30 s refresh) would write the device's pre-edit values

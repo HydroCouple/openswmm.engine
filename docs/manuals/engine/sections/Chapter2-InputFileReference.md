@@ -605,7 +605,7 @@ Name Rgage OutID Area %Imperv Width Slope Clength (Spack)
 Parameters:
 Name    name assigned to the subcatchment.
 Rgage    name of a rain gage in the [RAINGAGES] section assigned to the subcatchment.
-OutID    name of the node or subcatchment that receives runoff from the subcatchment.
+OutID    name of the node or subcatchment that receives runoff from the subcatchment, or `*` when its runoff goes straight to 2D mesh cells through [2D_SUBCATCHMENT_CELL_MAP].
 Area    area of the subcatchment (acres or hectares).
 %Imperv    percentage of the subcatchment’s area that is impervious.
 Width    characteristic width of the subcatchment (ft or meters).
@@ -2759,7 +2759,7 @@ Parameters:
 Path    absolute path, or a path relative to the directory of the input file. Surrounding double quotes are stripped; an unquoted path containing spaces is rejoined from its tokens.
 
 Remarks:
-Only the first FILE line of the section is read. The conventional extension is `.2dm`, but the file is plain input-file text: any of [2D_OPTIONS], [2D_VERTICES], [2D_TRIANGLES], [2D_QUADS], [2D_INITIAL_VELOCITY], [2D_INITIAL_HGL], [2D_VERTEX_NODE_MAP], [2D_TRIANGLE_NODE_MAP], [2D_BOUNDARY_CONDITIONS], [2D_EDGE_CONVEYANCE], [2D_INITIAL_QUALITY], [2D_INITIAL_BED_QUALITY], [2D_BOUNDARY_QUALITY], [2D_INFILTRATION_OPTIONS], [2D_INFILTRATION_DEFAULTS] and [2D_INFILTRATION], with the same grammar as here. It may not contain [2D_MESH_FILE] itself, and it does not carry the aquifer, coverage, loading, curb-length or [GW_*] sections, which stay in the main file.
+Only the first FILE line of the section is read. The conventional extension is `.2dm`, but the file is plain input-file text: any of [2D_OPTIONS], [2D_VERTICES], [2D_TRIANGLES], [2D_QUADS], [2D_INITIAL_VELOCITY], [2D_INITIAL_HGL], [2D_VERTEX_NODE_MAP], [2D_TRIANGLE_NODE_MAP], [2D_SUBCATCHMENT_CELL_MAP], [2D_BOUNDARY_CONDITIONS], [2D_EDGE_CONVEYANCE], [2D_INITIAL_QUALITY], [2D_INITIAL_BED_QUALITY], [2D_BOUNDARY_QUALITY], [2D_INFILTRATION_OPTIONS], [2D_INFILTRATION_DEFAULTS] and [2D_INFILTRATION], with the same grammar as here. It may not contain [2D_MESH_FILE] itself, and it does not carry the aquifer, coverage, loading, curb-length or [GW_*] sections, which stay in the main file.
 
 The external file is parsed after the main file. Per section, the external file wins: a section present in both replaces the inline rows rather than adding to them, and its [2D_OPTIONS] values override inline ones. Its own `;; UNITS:` header is honoured (see [2D_VERTICES]). A missing or unreadable file is fatal when the model is opened for a run.
 
@@ -2824,6 +2824,37 @@ The exchange law, the rim gate and the outfall behaviour are those of [2D_VERTEX
 This section has no counterpart in SWMM 5.
 
 <!-- source: src/engine/2d/input/SectionHandlers2D.cpp:769-820 (registration 1267-1270) -->
+
+### Section: [2D_SUBCATCHMENT_CELL_MAP] {#engine_manual_sect_2D_SUBCATCHMENT_CELL_MAP}
+
+Purpose:
+Delivers a subcatchment's runoff straight to 2D mesh cells, with no outlet node. It is built for roofs: each building is a hole cut out of the mesh, and its roof is a subcatchment whose runoff spills onto the cells around the hole, with no outfall, junction or conduit per roof.
+
+Format:
+```
+Subcat
+Subcat  Cell  (Fraction)
+```
+
+Parameters:
+Subcat    name of a subcatchment whose [SUBCATCHMENTS] OutID is `*`.
+Cell    0-based unified cell index, or the cell's Tag from [2D_TRIANGLES] or [2D_QUADS].
+Fraction    share of the subcatchment's runoff that goes to the cell, greater than 0 and at most 1 (default 1).
+
+Remarks:
+A row with the subcatchment alone (AUTO) finds the mesh hole that contains the subcatchment's [POLYGONS] outline and spreads the runoff over the cells along the hole's edges, each in proportion to the length of its edge on the hole. The point tested is the area centroid of the outline's first ring or, when the centroid falls outside it (an L- or U-shaped roof), a point inside the ring on the horizontal line through the centroid. Several subcatchments drawn inside one hole each spread over the whole hole. A hole is a closed loop of mesh boundary edges around missing cells; the mesh's outer boundary is not a hole, so a roof that notches the outer boundary, or one whose outline covers meshed cells, needs cell rows. Outlines are scaled to the mesh's units as the mesh coordinates are.
+
+Rows with a cell append, so one subcatchment may feed several cells. When it has more than one cell row each needs a Fraction, and its fractions must sum to 1 (within 1e-6). A subcatchment may not mix its AUTO row with cell rows, or repeat its AUTO row. The cell token is tried as an index first and falls back to a tag. An unknown subcatchment, cell index or tag is an error when the model opens.
+
+Every subcatchment with OutID `*` must have rows here, and every subcatchment with rows here must have OutID `*`. Such a subcatchment may not have LID units or groundwater without its own receiving node ([GROUNDWATER] Node), and may not be a spatial source of a split run. A model using this section may not have pollutants, reaction species with surface washoff, WATER_AGE or HEAT_TRANSPORT (washoff, age and temperature onto cells are not supported yet) and needs an active 2D surface.
+
+The runoff is weighted within each routing step exactly as node inflow is, gathered over the routing steps of one 2D batch ([2D_OPTIONS] COUPLING_SYNC) and held on the receiving cells as a constant source over that batch. The runoff continuity table books it as runoff, as for a node outlet; the 2D mass balance books it as 1D to 2D inflow. Live and router checkpoints refuse models that use this section.
+
+Cell indices change when the mesh is regenerated; AUTO rows do not depend on them. Renaming a subcatchment renames its rows, and deleting it removes them.
+
+This section has no counterpart in SWMM 5.
+
+<!-- source: src/engine/2d/input/SectionHandlers2D.cpp:1596-1613 (registration 2401-2403); src/engine/2d/coupling/SubcatchCells.cpp -->
 
 ### Section: [2D_NODE_COUPLING] {#engine_manual_sect_2D_NODE_COUPLING}
 

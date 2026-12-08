@@ -740,6 +740,8 @@ std::string SurfaceRouter2D::liveCheckpointBoundary(const SimulationContext& ctx
         &ctx != source_context_ || joint_hydraulic_->checkpoint_context_ != &ctx ||
         !joint_hydraulic_->checkpoint_owned_session_)
         return "Live checkpoint requires its paired engine hydraulic owner.";
+    if (subcatch_cells_.active())
+        return "Live checkpoint does not carry [2D_SUBCATCHMENT_CELL_MAP] roof delivery.";
     if (sealedLidCheckpointing(ctx))
         return "Live checkpoint does not carry sealed-lid state (2D-coupled nodes with "
                "SurDepth > 0).";
@@ -1334,6 +1336,8 @@ void SurfaceRouter2D::attachStandaloneRk2Checkpoint(SimulationContext& ctx) {
  * inconsistent layout.
  */
 std::string SurfaceRouter2D::sourceBoundary(const SimulationContext& ctx) const {
+    if (subcatch_cells_.active())
+        return "Router checkpoint does not carry [2D_SUBCATCHMENT_CELL_MAP] roof delivery.";
     if (live_passive_exchange_ || paired_water_checkpoint_)
         return liveCheckpointBoundary(ctx);
     if (standaloneRk2Checkpointing())

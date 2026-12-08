@@ -45,6 +45,7 @@
 #include "data/PendingRows2D.hpp"
 #include "coupling/NodeCoupling.hpp"
 #include "coupling/OutfallExchange.hpp"
+#include "coupling/SubcatchCells.hpp"
 #include "gw/GwTransportData.hpp"
 #include "quality/SurfaceQuality2D.hpp"    // S7
 #include "subsurface/SubsurfaceSolver.hpp" // G1: the two-zone GW kernel
@@ -823,6 +824,8 @@ public:
      * query.
      */
     const OutfallExchange& outfallExchange() const noexcept { return outfall_exchange_; }
+    /// Subcatchments whose runoff goes straight to cells ([2D_SUBCATCHMENT_CELL_MAP]).
+    const SubcatchCells& subcatchCells() const noexcept { return subcatch_cells_; }
     /**
      * @brief Validate copied runtime water proposals through the attached common-source owner.
      * - Argument time (in): Proposed finite elapsed boundary s, matching the prepared source
@@ -1809,6 +1812,8 @@ private:
 
     std::vector<CouplingPoint> coupling_points_;
     OutfallExchange outfall_exchange_;
+    /// Roof subcatchments delivering straight to the cells around their mesh hole.
+    SubcatchCells subcatch_cells_;
     bool outfall_state_changed_ = false;
     /// Plan S4: the device already holds the pending outfall edits (uploaded when they were made),
     /// so the window start need not upload them again. Not a checkpoint field: a restored flag
