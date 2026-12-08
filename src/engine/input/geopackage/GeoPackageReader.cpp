@@ -2908,7 +2908,7 @@ static void read_node_coupling_2d(sqlite3* db, SimulationContext& ctx, const std
     nodecoupling2d::readSection(ctx, lines);
     for (auto i = deferred_before; i < ctx.deferred_section_rows.size(); ++i)
         ctx.errors.push_back("node_2d_coupling names an unknown node: " +
-                             ctx.deferred_section_rows[i].second);
+                             ctx.deferred_section_rows[i].line);
     ctx.deferred_section_rows.resize(deferred_before);
 }
 

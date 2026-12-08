@@ -500,28 +500,45 @@ void InputReader::replay_deferred_rows(SimulationContext& ctx) {
     // detected below — no per-handler "am I replaying?" flag is needed.
     std::vector<std::string> tags;
     for (const auto& row : pending) {
-        if (std::find(tags.begin(), tags.end(), row.first) == tags.end())
-            tags.push_back(row.first);
+        if (std::find(tags.begin(), tags.end(), row.section) == tags.end())
+            tags.push_back(row.section);
     }
 
     for (const auto& tag : tags) {
         std::vector<std::string> lines;
+        std::vector<int> line_numbers;
         for (const auto& row : pending) {
-            if (row.first == tag)
-                lines.push_back(row.second);
+            if (row.section == tag) {
+                lines.push_back(row.line);
+                line_numbers.push_back(row.file_line);
+            }
         }
+        // Rows deferred with their file lines (SimulationContext::defer_row) report their
+        // errors at those lines, as the first pass would have.
+        const bool lined =
+            std::all_of(line_numbers.begin(), line_numbers.end(), [](int n) { return n > 0; });
+        if (lined)
+            ctx.input_cursor = {tag, &line_numbers, static_cast<std::size_t>(-1)};
         dispatch_section(tag, lines, ctx);
+        if (lined) {
+            ctx.stamp_input_errors();
+            ctx.input_cursor = {};
+        }
     }
 
     // Anything re-stashed on the replay names an object that does not exist.
     // Legacy SWMM treats that as fatal (ERROR 209), so it must not be silent.
-    // It is the row's error, at the row, as legacy reports it (benchmarks #10).
+    // It is the row's error, at the row, as legacy reports it (benchmarks #10),
+    // naming the token the handler could not find.
     for (const auto& row : ctx.deferred_section_rows) {
-        auto tok = Tokenizer::tokenize(row.second);
+        auto tok = Tokenizer::tokenize(row.line);
+        const auto t = static_cast<std::size_t>(row.token);
         if (tok.empty())
-            ctx.errors.push_back(format_error(ERR_NAME, row.second));
+            ctx.errors.push_back(format_error(ERR_NAME, row.line));
+        else if (t < tok.size())
+            ctx.push_row_error(format_error(ERR_NAME, tok[t]), row.section, tok[t], row.token);
         else
-            ctx.push_row_error(format_error(ERR_NAME, tok[0]), row.first, tok[0]);
+            ctx.push_row_error(format_error(ERR_NAME, tok[0]), row.section, tok[0]);
     }
     ctx.deferred_section_rows.clear();
 }

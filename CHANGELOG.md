@@ -23,6 +23,25 @@ retroactive.
 
 ## [Unreleased]
 
+- **A climate, snow pack, aquifer, groundwater or LID value SWMM 5 refuses is an error in OpenSWMM 6.0 too.**
+  OpenSWMM 6.0 read a word in a number field of `[EVAPORATION]`, `[TEMPERATURE]`, `[SNOWPACKS]`, `[AQUIFERS]`,
+  `[GROUNDWATER]`, `[LID_CONTROLS]` or `[LID_USAGE]` as 0, skipped short rows, and ran values SWMM 5 refuses. Like
+  SWMM 5, it now reports ERROR 203 for a short row (a bare `FILE` evaporation row included), ERROR 211 for a word, a
+  negative LID value, an ADC fraction outside 0 to 1, a vegetation volume fraction of 1 or more, a pavement
+  regeneration degree above 1 or a percent outside 0 to 100, and ERROR 209 for an evaporation or temperature series,
+  recovery or aquifer pattern, drain curve or snow removal subcatchment never defined. When the deck is opened it makes
+  SWMM 5's checks of these objects, in SWMM 5's order: snow melt parameters (ERROR 181), an LID without a type or the
+  layer its type needs, or whose pavement, soil, storage, drain heads or swale SWMM 5 refuses (ERROR 183, 184, 185),
+  an aquifer SWMM 5 refuses or whose evaporation pattern is not MONTHLY (ERROR 109), a ground surface below the water
+  table (ERROR 110) and snow pack parameters (ERROR 182). A `[LID_USAGE]` row above its subcatchment, LID or drain
+  outlet is read, as `[GROUNDWATER]` and `[GWF]` rows were, and a replayed row's errors are reported at its row. A
+  `[LID_CONTROLS]` DRAINMAT layer is read only for a green roof, as SWMM 5 does. SWMM 5 prints ERROR 185 with a
+  garbled message; OpenSWMM 6.0 prints the LID's name and the reason. Three benchmarks corpus decks are now refused
+  with SWMM 5's first error: 13mile-run-swmm5-calib9 and myakka-2 (ERROR 110) and 4138-nodes (ERROR 184), all three
+  outside the parity suite for rain files never in the repository. A model the editor saved with an LID that has no
+  layers, or with a new aquifer whose parameters are still all zero, still opens in the editor but no longer runs.
+  `NumberFields.HydrologyMatchesLegacy`, `NumberFields.HydrologyRowErrorsMatchLegacy`,
+  `NumberFields.LidUsageAboveItsNamesIsRead`. (openswmm.engine.benchmarks#10)
 - **A node, link or transect value SWMM 5 refuses is an error in OpenSWMM 6.0 too.** OpenSWMM 6.0 ran a storage unit
   whose shape or exfiltration parameters are out of range, a negative pump depth, orifice coefficient or close time,
   weir coefficient, end contractions, end coefficient or road width, or loss coefficient, a cross section

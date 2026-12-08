@@ -46,6 +46,7 @@
 #include "input/InputParseUtils.hpp"
 
 #include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/engine/openswmm_infrastructure.h>
 #include <openswmm/engine/openswmm_tables.h>
 #include <openswmm/legacy/engine/openswmm_solver.h>
 
@@ -56,7 +57,8 @@ using Lines = std::vector<std::string>;
 
 const char* const kDecks[] = {"keyword_prefix/network.inp",   "keyword_prefix/nodes.inp",
                               "keyword_prefix/hydrology.inp", "keyword_prefix/inflows.inp",
-                              "keyword_prefix/inlets.inp",    "number_fields/extras.inp"};
+                              "keyword_prefix/inlets.inp",    "number_fields/extras.inp",
+                              "number_fields/hydrology.inp"};
 
 const std::set<std::string> kNotSwept = {"TITLE", "CONTROLS"};
 
@@ -78,7 +80,7 @@ const std::map<std::string, Lines> kSections = {
     {"Options", {"OPTIONS"}}};
 
 /** Handler files whose phase of benchmarks #10 has not come yet. */
-const std::set<std::string> kPending = {"Hydrology", "Inflows", "Infra", "Quality"};
+const std::set<std::string> kPending = {"Inflows", "Infra", "Quality"};
 
 /** The input handler file that reads @p section, or "" when kSections does not list it. */
 std::string handlerOf(const std::string& section) {
@@ -113,6 +115,11 @@ std::string firstError(const std::string& rpt) {
     if (at == std::string::npos)
         return "";
     std::string line = rpt.substr(at, rpt.find('\n', at) - at);
+    // Legacy formats ERROR 185 into the buffer validateLidProc built the LID's name in, so its
+    // report shows the message's template where the name belongs (report_writeErrorMsg): only
+    // the code is compared.
+    if (line.rfind("ERROR 185:", 0) == 0)
+        return "ERROR 185";
     if (const auto of = line.find(" of ["); of != std::string::npos)
         line.erase(of);
     if (const auto in = line.find(" in ["); in != std::string::npos)
@@ -259,7 +266,7 @@ TEST(NumberFields, CatchmentMatchesLegacy) {
     expectLegacyErrors("Catchment", {"abc", "-1", "0"});
 }
 TEST(NumberFields, HydrologyMatchesLegacy) {
-    expectLegacyErrors("Hydrology");
+    expectLegacyErrors("Hydrology", {"abc", "-1", "0"});
 }
 TEST(NumberFields, InflowsMatchLegacy) {
     expectLegacyErrors("Inflows");
@@ -417,9 +424,10 @@ void writeCurvesDeck(const std::string& inp, const std::string& rows) {
     std::ofstream(inp) << slurp("number_fields/extras.inp") << "\n[CURVES]\n" << rows;
 }
 
-/** extras.inp with its row @p row (exactly as written there) replaced by @p with, to @p inp. */
-void writeExtrasDeck(const std::string& inp, const std::string& row, const std::string& with) {
-    std::string text = slurp("number_fields/extras.inp");
+/** @p base with its row @p row (exactly as written there) replaced by @p with, to @p inp. */
+void writeExtrasDeck(const std::string& inp, const std::string& row, const std::string& with,
+                     const std::string& base = "number_fields/extras.inp") {
+    std::string text = slurp(base);
     const auto at = text.find(row + "\n");
     if (at != std::string::npos)
         text.replace(at, row.size(), with);
@@ -431,7 +439,9 @@ Lines allErrors(const std::string& rpt) {
     Lines out;
     const std::string text = slurp(rpt);
     for (auto at = text.find("ERROR "); at != std::string::npos; at = text.find("ERROR ", at + 1))
-        out.push_back(firstError(text.substr(at)));
+        // Not the template legacy's ERROR 185 shows after its message (see firstError).
+        if (text.substr(at, text.find('\n', at) - at).find("%s") == std::string::npos)
+            out.push_back(firstError(text.substr(at)));
     return out;
 }
 
@@ -742,5 +752,127 @@ TEST(NumberFields, SubareasAboveSubcatchmentsAreRead) {
     double n = 0.0;
     EXPECT_EQ(swmm_subcatch_get_n_imperv(e, swmm_subcatch_index(e, "S3"), &n), 0);
     EXPECT_DOUBLE_EQ(n, 0.02);
+    swmm_engine_destroy(e);
+}
+
+// Legacy's hydrology readers (climate.c, snow.c, gwater.c, lid.c) refuse a row with too few items
+// (ERROR 203), a keyword they do not know (205), a name never defined (209) and a value that is
+// not a number or is out of the reader's range (211); then project_validate refuses climate,
+// LID, aquifer, groundwater and snow pack values that do not make one (ERROR 181, 183, 184, 185,
+// 109, 110 and 182). v6 ran most of these rows, read their words as 0, or made its checks only
+// when the run started. A bare FILE row of [EVAPORATION] is ERROR 203 too (climate.c:684). A
+// drainage mat is read only for a green roof, so one read before the LID becomes a green roof
+// leaves the roof without one (ERROR 184). Every error of the report is compared.
+TEST(NumberFields, HydrologyRowErrorsMatchLegacy) {
+    const char* const kRemoval = "SP1   REMOVAL      1.0     0.1     0.0    0.0    0.0    0.5   S2";
+    const char* const kAquifer =
+        "A1   0.5   0.15   0.30   0.1   12   15.0   0.35   14.0   0.002   0.0   3.5   0.40   PM";
+    const char* const kGroundwater =
+        "S1   A1   J1   10   0.001   1.5   0   0   0   0   5   0   3.5   0.4";
+    const char* const kDrain = "LB   DRAIN      1     0.5    6     6     2     1     DC";
+    const char* const kDrainMat = "LB   DRAINMAT   1     0.5    0.1";
+    const char* const kSwale = "S2   LV   1   100    10   0   20   0";
+    const char* const kLidUnit = "S1   LB   1   1000   10   0   50   0   \"*\"   J1   20";
+    const std::string kTen = "0.1  0.2  0.3  0.4  0.5  0.6  0.7  0.8  0.9";
+    const auto temperature = [](const std::string& rows) {
+        return "[TEMPERATURE]\n" + rows + "\n\n[RAINGAGES]";
+    };
+    const std::pair<std::string, std::string> cases[] = {
+        {"CONSTANT      0.1", "FILE"},
+        {"CONSTANT      0.1", "CONSTANT"},
+        {"CONSTANT      0.1", "MONTHLY  0.1  0.1"},
+        {"CONSTANT      0.1", "FILE  1  1  1  1  1  1  1  1  1  1  1  abc"},
+        {"TIMESERIES    TE", "TIMESERIES    NOSERIES"},
+        {"TIMESERIES    TE", "RECOVERY"},
+        {"[RAINGAGES]", temperature("TIMESERIES")},
+        {"[RAINGAGES]", temperature("TIMESERIES   NOSERIES")},
+        {"[RAINGAGES]", temperature("FILE")},
+        {"[RAINGAGES]", temperature("SNOWMELT   34   0.5")},
+        {"[RAINGAGES]", temperature("SNOWMELT   34   0.5   0.6   0   90   0")},
+        {"[RAINGAGES]", temperature("SNOWMELT   34   1.5   0.6   0   50   0")},
+        {"[RAINGAGES]", temperature("ADC   IMPERVIOUS   0.1")},
+        {"[RAINGAGES]", temperature("ADC   IMPERVIOUS   " + kTen + "  1.5")},
+        {"[RAINGAGES]", temperature("ADC   NEITHER   " + kTen + "  1.0")},
+        {kRemoval, "SP1   PLOWABLE   0.001"},
+        {kRemoval, "SP1   PLOWABLE   0.001   0.001   32.0   0.10   0.00   0.00"},
+        {kRemoval, "SP1   PLOWABLE   0.001   0.001   32.0   1.5   0.00   0.00   0.0"},
+        {kRemoval, "SP1   PLOWABLE   0.001   0.001   32.0   0.1   0.00   0.00   1.5"},
+        {kRemoval, "SP1   REMOVAL   1.0   0.1   0.0   0.0   0.0   0.5   NOWHERE"},
+        {kAquifer, "A1   0.5   0.15"},
+        {kAquifer,
+         "A1   0.5   0.15   0.30   0.1   12   15.0   0.35   14.0   0.002   0.0   3.5   0.40"
+         "   PD"},
+        {kAquifer,
+         "A1   0.5   0.15   0.30   0.1   12   15.0   0.35   14.0   0.002   0.0   3.5   0.40"
+         "   NOPAT"},
+        {kAquifer,
+         "A1   0.5   0.15   0.30   0.1   12   15.0   0.35   14.0   0.002   0.0   3.5   0.60"
+         "   PM"},
+        {kGroundwater, "S1   A1"},
+        {kGroundwater, "S1   A1   J1   10"},
+        {kGroundwater, "S1   NOAQ   J1   abc   0.001   1.5   0   0   0   0"},
+        {kGroundwater, "S1   A1   NOWHERE   10   0.001   1.5   0   0   0   0   5   abc"},
+        {kGroundwater, "S1   A1   J1   10   0.001   1.5   0   0   0   0   5   abc"},
+        {kGroundwater, "S1   A1   J1   10   0.001   1.5   0   0   0   0   5   0   12"},
+        {"LP   PP", "LP"},
+        {"LP   PP", "LP   IT"},
+        {"LB   SURFACE    6     0.0    0.1   1.0   5", "LB   SURFACE    6     0.0"},
+        {"LB   SURFACE    6     0.0    0.1   1.0   5",
+         "LB   SURFACE    6     1.0    0.1   1.0   5"},
+        {"LB   SOIL       12    0.5    0.2   0.1   0.5   10   3.5",
+         "LB   SOIL       12    1.5    0.2   0.1   0.5   10   3.5"},
+        {kDrain, "LB   DRAIN      1"},
+        {kDrain, "LB   DRAIN      1     0.5    6     6     2     1     NOCURVE"},
+        {kDrain, "LB   DRAIN      1     0.5    6     6     1     1     DC"},
+        {"LP   PAVEMENT   6     0.15   0     100   0     2     0.5",
+         "LP   PAVEMENT   6     0.15   0     100   0     2     1.5"},
+        {kDrainMat, "LB   DRAINMAT   1     0.5    abc"},
+        {kDrainMat, "LB   DRAINMAT   1     0.5    0.1\nLB   GR"},
+        {kDrainMat, "LB   REMOVALS   TSS"},
+        {kDrainMat, "LB   REMOVALS   TSS   150"},
+        {kDrainMat, "LB   REMOVALS   TSS   50   TSS"},
+        {"LV   VS", "LV   VS\nLX   SURFACE    6     0.25   0.1   1     5"},
+        {kSwale, "S2   LV   1   100"},
+        {kSwale, "S2   NOLID   1   abc   10   0   20   0"},
+        {kSwale, "S9   LV   1   100    10   0   20   0"},
+        {kSwale, "S2   LV   1   100    10   150   20   0"},
+        {kSwale, "S2   LV   1   100    0   0   20   0"},
+        {kLidUnit, "S1   LB   1   1000   10   0   50   0   *   NOWHERE   20"},
+        {kLidUnit, "S1   LB   1   1000   10   0   50   0   *   J1   150"}};
+    const std::string inp = "number_fields/_hydrology_case.inp";
+    for (const auto& [row, with] : cases) {
+        writeExtrasDeck(inp, row, with, "number_fields/hydrology.inp");
+        ASSERT_NE(slurp(inp).find(with), std::string::npos) << "run from tests/unit/engine/data";
+        legacyFirst(inp, "number_fields/_hydrology_case.legacy");
+        ASSERT_TRUE(fs::exists("number_fields/_hydrology_case.legacy.rpt")) << with;
+        v6First(inp, "number_fields/_hydrology_case.v6");
+        EXPECT_EQ(allErrors("number_fields/_hydrology_case.v6.rpt"),
+                  allErrors("number_fields/_hydrology_case.legacy.rpt"))
+            << with;
+    }
+}
+
+// Legacy registers every subcatchment and LID before it reads a row, so a [LID_USAGE] section
+// above them reads as any other. v6 read sections in file order and dropped such a row silently;
+// it is now read once every section is in.
+TEST(NumberFields, LidUsageAboveItsNamesIsRead) {
+    const std::string inp = "number_fields/_hydrology_case.inp";
+    writeExtrasDeck(inp, "[EVAPORATION]",
+                    "[LID_USAGE]\nS2   LP   1   100   10   0   10   0\n\n"
+                    "[EVAPORATION]",
+                    "number_fields/hydrology.inp");
+    ASSERT_NE(slurp(inp).find("S2   LP"), std::string::npos) << "run from tests/unit/engine/data";
+    legacyFirst(inp, "number_fields/_hydrology_case.legacy");
+    ASSERT_TRUE(fs::exists("number_fields/_hydrology_case.legacy.rpt"));
+    EXPECT_EQ(allErrors("number_fields/_hydrology_case.legacy.rpt"), Lines{});
+
+    const std::string base = "number_fields/_hydrology_case.v6";
+    fs::remove(base + ".rpt");
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(
+        swmm_engine_open(e, inp.c_str(), (base + ".rpt").c_str(), (base + ".out").c_str(), nullptr),
+        0)
+        << slurp(base + ".rpt");
+    EXPECT_EQ(swmm_lid_usage_count(e), 3);
     swmm_engine_destroy(e);
 }

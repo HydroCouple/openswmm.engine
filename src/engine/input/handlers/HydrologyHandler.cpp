@@ -251,30 +251,45 @@ void handle_evaporation(SimulationContext& ctx, const std::vector<std::string>& 
         }
         const std::string_view key = kEvapWords[k];
 
-        if (key == "CONSTANT" && tok.size() >= 2) {
+        // Legacy refuses a row with no value but TEMPERATURE, even a bare FILE (climate.c:684);
+        // twelve monthly values or pan coefficients are ERROR 203 when fewer, ERROR 211 when one
+        // is not a number. A series or pattern name never defined is ERROR 209, found when every
+        // section is read (PostParseResolver).
+        if (key != "TEMPERATURE" && tok.size() < 2) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
+        if ((key == "MONTHLY" || key == "FILE") && tok.size() < 13) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
+        if ((key == "CONSTANT" && !numbers_ok(ctx.errors, tok, {1})) ||
+            ((key == "MONTHLY" || key == "FILE") &&
+             !numbers_ok(ctx.errors, tok, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12})))
+            continue;
+
+        if (key == "CONSTANT") {
             ctx.options.evap_type = 0;
             double val = to_double(tok[1]);
             for (int i = 0; i < 12; ++i)
                 ctx.options.evap_values[i] = val;
-        } else if (key == "MONTHLY" && tok.size() >= 13) {
+        } else if (key == "MONTHLY") {
             ctx.options.evap_type = 1;
             for (int i = 0; i < 12; ++i)
                 ctx.options.evap_values[i] = to_double(tok[1 + i]);
-        } else if (key == "TIMESERIES" && tok.size() >= 2) {
+        } else if (key == "TIMESERIES") {
             ctx.options.evap_type = 2;
             ctx.options.evap_ts_name = tok[1];
         } else if (key == "TEMPERATURE") {
             ctx.options.evap_type = 3;
         } else if (key == "FILE") {
             ctx.options.evap_type = 4;
-            // Parse optional pan coefficients: FILE pc1 pc2 ... pc12
-            if (tok.size() >= 13) {
-                for (int i = 0; i < 12; ++i)
-                    ctx.options.pan_coeff[i] = to_double(tok[static_cast<std::size_t>(1 + i)]);
-            }
-        } else if (key == "RECOVERY" && tok.size() >= 2) {
+            // Pan coefficients: FILE pc1 pc2 ... pc12
+            for (int i = 0; i < 12; ++i)
+                ctx.options.pan_coeff[i] = to_double(tok[static_cast<std::size_t>(1 + i)]);
+        } else if (key == "RECOVERY") {
             ctx.options.evap_recovery_pat = tok[1];
-        } else if (key == "DRY_ONLY" && tok.size() >= 2) {
+        } else if (key == "DRY_ONLY") {
             // Legacy compares whole words here (strcomp), so NOZ is ERROR 205.
             if (legacy_strcomp(tok[1], "NO"))
                 ctx.options.evap_dry_only = false;
@@ -334,10 +349,26 @@ void handle_temperature(SimulationContext& ctx, const std::vector<std::string>& 
             const auto error = surface::setSnowTemperature(ctx.snowpacks.config, tok);
             if (!error.empty())
                 ctx.errors.push_back("[TEMPERATURE] " + error);
-        } else if (key == "TIMESERIES" && tok.size() >= 2) {
+            continue;
+        }
+
+        // Legacy climate_readParams: each key's items (203), then its values (211). A series
+        // never defined is ERROR 209, found when every section is read (PostParseResolver).
+        const std::size_t items = key == "TIMESERIES" || key == "FILE" ? 2
+                                  : key == "SNOWMELT"                  ? 7
+                                  : key == "ADC"                       ? 12
+                                                                       : 0;
+        if (tok.size() < items) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
+        if (key == "SNOWMELT" && !numbers_ok(ctx.errors, tok, {1, 2, 3, 4, 5, 6}))
+            continue;
+
+        if (key == "TIMESERIES") {
             ctx.options.temp_source = 1;
             ctx.options.temp_ts_name = tok[1];
-        } else if (key == "FILE" && tok.size() >= 2) {
+        } else if (key == "FILE") {
             ctx.options.temp_source = 2;
             ctx.options.temp_file = tok[1];
             // Optional start date (legacy climate.c:565-570): a token whose
@@ -370,7 +401,7 @@ void handle_temperature(SimulationContext& ctx, const std::vector<std::string>& 
                 ctx.options.wind_type = 1;
             } else if (tok.size() < 14) {
                 ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
-            } else {
+            } else if (numbers_ok(ctx.errors, tok, {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})) {
                 ctx.options.wind_type = 0;
                 for (int i = 0; i < 12; ++i)
                     ctx.options.wind_speed[i] = to_double(tok[2 + i]);
@@ -408,7 +439,7 @@ void handle_temperature(SimulationContext& ctx, const std::vector<std::string>& 
                 for (int i = 0; i < 12; ++i)
                     ctx.options.humidity[i] = h;
             }
-        } else if (key == "SNOWMELT" && tok.size() >= 7) {
+        } else if (key == "SNOWMELT") {
             // Legacy [TEMPERATURE] SNOWMELT line (climate.c case 3):
             //   SNOWMELT Stemp ATIwt RNM Elev Lat DTLong
             // Stemp and Elev stay in the deck's units here (degC / m on an
@@ -431,17 +462,21 @@ void handle_temperature(SimulationContext& ctx, const std::vector<std::string>& 
                 ctx.options.snow_min_melt = to_double(tok[7]);
                 ctx.options.snow_max_melt = to_double(tok[8]);
             }
-        } else if (key == "ADC" && tok.size() >= 12) {
-            // Legacy match()es IMPERV, then PERV; ERROR 205 otherwise.
-            if (legacy_match(tok[1], "IMPERV")) {
-                for (int i = 0; i < 10; ++i)
-                    ctx.options.adc_imperv[i] = to_double(tok[2 + i]);
-            } else if (legacy_match(tok[1], "PERV")) {
-                for (int i = 0; i < 10; ++i)
-                    ctx.options.adc_perv[i] = to_double(tok[2 + i]);
-            } else {
+        } else if (key == "ADC") {
+            // Legacy match()es IMPERV, then PERV (ERROR 205 otherwise), then reads ten fractions
+            // of 0 to 1 (ERROR 211 otherwise).
+            double* adc = legacy_match(tok[1], "IMPERV") ? ctx.options.adc_imperv
+                          : legacy_match(tok[1], "PERV") ? ctx.options.adc_perv
+                                                         : nullptr;
+            if (adc == nullptr) {
                 ctx.errors.push_back(format_error(ERR_KEYWORD, tok[1]));
+                continue;
             }
+            if (!values_ok(ctx.errors, tok, {2, 3, 4, 5, 6, 7, 8, 9, 10, 11},
+                           [](double x) { return x >= 0.0 && x <= 1.0; }))
+                continue;
+            for (int i = 0; i < 10; ++i)
+                adc[i] = to_double(tok[2 + i]);
         }
     }
 }
@@ -468,7 +503,7 @@ void handle_snowpacks(SimulationContext& ctx, const std::vector<std::string>& li
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 2)
+        if (tok.empty())
             continue;
 
         const std::string& name = tok[0];
@@ -479,6 +514,12 @@ void handle_snowpacks(SimulationContext& ctx, const std::vector<std::string>& li
         }
 
         ensure_snowpack_capacity(ctx.snowpacks, idx);
+
+        // Legacy snow_readMeltParams wants 8 items before it reads the keyword (ERROR 203).
+        if (tok.size() < 8 && (tok.size() < 2 || Tokenizer::to_upper(tok[1]) != "UEB")) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
 
         // UEB is this engine's own, taken as written; otherwise legacy snow_readMeltParams reads
         // SnowmeltWords {PLOWABLE, IMPERV, PERV, REMOVAL} with findmatch, ERROR 205 when none
@@ -501,16 +542,30 @@ void handle_snowpacks(SimulationContext& ctx, const std::vector<std::string>& li
                 ctx.snowpacks.config, idx, std::vector<std::string>(tok.begin() + 2, tok.end()));
             if (!error.empty())
                 ctx.errors.push_back("[SNOWPACKS] " + name + ": " + error);
-        } else if (surface == "PLOWABLE" && tok.size() >= 9) {
+            continue;
+        }
+
+        // Then seven values for a surface, six for REMOVAL (ERROR 203 when fewer, 211 when one
+        // is not a number). A REMOVAL row's subcatchment never defined is ERROR 209, found when
+        // every section is read (PostParseResolver).
+        if (surface != "REMOVAL" && tok.size() < 9) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
+        if (!numbers_ok(ctx.errors, tok, {2, 3, 4, 5, 6, 7}) ||
+            (surface != "REMOVAL" && !numbers_ok(ctx.errors, tok, {8})))
+            continue;
+
+        if (surface == "PLOWABLE") {
             for (int i = 0; i < 7; ++i)
                 ctx.snowpacks.plowable[idx][i] = to_double(tok[2 + i]);
-        } else if (surface == "IMPERVIOUS" && tok.size() >= 9) {
+        } else if (surface == "IMPERVIOUS") {
             for (int i = 0; i < 7; ++i)
                 ctx.snowpacks.impervious[idx][i] = to_double(tok[2 + i]);
-        } else if (surface == "PERVIOUS" && tok.size() >= 9) {
+        } else if (surface == "PERVIOUS") {
             for (int i = 0; i < 7; ++i)
                 ctx.snowpacks.pervious[idx][i] = to_double(tok[2 + i]);
-        } else if (surface == "REMOVAL" && tok.size() >= 8) {
+        } else if (surface == "REMOVAL") {
             for (int i = 0; i < 6; ++i)
                 ctx.snowpacks.removal[idx][i] = to_double(tok[2 + i]);
             if (tok.size() >= 9)
@@ -635,7 +690,7 @@ void handle_aquifers(SimulationContext& ctx, const std::vector<std::string>& lin
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 13)
+        if (tok.empty())
             continue;
         // Name Por WP FC Ksat Kslope Tslope ETu ETs Seep Ebot Egw Umc [ETupat]
 
@@ -648,6 +703,16 @@ void handle_aquifers(SimulationContext& ctx, const std::vector<std::string>& lin
         ctx.aquifers.names.push_back(name);
 
         ensure_aquifer_capacity(ctx.aquifers, idx);
+
+        // Legacy gwater_readAquiferParams: 13 items (ERROR 203), twelve numbers (ERROR 211). A
+        // pattern never defined is ERROR 209, found when every section is read
+        // (PostParseResolver); values out of range are ERROR 109 (SWMMEngine::validate_project).
+        if (tok.size() < 13) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
+        if (!numbers_ok(ctx.errors, tok, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}))
+            continue;
 
         ctx.aquifers.porosity[idx] = to_double(tok[1]);
         ctx.aquifers.wilting_point[idx] = to_double(tok[2]);
@@ -692,10 +757,11 @@ void handle_groundwater(SimulationContext& ctx, const std::vector<std::string>& 
         if (tok.empty())
             continue;
         // Subcatch  Aquifer  Node  SurfEl  A1  B1  A2  B2  A3  Dsw  [Egwt  Ebot  Wgw  Umc]
-        // Legacy gwater.c gwater_readGroundwaterParams requires >= 11 tokens;
-        // fewer is ERR_ITEMS (too few items). v6 formerly skipped short rows
-        // silently, so a truncated row ran instead of being rejected.
-        if (tok.size() < 11) {
+        // Legacy gwater.c gwater_readGroundwaterParams requires 3 tokens, finds the
+        // subcatchment, then requires 11; fewer is ERR_ITEMS (too few items). v6
+        // formerly skipped short rows silently, so a truncated row ran instead of
+        // being rejected.
+        if (tok.size() < 3) {
             ctx.errors.push_back(format_error(ERR_ITEMS, ""));
             continue;
         }
@@ -707,9 +773,23 @@ void handle_groundwater(SimulationContext& ctx, const std::vector<std::string>& 
         // subcatchment's groundwater from the run.
         const int idx = ctx.subcatch_names.find(tok[0]);
         if (idx < 0) {
-            ctx.deferred_section_rows.emplace_back("GROUNDWATER", line);
+            ctx.defer_row("GROUNDWATER", line);
             continue;
         }
+        if (tok.size() < 11) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
+
+        ensure_subcatch_gw_capacity(ctx, idx);
+
+        // Aquifer and node may also be defined further down; resolve them in
+        // PostParseResolver, which raises ERROR 209 naming the token.
+        ctx.subcatches.gw_aquifer[idx] = ctx.aquifer_names.find(tok[1]);
+        if (ctx.subcatches.gw_aquifer[idx] < 0)
+            ctx.pending_gw_aquifers.emplace_back(idx, tok[1]);
+        ctx.subcatches.gw_node[idx] = ctx.node_names.find(tok[2]);
+        ctx.pending_gw_nodes.emplace_back(idx, tok[2]);
 
         // Required numerics (legacy x[0..6]): a token getDouble() rejects is
         // ERROR 211, not a silent 0.0.
@@ -732,19 +812,15 @@ void handle_groundwater(SimulationContext& ctx, const std::vector<std::string>& 
                 bad = t;
         }
         if (bad != 0) {
-            ctx.errors.push_back(format_error(ERR_NUMBER, tok[bad]));
+            // Legacy finds the aquifer and the node before it reads the numbers.
+            ctx.row_error_after_names(
+                format_error(ERR_NUMBER, tok[bad]),
+                [aquifer = tok[1], node = tok[2]](const SimulationContext& c) {
+                    return c.aquifer_names.find(aquifer) >= 0 && c.node_names.find(node) >= 0;
+                });
             continue;
         }
 
-        ensure_subcatch_gw_capacity(ctx, idx);
-
-        // Aquifer and node may also be defined further down; resolve them in
-        // PostParseResolver, which raises ERROR 209 naming the token.
-        ctx.subcatches.gw_aquifer[idx] = ctx.aquifer_names.find(tok[1]);
-        if (ctx.subcatches.gw_aquifer[idx] < 0)
-            ctx.pending_gw_aquifers.emplace_back(idx, tok[1]);
-        ctx.subcatches.gw_node[idx] = ctx.node_names.find(tok[2]);
-        ctx.pending_gw_nodes.emplace_back(idx, tok[2]);
         // Stored in the deck's units; the engine converts at init.
         ctx.subcatches.gw_surf_elev[idx] = req[0];
         ctx.subcatches.gw_a1[idx] = req[1];
@@ -794,7 +870,7 @@ void handle_gwf(SimulationContext& ctx, const std::vector<std::string>& lines) {
         // gwater_readFlowExpression raises it (gwater.c:299).
         const std::string* canon = ctx.subcatch_names.canonical(tok[0]);
         if (!canon) {
-            ctx.deferred_section_rows.emplace_back("GWF", line);
+            ctx.defer_row("GWF", line);
             continue;
         }
         const std::string& subcatch = *canon;
@@ -876,7 +952,7 @@ void handle_lid_controls(SimulationContext& ctx, const std::vector<std::string>&
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 2)
+        if (tok.empty())
             continue;
 
         const std::string& name = tok[0];
@@ -887,6 +963,12 @@ void handle_lid_controls(SimulationContext& ctx, const std::vector<std::string>&
         }
 
         ensure_lid_capacity(ctx.lid_controls, idx);
+
+        // Legacy lid_readProcParams wants 2 items (ERROR 203).
+        if (tok.size() < 2) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
 
         const std::string layer = Tokenizer::to_upper(tok[1]);
 
@@ -947,6 +1029,56 @@ void handle_lid_controls(SimulationContext& ctx, const std::vector<std::string>&
         }
         const std::string_view layer_word = kLidLayers[lw];
 
+        // Legacy's layer readers (lid.c readSurfaceData ... readRemovalsData): the layer's items
+        // (ERROR 203), then each value, which is ERROR 211 when it is not a number or is below
+        // zero. A drain curve or pollutant never defined is ERROR 209, found when every section
+        // is read; values that do not make a layer are ERROR 184 or 185
+        // (SWMMEngine::validate_project).
+        const std::size_t items = layer_word == "SURFACE" || layer_word == "PAVEMENT" ? 7
+                                  : layer_word == "SOIL"                              ? 9
+                                  : layer_word == "STORAGE" || layer_word == "DRAIN"  ? 6
+                                  : layer_word == "DRAINMAT"                          ? 5
+                                                                                      : 4;
+        if (tok.size() < items) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
+        const auto not_negative = [](double x) { return x >= 0.0; };
+        std::vector<std::string>& errs = ctx.errors;
+        bool values = true;
+        if (layer_word == "SURFACE") {
+            // Vegetation volume fraction below 1.
+            values = values_ok(errs, tok, {2, 3, 4, 5, 6}, not_negative) &&
+                     values_ok(errs, tok, {3}, [](double x) { return x < 1.0; });
+        } else if (layer_word == "SOIL") {
+            values = values_ok(errs, tok, {2, 3, 4, 5, 6, 7, 8}, not_negative);
+        } else if (layer_word == "PAVEMENT") {
+            // Optional regeneration days, and a regeneration degree of 0 to 1.
+            values = values_ok(errs, tok, {2, 3, 4, 5, 6, 7}, not_negative) &&
+                     values_ok(errs, tok, {8}, [](double x) { return x >= 0.0 && x <= 1.0; });
+        } else if (layer_word == "STORAGE") {
+            values = values_ok(errs, tok, {2, 3, 4, 5}, not_negative);
+        } else if (layer_word == "DRAIN") {
+            values = values_ok(errs, tok, {2, 3, 4, 5, 6, 7}, not_negative);
+        } else if (layer_word == "DRAINMAT") {
+            // Legacy reads a drainage mat only for a green roof, and ignores it otherwise.
+            values = ctx.lid_controls.lid_type[idx] != "GR" ||
+                     values_ok(errs, tok, {2, 3, 4}, not_negative);
+        } else if (layer_word == "REMOVALS") {
+            // Pairs of a pollutant and its removal, a percent of 0 to 100.
+            for (std::size_t i = 3; values && i <= tok.size(); i += 2) {
+                if (i == tok.size()) {
+                    errs.push_back(format_error(ERR_ITEMS, ""));
+                    values = false;
+                } else {
+                    values =
+                        values_ok(errs, tok, {i}, [](double x) { return x >= 0.0 && x <= 100.0; });
+                }
+            }
+        }
+        if (!values)
+            continue;
+
         // Subsequent lines define layer parameters
         if (layer_word == "SURFACE") {
             for (std::size_t i = 0; i < 5 && (i + 2) < tok.size(); ++i)
@@ -955,12 +1087,7 @@ void handle_lid_controls(SimulationContext& ctx, const std::vector<std::string>&
             for (std::size_t i = 0; i < 7 && (i + 2) < tok.size(); ++i)
                 ctx.lid_controls.soil[idx][i] = to_double(tok[2 + i]);
         } else if (layer_word == "PAVEMENT") {
-            double degree = 0.0;
-            if (tok.size() > 8 &&
-                (!parse_double_strict(tok[8], degree) || !(degree >= 0.0 && degree <= 1.0))) {
-                ctx.errors.push_back(format_error(ERR_NUMBER, tok[8]));
-                continue;
-            }
+            const double degree = tok.size() > 8 ? to_double(tok[8]) : 0.0;
             auto& pavement = ctx.lid_controls.pavement[idx];
             for (std::size_t i = 0; i < 6 && (i + 2) < tok.size(); ++i)
                 pavement[i] = to_double(tok[2 + i]);
@@ -978,7 +1105,7 @@ void handle_lid_controls(SimulationContext& ctx, const std::vector<std::string>&
             ctx.lid_controls.drain_curve.resize(ctx.lid_controls.names.size());
             if (tok.size() > 8)
                 ctx.lid_controls.drain_curve[idx] = tok[8];
-        } else if (layer_word == "DRAINMAT") {
+        } else if (layer_word == "DRAINMAT" && ctx.lid_controls.lid_type[idx] == "GR") {
             for (std::size_t i = 0; i < 3 && (i + 2) < tok.size(); ++i)
                 ctx.lid_controls.drainmat[idx][i] = to_double(tok[2 + i]);
         } else if (layer_word == "REMOVALS") {
@@ -1027,14 +1154,25 @@ void handle_lid_usage(SimulationContext& ctx, const std::vector<std::string>& li
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 8)
+        if (tok.empty())
             continue;
         // Subcatch LID Number Area Width InitSat FromImp ToPerv [RptFile] [DrainTo] [FromPerv]
 
+        // Legacy lid_readGroupParams: 8 items (ERROR 203), the subcatchment and the LID (ERROR
+        // 209), the count, five values of at least zero with percents of at most 100 (ERROR
+        // 211), the drain outlet (ERROR 209), then the pervious percent (ERROR 211). Legacy
+        // knows every name before it reads a row; a name not defined yet defers the row to the
+        // replay after every section, which reports it as ERROR 209 if it is still undefined.
+        if (tok.size() < 8) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
         const int sc_idx = ctx.subcatch_names.find(tok[0]);
         const int lid_idx = ctx.lid_names.find(tok[1]);
-        if (sc_idx < 0 || lid_idx < 0)
+        if (sc_idx < 0 || lid_idx < 0) {
+            ctx.defer_row("LID_USAGE", line, sc_idx < 0 ? 0 : 1);
             continue;
+        }
 
         if (ctx.lid_controls.lid_type[lid_idx] == "NODE") {
             ctx.errors.push_back("NODE LID controls require [LID_NODES], not [LID_USAGE]: " +
@@ -1050,6 +1188,18 @@ void handle_lid_usage(SimulationContext& ctx, const std::vector<std::string>& li
             continue;
         }
         if (number == 0)
+            continue;
+
+        const auto percent = [](double x) { return x <= 100.0; };
+        if (!values_ok(ctx.errors, tok, {3, 4, 5, 6, 7}, [](double x) { return x >= 0.0; }) ||
+            !values_ok(ctx.errors, tok, {5, 6}, percent))
+            continue;
+        if (tok.size() > 9 && tok[9] != "*" && ctx.subcatch_names.find(tok[9]) < 0 &&
+            ctx.node_names.find(tok[9]) < 0) {
+            ctx.defer_row("LID_USAGE", line, 9);
+            continue;
+        }
+        if (!values_ok(ctx.errors, tok, {10}, [](double x) { return x >= 0.0 && x <= 100.0; }))
             continue;
 
         ctx.lid_usage.subcatch_index.push_back(sc_idx);

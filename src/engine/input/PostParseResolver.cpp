@@ -4822,13 +4822,38 @@ void resolve_cross_references(SimulationContext& ctx) {
                 "[SNOWPACKS] " + ctx.snowpacks.names[i] +
                     ": removal values must be nonnegative and fractions sum to at most one.",
                 "SNOWPACKS", ctx.snowpacks.names[i]);
-        if (removal[5] > 0 && ctx.subcatch_names.find(ctx.snowpacks.removal_subcatch[i]) < 0)
+        const std::string& to = ctx.snowpacks.removal_subcatch[i];
+        if (!to.empty() && ctx.subcatch_names.find(to) < 0)
+            ctx.push_row_error(format_error(ERR_NAME, to), "SNOWPACKS", to, 8);
+        else if (removal[5] > 0 && ctx.subcatch_names.find(to) < 0)
             ctx.push_row_error("[SNOWPACKS] " + ctx.snowpacks.names[i] +
                                    ": removal destination was not found.",
                                "SNOWPACKS", ctx.snowpacks.names[i]);
     }
     if (ctx.snowpacks.count() == 0)
         ctx.options.ignore_snow_melt = true; // project.c:221
+
+    // Hydrology names legacy finds while it reads the row (benchmarks #10): ERROR 209 at the
+    // row for an [EVAPORATION] or [TEMPERATURE] series or recovery pattern, an aquifer's
+    // evaporation pattern, or an LID drain's curve that is never defined.
+    {
+        const auto& o = ctx.options;
+        if (!o.evap_ts_name.empty() && ctx.find_timeseries(o.evap_ts_name) < 0)
+            ctx.push_row_error(format_error(ERR_NAME, o.evap_ts_name), "EVAPORATION",
+                               o.evap_ts_name, 1);
+        if (!o.evap_recovery_pat.empty() && ctx.patterns.find(o.evap_recovery_pat) < 0)
+            ctx.push_row_error(format_error(ERR_NAME, o.evap_recovery_pat), "EVAPORATION",
+                               o.evap_recovery_pat, 1);
+        if (!o.temp_ts_name.empty() && ctx.find_timeseries(o.temp_ts_name) < 0)
+            ctx.push_row_error(format_error(ERR_NAME, o.temp_ts_name), "TEMPERATURE",
+                               o.temp_ts_name, 1);
+        for (const auto& pat : ctx.aquifers.upper_evap_pat)
+            if (!pat.empty() && ctx.patterns.find(pat) < 0)
+                ctx.push_row_error(format_error(ERR_NAME, pat), "AQUIFERS", pat, 13);
+        for (const auto& curve : ctx.lid_controls.drain_curve)
+            if (!curve.empty() && ctx.find_curve(curve) < 0)
+                ctx.push_row_error(format_error(ERR_NAME, curve), "LID_CONTROLS", curve, 8);
+    }
 
     // Every name is bound now: a row error held for a name defined further down is the row's
     // error when the name is defined, else the 209 raised above for it is (benchmarks #10).

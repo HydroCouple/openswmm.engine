@@ -11102,36 +11102,127 @@ void SWMMEngine::validate_project() noexcept {
             ctx_.errors.push_back(format_error(ERR_CLIMATE_FILE_OPEN, path));
     }
 
-    // ERROR 187 / 188: legacy lid_validate (validateLidGroup, lid.c:1181-1187) refuses a
-    // subcatchment whose LID units cover more than its area, or capture more than all of its
-    // impervious or pervious runoff; v6 ran them (benchmarks #10). Sums as legacy forms them:
-    // units in ft2, each subcatchment's rows last to first (addLidUnit prepends).
+    // ERROR 181: legacy climate_validate (climate.c:851-858) refuses a snowmelt ATI weight or
+    // negative melt ratio outside 0 to 1, and a latitude not inside +/-89.99 degrees.
+    if (opt.snow_ati_wt < 0.0 || opt.snow_ati_wt > 1.0 || opt.snow_nrg_ratio < 0.0 ||
+        opt.snow_nrg_ratio > 1.0)
+        ctx_.errors.push_back(format_error(ERR_SNOWMELT_PARAMS, ""));
+    if (opt.snow_lat <= -89.99 || opt.snow_lat >= 89.99)
+        ctx_.errors.push_back(format_error(ERR_SNOWMELT_PARAMS, ""));
+
+    // Legacy lid_validate (lid.c validateLidProc, validateLidGroup), on the deck's values (the
+    // checks are unit-free). Each LID: no type is ERROR 183, a layer its type needs is ERROR 184,
+    // and a layer whose values do not make one is ERROR 185 (benchmarks #10). A NODE LID is this
+    // engine's own, checked as its rows are read.
+    const auto& lc = ctx_.lid_controls;
+    const auto lid_error = [this](const std::string& lid, const char* why) {
+        ctx_.errors.push_back(format_error(ERR_LID_PARAMS, lid + why));
+    };
+    const auto void_fraction = [](double ratio) { return ratio / (ratio + 1.0); };
+    for (std::size_t j = 0; j < static_cast<std::size_t>(lc.count()); ++j) {
+        if (j >= lc.lid_type.size() || j >= lc.surface.size() || j >= lc.soil.size() ||
+            j >= lc.pavement.size() || j >= lc.storage.size() || j >= lc.drain.size() ||
+            j >= lc.drainmat.size() || lc.lid_type[j] == "NODE")
+            continue;
+        const std::string& id = lc.names[j];
+        const std::string& type = lc.lid_type[j];
+        const auto& surface = lc.surface[j]; // thickness, veg. fraction, roughness, slope %, ...
+        const auto& soil = lc.soil[j];       // thickness, porosity, field cap., wilt point, Ksat,
+                                             // Ksat slope, suction
+        const auto& pave = lc.pavement[j];   // thickness, void ratio, imperv. fraction, Ksat, ...
+        const auto& storage = lc.storage[j]; // thickness, void ratio, ...
+        const auto& drain = lc.drain[j];     // coeff, expon, offset, delay, open head, close head
+        if (type.empty()) {
+            ctx_.errors.push_back(format_error(ERR_LID_TYPE, id));
+            continue;
+        }
+        const bool layer_missing =
+            ((type == "BC" || type == "RG" || type == "GR") && soil[0] <= 0.0) ||
+            (type == "GR" && lc.drainmat[j][0] <= 0.0) || (type == "PP" && pave[0] <= 0.0) ||
+            (type == "IT" && storage[0] <= 0.0);
+        if (layer_missing) {
+            ctx_.errors.push_back(format_error(ERR_LID_LAYER, id));
+            continue;
+        }
+        if (type == "PP" && (pave[0] <= 0.0 || pave[3] <= 0.0 || void_fraction(pave[1]) <= 0.0 ||
+                             void_fraction(pave[1]) > 1.0 || pave[2] > 1.0))
+            lid_error(id, " - check pavement layer parameters");
+        if (soil[0] > 0.0 && (soil[1] <= 0.0 || soil[2] >= soil[1] || soil[3] >= soil[2] ||
+                              soil[4] <= 0.0 || soil[5] < 0.0))
+            lid_error(id, " - check soil layer parameters");
+        if (storage[0] > 0.0 &&
+            (void_fraction(storage[1]) <= 0.0 || void_fraction(storage[1]) > 1.0))
+            lid_error(id, " - check storage layer parameters");
+        if (drain[4] > 0.0 && drain[4] <= drain[5])
+            lid_error(id, " - invalid drain open/closed heads");
+        if (type == "VS" && (surface[2] * surface[3] / 100.0 <= 0.0 || surface[0] == 0.0))
+            lid_error(id, " - check swale surface parameters");
+    }
+
+    // Then each subcatchment's LID units, last row first (addLidUnit prepends): a soil layer
+    // whose Green-Ampt parameters legacy refuses with the unit's initial saturation, or a swale
+    // with no width, is ERROR 185 (validateLidGroup; its check of the subcatchment's own
+    // Green-Ampt parameters cannot fail, as [INFILTRATION] refused them). Then ERROR 187 / 188:
+    // units covering more than the subcatchment's area, or capturing more than all of its
+    // impervious or pervious runoff; v6 ran them. Sums as legacy forms them: units in ft2.
     {
         const auto n_sub = static_cast<std::size_t>(ctx_.n_subcatches());
         const double ucf_len = ucf::UCF(ucf::LENGTH, opt);
-        std::vector<double> lid_ft2(n_sub, 0.0), from_imperv(n_sub, 0.0), from_perv(n_sub, 0.0);
-        std::vector<char> has_lid(n_sub, 0);
+        const double ucf_area = ucf::UCF(ucf::LANDAREA, opt);
         const auto& u = ctx_.lid_usage;
+        std::vector<std::vector<std::size_t>> units(n_sub);
         for (int r = u.count() - 1; r >= 0; --r) {
             const auto ur = static_cast<std::size_t>(r);
             const auto s = static_cast<std::size_t>(u.subcatch_index[ur]);
-            if (s >= n_sub)
-                continue;
-            has_lid[s] = 1;
-            lid_ft2[s] += u.area[ur] / (ucf_len * ucf_len) * u.number[ur];
-            from_imperv[s] += u.from_imperv[ur] / 100.0;
-            from_perv[s] += ur < u.from_perv.size() ? u.from_perv[ur] / 100.0 : 0.0;
+            if (s < n_sub)
+                units[s].push_back(ur);
         }
-        const double ucf_area = ucf::UCF(ucf::LANDAREA, opt);
         for (std::size_t s = 0; s < n_sub; ++s) {
-            if (!has_lid[s])
+            if (units[s].empty())
                 continue;
+            double lid_ft2 = 0.0, from_imperv = 0.0, from_perv = 0.0;
+            for (const std::size_t ur : units[s]) {
+                lid_ft2 += u.area[ur] / (ucf_len * ucf_len) * u.number[ur];
+                from_imperv += u.from_imperv[ur] / 100.0;
+                from_perv += ur < u.from_perv.size() ? u.from_perv[ur] / 100.0 : 0.0;
+                const auto k = static_cast<std::size_t>(u.lid_index[ur]);
+                if (k >= lc.soil.size() || k >= lc.lid_type.size())
+                    continue;
+                const auto& soil = lc.soil[k];
+                if (soil[0] > 0.0) {
+                    const double imd = (soil[1] - soil[3]) * (1.0 - u.init_sat[ur] / 100.0);
+                    if (soil[6] < 0.0 || soil[4] <= 0.0 || imd < 0.0 || imd > 1.0)
+                        lid_error(lc.names[k], " - check soil layer parameters");
+                }
+                if (lc.lid_type[k] == "VS" && u.width[ur] <= 0.0)
+                    lid_error(lc.names[k], " - invalid swale width");
+            }
             const std::string& name = ctx_.subcatch_names.name_of(static_cast<int>(s));
-            if (lid_ft2[s] > 1.001 * (ctx_.subcatches.area[s] / ucf_area))
+            if (lid_ft2 > 1.001 * (ctx_.subcatches.area[s] / ucf_area))
                 ctx_.errors.push_back(format_error(ERR_LID_AREAS, name));
-            if (from_imperv[s] > 1.001 || from_perv[s] > 1.001)
+            if (from_imperv > 1.001 || from_perv > 1.001)
                 ctx_.errors.push_back(format_error(ERR_LID_CAPTURE_AREA, name));
         }
+    }
+
+    // ERROR 109: legacy gwater_validateAquifer (gwater.c:378-389) refuses an aquifer whose
+    // values do not make one, or whose evaporation pattern is not MONTHLY (benchmarks #10).
+    // Unit-free, so on the deck's values. v6 checked a different set, and only at start.
+    const auto& aq = ctx_.aquifers;
+    for (std::size_t a = 0; a < static_cast<std::size_t>(aq.count()); ++a) {
+        const double por = aq.porosity[a];
+        const double wp = aq.wilting_point[a];
+        const double fc = aq.field_capacity[a];
+        const double umc = aq.upper_moist[a];
+        const int pat =
+            aq.upper_evap_pat[a].empty() ? -1 : ctx_.patterns.find(aq.upper_evap_pat[a]);
+        if (por <= 0.0 || fc >= por || wp >= fc || aq.conductivity[a] <= 0.0 ||
+            aq.conduct_slope[a] < 0.0 || aq.tension_slope[a] < 0.0 || aq.upper_evap[a] < 0.0 ||
+            aq.lower_evap[a] < 0.0 || aq.water_table_elev[a] < aq.bottom_elev[a] || umc > por ||
+            umc < wp)
+            ctx_.errors.push_back(format_error(ERR_AQUIFER_PARAMS, aq.names[a]));
+        if (pat >= 0 && ctx_.patterns.types[static_cast<std::size_t>(pat)] != 0)
+            ctx_.errors.push_back(format_error(ERR_AQUIFER_PARAMS, aq.names[a]));
     }
 
     // WARNING 01: wet-weather routing step reduced to a rain gage's recording
@@ -11152,6 +11243,18 @@ void SWMMEngine::validate_project() noexcept {
         if (!name.empty() && ctx_.node_names.find(name) >= 0 && ctx_.subcatch_names.find(name) >= 0)
             ctx_.errors.push_back(
                 format_error(ERR_SUBCATCH_OUTLET, ctx_.subcatch_names.name_of(s)));
+        // ERROR 110: then gwater_validate (gwater.c:405-415), a ground surface below the
+        // water table, the row's own or else its aquifer's (benchmarks #10).
+        const auto& sc = ctx_.subcatches;
+        const int a = us < sc.gw_aquifer.size() ? sc.gw_aquifer[us] : -1;
+        if (a >= 0 && a < aq.count() && us < sc.gw_wt_elev.size()) {
+            const double wt = sc.gw_wt_elev[us] != constants::MISSING
+                                  ? sc.gw_wt_elev[us]
+                                  : aq.water_table_elev[static_cast<std::size_t>(a)];
+            if (sc.gw_surf_elev[us] < wt)
+                ctx_.errors.push_back(
+                    format_error(ERR_GROUND_ELEV, ctx_.subcatch_names.name_of(s)));
+        }
     }
 
     // WARNING 110 (issue #124): land use coverages adding to more than 100 %.
@@ -11216,6 +11319,28 @@ void SWMMEngine::validate_project() noexcept {
             ctx_.warnings.push_back(
                 format_warning(WARN_WET_STEP_REDUCED, ctx_.gage_names.name_of(g)));
         }
+    }
+
+    // ERROR 182: legacy snow_validateSnowmelt (snow.c:266-290), after the gages: a snow pack
+    // whose minimum melt coefficient is above its maximum or whose free water fraction is not 0
+    // to 1 on any surface, whose plowable fraction is not 0 to 1, or whose removal fractions sum
+    // above 1.01 (benchmarks #10). Unit-free, so on the deck's values.
+    const auto& sp = ctx_.snowpacks;
+    for (std::size_t j = 0; j < static_cast<std::size_t>(sp.count()); ++j) {
+        if (j >= sp.plowable.size() || j >= sp.impervious.size() || j >= sp.pervious.size() ||
+            j >= sp.removal.size())
+            continue;
+        bool bad = false;
+        for (const auto* surface : {&sp.plowable[j], &sp.impervious[j], &sp.pervious[j]}) {
+            const auto& x = *surface; // Cmin Cmax Tbase FWF SD0 FW0 SNN0/SD100
+            bad = bad || x[0] > x[1] || x[3] < 0.0 || x[3] > 1.0;
+        }
+        bad = bad || sp.plowable[j][6] < 0.0 || sp.plowable[j][6] > 1.0;
+        double removed = 0.0;
+        for (int k = 1; k <= 5; ++k)
+            removed += sp.removal[j][static_cast<std::size_t>(k)];
+        if (bad || removed > 1.01)
+            ctx_.errors.push_back(format_error(ERR_SNOWPACK_PARAMS, sp.names[j]));
     }
 
     // Legacy link_validate checks, in link order (project_validate runs them after the gages):

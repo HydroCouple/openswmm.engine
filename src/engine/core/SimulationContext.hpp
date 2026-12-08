@@ -1177,14 +1177,35 @@ struct SimulationContext {
      *          (e.g. an [XSECTIONS] row for a link declared in a later
      *          [ORIFICES]) cannot resolve its name on the first pass. Legacy
      *          SWMM avoids this with an ID pre-pass; here a handler stashes the
-     *          unresolved row as (section tag, raw line) and InputReader
+     *          unresolved row (section tag, raw line, name's token) and InputReader
      *          re-dispatches it once every section has been read. Rows still
      *          unresolved after that replay name an object that does not exist
      *          and raise ERROR 209, as legacy does.
      *
      *          Parse-time scratch only — empty once reading finishes.
      */
-    std::vector<std::pair<std::string, std::string>> deferred_section_rows;
+    struct DeferredRow {
+        DeferredRow() = default;
+        DeferredRow(std::string section_, std::string line_, int token_ = 0)
+            : section(std::move(section_)), line(std::move(line_)), token(token_) {}
+        std::string section; ///< section tag
+        std::string line;    ///< the row as written
+        int token = 0;       ///< the row's token whose name was undefined: ERROR 209 names it
+        int file_line = 0;   ///< the row's file line, 0 when not known (defer_row)
+    };
+    std::vector<DeferredRow> deferred_section_rows;
+
+    /**
+     * @brief Defer the current row of a section handler's loop to the replay, with its file
+     *        line, so an error the replay raises for it is reported at the row.
+     * @param section The section tag.
+     * @param line The row as the handler received it.
+     * @param token The row's token naming the object not defined yet.
+     */
+    void defer_row(std::string section, std::string line, int token = 0) {
+        deferred_section_rows.emplace_back(std::move(section), std::move(line), token);
+        deferred_section_rows.back().file_line = input_row_line();
+    }
 
     /**
      * @brief Every unknown section header read, as (token as written, 1-based
