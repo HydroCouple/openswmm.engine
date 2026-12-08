@@ -1484,20 +1484,22 @@ SWMM_ENGINE_API int swmm_aquifer_add(SWMM_Engine engine, const char* id) {
     if (ctx.aquifer_names.find(id) >= 0)
         return SWMM_ERR_BADPARAM;
 
+    // SWMM 5's editor defaults (the values its saved decks carry), which legacy's
+    // gwater_validateAquifer accepts: an all-zero aquifer is ERROR 109 (owner 2026-12-08).
     auto& aq = ctx.aquifers;
     aq.names.push_back(id);
-    aq.porosity.push_back(0.0);
-    aq.wilting_point.push_back(0.0);
-    aq.field_capacity.push_back(0.0);
-    aq.conductivity.push_back(0.0);
-    aq.conduct_slope.push_back(0.0);
-    aq.tension_slope.push_back(0.0);
-    aq.upper_evap.push_back(0.0);
-    aq.lower_evap.push_back(0.0);
-    aq.lower_loss.push_back(0.0);
+    aq.porosity.push_back(0.5);
+    aq.wilting_point.push_back(0.15);
+    aq.field_capacity.push_back(0.30);
+    aq.conductivity.push_back(5.0);
+    aq.conduct_slope.push_back(10.0);
+    aq.tension_slope.push_back(15.0);
+    aq.upper_evap.push_back(0.35);
+    aq.lower_evap.push_back(14.0);
+    aq.lower_loss.push_back(0.002);
     aq.bottom_elev.push_back(0.0);
-    aq.water_table_elev.push_back(0.0);
-    aq.upper_moist.push_back(0.0);
+    aq.water_table_elev.push_back(10.0);
+    aq.upper_moist.push_back(0.30);
     aq.upper_evap_pat.push_back("");
 
     ctx.aquifer_names.add(id);

@@ -1375,11 +1375,14 @@ SWMM_ENGINE_API int swmm_aquifer_index(SWMM_Engine engine, const char* id);
 SWMM_ENGINE_API const char* swmm_aquifer_id(SWMM_Engine engine, int idx);
 
 /**
- * @brief Add a new aquifer definition with default (zero) parameters.
+ * @brief Add a new aquifer definition with SWMM 5's default parameters.
  *
- * @details Parameters default to 0.0 / empty strings — use the property
- *          setters from Slice BP `AquiferEditor` to configure porosity,
- *          conductivity, etc. Lifecycle: BUILDING or OPENED.
+ * @details Parameters start from SWMM 5's editor defaults, an aquifer SWMM 5 accepts: porosity
+ *          0.5, wilting point 0.15, field capacity 0.30, conductivity 5.0, conductivity slope
+ *          10.0, tension slope 15.0, upper evaporation fraction 0.35, lower evaporation depth
+ *          14.0, lower groundwater loss rate 0.002, bottom elevation 0.0, water table elevation
+ *          10.0, unsaturated zone moisture 0.30, in the model's units; no evaporation pattern.
+ *          Use the property setters to change them. Lifecycle: BUILDING or OPENED.
  *
  * @param[in] engine Engine handle.
  * @param[in] id Unique null-terminated identifier.

@@ -23,6 +23,10 @@ retroactive.
 
 ## [Unreleased]
 
+- **A new aquifer starts from SWMM 5's defaults.** `swmm_aquifer_add` created an aquifer with every parameter 0, which
+  SWMM 5 refuses (ERROR 109) when the model is opened again. It now starts from SWMM 5's editor defaults (porosity
+  0.5, wilting point 0.15, field capacity 0.30, conductivity 5.0, ...), so an aquifer added in the GUI is one SWMM 5
+  accepts. `EditorRoundtripApi.AquiferAddStartsFromSwmm5Defaults`. (openswmm.engine.benchmarks#10)
 - **Snow removal fractions and an LID unit's ToPerv are read as SWMM 5 reads them.** OpenSWMM 6.0 refused a
   `[SNOWPACKS]` REMOVAL row with a negative fraction, fractions summing to more than 1 but not more than 1.01, or a
   transfer fraction with no subcatchment named; SWMM 5 checks only a sum above 1.01 (ERROR 182), and these decks now
