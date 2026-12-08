@@ -161,6 +161,7 @@ add_gtest_unit(test_engine_rom_flow_response test_rom_flow_response.cpp)
 add_gtest_unit(test_engine_rom_flow_split test_rom_flow_split.cpp)
 add_gtest_unit(test_engine_rom_additive_channel test_rom_additive_channel.cpp)
 add_gtest_unit(test_engine_rom_manning_plane test_rom_manning_plane.cpp)
+add_gtest_unit(test_engine_rom_outfall_store test_rom_outfall_store.cpp)
 add_gtest_unit(test_engine_ph_operator test_ph_operator.cpp)
 # PR H5 — surcharged-regime sensitivity attenuation (alpha ramp).
 add_gtest_unit(test_engine_rom_surcharge_attenuation test_rom_surcharge_attenuation.cpp)

@@ -39,6 +39,7 @@
 #include "SpatialUncertaintyField.hpp"
 #include "../../uncertainty/UncertaintyTypes.hpp"
 #include "../../uncertainty/RomQuantileGemm.hpp"
+#include "../../uncertainty/RomPondConstants.hpp"
 #include "../../uncertainty/RomDensePropagator.hpp"
 #include <cmath>
 #include <vector>
@@ -747,8 +748,8 @@ private:
     std::vector<double> pond_area_;
     std::vector<int> coupling_cell_;          ///< cell index per coupling point of the last call
     std::vector<double> ext_vol_;             ///< external exchange volumes (cp × member), consumed once
-    double pond_depth = 0.01;      ///< m: a cell belongs to a pond when deeper than this
-    int    pond_max_cells = 5000;  ///< cap: a footprint never spans a whole flooded plain
+    double pond_depth = uncertainty::kRomPondDepth;      ///< m: a cell belongs to a pond when deeper than this
+    int    pond_max_cells = uncertainty::kRomPondMaxCells;  ///< cap: a footprint never spans a whole flooded plain
     std::vector<double> reduced_A_add_;
     std::vector<double> reduced_g_add_;
     openswmm::uncertainty::BatchPropagator reduced_batch_add_;
