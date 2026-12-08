@@ -445,6 +445,8 @@ std::string SubsurfaceSolver::initialize(const MeshData& mesh, const InertialEdg
     bed_gathered_cell_ = -1;
     node_exchange_vol_.assign(static_cast<std::size_t>(std::max(0, n_nodes)), 0.0);
     node_drawn_gw_ = node_exchange_vol_; // G-X1
+    bed_recharge_vol_.assign(node_beds_.size(), 0.0);
+    bed_contact_.assign(node_beds_.size(), 0.0);
     drain_cap_binds_ = 0;                // G-W1b
     node_refunds_ = 0;                   // G-W1b
     {
@@ -1569,6 +1571,7 @@ double SubsurfaceSolver::gatherLateral(int i, double* moment_x, double* moment_y
 void SubsurfaceSolver::resetNodeExchangeVolumes() noexcept {
     std::fill(node_exchange_vol_.begin(), node_exchange_vol_.end(), 0.0);
     std::fill(node_drawn_gw_.begin(), node_drawn_gw_.end(), 0.0); // G-X1
+    std::fill(bed_recharge_vol_.begin(), bed_recharge_vol_.end(), 0.0);
 }
 
 void SubsurfaceSolver::sampleNodeExchange(const NodeData* nodes, double dt, double end) {
@@ -1767,6 +1770,10 @@ void SubsurfaceSolver::sampleNodeExchange(const NodeData* nodes, double dt, doub
         }
         if (ni < node_exchange_vol_.size())
             node_exchange_vol_[ni] += vol; // flushed by the router
+        if (vol < 0.0 && b < bed_recharge_vol_.size()) {
+            bed_recharge_vol_[b] -= vol;
+            bed_contact_[b] = contact;
+        }
     }
     accumulators_pending_ = true;
 }
@@ -1801,6 +1808,32 @@ void SubsurfaceSolver::bookLinkSeepageMass(int cell, int species, double mass) {
     if (species < 0 || species >= tr_.n_species)
         return;
     bookClockAmount(cell, GwSlot::link_mass, tr_.lacc_mass, tr_.idx(species, cell), mass);
+}
+
+double SubsurfaceSolver::bookBedMass(int bed, int species, double mass) {
+    if (!tr_.active() || mass == 0.0 || bed < 0 ||
+        static_cast<std::size_t>(bed) >= node_beds_.size() || species < 0 ||
+        species >= tr_.n_species || tr_.nacc_mass.empty())
+        return 0.0;
+    const auto b = static_cast<std::size_t>(bed);
+    const int cell = node_beds_[b].cell;
+    if (cell < 0)
+        return 0.0;
+    const int layer = contactLayer(cell, bed_contact_[b]);
+    std::vector<double>& field = layer >= 0 ? tr_.contact_node_mass : tr_.nacc_mass;
+    const GwSlot slot = layer >= 0 ? GwSlot::contact_node_mass : GwSlot::node_mass;
+    const std::size_t index = layer >= 0
+                                  ? tr_.layerIdx(species, layer, cell)
+                                  : static_cast<std::size_t>(species) * node_beds_.size() + b;
+    if (!tr_.signedRow(species)) {
+        const double store =
+            layer >= 0 ? tr_.layer_mass[index] : tr_.sat_mass[tr_.idx(species, cell)];
+        mass = std::max(mass, -std::max(0.0, field[index] + store));
+        if (mass == 0.0)
+            return 0.0;
+    }
+    bookClockAmount(cell, slot, field, index, mass);
+    return mass;
 }
 
 // G-W1 (2026-09-21): the single owner of specific yield.
@@ -5786,6 +5819,7 @@ void SubsurfaceSolver::blendRk2Water(const SubsurfaceSolver& initial, double end
     // stage value while the stages ran (the second stage saw all of the first stage's draw).
     blend(node_exchange_vol_, initial.node_exchange_vol_);
     blend(node_drawn_gw_, initial.node_drawn_gw_);
+    blend(bed_recharge_vol_, initial.bed_recharge_vol_);
     blend(bed_exchange_cum_, initial.bed_exchange_cum_);
     // A step counts a drain-cap clamp once, whichever stages it bound in.
     drain_cap_binds_ =

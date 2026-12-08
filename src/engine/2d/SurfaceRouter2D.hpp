@@ -414,6 +414,25 @@ public:
     void applySpillQuality(SimulationContext& ctx, double dt);
 
     /**
+     * @brief Under FV routing, bring the species of a node's net coupling outflow (junction
+     * spills and bed recharge) to what the FV transport booked for it.
+     *
+     * The marcher credited a spill's cell, and the aquifer a bed's recharge, at the node row
+     * published before the 1D quality step; the FV transport removes the node's net coupling
+     * outflow in the next routing step at the node's mixed concentration. For the part removed
+     * in this step each receiver takes the difference, plus what it owes back for a node queue
+     * the pairing floored (the node richer than its cells). A negative difference on an
+     * unsigned row is limited to what the receiver holds; the remainder is not applied (warned
+     * once).
+     * @param[in,out] ctx The routing step's node rows after its quality step.
+     * @param[in] dt The routing step (s).
+     * @note No-op unless advancePostRouting(..., true) ran under FV routing with species. Uploads
+     * the edited cells' masses (ISurfaceSolver::syncCellMasses). Not checkpointed: a restart
+     * between a batch and its removal keeps that batch's credit.
+     */
+    void applyFvOutflowQuality(SimulationContext& ctx, double dt);
+
+    /**
      * @brief Under FV routing, book the leaking conduits' species into the aquifer after the 1D
      * quality step: at the conduit's mixed concentration when the FV transport booked the
      * seepage at it, else at the concentration read before the step.
@@ -1940,6 +1959,27 @@ private:
     std::vector<double> spill_unapplied_;
     bool spill_unapplied_warned_ = false;
     std::vector<int> spill_cells_; ///< applySpillQuality's edited cells
+    /// True while advancePostRouting runs under FV routing with species and the 1D quality step
+    /// to follow (applyFvOutflowQuality): the batch close pairs the node's coupling water.
+    bool fv_outflow_correction_ = false;
+    /// True from advancePostRouting(..., true) to this step's applyFvOutflowQuality: a batch
+    /// closed in between is removed by the FV in the next step, one closed later in the next one.
+    bool fv_in_step_ = false;
+    /// Per receiver (node coupling points, then aquifer node beds): the net outflow water (m3)
+    /// the FV has still to remove, the species credited for it, and what the receiver owes back
+    /// for a floored node queue ([r * n_species + s], concentration x m3).
+    struct FvOutflowRecord {
+        std::vector<double> water, credit, adjust;
+        bool any = false;
+        void fit(std::size_t receivers, std::size_t ns);
+    };
+    FvOutflowRecord fv_pending_, fv_due_;
+    /// Per-node scratch: water in and out (m3) and the kept fraction of the outflow (-1 unset).
+    std::vector<double> fv_in_, fv_out_, fv_keep_;
+    /// [node * n_species + s] floored queue mass (concentration x m3)
+    std::vector<double> fv_clip_;
+    std::vector<double> fv_unapplied_; ///< [s] corrections the receivers could not supply
+    bool fv_unapplied_warned_ = false;
     /// A leaking conduit's seepage share whose species wait for the FV quality step
     /// (applyLinkSeepageQuality), with its water volume (m3) and, in seepage_conc_, the row
     /// values read before that step. Empty between routing steps: not checkpointed.
@@ -2092,6 +2132,12 @@ private:
      * context/GW access required; no hydraulic or calendar advance.
      */
     void flushAquiferNodeSpecies(SimulationContext& ctx);
+    /// Under FV routing, pair each node's coupling water of the batch just closed (gross drains
+    /// and the aquifer's return against gross spills and bed recharge), debit the node's queues
+    /// for the paired outflow and record the rest for applyFvOutflowQuality.
+    void recordFvOutflow(SimulationContext& ctx, const std::vector<double>& exch);
+    /// The node coupling queue a transport row drains into, or nullptr.
+    double* couplingQueueRow(SimulationContext& ctx, std::size_t node, std::size_t row);
     /**
      * @brief True when the batch about to run (span @p dt) is the one that closes the current
      * output-refresh window — decided BEFORE the advance so the continuity snapshot is only

@@ -6207,8 +6207,10 @@ void SWMMEngine::stepRouting(double dt_routing) {
     // The junction spills the 1D removed this step were credited to the mesh in their batch at the
     // published concentrations; their cells take the difference from what the 1D booked for them.
     // Under FV routing the leaking conduits' seepage species reach the aquifer at the mixed
-    // concentrations the FV transport books them at.
+    // concentrations the FV transport books them at, and so do the species of a node's net
+    // coupling outflow (spills and bed recharge) its cells and aquifer were credited with.
     surface_router_.applySpillQuality(ctx_, dt_routing);
+    surface_router_.applyFvOutflowQuality(ctx_, dt_routing);
     surface_router_.applyLinkSeepageQuality(ctx_, quality_.fvTransportAccepted());
 #endif
 }

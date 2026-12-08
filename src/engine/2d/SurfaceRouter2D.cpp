@@ -1415,6 +1415,11 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     spill_credited_.clear();
     spill_unapplied_.clear();
     spill_unapplied_warned_ = false;
+    fv_pending_ = {};
+    fv_due_ = {};
+    fv_unapplied_.clear();
+    fv_unapplied_warned_ = false;
+    fv_in_step_ = false;
     seepage_deferred_.clear();
     seepage_conc_.clear();
     // Roof subcatchments mapped to cells wash their pollutants off onto the cells, on the
@@ -3322,7 +3327,6 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
         {
             const auto& tr = state_.transport;
             const auto ns = static_cast<std::size_t>(tr.n_species);
-            auto& q = ctx.nodes.coupling_qual_queue;
             // Under the legacy-style 1D mix the node receives the GROSS drain mass with the
             // gross drain water that carried it, and the gross spill leaves as its own volume
             // (NodeData::coupling_drain_queue). The FV transport mixes its own water graph and
@@ -3382,7 +3386,6 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
                     // mass stayed in lost_coupling. The pairing reads the
                     // published node ROW value, so the temperature row pairs
                     // against the node temperature.
-                    const auto npol = static_cast<std::size_t>(tr.n_pollut);
                     const auto nmsx = static_cast<std::size_t>(tr.n_msx);
                     const auto nsp_all = static_cast<std::size_t>(ctx.reactions.n_species());
                     auto& mq = ctx.reactions.msx_coupling_queue;
@@ -3390,23 +3393,12 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
                         mq.assign(static_cast<std::size_t>(ctx.n_nodes()) * nsp_all, 0.0);
                     for (std::size_t sp = 0; sp < ns; ++sp) {
                         double inc = tr.exch_mass[k * ns + sp];
-                        if (!gross && paired > 0.0 && (ni + 1) * ns <= node_row_conc_.size())
+                        // Under the FV record the node pairs all its coupling water at once
+                        // (recordFvOutflow).
+                        if (!gross && !fv_outflow_correction_ && paired > 0.0 &&
+                            (ni + 1) * ns <= node_row_conc_.size())
                             inc -= paired * node_row_conc_[ni * ns + sp];
-                        double* row = nullptr;
-                        if (sp < npol) {
-                            if ((ni + 1) * npol <= q.size())
-                                row = &q[ni * npol + sp];
-                        } else if (static_cast<int>(sp) == tr.age_row) {
-                            if (ni < ctx.nodes.coupling_age_vol_queue.size())
-                                row = &ctx.nodes.coupling_age_vol_queue[ni];
-                        } else if (static_cast<int>(sp) == tr.temp_row) {
-                            if (ni < ctx.nodes.coupling_temp_vol_queue.size())
-                                row = &ctx.nodes.coupling_temp_vol_queue[ni];
-                        } else if (sp >= npol && sp < npol + nmsx) {
-                            const std::size_t k = ni * nsp_all + (sp - npol);
-                            if (k < mq.size())
-                                row = &mq[k];
-                        }
+                        double* row = couplingQueueRow(ctx, ni, sp);
                         if (!row)
                             continue;
                         *row += inc * options_.flow_2d_to_1d;
@@ -3480,8 +3472,13 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
         // 1D quality continuity never had a row for; it is booked here so
         // the balance closes.
         flushAquiferNodeSpecies(ctx);
-        subsurface_.resetNodeExchangeVolumes();
     }
+    // Under FV routing the node pays its net coupling outflow through the FV transport; pair the
+    // batch's water per node now, while the aquifer still holds its bed volumes.
+    if (fv_outflow_correction_)
+        recordFvOutflow(ctx, exch);
+    if (subsurface_.active())
+        subsurface_.resetNodeExchangeVolumes();
 
     // … then hand the batch's junction volumes to the delivery QUEUE so
     // assembleLateralInflows drains them at a uniform rate over the batch
@@ -3977,6 +3974,13 @@ void SurfaceRouter2D::advancePostRouting(SimulationContext& ctx, double routing_
     // mixed concentration; when its quality step follows, applySpillQuality brings the spills'
     // species to that.
     spill_correction_ = quality_follows && ctx.nodes.coupling_gross;
+    // Under FV routing the FV transport removes the node's net coupling outflow at the node's
+    // mixed concentration; when its quality step follows, applyFvOutflowQuality brings the
+    // receivers' species to that.
+    fv_outflow_correction_ = quality_follows && ctx.options.routing_model == RoutingModel::FV &&
+                             state_.transport.n_species > 0 && !live_passive_exchange_ &&
+                             !peer_passive_exchange_;
+    fv_in_step_ = fv_outflow_correction_;
     // Consume only the accepted hydraulic exchange, against reservations
     // made before the 1D solve. This also preserves every sample in a batch.
     publishNodeRows(ctx);
@@ -4344,6 +4348,267 @@ void SurfaceRouter2D::applySpillQuality(SimulationContext& ctx, double dt) {
     std::sort(spill_cells_.begin(), spill_cells_.end());
     spill_cells_.erase(std::unique(spill_cells_.begin(), spill_cells_.end()), spill_cells_.end());
     solver_->syncCellMasses(spill_cells_);
+}
+
+void SurfaceRouter2D::FvOutflowRecord::fit(std::size_t receivers, std::size_t ns) {
+    if (water.size() == receivers && credit.size() == receivers * ns)
+        return;
+    water.assign(receivers, 0.0);
+    credit.assign(receivers * ns, 0.0);
+    adjust.assign(receivers * ns, 0.0);
+    any = false;
+}
+
+double* SurfaceRouter2D::couplingQueueRow(SimulationContext& ctx, std::size_t node,
+                                          std::size_t row) {
+    const auto& tr = state_.transport;
+    const auto npol = static_cast<std::size_t>(tr.n_pollut);
+    if (row < npol) {
+        auto& q = ctx.nodes.coupling_qual_queue;
+        return (node + 1) * npol <= q.size() ? &q[node * npol + row] : nullptr;
+    }
+    if (static_cast<int>(row) == tr.age_row)
+        return node < ctx.nodes.coupling_age_vol_queue.size()
+                   ? &ctx.nodes.coupling_age_vol_queue[node]
+                   : nullptr;
+    if (static_cast<int>(row) == tr.temp_row)
+        return node < ctx.nodes.coupling_temp_vol_queue.size()
+                   ? &ctx.nodes.coupling_temp_vol_queue[node]
+                   : nullptr;
+    if (row < npol + static_cast<std::size_t>(tr.n_msx)) {
+        auto& mq = ctx.reactions.msx_coupling_queue;
+        const std::size_t k =
+            node * static_cast<std::size_t>(ctx.reactions.n_species()) + (row - npol);
+        return k < mq.size() ? &mq[k] : nullptr;
+    }
+    return nullptr;
+}
+
+void SurfaceRouter2D::recordFvOutflow(SimulationContext& ctx, const std::vector<double>& exch) {
+    const auto& tr = state_.transport;
+    const auto ns = static_cast<std::size_t>(tr.n_species);
+    const auto nn = static_cast<std::size_t>(ctx.n_nodes());
+    if (ns == 0 || node_row_conc_.size() < nn * ns)
+        return;
+    const std::size_t points = node_coupling_points_.size();
+    const std::size_t live = std::min(exch.size(), points);
+    // The beds carry species only when the aquifer transports the same rows.
+    const auto& beds = subsurface_.nodeBeds();
+    const bool with_beds = subsurface_.active() && subsurface_.transport().active() &&
+                           subsurface_.transport().n_species == tr.n_species &&
+                           subsurface_.bedRechargeVolumes().size() == beds.size();
+    const std::size_t receivers = points + (with_beds ? beds.size() : 0);
+    fv_pending_.fit(receivers, ns);
+    fv_due_.fit(receivers, ns);
+    // A batch closed inside the routing step is removed by the FV in the next step, after this
+    // step's correction; one closed after it is removed in the next step too.
+    FvOutflowRecord& record = fv_in_step_ ? fv_pending_ : fv_due_;
+    if (fv_in_.size() != nn) {
+        fv_in_.assign(nn, 0.0);
+        fv_out_.assign(nn, 0.0);
+        fv_keep_.assign(nn, -1.0);
+    }
+    fv_clip_.resize(nn * ns);
+
+    // Each node's gross water in (drains, the aquifer's return) and out (spills, recharge).
+    const auto node_of = [&](std::size_t r) -> std::size_t {
+        return static_cast<std::size_t>(r < points ? node_coupling_points_[r].node_idx
+                                                   : beds[r - points].node);
+    };
+    const auto out_of = [&](std::size_t r) -> double {
+        if (r < points)
+            return r < live && r < tr.exch_spill.size() ? tr.exch_spill[r] : 0.0;
+        return subsurface_.bedRechargeVolumes()[r - points];
+    };
+    for (std::size_t k = 0; k < live; ++k) {
+        const std::size_t ni = node_of(k);
+        if (ni >= nn)
+            continue;
+        const double spill = out_of(k);
+        fv_in_[ni] += std::max(0.0, exch[k] + spill);
+        fv_out_[ni] += spill;
+    }
+    if (with_beds) {
+        // The node's net bed volume plus its gross recharge is its gross return.
+        const auto& nv = subsurface_.nodeExchangeVolumes();
+        for (std::size_t b = 0; b < beds.size(); ++b) {
+            const std::size_t ni = node_of(points + b);
+            if (ni >= nn)
+                continue;
+            fv_in_[ni] += out_of(points + b);
+            fv_out_[ni] += out_of(points + b);
+        }
+        for (std::size_t ni = 0; ni < nv.size() && ni < nn; ++ni)
+            fv_in_[ni] += nv[ni];
+    }
+
+    const double f = options_.flow_2d_to_1d;
+    for (std::size_t r = 0; r < receivers; ++r) {
+        const std::size_t ni = node_of(r);
+        if (ni >= nn || !(fv_out_[ni] > 0.0))
+            continue;
+        if (fv_keep_[ni] < 0.0) {
+            // The paired outflow leaves at the published row it was credited at: it comes out
+            // of the node's queued inflow mass. Only the net outflow is the FV's to remove.
+            const double paired = std::min(std::max(0.0, fv_in_[ni]), fv_out_[ni]);
+            fv_keep_[ni] = 1.0 - paired / fv_out_[ni];
+            for (std::size_t sp = 0; sp < ns; ++sp) {
+                double clip = 0.0;
+                double* row = paired > 0.0 ? couplingQueueRow(ctx, ni, sp) : nullptr;
+                if (row) {
+                    *row -= paired * node_row_conc_[ni * ns + sp] * f;
+                    // A node richer than its cells cannot owe its queue mass: the receivers
+                    // give the deficit back instead.
+                    if (*row < 0.0 && !tr.signedRow(static_cast<int>(sp))) {
+                        clip = -*row / f;
+                        *row = 0.0;
+                    }
+                }
+                fv_clip_[ni * ns + sp] = clip;
+            }
+        }
+        const double w = out_of(r);
+        if (!(w > 0.0))
+            continue;
+        const double owed = w * fv_keep_[ni];
+        const double share = w / fv_out_[ni];
+        record.water[r] += owed;
+        for (std::size_t sp = 0; sp < ns; ++sp) {
+            record.credit[r * ns + sp] += owed * node_row_conc_[ni * ns + sp];
+            record.adjust[r * ns + sp] -= fv_clip_[ni * ns + sp] * share;
+        }
+        record.any = true;
+    }
+    for (std::size_t r = 0; r < receivers; ++r) {
+        const std::size_t ni = node_of(r);
+        if (ni < nn) {
+            fv_in_[ni] = fv_out_[ni] = 0.0;
+            fv_keep_[ni] = -1.0;
+        }
+    }
+    if (with_beds)
+        for (std::size_t ni = 0; ni < nn; ++ni)
+            fv_in_[ni] = 0.0;
+}
+
+void SurfaceRouter2D::applyFvOutflowQuality(SimulationContext& ctx, double dt) {
+    fv_in_step_ = false;
+    if (!active_ || !fv_outflow_correction_ || !(dt > 0.0) || !(fv_due_.any || fv_pending_.any))
+        return;
+    auto& tr = state_.transport;
+    const auto ns = static_cast<std::size_t>(tr.n_species);
+    const auto nn = static_cast<std::size_t>(ctx.n_nodes());
+    const std::size_t points = node_coupling_points_.size();
+    const std::size_t receivers = fv_due_.water.size();
+    const auto& beds = subsurface_.nodeBeds();
+    if (receivers > points + beds.size() || fv_in_.size() != nn)
+        return;
+    const auto node_of = [&](std::size_t r) -> std::size_t {
+        return static_cast<std::size_t>(r < points ? node_coupling_points_[r].node_idx
+                                                   : beds[r - points].node);
+    };
+    fv_unapplied_.resize(ns, 0.0);
+    spill_cells_.clear();
+    // A receiver takes dm: a cell on its transport row, a bed on its aquifer arrival slot. An
+    // unsigned row gives no more than it holds.
+    const auto apply = [&](std::size_t r, std::size_t sp, double dm) {
+        if (dm == 0.0)
+            return;
+        if (r < points) {
+            if (spill_cells_.empty())
+                ensureHostCells(ISurfaceSolver::kHostMass);
+            const int cell = node_coupling_points_[r].cell_idx;
+            double& mass = tr.cell_mass[tr.idx(static_cast<int>(sp), cell)];
+            if (!tr.signedRow(static_cast<int>(sp)) && mass + dm < 0.0) {
+                fv_unapplied_[sp] += -(mass + dm);
+                dm = -mass;
+            }
+            mass += dm;
+            tr.gained_coupling[sp] += dm;
+            spill_cells_.push_back(cell);
+        } else {
+            const double booked =
+                subsurface_.bookBedMass(static_cast<int>(r - points), static_cast<int>(sp), dm);
+            fv_unapplied_[sp] += std::abs(dm - booked);
+        }
+    };
+    if (fv_due_.any) {
+        // What each node owes for its earlier batches and for the batches closed in this step.
+        for (std::size_t r = 0; r < receivers; ++r) {
+            const std::size_t ni = node_of(r);
+            if (ni < nn) {
+                fv_in_[ni] += fv_due_.water[r];
+                fv_out_[ni] += fv_pending_.water[r];
+            }
+        }
+        discharge_row_.resize(ns);
+        const double v = options_.vol_1d_to_2d;
+        for (std::size_t r = 0; r < receivers; ++r) {
+            const std::size_t ni = node_of(r);
+            if (ni >= nn)
+                continue;
+            // The FV removed the node's net coupling outflow of this step at the node's
+            // concentration after its quality step.
+            const double owed = fv_in_[ni];
+            const double removed = std::max(0.0, -ctx.nodes.coupling_inflow[ni]) * dt * v;
+            const double g =
+                fv_due_.water[r] > 0.0 && owed > 0.0 ? std::min(1.0, removed / owed) : 0.0;
+            nodeRowValues(ctx, static_cast<int>(ni), discharge_row_.data());
+            for (std::size_t sp = 0; sp < ns; ++sp) {
+                double& credit = fv_due_.credit[r * ns + sp];
+                double& adjust = fv_due_.adjust[r * ns + sp];
+                apply(r, sp, adjust + g * (fv_due_.water[r] * discharge_row_[sp] - credit));
+                credit -= g * credit;
+                adjust = 0.0;
+            }
+            fv_due_.water[r] -= g * fv_due_.water[r];
+            // Nothing of the earlier batches is left to remove: what was not removed keeps its
+            // batch credit.
+            const double left =
+                std::max(0.0, -(ctx.nodes.coupling_queue[ni] + ctx.nodes.coupling_volume[ni])) * v -
+                fv_out_[ni];
+            if (!(left > 1e-9 * (owed + fv_out_[ni]))) {
+                fv_due_.water[r] = 0.0;
+                std::fill_n(fv_due_.credit.begin() + static_cast<std::ptrdiff_t>(r * ns), ns, 0.0);
+            }
+        }
+        for (std::size_t r = 0; r < receivers; ++r) {
+            const std::size_t ni = node_of(r);
+            if (ni < nn)
+                fv_in_[ni] = fv_out_[ni] = 0.0;
+        }
+    }
+    // The batches closed in this step give back now what their floored queues could not take,
+    // and are the FV's to remove in the next step.
+    bool any = false;
+    for (std::size_t r = 0; r < receivers; ++r) {
+        for (std::size_t sp = 0; sp < ns; ++sp) {
+            double& adjust = fv_pending_.adjust[r * ns + sp];
+            apply(r, sp, adjust);
+            adjust = 0.0;
+            fv_due_.credit[r * ns + sp] += fv_pending_.credit[r * ns + sp];
+            fv_pending_.credit[r * ns + sp] = 0.0;
+        }
+        fv_due_.water[r] += fv_pending_.water[r];
+        fv_pending_.water[r] = 0.0;
+        any = any || fv_due_.water[r] > 0.0;
+    }
+    fv_due_.any = any;
+    fv_pending_.any = false;
+    if (!fv_unapplied_warned_ &&
+        std::any_of(fv_unapplied_.begin(), fv_unapplied_.end(), [](double m) { return m > 0.0; })) {
+        fv_unapplied_warned_ = true;
+        ctx.warnings.push_back(
+            "[2D quality] A node's coupling outflow carried less species than its coupling cell or "
+            "aquifer was credited, and the receiver held less than the difference; the remainder "
+            "was not removed from it.");
+    }
+    if (!spill_cells_.empty()) {
+        std::sort(spill_cells_.begin(), spill_cells_.end());
+        spill_cells_.erase(std::unique(spill_cells_.begin(), spill_cells_.end()),
+                           spill_cells_.end());
+        solver_->syncCellMasses(spill_cells_);
+    }
 }
 
 void SurfaceRouter2D::applyLinkSeepageQuality(const SimulationContext& ctx, bool fv_quality) {

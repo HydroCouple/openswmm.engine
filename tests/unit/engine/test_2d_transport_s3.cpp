@@ -391,6 +391,84 @@ TEST(SurfaceTransportS3, SpillCarriesTheMassThe1DBooksForIt) {
 }
 
 // ---------------------------------------------------------------------------
+// 2c. Test 2b's feed under FV routing. The node pairs each batch's spill
+//     against its drain and the FV removes the net spill in the next routing
+//     step at the junction's mixed concentration, booking it as the junction's
+//     outflow. With what the 1D took from the coupling queue (summed as it
+//     drains) and what is still queued, the coupled system's error is the
+//     1D's own, but for a net spill still to be removed at the end, which the
+//     mesh holds at its batch credit. The changing feed makes the junction
+//     richer than the pan, so the pairing floors the node's queue and the
+//     cell gives the deficit back.
+// ---------------------------------------------------------------------------
+TEST(SurfaceTransportS3, FvSpillCarriesTheMassTheFvBooksForIt) {
+    const std::string changing = "CTS 0:00 0.0\nCTS 0:06 8.0\nCTS 0:12 0.0\nCTS 0:20 0.0\n";
+    const std::string constant = "CTS 0:00 4.0\nCTS 0:20 4.0\n";
+    for (const auto* conc : {&constant, &changing})
+        for (const int sync : {0, 60}) {
+            const std::string name = conc == &constant ? "constant" : "changing";
+            SCOPED_TRACE(name + " concentration, COUPLING_SYNC " + std::to_string(sync));
+            const std::string inflows =
+                "[TIMESERIES]\n"
+                "QTS 0:00 0.3\nQTS 0:12 0.3\nQTS 0:12:05 0.0\nQTS 0:20 0.0\n" +
+                *conc +
+                "\n[INFLOWS]\n"
+                "J1 FLOW QTS FLOW   1.0 1.0\n"
+                "J1 Cu   CTS CONCEN 1.0 1.0\n\n";
+            const double c0 = conc == &constant ? 4.0 : 0.0;
+            std::string body = deck("J1", 0.5, 0.2, c0, inflows, 1.0);
+            const std::string dw = "DYNWAVE";
+            body.replace(body.find(dw), dw.size(), "FV");
+            if (sync > 0)
+                body.replace(body.find("REPORT_2D NO\n"), 13,
+                             "REPORT_2D NO\nCOUPLING_SYNC " + std::to_string(sync) + "\n");
+            const std::string tag = "_s3_fv_spill_" + name + "_sync" + std::to_string(sync);
+            {
+                std::ofstream file(tag + ".inp");
+                file << body;
+            }
+            CoupledRun r;
+            r.e = swmm_engine_create();
+            ASSERT_NE(r.e, nullptr);
+            ASSERT_EQ(swmm_engine_open(r.e, (tag + ".inp").c_str(), (tag + ".rpt").c_str(),
+                                       (tag + ".out").c_str(), nullptr),
+                      SWMM_OK);
+            ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+            ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+            r.eng = static_cast<openswmm::SWMMEngine*>(r.e);
+            const auto& ctx = r.eng->context();
+            const auto j1 = static_cast<std::size_t>(swmm_node_index(r.e, "J1"));
+            // ft3 mg/L: what the 1D took from the coupling queue, as it books it.
+            double received = 0.0, elapsed = 0.0, prev = 0.0;
+            while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0.0) {
+                const double dt = (elapsed - prev) * 86400.0;
+                prev = elapsed;
+                received += std::max(0.0, ctx.nodes.coupling_qual_inflow[j1]) * dt;
+            }
+            const auto& router = r.eng->surfaceRouter2D();
+            const auto& tr = router.state().transport;
+            const double f = m3_to_1d(router);
+            const auto o1 = static_cast<std::size_t>(swmm_node_index(r.e, "O1"));
+            const auto& mb = ctx.mass_balance;
+            ASSERT_GT(ctx.mass_balance_2d.coupling_1d_to_2d_in, 0.5) << "no spill";
+            ASSERT_FALSE(ctx.nodes.coupling_gross);
+            // The net spill the FV removed and booked as the junction's outflow.
+            const double sent = mb.qual_routing_outflow[0] - ctx.nodes.stat_total_load[o1];
+            ASSERT_GT(sent, 0.0);
+            double queued = 0.0;
+            for (double q : ctx.nodes.coupling_qual_queue)
+                queued += q;
+            const double in_flight =
+                std::max(0.0, -(ctx.nodes.coupling_queue[j1] + ctx.nodes.coupling_volume[j1])) *
+                (*router.state().node_row_conc)[j1];
+            const double mesh = (tr.gained_coupling[0] - tr.lost_coupling[0]) * f;
+            EXPECT_NEAR(sent + in_flight, received + mesh + queued, 1e-9 * (sent + received))
+                << "the mesh did not end with the spill mass the FV booked";
+            close(r);
+        }
+}
+
+// ---------------------------------------------------------------------------
 // 3. 1D → 2D outfall discharge. The same feed reaches O1 through C1 and O1 is
 //    the coupled node, so the discharge scatters onto the pan through the
 //    coupling_flux/coupling_src pair. C1 starts clean, so the outfall's
