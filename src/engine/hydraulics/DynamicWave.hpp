@@ -145,6 +145,8 @@ struct DWNodeArrays {
     std::vector<double> new_surf_area;
     std::vector<double> old_surf_area; ///< Surface area from last non-surcharged state
     std::vector<double> sumdqdh;
+    std::vector<double> sumdqdh_cond; ///< Summed |dqdh| from dt-scaled conduits (SLOT)
+    std::vector<double> sumdqdh_reg;  ///< Summed |dqdh| from dt-independent links (SLOT)
     std::vector<double> dYdT;
     std::vector<double> conduit_loss; ///< Incident net conduit loss (cfs)
     std::vector<double> loss_factor;  ///< Affordable fraction of conduit loss
@@ -164,6 +166,8 @@ struct DWNodeArrays {
         new_surf_area.assign(n, 0.0);
         old_surf_area.assign(n, 0.0);
         sumdqdh.assign(n, 0.0);
+        sumdqdh_cond.assign(n, 0.0);
+        sumdqdh_reg.assign(n, 0.0);
         dYdT.assign(n, 0.0);
         conduit_loss.assign(n, 0.0);
         loss_factor.assign(n, 1.0);
@@ -532,8 +536,9 @@ private:
     // Pre-allocated width-capping buffers (avoids thread_local per-call allocation)
     std::vector<double> wcap_d1_, wcap_d2_, wcap_dm_;
 
-    // Variable timestep state (matching legacy VariableStep in dynwave.c)
+    // Variable timestep state (matching legacy VariableStep / LastStep in dynwave.c)
     mutable double variable_step_ = 0.0;
+    double last_step_ = 0.0; ///< Last routing time step executed (sec)
 
     // Per-node working state (SoA)
     DWNodeArrays xnode_;
@@ -1069,6 +1074,34 @@ private:
      */
     double getLinkStep(const SimulationContext& ctx, int link_idx) const;
 
+    /**
+     * @brief Heuristic local time-step limit for nodes at or above crown under SLOT surcharge.
+     *
+     * Covers the exact set of non-outfall nodes skipped by the free-surface node CFL check.
+     * Enforces dt * (sum_cond dqdh(dt) + sum_reg dqdh) <= 8 * alpha^2 * area with
+     * alpha = min(courant_factor, 0.75) using a two-branch shrinking/growing bound.
+     * Does not mutate solver or context state.
+     *
+     * @param[in] ctx Matching resolved context with current node depths and crown elevations.
+     * @param[in] t_min Critical time step found so far (sec).
+     * @param[in] courant_factor Dimensionless variable-step safety factor.
+     * @param[in,out] min_node Updated with the limiting node index when a tighter step is found.
+     * @return Critical time step (sec), at most t_min.
+     */
+    double getPressureStep(const SimulationContext& ctx, double t_min, double courant_factor,
+                           int& min_node) const;
+
+    /**
+     * @brief Reconstruct SLOT pressure-step tracking state after restoring a hydraulic checkpoint.
+     *
+     * Sets last_step_ and rebuilds sumdqdh_cond / sumdqdh_reg from the restored link sensitivities
+     * and culvert inlet-control flags so resumed SLOT variable-step runs match uninterrupted runs.
+     *
+     * @param[in] ctx Matching restored simulation context.
+     * @param[in] last_step Previous completed routing interval in seconds (<= 0 at t = 0).
+     */
+    void rebuildPressureStepState(const SimulationContext& ctx, double last_step) noexcept;
+
 public:
     /**
      * @brief Check whether the node head-sensitivity working array is nonempty.
@@ -1129,6 +1162,17 @@ public:
      * @return Reference to the current sumdqdh entry in ft2/s.
      */
     double& nodeSumDqdh(int n) { return xnode_.sumdqdh[static_cast<std::size_t>(n)]; }
+
+    /**
+     * @brief Borrow mutable node dt-independent flow/head sensitivity accumulation (SLOT).
+     *
+     * Used by the non-conduit structure callback under SURCHARGE_METHOD SLOT to track
+     * dt-independent regulator/pump/coupling sensitivities separately from conduit dqdh.
+     *
+     * @param[in] n Valid nonnegative initialized node index, unchecked.
+     * @return Reference to the current sumdqdh_reg entry in ft2/s.
+     */
+    double& nodeSumDqdhReg(int n) { return xnode_.sumdqdh_reg[static_cast<std::size_t>(n)]; }
 
     /**
      * @brief Apply the private continuity update directly for a test fixture.

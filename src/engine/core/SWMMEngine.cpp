@@ -5902,6 +5902,12 @@ void SWMMEngine::stepRouting(double dt_routing) {
                 dw.nodeSumDqdh(n1) += dqdh;
                 if (!is_type4_pump)
                     dw.nodeSumDqdh(n2) += dqdh;
+                if (dw.surcharge_method == dynwave::SurchargeMethod::SLOT) {
+                    const double abs_dqdh = std::fabs(dqdh);
+                    dw.nodeSumDqdhReg(n1) += abs_dqdh;
+                    if (!is_type4_pump)
+                        dw.nodeSumDqdhReg(n2) += abs_dqdh;
+                }
             }
         }
 
@@ -5916,8 +5922,11 @@ void SWMMEngine::stepRouting(double dt_routing) {
             ctx_.options.node_continuity == NodeContinuity::EXPLICIT) {
             std::vector<std::pair<int, double>> gs;
             surface_router_.computeCouplingConductances(ctx_, gs);
-            for (const auto& [gn, gv] : gs)
+            for (const auto& [gn, gv] : gs) {
                 dw.nodeSumDqdh(gn) += gv;
+                if (dw.surcharge_method == dynwave::SurchargeMethod::SLOT)
+                    dw.nodeSumDqdhReg(gn) += std::fabs(gv);
+            }
         }
         if (dw.isInitialized() && split_ && split_->role == SWMM_SPLIT_NETWORK &&
             ctx_.options.node_continuity == NodeContinuity::EXPLICIT) {
@@ -5926,8 +5935,11 @@ void SWMMEngine::stepRouting(double dt_routing) {
             try {
                 std::vector<std::pair<int, double>> gs;
                 splitExchange(SWMM_SPLIT_CONDUCTANCE, dt, &gs);
-                for (const auto& [node, value] : gs)
+                for (const auto& [node, value] : gs) {
                     dw.nodeSumDqdh(node) += value;
+                    if (dw.surcharge_method == dynwave::SurchargeMethod::SLOT)
+                        dw.nodeSumDqdhReg(node) += std::fabs(value);
+                }
             } catch (...) {
                 split_error = std::current_exception();
             }
