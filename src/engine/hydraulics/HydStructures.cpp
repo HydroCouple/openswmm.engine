@@ -769,6 +769,7 @@ void StructureSolver::computeOrificeFlowK(SimulationContext& ctx, double* node_n
         // hcrest always uses n1 invert (link's declared upstream node)
         double hcrest = nodes.invert_elev[un1] + links.offset1[uj];
         double hcrown = 0.0;
+        double hmidpt = 0.0;
 
         double head, f;
         bool head_is_difference = false; // head = h1 - h2 (the tailwater controls)
@@ -783,7 +784,7 @@ void StructureSolver::computeOrificeFlowK(SimulationContext& ctx, double* node_n
             f = std::min(head / hCrit, 1.0);
         } else { // SIDE orifice
             hcrown = hcrest + y_full * setting;
-            double hmidpt = (hcrest + hcrown) / 2.0;
+            hmidpt = (hcrest + hcrown) / 2.0;
             if (h1 < hcrown && hcrown > hcrest)
                 f = (h1 - hcrest) / (hcrown - hcrest);
             else
@@ -849,42 +850,41 @@ void StructureSolver::computeOrificeFlowK(SimulationContext& ctx, double* node_n
         // --- Compute flow (matching legacy orifice_getFlow) ---
         // PARITY link.c orifice_getFlow: legacy uses pow(f, 1.5) — the
         // x·sqrt(x) closed form is not bit-identical, so keep std::pow.
-        double q = 0.0;
-        double dqdh = 0.0;
-        if (f <= 0.0) {
-            q = 0.0;
-        } else if (f < 1.0) {
-            q = cWeir * std::pow(f, 1.5);
-            dqdh = 1.5 * q / (f * hCrit);
-        } else {
-            q = cOrif * std::sqrt(head);
-            dqdh = q / (2.0 * head);
-        }
+        const bool has_flap = (links.has_flap_gate[uj] != 0);
+        auto evalOrificeFlow = [&](double h_in, double f_in, bool is_weir,
+                                   double& out_dqdh) -> double {
+            auto evalRaw = [&](double h_cur, double f_cur, double& d) -> double {
+                if (h_cur == 0.0 || f_cur <= 0.0) {
+                    d = 0.0;
+                    return 0.0;
+                }
+                if (is_weir) {
+                    double qv = cWeir * std::pow(f_cur, 1.5);
+                    d = 1.5 * qv / (f_cur * hCrit);
+                    return qv;
+                }
+                double qv = cOrif * std::sqrt(h_cur);
+                d = qv / (2.0 * h_cur);
+                return qv;
+            };
+            double qv = evalRaw(h_in, f_in, out_dqdh);
+            // --- ARMCO flap gate head loss (matching legacy orifice_getFlow) ---
+            if (has_flap && qv > 0.0 && a_eff > FUDGE_ORI) {
+                double veloc = qv / a_eff;
+                double hLoss =
+                    (4.0 / GRAVITY) * veloc * veloc * std::exp(-1.15 * veloc / std::sqrt(h_in));
+                if (is_weir) {
+                    f_in = std::max(f_in - hLoss / hCrit, 0.0);
+                } else {
+                    h_in = std::max(h_in - hLoss, 0.0);
+                }
+                qv = evalRaw(h_in, f_in, out_dqdh);
+            }
+            return qv;
+        };
 
-        // --- ARMCO flap gate head loss (matching legacy orifice_getFlow) ---
-        if (links.has_flap_gate[uj] && q > 0.0 && a_eff > FUDGE_ORI) {
-            double veloc = q / a_eff;
-            double hLoss =
-                (4.0 / GRAVITY) * veloc * veloc * std::exp(-1.15 * veloc / std::sqrt(head));
-            if (f < 1.0) {
-                f = f - hLoss / hCrit;
-                f = std::max(f, 0.0);
-            } else {
-                head = head - hLoss;
-                head = std::max(head, 0.0);
-            }
-            // Recompute flow at adjusted head/f (matching legacy recursive call)
-            if (f <= 0.0 || head <= 0.0) {
-                q = 0.0;
-                dqdh = 0.0;
-            } else if (f < 1.0) {
-                q = cWeir * std::pow(f, 1.5); // PARITY: legacy pow(f, 1.5)
-                dqdh = 1.5 * q / (f * hCrit);
-            } else {
-                q = cOrif * std::sqrt(head);
-                dqdh = q / (2.0 * head);
-            }
-        }
+        double dqdh = 0.0;
+        double q = evalOrificeFlow(head, f, (f < 1.0), dqdh);
 
         // --- Villemonte submergence correction ---
         // PARITY link.c orifice_getInflow:1929-1934: legacy applies the
@@ -920,6 +920,58 @@ void StructureSolver::computeOrificeFlowK(SimulationContext& ctx, double* node_n
             const double q_d = cOrif * std::sqrt(SI_SMOOTH_HEAD);
             q = q_d * head / SI_SMOOTH_HEAD;
             dqdh = q_d / SI_SMOOTH_HEAD;
+        }
+
+        // --- Fade out weir-to-orifice mismatch above the crown of a side orifice ---
+        if (is_side && f == 1.0 && y_link > 0.0 && h2 < hcrown && (has_flap || h2 > hcrest)) {
+            const double blend_span = 0.25 * y_link;
+            if (h1 < hcrown + blend_span) {
+                double dummy_dqdh = 0.0;
+
+                // Weir-regime flow limit as h1 approaches hcrown from below
+                double q_weir = evalOrificeFlow(y_link, 1.0, true, dummy_dqdh);
+                if (h2 > hcrest) {
+                    if (!siStructureLaws(ctx)) {
+                        double ratio = (h2 - hcrest) / y_link;
+                        if (ratio >= 1.0) {
+                            q_weir = 0.0;
+                        } else {
+                            q_weir *= std::pow(1.0 - std::pow(ratio, 1.5), 0.385);
+                        }
+                    } else {
+                        const double dh_crown = hcrown - h2;
+                        const double d = std::min(SI_SMOOTH_HEAD, y_link);
+                        const double ratio =
+                            (dh_crown >= d) ? (h2 - hcrest) / y_link : (y_link - d) / y_link;
+                        if (ratio >= 1.0) {
+                            q_weir = 0.0;
+                        } else {
+                            q_weir *= villemonte(ratio, 1.5);
+                            if (dh_crown < d && d > 0.0) {
+                                q_weir *= dh_crown / d;
+                            }
+                        }
+                    }
+                }
+
+                // Orifice-regime flow at h1 = hcrown
+                const double h_crown_orif = (h2 < hmidpt) ? (hcrown - hmidpt) : (hcrown - h2);
+                double q_orif = evalOrificeFlow(h_crown_orif, 1.0, false, dummy_dqdh);
+                if (siStructureLaws(ctx) && h2 >= hmidpt && h_crown_orif > 0.0 &&
+                    h_crown_orif < SI_SMOOTH_HEAD) {
+                    const double q_d = cOrif * std::sqrt(SI_SMOOTH_HEAD);
+                    q_orif = q_d * h_crown_orif / SI_SMOOTH_HEAD;
+                }
+
+                // Linearly fade crown mismatch to zero over 0.25 * opening height
+                const double delta_q = q_weir - q_orif;
+                const double weight = 1.0 - (h1 - hcrown) / blend_span;
+                q += delta_q * weight;
+                dqdh -= delta_q / blend_span;
+                if (dqdh < 0.0) {
+                    dqdh = 0.0;
+                }
+            }
         }
 
         q = std::max(q, 0.0);
