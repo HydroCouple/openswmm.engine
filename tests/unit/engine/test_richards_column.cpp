@@ -522,3 +522,129 @@ TEST(RichardsColumn, NumericalStepUnderflowRollsBackHealthyAndStiffColumns) {
     EXPECT_EQ(healthy.water, before_healthy);
     EXPECT_EQ(stiff.water, before_stiff);
 }
+TEST(RichardsColumn, RetentionChordNearSaturationIsAnExactInverse) {
+    for (const auto& p : {Material{.05, 12, 2, .5, 1.e-4}, Material{.02, 30, 2.5, .5, 1.e-4},
+                          Material{.05, 2, 1.6, .5, 1.e-4}}) {
+        // The last 1e-9 below theta_s follows the chord to zero head, a finite slope.
+        const double edge = pressure(p, .45, .45 - 1.e-9);
+        EXPECT_LT(edge, 0);
+        EXPECT_GT(edge, -1.e-4);
+        EXPECT_NEAR(theta(p, .45, 1.000001 * edge), .45 - 1.e-9, 1.e-14);
+        for (double h : {edge, .5 * edge, 1.e-3 * edge}) {
+            EXPECT_NEAR(theta(p, .45, h), .45 - 1.e-9 * h / edge, 1.e-15);
+            EXPECT_NEAR(pressure(p, .45, storage(p, .45, h)), h, 1.e-6 * std::abs(edge));
+        }
+    }
+}
+TEST(RichardsColumn, DrainedGreenRoofColumnNearSaturationAdvances) {
+    // Issue #243: this draining green-roof column (media over aggregate) drives Newton
+    // iterates to within about 1e-13 of saturation, where the van Genuchten pressure has a
+    // vertical tangent; the step controller then failed with the adaptive-step limit.
+    // Rows: water, volume, area, z, dz, theta_s, Ks, wilting, potential ET, theta_r, alpha,
+    // n, l, specific storage (SI).
+    const double rows[][14] = {
+        {1.01986008136026e-05, 4.99944325423729, 999.8886508474584, 0.12499999999999999, 0.025,
+         0.19999999999999996, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0},
+        {3.6474302504176337, 12.498608135593216, 999.8886508474573, 0.11875, 0.0125, 0.45,
+         4.166666666666667e-05, 0.1, 0.0, 0.05, 12.0, 2.0, 0.5, 0.0001},
+        {3.866387954242158, 12.498608135593216, 999.8886508474573, 0.10625, 0.0125, 0.45,
+         4.166666666666667e-05, 0.1, 0.0, 0.05, 12.0, 2.0, 0.5, 0.0001},
+        {4.10120975189583, 12.498608135593216, 999.8886508474573, 0.09374999999999999, 0.0125, 0.45,
+         4.166666666666667e-05, 0.1, 0.0, 0.05, 12.0, 2.0, 0.5, 0.0001},
+        {4.353634451130749, 12.498608135593228, 999.8886508474584, 0.08124999999999999, 0.0125,
+         0.45, 4.166666666666667e-05, 0.1, 0.0, 0.05, 12.0, 2.0, 0.5, 0.0001},
+        {4.6213108108821865, 12.498608135593216, 999.8886508474573, 0.06874999999999999, 0.0125,
+         0.45, 4.166666666666667e-05, 0.1, 0.0, 0.05, 12.0, 2.0, 0.5, 0.0001},
+        {4.895722054752121, 12.498608135593223, 999.8886508474579, 0.05624999999999999, 0.0125,
+         0.45, 4.166666666666667e-05, 0.1, 0.0, 0.05, 12.0, 2.0, 0.5, 0.0001},
+        {5.1602340140346765, 12.498608135593223, 999.8886508474579, 0.04374999999999998, 0.0125,
+         0.45, 4.166666666666667e-05, 0.1, 0.0, 0.05, 12.0, 2.0, 0.5, 0.0001},
+        {5.389656127776872, 12.498608135593223, 999.8886508474579, 0.031249999999999986, 0.0125,
+         0.45, 4.166666666666667e-05, 0.1, 0.0, 0.05, 12.0, 2.0, 0.5, 0.0001},
+        {1.1066322239429907, 3.124652033898304, 999.8886508474573, 0.023437499999999986, 0.003125,
+         0.4, 0.0005555555555555557, 0.0, 0.0, 0.02, 30.0, 2.5, 0.5, 0.0001},
+        {1.1532784602639012, 3.124652033898304, 999.8886508474573, 0.020312499999999983, 0.003125,
+         0.4, 0.0005555555555555557, 0.0, 0.0, 0.02, 30.0, 2.5, 0.5, 0.0001},
+        {1.1916957463900595, 3.124652033898307, 999.8886508474584, 0.017187499999999984, 0.003125,
+         0.4, 0.0005555555555555557, 0.0, 0.0, 0.02, 30.0, 2.5, 0.5, 0.0001},
+        {1.220331280772533, 3.1246520338983057, 999.8886508474579, 0.014062499999999985, 0.003125,
+         0.4, 0.0005555555555555557, 0.0, 0.0, 0.02, 30.0, 2.5, 0.5, 0.0001},
+        {1.2387085572914012, 3.1246520338983057, 999.8886508474579, 0.010937499999999984, 0.003125,
+         0.4, 0.0005555555555555557, 0.0, 0.0, 0.02, 30.0, 2.5, 0.5, 0.0001},
+        {1.247692751756024, 3.124652033898305, 999.8886508474575, 0.0078124999999999835, 0.003125,
+         0.4, 0.0005555555555555557, 0.0, 0.0, 0.02, 30.0, 2.5, 0.5, 0.0001},
+        {1.2497679782769815, 3.1246520338983057, 999.8886508474579, 0.004687499999999983, 0.003125,
+         0.4, 0.0005555555555555557, 0.0, 0.0, 0.02, 30.0, 2.5, 0.5, 0.0001},
+        {1.249855785803004, 3.1246520338982884, 999.8886508474523, 0.0015624999999999916,
+         0.0031249999999999833, 0.4, 0.0005555555555555557, 0.0, 0.0, 0.02, 30.0, 2.5, 0.5, 0.0001},
+    };
+    Column c;
+    c.options = {true, 8, 1.e-6, 1.e-4, 30};
+    for (const auto& r : rows) {
+        Cell x;
+        x.volume = r[1];
+        x.area = r[2];
+        x.z = r[3];
+        x.dz = r[4];
+        x.theta_s = r[5];
+        x.Ks = r[6];
+        x.wilting = r[7];
+        x.potential_et = r[8];
+        x.material = {r[9], r[10], r[11], r[12], r[13]};
+        c.cells.push_back(x);
+        c.water.push_back(r[0]);
+    }
+    for (double surface : {c.water[0], 0.0}) {
+        auto d = c;
+        d.water[0] = surface;
+        const double before = total(d);
+        std::vector<Column*> batch{&d};
+        const auto r = openswmm::richards::advance(batch, 11.384);
+        ASSERT_TRUE(r[0].ok) << r[0].error;
+        EXPECT_NEAR(total(d), before, 1.e-9 * before);
+    }
+}
+TEST(RichardsColumn, LayerPortsExchangeInsideTheOdeAndCloseTheBalance) {
+    // A free seepage port drains the saturated bottom cell, less with a less conductive soil.
+    auto fast = column(8, 1), slow = fast;
+    for (auto* c : {&fast, &slow}) {
+        c->water[0] = 0;
+        c->ports.push_back({8, c->cells[8].z, false});
+    }
+    for (std::size_t i = 1; i < slow.cells.size(); ++i)
+        slow.cells[i].Ks *= .5;
+    const double before = total(fast);
+    std::vector<Column*> batch{&fast, &slow};
+    const auto r = openswmm::richards::advance(batch, 300);
+    ASSERT_TRUE(r[0].ok) << r[0].error;
+    ASSERT_TRUE(r[1].ok) << r[1].error;
+    ASSERT_EQ(r[0].port_volume.size(), 1u);
+    EXPECT_GT(r[0].port_volume[0], 0);
+    EXPECT_LT(r[1].port_volume[0], r[0].port_volume[0]);
+    EXPECT_NEAR(before - total(fast), r[0].port_volume[0], 1.e-9);
+    EXPECT_LT(std::abs(r[0].balance), 1.e-9);
+    // A port head above the column fills its cell.
+    auto dry = column(8, .3);
+    dry.water[0] = 0;
+    dry.ports.push_back({4, 2, true});
+    const double dry_before = total(dry);
+    std::vector<Column*> one{&dry};
+    const auto fill = openswmm::richards::advance(one, 300);
+    ASSERT_TRUE(fill[0].ok) << fill[0].error;
+    EXPECT_GT(fill[0].port_volume[0], 0);
+    EXPECT_NEAR(total(dry) - dry_before, fill[0].port_volume[0], 1.e-9);
+    EXPECT_LT(std::abs(fill[0].balance), 1.e-9);
+    // A port on the surface reservoir, past the last cell or at a non-finite head rejects
+    // the batch and leaves it unchanged.
+    for (const Port& bad : {Port{0, 0, false}, Port{9, 0, false},
+                            Port{4, std::numeric_limits<double>::quiet_NaN(), true}}) {
+        auto good = column(), invalid = column();
+        invalid.ports.push_back(bad);
+        const auto water = good.water;
+        std::vector<Column*> mixed{&good, &invalid};
+        const auto rejected = openswmm::richards::advance(mixed, 60);
+        EXPECT_FALSE(rejected[0].ok);
+        EXPECT_FALSE(rejected[1].ok);
+        EXPECT_EQ(good.water, water);
+    }
+}

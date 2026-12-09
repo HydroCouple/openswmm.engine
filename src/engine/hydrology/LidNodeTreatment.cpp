@@ -289,6 +289,8 @@ void prepareQuality(SimulationContext& ctx, double dt) {
         state.quality_outlet_conc.assign(static_cast<std::size_t>(ctx.n_links()) *
                                              static_cast<std::size_t>(np),
                                          std::numeric_limits<double>::quiet_NaN());
+        // A Richards port can draw on several cells: its outlet carries their mixed mass.
+        std::vector<double> sent(static_cast<std::size_t>(ctx.n_links()), 0.0);
         for (const auto& port : state.quality_ports)
             if (port.volume < 0) {
                 const int i = port.cell;
@@ -308,10 +310,18 @@ void prepareQuality(SimulationContext& ctx, double dt) {
                         state.richards ? c[p] > 0 ? mass * std::clamp(out / c[p], 0.0, 1.0) : 0.0
                                        : std::min(v, water[i]) * out;
                     state.quality_mass[i * np + p] -= mass;
-                    state.quality_outlet_conc[port.link * np + p] = v > 0 ? accepted_out / v : 0;
+                    auto& outlet = state.quality_outlet_conc[port.link * np + p];
+                    outlet = (std::isnan(outlet) ? 0 : outlet) + accepted_out;
                     ctx.mass_balance.qual_routing_reacted[p] += mass - accepted_out;
                 }
                 water[i] = std::max(0.0, water[i] - v);
+                sent[port.link] += v;
+            }
+        for (int link = 0; link < ctx.n_links(); ++link)
+            for (int p = 0; p < np; ++p) {
+                auto& outlet = state.quality_outlet_conc[link * np + p];
+                if (!std::isnan(outlet))
+                    outlet = sent[link] > 0 ? outlet / sent[link] : 0;
             }
         for (std::size_t i = 0; i < water.size(); ++i)
             for (int p = 0; p < np; ++p) {
@@ -419,6 +429,8 @@ bool receiveQuality(SimulationContext& ctx, int node, int link, double volume, i
     if (r < 0 || volume <= 0)
         return false;
     auto& state = ctx.node_subtypes.storages.lid_state[r];
+    bool received = false;
+    // A Richards port can fill several cells: each receipt takes its share of the load.
     for (const auto& port : state.quality_ports)
         if (port.link == link && port.volume > 0) {
             const double held = mass * std::clamp(port.volume / volume, 0.0, 1.0);
@@ -426,9 +438,9 @@ bool receiveQuality(SimulationContext& ctx, int node, int link, double volume, i
                 static_cast<std::size_t>(port.cell * ctx.n_pollutants() + p))
                 state.quality_mass[port.cell * ctx.n_pollutants() + p] += held * dt;
             ctx.nodes.qual_mass_in[node * ctx.n_pollutants() + p] -= held;
-            return true;
+            received = true;
         }
-    return false;
+    return received;
 }
 double outletQuality(const SimulationContext& ctx, int node, int link, int p, double fallback) {
     const int r = ctx.node_subtypes.storage_row(node);

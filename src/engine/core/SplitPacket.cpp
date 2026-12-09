@@ -20,6 +20,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(GreenAmptState, S, Ks, IMDmax, IMD, F, Fu, Fu
                                    saturated)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(LidWaterTransfer, from, to, volume)
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(LidPortTransfer, link, cell, volume)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(LidPortCapacity, link, out, in)
 // Authored cell geometry/materials stay in each matching native model. Only the
 // qualified water state crosses this phase boundary; no chemistry/thermal state.
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(LidNodeState, richards_water, richards_pressure, richards_report,
@@ -27,8 +28,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(LidNodeState, richards_water, richards_pressu
                                    richards_mesh_start, richards_mesh_pending_finish,
                                    richards_mesh_routed, infiltration_head, quality_old_water,
                                    quality_transfers, quality_ports, quality_old_mobile,
-                                   mobile_delta, port_delta, held_volume, evap_volume,
-                                   captured_flow, treated_volume)
+                                   mobile_delta, port_delta, port_drain, port_fill, port_capacity,
+                                   held_volume, evap_volume, captured_flow, treated_volume)
 }
 
 namespace {
@@ -423,6 +424,14 @@ std::unique_ptr<Frame> decode(const Json& j, const openswmm::SimulationContext& 
                     require(p.link >= 0 && p.link < ctx.n_links() && p.cell >= -1 &&
                                 p.cell < int(size),
                             "Invalid Richards accepted port");
+                for (const auto* weights : {&row.state.port_drain, &row.state.port_fill})
+                    require((weights->empty() || weights->size() == size) &&
+                                std::all_of(weights->begin(), weights->end(),
+                                            [](double v) { return v >= 0; }),
+                            "Invalid Richards port response");
+                for (const auto& p : row.state.port_capacity)
+                    require(p.link >= 0 && p.link < ctx.n_links() && p.out >= 0 && p.in >= 0,
+                            "Invalid Richards port capacity");
                 auto h = column(item, "hydraulics", 8);
                 require(h[1] >= 0 && h[2] >= 0 && h[3] >= 0 && h[4] >= 0 && h[6] >= 0 && h[7] >= 0,
                         "Negative Richards hydraulic inventory");

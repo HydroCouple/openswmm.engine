@@ -25,6 +25,37 @@
 namespace openswmm::lidnode {
 namespace {
 constexpr double metres = .3048, cubic_metres = .028316846592;
+/** @brief Find this interval's free-port capacity of a link at a prepared Richards node.
+ * @return The link's entry, or null when no response was prepared for this node. */
+const LidPortCapacity* capacity(const LidNodeState& s, int link) {
+    for (const auto& c : s.port_capacity)
+        if (c.link == link)
+            return &c;
+    return nullptr;
+}
+/** @brief Spread one accepted port volume over the porous cells in response proportions.
+ * @param[in,out] s Prepared Richards state; port_delta and quality_ports receive each share.
+ * @param[in] weights Response water per cell, ft3; row 0 (mobile surface) is not booked here.
+ * @param[in] link Link exchanging the water.
+ * @param[in] volume Nonnegative accepted ft3.
+ * @param[in] sign -1 takes water from the cells, +1 gives it to them.
+ * @return Porous ft3 booked; the rest of volume is the mobile surface share. */
+double spread(LidNodeState& s, const std::vector<double>& weights, int link, double volume,
+              double sign) {
+    double total = 0, held = 0;
+    for (double w : weights)
+        total += w;
+    if (!(total > 0) || !(volume > 0))
+        return 0;
+    for (std::size_t k = 1; k < weights.size(); ++k)
+        if (weights[k] > 0) {
+            const double v = volume * weights[k] / total;
+            s.port_delta[k] += sign * v;
+            s.quality_ports.push_back({link, int(k), sign * v});
+            held += v;
+        }
+    return held;
+}
 }
 bool richardsMode(const SimulationContext& ctx, int node) {
     int r = ctx.node_subtypes.storage_row(node);
@@ -64,12 +95,26 @@ double exchangeRichardsPorts(SimulationContext& ctx, int link, double flow, doub
     const bool dest_held =
         dest_active && (richardsMode(ctx, dest) ? di > 0 : doff >= ctx.nodes.depth[dest]);
     double volume = std::abs(flow) * dt;
+    const LidPortCapacity *out = nullptr, *in = nullptr;
     if (source_active) {
         auto& s = ctx.node_subtypes.storages.lid_state[sr];
         if (source_held) {
             const auto& c = s.cells[si];
             double available = 0;
-            if (s.richards) {
+            if (s.richards && (out = capacity(s, link))) {
+                available = out->out;
+                double total = 0;
+                for (double w : s.port_drain)
+                    total += w;
+                // The surface share of a free drain is mobile node water.
+                if (s.port_drain[0] > 0)
+                    available = std::min(available, std::max(0., ctx.nodes.old_volume[source] +
+                                                                     (ctx.nodes.lat_flow[source] -
+                                                                      ctx.nodes.losses[source]) *
+                                                                         dt +
+                                                                     s.mobile_delta) *
+                                                        total / s.port_drain[0]);
+            } else if (s.richards) {
                 const auto p =
                     layers(ctx, ctx.node_subtypes.storages.lid[sr].control)[c.layer - 1].retention;
                 double cutoff = (so - .5 * (c.top + c.bottom)) * metres;
@@ -88,7 +133,10 @@ double exchangeRichardsPorts(SimulationContext& ctx, int link, double flow, doub
                                  (ctx.nodes.lat_flow[source] - ctx.nodes.losses[source]) * dt +
                                  s.mobile_delta));
     }
-    if (dest_held && richardsMode(ctx, dest)) {
+    if (dest_held && richardsMode(ctx, dest) &&
+        (in = capacity(ctx.node_subtypes.storages.lid_state[dr], link)))
+        volume = std::min(volume, in->in);
+    else if (dest_held && richardsMode(ctx, dest)) {
         auto& s = ctx.node_subtypes.storages.lid_state[dr];
         const auto& c = s.cells[di];
         const auto p =
@@ -102,7 +150,11 @@ double exchangeRichardsPorts(SimulationContext& ctx, int link, double flow, doub
     }
     if (source_active) {
         auto& s = ctx.node_subtypes.storages.lid_state[sr];
-        if (source_held) {
+        if (source_held && out) {
+            const double held = spread(s, s.port_drain, link, volume, -1);
+            s.mobile_delta -= volume - held;
+            ctx.nodes.inflow[source] += held / dt;
+        } else if (source_held) {
             s.port_delta[si] -= volume;
             s.quality_ports.push_back({link, si, -volume});
             ctx.nodes.inflow[source] += volume / dt;
@@ -112,7 +164,10 @@ double exchangeRichardsPorts(SimulationContext& ctx, int link, double flow, doub
     if (dest_active) {
         auto& s = ctx.node_subtypes.storages.lid_state[dr];
         double held = 0;
-        if (dest_held) {
+        if (dest_held && in) {
+            held = spread(s, s.port_fill, link, volume, 1);
+            ctx.nodes.outflow[dest] += held / dt;
+        } else if (dest_held) {
             const auto& c = s.cells[di];
             held = s.richards
                        ? volume
@@ -315,6 +370,116 @@ void publish(SimulationContext& ctx, RichardsNodeDraft&& d) noexcept {
     ctx.nodes.depth[d.node] = d.depth;
     ctx.nodes.head[d.node] = d.head;
 }
+void portResponses(const SimulationContext& ctx, std::vector<RichardsNodeDraft>& drafts,
+                   const std::vector<const richards::Column*>& accepted, double dt, bool mesh) {
+    const auto& st = ctx.node_subtypes.storages;
+    std::vector<int> slot(ctx.n_nodes(), -1);
+    for (std::size_t j = 0; j < drafts.size(); ++j)
+        slot[drafts[j].node] = int(j);
+    struct Held {
+        int link;
+        richards::Port out, in;
+        bool fills; // water stands above the port
+    };
+    std::vector<std::vector<Held>> held(drafts.size());
+    for (int link = 0; link < ctx.n_links(); ++link)
+        for (int side = 0; side < 2; ++side) {
+            const int n = side ? ctx.links.node2[link] : ctx.links.node1[link];
+            const int other = side ? ctx.links.node1[link] : ctx.links.node2[link];
+            if (n < 0 || other < 0 || n == other || slot[n] < 0)
+                continue;
+            const int j = slot[n];
+            const double offset = portOffset(ctx, link, n);
+            const int cell = portCell(st.lid_state[drafts[j].row], offset);
+            if (cell <= 0)
+                continue;
+            const double z = offset * metres;
+            const double h =
+                (ctx.nodes.invert_elev[other] +
+                 portDepth(ctx, other, portOffset(ctx, link, other)) - ctx.nodes.invert_elev[n]) *
+                metres;
+            // A pump lifts whatever reaches its intake and can fill a porous layer up to the soil
+            // surface whatever its suction head.
+            const bool pump = ctx.links.type[link] == LinkType::PUMP;
+            const double source = pump ? std::max(h, accepted[j]->cells.front().z) : h;
+            held[j].push_back(
+                {link, {cell, pump ? z : std::max(z, h), false}, {cell, source, true}, source > z});
+        }
+    // Each column with held ports reruns its interval from the same start, once with every
+    // port draining freely and, when a port has water above it, once with every port filling.
+    std::vector<richards::Column> columns;
+    std::vector<std::pair<int, bool>> owner;
+    std::vector<std::vector<std::size_t>> index; // held port of each response port
+    for (std::size_t j = 0; j < drafts.size(); ++j) {
+        auto& state = drafts[j].state;
+        state.port_drain.clear();
+        state.port_fill.clear();
+        state.port_capacity.clear();
+        if (held[j].empty())
+            continue;
+        const int node = drafts[j].node;
+        const auto& start = st.lid_state[drafts[j].row];
+        richards::Column col = *accepted[j];
+        col.water[0] =
+            (ctx.nodes.volume[node] + (mesh ? 0 : std::max(0., ctx.nodes.lat_flow[node]) * dt)) *
+            cubic_metres;
+        for (std::size_t k = 1; k < col.water.size(); ++k)
+            col.water[k] = start.richards_water[k] * cubic_metres;
+        state.port_drain.assign(col.water.size(), 0);
+        state.port_fill.assign(col.water.size(), 0);
+        std::vector<std::size_t> drains, fills;
+        col.ports.clear();
+        for (std::size_t p = 0; p < held[j].size(); ++p) {
+            col.ports.push_back(held[j][p].out);
+            state.port_capacity.push_back({held[j][p].link, 0, 0});
+            drains.push_back(p);
+            if (held[j][p].fills)
+                fills.push_back(p);
+        }
+        columns.push_back(col);
+        owner.push_back({int(j), false});
+        index.push_back(std::move(drains));
+        if (!fills.empty()) {
+            col.ports.clear();
+            for (std::size_t p : fills)
+                col.ports.push_back(held[j][p].in);
+            columns.push_back(std::move(col));
+            owner.push_back({int(j), true});
+            index.push_back(std::move(fills));
+        }
+    }
+    if (columns.empty())
+        return;
+    std::vector<richards::Column*> batch;
+    for (auto& c : columns)
+        batch.push_back(&c);
+    const auto reports = richards::advance(batch, dt);
+    for (std::size_t a = 0; a < columns.size(); ++a)
+        if (!reports[a].ok)
+            throw std::runtime_error("LID Richards port response at " +
+                                     ctx.node_names.name_of(drafts[owner[a].first].node) + ": " +
+                                     reports[a].error);
+    for (std::size_t a = 0; a < columns.size(); ++a) {
+        const auto [j, fill] = owner[a];
+        auto& state = drafts[j].state;
+        auto& weights = fill ? state.port_fill : state.port_drain;
+        const auto& before = accepted[j]->water;
+        double total = 0, delivered = 0;
+        for (std::size_t k = 0; k < weights.size(); ++k) {
+            const double change = columns[a].water[k] - before[k];
+            weights[k] = std::max(0., fill ? change : -change) / cubic_metres;
+            total += weights[k];
+        }
+        for (double v : reports[a].port_volume)
+            delivered += v / cubic_metres;
+        // A port cannot deliver more than the cells actually give up (or take up).
+        const double scale = delivered > total ? total / delivered : 1;
+        for (std::size_t p = 0; p < index[a].size(); ++p) {
+            auto& entry = state.port_capacity[index[a][p]];
+            (fill ? entry.in : entry.out) = reports[a].port_volume[p] / cubic_metres * scale;
+        }
+    }
+}
 LidNodeState routed(const SimulationContext& ctx, int r) {
     const auto& st = ctx.node_subtypes.storages;
     auto s = st.lid_state[r];
@@ -387,9 +552,13 @@ void prepareRichardsStep(SimulationContext& ctx, double dt, double evaporation,
                                      ctx.node_names.name_of(st.node_idx[rows[a]]) + ": " +
                                      reports[a].error);
     std::vector<detail::RichardsNodeDraft> drafts;
-    for (std::size_t a = 0; a < rows.size(); ++a)
+    std::vector<const richards::Column*> accepted;
+    for (std::size_t a = 0; a < rows.size(); ++a) {
         drafts.push_back(
             detail::draft(ctx, rows[a], columns[a], reports[a], dt, ctx.current_time + dt));
+        accepted.push_back(&columns[a]);
+    }
+    detail::portResponses(ctx, drafts, accepted, dt, false);
     for (auto& d : drafts)
         detail::publish(ctx, std::move(d));
 }

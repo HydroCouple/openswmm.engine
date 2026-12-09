@@ -352,7 +352,10 @@ retention and conductivity curves.
 The solver evolves complete cell water volume. Unsaturated moisture follows
 van Genuchten retention; saturated storage is theta_s + Ss*h. Thus moisture
 never exceeds porosity, while pressure and elastic water storage can increase
-under backwater. Specific storage is a physical input, not a numerical
+under backwater. Within 1e-9 of theta_s the retention curve is replaced by its
+chord to zero pressure head (micrometers of suction for common materials). The
+van Genuchten pressure has a vertical tangent at saturation; without the chord
+a draining cell a whisker below saturation stalls the implicit solve. Specific storage is a physical input, not a numerical
 stabilization setting. The porous column owns all pore water; the hydraulic
 storage node owns surface ponding only.
 
@@ -363,7 +366,30 @@ node lanes in batches of up to 64, with independent timesteps, error tests
 and completion masks. This is CPU batching; there is no GPU implementation.
 Time tolerance is applied to complete storage divided by geometric volume.
 Routing boundaries remain fixed during each routing interval, followed by
-one commit of the accepted hydraulic port transfers. Check both cell-size
+one commit of the accepted hydraulic port transfers.
+
+A link whose inlet or outlet lies in a porous layer (an underdrain, for
+example) exchanges water with the column through a port response. Each routing interval the column is advanced from the same start
+without ports, once more with every held port as a seepage face (port head
+= the higher of the port elevation and the connected node's head; a pump's
+intake drains to its elevation), and once
+more with each port whose connected head is above it as a source. The
+differences between these solutions give, per port, the volume the column
+can deliver or accept in the interval and the cells it comes from or goes
+to. The link withdraws or supplies at most that volume, and the accepted
+volume is taken from or added to the cells in the response's proportions,
+not the port cell alone. The orifice or weir equation sees the head of the
+column advanced without ports. Drainage therefore follows the column's
+conductivity and does not scale with ROUTING_STEP. A held port's outflow
+carries the volume-weighted mixture of the cells that supplied it; received
+water and its pollutant mass go to the receiving cells. Columns with held
+ports cost up to three advances per routing interval; mesh-coupled columns
+use the same response.
+
+The split is first order in the routing step. For the green-roof underdrain
+example (issue #243), the drained volume over the first hour differs by about
+2% between fixed 20 s and 1 s routing steps; the first 20 s step after a
+saturated start overshoots and the next one recovers. Check both cell-size
 and routing-step convergence for a new application.
 
 Without an active aquifer bed, a zero BOTTOM conductivity gives a sealed

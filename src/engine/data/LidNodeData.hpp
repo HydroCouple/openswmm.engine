@@ -51,6 +51,10 @@ struct LidPortTransfer {
     int link, cell;
     double volume;
 }; // positive into held water
+struct LidPortCapacity {
+    int link;
+    double out, in; // ft3 a held Richards layer port can deliver or take this interval
+};
 struct LidNodeState {
     bool richards = false;
     std::vector<double> richards_water;    // ft3, full porous stores; surface row is unused
@@ -81,6 +85,13 @@ struct LidNodeState {
     double mobile_delta = 0.0; // accepted port balance in the current hydraulic iteration
     std::vector<double>
         port_delta; // accepted link exchange volumes, reset each hydraulic iteration
+    // Free-port response of the last prepared Richards interval, ft3 per cell (row 0 is the
+    // mobile surface): the water each cell gives up when every held layer port drains freely,
+    // or takes up when every one fills freely. Routing spreads an accepted port volume over
+    // the cells in these proportions, up to the port's capacity. An empty port_capacity means
+    // no response was prepared, and a held port draws on its own cell only.
+    std::vector<double> port_drain, port_fill;
+    std::vector<LidPortCapacity> port_capacity;
     std::vector<LidNodeCell> cells; // top to bottom; MEDIA subdivided dynamically
     double held_volume = 0.0;
     double evap_volume = 0.0;
