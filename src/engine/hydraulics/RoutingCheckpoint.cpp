@@ -526,6 +526,8 @@ struct Router::RestartState {
      *     columns.
      * @param[in] held Producer-compatible flag selecting the held surcharge-volume node column
      *     (version 7); false zeroes it on read.
+     * @param[in] pressure_crit Producer-compatible flag selecting the per-node pressure-step
+     *     critical count column (version 8); false zeroes it on read.
      */
     void archive(Archive& a, bool thermal_lid_state, bool thermal_lid_contact_receipts,
                  bool gross_coupling = true, bool held = true, bool pressure_crit = true) {

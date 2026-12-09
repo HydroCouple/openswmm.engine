@@ -21,8 +21,11 @@
  *            - Surcharged node adjoining a submerged orifice (dt-independent regulator dqdh)
  *            - Street-inlet head-driven exchange (InletTest and Example7-Inlets at 30 s SLOT)
  *            - 2D coupling conductance feeding sumdqdh_reg (when built with 2D support)
- *            - SURCHARGE_METHOD TPA at 30 s and 60 s (EXPLICIT and SEMI_IMPLICIT)
- *            - Checkpoint save/restore mid-run rebuilding pressure-step state identically
+ *            - SURCHARGE_METHOD DYNAMIC_SLOT pure-conduit runs staying unshortened
+ *            - SURCHARGE_METHOD TPA at 0.5 s, 30 s, and 60 s (SEMI_IMPLICIT) and 30 s/60 s
+ *              (EXPLICIT)
+ *            - Checkpoint save/restore mid-run rebuilding pressure-step state identically (3-pipe,
+ *              orifice, 3-way junction, TPA, and 2D-coupled)
  *            - EXTRAN mode and unsurcharged free-surface SLOT runs remaining untouched
  *
  *          All test fixtures and reports are written under SLOT_VARSTEP_TEST_OUT_DIR in the build
@@ -199,9 +202,9 @@ void expectSameRoutingSteps(const RunMetrics& legacy, const RunMetrics& v6, doub
 std::string patchOption(const std::string& text, const std::string& key, const std::string& val) {
     const std::regex pat("(^|\n)([ \t]*" + key + "[ \t]+)[^\r\n]*", std::regex::icase);
     if (std::regex_search(text, pat))
-        return std::regex_replace(text, pat, "$1$2" + val);
+        return std::regex_replace(text, pat, "$01$02" + val);
     const std::regex opt_pat("(\\[OPTIONS\\][^\n]*\n)", std::regex::icase);
-    return std::regex_replace(text, opt_pat, "$1" + key + " " + val + "\n",
+    return std::regex_replace(text, opt_pat, "$01" + key + " " + val + "\n",
                               std::regex_constants::format_first_only);
 }
 
@@ -298,6 +301,59 @@ std::string surchargedOrificeDeck() {
            "QIN    0:10 0.05\n"
            "QIN    0:11 0.25\n"
            "QIN    6:00 0.25\n"
+           "\n[REPORT]\n"
+           "NODES ALL\n"
+           "LINKS ALL\n";
+}
+
+std::string surchargedThreeWayJunctionDeck() {
+    return "[OPTIONS]\n"
+           "FLOW_UNITS           CMS\n"
+           "FLOW_ROUTING         DYNWAVE\n"
+           "LINK_OFFSETS         DEPTH\n"
+           "SURCHARGE_METHOD     SLOT\n"
+           "START_DATE           01/01/2020\n"
+           "START_TIME           00:00:00\n"
+           "END_DATE             01/01/2020\n"
+           "END_TIME             06:00:00\n"
+           "REPORT_STEP          00:05:00\n"
+           "ROUTING_STEP         60\n"
+           "VARIABLE_STEP        0.75\n"
+           "LENGTHENING_STEP     0\n"
+           "MAX_TRIALS           8\n"
+           "HEAD_TOLERANCE       0.0015\n"
+           "\n[JUNCTIONS]\n"
+           "J1A    0.0 50.0 2.5 0 0\n"
+           "J1B    0.0 50.0 2.4 0 0\n"
+           "JHUB   0.0 50.0 2.3 0 0\n"
+           "J3     0.0 50.0 2.0 0 0\n"
+           "\n[OUTFALLS]\n"
+           "O1     0.0 FIXED 2.0 NO\n"
+           "\n[CONDUITS]\n"
+           "C1A    J1A  JHUB 300 0.013 0 0 0 0\n"
+           "C1B    J1B  JHUB 250 0.015 0 0 0 0\n"
+           "C2     JHUB J3   300 0.012 0 0 0 0\n"
+           "C3     J3   O1   300 0.013 0 0 0 0\n"
+           "\n[ORIFICES]\n"
+           "OR1    JHUB J3   SIDE 0.0 0.65 NO 0\n"
+           "\n[XSECTIONS]\n"
+           "C1A    CIRCULAR 1.0 0 0 0 1\n"
+           "C1B    CIRCULAR 0.9 0 0 0 1\n"
+           "C2     CIRCULAR 1.1 0 0 0 1\n"
+           "C3     CIRCULAR 1.2 0 0 0 1\n"
+           "OR1    CIRCULAR 0.6 0 0 0 1\n"
+           "\n[INFLOWS]\n"
+           "J1A    FLOW QINA 1 1 1\n"
+           "J1B    FLOW QINB 1 1 1\n"
+           "\n[TIMESERIES]\n"
+           "QINA   0:00 0.05\n"
+           "QINA   0:10 0.05\n"
+           "QINA   0:11 0.18\n"
+           "QINA   6:00 0.18\n"
+           "QINB   0:00 0.04\n"
+           "QINB   0:15 0.04\n"
+           "QINB   0:16 0.12\n"
+           "QINB   6:00 0.12\n"
            "\n[REPORT]\n"
            "NODES ALL\n"
            "LINKS ALL\n";
@@ -451,9 +507,9 @@ TEST(SlotVariableStepSurcharged, ThreePipe30sAnd60sLegacyAndV6Explicit) {
 
     // Mass-conserving fixed-step references (dt = 5 s, VARIABLE_STEP = 0):
     // EXTRAN and TPA both close continuity within 0.05%. SLOT carries a known pre-existing
-    // ~-1.93% t=0 storage accounting offset on initially-surcharged conduits (bisected to
-    // commit b4febca8); we record both the true EXTRAN/TPA references and the fixed-5 s SLOT
-    // baseline rather than treating -1.93% as mass-balanced.
+    // ~-1.93% t=0 storage accounting offset on initially-surcharged conduits; we record both
+    // the true EXTRAN/TPA references and the fixed-5 s SLOT baseline rather than treating
+    // -1.93% as mass-balanced.
     const RunMetrics ref_extran =
         runV6(out_dir.dir, "ref5_extran", threePipeSurchargedDeck("EXTRAN", 5.0, 0.0, 0.01, 8));
     const RunMetrics ref_tpa =
@@ -650,6 +706,10 @@ TEST(SlotVariableStepSurcharged, StreetInletExchangeInletTestAndExample7) {
 
     const RunMetrics inl_leg = runLegacy(out_dir.dir, "inlet_test_30", inlet_30);
     const RunMetrics inl_v6 = runV6(out_dir.dir, "inlet_test_30", inlet_30);
+    EXPECT_NE(inl_leg.rpt_text.find("Routing Time Step ........ 30.00 sec"), std::string::npos);
+    EXPECT_NE(inl_v6.rpt_text.find("Routing Time Step ........ 30.00 sec"), std::string::npos);
+    EXPECT_NE(inl_leg.rpt_text.find("Report Time Step ......... 00:01:00"), std::string::npos);
+    EXPECT_NE(inl_v6.rpt_text.find("Report Time Step ......... 00:01:00"), std::string::npos);
     EXPECT_LT(std::fabs(inl_leg.continuity_err_pct), 0.5);
     EXPECT_LT(std::fabs(inl_v6.continuity_err_pct), 0.5);
     EXPECT_LT(inl_leg.non_conv_pct, 1.0) << "InletTest legacy NC=" << inl_leg.non_conv_pct;
@@ -670,6 +730,8 @@ TEST(SlotVariableStepSurcharged, StreetInletExchangeInletTestAndExample7) {
 
     const RunMetrics ex7_leg = runLegacy(out_dir.dir, "ex7_slot_30", ex7_slot_30);
     const RunMetrics ex7_v6 = runV6(out_dir.dir, "ex7_slot_30", ex7_slot_30);
+    EXPECT_NE(ex7_leg.rpt_text.find("Routing Time Step ........ 30.00 sec"), std::string::npos);
+    EXPECT_NE(ex7_v6.rpt_text.find("Routing Time Step ........ 30.00 sec"), std::string::npos);
     EXPECT_LT(std::fabs(ex7_leg.continuity_err_pct), 0.5);
     EXPECT_LT(std::fabs(ex7_v6.continuity_err_pct), 0.5);
     EXPECT_LT(ex7_leg.non_conv_pct, 6.5) << "Ex7 legacy NC=" << ex7_leg.non_conv_pct;
@@ -715,29 +777,55 @@ TEST(SlotVariableStepSurcharged, TwoDimensionalCouplingConductanceEngages) {
 }
 #endif
 
+TEST(SlotVariableStepSurcharged, DynamicSlotPureConduitUnshortened) {
+    CaseDir out_dir("dynamic_slot_3pipe");
+
+    // DYNAMIC_SLOT already applies its own L / (|v| + c_p) pressure-celerity CFL in getLinkStep()
+    // (~8.96 s on the 3-pipe deck). Including DYNAMIC_SLOT in tracksPressureStep() acts only as a
+    // safety net for stiff regulators/inlets/2D exchange and must NOT shorten pure-conduit steps
+    // or emit ", pressure)" critical-node entries.
+    const RunMetrics r =
+        runV6(out_dir.dir, "ds_30", threePipeSurchargedDeck("DYNAMIC_SLOT", 30.0, 0.75, 0.01, 8));
+    ASSERT_FALSE(std::isnan(r.avg_step_sec));
+    ASSERT_FALSE(std::isnan(r.non_conv_pct));
+    EXPECT_NE(r.rpt_text.find("Routing Time Step ........ 30.00 sec"), std::string::npos);
+    EXPECT_LT(r.non_conv_pct, 1.0) << "DYNAMIC_SLOT NC=" << r.non_conv_pct;
+    EXPECT_NEAR(r.avg_step_sec, 8.96, 0.25)
+        << "DYNAMIC_SLOT pure-conduit avg_dt should remain unshortened near 8.96 s (got "
+        << r.avg_step_sec << " s)";
+    const std::string crit = extractSection(r.rpt_text, "Time-Step Critical Elements");
+    EXPECT_EQ(crit.find(", pressure)"), std::string::npos) << crit;
+}
+
 TEST(SlotVariableStepSurcharged, Tpa30sAnd60sExplicitAndSemiImplicit) {
     CaseDir out_dir("tpa_30_60");
 
     // 1) TPA SEMI_IMPLICIT: with the trapezoidal->instantaneous phi-fade extended to sealed TPA
-    //    junctions (matching EXTRAN), both 30 s and 60 s converge at full steps (<0.2% continuity,
-    //    <3% NC; previously +60% continuity / 90% NC).
-    for (const double dt : {30.0, 60.0}) {
+    //    junctions (matching EXTRAN), small-step (0.5 s), 30 s, and 60 s runs all converge cleanly
+    //    without triggering the explicit pressure-step limiter (<0.25% continuity, <3% NC).
+    for (const double dt : {0.5, 30.0, 60.0}) {
         SCOPED_TRACE("TPA SEMI_IMPLICIT dt=" + std::to_string(dt));
-        const std::string tag = "tpa_si_" + std::to_string(static_cast<int>(dt));
+        const std::string tag =
+            (dt < 1.0) ? "tpa_si_0p5" : ("tpa_si_" + std::to_string(static_cast<int>(dt)));
         const RunMetrics r = runV6(
             out_dir.dir, tag, threePipeSurchargedDeck("TPA", dt, 0.75, 0.01, 8, "SEMI_IMPLICIT"));
         EXPECT_LT(std::fabs(r.continuity_err_pct), 0.25)
             << "TPA SI cont=" << r.continuity_err_pct << "% NC=" << r.non_conv_pct;
         EXPECT_LT(r.non_conv_pct, 3.0)
             << "TPA SI cont=" << r.continuity_err_pct << "% NC=" << r.non_conv_pct;
-        EXPECT_GT(r.avg_step_sec, dt - 2.0)
+        const double min_expected_dt = (dt < 1.0) ? (0.9 * dt) : (dt - 2.0);
+        EXPECT_GT(r.avg_step_sec, min_expected_dt)
             << "TPA SI must skip pressure-step limiter (avg_dt=" << r.avg_step_sec << ")";
         EXPECT_EQ(extractSection(r.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
                   std::string::npos);
     }
 
-    // 2) TPA EXPLICIT on 3-pipe at 30 s and 60 s: pressure-step limiter engages (unlike before
-    //    where avg_dt stayed at 29.96 s / 59.83 s with +9.65% / -4.16% cont and 3.05% / 3.88% NC).
+    // 2) TPA EXPLICIT on 3-pipe at 30 s and 60 s: getPressureStep() engages (~10.69 s avg_dt,
+    //    2.08% NC vs 29.96 s / 59.83 s and 3.05% / 3.88% NC on base), but continuity remains
+    //    +6.22% at both 30 s and 60 s (5 s TPA reference: -0.024%). A blanket pressure-celerity
+    //    CFL is intentionally omitted because it shortens test_engine_tpa_continuity's force main
+    //    past its 2% parity tolerance against 30 s EXTRAN; continuity is therefore not asserted
+    //    as closed here.
     for (const double dt : {30.0, 60.0}) {
         SCOPED_TRACE("TPA EXPLICIT dt=" + std::to_string(dt));
         const std::string tag = "tpa_exp_" + std::to_string(static_cast<int>(dt));
@@ -757,6 +845,7 @@ TEST(SlotVariableStepSurcharged, Tpa30sAnd60sExplicitAndSemiImplicit) {
     const std::string ex7_tpa_30 =
         patchOption(patchOption(ex7_raw, "SURCHARGE_METHOD", "TPA"), "ROUTING_STEP", "30");
     const RunMetrics ex7_tpa = runV6(out_dir.dir, "ex7_tpa_30", ex7_tpa_30);
+    EXPECT_NE(ex7_tpa.rpt_text.find("Routing Time Step ........ 30.00 sec"), std::string::npos);
     EXPECT_LT(std::fabs(ex7_tpa.continuity_err_pct), 0.5);
     EXPECT_LT(ex7_tpa.non_conv_pct, 6.0);
     EXPECT_NE(extractSection(ex7_tpa.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
@@ -849,8 +938,81 @@ TEST(SlotVariableStepSurcharged, CheckpointRestoreRebuildsPressureStepState) {
                   extractSection(r_cont, "Time-Step Critical Elements"));
     };
 
-    verifyRoundTrip("ckpt_3pipe_60", threePipeSurchargedDeck("SLOT", 60.0, 0.75, 0.01, 8), 1800.0);
-    verifyRoundTrip("ckpt_orifice_60", surchargedOrificeDeck(), 1800.0);
+    verifyRoundTrip(
+        "ckpt_3pipe_60",
+        patchOption(threePipeSurchargedDeck("SLOT", 60.0, 0.75, 0.01, 8), "END_TIME", "01:00:00"),
+        1800.0);
+    verifyRoundTrip("ckpt_orifice_60", patchOption(surchargedOrificeDeck(), "END_TIME", "01:00:00"),
+                    1800.0);
+    verifyRoundTrip("ckpt_3way_60",
+                    patchOption(surchargedThreeWayJunctionDeck(), "END_TIME", "01:00:00"), 1800.0);
+    verifyRoundTrip(
+        "ckpt_tpa_60",
+        patchOption(threePipeSurchargedDeck("TPA", 60.0, 0.75, 0.01, 8), "END_TIME", "01:00:00"),
+        1800.0);
+    // Note: street-inlet junctions (nodes.is_inlet) are excluded from hydraulic checkpoints
+    // upstream by Router::checkCheckpointProfile(); inlet_conductance_fn_ in
+    // rebuildPressureStepState() is kept as a defensive hook if inlet checkpoints are enabled.
+#ifdef SLOT_VARSTEP_HAS_2D
+    {
+        // Coupled 2D SLOT deck with mesh aquifer profile (required by managed surface sessions)
+        // and initial 2D ponding (0.25 m) over coupling_area = 4.0 m^2 so 2D coupling conductance
+        // feeds sumdqdh_reg and must be recovered by rebuildPressureStepState() on restore.
+        std::string deck_2d = "[OPTIONS]\n"
+                              "FLOW_UNITS           CMS\n"
+                              "FLOW_ROUTING         DYNWAVE\n"
+                              "SURCHARGE_METHOD     SLOT\n"
+                              "START_DATE           01/01/2026\n"
+                              "START_TIME           00:00:00\n"
+                              "END_DATE             01/01/2026\n"
+                              "END_TIME             00:05:00\n"
+                              "REPORT_STEP          00:01:00\n"
+                              "ROUTING_STEP         30\n"
+                              "VARIABLE_STEP        0.75\n"
+                              "LENGTHENING_STEP     0\n"
+                              "MAX_TRIALS           8\n"
+                              "ALLOW_PONDING        NO\n"
+                              "\n[JUNCTIONS]\n"
+                              "J1      0.0   1.0   0.95   0.0   0\n"
+                              "\n[OUTFALLS]\n"
+                              "O1      0.0   FIXED 0.95   NO\n"
+                              "\n[CONDUITS]\n"
+                              "C1      J1    O1  300.0   0.013   0   0   0\n"
+                              "\n[XSECTIONS]\n"
+                              "C1      CIRCULAR  0.4   0   0   0   1\n"
+                              "\n[2D_OPTIONS]\n"
+                              "INTEGRATOR       EXPLICIT\n"
+                              "LTS_TIERS        1\n"
+                              "MAX_TIMESTEP     5\n"
+                              "DRY_DEPTH        0.002\n"
+                              "COUPLING_CD      0.7\n"
+                              "EVAPORATION      NO\n"
+                              "INFILTRATION     NO\n"
+                              "GROUNDWATER      YES\n"
+                              "REPORT_2D        NO\n"
+                              "\n[2D_VERTICES]\n"
+                              " 0.0    0.0   1.0\n"
+                              "10.0    0.0   1.0\n"
+                              "10.0   10.0   1.0\n"
+                              " 0.0   10.0   1.0\n"
+                              "\n[2D_TRIANGLES]\n"
+                              "0     1   2   0.03   0.25\n"
+                              "0     2   3   0.03   0.25\n"
+                              "\n[2D_VERTEX_NODE_MAP]\n"
+                              "0     J1    0.7  4.0\n"
+                              "\n[2D_AQUIFER_OPTIONS]\n"
+                              "CLOSURE          CLOSED_FORM\n"
+                              "NODE_ENROLMENT   ROWS\n"
+                              "LINK_SEEPAGE     NONE\n"
+                              "GW_ET            NONE\n"
+                              "\n[2D_AQUIFER]\n"
+                              "* 36 1 0.45 0.1 2 HG0 0.3 C_LOSS 0.02\n"
+                              "\n[REPORT]\n"
+                              "NODES ALL\n"
+                              "LINKS ALL\n";
+        verifyRoundTrip("ckpt_2d_30", deck_2d, 120.0);
+    }
+#endif
 }
 
 TEST(SlotVariableStepSurcharged, ExtranModeUntouched) {

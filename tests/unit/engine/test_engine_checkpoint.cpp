@@ -13574,11 +13574,13 @@ TEST(EngineCheckpoint, NetworkPollutantsFirstOrderSharedMeshOwnsPhysicalQueuesAn
     }
 }
 // Routing checkpoints before version 6 carry no gross 1D<->2D exchange water
-// (NodeData::coupling_drain_queue and siblings), and before version 7 no SEMI_IMPLICIT held
-// surcharge water (NodeData::held_volume). The gross queues restore from the net queue (the mass
-// queue was paired against the net water: drained water is its positive part, spilled water its
-// negative part) and the held water as none. The older files are a version 7 checkpoint with
-// those blocks cut out, re-framed through the surface and engine records around it.
+// (NodeData::coupling_drain_queue and siblings), before version 7 no SEMI_IMPLICIT held
+// surcharge water (NodeData::held_volume), and before version 8 no per-node pressure-step
+// critical counts (NodeData::stat_time_pressure_critical). The gross queues restore from the net
+// queue (the mass queue was paired against the net water: drained water is its positive part,
+// spilled water its negative part), and the held water and pressure-critical counts as zero. The
+// older files are a version 8 checkpoint with those blocks cut out, re-framed through the surface
+// and engine records around it.
 TEST(EngineCheckpoint, RoutingVersions5And6RestoreTheColumnsTheyLack) {
     SWMMEngine a;
     ASSERT_NO_THROW(startNetworkPollutants(a, "routing-v5-a", 0, true, true, 0));
@@ -13636,32 +13638,40 @@ TEST(EngineCheckpoint, RoutingVersions5And6RestoreTheColumnsTheyLack) {
     Archive hydraulic(spayload.substr(h_at + 8, h_size));
     hydraulic(hmagic, hversion, hmodel, hsum, body);
     hydraulic.finish();
-    ASSERT_EQ(hversion, 7u);
+    ASSERT_EQ(hversion, 8u);
 
     // Version 6 archives the four gross columns right after the node columns, version 7 the held
-    // surcharge column after them.
+    // surcharge column after them, and version 8 the pressure-step critical column after that.
     const auto& live = a.context().nodes;
     auto drain = live.coupling_drain_queue, spill = live.coupling_spill_queue,
          drain_in = live.coupling_drain_inflow, spill_out = live.coupling_spill_outflow;
     auto held = live.held_volume;
+    auto pressure_crit = live.stat_time_pressure_critical;
     ASSERT_TRUE(drain[us] != 0 || spill[us] != 0);
-    Archive gross_block, held_block;
+    Archive gross_block, held_block, pressure_block;
     gross_block.fixed(drain, spill, drain_in, spill_out);
     held_block.fixed(held);
+    pressure_block.fixed(pressure_crit);
     const auto cut = body.find(gross_block.bytes());
     ASSERT_NE(cut, std::string::npos) << "the gross block is not where version 6 puts it";
     ASSERT_EQ(body.find(gross_block.bytes(), cut + 1), std::string::npos);
     const auto held_at = cut + gross_block.bytes().size();
     ASSERT_EQ(body.compare(held_at, held_block.bytes().size(), held_block.bytes()), 0)
         << "the held column is not where version 7 puts it";
+    const auto pressure_at = held_at + held_block.bytes().size();
+    ASSERT_EQ(body.compare(pressure_at, pressure_block.bytes().size(), pressure_block.bytes()), 0)
+        << "the pressure-critical column is not where version 8 puts it";
 
-    for (const uint32_t target : {6u, 5u}) {
+    for (const uint32_t target : {7u, 6u, 5u}) {
         SCOPED_TRACE(target);
         auto older = body;
-        if (target == 6)
-            older.erase(held_at, held_block.bytes().size());
+        if (target == 7)
+            older.erase(pressure_at, pressure_block.bytes().size());
+        else if (target == 6)
+            older.erase(held_at, held_block.bytes().size() + pressure_block.bytes().size());
         else
-            older.erase(cut, gross_block.bytes().size() + held_block.bytes().size());
+            older.erase(cut, gross_block.bytes().size() + held_block.bytes().size() +
+                                 pressure_block.bytes().size());
         uint32_t older_version = target, older_sum = crc(older);
         Archive hout;
         hout(hmagic, older_version, hmodel, older_sum, older);
@@ -13687,16 +13697,19 @@ TEST(EngineCheckpoint, RoutingVersions5And6RestoreTheColumnsTheyLack) {
         EXPECT_EQ(restored.coupling_qual_queue, live.coupling_qual_queue);
         EXPECT_EQ(restored.depth, live.depth);
         EXPECT_EQ(b.context().links.flow, a.context().links.flow);
-        EXPECT_EQ(restored.held_volume, std::vector<double>(live.volume.size(), 0.0));
+        EXPECT_EQ(restored.held_volume,
+                  target == 7 ? held : std::vector<double>(live.volume.size(), 0.0));
+        EXPECT_EQ(restored.stat_time_pressure_critical,
+                  std::vector<double>(live.volume.size(), 0.0));
         ASSERT_EQ(restored.coupling_drain_queue.size(), live.coupling_queue.size());
         for (std::size_t i = 0; i < live.coupling_queue.size(); ++i) {
             const double q = live.coupling_queue[i];
-            EXPECT_EQ(restored.coupling_drain_queue[i], target == 6 ? drain[i] : std::max(0.0, q))
+            EXPECT_EQ(restored.coupling_drain_queue[i], target >= 6 ? drain[i] : std::max(0.0, q))
                 << i;
-            EXPECT_EQ(restored.coupling_spill_queue[i], target == 6 ? spill[i] : std::max(0.0, -q))
+            EXPECT_EQ(restored.coupling_spill_queue[i], target >= 6 ? spill[i] : std::max(0.0, -q))
                 << i;
-            EXPECT_EQ(restored.coupling_drain_inflow[i], target == 6 ? drain_in[i] : 0.0) << i;
-            EXPECT_EQ(restored.coupling_spill_outflow[i], target == 6 ? spill_out[i] : 0.0) << i;
+            EXPECT_EQ(restored.coupling_drain_inflow[i], target >= 6 ? drain_in[i] : 0.0) << i;
+            EXPECT_EQ(restored.coupling_spill_outflow[i], target >= 6 ? spill_out[i] : 0.0) << i;
         }
         while (b.context().elapsed_ms < b.context().options.totalDurationMs())
             ASSERT_NO_THROW(step(b));

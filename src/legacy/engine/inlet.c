@@ -2004,21 +2004,16 @@ double getOnGradeSubmergedCapturedFlow(TInlet* inlet, double q, int j, int m) {
 //=============================================================================
 
 /**
- * @brief Finds an inlet's captured flow for the current street and sewer node depths.
+ * @brief Evaluates an inlet's uncapped captured flow for the current street and sewer node depths.
  *
- * @details Custom, on-grade or on-sag capture as placement and design dictate; under DW routing
- * the head-difference rules of a submerged inlet (getDepthAboveInlet). Once the sewer head reaches
- * the street the exchange over the step is limited to the volume that brings the two heads to a
- * common level, |q| tStep <= |h1 - h2| s1 s2 / (s1 + s2) with s1, s2 the nodes' surface areas: a
- * capture node above its crown stores little more than its pipes' slots, and a larger exchange
- * overshoots it. Flows below FUDGE are returned as 0.
+ * @details Evaluates custom, on-grade (including submerged DW head-difference rules), or on-sag
+ * capture before applying the dynamic-wave per-step head-equalization cap.
  *
  * @param inlet An inlet object placed in a conduit link.
  * @param[in] i Index of the inlet's conduit link.
  * @param[in] j Index of the inlet's street (bypass) node.
  * @param[in] m Index of the inlet's sewer (capture) node.
- * @param[in] tStep Routing time step (sec).
- * @return Captured flow (cfs); negative for backflow from the sewer node.
+ * @return Uncapped captured flow (cfs); negative for backflow from the sewer node.
  */
 static double getRawInletFlow(TInlet* inlet, int i, int j, int m) {
     int placement;
@@ -2050,6 +2045,23 @@ static double getRawInletFlow(TInlet* inlet, int i, int j, int m) {
     return qc;
 }
 
+/**
+ * @brief Finds an inlet's captured flow for the current street and sewer node depths.
+ *
+ * @details Custom, on-grade or on-sag capture as placement and design dictate; under DW routing
+ * the head-difference rules of a submerged inlet (getDepthAboveInlet). Once the sewer head reaches
+ * the street the exchange over the step is limited to the volume that brings the two heads to a
+ * common level, |q| tStep <= |h1 - h2| s1 s2 / (s1 + s2) with s1, s2 the nodes' surface areas: a
+ * capture node above its crown stores little more than its pipes' slots, and a larger exchange
+ * overshoots it. Flows below FUDGE are returned as 0.
+ *
+ * @param inlet An inlet object placed in a conduit link.
+ * @param[in] i Index of the inlet's conduit link.
+ * @param[in] j Index of the inlet's street (bypass) node.
+ * @param[in] m Index of the inlet's sewer (capture) node.
+ * @param[in] tStep Routing time step (sec).
+ * @return Captured flow (cfs); negative for backflow from the sewer node.
+ */
 double getInletFlow(TInlet* inlet, int i, int j, int m, double tStep) {
     double qc = getRawInletFlow(inlet, i, j, m);
     // --- under DW flow routing, once the sewer head reaches the street the

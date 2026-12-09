@@ -3944,8 +3944,8 @@ void DWSolver::gatherConduitNodeFlows(SimulationContext& ctx) {
             }
 
             // (2) dQ/dH — conduits add to both end nodes unconditionally.
-            // Under SLOT surcharge, track dt-scaled conduit dqdh separately from
-            // dt-independent inlet-controlled culvert dqdh.
+            // Under EXPLICIT SLOT / DYNAMIC_SLOT / TPA surcharge, track dt-scaled conduit dqdh
+            // separately from dt-independent inlet-controlled culvert dqdh.
             const double dqdh_val = dqdh_[uj];
             sumdqdh += dqdh_val;
             if (track_slot) {
@@ -5452,49 +5452,65 @@ void DWSolver::rebuildPressureStepState(SimulationContext& ctx, double last_step
     std::vector<double> signed_1d_dqdh(un, 0.0);
     const auto& links = ctx.links;
     const auto& CD = ctx.link_subtypes.conduits;
+    // Pass 1: conduits in ascending link order (identical per-node order to gatherConduitNodeFlows
+    // CSR accumulation).
     for (int j = 0; j < n_links_; ++j) {
         const auto uj = static_cast<std::size_t>(j);
+        const int ci = (uj < tile_uj_to_ci_.size()) ? tile_uj_to_ci_[uj] : -1;
+        if (ci < 0)
+            continue;
         const int n1 = links.node1[uj];
         const int n2 = links.node2[uj];
         if (n1 < 0 || n2 < 0)
             continue;
         const auto un1 = static_cast<std::size_t>(n1);
         const auto un2 = static_cast<std::size_t>(n2);
-        const int ci = (uj < tile_uj_to_ci_.size()) ? tile_uj_to_ci_[uj] : -1;
-        if (ci >= 0) {
-            const auto uci = static_cast<std::size_t>(ci);
-            const auto ucr = static_cast<std::size_t>(tile_crow_[uci]);
-            const double dqdh_val = dqdh_[uj];
-            const double abs_dqdh = std::fabs(dqdh_val);
-            signed_1d_dqdh[un1] += dqdh_val;
-            signed_1d_dqdh[un2] += dqdh_val;
-            if (CD.inlet_control[ucr] == 0) {
-                xnode_.sumdqdh_cond[un1] += abs_dqdh;
-                xnode_.sumdqdh_cond[un2] += abs_dqdh;
-            } else {
-                xnode_.sumdqdh_reg[un1] += abs_dqdh;
-                xnode_.sumdqdh_reg[un2] += abs_dqdh;
-            }
+        const auto uci = static_cast<std::size_t>(ci);
+        const auto ucr = static_cast<std::size_t>(tile_crow_[uci]);
+        const double dqdh_val = dqdh_[uj];
+        const double abs_dqdh = std::fabs(dqdh_val);
+        signed_1d_dqdh[un1] += dqdh_val;
+        signed_1d_dqdh[un2] += dqdh_val;
+        if (CD.inlet_control[ucr] == 0) {
+            xnode_.sumdqdh_cond[un1] += abs_dqdh;
+            xnode_.sumdqdh_cond[un2] += abs_dqdh;
         } else {
-            const double dqdh_val = links.dqdh[uj];
-            const double abs_dqdh = std::fabs(dqdh_val);
-            const int pr_t4 = ctx.link_subtypes.pump_row(j);
-            const bool is_type4_pump =
-                (links.type[uj] == LinkType::PUMP && pr_t4 >= 0 &&
-                 ctx.link_subtypes.pumps.curve_type[static_cast<std::size_t>(pr_t4)] == 4);
-            signed_1d_dqdh[un1] += dqdh_val;
             xnode_.sumdqdh_reg[un1] += abs_dqdh;
-            if (!is_type4_pump) {
-                signed_1d_dqdh[un2] += dqdh_val;
-                xnode_.sumdqdh_reg[un2] += abs_dqdh;
-            }
+            xnode_.sumdqdh_reg[un2] += abs_dqdh;
+        }
+    }
+    // Pass 2: non-conduit links (orifices, weirs, outlets, pumps) in ascending link order,
+    // matching SWMMEngine::stepRouting()'s post-conduit scatter.
+    for (int j = 0; j < n_links_; ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        const int ci = (uj < tile_uj_to_ci_.size()) ? tile_uj_to_ci_[uj] : -1;
+        if (ci >= 0)
+            continue;
+        const int n1 = links.node1[uj];
+        const int n2 = links.node2[uj];
+        if (n1 < 0 || n2 < 0)
+            continue;
+        const auto un1 = static_cast<std::size_t>(n1);
+        const auto un2 = static_cast<std::size_t>(n2);
+        const double dqdh_val = links.dqdh[uj];
+        const double abs_dqdh = std::fabs(dqdh_val);
+        const int pr_t4 = ctx.link_subtypes.pump_row(j);
+        const bool is_type4_pump =
+            (links.type[uj] == LinkType::PUMP && pr_t4 >= 0 &&
+             ctx.link_subtypes.pumps.curve_type[static_cast<std::size_t>(pr_t4)] == 4);
+        signed_1d_dqdh[un1] += dqdh_val;
+        xnode_.sumdqdh_reg[un1] += abs_dqdh;
+        if (!is_type4_pump) {
+            signed_1d_dqdh[un2] += dqdh_val;
+            xnode_.sumdqdh_reg[un2] += abs_dqdh;
         }
     }
     // Recover any positive 2D or split coupling conductance carried in archived xnode_.sumdqdh.
     if (xnode_.sumdqdh.size() >= un) {
         for (std::size_t i = 0; i < un; ++i) {
             const double extra = xnode_.sumdqdh[i] - signed_1d_dqdh[i];
-            if (extra > 1.0e-12)
+            const double tol = std::max(1.0e-12, 1.0e-11 * std::fabs(xnode_.sumdqdh[i]));
+            if (extra > tol)
                 xnode_.sumdqdh_reg[i] += extra;
         }
     }

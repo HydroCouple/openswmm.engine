@@ -145,8 +145,10 @@ struct DWNodeArrays {
     std::vector<double> new_surf_area;
     std::vector<double> old_surf_area; ///< Surface area from last non-surcharged state
     std::vector<double> sumdqdh;
-    std::vector<double> sumdqdh_cond; ///< Summed |dqdh| from dt-scaled conduits (SLOT)
-    std::vector<double> sumdqdh_reg;  ///< Summed |dqdh| from dt-independent links (SLOT)
+    std::vector<double>
+        sumdqdh_cond; ///< Summed |dqdh| from dt-scaled conduits (EXPLICIT SLOT/DYNAMIC_SLOT/TPA)
+    std::vector<double>
+        sumdqdh_reg; ///< Summed |dqdh| from dt-independent links (EXPLICIT SLOT/DYNAMIC_SLOT/TPA)
     std::vector<double> dYdT;
     std::vector<double> conduit_loss; ///< Incident net conduit loss (cfs)
     std::vector<double> loss_factor;  ///< Affordable fraction of conduit loss

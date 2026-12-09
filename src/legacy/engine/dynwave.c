@@ -1303,7 +1303,7 @@ static void addInletRegConductance(int node, double g) {
  *          (`yCrown > FUDGE`). Physical-chamber junctions (`storageArea > 0`) use an implicit
  *          denominator and are skipped. Derived from a frozen-coefficient linearized analysis of
  *          the relaxed link-then-node Picard pass (`omega = 0.5`), which diverges at mode
- *          stiffness `mu = 18` and contracts by half each trial below `mu ≈ 12`. Uses a fixed
+ *          stiffness `mu = 18` and contracts by half each trial below `mu ~= 12`. Uses a fixed
  *          stiffness target `mu_target = 10.0` (`budget = 0.5 * mu_target * area = 5.0 * area`),
  *          decoupled from `CourantFactor` so lowering `VARIABLE_STEP` does not needlessly shorten
  *          surcharged steps:
