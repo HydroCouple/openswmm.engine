@@ -2069,12 +2069,20 @@ void ExplicitInertialSolver::checkSweRange() const {
     const double* OPENSWMM_RESTRICT head = state_->head.data();
     const double dry = opts_->dry_depth;
     if (useParallelCompaction(n_active, opts_->num_threads)) {
+        // Each thread keeps its own lowest failing index and the team folds
+        // them under a critical section: MSVC's OpenMP 2.0 has no min reduction.
         int first_bad = n_active;
-#pragma omp parallel for schedule(static) num_threads(opts_->num_threads) reduction(min : first_bad)
-        for (int k = 0; k < n_active; ++k) {
-            const int i = active_cells_[static_cast<std::size_t>(k)];
-            if (sweOutOfRange(depth[i], head[i], qcx_[i], qcy_[i], dry))
-                first_bad = std::min(first_bad, k);
+#pragma omp parallel num_threads(opts_->num_threads)
+        {
+            int local_bad = n_active;
+#pragma omp for schedule(static) nowait
+            for (int k = 0; k < n_active; ++k) {
+                const int i = active_cells_[static_cast<std::size_t>(k)];
+                if (sweOutOfRange(depth[i], head[i], qcx_[i], qcy_[i], dry))
+                    local_bad = std::min(local_bad, k);
+            }
+#pragma omp critical
+            first_bad = std::min(first_bad, local_bad);
         }
         if (first_bad < n_active)
             refuseSweRange(active_cells_[static_cast<std::size_t>(first_bad)]);
