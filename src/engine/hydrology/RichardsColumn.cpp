@@ -345,7 +345,8 @@ template <bool Packed> struct Batch {
      * @param rates Optional lane-sized directional bottom caps m3/s.
      * @param[out] success One success flag per lane; false retains a last trial iterate which must
      * not be accepted. Uses up to 35 Newton iterations, three-color finite-difference
-     * tridiagonal Jacobians and lower-bound damping. Updates report RHS/Newton counts;
+     * tridiagonal Jacobians and lower-bound damping; a store already at its lower bound keeps
+     * its value for that update. Updates report RHS/Newton counts;
      * does not write column water, reservations or accepted flux ledgers. Allocation
      * exceptions propagate. Callers decide retry/rollback and validate error estimates. */
     void implicit(const std::vector<double>& start, const std::vector<double>& steps,
@@ -446,7 +447,11 @@ template <bool Packed> struct Batch {
                             damping = 0;
                             break;
                         }
-                        if (delta[i] < 0)
+                        // A store already at its floor (an empty surface) keeps its value;
+                        // damping the whole update to zero would stall the step.
+                        if (delta[i] < 0 && out[i] <= lower_bound[i])
+                            delta[i] = 0;
+                        else if (delta[i] < 0)
                             damping =
                                 std::min(damping, 0.9 * (out[i] - lower_bound[i]) / -delta[i]);
                     }

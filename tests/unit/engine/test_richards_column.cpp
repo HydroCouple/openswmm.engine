@@ -648,3 +648,27 @@ TEST(RichardsColumn, LayerPortsExchangeInsideTheOdeAndCloseTheBalance) {
         EXPECT_EQ(good.water, water);
     }
 }
+TEST(RichardsColumn, WaterTableAtTheSoilSurfaceDrainsFromAnEmptySurface) {
+    // With the water table exactly at the soil surface the top cell's head equals the empty
+    // surface's, and the Newton step asks the empty surface for water. The surface stays at its
+    // floor and the column drains between columns a millimeter drier and wetter.
+    const double tables[] = {.999, 1, 1.001};
+    double drained[3] = {};
+    for (int t = 0; t < 3; ++t) {
+        auto c = column();
+        for (std::size_t i = 1; i < c.cells.size(); ++i)
+            c.water[i] =
+                c.cells[i].volume * storage(c.cells[i].material, .45, tables[t] - c.cells[i].z);
+        c.water[0] = std::max(0.0, tables[t] - 1);
+        c.ports.push_back({8, 0, false});
+        const double before = total(c);
+        std::vector<Column*> batch{&c};
+        const auto r = openswmm::richards::advance(batch, 60);
+        ASSERT_TRUE(r[0].ok) << tables[t] << ": " << r[0].error;
+        EXPECT_GE(c.water[0], 0);
+        EXPECT_NEAR(before - total(c), r[0].port_volume[0], 1.e-9);
+        drained[t] = r[0].port_volume[0];
+    }
+    EXPECT_GT(drained[1], drained[0]);
+    EXPECT_LT(drained[1], drained[2]);
+}
