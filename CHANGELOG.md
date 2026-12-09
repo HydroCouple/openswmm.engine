@@ -23,6 +23,24 @@ retroactive.
 
 ## [Unreleased]
 
+- **An inflow, dry weather flow, RDII, unit hydrograph or time pattern row SWMM 5 refuses is an error in OpenSWMM 6.0
+  too.** OpenSWMM 6.0 skipped short rows, read a word in a number field as 0, warned and ignored an `[INFLOWS]` or
+  `[DWF]` constituent that is no pollutant (a misspelled one included), ran an inflow whose time series or pattern was
+  never defined, and skipped an `[RDII]` row whose unit hydrograph was not defined. Like SWMM 5, it now reports ERROR
+  203, 205, 209 or 211 for each, at the row's first error in SWMM 5's order, and reads these three sections after the
+  rest of the file, so they may name objects written further down. A constituent that is a reactions species is still
+  read. `[PATTERNS]`: a pattern's first row must give its type (a number there was read as MONTHLY; now ERROR 205), a
+  later row gives factors only (a repeated type word was skipped; now ERROR 211), and only the first 24 factors are
+  read, as SWMM 5 reads them. A pollutant `[INFLOWS]` row with no type is CONCEN (it was stored as FLOW, which the
+  writer then saved as a row SWMM 5 refuses), and the writer saves each inflow's type as the run uses it, so a pollutant
+  inflow `swmm_ext_inflow_add` stored with no type (FLOW) is saved CONCEN. `[HYDROGRAPHS]`: a gage never defined is
+  ERROR 209, and SWMM 5's older format (one row with the R, T and K of all three responses) is now read; it was skipped.
+  **Results change** for a deck written in that format: its RDII now flows. Such a row given twice writes one WARNING
+  13, as SWMM 5 does. Kept, OpenSWMM 6.0 only: a month given as a number 1 to 12. One difference: for a word in an
+  initial abstraction field SWMM 5's ERROR 211 names the token before it; OpenSWMM 6.0 names the word.
+  `NumberFields.InflowsMatchLegacy`, `NumberFields.InflowsRowErrorsMatchLegacy`,
+  `NumberFields.InflowRowsReadAsLegacyReadsThem`, `NumberFields.OlderUnitHydrographRowRunsAsLegacy`,
+  `NumberFields.ApiPollutantInflowIsWrittenAsItRuns`. (openswmm.engine.benchmarks#10)
 - **Hargreaves evaporation averages the last seven days, as SWMM 5 does.** With `EVAPORATION TEMPERATURE` and a
   climate file, OpenSWMM 6.0 added the current temperature to its seven-day average on every climate step, so the
   average covered the last seven steps and the evaporation rate followed the day's temperature cycle. It now adds

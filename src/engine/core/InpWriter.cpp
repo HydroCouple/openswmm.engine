@@ -67,6 +67,7 @@
 #include "FvOptionRows.hpp"
 #include "UnitConversion.hpp"
 #include "../input/PostParseResolver.hpp"
+#include "../input/InputParseUtils.hpp"
 #include "../input/Tokenizer.hpp"
 
 // 2D model definition (plain define-free data structs; reached at runtime
@@ -4677,12 +4678,20 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                      "----------", "----------", "----------------");
         for (int j = 0; j < ctx.ext_inflows.count(); ++j) {
             auto u = static_cast<size_t>(j);
+            // The type as the run reads it (Inflow.cpp): a FLOW row is FLOW, any other row MASS
+            // or else CONCEN. swmm_ext_inflow_add stores FLOW when given no type, which a
+            // pollutant row may not be (legacy ERROR 205), and an empty type would shift the row.
+            const std::string& cons = ctx.ext_inflows.constituent[u];
+            const char* type =
+                ctx.pollutant_names.find(cons) < 0 && input::legacy_match(cons, "FLOW") ? "FLOW"
+                : input::Tokenizer::to_upper(ctx.ext_inflows.inflow_type[u]) == "MASS"  ? "MASS"
+                                                                                        : "CONCEN";
             std::fprintf(
                 f, "%-16s %-16s %-16s %-16s %.17g %.17g %.17g %-16s\n",
-                nN(ctx, ctx.ext_inflows.node_idx[u]), ctx.ext_inflows.constituent[u].c_str(),
+                nN(ctx, ctx.ext_inflows.node_idx[u]), cons.c_str(),
                 ctx.ext_inflows.ts_name[u].empty() ? "\"\"" : ctx.ext_inflows.ts_name[u].c_str(),
-                ctx.ext_inflows.inflow_type[u].c_str(), ctx.ext_inflows.m_factor[u],
-                ctx.ext_inflows.s_factor[u], ctx.ext_inflows.baseline[u],
+                type, ctx.ext_inflows.m_factor[u], ctx.ext_inflows.s_factor[u],
+                ctx.ext_inflows.baseline[u],
                 ctx.ext_inflows.pattern_name[u].empty() ? ""
                                                         : ctx.ext_inflows.pattern_name[u].c_str());
         }

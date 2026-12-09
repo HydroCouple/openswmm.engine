@@ -119,6 +119,8 @@
 #include <deque>
 #include <map>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1208,6 +1210,26 @@ struct SimulationContext {
     }
 
     /**
+     * @brief Every [PATTERNS] name the read has met, as legacy's counting pass registers it: a
+     *        pattern whose own rows are refused is still defined, so a row naming it is not
+     *        ERROR 209 (benchmarks #10). The value is -1 until the pattern's first row (two
+     *        items or more) is read. A pattern whose first row was refused is not in
+     *        `patterns`; its later rows are still read as continuation rows, as in legacy, and
+     *        the value counts their factors (legacy reads 24).
+     *
+     *          Parse-time scratch, cleared when resolve_cross_references ends.
+     */
+    std::unordered_map<std::string, int, CiHash, CiEqual> declared_patterns;
+
+    /** @brief Every [HYDROGRAPHS] name the read has met (declared_patterns' rule). */
+    std::unordered_set<std::string, CiHash, CiEqual> declared_unit_hyds;
+
+    /** @brief A pattern in `patterns` or one the read declared. */
+    bool pattern_declared(const std::string& name) const {
+        return patterns.find(name) >= 0 || declared_patterns.count(name) != 0;
+    }
+
+    /**
      * @brief Every unknown section header read, as (token as written, 1-based
      *        line number), in file order — legacy's "Unknown section '%s' at
      *        line %ld" warning names both.
@@ -1332,7 +1354,8 @@ struct SimulationContext {
         std::string msg;     ///< the error, as the handler formatted it
         std::string section; ///< the row's section tag
         int line = 0;        ///< the row's file line
-        /// True when every name legacy checks before @p msg is defined.
+        /// True when @p msg is the row's error: every name legacy checks before it is defined
+        /// (for an ERROR 209, the name it names is not).
         std::function<bool(const SimulationContext&)> names_defined;
     };
 

@@ -47,7 +47,10 @@
 
 #include <openswmm/engine/openswmm_climate.h>
 #include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/engine/openswmm_inflows.h>
 #include <openswmm/engine/openswmm_infrastructure.h>
+#include <openswmm/engine/openswmm_model.h>
+#include <openswmm/engine/openswmm_nodes.h>
 #include <openswmm/engine/openswmm_subcatchments.h>
 #include <openswmm/engine/openswmm_tables.h>
 #include <openswmm/legacy/engine/openswmm_solver.h>
@@ -60,7 +63,7 @@ using Lines = std::vector<std::string>;
 const char* const kDecks[] = {"keyword_prefix/network.inp",   "keyword_prefix/nodes.inp",
                               "keyword_prefix/hydrology.inp", "keyword_prefix/inflows.inp",
                               "keyword_prefix/inlets.inp",    "number_fields/extras.inp",
-                              "number_fields/hydrology.inp"};
+                              "number_fields/hydrology.inp",  "number_fields/inflows.inp"};
 
 const std::set<std::string> kNotSwept = {"TITLE", "CONTROLS"};
 
@@ -82,7 +85,7 @@ const std::map<std::string, Lines> kSections = {
     {"Options", {"OPTIONS"}}};
 
 /** Handler files whose phase of benchmarks #10 has not come yet. */
-const std::set<std::string> kPending = {"Inflows", "Infra", "Quality"};
+const std::set<std::string> kPending = {"Infra", "Quality"};
 
 /** The input handler file that reads @p section, or "" when kSections does not list it. */
 std::string handlerOf(const std::string& section) {
@@ -221,6 +224,18 @@ Sweep sweep(const std::string& handler, const Lines& values) {
                     // Owner (2026-12-05): a [REPORT] name not in the model stays v6's WARNING 109.
                     if (section == "REPORT" && lg.rfind("ERROR 209:", 0) == 0 && v6.empty())
                         continue;
+                    // Legacy names the token before a bad [HYDROGRAPHS] initial abstraction value
+                    // (rdii_readUnitHydParams reports tok[i + 2] for tok[i + 3]); v6 names the bad
+                    // one.
+                    using openswmm::input::legacy_findmatch;
+                    if (section == "HYDROGRAPHS" && ti >= 6 && ti <= 8 &&
+                        legacy_findmatch(tok[2], {"SHORT", "MEDIUM", "LONG"}) >= 0) {
+                        std::string named = v6;
+                        if (const auto at = named.find(" " + value + " "); at != std::string::npos)
+                            named.replace(at + 1, value.size(), tok[ti - 1]);
+                        if (lg == named)
+                            continue;
+                    }
                     const std::string tag = "number_fields/" + keep + stem + "_L" +
                                             std::to_string(li + 1) + "_T" + std::to_string(ti) +
                                             (value == "abc" ? "" : "_V" + value);
@@ -271,7 +286,7 @@ TEST(NumberFields, HydrologyMatchesLegacy) {
     expectLegacyErrors("Hydrology", {"abc", "-1", "0"});
 }
 TEST(NumberFields, InflowsMatchLegacy) {
-    expectLegacyErrors("Inflows");
+    expectLegacyErrors("Inflows", {"abc", "-1", "0"});
 }
 TEST(NumberFields, InfraMatchesLegacy) {
     expectLegacyErrors("Infra");
@@ -949,13 +964,13 @@ TEST(NumberFields, LidUsageToPervIsANumberAboveZero) {
 
 namespace {
 
-/** The acre-feet of a report's Runoff Quantity Continuity "Evaporation Loss" row; -1 if none. */
-double runoffEvaporationLoss(const std::string& rpt) {
-    const auto table = rpt.find("Runoff Quantity Continuity");
-    const auto row = rpt.find("Evaporation Loss", table);
-    if (table == std::string::npos || row == std::string::npos)
+/** The first value of the row @p row of the report table @p table (acre-feet); -1 if none. */
+double reportValue(const std::string& rpt, const std::string& table, const std::string& row) {
+    const auto at_table = rpt.find(table);
+    const auto at_row = rpt.find(row, at_table);
+    if (at_table == std::string::npos || at_row == std::string::npos)
         return -1.0;
-    const auto value = rpt.find_first_not_of(". ", row + std::string("Evaporation Loss").size());
+    const auto value = rpt.find_first_not_of(". ", at_row + row.size());
     return std::stod(rpt.substr(value));
 }
 
@@ -988,8 +1003,186 @@ TEST(NumberFields, LatitudeDefaultsToLegacys40) {
                               "number_fields/_latitude.v6.out", nullptr),
               0)
         << slurp("number_fields/_latitude.v6.rpt");
-    const double legacy = runoffEvaporationLoss(slurp("number_fields/_latitude.legacy.rpt"));
-    const double v6 = runoffEvaporationLoss(slurp("number_fields/_latitude.v6.rpt"));
+    const char* const kTable = "Runoff Quantity Continuity";
+    const double legacy =
+        reportValue(slurp("number_fields/_latitude.legacy.rpt"), kTable, "Evaporation Loss");
+    const double v6 =
+        reportValue(slurp("number_fields/_latitude.v6.rpt"), kTable, "Evaporation Loss");
     ASSERT_GT(legacy, 0.0);
     EXPECT_NEAR(v6, legacy, 0.0005); // the report's three decimals agree
+}
+
+// Legacy's inflow readers (inflow.c, rdii.c) refuse a row with too few items (ERROR 203), a
+// keyword they do not know (205), a name never defined (209) and a word for a number or a value
+// out of range (211), at the row's first such token in the reader's order. Its counting pass has
+// registered every pattern and unit hydrograph name, so a row naming one whose own rows are
+// refused reads as any other. v6 skipped short rows, read words as 0 or 1, only warned for a
+// constituent that is no pollutant, read a pattern's first row with a number for its type as
+// MONTHLY and a type repeated on a later row as nothing, skipped legacy's older unit hydrograph
+// format, and checked names in file order. Every error of the report is compared.
+TEST(NumberFields, InflowsRowErrorsMatchLegacy) {
+    const char* const kDaily = "DP   DAILY     0.8  1  1  1  1  1  1.3";
+    const char* const kMonthly2 = "MP             1    1  1  1  1  1";
+    const std::string kWeekend2 =
+        "WP             0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7";
+    const char* const kConcen = "J1   TSS    CTS   CONCEN   1.0   2.0   5     MP";
+    const char* const kMass = "J2   BOD    MTS   MASS     2.5   1.5   0.1   DP";
+    const char* const kFlow = "J1   FLOW   QTS   FLOW     1.0   1.5   0.5   HP";
+    const char* const kDwf = "J2   TSS    20    MP   HP";
+    const char* const kRdii = "J2   UH2   5000";
+    const char* const kGage = "UH1   G1";
+    const char* const kShort = "UH1   ALL   SHORT    0.02   1    2";
+    const char* const kOld =
+        "UH2   ALL   0.01   1   2   0.02   3   2   0.03   10   2   0.5   0.1   0.2";
+    const std::pair<std::string, std::string> cases[] = {
+        {kDaily, "DP"},
+        {kDaily, "DP   abc   0.8  1  1  1  1  1  1.3"},
+        {kDaily, "DP   0.8  1  1  1  1  1  1.3"},
+        {kDaily, "DP   abc   0.8\nDP   1   xyz"},
+        {kMonthly2, "MP   MONTHLY   1  1  1  1  1  1"},
+        {kMonthly2, "MP   1  1  abc  1  1  1"},
+        {kWeekend2, kWeekend2 + "  abc"},
+        {kConcen, "J1   TSS"},
+        {kConcen, "NOWHERE   TSS   CTS   CONCEN   1   abc"},
+        {kConcen, "J1   NOPOLL   CTS   CONCEN   1   abc"},
+        {kConcen, "J1   TSS   NOSERIES   CONCEN   1   abc"},
+        {kConcen, "J1   TSS   CTS   FLOW   1.0   2.0"},
+        {kConcen, "J1   TSS   CTS   CONCEN   abc   2.0   5   MP"},
+        {kConcen, "J1   TSS   CTS   CONCEN   1.0   abc"},
+        {kConcen, "J1   TSS   CTS   CONCEN   1.0   2.0   abc   NOPAT"},
+        {kConcen, "J1   TSS   CTS   CONCEN   1.0   2.0   5   NOPAT"},
+        {kMass, "J2   BOD   MTS   MASS   0   1.5"},
+        {kMass, "J2   BOD   MTS   MASS   abc"},
+        {kFlow, "J1   FLOW   QTS   abc   abc   1.5   0.5   HP"},
+        {kFlow, "J1   FLOWX   \"\"   FLOW   1.0   1.5   0.5"},
+        {kDwf, "J2   TSS"},
+        {kDwf, "NOWHERE   TSS   abc"},
+        {kDwf, "J2   NOPOLL   abc"},
+        {kDwf, "J2   TSS   abc   NOPAT"},
+        {kDwf, "J2   TSS   20   MP   NOPAT"},
+        {kDwf, "J2   TSS   20   MP   \"\"   HP"},
+        {kRdii, "J2   UH2"},
+        {kRdii, "NOWHERE   UH2   abc"},
+        {kRdii, "J2   NOUH   abc"},
+        {kRdii, "J2   UH2   -1"},
+        {kGage, "UH1   NOGAGE"},
+        {kGage, "UH1   G9\n\n[RAINGAGES]\nG9   INTENSITY   1:00   1.0   TIMESERIES   R1\n\n"
+                "[HYDROGRAPHS]"},
+        {kGage, "UH1\nUH3\n\n[RDII]\nJ1   UH3   10\n\n[HYDROGRAPHS]\nUH1   G1"},
+        {kShort, "UH1   ALL   SHORT   0.02"},
+        {kShort, "UH1   XYZ   SHORT   0.02   1   2"},
+        {kShort, "UH1   ALL   SHORT   abc   1   2"},
+        {kShort, "UH1   JULY   SHORT   0.02   1   2"},
+        {kShort, "UH1   ALL   OLDX   0.02   1   2"},
+        {kOld, "UH2   ALL   0.01   1   2   0.02   abc   2   0.03   10   2"},
+        {kOld, "UH2   ALL   0.01   1   2   0.02   3   2   0.03   10   2   0.5   abc"}};
+    const std::string inp = "number_fields/_inflows_case.inp";
+    for (const auto& [row, with] : cases) {
+        writeExtrasDeck(inp, row, with, "number_fields/inflows.inp");
+        ASSERT_NE(slurp(inp).find(with), std::string::npos) << "run from tests/unit/engine/data";
+        legacyFirst(inp, "number_fields/_inflows_case.legacy");
+        ASSERT_TRUE(fs::exists("number_fields/_inflows_case.legacy.rpt")) << with;
+        v6First(inp, "number_fields/_inflows_case.v6");
+        EXPECT_EQ(allErrors("number_fields/_inflows_case.v6.rpt"),
+                  allErrors("number_fields/_inflows_case.legacy.rpt"))
+            << with;
+    }
+}
+
+// [INFLOWS] is read after every other section, so its rows keep the file's order. A pollutant row
+// with no type is CONCEN, legacy's default (v6 stored FLOW, which its writer wrote back and
+// legacy refuses, ERROR 205). A pattern keeps 24 factors, as legacy reads, and legacy's older
+// unit hydrograph row gives the group all three responses.
+TEST(NumberFields, InflowRowsReadAsLegacyReadsThem) {
+    const std::string inp = "number_fields/_inflows_case.inp";
+    writeExtrasDeck(inp, "J1   TSS    CTS   CONCEN   1.0   2.0   5     MP", "J1   TSS    CTS",
+                    "number_fields/inflows.inp");
+    {
+        std::ofstream(inp, std::ios::app)
+            << "\n[PATTERNS]\nWP   0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7  0.7\n";
+    }
+    ASSERT_NE(slurp(inp).find("J1   TSS    CTS\n"), std::string::npos)
+        << "run from tests/unit/engine/data";
+    const std::string base = "number_fields/_inflows_case.v6";
+    fs::remove(base + ".rpt");
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(
+        swmm_engine_open(e, inp.c_str(), (base + ".rpt").c_str(), (base + ".out").c_str(), nullptr),
+        0)
+        << slurp(base + ".rpt");
+    ASSERT_EQ(swmm_ext_inflow_count(e), 3);
+    const char* const kConstituents[] = {"FLOW", "TSS", "BOD"};
+    const char* const kTypes[] = {"FLOW", "CONCEN", "MASS"};
+    for (int i = 0; i < 3; ++i) {
+        int node = -1;
+        char cons[32], ts[32], type[32], pat[32];
+        double m = 0.0, s = 0.0, b = 0.0;
+        ASSERT_EQ(swmm_ext_inflow_get(e, i, &node, cons, 32, ts, 32, type, 32, &m, &s, &b, pat, 32),
+                  SWMM_OK);
+        EXPECT_STREQ(cons, kConstituents[i]);
+        EXPECT_STREQ(type, kTypes[i]);
+    }
+    const int wp = swmm_pattern_index(e, "WP");
+    int factors = 0;
+    ASSERT_EQ(swmm_pattern_get_factor_count(e, wp, &factors), SWMM_OK);
+    EXPECT_EQ(factors, 24);
+    // UH1: ALL SHORT and JUN MEDIUM; UH2: the older row's SHORT, MEDIUM and LONG.
+    EXPECT_EQ(swmm_hydrograph_count(e), 5);
+    swmm_engine_destroy(e);
+}
+
+// Legacy's older unit hydrograph row (readOldUHFormat) gives a group all three responses and
+// their initial abstraction; v6 skipped it, so a deck in that format produced no RDII. With the
+// J1 row gone, only UH2, written in that format, produces RDII here. Its row is given twice, which
+// legacy reports with one WARNING 13 for the row, not one per response.
+TEST(NumberFields, OlderUnitHydrographRowRunsAsLegacy) {
+    const std::string inp = "number_fields/_inflows_old_uh.inp";
+    const std::string old_row =
+        "UH2   ALL   0.01   1   2   0.02   3   2   0.03   10   2   0.5   0.1   0.2";
+    writeExtrasDeck(inp, "J1   UH1   10000", "", "number_fields/inflows.inp");
+    writeExtrasDeck(inp, old_row, old_row + "\n" + old_row, inp);
+    ASSERT_EQ(slurp(inp).find("UH1   10000"), std::string::npos)
+        << "run from tests/unit/engine/data";
+    const std::string base = "number_fields/_inflows_old_uh";
+    ASSERT_EQ(swmm_run(inp.c_str(), (base + ".legacy.rpt").c_str(), (base + ".legacy.out").c_str()),
+              0)
+        << slurp(base + ".legacy.rpt");
+    ASSERT_EQ(swmm_engine_run(inp.c_str(), (base + ".v6.rpt").c_str(), (base + ".v6.out").c_str(),
+                              nullptr),
+              0)
+        << slurp(base + ".v6.rpt");
+    const char* const kTable = "Rainfall Dependent I/I";
+    const double legacy = reportValue(slurp(base + ".legacy.rpt"), kTable, "RDII Produced");
+    const double v6 = reportValue(slurp(base + ".v6.rpt"), kTable, "RDII Produced");
+    ASSERT_GT(legacy, 0.0);
+    EXPECT_NEAR(v6, legacy, 0.0005); // the report's three decimals agree
+    const auto warnings13 = [](const std::string& rpt) {
+        int n = 0;
+        for (auto at = rpt.find("WARNING 13:"); at != std::string::npos;
+             at = rpt.find("WARNING 13:", at + 1))
+            ++n;
+        return n;
+    };
+    EXPECT_EQ(warnings13(slurp(base + ".legacy.rpt")), 1);
+    EXPECT_EQ(warnings13(slurp(base + ".v6.rpt")), 1);
+}
+
+// swmm_ext_inflow_add stores FLOW when given no type. A pollutant row of that type runs as CONCEN
+// and is written CONCEN: FLOW there is legacy's ERROR 205, which v6 now gives too, so the saved
+// model would not open again.
+TEST(NumberFields, ApiPollutantInflowIsWrittenAsItRuns) {
+    const std::string base = "number_fields/_inflows_api";
+    const std::string saved = "number_fields/_inflows_api_saved.inp";
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, "number_fields/inflows.inp", (base + ".rpt").c_str(),
+                               (base + ".out").c_str(), nullptr),
+              0)
+        << "run from tests/unit/engine/data";
+    ASSERT_EQ(swmm_ext_inflow_add(e, swmm_node_index(e, "J2"), "TSS", "CTS", nullptr, 1.0, 1.0, 0.0,
+                                  nullptr),
+              SWMM_OK);
+    ASSERT_EQ(swmm_model_write_compat(e, saved.c_str(), SWMM_INP_PROFILE_SWMM5), SWMM_OK);
+    swmm_engine_destroy(e);
+    EXPECT_EQ(legacyFirst(saved, "number_fields/_inflows_api_saved.legacy"), "");
+    EXPECT_EQ(v6First(saved, "number_fields/_inflows_api_saved.v6"), "");
 }

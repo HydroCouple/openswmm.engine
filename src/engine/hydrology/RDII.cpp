@@ -254,6 +254,7 @@ void RDIISolver::init(SimulationContext& ctx) {
     // overriding earlier month-specific entries) can be flagged — matching
     // legacy WARN13 issued from rdii_readUnitHydParams().
     std::unordered_map<int, std::array<std::array<bool, 3>, 12>> params_seen;
+    bool row_warned = false; // legacy warns once per row, and an older-format row is 3 entries
 
     // Populate UH params from parsed [HYDROGRAPHS] data
     for (const auto& entry : ctx.unit_hyds.entries) {
@@ -263,6 +264,8 @@ void RDIISolver::init(SimulationContext& ctx) {
             idx = addUnitHydParams(entry.name, params);
         }
         auto& uh = uh_params[static_cast<size_t>(idx)];
+        if (!entry.continues_row)
+            row_warned = false;
 
         // PARITY rdii.c:424-426 — legacy forms the base time in HOURS and
         // stores both times TRUNCATED to whole seconds:
@@ -282,8 +285,9 @@ void RDIISolver::init(SimulationContext& ctx) {
         int m_end = (entry.month < 0) ? 11 : entry.month;
         int k = entry.response;
 
-        // Warn once per entry that re-assigns an already-assigned month;
-        // the values entered last are the ones used.
+        // Warn once per row that re-assigns an already-assigned month (an
+        // older-format row's three entries are one row); the values entered
+        // last are the ones used.
         auto& seen = params_seen[idx];
         bool repeated = false;
         for (int m = m_start; m <= m_end; ++m) {
@@ -291,8 +295,9 @@ void RDIISolver::init(SimulationContext& ctx) {
                 repeated = true;
             seen[static_cast<size_t>(m)][static_cast<size_t>(k)] = true;
         }
-        if (repeated) {
+        if (repeated && !row_warned) {
             ctx.warnings.push_back(format_warning(WARN_UH_PARAMS_REPEATED, entry.name));
+            row_warned = true;
         }
 
         for (int m = m_start; m <= m_end; ++m) {

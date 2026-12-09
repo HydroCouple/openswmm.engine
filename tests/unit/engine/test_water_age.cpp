@@ -1075,18 +1075,22 @@ TEST(WaterAgeTest, InflowAgeTimeseriesDrivesTheValue) {
            "the series value is being over-applied.";
 }
 
-// Z1 gate 4 — the silent-drop path has words now: a typo'd pollutant, a
-// deferred __TEMPERATURE__ row, an inert row under WATER_AGE OFF, and a
-// MASS-typed age row all WARN — and the runs still complete.
+// Z1 gate 4 — the silent-drop path has words now: a deferred __TEMPERATURE__
+// row, an inert row under WATER_AGE OFF, and a MASS-typed age row all WARN —
+// and the runs still complete. A typo'd pollutant is legacy's ERROR 209 at
+// open (benchmarks #10), where it was a warning.
 TEST(WaterAgeTest, InflowConstituentSilentDropReplacedByWarnings) {
     write_deck("_z1_typo.inp", "", true, /*pollutants=*/true, false, "", 5, false,
                "J0 TSSX \"\" CONCEN 1.0 1.0 5.0\n");
-    const auto typo = run_recording("_z1_typo.inp", "_z1_typo.rpt", "_z1_typo.out");
-    ASSERT_TRUE(typo.ok);
-    // U2 (2026-09-07) widened the accepted set — and the wording with it —
-    // now that a reactions species is a legal [INFLOWS] constituent.
-    EXPECT_TRUE(has_needle(typo.warnings, "matches no pollutant, reactions species or reserved"))
-        << "a misspelled [INFLOWS] constituent still vanishes silently.";
+    {
+        SWMM_Engine e = swmm_engine_create();
+        EXPECT_NE(swmm_engine_open(e, "_z1_typo.inp", "_z1_typo.rpt", "_z1_typo.out", nullptr),
+                  SWMM_OK);
+        swmm_engine_destroy(e);
+        std::ifstream in("_z1_typo.rpt");
+        const std::string rpt{std::istreambuf_iterator<char>(in), {}};
+        EXPECT_NE(rpt.find("ERROR 209: undefined object TSSX"), std::string::npos) << rpt;
+    }
 
     write_deck("_z1_temp.inp", "", true, false, false, "", 5, false,
                "J0 __TEMPERATURE__ \"\" CONCEN 1.0 1.0 20.0\n");

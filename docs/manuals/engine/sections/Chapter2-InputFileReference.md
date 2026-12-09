@@ -1919,6 +1919,8 @@ The recession limb ratio (K) is the ratio of the duration of the hydrograph’s 
 
 The optional initial abstraction parameters determine how much rainfall is lost at the start of a storm to interception and depression storage. If not supplied then the default is no initial abstraction.
 
+SWMM 5's older format, one line with all three responses, is also read: `Name  Month  R1  T1  K1  R2  T2  K2  R3  T3  K3  (Dmax  Drec  D0)`, where the three R, T, K sets are the short-, medium- and long-term responses and the initial abstraction parameters apply to each. OpenSWMM 6.0 also accepts Month as a number from 1 to 12; SWMM 5 refuses it (ERROR 205).
+
 Lines are processed in the order they appear, and an entry for ALL assigns its values to every month of the year. An ALL entry therefore overrides any month-specific values entered on earlier lines (e.g., if entries appear in the order JAN through SEP, ALL, OCT, NOV, DEC, the ALL entry replaces the values entered for JAN through SEP, leaving only OCT, NOV, and DEC with their own values). Whenever parameters for the same month and response type are supplied more than once, the values entered last are used and WARNING 13 is written to the status report.
 
 Example:
@@ -2069,7 +2071,7 @@ Remarks:
 The MONTHLY format is used to set monthly pattern factors for dry weather flow constituents.
 The DAILY format is used to set dry weather pattern factors for each day of the week, where Sunday is day 1.
 The HOURLY format is used to set dry weather factors for each hour of the day starting from midnight. If these factors are different for weekend days than for weekday days then the WEEKEND format can be used to specify hourly adjustment factors just for weekends.
-More than one line can be used to enter a pattern’s factors by repeating the pattern’s name (but not the pattern type) at the beginning of each additional line.
+More than one line can be used to enter a pattern’s factors by repeating the pattern’s name (but not the pattern type) at the beginning of each additional line. As in SWMM 5, only a pattern's first 24 factors are read.
 The pattern factors are applied as multipliers to any baseline dry weather flows or quality concentrations supplied in the [DWF] section. 
 
 Examples:

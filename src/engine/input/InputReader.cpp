@@ -101,6 +101,15 @@ int legacy_section_index(const std::string& tag) {
 bool legacy_knows_section(const std::string& tag) {
     return legacy_section_index(tag) >= 0;
 }
+
+/**
+ * @brief Sections read once every other section is: their rows name nodes, pollutants, series,
+ *     patterns and unit hydrographs that SWMM 5 writes further down, and legacy, which knows every
+ *     name before it reads a row, checks those names in the row's order (benchmarks #10).
+ */
+bool reads_after_every_section(const std::string& tag) {
+    return tag == "INFLOWS" || tag == "DWF" || tag == "RDII";
+}
 } // namespace
 
 // ============================================================================
@@ -275,8 +284,19 @@ bool InputReader::read_blocks(LineBlocks& blocks, SimulationContext& ctx) {
     std::vector<std::string> section_lines;   // its lines otherwise
     std::vector<int> line_numbers;            // the file line of each kept line
 
+    // Sections held for reads_after_every_section, in file order.
+    struct HeldSection {
+        std::string tag;
+        std::vector<std::string> lines;
+        std::vector<int> line_numbers;
+    };
+    std::vector<HeldSection> held_sections;
+
     auto flush_section = [&]() {
-        if (!current_tag.empty() && !skip) {
+        if (!current_tag.empty() && !skip && !views && reads_after_every_section(current_tag)) {
+            held_sections.push_back({current_tag, std::move(section_lines), line_numbers});
+            section_lines.clear();
+        } else if (!current_tag.empty() && !skip) {
             perf::ScopedTimer _pt(perf::sec_read_dispatch);
             ctx.input_cursor = {current_tag, &line_numbers, static_cast<std::size_t>(-1)};
             if (views) {
@@ -406,6 +426,14 @@ bool InputReader::read_blocks(LineBlocks& blocks, SimulationContext& ctx) {
     flush_section();
     if (!ctx.input_section_ranges.empty())
         ctx.input_section_ranges.back().last = lines_read_;
+
+    for (auto& held : held_sections) {
+        perf::ScopedTimer _pt(perf::sec_read_dispatch);
+        ctx.input_cursor = {held.tag, &held.line_numbers, static_cast<std::size_t>(-1)};
+        dispatch_section(held.tag, held.lines, ctx);
+        ctx.stamp_input_errors();
+        ctx.input_cursor = {};
+    }
 
     // Sections are dispatched in file order, so a property row naming an object
     // declared further down could not resolve. Give those rows one more pass now

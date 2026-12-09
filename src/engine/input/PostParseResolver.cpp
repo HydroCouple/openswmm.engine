@@ -3263,11 +3263,12 @@ void resolve_cross_references(SimulationContext& ctx) {
     // -------------------------------------------------------------------------
     // [INFLOWS] / [DWF] / [RDII] node re-resolution
     // -------------------------------------------------------------------------
-    // These sections may precede the node sections in the .inp — handlers
-    // store the raw node name and defer resolution here (legacy two-pass
-    // parsing is order-independent). A name that still fails to resolve is
-    // a fatal input error, matching legacy error_setInpError(ERR_NAME, ...)
-    // in inflow_readExtInflow/inflow_readDwfInflow/rdii_readRdiiInflow.
+    // The .inp reader reads these sections after every other one and refuses
+    // a row whose node is undefined (InflowsHandler). A row from another
+    // source (a GeoPackage, the API) may still name a node not yet resolved:
+    // a name that still fails to resolve is a fatal input error, matching
+    // legacy error_setInpError(ERR_NAME, ...) in inflow_readExtInflow/
+    // inflow_readDwfInflow/rdii_readRdiiInflow.
     // Iterate backwards so erase() keeps remaining indices valid.
     {
         auto resolve_node_rows = [&ctx](auto& store, std::vector<int>& idx,
@@ -3305,15 +3306,16 @@ void resolve_cross_references(SimulationContext& ctx) {
         for (int k = 0; k < ctx.patterns.count(); ++k)
             pattern_by_name.emplace(ctx.patterns.names[static_cast<std::size_t>(k)], k);
         auto check = [&](const std::string& name, const char* section, const std::string& node) {
-            if (!name.empty() && pattern_by_name.find(name) == pattern_by_name.end())
+            if (!name.empty() && pattern_by_name.find(name) == pattern_by_name.end() &&
+                ctx.declared_patterns.count(name) == 0)
                 ctx.push_row_error(format_error(ERR_NAME, name), section, node);
         };
         for (int i = 0; i < ctx.ext_inflows.count(); ++i)
             check(ctx.ext_inflows.pattern_name[static_cast<std::size_t>(i)], "INFLOWS",
                   ctx.ext_inflows.node_name[static_cast<std::size_t>(i)]);
         // A pollutant inflow's type is CONCEN or MASS (legacy inflow.c ERR_KEYWORD otherwise;
-        // InflowsHandler has already read the legacy prefix forms). FLOW is what this engine
-        // stores when a row gives no type.
+        // InflowsHandler has already checked .inp rows). FLOW is what swmm_ext_inflow_add stores
+        // when given no type: such a row runs as CONCEN and InpWriter writes it CONCEN.
         for (int i = 0; i < ctx.ext_inflows.count(); ++i) {
             const auto ui = static_cast<std::size_t>(i);
             const std::string& type = ctx.ext_inflows.inflow_type[ui];
@@ -4835,14 +4837,14 @@ void resolve_cross_references(SimulationContext& ctx) {
         if (!o.evap_ts_name.empty() && ctx.find_timeseries(o.evap_ts_name) < 0)
             ctx.push_row_error(format_error(ERR_NAME, o.evap_ts_name), "EVAPORATION",
                                o.evap_ts_name, 1);
-        if (!o.evap_recovery_pat.empty() && ctx.patterns.find(o.evap_recovery_pat) < 0)
+        if (!o.evap_recovery_pat.empty() && !ctx.pattern_declared(o.evap_recovery_pat))
             ctx.push_row_error(format_error(ERR_NAME, o.evap_recovery_pat), "EVAPORATION",
                                o.evap_recovery_pat, 1);
         if (!o.temp_ts_name.empty() && ctx.find_timeseries(o.temp_ts_name) < 0)
             ctx.push_row_error(format_error(ERR_NAME, o.temp_ts_name), "TEMPERATURE",
                                o.temp_ts_name, 1);
         for (const auto& pat : ctx.aquifers.upper_evap_pat)
-            if (!pat.empty() && ctx.patterns.find(pat) < 0)
+            if (!pat.empty() && !ctx.pattern_declared(pat))
                 ctx.push_row_error(format_error(ERR_NAME, pat), "AQUIFERS", pat, 13);
         for (const auto& curve : ctx.lid_controls.drain_curve)
             if (!curve.empty() && ctx.find_curve(curve) < 0)
@@ -4852,6 +4854,8 @@ void resolve_cross_references(SimulationContext& ctx) {
     // Every name is bound now: a row error held for a name defined further down is the row's
     // error when the name is defined, else the 209 raised above for it is (benchmarks #10).
     ctx.report_held_row_errors();
+    ctx.declared_patterns.clear();
+    ctx.declared_unit_hyds.clear();
 
     // -------------------------------------------------------------------------
     // Release excess vector capacity accumulated during parsing

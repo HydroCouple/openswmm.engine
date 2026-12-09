@@ -92,13 +92,18 @@ static int find_pattern(const PatternData& pat, const std::string& name) noexcep
 // handle_patterns()
 // ============================================================================
 
+/// The most factors legacy reads into a pattern (TPattern.factor); later tokens are not read.
+static constexpr std::size_t kMaxPatternFactors = 24;
+
 /**
- * @brief Append multiplier factors to named temporal patterns.
+ * @brief Read time patterns as legacy inflow_readDwfPattern does (inflow.c:426).
  *
- * New rows may explicitly select MONTHLY/DAILY/HOURLY/WEEKEND; omitted type defaults MONTHLY.
- * Repeating a name appends factors, even if a different type token is supplied (stored type remains
- * unchanged). Numeric conversion defaults to one on failure; no expected factor-length,
- * finite/range or duplicate-row validation. Short rows skip.
+ * Every row's name is declared first (legacy's counting pass, SimulationContext::
+ * declared_patterns). A row of fewer than two items is ERROR 203. A pattern's first row gives
+ * its type (MONTHLY, DAILY, HOURLY or WEEKEND by legacy findmatch; any other word, or a number,
+ * is ERROR 205), then factors; its later rows give factors only, so a type word there is
+ * ERROR 211, as is any word for a factor. Factors past the 24th are not read. A pattern whose
+ * first row was refused is not stored; its later rows are still checked.
  *
  * @param[in,out] ctx Authored model stores/diagnostics modified incrementally; existing rows
  *     retained and caller serializes mutations.
@@ -109,49 +114,41 @@ void handle_patterns(SimulationContext& ctx, const std::vector<std::string>& lin
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 2)
+        if (tok.empty())
             continue;
-        // Name  [Type]  Multipliers...
+        // Name  [Type]  Multipliers...  (the type on the pattern's first row only)
 
-        const std::string& name = tok[0];
-        int existing = find_pattern(ctx.patterns, name);
-
-        // Determine if the second token is a type keyword or a numeric value.
-        int type_code = parse_pattern_type(tok[1]);
-
-        if (type_code >= 0 && existing < 0) {
-            // New pattern with explicit type keyword
-            std::vector<double> facs;
-            for (std::size_t i = 2; i < tok.size(); ++i) {
-                facs.push_back(to_double(tok[i], 1.0));
-            }
-            ctx.patterns.add(name, type_code, facs);
-        } else if (type_code >= 0 && existing >= 0) {
-            // Same name with type keyword again — append multipliers
-            auto& facs = ctx.patterns.factors[static_cast<std::size_t>(existing)];
-            for (std::size_t i = 2; i < tok.size(); ++i) {
-                facs.push_back(to_double(tok[i], 1.0));
-            }
-        } else if (existing >= 0) {
-            // Continuation line — second token is numeric, append all values
-            auto& facs = ctx.patterns.factors[static_cast<std::size_t>(existing)];
-            for (std::size_t i = 1; i < tok.size(); ++i) {
-                facs.push_back(to_double(tok[i], 1.0));
-            }
-        } else {
-            // New pattern without explicit type — default to MONTHLY. A word that is neither
-            // a type nor a number is legacy's ERROR 205 (it used to be read as a factor of 1).
-            double first = 0.0;
-            if (!parse_double_strict(tok[1], first)) {
+        int& read = ctx.declared_patterns.try_emplace(tok[0], -1).first->second;
+        if (tok.size() < 2) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
+        std::size_t n = 1;
+        if (read < 0) {
+            read = 0;
+            const int type = parse_pattern_type(tok[1]);
+            if (type < 0) {
                 ctx.errors.push_back(format_error(ERR_KEYWORD, tok[1]));
                 continue;
             }
-            std::vector<double> facs;
-            for (std::size_t i = 1; i < tok.size(); ++i) {
-                facs.push_back(to_double(tok[i], 1.0));
-            }
-            ctx.patterns.add(name, 0, facs);
+            ctx.patterns.add(tok[0], type, {});
+            n = 2;
         }
+
+        const int p = find_pattern(ctx.patterns, tok[0]);
+        std::size_t count = p >= 0 ? ctx.patterns.factors[static_cast<std::size_t>(p)].size()
+                                   : static_cast<std::size_t>(read);
+        for (; n < tok.size() && count < kMaxPatternFactors; ++n, ++count) {
+            double f = 0.0;
+            if (!parse_double_strict(tok[n], f)) {
+                ctx.errors.push_back(format_error(ERR_NUMBER, tok[n]));
+                break;
+            }
+            if (p >= 0)
+                ctx.patterns.factors[static_cast<std::size_t>(p)].push_back(f);
+        }
+        if (p < 0)
+            read = static_cast<int>(count);
     }
 }
 
@@ -160,13 +157,45 @@ void handle_patterns(SimulationContext& ctx, const std::vector<std::string>& lin
 // ============================================================================
 
 /**
- * @brief Append raw external inflow rows for later reference/constituent resolution.
+ * @brief A reactions-component species named @p name. The component is applied after the read,
+ *     so this is known only once resolve_cross_references runs.
+ */
+static bool reaction_species(const SimulationContext& c, const std::string& name) {
+    return c.reactions.configured && c.reactions.find_species(name) >= 0;
+}
+
+/**
+ * @brief Hold the current row's errors when its constituent is neither a pollutant nor FLOW: it
+ *     may be a reactions-component species, decided only once the component is applied. When it
+ *     is not, legacy's ERROR 209 for it is the row's error; when it is, @p error (the row's
+ *     first error after the constituent, or "") is.
+ * @return True when the row has an error, so is not stored.
+ */
+static bool hold_species_row_errors(SimulationContext& ctx, const std::string& constituent,
+                                    std::string error) {
+    ctx.hold_row_error(
+        format_error(ERR_NAME, constituent),
+        [constituent](const SimulationContext& c) { return !reaction_species(c, constituent); });
+    if (error.empty())
+        return false;
+    ctx.hold_row_error(std::move(error), [constituent](const SimulationContext& c) {
+        return reaction_species(c, constituent);
+    });
+    return true;
+}
+
+/**
+ * @brief Read external inflows as legacy inflow_readExtInflow does (inflow.c:61), in its order.
  *
- * Requires NODE CONSTITUENT SERIES; short rows skip. Retains authored node name even when currently
- * unresolved. Optional type defaults FLOW, mass/series multipliers one and baseline zero, pattern
- * empty; permissive numeric conversion uses those defaults. Raw baseline/series units follow
- * constituent/type until loader conversion; no node creation, table binding, sign validation or
- * runtime source injection.
+ * Read after every other section (InputReader), so each name is known: fewer than three items
+ * is ERROR 203; the node, the constituent (a pollutant or FLOW, by legacy match) and a series
+ * that is given are ERROR 209 when undefined; a pollutant row's type is CONCEN or MASS (ERROR
+ * 205), a MASS row's Mfactor a number above zero, and the Sfactor and baseline numbers (ERROR
+ * 211); a baseline pattern undefined is ERROR 209. A refused row is not stored. A FLOW row's
+ * type and Mfactor are not read, as in legacy; a pollutant row with no type is CONCEN.
+ *
+ * This engine also reads the reserved species `__WATER_AGE__` and `__TEMPERATURE__`, and a
+ * reactions-component species, as a pollutant (hydrology/Inflow.cpp).
  *
  * @param[in,out] ctx Authored model stores/diagnostics modified incrementally; existing rows
  *     retained and caller serializes mutations.
@@ -177,33 +206,59 @@ void handle_inflows(SimulationContext& ctx, const std::vector<std::string>& line
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 3)
+        if (tok.empty())
             continue;
         // Node  Constituent  TimeSeries  [Type]  [Mfactor]  [Sfactor]  [Baseline]  [Pattern]
 
-        // The node may be defined in a later section (legacy two-pass parsing
-        // is order-independent) — store the raw name and let PostParseResolver
-        // re-resolve; a name that never resolves becomes ERR_NAME there.
+        if (tok.size() < 3) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
         const int node_idx = ctx.node_names.find(tok[0]);
-
+        if (node_idx < 0) {
+            ctx.errors.push_back(format_error(ERR_NAME, tok[0]));
+            continue;
+        }
         const std::string& constituent = tok[1];
-        const std::string& ts_name = tok[2];
+        const bool pollutant = ctx.pollutant_names.find(constituent) >= 0;
+        const bool reserved = constituent == "__WATER_AGE__" || constituent == "__TEMPERATURE__";
+        const bool flow = !pollutant && legacy_match(constituent, "FLOW");
+        const bool typed = !flow && tok.size() >= 4;
+        const bool concen = typed && legacy_match(tok[3], "CONCEN");
+        const bool mass = typed && !concen && legacy_match(tok[3], "MASS");
 
-        // Legacy inflow_readExtInflow match()es a pollutant row's type: a word that begins with
-        // CONCEN is CONCEN and one that begins with MASS is MASS. Any other word is kept as
-        // written; PostParseResolver refuses it on a pollutant row once pollutants are known.
-        std::string inflow_type =
-            (tok.size() > 3) ? Tokenizer::to_upper(tok[3]) : std::string("FLOW");
-        if (tok.size() > 3 && legacy_match(tok[3], "CONCEN"))
-            inflow_type = "CONCEN";
-        else if (tok.size() > 3 && legacy_match(tok[3], "MASS"))
-            inflow_type = "MASS";
+        // The row's first error after its constituent, in legacy's order.
+        std::string error;
+        double v = 0.0;
+        if (!tok[2].empty() && ctx.find_timeseries(tok[2]) < 0)
+            error = format_error(ERR_NAME, tok[2]);
+        else if (typed && !concen && !mass)
+            error = format_error(ERR_KEYWORD, tok[3]);
+        else if (mass && tok.size() >= 5 && (!parse_double_strict(tok[4], v) || v <= 0.0))
+            error = format_error(ERR_NUMBER, tok[4]);
+        else if (tok.size() >= 6 && !parse_double_strict(tok[5], v))
+            error = format_error(ERR_NUMBER, tok[5]);
+        else if (tok.size() >= 7 && !parse_double_strict(tok[6], v))
+            error = format_error(ERR_NUMBER, tok[6]);
+        else if (tok.size() >= 8 && !ctx.pattern_declared(tok[7]))
+            error = format_error(ERR_NAME, tok[7]);
+
+        if (pollutant || reserved || flow) {
+            if (!error.empty()) {
+                ctx.errors.push_back(std::move(error));
+                continue;
+            }
+        } else if (hold_species_row_errors(ctx, constituent, std::move(error))) {
+            continue;
+        }
+
+        const std::string inflow_type = flow ? "FLOW" : mass ? "MASS" : "CONCEN";
         double m_factor = (tok.size() > 4) ? to_double(tok[4], 1.0) : 1.0;
         double s_factor = (tok.size() > 5) ? to_double(tok[5], 1.0) : 1.0;
         double baseline = (tok.size() > 6) ? to_double(tok[6], 0.0) : 0.0;
         std::string pat = (tok.size() > 7) ? tok[7] : std::string{};
 
-        ctx.ext_inflows.add(node_idx, constituent, ts_name, inflow_type, m_factor, s_factor,
+        ctx.ext_inflows.add(node_idx, constituent, tok[2], inflow_type, m_factor, s_factor,
                             baseline, pat, tok[0]);
     }
 }
@@ -213,11 +268,14 @@ void handle_inflows(SimulationContext& ctx, const std::vector<std::string>& line
 // ============================================================================
 
 /**
- * @brief Append dry-weather inflow definitions with optional pattern names.
+ * @brief Read dry weather inflows as legacy inflow_readDwfInflow does (inflow.c:243), in its
+ *     order.
  *
- * Requires NODE CONSTITUENT AVERAGE; short rows skip. Retains node name for later resolution and up
- * to four positional pattern names. Stores authored flow/concentration average with permissive
- * numeric parsing; does not resolve constituent, validate patterns or apply loads.
+ * Read after every other section (InputReader): fewer than three items is ERROR 203; the node
+ * and the constituent (a pollutant or FLOW, by legacy match) are ERROR 209 when undefined; a
+ * word for the average value is ERROR 211; each of up to four patterns that is given and
+ * undefined is ERROR 209. A refused row is not stored. This engine also reads a
+ * reactions-component species as a pollutant (hydrology/Inflow.cpp).
  *
  * @param[in,out] ctx Authored model stores/diagnostics modified incrementally; existing rows
  *     retained and caller serializes mutations.
@@ -228,15 +286,40 @@ void handle_dwf(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 3)
+        if (tok.empty())
             continue;
         // Node  Constituent  AvgValue  [Pat1]  [Pat2]  [Pat3]  [Pat4]
 
-        // Deferred node resolution — see handle_inflows() note.
+        if (tok.size() < 3) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
         const int node_idx = ctx.node_names.find(tok[0]);
-
+        if (node_idx < 0) {
+            ctx.errors.push_back(format_error(ERR_NAME, tok[0]));
+            continue;
+        }
         const std::string& constituent = tok[1];
-        double avg_value = to_double(tok[2]);
+        const bool named =
+            ctx.pollutant_names.find(constituent) >= 0 || legacy_match(constituent, "FLOW");
+
+        // The row's first error after its constituent, in legacy's order.
+        std::string error;
+        double avg_value = 0.0;
+        if (!parse_double_strict(tok[2], avg_value))
+            error = format_error(ERR_NUMBER, tok[2]);
+        for (std::size_t i = 3; error.empty() && i < 7 && i < tok.size(); ++i)
+            if (!tok[i].empty() && !ctx.pattern_declared(tok[i]))
+                error = format_error(ERR_NAME, tok[i]);
+
+        if (named) {
+            if (!error.empty()) {
+                ctx.errors.push_back(std::move(error));
+                continue;
+            }
+        } else if (hold_species_row_errors(ctx, constituent, std::move(error))) {
+            continue;
+        }
 
         std::string p1 = (tok.size() > 3) ? tok[3] : std::string{};
         std::string p2 = (tok.size() > 4) ? tok[4] : std::string{};
@@ -252,11 +335,13 @@ void handle_dwf(SimulationContext& ctx, const std::vector<std::string>& lines) {
 // ============================================================================
 
 /**
- * @brief Append node-to-unit-hydrograph RDII assignments.
+ * @brief Read RDII inflows as legacy rdii_readRdiiInflow does (rdii.c:171), in its order.
  *
- * Requires NODE UH_GROUP SEWER_AREA; short rows skip. Stores raw project land-area units and node
- * name/index, allowing unresolved nodes until post-parse. Does not check group existence,
- * nonnegative/finite area, duplicate assignments or compute inflow.
+ * Read after every other section (InputReader): fewer than three items is ERROR 203; the node
+ * and the unit hydrograph group are ERROR 209 when undefined (a group is defined by any
+ * [HYDROGRAPHS] row naming it, SimulationContext::declared_unit_hyds); a sewer area that is a
+ * word or below zero is ERROR 211. A refused row is not stored. The area stays in project
+ * land-area units; duplicate assignments are not checked here.
  *
  * @param[in,out] ctx Authored model stores/diagnostics modified incrementally; existing rows
  *     retained and caller serializes mutations.
@@ -267,17 +352,27 @@ void handle_rdii(SimulationContext& ctx, const std::vector<std::string>& lines) 
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 3)
+        if (tok.empty())
             continue;
         // Node  UHgroup  SewerArea
 
-        // Deferred node resolution — see handle_inflows() note.
+        if (tok.size() < 3) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
         const int node_idx = ctx.node_names.find(tok[0]);
+        if (node_idx < 0) {
+            ctx.errors.push_back(format_error(ERR_NAME, tok[0]));
+            continue;
+        }
+        if (ctx.declared_unit_hyds.count(tok[1]) == 0) {
+            ctx.errors.push_back(format_error(ERR_NAME, tok[1]));
+            continue;
+        }
+        if (!values_ok(ctx.errors, tok, {2}, [](double a) { return a >= 0.0; }))
+            continue;
 
-        const std::string& uh_name = tok[1];
-        double sewer_area = to_double(tok[2]);
-
-        ctx.rdii_assigns.add(node_idx, uh_name, sewer_area, tok[0]);
+        ctx.rdii_assigns.add(node_idx, tok[1], to_double(tok[2]), tok[0]);
     }
 }
 
@@ -292,14 +387,21 @@ void handle_rdii(SimulationContext& ctx, const std::vector<std::string>& lines) 
 // ============================================================================
 
 /**
- * @brief Append unit-hydrograph gage bindings and month/response parameters.
+ * @brief Read unit hydrograph rows as legacy rdii_readUnitHydParams does (rdii.c:243), in its
+ *     order.
  *
- * Two tokens bind group to rain gage; response rows require >=6 tokens and malformed item counts
- * append ERR_ITEMS. Months accept ALL (-1), case-insensitive three-letter month prefixes or
- * complete integers 1..12; invalid month appends ERR_KEYWORD. SHORT/MEDIUM/LONG are exact folded
- * tokens; invalid response silently skips. Stores R, peak time hours, K ratio and optional
- * initial-abstraction values in project rain units without numeric/range checks. No model-index
- * resolution or duplicate replacement here.
+ * Every row's group name is declared first (legacy's counting pass, SimulationContext::
+ * declared_unit_hyds). Two items bind the group to a rain gage, ERROR 209 when the gage is never
+ * defined; otherwise fewer than six items is ERROR 203. The month is ALL (legacy match) or a
+ * month name by its first three letters, else ERROR 205; this engine also reads a whole number
+ * 1 to 12. A response SHORT, MEDIUM or LONG (legacy findmatch) is followed by R, T and K and up
+ * to three initial abstraction values, each a number (ERROR 211). Any other response word is
+ * legacy's older format: at least eleven items, the three responses' R, T and K, then up to three
+ * initial abstraction values for all three (ERROR 203, ERROR 211). Values are not range-checked
+ * here; legacy checks them when the run starts.
+ *
+ * Legacy names the token before a bad initial abstraction value in its ERROR 211; this engine
+ * names the bad one.
  *
  * @param[in,out] ctx Authored model stores/diagnostics modified incrementally; existing rows
  *     retained and caller serializes mutations.
@@ -312,18 +414,23 @@ void handle_hydrographs(SimulationContext& ctx, const std::vector<std::string>& 
         auto tok = Tokenizer::tokenize(line);
         if (tok.empty())
             continue;
-        // Legacy rdii_readUnitHydParams: a gage row has 2 items, a response
-        // row at least 6; anything else is ERR_ITEMS (rdii.c).
-        if (tok.size() == 1 || (tok.size() > 2 && tok.size() < 6)) {
-            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
-            continue;
-        }
 
         const std::string& uh_name = tok[0];
+        ctx.declared_unit_hyds.insert(uh_name);
 
-        // If only 2 tokens: UHgroup  RainGage (gage assignment line)
+        // If only 2 tokens: UHgroup  RainGage (gage assignment line). A gage defined further
+        // down is known only once every section is read.
         if (tok.size() == 2) {
+            if (ctx.gage_names.find(tok[1]) < 0)
+                ctx.hold_row_error(format_error(ERR_NAME, tok[1]),
+                                   [gage = tok[1]](const SimulationContext& c) {
+                                       return c.gage_names.find(gage) < 0;
+                                   });
             ctx.unit_hyds.add_gage(uh_name, tok[1]);
+            continue;
+        }
+        if (tok.size() < 6) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
             continue;
         }
 
@@ -358,14 +465,37 @@ void handle_hydrographs(SimulationContext& ctx, const std::vector<std::string>& 
             }
         }
 
-        // Parse response type: Short=0, Medium=1, Long=2 (legacy UHTypeWords, findmatch)
-        const int response = legacy_findmatch(tok[2], {"SHORT", "MEDIUM", "LONG"});
-        if (response < 0)
-            continue;
-
         UnitHydEntry entry;
         entry.name = uh_name;
         entry.month = month;
+
+        // Parse response type: Short=0, Medium=1, Long=2 (legacy UHTypeWords, findmatch)
+        const int response = legacy_findmatch(tok[2], {"SHORT", "MEDIUM", "LONG"});
+        if (response < 0) {
+            // Legacy readOldUHFormat: R T K for each response, then the IA values for all three.
+            if (tok.size() < 11) {
+                ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+                continue;
+            }
+            if (!numbers_ok(ctx.errors, tok, {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13}))
+                continue;
+            entry.dmax = (tok.size() > 11) ? to_double(tok[11]) : 0.0;
+            entry.drecov = (tok.size() > 12) ? to_double(tok[12]) : 0.0;
+            entry.dinit = (tok.size() > 13) ? to_double(tok[13]) : 0.0;
+            for (int k = 0; k < 3; ++k) {
+                const auto first = static_cast<std::size_t>(2 + 3 * k);
+                entry.response = k;
+                entry.continues_row = k > 0;
+                entry.r = to_double(tok[first]);
+                entry.t = to_double(tok[first + 1]);
+                entry.k = to_double(tok[first + 2]);
+                ctx.unit_hyds.add(entry);
+            }
+            continue;
+        }
+        if (!numbers_ok(ctx.errors, tok, {3, 4, 5, 6, 7, 8}))
+            continue;
+
         entry.response = response;
         entry.r = to_double(tok[3]);
         entry.t = to_double(tok[4]); // hours

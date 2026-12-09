@@ -860,7 +860,7 @@ TEST_F(ReactionsConfigTest, ConcentrationSourceUsesExternalWaterAndDryWeatherFlo
                                      "[REACTION_SOURCES]\nCONC J0 A 7\n");
     write_deck("_rx_sourcewater.inp",
                "org.hydrocouple.openswmm.reactions config=\"_rx_sourcewater.rxn\"",
-               "[DWF]\nJ0 FLOW 2\n[INFLOWS]\nJ0 FLOW * FLOW 1 1 3\n");
+               "[DWF]\nJ0 FLOW 2\n[INFLOWS]\nJ0 FLOW \"\" FLOW 1 1 3\n");
     ASSERT_EQ(open_deck("_rx_sourcewater.inp", "_rx_sourcewater.rpt", "_rx_sourcewater.out"),
               SWMM_OK);
     auto& ctx = as_cpp_engine(engine_).context();

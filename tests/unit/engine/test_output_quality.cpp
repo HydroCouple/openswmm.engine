@@ -665,8 +665,8 @@ TEST(OutputQualityTest, ReactionSourcesMatchTheEstablishedInflowLoadSeam) {
                        "org.hydrocouple.openswmm.reactions config=\"_oq_source.rxn\"", false, true);
             {
                 std::ofstream file("_oq_source.inp", std::ios::app);
-                file << "\n[INFLOWS]\nJ0 FLOW * FLOW 1 1 1\nJ0 B * " << (mass ? "MASS" : "CONCEN")
-                     << " 1 1 7\n";
+                file << "\n[INFLOWS]\nJ0 FLOW \"\" FLOW 1 1 1\nJ0 B \"\" "
+                     << (mass ? "MASS" : "CONCEN") << " 1 1 7\n";
             }
             ASSERT_TRUE(run_deck("_oq_source.inp", "_oq_source.rpt", "_oq_source.out"));
             SWMM_Output h = swmm_output_open("_oq_source.out");
