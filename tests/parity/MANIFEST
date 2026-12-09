@@ -24,11 +24,12 @@ tests/parity/corpus/decks/sdm_fv_o2.inp	Site Drainage Model under FV, second-ord
 tests/parity/corpus/decks/sdm_fv_o2_superbee.inp	Site Drainage Model under FV, second-order + superbee limiter
 tests/parity/corpus/decks/storage_bucket_fv.inp	FV storage node -- the only deck reaching relaxOneNode / the semi-implicit bucket relaxation (plain junctions are algebraic and bypass it)
 
-# ---- Dynamic wave, and the two quality solvers (4) ------------------------
+# ---- Dynamic wave, and the two quality solvers (5) ------------------------
 tests/parity/corpus/decks/force_legacy.inp	DYNWAVE + runtime-forced quality through the LEGACY solver
 tests/parity/corpus/decks/force_ard.inp	DYNWAVE + the same forcing through EULERIAN_ARD -- the pair is the point
 tests/parity/corpus/decks/orif_legacy.inp	DYNWAVE orifice load, the deck E2 measured against EPA
 tests/parity/corpus/decks/sdm_struct_dw_ard.inp	Site Drainage Model, DYNWAVE + structures + EULERIAN_ARD
+tests/parity/corpus/decks/side_orifice_crown_transition.inp	DYNWAVE submerged side orifice crossing its crown (r = 0.97, USEPA #248) -- the only deck reaching the crown-transition blend band
 
 # ---- Snow (1) -------------------------------------------------------------
 # Added 2026-08-22.  SNOW_DIVERGENCE_REGISTER.md §4 called this a hard

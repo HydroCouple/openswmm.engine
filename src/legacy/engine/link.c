@@ -127,7 +127,10 @@ static void orifice_validate(int j, int k);
 static void orifice_setSetting(int j, double tstep);
 static double orifice_getWeirCoeff(int j, int k, double h);
 static double orifice_getInflow(int j);
-static double orifice_getFlow(int j, int k, double head, double f, int isWeir, int hasFlapGate);
+static double orifice_evalSideWeirFlow(int j, int k, double H1, double f, double h2, double hcrest);
+static double orifice_evalFullFlow(int j, int k, double head);
+static double orifice_getFlow(int j, int k, double h1, double h2, double hcrest, double hcrown,
+                              double hmidpt, double yOpen);
 
 static int weir_readParams(int j, int k, char* tok[], int ntoks);
 static void weir_validate(int j, int k);
@@ -1823,12 +1826,12 @@ double orifice_getWeirCoeff(int j, int k, double h) {
  */
 double orifice_getInflow(int j) {
     int k, n1, n2;
-    double head, h1, h2, y1, dir;
+    double head, h1, h2, y1, yOpen, dir;
     double f;
     double hcrest = 0.0;
     double hcrown = 0.0;
-    double hmidpt;
-    double q, ratio;
+    double hmidpt = 0.0;
+    double q;
 
     // --- get indexes of end nodes and link's orifice
     n1 = Link[j].node1;
@@ -1913,55 +1916,34 @@ double orifice_getInflow(int j) {
     }
 
     // --- compute flow depth and surface area
-    y1 = Link[j].xsect.yFull * Link[j].setting;
+    yOpen = Link[j].xsect.yFull * Link[j].setting;
     if (Orifice[k].type == SIDE_ORIFICE) {
-        Link[j].newDepth = y1 * f;
+        Link[j].newDepth = yOpen * f;
         Orifice[k].surfArea = xsect_getWofY(&Link[j].xsect, Link[j].newDepth) * Orifice[k].length;
     } else {
-        Link[j].newDepth = y1;
-        Orifice[k].surfArea = xsect_getAofY(&Link[j].xsect, y1);
+        Link[j].newDepth = yOpen;
+        Orifice[k].surfArea = xsect_getAofY(&Link[j].xsect, yOpen);
     }
 
-    // --- find flow through the orifice
-    q = orifice_getFlow(j, k, head, f, (f < 1.0), Link[j].hasFlapGate);
+    // --- find flow through the orifice (without flap-gate head loss)
+    q = orifice_getFlow(j, k, h1, h2, hcrest, hcrown, hmidpt, yOpen);
 
-    // --- apply Villemonte eqn. to correct for submergence
-    if (f < 1.0 && h2 > hcrest) {
-        ratio = (h2 - hcrest) / (h1 - hcrest);
-        q *= pow((1.0 - pow(ratio, 1.5)), 0.385);
-    }
-
-    // --- fade out weir-to-orifice mismatch above the crown of a side orifice
-    if (Orifice[k].type == SIDE_ORIFICE && f == 1.0 && y1 > 0.0 && h2 < hcrown &&
-        (Link[j].hasFlapGate || h2 > hcrest)) {
-        double blendSpan = 0.25 * y1;
-        if (h1 < hcrown + blendSpan) {
-            double dqdh = Link[j].dqdh;
-            double qWeir, qOrif, hCrownOrif, deltaQ, weight;
-
-            // --- weir-regime flow limit as h1 approaches hcrown from below
-            qWeir = orifice_getFlow(j, k, y1, 1.0, TRUE, Link[j].hasFlapGate);
-            if (h2 > hcrest) {
-                ratio = (h2 - hcrest) / y1;
-                if (ratio >= 1.0) {
-                    qWeir = 0.0;
-                } else {
-                    qWeir *= pow((1.0 - pow(ratio, 1.5)), 0.385);
-                }
+    // --- apply regime-independent Armco flap-gate head loss to the upstream
+    //     head and re-select the flow regime from the reduced head
+    if (Link[j].hasFlapGate && q > 0.0) {
+        double area = xsect_getAofY(&Link[j].xsect, yOpen);
+        if (area > FUDGE) {
+            double qLoss = q;
+            double veloc, hLoss;
+            if (Orifice[k].type == BOTTOM_ORIFICE && h2 > hcrest) {
+                double headB = h1 - h2;
+                double fB = MIN(headB / Orifice[k].hCrit, 1.0);
+                qLoss = (fB < 1.0) ? (Orifice[k].cWeir * pow(fB, 1.5))
+                                   : (Orifice[k].cOrif * sqrt(headB));
             }
-
-            // --- orifice-regime flow at h1 = hcrown
-            hCrownOrif = (h2 < hmidpt) ? (hcrown - hmidpt) : (hcrown - h2);
-            qOrif = orifice_getFlow(j, k, hCrownOrif, 1.0, FALSE, Link[j].hasFlapGate);
-
-            // --- linearly fade crown mismatch to zero over 0.25 * opening height
-            deltaQ = qWeir - qOrif;
-            weight = 1.0 - (h1 - hcrown) / blendSpan;
-            q += deltaQ * weight;
-            Link[j].dqdh = dqdh - deltaQ / blendSpan;
-            if (Link[j].dqdh < 0.0) {
-                Link[j].dqdh = 0.0;
-            }
+            veloc = qLoss / area;
+            hLoss = (4.0 / GRAVITY) * veloc * veloc * exp(-1.15 * (Orifice[k].cOrif / area));
+            q = orifice_getFlow(j, k, h1 - hLoss, h2, hcrest, hcrown, hmidpt, yOpen);
         }
     }
     q *= dir;
@@ -2010,63 +1992,147 @@ double orifice_getInflow(int j) {
 //=============================================================================
 
 /**
- * @brief Computes flow through an orifice as a function of head.
+ * @brief Computes weir-regime flow (and dQ/dH) for a side orifice at (H1, h2).
+ *
+ * Shared by both the main weir-regime branch and the crown-transition blend so
+ * the two paths cannot diverge.
  *
  * @param[in] j Link index.
  * @param[in] k Orifice index.
- * @param[in] head Head across orifice.
- * @param[in] f Fraction of critical depth filled.
- * @param[in] isWeir Non-zero for weir-regime flow, zero for orifice-regime flow.
- * @param[in] hasFlapGate Flap gate indicator.
- * @return Flow through an orifice.
+ * @param[in] H1 Upstream head above orifice crest (ft).
+ * @param[in] f Fraction of critical depth filled (H1 / hCrit).
+ * @param[in] h2 Downstream head (ft).
+ * @param[in] hcrest Crest elevation (ft).
+ * @return Weir-regime flow through the side orifice (cfs).
  */
-double orifice_getFlow(int j, int k, double head, double f, int isWeir, int hasFlapGate) {
-    double area, q;
-    double veloc, hLoss;
-
-    // --- case where orifice is closed
-    if (head == 0.0 || f <= 0.0) {
+double orifice_evalSideWeirFlow(int j, int k, double H1, double f, double h2, double hcrest) {
+    double q, ratio;
+    if (H1 <= 0.0 || f <= 0.0) {
         Link[j].dqdh = 0.0;
         return 0.0;
     }
-
-    // --- case where inlet depth is below critical depth;
-    //     orifice behaves as a weir
-    else if (isWeir) {
-        q = Orifice[k].cWeir * pow(f, 1.5);
-        Link[j].dqdh = 1.5 * q / (f * Orifice[k].hCrit);
-    }
-
-    // --- case where normal orifice flow applies
-    else {
-        q = Orifice[k].cOrif * sqrt(head);
-        Link[j].dqdh = q / (2.0 * head);
-    }
-
-    // --- apply ARMCO adjustment for headloss from flap gate
-    if (hasFlapGate) {
-        // --- compute velocity for current orifice flow
-        area = xsect_getAofY(&Link[j].xsect, Link[j].setting * Link[j].xsect.yFull);
-        veloc = q / area;
-
-        // --- compute head loss from gate
-        hLoss = (4.0 / GRAVITY) * veloc * veloc * exp(-1.15 * veloc / sqrt(head));
-
-        // --- update head (for orifice flow)
-        //     or critical depth fraction (for weir flow)
-        if (isWeir) {
-            f = f - hLoss / Orifice[k].hCrit;
-            if (f < 0.0)
-                f = 0.0;
-        } else {
-            head = head - hLoss;
-            if (head < 0.0)
-                head = 0.0;
+    q = Orifice[k].cWeir * pow(f, 1.5);
+    Link[j].dqdh = 1.5 * q / (f * Orifice[k].hCrit);
+    if (h2 > hcrest) {
+        ratio = (h2 - hcrest) / H1;
+        if (ratio >= 1.0) {
+            Link[j].dqdh = 0.0;
+            return 0.0;
         }
+        q *= pow((1.0 - pow(ratio, 1.5)), 0.385);
+    }
+    return q;
+}
 
-        // --- make recursive call to this function, with hasFlapGate
-        //     set to false, to find flow values at adjusted head value
-        q = orifice_getFlow(j, k, head, f, isWeir, FALSE);
+//=============================================================================
+
+/**
+ * @brief Computes full-orifice flow (and dQ/dH) at effective head.
+ *
+ * Shared by both the main orifice-regime branch and the crown-transition blend.
+ *
+ * @param[in] j Link index.
+ * @param[in] k Orifice index.
+ * @param[in] head Effective head across orifice (ft).
+ * @return Full-orifice flow (cfs).
+ */
+double orifice_evalFullFlow(int j, int k, double head) {
+    double q;
+    if (head <= 0.0) {
+        Link[j].dqdh = 0.0;
+        return 0.0;
+    }
+    q = Orifice[k].cOrif * sqrt(head);
+    Link[j].dqdh = q / (2.0 * head);
+    return q;
+}
+
+//=============================================================================
+
+/**
+ * @brief Computes orifice flow (without flap-gate head loss) as a function of
+ *        upstream and downstream heads, choosing weir vs. orifice regime from
+ *        the supplied upstream head.
+ *
+ * @param[in] j Link index.
+ * @param[in] k Orifice index.
+ * @param[in] h1 Upstream head (ft).
+ * @param[in] h2 Downstream head (ft).
+ * @param[in] hcrest Orifice crest elevation (ft).
+ * @param[in] hcrown Side-orifice crown elevation (ft).
+ * @param[in] hmidpt Side-orifice midpoint elevation (ft).
+ * @param[in] yOpen Current opening height (ft).
+ * @return Flow through the orifice (cfs).
+ */
+double orifice_getFlow(int j, int k, double h1, double h2, double hcrest, double hcrown,
+                       double hmidpt, double yOpen) {
+    double head, f, q, ratio;
+
+    if (Orifice[k].type == BOTTOM_ORIFICE) {
+        if (h1 <= hcrest) {
+            Link[j].dqdh = 0.0;
+            return 0.0;
+        }
+        head = (h2 > hcrest) ? (h1 - h2) : (h1 - hcrest);
+        if (head <= 0.0) {
+            Link[j].dqdh = 0.0;
+            return 0.0;
+        }
+        f = head / Orifice[k].hCrit;
+        f = MIN(f, 1.0);
+        if (f < 1.0) {
+            q = Orifice[k].cWeir * pow(f, 1.5);
+            Link[j].dqdh = 1.5 * q / (f * Orifice[k].hCrit);
+            if (h2 > hcrest) {
+                ratio = (h2 - hcrest) / (h1 - hcrest);
+                if (ratio >= 1.0) {
+                    Link[j].dqdh = 0.0;
+                    return 0.0;
+                }
+                q *= pow((1.0 - pow(ratio, 1.5)), 0.385);
+            }
+            return q;
+        }
+        return orifice_evalFullFlow(j, k, head);
+    }
+
+    // --- side orifice
+    if (h1 <= hcrest || h1 <= h2) {
+        Link[j].dqdh = 0.0;
+        return 0.0;
+    }
+    if (h1 < hcrown && hcrown > hcrest)
+        f = (h1 - hcrest) / (hcrown - hcrest);
+    else
+        f = 1.0;
+
+    if (f < 1.0) {
+        return orifice_evalSideWeirFlow(j, k, h1 - hcrest, f, h2, hcrest);
+    }
+
+    head = (h2 < hmidpt) ? (h1 - hmidpt) : (h1 - h2);
+    q = orifice_evalFullFlow(j, k, head);
+
+    // --- fade out weir-to-orifice mismatch above the crown of a submerged side orifice
+    if (yOpen > 0.0 && h2 > hcrest && h2 < hcrown) {
+        double blendSpan = 0.25 * yOpen;
+        if (h1 < hcrown + blendSpan) {
+            double dqdh = Link[j].dqdh;
+            double qWeir, qOrif, hCrownOrif, deltaQ, weight;
+
+            // --- weir-regime flow limit as h1 approaches hcrown from below
+            qWeir = orifice_evalSideWeirFlow(j, k, yOpen, 1.0, h2, hcrest);
+
+            // --- orifice-regime flow at h1 = hcrown
+            hCrownOrif = (h2 < hmidpt) ? (hcrown - hmidpt) : (hcrown - h2);
+            qOrif = orifice_evalFullFlow(j, k, hCrownOrif);
+
+            // --- linearly fade crown mismatch to zero over 0.25 * opening height
+            deltaQ = qWeir - qOrif;
+            weight = 1.0 - (h1 - hcrown) / blendSpan;
+            q += deltaQ * weight;
+            Link[j].dqdh = dqdh - deltaQ / blendSpan;
+        }
     }
     return q;
 }

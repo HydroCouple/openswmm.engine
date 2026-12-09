@@ -6,13 +6,17 @@
  *            the legacy C solver and the refactored C++ engine.
  *
  * @details Verifies that linearly fading out the crown weir-to-orifice mismatch over 0.25 * D_eff
- *          above hcrown:
+ *          above hcrown and applying regime-independent Armco flap-gate head loss:
  *          - eliminates the submerged crown discharge drop (r = 0.97) and upward jump (r = 0.50);
- *          - preserves free-flow (r <= 0), crown-submerged (r >= 1), and bottom-orifice laws;
- *          - handles partial gate openings, RECT_CLOSED geometry, reverse flow, and flap gates;
- *          - produces an exact stored dqdh derivative inside the blend band (non-flap FD < 1e-8);
- *          - preserves step-for-step parity between the legacy C solver and v6 EXPLICIT mode,
- *            and remains continuous across the crown under NODE_CONTINUITY SEMI_IMPLICIT.
+ *          - matches hand-calculated analytical values inside the blend band;
+ *          - preserves free-flow (r <= 0), crown-submerged (r >= 1), and non-flap bottom-orifice
+ *            laws, and keeps discharge non-increasing as tailwater h2 rises;
+ *          - eliminates free flap-gate jumps at the side-orifice crown and bottom-orifice hCrit,
+ *            and removes the SEMI_IMPLICIT flap-gate step across SI_SMOOTH_HEAD;
+ *          - handles partial gate openings, RECT_CLOSED geometry, reverse flow, and KINWAVE;
+ *          - produces an exact stored dqdh derivative inside the blend band (EXPLICIT: dQ/dh1;
+ *            SEMI_IMPLICIT: max(|dQ/dh1|, |dQ/dh2|), verified against 5-point finite differences);
+ *          - preserves step-for-step parity between the legacy C solver and v6 EXPLICIT mode.
  */
 
 #include <gtest/gtest.h>
@@ -58,6 +62,7 @@ struct ProbeResult {
     double q = 0.0;
     double dqdh = 0.0;
     double h_up_actual = 0.0;
+    double h_down_actual = 0.0;
 };
 
 std::string buildRampDeck(const std::string& continuity, const std::string& orifice_type,
@@ -228,10 +233,13 @@ std::vector<ProbeResult> runProbeBatch(const std::string& name, const std::strin
         for (std::size_t i = 0; i < specs.size(); ++i) {
             const std::string lname = "L_" + specs[i].id;
             const std::string unode = (specs[i].reverse ? "D_" : "U_") + specs[i].id;
+            const std::string dnode = (specs[i].reverse ? "U_" : "D_") + specs[i].id;
             const int li = swmm_getIndex(swmm_LINK, lname.c_str());
             const int ui = swmm_getIndex(swmm_NODE, unode.c_str());
+            const int di = swmm_getIndex(swmm_NODE, dnode.c_str());
             out[i].q = swmm_getValue(swmm_LINK_FLOW, li);
             out[i].h_up_actual = swmm_getValue(swmm_NODE_DEPTH, ui);
+            out[i].h_down_actual = swmm_getValue(swmm_NODE_DEPTH, di);
         }
         EXPECT_EQ(swmm_end(), 0);
         EXPECT_EQ(swmm_close(), 0);
@@ -247,11 +255,14 @@ std::vector<ProbeResult> runProbeBatch(const std::string& name, const std::strin
         for (std::size_t i = 0; i < specs.size(); ++i) {
             const std::string lname = "L_" + specs[i].id;
             const std::string unode = (specs[i].reverse ? "D_" : "U_") + specs[i].id;
+            const std::string dnode = (specs[i].reverse ? "U_" : "D_") + specs[i].id;
             const auto li = static_cast<std::size_t>(ctx.link_names.find(lname));
             const auto ui = static_cast<std::size_t>(ctx.node_names.find(unode));
+            const auto di = static_cast<std::size_t>(ctx.node_names.find(dnode));
             out[i].q = ctx.links.flow[li];
             out[i].dqdh = ctx.links.dqdh[li];
             out[i].h_up_actual = ctx.nodes.depth[ui];
+            out[i].h_down_actual = ctx.nodes.depth[di];
         }
         EXPECT_EQ(engine.end(), 0);
     }
@@ -544,8 +555,10 @@ TEST(SideOrificeCrownTransition, BottomOrificeIsUntouched) {
 }
 
 TEST(SideOrificeCrownTransition, DqdhMatchesCenteredFiniteDifferenceInBlendBand) {
-    // Check stored Link::dqdh against centered finite differences across shapes, settings,
-    // tailwater ratios, and interior positions in (hcrown, hcrown + 0.25 * D_eff).
+    // Check stored Link::dqdh against BOTH centered finite differences AND the analytical
+    // blended slope across shapes, settings, tailwater ratios, and interior positions in
+    // (hcrown, hcrown + 0.25 * D_eff). Checking the analytical blended derivative ensures this
+    // test fails on unpatched SWMM (where unblended dqdh matches unblended FD).
     struct CaseDef {
         std::string shape;
         double geom1;
@@ -598,8 +611,22 @@ TEST(SideOrificeCrownTransition, DqdhMatchesCenteredFiniteDifferenceInBlendBand)
 
     const auto eng = runProbeBatch("dqdh_fd", "EXPLICIT", specs, false);
 
+    auto openArea = [](const std::string& shape, double g1, double g2, double y_open) -> double {
+        if (shape == "RECT_CLOSED") {
+            return g2 * y_open;
+        }
+        const double rad = 0.5 * g1;
+        if (y_open >= g1) {
+            return kPi * rad * rad;
+        }
+        // Circular segment area at depth y_open = g1 * 0.5 -> semicircle
+        const double theta = 2.0 * std::acos(std::clamp(1.0 - y_open / rad, -1.0, 1.0));
+        return 0.5 * rad * rad * (theta - std::sin(theta));
+    };
+
     double max_rel_err = 0.0;
     for (std::size_t i = 0; i < cases.size(); ++i) {
+        const auto& c = cases[i];
         const auto& lo = eng[3 * i + 0];
         const auto& mid = eng[3 * i + 1];
         const auto& hi = eng[3 * i + 2];
@@ -609,22 +636,276 @@ TEST(SideOrificeCrownTransition, DqdhMatchesCenteredFiniteDifferenceInBlendBand)
         EXPECT_GT(fd, 0.0) << "non-positive FD slope at case " << i;
         const double rel_err = std::fabs(mid.dqdh - fd) / fd;
         max_rel_err = std::max(max_rel_err, rel_err);
-        EXPECT_LT(rel_err, 1e-8) << "dqdh FD mismatch at case " << i << " (shape=" << cases[i].shape
-                                 << ", setting=" << cases[i].setting << ", r=" << cases[i].r
-                                 << ", u=" << cases[i].u << ")";
+        EXPECT_LT(rel_err, 1e-8) << "dqdh FD mismatch at case " << i << " (shape=" << c.shape
+                                 << ", setting=" << c.setting << ", r=" << c.r << ", u=" << c.u
+                                 << ")";
+
+        // Independent analytical blended slope check (fails on unpatched base commit)
+        const double d_eff = c.geom1 * c.setting;
+        const double blend_span = 0.25 * d_eff;
+        const double a_eff = openArea(c.shape, c.geom1, c.geom2, d_eff);
+        const double c_orif = 0.65 * a_eff * std::sqrt(2.0 * kGravity);
+        const double c_weir = 0.65 * std::sqrt(d_eff / 2.0) * a_eff * std::sqrt(2.0 * kGravity);
+        const double h1_act = mid.h_up_actual;
+        const double h2_act = mid.h_down_actual;
+        const double hmid = 0.5 * d_eff;
+        const double head = (h2_act < hmid) ? (h1_act - hmid) : (h1_act - h2_act);
+        const double dq_orif = (c_orif * std::sqrt(head)) / (2.0 * head);
+        const double q_weir = c_weir * std::pow(1.0 - std::pow(h2_act / d_eff, 1.5), 0.385);
+        const double h_co = (h2_act < hmid) ? (d_eff - hmid) : (d_eff - h2_act);
+        const double q_orif_c = c_orif * std::sqrt(h_co);
+        const double dq_expected = dq_orif - (q_weir - q_orif_c) / blend_span;
+        EXPECT_NEAR(mid.dqdh, dq_expected, 1e-6 * dq_expected)
+            << "analytical blended dqdh mismatch at case " << i;
     }
     EXPECT_LT(max_rel_err, 1e-8);
 }
 
+TEST(SideOrificeCrownTransition, AnalyticalHandCalculatedValueInBlendBand) {
+    // Independent analytical verification (not relying on legacy/v6 parity):
+    // Circular D = 2.0 ft side orifice, Cd = 0.65, hcrest = 0, hcrown = 2.0, blendSpan = 0.50.
+    // Case A: h1 = 1.1 * D = 2.20 ft, r = 0.97 (h2 = 1.94 ft) -> weight = 0.6,
+    //         Q = Q_orif(2.20, 1.94) + 0.6 * (Q_weir(2.0, 1.94) - Q_orif(2.0, 1.94))
+    //           = 8.918306670989 cfs.
+    // Case B: h1 = 1.1 * D = 2.20 ft, r = 0.50 (h2 = 1.00 ft) -> weight = 0.6, deltaQ < 0.
+    const double D = 2.0;
+    const double cd = 0.65;
+    const double area = 0.25 * kPi * D * D;
+    const double c_orif = cd * area * std::sqrt(2.0 * kGravity);
+    const double c_weir = cd * std::sqrt(D / 2.0) * area * std::sqrt(2.0 * kGravity);
+    const double blend_span = 0.25 * D;
+
+    std::vector<ProbeSpec> specs;
+    {
+        ProbeSpec s;
+        s.id = "a97";
+        s.type = "SIDE";
+        s.shape = "CIRCULAR";
+        s.geom1 = D;
+        s.cd = cd;
+        s.h_up = 1.1 * D;
+        s.h_down = 0.97 * D;
+        specs.push_back(s);
+    }
+    {
+        ProbeSpec s;
+        s.id = "a50";
+        s.type = "SIDE";
+        s.shape = "CIRCULAR";
+        s.geom1 = D;
+        s.cd = cd;
+        s.h_up = 1.1 * D;
+        s.h_down = 0.50 * D;
+        specs.push_back(s);
+    }
+
+    const auto leg = runProbeBatch("analytic_band", "EXPLICIT", specs, true);
+    const auto eng = runProbeBatch("analytic_band", "EXPLICIT", specs, false);
+    expectProbeParity(leg, eng);
+
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        const double h1 = eng[i].h_up_actual;
+        const double h2 = eng[i].h_down_actual;
+        const double weight = 1.0 - (h1 - D) / blend_span;
+        const double q_mid = c_orif * std::sqrt(h1 - h2);
+        const double q_weir_crown = c_weir * std::pow(1.0 - std::pow(h2 / D, 1.5), 0.385);
+        const double q_orif_crown = c_orif * std::sqrt(D - h2);
+        const double delta_q = q_weir_crown - q_orif_crown;
+        const double q_expected = q_mid + weight * delta_q;
+        const double dq_expected = q_mid / (2.0 * (h1 - h2)) - delta_q / blend_span;
+
+        EXPECT_NEAR(leg[i].q, q_expected, 1e-8 * q_expected) << "legacy analytic mismatch " << i;
+        EXPECT_NEAR(eng[i].q, q_expected, 1e-8 * q_expected) << "engine analytic mismatch " << i;
+        EXPECT_NEAR(eng[i].dqdh, dq_expected, 1e-8 * dq_expected)
+            << "engine analytic dqdh mismatch " << i;
+    }
+    // Pin the concrete hand-calculated number for h1 = 1.1*D, r = 0.97
+    EXPECT_NEAR(eng[0].q, 8.918306670989, 1e-6);
+}
+
+TEST(SideOrificeCrownTransition, TailwaterMonotonicityAcrossCrestMidpointAndCrown) {
+    // At fixed h1, Q must never rise as tailwater h2 rises across the crest (0), midpoint (0.5*D),
+    // and crown (D), both with and without flap gate, under EXPLICIT and SEMI_IMPLICIT.
+    const double D = 2.0;
+    const std::vector<double> fixed_h1s = {0.75 * D, 1.0 * D, 1.1 * D, 1.25 * D, 1.5 * D};
+    const std::vector<double> h2_grid = {
+        0.0, 0.05, 0.25, 0.50, 0.95, 1.00, 1.05, 1.40, 1.75, 1.94, 1.99, 2.00, 2.05, 2.40, 2.80,
+    };
+
+    for (bool flap : {false, true}) {
+        std::vector<ProbeSpec> specs;
+        std::vector<std::pair<std::size_t, std::size_t>> slices;
+        for (std::size_t hi = 0; hi < fixed_h1s.size(); ++hi) {
+            const double h1 = fixed_h1s[hi];
+            const std::size_t start = specs.size();
+            for (std::size_t j = 0; j < h2_grid.size(); ++j) {
+                if (h2_grid[j] >= h1 - 0.02) {
+                    continue;
+                }
+                ProbeSpec s;
+                s.id = "tw" + std::to_string(hi) + "_" + std::to_string(j);
+                s.type = "SIDE";
+                s.shape = "CIRCULAR";
+                s.geom1 = D;
+                s.cd = 0.65;
+                s.flap = flap;
+                s.h_up = h1;
+                s.h_down = h2_grid[j];
+                specs.push_back(s);
+            }
+            slices.emplace_back(start, specs.size());
+        }
+
+        const std::string tag = flap ? "tw_mono_flap" : "tw_mono_noflap";
+        const auto leg = runProbeBatch(tag + "_ex", "EXPLICIT", specs, true);
+        const auto eng_ex = runProbeBatch(tag + "_ex", "EXPLICIT", specs, false);
+        const auto eng_si = runProbeBatch(tag + "_si", "SEMI_IMPLICIT", specs, false);
+        expectProbeParity(leg, eng_ex);
+
+        for (std::size_t hi = 0; hi < slices.size(); ++hi) {
+            const auto [beg, end] = slices[hi];
+            for (std::size_t idx = beg + 1; idx < end; ++idx) {
+                EXPECT_LE(eng_ex[idx].q, eng_ex[idx - 1].q + 1e-12)
+                    << "EXPLICIT Q rose with h2 (flap=" << flap << ", h1=" << fixed_h1s[hi]
+                    << ", idx=" << idx << ")";
+                EXPECT_LE(eng_si[idx].q, eng_si[idx - 1].q + 1e-12)
+                    << "SEMI_IMPLICIT Q rose with h2 (flap=" << flap << ", h1=" << fixed_h1s[hi]
+                    << ", idx=" << idx << ")";
+            }
+        }
+    }
+}
+
+TEST(SideOrificeCrownTransition, FreeFlapGateContinuousAcrossCrownAndHCrit) {
+    // Free-outflow (h2 = 0) flap-gate ratings must be continuous and strictly monotone across
+    // the crown of a SIDE orifice and across hCrit of a BOTTOM orifice for Cd in {0.4, 0.65, 0.8}.
+    // Previously legacy jumped +3.32% (Cd 0.65) / +5.77% (Cd 0.4) at the side crown and
+    // +0.85% (Cd 0.65) / +3.30% (Cd 0.4) at bottom hCrit.
+    const double D = 2.0;
+    const double eps = 1e-5;
+    const std::vector<double> cds = {0.4, 0.65, 0.8};
+
+    std::vector<ProbeSpec> specs;
+    // Side orifices: 7 probes per Cd
+    for (std::size_t ci = 0; ci < cds.size(); ++ci) {
+        const double cd = cds[ci];
+        const std::vector<double> heads = {
+            1.80, 2.0 - eps, 2.0 + eps, 2.05, 2.25, 2.50, 2.80,
+        };
+        for (std::size_t j = 0; j < heads.size(); ++j) {
+            ProbeSpec s;
+            s.id = "fs" + std::to_string(ci) + "_" + std::to_string(j);
+            s.type = "SIDE";
+            s.shape = "CIRCULAR";
+            s.geom1 = D;
+            s.cd = cd;
+            s.flap = true;
+            s.h_up = heads[j];
+            s.h_down = 0.0;
+            specs.push_back(s);
+        }
+    }
+    const std::size_t bottom_offset = specs.size();
+    // Bottom orifices: 6 probes per Cd around hCrit = (Cd / 0.414) * (D / 4)
+    for (std::size_t ci = 0; ci < cds.size(); ++ci) {
+        const double cd = cds[ci];
+        const double h_crit = (cd / 0.414) * (D / 4.0);
+        const std::vector<double> heads = {
+            0.80 * h_crit, h_crit - eps, h_crit + eps, 1.05 * h_crit, 1.30 * h_crit, 1.80 * h_crit,
+        };
+        for (std::size_t j = 0; j < heads.size(); ++j) {
+            ProbeSpec s;
+            s.id = "fb" + std::to_string(ci) + "_" + std::to_string(j);
+            s.type = "BOTTOM";
+            s.shape = "CIRCULAR";
+            s.geom1 = D;
+            s.cd = cd;
+            s.flap = true;
+            s.h_up = heads[j];
+            s.h_down = 0.0;
+            specs.push_back(s);
+        }
+    }
+
+    const auto leg = runProbeBatch("free_flap_gate", "EXPLICIT", specs, true);
+    const auto eng = runProbeBatch("free_flap_gate", "EXPLICIT", specs, false);
+    expectProbeParity(leg, eng);
+
+    for (std::size_t ci = 0; ci < cds.size(); ++ci) {
+        const std::size_t base = ci * 7;
+        for (std::size_t j = 1; j < 7; ++j) {
+            EXPECT_GT(eng[base + j].q, eng[base + j - 1].q)
+                << "free side flap drop at Cd=" << cds[ci] << ", j=" << j;
+        }
+        const double jump = std::fabs(eng[base + 2].q - eng[base + 1].q) / eng[base + 1].q;
+        EXPECT_LT(jump, 1e-3) << "free side flap crown jump at Cd=" << cds[ci];
+    }
+
+    for (std::size_t ci = 0; ci < cds.size(); ++ci) {
+        const std::size_t base = bottom_offset + ci * 6;
+        for (std::size_t j = 1; j < 6; ++j) {
+            EXPECT_GT(eng[base + j].q, eng[base + j - 1].q)
+                << "free bottom flap drop at Cd=" << cds[ci] << ", j=" << j;
+        }
+        const double jump = std::fabs(eng[base + 2].q - eng[base + 1].q) / eng[base + 1].q;
+        EXPECT_LT(jump, 1e-3) << "free bottom flap hCrit jump at Cd=" << cds[ci];
+    }
+}
+
+TEST(SideOrificeCrownTransition, SemiImplicitFlapGateContinuousAcrossSmoothHead) {
+    // Under SEMI_IMPLICIT, a submerged flap-gated side orifice crossing dh ~ SI_SMOOTH_HEAD (0.05)
+    // must be continuous and strictly monotone with no step where head - hLoss crosses 0.05
+    // (previously the SI ramp replaced the flow without the gate loss, creating a ~0.4% drop at
+    // Cd = 0.65 and ~1.6% drop at Cd = 0.40).
+    const double D = 2.0;
+    const double h2 = 2.10; // crown-submerged (h2 > D = 2.0), full orifice driven by h1 - h2
+    const std::vector<double> cds = {0.40, 0.65};
+    const int n_pts = 25; // dh from 0.0480 to 0.0528 in steps of 0.0002 ft
+
+    std::vector<ProbeSpec> specs;
+    for (std::size_t ci = 0; ci < cds.size(); ++ci) {
+        for (int i = 0; i < n_pts; ++i) {
+            const double dh = 0.0480 + 0.0002 * static_cast<double>(i);
+            ProbeSpec s;
+            s.id = "sf" + std::to_string(ci) + "_" + std::to_string(i);
+            s.type = "SIDE";
+            s.shape = "CIRCULAR";
+            s.geom1 = D;
+            s.cd = cds[ci];
+            s.flap = true;
+            s.h_up = h2 + dh;
+            s.h_down = h2;
+            specs.push_back(s);
+        }
+    }
+
+    const auto eng = runProbeBatch("si_flap_smooth", "SEMI_IMPLICIT", specs, false);
+    for (std::size_t ci = 0; ci < cds.size(); ++ci) {
+        const std::size_t base = ci * static_cast<std::size_t>(n_pts);
+        for (int i = 1; i < n_pts; ++i) {
+            const double q_prev = eng[base + static_cast<std::size_t>(i - 1)].q;
+            const double q_curr = eng[base + static_cast<std::size_t>(i)].q;
+            EXPECT_GT(q_curr, q_prev)
+                << "SI flap drop across SI_SMOOTH_HEAD at Cd=" << cds[ci] << ", step " << i;
+            // For dh = 0.0002 ft at dh ~ 0.05 ft, smooth slope is <= 0.4% per step
+            const double rel_step = (q_curr - q_prev) / q_prev;
+            EXPECT_LT(rel_step, 5e-3)
+                << "SI flap upward step across SI_SMOOTH_HEAD at Cd=" << cds[ci] << ", step " << i;
+        }
+    }
+}
+
 TEST(SideOrificeCrownTransition, SemiImplicitSmallOpeningContinuousAcrossCrown) {
-    // Under NODE_CONTINUITY SEMI_IMPLICIT, a small 1 ft side orifice at r = 0.97 has
-    // hcrown - h2 = 0.03 ft < SI_SMOOTH_HEAD (0.05 ft). Verify the crown transition stays
-    // continuous and monotone, with positive dqdh matching centered finite differences.
+    // Under NODE_CONTINUITY SEMI_IMPLICIT:
+    // 1. A small 1 ft side orifice at r = 0.97 has hcrown - h2 = 0.03 ft < SI_SMOOTH_HEAD (0.05).
+    //    Verify continuity and monotonicity across the crown and band top.
+    // 2. Inside the blend band, stored dqdh must equal max(|dQ/dh1|, |dQ/dh2|), matching the SI
+    //    Villemonte path. At D = 2.0, r = 0.99, mid-band h1 = 1.125*D = 2.25 ft, |dQ/dh2| is
+    //    ~1.69x larger than dQ/dh1; verify dqdh matches |dQ/dh2| to < 1e-7.
     const double eps = 1e-5;
     std::vector<ProbeSpec> specs;
     const std::vector<double> heads = {
-        0.98,  1.0 - eps,   1.0 + eps,  1.05,       1.125 - eps,
-        1.125, 1.125 + eps, 1.25 - eps, 1.25 + eps, 1.35,
+        0.98, 1.0 - eps, 1.0 + eps, 1.05, 1.125, 1.25 - eps, 1.25 + eps, 1.35,
     };
     for (std::size_t i = 0; i < heads.size(); ++i) {
         ProbeSpec s;
@@ -638,21 +919,108 @@ TEST(SideOrificeCrownTransition, SemiImplicitSmallOpeningContinuousAcrossCrown) 
         specs.push_back(s);
     }
 
+    // 5-point stencil (center, h1-eps, h1+eps, h2-eps, h2+eps) for two SI blend-band cases:
+    // (a) D = 1.0, r = 0.97 (h2 = 0.97, h1 = 1.125)
+    // (b) D = 2.0, r = 0.99 (h2 = 1.98, h1 = 2.25) -> |dQ/dh2| > |dQ/dh1|
+    struct SiDqCase {
+        std::string tag;
+        double D;
+        double h1;
+        double h2;
+    };
+    const std::vector<SiDqCase> dq_cases = {
+        {"d1_r97", 1.0, 1.125, 0.97},
+        {"d2_r99", 2.0, 2.25, 1.98},
+    };
+    const std::size_t stencil_offset = specs.size();
+    for (const auto& c : dq_cases) {
+        const double dh = 1e-5 * c.D;
+        const std::pair<double, double> pts[5] = {
+            {c.h1, c.h2},      {c.h1 - dh, c.h2}, {c.h1 + dh, c.h2},
+            {c.h1, c.h2 - dh}, {c.h1, c.h2 + dh},
+        };
+        const char* names[5] = {"c", "m1", "p1", "m2", "p2"};
+        for (int k = 0; k < 5; ++k) {
+            ProbeSpec s;
+            s.id = c.tag + "_" + names[k];
+            s.type = "SIDE";
+            s.shape = "CIRCULAR";
+            s.geom1 = c.D;
+            s.cd = 0.65;
+            s.h_up = pts[k].first;
+            s.h_down = pts[k].second;
+            specs.push_back(s);
+        }
+    }
+
     const auto eng = runProbeBatch("semi_implicit_small", "SEMI_IMPLICIT", specs, false);
 
-    // Continuity at hcrown = 1.0 (indices 1 and 2) and blend top = 1.25 (indices 7 and 8)
+    // Continuity at hcrown = 1.0 (indices 1 and 2) and blend top = 1.25 (indices 5 and 6)
     EXPECT_LT(std::fabs(eng[2].q - eng[1].q) / eng[1].q, 2e-3);
-    EXPECT_LT(std::fabs(eng[8].q - eng[7].q) / eng[7].q, 2e-3);
+    EXPECT_LT(std::fabs(eng[6].q - eng[5].q) / eng[5].q, 2e-3);
 
     // Strict monotonicity across all heads
-    for (std::size_t i = 1; i < eng.size(); ++i) {
+    for (std::size_t i = 1; i < heads.size(); ++i) {
         EXPECT_GT(eng[i].q, eng[i - 1].q) << "SEMI_IMPLICIT drop at index " << i;
     }
 
-    // Mid-band dqdh matches centered FD (indices 4, 5, 6 at h1 = 1.125)
-    const double fd = (eng[6].q - eng[4].q) / (eng[6].h_up_actual - eng[4].h_up_actual);
-    EXPECT_GT(eng[5].dqdh, 0.0);
-    EXPECT_LT(std::fabs(eng[5].dqdh - fd) / fd, 1e-8);
+    for (std::size_t ci = 0; ci < dq_cases.size(); ++ci) {
+        const std::size_t b = stencil_offset + ci * 5;
+        const double fd1 =
+            (eng[b + 2].q - eng[b + 1].q) / (eng[b + 2].h_up_actual - eng[b + 1].h_up_actual);
+        const double fd2 =
+            (eng[b + 4].q - eng[b + 3].q) / (eng[b + 4].h_down_actual - eng[b + 3].h_down_actual);
+        EXPECT_GT(fd1, 0.0);
+        EXPECT_LT(fd2, 0.0);
+        const double expected_dqdh = std::max(std::fabs(fd1), std::fabs(fd2));
+        EXPECT_NEAR(eng[b].dqdh, expected_dqdh, 1e-7 * expected_dqdh)
+            << "SI blend-band dqdh mismatch for " << dq_cases[ci].tag;
+        if (ci == 1) {
+            // Confirm r = 0.99 mid-band is genuinely dominated by |dQ/dh2|
+            EXPECT_GT(std::fabs(fd2), 1.2 * std::fabs(fd1));
+        }
+    }
+}
+
+TEST(SideOrificeCrownTransition, KinematicWaveSideOrificeContinuousAcrossCrown) {
+    // KINWAVE routing discharges a storage node freely through a side orifice (tailwater is
+    // ignored / taken at the upstream invert). Verify monotonicity across the crown and exact
+    // legacy/v6 parity both without and with a flap gate.
+    for (bool flap : {false, true}) {
+        std::ostringstream f;
+        f << std::setprecision(15);
+        f << "[OPTIONS]\n"
+          << "FLOW_UNITS CFS\n"
+          << "FLOW_ROUTING KINWAVE\n"
+          << "LINK_OFFSETS DEPTH\n"
+          << "START_DATE 01/01/2026\n"
+          << "END_DATE 01/01/2026\n"
+          << "END_TIME 00:30:00\n"
+          << "REPORT_STEP 00:01:00\n"
+          << "ROUTING_STEP 5\n"
+          << "THREADS 1\n"
+          << "[STORAGE]\n"
+          << "J1 0 10 1.80 FUNCTIONAL 0 0 10000 0 0\n"
+          << "[OUTFALLS]\n"
+          << "O1 0 FREE NO\n"
+          << "[ORIFICES]\n"
+          << "L1 J1 O1 SIDE 0 0.65 " << (flap ? "YES" : "NO") << " 0\n"
+          << "[XSECTIONS]\n"
+          << "L1 CIRCULAR 2.0 0 0 0\n"
+          << "[INFLOWS]\n"
+          << "J1 FLOW \"\" FLOW 1.0 1.0 25.0\n"
+          << "[REPORT]\nINPUT NO\n";
+
+        const std::string tag = flap ? "kw_flap" : "kw_noflap";
+        const RampTrace leg = runRamp(tag, f.str(), true);
+        const RampTrace eng = runRamp(tag, f.str(), false);
+
+        ASSERT_LT(leg.y.front(), 2.0);
+        ASSERT_GT(leg.y.back(), 2.3);
+        EXPECT_EQ(countFlowDrops(leg), 0) << "KINWAVE legacy drop (flap=" << flap << ")";
+        EXPECT_EQ(countFlowDrops(eng), 0) << "KINWAVE engine drop (flap=" << flap << ")";
+        expectLegacyEngineParity(leg, eng);
+    }
 }
 
 } // namespace

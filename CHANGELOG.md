@@ -23,6 +23,21 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change for submerged side orifices crossing their crown and flap-gated orifices crossing the
+  weir-to-orifice transition (both refactored and legacy engines).** When tailwater stands between a side
+  orifice's crest and crown (`hcrest < h2 < hcrown`), the weir-regime Villemonte curve below the crown did
+  not meet the full-orifice curve above it, producing up to a −15.8% drop at high submergence (`r = 0.97`,
+  USEPA SWMM #248) and a +18.3% upward jump at moderate submergence (`r = 0.50`). Both engines now share
+  one weir-regime helper and one full-orifice helper and linearly fade the crown mismatch to zero over
+  `0.25 · ω · Y_full` above `hcrown`, updating `dQ/dH` analytically across the band (and using
+  `max(|∂Q/∂H1|, |∂Q/∂H2|)` under `NODE_CONTINUITY SEMI_IMPLICIT`). In addition, the Armco flap-gate head
+  loss is now computed from regime-independent quantities (pre-loss flow and its equivalent orifice head),
+  subtracted from the upstream head, and the weir/orifice regime selected from the reduced head, eliminating
+  the free-outflow flap-gate jump at a side orifice's crown (+3.3% at `Cd = 0.65`, +5.8% at `Cd = 0.4`), at
+  a bottom orifice's `hCrit` (+0.85% at `Cd = 0.65`), and the `SEMI_IMPLICIT` step at `SI_SMOOTH_HEAD`.
+  Free non-flap side orifices, crown-submerged orifices (`h2 >= hcrown`), heads above `hcrown + 0.25 · ω · Y_full`,
+  and non-flap bottom orifices are unchanged. Gates `SideOrificeCrownTransition.*` and parity corpus deck
+  `tests/parity/corpus/decks/side_orifice_crown_transition.inp`. (#244)
 - **A configure with HDF5 on no longer aborts when the `hdf5` CONFIG package exports neither canonical target.**
   Finding an `hdf5` CONFIG package that defines neither `hdf5::hdf5-shared` nor `hdf5::hdf5-static` raised
   `FATAL_ERROR` and stopped the configure, for `OPENSWMM_WITH_HDF5` (default ON) and for `OPENSWMM_BUILD_2D` with

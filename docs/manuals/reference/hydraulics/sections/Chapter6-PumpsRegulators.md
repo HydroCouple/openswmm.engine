@@ -373,6 +373,35 @@ flow then jumps by 1/*f*<sub>S</sub>. OpenSWMM keeps this under the default
 orifice under `SEMI_IMPLICIT` (Section 3.5 and Figure 3-11 of
 @ref hydraulics_ref_ch3_dynamic_wave "Chapter 3").
 
+<u>Crown-Transition Blend for Submerged Side Orifices</u>
+
+Equating Equations 6-3 and 6-8 at *H*<sub>1</sub> = *H*\* (Equation 6-9) makes the
+side-orifice rating continuous across its crown only under free outflow
+(*H*<sub>2</sub> ≤ *Z*<sub>O</sub>). When tailwater stands between the crest and the
+crown (*Z*<sub>O</sub> < *H*<sub>2</sub> < *H*\*), the weir branch applies the
+Villemonte factor of Equation 6-13 while the orifice branch switches to
+the effective head of Equation 6-5, leaving a nonzero crown mismatch
+\f$\Delta Q(H_{2}) = Q_{\text{weir}}(H^{*}, H_{2}) - Q_{\text{orif}}(H^{*}, H_{2})\f$
+(up to a −15.8% drop at high submergence and +18.3% upward jump at
+moderate submergence).
+
+To keep the rating continuous and monotone across the crown, OpenSWMM
+(in both the refactored and legacy engines) linearly fades the crown
+mismatch to zero over a transition band of width
+\f$\Delta_{b} = 0.25\,\omega Y_{\text{full}}\f$ above *H*\* whenever
+*Z*<sub>O</sub> < *H*<sub>2</sub> < *H*\*:
+
+\f[Q(H_{1}, H_{2}) = Q_{\text{orif}}(H_{1}, H_{2}) + \Delta Q(H_{2})\left(1 - \frac{H_{1} - H^{*}}{\Delta_{b}}\right), \qquad H^{*} \le H_{1} < H^{*} + \Delta_{b}\f]
+
+where \f$Q_{\text{weir}}(H^{*}, H_{2})\f$ is evaluated by the same weir-regime
+and submergence helper used for *H*<sub>1</sub> < *H*\* (including the
+`SEMI_IMPLICIT` Villemonte smoothing when active), and
+\f$Q_{\text{orif}}(H^{*}, H_{2})\f$ uses the same full-orifice helper used above
+the crown (including the `SEMI_IMPLICIT` linear ramp below *δ*). Free
+outflow (*H*<sub>2</sub> ≤ *Z*<sub>O</sub>), fully submerged crowns
+(*H*<sub>2</sub> ≥ *H*\*), heads above *H*\* + *Δ*<sub>b</sub>, and bottom orifices
+are unaffected by the blend.
+
 ### 6.2.4 Flap Gate Head Loss Adjustment
 
 When an orifice has a flap gate it adds a small amount of head loss for
@@ -380,15 +409,24 @@ flow through the gate. An empirical formula for this head loss was
 derived from experiments performed at Iowa State University in the
 1930's and published by Armco (1978):
 
-\f[\Delta H = \frac{4U^{2}}{g}\exp\left( - 1.15\frac{U}{\sqrt{H_{e}}} \right)\f]   
+\f[\Delta H = \frac{4U^{2}}{g}\exp\left( - 1.15\frac{U}{\sqrt{H_{\text{eq}}}} \right)\f]
 (6-14)
 
-where *∆H* is the head loss added by the flap gate (ft) and *U* is the
-velocity through the orifice (ft/sec) which equals \f$\frac{Q}{A_{O}}\f$.
-After the orifice's flow is first computed without this additional head
-loss, *∆H* is computed with Equation 6-14 and subtracted from *H*<sub>e</sub>.
-Then the flow is re-computed, this time using the adjusted value of
-effective head.
+where *∆H* is the head loss added by the flap gate (ft), *U* = *Q*<sub>0</sub>/*A*<sub>O</sub>
+is the velocity computed from the pre-loss orifice flow *Q*<sub>0</sub> (ft/sec),
+and \f$H_{\text{eq}} = \left(\frac{Q_{0}}{C_{d} A_{O} \sqrt{2g}}\right)^{2}\f$
+is the regime-independent equivalent orifice head corresponding to *Q*<sub>0</sub>
+(so \f$U/\sqrt{H_{\text{eq}}} = C_{d}\sqrt{2g}\f$, which equals
+\f$U/\sqrt{H_{e}}\f$ identically throughout the unblended full-orifice regime).
+After the orifice's flow *Q*<sub>0</sub> is first computed without flap-gate head
+loss, *∆H* is evaluated with Equation 6-14 and subtracted from the
+upstream head (*H*<sub>1</sub>′ = *H*<sub>1</sub> − *∆H*), and the complete orifice
+flow law — including selection between weir and orifice regimes — is
+re-evaluated at (*H*<sub>1</sub>′, *H*<sub>2</sub>). Evaluating *∆H* from
+regime-independent quantities and re-selecting the regime from the
+reduced upstream head eliminates the weir-to-orifice jump for free
+flap-gated side orifices at *H*\* and bottom orifices at *H*\* as well
+as the `SEMI_IMPLICIT` step at *δ*.
 
 ### 6.2.5 Dynamic Wave Considerations
 
@@ -443,7 +481,14 @@ compute *Q* it is:
 
 Under `NODE_CONTINUITY SEMI_IMPLICIT` the flow of a submerged orifice at
 nearly equal heads and its derivative follow Section 3.5 and Figure 3-11 of
-@ref hydraulics_ref_ch3_dynamic_wave "Chapter 3".
+@ref hydraulics_ref_ch3_dynamic_wave "Chapter 3". Inside the side-orifice
+crown-transition blend band (*H*\* ≤ *H*<sub>1</sub> < *H*\* + *Δ*<sub>b</sub>,
+*Z*<sub>O</sub> < *H*<sub>2</sub> < *H*\*), the upstream head derivative is
+\f$\partial Q / \partial H_{1} = \partial Q_{\text{orif}} / \partial H_{1} - \Delta Q(H_{2}) / \Delta_{b}\f$
+(strictly positive across the band), and under `SEMI_IMPLICIT` the
+stored derivative takes the larger of \f$\left\lvert \partial Q / \partial H_{1} \right\rvert\f$
+and \f$\left\lvert \partial Q / \partial H_{2} \right\rvert\f$ to match
+the semi-implicit Villemonte path as *H*<sub>2</sub> → *H*\*.
 
 ### 6.2.6 Summary of Orifice Computations
 
@@ -455,11 +500,11 @@ be summarized as follows. At the start of a time step:
     setting using Equation 6-4.
 
 2.  If the orifice setting has changed then compute the effective area
-    of its opening *A*<sub>O</sub>. For side weirs use Equation 6-7 to compute
-    its critical head *H*\** for weir behavior and Equation 6-9 to
-    compute its equivalent weir constant *C*<sub>W</sub>*L*. For bottom weirs, use
+    of its opening *A*<sub>O</sub>. For side orifices use Equation 6-7 to compute
+    its critical head *H*\* for weir behavior and Equation 6-9 to
+    compute its equivalent weir constant *C*<sub>W</sub>*L*. For bottom orifices, use
     Equation 6-12 to find an equivalent weir length *L*, Equation 6-11
-    to find the critical head *H*\**, and set the equivalent weir
+    to find the critical head *H*\*, and set the equivalent weir
     constant to 3.33*L*.
 
 For each iteration within a time step that requires computing flow
@@ -467,31 +512,37 @@ through the orifice:
 
 1.  Let *H*<sub>1</sub> denote the most recently computed head at the orifice's
     upstream node and *H*<sub>2</sub> be the same at the downstream node. (For
-    kinematic wave analysis *H*<sub>2</sub> is the downstream node's invert
+    kinematic wave analysis *H*<sub>2</sub> is the upstream node's invert
     elevation.)
 
-2.  If *H*<sub>1</sub> \< *H*<sub>2</sub> reverse the values so that *H*<sub>1</sub> as the higher
-    head and note that reverse flow will occur. If the orifice has a
-    flap gate or *H*<sub>1</sub> is below the orifice opening then set its flow
-    to 0.
+2.  If *H*<sub>1</sub> \< *H*<sub>2</sub> reverse the values so that *H*<sub>1</sub> is the higher
+    head and note that reverse flow will occur. If a flap gate blocks
+    the flow direction or the driving head is negligible then set its
+    flow and *dQ/dH* to 0.
 
-3.  If the orifice is not submerged on its upstream side (*H*<sub>1</sub> \< *H*\**)
-    then use Equation 6-8 to find its flow rate along with Equation 6-13
-    to correct for any tailwater submergence. Otherwise use Equation 6-5
-    (for side orifices) or 6-6 (for bottom orifices) to find the
-    effective head *H*<sub>e</sub> on the orifice and then use Equation 6-3 to
-    compute its flow rate.
+3.  Evaluate the no-flap flow law at (*H*<sub>1</sub>, *H*<sub>2</sub>): if the orifice
+    is not submerged on its upstream side (*H*<sub>1</sub> \< *H*\*) use the shared
+    weir-regime helper (Equation 6-8 with Equation 6-13 for tailwater
+    submergence, plus `SEMI_IMPLICIT` smoothing when active); otherwise
+    use Equation 6-5 (side) or 6-6 (bottom) with Equation 6-3 (and the
+    `SEMI_IMPLICIT` linear ramp below *δ* when active). For a submerged
+    side orifice (*Z*<sub>O</sub> \< *H*<sub>2</sub> \< *H*\*) with
+    *H*\* ≤ *H*<sub>1</sub> \< *H*\* + 0.25*ωY*<sub>full</sub>, linearly fade out
+    the crown mismatch *ΔQ*(*H*<sub>2</sub>) computed with those same weir and
+    orifice helpers and update *dQ/dH* accordingly.
 
-4.  If the orifice has a flap gate then use Equation 6-14 to reduce its
-    effective head and repeat the flow calculation of step 2.
+4.  If the orifice has a flap gate then compute *ΔH* from Equation 6-14
+    using the pre-loss flow and equivalent orifice head, subtract *ΔH*
+    from *H*<sub>1</sub>, and repeat Step 3 at (*H*<sub>1</sub> − *ΔH*, *H*<sub>2</sub>) so
+    the weir/orifice regime is selected from the reduced upstream head.
 
 5.  If the orifice has reverse flow then make the computed flow
     negative.
 
 6.  Under dynamic wave analysis use Equation 6-15 to assign a surface
-    area to the orifice and use Equation 6-16 (for side orifices) or
-    6-17 (for bottom orifices) to compute \f$\frac{dQ}{dH}\f$ for the
-    orifice.
+    area to the orifice and report the *dQ/dH* from Equations 6-16,
+    6-17, the crown-transition blend, or the `SEMI_IMPLICIT` law as
+    applicable.
 
 ## 6.3 Weirs
 
