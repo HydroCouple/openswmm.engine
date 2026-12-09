@@ -1,0 +1,48 @@
+[TITLE]
+USEPA SWMM #248 submerged side-orifice crown transition (r = 0.97)
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+LINK_OFFSETS         DEPTH
+START_DATE           01/01/2026
+START_TIME           00:00:00
+END_DATE             01/01/2026
+END_TIME             00:30:00
+REPORT_START_DATE    01/01/2026
+REPORT_START_TIME    00:00:00
+ROUTING_STEP         5
+REPORT_STEP          00:01:00
+WET_STEP             00:05:00
+DRY_STEP             00:05:00
+VARIABLE_STEP        0
+MAX_TRIALS           50
+HEAD_TOLERANCE       1e-8
+THREADS              1
+
+[STORAGE]
+;;Name  Elev  MaxDepth  InitDepth  Shape       CurveParams
+J1      0.0   10.0      1.95       FUNCTIONAL  0  0  10000  0  0
+
+[OUTFALLS]
+;;Name  Elev  Type   StageData  Gated
+O1      0.0   FIXED  1.94       NO
+
+[ORIFICES]
+;;Name  From  To  Type  Offset  Cd    Gated  CloseTime
+L1      J1    O1  SIDE  0.0     0.65  NO     0
+
+[XSECTIONS]
+;;Link  Shape     G1   G2  G3  G4
+L1      CIRCULAR  2.0  0   0   0
+
+[INFLOWS]
+;;Node  Constituent  Timeseries  Type  Mfactor  Sfactor  Baseline
+J1      FLOW         ""          FLOW  1.0      1.0      16.0
+
+[REPORT]
+INPUT      NO
+CONTINUITY YES
+FLOWSTATS  YES
+NODES      ALL
+LINKS      ALL

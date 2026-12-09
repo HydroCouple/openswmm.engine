@@ -110,6 +110,10 @@ target_compile_definitions(test_engine_semi_implicit_continuity PRIVATE
 add_gtest_unit(test_engine_si_structure_laws test_si_structure_laws.cpp)
 target_compile_definitions(test_engine_si_structure_laws PRIVATE
     SI_STRUCTURE_LAWS_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/si_structure_laws_out")
+# Side-orifice crown-transition linear fade-out blend (USEPA SWMM #248): legacy + v6 parity.
+add_gtest_unit(test_engine_side_orifice_crown_transition test_side_orifice_crown_transition.cpp)
+target_compile_definitions(test_engine_side_orifice_crown_transition PRIVATE
+    SIDE_ORIFICE_TEST_OUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/side_orifice_crown_transition_out")
 # NOTE: Files are created as stubs initially. Implement when the corresponding
 #       engine component is written (see MASTER_IMPLEMENTATION_PLAN.md phases).
 

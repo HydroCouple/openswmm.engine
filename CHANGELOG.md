@@ -23,6 +23,32 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change for submerged side orifices crossing their crown and for flap-gated orifices in the
+  weir regime or crossing the weir-to-orifice transition (both refactored and legacy engines).** When
+  tailwater stands between a side orifice's crest and crown (`hcrest < h2 < hcrown`), the weir-regime
+  Villemonte curve below the crown did not meet the full-orifice curve above it, producing an instantaneous
+  −18.9% drop at `r = 0.97` (observed as a −15.8% step in the USEPA SWMM #248 benchmark deck; tending to
+  −100% as `r → 1`) and a +18.3% upward jump at moderate submergence (`r = 0.50`). Both engines now share
+  one weir-regime helper and one full-orifice helper and linearly fade the crown mismatch to zero over
+  `0.25 · ω · Y_full` above `hcrown`, updating `dQ/dH` analytically across the band (and using
+  `max(|∂Q/∂H1|, |∂Q/∂H2|)` under `NODE_CONTINUITY SEMI_IMPLICIT`). In addition, the Armco flap-gate head
+  loss is now computed from regime-independent quantities (pre-loss flow and its equivalent orifice head
+  `H_eq = (q_loss / cOrif)^2`), subtracted from the upstream head, and the weir/orifice regime selected from
+  the reduced head. This makes the Armco exponent regime-independent (`exp(-1.15 · Cd · sqrt(2g))`), turning
+  the loss into a constant-K form `ΔH = (4/g) · exp(-1.15 · Cd · sqrt(2g)) · U^2` and eliminating the
+  free-outflow flap-gate jump at a side orifice's crown (+3.3% at `Cd = 0.65`, +5.8% at `Cd = 0.4`) and at
+  a bottom orifice's `hCrit` (+0.85% at `Cd = 0.65`, +3.3% at `Cd = 0.4`). Because SWMM 5 used
+  `U / sqrt(h1 - hcrest)` in the weir regime, this reduces the Armco head loss by one to two orders of
+  magnitude across the entire weir regime (about 7× just below the crown to over 100× at shallow heads,
+  `Cd = 0.65`), increasing flap-gated weir-regime flows by up to ~8% (side, `D = 2 ft`, `Cd = 0.65`:
+  +5.7% / +7.9% / +5.9% / +3.6% at `h1` = 0.5 / 1.0 / 1.5 / 1.9 ft, tending to zero as head above the crest
+  tends to zero; side `Cd = 0.4` up to +6.7%, `Cd = 0.8` up to +7.4%; bottom orifice up to +8.1%) relative
+  to SWMM 5 / prior releases. Non-flap free side orifices, non-flap crown-submerged orifices
+  (`h2 >= hcrown`), non-flap heads above `hcrown + 0.25 · ω · Y_full`, and non-flap bottom orifices are
+  unchanged; flap-gated flows in the unblended full-orifice regime are unchanged once `h1 - hLoss` stays
+  above `hcrown` / `hCrit` and above `hcrown + 0.25 · ω · Y_full` (within `hLoss` above the band top, the
+  reduced head re-enters the blend band, changing flow by ~0.06–0.07% for `D = 2 ft`, `Cd = 0.65`). Gates `SideOrificeCrownTransition.*` and parity corpus deck
+  `tests/parity/corpus/decks/side_orifice_crown_transition.inp`. (#244)
 - **A configure with HDF5 on no longer aborts when the `hdf5` CONFIG package exports neither canonical target.**
   Finding an `hdf5` CONFIG package that defines neither `hdf5::hdf5-shared` nor `hdf5::hdf5-static` raised
   `FATAL_ERROR` and stopped the configure, for `OPENSWMM_WITH_HDF5` (default ON) and for `OPENSWMM_BUILD_2D` with
