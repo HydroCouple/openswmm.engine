@@ -38,14 +38,16 @@ retroactive.
   the loss into a constant-K form `ΔH = (4/g) · exp(-1.15 · Cd · sqrt(2g)) · U^2` and eliminating the
   free-outflow flap-gate jump at a side orifice's crown (+3.3% at `Cd = 0.65`, +5.8% at `Cd = 0.4`) and at
   a bottom orifice's `hCrit` (+0.85% at `Cd = 0.65`, +3.3% at `Cd = 0.4`). Because SWMM 5 used
-  `U / sqrt(h1 - hcrest)` in the weir regime, this reduces the Armco head loss 10–50× across the entire
-  weir regime (not just at the transition), increasing flap-gated weir-regime flows by +3.6% to +7.9% (up to
-  ~8%; side `Cd = 0.4` up to +6.7%, `Cd = 0.8` up to +7.4%; bottom orifice up to +8.1%) relative to SWMM 5 /
-  prior releases. Non-flap free side orifices, non-flap crown-submerged orifices (`h2 >= hcrown`), non-flap
-  heads above `hcrown + 0.25 · ω · Y_full`, and non-flap bottom orifices are unchanged; flap-gated flows in
-  the unblended full-orifice regime are unchanged once `h1 - hLoss` stays above `hcrown` / `hCrit` and above
-  `hcrown + 0.25 · ω · Y_full` (within `hLoss` above the band top, the reduced head re-enters the blend band
-  by ~0.06–0.07%). Gates `SideOrificeCrownTransition.*` and parity corpus deck
+  `U / sqrt(h1 - hcrest)` in the weir regime, this reduces the Armco head loss by one to two orders of
+  magnitude across the entire weir regime (about 7× just below the crown to over 100× at shallow heads,
+  `Cd = 0.65`), increasing flap-gated weir-regime flows by up to ~8% (side, `D = 2 ft`, `Cd = 0.65`:
+  +5.7% / +7.9% / +5.9% / +3.6% at `h1` = 0.5 / 1.0 / 1.5 / 1.9 ft, tending to zero as head above the crest
+  tends to zero; side `Cd = 0.4` up to +6.7%, `Cd = 0.8` up to +7.4%; bottom orifice up to +8.1%) relative
+  to SWMM 5 / prior releases. Non-flap free side orifices, non-flap crown-submerged orifices
+  (`h2 >= hcrown`), non-flap heads above `hcrown + 0.25 · ω · Y_full`, and non-flap bottom orifices are
+  unchanged; flap-gated flows in the unblended full-orifice regime are unchanged once `h1 - hLoss` stays
+  above `hcrown` / `hCrit` and above `hcrown + 0.25 · ω · Y_full` (within `hLoss` above the band top, the
+  reduced head re-enters the blend band, changing flow by ~0.06–0.07% for `D = 2 ft`, `Cd = 0.65`). Gates `SideOrificeCrownTransition.*` and parity corpus deck
   `tests/parity/corpus/decks/side_orifice_crown_transition.inp`. (#244)
 - **A configure with HDF5 on no longer aborts when the `hdf5` CONFIG package exports neither canonical target.**
   Finding an `hdf5` CONFIG package that defines neither `hdf5::hdf5-shared` nor `hdf5::hdf5-static` raised

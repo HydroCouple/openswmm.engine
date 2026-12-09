@@ -435,10 +435,13 @@ full-orifice regime once *H*<sub>1</sub>′ stays above *H*\* (and above
 *H*\* + *Δ*<sub>b</sub>, *H*<sub>1</sub>′ re-enters the blend band,
 changing flow by ~0.06–0.07%). Because SWMM 5 used
 \f$U/\sqrt{H_{1} - Z_{O}}\f$ in the weir regime, the regime-independent
-exponent reduces the Armco head loss by 10–50× across the entire weir
-regime (not just at the transition), increasing flap-gated weir-regime
-flows by +3.6% to +7.9% (up to ~8%; side *C*<sub>d</sub> = 0.4 up to
-+6.7%, *C*<sub>d</sub> = 0.8 up to +7.4%; bottom orifice up to +8.1%)
+exponent reduces the Armco head loss by one to two orders of magnitude
+across the entire weir regime (about 7× just below the crown to over
+100× at shallow heads, *C*<sub>d</sub> = 0.65), increasing flap-gated
+weir-regime flows by up to ~8% (side, *D* = 2 ft, *C*<sub>d</sub> = 0.65:
++5.7% / +7.9% / +5.9% / +3.6% at *H*<sub>1</sub> = 0.5 / 1.0 / 1.5 / 1.9 ft,
+tending to zero as head above the crest tends to zero; side *C*<sub>d</sub> = 0.4
+up to +6.7%, *C*<sub>d</sub> = 0.8 up to +7.4%; bottom orifice up to +8.1%)
 relative to SWMM 5 and prior releases.
 
 ### 6.2.5 Dynamic Wave Considerations
