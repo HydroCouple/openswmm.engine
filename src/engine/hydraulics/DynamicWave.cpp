@@ -3804,9 +3804,8 @@ void DWSolver::updateNodeFlows(SimulationContext& ctx) {
         if (surcharge_method == SurchargeMethod::SLOT) {
             const double abs_dqdh = std::fabs(dqdh_[uj]);
             const int ci_dq = tile_uj_to_ci_[uj];
-            if (ci_dq >= 0 &&
-                ctx.link_subtypes.conduits.inlet_control[static_cast<std::size_t>(
-                    tile_crow_[static_cast<std::size_t>(ci_dq)])] == 0) {
+            if (ci_dq >= 0 && ctx.link_subtypes.conduits.inlet_control[static_cast<std::size_t>(
+                                  tile_crow_[static_cast<std::size_t>(ci_dq)])] == 0) {
                 xnode_.sumdqdh_cond[un1] += abs_dqdh;
                 xnode_.sumdqdh_cond[un2] += abs_dqdh;
             } else {

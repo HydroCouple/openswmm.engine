@@ -1282,7 +1282,8 @@ double getLinkStep(double tMin, int* minLink) {
 /**
  * @brief Heuristic local time-step limit for nodes at or above crown under SLOT surcharge.
  *
- * @details Covers the exact set of non-outfall nodes skipped by getNodeStep(). Derived from a
+ * @details Covers the non-outfall nodes that getNodeStep() skips for being at or above crown,
+ *          where the node has a crown (yCrown > FUDGE). Derived from a
  *          frozen-coefficient linearized analysis of the relaxed link-then-node Picard pass
  *          (omega = 0.5). Enforces
  *            dt * (sum_cond dqdh(dt) + sum_reg dqdh) <= 8 * alpha^2 * area

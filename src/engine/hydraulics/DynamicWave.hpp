@@ -1077,7 +1077,8 @@ private:
     /**
      * @brief Heuristic local time-step limit for nodes at or above crown under SLOT surcharge.
      *
-     * Covers the exact set of non-outfall nodes skipped by the free-surface node CFL check.
+     * Covers the non-outfall nodes with a crown (y_crown > FUDGE) that the free-surface node CFL
+     * check skips for being at or above it.
      * Enforces dt * (sum_cond dqdh(dt) + sum_reg dqdh) <= 8 * alpha^2 * area with
      * alpha = min(courant_factor, 0.75) using a two-branch shrinking/growing bound.
      * Does not mutate solver or context state.
@@ -1096,6 +1097,9 @@ private:
      *
      * Sets last_step_ and rebuilds sumdqdh_cond / sumdqdh_reg from the restored link sensitivities
      * and culvert inlet-control flags so resumed SLOT variable-step runs match uninterrupted runs.
+     * The interval is taken from the routing clock, so a restore that follows a
+     * SKIP_STEADY_STATE step, or a step shortened to a control-rule boundary, can
+     * select a different first variable step than the uninterrupted run.
      *
      * @param[in] ctx Matching restored simulation context.
      * @param[in] last_step Previous completed routing interval in seconds (<= 0 at t = 0).
@@ -1167,7 +1171,7 @@ public:
      * @brief Borrow mutable node dt-independent flow/head sensitivity accumulation (SLOT).
      *
      * Used by the non-conduit structure callback under SURCHARGE_METHOD SLOT to track
-     * dt-independent regulator/pump/coupling sensitivities separately from conduit dqdh.
+     * dt-independent regulator/pump/dummy-link sensitivities separately from conduit dqdh.
      *
      * @param[in] n Valid nonnegative initialized node index, unchecked.
      * @return Reference to the current sumdqdh_reg entry in ft2/s.
