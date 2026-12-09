@@ -12,7 +12,7 @@
  *          - preserves free-flow (r <= 0), crown-submerged (r >= 1), and non-flap bottom-orifice
  *            laws, and keeps discharge non-increasing as tailwater h2 rises;
  *          - eliminates free flap-gate jumps at the side-orifice crown and bottom-orifice hCrit,
- *            and removes the SEMI_IMPLICIT flap-gate step across SI_SMOOTH_HEAD;
+ *            and guards SEMI_IMPLICIT flap-gate continuity across SI_SMOOTH_HEAD;
  *          - handles partial gate openings, RECT_CLOSED geometry, reverse flow, and KINWAVE;
  *          - produces an exact stored dqdh derivative inside the blend band (EXPLICIT: dQ/dh1;
  *            SEMI_IMPLICIT: max(|dQ/dh1|, |dQ/dh2|), verified against 5-point finite differences);
@@ -298,7 +298,8 @@ void expectProbeParity(const std::vector<ProbeResult>& leg, const std::vector<Pr
 TEST(SideOrificeCrownTransition, HighTailwaterIsMonotoneAcrossCrown) {
     // USEPA SWMM #248 reproducer: circular 2 ft side orifice, Cd = 0.65, r = 0.97 (stage = 1.94).
     // Constant inflow fills J1 steadily from y0 = 1.95 ft across hcrown = 2.00 ft past 2.50 ft.
-    // Unpatched SWMM drops discharge by ~15.8% as head rises across hcrown.
+    // Unpatched SWMM drops discharge instantaneously by -18.9% at r = 0.97 (observed as a -15.8%
+    // step in the USEPA SWMM #248 benchmark deck; tending to -100% as r -> 1) across hcrown.
     const std::string text_ex = buildRampDeck("EXPLICIT", "SIDE", "CIRCULAR", 2.0, 0.0, 0.65, 1.0,
                                               false, 1.95, 1.94, 16.0, "00:30:00", 2);
     const std::string text_si = buildRampDeck("SEMI_IMPLICIT", "SIDE", "CIRCULAR", 2.0, 0.0, 0.65,
@@ -853,10 +854,10 @@ TEST(SideOrificeCrownTransition, FreeFlapGateContinuousAcrossCrownAndHCrit) {
 }
 
 TEST(SideOrificeCrownTransition, SemiImplicitFlapGateContinuousAcrossSmoothHead) {
-    // Under SEMI_IMPLICIT, a submerged flap-gated side orifice crossing dh ~ SI_SMOOTH_HEAD (0.05)
-    // must be continuous and strictly monotone with no step where head - hLoss crosses 0.05
-    // (previously the SI ramp replaced the flow without the gate loss, creating a ~0.4% drop at
-    // Cd = 0.65 and ~1.6% drop at Cd = 0.40).
+    // Regression guard: under SEMI_IMPLICIT, verify that the rewritten flap-gate path stays
+    // continuous and strictly monotone with no step where head - hLoss crosses
+    // SI_SMOOTH_HEAD = 0.05 ft (base was already continuous here; an earlier revision of this
+    // PR had introduced a step across SI_SMOOTH_HEAD).
     const double D = 2.0;
     const double h2 = 2.10; // crown-submerged (h2 > D = 2.0), full orifice driven by h1 - h2
     const std::vector<double> cds = {0.40, 0.65};

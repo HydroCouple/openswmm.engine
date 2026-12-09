@@ -382,8 +382,9 @@ crown (*Z*<sub>O</sub> < *H*<sub>2</sub> < *H*\*), the weir branch applies the
 Villemonte factor of Equation 6-13 while the orifice branch switches to
 the effective head of Equation 6-5, leaving a nonzero crown mismatch
 \f$\Delta Q(H_{2}) = Q_{\text{weir}}(H^{*}, H_{2}) - Q_{\text{orif}}(H^{*}, H_{2})\f$
-(up to a −15.8% drop at high submergence and +18.3% upward jump at
-moderate submergence).
+(an instantaneous −18.9% drop at *r* = 0.97 — observed as a −15.8% step
+in the USEPA SWMM #248 benchmark deck and tending to −100% as *r* → 1 —
+and a +18.3% upward jump at moderate submergence, *r* = 0.50).
 
 To keep the rating continuous and monotone across the crown, OpenSWMM
 (in both the refactored and legacy engines) linearly fades the crown
@@ -415,9 +416,11 @@ derived from experiments performed at Iowa State University in the
 where *∆H* is the head loss added by the flap gate (ft), *U* = *Q*<sub>0</sub>/*A*<sub>O</sub>
 is the velocity computed from the pre-loss orifice flow *Q*<sub>0</sub> (ft/sec),
 and \f$H_{\text{eq}} = \left(\frac{Q_{0}}{C_{d} A_{O} \sqrt{2g}}\right)^{2}\f$
-is the regime-independent equivalent orifice head corresponding to *Q*<sub>0</sub>
-(so \f$U/\sqrt{H_{\text{eq}}} = C_{d}\sqrt{2g}\f$, which equals
-\f$U/\sqrt{H_{e}}\f$ identically throughout the unblended full-orifice regime).
+is the regime-independent equivalent orifice head corresponding to *Q*<sub>0</sub>.
+Substituting \f$H_{\text{eq}}\f$ makes the Armco head-loss exponent
+regime-independent (\f$U/\sqrt{H_{\text{eq}}} = C_{d}\sqrt{2g}\f$),
+turning Equation 6-14 into the constant-*K* form
+\f$\Delta H = (4/g)\exp(-1.15\,C_{d}\sqrt{2g})\,U^{2}\f$.
 After the orifice's flow *Q*<sub>0</sub> is first computed without flap-gate head
 loss, *∆H* is evaluated with Equation 6-14 and subtracted from the
 upstream head (*H*<sub>1</sub>′ = *H*<sub>1</sub> − *∆H*), and the complete orifice
@@ -425,8 +428,18 @@ flow law — including selection between weir and orifice regimes — is
 re-evaluated at (*H*<sub>1</sub>′, *H*<sub>2</sub>). Evaluating *∆H* from
 regime-independent quantities and re-selecting the regime from the
 reduced upstream head eliminates the weir-to-orifice jump for free
-flap-gated side orifices at *H*\* and bottom orifices at *H*\* as well
-as the `SEMI_IMPLICIT` step at *δ*.
+flap-gated side orifices at *H*\* and bottom orifices at *H*\*.
+This matches SWMM 5's Armco formula identically in the unblended
+full-orifice regime once *H*<sub>1</sub>′ stays above *H*\* (and above
+*H*\* + *Δ*<sub>b</sub> for submerged side orifices; within *ΔH* above
+*H*\* + *Δ*<sub>b</sub>, *H*<sub>1</sub>′ re-enters the blend band,
+changing flow by ~0.06–0.07%). Because SWMM 5 used
+\f$U/\sqrt{H_{1} - Z_{O}}\f$ in the weir regime, the regime-independent
+exponent reduces the Armco head loss by 10–50× across the entire weir
+regime (not just at the transition), increasing flap-gated weir-regime
+flows by +3.6% to +7.9% (up to ~8%; side *C*<sub>d</sub> = 0.4 up to
++6.7%, *C*<sub>d</sub> = 0.8 up to +7.4%; bottom orifice up to +8.1%)
+relative to SWMM 5 and prior releases.
 
 ### 6.2.5 Dynamic Wave Considerations
 
@@ -485,7 +498,11 @@ nearly equal heads and its derivative follow Section 3.5 and Figure 3-11 of
 crown-transition blend band (*H*\* ≤ *H*<sub>1</sub> < *H*\* + *Δ*<sub>b</sub>,
 *Z*<sub>O</sub> < *H*<sub>2</sub> < *H*\*), the upstream head derivative is
 \f$\partial Q / \partial H_{1} = \partial Q_{\text{orif}} / \partial H_{1} - \Delta Q(H_{2}) / \Delta_{b}\f$
-(strictly positive across the band), and under `SEMI_IMPLICIT` the
+(strictly positive across the band under `EXPLICIT` for all openings and
+under `SEMI_IMPLICIT` for openings \f$\omega Y_{\text{full}} \gtrsim 0.012\f$ ft;
+under `SEMI_IMPLICIT`, very small openings \f$\omega Y_{\text{full}} < 0.0111\f$ ft
+can exhibit non-monotonicity in *H*<sub>1</sub> across the blend band even though
+the stored *dQ/dH* remains non-negative), and under `SEMI_IMPLICIT` the
 stored derivative takes the larger of \f$\left\lvert \partial Q / \partial H_{1} \right\rvert\f$
 and \f$\left\lvert \partial Q / \partial H_{2} \right\rvert\f$ to match
 the semi-implicit Villemonte path as *H*<sub>2</sub> → *H*\*.
