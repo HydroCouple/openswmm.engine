@@ -63,6 +63,26 @@ RichardsNodeDraft draft(const SimulationContext& ctx, int row, const richards::C
                         const richards::Report& report, double dt, double completed,
                         bool mesh = false);
 /**
+ * @brief Attach each draft's free-port response for its held layer ports.
+ *
+ * A held port in a porous cell is a boundary of the Richards solve, not a draw on one cell. For
+ * every drafted column with held ports, reruns the same interval from the same start: once with
+ * each port a free drain (seepage face at the port, or backwater head above it), and once with
+ * each port that has water above it a free source. The water each cell gives up or takes up
+ * relative to the accepted column, and each port's delivered volume (capped at that total),
+ * become the draft's port_drain, port_fill and port_capacity. Drafts without held ports get
+ * empty fields. Heads come from the live (unpublished) context. Throws runtime_error naming the
+ * node if a response solve fails; drafts may then hold partial fields and must not publish.
+ *
+ * @param[in] ctx Borrowed context whose rows still hold each draft's start-of-interval state.
+ * @param[in,out] drafts Drafts of distinct rows built from accepted.
+ * @param[in] accepted Accepted SI columns, one per draft, unchanged.
+ * @param[in] dt Positive interval seconds of the accepted columns.
+ * @param[in] mesh True when the columns carry continuous surface supply (no pre-added capture).
+ */
+void portResponses(const SimulationContext& ctx, std::vector<RichardsNodeDraft>& drafts,
+                   const std::vector<const richards::Column*>& accepted, double dt, bool mesh);
+/**
  * @brief Publish one fully prepared native Richards state without throwing.
  *
  * Requires valid row/node indices and exclusive publication. Swaps LidNodeState and assigns

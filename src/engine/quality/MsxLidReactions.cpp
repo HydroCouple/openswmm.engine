@@ -343,6 +343,8 @@ void prepareNodes(SimulationContext& c, double dt) {
             }
             auto& out = r.lid.node_outlet[row];
             out.assign(std::size_t(c.n_links()) * ns, std::numeric_limits<double>::quiet_NaN());
+            // A Richards port can draw on several cells: its outlet carries their mixed mass.
+            std::vector<double> drawn(std::size_t(c.n_links()), 0.);
             for (const auto& p : state.quality_ports)
                 if (p.volume < 0) {
                     const double available = water[p.cell];
@@ -353,9 +355,17 @@ void prepareNodes(SimulationContext& c, double dt) {
                                 ? std::max(0., donor) * std::clamp(-p.volume / available, 0., 1.)
                                 : 0.;
                         donor -= sent;
-                        out[p.link * ns + sp] = sent / (-p.volume);
+                        auto& outlet = out[p.link * ns + sp];
+                        outlet = (std::isnan(outlet) ? 0. : outlet) + sent;
                     }
                     water[p.cell] = std::max(0., available + p.volume);
+                    drawn[p.link] -= p.volume;
+                }
+            for (int link = 0; link < c.n_links(); ++link)
+                for (int sp = 0; sp < ns; ++sp) {
+                    auto& outlet = out[link * ns + sp];
+                    if (!std::isnan(outlet))
+                        outlet /= drawn[link];
                 }
             r.lid.node_mobile_old[row] = mobile;
             for (int sp = 0; sp < ns; ++sp) {
@@ -403,7 +413,7 @@ double outlet(const SimulationContext& c, int node, int link, int species, doubl
  * @param[in] dt Positive finite accepted interval s, used to convert captured rate into stored
  * inventory.
  * @return Accepted native mass rate, not interval mass, or0 for disabled/nonpositive water/no
- * positive matching port. Uses clamp(port.volume/water,0,1) and stops at first match.
+ * positive matching port. Sums clamp(port.volume/water,0,1) shares over every matching port.
  * @note Adds rate*dt to existing layer mass, no hydraulic water/global ledger/clock change or
  * receipt clear. No allocation/rollback; exclusive native owner and matching exactly-once port
  * chronology.
@@ -413,13 +423,15 @@ double receive(SimulationContext& c, int node, int link, double water, int speci
     const int row = c.node_subtypes.storage_row(node), ns = c.reactions.n_species();
     if (!enabledNode(c, row) || !(water > 0))
         return 0.;
+    double received = 0.;
+    // A Richards port can fill several cells: each receipt takes its share of the load.
     for (const auto& p : c.node_subtypes.storages.lid_state[row].quality_ports)
         if (p.link == link && p.volume > 0) {
             const double sent = std::max(0., rate) * std::clamp(p.volume / water, 0., 1.);
             c.reactions.lid.node_mass[row][p.cell * ns + species] += sent * dt;
-            return sent;
+            received += sent;
         }
-    return 0.;
+    return received;
 }
 /**
  * @brief React native LID-node held layer pools and weighted mobile water portions once per

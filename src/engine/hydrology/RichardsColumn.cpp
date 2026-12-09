@@ -34,11 +34,37 @@ bool valid(const Options& o) {
            o.atol > 0 && std::isfinite(o.rtol) && o.rtol > 0 && std::isfinite(o.max_step) &&
            o.max_step > 0;
 }
+namespace {
+// The van Genuchten pressure has a vertical tangent at saturation: a cell about 1e-13 of its
+// volume below it leaves Newton an unresolvable water residual. Over this storage fraction
+// below theta_s the curve is replaced by its chord to zero pressure (micrometers of suction
+// for common soils).
+constexpr double kSaturationBand = 1.e-9;
+/** @brief Pressure head, meters, where the chord meets the van Genuchten curve.
+ * @param p Valid material. @param ts Valid saturated fraction. @return Negative head. */
+double bandEdge(const Material& p, double ts) {
+    const double m = 1 - 1 / p.n;
+    return -std::pow(std::expm1(-std::log1p(-kSaturationBand / (ts - p.theta_r)) / m), 1 / p.n) /
+           p.alpha;
+}
+/** @brief Check that every layer port names a porous cell and a finite head.
+ * @param c Column whose cells and ports are read. @return True when all ports are usable. */
+bool validPorts(const Column& c) {
+    for (const auto& p : c.ports)
+        if (p.cell < 1 || p.cell >= int(c.cells.size()) || !std::isfinite(p.head))
+            return false;
+    return true;
+}
+}
 double theta(const Material& p, double ts, double h) {
     if (h >= 0)
         return ts;
     const double m = 1 - 1 / p.n;
-    return p.theta_r + (ts - p.theta_r) * std::pow(1 + std::pow(-p.alpha * h, p.n), -m);
+    const double value =
+        p.theta_r + (ts - p.theta_r) * std::pow(1 + std::pow(-p.alpha * h, p.n), -m);
+    if (ts - value >= kSaturationBand)
+        return value;
+    return ts - kSaturationBand * h / bandEdge(p, ts);
 }
 double storage(const Material& p, double ts, double h) {
     return theta(p, ts, h) + p.specific_storage * std::max(0.0, h);
@@ -48,6 +74,8 @@ double pressure(const Material& p, double ts, double w) {
         return (w - ts) / p.specific_storage;
     if (w <= p.theta_r)
         return -std::numeric_limits<double>::infinity();
+    if (w > ts - kSaturationBand)
+        return bandEdge(p, ts) * (ts - w) / kSaturationBand;
     const double se = (w - p.theta_r) / (ts - p.theta_r), m = 1 - 1 / p.n;
     return -std::pow(std::expm1(-std::log(se) / m), 1 / p.n) / p.alpha;
 }
@@ -88,6 +116,8 @@ template <bool Packed> struct Batch {
     std::vector<Report*> reports;
     std::vector<double> head, K, f, fp, residual, lo, di, up, delta, perturbed, epsilon;
     std::vector<uint8_t> done;
+    std::vector<std::size_t> port_offset; // first packed port rate of each lane
+    std::size_t port_count = 0;
     enum Coefficient {
         Area,
         Z,
@@ -142,6 +172,10 @@ template <bool Packed> struct Batch {
              {&head, &K, &f, &fp, &residual, &lo, &di, &up, &delta, &perturbed, &epsilon})
             scratch->resize(y.size());
         done.resize(lanes);
+        for (const auto* column : columns) {
+            port_offset.push_back(port_count);
+            port_count += column->ports.size();
+        }
         if constexpr (Packed)
             coefficients.resize(CoefficientCount * y.size());
         for (int k = 0; k < n; ++k)
@@ -181,6 +215,8 @@ template <bool Packed> struct Batch {
      * @param rates Optional lane-sized nonnegative out/in reservation caps m3/s.
      * @param[out] limited Optional lane-sized flags, reset to zero; +1/-1 identifies a
      * bottom out/in cap applied at that evaluation endpoint.
+     * @param[out] port_rates Optional nonnegative m3/s through each lane port, reassigned
+     * to port_count elements in lane order, each in its port's direction.
      * Updates active reports' RHS counters only, not column water or accepted receipts.
      * Surface wet/dry stress transitions over one micrometre; internal faces conserve
      * water. Applies ET stress, supplied surface inflow, selected bottom conductance
@@ -189,7 +225,7 @@ template <bool Packed> struct Batch {
     void rhs(const std::vector<double>& w, std::vector<double>& f,
              std::vector<double>* faces = nullptr, std::vector<double>* et = nullptr,
              const std::vector<uint8_t>* inactive = nullptr, const BoundaryRates* rates = nullptr,
-             std::vector<int>* limited = nullptr) {
+             std::vector<int>* limited = nullptr, std::vector<double>* port_rates = nullptr) {
         f.assign(w.size(), 0.0);
         head.assign(w.size(), 0.0);
         K.assign(w.size(), 0.0);
@@ -199,6 +235,8 @@ template <bool Packed> struct Batch {
             et->assign(w.size(), 0.0);
         if (limited)
             limited->assign(lanes, 0);
+        if (port_rates)
+            port_rates->assign(port_count, 0.0);
         for (int a = 0; a < lanes; ++a)
             if (!inactive || !(*inactive)[a])
                 ++reports[a]->rhs;
@@ -282,6 +320,23 @@ template <bool Packed> struct Batch {
             if (faces)
                 (*faces)[i] = q;
         }
+        for (int a = 0; a < lanes; ++a) {
+            if (inactive && (*inactive)[a])
+                continue;
+            const auto& ports = columns[a]->ports;
+            for (std::size_t p = 0; p < ports.size(); ++p) {
+                const int i = ports[p].cell * lanes + a;
+                const auto& c = cellAt(ports[p].cell, a);
+                const double conductance = c.area / (0.5 * c.dz);
+                const double q =
+                    ports[p].inflow
+                        ? conductance * 0.5 * (c.Ks + K[i]) * std::max(0.0, ports[p].head - head[i])
+                        : conductance * K[i] * std::max(0.0, head[i] - ports[p].head);
+                f[i] += ports[p].inflow ? q : -q;
+                if (port_rates)
+                    (*port_rates)[port_offset[a] + p] = q;
+            }
+        }
     }
     /** @brief Solve one lane-wise backward-Euler stage into private packed scratch.
      * @param start Initial packed water m3, n*lanes valid elements.
@@ -290,7 +345,8 @@ template <bool Packed> struct Batch {
      * @param rates Optional lane-sized directional bottom caps m3/s.
      * @param[out] success One success flag per lane; false retains a last trial iterate which must
      * not be accepted. Uses up to 35 Newton iterations, three-color finite-difference
-     * tridiagonal Jacobians and lower-bound damping. Updates report RHS/Newton counts;
+     * tridiagonal Jacobians and lower-bound damping; a store already at its lower bound keeps
+     * its value for that update. Updates report RHS/Newton counts;
      * does not write column water, reservations or accepted flux ledgers. Allocation
      * exceptions propagate. Callers decide retry/rollback and validate error estimates. */
     void implicit(const std::vector<double>& start, const std::vector<double>& steps,
@@ -391,7 +447,11 @@ template <bool Packed> struct Batch {
                             damping = 0;
                             break;
                         }
-                        if (delta[i] < 0)
+                        // A store already at its floor (an empty surface) keeps its value;
+                        // damping the whole update to zero would stall the step.
+                        if (delta[i] < 0 && out[i] <= lower_bound[i])
+                            delta[i] = 0;
+                        else if (delta[i] < 0)
                             damping =
                                 std::min(damping, 0.9 * (out[i] - lower_bound[i]) / -delta[i]);
                     }
@@ -416,12 +476,14 @@ template <bool Packed> struct Batch {
      * clock or reservation owner is committed by this internal trial operation. */
     void run(double dt) {
         std::vector<double> time(lanes, 0), step(lanes), full, half, two, f, faces1, faces2, et1,
-            et2, h;
+            et2, h, ports1, ports2;
         std::vector<uint8_t> good(lanes), good1(lanes), good2(lanes), inactive(lanes);
         std::vector<int> limited1, limited2;
         BoundaryRates full_rates, half_rates, second_rates;
-        for (int a = 0; a < lanes; ++a)
+        for (int a = 0; a < lanes; ++a) {
             step[a] = std::min(dt, columns[a]->options.max_step);
+            reports[a]->port_volume.assign(columns[a]->ports.size(), 0.0);
+        }
         const bool bounded = std::any_of(columns.begin(), columns.end(), [](const auto* c) {
             return std::isfinite(c->bottom_out_limit) || std::isfinite(c->bottom_in_limit);
         });
@@ -461,14 +523,14 @@ template <bool Packed> struct Batch {
             for (int a = 0; a < lanes; ++a)
                 inactive[a] = step[a] == 0;
             if (bounded) {
-                rhs(half, f, &faces1, &et1, &inactive, &half_rates, &limited1);
+                rhs(half, f, &faces1, &et1, &inactive, &half_rates, &limited1, &ports1);
                 rates(second_rates, h, &faces1);
             }
             implicit(half, h, two, good2, bounded ? &second_rates : nullptr);
             if (!bounded)
-                rhs(half, f, &faces1, &et1, &inactive);
+                rhs(half, f, &faces1, &et1, &inactive, nullptr, nullptr, &ports1);
             rhs(two, f, &faces2, &et2, &inactive, bounded ? &second_rates : nullptr,
-                bounded ? &limited2 : nullptr);
+                bounded ? &limited2 : nullptr, &ports2);
             for (int a = 0; a < lanes; ++a) {
                 if (step[a] == 0)
                     continue;
@@ -517,6 +579,9 @@ template <bool Packed> struct Batch {
                             if (e > 0)
                                 report.transfers.push_back({k, -3, e});
                         }
+                    for (std::size_t p = 0; p < columns[a]->ports.size(); ++p)
+                        report.port_volume[p] +=
+                            h[a] * ports1[port_offset[a] + p] + h[a] * ports2[port_offset[a] + p];
                     if (bounded)
                         for (const int limited : {limited1[a], limited2[a]}) {
                             report.bottom_out_limited += limited == 1;
@@ -552,6 +617,9 @@ template <bool Packed> struct Batch {
             report.balance = final - initial + report.bottom_volume + report.evaporation;
             if (col.inflow > 0)
                 report.balance -= report.inflow;
+            for (std::size_t p = 0; p < col.ports.size(); ++p)
+                report.balance +=
+                    col.ports[p].inflow ? -report.port_volume[p] : report.port_volume[p];
         }
     }
 };
@@ -578,7 +646,8 @@ std::vector<Report> advance(std::vector<Column*>& columns, double dt) {
             std::isnan(c->bottom_in_limit) || c->bottom_in_limit < 0 ||
             !std::isfinite(c->bottom_area) || c->bottom_area < 0 ||
             !std::isfinite(c->bottom_factor) || c->bottom_factor < 0 || c->bottom_factor > 1 ||
-            !std::isfinite(c->inflow) || c->inflow < 0 || !seen.insert(c).second) {
+            !std::isfinite(c->inflow) || c->inflow < 0 || !validPorts(*c) ||
+            !seen.insert(c).second) {
             for (auto& r : reports) {
                 r.ok = false;
                 r.error = "Invalid Richards column";
@@ -703,7 +772,8 @@ std::vector<Report> advance(std::vector<Column*>& columns, double dt) {
         const double final = std::accumulate(col.water.begin(), col.water.end(), 0.0);
         const double scale =
             std::max({std::abs(initial), std::abs(final), std::abs(report.inflow),
-                      std::abs(report.bottom_volume), std::abs(report.evaporation)});
+                      std::abs(report.bottom_volume), std::abs(report.evaporation),
+                      std::accumulate(report.port_volume.begin(), report.port_volume.end(), 0.0)});
         const double tolerance =
             16 * (col.options.atol * col.cells.size() + col.options.rtol * scale);
         if (!std::isfinite(report.balance) || std::abs(report.balance) > tolerance) {

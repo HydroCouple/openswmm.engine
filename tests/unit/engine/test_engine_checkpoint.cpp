@@ -13636,10 +13636,10 @@ TEST(EngineCheckpoint, RoutingVersions5And6RestoreTheColumnsTheyLack) {
     Archive hydraulic(spayload.substr(h_at + 8, h_size));
     hydraulic(hmagic, hversion, hmodel, hsum, body);
     hydraulic.finish();
-    ASSERT_EQ(hversion, 7u);
+    ASSERT_EQ(hversion, 8u);
 
     // Version 6 archives the four gross columns right after the node columns, version 7 the held
-    // surcharge column after them.
+    // surcharge column after them, version 8 each storage's LID port response at the end.
     const auto& live = a.context().nodes;
     auto drain = live.coupling_drain_queue, spill = live.coupling_spill_queue,
          drain_in = live.coupling_drain_inflow, spill_out = live.coupling_spill_outflow;
@@ -13654,10 +13654,20 @@ TEST(EngineCheckpoint, RoutingVersions5And6RestoreTheColumnsTheyLack) {
     const auto held_at = cut + gross_block.bytes().size();
     ASSERT_EQ(body.compare(held_at, held_block.bytes().size(), held_block.bytes()), 0)
         << "the held column is not where version 7 puts it";
+    auto lids = a.context().node_subtypes.storages.lid_state;
+    ASSERT_FALSE(lids.empty());
+    Archive port_block;
+    for (auto& l : lids) {
+        port_block(l.port_drain, l.port_fill);
+        port_block.sequence(l.port_capacity, [&](auto& c) { port_block(c.link, c.out, c.in); });
+    }
+    const auto ports_at = body.size() - port_block.bytes().size();
+    ASSERT_EQ(body.compare(ports_at, std::string::npos, port_block.bytes()), 0)
+        << "the LID port block is not where version 8 puts it";
 
     for (const uint32_t target : {6u, 5u}) {
         SCOPED_TRACE(target);
-        auto older = body;
+        auto older = body.substr(0, ports_at);
         if (target == 6)
             older.erase(held_at, held_block.bytes().size());
         else

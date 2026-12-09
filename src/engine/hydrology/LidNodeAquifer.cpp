@@ -209,11 +209,17 @@ twoD::RichardsBedAcceptance acceptNodes(SimulationContext& ctx, twoD::Subsurface
             if (ctx.current_time != a)
                 return "Private Richards routing clock is discontinuous.";
             ctx.save_lat_qual_state();
+            std::vector<detail::RichardsNodeDraft> drafts;
+            std::vector<const richards::Column*> solved;
             for (std::size_t j = 0; j < nodes.size(); ++j) {
-                auto d = detail::draft(ctx, rows[j], cols[j], reports[j], interval, b, true);
-                d.state.richards_mesh_start = a;
-                detail::publish(ctx, std::move(d));
+                drafts.push_back(
+                    detail::draft(ctx, rows[j], cols[j], reports[j], interval, b, true));
+                drafts.back().state.richards_mesh_start = a;
+                solved.push_back(&cols[j]);
             }
+            detail::portResponses(ctx, drafts, solved, interval, true);
+            for (auto& d : drafts)
+                detail::publish(ctx, std::move(d));
             prepareStepAfterMesh(ctx, interval, evaporation);
             ctx.save_hyd_state();
             router->step(ctx, interval, evaporation);
@@ -292,6 +298,13 @@ twoD::RichardsBedAcceptance acceptNodes(SimulationContext& ctx, twoD::Subsurface
                     return fail("Richards accepted forcing does not match the routed interval.");
                 drafts.push_back(std::move(d));
             }
+        if (!router) {
+            // The trial columns carry the aquifer bottom that produced the accepted water.
+            std::vector<const richards::Column*> solved;
+            for (const auto& c : accepted.trial.columns)
+                solved.push_back(&c);
+            detail::portResponses(ctx, drafts, solved, dt, true);
+        }
     } catch (const std::exception& e) {
         return fail(e.what());
     }

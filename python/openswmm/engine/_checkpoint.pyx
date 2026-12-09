@@ -76,6 +76,7 @@ class Checkpoints(EngineView):
         fresh outputs in the caller's workspace. Preflight refusal keeps OPENED.
         """
         cdef Solver owner=self._owner
+        owner._refuse_borrowed("checkpoints.start_session()")
         owner._access.require_idle()
         cdef SWMM_Engine h=<SWMM_Engine><size_t>self._address()
         cdef bytes history=_text(source_history) if source_history is not None else b''
@@ -132,6 +133,7 @@ class Checkpoints(EngineView):
     def restore(self, path):
         """Restore a matching checkpoint into a prepared fresh session."""
         cdef Solver owner=self._owner
+        owner._refuse_borrowed("checkpoints.restore()")
         owner._access.require_idle()
         cdef SWMM_Engine h=<SWMM_Engine><size_t>self._address()
         cdef bytes encoded=_text(path)

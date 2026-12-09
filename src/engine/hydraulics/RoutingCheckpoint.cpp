@@ -339,6 +339,8 @@ void lidState(Archive& a, LidNodeState& s, bool mesh, bool thermal, bool thermal
     X(coupling_spill_outflow)
 /// Version 7: the surcharge water a SEMI_IMPLICIT junction holds (NodeData::held_volume), after
 /// the gross block.
+/// Version 8: each LID state's free-port response (port_drain, port_fill, port_capacity), after
+/// the DPS block.
 #define HELD_STATE(X) X(held_volume)
 #define LINK_STATE(X)                                                                              \
     X(setting)                                                                                     \
@@ -523,9 +525,12 @@ struct Router::RestartState {
      *     columns.
      * @param[in] held Producer-compatible flag selecting the held surcharge-volume node column
      *     (version 7); false zeroes it on read.
+     * @param[in] lid_ports Producer-compatible flag selecting the LID free-port response
+     *     (version 8); false clears it on read, so a restored interval falls back to the
+     *     single-cell port rule.
      */
     void archive(Archive& a, bool thermal_lid_state, bool thermal_lid_contact_receipts,
-                 bool gross_coupling = true, bool held = true) {
+                 bool gross_coupling = true, bool held = true, bool lid_ports = true) {
         a.fixed(exports.water_m3, exports.reverse_m3, exports.heat_j, exports.pollutant_amounts);
         a(time, date, elapsed, old_elapsed, next_report, evap, infil_factor, recovery_factor,
           link_steps, link_step_span);
@@ -557,6 +562,15 @@ struct Router::RestartState {
         auto& d = dw.dps_;
         a.fixed(d.As, d.hs, d.hs_prev_iter, d.P, d.P_hat, d.P_hat_0, d.T_s_target, d.t_s,
                 d.surcharged);
+        for (auto& s : storages.lid_state)
+            if (lid_ports) {
+                a(s.port_drain, s.port_fill);
+                a.sequence(s.port_capacity, [&](auto& c) { a(c.link, c.out, c.in); });
+            } else {
+                s.port_drain.clear();
+                s.port_fill.clear();
+                s.port_capacity.clear();
+            }
     }
     /**
      * @brief Validate decoded hydraulic state against initialized model and accepted-boundary
@@ -713,6 +727,21 @@ struct Router::RestartState {
             finite(s.richards_water);
             finite(s.richards_pressure);
             finite(s.port_delta);
+            finite(s.port_drain);
+            finite(s.port_fill);
+            require((s.port_drain.empty() || s.port_drain.size() == s.cells.size()) &&
+                        (s.port_fill.empty() || s.port_fill.size() == s.cells.size()) &&
+                        std::all_of(s.port_drain.begin(), s.port_drain.end(),
+                                    [](double v) { return v >= 0; }) &&
+                        std::all_of(s.port_fill.begin(), s.port_fill.end(),
+                                    [](double v) { return v >= 0; }) &&
+                        std::all_of(s.port_capacity.begin(), s.port_capacity.end(),
+                                    [&](const LidPortCapacity& p) {
+                                        return p.link >= 0 && p.link < c.n_links() &&
+                                               std::isfinite(p.out) && p.out >= 0 &&
+                                               std::isfinite(p.in) && p.in >= 0;
+                                    }),
+                    "Hydraulic checkpoint LID port response is invalid.");
             finite(s.quality_old_water);
             finite(s.thermal_energy);
             finite(s.thermal_ground_contact_j);
@@ -774,8 +803,13 @@ struct Router::RestartState {
                             t.cell < int(s.cells.size()) && std::isfinite(t.volume),
                         "Invalid hydraulic checkpoint LID port transfer.");
                 const int n = storages.node_idx[r];
+                // A Richards port response spreads the link's water over porous cells.
+                bool spread = false;
+                for (const auto& p : s.port_capacity)
+                    spread |= s.richards && t.cell > 0 && p.link == t.link;
                 require((links.node1[t.link] == n || links.node2[t.link] == n) &&
-                            lidnode::portCell(s, lidnode::portOffset(c, t.link, n)) == t.cell,
+                            (spread ||
+                             lidnode::portCell(s, lidnode::portOffset(c, t.link, n)) == t.cell),
                         "Hydraulic checkpoint LID port is attached to another node/cell.");
                 portBalance[t.cell] += t.volume;
             }
@@ -1240,7 +1274,7 @@ std::string Router::checkpointBytes(const SimulationContext& c, std::string& res
         auto bytes = payload.bytes(), model = checkpoint_model_;
         auto crc = checksum(bytes);
         std::string magic = magicName;
-        uint32_t version = 7;
+        uint32_t version = 8;
         Archive out;
         out(magic, version, model, crc, bytes);
         require(out.bytes().size() <= maxBytes, "Hydraulic checkpoint exceeds its size limit.");
@@ -1277,11 +1311,11 @@ Router::prepareCheckpointBytes(const SimulationContext& c, std::string bytes,
     uint32_t version = 0, crc = 0;
     in(magic, version, model, crc, payload);
     in.finish();
-    require(magic == magicName && version >= 3 && version <= 7 &&
+    require(magic == magicName && version >= 3 && version <= 8 &&
                 (model == checkpoint_model_ || accept_continuation_model_) &&
                 crc == checksum(payload),
             "Hydraulic checkpoint format/model/checksum differs.");
-    require(version >= 3 && version <= 7, "Hydraulic checkpoint version is unsupported.");
+    require(version >= 3 && version <= 8, "Hydraulic checkpoint version is unsupported.");
     if (version == 3)
         for (const auto& lid : c.node_subtypes.storages.lid_state)
             require(lid.thermal_energy.empty(),
@@ -1292,7 +1326,7 @@ Router::prepareCheckpointBytes(const SimulationContext& c, std::string bytes,
                     "Legacy hydraulic checkpoint cannot restore LID ground-contact receipts.");
     auto s = std::make_shared<RestartState>(*this, c);
     Archive state(std::move(payload));
-    s->archive(state, version >= 4, version >= 5, version >= 6, version >= 7);
+    s->archive(state, version >= 4, version >= 5, version >= 6, version >= 7, version >= 8);
     state.finish();
     s->validate(*this, c);
     if (boundary)

@@ -476,7 +476,7 @@ void prepareQuality(SimulationContext& ctx, double dt);
  */
 void prepareOutletQuality(SimulationContext& ctx, double dt, bool book_reaction);
 /**
- * @brief Divert the retained fraction of an arriving pollutant load into its LID port cell.
+ * @brief Divert the retained fraction of an arriving pollutant load into its LID port cells.
  *
  * Uses clamp(port.volume/volume,0,1), adds held_rate*dt only when the flattened cell-mass index
  * exists, and subtracts the held rate from node.qual_mass_in. Caller must ensure mass storage is
@@ -492,8 +492,8 @@ void prepareOutletQuality(SimulationContext& ctx, double dt, bool book_reaction)
  * @param[in] mass Arriving pollutant rate in engine concentration*ft3/s, despite the historical
  *     argument name.
  * @param[in] dt Positive routing seconds converting the diverted rate to retained mass.
- * @return True on the first matching positive port, even if retained mass storage was not sized;
- *     false when none exists.
+ * @return True when at least one positive port of the link matched (each takes its share),
+ *     even if retained mass storage was not sized; false when none exists.
  */
 bool receiveQuality(SimulationContext& ctx, int node, int link, double volume, int pollutant,
                     double mass, double dt);

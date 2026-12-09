@@ -144,7 +144,15 @@ def _register_gpu_plugin() -> None:
         _prepend_plugin_dir(plugin_dir)
 
 
-_register_gpu_plugin()
+try:
+    from . import _external_engine
+except ImportError:  # a self-contained wheel
+    _external_engine = None
+
+# An external-engine build leaves plugin discovery to its host: the variable is
+# process-wide, and the host's engine finds its own plugin beside itself.
+if _external_engine is None:
+    _register_gpu_plugin()
 
 # ---------------------------------------------------------------------------
 # Version
