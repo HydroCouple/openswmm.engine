@@ -190,6 +190,9 @@ void OutfallExchange::prepare(const MeshData&, const SurfaceStateData& state,
  * unchanged.
  * @param[in,out] cell_accumulated Optional mesh-sized signed m3 receipt vector, incremented per
  * cell; extents are unchecked and it must not alias active owner vectors.
+ * @param[in] defer_mass When true a positive discharge's water lands now and its species wait in
+ * discharge_ for applyOutfallQuality to add after the 1D quality step; false adds them here at
+ * node_conc.
  * @return True when any nonzero point exchange was applied; false otherwise. Clears prepared_
  * after normal completion, expiring unused reservations without resetting diagnostic donor
  * totals.
