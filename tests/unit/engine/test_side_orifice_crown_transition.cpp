@@ -181,8 +181,8 @@ std::vector<ProbeResult> runProbeBatch(const std::string& name, const std::strin
 
     f << "[ORIFICES]\n";
     for (const auto& s : specs) {
-        f << "L_" << s.id << " U_" << s.id << " D_" << s.id << " " << s.type << " 0 " << s.cd
-          << " " << (s.flap ? "YES" : "NO") << " 0\n";
+        f << "L_" << s.id << " U_" << s.id << " D_" << s.id << " " << s.type << " 0 " << s.cd << " "
+          << (s.flap ? "YES" : "NO") << " 0\n";
     }
 
     f << "[XSECTIONS]\n";
@@ -312,16 +312,7 @@ TEST(SideOrificeCrownTransition, ModerateTailwaterIsContinuousAcrossCrown) {
     const double eps = 1e-5;
     std::vector<ProbeSpec> specs;
     const std::vector<double> heads = {
-        1.90,
-        1.95,
-        2.0 - eps,
-        2.0 + eps,
-        2.10,
-        2.25,
-        2.40,
-        2.5 - eps,
-        2.5 + eps,
-        2.60,
+        1.90, 1.95, 2.0 - eps, 2.0 + eps, 2.10, 2.25, 2.40, 2.5 - eps, 2.5 + eps, 2.60,
     };
     for (std::size_t i = 0; i < heads.size(); ++i) {
         ProbeSpec s;
@@ -418,14 +409,8 @@ TEST(SideOrificeCrownTransition, PartiallyGatedRectClosedReverseAndFlapGate) {
         const double d_eff = geom1 * setting;
         const double h2 = 0.97 * d_eff;
         const std::vector<double> xs = {
-            0.985,
-            1.0 - eps / d_eff,
-            1.0 + eps / d_eff,
-            1.05,
-            1.15,
-            1.25 - eps / d_eff,
-            1.25 + eps / d_eff,
-            1.35,
+            0.985, 1.0 - eps / d_eff,  1.0 + eps / d_eff,  1.05,
+            1.15,  1.25 - eps / d_eff, 1.25 + eps / d_eff, 1.35,
         };
         for (std::size_t i = 0; i < xs.size(); ++i) {
             ProbeSpec s;
@@ -638,16 +623,8 @@ TEST(SideOrificeCrownTransition, SemiImplicitSmallOpeningContinuousAcrossCrown) 
     const double eps = 1e-5;
     std::vector<ProbeSpec> specs;
     const std::vector<double> heads = {
-        0.98,
-        1.0 - eps,
-        1.0 + eps,
-        1.05,
-        1.125 - eps,
-        1.125,
-        1.125 + eps,
-        1.25 - eps,
-        1.25 + eps,
-        1.35,
+        0.98,  1.0 - eps,   1.0 + eps,  1.05,       1.125 - eps,
+        1.125, 1.125 + eps, 1.25 - eps, 1.25 + eps, 1.35,
     };
     for (std::size_t i = 0; i < heads.size(); ++i) {
         ProbeSpec s;
