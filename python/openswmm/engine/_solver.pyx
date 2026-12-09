@@ -193,7 +193,9 @@ cdef void _warning_trampoline(SWMM_Engine engine, int code, const char* msg,
 # Solver
 # =============================================================================
 
-from ._access import NativeAccess, Callback, register_owner
+from threading import get_ident
+
+from ._access import NativeAccess, Callback, register_owner, _owners
 
 cdef class Solver:
     """SWMM engine lifecycle and entry point to every domain accessor.
@@ -236,6 +238,7 @@ cdef class Solver:
         self._out = _path_to_str(out)
         self._elapsed = 0.0
         self._handle = NULL
+        self._borrowed = False
         self._step_begin_cb = None
         self._step_end_cb = None
         self._warning_cb = None
@@ -287,6 +290,66 @@ cdef class Solver:
     #  __init__-side __dict__ activation if we needed it; in practice we use
     #  the explicit cdef slot _plugin_lib instead. Declared inline below.)
 
+    @staticmethod
+    def from_handle(address, *, bint owns=False):
+        """Wrap an engine that a host created, such as an application embedding Python.
+
+        :param address: The host's ``SWMM_Engine`` pointer as an integer.
+        :param owns: ``False`` (default) borrows the engine. The solver reads
+            and edits the host's model, but the host keeps its lifecycle and
+            its callbacks: ``create``, ``set_lenient_open``, the ``open``
+            calls, ``initialize``, ``start``, ``advance_to`` (also through
+            ``coupling``), ``step``, ``stride``, ``end``, ``report``,
+            ``destroy``, ``split.evaluate``, ``checkpoints.start_session`` and
+            ``checkpoints.restore``, the runoff interface calls, the ``with``
+            block and every callback setter raise :class:`LifecycleError`.
+            :meth:`close` only lets go of the engine. ``True`` takes
+            ownership: the solver runs and destroys it like an engine it
+            created.
+        :returns: A :class:`Solver` usable only on the calling thread; any
+            other thread gets :class:`LifecycleError`.
+        :raises BadHandleError: If ``address`` is null.
+        :raises LifecycleError: If another live Python object already holds
+            this engine.
+
+        The host must call :meth:`close` on the borrowing thread before it
+        closes, destroys or replaces the engine. That bumps
+        :attr:`generation`, so nodes, links and other views taken from the
+        solver go stale. Garbage collection never destroys a borrowed engine.
+        """
+        if not isinstance(address, int) or isinstance(address, bool):
+            raise TypeError("address must be an int")
+        if address <= 0:
+            raise BadHandleError(ErrorCode.BADHANDLE, "Engine address is null")
+        existing = _owners.get(address)
+        if existing is not None:
+            if isinstance(existing, Solver):  # without its thread check
+                held = (<Solver>existing)._handle == <SWMM_Engine><size_t>address
+            else:
+                try:
+                    held = existing.handle == address
+                except BadHandleError:
+                    held = False
+                except LifecycleError:  # in use on another thread
+                    held = True
+            if held:
+                raise LifecycleError(ErrorCode.LIFECYCLE,
+                                     "This engine already has a Python owner; use it, "
+                                     "or close() it before wrapping the engine again")
+        cdef Solver solver = Solver()
+        solver._handle = <SWMM_Engine><size_t>address
+        solver._borrowed = not owns
+        solver._access.thread = get_ident()
+        register_owner(solver, address)
+        return solver
+
+    def _refuse_borrowed(self, str what) -> None:
+        """Raise LifecycleError when the host owns this engine's lifecycle and callbacks."""
+        if self._borrowed:
+            raise LifecycleError(ErrorCode.LIFECYCLE,
+                                 f"{what} is refused on a borrowed engine: its host owns the "
+                                 "lifecycle and the callbacks; close() lets go of it")
+
     # ------------------------------------------------------------------
     # Lifecycle — raise on failure, no integer return codes
     # ------------------------------------------------------------------
@@ -294,6 +357,7 @@ cdef class Solver:
     def create(self) -> None:
         """Allocate the engine handle. Usually called implicitly by
         :meth:`open` or the context manager."""
+        self._refuse_borrowed("create()")
         self._access.require_idle()
         if self._handle != NULL:
             return
@@ -316,6 +380,7 @@ cdef class Solver:
         :param on: ``True`` to enable lenient open, ``False`` for strict.
         :raises EngineError: If the engine handle cannot be allocated.
         """
+        self._refuse_borrowed("set_lenient_open()")
         if self._handle == NULL:
             self.create()
         swmm_engine_set_lenient_open(<SWMM_Engine><size_t>self.handle, 1 if on else 0)
@@ -328,6 +393,7 @@ cdef class Solver:
             :meth:`__init__`. Pass ``None`` to use the constructor value.
         :raises EngineError: On C API failure (specific subclass per code).
         """
+        self._refuse_borrowed("open()")
         self._access.require_idle()
         if self._handle == NULL:
             self.create()
@@ -355,6 +421,7 @@ cdef class Solver:
         Existing model, species and option accessors inspect the parsed model.
         Close and open normally before initializing a simulation.
         """
+        self._refuse_borrowed("open_metadata()")
         self._access.require_idle()
         if self._handle == NULL:
             self.create()
@@ -382,6 +449,7 @@ cdef class Solver:
 
         :raises EngineError: On C API failure (specific subclass per code).
         """
+        self._refuse_borrowed("open_simulation_period()")
         self._access.require_idle()
         if self._handle == NULL:
             self.create()
@@ -429,6 +497,7 @@ cdef class Solver:
 
     def initialize(self) -> None:
         """Initialize the simulation; transition to ``INITIALIZED``."""
+        self._refuse_borrowed("initialize()")
         self._access.require_idle()
         with self._operation():
             rc = swmm_engine_initialize(<SWMM_Engine><size_t>self.handle)
@@ -441,6 +510,7 @@ cdef class Solver:
         :param save_results: If ``True``, write binary output to the
             ``.out`` file. When ``False`` the file is not produced.
         """
+        self._refuse_borrowed("start()")
         self._access.require_idle()
         with self._operation():
             rc = swmm_engine_start(<SWMM_Engine><size_t>self.handle, 1 if save_results else 0)
@@ -449,6 +519,7 @@ cdef class Solver:
 
     def advance_to(self, double seconds) -> timedelta:
         """Advance to exact elapsed seconds and settle both 2D domains."""
+        self._refuse_borrowed("advance_to()")
         self._access.require_idle()
         cdef double actual=0.0
         cdef SWMM_Engine h=<SWMM_Engine><size_t>self.handle
@@ -496,6 +567,7 @@ cdef class Solver:
             has ended — callers should break out of their loop.
         :raises EngineError: On any non-zero C API return.
         """
+        self._refuse_borrowed("step()")
         self._access.require_idle()
         cdef double elapsed = 0.0
         cdef SWMM_Engine h = <SWMM_Engine><size_t>self.handle
@@ -515,6 +587,7 @@ cdef class Solver:
             :class:`timedelta`. ``timedelta(0)`` once the simulation has
             ended.
         """
+        self._refuse_borrowed("stride()")
         self._access.require_idle()
         cdef double elapsed = 0.0
         cdef SWMM_Engine h = <SWMM_Engine><size_t>self.handle
@@ -529,6 +602,7 @@ cdef class Solver:
 
     def end(self) -> None:
         """End the simulation; transition to ``ENDED``."""
+        self._refuse_borrowed("end()")
         self._access.require_idle()
         with self._operation():
             rc = swmm_engine_end(<SWMM_Engine><size_t>self.handle)
@@ -537,6 +611,7 @@ cdef class Solver:
 
     def report(self) -> None:
         """Write the summary report to the ``.rpt`` file."""
+        self._refuse_borrowed("report()")
         self._access.require_idle()
         with self._operation():
             rc = swmm_engine_report(<SWMM_Engine><size_t>self.handle)
@@ -544,9 +619,18 @@ cdef class Solver:
         _check_engine(rc, self._handle)
 
     def close(self) -> None:
-        """Close all files; transition to ``CLOSED``. Idempotent."""
+        """Close all files; transition to ``CLOSED``. Idempotent.
+
+        On an engine borrowed with :meth:`from_handle` this only lets go of it:
+        the host's engine stays as it is, and views taken from this solver go stale.
+        """
         self._access.require_idle()
         if self._handle == NULL:
+            return
+        if self._borrowed:
+            self._handle = NULL
+            self._generation += 1
+            self._surface2d = None
             return
         with self._operation():
             rc = swmm_engine_close(<SWMM_Engine><size_t>self.handle)
@@ -560,6 +644,7 @@ cdef class Solver:
 
     def destroy(self) -> None:
         """Destroy the engine handle. Idempotent."""
+        self._refuse_borrowed("destroy()")
         self._access.require_idle()
         if self._material_peer is not None:
             (<Solver>self._material_peer)._access.require_idle()
@@ -707,6 +792,9 @@ cdef class Solver:
         Cython modules). The Python-level surface should never need it.
         """
         self._access.check()
+        if self._borrowed and self._handle == NULL:
+            raise BadHandleError(ErrorCode.BADHANDLE,
+                                 "This solver let go of its borrowed engine; wrap the engine again")
         return register_owner(self, <size_t>self._handle)
 
     @property
@@ -1383,6 +1471,7 @@ cdef class Solver:
 
     def open_runoff_interface_write(self, path) -> None:
         """Open the runoff interface file in SAVE mode."""
+        self._refuse_borrowed("open_runoff_interface_write()")
         cdef bytes b = _path_to_str(path).encode('utf-8')
         cdef SWMM_Engine h = <SWMM_Engine><size_t>self.handle
         cdef const char* p = b
@@ -1394,6 +1483,7 @@ cdef class Solver:
 
     def open_runoff_interface_read(self, path) -> None:
         """Open the runoff interface file in USE mode."""
+        self._refuse_borrowed("open_runoff_interface_read()")
         cdef bytes b = _path_to_str(path).encode('utf-8')
         cdef SWMM_Engine h = <SWMM_Engine><size_t>self.handle
         cdef const char* p = b
@@ -1409,6 +1499,7 @@ cdef class Solver:
         :param dt: Substep duration. Accepts :class:`timedelta` or a
             number of seconds.
         """
+        self._refuse_borrowed("save_runoff_step()")
         cdef double dt_s
         if isinstance(dt, timedelta):
             dt_s = dt.total_seconds()
@@ -1426,6 +1517,7 @@ cdef class Solver:
 
         :returns: ``True`` when a record was read, ``False`` on EOF.
         """
+        self._refuse_borrowed("read_runoff_step()")
         cdef SWMM_Engine h = <SWMM_Engine><size_t>self.handle
         cdef int has = 0
         cdef int err
@@ -1437,6 +1529,7 @@ cdef class Solver:
 
     def close_runoff_interface(self) -> None:
         """Close the runoff interface file. Idempotent."""
+        self._refuse_borrowed("close_runoff_interface()")
         cdef SWMM_Engine h = <SWMM_Engine><size_t>self.handle
         cdef int err
         with self._operation(<size_t>h):
@@ -1454,6 +1547,7 @@ cdef class Solver:
         Do not mutate or recursively advance/close/destroy an engine in this
         callback. The first Python failure is raised after the native step returns.
         """
+        self._refuse_borrowed("set_phase_callback()")
         self._access.require_idle()
         if callback is None:
             _check(swmm_set_phase_callback(self._handle, NULL, NULL))
@@ -1470,6 +1564,7 @@ cdef class Solver:
         ``sim_time`` is the current SWMM DateTime double and ``dt`` is
         seconds. Pass ``None`` to unregister.
         """
+        self._refuse_borrowed("set_step_begin_callback()")
         self._access.require_idle()
         if callback is None:
             self._step_begin_cb = None
@@ -1482,6 +1577,7 @@ cdef class Solver:
 
     def set_step_end_callback(self, callback) -> None:
         """Register a callback invoked at the end of each timestep."""
+        self._refuse_borrowed("set_step_end_callback()")
         self._access.require_idle()
         if callback is None:
             self._step_end_cb = None
@@ -1498,6 +1594,7 @@ cdef class Solver:
         The callable receives ``(code: int, message: str)``. Pass ``None``
         to unregister.
         """
+        self._refuse_borrowed("set_warning_callback()")
         self._access.require_idle()
         if callback is None:
             self._warning_cb = None
@@ -1518,6 +1615,7 @@ cdef class Solver:
         @param callback: A callable ``(elapsed_frac: float) -> None``, or
             ``None`` to clear.
         """
+        self._refuse_borrowed("set_progress_callback()")
         self._access.require_idle()
         if callback is None:
             self._progress_cb = None
@@ -1533,6 +1631,7 @@ cdef class Solver:
     # ------------------------------------------------------------------
 
     def __enter__(self):
+        self._refuse_borrowed("A with block")
         self.open()
         self.initialize()
         self.start()
