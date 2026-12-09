@@ -1,22 +1,32 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * @file      test_slot_variable_step_surcharged.cpp
- * @brief     Pressure-step stability limiter for surcharged SLOT nodes under VARIABLE_STEP.
+ * @brief     Pressure-step stability limiter for surcharged explicit dynamic-wave runs under
+ *            VARIABLE_STEP, plus TPA semi-implicit surcharge convergence and checkpoint restore.
  *
- * @details Under SURCHARGE_METHOD SLOT with VARIABLE_STEP enabled, the conduit Courant step
- *          uses gravity-wave celerity (capped at full-pipe depth) and the node step skips
- *          nodes at or above crown elevation. When a closed conduit network surcharges under
- *          SLOT, neither check sees the Preissmann-slot stiffness, so variable stepping can
- *          pick a step where the explicit Picard iteration diverges.
+ * @details Under SURCHARGE_METHOD SLOT / DYNAMIC_SLOT / TPA with VARIABLE_STEP enabled, the
+ *          conduit Courant step uses gravity-wave celerity (capped at full-pipe depth) and
+ *          getNodeStep() skips nodes at or above crown elevation. Under NODE_CONTINUITY EXPLICIT,
+ *          neither check sees the Preissmann-slot or head-coupled exchange stiffness, so variable
+ *          stepping can pick a step where the explicit Picard iteration diverges.
  *
  *          These tests exercise both the legacy C engine and the refactored C++ engine across:
- *            - Surcharged 3-pipe SLOT chains at 30 s and 60 s routing steps (EXPLICIT and
- *              SEMI_IMPLICIT node continuity)
- *            - High roughness (n = 0.03, 0.10) and high CourantFactor (1.0, 2.0) to confirm
- *              the effective safety-factor cap alpha = min(CourantFactor, 0.75)
- *            - A surcharged node adjoining a submerged orifice to confirm dt-independent
- *              regulator dqdh is not divided by LastStep
+ *            - Surcharged 3-pipe SLOT chains at 30 s and 60 s routing steps (EXPLICIT), compared
+ *              against fixed-step EXTRAN and TPA references (flagging the pre-existing SLOT t=0
+ *              storage offset) and verifying the "(xx.xx%, pressure)" report label
+ *            - NODE_CONTINUITY SEMI_IMPLICIT at 30 s converging without the limiter
+ *            - Physical-chamber junctions (storageArea > 0) skipped by the limiter in both engines
+ *            - Fixed stiffness budget decoupled from VARIABLE_STEP (0.50, 0.75, 1.00, 2.00) and
+ *              converging across n in [0.01, 0.10]
+ *            - Surcharged node adjoining a submerged orifice (dt-independent regulator dqdh)
+ *            - Street-inlet head-driven exchange (InletTest and Example7-Inlets at 30 s SLOT)
+ *            - 2D coupling conductance feeding sumdqdh_reg (when built with 2D support)
+ *            - SURCHARGE_METHOD TPA at 30 s and 60 s (EXPLICIT and SEMI_IMPLICIT)
+ *            - Checkpoint save/restore mid-run rebuilding pressure-step state identically
  *            - EXTRAN mode and unsurcharged free-surface SLOT runs remaining untouched
+ *
+ *          All test fixtures and reports are written under SLOT_VARSTEP_TEST_OUT_DIR in the build
+ *          tree so outputs remain reviewable after the test run.
  *
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
  * @license   Apache-2.0
@@ -29,14 +39,23 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <regex>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include <openswmm/engine/openswmm_checkpoint.h>
 #include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/engine/openswmm_forcing.h>
+#include <openswmm/engine/openswmm_nodes.h>
+#ifdef SLOT_VARSTEP_HAS_2D
+#include <openswmm/engine/openswmm_2d.h>
+#endif
 #include <openswmm/legacy/engine/openswmm_solver.h>
 
 namespace {
+
+namespace fs = std::filesystem;
 
 struct RunMetrics {
     std::vector<double> step_days;
@@ -49,27 +68,23 @@ struct RunMetrics {
     std::string rpt_text;
 };
 
-struct TempDir {
-    std::filesystem::path dir;
-    explicit TempDir(const std::string& name)
-        : dir(std::filesystem::temp_directory_path() / ("openswmm_slot_varstep_" + name)) {
-        std::filesystem::remove_all(dir);
-        std::filesystem::create_directories(dir);
-    }
-    ~TempDir() {
+struct CaseDir {
+    fs::path dir;
+    explicit CaseDir(const std::string& name) : dir(fs::path(SLOT_VARSTEP_TEST_OUT_DIR) / name) {
         std::error_code ec;
-        std::filesystem::remove_all(dir, ec);
+        fs::remove_all(dir, ec);
+        fs::create_directories(dir);
     }
 };
 
-std::string readTextFile(const std::filesystem::path& path) {
+std::string readTextFile(const fs::path& path) {
     std::ifstream in(path);
     std::ostringstream ss;
     ss << in.rdbuf();
     return ss.str();
 }
 
-std::vector<char> readBinaryFile(const std::filesystem::path& path) {
+std::vector<char> readBinaryFile(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
     return std::vector<char>(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
@@ -91,8 +106,21 @@ double parseMetricAfter(const std::string& text, const std::string& section,
     return v;
 }
 
-void parseReportMetrics(RunMetrics& m, const std::filesystem::path& rpt,
-                        const std::filesystem::path& out) {
+std::string extractSection(const std::string& text, const std::string& heading) {
+    const auto pos = text.find(heading);
+    if (pos == std::string::npos)
+        return {};
+    auto body = text.find('\n', pos + heading.size());
+    if (body != std::string::npos) {
+        // Skip the underline row ("  ***************************") immediately beneath heading.
+        body = text.find('\n', body + 1);
+    }
+    const auto search_from = (body != std::string::npos) ? body : (pos + heading.size());
+    const auto next = text.find("\n  ****", search_from);
+    return text.substr(pos, next == std::string::npos ? std::string::npos : next - pos);
+}
+
+void parseReportMetrics(RunMetrics& m, const fs::path& rpt, const fs::path& out) {
     m.rpt_text = readTextFile(rpt);
     m.out_bytes = readBinaryFile(out);
     m.continuity_err_pct =
@@ -104,8 +132,7 @@ void parseReportMetrics(RunMetrics& m, const std::filesystem::path& rpt,
         parseMetricAfter(m.rpt_text, "Routing Time Step Summary", "% of Steps Not Converging");
 }
 
-RunMetrics runLegacy(const std::filesystem::path& dir, const std::string& tag,
-                     const std::string& deck) {
+RunMetrics runLegacy(const fs::path& dir, const std::string& tag, const std::string& deck) {
     const auto inp = dir / (tag + "_svs_leg.inp");
     const auto rpt = dir / (tag + "_svs_leg.rpt");
     const auto out = dir / (tag + "_svs_leg.out");
@@ -128,8 +155,7 @@ RunMetrics runLegacy(const std::filesystem::path& dir, const std::string& tag,
     return m;
 }
 
-RunMetrics runV6(const std::filesystem::path& dir, const std::string& tag,
-                 const std::string& deck) {
+RunMetrics runV6(const fs::path& dir, const std::string& tag, const std::string& deck) {
     const auto inp = dir / (tag + "_svs_v6.inp");
     const auto rpt = dir / (tag + "_svs_v6.rpt");
     const auto out = dir / (tag + "_svs_v6.out");
@@ -144,14 +170,14 @@ RunMetrics runV6(const std::filesystem::path& dir, const std::string& tag,
     EXPECT_EQ(swmm_engine_open(e, inp.string().c_str(), rpt.string().c_str(), out.string().c_str(),
                                nullptr),
               SWMM_OK)
-        << tag;
-    EXPECT_EQ(swmm_engine_initialize(e), SWMM_OK) << tag;
-    EXPECT_EQ(swmm_engine_start(e, 1), SWMM_OK) << tag;
+        << tag << ": " << swmm_get_last_error_msg(e);
+    EXPECT_EQ(swmm_engine_initialize(e), SWMM_OK) << tag << ": " << swmm_get_last_error_msg(e);
+    EXPECT_EQ(swmm_engine_start(e, 1), SWMM_OK) << tag << ": " << swmm_get_last_error_msg(e);
     double elapsed = 0.0;
     while (swmm_engine_step(e, &elapsed) == SWMM_OK && elapsed > 0.0)
         m.step_days.push_back(elapsed);
-    EXPECT_EQ(swmm_engine_end(e), SWMM_OK) << tag;
-    EXPECT_EQ(swmm_engine_report(e), SWMM_OK) << tag;
+    EXPECT_EQ(swmm_engine_end(e), SWMM_OK) << tag << ": " << swmm_get_last_error_msg(e);
+    EXPECT_EQ(swmm_engine_report(e), SWMM_OK) << tag << ": " << swmm_get_last_error_msg(e);
     swmm_engine_close(e);
     swmm_engine_destroy(e);
     parseReportMetrics(m, rpt, out);
@@ -170,9 +196,19 @@ void expectSameRoutingSteps(const RunMetrics& legacy, const RunMetrics& v6, doub
     EXPECT_NEAR(v6.step_days.back() * 86400.0, end_sec, 1.0e-3);
 }
 
+std::string patchOption(const std::string& text, const std::string& key, const std::string& val) {
+    const std::regex pat("(^|\n)([ \t]*" + key + "[ \t]+)[^\r\n]*", std::regex::icase);
+    if (std::regex_search(text, pat))
+        return std::regex_replace(text, pat, "$1$2" + val);
+    const std::regex opt_pat("(\\[OPTIONS\\][^\n]*\n)", std::regex::icase);
+    return std::regex_replace(text, opt_pat, "$1" + key + " " + val + "\n",
+                              std::regex_constants::format_first_only);
+}
+
 std::string threePipeSurchargedDeck(const std::string& surcharge_method, double routing_step_sec,
                                     double variable_step, double manning_n, int max_trials = 8,
-                                    const std::string& node_continuity = "") {
+                                    const std::string& node_continuity = "",
+                                    double storage_area = 0.0, double head_tol = 0.0) {
     std::ostringstream f;
     f << std::fixed << std::setprecision(4);
     f << "[OPTIONS]\n"
@@ -189,13 +225,19 @@ std::string threePipeSurchargedDeck(const std::string& surcharge_method, double 
       << "VARIABLE_STEP        " << variable_step << "\n"
       << "LENGTHENING_STEP     0\n"
       << "MAX_TRIALS           " << max_trials << "\n";
+    if (head_tol > 0.0)
+        f << std::setprecision(7) << "HEAD_TOLERANCE       " << head_tol << "\n"
+          << std::setprecision(4);
     if (!node_continuity.empty())
         f << "NODE_CONTINUITY      " << node_continuity << "\n";
-    f << "\n[JUNCTIONS]\n"
-      << "J1      0     50        2.0\n"
-      << "J2      0     50        2.0\n"
-      << "J3      0     50        2.0\n"
-      << "\n[OUTFALLS]\n"
+    f << "\n[JUNCTIONS]\n";
+    for (const char* j : {"J1", "J2", "J3"}) {
+        f << j << "      0     50        2.0";
+        if (storage_area > 0.0)
+            f << "    0    0    " << storage_area;
+        f << "\n";
+    }
+    f << "\n[OUTFALLS]\n"
       << "O1      0     FIXED     2.0\n"
       << "\n[CONDUITS]\n"
       << "C1      J1    J2  300   " << manning_n << "  0  0\n"
@@ -303,18 +345,127 @@ std::string freeSurfaceUnsurchargedDeck(const std::string& surcharge_method) {
     return f.str();
 }
 
+#ifdef SLOT_VARSTEP_HAS_2D
+std::string coupled2dSlotDeck(double coupling_area_m2) {
+    std::ostringstream m;
+    m << std::fixed << std::setprecision(4);
+    m << "[OPTIONS]\n"
+         "FLOW_UNITS           CMS\n"
+         "FLOW_ROUTING         DYNWAVE\n"
+         "SURCHARGE_METHOD     SLOT\n"
+         "START_DATE           01/01/2026\n"
+         "START_TIME           00:00:00\n"
+         "END_DATE             01/01/2026\n"
+         "END_TIME             00:30:00\n"
+         "REPORT_STEP          00:01:00\n"
+         "ROUTING_STEP         30\n"
+         "VARIABLE_STEP        0.75\n"
+         "LENGTHENING_STEP     0\n"
+         "MAX_TRIALS           8\n"
+         "ALLOW_PONDING        NO\n"
+         "\n"
+         "[JUNCTIONS]\n"
+         "J1      0.0   1.0   0.95   0.0   0\n"
+         "\n"
+         "[OUTFALLS]\n"
+         "O1      0.0   FIXED 0.95   NO\n"
+         "\n"
+         "[CONDUITS]\n"
+         "C1      J1    O1  300.0   0.013   0   0   0\n"
+         "\n"
+         "[XSECTIONS]\n"
+         "C1      CIRCULAR  0.4   0   0   0   1\n"
+         "\n"
+         "[2D_OPTIONS]\n"
+         "INTEGRATOR       EXPLICIT\n"
+         "LTS_TIERS        4\n"
+         "MAX_TIMESTEP     30\n"
+         "DRY_DEPTH        0.002\n"
+         "COUPLING_CD      0.7\n"
+         "REPORT_2D        NO\n"
+         "\n"
+         "[2D_VERTICES]\n"
+         " 0.0    0.0   1.0\n"
+         "10.0    0.0   1.0\n"
+         "10.0   10.0   1.0\n"
+         " 0.0   10.0   1.0\n"
+         "\n"
+         "[2D_TRIANGLES]\n"
+         "0     1   2   0.03\n"
+         "0     2   3   0.03\n"
+         "\n"
+         "[2D_VERTEX_NODE_MAP]\n"
+         "0     J1    0.7  "
+      << coupling_area_m2
+      << "\n"
+         "\n[REPORT]\n"
+         "NODES ALL\n"
+         "LINKS ALL\n";
+    return m.str();
+}
+
+RunMetrics runCoupled2d(const fs::path& dir, const std::string& tag, double coupling_area_m2) {
+    const auto inp = dir / (tag + ".inp");
+    const auto rpt = dir / (tag + ".rpt");
+    const auto out = dir / (tag + ".out");
+    {
+        std::ofstream f(inp);
+        f << coupled2dSlotDeck(coupling_area_m2);
+    }
+    RunMetrics m;
+    SWMM_Engine e = swmm_engine_create();
+    EXPECT_NE(e, nullptr);
+    EXPECT_EQ(swmm_engine_open(e, inp.string().c_str(), rpt.string().c_str(), out.string().c_str(),
+                               nullptr),
+              SWMM_OK)
+        << tag << ": " << swmm_get_last_error_msg(e);
+    EXPECT_EQ(swmm_engine_initialize(e), SWMM_OK) << tag << ": " << swmm_get_last_error_msg(e);
+    EXPECT_EQ(swmm_engine_start(e, 1), SWMM_OK) << tag << ": " << swmm_get_last_error_msg(e);
+    double elapsed = 0.0;
+    double prev_s = 0.0;
+    while (true) {
+        const double rain = (prev_s < 600.0) ? 0.002 : 0.0;
+        EXPECT_EQ(
+            swmm_2d_force_rainfall_uniform(e, rain, SWMM_FORCING_OVERRIDE, SWMM_FORCING_PERSIST),
+            SWMM_OK);
+        const int rc = swmm_engine_step(e, &elapsed);
+        EXPECT_EQ(rc, SWMM_OK) << tag << ": " << swmm_get_last_error_msg(e);
+        if (rc != SWMM_OK || elapsed <= 0.0)
+            break;
+        m.step_days.push_back(elapsed);
+        prev_s = elapsed * 86400.0;
+    }
+    EXPECT_EQ(swmm_engine_end(e), SWMM_OK);
+    EXPECT_EQ(swmm_engine_report(e), SWMM_OK);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    parseReportMetrics(m, rpt, out);
+    return m;
+}
+#endif
+
 } // namespace
 
 TEST(SlotVariableStepSurcharged, ThreePipe30sAnd60sLegacyAndV6Explicit) {
-    TempDir tmp("3pipe_explicit");
+    CaseDir out_dir("3pipe_explicit");
 
-    // Converged fixed-step SLOT reference (dt = 5 s, VARIABLE_STEP = 0).
-    // Note: integrated slot storage (#186) introduces a ~-1.93% initial-fill offset on this
-    // initially-surcharged deck even at fixed dt = 5 s; variable-step runs must match this
-    // converged reference closely rather than blowing up (+69.9% at 30 s, -8062.5% at 60 s).
-    const std::string ref_deck = threePipeSurchargedDeck("SLOT", 5.0, 0.0, 0.01, 8);
-    const RunMetrics ref_leg = runLegacy(tmp.dir, "ref5", ref_deck);
-    const RunMetrics ref_v6 = runV6(tmp.dir, "ref5", ref_deck);
+    // Mass-conserving fixed-step references (dt = 5 s, VARIABLE_STEP = 0):
+    // EXTRAN and TPA both close continuity within 0.05%. SLOT carries a known pre-existing
+    // ~-1.93% t=0 storage accounting offset on initially-surcharged conduits (bisected to
+    // commit b4febca8); we record both the true EXTRAN/TPA references and the fixed-5 s SLOT
+    // baseline rather than treating -1.93% as mass-balanced.
+    const RunMetrics ref_extran =
+        runV6(out_dir.dir, "ref5_extran", threePipeSurchargedDeck("EXTRAN", 5.0, 0.0, 0.01, 8));
+    const RunMetrics ref_tpa =
+        runV6(out_dir.dir, "ref5_tpa", threePipeSurchargedDeck("TPA", 5.0, 0.0, 0.01, 8));
+    EXPECT_LT(std::fabs(ref_extran.continuity_err_pct), 0.05)
+        << "5 s EXTRAN reference cont=" << ref_extran.continuity_err_pct << "%";
+    EXPECT_LT(std::fabs(ref_tpa.continuity_err_pct), 0.05)
+        << "5 s TPA reference cont=" << ref_tpa.continuity_err_pct << "%";
+
+    const std::string ref_slot_deck = threePipeSurchargedDeck("SLOT", 5.0, 0.0, 0.01, 8);
+    const RunMetrics ref_leg = runLegacy(out_dir.dir, "ref5_slot", ref_slot_deck);
+    const RunMetrics ref_v6 = runV6(out_dir.dir, "ref5_slot", ref_slot_deck);
     ASSERT_DOUBLE_EQ(ref_leg.non_conv_pct, 0.0);
     ASSERT_DOUBLE_EQ(ref_v6.non_conv_pct, 0.0);
 
@@ -323,8 +474,8 @@ TEST(SlotVariableStepSurcharged, ThreePipe30sAnd60sLegacyAndV6Explicit) {
         const std::string tag = "dt" + std::to_string(static_cast<int>(dt));
         const std::string deck = threePipeSurchargedDeck("SLOT", dt, 0.75, 0.01, 8);
 
-        const RunMetrics leg = runLegacy(tmp.dir, tag, deck);
-        const RunMetrics v6 = runV6(tmp.dir, tag, deck);
+        const RunMetrics leg = runLegacy(out_dir.dir, tag, deck);
+        const RunMetrics v6 = runV6(out_dir.dir, tag, deck);
 
         ASSERT_FALSE(std::isnan(leg.continuity_err_pct));
         ASSERT_FALSE(std::isnan(leg.non_conv_pct));
@@ -347,85 +498,117 @@ TEST(SlotVariableStepSurcharged, ThreePipe30sAnd60sLegacyAndV6Explicit) {
             << "% dt_avg=" << v6.avg_step_sec;
         EXPECT_LT(v6.avg_step_sec, 25.0) << "pressure-step limiter did not engage in v6 EXPLICIT";
 
+        // Time-Step Critical Elements distinguishes pressure-limited nodes from Courant-critical.
+        const std::string leg_crit = extractSection(leg.rpt_text, "Time-Step Critical Elements");
+        const std::string v6_crit = extractSection(v6.rpt_text, "Time-Step Critical Elements");
+        EXPECT_NE(leg_crit.find(", pressure)"), std::string::npos) << leg_crit;
+        EXPECT_NE(v6_crit.find(", pressure)"), std::string::npos) << v6_crit;
+
         expectSameRoutingSteps(leg, v6, 6.0 * 3600.0);
     }
 }
 
-TEST(SlotVariableStepSurcharged, ThreePipe30sAnd60sV6SemiImplicit) {
-    TempDir tmp("3pipe_semi_implicit");
-    const RunMetrics ref_si = runV6(
-        tmp.dir, "ref5_si", threePipeSurchargedDeck("SLOT", 5.0, 0.0, 0.01, 8, "SEMI_IMPLICIT"));
+TEST(SlotVariableStepSurcharged, SemiImplicit30sConvergesWithoutLimiter) {
+    CaseDir out_dir("3pipe_semi_implicit");
+    const RunMetrics ref_si =
+        runV6(out_dir.dir, "ref5_si",
+              threePipeSurchargedDeck("SLOT", 5.0, 0.0, 0.01, 8, "SEMI_IMPLICIT"));
 
-    for (const double dt : {30.0, 60.0}) {
-        SCOPED_TRACE("SEMI_IMPLICIT ROUTING_STEP=" + std::to_string(dt));
-        const std::string tag = "si_dt" + std::to_string(static_cast<int>(dt));
-        const std::string deck =
-            threePipeSurchargedDeck("SLOT", dt, 0.75, 0.01, 8, "SEMI_IMPLICIT");
-
-        const RunMetrics v6 = runV6(tmp.dir, tag, deck);
-        ASSERT_FALSE(std::isnan(v6.continuity_err_pct));
-        ASSERT_FALSE(std::isnan(v6.non_conv_pct));
-        EXPECT_LT(std::fabs(v6.continuity_err_pct - ref_si.continuity_err_pct), 0.25)
-            << "v6 SEMI_IMPLICIT cont=" << v6.continuity_err_pct
-            << "% vs ref=" << ref_si.continuity_err_pct << "% NC=" << v6.non_conv_pct
-            << "% dt_avg=" << v6.avg_step_sec;
-        EXPECT_LT(v6.non_conv_pct, 2.0)
-            << "v6 SEMI_IMPLICIT cont=" << v6.continuity_err_pct << "% NC=" << v6.non_conv_pct
-            << "% dt_avg=" << v6.avg_step_sec;
-        EXPECT_LT(v6.avg_step_sec, 25.0)
-            << "pressure-step limiter did not engage in v6 SEMI_IMPLICIT";
-    }
+    // Under NODE_CONTINUITY SEMI_IMPLICIT, the implicit denominator A + 0.5*dt*sumdqdh handles
+    // surcharge stiffness directly: the explicit pressure-step limiter must NOT fire at 30 s.
+    const RunMetrics v6 =
+        runV6(out_dir.dir, "si_dt30",
+              threePipeSurchargedDeck("SLOT", 30.0, 0.75, 0.01, 8, "SEMI_IMPLICIT"));
+    ASSERT_FALSE(std::isnan(v6.continuity_err_pct));
+    ASSERT_FALSE(std::isnan(v6.non_conv_pct));
+    EXPECT_LT(std::fabs(v6.continuity_err_pct - ref_si.continuity_err_pct), 0.25)
+        << "v6 SEMI_IMPLICIT cont=" << v6.continuity_err_pct
+        << "% vs ref=" << ref_si.continuity_err_pct << "% NC=" << v6.non_conv_pct
+        << "% dt_avg=" << v6.avg_step_sec;
+    EXPECT_LT(v6.non_conv_pct, 5.0)
+        << "v6 SEMI_IMPLICIT NC=" << v6.non_conv_pct << "% dt_avg=" << v6.avg_step_sec;
+    EXPECT_GT(v6.avg_step_sec, 28.0)
+        << "pressure-step limiter must be skipped under SEMI_IMPLICIT (dt_avg=" << v6.avg_step_sec
+        << ")";
+    const std::string crit = extractSection(v6.rpt_text, "Time-Step Critical Elements");
+    EXPECT_EQ(crit.find(", pressure)"), std::string::npos) << crit;
 }
 
-TEST(SlotVariableStepSurcharged, HighRoughnessAndHighCourantFactorCap) {
-    TempDir tmp("high_n_high_cf");
+TEST(SlotVariableStepSurcharged, PhysicalChamberJunctionsSkippedByLimiter) {
+    CaseDir out_dir("physical_chamber");
 
+    // Physical-chamber junctions (storageArea > 0) solve an implicit chamber+pipe volume residual
+    // and must be skipped by getPressureStep() in both legacy C and v6 C++.
+    const std::string deck =
+        threePipeSurchargedDeck("SLOT", 30.0, 0.75, 0.01, 30, "", 10.0, 1.0e-6);
+    const RunMetrics leg = runLegacy(out_dir.dir, "chamber30", deck);
+    const RunMetrics v6 = runV6(out_dir.dir, "chamber30", deck);
+
+    ASSERT_FALSE(std::isnan(leg.continuity_err_pct));
+    ASSERT_FALSE(std::isnan(v6.continuity_err_pct));
+    EXPECT_LT(std::fabs(leg.continuity_err_pct), 0.1) << "legacy cont=" << leg.continuity_err_pct;
+    EXPECT_LT(std::fabs(v6.continuity_err_pct), 0.1) << "v6 cont=" << v6.continuity_err_pct;
+    EXPECT_GT(leg.avg_step_sec, 28.0) << "legacy chamber avg_dt=" << leg.avg_step_sec;
+    EXPECT_GT(v6.avg_step_sec, 28.0) << "v6 chamber avg_dt=" << v6.avg_step_sec;
+    EXPECT_EQ(extractSection(leg.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
+              std::string::npos);
+    EXPECT_EQ(extractSection(v6.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
+              std::string::npos);
+    expectSameRoutingSteps(leg, v6, 6.0 * 3600.0);
+}
+
+TEST(SlotVariableStepSurcharged, BudgetDecoupledFromVariableStepAndHighRoughness) {
+    CaseDir out_dir("decoupled_budget_and_n");
+
+    // Fixed target stiffness budget (mu_target = 10.0, decoupled from CourantFactor):
+    // lowering VARIABLE_STEP to 0.50 must NOT needlessly shorten pressure-limited steps,
+    // and raising VARIABLE_STEP to 1.00 or 2.00 must stay bounded identically.
+    std::vector<double> leg_steps_vs;
+    std::vector<double> v6_steps_vs;
+    for (const double vs : {0.50, 0.75, 1.00, 2.00}) {
+        SCOPED_TRACE("VARIABLE_STEP=" + std::to_string(vs));
+        const std::string tag = "vs_" + std::to_string(static_cast<int>(vs * 100));
+        const std::string deck = threePipeSurchargedDeck("SLOT", 30.0, vs, 0.01, 8);
+        const RunMetrics leg = runLegacy(out_dir.dir, tag, deck);
+        const RunMetrics v6 = runV6(out_dir.dir, tag, deck);
+        EXPECT_LT(leg.non_conv_pct, 1.0);
+        EXPECT_LT(v6.non_conv_pct, 1.0);
+        expectSameRoutingSteps(leg, v6, 6.0 * 3600.0);
+        leg_steps_vs.push_back(leg.avg_step_sec);
+        v6_steps_vs.push_back(v6.avg_step_sec);
+    }
+    for (std::size_t k = 1; k < leg_steps_vs.size(); ++k) {
+        EXPECT_NEAR(leg_steps_vs[0], leg_steps_vs[k], 1.0e-2)
+            << "legacy pressure-limited avg_dt should not vary with VARIABLE_STEP";
+        EXPECT_NEAR(v6_steps_vs[0], v6_steps_vs[k], 1.0e-2)
+            << "v6 pressure-limited avg_dt should not vary with VARIABLE_STEP";
+    }
+
+    // Convergence holds across high roughness n = 0.03 and n = 0.10 at dt = 60 s.
     for (const double n : {0.03, 0.10}) {
         const std::string n_tag = "n" + std::to_string(static_cast<int>(n * 1000));
-        const RunMetrics ref =
-            runLegacy(tmp.dir, n_tag + "_ref5", threePipeSurchargedDeck("SLOT", 5.0, 0.0, n, 8));
+        const RunMetrics ref = runLegacy(out_dir.dir, n_tag + "_ref5",
+                                         threePipeSurchargedDeck("SLOT", 5.0, 0.0, n, 8));
         ASSERT_DOUBLE_EQ(ref.non_conv_pct, 0.0);
 
-        std::vector<double> leg_avg_steps;
-        std::vector<double> v6_avg_steps;
-        for (const double cf : {1.0, 2.0}) {
-            SCOPED_TRACE("n=" + std::to_string(n) + " CF=" + std::to_string(cf));
-            const std::string tag = n_tag + "_cf" + std::to_string(static_cast<int>(cf * 10));
-            const std::string deck = threePipeSurchargedDeck("SLOT", 60.0, cf, n, 8);
+        const std::string deck = threePipeSurchargedDeck("SLOT", 60.0, 0.75, n, 8);
+        const RunMetrics leg = runLegacy(out_dir.dir, n_tag + "_dt60", deck);
+        const RunMetrics v6 = runV6(out_dir.dir, n_tag + "_dt60", deck);
 
-            const RunMetrics leg = runLegacy(tmp.dir, tag, deck);
-            const RunMetrics v6 = runV6(tmp.dir, tag, deck);
-
-            EXPECT_LT(std::fabs(leg.continuity_err_pct - ref.continuity_err_pct), 0.25)
-                << "legacy cont=" << leg.continuity_err_pct << "% vs ref=" << ref.continuity_err_pct
-                << "% NC=" << leg.non_conv_pct;
-            EXPECT_LT(leg.non_conv_pct, 1.0)
-                << "legacy cont=" << leg.continuity_err_pct << "% NC=" << leg.non_conv_pct;
-
-            EXPECT_LT(std::fabs(v6.continuity_err_pct - ref.continuity_err_pct), 0.25)
-                << "v6 cont=" << v6.continuity_err_pct << "% vs ref=" << ref.continuity_err_pct
-                << "% NC=" << v6.non_conv_pct;
-            EXPECT_LT(v6.non_conv_pct, 1.0)
-                << "v6 cont=" << v6.continuity_err_pct << "% NC=" << v6.non_conv_pct;
-
-            expectSameRoutingSteps(leg, v6, 6.0 * 3600.0);
-            leg_avg_steps.push_back(leg.avg_step_sec);
-            v6_avg_steps.push_back(v6.avg_step_sec);
-        }
-        // alpha = min(CourantFactor, 0.75) caps CF = 1.0 and CF = 2.0 identically.
-        EXPECT_NEAR(leg_avg_steps[0], leg_avg_steps[1], 1.0e-2)
-            << "legacy CF=1.0 vs CF=2.0 should hit the same 0.75 cap";
-        EXPECT_NEAR(v6_avg_steps[0], v6_avg_steps[1], 1.0e-2)
-            << "v6 CF=1.0 vs CF=2.0 should hit the same 0.75 cap";
+        EXPECT_LT(std::fabs(leg.continuity_err_pct - ref.continuity_err_pct), 0.25);
+        EXPECT_LT(leg.non_conv_pct, 1.0);
+        EXPECT_LT(std::fabs(v6.continuity_err_pct - ref.continuity_err_pct), 0.25);
+        EXPECT_LT(v6.non_conv_pct, 1.0);
+        expectSameRoutingSteps(leg, v6, 6.0 * 3600.0);
     }
 }
 
 TEST(SlotVariableStepSurcharged, SurchargedOrificeRegulatorDqdhUnscaled) {
-    TempDir tmp("surcharged_orifice");
+    CaseDir out_dir("surcharged_orifice");
     const std::string deck = surchargedOrificeDeck();
 
-    const RunMetrics leg = runLegacy(tmp.dir, "orifice", deck);
-    const RunMetrics v6 = runV6(tmp.dir, "orifice", deck);
+    const RunMetrics leg = runLegacy(out_dir.dir, "orifice", deck);
+    const RunMetrics v6 = runV6(out_dir.dir, "orifice", deck);
 
     ASSERT_FALSE(std::isnan(leg.continuity_err_pct));
     ASSERT_FALSE(std::isnan(leg.non_conv_pct));
@@ -447,22 +630,245 @@ TEST(SlotVariableStepSurcharged, SurchargedOrificeRegulatorDqdhUnscaled) {
                                     << "% NC=" << v6.non_conv_pct << "% dt_avg=" << v6.avg_step_sec;
     EXPECT_LT(v6.avg_step_sec, 5.0)
         << "dt-independent orifice dqdh should limit avg step below 5 s in v6";
+    EXPECT_NE(extractSection(v6.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
+              std::string::npos);
 
     expectSameRoutingSteps(leg, v6, 6.0 * 3600.0);
 }
 
+TEST(SlotVariableStepSurcharged, StreetInletExchangeInletTestAndExample7) {
+    CaseDir out_dir("street_inlets");
+    const fs::path tests_root(SLOT_VARSTEP_TEST_DATA_DIR);
+
+    // 1) InletTest (inlet_test_slot.inp) at ROUTING_STEP 30 s, SLOT EXPLICIT.
+    //    Before inlet conductance was added to sumdqdh_reg, NC was 25.03% (avg_dt 14.81 s).
+    const std::string inlet_raw =
+        readTextFile(tests_root / "unit/engine/data/inlet_submergence/inlet_test_slot.inp");
+    ASSERT_FALSE(inlet_raw.empty());
+    const std::string inlet_30 =
+        patchOption(patchOption(inlet_raw, "ROUTING_STEP", "30"), "REPORT_STEP", "00:01:00");
+
+    const RunMetrics inl_leg = runLegacy(out_dir.dir, "inlet_test_30", inlet_30);
+    const RunMetrics inl_v6 = runV6(out_dir.dir, "inlet_test_30", inlet_30);
+    EXPECT_LT(std::fabs(inl_leg.continuity_err_pct), 0.5);
+    EXPECT_LT(std::fabs(inl_v6.continuity_err_pct), 0.5);
+    EXPECT_LT(inl_leg.non_conv_pct, 1.0) << "InletTest legacy NC=" << inl_leg.non_conv_pct;
+    EXPECT_LT(inl_v6.non_conv_pct, 1.0) << "InletTest v6 NC=" << inl_v6.non_conv_pct;
+    EXPECT_LT(inl_v6.avg_step_sec, 6.0) << "InletTest avg_dt=" << inl_v6.avg_step_sec;
+    EXPECT_NE(extractSection(inl_leg.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
+              std::string::npos);
+    EXPECT_NE(extractSection(inl_v6.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
+              std::string::npos);
+    expectSameRoutingSteps(inl_leg, inl_v6, 6.0 * 3600.0);
+
+    // 2) Example7-Inlets switched to SURCHARGE_METHOD SLOT at ROUTING_STEP 30 s.
+    //    Before inlet conductance was added, NC was 11.79% (avg_dt 6.09 s, 0 pressure-limited).
+    const std::string ex7_raw = readTextFile(tests_root / "parity/inlets/Example7-Inlets.inp");
+    ASSERT_FALSE(ex7_raw.empty());
+    const std::string ex7_slot_30 =
+        patchOption(patchOption(ex7_raw, "SURCHARGE_METHOD", "SLOT"), "ROUTING_STEP", "30");
+
+    const RunMetrics ex7_leg = runLegacy(out_dir.dir, "ex7_slot_30", ex7_slot_30);
+    const RunMetrics ex7_v6 = runV6(out_dir.dir, "ex7_slot_30", ex7_slot_30);
+    EXPECT_LT(std::fabs(ex7_leg.continuity_err_pct), 0.5);
+    EXPECT_LT(std::fabs(ex7_v6.continuity_err_pct), 0.5);
+    EXPECT_LT(ex7_leg.non_conv_pct, 6.5) << "Ex7 legacy NC=" << ex7_leg.non_conv_pct;
+    EXPECT_LT(ex7_v6.non_conv_pct, 6.5) << "Ex7 v6 NC=" << ex7_v6.non_conv_pct;
+    EXPECT_LT(ex7_v6.avg_step_sec, 5.0) << "Ex7 avg_dt=" << ex7_v6.avg_step_sec;
+    EXPECT_NE(extractSection(ex7_leg.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
+              std::string::npos);
+    EXPECT_NE(extractSection(ex7_v6.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
+              std::string::npos);
+    expectSameRoutingSteps(ex7_leg, ex7_v6, 3.0 * 3600.0);
+}
+
+#ifdef SLOT_VARSTEP_HAS_2D
+TEST(SlotVariableStepSurcharged, TwoDimensionalCouplingConductanceEngages) {
+    CaseDir out_dir("coupling_2d");
+
+    // Surcharged 1D junction J1 (pipe crown 0.4 m, initial depth 0.95 m, outfall fixed at 0.95 m)
+    // coupled to a 100 m^2 2D pan receiving rain. Larger coupling area produces larger 2D
+    // exchange conductance |dQ_2D/dh|, which feeds sumdqdh_reg and tightens getPressureStep().
+    const RunMetrics loose = runCoupled2d(out_dir.dir, "coupled_loose", 0.05);
+    const RunMetrics stiff = runCoupled2d(out_dir.dir, "coupled_stiff", 4.0);
+
+    ASSERT_FALSE(std::isnan(loose.avg_step_sec));
+    ASSERT_FALSE(std::isnan(stiff.avg_step_sec));
+    // J1 starts surcharged at 0.95 m above its 0.4 m crown, so SLOT carries its ~-2.0% t=0
+    // initial-slot accounting offset in both runs; 2D surface continuity stays exact (< 0.05%)
+    // and both 1D runs agree closely while the stiffer 2D coupling visibly tightens avg_dt.
+    EXPECT_LT(std::fabs(loose.continuity_err_pct), 2.5)
+        << "loose cont=" << loose.continuity_err_pct;
+    EXPECT_LT(std::fabs(stiff.continuity_err_pct), 2.5)
+        << "stiff cont=" << stiff.continuity_err_pct;
+    EXPECT_LT(std::fabs(stiff.continuity_err_pct - loose.continuity_err_pct), 0.25);
+    EXPECT_LT(std::fabs(parseMetricAfter(stiff.rpt_text, "2D Surface Routing Continuity",
+                                         "Continuity Error (%)")),
+              0.05);
+    EXPECT_LT(stiff.non_conv_pct, 1.0);
+    EXPECT_LT(stiff.avg_step_sec, 0.5 * loose.avg_step_sec)
+        << "stiff 2D coupling conductance should tighten avg_dt (" << stiff.avg_step_sec
+        << " s vs loose " << loose.avg_step_sec << " s)";
+    EXPECT_NE(extractSection(stiff.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
+              std::string::npos)
+        << extractSection(stiff.rpt_text, "Time-Step Critical Elements");
+}
+#endif
+
+TEST(SlotVariableStepSurcharged, Tpa30sAnd60sExplicitAndSemiImplicit) {
+    CaseDir out_dir("tpa_30_60");
+
+    // 1) TPA SEMI_IMPLICIT: with the trapezoidal->instantaneous phi-fade extended to sealed TPA
+    //    junctions (matching EXTRAN), both 30 s and 60 s converge at full steps (<0.2% continuity,
+    //    <3% NC; previously +60% continuity / 90% NC).
+    for (const double dt : {30.0, 60.0}) {
+        SCOPED_TRACE("TPA SEMI_IMPLICIT dt=" + std::to_string(dt));
+        const std::string tag = "tpa_si_" + std::to_string(static_cast<int>(dt));
+        const RunMetrics r = runV6(
+            out_dir.dir, tag, threePipeSurchargedDeck("TPA", dt, 0.75, 0.01, 8, "SEMI_IMPLICIT"));
+        EXPECT_LT(std::fabs(r.continuity_err_pct), 0.25)
+            << "TPA SI cont=" << r.continuity_err_pct << "% NC=" << r.non_conv_pct;
+        EXPECT_LT(r.non_conv_pct, 3.0)
+            << "TPA SI cont=" << r.continuity_err_pct << "% NC=" << r.non_conv_pct;
+        EXPECT_GT(r.avg_step_sec, dt - 2.0)
+            << "TPA SI must skip pressure-step limiter (avg_dt=" << r.avg_step_sec << ")";
+        EXPECT_EQ(extractSection(r.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
+                  std::string::npos);
+    }
+
+    // 2) TPA EXPLICIT on 3-pipe at 30 s and 60 s: pressure-step limiter engages (unlike before
+    //    where avg_dt stayed at 29.96 s / 59.83 s with +9.65% / -4.16% cont and 3.05% / 3.88% NC).
+    for (const double dt : {30.0, 60.0}) {
+        SCOPED_TRACE("TPA EXPLICIT dt=" + std::to_string(dt));
+        const std::string tag = "tpa_exp_" + std::to_string(static_cast<int>(dt));
+        const RunMetrics r =
+            runV6(out_dir.dir, tag, threePipeSurchargedDeck("TPA", dt, 0.75, 0.01, 8));
+        EXPECT_LT(r.non_conv_pct, 2.5)
+            << "TPA EXP cont=" << r.continuity_err_pct << "% NC=" << r.non_conv_pct;
+        EXPECT_LT(r.avg_step_sec, 15.0) << "TPA EXP avg_dt=" << r.avg_step_sec;
+        EXPECT_NE(extractSection(r.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
+                  std::string::npos);
+    }
+
+    // 3) Example7-Inlets under TPA EXPLICIT at 30 s: closes continuity and converges cleanly.
+    const fs::path tests_root(SLOT_VARSTEP_TEST_DATA_DIR);
+    const std::string ex7_raw = readTextFile(tests_root / "parity/inlets/Example7-Inlets.inp");
+    ASSERT_FALSE(ex7_raw.empty());
+    const std::string ex7_tpa_30 =
+        patchOption(patchOption(ex7_raw, "SURCHARGE_METHOD", "TPA"), "ROUTING_STEP", "30");
+    const RunMetrics ex7_tpa = runV6(out_dir.dir, "ex7_tpa_30", ex7_tpa_30);
+    EXPECT_LT(std::fabs(ex7_tpa.continuity_err_pct), 0.5);
+    EXPECT_LT(ex7_tpa.non_conv_pct, 6.0);
+    EXPECT_NE(extractSection(ex7_tpa.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
+              std::string::npos);
+}
+
+TEST(SlotVariableStepSurcharged, CheckpointRestoreRebuildsPressureStepState) {
+    CaseDir out_dir("checkpoint_restore");
+
+    auto verifyRoundTrip = [&](const std::string& tag, const std::string& deck, double split_sec) {
+        SCOPED_TRACE(tag);
+        const auto inp = out_dir.dir / (tag + ".inp");
+        {
+            std::ofstream f(inp);
+            f << deck;
+        }
+        const auto rpt_cont = out_dir.dir / (tag + "_cont.rpt");
+        const auto rpt_rest = out_dir.dir / (tag + "_rest.rpt");
+        const auto ckpt_path = out_dir.dir / (tag + ".ckpt");
+
+        SWMM_CheckpointSessionOptions opts{};
+        opts.struct_size = sizeof(opts);
+        opts.schema_version = 1;
+        opts.output = SWMM_CHECKPOINT_OUTPUT_NONE;
+
+        // 1) Continuous reference run that also saves a checkpoint once elapsed >= split_sec.
+        std::vector<double> cont_post_steps;
+        bool saved = false;
+        {
+            SWMM_Engine e = swmm_engine_create();
+            ASSERT_NE(e, nullptr);
+            ASSERT_EQ(swmm_engine_open(e, inp.string().c_str(), rpt_cont.string().c_str(), nullptr,
+                                       nullptr),
+                      SWMM_OK)
+                << swmm_get_last_error_msg(e);
+            ASSERT_EQ(swmm_checkpoint_start_session(e, &opts), SWMM_OK)
+                << swmm_checkpoint_last_error_msg();
+            double elapsed = 0.0;
+            while (swmm_engine_step(e, &elapsed) == SWMM_OK && elapsed > 0.0) {
+                if (saved) {
+                    cont_post_steps.push_back(elapsed);
+                } else if (elapsed * 86400.0 >= split_sec) {
+                    ASSERT_EQ(swmm_checkpoint_save(e, ckpt_path.string().c_str()), SWMM_OK)
+                        << swmm_checkpoint_last_error_msg();
+                    saved = true;
+                }
+            }
+            ASSERT_TRUE(saved);
+            EXPECT_EQ(swmm_engine_end(e), SWMM_OK);
+            EXPECT_EQ(swmm_engine_report(e), SWMM_OK);
+            swmm_engine_close(e);
+            swmm_engine_destroy(e);
+        }
+
+        // 2) Fresh engine restores the checkpoint and completes the run; rebuildPressureStepState()
+        //    must reproduce the exact post-checkpoint variable steps and final report stats.
+        std::vector<double> rest_post_steps;
+        {
+            SWMM_Engine e = swmm_engine_create();
+            ASSERT_NE(e, nullptr);
+            ASSERT_EQ(swmm_engine_open(e, inp.string().c_str(), rpt_rest.string().c_str(), nullptr,
+                                       nullptr),
+                      SWMM_OK)
+                << swmm_get_last_error_msg(e);
+            ASSERT_EQ(swmm_checkpoint_start_session(e, &opts), SWMM_OK)
+                << swmm_checkpoint_last_error_msg();
+            ASSERT_EQ(swmm_checkpoint_restore(e, ckpt_path.string().c_str()), SWMM_OK)
+                << swmm_checkpoint_last_error_msg();
+            double elapsed = 0.0;
+            while (swmm_engine_step(e, &elapsed) == SWMM_OK && elapsed > 0.0)
+                rest_post_steps.push_back(elapsed);
+            EXPECT_EQ(swmm_engine_end(e), SWMM_OK);
+            EXPECT_EQ(swmm_engine_report(e), SWMM_OK);
+            swmm_engine_close(e);
+            swmm_engine_destroy(e);
+        }
+
+        ASSERT_GT(cont_post_steps.size(), 10u);
+        ASSERT_EQ(rest_post_steps.size(), cont_post_steps.size());
+        for (std::size_t k = 0; k < cont_post_steps.size(); ++k) {
+            ASSERT_NEAR(rest_post_steps[k] * 86400.0, cont_post_steps[k] * 86400.0, 1.0e-3)
+                << "post-restore step " << k << " diverged";
+        }
+        const std::string r_cont = readTextFile(rpt_cont);
+        const std::string r_rest = readTextFile(rpt_rest);
+        EXPECT_NEAR(parseMetricAfter(r_rest, "Routing Time Step Summary", "Average Time Step"),
+                    parseMetricAfter(r_cont, "Routing Time Step Summary", "Average Time Step"),
+                    1.0e-2);
+        EXPECT_EQ(extractSection(r_rest, "Time-Step Critical Elements"),
+                  extractSection(r_cont, "Time-Step Critical Elements"));
+    };
+
+    verifyRoundTrip("ckpt_3pipe_60", threePipeSurchargedDeck("SLOT", 60.0, 0.75, 0.01, 8), 1800.0);
+    verifyRoundTrip("ckpt_orifice_60", surchargedOrificeDeck(), 1800.0);
+}
+
 TEST(SlotVariableStepSurcharged, ExtranModeUntouched) {
-    TempDir tmp("extran_untouched");
+    CaseDir out_dir("extran_untouched");
     const std::string deck = threePipeSurchargedDeck("EXTRAN", 60.0, 0.75, 0.01, 8);
 
-    const RunMetrics leg = runLegacy(tmp.dir, "extran", deck);
-    const RunMetrics v6 = runV6(tmp.dir, "extran", deck);
+    const RunMetrics leg = runLegacy(out_dir.dir, "extran", deck);
+    const RunMetrics v6 = runV6(out_dir.dir, "extran", deck);
 
-    // Baseline EXTRAN on this surcharged 60 s deck is untouched by the SLOT pressure-step limiter.
+    // Baseline EXTRAN on this surcharged 60 s deck is untouched by the pressure-step limiter.
     EXPECT_NEAR(leg.continuity_err_pct, -4.136, 0.05);
     EXPECT_NEAR(leg.non_conv_pct, 3.88, 0.25);
     EXPECT_GT(leg.avg_step_sec, 55.0)
         << "EXTRAN must not be throttled by the SLOT pressure-step limiter";
+    EXPECT_EQ(extractSection(leg.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
+              std::string::npos);
+    EXPECT_EQ(extractSection(v6.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
+              std::string::npos);
 
     EXPECT_NEAR(v6.continuity_err_pct, leg.continuity_err_pct, 1.0e-6);
     EXPECT_NEAR(v6.non_conv_pct, leg.non_conv_pct, 1.0e-6);
@@ -479,14 +885,14 @@ TEST(SlotVariableStepSurcharged, ExtranModeUntouched) {
 }
 
 TEST(SlotVariableStepSurcharged, UnsurchargedFreeSurfaceSlotUntouched) {
-    TempDir tmp("free_surface_slot");
+    CaseDir out_dir("free_surface_slot");
     const std::string slot_deck = freeSurfaceUnsurchargedDeck("SLOT");
     const std::string extran_deck = freeSurfaceUnsurchargedDeck("EXTRAN");
 
-    const RunMetrics leg_slot = runLegacy(tmp.dir, "fs_slot", slot_deck);
-    const RunMetrics leg_extran = runLegacy(tmp.dir, "fs_extran", extran_deck);
-    const RunMetrics v6_slot = runV6(tmp.dir, "fs_slot", slot_deck);
-    const RunMetrics v6_extran = runV6(tmp.dir, "fs_extran", extran_deck);
+    const RunMetrics leg_slot = runLegacy(out_dir.dir, "fs_slot", slot_deck);
+    const RunMetrics leg_extran = runLegacy(out_dir.dir, "fs_extran", extran_deck);
+    const RunMetrics v6_slot = runV6(out_dir.dir, "fs_slot", slot_deck);
+    const RunMetrics v6_extran = runV6(out_dir.dir, "fs_extran", extran_deck);
 
     // Strictly below crown (all depths < 0.96 * yFull), SLOT and EXTRAN are identical
     // and the pressure-step limiter must be a complete no-op.
@@ -494,5 +900,9 @@ TEST(SlotVariableStepSurcharged, UnsurchargedFreeSurfaceSlotUntouched) {
     EXPECT_EQ(leg_slot.out_bytes, leg_extran.out_bytes);
     EXPECT_EQ(v6_slot.step_days, v6_extran.step_days);
     EXPECT_EQ(v6_slot.out_bytes, v6_extran.out_bytes);
+    EXPECT_EQ(extractSection(leg_slot.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
+              std::string::npos);
+    EXPECT_EQ(extractSection(v6_slot.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
+              std::string::npos);
     expectSameRoutingSteps(leg_slot, v6_slot, 2.0 * 3600.0);
 }

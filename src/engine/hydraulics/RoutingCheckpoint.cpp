@@ -340,6 +340,9 @@ void lidState(Archive& a, LidNodeState& s, bool mesh, bool thermal, bool thermal
 /// Version 7: the surcharge water a SEMI_IMPLICIT junction holds (NodeData::held_volume), after
 /// the gross block.
 #define HELD_STATE(X) X(held_volume)
+/// Version 8: per-node pressure-step critical count (NodeData::stat_time_pressure_critical),
+/// archived after HELD_STATE so earlier versions keep their layout.
+#define PRESSURE_CRIT_STATE(X) X(stat_time_pressure_critical)
 #define LINK_STATE(X)                                                                              \
     X(setting)                                                                                     \
     X(target_setting)                                                                              \
@@ -525,11 +528,18 @@ struct Router::RestartState {
      *     (version 7); false zeroes it on read.
      */
     void archive(Archive& a, bool thermal_lid_state, bool thermal_lid_contact_receipts,
-                 bool gross_coupling = true, bool held = true) {
+                 bool gross_coupling = true, bool held = true, bool pressure_crit = true) {
         a.fixed(exports.water_m3, exports.reverse_m3, exports.heat_j, exports.pollutant_amounts);
         a(time, date, elapsed, old_elapsed, next_report, evap, infil_factor, recovery_factor,
           link_steps, link_step_span);
         Router::checkpointNodeColumns(a, nodes, false, gross_coupling, held);
+        if (pressure_crit) {
+#define FIELD(v) a.fixed(nodes.v);
+            PRESSURE_CRIT_STATE(FIELD)
+#undef FIELD
+        } else if (a.reading()) {
+            nodes.stat_time_pressure_critical.assign(nodes.volume.size(), 0.0);
+        }
 #define FIELD(v) a.fixed(links.v);
         LINK_STATE(FIELD)
 #undef FIELD
@@ -624,6 +634,7 @@ struct Router::RestartState {
         NODE_STATE(FINITE)
         GROSS_COUPLING_STATE(FINITE)
         HELD_STATE(FINITE)
+        PRESSURE_CRIT_STATE(FINITE)
 #undef FINITE
 #define FINITE(v) finite(links.v);
         LINK_STATE(FINITE)
@@ -894,6 +905,7 @@ struct Router::RestartState {
         NODE_STATE(MOVE)
         GROSS_COUPLING_STATE(MOVE)
         HELD_STATE(MOVE)
+        PRESSURE_CRIT_STATE(MOVE)
 #undef MOVE
 #define MOVE(v)                                                                                    \
     static_assert(std::is_nothrow_move_assignable_v<decltype(links.v)>);                           \
@@ -1241,7 +1253,7 @@ std::string Router::checkpointBytes(const SimulationContext& c, std::string& res
         auto bytes = payload.bytes(), model = checkpoint_model_;
         auto crc = checksum(bytes);
         std::string magic = magicName;
-        uint32_t version = 7;
+        uint32_t version = 8;
         Archive out;
         out(magic, version, model, crc, bytes);
         require(out.bytes().size() <= maxBytes, "Hydraulic checkpoint exceeds its size limit.");
@@ -1278,11 +1290,11 @@ Router::prepareCheckpointBytes(const SimulationContext& c, std::string bytes,
     uint32_t version = 0, crc = 0;
     in(magic, version, model, crc, payload);
     in.finish();
-    require(magic == magicName && version >= 3 && version <= 7 &&
+    require(magic == magicName && version >= 3 && version <= 8 &&
                 (model == checkpoint_model_ || accept_continuation_model_) &&
                 crc == checksum(payload),
             "Hydraulic checkpoint format/model/checksum differs.");
-    require(version >= 3 && version <= 7, "Hydraulic checkpoint version is unsupported.");
+    require(version >= 3 && version <= 8, "Hydraulic checkpoint version is unsupported.");
     if (version == 3)
         for (const auto& lid : c.node_subtypes.storages.lid_state)
             require(lid.thermal_energy.empty(),
@@ -1293,7 +1305,7 @@ Router::prepareCheckpointBytes(const SimulationContext& c, std::string bytes,
                     "Legacy hydraulic checkpoint cannot restore LID ground-contact receipts.");
     auto s = std::make_shared<RestartState>(*this, c);
     Archive state(std::move(payload));
-    s->archive(state, version >= 4, version >= 5, version >= 6, version >= 7);
+    s->archive(state, version >= 4, version >= 5, version >= 6, version >= 7, version >= 8);
     state.finish();
     s->validate(*this, c);
     if (boundary)

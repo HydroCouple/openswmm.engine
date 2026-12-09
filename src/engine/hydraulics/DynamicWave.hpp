@@ -303,6 +303,21 @@ public:
      */
     void setLateralIterate(LateralIterateFunc fn) { lateral_iterate_fn_ = std::move(fn); }
 
+    /// Callback that reports submerged street-inlet conductance |dQ/dh| for pressure-step limiting.
+    using InletConductanceFunc =
+        std::function<void(SimulationContext&, const std::function<void(int, double)>&)>;
+
+    /**
+     * @brief Set the end-of-step submerged street-inlet conductance callback.
+     *
+     * Invoked once after the Picard loop under explicit SLOT/DYNAMIC_SLOT/TPA surcharge to fold
+     * submerged street-inlet head sensitivity into `sumdqdh_reg` for `getPressureStep()`.
+     * Matches legacy `inlet_addSubmergedConductance()`.
+     *
+     * @param[in] fn Callback, or an empty function to clear it.
+     */
+    void setInletConductance(InletConductanceFunc fn) { inlet_conductance_fn_ = std::move(fn); }
+
     /**
      * @brief Surface area a node update last used, floored at the MIN_SURFAREA option.
      *
@@ -531,7 +546,8 @@ private:
     /// dy oscillation and the 99.74 % vs 73.27 % non-convergence gap.
     /// Set in `init()` from `ctx.options.min_surf_area`.
     double min_surf_area_ = constants::MIN_SURFAREA;
-    LateralIterateFunc lateral_iterate_fn_; ///< setLateralIterate()
+    LateralIterateFunc lateral_iterate_fn_;     ///< setLateralIterate()
+    InletConductanceFunc inlet_conductance_fn_; ///< setInletConductance()
 
     // Pre-allocated width-capping buffers (avoids thread_local per-call allocation)
     std::vector<double> wcap_d1_, wcap_d2_, wcap_dm_;
@@ -1075,17 +1091,20 @@ private:
     double getLinkStep(const SimulationContext& ctx, int link_idx) const;
 
     /**
-     * @brief Heuristic local time-step limit for nodes at or above crown under SLOT surcharge.
+     * @brief Heuristic local time-step limit for surcharged nodes under EXPLICIT SLOT /
+     *        DYNAMIC_SLOT / TPA surcharge.
      *
-     * Covers the non-outfall nodes with a crown (y_crown > FUDGE) that the free-surface node CFL
-     * check skips for being at or above it.
-     * Enforces dt * (sum_cond dqdh(dt) + sum_reg dqdh) <= 8 * alpha^2 * area with
-     * alpha = min(courant_factor, 0.75) using a two-branch shrinking/growing bound.
-     * Does not mutate solver or context state.
+     * Covers non-outfall, non-physical-chamber nodes (`storage_area == 0`) with a crown
+     * (`y_crown > FUDGE`) at or above crown (plus TPA-latched sub-crown nodes) that the
+     * free-surface node CFL check skips or underestimates. Physical-chamber junctions
+     * (`storage_area > 0`) and `SEMI_IMPLICIT` continuity use an implicit denominator and are
+     * excluded. Enforces a fixed stiffness target `mu_target = 10.0` (`budget = 5.0 * area`),
+     * decoupled from `courant_factor`, using a two-branch shrinking/growing bound. Does not mutate
+     * solver or context state.
      *
      * @param[in] ctx Matching resolved context with current node depths and crown elevations.
      * @param[in] t_min Critical time step found so far (sec).
-     * @param[in] courant_factor Dimensionless variable-step safety factor.
+     * @param[in] courant_factor Dimensionless variable-step safety factor (> 0 enables variable step).
      * @param[in,out] min_node Updated with the limiting node index when a tighter step is found.
      * @return Critical time step (sec), at most t_min.
      */
@@ -1093,18 +1112,21 @@ private:
                            int& min_node) const;
 
     /**
-     * @brief Reconstruct SLOT pressure-step tracking state after restoring a hydraulic checkpoint.
+     * @brief Reconstruct pressure-step tracking state after restoring a hydraulic checkpoint.
      *
-     * Sets last_step_ and rebuilds sumdqdh_cond / sumdqdh_reg from the restored link sensitivities
-     * and culvert inlet-control flags so resumed SLOT variable-step runs match uninterrupted runs.
+     * Sets `last_step_` and rebuilds `sumdqdh_cond` / `sumdqdh_reg` from the restored link
+     * sensitivities, culvert inlet-control flags, any positive 2D/split coupling conductance
+     * residual in `xnode_.sumdqdh`, and submerged street-inlet conductance so resumed variable-step
+     * runs match uninterrupted runs.
      * The interval is taken from the routing clock, so a restore that follows a
-     * SKIP_STEADY_STATE step, or a step shortened to a control-rule boundary, can
+     * `SKIP_STEADY_STATE` step, or a step shortened to a control-rule boundary, can
      * select a different first variable step than the uninterrupted run.
      *
-     * @param[in] ctx Matching restored simulation context.
+     * @param[in,out] ctx Matching restored simulation context (depths temporarily perturbed/restored
+     *                    if submerged street inlets are present).
      * @param[in] last_step Previous completed routing interval in seconds (<= 0 at t = 0).
      */
-    void rebuildPressureStepState(const SimulationContext& ctx, double last_step) noexcept;
+    void rebuildPressureStepState(SimulationContext& ctx, double last_step) noexcept;
 
 public:
     /**
@@ -1168,10 +1190,27 @@ public:
     double& nodeSumDqdh(int n) { return xnode_.sumdqdh[static_cast<std::size_t>(n)]; }
 
     /**
-     * @brief Borrow mutable node dt-independent flow/head sensitivity accumulation (SLOT).
+     * @brief Whether the solver tracks dt-scaled/unscaled dqdh for the explicit pressure-step bound.
      *
-     * Used by the non-conduit structure callback under SURCHARGE_METHOD SLOT to track
-     * dt-independent regulator/pump/dummy-link sensitivities separately from conduit dqdh.
+     * Active only under `NodeContinuity::EXPLICIT` with `SurchargeMethod::SLOT`,
+     * `SurchargeMethod::DYNAMIC_SLOT`, or `SurchargeMethod::TPA`. `SEMI_IMPLICIT` uses an implicit
+     * node continuity denominator and `EXTRAN` uses zero-storage Newton updates above crown.
+     *
+     * @return True when explicit pressure-step tracking and limiting are enabled.
+     */
+    bool tracksPressureStep() const noexcept {
+        return node_continuity == NodeContinuity::EXPLICIT &&
+               (surcharge_method == SurchargeMethod::SLOT ||
+                surcharge_method == SurchargeMethod::DYNAMIC_SLOT ||
+                surcharge_method == SurchargeMethod::TPA);
+    }
+
+    /**
+     * @brief Borrow mutable node dt-independent flow/head sensitivity accumulation.
+     *
+     * Used by the non-conduit structure and 2D-coupling callbacks when `tracksPressureStep()` is
+     * true to track dt-independent regulator/pump/dummy-link/2D sensitivities separately from
+     * conduit dqdh.
      *
      * @param[in] n Valid nonnegative initialized node index, unchecked.
      * @return Reference to the current sumdqdh_reg entry in ft2/s.

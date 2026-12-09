@@ -967,6 +967,7 @@ typedef struct {
     double timeFlooded;
     double timeSurcharged;
     double timeCourantCritical;
+    double timePressureCritical;
     double totLatFlow;
     double maxLatFlow;
     double maxInflow;

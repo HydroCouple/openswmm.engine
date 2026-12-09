@@ -2346,10 +2346,18 @@ struct SimulationContext {
         finishRanked(non_converged_list);
         if (!dw || options.variable_step == 0.0 || step_count == 0)
             return;
+        const double inv_steps = 100.0 / static_cast<double>(step_count);
         for (int j = 0; j < n_nodes(); ++j) {
-            const double x = courant_critical_percent(0, j);
+            const auto u = static_cast<std::size_t>(j);
+            const double x = nodes.stat_time_courant_critical[u] * inv_steps;
             updateMaxStats(max_courant_crit, 0, j, x);
             addRanked(courant_crit_list, 0, j, x, 1.0);
+            if (u < nodes.stat_time_pressure_critical.size() &&
+                nodes.stat_time_pressure_critical[u] > 0.0) {
+                const double xp = nodes.stat_time_pressure_critical[u] * inv_steps;
+                updateMaxStats(max_courant_crit, 2, j, xp);
+                addRanked(courant_crit_list, 2, j, xp, 1.0);
+            }
         }
         for (int j = 0; j < n_links(); ++j) {
             const double x = courant_critical_percent(1, j);
@@ -2359,9 +2367,9 @@ struct SimulationContext {
         finishRanked(courant_crit_list);
     }
 
-    /// Percent of the routed steps at which node (obj_type 0) or link (1) @p idx was Courant
-    /// time-step critical; 0 without a variable dynamic-wave step (#41; legacy
-    /// stats_getCourantCritPercent). The Time-Step Critical Elements list ranks this value.
+    /// Percent of the routed steps at which node (obj_type 0) or link (1) @p idx was time-step
+    /// critical (Courant or pressure-limited); 0 without a variable dynamic-wave step (#41; legacy
+    /// stats_getCourantCritPercent). The Time-Step Critical Elements list ranks these values.
     double courant_critical_percent(int obj_type, int idx) const {
         const long step_count = routing_stats.n_steps;
         if (options.routing_model != RoutingModel::DYNWAVE || options.variable_step == 0.0 ||
@@ -2369,8 +2377,14 @@ struct SimulationContext {
             return 0.0;
         const double inv_steps = 1.0 / static_cast<double>(step_count);
         const auto u = static_cast<std::size_t>(idx);
-        const double t = obj_type == 0 ? nodes.stat_time_courant_critical[u]
-                                       : links.stat_time_courant_critical[u];
+        double t = 0.0;
+        if (obj_type == 0) {
+            t = nodes.stat_time_courant_critical[u];
+            if (u < nodes.stat_time_pressure_critical.size())
+                t += nodes.stat_time_pressure_critical[u];
+        } else {
+            t = links.stat_time_courant_critical[u];
+        }
         return 100.0 * (t * inv_steps);
     }
 

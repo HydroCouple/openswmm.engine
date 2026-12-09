@@ -1797,6 +1797,15 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
     if (tpa_budget_file_)
         tpaBudgetWrite(ctx, dt);
 
+    // Post-Picard: add end-of-step submerged street-inlet conductance to
+    // sumdqdh_reg for the next step's getPressureStep() check.
+    if (tracksPressureStep() && inlet_conductance_fn_) {
+        inlet_conductance_fn_(ctx, [this](int node, double g) {
+            if (node >= 0 && static_cast<std::size_t>(node) < xnode_.sumdqdh_reg.size())
+                xnode_.sumdqdh_reg[static_cast<std::size_t>(node)] += g;
+        });
+    }
+
     // Post-Picard: virtual-junction momentum-residual diagnostic (no-op when
     // the model has no virtual junctions).
     vjAccumulateResiduals(ctx);
@@ -3799,9 +3808,9 @@ void DWSolver::updateNodeFlows(SimulationContext& ctx) {
         xnode_.sumdqdh[un1] += dqdh_[uj];
         xnode_.sumdqdh[un2] += dqdh_[uj];
 
-        // Under SLOT surcharge, track dt-scaled conduit dqdh separately from
-        // dt-independent regulator / pump / inlet-controlled culvert dqdh.
-        if (surcharge_method == SurchargeMethod::SLOT) {
+        // Under EXPLICIT SLOT / DYNAMIC_SLOT / TPA surcharge, track dt-scaled conduit
+        // dqdh separately from dt-independent regulator / pump / culvert dqdh.
+        if (tracksPressureStep()) {
             const double abs_dqdh = std::fabs(dqdh_[uj]);
             const int ci_dq = tile_uj_to_ci_[uj];
             if (ci_dq >= 0 && ctx.link_subtypes.conduits.inlet_control[static_cast<std::size_t>(
@@ -3895,7 +3904,7 @@ void DWSolver::updateNodeFlows(SimulationContext& ctx) {
 void DWSolver::gatherConduitNodeFlows(SimulationContext& ctx) {
     auto& nodes = ctx.nodes;
     const auto& CD = ctx.link_subtypes.conduits;
-    const bool track_slot = (surcharge_method == SurchargeMethod::SLOT);
+    const bool track_slot = tracksPressureStep();
 
 #pragma omp for schedule(static)
     for (int n = 0; n < n_nodes_; ++n) {
@@ -4804,8 +4813,10 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
         // zero-storage update has no equation, and the junction keeps its surface area.
         double a_node = surf_area;
         double phi = 1.0; // 1: trapezoidal (free surface); 0: instantaneous (sealed)
-        if (is_surcharged && surcharge_method == SurchargeMethod::EXTRAN && yCrown > 0.0 &&
-            xnode_.sumdqdh[ui] > 0.0) {
+        if (is_surcharged &&
+            (surcharge_method == SurchargeMethod::EXTRAN ||
+             surcharge_method == SurchargeMethod::TPA) &&
+            yCrown > 0.0 && xnode_.sumdqdh[ui] > 0.0) {
             phi = std::exp(-15.0 * (y_last - yCrown) / yCrown);
             a_node = surf_area * phi;
         }
@@ -5243,19 +5254,27 @@ double DWSolver::getRoutingStep(SimulationContext& ctx, double fixed_step, doubl
         }
     }
 
-    // Under SLOT surcharge, apply heuristic local stability limit at nodes at/above crown
-    if (surcharge_method == SurchargeMethod::SLOT) {
+    // Under EXPLICIT SLOT / DYNAMIC_SLOT / TPA surcharge, apply heuristic local stability
+    // limit at nodes at/above crown (skipped under SEMI_IMPLICIT and on storageArea > 0)
+    bool pressure_crit = false;
+    if (tracksPressureStep()) {
         int press_node = min_node;
         const double t_press = getPressureStep(ctx, dt_min, courant_factor, press_node);
         if (t_press < dt_min) {
             dt_min = t_press;
             min_node = press_node;
             min_link = -1;
+            pressure_crit = true;
         }
     }
 
-    // Update CFL-critical element counters (matching legacy stats_updateCriticalTimeCount)
-    if (min_node >= 0) {
+    // Update critical element counters (matching legacy stats_updateCriticalTimeCount /
+    // stats_updatePressureTimeCount)
+    if (pressure_crit && min_node >= 0) {
+        const auto un = static_cast<std::size_t>(min_node);
+        if (un < ctx.nodes.stat_time_pressure_critical.size())
+            ctx.nodes.stat_time_pressure_critical[un] += 1.0;
+    } else if (min_node >= 0) {
         ctx.nodes.stat_time_courant_critical[static_cast<std::size_t>(min_node)] += 1.0;
     } else if (min_link >= 0) {
         ctx.links.stat_time_courant_critical[static_cast<std::size_t>(min_link)] += 1.0;
@@ -5280,6 +5299,9 @@ double DWSolver::getRoutingStep(SimulationContext& ctx, double fixed_step, doubl
         const char* nm = "-";
         if (floored) {
             gov = "floor";
+        } else if (pressure_crit && min_node >= 0) {
+            gov = "pressure";
+            nm = ctx.node_names.name_of(min_node).c_str();
         } else if (min_link >= 0) {
             gov = "link";
             nm = ctx.link_names.name_of(min_link).c_str();
@@ -5367,20 +5389,28 @@ double DWSolver::getLinkStep(const SimulationContext& ctx, int link_idx) const {
 double DWSolver::getPressureStep(const SimulationContext& ctx, double t_min, double courant_factor,
                                  int& min_node) const {
     double t_node = t_min;
-    if (last_step_ <= 0.0)
+    if (last_step_ <= 0.0 || courant_factor <= 0.0)
         return t_node;
-    const double alpha = std::min(courant_factor, 0.75);
-    if (alpha <= 0.0)
-        return t_node;
+    constexpr double kBudgetCoeff = 5.0; // 0.5 * mu_target (mu_target = 10.0 < 12 < 18)
 
     for (int i = 0; i < n_nodes_; ++i) {
         const auto ui = static_cast<std::size_t>(i);
-        if (ctx.nodes.type[ui] == NodeType::OUTFALL)
+        if (ctx.nodes.type[ui] == NodeType::OUTFALL || ctx.nodes.storage_area[ui] > 0.0)
             continue;
         const double y_crown = ctx.nodes.crown_elev[ui] - ctx.nodes.invert_elev[ui];
         if (y_crown <= FUDGE)
             continue;
-        if (ctx.nodes.depth[ui] + FUDGE < y_crown)
+        bool tpa_latched_node = false;
+        if (surcharge_method == SurchargeMethod::TPA && !tpa_latch_.empty()) {
+            for (int k = csr_row_[ui]; k < csr_row_[ui + 1]; ++k) {
+                const int ci = tile_uj_to_ci_[static_cast<std::size_t>(csr_link_[k])];
+                if (ci >= 0 && tpa_latch_[static_cast<std::size_t>(ci)] != 0) {
+                    tpa_latched_node = true;
+                    break;
+                }
+            }
+        }
+        if (ctx.nodes.depth[ui] + FUDGE < y_crown && !tpa_latched_node)
             continue;
 
         const double d_cond = xnode_.sumdqdh_cond[ui];
@@ -5390,7 +5420,7 @@ double DWSolver::getPressureStep(const SimulationContext& ctx, double t_min, dou
             continue;
 
         const double area = std::max(xnode_.new_surf_area[ui], min_surf_area_);
-        const double budget = 8.0 * alpha * alpha * area;
+        const double budget = kBudgetCoeff * area;
 
         double t;
         if (budget <= last_step_ * d_total) {
@@ -5411,15 +5441,15 @@ double DWSolver::getPressureStep(const SimulationContext& ctx, double t_min, dou
     return t_node;
 }
 
-void DWSolver::rebuildPressureStepState(const SimulationContext& ctx, double last_step) noexcept {
+void DWSolver::rebuildPressureStepState(SimulationContext& ctx, double last_step) noexcept {
     last_step_ = (last_step > 0.0) ? last_step : 0.0;
     std::fill(xnode_.sumdqdh_cond.begin(), xnode_.sumdqdh_cond.end(), 0.0);
     std::fill(xnode_.sumdqdh_reg.begin(), xnode_.sumdqdh_reg.end(), 0.0);
     const auto un = static_cast<std::size_t>(n_nodes_);
-    if (surcharge_method != SurchargeMethod::SLOT || xnode_.sumdqdh_cond.size() < un ||
-        xnode_.sumdqdh_reg.size() < un)
+    if (!tracksPressureStep() || xnode_.sumdqdh_cond.size() < un || xnode_.sumdqdh_reg.size() < un)
         return;
 
+    std::vector<double> signed_1d_dqdh(un, 0.0);
     const auto& links = ctx.links;
     const auto& CD = ctx.link_subtypes.conduits;
     for (int j = 0; j < n_links_; ++j) {
@@ -5434,7 +5464,10 @@ void DWSolver::rebuildPressureStepState(const SimulationContext& ctx, double las
         if (ci >= 0) {
             const auto uci = static_cast<std::size_t>(ci);
             const auto ucr = static_cast<std::size_t>(tile_crow_[uci]);
-            const double abs_dqdh = std::fabs(dqdh_[uj]);
+            const double dqdh_val = dqdh_[uj];
+            const double abs_dqdh = std::fabs(dqdh_val);
+            signed_1d_dqdh[un1] += dqdh_val;
+            signed_1d_dqdh[un2] += dqdh_val;
             if (CD.inlet_control[ucr] == 0) {
                 xnode_.sumdqdh_cond[un1] += abs_dqdh;
                 xnode_.sumdqdh_cond[un2] += abs_dqdh;
@@ -5443,14 +5476,36 @@ void DWSolver::rebuildPressureStepState(const SimulationContext& ctx, double las
                 xnode_.sumdqdh_reg[un2] += abs_dqdh;
             }
         } else {
-            const double abs_dqdh = std::fabs(links.dqdh[uj]);
+            const double dqdh_val = links.dqdh[uj];
+            const double abs_dqdh = std::fabs(dqdh_val);
             const int pr_t4 = ctx.link_subtypes.pump_row(j);
             const bool is_type4_pump =
                 (links.type[uj] == LinkType::PUMP && pr_t4 >= 0 &&
                  ctx.link_subtypes.pumps.curve_type[static_cast<std::size_t>(pr_t4)] == 4);
+            signed_1d_dqdh[un1] += dqdh_val;
             xnode_.sumdqdh_reg[un1] += abs_dqdh;
-            if (!is_type4_pump)
+            if (!is_type4_pump) {
+                signed_1d_dqdh[un2] += dqdh_val;
                 xnode_.sumdqdh_reg[un2] += abs_dqdh;
+            }
+        }
+    }
+    // Recover any positive 2D or split coupling conductance carried in archived xnode_.sumdqdh.
+    if (xnode_.sumdqdh.size() >= un) {
+        for (std::size_t i = 0; i < un; ++i) {
+            const double extra = xnode_.sumdqdh[i] - signed_1d_dqdh[i];
+            if (extra > 1.0e-12)
+                xnode_.sumdqdh_reg[i] += extra;
+        }
+    }
+    if (inlet_conductance_fn_) {
+        try {
+            inlet_conductance_fn_(ctx, [this](int node, double g) {
+                if (node >= 0 && static_cast<std::size_t>(node) < xnode_.sumdqdh_reg.size())
+                    xnode_.sumdqdh_reg[static_cast<std::size_t>(node)] += g;
+            });
+        } catch (...) {
+            // noexcept contract: inlet conductance callback must not throw across restore
         }
     }
 }
