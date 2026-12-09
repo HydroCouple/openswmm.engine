@@ -183,6 +183,36 @@ std::vector<int>& compactionCounts() {
 struct SurfaceLatentIntervalLimit : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
+// FULL_SWE range refusal: a negative depth, or water whose hydrostatic pressure
+// or kinetic flux exceeds the finite range of double precision.
+inline bool sweOutOfRange(double h, double eta, double qx, double qy, double dry) noexcept {
+    // Comparisons alone accept ordinary water: with depth and discharge within
+    // 1e100, and a wet depth at least 1e-100, the pressure stays below 5e200 and
+    // the kinetic flux below 2e300. Only water past a bound reaches the exact test.
+    constexpr double kBig = 1e100, kTiny = 1e-100;
+    if (h >= 0 && h <= kBig && (h >= kTiny || h <= dry) &&
+        std::fabs(eta) <= std::numeric_limits<double>::max() && std::fabs(qx) <= kBig &&
+        std::fabs(qy) <= kBig)
+        return false;
+    return !(h >= 0) || !std::isfinite(eta) || !std::isfinite(qx) || !std::isfinite(qy) ||
+           !std::isfinite(.5 * swe::kGravity * h * h) ||
+           (h > dry && !std::isfinite((qx / h) * qx + (qy / h) * qy));
+}
+[[noreturn]] void refuseSweRange(int cell) {
+    throw std::runtime_error("FULL_SWE pressure or momentum exceeds finite range at cell " +
+                             std::to_string(cell));
+}
+// Turns the per-firing FULL_SWE range scan off while a macro cycle scans once
+// per substep, and back on when the cycle ends, by return or exception.
+struct SweScanPerSubstep {
+    bool& each_firing;
+    SweScanPerSubstep(bool& flag, bool per_substep) : each_firing(flag) {
+        each_firing = !per_substep;
+    }
+    SweScanPerSubstep(const SweScanPerSubstep&) = delete;
+    SweScanPerSubstep& operator=(const SweScanPerSubstep&) = delete;
+    ~SweScanPerSubstep() { each_firing = true; }
+};
 } // namespace
 
 void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
@@ -2029,6 +2059,40 @@ void ExplicitInertialSolver::refreshConveyance() {
     }
 }
 
+void ExplicitInertialSolver::checkSweRange() const {
+    // On a large mesh the serial scan capped the face pass's thread scaling, so
+    // past the compaction gate the team runs it and the lowest failing cell is
+    // refused, as in the serial scan. Below the gate the serial scan stays: it
+    // measured faster there (cache-resident, the fork dominates).
+    const int n_active = static_cast<int>(active_cells_.size());
+    const double* OPENSWMM_RESTRICT depth = state_->depth.data();
+    const double* OPENSWMM_RESTRICT head = state_->head.data();
+    const double dry = opts_->dry_depth;
+    if (useParallelCompaction(n_active, opts_->num_threads)) {
+        int first_bad = n_active;
+#pragma omp parallel for schedule(static) num_threads(opts_->num_threads) reduction(min : first_bad)
+        for (int k = 0; k < n_active; ++k) {
+            const int i = active_cells_[static_cast<std::size_t>(k)];
+            if (sweOutOfRange(depth[i], head[i], qcx_[i], qcy_[i], dry))
+                first_bad = std::min(first_bad, k);
+        }
+        if (first_bad < n_active)
+            refuseSweRange(active_cells_[static_cast<std::size_t>(first_bad)]);
+    } else {
+        for (int i : active_cells_)
+            if (sweOutOfRange(depth[i], head[i], qcx_[i], qcy_[i], dry))
+                refuseSweRange(i);
+    }
+}
+
+bool ExplicitInertialSolver::sweScanPerSubstep() const {
+    // Groundwater, the common source stage and channel ground write surface
+    // cells outside the cell pass, and the RK2 and momentum-physics steps keep
+    // their own order, so those keep the scan on every face firing.
+    return mode_ == Momentum2D::FULL_SWE && !second_order_ && !opts_->momentumPhysics() && !gw_ &&
+           !common_stage_ && !channel_ground_;
+}
+
 // ---------------------------------------------------------------------------
 // MOMENTUM_EQUATION FULL_SWE — Godunov face flux (SweKernels.hpp).
 // ---------------------------------------------------------------------------
@@ -2036,42 +2100,12 @@ void ExplicitInertialSolver::fireFacesSwe(const std::vector<int>& faces, double 
                                           bool global_step) {
     // A finite water proposal can still exceed the pressure/kinetic-flux
     // range of double precision. Refuse it before booking any face so a
-    // coupled RK2 trial rolls back instead of collapsing its timestep.
-    // The check runs on every firing of every tier over all active cells. On
-    // a large mesh the serial scan capped the face pass's thread scaling, so
-    // past the compaction gate the team runs it and the lowest failing cell
-    // is refused, as in the serial scan. Below the gate the serial scan
-    // stays: it measured faster there (cache-resident, the fork dominates).
-    const int n_active = static_cast<int>(active_cells_.size());
-    if (useParallelCompaction(n_active, opts_->num_threads)) {
-        const double* OPENSWMM_RESTRICT check_depth = state_->depth.data();
-        const double* OPENSWMM_RESTRICT check_head = state_->head.data();
-        const double check_dry = opts_->dry_depth;
-        int first_bad = n_active;
-#pragma omp parallel for schedule(static) num_threads(opts_->num_threads) reduction(min : first_bad)
-        for (int k = 0; k < n_active; ++k) {
-            const int i = active_cells_[static_cast<std::size_t>(k)];
-            const double h = check_depth[i], qx = qcx_[i], qy = qcy_[i];
-            if (!(h >= 0) || !std::isfinite(check_head[i]) || !std::isfinite(qx) ||
-                !std::isfinite(qy) || !std::isfinite(.5 * swe::kGravity * h * h) ||
-                (h > check_dry && !std::isfinite((qx / h) * qx + (qy / h) * qy)))
-                first_bad = std::min(first_bad, k);
-        }
-        if (first_bad < n_active)
-            throw std::runtime_error(
-                "FULL_SWE pressure or momentum exceeds finite range at cell " +
-                std::to_string(active_cells_[static_cast<std::size_t>(first_bad)]));
-    } else {
-        for (int i : active_cells_) {
-            const double h = state_->depth[i], qx = qcx_[i], qy = qcy_[i];
-            if (!(h >= 0) || !std::isfinite(state_->head[i]) || !std::isfinite(qx) ||
-                !std::isfinite(qy) || !std::isfinite(.5 * swe::kGravity * h * h) ||
-                (h > opts_->dry_depth && !std::isfinite((qx / h) * qx + (qy / h) * qy)))
-                throw std::runtime_error(
-                    "FULL_SWE pressure or momentum exceeds finite range at cell " +
-                    std::to_string(i));
-        }
-    }
+    // coupled RK2 trial rolls back instead of collapsing its timestep. A
+    // first-order macro cycle scans once per substep instead, before its first
+    // face firing (sweScanPerSubstep); every other firing scans all active
+    // cells here.
+    if (swe_scan_each_firing_)
+        checkSweRange();
     const auto& ed = edges_;
     // Distinct owned vectors; these inputs stay read-only through face booking.
     const double* OPENSWMM_RESTRICT head = state_->head.data();
@@ -4459,16 +4493,26 @@ void ExplicitInertialSolver::runMacroCycle(double dt0, int nsub, double time) {
         return s;
     };
 
+    // A substep's face firings run back to back and write no cell state, so
+    // one scan before the first refuses what a scan at each would, at the
+    // same point (sweScanPerSubstep).
+    const SweScanPerSubstep scan(swe_scan_each_firing_, sweScanPerSubstep());
     for (int s = 0; s < nsub; ++s) {
         const double inv0 = dbg_invariant ? invariant() : 0.0;
+        bool scan_due = !swe_scan_each_firing_;
         // Faces integrate at the start of their interval; cells publish at
         // its end, after every incident face has covered that interval.
         // Thus a complete macro-cycle leaves no unconsumed surface flux.
         for (int k = 0; k < K; ++k) {
             if (s % (1 << k))
                 continue;
-            if (!edges_by_tier_[k].empty())
+            if (!edges_by_tier_[k].empty()) {
+                if (scan_due) {
+                    checkSweRange();
+                    scan_due = false;
+                }
                 fireFaces(edges_by_tier_[k], (1 << k) * dt0);
+            }
             // G1: the subsurface's lateral Darcy faces ride the SAME rung of
             // the SAME ladder. Its tier lists are its own (G-A), so a GW face
             // fires here only if the groundwater's stability step put it on

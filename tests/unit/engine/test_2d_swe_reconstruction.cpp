@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Native consistency checks independent of UK observations and calibration.
 #include <gtest/gtest.h>
+#include "2d/data/BoundaryData.hpp"
 #include "2d/data/MeshData.hpp"
 #include "2d/data/SurfaceStateData.hpp"
 #include "2d/data/SolverOptions2D.hpp"
@@ -10,6 +11,8 @@
 #include <cmath>
 #include <fstream>
 #include <filesystem>
+#include <limits>
+#include <string>
 
 using namespace openswmm::twoD;
 namespace openswmm::twoD {
@@ -61,6 +64,18 @@ struct ExplicitInertialSolverTestAccess {
         s.syncAndRebuild(0);
         s.fireFacesSwe(s.active_faces_, .001, true);
     }
+    // One macro cycle of `nsub` substeps. A positive `volume` m³ is first booked
+    // into `cell` as if by a face of an earlier pass, so the first cell pass writes it.
+    static void macroCycle(ExplicitInertialSolver& s, int cell = -1, double volume = 0,
+                           int nsub = 1) {
+        s.syncAndRebuild(0);
+        if (cell >= 0) {
+            const int p = s.edges_.cell_ptr[cell], e = s.edges_.cell_edge[p];
+            s.face_accum_[s.face_accum_stride_ * e + (s.edges_.cell_sign[p] > 0 ? 0 : 1)] += volume;
+        }
+        s.runMacroCycle(.001, nsub, 0);
+    }
+    static bool scansEachFiring(const ExplicitInertialSolver& s) { return s.swe_scan_each_firing_; }
     template <class Solver>
     static double momentumBooking(const Solver& s, int edge, bool left, bool x) {
         // Support both the separate and interleaved private scratch layouts.
@@ -414,6 +429,94 @@ TEST(SweReconstruction, TeamRangeCheckRefusesTheLowestFailingCell) {
     }
     EXPECT_EQ(message, "FULL_SWE pressure or momentum exceeds finite range at cell 1000");
     EXPECT_TRUE(ExplicitInertialSolverTestAccess::zeroBookings(solver));
+}
+
+// A still first-order FULL_SWE pond 2 m deep. A positive inflow (m³/s) enters
+// cell 0 through a SPECIFIED_FLOW edge.
+struct Pond {
+    MeshData mesh = irregular(0);
+    SurfaceStateData state;
+    BoundaryData boundary;
+    SolverOptions2D opts;
+    ExplicitInertialSolver solver;
+    explicit Pond(double inflow = 0) {
+        state.resize(mesh.n_cells(), mesh.n_vertices());
+        for (int i = 0; i < mesh.n_cells(); ++i) {
+            state.head[i] = state.depth[i] = 2;
+            state.volume[i] = mesh.tri_area[i] * 2;
+        }
+        if (inflow > 0) {
+            boundary.resize(mesh.n_edge_slots());
+            for (int e = 0; e < 3; ++e)
+                if (mesh.cell_neighbour(0, e) < 0) {
+                    const int slot = MeshData::slot(0, e);
+                    boundary.edge_bc_type[slot] = static_cast<int8_t>(BoundaryType::SPECIFIED_FLOW);
+                    boundary.edge_bc_flow[slot] = -inflow; // outward +
+                    break;
+                }
+            state.boundary = &boundary;
+        }
+        opts.momentum = Momentum2D::FULL_SWE;
+        opts.lts_tiers = 1;
+        opts.num_threads = 1;
+        solver.initialize(mesh, state, opts);
+    }
+    std::string refusal(int cell = -1, double volume = 0, int nsub = 1) {
+        try {
+            ExplicitInertialSolverTestAccess::macroCycle(solver, cell, volume, nsub);
+        } catch (const std::runtime_error& e) {
+            return e.what();
+        }
+        return "";
+    }
+};
+
+TEST(SweReconstruction, MacroCycleRefusesOutOfRangeWaterBeforeAnyFaceBooks) {
+    // The cycle scans before its first face firing, as each firing did.
+    Pond pond;
+    pond.state.head[37] = pond.state.depth[37] = 1e200;
+    pond.state.volume[37] = 1e200 * pond.mesh.tri_area[37];
+    EXPECT_EQ(pond.refusal(), "FULL_SWE pressure or momentum exceeds finite range at cell 37");
+    EXPECT_TRUE(ExplicitInertialSolverTestAccess::zeroBookings(pond.solver));
+    EXPECT_TRUE(ExplicitInertialSolverTestAccess::scansEachFiring(pond.solver));
+}
+
+TEST(SweReconstruction, MacroCycleRefusesEachOutOfRangeQuantity) {
+    // Each bound of the range test, crossed alone at one cell of a still pond.
+    const auto refusal = [](auto&& spoil) {
+        Pond pond;
+        spoil(pond);
+        return pond.refusal();
+    };
+    const std::string at37 = "FULL_SWE pressure or momentum exceeds finite range at cell 37";
+    EXPECT_EQ(refusal([](Pond& p) { p.state.depth[37] = -1; }), at37);
+    EXPECT_EQ(refusal([](Pond& p) { p.state.head[37] = std::numeric_limits<double>::infinity(); }),
+              at37);
+    EXPECT_EQ(refusal([](Pond& p) {
+                  ExplicitInertialSolverTestAccess::setVelocity(p.solver, 37, 1e200, 0);
+              }),
+              at37);
+    EXPECT_EQ(refusal([](Pond& p) {
+                  ExplicitInertialSolverTestAccess::setVelocity(p.solver, 37, 0, 1e200);
+              }),
+              at37);
+}
+
+TEST(SweReconstruction, NextSubstepRefusesOutOfRangeWaterACellPassWrote) {
+    // Substep 0's cell pass writes the water and substep 1 refuses it before any
+    // of its faces books it; the cycle turns the per-firing scan back on.
+    Pond pond;
+    EXPECT_EQ(pond.refusal(21, 1e200, 2),
+              "FULL_SWE pressure or momentum exceeds finite range at cell 21");
+    EXPECT_TRUE(ExplicitInertialSolverTestAccess::zeroBookings(pond.solver));
+    EXPECT_TRUE(ExplicitInertialSolverTestAccess::scansEachFiring(pond.solver));
+}
+
+TEST(SweReconstruction, NextSubstepRefusesOutOfRangeBoundaryWater) {
+    // Substep 0's boundary loop writes the inflow; substep 1 refuses it.
+    Pond pond(1e300);
+    EXPECT_EQ(pond.refusal(-1, 0, 2),
+              "FULL_SWE pressure or momentum exceeds finite range at cell 0");
 }
 
 TEST(SweReconstruction, ClosedBankReleaseDoesNotGenerateRunawayEnergy) {
