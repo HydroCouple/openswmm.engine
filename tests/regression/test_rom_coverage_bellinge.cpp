@@ -490,18 +490,35 @@ TEST(RomCoverageBellinge, BandsBracketBruteForceMonteCarlo) {
     // §8, §10") rates these bands calibrated: coverage 0.840, width 1.008.
     // The previous baseline (max 0.007, coverage 0.990) came from a run that
     // stopped at 20,000 steps and never reached the storm; it was ~40x too low.
+    //
+    // KNOWN RED (measured 2026-12-10, EXPLICIT node continuity, 1D only). The
+    // ceiling below is not met and has not been moved:
+    //   a1cbc364 (L-1 line, modal roughness state): band / absolute head max
+    //     31.8; 2,343 samples at 522 nodes above 0.5; absolute band max 5,827 ft
+    //     (G80O010, G76R180-184, G71F06R_ovl at 06:22). This test was not in
+    //     the gate that landed L-1.
+    //   3350b36a (L-8/L-9 joint law): nonzero-spread 0.920; band / absolute head
+    //     p50 0.0001, p90 0.0013, p99 0.0356, max 0.919; band / local depth
+    //     p50 0.178, p90 0.289, p99 1.62, max 11.6; absolute band max 48.8 ft.
+    //     Three samples exceed 0.5 (no other sample exceeds 0.3): storages
+    //     G71F04R (0.919), G71F05R (0.896) and G71F320 (0.605) at the single
+    //     report 06:35. These are the nodes of the open item "stage 2" (one
+    //     storage value across a crown crossing, O-16b); the cause was not
+    //     diagnosed again in this run.
+    // See VALIDATION.md,
+    // "L-8/L-9 joint law", Bellinge lock paragraph.
     EXPECT_GT(nonzero_spreads, 0)
         << "ROM produced zero spread everywhere — not exercising uncertainty";
     EXPECT_GE(static_cast<double>(nonzero_spreads) / total_q95_q05, 0.90)
-        << "Should have spreads on >=90% of measurements (measured 0.988)";
+        << "Should have spreads on >=90% of measurements (measured 0.920)";
     EXPECT_LE(max_ratio, 0.5)
-        << "Max band/absolute-head should stay bounded (measured 0.277)";
+        << "Max band/absolute-head should stay bounded (0.296 on 2026-10-13; see KNOWN RED above)";
     // The band relative to local depth is the comparable quantity; pin its
-    // median to a wide bracket around the measured 0.153 so a collapse to ~0
+    // median to a wide bracket around the measured value (0.178) so a collapse to ~0
     // (band vanishes) or a blow-up (>0.5 median) is caught.
     const double depth_p50 = pct(depth_ratios, 0.5);
-    EXPECT_GT(depth_p50, 0.02) << "Median band/depth collapsed (measured 0.153)";
-    EXPECT_LT(depth_p50, 0.5)  << "Median band/depth blew up (measured 0.153)";
+    EXPECT_GT(depth_p50, 0.02) << "Median band/depth collapsed (measured 0.178)";
+    EXPECT_LT(depth_p50, 0.5)  << "Median band/depth blew up (measured 0.178)";
     // No assertion on "in-band": ratio-vs-its-own-median is not a meaningful band.
 
     std::printf("Bellinge ROM full-window regression lock passed (change detector, not MC validation).\n");

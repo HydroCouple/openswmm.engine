@@ -4227,6 +4227,19 @@ The engine writes a report WARNING when the 1D sidecar runs with EXPLICIT. Valid
 body records the mutations it killed. Non-slow ctest: 409 of 413 pass. The four reds are not sidecar tests:
 two also fail on the parent line, and two pass on rerun.
 
+**Bellinge lock (slow suite), red.** `regression_rom_coverage_bellinge` (one 1D-only run of 24 h under
+`NODE_CONTINUITY EXPLICIT`, no Monte Carlo) asserts that no band exceeds half the absolute head. It was not in
+the gate for L-1 or for this change; the cross-vendor review ran it (2026-12-10).
+
+| Line | Largest band / head | Samples above 0.5 | Largest band | Band / depth p50, p90, p99 |
+|---|---|---|---|---|
+| a1cbc364 (L-1) | 31.8 | 2,343 at 522 nodes | 5,827 ft | 0.201, 0.936, 34.1 |
+| 3350b36a (this change) | 0.919 | 3 at 3 nodes | 48.8 ft | 0.178, 0.289, 1.62 |
+
+The three remaining samples are the storages G71F04R, G71F05R and G71F320 at one report (06:35); no other
+sample exceeds 0.3. They are the nodes of the open stage-2 item below. The bound of 0.5 is unchanged and the
+test stays red until that item is fixed. Outputs: `data/l9_impl/review/`.
+
 **Open items.**
 - Trunk band 1.29× wide in 06:30–08:00, from the release of carried volume at crown entry. Assigned to L-2.
 - Brier 0.0242 against 0.0199: the 2D surface does not yet receive the pond's roughness deviation (D4, 2D write-back).
