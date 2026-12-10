@@ -3,8 +3,8 @@
  *
  *   Legacy (5.3) mirror of tests/unit/engine/test_dw_still_water.cpp (plan brief H3).
  *   Still water must stay still and stay booked. EXTRAN and SLOT decks only; invariants 3
- *   and 4 only. Storage comes from the report's "Initial Stored Volume" and "Final Stored
- *   Volume" lines; continuity from swmm_getMassBalErr (percent).
+ *   and 4 only. Storage comes from swmm_getSystemRoutingTotals (initStorage and finalStorage,
+ *   raw ft3, read after swmm_end); continuity from swmm_getMassBalErr (percent).
  *
  *   Working directory is tests/unit/legacy/engine/data; the decks are shared with the 6.0.0
  *   test under tests/unit/engine/data/dw_initial_state.
@@ -13,8 +13,6 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
-#include <cstdlib>
-#include <fstream>
 #include <limits>
 #include <string>
 
@@ -25,26 +23,10 @@
 namespace {
 
 struct StillResult {
-    double init_storage = std::numeric_limits<double>::quiet_NaN();   // report units
-    double final_storage = std::numeric_limits<double>::quiet_NaN();  // report units
+    double init_storage = std::numeric_limits<double>::quiet_NaN();   // ft3
+    double final_storage = std::numeric_limits<double>::quiet_NaN();  // ft3
     double flow_err_pct = 100.0;                                      // percent
 };
-
-/// Value after a report label, e.g. "  Initial Stored Volume ....   83208.000". NaN if absent.
-double report_number(const std::string& path, const char* label) {
-    std::ifstream in(path);
-    std::string line;
-    const std::string key(label);
-    while (std::getline(in, line)) {
-        const std::size_t pos = line.find(key);
-        if (pos == std::string::npos) continue;
-        std::size_t p = pos + key.size();
-        while (p < line.size() && (line[p] == ' ' || line[p] == '.' || line[p] == ':')) ++p;
-        return std::strtod(line.c_str() + p, nullptr);
-    }
-    ADD_FAILURE() << "report line not found: '" << label << "' in " << path;
-    return std::numeric_limits<double>::quiet_NaN();
-}
 
 StillResult run_still(const std::string& deck) {
     StillResult r;
@@ -63,10 +45,12 @@ StillResult run_still(const std::string& deck) {
     float runoffErr = 0, flowErr = 100, qualErr = 0;
     swmm_getMassBalErr(&runoffErr, &flowErr, &qualErr);
     r.flow_err_pct = flowErr;
+    swmm_RoutingTotals totals{};
+    swmm_getSystemRoutingTotals(&totals);  // exact ft3, not the report's 3-decimal ha-m
+    r.init_storage = totals.initStorage;
+    r.final_storage = totals.finalStorage;
     EXPECT_EQ(swmm_report(), 0);
     swmm_close();  // flushes the report file, so read it only after this
-    r.init_storage = report_number(base + ".rpt", "Initial Stored Volume");
-    r.final_storage = report_number(base + ".rpt", "Final Stored Volume");
     return r;
 }
 
@@ -115,8 +99,10 @@ TEST_P(LegacyDwStillWaterKnownBad, DISABLED_Invariants3And4) {
 TEST_P(LegacyDwStillWaterKnownBad, ContinuityNoWorseThanToday) {
     SCOPED_TRACE(GetParam().issue);
     const StillResult r = run_still(GetParam().deck);
-    EXPECT_LT(std::fabs(r.flow_err_pct), GetParam().pinned_pct)
+    // Signed, one-sided: the error stays negative (under-booked) and no worse than today's pin.
+    EXPECT_GT(r.flow_err_pct, -GetParam().pinned_pct)
         << "routing continuity error " << r.flow_err_pct << " %";
+    EXPECT_LT(r.flow_err_pct, 1e-2) << "routing continuity error " << r.flow_err_pct << " %";
 }
 
 INSTANTIATE_TEST_SUITE_P(Decks, LegacyDwStillWaterKnownBad, ::testing::ValuesIn(kKnownBad),

@@ -120,7 +120,7 @@ void expect_all_invariants(const StillResult& r) {
         << " ft3, booked initial " << r.init_storage << " ft3";
 }
 
-// A failing deck: the deck name, today's measured |continuity error| rounded up with a small
+// A failing deck: the deck name, today's measured (negative) continuity error magnitude rounded up with a small
 // tolerance (fraction), and the issue it belongs to.
 struct KnownBad {
     const char* deck;
@@ -151,7 +151,10 @@ INSTANTIATE_TEST_SUITE_P(Decks, DwStillWater,
 
 // Strict: a surcharged still-water deck keeps all five invariants. Disabled until the t=0
 // ledger books the slot water (SLOT: issue #249; DYNAMIC_SLOT and TPA: issue: not yet filed).
-// When the fix lands, enable it and delete the characterization case below.
+// The three decks have different issues, so do not enable this test as a whole. When a deck's
+// fix lands, move that deck from kKnownBad into the DwStillWater list (the characterization
+// case for it then goes with it); enable this test only when kKnownBad is empty. For TPA the
+// "slot water" is the t=0 ledger gap (24.5 ft3 booked too little), not slot geometry.
 TEST_P(DwStillWaterKnownBad, DISABLED_AllInvariants) {
     SCOPED_TRACE(GetParam().issue);
     expect_all_invariants(run_still(GetParam().deck));
@@ -164,8 +167,10 @@ TEST_P(DwStillWaterKnownBad, ContinuityNoWorseThanToday) {
     const StillResult r = run_still(GetParam().deck);
     ASSERT_TRUE(r.ran);
     expect_nothing_moves(r);
-    EXPECT_LT(std::fabs(r.continuity), GetParam().pinned_continuity)
+    // Signed, one-sided: the error stays negative (under-booked) and no worse than today's pin.
+    EXPECT_GT(r.continuity, -GetParam().pinned_continuity)
         << "routing continuity error " << 100.0 * r.continuity << " %";
+    EXPECT_LT(r.continuity, 1e-4) << "routing continuity error " << 100.0 * r.continuity << " %";
 }
 
 INSTANTIATE_TEST_SUITE_P(Decks, DwStillWaterKnownBad, ::testing::ValuesIn(kKnownBad),

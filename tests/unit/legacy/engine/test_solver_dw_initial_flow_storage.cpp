@@ -12,7 +12,6 @@
 
 #include <gtest/gtest.h>
 
-#include <cmath>
 #include <string>
 
 #include "openswmm_solver.h"
@@ -73,7 +72,9 @@ TEST_P(LegacyDwInitialFlowStorage, DISABLED_InitFlowDoesNotChangeContinuity) {
 TEST_P(LegacyDwInitialFlowStorage, ContinuityNoWorseThanToday) {
     SCOPED_TRACE("issue: not yet filed (InitFlow storage)");
     const double b = run_continuity_pct("initflow_" + std::string(GetParam().name) + "_0p02");
-    EXPECT_LT(std::fabs(b), GetParam().pinned_pct) << "routing continuity error " << b << " %";
+    // Signed, one-sided: the error stays negative (under-booked) and no worse than today's pin.
+    EXPECT_GT(b, -GetParam().pinned_pct) << "routing continuity error " << b << " %";
+    EXPECT_LT(b, 1e-2) << "routing continuity error " << b << " %";
 }
 
 INSTANTIATE_TEST_SUITE_P(Methods, LegacyDwInitialFlowStorage, ::testing::ValuesIn(kMethods),

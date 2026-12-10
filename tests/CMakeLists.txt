@@ -223,13 +223,13 @@ if(OPENSWMM_BUILD_UNIT_TESTS)
     add_test(NAME test_legacy_solver_report_stats_lists
         COMMAND $<TARGET_FILE:test_solver_report_stats_lists>
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
-    add_test(NAME test_solver_dw_solver_health
+    add_test(NAME test_legacy_solver_dw_solver_health
         COMMAND $<TARGET_FILE:test_solver_dw_solver_health>
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
-    add_test(NAME test_solver_dw_still_water
+    add_test(NAME test_legacy_solver_dw_still_water
         COMMAND $<TARGET_FILE:test_solver_dw_still_water>
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
-    add_test(NAME test_solver_dw_initial_flow_storage
+    add_test(NAME test_legacy_solver_dw_initial_flow_storage
         COMMAND $<TARGET_FILE:test_solver_dw_initial_flow_storage>
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
     # NOT the data directory: this one reads "./data/gage_scalefactor.inp",
@@ -273,9 +273,9 @@ if(OPENSWMM_BUILD_UNIT_TESTS)
         test_legacy_solver_pollut_inflow_concen
         test_legacy_solver_report_wide_numbers
         test_legacy_solver_report_stats_lists
-        test_solver_dw_solver_health
-        test_solver_dw_still_water
-        test_solver_dw_initial_flow_storage
+        test_legacy_solver_dw_solver_health
+        test_legacy_solver_dw_still_water
+        test_legacy_solver_dw_initial_flow_storage
         test_legacy_gage_scalefactor
         test_legacy_output
         PROPERTIES LABELS "unit"

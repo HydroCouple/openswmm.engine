@@ -27,6 +27,9 @@ constexpr double kExtranVariableStepCeilingPct = 3.27;  // policy.md, decision 1
 struct RunStats {
     double pct_non_converged = -1.0;
     int n_steps = 0;
+    double avg_step = -1.0;  // seconds
+    double max_step = -1.0;  // seconds
+    double min_step = -1.0;  // seconds
 };
 
 /// Run the three-pipe deck to its end with the given option overrides and read the statistics.
@@ -54,7 +57,7 @@ RunStats run_slot3(const char* tag, const char* surcharge, const char* routing_s
         }
     } while (t > 0.0);
     EXPECT_EQ(swmm_engine_end(e), SWMM_OK);
-    EXPECT_EQ(swmm_get_routing_stats(e, nullptr, nullptr, nullptr, &out.n_steps,
+    EXPECT_EQ(swmm_get_routing_stats(e, &out.avg_step, &out.min_step, &out.max_step, &out.n_steps,
                                      &out.pct_non_converged, nullptr, nullptr),
               SWMM_OK);
     EXPECT_EQ(swmm_engine_report(e), SWMM_OK);
@@ -68,6 +71,7 @@ RunStats run_slot3(const char* tag, const char* surcharge, const char* routing_s
 // Known good: the 5 s step is well inside the iteration's stability limit.
 TEST(DwSolverHealth, SlotFixed5sConverges) {
     const RunStats s = run_slot3("slot_5s", "SLOT", "5", "0");
+    EXPECT_NEAR(s.max_step, 5.0, 0.01) << "ROUTING_STEP 5 was not applied";
     EXPECT_GT(s.n_steps, 100);
     EXPECT_LT(s.pct_non_converged, kNotConvergingCeilingPct)
         << "non-converging steps " << s.pct_non_converged << " %";
@@ -78,6 +82,7 @@ TEST(DwSolverHealth, SlotFixed5sConverges) {
 // expectation: a larger step is expected to fail here.
 TEST(DwSolverHealth, SlotFixed23sIsSeenAsNonConverging) {
     const RunStats s = run_slot3("slot_23s", "SLOT", "23", "0");
+    EXPECT_NEAR(s.max_step, 23.0, 0.01) << "ROUTING_STEP 23 was not applied";
     EXPECT_GT(s.n_steps, 100);
     EXPECT_GT(s.pct_non_converged, 90.0) << "non-converging steps " << s.pct_non_converged << " %";
 }
@@ -85,6 +90,11 @@ TEST(DwSolverHealth, SlotFixed23sIsSeenAsNonConverging) {
 // Known good: EXTRAN with a 30 s maximum step and VARIABLE_STEP 0.75 (measured 2.77 %).
 TEST(DwSolverHealth, ExtranVariableStepConverges) {
     const RunStats s = run_slot3("extran_var", "EXTRAN", "30", "0.75");
+    // Prove the overrides took effect: the step never exceeds 30 s, and it shrinks (measured
+    // minimum 7.1 s, average 29.9 s). A fixed 30 s run would have min == avg == max == 30 s.
+    EXPECT_LE(s.max_step, 30.0 + 0.01) << "ROUTING_STEP 30 was not applied";
+    EXPECT_LT(s.avg_step, s.max_step) << "VARIABLE_STEP 0.75 was not applied";
+    EXPECT_LT(s.min_step, 0.5 * s.max_step) << "VARIABLE_STEP 0.75 was not applied";
     EXPECT_GT(s.n_steps, 100);
     EXPECT_LT(s.pct_non_converged, kExtranVariableStepCeilingPct)
         << "non-converging steps " << s.pct_non_converged << " %";

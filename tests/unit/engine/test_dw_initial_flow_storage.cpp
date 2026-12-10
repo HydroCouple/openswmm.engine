@@ -16,7 +16,6 @@
 
 #include <gtest/gtest.h>
 
-#include <cmath>
 #include <string>
 
 #include <openswmm/engine/openswmm_engine.h>
@@ -105,8 +104,10 @@ TEST_P(DwInitialFlowStorage, ContinuityNoWorseThanToday) {
     SCOPED_TRACE("issue: not yet filed (InitFlow storage)");
     const FlowResult r = run_deck(std::string("initflow_") + GetParam().name + "_0p02");
     ASSERT_TRUE(r.ran);
-    EXPECT_LT(std::fabs(r.continuity), GetParam().pinned_continuity)
+    // Signed, one-sided: the error stays negative (under-booked) and no worse than today's pin.
+    EXPECT_GT(r.continuity, -GetParam().pinned_continuity)
         << "routing continuity error " << 100.0 * r.continuity << " %";
+    EXPECT_LT(r.continuity, 1e-4) << "routing continuity error " << 100.0 * r.continuity << " %";
 }
 
 INSTANTIATE_TEST_SUITE_P(Methods, DwInitialFlowStorage, ::testing::ValuesIn(kMethods),
