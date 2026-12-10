@@ -28,9 +28,9 @@ label, applied uniformly from `tests/regression/mc_quantiles.hpp`.
 | Gate / cell | Width ratio median, old → corrected | Member coverage | Gate verdict | **C1 status** |
 |---|---|---|---|---|
 | PR-10 free-surface chain | 0.102 → 0.097 (old fixture) → 1.961 (P8 fixture) → 1.177 (H5b) → **1.210** (H14) | 0.20 → 0.94 → 0.867 → **0.993** | **green since P8** | **calibrated** since H5b (`alpha_free = 0.6` closes most of H13); H14 gates its steep reaches too |
-| H5 surcharged, EXPLICIT | 0.033 → 0.033 → 0.694 (H5b) → **0.781** (H14) | 0.38 → 0.69 → **0.73** | **green on H5's bounds since H14** | ranking only (floor unmet), documented limitation |
-| H5 surcharged, SEMI_IMPLICIT | 1.031 → 0.982 → 5.446 (H5b) → **1.208** (H14) | 0.51 → 0.842 → **0.832** | **green since H14** (ceiling 3.0 never moved) | **calibrated**; J3 (above the pool) still 11× over — basis truncation on a 5-node fixture, see H14 §6 |
-| H11 front passage, phase coordinate | 1.354 → 1.295 → **1.290** (H5b) | 0.83 → **0.829** | passes [0.5, 2] | **calibrated** (0.83 ≥ 0.80, 1.29 ≤ 1.5; floor asserted) |
+| H5 surcharged, EXPLICIT | 0.033 → 0.033 → 0.694 (H5b) → 0.781 (H14) → **0.322** (L-9 joint law, 2026-12-10) | 0.38 → 0.69 → 0.73 → **0.710** | not asserted since L-9 (owner decision D10) | ranking only, documented limitation: zero-storage surcharge under EXPLICIT; report warning; use SEMI_IMPLICIT |
+| H5 surcharged, SEMI_IMPLICIT | 1.031 → 0.982 → 5.446 (H5b) → 1.208 (H14) → **0.988** (L-9 joint law, 2026-12-10) | 0.51 → 0.842 → 0.832 → **0.866** | **green** (ceiling 3.0 never moved) | **calibrated** (0.866 ≥ 0.80, 0.988 ≤ 1.5); the surcharged band of the 2026-12-10 law, see its section |
+| H11 front passage, phase coordinate | 1.354 → 1.295 → 1.290 (H5b) → 1.181 (commit 4, before the joint law) → **1.061** (L-9 joint law, 2026-12-10) | 0.83 → 0.829 → 0.959 (commit 4) → **0.919** | passes [0.5, 2] | **calibrated** (0.919 ≥ 0.80, 1.061 ≤ 1.5; floor asserted); the phase channel itself is gone, the front timing now comes from the plane's conduit lag |
 | H11 amplitude-only baseline (ungated) | 0.009 → **0.009** | **0.05** | ungated | superseded by H11 |
 | SR-5 soft rain, FULL | 0.822 → 0.710 → **0.976** (SR-6) | 0.76 → **0.88** | passes | **calibrated** since SR-6 (floor asserted) |
 | CL-1e soft rain, CORR_LEN | 0.659 → 0.570 → **0.804** (SR-6) | 0.68 → **0.83** | passes | **calibrated** since SR-6 (floor asserted) |
@@ -1507,6 +1507,8 @@ Neither is done; both are recorded.
 
 # H14 — Froude-gated directional 1D operator (2026-10-07)
 
+> Superseded 2026-12-10 by the L-8/L-9 joint law (see the last section); kept as the record of what was measured then.
+
 **Branch** `hsym2/h14-directional-1d-operator` (stacked on H15). Closes the
 H5b residual: `RomCoverageSurcharged.SemiImplicitContinuity` is green on
 H5's own bounds, and `regression_rom_coverage` with it — the full gate is
@@ -2015,6 +2017,8 @@ ever suspected there.
 
 # Surcharged-regime sensitivity attenuation (PR H5)
 
+> Superseded 2026-12-10 by the L-8/L-9 joint law (see the last section); kept as the record of what was measured then.
+
 Measured 2026-08-06. `tests/regression/test_rom_coverage.cpp`, new
 `RomCoverageSurcharged` suite (2 tests, one per `NODE_CONTINUITY` mode),
 alongside the pre-existing `RomCoverage` (free-surface, still deliberately
@@ -2190,6 +2194,8 @@ option above.
 ---
 
 # H5b — Surcharged band recalibrated against member coverage (2026-10-06)
+
+> Superseded 2026-12-10 by the L-8/L-9 joint law (see the last section); kept as the record of what was measured then.
 
 **Branch** `hsym2/h5b-surcharge-recal` (stacked on C2). F design + impl in one
 session, per the owner's "please proceed with H5b". Everything below is
@@ -2387,6 +2393,8 @@ the rest of a network.
 
 # Per-member phase coordinate (PR H11)
 
+> Superseded 2026-12-10 by the L-8/L-9 joint law (see the last section); kept as the record of what was measured then.
+
 Measured 2026-08-10. `tests/regression/test_rom_coverage.cpp`, new
 `RomCoverageFront` suite (2 tests: the gated `PhaseCoordinate` case and the
 ungated `AmplitudeOnlyBaseline` "before" measurement), alongside the
@@ -2540,6 +2548,8 @@ member's reference is `h_det` regardless of `mm_i`).
 ---
 
 # Quantile-reconstruction GEMM (PR H4)
+
+> Superseded for 1D on 2026-12-10 (the 1D reconstruction was deleted by the L-8/L-9 joint law; see the last section). The 2D GEMM path is unchanged and still live.
 
 Measured 2026-08-16. Scratch benchmark (compiled standalone against the
 engine dylib, per this project's established calibration-sweep pattern —
@@ -2833,6 +2843,8 @@ and nothing about the current shape blocks it.
 
 # H17 — Structure edges and the flow-response Manning source (2026-10-12)
 
+> The 1D quasi-static residual and the 1D flow-response source named here are superseded 2026-12-10 by the L-8/L-9 joint law (see the last section). The 2D parts are unchanged.
+
 ## 1. What was measured first
 
 EPA Example 8 (one pump, one orifice, four weirs, a storage well, a fixed-stage
@@ -3054,6 +3066,8 @@ All three keys refuse any value but their old default.
 
 ## 10. Why Bellinge's bands were wrong, and the quasi-static correction
 
+> The quasi-static residual named here is superseded 2026-12-10 by the L-8/L-9 joint law (see the last section).
+
 Breaking §8's Bellinge result down by how fast the deterministic head moves:
 
 | Head change per minute / MC width | Samples | Coverage | Width |
@@ -3247,6 +3261,8 @@ scheduled as its own piece of work, not slipped in here.
 ---
 
 # H18 — Per-mode relaxation rates (2026-10-13)
+
+> Superseded 2026-12-10 by the L-8/L-9 joint law (see the last section); kept as the record of what was measured then.
 
 Design: `docs/uncertainty/RELAXATION_RATES.md`. Implemented behind the internal
 hook `SWMMEngine::rom1dPerModeRates()` (default off); harness knob
@@ -3538,6 +3554,8 @@ wide and J5 too narrow.
 ---
 
 # A.5 — Per-mode rates and the full-order additive channel become the default (2026-10-16)
+
+> Superseded 2026-12-10 by the L-8/L-9 joint law (see the last section); kept as the record of what was measured then.
 
 **What changed.**
 - The 1D ROM always uses the conductance/storage basis and per-mode rates (H18)
@@ -4047,6 +4065,8 @@ roughness hardly shapes shallow sheet flow on steep cells. RECONSTRUCTION_ORDER 
 
 ### L-1 lateral cluster: flow-split law (2026-12-01, a1cbc364)
 
+> Superseded 2026-12-10 by the L-8/L-9 joint law (see the last section); kept as the record of what was measured then.
+
 Lands as specified in `notes/L1_LATERALS_SPEC.md` (causes: `L1_LATERALS_CAUSE.md`, `L1_LATERALS_CAUSE_R2.md`;
 acceptance ruling §7). Flow-split reaches are solved with held continuity (`RomFlowSplit.hpp`,
 `FlowResponseSolver`); outside the split reach the sweep is unchanged.
@@ -4121,3 +4141,97 @@ overwrite them. Both pass with fresh output directories and at HEAD.
 
 **Open (owner decisions, not resolved here).** Accept the re-based criterion; L-10 as a separate item; priority of
 L-9 vs L-8 vs L-2; cost of the law; the Brier reference shift and the 2D street coverage dip.
+
+---
+
+### L-8/L-9 joint law: full-order Manning plane, outfall-pond store, conduit lag, outlet chord (2026-12-10, 3350b36a)
+
+Branch `ph/l8-phase-lag`. Commits 930aa2eb (unit fix), b19cee54 (Manning plane), 87718ee6 (outfall store),
+57255333 (engine wiring), 9da45e17 (conduit lag), fcf0607e (outlet chord), 3350b36a (clean-up). Each commit
+message carries its own gate and mutation record.
+
+**The law.** The 1D roughness (Manning) channel is one full-order field on the network, the Manning plane.
+It obeys S dΨ/dt = −JΨ + b, driven by conduit flows. Member i's head deviation is x_i·Ψ, where x_i is the
+member's roughness multiplier minus 1. This replaces the modal roughness state, its quasi-static residual and
+the per-member phase coordinate. Four parts accompany it:
+
+1. **Outfall-pond store.** A 2D water body that sets a coupled outfall's stage is a storage node of the
+   Manning plane. Its area is dV/dη of its footprint, plus a one-cell shoreline. Manholes inside the footprint
+   are tied to it and are not pinned. The store is in the roughness plane only. The rain planes carry no store
+   (owner decision D9).
+2. **Conduit lag.** Each free-surface conduit between two solved nodes carries a conveyance-depth lag state,
+   τ = m·s_e/k. Its steady limit is the plane's own steady solution, so the steady balance is unchanged.
+3. **Outlet chord.** At a node fed through one-way edges, each leaving conduit gets a symmetric chord of its
+   rating over q0 ± Q_ref, where Q_ref is the carried flow range. The law has no constants.
+4. **Unit fix (930aa2eb, separate).** The ROM storage floor read MIN_SURFAREA, which is in project units, as
+   ft². On metric models the floor was 10.76× too small.
+
+**Phase dropped.** The planned phase term for the trunk (item L-8) is closed. The plane already lags about 2×
+the Monte Carlo timing, so adding a phase term double counts. The lag lives in the plane.
+
+**Fixture gates after the last commit** (coverage / median width ratio; identical for 4c and the clean-up):
+
+| Gate | Coverage / width |
+|---|---|
+| P8 free-surface chain | 0.905 / 0.997 |
+| SEMI_IMPLICIT surcharged | 0.866 / 0.988 |
+| Front passage (H11 cell) | 0.919 / 1.061 |
+| Example 8 | 0.882 / 0.997 (conduit-structures cell 0.842 / 0.997) |
+| L-1 fixture C / fixture B | 0.857 / 0.964 ; 0.905 / 1.000 |
+| SR-5 soft rain, FULL | 0.921 / 1.028 |
+| SR-7 steady soft rain | 0.917 / 0.969 |
+| CL-1e soft rain, CORR_LEN | 0.941 / 1.025 |
+| Storage A / B / R | 0.891 / 0.961 ; 0.728 / 0.962 (ranking) ; 0.952 / 0.902 |
+| W3 2D marcher, adv rung | 0.856 / 1.319 |
+| W4 plane, correlated rain ℓ = 20 / 100 m | 0.961 / 2.208 ; 0.957 / 2.516 |
+| W4 plane, correlated Manning ℓ = 20 / 100 m | 0.786 / 0.943 ; 0.876 / 1.274 |
+| Solver-mode compatibility | passes |
+| EXPLICIT surcharged, zero storage | 0.710 / 0.322, ranking only, not asserted (D10) |
+
+Before the joint law, on the previous line: front passage 0.959 / 1.181; EXPLICIT surcharged 0.827 / 0.990 (that
+was accidental cover, not skill, and the cell is no longer calibrated); SEMI_IMPLICIT 0.843 / 0.990; Example 8
+0.827 / 0.985.
+
+**Bellinge, against the 10-member Monte Carlo mc_v4.** Window 05:00–10:00, MC-only wet sample set. Run
+`demo_off_l9c`; `demo_off_l9d` after the clean-up has a byte-identical band file.
+
+| Class | Before (L-1, a1cbc364) | After (3350b36a) |
+|---|---|---|
+| 1D, all manholes | 0.949 / 1.191, calibrated | 0.937 / 1.041, calibrated |
+| Trunk transect | 0.825 / 1.067, calibrated | 0.888 / 1.127, calibrated |
+| Lateral cluster (10 nodes) | width 6.27 → 1.90; 7 of 10 within 1.5× | 0.880 / 1.094; 10 of 10 within 1.5× |
+| Near-rim | 0.872 / 1.136 (mc_v4 table) | 0.855 / 1.028 |
+| Storage nodes | 0.783 / 0.821, ranking | 0.757 / 0.798, ranking |
+| 2D street cells | 0.524 / 0.180, ranking | 0.531 / 0.181, ranking |
+| Brier P(> 20 cm) | 0.0199 (no-skill 0.1400) | 0.0242 (no-skill 0.1400) |
+
+Wall time was 2,894 s and 2,981 s on a heavily loaded machine. There is no clean cost number yet.
+
+**Deleted in 3350b36a (clean-up).** The modal roughness state and its basis build; the quasi-static residual;
+the per-member phase coordinate (H11); the surcharge attenuation (H5, H5b); the per-mode relaxation rates
+(H18); the Froude-gated reduced operator (H14); the basis rebuild and the cold-restart guard (H1); the 1D GEMM
+reconstruction (the 2D GEMM path is unchanged); the engine's calls to the flow-split solver (L-1), which the
+plane's steady limit reproduces. The hooks L9_PLANE, L9_STORE and L9_LAG are removed. Net source change is about
+5,830 lines removed. Kept: the full-order additive planes for rain, soft rain and forcing (H19, and the O-16b
+sign split), and the 2D ROM.
+
+**Limitation D10 (owner decision, 2026-12-08 and carried here).** Under `NODE_CONTINUITY EXPLICIT`, a surcharged
+network with zero storage is **ranking only** (coverage 0.710, width 0.322). This is a documented limitation.
+The engine writes a report WARNING when the 1D sidecar runs with EXPLICIT. Validated surcharged bands need
+`NODE_CONTINUITY SEMI_IMPLICIT`.
+
+**Tests.** `test_engine_rom_l9.cpp` covers the plane, the store and the lag. The outlet chord and the D9 rule
+are guarded by `RomL9Engine.RainPlanesCarryNoStoreSlot` and `TiedManholeCarriesNoRainDeviation`. Each commit
+body records the mutations it killed. Non-slow ctest: 409 of 413 pass. The four reds are not sidecar tests:
+two also fail on the parent line, and two pass on rerun.
+
+**Open items.**
+- Trunk band 1.29× wide in 06:30–08:00, from the release of carried volume at crown entry. Assigned to L-2.
+- Brier 0.0242 against 0.0199: the 2D surface does not yet receive the pond's roughness deviation (D4, 2D write-back).
+- Rain bands near zero at G80O010, G70F62X and G70F11P (MC 0.41–0.65 m), because the pond is out of the rain
+  planes (D11, rain-side store and lag).
+- Plane value up to 147 ft per unit coefficient at storages G71F04R and G71F05R. These one-sided storages are their own item.
+- Member values below invert at some nodes. This predates the work.
+- EXPLICIT surcharged zero-storage: ranking only (D10).
+- Storage nodes and 2D street bands: ranking only.
+- Clean wall-time measurement (H-1) is owed.

@@ -238,6 +238,8 @@ conductance weighting the mesh edges.)*
 
 ### 4.3 Projecting onto eigenmodes — turning thousands of equations into a handful
 
+> The modal projection below is the 2D ROM's method. The 1D roughness channel is no longer modal: since 2026-12-10 it is the Manning plane described in §8.
+
 `L` and `S` together have shapes `P[:,0], P[:,1], ..., P[:,n-1]` and rates
 `λ_0 ≤ λ_1 ≤ ... ≤ λ_{n-1}` in 1/s, from `L·v = λ·S·v` (this is the same
 eigendecomposition behind the guitar-string metaphor in §3.2, with storage as
@@ -562,8 +564,8 @@ survives is the genuinely closed case: a model with no outlet anywhere, where
 there is nothing to ground against. If you see suspiciously zero spread, the
 first thing to check is whether the model actually drains somewhere.
 
-**Band widths degrade near peak flow, and now there's a signal for when.**
-The linearized weighted-Laplacian operator the ROM builds is *symmetric* by
+**Band widths degrade near peak flow, and there's a signal for when (written for the earlier 1D operator; not re-measured on the Manning plane).**
+The 2D ROM's linearized weighted-Laplacian operator is *symmetric* by
 construction — the underlying Picard solve applies one dQ/dH value per
 conduit antisymmetrically to its two endpoints, so there is no directional
 asymmetry for the ROM's basis to represent. The real Saint-Venant Jacobian,
@@ -583,60 +585,23 @@ signal: once a reach surcharges, velocities collapse toward zero (Fr → 0)
 and the symmetric surrogate becomes *more* accurate again, not less — so a
 high surcharge fraction is not itself a trust concern.
 
-**The modal channel lacks a transport J (PR H19).** The 1D operator is J − R:
-R (the symmetric conductance, the kinematic upstream diagonal and the grounding) only
-loses energy, and J (the skew part of the Froude gate) only moves it. The kinematic term
-sits on the upstream diagonal alone, so it damps a deviation without passing it downstream.
-The Manning channel does not notice, because its target φ already carries the transfer;
-additive sources (rain, inflow, 1D–2D exchange) have no target, and their steady response
-is the transfer itself. H19 therefore routes them through a full-order one-way operator
-(ADDITIVE_CHANNEL.md), which is the missing J written out in full.
+**Rain and inflow are carried at full size (PR H19).** Rainfall, soft rainfall and inflow forcings
+enter the network as one-way full-order fields rather than as projections onto a handful of modes. A
+one-way field carries the water downstream instead of dropping it, so the steady response to rain is
+the water itself.
 
-**The Manning channel comes from the solver's own flows (PR H17).** Manning
-flow scales as 1/n. Raise every roughness by a small fraction and each
-conduit loses that fraction of its capacity; the heads then shift until every
-node passes its flow again. The sidecar computes that shift directly from the
-deterministic run, node by node from the outfalls upstream: each conduit
-contributes its flow, its head drop and how fast its conveyance grows with
-depth at the upstream end. A free-surface reach comes out at 0.6 of its depth
-(normal depth goes as `n^0.6`), a full pipe at twice its friction loss
-(friction head goes as `n^2`), and a mild reach carries part of the response
-from downstream, as backwater does. No exponent is chosen; they fall out of
-the cross-section. A node with no flow leaving it -- still water, or the tip
-of a filling front -- has no steady state for roughness to shift and gets no
-Manning band (front timing is the phase channel's job). Pumps, orifices,
-weirs and outlets are edges of the ROM's graph, and a free structure passes a
-flow set by its upstream head, so it absorbs extra head instead of relaying
-it. The kept eigenmodes carry how the network moves toward that response; the
-part of the response they cannot represent belongs to faster modes than any
-kept one, so it is added at its steady value instead of being dropped (the
-"mode-acceleration" correction familiar from structural dynamics). Without it,
-20 smooth modes kept only 5–15 % of the response on Bellinge's shallow
-laterals, and their bands were four times too narrow. This replaced a per-node elasticity of 0.6 blending to 2.0 across the
-crown (PR H5b), which could not see a node drowned by a chokepoint further
-down (`NODE_CONTINUITY EXPLICIT` member coverage 0.74 then, 0.94 now) and
-scaled a force main's 16 ft of backwater as if it were friction (7 ft wide
-band against 0.2 ft in the Monte Carlo; 0.26 ft now).
+**The 1D roughness channel is one full-order field (2026-12-10).** Roughness is carried by a single field
+Ψ on the network, the Manning plane. It is driven by the solver's own conduit flows through a flow response:
+each conduit's flow scales as 1/n, and the sidecar computes the head shift that lets it carry its flow again.
+A free-surface reach responds at 0.6 of its depth, a full pipe at twice its friction loss, and backwater is
+carried from downstream. No exponent is chosen. Each free-surface conduit carries a conveyance-depth lag, which
+gives members their front timing. A node fed through one-way edges gets a symmetric chord of its rating, with
+no tuning constants. A 2D water body that sets a coupled outfall's stage is a storage node of the plane; manholes
+inside its footprint are tied to it. The 2D ROM is unchanged.
 
-**The operator is now one-way across supercritical reaches (PR H14).** The
-symmetric operator described above relayed a surcharged pool's deviation
-*upstream* across a 5 % supercritical reach into nodes the pool cannot
-physically influence — 7–15× over-wide there on the test chain, and not the
-source term (zeroing it changed nothing). The sidecar now reads each
-conduit's Froude number from the solver and, above Fr ≈ 1 (a smooth ramp
-over 0.8–1.2), removes the upstream node's coupling to its downstream
-neighbour while keeping the reverse. Nothing about the steady band changes
-(the deviation form's fixed point does not depend on the operator); what
-changes is that an upstream node now follows its own local physics while
-the pool fills, instead of the pool's transient. Measured against the
-Monte Carlo on the surcharged chain under `NODE_CONTINUITY SEMI_IMPLICIT`:
-member coverage 0.83, width ratio 1.21 — calibrated — with the nodes above
-the pool at ~1× instead of 7–15×. Under `EXPLICIT` the
-node just upstream of a chokepoint is drowned too; since H17 the Manning
-source reaches it through the full pipes below, and both continuity modes
-are validated. `surcharge_frac` (above) tells you when you are in that
-regime at all; `fr_trust` tells you how much of the network the gate is
-acting on.
+**Earlier 1D releases and their fixes.** The modal 1D operator, its Froude-gated one-way relay (H14), its
+per-mode rates (H18), its surcharge attenuation (H5, H5b), its quasi-static residual (H17) and its per-member
+phase coordinate (H11) were all removed on 2026-12-10. Their measurements remain in VALIDATION.md as the record.
 
 **Manning and rainfall ride the 2D ensemble in different coordinates
 (2026-10-11).** Manning uncertainty is multiplicative: it changes depth by a
@@ -670,39 +635,11 @@ operator's calibration constants are no longer settings either.
 > genuine domain growth, not on a periodic timer, and it does not affect the
 > median (which tracks the deterministic answer regardless).
 
-**A filling front's arrival TIME used to be invisible to the band — this is
-now substantially fixed in 1D.** Everything in §4 tracks an *amplitude*: how
-far a member's head deviates from the deterministic run at the SAME instant
-in time. A front arriving a few minutes early or late is a different kind of
-uncertainty — a shift along the time axis, not a shift in value — and no
-amount of amplitude spread can represent it. Validation measured this
-directly: at front passage, the pre-H11 amplitude-only band was roughly
-150× too narrow (median width ratio 0.009) against brute-force Monte Carlo,
-which naturally captures timing spread because every member is a genuinely
-separate simulation. The fix (PR H11) gives each ensemble member its own
-small time offset, `τ_i = (mm_i − 1)·T̄(x)`: a member with a larger Manning's
-n conveys more slowly, so its signal at any given point arrives later by an
-amount proportional to how much slower it is and how far that point is from
-the source (`T̄(x)`, the deterministic travel time, computed from the
-network's own current flow velocities — not assumed or hand-tuned).
-Reconstructing that member's head then samples the deterministic run's own
-history a little earlier or later instead of at "now." Re-measured against
-the same brute-force MC design on a dedicated front-passage fixture: median
-width ratio went from 0.009 to 1.354 (1.295 after the 2026-10-04 MC-quantile correction; empirical member coverage 0.83), comfortably inside the same acceptance
-band H5 and PR-10 use — with the underlying physical constants left at their
-design-time defaults, no calibration against this specific result. Two
-properties worth trusting rather than taking on faith: (1) a member with
-`mm_i = 1` (the nominal member) always has zero time offset, so the median
-still tracks the deterministic run exactly, exactly as everywhere else in
-this document; (2) once a network settles into steady state, every member's
-time-shifted reference converges to the SAME value the unshifted reference
-would have given, so this mechanism adds width only during an actual
-transient — it does not silently widen every band forever. **Scope**: 1D
-only. The 2D surface has the identical timing gap — measured separately as
-the drain-to-pond limitation in `docs/uncertainty/VALIDATION.md`'s 2D
-solver-mode-compatibility section (coverage 0.55–0.60) — and remains open. A
-travel-time *field* rather than a single deterministic path would be needed
-there, which is more involved than the 1D path-integral approach used above.
+**Front arrival time is carried by the conduit lag (2026-12-10).** A filling front arriving a few minutes early
+or late is a shift along the time axis, which an amplitude band cannot represent. In the current 1D law the lag
+in each free-surface conduit moves a member's front later or earlier when its roughness is higher. A member with
+the nominal roughness has zero lag offset, so the median still tracks the deterministic run. Once the network
+settles, the lag adds no width. **Scope**: 1D only. The 2D surface has no timing term; that remains open work.
 
 ---
 
@@ -714,9 +651,9 @@ there, which is more involved than the 1D path-integral approach used above.
 | **Eigenmode / shape** | One of the network's characteristic vibration patterns | `P[:,j]`, eigenvector `j` |
 | **Eigenvalue** | How fast that shape's disturbances decay | `λ_j` |
 | **Deterministic reference** | The real depth/head from SWMM's ordinary solver, ROM-independent | `h_det` |
-| **Modal deviation** | "How far member `i`'s guess has drifted from the real answer, in shape `j`" | `δa[i,j]` |
+| **Modal deviation** (2D ROM) | "How far member `i`'s guess has drifted from the real answer, in shape `j`" (1D roughness uses the Manning plane instead) | `δa[i,j]` |
 | **Graph Laplacian** | The matrix encoding who's connected to whom | `L` |
-| **K_eff (2D) / λ_j (1D)** | 2D: effective conductance from Manning's n, slope, depth. 1D: each mode's rate (1/s) from pipe conductance over node storage | sets the decay rate |
+| **K_eff (2D)** | Effective conductance from Manning's n, slope, depth | sets the 2D decay rate |
 | **Latin Hypercube Sampling** | Stratified "one ticket per price bracket" sampling | strata of `[1−p, 1+p]` |
 | **q05 / q50 / q95** | The 5th / 50th / 95th percentile across all 50 members at a point | sorted `h_i[t]` |
 | **Band `[q05, q95]`** | 5th-to-95th percentile of the members; calibrated (≥ 0.80 of outcomes inside, C1) in some regimes, *ranking only* in others | VALIDATION.md audit table |

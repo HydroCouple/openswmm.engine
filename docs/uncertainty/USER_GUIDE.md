@@ -396,38 +396,40 @@ erased the band, so it was removed. VALIDATION.md "H17 §9".)
 
 #### 1D ROM — what runs when
 
-**At `SWMMEngine::initialize()`** — network Laplacian built, eigenbasis computed, ROM seeded:
-
-`buildROM1D()` collects all conduit node pairs from `ctx_.links`. Outfall nodes are identified
-from `ctx_.nodes.type` and excluded from the active set — they are fixed-head boundaries and
-cannot carry spreading uncertainty. `NetworkLaplacian1D::buildUniform()` assembles the graph
-Laplacian in CSR format over the remaining active nodes. `GraphEigenBasis::build()` runs
-Lanczos+QL to extract k eigenvectors and eigenvalues. The ROM is then seeded immediately from
-the current hydraulic state — every member's modal deviation zeroed, and the current heads
-stored as the deterministic reference:
-```
-δa[i,j] = 0                    for all members i = 0..M−1
-h_det_active = h_active
-```
-where `h_active` contains only the heads of active (non-outfall) nodes in the ROM's index
-space. The `full_to_active[]` map (indexed by SWMM node index) records which active ROM index
-corresponds to each node, and returns −1 for outfalls.
-
-**At each `stepRouting()` call** — advance and quantiles:
-
-1. The flow response (`computeRom1dFlowSource()`) gives the roughness target φ and each pipe's
-   conductance; `stepRom1dAdditiveChannel()` advances the full-order rain/inflow fields (H19).
-2. The conductance/storage basis is rebuilt when the network has changed enough
-   (`updateBasis()`), and each mode's rate in 1/s is refreshed (`refreshRom1dModeRates()`, H18).
-3. `SpectralROM1D::advance()` updates all M×k roughness deviations, using the current
-   active-node heads as the live deterministic reference `h_det_active`.
-4. `computeQuantiles(h_det_active, invert_active)` reconstructs per-active-node head quantiles
-   (`h_det_active + P·δa` + the rain/inflow fields, clamped to each node's invert elevation).
+**1D roughness (current, 2026-12-10).** The 1D roughness channel is one full-order field on the network, the
+Manning plane, described in §4.5a. It has no eigenbasis and no modes. At `initialize()` the network's storage and
+conduit structure are set up and the plane starts at zero, so every member equals the deterministic run. On each
+routing step the plane is driven by the solver's own conduit flows and advances together with the rain and inflow
+fields. A member's head is the deterministic head plus its roughness deviation times the plane, plus the rain and
+inflow fields. Quantiles are taken at report boundaries and written to `<rpt>.uncertainty.csv`.
 
 The 1D ROM has **no reseed mechanism at all**. It seeds once at `initialize()` and, from then
 on, only ever advances the deviation ODE — there is nothing to periodically re-anchor, because
 the nominal member (all multipliers = 1) never leaves the deterministic trajectory by
 construction (deviation form — see §4.6).
+
+#### 4.5a 1D roughness: the Manning plane (current)
+
+The 1D roughness channel answers one question: how far does each node's head move when a member's roughness
+multiplier differs from 1? The engine answers it with one full-order field Ψ over the network.
+
+- **Flow response.** Each conduit's flow responds to its roughness. The sidecar computes the head shift that lets
+  every conduit carry its flow again. A free-surface reach responds at 0.6 of its depth, a full pipe at twice its
+  friction loss, and backwater from downstream is carried. No constant is chosen; these exponents come from the
+  cross-section.
+- **The plane.** Ψ evolves under the network's own flow response, S dΨ/dt = −JΨ + b. A member's head deviation is
+  (roughness multiplier − 1) × Ψ.
+- **Conduit lag.** Each free-surface conduit carries a conveyance-depth lag. A member with a rougher reach passes a
+  wetting front later. Timing comes from this lag, which is part of the plane (see §5.10). The earlier per-member
+  phase term is gone.
+- **One-way nodes.** A node fed through one-way edges gives each leaving conduit a symmetric chord of its rating over
+  the carried flow range. The chord has no tuning constants.
+- **Outfall-pond store.** When a 2D water body sets a coupled outfall's stage, the water body acts as a storage node
+  of the plane, with storage equal to its footprint area. Manholes inside the footprint are tied to that store and
+  are not pinned. The roughness plane includes this store. The rain planes do not, so a pond's rain-only band can be
+  near zero (§8, item 10).
+
+The 1D rain, soft-rain and inflow fields keep their own full-order planes (§4.5). The 2D ROM is unchanged by this law.
 
 #### How the sidecar attaches — five hook points
 
@@ -461,6 +463,10 @@ and emits three extra depth fields per cell without altering the solver's own tr
 | Output quantiles sized | n_tri (triangles) | n_active_nodes (excluding outfalls) |
 
 ### 4.6 The ROM ODE (full definition — deviation form)
+
+> The equations in this section are the modal deviation form. The 2D ROM uses them. The 1D roughness channel does
+> not: since 2026-12-10 it is the Manning plane of §4.5a. The deviation principle still holds for 1D: the nominal
+> member (all multipliers = 1) has zero deviation.
 
 **This subsection describes the current deviation-form implementation (reform PRs 6–7).**
 The full normative derivation lives in `docs/uncertainty/DEVIATION_FORM.md`; this is the
@@ -892,6 +898,8 @@ one: about 10× the comonotone advance per step on a 9,800-cell 2D mesh (VALIDAT
 
 ### 5.5 Modes guidance
 
+> `MODES` applies to the 2D ROM only. The 1D roughness channel has no modes since 2026-12-10 (§4.5a).
+
 | k | Effect |
 |---|---|
 | 5 | Only the coarsest spatial uncertainty patterns captured. Fast, good for large meshes. |
@@ -984,7 +992,7 @@ time_s,fr_trust,surcharge_frac,basis_age_s,basis_rebuilds,cold_restarts,cache_hi
 | `time_s` | Simulation time in seconds at the report boundary |
 | `fr_trust` | Flow-weighted mean squared Froude number over the network |
 | `surcharge_frac` | Fraction of active nodes currently surcharged |
-| `basis_age_s`, `basis_rebuilds`, `cold_restarts`, `cache_hits` | Reserved; always `0` until the H1 (cold-restart) and H2 (basis cache) features land |
+| `basis_age_s`, `basis_rebuilds`, `cold_restarts`, `cache_hits` | Reserved; always `0`. The basis cold-restart guard (H1) was removed on 2026-12-10 with the modal machinery, and the basis cache (H2) was not built. |
 
 **Why this file exists, separately from `.uncertainty.csv`:** the ROM's
 weighted-Laplacian operator is built from the Picard solver's own dQ/dH
@@ -1072,48 +1080,17 @@ This is the sidecar's answer to the objection that a linear ROM cannot
 represent branching behaviour. It cannot — so it reports the probability of
 the branch rather than pretending to a single smooth band.
 
-### 5.10 Front-passage timing (per-member phase coordinate)
+### 5.10 Front-passage timing (conduit lag)
 
-Everything described in §4 is an *amplitude* method: each ensemble member
-carries a deviation from the deterministic run's trajectory, evolved by a
-decaying operator. That representation cannot capture a **timing** error — a
-filling front arriving a few minutes earlier or later depending on Manning's
-n is a phase shift, not an amplitude one, and prior validation runs measured
-a real, unrepresented 2–4 m transient width right at front passage as a
-result (see `docs/uncertainty/VALIDATION.md`, "Per-member phase coordinate
-(PR H11)").
+A filling front that arrives a few minutes earlier or later depending on Manning's n is a timing error. An
+amplitude-only band cannot show it. In the current 1D law the timing spread comes from each free-surface conduit's
+conveyance-depth lag (§4.5a). A member with a rougher reach passes its front later. Nothing to configure.
 
-**What changed, and what you'll notice.** The 1D ROM now automatically
-computes each member's own conveyance-driven timing offset
-(`τ_i = (mm_i − 1)·T̄(x)`, where `T̄(x)` is the deterministic travel time from
-the source and `mm_i` is that member's Manning multiplier — a slower member
-sees the same shape it always would, just a bit later) and reconstructs its
-band accordingly. This is **on by default and requires no new `.inp` keys** —
-q05/q50/q95 simply become noticeably wider during a genuine wetting front and
-identical to before everywhere else:
+What you should see: no visible change in steady or saturated reaches, and a wider band around a genuine wetting
+front that narrows once the network settles. On the front-passage fixture, member coverage is 0.919 and the median
+width ratio is 1.061 (VALIDATION.md, "L-8/L-9 joint law").
 
-- **Steady-state / saturated regions**: no visible change. The mechanism adds
-  exactly zero width once `h_det` stops moving — the median still tracks the
-  deterministic run exactly (`mm_i = 1` always gives zero timing offset,
-  regardless of how large the travel-time field is).
-- **A node whose flow is essentially stagnant** (very low velocity — e.g. a
-  ponded or backwater-controlled reach): also unaffected. A conveyance-driven
-  timing offset only makes sense where there is a travelling signal to be
-  early or late about; a stagnant reach's uncertainty is governed entirely by
-  the amplitude channel (and, if surcharged, §4's attenuation), same as
-  before.
-- **A genuine filling front** (dry-to-wet transition, storm onset on a long
-  reach): the band widens noticeably right around the transition and narrows
-  again once the network settles — this is the mechanism working as intended,
-  not noise.
-
-**Nothing to configure.** Like §4's surcharge attenuation, the underlying
-physical dials (conveyance-velocity floor, per-edge/whole-path travel-time
-caps) are internal defaults, not `.inp`-exposed — this is deliberately the
-same "ship a sane default, no new parser surface" choice §4 made.
-
-**Scope**: 1D only. The 2D counterpart (the same timing gap shows up as the
-drain-to-pond limitation in item 4 below) is not yet addressed.
+**Scope**: 1D only. The 2D surface has no timing term (§8, item 11).
 
 ---
 
@@ -1510,20 +1487,15 @@ xarray as a supplementary group.
    row in `[DWF]` was added to the node's dry-weather flow instead of loading the
    pollutant. Both were already fixed upstream and arrived with the rebase.
 
-10. **1D bands are validated on surcharged chains, on a pumped combined sewer and on a
-    1,011-node network.** Since PR H17 the 1D ROM derives each node's response to roughness
-    from the solver's own flows: every conduit's flow scales as 1/n, and the sidecar computes
-    the head shift that lets each conduit carry its flow again. A free-surface reach comes out
-    at 0.6 of its depth and a full pipe at twice its friction loss, with no constant chosen.
-    The kept modes carry how the network moves toward that response; the part they cannot
-    represent is added at its steady value (a quasi-static correction), so a localized response
-    on a shallow lateral is not smeared onto the trunk. Pumps, orifices, weirs and outlets are
-    part of the network graph. Measured against brute-force Monte Carlo (member coverage /
-    width): surcharged chain 0.949 / 1.17 (`EXPLICIT`) and 0.906 / 1.67 (`SEMI_IMPLICIT`,
-    conservative while the pool fills); EPA Example 8 0.810 / 1.10; Bellinge 0.840 / 1.01. Two
-    places remain rankings, and the output flags them: the force main after a pump stops and
-    a channel after a weir stops spilling (`no_flow`), where members differ by stored volume
-    rather than by flow. See `docs/uncertainty/VALIDATION.md`, "H17".
+10. **Storage nodes and some 2D cells are rankings; 1D bands are calibrated on the fixtures and on Bellinge.**
+    Measured against Monte Carlo (member coverage / median width ratio, `NODE_CONTINUITY SEMI_IMPLICIT` unless noted):
+    front passage 0.919 / 1.061; surcharged zero-storage chain 0.866 / 0.988; EPA Example 8 0.882 / 0.997; Bellinge
+    (10 members, 05:00–10:00): all 1D manholes 0.937 / 1.041, trunk transect 0.888 / 1.127, lateral cluster
+    0.880 / 1.094 with 10 of 10 within 1.5×. Storage nodes (Bellinge 0.757 / 0.798) and 2D street cells (0.531 / 0.181)
+    are rankings, not calibrated bands. The storages G71F04R and G71F05R are one-sided and carry large plane values
+    (up to 147 ft per unit coefficient). At manholes tied to a 2D pond, the rain-only band is near zero at G80O010,
+    G70F62X and G70F11P (Monte Carlo 0.41–0.65 m), because the pond is not in the rain planes. See
+    `docs/uncertainty/VALIDATION.md`, "L-8/L-9 joint law".
 
 10a. **Under `FLOW_ROUTING FV`, front timing and pumped networks are not calibrated.** The
     sidecar runs under the finite-volume solver: its inputs are derived from the published
@@ -1532,21 +1504,21 @@ xarray as a supplementary group.
     and both soft-rain gates are calibrated. Two cells are not: a filling front is about 8× wide
     (the front-arrival timing correction under FV), and Example 8's pumped network is a ranking
     (FV's own force-main solution runs backward against the pump, and FV publishes no
-    flow-versus-head response for pumps and orifices). VALIDATION.md "H17 §12", "H18", "H19".
+    flow-versus-head response for pumps and orifices). VALIDATION.md "H17 §12", "H18", "H19". These figures predate the 2026-12-10 joint law and have not been repeated on it.
+
+10c. **Under `NODE_CONTINUITY EXPLICIT`, a surcharged network with zero storage gives ranking-only bands.** Measured
+    member coverage is 0.710 and median width ratio 0.322. The cell is not asserted. The engine writes a report
+    warning when the 1D sidecar runs with `EXPLICIT`. For validated surcharged bands use `NODE_CONTINUITY SEMI_IMPLICIT`.
+    (VALIDATION.md, "L-8/L-9 joint law", decision D10.)
 
 10b. **Engine checkpoints are refused while uncertainty runs.** The engine's checkpoint/restart
     does not yet save the sidecar's ensemble, so enabling a checkpoint with `[UNCERTAINTY]`,
     `[2D_ROM]` or soft rainfall active returns an error, instead of resuming later with every
     band reset to zero.
 
-11. **Front-passage timing is now 1D-only.** §5.10's per-member phase coordinate closes most of
-    the front-arrival-timing gap (measured: median width ratio during front passage went from
-    0.009 — effectively unrepresented — to 1.354 (1.295 after the 2026-10-04 metric correction, member coverage 0.83), comfortably within the acceptance band) but is
-    **1D only**. The 2D counterpart (the same mechanism showing up as the drain-to-pond
-    limitation — coverage 0.55–0.60 in VALIDATION.md's 2D solver-mode-compatibility section) is
-    not addressed by this fix; a travel-time *field* rather than a path integral would be needed
-    there, and remains open work. See `docs/uncertainty/VALIDATION.md`, "Per-member phase
-    coordinate (PR H11)," for the full measurement.
+11. **Front-passage timing is 1D-only.** The 1D timing comes from conduit lag in the Manning plane (§5.10). The 2D
+    surface has no timing term. The same gap shows up as the drain-to-pond limitation (coverage 0.55–0.60, the 2D
+    solver-mode-compatibility section of VALIDATION.md). A travel-time field would be needed there. This is open work.
 
 ---
 
@@ -1575,6 +1547,8 @@ Manning path; the correlated soft-rain path is ~10× the comonotone advance per 
 not change band coverage on the linear forcing paths: M = 20 and M = 200 give the same band.
 
 ### 9.2 1D sewer network (estimated, N=10,000 nodes)
+
+> Since 2026-12-10 the 1D roughness channel is the Manning plane (§4.5a); it no longer uses eigenmodes or the GEMM reconstruction in the table below. The figures describe the earlier modal implementation and are kept as the record. The plane's cost has not been measured cleanly.
 
 For a pure 1D sewer network with N=10,000 active nodes, M=50 members, k=20 modes:
 
