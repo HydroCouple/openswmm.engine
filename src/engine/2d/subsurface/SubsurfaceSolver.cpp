@@ -447,8 +447,8 @@ std::string SubsurfaceSolver::initialize(const MeshData& mesh, const InertialEdg
     node_drawn_gw_ = node_exchange_vol_; // G-X1
     bed_recharge_vol_.assign(node_beds_.size(), 0.0);
     bed_contact_.assign(node_beds_.size(), 0.0);
-    drain_cap_binds_ = 0;                // G-W1b
-    node_refunds_ = 0;                   // G-W1b
+    drain_cap_binds_ = 0; // G-W1b
+    node_refunds_ = 0;    // G-W1b
     {
         // `node_beds_` is the solver's own copy, so converting it in place
         // leaves the authored config — and therefore the writer — untouched.

@@ -556,7 +556,7 @@ private:
 
     // Variable timestep state (matching legacy VariableStep / LastStep in dynwave.c)
     mutable double variable_step_ = 0.0;
-    double last_step_ = 0.0; ///< Last routing time step executed (sec)
+    double last_step_ = 0.0;        ///< Last routing time step executed (sec)
     bool variable_step_on_ = false; ///< VARIABLE_STEP > 0 at init(); gates tracksPressureStep()
 
     // Per-node working state (SoA)
