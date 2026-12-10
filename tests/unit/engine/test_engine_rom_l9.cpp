@@ -6,7 +6,10 @@
  * T25  omega_2d is recorded: ramp_2d when the 2D stage raised the outfall, else 0;
  * T26  a pipe into a 2D basin: store level negative for x > 0, upstream band non-zero,
  *      zero perturbation exact;
- * T27  a rain-only model never builds a Manning system.
+ * T27  a rain-only model never builds a Manning system;
+ * T37  (commit 4c) the rain planes are the store-free system: L9_STORE on equals L9_STORE=0;
+ * T38  a tied manhole carries no rain deviation while its Manning Psi is non-zero;
+ * T43  (commit 4c) Example 8: the outlet chord fires and the deterministic run is untouched.
  *
  * Needs the 2D module. Inputs and outputs are written to ./rom_l9_out/ (working dir is
  * tests/unit/engine/data) for review.
@@ -16,6 +19,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <iterator>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -233,4 +238,154 @@ TEST(RomL9Engine, VfrCellAreaIsTheClosureDerivative) {
     swmm_engine_end(eng);
     swmm_engine_close(eng);
     swmm_engine_destroy(eng);
+}
+
+// ---- commit 4c (spec Revision 2026-12-09) ------------------------------------------------------
+
+namespace {
+
+struct RainRun {
+    bool ok = false;
+    std::vector<std::vector<double>> rain;      // rom1dAdditiveState() per step
+    std::vector<std::vector<double>> man_psi;   // rom1dManningPsi() per step
+    std::vector<std::vector<int>> ties;         // tied active nodes per step
+    std::vector<std::vector<char>> pinned;      // rom1dRainPinned() per step
+    int slots = 0;
+};
+
+/// Same coupled model with an extra manhole J4 coupled at vertex 1 (it can stand in the pond) and a
+/// FORCING_VECTOR plane on the J1 inflow. `store` = false runs with L9_STORE=0.
+RainRun runRain(const fs::path& dir, const std::string& tag, bool store, bool tie_manhole, double carve) {
+    RainRun r;
+    const fs::path inp = dir / (tag + ".inp"), rpt = dir / (tag + ".rpt"), out = dir / (tag + ".out");
+    std::string unc = std::string(tie_manhole ? "1 J4 0.7 1.0\n" : "") +
+                      "\n[UNCERTAINTY]\n1D MANNINGS_N 0.20\n1D INFLOW 0.30 LOGNORMAL FORCING_VECTOR\n";
+    std::string model = coupled_model(true, unc, "", carve);
+    if (tie_manhole) {   // a shallow J4 spills onto the basin at vertex 1 while the pipe runs
+        const std::string j4 = "J4 0.0 2.0 0 0 0";
+        model.replace(model.find(j4), j4.size(), "J4 0.0 0.15 0 0 0");
+    }
+    { std::ofstream f(inp); f << model; }
+    setenv("L9_STORE", store ? "1" : "0", 1);
+    SWMM_Engine eng = swmm_engine_create();
+    const bool opened = swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(), out.string().c_str(), nullptr) == SWMM_OK &&
+                        swmm_engine_initialize(eng) == SWMM_OK && swmm_engine_start(eng, 1) == SWMM_OK;
+    unsetenv("L9_STORE");
+    if (!opened) { swmm_engine_destroy(eng); return r; }
+    auto* impl = static_cast<openswmm::SWMMEngine*>(eng);
+    double el = 0.0;
+    while (swmm_engine_step(eng, &el) == SWMM_OK && el > 0.0) {
+        r.rain.push_back(impl->rom1dAdditiveState());
+        r.man_psi.push_back(impl->rom1dManningPsi());
+        std::vector<int> t;
+        for (const auto& tie : impl->rom1dStoreTies()) t.push_back(tie.node);
+        r.ties.push_back(std::move(t));
+        r.pinned.push_back(impl->rom1dRainPinned());
+        r.slots = std::max(r.slots, impl->rom1dStoreSlots());
+    }
+    swmm_engine_end(eng);
+    swmm_engine_report(eng);
+    swmm_engine_close(eng);
+    swmm_engine_destroy(eng);
+    r.ok = true;
+    return r;
+}
+
+}  // namespace
+
+// T37: the rain planes do not see the store: with the store on (slots, ties, the slot rows), the
+// rain-plane state is EXPECT_EQ to the L9_STORE=0 system at every step.
+TEST(RomL9Engine, RainPlanesAreTheStoreFreeSystem) {
+    const fs::path dir = fs::current_path() / "rom_l9_out";
+    fs::create_directories(dir);
+    const RainRun on = runRain(dir, "t37_on", true, true, 0.0);
+    const RainRun off = runRain(dir, "t37_off", false, true, 0.0);
+    ASSERT_TRUE(on.ok);
+    ASSERT_TRUE(off.ok);
+    ASSERT_GT(on.slots, 0) << "no store slot: the comparison would be vacuous";
+    ASSERT_EQ(off.slots, 0);
+    ASSERT_EQ(on.rain.size(), off.rain.size());
+    bool nonzero = false;
+    for (std::size_t i = 0; i < on.rain.size(); ++i) {
+        ASSERT_EQ(on.rain[i].size(), off.rain[i].size()) << "step " << i;
+        for (std::size_t k = 0; k < on.rain[i].size(); ++k) {
+            ASSERT_EQ(on.rain[i][k], off.rain[i][k]) << "step " << i << " entry " << k;
+            nonzero = nonzero || on.rain[i][k] != 0.0;
+        }
+    }
+    EXPECT_TRUE(nonzero) << "the rain plane never moved: the fixture does not test it";
+}
+
+// T38: a manhole tied to the store is unpinned for the Manning plane but keeps the rain planes' pinned
+// set: where the main run spills at it, its rain deviation is exactly 0 while its Manning Psi is not.
+TEST(RomL9Engine, TiedManholeCarriesNoRainDeviation) {
+    const fs::path dir = fs::current_path() / "rom_l9_out";
+    fs::create_directories(dir);
+    const RainRun on = runRain(dir, "t38", true, true, 0.0);
+    ASSERT_TRUE(on.ok);
+    int checked = 0;
+    for (std::size_t i = 0; i < on.rain.size(); ++i) {
+        const std::size_t na = on.man_psi[i].size();
+        if (na == 0 || on.rain[i].size() < na) continue;
+        for (int a : on.ties[i]) {
+            const auto ua = static_cast<std::size_t>(a);
+            if (ua >= on.pinned[i].size() || !on.pinned[i][ua]) continue;   // not spilling: no pin to keep
+            for (std::size_t p = 0; p * na < on.rain[i].size(); ++p)
+                EXPECT_EQ(on.rain[i][p * na + ua], 0.0) << "step " << i << " plane " << p;
+            if (on.man_psi[i][ua] != 0.0) ++checked;
+        }
+    }
+    EXPECT_GT(checked, 0) << "no spilling tied manhole with a Manning Psi: the fixture does not test the tie";
+}
+
+// T43: Example 8 (pump, orifices, weirs, outlets): the chord fires (a dry outlet pipe of a node that
+// receives structure inflow becomes a one-way edge) and the deterministic run is bit-identical with
+// and without the sidecar.
+TEST(RomL9Engine, Example8ChordFiresAndLeavesTheDeterministicRunAlone) {
+    const std::string base = [] {
+        std::ifstream f(std::string(OPENSWMM_L9_EX8_INP));
+        return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }();
+    ASSERT_FALSE(base.empty()) << "Example8.inp not found: " << OPENSWMM_L9_EX8_INP;
+    const fs::path dir = fs::current_path() / "rom_l9_out";
+    fs::create_directories(dir);
+    struct Out { bool ok = false; std::vector<double> head, flow; bool chord_edge = false; bool rom = false; };
+    auto run = [&](const std::string& tag, bool rom) {
+        Out o;
+        const fs::path inp = dir / (tag + ".inp"), rpt = dir / (tag + ".rpt"), out = dir / (tag + ".out");
+        { std::ofstream f(inp); f << base; if (rom) f << "\n[UNCERTAINTY]\n1D MANNINGS_N 0.20\n"; }
+        SWMM_Engine eng = swmm_engine_create();
+        if (swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(), out.string().c_str(), nullptr) != SWMM_OK ||
+            swmm_engine_initialize(eng) != SWMM_OK || swmm_engine_start(eng, 1) != SWMM_OK) {
+            swmm_engine_destroy(eng);
+            return o;
+        }
+        auto* impl = static_cast<openswmm::SWMMEngine*>(eng);
+        double el = 0.0;
+        while (swmm_engine_step(eng, &el) == SWMM_OK && el > 0.0) {
+            const auto& c = impl->context();
+            o.head.insert(o.head.end(), c.nodes.head.begin(), c.nodes.head.end());
+            o.flow.insert(o.flow.end(), c.links.flow.begin(), c.links.flow.end());
+            for (const auto& e : impl->rom1dManningEdges())
+                if (!e.conduit && e.link >= 0 && c.links.type[static_cast<std::size_t>(e.link)] == openswmm::LinkType::CONDUIT)
+                    o.chord_edge = true;
+        }
+        o.rom = impl->rom1d() != nullptr;
+        swmm_engine_end(eng);
+        swmm_engine_report(eng);
+        swmm_engine_close(eng);
+        swmm_engine_destroy(eng);
+        o.ok = true;
+        return o;
+    };
+    const Out off = run("t43_off", false);
+    const Out on = run("t43_on", true);
+    ASSERT_TRUE(off.ok);
+    ASSERT_TRUE(on.ok);
+    ASSERT_TRUE(on.rom) << "the ROM never built: the comparison would be vacuous";
+    EXPECT_TRUE(on.chord_edge) << "no dry-outlet chord edge on Example 8";
+    ASSERT_EQ(off.head.size(), on.head.size());
+    ASSERT_EQ(off.flow.size(), on.flow.size());
+    for (std::size_t i = 0; i < off.head.size(); ++i) ASSERT_EQ(off.head[i], on.head[i]) << "node head sample " << i;
+    for (std::size_t i = 0; i < off.flow.size(); ++i) ASSERT_EQ(off.flow[i], on.flow[i]) << "link flow sample " << i;
 }

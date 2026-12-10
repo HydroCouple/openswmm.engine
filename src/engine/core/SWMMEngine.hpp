@@ -97,6 +97,7 @@
 #include "../uncertainty/RomAdditiveChannel.hpp"
 #include "../uncertainty/RomManningPlane.hpp"
 #include "../uncertainty/RomOutfallStore.hpp"
+#include "../uncertainty/RomOutletChord.hpp"
 #include "../uncertainty/RomPortGraph.hpp"
 #include "../uncertainty/RomAdmissionClosure.hpp"
 #include "../uncertainty/UncertaintyEnsemble.hpp"
@@ -1433,6 +1434,8 @@ public:
     const std::vector<double>& rom1dManningPlaneState() const noexcept { return rom1d_man_.psi; }   ///< na + slots entries
     int rom1dManningBuilds() const noexcept { return rom1d_man_.builds; }
     int rom1dStoreSlots() const noexcept { return rom1d_store_slots_; }
+    const std::vector<char>& rom1dRainPinned() const noexcept { return rom1d_rain_pinned_; }   ///< the rain planes' pinned set of the last step (empty = none captured)
+    const std::vector<uncertainty::FlowEdge>& rom1dManningEdges() const noexcept { return rom1d_man_edges_x_; }   ///< the Manning plane's edges of the last step (store-augmented, outlet chord applied)
     /// Diagnostic: solver passes of the last additive-channel step (1 since the direct solve).
     int rom1dAdditiveSweeps() const noexcept { return rom1d_add_sweeps_; }
     /// Diagnostic: number of additive-channel planes on the last step (H19).
@@ -1532,9 +1535,10 @@ private:
     std::map<int, std::pair<double, double>> rom1d_tie_log_;   ///< tied manhole (full index) -> first, last time (s); report only
     int rom1d_store_slots_ = 0;                    ///< unknowns appended after the active nodes
     bool rom1d_l9_ready_ = false;                  ///< the store-augmented lists below belong to this step
-    std::vector<uncertainty::FlowEdge> rom1d_man_edges_x_, rom1d_rain_pos_x_, rom1d_rain_neg_x_;
+    std::vector<uncertainty::FlowEdge> rom1d_man_edges_x_;
     std::vector<double> rom1d_store_Sx_;           ///< S of the augmented system (na + slots)
     std::vector<char> rom1d_pinned_x_;
+    std::vector<char> rom1d_rain_pinned_;          ///< 4c: the pinned set before the store ties unpin manholes (rain planes use it)
     int rom1d_add_sweeps_ = 0;
     int rom1d_add_np_ = 0;
     uncertainty::SignSplitPlanes rom1d_add_split_;   ///< O-16b: the planes' two halves (kappa > 0, kappa < 0)

@@ -6102,6 +6102,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
         // L-9: stores, store-augmented edge lists, the Manning plane (before the rain planes).
         rom1d_l9_ready_ = false;
         rom1d_man_on_ = false;
+        rom1d_rain_pinned_.clear();
         if (flow_src) stepRom1dManningPlane(dt_routing);
         stepRom1dAdditiveChannel(dt_routing);
         rom1d_man_on_ = rom1d_man_on_ && rom1d_l9_plane_;
@@ -15080,6 +15081,7 @@ void SWMMEngine::stepRom1dManningPlane(double dt) noexcept {
     std::vector<double> slotS;
     rom1d_pinned_x_.assign(un, 0);
     for (std::size_t a = 0; a < un; ++a) rom1d_pinned_x_[a] = (a < rom1d_fs_pinned_.size()) ? rom1d_fs_pinned_[a] : 0;
+    rom1d_rain_pinned_ = rom1d_fs_pinned_;   // 4c: the rain planes keep the pinned set the store ties do not touch
 #ifdef OPENSWMM_HAS_2D
     if (rom1d_l9_store_) {
         std::vector<std::vector<int>> seeds;
@@ -15163,8 +15165,82 @@ void SWMMEngine::stepRom1dManningPlane(double dt) noexcept {
         return uncertainty::remapEdgesToStores(in, na, es, eo, rom1d_store_ties_);
     };
     rom1d_man_edges_x_ = remap(rom1d_fs_edges_);
-    rom1d_rain_pos_x_ = remap(rom1d_rain_pos_);
-    rom1d_rain_neg_x_ = remap(rom1d_rain_neg_);
+    rom1d_man_x_ = rom1d_->manningCoefficients();
+    // 4c (spec Revision 2026-12-09, T2): a node that receives one-way inflow relays it through the
+    // chord of its outlet conduits, over the member range of the Manning coefficient.
+    if (rom1d_l9_plane_ && uncertainty::manningPlaneNeeded(rom1d_man_x_)) {
+        double s2 = 0.0;
+        for (double v : rom1d_man_x_) s2 += v * v;
+        const double x_ref = rom1d_man_x_.empty() ? 0.0 : 1.645 * std::sqrt(s2 / static_cast<double>(rom1d_man_x_.size()));
+        const std::vector<double> q_ref = uncertainty::outletReferenceFlow(na, rom1d_man_edges_x_, rom1d_man_.psi, x_ref);
+        bool any = false;
+        for (double v : q_ref) if (v > 0.0) { any = true; break; }
+        if (any) {
+            ensureXspCache();
+            auto conveyance = [this](int j) -> std::function<double(double)> {
+                const XSectParams& xs = xsp_cache_[static_cast<std::size_t>(j)];
+                return [&xs](double y) { const double A = xsect::getAofY(xs, y), R = xsect::getRofY(xs, y); return (A > 0.0 && R > 0.0) ? A * std::pow(R, 2.0 / 3.0) : 0.0; };
+            };
+            std::vector<uncertainty::OutletRating> flowing(rom1d_man_edges_x_.size());
+            for (std::size_t k = 0; k < rom1d_man_edges_x_.size(); ++k) {
+                const auto& e = rom1d_man_edges_x_[k];
+                if (!e.conduit || e.link < 0 || e.up < 0 || e.up >= na || !(e.q > 0.0)) continue;
+                if (!(q_ref[static_cast<std::size_t>(e.up)] > 0.0)) continue;
+                const auto uj = static_cast<std::size_t>(e.link);
+                if (uj >= xsp_cache_.size()) continue;
+                const double yf = xsp_cache_[uj].y_full;
+                const int upf = rom1d_active_map_[static_cast<std::size_t>(e.up)];
+                const auto uup = static_cast<std::size_t>(upf);
+                const double off = (ctx_.links.node1[uj] == upf) ? ctx_.links.offset1[uj] : ctx_.links.offset2[uj];
+                double y0 = ctx_.nodes.head[uup] - (ctx_.nodes.invert_elev[uup] + off);
+                if (!(y0 > 1.0e-3) && ctx_.links.depth[uj] > 1.0e-3) y0 = ctx_.links.depth[uj];
+                y0 = std::clamp(y0, 1.0e-3, yf > 0.0 ? yf : 1.0e-3);
+                if (!(yf > 0.0) || !(y0 < 0.999 * yf)) continue;
+                flowing[k] = uncertainty::outletFlowingRating(conveyance(e.link), yf, e.q, y0);
+            }
+            std::vector<uncertainty::DryOutlet> dry;
+            const auto& lk = ctx_.links;
+            for (int j = 0; j < ctx_.n_links(); ++j) {
+                const auto uj = static_cast<std::size_t>(j);
+                if (lk.type[uj] != LinkType::CONDUIT || !(std::fabs(lk.flow[uj]) < 1.0e-6)) continue;
+                const int crow = ctx_.link_subtypes.conduit_row(j);
+                if (crow < 0) continue;
+                const double S0 = ctx_.link_subtypes.conduits.slope[static_cast<std::size_t>(crow)];
+                if (!(std::fabs(S0) > 1.0e-6)) continue;
+                const int upf = (S0 >= 0.0) ? lk.node1[uj] : lk.node2[uj];
+                const int dnf = (S0 >= 0.0) ? lk.node2[uj] : lk.node1[uj];
+                const int a = act(upf);
+                if (a < 0 || !(q_ref[static_cast<std::size_t>(a)] > 0.0)) continue;
+                uncertainty::DryOutlet d;
+                d.link = j;
+                d.up = a;
+                d.dn = act(dnf);
+                if (d.dn < 0 && slots > 0 && dnf >= 0 && dnf < static_cast<int>(o_of_node.size())) {
+                    const int o = o_of_node[static_cast<std::size_t>(dnf)];
+                    if (o >= 0 && slot_of_o[static_cast<std::size_t>(o)] >= 0) d.dn = na + slot_of_o[static_cast<std::size_t>(o)];
+                }
+                if (uj >= xsp_cache_.size()) continue;
+                const auto ucr = static_cast<std::size_t>(crow);
+                const double nn = ctx_.link_subtypes.conduits.roughness[ucr];
+                const int nbar = std::max(ctx_.link_subtypes.conduits.barrels[ucr], 1);
+                if (!(nn > 0.0)) continue;
+                d.rating = uncertainty::outletNormalRating(conveyance(j), xsp_cache_[uj].y_full,
+                                                           constants::PHI / nn * std::sqrt(std::fabs(S0)) * nbar);
+                if (d.rating.valid) dry.push_back(std::move(d));
+            }
+            static const char* chord_log_path = std::getenv("OPENSWMM_L9_CHORD_LOG");
+            static std::FILE* cf = (chord_log_path && *chord_log_path) ? std::fopen(chord_log_path, "w") : nullptr;
+            std::vector<uncertainty::ChordFire> fires;
+            uncertainty::applyOutletChord(rom1d_man_edges_x_, na, q_ref, flowing, dry, cf ? &fires : nullptr);
+            if (cf) {
+                for (const auto& f : fires)
+                    std::fprintf(cf, "%.1f,%s,%s,%.6g,%.6g,%.6g\n", ctx_.current_time,
+                                 ctx_.node_names.name_of(rom1d_active_map_[static_cast<std::size_t>(f.node)]).c_str(),
+                                 f.dry ? "dry" : "wet", f.q_ref, f.k_edge, f.chord);
+                std::fflush(cf);
+            }
+        }
+    }
     rom1d_store_slots_ = slots;
     rom1d_store_Sx_.assign(rom1d_h18_S_.begin(), rom1d_h18_S_.end());
     rom1d_store_Sx_.insert(rom1d_store_Sx_.end(), slotS.begin(), slotS.end());
@@ -15183,7 +15259,6 @@ void SWMMEngine::stepRom1dManningPlane(double dt) noexcept {
     }
 
     // The Manning plane.
-    rom1d_man_x_ = rom1d_->manningCoefficients();
     if (!rom1d_l9_plane_ || !uncertainty::manningPlaneNeeded(rom1d_man_x_)) return;
     const int nx = na + slots;
     // R2: conveyance-depth lag. tau per edge (0 = not eligible): a flowing free-surface conduit
@@ -15330,27 +15405,14 @@ void SWMMEngine::stepRom1dAdditiveChannel(double dt) noexcept {
     const int P = static_cast<int>(q.size());
     // L-9: with the stores the planes live on na + slots unknowns (the lists, S and
     // the pinned set of stepRom1dManningPlane); the ROM gets the first na entries.
-    const bool xl = rom1d_l9_ready_ && rom1d_store_slots_ > 0 &&
-                    rom1d_store_Sx_.size() == un + static_cast<std::size_t>(rom1d_store_slots_);
-    const int nx = xl ? na + rom1d_store_slots_ : na;
-    const auto unx = static_cast<std::size_t>(nx);
-    const std::vector<uncertainty::FlowEdge>& lpos = xl ? rom1d_rain_pos_x_ : rom1d_rain_pos_;
-    const std::vector<uncertainty::FlowEdge>& lneg = xl ? rom1d_rain_neg_x_ : rom1d_rain_neg_;
-    const double* Sx = xl ? rom1d_store_Sx_.data() : rom1d_h18_S_.data();
-    const std::vector<char>* pinx = xl ? &rom1d_pinned_x_ : &rom1d_fs_pinned_;
+    // 4c: the rain planes are the store-free system (exactly L9_STORE=0): the na active nodes, the
+    // unmapped lists, their own storage, and the pinned set before the store ties unpin manholes.
+    const std::vector<uncertainty::FlowEdge>& lpos = rom1d_rain_pos_;
+    const std::vector<uncertainty::FlowEdge>& lneg = rom1d_rain_neg_;
+    const double* Sx = rom1d_h18_S_.data();
+    const std::vector<char>* pinx = (rom1d_rain_pinned_.size() == un) ? &rom1d_rain_pinned_ : &rom1d_fs_pinned_;
     auto runSplit = [&](const std::vector<std::vector<double>>& qq, const std::vector<std::vector<double>>& kk) -> int {
-        if (!xl) return rom1d_add_split_.step(na, lpos, lneg, Sx, dt, pinx, qq, kk, M);
-        std::vector<std::vector<double>> qe = qq;
-        for (auto& v : qe) v.resize(unx, 0.0);
-        const int npl = rom1d_add_split_.step(nx, lpos, lneg, Sx, dt, pinx, qe, kk, M);
-        if (npl > 0) {   // keep the active nodes only (the split's own state is rebuilt every step)
-            std::vector<double> st(static_cast<std::size_t>(npl) * un);
-            for (std::size_t p = 0; p < static_cast<std::size_t>(npl); ++p)
-                std::copy_n(rom1d_add_split_.state.begin() + static_cast<std::ptrdiff_t>(p * unx), un,
-                            st.begin() + static_cast<std::ptrdiff_t>(p * un));
-            rom1d_add_split_.state = std::move(st);
-        }
-        return npl;
+        return rom1d_add_split_.step(na, lpos, lneg, Sx, dt, pinx, qq, kk, M);
     };
     // The planes handed to the ROM: the rain planes, then the Manning plane (kappa = x_i).
     auto handPlanes = [&](int npl) {

@@ -162,6 +162,7 @@ add_gtest_unit(test_engine_rom_flow_split test_rom_flow_split.cpp)
 add_gtest_unit(test_engine_rom_additive_channel test_rom_additive_channel.cpp)
 add_gtest_unit(test_engine_rom_manning_plane test_rom_manning_plane.cpp)
 add_gtest_unit(test_engine_rom_outfall_store test_rom_outfall_store.cpp)
+add_gtest_unit(test_engine_rom_outlet_chord test_rom_outlet_chord.cpp)
 add_gtest_unit(test_engine_ph_operator test_ph_operator.cpp)
 # PR H5 — surcharged-regime sensitivity attenuation (alpha ramp).
 add_gtest_unit(test_engine_rom_surcharge_attenuation test_rom_surcharge_attenuation.cpp)
@@ -752,6 +753,7 @@ if(OPENSWMM_BUILD_2D)
     # L-9 (L8L9_JOINT_SPEC.md section 9, T23/T25/T26/T27): the Manning plane and the
     # outfall store through the engine.
     add_gtest_unit(test_engine_rom_l9 test_engine_rom_l9.cpp)
+    target_compile_definitions(test_engine_rom_l9 PRIVATE OPENSWMM_L9_EX8_INP="${CMAKE_SOURCE_DIR}/tests/regression/data/Example8.inp")
 
     # Unit tests for the 2D SpectralROM itself (linear ensemble ROM math).
     # Present on disk since an early mechanical-port pass but never wired
