@@ -30,7 +30,7 @@ label, applied uniformly from `tests/regression/mc_quantiles.hpp`.
 | PR-10 free-surface chain | 0.102 → 0.097 (old fixture) → 1.961 (P8 fixture) → 1.177 (H5b) → **1.210** (H14) | 0.20 → 0.94 → 0.867 → **0.993** | **green since P8** | **calibrated** since H5b (`alpha_free = 0.6` closes most of H13); H14 gates its steep reaches too |
 | H5 surcharged, EXPLICIT | 0.033 → 0.033 → 0.694 (H5b) → 0.781 (H14) → **0.322** (L-9 joint law, 2026-12-10) | 0.38 → 0.69 → 0.73 → **0.710** | not asserted since L-9 (owner decision D10) | ranking only, documented limitation: zero-storage surcharge under EXPLICIT; report warning; use SEMI_IMPLICIT |
 | H5 surcharged, SEMI_IMPLICIT | 1.031 → 0.982 → 5.446 (H5b) → 1.208 (H14) → **0.988** (L-9 joint law, 2026-12-10) | 0.51 → 0.842 → 0.832 → **0.866** | **green** (ceiling 3.0 never moved) | **calibrated** (0.866 ≥ 0.80, 0.988 ≤ 1.5); the surcharged band of the 2026-12-10 law, see its section |
-| H11 front passage, phase coordinate | 1.354 → 1.295 → 1.290 (H5b) → 1.181 (commit 4, before the joint law) → **1.061** (L-9 joint law, 2026-12-10) | 0.83 → 0.829 → 0.959 (commit 4) → **0.919** | passes [0.5, 2] | **calibrated** (0.919 ≥ 0.80, 1.061 ≤ 1.5; floor asserted); the phase channel itself is gone, the front timing now comes from the plane's conduit lag |
+| H11 front passage, phase coordinate | 1.354 → 1.295 → 1.290 (H5b) → 1.181 (after H17/H18, before the joint law) → **1.061** (L-9 joint law, 2026-12-10) | 0.83 → 0.829 → 0.959 (after H17/H18) → **0.919** | passes [0.5, 2] | **calibrated** (0.919 ≥ 0.80, 1.061 ≤ 1.5; floor asserted); the phase channel itself is gone, the front timing now comes from the plane's conduit lag |
 | H11 amplitude-only baseline (ungated) | 0.009 → **0.009** | **0.05** | ungated | superseded by H11 |
 | SR-5 soft rain, FULL | 0.822 → 0.710 → **0.976** (SR-6) | 0.76 → **0.88** | passes | **calibrated** since SR-6 (floor asserted) |
 | CL-1e soft rain, CORR_LEN | 0.659 → 0.570 → **0.804** (SR-6) | 0.68 → **0.83** | passes | **calibrated** since SR-6 (floor asserted) |
@@ -4166,8 +4166,9 @@ the per-member phase coordinate. Four parts accompany it:
 4. **Unit fix (930aa2eb, separate).** The ROM storage floor read MIN_SURFAREA, which is in project units, as
    ft². On metric models the floor was 10.76× too small.
 
-**Phase dropped.** The planned phase term for the trunk (item L-8) is closed. The plane already lags about 2×
-the Monte Carlo timing, so adding a phase term double counts. The lag lives in the plane.
+**Phase dropped.** The planned phase term for the trunk (item L-8) is closed. The plane's storage and the conduit
+lag already delay a member's response; a separate phase term on top counts that delay twice. Timing lives in the
+plane.
 
 **Fixture gates after the last commit** (coverage / median width ratio; identical for 4c and the clean-up):
 
@@ -4220,8 +4221,9 @@ network with zero storage is **ranking only** (coverage 0.710, width 0.322). Thi
 The engine writes a report WARNING when the 1D sidecar runs with EXPLICIT. Validated surcharged bands need
 `NODE_CONTINUITY SEMI_IMPLICIT`.
 
-**Tests.** `test_engine_rom_l9.cpp` covers the plane, the store and the lag. The outlet chord and the D9 rule
-are guarded by `RomL9Engine.RainPlanesCarryNoStoreSlot` and `TiedManholeCarriesNoRainDeviation`. Each commit
+**Tests.** `test_engine_rom_l9.cpp` covers the plane, the store and the lag. `test_rom_manning_plane.cpp`,
+`test_rom_outfall_store.cpp` and `test_rom_outlet_chord.cpp` cover the three headers. The D9 rule is guarded by
+`RomL9Engine.RainPlanesCarryNoStoreSlot` and `TiedManholeCarriesNoRainDeviation`. Each commit
 body records the mutations it killed. Non-slow ctest: 409 of 413 pass. The four reds are not sidecar tests:
 two also fail on the parent line, and two pass on rerun.
 

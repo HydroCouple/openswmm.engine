@@ -1267,33 +1267,26 @@ q95_conc = c₀ exp(−k·(1−p)·t)
 No ODE solve needed. The `p` parameter is taken from `soil_pert` (as a proxy for rate
 constant uncertainty).
 
-### 7.7 1D Spectral ROM (SpectralROM1D + GraphEigenBasis) — COMPLETE
+### 7.7 1D sidecar (Manning plane + rain planes + SpectralROM1D container) — COMPLETE
 
-**Files**: `src/engine/uncertainty/GraphEigenBasis.hpp/cpp`,
-`src/engine/uncertainty/NetworkLaplacian1D.hpp`,
-`src/engine/uncertainty/SpectralROM1D.hpp/cpp`  
-**Engine hooks**: `SWMMEngine::buildROM1D()`, `assembleRom1dConductance()`,
-`refreshRom1dModeRates()`, `stepRom1dAdditiveChannel()` in
-`src/engine/core/SWMMEngine.cpp`  
-**Tests**: `tests/unit/engine/test_engine_spectral_rom1d.cpp` (39/39) +
-`tests/unit/engine/test_engine_1d_rom_integration.cpp` (5/5)
+**Files**: `src/engine/uncertainty/RomManningPlane.hpp`, `RomOutfallStore.hpp`, `RomOutletChord.hpp`,
+`RomAdditiveChannel.hpp`, `SpectralROM1D.hpp/cpp`, `NetworkLaplacian1D.hpp`  
+**Engine hooks**: `SWMMEngine::buildROM1D()`, `computeRom1dFlowSource()`, `stepRom1dManningPlane()`,
+`stepRom1dAdditiveChannel()` in `src/engine/core/SWMMEngine.cpp`  
+**Tests**: `tests/unit/engine/test_rom_manning_plane.cpp`, `test_rom_outfall_store.cpp`,
+`test_rom_outlet_chord.cpp`, `test_engine_rom_l9.cpp`, `test_spectral_rom1d.cpp`,
+`test_engine_1d_rom_lifecycle.cpp`, `test_engine_1d_rom_integration.cpp`
 
-A 1D network spectral ROM mirroring the 2D design:
+Since 2026-12-10 the 1D sidecar has no eigenbasis (§4.5a):
 
-- `GraphEigenBasis` — Lanczos+QL eigensolver for arbitrary CSR-format graphs. Requires
-  n_active_nodes ≥ 4. The first retained mode (after null mode filtering) is the Fiedler mode.
-- `NetworkLaplacian1D` — builds the graph Laplacian from conduit-to-node connectivity.
-  Outfall nodes are excluded from the active set.
-- `SpectralROM1D` — seed/advance/computeQuantiles on the 1D network. Exposes
-  `full_to_active[]` for mapping SWMM node indices to active ROM indices, and
-  `reconstructHead(member, active_node)` for per-member head at a node (used in 2D coupling).
-- `SWMMEngine::buildROM1D()` — called in `initialize()` when any active 1D uncertainty source
-  is configured, or when the 2D ROM is enabled. Builds the Laplacian from `ctx_.links` conduit
-  pairs, runs the eigensolver, seeds from current node heads, and registers with
-  `surface_router_.setROM1D()`.
-- Per-mode rates (H18, since 2026-10): the basis comes from the pipes' conductance and the
-  nodes' storage, and each mode's rate in 1/s is refreshed every step. The former network-wide
-  constant K1d (`computeK1d()`) is gone.
+- `stepRom1dManningPlane()` advances the roughness field on the full network every routing step.
+- `stepRom1dAdditiveChannel()` advances the rain, soft-rain and inflow fields.
+- `SpectralROM1D` holds the ensemble: member coefficients, the fields handed to it each step, and the
+  quantiles. It exposes `full_to_active[]` for mapping SWMM node indices to active indices, and
+  `reconstructHead(member, active_node)` for a member's head at a node (used by the 2D coupling).
+- `NetworkLaplacian1D` supplies the active-node map (outfalls are excluded from the active set).
+- `SWMMEngine::buildROM1D()` is called in `initialize()` when any 1D uncertainty source is configured, or
+  when the 2D ROM is enabled, and registers the container with `surface_router_.setROM1D()`.
 
 **Accessing 1D quantiles from C++:**
 
@@ -1492,8 +1485,8 @@ xarray as a supplementary group.
     front passage 0.919 / 1.061; surcharged zero-storage chain 0.866 / 0.988; EPA Example 8 0.882 / 0.997; Bellinge
     (10 members, 05:00–10:00): all 1D manholes 0.937 / 1.041, trunk transect 0.888 / 1.127, lateral cluster
     0.880 / 1.094 with 10 of 10 within 1.5×. Storage nodes (Bellinge 0.757 / 0.798) and 2D street cells (0.531 / 0.181)
-    are rankings, not calibrated bands. The storages G71F04R and G71F05R are one-sided and carry large plane values
-    (up to 147 ft per unit coefficient). At manholes tied to a 2D pond, the rain-only band is near zero at G80O010,
+    are rankings, not calibrated bands. At two Bellinge storages (G71F04R, G71F05R) the roughness field reaches 147 ft per unit
+    roughness deviation, so their bands are too wide; this is an open item. At manholes tied to a 2D pond, the rain-only band is near zero at G80O010,
     G70F62X and G70F11P (Monte Carlo 0.41–0.65 m), because the pond is not in the rain planes. See
     `docs/uncertainty/VALIDATION.md`, "L-8/L-9 joint law".
 
