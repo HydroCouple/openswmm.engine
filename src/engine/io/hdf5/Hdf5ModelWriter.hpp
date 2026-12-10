@@ -60,14 +60,18 @@ inline constexpr const char* kSchemaVersion = "1.0";
 
 /**
  * @brief Write a complete native model and analysis columns to HDF5.
- * @param path Destination filename, created or truncated.
+ * @param path Destination filename, created or replaced.
  * @param ctx Model in engine internal units; not modified.
  * @param warnings Optional diagnostics sink, preserved and appended to.
  * @return Zero after writing and flushing; nonzero on I/O failure.
  * The native_input dataset is the authoritative editable configuration. Existing
  * column datasets retain their authored-unit analysis layout. Component configuration
- * contents are embedded separately. Older column-only files lack enough data to reopen.
- * Conversion/allocation exceptions propagate. Failure may leave a partial destination.
+ * contents are embedded separately, and so are the bytes of every file the model reads
+ * (/external_inputs); a file that does not exist yet is named relative to the destination,
+ * with a warning. Older column-only files lack enough data to reopen.
+ * The file is written beside the destination and moved into place only when complete, so
+ * a failure (including an input file that cannot be read) leaves the destination unchanged.
+ * Conversion/allocation exceptions propagate.
  */
 int write_model(const std::string& path, const SimulationContext& ctx,
                 std::vector<std::string>* warnings = nullptr);

@@ -450,9 +450,14 @@ TEST(GpkgExternalContentReader, HotstartWithSubcatchmentsStorageAndTrailerRoundT
     auto db = freshDb(stem);
     plantMinimalModel(db.get(), sim);
     {
-        SimulationContext other = hotstartModel(2); // the file does not fit it
+        // The file does not fit this model: it gets no table copy (the model keeps its
+        // bytes), and the rolled-back attempt leaves no rows behind.
+        SimulationContext other = hotstartModel(2);
         other.files.hotstart_use_path = src.string();
-        EXPECT_THROW(write_external_content(db.get(), other, sim), GpkgError);
+        ASSERT_NO_THROW(write_external_content(db.get(), other, sim));
+        auto rows = prepare(db.get(), "SELECT COUNT(*) FROM hotstart_slots WHERE slot_name='use'");
+        ASSERT_EQ(sqlite3_step(rows.get()), SQLITE_ROW);
+        EXPECT_EQ(sqlite3_column_int(rows.get(), 0), 0);
     }
     {
         SimulationContext wctx = hotstartModel(1);

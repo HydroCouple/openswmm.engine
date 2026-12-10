@@ -670,23 +670,6 @@ CREATE TABLE IF NOT EXISTS lid_node_outlets (
     top INTEGER NOT NULL, PRIMARY KEY(simulation_id, link_id)
 );
 
--- LID usage assignments (one row per subcatchment-LID pair)
-CREATE TABLE IF NOT EXISTS lid_usage (
-    fid             INTEGER PRIMARY KEY AUTOINCREMENT,
-    simulation_id   TEXT NOT NULL,
-    subcatch_id     TEXT NOT NULL,
-    lid_id          TEXT NOT NULL,
-    number          INTEGER,
-    area            REAL,
-    width           REAL,
-    init_sat        REAL,
-    from_imperv     REAL,
-    to_perv         INTEGER DEFAULT 0,
-    rpt_file        TEXT,
-    drain_to        TEXT,
-    from_perv       REAL DEFAULT 0.0,
-    UNIQUE(simulation_id, subcatch_id, lid_id)
-);
 
 -- RDII assignments (one row per node-UH pair)
 CREATE TABLE IF NOT EXISTS rdii_assignments (
@@ -1437,6 +1420,27 @@ CREATE INDEX IF NOT EXISTS idx_mesh2d_tc_node
     ON mesh_2d_triangle_coupling(simulation_id, node_id);
 )SQL";
 
+// LID usage assignments, one row per [LID_USAGE] line in fid order: a subcatchment may use
+// the same LID control on several lines. Created apart from PART_A4_DDL so create_schema can
+// rebuild an older table that was keyed by (simulation, subcatchment, LID).
+static const char* LID_USAGE_DDL = R"SQL(
+CREATE TABLE IF NOT EXISTS lid_usage (
+    fid             INTEGER PRIMARY KEY AUTOINCREMENT,
+    simulation_id   TEXT NOT NULL,
+    subcatch_id     TEXT NOT NULL,
+    lid_id          TEXT NOT NULL,
+    number          INTEGER,
+    area            REAL,
+    width           REAL,
+    init_sat        REAL,
+    from_imperv     REAL,
+    to_perv         INTEGER DEFAULT 0,
+    rpt_file        TEXT,
+    drain_to        TEXT,
+    from_perv       REAL DEFAULT 0.0
+);
+)SQL";
+
 // ============================================================================
 // Implementation
 // ============================================================================
@@ -1451,6 +1455,31 @@ void create_schema(sqlite3* db) {
     exec(db, PART_A2_DDL);
     exec(db, PART_A3_DDL);
     exec(db, PART_A4_DDL);
+    // An older lid_usage refused a second line of the same LID control on one subcatchment:
+    // rebuild it without that key, keeping its rows, in one transaction.
+    {
+        std::string sql;
+        auto old = prepare(db, "SELECT sql FROM sqlite_master WHERE type='table' "
+                               "AND name='lid_usage'");
+        if (sqlite3_step(old.get()) == SQLITE_ROW)
+            sql = column_text(old.get(), 0);
+        old.reset();
+        if (sql.find("UNIQUE(simulation_id, subcatch_id, lid_id)") != std::string::npos) {
+            exec(db, "SAVEPOINT lid_usage_v1");
+            try {
+                exec(db, "ALTER TABLE lid_usage RENAME TO lid_usage_v1");
+                exec(db, LID_USAGE_DDL);
+                exec(db, "INSERT INTO lid_usage SELECT * FROM lid_usage_v1 ORDER BY fid");
+                exec(db, "DROP TABLE lid_usage_v1");
+            } catch (...) {
+                exec(db, "ROLLBACK TO lid_usage_v1");
+                exec(db, "RELEASE lid_usage_v1");
+                throw;
+            }
+            exec(db, "RELEASE lid_usage_v1");
+        }
+    }
+    exec(db, LID_USAGE_DDL);
     exec(db, PART_A5_DDL);
     // Saving into an older database retains all simulations and gives their
     // old LID assignments the unchanged bottom behavior.

@@ -1700,6 +1700,14 @@ if(OPENSWMM_WITH_HDF5)
     set_tests_properties(test_engine_hdf5_model PROPERTIES LABELS "unit")
 endif()
 
+# Whole-model round trip through the GeoPackage and HDF5 model containers, through the
+# public C API only (test_model_container_roundtrip.cpp describes the corpus).
+if(OPENSWMM_WITH_GEOPACKAGE AND OPENSWMM_WITH_HDF5)
+    add_gtest_unit(test_engine_model_container_roundtrip test_model_container_roundtrip.cpp)
+    # SQLite (through openswmm_geopackage) edits a saved .gpkg into the form an older writer left.
+    target_link_libraries(test_engine_model_container_roundtrip PRIVATE openswmm_geopackage)
+endif()
+
 # GeoPackage tests (only if the library is built)
 if(OPENSWMM_WITH_GEOPACKAGE)
     add_executable(test_engine_geopackage test_geopackage.cpp)

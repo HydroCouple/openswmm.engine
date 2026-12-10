@@ -648,6 +648,13 @@ void writeRaingageSlots(sqlite3* db, const SimulationContext& ctx, const std::st
             throw GpkgError("raingage parse failed: " + r.error);
         if (static_cast<int>(i) >= ctx.gage_names.size())
             continue;
+        // A gage reads only its own station's rows; gages sharing one file differ by station.
+        // An empty station reads every row, as the run does.
+        if (i < ctx.gages.station_id.size() && !ctx.gages.station_id[i].empty()) {
+            const std::string& station = ctx.gages.station_id[i];
+            std::erase_if(
+                rows, [&](const formats::RaingageRow& row) { return row.station_id != station; });
+        }
         const std::string gage_id = ctx.gage_names.name_of(static_cast<int>(i));
         insert_raingage_data(db, sim, gage_id, rows);
     }
@@ -847,27 +854,49 @@ void writeHotstartSaveSlots(sqlite3* db, const SimulationContext& ctx, const std
 
 void write_external_content(sqlite3* db, const openswmm::SimulationContext& ctx,
                             const std::string& sim) {
+    // The model keeps every input file's bytes (external_input_files), so these
+    // tables are a queryable copy: a file the table parser cannot read keeps its
+    // bytes only, and its partial rows are rolled back.
+    const auto copy = [db](auto&& write) {
+        exec(db, "SAVEPOINT part_d_copy");
+        try {
+            write();
+        } catch (const std::exception&) {
+            exec(db, "ROLLBACK TO part_d_copy");
+        }
+        exec(db, "RELEASE part_d_copy");
+    };
     // Order is deliberate: timeseries / raingage / climate first (they
     // depend only on the model objects in Part A); then routing interface
     // and hotstart, which depend on the pollutant catalogue Part A wrote
     // a moment earlier.
-    writeTimeseriesSlots(db, ctx, sim);
-    writeRaingageSlots(db, ctx, sim);
-    writeClimateSlot(db, ctx, sim);
+    copy([&] { writeTimeseriesSlots(db, ctx, sim); });
+    copy([&] { writeRaingageSlots(db, ctx, sim); });
+    copy([&] { writeClimateSlot(db, ctx, sim); });
 
-    writeRoutingInterfaceSlot(db, ctx, sim, ctx.files.rainfall_path, "RAINFALL",
-                              ctx.files.rainfall_mode, "GAGE");
-    writeRoutingInterfaceSlot(db, ctx, sim, ctx.files.runoff_path, "RUNOFF", ctx.files.runoff_mode,
-                              "SUBCATCH");
-    writeRoutingInterfaceSlot(db, ctx, sim, ctx.files.rdii_path, "RDII", ctx.files.rdii_mode,
-                              "NODE");
-    writeRoutingInterfaceSlot(db, ctx, sim, ctx.files.inflows_path, "INFLOWS", FileMode::USE,
-                              "NODE");
-    writeRoutingInterfaceSlot(db, ctx, sim, ctx.files.outflows_path, "OUTFLOWS", FileMode::SAVE,
-                              "NODE");
+    copy([&] {
+        writeRoutingInterfaceSlot(db, ctx, sim, ctx.files.rainfall_path, "RAINFALL",
+                                  ctx.files.rainfall_mode, "GAGE");
+    });
+    copy([&] {
+        writeRoutingInterfaceSlot(db, ctx, sim, ctx.files.runoff_path, "RUNOFF",
+                                  ctx.files.runoff_mode, "SUBCATCH");
+    });
+    copy([&] {
+        writeRoutingInterfaceSlot(db, ctx, sim, ctx.files.rdii_path, "RDII", ctx.files.rdii_mode,
+                                  "NODE");
+    });
+    copy([&] {
+        writeRoutingInterfaceSlot(db, ctx, sim, ctx.files.inflows_path, "INFLOWS", FileMode::USE,
+                                  "NODE");
+    });
+    copy([&] {
+        writeRoutingInterfaceSlot(db, ctx, sim, ctx.files.outflows_path, "OUTFLOWS", FileMode::SAVE,
+                                  "NODE");
+    });
 
-    writeHotstartUseSlot(db, ctx, sim);
-    writeHotstartSaveSlots(db, ctx, sim);
+    copy([&] { writeHotstartUseSlot(db, ctx, sim); });
+    copy([&] { writeHotstartSaveSlots(db, ctx, sim); });
 }
 
 } // namespace openswmm::gpkg

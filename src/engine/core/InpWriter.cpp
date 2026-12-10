@@ -668,6 +668,25 @@ static std::string emit_path_token(const FilePathPair& slot, const std::string& 
     return r.path;
 }
 
+/**
+ * @brief Choose the token for a path kept as a plain string, relative to the model's own folder.
+ *
+ * Rebased like a FilePathPair slot ([INITIAL_QUALITY] and [GW_INITIAL_QUALITY] FILE keep only
+ * the authored token).
+ *
+ * @param[in] ctx Model whose inp_file_path anchors a relative token; empty keeps the token.
+ * @param[in] token Authored path.
+ * @param[in] dst_dir Destination directory anchor; empty keeps the token.
+ * @return Owned path token; caller quotes it.
+ */
+static std::string emit_plain_path(const SimulationContext& ctx, const std::string& token,
+                                   const std::string& dst_dir) {
+    FilePathPair slot(token);
+    if (!ctx.inp_file_path.empty())
+        slot.absolute = io::resolveRelative(token, io::parentDir(ctx.inp_file_path));
+    return emit_path_token(slot, dst_dir, ctx.options.write_absolute_paths, nullptr);
+}
+
 // ============================================================================
 // [2D_*] sections — 2D surface-routing model definition.
 //
@@ -717,7 +736,8 @@ static const char* bc2d_type_token(const twoD::PendingBoundaryRow& r) {
 }
 
 static void emit2DMeshSections(FILE* f, const SimulationContext& ctx);
-static void emit2DModelSections(FILE* f, const SimulationContext& ctx);
+static void emit2DModelSections(FILE* f, const SimulationContext& ctx,
+                                const std::string& dst_dir = {});
 
 #ifdef OPENSWMM_HAS_2D
 // ---- [2D_INFILTRATION_OPTIONS] / _DEFAULTS / [2D_INFILTRATION] (plan §5.5) --
@@ -877,7 +897,8 @@ static void emitSurfaceQualitySections(FILE* f, const SimulationContext& ctx) {
  * @param[in] ctx Borrowed coherent authored model and nonowning twod_io attachments; caller keeps
  *     all referenced arrays/objects alive and aligned.
  */
-static void emitGwTransportSections(FILE* f, const SimulationContext& ctx) {
+static void emitGwTransportSections(FILE* f, const SimulationContext& ctx,
+                                    const std::string& dst_dir = {}) {
     const twoD::GwTransportData* gw = ctx.twod_io.gw;
     if (!gw || gw->empty())
         return;
@@ -993,7 +1014,9 @@ static void emitGwTransportSections(FILE* f, const SimulationContext& ctx) {
         if (any_inline || !gw->initial_quality_file.empty()) {
             sec(f, "GW_INITIAL_QUALITY");
             if (!gw->initial_quality_file.empty())
-                std::fprintf(f, "%-16s %s\n", "FILE", quote_path(gw->initial_quality_file).c_str());
+                std::fprintf(
+                    f, "%-16s %s\n", "FILE",
+                    quote_path(emit_plain_path(ctx, gw->initial_quality_file, dst_dir)).c_str());
             std::fprintf(f, ";;%-14s %-14s %-16s %s\n", "Scope", "Zone", "Species", "Value");
             for (const auto& r : gw->initial_quality) {
                 if (r.layer == -2)
@@ -1390,7 +1413,7 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
                                  "alongside the .inp save.\n");
                 emit2DMeshSections(sf, ctx);
                 if (sidecar.commit()) {
-                    emit2DModelSections(f, ctx);
+                    emit2DModelSections(f, ctx, dst_dir);
                     return true;
                 }
             }
@@ -1398,13 +1421,13 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
                 warnings->push_back(sidecar.error());
             return false;
         }
-        emit2DModelSections(f, ctx);
+        emit2DModelSections(f, ctx, dst_dir);
         return true;
     }
 
     if (has_mesh)
         emit2DMeshSections(f, ctx);
-    emit2DModelSections(f, ctx);
+    emit2DModelSections(f, ctx, dst_dir);
     return true;
 }
 
@@ -1755,13 +1778,13 @@ static void emit2DMeshSections(FILE* f, const SimulationContext& ctx) {
  * @param[in,out] f Borrowed non-NULL writable main .inp stream; caller owns flush/error checks.
  * @param[in] ctx Borrowed coherent authored model and nonowning twod_io attachments.
  */
-static void emit2DModelSections(FILE* f, const SimulationContext& ctx) {
+static void emit2DModelSections(FILE* f, const SimulationContext& ctx, const std::string& dst_dir) {
 #ifdef OPENSWMM_HAS_2D
     // ---- U4 (2026-09-07) — [GW_*] subsurface transport --------------------
     // Model physics, not per-cell mesh geometry. [2D_QUADS] must already be in
     // hand before a [GW_*] CELL/EDGE row can be read (D-A15): the mesh
     // sections, or the [2D_MESH_FILE] reference, precede this call.
-    emitGwTransportSections(f, ctx);
+    emitGwTransportSections(f, ctx, dst_dir);
     emitSurfaceQualitySections(f, ctx); // S7
 
     // G1: the [2D_AQUIFER*] rows, echoed in the units they were authored in.
@@ -4214,7 +4237,9 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
         // U2: the CSV sidecar is referenced, not expanded — its rows carry
         // from_file and are skipped below.
         if (!ctx.initial_quality.file.empty())
-            std::fprintf(f, "%-8s %s\n", "FILE", quote_path(ctx.initial_quality.file).c_str());
+            std::fprintf(
+                f, "%-8s %s\n", "FILE",
+                quote_path(emit_plain_path(ctx, ctx.initial_quality.file, dst_dir)).c_str());
         std::fprintf(f, ";;%-8s %-16s %-16s %-10s\n", "Scope", "Element", "Constituent", "Value");
         std::fprintf(f, ";;%-8s %-16s %-16s %-10s\n", "--------", "----------------",
                      "----------------", "----------");

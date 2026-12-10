@@ -1274,6 +1274,8 @@ static void read_subcatchments(sqlite3* db, SimulationContext& ctx, const std::s
             std::string gage = column_text(stmt.get(), 4);
             int gi = ctx.gage_names.find(gage);
             ctx.subcatches.gage[idx] = gi;
+            // Kept for an undefined gage, as the .inp reader keeps it.
+            ctx.subcatches.gage_name[static_cast<std::size_t>(idx)] = gage;
         }
 
         ctx.subcatches.area[idx] = column_double(stmt.get(), 5);
@@ -1331,8 +1333,8 @@ static void read_subcatchments(sqlite3* db, SimulationContext& ctx, const std::s
  */
 static void read_rain_gages(sqlite3* db, SimulationContext& ctx, const std::string& sim_id) {
     auto stmt = prepare(
-        db, "SELECT gage_id, geom, rain_type, rain_interval, snow_catch, data_source, source_name "
-            "FROM rain_gages WHERE simulation_id = ? ORDER BY fid");
+        db, "SELECT gage_id, geom, rain_type, rain_interval, snow_catch, data_source, source_name, "
+            "station_id, rain_units FROM rain_gages WHERE simulation_id = ? ORDER BY fid");
     bind_text(stmt.get(), 1, sim_id);
 
     while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
@@ -1374,6 +1376,11 @@ static void read_rain_gages(sqlite3* db, SimulationContext& ctx, const std::stri
             ctx.gages.ts_name[static_cast<size_t>(idx)] = src;
             ctx.gages.ts_index[idx] = ctx.find_timeseries(src);
         }
+        // A rain file's station and units (NULL in files written before they were kept).
+        if (!column_is_null(stmt.get(), 7))
+            ctx.gages.station_id[static_cast<size_t>(idx)] = column_text(stmt.get(), 7);
+        if (!column_is_null(stmt.get(), 8))
+            ctx.gages.rain_units[static_cast<size_t>(idx)] = column_text(stmt.get(), 8) == "MM";
     }
 }
 
@@ -2414,7 +2421,7 @@ static void read_lid_usage(sqlite3* db, SimulationContext& ctx, const std::strin
         return;
     auto stmt = prepare(db, "SELECT subcatch_id, lid_id, number, area, width, init_sat, "
                             "from_imperv, to_perv, rpt_file, drain_to, from_perv "
-                            "FROM lid_usage WHERE simulation_id = ?");
+                            "FROM lid_usage WHERE simulation_id = ? ORDER BY fid");
     bind_text(stmt.get(), 1, sim_id);
 
     while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
@@ -3373,11 +3380,34 @@ int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulatio
             }
         }
 
-        // Slice IO-8 — hydrate external-file slots from Part D tables
-        // and materialise scratch files. Skipped when no scratch_dir
-        // was provided (callers that only need model definition).
-        read_model_supplement(db, ctx, simulation_id);
-        read_external_content(db, ctx, simulation_id, scratch_dir);
+        // A version-2 model stores its input files' bytes: restore them beside the
+        // container and point the model at them. An older model rebuilds its input
+        // files from the Part D tables instead (Slice IO-8), skipped when no
+        // scratch_dir was provided (callers that only need model definition).
+        const int supplement = read_model_supplement(db, ctx, simulation_id);
+        // Before version 2 the writer stored pump startup/shutoff depths in internal feet,
+        // which the engine converts again when it resolves the model: give them back as
+        // authored.
+        if (supplement < 2) {
+            const double len = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(
+                ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units)))];
+            for (auto* depths :
+                 {&ctx.link_subtypes.pumps.startup, &ctx.link_subtypes.pumps.shutoff})
+                for (double& depth : *depths)
+                    if (depth > 0.0)
+                        depth *= len;
+        }
+        if (supplement >= 2) {
+            if (!scratch_dir.empty()) {
+                const char* source = sqlite3_db_filename(db, "main");
+                auto folder =
+                    openswmm::io::utf8_path(source && *source ? source : ctx.inp_file_path);
+                folder += ".resources";
+                external_inputs::restore(ctx, read_external_inputs(db, simulation_id),
+                                         folder / "inputs");
+            }
+        } else
+            read_external_content(db, ctx, simulation_id, scratch_dir);
         return 0;
     } catch (const std::exception& error) {
         ctx.errors.push_back(error.what());

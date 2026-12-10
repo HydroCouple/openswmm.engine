@@ -15,7 +15,10 @@
 #include "GeoPackageSchema.hpp"
 #include "GpkgUtils.hpp"
 
+#include "core/FileIO.hpp"
 #include "core/SimulationContext.hpp"
+
+#include <filesystem>
 
 namespace openswmm::gpkg {
 
@@ -85,6 +88,13 @@ int GeoPackageInputPlugin::read(const std::string& path, SimulationContext& ctx)
 }
 
 int GeoPackageInputPlugin::write(const std::string& path, const SimulationContext& ctx) {
+    // A failed save into a new file leaves no file behind (the schema is created before the
+    // model's write transaction). An existing file keeps everything the rolled-back write did
+    // not reach.
+    std::error_code ec;
+    const auto file = io::utf8_path(path);
+    const bool existed = std::filesystem::exists(file, ec);
+    warnings_.clear();
     try {
         auto db = open_database(path);
         create_schema(db.get());
@@ -105,10 +115,16 @@ int GeoPackageInputPlugin::write(const std::string& path, const SimulationContex
             }
         }
 
-        write_model(db.get(), ctx, simulation_id_, srs_id);
+        write_model(db.get(), ctx, simulation_id_, srs_id, &warnings_);
         return 0;
     } catch (const std::exception& e) {
         error_msg_ = e.what();
+        if (!existed)
+            for (const char* suffix : {"", "-wal", "-shm", "-journal"}) {
+                auto stub = file;
+                stub += suffix;
+                std::filesystem::remove(stub, ec);
+            }
         return -1;
     }
 }
