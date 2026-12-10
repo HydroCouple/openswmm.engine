@@ -585,6 +585,9 @@ off, since both would lose the same water twice.
 volume into the cells it crosses, weighted by the length inside each (exact
 Cyrus–Beck clipping). The 1D side keeps booking the loss; the volume lands in
 `led_link` and rides (9-10) as \f$V_{link}\f$. `NONE` keeps it a system loss.
+A leaking conduit's species follow its water at the concentration the 1D books
+the loss with: the conduit's concentration at the start of the routing step,
+or, when the FV transport mixes it, its concentration after the quality step.
 
 <!-- source: src/engine/2d/subsurface/SubsurfaceSolver.cpp:519-593 (sampleNodeExchange: heads :531-532, conductance :534-540, drain cap :545-548, recharge guards :549-583, booking :586-590), :595-603, :616-623; src/engine/2d/subsurface/SubsurfaceData.hpp:76-94, :96-105, :126-137; src/engine/2d/subsurface/SubsurfaceSections.cpp:257-294 (row grammar), :450-536 (resolveSubsurface: CELL AUTO :465-491, auto-enrolment :494-518, one bed :521-529), :538-620 (resolveLinkSeepage); src/engine/2d/subsurface/SubsurfaceSolver.hpp:203-217; src/engine/2d/SurfaceRouter2D.cpp:921-951, :954-966, :1580-1597 (coupling_volume), :1683-1700 (seepage booking); plans/TWO_ZONE_GROUNDWATER_FV_INTEGRATION_PLAN.md:174-176 -->
 

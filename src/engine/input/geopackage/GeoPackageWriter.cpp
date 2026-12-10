@@ -924,8 +924,12 @@ static void write_subcatchments(sqlite3* db, const SimulationContext& ctx,
         // Outlet
         int out_node = safe_int(ctx.subcatches.outlet_node, i);
         int out_sub = safe_int(ctx.subcatches.outlet_subcatch, i);
+        const auto ui = static_cast<std::size_t>(i);
         if (out_node >= 0 && out_node < ctx.node_names.size())
             bind_text(stmt.get(), 4, ctx.node_names.name_of(out_node));
+        else if (out_sub < 0 && ui < ctx.subcatches.outlet_name.size() &&
+                 ctx.subcatches.outlet_name[ui] == "*")
+            bind_text(stmt.get(), 4, "*"); // runoff to 2D cells, [2D_SUBCATCHMENT_CELL_MAP]
         else
             bind_null(stmt.get(), 4);
         if (out_sub >= 0 && out_sub < ctx.subcatch_names.size())

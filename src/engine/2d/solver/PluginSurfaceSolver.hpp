@@ -125,6 +125,14 @@ public:
         });
     }
     /**
+     * @brief Upload host species-mass edits at the listed cells to the plugin backend.
+     * @param[in] cells Distinct valid zero-based surface cells, host masses current and edited.
+     * @post Synchronously delegates to the plugin on the owner thread. Errors propagate.
+     */
+    void syncCellMasses(const std::vector<int>& cells) override {
+        owner_->invoke([&] { solver_->syncCellMasses(cells); });
+    }
+    /**
      * @brief Publish momentum-derived cell velocity from the plugin backend.
      * @return True when the backend wrote state.face_vx/face_vy.
      * @post Synchronously delegates to the plugin on the owner thread. Errors propagate.

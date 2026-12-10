@@ -4890,14 +4890,36 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
             // a TPA slot, the chamber), not over its mesh footprint: the head lands meters above
             // the rim while the commit books only this step's net inflow as pond volume, and the
             // coupling exchange then spills a head the ledger never filled (the SEMI_IMPLICIT
-            // branch above tells the Bellinge story). Cap it at the rim like the surcharge branch
-            // below; the next iteration ponds it over the footprint. An uncoupled node keeps
-            // legacy's uncapped crossing (dynwave.c setNodeDepth, bit parity). Giving the
-            // crossing step the depth its pond ledger describes (rim + dV / footprint) was tried
-            // and rejected: a deep manhole fills its shaft below the rim with most of that dV,
-            // which a junction's ledger books as nothing, so the head overstated the pond
-            // (Bellinge EXPLICIT TPA -15.1 % against -1.96 % with the cap).
-            if (can_pond && !is_ponded && y_new > full_depth && ctx.coupledPondOpen(ui)) {
+            // branch above tells the Bellinge story). An uncoupled node keeps legacy's uncapped
+            // crossing (dynwave.c setNodeDepth, bit parity).
+            //
+            // A coupled storage node that starts the step at or below its rim books its shaft
+            // there (its curve), so it fills the shaft to the rim over its below-rim area (on a
+            // ponded iteration, the area of the last non-ponded one) and spreads the rest over its
+            // area above the rim. Capped at the rim instead, the next iteration counted it as
+            // ponded and spread the whole step's inflow over the pond from below the rim: the
+            // head landed above the rim with the volume booked at full, and a 0.045 m2 shaft
+            // draining a flooded floodplain (Rubinato S2_5) flipped across its rim every step,
+            // its exchange 23 % apart from minute to minute. (Bellinge 12 h EXPLICIT against the
+            // cap: TPA -2.086 % vs -1.956 %, EXTRAN -1.249 % vs -1.391 %.) Giving it the depth its
+            // ledger describes without the links' areas (rim + (V_old + dV - V_full) / pond) was
+            // tried and rejected: the shaft's start-up inflow put the head meters up and the
+            // iteration swung between empty and high.
+            //
+            // A coupled junction books nothing below its rim, so it is capped there like the
+            // surcharge branch below; the next iteration ponds it over the footprint. Its ledger
+            // depth (rim + dV / footprint) was tried and rejected: a deep manhole fills its shaft
+            // below the rim with most of that dV, so the head overstated the pond (Bellinge
+            // EXPLICIT TPA -15.1 % against -1.96 % with the cap).
+            if (is_storage && can_pond && ctx.coupledPondOpen(ui) && y_old <= full_depth &&
+                (is_ponded || y_old + dV / surf_area > full_depth)) {
+                const double a_below = is_ponded ? xnode_.old_surf_area[ui] : surf_area;
+                const double a_above = is_ponded ? surf_area : t.ponded_area;
+                const double fill = (full_depth - y_old) * a_below;
+                const double piecewise =
+                    dV > fill ? full_depth + (dV - fill) / a_above : y_old + dV / a_below;
+                y_new = step > 0 ? (1.0 - omega) * y_last + omega * piecewise : piecewise;
+            } else if (can_pond && !is_ponded && y_new > full_depth && ctx.coupledPondOpen(ui)) {
                 y_new = full_depth + FUDGE;
             }
         }

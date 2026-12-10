@@ -39,6 +39,7 @@
  *   2D_OPTIONS, 2D_INFILTRATION_OPTIONS, 2D_INFILTRATION_DEFAULTS,
  *   2D_INFILTRATION, 2D_MESH_FILE (external mode) or 2D_VERTICES,
  *   2D_TRIANGLES, 2D_QUADS, 2D_VERTEX_NODE_MAP, 2D_TRIANGLE_NODE_MAP,
+ *   2D_SUBCATCHMENT_CELL_MAP,
  *   2D_BOUNDARY_CONDITIONS, 2D_EDGE_CONVEYANCE (inline mode),
  *   2D_INITIAL_QUALITY, 2D_INITIAL_BED_QUALITY, 2D_BOUNDARY_QUALITY
  *
@@ -1635,6 +1636,23 @@ static void emit2DMeshSections(FILE* f, const SimulationContext& ctx) {
                                  mesh.tri_coupling_cd[t], mesh.tri_coupling_area[t]);
                 }
             }
+        }
+    }
+
+    // ---- [2D_SUBCATCHMENT_CELL_MAP] ---------------------------------------------
+    // Rows as authored: an AUTO row is the subcatchment alone, a cell row keeps its cell index
+    // or tag, and the fraction is written only when it was given.
+    if (!mesh.subcatch_cells.empty()) {
+        sec(f, "2D_SUBCATCHMENT_CELL_MAP");
+        std::fprintf(f, ";;%-14s %-10s %s\n", "SUBCATCH", "CELL", "FRACTION");
+        for (const auto& row : mesh.subcatch_cells) {
+            if (row.cell_token.empty())
+                std::fprintf(f, "%s\n", row.subcatch_name.c_str());
+            else if (row.fraction_set)
+                std::fprintf(f, "%-16s %-10s %.17g\n", row.subcatch_name.c_str(),
+                             row.cell_token.c_str(), row.fraction);
+            else
+                std::fprintf(f, "%-16s %s\n", row.subcatch_name.c_str(), row.cell_token.c_str());
         }
     }
 

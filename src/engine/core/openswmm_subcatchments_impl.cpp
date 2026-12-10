@@ -30,6 +30,7 @@
 #include "openswmm_api_common.hpp"
 #include "NamedObjectOverrides.hpp"
 #include "StringCase.hpp"
+#include "../2d/data/MeshData.hpp"
 #include "../hydrology/Groundwater.hpp"
 #include "../math/MathExpr.hpp"
 #include "../../../include/openswmm/engine/openswmm_subcatchments.h"
@@ -1394,6 +1395,11 @@ SWMM_ENGINE_API int swmm_subcatch_rename(SWMM_Engine engine, int idx, const char
     for (auto& destination : ctx.snowpacks.removal_subcatch)
         if (openswmm::ieq(destination, previous))
             destination = next;
+    // [2D_SUBCATCHMENT_CELL_MAP] rows name their subcatchment too.
+    if (auto* mesh = ctx.twod_io.mesh)
+        for (auto& row : mesh->subcatch_cells)
+            if (openswmm::ieq(row.subcatch_name, previous))
+                row.subcatch_name = next;
     if (previous != next) {
         for (const char* type : {"LATERAL", "DEEP"}) {
             const auto old_key = "GWF:" + previous + ":" + type;

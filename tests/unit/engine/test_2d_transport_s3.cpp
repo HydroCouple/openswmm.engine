@@ -271,7 +271,9 @@ TEST(SurfaceTransportS3, DrainDeliversCellConcentrationToTheNode) {
 //    capacity), surcharges to its 1.0 m rim and spills through the coupling
 //    onto a pan at z = 0.5 already holding c0 water. Fed ONLY at c0 from an
 //    empty start, J1 reads c0 exactly; the spill must then leave every wet
-//    cell at c0. Net 2D coupling mass == c0 × net 2D coupling volume.
+//    cell at c0. Net 2D coupling mass == c0 × net 2D coupling volume. Also over
+//    a 60 s coupling batch: the 1D removes each batch's spill over the next one,
+//    and its species must still travel with the water.
 // ---------------------------------------------------------------------------
 TEST(SurfaceTransportS3, SpillArrivesAtTheNodeConcentration) {
     const double c0 = 4.0;
@@ -279,40 +281,191 @@ TEST(SurfaceTransportS3, SpillArrivesAtTheNodeConcentration) {
                                 ";;Node Constituent TSeries Type Mfactor Sfactor Baseline\n"
                                 "J1 FLOW \"\" FLOW   1.0 1.0 0.3\n"
                                 "J1 Cu   \"\" CONCEN 1.0 1.0 4.0\n\n";
-    CoupledRun r = runDeck("_s3_spill", deck("J1", 0.5, 0.2, c0, inflows, 1.0));
-    ASSERT_TRUE(r.ok);
-    const auto& ctx = r.eng->context();
-    const auto& router = r.eng->surfaceRouter2D();
-    const auto& st = router.state();
-    const auto& tr = st.transport;
+    for (const int sync : {0, 60}) {
+        SCOPED_TRACE("COUPLING_SYNC " + std::to_string(sync));
+        std::string body = deck("J1", 0.5, 0.2, c0, inflows, 1.0);
+        if (sync > 0)
+            body.replace(body.find("REPORT_2D NO\n"), 13,
+                         "REPORT_2D NO\nCOUPLING_SYNC " + std::to_string(sync) + "\n");
+        CoupledRun r = runDeck(sync > 0 ? "_s3_spill_sync60" : "_s3_spill", body);
+        ASSERT_TRUE(r.ok);
+        const auto& ctx = r.eng->context();
+        const auto& router = r.eng->surfaceRouter2D();
+        const auto& st = router.state();
+        const auto& tr = st.transport;
 
-    const double spilled = ctx.mass_balance_2d.coupling_1d_to_2d_in;
-    const double drained = ctx.mass_balance_2d.coupling_2d_to_1d_out;
-    ASSERT_GT(spilled, 0.5) << "fixture produced no 1D→2D spill (m³)";
+        const double spilled = ctx.mass_balance_2d.coupling_1d_to_2d_in;
+        const double drained = ctx.mass_balance_2d.coupling_2d_to_1d_out;
+        ASSERT_GT(spilled, 0.5) << "fixture produced no 1D→2D spill (m³)";
 
-    const int j1 = swmm_node_index(r.e, "J1");
-    ASSERT_GE(j1, 0);
-    EXPECT_NEAR(ctx.nodes.conc[static_cast<std::size_t>(j1)], c0, 1.0e-9 * c0)
-        << "premise: a junction fed only at c0 reads c0";
+        const int j1 = swmm_node_index(r.e, "J1");
+        ASSERT_GE(j1, 0);
+        EXPECT_NEAR(ctx.nodes.conc[static_cast<std::size_t>(j1)], c0, 1.0e-9 * c0)
+            << "premise: a junction fed only at c0 reads c0";
 
-    double worst = 0.0;
-    int wet = 0;
-    for (int c = 0; c < tr.n_cells; ++c) {
-        const double v_dry = router.options().dry_depth * router.mesh().tri_area[c];
-        if (!(st.volume[c] > v_dry))
-            continue;
-        ++wet;
-        const double conc = tr.concentration(0, c, st.volume[c], v_dry);
-        worst = std::max(worst, std::fabs(conc - c0) / c0);
+        double worst = 0.0;
+        int wet = 0;
+        for (int c = 0; c < tr.n_cells; ++c) {
+            const double v_dry = router.options().dry_depth * router.mesh().tri_area[c];
+            if (!(st.volume[c] > v_dry))
+                continue;
+            ++wet;
+            const double conc = tr.concentration(0, c, st.volume[c], v_dry);
+            worst = std::max(worst, std::fabs(conc - c0) / c0);
+        }
+        ASSERT_GT(wet, 0);
+        EXPECT_LT(worst, 1.0e-9)
+            << "spill at c0 onto a c0 pan changed a cell: the spill is not booked "
+               "at nodes.conc against the volume the exchange actually moved";
+        const double net_vol = spilled - drained;
+        const double net_mass = tr.gained_coupling[0] - tr.lost_coupling[0];
+        EXPECT_NEAR(net_mass, c0 * net_vol, 1.0e-9 * std::fabs(c0 * net_vol) + 1e-12)
+            << "net coupling mass != c0 × net coupling volume";
+        close(r);
     }
-    ASSERT_GT(wet, 0);
-    EXPECT_LT(worst, 1.0e-9) << "spill at c0 onto a c0 pan changed a cell: the spill is not booked "
-                                "at nodes.conc against the volume the exchange actually moved";
-    const double net_vol = spilled - drained;
-    const double net_mass = tr.gained_coupling[0] - tr.lost_coupling[0];
-    EXPECT_NEAR(net_mass, c0 * net_vol, 1.0e-9 * std::fabs(c0 * net_vol) + 1e-12)
-        << "net coupling mass != c0 × net coupling volume";
-    close(r);
+}
+
+// ---------------------------------------------------------------------------
+// 2b. The spill's mass across both domains while the junction's concentration
+//     changes. J1 is fed 0.3 m³/s for 12 minutes at 4 mg/L, or at a
+//     concentration that rises from 0 to 8 mg/L and falls back, so it spills
+//     water whose concentration changes within a coupling batch, and goes on
+//     spilling from its queue after the feed stops, until it runs dry. The 1D
+//     books the spill leaving as outflow (its outflow minus O1's load) at its
+//     mixed concentration as it removes it; the mesh must gain exactly that
+//     (gained_coupling), so the coupled system's error is the 1D's own.
+// ---------------------------------------------------------------------------
+TEST(SurfaceTransportS3, SpillCarriesTheMassThe1DBooksForIt) {
+    const std::string changing = "CTS 0:00 0.0\nCTS 0:06 8.0\nCTS 0:12 0.0\nCTS 0:20 0.0\n";
+    const std::string constant = "CTS 0:00 4.0\nCTS 0:20 4.0\n";
+    for (const auto* conc : {&constant, &changing})
+        for (const int sync : {0, 60}) {
+            const std::string name = conc == &constant ? "constant" : "changing";
+            SCOPED_TRACE(name + " concentration, COUPLING_SYNC " + std::to_string(sync));
+            const std::string inflows =
+                "[TIMESERIES]\n"
+                "QTS 0:00 0.3\nQTS 0:12 0.3\nQTS 0:12:05 0.0\nQTS 0:20 0.0\n" +
+                *conc +
+                "\n[INFLOWS]\n"
+                "J1 FLOW QTS FLOW   1.0 1.0\n"
+                "J1 Cu   CTS CONCEN 1.0 1.0\n\n";
+            const double c0 = conc == &constant ? 4.0 : 0.0;
+            std::string body = deck("J1", 0.5, 0.2, c0, inflows, 1.0);
+            if (sync > 0)
+                body.replace(body.find("REPORT_2D NO\n"), 13,
+                             "REPORT_2D NO\nCOUPLING_SYNC " + std::to_string(sync) + "\n");
+            CoupledRun r = runDeck("_s3_spill_" + name + "_sync" + std::to_string(sync), body);
+            ASSERT_TRUE(r.ok);
+            const auto& ctx = r.eng->context();
+            const auto& router = r.eng->surfaceRouter2D();
+            const auto& tr = router.state().transport;
+            const double f = m3_to_1d(router);
+            const auto o1 = static_cast<std::size_t>(swmm_node_index(r.e, "O1"));
+            ASSERT_GT(ctx.mass_balance_2d.coupling_1d_to_2d_in, 0.5) << "no spill";
+            const auto& mb = ctx.mass_balance;
+            // ft3 mg/L. The spill the 1D booked, and what the mesh gained with it.
+            const double sent = mb.qual_routing_outflow[0] - ctx.nodes.stat_total_load[o1];
+            const double received = tr.gained_coupling[0] * f;
+            EXPECT_NEAR(received, sent, 1e-9 * sent) << "the mesh did not gain the spill mass the "
+                                                        "1D booked as it removed the spill";
+            // The whole system against the 1D's own ledger. Gross queues: the 1D received every
+            // drained gram but what is still queued, so the feed is its external inflow less that.
+            double queued = 0.0;
+            for (double q : ctx.nodes.coupling_qual_queue)
+                queued += q;
+            const double feed = mb.qual_routing_ex_in[0] - (tr.lost_coupling[0] * f - queued);
+            double mesh = 0.0;
+            for (int c = 0; c < tr.n_cells; ++c)
+                mesh += tr.cell_mass[tr.idx(0, c)];
+            const double d1 = mb.qual_routing_final[0] - mb.qual_routing_init[0];
+            const double system =
+                feed - ctx.nodes.stat_total_load[o1] - d1 - (mesh - c0 * 0.2 * 100.0) * f - queued -
+                mb.qual_routing_flood[0] - mb.qual_routing_seep[0] - mb.qual_routing_reacted[0];
+            const double ledger_1d = mb.qual_routing_ex_in[0] - mb.qual_routing_outflow[0] -
+                                     mb.qual_routing_flood[0] - mb.qual_routing_seep[0] -
+                                     mb.qual_routing_reacted[0] - d1;
+            EXPECT_NEAR(system, ledger_1d, 1e-9 * feed)
+                << "the coupling added mass error to the 1D's own continuity error";
+            close(r);
+        }
+}
+
+// ---------------------------------------------------------------------------
+// 2c. Test 2b's feed under FV routing. The node pairs each batch's spill
+//     against its drain and the FV removes the net spill in the next routing
+//     step at the junction's mixed concentration, booking it as the junction's
+//     outflow. With what the 1D took from the coupling queue (summed as it
+//     drains) and what is still queued, the coupled system's error is the
+//     1D's own, but for a net spill still to be removed at the end, which the
+//     mesh holds at its batch credit. The changing feed makes the junction
+//     richer than the pan, so the pairing floors the node's queue and the
+//     cell gives the deficit back.
+// ---------------------------------------------------------------------------
+TEST(SurfaceTransportS3, FvSpillCarriesTheMassTheFvBooksForIt) {
+    const std::string changing = "CTS 0:00 0.0\nCTS 0:06 8.0\nCTS 0:12 0.0\nCTS 0:20 0.0\n";
+    const std::string constant = "CTS 0:00 4.0\nCTS 0:20 4.0\n";
+    for (const auto* conc : {&constant, &changing})
+        for (const int sync : {0, 60}) {
+            const std::string name = conc == &constant ? "constant" : "changing";
+            SCOPED_TRACE(name + " concentration, COUPLING_SYNC " + std::to_string(sync));
+            const std::string inflows =
+                "[TIMESERIES]\n"
+                "QTS 0:00 0.3\nQTS 0:12 0.3\nQTS 0:12:05 0.0\nQTS 0:20 0.0\n" +
+                *conc +
+                "\n[INFLOWS]\n"
+                "J1 FLOW QTS FLOW   1.0 1.0\n"
+                "J1 Cu   CTS CONCEN 1.0 1.0\n\n";
+            const double c0 = conc == &constant ? 4.0 : 0.0;
+            std::string body = deck("J1", 0.5, 0.2, c0, inflows, 1.0);
+            const std::string dw = "DYNWAVE";
+            body.replace(body.find(dw), dw.size(), "FV");
+            if (sync > 0)
+                body.replace(body.find("REPORT_2D NO\n"), 13,
+                             "REPORT_2D NO\nCOUPLING_SYNC " + std::to_string(sync) + "\n");
+            const std::string tag = "_s3_fv_spill_" + name + "_sync" + std::to_string(sync);
+            {
+                std::ofstream file(tag + ".inp");
+                file << body;
+            }
+            CoupledRun r;
+            r.e = swmm_engine_create();
+            ASSERT_NE(r.e, nullptr);
+            ASSERT_EQ(swmm_engine_open(r.e, (tag + ".inp").c_str(), (tag + ".rpt").c_str(),
+                                       (tag + ".out").c_str(), nullptr),
+                      SWMM_OK);
+            ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+            ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+            r.eng = static_cast<openswmm::SWMMEngine*>(r.e);
+            const auto& ctx = r.eng->context();
+            const auto j1 = static_cast<std::size_t>(swmm_node_index(r.e, "J1"));
+            // ft3 mg/L: what the 1D took from the coupling queue, as it books it.
+            double received = 0.0, elapsed = 0.0, prev = 0.0;
+            while (swmm_engine_step(r.e, &elapsed) == SWMM_OK && elapsed > 0.0) {
+                const double dt = (elapsed - prev) * 86400.0;
+                prev = elapsed;
+                received += std::max(0.0, ctx.nodes.coupling_qual_inflow[j1]) * dt;
+            }
+            const auto& router = r.eng->surfaceRouter2D();
+            const auto& tr = router.state().transport;
+            const double f = m3_to_1d(router);
+            const auto o1 = static_cast<std::size_t>(swmm_node_index(r.e, "O1"));
+            const auto& mb = ctx.mass_balance;
+            ASSERT_GT(ctx.mass_balance_2d.coupling_1d_to_2d_in, 0.5) << "no spill";
+            ASSERT_FALSE(ctx.nodes.coupling_gross);
+            // The net spill the FV removed and booked as the junction's outflow.
+            const double sent = mb.qual_routing_outflow[0] - ctx.nodes.stat_total_load[o1];
+            ASSERT_GT(sent, 0.0);
+            double queued = 0.0;
+            for (double q : ctx.nodes.coupling_qual_queue)
+                queued += q;
+            const double in_flight =
+                std::max(0.0, -(ctx.nodes.coupling_queue[j1] + ctx.nodes.coupling_volume[j1])) *
+                (*router.state().node_row_conc)[j1];
+            const double mesh = (tr.gained_coupling[0] - tr.lost_coupling[0]) * f;
+            EXPECT_NEAR(sent + in_flight, received + mesh + queued, 1e-9 * (sent + received))
+                << "the mesh did not end with the spill mass the FV booked";
+            close(r);
+        }
 }
 
 // ---------------------------------------------------------------------------

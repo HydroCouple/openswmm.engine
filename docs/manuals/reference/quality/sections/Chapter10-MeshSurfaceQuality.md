@@ -248,10 +248,19 @@ the net water as before 2026-11-20 and with the gross drain water as now*
 values**, frozen for the batch like the node head. All three 1D engines
 publish `nodes.conc`, the reaction system its node concentrations, the age
 and heat modules their node states, so the coupling reads one array and is
-engine-independent; nothing is queued back, since the node's CSTR mix already
-takes the spill at the mixed concentration. An outfall discharging onto the
-mesh carries its published values through a per-cell mass-rate density that
-scatters exactly as its volume does. Water arriving this way, or through an
+engine-independent. Under the gross queue the node removes the spill later,
+as booked outflow at its mixed concentration after the quality step that
+drains it. After that quality step the spill's coupling cell takes the
+difference between what the 1D booked and what the batch credited for the
+water removed, so the mesh holds the load the network lost; at a steady
+concentration the difference is zero. A negative difference (a concentration
+that fell, or a junction that ran dry while its queue drained) is limited to
+the mass the cell holds, and the rest is warned once. Under the FV transport
+the spill keeps the pairing above. An outfall discharging onto the
+mesh puts its water on the receiving cells before the 1D quality step and
+the water's species after it, at the concentrations the 1D books the same
+outflow with, so the mesh receives the load the Outfall Loading Summary
+reports. Water arriving this way, or through an
 inflow boundary, is not runoff the cell produced (§10.7). Every pathway is
 ledgered per species.
 

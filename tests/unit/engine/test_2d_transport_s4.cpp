@@ -499,6 +499,51 @@ TEST(SurfaceTransportS4, DrainDeliversTheCellTemperatureToTheNode) {
 }
 
 // ---------------------------------------------------------------------------
+// 4b. The same drain with more transported rows than pollutants. The node's
+//     pollutant queue is strided by pollutants alone; reading it with the
+//     row count dropped every row of a point (and its gross water) once the
+//     rows outnumbered the pollutants enough: Cu + age + temperature at J1, or
+//     temperature with no pollutant at all. J1 must still read the pan's
+//     values exactly.
+// ---------------------------------------------------------------------------
+TEST(SurfaceTransportS4, DrainDeliversEveryRowWhateverTheRowCount) {
+    const double t0 = 15.0;
+    struct Case {
+        const char* tag;
+        const char* options;
+        const char* iq;
+        const char* pollut;
+    };
+    const Case cases[] = {
+        {"_s4_drain_cu_age_t", "WATER_AGE            YES\nHEAT_TRANSPORT       YES\n",
+         "[2D_INITIAL_QUALITY]\n* Cu 4.0\n* __TEMPERATURE__ 15.0\n\n",
+         "Cu     MG/L  0     0   0     0\n"},
+        {"_s4_drain_t_only", "HEAT_TRANSPORT       YES\n",
+         "[2D_INITIAL_QUALITY]\n* __TEMPERATURE__ 15.0\n\n", ""},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.tag);
+        CoupledRun r = runDeck(c.tag, deck(c.options, c.iq, "J1", 1.0, 0.5, "", c.pollut));
+        ASSERT_TRUE(r.ok);
+        const auto& ctx = r.eng->context();
+        const auto& tr = r.eng->surfaceRouter2D().state().transport;
+        ASSERT_GE(tr.temp_row, 0);
+        ASSERT_GT(ctx.mass_balance_2d.coupling_2d_to_1d_out, 0.5);
+        const int j1 = swmm_node_index(r.e, "J1");
+        ASSERT_GE(j1, 0);
+        const auto uj = static_cast<std::size_t>(j1);
+        ASSERT_LT(uj, ctx.heat_state.node_temp.size());
+        EXPECT_NEAR(ctx.heat_state.node_temp[uj], t0, 1.0e-9 * t0)
+            << "the drain's temperature did not reach the node";
+        if (tr.n_pollut > 0) {
+            EXPECT_NEAR(ctx.nodes.conc[uj], 4.0, 1.0e-9 * 4.0)
+                << "the drain's pollutant did not reach the node";
+        }
+        close(r);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 5. Coupling, spill at the node's TEMPERATURE: J1 fed at 4 mg/L and — via
 //    the heat source table's EXTERNAL_INFLOW default — spills onto a pan
 //    seeded at exactly that temperature; the pan stays uniform in BOTH rows.
