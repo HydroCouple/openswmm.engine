@@ -23,6 +23,22 @@ retroactive.
 
 ## [Unreleased]
 
+- **Subcatchment runoff and washoff delivered straight to 2D mesh cells (`[2D_SUBCATCHMENT_CELL_MAP]`),
+  coupling corrections, and a faster `FULL_SWE` marcher on many cores.** The new
+  `[2D_SUBCATCHMENT_CELL_MAP]` section maps a subcatchment (outlet `*`) to the mesh cells around its
+  roof hole, by edge-length shares or explicit `Subcatch Cell Fraction` rows; its runoff is booked as
+  1D -> 2D inflow and its pollutant washoff rides the cells' species source, with no outfall, junction
+  or conduit per roof. A mapped subcatchment with LID units, reaction-species washoff, `WATER_AGE`,
+  `HEAT_TRANSPORT` or a live checkpoint is refused at open by name; unmapped models are unchanged
+  (bit-identical on the 2D gates at `THREADS` 1, 8 and 0). On 20k and 200k roofs the mapped deck takes
+  0.90x the wall of the outfall path at 1 thread and 0.71-0.82x at 8 and automatic threads, with
+  1.90 GB peak instead of 2.84 GB at 200k. Coupling: outfall and junction spills give the mesh
+  pollutants at the concentration the 1D books, a coupling point's drain queues every row whatever its
+  count, FV coupling outflow species follow what the FV transport books, and a coupled storage node
+  crosses its rim over its shaft and then its pond. `FULL_SWE` marcher: the per-firing range check runs
+  on the OpenMP team past the compaction gate and once per LTS substep instead of per face firing
+  (1.2M cells at 8 threads: 129.3 -> 113.8 s), and `THREADS 0` uses every performance core on Apple
+  Silicon. Documented in the engine input reference and the coupled 1D/2D chapter. (#247)
 - **Variable-step pressure-stiffness limiter for surcharged `EXPLICIT` dynamic-wave runs and `SEMI_IMPLICIT` `TPA` convergence fix.**
   Under `VARIABLE_STEP > 0` with `NODE_CONTINUITY EXPLICIT` and `SURCHARGE_METHOD SLOT`, `DYNAMIC_SLOT`, or `TPA`, surcharged non-outfall junctions without physical chamber storage (`storageArea == 0`, plus TPA-latched sub-crown nodes) now enforce a fixed Picard-stiffness time-step bound (`mu_target = 10.0`, `budget = 5.0 * area`, decoupled from `VARIABLE_STEP`) using separate `dt`-scaled conduit and `dt`-independent regulator/culvert/submerged-inlet/2D-coupling conductances in both the refactored C++ engine and legacy C (`SLOT`). `EXTRAN`, unsurcharged free-surface `SLOT`, `SEMI_IMPLICIT`, and physical-chamber junctions (`storageArea > 0`) are skipped. Pressure-limited nodes appear in the status report's *Time-Step Critical Elements* list as `Node <ID> (<pct>%, pressure)` (and contribute to the Node Inflow Summary *Time-Step Critical (%)* column), and their per-node counts are persisted in hydraulic checkpoint version 9 (versions 3–8 still load with the new counter restored as zero). Under `NODE_CONTINUITY SEMI_IMPLICIT` with `SURCHARGE_METHOD TPA`, sealed junctions now fade the trapezoidal balance weight `phi` to instantaneous balance on the same schedule as `EXTRAN`, fixing severe non-convergence on surcharged `TPA` runs. Gates `SlotVariableStepSurcharged.*` and `EngineCheckpoint.RoutingVersions5And6RestoreTheColumnsTheyLack`. (#245)
 - **Results change for submerged side orifices crossing their crown and for flap-gated orifices in the
