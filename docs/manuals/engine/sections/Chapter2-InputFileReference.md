@@ -152,7 +152,7 @@ Three sections carry a keyword spelled `DISPERSION`, and they mean different thi
 | Keyword | Values | Default | Description |
 |---|---|---|---|
 | ROUTING_STEP | number or HH:MM:SS | 20 | Routing time step in seconds (fractions allowed) for flows and quality; also the ceiling of the variable dynamic-wave step. |
-| VARIABLE_STEP | number | 0.75 | Courant safety factor for the variable dynamic-wave step, which never exceeds ROUTING_STEP; 0 fixes the step. |
+| VARIABLE_STEP | number | 0.75 | Courant safety factor for the variable dynamic-wave step, which never exceeds ROUTING_STEP; 0 fixes the step. Under NODE_CONTINUITY EXPLICIT with SURCHARGE_METHOD SLOT, DYNAMIC_SLOT or TPA, the variable step is also bounded at surcharged zero-storage nodes by a pressure-step limit that does not scale with this factor (such nodes appear as `pressure` in the report's Time-Step Critical Elements). |
 | MINIMUM_STEP | number or HH:MM:SS | 0.5 | Smallest routing step, in seconds, the variable dynamic-wave step may take. |
 | LENGTHENING_STEP | number | 0 | Time step, in seconds, to which conduits are lengthened to meet the Courant criterion under dynamic wave; 0 lengthens none. |
 | WET_STEP | HH:MM:SS | 00:05:00 | Runoff time step during rainfall or while water remains ponded on subcatchments. |

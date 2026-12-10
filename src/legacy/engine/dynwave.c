@@ -345,9 +345,9 @@ int dynwave_execute(double tStep) {
     if (!converged)
         updateConvergenceStats();
 
-    // --- under SLOT surcharge, add end-of-step submerged street-inlet conductance
-    //     to sumdqdhReg for the next step's getPressureStep() check
-    if (SurchargeMethod == SLOT)
+    // --- under SLOT surcharge with a variable step, add end-of-step submerged
+    //     street-inlet conductance to sumdqdhReg for the next step's getPressureStep() check
+    if (SurchargeMethod == SLOT && CourantFactor > 0.0)
         inlet_addSubmergedConductance(addInletRegConductance);
 
     //  --- identify any capacity-limited conduits
@@ -769,9 +769,9 @@ void updateNodeFlows(int i)
     } else
         Xnode[n2].sumdqdh += Link[i].dqdh;
 
-    // --- under SLOT surcharge, track dt-scaled conduit dqdh separately from
-    //     dt-independent regulator / pump / inlet-controlled culvert dqdh
-    if (SurchargeMethod == SLOT) {
+    // --- under SLOT surcharge with a variable step, track dt-scaled conduit dqdh
+    //     separately from dt-independent regulator / pump / inlet-controlled culvert dqdh
+    if (SurchargeMethod == SLOT && CourantFactor > 0.0) {
         double absdqdh = fabs(Link[i].dqdh);
         if (isTrueConduit(i) && !Link[i].inletControl) {
             Xnode[n1].sumdqdhCond += absdqdh;

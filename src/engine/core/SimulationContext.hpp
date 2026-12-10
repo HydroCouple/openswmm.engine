@@ -1856,7 +1856,7 @@ struct SimulationContext {
 
     /// Top-N element statistic entry (matching legacy TMaxStats).
     struct MaxStats {
-        int obj_type = -1;  ///< 0 = NODE, 1 = LINK
+        int obj_type = -1;  ///< 0 = NODE, 1 = LINK, 2 = pressure-step-limited NODE
         int index = -1;     ///< element index (-1 = unused slot)
         double value = 0.0; ///< statistic value (percentage or index)
     };

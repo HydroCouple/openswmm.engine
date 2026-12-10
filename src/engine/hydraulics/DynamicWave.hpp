@@ -557,6 +557,7 @@ private:
     // Variable timestep state (matching legacy VariableStep / LastStep in dynwave.c)
     mutable double variable_step_ = 0.0;
     double last_step_ = 0.0; ///< Last routing time step executed (sec)
+    bool variable_step_on_ = false; ///< VARIABLE_STEP > 0 at init(); gates tracksPressureStep()
 
     // Per-node working state (SoA)
     DWNodeArrays xnode_;
@@ -1194,14 +1195,16 @@ public:
     /**
      * @brief Whether the solver tracks dt-scaled/unscaled dqdh for the explicit pressure-step bound.
      *
-     * Active only under `NodeContinuity::EXPLICIT` with `SurchargeMethod::SLOT`,
-     * `SurchargeMethod::DYNAMIC_SLOT`, or `SurchargeMethod::TPA`. `SEMI_IMPLICIT` uses an implicit
-     * node continuity denominator and `EXTRAN` uses zero-storage Newton updates above crown.
+     * Active only with a variable routing step (VARIABLE_STEP > 0, read at init()) under
+     * `NodeContinuity::EXPLICIT` with `SurchargeMethod::SLOT`, `SurchargeMethod::DYNAMIC_SLOT`, or
+     * `SurchargeMethod::TPA`. A fixed step never consults getPressureStep(), so the tracking and
+     * the street-inlet conductance probe are skipped. `SEMI_IMPLICIT` uses an implicit node
+     * continuity denominator and `EXTRAN` uses zero-storage Newton updates above crown.
      *
      * @return True when explicit pressure-step tracking and limiting are enabled.
      */
     bool tracksPressureStep() const noexcept {
-        return node_continuity == NodeContinuity::EXPLICIT &&
+        return variable_step_on_ && node_continuity == NodeContinuity::EXPLICIT &&
                (surcharge_method == SurchargeMethod::SLOT ||
                 surcharge_method == SurchargeMethod::DYNAMIC_SLOT ||
                 surcharge_method == SurchargeMethod::TPA);

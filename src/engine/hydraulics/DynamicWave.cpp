@@ -697,6 +697,7 @@ void DWSolver::init(int n_nodes, int n_links, const XSectGroups& groups,
     n_links_ = n_links;
     groups_ = &groups;
     last_step_ = 0.0;
+    variable_step_on_ = ctx.options.variable_step > 0.0;
 
     // Resolve the effective MIN_SURFAREA floor: user override (from
     // INP [OPTIONS] MIN_SURFAREA) if > 0, else the compiled default.
