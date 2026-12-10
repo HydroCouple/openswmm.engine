@@ -667,4 +667,66 @@ TEST(ContainerSave, AnOlderGeoPackageGivesBackItsPumpDepths) {
     }
 }
 
+/**
+ * @brief Run a model to its end and record every node depth and link flow after each step.
+ * @param[in] path Model file.
+ * @param[in] plugin Input plugin id, or null for the built-in .inp reader.
+ * @param[in] out Folder for the run's report and results files.
+ * @param[out] states Depths then flows, step after step.
+ * @return Empty on success, otherwise the failure description.
+ */
+std::string runStates(const fs::path& path, const char* plugin, const fs::path& out,
+                      std::vector<double>& states) {
+    Engine engine;
+    const std::string stem = (out / path.filename()).string();
+    if (swmm_engine_open(engine.handle, path.string().c_str(), (stem + ".rpt").c_str(),
+                         (stem + ".out").c_str(), plugin) != 0 ||
+        swmm_engine_initialize(engine.handle) != 0 || swmm_engine_start(engine.handle, 0) != 0)
+        return path.string() + " does not start: " + engineErrors(engine.handle);
+    const int nodes = swmm_node_count(engine.handle), links = swmm_link_count(engine.handle);
+    double elapsed = 0.0;
+    while (swmm_engine_step(engine.handle, &elapsed) == 0 && elapsed > 0.0) {
+        double value = 0.0;
+        for (int i = 0; i < nodes; ++i)
+            states.push_back(swmm_node_get_depth(engine.handle, i, &value) == 0 ? value : NAN);
+        for (int i = 0; i < links; ++i)
+            states.push_back(swmm_link_get_flow(engine.handle, i, &value) == 0 ? value : NAN);
+    }
+    swmm_engine_end(engine.handle);
+    return {};
+}
+
+// A model opened from a container runs exactly as the .inp it was saved from. An SI model's
+// cross-section sizes convert to feet as the .inp reader converts them, bit for bit: 0.9 m
+// divided by 0.3048 and 0.9 m times 1/0.3048 differ in the last bit, which a long run grows.
+TEST(ContainerSave, AContainerRunsExactlyAsItsInp) {
+    const fs::path out = fs::path("container_roundtrip_out") / "runs_as_its_inp";
+    std::error_code ec;
+    fs::remove_all(out, ec);
+    fs::create_directories(out, ec);
+    const fs::path model = "container_roundtrip/si_xsections.inp";
+    Engine source;
+    ASSERT_EQ(openModel(source, model, nullptr), "");
+    std::vector<double> expected;
+    ASSERT_EQ(runStates(model, nullptr, out, expected), "");
+    ASSERT_FALSE(expected.empty());
+    for (const auto& [extension, plugin] :
+         {std::pair<std::string, const char*>{".gpkg", kGeoPackage}, {".h5", kHdf5}}) {
+        const fs::path container = out / ("model" + extension);
+        ASSERT_EQ(swmm_model_write_with_plugin(source.handle, container.string().c_str(), plugin),
+                  0)
+            << extension << ": " << engineErrors(source.handle);
+        std::vector<double> actual;
+        ASSERT_EQ(runStates(container, plugin, out, actual), "") << extension;
+        ASSERT_EQ(actual.size(), expected.size()) << extension;
+        const auto first = std::mismatch(expected.begin(), expected.end(), actual.begin());
+        if (first.first != expected.end()) {
+            char values[96];
+            std::snprintf(values, sizeof values, "%.17g vs %.17g", *first.first, *first.second);
+            ADD_FAILURE() << extension << ": state " << (first.first - expected.begin()) << " of "
+                          << expected.size() << " differs first: " << values;
+        }
+    }
+}
+
 } // namespace

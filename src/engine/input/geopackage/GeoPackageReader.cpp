@@ -1041,7 +1041,9 @@ static void read_links(sqlite3* db, SimulationContext& ctx, const std::string& s
         // the .gpkg stores). Keep them verbatim for serialization, and rebuild
         // y_full/w_max/y_bot/r_bot applying the SAME display→internal scaling
         // convert_inputs_to_internal would (since that global pass is skipped for
-        // gpkg loads). Keep this in lock-step with that function's xsect block.
+        // gpkg loads). Keep this in lock-step with that function's xsect block,
+        // down to the operation: it divides by the factor. Multiplying by the
+        // inverse gives 0.9 m a different last bit, which a run grows.
         const double g1 = column_double(stmt.get(), 11);
         const double g2 = column_double(stmt.get(), 12);
         const double g3 = column_double(stmt.get(), 13);
@@ -1053,16 +1055,15 @@ static void read_links(sqlite3* db, SimulationContext& ctx, const std::string& s
         const XsectShape shp = ctx.links.xsect_shape[idx];
         if (shp != XsectShape::IRREGULAR && shp != XsectShape::STREET_XSECT) {
             const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
-            const double inv_len = ucf::Ucf_inv[ucf::LENGTH][static_cast<std::size_t>(us)];
-            ctx.links.xsect_y_full[idx] = g1 * inv_len; // geom1 (depth/diameter) — always a length
+            const double len = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(us)];
+            ctx.links.xsect_y_full[idx] = g1 / len; // geom1 (depth/diameter) — always a length
             if (shp != XsectShape::CUSTOM)
-                ctx.links.xsect_w_max[idx] = (shp != XsectShape::FORCE_MAIN)
-                                                 ? g2 * inv_len
-                                                 : g2; // geom2 (width); FM = H-W C
+                ctx.links.xsect_w_max[idx] =
+                    (shp != XsectShape::FORCE_MAIN) ? g2 / len : g2; // geom2 (width); FM = H-W C
             ctx.links.xsect_y_bot[idx] =
                 (shp == XsectShape::RECT_TRIANG || shp == XsectShape::RECT_ROUND ||
                  shp == XsectShape::MODBASKETHANDLE)
-                    ? g3 * inv_len
+                    ? g3 / len
                     : g3;                    // geom3 (length only for these)
             ctx.links.xsect_r_bot[idx] = g4; // geom4 (dimensionless / not convert-scaled)
         }

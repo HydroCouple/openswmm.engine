@@ -40,6 +40,9 @@ retroactive.
     writer are corrected on open.
   - 2D results and LID report file names are rebased to the `.gpkg`'s folder.
   - The `.inp` writer now also rebases `[INITIAL_QUALITY]` and `[GW_INITIAL_QUALITY]` `FILE` paths.
+  - A model opened from a `.gpkg` runs exactly as its `.inp`. SI cross-section sizes now convert
+    to feet as the `.inp` reader converts them. Before, sizes such as 0.9 m differed in the last
+    bit, and over two hours the Bellinge example's node depths drifted by up to 6.6 m.
   - Gate: `test_engine_model_container_roundtrip`.
 - **Subcatchment runoff and washoff delivered straight to 2D mesh cells (`[2D_SUBCATCHMENT_CELL_MAP]`),
   coupling corrections, and a faster `FULL_SWE` marcher on many cores.** The new
