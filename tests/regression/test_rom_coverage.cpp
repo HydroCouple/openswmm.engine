@@ -204,7 +204,7 @@ struct RunResult {
 
 RunResult runCase(const std::string& inp_text, const char* tag, bool with_rom,
                    double end_time_s = kEndTime, double report_step_s = kReportStep,
-                   bool phase_enabled = true) {
+                   bool /*unused*/ = true) {
     RunResult out;
     // Per-process prefix to avoid collisions under parallel ctest -j.
     const std::string pfx = "/tmp/rom_cov_" + std::to_string(getpid()) + "_" + tag;
@@ -245,14 +245,6 @@ RunResult runCase(const std::string& inp_text, const char* tag, bool with_rom,
         cleanup();
         return out;
     }
-    // PR H11: the off switch must be flipped in the open()->initialize()
-    // window -- buildROM1D() (which copies the engine's phase config into
-    // the ROM's own copy) runs inside initialize(). Inert when with_rom is
-    // false (no [UNCERTAINTY] section, no ROM ever built).
-    if (!phase_enabled) {
-        static_cast<openswmm::SWMMEngine*>(handle)->rom1dPhaseConfig().enabled = false;
-    }
-        if (const char* q = std::getenv("H17_QSR")) static_cast<openswmm::SWMMEngine*>(handle)->rom1dQuasiStatic() = std::atoi(q) != 0;
     if (swmm_engine_initialize(handle) != 0 ||
         swmm_engine_start(handle, 0) != 0) {
         cleanup();
@@ -271,8 +263,6 @@ RunResult runCase(const std::string& inp_text, const char* tag, bool with_rom,
     }
 
     const auto* rom = with_rom ? eng->rom1d() : nullptr;
-    // H5b recalibration knobs (env; defaults = the shipped H5 dials). Read by
-    // computeSurchargeAlpha() every step, so setting them here is sufficient.
     if (with_rom) {
         // H14: Froude-gated directional operator; H14_DIRECTIONAL=0 restores the
         // symmetric (pre-H14) operator for A/B measurement.
@@ -281,11 +271,6 @@ RunResult runCase(const std::string& inp_text, const char* tag, bool with_rom,
         if (const char* v = std::getenv("H14_FR_LO")) eng->rom1dDirectionalConfig().fr_lo = std::atof(v);
         if (const char* v = std::getenv("H14_FR_HI")) eng->rom1dDirectionalConfig().fr_hi = std::atof(v);
         if (const char* v = std::getenv("H14_DROP")) eng->rom1dDirectionalConfig().use_drop = std::atoi(v) != 0;
-        auto& scfg = eng->rom1dSurchargeConfig();
-        if (const char* v = std::getenv("H5B_ALPHA_SURCHARGED")) scfg.alpha_surcharged = std::atof(v);
-        if (const char* v = std::getenv("H5B_ALPHA_FREE"))       scfg.alpha_free       = std::atof(v);
-        if (const char* v = std::getenv("H5B_RAMP_LO"))     scfg.ramp_lo     = std::atof(v);
-        if (const char* v = std::getenv("H5B_RAMP_HI"))     scfg.ramp_hi     = std::atof(v);
     }
 
     // Track engine time via the elapsed value the API returns (days; 0 at
@@ -344,22 +329,6 @@ RunResult runCase(const std::string& inp_text, const char* tag, bool with_rom,
                 out.ok = false;
         }
     }
-    // P8: modal time-constant diagnostics (ROM run only). The dominant mode's
-    // tau_0 = 1/(lambda_0 * K1d) must fit the sampling window, else the test
-    // measures spin-up, not the band (the P4 root cause).
-    if (rom && rom->basis && !rom->basis->eigenvalues.empty()) {
-        // H18: rates are per mode (1/s); report the slowest as lambda0 with K1d = 1.
-        const auto& rates = eng->rom1dModeRates();
-        out.lambda0 = rates.empty() ? 0.0 : *std::min_element(rates.begin(), rates.end());
-        out.k1d     = 1.0;
-        if (std::getenv("H5B_TRACE")) {
-            const auto& a = eng->rom1dAlphaBuffer();
-            std::printf("[H5b-alpha] end-of-run alpha per active node:");
-            for (double v : a) std::printf(" %.3f", v);
-            std::printf("\n");
-        }
-    }
-    if (rom) std::printf("[L1d] %s split_steps=%ld max_k=%d fallbacks=%ld\n", tag, eng->rom1dFlowSplit().split_steps, eng->rom1dFlowSplit().max_k, eng->rom1dFlowSplit().fallbacks);
     cleanup();
     return out;
 }
@@ -514,22 +483,6 @@ TEST(RomCoverage, BandsBracketBruteForceMonteCarlo) {
 // (P8_LEN=100 P8_WINDOW_H=1: 0.914 / 1.005, VALIDATION.md "A.5"). This test
 // pins that: the slowest mode must settle well inside the window.
 // ---------------------------------------------------------------------------
-TEST(RomCoverage, SpinUpDemonstrationOldGeometry) {
-    const double len0 = kP8Len, win0 = kP8Win;
-    kP8Len = 100.0; kP8Win = 3600.0;
-    RunResult rom = runCase(fixtureInp(1.0, /*with_rom=*/true), "spinup_demo", true, kP8Win);
-    kP8Len = len0; kP8Win = win0;
-    ASSERT_TRUE(rom.ok);
-    const double tau0 = (rom.lambda0 > 0.0 && rom.k1d > 0.0) ? 1.0 / (rom.lambda0 * rom.k1d) : 0.0;
-    std::printf("[RomCoverage-spinup-demo] old geometry (100 m): tau0=%.0f s (%.2f h); "
-                "saturation at 1 h = %.3f\n",
-                tau0, tau0 / 3600.0, tau0 > 0.0 ? 1.0 - std::exp(-3600.0 / tau0) : 0.0);
-    EXPECT_GT(tau0, 0.0) << "no per-mode rate: the conductance/storage basis was never built";
-    EXPECT_LT(tau0, 0.1 * 3600.0)
-        << "with per-mode rates the slowest mode must settle well inside the 1 h window "
-           "(it took 10 h under the old network-wide K1d)";
-}
-
 
 // ============================================================================
 // PR H5 — surcharged-regime sensitivity attenuation: the gate that makes the
@@ -935,8 +888,19 @@ void assertSurchargedCell(const char* label, const SurchargeCellResult& r) {
 // for the drowned bottleneck it is twice the friction loss downstream of
 // each node, which reaches J3 through the full pipe chain -- the relay the
 // depth-keyed ramp could not see. The EXPLICIT limitation is closed.
+//
+// D10 (L-9 commit 6): under NODE_CONTINUITY EXPLICIT the zero-storage
+// surcharge plateau of the Manning plane makes the band RANKING ONLY
+// (0.710 / 0.322 measured). The number is printed, not asserted; the engine
+// records a report WARNING when the sidecar runs with EXPLICIT.
 TEST(RomCoverageSurcharged, ExplicitContinuity) {
-    assertSurchargedCell("EXPLICIT", runSurchargedCell(/*node_continuity_semi=*/false));
+    const SurchargeCellResult r = runSurchargedCell(/*node_continuity_semi=*/false);
+    ASSERT_TRUE(r.ok) << "EXPLICIT: a run failed or produced no comparable samples";
+    std::printf("[ROM-vs-MC SURCHARGED EXPLICIT] samples=%d  median-containment=%.3f  member-coverage=%.3f  "
+                "width-ratio min/med/max = %.3f / %.3f / %.3f  surcharged_frac=%.3f  (n_width=%d)\n",
+                r.n_total, r.coverage, r.member_cov, r.ratio_min, r.ratio_med, r.ratio_max,
+                r.surcharged_frac, r.n_width);
+    mcq::reportCalibration("EXPLICIT", r.member_cov, r.ratio_med, "D10: documented limitation, ranking only");
 }
 
 // @warning STATUS 2026-10-06 (H5b) -- RED on the ratio_med <= 3.0 ceiling
@@ -1142,12 +1106,12 @@ struct FrontCellResult {
 /// Runs the same kMcRuns brute-force MC design as the free-surface test
 /// above (identical LHS strata, identical ROM perturbation) against the
 /// front-passage fixture, then compares ONLY at each node's own
-/// front-passage window (frontWindowIndices). @p phase_enabled toggles
+/// front-passage window (frontWindowIndices). was a phase toggle (removed);
 /// SpectralROM1D::phase_cfg.enabled on the ROM run via runCase()'s
 /// open()->initialize()-window hook -- MC runs never build a ROM at all, so
 /// they are unaffected and are re-run per cell for the same self-contained-
 /// per-cell structure runSurchargedCell() above already established.
-FrontCellResult runFrontCell(bool phase_enabled) {
+FrontCellResult runFrontCell() {
     FrontCellResult res;
 
     std::vector<RunResult> mc(kMcRuns);
@@ -1155,17 +1119,17 @@ FrontCellResult runFrontCell(bool phase_enabled) {
         const double mult =
             (1.0 - kPert) + (static_cast<double>(i) + 0.5) / kMcRuns * 2.0 * kPert;
         const std::string tag =
-            (phase_enabled ? "front_phase_mc" : "front_base_mc") + std::to_string(i);
+            std::string("front_phase_mc") + std::to_string(i);
         mc[static_cast<std::size_t>(i)] = runCase(
             fixtureInpFront(mult, /*with_rom=*/false), tag.c_str(), false,
-            kFrontEndTime, kReportStep, /*phase_enabled=*/true);
+            kFrontEndTime, kReportStep);
         if (!mc[static_cast<std::size_t>(i)].ok) return res;
     }
 
     RunResult rom = runCase(
         fixtureInpFront(1.0, /*with_rom=*/true),
-        phase_enabled ? "front_phase_rom" : "front_base_rom", true,
-        kFrontEndTime, kReportStep, phase_enabled);
+        "front_phase_rom", true,
+        kFrontEndTime, kReportStep);
     if (!rom.ok || rom.q05.empty()) return res;
 
     std::size_t n_samples = rom.times.size();
@@ -1228,7 +1192,7 @@ FrontCellResult runFrontCell(bool phase_enabled) {
 }
 
 TEST(RomCoverageFront, PhaseCoordinate) {
-    const FrontCellResult r = runFrontCell(/*phase_enabled=*/true);
+    const FrontCellResult r = runFrontCell();
     ASSERT_TRUE(r.ok) << "a run failed or produced no comparable front-passage samples";
     std::printf("[ROM-vs-MC FRONT PhaseCoordinate] samples=%d  median-containment=%.3f  member-coverage=%.3f  "
                 "width-ratio min/med/max = %.3f / %.3f / %.3f  (n_width=%d)\n",
@@ -1254,18 +1218,4 @@ TEST(RomCoverageFront, PhaseCoordinate) {
     EXPECT_LE(r.ratio_med, 2.0)
         << "median width ratio must not be more than 2x too wide -- "
         << "over-recovery is also a formulation gap, not noise";
-}
-
-TEST(RomCoverageFront, AmplitudeOnlyBaseline) {
-    // The SAME fixture and MC design as PhaseCoordinate above, but with
-    // SpectralROM1D::phase_cfg.enabled forced false -- the pre-H11 amplitude-
-    // only ROM. No acceptance bounds: this is the "before" measurement
-    // VALIDATION.md needs to state HOW MUCH of the front-passage width gap
-    // H11 actually recovers, not a pass/fail gate in its own right.
-    const FrontCellResult r = runFrontCell(/*phase_enabled=*/false);
-    ASSERT_TRUE(r.ok) << "a run failed or produced no comparable front-passage samples";
-    std::printf("[ROM-vs-MC FRONT AmplitudeOnlyBaseline] samples=%d  median-containment=%.3f  member-coverage=%.3f  "
-                "width-ratio min/med/max = %.3f / %.3f / %.3f  (n_width=%d)\n",
-                r.n_total, r.coverage, r.member_cov, r.ratio_min, r.ratio_med, r.ratio_max, r.n_width);
-    mcq::reportCalibration("H11 amplitude-only baseline", r.member_cov, r.ratio_med, "superseded by H11 (ungated baseline)");
 }

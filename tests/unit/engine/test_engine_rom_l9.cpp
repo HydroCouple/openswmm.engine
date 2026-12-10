@@ -7,7 +7,7 @@
  * T26  a pipe into a 2D basin: store level negative for x > 0, upstream band non-zero,
  *      zero perturbation exact;
  * T27  a rain-only model never builds a Manning system;
- * T37  (commit 4c) the rain planes are the store-free system: L9_STORE on equals L9_STORE=0;
+ * T37  (commit 6, hook-free) the rain planes carry no store slot: state and edges live on the active nodes;
  * T38  a tied manhole carries no rain deviation while its Manning Psi is non-zero;
  * T43  (commit 4c) Example 8: the outlet chord fires and the deterministic run is untouched.
  *
@@ -251,11 +251,16 @@ struct RainRun {
     std::vector<std::vector<int>> ties;         // tied active nodes per step
     std::vector<std::vector<char>> pinned;      // rom1dRainPinned() per step
     int slots = 0;
+    // T37 (hook-free): structure of the rain planes against the store-augmented Manning system.
+    int steps_with_planes = 0;
+    bool rain_edges_unmapped = true;    // every rain edge joins two ACTIVE nodes (index < na)
+    bool rain_state_na_rows = true;     // rain state = planes x na (no slot rows)
+    bool manning_has_slot_edge = false; // the Manning edges DO reach a store slot (vacuity guard)
 };
 
 /// Same coupled model with an extra manhole J4 coupled at vertex 1 (it can stand in the pond) and a
-/// FORCING_VECTOR plane on the J1 inflow. `store` = false runs with L9_STORE=0.
-RainRun runRain(const fs::path& dir, const std::string& tag, bool store, bool tie_manhole, double carve) {
+/// FORCING_VECTOR plane on the J1 inflow. 
+RainRun runRain(const fs::path& dir, const std::string& tag, bool /*store*/, bool tie_manhole, double carve) {
     RainRun r;
     const fs::path inp = dir / (tag + ".inp"), rpt = dir / (tag + ".rpt"), out = dir / (tag + ".out");
     std::string unc = std::string(tie_manhole ? "1 J4 0.7 1.0\n" : "") +
@@ -266,11 +271,9 @@ RainRun runRain(const fs::path& dir, const std::string& tag, bool store, bool ti
         model.replace(model.find(j4), j4.size(), "J4 0.0 0.15 0 0 0");
     }
     { std::ofstream f(inp); f << model; }
-    setenv("L9_STORE", store ? "1" : "0", 1);
     SWMM_Engine eng = swmm_engine_create();
     const bool opened = swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(), out.string().c_str(), nullptr) == SWMM_OK &&
                         swmm_engine_initialize(eng) == SWMM_OK && swmm_engine_start(eng, 1) == SWMM_OK;
-    unsetenv("L9_STORE");
     if (!opened) { swmm_engine_destroy(eng); return r; }
     auto* impl = static_cast<openswmm::SWMMEngine*>(eng);
     double el = 0.0;
@@ -282,6 +285,21 @@ RainRun runRain(const fs::path& dir, const std::string& tag, bool store, bool ti
         r.ties.push_back(std::move(t));
         r.pinned.push_back(impl->rom1dRainPinned());
         r.slots = std::max(r.slots, impl->rom1dStoreSlots());
+        const std::size_t na = impl->rom1dManningPsi().size();
+        if (na > 0) {
+            const int np = impl->rom1dAdditivePlanes();
+            if (np > 0) {
+                ++r.steps_with_planes;
+                if (impl->rom1dAdditiveState().size() != static_cast<std::size_t>(np) * na) r.rain_state_na_rows = false;
+                for (const auto* lst : {&impl->rom1dAdditiveEdges(), &impl->rom1dAdditiveEdgesNeg()})
+                    for (const auto& e : *lst)
+                        if (e.up >= static_cast<int>(na) || e.dn >= static_cast<int>(na))
+                            r.rain_edges_unmapped = false;
+            }
+            for (const auto& e : impl->rom1dManningEdges())
+                if (e.up >= static_cast<int>(na) || e.dn >= static_cast<int>(na))
+                    r.manning_has_slot_edge = true;
+        }
     }
     swmm_engine_end(eng);
     swmm_engine_report(eng);
@@ -293,27 +311,19 @@ RainRun runRain(const fs::path& dir, const std::string& tag, bool store, bool ti
 
 }  // namespace
 
-// T37: the rain planes do not see the store: with the store on (slots, ties, the slot rows), the
-// rain-plane state is EXPECT_EQ to the L9_STORE=0 system at every step.
-TEST(RomL9Engine, RainPlanesAreTheStoreFreeSystem) {
+// T37 (replaces the hook-based comparison in commit 6): D9, the rain planes carry no store. With a store
+// slot and a tied manhole present, the rain planes live on the na active nodes only (state = planes x na,
+// every rain edge joins two active nodes), while the Manning plane's own edge list does reach the slot.
+TEST(RomL9Engine, RainPlanesCarryNoStoreSlot) {
     const fs::path dir = fs::current_path() / "rom_l9_out";
     fs::create_directories(dir);
-    const RainRun on = runRain(dir, "t37_on", true, true, 0.0);
-    const RainRun off = runRain(dir, "t37_off", false, true, 0.0);
+    const RainRun on = runRain(dir, "t37", true, true, 0.0);
     ASSERT_TRUE(on.ok);
-    ASSERT_TRUE(off.ok);
-    ASSERT_GT(on.slots, 0) << "no store slot: the comparison would be vacuous";
-    ASSERT_EQ(off.slots, 0);
-    ASSERT_EQ(on.rain.size(), off.rain.size());
-    bool nonzero = false;
-    for (std::size_t i = 0; i < on.rain.size(); ++i) {
-        ASSERT_EQ(on.rain[i].size(), off.rain[i].size()) << "step " << i;
-        for (std::size_t k = 0; k < on.rain[i].size(); ++k) {
-            ASSERT_EQ(on.rain[i][k], off.rain[i][k]) << "step " << i << " entry " << k;
-            nonzero = nonzero || on.rain[i][k] != 0.0;
-        }
-    }
-    EXPECT_TRUE(nonzero) << "the rain plane never moved: the fixture does not test it";
+    ASSERT_GT(on.slots, 0) << "no store slot: the check would be vacuous";
+    ASSERT_GT(on.steps_with_planes, 0) << "no rain plane ever ran";
+    EXPECT_TRUE(on.manning_has_slot_edge) << "the Manning plane never used a slot edge: the fixture does not test D9";
+    EXPECT_TRUE(on.rain_state_na_rows) << "rain-plane state has slot rows";
+    EXPECT_TRUE(on.rain_edges_unmapped) << "a rain edge reaches a store slot";
 }
 
 // T38: a manhole tied to the store is unpinned for the Manning plane but keeps the rain planes' pinned

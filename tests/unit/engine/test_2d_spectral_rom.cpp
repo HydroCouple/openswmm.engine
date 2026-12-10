@@ -1161,12 +1161,8 @@ TEST(SpectralROM, CouplingFluxUsesROM1DHeadsPerMember) {
     f.rom.seed(h2d.data());
 
     // ---- Build a 5-node SpectralROM1D ----
-    GraphEigenBasis basis1d;
-    CsrGraph L1d = make_1d_chain_for_5a(5);
-    basis1d.build(L1d, 3);
-
     SpectralROM1D rom1d;
-    rom1d.basis         = &basis1d;
+    rom1d.n_nodes       = 5;
     rom1d.n_ensemble    = M;
     rom1d.mannings_pert = 0.0;
     rom1d.runoff_pert   = 0.0;
@@ -1174,19 +1170,15 @@ TEST(SpectralROM, CouplingFluxUsesROM1DHeadsPerMember) {
     // All nodes active, no outfalls.
     rom1d.full_to_active = {0, 1, 2, 3, 4};
 
-    // Set a_ensemble so reconstructHead(i, active_node=0) = i * h_step.
-    // reconstructHead(i,0) = a[i,0]*P[0,0]  →  a[i,0] = i*h_step / P[0,0]
-    // (formula works for any sign of P[0,0])
-    double P00    = basis1d.P[0];  // P[mode=0, node=0]
-    double h_step = 0.02;          // 2 cm per member step
-    auto   nk1    = static_cast<std::size_t>(rom1d.n_kept);
-    for (int i = 0; i < M; ++i) {
-        auto ui = static_cast<std::size_t>(i);
-        for (std::size_t j = 0; j < nk1; ++j)
-            rom1d.a_ensemble[ui * nk1 + j] = 0.0;
-        rom1d.a_ensemble[ui * nk1 + 0] = (i * h_step) / P00;
+    // Member i's 1D head sits i * h_step above the deterministic head at every node
+    // (the member correction the engine hands over: M x n_nodes).
+    const double h_step = 0.02;   // 2 cm per member step
+    {
+        std::vector<double> corr(static_cast<std::size_t>(M) * 5, 0.0);
+        for (int i = 0; i < M; ++i)
+            for (std::size_t n = 0; n < 5; ++n) corr[static_cast<std::size_t>(i) * 5 + n] = i * h_step;
+        rom1d.setMemberAdditive(corr.data());
     }
-    std::fill(rom1d.mode_active.begin(), rom1d.mode_active.end(), true);
 
     // Coupling point: cell 0, node_idx 0 → active_1d_idx 0.
     CouplingPoint cp;
@@ -1237,7 +1229,6 @@ TEST(SpectralROM, CouplingFluxUsesROM1DHeadsPerMember) {
 namespace {
 struct CouplingRig {
     Fixture f;
-    GraphEigenBasis basis1d;
     SpectralROM1D rom1d;
     std::vector<CouplingPoint> cps;
     explicit CouplingRig(double h2d = 0.05) {
@@ -1246,9 +1237,7 @@ struct CouplingRig {
         f.rom.initialize();
         std::vector<double> h(static_cast<std::size_t>(f.rom.n_tri), h2d);
         f.rom.seed(h.data());
-        CsrGraph L1d = make_1d_chain_for_5a(5);
-        basis1d.build(L1d, 3);
-        rom1d.basis = &basis1d;
+        rom1d.n_nodes = 5;
         rom1d.n_ensemble = f.rom.n_ensemble;
         rom1d.mannings_pert = 0.0;
         rom1d.runoff_pert = 0.0;
@@ -1261,14 +1250,10 @@ struct CouplingRig {
     }
     /// Give member i a 1D head deviation of i*step at every node (any units).
     void memberDeviation(double step) {
-        const double P00 = basis1d.P[0];
-        const auto nk1 = static_cast<std::size_t>(rom1d.n_kept);
-        for (int i = 0; i < rom1d.n_ensemble; ++i) {
-            auto ui = static_cast<std::size_t>(i);
-            for (std::size_t j = 0; j < nk1; ++j) rom1d.a_ensemble[ui * nk1 + j] = 0.0;
-            rom1d.a_ensemble[ui * nk1] = i * step / P00;   // exact at node 0
-        }
-        std::fill(rom1d.mode_active.begin(), rom1d.mode_active.end(), true);
+        std::vector<double> corr(static_cast<std::size_t>(rom1d.n_ensemble) * 5, 0.0);
+        for (int i = 0; i < rom1d.n_ensemble; ++i)
+            for (std::size_t n = 0; n < 5; ++n) corr[static_cast<std::size_t>(i) * 5 + n] = i * step;
+        rom1d.setMemberAdditive(corr.data());
     }
     double maxChange(const std::vector<double>& a0, const std::vector<double>& add0) const {
         double w = 0.0;
@@ -1476,12 +1461,8 @@ TEST(SpectralROM, CouplingFluxFallsBackForOutfallNode) {
     }
     f.rom.seed(h2d.data());
 
-    GraphEigenBasis basis1d;
-    CsrGraph L1d = make_1d_chain_for_5a(5);
-    basis1d.build(L1d, 3);
-
     SpectralROM1D rom1d;
-    rom1d.basis         = &basis1d;
+    rom1d.n_nodes       = 5;
     rom1d.n_ensemble    = M;
     rom1d.mannings_pert = 0.0;
     rom1d.runoff_pert   = 0.0;
@@ -1489,14 +1470,13 @@ TEST(SpectralROM, CouplingFluxFallsBackForOutfallNode) {
     // Node 0 maps to -1 → outfall → fallback to deterministic head.
     rom1d.full_to_active = {-1, 0, 1, 2, 3};
 
-    // Set wildly different a_ensemble per member — if fallback works, it won't matter.
-    auto nk1 = static_cast<std::size_t>(rom1d.n_kept);
-    for (int i = 0; i < M; ++i) {
-        auto ui = static_cast<std::size_t>(i);
-        for (std::size_t j = 0; j < nk1; ++j)
-            rom1d.a_ensemble[ui * nk1 + j] = static_cast<double>(i) * 10.0;
+    // Wildly different member deviations: if the fallback works, it won't matter.
+    {
+        std::vector<double> corr(static_cast<std::size_t>(M) * 5, 0.0);
+        for (int i = 0; i < M; ++i)
+            for (std::size_t n = 0; n < 5; ++n) corr[static_cast<std::size_t>(i) * 5 + n] = static_cast<double>(i) * 10.0;
+        rom1d.setMemberAdditive(corr.data());
     }
-    std::fill(rom1d.mode_active.begin(), rom1d.mode_active.end(), true);
 
     CouplingPoint cp;
     cp.cell_idx      = 0;

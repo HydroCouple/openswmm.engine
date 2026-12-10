@@ -144,8 +144,6 @@ struct RunResult {
     std::map<std::string, std::vector<int>> flag;   // H17 step 4 (ROM run)
     std::vector<double> times;
     bool ok = false;
-    long split_steps = -1, split_fallbacks = -1;   // L-1d: flow-split solver counters (ROM run)
-    int split_max_k = 0;
 };
 
 RunResult runCase(const std::string& inp_text, const std::string& tag, bool with_rom,
@@ -169,8 +167,6 @@ RunResult runCase(const std::string& inp_text, const std::string& tag, bool with
     bool opened = swmm_engine_open(h, inp_path.c_str(), rpt_path.c_str(), nullptr, nullptr) == 0;
     if (opened) {
         auto* e0 = static_cast<openswmm::SWMMEngine*>(h);
-        if (const char* v = std::getenv("H17_K_MODES")) e0->rom1dModeCountOverride() = std::atoi(v);
-        if (const char* q = std::getenv("H17_QSR")) e0->rom1dQuasiStatic() = std::atoi(q) != 0;
         if (const char* q = std::getenv("H14_DIRECTIONAL")) e0->rom1dDirectionalConfig().enabled = std::atoi(q) != 0;
     }
     if (!opened || swmm_engine_initialize(h) != 0 || swmm_engine_start(h, 0) != 0) {
@@ -191,20 +187,11 @@ RunResult runCase(const std::string& inp_text, const std::string& tag, bool with
 
     double elapsed = 1.0, t_prev = 0.0;
     int stalled = 0;
-    std::ofstream phi_out;
-    std::map<std::string, int> phi_nodes;
-    if (with_rom && std::getenv("H17_PHI_OUT") && std::getenv("H17_PHI_NODES")) {
-        phi_out.open(std::getenv("H17_PHI_OUT"));
-        std::stringstream ss(std::getenv("H17_PHI_NODES"));
-        std::string nm;
-        while (std::getline(ss, nm, ',')) if (idx.count(nm)) phi_nodes[nm] = idx.at(nm);
-    }
     // H2 re-measure (2026-10-12): H17_PUMP_TRACE=1 prints every pump on/off
     // switch and every basis rebuild (cold-forced or not) with its time.
     const bool pump_trace = with_rom && std::getenv("H17_PUMP_TRACE");
     std::vector<int> pumps;
     std::vector<char> pump_on;
-    int last_att = 0, last_cold = 0;
     if (pump_trace) {
         for (int j = 0; j < static_cast<int>(ctx.links.type.size()); ++j)
             if (ctx.links.type[static_cast<std::size_t>(j)] == openswmm::LinkType::PUMP) {
@@ -223,40 +210,12 @@ RunResult runCase(const std::string& inp_text, const std::string& tag, bool with
                     pump_on[p] = on;
                 }
             }
-            if (rom->basis_updates_attempted_ != last_att || rom->basis_rebuilds_cold_forced_ != last_cold) {
-                std::printf("[H2-trace] t=%7.0f rebuild%s (attempts %d, cold-forced %d)\n", t_now,
-                            rom->basis_rebuilds_cold_forced_ != last_cold ? " COLD" : "",
-                            rom->basis_updates_attempted_, rom->basis_rebuilds_cold_forced_);
-                last_att = rom->basis_updates_attempted_; last_cold = rom->basis_rebuilds_cold_forced_;
-            }
         }
         stalled = (t_now - t_prev < 1e-9) ? stalled + 1 : 0;
         if (stalled > 200) break;
         for (double b = std::floor(t_prev / kReportStep + 1.0) * kReportStep;
              b <= t_now + 1e-6 && b <= end_time_s + 1e-6; b += kReportStep) {
             out.times.push_back(b);
-            // H17 diagnostic: phi and its truncated reconstruction P P^T phi at
-            // the nodes named in H17_PHI_NODES, one line per node per report.
-            if (rom && phi_out.is_open()) {
-                const auto& phi = eng->rom1dFlowResponse();
-                const auto& P = rom->basis->P;
-                const std::size_t nn = static_cast<std::size_t>(rom->n_nodes);
-                const std::size_t nk = static_cast<std::size_t>(rom->n_kept);
-                if (phi.size() == nn) {
-                    std::vector<double> c(nk, 0.0);
-                    for (std::size_t j = 0; j < nk; ++j)
-                        for (std::size_t i = 0; i < nn; ++i) c[j] += P[j * nn + i] * phi[i];
-                    for (const auto& [nm, ui] : phi_nodes) {
-                        const int ai = rom->full_to_active[static_cast<std::size_t>(ui)];
-                        if (ai < 0) continue;
-                        double rec = 0.0;
-                        for (std::size_t j = 0; j < nk; ++j) rec += P[j * nn + static_cast<std::size_t>(ai)] * c[j];
-                        phi_out << b << ' ' << nm << ' ' << phi[static_cast<std::size_t>(ai)] << ' ' << rec << ' '
-                                << (ctx.nodes.head[static_cast<std::size_t>(ui)] - ctx.nodes.invert_elev[static_cast<std::size_t>(ui)])
-                                << ' ' << (rom->q95[static_cast<std::size_t>(ai)] - rom->q05[static_cast<std::size_t>(ai)]) << '\n';
-                    }
-                }
-            }
             for (const auto& [nm, ui] : idx) {
                 out.heads[nm].push_back(ctx.nodes.head[static_cast<std::size_t>(ui)]);
                 if (rom && rom->is_ready()) {
@@ -271,63 +230,6 @@ RunResult runCase(const std::string& inp_text, const std::string& tag, bool with
         }
         t_prev = t_now;
         if (t_now >= end_time_s) break;
-    }
-    // H18 (A.4 risks, RELAXATION_RATES.md §8): rebuild counts, and on the
-    // generalized basis the Ritz residual |Lc v - lambda S v| / |lambda S v|,
-    // the largest normalized off-diagonal of P^T Lc P, and how many kept modes
-    // carry more than 90 % of their S-mass on nodes with zero response.
-    if (rom) {
-        std::printf("[H18-diag] %s attempts=%d failed=%d cold=%d storage_basis=%d k=%d\n", tag.c_str(),
-                    rom->basis_updates_attempted_, rom->basis_updates_failed_,
-                    rom->basis_rebuilds_cold_forced_, rom->hasStorage() ? 1 : 0, rom->n_kept);
-        const auto& Lc = eng->rom1dConductance();
-        const auto& S = eng->rom1dStorage();
-        const auto& rates = eng->rom1dModeRates();
-        const auto& phi = eng->rom1dFlowResponse();
-        const std::size_t nn = static_cast<std::size_t>(rom->n_nodes);
-        const std::size_t nk = static_cast<std::size_t>(rom->n_kept);
-        if (rom->hasStorage() && Lc.n == rom->n_nodes && S.size() == nn && rates.size() == nk) {
-            const auto& P = rom->basis->P;
-            std::vector<double> LP(nk * nn, 0.0);
-            for (std::size_t j = 0; j < nk; ++j)
-                openswmm::uncertainty::csr_matvec(Lc, &P[j * nn], &LP[j * nn]);
-            double res_max = 0.0, off_max = 0.0, rmin = 1e300, rmax = 0.0;
-            int wasted = 0;
-            for (std::size_t j = 0; j < nk; ++j) {
-                double num = 0.0, den = 0.0, mz = 0.0, mt = 0.0;
-                for (std::size_t i = 0; i < nn; ++i) {
-                    const double sv = rates[j] * S[i] * P[j * nn + i];
-                    num += (LP[j * nn + i] - sv) * (LP[j * nn + i] - sv);
-                    den += sv * sv;
-                    const double m = S[i] * P[j * nn + i] * P[j * nn + i];
-                    mt += m;
-                    if (phi.size() == nn && phi[i] == 0.0) mz += m;
-                }
-                if (den > 0.0) res_max = std::max(res_max, std::sqrt(num / den));
-                if (mt > 0.0 && mz / mt > 0.9) ++wasted;
-                rmin = std::min(rmin, rates[j]);
-                rmax = std::max(rmax, rates[j]);
-                for (std::size_t q = 0; q < nk; ++q) {
-                    if (q == j) continue;
-                    double o = 0.0;
-                    for (std::size_t i = 0; i < nn; ++i) o += P[q * nn + i] * LP[j * nn + i];
-                    off_max = std::max(off_max, std::fabs(o) / std::sqrt(std::max(rates[j] * rates[q], 1e-300)));
-                }
-            }
-            double smin = 1e300, smax = 0.0;
-            for (double v : S) { smin = std::min(smin, v); smax = std::max(smax, v); }
-            std::printf("[H18-diag] %s rates %.3e..%.3e 1/s  storage %.1f..%.1f ft2  ritz_residual_max=%.3e"
-                        "  offdiag_max=%.3e  modes_on_zero_response=%d/%zu\n", tag.c_str(), rmin, rmax,
-                        smin, smax, res_max, off_max, wasted, nk);
-        }
-    }
-    if (rom) {
-        const auto& fsp = eng->rom1dFlowSplit();
-        out.split_steps = fsp.split_steps;
-        out.split_fallbacks = fsp.fallbacks;
-        out.split_max_k = fsp.max_k;
-        std::printf("[L1d] %s split_steps=%ld max_k=%d fallbacks=%ld\n", tag.c_str(), fsp.split_steps,
-                    fsp.max_k, fsp.fallbacks);
     }
     out.ok = !out.times.empty();
     cleanup();
@@ -429,8 +331,6 @@ TEST(RomCoverageStructures, Example8ConduitManningBandsVsMonteCarlo) {
     ASSERT_TRUE(rom.ok) << "ROM run";
     ASSERT_FALSE(rom.q05.empty()) << "ROM produced no quantiles";
     // L-1: W1 beside Or1 at JI6 is a flow split with the weir-fed channel below it.
-    EXPECT_GT(rom.split_steps, 0) << "Example 8 has a flow split: the direct law must run";
-    EXPECT_EQ(rom.split_fallbacks, 0) << "the direct solve must never fall back silently";
 
     std::size_t n_s = rom.times.size();
     for (const auto& r : mc) n_s = std::min(n_s, r.times.size());
@@ -564,8 +464,5 @@ TEST(RomCoverageStructures, DiversionBelowWeirVsMonteCarlo) {
         std::sort(ratios_all.begin(), ratios_all.end());
         mcq::reportCalibration(cs.which == 'C' ? "L-1d diversion (case C)" : "L-1d no split (case B)",
                                n_cov ? cov_sum / n_cov : 0.0, ratios_all.empty() ? 0.0 : ratios_all[ratios_all.size() / 2], "-");
-        EXPECT_EQ(rom.split_fallbacks, 0) << "the direct solve must never fall back silently";
-        if (cs.which == 'C') EXPECT_GT(rom.split_steps, 0) << "case C has a split: the law must run";
-        else                 EXPECT_EQ(rom.split_steps, 0) << "case B has no split: bit-identical to the sweep";
-    }
+        }
 }

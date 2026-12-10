@@ -85,15 +85,11 @@
 #ifdef OPENSWMM_HAS_2D
 #include "../2d/SurfaceRouter2D.hpp"
 #include "../uncertainty/UncertaintyConfig.hpp"
-#include "../uncertainty/GraphEigenBasis.hpp"
 #include "../uncertainty/NetworkLaplacian1D.hpp"
 #include "../uncertainty/SpectralROM1D.hpp"
 #include "../uncertainty/RomThreshold.hpp"
-#include "../uncertainty/RomSurchargeAttenuation.hpp"
-#include "../uncertainty/RomPhaseCoordinate.hpp"
 #include "../uncertainty/RomDirectionalOperator.hpp"
 #include "../uncertainty/RomFlowResponse.hpp"
-#include "../uncertainty/RomFlowSplit.hpp"
 #include "../uncertainty/RomAdditiveChannel.hpp"
 #include "../uncertainty/RomManningPlane.hpp"
 #include "../uncertainty/RomOutfallStore.hpp"
@@ -1066,42 +1062,11 @@ public:
     /** @brief True when an [UNCERTAINTY] QUALITY source is active (PR 13b WQ layer). */
     bool wq_unc_active() const noexcept { return wq_unc_active_; }
 
-    /**
-     * @brief PR H5: per-active-node surcharge-attenuation factor from the
-     * most recent stepRouting() call (active-node space, same indexing as
-     * rom1d_active_map_/rom1d()'s buffers). Empty before the first step or
-     * when the 1D ROM isn't built. Test/diagnostic accessor.
-     */
-    const std::vector<double>& rom1dAlphaBuffer() const noexcept { return rom1d_alpha_buf_; }
-    /// H5b: mutable access to the surcharge-attenuation dials (ramp band,
-    /// floor). Read every routing step by computeSurchargeAlpha(), so it can be
-    /// set any time before stepping. Not parser-exposed; test/calibration knob.
-    uncertainty::SurchargeAttenuationConfig& rom1dSurchargeConfig() noexcept { return rom1d_surcharge_cfg_; }
-    /// H14: mutable access to the Froude-gate dials of the directional 1D
-    /// operator (enabled, fr_lo, fr_hi). Read every routing step. Not
-    /// parser-exposed; test/calibration knob.
+    /// H14: mutable access to the Froude-gate dials (enabled, fr_lo, fr_hi) of the
+    /// flow response's supercritical relay (L-9: the only remaining use of the gate).
+    /// Read every routing step. Not parser-exposed; test/calibration knob.
     uncertainty::DirectionalOperatorConfig& rom1dDirectionalConfig() noexcept { return rom1d_directional_cfg_; }
-    /// H14: fraction of conduits whose upstream coupling was gated (> 0) at
-    /// the most recent operator assembly; 0 when no operator is installed.
-    double rom1dDirectionalGatedFraction() const noexcept { return rom1d_dir_gated_frac_; }
 
-    /**
-     * @brief PR H11: mutable access to the phase-coordinate config. Intended
-     * for the open()->initialize() window (same pattern as
-     * surfaceRouter2D().options()) so tests/callers can flip
-     * PhaseConfig::enabled off, or retune the physical dials, before the
-     * first stepRouting() call. No .inp parser key exists for this (matches
-     * H5's SurchargeAttenuationConfig, an internal knob only).
-     */
-    uncertainty::PhaseConfig& rom1dPhaseConfig() noexcept { return rom1d_phase_cfg_; }
-
-    /**
-     * @brief PR H11: per-active-node travel-time field T̄(x) from the most
-     * recent refreshRom1dTravelTime() call (active-node space, same indexing
-     * as rom1d_active_map_/rom1d()'s buffers). Empty before the first
-     * refresh or when the 1D ROM isn't built. Test/diagnostic accessor.
-     */
-    const std::vector<double>& rom1dTravelTimeBuffer() const noexcept { return rom1d_tbar_buf_; }
 #endif
 
 private:
@@ -1264,53 +1229,24 @@ private:
     // to <rpt>.uncertainty.csv at report boundaries in postOutputSnapshot().
     // Forwarded to surface_router_.setROM1D() so 2D coupling can read
     // per-member 1D heads (SpectralROM::applyCouplingFlux).
-    std::unique_ptr<uncertainty::GraphEigenBasis> rom1d_basis_;
     std::unique_ptr<uncertainty::SpectralROM1D>   rom1d_;
     std::vector<int>    rom1d_active_map_; ///< active_idx -> full_node_idx (for head extraction)
     std::vector<double> rom1d_h_buf_;      ///< per-active-node deterministic head buffer (reused each step)
     std::vector<double> rom1d_invert_buf_; ///< per-active-node invert elevations (filled once at build)
-    std::vector<double> rom1d_sens_buf_;   ///< per-active-node depth (head - invert): Manning-sensitivity reference (PR 10)
-    std::vector<double> rom1d_alpha_buf_;  ///< per-active-node PR H5 surcharge-attenuation factor (reused each step)
     // PR H14 — Froude-gated directional operator
     uncertainty::DirectionalOperatorConfig rom1d_directional_cfg_;
     std::vector<int>    rom1d_conduit_link_;   ///< edge -> link index: conduits, then (PR H17) structures, each group in link order
-    // PR H17 — the ROM graph's edge view: every conduit, then every pump,
-    // orifice, weir and outlet, filled from the H snapshot each step.
-    std::vector<double> rom1d_edge_off_;
-    std::vector<int>    rom1d_edge_n1_, rom1d_edge_n2_;
-    /// Fill rom1d_edge_* from a snapshot. Returns the edge count, or 0 when
-    /// the snapshot does not match the edges buildROM1D() collected.
-    int rom1dEdgesFromSnapshot(const dynwave::HSnapshot& snap) noexcept;
-    /// ROM regime inputs for this step, whatever the routing method: edge
-    /// conductances into rom1d_edge_* plus per-link Froude and per-node
-    /// surcharge flags. Uses the dynamic-wave snapshot when it is valid, and
-    /// otherwise (FLOW_ROUTING FV, KINWAVE) derives the same quantities from
-    /// the published hydraulic state with the solver's own Picard formula.
-    /// Returns the edge count, 0 when nothing is available.
-    int rom1dRegime(double dt, const double** link_froude, const std::uint8_t** surcharged) noexcept;
     std::vector<char>   rom1d_fs_pinned_;   ///< nodes overflowing at the rim (phi = 0)
     std::vector<double> rom1d_floor_buf_;   ///< per-node member floor min(invert, h_det)
-    std::vector<double>       rom1d_state_froude_;
-    std::vector<std::uint8_t> rom1d_state_surch_;
     bool rom1d_flow_source_ = true;
     /// PR H17 step 4: per-active-node band validity flag, refreshed at each
     /// report boundary (see refreshRom1dBandFlags()).
     std::vector<std::uint8_t> rom1d_flag_;
     void refreshRom1dBandFlags() noexcept;
     std::vector<uncertainty::FlowEdge> rom1d_fs_edges_;   ///< flowing links, oriented (scratch)
-    std::vector<double> rom1d_fs_phi_;                    ///< phi per active node (scratch)
-    uncertainty::FlowResponseSolver rom1d_fs_solver_;     ///< L-1d: flow response below a flow split (sweep elsewhere)
-    /// Fill rom1d_sens_buf_ with phi = dh/d(ln n): the head shift that lets
-    /// every conduit carry its deterministic flow again after its roughness
-    /// rises. Returns false (buffer untouched) when the solve is singular.
+    /// Flow-response edges for the planes (L-9: no phi sweep): the oriented flowing links with
+    /// their slopes, the supercritical relay and the pinned set. Returns false when no ROM.
     bool computeRom1dFlowSource() noexcept;
-    std::vector<int>    rom1d_dir_a1_, rom1d_dir_a2_, rom1d_dir_sign_;   ///< per-conduit scratch
-    std::vector<double> rom1d_dir_w_, rom1d_dir_fr_, rom1d_dir_drop_, rom1d_dir_M_;
-    double rom1d_dir_gated_frac_ = 0.0;
-    /// Assemble + install the directional operator from the live H snapshot
-    /// (every routing step; O(E·k²)). Installs nothing — leaving the diagonal
-    /// path bit-identical — when disabled or when no conduit is gated.
-    void refreshRom1dDirectionalOperator(double dt) noexcept;
 
     // ---- SP1: gage-level soft rainfall -> 1D additive channel (H19) ----
     // The spread is split into TWO disjoint planes by coefficient family (H7):
@@ -1344,25 +1280,6 @@ private:
     bool rom1d_soft_field_built_ = false;     ///< Build attempted (success or fallback) -- never retried
     bool rom1d_soft_reduced_ = false;         ///< Reduced path active (K_s < M)
     bool rom1d_soft_corr_warned_ = false;     ///< One-shot "no [COORDINATES]" fallback warning
-    uncertainty::SurchargeAttenuationConfig rom1d_surcharge_cfg_; ///< PR H5 ramp band (defaults [0.9,1.1]); not
-                                            ///< parser-exposed in this PR, internal knob only
-    // ---- PR H11: per-member phase coordinate ------------------------------
-    std::vector<double> rom1d_tbar_buf_;   ///< per-active-node travel time T̄(x) (s); refreshed on its own cadence
-    uncertainty::PhaseConfig rom1d_phase_cfg_; ///< dials (enabled/celerity_factor/max_planes); not parser-exposed,
-                                            ///< internal knob only -- matches H5's SurchargeAttenuationConfig
-    double rom1d_tbar_last_refresh_ = -1.0e9;    ///< sim time (s) of the last refreshRom1dTravelTime() call
-    double rom1d_tbar_refresh_interval_ = 60.0;  ///< min sim time (s) between T̄ refreshes
-    /// Recompute rom1d_tbar_buf_ from the current conduit flow/velocity
-    /// state (see the definition for the full-node scratch construction and
-    /// why this must never be called from buildROM1D()).
-    void refreshRom1dTravelTime() noexcept;
-    // L-8c counters (diagnostic): env OPENSWMM_PHASE_REPORT prints a summary at end()
-    // and, when its value is a path, appends one trace row per refresh.
-    long   rom1d_lag_refreshes_ = 0;
-    double rom1d_lag_max_ = 0.0;
-    int    rom1d_lag_cycle_max_ = 0, rom1d_lag_held_max_ = 0, rom1d_lag_sweeps_max_ = 0;
-    long   rom1d_lag_unconverged_ = 0;
-    std::ofstream rom1d_lag_trace_;
     std::ofstream rom1d_csv_;              ///< 1D ROM quantile CSV, written at report intervals
 
     // ---- PR 13b / H6: water-quality decay-rate uncertainty layer ----------
@@ -1415,16 +1332,6 @@ private:
     void buildRom1DSoftField() noexcept;
 
 public:
-    /// Measurement hook: 1D ROM mode count (0 = built-in rule). Set before initialize().
-    int& rom1dModeCountOverride() noexcept { return rom1d_k_modes_override_; }
-    /// Internal A/B hook: quasi-static residual of the Manning channel (default on). Set before initialize().
-    bool& rom1dQuasiStatic() noexcept { return rom1d_qsr_; }
-    /// Internal A/B hooks (L-9, env L9_PLANE=0 / L9_STORE=0): the full-order Manning plane in place
-    /// of the modal Manning channel, and the outfall pond store in every plane. Default on.
-    bool& rom1dManningPlane() noexcept { return rom1d_l9_plane_; }
-    bool& rom1dOutfallStore() noexcept { return rom1d_l9_store_; }
-    /// Internal A/B hook (L-9 R2, env L9_LAG=0): the conveyance-depth lag of the Manning plane. Default on.
-    bool& rom1dConduitLag() noexcept { return rom1d_l9_lag_; }
     int rom1dConduitLagCount() const noexcept { return rom1d_man_.lagged; }
     /// Diagnostics (L-9): the Manning plane's level per active node (unit coefficient), the
     /// current stores and the tied manholes.
@@ -1440,11 +1347,7 @@ public:
     int rom1dAdditiveSweeps() const noexcept { return rom1d_add_sweeps_; }
     /// Diagnostic: number of additive-channel planes on the last step (H19).
     int rom1dAdditivePlanes() const noexcept { return rom1d_add_np_; }
-    /// Diagnostic: the per-mode rates (1/s) used on the last step (H18,
-    /// docs/uncertainty/RELAXATION_RATES.md); empty before the first
-    /// conductance/storage basis exists.
-    const std::vector<double>& rom1dModeRates() const noexcept { return rom1d_h18_rates_; }
-    /// Diagnostic: node storage S (ft^2) of the last H18 assembly, active space.
+    /// Diagnostic: node storage S (ft^2) of the last step, active space.
     const std::vector<double>& rom1dStorage() const noexcept { return rom1d_h18_S_; }
     /// Diagnostics: the oriented flow-response edges (H17/H19) and the additive
     /// channel state handed to the ROM (P planes × active nodes, or 2P after the
@@ -1498,12 +1401,6 @@ public:
     /// deterministic exchange, positive into the pipe), coupling point × member. The
     /// 2D ROM must book exactly this (booked + pending), whatever its sync batches.
     const std::vector<double>& rom1dStreetExchangeVolume() const noexcept { return rom1d_pg_street_vol_; }
-    /// Diagnostic: conductance Laplacian Lc (ft^2/s) of the last H18 assembly, active space.
-    const uncertainty::CsrGraph& rom1dConductance() const noexcept { return rom1d_h18_Lc_; }
-    /// Diagnostic: the last flow-response field phi per active node (H17).
-    const std::vector<double>& rom1dFlowResponse() const noexcept { return rom1d_fs_phi_; }
-    /// L-1d: counters of the flow-split solver (split_steps, last_k, max_k, closed_nodes, fallbacks).
-    const uncertainty::FlowResponseSolver& rom1dFlowSplit() const noexcept { return rom1d_fs_solver_; }
     /// PR H17: Manning sensitivity from the steady linearized flow response
     /// instead of depth x a fixed elasticity (internal hook while measured).
     bool& rom1dFlowSource() noexcept { return rom1d_flow_source_; }
@@ -1518,11 +1415,6 @@ public:
     bool& rom1dRunoffElasticityEnabled() noexcept { return rom1d_runoff_elasticity_enabled_; }
     const uncertainty::RunoffElasticityProbe& rom1dRunoffProbe() const noexcept { return rom1d_runoff_probe_; }
 private:
-    int rom1d_k_modes_override_ = 0;
-    bool rom1d_qsr_ = true;   ///< H17 quasi-static residual (internal A/B hook)
-    bool rom1d_l9_plane_ = true;   ///< L-9 Manning plane (A/B hook)
-    bool rom1d_l9_store_ = true;   ///< L-9 outfall store (A/B hook)
-    bool rom1d_l9_lag_ = true;     ///< L-9 R2 conveyance-depth lag (A/B hook)
     double rom1d_lag_tau_max_ = 0.0;   ///< largest tau_e used (report only)
     uncertainty::ManningPlane rom1d_man_;
     std::vector<double> rom1d_man_psi_;            ///< Manning plane level, active nodes (unit coefficient)
@@ -1613,12 +1505,7 @@ private:
     long rom1d_pg_admit_below_ = 0;                       ///< members already > 0.05 ft below the invert when their node was admitted
     std::vector<long> rom1d_pg_admit_below_node_;         ///< the same, per active node
     std::vector<double> rom1d_fs_relay_;   ///< H18: per-link head relay (1 - Froude gate) from the flow response
-    std::vector<double> rom1d_h18_wsym_, rom1d_h18_diag_, rom1d_h18_S_, rom1d_h18_rates_, rom1d_h18_tmp_;
-    uncertainty::CsrGraph rom1d_h18_Lc_;
-    /** @brief H18: conductance Laplacian and storage from the current state (needs rom1dRegime() and the flow response of this step). */
-    bool assembleRom1dConductance(double dt) noexcept;
-    /** @brief H18: per-mode generalized Rayleigh rates on the current basis into rom1d_h18_rates_. */
-    void refreshRom1dModeRates() noexcept;
+    std::vector<double> rom1d_h18_S_;   ///< node storage S (ft^2, active space): storage curve + half the top-width area of attached conduits
 
     /// Non-owning pointer to the 2D HDF5 output plugin (lifetime owned by
     /// PluginFactory's output_plugins_). Set in open() when [2D_OPTIONS]

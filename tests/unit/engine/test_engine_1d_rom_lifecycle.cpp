@@ -271,7 +271,7 @@ TEST(SwmmEngine1DRomLifecycle, ExplicitUncertaintySpecBuildsAdvancesAndWritesCsv
     ASSERT_NE(rom1d, nullptr) << "buildROM1D() never fired for an explicit "
                                  "[UNCERTAINTY] 1D spec";
     EXPECT_TRUE(rom1d->is_ready());
-    EXPECT_GT(rom1d->n_kept, 0);
+    EXPECT_GT(rom1d->n_nodes, 0);
     ASSERT_EQ(rom1d->q05.size(), rom1d->q50.size());
     ASSERT_EQ(rom1d->q50.size(), rom1d->q95.size());
 
@@ -757,401 +757,6 @@ TEST(SwmmEngine1DRomLifecycle, RomThresholdCsvAbsentWhenRomNotBuilt) {
     EXPECT_FALSE(fs::exists(dir / "rom_threshold_none.rom_threshold.csv"));
 }
 
-// ============================================================================
-// PR H5 — surcharged-regime sensitivity attenuation, engine-level plumbing.
-// This is a WIRING check (does crown_elev/invert_elev/head reach
-// computeSurchargeAlpha() correctly through the real engine, in the right
-// order relative to initGeometry() -- the same ordering hazard H10's
-// RomThresholdCsvIsWellFormedAndOnReportCadence test documents above), not a
-// restatement of the pure-function ramp math (test_rom_surcharge_attenuation.
-// cpp) or a numerical validation of band widths (the MC coverage fixture in
-// tests/regression/test_rom_coverage.cpp is the real gate for that).
-// ============================================================================
-
-namespace {
-
-/// Deliberately undersized pipes (0.5 ft, vs. the 3.0 ft used elsewhere in
-/// this file) on the same 5-junction chain shape, so a modest 5 CFS inflow
-/// at J1 vastly exceeds conduit capacity and J1 surcharges hard within the
-/// run -- unlike the rest of this file's fixtures, which stay free-surface.
-/// InitDepth is dropped to 0.1 ft (crown is only invert+0.5 ft above invert)
-/// so every node starts well BELOW its own crown, giving the alpha ramp a
-/// real 1 -> 0 transition to cross, not a fixture that's already surcharged
-/// at t=0.
-std::string buildSmallCapacityChainModel(const std::string& extra_sections) {
-    return
-        "[OPTIONS]\n"
-        "FLOW_UNITS           CFS\n"
-        "FLOW_ROUTING         DYNWAVE\n"
-        "START_DATE           01/01/2026\n"
-        "START_TIME           00:00:00\n"
-        "END_DATE             01/01/2026\n"
-        "END_TIME             00:20:00\n"
-        "REPORT_STEP          00:01:00\n"
-        "ROUTING_STEP         5\n"
-        "\n"
-        "[JUNCTIONS]\n"
-        ";;Name  Elev  MaxDepth  InitDepth  SurDepth  Aponded\n"
-        "J1      10.0  8.0       0.1        0         0\n"
-        "J2       8.0  8.0       0.1        0         0\n"
-        "J3       6.0  8.0       0.1        0         0\n"
-        "J4       4.0  8.0       0.1        0         0\n"
-        "J5       2.0  8.0       0.1        0         0\n"
-        "\n"
-        "[OUTFALLS]\n"
-        ";;Name  Elev  Type  Gated\n"
-        "O1      0.0   FREE  NO\n"
-        "\n"
-        "[CONDUITS]\n"
-        ";;Name  From  To  Length  Roughness  InOffset  OutOffset  InitFlow\n"
-        "C1      J1    J2  200.0   0.013      0         0          0.0\n"
-        "C2      J2    J3  200.0   0.013      0         0          0.0\n"
-        "C3      J3    J4  200.0   0.013      0         0          0.0\n"
-        "C4      J4    J5  200.0   0.013      0         0          0.0\n"
-        "C5      J5    O1  200.0   0.013      0         0          0.0\n"
-        "\n"
-        "[XSECTIONS]\n"
-        ";;Link  Shape     Geom1  Geom2  Geom3  Geom4  Barrels\n"
-        "C1      CIRCULAR  0.5    0      0      0      1\n"
-        "C2      CIRCULAR  0.5    0      0      0      1\n"
-        "C3      CIRCULAR  0.5    0      0      0      1\n"
-        "C4      CIRCULAR  0.5    0      0      0      1\n"
-        "C5      CIRCULAR  0.5    0      0      0      1\n"
-        "\n"
-        "[INFLOWS]\n"
-        ";;Node  Constituent  TimeSeries  Type   Mfactor  Sfactor  Baseline  Pattern\n"
-        "J1      FLOW         \"\"          FLOW   1.0      1.0      5.0\n"
-        + extra_sections;
-}
-
-}  // namespace
-
-TEST(SwmmEngine1DRomLifecycle, SurchargeAlphaRisesAsNodeSurcharges) {
-    const fs::path dir = fs::current_path() / "1d_rom_lifecycle_out";
-    fs::create_directories(dir);
-
-    const fs::path inp = dir / "surcharge_alpha.inp";
-    const fs::path rpt = dir / "surcharge_alpha.rpt";
-    {
-        std::ofstream f(inp);
-        f << buildSmallCapacityChainModel("\n[UNCERTAINTY]\n1D MANNINGS_N 0.20\n");
-    }
-
-    SWMM_Engine eng = swmm_engine_create();
-    ASSERT_EQ(swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(),
-                               nullptr, nullptr), SWMM_OK);
-    ASSERT_EQ(swmm_engine_initialize(eng), SWMM_OK);
-    ASSERT_EQ(swmm_engine_start(eng, 1), SWMM_OK);
-
-    auto* impl = static_cast<openswmm::SWMMEngine*>(eng);
-    ASSERT_NE(impl->rom1d(), nullptr)
-        << "5 active junctions (>=4) must be enough for the ROM to build";
-
-    // Track the minimum alpha across all active nodes at each step -- J1
-    // (the inflow point, furthest from the undersized outfall chain) should
-    // dominate the minimum once surcharge develops, without this test having
-    // to assume which active index J1 landed at.
-    bool   have_first = false;
-    double first_max_alpha = -1.0;
-    double last_max_alpha  = -1.0;
-
-    double elapsed = 0.0;
-    int n_steps = 0;
-    while (swmm_engine_step(eng, &elapsed) == SWMM_OK && elapsed > 0.0) {
-        if (++n_steps > 2000) break;   // safety valve
-
-        const auto& alpha = impl->rom1dAlphaBuffer();
-        if (alpha.empty()) continue;
-        double max_alpha = 0.0;
-        for (double a : alpha) max_alpha = std::max(max_alpha, a);
-
-        if (!have_first) { first_max_alpha = max_alpha; have_first = true; }
-        last_max_alpha = max_alpha;
-    }
-    swmm_engine_end(eng);
-
-    ASSERT_TRUE(have_first) << "rom1dAlphaBuffer() must be populated by the "
-                                "first step once the ROM is built and ready";
-    EXPECT_NEAR(first_max_alpha, 0.6, 1e-9)
-        << "every node starts at InitDepth=0.1 ft, well below its own crown "
-           "(invert+0.5 ft) -- alpha must start effectively unattenuated";
-    EXPECT_GT(last_max_alpha, 1.9)
-        << "J1's 5 CFS inflow vastly exceeds the undersized 0.5 ft conduits' "
-           "capacity, so by the end of a 20-minute run at least one node "
-           "must be clearly surcharged (alpha near 0)";
-    EXPECT_GT(last_max_alpha, first_max_alpha)
-        << "alpha must have actually moved, not stayed pinned at its "
-           "starting value";
-
-    swmm_engine_close(eng);
-    swmm_engine_destroy(eng);
-}
-
-// ============================================================================
-// PR H11 — per-member phase coordinate: engine-level T̄ velocity plumbing.
-// The pure computeTravelTime() closed forms are covered by
-// test_rom_phase_coordinate.cpp; the SpectralROM1D-level h_ref selection is
-// covered by the PhaseCoordinate suite in test_spectral_rom1d.cpp. These are
-// the plumbing guard: does the engine's own conduit flow/velocity state,
-// read through refreshRom1dTravelTime(), actually produce a sane T̄(x).
-// ============================================================================
-
-TEST(SwmmEngine1DRomLifecycle, TravelTimeBufferNonNegativeAndAccumulatesDownstream) {
-    // The same sloping 5-junction chain used throughout this file, with a
-    // steady positive InitFlow driving J1->J2->...->J5->O1 downstream. T̄
-    // must be non-negative everywhere, zero at the source (J1), and
-    // non-decreasing along the flow path (each additional conduit can only
-    // add travel time, never subtract it, under the max-relaxation in
-    // computeTravelTime()).
-    const fs::path dir = fs::current_path() / "1d_rom_lifecycle_out";
-    fs::create_directories(dir);
-
-    auto r = driveRun(dir, "phase_travel_time_downstream",
-                      "\n[UNCERTAINTY]\n1D MANNINGS_N 0.20\n");
-    ASSERT_NE(r.eng, nullptr);
-    auto* impl = static_cast<openswmm::SWMMEngine*>(r.eng);
-    ASSERT_NE(impl->rom1d(), nullptr);
-    ASSERT_TRUE(impl->rom1d()->is_ready());
-
-    const auto& tbar = impl->rom1dTravelTimeBuffer();
-    ASSERT_FALSE(tbar.empty())
-        << "T̄ should have been refreshed by the first stepRouting() call "
-           "(the refresh-interval guard always fires on its first call)";
-
-    const auto& full_to_active = impl->rom1d()->full_to_active;
-    const auto& ctx = impl->context();
-    const char* names[5] = {"J1", "J2", "J3", "J4", "J5"};
-    std::vector<double> tbar_by_name(5, -1.0);
-    for (int ui = 0; ui < ctx.n_nodes(); ++ui) {
-        const std::string nm = ctx.node_names.name_of(ui);
-        for (int k = 0; k < 5; ++k) {
-            if (nm != names[k]) continue;
-            ASSERT_LT(static_cast<std::size_t>(ui), full_to_active.size());
-            const int ai = full_to_active[static_cast<std::size_t>(ui)];
-            ASSERT_GE(ai, 0) << names[k] << " should be an active ROM node";
-            tbar_by_name[static_cast<std::size_t>(k)] = tbar[static_cast<std::size_t>(ai)];
-        }
-    }
-    for (int k = 0; k < 5; ++k)
-        ASSERT_GE(tbar_by_name[static_cast<std::size_t>(k)], 0.0) << "node " << names[k];
-
-    EXPECT_NEAR(tbar_by_name[0], 0.0, 1e-9)
-        << "J1 is the source of downstream flow -- zero cumulative travel time";
-    for (int k = 1; k < 5; ++k) {
-        EXPECT_GE(tbar_by_name[static_cast<std::size_t>(k)],
-                  tbar_by_name[static_cast<std::size_t>(k - 1)] - 1e-9)
-            << names[k] << " should not have LESS travel time than " << names[k - 1];
-    }
-    EXPECT_GT(tbar_by_name[4], tbar_by_name[0])
-        << "J5 (farthest downstream) should have strictly more travel time "
-           "than the source J1";
-
-    swmm_engine_close(r.eng);
-    swmm_engine_destroy(r.eng);
-}
-
-TEST(SwmmEngine1DRomLifecycle, StillNetworkGivesZeroTravelTime) {
-    // Reuses the genuinely-flat fixture (all inverts equal, matching
-    // initial/stage depths -> zero head gradient -> zero flow by
-    // construction, NOT a sloping chain with InitFlow=0, which develops
-    // real flow from the very first step -- see
-    // HSnapshotFroudeIsZeroInStillWater's own note above) with
-    // [UNCERTAINTY] added. Zero flow -> every conduit's velocity is below
-    // u_min -> every edge stagnant -> T̄ ≡ 0 everywhere, per
-    // RomPhaseCoordinate.hpp's deliberate answer to u->0 (zero, not a
-    // large/undefined value).
-    const fs::path dir = fs::current_path() / "1d_rom_lifecycle_out";
-    fs::create_directories(dir);
-    const std::string still_model_with_unc =
-        "[OPTIONS]\n"
-        "FLOW_UNITS           CFS\n"
-        "FLOW_ROUTING         DYNWAVE\n"
-        "START_DATE           01/01/2026\n"
-        "START_TIME           00:00:00\n"
-        "END_DATE             01/01/2026\n"
-        "END_TIME             00:20:00\n"
-        "REPORT_STEP          00:01:00\n"
-        "ROUTING_STEP         5\n"
-        "\n"
-        "[JUNCTIONS]\n"
-        ";;Name  Elev  MaxDepth  InitDepth  SurDepth  Aponded\n"
-        "J1      0.0   8.0       1.0        0         0\n"
-        "J2       0.0  8.0       1.0        0         0\n"
-        "J3       0.0  8.0       1.0        0         0\n"
-        "J4       0.0  8.0       1.0        0         0\n"
-        "J5       0.0  8.0       1.0        0         0\n"
-        "\n"
-        "[OUTFALLS]\n"
-        ";;Name  Elev  Type  Stage  Gated\n"
-        "O1      0.0   FIXED 1.0   NO\n"
-        "\n"
-        "[CONDUITS]\n"
-        ";;Name  From  To  Length  Roughness  InOffset  OutOffset  InitFlow\n"
-        "C1      J1    J2  200.0   0.013      0         0          0.0\n"
-        "C2      J2    J3  200.0   0.013      0         0          0.0\n"
-        "C3      J3    J4  200.0   0.013      0         0          0.0\n"
-        "C4      J4    J5  200.0   0.013      0         0          0.0\n"
-        "C5      J5    O1  200.0   0.013      0         0          0.0\n"
-        "\n"
-        "[XSECTIONS]\n"
-        ";;Link  Shape     Geom1  Geom2  Geom3  Geom4  Barrels\n"
-        "C1      CIRCULAR  3.0    0      0      0      1\n"
-        "C2      CIRCULAR  3.0    0      0      0      1\n"
-        "C3      CIRCULAR  3.0    0      0      0      1\n"
-        "C4      CIRCULAR  3.0    0      0      0      1\n"
-        "C5      CIRCULAR  3.0    0      0      0      1\n"
-        "\n"
-        "[UNCERTAINTY]\n"
-        "1D MANNINGS_N 0.20\n";
-
-    const fs::path inp = dir / "phase_travel_time_still.inp";
-    const fs::path rpt = dir / "phase_travel_time_still.rpt";
-    { std::ofstream f(inp); f << still_model_with_unc; }
-
-    SWMM_Engine eng = swmm_engine_create();
-    ASSERT_EQ(swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(),
-                               nullptr, nullptr), SWMM_OK);
-    ASSERT_EQ(swmm_engine_initialize(eng), SWMM_OK);
-    ASSERT_EQ(swmm_engine_start(eng, 1), SWMM_OK);
-
-    double elapsed = 0.0;
-    int n_steps = 0;
-    while (swmm_engine_step(eng, &elapsed) == SWMM_OK && elapsed > 0.0) {
-        if (++n_steps > 500) break;
-    }
-    swmm_engine_end(eng);
-
-    auto* impl = static_cast<openswmm::SWMMEngine*>(eng);
-    ASSERT_NE(impl->rom1d(), nullptr);
-    ASSERT_TRUE(impl->rom1d()->is_ready());
-
-    const auto& tbar = impl->rom1dTravelTimeBuffer();
-    ASSERT_FALSE(tbar.empty());
-    for (std::size_t ai = 0; ai < tbar.size(); ++ai)
-        EXPECT_NEAR(tbar[ai], 0.0, 1e-9) << "active node " << ai;
-
-    swmm_engine_close(eng);
-    swmm_engine_destroy(eng);
-}
-
-// ============================================================================
-// PR H14 — Froude-gated directional operator (engine-level plumbing)
-// ============================================================================
-
-namespace {
-
-/// 5-junction chain on a 5 % slope with 1.0 ft pipes and a 5 CFS inflow:
-/// supercritical in every reach (the H5b surcharged-chain geometry without
-/// the C5 chokepoint). Froude well above the gate's fr_hi = 1.2.
-std::string buildSteepChainModel(const std::string& extra_sections) {
-    return
-        "[OPTIONS]\n"
-        "FLOW_UNITS           CFS\n"
-        "FLOW_ROUTING         DYNWAVE\n"
-        "START_DATE           01/01/2026\n"
-        "START_TIME           00:00:00\n"
-        "END_DATE             01/01/2026\n"
-        "END_TIME             00:15:00\n"
-        "REPORT_STEP          00:01:00\n"
-        "ROUTING_STEP         5\n"
-        "\n"
-        "[JUNCTIONS]\n"
-        ";;Name  Elev  MaxDepth  InitDepth  SurDepth  Aponded\n"
-        "J1      40.0  8.0       0.1        0         0\n"
-        "J2      30.0  8.0       0.1        0         0\n"
-        "J3      20.0  8.0       0.1        0         0\n"
-        "J4      10.0  8.0       0.1        0         0\n"
-        "J5       5.0  8.0       0.1        0         0\n"
-        "\n"
-        "[OUTFALLS]\n"
-        ";;Name  Elev  Type  Gated\n"
-        "O1      0.0   FREE  NO\n"
-        "\n"
-        "[CONDUITS]\n"
-        ";;Name  From  To  Length  Roughness  InOffset  OutOffset  InitFlow\n"
-        "C1      J1    J2  200.0   0.013      0         0          0.0\n"
-        "C2      J2    J3  200.0   0.013      0         0          0.0\n"
-        "C3      J3    J4  200.0   0.013      0         0          0.0\n"
-        "C4      J4    J5  100.0   0.013      0         0          0.0\n"
-        "C5      J5    O1  100.0   0.013      0         0          0.0\n"
-        "\n"
-        "[XSECTIONS]\n"
-        ";;Link  Shape     Geom1  Geom2  Geom3  Geom4  Barrels\n"
-        "C1      CIRCULAR  3.0    0      0      0      1\n"
-        "C2      CIRCULAR  3.0    0      0      0      1\n"
-        "C3      CIRCULAR  3.0    0      0      0      1\n"
-        "C4      CIRCULAR  3.0    0      0      0      1\n"
-        "C5      CIRCULAR  3.0    0      0      0      1\n"
-        "\n"
-        "[INFLOWS]\n"
-        ";;Node  Constituent  TimeSeries  Type   Mfactor  Sfactor  Baseline  Pattern\n"
-        "J1      FLOW         \"\"          FLOW   1.0      1.0      5.0\n"
-        + extra_sections;
-}
-
-}  // namespace
-
-TEST(SwmmEngine1DRomLifecycle, DirectionalOperatorInstalledOnSupercriticalChain) {
-    const fs::path dir = fs::current_path() / "1d_rom_lifecycle_out";
-    fs::create_directories(dir);
-    const fs::path inp = dir / "h14_steep.inp";
-    const fs::path rpt = dir / "h14_steep.rpt";
-    { std::ofstream f(inp); f << buildSteepChainModel("\n[UNCERTAINTY]\n1D MANNINGS_N 0.20\n"); }
-
-    SWMM_Engine eng = swmm_engine_create();
-    ASSERT_EQ(swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(), nullptr, nullptr), SWMM_OK);
-    ASSERT_EQ(swmm_engine_initialize(eng), SWMM_OK);
-    ASSERT_EQ(swmm_engine_start(eng, 1), SWMM_OK);
-    auto* impl = static_cast<openswmm::SWMMEngine*>(eng);
-    ASSERT_NE(impl->rom1d(), nullptr);
-
-    double elapsed = 0.0;
-    int n_steps = 0;
-    double max_gated = 0.0;
-    bool installed_at_end = false;
-    while (swmm_engine_step(eng, &elapsed) == SWMM_OK && elapsed > 0.0) {
-        if (++n_steps > 2000) break;
-        max_gated = std::max(max_gated, impl->rom1dDirectionalGatedFraction());
-        installed_at_end = impl->rom1d()->hasReducedOperator();
-    }
-    swmm_engine_end(eng);
-    EXPECT_GT(max_gated, 0.5)
-        << "a 5% chain at 5 CFS is supercritical in most reaches; the Froude gate must open";
-    EXPECT_TRUE(installed_at_end)
-        << "with gated reaches the directional operator must be installed on the ROM";
-    swmm_engine_close(eng);
-    swmm_engine_destroy(eng);
-}
-
-TEST(SwmmEngine1DRomLifecycle, DirectionalOperatorDisabledLeavesDiagonalPath) {
-    const fs::path dir = fs::current_path() / "1d_rom_lifecycle_out";
-    fs::create_directories(dir);
-    const fs::path inp = dir / "h14_steep_off.inp";
-    const fs::path rpt = dir / "h14_steep_off.rpt";
-    { std::ofstream f(inp); f << buildSteepChainModel("\n[UNCERTAINTY]\n1D MANNINGS_N 0.20\n"); }
-
-    SWMM_Engine eng = swmm_engine_create();
-    ASSERT_EQ(swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(), nullptr, nullptr), SWMM_OK);
-    auto* impl = static_cast<openswmm::SWMMEngine*>(eng);
-    impl->rom1dDirectionalConfig().enabled = false;
-    ASSERT_EQ(swmm_engine_initialize(eng), SWMM_OK);
-    ASSERT_EQ(swmm_engine_start(eng, 1), SWMM_OK);
-    ASSERT_NE(impl->rom1d(), nullptr);
-
-    double elapsed = 0.0;
-    int n_steps = 0;
-    bool ever_installed = false;
-    while (swmm_engine_step(eng, &elapsed) == SWMM_OK && elapsed > 0.0) {
-        if (++n_steps > 2000) break;
-        ever_installed = ever_installed || impl->rom1d()->hasReducedOperator();
-    }
-    swmm_engine_end(eng);
-    EXPECT_FALSE(ever_installed) << "enabled=false must never install an operator";
-    EXPECT_EQ(impl->rom1dDirectionalGatedFraction(), 0.0);
-    swmm_engine_close(eng);
-    swmm_engine_destroy(eng);
-}
-
 // swmm6_rel engine checkpoints (2026-10) do not carry the uncertainty
 // sidecar's ensemble state. Enabling one with the sidecar active must be
 // refused with the reason, not resume later with every band reset to zero.
@@ -1183,38 +788,6 @@ TEST(SwmmEngine1DRomLifecycle, CheckpointIsRefusedWhileTheSidecarRuns) {
 // PR H18: the per-mode-rates hook builds the generalized (conductance /
 // storage) basis on the live network and drives the band with per-mode rates
 // in 1/s. Plumbing only; calibration is the MC gates' job.
-TEST(SwmmEngine1DRomLifecycle, PerModeRatesBuildStorageBasisAndBand) {
-    const fs::path dir = fs::current_path() / "1d_rom_lifecycle_out";
-    fs::create_directories(dir);
-    { std::ofstream f(dir / "h18_rates.inp");
-      f << buildChainModel("\n[UNCERTAINTY]\n1D MANNINGS_N 0.20\n"); }
-    SWMM_Engine h = swmm_engine_create();
-    ASSERT_EQ(swmm_engine_open(h, (dir / "h18_rates.inp").string().c_str(),
-                               (dir / "h18_rates.rpt").string().c_str(), nullptr, nullptr), SWMM_OK);
-    auto* e = static_cast<openswmm::SWMMEngine*>(h);
-    ASSERT_EQ(swmm_engine_initialize(h), SWMM_OK);
-    ASSERT_EQ(swmm_engine_start(h, 0), SWMM_OK);
-    double elapsed = 0.0;
-    int n_steps = 0;
-    while (swmm_engine_step(h, &elapsed) == SWMM_OK && elapsed > 0.0)
-        if (++n_steps > 2000) break;
-    const auto* rom = e->rom1d();
-    ASSERT_NE(rom, nullptr);
-    EXPECT_TRUE(rom->hasStorage()) << "no generalized rebuild happened";
-    ASSERT_EQ(static_cast<int>(e->rom1dModeRates().size()), rom->n_kept);
-    for (double r : e->rom1dModeRates()) EXPECT_GT(r, 0.0);
-    for (double s : e->rom1dStorage()) EXPECT_GE(s, openswmm::constants::MIN_SURFAREA);
-    double max_spread = 0.0;
-    for (std::size_t i = 0; i < rom->q05.size(); ++i) {
-        EXPECT_LE(rom->q05[i], rom->q95[i]) << "node " << i;
-        max_spread = std::max(max_spread, rom->q95[i] - rom->q05[i]);
-    }
-    EXPECT_GT(max_spread, 0.0);
-    swmm_engine_end(h);
-    swmm_engine_close(h);
-    swmm_engine_destroy(h);
-}
-
 // L-9 commit 1 (T24): MIN_SURFAREA is a project-unit option; the ROM floor is ft2.
 TEST(SwmmEngine1DRomLifecycle, MinSurfAreaFloorIsConvertedToSquareFeetOnMetricDeck) {
     const fs::path dir = fs::current_path() / "1d_rom_lifecycle_out";
@@ -1316,3 +889,38 @@ TEST(SwmmEngine1DRomLifecycle, StructureSecantKeepsDeterministicRunBitIdentical)
 }
 #endif
 
+
+// D10 (L-9 commit 6): the surcharged bands are a ranking only under NODE_CONTINUITY EXPLICIT, so the
+// engine records a report warning there, and stays silent under SEMI_IMPLICIT.
+namespace {
+int countExplicitWarnings(SWMM_Engine eng) {
+    int n = 0;
+    const int cnt = swmm_get_warning_count(eng);
+    for (int i = 0; i < cnt; ++i) {
+        const char* w = swmm_get_warning_at(eng, i);
+        if (w && std::string(w).find("NODE_CONTINUITY EXPLICIT") != std::string::npos) ++n;
+    }
+    return n;
+}
+}  // namespace
+
+TEST(SwmmEngine1DRomLifecycle, ExplicitNodeContinuityRecordsRankingOnlyWarning) {
+    const fs::path dir = fs::current_path() / "1d_rom_lifecycle_out";
+    fs::create_directories(dir);
+
+    auto ex = driveRun(dir, "warn_explicit", "\n[UNCERTAINTY]\n1D MANNINGS_N 0.20\n");
+    ASSERT_NE(ex.eng, nullptr);
+    EXPECT_EQ(countExplicitWarnings(ex.eng), 1);
+    swmm_engine_close(ex.eng); swmm_engine_destroy(ex.eng);
+
+    auto semi = driveRun(dir, "warn_semi",
+                         "\n[OPTIONS]\nNODE_CONTINUITY SEMI_IMPLICIT\n\n[UNCERTAINTY]\n1D MANNINGS_N 0.20\n");
+    ASSERT_NE(semi.eng, nullptr);
+    EXPECT_EQ(countExplicitWarnings(semi.eng), 0);
+    swmm_engine_close(semi.eng); swmm_engine_destroy(semi.eng);
+
+    auto none = driveRun(dir, "warn_none", "");
+    ASSERT_NE(none.eng, nullptr);
+    EXPECT_EQ(countExplicitWarnings(none.eng), 0) << "no sidecar: no warning";
+    swmm_engine_close(none.eng); swmm_engine_destroy(none.eng);
+}

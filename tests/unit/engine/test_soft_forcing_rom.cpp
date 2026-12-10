@@ -155,11 +155,8 @@ static SpectralROM1D makeCoefficientRom() {
 }
 
 TEST(SoftForcingFamily, NormalCoefficientIsProbit) {
-    CsrGraph L = make_chain_laplacian(8);
-    GraphEigenBasis basis;
-    ASSERT_TRUE(basis.build(L, 4));
     SpectralROM1D rom = makeCoefficientRom();
-    rom.basis = &basis;
+    rom.n_nodes = 8;
     rom.initialize();
 
     const auto c = rom.softCoefficients(DistType::NORMAL);
@@ -171,11 +168,8 @@ TEST(SoftForcingFamily, NormalCoefficientIsProbit) {
 }
 
 TEST(SoftForcingFamily, LognormalUsesSameProbitCoefficient) {
-    CsrGraph L = make_chain_laplacian(8);
-    GraphEigenBasis basis;
-    ASSERT_TRUE(basis.build(L, 4));
     SpectralROM1D rom = makeCoefficientRom();
-    rom.basis = &basis;
+    rom.n_nodes = 8;
     rom.initialize();
 
     EXPECT_EQ(rom.softCoefficients(DistType::LOGNORMAL),
@@ -183,11 +177,8 @@ TEST(SoftForcingFamily, LognormalUsesSameProbitCoefficient) {
 }
 
 TEST(SoftForcingFamily, UniformCoefficientIsCenteredBand) {
-    CsrGraph L = make_chain_laplacian(8);
-    GraphEigenBasis basis;
-    ASSERT_TRUE(basis.build(L, 4));
     SpectralROM1D rom = makeCoefficientRom();
-    rom.basis = &basis;
+    rom.n_nodes = 8;
     rom.initialize();
 
     const auto c = rom.softCoefficients(DistType::UNIFORM);
@@ -375,11 +366,8 @@ static bool sameRankOrder(const std::vector<double>& a,
 // ---------------------------------------------------------------------------
 
 TEST(SoftForcingFamilyPlanes, BothFamiliesShareOneRankPerMember) {
-    CsrGraph L = make_chain_laplacian(8);
-    GraphEigenBasis basis;
-    ASSERT_TRUE(basis.build(L, 4));
     SpectralROM1D rom = makeCoefficientRom();
-    rom.basis = &basis;
+    rom.n_nodes = 8;
     rom.initialize();
 
     const auto cA = rom.softCoefficients(DistType::NORMAL);

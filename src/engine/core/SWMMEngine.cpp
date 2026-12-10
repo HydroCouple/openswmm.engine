@@ -5987,55 +5987,13 @@ void SWMMEngine::stepRouting(double dt_routing) {
     //       run, so no reseeding is ever needed and spread is never
     //       collapsed).
     if (rom1d_ && rom1d_->is_ready()) {
-        // Regime inputs (dynamic-wave snapshot, or the same quantities derived
-        // from state under FV). The basis rebuild, the per-mode rates (H18) and
-        // the one-way operator need this step's flow response, so they run
-        // after it, below.
-        const double* regime_fr = nullptr;
-        const std::uint8_t* regime_surch = nullptr;
-        const int n_regime_edges = rom1dRegime(dt_routing, &regime_fr, &regime_surch);   // conduits + structures
-
         const int n_active = static_cast<int>(rom1d_active_map_.size());
 
-        // Deterministic head reference h_det (quantile anchor) and the DEPTH
-        // field (head - invert) as the Manning-sensitivity reference:
-        // roughness acts on conveyance, so its sensitivity must scale the
-        // depth component only — projecting absolute head lets (mm-1)*b_j
-        // scale the immovable invert relief and overestimates spread by
-        // orders of magnitude on sloped networks (PR 10 finding,
-        // VALIDATION.md).
+        // Deterministic head reference h_det (quantile anchor).
         for (int ai = 0; ai < n_active; ++ai) {
             const auto uai = static_cast<std::size_t>(ai);
             const auto ui  = static_cast<std::size_t>(rom1d_active_map_[uai]);
-            rom1d_h_buf_[uai]    = ctx_.nodes.head[ui];
-            rom1d_sens_buf_[uai] =
-                std::max(ctx_.nodes.head[ui] - rom1d_invert_buf_[uai], 0.0);
-        }
-
-        // PR H5: per-node surcharge attenuation for the Manning-sensitivity
-        // channel only (VALIDATION.md: 50-190x band-width over-prediction in
-        // surcharged regime). Recomputed every step -- head moves, crown_elev/
-        // invert_elev don't; both are guaranteed populated by now (initGeometry()
-        // ran during initialize(), long before stepRouting() executes).
-        uncertainty::computeSurchargeAlpha(
-            n_active, rom1d_active_map_.data(),
-            ctx_.nodes.crown_elev.data(), ctx_.nodes.invert_elev.data(),
-            ctx_.nodes.head.data(), ctx_.n_nodes(), rom1d_surcharge_cfg_,
-            rom1d_alpha_buf_.data());
-
-        // PR H11: per-member phase coordinate. T̄ is refreshed on its own
-        // interval cadence (default 60s, same order as the Lanczos basis
-        // update interval) rather than every step -- it depends only on the
-        // conduit velocity field, which does not need per-30s-step
-        // resolution. setTravelTime() itself only reconfigures (and thus
-        // resets) the history ring on its FIRST call; every refresh after
-        // that updates the T̄ values in place and leaves accumulated history
-        // untouched (see SpectralROM1D::setTravelTime()'s doc comment for
-        // why -- resetting on every refresh would destroy exactly the
-        // lookback history the phase channel needs).
-        if (rom1d_phase_cfg_.enabled && !rom1d_l9_plane_ &&
-            ctx_.current_time - rom1d_tbar_last_refresh_ >= rom1d_tbar_refresh_interval_) {
-            refreshRom1dTravelTime();
+            rom1d_h_buf_[uai] = ctx_.nodes.head[ui];
         }
 
         // SP1/H19: gage-level soft rainfall. Per active node, the extra inflow
@@ -6096,41 +6054,17 @@ void SWMMEngine::stepRouting(double dt_routing) {
             if (rom1d_soft_corr_len_ > 0.0 && !rom1d_soft_field_built_) buildRom1DSoftField();
         }
 
-        // PR H17: the steady linearized flow response replaces depth x alpha.
+        // Flow-response edges (slopes, relay, pinned set) for the planes.
         const bool flow_src = rom1d_flow_source_ && computeRom1dFlowSource();
-        // H19: additive uncertainties at full order, on this step's flow response.
-        // L-9: stores, store-augmented edge lists, the Manning plane (before the rain planes).
+        // L-9: stores, store-augmented edge lists, the Manning plane (before the rain planes),
+        // then the H19 rain planes on the same system.
         rom1d_l9_ready_ = false;
         rom1d_man_on_ = false;
         rom1d_rain_pinned_.clear();
         if (flow_src) stepRom1dManningPlane(dt_routing);
         stepRom1dAdditiveChannel(dt_routing);
-        rom1d_man_on_ = rom1d_man_on_ && rom1d_l9_plane_;
-        // H18: conductance/storage basis and per-mode rates (1/s), then the
-        // one-way operator on that basis. Until the first storage-weighted
-        // basis exists (no flow yet) the deviations are held: rate 0.
-        rom1d_h18_rates_.clear();
-        if (rom1d_l9_plane_) {
-            // L-9: no modal state; advance() only keeps h_det.
-            rom1d_->clearModeRates();
-            rom1d_->advance(dt_routing, 0.0, rom1d_h_buf_.data(), rom1d_sens_buf_.data(), nullptr);
-        } else {
-        if (n_regime_edges > 0 && assembleRom1dConductance(dt_routing))
-            rom1d_->updateBasis(rom1d_edge_off_.data(), rom1d_edge_n1_.data(),
-                                rom1d_edge_n2_.data(), n_regime_edges, ctx_.current_time,
-                                regime_surch, &rom1d_h18_Lc_, rom1d_h18_S_.data());
-        double rate_scale = 0.0;
-        if (rom1d_->hasStorage()) {
-            refreshRom1dModeRates();
-            rate_scale = 1.0;   // the rates carry the units (1/s)
-        } else {
-            rom1d_->clearModeRates();
-        }
-        refreshRom1dDirectionalOperator(dt_routing);
-        rom1d_->advance(dt_routing, rate_scale, rom1d_h_buf_.data(),
-                        rom1d_sens_buf_.data(),
-                        flow_src ? nullptr : rom1d_alpha_buf_.data());
-        }
+        // The 1D ROM holds no modal state: advance() only keeps h_det.
+        rom1d_->advance(rom1d_h_buf_.data());
         // computeQuantiles() is called only at report boundaries (postOutputSnapshot)
     }
 #endif
@@ -10067,13 +10001,6 @@ int SWMMEngine::end() noexcept {
         surface_router_.finalize(ctx_);
     }
 
-    if (rom1d_lag_refreshes_ > 0 && std::getenv("OPENSWMM_PHASE_REPORT")) {
-        std::fprintf(stderr,
-            "[PHASE-lag] refreshes=%ld max_T=%.1f cycle_nodes_max=%d held_max=%d sweeps_max=%d unconverged=%ld\n",
-            rom1d_lag_refreshes_, rom1d_lag_max_, rom1d_lag_cycle_max_,
-            rom1d_lag_held_max_, rom1d_lag_sweeps_max_, rom1d_lag_unconverged_);
-        if (rom1d_lag_trace_.is_open()) rom1d_lag_trace_.close();
-    }
     if (rom1d_csv_.is_open()) {
         rom1d_csv_.close();
     }
@@ -14222,75 +14149,21 @@ void SWMMEngine::buildROM1D() noexcept {
             is_outfall[ui] = 1;
     }
 
-    // Build per-conduit conductance weights from the last-converged H
-    // snapshot. conduit_off[ci] = 0.5*dt*dqdh, proportional to hydraulic
-    // conductance. At initialize() time the DW solver has not yet run, so the
-    // snapshot is empty (valid == false) and we fall back to uniform weights
-    // (the topological Laplacian). After the first DYNWAVE step the snapshot
-    // reflects actual pipe depths and roughnesses (stepRouting() re-solves
-    // the basis from it every step via updateBasis(), so this initial build
-    // only matters for the cold-start eigenbasis).
+    // The 1D ROM holds no eigenbasis (L-9): only the active-node maps are
+    // needed. Outfalls are not solved; every other node is an active unknown.
     const int n_conduits = static_cast<int>(n1_vec.size());
-    std::vector<double> weights(static_cast<std::size_t>(n_conduits), 1.0);
-    {
-        const auto snap = router_.dwSolver().lastConvergedH();
-        if (snap.valid && rom1dEdgesFromSnapshot(snap) == n_conduits) {
-            bool any_nonzero = false;
-            for (int ci = 0; ci < n_conduits; ++ci) {
-                const double off = rom1d_edge_off_[static_cast<std::size_t>(ci)];
-                double w = std::max(off, 1e-6);
-                weights[static_cast<std::size_t>(ci)] = w;
-                if (off > 1e-6) any_nonzero = true;
-            }
-            if (!any_nonzero) {
-                // Dry-start: all dqdh == 0 — fall back to uniform weights
-                std::fill(weights.begin(), weights.end(), 1.0);
-            }
-        }
-        // If !snap.valid: keep uniform weights (cold start / first initialize())
-    }
-
-    // Normalize weights to mean 1.0: preserves the relative conductance
-    // structure (which conduit is stiffer than another) while keeping the
-    // Laplacian's eigenvalue scale matching the topological (uniform-weight)
-    // Laplacian. This start-up basis only lives until the first routing step
-    // with flow, when the conductance/storage basis (H18) replaces it and the
-    // modes get rates in 1/s; until then deviations are held.
-    {
-        double sum_w = 0.0;
-        for (double w : weights) sum_w += w;
-        if (sum_w > 0.0) {
-            const double scale = static_cast<double>(n_conduits) / sum_w;
-            for (double& w : weights) w *= scale;
-        }
-    }
-
+    const std::vector<double> weights(static_cast<std::size_t>(n_conduits), 1.0);
     std::vector<int> active_map, full_to_active;
-    uncertainty::CsrGraph g = uncertainty::NetworkLaplacian1D::buildWeighted(
+    (void)uncertainty::NetworkLaplacian1D::buildWeighted(
         n_full, n_conduits,
         n1_vec.data(), n2_vec.data(), is_outfall.data(), weights.data(),
         active_map, full_to_active);
 
     const int n_active = static_cast<int>(active_map.size());
-    if (n_active < 4) return;  // GraphEigenBasis::build requires >= 4 nodes
-
-    // Mode count: inherit from the active 2D ROM's setting when it's on
-    // (surface_router_.options().rom_modes), else a fixed default — either
-    // way capped by the active-node count.
-    int k_modes = std::min(20, n_active - 1);
-    if (surface_router_.options().enable_rom)
-        k_modes = std::min(surface_router_.options().rom_modes, n_active - 1);
-    if (rom1d_k_modes_override_ > 0) k_modes = std::min(rom1d_k_modes_override_, n_active - 1);
-    k_modes = std::max(k_modes, 1);
-
-    rom1d_basis_ = std::make_unique<uncertainty::GraphEigenBasis>();
-    if (!rom1d_basis_->build(g, k_modes)) {
-        rom1d_basis_.reset();
-        return;
-    }
+    if (n_active < 4) return;  // fewer than 4 solved nodes: no ROM
 
     rom1d_ = std::make_unique<uncertainty::SpectralROM1D>();
-    rom1d_->basis          = rom1d_basis_.get();
+    rom1d_->n_nodes        = n_active;
     rom1d_->full_to_active = std::move(full_to_active);
     rom1d_->n_full_nodes   = n_full;
 
@@ -14319,32 +14192,10 @@ void SWMMEngine::buildROM1D() noexcept {
 
     rom1d_->initialize();
 
-    // PR H11: propagate the engine's phase-coordinate dials (settable via
-    // rom1dPhaseConfig() in the open()->initialize() window, same pattern as
-    // surfaceRouter2D().options()) into the ROM's own copy -- computeQuantiles()
-    // and setTravelTime() read phase_cfg directly off the ROM object, not off
-    // the engine, so without this copy a caller tuning dials before
-    // initialize() would have no effect (the ROM would silently keep its own
-    // struct defaults).
-    rom1d_->phase_cfg = rom1d_phase_cfg_;
-
     // Store active map + per-step buffers for head extraction in stepRouting
     rom1d_active_map_ = active_map;
     rom1d_h_buf_.assign(static_cast<std::size_t>(n_active), 0.0);
     rom1d_invert_buf_.assign(static_cast<std::size_t>(n_active), 0.0);
-    rom1d_sens_buf_.assign(static_cast<std::size_t>(n_active), 0.0);
-    // PR H5: alpha defaults to 1.0 (unattenuated) until the first per-step
-    // fill below; ctx_.nodes.crown_elev isn't populated yet at this point
-    // (buildROM1D() runs inside initHydraulics(), before initGeometry() —
-    // same ordering hazard buildRom1dThresholds() documents above), so this
-    // buffer must only ever be filled per-step, never here at build time.
-    rom1d_alpha_buf_.assign(static_cast<std::size_t>(n_active), 1.0);
-    // PR H11: same ordering hazard -- T̄ depends on conduit flow/velocity,
-    // which doesn't exist before the first routing step either. Left at 0
-    // (no phase effect) until refreshRom1dTravelTime() runs from
-    // stepRouting(); NEVER call it here (see that method's own doc comment).
-    rom1d_tbar_buf_.assign(static_cast<std::size_t>(n_active), 0.0);
-    rom1d_tbar_last_refresh_ = -1.0e9;
     for (int ai = 0; ai < n_active; ++ai) {
         auto ui = static_cast<std::size_t>(active_map[static_cast<std::size_t>(ai)]);
         rom1d_invert_buf_[static_cast<std::size_t>(ai)] = ctx_.nodes.invert_elev[ui];
@@ -14363,7 +14214,6 @@ void SWMMEngine::buildROM1D() noexcept {
     rom1d_add_state_.clear();
     rom1d_add_kappa_.clear();
     rom1d_add_split_.reset();
-    rom1d_fs_solver_ = uncertainty::FlowResponseSolver{};
 
     // Generic registered-parameter path (PARAMETER_REGISTRY.md §6). MANNINGS_N/
     // RAINFALL are the built-in path handled above; every other active 1D spec
@@ -14410,12 +14260,6 @@ void SWMMEngine::buildROM1D() noexcept {
     }
     rom1d_->seed(h0.data());
 
-    rom1d_->quasi_static_residual = rom1d_qsr_;   // H17: on by default
-    // L-9 (L8L9_JOINT_SPEC.md): the Manning plane and the outfall store, on by default.
-    if (const char* e = std::getenv("L9_PLANE")) rom1d_l9_plane_ = (*e != '0');
-    if (const char* e = std::getenv("L9_STORE")) rom1d_l9_store_ = (*e != '0');
-    if (const char* e = std::getenv("L9_LAG")) rom1d_l9_lag_ = (*e != '0');
-    rom1d_->manning_plane = rom1d_l9_plane_;
     rom1d_man_.reset();
     rom1d_man_psi_.clear();
     rom1d_add_split_.reset();
@@ -14428,6 +14272,17 @@ void SWMMEngine::buildROM1D() noexcept {
             "for free-surface and surcharged flow and for soft rain, but not while a "
             "filling front arrives (about 8x wide) nor across pumps and orifices "
             "(a ranking only) (docs/uncertainty/USER_GUIDE.md, limitation 10a).", 0);
+    }
+
+    // D10 (L-9): under NODE_CONTINUITY EXPLICIT the surcharged plateau carries
+    // no storage, so the Manning plane cannot follow a member's jump: the
+    // surcharged band is a ranking only. Bellinge runs SEMI_IMPLICIT.
+    if (ctx_.options.node_continuity == NodeContinuity::EXPLICIT) {
+        push_report_warning(
+            "WARNING: under NODE_CONTINUITY EXPLICIT the 1D uncertainty bands of surcharged "
+            "nodes are a ranking only (the zero-storage surcharge plateau cannot follow a "
+            "member's roughness jump); use NODE_CONTINUITY SEMI_IMPLICIT for calibrated "
+            "surcharged bands (docs/uncertainty/USER_GUIDE.md).", 0);
     }
 
     // Forward to the 2D module so per-member coupling heads can be read at
@@ -14604,7 +14459,7 @@ void SWMMEngine::buildRom1dThresholds() noexcept {
 bool SWMMEngine::computeRom1dFlowSource() noexcept {
     if (!rom1d_ || !rom1d_->is_ready()) return false;
     const int na = static_cast<int>(rom1d_active_map_.size());
-    if (na <= 0 || static_cast<int>(rom1d_sens_buf_.size()) != na) return false;
+    if (na <= 0) return false;
     const auto& f2a = rom1d_->full_to_active;
     ensureXspCache();
     auto& edges = rom1d_fs_edges_;
@@ -14919,77 +14774,7 @@ bool SWMMEngine::computeRom1dFlowSource() noexcept {
             rom1d_fs_pinned_[static_cast<std::size_t>(a)] = 1;
     }
     rom1d_->setPinnedNodes(&rom1d_fs_pinned_);
-    if (rom1d_l9_plane_) return true;   // L-9: the plane replaces the sweep (no phi)
-    rom1d_fs_solver_.solve(na, edges, rom1d_fs_phi_, &rom1d_fs_pinned_);
-    std::copy(rom1d_fs_phi_.begin(), rom1d_fs_phi_.end(), rom1d_sens_buf_.begin());
-    return true;
-}
-
-// ============================================================================
-// assembleRom1dConductance() — PR H18 conductance Laplacian and node storage
-// ============================================================================
-//
-// docs/uncertainty/RELAXATION_RATES.md §3-4. Per basis edge (the rom1dRegime()
-// edge list, conduits then structures):
-//   conduit   symmetric head part relay * dQ/dH_Picard / 2  (= off/dt), the
-//             Manning tangent q/(2|dh|) in the friction limit, finite at zero
-//             flow; floored at 1e-6 of the mean so dry pipes stay connected;
-//   flowing   one-sided part on the UPSTREAM node's diagonal: the kinematic
-//   edges     q*K'/K of a conduit (ju + jd of the flow response) or a
-//             structure's |dQ/dH| -- the same upstream-only rule the target uses.
-// Storage S_i = storage-curve area + sum of half the top-width area of every
-// attached conduit, floored at MIN_SURFAREA (the dynamic-wave findSurfArea rule,
-// evaluated from published state so every routing method gets it).
-bool SWMMEngine::assembleRom1dConductance(double dt) noexcept {
-    if (!rom1d_ || !rom1d_->is_ready() || dt <= 0.0) return false;
-    const int na = static_cast<int>(rom1d_active_map_.size());
-    const int ne = static_cast<int>(rom1d_conduit_link_.size());
-    if (na <= 0 || ne <= 0 || static_cast<int>(rom1d_edge_off_.size()) != ne) return false;
-    const auto& f2a = rom1d_->full_to_active;
-    const auto& links = ctx_.links;
-    ensureXspCache();
-
-    rom1d_h18_wsym_.assign(static_cast<std::size_t>(ne), 0.0);
-    double sum_c = 0.0;
-    int n_c = 0;
-    for (int e = 0; e < ne; ++e) {
-        const auto ue = static_cast<std::size_t>(e);
-        const auto uj = static_cast<std::size_t>(rom1d_conduit_link_[ue]);
-        if (links.type[uj] != LinkType::CONDUIT) continue;
-        const double relay = (uj < rom1d_fs_relay_.size()) ? rom1d_fs_relay_[uj] : 1.0;
-        const double c = relay * std::max(rom1d_edge_off_[ue], 0.0) / dt;
-        rom1d_h18_wsym_[ue] = c;
-        sum_c += c;
-        ++n_c;
-    }
-    rom1d_h18_diag_.assign(static_cast<std::size_t>(na), 0.0);
-    double sum_d = 0.0;
-    for (const auto& fe : rom1d_fs_edges_) {
-        if (fe.up < 0 || fe.up >= na) continue;
-        const double c = fe.conduit ? std::max(fe.ju + fe.jd, 0.0) : fe.d;
-        rom1d_h18_diag_[static_cast<std::size_t>(fe.up)] += c;
-        sum_d += c;
-    }
-    // The floor is relative to ALL conductance, symmetric and one-sided: on a
-    // fully supercritical network the relay removes every head-gradient term,
-    // and the kinematic diagonal is all there is (2026-10-16: a 5 % chain had
-    // no basis and held its band at zero).
-    const double sum_tot = sum_c + sum_d;
-    if (n_c == 0 || !(sum_tot > 0.0)) return false;
-    const double c_floor = 1.0e-6 * sum_tot / n_c;
-    for (int e = 0; e < ne; ++e) {
-        const auto ue = static_cast<std::size_t>(e);
-        const auto uj = static_cast<std::size_t>(rom1d_conduit_link_[ue]);
-        if (links.type[uj] == LinkType::CONDUIT)
-            rom1d_h18_wsym_[ue] = std::max(rom1d_h18_wsym_[ue], c_floor);
-    }
-
-    computeRom1dStorage();
-
-    rom1d_h18_Lc_ = uncertainty::NetworkLaplacian1D::buildConductance(
-        na, f2a, ne, rom1d_edge_n1_.data(), rom1d_edge_n2_.data(),
-        rom1d_h18_wsym_.data(), rom1d_h18_diag_.data());
-    return true;
+    return true;   // L-9: the Manning plane replaces the phi sweep
 }
 
 // MIN_SURFAREA is stored in project units (m2 on metric decks); the ROM works in
@@ -15083,7 +14868,7 @@ void SWMMEngine::stepRom1dManningPlane(double dt) noexcept {
     for (std::size_t a = 0; a < un; ++a) rom1d_pinned_x_[a] = (a < rom1d_fs_pinned_.size()) ? rom1d_fs_pinned_[a] : 0;
     rom1d_rain_pinned_ = rom1d_fs_pinned_;   // 4c: the rain planes keep the pinned set the store ties do not touch
 #ifdef OPENSWMM_HAS_2D
-    if (rom1d_l9_store_) {
+    {
         std::vector<std::vector<int>> seeds;
         surface_router_.romStoreOutfalls(o_nodes, seeds);
         slots = static_cast<int>(o_nodes.size());
@@ -15168,7 +14953,7 @@ void SWMMEngine::stepRom1dManningPlane(double dt) noexcept {
     rom1d_man_x_ = rom1d_->manningCoefficients();
     // 4c (spec Revision 2026-12-09, T2): a node that receives one-way inflow relays it through the
     // chord of its outlet conduits, over the member range of the Manning coefficient.
-    if (rom1d_l9_plane_ && uncertainty::manningPlaneNeeded(rom1d_man_x_)) {
+    if (uncertainty::manningPlaneNeeded(rom1d_man_x_)) {
         double s2 = 0.0;
         for (double v : rom1d_man_x_) s2 += v * v;
         const double x_ref = rom1d_man_x_.empty() ? 0.0 : 1.645 * std::sqrt(s2 / static_cast<double>(rom1d_man_x_.size()));
@@ -15259,13 +15044,13 @@ void SWMMEngine::stepRom1dManningPlane(double dt) noexcept {
     }
 
     // The Manning plane.
-    if (!rom1d_l9_plane_ || !uncertainty::manningPlaneNeeded(rom1d_man_x_)) return;
+    if (!uncertainty::manningPlaneNeeded(rom1d_man_x_)) return;
     const int nx = na + slots;
     // R2: conveyance-depth lag. tau per edge (0 = not eligible): a flowing free-surface conduit
     // between two solved, unpinned active nodes; outfall / store ends, ties, full pipes and
     // structures pass through unchanged.
     std::vector<double> lag_tau;
-    if (rom1d_l9_lag_) {
+    {
         ensureXspCache();
         lag_tau.assign(rom1d_man_edges_x_.size(), 0.0);
         const auto& nodes = ctx_.nodes;
@@ -15296,7 +15081,7 @@ void SWMMEngine::stepRom1dManningPlane(double dt) noexcept {
         }
     }
     if (rom1d_man_.step(nx, rom1d_man_edges_x_, rom1d_store_Sx_.data(), dt, &rom1d_pinned_x_,
-                        rom1d_l9_lag_ ? &lag_tau : nullptr)) {
+                        &lag_tau)) {
         rom1d_man_psi_.assign(rom1d_man_.psi.begin(), rom1d_man_.psi.begin() + na);
         rom1d_man_on_ = true;
         for (double v : rom1d_man_psi_) rom1d_psi_max_ = std::max(rom1d_psi_max_, std::fabs(v));
@@ -15405,7 +15190,7 @@ void SWMMEngine::stepRom1dAdditiveChannel(double dt) noexcept {
     const int P = static_cast<int>(q.size());
     // L-9: with the stores the planes live on na + slots unknowns (the lists, S and
     // the pinned set of stepRom1dManningPlane); the ROM gets the first na entries.
-    // 4c: the rain planes are the store-free system (exactly L9_STORE=0): the na active nodes, the
+    // 4c: the rain planes are the store-free system (the store-free system): the na active nodes, the
     // unmapped lists, their own storage, and the pinned set before the store ties unpin manholes.
     const std::vector<uncertainty::FlowEdge>& lpos = rom1d_rain_pos_;
     const std::vector<uncertainty::FlowEdge>& lneg = rom1d_rain_neg_;
@@ -16619,35 +16404,6 @@ void SWMMEngine::stepRom1dStorageMembers(double dt, const std::vector<std::vecto
 }
 
 // ============================================================================
-// refreshRom1dModeRates() — PR H18 per-step generalized Rayleigh rates
-// ============================================================================
-//
-// The basis is rebuilt at most every basis_update_interval; between rebuilds
-// each mode's rate follows the live operator through
-//   lambda_j(t) = P_j^T Lc(t) P_j / P_j^T S(t) P_j,
-// which equals the eigenvalue right after a rebuild (RELAXATION_RATES.md §6).
-void SWMMEngine::refreshRom1dModeRates() noexcept {
-    rom1d_h18_rates_.clear();
-    if (!rom1d_ || !rom1d_->hasStorage() || rom1d_h18_Lc_.n != rom1d_->n_nodes) return;
-    const int k = rom1d_->n_kept;
-    const auto nn = static_cast<std::size_t>(rom1d_->n_nodes);
-    rom1d_h18_rates_.assign(static_cast<std::size_t>(k), 0.0);
-    rom1d_h18_tmp_.resize(nn);
-    for (int j = 0; j < k; ++j) {
-        const double* Pj = &rom1d_->basis->P[static_cast<std::size_t>(j) * nn];
-        std::fill(rom1d_h18_tmp_.begin(), rom1d_h18_tmp_.end(), 0.0);
-        uncertainty::csr_matvec(rom1d_h18_Lc_, Pj, rom1d_h18_tmp_.data());
-        double num = 0.0, den = 0.0;
-        for (std::size_t i = 0; i < nn; ++i) {
-            num += Pj[i] * rom1d_h18_tmp_[i];
-            den += Pj[i] * Pj[i] * rom1d_h18_S_[i];
-        }
-        rom1d_h18_rates_[static_cast<std::size_t>(j)] = (den > 0.0) ? std::max(num / den, 0.0) : 0.0;
-    }
-    rom1d_->setModeRates(rom1d_h18_rates_.data());
-}
-
-// ============================================================================
 // refreshRom1dBandFlags() — PR H17 step 4 per-band validity flags
 // ============================================================================
 //
@@ -16691,432 +16447,6 @@ void SWMMEngine::refreshRom1dBandFlags() noexcept {
     }
 }
 
-// ============================================================================
-// rom1dRegime() — solver-agnostic ROM regime inputs (H17, FV support)
-// ============================================================================
-//
-// The dynamic-wave solver publishes its Picard conductances, Froude numbers
-// and surcharge flags in a snapshot. Other routing methods (FLOW_ROUTING FV,
-// KINWAVE) do not, and the ROM then never updated its basis, lost the one-way
-// pump/supercritical operator and its surcharge trigger. Here the same three
-// quantities are derived from the published state -- link flow and depth,
-// node head -- with the dynamic-wave solver's own conduit formula
-//   dQ/dH = g dt A / (L (1 + dt g n^2 |v| / (PHI^2 R^(4/3))))  per barrel,
-// so a model gets the same kind of operator under either solver.
-int SWMMEngine::rom1dRegime(double dt, const double** link_froude,
-                            const std::uint8_t** surcharged) noexcept {
-    *link_froude = nullptr;
-    *surcharged  = nullptr;
-    if (router_.dwSolver().isHSnapshotValid()) {
-        const auto snap = router_.dwSolver().lastConvergedH();
-        *link_froude = snap.link_froude;
-        *surcharged  = snap.node_surcharged;
-        return rom1dEdgesFromSnapshot(snap);
-    }
-    if (!rom1d_ || dt <= 0.0) return 0;
-    const int ne = static_cast<int>(rom1d_conduit_link_.size());
-    if (ne <= 0) return 0;
-    ensureXspCache();
-    const auto& links = ctx_.links;
-    const auto& nodes = ctx_.nodes;
-    rom1d_edge_off_.assign(static_cast<std::size_t>(ne), 0.0);
-    rom1d_edge_n1_.assign(static_cast<std::size_t>(ne), -1);
-    rom1d_edge_n2_.assign(static_cast<std::size_t>(ne), -1);
-    rom1d_state_froude_.assign(static_cast<std::size_t>(ctx_.n_links()), 0.0);
-    for (int e = 0; e < ne; ++e) {
-        const auto ue = static_cast<std::size_t>(e);
-        const int j = rom1d_conduit_link_[ue];
-        const auto uj = static_cast<std::size_t>(j);
-        rom1d_edge_n1_[ue] = links.node1[uj];
-        rom1d_edge_n2_[ue] = links.node2[uj];
-        if (links.type[uj] != LinkType::CONDUIT) {
-            rom1d_edge_off_[ue] = 0.5 * dt * std::fabs(links.dqdh[uj]);
-            continue;
-        }
-        const int crow = ctx_.link_subtypes.conduit_row(j);
-        if (crow < 0 || uj >= xsp_cache_.size()) continue;
-        const auto ucr = static_cast<std::size_t>(crow);
-        const XSectParams& xs = xsp_cache_[uj];
-        const double y = std::clamp(links.depth[uj], 0.0, xs.y_full > 0.0 ? xs.y_full : links.depth[uj]);
-        const double A = xsect::getAofY(xs, y);
-        if (!(A > 1.0e-9)) continue;
-        const double R = xsect::getRofY(xs, y);
-        const double n = ctx_.link_subtypes.conduits.roughness[ucr];
-        double L = ctx_.link_subtypes.conduits.mod_length[ucr];
-        if (!(L > 0.0)) L = ctx_.link_subtypes.conduits.length[ucr];
-        if (!(L > 0.0) || !(R > 0.0)) continue;
-        const int nb = std::max(ctx_.link_subtypes.conduits.barrels[ucr], 1);
-        const double v = std::fabs(links.flow[uj]) / (A * nb);
-        const double g = constants::GRAVITY;
-        const double fric = dt * g * n * n * v / (constants::PHI * constants::PHI * std::pow(R, 4.0 / 3.0));
-        const double dqdh = g * dt * A * nb / (L * (1.0 + fric));
-        rom1d_edge_off_[ue] = 0.5 * dt * dqdh;
-        const double W = xsect::getWofY(xs, y);
-        if (W > 1.0e-9 && y < 0.999 * xs.y_full)
-            rom1d_state_froude_[uj] = v / std::sqrt(g * A / W);
-    }
-    rom1d_state_surch_.assign(static_cast<std::size_t>(ctx_.n_nodes()), 0);
-    for (int i = 0; i < ctx_.n_nodes(); ++i) {
-        const auto ui = static_cast<std::size_t>(i);
-        if (ui < nodes.crown_elev.size() && nodes.crown_elev[ui] > nodes.invert_elev[ui] &&
-            nodes.head[ui] > nodes.crown_elev[ui])
-            rom1d_state_surch_[ui] = 1;
-    }
-    *link_froude = rom1d_state_froude_.data();
-    *surcharged  = rom1d_state_surch_.data();
-    return ne;
-}
-
-// ============================================================================
-// rom1dEdgesFromSnapshot() — PR H17 conduit + structure edge view
-// ============================================================================
-
-int SWMMEngine::rom1dEdgesFromSnapshot(const dynwave::HSnapshot& snap) noexcept {
-    if (!snap.valid || snap.conduit_off == nullptr) return 0;
-    const int nc = snap.n_conduits;
-    const int ns = (snap.struct_off != nullptr) ? snap.n_structs : 0;
-    const int ne = nc + ns;
-    if (ne <= 0 || ne != static_cast<int>(rom1d_conduit_link_.size())) return 0;
-    rom1d_edge_off_.resize(static_cast<std::size_t>(ne));
-    rom1d_edge_n1_.resize(static_cast<std::size_t>(ne));
-    rom1d_edge_n2_.resize(static_cast<std::size_t>(ne));
-    for (int e = 0; e < nc; ++e) {
-        const auto ue = static_cast<std::size_t>(e);
-        rom1d_edge_off_[ue] = snap.conduit_off[e];
-        rom1d_edge_n1_[ue]  = snap.conduit_n1[e];
-        rom1d_edge_n2_[ue]  = snap.conduit_n2[e];
-    }
-    for (int s = 0; s < ns; ++s) {
-        const auto ue = static_cast<std::size_t>(nc + s);
-        rom1d_edge_off_[ue] = snap.struct_off[s];
-        rom1d_edge_n1_[ue]  = snap.struct_n1[s];
-        rom1d_edge_n2_[ue]  = snap.struct_n2[s];
-    }
-    return ne;
-}
-
-// ============================================================================
-// refreshRom1dDirectionalOperator() — PR H14 Froude-gated directional operator
-// ============================================================================
-
-void SWMMEngine::refreshRom1dDirectionalOperator(double dt) noexcept {
-    rom1d_dir_gated_frac_ = 0.0;
-    if (!rom1d_ || !rom1d_->is_ready()) return;
-    if (!rom1d_directional_cfg_.enabled) { rom1d_->clearReducedOperator(); return; }
-    const double* link_fr = nullptr;
-    const std::uint8_t* surch_unused = nullptr;
-    const int nc = rom1dRegime(dt, &link_fr, &surch_unused);   // conduits + structures
-    if (nc <= 0 || link_fr == nullptr) return;
-    const int n_fr_links = ctx_.n_links();
-
-    const auto& f2a = rom1d_->full_to_active;
-    rom1d_dir_a1_.resize(static_cast<std::size_t>(nc));
-    rom1d_dir_a2_.resize(static_cast<std::size_t>(nc));
-    rom1d_dir_sign_.resize(static_cast<std::size_t>(nc));
-    rom1d_dir_w_.resize(static_cast<std::size_t>(nc));
-    rom1d_dir_fr_.resize(static_cast<std::size_t>(nc));
-    rom1d_dir_drop_.resize(static_cast<std::size_t>(nc));
-
-    // Weights: the same floored, mean-1 normalization updateBasis() applied
-    // when it built the basis from conduit_off, so an ungated M is diag(λ)
-    // up to the Ritz residual plus whatever dqdh drift has accrued since the
-    // last rebuild.
-    double sum_w = 0.0;
-    bool any_wet = false;
-    for (int ci = 0; ci < nc; ++ci) {
-        const auto uci = static_cast<std::size_t>(ci);
-        const double off = rom1d_edge_off_[uci];
-        const double w = std::max(off, 1.0e-6);
-        rom1d_dir_w_[uci] = w;
-        sum_w += w;
-        if (off > 1.0e-6) any_wet = true;
-    }
-    if (!any_wet || sum_w <= 0.0) return;
-    const double scale = static_cast<double>(nc) / sum_w;
-
-    // PR H18: on the generalized basis M is P^T Lc,dir P in 1/s -- the
-    // physical symmetric conductances here, the one-sided diagonal added below.
-    const bool h18 = rom1d_->hasStorage() &&
-                     static_cast<int>(rom1d_h18_wsym_.size()) == nc &&
-                     static_cast<int>(rom1d_h18_diag_.size()) == rom1d_->n_nodes;
-    int n_links = ctx_.n_links();
-    for (int ci = 0; ci < nc; ++ci) {
-        const auto uci = static_cast<std::size_t>(ci);
-        rom1d_dir_w_[uci] = h18 ? rom1d_h18_wsym_[uci] : rom1d_dir_w_[uci] * scale;
-        const int n1 = rom1d_edge_n1_[uci], n2 = rom1d_edge_n2_[uci];
-        rom1d_dir_a1_[uci] = (n1 >= 0 && n1 < static_cast<int>(f2a.size())) ? f2a[static_cast<std::size_t>(n1)] : -1;
-        rom1d_dir_a2_[uci] = (n2 >= 0 && n2 < static_cast<int>(f2a.size())) ? f2a[static_cast<std::size_t>(n2)] : -1;
-        const int j = rom1d_conduit_link_[uci];
-        // Consistency guard: the snapshot's conduit order must match the
-        // order buildROM1D() collected conduits in (both walk links in index
-        // order). If it ever does not, skip the gate rather than misattribute
-        // a Froude number.
-        if (j < 0 || j >= n_links || j >= n_fr_links ||
-            ctx_.links.node1[static_cast<std::size_t>(j)] != n1) {
-            rom1d_dir_sign_[uci] = 0;
-            rom1d_dir_fr_[uci]   = 0.0;
-            continue;
-        }
-        const double q = ctx_.links.flow[static_cast<std::size_t>(j)];
-        rom1d_dir_sign_[uci] = (q > 0.0) ? 1 : (q < 0.0 ? -1 : 0);
-        // PR H17: a pump is one-way by construction -- its flow is set by
-        // the wet well and the curve, and the discharge side cannot push a
-        // deviation back through it -- so it is always fully gated. Weirs,
-        // orifices and outlets carry no Froude number and stay two-way.
-        const LinkType lt = ctx_.links.type[static_cast<std::size_t>(j)];
-        rom1d_dir_fr_[uci]   = (lt == LinkType::CONDUIT) ? std::fabs(link_fr[j])
-                             : (lt == LinkType::PUMP ? 1.0e3 : 0.0);
-        // Drop gate input: water-surface drop across the conduit in units of
-        // the UPSTREAM node's depth (oriented by flow sign). Outfall ends use
-        // the outfall head like any other node.
-        rom1d_dir_drop_[uci] = 0.0;
-        if (rom1d_dir_sign_[uci] != 0 && n1 >= 0 && n2 >= 0 &&
-            n1 < ctx_.n_nodes() && n2 < ctx_.n_nodes()) {
-            const int up = rom1d_dir_sign_[uci] > 0 ? n1 : n2;
-            const int dn = rom1d_dir_sign_[uci] > 0 ? n2 : n1;
-            const double h_up = ctx_.nodes.head[static_cast<std::size_t>(up)];
-            const double h_dn = ctx_.nodes.head[static_cast<std::size_t>(dn)];
-            const double d_up = h_up - ctx_.nodes.invert_elev[static_cast<std::size_t>(up)];
-            if (d_up > 1.0e-3 && h_up > h_dn)
-                rom1d_dir_drop_[uci] = (h_up - h_dn) / d_up;
-        }
-    }
-
-    int n_gated = 0;
-    const int k = rom1d_->n_kept;
-    const bool ok = uncertainty::assembleDirectionalReduced(
-        rom1d_->basis->P.data(), k, rom1d_->n_nodes, nc,
-        rom1d_dir_a1_.data(), rom1d_dir_a2_.data(), rom1d_dir_w_.data(),
-        rom1d_dir_sign_.data(), rom1d_dir_fr_.data(), rom1d_directional_cfg_,
-        rom1d_dir_M_, &n_gated, rom1d_dir_drop_.data());
-    if (!ok) return;
-    if (h18) {
-        const auto uk = static_cast<std::size_t>(k);
-        const auto un = static_cast<std::size_t>(rom1d_->n_nodes);
-        const double* P = rom1d_->basis->P.data();
-        for (std::size_t i = 0; i < un; ++i) {
-            const double d = rom1d_h18_diag_[i];
-            if (!(d > 0.0)) continue;
-            for (std::size_t p = 0; p < uk; ++p) {
-                const double dp = d * P[p * un + i];
-                for (std::size_t q = 0; q < uk; ++q)
-                    rom1d_dir_M_[p * uk + q] += dp * P[q * un + i];
-            }
-        }
-    }
-    rom1d_dir_gated_frac_ = static_cast<double>(n_gated) / static_cast<double>(nc);
-    // No supercritical reach anywhere: do not install. The diagonal path is
-    // then bit-identical to pre-H14 (an ungated M would still differ from
-    // diag(λ) by the Ritz residual and the dqdh drift since the last rebuild).
-    if (n_gated == 0) { rom1d_->clearReducedOperator(); return; }
-    try {
-        rom1d_->setReducedOperator(rom1d_dir_M_);
-    } catch (...) {
-        rom1d_->clearReducedOperator();
-    }
-}
-
-// ============================================================================
-// refreshRom1dTravelTime() — PR H11 per-member phase coordinate
-// ============================================================================
-
-void SWMMEngine::refreshRom1dTravelTime() noexcept {
-    // MUST only be called from stepRouting(), never from buildROM1D():
-    // buildROM1D() runs inside initHydraulics(), before any routing step has
-    // produced real conduit flow/velocity -- calling this there would
-    // silently give T̄ ≡ 0 everywhere and never be revisited except through
-    // this same per-step path (same init-ordering hazard as H10's own
-    // crown_elev bug; see buildRom1dThresholds()'s doc comment).
-    if (!rom1d_ || !rom1d_->is_ready()) return;
-
-    const int n_links_full = ctx_.n_links();
-    const int n_nodes_full = ctx_.n_nodes();
-    std::vector<int>    eup(static_cast<std::size_t>(n_links_full));
-    std::vector<int>    edn(static_cast<std::size_t>(n_links_full));
-    std::vector<double> absq(static_cast<std::size_t>(n_links_full), 0.0);
-    std::vector<double> lagq(static_cast<std::size_t>(n_links_full), 0.0);
-    int n_edges = 0;
-
-    // L-8c: every link is an edge, oriented by the sign of its flow, weighted by
-    // |Q|; a conduit adds |Q|*t_e = (3/5)*L*A*min(f, w) (conduitLagFlow); other
-    // links (structures, pumps) add no lag.
-    ensureXspCache();
-    for (int j = 0; j < n_links_full; ++j) {
-        const auto uj = static_cast<std::size_t>(j);
-        const double q = ctx_.links.flow[uj];
-        if (!(std::fabs(q) > 0.0)) continue;
-        const bool fwd = q >= 0.0;
-        const int a = ctx_.links.node1[uj], b = ctx_.links.node2[uj];
-        const auto ue = static_cast<std::size_t>(n_edges);
-        eup[ue] = fwd ? a : b;
-        edn[ue] = fwd ? b : a;
-        absq[ue] = std::fabs(q);
-        lagq[ue] = 0.0;
-        if (ctx_.links.type[uj] == LinkType::CONDUIT) {
-            const int cr = ctx_.link_subtypes.conduit_row(j);
-            if (cr >= 0) {
-                const auto ucr = static_cast<std::size_t>(cr);
-                const double L = ctx_.link_subtypes.conduits.mod_length[ucr] > 0.0
-                                      ? ctx_.link_subtypes.conduits.mod_length[ucr]
-                                      : ctx_.link_subtypes.conduits.length[ucr];
-                const int nb = ctx_.link_subtypes.conduits.barrels[ucr];
-                const double dpt = ctx_.links.depth[uj];
-                // Same area link::getVelocity divides by (zero below its 0.01 ft floor).
-                if (L > 0.0 && dpt > 0.01) {
-                    const double A = xsect::getAofY(xsp_cache_[uj], dpt) *
-                                     static_cast<double>(std::max(nb, 1));
-                    const auto u1 = static_cast<std::size_t>(a), u2 = static_cast<std::size_t>(b);
-                    const double o1 = ctx_.links.offset1[uj], o2 = ctx_.links.offset2[uj];
-                    const double y1 = std::max(ctx_.nodes.depth[u1] - o1, 0.0);
-                    const double y2 = std::max(ctx_.nodes.depth[u2] - o2, 0.0);
-                    const double z1 = ctx_.nodes.invert_elev[u1] + o1;
-                    const double z2 = ctx_.nodes.invert_elev[u2] + o2;
-                    lagq[ue] = uncertainty::conduitLagFlow(
-                        rom1d_phase_cfg_.celerity_factor, L, A, y1, y2, z1, z2,
-                        xsp_cache_[uj].y_full);
-                }
-            }
-        }
-        ++n_edges;
-    }
-
-    std::vector<double> qpos(static_cast<std::size_t>(n_nodes_full), 0.0);
-    for (int i = 0; i < n_nodes_full; ++i)
-        qpos[static_cast<std::size_t>(i)] = std::max(ctx_.nodes.lat_flow[static_cast<std::size_t>(i)], 0.0);
-
-    std::vector<double> tbar_full(static_cast<std::size_t>(n_nodes_full), 0.0);
-    uncertainty::SignalLagStats lag_stats;
-    uncertainty::computeSignalLag(n_edges, eup.data(), edn.data(), absq.data(),
-                                  lagq.data(), n_nodes_full, qpos.data(),
-                                  ctx_.current_time, tbar_full.data(), &lag_stats);
-    if (rom1d_lag_refreshes_ == 0) {
-        const char* e = std::getenv("OPENSWMM_PHASE_REPORT");
-        if (e && *e && std::strcmp(e, "1") != 0) {
-            rom1d_lag_trace_.open(e);
-            rom1d_lag_trace_ << "time_s,max_T,cycle_nodes,held_nodes,sweeps,unconverged\n";
-        }
-    }
-    rom1d_lag_refreshes_ += 1;
-    rom1d_lag_max_ = std::max(rom1d_lag_max_, lag_stats.max_lag);
-    rom1d_lag_cycle_max_ = std::max(rom1d_lag_cycle_max_, lag_stats.cycle_nodes);
-    rom1d_lag_held_max_ = std::max(rom1d_lag_held_max_, lag_stats.held_nodes);
-    rom1d_lag_sweeps_max_ = std::max(rom1d_lag_sweeps_max_, lag_stats.sweeps);
-    if (lag_stats.unconverged) ++rom1d_lag_unconverged_;
-    if (rom1d_lag_trace_.is_open())
-        rom1d_lag_trace_ << ctx_.current_time << ',' << lag_stats.max_lag << ','
-                         << lag_stats.cycle_nodes << ',' << lag_stats.held_nodes << ','
-                         << lag_stats.sweeps << ',' << (lag_stats.unconverged ? 1 : 0) << '\n';
-
-    // L-8e diagnostic (env-gated, default off, no effect on T): per-node dump of
-    // the nodes with the largest lag. OPENSWMM_PHASE_NODEDUMP=<path> writes the
-    // top 20 nodes at every refresh; <path>.nodes.csv writes every node with
-    // T > 1000 s at every 10th refresh (for chain tracing).
-    if (const char* dpath = std::getenv("OPENSWMM_PHASE_NODEDUMP"); dpath && *dpath) {
-        static std::ofstream dtop, dall;
-        static int dcount = 0;
-        const std::string hdr = "time_s,rank,node,T,capped,cycle,W_in,qlat,n_at_bound,dom_link,dom_type,"
-                                "dom_up_node,dom_T_up,dom_absQ,dom_lagQ,dom_term,dom_f,dom_w\n";
-        if (!dtop.is_open()) {
-            dtop.open(dpath); dtop << hdr;
-            dall.open(std::string(dpath) + ".nodes.csv"); dall << hdr;
-        }
-        const auto N = static_cast<std::size_t>(n_nodes_full);
-        std::vector<double> W(N, 0.0);
-        std::vector<int> indeg(N, 0), elink(static_cast<std::size_t>(n_edges), -1);
-        // edge -> link map (same order as the edge loop above)
-        {
-            int e = 0;
-            for (int j = 0; j < n_links_full; ++j)
-                if (std::fabs(ctx_.links.flow[static_cast<std::size_t>(j)]) > 0.0) elink[static_cast<std::size_t>(e++)] = j;
-        }
-        for (int e = 0; e < n_edges; ++e) {
-            if (!(absq[static_cast<std::size_t>(e)] > 0.0)) continue;
-            W[static_cast<std::size_t>(edn[static_cast<std::size_t>(e)])] += absq[static_cast<std::size_t>(e)];
-            ++indeg[static_cast<std::size_t>(edn[static_cast<std::size_t>(e)])];
-        }
-        for (std::size_t x = 0; x < N; ++x) W[x] += qpos[x];
-        // Kahn: nodes never finalised are in/below a cycle.
-        std::vector<char> cyc(N, 1);
-        {
-            std::vector<int> rem(indeg), q;
-            std::vector<std::vector<int>> outs(N);
-            for (int e = 0; e < n_edges; ++e)
-                if (absq[static_cast<std::size_t>(e)] > 0.0) outs[static_cast<std::size_t>(eup[static_cast<std::size_t>(e)])].push_back(e);
-            for (std::size_t x = 0; x < N; ++x) if (rem[x] == 0) q.push_back(static_cast<int>(x));
-            for (std::size_t qi = 0; qi < q.size(); ++qi) {
-                const auto x = static_cast<std::size_t>(q[qi]);
-                cyc[x] = 0;
-                for (int e : outs[x]) {
-                    const auto y = static_cast<std::size_t>(edn[static_cast<std::size_t>(e)]);
-                    if (--rem[y] == 0) q.push_back(static_cast<int>(y));
-                }
-            }
-        }
-        const double tel = ctx_.current_time;
-        int n_bound = 0;
-        for (std::size_t x = 0; x < N; ++x) if (tbar_full[x] >= tel && tel > 0.0) ++n_bound;
-        // dominant in-edge per node
-        std::vector<int> dom(N, -1);
-        std::vector<double> domterm(N, -1.0);
-        for (int e = 0; e < n_edges; ++e) {
-            const auto ue = static_cast<std::size_t>(e);
-            if (!(absq[ue] > 0.0)) continue;
-            const auto y = static_cast<std::size_t>(edn[ue]);
-            const double term = absq[ue] * tbar_full[static_cast<std::size_t>(eup[ue])] + lagq[ue];
-            if (term > domterm[y]) { domterm[y] = term; dom[y] = e; }
-        }
-        auto row = [&](std::ofstream& f, int rank, std::size_t x) {
-            f << ctx_.current_time << ',' << rank << ',' << ctx_.node_names.name_of(static_cast<int>(x)) << ','
-              << tbar_full[x] << ',' << ((tbar_full[x] >= tel && tel > 0.0) ? 1 : 0) << ',' << int(cyc[x]) << ','
-              << W[x] << ',' << qpos[x] << ',' << n_bound << ',';
-            const int e = dom[x];
-            if (e < 0) { f << ",,,,,,,,\n"; return; }
-            const auto ue = static_cast<std::size_t>(e);
-            const int j = elink[ue];
-            static const char* tn[] = {"CONDUIT", "PUMP", "ORIFICE", "WEIR", "OUTLET"};
-            double fe = -1.0, we = -1.0;
-            if (ctx_.links.type[static_cast<std::size_t>(j)] == LinkType::CONDUIT) {
-                const auto uj = static_cast<std::size_t>(j);
-                const int a = ctx_.links.node1[uj], b = ctx_.links.node2[uj];
-                const double o1 = ctx_.links.offset1[uj], o2 = ctx_.links.offset2[uj];
-                const double y1 = std::max(ctx_.nodes.depth[static_cast<std::size_t>(a)] - o1, 0.0);
-                const double y2 = std::max(ctx_.nodes.depth[static_cast<std::size_t>(b)] - o2, 0.0);
-                const double z1 = ctx_.nodes.invert_elev[static_cast<std::size_t>(a)] + o1;
-                const double z2 = ctx_.nodes.invert_elev[static_cast<std::size_t>(b)] + o2;
-                const double yf = xsp_cache_[uj].y_full;
-                const double ymax = std::max(y1, y2), ymin = std::min(y1, y2);
-                fe = ymax <= yf ? 1.0 : (ymin >= yf ? 0.0 : (yf - ymin) / (ymax - ymin));
-                we = (z1 != z2) ? std::min(1.0, std::fabs((z1 + y1) - (z2 + y2)) / std::fabs(z1 - z2))
-                                : (((z1 + y1) != (z2 + y2)) ? 1.0 : 0.0);
-            }
-            f << ctx_.link_names.name_of(j) << ',' << tn[static_cast<int>(ctx_.links.type[static_cast<std::size_t>(j)])] << ','
-              << ctx_.node_names.name_of(eup[ue]) << ',' << tbar_full[static_cast<std::size_t>(eup[ue])] << ','
-              << absq[ue] << ',' << lagq[ue] << ',' << domterm[x] << ',' << fe << ',' << we << '\n';
-        };
-        std::vector<std::size_t> idx(N);
-        for (std::size_t x = 0; x < N; ++x) idx[x] = x;
-        const std::size_t topn = std::min<std::size_t>(20, N);
-        std::partial_sort(idx.begin(), idx.begin() + static_cast<std::ptrdiff_t>(topn), idx.end(),
-                          [&](std::size_t a, std::size_t b) {
-                              if (tbar_full[a] != tbar_full[b]) return tbar_full[a] > tbar_full[b];
-                              return W[a] < W[b];
-                          });
-        for (std::size_t r = 0; r < topn; ++r) row(dtop, static_cast<int>(r), idx[r]);
-        if (dcount % 10 == 0)
-            for (std::size_t x = 0; x < N; ++x) if (tbar_full[x] > 1000.0) row(dall, -1, x);
-        ++dcount;
-        dtop.flush(); dall.flush();
-    }
-
-    const int n_active = static_cast<int>(rom1d_active_map_.size());
-    for (int ai = 0; ai < n_active; ++ai) {
-        const auto uai = static_cast<std::size_t>(ai);
-        const auto ui  = static_cast<std::size_t>(rom1d_active_map_[uai]);
-        rom1d_tbar_buf_[uai] = tbar_full[ui];
-    }
-    rom1d_->setTravelTime(rom1d_tbar_buf_.data());
-    rom1d_tbar_last_refresh_ = ctx_.current_time;
-}
 #endif // OPENSWMM_HAS_2D
 
 } /* namespace openswmm */

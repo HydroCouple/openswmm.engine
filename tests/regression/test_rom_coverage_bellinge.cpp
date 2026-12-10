@@ -250,7 +250,6 @@ RunResult runCase(const std::string& tag, bool with_rom) {
     std::printf("DEBUG runCase: with_rom=%s, rom=%p\n", with_rom ? "true" : "false", (void*)rom);
     if (rom) {
         std::printf("  rom->is_ready()=%s\n", rom->is_ready() ? "true" : "false");
-        std::printf("  rom->n_kept=%d\n", rom->n_kept);
     }
 
     // Terminate on SIMULATED time (kEndTime), not on a step count. The previous

@@ -165,9 +165,7 @@ add_gtest_unit(test_engine_rom_outfall_store test_rom_outfall_store.cpp)
 add_gtest_unit(test_engine_rom_outlet_chord test_rom_outlet_chord.cpp)
 add_gtest_unit(test_engine_ph_operator test_ph_operator.cpp)
 # PR H5 — surcharged-regime sensitivity attenuation (alpha ramp).
-add_gtest_unit(test_engine_rom_surcharge_attenuation test_rom_surcharge_attenuation.cpp)
 # PR H11 — per-member phase coordinate (travel-time accumulation + history ring).
-add_gtest_unit(test_engine_rom_phase_coordinate test_rom_phase_coordinate.cpp)
 add_gtest_unit(test_engine_rom_directional_operator test_rom_directional_operator.cpp)
 # Slice RC.5 — GeoPackage explicit-builtin registration + is_builtin flag.
 add_gtest_unit(test_engine_pluginfactory_builtins test_pluginfactory_builtins.cpp)
