@@ -2004,23 +2004,18 @@ double getOnGradeSubmergedCapturedFlow(TInlet* inlet, double q, int j, int m) {
 //=============================================================================
 
 /**
- * @brief Finds an inlet's captured flow for the current street and sewer node depths.
+ * @brief Evaluates an inlet's uncapped captured flow for the current street and sewer node depths.
  *
- * @details Custom, on-grade or on-sag capture as placement and design dictate; under DW routing
- * the head-difference rules of a submerged inlet (getDepthAboveInlet). Once the sewer head reaches
- * the street the exchange over the step is limited to the volume that brings the two heads to a
- * common level, |q| tStep <= |h1 - h2| s1 s2 / (s1 + s2) with s1, s2 the nodes' surface areas: a
- * capture node above its crown stores little more than its pipes' slots, and a larger exchange
- * overshoots it. Flows below FUDGE are returned as 0.
+ * @details Evaluates custom, on-grade (including submerged DW head-difference rules), or on-sag
+ * capture before applying the dynamic-wave per-step head-equalization cap.
  *
  * @param inlet An inlet object placed in a conduit link.
  * @param[in] i Index of the inlet's conduit link.
  * @param[in] j Index of the inlet's street (bypass) node.
  * @param[in] m Index of the inlet's sewer (capture) node.
- * @param[in] tStep Routing time step (sec).
- * @return Captured flow (cfs); negative for backflow from the sewer node.
+ * @return Uncapped captured flow (cfs); negative for backflow from the sewer node.
  */
-double getInletFlow(TInlet* inlet, int i, int j, int m, double tStep) {
+static double getRawInletFlow(TInlet* inlet, int i, int j, int m) {
     int placement;
     double q, qc;
     // --- get inlet's placement (ON_GRADE or ON_SAG)
@@ -2047,6 +2042,28 @@ double getInletFlow(TInlet* inlet, int i, int j, int m, double tStep) {
         q = Node[j].inflow;
         qc = getOnSagCapturedFlow(inlet, q, Node[j].newDepth);
     }
+    return qc;
+}
+
+/**
+ * @brief Finds an inlet's captured flow for the current street and sewer node depths.
+ *
+ * @details Custom, on-grade or on-sag capture as placement and design dictate; under DW routing
+ * the head-difference rules of a submerged inlet (getDepthAboveInlet). Once the sewer head reaches
+ * the street the exchange over the step is limited to the volume that brings the two heads to a
+ * common level, |q| tStep <= |h1 - h2| s1 s2 / (s1 + s2) with s1, s2 the nodes' surface areas: a
+ * capture node above its crown stores little more than its pipes' slots, and a larger exchange
+ * overshoots it. Flows below FUDGE are returned as 0.
+ *
+ * @param inlet An inlet object placed in a conduit link.
+ * @param[in] i Index of the inlet's conduit link.
+ * @param[in] j Index of the inlet's street (bypass) node.
+ * @param[in] m Index of the inlet's sewer (capture) node.
+ * @param[in] tStep Routing time step (sec).
+ * @return Captured flow (cfs); negative for backflow from the sewer node.
+ */
+double getInletFlow(TInlet* inlet, int i, int j, int m, double tStep) {
+    double qc = getRawInletFlow(inlet, i, j, m);
     // --- under DW flow routing, once the sewer head reaches the street the
     //     exchange over a step may not carry the two heads past their common
     //     level: a capture node above its crown stores little more than the
@@ -2102,5 +2119,67 @@ void inlet_iterateSubmerged(double tStep) {
             inlet->flowCapture = qc;
         Node[j].newLatFlow -= inlet->flowCapture - inlet->backflow;
         Node[m].newLatFlow += inlet->flowCapture - inlet->backflow;
+    }
+}
+
+/**
+ * @brief Reports uncapped head-sensitivity conductance |dQ/dh| for submerged street inlets.
+ *
+ * @details Under dynamic-wave routing, once a street inlet's sewer (capture) head reaches the
+ * street invert (h2 >= z_street), inlet_iterateSubmerged() re-solves the head-driven exchange on
+ * every Picard iteration without flow under-relaxation (omega_Q = 1.0, linearized stability
+ * threshold mu = 6 vs 18 for relaxed links). Evaluates |dQ_raw/dh2| by finite difference
+ * (eps = 0.01 ft) without mutating inlet or node state, and reports the effective conductance
+ * (weighted by 3.0 to match the relaxed-link threshold) for both bypass and capture nodes.
+ *
+ * @param[in] addConductance Callback invoked as addConductance(nodeIndex, g) in ft2/sec.
+ */
+void inlet_addSubmergedConductance(void (*addConductance)(int node, double g)) {
+    TInlet* inlet;
+    int i, j, m;
+    const double eps = 0.01;
+    const double unrelaxedWeight = 3.0;
+    if (!UsesInlets || RouteModel != DW || !addConductance)
+        return;
+    for (inlet = FirstInlet; inlet != NULL; inlet = inlet->nextInlet) {
+        i = inlet->linkIndex;
+        j = Link[i].node2;
+        m = inlet->nodeIndex;
+        double zStreet = Node[j].invertElev;
+        double savedDepth = Node[m].newDepth;
+        double h2 = Node[m].invertElev + savedDepth;
+        if (h2 < zStreet)
+            continue;
+        int savedNsides = Nsides;
+        double qHi, qLo, g;
+        if (h2 - zStreet >= eps) {
+            Node[m].newDepth = savedDepth + eps;
+            qHi = getRawInletFlow(inlet, i, j, m);
+            if (fabs(qHi) < FUDGE)
+                qHi = 0.0;
+            Nsides = savedNsides;
+            Node[m].newDepth = savedDepth - eps;
+            qLo = getRawInletFlow(inlet, i, j, m);
+            if (fabs(qLo) < FUDGE)
+                qLo = 0.0;
+            g = fabs(qHi - qLo) / (2.0 * eps);
+        } else {
+            qLo = getRawInletFlow(inlet, i, j, m);
+            if (fabs(qLo) < FUDGE)
+                qLo = 0.0;
+            Nsides = savedNsides;
+            Node[m].newDepth = savedDepth + eps;
+            qHi = getRawInletFlow(inlet, i, j, m);
+            if (fabs(qHi) < FUDGE)
+                qHi = 0.0;
+            g = fabs(qHi - qLo) / eps;
+        }
+        Node[m].newDepth = savedDepth;
+        Nsides = savedNsides;
+        if (g > 0.0) {
+            double gEff = unrelaxedWeight * g;
+            addConductance(j, gEff);
+            addConductance(m, gEff);
+        }
     }
 }

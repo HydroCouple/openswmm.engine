@@ -472,6 +472,11 @@ public:
         dw_solver_.setLateralIterate(std::move(fn));
     }
 
+    /// Forward DWSolver::setInletConductance (dynamic wave only; a no-op otherwise).
+    void setInletConductance(dynwave::DWSolver::InletConductanceFunc fn) {
+        dw_solver_.setInletConductance(std::move(fn));
+    }
+
     /// Lateral exchange re-solved at the top of each native-FV cycle: (ctx, dt, t_elapsed).
     using FvLateralRefreshFunc = std::function<void(SimulationContext&, double, double)>;
 

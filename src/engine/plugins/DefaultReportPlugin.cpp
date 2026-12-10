@@ -1957,10 +1957,14 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
                 for (const auto& ms : ctx.courant_crit_list) { // ranked, capped (#41)
                     ++k;
                     if (ms.obj_type == 0)
-                        std::fprintf(f, "\n  Node %s", ctx.node_names.name_of(ms.index).c_str());
+                        std::fprintf(f, "\n  Node %s (%.2f%%)",
+                                     ctx.node_names.name_of(ms.index).c_str(), ms.value);
+                    else if (ms.obj_type == 2)
+                        std::fprintf(f, "\n  Node %s (%.2f%%, pressure)",
+                                     ctx.node_names.name_of(ms.index).c_str(), ms.value);
                     else
-                        std::fprintf(f, "\n  Link %s", ctx.link_names.name_of(ms.index).c_str());
-                    std::fprintf(f, " (%.2f%%)", ms.value);
+                        std::fprintf(f, "\n  Link %s (%.2f%%)",
+                                     ctx.link_names.name_of(ms.index).c_str(), ms.value);
                 }
                 if (k == 0)
                     std::fprintf(f, "\n  None");

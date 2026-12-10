@@ -1325,6 +1325,12 @@ double stats_getFlowInstability(int link);
 void stats_updateCriticalTimeCount(int nodeIndex, int linkIndex);
 
 /*!
+* \brief Updates count of times a node was pressure-step limited (SLOT surcharge).
+* \param[in] nodeIndex Node index
+*/
+void stats_updatePressureTimeCount(int nodeIndex);
+
+/*!
 * \brief Updates various flow routing statistics at current time period.
 * \param[in] tStep Routing time step (sec)
 * \param[in] aDate Current date/time
