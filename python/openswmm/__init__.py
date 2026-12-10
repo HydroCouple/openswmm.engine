@@ -40,9 +40,11 @@ This top-level package additionally:
     compatibility with pre-6.x callers.
 """
 
+import importlib
 import importlib.metadata
 import os
 import platform
+import types
 
 # ---------------------------------------------------------------------------
 # Windows DLL search path
@@ -144,8 +146,12 @@ def _register_gpu_plugin() -> None:
         _prepend_plugin_dir(plugin_dir)
 
 
+# An external-engine build writes openswmm/_external_engine.py (python/openswmm/CMakeLists.txt);
+# a self-contained wheel has no such module. It is looked up by name because mypy checks the
+# source tree, where the module does not exist, and would otherwise read `from . import
+# _external_engine` as an unexported attribute of this package.
 try:
-    from . import _external_engine
+    _external_engine: types.ModuleType | None = importlib.import_module("openswmm._external_engine")
 except ImportError:  # a self-contained wheel
     _external_engine = None
 
