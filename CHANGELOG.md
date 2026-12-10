@@ -23,6 +23,24 @@ retroactive.
 
 ## [Unreleased]
 
+- **GeoPackage and HDF5 model files carry the files the model reads, and saving to GeoPackage no
+  longer loses or breaks data.** A `.gpkg` or `.h5` saved through the model writer stores a copy of
+  each input file: `[FILES]` USE files, `[RESTART]` source, temperature and snow met files, rain gage and
+  time series files, and `[INITIAL_QUALITY]`/`[GW_INITIAL_QUALITY]` files. On open the copies are
+  restored to `<file>.resources/inputs/`, so a moved container still runs. Output files stay as names
+  relative to the container. An input file that does not exist yet is kept by name, and the save warns
+  with the object and the file. A file that exists but cannot be read fails the save, and a failed save
+  to a new path leaves no file behind.
+  - Rain gages that share one rain file each keep their own station. Before, the save failed on
+    `raingage_data`'s primary key, as it did for the Bellinge example.
+  - Station, rain units, format, column, start date and scale factor are kept.
+  - A repeated LID unit, and undefined gage and time series names, are kept.
+  - `[ADJUSTMENTS]` and monthly values keep full precision.
+  - SI pump startup and shutoff depths no longer grow 3.28x per round trip. Files saved by the older
+    writer are corrected on open.
+  - 2D results and LID report file names are rebased to the `.gpkg`'s folder.
+  - The `.inp` writer now also rebases `[INITIAL_QUALITY]` and `[GW_INITIAL_QUALITY]` `FILE` paths.
+  - Gate: `test_engine_model_container_roundtrip`.
 - **Subcatchment runoff and washoff delivered straight to 2D mesh cells (`[2D_SUBCATCHMENT_CELL_MAP]`),
   coupling corrections, and a faster `FULL_SWE` marcher on many cores.** The new
   `[2D_SUBCATCHMENT_CELL_MAP]` section maps a subcatchment (outlet `*`) to the mesh cells around its
