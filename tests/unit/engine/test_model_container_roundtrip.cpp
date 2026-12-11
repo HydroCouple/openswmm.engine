@@ -897,7 +897,8 @@ TEST(ContainerSave, AnInpWrittenFromAContainerCarriesItsInputs) {
 
         const fs::path clash = out / ("clash" + extension);
         fs::create_directories(clash, ec);
-        std::ofstream(clash / "two_station_rain.dat") << "another file\n";
+        // Binary, so Windows writes the bytes readBytes compares against (no CRLF).
+        std::ofstream(clash / "two_station_rain.dat", std::ios::binary) << "another file\n";
         warnings = swmm_get_warning_count(reopened.handle);
         ASSERT_EQ(swmm_model_write(reopened.handle, (clash / "copy.inp").string().c_str()), 0);
         EXPECT_EQ(readBytes(clash / "two_station_rain.dat"), "another file\n");
