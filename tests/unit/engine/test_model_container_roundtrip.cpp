@@ -555,6 +555,9 @@ protected:
         fs::create_directories(movedDir, ec);
         const fs::path moved = movedDir / container.filename();
         fs::copy_file(container, moved, fs::copy_options::overwrite_existing, ec);
+        // The moved container, written back to .inp in a folder of its own.
+        const fs::path back = out / ("back" + extension) / "model.inp";
+        fs::create_directories(back.parent_path(), ec);
 
         for (const auto& [label, path] :
              {std::pair<std::string, fs::path>{"in place", container}, {"moved", moved}}) {
@@ -593,6 +596,23 @@ protected:
                 compareOptions(optionValues(source.handle), optionValues(reopened.handle));
             if (!options.empty())
                 report += extension + " " + label + ":\n" + options;
+            if (label == "moved" && swmm_model_write(reopened.handle, back.string().c_str()) != 0)
+                report += extension +
+                          ": writing it back to .inp failed: " + engineErrors(reopened.handle) +
+                          "\n";
+        }
+        // The .inp carries copies of the files the container carried: without the container it
+        // still names files with the same content.
+        fs::rename(movedDir, movedDir.string() + ".gone", ec);
+        if (ec)
+            report += extension + ": cannot take the moved container away: " + ec.message() + "\n";
+        else if (fs::exists(back, ec)) {
+            Sections actual;
+            readSections(back, actual);
+            openPolygons(actual);
+            const std::string diff = compareSections(reference, actual);
+            if (!diff.empty())
+                report += extension + " back to .inp, without the container:\n" + diff;
         }
     }
 };
@@ -784,6 +804,139 @@ TEST(ContainerSave, AContainerRunsExactlyAsItsInp) {
             ADD_FAILURE() << extension << ": state " << (first.first - expected.begin()) << " of "
                           << expected.size() << " differs first: " << values;
         }
+    }
+}
+
+/**
+ * @brief A file's bytes.
+ * @param[in] path File to read.
+ * @return Its content; empty when it cannot be read.
+ */
+std::string readBytes(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+/**
+ * @brief The engine warnings added since a count was taken, one per line.
+ * @param[in] engine Live engine handle.
+ * @param[in] from Warning count before the call that added them.
+ * @return Owned text, empty when there are none.
+ */
+std::string warningsSince(SWMM_Engine engine, int from) {
+    std::string text;
+    for (int i = from; i < swmm_get_warning_count(engine); ++i)
+        if (const char* w = swmm_get_warning_at(engine, i))
+            text += std::string(w) + "\n";
+    return text;
+}
+
+/// A staging mapper that records each output and stages it as a numbered file in one folder.
+struct Staging {
+    fs::path folder;
+    bool refuseInputs = false;
+    std::vector<std::pair<std::string, int>> finals; ///< (final path, kind) offered, in order
+    std::vector<std::string> staged;                 ///< staging file per offer, "" if refused
+    static const char* map(void* data, const char* finalPath, int kind) {
+        auto& s = *static_cast<Staging*>(data);
+        s.finals.emplace_back(finalPath, kind);
+        s.staged.emplace_back();
+        if (kind == 3 && s.refuseInputs)
+            return nullptr;
+        s.staged.back() = (s.folder / ("staged_" + std::to_string(s.staged.size()))).string();
+        return s.staged.back().c_str();
+    }
+    /// The staging file of the first output of a kind, or "".
+    std::string of(int kind) const {
+        for (std::size_t i = 0; i < finals.size(); ++i)
+            if (finals[i].second == kind)
+                return staged[i];
+        return {};
+    }
+};
+
+// An .inp written from a container carries the container's input files: one copy beside the .inp
+// under the file's own name, which both gages name. An identical file already there is reused. A
+// different one keeps its content, and the copy takes the .inp's stem as a prefix, with a warning.
+// A staged write offers each copy to its mapper as kind 3; a mapper that refuses it keeps the
+// container's copy, without a warning.
+TEST(ContainerSave, AnInpWrittenFromAContainerCarriesItsInputs) {
+    const fs::path out = fs::path("container_roundtrip_out") / "inp_from_container";
+    std::error_code ec;
+    fs::remove_all(out, ec);
+    fs::create_directories(out, ec);
+    Engine source;
+    ASSERT_EQ(openModel(source, "container_roundtrip/two_station_rain.inp", nullptr), "");
+    const std::string rain = readBytes("container_roundtrip/two_station_rain.dat");
+    ASSERT_FALSE(rain.empty());
+    const auto gageFiles = [](const fs::path& inp) { return rawField(inp, "RAINGAGES", 5); };
+    const auto both = [](const std::string& name) {
+        return std::vector<std::string>{"\"" + name + "\"", "\"" + name + "\""};
+    };
+    for (const auto& [extension, plugin] :
+         {std::pair<std::string, const char*>{".gpkg", kGeoPackage}, {".h5", kHdf5}}) {
+        SCOPED_TRACE(extension);
+        const fs::path container = out / ("model" + extension);
+        ASSERT_EQ(swmm_model_write_with_plugin(source.handle, container.string().c_str(), plugin),
+                  0)
+            << engineErrors(source.handle);
+        Engine reopened;
+        ASSERT_EQ(openModel(reopened, container, plugin), "");
+
+        const fs::path plain = out / ("plain" + extension);
+        fs::create_directories(plain, ec);
+        ASSERT_EQ(swmm_model_write(reopened.handle, (plain / "copy.inp").string().c_str()), 0)
+            << engineErrors(reopened.handle);
+        EXPECT_EQ(readBytes(plain / "two_station_rain.dat"), rain);
+        EXPECT_EQ(gageFiles(plain / "copy.inp"), both("two_station_rain.dat"));
+        // Written again: the identical copy is reused.
+        int warnings = swmm_get_warning_count(reopened.handle);
+        ASSERT_EQ(swmm_model_write(reopened.handle, (plain / "copy.inp").string().c_str()), 0);
+        EXPECT_FALSE(fs::exists(plain / "copy_two_station_rain.dat"));
+        EXPECT_EQ(warningsSince(reopened.handle, warnings).find("copied as"), std::string::npos);
+
+        const fs::path clash = out / ("clash" + extension);
+        fs::create_directories(clash, ec);
+        std::ofstream(clash / "two_station_rain.dat") << "another file\n";
+        warnings = swmm_get_warning_count(reopened.handle);
+        ASSERT_EQ(swmm_model_write(reopened.handle, (clash / "copy.inp").string().c_str()), 0);
+        EXPECT_EQ(readBytes(clash / "two_station_rain.dat"), "another file\n");
+        EXPECT_EQ(readBytes(clash / "copy_two_station_rain.dat"), rain);
+        EXPECT_EQ(gageFiles(clash / "copy.inp"), both("copy_two_station_rain.dat"));
+        EXPECT_NE(
+            warningsSince(reopened.handle, warnings).find("copied as copy_two_station_rain.dat"),
+            std::string::npos)
+            << warningsSince(reopened.handle, warnings);
+
+        const fs::path staged = out / ("staged" + extension);
+        fs::create_directories(staged, ec);
+        Staging accept;
+        accept.folder = staged;
+        ASSERT_EQ(swmm_model_write_staged(reopened.handle, (staged / "copy.inp").string().c_str(),
+                                          &Staging::map, &accept),
+                  0)
+            << engineErrors(reopened.handle);
+        ASSERT_FALSE(accept.of(3).empty());
+        EXPECT_EQ(readBytes(accept.of(3)), rain);
+        EXPECT_FALSE(fs::exists(staged / "two_station_rain.dat"));
+        EXPECT_EQ(gageFiles(accept.of(0)), both("two_station_rain.dat"));
+
+        const fs::path refused = out / ("refused" + extension);
+        fs::create_directories(refused, ec);
+        Staging refuse;
+        refuse.folder = refused;
+        refuse.refuseInputs = true;
+        warnings = swmm_get_warning_count(reopened.handle);
+        ASSERT_EQ(swmm_model_write_staged(reopened.handle, (refused / "copy.inp").string().c_str(),
+                                          &Staging::map, &refuse),
+                  0)
+            << engineErrors(reopened.handle);
+        EXPECT_FALSE(fs::exists(refused / "two_station_rain.dat"));
+        const auto named = gageFiles(refuse.of(0));
+        ASSERT_EQ(named.size(), 2u);
+        EXPECT_NE(named[0].find(".resources/inputs/two_station_rain.dat"), std::string::npos)
+            << named[0];
+        EXPECT_EQ(warningsSince(reopened.handle, warnings), "");
     }
 }
 

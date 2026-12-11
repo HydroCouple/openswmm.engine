@@ -2265,6 +2265,14 @@ struct SimulationContext {
     std::string inp_file_path;
 
     /**
+     * @brief Folder holding the input-file copies a model container restored on open
+     *        (external_inputs::restore); empty for a model read from an .inp file.
+     * @details The .inp writer copies the files in it beside a new .inp, so the .inp does not
+     *          depend on the container.
+     */
+    std::string container_inputs_dir;
+
+    /**
      * @brief Identifier of this execution, set by SWMMEngine::open() (see newRunId()).
      *
      * Result, report and restart writers key what they store by it, so two runs into one file

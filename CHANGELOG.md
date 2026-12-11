@@ -45,6 +45,12 @@ retroactive.
     bit, and over two hours the Bellinge example's node depths drifted by up to 6.6 m.
   - A model opened from a `.gpkg` reports its `CRS` option again (`swmm_options_get`); it came
     back empty, though `swmm_get_crs` still found it.
+  - A model opened from a container and written as `.inp` copies the container's input files beside
+    the `.inp` under their own names, and the `.inp` names the copies. Before, it named the files in
+    `<file>.resources/inputs/`, so it broke once the container moved. A different file that already
+    has the name is kept, and the copy is written as `<stem>_<name>` with a warning; an identical file
+    is reused. `swmm_model_write_staged` offers each copy to its mapper as kind 3; a mapper that
+    refuses it keeps the reference to the container's copy.
   - Gate: `test_engine_model_container_roundtrip`.
 - **Subcatchment runoff and washoff delivered straight to 2D mesh cells (`[2D_SUBCATCHMENT_CELL_MAP]`),
   coupling corrections, and a faster `FULL_SWE` marcher on many cores.** The new

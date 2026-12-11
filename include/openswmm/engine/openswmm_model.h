@@ -99,8 +99,11 @@ SWMM_ENGINE_API int swmm_finalize_model(SWMM_Engine engine);
  *
  * Appends writer diagnostics to the engine warning list, including substitutions/omissions that do
  * not prevent successful serialization. Uses full native format and may write mesh/component
- * companions. Success is serialization, not an atomic project publication; inspect warnings. No
- * lifecycle guard is imposed by this wrapper.
+ * companions. A model opened from a GeoPackage or HDF5 container also gets copies of the input
+ * files the container carries, beside the .inp under their own names (`<stem>_<name>` when a
+ * different file already has the name, with a warning; an identical file is reused). Success is
+ * serialization, not an atomic project publication; inspect warnings. No lifecycle guard is
+ * imposed by this wrapper.
  *
  * @param[in] engine Non-null live engine handle; caller provides exclusive access.
  * @param[in] new_inp_path Non-null NUL-terminated destination path; borrowed for this call.
@@ -119,7 +122,10 @@ SWMM_ENGINE_API int swmm_model_write(SWMM_Engine engine, const char* new_inp_pat
  * @param[in] user_data Borrowed context supplied to swmm_model_write_staged(); may be NULL.
  * @param[in] final_path Borrowed NUL-terminated UTF-8 intended final destination, valid during this
  *     callback.
- * @param[in] kind Output category: 0=model, 1=mesh, 2=component configuration.
+ * @param[in] kind Output category: 0=model, 1=mesh, 2=component configuration, 3=a copy of an
+ *     input file the model's container restored, written beside the .inp so the .inp does not
+ *     depend on the container. Refusing kind 3 keeps the reference to the container's copy,
+ *     without a warning.
  * @return Borrowed NUL-terminated UTF-8 staging path; NULL/empty refuses the output. Storage must
  *     remain valid until at least the next callback; the writer copies it before use.
  */

@@ -252,6 +252,9 @@ inline Bundle collect(const SimulationContext& ctx, const std::string& container
 /**
  * @brief Write the copied files into a folder and point the model's references at them.
  *
+ * The folder is recorded in SimulationContext::container_inputs_dir, so the .inp writer can copy
+ * the files beside a new .inp.
+ *
  * A reference to a file that was not copied gets its stored path back. Each file keeps its
  * original name; a second file with a name already used gets its index as
  * a prefix. A time series named by a reference but not yet in the model is added, because a
@@ -284,6 +287,8 @@ inline void restore(SimulationContext& ctx, const Bundle& bundle,
                                      out.error());
         paths.push_back(io::path_utf8(path));
     }
+    if (!paths.empty())
+        ctx.container_inputs_dir = io::path_utf8(std::filesystem::absolute(folder));
     std::map<std::string, const Reference*> byKey;
     for (const auto& ref : bundle.refs)
         if (ref.file < 0 || static_cast<std::size_t>(ref.file) < paths.size())

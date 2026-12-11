@@ -128,7 +128,10 @@ struct InpWriteOptions {
     bool internal_units = false;
     bool inline_mesh = false;
     bool skip_component_files = false;
-    enum class OutputKind { Model = 0, Mesh = 1, Component = 2 };
+    // Input: a copy of an input file a model container restored, written beside the .inp
+    // (SimulationContext::container_inputs_dir). Refusing one keeps the reference to the
+    // container's copy, without a warning.
+    enum class OutputKind { Model = 0, Mesh = 1, Component = 2, Input = 3 };
     // Final paths remain the reference anchor. Every actual output is sent
     // here before opening; an empty mapped path refuses that output.
     // The caller owns staging cleanup, validation and publication.

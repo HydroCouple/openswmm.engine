@@ -56,6 +56,7 @@
 #include <memory>
 #include <limits>
 #include "AtomicOutputFile.hpp"
+#include "ExternalInputs.hpp"
 #include "core/FileIO.hpp" // issue #7: UTF-8 paths on Windows
 #include "Constants.hpp"
 #include "NodeCoupling2D.hpp"
@@ -99,6 +100,9 @@
 // IO3a: the component save hook — each component writes its own config file.
 #include "../plugins/ProcessComponentRegistry.hpp"
 #include "../edit/VirtualJunctionOps.hpp" // ij_host_conduit (SWMM 5.x profile)
+#include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -1114,7 +1118,7 @@ std::string groundwaterSections(const SimulationContext& ctx) {
  * publish or clean staging files; callback and allocation exceptions propagate.
  *
  * @param[in] finalPath UTF-8 final reference path; remains the anchor for serialized references.
- * @param[in] kind Model/mesh/component category passed to the mapper.
+ * @param[in] kind Model/mesh/component/input category passed to the mapper.
  * @param[in] opts Borrowed options with optional synchronous map_output callback.
  * @param[in,out] warnings Optional append-only refusal diagnostics; NULL discards them.
  * @return finalPath unchanged without mapper; mapped nonalias path on success, empty on
@@ -1144,6 +1148,108 @@ static std::string mappedOutputPath(const std::string& finalPath, InpWriteOption
         return {};
     }
     return staged;
+}
+
+/**
+ * @brief Copy the input files a model container restored beside a new .inp, and point the
+ *        model's references at the copies.
+ *
+ * Only files in SimulationContext::container_inputs_dir are copied: they belong to the container,
+ * and an .inp naming them would stop working once the container moved. A copy keeps its file
+ * name. An identical file already there is reused; a different one makes the copy
+ * `<stem>_<name>` (then `<stem>_2_<name>`, ...), with a warning. A file several references name is
+ * copied once. A mapper that refuses a copy leaves its references on the container's copy.
+ *
+ * @param[in,out] ctx The writer's private copy of the model; its input references are rebound.
+ * @param[in] path Final .inp path; the copies go in its folder, dst_dir.
+ * @param[in] dst_dir Absolute folder of path.
+ * @param[in] opts Write options with the optional staging mapper.
+ * @param[in,out] warnings Optional append-only diagnostics.
+ * @return False when a file cannot be read or copied; warnings names it.
+ */
+static bool copyContainerInputs(SimulationContext& ctx, const std::string& path,
+                                const std::string& dst_dir, const InpWriteOptions& opts,
+                                std::vector<std::string>* warnings) {
+    namespace fs = std::filesystem;
+    namespace ei = external_inputs;
+    const fs::path inputs = io::utf8_path(ei::detail::identity(ctx.container_inputs_dir));
+    const std::string folder = io::parentDir(ctx.inp_file_path);
+    const std::string stem = io::path_utf8(io::utf8_path(path).stem());
+    std::map<std::string, std::string> copies; // source file -> final copy; empty when refused
+    std::set<std::string> taken;               // names this write gave a copy
+    std::string failure;
+    const auto readAll = [](const fs::path& file, std::string& bytes) {
+        std::ifstream in(file, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), {});
+        return in.good() || in.eof();
+    };
+    // The final path of a copy of source, written or reused; empty when the mapper refuses it.
+    const auto place = [&](const std::string& source, const std::string& what) -> std::string {
+        std::string bytes;
+        if (!readAll(io::utf8_path(source), bytes)) {
+            failure = "Cannot read the " + what + " file " + source + " to copy it beside " + path;
+            return {};
+        }
+        const std::string name = io::path_utf8(io::utf8_path(source).filename());
+        for (int n = 0; n < 1000; ++n) {
+            const std::string candidate = n == 0   ? name
+                                          : n == 1 ? stem + "_" + name
+                                                   : stem + "_" + std::to_string(n) + "_" + name;
+            if (taken.count(candidate))
+                continue;
+            const fs::path target = io::utf8_path(dst_dir) / io::utf8_path(candidate);
+            const std::string final = io::path_utf8(target);
+            std::error_code ec;
+            if (fs::exists(target, ec)) {
+                std::string existing;
+                if (!fs::is_regular_file(target, ec) || !readAll(target, existing) ||
+                    existing != bytes)
+                    continue;
+                taken.insert(candidate);
+                return final;
+            }
+            const std::string physical =
+                mappedOutputPath(final, InpWriteOptions::OutputKind::Input, opts, nullptr);
+            if (physical.empty())
+                return {};
+            io::AtomicOutputFile out(io::utf8_path(physical), true);
+            if (!out.stream() ||
+                std::fwrite(bytes.data(), 1, bytes.size(), out.stream()) != bytes.size() ||
+                !out.commit()) {
+                failure = "Cannot copy the " + what + " file to " + final + ": " + out.error();
+                return {};
+            }
+            taken.insert(candidate);
+            if (n > 0 && warnings)
+                warnings->push_back("The " + what + " file " + name + " was copied as " +
+                                    candidate + ", because a different " + name +
+                                    " is already in " + dst_dir + ".");
+            return final;
+        }
+        failure = "No free name for a copy of the " + what + " file " + name + " in " + dst_dir;
+        return {};
+    };
+    ei::forEachSlot(ctx, false, [&](const std::string& key, auto& slot, const std::string& what) {
+        if (!failure.empty())
+            return;
+        std::string source = ei::detail::resolved(slot, folder), column;
+        if (key.starts_with("timeseries/")) {
+            std::string file;
+            if (input::split_series_file_token(source, file, column))
+                source = file;
+        }
+        source = ei::detail::identity(source);
+        if (io::utf8_path(source).parent_path() != inputs)
+            return;
+        auto found = copies.find(source);
+        if (found == copies.end())
+            found = copies.emplace(source, place(source, what)).first;
+        if (!found->second.empty())
+            ei::detail::bind(slot, found->second + (column.empty() ? "" : ":" + column));
+    });
+    if (!failure.empty() && warnings)
+        warnings->push_back(failure);
+    return failure.empty();
 }
 
 /**
@@ -1981,17 +2087,29 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
     // header, which the next open re-subtracts (clamping offsets to 0).
     const bool needs_authored_conv = input::needs_authored_conversion(ctx_internal);
 
+    // A model opened from a container reads the copies the container restored; a written .inp
+    // (a file, not a stream) gets its own copies beside it and names those instead.
+    const bool copies_inputs = !opts.stream && !ctx_internal.container_inputs_dir.empty();
+
     SimulationContext ctx_display;
-    if ((!opts.internal_units && needs_display_conv) || needs_authored_conv) {
+    if ((!opts.internal_units && needs_display_conv) || needs_authored_conv || copies_inputs) {
         ctx_display = ctx_internal;
         if (needs_display_conv && !opts.internal_units)
             input::convert_internal_to_display(ctx_display);
         if (needs_authored_conv)
             input::convert_internal_to_authored(ctx_display);
     }
+    // The copy shares the 2D groundwater data through a pointer: give it its own, so naming the
+    // input copies never changes the live model.
+    std::optional<twoD::GwTransportData> gw_copy;
+    if (copies_inputs && ctx_display.twod_io.gw) {
+        gw_copy = *ctx_display.twod_io.gw;
+        ctx_display.twod_io.gw = &*gw_copy;
+    }
     const SimulationContext& ctx =
-        ((needs_display_conv && !opts.internal_units) || needs_authored_conv) ? ctx_display
-                                                                              : ctx_internal;
+        ((needs_display_conv && !opts.internal_units) || needs_authored_conv || copies_inputs)
+            ? ctx_display
+            : ctx_internal;
 
     // SWMM 5.x write profile (MULTI_ENGINE plan V2 Phase 4): omit the v6-only
     // sections and option keys, map incompatible option values, and write
@@ -2060,6 +2178,9 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
         const auto abs = std::filesystem::absolute(openswmm::io::utf8_path(dir), ec);
         return ec ? dir : openswmm::io::path_utf8(abs);
     }();
+    if (copies_inputs && !dst_dir.empty() &&
+        !copyContainerInputs(ctx_display, path, dst_dir, opts, warnings))
+        return -1;
     const bool force_abs_paths = ctx.options.write_absolute_paths;
 
     sec(f, "TITLE");
