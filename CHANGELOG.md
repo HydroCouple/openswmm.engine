@@ -23,6 +23,32 @@ retroactive.
 
 ## [Unreleased]
 
+- **A street, inlet, inlet usage, adjustment, event or interface file row SWMM 5 refuses is an error in OpenSWMM 6.0
+  too.** OpenSWMM 6.0 opened such rows without an error: it read a word in a number field as 0 or as its numeric
+  prefix (`2.0x` as 2), accepted street values SWMM 5 refuses (a crown width, curb height, cross slope or roughness of
+  0 or less, a negative gutter or backing value, sides other than 1 or 2, a backing width without its slope and
+  roughness), skipped short rows, `[ADJUSTMENTS]` rows with an unknown keyword or too few monthly values and `[EVENTS]`
+  rows that do not end after they start, and read an event date it could not read as day 0. Like SWMM 5, it now
+  reports ERROR 203, 205, 209, 211 or 213 for each, at the row's first error in SWMM 5's order. `[ADJUSTMENTS]` is
+  read after the rest of the file, and its ERROR 209 names the undefined subcatchment or pattern (it named the
+  keyword); a pattern whose own rows are refused is still defined, as in SWMM 5. A refused street or inlet still
+  defines its name, so a cross-section or inlet usage naming it is not also ERROR 209. An `[INLET_USAGE]` row whose
+  capture node no section declares is ERROR 209 before its other fields. An inlet design named on more than one
+  `[INLETS]` row is read as SWMM 5 reads it, each row over the design, a grate and a curb opening making a combination
+  inlet; it was ERROR 207 unless the rows were a GRATE and a CURB. A five-item `[FILES]` row has its date and time
+  read for every file, as SWMM 5 reads them (`JAN-01-2020` and `1abc` were refused), and its ERROR 203 for a mode a
+  file does not take is worded as SWMM 5 words it (it said SAVE INFLOWS for a NO row). **Results change** only for a
+  street's Sides or an inlet count written with a fraction, both read as SWMM 5 reads an integer (Sides `1.999` is 2,
+  it read 1; an inlet count of `0.999` is 1, it was refused), and for an `[EVENTS]` date written with a month name.
+  `swmm_street_add` and `swmm_inlet_add` now start a street or an inlet design as the SWMM 5 GUI's new one (a crown
+  width of 30, curb height 0.5, cross slope 2 % and roughness 0.016 on two sides; a 2 x 2 P_BAR-50 grate, a 2 x 0.5
+  curb opening or a 2 x 0.2 slot), so a model saved without editing them opens again: they started at 0, which
+  neither engine opens. `[INLET_JUNCTIONS]` shares `[INLET_USAGE]`'s inlet fields and their reading. Kept, OpenSWMM
+  6.0 only: an inlet flow limit or local depression above 1e30 is refused. `NumberFields.InfraMatchesLegacy` and
+  `NumberFields.FilesMatchesLegacy` (swept with `abc`, `-1` and `0` over `number_fields/infra.inp` and
+  `number_fields/files.inp`), `NumberFields.InfraRowErrorsMatchLegacy`,
+  `NumberFields.EventsAndFilesRowErrorsMatchLegacy` and `NumberFields.ApiStreetAndInletDefaultsOpenAgain`
+  (openswmm.engine.benchmarks#10).
 - **A pollutant, land use, coverage, loading, buildup, washoff or treatment row SWMM 5 refuses is an error in OpenSWMM
   6.0 too.** OpenSWMM 6.0 opened such rows without an error: it read a word in a number field as 0, accepted values
   SWMM 5 refuses (a negative concentration, a sweeping removal above 1, a washoff exponent outside -10 to 10, an

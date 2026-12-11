@@ -63,7 +63,8 @@ using Lines = std::vector<std::string>;
 const char* const kDecks[] = {
     "keyword_prefix/network.inp",  "keyword_prefix/nodes.inp",  "keyword_prefix/hydrology.inp",
     "keyword_prefix/inflows.inp",  "keyword_prefix/inlets.inp", "number_fields/extras.inp",
-    "number_fields/hydrology.inp", "number_fields/inflows.inp", "number_fields/quality.inp"};
+    "number_fields/hydrology.inp", "number_fields/inflows.inp", "number_fields/quality.inp",
+    "number_fields/infra.inp",     "number_fields/files.inp"};
 
 const std::set<std::string> kNotSwept = {"TITLE", "CONTROLS"};
 
@@ -77,7 +78,8 @@ const std::map<std::string, Lines> kSections = {
      {"EVAPORATION", "TEMPERATURE", "SNOWPACKS", "AQUIFERS", "GROUNDWATER", "GWF", "LID_CONTROLS",
       "LID_USAGE"}},
     {"Inflows", {"PATTERNS", "INFLOWS", "DWF", "RDII", "HYDROGRAPHS"}},
-    {"Infra", {"STREETS", "INLETS", "INLET_USAGE", "ADJUSTMENTS"}},
+    {"Infra", {"STREETS", "INLETS", "INLET_USAGE", "ADJUSTMENTS", "EVENTS"}},
+    {"Files", {"FILES"}},
     {"Quality",
      {"POLLUTANTS", "LANDUSES", "COVERAGES", "BUILDUP", "WASHOFF", "TREATMENT", "LOADINGS"}},
     {"Tables", {"TIMESERIES", "CURVES"}},
@@ -85,7 +87,7 @@ const std::map<std::string, Lines> kSections = {
     {"Options", {"OPTIONS"}}};
 
 /** Handler files whose phase of benchmarks #10 has not come yet. */
-const std::set<std::string> kPending = {"Infra"};
+const std::set<std::string> kPending = {};
 
 /**
  * Where legacy's error for a bad token @p ti of a row names the token before it, and v6 names the
@@ -303,7 +305,10 @@ TEST(NumberFields, InflowsMatchLegacy) {
     expectLegacyErrors("Inflows", {"abc", "-1", "0"});
 }
 TEST(NumberFields, InfraMatchesLegacy) {
-    expectLegacyErrors("Infra");
+    expectLegacyErrors("Infra", {"abc", "-1", "0"});
+}
+TEST(NumberFields, FilesMatchesLegacy) {
+    expectLegacyErrors("Files", {"abc", "-1", "0"});
 }
 TEST(NumberFields, QualityMatchesLegacy) {
     expectLegacyErrors("Quality", {"abc", "-1", "0"});
@@ -1402,5 +1407,148 @@ TEST(NumberFields, QualitySpeciesRowsKeepLegacysOrder) {
             << "run from tests/unit/engine/data";
         const std::string first = v6First(inp, "number_fields/_quality_species.v6");
         EXPECT_EQ(first.substr(0, first.find(" at line")), expected[i]) << cases[i].second;
+    }
+}
+
+// [STREETS], [INLETS], [INLET_USAGE] and [ADJUSTMENTS] rows the sweep cannot make: short rows,
+// keywords, names, a street backing cut short, a refused design named again, a design named again
+// that legacy reads over the first, and values that only a whole-number or getInt reading tells
+// apart. Every error of the report is compared.
+TEST(NumberFields, InfraRowErrorsMatchLegacy) {
+    const char* const kStA = "ST_A   20.0   0.5   4   0.016   0.2   1.5   2   20.0   0.04   0.016";
+    const char* const kStB = "ST_B   15.0   0.5   2   0.016   0     0     1";
+    const char* const kStC = "ST_C   10.0   0.5   2   0.016   0     0     2   0";
+    const char* const kInA = "IN_A   GRATE        2.0   2.0   GENERIC   0.6   1.5";
+    const char* const kInB = "IN_B   CURB         4.0   0.5   HORIZONTAL";
+    const char* const kInC = "IN_C   SLOTTED      4.0   0.2";
+    const char* const kUse = "GUT4   IN_C   J5";
+    const char* const kTemp =
+        "TEMPERATURE    1     0     0     0     0     0     0     0     0     0     0     2";
+    const char* const kPerv = "N-PERV         S1    P1";
+    const std::pair<std::string, std::string> cases[] = {
+        {kStB, "ST_B   15.0   0.5   2"},
+        {kStB, "ST_B   15.0x   0.5   2   0.016"},
+        {kStB, "ST_B   15.0   0.5   2   0.016   0   0   1.999"},
+        {kStB, "ST_B   15.0   0.5   2   0.016   0   0   3"},
+        {kStA, "ST_A   20.0   0.5   4   0.016   0.2   1.5   2   20.0   0.04"},
+        {kStC, "ST_C   10.0   0.5   2   0.016   0   0   2   0   abc   xyz"},
+        {kInC, "IN_C   SLOTTED"},
+        {kInC, "IN_C   SLOTTED   4.0"},
+        {kInC, "IN_C   SLOTTED   4.0e   0.2"},
+        {kInA, "IN_A   GRATE   2.0   2.0"},
+        {kInA, "IN_A   GRATE   2.0   2.0   GENERIC"},
+        {kInA, "IN_A   GRATE   2.0   2.0   GENERIC   1.5"},
+        {kInB, "IN_B   CURB   4.0   0.5   SIDEWAYS"},
+        {kInB, "IN_B   BOX   4.0   0.5"},
+        {kInB, "IN_B   BOX   4.0   0.5\nIN_B   CURB   4.0   0.5"},
+        {kInB, "IN_B   CURB   abc   0.5\nIN_B   CURB   4.0   0.5"},
+        {kInB, "IN_B   CURB   4.0   0.5   HORIZONTAL\nIN_B   CURB   6.0   0.4"},
+        {kInC, "IN_C   SLOTTED   4.0   0.2\nIN_C   CURB   4.0   0.5\nIN_C   SLOTTED   5.0   0.3"},
+        {kUse, "GUT4   IN_C"},
+        {kUse, "NOLINK   IN_C   J5"},
+        {kUse, "GUT4   NODESIGN   J5"},
+        {kUse, "GUT4   IN_C   NOWHERE"},
+        {kUse, "GUT4   IN_C   NOWHERE   1   abc"},
+        {kUse, "GUT4   IN_C   J5   0.999"},
+        {kUse, "GUT4   IN_C   J5   1x"},
+        {kUse, "GUT4   IN_C   J5   1   100"},
+        {kUse, "GUT4   IN_C   J5   1   0   0   0   0   SIDEWAYS"},
+        {kTemp, "TEMPERATURE   1   0   0"},
+        {kTemp, "TEMP   1   0   0   0   0   0   0   0   0   0   0   2x"},
+        {kPerv, "N-PERV"},
+        {kPerv, "N-PERV   S1"},
+        {kPerv, "N-PERVIOUS   S1   P1"},
+        {kPerv, "NPERV   S1   P1"},
+        {kPerv, "N-PERV   NOSUB   NOPAT"},
+        {kPerv, "N-PERV   S1   NOPAT"},
+        {kPerv, "DSTORE   S1   R1"}};
+    const std::string inp = "number_fields/_infra_case.inp";
+    const auto expectSameErrors = [&inp](const std::string& with) {
+        ASSERT_NE(slurp(inp).find(with), std::string::npos) << "run from tests/unit/engine/data";
+        legacyFirst(inp, "number_fields/_infra_case.legacy");
+        ASSERT_TRUE(fs::exists("number_fields/_infra_case.legacy.rpt")) << with;
+        v6First(inp, "number_fields/_infra_case.v6");
+        EXPECT_EQ(allErrors("number_fields/_infra_case.v6.rpt"),
+                  allErrors("number_fields/_infra_case.legacy.rpt"))
+            << with;
+    };
+    for (const auto& [row, with] : cases) {
+        writeExtrasDeck(inp, row, with, "number_fields/infra.inp");
+        expectSameErrors(with);
+    }
+
+    // A capture node declared below [INLET_USAGE]: legacy reads the row's fields, so a bad one is
+    // the row's error.
+    const std::string below = "number_fields/_infra_node_below.inp";
+    writeExtrasDeck(below, "R1   3:00   0",
+                    "R1   3:00   0\n\n[STORAGE]\nSU1   5   5   0   FUNCTIONAL   0   0   1000",
+                    "number_fields/infra.inp");
+    ASSERT_NE(slurp(below).find("[STORAGE]"), std::string::npos);
+    for (const char* with : {"GUT4   IN_C   SU1", "GUT4   IN_C   SU1   1   abc"}) {
+        writeExtrasDeck(inp, kUse, with, below);
+        expectSameErrors(with);
+    }
+}
+
+// A street or inlet design added through the API and never edited starts as the SWMM 5 GUI's new
+// one, so the model it is saved in opens again. swmm_street_add started a street at zero widths,
+// slope and roughness, which legacy and v6 both refuse (ERROR 211).
+TEST(NumberFields, ApiStreetAndInletDefaultsOpenAgain) {
+    const std::string base = "number_fields/_infra_api";
+    const std::string saved = "number_fields/_infra_api_saved.inp";
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, "number_fields/infra.inp", (base + ".rpt").c_str(),
+                               (base + ".out").c_str(), nullptr),
+              0)
+        << "run from tests/unit/engine/data";
+    ASSERT_EQ(swmm_street_add(e, "ST_NEW"), SWMM_OK);
+    for (const char* type : {"GRATE", "DROP_GRATE", "CURB", "DROP_CURB", "SLOTTED", "COMBO"})
+        ASSERT_EQ(swmm_inlet_add(e, (std::string("IN_NEW_") + type).c_str(), type), SWMM_OK);
+    ASSERT_EQ(swmm_model_write_compat(e, saved.c_str(), SWMM_INP_PROFILE_SWMM5), SWMM_OK);
+    swmm_engine_destroy(e);
+    ASSERT_NE(slurp(saved).find("IN_NEW_COMBO"), std::string::npos);
+    EXPECT_EQ(legacyFirst(saved, "number_fields/_infra_api_saved.legacy"), "");
+    EXPECT_EQ(v6First(saved, "number_fields/_infra_api_saved.v6"), "");
+}
+
+// [EVENTS] and [FILES] rows the sweep cannot make: short rows, the first token, keywords legacy
+// matches by their leading letters, the routing interface files' modes, the dates and times only
+// legacy's own reading accepts, and an event that does not end after it starts. Every error of the
+// report is compared.
+TEST(NumberFields, EventsAndFilesRowErrorsMatchLegacy) {
+    const char* const kEvent = "01/01/2020     01:00        01/01/2020   02:00";
+    const char* const kSave = "SAVE     HOTSTART   _files_hs_end.hsf";
+    const char* const kRain = "SCRATCH  RAINFALL   _files_rain.rff       01/01/2020   0";
+    const std::pair<std::string, std::string> cases[] = {
+        {kEvent, "01/01/2020   01:00   01/01/2020"},
+        {kEvent, "13/01/2020   01:00   01/01/2020   02:00"},
+        {kEvent, "1/1   01:00   01/01/2020   02:00"},
+        {kEvent, "01/01/2020   01:00   01/01/2020   01:00"},
+        {kEvent, "01/01/2020   02:00   01/01/2020   01:00"},
+        {kEvent, "01/01/2020   +1:30   01/01/2020   1abc"},
+        {kEvent, "1.1/2020   01:00   feb-01-2020   -1:00"},
+        {kEvent, "01/01/2020   01:00   01/01/2020   02:00   extra"},
+        {kSave, "SAVE"},
+        {kSave, "KEEP   HOTSTART   _files_hs_end.hsf"},
+        {kSave, "SAVEX   HOTSTARTX   _files_hs_end.hsf"},
+        {kSave, "SAVE   HOTSTART"},
+        {kSave, "SAVE   INFLOWS   _files_in.txt"},
+        {kSave, "NO   INFLOWS   _files_in.txt"},
+        {kSave, "USE   OUTFLOWS   _files_out.txt"},
+        {kSave, "SAVE   HOTSTART   _files_hs_end.hsf   01/01/2020   abc"},
+        {kSave, "SAVE   HOTSTART   _files_hs_end.hsf   abc   abc   LEGACY"},
+        {kSave, "SAVE   HOTSTART   _files_hs_end.hsf   01/01/2020"},
+        {kRain, "SCRATCH   RAINFALL   _files_rain.rff   13/45/2020   0"},
+        {kRain, "SCRATCH   RAINFALL   _files_rain.rff   jan/01/2020   2:30:15"}};
+    const std::string inp = "number_fields/_files_case.inp";
+    for (const auto& [row, with] : cases) {
+        writeExtrasDeck(inp, row, with, "number_fields/files.inp");
+        ASSERT_NE(slurp(inp).find(with), std::string::npos) << "run from tests/unit/engine/data";
+        legacyFirst(inp, "number_fields/_files_case.legacy");
+        ASSERT_TRUE(fs::exists("number_fields/_files_case.legacy.rpt")) << with;
+        v6First(inp, "number_fields/_files_case.v6");
+        EXPECT_EQ(allErrors("number_fields/_files_case.v6.rpt"),
+                  allErrors("number_fields/_files_case.legacy.rpt"))
+            << with;
     }
 }

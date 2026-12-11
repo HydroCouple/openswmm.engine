@@ -1,0 +1,109 @@
+[TITLE]
+Benchmarks #10 field sweep: every field of [STREETS], [INLETS], [INLET_USAGE] and [ADJUSTMENTS]
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2020
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2020
+END_TIME             06:00:00
+REPORT_STEP          00:05:00
+WET_STEP             00:05:00
+DRY_STEP             01:00:00
+ROUTING_STEP         0:00:10
+MIN_SLOPE            0
+
+[ADJUSTMENTS]
+TEMPERATURE    1     0     0     0     0     0     0     0     0     0     0     2
+EVAPORATION    0.05  0     0     0     0     0     0     0     0     0     0     0
+RAINFALL       1.2   1     1     1     1     1     1     1     1     1     1     1
+CONDUCTIVITY   0.8   1     1     1     1     1     1     1     1     1     1     1
+N-PERV         S1    P1
+DSTORE         S1    P1
+INFIL          S1    P1
+
+[RAINGAGES]
+G1   INTENSITY   1:00   1.0   TIMESERIES   R1
+
+[SUBCATCHMENTS]
+S1   G1   J3   5   50   500   0.5   0
+
+[SUBAREAS]
+S1   0.01   0.1   0.05   0.05   25   OUTLET
+
+[INFILTRATION]
+S1   3   0.5   4   7   0
+
+[JUNCTIONS]
+J3    14.0   5.0   0   0   0
+J4    13.5   5.0   0   0   0
+J6    13.0   5.0   0   0   0
+J7    12.5   5.0   0   0   0
+J8    12.0   5.0   0   0   0
+J9    11.5   5.0   0   0   0
+J10   11.0   5.0   0   0   0
+J5    9.0    5.0   0   0   0
+
+[OUTFALLS]
+O1   10.0   FREE   NO
+O2   8.0    FREE   NO
+
+[CONDUITS]
+GUT1   J3    J4    300.0   0.016   0   0   0   0
+GUT2   J4    J6    300.0   0.016   0   0   0   0
+GUT3   J6    J7    300.0   0.016   0   0   0   0
+GUT4   J7    J8    300.0   0.016   0   0   0   0
+GUT5   J8    J9    300.0   0.016   0   0   0   0
+CH1    J9    J10   300.0   0.030   0   0   0   0
+CH2    J10   O1    300.0   0.030   0   0   0   0
+C3     J5    O2    300.0   0.013   0   0   0   0
+
+[XSECTIONS]
+GUT1   STREET        ST_A
+GUT2   STREET        ST_B
+GUT3   STREET        ST_C
+GUT4   STREET        ST_A
+GUT5   STREET        ST_A
+CH1    TRAPEZOIDAL   2.0   4.0   1   1   1
+CH2    RECT_OPEN     2.0   4.0   0   0   1
+C3     CIRCULAR      2.0   0     0   0   1
+
+[STREETS]
+ST_A   20.0   0.5   4   0.016   0.2   1.5   2   20.0   0.04   0.016
+ST_B   15.0   0.5   2   0.016   0     0     1
+ST_C   10.0   0.5   2   0.016   0     0     2   0
+
+[INLETS]
+IN_A   GRATE        2.0   2.0   GENERIC   0.6   1.5
+IN_B   CURB         4.0   0.5   HORIZONTAL
+IN_C   SLOTTED      4.0   0.2
+IN_D   DROP_GRATE   2.0   2.0   P_BAR-30
+IN_E   DROP_CURB    4.0   0.5
+IN_F   CUSTOM       CAP1
+IN_G   GRATE        2.0   2.0   P_BAR-50
+IN_G   CURB         4.0   0.5
+
+[INLET_USAGE]
+GUT1   IN_A   J5   1   10   5   0.5   2     ON_GRADE
+GUT2   IN_G   J5   2   0    0   0     0     ON_SAG
+GUT3   IN_B   J5   1   0    0   0     0     AUTOMATIC
+GUT4   IN_C   J5
+GUT5   IN_F   J5   1
+CH1    IN_D   J5   1   0    0
+CH2    IN_E   J5   1   0    0   0.2   1.0   AUTOMATIC
+
+[CURVES]
+CAP1   DIVERSION   0    0
+CAP1               10   5
+
+[PATTERNS]
+P1   MONTHLY   1.0   1.0   1.0   1.0   1.0   1.0   1.0   1.0   1.0   1.0   1.0   1.0
+
+[TIMESERIES]
+R1   0:00   0
+R1   1:00   0.5
+R1   3:00   0

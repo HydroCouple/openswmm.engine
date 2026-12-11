@@ -130,7 +130,7 @@ void handle_files(SimulationContext& ctx, const std::vector<std::string>& lines)
         if (tok.empty())
             continue;
         if (tok.size() < 2) {
-            ctx.errors.push_back(format_error(ERR_ITEMS, "", "[FILES] " + line));
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
             continue;
         }
 
@@ -165,6 +165,21 @@ void handle_files(SimulationContext& ctx, const std::vector<std::string>& lines)
             continue; // legacy: the keywords alone are accepted and set nothing
         const std::string path = unquote(tok[2]);
 
+        // Legacy reads a date and time from any five-token row, whatever the file, and refuses
+        // one it cannot read before it looks at the file's kind (benchmarks #10).
+        double save_at = 0.0;
+        if (tok.size() == 5) {
+            if (!legacy_date(tok[3], save_at)) {
+                ctx.errors.push_back(format_error(ERR_DATETIME, tok[3]));
+                continue;
+            }
+            if (!is_legacy_time(tok[4])) {
+                ctx.errors.push_back(format_error(ERR_DATETIME, tok[4]));
+                continue;
+            }
+            save_at += legacy_time_days(tok[4]);
+        }
+
         if (kind_word == "RAINFALL") {
             files.rainfall_mode = mode;
             files.rainfall_path = path;
@@ -175,37 +190,25 @@ void handle_files(SimulationContext& ctx, const std::vector<std::string>& lines)
             files.rdii_mode = mode;
             files.rdii_path = path;
         } else if (kind_word == "INFLOWS") {
-            // Legacy: USE only — SAVE INFLOWS is a fatal input error
+            // Legacy: USE only — any other mode is ERROR 203, worded as legacy words it
             // (iface.c iface_readFileParams returns ERR_ITEMS).
             if (mode != FileMode::USE) {
-                ctx.errors.push_back(format_error(ERR_ITEMS, "", "[FILES] SAVE INFLOWS"));
+                ctx.errors.push_back(format_error(ERR_ITEMS, ""));
                 continue;
             }
             files.inflows_path = path;
         } else if (kind_word == "OUTFLOWS") {
-            // Legacy: SAVE only — USE OUTFLOWS is a fatal input error.
+            // Legacy: SAVE only — any other mode is ERROR 203.
             if (mode != FileMode::SAVE) {
-                ctx.errors.push_back(format_error(ERR_ITEMS, "", "[FILES] USE OUTFLOWS"));
+                ctx.errors.push_back(format_error(ERR_ITEMS, ""));
                 continue;
             }
             files.outflows_path = path;
         } else if (kind_word == "HOTSTART") {
             if (mode == FileMode::SAVE) {
-                // Legacy iface.c reads a datetime only from a five-token row
-                // and rejects one whose date or time does not parse.
-                if (tok.size() == 5) {
-                    if (parse_date(tok[3]) <= 0.0) {
-                        ctx.errors.push_back(format_error(ERR_DATETIME, tok[3]));
-                        continue;
-                    }
-                    if (!is_time_token(tok[4])) {
-                        ctx.errors.push_back(format_error(ERR_DATETIME, tok[4]));
-                        continue;
-                    }
-                }
                 HotstartSaveEntry entry;
                 entry.path = path;
-                entry.datetime = parse_optional_datetime(tok, 3);
+                entry.datetime = (tok.size() == 5) ? save_at : parse_optional_datetime(tok, 3);
                 // Optional trailing format keyword, after the datetime if
                 // there is one: `SAVE HOTSTART f [date time] LEGACY|NATIVE`.
                 // It must trail: legacy SWMM 5 reads a datetime only from a

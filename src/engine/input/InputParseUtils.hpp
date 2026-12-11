@@ -37,6 +37,8 @@
 #include <vector>
 #include <charconv>
 #include <initializer_list>
+#include <cctype>
+#include <cstdio>
 #include "../core/charconv_compat.hpp"
 #include "../core/DateTime.hpp"
 #include "../core/ErrorCodes.hpp"
@@ -368,6 +370,60 @@ inline bool is_legacy_time(std::string_view sv) noexcept {
         }
     }
     return hr >= 0 && min >= 0 && sec >= 0;
+}
+
+/**
+ * @brief The time legacy datetime_strToTime() reads from a token is_legacy_time() accepts.
+ *
+ * @param[in] sv Borrowed token is_legacy_time() accepts.
+ * @return Decimal hours / 24, or hr:min:sec read as sscanf("%d:%d:%d") reads it, in days.
+ */
+inline double legacy_time_days(const std::string& sv) {
+    double hours = 0.0;
+    if (parse_double_strict(sv, hours))
+        return hours / 24.0;
+    int hr = 0, min = 0, sec = 0;
+    std::sscanf(sv.c_str(), "%d:%d:%d", &hr, &min, &sec);
+    return datetime::encodeTime(hr, min, sec);
+}
+
+/**
+ * @brief Read a date as legacy datetime_strToDate() does in its M/D/Y format (benchmarks #10).
+ *
+ * The token must hold a '/' or '-'. Then sscanf("%d%c%d%c%d") reads month, day and year with any
+ * character between them, or "%3s%c%d%c%d" reads a three-letter month name; the rest of the token
+ * is ignored. A date the calendar does not hold is refused.
+ *
+ * @param[in] val Borrowed token.
+ * @param[out] out The date in SWMM days; set only when the token is read.
+ * @return True when legacy reads a date from the token.
+ */
+inline bool legacy_date(const std::string& val, double& out) {
+    if (val.find_first_of("/-") == std::string::npos)
+        return false;
+    int year = 0, month = 0, day = 0;
+    char sep1 = 0, sep2 = 0, month_text[4] = {};
+    if (std::sscanf(val.c_str(), "%d%c%d%c%d", &month, &sep1, &day, &sep2, &year) < 3) {
+        month = 0;
+        if (std::sscanf(val.c_str(), "%3s%c%d%c%d", month_text, &sep1, &day, &sep2, &year) < 3)
+            return false;
+    }
+    if (month == 0) {
+        static const char* const months[] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
+                                             "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
+        for (char& c : month_text)
+            c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        for (int i = 0; i < 12; ++i)
+            if (std::string_view(month_text) == months[i]) {
+                month = i + 1;
+                break;
+            }
+    }
+    const double date = datetime::encodeDate(year, month, day);
+    if (date == -datetime::DateDelta)
+        return false;
+    out = date;
+    return true;
 }
 
 /**

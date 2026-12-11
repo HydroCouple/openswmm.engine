@@ -285,33 +285,6 @@ static void readLegacyNumber(SimulationContext& ctx, const std::string& val, dou
         out = value;
 }
 
-/** @brief Match datetime_strToDate in the legacy input reader's M/D/Y format. */
-static bool legacyDate(const std::string& val, double& out) {
-    if (val.find_first_of("/-") == std::string::npos)
-        return false;
-    int year = 0, month = 0, day = 0;
-    char sep1 = 0, sep2 = 0, month_text[4] = {};
-    if (std::sscanf(val.c_str(), "%d%c%d%c%d", &month, &sep1, &day, &sep2, &year) < 3) {
-        month = 0;
-        if (std::sscanf(val.c_str(), "%3s%c%d%c%d", month_text, &sep1, &day, &sep2, &year) < 3)
-            return false;
-    }
-    if (month == 0) {
-        static const char* const months[] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN",
-                                             "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
-        for (int i = 0; i < 12; ++i)
-            if (norm(month_text) == months[i]) {
-                month = i + 1;
-                break;
-            }
-    }
-    const double date = datetime::encodeDate(year, month, day);
-    if (date == -datetime::DateDelta)
-        return false;
-    out = date;
-    return true;
-}
-
 /** @brief Match legacy datetime_strToTime: decimal hours or permissive H[:M[:S]]. */
 static bool legacyTime(const std::string& val, double& days) {
     double hours = 0.0;
@@ -609,7 +582,7 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
             // Simulation dates / times
             // -----------------------------------------------------------------
         } else if (key == "START_DATE") {
-            if (legacyDate(val, start_date_part))
+            if (legacy_date(val, start_date_part))
                 got_start_date = true;
             else
                 ctx.errors.push_back(format_error(ERR_DATETIME, val));
@@ -619,7 +592,7 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
             else
                 ctx.errors.push_back(format_error(ERR_DATETIME, val));
         } else if (key == "END_DATE") {
-            if (legacyDate(val, end_date_part))
+            if (legacy_date(val, end_date_part))
                 got_end_date = true;
             else
                 ctx.errors.push_back(format_error(ERR_DATETIME, val));
@@ -629,7 +602,7 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
             else
                 ctx.errors.push_back(format_error(ERR_DATETIME, val));
         } else if (key == "REPORT_START_DATE") {
-            if (legacyDate(val, rpt_date_part))
+            if (legacy_date(val, rpt_date_part))
                 got_rpt_date = true;
             else
                 ctx.errors.push_back(format_error(ERR_DATETIME, val));
@@ -734,7 +707,7 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
         } else if (key == "SWEEP_START" || key == "SWEEP_END") {
             // Same non-leap anchor and 24-character input limit as legacy project_readOption.
             double date = 0.0;
-            if (!legacyDate(val.substr(0, 24) + "/1947", date))
+            if (!legacy_date(val.substr(0, 24) + "/1947", date))
                 ctx.errors.push_back(format_error(ERR_DATETIME, val));
             else if (key == "SWEEP_START")
                 opt.sweep_start = datetime::dayOfYear(date);

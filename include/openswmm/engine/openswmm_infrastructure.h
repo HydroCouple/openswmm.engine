@@ -402,6 +402,9 @@ SWMM_ENGINE_API int swmm_transect_remove(SWMM_Engine engine, int idx);
  * @param[in] id Unique null-terminated identifier.
  * @returns SWMM_OK on success, or an error code.
  *
+ * The street starts as the SWMM 5 GUI's new street: crown width 30, curb height 0.5, cross slope
+ * 2 %, road n 0.016, no gutter depression, two sides and no backing.
+ *
  *
  * @note A null engine returns SWMM_ERR_BADHANDLE. No lifecycle guard in this wrapper; authoring
  *     edits do not generally rebuild running hydraulic/geometry caches. Required strings are
@@ -539,6 +542,10 @@ SWMM_ENGINE_API int swmm_street_get_params(SWMM_Engine engine, int idx, double* 
  * @param[in] id Unique null-terminated identifier.
  * @param[in] type Inlet type string (e.g., "GRATE", "CURB", "SLOTTED", "CUSTOM").
  * @returns SWMM_OK on success, or an error code.
+ *
+ * The design starts as the SWMM 5 GUI's new design of its type: a 2 x 2 P_BAR-50 grate (open
+ * area 0.8 should it become GENERIC), a 2 long, 0.5 high vertical curb opening, or a 2 x 0.2 slot;
+ * COMBO has the grate and the curb opening. A CUSTOM design has no curve until one is set.
  *
  *
  * @note A null engine returns SWMM_ERR_BADHANDLE. No lifecycle guard in this wrapper; authoring

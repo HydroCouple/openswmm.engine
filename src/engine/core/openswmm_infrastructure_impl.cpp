@@ -345,14 +345,16 @@ SWMM_ENGINE_API int swmm_street_add(SWMM_Engine engine, const char* id) {
     auto& ctx = to_engine(engine)->context();
     auto& st = ctx.streets;
 
+    // The SWMM 5 GUI's new street (Uproject.pas DefStreet), which legacy street_readParams
+    // accepts: a street no one edits is written as a row that opens again (benchmarks #10).
     st.names.push_back(id);
-    st.t_crown.push_back(0.0);
-    st.h_curb.push_back(0.0);
-    st.sx.push_back(0.0);
-    st.n_road.push_back(0.0);
+    st.t_crown.push_back(30.0);
+    st.h_curb.push_back(0.5);
+    st.sx.push_back(2.0);
+    st.n_road.push_back(0.016);
     st.gutter_depres.push_back(0.0);
     st.gutter_width.push_back(0.0);
-    st.sides.push_back(1);
+    st.sides.push_back(2);
     st.back_width.push_back(0.0);
     st.back_slope.push_back(0.0);
     st.back_n.push_back(0.0);
@@ -494,8 +496,28 @@ SWMM_ENGINE_API int swmm_inlet_add(SWMM_Engine engine, const char* id, const cha
     if (!id || !type)
         return SWMM_ERR_BADPARAM;
 
-    auto& ctx = to_engine(engine)->context();
-    ctx.inlets.add_row(id, type);
+    // The SWMM 5 GUI's new design of each type, which legacy inlet_readDesignParams accepts: a
+    // design no one edits is written as rows that open again (benchmarks #10). A CUSTOM design
+    // names a curve, which has no default.
+    auto& inl = to_engine(engine)->context().inlets;
+    const auto u = static_cast<std::size_t>(inl.add_row(id, type));
+    const bool grate = openswmm::ieq(type, "GRATE") || openswmm::ieq(type, "DROP_GRATE");
+    const bool curb = openswmm::ieq(type, "CURB") || openswmm::ieq(type, "DROP_CURB");
+    const bool combo = openswmm::ieq(type, "COMBO");
+    if (grate || combo) {
+        inl.length[u] = 2.0;
+        inl.width[u] = 2.0;
+        inl.grate_type[u] = "P_BAR-50";
+        inl.open_area[u] = 0.8;
+    }
+    if (curb || combo) {
+        inl.curb_length[u] = 2.0;
+        inl.curb_height[u] = 0.5;
+    }
+    if (openswmm::ieq(type, "SLOTTED")) {
+        inl.length[u] = 2.0;
+        inl.width[u] = 0.2;
+    }
     return SWMM_OK;
 }
 

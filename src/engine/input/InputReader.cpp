@@ -110,7 +110,8 @@ bool legacy_knows_section(const std::string& tag) {
  */
 bool reads_after_every_section(const std::string& tag) {
     return tag == "INFLOWS" || tag == "DWF" || tag == "RDII" || tag == "COVERAGES" ||
-           tag == "LOADINGS" || tag == "BUILDUP" || tag == "WASHOFF" || tag == "TREATMENT";
+           tag == "LOADINGS" || tag == "BUILDUP" || tag == "WASHOFF" || tag == "TREATMENT" ||
+           tag == "ADJUSTMENTS";
 }
 } // namespace
 

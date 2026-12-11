@@ -47,13 +47,52 @@ namespace openswmm::input {
 // handle_streets()
 // ============================================================================
 
+namespace {
+
+/**
+ * @brief The first error legacy street_readParams() gives a [STREETS] row, or "" (benchmarks #10).
+ *
+ * Under 5 items is ERROR 203. ERROR 211 names the first field that is not a number or is out of
+ * range: Tcrown, Hcurb, Sx and nRoad above 0; Hdep and Wg 0 or more; Sides 1 or 2 (read as getInt
+ * reads it); Tback 0 or more. When Tback is above 0 the row needs 11 items (203), and Sback and
+ * nBack above 0.
+ *
+ * @param[in] tok The row's tokens.
+ * @param[out] sides Sides as legacy reads it, 2 when the row has no Sides.
+ */
+std::string street_row_error(const std::vector<std::string>& tok, int& sides) {
+    sides = 2;
+    if (tok.size() < 5)
+        return format_error(ERR_ITEMS, "");
+    std::vector<std::string> e;
+    const auto above_zero = [](double v) { return v > 0.0; };
+    const auto not_negative = [](double v) { return v >= 0.0; };
+    if (!values_ok(e, tok, {1, 2, 3, 4}, above_zero) || !values_ok(e, tok, {5, 6}, not_negative))
+        return e.front();
+    if (tok.size() > 7 && (!parse_int_legacy(tok[7], sides) || sides < 1 || sides > 2))
+        return format_error(ERR_NUMBER, tok[7]);
+    double back_width = 0.0;
+    if (tok.size() > 8 && (!parse_double_strict(tok[8], back_width) || back_width < 0.0))
+        return format_error(ERR_NUMBER, tok[8]);
+    if (back_width > 0.0) {
+        if (tok.size() < 11)
+            return format_error(ERR_ITEMS, "");
+        if (!values_ok(e, tok, {9, 10}, above_zero))
+            return e.front();
+    }
+    return "";
+}
+
+} // namespace
+
 /**
  * @brief Append street cross-section definitions with optional back/gutter parameters.
  *
- * Requires ID crown-width curb-height cross-slope road-n; short rows skip. ASCII-insensitive
- * duplicates append ERR_DUP_NAME and skip. Defaults zero gutter/back geometry and two sides; slopes
- * remain authored percentages. Numeric parsing is permissive without full range checks; independent
- * column appends may fail without rollback.
+ * A row legacy street_readParams() refuses gives its error (street_row_error()). The row is still
+ * stored, as legacy's counting pass defines every street, so an [XSECTIONS] row naming it is not
+ * ERROR 209. ASCII-insensitive duplicates append ERR_DUP_NAME and skip. Defaults zero gutter/back
+ * geometry and two sides; slopes remain authored percentages; independent column appends may fail
+ * without rollback.
  *
  * @param[in,out] ctx Authored context stores/errors updated incrementally; caller maintains
  *     coherent columns and serializes parsing.
@@ -65,7 +104,7 @@ void handle_streets(SimulationContext& ctx, const std::vector<std::string>& line
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 5)
+        if (tok.empty())
             continue;
 
         // One definition line per street; a second definition in any case
@@ -82,17 +121,24 @@ void handle_streets(SimulationContext& ctx, const std::vector<std::string>& line
             continue;
         }
 
+        int sides = 2;
+        if (std::string error = street_row_error(tok, sides); !error.empty())
+            ctx.errors.push_back(std::move(error));
+
+        const auto field = [&tok](std::size_t k) {
+            return tok.size() > k ? to_double(tok[k]) : 0.0;
+        };
         ctx.streets.names.push_back(std::string(tok[0]));
-        ctx.streets.t_crown.push_back(to_double(tok[1]));
-        ctx.streets.h_curb.push_back(to_double(tok[2]));
-        ctx.streets.sx.push_back(to_double(tok[3]));
-        ctx.streets.n_road.push_back(to_double(tok[4]));
-        ctx.streets.gutter_depres.push_back(tok.size() > 5 ? to_double(tok[5]) : 0.0);
-        ctx.streets.gutter_width.push_back(tok.size() > 6 ? to_double(tok[6]) : 0.0);
-        ctx.streets.sides.push_back(tok.size() > 7 ? to_int(tok[7], 2) : 2);
-        ctx.streets.back_width.push_back(tok.size() > 8 ? to_double(tok[8]) : 0.0);
-        ctx.streets.back_slope.push_back(tok.size() > 9 ? to_double(tok[9]) : 0.0);
-        ctx.streets.back_n.push_back(tok.size() > 10 ? to_double(tok[10]) : 0.0);
+        ctx.streets.t_crown.push_back(field(1));
+        ctx.streets.h_curb.push_back(field(2));
+        ctx.streets.sx.push_back(field(3));
+        ctx.streets.n_road.push_back(field(4));
+        ctx.streets.gutter_depres.push_back(field(5));
+        ctx.streets.gutter_width.push_back(field(6));
+        ctx.streets.sides.push_back(sides);
+        ctx.streets.back_width.push_back(field(8));
+        ctx.streets.back_slope.push_back(field(9));
+        ctx.streets.back_n.push_back(field(10));
     }
 }
 
@@ -159,12 +205,12 @@ struct UsageTail {
 /**
  * @brief Parse optional inlet count, clogging, flow limit, geometry and placement.
  *
- * Requires count>=1, percent clog[0,99] (kept as authored), flow/depression/width[0,1e30], known
- * placement token. Numeric parsing is permissive and comparisons do not independently reject all
- * NaNs. Physical values remain project flow/length units.
+ * Requires count>=1 (read as legacy getInt reads it), percent clog[0,99] (kept as authored),
+ * flow/depression/width[0,1e30], known placement token. A field that is not a whole number is
+ * ERROR 211, as in legacy inlet_readUsageParams (benchmarks #10); comparisons do not independently
+ * reject all NaNs. Physical values remain project flow/length units.
  *
- * @param[in,out] ctx Context errors receive first refusal diagnostic; no usage row is appended
- *     here.
+ * @param[in,out] errors Sink receiving the first refusal diagnostic; no usage row is appended here.
  * @param[in] tok Borrowed tokenized usage/junction row.
  * @param[in] first First optional-tail token; caller ensures first+5 cannot overflow size_t.
  * @param[in,out] out Caller-initialized defaults, overwritten for supplied fields; partial changes
@@ -172,21 +218,19 @@ struct UsageTail {
  * @return True when all supplied checked tokens pass; false after first appended
  *     ERR_NUMBER/ERR_KEYWORD.
  */
-bool parse_inlet_usage_tail(SimulationContext& ctx, const std::vector<std::string>& tok,
+bool parse_inlet_usage_tail(std::vector<std::string>& errors, const std::vector<std::string>& tok,
                             std::size_t first, UsageTail& out) {
     auto num = [&](std::size_t k, double& v, double lo, double hi) {
-        v = to_double(tok[k], -1.0);
-        if (v < lo || v > hi) {
-            ctx.errors.push_back(format_error(ERR_NUMBER, tok[k]));
+        if (!parse_double_strict(tok[k], v) || v < lo || v > hi) {
+            errors.push_back(format_error(ERR_NUMBER, tok[k]));
             return false;
         }
         return true;
     };
 
     if (tok.size() > first) {
-        out.num_inlets = to_int(tok[first], 0);
-        if (out.num_inlets < 1) {
-            ctx.errors.push_back(format_error(ERR_NUMBER, tok[first]));
+        if (!parse_int_legacy(tok[first], out.num_inlets) || out.num_inlets < 1) {
+            errors.push_back(format_error(ERR_NUMBER, tok[first]));
             return false;
         }
     }
@@ -204,7 +248,7 @@ bool parse_inlet_usage_tail(SimulationContext& ctx, const std::vector<std::strin
         static const char* const kPlacementWords[] = {"AUTOMATIC", "ON_GRADE", "ON_SAG"};
         out.placement = find_word(kPlacementWords, 3, tok[first + 5]);
         if (out.placement < 0) {
-            ctx.errors.push_back(format_error(ERR_KEYWORD, tok[first + 5]));
+            errors.push_back(format_error(ERR_KEYWORD, tok[first + 5]));
             return false;
         }
     }
@@ -234,13 +278,18 @@ void apply_usage_tail(InletUsageStore& u, int row, const UsageTail& t) {
 } // namespace
 
 /**
- * @brief Append inlet designs or merge one GRATE/CURB pair into a combination.
+ * @brief Append inlet designs, reading every row of a name into one design as legacy does.
  *
  * Validates recognized type, required positive dimensions, grate/throat keywords and GENERIC open
- * fraction(0,1]/optional nonnegative splash. Unknown types/items/numbers append errors. Only a
- * GRATE+CURB pair sharing an ASCII-insensitive name can merge; other duplicates refuse, and no
- * COMBO keyword is parsed. CUSTOM retains curve ID for resolution. Keeps first nonempty object
- * comment; no solver-unit conversion or complete finite/curve applicability validation.
+ * fraction(0,1]/optional nonnegative splash. Under 3 items, unknown types/items and fields that
+ * are not whole numbers append legacy's errors (benchmarks #10). A refused row still defines its
+ * name without a type, as legacy's counting pass does, so a later [INLET_USAGE] row naming it is
+ * not ERROR 209. A later row of an ASCII-insensitive name is read into the same design, as legacy
+ * inlet_readDesignParams reads it: its type replaces the design's and its fields those of its
+ * kind; a GRATE row of a design with a curb opening, or a CURB row of one with a grate, makes it
+ * COMBO (no COMBO keyword is parsed). CUSTOM retains curve ID for resolution. Keeps first
+ * nonempty object comment; no solver-unit conversion or complete finite/curve applicability
+ * validation.
  *
  * @param[in,out] ctx Authored context stores/errors updated incrementally; caller maintains
  *     coherent columns and serializes parsing.
@@ -258,19 +307,32 @@ void handle_inlets(SimulationContext& ctx, const std::vector<std::string>& lines
     // A GRATE line and a CURB line sharing one name are the legacy encoding of
     // a combination inlet: the second line MERGES into the first row and
     // retypes it COMBO (there is no COMBO keyword). Any other repeat of a name
-    // is a duplicate ID, as for [STREETS].
+    // is read over the design, as legacy reads it (benchmarks #10).
     for (const auto& pl : parse_section(lines)) {
         ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
-        if (tok.size() < 3)
+        if (tok.empty())
             continue;
+
+        // Legacy's counting pass defines a design from every row, refused ones too: a refused
+        // row registers its name without a type.
+        const int prev = find_inlet_design(ctx, tok[0]);
+        const auto refuse = [&](std::string msg) {
+            ctx.errors.push_back(std::move(msg));
+            if (prev < 0)
+                ctx.inlets.add_row(std::string(tok[0]), "");
+        };
+        if (tok.size() < 3) {
+            refuse(format_error(ERR_ITEMS, ""));
+            continue;
+        }
 
         // Legacy InletTypeWords, read with findmatch (GRATEZ is GRATE), ERROR 205 otherwise.
         static constexpr std::string_view kInletTypes[] = {"GRATE",      "CURB",      "SLOTTED",
                                                            "DROP_GRATE", "DROP_CURB", "CUSTOM"};
         const int kind = legacy_findmatch(tok[1], kInletTypes);
         if (kind < 0) {
-            ctx.errors.push_back(format_error(ERR_KEYWORD, tok[1]));
+            refuse(format_error(ERR_KEYWORD, tok[1]));
             continue;
         }
         const std::string type(kInletTypes[kind]);
@@ -278,77 +340,62 @@ void handle_inlets(SimulationContext& ctx, const std::vector<std::string>& lines
         const bool is_curb = (type == "CURB" || type == "DROP_CURB");
         const bool is_slotted = (type == "SLOTTED");
 
-        // --- Duplicate name: merge a GRATE/CURB pair, reject anything else ---
-        const int prev = find_inlet_design(ctx, tok[0]);
-        if (prev >= 0) {
-            const std::string& prev_type = ctx.inlets.inlet_type[static_cast<std::size_t>(prev)];
-            const bool combo = (prev_type == "GRATE" && type == "CURB") ||
-                               (prev_type == "CURB" && type == "GRATE");
-            if (!combo) {
-                ctx.errors.push_back(format_error(ERR_DUP_NAME, tok[0]));
-                continue;
-            }
-        }
-
         // --- Type-specific token count + range checks (legacy read*Params) ---
         double length = 0.0, width = 0.0, open_area = 0.0, splash = 0.0;
         int grate_type = -1, throat = 2; // default VERTICAL
+        std::vector<std::string> e;
 
         if (is_grate || is_curb || is_slotted) {
             const std::size_t need = is_grate ? 5u : 4u;
             if (tok.size() < need) {
-                ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+                refuse(format_error(ERR_ITEMS, tok[0]));
                 continue;
             }
-            length = to_double(tok[2], -1.0);
-            width = to_double(tok[3], -1.0); // CURB/DROP_CURB: opening height
-            if (length <= 0.0) {
-                ctx.errors.push_back(format_error(ERR_NUMBER, tok[2]));
+            // CURB/DROP_CURB: tok[3] is the opening height
+            if (!values_ok(e, tok, {2, 3}, [](double v) { return v > 0.0; })) {
+                refuse(std::move(e.front()));
                 continue;
             }
-            if (width <= 0.0) {
-                ctx.errors.push_back(format_error(ERR_NUMBER, tok[3]));
-                continue;
-            }
+            length = to_double(tok[2]);
+            width = to_double(tok[3]);
         }
         if (is_grate) {
             grate_type = find_word(kGrateTypeWords, 8, tok[4]);
             if (grate_type < 0) {
-                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[4]));
+                refuse(format_error(ERR_KEYWORD, tok[4]));
                 continue;
             }
             if (grate_type == 7) { // GENERIC: open area is required
                 if (tok.size() < 6) {
-                    ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+                    refuse(format_error(ERR_ITEMS, tok[0]));
                     continue;
                 }
-                open_area = to_double(tok[5], -1.0);
-                if (open_area <= 0.0 || open_area > 1.0) {
-                    ctx.errors.push_back(format_error(ERR_NUMBER, tok[5]));
+                if (!values_ok(e, tok, {5}, [](double v) { return v > 0.0 && v <= 1.0; }) ||
+                    !values_ok(e, tok, {6}, [](double v) { return v >= 0.0; })) {
+                    refuse(std::move(e.front()));
                     continue;
                 }
-                if (tok.size() > 6) {
-                    splash = to_double(tok[6], -1.0);
-                    if (splash < 0.0) {
-                        ctx.errors.push_back(format_error(ERR_NUMBER, tok[6]));
-                        continue;
-                    }
-                }
+                open_area = to_double(tok[5]);
+                splash = tok.size() > 6 ? to_double(tok[6]) : 0.0;
             }
         }
         if (type == "CURB" && tok.size() > 4) { // DROP_CURB has no throat token
             throat = find_word(kThroatWords, 3, tok[4]);
             if (throat < 0) {
-                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[4]));
+                refuse(format_error(ERR_KEYWORD, tok[4]));
                 continue;
             }
         }
 
-        // --- Write (new row, or merge into the existing half of a COMBO) ---
+        // --- Write (a new design, or this row read over the named one) ---
+        // Legacy keeps a grate and a curb opening apart from the type: a GRATE row of a design
+        // with a curb opening, or a CURB row of one with a grate, makes it a combination inlet.
         const int idx = (prev >= 0) ? prev : ctx.inlets.add_row(std::string(tok[0]), type);
         const auto ui = static_cast<std::size_t>(idx);
-        if (prev >= 0)
-            ctx.inlets.inlet_type[ui] = "COMBO";
+        const bool has_grate = !ctx.inlets.grate_type[ui].empty() && ctx.inlets.length[ui] > 0.0;
+        const bool has_curb = ctx.inlets.curb_length[ui] > 0.0;
+        ctx.inlets.inlet_type[ui] =
+            (type == "GRATE" && has_curb) || (type == "CURB" && has_grate) ? "COMBO" : type;
 
         if (is_grate) {
             ctx.inlets.length[ui] = length;
@@ -378,9 +425,10 @@ void handle_inlets(SimulationContext& ctx, const std::vector<std::string>& lines
 /**
  * @brief Append conduit-host inlet placements after parsing optional capture parameters.
  *
- * Known link and design are required immediately; unknown ones append ERR_NAME. Capture node may be
- * unresolved, retaining its name for post-parse. Uses shared tail range checks, then appends usage
- * with node_host=-1 and street_index=-1. Does not validate STREET/drop compatibility, duplicate
+ * Under 3 items is ERROR 203, as in legacy inlet_readUsageParams. Known link and design are
+ * required immediately; unknown ones append ERR_NAME. Capture node may be unresolved, retaining its
+ * name for post-parse. Uses shared tail range checks, then appends usage with node_host=-1 and
+ * street_index=-1. Does not validate STREET/drop compatibility, duplicate
  * hosts, topology or execute capture; post-parse resolves those.
  *
  * @param[in,out] ctx Authored context stores/errors updated incrementally; caller maintains
@@ -393,8 +441,12 @@ void handle_inlet_usage(SimulationContext& ctx, const std::vector<std::string>& 
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 3)
+        if (tok.empty())
             continue;
+        if (tok.size() < 3) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
 
         const int link_idx = ctx.link_names.find(tok[0]);
         if (link_idx < 0) {
@@ -415,8 +467,24 @@ void handle_inlet_usage(SimulationContext& ctx, const std::vector<std::string>& 
         const int node_idx = ctx.node_names.find(tok[2]);
 
         UsageTail tail;
-        if (!parse_inlet_usage_tail(ctx, tok, 3, tail))
+        std::vector<std::string> tail_error;
+        if (!parse_inlet_usage_tail(tail_error, tok, 3, tail)) {
+            if (node_idx >= 0) {
+                ctx.errors.push_back(std::move(tail_error.front()));
+                continue;
+            }
+            // Legacy reads the capture node before the tail: the row's error is ERROR 209 for a
+            // node no section declares, and the tail's error for one declared further down
+            // (benchmarks #10).
+            const std::string node = tok[2];
+            ctx.hold_row_error(format_error(ERR_NAME, node), [node](const SimulationContext& c) {
+                return c.node_names.find(node) < 0;
+            });
+            ctx.hold_row_error(std::move(tail_error.front()), [node](const SimulationContext& c) {
+                return c.node_names.find(node) >= 0;
+            });
             continue;
+        }
 
         // street_index stays -1 here: it is a property of the host conduit's
         // cross-section and is resolved in PostParseResolver (plan §4.8).
@@ -462,7 +530,7 @@ void handle_inlet_junctions(SimulationContext& ctx, const std::vector<std::strin
         }
 
         UsageTail tail;
-        if (!parse_inlet_usage_tail(ctx, tok, 5, tail))
+        if (!parse_inlet_usage_tail(ctx.errors, tok, 5, tail))
             continue;
 
         const int idx = add_unique(ctx.node_names, name, ctx.errors);
@@ -499,13 +567,16 @@ void handle_inlet_junctions(SimulationContext& ctx, const std::vector<std::strin
 /**
  * @brief Assign monthly climate multipliers/offsets or subcatchment pattern references.
  *
- * Keyword-prefix forms TEMP/EVAP/RAIN/CONDUCT need twelve values; conductivity<=0 defaults one.
- * Temperature/evap offsets stay authored project units, rainfall/conductivity are factors.
- * N-PERV/DSTORE/INFIL name a subcatchment and a time pattern; a row naming one not read yet (the
- * writer puts [ADJUSTMENTS] before [SUBCATCHMENTS] and [PATTERNS]) is deferred for InputReader to
- * replay once the whole deck is read, and a name still unknown then is ERROR 209, as in legacy
- * SWMM. Short and unknown-keyword rows skip. Grows assignment vectors but does not clear previous
- * entries, apply adjustments, convert units or set runtime pattern flags.
+ * Read as legacy climate_readAdjustments() reads a row (benchmarks #10). A lone keyword is
+ * ignored. The keyword is a case-insensitive PREFIX match (TEMPERATURE binds TEMP), tried in
+ * legacy's order; any other keyword is ERROR 205. TEMP/EVAP/RAIN/CONDUCT need twelve values
+ * (ERROR 203), each a whole number (ERROR 211); conductivity<=0 defaults one. Temperature/evap
+ * offsets stay authored project units, rainfall/conductivity are factors. N-PERV/DSTORE/INFIL
+ * need a subcatchment and a time pattern (203), each ERROR 209 when no row declares it.
+ * InputReader reads this section after every other (SWMM 5 writes it above [SUBCATCHMENTS] and
+ * [PATTERNS]), so every name is known; a pattern whose own rows were refused is still declared,
+ * as in legacy. Grows assignment vectors but does not clear previous entries, apply adjustments,
+ * convert units or set runtime pattern flags.
  *
  * @param[in,out] ctx Authored context stores/errors updated incrementally; caller maintains
  *     coherent columns and serializes parsing.
@@ -540,21 +611,25 @@ void handle_adjustments(SimulationContext& ctx, const std::vector<std::string>& 
         };
 
         // Monthly arrays: TEMP, EVAP, RAIN, CONDUCT (need 13 tokens total)
-        if (kw("TEMP") && tok.size() >= 13) {
-            for (int i = 0; i < 12; ++i)
-                ctx.adjust_temp[i] = to_double(tok[static_cast<std::size_t>(i + 1)]);
-        } else if (kw("EVAP") && tok.size() >= 13) {
-            for (int i = 0; i < 12; ++i)
-                ctx.adjust_evap[i] = to_double(tok[static_cast<std::size_t>(i + 1)]);
-        } else if (kw("RAIN") && tok.size() >= 13) {
-            for (int i = 0; i < 12; ++i)
-                ctx.adjust_rain[i] = to_double(tok[static_cast<std::size_t>(i + 1)]);
-        } else if (kw("CONDUCT") && tok.size() >= 13) {
-            for (int i = 0; i < 12; ++i) {
-                double v = to_double(tok[static_cast<std::size_t>(i + 1)]);
-                ctx.adjust_hydcon[i] = (v <= 0.0) ? 1.0 : v;
+        double* const months = kw("TEMP")      ? ctx.adjust_temp
+                               : kw("EVAP")    ? ctx.adjust_evap
+                               : kw("RAIN")    ? ctx.adjust_rain
+                               : kw("CONDUCT") ? ctx.adjust_hydcon
+                                               : nullptr;
+        if (months != nullptr) {
+            if (tok.size() < 13) {
+                ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+                continue;
             }
+            if (!numbers_ok(ctx.errors, tok, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}))
+                continue;
+            for (int i = 0; i < 12; ++i) {
+                const double v = to_double(tok[static_cast<std::size_t>(i + 1)]);
+                months[i] = (months == ctx.adjust_hydcon && v <= 0.0) ? 1.0 : v;
+            }
+            continue;
         }
+
         // Subcatchment pattern assignments: N-PERV, DSTORE, INFIL.
         // The third token names a TIME PATTERN (legacy climate_readAdjustments
         // resolves it with project_findObject(TIMEPATTERN, tok[2])), NOT a
@@ -562,40 +637,31 @@ void handle_adjustments(SimulationContext& ctx, const std::vector<std::string>& 
         // every per-subcatchment adjustment row bound -1 and was dropped in
         // silence — session13-user5-sub-patterns ran its three adjusted
         // subcatchments at HALF legacy's August infiltration.
-        else if (kw("N-PERV") && tok.size() >= 3) {
-            const int si = ctx.subcatch_names.find(tok[1]);
-            const int pi = ctx.patterns.find(tok[2]);
-            if (si >= 0 && pi >= 0) {
-                const auto usi = static_cast<std::size_t>(si);
-                if (usi >= ctx.subcatch_n_perv_pattern.size())
-                    ctx.subcatch_n_perv_pattern.resize(usi + 1, -1);
-                ctx.subcatch_n_perv_pattern[usi] = pi;
-            } else {
-                ctx.deferred_section_rows.emplace_back("ADJUSTMENTS", line);
-            }
-        } else if (kw("DSTORE") && tok.size() >= 3) {
-            const int si = ctx.subcatch_names.find(tok[1]);
-            const int pi = ctx.patterns.find(tok[2]);
-            if (si >= 0 && pi >= 0) {
-                const auto usi = static_cast<std::size_t>(si);
-                if (usi >= ctx.subcatch_d_store_pattern.size())
-                    ctx.subcatch_d_store_pattern.resize(usi + 1, -1);
-                ctx.subcatch_d_store_pattern[usi] = pi;
-            } else {
-                ctx.deferred_section_rows.emplace_back("ADJUSTMENTS", line);
-            }
-        } else if (kw("INFIL") && tok.size() >= 3) {
-            const int si = ctx.subcatch_names.find(tok[1]);
-            const int pi = ctx.patterns.find(tok[2]);
-            if (si >= 0 && pi >= 0) {
-                const auto usi = static_cast<std::size_t>(si);
-                if (usi >= ctx.subcatch_infil_pattern.size())
-                    ctx.subcatch_infil_pattern.resize(usi + 1, -1);
-                ctx.subcatch_infil_pattern[usi] = pi;
-            } else {
-                ctx.deferred_section_rows.emplace_back("ADJUSTMENTS", line);
-            }
+        std::vector<int>* const assigned = kw("N-PERV")   ? &ctx.subcatch_n_perv_pattern
+                                           : kw("DSTORE") ? &ctx.subcatch_d_store_pattern
+                                           : kw("INFIL")  ? &ctx.subcatch_infil_pattern
+                                                          : nullptr;
+        if (assigned == nullptr) {
+            ctx.errors.push_back(format_error(ERR_KEYWORD, tok[0]));
+            continue;
         }
+        if (tok.size() < 3) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
+        const int si = ctx.subcatch_names.find(tok[1]);
+        if (si < 0) {
+            ctx.errors.push_back(format_error(ERR_NAME, tok[1]));
+            continue;
+        }
+        if (!ctx.pattern_declared(tok[2])) {
+            ctx.errors.push_back(format_error(ERR_NAME, tok[2]));
+            continue;
+        }
+        const auto usi = static_cast<std::size_t>(si);
+        if (usi >= assigned->size())
+            assigned->resize(usi + 1, -1);
+        (*assigned)[usi] = ctx.patterns.find(tok[2]);
     }
 }
 
@@ -606,9 +672,9 @@ void handle_adjustments(SimulationContext& ctx, const std::vector<std::string>& 
 /**
  * @brief Append accepted routing-event date/time windows.
  *
- * Four tokens parse start/end as OADate dates plus day fractions; only start<end appends.
- * Short/reversed/equal intervals skip silently. Permissive date/time helpers may yield sentinels;
- * no sorting, overlap merge, simulation-range validation or event-clock reset here.
+ * Four tokens read start/end as legacy readEvent reads them; a short row, a date or time legacy
+ * cannot read, or an event that does not end after it starts is an error. No sorting, overlap
+ * merge, simulation-range validation or event-clock reset here.
  *
  * @param[in,out] ctx Authored context stores/errors updated incrementally; caller maintains
  *     coherent columns and serializes parsing.
@@ -656,20 +722,37 @@ void handle_2d_frozen_ground(SimulationContext& ctx, const std::vector<std::stri
 }
 
 void handle_events(SimulationContext& ctx, const std::vector<std::string>& lines) {
-    // Format: StartDate  StartTime  EndDate  EndTime
+    // Format: StartDate  StartTime  EndDate  EndTime. Legacy readEvent reads the four tokens in
+    // order and stops at the first it cannot read, naming it in ERROR 213; a short row is
+    // ERROR 203 and an event that does not end after it starts is ERROR 213 (benchmarks #10).
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 4)
+        if (tok.empty())
             continue;
-
-        double start = parse_date(tok[0]) + parse_time_day_fraction(tok[1]);
-        double end = parse_date(tok[2]) + parse_time_day_fraction(tok[3]);
-
-        if (start >= end)
+        if (tok.size() < 4) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
             continue;
-
-        ctx.events.push_back({start, end});
+        }
+        double at[2] = {0.0, 0.0};
+        const std::string* bad = nullptr;
+        for (std::size_t i = 0; i < 4 && bad == nullptr; i += 2) {
+            if (!legacy_date(tok[i], at[i / 2]))
+                bad = &tok[i];
+            else if (!is_legacy_time(tok[i + 1]))
+                bad = &tok[i + 1];
+            else
+                at[i / 2] += legacy_time_days(tok[i + 1]);
+        }
+        if (bad != nullptr) {
+            ctx.errors.push_back(format_error(ERR_DATETIME, *bad));
+            continue;
+        }
+        if (at[0] >= at[1]) {
+            ctx.errors.push_back(format_error(ERR_DATETIME, " - start date exceeds end date"));
+            continue;
+        }
+        ctx.events.push_back({at[0], at[1]});
     }
 }
 
