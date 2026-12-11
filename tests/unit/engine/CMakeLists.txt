@@ -458,13 +458,27 @@ target_compile_definitions(test_engine_groundwater PRIVATE
 )
 add_gtest_unit(test_engine_routing          test_routing.cpp)
 add_gtest_unit(test_engine_checkpoint       test_engine_checkpoint.cpp)
-# This executable bundles hundreds of complete checkpoint/continuation runs.
-# Keep its aggregate budget separate from CTest's shorter per-suite CI default.
-set_tests_properties(test_engine_checkpoint PROPERTIES TIMEOUT 3600)
+# This executable bundles hundreds of complete checkpoint/continuation runs, up to an hour on a
+# slow CI runner. Google Test sharding runs it as two tests that take alternate cases, each with
+# its own budget, separate from CTest's shorter per-suite CI default. Each half writes to its own
+# folder, so CTest may run both at once. The second half repeats add_gtest_unit's test settings.
+add_test(
+    NAME    test_engine_checkpoint_2
+    COMMAND $<TARGET_FILE:test_engine_checkpoint>
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/data
+)
+set_tests_properties(test_engine_checkpoint_2 PROPERTIES
+    LABELS "unit"
+    ENVIRONMENT "OPENSWMM_2D_BACKEND=cpu")
+set_property(TEST test_engine_checkpoint APPEND PROPERTY ENVIRONMENT
+    "GTEST_TOTAL_SHARDS=2" "GTEST_SHARD_INDEX=0")
+set_property(TEST test_engine_checkpoint_2 APPEND PROPERTY ENVIRONMENT
+    "GTEST_TOTAL_SHARDS=2" "GTEST_SHARD_INDEX=1")
+set_tests_properties(test_engine_checkpoint test_engine_checkpoint_2 PROPERTIES TIMEOUT 3600)
 if(MSVC)
     # An MSVC Debug build runs these two cases in about 40 and 50 minutes (5 and 8 minutes on
     # Linux), which puts the whole executable past two hours. The other platforms run them.
-    set_property(TEST test_engine_checkpoint APPEND PROPERTY ENVIRONMENT
+    set_property(TEST test_engine_checkpoint test_engine_checkpoint_2 APPEND PROPERTY ENVIRONMENT
         "GTEST_FILTER=-EngineCheckpoint.SpatialSourcesOwnGraphsDeliverWetWeatherAndContinueVariableEngineSteps:EngineCheckpoint.CombinedOutputContinuesPairedHistoriesAndVectorRichardsBackwater")
 endif()
 target_compile_definitions(test_engine_routing PRIVATE

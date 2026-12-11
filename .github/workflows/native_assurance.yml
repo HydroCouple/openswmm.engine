@@ -82,7 +82,7 @@ jobs:
         run: >-
           ctest --test-dir build/tsan -L unit --no-tests=error --parallel 1 --timeout 1800
           --output-on-failure
-          -E "^(test_engine_checkpoint|test_engine_2d_exchange_rubinato_model)$"
+          -E "^(test_engine_checkpoint|test_engine_checkpoint_2|test_engine_2d_exchange_rubinato_model)$"
 
   # Possibly droppable: coverage reports which lines the unit tests reach but
   # gates nothing and finds no bugs by itself (report-only below). Keep it only
@@ -118,7 +118,7 @@ jobs:
           LLVM_PROFILE_FILE: ${{ github.workspace }}/build/cov/profiles/%p-%m.profraw
         run: >-
           ctest --test-dir build/cov -L unit --no-tests=error --parallel 2 --timeout 1800
-          -E "^(test_engine_checkpoint|test_engine_2d_exchange_rubinato_model)$"
+          -E "^(test_engine_checkpoint|test_engine_checkpoint_2|test_engine_2d_exchange_rubinato_model)$"
       - name: Report
         if: always()
         run: |

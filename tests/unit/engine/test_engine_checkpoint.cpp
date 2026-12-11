@@ -141,14 +141,20 @@ public:
  * variable was absent, ignoring removal errors; an environment-selected folder is never cleared.
  * Later calls re-evaluate the path but do not repeat cleanup. Creates the returned directory and
  * propagates creation/path errors. Fixed-name artifacts are intentionally retained for review after
- * this run; callers serialize test writes.
+ * this run; callers serialize test writes. A Google Test shard works in its own shard-<index>
+ * subfolder of that directory.
  * @return Owned SWMM_R4_SESSION_OUT directory when present, otherwise source-relative
- *     engine_checkpoint_out.
+ *     engine_checkpoint_out; under a shard, its shard-<GTEST_SHARD_INDEX> subfolder.
  */
 std::filesystem::path root() {
     const auto* env = std::getenv("SWMM_R4_SESSION_OUT");
     auto p = env ? std::filesystem::path(env)
                  : std::filesystem::path(__FILE__).parent_path() / "engine_checkpoint_out";
+    // CTest runs these cases as two Google Test shards, possibly at once. Each shard keeps
+    // to its own subfolder, so neither empties nor overwrites the other's files.
+    if (const auto* shard = std::getenv("GTEST_SHARD_INDEX")) {
+        p /= std::string("shard-") + shard;
+    }
     // The tests write fixed names here and some refuse an existing
     // destination, so a previous run's files made them fail. The default
     // folder starts empty once per run and keeps this run's files for review;
