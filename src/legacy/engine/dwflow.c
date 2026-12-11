@@ -829,9 +829,9 @@ double getArea(TXsect* xsect, double y, double wSlot)
  * starts above its crown with it, so the continuity ledger opens with the slot
  * water the first routing step stores (issue #249).
  *
- * @param xsect Ptr. to conduit cross section.
- * @param[in] y Flow depth (ft).
- * @return Stored flow area (ft2).
+ * @par Implementation arguments
+ * - xsect (in): Ptr. to conduit cross section.
+ * - y (in): Flow depth (ft).
  */
 double dwflow_getStoredArea(TXsect* xsect, double y) {
     return getArea(xsect, y, getSlotWidth(xsect, y));
