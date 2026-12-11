@@ -23,6 +23,18 @@ retroactive.
 
 ## [Unreleased]
 
+- **`NODE_CONTINUITY SEMI_IMPLICIT`: the orifice laws stay continuous for openings under 0.1 ft
+  (issue #248, Part 1.2; 6.0 only).** The semi-implicit full-orifice law ramped linearly to zero
+  below a 0.05 ft head difference. A bottom orifice whose critical head is below 0.05 ft (a 0.1 ft
+  circular opening: 0.039 ft) left its weir regime at the critical head and landed on the ramp, a
+  step down of 11 % that gave the law two steady depths for one inflow; a side orifice narrower
+  than 0.1 ft switched from the midpoint head to the tailwater head with the ramp on one side only,
+  a step of 4 % of the flow as the tailwater crossed the midpoint. The ramp now spans at most half a
+  side orifice's opening and a bottom orifice does not ramp (its weir regime already reaches zero
+  with a bounded slope). Openings of 0.1 ft and more, and `EXPLICIT` runs, are unchanged. Test:
+  `test_engine_si_structure_laws` (`TinyBottomOrificeLawIsContinuousAtItsCriticalHead`,
+  `TinySideOrificeFlowIsContinuousAsTailwaterPassesTheMidpoint`).
+
 - **A conduit that starts above its crown under `SURCHARGE_METHOD SLOT` opens the continuity ledger
   with its slot water (issues #249, #250).** Both solvers (5.3.0 legacy and 6.0) booked the initial
   volume of such a conduit with its area capped at the full-pipe area, while the dynamic wave routing

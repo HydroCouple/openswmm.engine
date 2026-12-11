@@ -62,7 +62,7 @@ constexpr double STAGE = 1.0;     ///< ft, fixed outfall stage = tailwater head 
  * @return Deck text.
  */
 std::string deck(const std::string& continuity, const std::string& link, const std::string& outfall,
-                 double y0, double inflow) {
+                 double y0, double inflow, double area = 1000.0) {
     std::ostringstream f;
     f << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING DYNWAVE\nLINK_OFFSETS DEPTH\n"
       << "START_DATE 01/01/2026\nEND_DATE 01/01/2026\nEND_TIME 01:00:00\n"
@@ -70,7 +70,7 @@ std::string deck(const std::string& continuity, const std::string& link, const s
       << "MAX_TRIALS 50\nHEAD_TOLERANCE 1e-7\nTHREADS 1\n";
     if (continuity != "EXPLICIT")
         f << "NODE_CONTINUITY " << continuity << "\n";
-    f << "[STORAGE]\nJ1 0 10 " << y0 << " FUNCTIONAL 0 0 1000 0 0\n"
+    f << "[STORAGE]\nJ1 0 10 " << y0 << " FUNCTIONAL 0 0 " << area << " 0 0\n"
       << "[OUTFALLS]\n"
       << outfall << "\n"
       << link << "[INFLOWS]\nJ1 FLOW \"\" FLOW 1.0 1.0 " << inflow << "\n"
@@ -91,6 +91,24 @@ std::string weirDeck(const std::string& continuity, double inflow) {
         continuity,
         "[WEIRS]\nL1 J1 O1 TRANSVERSE 0 3.33 NO 0 0 YES\n[XSECTIONS]\nL1 RECT_OPEN 3 4 0 0\n",
         "O1 -1 FIXED 1.0 NO", 1.0, inflow);
+}
+
+/// Bottom orifice 0.1 ft across (critical head 0.039 ft, under the 0.05 ft smoothing head), Cd 0.65,
+/// crest at J1's invert, tailwater 1 ft above it; J1 is 10 ft2 so it settles within minutes.
+std::string tinyBottomOrificeDeck(const std::string& continuity, double inflow, double y0) {
+    return deck(continuity,
+                "[ORIFICES]\nL1 J1 O1 BOTTOM 0 0.65 NO 0\n[XSECTIONS]\nL1 CIRCULAR 0.1 0 0 0\n",
+                "O1 -1 FIXED 1.0 NO", y0, inflow, 10.0);
+}
+
+/// Side orifice 0.08 ft across (half-opening 0.04 ft, under the smoothing head), Cd 0.65, crest at
+/// J1's invert; the tailwater rises from the crest to the crown over the hour, through the midpoint
+/// at 30 min. J1 is 10 ft2.
+std::string tinySideOrificeDeck(const std::string& continuity, double inflow, double y0) {
+    return deck(continuity,
+                "[ORIFICES]\nL1 J1 O1 SIDE 0 0.65 NO 0\n[XSECTIONS]\nL1 CIRCULAR 0.08 0 0 0\n"
+                "[TIMESERIES]\nstage 0:00 0.0\nstage 1:00 0.08\n",
+                "O1 -1 TIMESERIES stage NO", y0, inflow, 10.0);
 }
 
 /// Flow regulator: tabular outlet rated 1 cfs at every depth, to a free outfall.
@@ -174,13 +192,15 @@ double villemonte(double r, double p) {
     return std::pow(1.0 - std::pow(r, p), 0.385);
 }
 
-/// The fixture's bottom orifice, as legacy orifice_setSetting / orifice_getWeirCoeff build it.
+/// A circular bottom orifice of diameter d, Cd 0.65, as legacy orifice_setSetting /
+/// orifice_getWeirCoeff build it.
 struct BottomOrifice {
-    double h_crit, c_weir;
-    BottomOrifice() {
-        const double f_area = std::acos(-1.0) / 4.0 * std::sqrt(2.0 * G);
-        h_crit = 0.65 / 0.414 * 0.25; // (Cd / 0.414) * area / perimeter
+    double h_crit, c_weir, c_orif;
+    explicit BottomOrifice(double d = 1.0) {
+        const double f_area = std::acos(-1.0) / 4.0 * d * d * std::sqrt(2.0 * G);
+        h_crit = 0.65 / 0.414 * d / 4.0; // (Cd / 0.414) * area / perimeter
         c_weir = 0.65 * std::sqrt(h_crit) * f_area;
+        c_orif = 0.65 * f_area;
     }
     /// Weir-regime flow at head difference dh, without the second factor (continuous at f = 1).
     double once(double dh) const { return c_weir * std::pow(dh / h_crit, 1.5); }
@@ -284,6 +304,54 @@ TEST(SemiImplicitStructureLaws, ConstantRateOutletRampsBelowSmoothingHead) {
     EXPECT_LT(si.tailRange(120), 1e-6);
 }
 
+TEST(SemiImplicitStructureLaws, TinyBottomOrificeLawIsContinuousAtItsCriticalHead) {
+    const BottomOrifice o(0.1);
+    ASSERT_LT(o.h_crit, D_SMOOTH);
+    // Where the weir regime ends (dh = h_crit) the law is c_weir on both sides. A ramp over
+    // D_SMOOTH applied above h_crit instead ended that regime at c_orif * sqrt(D_SMOOTH) *
+    // h_crit / D_SMOOTH, a step down by sqrt(h_crit / D_SMOOTH) (11 % here), so the law had two
+    // steady depths for an inflow in the step: started above h_crit the engine settled on the
+    // ramp's one. Now the only steady depth is the weir regime's.
+    const double old_ramp_at_crit = o.c_orif * std::sqrt(D_SMOOTH) * o.h_crit / D_SMOOTH;
+    const double inflow = 0.5 * (old_ramp_at_crit + o.c_weir);
+    ASSERT_GT(o.c_weir - old_ramp_at_crit, 0.1 * o.c_weir);
+    const double dh = o.h_crit * std::pow(inflow / o.c_weir, 2.0 / 3.0);
+    const double dh_old = inflow / (o.c_orif * std::sqrt(D_SMOOTH)) * D_SMOOTH;
+    ASSERT_GT(dh_old - dh, 1e-3);
+
+    const Trace si =
+        run("tiny_bottom_si", tinyBottomOrificeDeck("SEMI_IMPLICIT", inflow, 1.045), false);
+    EXPECT_NEAR(si.y.back() - STAGE, dh, 1e-5);
+    EXPECT_NEAR(si.q.back(), inflow, 1e-6);
+    EXPECT_NEAR(si.dqdh, 1.5 * inflow / dh, 1e-3 * si.dqdh);
+    EXPECT_LT(si.tailRange(120), 1e-7);
+}
+
+TEST(SemiImplicitStructureLaws, TinySideOrificeFlowIsContinuousAsTailwaterPassesTheMidpoint) {
+    // Side orifice, Cd 0.65, 0.08 ft across: c_orif * sqrt(head) with head = h1 - midpoint while
+    // the tailwater is below the midpoint, h1 - h2 once above it. The ramp below D_SMOOTH used
+    // to apply only to the second, so the flow stepped by sqrt(head / D_SMOOTH) as the tailwater
+    // crossed the midpoint (3 % of the inflow on this fixture) although the head did not change.
+    // The ramp now spans half the opening at most, so both heads see the same law there.
+    const double f_area = std::acos(-1.0) / 4.0 * 0.08 * 0.08 * std::sqrt(2.0 * G);
+    const double c_orif = 0.65 * f_area;
+    const double inflow = 0.0055;
+    const double head0 = std::pow(inflow / c_orif, 2.0); // steady head at a tailwater on the crest
+    ASSERT_GT(head0, 0.04);                              // the crown: full-orifice regime
+    ASSERT_LT(head0, D_SMOOTH);                          // inside the old ramp band
+    const Trace si =
+        run("tiny_side_si", tinySideOrificeDeck("SEMI_IMPLICIT", inflow, 0.04 + head0), false);
+    // The stage rises 2e-5 ft a step; after the first five minutes the flow changes by well under
+    // 0.5 % of the inflow between steps.
+    double max_jump = 0.0;
+    for (std::size_t i = 61; i < si.q.size(); ++i)
+        max_jump = std::max(max_jump, std::fabs(si.q[i] - si.q[i - 1]));
+    EXPECT_LT(max_jump, 0.005 * inflow);
+    // J1 trails the rising tailwater by the lag of its 10 ft2 against the ramp's slope, about 4 %
+    // of the inflow at the end; the regulator keeps passing the inflow throughout.
+    EXPECT_NEAR(si.q.back(), inflow, 0.1 * inflow);
+}
+
 // The semi-implicit laws must not reach EXPLICIT runs: the engine keeps matching the legacy
 // solver step for step on every fixture.
 TEST(SemiImplicitStructureLaws, ExplicitMatchesLegacySolver) {
@@ -293,6 +361,8 @@ TEST(SemiImplicitStructureLaws, ExplicitMatchesLegacySolver) {
         {"gate_weir_below_d", weirDeck("EXPLICIT", 2.0)},
         {"gate_weir_above_d", weirDeck("EXPLICIT", 6.0)},
         {"gate_outlet", outletDeck("EXPLICIT", 0.4)},
+        {"gate_tiny_bottom", tinyBottomOrificeDeck("EXPLICIT", 0.0077, 1.045)},
+        {"gate_tiny_side", tinySideOrificeDeck("EXPLICIT", 0.0055, 0.084)},
     };
     for (const auto& [name, text] : decks) {
         SCOPED_TRACE(name);

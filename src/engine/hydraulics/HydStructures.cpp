@@ -84,7 +84,11 @@ static inline double tailwaterHead(const SimulationContext& ctx, std::size_t un1
 // SEMI_IMPLICIT (no legacy counterpart) the submerged laws run linearly to zero below a head
 // difference of SI_SMOOTH_HEAD, the dQ/dH includes the factor's slope, the bottom orifice is
 // corrected once, and outlets ramp linearly below a head of SI_SMOOTH_HEAD. EXPLICIT keeps the
-// legacy laws bit for bit.
+// legacy laws bit for bit. The full-orifice ramp applies to a side orifice over at most half its
+// opening, where its law meets the weir regime at the crown and the head switches from the
+// midpoint to the tailwater; a bottom orifice does not ramp, as its weir regime already runs to
+// zero with a bounded slope and would otherwise end above the ramp when its critical head is
+// below SI_SMOOTH_HEAD (issue #248).
 constexpr double SI_SMOOTH_HEAD = 0.05; // ft
 
 /**
@@ -903,17 +907,22 @@ void StructureSolver::computeOrificeFlowK(SimulationContext& ctx, double* node_n
 
         // Single shared helper for full-orifice flow (including the SI linear ramp below
         // SI_SMOOTH_HEAD when driven by head difference), used by both the main orifice
-        // branch and the crown-transition blend.
+        // branch and the crown-transition blend. The ramp covers at most half a side orifice's
+        // opening, the head at which its law takes over from the weir regime and the switch
+        // from the midpoint head to the head difference happens, so both stay continuous for an
+        // opening under 2 * SI_SMOOTH_HEAD; a bottom orifice never ramps, since its weir regime
+        // reaches zero with a bounded slope and its head difference below hCrit never gets here.
+        const double si_ramp_head = is_side ? std::min(SI_SMOOTH_HEAD, hcrown - hmidpt) : 0.0;
         auto evalFullOrificeFlow = [&](double head_in, bool head_is_diff,
                                        double& out_dqdh) -> double {
             if (head_in <= 0.0) {
                 out_dqdh = 0.0;
                 return 0.0;
             }
-            if (si && head_is_diff && head_in < SI_SMOOTH_HEAD) {
-                const double q_d = cOrif * std::sqrt(SI_SMOOTH_HEAD);
-                out_dqdh = q_d / SI_SMOOTH_HEAD;
-                return q_d * head_in / SI_SMOOTH_HEAD;
+            if (si && head_is_diff && si_ramp_head > 0.0 && head_in < si_ramp_head) {
+                const double q_d = cOrif * std::sqrt(si_ramp_head);
+                out_dqdh = q_d / si_ramp_head;
+                return q_d * head_in / si_ramp_head;
             }
             const double qo = cOrif * std::sqrt(head_in);
             out_dqdh = qo / (2.0 * head_in);
