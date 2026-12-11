@@ -80,35 +80,104 @@
 
 #include "../InputParseUtils.hpp"
 #include "../../core/Constants.hpp"
+#include "../../math/MathExpr.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <initializer_list>
+#include <limits>
 #include <string>
+#include <vector>
 
 namespace openswmm::input {
 
 namespace {
 
+/// Legacy's range tests for the quality readers (landuse.c, subcatch.c).
+bool any_value(double) {
+    return true;
+}
+bool non_negative(double v) {
+    return v >= 0.0;
+}
+
 /**
- * @brief Find the first nonempty exact-case catalogue token that prefixes input.
- *
- * Accepts trailing characters after a matched keyword; empty catalogue words never match.
- *
- * @param[in] token Borrowed tokenizer-normalized input; no local case folding or trimming.
- * @param[in] words Borrowed list of non-NULL NUL-terminated prefixes; list length fits int.
- * @return First zero-based prefix match or -1.
+ * @brief A reactions-component species named @p name. The component is applied after the read,
+ *     so this is known only once resolve_cross_references runs.
  */
-int findmatch_prefix(const std::string& token, std::initializer_list<const char*> words) {
-    int i = 0;
-    for (const char* w : words) {
-        // The tokenizer has already stripped the leading blanks legacy's
-        // match() skips, so this is a plain prefix test.
-        const std::size_t n = std::char_traits<char>::length(w);
-        if (n > 0 && token.size() >= n && token.compare(0, n, w) == 0)
-            return i;
-        ++i;
+bool reaction_species(const SimulationContext& c, const std::string& name) {
+    return c.reactions.configured && c.reactions.find_species(name) >= 0;
+}
+
+/**
+ * @brief One row's error, in legacy's order, for a row whose constituents may be species.
+ *
+ * Legacy refuses a [BUILDUP], [WASHOFF] or [LOADINGS] constituent that is no pollutant (ERROR
+ * 209); this engine also reads a reactions-component species there, known only after the read
+ * (benchmarks #10). So the 209 for each such name, and every error after it, is held: the first
+ * of those names that is no species gives the row's error, its 209; when all are species, the
+ * row's first later error is.
+ */
+class RowErrors {
+public:
+    explicit RowErrors(SimulationContext& ctx) : ctx_(ctx) {}
+
+    /// @p name, read where legacy reads a pollutant, is none: legacy's ERROR 209 unless a species.
+    void not_pollutant(const std::string& name) {
+        ctx_.hold_row_error(format_error(ERR_NAME, name),
+                            [before = names_, name](const SimulationContext& c) {
+                                return all_species(c, before) && !reaction_species(c, name);
+                            });
+        names_.push_back(name);
     }
-    return -1;
+
+    /// The row's error @p msg, found after the names given to not_pollutant() so far.
+    void error(std::string msg) {
+        failed_ = true;
+        if (names_.empty())
+            ctx_.errors.push_back(std::move(msg));
+        else
+            ctx_.hold_row_error(std::move(msg), [names = names_](const SimulationContext& c) {
+                return all_species(c, names);
+            });
+    }
+
+    /// values_ok() over @p fields, its error given to error(): true when the fields are in range.
+    template <class InRange>
+    bool values(const std::vector<std::string>& tok, std::initializer_list<std::size_t> fields,
+                InRange in_range) {
+        std::vector<std::string> e;
+        if (values_ok(e, tok, fields, in_range))
+            return true;
+        error(std::move(e.front()));
+        return false;
+    }
+
+    /// True once the row has an error.
+    bool failed() const { return failed_; }
+
+private:
+    static bool all_species(const SimulationContext& c, const std::vector<std::string>& names) {
+        return std::all_of(names.begin(), names.end(),
+                           [&c](const std::string& n) { return reaction_species(c, n); });
+    }
+
+    SimulationContext& ctx_;
+    std::vector<std::string> names_;
+    bool failed_ = false;
+};
+
+/**
+ * @brief A treatment expression's variable, as legacy treatmnt.c getVariableIndex() reads one: a
+ *     process variable (by findmatch), a pollutant, or R_ and a pollutant.
+ */
+bool treatment_variable(const SimulationContext& ctx, const std::string& word) {
+    if (legacy_findmatch(word, {"HRT", "DT", "FLOW", "DEPTH", "AREA"}) >= 0)
+        return true;
+    if (ctx.pollutant_names.find(word) >= 0)
+        return true;
+    return word.size() > 2 && legacy_upper(word[0]) == 'R' && word[1] == '_' &&
+           ctx.pollutant_names.find(std::string_view(word).substr(2)) >= 0;
 }
 
 } // namespace
@@ -122,9 +191,10 @@ int findmatch_prefix(const std::string& token, std::initializer_list<const char*
  *
  * Name pass permits forward co-pollutant references and records duplicates. Then resize_pollutants
  * resets every existing definition to defaults before parsing all rows; duplicate rows still
- * repopulate the original index in the second pass. Unknown unit text defaults mg/L; decay converts
- * 1/day to 1/second. Stores concentration, snow flag, co-pollutant/fraction and comments without
- * complete finite/range validation; no network concentration matrices are sized.
+ * repopulate the original index in the second pass. Each row is checked as legacy
+ * landuse_readPollutParams checks it (items, units, numbers and their ranges, SnowOnly,
+ * co-pollutant) before it is stored; decay converts 1/day to 1/second. No network concentration
+ * matrices are sized.
  *
  * @param[in,out] ctx Context receiving authored quality stores and errors; caller serializes
  *     input-phase mutations and provides coherent name/dimension counts.
@@ -134,11 +204,11 @@ int findmatch_prefix(const std::string& token, std::initializer_list<const char*
 void handle_pollutants(SimulationContext& ctx, const std::vector<std::string>& lines) {
     const auto parsed = parse_section(lines);
 
-    // First pass: register all pollutant names so co-pollutant lookup works
+    // First pass: register every row's name (legacy's counting pass), so co-pollutant lookup works
     for (const auto& pl : parsed) {
         ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
-        if (tok.size() < 2)
+        if (tok.empty())
             continue;
 
         const std::string& name = tok[0];
@@ -155,9 +225,15 @@ void handle_pollutants(SimulationContext& ctx, const std::vector<std::string>& l
     for (const auto& pl : parsed) {
         ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
-        if (tok.size() < 2)
+        if (tok.empty())
             continue;
         // Name  Units  Crain  Cgw  Crdii  Kdecay  SnowOnly  CoPollut  CoFrac  Cdwf  Cinit
+        // Legacy landuse_readPollutParams checks the row in this order before it stores any of it
+        // (benchmarks #10).
+        if (tok.size() < 6) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
 
         const int idx = ctx.pollutant_names.find(tok[0]);
         if (idx < 0)
@@ -171,6 +247,32 @@ void handle_pollutants(SimulationContext& ctx, const std::vector<std::string>& l
             ctx.errors.push_back(format_error(ERR_KEYWORD, tok[1]));
             continue;
         }
+        // Crain, Cgw and Crdii are numbers >= 0; Kdecay is a number.
+        if (!values_ok(ctx.errors, tok, {2, 3, 4}, non_negative) ||
+            !numbers_ok(ctx.errors, tok, {5}))
+            continue;
+        // SnowOnly: legacy findmatch over NoYesWords, ERROR 205 otherwise.
+        const int snow = tok.size() > 6 ? legacy_no_yes(tok[6]) : 0;
+        if (snow < 0) {
+            ctx.errors.push_back(format_error(ERR_KEYWORD, tok[6]));
+            continue;
+        }
+        // From nine items, a CoPollut other than `*` (or this engine's `-`) is a pollutant and its
+        // CoFrac a number >= 0; a `*` row's CoFrac is not read.
+        if (tok.size() > 8 && tok[7] != "*" && tok[7] != "-") {
+            if (ctx.pollutant_names.find(tok[7]) < 0) {
+                ctx.errors.push_back(format_error(ERR_NAME, tok[7]));
+                continue;
+            }
+            if (!values_ok(ctx.errors, tok, {8}, non_negative))
+                continue;
+        }
+        // Cdwf, Cinit and Cinflow (the 13th column, after this engine's Mwt, which legacy does
+        // not read) are numbers >= 0. Legacy names Cdwf for a bad Cinit (landuse.c); this reader
+        // names Cinit.
+        if (!values_ok(ctx.errors, tok, {9, 10, 12}, non_negative))
+            continue;
+
         static constexpr MassUnits kUnits[] = {MassUnits::MG_PER_L, MassUnits::UG_PER_L,
                                                MassUnits::COUNTS_PER_L};
         ctx.pollutants.unit_declaration_valid[idx] = 1;
@@ -188,15 +290,8 @@ void handle_pollutants(SimulationContext& ctx, const std::vector<std::string>& l
             ctx.pollutants.k_decay[idx] = to_double(tok[5]) / constants::SEC_PER_DAY;
 
         // SnowOnly
-        if (tok.size() > 6) {
-            // legacy landuse.c: findmatch over NoYesWords, ERROR 205 otherwise
-            const int snow = legacy_no_yes(tok[6]);
-            if (snow < 0) {
-                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[6]));
-                continue;
-            }
+        if (tok.size() > 6)
             ctx.pollutants.snow_only[idx] = snow == 1;
-        }
 
         // CoPollut
         if (tok.size() > 7) {
@@ -220,16 +315,9 @@ void handle_pollutants(SimulationContext& ctx, const std::vector<std::string>& l
             ctx.pollutants.mwt[idx] = to_double(tok[11]);
 
         // Cinflow: default concentration of direct FLOW inflows (#29), the 13th
-        // column so that Mwt keeps its place; legacy refuses a negative value as
-        // ERROR 211 (landuse.c), so does this reader.
-        if (tok.size() > 12) {
-            const double c_inflow = to_double(tok[12]);
-            if (!(c_inflow >= 0.0)) {
-                ctx.errors.push_back(format_error(ERR_NUMBER, tok[12]));
-                continue;
-            }
-            ctx.pollutants.c_inflow[idx] = c_inflow;
-        }
+        // column so that Mwt keeps its place (checked above).
+        if (tok.size() > 12)
+            ctx.pollutants.c_inflow[idx] = to_double(tok[12]);
 
         // Cinit
         if (tok.size() > 10)
@@ -248,9 +336,9 @@ void handle_pollutants(SimulationContext& ctx, const std::vector<std::string>& l
  * @brief Append named land uses with optional sweep parameters/comments.
  *
  * Duplicate names report ERR_DUP_NAME and skip; existing other rows persist. Defaults zero
- * interval/removal/days-since-sweep, stores supplied values permissively in authored days/fraction
- * conventions. Does not allocate buildup/washoff/coverage matrices, validate sweep ranges or
- * execute sweeping.
+ * interval/removal/days-since-sweep; supplied values come as all three numbers, the removal
+ * fraction in [0, 1] (legacy landuse_readParams), stored in authored days/fraction conventions.
+ * Does not allocate buildup/washoff/coverage matrices or execute sweeping.
  *
  * @param[in,out] ctx Context receiving authored quality stores and errors; caller serializes
  *     input-phase mutations and provides coherent name/dimension counts.
@@ -279,6 +367,18 @@ void handle_landuses(SimulationContext& ctx, const std::vector<std::string>& lin
             ctx.landuses.comments.resize(n, std::string{});
         }
 
+        // Legacy landuse_readParams: the sweep values come as all three, as numbers, and the
+        // removal fraction lies in [0, 1] (benchmarks #10).
+        if (tok.size() > 1) {
+            if (tok.size() < 4) {
+                ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+                continue;
+            }
+            if (!numbers_ok(ctx.errors, tok, {1, 2, 3}) ||
+                !values_ok(ctx.errors, tok, {2}, [](double v) { return v >= 0.0 && v <= 1.0; }))
+                continue;
+        }
+
         if (tok.size() > 1)
             ctx.landuses.sweep_interval[idx] = to_double(tok[1]);
         if (tok.size() > 2)
@@ -297,9 +397,9 @@ void handle_landuses(SimulationContext& ctx, const std::vector<std::string>& lin
 /**
  * @brief Assign land-use percentages for each named subcatchment.
  *
- * No-op unless both name registries are nonempty; undersized coverage/sweep arrays are replaced
- * with zeros and coverage stride updated. Each row accepts multiple LANDUSE PERCENT pairs, last
- * duplicate wins. Missing items/names/bad complete numeric tokens append errors and stop the
+ * Checks every row; when both name registries are nonempty, undersized coverage/sweep arrays are
+ * replaced with zeros and coverage stride updated. Each row accepts multiple LANDUSE PERCENT pairs,
+ * last duplicate wins. Missing items/names/bad complete numeric tokens append errors and stop the
  * remaining pairs after any earlier assignments. Values remain percentages, without [0,100] or
  * sum-to100 validation; caller counts/products must fit signed arithmetic.
  *
@@ -310,28 +410,27 @@ void handle_landuses(SimulationContext& ctx, const std::vector<std::string>& lin
  */
 void handle_coverages(SimulationContext& ctx, const std::vector<std::string>& lines) {
     const int n_landuses = ctx.landuse_names.size();
-    if (n_landuses <= 0)
-        return;
-
     const int n_subcatches = ctx.subcatch_names.size();
-    if (n_subcatches <= 0)
-        return;
 
-    // Allocate flat coverage array if needed
-    const auto total = static_cast<std::size_t>(n_subcatches * n_landuses);
-    if (ctx.subcatches.coverage.size() < total) {
-        ctx.subcatches.coverage.assign(total, 0.0);
+    // Every row is checked, as legacy does, even when there is no land use or subcatchment to
+    // store it in (each name is then ERROR 209); a row that passes has both.
+    if (n_landuses > 0 && n_subcatches > 0) {
+        // Allocate flat coverage array if needed
+        const auto total = static_cast<std::size_t>(n_subcatches * n_landuses);
+        if (ctx.subcatches.coverage.size() < total) {
+            ctx.subcatches.coverage.assign(total, 0.0);
+        }
+        // BW-MSX round (2026-09-19), pre-existing defect: the per-(subcatchment,
+        // land use) last-swept counters were sized only by the C API
+        // (resize_coverage) and the GeoPackage reader — never by this handler —
+        // so street sweeping silently never fired on an .inp deck (the A7 loop
+        // skips any index past the empty array). Size them with the coverage
+        // matrix, as resize_coverage does.
+        if (ctx.subcatches.sweep_last_swept.size() < total) {
+            ctx.subcatches.sweep_last_swept.assign(total, 0.0);
+        }
+        ctx.subcatches.coverage_n_landuses = n_landuses;
     }
-    // BW-MSX round (2026-09-19), pre-existing defect: the per-(subcatchment,
-    // land use) last-swept counters were sized only by the C API
-    // (resize_coverage) and the GeoPackage reader — never by this handler —
-    // so street sweeping silently never fired on an .inp deck (the A7 loop
-    // skips any index past the empty array). Size them with the coverage
-    // matrix, as resize_coverage does.
-    if (ctx.subcatches.sweep_last_swept.size() < total) {
-        ctx.subcatches.sweep_last_swept.assign(total, 0.0);
-    }
-    ctx.subcatches.coverage_n_landuses = n_landuses;
 
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
@@ -380,12 +479,12 @@ void handle_coverages(SimulationContext& ctx, const std::vector<std::string>& li
 /**
  * @brief Assign pollutant buildup functions or defer nonpollutant species rows.
  *
- * Requires existing land uses; resizes pollutant parameter matrices only when dimensions differ,
- * discarding them in that case. Known pollutant rows overwrite supplied parameters, using legacy
- * keyword prefixes and unknown=>NONE; EXT parameter3 looks up a timeseries immediately.
- * Nonpollutant names append deferred MSX rows with retained series name. Coefficients retain
- * function-specific authored mass/area/curb/time units; no full range, reference or species
- * validation.
+ * Resizes pollutant parameter matrices only when dimensions differ, discarding them in that case.
+ * Each row is checked as legacy landuse_readBuildupParams checks it (names, type, items, numbers
+ * and their ranges, normalizer, EXT series); a known pollutant's row then overwrites its
+ * parameters, EXT parameter3 holding the series' table index. Nonpollutant names append deferred
+ * MSX rows with retained series name, their errors held until the species are known. Coefficients
+ * retain function-specific authored mass/area/curb/time units.
  *
  * @param[in,out] ctx Context receiving authored quality stores and errors; caller serializes
  *     input-phase mutations and provides coherent name/dimension counts.
@@ -395,11 +494,9 @@ void handle_coverages(SimulationContext& ctx, const std::vector<std::string>& li
 void handle_buildup(SimulationContext& ctx, const std::vector<std::string>& lines) {
     const int n_landuses = ctx.landuse_names.size();
     const int n_pollutants = ctx.pollutant_names.size();
-    if (n_landuses <= 0)
-        return;
 
     // Ensure buildup arrays are sized
-    if (n_pollutants > 0 &&
+    if (n_landuses > 0 && n_pollutants > 0 &&
         (ctx.buildup.n_landuses != n_landuses || ctx.buildup.n_pollutants != n_pollutants)) {
         ctx.buildup.resize(n_landuses, n_pollutants);
     }
@@ -407,21 +504,70 @@ void handle_buildup(SimulationContext& ctx, const std::vector<std::string>& line
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 5)
-            continue;
         // Landuse  Pollutant  Type  C1  C2  C3  PerUnit
+        // Legacy landuse_readBuildupParams, in its order (benchmarks #10); it ignores a row of
+        // fewer than three items.
+        if (tok.size() < 3)
+            continue;
 
         const int lu_idx = ctx.landuse_names.find(tok[0]);
-        if (lu_idx < 0)
+        if (lu_idx < 0) {
+            ctx.errors.push_back(format_error(ERR_NAME, tok[0]));
             continue;
+        }
 
+        RowErrors row(ctx);
         const int p_idx = ctx.pollutant_names.find(tok[1]);
-        if (p_idx >= 0 && tok.size() > 5 &&
-            findmatch_prefix(Tokenizer::to_upper(tok[2]), {"NONE", "POW", "EXP", "SAT", "EXT"}) ==
-                4 &&
-            ctx.find_timeseries(tok[5]) < 0) {
-            ctx.deferred_section_rows.emplace_back("BUILDUP", line);
+        if (p_idx < 0)
+            row.not_pollutant(tok[1]);
+
+        // Type: NONE=0, POW=1, EXP=2, SAT=3, EXT=4 — legacy BuildupTypeWords,
+        // matched by PREFIX so the decks' POWER / EXPON / SATUR / EXTERNAL
+        // reach their stems.
+        const int type = legacy_findmatch(tok[2], {"NONE", "POW", "EXP", "SAT", "EXT"});
+        if (type < 0) {
+            row.error(format_error(ERR_KEYWORD, tok[2]));
             continue;
+        }
+
+        // A NONE row reads nothing more; legacy keeps zero coefficients for it.
+        double c[3] = {0.0, 0.0, 0.0};
+        int norm = 0;
+        if (type > 0) {
+            if (tok.size() < 7) {
+                row.error(format_error(ERR_ITEMS, ""));
+                continue;
+            }
+            if (type != 4 && !row.values(tok, {3, 4, 5}, non_negative))
+                continue;
+            // Normalizer: AREA=0, CURB=1 (legacy NormalizerWords, findmatch; ERROR 205 otherwise)
+            norm = legacy_findmatch(tok[6], {"AREA", "CURB"});
+            if (norm < 0) {
+                row.error(format_error(ERR_KEYWORD, tok[6]));
+                continue;
+            }
+            if (type == 4) {
+                // EXT: the maximum and the scaling factor are numbers >= 0, then the time series
+                // (Gap #35), stored as its table index. Legacy names the token before a bad
+                // scaling factor or series (landuse.c); this reader names the bad one.
+                if (!row.values(tok, {3, 4}, non_negative))
+                    continue;
+                const int ts_idx = ctx.find_timeseries(tok[5]);
+                if (ts_idx < 0) {
+                    row.error(format_error(ERR_NAME, tok[5]));
+                    continue;
+                }
+                c[2] = static_cast<double>(ts_idx);
+            } else {
+                c[2] = to_double(tok[5]);
+            }
+            c[0] = to_double(tok[3]);
+            c[1] = to_double(tok[4]);
+            // POW: legacy refuses an exponent in (0, 0.01) or above 10, with ERROR 205.
+            if (type == 1 && c[2] > 0.0 && (c[2] < 0.01 || c[2] > 10.0)) {
+                row.error(format_error(ERR_KEYWORD, tok[5]));
+                continue;
+            }
         }
 
         if (p_idx < 0) {
@@ -431,64 +577,25 @@ void handle_buildup(SimulationContext& ctx, const std::vector<std::string>& line
             MsxSurfaceRows::Buildup r;
             r.landuse = tok[0];
             r.species = tok[1];
-            const std::string ts = Tokenizer::to_upper(tok[2]);
-            const int mbt = findmatch_prefix(ts, {"NONE", "POW", "EXP", "SAT", "EXT"});
-            r.func_type = (mbt >= 0) ? mbt : 0;
-            r.c1 = to_double(tok[3]);
-            r.c2 = to_double(tok[4]);
-            if (tok.size() > 5) {
-                if (r.func_type == 4)
-                    r.ts_name = tok[5];
-                else
-                    r.c3 = to_double(tok[5]);
-            }
-            if (tok.size() > 6) {
-                // legacy NormalizerWords {AREA, CURB}, findmatch; ERROR 205 otherwise
-                const int norm = legacy_findmatch(tok[6], {"AREA", "CURB"});
-                if (norm < 0) {
-                    ctx.errors.push_back(format_error(ERR_KEYWORD, tok[6]));
-                    continue;
-                }
-                r.normalizer = norm;
-            }
+            r.func_type = type;
+            r.c1 = c[0];
+            r.c2 = c[1];
+            if (type == 4)
+                r.ts_name = tok[5];
+            else
+                r.c3 = c[2];
+            r.normalizer = norm;
             ctx.reactions.surface.rows.buildup.push_back(std::move(r));
             continue;
         }
-        if (n_pollutants <= 0)
-            continue;
 
         const auto flat = static_cast<std::size_t>(lu_idx * n_pollutants + p_idx);
-
-        // Type: NONE=0, POW=1, EXP=2, SAT=3, EXT=4 — legacy BuildupTypeWords,
-        // matched by PREFIX so the decks' POWER / EXPON / SATUR / EXTERNAL
-        // reach their stems (see findmatch_prefix).
-        const std::string type_str = Tokenizer::to_upper(tok[2]);
-        const int bt = findmatch_prefix(type_str, {"NONE", "POW", "EXP", "SAT", "EXT"});
-        ctx.buildup.func_type[flat] = (bt >= 0) ? bt : 0;
-
-        ctx.buildup.coeff1[flat] = to_double(tok[3]);
-        ctx.buildup.coeff2[flat] = to_double(tok[4]);
-
-        if (tok.size() > 5) {
-            // Gap #35: EXT buildup uses a time series name in tok[5], not a number.
-            // Resolve to table index; other types store a numeric exponent.
-            if (ctx.buildup.func_type[flat] == 4) { // EXTERNAL
-                int ts_idx = ctx.find_timeseries(tok[5]);
-                ctx.buildup.coeff3[flat] = static_cast<double>(ts_idx);
-            } else {
-                ctx.buildup.coeff3[flat] = to_double(tok[5]);
-            }
-        }
-
-        // Normalizer: AREA=0, CURB=1 (legacy NormalizerWords, findmatch; ERROR 205 otherwise)
-        if (tok.size() > 6) {
-            const int norm = legacy_findmatch(tok[6], {"AREA", "CURB"});
-            if (norm < 0) {
-                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[6]));
-                continue;
-            }
+        ctx.buildup.func_type[flat] = type;
+        ctx.buildup.coeff1[flat] = c[0];
+        ctx.buildup.coeff2[flat] = c[1];
+        ctx.buildup.coeff3[flat] = c[2];
+        if (type > 0)
             ctx.buildup.normalizer[flat] = norm;
-        }
     }
 }
 
@@ -499,11 +606,11 @@ void handle_buildup(SimulationContext& ctx, const std::vector<std::string>& line
 /**
  * @brief Assign pollutant washoff functions or defer nonpollutant species rows.
  *
- * Requires existing land uses and known land-use ID; short/unknown-land-use rows skip. Resizes
- * dimension-changed pollutant matrices; known pollutants overwrite supplied
- * coefficients/efficiencies, others append MSX authoring rows by name. Types match legacy prefixes
- * (unknown=>NONE); coefficients/exponents and sweep/BMP percentages are stored permissively without
- * finite/range conversion or runtime load computation.
+ * Resizes dimension-changed pollutant matrices. Each row is checked as legacy
+ * landuse_readWashoffParams checks it (names, type, items, numbers and their ranges); known
+ * pollutants then overwrite coefficients/efficiencies, others append MSX authoring rows by name,
+ * their errors held until the species are known. Coefficients/exponents and sweep/BMP percentages
+ * are stored as authored, without unit conversion or runtime load computation.
  *
  * @param[in,out] ctx Context receiving authored quality stores and errors; caller serializes
  *     input-phase mutations and provides coherent name/dimension counts.
@@ -513,11 +620,9 @@ void handle_buildup(SimulationContext& ctx, const std::vector<std::string>& line
 void handle_washoff(SimulationContext& ctx, const std::vector<std::string>& lines) {
     const int n_landuses = ctx.landuse_names.size();
     const int n_pollutants = ctx.pollutant_names.size();
-    if (n_landuses <= 0)
-        return;
 
     // Ensure washoff arrays are sized
-    if (n_pollutants > 0 &&
+    if (n_landuses > 0 && n_pollutants > 0 &&
         (ctx.washoff.n_landuses != n_landuses || ctx.washoff.n_pollutants != n_pollutants)) {
         ctx.washoff.resize(n_landuses, n_pollutants);
     }
@@ -525,51 +630,75 @@ void handle_washoff(SimulationContext& ctx, const std::vector<std::string>& line
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 5)
-            continue;
         // Landuse  Pollutant  Type  C1  C2  [SweepEffic]  [BMPEffic]
+        // Legacy landuse_readWashoffParams, in its order (benchmarks #10); it ignores a row of
+        // fewer than three items.
+        if (tok.size() < 3)
+            continue;
 
         const int lu_idx = ctx.landuse_names.find(tok[0]);
-        if (lu_idx < 0)
+        if (lu_idx < 0) {
+            ctx.errors.push_back(format_error(ERR_NAME, tok[0]));
             continue;
+        }
 
+        RowErrors row(ctx);
         const int p_idx = ctx.pollutant_names.find(tok[1]);
+        if (p_idx < 0)
+            row.not_pollutant(tok[1]);
+
+        // Type: NONE=0, EXP=1, RC=2, EMC=3 — legacy WashoffTypeWords, matched
+        // by PREFIX so a deck spelling EXPON reaches EXP.
+        const int type = legacy_findmatch(tok[2], {"NONE", "EXP", "RC", "EMC"});
+        if (type < 0) {
+            row.error(format_error(ERR_KEYWORD, tok[2]));
+            continue;
+        }
+
+        // C1, C2, SweepEffic, BMPEffic; a NONE row reads none of them, so they stay zero.
+        double x[4] = {0.0, 0.0, 0.0, 0.0};
+        if (type > 0) {
+            if (tok.size() < 5) {
+                row.error(format_error(ERR_ITEMS, ""));
+                continue;
+            }
+            if (!row.values(tok, {3, 4, 5, 6}, any_value))
+                continue;
+            for (std::size_t i = 0; i < 4 && i + 3 < tok.size(); ++i)
+                x[i] = to_double(tok[i + 3]);
+        }
+        // Legacy's ranges, tested on every row: C1 >= 0, C2 in [-10, 10], efficiencies in [0, 100].
+        static constexpr double kLow[] = {0.0, -10.0, 0.0, 0.0};
+        static constexpr double kHigh[] = {std::numeric_limits<double>::infinity(), 10.0, 100.0,
+                                           100.0};
+        std::size_t in_range = 0;
+        while (in_range < 4 && x[in_range] >= kLow[in_range] && x[in_range] <= kHigh[in_range])
+            ++in_range;
+        if (in_range < 4) {
+            row.error(format_error(ERR_NUMBER, tok[in_range + 3]));
+            continue;
+        }
+
         if (p_idx < 0) {
             // BW-MSX: park by name (see handle_buildup).
             MsxSurfaceRows::Washoff r;
             r.landuse = tok[0];
             r.species = tok[1];
-            const std::string ts = Tokenizer::to_upper(tok[2]);
-            const int mwt = findmatch_prefix(ts, {"NONE", "EXP", "RC", "EMC"});
-            r.func_type = (mwt >= 0) ? mwt : 0;
-            r.coeff = to_double(tok[3]);
-            r.expon = to_double(tok[4]);
-            if (tok.size() > 5)
-                r.sweep_effic = to_double(tok[5]);
-            if (tok.size() > 6)
-                r.bmp_effic = to_double(tok[6]);
+            r.func_type = type;
+            r.coeff = x[0];
+            r.expon = x[1];
+            r.sweep_effic = x[2];
+            r.bmp_effic = x[3];
             ctx.reactions.surface.rows.washoff.push_back(std::move(r));
             continue;
         }
-        if (n_pollutants <= 0)
-            continue;
 
         const auto flat = static_cast<std::size_t>(lu_idx * n_pollutants + p_idx);
-
-        // Type: NONE=0, EXP=1, RC=2, EMC=3 — legacy WashoffTypeWords, matched
-        // by PREFIX so a deck spelling EXPON reaches EXP (see
-        // findmatch_prefix).
-        const std::string type_str = Tokenizer::to_upper(tok[2]);
-        const int wt = findmatch_prefix(type_str, {"NONE", "EXP", "RC", "EMC"});
-        ctx.washoff.func_type[flat] = (wt >= 0) ? wt : 0;
-
-        ctx.washoff.coeff[flat] = to_double(tok[3]);
-        ctx.washoff.expon[flat] = to_double(tok[4]);
-
-        if (tok.size() > 5)
-            ctx.washoff.sweep_effic[flat] = to_double(tok[5]);
-        if (tok.size() > 6)
-            ctx.washoff.bmp_effic[flat] = to_double(tok[6]);
+        ctx.washoff.func_type[flat] = type;
+        ctx.washoff.coeff[flat] = x[0];
+        ctx.washoff.expon[flat] = x[1];
+        ctx.washoff.sweep_effic[flat] = x[2];
+        ctx.washoff.bmp_effic[flat] = x[3];
     }
 }
 
@@ -580,10 +709,11 @@ void handle_washoff(SimulationContext& ctx, const std::vector<std::string>& line
 /**
  * @brief Store authored treatment expressions by node/pollutant key.
  *
- * No-op without nodes or pollutants. Dimension changes resize/reset treatment authored storage;
- * known-key rows reconstruct tokens from the third onward with single spaces and overwrite their
- * slot. Unknown/short rows skip. Does not compile expressions, set has_treatment, resolve
- * dependency cycles or execute removal.
+ * Dimension changes resize/reset treatment authored storage. Each row is checked as legacy
+ * treatmnt_readExpression checks it (items, node, pollutant, R or C, '=', and an expression its
+ * parser accepts); then its tokens from the third onward, joined with single spaces, overwrite its
+ * slot. Does not compile expressions, set has_treatment, resolve dependency cycles or execute
+ * removal.
  *
  * @param[in,out] ctx Context receiving authored quality stores and errors; caller serializes
  *     input-phase mutations and provides coherent name/dimension counts.
@@ -593,30 +723,36 @@ void handle_washoff(SimulationContext& ctx, const std::vector<std::string>& line
 void handle_treatment(SimulationContext& ctx, const std::vector<std::string>& lines) {
     const int n_pollutants = ctx.pollutant_names.size();
     const int n_nodes = ctx.node_names.size();
-    if (n_pollutants <= 0 || n_nodes <= 0)
-        return;
 
     // Ensure treatment arrays are sized
-    if (ctx.treatment.n_nodes != n_nodes || ctx.treatment.n_pollutants != n_pollutants) {
+    if (n_pollutants > 0 && n_nodes > 0 &&
+        (ctx.treatment.n_nodes != n_nodes || ctx.treatment.n_pollutants != n_pollutants)) {
         ctx.treatment.resize(n_nodes, n_pollutants);
     }
 
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 3)
+        if (tok.empty())
             continue;
         // Node  Pollutant  Result = Expression
+        // Legacy treatmnt_readExpression, in its order (benchmarks #10).
+        if (tok.size() < 3) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
 
         const int node_idx = ctx.node_names.find(tok[0]);
-        if (node_idx < 0)
+        if (node_idx < 0) {
+            ctx.errors.push_back(format_error(ERR_NAME, tok[0]));
             continue;
+        }
 
         const int p_idx = ctx.pollutant_names.find(tok[1]);
-        if (p_idx < 0)
+        if (p_idx < 0) {
+            ctx.errors.push_back(format_error(ERR_NAME, tok[1]));
             continue;
-
-        const auto flat = static_cast<std::size_t>(node_idx * n_pollutants + p_idx);
+        }
 
         // Reconstruct the expression from remaining tokens (e.g. "R = 0.5 * ...")
         std::string expr;
@@ -625,6 +761,29 @@ void handle_treatment(SimulationContext& ctx, const std::vector<std::string>& li
                 expr += ' ';
             expr += tok[i];
         }
+
+        // R or C first (any case), then '=' and an expression legacy's mathexpr_create builds.
+        // The whole expression is checked: legacy cuts a line at 1024 characters and 40 tokens,
+        // 6.0 reads all of it (swmm-code-review IO-06).
+        const std::string_view legacy_text = expr;
+        const char kind = legacy_text.empty() ? '\0' : legacy_upper(legacy_text.front());
+        if (kind != 'R' && kind != 'C') {
+            ctx.errors.push_back(format_error(ERR_KEYWORD, tok[2]));
+            continue;
+        }
+        const auto eq = legacy_text.find('=');
+        if (eq == std::string_view::npos) {
+            ctx.errors.push_back(format_error(ERR_KEYWORD, ""));
+            continue;
+        }
+        if (!mathexpr::legacy_accepts(legacy_text.substr(eq + 1), [&ctx](const std::string& w) {
+                return treatment_variable(ctx, w);
+            })) {
+            ctx.errors.push_back(format_error(ERR_MATH_EXPR, ""));
+            continue;
+        }
+
+        const auto flat = static_cast<std::size_t>(node_idx * n_pollutants + p_idx);
         ctx.treatment.expressions[flat] = expr;
     }
 }
@@ -636,10 +795,10 @@ void handle_treatment(SimulationContext& ctx, const std::vector<std::string>& li
 /**
  * @brief Assign initial pollutant surface buildup and defer MSX loading rows.
  *
- * Nonpollutant names append raw MSX loading rows first, even without pollutant definitions;
- * species/subcatchment validation defers. Known pollutant/subcatchment pairs overwrite init_loading
- * in authored mass per unit area, not runoff concentration. Can resize/zero quality matrices if
- * pollutant shape differs. Short/unknown rows otherwise skip and numeric parsing is permissive; no
+ * Each row is checked as legacy subcatch_readInitBuildup checks it (items, subcatchment, then each
+ * POLLUTANT VALUE pair). Known pollutant pairs overwrite init_loading in authored mass per unit
+ * area, not runoff concentration; nonpollutant names append MSX loading rows, their errors held
+ * until the species are known. Can resize/zero quality matrices if pollutant shape differs; no
  * runtime buildup seeding or unit conversion.
  *
  * @param[in,out] ctx Context receiving authored quality stores and errors; caller serializes
@@ -649,54 +808,67 @@ void handle_treatment(SimulationContext& ctx, const std::vector<std::string>& li
  */
 void handle_loadings(SimulationContext& ctx, const std::vector<std::string>& lines) {
     const int n_pollutants = ctx.pollutant_names.size();
-    // BW-MSX: rows naming a non-pollutant are parked by name for the
-    // reactions component's species (msxsurf::resolve); a deck with no
-    // [POLLUTANTS] at all may still carry MSX loadings.
-    for (const auto& line : lines) {
-        ctx.input_row(lines, line);
-        auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 3)
-            continue;
-        if (ctx.pollutant_names.find(tok[1]) >= 0)
-            continue;
-        MsxSurfaceRows::Loading r;
-        r.subcatch = tok[0];
-        r.species = tok[1];
-        r.value = to_double(tok[2]);
-        ctx.reactions.surface.rows.loadings.push_back(std::move(r));
-    }
-    if (n_pollutants <= 0)
-        return;
 
     // Size the quality arrays now (iteration 4): they used to be sized only
     // by PostParseResolver AFTER the handlers ran, so the `flat < size()`
     // guard below silently dropped every [LOADINGS] row.
     const int n_sub = ctx.subcatch_names.size();
-    if (n_sub > 0 && (ctx.subcatches.conc_n_pollutants != n_pollutants ||
-                      static_cast<int>(ctx.subcatches.conc.size()) != n_sub * n_pollutants)) {
+    if (n_pollutants > 0 && n_sub > 0 &&
+        (ctx.subcatches.conc_n_pollutants != n_pollutants ||
+         static_cast<int>(ctx.subcatches.conc.size()) != n_sub * n_pollutants)) {
         ctx.subcatches.resize_quality(n_pollutants);
     }
 
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 3)
+        if (tok.empty())
             continue;
-        // Subcatch  Pollutant  InitBuildup
+        // Subcatch  Pollutant  InitBuildup  [Pollutant  InitBuildup ...]
+        // Legacy subcatch_readInitBuildup: every pair is read, in order (benchmarks #10).
+        if (tok.size() < 3) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
 
         const int sub_idx = ctx.subcatch_names.find(tok[0]);
-        if (sub_idx < 0)
+        if (sub_idx < 0) {
+            ctx.errors.push_back(format_error(ERR_NAME, tok[0]));
+            continue;
+        }
+
+        RowErrors row(ctx);
+        for (std::size_t k = 1; k < tok.size(); k += 2) {
+            if (ctx.pollutant_names.find(tok[k]) < 0)
+                row.not_pollutant(tok[k]);
+            if (k + 1 >= tok.size()) {
+                row.error(format_error(ERR_ITEMS, ""));
+                break;
+            }
+            if (!row.values(tok, {k + 1}, any_value))
+                break;
+        }
+        if (row.failed())
             continue;
 
-        const int p_idx = ctx.pollutant_names.find(tok[1]);
-        if (p_idx < 0)
-            continue;
-
-        const auto flat = static_cast<std::size_t>(sub_idx * n_pollutants + p_idx);
-        // The row is an initial surface BUILDUP per unit area, not a runoff
-        // concentration — see SubcatchData::init_loading.
-        if (flat < ctx.subcatches.init_loading.size()) {
-            ctx.subcatches.init_loading[flat] = to_double(tok[2]);
+        for (std::size_t k = 1; k < tok.size(); k += 2) {
+            const int p_idx = ctx.pollutant_names.find(tok[k]);
+            if (p_idx < 0) {
+                // BW-MSX: a name that is no pollutant is parked for the reactions
+                // component's species (msxsurf::resolve).
+                MsxSurfaceRows::Loading r;
+                r.subcatch = tok[0];
+                r.species = tok[k];
+                r.value = to_double(tok[k + 1]);
+                ctx.reactions.surface.rows.loadings.push_back(std::move(r));
+                continue;
+            }
+            const auto flat = static_cast<std::size_t>(sub_idx * n_pollutants + p_idx);
+            // The row is an initial surface BUILDUP per unit area, not a runoff
+            // concentration — see SubcatchData::init_loading.
+            if (flat < ctx.subcatches.init_loading.size()) {
+                ctx.subcatches.init_loading[flat] = to_double(tok[k + 1]);
+            }
         }
     }
 }

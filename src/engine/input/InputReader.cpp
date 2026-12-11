@@ -103,12 +103,14 @@ bool legacy_knows_section(const std::string& tag) {
 }
 
 /**
- * @brief Sections read once every other section is: their rows name nodes, pollutants, series,
- *     patterns and unit hydrographs that SWMM 5 writes further down, and legacy, which knows every
- *     name before it reads a row, checks those names in the row's order (benchmarks #10).
+ * @brief Sections read once every other section is: their rows name nodes, subcatchments,
+ *     pollutants, land uses, series, patterns and unit hydrographs that a deck may declare further
+ *     down, and legacy, which knows every name before it reads a row, checks those names in the
+ *     row's order (benchmarks #10).
  */
 bool reads_after_every_section(const std::string& tag) {
-    return tag == "INFLOWS" || tag == "DWF" || tag == "RDII";
+    return tag == "INFLOWS" || tag == "DWF" || tag == "RDII" || tag == "COVERAGES" ||
+           tag == "LOADINGS" || tag == "BUILDUP" || tag == "WASHOFF" || tag == "TREATMENT";
 }
 } // namespace
 

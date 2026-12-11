@@ -23,6 +23,22 @@ retroactive.
 
 ## [Unreleased]
 
+- **A pollutant, land use, coverage, loading, buildup, washoff or treatment row SWMM 5 refuses is an error in OpenSWMM
+  6.0 too.** OpenSWMM 6.0 opened such rows without an error: it read a word in a number field as 0, accepted values
+  SWMM 5 refuses (a negative concentration, a sweeping removal above 1, a washoff exponent outside -10 to 10, an
+  efficiency above 100), read an unknown buildup or washoff type as NONE, kept a treatment expression SWMM 5's parser
+  refuses, and skipped short rows and rows naming an unknown land use, subcatchment, node or pollutant. Like SWMM 5,
+  it now reports ERROR 203, 205, 209, 211 or 233 for each, at the row's first error in SWMM 5's order, and
+  reads `[COVERAGES]`, `[LOADINGS]`, `[BUILDUP]`, `[WASHOFF]` and `[TREATMENT]` after the rest of the file, so they
+  may name objects written further down; such rows were dropped. A `[LOADINGS]` row's every pollutant-value pair is
+  read; only the first was. **Results change** for decks with such rows. A name that is a reactions species is still
+  read. A NONE buildup or washoff row keeps zero coefficients, as SWMM 5's does. Kept, OpenSWMM 6.0 only: `-` for no
+  co-pollutant; in a treatment expression, a `-` right after `)` is a subtraction (SWMM 5 refuses `(TSS)-1`) and an
+  expression may run past SWMM 5's 1024-character line. Differences: for a bad Cinit SWMM 5 names Cdwf, and for a bad
+  EXT buildup scaling factor or series it names the token before; OpenSWMM 6.0 names the bad token.
+  `NumberFields.QualityMatchesLegacy`, `NumberFields.QualityRowErrorsMatchLegacy`,
+  `NumberFields.TreatmentKeepsWhatLegacysParserRefusesByMistake`, `NumberFields.QualitySectionsAboveTheirNamesAreRead`,
+  `NumberFields.QualitySpeciesRowsKeepLegacysOrder`. (openswmm.engine.benchmarks#10)
 - **An inflow, dry weather flow, RDII, unit hydrograph or time pattern row SWMM 5 refuses is an error in OpenSWMM 6.0
   too.** OpenSWMM 6.0 skipped short rows, read a word in a number field as 0, warned and ignored an `[INFLOWS]` or
   `[DWF]` constituent that is no pollutant (a misspelled one included), ran an inflow whose time series or pattern was

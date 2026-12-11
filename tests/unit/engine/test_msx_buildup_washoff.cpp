@@ -23,8 +23,8 @@
  *      reopened deck resolves them, and the C API reads them through the
  *      surface-species index (n_pollutants + m); a [LOADINGS] X row is
  *      applied as initial buildup.
- *   f. UnknownConstituentWarnsAndRuns — a row naming neither a pollutant nor
- *      a species produces one warning and the run proceeds.
+ *   f. UnknownConstituentIsAnErrorAtItsRow — a row naming neither a pollutant
+ *      nor a species is legacy's ERROR 209 at that row, and the open fails.
  *   g. MsxOnlyDeckBuildsUpAndWashesOff — no [POLLUTANTS] at all.
  *
  * Artefacts: the decks/results this test writes land in the working
@@ -41,6 +41,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -484,21 +485,23 @@ TEST(MsxBuildupWashoff, RoundTripThroughWriterAndCApi) {
 }
 
 // ---------------------------------------------------------------------------
-// f. Unknown constituent: one warning, run proceeds; MSX store inactive.
+// f. Unknown constituent: neither a pollutant nor a species is legacy's
+//    ERROR 209 at its row (benchmarks #10); it was a warning and the run went
+//    on.
 // ---------------------------------------------------------------------------
-TEST(MsxBuildupWashoff, UnknownConstituentWarnsAndRuns) {
+TEST(MsxBuildupWashoff, UnknownConstituentIsAnErrorAtItsRow) {
     write("_bw_f.rxn", rxn_inert());
     DeckRun r =
         run("_bw_f", deck("", std::string(kPollut) + bw({"TSS", "NOPE"}), pc("_bw_f.rxn")), false);
-    ASSERT_TRUE(r.ok);
-    int hits = 0;
-    for (const auto& w : r.warnings)
-        if (w.find("NOPE") != std::string::npos &&
-            w.find("neither a pollutant") != std::string::npos)
-            ++hits;
-    EXPECT_EQ(hits, 2) << "one warning per row ([BUILDUP], [WASHOFF])";
-    EXPECT_FALSE(cpp(r.e).context().reactions.surface.active());
+    EXPECT_FALSE(r.ok);
     close(r);
+    std::ifstream in("_bw_f.rpt");
+    const std::string rpt{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    int hits = 0;
+    for (auto at = rpt.find("ERROR 209: undefined object NOPE"); at != std::string::npos;
+         at = rpt.find("ERROR 209: undefined object NOPE", at + 1))
+        ++hits;
+    EXPECT_EQ(hits, 2) << "one per row ([BUILDUP], [WASHOFF])\n" << rpt;
 }
 
 // ---------------------------------------------------------------------------

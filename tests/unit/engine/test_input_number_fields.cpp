@@ -60,10 +60,10 @@ namespace {
 namespace fs = std::filesystem;
 using Lines = std::vector<std::string>;
 
-const char* const kDecks[] = {"keyword_prefix/network.inp",   "keyword_prefix/nodes.inp",
-                              "keyword_prefix/hydrology.inp", "keyword_prefix/inflows.inp",
-                              "keyword_prefix/inlets.inp",    "number_fields/extras.inp",
-                              "number_fields/hydrology.inp",  "number_fields/inflows.inp"};
+const char* const kDecks[] = {
+    "keyword_prefix/network.inp",  "keyword_prefix/nodes.inp",  "keyword_prefix/hydrology.inp",
+    "keyword_prefix/inflows.inp",  "keyword_prefix/inlets.inp", "number_fields/extras.inp",
+    "number_fields/hydrology.inp", "number_fields/inflows.inp", "number_fields/quality.inp"};
 
 const std::set<std::string> kNotSwept = {"TITLE", "CONTROLS"};
 
@@ -85,7 +85,26 @@ const std::map<std::string, Lines> kSections = {
     {"Options", {"OPTIONS"}}};
 
 /** Handler files whose phase of benchmarks #10 has not come yet. */
-const std::set<std::string> kPending = {"Infra", "Quality"};
+const std::set<std::string> kPending = {"Infra"};
+
+/**
+ * Where legacy's error for a bad token @p ti of a row names the token before it, and v6 names the
+ * bad one (owner, 2026-12-09: v6 keeps the more specific name):
+ * - [HYDROGRAPHS] Dmax/Drecov/Dinit (rdii_readUnitHydParams reports tok[i + 2] for tok[i + 3]);
+ * - [POLLUTANTS] Cinit (landuse_readPollutParams reports Cdwf);
+ * - [BUILDUP] EXT scaling factor and series (landuse_readBuildupParams reports the token before).
+ */
+bool legacyNamesTokenBefore(const std::string& section, const Lines& tok, std::size_t ti) {
+    using openswmm::input::legacy_findmatch;
+    if (section == "HYDROGRAPHS")
+        return ti >= 6 && ti <= 8 && legacy_findmatch(tok[2], {"SHORT", "MEDIUM", "LONG"}) >= 0;
+    if (section == "POLLUTANTS")
+        return ti == 10;
+    if (section == "BUILDUP")
+        return (ti == 4 || ti == 5) &&
+               legacy_findmatch(tok[2], {"NONE", "POW", "EXP", "SAT", "EXT"}) == 4;
+    return false;
+}
 
 /** The input handler file that reads @p section, or "" when kSections does not list it. */
 std::string handlerOf(const std::string& section) {
@@ -224,12 +243,7 @@ Sweep sweep(const std::string& handler, const Lines& values) {
                     // Owner (2026-12-05): a [REPORT] name not in the model stays v6's WARNING 109.
                     if (section == "REPORT" && lg.rfind("ERROR 209:", 0) == 0 && v6.empty())
                         continue;
-                    // Legacy names the token before a bad [HYDROGRAPHS] initial abstraction value
-                    // (rdii_readUnitHydParams reports tok[i + 2] for tok[i + 3]); v6 names the bad
-                    // one.
-                    using openswmm::input::legacy_findmatch;
-                    if (section == "HYDROGRAPHS" && ti >= 6 && ti <= 8 &&
-                        legacy_findmatch(tok[2], {"SHORT", "MEDIUM", "LONG"}) >= 0) {
+                    if (legacyNamesTokenBefore(section, tok, ti)) {
                         std::string named = v6;
                         if (const auto at = named.find(" " + value + " "); at != std::string::npos)
                             named.replace(at + 1, value.size(), tok[ti - 1]);
@@ -292,7 +306,7 @@ TEST(NumberFields, InfraMatchesLegacy) {
     expectLegacyErrors("Infra");
 }
 TEST(NumberFields, QualityMatchesLegacy) {
-    expectLegacyErrors("Quality");
+    expectLegacyErrors("Quality", {"abc", "-1", "0"});
 }
 TEST(NumberFields, TablesMatchLegacy) {
     expectLegacyErrors("Tables");
@@ -1185,4 +1199,208 @@ TEST(NumberFields, ApiPollutantInflowIsWrittenAsItRuns) {
     swmm_engine_destroy(e);
     EXPECT_EQ(legacyFirst(saved, "number_fields/_inflows_api_saved.legacy"), "");
     EXPECT_EQ(v6First(saved, "number_fields/_inflows_api_saved.v6"), "");
+}
+
+// Legacy's quality readers (landuse.c, subcatch.c, treatmnt.c) check each row in their order:
+// item counts, names, keywords, numbers and their ranges. [BUILDUP] and [WASHOFF] ignore a row
+// of fewer than three items; [COVERAGES] and [LOADINGS] read every pair; a treatment expression
+// is legacy's mathexpr_create's to accept, which ends it at a word it does not know. Every error
+// of the report is compared.
+TEST(NumberFields, QualityRowErrorsMatchLegacy) {
+    const char* const kTss = "TSS   MG/L   1   2   3   0.5   NO    *     0     4   5   1   6";
+    const char* const kBod = "BOD   UG/L   1   2   3   0.5   YES   TSS   0.2   4   5";
+    const char* const kNit = "NIT   #/L    0   0   0   0";
+    const char* const kRes = "RES   7   0.5   2";
+    const char* const kCov = "S1   RES   60   COM   40";
+    const char* const kLoad = "S1   TSS   2.5   BOD   1.5";
+    const char* const kPow = "RES   TSS   POW    10   0.5   2   AREA";
+    const char* const kExt = "COM   BOD   EXT    3    1.5   BU  AREA";
+    const char* const kNone = "RES   NIT   NONE";
+    const char* const kExp = "RES   TSS   EXP    0.1   1.5   10   20";
+    const char* const kRc = "RES   BOD   RC     2     1.2";
+    const char* const kWNone = "COM   BOD   NONE";
+    const char* const kTreat = "J1   TSS   R = 0.3 * DT / DT";
+    const std::pair<std::string, std::string> cases[] = {
+        {kNit, "NIT"},
+        {kNit, "NIT   #/L   0   0   0"},
+        {kNit, "NIT   #/L   abc   0   0   0\nNIX   XX   0   0   0   0"},
+        {kBod, "BOD   UG/L   1   2   3   0.5   YES   NOPOLL"},
+        {kBod, "BOD   UG/L   1   2   3   0.5   YES   NOPOLL   0.2"},
+        {kBod, "BOD   UG/L   1   2   3   -0.5   YES"},
+        {kTss, "TSS   MG/L   1   2   3   0.5   NO   *   abc"},
+        {kTss, "TSS   MG/L   1   2   3   0.5   NO   *   0   4   5   abc   6"},
+        {kTss, "TSS   MG/L   1   2   3   0.5   NO   *   0   4   5   1   -6"},
+        {kRes, "RES   7"},
+        {kRes, "RES   7   0.5"},
+        {kRes, "RES   7   1.5   2"},
+        {kRes, "RES   abc   2   2"},
+        {kRes, "RES   7   0.5   2   extra"},
+        {kCov, "S1   RES"},
+        {kCov, "S1   RES   60   COM"},
+        {kCov, "S1   RES   60   NOLU   40"},
+        {kCov, "NOSUB   RES   60"},
+        {kCov, "S1   RES   60   COM   abc"},
+        {kLoad, "S1   TSS"},
+        {kLoad, "S1   TSS   2.5   BOD"},
+        {kLoad, "S1   TSS   2.5   NOPOLL   1"},
+        {kLoad, "NOSUB   TSS   2.5"},
+        {kLoad, "S1   TSS   abc"},
+        {kNone, "RES   NIT"},
+        {kNone, "RES   NIT   NONE   abc   xyz"},
+        {kPow, "RES   TSS   POW   10   0.5"},
+        {kPow, "RES   TSS   POW   10   0.5   2"},
+        {kPow, "RES   TSS   POW   10   0.5   0.005   AREA"},
+        {kPow, "RES   TSS   POW   10   0.5   11   AREA"},
+        {kPow, "RES   TSS   POW   10   0.5   2   XYZ"},
+        {kPow, "RES   TSS   POW   10   0.5   2   CURBX"},
+        {kPow, "NOLU   TSS   POW   10   0.5   2   AREA"},
+        {kPow, "RES   TSS   POWER   abc   0.5   2   XYZ"},
+        {kExt, "COM   BOD   EXT   3   1.5   BU   XYZ"},
+        {kExt, "COM   BOD   EXT   abc   1.5   NOSERIES   AREA"},
+        {kExt, "COM   BOD   EXTERNAL   3   1.5   BU   CURB"},
+        {kRc, "RES   BOD   RC   2"},
+        {kRc, "RES   BOD"},
+        {kExp, "RES   TSS   EXP   0.1   11"},
+        {kExp, "RES   TSS   EXP   0.1   1.5   101"},
+        {kExp, "RES   TSS   EXP   0.1   1.5   10   -1"},
+        {kExp, "RES   TSS   EXPON   -0.1   abc"},
+        {kWNone, "COM   BOD   NONE   abc"},
+        {kWNone, "COM   BOD   XYZ"},
+        {kTreat, "J1   TSS"},
+        {kTreat, "NOWHERE   TSS   R = 0.3"},
+        {kTreat, "J1   NOPOLL   R = 0.3"},
+        {kTreat, "J1   TSS   X = 0.3"},
+        {kTreat, "J1   TSS   r = 0.3"},
+        {kTreat, "J1   TSS   R   0.3"},
+        {kTreat, "J1   TSS   C ="},
+        {kTreat, "J1   TSS   R = 0.3 abc"},
+        {kTreat, "J1   TSS   R = abc"},
+        {kTreat, "J1   TSS   R = 0.3 0 DT"},
+        {kTreat, "J1   TSS   R = (0.3 * DT"},
+        {kTreat, "J1   TSS   R = 0.3 * DT)"},
+        {kTreat, "J1   TSS   R = exp 0.3"},
+        {kTreat, "J1   TSS   R = -0.3 + -DT ^ 2"},
+        {kTreat, "J1   TSS   R=0.5*DTX"},
+        {kTreat, "J1   TSS   R = 0.5 * R_NOPOLL"},
+        {kTreat, "J1   TSS   R = 0.5 * tss + r_bod"},
+        {kTreat, "J1   TSS   R = step(DT) # 1"},
+        {kTreat, "J1   TSS   R = 1.2.3"},
+        {kTreat, "J1   TSS   R = 1e"},
+        {kTreat, "J1   TSS   R = 2 ^ -1"},
+        {kTreat, "J1   TSS   R = LOG10(2) * Sqrt(DT) / cosh(0)"}};
+    const std::string inp = "number_fields/_quality_case.inp";
+    for (const auto& [row, with] : cases) {
+        writeExtrasDeck(inp, row, with, "number_fields/quality.inp");
+        ASSERT_NE(slurp(inp).find(with), std::string::npos) << "run from tests/unit/engine/data";
+        legacyFirst(inp, "number_fields/_quality_case.legacy");
+        ASSERT_TRUE(fs::exists("number_fields/_quality_case.legacy.rpt")) << with;
+        v6First(inp, "number_fields/_quality_case.v6");
+        EXPECT_EQ(allErrors("number_fields/_quality_case.v6.rpt"),
+                  allErrors("number_fields/_quality_case.legacy.rpt"))
+            << with;
+    }
+}
+
+// Two legacy defects 6.0 does not copy (benchmarks #10 keeps 6.0's reading where legacy's own
+// forms read alike): legacy reads a '-' before a digit right after ')' as a negative number and
+// refuses "(TSS)-1" (swmm-code-review IO-40), and it cuts a line at 1024 characters (IO-06), so a
+// longer expression can end on an operator. 6.0 reads both.
+TEST(NumberFields, TreatmentKeepsWhatLegacysParserRefusesByMistake) {
+    const std::string treat = "J1   TSS   R = 0.3 * DT / DT";
+    const std::string inp = "number_fields/_quality_io40.inp";
+    for (const char* with : {"J1   TSS   C = (TSS)-1", "J1   TSS   C = (TSS+2)-3"}) {
+        writeExtrasDeck(inp, treat, with, "number_fields/quality.inp");
+        ASSERT_NE(slurp(inp).find(with), std::string::npos) << "run from tests/unit/engine/data";
+        EXPECT_EQ(legacyFirst(inp, "number_fields/_quality_io40.legacy").rfind("ERROR 233:", 0), 0u)
+            << with;
+        EXPECT_EQ(v6First(inp, "number_fields/_quality_io40.v6"), "") << with;
+    }
+    // 1,085 characters; its first 1024 end on "0 *".
+    std::string expr = "R = ";
+    for (int i = 0; i < 120; ++i)
+        expr += "0 * DT + ";
+    expr += "0";
+    writeExtrasDeck(inp, treat, "J1   TSS   " + expr, "number_fields/quality.inp");
+    ASSERT_NE(slurp(inp).find(expr), std::string::npos);
+    EXPECT_EQ(v6First(inp, "number_fields/_quality_io40.v6"), "");
+}
+
+// Legacy knows every name before it reads a row, so [COVERAGES], [LOADINGS], [BUILDUP], [WASHOFF]
+// and [TREATMENT] above the subcatchments, land uses, pollutants, nodes and series they name are
+// read as anywhere else. v6 dropped such rows without a message; it now reads these sections
+// after every other one.
+TEST(NumberFields, QualitySectionsAboveTheirNamesAreRead) {
+    std::string text = slurp("number_fields/quality.inp");
+    // Section headers, not the title's mention of them.
+    const auto from = text.find("\n[COVERAGES]");
+    const auto to = text.find("\n[TIMESERIES]");
+    const auto above = text.find("\n[RAINGAGES]");
+    ASSERT_TRUE(from != std::string::npos && to != std::string::npos && above != std::string::npos)
+        << "run from tests/unit/engine/data";
+    ASSERT_LT(above, from);
+    const std::string block = text.substr(from, to - from);
+    text.erase(from, to - from);
+    text.insert(above, block);
+    const std::string base = "number_fields/_quality_order";
+    std::ofstream(base + ".inp") << text;
+    const std::string inp = base + ".inp";
+    ASSERT_EQ(swmm_run(inp.c_str(), (base + ".legacy.rpt").c_str(), (base + ".legacy.out").c_str()),
+              0)
+        << slurp(base + ".legacy.rpt");
+    ASSERT_EQ(swmm_engine_run(inp.c_str(), (base + ".v6.rpt").c_str(), (base + ".v6.out").c_str(),
+                              nullptr),
+              0)
+        << slurp(base + ".v6.rpt");
+    const std::string legacy = slurp(base + ".legacy.rpt");
+    const std::string v6 = slurp(base + ".v6.rpt");
+    for (const auto& [table, row] :
+         {std::pair<std::string, std::string>{"Runoff Quality Continuity", "Initial Buildup"},
+          {"Runoff Quality Continuity", "Surface Runoff"},
+          {"Quality Routing Continuity", "Mass Reacted"}}) {
+        ASSERT_GT(reportValue(legacy, table, row), 0.0) << row;
+        EXPECT_NEAR(reportValue(v6, table, row), reportValue(legacy, table, row), 0.0005) << row;
+    }
+}
+
+// A [BUILDUP], [WASHOFF] or [LOADINGS] name that is no pollutant may be one of the reactions
+// component's species, known only once the component is applied after the read. Legacy's ERROR
+// 209 for such a name is the row's error unless it is a species; when it is one, the row's next
+// error is, at its row, and a row without one is read.
+TEST(NumberFields, QualitySpeciesRowsKeepLegacysOrder) {
+    std::ofstream("number_fields/_quality_species.rxn")
+        << "[REACTION_OPTIONS]\nSOLVER RK5\n[REACTION_SPECIES]\nBULK X MG\n"
+           "[REACTION_PIPES]\nRATE X 0\n[REACTION_TANKS]\nRATE X 0\n";
+    const std::string components = "\n[PROCESS_COMPONENTS]\norg.hydrocouple.openswmm.reactions "
+                                   "config=\"_quality_species.rxn\"\n";
+    const char* const kPow = "RES   TSS   POW    10   0.5   2   AREA";
+    const char* const kExp = "RES   TSS   EXP    0.1   1.5   10   20";
+    const char* const kLoad = "S1   TSS   2.5   BOD   1.5";
+    const std::pair<std::string, std::string> cases[] = {
+        {kPow, kPow + std::string("\nRES   X   POW   10   0.5   2   AREA")},
+        {kExp, kExp + std::string("\nRES   X   EXP   0.1   1.5   10   20")},
+        {kLoad, "S1   TSS   2.5   X   1.5"},
+        {kPow, kPow + std::string("\nRES   X   XYZ   10   0.5   2   AREA")},
+        {kPow, kPow + std::string("\nRES   NOPE   XYZ   10   0.5   2   AREA")},
+        {kExp, kExp + std::string("\nRES   X   EXP   -0.1   1.5")},
+        {kLoad, "S1   X   1   NOPE   2"},
+        {kLoad, "S1   X   1   TSS"},
+        {kLoad, "S1   NOPE   1   TSS"}};
+    const char* const expected[] = {"",
+                                    "",
+                                    "",
+                                    "ERROR 205: invalid keyword XYZ",
+                                    "ERROR 209: undefined object NOPE",
+                                    "ERROR 211: invalid number -0.1",
+                                    "ERROR 209: undefined object NOPE",
+                                    "ERROR 203: too few items",
+                                    "ERROR 209: undefined object NOPE"};
+    const std::string inp = "number_fields/_quality_species.inp";
+    for (std::size_t i = 0; i < std::size(cases); ++i) {
+        writeExtrasDeck(inp, cases[i].first, cases[i].second, "number_fields/quality.inp");
+        std::ofstream(inp, std::ios::app) << components;
+        ASSERT_NE(slurp(inp).find(cases[i].second), std::string::npos)
+            << "run from tests/unit/engine/data";
+        const std::string first = v6First(inp, "number_fields/_quality_species.v6");
+        EXPECT_EQ(first.substr(0, first.find(" at line")), expected[i]) << cases[i].second;
+    }
 }

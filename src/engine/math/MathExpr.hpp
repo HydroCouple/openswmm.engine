@@ -39,6 +39,7 @@
 #define OPENSWMM_MATHEXPR_HPP
 
 #include <string>
+#include <string_view>
 #include <vector>
 #include <functional>
 
@@ -157,6 +158,23 @@ int bind_variables(Expression& expr, const char* const* name_table, int n_vars);
  * unsupported fast-evaluator functions, or malformed operand counts.
  */
 int compute_max_stack_depth(const Expression& expr);
+
+/**
+ * @brief Whether SWMM 5's mathexpr_create() (legacy mathexpr.c) accepts @p formula.
+ *
+ * A port of its parser's accept rules, without the tree. A word that is neither one of its
+ * functions nor a variable, and any character it does not know, reads as the end of the
+ * expression, so `0.3 abc` is accepted while `abc` and `0.3 0 DT` are not. One legacy defect is
+ * not copied: a '-' before a digit right after ')' is a subtraction, so `(TSS)-1` is accepted,
+ * which legacy refuses (swmm-code-review IO-40).
+ *
+ * @param[in] formula The expression text, as legacy passes it (after a treatment's `=`).
+ * @param[in] is_variable Legacy's variable-index callback as a test: true for a variable name.
+ * @return True when legacy would build the expression (or refuses it only by IO-40); false where
+ *     it reports ERROR 233.
+ */
+bool legacy_accepts(std::string_view formula,
+                    const std::function<bool(const std::string&)>& is_variable);
 
 // ============================================================================
 // Evaluator
