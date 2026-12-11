@@ -689,9 +689,12 @@ static void read_options(sqlite3* db, SimulationContext& ctx, const std::string&
                     if (!token.empty())
                         ctx.options.rpt_link_names.push_back(token);
             }
-        } else if (key == "CRS")
+        } else if (key == "CRS") {
+            // Both stores, as the .inp reader fills them: swmm_options_get("CRS") reads the
+            // [OPTIONS] one.
+            ctx.options.crs = val;
             ctx.spatial.crs = val;
-        else if (key == "MAP_UNITS")
+        } else if (key == "MAP_UNITS")
             ctx.spatial.map_units = val;
         else if (key == "MAP_X1")
             ctx.spatial.map_x1 = std::stod(val);

@@ -1,0 +1,37 @@
+[TITLE]
+Container round-trip fixture: a model with a coordinate reference system (the Bellinge
+example's ETRS89 / UTM zone 32N). A reopened container must report the same CRS option.
+
+[OPTIONS]
+FLOW_UNITS           CMS
+INFILTRATION         HORTON
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             01:00:00
+REPORT_STEP          00:15:00
+WET_STEP             00:05:00
+DRY_STEP             01:00:00
+ROUTING_STEP         0:00:05
+CRS                  EPSG:25832
+
+[JUNCTIONS]
+;;Name  Elevation  MaxDepth  InitDepth  SurDepth  Aponded
+J1      12         2         0          0         0
+
+[OUTFALLS]
+;;Name  Elevation  Type  Stage  Gated
+O1      11         FREE        NO
+
+[CONDUITS]
+;;Name  From  To  Length  Roughness  InOffset  OutOffset
+C1      J1    O1  50      0.013      0         0
+
+[XSECTIONS]
+;;Link  Shape     Geom1
+C1      CIRCULAR  0.5
+
+[COORDINATES]
+J1  585793.759  6134974.175
+O1  585840.000  6134990.000

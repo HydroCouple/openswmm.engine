@@ -413,6 +413,58 @@ std::string compareSections(const Sections& expected, const Sections& actual) {
     return report.str();
 }
 
+/**
+ * @brief Every option the engine reports for a model, standard and extension keys alike.
+ * @param[in] engine Live engine handle.
+ * @return Value by key; extension keys carry an "ext:" prefix. A key the engine refuses to
+ *     report is absent.
+ */
+std::map<std::string, std::string> optionValues(SWMM_Engine engine) {
+    std::map<std::string, std::string> values;
+    char key[256] = {}, value[4096] = {};
+    for (int i = 0; i < swmm_options_key_count(); ++i)
+        if (swmm_options_key_at(i, key, int(sizeof key)) == 0 &&
+            swmm_options_get(engine, key, value, int(sizeof value)) == 0)
+            values[key] = value;
+    int count = 0;
+    if (swmm_options_ext_key_count(engine, &count) == 0)
+        for (int i = 0; i < count; ++i)
+            if (swmm_options_ext_key_at(engine, i, key, int(sizeof key)) == 0 &&
+                swmm_options_get_ext(engine, key, value, int(sizeof value)) == 0)
+                values[std::string("ext:") + key] = value;
+    return values;
+}
+
+/**
+ * @brief Describe how two models' options differ.
+ * @param[in] expected Options of the model as read from the .inp.
+ * @param[in] actual Options after the container round trip.
+ * @return Empty when equal, otherwise one line per differing key.
+ */
+std::string compareOptions(const std::map<std::string, std::string>& expected,
+                           const std::map<std::string, std::string>& actual) {
+    // Paths the other checks compare by what they name: the 2D results file by the file it
+    // resolves to, and the external mesh by the sections it holds (a container embeds it).
+    const std::set<std::string> paths = {"ext:OUTPUT_FILE", "ext:MESH_FILE"};
+    std::string report;
+    std::set<std::string> keys;
+    for (const auto& [key, _] : expected)
+        keys.insert(key);
+    for (const auto& [key, _] : actual)
+        keys.insert(key);
+    for (const auto& key : keys) {
+        if (paths.count(key))
+            continue;
+        const auto e = expected.find(key);
+        const auto a = actual.find(key);
+        const std::string want = e == expected.end() ? "<none>" : "\"" + e->second + "\"";
+        const std::string got = a == actual.end() ? "<none>" : "\"" + a->second + "\"";
+        if (want != got)
+            report += "  option " + key + ": " + want + " became " + got + "\n";
+    }
+    return report;
+}
+
 /// The corpus: fixtures plus any OPENSWMM_CONTAINER_CORPUS directories.
 std::vector<fs::path> corpus() {
     std::vector<fs::path> models;
@@ -535,6 +587,12 @@ protected:
             const std::string diff = compareSections(reference, actual);
             if (!diff.empty())
                 report += extension + " " + label + ":\n" + diff;
+            // The .inp text can fall back on a second store the engine keeps, so compare what
+            // the engine reports for every option too.
+            const std::string options =
+                compareOptions(optionValues(source.handle), optionValues(reopened.handle));
+            if (!options.empty())
+                report += extension + " " + label + ":\n" + options;
         }
     }
 };

@@ -2585,8 +2585,8 @@ SWMM_ENGINE_API int swmm_get_crs(SWMM_Engine engine, char* buf, int buflen) {
     CHECK_HANDLE(engine);
     if (!buf || buflen <= 0)
         return SWMM_ERR_BADPARAM;
-    // Prefer the [OPTIONS] value; fall back to the spatial frame, which is
-    // the only store a GeoPackage open fills (see swmm_spatial_set_crs).
+    // Prefer the [OPTIONS] value; fall back to the spatial frame. Every reader
+    // and setter fills both (see swmm_spatial_set_crs).
     const auto& ctx = to_engine(engine)->context();
     const auto& crs = !ctx.options.crs.empty() ? ctx.options.crs : ctx.spatial.crs;
     if (crs.empty())
