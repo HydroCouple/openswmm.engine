@@ -211,7 +211,8 @@ std::string patchOption(const std::string& text, const std::string& key, const s
 std::string threePipeSurchargedDeck(const std::string& surcharge_method, double routing_step_sec,
                                     double variable_step, double manning_n, int max_trials = 8,
                                     const std::string& node_continuity = "",
-                                    double storage_area = 0.0, double head_tol = 0.0) {
+                                    double storage_area = 0.0, double head_tol = 0.0,
+                                    bool zero_inflow = false) {
     std::ostringstream f;
     f << std::fixed << std::setprecision(4);
     f << "[OPTIONS]\n"
@@ -252,12 +253,16 @@ std::string threePipeSurchargedDeck(const std::string& surcharge_method, double 
       << "C3      CIRCULAR  1.0  0  0  0\n"
       << "\n[INFLOWS]\n"
       << "J1      FLOW      QIN\n"
-      << "\n[TIMESERIES]\n"
-      << "QIN     0:00      0.05\n"
-      << "QIN     0:10      0.05\n"
-      << "QIN     0:11      0.10\n"
-      << "QIN     6:00      0.10\n"
-      << "\n[REPORT]\n"
+      << "\n[TIMESERIES]\n";
+    if (zero_inflow)
+        f << "QIN     0:00      0.0\n"
+          << "QIN     6:00      0.0\n";
+    else
+        f << "QIN     0:00      0.05\n"
+          << "QIN     0:10      0.05\n"
+          << "QIN     0:11      0.10\n"
+          << "QIN     6:00      0.10\n";
+    f << "\n[REPORT]\n"
       << "NODES ALL\n"
       << "LINKS ALL\n";
     return f.str();
@@ -1082,4 +1087,69 @@ TEST(SlotVariableStepSurcharged, UnsurchargedFreeSurfaceSlotUntouched) {
     EXPECT_EQ(extractSection(v6_slot.rpt_text, "Time-Step Critical Elements").find(", pressure)"),
               std::string::npos);
     expectSameRoutingSteps(leg_slot, v6_slot, 2.0 * 3600.0);
+}
+
+/// The "Initial Stored Volume" row of the routing continuity table, as printed.
+static std::string initialStoredRow(const RunMetrics& m) {
+    const auto pos = m.rpt_text.find("Initial Stored Volume");
+    if (pos == std::string::npos)
+        return {};
+    return m.rpt_text.substr(pos, m.rpt_text.find('\n', pos) - pos);
+}
+
+TEST(SlotVariableStepSurcharged, SurchargedStartOpensTheLedgerWithItsSlotVolume) {
+    CaseDir out_dir("3pipe_slot_start");
+    // Water at rest above the crown and no inflow: nothing moves, so the ledger must close
+    // exactly. Before the fix the first step booked each pipe's slot storage as water created
+    // during the run (-7.76 % here, -1.93 % with the deck's inflow; issue #249), because the
+    // initial volume used the area capped at a_full while the routing stored the slot too.
+    for (const char* method : {"SLOT", "EXTRAN"}) {
+        const std::string deck =
+            threePipeSurchargedDeck(method, 5.0, 0.0, 0.01, 8, "", 0.0, 0.0, true);
+        const RunMetrics leg = runLegacy(out_dir.dir, std::string("rest_") + method, deck);
+        const RunMetrics v6 = runV6(out_dir.dir, std::string("rest_") + method, deck);
+        EXPECT_NEAR(leg.continuity_err_pct, 0.0, 5.0e-4) << method;
+        EXPECT_NEAR(v6.continuity_err_pct, 0.0, 5.0e-4) << method;
+        EXPECT_EQ(initialStoredRow(leg), initialStoredRow(v6)) << method;
+        EXPECT_FALSE(initialStoredRow(v6).empty()) << method;
+    }
+    // Under SLOT the opening volume carries the slot: more than the 707 m3 of the three full pipes.
+    const RunMetrics slot =
+        runV6(out_dir.dir, "rest_SLOT_again",
+              threePipeSurchargedDeck("SLOT", 5.0, 0.0, 0.01, 8, "", 0.0, 0.0, true));
+    EXPECT_NE(initialStoredRow(slot).find("0.762"), std::string::npos) << initialStoredRow(slot);
+
+    // DYNAMIC_SLOT is a 6.0 method: the same rest test closes on the engine alone.
+    const RunMetrics dps =
+        runV6(out_dir.dir, "rest_DYNAMIC_SLOT",
+              threePipeSurchargedDeck("DYNAMIC_SLOT", 5.0, 0.0, 0.01, 8, "", 0.0, 0.0, true));
+    EXPECT_NEAR(dps.continuity_err_pct, 0.0, 5.0e-4);
+}
+
+TEST(SlotVariableStepSurcharged, PhysicalChambersHoldASurchargedStartAtSmallSteps) {
+    CaseDir out_dir("chamber_rest");
+    // Physical-chamber junctions solve an exact volume residual each step. Before the fix the
+    // slot volume the first step booked on each pipe was charged to the chambers, which could
+    // not supply it within a 1 s or 5 s step: both engines stopped with "Physical junction J1:
+    // continuity residual ..." (ERROR 107) on a network at rest (issue #250, blocker of the
+    // step-growth cap). At 30 s the flows carried it and the run passed.
+    for (double dt : {1.0, 5.0}) {
+        const std::string tag = "rest_chamber_dt" + std::to_string(static_cast<int>(dt));
+        const std::string deck =
+            threePipeSurchargedDeck("SLOT", dt, 0.0, 0.01, 30, "", 10.0, 1.0e-6, true);
+        const RunMetrics leg = runLegacy(out_dir.dir, tag, deck);
+        const RunMetrics v6 = runV6(out_dir.dir, tag, deck);
+        EXPECT_EQ(leg.rpt_text.find("Physical junction"), std::string::npos) << tag;
+        EXPECT_EQ(v6.rpt_text.find("Physical junction"), std::string::npos) << tag;
+        EXPECT_NEAR(leg.continuity_err_pct, 0.0, 5.0e-4) << tag;
+        EXPECT_NEAR(v6.continuity_err_pct, 0.0, 5.0e-4) << tag;
+    }
+    // With the deck's inflow the same chambers converge at a fixed 1 s step as they do at 30 s.
+    const std::string deck = threePipeSurchargedDeck("SLOT", 1.0, 0.0, 0.01, 30, "", 10.0, 1.0e-6);
+    const RunMetrics leg = runLegacy(out_dir.dir, "inflow_chamber_dt1", deck);
+    const RunMetrics v6 = runV6(out_dir.dir, "inflow_chamber_dt1", deck);
+    EXPECT_EQ(leg.rpt_text.find("Physical junction"), std::string::npos);
+    EXPECT_EQ(v6.rpt_text.find("Physical junction"), std::string::npos);
+    EXPECT_LT(std::fabs(leg.continuity_err_pct), 0.5);
+    EXPECT_LT(std::fabs(v6.continuity_err_pct), 0.5);
 }

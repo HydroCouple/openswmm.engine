@@ -820,6 +820,24 @@ double getArea(TXsect* xsect, double y, double wSlot)
 }
 
 //=============================================================================
+/**
+ * @brief Flow area a conduit books at a depth, including any Preissmann slot
+ *        above its crown.
+ *
+ * @details getArea() with the slot width of getSlotWidth(), for callers outside
+ * this file: flowrout.c initLinks() books the initial volume of a conduit that
+ * starts above its crown with it, so the continuity ledger opens with the slot
+ * water the first routing step stores (issue #249).
+ *
+ * @param xsect Ptr. to conduit cross section.
+ * @param[in] y Flow depth (ft).
+ * @return Stored flow area (ft2).
+ */
+double dwflow_getStoredArea(TXsect* xsect, double y) {
+    return getArea(xsect, y, getSlotWidth(xsect, y));
+}
+
+//=============================================================================
 
 double getSlotArea(TXsect* xsect, double y)
 //

@@ -23,6 +23,21 @@ retroactive.
 
 ## [Unreleased]
 
+- **A conduit that starts above its crown under `SURCHARGE_METHOD SLOT` opens the continuity ledger
+  with its slot water (issues #249, #250).** Both solvers (5.3.0 legacy and 6.0) booked the initial
+  volume of such a conduit with its area capped at the full-pipe area, while the dynamic wave routing
+  stored the Preissmann slot area above the crown from the first step on. The ledger reported that
+  slot water as created during the run: -7.76 % on a three-pipe network at rest with its junctions a
+  pipe diameter above the crowns, -1.93 % with inflow (EPA 5.2.4 carries the same gap at -0.32 %,
+  six times smaller, from its product-form slot area). Physical-chamber junctions
+  (`[JUNCTIONS]` with a storage area) were charged for the same water in their first routing step and
+  stopped with `Physical junction J1: continuity residual` (ERROR 107) at any fixed step of a few
+  seconds. The initial volume now includes the slot area at the mean of the end depths the nodes give
+  the conduit; 6.0 seeds `DYNAMIC_SLOT` the same way through its accumulated slot area. `EXTRAN`
+  and conduits that start below their crown are unchanged. Test:
+  `test_engine_slot_variable_step_surcharged` (`SurchargedStartOpensTheLedgerWithItsSlotVolume`,
+  `PhysicalChambersHoldASurchargedStartAtSmallSteps`).
+
 - **GeoPackage and HDF5 model files carry the files the model reads, and saving to GeoPackage no
   longer loses or breaks data.** A `.gpkg` or `.h5` saved through the model writer stores a copy of
   each input file: `[FILES]` USE files, `[RESTART]` source, temperature and snow met files, rain gage and

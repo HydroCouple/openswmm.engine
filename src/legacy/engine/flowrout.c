@@ -483,6 +483,22 @@ void initLinks(int routingModel)
 
             // --- find areas based on initial flow depth
             Conduit[k].a1 = xsect_getAofY(&Link[i].xsect, Link[i].newDepth);
+
+            // --- a closed conduit whose end depths average above its crown
+            //     under SURCHARGE_METHOD SLOT stores the slot's water from the
+            //     first dynamic wave step on (dwflow.c getArea), so its initial
+            //     area books that storage too; opened without it, the
+            //     continuity ledger reports the slot volume as water created
+            //     during the run and a physical chamber is charged for it in
+            //     its first step (issues #249, #250)
+            if (routingModel == DW && SurchargeMethod == SLOT &&
+                !xsect_isOpen(Link[i].xsect.type)) {
+                double y1 = MAX(Node[Link[i].node1].newDepth - Link[i].offset1, 0.0);
+                double y2 = MAX(Node[Link[i].node2].newDepth - Link[i].offset2, 0.0);
+                double y = 0.5 * (y1 + y2);
+                if (y > Link[i].xsect.yFull)
+                    Conduit[k].a1 = dwflow_getStoredArea(&Link[i].xsect, y);
+            }
             Conduit[k].a2 = Conduit[k].a1;
 
             // --- compute initial volume from area

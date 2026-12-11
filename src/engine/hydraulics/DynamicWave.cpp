@@ -993,6 +993,68 @@ void DWSolver::init(int n_nodes, int n_links, const XSectGroups& groups,
     }
 }
 
+void DWSolver::seedSurchargedStart(SimulationContext& ctx) {
+    if (surcharge_method != SurchargeMethod::SLOT &&
+        surcharge_method != SurchargeMethod::DYNAMIC_SLOT)
+        return;
+    auto& links = ctx.links;
+    const auto& nodes = ctx.nodes;
+    const auto& CD = ctx.link_subtypes.conduits;
+    for (int ci = 0; ci < n_conduits_; ++ci) {
+        const auto uci = static_cast<std::size_t>(ci);
+        const int j = conduit_idx_[uci];
+        const auto uj = static_cast<std::size_t>(j);
+        if (is_open_[uj])
+            continue;
+        const int n1 = links.node1[uj];
+        const int n2 = links.node2[uj];
+        const int cr = ctx.link_subtypes.conduit_row(j);
+        if (n1 < 0 || n2 < 0 || cr < 0)
+            continue;
+        const double yf = links.xsect_y_full[uj];
+        const double af = links.xsect_a_full[uj];
+        if (yf <= 0.0 || af <= 0.0)
+            continue;
+        // The first step's mid depth is the mean of the end depths the nodes
+        // give the conduit (legacy initLinks on the uncapped node depths).
+        const double y1 =
+            std::max(nodes.depth[static_cast<std::size_t>(n1)] - links.offset1[uj], 0.0);
+        const double y2 =
+            std::max(nodes.depth[static_cast<std::size_t>(n2)] - links.offset2[uj], 0.0);
+        const double y = 0.5 * (y1 + y2);
+        if (y <= yf)
+            continue;
+        double area = af;
+        if (surcharge_method == SurchargeMethod::SLOT) {
+            const double wm = links.xsect_w_max[uj];
+            if (getSlotWidth(y, yf, wm, links.xsect_shape[uj]) <= 0.0)
+                continue;
+            area += slotArea(y, yf, wm);
+        } else {
+            // DYNAMIC_SLOT accumulates dAs = T_s * dhs with T_s = T_s_target * P^2
+            // (applyDPSGeometry). A conduit that starts pressurized holds the area
+            // one increment from a dry start to this head gives at the initial P;
+            // the anchor moves with it so the first geometry pass adds nothing.
+            const double hs = y - yf;
+            const double ts = dps_.T_s_target[uci] * dps_.P[uci] * dps_.P[uci];
+            if (ts <= 0.0)
+                continue;
+            dps_.As[uci] = ts * hs;
+            dps_.hs[uci] = hs;
+            dps_.hs_prev_iter[uci] = hs;
+            area += dps_.As[uci];
+        }
+        area_mid_[uj] = area;
+        const auto ucr = static_cast<std::size_t>(cr);
+        // legacy flowrout.c books the initial volume over link_getLength(): the
+        // routing length, as the cold-start seeding in SWMMEngine does.
+        const double len = CD.true_length[ucr] > 0.0 ? CD.true_length[ucr] : CD.length[ucr];
+        const double vol = area * len * static_cast<double>(std::max(CD.barrels[ucr], 1));
+        links.volume[uj] = vol;
+        links.old_volume[uj] = vol;
+    }
+}
+
 // ============================================================================
 // refreshConduitTile — Phase A: gather timestep-invariant SoA fields into a
 //                       conduit-dense tile for fast inner-loop access.

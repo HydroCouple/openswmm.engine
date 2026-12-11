@@ -245,6 +245,23 @@ public:
     void init(int n_nodes, int n_links, const XSectGroups& groups, const SimulationContext& ctx);
 
     /**
+     * @brief Book the slot storage of conduits that start above their crown.
+     *
+     * @details Under SLOT and DYNAMIC_SLOT a closed conduit whose end-node depths average above
+     *     its crown stores slot water from the first routing step on (refreshConduitAreas,
+     *     applyDPSGeometry). Seeds that same area into the solver's starting mid-area (the first
+     *     step's old area), the dynamic slot's accumulated area, and the conduit's volume in
+     *     @p ctx, so the continuity ledger opens with the water the routing books and a physical
+     *     chamber is not charged for it in its first step (issues #249, #250). Call after init()
+     *     and before the mass balance records the initial storage. Same as legacy flowrout.c
+     *     initLinks() with dwflow_getStoredArea().
+     *
+     * @param[in,out] ctx Context whose links.volume and links.old_volume are updated for the seeded
+     *     conduits; nothing else is written.
+     */
+    void seedSurchargedStart(SimulationContext& ctx);
+
+    /**
      * @brief Set the number of OpenMP threads for parallel loops.
      *
      * @details Called after init() when the thread count is finalized.

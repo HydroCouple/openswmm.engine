@@ -516,6 +516,9 @@ void Router::init(SimulationContext& ctx, RouteModel model) {
         dw_solver_.tpa_celerity = ctx.options.tpa_celerity; // #156
 
         dw_solver_.init(n_nodes, n_links, groups_, ctx);
+        // A conduit that starts above its crown books its slot water now, before
+        // the mass balance records the initial storage (issues #249, #250).
+        dw_solver_.seedSurchargedStart(ctx);
         break;
     }
     case RouteModel::FV: {

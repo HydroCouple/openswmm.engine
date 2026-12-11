@@ -1068,6 +1068,14 @@ double dynwave_getNodeSurfArea(int i);
 void dwflow_findConduitFlow(int linkIndex, int steps, double omega, double dt);
 
 /*!
+* \brief Returns the flow area a conduit books at a depth, including any Preissmann slot above its crown.
+* \param[in] xsect Ptr. to conduit cross section
+* \param[in] y Flow depth (ft)
+* \return Stored flow area (ft2)
+*/
+double dwflow_getStoredArea(TXsect* xsect, double y);
+
+/*!
 * \brief Initializes water quality concentrations in all nodes and links.
 */
 void qualrout_init(void);
