@@ -97,12 +97,15 @@ constexpr int kMaxPieces = 24;
 ///       VERT_ELLIPSE), a benched box+semicircle, and a 48-gon polygon that
 ///       exhausts kMaxPieces — is **648 coefficients** (the 48-gon), counting
 ///       the padding chebAll()/chebAllOfA() need (see ChebPiece::off_a).
-///       2048 carries about 3.2x headroom over that measurement. compile()
+///       Sections whose edges are all arcs need more: of 238 random closed
+///       boundaries in test_cheb_section_property.cpp, three passed every
+///       other limit and exceeded a pool of 2048. 16384 compiles them; the
+///       16-bit offsets in ChebPiece and ChebSSeg allow up to 65535. compile()
 ///       returns error 9 rather than silently truncating a section that
 ///       genuinely needs more — the same "fail loudly" contract kMaxPieces
 ///       already has. Like kMaxPieces it sizes compile()'s working store
 ///       only; a section keeps n_coef coefficients.
-constexpr int kMaxPoolCoeff = 2048;
+constexpr int kMaxPoolCoeff = 16384;
 
 /// Relative tolerance the fit is chopped at — **the accuracy/speed design
 /// point**, and the single most important number in this file.

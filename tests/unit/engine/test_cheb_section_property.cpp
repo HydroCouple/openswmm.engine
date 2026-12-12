@@ -187,6 +187,22 @@ TEST(ChebSectionProperty, RandomPolygonsAndArcSectionsMatchGreensTheorem) {
     EXPECT_GE(t.compiled, 180);
 }
 
+TEST(ChebSectionProperty, AnArcSectionPastTheOldCoefficientPoolCompiles) {
+    // Trial 228 of the closed sequence above when the pool held 2048 coefficients: five vertices,
+    // every edge an arc. It needs more than that, and compile() refused it with error 9.
+    const Spec s{{0x1.49d687a4aa96cp-1, -0x1.5df24456ba949p-3, -0x1.6489fce63653ep-2,
+                  -0x1.507ef82df4888p-1, -0x1.02637242bebbfp+0},
+                 {0x1.71e7bf023697fp+0, 0x1.0100da9fdd447p+0, 0x1.46d7f09602c7bp+0,
+                  0x1.5faafcb504774p+0, 0x1.5a19c2294c41cp-1},
+                 {0x1.c0156ac39fe1ep-3, 0x1.06bf44ab2b55p-3, -0x1.92d0c4750558ap-3,
+                  -0x1.8a88f8e0ed406p-3, 0x1.d775c9a8910fp-3}};
+    std::mt19937_64 rng(228ULL);
+    Tally t;
+    check(s, false, rng, t, "arcs", 228);
+    EXPECT_EQ(t.capacity, 0);
+    EXPECT_EQ(t.compiled, 1);
+}
+
 TEST(ChebSectionProperty, RandomOpenChannelsMatchGreensTheorem) {
     std::mt19937_64 rng(4242ULL);
     Tally t;
