@@ -23,6 +23,15 @@ retroactive.
 
 ## [Unreleased]
 
+- **Travel times no longer grow with the length of the run.** The flow tracer
+  (`swmm_trace_prepare`, behind the GUI's Travel Time analysis) averaged each link's speed over the
+  whole reporting span, so still periods after an event lowered the mean speed and lengthened every
+  travel time: in the unit test's 30 m conduit, 10 s became 34 s when the run went on 36 still hours
+  longer. The link speed is now weighted by flow, the integral of |Q| |v| dt over the integral of
+  |Q| dt, so it is the speed of the water that passes, and the same conduit takes 7.5 s however long
+  the run. Flow shares were never affected. The trace algorithm version is now 3, so caches written
+  by version 2 are rebuilt. Test: `test_flowtrace` (`TravelTimeDoesNotGrowWithAStillTail`).
+
 - **`NODE_CONTINUITY SEMI_IMPLICIT`: the orifice laws stay continuous for openings under 0.1 ft
   (issue #248, Part 1.2; 6.0 only).** The semi-implicit full-orifice law ramped linearly to zero
   below a 0.05 ft head difference. A bottom orifice whose critical head is below 0.05 ft (a 0.1 ft

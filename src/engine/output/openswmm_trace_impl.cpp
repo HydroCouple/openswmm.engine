@@ -82,7 +82,7 @@ int swmm_trace_create(const SWMM_TraceNodeInput* ns, int nn, const SWMM_TraceLin
         }
         t->na.resize(nn);
         t->la.resize(nl);
-        t->info = {2, 2, nn, nl, 0, 0, 0, 0, 0, 0};
+        t->info = {2, 3, nn, nl, 0, 0, 0, 0, 0, 0};
         *out = t.release();
         return SWMM_TRACE_OK;
     });
@@ -133,7 +133,8 @@ int swmm_trace_set_averages(SWMM_Trace h, const SWMM_TraceNodeAverage* n, int nn
             t.info = *info;
             t.info.node_count = nn;
             t.info.link_count = nl;
-            t.info.schema_version = t.info.algorithm_version = 2;
+            t.info.schema_version = 2;
+            t.info.algorithm_version = 3;
         }
         return t.derive();
     });

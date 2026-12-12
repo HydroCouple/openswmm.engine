@@ -45,7 +45,8 @@ public:
      * @return OK after setting prepared=true, INVALID after recording invalid averages.
      * Resets derived flags/outgoing fields while walking; failure can leave partial
      * derived state and does not itself reset an already true prepared flag.
-     * Conduits use length/absolute velocity for travel seconds, other link types zero.
+     * Conduits use length/flow-weighted absolute velocity for travel seconds, other link
+     * types zero.
      * Storage residence uses volume/outgoing-withdrawal-loss; flagged exchange/ponding
      * forces approximate/unknown residence as applicable. Unknown times are NaN. */
     int derive();

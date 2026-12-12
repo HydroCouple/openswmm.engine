@@ -169,7 +169,7 @@ namespace {
 // intervals and exercises ID remapping independently of simulation dynamics.
 std::string writeOutput(const std::string& name, int units = 3, bool invalidTime = false,
                         int count = 3, int extra = 0, bool noLinks = false,
-                        bool missingOverflow = false) {
+                        bool missingOverflow = false, int tail = 0, float velocityShift = 0) {
     const auto folder = std::filesystem::path(TRACE_TEST_OUTPUT);
     std::filesystem::create_directories(folder);
     auto path = (folder / name).string();
@@ -225,33 +225,38 @@ std::string writeOutput(const std::string& name, int units = 3, bool invalidTime
     int outputPosition = int(file.tellp());
     const double times[] = {1. / 24, 2. / 24, 4. / 24};
     const float flows[] = {-2, 2, 6}, volumes[] = {10, 20, 40};
-    for (int i = 0; i < count; ++i) {
-        date(45000 + (invalidTime ? times[0] : times[i]));
+    for (int i = 0; i < count + tail; ++i) {
+        // A still tail holds the last volume with no flow and no speed, 12 h a period.
+        const bool still = i >= count;
+        const float q = still ? 0.f : flows[i], volume = volumes[still ? count - 1 : i];
+        date(45000 + (invalidTime ? times[0]
+                      : still     ? times[count - 1] + (i - count + 1) * .5
+                                  : times[i]));
         if (subcatchments)
             for (int k = 0; k < 8 + extra; ++k)
                 real(99);
         for (int node = 0; node < 2; ++node) {
             real(0);
             real(0);
-            real(node ? volumes[i] : 0);
-            real(node ? flows[i] : 0);
-            real(std::abs(flows[i]));
+            real(node ? volume : 0);
+            real(node ? q : 0);
+            real(std::abs(q));
             if (!missingOverflow)
                 real(0);
             for (int k = 0; k < extra; ++k)
                 real(std::numeric_limits<float>::quiet_NaN());
         }
         if (!noLinks) {
-            real(flows[i]);
+            real(q);
             real(0);
-            real(flows[i]);
-            real(volumes[i]);
+            real(still ? 0.f : q + velocityShift);
+            real(volume);
             real(0);
             for (int k = 0; k < extra; ++k)
                 real(std::numeric_limits<float>::quiet_NaN());
         }
     }
-    for (auto n : {idPosition, inputPosition, outputPosition, count, 0, 516114522})
+    for (auto n : {idPosition, inputPosition, outputPosition, count + tail, 0, 516114522})
         integer(n);
     return path;
 }
@@ -309,11 +314,12 @@ TEST(FlowTraceReports, UnequalIntervalsCrossingsUnitsAndCache) {
     EXPECT_EQ(0, info.cache_loaded);
     EXPECT_NEAR(8. / 3, f.la[0].net_flow_m3s, 1e-8);
     EXPECT_NEAR(3, f.la[0].absolute_flow_m3s, 1e-8);
-    EXPECT_NEAR(3, f.la[0].absolute_velocity_mps, 1e-8);
+    // Flow-weighted: integral |q||v| dt / integral |q| dt = 129600 / 32400 (v = q here).
+    EXPECT_NEAR(4, f.la[0].absolute_velocity_mps, 1e-8);
     EXPECT_NEAR(30600, f.la[0].forward_volume_m3, 1e-4);
     EXPECT_NEAR(1800, f.la[0].reverse_volume_m3, 1e-4);
     EXPECT_NEAR(25, f.na[0].volume_m3, 1e-6);
-    EXPECT_NEAR(10, f.la[0].travel_s, 1e-7);
+    EXPECT_NEAR(7.5, f.la[0].travel_s, 1e-7);
     ASSERT_EQ(0, swmm_trace_prepare(f.h, path.c_str(), cache.c_str(), "fixture-digest-v1", nullptr,
                                     nullptr));
     swmm_trace_get_info(f.h, &info);
@@ -328,13 +334,62 @@ TEST(FlowTraceReports, UnequalIntervalsCrossingsUnitsAndCache) {
     swmm_trace_get_info(changed.h, &info);
     EXPECT_EQ(0, info.cache_loaded);
     swmm_trace_get_averages(changed.h, changed.na.data(), 2, changed.la.data(), 1);
-    EXPECT_NEAR(20, changed.la[0].travel_s, 1e-6);
+    EXPECT_NEAR(15, changed.la[0].travel_s, 1e-6);
     const auto us = writeOutput("us-units.out", 0);
     ASSERT_EQ(0, swmm_trace_prepare(f.h, us.c_str(), nullptr, nullptr, nullptr, nullptr));
     swmm_trace_get_averages(f.h, f.na.data(), 2, f.la.data(), 1);
     EXPECT_NEAR(3 * .028316846592, f.la[0].absolute_flow_m3s, 1e-9);
-    EXPECT_NEAR(3 * .3048, f.la[0].absolute_velocity_mps, 1e-8);
+    EXPECT_NEAR(4 * .3048, f.la[0].absolute_velocity_mps, 1e-8);
     EXPECT_NEAR(25 * .028316846592, f.na[0].volume_m3, 1e-8);
+}
+// Reported 2026-12-12: the travel time grew with the length of the run. The link speed was a
+// time mean, so still periods after the event divided it down; weighted by flow it is the speed
+// of the water that passes, whatever the run's length. Flow shares never had the problem. Both
+// runs end with the recession to the first zero report; the second then stays still 36 h more.
+TEST(FlowTraceReports, TravelTimeDoesNotGrowWithAStillTail) {
+    const auto event = writeOutput("event-then-still.out", 3, false, 3, 0, false, false, 1);
+    const auto tailed = writeOutput("event-then-still-longer.out", 3, false, 3, 0, false, false, 4);
+    Fixture a({{"S", 0, 0}, {"O", 1, 0}}, {{"SO", 0, 1, 0, 30}});
+    Fixture b({{"S", 0, 0}, {"O", 1, 0}}, {{"SO", 0, 1, 0, 30}});
+    ASSERT_EQ(0, swmm_trace_prepare(a.h, event.c_str(), nullptr, nullptr, nullptr, nullptr))
+        << swmm_trace_error(a.h);
+    ASSERT_EQ(0, swmm_trace_prepare(b.h, tailed.c_str(), nullptr, nullptr, nullptr, nullptr))
+        << swmm_trace_error(b.h);
+    SWMM_TraceInfo ia{}, ib{};
+    swmm_trace_get_info(a.h, &ia);
+    swmm_trace_get_info(b.h, &ib);
+    EXPECT_NEAR(10800 + 43200, ia.duration_s, 1e-4);
+    EXPECT_NEAR(10800 + 4 * 43200, ib.duration_s, 1e-4); // 3.4 times as long
+    EXPECT_EQ(3, ib.algorithm_version);
+    ASSERT_EQ(0, swmm_trace_get_averages(a.h, a.na.data(), 2, a.la.data(), 1));
+    ASSERT_EQ(0, swmm_trace_get_averages(b.h, b.na.data(), 2, b.la.data(), 1));
+    // integral |q||v| dt / integral |q| dt = (129600 + 518400) / (32400 + 129600), v = q here;
+    // the old time mean gave 162000 / 54000 = 3 and 162000 / 183600 = 0.88 m/s.
+    EXPECT_NEAR(4, a.la[0].absolute_velocity_mps, 1e-9);
+    EXPECT_NEAR(a.la[0].absolute_velocity_mps, b.la[0].absolute_velocity_mps, 1e-9);
+    EXPECT_NEAR(7.5, a.la[0].travel_s, 1e-7);
+    EXPECT_NEAR(a.la[0].travel_s, b.la[0].travel_s, 1e-7);
+    // What the Travel Time analysis shows: the time to the outfall and the share reaching it.
+    for (Fixture* f : {&a, &b})
+        ASSERT_EQ(0, swmm_trace_estimate(f->h, SWMM_TRACE_DOWNSTREAM, 0, f->nv.data(), 2,
+                                         f->lv.data(), 1, &f->summary, nullptr, nullptr))
+            << swmm_trace_error(f->h);
+    EXPECT_NEAR(7.5, a.nv[1].time_s, 1e-7);
+    EXPECT_NEAR(a.nv[1].time_s, b.nv[1].time_s, 1e-7);
+    EXPECT_NEAR(a.lv[0].ratio, b.lv[0].ratio, 1e-12);
+}
+// Flow and speed that change sign at different times: |q||v| has a kink at each crossing, so
+// the integral is split there. q = -2, 2, 6 and v = -3, 1, 5 at 1, 2 and 4 h: the first hour's
+// integral is 3600 * (7/6 + 1/24 + 5/24) = 5100 (crossings at 0.5 and 0.75 of it), the next two
+// hours' 7200 * 40/3 = 96000, over integral |q| dt = 32400. Unsplit Simpson gives 4800, not 5100.
+TEST(FlowTraceReports, FlowWeightedSpeedSplitsWhereFlowAndVelocityChangeSign) {
+    const auto path = writeOutput("speed-crossings.out", 3, false, 3, 0, false, false, 0, -1);
+    Fixture f({{"S", 0, 0}, {"O", 1, 0}}, {{"SO", 0, 1, 0, 30}});
+    ASSERT_EQ(0, swmm_trace_prepare(f.h, path.c_str(), nullptr, nullptr, nullptr, nullptr))
+        << swmm_trace_error(f.h);
+    ASSERT_EQ(0, swmm_trace_get_averages(f.h, f.na.data(), 2, f.la.data(), 1));
+    EXPECT_NEAR(101100. / 32400, f.la[0].absolute_velocity_mps, 1e-9);
+    EXPECT_NEAR(30 * 32400. / 101100, f.la[0].travel_s, 1e-8);
 }
 TEST(FlowTraceReports, LiveOutputScansThePeriodsWrittenSoFar) {
     // Same data as unequal.out, but without the 24-byte footer the engine writes at

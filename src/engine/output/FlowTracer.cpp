@@ -41,6 +41,34 @@ double positiveIntegral(double a, double b, double dt) {
     const double p = std::max(a, b);
     return 0.5 * dt * p * p / std::abs(b - a);
 }
+/** @brief Integrate |q(t)| |v(t)| for two linearly varying signed signals.
+ * @param q0 Finite first signal at interval start (for example m3/s).
+ * @param q1 Finite first signal at interval end in the same unit.
+ * @param v0 Finite second signal at interval start (for example m/s).
+ * @param v1 Finite second signal at interval end in the same unit.
+ * @param dt Positive interval seconds; not validated here.
+ * @return Integral in q units times v units times seconds. Split at the sign crossings of q
+ * and v, the product is one quadratic per piece, which Simpson's rule integrates exactly. */
+double absoluteProductIntegral(double q0, double q1, double v0, double v1, double dt) {
+    double cuts[4] = {0, 0, 0, 0};
+    int n = 1;
+    const auto cross = [&](double a, double b) {
+        if ((a < 0 && b > 0) || (a > 0 && b < 0))
+            cuts[n++] = a / (a - b);
+    };
+    cross(q0, q1);
+    cross(v0, v1);
+    cuts[n++] = 1;
+    std::sort(cuts, cuts + n);
+    const auto f = [&](double s) {
+        return std::abs(q0 + (q1 - q0) * s) * std::abs(v0 + (v1 - v0) * s);
+    };
+    double sum = 0;
+    for (int i = 0; i + 1 < n; ++i)
+        sum += (cuts[i + 1] - cuts[i]) *
+               (f(cuts[i]) + 4 * f(0.5 * (cuts[i] + cuts[i + 1])) + f(cuts[i + 1])) / 6;
+    return sum * dt;
+}
 /** @brief Invoke an optional progress callback and interpret nonzero as cancellation.
  * @param cb Optional synchronous callback, which must not throw/reenter tracer state.
  * @param u Borrowed opaque context forwarded unchanged.
@@ -279,7 +307,7 @@ struct Graph {
 
 std::string FlowTracer::cacheKey(const char* digest) const {
     std::ostringstream s;
-    s << "trace:2:2:" << (digest ? digest : "") << std::hexfloat << ':' << options.flow_epsilon_m3s
+    s << "trace:2:3:" << (digest ? digest : "") << std::hexfloat << ':' << options.flow_epsilon_m3s
       << ':' << options.velocity_epsilon_mps << ':' << options.reversal_dominance;
     for (const auto& n : nodes)
         s << '|' << n.id.size() << ':' << n.id << ':' << n.type << ':' << n.flags;
@@ -410,7 +438,7 @@ int FlowTracer::prepare(const char* path, const char* cache, const char* digest,
         lm.push_back(p->second);
     }
     info = {2,
-            2,
+            3,
             int(nodes.size()),
             int(links.size()),
             reader.period_count(),
@@ -500,8 +528,10 @@ int FlowTracer::prepare(const char* path, const char* cache, const char* digest,
                 a.reverse_volume_m3 += neg;
                 a.net_flow_m3s += (x + y) * dt * 0.5;
                 a.absolute_flow_m3s += pos + neg;
-                a.absolute_velocity_mps += positiveIntegral(p.v[j] * fl, cur.v[j] * fl, dt) +
-                                           positiveIntegral(-p.v[j] * fl, -cur.v[j] * fl, dt);
+                // Weighted by flow: a period without flow adds neither speed nor weight, so
+                // the mean does not fall as the run grows longer (the travel time did).
+                a.absolute_velocity_mps +=
+                    absoluteProductIntegral(x, y, p.v[j] * fl, cur.v[j] * fl, dt);
             }
             for (size_t i = 0; i < nodes.size(); ++i) {
                 int j = nm[i];
@@ -530,9 +560,11 @@ int FlowTracer::prepare(const char* path, const char* cache, const char* digest,
     }
     for (size_t i = 0; i < links.size(); ++i) {
         auto& a = la[i];
+        // Flow-weighted mean speed: integral |Q||v| dt / integral |Q| dt, 0 without flow.
+        a.absolute_velocity_mps =
+            a.absolute_flow_m3s > 0 ? a.absolute_velocity_mps / a.absolute_flow_m3s : 0;
         a.net_flow_m3s /= duration;
         a.absolute_flow_m3s /= duration;
-        a.absolute_velocity_mps /= duration;
         a.last_volume_m3 = prev.lv[lm[i]] * fvol;
         if (info.periods == 1)
             a.forward_volume_m3 = a.reverse_volume_m3 = 0;

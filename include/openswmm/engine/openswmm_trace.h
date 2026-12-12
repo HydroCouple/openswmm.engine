@@ -93,6 +93,13 @@ typedef struct SWMM_TraceNodeAverage {
     double first_volume_m3, last_volume_m3;
     int flags;
 } SWMM_TraceNodeAverage;
+/**
+ * @brief Link averages over the scanned reporting periods.
+ *
+ * Flows are time means over the reporting span. absolute_velocity_mps is the flow-weighted mean
+ * speed, integral |Q||v| dt / integral |Q| dt (algorithm version 3), so periods without flow do
+ * not lower it and travel_s, a conduit's length over it, does not grow with the run's length.
+ */
 typedef struct SWMM_TraceLinkAverage {
     double net_flow_m3s, absolute_flow_m3s, absolute_velocity_mps;
     double forward_volume_m3, reverse_volume_m3, travel_s;
@@ -133,8 +140,8 @@ SWMM_ENGINE_API void swmm_trace_default_options(SWMM_TraceOptions* options);
  * @brief Copy model topology and options into an independent offline trace handle.
  *
  * No editable engine is retained. Close every successful handle exactly once. Call
- * prepare/prepare_live/set_averages before estimating; initial info has schema/algorithm version 2
- * and zero periods.
+ * prepare/prepare_live/set_averages before estimating; initial info has schema version 2,
+ * algorithm version 3 and zero periods.
  *
  * @param[in] nodes Non-null array of node_count nodes. IDs must be nonempty and unique within
  *     nodes; node type must be 0..3. IDs and topology are copied.
@@ -243,8 +250,8 @@ SWMM_ENGINE_API int swmm_trace_prepare_live(SWMM_Trace handle, const char* outpu
  *     absolute net flow within tolerance.
  * @param[in] link_count Must equal copied link count exactly.
  * @param[in] info Optional metadata to copy, with finite nonnegative duration_s. Node/link counts
- *     are overwritten from topology and schema/algorithm versions forced to 2; NULL keeps existing
- *     metadata.
+ *     are overwritten from topology, the schema version forced to 2 and the algorithm version to 3;
+ *     NULL keeps existing metadata.
  * @return SWMM_TRACE_OK when derived state is ready, otherwise SWMM_TRACE_INVALID.
  */
 SWMM_ENGINE_API int swmm_trace_set_averages(SWMM_Trace handle, const SWMM_TraceNodeAverage* nodes,
