@@ -19,12 +19,13 @@
  * @brief Piecewise-Chebyshev compression of an exact cross-section boundary.
  *
  * @details Turns the exact arc/line boundary of XSectBoundary.hpp into a small
- *          POD table that evaluates A, W, P and I1 at any depth with no
+ *          table that evaluates A, W, P and I1 at any depth with no
  *          transcendental calls and no geometry traversal. The compression is
  *          done ONCE, at load time (compile()); everything the solver touches
  *          afterwards is the header-inline accessors at the bottom of this
- *          file, which are `OPENSWMM_KERNEL_FN` and read only POD, so the same
- *          bodies compile for the CPU solver and a device backend.
+ *          file, which are `OPENSWMM_KERNEL_FN` and only index the section's
+ *          stores, so their bodies need nothing but those stores' data to run
+ *          on a device backend.
  *
  *          **Why this converges fast.** A(y) is not analytic across the whole
  *          depth range — it kinks at benches and picks up square-root branch
@@ -49,7 +50,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
-#include <type_traits>
+#include <vector>
 
 #include "../core/Constants.hpp"
 #include "XSectBoundary.hpp"
@@ -82,7 +83,8 @@ constexpr int kMaxChebCoeff = 32;
 ///       transects are for. The design sketch's own performance case asks for
 ///       a 64-element boundary to compile, which these constants cannot
 ///       satisfy for a generic polygon; raising kMaxPieces is the lever if
-///       that case matters, at ~1.1 kB per additional piece.
+///       that case matters. It sizes compile()'s working store only: a section
+///       keeps just the pieces it uses.
 constexpr int kMaxPieces = 24;
 
 /// Total Chebyshev coefficients a whole SECTION may pack, across every piece
@@ -98,7 +100,8 @@ constexpr int kMaxPieces = 24;
 ///       2048 carries about 3.2x headroom over that measurement. compile()
 ///       returns error 9 rather than silently truncating a section that
 ///       genuinely needs more — the same "fail loudly" contract kMaxPieces
-///       already has.
+///       already has. Like kMaxPieces it sizes compile()'s working store
+///       only; a section keeps n_coef coefficients.
 constexpr int kMaxPoolCoeff = 2048;
 
 /// Relative tolerance the fit is chopped at — **the accuracy/speed design
@@ -286,9 +289,19 @@ struct ChebSSeg {
 };
 
 /**
- * @brief A whole cross-section, compressed. POD and trivially copyable so it
- *        can be memcpy'd to device memory.
+ * @brief A whole cross-section, compressed: a header of scalars and counts,
+ *        and four stores holding exactly what compile() put in them.
  *
+ * @note **Size.** compile() builds at the capacities kMaxPieces,
+ *       kMaxSSegs, kMaxPieces and kMaxPoolCoeff, then shrinks each store to
+ *       its count. A D=4 circle keeps 5 pieces, 11 segments and 480
+ *       coefficients, about 4.9 kB, beside a header of about 0.2 kB; with the
+ *       capacities inline every section took 21 kB. Dedup (below) keeps the
+ *       total small on a network of a few dozen distinct sections, but where
+ *       every conduit has its own section, the sections are the whole
+ *       compiled-geometry footprint. The type is not trivially copyable.
+ *       Nothing copies a section to a device; a device port would lay the
+ *       four stores out in one buffer by the counts in the header.
  * @note **Size (promptperf.md Phase B).** The pre-Phase-B layout gave every
  *       piece its own seven kMaxChebCoeff(32)-wide arrays regardless of
  *       actual content — about 45 kB per section, 43 kB of it coefficients
@@ -307,7 +320,7 @@ struct ChebSSeg {
  *       result — see PostParseResolver.cpp's POLYGON block). Measured on
  *       Bellinge (953 CIRCULAR conduits, real network): dedup collapses
  *       them to **46 unique compiled sections** — not 953 — so the total
- *       compiled geometry footprint is ~46 x 18.5 kB ≈ 0.85 MB, comfortably
+ *       compiled geometry footprint was ~46 x 18.5 kB ≈ 0.85 MB, comfortably
  *       L2-resident, not the ~18-43 MB an assumed one-section-per-conduit
  *       model would suggest. (Run `[OPTIONS] XSECT_GEOMETRY EXACT` and read
  *       the .rpt's "Compiled Cross-Sections" line for any given network.)
@@ -320,10 +333,8 @@ struct ChebSSeg {
  *       offset/length pairs (ChebPiece::off_a etc.) into ONE shared pool
  *       below, sized from a measured worst case across the shape catalog
  *       (kMaxPoolCoeff's own note) rather than the theoretical maximum every
- *       field of every piece could demand. The type stays POD and trivially
- *       copyable — asserted
- *       below — so the device-mirroring contract is unchanged; only the
- *       layout inside the struct did.
+ *       field of every piece could demand. The pool and the other stores
+ *       have since moved out of the struct (see above).
  *
  *       Four of the seven series hold the fields themselves; the other three
  *       were each added against a measured profile rather than on principle.
@@ -391,18 +402,17 @@ struct ChebSection {
     ///       than re-deriving it, so every caller sees the same value.
     double p_full = 0.0;
 
-    ChebPiece piece[kMaxPieces];
+    std::vector<ChebPiece> piece; ///< n_pieces pieces, in increasing depth
 
-    ChebSSeg sseg[kMaxSSegs]; ///< the compiled inverse of the section factor
-    ChebSSeg ycseg[kMaxPieces]; ///< the compiled inverse of critical flow
+    /// The compiled inverse of the section factor, n_srise + n_sfall segments.
+    std::vector<ChebSSeg> sseg;
+    std::vector<ChebSSeg> ycseg; ///< the compiled inverse of critical flow, n_ycseg segments
 
     /// Shared packed coefficient pool for every piece's c_a/c_w/c_p/c_i1/
-    /// c_da/c_dp/c_u — see ChebPiece::off_a and kMaxPoolCoeff.
-    double coef[kMaxPoolCoeff]{};
+    /// c_da/c_dp/c_u and both inverses' segments, n_coef values — see
+    /// ChebPiece::off_a and kMaxPoolCoeff.
+    std::vector<double> coef;
 };
-
-static_assert(std::is_trivially_copyable_v<ChebSection>,
-              "ChebSection must be trivially copyable to mirror to device memory");
 
 // ===========================================================================
 // §4a — Chebyshev numerical routines (build-time)
@@ -535,7 +545,7 @@ OPENSWMM_KERNEL_FN double mapDsDu(double u, double e_lo, double e_hi) noexcept {
 }
 
 // ===========================================================================
-// Accessors — header-inline, POD-only, device-safe
+// Accessors — header-inline, reading only the section's stores
 // ===========================================================================
 
 /// Evaluate sum c_k T_k(2u-1) for u in [0,1] by the FORWARD T_k recurrence.
@@ -578,7 +588,7 @@ OPENSWMM_KERNEL_FN double chebEval(const double* c, int n, double u) noexcept {
 /// @note Phase B's one new indirection: every accessor below reads a piece's
 ///       series through this instead of a `pc.c_x` array member.
 OPENSWMM_KERNEL_FN const double* chebCoef(const ChebSection& s, int off) noexcept {
-    return &s.coef[off];
+    return s.coef.data() + off;
 }
 
 /// Exact derivative coefficients, d/du on [0,1]. @p dc holds n entries; the

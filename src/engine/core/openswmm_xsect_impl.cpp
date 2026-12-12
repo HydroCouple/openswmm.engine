@@ -695,12 +695,11 @@ SWMM_ENGINE_API int swmm_xsect_validate_boundary(const double* x, const double* 
     int bad = -1, mate = -1;
     int rc = openswmm::xsboundary::fromArcSpec(x, y, bulge, n, elems, &bad, &mate);
     if (rc == 0) {
-        // A ChebSection is 19 kB: heap, not stack.
-        auto cs = std::make_unique<openswmm::chebsec::ChebSection>();
-        rc = openswmm::chebsec::compile(*cs, elems.data(), static_cast<int>(elems.size()),
+        openswmm::chebsec::ChebSection cs;
+        rc = openswmm::chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()),
                                         is_open != 0);
         if (rc == 0 && pieces_used)
-            *pieces_used = cs->n_pieces;
+            *pieces_used = cs.n_pieces;
     }
     if (code)
         *code = rc;
@@ -772,8 +771,8 @@ SWMM_ENGINE_API int swmm_link_create_xsect(SWMM_Engine engine, int link_idx, SWM
 
     // Same lifetime concern for a compiled Chebyshev boundary: buildXSectParams
     // aimed params.cheb into ctx.cheb_sections, which dies with the engine.
-    // ChebSection is POD/trivially copyable (see ChebSection.hpp), so take our
-    // own copy and re-point at it, exactly like the transect table above.
+    // A copy of a ChebSection copies its stores, so take our own copy and
+    // re-point at it, exactly like the transect table above.
     if (h->params.cheb) {
         h->cheb = *h->params.cheb;
         h->params.cheb = &h->cheb;

@@ -36,6 +36,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -1007,35 +1008,23 @@ TEST(ChebSection, EvaluationCostAgainstTableLookupAndTheAnalyticPath_Information
                                           "assuming this is just a slow machine";
 }
 
-TEST(ChebSection, IsTriviallyCopyableAndBounded) {
-    // Test 27. Trivial copyability is the load-bearing claim (device mirroring)
-    // and is unchanged by Phase B (promptperf.md) — packing moved WHERE the
-    // coefficients live, not whether the type stays POD/memcpy-able.
-    //
-    // The size bound itself, though, is the thing Phase B exists to shrink.
-    // The two compiled inverses' segment headers (sseg for the section factor,
-    // ycseg for critical flow) add about 2.3 kB to it.
-    // Pre-Phase-B, every piece reserved seven kMaxChebCoeff(32)-wide arrays
-    // regardless of actual content: ~45 kB per section, of which ~43 kB was
-    // coefficients no real compiled boundary ever needed (typical content is
-    // 1-12 pieces at well under 32 coefficients per field). Built-in shapes
-    // under XSECT_GEOMETRY EXACT each compile their own section — no dedup
-    // by (shape, dimensions) yet (promptperf.md Phase C, unstarted) — so on
-    // a network where one compiled shape dominates (Bellinge, 953 conduits,
-    // ~70% CIRCULAR), that put the compiled geometry data at ~43 MB
-    // (45 kB x 953), several times larger than L3, so every EXACT evaluation
-    // missed cache before doing any arithmetic. Packed, the same count is
-    // ~18 MB (~18.5 kB x 953). Phase B replaces the fixed arrays with
-    // offset/length pairs into one shared pool (kMaxPoolCoeff), sized from a
-    // MEASURED worst case across the shape catalog — see kMaxPoolCoeff's own
-    // note — rather than the arithmetic maximum. Asserting close to the real
-    // measured size, rather than well above it, is deliberate: this is the
-    // regression test that would catch a change silently reintroducing the
-    // old per-piece reservation.
-    static_assert(std::is_trivially_copyable_v<ChebSection>);
-    std::printf("[cheb] sizeof(ChebSection) = %zu bytes (%.1f kB)\n", sizeof(ChebSection),
-                sizeof(ChebSection) / 1024.0);
-    EXPECT_LE(sizeof(ChebSection), 22u * 1024u);
+TEST(ChebSection, HoldsOnlyWhatItCompiled) {
+    // Test 27. A section holds what compile() filled and nothing more. Every section used to carry
+    // compile()'s full capacity: 24 pieces, 49 segment slots and a 2048-coefficient pool, 21 kB,
+    // of which a circle uses about 5. On a network whose conduits are mostly distinct
+    // sections that capacity was the model's whole compiled-geometry footprint. The header stays
+    // small and each store is exactly its count.
+    std::printf("[cheb] sizeof(ChebSection) = %zu bytes\n", sizeof(ChebSection));
+    EXPECT_LE(sizeof(ChebSection), 1024u);
+
+    for (const auto& b : {circleOf(4.0), benchedOf(4.0, 3.0, 0.5)}) {
+        ChebSection cs;
+        ASSERT_EQ(compile(cs, b.data(), static_cast<int>(b.size()), false), 0);
+        EXPECT_EQ(std::size(cs.piece), static_cast<std::size_t>(cs.n_pieces));
+        EXPECT_EQ(std::size(cs.sseg), static_cast<std::size_t>(cs.n_srise + cs.n_sfall));
+        EXPECT_EQ(std::size(cs.ycseg), static_cast<std::size_t>(cs.n_ycseg));
+        EXPECT_EQ(std::size(cs.coef), static_cast<std::size_t>(cs.n_coef));
+    }
 }
 
 // ===========================================================================

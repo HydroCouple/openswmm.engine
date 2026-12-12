@@ -409,7 +409,7 @@ target_compile_definitions(test_engine_polygon_open_channel PRIVATE
     OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
 
 # Repeated run-time section changes reuse their slot in ctx.cheb_sections instead of
-# appending a 19 kB section per call: an unshared section is overwritten in place
+# appending a section per call: an unshared section is overwritten in place
 # before the run, a change during an FV run takes a free slot and releases the old
 # one after the reconciliation, and leaving POLYGON frees the slot. Writes under
 # tests/output/polygon_section_growth.

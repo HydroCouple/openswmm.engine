@@ -1031,6 +1031,12 @@ void fitCriticalDepthInverse(ChebSection& out, const BElem* elems, int n) {
 
 int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
     out = ChebSection{};
+    // Built at full capacity, every slot zero as in the fixed arrays these
+    // stores replaced; shrunk to the counts at the end.
+    out.piece.resize(kMaxPieces);
+    out.sseg.resize(kMaxSSegs);
+    out.ycseg.resize(kMaxPieces);
+    out.coef.resize(kMaxPoolCoeff);
     if (n < 1)
         return 1;
 
@@ -1362,6 +1368,13 @@ int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
     // Last: they read the finished pieces, a_full, s_full and s_max.
     fitSectionFactorInverse(out, elems, n);
     fitCriticalDepthInverse(out, elems, n);
+
+    // Keep only what the counts reach; a copy, so each holds exactly its count.
+    out.piece = std::vector<ChebPiece>(out.piece.begin(), out.piece.begin() + out.n_pieces);
+    out.sseg =
+        std::vector<ChebSSeg>(out.sseg.begin(), out.sseg.begin() + (out.n_srise + out.n_sfall));
+    out.ycseg = std::vector<ChebSSeg>(out.ycseg.begin(), out.ycseg.begin() + out.n_ycseg);
+    out.coef = std::vector<double>(out.coef.begin(), out.coef.begin() + out.n_coef);
     return 0;
 }
 

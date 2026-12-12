@@ -3,7 +3,7 @@
  * @brief Repeated run-time section changes reuse their slot instead of growing the pool.
  *
  * Every call to swmm_link_set_section_boundary (and every POLYGON assignment through
- * swmm_link_set_xsect on an opened model) compiles a 19 kB ChebSection. A sediment-tracking client
+ * swmm_link_set_xsect on an opened model) compiles a ChebSection. A sediment-tracking client
  * calls it thousands of times on the same link, so a call must overwrite the link's own section
  * when no other link shares it, append only when it is shared, and take an orphaned slot back
  * before growing the pool. Writes its decks under tests/output/polygon_section_growth.

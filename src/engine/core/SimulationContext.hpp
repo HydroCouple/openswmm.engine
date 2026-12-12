@@ -853,9 +853,8 @@ struct SimulationContext {
      *          it, and a vector's reallocation-on-growth would dangle them —
      *          mirroring the same stability concern already documented for
      *          @ref transect_tables in XSectBatch.cpp. A deque never
-     *          invalidates existing elements on push_back, and ChebSection is
-     *          large enough (~18.5 kB packed, promptperf.md Phase B) that
-     *          deque's per-chunk overhead is negligible.
+     *          invalidates existing elements on push_back, and its per-chunk
+     *          overhead is negligible beside the sections' own stores.
      */
     std::deque<chebsec::ChebSection> cheb_sections;
 
