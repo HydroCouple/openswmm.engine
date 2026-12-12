@@ -72,7 +72,7 @@ Handle checked_group(hid_t parent, const std::string& name) {
 // ---------------------------------------------------------------------------
 /**
  * @brief Encode a model enum as an authored-format keyword.
- * @param[in] s LinkData cross-section ordinal; valid stored range is 0..25.
+ * @param[in] s LinkData cross-section ordinal; valid stored range is 0..XsectShape::POLYGON.
  * @return Borrowed static legacy shape keyword, or CIRCULAR for an unknown ordinal.
  */
 const char* shape_keyword(int s) {
@@ -82,8 +82,12 @@ const char* shape_keyword(int s) {
         "HORSESHOE",    "GOTHIC",          "CATENARY",    "SEMIELLIPTICAL",  "BASKETHANDLE",
         "SEMICIRCULAR", "RECT_TRIANGULAR", "RECT_ROUND",  "HORIZ_ELLIPSE",   "VERT_ELLIPSE",
         "ARCH",         "IRREGULAR",       "CUSTOM",      "FORCE_MAIN",      "STREET",
-        "DUMMY"};
-    return (s >= 0 && s <= 25) ? n[s] : "CIRCULAR";
+        "DUMMY",        "POLYGON"};
+    constexpr int kLast = static_cast<int>(XsectShape::POLYGON);
+    static_assert(sizeof(n) / sizeof(n[0]) == kLast + 1,
+                  "shape_keyword must name every XsectShape; a new shape would otherwise save as "
+                  "CIRCULAR");
+    return (s >= 0 && s <= kLast) ? n[s] : "CIRCULAR";
 }
 
 /// Curve type as the legacy [CURVES] keyword. Same reasoning as the shape
@@ -117,6 +121,8 @@ const char* curve_type_keyword(TableType t) {
         return "PUMP4";
     case TableType::CURVE_PUMP5:
         return "PUMP5";
+    case TableType::CURVE_XPOLYGON:
+        return "XPOLYGON";
     default:
         return "STORAGE";
     }
@@ -582,11 +588,12 @@ void write_xsections(hid_t file, const SimulationContext& ctx, const UnitWords& 
         shape.push_back(shape_keyword(static_cast<int>(sh)));
 
         // IRREGULAR names a transect, STREET names a street, CUSTOM names a
-        // shape curve — a NAME, not a dimension. Keeping it in its own column
-        // removes the .inp's overloading of the Geom1/Geom2 slots entirely.
+        // shape curve, POLYGON an XPOLYGON boundary curve — a NAME, not a
+        // dimension. Keeping it in its own column removes the .inp's
+        // overloading of the Geom1/Geom2 slots entirely.
         std::string r;
         if (sh == XsectShape::IRREGULAR || sh == XsectShape::STREET_XSECT ||
-            sh == XsectShape::CUSTOM) {
+            sh == XsectShape::CUSTOM || sh == XsectShape::POLYGON) {
             r = at(ctx.links.pump_curve_name, i);
             if (r.empty()) {
                 const int xc = at(ctx.links.xsect_curve, i);
@@ -901,6 +908,7 @@ void write_tables(hid_t file, const SimulationContext& ctx) {
     std::vector<std::string> tname;
     std::vector<int> toffs{0};
     std::vector<double> tx, ty;
+    std::vector<double> cbulge; // parallel to cx/cy; non-zero only for XPOLYGON arcs
 
     for (int t = 0; t < ctx.n_tables(); ++t) {
         const auto& tb = ctx.tables[t];
@@ -914,6 +922,10 @@ void write_tables(hid_t file, const SimulationContext& ctx) {
             ctype.push_back(curve_type_keyword(tb.type));
         xs.insert(xs.end(), tb.x.begin(), tb.x.end());
         ys.insert(ys.end(), tb.y.begin(), tb.y.end());
+        if (!is_series) {
+            for (std::size_t k = 0; k < tb.x.size(); ++k)
+                cbulge.push_back(k < tb.bulge.size() ? tb.bulge[k] : 0.0);
+        }
         off.push_back(static_cast<int>(xs.size()));
     }
 
@@ -926,6 +938,9 @@ void write_tables(hid_t file, const SimulationContext& ctx) {
                            "CSR row starts into x/y; row i spans [offsets[i], offsets[i+1])");
             checked_column(g.get(), "x", cx, "model", "abscissa values, all curves concatenated");
             checked_column(g.get(), "y", cy, "model", "ordinate values, all curves concatenated");
+            checked_column(g.get(), "bulge", cbulge, "model",
+                           "XPOLYGON arc bulge (tan of a quarter of the arc angle) from each "
+                           "vertex to the next; 0 for a straight segment and for every other type");
         }
     }
     {
