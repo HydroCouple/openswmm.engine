@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -1209,6 +1210,36 @@ TEST(FvNetwork, FedDryJunctionPortsMatchTheFullSweepUnderCompaction) {
         EXPECT_GT(packed.state.cell_a[0], 0.);
         EXPECT_LT(compact.run_stats().active_frac_max, .9);
     }
+}
+
+// A run-time section change between routing steps reads no forcing. The
+// Router's forcing is a local of its step, so once advance() has returned the
+// solver's pointer to it dangles; refreshConduitGeometry rebuilt the active
+// lists, reading the junction's lateral inflow through that pointer, though
+// every advance rebuilds them from its own forcing. Here the forcing points at
+// unmapped memory while the section changes, as a dead one may: a read faults.
+TEST(FvNetwork, SectionChangeBetweenStepsReadsNoForcing) {
+    auto ch = makeNodedChannel(rectOpen(1., 10.), 256, 1., [](double) { return 0.; }, 0.);
+    ch.state.cell_a[128] = .1;
+    FvOptions options = defaultOptions();
+    options.compaction = true;
+    ExplicitFvSolver s;
+    s.initialize(ch.mesh, ch.state, options);
+    double lateral[2] = {1., 0.};
+    FvStepForcing forcing;
+    forcing.node_lateral = lateral;
+    forcing.n_nodes = 2;
+    ASSERT_EQ(s.advance(0., 2., forcing), 2.);
+
+    forcing.node_lateral = reinterpret_cast<const double*>(std::uintptr_t{8});
+    FvGeometry wider{};
+    buildGeometry(rectOpen(1.5, 10.), true, 100., wider);
+    wider.barrels = 1;
+    s.refreshConduitGeometry(0, wider, 2., GeomChangePolicy::CONSERVE_VOLUME);
+
+    forcing.node_lateral = lateral;
+    ASSERT_EQ(s.advance(2., 4., forcing), 4.);
+    EXPECT_GT(ch.state.cell_a[0], 0.);
 }
 
 // Isolate the two-stage support requirement without any storage or source.

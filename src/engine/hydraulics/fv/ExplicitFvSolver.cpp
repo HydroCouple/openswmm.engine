@@ -952,9 +952,10 @@ double ExplicitFvSolver::refreshConduitGeometry(int conduit, const FvGeometry& g
     // free surfaces (refreshDepths), the node surface areas the coupling reads,
     // the LTS tiering, and the active lists. reinitialize() is exactly this
     // set, and routing it through one place keeps the two entry points from
-    // drifting apart.
+    // drifting apart. The lists it invalidates are rebuilt by the next advance
+    // from that step's forcing, as every advance does; between steps there is
+    // no forcing to rebuild them from (the Router's is a local of its step).
     reinitialize(0.0);
-    rebuildActiveLists();
     return displaced;
 }
 
