@@ -280,9 +280,18 @@ bool pieceIsMonotone(const RawPiece& pc) {
 ///            (A is perfectly analytic in y, which is why Phase 3 tags it so),
 ///            dy/du is bounded away from zero, and A vanishes like u^2.
 ///            Order 2.
+///          * a horizontal tangency where the rest of the section keeps the
+///            width open: a filleted corner beside a flat floor or roof, a
+///            sagging roof's low point, a raised floor's crest. The map still
+///            puts y - y_lo ~ u^2, but W stays near its nonzero end value, so
+///            dA/du ~ u and A vanishes like u^2. Order 2, not 3: a cube-root
+///            map leaves u ~ t^(3/2), which no short series resolves.
 ///
 ///          Everywhere else W is bounded away from zero and so is dA/du.
 ///          Order 1, identity map, no transcendental at all.
+///
+///          In short: one order from the 1.5 map, one more where the width
+///          closes, plus one.
 ///
 /// @note The second case is why this cannot simply read exp_lo/exp_hi. The
 ///       forward exponent tag answers "is A analytic in y", and a pointed
@@ -294,18 +303,14 @@ bool pieceIsMonotone(const RawPiece& pc) {
 ///       nonzero at an end reads as order 2; the fit then either resolves
 ///       anyway or fails to, and failing to is safe — see fitPieceInverse.
 int inverseRootOrder(const RawPiece& pc, bool at_hi) {
-    const double e = at_hi ? pc.exp_hi : pc.exp_lo;
-    if (e > kExpSplit)
-        return 3;
-
     double w_ref = 0.0;
     for (int i = 0; i < pc.n_w; ++i)
         w_ref = std::max(w_ref, std::fabs(pc.c_w[i]));
-    if (!(w_ref > 0.0))
-        return 2;
-
-    const double w_end = chebEval(pc.c_w, pc.n_w, at_hi ? 1.0 : 0.0);
-    return (w_end > 1.0e-6 * w_ref) ? 1 : 2;
+    const bool width_closes =
+        !(w_ref > 0.0) || !(chebEval(pc.c_w, pc.n_w, at_hi ? 1.0 : 0.0) > 1.0e-6 * w_ref);
+    const int k = width_closes ? 2 : 1;
+    const double e = at_hi ? pc.exp_hi : pc.exp_lo;
+    return (e > kExpSplit) ? k + 1 : k;
 }
 
 /// Solve A(u) = a for u on one piece. Compile-time only — the runtime path is
@@ -373,6 +378,19 @@ constexpr int kInvFitDeg = 24;
 constexpr int kInvFitDegRoot = 12;
 constexpr double kInvRootTol = 1.0e-7;
 
+/// A root-mapped inverse is kept only if, at kInvRootChecks + 1 evenly spaced
+/// areas, the depth it returns carries the area asked for to kInvRootGuard
+/// times kFitTol of the piece's area scale: the quantity routing conserves, and
+/// the one that stays well conditioned where the width closes (there a small
+/// area error is a large depth error for ANY inverse, Newton's included).
+/// Measured: the circle's crown piece misses by 66 kFitTol (its u by 8.6e-4,
+/// where the area barely moves with depth) and its invert by 22, at any
+/// diameter; on random arc sections and box families 606 of 630 root-mapped
+/// fits stay within 100 and the other 24 miss by 100 to over 1,000 and solve by
+/// Newton instead.
+constexpr double kInvRootGuard = 100.0;
+constexpr int kInvRootChecks = 64;
+
 /// Fit u(t) for one piece, where t is A normalized and rooted at whichever end
 /// carries the branch point. Leaves n_u = 0 if that cannot be done, which makes
 /// chebYofA fall back to its Newton solve for this piece — slow but correct, so
@@ -424,6 +442,22 @@ void fitPieceInverse(RawPiece& pc) {
         sample(kInvFitDegRoot, su);
         chebFitSamples(su, kInvFitDegRoot, c);
         const int m = chebChop(c, kInvFitDegRoot, kInvRootTol);
+        // The chop above cannot say whether the root map suited this piece:
+        // its tolerance sits at the floor the samples support, so a fit that
+        // never converged keeps all its terms just as a good one does. Measure
+        // it instead, and leave n_u = 0 for the Newton solve if it misses.
+        double scale = 1.0;
+        for (int i = 0; i < pc.n_a; ++i)
+            scale = std::max(scale, std::fabs(pc.c_a[i]));
+        for (int j = 0; j <= kInvRootChecks; ++j) {
+            const double t = static_cast<double>(j) / static_cast<double>(kInvRootChecks);
+            const double sa =
+                pc.inv_at_hi ? (1.0 - ipow123(1.0 - t, pc.inv_k)) : ipow123(t, pc.inv_k);
+            const double a = pc.a_lo + sa * da;
+            const double miss = chebEval(pc.c_a, pc.n_a, chebEval(c, m, t)) - a;
+            if (!(std::fabs(miss) <= kInvRootGuard * kFitTol * scale))
+                return;
+        }
         for (int i = 0; i < kMaxChebCoeff; ++i) {
             pc.c_u[i] = (i < kInvFitDegRoot) ? c[i] : 0.0;
         }

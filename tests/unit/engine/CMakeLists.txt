@@ -444,6 +444,10 @@ add_gtest_unit(test_engine_exact_geometry_run test_exact_geometry_run.cpp)
 target_compile_definitions(test_engine_exact_geometry_run PRIVATE
     OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
 
+# The compiled inverse y(A) where an arc is tangent to the horizontal beside an open width
+# (rounded corners, a raised floor, a sagging roof) returns the depth that carries A.
+add_gtest_unit(test_engine_cheb_inverse_root_order test_cheb_inverse_root_order.cpp)
+
 # XSECT_GEOMETRY through the generic options key API (round trip, refusal
 # after open). Writes its one-conduit model under tests/output/options_api.
 add_gtest_unit(test_engine_xsect_geometry_option test_xsect_geometry_option.cpp)
