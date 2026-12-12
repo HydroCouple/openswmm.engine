@@ -542,16 +542,21 @@ constexpr double kSInvGuard = 1.0e-9;
 /// Steps of the scans that find the peak of S and check monotonicity.
 constexpr int kSScan = 128;
 
-/// S on one piece, fitted from kSFwdDeg exact samples. The invert piece holds
-/// g = (S / ref)^(1/q) instead: there S ~ u^q is not analytic in u, g is.
+/// A forward quantity on one piece (S, or critical flow), fitted over
+/// [u0, u1] of the piece's u from kSFwdDeg exact samples. The invert piece
+/// holds g = (S / ref)^(1/q) instead: there S ~ u^q is not analytic in u, g is.
 struct SFwd {
     bool power = false;
     double q = 1.0;
     double ref = 1.0;
+    double u0 = 0.0, u1 = 1.0;
     double c[kSFwdDeg]{};
     double dc[kSFwdDeg]{};
     int n = 0;
 };
+
+/// The exact boundary's value of a forward quantity at u on a piece.
+using ExactFwd = double (*)(const ChebPiece&, const BElem*, int, double);
 
 double exactSofU(const ChebPiece& pc, const BElem* elems, int n, double u) {
     const double y = pc.y_lo + mapSofU(u, pc.exp_lo, pc.exp_hi) / pc.inv_span;
@@ -562,12 +567,24 @@ double exactSofU(const ChebPiece& pc, const BElem* elems, int n, double u) {
     return e.area * cr * cr;
 }
 
-void fitSFwd(SFwd& f, const ChebPiece& pc, const BElem* elems, int n, double q, bool power) {
+/// Critical flow A sqrt(gA/W), the arithmetic getYcrit's probe uses.
+double exactQcOfU(const ChebPiece& pc, const BElem* elems, int n, double u) {
+    const double y = pc.y_lo + mapSofU(u, pc.exp_lo, pc.exp_hi) / pc.inv_span;
+    const ExactProps e = xsboundary::evalExact(elems, n, y);
+    if (!(e.area > 0.0) || !(e.width > 0.0))
+        return 0.0;
+    return e.area * std::sqrt(constants::GRAVITY * e.area / e.width);
+}
+
+void fitSFwd(SFwd& f, const ChebPiece& pc, const BElem* elems, int n, double q, bool power,
+             ExactFwd exact, double u0, double u1) {
     f.power = power;
     f.q = q;
+    f.u0 = u0;
+    f.u1 = u1;
     double v[kSFwdDeg];
     for (int j = 0; j < kSFwdDeg; ++j)
-        v[j] = exactSofU(pc, elems, n, chebNode(kSFwdDeg, j));
+        v[j] = exact(pc, elems, n, u0 + (u1 - u0) * chebNode(kSFwdDeg, j));
     if (power) {
         f.ref = 0.0;
         for (int j = 0; j < kSFwdDeg; ++j)
@@ -583,8 +600,9 @@ void fitSFwd(SFwd& f, const ChebPiece& pc, const BElem* elems, int n, double q, 
 /// The fitted S at u, or with @p g_space on the invert piece the fitted g,
 /// and the u-derivative of whichever it returns.
 void sFwdEval(const SFwd& f, bool g_space, double u, double* v, double* dv) {
-    const double g = chebEval(f.c, f.n, u);
-    const double dg = (f.n > 1) ? chebEval(f.dc, f.n - 1, u) : 0.0;
+    const double tau = (u - f.u0) / (f.u1 - f.u0);
+    const double g = chebEval(f.c, f.n, tau);
+    const double dg = (f.n > 1) ? chebEval(f.dc, f.n - 1, tau) / (f.u1 - f.u0) : 0.0;
     if (!f.power || g_space) {
         *v = g;
         *dv = dg;
@@ -664,23 +682,34 @@ void setSegMap(SSegBuild& g, int map, double s_peak, double inv_q) {
     g.inv_df = (df != 0.0 && std::isfinite(1.0 / df)) ? 1.0 / df : 0.0;
 }
 
+/// What a segment's guard reads and how close it must come.
+struct SGuard {
+    ExactFwd exact;  ///< the exact forward quantity at each guard point
+    double tol_mono; ///< a step against the branch beyond this disqualifies it
+    bool by_depth;   ///< compare depths at the returned u instead of areas
+    double tol;      ///< largest difference the kept truncation may leave
+};
+
 /// Fits u(t) on one segment, leaving n = 0 when no truncation meets the guard.
-/// Returns false when the exact S at the guard points is not monotone along
-/// the segment, which disqualifies the whole branch.
+/// Returns false when the exact quantity at the guard points is not monotone
+/// along the segment, which disqualifies the whole branch.
 bool fitSSeg(SSegBuild& g, const ChebSection& out, const SFwd& f, const BElem* elems, int n,
-             double s_peak, double inv_q) {
+             double s_peak, double inv_q, const SGuard& guard) {
     g.n = 0;
     const ChebPiece& pc = out.piece[g.piece];
     const double* ca = chebCoef(out, pc.off_a);
-    const double tol_s = 1.0e-12 * out.s_max;
+    const auto measure = [&](double u) {
+        return guard.by_depth ? chebYofU(pc, u) : chebEval(ca, pc.n_a, u);
+    };
     const bool rising = g.s1 >= g.s0;
 
     double gs[kSGuardPts], ga[kSGuardPts];
     for (int j = 0; j < kSGuardPts; ++j) {
         const double u = g.u0 + (g.u1 - g.u0) * (j + 0.5) / kSGuardPts;
-        gs[j] = exactSofU(pc, elems, n, u);
-        ga[j] = chebEval(ca, pc.n_a, u);
-        if (j > 0 && (rising ? gs[j] < gs[j - 1] - tol_s : gs[j] > gs[j - 1] + tol_s))
+        gs[j] = guard.exact(pc, elems, n, u);
+        ga[j] = measure(u);
+        if (j > 0 &&
+            (rising ? gs[j] < gs[j - 1] - guard.tol_mono : gs[j] > gs[j - 1] + guard.tol_mono))
             return false;
     }
     if (g.inv_df == 0.0)
@@ -714,7 +743,7 @@ bool fitSSeg(SSegBuild& g, const ChebSection& out, const SFwd& f, const BElem* e
             double t = (sMapF(g.map, gs[j], s_peak, inv_q) - g.f0) * g.inv_df;
             t = std::clamp(t, 0.0, 1.0);
             const double u = std::clamp(chebEval(c, m, t), g.u0, g.u1);
-            ok = std::fabs(chebEval(ca, pc.n_a, u) - ga[j]) <= kSInvGuard * out.a_full;
+            ok = std::fabs(measure(u) - ga[j]) <= guard.tol;
         }
         if (ok) {
             for (int i = 0; i < kSInvDeg; ++i)
@@ -726,10 +755,11 @@ bool fitSSeg(SSegBuild& g, const ChebSection& out, const SFwd& f, const BElem* e
     return true;
 }
 
-/// Order q of S's zero at the invert, S ~ u^q, from the invert piece's depth
-/// map (y ~ u^e) and the shape of the bottom: flat, W(0) > 0, gives
-/// S ~ y^(5/3); round, a tagged end, S ~ y^(13/6); a vertex S ~ y^(8/3).
-double invertOrder(const ChebSection& out) {
+/// Order q of a quantity's zero at the invert, ~ u^q, from the invert piece's
+/// depth map (y ~ u^e) and the shape of the bottom: ~ y^flat where W(0) > 0,
+/// y^round at a round bottom (a tagged end), y^vertex at a vertex. S takes
+/// 5/3, 13/6 and 8/3; critical flow 3/2, 2 and 5/2.
+double invertOrder(const ChebSection& out, double flat, double round, double vertex) {
     const ChebPiece& pc = out.piece[0];
     const bool tagged = pc.exp_lo > kExpSplit;
     const double* cw = chebCoef(out, pc.off_w);
@@ -737,7 +767,7 @@ double invertOrder(const ChebSection& out) {
     for (int i = 0; i < pc.n_w; ++i)
         wref = std::max(wref, std::fabs(cw[i]));
     const double w0 = chebEval(cw, pc.n_w, 0.0);
-    const double qy = (w0 > 1.0e-6 * wref) ? 5.0 / 3.0 : tagged ? 13.0 / 6.0 : 8.0 / 3.0;
+    const double qy = (w0 > 1.0e-6 * wref) ? flat : tagged ? round : vertex;
     return qy * (tagged ? 2.0 : 1.0);
 }
 
@@ -750,13 +780,15 @@ void fitSectionFactorInverse(ChebSection& out, const BElem* elems, int n) {
     if (out.n_pieces <= 0 || !(out.a_full > 0.0) || !(out.s_max > 0.0))
         return;
     const int np = out.n_pieces;
-    const double q = invertOrder(out);
+    const double q = invertOrder(out, 5.0 / 3.0, 13.0 / 6.0, 8.0 / 3.0);
     const double inv_q = 1.0 / q;
     out.s_inv_q = inv_q;
+    const SGuard guard{exactSofU, 1.0e-12 * out.s_max, false, kSInvGuard * out.a_full};
 
     std::vector<SFwd> fwd(static_cast<std::size_t>(np));
     for (int k = 0; k < np; ++k)
-        fitSFwd(fwd[static_cast<std::size_t>(k)], out.piece[k], elems, n, q, k == 0);
+        fitSFwd(fwd[static_cast<std::size_t>(k)], out.piece[k], elems, n, q, k == 0, exactSofU, 0.0,
+                1.0);
     const auto S = [&](int k, double u) { return sFwdS(fwd[static_cast<std::size_t>(k)], u); };
 
     // A closed section whose S peaks before full: find the peak on the fit.
@@ -843,11 +875,11 @@ void fitSectionFactorInverse(ChebSection& out, const BElem* elems, int n) {
         if (!rise_ok)
             break;
         const SFwd& f = fwd[static_cast<std::size_t>(g.piece)];
-        rise_ok = fitSSeg(g, out, f, elems, n, s_peak, inv_q);
+        rise_ok = fitSSeg(g, out, f, elems, n, s_peak, inv_q, guard);
         // A rising segment close to a smooth peak meets the same branch point.
         if (rise_ok && g.n == 0 && g.map == kSMapLinear && smooth_peak) {
             setSegMap(g, kSMapPeak, s_peak, inv_q);
-            (void)fitSSeg(g, out, f, elems, n, s_peak, inv_q);
+            (void)fitSSeg(g, out, f, elems, n, s_peak, inv_q, guard);
             if (g.n == 0)
                 setSegMap(g, kSMapLinear, s_peak, inv_q);
         }
@@ -855,7 +887,8 @@ void fitSectionFactorInverse(ChebSection& out, const BElem* elems, int n) {
     for (auto& g : fall) {
         if (!fall_ok)
             break;
-        fall_ok = fitSSeg(g, out, fwd[static_cast<std::size_t>(g.piece)], elems, n, s_peak, inv_q);
+        fall_ok =
+            fitSSeg(g, out, fwd[static_cast<std::size_t>(g.piece)], elems, n, s_peak, inv_q, guard);
     }
 
     // Pack. A segment the pool has no room for keeps n = 0 and its Newton.
@@ -888,6 +921,110 @@ void fitSectionFactorInverse(ChebSection& out, const BElem* elems, int n) {
         pack(fall);
         out.n_sfall = static_cast<std::uint8_t>(fall.size());
     }
+}
+
+// getYcrit answers "at which depth is this flow critical", the root of
+// A sqrt(gA/W) = q, and on a compiled section it enumerated 25 depth steps and
+// polished the bracket with Ridder to kYcritTolCheb (1e-8 of full depth), about
+// 250-350 ns a call. The segments built here answer below kYcTop of full depth
+// with the same machinery as the section factor's: a forward fit of critical
+// flow from the exact boundary, node solves on that fit, a guard on the exact
+// boundary. Critical flow only rises from the invert on a section whose width
+// never jumps outward, so there is one branch and one segment per piece.
+
+/// Top of the critical-depth table, as a fraction of y_full. getYcrit's solve
+/// returns y_full instead of the root above 24/25 of full depth on a closed
+/// crown whose compiled width there is not positive, and above 0.99 in its
+/// Ridder branch; the table stops a step below both, so the solve keeps every
+/// answer up there unchanged and nothing depends on the y_full a caller passes
+/// matching the compiled one.
+constexpr double kYcTop = 0.95;
+/// A segment keeps its fit only if, at every guard point, the depth it returns
+/// for the exact boundary's critical flow there is within this fraction of
+/// y_full of that point's depth. Measured worst over circles, n-gons, a gothic
+/// arch, boxes and open channels: 9.5e-10. A miss leaves the segment to the
+/// solve.
+constexpr double kYcInvGuard = 1.0e-9;
+
+/// Builds out.ycseg from the finished section. Never refuses: critical flow
+/// that is not monotone up to kYcTop, a segment that misses the guard, or a
+/// full coefficient pool each leave the solve in place for what they cover.
+void fitCriticalDepthInverse(ChebSection& out, const BElem* elems, int n) {
+    out.n_ycseg = 0;
+    out.yc_q_top = 0.0;
+    if (out.n_pieces <= 0 || !(out.y_full > 0.0))
+        return;
+    const double y_top = kYcTop * out.y_full;
+    int np = chebPieceOfY(out, y_top) + 1;
+    double u_top = chebUofY(out.piece[np - 1], y_top);
+    if (!(u_top > 0.0) && np > 1) { // y_top is a piece's lower end: stop at it
+        --np;
+        u_top = 1.0;
+    }
+    const double p = invertOrder(out, 1.5, 2.0, 2.5);
+    const double inv_p = 1.0 / p;
+    out.yc_inv_p = inv_p;
+
+    // Each piece is fitted over the part of it the table covers, so the top
+    // piece's fit never reaches a crown, where critical flow is unbounded.
+    std::vector<SFwd> fwd(static_cast<std::size_t>(np));
+    for (int k = 0; k < np; ++k)
+        fitSFwd(fwd[static_cast<std::size_t>(k)], out.piece[k], elems, n, p, k == 0, exactQcOfU,
+                0.0, (k == np - 1) ? u_top : 1.0);
+    const auto Q = [&](int k, double u) { return sFwdS(fwd[static_cast<std::size_t>(k)], u); };
+    const double q_top = Q(np - 1, u_top);
+    if (!(q_top > 0.0) || !std::isfinite(q_top))
+        return;
+
+    // Rising from the invert to the top, seams included, on the fits.
+    double prev = -HUGE_VAL;
+    for (int k = 0; k < np; ++k) {
+        const double u1 = fwd[static_cast<std::size_t>(k)].u1;
+        for (int j = 0; j <= kSScan; ++j) {
+            const double val = Q(k, u1 * j / kSScan);
+            if (!(val >= prev - 1.0e-12 * q_top))
+                return;
+            prev = val;
+        }
+    }
+
+    const SGuard guard{exactQcOfU, 1.0e-12 * q_top, true, kYcInvGuard * out.y_full};
+    std::vector<SSegBuild> segs;
+    for (int k = 0; k < np; ++k) {
+        SSegBuild g;
+        g.piece = k;
+        g.u0 = 0.0;
+        g.u1 = fwd[static_cast<std::size_t>(k)].u1;
+        g.s0 = (k == 0) ? 0.0 : Q(k, 0.0);
+        g.s1 = Q(k, g.u1);
+        setSegMap(g, (k == 0) ? kSMapPower : kSMapLinear, 0.0, inv_p);
+        if (!fitSSeg(g, out, fwd[static_cast<std::size_t>(k)], elems, n, 0.0, inv_p, guard))
+            return;
+        segs.push_back(g);
+    }
+
+    // Pack. A segment the pool has no room for keeps n = 0 and the solve.
+    for (int k = 0; k < np; ++k) {
+        const SSegBuild& g = segs[static_cast<std::size_t>(k)];
+        ChebSSeg& d = out.ycseg[k];
+        d = ChebSSeg{};
+        d.s0 = g.s0;
+        d.f0 = g.f0;
+        d.inv_df = g.inv_df;
+        d.u0 = g.u0;
+        d.u1 = g.u1;
+        d.piece = static_cast<std::uint8_t>(g.piece);
+        d.map = static_cast<std::uint8_t>(g.map);
+        if (g.n > 0 && out.n_coef + g.n <= kMaxPoolCoeff) {
+            d.off = static_cast<std::uint16_t>(out.n_coef);
+            d.n = static_cast<std::uint16_t>(g.n);
+            for (int i = 0; i < g.n; ++i)
+                out.coef[out.n_coef + i] = g.c[i];
+            out.n_coef += g.n;
+        }
+    }
+    out.n_ycseg = static_cast<std::uint8_t>(np);
+    out.yc_q_top = q_top;
 }
 
 } // namespace
@@ -1222,8 +1359,9 @@ int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
     if (is_open)
         out.a_max = out.a_full;
 
-    // Last: it reads the finished pieces, a_full, s_full and s_max.
+    // Last: they read the finished pieces, a_full, s_full and s_max.
     fitSectionFactorInverse(out, elems, n);
+    fitCriticalDepthInverse(out, elems, n);
     return 0;
 }
 

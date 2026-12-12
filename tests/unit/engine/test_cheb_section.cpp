@@ -1013,6 +1013,8 @@ TEST(ChebSection, IsTriviallyCopyableAndBounded) {
     // coefficients live, not whether the type stays POD/memcpy-able.
     //
     // The size bound itself, though, is the thing Phase B exists to shrink.
+    // The two compiled inverses' segment headers (sseg for the section factor,
+    // ycseg for critical flow) add about 2.3 kB to it.
     // Pre-Phase-B, every piece reserved seven kMaxChebCoeff(32)-wide arrays
     // regardless of actual content: ~45 kB per section, of which ~43 kB was
     // coefficients no real compiled boundary ever needed (typical content is
@@ -1033,7 +1035,7 @@ TEST(ChebSection, IsTriviallyCopyableAndBounded) {
     static_assert(std::is_trivially_copyable_v<ChebSection>);
     std::printf("[cheb] sizeof(ChebSection) = %zu bytes (%.1f kB)\n", sizeof(ChebSection),
                 sizeof(ChebSection) / 1024.0);
-    EXPECT_LE(sizeof(ChebSection), 20u * 1024u);
+    EXPECT_LE(sizeof(ChebSection), 22u * 1024u);
 }
 
 // ===========================================================================
@@ -1420,5 +1422,132 @@ TEST(ChebSection, SectionFactorInverseLeavesTheNewtonWhereSIsNotMonotone) {
         const double sv = xc.s_max * static_cast<double>(i) / 400.0;
         EXPECT_NEAR(xsect::getAofS(xc_bare, sv), xsect::getAofS(xc, sv), 1e-4 * c.a_full)
             << "s/s_max " << sv / xc.s_max;
+    }
+}
+
+// ===========================================================================
+// The compiled inverse of critical flow, y_c(Q)
+// ===========================================================================
+
+namespace {
+
+/// Critical flow of the exact boundary at depth y, A sqrt(gA/W), the
+/// arithmetic getYcrit's probe uses.
+double exactQcOfY(const std::vector<BElem>& b, double y) {
+    const auto e = evalExact(b.data(), static_cast<int>(b.size()), y);
+    if (!(e.area > 0.0) || !(e.width > 0.0))
+        return 0.0;
+    return e.area * std::sqrt(32.2 * e.area / e.width);
+}
+
+/// Open trapezoid, bottom 2, side slopes 1:1, depth 2. Its a_full is 2.5 times
+/// the area of a circle of the same depth, so getYcrit's solve takes its Ridder
+/// branch rather than its enumeration.
+std::vector<BElem> trapezoidOf() {
+    return {segOf(-1.0, 0.0, 1.0, 0.0), segOf(1.0, 0.0, 3.0, 2.0), segOf(3.0, 2.0, -3.0, 2.0),
+            segOf(-3.0, 2.0, -1.0, 0.0)};
+}
+
+std::vector<SFactorCase> critCases() {
+    auto v = sFactorCases();
+    v.push_back({"open trapezoid", trapezoidOf(), true});
+    v.push_back({"wide box", boxOf(12.0, 1.0), false});
+    return v;
+}
+
+} // namespace
+
+TEST(ChebSection, CriticalDepthMeetsTheExactRootBelowTheTableTop) {
+    // Test 37. getYcrit runs for every free outfall, and at every conduit end
+    // with an offset, every step. On a compiled section it must land on the
+    // exact boundary's root of A sqrt(gA/W) = q. The exact critical flow rises
+    // with depth on every shape here, so the root of q = Qc(y) is y itself.
+    // Checked below 0.95 y_full, the top of the compiled table (Test 38 covers
+    // the rest), to 2e-9 of full depth: the table's guard holds 1e-9 at 64
+    // points per segment, where the enumeration and Ridder solve it replaces
+    // stops at kYcritTolCheb, 1e-8.
+    for (const auto& c : critCases()) {
+        ChebSection s;
+        ASSERT_EQ(compile(s, c.b.data(), static_cast<int>(c.b.size()), c.is_open), 0) << c.name;
+        EXPECT_GT(s.n_ycseg, 0) << c.name << ": critical flow rises, so it should be tabled";
+        const XSectParams xs = paramsFor(s);
+        double worst = 0.0, at = 0.0;
+        constexpr int kN = 2000;
+        for (int i = 1; i < kN; ++i) {
+            const double y = 0.95 * s.y_full * static_cast<double>(i) / kN;
+            const double err = std::fabs(xsect::getYcrit(xs, exactQcOfY(c.b, y)) - y);
+            if (err > worst) {
+                worst = err;
+                at = y / s.y_full;
+            }
+        }
+        std::printf("[cheb] y_c(Q) %-14s worst |y - exact root| = %.2e y_full at y/y_full %.4f\n",
+                    c.name, worst / s.y_full, at);
+        EXPECT_LE(worst, 2e-9 * s.y_full) << c.name << " at y/y_full " << at;
+    }
+}
+
+TEST(ChebSection, CriticalDepthAboveTheTableIsTheSolvesAnswer) {
+    // Test 38. Above the table getYcrit keeps the enumeration and Ridder solve,
+    // bit for bit. That solve returns y_full rather than the root in its Ridder
+    // branch above 0.99 of full depth, and on a closed crown above 24/25 of full
+    // depth when the compiled width there is not positive, so its 25 steps find
+    // no bracket. Whether it is depends on the last digits of the fitted width,
+    // so only the Ridder branch's y_full is asserted; every answer above the
+    // table must equal a copy of the section with its table cleared.
+    for (const auto& c : critCases()) {
+        ChebSection s;
+        ASSERT_EQ(compile(s, c.b.data(), static_cast<int>(c.b.size()), c.is_open), 0) << c.name;
+        ASSERT_GT(s.n_ycseg, 0) << c.name;
+        ChebSection bare = s;
+        bare.n_ycseg = 0;
+        const XSectParams xs = paramsFor(s), xs_bare = paramsFor(bare);
+        for (int i = 1; i <= 200; ++i) {
+            const double y = s.y_full * (0.95 + 0.05 * static_cast<double>(i) / 201.0);
+            const double q = exactQcOfY(c.b, y);
+            if (q <= s.yc_q_top)
+                continue;
+            double y_tab = 0.0;
+            EXPECT_FALSE(chebYcritOfQ(s, q, &y_tab)) << c.name << " y/y_full " << y / s.y_full;
+            EXPECT_EQ(xsect::getYcrit(xs, q), xsect::getYcrit(xs_bare, q))
+                << c.name << " y/y_full " << y / s.y_full;
+        }
+    }
+    const auto trap = trapezoidOf();
+    ChebSection t;
+    ASSERT_EQ(compile(t, trap.data(), static_cast<int>(trap.size()), true), 0);
+    const XSectParams xt = paramsFor(t);
+    EXPECT_EQ(xsect::getYcrit(xt, exactQcOfY(trap, 0.995 * t.y_full)), xt.y_full);
+    EXPECT_NEAR(xsect::getYcrit(xt, exactQcOfY(trap, 0.97 * t.y_full)), 0.97 * t.y_full,
+                2e-8 * t.y_full);
+}
+
+TEST(ChebSection, CriticalDepthTableIsLeftOutWhereCriticalFlowIsNotMonotone) {
+    // Test 39. On a box with a semicircular invert channel the top width jumps
+    // outward at the box floor and critical flow drops there, so a flow can be
+    // critical at more than one depth and the solve's own choice of root has to
+    // stand: compile() builds no table. Clearing the table off a circle keeps
+    // getYcrit answering through the solve, within its own 1e-8 of full depth
+    // of the table: the fallback, exercised.
+    const auto b = benchedOf(4.0, 3.0, 0.5);
+    ChebSection s;
+    ASSERT_EQ(compile(s, b.data(), static_cast<int>(b.size())), 0);
+    EXPECT_EQ(s.n_ycseg, 0) << "critical flow that is not monotone must keep the solve";
+    for (int i = 1; i < 400; ++i) {
+        double y = 0.0;
+        EXPECT_FALSE(chebYcritOfQ(s, exactQcOfY(b, 0.95 * s.y_full * i / 400.0), &y));
+    }
+
+    const auto circ = circleOf(4.0);
+    ChebSection c;
+    ASSERT_EQ(compile(c, circ.data(), static_cast<int>(circ.size())), 0);
+    ASSERT_GT(c.n_ycseg, 0);
+    ChebSection c_bare = c;
+    c_bare.n_ycseg = 0;
+    const XSectParams xc = paramsFor(c), xc_bare = paramsFor(c_bare);
+    for (int i = 1; i < 400; ++i) {
+        const double q = exactQcOfY(circ, 0.95 * c.y_full * static_cast<double>(i) / 400.0);
+        EXPECT_NEAR(xsect::getYcrit(xc_bare, q), xsect::getYcrit(xc, q), 2e-8 * c.y_full)
+            << "q " << q;
     }
 }

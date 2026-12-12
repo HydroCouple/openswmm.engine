@@ -250,16 +250,18 @@ struct ChebPiece {
 /// from the peak's on; the two share at most the piece that holds the peak.
 constexpr int kMaxSSegs = kMaxPieces + 1;
 
-/// How a segment of the compiled inverse of the section factor measures s.
+/// How a segment of a compiled inverse measures its forward quantity s (the
+/// section factor S, or critical flow).
 enum ChebSMap : std::uint8_t {
     kSMapLinear = 0, ///< f = s
-    kSMapPower = 1,  ///< f = s^(1/q): the invert segment, where S ~ u^q
+    kSMapPower = 1,  ///< f = s^(1/q): the invert segment, where the quantity ~ u^q
     kSMapPeak = 2,   ///< f = sqrt(s_peak - s): segments beside a smooth peak of S
 };
 
 /**
- * @brief One monotone stretch of the section factor S(u) on one piece, with
- *        the piece's fit variable u stored as a Chebyshev series in the
+ * @brief One monotone stretch of a forward quantity s(u) on one piece (the
+ *        section factor S for getAofS, critical flow for getYcrit), with the
+ *        piece's fit variable u stored as a Chebyshev series in the
  *        normalized ordinate t = (f(s) - f0) * inv_df.
  *
  * @details getAofS on a compiled section used to run a bracketed Newton, about
@@ -272,13 +274,13 @@ enum ChebSMap : std::uint8_t {
  *          outside the next.
  */
 struct ChebSSeg {
-    double s0 = 0.0;        ///< section factor where the segment starts along its branch
+    double s0 = 0.0;        ///< forward quantity where the segment starts along its branch
     double f0 = 0.0;        ///< mapped ordinate f(s0)
     double inv_df = 0.0;    ///< 1 / (f at the segment's end - f0)
     double u0 = 0.0;        ///< lower end of the segment's range of its piece's u
     double u1 = 0.0;        ///< upper end of that range
     std::uint16_t off = 0;  ///< u(t) coefficients in ChebSection::coef
-    std::uint16_t n = 0;    ///< 0: no fit met the guard; getAofS solves this segment by Newton
+    std::uint16_t n = 0;    ///< 0: no fit met the guard; the caller's solve covers the segment
     std::uint8_t piece = 0; ///< index into ChebSection::piece
     std::uint8_t map = kSMapLinear; ///< a ChebSMap
 };
@@ -348,6 +350,10 @@ struct ChebSection {
     /// that branch by Newton.
     std::uint8_t n_srise = 0;
     std::uint8_t n_sfall = 0;
+    /// Segments of the compiled inverse of critical flow in ycseg[], one per
+    /// piece from the invert up in increasing flow. 0 when critical flow is not
+    /// monotone up to the table's top; getYcrit then solves every flow.
+    std::uint8_t n_ycseg = 0;
 
     double y_full = 0.0; ///< full depth (ft)
     double w_max = 0.0;  ///< widest top width (ft)
@@ -359,6 +365,8 @@ struct ChebSection {
     double a_max = 0.0;  ///< area at which s_max occurs (ft^2)
     double s_peak = 0.0; ///< peak of S that kSMapPeak segments measure from
     double s_inv_q = 1.0; ///< 1/q of the invert segment's kSMapPower map
+    double yc_q_top = 0.0; ///< largest flow ycseg[] answers (critical at 0.95 y_full)
+    double yc_inv_p = 1.0; ///< 1/p of ycseg[0]'s kSMapPower map
 
     /// Wetted perimeter AT y_full (ft).
     /// @note NOT simply "the fitted P(y) series evaluated at its own y_full
@@ -386,6 +394,7 @@ struct ChebSection {
     ChebPiece piece[kMaxPieces];
 
     ChebSSeg sseg[kMaxSSegs]; ///< the compiled inverse of the section factor
+    ChebSSeg ycseg[kMaxPieces]; ///< the compiled inverse of critical flow
 
     /// Shared packed coefficient pool for every piece's c_a/c_w/c_p/c_i1/
     /// c_da/c_dp/c_u — see ChebPiece::off_a and kMaxPoolCoeff.
@@ -729,6 +738,40 @@ OPENSWMM_KERNEL_FN bool chebAofS(const ChebSection& s, double sv, bool falling,
 /// @note This is why only u(A) needs fitting and y(A) does not.
 OPENSWMM_KERNEL_FN double chebYofU(const ChebPiece& pc, double u) noexcept {
     return pc.y_lo + mapSofU(u, pc.exp_lo, pc.exp_hi) / pc.inv_span;
+}
+
+/**
+ * @brief Critical depth for flow @p q from the compiled inverse of critical
+ *        flow, A sqrt(gA/W) = q.
+ *
+ * @details The table covers 0 < q <= yc_q_top, critical flow up to 0.95 of
+ *          full depth, within 1e-9 of full depth of the exact boundary's root.
+ *          getYcrit solves whatever it does not cover.
+ * @return false, leaving @p y alone, when q is outside the table, compile()
+ *         built none, or q's segment has no fit.
+ */
+OPENSWMM_KERNEL_FN bool chebYcritOfQ(const ChebSection& s, double q, double* y) noexcept {
+    if (s.n_ycseg == 0 || !(q > 0.0) || q > s.yc_q_top)
+        return false;
+    int i = 0;
+    while (i + 1 < s.n_ycseg && q >= s.ycseg[i + 1].s0)
+        ++i;
+    const ChebSSeg& g = s.ycseg[i];
+    if (g.n == 0)
+        return false;
+    const double f = (g.map == kSMapPower) ? std::pow(q, s.yc_inv_p) : q;
+    double t = (f - g.f0) * g.inv_df;
+    if (t < 0.0)
+        t = 0.0;
+    else if (t > 1.0)
+        t = 1.0;
+    double u = chebEval(chebCoef(s, g.off), g.n, t);
+    if (u < g.u0)
+        u = g.u0;
+    else if (u > g.u1)
+        u = g.u1;
+    *y = chebYofU(s.piece[g.piece], u);
+    return true;
 }
 
 OPENSWMM_KERNEL_FN double chebAofY(const ChebSection& s, double y) noexcept {

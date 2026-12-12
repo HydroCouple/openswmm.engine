@@ -317,6 +317,25 @@ generalize to every shape:**
   that misses the check. The answer is a different, closer root, so EXACT
   outputs move; LEGACY runs are untouched.
 
+- **Critical depth from flow** (`getYcrit`, at every free outfall and every
+  conduit end with an offset) enumerated 25 depth steps and polished the
+  bracket with Ridder to `1e-8` of full depth, 205–372 ns a call.
+  `compile()` now also builds `u(Q)` for critical flow `A sqrt(gA/W)`, one
+  segment per piece from the invert to 0.95 of full depth (`ycseg`), with
+  the same forward fit, node solves and guard as the section factor's: a
+  power map at the invert (`Q ~ y^(3/2)` flat, `y^2` round, `y^(5/2)` at a
+  vertex), linear elsewhere, each piece fitted only over the part the table
+  covers so the crown, where critical flow is unbounded, stays outside.
+  Measured against the exact root below 0.95 of full depth: at most `9.7e-10`
+  of full depth on circles, a gothic arch, n-gons, boxes and open channels,
+  against `1e-8` to `1.3e-8` for the solve; 18–43 ns a call. A section whose
+  critical flow is not monotone (a width that jumps outward at a shelf) keeps
+  the solve, and so does every flow above the table: there the solve returns
+  full depth rather than the root above 0.99 of full depth in its Ridder
+  branch, and above 24/25 of full depth on a closed crown whose fitted width
+  there is not positive (on a circle, not on an n-gon or the gothic arch).
+  That is LEGACY's behavior too and is left as it was.
+
 The honest summary, restated from the top-level design document: **this is
 an accuracy-and-architecture project that happens not to cost performance**
 for most shapes, and reaches rough parity rather than a clear loss for the

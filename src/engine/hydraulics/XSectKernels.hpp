@@ -97,7 +97,9 @@ inline constexpr double RECT_ROUND_ALFMAX = 0.98;
 /// ~`chebsec::kFitTol`, so it can and should solve its bracket properly.
 /// Deliberately one decade looser than `kFitTol` itself: the root of
 /// `A*sqrt(gA/W) = Q` cannot be located more sharply than the A/W feeding it.
-/// See `generic_getYcrit`. Legacy paths never read this.
+/// See `generic_getYcrit`. Legacy paths never read this, and a compiled
+/// section reaches it only where its compiled inverse of critical flow
+/// (`chebsec::chebYcritOfQ`) does not answer.
 inline constexpr double kYcritTolCheb = 1.0e-8;
 
 /// `findroot_Ridder`'s "bracket had no sign change" sentinel is -1e20; test
@@ -2907,6 +2909,14 @@ struct XsectEval {
     // curve (e.g. PARABOLIC/POWERFUNC reconstructed as a dense polyline under
     // XSECT_GEOMETRY EXACT) mixing an exact formula with an approximate A/W.
     OPENSWMM_KERNEL_FN double generic_getYcrit(const XSectParams& xs, double q, double q2g) const {
+        // A compiled section answers from its compiled inverse of critical flow
+        // (chebYcritOfQ) up to 0.95 of full depth, where compile() built one;
+        // the solve below covers the rest, as it did before the table.
+        if (xs.cheb) {
+            double y_tab = 0.0;
+            if (chebsec::chebYcritOfQ(*xs.cheb, q, &y_tab))
+                return std::min(y_tab, xs.y_full);
+        }
         // Critical flow function Q_c(yc) - qTarget (legacy getQcritical).
         // Phase A (promptperf.md) audit: on a compiled section this probe
         // used to call getAofY then getWofY separately at the same yc, each
@@ -3023,7 +3033,8 @@ struct XsectEval {
      * @brief Compute critical depth for a nonnegative native discharge.
      *
      * q<=0, underflowed q2/g or DUMMY returns0. Rectangular/triangle/parabola/power shapes use analytic
-     * expressions; others enumerate25 depth intervals or use Ridder tolerance0.001ft. Root failures are
+     * expressions; others enumerate25 depth intervals or use Ridder tolerance0.001ft. A compiled section
+     * reads its compiled inverse of critical flow where compile() built one. Root failures are
      * not separately status-coded; valid positive full geometry and finite q2 are required. Referenced
      * built-in/section tables are borrowed and must remain accessible for this evaluator's execution
      * space.
