@@ -172,6 +172,10 @@ XSectParams buildXSectParams(const LinkData& links, std::size_t uj,
  * answers through xsect::isOpen(int) on its kernel shape, as before. The one classification the
  * solver, the conduit losses, the heat modules and the section API share.
  *
+ * The kernel shape, links.xsect_batch_shape, is filled by SWMMEngine::initialize(). Before that
+ * it is 0 (DUMMY, an open shape), so a caller on an opened model classifies a link without a
+ * compiled section by its authored shape instead.
+ *
  * @param[in] links          Link storage.
  * @param[in] uj             Link index.
  * @param[in] cheb_sections  The compiled-section pool (ctx.cheb_sections).

@@ -2103,7 +2103,12 @@ std::string fvDeviceStepCauses(const SimulationContext& ctx) {
         const auto uj = static_cast<std::size_t>(j);
         if (ctx.links.type[uj] != LinkType::CONDUIT)
             continue;
-        open_conduit = open_conduit || link::isOpenSection(ctx.links, uj, ctx.cheb_sections);
+        // This runs on an opened model, before initialize() fills xsect_batch_shape (0, DUMMY,
+        // an open shape): a link without a compiled section answers by its authored shape.
+        open_conduit =
+            open_conduit || (ctx.links.xsect_cheb_idx[uj] >= 0
+                                 ? link::isOpenSection(ctx.links, uj, ctx.cheb_sections)
+                                 : xsect::isOpen(link::translateShape(ctx.links.xsect_shape[uj])));
         const int cr = ctx.link_subtypes.conduit_row(j);
         seepage = seepage || (cr >= 0 && static_cast<std::size_t>(cr) < CD.seep_rate.size() &&
                               CD.seep_rate[static_cast<std::size_t>(cr)] > 0.0);
