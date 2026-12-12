@@ -85,8 +85,9 @@ source geometry for them than a 21–26-point width table.
 The Preissmann/FV solvers need `I₁(y) = ∫₀ʸ A(η) dη`, the first moment of
 area with respect to depth (not to be confused with `M_y` above, the first
 moment with respect to `x = 0` that Green's theorem gives directly). The
-textbook way to get it is a numerical quadrature over depth — SWMM's own
-`buildI1Table` does exactly that, with Simpson's rule.
+textbook way to get it is a numerical quadrature over depth — the FV closure
+table does that for every section, integrating the Hermite cubics of its area
+panels (`NetworkMeshBuilder.cpp`).
 
 That quadrature is unnecessary here because of a simple identity: the first
 moment of area about the free surface, `∫∫(y − η) dA`, equals `A·(y − ȳ)`,
@@ -100,12 +101,13 @@ I₁(y) = A(y) · (y − ȳ(y))
 
 with `ȳ(y) = M_y(y) / A(y)`, both already exact and already computed for
 free. `ExactProps::i1` is set this way directly in `evalExact` — one
-division and one subtraction, not an integral. This is also why `Phase 6`'s
-FV wiring replaces `buildI1Table`'s Simpson quadrature with a closed form
-built the same way (`NetworkMeshBuilder.cpp`'s `exactI1`): Simpson's error
-term is largest exactly where `A ~ y^1.5` has an unbounded fourth
-derivative (near a round invert), which is precisely the regime a closed
-form has no error term to blow up in.
+division and one subtraction, not an integral. A compiled section fits its
+own I₁ series from these exact samples and returns it through `chebAll` and
+`chebAllOfA`. The FV solver does not read that series: its closure table
+still integrates its area panels for compiled and legacy sections alike. A
+quadrature's error term is largest exactly where `A ~ y^1.5` has an
+unbounded fourth derivative (near a round invert), the regime the closed
+form has no error term in.
 
 ## 3. Why splitting at critical heights + a coordinate change gives geometric
    (not merely fast) convergence
@@ -233,7 +235,8 @@ reconciles against the new boundary:
   well-defined, never a "no depth exists" failure).
 
 The displaced volume `refreshConduitGeometry` returns for `CONSERVE_DEPTH`
-is `Σ (a_old − a_new)·dx·barrels` over the conduit's cells — booked by the
+is `Σ (a_old − a_new)·dx` over the conduit's cells (cell areas already
+include every barrel) — booked by the
 *caller* into whatever continuity ledger the calling context uses (the
 function itself does not write to the routing mass balance; see the C API
 Doxygen for `swmm_link_set_polygon`). A datum subtlety worth remembering

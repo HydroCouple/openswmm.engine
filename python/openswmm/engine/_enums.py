@@ -395,7 +395,9 @@ class XSectShape(IntEnum):
     @cvar STREET_XSECT: Street cross-section (from ``[STREETS]``). geom1=street index.
     @cvar DUMMY: Dummy — no geometry; all queries return 0.
     @cvar POLYGON: Arc/line boundary from a ``[CURVES] XPOLYGON`` entry.
-        geom1=scale, geom2=height; the boundary itself comes from the curve.
+        geom1=scale, geom2=open flag (nonzero: an open channel whose top chord is
+        the free surface; 0: a closed conduit); the boundary itself comes from
+        the curve, named after Barrels on the ``[XSECTIONS]`` row.
     """
 
     CIRCULAR = 0
