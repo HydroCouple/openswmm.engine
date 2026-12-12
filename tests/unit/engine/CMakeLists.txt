@@ -437,6 +437,13 @@ add_gtest_unit(test_engine_polygon_checkpoint test_polygon_checkpoint.cpp)
 target_compile_definitions(test_engine_polygon_checkpoint PRIVATE
     OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
 
+# XSECT_GEOMETRY EXACT against LEGACY on a circular network: the option engages,
+# results stay close, continuity holds, EXACT is deterministic. Writes under
+# tests/output/exact_geometry_run.
+add_gtest_unit(test_engine_exact_geometry_run test_exact_geometry_run.cpp)
+target_compile_definitions(test_engine_exact_geometry_run PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
 # XSECT_GEOMETRY through the generic options key API (round trip, refusal
 # after open). Writes its one-conduit model under tests/output/options_api.
 add_gtest_unit(test_engine_xsect_geometry_option test_xsect_geometry_option.cpp)
