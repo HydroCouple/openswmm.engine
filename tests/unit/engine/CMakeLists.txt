@@ -382,6 +382,12 @@ add_gtest_unit(test_engine_xsect_polygon_dedup test_xsect_polygon_dedup.cpp)
 add_gtest_unit(test_engine_link_polygon_runtime test_link_polygon_runtime.cpp)
 target_compile_definitions(test_engine_link_polygon_runtime PRIVATE
     OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+# A POLYGON section and its XPOLYGON curve (scale, open flag, bulges) survive
+# swmm_model_write and the saved file reopens to the same boundaries and the
+# same binary results. Writes under tests/output/polygon_roundtrip.
+add_gtest_unit(test_engine_polygon_roundtrip test_polygon_roundtrip.cpp)
+target_compile_definitions(test_engine_polygon_roundtrip PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
 
 # XSECT_GEOMETRY through the generic options key API (round trip, refusal
 # after open). Writes its one-conduit model under tests/output/options_api.
