@@ -508,6 +508,8 @@ private:
     double mixing_cs_ = .1, mixing_background_ = 0, mixing_depth_coefficient_ = 0,
            mixing_dry_ = .001, coriolis_f_ = 0;
     const char* turbulence_name_ = "NONE"; ///< static TURBULENCE_MODEL token
+    /// FULL_SWE at order 2 under ORDER2_TIME_SCHEME HANCOCK: the file records the scheme.
+    bool hancock_ = false;
     hid_t ds_face_eddy_viscosity_ = H5I_INVALID_HID;
     hid_t ds_face_strain_rate_ = H5I_INVALID_HID;
     hid_t ds_face_vx_ = H5I_INVALID_HID;

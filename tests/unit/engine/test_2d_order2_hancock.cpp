@@ -31,6 +31,10 @@
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_model.h>
 
+#ifdef OPENSWMM_ORDER2_RESULTS_FILE_TEST
+#include <hdf5.h>
+#endif
+
 using namespace openswmm::twoD;
 namespace fs = std::filesystem;
 
@@ -164,6 +168,60 @@ TEST(Order2Hancock, OnlyTheCpuMarcherServesHancock) {
 TEST(Order2Hancock, SurfaceOnlyModelRuns) {
     EXPECT_EQ(startError(write("surface", deck("HANCOCK"))), "");
 }
+
+#ifdef OPENSWMM_ORDER2_RESULTS_FILE_TEST
+// The 2D results file names the scheme in a root attribute, order2_time_scheme = "HANCOCK",
+// only when HANCOCK runs (FULL_SWE at order 2); RK2 and first-order files are unchanged.
+TEST(Order2Hancock, ResultsFileNamesTheSchemeOnlyForHancock) {
+    struct Case {
+        std::string name, scheme;
+        int order;
+    };
+    for (const Case& c : {Case{"rk2", "RK2", 2}, Case{"hancock", "HANCOCK", 2},
+                          Case{"hancock_order1", "HANCOCK", 1}}) {
+        const auto h5 = fs::absolute(kDir / ("_hancock_results_" + c.name + ".h5"));
+        fs::remove(h5);
+        auto text = deck(c.scheme);
+        text.replace(text.find("REPORT_2D NO"), 12, "REPORT_2D YES\nOUTPUT_FILE " + h5.string());
+        if (c.order == 1)
+            text.replace(text.find("RECONSTRUCTION_ORDER 2"), 22, "RECONSTRUCTION_ORDER 1");
+        const auto inp = write("results_" + c.name, text);
+        const auto stem = inp.substr(0, inp.size() - 4);
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_EQ(swmm_engine_open(e, inp.c_str(), (stem + ".rpt").c_str(), (stem + ".out").c_str(),
+                                   nullptr),
+                  SWMM_OK)
+            << swmm_get_last_error_msg(e);
+        ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK) << swmm_get_last_error_msg(e);
+        ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK) << swmm_get_last_error_msg(e);
+        double elapsed = 0;
+        int status = SWMM_OK;
+        while ((status = swmm_engine_step(e, &elapsed)) == SWMM_OK && elapsed > 0) {
+        }
+        EXPECT_EQ(status, SWMM_OK) << c.name;
+        EXPECT_EQ(swmm_engine_end(e), SWMM_OK) << c.name;
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+
+        const hid_t file = H5Fopen(h5.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+        ASSERT_GE(file, 0) << h5;
+        const htri_t has = H5Aexists(file, "order2_time_scheme");
+        if (c.name != "hancock") {
+            EXPECT_EQ(has, 0) << c.name;
+        } else {
+            ASSERT_GT(has, 0);
+            const hid_t attr = H5Aopen(file, "order2_time_scheme", H5P_DEFAULT);
+            const hid_t type = H5Aget_type(attr);
+            std::string value(H5Tget_size(type), '\0');
+            EXPECT_GE(H5Aread(attr, type, value.data()), 0);
+            EXPECT_STREQ(value.c_str(), "HANCOCK");
+            H5Tclose(type);
+            H5Aclose(attr);
+        }
+        H5Fclose(file);
+    }
+}
+#endif
 
 TEST(Order2Hancock, CoupledGroundwaterModelRuns) {
     const std::string aquifer = "[2D_AQUIFER_OPTIONS]\nCLOSURE CLOSED_FORM\nNODE_ENROLMENT ROWS\n"

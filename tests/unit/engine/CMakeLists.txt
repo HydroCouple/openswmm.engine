@@ -1211,6 +1211,23 @@ if(OPENSWMM_BUILD_2D)
     add_gtest_unit(test_engine_2d_lake_at_rest_order2 test_2d_lake_at_rest_order2.cpp)
     # ORDER2_TIME_SCHEME HANCOCK: the key, its writers, the capability bit and its refusals.
     add_gtest_unit(test_engine_2d_order2_hancock test_2d_order2_hancock.cpp)
+    # The results-file test reads the scheme's root attribute back; without the 2D HDF5
+    # writer it is not built.
+    if(OPENSWMM_2D_HDF5_OUTPUT)
+        target_compile_definitions(test_engine_2d_order2_hancock PRIVATE
+            OPENSWMM_ORDER2_RESULTS_FILE_TEST)
+        if(TARGET hdf5::hdf5-shared)
+            target_link_libraries(test_engine_2d_order2_hancock PRIVATE hdf5::hdf5-shared)
+        elseif(TARGET hdf5::hdf5-static)
+            target_link_libraries(test_engine_2d_order2_hancock PRIVATE hdf5::hdf5-static)
+        else()
+            if(NOT HDF5_FOUND)
+                find_package(HDF5 REQUIRED COMPONENTS C)
+            endif()
+            target_link_libraries(test_engine_2d_order2_hancock PRIVATE ${HDF5_C_LIBRARIES})
+            target_include_directories(test_engine_2d_order2_hancock PRIVATE ${HDF5_INCLUDE_DIRS})
+        endif()
+    endif()
     add_gtest_unit(test_engine_2d_momentum_physics test_2d_momentum_physics.cpp)
     # Tiered LTS gates: exact conservation at every tier count through a
     # multiscale dam-break, K-tier ≈ global-dt equivalence, and the
