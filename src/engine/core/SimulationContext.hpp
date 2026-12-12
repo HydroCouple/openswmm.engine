@@ -866,6 +866,16 @@ struct SimulationContext {
      *        changes) without re-parsing the originating curve.
      */
     std::deque<std::vector<xsboundary::BElem>> cheb_boundaries;
+
+    /**
+     * @brief Slots of @ref cheb_sections / @ref cheb_boundaries no link points
+     *        at any more, left behind by run-time section changes
+     *        (input::release_cheb_slot). The next section compiled takes one
+     *        back before the pools grow (input::take_cheb_slot), so a client
+     *        re-applying a link's section thousands of times holds at most
+     *        two slots. Host-only, like the pools.
+     */
+    std::vector<int> cheb_free_slots;
     /// Bumped whenever a link's cross-section/flow properties are recomputed
     /// mid-run (C-API setters via recompute_conduit_flow_properties), so
     /// consumers holding per-link XSectParams caches know to rebuild

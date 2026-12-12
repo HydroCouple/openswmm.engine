@@ -212,6 +212,42 @@ void recompute_conduit_flow_properties(SimulationContext& ctx, int j);
 int resolve_polygon_section(SimulationContext& ctx, int j, std::string* error);
 
 /**
+ * @brief A slot of @c ctx.cheb_sections / @c ctx.cheb_boundaries that link
+ *        @p j may fill with a compiled section.
+ *
+ * @details The link's own slot when it has one that no other link points at
+ *          and @p reuse_own is set; otherwise the slot released most recently
+ *          (@c ctx.cheb_free_slots), and only when none is free a new one
+ *          appended to both pools. The caller writes the section and its
+ *          boundary into the slot and points the link at it. Pass
+ *          @p reuse_own false while the solver runs: its reconciliation reads
+ *          the link's OLD section through the mesh's pointer into the pool,
+ *          so that slot must stay intact until the refresh is done
+ *          (release it afterwards with @ref release_cheb_slot).
+ *
+ * @param ctx        Simulation context (pools may grow).
+ * @param j          Link index.
+ * @param reuse_own  Whether the link's current slot may be overwritten.
+ * @returns The slot index; valid in both pools.
+ */
+int take_cheb_slot(SimulationContext& ctx, int j, bool reuse_own);
+
+/**
+ * @brief Give a slot of @c ctx.cheb_sections back for reuse once no link
+ *        points at it any more.
+ *
+ * @details A no-op for a negative or out-of-range slot and for one some link
+ *          still evaluates through (the resolver shares one section between
+ *          links with the same curve, scale and open flag). The slot's
+ *          contents stay until @ref take_cheb_slot hands it out again, so
+ *          stale mesh entries that still name it are never read.
+ *
+ * @param ctx   Simulation context.
+ * @param slot  The slot a link just left.
+ */
+void release_cheb_slot(SimulationContext& ctx, int slot);
+
+/**
  * @brief The Manning's n a conduit actually routes with, before any Courant
  *        lengthening adjustment — legacy conduit_validate's @c roughness.
  *

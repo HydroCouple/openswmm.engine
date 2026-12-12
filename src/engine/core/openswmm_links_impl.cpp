@@ -705,6 +705,16 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
     auto xs = static_cast<openswmm::XsectShape>(shape);
     ctx.links.xsect_shape[uidx] = xs;
 
+    // A shape edit replaces the link's compiled section (a POLYGON's, or the
+    // circle EXACT compiled for it): the link leaves its slot, which is freed
+    // when no other link shares it. The POLYGON arm below compiles into a slot
+    // again; every other shape evaluates through its LEGACY tables from here.
+    {
+        const int old_cheb = ctx.links.xsect_cheb_idx[uidx];
+        ctx.links.xsect_cheb_idx[uidx] = -1;
+        openswmm::input::release_cheb_slot(ctx, old_cheb);
+    }
+
     // Retain the raw [XSECTIONS] Geom1–Geom4 (display units) for lossless
     // serialization — the derived fields set below (y_full/w_max/a_full/...)
     // cannot reproduce the input bottom width and side slopes for trapezoids
@@ -821,7 +831,6 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
         ctx.links.pump_curve_name[uidx] = ctx.tables[ci].id;
         ctx.links.xsect_geom3[uidx] = 0.0;
         ctx.links.xsect_geom4[uidx] = 0.0;
-        ctx.links.xsect_cheb_idx[uidx] = -1;
         ctx.links.xsect_y_full[uidx] = 0.0;
         ctx.links.xsect_a_full[uidx] = 0.0;
         ctx.links.xsect_r_full[uidx] = 0.0;
@@ -2110,13 +2119,18 @@ SWMM_ENGINE_API int swmm_link_set_section_boundary(SWMM_Engine engine, int link,
             return SWMM_ERR_GEOMETRY;
     }
 
-    // Append rather than overwrite. ctx.cheb_sections is a std::deque precisely
-    // so existing raw pointers into it stay valid across growth — the batch
-    // groups and every FvGeometry::xs hold such pointers, and a mid-run
-    // reallocation would dangle every one of them.
-    ctx.cheb_boundaries.push_back(elems);
-    ctx.cheb_sections.push_back(cs);
-    const int cheb_idx = static_cast<int>(ctx.cheb_sections.size()) - 1;
+    // The section takes a slot of the pool rather than appending one per call.
+    // Before the run nothing reads the pool, so a section no other link shares
+    // is overwritten in place. During a run the solver reconciles the cells
+    // against the OLD section through the mesh's pointer into the pool, so the
+    // link's slot is left alone and a free slot (or a new one) is taken; the
+    // old slot is released once the refresh below is done, and the next change
+    // takes it back. A client re-applying a section thousands of times (a slowly
+    // filling sediment bed) therefore holds at most two slots.
+    const int old_idx = ctx.links.xsect_cheb_idx[uj];
+    const int cheb_idx = openswmm::input::take_cheb_slot(ctx, link, /*reuse_own=*/!running);
+    ctx.cheb_boundaries[static_cast<std::size_t>(cheb_idx)] = elems;
+    ctx.cheb_sections[static_cast<std::size_t>(cheb_idx)] = cs;
     const auto& stored = ctx.cheb_sections[static_cast<std::size_t>(cheb_idx)];
 
     ctx.links.xsect_shape[uj] = openswmm::XsectShape::POLYGON;
@@ -2143,8 +2157,12 @@ SWMM_ENGINE_API int swmm_link_set_section_boundary(SWMM_Engine engine, int link,
     // uses recomputes them.
     openswmm::input::recompute_conduit_flow_properties(ctx, link);
 
-    if (!running)
-        return SWMM_OK; // Router::init has not run; nothing cached yet
+    if (!running) {
+        // Router::init has not run; nothing cached yet.
+        if (cheb_idx != old_idx)
+            openswmm::input::release_cheb_slot(ctx, old_idx);
+        return SWMM_OK;
+    }
 
     double displaced_ft3 = 0.0;
     const auto pol = (policy == 0) ? openswmm::fv::GeomChangePolicy::CONSERVE_DEPTH
@@ -2152,6 +2170,9 @@ SWMM_ENGINE_API int swmm_link_set_section_boundary(SWMM_Engine engine, int link,
     if (!eng->router().refreshConduitGeometry(ctx, link, pol, 0.001 * ctx.elapsed_ms, bed_offset,
                                               &displaced_ft3))
         return SWMM_ERR_GEOMETRY;
+    // Every cell and face of the link evaluates through the new slot now;
+    // nothing reads the old one any more.
+    openswmm::input::release_cheb_slot(ctx, old_idx);
 
     // Record each link only ONCE, however many times its section is changed
     // during the run: SWMMEngine::end() reports this list's SIZE as "N link(s)

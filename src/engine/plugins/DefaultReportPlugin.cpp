@@ -972,10 +972,12 @@ void DefaultReportPlugin::write_preamble(std::FILE* f, const SimulationContext& 
             for (std::size_t li = 0; li < ctx.links.xsect_cheb_idx.size(); ++li)
                 if (ctx.links.xsect_cheb_idx[li] >= 0)
                     ++n_compiled;
+            // Slots released by run-time section changes hold no section in use.
+            const int n_unique =
+                static_cast<int>(ctx.cheb_sections.size() - ctx.cheb_free_slots.size());
             std::fprintf(f, "\n  Compiled Cross-Sections .. %d link%s -> %d unique section%s",
-                         n_compiled, (n_compiled == 1 ? "" : "s"),
-                         static_cast<int>(ctx.cheb_sections.size()),
-                         (ctx.cheb_sections.size() == 1 ? "" : "s"));
+                         n_compiled, (n_compiled == 1 ? "" : "s"), n_unique,
+                         (n_unique == 1 ? "" : "s"));
         }
 
         // Unsteady friction (issue #156): applies to DW and FV alike.

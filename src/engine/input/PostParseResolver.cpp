@@ -4452,6 +4452,45 @@ void resolve_cross_references(SimulationContext& ctx) {
     lidnode::validate(ctx);
 }
 
+namespace {
+
+/// Whether a link other than @p except_j evaluates through @p slot.
+bool cheb_slot_referenced(const SimulationContext& ctx, int slot, int except_j) {
+    const auto& idx = ctx.links.xsect_cheb_idx;
+    for (std::size_t uj = 0; uj < idx.size(); ++uj)
+        if (idx[uj] == slot && static_cast<int>(uj) != except_j)
+            return true;
+    return false;
+}
+
+} // namespace
+
+int take_cheb_slot(SimulationContext& ctx, int j, bool reuse_own) {
+    const int own = ctx.links.xsect_cheb_idx[static_cast<std::size_t>(j)];
+    if (reuse_own && own >= 0 && !cheb_slot_referenced(ctx, own, j))
+        return own;
+    if (!ctx.cheb_free_slots.empty()) {
+        const int slot = ctx.cheb_free_slots.back();
+        ctx.cheb_free_slots.pop_back();
+        return slot;
+    }
+    // ctx.cheb_sections is a std::deque, so the pointers the batch groups and
+    // every FvGeometry::xs hold into it stay valid across this growth.
+    ctx.cheb_sections.emplace_back();
+    ctx.cheb_boundaries.emplace_back();
+    return static_cast<int>(ctx.cheb_sections.size()) - 1;
+}
+
+void release_cheb_slot(SimulationContext& ctx, int slot) {
+    if (slot < 0 || static_cast<std::size_t>(slot) >= ctx.cheb_sections.size())
+        return;
+    if (cheb_slot_referenced(ctx, slot, -1))
+        return;
+    if (std::find(ctx.cheb_free_slots.begin(), ctx.cheb_free_slots.end(), slot) ==
+        ctx.cheb_free_slots.end())
+        ctx.cheb_free_slots.push_back(slot);
+}
+
 int resolve_polygon_section(SimulationContext& ctx, int j, std::string* error) {
     const auto uj = static_cast<std::size_t>(j);
     const auto& cname = ctx.links.pump_curve_name[uj];
@@ -4495,9 +4534,11 @@ int resolve_polygon_section(SimulationContext& ctx, int j, std::string* error) {
         return 2;
     }
 
-    const int cheb_idx = static_cast<int>(ctx.cheb_sections.size());
-    ctx.cheb_sections.push_back(cs);
-    ctx.cheb_boundaries.push_back(std::move(elems));
+    // Parse time appends; swmm_link_set_xsect on an opened model has just
+    // released the link's slot, which comes straight back here.
+    const int cheb_idx = take_cheb_slot(ctx, j, /*reuse_own=*/true);
+    ctx.cheb_sections[static_cast<std::size_t>(cheb_idx)] = cs;
+    ctx.cheb_boundaries[static_cast<std::size_t>(cheb_idx)] = std::move(elems);
 
     ctx.links.xsect_y_full[uj] = cs.y_full;
     ctx.links.xsect_a_full[uj] = cs.a_full;
