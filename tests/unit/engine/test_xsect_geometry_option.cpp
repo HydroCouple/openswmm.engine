@@ -36,6 +36,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 
 #include <openswmm/engine/openswmm_engine.h>
@@ -215,4 +216,80 @@ TEST(XsectGeometryOption, ExactLeavesTabulatedShapesOnTheirLegacyTables) {
     EXPECT_EQ(eggE.a_at_full, eggL.a_at_full);
     // LEGACY gives a force main the circular pipe's section factor too (issue #166)
     EXPECT_NEAR(fmainL.s_full, circL.s_full, 1e-12 * circL.s_full);
+}
+
+namespace {
+
+/// A one-conduit deck under the given [OPTIONS] line (empty for the default), with
+/// the conduit either a 4 ft CIRCULAR or a POLYGON drawn as four quarter arcs.
+std::string writeReportDeck(const std::string& name, const std::string& option_line, bool polygon) {
+    const std::string d = std::string(OPENSWMM_FV_TEST_OUT_DIR) + "/options_api";
+    std::error_code ec;
+    fs::create_directories(d, ec);
+    const std::string path = d + "/report_" + name + ".inp";
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING DYNWAVE\n"
+       << option_line
+       << "START_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 00:10:00\n"
+          "REPORT_STEP 00:05:00\nROUTING_STEP 5\n\n"
+          "[JUNCTIONS]\nJ0 40.0 12.0 0 0 0\n\n"
+          "[OUTFALLS]\nO1 39.6 FREE NO\n\n"
+          "[CONDUITS]\nC0 J0 O1 200.0 0.013 0 0 0\n\n";
+    if (polygon)
+        os << "[XSECTIONS]\nC0 POLYGON 1.0 0 0 0 1 PCIRC\n\n"
+              "[CURVES]\nPCIRC XPOLYGON 2 0 0.41421356237309503\nPCIRC 0 2 0.41421356237309503\n"
+              "PCIRC -2 0 0.41421356237309503\nPCIRC 0 -2 0.41421356237309503\n\n";
+    else
+        os << "[XSECTIONS]\nC0 CIRCULAR 4.0 0 0 0 1\n\n";
+    os << "[REPORT]\nINPUT NO\nCONTROLS NO\n";
+    return path;
+}
+
+/// Runs the deck to its end and returns the report text.
+std::string reportOf(const std::string& inp) {
+    const std::string base = inp.substr(0, inp.size() - 4);
+    SWMM_Engine e = swmm_engine_create();
+    if (!e)
+        return {};
+    if (swmm_engine_open(e, inp.c_str(), (base + ".rpt").c_str(), (base + ".out").c_str(),
+                         nullptr) == SWMM_OK &&
+        swmm_engine_initialize(e) == SWMM_OK && swmm_engine_start(e, 1) == SWMM_OK) {
+        double elapsed = 0.0;
+        while (swmm_engine_step(e, &elapsed) == SWMM_OK && elapsed > 0.0) {
+        }
+        swmm_engine_end(e);
+    } else {
+        ADD_FAILURE() << inp << " does not run";
+    }
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    std::ifstream f(base + ".rpt");
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+}
+
+} // namespace
+
+// The report names the geometry path only when something uses the compiled one:
+// a plain LEGACY run keeps the header every existing model had, EXACT says so,
+// and a POLYGON section under LEGACY says which path the rest of the model is on.
+TEST(XsectGeometryOption, ReportNamesTheGeometryOnlyWhenACompiledSectionIsInPlay) {
+    const std::string plain = reportOf(writeReportDeck("legacy_circle", "", false));
+    ASSERT_FALSE(plain.empty());
+    EXPECT_EQ(plain.find("Cross-Section Geometry"), std::string::npos) << plain;
+    EXPECT_EQ(plain.find("Compiled Cross-Sections"), std::string::npos) << plain;
+
+    const std::string exact =
+        reportOf(writeReportDeck("exact_circle", "XSECT_GEOMETRY EXACT\n", false));
+    EXPECT_NE(exact.find("Cross-Section Geometry ... EXACT"), std::string::npos) << exact;
+    EXPECT_NE(exact.find("Compiled Cross-Sections .. 1 link -> 1 unique section"),
+              std::string::npos)
+        << exact;
+
+    const std::string polygon = reportOf(writeReportDeck("legacy_polygon", "", true));
+    EXPECT_NE(polygon.find("Cross-Section Geometry ... LEGACY"), std::string::npos) << polygon;
+    EXPECT_NE(polygon.find("Compiled Cross-Sections .. 1 link -> 1 unique section"),
+              std::string::npos)
+        << polygon;
 }

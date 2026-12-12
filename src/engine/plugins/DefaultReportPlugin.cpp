@@ -950,8 +950,15 @@ void DefaultReportPlugin::write_preamble(std::FILE* f, const SimulationContext& 
             std::fprintf(f, "\n  Pressure Closure ......... TPA");
         }
 
-        const char* xg_name = (opt.xsect_geometry == XsectGeometryMode::EXACT) ? "EXACT" : "LEGACY";
-        std::fprintf(f, "\n  Cross-Section Geometry ... %s", xg_name);
+        // Shown only when a compiled section is in play: under EXACT, or when a
+        // POLYGON section compiled under LEGACY. A plain LEGACY run keeps the
+        // report header every existing model had, like the other v6-only
+        // options below.
+        if (opt.xsect_geometry == XsectGeometryMode::EXACT || !ctx.cheb_sections.empty()) {
+            const char* xg_name =
+                (opt.xsect_geometry == XsectGeometryMode::EXACT) ? "EXACT" : "LEGACY";
+            std::fprintf(f, "\n  Cross-Section Geometry ... %s", xg_name);
+        }
 
         // promptperf.md Phase C diagnostic: a compiled ChebSection is shared
         // (memoized) across every link with an identical geometric identity
