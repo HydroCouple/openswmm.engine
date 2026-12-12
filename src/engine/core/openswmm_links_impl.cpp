@@ -2042,6 +2042,24 @@ SWMM_ENGINE_API int swmm_link_set_polygon(SWMM_Engine engine, int link, const do
     if (!(cs.y_full > 0.0) || !(cs.a_full > 0.0))
         return SWMM_ERR_GEOMETRY;
 
+    // Everything the router could still refuse is checked now, on the candidate,
+    // before a single field changes: a refused call must leave the link, the
+    // section list and the solver exactly as they were. (The link may be a
+    // DUMMY conduit the FV mesh never meshed, or the closure may have no slot.)
+    if (running) {
+        openswmm::XSectParams cand{};
+        cand.type = openswmm::link::translateShape(openswmm::XsectShape::POLYGON);
+        cand.y_full = cs.y_full;
+        cand.a_full = cs.a_full;
+        cand.w_max = cs.w_max;
+        cand.r_full = cs.r_full;
+        cand.s_full = cs.s_full;
+        cand.s_max = cs.s_max;
+        cand.cheb = &cs;
+        if (!eng->router().canRefreshConduitGeometry(ctx, link, cand))
+            return SWMM_ERR_GEOMETRY;
+    }
+
     // Append rather than overwrite. ctx.cheb_sections is a std::deque precisely
     // so existing raw pointers into it stay valid across growth — the batch
     // groups and every FvGeometry::xs hold such pointers, and a mid-run

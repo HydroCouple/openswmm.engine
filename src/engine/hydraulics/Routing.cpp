@@ -2601,6 +2601,43 @@ void Router::publishFv(SimulationContext& ctx, double dt) {
 // Router::refreshConduitGeometry — run-time cross-section change (Phase 7)
 // ============================================================================
 
+namespace {
+
+/// The mesh row a link owns, or -1: conduit_link is the mesh's own row -> link
+/// map, so this stays correct even if the FV mesh skipped conduits the context
+/// still carries (a DUMMY conduit is left unmeshed on purpose).
+int fvConduitRow(const fv::NetworkMeshData& mesh, int link_j) {
+    for (int r = 0; r < mesh.n_conduits(); ++r)
+        if (mesh.conduit_link[static_cast<std::size_t>(r)] == link_j)
+            return r;
+    return -1;
+}
+
+} // namespace
+
+bool Router::canRefreshConduitGeometry(const SimulationContext& ctx, int link_j,
+                                       const XSectParams& candidate) const {
+    if (model_ != RouteModel::FV || !fv_solver_)
+        return false;
+    if (link_j < 0 || link_j >= ctx.n_links())
+        return false;
+    const int row = fvConduitRow(fv_mesh_, link_j);
+    if (row < 0)
+        return false;
+    if (!(candidate.y_full > 0.0) || !(candidate.a_full > 0.0))
+        return false;
+    // The same construction refreshConduitGeometry performs, on a scratch
+    // geometry: a closure without a slot would divide by t_slot == 0 above the
+    // crown, so it is refused here rather than discovered as a NaN mid-run.
+    fv::FvGeometry g{};
+    fv::buildGeometry(
+        candidate, xsect::isOpen(candidate), fv_opts_.slot_celerity, g,
+        fv_mesh_
+            .geom[static_cast<std::size_t>(fv_mesh_.conduit_section[static_cast<std::size_t>(row)])]
+            .barrels);
+    return g.t_slot > 0.0;
+}
+
 bool Router::refreshConduitGeometry(SimulationContext& ctx, int link_j, fv::GeomChangePolicy policy,
                                     double t_now, double bed_offset, double* displaced) {
     if (displaced)
@@ -2621,16 +2658,8 @@ bool Router::refreshConduitGeometry(SimulationContext& ctx, int link_j, fv::Geom
         groups_.attachChebSections(ctx);
     }
 
-    // Find the conduit row this link owns a mesh entry for. conduit_link is the
-    // mesh's own row -> link map, so this stays correct even if the FV mesh
-    // skipped conduits the context still carries.
-    int row = -1;
-    for (int r = 0; r < fv_mesh_.n_conduits(); ++r) {
-        if (fv_mesh_.conduit_link[static_cast<std::size_t>(r)] == link_j) {
-            row = r;
-            break;
-        }
-    }
+    // Find the conduit row this link owns a mesh entry for.
+    const int row = fvConduitRow(fv_mesh_, link_j);
     if (row < 0)
         return false;
 

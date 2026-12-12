@@ -32,6 +32,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -386,6 +387,67 @@ TEST(LinkPolygonRuntime, MidRunChangeIsRefusedUnderDynwave) {
 // ---------------------------------------------------------------------------
 // Boundary validation reaches the caller as SWMM_ERR_GEOMETRY, not silence.
 // ---------------------------------------------------------------------------
+
+namespace {
+
+/// The two-conduit chain with C0 declared DUMMY: connectivity without a
+/// section, which the FV mesh leaves unmeshed.
+std::string writeDummyModel(const std::string& name) {
+    const std::string path = outDir() + "/" + name + ".inp";
+    std::ofstream os(path);
+    os << "[OPTIONS]\nFLOW_UNITS           CFS\nFLOW_ROUTING         FV\n"
+          "START_DATE           01/01/2026\nSTART_TIME           00:00:00\n"
+          "END_DATE             01/01/2026\nEND_TIME             01:00:00\n"
+          "REPORT_STEP          00:05:00\nROUTING_STEP         5\n"
+          "ALLOW_PONDING        NO\n\n"
+          "[JUNCTIONS]\nJ0  40.0  12.0  0  0  0\nJ1  39.6  12.0  0  0  0\n\n"
+          "[OUTFALLS]\nO1  39.2  FREE  NO\n\n"
+          "[CONDUITS]\n"
+          "C0  J0  J1  200.0  0.013  0  0  0\n"
+          "C1  J1  O1  200.0  0.013  0  0  0\n\n"
+          "[XSECTIONS]\nC0  DUMMY  0  0  0  0  1\nC1  CIRCULAR  4.0  0  0  0  1\n\n"
+          "[INFLOWS]\nJ0  FLOW  \"\"  FLOW  1.0  1.0  12.0\n\n"
+          "[REPORT]\nINPUT  NO\nCONTROLS  NO\n";
+    return path;
+}
+
+} // namespace
+
+// A change the router refuses mid-run must leave the model as it was. The
+// setter used to install the section, retag the link POLYGON and recompute its
+// conveyance before asking the router, which then found no mesh row for a DUMMY
+// conduit: the call failed, the link was a POLYGON with a compiled section the
+// solver had never seen, and the report counted a section no link used.
+TEST(LinkPolygonRuntime, ARefusedMidRunChangeLeavesTheModelUntouched) {
+    FvRun r;
+    ASSERT_NO_FATAL_FAILURE(r.open(writeDummyModel("dummy_refused"), "dummy_refused"));
+    ASSERT_NO_FATAL_FAILURE(stepTo(r.e, 0.02));
+
+    std::vector<double> x, y;
+    circlePolyline(4.0, 16, x, y);
+    double d = -1.0;
+    EXPECT_EQ(
+        swmm_link_set_polygon(r.e, r.link, x.data(), y.data(), static_cast<int>(x.size()), 0, &d),
+        SWMM_ERR_GEOMETRY);
+    EXPECT_EQ(d, 0.0);
+
+    int shape = -1;
+    double g1 = 0, g2 = 0, g3 = 0, g4 = 0;
+    ASSERT_EQ(swmm_link_get_xsect(r.e, r.link, &shape, &g1, &g2, &g3, &g4), SWMM_OK);
+    EXPECT_EQ(shape, SWMM_XSECT_DUMMY) << "the link was retagged by a refused call";
+    int n = 0;
+    EXPECT_EQ(swmm_link_get_polygon(r.e, r.link, nullptr, nullptr, &n), SWMM_ERR_GEOMETRY);
+    EXPECT_EQ(n, 0) << "a compiled section was attached by a refused call";
+
+    // The run completes, and its report counts no compiled section: the one the
+    // refused call built was never kept.
+    ASSERT_NO_FATAL_FAILURE(stepTo(r.e, 1.0));
+    ASSERT_EQ(swmm_engine_end(r.e), 0);
+    std::ifstream rpt(outDir() + "/dummy_refused.rpt");
+    std::stringstream ss;
+    ss << rpt.rdbuf();
+    EXPECT_EQ(ss.str().find("Compiled Cross-Sections"), std::string::npos) << ss.str();
+}
 
 TEST(LinkPolygonRuntime, InvalidBoundariesAreRejected) {
     const std::string inp = writeModel("reject", "FV");

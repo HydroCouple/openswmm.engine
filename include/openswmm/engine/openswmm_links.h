@@ -1767,6 +1767,8 @@ SWMM_ENGINE_API int swmm_link_set_tag(SWMM_Engine engine, int idx, const char* t
  *          boundary (fewer than 3 points, self-intersecting, zero area,
  *          non-finite coordinate), when it does not compile to a usable
  *          closure, or when the link is not an FV-routed conduit (below).
+ *          A refused call changes nothing: the link keeps its section, no
+ *          compiled section is added, and the solver state is untouched.
  *
  * @warning **Run-time change is FV-only.** Under `FLOW_ROUTING FV` the solver
  *          state is per-cell flow AREA, which is exactly what a section change

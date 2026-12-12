@@ -262,6 +262,25 @@ public:
     const XSectGroups& xsectGroups() const { return groups_; }
 
     /**
+     * @brief Whether refreshConduitGeometry would accept @p candidate for a link.
+     *
+     * @details Everything refreshConduitGeometry can refuse is checked here
+     *          without touching the context, the batch groups or the solver:
+     *          FV must be the running solver, the link must own a mesh row (a
+     *          DUMMY conduit is left unmeshed), and the candidate's closure must
+     *          have a usable slot. The C API calls this BEFORE it installs a new
+     *          section, so a refused change leaves the model exactly as it was.
+     *
+     * @param ctx        model context, unchanged.
+     * @param link_j     LinkData row.
+     * @param candidate  the section as it would be installed (its compiled
+     *                   boundary attached through XSectParams::cheb).
+     * @returns true when refreshConduitGeometry would succeed for it.
+     */
+    bool canRefreshConduitGeometry(const SimulationContext& ctx, int link_j,
+                                   const XSectParams& candidate) const;
+
+    /**
      * @brief Adopt a link's changed cross-section mid-run (Phase 7).
      *
      * @details Rebuilds the batch SoA entry, rebuilds the conduit's FV closure,
