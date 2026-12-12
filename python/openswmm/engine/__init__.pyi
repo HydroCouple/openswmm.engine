@@ -76,10 +76,15 @@ from ._edit import (
 # =============================================================================
 from ._nodes import Nodes as Nodes
 from ._links import Links as Links
-from ._geometry import CrossSection as CrossSection
+from ._geometry import (
+    BoundaryCheck as BoundaryCheck,
+    CrossSection as CrossSection,
+    SectionBoundary as SectionBoundary,
+)
 from ._xsect import (
     XSectionGeometry as XSectionGeometry,
     shape_name as shape_name,
+    validate_boundary as validate_boundary,
 )
 from ._subcatchments import Subcatchments as Subcatchments
 from ._gages import Gages as Gages
@@ -168,6 +173,7 @@ from ._enums import (
     OrificeType as OrificeType,
     OutletRatingType as OutletRatingType,
     GeomChangePolicy as GeomChangePolicy,
+    BoundaryCode as BoundaryCode,
     RouteModel as RouteModel,
     WeirType as WeirType,
     XSectShape as XSectShape,

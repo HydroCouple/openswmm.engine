@@ -202,8 +202,8 @@ from ._exceptions import (
 # =============================================================================
 from ._model import ModelBuilder
 from ._edit import ModelEditor, ImpactEntry, ConversionResult, DeleteRecord, TypeChange
-from ._geometry import CrossSection
-from ._xsect import XSectionGeometry, shape_name
+from ._geometry import BoundaryCheck, CrossSection, SectionBoundary
+from ._xsect import XSectionGeometry, boundary_error_name, shape_name, validate_boundary
 from ._report import (
     get_report_snapshot,
     ReportSnapshot,
@@ -325,7 +325,7 @@ from ._enums import (
     # Nodes / editing
     DividerType, RefType,
     # Tables / model files
-    TableType, FilePathRole, UserFlagType,
+    TableType, BoundaryCode, FilePathRole, UserFlagType,
     # Transport processes — heat, water age, reactions
     HeatFluxModule, HeatShortwaveMode, HeatRadiativeParam, HeatSolarParam,
     HeatCloudParam, HeatSourceKind, HeatSedimentParam, HeatAttr, HeatOverrideScope,
@@ -356,8 +356,12 @@ __all__ = [
     "ModelBuilder", "ModelEditor", "ImpactEntry", "ConversionResult", "DeleteRecord", "TypeChange",
     # --- Geometry helpers ---
     "CrossSection",
+    "SectionBoundary",
+    "BoundaryCheck",
     "XSectionGeometry",
     "shape_name",
+    "validate_boundary",
+    "boundary_error_name",
     # --- Report snapshot ---
     "get_report_snapshot",
     "ReportSnapshot", "RoutingDiagnostics",
@@ -406,7 +410,7 @@ __all__ = [
     "SurfaceForcingMode", "SurfaceBoundaryType",
     "SurfaceInfilMethod", "SurfaceInfilDest", "NodeCoupling2DType",
     "DividerType", "RefType",
-    "TableType", "FilePathRole", "UserFlagType",
+    "TableType", "BoundaryCode", "FilePathRole", "UserFlagType",
     # --- Enumerations: transport processes ---
     "HeatFluxModule", "HeatShortwaveMode", "HeatRadiativeParam", "HeatSolarParam",
     "HeatCloudParam", "HeatSourceKind", "HeatSedimentParam", "HeatAttr",

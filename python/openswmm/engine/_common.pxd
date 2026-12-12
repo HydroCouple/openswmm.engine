@@ -344,6 +344,14 @@ cdef extern from "openswmm_links.h":
                                    double* displaced_volume_out)
     cdef int swmm_link_get_polygon(SWMM_Engine e, int link,
                                    double* x, double* y, int* n)
+    cdef int swmm_link_set_section_boundary(SWMM_Engine e, int link,
+                                            const double* x, const double* y,
+                                            const double* bulge, int n,
+                                            int is_open, int policy,
+                                            double* displaced_volume_out)
+    cdef int swmm_link_get_section_boundary(SWMM_Engine e, int link,
+                                            double* x, double* y, double* bulge,
+                                            int* n, int* is_open)
     # Geometry setters
     cdef int swmm_link_set_length(SWMM_Engine e, int idx, double length)
     cdef int swmm_link_set_roughness(SWMM_Engine e, int idx, double n)
@@ -798,6 +806,12 @@ cdef extern from "openswmm_tables.h":
     cdef int swmm_table_add_point(SWMM_Engine e, int idx, double x, double y)
     cdef int swmm_table_get_point_count(SWMM_Engine e, int idx, int* count)
     cdef int swmm_table_get_point(SWMM_Engine e, int idx, int pt_idx, double* x, double* y)
+    # XPOLYGON vertices: (x, y, bulge)
+    cdef int swmm_curve_add_vertex(SWMM_Engine e, int idx, double x, double y, double bulge)
+    cdef int swmm_curve_get_vertex(SWMM_Engine e, int idx, int pt_idx,
+                                   double* x, double* y, double* bulge)
+    cdef int swmm_curve_set_vertices(SWMM_Engine e, int idx, const double* x,
+                                     const double* y, const double* bulge, int n)
     cdef int swmm_table_clear(SWMM_Engine e, int idx)
     # Lookup
     cdef int swmm_table_lookup(SWMM_Engine e, int idx, double x, double* y)
@@ -1510,6 +1524,14 @@ cdef extern from "openswmm_xsect.h":
                                       double back_width, double back_slope,
                                       double back_roughness,
                                       int unit_system, SWMM_XSect* out)
+    cdef int swmm_xsect_create_polygon(const double* x, const double* y,
+                                       const double* bulge, int n, double scale,
+                                       int is_open, int unit_system, SWMM_XSect* out)
+    cdef int swmm_xsect_validate_boundary(const double* x, const double* y,
+                                          const double* bulge, int n, int is_open,
+                                          int* code, int* element, int* partner,
+                                          int* pieces_used, int* pieces_max)
+    cdef const char* swmm_xsect_boundary_error_name(int code)
     cdef int swmm_link_create_xsect(SWMM_Engine e, int link_idx, SWMM_XSect* out)
     cdef int swmm_xsect_free(SWMM_XSect xs)
 

@@ -59,6 +59,7 @@ from ._enums import (
     GeomChangePolicy, LinkType, OrificeType, OutletRatingType, WeirType, XSectShape,
 )
 from ._exceptions import ElementNotFoundError, StaleObjectError
+from ._geometry import SectionBoundary
 from ._geometry import CrossSection
 
 
@@ -278,9 +279,8 @@ cdef class XSection:
         The vertices are in project length units, in boundary order; the chain
         closes implicitly, so the first vertex is not repeated.
 
-        Arc segments read back by their endpoints only — the bulge is not
-        recoverable through the C API, so a boundary that came from a
-        ``[CURVES] XPOLYGON`` with arcs reads back as the inscribed polyline.
+        Arc segments read back by their endpoints only; :meth:`boundary`
+        returns the bulges and the open flag as well.
 
         A boundary installed through :meth:`set_polygon` reads back vertex for
         vertex only when it was already in the engine's normal form: traced
@@ -305,6 +305,83 @@ cdef class XSection:
             return xs, ys
         _check(swmm_link_get_polygon(e, idx, &xs[0], &ys[0], &n))
         return xs, ys
+
+    def boundary(self):
+        """Return this link's POLYGON boundary with its arcs and open flag.
+
+        Vertex *i* joins vertex *(i+1) mod n*: by a straight segment when the
+        bulge is 0, by a circular arc of sweep ``4*atan(bulge)`` otherwise.
+        Coordinates are project length units in the engine's normal form (see
+        :meth:`polygon`).
+
+        @return: A :class:`~openswmm.engine.SectionBoundary`.
+        @raise GeometryError: The link carries no compiled POLYGON section.
+        """
+        _check_fresh(self._link)
+        cdef SWMM_Engine e = _h(self._link._solver)
+        cdef int idx = self._link._index
+        cdef int n = 0
+        cdef int is_open = 0
+        # First pass: NULL buffers query the vertex count.
+        _check(swmm_link_get_section_boundary(e, idx, NULL, NULL, NULL, &n, &is_open))
+        cdef np.ndarray[double, ndim=1] xs = np.empty(n, dtype=np.float64)
+        cdef np.ndarray[double, ndim=1] ys = np.empty(n, dtype=np.float64)
+        cdef np.ndarray[double, ndim=1] bs = np.empty(n, dtype=np.float64)
+        if n > 0:
+            _check(swmm_link_get_section_boundary(e, idx, &xs[0], &ys[0], &bs[0], &n, &is_open))
+        return SectionBoundary(xs, ys, bs, bool(is_open))
+
+    def set_boundary(self, x, y, policy, *, bulge=None, is_open=False) -> float:
+        """Replace this conduit's cross-section with a boundary of lines and arcs.
+
+        The general form of :meth:`set_polygon`: vertex *i* joins vertex
+        *(i+1) mod n* by a straight segment when ``bulge[i]`` is 0 and by a
+        circular arc of sweep ``4*atan(bulge[i])`` otherwise (a positive bulge
+        turns counter-clockwise, as in DXF). The section is compiled and
+        installed the same way, and the same rules on timing, hot starts and
+        the returned volume apply.
+
+        @param x: Boundary x-coordinates, project length units; at least 3.
+        @param y: Boundary y-coordinates, same length as *x*.
+        @param policy: A :class:`GeomChangePolicy`.
+        @keyword bulge: Bulge per vertex, each in [-1, 1]; ``None`` for an
+            all-straight boundary.
+        @keyword is_open: ``True`` for an open channel, ``False`` for a closed
+            conduit with a crown.
+        @return: Water volume removed from the conduit, in project volume
+            units (positive = removed; always 0 for ``CONSERVE_VOLUME``).
+        @raise ValueError: The arrays disagree in length, fewer than 3 vertices
+            were given, or *policy* is not a GeomChangePolicy member.
+        @raise GeometryError: The boundary is not a simple chain, a bulge lies
+            outside [-1, 1], it does not compile, or the run has started under a
+            routing model other than FV.
+        @raise BadParamError: The link is not a conduit.
+        """
+        _check_fresh(self._link)
+        cdef np.ndarray[double, ndim=1] xs = np.ascontiguousarray(x, dtype=np.float64)
+        cdef np.ndarray[double, ndim=1] ys = np.ascontiguousarray(y, dtype=np.float64)
+        cdef np.ndarray[double, ndim=1] bs
+        cdef const double* bp = NULL
+        if xs.shape[0] != ys.shape[0]:
+            raise ValueError(
+                f"x and y must be the same length (got {xs.shape[0]} and {ys.shape[0]})"
+            )
+        cdef int n = xs.shape[0]
+        if n < 3:
+            raise ValueError(f"a boundary needs at least 3 vertices (got {n})")
+        if bulge is not None:
+            bs = np.ascontiguousarray(bulge, dtype=np.float64)
+            if bs.shape[0] != n:
+                raise ValueError(
+                    f"bulge must have one value per vertex (got {bs.shape[0]} for {n})"
+                )
+            bp = &bs[0]
+        cdef int pol = int(GeomChangePolicy(policy))
+        cdef double displaced = 0.0
+        _check(swmm_link_set_section_boundary(
+            _h(self._link._solver), self._link._index,
+            &xs[0], &ys[0], bp, n, 1 if is_open else 0, pol, &displaced))
+        return displaced
 
     def set_polygon(self, x, y, policy) -> float:
         """Replace this conduit's cross-section with a closed polygon boundary.

@@ -938,6 +938,23 @@ class TableType(IntEnum):
     CURVE_PUMP3 = 9
     CURVE_PUMP4 = 10
     CURVE_PUMP5 = 11
+    CURVE_WEIR = 12
+    CURVE_XPOLYGON = 13
+
+
+class BoundaryCode(IntEnum):
+    """Verdict of ``validate_boundary`` on a POLYGON boundary."""
+
+    OK = 0
+    TOO_FEW_POINTS = 1
+    SELF_INTERSECTING = 2
+    ZERO_AREA = 3
+    NON_FINITE = 4
+    PIECES_EXHAUSTED = 5
+    NOT_MONOTONE = 6
+    BULGE_TOO_LARGE = 7
+    MALFORMED_CURVE_ROW = 8
+    POOL_EXHAUSTED = 9
 
 
 class FilePathRole(IntEnum):

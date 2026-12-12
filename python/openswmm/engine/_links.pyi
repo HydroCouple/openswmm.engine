@@ -35,7 +35,7 @@ from ._enums import (
     GeomChangePolicy, LinkType, OrificeType, OutletRatingType, WeirType,
     XSectShape,
 )
-from ._geometry import CrossSection
+from ._geometry import CrossSection, SectionBoundary
 from ._nodes import Node
 from ._solver import Solver
 from ._xsect import XSectionGeometry
@@ -69,6 +69,9 @@ class XSection:
     def polygon(self) -> Tuple[NDArray[np.float64], NDArray[np.float64]]: ...
     def set_polygon(self, x: Any, y: Any,
                     policy: GeomChangePolicy) -> float: ...
+    def boundary(self) -> SectionBoundary: ...
+    def set_boundary(self, x: Any, y: Any, policy: GeomChangePolicy, *,
+                     bulge: Any | None = ..., is_open: bool = ...) -> float: ...
     def __iter__(self) -> Iterator[Any]: ...
 
 

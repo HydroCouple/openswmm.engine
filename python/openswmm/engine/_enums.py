@@ -1100,6 +1100,8 @@ class TableType(IntEnum):
     @cvar CURVE_PUMP3: Pump curve type 3 (volume vs time).
     @cvar CURVE_PUMP4: Pump curve type 4 (depth vs speed).
     @cvar CURVE_PUMP5: Pump curve type 5 (head vs flow, variable speed).
+    @cvar CURVE_WEIR: Weir rating curve.
+    @cvar CURVE_XPOLYGON: POLYGON cross-section boundary: (x, y, bulge) vertices.
     """
 
     TIMESERIES = 0
@@ -1114,6 +1116,40 @@ class TableType(IntEnum):
     CURVE_PUMP3 = 9
     CURVE_PUMP4 = 10
     CURVE_PUMP5 = 11
+    CURVE_WEIR = 12
+    CURVE_XPOLYGON = 13
+
+
+class BoundaryCode(IntEnum):
+    """Verdict of :func:`openswmm.engine.validate_boundary` on a POLYGON boundary.
+
+    Mirrors the codes the engine's boundary builder and section compiler
+    share (C{xsboundary::BoundaryError} and C{chebsec::compile}); the C API
+    names them through C{swmm_xsect_boundary_error_name}.
+
+    @cvar OK: The boundary compiles.
+    @cvar TOO_FEW_POINTS: Fewer than 3 vertices.
+    @cvar SELF_INTERSECTING: Two non-adjacent chords cross.
+    @cvar ZERO_AREA: No enclosed area or no height.
+    @cvar NON_FINITE: A coordinate or bulge is NaN or infinite.
+    @cvar PIECES_EXHAUSTED: The section needs more Chebyshev pieces than the
+        compiler has; fewer vertices or gentler arcs.
+    @cvar NOT_MONOTONE: Area does not grow with depth.
+    @cvar BULGE_TOO_LARGE: A bulge beyond 1, a sweep past a half circle.
+    @cvar MALFORMED_CURVE_ROW: Raised by the [CURVES] parser alone.
+    @cvar POOL_EXHAUSTED: The compiler's coefficient pool is full.
+    """
+
+    OK = 0
+    TOO_FEW_POINTS = 1
+    SELF_INTERSECTING = 2
+    ZERO_AREA = 3
+    NON_FINITE = 4
+    PIECES_EXHAUSTED = 5
+    NOT_MONOTONE = 6
+    BULGE_TOO_LARGE = 7
+    MALFORMED_CURVE_ROW = 8
+    POOL_EXHAUSTED = 9
 
 
 class FilePathRole(IntEnum):
