@@ -1579,6 +1579,11 @@ static void apply_area_hydrad_kernel(const ShapeGroup& g, const double* local_d,
                 local_h[uk] = xsect::getRofY(xs, local_d[uk]);
             }
         }
+        // The compiled pair is complete here. Without this return the slice fell
+        // through to apply_area_kernel and apply_hydrad_kernel below, which
+        // evaluated the same compiled sections twice more (same values, three
+        // times the work on every STEP D call).
+        return;
     } else if (g.shape == XSectShape::CIRCULAR || g.shape == XSectShape::FORCE_MAIN) {
         xsect_batch::area_hydrad_circular(local_d + lo, norm_param(g) + lo, g.a_full.data() + lo,
                                           g.r_full.data() + lo, local_a + lo, local_h + lo, n);
