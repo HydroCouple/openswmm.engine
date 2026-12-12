@@ -69,6 +69,38 @@ double absoluteProductIntegral(double q0, double q1, double v0, double v1, doubl
                (f(cuts[i]) + 4 * f(0.5 * (cuts[i] + cuts[i + 1])) + f(cuts[i + 1])) / 6;
     return sum * dt;
 }
+/** @brief Add the integrals of Q V and Q^2 over one reporting interval to a storage node's sums.
+ * @param signals Start and end values of linearly varying signed signals (m3/s) whose positive
+ * parts add up to the node's outflow Q: flow leaving through each link, withdrawal, overflow.
+ * @param v0 Stored volume (m3) at the interval's start.
+ * @param v1 Stored volume (m3) at the interval's end; it varies linearly in between.
+ * @param dt Positive interval seconds; not validated here.
+ * @param cuts Scratch storage, overwritten.
+ * @param[in,out] qv Sum the integral of Q V (m6/s) is added to.
+ * @param[in,out] qq Sum the integral of Q^2 (m6/s) is added to.
+ * Split where any signal changes sign, Q is linear on each piece and both products are
+ * quadratic, which Simpson's rule integrates exactly. */
+void addOutflowProducts(const std::vector<std::pair<double, double>>& signals, double v0, double v1,
+                        double dt, std::vector<double>& cuts, double& qv, double& qq) {
+    cuts.assign({0.0, 1.0});
+    for (const auto& [a, b] : signals)
+        if ((a < 0 && b > 0) || (a > 0 && b < 0))
+            cuts.push_back(a / (a - b));
+    std::sort(cuts.begin(), cuts.end());
+    const auto q = [&](double s) {
+        double sum = 0;
+        for (const auto& [a, b] : signals)
+            sum += std::max(a + (b - a) * s, 0.0);
+        return sum;
+    };
+    const auto v = [&](double s) { return v0 + (v1 - v0) * s; };
+    for (size_t i = 0; i + 1 < cuts.size(); ++i) {
+        const double a = cuts[i], b = cuts[i + 1], m = 0.5 * (a + b);
+        const double qa = q(a), qm = q(m), qb = q(b);
+        qv += dt * (b - a) * (qa * v(a) + 4 * qm * v(m) + qb * v(b)) / 6;
+        qq += dt * (b - a) * (qa * qa + 4 * qm * qm + qb * qb) / 6;
+    }
+}
 /** @brief Invoke an optional progress callback and interpret nonzero as cancellation.
  * @param cb Optional synchronous callback, which must not throw/reenter tracer state.
  * @param u Borrowed opaque context forwarded unchanged.
@@ -318,10 +350,11 @@ std::string FlowTracer::cacheKey(const char* digest) const {
     return s.str();
 }
 int FlowTracer::derive() {
-    for (auto& n : na) {
-        n.outgoing_m3s = 0;
-        n.residence_s = 0;
-        n.flags = 0;
+    for (size_t i = 0; i < na.size(); ++i) {
+        na[i].outgoing_m3s = 0;
+        if (nodes[i].type != 2)
+            na[i].residence_s = 0;
+        na[i].flags = 0;
     }
     for (size_t i = 0; i < links.size(); ++i) {
         auto& a = la[i];
@@ -361,7 +394,9 @@ int FlowTracer::derive() {
         double loss = (nodes[i].flags & (SWMM_TRACE_PONDING | SWMM_TRACE_EXTERNAL_EXCHANGE))
                           ? 0
                           : a.overflow_m3s;
-        if (nodes[i].type == 2) {
+        if (nodes[i].type == 2 && !(std::isfinite(a.residence_s) && a.residence_s > 0)) {
+            // A scanned series gives the flow-weighted residence (prepare); averages alone give
+            // mean volume over mean outflow, the same value in steady flow.
             double q = a.outgoing_m3s + a.withdrawal_m3s + loss;
             a.residence_s =
                 q > options.flow_epsilon_m3s ? a.volume_m3 / q : (a.volume_m3 > 0 ? nan : 0);
@@ -456,6 +491,21 @@ int FlowTracer::prepare(const char* path, const char* cache, const char* digest,
            fl = info.source_flow_units < 3 ? ucf::FT_TO_M : 1, fvol = fl * fl * fl;
     na.assign(nodes.size(), {});
     la.assign(links.size(), {});
+    // A storage node's outflow is the positive part of the flow leaving through each of its
+    // links (output column, +1 when the link starts there), plus withdrawal and overflow.
+    std::vector<int> storage;
+    std::vector<std::vector<std::pair<int, int>>> leaving(nodes.size());
+    for (size_t i = 0; i < nodes.size(); ++i)
+        if (nodes[i].type == 2)
+            storage.push_back(int(i));
+    for (size_t i = 0; i < links.size(); ++i) {
+        if (nodes[links[i].from].type == 2)
+            leaving[links[i].from].push_back({lm[i], 1});
+        if (nodes[links[i].to].type == 2)
+            leaving[links[i].to].push_back({lm[i], -1});
+    }
+    std::vector<double> outflowVolume(nodes.size()), outflowSquare(nodes.size()), cuts;
+    std::vector<std::pair<double, double>> signals;
     struct Sample {
         std::vector<float> q, v, lv, nv, lat, in, ov;
     };
@@ -543,6 +593,16 @@ int FlowTracer::prepare(const char* path, const char* cache, const char* digest,
                 a.lateral_in_m3s += positiveIntegral(p.lat[j] * fq, cur.lat[j] * fq, dt);
                 a.withdrawal_m3s += positiveIntegral(-p.lat[j] * fq, -cur.lat[j] * fq, dt);
             }
+            for (int i : storage) {
+                const int j = nm[i];
+                signals.clear();
+                for (const auto& [k, sign] : leaving[i])
+                    signals.push_back({sign * p.q[k] * fq, sign * cur.q[k] * fq});
+                signals.push_back({-p.lat[j] * fq, -cur.lat[j] * fq});
+                signals.push_back({p.ov[j] * fq, cur.ov[j] * fq});
+                addOutflowProducts(signals, p.nv[j] * fvol, cur.nv[j] * fvol, dt, cuts,
+                                   outflowVolume[i], outflowSquare[i]);
+            }
         }
         info.last_report_date = date;
         last = date;
@@ -559,6 +619,12 @@ int FlowTracer::prepare(const char* path, const char* cache, const char* digest,
         a.withdrawal_m3s /= duration;
         a.last_volume_m3 = prev.nv[nm[i]] * fvol;
     }
+    // Flow-weighted storage residence: integral Q V dt / integral Q^2 dt, the flow-weighted mean
+    // volume over the flow-weighted mean outflow, so periods without outflow do not lengthen it
+    // as the run grows longer. derive() keeps it; without outflow it falls back to mean values.
+    for (int i : storage)
+        if (outflowSquare[i] > 0)
+            na[i].residence_s = outflowVolume[i] / outflowSquare[i];
     for (size_t i = 0; i < links.size(); ++i) {
         auto& a = la[i];
         // Flow-weighted mean speed: integral |Q||v| dt / integral |Q| dt, 0 without flow.

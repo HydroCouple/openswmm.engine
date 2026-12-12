@@ -392,6 +392,66 @@ TEST(FlowTraceReports, FlowWeightedSpeedSplitsWhereFlowAndVelocityChangeSign) {
     EXPECT_NEAR(101100. / 32400, f.la[0].absolute_velocity_mps, 1e-9);
     EXPECT_NEAR(30 * 32400. / 101100, f.la[0].travel_s, 1e-8);
 }
+// The same report for storage: residence was mean volume over mean outflow, so a pond holding its
+// volume through still periods looked slower the longer the run (12.47 s, then 44.83 s here). Now
+// integral Q V dt / integral Q^2 dt; Q = |q| (outflow, then withdrawal) and V = 10, 20, 40, held:
+// Q V gives 54000 + 912000 + 5184000 (recession) and Q^2 4800 + 124800 + 518400. The first hour's
+// Q V needs the split where q changes sign: unsplit Simpson gives 36000 there, not 54000.
+TEST(FlowTraceReports, StorageResidenceDoesNotGrowWithAStillTail) {
+    const auto event = writeOutput("event-then-still.out", 3, false, 3, 0, false, false, 1);
+    const auto tailed = writeOutput("event-then-still-longer.out", 3, false, 3, 0, false, false, 4);
+    const auto cache = std::string(TRACE_TEST_OUTPUT) + "/event-then-still-longer.trace.nc";
+    std::filesystem::remove(cache);
+    Fixture a({{"S", 2, 0}, {"O", 1, 0}}, {{"SO", 0, 1, 0, 30}});
+    Fixture b({{"S", 2, 0}, {"O", 1, 0}}, {{"SO", 0, 1, 0, 30}});
+    ASSERT_EQ(0, swmm_trace_prepare(a.h, event.c_str(), nullptr, nullptr, nullptr, nullptr))
+        << swmm_trace_error(a.h);
+    ASSERT_EQ(0,
+              swmm_trace_prepare(b.h, tailed.c_str(), cache.c_str(), "still-v1", nullptr, nullptr))
+        << swmm_trace_error(b.h);
+    ASSERT_EQ(0, swmm_trace_get_averages(a.h, a.na.data(), 2, a.la.data(), 1));
+    ASSERT_EQ(0, swmm_trace_get_averages(b.h, b.na.data(), 2, b.la.data(), 1));
+    const double residence = 6150000. / 648000;
+    EXPECT_NEAR(residence, a.na[0].residence_s, 1e-9);
+    EXPECT_NEAR(residence, b.na[0].residence_s, 1e-9);
+    EXPECT_EQ(0, a.na[0].flags & SWMM_TRACE_UNKNOWN_TIME);
+    // What the Travel Time analysis shows at the outfall: the pond, then the conduit.
+    for (Fixture* f : {&a, &b})
+        ASSERT_EQ(0, swmm_trace_estimate(f->h, SWMM_TRACE_DOWNSTREAM, 0, f->nv.data(), 2,
+                                         f->lv.data(), 1, &f->summary, nullptr, nullptr))
+            << swmm_trace_error(f->h);
+    EXPECT_NEAR(residence + 7.5, a.nv[1].time_s, 1e-7);
+    EXPECT_NEAR(a.nv[1].time_s, b.nv[1].time_s, 1e-7);
+    // The cache keeps the scanned residence.
+    ASSERT_EQ(0,
+              swmm_trace_prepare(b.h, tailed.c_str(), cache.c_str(), "still-v1", nullptr, nullptr));
+    SWMM_TraceInfo info{};
+    swmm_trace_get_info(b.h, &info);
+    EXPECT_EQ(1, info.cache_loaded);
+    ASSERT_EQ(0, swmm_trace_get_averages(b.h, b.na.data(), 2, b.la.data(), 1));
+    EXPECT_NEAR(residence, b.na[0].residence_s, 1e-9);
+}
+// Saved averages fed back (the GUI reopening an analysis) keep the scanned storage residence;
+// hand-made averages without one get mean volume over mean outflow.
+TEST(FlowTraceReports, SetAveragesKeepsAScannedStorageResidence) {
+    const auto event = writeOutput("event-then-still.out", 3, false, 3, 0, false, false, 1);
+    Fixture scanned({{"S", 2, 0}, {"O", 1, 0}}, {{"SO", 0, 1, 0, 30}});
+    ASSERT_EQ(0, swmm_trace_prepare(scanned.h, event.c_str(), nullptr, nullptr, nullptr, nullptr));
+    ASSERT_EQ(0, swmm_trace_get_averages(scanned.h, scanned.na.data(), 2, scanned.la.data(), 1));
+    Fixture reopened({{"S", 2, 0}, {"O", 1, 0}}, {{"SO", 0, 1, 0, 30}});
+    reopened.na = scanned.na;
+    reopened.la = scanned.la;
+    ASSERT_EQ(0, swmm_trace_set_averages(reopened.h, reopened.na.data(), 2, reopened.la.data(), 1,
+                                         nullptr));
+    ASSERT_EQ(0, swmm_trace_get_averages(reopened.h, reopened.na.data(), 2, reopened.la.data(), 1));
+    EXPECT_NEAR(6150000. / 648000, reopened.na[0].residence_s, 1e-9);
+    Fixture handMade({{"S", 2, 0}, {"O", 1, 0}}, {{"SO", 0, 1, 0, 30}});
+    handMade.na[0].volume_m3 = 40;
+    handMade.flow(0, 4);
+    handMade.run();
+    ASSERT_EQ(0, swmm_trace_get_averages(handMade.h, handMade.na.data(), 2, handMade.la.data(), 1));
+    EXPECT_NEAR(10, handMade.na[0].residence_s, 1e-12);
+}
 TEST(FlowTraceReports, LiveOutputScansThePeriodsWrittenSoFar) {
     // Same data as unequal.out, but without the 24-byte footer the engine writes at
     // the end of a run, and with half of a fourth record appended mid-write.

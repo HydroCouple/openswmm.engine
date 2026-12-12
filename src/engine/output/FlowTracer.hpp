@@ -34,7 +34,7 @@ struct Link {
 class FlowTracer {
 public:
     /** Versions reported in SWMM_TraceInfo and written into cache keys: the averages' schema
-     *  and the averaging algorithm (3: flow-weighted link speed). */
+     *  and the averaging algorithm (3: flow-weighted link speed and storage residence). */
     static constexpr int schema_version = 2, algorithm_version = 3;
     std::vector<Node> nodes;
     std::vector<Link> links;
@@ -50,8 +50,9 @@ public:
      * derived state and does not itself reset an already true prepared flag.
      * Conduits use length/flow-weighted absolute velocity for travel seconds, other link
      * types zero.
-     * Storage residence uses volume/outgoing-withdrawal-loss; flagged exchange/ponding
-     * forces approximate/unknown residence as applicable. Unknown times are NaN. */
+     * A storage node keeps a positive finite residence (prepare's flow-weighted value) and
+     * otherwise gets volume/outgoing-withdrawal-loss; flagged exchange/ponding forces
+     * approximate/unknown residence as applicable. Unknown times are NaN. */
     int derive();
     /** live: scan the whole periods already written to an output that may still be
      *  growing (no footer needed, no cache; appends are fine, truncation fails). */
@@ -104,7 +105,8 @@ public:
      * and length-prefixed topology IDs/types/flags/endpoints/lengths. Solver tolerance/
      * iteration count are deliberately absent; no hash/content read is performed here. */
     std::string cacheKey(const char* digest) const;
-    /** @brief Load exact-key HDF5 report metadata and seven-column node/link averages.
+    /** @brief Load exact-key HDF5 report metadata, eight-column node and seven-column link
+     * averages.
      * @param path Required NUL-terminated sidecar filename when HDF5 is enabled.
      * @param key Exact expected cache identity; no digest verification occurs here.
      * @return False without HDF5 or on normal IO/key/dimension/average validation failure.
@@ -116,7 +118,8 @@ public:
     /** @brief Write owned SI averages through an HDF5 staging sidecar and replace the target.
      * @param path Required NUL-terminated destination filename when HDF5 is enabled.
      * @param key Exact identity bytes written with six metadata values and flattened
-     * seven-column node/link averages. Caller supplies coherent prepared state.
+     * eight-column node (with residence) and seven-column link averages. Caller supplies
+     * coherent prepared state.
      * @return False without HDF5 or for a normal create/write/flush/rename failure.
      * A unique sibling .part timestamp/serial file is closed then renamed/replaced;
      * normal failure attempts staging removal. Cache mutex serializes this implementation.

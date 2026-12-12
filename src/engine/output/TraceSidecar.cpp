@@ -100,7 +100,7 @@ bool FlowTracer::readCache(const char* path, const std::string& key) {
                         got == key) {
                         std::vector<double> meta, a, b;
                         if (readArray(file, "report_metadata", meta, 6) &&
-                            readArray(file, "node_averages", a, nodes.size() * 7) &&
+                            readArray(file, "node_averages", a, nodes.size() * 8) &&
                             readArray(file, "link_averages", b, links.size() * 7)) {
                             info = {schema_version,
                                     algorithm_version,
@@ -116,7 +116,7 @@ bool FlowTracer::readCache(const char* path, const std::string& key) {
                             la.assign(links.size(), {});
                             for (size_t i = 0; i < nodes.size(); ++i) {
                                 auto& v = na[i];
-                                size_t j = i * 7;
+                                size_t j = i * 8;
                                 v.volume_m3 = a[j];
                                 v.inflow_m3s = a[j + 1];
                                 v.lateral_in_m3s = a[j + 2];
@@ -124,6 +124,7 @@ bool FlowTracer::readCache(const char* path, const std::string& key) {
                                 v.overflow_m3s = a[j + 4];
                                 v.first_volume_m3 = a[j + 5];
                                 v.last_volume_m3 = a[j + 6];
+                                v.residence_s = a[j + 7];
                             }
                             for (size_t i = 0; i < links.size(); ++i) {
                                 auto& v = la[i];
@@ -178,7 +179,7 @@ bool FlowTracer::writeCache(const char* path, const std::string& key) {
         std::vector<double> a, b;
         for (const auto& v : na)
             a.insert(a.end(), {v.volume_m3, v.inflow_m3s, v.lateral_in_m3s, v.withdrawal_m3s,
-                               v.overflow_m3s, v.first_volume_m3, v.last_volume_m3});
+                               v.overflow_m3s, v.first_volume_m3, v.last_volume_m3, v.residence_s});
         for (const auto& v : la)
             b.insert(b.end(), {v.net_flow_m3s, v.absolute_flow_m3s, v.absolute_velocity_mps,
                                v.forward_volume_m3, v.reverse_volume_m3, v.first_volume_m3,
