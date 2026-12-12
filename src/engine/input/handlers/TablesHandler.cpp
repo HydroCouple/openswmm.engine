@@ -282,10 +282,9 @@ void handle_timeseries(SimulationContext& ctx, const std::vector<std::string>& l
 
 // Legacy CurveTypeWords, in legacy order; table_readCurve reads them with findmatch, so
 // STORAGEZ is STORAGE and PUMP10 is PUMP1. XPOLYGON (not a legacy word) is appended last.
-static constexpr std::string_view kCurveTypeWords[] = {"STORAGE", "DIVERSION", "TIDAL", "RATING",
-                                                       "CONTROL", "SHAPE",     "WEIR",  "PUMP1",
-                                                       "PUMP2",   "PUMP3",     "PUMP4", "PUMP5",
-                                                       "XPOLYGON"};
+static constexpr std::string_view kCurveTypeWords[] = {
+    "STORAGE", "DIVERSION", "TIDAL", "RATING", "CONTROL", "SHAPE",   "WEIR",
+    "PUMP1",   "PUMP2",     "PUMP3", "PUMP4",  "PUMP5",   "XPOLYGON"};
 static constexpr TableType kCurveTypes[] = {
     TableType::CURVE_STORAGE, TableType::CURVE_DIVERSION, TableType::CURVE_TIDAL,
     TableType::CURVE_RATING,  TableType::CURVE_CONTROL,   TableType::CURVE_SHAPE,
