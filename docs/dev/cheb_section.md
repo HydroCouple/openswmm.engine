@@ -338,6 +338,18 @@ generalize to every shape:**
   critical flow reaches the flow, then solves that bracket: within `1e-8` of
   full depth of the exact root up to `1e-6` below the top on every shape
   above, against up to 4% of full depth (a circle's root at 0.96) before.
+- **Load.** Compiling costs 1.1 ms per distinct circle and 0.6-1.6 ms per
+  polygon, so a model with many distinct sections spends much of its run
+  loading: a one-step run of 10,000 distinct EXACT circles loaded in 10.7 s
+  against 0.14 s under LEGACY, about half of its two-hour run. The resolver
+  builds every distinct POLYGON section and EXACT circle ahead of the loops
+  that assign them and compiles them on `THREADS` threads; the loops still
+  assign sections and report problems in link order, and the sections are
+  the same for any thread count. Median of three interleaved one-step runs,
+  `THREADS 1` against `THREADS 8`: 10,000 distinct circles 10.68 to 1.73 s,
+  10,000 distinct polygons 6.38 to 1.20 s, 100,000 circles over 18,001
+  distinct sections 19.92 to 3.96 s, 100,000 distinct polygons 62.97 to
+  11.91 s.
 
 The honest summary, restated from the top-level design document: **this is
 an accuracy-and-architecture project that happens not to cost performance**

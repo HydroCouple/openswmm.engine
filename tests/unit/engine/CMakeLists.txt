@@ -417,6 +417,12 @@ add_gtest_unit(test_engine_polygon_section_growth test_polygon_section_growth.cp
 target_compile_definitions(test_engine_polygon_section_growth PRIVATE
     OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
 
+# The resolver compiles distinct sections on up to THREADS threads; the same deck opened with
+# THREADS 1, 4 and 0 must give the same sections. Writes under tests/output/section_compile_threads.
+add_gtest_unit(test_engine_section_compile_threads test_section_compile_threads.cpp)
+target_compile_definitions(test_engine_section_compile_threads PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
 # An XPOLYGON data row is one vertex, X Y or X Y Bulge; any other count is an error
 # naming the curve and the row. Writes under tests/output/xpolygon_row_rule.
 add_gtest_unit(test_engine_xpolygon_row_rule test_xpolygon_row_rule.cpp)

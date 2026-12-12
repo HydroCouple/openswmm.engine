@@ -36,6 +36,7 @@
 #include "../core/PathResolver.hpp"
 #include "../core/PerfTimers.hpp"
 #include "../core/SimulationContext.hpp"
+#include "../core/ThreadInfo.hpp"
 #include "../core/DateTime.hpp"
 #include "../core/UnitConversion.hpp"
 #include "../hydraulics/xsect_tables.hpp"
@@ -62,6 +63,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <map>
 #include <string>
@@ -69,6 +71,10 @@
 #include <tuple>
 #include <unordered_map>
 #include <utility>
+
+#if defined(SWMM_USE_OPENMP)
+#include <omp.h>
+#endif
 
 namespace {
 /// Geom1 of a POLYGON row as a scale in feet: 0/unset means "no scale given",
@@ -153,6 +159,105 @@ std::string boundary_problem(const openswmm::SimulationContext& ctx, int j, int 
     else if (code == 5) // the compiler's PIECES_EXHAUSTED
         s += ", more than " + std::to_string(openswmm::chebsec::kMaxPieces) + " pieces needed";
     return s + ")";
+}
+
+/// A distinct cross section, built and compiled before the loop that assigns it to links.
+struct PendingSection {
+    std::vector<openswmm::xsboundary::BElem> elems;
+    bool is_open = false;
+    int boundary_rc = 0;        ///< nonzero: no boundary, so nothing was compiled
+    int bad = -1, partner = -1; ///< the vertices a POLYGON boundary's code names
+    int rc = 0;                 ///< compile()'s code
+    openswmm::chebsec::ChebSection cs;
+    std::exception_ptr thrown; ///< what compile() threw, rethrown on the calling thread
+};
+
+/// Compiles every pending section that has a boundary. Each result depends only on its own
+/// boundary, and compile() keeps nothing between calls, so the results do not depend on the
+/// number of threads; the callers still assign sections and report problems in link order.
+/// The team is THREADS (OpenMP's maximum when 0 or less), never more than the sections. A
+/// section compile() refuses keeps only its code: its working stores are released, since a
+/// refused section is never used. What compile() throws (std::bad_alloc) is rethrown here,
+/// the first in section order, as the serial loop it replaces would have let it out.
+void compile_pending(const std::vector<PendingSection*>& pending, int option_threads) {
+    const int n = static_cast<int>(pending.size());
+    int threads = 1;
+#if defined(SWMM_USE_OPENMP)
+    if (n > 1 && !omp_in_parallel())
+        threads = std::min(n, option_threads > 0 ? option_threads
+                                                 : openswmm::threadinfo::ompMaxThreads());
+#else
+    (void)option_threads;
+    (void)threads;
+#endif
+#pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (threads > 1)
+    for (int k = 0; k < n; ++k) {
+        PendingSection& ps = *pending[static_cast<std::size_t>(k)];
+        if (ps.boundary_rc != 0)
+            continue;
+        try {
+            ps.rc = openswmm::chebsec::compile(ps.cs, ps.elems.data(),
+                                               static_cast<int>(ps.elems.size()), ps.is_open);
+            if (ps.rc != 0)
+                ps.cs = openswmm::chebsec::ChebSection{};
+        } catch (...) {
+            ps.thrown = std::current_exception();
+        }
+    }
+    for (const PendingSection* ps : pending)
+        if (ps->thrown)
+            std::rethrow_exception(ps->thrown);
+}
+
+/// A POLYGON link's boundary from its curve @p ci: the curve's coordinates times the link's
+/// scale, its bulges as they are (a bulge, tan(theta/4), does not scale).
+void build_polygon_boundary(const openswmm::SimulationContext& ctx, std::size_t uj, int ci,
+                            PendingSection& ps) {
+    const auto& tbl = ctx.tables.tables[static_cast<std::size_t>(ci)];
+    const int us = openswmm::ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
+    const double scale =
+        polygon_scale_ft(ctx.links.xsect_geom1[uj],
+                         openswmm::ucf::Ucf[openswmm::ucf::LENGTH][static_cast<std::size_t>(us)]);
+    ps.is_open = ctx.links.xsect_geom2[uj] != 0.0;
+    std::vector<double> px(tbl.x.size()), py(tbl.y.size());
+    for (std::size_t i = 0; i < tbl.x.size(); ++i) {
+        px[i] = tbl.x[i] * scale;
+        py[i] = tbl.y[i] * scale;
+    }
+    const double* bulge_ptr = tbl.bulge.empty() ? nullptr : tbl.bulge.data();
+    ps.boundary_rc = openswmm::xsboundary::fromArcSpec(px.data(), py.data(), bulge_ptr,
+                                                       static_cast<int>(px.size()), ps.elems,
+                                                       &ps.bad, &ps.partner);
+}
+
+/// Gives POLYGON link @p j the section in @p ps: 2 with @p error set when its boundary or
+/// compile failed, leaving @p ps as it was; else 0, with the section moved into a slot.
+int install_polygon_section(openswmm::SimulationContext& ctx, int j, PendingSection& ps,
+                            std::string* error) {
+    if (ps.boundary_rc != 0 || ps.rc != 0) {
+        if (error)
+            *error = ps.boundary_rc != 0
+                         ? boundary_problem(ctx, j, ps.boundary_rc, ps.bad, ps.partner)
+                         : boundary_problem(ctx, j, ps.rc, -1, -1);
+        return 2;
+    }
+    // Parse time appends; swmm_link_set_xsect on an opened model has just
+    // released the link's slot, which comes straight back here.
+    const auto uj = static_cast<std::size_t>(j);
+    const int cheb_idx = openswmm::input::take_cheb_slot(ctx, j, /*reuse_own=*/true);
+    auto& cs = ctx.cheb_sections[static_cast<std::size_t>(cheb_idx)];
+    cs = std::move(ps.cs);
+    ctx.cheb_boundaries[static_cast<std::size_t>(cheb_idx)] = std::move(ps.elems);
+
+    ctx.links.xsect_y_full[uj] = cs.y_full;
+    ctx.links.xsect_a_full[uj] = cs.a_full;
+    ctx.links.xsect_r_full[uj] = cs.r_full;
+    ctx.links.xsect_w_max[uj] = cs.w_max;
+    ctx.links.xsect_s_full[uj] = cs.s_full;
+    ctx.links.xsect_s_max[uj] = cs.s_max;
+    ctx.links.xsect_yw_max[uj] = cs.yw_max;
+    ctx.links.xsect_cheb_idx[uj] = cheb_idx;
+    return 0;
 }
 
 } // namespace
@@ -3685,6 +3790,30 @@ void resolve_cross_references(SimulationContext& ctx) {
         std::map<std::tuple<int, double, bool>, int> polygon_memo;
         const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
         const double ucf_len = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(us)];
+
+        // Every distinct (curve, scale, open) the loop below assigns is built and
+        // compiled ahead of it, in parallel; the loop still assigns sections and
+        // reports problems link by link.
+        std::map<std::tuple<int, double, bool>, PendingSection> polygon_ahead;
+        {
+            std::vector<PendingSection*> order;
+            for (int j = 0; j < n_links; ++j) {
+                const auto uj = static_cast<std::size_t>(j);
+                int ci = -1;
+                if (ctx.links.xsect_shape[uj] != XsectShape::POLYGON ||
+                    !polygon_curve_problem(ctx, uj, ci).empty())
+                    continue;
+                const auto [it, fresh] = polygon_ahead.try_emplace(
+                    {ci, polygon_scale_ft(ctx.links.xsect_geom1[uj], ucf_len),
+                     ctx.links.xsect_geom2[uj] != 0.0});
+                if (!fresh)
+                    continue;
+                build_polygon_boundary(ctx, uj, ci, it->second);
+                order.push_back(&it->second);
+            }
+            compile_pending(order, ctx.options.num_threads);
+        }
+
         for (int j = 0; j < n_links; ++j) {
             auto uj = static_cast<std::size_t>(j);
             if (ctx.links.xsect_shape[uj] != XsectShape::POLYGON)
@@ -3717,7 +3846,10 @@ void resolve_cross_references(SimulationContext& ctx) {
             }
 
             std::string error;
-            const int rc = resolve_polygon_section(ctx, j, &error);
+            const auto ahead = polygon_ahead.find({ci, scale, is_open});
+            const int rc = ahead != polygon_ahead.end()
+                               ? install_polygon_section(ctx, j, ahead->second, &error)
+                               : resolve_polygon_section(ctx, j, &error);
             if (rc != 0) {
                 // 1: the reference (caught above, kept for the API path); 2: the
                 // curve's boundary or its compile, named with the link and the reason.
@@ -3831,6 +3963,42 @@ void resolve_cross_references(SimulationContext& ctx) {
     // so every link sharing a diameter/height shares one compiled section,
     // same as the POLYGON and CUSTOM memoization above.
     std::map<std::tuple<int, double, double>, int> legacy_exact_memo;
+
+    // Under EXACT every distinct circle the loop below compiles is built and
+    // compiled ahead of it, in parallel, from the same setParams values and the
+    // same key; the loop still takes them in link order. A key this pass does
+    // not reach is compiled in the loop, as before.
+    std::map<std::tuple<int, double, double>, PendingSection> exact_ahead;
+    if (ctx.options.xsect_geometry == XsectGeometryMode::EXACT) {
+        const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
+        const double ucf_len = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(us)];
+        std::vector<PendingSection*> order;
+        for (int j = 0; j < n_links; ++j) {
+            const auto uj = static_cast<std::size_t>(j);
+            const auto lt = ctx.links.type[uj];
+            const int type = link::translateShape(ctx.links.xsect_shape[uj]);
+            if ((lt != LinkType::CONDUIT && lt != LinkType::ORIFICE && lt != LinkType::WEIR) ||
+                (type != static_cast<int>(XSectShape::CIRCULAR) &&
+                 type != static_cast<int>(XSectShape::FORCE_MAIN)))
+                continue;
+            XSectParams xs;
+            const double p[4] = {ctx.links.xsect_geom1[uj], ctx.links.xsect_geom2[uj],
+                                 ctx.links.xsect_geom3[uj], ctx.links.xsect_geom4[uj]};
+            if (xsect::setParams(xs, type, p, ucf_len) != 0 || !(xs.a_full > 0.0) ||
+                xs.type != type)
+                continue;
+            const auto [it, fresh] = exact_ahead.try_emplace({xs.type, xs.y_full, xs.w_max});
+            if (!fresh)
+                continue;
+            it->second.boundary_rc = xsboundary::buildLegacyBoundary(
+                                         static_cast<XSectShape>(xs.type), xs, it->second.elems)
+                                         ? 0
+                                         : 1;
+            order.push_back(&it->second);
+        }
+        compile_pending(order, ctx.options.num_threads);
+    }
+
     for (int j = 0; j < n_links; ++j) {
         auto uj = static_cast<std::size_t>(j);
         auto lt = ctx.links.type[uj];
@@ -4017,16 +4185,22 @@ void resolve_cross_references(SimulationContext& ctx) {
                     if (memo != legacy_exact_memo.end()) {
                         ctx.links.xsect_cheb_idx[uj] = memo->second;
                     } else {
-                        std::vector<xsboundary::BElem> elems;
-                        if (xsboundary::buildLegacyBoundary(static_cast<XSectShape>(batch_shape),
-                                                            xs, elems)) {
-                            chebsec::ChebSection cs{};
-                            const int crc = chebsec::compile(cs, elems.data(),
-                                                             static_cast<int>(elems.size()), false);
-                            if (crc == 0) {
+                        PendingSection own;
+                        const auto ahead = exact_ahead.find(key);
+                        PendingSection& ps = ahead != exact_ahead.end() ? ahead->second : own;
+                        if (&ps == &own) {
+                            own.boundary_rc =
+                                xsboundary::buildLegacyBoundary(
+                                    static_cast<XSectShape>(batch_shape), xs, own.elems)
+                                    ? 0
+                                    : 1;
+                            compile_pending({&own}, 1);
+                        }
+                        if (ps.boundary_rc == 0) {
+                            if (ps.rc == 0) {
                                 const int cheb_idx = static_cast<int>(ctx.cheb_sections.size());
-                                ctx.cheb_sections.push_back(cs);
-                                ctx.cheb_boundaries.push_back(std::move(elems));
+                                ctx.cheb_sections.push_back(std::move(ps.cs));
+                                ctx.cheb_boundaries.push_back(std::move(ps.elems));
                                 ctx.links.xsect_cheb_idx[uj] = cheb_idx;
                                 legacy_exact_memo.emplace(key, cheb_idx);
                             } else {
@@ -4548,55 +4722,10 @@ int resolve_polygon_section(SimulationContext& ctx, int j, std::string* error) {
             *error = why;
         return 1;
     }
-    const auto& tbl = ctx.tables.tables[static_cast<std::size_t>(ci)];
-
-    const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
-    const double scale = polygon_scale_ft(ctx.links.xsect_geom1[uj],
-                                          ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(us)]);
-    const bool is_open = ctx.links.xsect_geom2[uj] != 0.0;
-
-    // Scale the raw curve coordinates (bulge is a dimensionless angle ratio,
-    // tan(theta/4) — it does NOT scale).
-    std::vector<double> px(tbl.x.size()), py(tbl.y.size());
-    for (std::size_t i = 0; i < tbl.x.size(); ++i) {
-        px[i] = tbl.x[i] * scale;
-        py[i] = tbl.y[i] * scale;
-    }
-    const double* bulge_ptr = tbl.bulge.empty() ? nullptr : tbl.bulge.data();
-
-    std::vector<xsboundary::BElem> elems;
-    int bad = -1, partner = -1;
-    int rc = xsboundary::fromArcSpec(px.data(), py.data(), bulge_ptr, static_cast<int>(px.size()),
-                                     elems, &bad, &partner);
-    if (rc != 0) {
-        if (error)
-            *error = boundary_problem(ctx, j, rc, bad, partner);
-        return 2;
-    }
-
-    chebsec::ChebSection cs{};
-    rc = chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()), is_open);
-    if (rc != 0) {
-        if (error)
-            *error = boundary_problem(ctx, j, rc, -1, -1);
-        return 2;
-    }
-
-    // Parse time appends; swmm_link_set_xsect on an opened model has just
-    // released the link's slot, which comes straight back here.
-    const int cheb_idx = take_cheb_slot(ctx, j, /*reuse_own=*/true);
-    ctx.cheb_sections[static_cast<std::size_t>(cheb_idx)] = cs;
-    ctx.cheb_boundaries[static_cast<std::size_t>(cheb_idx)] = std::move(elems);
-
-    ctx.links.xsect_y_full[uj] = cs.y_full;
-    ctx.links.xsect_a_full[uj] = cs.a_full;
-    ctx.links.xsect_r_full[uj] = cs.r_full;
-    ctx.links.xsect_w_max[uj] = cs.w_max;
-    ctx.links.xsect_s_full[uj] = cs.s_full;
-    ctx.links.xsect_s_max[uj] = cs.s_max;
-    ctx.links.xsect_yw_max[uj] = cs.yw_max;
-    ctx.links.xsect_cheb_idx[uj] = cheb_idx;
-    return 0;
+    PendingSection ps;
+    build_polygon_boundary(ctx, uj, ci, ps);
+    compile_pending({&ps}, 1);
+    return install_polygon_section(ctx, j, ps, error);
 }
 
 } /* namespace openswmm::input */
