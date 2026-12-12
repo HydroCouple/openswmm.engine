@@ -40,6 +40,7 @@
 
 #include "../../io/CheckpointOutputPublication.hpp"
 #include "../../io/CheckpointFile.hpp"
+#include <initializer_list>
 #include <string>
 #include <memory>
 #include <mutex>
@@ -604,6 +605,22 @@ private:
      * supplies serialized access.
      */
     void writeDoubleAttr(hid_t loc, const char* name, double value);
+    /**
+     * @brief Name a new dataset's dimensions the way NetCDF-4 reads them (HDF5 dimension scales).
+     * @param[in] ds Valid borrowed dataset; a negative ID is ignored.
+     * @param[in] dims One root dimension name per axis, outermost first. "time" is the report
+     * axis, whose coordinate variable is the time dataset. Any other name is a dimension-only
+     * scale of that axis's current length, created on first use; every dataset naming it must
+     * share that length.
+     * @note Writes the dataset's DIMENSION_LIST; finalize() writes each scale's REFERENCE_LIST.
+     * Caller holds the global result mutex. Statuses are tracked like other result writes.
+     */
+    void attachDimensions(hid_t ds, std::initializer_list<const char*> dims);
+    /**
+     * @brief Write each dimension scale's REFERENCE_LIST from the root datasets that name it.
+     * @note Called once by finalize() while the file is open; entries follow dataset name order.
+     */
+    void writeDimensionReferences();
     /**
      * @brief Extend one time-record field and write its current n_steps_ hyperslab.
      * @param[in] ds Valid borrowed dataset of the matching rank and unlimited leading dimension.
