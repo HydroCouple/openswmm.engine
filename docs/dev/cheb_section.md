@@ -311,7 +311,7 @@ generalize to every shape:**
   boundary's area to `1e-9` of full area at 64 check points. Measured against
   the exact root (outside +-2% of `a_max`, where S is flat): `5e-10` to
   `1e-9` of full area on circles, a gothic arch, n-gons and a closed box,
-  against `6e-5` to `4e-4` for the Newton; 18–47 ns a call against 126–354
+  against `6e-5` to `6e-4` for the Newton; 18–47 ns a call against 126–354
   ns. A branch along which S is not monotone (a section whose perimeter
   jumps where water reaches a shelf) keeps the Newton, as does a segment
   that misses the check. The answer is a different, closer root, so EXACT
