@@ -92,8 +92,8 @@ std::string writeModel(const std::string& name, const char* routing,
     if (polygon_c0) {
         const double b = std::tan(kPi / 8.0);
         os.precision(17);
-        os << "[CURVES]\nPCIRC  XPOLYGON  2  0  " << b << "  0  2  " << b << "\n"
-           << "PCIRC  -2  0  " << b << "  0  -2  " << b << "\n\n";
+        os << "[CURVES]\nPCIRC  XPOLYGON  2  0  " << b << "\nPCIRC  0  2  " << b << "\n"
+           << "PCIRC  -2  0  " << b << "\nPCIRC  0  -2  " << b << "\n\n";
     }
     os << "[INFLOWS]\nJ0  FLOW  \"\"  FLOW  1.0  1.0  12.0\n\n"
           "[TIMESERIES]\n\n[REPORT]\nINPUT  NO\nCONTROLS  NO\n";

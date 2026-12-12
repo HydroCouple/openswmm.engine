@@ -326,7 +326,6 @@ SWMM_ENGINE_API int swmm_table_clear(SWMM_Engine engine, int idx) {
     tbl.x.clear();
     tbl.y.clear();
     tbl.bulge.clear();
-    tbl.xpolygon_stride = 0;
     tbl.cursor.reset();
     // A cleared series has no authored rows left, so no time-only rows
     // either; callers that rebuild a relative series re-declare it via

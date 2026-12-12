@@ -175,17 +175,6 @@ struct Table {
      */
     std::vector<double> bulge;
 
-    /**
-     * @brief Resolved per-point column stride for CURVE_XPOLYGON (0 = not
-     *        yet decided, 2 = x,y pairs, 3 = x,y,bulge triples).
-     * @details Decided once, from the first data row's own token count, and
-     *          then held fixed for every later row of the same curve — a
-     *          row-by-row modulo re-decision would silently misparse a
-     *          6-token continuation row (divisible by both 2 and 3) as
-     *          triples even when every sibling row in the curve was pairs.
-     */
-    int xpolygon_stride = 0;
-
     // ---- Time-only (relative) timeseries rows ----
     // Legacy SWMM seeds every timeseries' lastDate with StartDate+StartTime
     // (input.c:170), so rows authored WITHOUT a date are elapsed times

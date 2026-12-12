@@ -104,9 +104,10 @@ std::string writeModel(const std::string& name, bool polygon, double d) {
 
     if (polygon) {
         os << "[CURVES]\n;;Name  Type      X  Y  Bulge\n"
-           << "PCIRC   XPOLYGON  " << r << "  0.0  " << b << "   0.0  " << r << "  " << b << "\n"
-           << "PCIRC             " << -r << "  0.0  " << b << "   0.0  " << -r << "  " << b
-           << "\n\n";
+           << "PCIRC   XPOLYGON  " << r << "  0.0  " << b << "\n"
+           << "PCIRC             0.0  " << r << "  " << b << "\n"
+           << "PCIRC             " << -r << "  0.0  " << b << "\n"
+           << "PCIRC             0.0  " << -r << "  " << b << "\n\n";
     }
 
     os << "[XSECTIONS]\n";

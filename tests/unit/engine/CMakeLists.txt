@@ -417,6 +417,12 @@ add_gtest_unit(test_engine_polygon_section_growth test_polygon_section_growth.cp
 target_compile_definitions(test_engine_polygon_section_growth PRIVATE
     OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
 
+# An XPOLYGON data row is one vertex, X Y or X Y Bulge; any other count is an error
+# naming the curve and the row. Writes under tests/output/xpolygon_row_rule.
+add_gtest_unit(test_engine_xpolygon_row_rule test_xpolygon_row_rule.cpp)
+target_compile_definitions(test_engine_xpolygon_row_rule PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
 # XSECT_GEOMETRY through the generic options key API (round trip, refusal
 # after open). Writes its one-conduit model under tests/output/options_api.
 add_gtest_unit(test_engine_xsect_geometry_option test_xsect_geometry_option.cpp)
