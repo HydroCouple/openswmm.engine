@@ -432,8 +432,9 @@ struct ShapeGroup {
 
     // Per-link compiled Chebyshev boundary (POLYGON group always; other
     // groups only under XSECT_GEOMETRY EXACT — see attachChebSections()).
-    // Non-null entries here are what make the scalar per-element fallback
-    // (paramsAt()) route through the exact/Chebyshev path.
+    // Either empty (every member evaluates through the legacy kernels) or
+    // spanning count with no null entry (every member evaluates through the
+    // compiled path); attachChebSections() splits a group to keep it so.
     std::vector<const chebsec::ChebSection*> cheb;
 
     // Pre-allocated working buffers (avoids per-call allocation in hot loop)
@@ -504,7 +505,11 @@ public:
      *          when EXACT mode compiled built-in shapes too. Mirrors
      *          attachTransectTables() exactly, one array (cheb) instead of
      *          three, keyed by LinkData::xsect_cheb_idx instead of
-     *          xsect_curve.
+     *          xsect_curve. A group in which only some members compiled is
+     *          split: the compiled members keep the group (cheb spans count,
+     *          no nulls) and the rest move to a new cheb-less group of the
+     *          same shape appended after the existing groups, so every kernel
+     *          dispatches once per group with no per-element test.
      *
      * @param ctx  SimulationContext with cheb_sections populated.
      *
@@ -546,8 +551,9 @@ public:
      *          pre-change copies.
      *
      * @returns true when the update was applied in place. **false means the
-     *          link's SHAPE changed** — groups partition by shape, so the link
-     *          has moved between them and only a full rebuild
+     *          link's SHAPE or compiled status changed** — groups partition by
+     *          shape and by whether a compiled boundary is attached, so the
+     *          link has moved between them and only a full rebuild
      *          (build + attachTransectTables + attachChebSections) is correct.
      *          That is the normal case for swmm_link_set_polygon on a conduit
      *          that was not already POLYGON. The rebuild is left to the caller

@@ -55,6 +55,7 @@
 #include "hydraulics/XSectBatch.hpp"
 #include "hydraulics/XSectBoundary.hpp"
 #include "hydraulics/XSectKernels.hpp"
+#include "core/SimulationContext.hpp"
 
 using namespace openswmm;
 using namespace openswmm::chebsec;
@@ -506,6 +507,99 @@ TEST(ChebSectionBatch, BypassMaskPackedViewKeepsCompiledBoundaries) {
         EXPECT_EQ(mh1[i], h1[i]);
         EXPECT_EQ(mhm[i], hm[i]);
     }
+}
+
+// attachChebSections() partitions a shape group whose members did not all
+// compile: the compiled members keep a group whose cheb column has no nulls,
+// the rest move to a cheb-less group of the same shape. Every kernel then
+// dispatches once per GROUP — no per-element null test, no gap scan, no scalar
+// fill-in — and the uncompiled members take the same batch kernels a LEGACY
+// run gives them instead of the scalar getXofY fallback they used to get.
+TEST(ChebSectionBatch, AttachChebSectionsSplitsAMixedGroup) {
+    constexpr int kN = 5;
+    const double diam[kN] = {1.0, 1.5, 2.0, 2.5, 3.0};
+    std::vector<XSectParams> params(kN);
+    for (int i = 0; i < kN; ++i) {
+        double p[4] = {diam[i], 0.0, 0.0, 0.0};
+        xsect::setParams(params[static_cast<std::size_t>(i)],
+                         static_cast<int>(XSectShape::CIRCULAR), p, 1.0);
+    }
+
+    // Links 0, 2 and 4 compile; 1 and 3 keep -1 (one degenerate link beside
+    // its group-mates, the case PostParseResolver's EXACT fallback produces).
+    SimulationContext ctx;
+    ctx.links.resize(kN);
+    for (int i = 0; i < kN; ++i)
+        ctx.links.xsect_shape[static_cast<std::size_t>(i)] = XsectShape::CIRCULAR;
+    for (int i : {0, 2, 4}) {
+        std::vector<BElem> elems;
+        ASSERT_TRUE(xsboundary::buildLegacyBoundary(XSectShape::CIRCULAR,
+                                                    params[static_cast<std::size_t>(i)], elems));
+        ChebSection cs{};
+        ASSERT_EQ(compile(cs, elems.data(), static_cast<int>(elems.size()), false), 0);
+        ctx.links.xsect_cheb_idx[static_cast<std::size_t>(i)] =
+            static_cast<int>(ctx.cheb_sections.size());
+        ctx.cheb_sections.push_back(cs);
+    }
+
+    XSectGroups legacy;
+    legacy.build(params.data(), kN);
+    XSectGroups groups;
+    groups.build(params.data(), kN);
+    groups.attachChebSections(ctx);
+
+    ASSERT_EQ(groups.numGroups(), 2);
+    const ShapeGroup& comp = groups.group(0);
+    const ShapeGroup& rest = groups.group(1);
+    EXPECT_EQ(comp.shape, XSectShape::CIRCULAR);
+    EXPECT_EQ(rest.shape, XSectShape::CIRCULAR);
+    ASSERT_EQ(comp.count, 3);
+    ASSERT_EQ(rest.count, 2);
+    ASSERT_EQ(comp.cheb.size(), 3u);
+    for (int k = 0; k < comp.count; ++k) {
+        const auto uk = static_cast<std::size_t>(k);
+        EXPECT_NE(comp.cheb[uk], nullptr) << "slot " << k;
+        EXPECT_EQ(comp.link_idx[uk], 2 * k) << "slot " << k;
+    }
+    EXPECT_TRUE(rest.cheb.empty());
+    EXPECT_EQ(rest.link_idx[0], 1);
+    EXPECT_EQ(rest.link_idx[1], 3);
+    // The scalars travelled with their links.
+    for (int k = 0; k < rest.count; ++k) {
+        const auto uk = static_cast<std::size_t>(k);
+        EXPECT_EQ(rest.y_full[uk], diam[rest.link_idx[uk]]) << "slot " << k;
+    }
+
+    double d[kN], a[kN]{}, h[kN]{}, la[kN]{}, lh[kN]{};
+    for (int i = 0; i < kN; ++i)
+        d[i] = 0.4 * diam[i];
+    groups.computeAreaAndHydRad(d, a, h, kN);
+    legacy.computeAreaAndHydRad(d, la, lh, kN);
+    for (int i = 0; i < kN; ++i) {
+        SCOPED_TRACE(::testing::Message() << "link " << i);
+        const int ci = ctx.links.xsect_cheb_idx[static_cast<std::size_t>(i)];
+        if (ci >= 0) {
+            double ea = 0.0, er = 0.0;
+            chebARofY(ctx.cheb_sections[static_cast<std::size_t>(ci)], d[i], ea, er);
+            EXPECT_EQ(a[i], ea);
+            EXPECT_EQ(h[i], er);
+        } else {
+            EXPECT_EQ(a[i], la[i]);
+            EXPECT_EQ(h[i], lh[i]);
+        }
+    }
+
+    // A change of compiled status moves the link between the two groups, so
+    // the in-place refresh is refused and the caller rebuilds.
+    ctx.links.xsect_cheb_idx[1] = 0;
+    EXPECT_FALSE(groups.refreshLink(ctx, 1));
+    ctx.links.xsect_cheb_idx[1] = -1;
+    ctx.links.xsect_cheb_idx[0] = -1;
+    EXPECT_FALSE(groups.refreshLink(ctx, 0));
+    // Same status: applied in place, pointer re-read.
+    ctx.links.xsect_cheb_idx[0] = 2;
+    EXPECT_TRUE(groups.refreshLink(ctx, 0));
+    EXPECT_EQ(comp.cheb[0], &ctx.cheb_sections[2]);
 }
 
 // ===========================================================================

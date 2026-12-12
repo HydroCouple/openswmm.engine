@@ -55,6 +55,7 @@
 #include <algorithm>
 #include <numeric>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #if defined(SWMM_USE_OPENMP)
@@ -222,6 +223,68 @@ void sortGroupByTransect(ShapeGroup& g, const SimulationContext& ctx) {
     permute(g.width_tables);
 }
 
+/**
+ * @brief Move the members of @p g that have no compiled boundary into @p rest.
+ *
+ * Keeps the relative order of both halves. @p g ends with every cheb entry non-null; @p rest ends
+ * with the same shape, an empty cheb column and the legacy scalars those members already carried.
+ * Per-link table columns travel along when present.
+ *
+ * @param[in,out] g Group whose cheb column spans count and holds at least one null and one non-null.
+ * @param[out] rest Receives the uncompiled members.
+ */
+void splitUncompiledMembers(ShapeGroup& g, ShapeGroup& rest) {
+    const auto uc = static_cast<std::size_t>(g.count);
+    std::vector<std::size_t> keep;
+    std::vector<std::size_t> drop;
+    for (std::size_t k = 0; k < uc; ++k)
+        (g.cheb[k] ? keep : drop).push_back(k);
+
+    const bool has_tbl = !g.area_tables.empty();
+    ShapeGroup comp;
+    comp.shape = g.shape;
+    comp.resize(static_cast<int>(keep.size()));
+    comp.cheb.resize(keep.size(), nullptr);
+    rest.shape = g.shape;
+    rest.resize(static_cast<int>(drop.size()));
+    const auto sizeTables = [&](ShapeGroup& d) {
+        const auto n = static_cast<std::size_t>(d.count);
+        d.area_tables.resize(n, nullptr);
+        d.hrad_tables.resize(n, nullptr);
+        d.width_tables.resize(n, nullptr);
+        d.transect_tbl_size = g.transect_tbl_size;
+    };
+    if (has_tbl) {
+        sizeTables(comp);
+        sizeTables(rest);
+    }
+    const auto copyRow = [&](ShapeGroup& d, std::size_t to, std::size_t from) {
+        d.link_idx[to] = g.link_idx[from];
+        d.y_full[to] = g.y_full[from];
+        d.inv_y_full[to] = g.inv_y_full[from];
+        d.a_full[to] = g.a_full[from];
+        d.r_full[to] = g.r_full[from];
+        d.s_full[to] = g.s_full[from];
+        d.w_max[to] = g.w_max[from];
+        d.y_bot[to] = g.y_bot[from];
+        d.a_bot[to] = g.a_bot[from];
+        d.s_bot[to] = g.s_bot[from];
+        d.r_bot[to] = g.r_bot[from];
+        if (has_tbl) {
+            d.area_tables[to] = g.area_tables[from];
+            d.hrad_tables[to] = g.hrad_tables[from];
+            d.width_tables[to] = g.width_tables[from];
+        }
+    };
+    for (std::size_t i = 0; i < keep.size(); ++i) {
+        copyRow(comp, i, keep[i]);
+        comp.cheb[i] = g.cheb[keep[i]];
+    }
+    for (std::size_t i = 0; i < drop.size(); ++i)
+        copyRow(rest, i, drop[i]);
+    g = std::move(comp);
+}
+
 } // namespace
 
 void XSectGroups::attachTransectTables(const SimulationContext& ctx) {
@@ -281,11 +344,13 @@ void XSectGroups::attachChebSections(const SimulationContext& ctx) {
     packed_groups_.clear();
     packed_count_.clear();
     mask_active_ = false;
+    // Members without a compiled boundary are moved out of their group below
+    // so that every group is either all-compiled (cheb spans count, no nulls)
+    // or all-legacy (cheb empty); the kernels dispatch per group on that.
+    std::vector<ShapeGroup> split_off;
     for (auto& g : groups_) {
         // Every POLYGON group needs this; any other group needs it too once
-        // XSECT_GEOMETRY EXACT compiled a boundary for its shape (a link with
-        // no compiled boundary simply keeps a null cheb entry, which routes
-        // it back through that group's normal table/formula kernels).
+        // XSECT_GEOMETRY EXACT compiled a boundary for its shape.
         bool any = false;
         for (int k = 0; k < g.count && !any; ++k) {
             int link_j = g.link_idx[static_cast<std::size_t>(k)];
@@ -319,7 +384,17 @@ void XSectGroups::attachChebSections(const SimulationContext& ctx) {
                 g.w_max[uk] = cs.w_max;
             }
         }
+
+        std::size_t n_compiled = 0;
+        for (const auto* cs : g.cheb)
+            n_compiled += cs ? 1u : 0u;
+        if (n_compiled < uc) {
+            split_off.emplace_back();
+            splitUncompiledMembers(g, split_off.back());
+        }
     }
+    for (auto& rest : split_off)
+        groups_.push_back(std::move(rest));
 }
 
 bool XSectGroups::refreshLink(const SimulationContext& ctx, int link_j) {
@@ -352,6 +427,15 @@ bool XSectGroups::refreshLink(const SimulationContext& ctx, int link_j) {
         return false; // caller must rebuild — the link moved between groups
     }
 
+    // Groups are also split by compiled status (attachChebSections), so a
+    // link that gained or lost its compiled boundary moves between groups too.
+    auto& g = *found;
+    const int ci = ctx.links.xsect_cheb_idx[uj];
+    const bool compiled = ci >= 0 && static_cast<std::size_t>(ci) < ctx.cheb_sections.size();
+    if (compiled != !g.cheb.empty()) {
+        return false; // caller must rebuild — the link moved between groups
+    }
+
     // Same group: refresh this element's scalars and compiled-boundary pointer
     // from the link's current state. The packed bypass mirrors cache both, so
     // they must be dropped exactly as attachChebSections drops them — this is
@@ -361,12 +445,8 @@ bool XSectGroups::refreshLink(const SimulationContext& ctx, int link_j) {
     packed_count_.clear();
     mask_active_ = false;
 
-    auto& g = *found;
-    const int ci = ctx.links.xsect_cheb_idx[uj];
-    if (ci >= 0 && static_cast<std::size_t>(ci) < ctx.cheb_sections.size()) {
+    if (compiled) {
         const auto& cs = ctx.cheb_sections[static_cast<std::size_t>(ci)];
-        if (g.cheb.size() != static_cast<std::size_t>(g.count))
-            g.cheb.resize(static_cast<std::size_t>(g.count), nullptr);
         g.cheb[slot] = &cs;
         g.y_full[slot] = cs.y_full;
         g.inv_y_full[slot] = (cs.y_full > 0.0) ? 1.0 / cs.y_full : 0.0;
@@ -377,8 +457,6 @@ bool XSectGroups::refreshLink(const SimulationContext& ctx, int link_j) {
         return true;
     }
 
-    if (!g.cheb.empty())
-        g.cheb[slot] = nullptr;
     g.y_full[slot] = ctx.links.xsect_y_full[uj];
     g.inv_y_full[slot] =
         (ctx.links.xsect_y_full[uj] > 0.0) ? 1.0 / ctx.links.xsect_y_full[uj] : 0.0;
@@ -1007,21 +1085,6 @@ static inline XSectParams paramsAt(const ShapeGroup& g, int k) {
     return xs;
 }
 
-/// True when this group has at least one member whose boundary did NOT
-/// compile, so the batch cheb calls will leave gaps that need filling.
-///
-/// @note Per element, never group-level. PostParseResolver's EXACT-mode
-///       compilation of a built-in shape can fail for one degenerate link
-///       while its group-mates succeed (documented at
-///       PostParseResolver.cpp:2112), leaving a null entry beside valid ones.
-static inline bool cheb_has_gaps(const ShapeGroup& g, int lo, int n) {
-    for (int k = lo; k < lo + n; ++k) {
-        if (!g.cheb[static_cast<std::size_t>(k)])
-            return true;
-    }
-    return false;
-}
-
 /// Get the area lookup table and size for a tabulated shape.
 struct TableRef {
     const double* data;
@@ -1203,23 +1266,13 @@ static void apply_area_kernel(const ShapeGroup& g, const double* local_d, double
     switch (g.shape) {
     case XSectShape::CIRCULAR:
     case XSectShape::FORCE_MAIN:
-        // g.cheb is non-empty only once some member of this group has a
-        // compiled EXACT boundary (attachChebSections); the legacy
-        // circular table kernel below knows nothing about xs.cheb, so it
-        // must be bypassed in favour of the compiled path. The batch call
-        // SKIPS elements with a null section (a mixed group is legal —
-        // one link's boundary can fail to compile while its group-mates
-        // succeed), so those are filled afterwards from the ordinary
-        // per-element dispatch, which paramsAt still feeds correctly.
+        // g.cheb is non-empty only when EVERY member of this group has a
+        // compiled EXACT boundary (attachChebSections moves the others into
+        // a cheb-less group of the same shape); the legacy circular table
+        // kernel below knows nothing about xs.cheb, so it must be bypassed
+        // in favour of the compiled path.
         if (!g.cheb.empty()) {
             chebsec::chebAofYBatch(g.cheb.data() + ulo, ld, la, static_cast<std::size_t>(n));
-            if (cheb_has_gaps(g, lo, n)) {
-                for (int k = lo; k < lo + n; ++k) {
-                    auto uk = static_cast<std::size_t>(k);
-                    if (!g.cheb[uk])
-                        local_a[uk] = xsect::getAofY(paramsAt(g, k), local_d[uk]);
-                }
-            }
         } else {
             xsect_batch::area_circular(ld, norm_param(g) + lo, g.a_full.data() + lo, la, n);
         }
@@ -1258,13 +1311,6 @@ static void apply_area_kernel(const ShapeGroup& g, const double* local_d, double
         // CIRCULAR/FORCE_MAIN above, just reached from the other arm.
         if (!g.cheb.empty()) {
             chebsec::chebAofYBatch(g.cheb.data() + ulo, ld, la, static_cast<std::size_t>(n));
-            if (cheb_has_gaps(g, lo, n)) {
-                for (int k = lo; k < lo + n; ++k) {
-                    auto uk = static_cast<std::size_t>(k);
-                    if (!g.cheb[uk])
-                        local_a[uk] = xsect::getAofY(paramsAt(g, k), local_d[uk]);
-                }
-            }
             break;
         }
         auto tbl = area_table_for(g.shape);
@@ -1332,20 +1378,13 @@ static void apply_hydrad_kernel(const ShapeGroup& g, const double* local_d, doub
     switch (g.shape) {
     case XSectShape::CIRCULAR:
     case XSectShape::FORCE_MAIN:
-        // See apply_area_kernel — g.cheb non-empty means at least one
-        // member compiled an EXACT boundary, which the legacy table
-        // kernel below cannot see. chebRofYBatch evaluates A and P from
+        // See apply_area_kernel — g.cheb non-empty means every member
+        // compiled an EXACT boundary, which the legacy table kernel
+        // below cannot see. chebRofYBatch evaluates A and P from
         // ONE basis recurrence (chebEval2), where reaching R through
         // chebAll would evaluate W and I1 as well and discard them.
         if (!g.cheb.empty()) {
             chebsec::chebRofYBatch(g.cheb.data() + ulo, ld, lh, static_cast<std::size_t>(n));
-            if (cheb_has_gaps(g, lo, n)) {
-                for (int k = lo; k < lo + n; ++k) {
-                    auto uk = static_cast<std::size_t>(k);
-                    if (!g.cheb[uk])
-                        local_h[uk] = xsect::getRofY(paramsAt(g, k), local_d[uk]);
-                }
-            }
         } else {
             xsect_batch::hydrad_circular(ld, norm_param(g) + lo, g.r_full.data() + lo, lh, n);
         }
@@ -1380,13 +1419,6 @@ static void apply_hydrad_kernel(const ShapeGroup& g, const double* local_d, doub
         // table at all, so this used to look sufficient — it was not).
         if (!g.cheb.empty()) {
             chebsec::chebRofYBatch(g.cheb.data() + ulo, ld, lh, static_cast<std::size_t>(n));
-            if (cheb_has_gaps(g, lo, n)) {
-                for (int k = lo; k < lo + n; ++k) {
-                    auto uk = static_cast<std::size_t>(k);
-                    if (!g.cheb[uk])
-                        local_h[uk] = xsect::getRofY(paramsAt(g, k), local_d[uk]);
-                }
-            }
             break;
         }
         auto tbl = hydrad_table_for(g.shape);
@@ -1447,18 +1479,11 @@ static void apply_width_kernel(const ShapeGroup& g, const double* local_d, doubl
     switch (g.shape) {
     case XSectShape::CIRCULAR:
     case XSectShape::FORCE_MAIN:
-        // See apply_area_kernel — g.cheb non-empty means at least one
-        // member compiled an EXACT boundary, which the legacy table
-        // kernel below cannot see.
+        // See apply_area_kernel — g.cheb non-empty means every member
+        // compiled an EXACT boundary, which the legacy table kernel
+        // below cannot see.
         if (!g.cheb.empty()) {
             chebsec::chebWofYBatch(g.cheb.data() + ulo, ld, lw, static_cast<std::size_t>(n));
-            if (cheb_has_gaps(g, lo, n)) {
-                for (int k = lo; k < lo + n; ++k) {
-                    auto uk = static_cast<std::size_t>(k);
-                    if (!g.cheb[uk])
-                        local_w[uk] = xsect::getWofY(paramsAt(g, k), local_d[uk]);
-                }
-            }
         } else {
             xsect_batch::width_circular(ld, norm_param(g) + lo, g.w_max.data() + lo, lw, n);
         }
@@ -1490,13 +1515,6 @@ static void apply_width_kernel(const ShapeGroup& g, const double* local_d, doubl
         // as area/hydrad above.
         if (!g.cheb.empty()) {
             chebsec::chebWofYBatch(g.cheb.data() + ulo, ld, lw, static_cast<std::size_t>(n));
-            if (cheb_has_gaps(g, lo, n)) {
-                for (int k = lo; k < lo + n; ++k) {
-                    auto uk = static_cast<std::size_t>(k);
-                    if (!g.cheb[uk])
-                        local_w[uk] = xsect::getWofY(paramsAt(g, k), local_d[uk]);
-                }
-            }
             break;
         }
         auto tbl = width_table_for(g.shape);
@@ -1569,16 +1587,6 @@ static void apply_area_hydrad_kernel(const ShapeGroup& g, const double* local_d,
         const auto ulo = static_cast<std::size_t>(lo);
         chebsec::chebARofYBatch(g.cheb.data() + ulo, local_d + lo, local_a + lo, local_h + lo,
                                 static_cast<std::size_t>(n));
-        if (cheb_has_gaps(g, lo, n)) {
-            for (int k = lo; k < lo + n; ++k) {
-                auto uk = static_cast<std::size_t>(k);
-                if (g.cheb[uk])
-                    continue;
-                const XSectParams xs = paramsAt(g, k);
-                local_a[uk] = xsect::getAofY(xs, local_d[uk]);
-                local_h[uk] = xsect::getRofY(xs, local_d[uk]);
-            }
-        }
         // The compiled pair is complete here. Without this return the slice fell
         // through to apply_area_kernel and apply_hydrad_kernel below, which
         // evaluated the same compiled sections twice more (same values, three
