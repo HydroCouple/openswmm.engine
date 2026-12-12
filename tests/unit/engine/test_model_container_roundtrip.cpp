@@ -777,12 +777,17 @@ std::string runStates(const fs::path& path, const char* plugin, const fs::path& 
 // A model opened from a container runs exactly as the .inp it was saved from. An SI model's
 // cross-section sizes convert to feet as the .inp reader converts them, bit for bit: 0.9 m
 // divided by 0.3048 and 0.9 m times 1/0.3048 differ in the last bit, which a long run grows.
-TEST(ContainerSave, AContainerRunsExactlyAsItsInp) {
-    const fs::path out = fs::path("container_roundtrip_out") / "runs_as_its_inp";
+// A POLYGON section's compiled geometry comes from its curve's vertices, bulges, scale and
+// open flag: a container that dropped any of them would route a different section.
+class ContainerRuns : public ::testing::TestWithParam<const char*> {};
+
+TEST_P(ContainerRuns, ExactlyAsItsInp) {
+    const fs::path model = fs::path("container_roundtrip") / GetParam();
+    const fs::path out =
+        fs::path("container_roundtrip_out") / ("runs_as_its_inp_" + model.stem().string());
     std::error_code ec;
     fs::remove_all(out, ec);
     fs::create_directories(out, ec);
-    const fs::path model = "container_roundtrip/si_xsections.inp";
     Engine source;
     ASSERT_EQ(openModel(source, model, nullptr), "");
     std::vector<double> expected;
@@ -806,6 +811,12 @@ TEST(ContainerSave, AContainerRunsExactlyAsItsInp) {
         }
     }
 }
+
+INSTANTIATE_TEST_SUITE_P(Models, ContainerRuns,
+                         ::testing::Values("si_xsections.inp", "polygon_sections.inp"),
+                         [](const ::testing::TestParamInfo<const char*>& info) {
+                             return fs::path(info.param).stem().string();
+                         });
 
 /**
  * @brief A file's bytes.

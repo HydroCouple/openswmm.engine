@@ -284,6 +284,8 @@ static const char* xsect_shape_str(XsectShape s) {
         return "STREET";
     case XsectShape::DUMMY:
         return "DUMMY";
+    case XsectShape::POLYGON:
+        return "POLYGON";
     }
     return "CIRCULAR";
 }
@@ -764,14 +766,14 @@ static void write_links(sqlite3* db, const SimulationContext& ctx, const std::st
         bind_double(stmt.get(), 14, safe_dbl(ctx.links.xsect_geom2, i));
         bind_double(stmt.get(), 15, safe_dbl(ctx.links.xsect_geom3, i));
         bind_double(stmt.get(), 16, safe_dbl(ctx.links.xsect_geom4, i));
-        // xsect named reference (col 17): IRREGULAR/STREET/CUSTOM reference a
-        // transect/street/shape-curve by NAME, kept in pump_curve_name.
+        // xsect named reference (col 17): IRREGULAR/STREET/CUSTOM/POLYGON reference
+        // a transect/street/shape-curve/XPOLYGON curve by NAME, kept in pump_curve_name.
         {
             const XsectShape wshp =
                 safe_get(ctx.links.xsect_shape, (size_t)i, XsectShape::CIRCULAR);
             std::string xname;
             if ((wshp == XsectShape::IRREGULAR || wshp == XsectShape::STREET_XSECT ||
-                 wshp == XsectShape::CUSTOM) &&
+                 wshp == XsectShape::CUSTOM || wshp == XsectShape::POLYGON) &&
                 i < (int)ctx.links.pump_curve_name.size())
                 xname = ctx.links.pump_curve_name[i];
             if (!xname.empty())
@@ -1145,8 +1147,8 @@ static void write_topology(sqlite3* db, const SimulationContext& ctx, const std:
  */
 static void write_curves(sqlite3* db, const SimulationContext& ctx, const std::string& sim_id) {
     auto stmt = prepare(
-        db, "INSERT INTO curves (simulation_id, curve_id, curve_type, x_value, y_value, ordinal) "
-            "VALUES (?,?,?,?,?,?)");
+        db, "INSERT INTO curves (simulation_id, curve_id, curve_type, x_value, y_value, ordinal, "
+            "bulge) VALUES (?,?,?,?,?,?,?)");
 
     int n = ctx.n_tables();
     for (int i = 0; i < n; ++i) {
@@ -1166,6 +1168,10 @@ static void write_curves(sqlite3* db, const SimulationContext& ctx, const std::s
             bind_double(stmt.get(), 4, tbl.x[j]);
             bind_double(stmt.get(), 5, tbl.y[j]);
             bind_int(stmt.get(), 6, j);
+            // Only an XPOLYGON curve carries bulges; a short vector means
+            // straight segments, as the [CURVES] reader fills it.
+            bind_double(stmt.get(), 7,
+                        static_cast<std::size_t>(j) < tbl.bulge.size() ? tbl.bulge[j] : 0.0);
             checked_model_step(db, stmt.get());
         }
     }
