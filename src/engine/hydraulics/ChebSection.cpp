@@ -232,8 +232,16 @@ bool fitPiece(RawPiece& pc, const BElem* elems, int n) {
     return resolved;
 }
 
-/// A must be non-decreasing. Checked on dA/du, which carries the same sign as
-/// dA/dy because every coordinate map here is increasing (ds/du >= 0).
+/// Refinement's test: a split is kept only if both halves pass it. Checked on
+/// dA/du, which carries the same sign as dA/dy because every coordinate map
+/// here is increasing (ds/du >= 0).
+///
+/// @note Not the refusal. Where the true dA/du is zero at a piece end the
+///       fitted derivative dips just below this bound AT that end while the
+///       area never falls (see pieceAreaNeverFalls), so as a refusal it turned
+///       simple sections away. It still steers refinement, where stopping a
+///       split early costs only coefficients, and where loosening it would
+///       change the pieces, and so the results, of sections that compile today.
 ///
 /// The threshold is tied to the fit's OWN truncation error rather than being
 /// an absolute: the series is deliberately chopped at kFitTol, and
@@ -257,6 +265,35 @@ bool pieceIsMonotone(const RawPiece& pc) {
         const double u = static_cast<double>(i) / 200.0;
         if (chebEval(dc, nd, u) < tol)
             return false;
+    }
+    return true;
+}
+
+/// The refusal's test: A must be non-decreasing, or y(A) is multi-valued.
+/// Checked on the values of the fitted series, at the fit's own tolerance: A
+/// may not fall below its running maximum by more than kFitTol of its scale
+/// anywhere on a 400-point grid of the piece.
+///
+/// @note Measured on a 4 x 3 ft box with a sagging roof, a raised floor, wide
+///       rounded corners, a slightly bowed-in diamond and random arc sections:
+///       every simple section pieceIsMonotone refused had a largest fall of 0
+///       to 0.04 kFitTol (its fitted derivative dipped below the bound only at
+///       a piece end where the true dA/du is zero); the boundaries whose area
+///       does fall (arcs crossing, which fromArcSpec now refuses first) fell by
+///       1,700 to 2e8 kFitTol.
+bool pieceAreaNeverFalls(const RawPiece& pc) {
+    if (pc.n_a < 2)
+        return true; // constant A: flat, not falling
+    double scale = 0.0;
+    for (int i = 0; i < pc.n_a; ++i)
+        scale = std::max(scale, std::fabs(pc.c_a[i]));
+    const double tol = kFitTol * std::max(scale, 1.0);
+    double high = chebEval(pc.c_a, pc.n_a, 0.0);
+    for (int i = 1; i <= 400; ++i) {
+        const double a = chebEval(pc.c_a, pc.n_a, static_cast<double>(i) / 400.0);
+        if (a < high - tol)
+            return false;
+        high = std::max(high, a);
     }
     return true;
 }
@@ -572,7 +609,7 @@ int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
                 err = 5;
                 return;
             }
-            if (!pieceIsMonotone(pc)) {
+            if (!pieceAreaNeverFalls(pc)) {
                 err = 6;
                 return;
             }

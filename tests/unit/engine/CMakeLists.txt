@@ -448,6 +448,9 @@ target_compile_definitions(test_engine_exact_geometry_run PRIVATE
 # (rounded corners, a raised floor, a sagging roof) returns the depth that carries A.
 add_gtest_unit(test_engine_cheb_inverse_root_order test_cheb_inverse_root_order.cpp)
 
+# Simple arc sections whose area never falls compile: the monotone guard checks values.
+add_gtest_unit(test_engine_cheb_monotone_check test_cheb_monotone_check.cpp)
+
 # XSECT_GEOMETRY through the generic options key API (round trip, refusal
 # after open). Writes its one-conduit model under tests/output/options_api.
 add_gtest_unit(test_engine_xsect_geometry_option test_xsect_geometry_option.cpp)
