@@ -390,6 +390,9 @@ target_compile_definitions(test_engine_link_polygon_runtime PRIVATE
 add_gtest_unit(test_engine_polygon_roundtrip test_polygon_roundtrip.cpp)
 target_compile_definitions(test_engine_polygon_roundtrip PRIVATE
     OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+# The curve API carries an XPOLYGON boundary's bulges (add/get/set vertices) and
+# the point calls keep the bulge column parallel.
+add_gtest_unit(test_engine_xpolygon_curve_api test_xpolygon_curve_api.cpp)
 
 # XSECT_GEOMETRY through the generic options key API (round trip, refusal
 # after open). Writes its one-conduit model under tests/output/options_api.

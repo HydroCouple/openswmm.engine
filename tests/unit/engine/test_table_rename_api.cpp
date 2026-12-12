@@ -181,7 +181,8 @@ TEST_F(TableRenameTest, SetTypeChangesCurveTypeAndKeepsReferences) {
 TEST_F(TableRenameTest, SetTypeRejectsTimeseriesBothWays) {
     const int c = curve("PC", 7);
     EXPECT_EQ(swmm_table_set_type(engine, c, 0), SWMM_ERR_BADPARAM);
-    EXPECT_EQ(swmm_table_set_type(engine, c, 12), SWMM_ERR_BADPARAM);
+    // One past CURVE_XPOLYGON (13), the last curve type.
+    EXPECT_EQ(swmm_table_set_type(engine, c, 14), SWMM_ERR_BADPARAM);
     ASSERT_EQ(swmm_timeseries_add(engine, "TS"), SWMM_OK);
     EXPECT_EQ(swmm_table_set_type(engine, swmm_table_index(engine, "TS"), 7), SWMM_ERR_BADPARAM);
 }
