@@ -181,12 +181,19 @@ enum class NodeContinuity : int {
  *    EPA-parity 51-point tables / closed-form formulas it always has.
  *    `test_xsect_kernels_parity` runs in this mode — existing models see no
  *    change.
- *  - EXACT: every self-contained shape (built-in AND POLYGON) is compiled to
- *    an exact arc/line boundary and evaluated through the piecewise-
- *    Chebyshev path (chebAll). Parity with EPA SWMM 5 is INTENTIONALLY
- *    broken at the ~1e-3-and-below level documented in the design notes —
- *    the new numbers are more accurate, not bit-identical. Alpha /
- *    experimental: no committed second regression baseline yet.
+ *  - EXACT: CIRCULAR and FORCE_MAIN conduits are compiled to a true circle
+ *    and evaluated through the piecewise-Chebyshev path (chebAll), and their
+ *    full area, hydraulic radius and section factor come from that circle.
+ *    POLYGON sections are compiled in either mode. The other tabulated shapes
+ *    (EGG, HORSESHOE, GOTHIC, CATENARY, SEMIELLIPTICAL, BASKETHANDLE,
+ *    SEMICIRCULAR, ARCH, the ellipses) stay on their LEGACY tables: rebuilt
+ *    from EPA's width tables they come out 2-8 % smaller than their catalog
+ *    sizes (see PostParseResolver and docs/dev/cheb_section.md). Shapes with
+ *    closed-form legacy geometry are left alone. Parity with EPA SWMM 5 is
+ *    INTENTIONALLY broken for the compiled circles at the ~1e-3-and-below
+ *    level documented in the design notes — the new numbers are more
+ *    accurate, not bit-identical. Alpha / experimental: no committed second
+ *    regression baseline yet.
  *
  * Specified in [OPTIONS] as:
  * @code

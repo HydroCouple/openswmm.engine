@@ -16,8 +16,10 @@
 
 /**
  * @file test_legacy_shape_boundary.cpp
- * @brief LegacyShapeBoundary (Phase 5): built-in shapes reconstructed as an
- *        exact arc/line boundary under `[OPTIONS] XSECT_GEOMETRY EXACT`.
+ * @brief LegacyShapeBoundary (Phase 5): the built-in shapes it can reconstruct
+ *        as an exact arc/line boundary. `[OPTIONS] XSECT_GEOMETRY EXACT` uses
+ *        the CIRCULAR/FORCE_MAIN circle; the tabulated shapes it also rebuilds
+ *        stay on their LEGACY tables (2-8 % smaller than the catalog shape).
  *
  * @details Exists because `buildLegacyBoundary()`'s failure mode is silent:
  *          returning `false` just leaves a link on the ordinary LEGACY

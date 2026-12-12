@@ -209,9 +209,9 @@ struct LinkData {
     /**
      * @brief Index into SimulationContext::cheb_sections, or -1.
      * @details Set for every POLYGON link (always) and, under `[OPTIONS]
-     *          XSECT_GEOMETRY EXACT`, for every self-contained built-in
-     *          shape too — see PostParseResolver's boundary-reconstruction
-     *          pass. A link with `xsect_cheb_idx >= 0` evaluates entirely
+     *          XSECT_GEOMETRY EXACT`, for CIRCULAR and FORCE_MAIN conduits,
+     *          which are rebuilt as a true circle — see PostParseResolver's
+     *          boundary-reconstruction pass. A link with `xsect_cheb_idx >= 0` evaluates entirely
      *          through the Chebyshev path (XSectParams::cheb), bypassing the
      *          legacy per-shape table/formula dispatch regardless of
      *          @ref xsect_shape. Deliberately independent of @ref
