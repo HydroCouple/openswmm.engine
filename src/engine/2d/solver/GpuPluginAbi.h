@@ -140,6 +140,7 @@ extern "C" {
 #define OPENSWMM_GPU_CAP_SURFACE_HEAT (1ull << 12)    /**< surface heat exchange (COUPLED_HEAT) */
 #define OPENSWMM_GPU_CAP_METAL_FACES (1ull << 13)     /**< Apple silicon Metal face worker */
 #define OPENSWMM_GPU_CAP_SEALED_LIDS (1ull << 14)     /**< coupled nodes with a sealed lid */
+#define OPENSWMM_GPU_CAP_SWE_HANCOCK (1ull << 15)     /**< ORDER2_TIME_SCHEME HANCOCK */
 /** @} */
 
 /** GPU vendor / backend identifier reported by a plugin. */

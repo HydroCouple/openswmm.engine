@@ -409,8 +409,8 @@ void rk2ForcingArchive(Archive& a, SurfaceStateData& surface, bool model) {
 std::string ExplicitInertialSolver::checkpointBoundary() const {
     if (opts_ && opts_->wall_drag_enabled)
         return "Wall drag checkpoint profile is not qualified.";
-    if (!initialized_ || !common_stage_ || (!gw_ && !common_stage_->standaloneLocalBed()) ||
-        second_order_ || !checkpoint_ready_ || !common_stage_->matches(mesh_, state_, gw_))
+    if (!initialized_ || !common_stage_ || (!gw_ && !common_stage_->standaloneLocalBed()) || rk2_ ||
+        !checkpoint_ready_ || !common_stage_->matches(mesh_, state_, gw_))
         return "CPU checkpoint requires an accepted attached first-order source marcher.";
     if (t_last_sync_ != common_stage_->completedEnd() || source_phase_end_ != t_last_sync_)
         return "CPU/source completed clocks differ.";
@@ -551,7 +551,7 @@ void ExplicitInertialSolver::checkpointState(Archive& a, bool passive_joint) {
     if (!rk_reacted_.empty())
         a.fixed(rk_reacted_, rk_reacted_reported_);
     if ((common_stage_ && common_stage_->runtimeBoundariesEnabled()) ||
-        (second_order_ && gw_ && rk2HasSurfaceBoundary(state_->boundary)))
+        (rk2_ && gw_ && rk2HasSurfaceBoundary(state_->boundary)))
         a(bc_cell_, bc_slot_, bc_q_, bc_accum_, wall_ptr_, wall_slot_);
     if (joint) {
         a.fixed(exch_, node_drawn_);
@@ -681,7 +681,7 @@ std::string ExplicitInertialSolver::saveCheckpoint(const std::string& path) cons
  * caller serializes access.
  */
 std::string ExplicitInertialSolver::checkpointBytes(std::string& bytes) const {
-    if (second_order_ && !common_stage_)
+    if (rk2_ && !common_stage_)
         return rk2CheckpointBytes(bytes);
     try {
         const auto error = checkpointBoundary();
@@ -763,7 +763,7 @@ std::string ExplicitInertialSolver::loadCheckpointBytes(
     const std::function<void(const runoff::SourceWaterDriver&)>* validate_source,
     const std::function<void()>* before_install, const std::vector<int>* boundary_slots,
     double* inspect_source_end) {
-    if (second_order_ && !common_stage_) {
+    if (rk2_ && !common_stage_) {
         if (router_boundary || pending_outfalls || validate_source || before_install ||
             boundary_slots || inspect_source_end)
             return "Standalone RK2 checkpoint cannot restore borrowed router/source owners.";
@@ -1275,9 +1275,9 @@ void rk2SurfaceBoundaryArchive(Archive& a, BoundaryData& b,
 std::string ExplicitInertialSolver::rk2CheckpointProfile(bool for_advance) const {
     if (opts_ && opts_->wall_drag_enabled)
         return "Wall drag checkpoint profile is not qualified.";
-    if (!initialized_ || !second_order_ || !gw_ || common_stage_ || joint_checkpoint_ ||
-        channel_ground_ || source_history_ || engine_source_history_ || engine_source_stream_ ||
-        !checkpoint_ready_ || mode_ != Momentum2D::FULL_SWE || opts_->lts_tiers != 1 ||
+    if (!initialized_ || !rk2_ || !gw_ || common_stage_ || joint_checkpoint_ || channel_ground_ ||
+        source_history_ || engine_source_history_ || engine_source_stream_ || !checkpoint_ready_ ||
+        mode_ != Momentum2D::FULL_SWE || opts_->lts_tiers != 1 ||
         (!for_advance &&
          ((state_->node_coupling && !state_->node_coupling->empty()) || !gw_->nodeBeds().empty())))
         return "RK2 checkpoint requires the standalone global transport/age coupled profile.";

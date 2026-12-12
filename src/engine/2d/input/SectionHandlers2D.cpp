@@ -468,6 +468,13 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         if (!ok || (k != 1 && k != 2))
             return "Invalid RECONSTRUCTION_ORDER value (expected 1|2)";
         opts.reconstruction_order = k;
+    } else if (iequals(key, "ORDER2_TIME_SCHEME")) {
+        if (iequals(val, "RK2"))
+            opts.order2_time_scheme = 0;
+        else if (iequals(val, "HANCOCK"))
+            opts.order2_time_scheme = 1;
+        else
+            return "Unknown ORDER2_TIME_SCHEME: " + val + " (expected RK2|HANCOCK)";
     } else if (iequals(key, "THETA")) {
         const double th = tryParseDouble(val, ok);
         if (!ok || !std::isfinite(th) || th <= 0.0 || th > 1.0)
@@ -854,6 +861,7 @@ std::span<const char* const> current2DOptionKeys() {
         "EDDY_VISCOSITY_BACKGROUND",
         "MIXING_LENGTH_COEFFICIENT",
         "RECONSTRUCTION_ORDER",
+        "ORDER2_TIME_SCHEME",
         "FRONT_REBUILD",
         "LAZY_SOURCE_LANDING",
         "INFIL_MEMORY",
@@ -1021,6 +1029,8 @@ std::string format2DOptionValue(const SolverOptions2D& opts, const std::string& 
         return turbulenceName(opts.turbulence);
     if (iequals(key, "RECONSTRUCTION_ORDER"))
         return std::to_string(opts.reconstruction_order);
+    if (iequals(key, "ORDER2_TIME_SCHEME"))
+        return opts.order2_time_scheme ? "HANCOCK" : "RK2";
     if (iequals(key, "FRONT_REBUILD"))
         return opts.front_rebuild < 0 ? "AUTO" : (opts.front_rebuild ? "YES" : "NO");
     if (iequals(key, "LAZY_SOURCE_LANDING"))

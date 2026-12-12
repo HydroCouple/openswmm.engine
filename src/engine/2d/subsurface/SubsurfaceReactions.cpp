@@ -202,7 +202,7 @@ void SubsurfaceSolver::reactCell(int cell, double dt, double hg) {
                                                    ? (zone - .5) * length / tr_.n_layers
                                                    : .5 * length;
         const auto report =
-            opts_ && opts_->reconstruction_order == 2
+            opts_ && opts_->rk2Stages()
                 ? transport::ReactionIntegrator::stepSubcycled(
                       rx, reactor.forms, reactor.expressions, dt, aqueous.data(), variables,
                       reaction_workspace_, pollutants.data(), scale.data())
@@ -251,7 +251,7 @@ void SubsurfaceSolver::reactPorewaterCell(int cell, double dt, double hg) {
     const auto& rx = *reactions_;
     const int count = rx.n_species();
     const double table = state_.zs[cell] - hg, area = column.area;
-    bool shared_rates = opts_ && opts_->reconstruction_order == 2;
+    bool shared_rates = opts_ && opts_->rk2Stages();
     if (shared_rates)
         for (int zone = 0; zone < 2; ++zone)
             for (auto form : reactors_[std::size_t(cell) * 2 + zone].forms)
@@ -393,7 +393,7 @@ void SubsurfaceSolver::reactPorewaterCell(int cell, double dt, double hg) {
                                                            : .5 * (top + std::min(bottom, table));
                 const auto& reactor = reactors_[std::size_t(cell) * 2 + zone];
                 const auto report =
-                    opts_ && opts_->reconstruction_order == 2
+                    opts_ && opts_->rk2Stages()
                         ? transport::ReactionIntegrator::stepSubcycled(
                               rx, reactor.forms, reactor.expressions, dt, aqueous.data(), variables,
                               reaction_workspace_, pollutants.data(), scale.data())

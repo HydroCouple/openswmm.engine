@@ -906,17 +906,22 @@ TEST(MomentumModes, RitterDryDamBreakFullSwe) {
 // RECONSTRUCTION_ORDER 2 (MUSCL + SSP-RK2, global dt): the Stoker rarefaction
 // and bore sharpen — L1 below 1 % where first order sits near 0.7–1 %; the
 // rest state stays exact and mass is conserved through the two-stage update.
+// ORDER2_TIME_SCHEME HANCOCK (run 3) meets the same bounds while solving each
+// face once per step instead of twice.
 TEST(MomentumModes, StokerSecondOrderSharper) {
     const int nx = 200, ny = 2;
     const double dx = 0.05;
-    double l1[2] = {0.0, 0.0};
-    for (int order = 1; order <= 2; ++order) {
+    double l1[3] = {0.0, 0.0, 0.0};
+    long face_evaluations[3] = {0, 0, 0};
+    for (int run = 1; run <= 3; ++run) {
+        const int order = std::min(run, 2);
         auto mesh = makeTriGrid(nx, ny, dx, [](double, double) { return 0.0; }, 0.0);
         for (int i = 0; i < mesh.n_triangles(); ++i)
             mesh.mannings_n[i] = 1e-9;
         SolverOptions2D opts;
         opts.momentum = Momentum2D::FULL_SWE;
         opts.reconstruction_order = order;
+        opts.order2_time_scheme = run == 3 ? 1 : 0;
         opts.dry_depth = 1e-4;
         opts.h_move = 1e-4;
         opts.cfl_number = 0.5;
@@ -933,31 +938,45 @@ TEST(MomentumModes, StokerSecondOrderSharper) {
             EXPECT_EQ(opts.lts_tiers, 1);
         for (int c = 0; c < 6; ++c)
             solver.advance(c * 1.0, (c + 1) * 1.0);
-        l1[order - 1] = stripL1(mesh, state, nx, dx,
-                                [](double x) { return stokerDepth(x, 6.0, 0.005, 0.001, 5.0); });
+        l1[run - 1] = stripL1(mesh, state, nx, dx,
+                              [](double x) { return stokerDepth(x, 6.0, 0.005, 0.001, 5.0); });
+        face_evaluations[run - 1] = solver.run_stats().nrhs;
         EXPECT_NEAR(totalVolume(state, mesh.n_triangles()), sum0, 1e-10 * sum0);
         solver.finalize();
     }
     EXPECT_LT(l1[1], 0.01) << "second-order Stoker L1 " << l1[1];
     EXPECT_LT(l1[1], l1[0]) << "second order not sharper: " << l1[1] << " vs " << l1[0];
+    for (int run = 0; run < 3; ++run) {
+        const char* name[] = {"order1", "rk2", "hancock"};
+        RecordProperty(std::string("l1_") + name[run], std::to_string(l1[run]));
+        RecordProperty(std::string("face_evaluations_") + name[run],
+                       std::to_string(face_evaluations[run]));
+    }
+    EXPECT_LT(l1[2], 0.01) << "HANCOCK Stoker L1 " << l1[2];
+    EXPECT_LT(l1[2], l1[0]) << "HANCOCK not sharper: " << l1[2] << " vs " << l1[0];
+    EXPECT_LT(face_evaluations[2], 0.6 * face_evaluations[1])
+        << "HANCOCK face evaluations " << face_evaluations[2] << " vs RK2 " << face_evaluations[1];
 }
 
 TEST(MomentumModes, SecondOrderLakeAtRestExact) {
-    auto mesh = makeQuadGrid(6, 6, 5.0, [](double x, double y) {
-        return 0.05 * x + 0.11 * y + 0.3 * std::sin(0.7 * x);
-    });
-    SolverOptions2D opts;
-    opts.momentum = Momentum2D::FULL_SWE;
-    opts.reconstruction_order = 2;
-    auto state = makeState(mesh);
-    seedSurface(mesh, opts, state, 8.0);
-    const std::vector<double> v0 = state.volume;
-    ExplicitInertialSolver solver;
-    solver.initialize(mesh, state, opts);
-    solver.advance(0.0, 200.0);
-    for (int i = 0; i < mesh.n_triangles(); ++i)
-        EXPECT_NEAR(state.volume[i], v0[i], 1.0e-9 * (v0[i] + 1.0));
-    solver.finalize();
+    for (int scheme : {0, 1}) { // ORDER2_TIME_SCHEME RK2, HANCOCK
+        auto mesh = makeQuadGrid(6, 6, 5.0, [](double x, double y) {
+            return 0.05 * x + 0.11 * y + 0.3 * std::sin(0.7 * x);
+        });
+        SolverOptions2D opts;
+        opts.momentum = Momentum2D::FULL_SWE;
+        opts.reconstruction_order = 2;
+        opts.order2_time_scheme = scheme;
+        auto state = makeState(mesh);
+        seedSurface(mesh, opts, state, 8.0);
+        const std::vector<double> v0 = state.volume;
+        ExplicitInertialSolver solver;
+        solver.initialize(mesh, state, opts);
+        solver.advance(0.0, 200.0);
+        for (int i = 0; i < mesh.n_triangles(); ++i)
+            EXPECT_NEAR(state.volume[i], v0[i], 1.0e-9 * (v0[i] + 1.0)) << "scheme " << scheme;
+        solver.finalize();
+    }
 }
 
 // Manning steady slope on a quad strip: FULL_SWE and DIFFUSIVE_WAVE both

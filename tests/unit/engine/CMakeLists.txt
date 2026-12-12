@@ -1209,6 +1209,8 @@ if(OPENSWMM_BUILD_2D)
     # RECONSTRUCTION_ORDER 2 lake at rest on walled strips (#228): the wall faces take the
     # Barth-Jespersen bound.
     add_gtest_unit(test_engine_2d_lake_at_rest_order2 test_2d_lake_at_rest_order2.cpp)
+    # ORDER2_TIME_SCHEME HANCOCK: the key, its writers, the capability bit and its refusals.
+    add_gtest_unit(test_engine_2d_order2_hancock test_2d_order2_hancock.cpp)
     add_gtest_unit(test_engine_2d_momentum_physics test_2d_momentum_physics.cpp)
     # Tiered LTS gates: exact conservation at every tier count through a
     # multiscale dam-break, K-tier ≈ global-dt equivalence, and the

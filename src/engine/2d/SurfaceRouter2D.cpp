@@ -2186,7 +2186,7 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
             ctx.warnings.push_back(
                 "Groundwater raw recharge: Kokkos OpenMP host operator available; water, receipts, transport, reactions and heat remain CPU-owned.");
     }
-    if (subsurface_.active() && options_.reconstruction_order == 2) {
+    if (subsurface_.active() && options_.rk2Stages()) {
         auto* cpu = dynamic_cast<ExplicitInertialSolver*>(solver_.get());
         // Outfall points are applied by the router between advances; junction points fire in
         // both of the marcher's stages and are averaged with the rest of the step.
@@ -2722,12 +2722,11 @@ void SurfaceRouter2D::refreshRenderFields() {
  * pending interval and serialize access.
  */
 std::string SurfaceRouter2D::livePassiveProfile() const {
-    // Second order (FULL_SWE only) journals one half leg per stage; only the exact-slice
-    // changing-volume owner records those.
-    const bool second_order =
-        options_.reconstruction_order == 2 && options_.momentum == Momentum2D::FULL_SWE;
+    // Second order (FULL_SWE only) journals one half leg per RK2 stage; only the exact-slice
+    // changing-volume owner records those. HANCOCK is single-stage and journals as order 1 does.
+    const bool second_order = options_.rk2Stages() && options_.momentum == Momentum2D::FULL_SWE;
     if (!active_ || !dynamic_cast<ExplicitInertialSolver*>(solver_.get()) ||
-        (options_.reconstruction_order != 1 && !second_order))
+        (options_.rk2Stages() && !second_order))
         return "Live passive exchange requires the CPU marcher at first order, or FULL_SWE at second order.";
     if (second_order && live_passive_exchange_ &&
         !(live_passive_exchange_->receipts().changingVolume() &&
@@ -3010,7 +3009,7 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
         gageRatesToCells(ctx, caught, caught_cells);
         for (std::size_t i = 0; i < state_.snow_catch.size(); ++i)
             state_.snow_catch[i] = raw_cells[i] > 0 ? caught_cells[i] / raw_cells[i] : 1.;
-        if (!common_stage_ && !(subsurface_.active() && options_.reconstruction_order == 2)) {
+        if (!common_stage_ && !(subsurface_.active() && options_.rk2Stages())) {
             auto rain = state_.rainfall;
             for (int i = 0; i < int(rain.size()); ++i)
                 rain[i] = state_.runtime_forcings.rate(1, i, rain[i]);
@@ -3053,7 +3052,7 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
                 report_rain_cum_[i] = state_.rainfall_force_val[i] * span;
             else if (state_.rainfall_forced[i] == 2)
                 report_rain_cum_[i] += state_.rainfall_force_val[i] * span;
-            if (options_.reconstruction_order == 2 && subsurface_.active() &&
+            if (options_.rk2Stages() && subsurface_.active() &&
                 !state_.runtime_forcings.rows.empty())
                 if (const auto* forcing = state_.runtime_forcings.get(1, int(i)))
                     report_rain_cum_[i] = forcing->mode == 2
@@ -3168,7 +3167,7 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
         stage.done = false;
         stage.requested = tr.active() && dt > 0.0 &&
                           !(subsurface_.active() && options_.momentum == Momentum2D::FULL_SWE &&
-                            options_.reconstruction_order == 2);
+                            options_.rk2Stages());
         if (stage.requested) {
             stage.dt = dt;
             stage.volume_to_1d = options_.flow_2d_to_1d;
@@ -4702,8 +4701,7 @@ void SurfaceRouter2D::applyAgingAndReactions(SimulationContext& ctx, double dt) 
     const auto nt = static_cast<std::size_t>(tr.n_cells);
 
 #ifdef OPENSWMM_HAS_2D
-    if (subsurface_.active() && options_.momentum == Momentum2D::FULL_SWE &&
-        options_.reconstruction_order == 2) {
+    if (subsurface_.active() && options_.momentum == Momentum2D::FULL_SWE && options_.rk2Stages()) {
         auto* cpu = dynamic_cast<ExplicitInertialSolver*>(solver_.get());
         if (!cpu)
             throw std::runtime_error("RK2 surface reaction owner is unavailable.");
@@ -4744,7 +4742,7 @@ void SurfaceRouter2D::applyAgingAndReactions(SimulationContext& ctx, double dt) 
     // dt at constant volume. Dry cells hold ~0 volume and stay put. Lie-split
     // after the advance like the ARD engine's aging stage.
     if (tr.age_row >= 0 && !(subsurface_.active() && options_.momentum == Momentum2D::FULL_SWE &&
-                             options_.reconstruction_order == 2)) {
+                             options_.rk2Stages())) {
         const auto ar = static_cast<std::size_t>(tr.age_row);
         for (std::size_t c = 0; c < nt; ++c)
             tr.cell_mass[ar * nt + c] += dt * state_.volume[c];
@@ -5120,7 +5118,7 @@ void SurfaceRouter2D::reportRainfall(const SimulationContext& ctx, double report
 bool SurfaceRouter2D::runtimeCpuAvailable() const noexcept {
     return active_ && dynamic_cast<const ExplicitInertialSolver*>(solver_.get()) &&
            (options_.momentum != Momentum2D::FULL_SWE ||
-            (options_.reconstruction_order == 2 && subsurface_.active() && !common_stage_ &&
+            (options_.rk2Stages() && subsurface_.active() && !common_stage_ &&
              (!joint_hydraulic_ || standaloneRk2Checkpointing())));
 }
 
@@ -5189,7 +5187,7 @@ void SurfaceRouter2D::resolveBoundaryValues(SimulationContext& ctx, double t) {
     }
 
     // The coupled RK2 owner evaluates immutable signals at its Euler times.
-    if (subsurface_.active() && options_.reconstruction_order == 2)
+    if (subsurface_.active() && options_.rk2Stages())
         return;
 
     // Timeseries tables are keyed in absolute OADate days (PostParseResolver
@@ -5271,8 +5269,7 @@ void SurfaceRouter2D::accumulateMassBalance(SimulationContext& ctx, double dt) {
     const bool do_infil = infil_.active() || common_stage_;
     const bool track_cum = do_infil && infil_cum_applied_.size() == static_cast<std::size_t>(nt);
     double rain_vol = 0.0, infil_vol = 0.0, storage = 0.0;
-    const bool split_snow =
-        subsurface_.active() && options_.reconstruction_order == 2 && state_.snow.active();
+    const bool split_snow = subsurface_.active() && options_.rk2Stages() && state_.snow.active();
     double snow_rain_total = 0;
     const bool route_aq = do_infil && cell_subcatch_.size() == static_cast<std::size_t>(nt) &&
                           !subcatch_recharge_.empty();

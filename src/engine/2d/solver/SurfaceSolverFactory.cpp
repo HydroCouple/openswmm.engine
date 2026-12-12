@@ -49,6 +49,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -554,15 +555,47 @@ std::string metalWindowScope(const SolverOptions2D& opts, std::uint64_t required
 }
 
 /**
+ * @brief Whether a Metal surface solver runs the window or face offload.
+ * @param[in] in_scope The model is inside the window's scope.
+ * @return True for the window; follows the plugin's rule for OPENSWMM_2D_METAL_WINDOW (1 window,
+ * 0 face offload, unset the window when in scope).
+ */
+bool metalWindowed(bool in_scope) {
+    const std::string window = env("OPENSWMM_2D_METAL_WINDOW");
+    return window == "1" || (window != "0" && in_scope);
+}
+
+/**
  * @brief Label for a Metal surface solver: the window, or face offload.
  * @param[in] in_scope The model is inside the window's scope.
- * @return Static label; follows the plugin's rule for OPENSWMM_2D_METAL_WINDOW (1 window, 0 face
- * offload, unset the window when in scope).
+ * @return Static label.
  */
 const char* metal_label(bool in_scope) {
-    const std::string window = env("OPENSWMM_2D_METAL_WINDOW");
-    const bool windowed = window == "1" || (window != "0" && in_scope);
-    return windowed ? "Metal window (Kokkos SYCL)" : "Metal faces (Kokkos SYCL)";
+    return metalWindowed(in_scope) ? "Metal window (Kokkos SYCL)" : "Metal faces (Kokkos SYCL)";
+}
+
+/**
+ * @brief Name what Metal face offload (the path outside the window) does not implement.
+ * @param[in] opts Validated 2D options.
+ * @param[in] required OPENSWMM_GPU_CAP_* bits the model needs (SurfaceCapabilities.hpp).
+ * @return Empty when face offload serves the model, else the settings it lacks.
+ * @note Mirrors the plugin's own refusal (ExplicitKokkosSurfaceSolver::initialize), so the
+ * factory can serve such a model on the CPU marcher before the plugin is loaded.
+ */
+std::string metalFaceOffloadLacks(const SolverOptions2D& opts, std::uint64_t required) {
+    const std::pair<bool, const char*> uses[] = {
+        {opts.momentum == Momentum2D::DIFFUSIVE_WAVE, "MOMENTUM_EQUATION DIFFUSIVE_WAVE"},
+        {opts.momentum == Momentum2D::FULL_SWE && opts.reconstruction_order == 2,
+         "RECONSTRUCTION_ORDER 2"},
+        {opts.advection, "ADVECTION YES"},
+        {(required & (OPENSWMM_GPU_CAP_TRANSPORT_LI | OPENSWMM_GPU_CAP_TRANSPORT_DW |
+                      OPENSWMM_GPU_CAP_TRANSPORT_SWE)) != 0,
+         "pollutant transport rows"}};
+    std::string lacking;
+    for (const auto& [on, what] : uses)
+        if (on)
+            lacking += (lacking.empty() ? "" : ", ") + std::string(what);
+    return lacking;
 }
 #endif
 
@@ -591,15 +624,29 @@ std::unique_ptr<ISurfaceSolver> makeSurfaceSolver(const SolverOptions2D& opts, s
     const auto override_mode = lower(env("OPENSWMM_2D_BACKEND"));
     if (override_mode == "metal" || env("OPENSWMM_2D_METAL_FACES") == "1" ||
         (override_mode.empty() && opts.backend == Backend2D::METAL)) {
-        if (const auto lacking = required & ~kKokkosSurfaceCapabilities)
-            throw std::invalid_argument("Metal face flow does not support " +
-                                        surfaceCapabilityNames(lacking));
+        // R6, as for the Kokkos and WebGPU backends: what Metal face flow lacks is refused
+        // loudly and the model runs on the CPU marcher. That is any capability the plugin
+        // lacks and, outside the window, what face offload lacks (the plugin's own check).
+        const bool in_scope = metalWindowScope(opts, required).empty();
+        std::string lacking;
+        if (const auto bits = required & ~kKokkosSurfaceCapabilities)
+            lacking = surfaceCapabilityNames(bits);
+        if (!metalWindowed(in_scope))
+            if (const auto offload = metalFaceOffloadLacks(opts, required); !offload.empty())
+                lacking += (lacking.empty() ? "" : ", ") + offload;
+        if (!lacking.empty()) {
+            std::fprintf(stderr,
+                         "[openswmm 2D] backend 'metal': Metal face flow does not implement %s; "
+                         "using the CPU marcher for this model.\n",
+                         lacking.c_str());
+            return serial_marcher("cpu (explicit marcher; Metal not applicable)");
+        }
         auto solver = try_plugin("omp", chosen, opts.requested_threads,
                                  required | OPENSWMM_GPU_CAP_METAL_FACES, notes);
         if (!solver)
             throw std::runtime_error("Metal face flow requires the Metal-enabled OpenSWMM plugin");
         if (chosen)
-            *chosen = metal_label(metalWindowScope(opts, required).empty());
+            *chosen = metal_label(in_scope);
         return solver;
     }
 #endif

@@ -2789,6 +2789,8 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
         insert("2D_MIXING_LENGTH_COEFFICIENT", fmt_g17(o.mixing_length_coefficient));
     if (o.reconstruction_order != 1)
         insert("2D_RECONSTRUCTION_ORDER", std::to_string(o.reconstruction_order));
+    if (o.order2_time_scheme != 0)
+        insert("2D_ORDER2_TIME_SCHEME", "HANCOCK");
     insert("2D_MOMENTUM_EQUATION", o.momentum == twoD::Momentum2D::FULL_SWE ? "FULL_SWE"
                                    : o.momentum == twoD::Momentum2D::DIFFUSIVE_WAVE
                                        ? "DIFFUSIVE_WAVE"

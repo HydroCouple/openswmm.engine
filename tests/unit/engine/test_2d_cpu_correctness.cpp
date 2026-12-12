@@ -841,8 +841,9 @@ TEST(Cpu2DCorrectness, BlockedWetDryFaceRetainsHydrostaticPressure) {
 }
 TEST(Cpu2DCorrectness, LakeAtRestAgainstAnEmergedBump) {
     for (bool quad : {false, true})
-        for (int order : {1, 2})
+        for (int run : {1, 2, 3}) // 3: order 2 with ORDER2_TIME_SCHEME HANCOCK
             for (auto closure : {CellClosure2D::FLAT, CellClosure2D::VFR}) {
+                const int order = std::min(run, 2);
                 auto m = grid(16, quad);
                 for (int i = 0; i < m.n_vertices(); ++i) {
                     double x = m.vx[i] - 8;
@@ -853,6 +854,7 @@ TEST(Cpu2DCorrectness, LakeAtRestAgainstAnEmergedBump) {
                 auto o = options(4, 1);
                 o.momentum = Momentum2D::FULL_SWE;
                 o.reconstruction_order = order;
+                o.order2_time_scheme = run == 3 ? 1 : 0;
                 o.cell_closure = closure;
                 o.dry_depth = 1e-7;
                 o.h_move = 1e-6;
@@ -865,54 +867,57 @@ TEST(Cpu2DCorrectness, LakeAtRestAgainstAnEmergedBump) {
                 solver.initialize(m, s, o);
                 solver.advance(0, 10);
                 for (int i = 0; i < m.n_cells(); ++i)
-                    EXPECT_NEAR(s.volume[i], initial[i], 1e-10);
+                    EXPECT_NEAR(s.volume[i], initial[i], 1e-10) << "run " << run;
             }
 }
 TEST(Cpu2DCorrectness, SecondOrderThackerDoesNotAccelerateTrappedFilms) {
-    auto m = grid(64);
-    for (int i = 0; i < m.n_vertices(); ++i) {
-        m.vx[i] /= 16;
-        m.vy[i] /= 16;
-        double x = m.vx[i] - 2, y = m.vy[i] - 2;
-        m.vz[i] = .1 * (x * x + y * y - 1);
+    for (int scheme : {0, 1}) { // ORDER2_TIME_SCHEME RK2, HANCOCK
+        auto m = grid(64);
+        for (int i = 0; i < m.n_vertices(); ++i) {
+            m.vx[i] /= 16;
+            m.vy[i] /= 16;
+            double x = m.vx[i] - 2, y = m.vy[i] - 2;
+            m.vz[i] = .1 * (x * x + y * y - 1);
+        }
+        buildMeshTopology(m);
+        auto s = state(m, 0);
+        auto o = options();
+        o.momentum = Momentum2D::FULL_SWE;
+        o.reconstruction_order = 2;
+        o.order2_time_scheme = scheme;
+        o.dry_depth = 1e-7;
+        o.h_move = 1e-6;
+        o.max_timestep = .25;
+        const double omega = std::sqrt(2 * inertial::kGravity * .1),
+                     period = 2 * 3.14159265358979323846 / omega;
+        for (int i = 0; i < m.n_cells(); ++i) {
+            double x = m.tri_cx[i] - 2.5, y = m.tri_cy[i] - 2;
+            s.volume[i] = std::max(0., .1 * (1 - x * x - y * y)) * m.tri_area[i];
+            m.mannings_n[i] = 0;
+            m.tri_init_v.set(i, .5 * omega);
+        }
+        const double initial = sum(s.volume);
+        ExplicitInertialSolver solver;
+        solver.initialize(m, s, o);
+        for (double t = 0; t < 2;) {
+            double next = std::min(2., t + period / 16);
+            solver.advance(t, next);
+            t = next;
+        }
+        EXPECT_NEAR(sum(s.volume), initial, 1e-12) << "scheme " << scheme;
+        // The old wet-cell-only fallback developed >300 m/s in a 1.7 µm film,
+        // requiring >23,000 substeps just to reach t=2 on this mesh.
+        EXPECT_LT(solver.run_stats().nsteps, 10000) << "scheme " << scheme;
+        double err = 0, ref = 0;
+        for (int i = 0; i < m.n_cells(); ++i) {
+            double x = m.tri_cx[i] - 2 - .5 * std::cos(2 * omega),
+                   y = m.tri_cy[i] - 2 - .5 * std::sin(2 * omega);
+            double h = std::max(0., .1 * (1 - x * x - y * y));
+            err += std::abs(s.depth[i] - h) * m.tri_area[i];
+            ref += h * m.tri_area[i];
+        }
+        EXPECT_LT(err / ref, .3) << "scheme " << scheme;
     }
-    buildMeshTopology(m);
-    auto s = state(m, 0);
-    auto o = options();
-    o.momentum = Momentum2D::FULL_SWE;
-    o.reconstruction_order = 2;
-    o.dry_depth = 1e-7;
-    o.h_move = 1e-6;
-    o.max_timestep = .25;
-    const double omega = std::sqrt(2 * inertial::kGravity * .1),
-                 period = 2 * 3.14159265358979323846 / omega;
-    for (int i = 0; i < m.n_cells(); ++i) {
-        double x = m.tri_cx[i] - 2.5, y = m.tri_cy[i] - 2;
-        s.volume[i] = std::max(0., .1 * (1 - x * x - y * y)) * m.tri_area[i];
-        m.mannings_n[i] = 0;
-        m.tri_init_v.set(i, .5 * omega);
-    }
-    const double initial = sum(s.volume);
-    ExplicitInertialSolver solver;
-    solver.initialize(m, s, o);
-    for (double t = 0; t < 2;) {
-        double next = std::min(2., t + period / 16);
-        solver.advance(t, next);
-        t = next;
-    }
-    EXPECT_NEAR(sum(s.volume), initial, 1e-12);
-    // The old wet-cell-only fallback developed >300 m/s in a 1.7 µm film,
-    // requiring >23,000 substeps just to reach t=2 on this mesh.
-    EXPECT_LT(solver.run_stats().nsteps, 10000);
-    double err = 0, ref = 0;
-    for (int i = 0; i < m.n_cells(); ++i) {
-        double x = m.tri_cx[i] - 2 - .5 * std::cos(2 * omega),
-               y = m.tri_cy[i] - 2 - .5 * std::sin(2 * omega);
-        double h = std::max(0., .1 * (1 - x * x - y * y));
-        err += std::abs(s.depth[i] - h) * m.tri_area[i];
-        ref += h * m.tri_area[i];
-    }
-    EXPECT_LT(err / ref, .3);
 }
 
 TEST(Cpu2DCorrectness, InactiveRainLandingSeedsFlowAndClosesSpeciesBudget) {
@@ -1234,7 +1239,9 @@ TEST(Cpu2DCorrectness, SecondOrderPlanarThackerRetainsRotationPhase) {
     constexpr double pi = 3.14159265358979323846;
     const double omega = std::sqrt(2 * inertial::kGravity * .1);
     const double period = 2 * pi / omega;
-    for (bool quad : {false, true}) {
+    for (int run = 0; run < 4; ++run) { // ORDER2_TIME_SCHEME RK2, HANCOCK x triangles, quads
+        const bool quad = run & 1;
+        const int scheme = run >> 1;
         auto m = grid(64, quad);
         for (int i = 0; i < m.n_vertices(); ++i) {
             m.vx[i] /= 16;
@@ -1247,6 +1254,7 @@ TEST(Cpu2DCorrectness, SecondOrderPlanarThackerRetainsRotationPhase) {
         auto o = options(1, 1);
         o.momentum = Momentum2D::FULL_SWE;
         o.reconstruction_order = 2;
+        o.order2_time_scheme = scheme;
         o.max_timestep = .25;
         o.dry_depth = 1e-7;
         o.h_move = 1e-6;
@@ -1271,7 +1279,7 @@ TEST(Cpu2DCorrectness, SecondOrderPlanarThackerRetainsRotationPhase) {
         // The analytical velocity is uniform, with magnitude .5*omega.
         // Allow shoreline truncation error, but catch thin-film acceleration
         // even when total volume, centroid phase and depth error look good.
-        EXPECT_LT(max_speed, 5 * .5 * omega) << "quad=" << quad;
+        EXPECT_LT(max_speed, 5 * .5 * omega) << "quad=" << quad << " scheme=" << scheme;
         double x = 0, y = 0, depth_error = 0, reference_volume = 0;
         for (int i = 0; i < m.n_cells(); ++i) {
             x += s.volume[i] * (m.tri_cx[i] - 2);
@@ -1285,9 +1293,9 @@ TEST(Cpu2DCorrectness, SecondOrderPlanarThackerRetainsRotationPhase) {
         EXPECT_NEAR(sum(s.volume), initial_volume, 1e-12);
         // Exact centroid returns to (+.5, 0). Allow spatial damping while
         // rejecting the former ~30-degree phase lag after three periods.
-        EXPECT_GT(x / initial_volume, .3);
-        EXPECT_LT(std::abs(std::atan2(y, x)), .15);
-        EXPECT_LT(depth_error / reference_volume, .18);
+        EXPECT_GT(x / initial_volume, .3) << "quad=" << quad << " scheme=" << scheme;
+        EXPECT_LT(std::abs(std::atan2(y, x)), .15) << "quad=" << quad << " scheme=" << scheme;
+        EXPECT_LT(depth_error / reference_volume, .18) << "quad=" << quad << " scheme=" << scheme;
     }
 }
 
@@ -1301,8 +1309,11 @@ TEST(Cpu2DCorrectness, SecondOrderDistortedThackerKeepsShorelineVelocityBounded)
     const double c = (1 - root) / amplitude;
     const double exact_max_speed =
         .5 * omega * amplitude * std::sqrt((1 - c * c) / ((1 - amplitude * c) * root));
-    for (int shape : {0, 1, 2}) { // triangles, quadrilaterals, mixed cells
+    for (int run = 0; run < 6; ++run) {
+        const int shape = run % 3;  // triangles, quadrilaterals, mixed cells
+        const int scheme = run / 3; // ORDER2_TIME_SCHEME RK2, HANCOCK
         SCOPED_TRACE(shape);
+        SCOPED_TRACE(scheme);
         MeshData m;
         m.resize_vertices((n + 1) * (n + 1));
         for (int y = 0; y <= n; ++y)
@@ -1336,6 +1347,7 @@ TEST(Cpu2DCorrectness, SecondOrderDistortedThackerKeepsShorelineVelocityBounded)
         auto o = options(1, 1);
         o.momentum = Momentum2D::FULL_SWE;
         o.reconstruction_order = 2;
+        o.order2_time_scheme = scheme;
         o.max_timestep = .25;
         o.dry_depth = 1e-7;
         o.h_move = 1e-6;

@@ -17,6 +17,7 @@
 #include "2d/solver/SurfaceSolverFactory.hpp"
 #include "2d/solver/SurfaceCapabilities.hpp"
 #include "2d/solver/PluginSurfaceSolver.hpp"
+#include "2d/solver/ExplicitInertialSolver.hpp"
 #include "2d/gpu/CudaArchitectureMatch.hpp"
 #ifndef _WIN32
 #include "2d/gpu/metal/FaceProtocol.hpp"
@@ -27,6 +28,7 @@
 #include <atomic>
 #include <future>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 using namespace openswmm::twoD;
@@ -605,6 +607,42 @@ TEST(BackendSafety, CudaDeviceMustMatchABuiltArchitecture) {
     EXPECT_FALSE(cudaDeviceRunsBuiltCode(shipped, 6, 7, 0)); // Volta
     const int unrecorded[] = {0};
     EXPECT_TRUE(cudaDeviceRunsBuiltCode(unrecorded, 1, 12, 0));
+}
+
+// A Metal request for a model Metal face flow cannot serve runs on the CPU marcher with a note
+// (R6, as for Kokkos and WebGPU), it does not stop the run: a capability the plugin lacks
+// (HANCOCK) or, outside the window, what face offload lacks (order 2 RK2, transport rows).
+TEST(BackendSafety, MetalRequestForAMissingFeatureRunsOnTheCpuMarcher) {
+    Env env("OPENSWMM_2D_BACKEND", "metal");
+    struct Case {
+        const char* name;
+        Momentum2D momentum;
+        int order, scheme;
+        std::uint64_t model;
+    };
+    for (const Case& c :
+         {Case{"hancock", Momentum2D::FULL_SWE, 2, 1, 0},
+          Case{"order 2 rk2", Momentum2D::FULL_SWE, 2, 0, 0},
+          Case{"transport", Momentum2D::LOCAL_INERTIAL, 1, 0, OPENSWMM_GPU_CAP_TRANSPORT_LI}}) {
+        SolverOptions2D o;
+        o.momentum = c.momentum;
+        o.reconstruction_order = c.order;
+        o.order2_time_scheme = c.scheme;
+        std::string label;
+        std::unique_ptr<ISurfaceSolver> s;
+        try {
+            s = makeSurfaceSolver(o, &label, 1000000, c.model);
+        } catch (const std::invalid_argument& e) {
+            // A build without OPENSWMM_ENABLE_METAL_FACES knows no 'metal' backend.
+            if (std::string(e.what()) == "Invalid OPENSWMM_2D_BACKEND: metal")
+                GTEST_SKIP() << "this build has no Metal face flow";
+            FAIL() << c.name << ": " << e.what();
+        }
+        ASSERT_TRUE(s) << c.name;
+        EXPECT_NE(dynamic_cast<ExplicitInertialSolver*>(s.get()), nullptr)
+            << c.name << ": " << label;
+        EXPECT_EQ(label.substr(0, 3), "cpu") << c.name << ": " << label;
+    }
 }
 
 #ifndef _WIN32
