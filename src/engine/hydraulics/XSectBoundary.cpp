@@ -126,9 +126,8 @@ bool onSegment(double ax, double ay, double bx, double by, double px, double py)
            std::min(ay, by) - 1.0e-9 <= py && py <= std::max(ay, by) + 1.0e-9;
 }
 
-/// Standard orientation-based segment/segment intersection test (chords only
-/// — arcs are approximated by their chords here, as the spec permits for
-/// this O(n^2) build-time check).
+/// Standard orientation-based segment/segment intersection test, for pairs of
+/// straight elements; a pair with an arc goes through elementsMeet().
 bool segmentsIntersect(double ax, double ay, double bx, double by, double cx, double cy, double dx,
                        double dy) noexcept {
     const int o1 = orientation(ax, ay, bx, by, cx, cy);
@@ -145,6 +144,84 @@ bool segmentsIntersect(double ax, double ay, double bx, double by, double cx, do
         return true;
     if (o4 == 0 && onSegment(cx, cy, dx, dy, bx, by))
         return true;
+    return false;
+}
+
+/// True when angle @p phi lies on arc @p e's sweep, ends included to @p tol radians.
+bool onSweep(const BElem& e, double phi, double tol) noexcept {
+    const double lo = std::min(e.a0, e.a1) - tol;
+    const double hi = std::max(e.a0, e.a1) + tol;
+    return phi + std::ceil((lo - phi) / kTwoPi) * kTwoPi <= hi;
+}
+
+/// True when the point lies on element @p e: on a segment's span (to @p tol in
+/// length) or on an arc's sweep.
+bool onElement(const BElem& e, double px, double py, double tol) noexcept {
+    if (e.radius == 0.0)
+        return onSegment(e.x0, e.y0, e.x1, e.y1, px, py) ||
+               std::hypot(px - e.x0, py - e.y0) <= tol || std::hypot(px - e.x1, py - e.y1) <= tol;
+    return onSweep(e, std::atan2(py - e.cy, px - e.cx), tol / e.radius);
+}
+
+/// True when elements @p e and @p f, at least one of them an arc, meet anywhere
+/// farther than @p shared_tol from the point (@p sx, @p sy) they are allowed to
+/// share (pass NaN for none). Exact for arcs: a line meets a circle at the
+/// roots of a quadratic, two circles at the ends of their radical chord, and two
+/// arcs of one circle wherever their sweeps overlap.
+bool elementsMeet(const BElem& e, const BElem& f, double sx, double sy, double shared_tol,
+                  double tol) noexcept {
+    double px[2], py[2];
+    int n = 0;
+    if (e.radius == 0.0 || f.radius == 0.0) {
+        const BElem& s = (e.radius == 0.0) ? e : f; // the segment
+        const BElem& a = (e.radius == 0.0) ? f : e; // the arc
+        const double dx = s.x1 - s.x0, dy = s.y1 - s.y0;
+        const double fx = s.x0 - a.cx, fy = s.y0 - a.cy;
+        const double qa = dx * dx + dy * dy;
+        const double qb = 2.0 * (fx * dx + fy * dy);
+        const double qc = fx * fx + fy * fy - a.radius * a.radius;
+        const double disc = qb * qb - 4.0 * qa * qc;
+        if (!(qa > 0.0) || disc < 0.0)
+            return false;
+        const double root = std::sqrt(disc);
+        for (const double t : {(-qb - root) / (2.0 * qa), (-qb + root) / (2.0 * qa)}) {
+            px[n] = s.x0 + t * dx;
+            py[n] = s.y0 + t * dy;
+            ++n;
+        }
+    } else {
+        const double dx = f.cx - e.cx, dy = f.cy - e.cy;
+        const double d = std::hypot(dx, dy);
+        if (d <= tol && std::fabs(e.radius - f.radius) <= tol) {
+            // One circle: the arcs meet where their sweeps overlap by more
+            // than a point; touching at a shared end is allowed.
+            const double lo1 = std::min(e.a0, e.a1), hi1 = std::max(e.a0, e.a1);
+            const double lo2 = std::min(f.a0, f.a1), hi2 = std::max(f.a0, f.a1);
+            for (int k = -2; k <= 2; ++k) {
+                const double shift = k * kTwoPi;
+                if (std::min(hi1, hi2 + shift) - std::max(lo1, lo2 + shift) > tol / e.radius)
+                    return true;
+            }
+            return false;
+        }
+        if (d <= tol || d > e.radius + f.radius + tol || d < std::fabs(e.radius - f.radius) - tol)
+            return false;
+        const double along = (e.radius * e.radius - f.radius * f.radius + d * d) / (2.0 * d);
+        const double h2 = e.radius * e.radius - along * along;
+        const double h = (h2 > 0.0) ? std::sqrt(h2) : 0.0;
+        const double bx = e.cx + along * dx / d, by = e.cy + along * dy / d;
+        for (const double sgn : {-1.0, 1.0}) {
+            px[n] = bx - sgn * h * dy / d;
+            py[n] = by + sgn * h * dx / d;
+            ++n;
+        }
+    }
+    for (int k = 0; k < n; ++k) {
+        if (std::hypot(px[k] - sx, py[k] - sy) <= shared_tol)
+            continue; // the joint the two elements share (NaN never compares <=)
+        if (onElement(e, px[k], py[k], tol) && onElement(f, px[k], py[k], tol))
+            return true;
+    }
     return false;
 }
 
@@ -523,16 +600,35 @@ int fromArcSpec(const double* x, const double* y, const double* bulge, int n,
     std::vector<BElem> chain;
     buildChain(x, y, bulge, n, chain);
 
-    // Simple-polygon check on the chord chain (orientation-independent, so
-    // this need only run once regardless of any reversal below).
+    // Simple-boundary check (orientation-independent, so this need only run
+    // once regardless of any reversal below). Two segments are tested as
+    // before; a pair with an arc in it is tested on the arc itself, not its
+    // chord: an arc can cross a neighbor its chord misses (a side bowed in
+    // past the opposite side), and a chord can cross what its arc clears (a
+    // floor bowed out under a vertex). Adjacent elements may share only their
+    // joint. The joint's tolerance is wide (1e-6 of the extent) because two
+    // elements tangent there meet in an ill-conditioned double root that lands
+    // up to sqrt(eps) away from it.
+    double extent = 0.0;
+    for (int i = 0; i < n; ++i)
+        extent = std::max({extent, std::fabs(x[i] - x[0]), std::fabs(y[i] - y[0])});
+    const double tol = 1.0e-12 * extent, shared_tol = 1.0e-6 * extent;
     for (int i = 0; i < n; ++i) {
         for (int j = i + 1; j < n; ++j) {
             const bool adjacent = (j == i + 1) || (i == 0 && j == n - 1);
-            if (adjacent)
-                continue;
             const BElem& ei = chain[static_cast<std::size_t>(i)];
             const BElem& ej = chain[static_cast<std::size_t>(j)];
-            if (segmentsIntersect(ei.x0, ei.y0, ei.x1, ei.y1, ej.x0, ej.y0, ej.x1, ej.y1)) {
+            bool cross = false;
+            if (ei.radius == 0.0 && ej.radius == 0.0) {
+                cross = !adjacent &&
+                        segmentsIntersect(ei.x0, ei.y0, ei.x1, ei.y1, ej.x0, ej.y0, ej.x1, ej.y1);
+            } else {
+                const double nan = std::numeric_limits<double>::quiet_NaN();
+                const double sx = !adjacent ? nan : (j == i + 1) ? ei.x1 : ej.x1;
+                const double sy = !adjacent ? nan : (j == i + 1) ? ei.y1 : ej.y1;
+                cross = elementsMeet(ei, ej, sx, sy, shared_tol, tol);
+            }
+            if (cross) {
                 if (bad_element)
                     *bad_element = i;
                 if (bad_partner)

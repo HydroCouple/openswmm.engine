@@ -89,7 +89,7 @@ struct ExactProps {
 enum class BoundaryError : int {
     OK = 0,
     TOO_FEW_POINTS = 1,      ///< n < 3
-    SELF_INTERSECTING = 2,   ///< non-adjacent chords cross
+    SELF_INTERSECTING = 2,   ///< two elements cross or touch (arcs tested exactly)
     ZERO_AREA = 3,           ///< |signed area| below tolerance
     NON_FINITE = 4,          ///< a NaN/Inf coordinate or bulge
     BULGE_TOO_LARGE = 7,     ///< |bulge| > 1 (arc sweep would exceed pi)
@@ -348,9 +348,10 @@ int fromPolyline(const double* x, const double* y, int n, std::vector<BElem>& ou
  *          a negative-bulge (concave) arc is correct, not a bug.
  *
  *          Validates n >= 3, every coordinate and bulge finite, every
- *          |bulge| <= 1, and that the chord chain (arcs approximated by
- *          their chords, as the spec permits for this O(n^2) check) is
- *          simple. Computes the total signed area; rejects a near-zero
+ *          |bulge| <= 1, and that the boundary is simple: no two elements
+ *          meet except adjacent ones at their shared vertex. Segments are
+ *          tested against segments as chords; any pair with an arc is tested
+ *          on the arc itself (O(n^2), exact). Computes the total signed area; rejects a near-zero
  *          result, and reverses the whole chain (point order AND bulge
  *          signs, so the same physical arcs are kept) if the input traced
  *          clockwise, so the output is always CCW. Finally shifts every
@@ -362,9 +363,9 @@ int fromPolyline(const double* x, const double* y, int n, std::vector<BElem>& ou
  *          MALFORMED_CURVE_ROW (8) is never returned here — it belongs to
  *          the [CURVES] text-row parser that produces these arrays.
  * @param[out] bad_element  optional: the vertex whose coordinate or bulge is
- *             NON_FINITE / BULGE_TOO_LARGE, or the first of the two chords
- *             that cross (chord i leaves vertex i); -1 for any other result.
- * @param[out] bad_partner  optional: the second crossing chord for
+ *             NON_FINITE / BULGE_TOO_LARGE, or the first of the two elements
+ *             that meet (element i leaves vertex i); -1 for any other result.
+ * @param[out] bad_partner  optional: the second element for
  *             SELF_INTERSECTING; -1 otherwise.
  */
 int fromArcSpec(const double* x, const double* y, const double* bulge, int n,

@@ -451,6 +451,9 @@ add_gtest_unit(test_engine_cheb_inverse_root_order test_cheb_inverse_root_order.
 # Simple arc sections whose area never falls compile: the monotone guard checks values.
 add_gtest_unit(test_engine_cheb_monotone_check test_cheb_monotone_check.cpp)
 
+# fromArcSpec tests arcs, not chords, for crossings; smooth joints stay accepted.
+add_gtest_unit(test_engine_xsect_arc_crossing test_xsect_arc_crossing.cpp)
+
 # XSECT_GEOMETRY through the generic options key API (round trip, refusal
 # after open). Writes its one-conduit model under tests/output/options_api.
 add_gtest_unit(test_engine_xsect_geometry_option test_xsect_geometry_option.cpp)
