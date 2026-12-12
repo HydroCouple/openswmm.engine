@@ -932,12 +932,12 @@ void fitSectionFactorInverse(ChebSection& out, const BElem* elems, int n) {
 // boundary. Critical flow only rises from the invert on a section whose width
 // never jumps outward, so there is one branch and one segment per piece.
 
-/// Top of the critical-depth table, as a fraction of y_full. getYcrit's solve
-/// returns y_full instead of the root above 24/25 of full depth on a closed
-/// crown whose compiled width there is not positive, and above 0.99 in its
-/// Ridder branch; the table stops a step below both, so the solve keeps every
-/// answer up there unchanged and nothing depends on the y_full a caller passes
-/// matching the compiled one.
+/// Top of the critical-depth table, as a fraction of y_full. Above it getYcrit
+/// solves for the root up to the section's top, past its last probe at 24/25 of
+/// full depth and its Ridder bracket's 0.99, toward a crown where critical flow
+/// grows without bound (see generic_getYcrit). The table stops a step below
+/// both, so the solve keeps every answer up there and nothing depends on the
+/// y_full a caller passes matching the compiled one.
 constexpr double kYcTop = 0.95;
 /// A segment keeps its fit only if, at every guard point, the depth it returns
 /// for the exact boundary's critical flow there is within this fraction of

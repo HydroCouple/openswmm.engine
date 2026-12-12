@@ -330,11 +330,14 @@ generalize to every shape:**
   of full depth on circles, a gothic arch, n-gons, boxes and open channels,
   against `1e-8` to `1.3e-8` for the solve; 18–43 ns a call. A section whose
   critical flow is not monotone (a width that jumps outward at a shelf) keeps
-  the solve, and so does every flow above the table: there the solve returns
-  full depth rather than the root above 0.99 of full depth in its Ridder
+  the solve, and so does every flow above the table. The solve used to return
+  full depth there rather than the root above 0.99 of full depth in its Ridder
   branch, and above 24/25 of full depth on a closed crown whose fitted width
-  there is not positive (on a circle, not on an n-gon or the gothic arch).
-  That is LEGACY's behavior too and is left as it was.
+  there is not positive (a circle), as LEGACY still does. On a compiled
+  section it now bisects from its last probe toward the top until a depth's
+  critical flow reaches the flow, then solves that bracket: within `1e-8` of
+  full depth of the exact root up to `1e-6` below the top on every shape
+  above, against up to 4% of full depth (a circle's root at 0.96) before.
 
 The honest summary, restated from the top-level design document: **this is
 an accuracy-and-architecture project that happens not to cost performance**

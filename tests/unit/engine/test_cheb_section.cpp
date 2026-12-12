@@ -1477,12 +1477,9 @@ TEST(ChebSection, CriticalDepthMeetsTheExactRootBelowTheTableTop) {
 
 TEST(ChebSection, CriticalDepthAboveTheTableIsTheSolvesAnswer) {
     // Test 38. Above the table getYcrit keeps the enumeration and Ridder solve,
-    // bit for bit. That solve returns y_full rather than the root in its Ridder
-    // branch above 0.99 of full depth, and on a closed crown above 24/25 of full
-    // depth when the compiled width there is not positive, so its 25 steps find
-    // no bracket. Whether it is depends on the last digits of the fitted width,
-    // so only the Ridder branch's y_full is asserted; every answer above the
-    // table must equal a copy of the section with its table cleared.
+    // bit for bit: every answer above the table must equal a copy of the section
+    // with its table cleared. Test 40 checks those answers against the exact
+    // root.
     for (const auto& c : critCases()) {
         ChebSection s;
         ASSERT_EQ(compile(s, c.b.data(), static_cast<int>(c.b.size()), c.is_open), 0) << c.name;
@@ -1501,13 +1498,6 @@ TEST(ChebSection, CriticalDepthAboveTheTableIsTheSolvesAnswer) {
                 << c.name << " y/y_full " << y / s.y_full;
         }
     }
-    const auto trap = trapezoidOf();
-    ChebSection t;
-    ASSERT_EQ(compile(t, trap.data(), static_cast<int>(trap.size()), true), 0);
-    const XSectParams xt = paramsFor(t);
-    EXPECT_EQ(xsect::getYcrit(xt, exactQcOfY(trap, 0.995 * t.y_full)), xt.y_full);
-    EXPECT_NEAR(xsect::getYcrit(xt, exactQcOfY(trap, 0.97 * t.y_full)), 0.97 * t.y_full,
-                2e-8 * t.y_full);
 }
 
 TEST(ChebSection, CriticalDepthTableIsLeftOutWhereCriticalFlowIsNotMonotone) {
@@ -1537,5 +1527,42 @@ TEST(ChebSection, CriticalDepthTableIsLeftOutWhereCriticalFlowIsNotMonotone) {
         const double q = exactQcOfY(circ, 0.95 * c.y_full * static_cast<double>(i) / 400.0);
         EXPECT_NEAR(xsect::getYcrit(xc_bare, q), xsect::getYcrit(xc, q), 2e-8 * c.y_full)
             << "q " << q;
+    }
+}
+
+TEST(ChebSection, CriticalDepthAboveTheTableIsTheExactRootUpToTheTop) {
+    // Test 40. Above the table the solve must still land on the exact root, up to
+    // the section's top. Two places used to stop short with y_full: the Ridder
+    // branch whenever critical flow at 0.99 of full depth was below q (the open
+    // trapezoid, the wide box), and the enumeration on a closed top, where the
+    // compiled width at y_full is not positive, so the last of its 25 probes read
+    // no flow and the probes found no bracket above 24/25 of full depth. Checked
+    // from the table's top to within 1e-6 of full depth, to the solve's own
+    // tolerance with room for the root's last bits.
+    for (const auto& c : critCases()) {
+        ChebSection s;
+        ASSERT_EQ(compile(s, c.b.data(), static_cast<int>(c.b.size()), c.is_open), 0) << c.name;
+        const XSectParams xs = paramsFor(s);
+        std::vector<double> rel;
+        for (int i = 0; i < 500; ++i)
+            rel.push_back(0.95 + 0.05 * static_cast<double>(i) / 500.0);
+        for (const double gap : {1e-3, 1e-4, 1e-5, 1e-6})
+            rel.push_back(1.0 - gap);
+        double worst = 0.0, at = 0.0;
+        for (const double r : rel) {
+            const double y = r * s.y_full;
+            const double q = exactQcOfY(c.b, y);
+            if (!(q > 0.0))
+                continue;
+            const double err = std::fabs(xsect::getYcrit(xs, q) - y);
+            if (err > worst) {
+                worst = err;
+                at = r;
+            }
+        }
+        std::printf("[cheb] y_c(Q) %-14s above the table: worst |y - exact root| = %.2e y_full at "
+                    "y/y_full %.6f\n",
+                    c.name, worst / s.y_full, at);
+        EXPECT_LE(worst, 2e-8 * s.y_full) << c.name << " at y/y_full " << at;
     }
 }

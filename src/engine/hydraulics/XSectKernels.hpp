@@ -2939,6 +2939,40 @@ struct XsectEval {
             return -qTarget;
         };
 
+        // A compiled section's root above y_lo, a depth whose critical flow is
+        // below q, for where the solve below finds no bracket. Legacy returns
+        // y_full there; a compiled boundary has the true root up to its top.
+        // A closed crown is why the probes miss it: critical flow grows without
+        // bound just below a crown, where W -> 0, but the compiled width AT the
+        // crown is not positive and reads no flow at all. Bisect between y_lo
+        // and the lowest depth known to read no width until a depth's flow
+        // reaches q, then solve that bracket. A top whose full-depth flow is
+        // still below q has no root: y_full, as before.
+        auto rootBelowTop = [&](double y_lo) -> double {
+            double y_none = xs.y_full;
+            double y = xs.y_full;
+            for (int k = 0; k < 64; ++k) {
+                const double qc = qCritical(y, 0.0); // -0 where the width is not positive
+                if (qc >= q) {
+                    const double yr = findroot_Ridder(y_lo, y, kYcritTolCheb * xs.y_full,
+                                                      [&](double yc) { return qCritical(yc, q); });
+                    return yr > kRidderFailed ? yr : y;
+                }
+                if (qc > 0.0) {
+                    if (y == xs.y_full)
+                        return xs.y_full;
+                    y_lo = y;
+                } else {
+                    y_none = y;
+                }
+                const double y_mid = 0.5 * (y_lo + y_none);
+                if (!(y_mid > y_lo && y_mid < y_none))
+                    break;
+                y = y_mid;
+            }
+            return xs.y_full;
+        };
+
         // Initial estimate from equivalent circular conduit.
         double y0 = 1.01 * std::pow(q2g / xs.y_full, 0.25);
         if (!(y0 < xs.y_full)) // also NaN
@@ -2970,6 +3004,8 @@ struct XsectEval {
                     }
                     q0 = qc;
                 }
+                if (xs.cheb && !(y_hi > y_lo))
+                    y = rootBelowTop(i1 * dy);
             } else {
                 y = 0.0;
                 for (int i = i1 - 1; i >= 0; --i) {
@@ -3008,7 +3044,7 @@ struct XsectEval {
             double y2 = 0.99 * xs.y_full;
             double q2 = qCritical(y2, 0.0);
             if (q2 < q)
-                return xs.y_full;
+                return xs.cheb ? rootBelowTop(y2) : xs.y_full;
             double q0 = qCritical(y0, 0.0);
             double q1 = qCritical(0.5 * xs.y_full, 0.0);
             if (q0 > q) {
@@ -3034,10 +3070,11 @@ struct XsectEval {
      *
      * q<=0, underflowed q2/g or DUMMY returns0. Rectangular/triangle/parabola/power shapes use analytic
      * expressions; others enumerate25 depth intervals or use Ridder tolerance0.001ft. A compiled section
-     * reads its compiled inverse of critical flow where compile() built one. Root failures are
-     * not separately status-coded; valid positive full geometry and finite q2 are required. Referenced
-     * built-in/section tables are borrowed and must remain accessible for this evaluator's execution
-     * space.
+     * reads its compiled inverse of critical flow where compile() built one, and above it solves
+     * for the root up to the section's top, where legacy returns y_full above its last probe.
+     * Root failures are not separately status-coded; valid positive full geometry and finite q2
+     * are required. Referenced built-in/section tables are borrowed and must remain accessible
+     * for this evaluator's execution space.
      *
      * @param[in] xs Borrowed initialized native-unit XSectParams with kernel XSectShape numbering (not
      *     storage XsectShape); positive full dimensions and live applicable tables required.
