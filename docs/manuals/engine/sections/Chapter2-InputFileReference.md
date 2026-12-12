@@ -153,7 +153,7 @@ Three sections carry a keyword spelled `DISPERSION`, and they mean different thi
 |---|---|---|---|
 | ROUTING_STEP | number or HH:MM:SS | 20 | Routing time step in seconds (fractions allowed) for flows and quality; also the ceiling of the variable dynamic-wave step. |
 | VARIABLE_STEP | number | 0.75 | Courant safety factor for the variable dynamic-wave step, which never exceeds ROUTING_STEP; 0 fixes the step. Under NODE_CONTINUITY EXPLICIT with SURCHARGE_METHOD SLOT, DYNAMIC_SLOT or TPA, the variable step is also bounded at surcharged zero-storage nodes by a pressure-step limit that does not scale with this factor (such nodes appear as `pressure` in the report's Time-Step Critical Elements). |
-| MINIMUM_STEP | number or HH:MM:SS | 0.5 | Smallest routing step, in seconds, the variable dynamic-wave step may take. |
+| MINIMUM_STEP | number or HH:MM:SS | 0.5 | Smallest routing step, in seconds, the variable dynamic-wave step may take; it is also the first step of a variable-step run. A network that starts surcharged at zero-storage junctions (SURCHARGE_METHOD EXTRAN or TPA) needs a MINIMUM_STEP of a few seconds, or equal to ROUTING_STEP: the default 0.5 s first step spikes the surcharged head update and the whole run then carries a continuity error of several percent. |
 | LENGTHENING_STEP | number | 0 | Time step, in seconds, to which conduits are lengthened to meet the Courant criterion under dynamic wave; 0 lengthens none. |
 | WET_STEP | HH:MM:SS | 00:05:00 | Runoff time step during rainfall or while water remains ponded on subcatchments. |
 | DRY_STEP | HH:MM:SS | 01:00:00 | Runoff time step (essentially pollutant buildup) during periods with no rainfall and no ponded water. |

@@ -257,6 +257,11 @@ double dynwave_getRoutingStep(double fixedStep) {
 
     // --- at start of simulation (when current variable step is zero)
     //     use the minimum allowable time step
+    //     (EPA SWMM 5 behavior, kept on purpose: a network that starts
+    //      surcharged at zero-storage junctions (EXTRAN, TPA) spikes its
+    //      head update at a 0.5 s first step and the run carries a
+    //      continuity error of several percent; the manual tells users to
+    //      set MINIMUM_STEP to a few seconds there, see issue #250)
     if (VariableStep == 0.0) {
         VariableStep = MinRouteStep;
     }

@@ -5260,7 +5260,11 @@ double DWSolver::getRoutingStep(SimulationContext& ctx, double fixed_step, doubl
         std::max(std::min(ctx.options.min_routing_step, fixed_step), MIN_TIMESTEP);
 
     // On first call (no flows yet), use minimum step (matching legacy line 201-204:
-    // "if (VariableStep == 0.0) VariableStep = MinRouteStep")
+    // "if (VariableStep == 0.0) VariableStep = MinRouteStep").
+    // Kept on purpose (issue #250): a network that starts surcharged at
+    // zero-storage junctions (EXTRAN, TPA) spikes its head update at a 0.5 s
+    // first step and the run carries a continuity error of several percent;
+    // the manual tells users to set MINIMUM_STEP to a few seconds there.
     if (variable_step_ <= 0.0) {
         variable_step_ = min_route_step;
         return variable_step_;
