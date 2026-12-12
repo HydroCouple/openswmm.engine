@@ -430,6 +430,13 @@ add_gtest_unit(test_engine_polygon_diagnostics test_polygon_diagnostics.cpp)
 target_compile_definitions(test_engine_polygon_diagnostics PRIVATE
     OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
 
+# The hydraulic checkpoint fingerprint covers a link's compiled section boundary, so a
+# checkpoint restores only into the same geometry. Writes under
+# tests/output/polygon_checkpoint.
+add_gtest_unit(test_engine_polygon_checkpoint test_polygon_checkpoint.cpp)
+target_compile_definitions(test_engine_polygon_checkpoint PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
 # XSECT_GEOMETRY through the generic options key API (round trip, refusal
 # after open). Writes its one-conduit model under tests/output/options_api.
 add_gtest_unit(test_engine_xsect_geometry_option test_xsect_geometry_option.cpp)
