@@ -2226,7 +2226,8 @@ TEST(GwTransportKernel, DISABLED_DiagnoseRk2VersusSingleStageCoupling) {
                 r.started = true;
                 std::ofstream csv(kOutDir / (tag + ".csv"));
                 csv << "t_s,hg0,hg1,hu0,hu1,depth0,depth1,infil_in,recharge,deep,node,dunne,"
-                       "reject,et,lateral,surface_infil_out\n";
+                       "reject,et,lateral,surface_infil_out,rate0,rate1,remaining0,remaining1,"
+                       "front0,front1,interval0,interval1\n";
                 csv.precision(17);
                 const auto& gw = r.eng->surfaceRouter2D().subsurface().state();
                 const auto& surface = r.eng->surfaceRouter2D().state();
@@ -2239,7 +2240,11 @@ TEST(GwTransportKernel, DISABLED_DiagnoseRk2VersusSingleStageCoupling) {
                         << surface.depth[1] << ',' << gw.led_infil_in << ',' << gw.led_recharge
                         << ',' << gw.led_deep << ',' << gw.led_node << ',' << gw.led_dunne << ','
                         << gw.led_reject << ',' << gw.led_et << ',' << gw.led_lateral << ','
-                        << r.eng->context().mass_balance_2d.infil_out << '\n';
+                        << r.eng->context().mass_balance_2d.infil_out << ','
+                        << surface.infil_rate[0] << ',' << surface.infil_rate[1] << ','
+                        << gw.infil_remaining[0] << ',' << gw.infil_remaining[1] << ','
+                        << gw.wetting_front[0] << ',' << gw.wetting_front[1] << ','
+                        << gw.infil_interval[0] << ',' << gw.infil_interval[1] << '\n';
                 }
                 EXPECT_NEAR(gw.continuityResidual(), 0, 1e-7) << tag;
                 finish(r);
@@ -2247,46 +2252,56 @@ TEST(GwTransportKernel, DISABLED_DiagnoseRk2VersusSingleStageCoupling) {
 }
 // Diagnostic companion: the same pan, both schemes, with the aquifer removed (surface
 // infiltration only), at a 1 s step. Separates a surface difference from a coupling one.
-// Writes kOutDir/gw_gap_<scheme>_nogw.csv.
+// The "_spread" runs also drop rain and infiltration and start 3 mm deep on one cell and dry
+// on the other: does the water spread the same way under both schemes?
+// Writes kOutDir/gw_gap_<scheme>_nogw.csv and gw_gap_<scheme>_spread.csv.
 TEST(GwTransportKernel, DISABLED_DiagnoseRk2VersusOrder1WithoutAquifer) {
-    for (const bool rk2 : {true, false}) {
-        const std::string scheme = rk2 ? "rk2" : "order1";
-        auto body = deck(Mesh::Tri);
-        const auto gw_from = body.find("[2D_AQUIFER_OPTIONS]");
-        const auto gw_to = body.find("[COORDINATES]");
-        ASSERT_NE(gw_from, std::string::npos);
-        ASSERT_NE(gw_to, std::string::npos);
-        body.erase(gw_from, gw_to - gw_from);
-        for (const auto& [from, to] :
-             {std::pair<std::string, std::string>{"MOMENTUM_EQUATION LOCAL_INERTIAL\n",
-                                                  std::string("MOMENTUM_EQUATION FULL_SWE\n"
-                                                              "RECONSTRUCTION_ORDER ") +
-                                                      (rk2 ? "2" : "1") + "\n"},
-              {"ROUTING_STEP         5\n", "ROUTING_STEP         1\n"},
-              {"MAX_TIMESTEP 5\n", "MAX_TIMESTEP 1\n"}}) {
-            const auto at = body.find(from);
-            ASSERT_NE(at, std::string::npos) << from;
-            body.replace(at, from.size(), to);
+    for (const bool spread : {false, true})
+        for (const bool rk2 : {true, false}) {
+            const std::string scheme = rk2 ? "rk2" : "order1";
+            auto body = deck(Mesh::Tri);
+            const auto gw_from = body.find("[2D_AQUIFER_OPTIONS]");
+            const auto gw_to = body.find("[COORDINATES]");
+            ASSERT_NE(gw_from, std::string::npos);
+            ASSERT_NE(gw_to, std::string::npos);
+            body.erase(gw_from, gw_to - gw_from);
+            std::vector<std::pair<std::string, std::string>> edits = {
+                {"MOMENTUM_EQUATION LOCAL_INERTIAL\n",
+                 std::string("MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER ") +
+                     (rk2 ? "2" : "1") + "\n"},
+                {"ROUTING_STEP         5\n", "ROUTING_STEP         1\n"},
+                {"MAX_TIMESTEP 5\n", "MAX_TIMESTEP 1\n"}};
+            if (spread) {
+                edits.push_back({"RAIN  0:00  20.0\n", "RAIN  0:00  0.0\n"});
+                edits.push_back(
+                    {"[2D_INFILTRATION_DEFAULTS]\n*  CONSTANT  40.0  -  -  -  -\n\n", ""});
+                edits.push_back({"0 1 2 0.03 0.0\n", "0 1 2 0.03 0.003\n"});
+            }
+            for (const auto& [from, to] : edits) {
+                const auto at = body.find(from);
+                ASSERT_NE(at, std::string::npos) << from;
+                body.replace(at, from.size(), to);
+            }
+            const std::string tag = "gw_gap_" + scheme + (spread ? "_spread" : "_nogw");
+            Deck r = open(tag, body);
+            ASSERT_TRUE(r.opened) << tag;
+            ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << r.eng->context().error_message;
+            ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+            r.started = true;
+            std::ofstream csv(kOutDir / (tag + ".csv"));
+            csv << "t_s,depth0,depth1,surface_infil_out\n";
+            csv.precision(17);
+            const auto& surface = r.eng->surfaceRouter2D().state();
+            double elapsed = 1;
+            while (elapsed > 0) {
+                ASSERT_EQ(swmm_engine_step(r.e, &elapsed), SWMM_OK)
+                    << tag << ": " << r.eng->context().error_message;
+                csv << r.eng->context().current_time << ',' << surface.depth[0] << ','
+                    << surface.depth[1] << ',' << r.eng->context().mass_balance_2d.infil_out
+                    << '\n';
+            }
+            finish(r);
         }
-        const std::string tag = "gw_gap_" + scheme + "_nogw";
-        Deck r = open(tag, body);
-        ASSERT_TRUE(r.opened) << tag;
-        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << r.eng->context().error_message;
-        ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
-        r.started = true;
-        std::ofstream csv(kOutDir / (tag + ".csv"));
-        csv << "t_s,depth0,depth1,surface_infil_out\n";
-        csv.precision(17);
-        const auto& surface = r.eng->surfaceRouter2D().state();
-        double elapsed = 1;
-        while (elapsed > 0) {
-            ASSERT_EQ(swmm_engine_step(r.e, &elapsed), SWMM_OK)
-                << tag << ": " << r.eng->context().error_message;
-            csv << r.eng->context().current_time << ',' << surface.depth[0] << ','
-                << surface.depth[1] << ',' << r.eng->context().mass_balance_2d.infil_out << '\n';
-        }
-        finish(r);
-    }
 }
 TEST(GwTransportKernel, AquiferOptionSnapshotsPreserveFullDoublePrecision) {
     Deck r = open("aquifer_option_precision", forcingDeck(""));
