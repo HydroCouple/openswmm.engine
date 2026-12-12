@@ -32,8 +32,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <string>
 #include <vector>
 
 #include "hydraulics/ChebSection.hpp"
@@ -1243,5 +1246,179 @@ TEST(ChebSection, TheNewtonFallbackStillAnswersWhenAPieceHasNoInverse) {
         const double a = s.a_full * static_cast<double>(i) / 2000.0;
         EXPECT_NEAR(chebYofA(maimed, a), chebYofA(s, a), 1e-7 * s.y_full)
             << "at a/a_full = " << (a / s.a_full);
+    }
+}
+
+// ===========================================================================
+// The compiled inverse of the section factor, A(S)
+// ===========================================================================
+
+namespace {
+
+/// Section factor of the exact boundary at depth y, the arithmetic getSofA uses.
+double exactSofY(const std::vector<BElem>& b, double y) {
+    const auto e = evalExact(b.data(), static_cast<int>(b.size()), y);
+    if (!(e.area > 0.0) || !(e.perim > 0.0))
+        return 0.0;
+    const double cr = std::cbrt(e.area / e.perim);
+    return e.area * cr * cr;
+}
+
+/// Depth of the exact boundary's largest section factor: golden section on
+/// evalExact. y_full when the section factor never falls back (open channels).
+double exactPeakDepth(const std::vector<BElem>& b, const ChebSection& s) {
+    if (s.is_open || !(s.s_max > s.s_full))
+        return s.y_full;
+    double lo = 0.0, hi = s.y_full;
+    const double gr = 0.5 * (std::sqrt(5.0) - 1.0);
+    for (int it = 0; it < 300; ++it) {
+        const double m1 = hi - gr * (hi - lo), m2 = lo + gr * (hi - lo);
+        if (exactSofY(b, m1) < exactSofY(b, m2))
+            lo = m1;
+        else
+            hi = m2;
+    }
+    return 0.5 * (lo + hi);
+}
+
+/// Area of the exact boundary whose exact section factor is s, on the branch
+/// getAofS picks for s: the falling one (from the exact peak up to full) when
+/// s_full <= s <= s_max on a section whose S peaks before full, otherwise the
+/// rising one. Bisected on evalExact, so it shares nothing with any compiled
+/// series or with the solver under test.
+double exactAofS(const std::vector<BElem>& b, const XSectParams& xs, double y_peak, double sv) {
+    sv = std::min(sv, xs.s_max);
+    const bool falling = (sv <= xs.s_max && sv >= xs.s_full) && xs.s_max != xs.s_full;
+    double lo = falling ? y_peak : 0.0, hi = falling ? xs.y_full : y_peak;
+    for (int it = 0; it < 200; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        if (mid == lo || mid == hi)
+            break;
+        if ((exactSofY(b, mid) < sv) != falling)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    return evalExact(b.data(), static_cast<int>(b.size()), 0.5 * (lo + hi)).area;
+}
+
+struct SFactorCase {
+    const char* name;
+    std::vector<BElem> b;
+    bool is_open;
+};
+
+std::vector<SFactorCase> sFactorCases() {
+    return {{"circle D=4", circleOf(4.0), false},
+            {"circle D=0.5", circleOf(0.5), false},
+            {"gothic", gothicOf(4.0), false},
+            {"12-gon", ngonOf(12), false},
+            {"36-gon", ngonOf(36), false},
+            {"closed box", boxOf(3.0, 2.0), false},
+            {"open v-notch", vNotchOf(4.0, 2.0), true}};
+}
+
+} // namespace
+
+TEST(ChebSection, SectionFactorInverseMeetsTheExactRootOnBothBranches) {
+    // Test 34. getAofS on a compiled section is the normal-flow inverse DYNWAVE
+    // and KINWAVE call for every conduit: a = A(S) with S = Q / beta. It must
+    // land on the exact boundary's root, on the branch getAofS's own rule picks,
+    // to 1e-8 of full area. Skipped: +-2% of a_max, where S is flat and the area
+    // is ill-conditioned for any inverse (the next test covers that band by its
+    // section factor instead).
+    for (const auto& c : sFactorCases()) {
+        ChebSection s;
+        ASSERT_EQ(compile(s, c.b.data(), static_cast<int>(c.b.size()), c.is_open), 0) << c.name;
+        const XSectParams xs = paramsFor(s);
+        const double y_peak = exactPeakDepth(c.b, s);
+        double worst = 0.0, at = 0.0;
+        constexpr int kN = 2000;
+        for (int i = 1; i < kN; ++i) {
+            const double y = s.y_full * static_cast<double>(i) / kN;
+            const double a = evalExact(c.b.data(), static_cast<int>(c.b.size()), y).area;
+            if (std::fabs(a - s.a_max) <= 0.02 * s.a_max)
+                continue;
+            const double sv = exactSofY(c.b, y);
+            const double err = std::fabs(xsect::getAofS(xs, sv) - exactAofS(c.b, xs, y_peak, sv));
+            if (err > worst) {
+                worst = err;
+                at = a / s.a_full;
+            }
+        }
+        std::printf("[cheb] A(S) %-13s worst |a - exact root| = %.2e a_full at a/a_full %.4f\n",
+                    c.name, worst / s.a_full, at);
+        EXPECT_LE(worst, 1e-8 * s.a_full) << c.name << " at a/a_full " << at;
+    }
+}
+
+TEST(ChebSection, SectionFactorInverseHoldsTheSectionFactorOnTheFlatPeak) {
+    // Test 35. Within +-2% of a_max the area is ill-conditioned, so the answer is
+    // judged by what it reproduces: getSofA(getAofS(s)) against s (capped at
+    // s_max, as getAofS caps it). The bound is the compiled series' own reading
+    // of S near the peak, which differs from the exact boundary's by about 1e-7
+    // of s_max on a circle; the inverse is fitted to the exact boundary. Shapes
+    // with a flat crown are left out: their S jumps at the crown, and no area
+    // reproduces an s inside the jump.
+    for (const auto& c : sFactorCases()) {
+        if (std::string(c.name) == "closed box" || c.is_open)
+            continue;
+        ChebSection s;
+        ASSERT_EQ(compile(s, c.b.data(), static_cast<int>(c.b.size()), c.is_open), 0) << c.name;
+        const XSectParams xs = paramsFor(s);
+        double worst = 0.0;
+        for (int i = 0; i <= 400; ++i) {
+            const double a = s.a_max * (0.98 + 0.04 * static_cast<double>(i) / 400.0);
+            if (a >= s.a_full)
+                break;
+            const double sv = xsect::getSofA(xs, a);
+            const double back = xsect::getSofA(xs, xsect::getAofS(xs, sv));
+            worst = std::max(worst, std::fabs(back - std::min(sv, xs.s_max)));
+        }
+        std::printf("[cheb] A(S) %-13s worst peak-band |S(A(s)) - s| = %.2e s_max\n", c.name,
+                    worst / s.s_max);
+        EXPECT_LE(worst, 2e-7 * s.s_max) << c.name;
+    }
+}
+
+TEST(ChebSection, SectionFactorInverseLeavesTheNewtonWhereSIsNotMonotone) {
+    // Test 36. On a box with a semicircular invert channel, S drops where the
+    // water spreads over the box floor: the perimeter jumps there and the
+    // rising branch is not monotone, so no table can serve it. compile() leaves
+    // that branch without segments and getAofS answers exactly as its Newton
+    // does; the falling branch, which is monotone, is still tabled. Clearing
+    // every segment off a circle keeps getAofS answering, to the Newton's
+    // own 1e-4 of full area: the safety valve, exercised.
+    const auto b = benchedOf(4.0, 3.0, 0.5);
+    ChebSection s;
+    ASSERT_EQ(compile(s, b.data(), static_cast<int>(b.size())), 0);
+    EXPECT_EQ(s.n_srise, 0) << "a rising branch whose S is not monotone must keep the Newton";
+    EXPECT_GT(s.n_sfall, 0) << "the monotone falling branch should be tabled";
+
+    ChebSection bare = s;
+    bare.n_srise = 0;
+    bare.n_sfall = 0;
+    const XSectParams xs = paramsFor(s);
+    const XSectParams xs_bare = paramsFor(bare);
+    for (int i = 1; i < 400; ++i) {
+        const double sv = xs.s_full * static_cast<double>(i) / 400.0;
+        double a = 0.0;
+        EXPECT_FALSE(chebAofS(s, sv, false, &a)) << "s/s_full " << sv / xs.s_full;
+        EXPECT_EQ(xsect::getAofS(xs, sv), xsect::getAofS(xs_bare, sv))
+            << "s/s_full " << sv / xs.s_full;
+    }
+
+    const auto circ = circleOf(4.0);
+    ChebSection c;
+    ASSERT_EQ(compile(c, circ.data(), static_cast<int>(circ.size())), 0);
+    ASSERT_GT(c.n_srise, 0);
+    ChebSection c_bare = c;
+    c_bare.n_srise = 0;
+    c_bare.n_sfall = 0;
+    const XSectParams xc = paramsFor(c), xc_bare = paramsFor(c_bare);
+    for (int i = 1; i < 400; ++i) {
+        const double sv = xc.s_max * static_cast<double>(i) / 400.0;
+        EXPECT_NEAR(xsect::getAofS(xc_bare, sv), xsect::getAofS(xc, sv), 1e-4 * c.a_full)
+            << "s/s_max " << sv / xc.s_max;
     }
 }

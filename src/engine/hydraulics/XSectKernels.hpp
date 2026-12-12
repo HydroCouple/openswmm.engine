@@ -2739,13 +2739,24 @@ struct XsectEval {
     // nothing. The non-monotonicity is the part worth fixing; doing so means
     // choosing between generic's falling-branch root and circ's clamp, which
     // is a maintainer call.
+    //
+    // A compiled section answers from its compiled inverse of the section
+    // factor first (chebsec::chebAofS, built by compile() from the exact
+    // boundary to 1e-9 of full area), on the branch the rule below picks. The
+    // Newton remains for a branch or segment compile() left without one.
     OPENSWMM_KERNEL_FN double generic_getAofS(const XSectParams& xs, double s) const {
+        const bool falling = (s <= xs.s_max && s >= xs.s_full) && xs.s_max != xs.s_full;
+        if (xs.cheb) {
+            double a_tab = 0.0;
+            if (chebsec::chebAofS(*xs.cheb, s, falling, &a_tab))
+                return a_tab;
+        }
         double a1, a2;
         const XSectShape sh = static_cast<XSectShape>(xs.type);
         double a_max = (!xs.cheb && (sh == XSectShape::CUSTOM || sh == XSectShape::IRREGULAR))
                            ? xs.a_bot
                            : xs.a_full * getAmax(xs);
-        if ((s <= xs.s_max && s >= xs.s_full) && xs.s_max != xs.s_full) {
+        if (falling) {
             a1 = xs.a_full; // sFull < sMax: root lies between aFull and aMax
             a2 = a_max;
         } else {
@@ -2799,8 +2810,9 @@ struct XsectEval {
      * @brief Invert native section factor to wetted area.
      *
      * s<=0 and DUMMY return0. Local s caps at s_max, but normalized psi is computed BEFORE that cap for
-     * direct S-table branches. Other shapes use bracketed Newton with0.0001*a_full tolerance and ignore
-     * its convergence return. Caller supplies finite supported geometry. Referenced built-in/section
+     * direct S-table branches. A compiled section reads its compiled inverse of the section factor
+     * where compile() built one. Other shapes use bracketed Newton with0.0001*a_full tolerance and
+     * ignore its convergence return. Caller supplies finite supported geometry. Referenced built-in/section
      * tables are borrowed and must remain accessible for this evaluator's execution space.
      *
      * @param[in] xs Borrowed initialized native-unit XSectParams with kernel XSectShape numbering (not

@@ -301,6 +301,22 @@ generalize to every shape:**
   change idea as §3, applied to the *inverse* function `u(A)` instead of
   `A(y)`) took it to 0.7% of the profile.
 
+- The other inverse the solvers ask for, **area from section factor**
+  (`getAofS`, the normal-flow `a = A(Q / beta)`), ran a bracketed Newton on
+  every call, about five iterations of a fused S and dS/dA probe, stopped at
+  `1e-4` of full area. `compile()` now also builds `u(S)` per monotone
+  segment of each branch (`ChebSSeg`), fitted from the exact boundary:
+  a power map at the invert (`S ~ u^q`), `sqrt(s_peak - s)` beside a smooth
+  peak of S, linear elsewhere, each kept only if it returns the exact
+  boundary's area to `1e-9` of full area at 64 check points. Measured against
+  the exact root (outside +-2% of `a_max`, where S is flat): `5e-10` to
+  `1e-9` of full area on circles, a gothic arch, n-gons and a closed box,
+  against `6e-5` to `4e-4` for the Newton; 18–47 ns a call against 126–354
+  ns. A branch along which S is not monotone (a section whose perimeter
+  jumps where water reaches a shelf) keeps the Newton, as does a segment
+  that misses the check. The answer is a different, closer root, so EXACT
+  outputs move; LEGACY runs are untouched.
+
 The honest summary, restated from the top-level design document: **this is
 an accuracy-and-architecture project that happens not to cost performance**
 for most shapes, and reaches rough parity rather than a clear loss for the

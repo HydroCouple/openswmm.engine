@@ -515,6 +515,381 @@ void fitPieceInverse(RawPiece& pc) {
     }
 }
 
+// ---- the compiled inverse of the section factor, A(S) ----------------------
+//
+// getAofS answers "which area carries this section factor" — the normal-flow
+// inverse, a = A(Q / beta) — and on a compiled section it ran a bracketed
+// Newton to 1e-4 of full area. The segments built here replace it. S(u) is
+// first fitted once per piece from the exact boundary; everything else (the
+// peak, the end of the rising branch, the monotone check, the node solves)
+// runs on that fit, and the exact boundary is read again only by the guard.
+// Sampling the AREA series instead does not work: its absolute error near the
+// invert, small against a_full, is large against S there, which then stops
+// being monotone and corrupts the fit of u.
+
+/// Samples of the forward fit of S on each piece.
+constexpr int kSFwdDeg = 32;
+/// Nodes of a segment's u(t) fit. The stored series is the shortest
+/// truncation of it that passes the guard.
+constexpr int kSInvDeg = 32;
+/// Interior points per segment at which the guard reads the exact boundary.
+constexpr int kSGuardPts = 64;
+/// A segment keeps its fit only if, at every guard point, the area it returns
+/// for the exact boundary's S there is within this fraction of a_full of the
+/// area at that point. Measured worst over circle, gothic arch, n-gons, a
+/// closed box and open channels: 9.7e-10. A miss leaves the segment to Newton.
+constexpr double kSInvGuard = 1.0e-9;
+/// Steps of the scans that find the peak of S and check monotonicity.
+constexpr int kSScan = 128;
+
+/// S on one piece, fitted from kSFwdDeg exact samples. The invert piece holds
+/// g = (S / ref)^(1/q) instead: there S ~ u^q is not analytic in u, g is.
+struct SFwd {
+    bool power = false;
+    double q = 1.0;
+    double ref = 1.0;
+    double c[kSFwdDeg]{};
+    double dc[kSFwdDeg]{};
+    int n = 0;
+};
+
+double exactSofU(const ChebPiece& pc, const BElem* elems, int n, double u) {
+    const double y = pc.y_lo + mapSofU(u, pc.exp_lo, pc.exp_hi) / pc.inv_span;
+    const ExactProps e = xsboundary::evalExact(elems, n, y);
+    if (!(e.area > 0.0) || !(e.perim > 0.0))
+        return 0.0;
+    const double cr = std::cbrt(e.area / e.perim);
+    return e.area * cr * cr;
+}
+
+void fitSFwd(SFwd& f, const ChebPiece& pc, const BElem* elems, int n, double q, bool power) {
+    f.power = power;
+    f.q = q;
+    double v[kSFwdDeg];
+    for (int j = 0; j < kSFwdDeg; ++j)
+        v[j] = exactSofU(pc, elems, n, chebNode(kSFwdDeg, j));
+    if (power) {
+        f.ref = 0.0;
+        for (int j = 0; j < kSFwdDeg; ++j)
+            f.ref = std::max(f.ref, v[j]);
+        for (int j = 0; j < kSFwdDeg; ++j)
+            v[j] = (v[j] > 0.0 && f.ref > 0.0) ? std::pow(v[j] / f.ref, 1.0 / q) : 0.0;
+    }
+    chebFitSamples(v, kSFwdDeg, f.c);
+    f.n = chebChop(f.c, kSFwdDeg, 1.0e-15);
+    chebDeriv(f.c, f.n, f.dc);
+}
+
+/// The fitted S at u, or with @p g_space on the invert piece the fitted g,
+/// and the u-derivative of whichever it returns.
+void sFwdEval(const SFwd& f, bool g_space, double u, double* v, double* dv) {
+    const double g = chebEval(f.c, f.n, u);
+    const double dg = (f.n > 1) ? chebEval(f.dc, f.n - 1, u) : 0.0;
+    if (!f.power || g_space) {
+        *v = g;
+        *dv = dg;
+        return;
+    }
+    if (!(g > 0.0)) {
+        *v = 0.0;
+        *dv = 0.0;
+        return;
+    }
+    const double gq1 = std::pow(g, f.q - 1.0);
+    *v = f.ref * gq1 * g;
+    *dv = f.ref * f.q * gq1 * dg;
+}
+
+double sFwdS(const SFwd& f, double u) {
+    double v, dv;
+    sFwdEval(f, false, u, &v, &dv);
+    return v;
+}
+
+/// u in [u0, u1] where the fit (S, or g with @p g_space) equals @p target:
+/// Newton kept inside a bracket that every step shrinks, bisecting when a step
+/// would leave it. Monotone on the interval by the caller's construction.
+double solveSFwd(const SFwd& f, bool g_space, double u0, double u1, double target, double guess) {
+    double v0, v1, dv;
+    sFwdEval(f, g_space, u0, &v0, &dv);
+    sFwdEval(f, g_space, u1, &v1, &dv);
+    const bool rising = v1 >= v0;
+    double lo = u0, hi = u1;
+    double u = (guess > lo && guess < hi) ? guess : 0.5 * (lo + hi);
+    for (int it = 0; it < 100; ++it) {
+        double v;
+        sFwdEval(f, g_space, u, &v, &dv);
+        const double r = v - target;
+        if (r == 0.0)
+            return u;
+        if ((r < 0.0) == rising)
+            lo = u;
+        else
+            hi = u;
+        double un = (dv != 0.0) ? u - r / dv : 0.5 * (lo + hi);
+        if (!(un > lo && un < hi))
+            un = 0.5 * (lo + hi);
+        if (std::fabs(un - u) <= 1.0e-15 || hi - lo <= 1.0e-15)
+            return un;
+        u = un;
+    }
+    return u;
+}
+
+/// A segment while it is built.
+struct SSegBuild {
+    int piece = 0;
+    double u0 = 0.0, u1 = 1.0;
+    double s0 = 0.0, s1 = 0.0; ///< fitted S at u0 and u1
+    int map = kSMapLinear;
+    double f0 = 0.0, inv_df = 0.0;
+    double c[kSInvDeg]{};
+    int n = 0;
+};
+
+double sMapF(int map, double s, double s_peak, double inv_q) {
+    if (map == kSMapPower)
+        return (s > 0.0) ? std::pow(s, inv_q) : 0.0;
+    if (map == kSMapPeak) {
+        const double d = s_peak - s;
+        return (d > 0.0) ? std::sqrt(d) : 0.0;
+    }
+    return s;
+}
+
+void setSegMap(SSegBuild& g, int map, double s_peak, double inv_q) {
+    g.map = map;
+    g.f0 = sMapF(map, g.s0, s_peak, inv_q);
+    const double df = sMapF(map, g.s1, s_peak, inv_q) - g.f0;
+    g.inv_df = (df != 0.0 && std::isfinite(1.0 / df)) ? 1.0 / df : 0.0;
+}
+
+/// Fits u(t) on one segment, leaving n = 0 when no truncation meets the guard.
+/// Returns false when the exact S at the guard points is not monotone along
+/// the segment, which disqualifies the whole branch.
+bool fitSSeg(SSegBuild& g, const ChebSection& out, const SFwd& f, const BElem* elems, int n,
+             double s_peak, double inv_q) {
+    g.n = 0;
+    const ChebPiece& pc = out.piece[g.piece];
+    const double* ca = chebCoef(out, pc.off_a);
+    const double tol_s = 1.0e-12 * out.s_max;
+    const bool rising = g.s1 >= g.s0;
+
+    double gs[kSGuardPts], ga[kSGuardPts];
+    for (int j = 0; j < kSGuardPts; ++j) {
+        const double u = g.u0 + (g.u1 - g.u0) * (j + 0.5) / kSGuardPts;
+        gs[j] = exactSofU(pc, elems, n, u);
+        ga[j] = chebEval(ca, pc.n_a, u);
+        if (j > 0 && (rising ? gs[j] < gs[j - 1] - tol_s : gs[j] > gs[j - 1] + tol_s))
+            return false;
+    }
+    if (g.inv_df == 0.0)
+        return true;
+
+    // Nodes in increasing t; each root starts the next solve.
+    const bool g_space = (g.map == kSMapPower);
+    double g1 = 0.0;
+    if (g_space) {
+        double dv;
+        sFwdEval(f, true, g.u1, &g1, &dv);
+    }
+    double su[kSInvDeg], c[kSInvDeg];
+    double prev = -1.0;
+    for (int j = kSInvDeg - 1; j >= 0; --j) {
+        const double t = chebNode(kSInvDeg, j);
+        double target;
+        if (g_space) {
+            target = t * g1;
+        } else {
+            const double fv = g.f0 + t / g.inv_df;
+            target = (g.map == kSMapPeak) ? s_peak - fv * fv : fv;
+        }
+        su[j] = prev = solveSFwd(f, g_space, g.u0, g.u1, target, prev);
+    }
+    chebFitSamples(su, kSInvDeg, c);
+
+    for (const int m : {4, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32}) {
+        bool ok = true;
+        for (int j = 0; j < kSGuardPts && ok; ++j) {
+            double t = (sMapF(g.map, gs[j], s_peak, inv_q) - g.f0) * g.inv_df;
+            t = std::clamp(t, 0.0, 1.0);
+            const double u = std::clamp(chebEval(c, m, t), g.u0, g.u1);
+            ok = std::fabs(chebEval(ca, pc.n_a, u) - ga[j]) <= kSInvGuard * out.a_full;
+        }
+        if (ok) {
+            for (int i = 0; i < kSInvDeg; ++i)
+                g.c[i] = (i < m) ? c[i] : 0.0;
+            g.n = m;
+            return true;
+        }
+    }
+    return true;
+}
+
+/// Order q of S's zero at the invert, S ~ u^q, from the invert piece's depth
+/// map (y ~ u^e) and the shape of the bottom: flat, W(0) > 0, gives
+/// S ~ y^(5/3); round, a tagged end, S ~ y^(13/6); a vertex S ~ y^(8/3).
+double invertOrder(const ChebSection& out) {
+    const ChebPiece& pc = out.piece[0];
+    const bool tagged = pc.exp_lo > kExpSplit;
+    const double* cw = chebCoef(out, pc.off_w);
+    double wref = 0.0;
+    for (int i = 0; i < pc.n_w; ++i)
+        wref = std::max(wref, std::fabs(cw[i]));
+    const double w0 = chebEval(cw, pc.n_w, 0.0);
+    const double qy = (w0 > 1.0e-6 * wref) ? 5.0 / 3.0 : tagged ? 13.0 / 6.0 : 8.0 / 3.0;
+    return qy * (tagged ? 2.0 : 1.0);
+}
+
+/// Builds out.sseg from the finished section. Never refuses: a branch that is
+/// not monotone, a segment that misses the guard, or a full coefficient pool
+/// each leave the Newton in place for what they cover.
+void fitSectionFactorInverse(ChebSection& out, const BElem* elems, int n) {
+    out.n_srise = 0;
+    out.n_sfall = 0;
+    if (out.n_pieces <= 0 || !(out.a_full > 0.0) || !(out.s_max > 0.0))
+        return;
+    const int np = out.n_pieces;
+    const double q = invertOrder(out);
+    const double inv_q = 1.0 / q;
+    out.s_inv_q = inv_q;
+
+    std::vector<SFwd> fwd(static_cast<std::size_t>(np));
+    for (int k = 0; k < np; ++k)
+        fitSFwd(fwd[static_cast<std::size_t>(k)], out.piece[k], elems, n, q, k == 0);
+    const auto S = [&](int k, double u) { return sFwdS(fwd[static_cast<std::size_t>(k)], u); };
+
+    // A closed section whose S peaks before full: find the peak on the fit.
+    const bool peaked = !out.is_open && out.s_max > out.s_full * (1.0 + 1.0e-12);
+    int k_peak = np - 1;
+    double u_peak = 1.0, s_peak = 0.0;
+    if (peaked) {
+        for (int k = 0; k < np; ++k)
+            for (int j = 0; j <= kSScan; ++j) {
+                const double u = static_cast<double>(j) / kSScan, v = S(k, u);
+                if (v > s_peak) {
+                    s_peak = v;
+                    k_peak = k;
+                    u_peak = u;
+                }
+            }
+        double lo = std::max(0.0, u_peak - 1.0 / kSScan);
+        double hi = std::min(1.0, u_peak + 1.0 / kSScan);
+        const double gr = 0.5 * (std::sqrt(5.0) - 1.0);
+        for (int it = 0; it < 90; ++it) {
+            const double m1 = hi - gr * (hi - lo), m2 = lo + gr * (hi - lo);
+            if (S(k_peak, m1) < S(k_peak, m2))
+                lo = m1;
+            else
+                hi = m2;
+        }
+        u_peak = 0.5 * (lo + hi);
+        s_peak = S(k_peak, u_peak);
+    }
+    out.s_peak = s_peak;
+    const bool smooth_peak = peaked && u_peak > 1.0e-9 && u_peak < 1.0 - 1.0e-9;
+
+    // The rising branch serves only s < s_full on a peaked section, so it ends
+    // where S first reaches s_full; otherwise it runs to the top.
+    int k_end = np - 1;
+    double u_end = 1.0;
+    if (peaked) {
+        for (int k = 0; k <= k_peak; ++k) {
+            const double u_hi = (k == k_peak) ? u_peak : 1.0;
+            if (S(k, u_hi) >= out.s_full || k == k_peak) {
+                k_end = k;
+                u_end =
+                    solveSFwd(fwd[static_cast<std::size_t>(k)], false, 0.0, u_hi, out.s_full, -1.0);
+                break;
+            }
+        }
+    }
+
+    std::vector<SSegBuild> rise, fall;
+    const auto addSeg = [&](std::vector<SSegBuild>& v, int k, double u0, double u1, int map) {
+        SSegBuild g;
+        g.piece = k;
+        g.u0 = u0;
+        g.u1 = u1;
+        g.s0 = (map == kSMapPower) ? 0.0 : S(k, u0);
+        g.s1 = S(k, u1);
+        setSegMap(g, map, s_peak, inv_q);
+        v.push_back(g);
+    };
+    for (int k = 0; k <= k_end; ++k)
+        addSeg(rise, k, 0.0, (k == k_end) ? u_end : 1.0, (k == 0) ? kSMapPower : kSMapLinear);
+    if (peaked)
+        for (int k = k_peak; k < np; ++k) {
+            const double u0 = (k == k_peak) ? u_peak : 0.0;
+            if (u0 < 1.0)
+                addSeg(fall, k, u0, 1.0, smooth_peak ? kSMapPeak : kSMapLinear);
+        }
+
+    // A branch is kept only if S is monotone along all of it, seams included.
+    const auto monotone = [&](const std::vector<SSegBuild>& v, bool rising) {
+        double prev = rising ? -HUGE_VAL : HUGE_VAL;
+        for (const auto& g : v)
+            for (int j = 0; j <= kSScan; ++j) {
+                const double val = S(g.piece, g.u0 + (g.u1 - g.u0) * j / kSScan);
+                if (rising ? val < prev - 1.0e-12 * out.s_max : val > prev + 1.0e-12 * out.s_max)
+                    return false;
+                prev = val;
+            }
+        return true;
+    };
+    bool rise_ok = monotone(rise, true);
+    bool fall_ok = !fall.empty() && monotone(fall, false);
+    for (auto& g : rise) {
+        if (!rise_ok)
+            break;
+        const SFwd& f = fwd[static_cast<std::size_t>(g.piece)];
+        rise_ok = fitSSeg(g, out, f, elems, n, s_peak, inv_q);
+        // A rising segment close to a smooth peak meets the same branch point.
+        if (rise_ok && g.n == 0 && g.map == kSMapLinear && smooth_peak) {
+            setSegMap(g, kSMapPeak, s_peak, inv_q);
+            (void)fitSSeg(g, out, f, elems, n, s_peak, inv_q);
+            if (g.n == 0)
+                setSegMap(g, kSMapLinear, s_peak, inv_q);
+        }
+    }
+    for (auto& g : fall) {
+        if (!fall_ok)
+            break;
+        fall_ok = fitSSeg(g, out, fwd[static_cast<std::size_t>(g.piece)], elems, n, s_peak, inv_q);
+    }
+
+    // Pack. A segment the pool has no room for keeps n = 0 and its Newton.
+    int ns = 0;
+    const auto pack = [&](const std::vector<SSegBuild>& v) {
+        for (const auto& g : v) {
+            ChebSSeg& d = out.sseg[ns++];
+            d = ChebSSeg{};
+            d.s0 = g.s0;
+            d.f0 = g.f0;
+            d.inv_df = g.inv_df;
+            d.u0 = g.u0;
+            d.u1 = g.u1;
+            d.piece = static_cast<std::uint8_t>(g.piece);
+            d.map = static_cast<std::uint8_t>(g.map);
+            if (g.n > 0 && out.n_coef + g.n <= kMaxPoolCoeff) {
+                d.off = static_cast<std::uint16_t>(out.n_coef);
+                d.n = static_cast<std::uint16_t>(g.n);
+                for (int i = 0; i < g.n; ++i)
+                    out.coef[out.n_coef + i] = g.c[i];
+                out.n_coef += g.n;
+            }
+        }
+    };
+    if (rise_ok) {
+        pack(rise);
+        out.n_srise = static_cast<std::uint8_t>(rise.size());
+    }
+    if (fall_ok) {
+        pack(fall);
+        out.n_sfall = static_cast<std::uint8_t>(fall.size());
+    }
+}
+
 } // namespace
 
 int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
@@ -847,6 +1222,8 @@ int compile(ChebSection& out, const BElem* elems, int n, bool is_open) {
     if (is_open)
         out.a_max = out.a_full;
 
+    // Last: it reads the finished pieces, a_full, s_full and s_max.
+    fitSectionFactorInverse(out, elems, n);
     return 0;
 }
 

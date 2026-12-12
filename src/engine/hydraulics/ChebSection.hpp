@@ -245,6 +245,44 @@ struct ChebPiece {
     bool inv_at_hi = false;
 };
 
+/// Most segments the compiled inverse of the section factor can hold. The
+/// rising branch has at most one per piece and the falling branch one per piece
+/// from the peak's on; the two share at most the piece that holds the peak.
+constexpr int kMaxSSegs = kMaxPieces + 1;
+
+/// How a segment of the compiled inverse of the section factor measures s.
+enum ChebSMap : std::uint8_t {
+    kSMapLinear = 0, ///< f = s
+    kSMapPower = 1,  ///< f = s^(1/q): the invert segment, where S ~ u^q
+    kSMapPeak = 2,   ///< f = sqrt(s_peak - s): segments beside a smooth peak of S
+};
+
+/**
+ * @brief One monotone stretch of the section factor S(u) on one piece, with
+ *        the piece's fit variable u stored as a Chebyshev series in the
+ *        normalized ordinate t = (f(s) - f0) * inv_df.
+ *
+ * @details getAofS on a compiled section used to run a bracketed Newton, about
+ *          five iterations of a fused S and dS/dA probe, and stopped at
+ *          1e-4 of full area. A segment answers with one map, one series for
+ *          u and the piece's own area series. The maps take out of the series
+ *          the two things a short one cannot follow: the zero of S at the
+ *          invert, where S ~ u^q, and the square-root branch point at a smooth
+ *          peak of S, which sits inside the first falling segment and just
+ *          outside the next.
+ */
+struct ChebSSeg {
+    double s0 = 0.0;        ///< section factor where the segment starts along its branch
+    double f0 = 0.0;        ///< mapped ordinate f(s0)
+    double inv_df = 0.0;    ///< 1 / (f at the segment's end - f0)
+    double u0 = 0.0;        ///< lower end of the segment's range of its piece's u
+    double u1 = 0.0;        ///< upper end of that range
+    std::uint16_t off = 0;  ///< u(t) coefficients in ChebSection::coef
+    std::uint16_t n = 0;    ///< 0: no fit met the guard; getAofS solves this segment by Newton
+    std::uint8_t piece = 0; ///< index into ChebSection::piece
+    std::uint8_t map = kSMapLinear; ///< a ChebSMap
+};
+
 /**
  * @brief A whole cross-section, compressed. POD and trivially copyable so it
  *        can be memcpy'd to device memory.
@@ -303,6 +341,14 @@ struct ChebSection {
                     ///< pack cursor compile() advances as it fills it)
     bool is_open = false;
 
+    /// Segments of the compiled inverse of the section factor in sseg[]:
+    /// [0, n_srise) the rising branch in increasing s, then n_sfall segments of
+    /// the falling branch from the peak down to s_full. compile() leaves a
+    /// branch with none when S is not monotone along it; getAofS then solves
+    /// that branch by Newton.
+    std::uint8_t n_srise = 0;
+    std::uint8_t n_sfall = 0;
+
     double y_full = 0.0; ///< full depth (ft)
     double w_max = 0.0;  ///< widest top width (ft)
     double yw_max = 0.0; ///< depth at which w_max occurs (ft)
@@ -311,6 +357,8 @@ struct ChebSection {
     double s_full = 0.0; ///< section factor at y_full
     double s_max = 0.0;  ///< maximum section factor
     double a_max = 0.0;  ///< area at which s_max occurs (ft^2)
+    double s_peak = 0.0; ///< peak of S that kSMapPeak segments measure from
+    double s_inv_q = 1.0; ///< 1/q of the invert segment's kSMapPower map
 
     /// Wetted perimeter AT y_full (ft).
     /// @note NOT simply "the fitted P(y) series evaluated at its own y_full
@@ -336,6 +384,8 @@ struct ChebSection {
     double p_full = 0.0;
 
     ChebPiece piece[kMaxPieces];
+
+    ChebSSeg sseg[kMaxSSegs]; ///< the compiled inverse of the section factor
 
     /// Shared packed coefficient pool for every piece's c_a/c_w/c_p/c_i1/
     /// c_da/c_dp/c_u — see ChebPiece::off_a and kMaxPoolCoeff.
@@ -623,6 +673,56 @@ OPENSWMM_KERNEL_FN double chebUofA(const ChebSection& s, const ChebPiece& pc, do
     else if (u > 1.0)
         u = 1.0;
     return u;
+}
+
+/// Area whose section factor is @p sv, from the compiled inverse of the
+/// section factor, on the branch the caller picked: @p falling selects the
+/// segments from the peak of S down to s_full, the branch getAofS's own rule
+/// sends s_full <= s <= s_max to. Returns false and leaves @p a alone when that
+/// branch, or the segment holding @p sv, has no compiled fit: the caller then
+/// solves by Newton.
+///
+/// @details An sv beyond a branch's ends clamps to them: the peak above it,
+///          the invert or s_full below it.
+OPENSWMM_KERNEL_FN bool chebAofS(const ChebSection& s, double sv, bool falling,
+                                 double* a) noexcept {
+    const int first = falling ? s.n_srise : 0;
+    const int end = first + (falling ? s.n_sfall : s.n_srise);
+    if (first == end)
+        return false;
+    int i = first;
+    if (falling) {
+        while (i + 1 < end && sv <= s.sseg[i + 1].s0)
+            ++i;
+    } else {
+        while (i + 1 < end && sv >= s.sseg[i + 1].s0)
+            ++i;
+    }
+    const ChebSSeg& g = s.sseg[i];
+    if (g.n == 0)
+        return false;
+
+    double f = sv;
+    if (g.map == kSMapPower) {
+        f = (sv > 0.0) ? std::pow(sv, s.s_inv_q) : 0.0;
+    } else if (g.map == kSMapPeak) {
+        const double d = s.s_peak - sv;
+        f = (d > 0.0) ? std::sqrt(d) : 0.0;
+    }
+    double t = (f - g.f0) * g.inv_df;
+    if (t < 0.0)
+        t = 0.0;
+    else if (t > 1.0)
+        t = 1.0;
+
+    double u = chebEval(chebCoef(s, g.off), g.n, t);
+    if (u < g.u0)
+        u = g.u0;
+    else if (u > g.u1)
+        u = g.u1;
+    const ChebPiece& pc = s.piece[g.piece];
+    *a = chebEval(chebCoef(s, pc.off_a), pc.n_a, u);
+    return true;
 }
 
 /// Depth from the fit variable — closed form, no series.
