@@ -12,7 +12,11 @@
 # ============================================================================
 
 add_subdirectory(engine)
-add_subdirectory(legacy)
+# The legacy 5.x libraries are separate images a host does not load in process;
+# an external-engine build leaves them and openswmm.legacy's extensions out.
+if(NOT OPENSWMM_EXTERNAL_ENGINE)
+    add_subdirectory(legacy)
+endif()
 
 # ---------------------------------------------------------------------------
 # Install shared libraries alongside the Cython extensions so that
@@ -80,6 +84,34 @@ if(NOT OPENSWMM_USE_PREBUILT_ENGINE)
                 ".*[Ww]indows[/\\\\][Ss]ys[Ww][Oo][Ww]64.*"
         )
     endif()
+
+    # The engine is added EXCLUDE_FROM_ALL, so its plugin is neither built nor installed here; the other
+    # wheels take it from the openswmm-gpu-omp companion. A Metal build (the macOS 26 arm64 wheels) ships
+    # the plugin with the Apple GPU worker and its runtime beside the engine, since the plugin starts the
+    # worker from its own directory: build the plugin and run its directory's install rules.
+    if(OPENSWMM_ENABLE_METAL_FACES)
+        set_target_properties(openswmm_gpu_omp PROPERTIES EXCLUDE_FROM_ALL FALSE)
+        get_target_property(_openswmm_gpu_dir openswmm_gpu_omp BINARY_DIR)
+        install(SCRIPT "${_openswmm_gpu_dir}/cmake_install.cmake")
+    endif()
+elseif(OPENSWMM_EXTERNAL_ENGINE)
+    # No engine library in the wheel. A marker records the ABI tag the
+    # extensions were compiled against, for the host's check and the wheel's
+    # local version label.
+    file(READ "${OPENSWMM_ENGINE_ABI_MANIFEST}" _openswmm_abi_json)
+    string(JSON _openswmm_abi_tag GET "${_openswmm_abi_json}" tag)
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/_external_engine.py" CONTENT [=[
+"""Marks an external-engine build: openswmm uses the engine its host process loads.
+
+Written by python/openswmm/CMakeLists.txt. The wheel carries no engine library;
+ENGINE_ABI_TAG is the ABI tag of the engine the extensions were compiled
+against. A host compares it with ``openswmm.engine.abi_tag()``, the tag of the
+engine actually loaded.
+"""
+
+ENGINE_ABI_TAG = "@_openswmm_abi_tag@"
+]=] @ONLY)
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/_external_engine.py" DESTINATION openswmm)
 else()
     foreach(_entry
         "OpenSWMMEngine::openswmm_engine|openswmm/engine"

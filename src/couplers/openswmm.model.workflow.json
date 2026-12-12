@@ -1,0 +1,33 @@
+{
+  "schema": "composer.workflow/1.0",
+  "component": "openswmm.model",
+  "title": "OpenSWMM network coupled into a reservoir",
+  "stages": [
+    {"id": "model", "title": "Model file",
+     "status": {"rule": "arguments-present", "arguments": ["configuration"]},
+     "activates": {"page": "arguments", "arguments": ["configuration"]}},
+    {"id": "outfalls", "title": "Outfall mapping",
+     "status": {"rule": "bindings-resolve", "sections": ["outfalls"]},
+     "activates": {"tool": "cell-set-pick", "section": "outfalls"}},
+    {"id": "schedule", "title": "Exchange schedule",
+     "status": {"rule": "arguments-present", "arguments": ["configuration"]},
+     "activates": {"page": "arguments", "arguments": ["configuration"]}},
+    {"id": "run", "title": "Run",
+     "status": {"rule": "run-exists"},
+     "activates": {"action": "run"}}
+  ],
+  "sections": {
+    "outfalls": {
+      "argument": "configuration", "payload": "outfalls",
+      "binding": {"kind": "meshCellSet", "field": "targets", "mesh": {"via": "connection", "argument": "mesh"}},
+      "id_field": "id",
+      "fields": [
+        {"name": "placement", "editor": "enum", "options": ["uniform", "surface", "bed"]},
+        {"name": "temperature.mode", "editor": "enum", "options": ["native", "fixed"], "required": true},
+        {"name": "temperature.value_degC", "editor": "quantity", "unit": "degC"},
+        {"name": "temperature.provenance", "editor": "text"}
+      ],
+      "style": {"glyph": "source"}
+    }
+  }
+}

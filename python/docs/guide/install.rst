@@ -154,6 +154,34 @@ Build a release wheel
 The wheel bundles all engine shared libraries and is fully
 self-contained; you can ship it as-is.
 
+Build for an application that embeds Python
+-------------------------------------------
+
+An application that loads the engine itself and embeds Python (SWMMVis,
+for example) needs bindings that use its engine, not a second copy. The
+external-engine build ships no engine library and no legacy library; its
+extensions reference the engine by install name, so the loader binds them
+to the engine image the application has already loaded::
+
+    export OPENSWMM_ENGINE_INSTALL_PREFIX=/path/to/the/application/engine/install
+    python python/scripts/build_external_engine_wheel.py wheelhouse
+    # → wheelhouse/openswmm-6.0.0a4+abi.2fa95757e40e.6f8f4e25fadd-cp313-cp313-macosx_27_0_arm64.whl
+
+Build it against the engine install the application ships. The script
+sets ``OPENSWMM_EXTERNAL_ENGINE=ON`` and builds with
+``--no-build-isolation``, so run it with the target interpreter and the
+build requirements installed. It runs no repair tool: ``delocate``,
+``auditwheel`` and ``delvewheel`` would copy the engine into the wheel under
+a new name, and the application would then hold two engines. The local
+version label names the engine's ABI tag; ``openswmm._external_engine``
+records the full tag the bindings were compiled against, for the
+application to compare with ``openswmm.engine.abi_tag()``.
+
+In this build ``openswmm.legacy`` (and ``openswmm.solver`` and
+``openswmm.output``, which wrap it) cannot be imported, and importing
+``openswmm`` does not register a GPU plugin folder: the application's engine
+finds its own plugin.
+
 Cross-platform wheels (CI)
 --------------------------
 

@@ -1,0 +1,11 @@
+SWMM5 Interface File
+Inflows for the container round trip fixture files_section.inp
+300  - reporting time step in sec
+1    - number of constituents as listed below:
+FLOW CFS
+1    - number of nodes as listed below:
+J1
+Node             Year Mon Day Hr  Min Sec FLOW
+J1               2020 01  01  00  00  00  1.000000
+J1               2020 01  01  00  05  00  2.000000
+J1               2020 01  01  00  10  00  0.500000

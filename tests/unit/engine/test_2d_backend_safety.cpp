@@ -1,0 +1,682 @@
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * @file      test_2d_backend_safety.cpp
+ * @brief     Tests for 2d backend safety.
+ *
+ * @author    Caleb Buahin <caleb.buahin@gmail.com>
+ * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
+ * @license   Apache-2.0
+ */
+
+#include <gtest/gtest.h>
+#include "platform_test_support.hpp"
+#include "2d/data/SolverOptions2D.hpp"
+#include "2d/data/MeshData.hpp"
+#include "2d/data/SurfaceStateData.hpp"
+#include "2d/solver/SurfaceSolverFactory.hpp"
+#include "2d/solver/SurfaceCapabilities.hpp"
+#include "2d/solver/PluginSurfaceSolver.hpp"
+#include "2d/solver/ExplicitInertialSolver.hpp"
+#include "2d/gpu/CudaArchitectureMatch.hpp"
+#ifndef _WIN32
+#include "2d/gpu/metal/FaceProtocol.hpp"
+#endif
+#include <openswmm/engine/openswmm_2d.h>
+#include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/engine/openswmm_model.h>
+#include <atomic>
+#include <future>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+using namespace openswmm::twoD;
+/**
+ * @brief Read the failure-injection plugin's cumulative probe-call count.
+ * @return Atomic count of probe calls since this shared plugin instance was loaded; reading does
+ *     not reset it.
+ */
+extern "C" int openswmm_test_probe_count();
+/**
+ * @brief Read the failure-injection plugin's cumulative factory-call count.
+ * @return Atomic count of factory attempts, including throwing attempts, since plugin load; reading
+ *     does not reset it.
+ */
+extern "C" int openswmm_test_factory_count();
+/**
+ * @brief Read the requested_device the failure-injection plugin's last factory call was given.
+ * @return The index, -1 for the default device, or -2 before any factory call.
+ */
+extern "C" int openswmm_test_last_requested_device();
+namespace {
+struct Env {
+    std::string key, value;
+    bool existed;
+    /**
+     * @brief Temporarily replace or remove a process environment variable for a backend test.
+     *
+     * Captures original presence/value, then calls the platform test environment helper. Process-global
+     * mutation is unsynchronized; caller excludes competing environment changes. Does not independently
+     * inspect helper return statuses; do not copy the scope guard as a second restoration owner.
+     *
+     * @param[in] k Non-null environment key copied for restoration; must satisfy platform
+     *     environment-name conventions.
+     * @param[in] v Non-null value to install, or null to remove the variable for the scope.
+     */
+    Env(const char* k, const char* v) : key(k), existed(std::getenv(k) != nullptr) {
+        if (existed)
+            value = std::getenv(k);
+        if (v)
+            plattest::setEnvVar(k, v);
+        else
+            plattest::unsetEnvVar(k);
+    }
+    /**
+     * @brief Restore the environment variable's original presence/value.
+     *
+     * Uses the captured key/value and platform environment helper, without independent status checks.
+     * Must run without concurrent changes to the same process environment key.
+     */
+    ~Env() {
+        if (existed)
+            plattest::setEnvVar(key.c_str(), value.c_str());
+        else
+            plattest::unsetEnvVar(key.c_str());
+    }
+};
+}
+TEST(BackendSafety, CpuDefaultDoesNotProbeEvenForLargeModels) {
+    Env env("OPENSWMM_2D_BACKEND", nullptr);
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    o.auto_backend_cpu = true;
+    const auto before = openswmm_test_probe_count();
+    std::string label;
+    auto s = makeSurfaceSolver(o, &label, 1000000);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "cpu");
+    EXPECT_EQ(openswmm_test_probe_count(), before);
+    EXPECT_EQ(o.backend, Backend2D::AUTO);
+    EXPECT_FALSE(makeGwRechargeBackend(o, 1000000).evaluate);
+}
+TEST(BackendSafety, WebGpuOutsideTheBrowserBuildRunsTheCpuMarcher) {
+    // BACKEND WEBGPU names the browser build's marcher. Elsewhere it is a notice and the CPU
+    // marcher, never an error, and no GPU plugin is probed; the authored token round-trips.
+    Env env("OPENSWMM_2D_BACKEND", nullptr);
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    o.backend = Backend2D::WEBGPU;
+    const auto before = openswmm_test_probe_count();
+    std::string label;
+    auto s = makeSurfaceSolver(o, &label, 1000000);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "cpu");
+    EXPECT_NE(label.find("WebGPU"), std::string::npos);
+    {
+        Env override("OPENSWMM_2D_BACKEND", "webgpu");
+        o.backend = Backend2D::AUTO;
+        s = makeSurfaceSolver(o, &label, 1000000);
+        ASSERT_TRUE(s);
+        EXPECT_EQ(label.substr(0, 3), "cpu");
+    }
+    EXPECT_EQ(openswmm_test_probe_count(), before);
+    auto e = swmm_engine_new();
+    ASSERT_NE(e, nullptr);
+    ASSERT_EQ(swmm_options_set_ext(e, "BACKEND", "WEBGPU"), SWMM_OK);
+    char value[32] = {};
+    ASSERT_EQ(swmm_options_get_ext(e, "BACKEND", value, sizeof value), SWMM_OK);
+    EXPECT_STREQ(value, "WEBGPU");
+    swmm_engine_destroy(e);
+}
+TEST(BackendSafety, StalePluginRejectedBeforeProbe) {
+    Env env("OPENSWMM_2D_BACKEND", "cuda"), stale("OPENSWMM_TEST_STALE_GPU", "1");
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    std::string label;
+    const auto before = openswmm_test_probe_count();
+    auto s = makeSurfaceSolver(o, &label, 1);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "cpu");
+    EXPECT_EQ(openswmm_test_probe_count(), before);
+}
+TEST(BackendSafety, ExplicitRequestsOverrideCpuDefaultAndFactoryFailureIsContained) {
+    Env env("OPENSWMM_2D_BACKEND", nullptr), stale("OPENSWMM_TEST_STALE_GPU", nullptr);
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    o.auto_backend_cpu = true;
+    o.backend = Backend2D::CUDA;
+    std::string label;
+    auto before = openswmm_test_probe_count();
+    auto s = makeSurfaceSolver(o, &label, 1);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "cpu");
+    EXPECT_GT(openswmm_test_probe_count(), before);
+    o.backend = Backend2D::CPU;
+    Env override("OPENSWMM_2D_BACKEND", "cuda");
+    before = openswmm_test_probe_count();
+    s = makeSurfaceSolver(o, &label, 1);
+    ASSERT_TRUE(s);
+    EXPECT_GT(openswmm_test_probe_count(), before);
+}
+TEST(BackendSafety, InvalidEnvironmentFailsBeforeCapabilityFallback) {
+    Env env("OPENSWMM_2D_BACKEND", "cudaa");
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    EXPECT_THROW(makeSurfaceSolver(o, nullptr, 1), std::invalid_argument);
+}
+// A model that needs a configuration the Kokkos marcher lacks must get the CPU marcher without
+// any plugin being loaded or probed, even when an accelerator is requested by name.
+TEST(BackendSafety, ModelsBeyondTheKokkosCapabilitiesNeverProbe) {
+    Env env("OPENSWMM_2D_BACKEND", "cuda"), stale("OPENSWMM_TEST_STALE_GPU", nullptr);
+    struct Case {
+        const char* name;
+        Momentum2D momentum;
+        int order, front_rebuild;
+        std::uint64_t model;
+    };
+    const Case cases[] = {
+        {"front rebuild", Momentum2D::LOCAL_INERTIAL, 1, 1, 0},
+        {"surface heat", Momentum2D::LOCAL_INERTIAL, 1, -1, OPENSWMM_GPU_CAP_SURFACE_HEAT},
+        {"groundwater", Momentum2D::LOCAL_INERTIAL, 1, -1, OPENSWMM_GPU_CAP_GROUNDWATER},
+        {"porous heat", Momentum2D::LOCAL_INERTIAL, 1, -1, OPENSWMM_GPU_CAP_POROUS_HEAT},
+    };
+    for (const Case& c : cases) {
+        SolverOptions2D o;
+        o.momentum = c.momentum;
+        o.reconstruction_order = c.order;
+        o.front_rebuild = c.front_rebuild;
+        std::string label;
+        const auto before = openswmm_test_probe_count();
+        auto s = makeSurfaceSolver(o, &label, 1, c.model);
+        ASSERT_TRUE(s) << c.name;
+        EXPECT_EQ(label, "cpu (explicit marcher; plugin not applicable)") << c.name;
+        EXPECT_EQ(openswmm_test_probe_count(), before) << c.name;
+    }
+}
+// A plugin whose probe does not advertise a capability the model requires is skipped before its
+// factory is called.
+TEST(BackendSafety, PluginLackingARequiredCapabilityIsSkipped) {
+    Env env("OPENSWMM_2D_BACKEND", "cuda"), stale("OPENSWMM_TEST_STALE_GPU", nullptr),
+        none("OPENSWMM_TEST_GPU_NO_CAPABILITIES", "1");
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    std::string label;
+    const int factories = openswmm_test_factory_count(), probes = openswmm_test_probe_count();
+    auto s = makeSurfaceSolver(o, &label, 1);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "cpu");
+    EXPECT_GT(openswmm_test_probe_count(), probes);
+    EXPECT_EQ(openswmm_test_factory_count(), factories);
+}
+// Kokkos aborts the process on a device it cannot use, so a requested GPU device is described by
+// the plugin first: one it refuses never reaches the factory and the note says why; one it can
+// use reaches the factory as requested_device and names the label. No request leaves the
+// backend's default (-1) and the label without an index.
+TEST(BackendSafety, SelectedGpuDeviceIsCheckedBeforeTheFactory) {
+    Env env("OPENSWMM_2D_BACKEND", "cuda"), stale("OPENSWMM_TEST_STALE_GPU", nullptr),
+        none("OPENSWMM_TEST_GPU_NO_CAPABILITIES", nullptr);
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    std::string label;
+    for (const char* refused : {"1", "7"}) {
+        Env device("OPENSWMM_GPU_DEVICE", refused);
+        std::vector<std::string> notes;
+        const int factories = openswmm_test_factory_count();
+        auto s = makeSurfaceSolver(o, &label, 1, 0, &notes);
+        ASSERT_TRUE(s);
+        EXPECT_EQ(label.substr(0, 3), "cpu");
+        EXPECT_EQ(openswmm_test_factory_count(), factories) << refused;
+        bool named = false;
+        for (const auto& note : notes)
+            named = named || note.find(std::string(refused) == "1"
+                                           ? "no device code"
+                                           : "this machine has 2") != std::string::npos;
+        EXPECT_TRUE(named) << refused;
+    }
+    {
+        Env device("OPENSWMM_GPU_DEVICE", "0");
+        const int factories = openswmm_test_factory_count();
+        auto s = makeSurfaceSolver(o, &label, 1);
+        ASSERT_TRUE(s); // the fake factory throws, so the CPU marcher runs
+        EXPECT_EQ(openswmm_test_factory_count(), factories + 1);
+        EXPECT_EQ(openswmm_test_last_requested_device(), 0);
+    }
+    {
+        Env device("OPENSWMM_GPU_DEVICE", nullptr);
+        auto s = makeSurfaceSolver(o, &label, 1);
+        ASSERT_TRUE(s);
+        EXPECT_EQ(openswmm_test_last_requested_device(), -1);
+    }
+}
+// The C API lists a plugin's devices as the plugin numbers them, with its reason for a device it
+// cannot use, and swmm_backend_info answers for the device this process asks for.
+TEST(BackendSafety, DevicesAreListedAndTheChosenOneAnswersForTheBackend) {
+    Env stale("OPENSWMM_TEST_STALE_GPU", nullptr),
+        none("OPENSWMM_TEST_GPU_NO_CAPABILITIES", nullptr), device("OPENSWMM_GPU_DEVICE", nullptr);
+    int n = 0;
+    ASSERT_EQ(swmm_gpu_device_count("cuda", &n), SWMM_OK);
+    ASSERT_EQ(n, 2);
+    SWMM_GpuDeviceInfo d{};
+    ASSERT_EQ(swmm_gpu_device_info("CUDA", 0, &d), SWMM_OK);
+    EXPECT_EQ(d.usable, 1);
+    EXPECT_STREQ(d.name, "fake card 0");
+    EXPECT_STREQ(d.compute, "8.9");
+    EXPECT_STREQ(d.pci_bus_id, "0000:01:00.0");
+    EXPECT_EQ(d.mem_bytes, 1024ull * 1024ull * 1024ull);
+    EXPECT_STREQ(d.reason, "");
+    ASSERT_EQ(swmm_gpu_device_info("CUDA", 1, &d), SWMM_OK);
+    EXPECT_EQ(d.usable, 0);
+    EXPECT_NE(std::string(d.reason).find("no device code"), std::string::npos) << d.reason;
+    EXPECT_EQ(swmm_gpu_device_info("CUDA", 2, &d), SWMM_ERR_BADINDEX);
+
+    SWMM_BackendInfo b{};
+    ASSERT_EQ(swmm_backend_info(SWMM_BACKEND_SOLVER_2D_SURFACE, "CUDA", &b), SWMM_OK);
+    EXPECT_EQ(b.usable, 1) << b.reason;
+    EXPECT_STREQ(b.device_name, "failure injection; no device used");
+    {
+        Env one("OPENSWMM_GPU_DEVICE", "1");
+        ASSERT_EQ(swmm_backend_info(SWMM_BACKEND_SOLVER_2D_SURFACE, "CUDA", &b), SWMM_OK);
+        EXPECT_EQ(b.usable, 0);
+        EXPECT_NE(std::string(b.reason).find("no device code"), std::string::npos) << b.reason;
+    }
+    {
+        Env zero("OPENSWMM_GPU_DEVICE", "0");
+        ASSERT_EQ(swmm_backend_info(SWMM_BACKEND_SOLVER_2D_SURFACE, "CUDA", &b), SWMM_OK);
+        EXPECT_EQ(b.usable, 1) << b.reason;
+        EXPECT_STREQ(b.device_name, "fake card 0 (device 0)");
+    }
+    int active = 5;
+    ASSERT_EQ(swmm_gpu_active_device("CUDA", &active), SWMM_OK);
+    EXPECT_EQ(active, -1);
+}
+TEST(BackendSafety, RequiredCapabilitiesFollowTheModel) {
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    EXPECT_EQ(requiredSurfaceCapabilities(o, false, false), OPENSWMM_GPU_CAP_LOCAL_INERTIAL);
+    EXPECT_EQ(requiredSurfaceCapabilities(o, true, true), OPENSWMM_GPU_CAP_LOCAL_INERTIAL |
+                                                              OPENSWMM_GPU_CAP_QUADS |
+                                                              OPENSWMM_GPU_CAP_TRANSPORT_LI);
+    o.front_rebuild = 1;
+    EXPECT_EQ(requiredSurfaceCapabilities(o, false, false),
+              OPENSWMM_GPU_CAP_LOCAL_INERTIAL | OPENSWMM_GPU_CAP_FRONT_REBUILD);
+    o.momentum = Momentum2D::DIFFUSIVE_WAVE;
+    o.front_rebuild = -1;
+    EXPECT_EQ(requiredSurfaceCapabilities(o, false, true),
+              OPENSWMM_GPU_CAP_DIFFUSIVE_WAVE | OPENSWMM_GPU_CAP_TRANSPORT_DW);
+    o.momentum = Momentum2D::FULL_SWE;
+    o.front_rebuild = 1; // part of the scheme under FULL_SWE, not a separate capability
+    o.reconstruction_order = 2;
+    EXPECT_EQ(requiredSurfaceCapabilities(o, false, true, true, true, true),
+              OPENSWMM_GPU_CAP_FULL_SWE | OPENSWMM_GPU_CAP_SWE_ORDER2 |
+                  OPENSWMM_GPU_CAP_TRANSPORT_SWE | OPENSWMM_GPU_CAP_GROUNDWATER |
+                  OPENSWMM_GPU_CAP_POROUS_HEAT | OPENSWMM_GPU_CAP_SURFACE_HEAT);
+    EXPECT_EQ(surfaceCapabilityNames(OPENSWMM_GPU_CAP_SURFACE_HEAT), "surface heat exchange");
+    EXPECT_EQ(surfaceCapabilityNames(OPENSWMM_GPU_CAP_DIFFUSIVE_WAVE | OPENSWMM_GPU_CAP_QUADS),
+              "DIFFUSIVE_WAVE, quadrilateral cells");
+    EXPECT_EQ(surfaceCapabilityNames(0), "none");
+}
+TEST(BackendSafety, SessionPolicyRequiresMutableLifecycleAndRetainsAuthoredOption) {
+    EXPECT_NE(swmm_2d_set_auto_backend_cpu(nullptr, 1), SWMM_OK);
+    auto e = swmm_engine_create();
+    ASSERT_NE(e, nullptr);
+    EXPECT_EQ(swmm_2d_set_auto_backend_cpu(e, 1), SWMM_ERR_LIFECYCLE);
+    swmm_engine_destroy(e);
+    e = swmm_engine_new();
+    ASSERT_NE(e, nullptr);
+    EXPECT_EQ(swmm_2d_set_auto_backend_cpu(e, 2), SWMM_ERR_BADPARAM);
+    for (const char* mode : {"AUTO", "CUDA", "CPU"}) {
+        ASSERT_EQ(swmm_options_set_ext(e, "BACKEND", mode), SWMM_OK);
+        ASSERT_EQ(swmm_2d_set_auto_backend_cpu(e, 1), SWMM_OK);
+        char value[32] = {};
+        ASSERT_EQ(swmm_options_get_ext(e, "BACKEND", value, sizeof value), SWMM_OK);
+        EXPECT_STREQ(value, mode);
+    }
+    EXPECT_EQ(swmm_2d_set_auto_backend_cpu(e, 0), SWMM_OK);
+    swmm_engine_destroy(e);
+}
+TEST(BackendSafety, ConcurrentCallersHaveOneOwnerAndExceptionsDoNotPoisonQueue) {
+    auto owner = GpuExecutionOwner::shared();
+    std::atomic<int> active = 0, peak = 0;
+    int count = 0;
+    std::vector<std::future<std::thread::id>> tasks;
+    for (int i = 0; i < 8; ++i)
+        tasks.push_back(std::async(std::launch::async, [&] {
+            std::thread::id id;
+            for (int k = 0; k < 30; ++k)
+                id = owner->invoke([&] {
+                    peak.store(std::max(peak.load(), ++active));
+                    ++count;
+                    auto nested = owner->invoke([] { return std::this_thread::get_id(); });
+                    --active;
+                    return nested;
+                });
+            return id;
+        }));
+    std::set<std::thread::id> ids;
+    for (auto& task : tasks)
+        ids.insert(task.get());
+    EXPECT_EQ(ids.size(), 1u);
+    EXPECT_NE(*ids.begin(), std::this_thread::get_id());
+    EXPECT_EQ(peak, 1);
+    EXPECT_EQ(count, 240);
+    EXPECT_THROW(owner->invoke([] { throw std::runtime_error("injected"); }), std::runtime_error);
+    EXPECT_EQ(owner->invoke([] { return 7; }), 7);
+}
+namespace {
+struct ThreadBoundSolver final : ISurfaceSolver {
+    /**
+     * @brief Create a fake solver bound to the constructing thread.
+     *
+     * Captures current thread id and retains the output reference; no initialization or simulation
+     * occurs.
+     *
+     * @param[out] destroyed Borrowed thread-id slot written by the destructor; must outlive the solver
+     *     and be observed only after destruction/synchronization.
+     */
+    explicit ThreadBoundSolver(std::thread::id& destroyed)
+        : destroyed(destroyed), thread(std::this_thread::get_id()) {}
+    /**
+     * @brief Record the actual thread that destroys the fake solver.
+     *
+     * Writes the borrowed destroyed slot without calling check(). Caller provides a surviving output
+     * slot and synchronization before reading it; this tests owner-thread destruction rather than
+     * enforcing it here.
+     */
+    ~ThreadBoundSolver() override { destroyed = std::this_thread::get_id(); }
+    std::thread::id& destroyed;
+    std::thread::id thread;
+    bool initialized = false;
+    double time = 0;
+    std::vector<double> exchange{3.0};
+    /**
+     * @brief Reject a fake-solver operation executed outside its construction thread.
+     *
+     * Throws std::runtime_error("wrong owner") on a thread mismatch; otherwise leaves all state
+     * unchanged. Does not synchronize concurrent callers.
+     */
+    void check() {
+        if (std::this_thread::get_id() != thread)
+            throw std::runtime_error("wrong owner");
+    }
+    /**
+     * @brief Mark the fake solver initialized after checking owner-thread dispatch.
+     *
+     * Calls check() before setting initialized=true. This test double performs no physical
+     * initialization and no simulation storage allocation.
+     *
+     * @param[in] mesh Ignored mesh reference; no contents are read, changed or retained.
+     * @param[in] state Ignored surface-state reference; no contents are read, changed or retained.
+     * @param[in] options Ignored options reference; no contents are read, changed or retained.
+     */
+    void initialize(MeshData& mesh, SurfaceStateData& state, SolverOptions2D& options) override {
+        check();
+        initialized = true;
+    }
+    /**
+     * @brief Record an owner-thread-dispatched fake advance.
+     *
+     * Throws on owner mismatch before mutation. exchange[0] is a sentinel equal to time rather than a
+     * physically computed water exchange; initialization state is not checked.
+     *
+     * @param[in] start Ignored model start time; no monotonicity or interval validation occurs.
+     * @param[in] end Model end time in seconds, copied to time and exchange[0].
+     * @return Exactly end after check() succeeds.
+     */
+    double advance(double start, double end) override {
+        check();
+        time = end;
+        exchange[0] = end;
+        return end;
+    }
+    /**
+     * @brief Replace the fake completed time after checking dispatch thread.
+     *
+     * Calls check() then writes time; does not reset exchange or initialized status.
+     *
+     * @param[in] t Model time in seconds, copied without range/finite validation.
+     */
+    void reinitialize(double t) override {
+        check();
+        time = t;
+    }
+    /**
+     * @brief Clear the fake initialized flag after checking dispatch thread.
+     *
+     * Calls check() before mutation; leaves time and exchange unchanged and performs no physical
+     * cleanup.
+     */
+    void finalize() override {
+        check();
+        initialized = false;
+    }
+    /**
+     * @brief Return the fake step-count sentinel.
+     *
+     * Does not check owner thread or synchronize; caller excludes concurrent mutation/destruction. Any
+     * borrowed result must not outlive this solver.
+     * @return Always 2, independent of initialization/time.
+     */
+    long last_num_steps() const noexcept override { return 2; }
+    /**
+     * @brief Return the fake step-size sentinel.
+     *
+     * Does not check owner thread or synchronize; caller excludes concurrent mutation/destruction. Any
+     * borrowed result must not outlive this solver.
+     * @return Always 0.5 seconds, independent of operations.
+     */
+    double last_step_size() const noexcept override { return .5; }
+    /**
+     * @brief Read the fake completed model time.
+     *
+     * Does not check owner thread or synchronize; caller excludes concurrent mutation/destruction. Any
+     * borrowed result must not outlive this solver.
+     * @return Stored time in seconds, initially zero.
+     */
+    double completedSourceTime() const noexcept override { return time; }
+    /**
+     * @brief Borrow the fake exchange sentinel vector.
+     *
+     * Does not check owner thread or synchronize; caller excludes concurrent mutation/destruction. Any
+     * borrowed result must not outlive this solver.
+     * @return Solver-owned one-entry vector, initially {3}; advance replaces its entry with end time.
+     *     Do not treat it as physical water.
+     */
+    const std::vector<double>& last_coupling_exchange() const noexcept override { return exchange; }
+    /**
+     * @brief Read the fake initialized flag.
+     *
+     * Does not check owner thread or synchronize; caller excludes concurrent mutation/destruction. Any
+     * borrowed result must not outlive this solver.
+     * @return True after initialize and false after finalize; initially false.
+     */
+    bool is_initialized() const noexcept override { return initialized; }
+};
+}
+TEST(BackendSafety, AdapterLifecycleAndDestructionStayOnAllocatingThread) {
+    auto owner = GpuExecutionOwner::shared();
+    std::thread::id destroyed;
+    auto* raw = owner->invoke([&] { return new ThreadBoundSolver(destroyed); });
+    const auto thread = raw->thread;
+    {
+        PluginSurfaceSolver solver(
+            raw, [](void* p) { delete static_cast<ISurfaceSolver*>(p); }, owner);
+        MeshData mesh;
+        SurfaceStateData state;
+        SolverOptions2D opts;
+        opts.momentum = Momentum2D::LOCAL_INERTIAL;
+        solver.initialize(mesh, state, opts);
+        EXPECT_TRUE(solver.is_initialized());
+        EXPECT_DOUBLE_EQ(solver.advance(0, 4), 4);
+        EXPECT_DOUBLE_EQ(solver.completedSourceTime(), 4);
+        EXPECT_EQ(solver.last_num_steps(), 2);
+        EXPECT_DOUBLE_EQ(solver.last_step_size(), .5);
+        EXPECT_EQ(solver.last_coupling_exchange(), std::vector<double>{4});
+        solver.reinitialize(1);
+        EXPECT_DOUBLE_EQ(solver.completedSourceTime(), 1);
+        solver.finalize();
+        EXPECT_FALSE(solver.is_initialized());
+    }
+    EXPECT_EQ(destroyed, thread);
+    EXPECT_NE(destroyed, std::this_thread::get_id());
+}
+#ifdef OPENSWMM_TEST_OMP_DIRECTORY
+#include "2d/mesh/MeshBuilder.hpp"
+TEST(BackendSafety, ConcurrentRealPluginModelsRetainSeparateState) {
+    Env backend("OPENSWMM_2D_BACKEND", "omp"),
+        path("OPENSWMM_GPU_PLUGIN_PATH", OPENSWMM_TEST_OMP_DIRECTORY);
+    Env threads("OPENSWMM_2D_THREADS", "2");
+    std::vector<std::future<double>> tasks;
+    for (int run = 0; run < 4; ++run)
+        tasks.push_back(std::async(std::launch::async, [run] {
+            // Each caller owns a different closed basin and exercises creation,
+            // stepping and destruction while the other callers remain active.
+            for (int repeat = 0; repeat < 3; ++repeat) {
+                MeshData mesh;
+                mesh.resize_vertices(4);
+                mesh.vx = {0, 1, 0, 1};
+                mesh.vy = {0, 0, 1, 1};
+                mesh.vz = {0, 0, 0, 0};
+                mesh.resize_triangles(2);
+                mesh.set_triangle(0, 0, 1, 3);
+                mesh.set_triangle(1, 0, 3, 2);
+                mesh.mannings_n = {.03, .03};
+                buildMeshTopology(mesh);
+                SurfaceStateData state;
+                state.resize(2, 4);
+                state.volume = {.1 * (run + 1), 0};
+                SolverOptions2D options;
+                options.momentum = Momentum2D::LOCAL_INERTIAL;
+                options.max_timestep = .01;
+                options.cfl_number = .4;
+                options.requested_threads = 2;
+                options.num_threads = 1;
+                std::string chosen;
+                auto solver = makeSurfaceSolver(options, &chosen, 2);
+                if (chosen.rfind("omp", 0) != 0)
+                    throw std::runtime_error("real OpenMP plugin did not load: " + chosen);
+                solver->initialize(mesh, state, options);
+                for (int i = 0; i < 10; ++i)
+                    solver->advance(i * .01, (i + 1) * .01);
+                // The plugin keeps the surface arrays on the device until a reader asks (plan
+                // S4): a direct caller pulls them itself before reading the state.
+                solver->ensureHost(ISurfaceSolver::kHostAll);
+                if (state.volume[0] < 0 || state.volume[1] <= 0)
+                    throw std::runtime_error("invalid closed-basin redistribution");
+                const double error = std::abs(state.volume[0] + state.volume[1] - .1 * (run + 1));
+                if (error > 1e-12)
+                    throw std::runtime_error("cross-model water corruption");
+                solver->finalize();
+            }
+            return .1 * (run + 1);
+        }));
+    for (auto& task : tasks)
+        EXPECT_NO_THROW(task.get());
+}
+#endif
+
+TEST(BackendSafety, PriorSurfaceAbiIsRejectedBeforeFactoryConstruction) {
+    Env backend("OPENSWMM_2D_BACKEND", "cuda"), old("OPENSWMM_TEST_OLD_GPU_ABI", "1"),
+        stale("OPENSWMM_TEST_STALE_GPU", nullptr);
+    SolverOptions2D options;
+    options.momentum = Momentum2D::LOCAL_INERTIAL;
+    std::string label;
+    const int factories = openswmm_test_factory_count(), probes = openswmm_test_probe_count();
+    auto solver = makeSurfaceSolver(options, &label, 1);
+    ASSERT_TRUE(solver);
+    EXPECT_EQ(label.substr(0, 3), "cpu");
+    EXPECT_GT(openswmm_test_probe_count(), probes);
+    EXPECT_EQ(openswmm_test_factory_count(), factories);
+}
+
+// A relocatable device binary for X.y runs on X.z with z >= y and on no other major revision.
+TEST(BackendSafety, CudaDeviceMustMatchABuiltArchitecture) {
+    using openswmm::twoD::gpu::cudaDeviceRunsBuiltCode;
+    const int ada[] = {89};
+    EXPECT_TRUE(cudaDeviceRunsBuiltCode(ada, 1, 8, 9));
+    EXPECT_FALSE(cudaDeviceRunsBuiltCode(ada, 1, 12, 0)); // Blackwell on an Ada-only build
+    EXPECT_FALSE(cudaDeviceRunsBuiltCode(ada, 1, 8, 6));  // older minor revision
+    EXPECT_FALSE(cudaDeviceRunsBuiltCode(ada, 1, 7, 5));
+    const int shipped[] = {75, 80, 89, 90, 100, 120};
+    EXPECT_TRUE(cudaDeviceRunsBuiltCode(shipped, 6, 7, 5));
+    EXPECT_TRUE(cudaDeviceRunsBuiltCode(shipped, 6, 8, 6));
+    EXPECT_TRUE(cudaDeviceRunsBuiltCode(shipped, 6, 8, 9));
+    EXPECT_TRUE(cudaDeviceRunsBuiltCode(shipped, 6, 10, 0));
+    EXPECT_TRUE(cudaDeviceRunsBuiltCode(shipped, 6, 12, 0));
+    EXPECT_FALSE(cudaDeviceRunsBuiltCode(shipped, 6, 6, 1)); // Pascal
+    EXPECT_FALSE(cudaDeviceRunsBuiltCode(shipped, 6, 7, 0)); // Volta
+    const int unrecorded[] = {0};
+    EXPECT_TRUE(cudaDeviceRunsBuiltCode(unrecorded, 1, 12, 0));
+}
+
+// A Metal request for a model Metal face flow cannot serve runs on the CPU marcher with a note
+// (R6, as for Kokkos and WebGPU), it does not stop the run: a capability the plugin lacks
+// (HANCOCK) or, outside the window, what face offload lacks (order 2 RK2, transport rows).
+TEST(BackendSafety, MetalRequestForAMissingFeatureRunsOnTheCpuMarcher) {
+    Env env("OPENSWMM_2D_BACKEND", "metal");
+    struct Case {
+        const char* name;
+        Momentum2D momentum;
+        int order, scheme;
+        std::uint64_t model;
+    };
+    for (const Case& c :
+         {Case{"hancock", Momentum2D::FULL_SWE, 2, 1, 0},
+          Case{"order 2 rk2", Momentum2D::FULL_SWE, 2, 0, 0},
+          Case{"transport", Momentum2D::LOCAL_INERTIAL, 1, 0, OPENSWMM_GPU_CAP_TRANSPORT_LI}}) {
+        SolverOptions2D o;
+        o.momentum = c.momentum;
+        o.reconstruction_order = c.order;
+        o.order2_time_scheme = c.scheme;
+        std::string label;
+        std::unique_ptr<ISurfaceSolver> s;
+        try {
+            s = makeSurfaceSolver(o, &label, 1000000, c.model);
+        } catch (const std::invalid_argument& e) {
+            // A build without OPENSWMM_ENABLE_METAL_FACES knows no 'metal' backend.
+            if (std::string(e.what()) == "Invalid OPENSWMM_2D_BACKEND: metal")
+                GTEST_SKIP() << "this build has no Metal face flow";
+            FAIL() << c.name << ": " << e.what();
+        }
+        ASSERT_TRUE(s) << c.name;
+        EXPECT_NE(dynamic_cast<ExplicitInertialSolver*>(s.get()), nullptr)
+            << c.name << ": " << label;
+        EXPECT_EQ(label.substr(0, 3), "cpu") << c.name << ": " << label;
+    }
+}
+
+#ifndef _WIN32
+// The Metal surface window's scope: the worker refuses an init with it, the plugin picks the
+// window or face offload with it and AUTO starts no worker outside it. Every exclusion is named as
+// the input file names it.
+TEST(BackendSafety, MetalWindowScopeNamesEveryExclusion) {
+    namespace mw = openswmm::twoD::metal;
+    using M = mw::WindowMomentum;
+    EXPECT_EQ(mw::windowOutOfScope(M::full_swe, 1, 1, 0), "");
+    const auto refused = [](M momentum, std::uint32_t order, std::uint32_t tiers,
+                            std::uint32_t features, const std::string& named) {
+        const std::string why = mw::windowOutOfScope(momentum, order, tiers, features);
+        EXPECT_EQ(why.rfind("Metal surface window requires FULL_SWE, first order, one LTS tier "
+                            "and water only; this model uses ",
+                            0),
+                  0u)
+            << why;
+        EXPECT_NE(why.find(named), std::string::npos) << why;
+    };
+    refused(M::local_inertial, 1, 1, 0, "MOMENTUM_EQUATION LOCAL_INERTIAL");
+    refused(M::diffusive_wave, 1, 1, 0, "MOMENTUM_EQUATION DIFFUSIVE_WAVE");
+    refused(M::full_swe, 2, 1, 0, "RECONSTRUCTION_ORDER 2");
+    refused(M::full_swe, 1, 4, 0, "LTS_TIERS 4");
+    refused(M::full_swe, 1, 1, mw::feature_species, "pollutant transport rows");
+    refused(M::full_swe, 1, 1, mw::feature_groundwater, "2D groundwater");
+    refused(M::full_swe, 1, 1, mw::feature_heat, "2D heat");
+    refused(M::full_swe, 1, 1, mw::feature_momentum_physics, "momentum physics");
+    refused(M::full_swe, 1, 1, mw::feature_advection, "ADVECTION YES");
+    refused(M::full_swe, 1, 1, mw::feature_sealed_lids, "sealed lids (SurDepth on a coupled node)");
+    refused(M::full_swe, 1, 1, 1u << 6, "an unknown model feature");
+    EXPECT_EQ(mw::windowOutOfScope(M::local_inertial, 1, 4, mw::feature_species),
+              "Metal surface window requires FULL_SWE, first order, one LTS tier and water only; "
+              "this model uses MOMENTUM_EQUATION LOCAL_INERTIAL, LTS_TIERS 4, pollutant transport "
+              "rows");
+}
+#endif
