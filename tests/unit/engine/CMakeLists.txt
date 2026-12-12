@@ -437,6 +437,11 @@ add_gtest_unit(test_engine_polygon_checkpoint test_polygon_checkpoint.cpp)
 target_compile_definitions(test_engine_polygon_checkpoint PRIVATE
     OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
 
+# Property test: random polygons, arc sections and open channels that fromArcSpec accepts
+# compile (refused only for capacity), their area, width and perimeter match the exact
+# boundary integrals at generic depths, and y(A) returns a depth that carries A.
+add_gtest_unit(test_engine_cheb_section_property test_cheb_section_property.cpp)
+
 # XSECT_GEOMETRY EXACT against LEGACY on a circular network: the option engages,
 # results stay close, continuity holds, EXACT is deterministic. Writes under
 # tests/output/exact_geometry_run.
