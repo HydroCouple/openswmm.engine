@@ -9,7 +9,7 @@
  * @license   Apache-2.0
  */
 
-#include "core/ProcessPerf.hpp"
+#include "core/RunoffProfile.hpp"
 #include "OutfallExchange.hpp"
 #include "../../core/SimulationContext.hpp"
 #include "../../core/CompletedSourceArchive.hpp"
@@ -42,6 +42,7 @@ void OutfallExchange::initialize(const MeshData& mesh, const std::vector<Couplin
     recv_.clear();
     nodes_.clear();
     pending_.clear();
+    discharge_.clear();
     prepared_dt_ = 0;
     prepared_ = false;
     ctx.surface_outfall_link_limit.clear();
@@ -189,6 +190,9 @@ void OutfallExchange::prepare(const MeshData&, const SurfaceStateData& state,
  * unchanged.
  * @param[in,out] cell_accumulated Optional mesh-sized signed m3 receipt vector, incremented per
  * cell; extents are unchecked and it must not alias active owner vectors.
+ * @param[in] defer_mass When true a positive discharge's water lands now and its species wait in
+ * discharge_ for applyOutfallQuality to add after the 1D quality step; false adds them here at
+ * node_conc.
  * @return True when any nonzero point exchange was applied; false otherwise. Clears prepared_
  * after normal completion, expiring unused reservations without resetting diagnostic donor
  * totals.
@@ -203,7 +207,7 @@ void OutfallExchange::prepare(const MeshData&, const SurfaceStateData& state,
 bool OutfallExchange::apply(const MeshData& mesh, SurfaceStateData& state,
                             const SolverOptions2D& opts, SimulationContext& ctx, double dt,
                             std::vector<double>& accumulated, const std::vector<double>* node_conc,
-                            std::vector<double>* cell_accumulated) {
+                            std::vector<double>* cell_accumulated, bool defer_mass) {
     perf::ProcessTimer process_timer(perf::ProcessPhase::outfall);
     bool changed = false;
     auto& tr = state.transport;
@@ -219,8 +223,10 @@ bool OutfallExchange::apply(const MeshData& mesh, SurfaceStateData& state,
         if (node_volume < 0 && -node_volume > node_weight + 1e-10 * std::max(1.0, node_weight))
             throw std::runtime_error("1D outfall exceeded its reserved surface water budget.");
         const double volume = node_weight > 0 ? node_volume * (point_weight / node_weight) : 0;
-        if (volume == 0)
+        if (volume == 0) {
+            OPENSWMM_RUNOFF_PROFILE_COUNT(outfall_zero_volume);
             continue;
+        }
         if (-volume > p.total + 1e-10 * std::max(1.0, p.total))
             throw std::runtime_error("1D outfall exceeded its reserved surface water budget.");
         // SPREAD: a discharge lands on the own cells plus every cell in the
@@ -278,7 +284,12 @@ bool OutfallExchange::apply(const MeshData& mesh, SurfaceStateData& state,
                 q1d.vol[static_cast<std::size_t>(p.node)] += take * to_1d;
                 q1d.any = true;
             }
-            for (int sp = 0; sp < tr.n_species; ++sp) {
+            // The 1D books an outfall's outflow at the concentration its quality step mixes after
+            // this exchange; the species follow at it (SurfaceRouter2D::applyOutfallQuality).
+            const bool deferred = volume > 0 && defer_mass && node_conc && tr.n_species > 0;
+            if (deferred)
+                discharge_.push_back({c, p.node, take});
+            for (int sp = 0; sp < tr.n_species && !deferred; ++sp) {
                 double& mass = tr.cell_mass[tr.idx(sp, c)];
                 if (volume < 0) {
                     const double dm = old > 0 ? mass * (take / old) : 0;

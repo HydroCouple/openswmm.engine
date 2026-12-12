@@ -273,6 +273,7 @@ class SplitParticipant(EngineView):
         exceptions stop native peer exchange and are re-raised after the native call.
         """
         cdef Solver owner = self._owner
+        owner._refuse_borrowed("split.set_callback()")
         owner._access.require_idle()
         cdef SWMM_Engine h = <SWMM_Engine><size_t>self._address()
         if callback is None:
@@ -287,6 +288,7 @@ class SplitParticipant(EngineView):
 
     def evaluate(self, int phase, SplitFrame request not None):
         """Evaluate/advance the surface for a native request; return a newly owned reply."""
+        self._owner._refuse_borrowed("split.evaluate()")
         cdef SWMM_Engine h = <SWMM_Engine><size_t>self._address()
         cdef SWMM_SplitFrame result = NULL
         cdef int rc
@@ -348,6 +350,7 @@ class MaterialSplitParticipant(SplitParticipant):
         Reentrant advancement/teardown is forbidden; codec calls are allowed.
         """
         cdef Solver owner = self._owner
+        owner._refuse_borrowed("material_split.set_transport()")
         owner._access.require_idle()
         if not callable(callback):
             raise TypeError('callback must be callable')
@@ -359,6 +362,8 @@ class MaterialSplitParticipant(SplitParticipant):
     def bind(self, Solver surface not None, uint64_t capacity=4096):
         """Bind one started surface peer once; retain both owners for the pair lifetime."""
         cdef Solver owner = self._owner
+        owner._refuse_borrowed("material_split.bind()")
+        surface._refuse_borrowed("material_split.bind()")
         owner._access.require_idle()
         surface._access.require_idle()
         with owner._operation(), surface._operation():

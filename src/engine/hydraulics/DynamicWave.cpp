@@ -697,6 +697,8 @@ void DWSolver::init(int n_nodes, int n_links, const XSectGroups& groups,
     n_nodes_ = n_nodes;
     n_links_ = n_links;
     groups_ = &groups;
+    last_step_ = 0.0;
+    variable_step_on_ = ctx.options.variable_step > 0.0;
 
     // Resolve the effective MIN_SURFAREA floor: user override (from
     // INP [OPTIONS] MIN_SURFAREA) if > 0, else the compiled default.
@@ -1005,6 +1007,68 @@ void DWSolver::init(int n_nodes, int n_links, const XSectGroups& groups,
             dps_.surcharged[uci] = 0;
             dps_.t_s[uci] = 0.0;
         }
+    }
+}
+
+void DWSolver::seedSurchargedStart(SimulationContext& ctx) {
+    if (surcharge_method != SurchargeMethod::SLOT &&
+        surcharge_method != SurchargeMethod::DYNAMIC_SLOT)
+        return;
+    auto& links = ctx.links;
+    const auto& nodes = ctx.nodes;
+    const auto& CD = ctx.link_subtypes.conduits;
+    for (int ci = 0; ci < n_conduits_; ++ci) {
+        const auto uci = static_cast<std::size_t>(ci);
+        const int j = conduit_idx_[uci];
+        const auto uj = static_cast<std::size_t>(j);
+        if (is_open_[uj])
+            continue;
+        const int n1 = links.node1[uj];
+        const int n2 = links.node2[uj];
+        const int cr = ctx.link_subtypes.conduit_row(j);
+        if (n1 < 0 || n2 < 0 || cr < 0)
+            continue;
+        const double yf = links.xsect_y_full[uj];
+        const double af = links.xsect_a_full[uj];
+        if (yf <= 0.0 || af <= 0.0)
+            continue;
+        // The first step's mid depth is the mean of the end depths the nodes
+        // give the conduit (legacy initLinks on the uncapped node depths).
+        const double y1 =
+            std::max(nodes.depth[static_cast<std::size_t>(n1)] - links.offset1[uj], 0.0);
+        const double y2 =
+            std::max(nodes.depth[static_cast<std::size_t>(n2)] - links.offset2[uj], 0.0);
+        const double y = 0.5 * (y1 + y2);
+        if (y <= yf)
+            continue;
+        double area = af;
+        if (surcharge_method == SurchargeMethod::SLOT) {
+            const double wm = links.xsect_w_max[uj];
+            if (getSlotWidth(y, yf, wm, links.xsect_shape[uj]) <= 0.0)
+                continue;
+            area += slotArea(y, yf, wm);
+        } else {
+            // DYNAMIC_SLOT accumulates dAs = T_s * dhs with T_s = T_s_target * P^2
+            // (applyDPSGeometry). A conduit that starts pressurized holds the area
+            // one increment from a dry start to this head gives at the initial P;
+            // the anchor moves with it so the first geometry pass adds nothing.
+            const double hs = y - yf;
+            const double ts = dps_.T_s_target[uci] * dps_.P[uci] * dps_.P[uci];
+            if (ts <= 0.0)
+                continue;
+            dps_.As[uci] = ts * hs;
+            dps_.hs[uci] = hs;
+            dps_.hs_prev_iter[uci] = hs;
+            area += dps_.As[uci];
+        }
+        area_mid_[uj] = area;
+        const auto ucr = static_cast<std::size_t>(cr);
+        // legacy flowrout.c books the initial volume over link_getLength(): the
+        // routing length, as the cold-start seeding in SWMMEngine does.
+        const double len = CD.true_length[ucr] > 0.0 ? CD.true_length[ucr] : CD.length[ucr];
+        const double vol = area * len * static_cast<double>(std::max(CD.barrels[ucr], 1));
+        links.volume[uj] = vol;
+        links.old_volume[uj] = vol;
     }
 }
 
@@ -1517,6 +1581,7 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
     bool converged = false;
 
     // Per-timestep constant
+    last_step_ = dt;
     dt_gravity_ = dt * GRAVITY;
 
     // Zero-loss latch (see recomputeConduitLossOne): flips permanently the
@@ -1767,9 +1832,7 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
                 .5 * (ctx.nodes.old_net_inflow[i] + ctx.nodes.inflow[i] - ctx.nodes.outflow[i]) *
                 dt;
             double residual = ctx.nodes.old_volume[i] + dv - pipe_delta - ctx.nodes.volume[i];
-            const bool coupled =
-                i < static_cast<int>(ctx.coupled_node.size()) && ctx.coupled_node[i];
-            if (!((ctx.options.allow_ponding || coupled) && ctx.nodes.ponded_area[i] > 0.0))
+            if (!(ctx.nodeMayPond(static_cast<std::size_t>(i)) && ctx.nodes.ponded_area[i] > 0.0))
                 residual -= ctx.nodes.overflow[i] * dt;
             const double tolerance =
                 std::max(4.e-7 * (ctx.nodes.storage_area[i] + xnode_.new_surf_area[i] +
@@ -1814,6 +1877,15 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
     if (tpa_budget_file_)
         tpaBudgetWrite(ctx, dt);
 
+    // Post-Picard: add end-of-step submerged street-inlet conductance to
+    // sumdqdh_reg for the next step's getPressureStep() check.
+    if (tracksPressureStep() && inlet_conductance_fn_) {
+        inlet_conductance_fn_(ctx, [this](int node, double g) {
+            if (node >= 0 && static_cast<std::size_t>(node) < xnode_.sumdqdh_reg.size())
+                xnode_.sumdqdh_reg[static_cast<std::size_t>(node)] += g;
+        });
+    }
+
     // Post-Picard: virtual-junction momentum-residual diagnostic (no-op when
     // the model has no virtual junctions).
     vjAccumulateResiduals(ctx);
@@ -1844,6 +1916,8 @@ void DWSolver::initNodeStates(SimulationContext& ctx) {
         auto ui = static_cast<std::size_t>(i);
         xnode_.converged[ui] = 0;
         xnode_.sumdqdh[ui] = 0.0;
+        xnode_.sumdqdh_cond[ui] = 0.0;
+        xnode_.sumdqdh_reg[ui] = 0.0;
 
         // Initial nodal surface area, matching legacy initNodeStates
         // (dynwave.c:296-303): when ALLOW_PONDING is on, a node flooded above
@@ -1857,8 +1931,7 @@ void DWSolver::initNodeStates(SimulationContext& ctx) {
         // ponded_area is the auto-assigned 2D-cell footprint) so the HGL can
         // rise above the crown to track the 2D surface, independent of the
         // global ALLOW_PONDING option. See ctx.coupled_node.
-        const bool node_can_pond =
-            ctx.options.allow_ponding || (ui < ctx.coupled_node.size() && ctx.coupled_node[ui]);
+        const bool node_can_pond = ctx.nodeMayPond(ui);
         const NodeTile& t = node_tile_[ui];
         if (!t.is_storage) {
             // Fast path (bit-exact): non-storage nodes have zero curve area —
@@ -1875,7 +1948,7 @@ void DWSolver::initNodeStates(SimulationContext& ctx) {
             // A 2D-coupled junction with a configured pond (COUPLING_POND_MODE
             // CHAMBER / TRACKING or a COUPLING_RIM_BAND): its area A_eq ramps
             // in C¹ over the band above the rim instead of stepping onto it.
-            if (ui < ctx.coupled_pond_area.size() && ctx.coupled_node[ui])
+            if (ui < ctx.coupled_pond_area.size() && ctx.coupledPondOpen(ui))
                 xnode_.new_surf_area[ui] =
                     twoD::pond::area(nodes.depth[ui] - t.full_depth, ctx.coupled_pond_area[ui],
                                      ctx.coupled_pond_band[ui]);
@@ -3840,6 +3913,26 @@ void DWSolver::updateNodeFlows(SimulationContext& ctx) {
         xnode_.sumdqdh[un1] += dqdh_[uj];
         xnode_.sumdqdh[un2] += dqdh_[uj];
 
+        // Under EXPLICIT SLOT / DYNAMIC_SLOT / TPA surcharge, track dt-scaled conduit
+        // dqdh separately from dt-independent regulator / pump / culvert dqdh.
+        if (tracksPressureStep()) {
+            const double abs_dqdh = std::fabs(dqdh_[uj]);
+            const int ci_dq = tile_uj_to_ci_[uj];
+            if (ci_dq >= 0 && ctx.link_subtypes.conduits.inlet_control[static_cast<std::size_t>(
+                                  tile_crow_[static_cast<std::size_t>(ci_dq)])] == 0) {
+                xnode_.sumdqdh_cond[un1] += abs_dqdh;
+                xnode_.sumdqdh_cond[un2] += abs_dqdh;
+            } else {
+                const int pr_t4 = ctx.link_subtypes.pump_row(j);
+                const bool is_type4_pump =
+                    (links.type[uj] == LinkType::PUMP && pr_t4 >= 0 &&
+                     ctx.link_subtypes.pumps.curve_type[static_cast<std::size_t>(pr_t4)] == 4);
+                xnode_.sumdqdh_reg[un1] += abs_dqdh;
+                if (!is_type4_pump)
+                    xnode_.sumdqdh_reg[un2] += abs_dqdh;
+            }
+        }
+
         // Legacy updateNodeFlows (dynwave.c:562-563) adds conduit
         // surfArea1/2 to BOTH end nodes unconditionally. The STORAGE
         // carve-out only applies to non-conduit links — legacy's
@@ -3916,6 +4009,7 @@ void DWSolver::updateNodeFlows(SimulationContext& ctx) {
 void DWSolver::gatherConduitNodeFlows(SimulationContext& ctx) {
     auto& nodes = ctx.nodes;
     const auto& CD = ctx.link_subtypes.conduits;
+    const bool track_slot = tracksPressureStep();
 
 #pragma omp for schedule(static)
     for (int n = 0; n < n_nodes_; ++n) {
@@ -3929,6 +4023,8 @@ void DWSolver::gatherConduitNodeFlows(SimulationContext& ctx) {
         double inflow = nodes.inflow[un];
         double outflow = nodes.outflow[un];
         double sumdqdh = xnode_.sumdqdh[un];
+        double sumdqdh_cond = track_slot ? xnode_.sumdqdh_cond[un] : 0.0;
+        double sumdqdh_reg = track_slot ? xnode_.sumdqdh_reg[un] : 0.0;
         double surf = xnode_.new_surf_area[un];
 
         for (int k = b0; k < b1; ++k) {
@@ -3936,6 +4032,7 @@ void DWSolver::gatherConduitNodeFlows(SimulationContext& ctx) {
             const auto uj = static_cast<std::size_t>(csr_link_[uk]);
             const bool at_n2 = (csr_is_n2_[uk] != 0);
             const auto uci = static_cast<std::size_t>(tile_uj_to_ci_[uj]);
+            const auto ucr_g = static_cast<std::size_t>(tile_crow_[uci]);
 
             // (1) Total inflow & outflow contribution (legacy sign rule).
             const double q = new_flow_[uj];
@@ -3952,13 +4049,22 @@ void DWSolver::gatherConduitNodeFlows(SimulationContext& ctx) {
             }
 
             // (2) dQ/dH — conduits add to both end nodes unconditionally.
-            sumdqdh += dqdh_[uj];
+            // Under EXPLICIT SLOT / DYNAMIC_SLOT / TPA surcharge, track dt-scaled conduit dqdh
+            // separately from dt-independent inlet-controlled culvert dqdh.
+            const double dqdh_val = dqdh_[uj];
+            sumdqdh += dqdh_val;
+            if (track_slot) {
+                const double abs_dqdh = std::fabs(dqdh_val);
+                if (CD.inlet_control[ucr_g] == 0)
+                    sumdqdh_cond += abs_dqdh;
+                else
+                    sumdqdh_reg += abs_dqdh;
+            }
 
             // (3) Conduit evap/seep loss to node outflow (legacy dynwave.c
             // 542-558): halved when neither end is an outfall; outfall ends
             // receive no share. Recomputing the halved value per node is
             // bit-identical to the serial once-per-link computation.
-            const auto ucr_g = static_cast<std::size_t>(tile_crow_[uci]);
             double conduit_loss =
                 (CD.evap_loss_rate[ucr_g] + CD.seep_loss_rate[ucr_g]) * tile_barrels_d_[uci];
             if (conduit_loss < 0.0) { // G-X4: gaining
@@ -3983,6 +4089,10 @@ void DWSolver::gatherConduitNodeFlows(SimulationContext& ctx) {
         nodes.inflow[un] = inflow;
         nodes.outflow[un] = outflow;
         xnode_.sumdqdh[un] = sumdqdh;
+        if (track_slot) {
+            xnode_.sumdqdh_cond[un] = sumdqdh_cond;
+            xnode_.sumdqdh_reg[un] = sumdqdh_reg;
+        }
         xnode_.new_surf_area[un] = surf;
     }
 }
@@ -4448,8 +4558,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
     // 2D-coupled junctions are an exception: their ponded_area is the auto-
     // assigned 2D-cell footprint, and they must pond above the crown so the
     // 1D HGL tracks the overlying 2D surface — regardless of ALLOW_PONDING.
-    const bool is_coupled = (ui < ctx.coupled_node.size() && ctx.coupled_node[ui]);
-    bool can_pond = (ctx.options.allow_ponding || is_coupled) && (t.ponded_area > 0.0);
+    bool can_pond = ctx.nodeMayPond(ui) && (t.ponded_area > 0.0);
     bool is_ponded = (can_pond && y_last > full_depth);
     const bool is_capture = ui < ctx.inlet_capture_node.size() && ctx.inlet_capture_node[ui] != 0;
 
@@ -4809,8 +4918,10 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
         // zero-storage update has no equation, and the junction keeps its surface area.
         double a_node = surf_area;
         double phi = 1.0; // 1: trapezoidal (free surface); 0: instantaneous (sealed)
-        if (is_surcharged && surcharge_method == SurchargeMethod::EXTRAN && yCrown > 0.0 &&
-            xnode_.sumdqdh[ui] > 0.0) {
+        if (is_surcharged &&
+            (surcharge_method == SurchargeMethod::EXTRAN ||
+             surcharge_method == SurchargeMethod::TPA) &&
+            yCrown > 0.0 && xnode_.sumdqdh[ui] > 0.0) {
             phi = std::exp(-15.0 * (y_last - yCrown) / yCrown);
             a_node = surf_area * phi;
         }
@@ -4834,6 +4945,20 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
         // Don't allow a ponded node to drop much below full depth
         if (is_ponded && y_new < full_depth) {
             y_new = full_depth - FUDGE;
+        }
+
+        // A pondable node that reaches its rim within the step was extrapolated over the area it
+        // had below the rim (the links' ends, MIN_SURFAREA, a TPA slot), not over its pond, so
+        // the head can land meters above the rim while the commit books only this step's net
+        // inflow as pond volume. Left there, the links and a 2D coupling spill drain a head the
+        // ledger never filled and the pond's volume floor makes the water (Bellinge x30 storm,
+        // trunk manhole G71F110: 3.2 m below its rim to 2.6 m above in one 10 s step, then
+        // 4.5 m3/s to the mesh for six minutes from an empty node). Legacy's surcharge branch
+        // caps a newly ponded node at its rim (dynwave.c setNodeDepth, kept below); the unified
+        // update does the same, and the next iteration ponds the node over its real area
+        // (initNodeStates runs per iteration).
+        if (can_pond && !is_ponded && y_new > full_depth) {
+            y_new = full_depth + FUDGE;
         }
     } else {
         // =================================================================
@@ -4862,6 +4987,45 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
             // Don't allow a ponded node to drop much below full depth
             if (is_ponded && y_new < full_depth) {
                 y_new = full_depth - FUDGE;
+            }
+
+            // A 2D-coupled node that reaches its rim within the step (from below the crown under
+            // EXTRAN or TPA, from anywhere under DYNAMIC_SLOT, a storage node, which never
+            // surcharges) was extrapolated over its below-rim area (the links' ends, MIN_SURFAREA,
+            // a TPA slot, the chamber), not over its mesh footprint: the head lands meters above
+            // the rim while the commit books only this step's net inflow as pond volume, and the
+            // coupling exchange then spills a head the ledger never filled (the SEMI_IMPLICIT
+            // branch above tells the Bellinge story). An uncoupled node keeps legacy's uncapped
+            // crossing (dynwave.c setNodeDepth, bit parity).
+            //
+            // A coupled storage node that starts the step at or below its rim books its shaft
+            // there (its curve), so it fills the shaft to the rim over its below-rim area (on a
+            // ponded iteration, the area of the last non-ponded one) and spreads the rest over its
+            // area above the rim. Capped at the rim instead, the next iteration counted it as
+            // ponded and spread the whole step's inflow over the pond from below the rim: the
+            // head landed above the rim with the volume booked at full, and a 0.045 m2 shaft
+            // draining a flooded floodplain (Rubinato S2_5) flipped across its rim every step,
+            // its exchange 23 % apart from minute to minute. (Bellinge 12 h EXPLICIT against the
+            // cap: TPA -2.086 % vs -1.956 %, EXTRAN -1.249 % vs -1.391 %.) Giving it the depth its
+            // ledger describes without the links' areas (rim + (V_old + dV - V_full) / pond) was
+            // tried and rejected: the shaft's start-up inflow put the head meters up and the
+            // iteration swung between empty and high.
+            //
+            // A coupled junction books nothing below its rim, so it is capped there like the
+            // surcharge branch below; the next iteration ponds it over the footprint. Its ledger
+            // depth (rim + dV / footprint) was tried and rejected: a deep manhole fills its shaft
+            // below the rim with most of that dV, so the head overstated the pond (Bellinge
+            // EXPLICIT TPA -15.1 % against -1.96 % with the cap).
+            if (is_storage && can_pond && ctx.coupledPondOpen(ui) && y_old <= full_depth &&
+                (is_ponded || y_old + dV / surf_area > full_depth)) {
+                const double a_below = is_ponded ? xnode_.old_surf_area[ui] : surf_area;
+                const double a_above = is_ponded ? surf_area : t.ponded_area;
+                const double fill = (full_depth - y_old) * a_below;
+                const double piecewise =
+                    dV > fill ? full_depth + (dV - fill) / a_above : y_old + dV / a_below;
+                y_new = step > 0 ? (1.0 - omega) * y_last + omega * piecewise : piecewise;
+            } else if (can_pond && !is_ponded && y_new > full_depth && ctx.coupledPondOpen(ui)) {
+                y_new = full_depth + FUDGE;
             }
         }
         // --- Surcharged path: depth change based on dQ/dH (matching legacy) ---
@@ -4955,8 +5119,7 @@ double DWSolver::floodLimitDepth(const SimulationContext& ctx, std::size_t ui) c
     if (ui < ctx.inlet_capture_node.size() && ctx.inlet_capture_node[ui] != 0)
         return std::numeric_limits<double>::infinity();
 
-    const bool is_coupled = (ui < ctx.coupled_node.size() && ctx.coupled_node[ui]);
-    const bool can_pond = (ctx.options.allow_ponding || is_coupled) && (t.ponded_area > 0.0);
+    const bool can_pond = ctx.nodeMayPond(ui) && (t.ponded_area > 0.0);
 
     // Plan D-E2: an inlet junction's flood threshold is the [INLET_JUNCTIONS]
     // MaxDepth token when one was supplied (carried on NodeData::rim_depth),
@@ -5025,8 +5188,7 @@ void DWSolver::commitNodeDepthState(SimulationContext& ctx, int node_idx, double
     }
 
     // --- Ponding eligibility (same rule as setNodeDepth's entry logic) ---
-    const bool is_coupled = (ui < ctx.coupled_node.size() && ctx.coupled_node[ui]);
-    const bool can_pond = (ctx.options.allow_ponding || is_coupled) && (t.ponded_area > 0.0);
+    const bool can_pond = ctx.nodeMayPond(ui) && (t.ponded_area > 0.0);
 
     // --- Determine max non-flooded depth ---
     const double y_max = floodLimitDepth(ctx, ui);
@@ -5140,7 +5302,11 @@ double DWSolver::getRoutingStep(SimulationContext& ctx, double fixed_step, doubl
         std::max(std::min(ctx.options.min_routing_step, fixed_step), MIN_TIMESTEP);
 
     // On first call (no flows yet), use minimum step (matching legacy line 201-204:
-    // "if (VariableStep == 0.0) VariableStep = MinRouteStep")
+    // "if (VariableStep == 0.0) VariableStep = MinRouteStep").
+    // Kept on purpose (issue #250): a network that starts surcharged at
+    // zero-storage junctions (EXTRAN, TPA) spikes its head update at a 0.5 s
+    // first step and the run carries a continuity error of several percent;
+    // the manual tells users to set MINIMUM_STEP to a few seconds there.
     if (variable_step_ <= 0.0) {
         variable_step_ = min_route_step;
         return variable_step_;
@@ -5219,8 +5385,27 @@ double DWSolver::getRoutingStep(SimulationContext& ctx, double fixed_step, doubl
         }
     }
 
-    // Update CFL-critical element counters (matching legacy stats_updateCriticalTimeCount)
-    if (min_node >= 0) {
+    // Under EXPLICIT SLOT / DYNAMIC_SLOT / TPA surcharge, apply heuristic local stability
+    // limit at nodes at/above crown (skipped under SEMI_IMPLICIT and on storageArea > 0)
+    bool pressure_crit = false;
+    if (tracksPressureStep()) {
+        int press_node = min_node;
+        const double t_press = getPressureStep(ctx, dt_min, courant_factor, press_node);
+        if (t_press < dt_min) {
+            dt_min = t_press;
+            min_node = press_node;
+            min_link = -1;
+            pressure_crit = true;
+        }
+    }
+
+    // Update critical element counters (matching legacy stats_updateCriticalTimeCount /
+    // stats_updatePressureTimeCount)
+    if (pressure_crit && min_node >= 0) {
+        const auto un = static_cast<std::size_t>(min_node);
+        if (un < ctx.nodes.stat_time_pressure_critical.size())
+            ctx.nodes.stat_time_pressure_critical[un] += 1.0;
+    } else if (min_node >= 0) {
         ctx.nodes.stat_time_courant_critical[static_cast<std::size_t>(min_node)] += 1.0;
     } else if (min_link >= 0) {
         ctx.links.stat_time_courant_critical[static_cast<std::size_t>(min_link)] += 1.0;
@@ -5245,6 +5430,9 @@ double DWSolver::getRoutingStep(SimulationContext& ctx, double fixed_step, doubl
         const char* nm = "-";
         if (floored) {
             gov = "floor";
+        } else if (pressure_crit && min_node >= 0) {
+            gov = "pressure";
+            nm = ctx.node_names.name_of(min_node).c_str();
         } else if (min_link >= 0) {
             gov = "link";
             nm = ctx.link_names.name_of(min_link).c_str();
@@ -5327,6 +5515,146 @@ double DWSolver::getLinkStep(const SimulationContext& ctx, int link_idx) const {
         t = t * modL / L;
     t = t * fr / (1.0 + fr); // Froude-based CFL factor
     return t;                // CourantFactor applied per-link in getRoutingStep
+}
+
+double DWSolver::getPressureStep(const SimulationContext& ctx, double t_min, double courant_factor,
+                                 int& min_node) const {
+    double t_node = t_min;
+    if (last_step_ <= 0.0 || courant_factor <= 0.0)
+        return t_node;
+    constexpr double kBudgetCoeff = 5.0; // 0.5 * mu_target (mu_target = 10.0 < 12 < 18)
+
+    for (int i = 0; i < n_nodes_; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        if (ctx.nodes.type[ui] == NodeType::OUTFALL || ctx.nodes.storage_area[ui] > 0.0)
+            continue;
+        const double y_crown = ctx.nodes.crown_elev[ui] - ctx.nodes.invert_elev[ui];
+        if (y_crown <= FUDGE)
+            continue;
+        bool tpa_latched_node = false;
+        if (surcharge_method == SurchargeMethod::TPA && !tpa_latch_.empty()) {
+            for (int k = csr_row_[ui]; k < csr_row_[ui + 1]; ++k) {
+                const int ci = tile_uj_to_ci_[static_cast<std::size_t>(csr_link_[k])];
+                if (ci >= 0 && tpa_latch_[static_cast<std::size_t>(ci)] != 0) {
+                    tpa_latched_node = true;
+                    break;
+                }
+            }
+        }
+        if (ctx.nodes.depth[ui] + FUDGE < y_crown && !tpa_latched_node)
+            continue;
+
+        const double d_cond = xnode_.sumdqdh_cond[ui];
+        const double d_reg = xnode_.sumdqdh_reg[ui];
+        const double d_total = d_cond + d_reg;
+        if (d_total <= 0.0)
+            continue;
+
+        const double area = std::max(xnode_.new_surf_area[ui], min_surf_area_);
+        const double budget = kBudgetCoeff * area;
+
+        double t;
+        if (budget <= last_step_ * d_total) {
+            // Shrinking or holding step: monotone bound valid for all friction
+            t = budget / d_total;
+        } else {
+            // Growing step: solve (d_cond / last_step_) * t^2 + d_reg * t = budget
+            const double a = d_cond / last_step_;
+            const double disc = d_reg * d_reg + 4.0 * a * budget;
+            t = 2.0 * budget / (d_reg + std::sqrt(disc));
+        }
+
+        if (t < t_node) {
+            t_node = t;
+            min_node = i;
+        }
+    }
+    return t_node;
+}
+
+void DWSolver::rebuildPressureStepState(SimulationContext& ctx, double last_step) noexcept {
+    last_step_ = (last_step > 0.0) ? last_step : 0.0;
+    std::fill(xnode_.sumdqdh_cond.begin(), xnode_.sumdqdh_cond.end(), 0.0);
+    std::fill(xnode_.sumdqdh_reg.begin(), xnode_.sumdqdh_reg.end(), 0.0);
+    const auto un = static_cast<std::size_t>(n_nodes_);
+    if (!tracksPressureStep() || xnode_.sumdqdh_cond.size() < un || xnode_.sumdqdh_reg.size() < un)
+        return;
+
+    std::vector<double> signed_1d_dqdh(un, 0.0);
+    const auto& links = ctx.links;
+    const auto& CD = ctx.link_subtypes.conduits;
+    // Pass 1: conduits in ascending link order (identical per-node order to gatherConduitNodeFlows
+    // CSR accumulation).
+    for (int j = 0; j < n_links_; ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        const int ci = (uj < tile_uj_to_ci_.size()) ? tile_uj_to_ci_[uj] : -1;
+        if (ci < 0)
+            continue;
+        const int n1 = links.node1[uj];
+        const int n2 = links.node2[uj];
+        if (n1 < 0 || n2 < 0)
+            continue;
+        const auto un1 = static_cast<std::size_t>(n1);
+        const auto un2 = static_cast<std::size_t>(n2);
+        const auto uci = static_cast<std::size_t>(ci);
+        const auto ucr = static_cast<std::size_t>(tile_crow_[uci]);
+        const double dqdh_val = dqdh_[uj];
+        const double abs_dqdh = std::fabs(dqdh_val);
+        signed_1d_dqdh[un1] += dqdh_val;
+        signed_1d_dqdh[un2] += dqdh_val;
+        if (CD.inlet_control[ucr] == 0) {
+            xnode_.sumdqdh_cond[un1] += abs_dqdh;
+            xnode_.sumdqdh_cond[un2] += abs_dqdh;
+        } else {
+            xnode_.sumdqdh_reg[un1] += abs_dqdh;
+            xnode_.sumdqdh_reg[un2] += abs_dqdh;
+        }
+    }
+    // Pass 2: non-conduit links (orifices, weirs, outlets, pumps) in ascending link order,
+    // matching SWMMEngine::stepRouting()'s post-conduit scatter.
+    for (int j = 0; j < n_links_; ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        const int ci = (uj < tile_uj_to_ci_.size()) ? tile_uj_to_ci_[uj] : -1;
+        if (ci >= 0)
+            continue;
+        const int n1 = links.node1[uj];
+        const int n2 = links.node2[uj];
+        if (n1 < 0 || n2 < 0)
+            continue;
+        const auto un1 = static_cast<std::size_t>(n1);
+        const auto un2 = static_cast<std::size_t>(n2);
+        const double dqdh_val = links.dqdh[uj];
+        const double abs_dqdh = std::fabs(dqdh_val);
+        const int pr_t4 = ctx.link_subtypes.pump_row(j);
+        const bool is_type4_pump =
+            (links.type[uj] == LinkType::PUMP && pr_t4 >= 0 &&
+             ctx.link_subtypes.pumps.curve_type[static_cast<std::size_t>(pr_t4)] == 4);
+        signed_1d_dqdh[un1] += dqdh_val;
+        xnode_.sumdqdh_reg[un1] += abs_dqdh;
+        if (!is_type4_pump) {
+            signed_1d_dqdh[un2] += dqdh_val;
+            xnode_.sumdqdh_reg[un2] += abs_dqdh;
+        }
+    }
+    // Recover any positive 2D or split coupling conductance carried in archived xnode_.sumdqdh.
+    if (xnode_.sumdqdh.size() >= un) {
+        for (std::size_t i = 0; i < un; ++i) {
+            const double extra = xnode_.sumdqdh[i] - signed_1d_dqdh[i];
+            const double tol = std::max(1.0e-12, 1.0e-11 * std::fabs(xnode_.sumdqdh[i]));
+            if (extra > tol)
+                xnode_.sumdqdh_reg[i] += extra;
+        }
+    }
+    if (inlet_conductance_fn_) {
+        try {
+            inlet_conductance_fn_(ctx, [this](int node, double g) {
+                if (node >= 0 && static_cast<std::size_t>(node) < xnode_.sumdqdh_reg.size())
+                    xnode_.sumdqdh_reg[static_cast<std::size_t>(node)] += g;
+            });
+        } catch (...) {
+            // noexcept contract: inlet conductance callback must not throw across restore
+        }
+    }
 }
 
 void DWSolver::accumulateLinkStepStats(SimulationContext& ctx, double dt, double fixed_step,

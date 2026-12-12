@@ -188,7 +188,7 @@ PyPI:
 pip install openswmm
 ```
 
-### 13.5.1 Core Classes (`openswmm.engine`)
+### 5.5.1 Core Classes (`openswmm.engine`)
 
 All simulation functionality lives in the `openswmm.engine` sub-package.
 
@@ -203,7 +203,7 @@ All simulation functionality lives in the `openswmm.engine` sub-package.
 | `MassBalance` | Retrieve continuity error and mass-balance statistics |
 | `ModelBuilder` | Construct a SWMM model programmatically without an input file |
 
-### 13.5.2 Running a Simulation from an Input File
+### 5.5.2 Running a Simulation from an Input File
 
 ```python
 from openswmm.engine import Solver, Nodes, Links, Subcatchments
@@ -226,7 +226,7 @@ with Solver("model.inp", "model.rpt", "model.out") as solver:
     solver.report()
 ```
 
-### 13.5.3 Accessing Rain Gages
+### 5.5.3 Accessing Rain Gages
 
 ```python
 from openswmm.engine import Solver, Gages
@@ -239,7 +239,7 @@ with Solver("model.inp", "model.rpt", "model.out") as solver:
         rain = gages["RG1"].rainfall   # current rainfall rate (in/hr or mm/hr)
 ```
 
-### 13.5.4 Hot Start Files
+### 5.5.4 Hot Start Files
 
 Hot start files allow a long-term simulation to be split into segments, each
 beginning from the hydraulic state left by the previous run.
@@ -266,7 +266,7 @@ with Solver("main.inp", "main.rpt", "main.out") as solver:
     solver.report()
 ```
 
-### 13.5.5 Mass Balance and Continuity
+### 5.5.5 Mass Balance and Continuity
 
 ```python
 from openswmm.engine import Solver, MassBalance
@@ -282,7 +282,7 @@ with Solver("model.inp", "model.rpt", "model.out") as solver:
     print(f"Routing continuity error: {mb.routing_error:.4f} %")
 ```
 
-### 13.5.6 Building a Model Programmatically
+### 5.5.6 Building a Model Programmatically
 
 `ModelBuilder` constructs a complete SWMM network without an input file.  The
 finished model is passed directly to `Solver`.
@@ -318,7 +318,7 @@ with Solver(mb, "model.rpt", "model.out") as solver:
     solver.report()
 ```
 
-### 13.5.7 Full API Reference
+### 5.5.7 Full API Reference
 
 The complete class and method documentation, including all attributes,
 enumerations, and error types, is published in the

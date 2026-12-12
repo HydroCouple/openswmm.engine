@@ -1268,6 +1268,72 @@ struct SimulationContext {
     std::vector<double> coupled_pond_band;
 
     /**
+     * @brief Sealed-lid state of the 2D-coupled nodes with a surcharge depth.
+     * @details Set by SurfaceRouter2D::initialize, n_nodes long whenever the model is
+     *          2D-coupled. A coupled MANHOLE, GRATE, CURB or OPEN node with SurDepth > 0
+     *          starts sealed: it neither ponds nor exchanges with the mesh, and surcharges
+     *          like a sealed junction up to rim + SurDepth. When its head reaches that level
+     *          the lid blows out (SurfaceRouter2D::updateSealedLids): the head drops to the
+     *          rim, the node ponds on its mesh footprint and exchanges at the rim for its
+     *          BLOWOUT_DURATION, then the lid is capped again at once and the pond above
+     *          the rim moves onto the mesh. coupled_lid_sealed holds a LidState;
+     *          coupled_blowout_remaining is the seconds the blown lid stays open (+inf =
+     *          never capped again; -1 while capped or for a node without a lid).
+     */
+    enum LidState : std::uint8_t {
+        kLidOpen = 0,   ///< no lid, or a blown lid: ponds and exchanges at the rim
+        kLidSealed = 1, ///< the lid holds: no pond, no exchange, surcharges to rim + SurDepth
+    };
+    std::vector<std::uint8_t> coupled_lid_sealed;
+    std::vector<double> coupled_blowout_remaining;
+    /// Per node: the pond (1D ft3) a lid capped this routing step took off the node, for the
+    /// 2D surface to spread over the node's coupling cells after the step. Set before the step
+    /// (SurfaceRouter2D::updateSealedLids, then SWMMEngine::releaseCappedPonds), consumed by
+    /// SurfaceRouter2D::advancePostRouting; 0 between steps. A split network process sends it
+    /// with each phase request.
+    std::vector<double> coupled_lid_release;
+    /// Per node: lid blowouts so far, seconds spent blown, and the date of the first blowout
+    /// (0 = none).
+    std::vector<int> coupled_blowout_count;
+    std::vector<double> coupled_time_blown;
+    std::vector<double> coupled_first_blowout;
+    /// The coupled nodes with a sealed lid, ascending, and per node the blowout duration in
+    /// seconds (its BLOWOUT_DURATION, else COUPLING_BLOWOUT_DURATION; 0 = never capped again).
+    /// Set by SurfaceRouter2D::initialize; a split network process takes them from the
+    /// surface's geometry frame, since it advances the lids itself.
+    std::vector<int> coupled_lid_nodes;
+    std::vector<double> coupled_blowout_duration;
+
+    /**
+     * @brief Whether node i may pond above its rim.
+     * @details A 2D-coupled node ponds on its mesh footprint whatever ALLOW_PONDING says,
+     *          unless its sealed lid holds; any other node ponds
+     *          under ALLOW_PONDING. The caller still requires a positive ponded area.
+     */
+    bool nodeMayPond(std::size_t i) const noexcept {
+        if (i < coupled_node.size() && coupled_node[i])
+            return !(i < coupled_lid_sealed.size() && coupled_lid_sealed[i] == kLidSealed);
+        return options.allow_ponding;
+    }
+
+    /// A 2D-coupled node that ponds on its footprint: its lid is open (always, for a node
+    /// without a sealed lid).
+    bool coupledPondOpen(std::size_t i) const noexcept {
+        return i < coupled_node.size() && coupled_node[i] &&
+               !(i < coupled_lid_sealed.size() && coupled_lid_sealed[i] == kLidSealed);
+    }
+
+    /**
+     * @brief Public lid code of node i, as the C API, the report and the 2D results file give it.
+     * @return 0 no sealed lid, 1 sealed, 2 blown out.
+     */
+    int lidStateCode(int i) const noexcept {
+        if (!std::binary_search(coupled_lid_nodes.begin(), coupled_lid_nodes.end(), i))
+            return 0;
+        return coupled_lid_sealed[static_cast<std::size_t>(i)] == kLidSealed ? 1 : 2;
+    }
+
+    /**
      * @brief Remaining seconds of the current 1D↔2D coupling delivery window.
      * @details Set by SurfaceRouter2D::fireAdvanceWindow to the length of the
      *          2D advance window whose junction-exchange volumes it just moved
@@ -1836,7 +1902,7 @@ struct SimulationContext {
 
     /// Top-N element statistic entry (matching legacy TMaxStats).
     struct MaxStats {
-        int obj_type = -1;  ///< 0 = NODE, 1 = LINK
+        int obj_type = -1;  ///< 0 = NODE, 1 = LINK, 2 = pressure-step-limited NODE
         int index = -1;     ///< element index (-1 = unused slot)
         double value = 0.0; ///< statistic value (percentage or index)
     };
@@ -2245,6 +2311,14 @@ struct SimulationContext {
     std::string inp_file_path;
 
     /**
+     * @brief Folder holding the input-file copies a model container restored on open
+     *        (external_inputs::restore); empty for a model read from an .inp file.
+     * @details The .inp writer copies the files in it beside a new .inp, so the .inp does not
+     *          depend on the container.
+     */
+    std::string container_inputs_dir;
+
+    /**
      * @brief Identifier of this execution, set by SWMMEngine::open() (see newRunId()).
      *
      * Result, report and restart writers key what they store by it, so two runs into one file
@@ -2326,10 +2400,18 @@ struct SimulationContext {
         finishRanked(non_converged_list);
         if (!dw || options.variable_step == 0.0 || step_count == 0)
             return;
+        const double inv_steps = 100.0 / static_cast<double>(step_count);
         for (int j = 0; j < n_nodes(); ++j) {
-            const double x = courant_critical_percent(0, j);
+            const auto u = static_cast<std::size_t>(j);
+            const double x = nodes.stat_time_courant_critical[u] * inv_steps;
             updateMaxStats(max_courant_crit, 0, j, x);
             addRanked(courant_crit_list, 0, j, x, 1.0);
+            if (u < nodes.stat_time_pressure_critical.size() &&
+                nodes.stat_time_pressure_critical[u] > 0.0) {
+                const double xp = nodes.stat_time_pressure_critical[u] * inv_steps;
+                updateMaxStats(max_courant_crit, 2, j, xp);
+                addRanked(courant_crit_list, 2, j, xp, 1.0);
+            }
         }
         for (int j = 0; j < n_links(); ++j) {
             const double x = courant_critical_percent(1, j);
@@ -2339,9 +2421,9 @@ struct SimulationContext {
         finishRanked(courant_crit_list);
     }
 
-    /// Percent of the routed steps at which node (obj_type 0) or link (1) @p idx was Courant
-    /// time-step critical; 0 without a variable dynamic-wave step (#41; legacy
-    /// stats_getCourantCritPercent). The Time-Step Critical Elements list ranks this value.
+    /// Percent of the routed steps at which node (obj_type 0) or link (1) @p idx was time-step
+    /// critical (Courant or pressure-limited); 0 without a variable dynamic-wave step (#41; legacy
+    /// stats_getCourantCritPercent). The Time-Step Critical Elements list ranks these values.
     double courant_critical_percent(int obj_type, int idx) const {
         const long step_count = routing_stats.n_steps;
         if (options.routing_model != RoutingModel::DYNWAVE || options.variable_step == 0.0 ||
@@ -2349,8 +2431,14 @@ struct SimulationContext {
             return 0.0;
         const double inv_steps = 1.0 / static_cast<double>(step_count);
         const auto u = static_cast<std::size_t>(idx);
-        const double t = obj_type == 0 ? nodes.stat_time_courant_critical[u]
-                                       : links.stat_time_courant_critical[u];
+        double t = 0.0;
+        if (obj_type == 0) {
+            t = nodes.stat_time_courant_critical[u];
+            if (u < nodes.stat_time_pressure_critical.size())
+                t += nodes.stat_time_pressure_critical[u];
+        } else {
+            t = links.stat_time_courant_critical[u];
+        }
         return 100.0 * (t * inv_steps);
     }
 

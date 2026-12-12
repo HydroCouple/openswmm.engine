@@ -290,6 +290,16 @@ TEST(ThreadInfo, TwoDTriangleGate) {
     EXPECT_TRUE(w.empty());
 }
 
+// THREADS 0 for the 2D marcher stops at the performance cores on Apple Silicon
+// and uses all of them; elsewhere it is the runtime maximum.
+TEST(ThreadInfo, TwoDAutoUsesEveryPerformanceCore) {
+    std::vector<std::string> w;
+    const int omp = ti::ompMaxThreads(), pcores = ti::perfCores();
+    const int expected = pcores > 0 && omp > pcores ? pcores : omp;
+    EXPECT_EQ(ti::twoDThreads(0, 1 << 24, &w), expected);
+    EXPECT_TRUE(w.empty());
+}
+
 // ---------------------------------------------------------------------------
 // Effective-thread query on a built model
 // ---------------------------------------------------------------------------

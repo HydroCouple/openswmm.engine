@@ -1009,10 +1009,12 @@ void report_writeMaxStats(TMaxStats maxMassBalErrs[], int nMassBalErrs, TMaxStat
             continue;
         k++;
         if (maxCourantCrit[i].objType == NODE)
-            fprintf(Frpt.file, "\n  Node %s", Node[j].ID);
+            fprintf(Frpt.file, "\n  Node %s (%.2f%%)", Node[j].ID, maxCourantCrit[i].value);
+        else if (maxCourantCrit[i].objType == -NODE)
+            fprintf(Frpt.file, "\n  Node %s (%.2f%%, pressure)", Node[j].ID,
+                    maxCourantCrit[i].value);
         else
-            fprintf(Frpt.file, "\n  Link %s", Link[j].ID);
-        fprintf(Frpt.file, " (%.2f%%)", maxCourantCrit[i].value);
+            fprintf(Frpt.file, "\n  Link %s (%.2f%%)", Link[j].ID, maxCourantCrit[i].value);
     }
     if (k == 0)
         fprintf(Frpt.file, "\n  None");

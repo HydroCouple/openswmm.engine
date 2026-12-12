@@ -772,6 +772,15 @@ struct NodeData {
     std::vector<double> stat_time_courant_critical;
 
     /**
+     * @brief Pressure-step limited count per node (SLOT / DYNAMIC_SLOT / TPA surcharge).
+     * @details Incremented when the node's explicit surcharge stability limit
+     *          produces the smallest variable timestep (matching legacy
+     *          NodeStats[i].timePressureCritical).
+     * @see Legacy: stats_updatePressureTimeCount()
+     */
+    std::vector<double> stat_time_pressure_critical;
+
+    /**
      * @brief Cumulative pollutant loads at each node.
      * @details Flat 2D: [node * n_pollutants + p].  Only meaningful for outfall
      *          nodes.  Resized by resize_loads() after pollutant count is known.
@@ -893,6 +902,7 @@ struct NodeData {
         stat_outfall_periods.assign(un, 0);
         stat_non_converged_count.assign(un, 0);
         stat_time_courant_critical.assign(un, 0.0);
+        stat_time_pressure_critical.assign(un, 0.0);
     }
 
     /**
@@ -990,6 +1000,7 @@ struct NodeData {
         g(stat_outfall_periods, 0L);
         g(stat_non_converged_count, 0);
         g(stat_time_courant_critical, 0.0);
+        g(stat_time_pressure_critical, 0.0);
         // Note: qual_mass_in, conc, conc_old, hrt handled by resize_quality()
     }
 
@@ -1094,6 +1105,7 @@ struct NodeData {
         r(stat_outfall_periods);
         r(stat_non_converged_count);
         r(stat_time_courant_critical);
+        r(stat_time_pressure_critical);
         r(qual_vol_in);
         r(lid_drain_qual_vol);
         r(lid_drain_inflow);
@@ -1191,6 +1203,7 @@ struct NodeData {
         f(&NodeData::stat_outfall_periods);
         f(&NodeData::stat_non_converged_count);
         f(&NodeData::stat_time_courant_critical);
+        f(&NodeData::stat_time_pressure_critical);
     }
 
     /**

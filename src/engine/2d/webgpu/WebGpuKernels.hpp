@@ -2081,6 +2081,49 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
       lo[m] = min(lo[m], wj[m]); hw[m] = max(hw[m], wj[m]);
     }
   }
+  // A shoreline cell with two wet neighbors borrows their wet, sill-connected neighbors so its
+  // plane is a least-squares fit, not an exact interpolant whose connected face values take
+  // negative weights (#228 emerged bump; == serial). ring1 still drives the positivity scaling.
+  let ring1 = count;
+  let nvc = select(3u, 4u, isQuad(i));
+  if (shore && count >= 1u && count < nvc) {
+    var seen: array<u32, 16>; var nseen = 0u;
+    for (var p = begin; p < rowEnd(i); p = p + 1u) {
+      if ((connected & (1u << (p - begin))) == 0u) { continue; }
+      let e = rowCode(p) & 0x7fffffffu;
+      var j = cL(e); var dref = -fg(10u, e);
+      if (j == i) { j = cR(e); dref = fg(10u, e); }
+      let hj = cf(2u, j);
+      let ej = (cf(1u, j) - cf(1u, i)) + dref;
+      for (var q = rowBegin(j); q < rowEnd(j) && nseen < 16u; q = q + 1u) {
+        let e2 = rowCode(q) & 0x7fffffffu;
+        var k = cL(e2); var dref2 = -fg(10u, e2);
+        if (k == j) { k = cR(e2); dref2 = fg(10u, e2); }
+        var skip = (k == i);
+        for (var r = begin; r < rowEnd(i) && !skip; r = r + 1u) {
+          let e3 = rowCode(r) & 0x7fffffffu;
+          skip = (select(cL(e3), cR(e3), cL(e3) == i) == k);
+        }
+        for (var r = 0u; r < nseen && !skip; r = r + 1u) { skip = (seen[r] == k); }
+        if (skip) { continue; }
+        let hk = cf(2u, k);
+        let ek = (cf(1u, k) - cf(1u, i)) + dref + dref2;
+        let sill = max(ej - hj, ek - hk);
+        if (hk <= P.dry || cu(8u, k) == 0u || ej - sill <= P.dry || ek - sill <= P.dry) { continue; }
+        seen[nseen] = k; nseen = nseen + 1u;
+        let dx = cg(2u, k) - cg(2u, i); let dy = cg(3u, k) - cg(3u, i);
+        let wt = 1.0 / (dx * dx + dy * dy);
+        xx = xx + wt * dx * dx; xy = xy + wt * dx * dy; yy = yy + wt * dy * dy;
+        let wk = array<f32, 4>(ek, cf(3u, k) / hk, cf(4u, k) / hk, hk);
+        for (var m = 0u; m < 4u; m = m + 1u) {
+          bx[m] = bx[m] + wt * dx * (wk[m] - wi[m]);
+          by[m] = by[m] + wt * dy * (wk[m] - wi[m]);
+          lo[m] = min(lo[m], wk[m]); hw[m] = max(hw[m], wk[m]);
+        }
+        count = count + 1u;
+      }
+    }
+  }
   if (count < 2u) { return; }
   let det = xx * yy - xy * xy;
   if (det <= 1.0e-2 * (xx + yy) * (xx + yy)) { return; } // shoreline conditioning bound
@@ -2098,7 +2141,6 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
       phi[m] = min(phi[m], bj(wi[m], wi[m] + gx[m] * ax + gy[m] * ay, lo[m], hw[m]));
     }
   }
-  let nvc = select(3u, 4u, isQuad(i));
   if (!shore) {
     for (var k = 0u; k < nvc; k = k + 1u) {
       let v = idx[P.offCellV + 4u * i + k];
@@ -2108,7 +2150,7 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
       phi[2] = min(phi[2], bj(wi[2], wi[2] + gx[2] * ax + gy[2] * ay, min(vb(v, 2u), wi[2]), max(wi[2], vb(v, 3u))));
     }
   }
-  if (count < nvc) {
+  if (ring1 < nvc) {
     var positive = 1.0;
     for (var k = 0u; k < nvc; k = k + 1u) {
       let k2 = (k + 1u) % nvc;

@@ -1008,6 +1008,7 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     d_node_invert_ = DView("node_invert", nn);
     d_node_fulldepth_ = DView("node_fulldepth", nn);
     d_node_pond_area_ = DView("node_pond_area", nn);
+    d_node_sealed_ = DView("node_sealed", nn);
     if (nn > 0) {
         devRefresh(d_node_invert_, state.nodes_1d->invert_elev);
         devRefresh(d_node_fulldepth_, state.nodes_1d->full_depth);
@@ -2347,6 +2348,51 @@ void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe() {
                     hiw[m] = (hiw[m] < wj[m]) ? wj[m] : hiw[m];
                 }
             }
+            // A shoreline cell with two wet neighbors borrows their wet neighbors so its plane is
+            // a least-squares fit, not an exact interpolant whose face values take negative
+            // weights (#228 emerged bump; == serial). The first-ring count still decides the
+            // depth positivity scaling.
+            const int ring1 = count;
+            if (shore && count >= 1 && count < nvv(i)) {
+                int seen[16], nseen = 0;
+                for (int p = begin; p < end; ++p) {
+                    if (!(connected & (1u << (p - begin))))
+                        continue;
+                    const int e = edge(p), j = cLv(e) == i ? cRv(e) : cLv(e);
+                    const double hj = depth(j), ej = head(j);
+                    for (int q = ptr(j); q < ptr(j + 1) && nseen < 16; ++q) {
+                        const int e2 = edge(q), k = cLv(e2) == j ? cRv(e2) : cLv(e2);
+                        bool skip = (k == i);
+                        for (int r = begin; r < end && !skip; ++r) {
+                            const int e3 = edge(r);
+                            skip = (cLv(e3) == i ? cRv(e3) : cLv(e3)) == k;
+                        }
+                        for (int r = 0; r < nseen && !skip; ++r)
+                            skip = seen[r] == k;
+                        if (skip)
+                            continue;
+                        const double hk = depth(k), ek = head(k);
+                        const double sj = ej - hj, sk = ek - hk;
+                        const double sill = (sj < sk) ? sk : sj;
+                        if (hk <= dry || !active(k) || ej - sill <= dry || ek - sill <= dry)
+                            continue;
+                        seen[nseen++] = k;
+                        const double dx = cx(k) - cx(i), dy = cy(k) - cy(i);
+                        const double wt = 1 / (dx * dx + dy * dy);
+                        xx += wt * dx * dx;
+                        xy += wt * dx * dy;
+                        yy += wt * dy * dy;
+                        const double wk[4] = {ek, qcx(k) / hk, qcy(k) / hk, hk};
+                        for (int m = 0; m < 4; ++m) {
+                            bx[m] += wt * dx * (wk[m] - wi[m]);
+                            by[m] += wt * dy * (wk[m] - wi[m]);
+                            lo[m] = (wk[m] < lo[m]) ? wk[m] : lo[m];
+                            hiw[m] = (hiw[m] < wk[m]) ? wk[m] : hiw[m];
+                        }
+                        ++count;
+                    }
+                }
+            }
             if (count < 2)
                 return;
             const double det = xx * yy - xy * xy;
@@ -2401,7 +2447,7 @@ void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe() {
                     phi[2] = (l2 < phi[2]) ? l2 : phi[2];
                 }
             }
-            if (count < nvc) {
+            if (ring1 < nvc) {
                 double positive = 1;
                 for (int e = 0; e < nvc; ++e) {
                     const int a = cvv(i * kMaxCellVerts + e);
@@ -3015,7 +3061,7 @@ void ExplicitKokkosSurfaceSolver::fireExchange(double dt_c, int pass) {
         auto head_cells = d_head_cells_;
         auto cp_geo = d_cp_geo_, cp_coef = d_cp_coef_;
         auto cp_eq = d_cp_eq_;
-        auto npa = d_node_pond_area_;
+        auto npa = d_node_pond_area_, nsealed = d_node_sealed_;
         const double eq_window = state_->node_pond_area_m2 ? state_->coupling_window_s : 0.0;
         auto exch = d_exch_, node_drawn = d_node_drawn_;
         auto coup_app = d_coupling_applied_;
@@ -3131,6 +3177,8 @@ void ExplicitKokkosSurfaceSolver::fireExchange(double dt_c, int pass) {
                                 openswmm::twoD::pond::equalizeCap(h_2d - h_1d, eq_window, npa(ni));
                             Q = (Q > cap) ? cap : ((Q < -cap) ? -cap : Q);
                         }
+                        if (nsealed(ni) != 0.0) // a sealed lid passes nothing either way
+                            Q = 0.0;
                     }
                     if (pass == 1) {
                         kept(kk) = Q;
@@ -3779,7 +3827,7 @@ void ExplicitKokkosSurfaceSolver::sizeWindowPackets() {
         d = DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string(name)),
                   static_cast<std::size_t>(n));
     };
-    size(req_host_, d_req_, "window_request", nbc * (swe_ ? 5 : 4) + 4 * nn);
+    size(req_host_, d_req_, "window_request", nbc * (swe_ ? 5 : 4) + 5 * nn);
     size(res_host_, d_res_, "window_result", np + 6 * nbc + 3 * nl);
 }
 
@@ -3807,8 +3855,11 @@ void ExplicitKokkosSurfaceSolver::pushWindowRequest(bool new_window) {
         }
     }
     // The frozen live-junction node state for the window: head, depth, the spillable volume (or
-    // the node volume) and, when the router publishes one, the pond area.
+    // the node volume), when the router publishes one the pond area, and with sealed lids the
+    // lid flags.
     const bool with_nodes = nn > 0 && state_->nodes_1d != nullptr;
+    const bool with_lids = with_nodes && state_->node_lid_sealed &&
+                           state_->node_lid_sealed->size() == static_cast<std::size_t>(nn);
     bool with_pond = false;
     if (with_nodes) {
         const auto& nodes = *state_->nodes_1d;
@@ -3823,6 +3874,8 @@ void ExplicitKokkosSurfaceSolver::pushWindowRequest(bool new_window) {
             req_host_(node_off + 2 * nn + k) = volume[uk];
             if (with_pond)
                 req_host_(node_off + 3 * nn + k) = (*state_->node_pond_area_m2)[uk];
+            if (with_lids)
+                req_host_(node_off + 4 * nn + k) = (*state_->node_lid_sealed)[uk] ? 1.0 : 0.0;
         }
     }
     if (with_bc || with_nodes)
@@ -3831,7 +3884,7 @@ void ExplicitKokkosSurfaceSolver::pushWindowRequest(bool new_window) {
     auto bc_type = d_bc_type_;
     auto bc_slope = d_bc_slope_, bc_head = d_bc_head_, bc_flow = d_bc_flow_, bc_conv = d_bc_conv_;
     auto node_head = d_node_head_, node_depth = d_node_depth_, node_volume = d_node_volume_;
-    auto node_pond = d_node_pond_area_;
+    auto node_pond = d_node_pond_area_, node_sealed = d_node_sealed_;
     auto bc_accum = d_bc_accum_, exch = d_exch_, node_drawn = d_node_drawn_;
     const bool swe = swe_, zero = new_window;
     Kokkos::parallel_for(
@@ -3855,6 +3908,8 @@ void ExplicitKokkosSurfaceSolver::pushWindowRequest(bool new_window) {
                     node_volume(k) = req(node_off + 2 * nn + k);
                     if (with_pond)
                         node_pond(k) = req(node_off + 3 * nn + k);
+                    if (with_lids)
+                        node_sealed(k) = req(node_off + 4 * nn + k);
                 }
                 if (zero)
                     node_drawn(k) = 0.0;
@@ -4728,6 +4783,41 @@ void ExplicitKokkosSurfaceSolver::syncPinnedVolumes(double /*t0*/) {
     }
     // The Metal window needs no reset here: the next window request uploads the
     // volume, head and momentum again, and the worker runs nothing in between.
+}
+
+void ExplicitKokkosSurfaceSolver::syncCellMasses(const std::vector<int>& cells) {
+    kperf::Scope performance_scope(perf_counters_);
+    if (!initialized_ || !species_ || cells.empty())
+        return;
+    // The caller made these cells' host masses current and edited them; they go up whole, as
+    // the pinned pack carries the outfall cells' masses.
+    const std::size_t ns = static_cast<std::size_t>(ns_);
+    const std::size_t nt = static_cast<std::size_t>(mesh_->n_triangles());
+    const std::size_t nc = cells.size();
+    const auto& cm = state_->transport.cell_mass;
+    mass_edit_pack_host_.resize(ns * nc);
+    for (std::size_t r = 0; r < ns; ++r)
+        for (std::size_t k = 0; k < nc; ++k)
+            mass_edit_pack_host_[r * nc + k] = cm[r * nt + static_cast<std::size_t>(cells[k])];
+    if (d_mass_edit_cells_.extent(0) != nc) {
+        d_mass_edit_cells_ =
+            IView(Kokkos::view_alloc(Kokkos::WithoutInitializing, "mass_edit_cells"), nc);
+        d_mass_edit_pack_ =
+            DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, "mass_edit_pack"), ns * nc);
+    }
+    devRefresh(d_mass_edit_cells_, cells);
+    devRefresh(d_mass_edit_pack_, mass_edit_pack_host_);
+    auto ids = d_mass_edit_cells_;
+    auto pack = d_mass_edit_pack_;
+    auto mass = d_cmass_;
+    Kokkos::parallel_for(
+        "cellMasses", Kokkos::RangePolicy<ExecSpace>(0, static_cast<int>(ns * nc)),
+        KOKKOS_LAMBDA(int j) {
+            const std::size_t r = static_cast<std::size_t>(j) / nc;
+            const std::size_t k = static_cast<std::size_t>(j) % nc;
+            mass(r * nt + static_cast<std::size_t>(ids(static_cast<int>(k)))) = pack(j);
+        });
+    Kokkos::fence();
 }
 
 // ===========================================================================
@@ -5703,7 +5793,8 @@ void ExplicitKokkosSurfaceSolver::fillWindowScope(metal::WindowInit& init) const
     init.features = (species_ ? mw::feature_species : 0u) |
                     (physics_ ? mw::feature_momentum_physics : 0u) |
                     (opts_->advection ? mw::feature_advection : 0u) |
-                    (state_->heat.enabled ? mw::feature_heat : 0u);
+                    (state_->heat.enabled ? mw::feature_heat : 0u) |
+                    (state_->node_lid_sealed ? mw::feature_sealed_lids : 0u);
 }
 
 std::vector<char> ExplicitKokkosSurfaceSolver::packWindowInit() const {

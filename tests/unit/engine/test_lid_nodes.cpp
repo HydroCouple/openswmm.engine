@@ -1708,6 +1708,14 @@ void expectMeshStateUnchanged(const LidNodeState& a, const LidNodeState& b) {
     }
 }
 /**
+ * @brief Sum a Richards node's porous-cell water, ft3, excluding the surface row.
+ * @param[in] s Richards LID state.
+ * @return Water held in cells 1..n-1.
+ */
+double porousWater(const LidNodeState& s) {
+    return std::accumulate(s.richards_water.begin() + 1, s.richards_water.end(), 0.);
+}
+/**
  * @brief Compare selected hydraulic arrays and every reference storage LID state.
  *
  * Checks node water/head/depth/full-volume/flow/loss/bed arrays, link flow/depth/volume, storage
@@ -2261,6 +2269,7 @@ TEST(RichardsMeshCohorts, ConnectedMeshPortsRequireJointFinishAndPayBothLayersOn
     c.links.offset1[0] = c.links.offset2[0] = 1;
     auto a = lidnode::acceptRichardsNodesAtFiring(c, rig.gw, rig.surface, 0, .2, 0, rig.nodes);
     ASSERT_TRUE(a.error.empty()) << a.error;
+    c.nodes.old_volume = c.nodes.volume; // as routing saves it after LID preparation
     const double initial = rig.water();
     lidnode::resetPorts(c);
     const double q = lidnode::exchangePorts(c, 0, 100, .2);
@@ -2268,13 +2277,16 @@ TEST(RichardsMeshCohorts, ConnectedMeshPortsRequireJointFinishAndPayBothLayersOn
     const auto before = c;
     EXPECT_THROW(lidnode::finishRichardsNodes(c, 0, .2, {0}), std::runtime_error);
     expectMeshRoutingUnchanged(before, c);
-    const int k = lidnode::portCell(c.node_subtypes.storages.lid_state[0], 1);
-    const double wa = c.node_subtypes.storages.lid_state[0].richards_water[k],
-                 wb = c.node_subtypes.storages.lid_state[1].richards_water[k];
+    // The port response spreads each end over its column's cells; the surface (mobile) shares
+    // are left to the routing solve, which this rig does not run.
+    const auto& sa = c.node_subtypes.storages.lid_state[0];
+    const auto& sb = c.node_subtypes.storages.lid_state[1];
+    const double ma = sa.mobile_delta, mb = sb.mobile_delta, wa = porousWater(sa),
+                 wb = porousWater(sb);
     EXPECT_NO_THROW(lidnode::finishRichardsNodes(c, 0, .2, {2, 0}));
-    EXPECT_NEAR(c.node_subtypes.storages.lid_state[0].richards_water[k], wa - q * .2, 1e-12);
-    EXPECT_NEAR(c.node_subtypes.storages.lid_state[1].richards_water[k], wb + q * .2, 1e-12);
-    EXPECT_NEAR(initial, rig.water(), 1e-10);
+    EXPECT_NEAR(porousWater(sa), wa - (q * .2 + ma), 1e-12);
+    EXPECT_NEAR(porousWater(sb), wb + (q * .2 - mb), 1e-12);
+    EXPECT_NEAR(initial, rig.water() + (ma + mb) * .028316846592, 1e-10);
 }
 TEST(RichardsMeshCohorts, UnpreparedMismatchedOrWrongDurationPortEndpointsCannotBookWater) {
     MeshLidRig rig(2, false, GwClosure::CLOSED_FORM, 2, true);
@@ -2320,17 +2332,19 @@ TEST(RichardsMeshCohorts, PicardResetReplacesTrialsAndFinishUsesOnlyTheFinalSign
     c.links.offset1[0] = c.links.offset2[0] = 1;
     auto a = lidnode::acceptRichardsNodesAtFiring(c, rig.gw, rig.surface, 0, .2, 0, rig.nodes);
     ASSERT_TRUE(a.error.empty()) << a.error;
-    const auto wa = c.node_subtypes.storages.lid_state[0].richards_water,
-               wb = c.node_subtypes.storages.lid_state[1].richards_water;
-    const int k = lidnode::portCell(c.node_subtypes.storages.lid_state[0], 1);
+    c.nodes.old_volume = c.nodes.volume; // as routing saves it after LID preparation
+    const auto& sa = c.node_subtypes.storages.lid_state[0];
+    const auto& sb = c.node_subtypes.storages.lid_state[1];
+    const double wa = porousWater(sa), wb = porousWater(sb);
     lidnode::resetPorts(c);
     ASSERT_GT(lidnode::exchangePorts(c, 0, 1e-5, .2), 0);
     lidnode::resetPorts(c);
     const double q = lidnode::exchangePorts(c, 0, 2e-5, .2);
     ASSERT_GT(q, 0);
+    const double ma = sa.mobile_delta, mb = sb.mobile_delta;
     EXPECT_NO_THROW(lidnode::finishRichardsNodes(c, 0, .2, rig.nodes));
-    EXPECT_NEAR(c.node_subtypes.storages.lid_state[0].richards_water[k], wa[k] - q * .2, 1e-12);
-    EXPECT_NEAR(c.node_subtypes.storages.lid_state[1].richards_water[k], wb[k] + q * .2, 1e-12);
+    EXPECT_NEAR(porousWater(sa), wa - (q * .2 + ma), 1e-12);
+    EXPECT_NEAR(porousWater(sb), wb + (q * .2 - mb), 1e-12);
 }
 TEST(RichardsMeshCohorts, LateBadPortDraftRollsBackTheWholeFinishAndCanRetry) {
     MeshLidRig rig(2);
@@ -2883,6 +2897,57 @@ TEST(LidNodes, RichardsHydrostaticPortsHaveOneDonorBudgetAcrossTrials) {
     const double recharge = lidnode::exchangePorts(c, 0, -100, 10);
     EXPECT_LT(recharge, 0);
     EXPECT_NEAR(lidnode::exchangePorts(c, 0, -100, 10), 0, 1.e-12);
+}
+TEST(LidNodes, RichardsUnderdrainDrainsAtTheColumnRateForAnyRoutingStep) {
+    // Issue #243: a held underdrain port took at most one cell's water per routing step, so
+    // drainage scaled with 1/ROUTING_STEP and ignored conductivity. The held port now takes
+    // the column's own seepage-face response over each step.
+    const auto drained = [](int step, double media_ks) {
+        const auto stem = (richardsArtifacts() / ("issue243_underdrain_dt" + std::to_string(step) +
+                                                  "_ks" + std::to_string(int(media_ks))))
+                              .string();
+        std::ofstream f(stem + ".inp");
+        f << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nLINK_OFFSETS ELEVATION\n"
+          << "START_DATE 06/01/2024\nEND_DATE 06/01/2024\nEND_TIME 00:10:00\n"
+          << "REPORT_STEP 00:01:00\nROUTING_STEP " << step << "\nVARIABLE_STEP 0\nTHREADS 1\n"
+          << "[LID_CONTROLS]\nRoof NODE\nRoof SURFACE 25 .8\nRoof MEDIA 100 .45 .3 .1 " << media_ks
+          << " 10 60\nRoof AGGREGATE 25 .4 2000\nRoof BOTTOM 0 0\n"
+          << "[LID_RICHARDS]\nRoof OPTIONS 8 1e-6 1e-4 30\nRoof 2 .05 12 2 .5 1e-4\n"
+          << "Roof 3 .02 30 2.5 .5 1e-4\n[LID_NODES]\nGR Roof 100\n"
+          << "[LID_NODE_OUTLETS]\nDrain 3 BOTTOM\n[STORAGE]\nGR 10 .15 0 FUNCTIONAL 0 0 1000 0 0\n"
+          << "[OUTFALLS]\nOUT 0 FREE NO\n[ORIFICES]\nDrain GR OUT BOTTOM 10 .65 NO 0\n"
+          << "[XSECTIONS]\nDrain CIRCULAR .3 0 0 0\n";
+        f.close();
+        SWMMEngine e;
+        if (e.open((stem + ".inp").c_str(), (stem + ".rpt").c_str(), nullptr) || e.initialize() ||
+            e.start(0)) {
+            ADD_FAILURE() << "cannot start " << stem;
+            return 0.;
+        }
+        const auto& c = e.context();
+        const int gr = c.node_names.find("GR");
+        const double before = c.nodes.volume[gr] + lidnode::heldVolume(c, gr);
+        double t = 0;
+        do
+            if (e.step(&t)) {
+                ADD_FAILURE() << "step failed at " << t << " days in " << stem;
+                return 0.;
+            }
+        while (t > 0);
+        const double after = c.nodes.volume[gr] + lidnode::heldVolume(c, gr);
+        EXPECT_EQ(e.end(), 0);
+        const auto& b = c.mass_balance;
+        EXPECT_NEAR(b.routing_init_storage + b.routing_external,
+                    b.routing_final_storage + b.routing_outflow + b.routing_flooding +
+                        b.routing_evap_loss + b.routing_seep_loss,
+                    .005 * b.routing_init_storage);
+        e.close();
+        return before - after;
+    };
+    const double coarse = drained(20, 150), fine = drained(5, 150), tight = drained(20, 75);
+    EXPECT_GT(coarse, 0);
+    EXPECT_NEAR(fine / coarse, 1, .05);
+    EXPECT_LT(tight, .9 * coarse);
 }
 TEST(LidNodes, RichardsFailureDoesNotConsumeLateralWaterOrQuality) {
     auto c = richardsModel();

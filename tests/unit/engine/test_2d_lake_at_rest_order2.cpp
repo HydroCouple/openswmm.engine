@@ -9,6 +9,14 @@
  * Barth-Jespersen limiter did not bound: the surface left rest from rounding level and reached
  * 0.19 m and 1.3 m/s by 200 s. Every routing step must now hold the surface and velocity at
  * rounding level. The working directory is tests/unit/engine/data.
+ *
+ * Reopened: the SWASHES emerged bump on 50 x 4 squares puts the shoreline on cell edges, so the
+ * wet cells beside the dry crest run at order 2 with two wet neighbors. The plane through two
+ * neighbors is an exact interpolant, and on the skewed stencil the connected face midpoints lie
+ * outside the hull of its data, so the face values took negative weights and the surface left
+ * rest at 30 s, reaching 1e-2 m by 200 s. A shoreline cell now borrows its wet neighbors' wet
+ * neighbors, so its plane is a least-squares fit again and still exact for a linear surface.
+ * Drift is measured from each cell's own starting surface, which on the dry crest is its bed.
  */
 
 #include <gtest/gtest.h>
@@ -27,7 +35,7 @@ namespace {
 struct Drift {
     bool ran = false;
     std::string error;
-    double eta = 0.0;   ///< largest |surface - 0.5 m| over all cells and steps (m)
+    double eta = 0.0;   ///< largest |surface - starting surface| over all cells and steps (m)
     double speed = 0.0; ///< largest cell speed over all cells and steps (m/s)
     int steps = 0;
 };
@@ -48,12 +56,14 @@ Drift run(const std::string& base) {
     int n = 0;
     EXPECT_EQ(swmm_2d_cell_count(e, &n), SWMM_OK);
     std::vector<double> head(static_cast<std::size_t>(n)), vx(head.size()), vy(head.size());
+    std::vector<double> head0(head.size());
+    EXPECT_EQ(swmm_2d_get_heads_bulk(e, head0.data()), SWMM_OK);
     double t = 0.0;
     while (swmm_engine_step(e, &t) == SWMM_OK && t > 0.0) {
         EXPECT_EQ(swmm_2d_get_heads_bulk(e, head.data()), SWMM_OK);
         EXPECT_EQ(swmm_2d_get_velocities_bulk(e, vx.data(), vy.data()), SWMM_OK);
         for (std::size_t i = 0; i < head.size(); ++i) {
-            d.eta = std::max(d.eta, std::fabs(head[i] - 0.5));
+            d.eta = std::max(d.eta, std::fabs(head[i] - head0[i]));
             d.speed = std::max(d.speed, std::hypot(vx[i], vy[i]));
         }
         ++d.steps;
@@ -90,10 +100,23 @@ TEST(LakeAtRestOrder2, ImmersedBumpWalledStripStaysAtRest) {
     expectAtRest(run("bump_strip_25x2"));
 }
 
+TEST(LakeAtRestOrder2, EmergedBumpShorelineStaysAtRest) {
+    Backend cpu("cpu");
+    expectAtRest(run("emerged_bump_50x4"));
+}
+
 TEST(LakeAtRestOrder2, KokkosOpenMpBackendKeepsTheStripAtRest) {
     // The Kokkos plugin limits its gradients the same way; skipped where the plugin is not built.
     Backend omp("omp");
     const Drift d = run("bump_strip_25x2");
+    if (!d.ran)
+        GTEST_SKIP() << "OpenMP surface plugin unavailable: " << d.error;
+    expectAtRest(d);
+}
+
+TEST(LakeAtRestOrder2, KokkosOpenMpBackendKeepsTheEmergedBumpAtRest) {
+    Backend omp("omp");
+    const Drift d = run("emerged_bump_50x4");
     if (!d.ran)
         GTEST_SKIP() << "OpenMP surface plugin unavailable: " << d.error;
     expectAtRest(d);

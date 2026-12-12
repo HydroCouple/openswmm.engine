@@ -192,6 +192,21 @@ struct MeshData {
     };
     std::vector<TriCouplingRow> tri_couplings;
 
+    /// One [2D_SUBCATCHMENT_CELL_MAP] row: a subcatchment whose runoff goes
+    /// straight to mesh cells instead of an outlet node. An empty cell token
+    /// is the AUTO form: the cells around the mesh hole that holds the
+    /// subcatchment's polygon. Rows append; names, cells and fractions are
+    /// resolved and checked when the model opens.
+    struct SubcatchCellRow {
+        std::string subcatch_name; ///< Subcatchment name as authored
+        std::string cell_token;    ///< Cell index or tag; empty = AUTO
+        double fraction = 1.0;     ///< Share of the subcatchment's runoff
+        bool fraction_set = false; ///< True when the row authored a fraction
+        int subcatch = -1;         ///< Subcatchment index (resolved at open)
+        int cell = -1;             ///< Cell index (resolved at open, explicit rows)
+    };
+    std::vector<SubcatchCellRow> subcatch_cells;
+
     // -----------------------------------------------------------------------
     // Capacity queries
     // -----------------------------------------------------------------------

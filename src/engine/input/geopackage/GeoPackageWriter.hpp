@@ -28,6 +28,7 @@
 #define OPENSWMM_GEOPACKAGE_WRITER_HPP
 
 #include <string>
+#include <vector>
 
 struct sqlite3;
 
@@ -48,9 +49,11 @@ namespace openswmm::gpkg {
  * @param ctx            Simulation context containing the parsed model.
  * @param simulation_id  Unique ID for this model instance.
  * @param srs_id         SRS ID to use for geometry encoding (default: 0 = undefined).
+ * @param warnings       Optional sink for what the save could not carry: input files that did
+ *                       not exist, so are named rather than copied.
  */
 void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& simulation_id,
-                 int srs_id = 0);
+                 int srs_id = 0, std::vector<std::string>* warnings = nullptr);
 
 /**
  * @brief Convenience: create a new GeoPackage file, write schema + model.

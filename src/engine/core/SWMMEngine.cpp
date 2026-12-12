@@ -41,6 +41,7 @@
 #include "SimulationContext.hpp"
 #include "PerfTimers.hpp"
 #include "ProcessPerf.hpp"
+#include "RunoffProfile.hpp"
 #include "UnitConversion.hpp"
 #include "../quality/SurfaceSpeciesKernel.hpp"
 #include "../quality/MsxSurfaceQuality.hpp"
@@ -792,6 +793,11 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
                                                                surface_router_.gwTransport());
         for (auto& e : gw_errs)
             ctx_.errors.push_back(std::move(e));
+        // [2D_SUBCATCHMENT_CELL_MAP]: subcatchments delivering straight to cells, and the `*`
+        // outlet each of them needs. The period open skips the mesh sections, rows included.
+        if (!skip_2d_mesh)
+            for (auto& e : twoD::SubcatchCells::validate(ctx_, surface_router_.mesh()))
+                ctx_.errors.push_back(std::move(e));
         // T7.1: the rows are inert only where there is no kernel to
         // configure. With a resolved [2D_AQUIFER] they now drive the
         // transported tuple, and the warning would be false. The kernel
@@ -816,6 +822,13 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
                                 "run this simulation.",
                                 0);
     }
+#else
+    // Without the 2D module an outlet of `*` ([2D_SUBCATCHMENT_CELL_MAP]) has nowhere to go.
+    for (int s = 0; s < ctx_.n_subcatches(); ++s)
+        if (static_cast<std::size_t>(s) < ctx_.subcatches.outlet_name.size() &&
+            ctx_.subcatches.outlet_name[static_cast<std::size_t>(s)] == "*")
+            ctx_.errors.push_back("Subcatchment " + ctx_.subcatch_names.name_of(s) +
+                                  " has outlet *, which needs the 2D module.");
 #endif
 
     // Project-level sanity checks + step-clamp warnings (legacy project_validate:
@@ -4599,6 +4612,7 @@ void SWMMEngine::stepRunoff(double dt_routing) {
     // TimestepController, matching routing.c:401). Forming f from the
     // seconds-domain clock rounds differently (~1e-11) and perturbs every
     // wet-weather lateral inflow.
+    perf::ProcessTimer t_interp(perf::ProcessPhase::step_runoff_interp);
     double span = new_runoff_ms_ - old_runoff_ms_;
     double f = (span > 0.0) ? (ctx_.elapsed_ms - old_runoff_ms_) / span : 1.0;
     if (f < 0.0)
@@ -4698,6 +4712,8 @@ void SWMMEngine::stepRunoff(double dt_routing) {
         // check noticed, because each balance was self-consistent on its own
         // side of the seam.
         double q = (1.0 - f) * ctx_.subcatches.old_runoff[ui] + f * ctx_.subcatches.runoff[ui];
+        if (q == 0.0)
+            OPENSWMM_RUNOFF_PROFILE_COUNT(runoff_zero_deliveries);
 
         // Scatter to decomposed runoff inflow array
         int out_node = ctx_.subcatches.outlet_node[ui];
@@ -4950,9 +4966,11 @@ void SWMMEngine::accumulateRunoffMassBalance(double dt_runoff) noexcept {
         // total, the report row and the mass-balance API, and by nothing that
         // routes water. The routed hydrology and every .out column are
         // unaffected.
+        // A subcatchment delivering straight to 2D cells ([2D_SUBCATCHMENT_CELL_MAP]) has left
+        // the runoff system too: the 2D ledger books the same water as 1D -> 2D inflow.
         const bool sheds_to_node = ctx_.subcatches.outlet_node[ui] >= 0;
         const bool sheds_to_self = ctx_.subcatches.outlet_subcatch[ui] == i;
-        if (sheds_to_node || sheds_to_self) {
+        if (sheds_to_node || sheds_to_self || shedsToSurface(i)) {
             ctx_.mass_balance.runoff_runoff += ctx_.subcatches.runoff[ui] * dt_runoff;
         }
 
@@ -5352,6 +5370,9 @@ void SWMMEngine::bookWashoffLoads(double dt_runoff) noexcept {
     if (np > 0) {
         const auto mcf = pollutantSurfaceMcf(ctx_);
         auto b = pollutantSurfaceBlock(ctx_, landuse_solver_, surface_quality_, mcf);
+#ifdef OPENSWMM_HAS_2D
+        b.to_surface = &surface_router_.subcatchCells().mappedMask();
+#endif
         surfacespecies::bookPostLid(ctx_, b, dt_runoff, lid_infil_vol);
     }
     // Multispecies Phase 2: the species' post-LID bookings, same volumes.
@@ -5701,6 +5722,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
     //      addIfaceInflows(currentDate), the same +1 ms date.
     iface_.readInflows(ctx_, routing_date);
 
+    bool lids_changed = false; // a sealed lid blew out or was capped (2D builds)
     // B2c. Freeze prior receipts before the actual native lateral drain.
 #ifdef OPENSWMM_HAS_2D
     if (live_passive_exchange_)
@@ -5720,6 +5742,14 @@ void SWMMEngine::stepRouting(double dt_routing) {
     // B2c. Pre-routing: update outfall boundary heads from 2D surface state.
     //      Must happen after setOutfallDepths() (called inside router_.step)
     //      but the 2D pre-routing hook modifies outfall heads from 2D state.
+    //      Sealed lids first: a blowout releases the node's pressure head to its rim
+    //      before the step, a capped lid's pond leaves its node (while FV still lets the
+    //      node pond), and FV takes the changed ponding flags from its mesh.
+    lids_changed = surface_router_.updateSealedLids(ctx_, dt_routing);
+    if (lids_changed) {
+        releaseCappedPonds(dt_routing);
+        router_.refreshFvNodePonding(ctx_);
+    }
     surface_router_.updateOutfallsPreRouting(ctx_, dt_routing);
     if (split_ && split_->role == SWMM_SPLIT_NETWORK && !split_->mapped_outfalls.empty())
         splitExchange(SWMM_SPLIT_OUTFALL_PREPARE, dt_routing);
@@ -5731,7 +5761,8 @@ void SWMMEngine::stepRouting(double dt_routing) {
     const bool has_lid_nodes =
         std::any_of(ctx_.node_subtypes.storages.lid.begin(), ctx_.node_subtypes.storages.lid.end(),
                     [](const auto& c) { return c.control >= 0; });
-    if (!has_lid_nodes && isInSteadyState(action_count)) {
+    // A lid that blew out or was capped changed the node state this step: route it.
+    if (!has_lid_nodes && !lids_changed && isInSteadyState(action_count)) {
         last_step_steady_ = true;
         return;
     }
@@ -5891,6 +5922,12 @@ void SWMMEngine::stepRouting(double dt_routing) {
                 dw.nodeSumDqdh(n1) += dqdh;
                 if (!is_type4_pump)
                     dw.nodeSumDqdh(n2) += dqdh;
+                if (dw.tracksPressureStep()) {
+                    const double abs_dqdh = std::fabs(dqdh);
+                    dw.nodeSumDqdhReg(n1) += abs_dqdh;
+                    if (!is_type4_pump)
+                        dw.nodeSumDqdhReg(n2) += abs_dqdh;
+                }
             }
         }
 
@@ -5905,8 +5942,11 @@ void SWMMEngine::stepRouting(double dt_routing) {
             ctx_.options.node_continuity == NodeContinuity::EXPLICIT) {
             std::vector<std::pair<int, double>> gs;
             surface_router_.computeCouplingConductances(ctx_, gs);
-            for (const auto& [gn, gv] : gs)
+            for (const auto& [gn, gv] : gs) {
                 dw.nodeSumDqdh(gn) += gv;
+                if (dw.tracksPressureStep())
+                    dw.nodeSumDqdhReg(gn) += std::fabs(gv);
+            }
         }
         if (dw.isInitialized() && split_ && split_->role == SWMM_SPLIT_NETWORK &&
             ctx_.options.node_continuity == NodeContinuity::EXPLICIT) {
@@ -5915,8 +5955,11 @@ void SWMMEngine::stepRouting(double dt_routing) {
             try {
                 std::vector<std::pair<int, double>> gs;
                 splitExchange(SWMM_SPLIT_CONDUCTANCE, dt, &gs);
-                for (const auto& [node, value] : gs)
+                for (const auto& [node, value] : gs) {
                     dw.nodeSumDqdh(node) += value;
+                    if (dw.tracksPressureStep())
+                        dw.nodeSumDqdhReg(node) += std::fabs(value);
+                }
             } catch (...) {
                 split_error = std::current_exception();
             }
@@ -6050,7 +6093,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
 #ifdef OPENSWMM_HAS_2D
     // B3+. Post-routing: compute 2D↔1D coupling exchange, update rainfall,
     //      advance the 2D solver, transfer outfall discharges to 2D cells.
-    surface_router_.advancePostRouting(ctx_, dt_routing, ctx_.current_time);
+    surface_router_.advancePostRouting(ctx_, dt_routing, ctx_.current_time, true);
     if (split_ && split_->role == SWMM_SPLIT_NETWORK) {
         if (split_->source_returns) {
             // removeSystemOutflows later books the authoritative return and may
@@ -6172,6 +6215,19 @@ void SWMMEngine::stepRouting(double dt_routing) {
                 quality_.execute(ctx_, dt_routing);
         }
     }
+#ifdef OPENSWMM_HAS_2D
+    // The outfalls' discharge water reached the mesh before this quality step; its species follow
+    // at the concentrations updateRoutingMassBalance books the same outflow with.
+    surface_router_.applyOutfallQuality(ctx_);
+    // The junction spills the 1D removed this step were credited to the mesh in their batch at the
+    // published concentrations; their cells take the difference from what the 1D booked for them.
+    // Under FV routing the leaking conduits' seepage species reach the aquifer at the mixed
+    // concentrations the FV transport books them at, and so do the species of a node's net
+    // coupling outflow (spills and bed recharge) its cells and aquifer were credited with.
+    surface_router_.applySpillQuality(ctx_, dt_routing);
+    surface_router_.applyFvOutflowQuality(ctx_, dt_routing);
+    surface_router_.applyLinkSeepageQuality(ctx_, quality_.fvTransportAccepted());
+#endif
 }
 
 // ============================================================================
@@ -6977,6 +7033,9 @@ void SWMMEngine::updateRoutingMassBalance(double dt_routing) noexcept {
             if (ctx_.nodes.coupling_inflow[uj] < 0.0)
                 coupling_out_q += -ctx_.nodes.coupling_inflow[uj];
         }
+        // The ponds of lids capped before this step left like a spill (releaseCappedPonds).
+        coupling_out_q += lid_release_ft3_ / dt_routing;
+        lid_release_ft3_ = 0.0;
         if (runoff_q > 0.0) {
             ctx_.mass_balance.routing_wet_weather += runoff_q * dt_routing;
         }
@@ -8957,6 +9016,14 @@ void SWMMEngine::fillSurfaceSnapshot(SimulationSnapshot& snap) const noexcept {
                     frost::temperatureOf(*slab, st.frost_enthalpy[i]);
             }
     }
+    // Sealed lids of the coupled nodes (SurDepth > 0), in ascending node order.
+    snap.coupling_lid_state.clear();
+    snap.coupling_lid_node_names = nullptr;
+    if (!ctx_.coupled_lid_nodes.empty()) {
+        for (const int n : ctx_.coupled_lid_nodes)
+            snap.coupling_lid_state.push_back(ctx_.lidStateCode(n));
+        snap.coupling_lid_node_names = &surface_router_.lidNodeNames();
+    }
     // Overland transport S1: species concentration per cell, derived from the
     // mass store behind the hydraulics' own dry threshold. Species-major, one
     // block per species, so the plugin can write a [time, species, face]
@@ -9828,6 +9895,8 @@ int SWMMEngine::end() noexcept {
         const auto s = fv->run_stats();
         auto& rs = ctx_.routing_stats;
         rs.fv_backend = router_.fvBackend();
+        if (const std::string fallback = router_.fvDeviceFallbackSummary(); !fallback.empty())
+            push_report_warning(fallback, WARN_FV_OPTION_INERT);
         rs.fv_nsteps = s.nsteps;
         rs.fv_nflux = s.nflux;
         rs.fv_avg_h = s.avg_h;
@@ -10057,6 +10126,23 @@ std::string SWMMEngine::writeEndOfRunCheckpointSaves() {
     if (end_checkpoint_saves_done_)
         return {};
     end_checkpoint_saves_done_ = true;
+#ifdef OPENSWMM_HAS_2D
+    // Plan W4: a save or an END record of a 2D model holds the surface at the run's end, so the
+    // surface's last partial sync batch closes before the file is written (teardown's finalize
+    // would flush it after, leaving the file one batch short of the final storage). The
+    // checkpoint-based rows and an attached source history keep the accepted-step order.
+    if (surface_hotstart_ && surface_router_.isActive() && !endOfRunNeedsCheckpoint() &&
+        !restartNeedsCheckpoint() && !engine_source_history_ &&
+        ((restart_store_ && restart_end_) ||
+         std::any_of(ctx_.files.hotstart_saves.begin(), ctx_.files.hotstart_saves.end(),
+                     [](const HotstartSaveEntry& e) { return e.datetime == 0.0; }))) {
+        try {
+            surface_router_.flushFinalBatch(ctx_);
+        } catch (const std::exception& e) {
+            return std::string("SAVE HOTSTART: the 2D surface's final batch failed: ") + e.what();
+        }
+    }
+#endif
     if (restart_store_ && restart_end_) {
         restart_end_ = false;
         if (auto error = recordRestart(0.0); !error.empty())
@@ -11186,8 +11272,13 @@ void SWMMEngine::initHydraulics() noexcept {
     // the model RUNS TO COMPLETION WITH NO HYDRAULIC ROUTING AT ALL — clean
     // exit, empty report, no message. A DUMMY-shape conduit is enough to
     // trigger it, and DUMMY conduits are common in real models.
-    for (const std::string& w : router_.fvWarnings())
-        ctx_.warnings.push_back(w);
+    // Emitted as well as stored: a caller with a warning callback must hear, for example, that its
+    // device backend request fell back to the CPU, not find it only in the report file.
+    for (const std::string& w : router_.fvWarnings()) {
+        int code = 0;
+        std::sscanf(w.c_str(), " WARNING %d", &code);
+        push_report_warning(w, code);
+    }
     for (const std::string& e : router_.fvErrors())
         ctx_.errors.push_back(e);
 
@@ -11367,6 +11458,17 @@ void SWMMEngine::initHydraulics() noexcept {
         if (split_ && split_->spatial_sources)
             surface_router_.checkpoint_owned_initialization_ = true;
         surface_router_.initialize(ctx_);
+        // Runoff mapped to cells ([2D_SUBCATCHMENT_CELL_MAP]) has no other destination.
+        if (!surface_router_.mesh().subcatch_cells.empty()) {
+            if (!surface_router_.isActive() || ctx_.options.ignore_2d)
+                throw std::runtime_error("[2D_SUBCATCHMENT_CELL_MAP] subcatchments need an "
+                                         "active 2D surface to deliver to.");
+            for (int s = 0; s < ctx_.n_subcatches(); ++s)
+                if (surface_router_.subcatchCells().mapped(s) && ownsSpatialSource(s))
+                    throw std::runtime_error("Subcatchment " + ctx_.subcatch_names.name_of(s) +
+                                             " cannot both deliver to 2D cells and be a spatial "
+                                             "source.");
+        }
         // The 2D router has just assigned each coupled junction's ponding
         // footprint (ctx_.nodes.ponded_area, ctx_.coupled_node). Dynamic wave
         // reads those live; the FV mesh copied them at init and must re-read.
@@ -11675,12 +11777,17 @@ void SWMMEngine::initHydraulics() noexcept {
             inlet_.iterateSubmerged(
                 ctx, dt, [this](int j) { return router_.inletNodeStorageArea(j); }, dt);
         });
+        router_.setInletConductance(
+            [this](SimulationContext& ctx, const std::function<void(int, double)>& add) {
+                inlet_.addSubmergedConductance(ctx, add);
+            });
         router_.setFvLateralRefresh([this](SimulationContext& ctx, double dt, double t_elapsed) {
             inlet_.iterateSubmerged(
                 ctx, dt, [this](int j) { return router_.inletNodeStorageArea(j); }, dt - t_elapsed);
         });
     } else {
         router_.setLateralIterate({});
+        router_.setInletConductance({});
         router_.setFvLateralRefresh({});
     }
 
@@ -12727,6 +12834,7 @@ void SWMMEngine::resetStepMassBalance() noexcept {
     ctx_.mass_balance.step_rdii_inflow = 0.0;
     ctx_.mass_balance.step_ext_inflow = 0.0;
     ctx_.mass_balance.step_ext_withdrawal = 0.0;
+    lid_release_ft3_ = 0.0;
 }
 
 // ============================================================================
@@ -12960,6 +13068,35 @@ void SWMMEngine::assembleRunon() noexcept {
 // ============================================================================
 // assembleLateralInflows — sum decomposed inflow sources into lat_flow
 // ============================================================================
+
+// A capped lid's pond leaves its node before the step. Taken before the hydraulic state rolls,
+// the step starts from the capped node, and the quality solvers, which mix the old volume, hold
+// the node's concentrations in what is left: the removed mass is booked here at those
+// concentrations, as a 1D -> 2D spill's would be.
+void SWMMEngine::releaseCappedPonds(double dt_routing) {
+    auto& nodes = ctx_.nodes;
+    auto& mb = ctx_.mass_balance;
+    const auto np = static_cast<std::size_t>(ctx_.n_pollutants());
+    for (const int n : ctx_.coupled_lid_nodes) {
+        const auto i = static_cast<std::size_t>(n);
+        double& release = ctx_.coupled_lid_release[i];
+        if (!(release > 0.0))
+            continue;
+        if (ctx_.options.routing_model == RoutingModel::FV)
+            release = router_.debitFvNode(ctx_, n, release);
+        else
+            nodes.volume[i] -= release;
+        if (!(release > 0.0))
+            continue;
+        lid_release_ft3_ += release;
+        if (ctx_.options.ignore_quality)
+            continue;
+        for (std::size_t p = 0; p < np && p < mb.qual_routing_outflow.size(); ++p)
+            if (i * np + p < nodes.conc.size())
+                mb.qual_routing_outflow[p] += release * nodes.conc[i * np + p];
+        transport::bookMsxSystemOutflow(ctx_, n, release / dt_routing, false, dt_routing);
+    }
+}
 
 void SWMMEngine::assembleLateralInflows(double dt_routing) noexcept {
     // Sum all decomposed inflow source arrays into nodes.lat_flow[].
@@ -13362,8 +13499,7 @@ double SWMMEngine::reportedNodeVolume(int i, double depth, double volume) const 
     // is at or below full, which is exactly the ponded/not-ponded distinction.
     // A 2D-coupled node ponds whatever ALLOW_PONDING says (DynamicWave's
     // is_coupled exception), so its pond is reported the same way.
-    const bool can_pond =
-        ctx_.options.allow_ponding || (ui < ctx_.coupled_node.size() && ctx_.coupled_node[ui] != 0);
+    const bool can_pond = ctx_.nodeMayPond(ui);
     if (can_pond && ctx_.nodes.ponded_area[ui] > 0.0 && depth > fd)
         return volume;
 
@@ -13507,6 +13643,14 @@ double SWMMEngine::sourceDeliveryRate(int node, bool previous) const {
         return (previous ? split_->source_previous_rates : split_->source_rates)[node];
 #endif
     return 0;
+}
+bool SWMMEngine::shedsToSurface(int s) const noexcept {
+#ifdef OPENSWMM_HAS_2D
+    return surface_router_.subcatchCells().mapped(s);
+#else
+    (void)s;
+    return false;
+#endif
 }
 bool SWMMEngine::ownsSpatialSource(int source) const noexcept {
     const auto* owners = ordinarySourceOwners();

@@ -108,7 +108,15 @@ extern "C" {
  * device between publications), so the vtable changes. Rebuild surface plugins. */
 /* v19: ISurfaceSolver adds saveStateOnDevice and refreshStatisticsOnDevice (the 30 s continuity,
  * velocity and statistics on the device), so the vtable changes. Rebuild surface plugins. */
-#define OPENSWMM_GPU_ABI_VERSION 20
+/* v20: the 2D species masses and runoff volumes stay on the device (HostField gains kHostMass
+ * and kHostRunoff). Rebuild surface plugins. */
+/* v21: device selection. OpenSwmmGpuProbe gains requested_device (core -> plugin, like
+ * requested_threads), device_index, compute, pci_bus_id and reason (appended). Plugins export
+ * openswmm_gpu_probe_device and openswmm_gpu_active_device. */
+/* v22: the 1D finite volume marcher runs the TPA pressure closure. fv::substep::Arrays gains the
+ * tpa option, the cell_tpa flags and the flag pass's tpa_prev / tpa_eta_prev snapshots;
+ * FvDeviceAdvance gains refresh_cells. */
+#define OPENSWMM_GPU_ABI_VERSION 22
 
 /**
  * @name Surface solver capabilities (OpenSwmmGpuProbe::capabilities)
@@ -131,6 +139,7 @@ extern "C" {
 #define OPENSWMM_GPU_CAP_POROUS_HEAT (1ull << 11)     /**< porous ground heat */
 #define OPENSWMM_GPU_CAP_SURFACE_HEAT (1ull << 12)    /**< surface heat exchange (COUPLED_HEAT) */
 #define OPENSWMM_GPU_CAP_METAL_FACES (1ull << 13)     /**< Apple silicon Metal face worker */
+#define OPENSWMM_GPU_CAP_SEALED_LIDS (1ull << 14)     /**< coupled nodes with a sealed lid */
 /** @} */
 
 /** GPU vendor / backend identifier reported by a plugin. */
@@ -156,6 +165,17 @@ typedef struct OpenSwmmGpuProbe {
      */
     int requested_threads;
     unsigned long long capabilities; /**< OPENSWMM_GPU_CAP_* bits the solver implements (v12) */
+    /**
+     * (v21) Device the plugin starts Kokkos on, as an index into the devices
+     * openswmm_gpu_probe_device() describes; -1 is the backend's default (device 0). Written by
+     * the core after the probe and before a factory call, like requested_threads; the probes set
+     * it to -1. Host backends ignore it.
+     */
+    int requested_device;
+    int device_index;    /**< (v21) device this record describes; 0 from openswmm_gpu_probe() */
+    char compute[32];    /**< (v21) architecture, e.g. "8.9" or "gfx90a"; empty if unknown */
+    char pci_bus_id[32]; /**< (v21) PCI address, e.g. "0000:65:00.0"; empty if unknown */
+    char reason[256];    /**< (v21) why the device cannot be used; empty when it can */
 } OpenSwmmGpuProbe;
 
 /**
@@ -175,6 +195,33 @@ typedef struct OpenSwmmGpuProbe {
  * failed non-NULL probe can still overwrite metadata.
  */
 OPENSWMM_GPU_ABI int openswmm_gpu_probe(OpenSwmmGpuProbe* out);
+
+/**
+ * @brief (v21) Describe one device the plugin can run on, without initializing Kokkos.
+ *
+ * Fills the record as openswmm_gpu_probe() does (device_count is the number of devices the
+ * backend sees), for device @p index: its name, memory, compute architecture and PCI address.
+ * A host backend has one device, index 0.
+ *
+ * @param[in] index Zero-based device index, as Kokkos numbers the backend's devices.
+ * @param[out] out Caller-allocated record, zero-filled by the plugin; requested_device is -1.
+ * @return 0 when the plugin can run on the device; nonzero when @p index is out of range, or the
+ * plugin has no code for the device (the CUDA architecture check), with the reason in `reason`.
+ * @note Starting Kokkos on a device it cannot use aborts the process, so the core asks here
+ * before it requests a device.
+ */
+OPENSWMM_GPU_ABI int openswmm_gpu_probe_device(int index, OpenSwmmGpuProbe* out);
+
+/**
+ * @brief (v21) Device the plugin's Kokkos runtime runs on.
+ *
+ * Kokkos starts once per process, on one device, so a later request for another device runs on
+ * this one until the process restarts.
+ *
+ * @return The device index, or -1 before Kokkos is initialized. A host backend returns 0 once
+ * initialized. Read-only; initializes nothing.
+ */
+OPENSWMM_GPU_ABI int openswmm_gpu_active_device(void);
 
 /**
  * @brief Construct the Kokkos explicit LTS marcher surface solver.

@@ -147,6 +147,55 @@ shallow friction-dominated spreading, full shallow water where the flow
 is transcritical or shocked, diffusive wave for very flat and slow water.
 What this figure establishes is that the choice must be made deliberately.
 
+## Roofs as holes in the mesh
+
+Buildings are usually cut out of an urban mesh: water cannot flow through
+them, so their footprints are holes. Their roofs still shed rain, and that
+water lands on the ground around the building. Each roof is a
+subcatchment; `[2D_SUBCATCHMENT_CELL_MAP]` sends its runoff straight to the
+cells that border its hole, with no outlet node.
+
+```
+[SUBCATCHMENTS]
+;; NAME  GAGE  OUTLET  AREA  %IMPERV  WIDTH  SLOPE  CURBLEN
+   R1    RG1   *       0.01  100      10     1      0
+
+[POLYGONS]
+;; SUBCATCH  X   Y
+   R1        10  10
+   R1        20  10
+   R1        20  20
+   R1        10  20
+
+[2D_SUBCATCHMENT_CELL_MAP]
+;; SUBCATCH  [CELL  [FRACTION]]
+   R1
+```
+
+The outlet `*` says the runoff goes to the mesh. A row with the
+subcatchment alone finds the hole that holds the roof's outline and shares
+the runoff among the cells along the hole's edges, in proportion to edge
+length; it survives regenerating the mesh. Rows that name cells (an index
+or a tag, with fractions summing to 1) put the water exactly where the
+downspouts are.
+
+Before this section the only route was an outfall per roof, coupled to a
+cell, with a dummy junction and conduit because an outfall with no link is
+ignored. That path delivers the same water: on a roof mapped to the same
+cell the outfall used, the volume handed to the mesh is identical to the
+last digit, and the final mesh storage agrees to 3e-16. What it saves is the
+one-dimensional node, link and coupling point per roof, which at hundreds of
+thousands of roofs is a large share of the run.
+
+Pollutants washed off a mapped roof land on the same cells as its water,
+on the mesh's pollutant rows, so the mesh must carry them
+(`TRANSPORT_POLLUTANTS` left on). A mapped roof may not carry LID units
+yet, the model may not have reaction species with surface washoff, water
+age or heat transport yet, and live and router checkpoints refuse such a
+model. `tests/benchmarks/scripts/gen_load_bench.py`
+writes large decks of this kind (`roofholes_20k_auto`, and the same roofs
+through outfalls, `roofholes_20k_outfall`).
+
 ## Where to go next
 
 - @ref hydraulics_ref_ch9_two_dimensional "Hydraulics 9" — the mesh, the
@@ -159,4 +208,5 @@ What this figure establishes is that the choice must be made deliberately.
   @ref tutorial_2d_boundaries, @ref tutorial_pure_2d — the same ground in
   the GUI
 - @ref engine_manual_sect_2D_OPTIONS and the other `[2D_*]` entries — the
-  grammar of every section named here
+  grammar of every section named here, including
+  @ref engine_manual_sect_2D_SUBCATCHMENT_CELL_MAP

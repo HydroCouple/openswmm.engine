@@ -198,14 +198,16 @@ int dwThreads(int requested, int n_conduits, std::vector<std::string>* warnings)
 
 int twoDThreads(int requested, int n_triangles, std::vector<std::string>* warnings) {
     int nt = resolveRequested(requested, "2D surface", warnings);
-    // Auto only: the same Apple Silicon performance-core clamp dwThreads
-    // applies. The marcher forks 2·(2^K−1) parallel regions per macro cycle
-    // (30 at LTS_TIERS 4), and a team member on an efficiency core turns each
-    // barrier into a straggler wait. Leave two P-cores for the OS / IO thread.
+    // Auto only: Apple Silicon performance-core clamp. The marcher forks
+    // 2·(2^K−1) parallel regions per macro cycle (30 at LTS_TIERS 4), and a
+    // team member on an efficiency core turns each barrier into a straggler
+    // wait, so auto stops at the performance cores, but uses all of them: on
+    // an 8P+2E M1 Max a 200,000-roof mesh ran 11% faster at 8 threads than at
+    // 6 (99.0 vs 111.8 s) and a 20,000-roof mesh 5% faster.
     if (requested == 0 && nt > 1) {
         const int pcores = perfCores();
-        if (pcores > 2 && nt > pcores - 2)
-            nt = pcores - 2;
+        if (pcores > 0 && nt > pcores)
+            nt = pcores;
     }
     if (n_triangles < 4 * nt) {
         if (requested > 0 && nt > 1 && warnings) {

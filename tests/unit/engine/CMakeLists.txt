@@ -110,6 +110,10 @@ target_compile_definitions(test_engine_semi_implicit_continuity PRIVATE
 add_gtest_unit(test_engine_si_structure_laws test_si_structure_laws.cpp)
 target_compile_definitions(test_engine_si_structure_laws PRIVATE
     SI_STRUCTURE_LAWS_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/si_structure_laws_out")
+# Side-orifice crown-transition linear fade-out blend (USEPA SWMM #248): legacy + v6 parity.
+add_gtest_unit(test_engine_side_orifice_crown_transition test_side_orifice_crown_transition.cpp)
+target_compile_definitions(test_engine_side_orifice_crown_transition PRIVATE
+    SIDE_ORIFICE_TEST_OUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/side_orifice_crown_transition_out")
 # NOTE: Files are created as stubs initially. Implement when the corresponding
 #       engine component is written (see MASTER_IMPLEMENTATION_PLAN.md phases).
 
@@ -199,6 +203,11 @@ add_gtest_unit(test_engine_report
 # OpenSWMM 6.0 takes openswmm-legacy's dynamic-wave variable steps; the [INFLOWS] Mfactor column
 # converts a MASS rate only (legacy inflow_readExtInflow).
 add_gtest_unit(test_engine_dw_variable_step_parity test_dw_variable_step_parity.cpp)
+add_gtest_unit(test_engine_slot_variable_step_surcharged test_slot_variable_step_surcharged.cpp)
+target_compile_definitions(test_engine_slot_variable_step_surcharged PRIVATE
+    SLOT_VARSTEP_TEST_OUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/slot_variable_step_surcharged_out"
+    SLOT_VARSTEP_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/tests"
+    $<$<BOOL:${OPENSWMM_BUILD_2D}>:SLOT_VARSTEP_HAS_2D=1>)
 add_gtest_unit(test_engine_ard
     test_ard_transport.cpp
     test_ard_dispersion.cpp
@@ -486,13 +495,27 @@ target_compile_definitions(test_engine_groundwater PRIVATE
 )
 add_gtest_unit(test_engine_routing          test_routing.cpp)
 add_gtest_unit(test_engine_checkpoint       test_engine_checkpoint.cpp)
-# This executable bundles hundreds of complete checkpoint/continuation runs.
-# Keep its aggregate budget separate from CTest's shorter per-suite CI default.
-set_tests_properties(test_engine_checkpoint PROPERTIES TIMEOUT 3600)
+# This executable bundles hundreds of complete checkpoint/continuation runs, up to an hour on a
+# slow CI runner. Google Test sharding runs it as two tests that take alternate cases, each with
+# its own budget, separate from CTest's shorter per-suite CI default. Each half writes to its own
+# folder, so CTest may run both at once. The second half repeats add_gtest_unit's test settings.
+add_test(
+    NAME    test_engine_checkpoint_2
+    COMMAND $<TARGET_FILE:test_engine_checkpoint>
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/data
+)
+set_tests_properties(test_engine_checkpoint_2 PROPERTIES
+    LABELS "unit"
+    ENVIRONMENT "OPENSWMM_2D_BACKEND=cpu")
+set_property(TEST test_engine_checkpoint APPEND PROPERTY ENVIRONMENT
+    "GTEST_TOTAL_SHARDS=2" "GTEST_SHARD_INDEX=0")
+set_property(TEST test_engine_checkpoint_2 APPEND PROPERTY ENVIRONMENT
+    "GTEST_TOTAL_SHARDS=2" "GTEST_SHARD_INDEX=1")
+set_tests_properties(test_engine_checkpoint test_engine_checkpoint_2 PROPERTIES TIMEOUT 3600)
 if(MSVC)
     # An MSVC Debug build runs these two cases in about 40 and 50 minutes (5 and 8 minutes on
     # Linux), which puts the whole executable past two hours. The other platforms run them.
-    set_property(TEST test_engine_checkpoint APPEND PROPERTY ENVIRONMENT
+    set_property(TEST test_engine_checkpoint test_engine_checkpoint_2 APPEND PROPERTY ENVIRONMENT
         "GTEST_FILTER=-EngineCheckpoint.SpatialSourcesOwnGraphsDeliverWetWeatherAndContinueVariableEngineSteps:EngineCheckpoint.CombinedOutputContinuesPairedHistoriesAndVectorRichardsBackwater")
 endif()
 target_compile_definitions(test_engine_routing PRIVATE
@@ -774,7 +797,13 @@ if(OPENSWMM_BUILD_2D AND OPENSWMM_2D_HDF5_OUTPUT)
     find_program(OPENSWMM_SPLIT_H5DIFF NAMES h5diff)
     set_tests_properties(test_engine_split PROPERTIES FIXTURES_SETUP engine_split)
     if(OPENSWMM_SPLIT_H5DIFF)
+        set(_split_json_cases)
+        if(OPENSWMM_WITH_HYDROCOUPLE)
+            # JSON split packets are compiled only into HydroCouple builds (SplitPacket.cpp).
+            set(_split_json_cases SealedLidRecapsAlikeThroughJsonPackets)
+        endif()
         foreach(_case DrainingSurface SpillingNetwork PerStepExchange VariableRouting DrySurface
+                      SealedLidBlowsOutAlike SealedLidRecapsAlike ${_split_json_cases}
                       EarlyFinishFlushesPendingBatch CompetingWithdrawals
                       OutfallDischarge OutfallWithdrawal OutfallFlapGate OutfallOverlap
                       OutfallSpreadRelaxation OutfallMixedNodeExchange OutfallEarlyFinish
@@ -1052,9 +1081,64 @@ if(OPENSWMM_BUILD_GPU_PLUGIN AND OPENSWMM_GPU_BACKEND STREQUAL "omp" AND TARGET 
             --plugin-dir $<TARGET_FILE_DIR:openswmm_gpu_omp>
             --input ${_fv_device_agree_pass}
             --option FV_ORDER=2
-            --expect-refusal "FV_ORDER 2 is outside its scope"
+            --expect-refusal "outside its scope: FV_ORDER 2"
             --output ${CMAKE_CURRENT_BINARY_DIR}/fv_device_refuses_order2)
     set_tests_properties(test_engine_fv_device_refuses_order2 PROPERTIES
+        LABELS "unit;gpu;parity" TIMEOUT 400)
+    # FV_PRESSURE_CLOSURE TPA: a filling front entering the regime (it also rejects substeps), a
+    # sealed apex holding a sub-atmospheric column, a tall sealed three-way apex (a solved
+    # junction, a force main) whose column separates, and the pressurized slot decks run under
+    # TPA. Each changes its result against SLOT.
+    set(_fv_device_tpa_filling_surge "${_fv_device_own}/tpa_filling_surge.inp")
+    set(_fv_device_tpa_siphon_apex "${_fv_device_own}/tpa_siphon_apex_drain.inp")
+    set(_fv_device_tpa_tall_siphon_tee "${_fv_device_own}/tpa_tall_siphon_tee.inp")
+    foreach(_case tpa_filling_surge tpa_siphon_apex tpa_tall_siphon_tee)
+        add_test(NAME test_engine_fv_device_${_case}_t1
+            COMMAND ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/gpu/check_fv_device_identity.py
+                --engine $<TARGET_FILE:openswmm>
+                --plugin-dir $<TARGET_FILE_DIR:openswmm_gpu_omp>
+                --input ${_fv_device_${_case}}
+                --threads 1
+                --output ${CMAKE_CURRENT_BINARY_DIR}/fv_device_${_case}_t1)
+        set_tests_properties(test_engine_fv_device_${_case}_t1 PROPERTIES
+            LABELS "unit;gpu;parity" TIMEOUT 400)
+    endforeach()
+    foreach(_case surcharged_tee transmission_main valve_closure)
+        add_test(NAME test_engine_fv_device_${_case}_tpa_t1
+            COMMAND ${Python3_EXECUTABLE}
+                ${PROJECT_SOURCE_DIR}/tests/gpu/check_fv_device_identity.py
+                --engine $<TARGET_FILE:openswmm>
+                --plugin-dir $<TARGET_FILE_DIR:openswmm_gpu_omp>
+                --input ${_fv_device_${_case}}
+                --option FV_PRESSURE_CLOSURE=TPA
+                --threads 1
+                --output ${CMAKE_CURRENT_BINARY_DIR}/fv_device_${_case}_tpa_t1)
+        set_tests_properties(test_engine_fv_device_${_case}_tpa_t1 PROPERTIES
+            LABELS "unit;gpu;parity" TIMEOUT 400)
+    endforeach()
+    add_test(NAME test_engine_fv_device_tpa_siphon_apex_t4
+        COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/tests/gpu/check_fv_device_identity.py
+            --engine $<TARGET_FILE:openswmm>
+            --plugin-dir $<TARGET_FILE_DIR:openswmm_gpu_omp>
+            --input ${_fv_device_tpa_siphon_apex}
+            --threads 4
+            --output ${CMAKE_CURRENT_BINARY_DIR}/fv_device_tpa_siphon_apex_t4)
+    set_tests_properties(test_engine_fv_device_tpa_siphon_apex_t4 PROPERTIES
+        LABELS "unit;gpu;parity" TIMEOUT 600 RUN_SERIAL TRUE)
+    # Every other routing step on the CPU loop: the TPA entry refresh moves between the device
+    # and the host with the cells.
+    add_test(NAME test_engine_fv_device_tpa_siphon_apex_alternate
+        COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/tests/gpu/check_fv_device_identity.py
+            --engine $<TARGET_FILE:openswmm>
+            --plugin-dir $<TARGET_FILE_DIR:openswmm_gpu_omp>
+            --input ${_fv_device_tpa_siphon_apex}
+            --threads 1
+            --device-env OPENSWMM_FV_DEVICE_ALTERNATE=1
+            --output ${CMAKE_CURRENT_BINARY_DIR}/fv_device_tpa_siphon_apex_alternate)
+    set_tests_properties(test_engine_fv_device_tpa_siphon_apex_alternate PROPERTIES
         LABELS "unit;gpu;parity" TIMEOUT 400)
 endif()
 
@@ -1127,6 +1211,10 @@ if(OPENSWMM_BUILD_2D)
     # discharge must reach the 2D mesh (it read nodes.outflow≈0 before the fix)
     # and both the 2D and 1D continuity ledgers must close.
     add_gtest_unit(test_engine_2d_outfall_coupling test_2d_outfall_coupling.cpp)
+    # [2D_SUBCATCHMENT_CELL_MAP]: roofs cut out of the mesh as holes deliver straight to the
+    # cells around the hole (no outfall, junction or conduit per roof); equals the outfall
+    # path's delivered volume and storage.
+    add_gtest_unit(test_engine_2d_subcatch_cell_map test_2d_subcatch_cell_map.cpp)
     # Two-way 1D↔2D JUNCTION coupling regression — a coupled junction must
     # surcharge above its crown to spill onto the 2D mesh and recapture ponded
     # surface water through its inlet (both blocked when ponded_area was zeroed).
@@ -1214,6 +1302,28 @@ if(OPENSWMM_BUILD_2D)
     # rederivation, conductance sign + FD parity.
     add_gtest_unit(test_engine_2d_windowless_coupling
                    test_2d_windowless_coupling.cpp)
+    # Sealed lids (SurDepth on a 2D-coupled node): no ponding or exchange while sealed, the
+    # blowout at rim + SurDepth, the blowout duration, DW and FV routing.
+    add_gtest_unit(test_engine_2d_sealed_lid_blowout test_2d_sealed_lid_blowout.cpp)
+    target_compile_definitions(test_engine_2d_sealed_lid_blowout PRIVATE
+        OPENSWMM_SEALED_LID_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+    # The results-file tests need the 2D HDF5 writer; without it they skip.
+    if(OPENSWMM_2D_HDF5_OUTPUT)
+        target_compile_definitions(test_engine_2d_sealed_lid_blowout PRIVATE
+            OPENSWMM_SEALED_LID_RESULTS_FILE_TESTS)
+    endif()
+    # Reads the coupling_node_lid_state series back from the 2D results file.
+    if(TARGET hdf5::hdf5-shared)
+        target_link_libraries(test_engine_2d_sealed_lid_blowout PRIVATE hdf5::hdf5-shared)
+    elseif(TARGET hdf5::hdf5-static)
+        target_link_libraries(test_engine_2d_sealed_lid_blowout PRIVATE hdf5::hdf5-static)
+    else()
+        if(NOT HDF5_FOUND)
+            find_package(HDF5 REQUIRED COMPONENTS C)
+        endif()
+        target_link_libraries(test_engine_2d_sealed_lid_blowout PRIVATE ${HDF5_C_LIBRARIES})
+        target_include_directories(test_engine_2d_sealed_lid_blowout PRIVATE ${HDF5_INCLUDE_DIRS})
+    endif()
     # Track I — per-cell 2D infiltration (plan §5.5, D-I1…D-I6). Unit gates
     # over Infil2D itself: the SI⇄ft/project-unit adapter (anchored on
     # hand-computed SI values, not on a re-derivation of the adapter), the
@@ -1649,6 +1759,14 @@ if(OPENSWMM_WITH_HDF5)
     set_tests_properties(test_engine_hdf5_model PROPERTIES LABELS "unit")
 endif()
 
+# Whole-model round trip through the GeoPackage and HDF5 model containers, through the
+# public C API only (test_model_container_roundtrip.cpp describes the corpus).
+if(OPENSWMM_WITH_GEOPACKAGE AND OPENSWMM_WITH_HDF5)
+    add_gtest_unit(test_engine_model_container_roundtrip test_model_container_roundtrip.cpp)
+    # SQLite (through openswmm_geopackage) edits a saved .gpkg into the form an older writer left.
+    target_link_libraries(test_engine_model_container_roundtrip PRIVATE openswmm_geopackage)
+endif()
+
 # GeoPackage tests (only if the library is built)
 if(OPENSWMM_WITH_GEOPACKAGE)
     add_executable(test_engine_geopackage test_geopackage.cpp)
@@ -1939,6 +2057,7 @@ if(OPENSWMM_WITH_HYDROCOUPLE)
             set_tests_properties(test_engine_component PROPERTIES FIXTURES_SETUP engine_component_surface)
             set(_surface_cases "${CMAKE_CURRENT_SOURCE_DIR}/data/component_engine")
             foreach(_case DrainingSurface SpillingNetwork PerStepExchange VariableRouting DrySurface
+                      SealedLidBlowsOutAlike SealedLidRecapsAlike
                           EarlyFinishFlushesPendingBatch CompetingWithdrawals
                       OutfallDischarge OutfallWithdrawal OutfallFlapGate OutfallOverlap
                       OutfallSpreadRelaxation OutfallMixedNodeExchange OutfallEarlyFinish

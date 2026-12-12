@@ -1800,7 +1800,7 @@ pair well.
 | Active dynamic slot | `SURCHARGE_METHOD DYNAMIC_SLOT`; node touches a conduit with *A*<sub>s</sub> > 0 | The slot geometry of Section 3.3.9 is rewritten each iteration, so the operator differs between iterates. |
 | Near the static slot cutoff | `SURCHARGE_METHOD SLOT`; node touches a closed conduit with \f$0.98 \leq \overline{Y}/Y_{full} \leq 1.02\f$ | The slot width of Equation 3-30 engages abruptly at the crown cutoff. |
 | TPA latch transition | `SURCHARGE_METHOD TPA`; node touches a conduit whose pressurized latch changed this routing step | A latch transition is a discrete operator switch (Section 3.3.11). Steadily latched or steadily free conduits remain eligible. |
-| Weir or orifice at its crown | Upstream hydraulic grade line at or above the structure crown; both end nodes | The flow equation switches discontinuously (weir to orifice; partial to full submergence). |
+| Weir or orifice at its crown | Upstream hydraulic grade line at or above the structure crown; both end nodes | The flow law changes branch at the crown: surcharged weirs switch discontinuously (weir to orifice), and side orifices enter the crown-transition blend band (Chapter 6, §6.2.3) where the flow is continuous but its slope switches at the crown and at the top of the band. |
 | Pump end nodes | Always; both end nodes of every pump | Pump on/off status is discrete. |
 
 Finally, a node is counted as converged only when both the plain

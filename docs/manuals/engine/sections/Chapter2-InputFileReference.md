@@ -152,8 +152,8 @@ Three sections carry a keyword spelled `DISPERSION`, and they mean different thi
 | Keyword | Values | Default | Description |
 |---|---|---|---|
 | ROUTING_STEP | number or HH:MM:SS | 20 | Routing time step in seconds (fractions allowed) for flows and quality; also the ceiling of the variable dynamic-wave step. |
-| VARIABLE_STEP | number | 0.75 | Courant safety factor for the variable dynamic-wave step, which never exceeds ROUTING_STEP; 0 fixes the step. |
-| MINIMUM_STEP | number or HH:MM:SS | 0.5 | Smallest routing step, in seconds, the variable dynamic-wave step may take. |
+| VARIABLE_STEP | number | 0.75 | Courant safety factor for the variable dynamic-wave step, which never exceeds ROUTING_STEP; 0 fixes the step. Under NODE_CONTINUITY EXPLICIT with SURCHARGE_METHOD SLOT, DYNAMIC_SLOT or TPA, the variable step is also bounded at surcharged zero-storage nodes by a pressure-step limit that does not scale with this factor (such nodes appear as `pressure` in the report's Time-Step Critical Elements). |
+| MINIMUM_STEP | number or HH:MM:SS | 0.5 | Smallest routing step, in seconds, the variable dynamic-wave step may take; it is also the first step of a variable-step run. A network that starts surcharged at zero-storage junctions (SURCHARGE_METHOD EXTRAN or TPA) needs a MINIMUM_STEP of a few seconds, or equal to ROUTING_STEP: the default 0.5 s first step spikes the surcharged head update and the whole run then carries a continuity error of several percent. |
 | LENGTHENING_STEP | number | 0 | Time step, in seconds, to which conduits are lengthened to meet the Courant criterion under dynamic wave; 0 lengthens none. |
 | WET_STEP | HH:MM:SS | 00:05:00 | Runoff time step during rainfall or while water remains ponded on subcatchments. |
 | DRY_STEP | HH:MM:SS | 01:00:00 | Runoff time step (essentially pollutant buildup) during periods with no rainfall and no ponded water. |
@@ -204,7 +204,7 @@ These keys are read only under FLOW_ROUTING FV; under any other routing model th
 | FV_MIN_CELLS | number | 4 | Floor on cells per conduit, with or without a length target; a single cell under-conveys at every manhole. Hydraulics §8.3. |
 | FV_CFL | number | 0.5 | Courant number bounding the explicit substep. Hydraulics §8.5.5. |
 | FV_RIEMANN | HLL / HLLC | HLLC | Face flux solver; HLLC resolves the contact wave that carries advected scalars, HLL is a debugging baseline. Hydraulics §8.5.3. |
-| FV_ORDER | 1 / 2 | 1 | Spatial order; 2 enables MUSCL-Hancock reconstruction with the limiter of FV_LIMITER. Hydraulics §8.5.7. |
+| FV_ORDER | 1 / 2 | 1 | Spatial order; 2 enables MUSCL reconstruction of the free surface and velocity with the limiter of FV_LIMITER, on cells that have a three-cell stencil (a conduit's end cells and cells beside a dry one stay first order). Hydraulics §8.5.7. |
 | FV_LIMITER | MINMOD / VANLEER / SUPERBEE | MINMOD | Slope limiter used with FV_ORDER 2; MINMOD is most robust, SUPERBEE sharpest. Hydraulics §8.5.7. |
 | FV_SCALAR_SCHEME | UPWIND / MUSCL / QUICKEST_ULTIMATE / QUICKEST | MUSCL | Reconstruction of the advected scalar field on the finite-volume mesh. Hydraulics §8.8. |
 | FV_TIME_INTEGRATION | EULER / RK2 | EULER | Time integrator: forward Euler or SSP-RK2 (Heun); RK2 disables local time stepping. Hydraulics §8.5.5. |
@@ -219,7 +219,7 @@ These keys are read only under FLOW_ROUTING FV; under any other routing model th
 | FV_LTS_CROWN_TIER | YES / NO | YES | Read only when FV_LTS is on. A closed pipe cell that crosses up into its Preissmann slot steps at the network's base step for the next 8 re-tiers, so its repeated crossings overshoot no more than they would under global stepping; NO keeps the coarser tier of its free-surface speed. A model whose cells never cross their crowns is unaffected. Hydraulics §8.9. |
 | FV_NODE_FEEDBACK_DT | YES / NO / FALSE / 0 / OFF | NO | Bounds the explicit step by the algebraic-junction feedback limit at pressurised junctions; removes oscillation at 10 to 14 times the wall cost. Hydraulics §8.6.1. |
 | FV_CFL_CENSUS_INTERVAL | number | 1 | Substeps between full Courant censuses; 1 recomputes every substep. Hydraulics §8.5.5. |
-| FV_BACKEND | CPU / AUTO / OMP / CUDA / HIP / SYCL | AUTO | Where the substep loop runs. CPU and AUTO use the built-in solver. OMP, CUDA, HIP and SYCL name a Kokkos plugin: the loop then steps globally with every cell active and holds structure and boundary flows over the routing step, whatever FV_LTS, FV_COMPACTION and FV_STRUCTURE_COUPLING say. A model outside the plugin's scope, or a plugin or device that is absent, runs on the CPU solver with a notice. The OPENSWMM_FV_BACKEND environment variable overrides the key. Hydraulics §8.9.1. |
+| FV_BACKEND | CPU / AUTO / OMP / CUDA / HIP / SYCL | AUTO | Where the substep loop runs. CPU and AUTO use the built-in solver. OMP, CUDA, HIP and SYCL name a Kokkos plugin: the loop then steps globally with every cell active and holds structure and boundary flows over the routing step, whatever FV_LTS, FV_COMPACTION and FV_STRUCTURE_COUPLING say. A model outside the plugin's scope, or a plugin or device that is absent, runs on the CPU solver with a notice. The OPENSWMM_FV_BACKEND environment variable overrides the key, and OPENSWMM_GPU_DEVICE chooses the GPU on a machine with more than one (Hydraulics §9.11.1). Hydraulics §8.9.1. |
 | FV_MIN_PARALLEL_CELLS | number | 20000 | Reserved. Read and written, but AUTO does not select a plugin at any size. |
 
 #### Water quality and transport
@@ -606,7 +606,7 @@ Name Rgage OutID Area %Imperv Width Slope Clength (Spack)
 Parameters:
 Name    name assigned to the subcatchment.
 Rgage    name of a rain gage in the [RAINGAGES] section assigned to the subcatchment.
-OutID    name of the node or subcatchment that receives runoff from the subcatchment.
+OutID    name of the node or subcatchment that receives runoff from the subcatchment, or `*` when its runoff goes straight to 2D mesh cells through [2D_SUBCATCHMENT_CELL_MAP].
 Area    area of the subcatchment (acres or hectares).
 %Imperv    percentage of the subcatchment’s area that is impervious.
 Width    characteristic width of the subcatchment (ft or meters).
@@ -2547,7 +2547,7 @@ Solver
 | FLUX_DH_EPS | number, metres | 0.004 | Head-difference floor below which the diffusive flux is linearised. 0 restores the bare square root. Always metres. |
 | LIMITER_EPSILON | number | 1.0e-6 | Regularisation of the slope limiter applied to the reported gradient fields. |
 | ADVECTION | YES / ON / TRUE / NO / OFF / FALSE | NO | Deprecated spelling of MOMENTUM_EQUATION FULL_SWE (2026-09-06). Still honoured so an old deck keeps its physics; a file load warns and names the replacement. |
-| BACKEND | AUTO / CPU / OMP / CUDA / HIP / SYCL / METAL / WEBGPU | AUTO | Which marcher implementation runs the mesh. CPU is the built-in host marcher; OMP, CUDA, HIP and SYCL name a Kokkos plugin and bypass the mesh-size floors (an absent plugin or device falls back to CPU with a notice). METAL (Apple silicon builds with the Metal worker) runs first-order, water-only LOCAL_INERTIAL or FULL_SWE on the GPU: a model with FULL_SWE, RECONSTRUCTION_ORDER 1 and LTS_TIERS 1 runs each advance as one GPU window, any other through GPU face fluxes (slower than OMP); an unsupported model or a Mac without a usable GPU stops the run with an error. WEBGPU names the browser build's WebGPU marcher (experimental, never chosen by AUTO): LOCAL_INERTIAL, DIFFUSIVE_WAVE and FULL_SWE (RECONSTRUCTION_ORDER 1 or 2) with local time stepping and FRONT_REBUILD, FLAT or VFR cells, MEAN or VFR_FACE faces, triangles and quadrilaterals, every boundary type, the live 1D–2D junction exchange and coupled outfalls, and the optional momentum physics (Coriolis, turbulence, WALL_DRAG; its mixing sub-steps accept a kinetic-energy rise below 1e-5 relative, against 1e-13 on CPU, so step schedules can differ), and the transport rows (pollutants, MSX species, water age and passive temperature, with DISPERSION, boundary quality and the junction exchange; their mass is f32, conserved to f32 rounding, and aging, decay and reactions run on the host; COUPLED_HEAT stays on CPU); f32 dynamics with water booked in exact integer volume units. A model outside that scope, or a build or browser without WebGPU, runs on CPU with a notice. AUTO picks, in order: the Metal window on a Metal build, for a model inside its scope above the device floor once a GPU is found; a device plugin above the device floor; the OpenMP plugin above its own floor; else CPU. The OPENSWMM_2D_BACKEND environment variable overrides the key. |
+| BACKEND | AUTO / CPU / OMP / CUDA / HIP / SYCL / METAL / WEBGPU | AUTO | Which marcher implementation runs the mesh. CPU is the built-in host marcher; OMP, CUDA, HIP and SYCL name a Kokkos plugin and bypass the mesh-size floors (an absent plugin or device falls back to CPU with a notice). METAL (Apple silicon builds with the Metal worker) runs first-order, water-only LOCAL_INERTIAL or FULL_SWE on the GPU: a model with FULL_SWE, RECONSTRUCTION_ORDER 1 and LTS_TIERS 1 runs each advance as one GPU window, any other through GPU face fluxes (slower than OMP); an unsupported model or a Mac without a usable GPU stops the run with an error. WEBGPU names the browser build's WebGPU marcher (experimental, never chosen by AUTO): LOCAL_INERTIAL, DIFFUSIVE_WAVE and FULL_SWE (RECONSTRUCTION_ORDER 1 or 2) with local time stepping and FRONT_REBUILD, FLAT or VFR cells, MEAN or VFR_FACE faces, triangles and quadrilaterals, every boundary type, the live 1D–2D junction exchange and coupled outfalls, and the optional momentum physics (Coriolis, turbulence, WALL_DRAG; its mixing sub-steps accept a kinetic-energy rise below 1e-5 relative, against 1e-13 on CPU, so step schedules can differ), and the transport rows (pollutants, MSX species, water age and passive temperature, with DISPERSION, boundary quality and the junction exchange; their mass is f32, conserved to f32 rounding, and aging, decay and reactions run on the host; COUPLED_HEAT stays on CPU); f32 dynamics with water booked in exact integer volume units. A model outside that scope, or a build or browser without WebGPU, runs on CPU with a notice. AUTO picks, in order: the Metal window on a Metal build, for a model inside its scope above the device floor once a GPU is found; a device plugin above the device floor; the OpenMP plugin above its own floor; else CPU. The OPENSWMM_2D_BACKEND environment variable overrides the key, and OPENSWMM_GPU_DEVICE chooses the GPU on a machine with more than one (Hydraulics §9.11.1). |
 
 Optional rotating flow and horizontal mixing
 
@@ -2595,6 +2595,7 @@ Coupling to the 1D network
 | COUPLING_POND_RELAX | >= 0, seconds | 0 | Relaxation time for TRACKING; 0 selects five routing steps. |
 | COUPLING_RIM_BAND | DEFAULT or >= 0, metres | DEFAULT | Height above the rim over which pond area ramps in smoothly. DEFAULT selects 0 for FOOTPRINT and 0.05 m for CHAMBER or TRACKING. Always metres. |
 | COUPLING_EQUALIZE | YES / NO / DEFAULT | DEFAULT | Caps an exchange so one coupling window cannot carry the 1D and 2D heads past each other. DEFAULT enables the cap for every junction coupling, as YES does; NO disables it. Before 2026-11-21 DEFAULT enabled it for WEIR_ORIFICE only. |
+| COUPLING_BLOWOUT_DURATION | seconds or HH:MM[:SS], >= 0 | 24:00:00 | How long a sealed lid stays blown before it is capped again. A coupled MANHOLE, GRATE or CURB node with SurDepth > 0 is sealed (an OPEN structure has no lid and ignores SurDepth): it neither spills nor drains until its head reaches rim + SurDepth, then the lid blows out and the node exchanges and ponds at the rim. 0 never re-caps. A node's BLOWOUT_DURATION overrides it. |
 
 Rainfall, evaporation and infiltration
 
@@ -2781,7 +2782,7 @@ Parameters:
 Path    absolute path, or a path relative to the directory of the input file. Surrounding double quotes are stripped; an unquoted path containing spaces is rejoined from its tokens.
 
 Remarks:
-Only the first FILE line of the section is read. The conventional extension is `.2dm`, but the file is plain input-file text: any of [2D_OPTIONS], [2D_VERTICES], [2D_TRIANGLES], [2D_QUADS], [2D_INITIAL_VELOCITY], [2D_INITIAL_HGL], [2D_VERTEX_NODE_MAP], [2D_TRIANGLE_NODE_MAP], [2D_BOUNDARY_CONDITIONS], [2D_EDGE_CONVEYANCE], [2D_INITIAL_QUALITY], [2D_INITIAL_BED_QUALITY], [2D_BOUNDARY_QUALITY], [2D_INFILTRATION_OPTIONS], [2D_INFILTRATION_DEFAULTS] and [2D_INFILTRATION], with the same grammar as here. It may not contain [2D_MESH_FILE] itself, and it does not carry the aquifer, coverage, loading, curb-length or [GW_*] sections, which stay in the main file.
+Only the first FILE line of the section is read. The conventional extension is `.2dm`, but the file is plain input-file text: any of [2D_OPTIONS], [2D_VERTICES], [2D_TRIANGLES], [2D_QUADS], [2D_INITIAL_VELOCITY], [2D_INITIAL_HGL], [2D_VERTEX_NODE_MAP], [2D_TRIANGLE_NODE_MAP], [2D_SUBCATCHMENT_CELL_MAP], [2D_BOUNDARY_CONDITIONS], [2D_EDGE_CONVEYANCE], [2D_INITIAL_QUALITY], [2D_INITIAL_BED_QUALITY], [2D_BOUNDARY_QUALITY], [2D_INFILTRATION_OPTIONS], [2D_INFILTRATION_DEFAULTS] and [2D_INFILTRATION], with the same grammar as here. It may not contain [2D_MESH_FILE] itself, and it does not carry the aquifer, coverage, loading, curb-length or [GW_*] sections, which stay in the main file.
 
 The external file is parsed after the main file. Per section, the external file wins: a section present in both replaces the inline rows rather than adding to them, and its [2D_OPTIONS] values override inline ones. Its own `;; UNITS:` header is honoured (see [2D_VERTICES]). A missing or unreadable file is fatal when the model is opened for a run.
 
@@ -2847,6 +2848,37 @@ This section has no counterpart in SWMM 5.
 
 <!-- source: src/engine/2d/input/SectionHandlers2D.cpp:769-820 (registration 1267-1270) -->
 
+### Section: [2D_SUBCATCHMENT_CELL_MAP] {#engine_manual_sect_2D_SUBCATCHMENT_CELL_MAP}
+
+Purpose:
+Delivers a subcatchment's runoff straight to 2D mesh cells, with no outlet node. It is built for roofs: each building is a hole cut out of the mesh, and its roof is a subcatchment whose runoff spills onto the cells around the hole, with no outfall, junction or conduit per roof.
+
+Format:
+```
+Subcat
+Subcat  Cell  (Fraction)
+```
+
+Parameters:
+Subcat    name of a subcatchment whose [SUBCATCHMENTS] OutID is `*`.
+Cell    0-based unified cell index, or the cell's Tag from [2D_TRIANGLES] or [2D_QUADS].
+Fraction    share of the subcatchment's runoff that goes to the cell, greater than 0 and at most 1 (default 1).
+
+Remarks:
+A row with the subcatchment alone (AUTO) finds the mesh hole that contains the subcatchment's [POLYGONS] outline and spreads the runoff over the cells along the hole's edges, each in proportion to the length of its edge on the hole. The point tested is the area centroid of the outline's first ring or, when the centroid falls outside it (an L- or U-shaped roof), a point inside the ring on the horizontal line through the centroid. Several subcatchments drawn inside one hole each spread over the whole hole. A hole is a closed loop of mesh boundary edges around missing cells; the mesh's outer boundary is not a hole, so a roof that notches the outer boundary, or one whose outline covers meshed cells, needs cell rows. Outlines are scaled to the mesh's units as the mesh coordinates are.
+
+Rows with a cell append, so one subcatchment may feed several cells. When it has more than one cell row each needs a Fraction, and its fractions must sum to 1 (within 1e-6). A subcatchment may not mix its AUTO row with cell rows, or repeat its AUTO row. The cell token is tried as an index first and falls back to a tag. An unknown subcatchment, cell index or tag is an error when the model opens.
+
+Every subcatchment with OutID `*` must have rows here, and every subcatchment with rows here must have OutID `*`. Such a subcatchment may not have LID units or groundwater without its own receiving node ([GROUNDWATER] Node), and may not be a spatial source of a split run. A model using this section may not have reaction species with surface washoff, WATER_AGE or HEAT_TRANSPORT (their washoff, age and temperature onto cells are not supported yet) and needs an active 2D surface. With pollutants, the mesh must carry them ([2D_OPTIONS] TRANSPORT_POLLUTANTS other than NO).
+
+The runoff is weighted within each routing step exactly as node inflow is, gathered over the routing steps of one 2D batch ([2D_OPTIONS] COUPLING_SYNC) and held on the receiving cells as a constant source over that batch. The runoff continuity table books it as runoff, as for a node outlet; the 2D mass balance books it as 1D to 2D inflow. Pollutant washoff follows the runoff with the weighting node loads get: the runoff quality continuity table books it as surface runoff, and the receiving cells gain it as coupling inflow on the mesh's pollutant rows. Live and router checkpoints refuse models that use this section.
+
+Cell indices change when the mesh is regenerated; AUTO rows do not depend on them. Renaming a subcatchment renames its rows, and deleting it removes them.
+
+This section has no counterpart in SWMM 5.
+
+<!-- source: src/engine/2d/input/SectionHandlers2D.cpp:1596-1613 (registration 2401-2403); src/engine/2d/coupling/SubcatchCells.cpp -->
+
 ### Section: [2D_NODE_COUPLING] {#engine_manual_sect_2D_NODE_COUPLING}
 
 Purpose:
@@ -2878,6 +2910,7 @@ Type    NONE, MANHOLE, GRATE, CURB, OPEN or OUTFALL.
 | SPREAD | >= 0, project length units | OUTFALL discharge spread radius. |
 | TAILWATER_RELAX | >= 0, seconds | OUTFALL tailwater relaxation time. |
 | H_EPS | > 0, project length units | Head below which the WEIR_ORIFICE law's regularized square root bends to a finite slope (Hydraulics §9.7). Default 0.02 m (0.066 ft), a field scale; a laboratory rig scales it with the structure, and the Rubinato tests use 0.02/6 m. Below it the law reads low: at a 7.7 mm head difference the default gives 0.81 of the plain root. |
+| BLOWOUT_DURATION | >= 0, seconds or HH:MM[:SS] | How long a blown sealed lid stays open before it is capped again; overrides [2D_OPTIONS] COUPLING_BLOWOUT_DURATION (default 24:00:00). 0 never re-caps. Only MANHOLE, GRATE and CURB nodes with SurDepth > 0 have a sealed lid; accepted on OPEN, where it has no effect. Written as HH:MM:SS. |
 
 Remarks:
 NONE accepts no keys and suppresses that node's map rows. OUTFALL accepts

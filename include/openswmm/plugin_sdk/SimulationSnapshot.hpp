@@ -497,6 +497,11 @@ struct SimulationSnapshot {
     // Empty without [2D_FROZEN_GROUND]; a cell no row covers is NaN.
     std::vector<double> surface_frozen_fraction;           ///< Frozen fraction of the slab, 0..1
     std::vector<double> surface_frozen_ground_temperature; ///< Slab temperature, degC
+    // Appended for plugin-ABI compatibility: the sealed lids of the 2D-coupled nodes with
+    // SurDepth > 0, in ascending node order; `coupling_lid_node_names` is the parallel name
+    // list. Codes: 1 sealed, 2 blown out, 3 closing. Empty (null) without sealed lids.
+    std::vector<double> coupling_lid_state;
+    const std::vector<std::string>* coupling_lid_node_names = nullptr;
 };
 
 } /* namespace openswmm */

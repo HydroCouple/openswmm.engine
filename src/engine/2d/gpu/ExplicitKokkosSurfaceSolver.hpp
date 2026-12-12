@@ -171,6 +171,14 @@ public:
      */
     void syncPinnedVolumes(double t0) override;
     /**
+     * @brief Upload the host species masses of the listed cells (a junction spill's species).
+     * @param[in] cells Distinct valid zero-based surface cells whose host masses are current and
+     * edited.
+     * @note One packed upload and one scatter of every species row of each cell; volumes, heads,
+     * pins and the active set are untouched. No-op before initialize, without species or cells.
+     */
+    void syncCellMasses(const std::vector<int>& cells) override;
+    /**
      * @brief Publish FULL_SWE cell velocity from the momentum of the last publication.
      * @return True under FULL_SWE after writing state.face_vx/face_vy; false otherwise.
      * @note Host arithmetic on the momentum copied back at the last publication and the
@@ -375,6 +383,11 @@ private:
     IView d_active_, d_pin_t0_, d_tier_, d_face_tier_;
     IView d_pin_cells_; ///< pin_cells_host_ on the device
     DView d_pin_pack_;  ///< the pinned cells' host volume, head and depth (3·np, plan R6.1)
+    /// syncCellMasses: the listed cells and their masses, species-major (row r of cell k at
+    /// r·n + k), with the host staging pack.
+    IView d_mass_edit_cells_;
+    DView d_mass_edit_pack_;
+    std::vector<double> mass_edit_pack_host_;
     IView d_cells_compact_, d_edges_compact_; ///< per-tier segments
     IView d_scratch_;                         ///< seed flags scratch (nt)
     IView d_edge_scratch_;                    ///< edge compaction scratch (ne), plan S6
@@ -407,6 +420,7 @@ private:
     IView d_cp_group_ptr_, d_cp_group_item_;
     int n_cp_groups_ = 0;
     int cp_group_max_ = 0;   ///< largest group (OPENSWMM_PERF report)
+    DView d_node_sealed_;    ///< 1 while the node's sealed lid holds (no exchange), else 0
     DView d_node_pond_area_; ///< COUPLING_EQUALIZE 1D area per node (m²)
     DView d_exch_, d_node_drawn_;
     DView d_node_head_, d_node_depth_, d_node_volume_;

@@ -20,7 +20,7 @@ A Status Report is available for viewing after each simulation. It contains:
 - solver statistics for the finite-volume and two-dimensional solvers: substeps, flux evaluations, local-time-stepping cycles fired and rejected, and the active fraction of faces or cells (the *FV Solver Statistics* and *2D Solver Statistics* blocks)
 - when transport species are enabled, which species classes are carried on each domain; and, when the project carries `[GW_*]` sections, the warning that they are authored but inert this release
 - the names of the nodes with the highest individual flow continuity errors, each with its error as a percent and as a volume
-- the names of the conduits that most often determined the size of the time step used for flow routing (only when the Variable Time Step option is used)
+- the names of the conduits and nodes that most often determined the size of the time step used for flow routing (only when the Variable Time Step option is used); nodes limited by the explicit surcharged pressure-step bound (`SURCHARGE_METHOD SLOT`, `DYNAMIC_SLOT`, or `TPA` under `NODE_CONTINUITY EXPLICIT`) are annotated as `Node <ID> (<pct>%, pressure)` to distinguish them from free-surface Courant-critical nodes
 - the names of the links with the highest Flow Instability Index values
 - the names of the nodes with the highest frequency of non-convergence
 - information on the range of routing time steps taken and the percentage of these that were considered steady state.

@@ -1239,6 +1239,141 @@ TEST(Aquifer2D, ConduitSeepageIsSharedByTheLengthOverTheMesh) {
     EXPECT_EQ(o.pending, 0.0);
 }
 
+// (f) The species a leaking conduit carries into the aquifer are the mass the
+// 1D quality step books as exfiltrated (`qual_routing_seep`): at a constant
+// concentration, a changing one, and a changing one whose flow (so whose
+// seepage rate) pulses with it; on bulk and layered transport; under dynamic
+// wave, which books the seepage at the conduit's concentration from the start
+// of the step, and FV, which books it at the mixed one.
+TEST(Aquifer2D, ConduitSeepageCarriesTheMassTheQualityStepBooks) {
+    const std::string changing = "CTS 0:00 0.0\nCTS 0:10 8.0\nCTS 0:20 0.0\nCTS 0:30 0.0\n";
+    const std::string constant = "CTS 0:00 4.0\nCTS 0:30 4.0\n";
+    const std::string pulse = changing; // with the pulsing flow below
+    for (const char* routing : {"DYNWAVE", "FV"})
+        for (const auto* conc : {&constant, &changing, &pulse})
+            for (const char* transport : {"BULK", "LAYERED"}) {
+                const std::string name = std::string(routing) + "_" +
+                                         (conc == &constant   ? "constant"
+                                          : conc == &changing ? "changing"
+                                                              : "pulse") +
+                                         "_" + transport;
+                SCOPED_TRACE(name);
+                const bool layered = std::string(transport) == "LAYERED";
+                std::string body = seepDeck(std::string("LINK_SEEPAGE ONE_WAY\n") +
+                                                (layered ? "M_LAYERS 4\nCLOSURE SIGMA\n" : "") +
+                                                "[POLLUTANTS]\nDye MG/L 0 0 0 0\n"
+                                                "[GW_TRANSPORT_OPTIONS]\nTRANSPORT_POLLUTANTS "
+                                                "YES\nUNSAT_TRANSPORT " +
+                                                transport + "\n",
+                                            1.0, 9.0);
+                const std::string flow = "J1  FLOW  IN1  FLOW  1.0  1.0\n";
+                body.insert(body.find(flow) + flow.size(), "J1  Dye  CTS  CONCEN  1.0  1.0\n");
+                const std::string ts = "[TIMESERIES]\n";
+                body.insert(body.find(ts) + ts.size(), *conc);
+                if (conc == &pulse) {
+                    const std::string steady = "IN1  0:00  0.5\nIN1  1:00  0.5\n";
+                    body.replace(body.find(steady), steady.size(),
+                                 "IN1  0:00  0.02\nIN1  0:05  0.02\nIN1  0:10  0.5\n"
+                                 "IN1  0:20  0.02\nIN1  1:00  0.02\n");
+                }
+                const std::string dw = "FLOW_ROUTING         DYNWAVE";
+                body.replace(body.find(dw), dw.size(),
+                             std::string("FLOW_ROUTING         ") + routing);
+                DeckRun r = openDeck("seep_species_" + name, body);
+                ASSERT_TRUE(r.opened);
+                ASSERT_TRUE(run(r));
+                const auto& mb = r.eng->context().mass_balance;
+                const double to_m3 = r.eng->surfaceRouter2D().options().vol_1d_to_2d;
+                const auto& gw = r.eng->surfaceRouter2D().subsurface();
+                const auto& tr = gw.transport();
+                ASSERT_EQ(tr.n_species, 1);
+                ASSERT_EQ(tr.n_layers, layered ? 4 : 0);
+                double pending = 0.0;
+                for (double v : gw.state().lacc)
+                    pending += v;
+                const double water = mb.routing_seep_loss * to_m3;
+                EXPECT_NEAR(gw.state().led_link + pending, water, 1e-9 * water);
+                // delivered, or booked and not yet gathered
+                const double sent = mb.qual_routing_seep[0] * to_m3;
+                ASSERT_GT(sent, 0.0);
+                EXPECT_NEAR(tr.gained_link[0] + tr.inFlight1D(0), sent, 1e-9 * sent)
+                    << "the aquifer did not receive the seepage mass the 1D booked";
+                EXPECT_LT(std::fabs(tr.residual(0)), 1e-9 * sent);
+                finish(r);
+            }
+}
+
+// (g) Under FV routing a recharging node's species reach the aquifer at the
+// mass the FV transport books for its bed water. The bed sampled the node row
+// published before the quality step; the FV removes the node's net coupling
+// outflow in the next routing step at the node's mixed concentration and books
+// it as the node's outflow. Constant, changing and stopping feeds, on bulk and
+// layered transport. Bed water still to be removed at the end is held at its
+// batch credit.
+TEST(Aquifer2D, NodeBedRechargeCarriesTheMassTheFvBooks) {
+    const std::string changing = "CTS 0:00 0.0\nCTS 0:10 8.0\nCTS 0:20 0.0\nCTS 1:00 0.0\n";
+    const std::string constant = "CTS 0:00 4.0\nCTS 1:00 4.0\n";
+    const std::string stopping = changing; // with the flow ramping to zero from 10 to 15 minutes
+    for (const auto* conc : {&constant, &changing, &stopping})
+        for (const char* transport : {"BULK", "LAYERED"}) {
+            const std::string name = std::string(conc == &constant   ? "constant"
+                                                 : conc == &changing ? "changing"
+                                                                     : "stopping") +
+                                     "_" + transport;
+            SCOPED_TRACE(name);
+            const bool layered = std::string(transport) == "LAYERED";
+            std::string body =
+                manholeDeck(std::string(layered ? "M_LAYERS 4\nCLOSURE SIGMA\n" : "") +
+                                "[POLLUTANTS]\nDye MG/L 0 0 0 0\n"
+                                "[GW_TRANSPORT_OPTIONS]\nTRANSPORT_POLLUTANTS YES\n"
+                                "UNSAT_TRANSPORT " +
+                                transport + "\n",
+                            "");
+            const std::string flow = "J1  FLOW  IN1  FLOW  1.0  1.0\n";
+            body.insert(body.find(flow) + flow.size(), "J1  Dye  CTS  CONCEN  1.0  1.0\n");
+            const std::string ts = "[TIMESERIES]\n";
+            body.insert(body.find(ts) + ts.size(), *conc);
+            if (conc == &stopping) {
+                const std::string steady = "IN1  0:00  0.5\nIN1  1:00  0.5\n";
+                body.replace(body.find(steady), steady.size(),
+                             "IN1  0:00  0.5\nIN1  0:10  0.5\nIN1  0:15  0.0\nIN1  1:00  0.0\n");
+            }
+            const std::string dw = "FLOW_ROUTING         DYNWAVE";
+            body.replace(body.find(dw), dw.size(), "FLOW_ROUTING         FV");
+            DeckRun r = openDeck("bed_species_fv_" + name, body);
+            ASSERT_TRUE(r.opened);
+            ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK);
+            ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+            r.started = true;
+            double elapsed = 0.0;
+            int status = SWMM_OK;
+            while ((status = swmm_engine_step(r.e, &elapsed)) == SWMM_OK && elapsed > 0.0) {
+            }
+            ASSERT_EQ(status, SWMM_OK) << "the run did not complete";
+            const auto& ctx = r.eng->context();
+            const auto& mb = ctx.mass_balance;
+            const auto& router = r.eng->surfaceRouter2D();
+            const double to_m3 = router.options().vol_1d_to_2d;
+            const auto& tr = router.subsurface().transport();
+            ASSERT_EQ(tr.n_species, 1);
+            ASSERT_EQ(tr.n_layers, layered ? 4 : 0);
+            ASSERT_LT(router.subsurface().state().led_node, 0.0) << "the node recharged nothing";
+            const auto j1 = static_cast<std::size_t>(swmm_node_index(r.e, "J1"));
+            const auto o1 = static_cast<std::size_t>(swmm_node_index(r.e, "O1"));
+            // The bed water the FV removed, booked as the node's outflow (m3 mg/L).
+            const double sent =
+                (mb.qual_routing_outflow[0] - ctx.nodes.stat_total_load[o1]) * to_m3;
+            ASSERT_GT(sent, 0.0);
+            const double in_flight =
+                std::max(0.0, -(ctx.nodes.coupling_queue[j1] + ctx.nodes.coupling_volume[j1])) *
+                to_m3 * (*router.state().node_row_conc)[j1];
+            // delivered, or booked and not yet gathered
+            EXPECT_NEAR(tr.gained_node[0] + tr.inFlight1D(0), sent + in_flight, 1e-9 * sent)
+                << "the aquifer did not receive the recharge mass the FV booked";
+            finish(r);
+        }
+}
+
 TEST(Aquifer2D, IndependentLateralLedgersCloseWithOneEndpointStillPending) {
     for (const char* profile : {"CLOSED_FORM", "SIGMA", "CLOSED_FORM_HEAT", "SIGMA_HEAT"}) {
         const bool thermal = std::string(profile).ends_with("_HEAT");

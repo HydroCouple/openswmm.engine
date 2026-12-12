@@ -271,6 +271,40 @@ TEST(GpkgExternalContentWriter, RaingageFilePopulatesRows) {
               2);
 }
 
+// Two gages read one file and differ by station (as in Bellinge): each keeps only its
+// station's rows, although both stations report at the same times.
+TEST(GpkgExternalContentWriter, RaingageSharedFileKeepsEachGagesStation) {
+    const std::string sim = "sim1";
+    const fs::path src = testDir() / "raingage_two_stations_input.dat";
+    {
+        std::ofstream o(src);
+        o << "STA01 2026 01 01 06 00  0.10\n";
+        o << "STA01 2026 01 01 07 00  0.05\n";
+        o << "STA02 2026 01 01 06 00  0.20\n";
+        o << "STA02 2026 01 01 07 00  0.15\n";
+        o << "STA02 2026 01 01 08 00  0.01\n";
+    }
+    auto db = freshDb("raingage_two_stations");
+    plantMinimalModel(db.get(), sim);
+    exec(db.get(), "INSERT INTO rain_gages (simulation_id, gage_id) VALUES ('sim1', 'G2')");
+
+    SimulationContext ctx;
+    ctx.gage_names.add("G1");
+    ctx.gage_names.add("G2");
+    ctx.gages.file_path.emplace_back(src.string());
+    ctx.gages.file_path.emplace_back(src.string());
+    ctx.gages.station_id = {"STA01", "STA02"};
+
+    ASSERT_NO_THROW(write_external_content(db.get(), ctx, sim));
+
+    EXPECT_EQ(countWhere(db.get(), "SELECT COUNT(*) FROM raingage_data "
+                                   "WHERE simulation_id='sim1' AND gage_id='G1'"),
+              2);
+    EXPECT_EQ(countWhere(db.get(), "SELECT COUNT(*) FROM raingage_data "
+                                   "WHERE simulation_id='sim1' AND gage_id='G2'"),
+              3);
+}
+
 // ---------------------------------------------------------------------------
 // [FILES] USE INFLOWS → routing_interface_node + _node_pollutants
 // ---------------------------------------------------------------------------
@@ -422,17 +456,21 @@ TEST(GpkgExternalContentWriter, HotstartSavePendingWhenFileMissing) {
 }
 
 // ---------------------------------------------------------------------------
-// USE direction with missing file → GpkgError
+// USE direction with missing file → no rows. The tables are a queryable copy of
+// the input files the model stores as bytes; the save itself names a missing
+// file (test_model_container_roundtrip.cpp).
 // ---------------------------------------------------------------------------
 
-TEST(GpkgExternalContentWriter, UseDirectionMissingFileThrows) {
+TEST(GpkgExternalContentWriter, UseDirectionMissingFileLeavesNoRows) {
     const std::string sim = "sim1";
     auto db = freshDb("use_missing");
     plantMinimalModel(db.get(), sim);
 
     SimulationContext ctx;
     ctx.options.temp_file = (testDir() / "missing_climate.csv").string();
-    EXPECT_THROW(write_external_content(db.get(), ctx, sim), openswmm::gpkg::GpkgError);
+    ASSERT_NO_THROW(write_external_content(db.get(), ctx, sim));
+    EXPECT_EQ(countWhere(db.get(), "SELECT COUNT(*) FROM climate_data WHERE simulation_id='sim1'"),
+              0);
 }
 
 // ---------------------------------------------------------------------------
@@ -477,7 +515,9 @@ TEST(GpkgExternalContentWriter, HotstartSaveFormatIsStoredAndNativeFileStaysPend
         0);
 }
 
-TEST(GpkgExternalContentWriter, NativeUseHotstartFileIsRefusedByName) {
+// A native USE file has no table form (the state tables hold the legacy layout): the
+// model keeps its bytes only, and the save no longer fails.
+TEST(GpkgExternalContentWriter, NativeUseHotstartFileHasNoTableCopy) {
     const std::string sim = "sim1";
     auto db = freshDb("hotstart_use_native");
     plantMinimalModel(db.get(), sim);
@@ -488,12 +528,10 @@ TEST(GpkgExternalContentWriter, NativeUseHotstartFileIsRefusedByName) {
     }
     SimulationContext ctx;
     ctx.files.hotstart_use_path = native.string();
-    try {
-        write_external_content(db.get(), ctx, sim);
-        FAIL() << "a native USE file was embedded";
-    } catch (const openswmm::gpkg::GpkgError& e) {
-        EXPECT_NE(std::string(e.what()).find("native"), std::string::npos) << e.what();
-    }
+    ASSERT_NO_THROW(write_external_content(db.get(), ctx, sim));
+    EXPECT_EQ(countWhere(db.get(), "SELECT COUNT(*) FROM hotstart_slots WHERE simulation_id='sim1' "
+                                   "AND slot_name='use'"),
+              0);
 }
 
 TEST(GpkgExternalContentWriter, OlderDatabaseGainsTheSaveFormatColumn) {

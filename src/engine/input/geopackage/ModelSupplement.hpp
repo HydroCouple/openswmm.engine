@@ -2,6 +2,7 @@
 #pragma once
 
 #include "GpkgUtils.hpp"
+#include "../../core/ExternalInputs.hpp"
 #include "../../core/InpWriter.hpp"
 #include "../../core/NativeModelBundle.hpp"
 #include "../../core/SimulationContext.hpp"
@@ -12,6 +13,11 @@
 #include <iomanip>
 
 namespace openswmm::gpkg {
+// Version 2: [FILES] travels as native text and the model's input files are stored as bytes
+// (external_input_files), so a version-2 model never reads the Part D content tables back.
+// Pump startup/shutoff depths are stored as authored; version 1 stored internal feet.
+inline constexpr int kModelSupplementVersion = 2;
+
 // Relational columns remain authoritative. Native sections supply only fields
 // the relational schema cannot represent, so GIS edits to existing tables still
 // take effect. Numeric sections use the same internal-unit convention as tables.
@@ -57,9 +63,19 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
     comments("pollutant", ctx.pollutant_names, ctx.pollutants.comments);
     for (int i = 0; i < ctx.n_tables(); ++i)
         put("table", ctx.tables[i].id, "comment", ctx.tables[i].comment);
-    for (int i = 0; i < ctx.gage_names.size(); ++i)
-        put("gage", ctx.gage_names.name_of(i), "scale",
-            i < static_cast<int>(ctx.gages.scale_factor.size()) ? ctx.gages.scale_factor[i] : 1.0);
+    for (int i = 0; i < ctx.gage_names.size(); ++i) {
+        const auto& id = ctx.gage_names.name_of(i);
+        const auto u = static_cast<std::size_t>(i);
+        put("gage", id, "scale",
+            u < ctx.gages.scale_factor.size() ? ctx.gages.scale_factor[u] : 1.0);
+        // A rain file's format, column and start date (station and units are rain_gages columns).
+        if (u < ctx.gages.file_format.size() && ctx.gages.file_format[u] != RainFileFormat::UNKNOWN)
+            put("gage", id, "file_format", static_cast<int>(ctx.gages.file_format[u]));
+        if (u < ctx.gages.col_name.size() && !ctx.gages.col_name[u].empty())
+            put("gage", id, "file_column", ctx.gages.col_name[u]);
+        if (u < ctx.gages.file_start_date.size() && ctx.gages.file_start_date[u] > 0.0)
+            put("gage", id, "file_start_date", ctx.gages.file_start_date[u]);
+    }
     for (int i = 0; i < ctx.n_subcatches(); ++i) {
         const auto& s = ctx.subcatches;
         std::string name = i < static_cast<int>(s.snowpack_name.size()) ? s.snowpack_name[i] : "";
@@ -151,8 +167,7 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
                                               "2D_TRIANGLE_NODE_MAP",
                                               "2D_BOUNDARY_CONDITIONS",
                                               "2D_EDGE_CONVEYANCE",
-                                              "2D_INITIAL_HGL",
-                                              "FILES"};
+                                              "2D_INITIAL_HGL"};
     const char* destination = sqlite3_db_filename(db, "main");
     std::istringstream native(inp_writer::modelText(
         ctx, destination && *destination ? destination : ctx.inp_file_path, true));
@@ -196,9 +211,10 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
         }
         extra << line << '\n';
     }
-    auto row = prepare(db, "INSERT OR REPLACE INTO model_supplement VALUES (?,1,?)");
+    auto row = prepare(db, "INSERT OR REPLACE INTO model_supplement VALUES (?,?,?)");
     bind_text(row.get(), 1, simulation);
-    bind_text(row.get(), 2, extra.str());
+    sqlite3_bind_int(row.get(), 2, kModelSupplementVersion);
+    bind_text(row.get(), 3, extra.str());
     if (sqlite3_step(row.get()) != SQLITE_DONE)
         throw GpkgError(sqlite3_errmsg(db));
 }
@@ -213,15 +229,17 @@ inline bool has_model_supplement(sqlite3* db, const std::string& simulation) {
     return sqlite3_step(row.get()) == SQLITE_ROW;
 }
 
-inline void read_model_supplement(sqlite3* db, SimulationContext& ctx,
-                                  const std::string& simulation) {
+/// @return The supplement's version, 0 when the file has none.
+inline int read_model_supplement(sqlite3* db, SimulationContext& ctx,
+                                 const std::string& simulation) {
     if (!has_model_supplement(db, simulation))
-        return;
+        return 0;
     auto row = prepare(db, "SELECT version,sections FROM model_supplement WHERE simulation_id=?");
     bind_text(row.get(), 1, simulation);
     if (sqlite3_step(row.get()) != SQLITE_ROW)
-        return;
-    if (column_int(row.get(), 0) != 1)
+        return 0;
+    const int version = column_int(row.get(), 0);
+    if (version < 1 || version > kModelSupplementVersion)
         throw GpkgError("Unsupported model supplement version");
     DefaultInputPlugin parser;
     parser.registerContextSections(ctx);
@@ -295,6 +313,12 @@ inline void read_model_supplement(sqlite3* db, SimulationContext& ctx,
                 comment(ctx.gages.comments, i, value);
             else if (key == "scale")
                 ctx.gages.scale_factor[i] = std::stod(value);
+            else if (key == "file_format")
+                ctx.gages.file_format[i] = static_cast<RainFileFormat>(std::stoi(value));
+            else if (key == "file_column")
+                ctx.gages.col_name[i] = value;
+            else if (key == "file_start_date")
+                ctx.gages.file_start_date[i] = std::stod(value);
         } else if (scope == "subcatch") {
             int i = ctx.subcatch_names.find(id);
             if (i < 0)
@@ -339,5 +363,83 @@ inline void read_model_supplement(sqlite3* db, SimulationContext& ctx,
             ctx.title_notes.push_back(line);
     }
     native_model::restoreConfigurations(ctx, configs);
+    return version;
+}
+
+/**
+ * @brief Store the model's input files, replacing this simulation's earlier copies.
+ * @param[in,out] db Writable GeoPackage inside the model's write transaction.
+ * @param[in] simulation Simulation key.
+ * @param[in] inputs Files and references from external_inputs::collect(); a reference to a
+ *     file that did not exist keeps its path relative to the container.
+ */
+inline void write_external_inputs(sqlite3* db, const std::string& simulation,
+                                  const external_inputs::Bundle& inputs) {
+    exec(db, "CREATE TABLE IF NOT EXISTS external_input_files (simulation_id TEXT NOT NULL, "
+             "file_index INTEGER NOT NULL, name TEXT NOT NULL, content BLOB NOT NULL, "
+             "PRIMARY KEY(simulation_id,file_index))");
+    exec(db, "CREATE TABLE IF NOT EXISTS external_input_refs (simulation_id TEXT NOT NULL, "
+             "ref_key TEXT NOT NULL, file_index INTEGER NOT NULL, column_name TEXT, "
+             "path TEXT, PRIMARY KEY(simulation_id,ref_key))");
+    for (const char* table : {"external_input_files", "external_input_refs"}) {
+        auto clear = prepare(db, std::string("DELETE FROM ") + table + " WHERE simulation_id=?");
+        bind_text(clear.get(), 1, simulation);
+        if (sqlite3_step(clear.get()) != SQLITE_DONE)
+            throw GpkgError(sqlite3_errmsg(db));
+    }
+    auto file = prepare(db, "INSERT INTO external_input_files VALUES (?,?,?,?)");
+    for (std::size_t i = 0; i < inputs.files.size(); ++i) {
+        sqlite3_reset(file.get());
+        bind_text(file.get(), 1, simulation);
+        sqlite3_bind_int(file.get(), 2, static_cast<int>(i));
+        bind_text(file.get(), 3, inputs.files[i].name);
+        sqlite3_bind_blob64(file.get(), 4, inputs.files[i].bytes.data(),
+                            inputs.files[i].bytes.size(), SQLITE_STATIC);
+        if (sqlite3_step(file.get()) != SQLITE_DONE)
+            throw GpkgError(sqlite3_errmsg(db));
+    }
+    auto ref = prepare(db, "INSERT INTO external_input_refs VALUES (?,?,?,?,?)");
+    for (const auto& r : inputs.refs) {
+        sqlite3_reset(ref.get());
+        bind_text(ref.get(), 1, simulation);
+        bind_text(ref.get(), 2, r.key);
+        sqlite3_bind_int(ref.get(), 3, r.file);
+        bind_text(ref.get(), 4, r.column);
+        bind_text(ref.get(), 5, r.path);
+        if (sqlite3_step(ref.get()) != SQLITE_DONE)
+            throw GpkgError(sqlite3_errmsg(db));
+    }
+}
+
+/**
+ * @brief Read the model's stored input files.
+ * @param[in] db Open GeoPackage.
+ * @param[in] simulation Simulation key.
+ * @return The files and references; empty when the file stores none.
+ */
+inline external_inputs::Bundle read_external_inputs(sqlite3* db, const std::string& simulation) {
+    external_inputs::Bundle inputs;
+    auto exists = prepare(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND "
+                              "name='external_input_refs'");
+    if (sqlite3_step(exists.get()) != SQLITE_ROW)
+        return inputs;
+    auto file = prepare(db, "SELECT file_index,name,content FROM external_input_files "
+                            "WHERE simulation_id=? ORDER BY file_index");
+    bind_text(file.get(), 1, simulation);
+    while (sqlite3_step(file.get()) == SQLITE_ROW) {
+        if (column_int(file.get(), 0) != static_cast<int>(inputs.files.size()))
+            throw GpkgError("The stored input files are incomplete.");
+        const auto* bytes = static_cast<const char*>(sqlite3_column_blob(file.get(), 2));
+        const auto size = static_cast<std::size_t>(sqlite3_column_bytes(file.get(), 2));
+        inputs.files.push_back({column_text(file.get(), 1), std::string(bytes ? bytes : "", size)});
+    }
+    auto ref = prepare(db, "SELECT ref_key,file_index,column_name,path FROM external_input_refs "
+                           "WHERE simulation_id=?");
+    bind_text(ref.get(), 1, simulation);
+    while (sqlite3_step(ref.get()) == SQLITE_ROW)
+        inputs.refs.push_back({column_text(ref.get(), 0), column_int(ref.get(), 1),
+                               column_is_null(ref.get(), 2) ? "" : column_text(ref.get(), 2),
+                               column_is_null(ref.get(), 3) ? "" : column_text(ref.get(), 3)});
+    return inputs;
 }
 } // namespace openswmm::gpkg

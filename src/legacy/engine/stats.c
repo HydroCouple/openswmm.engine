@@ -195,6 +195,7 @@ int stats_open() {
             NodeStats[j].timeFlooded = 0.0;
             NodeStats[j].timeSurcharged = 0.0;
             NodeStats[j].timeCourantCritical = 0.0;
+            NodeStats[j].timePressureCritical = 0.0;
             NodeStats[j].totLatFlow = 0.0;
             NodeStats[j].maxLatFlow = 0.0;
             NodeStats[j].maxInflow = 0.0;
@@ -508,6 +509,11 @@ void stats_updateCriticalTimeCount(int nodeIndex, int linkIndex) {
         LinkStats[linkIndex].timeCourantCritical += 1.0;
 }
 
+void stats_updatePressureTimeCount(int nodeIndex) {
+    if (nodeIndex >= 0)
+        NodeStats[nodeIndex].timePressureCritical += 1.0;
+}
+
 /*!
 * \brief Updates convergence statistics node
 * @par Implementation arguments
@@ -725,7 +731,7 @@ void stats_findMaxStats() {
     //     flow turns, 0.0 for nonconvergence), ranked as SWMM 5's top five
     //     were (#41)
     stats_freeLists();
-    n = Nobjects[NODE] + Nobjects[LINK];
+    n = 2 * Nobjects[NODE] + Nobjects[LINK];
     cand = (TRankedStat*)calloc(n > 0 ? n : 1, sizeof(TRankedStat));
     if (!cand)
         return;
@@ -780,11 +786,15 @@ void stats_findMaxStats() {
         return;
     }
 
-    // --- find nodes and links most frequently Courant critical
+    // --- find nodes and links most frequently Courant or pressure-step critical
     n = 0;
     for (j = 0; j < Nobjects[NODE]; j++) {
         x = NodeStats[j].timeCourantCritical / stepCount;
         stats_addCandidate(cand, &n, NODE, j, 100.0 * x, 1.0);
+        if (NodeStats[j].timePressureCritical > 0.0) {
+            x = NodeStats[j].timePressureCritical / stepCount;
+            stats_addCandidate(cand, &n, -NODE, j, 100.0 * x, 1.0);
+        }
     }
     for (j = 0; j < Nobjects[LINK]; j++) {
         x = LinkStats[j].timeCourantCritical / stepCount;
@@ -881,8 +891,9 @@ double stats_getCourantCritPercent(int objType, int index) {
 
     if (RouteModel != DW || CourantFactor == 0.0 || stepCount == 0)
         return 0.0;
-    t = (objType == NODE) ? NodeStats[index].timeCourantCritical
-                          : LinkStats[index].timeCourantCritical;
+    t = (objType == NODE)
+            ? (NodeStats[index].timeCourantCritical + NodeStats[index].timePressureCritical)
+            : LinkStats[index].timeCourantCritical;
     return 100.0 * (t / stepCount);
 }
 

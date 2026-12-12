@@ -199,8 +199,7 @@ void buildClosure(FvGeometry& g) {
 
 // Aggregate geometry contract is documented in NetworkMeshBuilder.hpp.
 bool nodeCanPond(const SimulationContext& ctx, std::size_t i) {
-    const bool is_coupled = (i < ctx.coupled_node.size() && ctx.coupled_node[i]);
-    return (ctx.options.allow_ponding || is_coupled) && ctx.nodes.ponded_area[i] > 0.0 &&
+    return ctx.nodeMayPond(i) && ctx.nodes.ponded_area[i] > 0.0 &&
            ctx.nodes.type[i] != NodeType::OUTFALL;
 }
 

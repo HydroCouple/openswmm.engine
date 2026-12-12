@@ -1157,6 +1157,31 @@ TEST_F(GeoPackageTest, LegacyGpkgWithoutScaleColumnsDefaultsToOne) {
     EXPECT_DOUBLE_EQ(in.subcatches.snow_scale_factor[s1], 1.0);
 }
 
+// A .gpkg written before a subcatchment could repeat an LID control keyed lid_usage by
+// (simulation, subcatchment, LID); opening it drops that key and keeps its rows in order.
+TEST_F(GeoPackageTest, LegacyLidUsageKeyGivesWayToRepeatedUnits) {
+    {
+        DbPtr db = open_database(db_path_);
+        exec(db.get(), "CREATE TABLE lid_usage (fid INTEGER PRIMARY KEY AUTOINCREMENT, "
+                       "simulation_id TEXT NOT NULL, subcatch_id TEXT NOT NULL, "
+                       "lid_id TEXT NOT NULL, number INTEGER, area REAL, width REAL, "
+                       "init_sat REAL, from_imperv REAL, to_perv INTEGER DEFAULT 0, "
+                       "rpt_file TEXT, drain_to TEXT, from_perv REAL DEFAULT 0.0, "
+                       "UNIQUE(simulation_id, subcatch_id, lid_id))");
+        exec(db.get(), "INSERT INTO lid_usage (simulation_id, subcatch_id, lid_id, number) "
+                       "VALUES ('older', 'S1', 'BC', 1)");
+    }
+    auto db = create_db();
+    EXPECT_NO_THROW(exec(db.get(), "INSERT INTO lid_usage (simulation_id, subcatch_id, lid_id, "
+                                   "number) VALUES ('older', 'S1', 'BC', 2)"));
+    auto stmt = prepare(db.get(), "SELECT number FROM lid_usage WHERE simulation_id = 'older' "
+                                  "ORDER BY fid");
+    std::vector<int> numbers;
+    while (sqlite3_step(stmt.get()) == SQLITE_ROW)
+        numbers.push_back(column_int(stmt.get(), 0));
+    EXPECT_EQ(numbers, (std::vector<int>{1, 2}));
+}
+
 // Phase 7: relational link child tables (conduits/pumps/orifices/weirs/outlets):
 // lossless field-set round-trip with the param1/param2 -> NAMED column mapping.
 // Emphasis on weir + outlet (no QA model exercises them) and the TABULAR outlet

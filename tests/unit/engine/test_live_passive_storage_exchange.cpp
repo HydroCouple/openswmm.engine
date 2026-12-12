@@ -557,8 +557,8 @@ void startPonded(SWMMEngine& e, const std::string& name, const std::string& node
         << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\nSTART_TIME 00:00:00\n"
            "END_DATE 01/01/2026\nEND_TIME 00:00:01\nROUTING_STEP 0.0009765625\nVARIABLE_STEP 0\nREPORT_STEP 00:00:01\nTHREADS 1\nALLOW_PONDING YES\n"
            "[POLLUTANTS]\nDye MG/L 0 0 0 0 NO * 0 0 "
-        << node_c << "\n[STORAGE]\nTank -10 1 10 FUNCTIONAL 0 0 " << area << " " << area
-        << " 0\n"
+        << node_c << "\n[STORAGE]\nTank -10 1 10 FUNCTIONAL 0 0 " << area
+        << " 0 0\n"
            "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nBACKEND CPU\nLTS_TIERS 1\nMAX_TIMESTEP "
         << sync << "\nCOUPLING_SYNC " << sync
         << "\nREPORT_2D NO\n"
@@ -1352,8 +1352,7 @@ void startAggregatePonded(
            "[POLLUTANTS]\nDye MG/L 0 0 0 0 NO * 0 0 "
         << (repeated ? (positive ? .3 : .6) : (positive ? 1 : 2))
         << "\n[STORAGE]\nTank -10 1 10 FUNCTIONAL 0 0 " << (repeated ? 2 * .02832 / ft3 : .0006)
-        << ' ' << (repeated ? 2 * .02832 / ft3 : .0006)
-        << " 0\n"
+        << " 0 0\n"
            "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nBACKEND CPU\nLTS_TIERS 1\nMAX_TIMESTEP "
         << (repeated && !long_history ? ".0009765625" : ".001953125")
         << "\nCOUPLING_SYNC .001953125\nREPORT_2D NO\n[2D_VERTICES]\n";

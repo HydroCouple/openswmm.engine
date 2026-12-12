@@ -30,7 +30,7 @@
  *          of raw pointers that cross the plugin boundary as-is.
  *
  *          Scope of the first marcher (the solver checks it and otherwise keeps
- *          the CPU path): first order, forward Euler, slot closure, no species,
+ *          the CPU path): first order, forward Euler, slot or TPA closure, no species,
  *          no unsteady friction, no implicit pressurized pass, no accepted-water
  *          tracking, structure and boundary forcing held over the routing step.
  *
@@ -109,6 +109,9 @@ struct FvDeviceAdvance {
     /// packet's pre-screen flag.
     double diverged_velocity = 0.0;
     double diverged_depth = 0.0;
+    /// ExplicitFvSolver::refreshDepths runs on the device before the first substep: the TPA path
+    /// keeps the solver's entry refresh, and with the cells on the device the refresh runs there.
+    bool refresh_cells = false;
 };
 
 /// What the substep loop reports back, mirroring the CPU loop's locals.

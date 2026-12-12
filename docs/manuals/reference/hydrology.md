@@ -261,7 +261,7 @@ WE water equivalent
 - **Table 3-2** Coefficients for Southerland's EIA equations.
 - **Table 3-3** Data for example of effect of subcatchment width.
 - **Table 3-4** Width computations for Portland example.
-- **Table 3-5** Estimates of Manning's roughness coefficient for overland flow
+- **Table 3-5** Estimates of Manning's roughness coefficient for overland flow.
 - **Table 3-6** Sensitivity of runoff volume and peak flow to surface runoff parameters.
 - **Table 3-7** Parameters used for illustrative runoff example
 - **Table 3-8** Contents of a typical Routing Interface file

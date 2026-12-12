@@ -34,6 +34,7 @@
 #include <string>
 #include <vector>
 
+#include "../../core/Constants.hpp"
 #include "../../core/FilePathPair.hpp"
 #include "../../math/PortableMathKernels.hpp"
 
@@ -374,6 +375,10 @@ struct SolverOptions2D {
     /// -1 = DEFAULT, on for every junction coupling (it was on only under WEIR_ORIFICE: an
     /// ORIFICE point at a rim-full junction then reversed nearly every window).
     int8_t coupling_equalize = -1;
+    /// [2D_OPTIONS] COUPLING_BLOWOUT_DURATION — seconds a blown sealed lid
+    /// (a coupled node with SurDepth > 0) stays open before it is capped
+    /// again; a node's BLOWOUT_DURATION overrides it. 0 = never re-cap.
+    double coupling_blowout_duration = constants::SEC_PER_DAY;
     bool report_2d = true; ///< Write 2D results to output
 
     // ---- Results-file size controls (plans/2D_OUTPUT_FLOAT32_AND_VARIABLE_SELECTION_PLAN) ----

@@ -151,6 +151,22 @@ public:
      */
     virtual void syncPinnedVolumes(double t0) { (void)t0; }
 
+    /**
+     * @brief Take host edits to transport.cell_mass at a few cells, made between advances.
+     *
+     * After the 1D quality step the router corrects a junction spill's species in its coupling
+     * cells to what the 1D booked for it (SurfaceRouter2D::applySpillQuality). Mass only: no
+     * volume, head or depth changes, so the cells need no pin and the active set and tier ladder
+     * stay valid.
+     *
+     * @param[in] cells Distinct valid zero-based surface cells whose host masses the caller first
+     * made current (ensureHostCells(kHostMass)) and then edited.
+     * @note Requires initialized retained model arrays and exclusive solver access. The default
+     * suits a backend whose host masses are current between advances; a backend with its own
+     * copy uploads every species row of each listed cell. Backend errors may propagate.
+     */
+    virtual void syncCellMasses(const std::vector<int>& cells) { (void)cells; }
+
     /// Cells per block of the mass-balance fold. SurfaceRouter2D::accumulateMassBalance forms each
     /// domain total as block partials summed in cell order and added in block order; a backend
     /// that folds the ledgers on its device (foldLedgers) forms the same partials, so the totals

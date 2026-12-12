@@ -35,6 +35,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <hdf5.h>
@@ -436,6 +437,45 @@ TEST(Output2DOptions, ParseAndFormatKeys) {
 
     EXPECT_TRUE(is2DOptionKey("REPORT_2D_VARIABLES"));
     EXPECT_TRUE(is2DOptionKey("output_precision"));
+}
+
+// COUPLING_BLOWOUT_DURATION: 24 h by default, a duration in seconds or clock fields, written as
+// HH:MM:SS; 0 (never re-cap) is legal, negatives and text are refused.
+TEST(Output2DOptions, CouplingBlowoutDurationOption) {
+    SolverOptions2D o;
+    EXPECT_DOUBLE_EQ(o.coupling_blowout_duration, 86400.0);
+    EXPECT_EQ(format2DOptionValue(o, "COUPLING_BLOWOUT_DURATION"), "24:00:00");
+    EXPECT_TRUE(is2DOptionKey("COUPLING_BLOWOUT_DURATION"));
+    const auto keys = current2DOptionKeys();
+    const auto at = std::find_if(keys.begin(), keys.end(), [](const char* k) {
+        return std::string_view(k) == "COUPLING_BLOWOUT_DURATION";
+    });
+    ASSERT_NE(at, keys.end());
+    ASSERT_NE(at, keys.begin());
+    EXPECT_EQ(std::string_view(*(at - 1)), "COUPLING_EQUALIZE");
+
+    EXPECT_TRUE(parse2DOptionsLine({"COUPLING_BLOWOUT_DURATION", "900"}, o, nullptr).empty());
+    EXPECT_DOUBLE_EQ(o.coupling_blowout_duration, 900.0);
+    EXPECT_EQ(format2DOptionValue(o, "COUPLING_BLOWOUT_DURATION"), "00:15:00");
+    EXPECT_TRUE(parse2DOptionsLine({"COUPLING_BLOWOUT_DURATION", "06:30"}, o, nullptr).empty());
+    EXPECT_DOUBLE_EQ(o.coupling_blowout_duration, 23400.0);
+    EXPECT_TRUE(parse2DOptionsLine({"COUPLING_BLOWOUT_DURATION", "0"}, o, nullptr).empty());
+    EXPECT_EQ(format2DOptionValue(o, "COUPLING_BLOWOUT_DURATION"), "00:00:00");
+    for (const char* bad : {"-1", "x", "1:60", ""})
+        EXPECT_FALSE(parse2DOptionsLine({"COUPLING_BLOWOUT_DURATION", bad}, o, nullptr).empty())
+            << bad;
+    EXPECT_DOUBLE_EQ(o.coupling_blowout_duration, 0.0);
+
+    SWMM_Engine e = swmm_engine_new();
+    ASSERT_NE(e, nullptr);
+    char buf[64] = {};
+    ASSERT_EQ(swmm_options_get_ext(e, "COUPLING_BLOWOUT_DURATION", buf, sizeof buf), SWMM_OK);
+    EXPECT_STREQ(buf, "24:00:00");
+    ASSERT_EQ(swmm_options_set_ext(e, "COUPLING_BLOWOUT_DURATION", "12:00:00"), SWMM_OK);
+    ASSERT_EQ(swmm_options_get_ext(e, "COUPLING_BLOWOUT_DURATION", buf, sizeof buf), SWMM_OK);
+    EXPECT_STREQ(buf, "12:00:00");
+    EXPECT_NE(swmm_options_set_ext(e, "COUPLING_BLOWOUT_DURATION", "-60"), SWMM_OK);
+    swmm_engine_destroy(e);
 }
 
 TEST(Output2DOptions, FractionalCadenceRoundTrip) {

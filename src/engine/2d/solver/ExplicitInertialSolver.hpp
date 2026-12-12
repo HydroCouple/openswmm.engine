@@ -853,6 +853,10 @@ private:
     std::vector<uint8_t> frontier_;
     bool front_breach_ = false;
     double h_on_front_ = 0.0; ///< activation depth of the last rebuild
+    /// FULL_SWE: true scans the range over all active cells at every face
+    /// firing; false while a macro cycle scans once per substep instead
+    /// (sweScanPerSubstep).
+    bool swe_scan_each_firing_ = true;
     /// DIFFUSIVE_WAVE: per-cell largest |surface slope| over its faces, from
     /// the last rebuild/refresh — the explicit diffusion step bound's slope.
     std::vector<double> dw_slope_;
@@ -898,6 +902,21 @@ private:
      * mode/material/geometry.
      */
     void fireFacesSwe(const std::vector<int>& faces, double dt_f, bool global_step);
+    /**
+     * @brief Refuse FULL_SWE water whose pressure or momentum exceeds the finite range, over
+     * every active cell.
+     * @throws std::runtime_error Naming the lowest failing position of active_cells_.
+     * @note Team scan past the compaction gate, serial below it; reads only.
+     */
+    void checkSweRange() const;
+    /**
+     * @brief Whether a macro cycle may scan the FULL_SWE range once per substep, before its
+     * first face firing, instead of at every face firing.
+     * @return True for FULL_SWE, first order, no momentum physics, groundwater, common source
+     * stage or channel ground: then no cell state the scan reads changes between a substep's
+     * face firings. False keeps the per-firing scan.
+     */
+    bool sweScanPerSubstep() const;
     /**
      * @brief Book an accepted interior face pass using DIFFUSIVE_WAVE regularized Manning
      * discharge and face conveyance.

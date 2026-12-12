@@ -7,7 +7,7 @@
 The two-zone aquifer of @ref hydrology_ref_ch5_groundwater "Chapter 5" is
 integrated per subcatchment: one unsaturated moisture content and one
 water-table depth each, lateral outflow by the empirical power function of
-§5.3.5, no communication between neighbouring aquifers, and one feedback to
+§5.3.6, no communication between neighbouring aquifers, and one feedback to
 the rest of the engine — the end-of-step infiltration cap. Four physically
 real processes are therefore not representable in it:
 
@@ -585,6 +585,9 @@ off, since both would lose the same water twice.
 volume into the cells it crosses, weighted by the length inside each (exact
 Cyrus–Beck clipping). The 1D side keeps booking the loss; the volume lands in
 `led_link` and rides (9-10) as \f$V_{link}\f$. `NONE` keeps it a system loss.
+A leaking conduit's species follow its water at the concentration the 1D books
+the loss with: the conduit's concentration at the start of the routing step,
+or, when the FV transport mixes it, its concentration after the quality step.
 
 <!-- source: src/engine/2d/subsurface/SubsurfaceSolver.cpp:519-593 (sampleNodeExchange: heads :531-532, conductance :534-540, drain cap :545-548, recharge guards :549-583, booking :586-590), :595-603, :616-623; src/engine/2d/subsurface/SubsurfaceData.hpp:76-94, :96-105, :126-137; src/engine/2d/subsurface/SubsurfaceSections.cpp:257-294 (row grammar), :450-536 (resolveSubsurface: CELL AUTO :465-491, auto-enrolment :494-518, one bed :521-529), :538-620 (resolveLinkSeepage); src/engine/2d/subsurface/SubsurfaceSolver.hpp:203-217; src/engine/2d/SurfaceRouter2D.cpp:921-951, :954-966, :1580-1597 (coupling_volume), :1683-1700 (seepage booking); plans/TWO_ZONE_GROUNDWATER_FV_INTEGRATION_PLAN.md:174-176 -->
 
@@ -983,7 +986,7 @@ parameter is the same physical quantity:
 | \f$K_s\f$ | saturated hydraulic conductivity \f$K_S\f$ | §5.5.2 |
 | \f$z_s\f$ | \f$E_G - E_B\f$, ground minus aquifer-bottom elevation | §5.2 |
 | `HG0` | initial water-table depth \f$d_L\f$ | §5.2 |
-| \f$c_{loss}\f$ | the deep-percolation coefficient \f$DP\f$ of (5-21) | §5.3.4 |
+| \f$c_{loss}\f$ | the deep-percolation coefficient \f$DP\f$ of (5-21) | §5.3.5 |
 
 **Not carried over.** The percolation equation's conductivity and tension
 slopes (§5.5.2) are replaced by the soil law's own \f$K(\psi)\f$; the ET

@@ -25,6 +25,7 @@
 
 #include "ObjectDeleter.hpp"
 #include "../core/NamedObjectOverrides.hpp"
+#include "../2d/data/MeshData.hpp"
 #include "../quality/Treatment.hpp"
 #include "../data/LinkData.hpp"
 #include "../data/SoaRow.hpp"
@@ -1313,6 +1314,32 @@ CascadeResult delete_subcatch(SimulationContext& ctx, int sc_idx, DeleteRecord* 
                     c.lid_usage.drain_to[static_cast<std::size_t>(row)] = name;
                 for (const auto& [row, name] : cleared_removals)
                     c.snowpacks.removal_subcatch[static_cast<std::size_t>(row)] = name;
+            });
+    }
+
+    // --- Step 2d: cascade-delete this subcatchment's [2D_SUBCATCHMENT_CELL_MAP] rows ---
+    // Rows are keyed by name; the rest keep their order. Undo puts each back at its index.
+    if (auto* mesh = ctx.twod_io.mesh; mesh && !sc_name.empty()) {
+        auto& rows = mesh->subcatch_cells;
+        std::vector<std::pair<std::size_t, twoD::MeshData::SubcatchCellRow>> taken;
+        std::size_t keep = 0;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (CiEqual{}(rows[i].subcatch_name, sc_name)) {
+                taken.emplace_back(i, std::move(rows[i]));
+            } else {
+                if (keep != i)
+                    rows[keep] = std::move(rows[i]);
+                ++keep;
+            }
+        }
+        rows.resize(keep);
+        if (record && !taken.empty())
+            record->add({}, [taken](SimulationContext& c) {
+                if (!c.twod_io.mesh)
+                    return;
+                auto& r = c.twod_io.mesh->subcatch_cells;
+                for (const auto& [i, row] : taken) // ascending, so each index is exact
+                    r.insert(r.begin() + static_cast<std::ptrdiff_t>(std::min(i, r.size())), row);
             });
     }
 

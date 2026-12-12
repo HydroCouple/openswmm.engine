@@ -1017,9 +1017,11 @@ data, climate data, SWMM5 routing-interface text) with **structured
 relational tables** whose rows are the parsed contents of those files.
 
 The design principle: a `.gpkg` IS the project. After save, the user
-can copy just the `.gpkg` to any machine; the engine recovers every
-external-file reference by materialising a scratch file on open (see
-§10.3 below).
+can copy just the `.gpkg` to any machine. Since model_supplement
+version 2 (§10.7) the `.gpkg` also keeps the bytes of every file the
+model reads and restores them unchanged on open; the Part D tables are
+a queryable copy of those files. Files written by a run (SAVE files,
+2D results, reports) stay as names relative to the `.gpkg`.
 
 ### 10.1 Table catalogue
 
@@ -1086,15 +1088,20 @@ the cascade invariants.
 ### 10.3 Write fan-out (Slice IO-7)
 
 `write_external_content(db, ctx, simulation_id)` runs inside the same
-SQLite transaction as the rest of `GeoPackageWriter::write_model`. For
+SQLite transaction as the rest of `GeoPackageWriter::write_model`. Each
+slot writer runs under its own SAVEPOINT: a file the table parser
+cannot read (a non-standard rain format, an NCDC climate file, a
+native OpenSWMM hot start) rolls back that slot's rows only, and the
+save goes on, because the file's bytes are stored as well (§10.7). For
 each populated external-file slot on the in-memory `SimulationContext`:
 
 1. **File exists** → invoke the matching format parser (Slice IO-6,
    `formats/`) to convert bytes → typed rows; INSERT into the Part D
-   table.
-2. **File missing + USE direction** → throw `GpkgError`; the transaction
-   rolls back. Saving a model that references unreadable USE files is
-   rejected.
+   table. A rain gage keeps only its own station's rows, so gages
+   sharing one multi-station file do not collide.
+2. **File missing + USE direction** → no rows. The save warns, naming
+   the object and the file, and the `.gpkg` keeps the name relative to
+   itself (§10.7).
 3. **File missing + SAVE direction** (hot-start only today) → write a
    parent `hotstart_slots` row with `status = 'pending'`. The engine's
    output plugin populates the state rows after the simulation
@@ -1102,7 +1109,9 @@ each populated external-file slot on the in-memory `SimulationContext`:
 
 ### 10.4 Read hydration (Slice IO-8)
 
-`read_external_content(db, ctx, simulation_id, scratch_dir)` is called
+A version-2 model (§10.7) restores its input files from their bytes
+instead. `read_external_content(db, ctx, simulation_id, scratch_dir)` is
+the path for older files: it is called
 from `GeoPackageReader::read_model` when the source `.gpkg`'s sibling
 scratch directory path is supplied (computed by `scratchDirFor`). For
 each role with rows in Part D:
@@ -1152,3 +1161,37 @@ There is no automatic backfill: a model loaded from a pre-Part-D
 `.gpkg` still has its external-file references in their original
 `[FILES]` form. The next *save* runs the fan-out and populates Part D
 from disk. After that, the `.gpkg` is portable.
+
+`lid_usage` was keyed by (simulation, subcatchment, LID), which
+rejected a subcatchment that uses one LID control on several
+`[LID_USAGE]` lines, as an .inp may. `create_schema` rebuilds an older
+table without that key, keeping its rows in `fid` order.
+
+### 10.7 Input-file bytes (model_supplement version 2)
+
+Every file the model reads is stored byte for byte, so a `.gpkg` moved
+to another machine runs with exactly the inputs it was saved with:
+
+```
+external_input_files (simulation_id, file_index, name, content BLOB)
+external_input_refs  (simulation_id, ref_key, file_index, column_name, path)
+```
+
+- `ref_key` names the model slot: `files/RAINFALL`, `files/RUNOFF`,
+  `files/RDII` (USE only), `files/INFLOWS`, `files/HOTSTART`,
+  `restart/SOURCE_FILE`, `temperature/FILE`, `snow/MET_FILE`,
+  `gage/<name>`, `timeseries/<id>`, `initial_quality/FILE`,
+  `gw_initial_quality/FILE`. The slots are enumerated once, in
+  `core/ExternalInputs.hpp`, shared with the HDF5 writer.
+- A file read by several slots is stored once. A time series'
+  `:column` selector is kept in `column_name`.
+- A file that does not exist at save time has `file_index = -1` and its
+  name relative to the `.gpkg` in `path`; the save warns.
+- An existing file that cannot be read fails the save, and a failed
+  save to a new path leaves no file behind.
+- On open the files are written to `<file>.gpkg.resources/inputs/` (the
+  folder that also holds restored component configurations), and the
+  slots point at them before the engine resolves paths.
+
+[PLUGINS] library paths are not stored: a plugin library belongs to an
+installation, not to a model.

@@ -52,6 +52,9 @@ struct Block {
     const std::vector<double>* ponded_reacted_mass = nullptr;
     const std::vector<uint8_t>* ponded_reactor_mask = nullptr;
     const std::vector<uint8_t>* lid_reactor_mask = nullptr;
+    /// Optional [sc], nonzero when the subcatchment delivers to 2D cells
+    /// ([2D_SUBCATCHMENT_CELL_MAP]): its load reaches the system with no outlet node.
+    const std::vector<uint8_t>* to_surface = nullptr;
     std::vector<double>* ponded_qual = nullptr;     ///< [sc*n + s], concentration mass
     std::vector<double>* runon_qual_rate = nullptr; ///< [sc*n + s], concentration mass / s
     std::vector<double>* total_load = nullptr;      ///< [sc*n + s], user mass

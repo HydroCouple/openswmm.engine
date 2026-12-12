@@ -424,6 +424,12 @@ private:
     }();
     void createSnowDatasets(const SimulationSnapshot&);
 
+    /// Sealed lids of the coupled nodes (SurDepth > 0): [nTime, nLid] int8 state codes.
+    /// Created on the first update() carrying lids; absent for a model without them.
+    hid_t ds_coupling_lid_state_ = H5I_INVALID_HID;
+    hsize_t n_lid_nodes_ = 0;
+    void createLidDataset(const SimulationSnapshot&);
+
     /// Overland transport S1: [nTime, nSpecies, nFace] species concentration.
     /// Created lazily on the first update() carrying species; absent when the
     /// model has no 2D transport.

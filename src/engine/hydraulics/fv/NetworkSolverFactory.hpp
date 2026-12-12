@@ -39,6 +39,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace openswmm::fv {
 
@@ -63,11 +64,19 @@ struct FvOptions;
  *     requests bypass it.
  * @param[in] requested_threads Raw [OPTIONS] THREADS handed to a plugin backend; 0 lets it pick
  *     the machine's performance cores.
+ * @param[out] fallback Optional; receives why an explicitly requested device backend was not
+ *     used (the CPU solver is returned instead). Left empty when the request was served or none
+ *     was made.
+ * @param[out] notice Optional; receives a sentence when the backend serves the request on
+ *     another GPU device than the one this process asks for (Kokkos already runs there; see
+ *     core/GpuDevice.hpp). Left empty otherwise.
  * @return An owning non-null solver on normal return; caller initializes it against the actual
  *     mesh/state/options.
  */
 std::unique_ptr<INetworkSolver> makeNetworkSolver(const FvOptions& opts, std::string* chosen,
-                                                  int n_cells, int requested_threads = 0);
+                                                  int n_cells, int requested_threads = 0,
+                                                  std::string* fallback = nullptr,
+                                                  std::string* notice = nullptr);
 
 /// Whether a compute backend can be used on this machine, and on what.
 struct BackendProbe {
@@ -81,7 +90,9 @@ struct BackendProbe {
  * @brief Ask whether a backend's plugin is installed, matches this engine and has a device.
  *
  * Loads the plugin module (it stays loaded) and calls its probe; no solver is created and no
- * parallel runtime is started. "cpu" and "auto" are always usable.
+ * parallel runtime is started. "cpu" and "auto" are always usable. A device backend answers for
+ * the GPU device this process asks for (core/GpuDevice.hpp): a device the plugin cannot use makes
+ * the backend unusable, with the plugin's reason.
  *
  * @param[in] backend "cpu", "auto", "omp", "cuda", "hip" or "sycl", in any case.
  * @param[in] surface True for the 2D surface solver, false for the 1D network solver. The two
@@ -89,6 +100,35 @@ struct BackendProbe {
  * @return The probe result; `reason` is empty when usable.
  */
 BackendProbe probeBackend(const std::string& backend, bool surface);
+
+/// One device a backend's plugin can be asked to run on.
+struct DeviceDescription {
+    bool usable = false; ///< the plugin can run on it
+    std::string name;    ///< e.g. the GPU model
+    unsigned long long mem_bytes = 0;
+    std::string compute;    ///< architecture, e.g. "8.9" or "gfx90a"; empty if unknown
+    std::string pci_bus_id; ///< e.g. "0000:65:00.0"; empty if unknown
+    std::string reason;     ///< why not, when not usable
+};
+
+/**
+ * @brief List the devices a backend's plugin sees, without starting its parallel runtime.
+ *
+ * @param[in] backend "omp", "cuda", "hip" or "sycl", in any case. OpenMP has one device, the CPU.
+ * @param[out] reason Optional; why the list is empty (no plugin, built for another engine, no
+ *     device).
+ * @return One entry per device, numbered as Kokkos and swmm_gpu_set_device() number them.
+ */
+std::vector<DeviceDescription> listDevices(const std::string& backend,
+                                           std::string* reason = nullptr);
+
+/**
+ * @brief The device a backend's plugin runs on in this process.
+ * @param[in] backend "omp", "cuda", "hip" or "sycl", in any case.
+ * @return The device index, or -1 when the plugin has not started its runtime or is not
+ *     installed. Kokkos starts once per process, so this stays fixed until a restart.
+ */
+int activeDevice(const std::string& backend);
 
 } // namespace openswmm::fv
 

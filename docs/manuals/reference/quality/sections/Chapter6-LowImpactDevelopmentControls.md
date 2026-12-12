@@ -2066,33 +2066,7 @@ Hydraulic and quality ports use the same roundoff-tolerant physical interface
 rule. Failed mixture convergence emits a warning requiring inspection of
 continuity and routing-step sensitivity.
 
-### 6.7.4 Assessment and persistence
-
-For each constituent, over the same assessment horizon:
-
-\f[
- M_{initial}+M_{incoming}=M_{outfall}+M_{flood}+M_{seep}
-                         +M_{reacted}+M_{stored,final}.
-\f]
-
-Final storage includes retained and mobile mass. Temporary storage is not
-removal, and lower concentration alone is not lower exported load. Count
-all receiving-water exits and bypasses; exported load integrates signed
-boundary transfers of flow times concentration with incoming/outgoing mass
-booked separately. Tracer half-export time is not mean hydraulic residence time.
-Use cumulative engine budgets when brief overflow is missed by coarse samples.
-
-Native V10 hotstarts preserve retained mass, moisture and infiltration history.
-Compatible pre-V10 restarts reconstruct missing history with a warning;
-configuration files preserve parameters rather than runtime inventory.
-Engine @ref engine_manual_lid_storage defines the treatment syntax, units
-and persistence. The GUI T9/T10 tutorials supply layer editing, chained
-active-control models and a reversal–resaturation–recession–second-storm test.
-The first-order kinetics and synthetic model dimensions need calibration
-before use as field predictions.
-
-
-### 6.7.1 Pollutant balances with the optional Richards column {#quality_ref_lid_richards}
+### 6.7.4 Pollutant balances with the optional Richards column {#quality_ref_lid_richards}
 
 The preceding retained/shared-mobile equations describe the existing flow
 model. In Richards mode each porous numerical cell owns complete water W_i
@@ -2128,3 +2102,28 @@ reverse boundary flow. Hydrodynamic dispersion, sorption and new chemical
 kinetics are not supplied by selecting Richards. Water age, heat and MSX
 porous-cell adapters are pending and those options are rejected. Hydraulic
 storage/flux equations are in @ref hydraulics_ref_lid_richards.
+
+### 6.7.5 Assessment and persistence
+
+For each constituent, over the same assessment horizon:
+
+\f[
+ M_{initial}+M_{incoming}=M_{outfall}+M_{flood}+M_{seep}
+                         +M_{reacted}+M_{stored,final}.
+\f]
+
+Final storage includes retained and mobile mass. Temporary storage is not
+removal, and lower concentration alone is not lower exported load. Count
+all receiving-water exits and bypasses; exported load integrates signed
+boundary transfers of flow times concentration with incoming/outgoing mass
+booked separately. Tracer half-export time is not mean hydraulic residence time.
+Use cumulative engine budgets when brief overflow is missed by coarse samples.
+
+Native V10 hotstarts preserve retained mass, moisture and infiltration history.
+Compatible pre-V10 restarts reconstruct missing history with a warning;
+configuration files preserve parameters rather than runtime inventory.
+Engine @ref engine_manual_lid_storage defines the treatment syntax, units
+and persistence. The GUI T9/T10 tutorials supply layer editing, chained
+active-control models and a reversal–resaturation–recession–second-storm test.
+The first-order kinetics and synthetic model dimensions need calibration
+before use as field predictions.

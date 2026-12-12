@@ -29,6 +29,7 @@
 #include "Hdf5Util.hpp"
 #include "plugins/DefaultInputPlugin.hpp"
 #include "core/SimulationContext.hpp"
+#include "core/ExternalInputs.hpp"
 #include "core/NativeModelBundle.hpp"
 
 namespace openswmm::h5io {
@@ -78,6 +79,32 @@ int Hdf5InputPlugin::read(const std::string& path, SimulationContext& ctx) {
             for (std::size_t i = 0; i < ids.size(); ++i)
                 content[ids[i]] = configs[i];
             native_model::restoreConfigurations(ctx, content);
+        }
+        // The model's input files: restore the copies beside the file and point the model at
+        // them before the engine resolves file paths.
+        if (rc == 0 && H5Lexists(file.get(), "external_inputs", H5P_DEFAULT) > 0) {
+            Handle group = open_group(file.get(), "external_inputs");
+            external_inputs::Bundle inputs;
+            std::vector<std::string> names, keys, columns, paths;
+            std::vector<int> indexes;
+            if (!group || !read_column(group.get(), "file_names", names) ||
+                !read_column(group.get(), "ref_keys", keys) ||
+                !read_column(group.get(), "ref_files", indexes) ||
+                !read_column(group.get(), "ref_columns", columns) ||
+                !read_column(group.get(), "ref_paths", paths) || indexes.size() != keys.size() ||
+                columns.size() != keys.size() || paths.size() != keys.size())
+                throw std::runtime_error("Invalid HDF5 model input files");
+            for (std::size_t i = 0; i < names.size(); ++i) {
+                inputs.files.push_back({names[i], {}});
+                if (!read_bytes(group.get(), "file_" + std::to_string(i),
+                                inputs.files.back().bytes))
+                    throw std::runtime_error("Cannot read the model's input file " + names[i]);
+            }
+            for (std::size_t i = 0; i < keys.size(); ++i)
+                inputs.refs.push_back({keys[i], indexes[i], columns[i], paths[i]});
+            auto folder = io::utf8_path(path);
+            folder += ".resources";
+            external_inputs::restore(ctx, inputs, folder / "inputs");
         }
         return rc;
     } catch (const std::exception& e) {

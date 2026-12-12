@@ -155,9 +155,11 @@ enum class RunoffOdeSolver : int {
  *    same depths as EXPLICIT. It also changes three regulator laws that
  *    keep the iteration from converging (HydStructures.cpp,
  *    SI_SMOOTH_HEAD): submerged orifices and weirs run linearly below a
- *    0.05 ft head difference and report the submergence factor's slope,
- *    a bottom orifice under tailwater is corrected for submergence once,
- *    and outlets ramp linearly below a 0.05 ft head.
+ *    0.05 ft head difference (a side orifice: at most half its opening;
+ *    a bottom orifice: its weir regime, which already ends at zero) and
+ *    report the submergence factor's slope, a bottom orifice under
+ *    tailwater is corrected for submergence once, and outlets ramp
+ *    linearly below a 0.05 ft head.
  *
  * Specified in [OPTIONS] as:
  * @code

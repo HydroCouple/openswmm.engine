@@ -27,6 +27,7 @@
 #include "Hdf5ModelWriter.hpp"
 #include "Hdf5Util.hpp"
 #include "core/InpWriter.hpp"
+#include "core/ExternalInputs.hpp"
 #include "core/NativeModelBundle.hpp"
 
 #include "core/SimulationContext.hpp"
@@ -1112,6 +1113,19 @@ int write_model(const std::string& path, const SimulationContext& ctx_internal,
     }
     const SimulationContext& ctx = (needs_display || needs_authored) ? copy : ctx_internal;
 
+    // The model's input files, read before anything is written, so a file that cannot be read
+    // fails the save with the destination unchanged.
+    external_inputs::Bundle inputs;
+    try {
+        inputs = external_inputs::collect(ctx_internal, path);
+    } catch (const std::exception& e) {
+        if (warnings)
+            warnings->push_back(e.what());
+        return 1;
+    }
+    if (warnings)
+        warnings->insert(warnings->end(), inputs.missing.begin(), inputs.missing.end());
+
     io::AtomicOutputFile output(io::utf8_path(path), true);
     const auto staging = output.externalWriterPath();
     if (staging.empty()) {
@@ -1158,6 +1172,32 @@ int write_model(const std::string& path, const SimulationContext& ctx_internal,
         if (warnings)
             warnings->push_back("HDF5: cannot preserve process component configurations");
         return 1;
+    }
+    // Every input file's bytes: file_<i> under /external_inputs, with the references to them.
+    if (!inputs.refs.empty()) {
+        Handle group = make_group(file.get(), "external_inputs");
+        std::vector<std::string> names, keys, columns, paths;
+        std::vector<int> indexes;
+        bool ok = static_cast<bool>(group);
+        for (std::size_t i = 0; ok && i < inputs.files.size(); ++i) {
+            names.push_back(inputs.files[i].name);
+            ok = write_bytes(group.get(), "file_" + std::to_string(i), inputs.files[i].bytes);
+        }
+        for (const auto& ref : inputs.refs) {
+            keys.push_back(ref.key);
+            indexes.push_back(ref.file);
+            columns.push_back(ref.column);
+            paths.push_back(ref.path);
+        }
+        if (!ok || !checked_column(group.get(), "file_names", names) ||
+            !checked_column(group.get(), "ref_keys", keys) ||
+            !checked_column(group.get(), "ref_files", indexes) ||
+            !checked_column(group.get(), "ref_columns", columns) ||
+            !checked_column(group.get(), "ref_paths", paths)) {
+            if (warnings)
+                warnings->push_back("HDF5: cannot store the model's input files");
+            return 1;
+        }
     }
     if (H5Fflush(file.get(), H5F_SCOPE_GLOBAL) < 0) {
         if (warnings)

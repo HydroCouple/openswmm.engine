@@ -3029,6 +3029,73 @@ TEST(FvEngine, DryConduitsStartDryAheadOfADamBreak) {
     ASSERT_EQ(engine.end(), 0);
 }
 
+namespace {
+
+/**
+ * @brief Run a deck from the fv_order2 data folder through swmm_engine_run.
+ *
+ * The deck is copied into the test output folder first so its report and binary output land
+ * there. A run that stops (ERROR 14, a diverged FV step) fails runModel's return-code check.
+ *
+ * @param[in] deck File name under tests/unit/engine/data/fv_order2.
+ * @param[in] tag Output basename under the test output folder.
+ * @return Parsed report of the run.
+ */
+RunResult runOrder2Deck(const std::string& deck, const std::string& tag) {
+    const std::string src = std::string(OPENSWMM_FV_UNIT_DATA_DIR) + "/fv_order2/" + deck;
+    const std::string inp = outDir() + "/" + tag + ".inp";
+    {
+        std::ifstream is(src, std::ios::binary);
+        std::ofstream os(inp, std::ios::binary);
+        os << is.rdbuf();
+    }
+    return runModel(inp);
+}
+
+std::string fileBytes(const std::string& path) {
+    std::ifstream is(path, std::ios::binary);
+    std::ostringstream ss;
+    ss << is.rdbuf();
+    return ss.str();
+}
+
+} // namespace
+
+/**
+ * @brief The SWASHES Thacker bowl runs to its end at FV_ORDER 2 on a one-cell-per-conduit chain.
+ *
+ * 200 conduits of 2 cm over a parabolic bed, a planar surface at rest, 10 s. Every cell is a
+ * chain end (ordinary junctions end chains), so no cell has a stencil; kept on the second-order
+ * face path with zeroed slopes, the thin film beside the moving front took a bed source its
+ * faces did not balance and the run stopped with ERROR 14 at step 145, -1409 ft/s in C0174
+ * (#229). Cells without a stencil are first order now, and the run completes; its depth error
+ * equals the order-1 run's.
+ */
+TEST(FvEngine, Order2ThackerBowlRunsToTheEnd) {
+    const RunResult r = runOrder2Deck("thacker_planar_1d_order2.inp", "order2_thacker");
+    ASSERT_TRUE(r.parsed) << "the run did not reach its report";
+    EXPECT_LT(std::fabs(r.continuity_pct), 0.5)
+        << "flow routing continuity " << r.continuity_pct << " %";
+}
+
+/**
+ * @brief At one cell per conduit, FV_ORDER 2 is FV_ORDER 1, bit for bit.
+ *
+ * The SWASHES transcritical bump, 25 conduits of 1 m. With every cell a chain end there is no
+ * slope to reconstruct; the old second-order path still bed-extrapolated the face depths under a
+ * flat surface and velocity and applied the centred bed source, and read l1 17.8 % against
+ * 5.2 % at order 1 with MINMOD and VANLEER bit-identical (#229). Now the two decks produce the
+ * same binary output.
+ */
+TEST(FvEngine, Order2WithOneCellPerConduitMatchesOrder1) {
+    ASSERT_TRUE(runOrder2Deck("bump_transcritical_order1.inp", "order2_bump_o1").parsed);
+    ASSERT_TRUE(runOrder2Deck("bump_transcritical_order2.inp", "order2_bump_o2").parsed);
+    const std::string a = fileBytes(outDir() + "/order2_bump_o1.out"),
+                      b = fileBytes(outDir() + "/order2_bump_o2.out");
+    ASSERT_GT(a.size(), 1000u);
+    EXPECT_EQ(a, b) << "order 2 differs from order 1 where no cell has a stencil";
+}
+
 /**
  * @brief A pressurized column behind a sealed dead end starts, and stays, at rest.
  *

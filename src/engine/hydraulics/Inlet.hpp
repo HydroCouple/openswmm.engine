@@ -583,6 +583,23 @@ public:
                           const std::function<double(int)>& node_storage_area, double remaining);
 
     /**
+     * @brief Report uncapped head-sensitivity conductance |dQ/dh| for submerged street inlets.
+     *
+     * Under dynamic-wave routing, once a street inlet's sewer (capture) head reaches the street
+     * invert (`h2 >= z_street`), iterateSubmerged() re-evaluates the head-driven exchange on
+     * every Picard iteration without flow under-relaxation (`omega_Q = 1.0`, linearized stability
+     * threshold mu = 6 vs 18 for relaxed links). Evaluates |dQ_raw/dh2| by finite difference
+     * (eps = 0.01 ft) without mutating inlet or node state, and invokes @p add_conductance with
+     * the effective relaxed-link stiffness weight (`3.0 * |dQ/dh|`) for both bypass and capture
+     * nodes. Matches legacy inlet_addSubmergedConductance().
+     *
+     * @param[in,out] ctx Live hydraulic state (temporarily perturbed and restored; logically const).
+     * @param[in] add_conductance Callback invoked as add_conductance(node_idx, g) in ft2/sec.
+     */
+    void addSubmergedConductance(SimulationContext& ctx,
+                                 const std::function<void(int, double)>& add_conductance);
+
+    /**
      * @brief Visit the water each inlet moved between its two nodes over the routing step.
      *
      * The exchange runs through the nodes' lateral flows, which carry no donor of their own, so

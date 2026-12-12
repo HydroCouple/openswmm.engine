@@ -39,6 +39,7 @@
  *   2D_OPTIONS, 2D_INFILTRATION_OPTIONS, 2D_INFILTRATION_DEFAULTS,
  *   2D_INFILTRATION, 2D_MESH_FILE (external mode) or 2D_VERTICES,
  *   2D_TRIANGLES, 2D_QUADS, 2D_VERTEX_NODE_MAP, 2D_TRIANGLE_NODE_MAP,
+ *   2D_SUBCATCHMENT_CELL_MAP,
  *   2D_BOUNDARY_CONDITIONS, 2D_EDGE_CONVEYANCE (inline mode),
  *   2D_INITIAL_QUALITY, 2D_INITIAL_BED_QUALITY, 2D_BOUNDARY_QUALITY
  *
@@ -55,6 +56,7 @@
 #include <memory>
 #include <limits>
 #include "AtomicOutputFile.hpp"
+#include "ExternalInputs.hpp"
 #include "core/FileIO.hpp" // issue #7: UTF-8 paths on Windows
 #include "Constants.hpp"
 #include "NodeCoupling2D.hpp"
@@ -98,6 +100,9 @@
 // IO3a: the component save hook — each component writes its own config file.
 #include "../plugins/ProcessComponentRegistry.hpp"
 #include "../edit/VirtualJunctionOps.hpp" // ij_host_conduit (SWMM 5.x profile)
+#include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -667,6 +672,25 @@ static std::string emit_path_token(const FilePathPair& slot, const std::string& 
     return r.path;
 }
 
+/**
+ * @brief Choose the token for a path kept as a plain string, relative to the model's own folder.
+ *
+ * Rebased like a FilePathPair slot ([INITIAL_QUALITY] and [GW_INITIAL_QUALITY] FILE keep only
+ * the authored token).
+ *
+ * @param[in] ctx Model whose inp_file_path anchors a relative token; empty keeps the token.
+ * @param[in] token Authored path.
+ * @param[in] dst_dir Destination directory anchor; empty keeps the token.
+ * @return Owned path token; caller quotes it.
+ */
+static std::string emit_plain_path(const SimulationContext& ctx, const std::string& token,
+                                   const std::string& dst_dir) {
+    FilePathPair slot(token);
+    if (!ctx.inp_file_path.empty())
+        slot.absolute = io::resolveRelative(token, io::parentDir(ctx.inp_file_path));
+    return emit_path_token(slot, dst_dir, ctx.options.write_absolute_paths, nullptr);
+}
+
 // ============================================================================
 // [2D_*] sections — 2D surface-routing model definition.
 //
@@ -716,7 +740,8 @@ static const char* bc2d_type_token(const twoD::PendingBoundaryRow& r) {
 }
 
 static void emit2DMeshSections(FILE* f, const SimulationContext& ctx);
-static void emit2DModelSections(FILE* f, const SimulationContext& ctx);
+static void emit2DModelSections(FILE* f, const SimulationContext& ctx,
+                                const std::string& dst_dir = {});
 
 #ifdef OPENSWMM_HAS_2D
 // ---- [2D_INFILTRATION_OPTIONS] / _DEFAULTS / [2D_INFILTRATION] (plan §5.5) --
@@ -876,7 +901,8 @@ static void emitSurfaceQualitySections(FILE* f, const SimulationContext& ctx) {
  * @param[in] ctx Borrowed coherent authored model and nonowning twod_io attachments; caller keeps
  *     all referenced arrays/objects alive and aligned.
  */
-static void emitGwTransportSections(FILE* f, const SimulationContext& ctx) {
+static void emitGwTransportSections(FILE* f, const SimulationContext& ctx,
+                                    const std::string& dst_dir = {}) {
     const twoD::GwTransportData* gw = ctx.twod_io.gw;
     if (!gw || gw->empty())
         return;
@@ -992,7 +1018,9 @@ static void emitGwTransportSections(FILE* f, const SimulationContext& ctx) {
         if (any_inline || !gw->initial_quality_file.empty()) {
             sec(f, "GW_INITIAL_QUALITY");
             if (!gw->initial_quality_file.empty())
-                std::fprintf(f, "%-16s %s\n", "FILE", quote_path(gw->initial_quality_file).c_str());
+                std::fprintf(
+                    f, "%-16s %s\n", "FILE",
+                    quote_path(emit_plain_path(ctx, gw->initial_quality_file, dst_dir)).c_str());
             std::fprintf(f, ";;%-14s %-14s %-16s %s\n", "Scope", "Zone", "Species", "Value");
             for (const auto& r : gw->initial_quality) {
                 if (r.layer == -2)
@@ -1090,7 +1118,7 @@ std::string groundwaterSections(const SimulationContext& ctx) {
  * publish or clean staging files; callback and allocation exceptions propagate.
  *
  * @param[in] finalPath UTF-8 final reference path; remains the anchor for serialized references.
- * @param[in] kind Model/mesh/component category passed to the mapper.
+ * @param[in] kind Model/mesh/component/input category passed to the mapper.
  * @param[in] opts Borrowed options with optional synchronous map_output callback.
  * @param[in,out] warnings Optional append-only refusal diagnostics; NULL discards them.
  * @return finalPath unchanged without mapper; mapped nonalias path on success, empty on
@@ -1120,6 +1148,108 @@ static std::string mappedOutputPath(const std::string& finalPath, InpWriteOption
         return {};
     }
     return staged;
+}
+
+/**
+ * @brief Copy the input files a model container restored beside a new .inp, and point the
+ *        model's references at the copies.
+ *
+ * Only files in SimulationContext::container_inputs_dir are copied: they belong to the container,
+ * and an .inp naming them would stop working once the container moved. A copy keeps its file
+ * name. An identical file already there is reused; a different one makes the copy
+ * `<stem>_<name>` (then `<stem>_2_<name>`, ...), with a warning. A file several references name is
+ * copied once. A mapper that refuses a copy leaves its references on the container's copy.
+ *
+ * @param[in,out] ctx The writer's private copy of the model; its input references are rebound.
+ * @param[in] path Final .inp path; the copies go in its folder, dst_dir.
+ * @param[in] dst_dir Absolute folder of path.
+ * @param[in] opts Write options with the optional staging mapper.
+ * @param[in,out] warnings Optional append-only diagnostics.
+ * @return False when a file cannot be read or copied; warnings names it.
+ */
+static bool copyContainerInputs(SimulationContext& ctx, const std::string& path,
+                                const std::string& dst_dir, const InpWriteOptions& opts,
+                                std::vector<std::string>* warnings) {
+    namespace fs = std::filesystem;
+    namespace ei = external_inputs;
+    const fs::path inputs = io::utf8_path(ei::detail::identity(ctx.container_inputs_dir));
+    const std::string folder = io::parentDir(ctx.inp_file_path);
+    const std::string stem = io::path_utf8(io::utf8_path(path).stem());
+    std::map<std::string, std::string> copies; // source file -> final copy; empty when refused
+    std::set<std::string> taken;               // names this write gave a copy
+    std::string failure;
+    const auto readAll = [](const fs::path& file, std::string& bytes) {
+        std::ifstream in(file, std::ios::binary);
+        bytes.assign(std::istreambuf_iterator<char>(in), {});
+        return in.good() || in.eof();
+    };
+    // The final path of a copy of source, written or reused; empty when the mapper refuses it.
+    const auto place = [&](const std::string& source, const std::string& what) -> std::string {
+        std::string bytes;
+        if (!readAll(io::utf8_path(source), bytes)) {
+            failure = "Cannot read the " + what + " file " + source + " to copy it beside " + path;
+            return {};
+        }
+        const std::string name = io::path_utf8(io::utf8_path(source).filename());
+        for (int n = 0; n < 1000; ++n) {
+            const std::string candidate = n == 0   ? name
+                                          : n == 1 ? stem + "_" + name
+                                                   : stem + "_" + std::to_string(n) + "_" + name;
+            if (taken.count(candidate))
+                continue;
+            const fs::path target = io::utf8_path(dst_dir) / io::utf8_path(candidate);
+            const std::string final = io::path_utf8(target);
+            std::error_code ec;
+            if (fs::exists(target, ec)) {
+                std::string existing;
+                if (!fs::is_regular_file(target, ec) || !readAll(target, existing) ||
+                    existing != bytes)
+                    continue;
+                taken.insert(candidate);
+                return final;
+            }
+            const std::string physical =
+                mappedOutputPath(final, InpWriteOptions::OutputKind::Input, opts, nullptr);
+            if (physical.empty())
+                return {};
+            io::AtomicOutputFile out(io::utf8_path(physical), true);
+            if (!out.stream() ||
+                std::fwrite(bytes.data(), 1, bytes.size(), out.stream()) != bytes.size() ||
+                !out.commit()) {
+                failure = "Cannot copy the " + what + " file to " + final + ": " + out.error();
+                return {};
+            }
+            taken.insert(candidate);
+            if (n > 0 && warnings)
+                warnings->push_back("The " + what + " file " + name + " was copied as " +
+                                    candidate + ", because a different " + name +
+                                    " is already in " + dst_dir + ".");
+            return final;
+        }
+        failure = "No free name for a copy of the " + what + " file " + name + " in " + dst_dir;
+        return {};
+    };
+    ei::forEachSlot(ctx, false, [&](const std::string& key, auto& slot, const std::string& what) {
+        if (!failure.empty())
+            return;
+        std::string source = ei::detail::resolved(slot, folder), column;
+        if (key.starts_with("timeseries/")) {
+            std::string file;
+            if (input::split_series_file_token(source, file, column))
+                source = file;
+        }
+        source = ei::detail::identity(source);
+        if (io::utf8_path(source).parent_path() != inputs)
+            return;
+        auto found = copies.find(source);
+        if (found == copies.end())
+            found = copies.emplace(source, place(source, what)).first;
+        if (!found->second.empty())
+            ei::detail::bind(slot, found->second + (column.empty() ? "" : ":" + column));
+    });
+    if (!failure.empty() && warnings)
+        warnings->push_back(failure);
+    return failure.empty();
 }
 
 /**
@@ -1240,6 +1370,11 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
         std::fprintf(f, "%-22s %.17g\n", "COUPLING_RIM_BAND", o.coupling_rim_band);
     if (o.coupling_equalize >= 0)
         std::fprintf(f, "%-22s %s\n", "COUPLING_EQUALIZE", o.coupling_equalize ? "YES" : "NO");
+    if (o.coupling_blowout_duration != twoD::SolverOptions2D{}.coupling_blowout_duration)
+        std::fprintf(f, "%-22s %s\n", "COUPLING_BLOWOUT_DURATION",
+                     nodecoupling2d::formatValue(NodeCoupling2DKey::BLOWOUT_DURATION,
+                                                 o.coupling_blowout_duration)
+                         .c_str());
     if (o.coupling_coeffs != 0)
         std::fprintf(
             f, "%-22s %s\n", "COUPLING_COEFFS",
@@ -1384,7 +1519,7 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
                                  "alongside the .inp save.\n");
                 emit2DMeshSections(sf, ctx);
                 if (sidecar.commit()) {
-                    emit2DModelSections(f, ctx);
+                    emit2DModelSections(f, ctx, dst_dir);
                     return true;
                 }
             }
@@ -1392,13 +1527,13 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
                 warnings->push_back(sidecar.error());
             return false;
         }
-        emit2DModelSections(f, ctx);
+        emit2DModelSections(f, ctx, dst_dir);
         return true;
     }
 
     if (has_mesh)
         emit2DMeshSections(f, ctx);
-    emit2DModelSections(f, ctx);
+    emit2DModelSections(f, ctx, dst_dir);
     return true;
 }
 
@@ -1633,6 +1768,23 @@ static void emit2DMeshSections(FILE* f, const SimulationContext& ctx) {
         }
     }
 
+    // ---- [2D_SUBCATCHMENT_CELL_MAP] ---------------------------------------------
+    // Rows as authored: an AUTO row is the subcatchment alone, a cell row keeps its cell index
+    // or tag, and the fraction is written only when it was given.
+    if (!mesh.subcatch_cells.empty()) {
+        sec(f, "2D_SUBCATCHMENT_CELL_MAP");
+        std::fprintf(f, ";;%-14s %-10s %s\n", "SUBCATCH", "CELL", "FRACTION");
+        for (const auto& row : mesh.subcatch_cells) {
+            if (row.cell_token.empty())
+                std::fprintf(f, "%s\n", row.subcatch_name.c_str());
+            else if (row.fraction_set)
+                std::fprintf(f, "%-16s %-10s %.17g\n", row.subcatch_name.c_str(),
+                             row.cell_token.c_str(), row.fraction);
+            else
+                std::fprintf(f, "%-16s %s\n", row.subcatch_name.c_str(), row.cell_token.c_str());
+        }
+    }
+
     // ---- [2D_BOUNDARY_CONDITIONS] -------------------------------------------------
     // Authored pending rows preferred (retained after the initialize()
     // drain); BoundaryData reconstruction fallback loses the GROUP label.
@@ -1732,13 +1884,13 @@ static void emit2DMeshSections(FILE* f, const SimulationContext& ctx) {
  * @param[in,out] f Borrowed non-NULL writable main .inp stream; caller owns flush/error checks.
  * @param[in] ctx Borrowed coherent authored model and nonowning twod_io attachments.
  */
-static void emit2DModelSections(FILE* f, const SimulationContext& ctx) {
+static void emit2DModelSections(FILE* f, const SimulationContext& ctx, const std::string& dst_dir) {
 #ifdef OPENSWMM_HAS_2D
     // ---- U4 (2026-09-07) — [GW_*] subsurface transport --------------------
     // Model physics, not per-cell mesh geometry. [2D_QUADS] must already be in
     // hand before a [GW_*] CELL/EDGE row can be read (D-A15): the mesh
     // sections, or the [2D_MESH_FILE] reference, precede this call.
-    emitGwTransportSections(f, ctx);
+    emitGwTransportSections(f, ctx, dst_dir);
     emitSurfaceQualitySections(f, ctx); // S7
 
     // G1: the [2D_AQUIFER*] rows, echoed in the units they were authored in.
@@ -1935,17 +2087,29 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
     // header, which the next open re-subtracts (clamping offsets to 0).
     const bool needs_authored_conv = input::needs_authored_conversion(ctx_internal);
 
+    // A model opened from a container reads the copies the container restored; a written .inp
+    // (a file, not a stream) gets its own copies beside it and names those instead.
+    const bool copies_inputs = !opts.stream && !ctx_internal.container_inputs_dir.empty();
+
     SimulationContext ctx_display;
-    if ((!opts.internal_units && needs_display_conv) || needs_authored_conv) {
+    if ((!opts.internal_units && needs_display_conv) || needs_authored_conv || copies_inputs) {
         ctx_display = ctx_internal;
         if (needs_display_conv && !opts.internal_units)
             input::convert_internal_to_display(ctx_display);
         if (needs_authored_conv)
             input::convert_internal_to_authored(ctx_display);
     }
+    // The copy shares the 2D groundwater data through a pointer: give it its own, so naming the
+    // input copies never changes the live model.
+    std::optional<twoD::GwTransportData> gw_copy;
+    if (copies_inputs && ctx_display.twod_io.gw) {
+        gw_copy = *ctx_display.twod_io.gw;
+        ctx_display.twod_io.gw = &*gw_copy;
+    }
     const SimulationContext& ctx =
-        ((needs_display_conv && !opts.internal_units) || needs_authored_conv) ? ctx_display
-                                                                              : ctx_internal;
+        ((needs_display_conv && !opts.internal_units) || needs_authored_conv || copies_inputs)
+            ? ctx_display
+            : ctx_internal;
 
     // SWMM 5.x write profile (MULTI_ENGINE plan V2 Phase 4): omit the v6-only
     // sections and option keys, map incompatible option values, and write
@@ -2014,6 +2178,9 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
         const auto abs = std::filesystem::absolute(openswmm::io::utf8_path(dir), ec);
         return ec ? dir : openswmm::io::path_utf8(abs);
     }();
+    if (copies_inputs && !dst_dir.empty() &&
+        !copyContainerInputs(ctx_display, path, dst_dir, opts, warnings))
+        return -1;
     const bool force_abs_paths = ctx.options.write_absolute_paths;
 
     sec(f, "TITLE");
@@ -4191,7 +4358,9 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
         // U2: the CSV sidecar is referenced, not expanded — its rows carry
         // from_file and are skipped below.
         if (!ctx.initial_quality.file.empty())
-            std::fprintf(f, "%-8s %s\n", "FILE", quote_path(ctx.initial_quality.file).c_str());
+            std::fprintf(
+                f, "%-8s %s\n", "FILE",
+                quote_path(emit_plain_path(ctx, ctx.initial_quality.file, dst_dir)).c_str());
         std::fprintf(f, ";;%-8s %-16s %-16s %-10s\n", "Scope", "Element", "Constituent", "Value");
         std::fprintf(f, ";;%-8s %-16s %-16s %-10s\n", "--------", "----------------",
                      "----------------", "----------");

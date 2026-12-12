@@ -163,19 +163,18 @@ jobs:
         # The *-tests-release preset sets VCPKG_MANIFEST_FEATURES=tests;geopackage
         # and enables OPENSWMM_BUILD_UNIT_TESTS + OPENSWMM_BUILD_REGRESSION_TESTS
         # + OPENSWMM_WITH_GEOPACKAGE on top of the Release-flavoured base preset.
-        # gpu;hypre are vcpkg defaults, but added EXPLICITLY (overriding the
-        # preset's feature list) + the Kokkos/AMG CMake options pinned ON so the
-        # 2D-parity regression suite always exercises the Kokkos-OpenMP plugin
-        # and BoomerAMG path; find_package(Kokkos/HYPRE REQUIRED) fails configure
-        # if either default ever regresses.
+        # gpu is a vcpkg default, but added EXPLICITLY (overriding the preset's
+        # feature list) + the Kokkos CMake options pinned ON so the 2D-parity
+        # regression suite always exercises the Kokkos-OpenMP plugin;
+        # find_package(Kokkos REQUIRED) fails configure if the default ever
+        # regresses.
         run: >
           cmake
           --preset=${{ matrix.cmake_preset }}-tests-release
           -B build-${{ matrix.vcpkg_triplet }}
-          -DVCPKG_MANIFEST_FEATURES="tests;geopackage;gpu;hypre"
+          -DVCPKG_MANIFEST_FEATURES="tests;geopackage;gpu"
           -DOPENSWMM_BUILD_GPU_PLUGIN=ON
           -DOPENSWMM_GPU_BACKEND=omp
-          -DOPENSWMM_WITH_HYPRE=ON
           -DCMAKE_OSX_ARCHITECTURES=${{ matrix.cmake_osx_arch }}
           ${{ matrix.cmake_extra }}
 

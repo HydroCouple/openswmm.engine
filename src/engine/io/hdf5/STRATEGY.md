@@ -61,6 +61,9 @@ model side a natural extension rather than a new dependency.
 /geometry/coordinates|vertices|polygons|symbols|labels
 /controls                         rule text, one string per clause
 /plugins, /process_components, /user_flags
+/external_inputs                  file_<i> (deflated bytes of each file the
+                                  model reads), file_names, ref_keys,
+                                  ref_files, ref_columns, ref_paths
 /results/<simulation_id>/...      written by the OUTPUT plugin (§7)
 ```
 
@@ -143,6 +146,26 @@ swmm_model_write_with_plugin(e, "model.h5", "org.hydrocouple.openswmm.plugins.hd
 
 works with **no engine change**. `file_filters()` advertises `*.h5` / `*.hdf5`
 for all three roles.
+
+**Input files travel with the model.** The writer stores the bytes of every
+file the model reads (rain, time series, climate, snow MET_FILE, [FILES] USE,
+[RESTART] SOURCE_FILE, [INITIAL_QUALITY] and [GW_INITIAL_QUALITY] FILE) under
+`/external_inputs`. The slots are enumerated once, in `core/ExternalInputs.hpp`,
+shared with the GeoPackage writer. `ref_keys` names each slot (for example
+`gage/RG1`, `timeseries/TS1`, `files/HOTSTART`), `ref_files` the file it reads
+(a file read by several slots is stored once), and `ref_columns` a time series'
+`:column` selector. On read the files are written to `<file>.h5.resources/inputs/`
+and the slots point at them before the engine resolves paths, so a moved `.h5`
+runs with the inputs it was saved with.
+
+- A file that does not exist at save time has `ref_files = -1` and its name
+  relative to the `.h5` in `ref_paths`; the save warns, naming the object and
+  the file.
+- An existing file that cannot be read fails the save before the destination is
+  touched (the write is atomic).
+- Files a run writes (SAVE files, 2D results, reports) are stored as names
+  relative to the `.h5`. [PLUGINS] library paths are not rebased: a plugin
+  library belongs to an installation, not to a model.
 
 Note there is no extension→plugin resolution in the engine today: nothing
 consumes `file_filters()`, and `swmm_model_write(e, "model.h5")` still writes

@@ -195,6 +195,7 @@ void dump(std::ostream& o, const openswmm::twoD::SolverOptions2D& r) {
     o << "coupling_pond_relax="; dump(o, r.coupling_pond_relax); o << ";";
     o << "coupling_rim_band="; dump(o, r.coupling_rim_band); o << ";";
     o << "coupling_equalize="; dump(o, r.coupling_equalize); o << ";";
+    o << "coupling_blowout_duration="; dump(o, r.coupling_blowout_duration); o << ";";
     o << "report_2d="; dump(o, r.report_2d); o << ";";
     o << "output_precision="; dump(o, r.output_precision); o << ";";
     o << "output_compression="; dump(o, r.output_compression); o << ";";
