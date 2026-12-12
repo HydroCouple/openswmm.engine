@@ -324,6 +324,7 @@ TEST(FlowTraceReports, UnequalIntervalsCrossingsUnitsAndCache) {
                                     nullptr));
     swmm_trace_get_info(f.h, &info);
     EXPECT_EQ(1, info.cache_loaded);
+    EXPECT_EQ(3, info.algorithm_version); // a cache hit reports the current version too
     ASSERT_EQ(0, swmm_trace_prepare(f.h, path.c_str(), cache.c_str(), "fixture-digest-v2", nullptr,
                                     nullptr));
     swmm_trace_get_info(f.h, &info);

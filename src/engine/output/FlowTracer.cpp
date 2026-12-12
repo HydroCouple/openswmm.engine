@@ -307,8 +307,9 @@ struct Graph {
 
 std::string FlowTracer::cacheKey(const char* digest) const {
     std::ostringstream s;
-    s << "trace:2:3:" << (digest ? digest : "") << std::hexfloat << ':' << options.flow_epsilon_m3s
-      << ':' << options.velocity_epsilon_mps << ':' << options.reversal_dominance;
+    s << "trace:" << schema_version << ':' << algorithm_version << ':' << (digest ? digest : "")
+      << std::hexfloat << ':' << options.flow_epsilon_m3s << ':' << options.velocity_epsilon_mps
+      << ':' << options.reversal_dominance;
     for (const auto& n : nodes)
         s << '|' << n.id.size() << ':' << n.id << ':' << n.type << ':' << n.flags;
     for (const auto& l : links)
@@ -437,8 +438,8 @@ int FlowTracer::prepare(const char* path, const char* cache, const char* digest,
         }
         lm.push_back(p->second);
     }
-    info = {2,
-            3,
+    info = {schema_version,
+            algorithm_version,
             int(nodes.size()),
             int(links.size()),
             reader.period_count(),

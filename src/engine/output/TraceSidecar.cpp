@@ -102,8 +102,8 @@ bool FlowTracer::readCache(const char* path, const std::string& key) {
                         if (readArray(file, "report_metadata", meta, 6) &&
                             readArray(file, "node_averages", a, nodes.size() * 7) &&
                             readArray(file, "link_averages", b, links.size() * 7)) {
-                            info = {2,
-                                    2,
+                            info = {schema_version,
+                                    algorithm_version,
                                     int(nodes.size()),
                                     int(links.size()),
                                     int(meta[0]),

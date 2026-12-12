@@ -33,6 +33,9 @@ struct Link {
  * or C++ exception boundary is supplied; C wrappers catch most analysis exceptions. */
 class FlowTracer {
 public:
+    /** Versions reported in SWMM_TraceInfo and written into cache keys: the averages' schema
+     *  and the averaging algorithm (3: flow-weighted link speed). */
+    static constexpr int schema_version = 2, algorithm_version = 3;
     std::vector<Node> nodes;
     std::vector<Link> links;
     std::vector<SWMM_TraceNodeAverage> na;
