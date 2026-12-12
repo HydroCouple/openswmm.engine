@@ -192,8 +192,8 @@ struct ChebPiece {
     /// Phase B — packed, variable-length storage in place of seven
     /// kMaxChebCoeff-wide arrays per piece).
     ///
-    /// @note off_a/off_w/off_p/off_i1 point into a COMMON per-piece block: each
-    ///       of those four fields is packed with trailing zeros out to
+    /// @note off_a/off_w/off_p/off_i1 point at four consecutive runs, one per
+    ///       field, each padded with trailing zeros out to
     ///       max(n_a,n_w,n_p,n_i1) for THIS piece — not kMaxChebCoeff — so
     ///       chebAll()/chebAllOfA() and ChebSectionBatch.hpp's chebEval2()
     ///       (chebARofY, chebAWofY) can keep reading a field past its OWN
@@ -405,7 +405,7 @@ double bernsteinRho(const double* c, int n) noexcept;
  *
  * @returns 0 on success, or a code shared with xsboundary::BoundaryError —
  *          1 too few elements, 3 zero height, 5 kMaxPieces exhausted,
- *          6 A(y) not monotone.
+ *          6 A(y) not monotone, 9 kMaxPoolCoeff exhausted.
  *
  * @note **A(y) is never silently clamped to restore monotonicity.** A
  *       non-monotone A makes y(A) ill-posed, and the FV solver inverts it
