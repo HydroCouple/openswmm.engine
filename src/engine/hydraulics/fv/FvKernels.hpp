@@ -209,18 +209,6 @@ OPENSWMM_KERNEL_FN double i1OfDepth(const FvGeometry& g, double h, double area_a
 }
 
 /**
- * @brief Invert aggregate area on the memoryless closure.
- *
- * Polynomial inversion is direct; tabulated inversion uses up to 12 guarded Newton steps on the
- * same cubic as areaOfDepth. Returns the last iterate without convergence status if the iteration
- * limit is reached. Positive slot width and valid monotone samples/index map are required.
- *
- * @param[in] g Borrowed initialized geometry with valid closure table, positive full depth/slot
- *     width and monotone samples; no pointer is retained.
- * @param[in] a Finite aggregate flow area in ft2; <=0 returns zero.
- * @return Depth in ft from closureDepthOfArea.
- */
-/**
  * @brief Evaluate the whole closure at one depth in a single pass.
  *
  * Semantically identical to calling areaOfDepth / widthOfDepth / hydRadOfDepth
@@ -246,6 +234,18 @@ OPENSWMM_KERNEL_FN void closureAll(const FvGeometry& g, double h, double* a, dou
         *r = hydRadOfDepth(g, h);
 }
 
+/**
+ * @brief Invert aggregate area on the memoryless closure.
+ *
+ * Polynomial inversion is direct; tabulated inversion uses up to 12 guarded Newton steps on the
+ * same cubic as areaOfDepth. Returns the last iterate without convergence status if the iteration
+ * limit is reached. Positive slot width and valid monotone samples/index map are required.
+ *
+ * @param[in] g Borrowed initialized geometry with valid closure table, positive full depth/slot
+ *     width and monotone samples; no pointer is retained.
+ * @param[in] a Finite aggregate flow area in ft2; <=0 returns zero.
+ * @return Depth in ft from closureDepthOfArea.
+ */
 OPENSWMM_KERNEL_FN double depthOfArea(const FvGeometry& g, double a) noexcept {
     // NOTE (promptperf.md Phase E, carried forward): a COMPILED inverse was
     // built here and rejected. Seeding from chebYofA and running Newton on the
