@@ -79,19 +79,25 @@ struct Method {
     double pinned_continuity;  // today's |error| of the 0.02 deck, rounded up (fraction)
 };
 
+// Only EXTRAN still fails. SLOT was fixed by e686a129 and has its own strict test below.
 constexpr Method kMethods[] = {
     {"extran", 0.51},  // measured -50.854 %
-    {"slot", 0.61},    // measured -60.741 %
 };
 
 class DwInitialFlowStorage : public ::testing::TestWithParam<Method> {};
 
 }  // namespace
 
-// Strict: an InitFlow leaves the booked storage and the continuity error alone. Disabled until
-// the t=0 ledger stops booking InitFlow conduits at normal depth (issue: not yet filed,
+// SLOT: fixed by e686a129, the strict test is enabled.
+TEST(DwInitialFlowStorageSlot, InitFlowDoesNotChangeStorage) {
+    SCOPED_TRACE("slot");
+    expect_same_storage("slot");
+}
+
+// Strict, EXTRAN: an InitFlow leaves the booked storage and the continuity error alone. Disabled
+// until the t=0 ledger stops booking InitFlow conduits at normal depth (issue: not yet filed,
 // "InitFlow storage"). Today invariant 1 fails (initial storage 83208 -> 50016 ft3) and
-// invariant 3 fails (EXTRAN 0 -> -50.854 %, SLOT -6.554 -> -60.741 %); invariant 2 holds.
+// invariant 3 fails (EXTRAN 0 -> -50.854 %); invariant 2 holds.
 // When the fix lands, enable it and delete the characterization case below.
 TEST_P(DwInitialFlowStorage, DISABLED_InitFlowDoesNotChangeStorage) {
     SCOPED_TRACE("issue: not yet filed (InitFlow storage)");

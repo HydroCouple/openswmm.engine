@@ -62,50 +62,14 @@ void expect_storage_and_continuity(const StillResult& r) {
         << "invariant 4: routing continuity error " << r.flow_err_pct << " %";
 }
 
-// A failing deck: the deck name, today's measured |continuity error| rounded up (percent), and
-// the issue it belongs to.
-struct KnownBad {
-    const char* deck;
-    double pinned_pct;
-    const char* issue;
-};
-
-// Measured at this tip: slot -7.757 % in 6.0 (see the 6.0 twin's comment).
-constexpr KnownBad kKnownBad[] = {
-    {"still_slot_2p0", 7.80, "issue #249"},
-};
-
 class LegacyDwStillWater : public ::testing::TestWithParam<const char*> {};
-class LegacyDwStillWaterKnownBad : public ::testing::TestWithParam<KnownBad> {};
 
 }  // namespace
 
-// Controls (nothing is surcharged) and EXTRAN at 2.0 m: invariants 3 and 4 hold.
+// Controls (nothing is surcharged), EXTRAN at 2.0 m, and SLOT at 2.0 m (fixed by e686a129):
+// invariants 3 and 4 hold.
 TEST_P(LegacyDwStillWater, Invariants3And4) { expect_storage_and_continuity(run_still(GetParam())); }
 
 INSTANTIATE_TEST_SUITE_P(Decks, LegacyDwStillWater,
                          ::testing::Values("still_extran_0p5", "still_slot_0p5",
-                                           "still_extran_2p0"));
-
-// Strict: a surcharged still-water deck keeps invariants 3 and 4. Disabled until the t=0 ledger
-// books the slot water (issue #249). When the fix lands, enable it and delete the
-// characterization case below.
-TEST_P(LegacyDwStillWaterKnownBad, DISABLED_Invariants3And4) {
-    SCOPED_TRACE(GetParam().issue);
-    expect_storage_and_continuity(run_still(GetParam().deck));
-}
-
-// Characterization: pins today's value. Fails if the continuity error gets worse.
-TEST_P(LegacyDwStillWaterKnownBad, ContinuityNoWorseThanToday) {
-    SCOPED_TRACE(GetParam().issue);
-    const StillResult r = run_still(GetParam().deck);
-    // Signed, one-sided: the error stays negative (under-booked) and no worse than today's pin.
-    EXPECT_GT(r.flow_err_pct, -GetParam().pinned_pct)
-        << "routing continuity error " << r.flow_err_pct << " %";
-    EXPECT_LT(r.flow_err_pct, 1e-2) << "routing continuity error " << r.flow_err_pct << " %";
-}
-
-INSTANTIATE_TEST_SUITE_P(Decks, LegacyDwStillWaterKnownBad, ::testing::ValuesIn(kKnownBad),
-                         [](const ::testing::TestParamInfo<KnownBad>& i) {
-                             return std::string(i.param.deck);
-                         });
+                                           "still_extran_2p0", "still_slot_2p0"));

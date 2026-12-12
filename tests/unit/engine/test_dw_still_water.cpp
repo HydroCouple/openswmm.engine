@@ -128,12 +128,11 @@ struct KnownBad {
     const char* issue;
 };
 
-// Measured at this tip: slot -7.757 %, dynamic_slot -14.147 %, tpa -0.098 %. In all three the
-// storage after step 1 already equals the final storage, so the t=0 ledger is what is short.
+// Measured at this tip: tpa -0.098 %. The storage after step 1 already equals the final storage,
+// so the t=0 ledger is what is short. SLOT and DYNAMIC_SLOT were fixed by e686a129 and are in the
+// DwStillWater list.
 constexpr KnownBad kKnownBad[] = {
-    {"still_slot_2p0", 0.0780, "issue #249"},
-    {"still_dynamic_slot_2p0", 0.1420, "issue: not yet filed"},
-    {"still_tpa_2p0", 0.0011, "issue: not yet filed"},
+    {"still_tpa_2p0", 0.0011, "issue: not yet filed (TPA t=0 ledger gap, 24.5 ft3)"},
 };
 
 class DwStillWater : public ::testing::TestWithParam<const char*> {};
@@ -141,20 +140,20 @@ class DwStillWaterKnownBad : public ::testing::TestWithParam<KnownBad> {};
 
 }  // namespace
 
-// Controls (nothing is surcharged) and EXTRAN at 2.0 m: all five invariants hold.
+// Controls (nothing is surcharged), and the 2.0 m decks that book their t=0 water (EXTRAN, SLOT,
+// DYNAMIC_SLOT): all five invariants hold.
 TEST_P(DwStillWater, AllInvariants) { expect_all_invariants(run_still(GetParam())); }
 
 INSTANTIATE_TEST_SUITE_P(Decks, DwStillWater,
                          ::testing::Values("still_extran_0p5", "still_slot_0p5",
                                            "still_dynamic_slot_0p5", "still_tpa_0p5",
-                                           "still_extran_2p0"));
+                                           "still_extran_2p0", "still_slot_2p0",
+                                           "still_dynamic_slot_2p0"));
 
-// Strict: a surcharged still-water deck keeps all five invariants. Disabled until the t=0
-// ledger books the slot water (SLOT: issue #249; DYNAMIC_SLOT and TPA: issue: not yet filed).
-// The three decks have different issues, so do not enable this test as a whole. When a deck's
-// fix lands, move that deck from kKnownBad into the DwStillWater list (the characterization
-// case for it then goes with it); enable this test only when kKnownBad is empty. For TPA the
-// "slot water" is the t=0 ledger gap (24.5 ft3 booked too little), not slot geometry.
+// Strict: a surcharged still-water deck keeps all five invariants. Disabled until the TPA t=0
+// ledger gap (24.5 ft3 booked too little, not slot geometry) is fixed. When a deck's fix lands,
+// move that deck from kKnownBad into the DwStillWater list (the characterization case for it
+// then goes with it); enable this test only when kKnownBad is empty.
 TEST_P(DwStillWaterKnownBad, DISABLED_AllInvariants) {
     SCOPED_TRACE(GetParam().issue);
     expect_all_invariants(run_still(GetParam().deck));

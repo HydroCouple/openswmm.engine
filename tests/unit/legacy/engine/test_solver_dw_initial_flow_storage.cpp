@@ -46,16 +46,24 @@ struct Method {
     double pinned_pct;  // today's |error| of the 0.02 deck, rounded up (percent)
 };
 
+// Only EXTRAN still fails. SLOT was fixed by e686a129 and has its own strict test below.
 constexpr Method kMethods[] = {
     {"extran", 51.0},  // 6.0 measured -50.854 %
-    {"slot", 61.0},    // 6.0 measured -60.741 %
 };
 
 class LegacyDwInitialFlowStorage : public ::testing::TestWithParam<Method> {};
 
 }  // namespace
 
-// Strict: an InitFlow leaves the continuity error alone (invariant 3). Disabled until the t=0
+// SLOT: fixed by e686a129, the strict test is enabled.
+TEST(LegacyDwInitialFlowStorageSlot, InitFlowDoesNotChangeContinuity) {
+    const double a = run_continuity_pct("initflow_slot_0");
+    const double b = run_continuity_pct("initflow_slot_0p02");
+    EXPECT_NEAR(b, a, 0.5) << "invariant 3: continuity error " << a << " % (InitFlow 0) vs " << b
+                           << " % (InitFlow 0.02)";
+}
+
+// Strict, EXTRAN: an InitFlow leaves the continuity error alone (invariant 3). Disabled until the t=0
 // ledger stops booking InitFlow conduits at normal depth (issue: not yet filed, "InitFlow
 // storage"). When the fix lands, enable it and delete the characterization case below.
 TEST_P(LegacyDwInitialFlowStorage, DISABLED_InitFlowDoesNotChangeContinuity) {
