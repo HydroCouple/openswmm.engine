@@ -431,15 +431,14 @@ TEST(ChebSection, MonotoneAreaOnRealSections) {
     // intersecting) chain once "inside at height t" is defined by the same
     // even-odd sort-and-pair rule width(y) already uses, which is exactly
     // what the synthetic "cap" segment in evalExact's own header comment
-    // constructs. That makes error 6 unreachable through the public
-    // compile(BElem*, n) API by ANY array of elements, not merely by ones
-    // that already passed fromPolyline/fromArcSpec's validation -- it is a
-    // pure defense against a hypothetical bug in chebFit/chebDeriv
-    // misrepresenting a function that is mathematically guaranteed
-    // monotonic, not a gate on any geometric input. Reaching it would need a
-    // seam into the anonymous-namespace RawPiece/pieceIsMonotone machinery
-    // this file cannot see, which is the same category as the already-
-    // accepted untested error-9 pool-exhaustion case in ChebSection.hpp.
+    // constructs. That does NOT make error 6 unreachable by any array of
+    // elements: arcs that cross past their chords reach it. A diamond whose
+    // sides bow inward by 0.45 was refused as NOT_MONOTONE before 48f2535d,
+    // which made fromArcSpec test arcs rather than chords for crossings. For
+    // a boundary fromPolyline or fromArcSpec accepts, error 6 guards against
+    // a fault in chebFit/chebDeriv, not against any geometry, and reaching it
+    // that way would need a seam into the anonymous-namespace
+    // RawPiece/pieceIsMonotone machinery this file cannot see.
     for (const auto& b : {circleOf(3.0), benchedOf(6.0, 4.0, 1.0)}) {
         ChebSection s;
         ASSERT_EQ(compile(s, b.data(), static_cast<int>(b.size())), 0);

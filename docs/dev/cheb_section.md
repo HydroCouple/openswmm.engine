@@ -351,6 +351,14 @@ lookup tables, and the shared solvers that consume them — are catalogued
 separately in @ref legacy_defects, which also records which of them
 `XSECT_GEOMETRY EXACT` removes and which it inherits unchanged.
 
+- **A piece can stop short of the fit target.** `compile()` splits a piece
+  whose fit does not resolve (or whose `rho_a` is below 1.2) at most three
+  times, then keeps it as it is. On some random arc-sided sections that
+  leaves the width and perimeter about 2e-6 off in relative terms while the
+  area stays near 1e-9 (`test_cheb_section_property.cpp` allows for it).
+  That is four orders below the legacy tables' error. Splitting deeper would
+  spend pieces that `kMaxPieces` caps, so some of those shapes would be
+  refused with error 5 instead.
 - **Resistance is still `R = A/P`** — a single Manning's `n` applies around
   the entire wetted perimeter. There is no composite-roughness treatment
   that varies `n` by which boundary element it is on (a channel with a
