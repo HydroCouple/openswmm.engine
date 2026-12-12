@@ -456,6 +456,10 @@ add_gtest_unit(test_engine_fv_pressure_reference test_fv_pressure_reference.cpp)
 add_gtest_unit(test_engine_fv_nonlinear_pressure_storage test_fv_nonlinear_pressure_storage.cpp)
 add_gtest_unit(test_engine_fv_pressure_candidate_adapter test_fv_pressure_candidate_adapter.cpp)
 add_gtest_unit(test_engine_fv_implicit_reach test_fv_implicit_reach.cpp)
+# A run-time section change on a solver whose cells live on a device marcher pulls
+# them before the reconciliation and binds the grown mesh to the device afterwards
+# (a recording marcher plays the device).
+add_gtest_unit(test_engine_fv_device_geometry_refresh test_fv_device_geometry_refresh.cpp)
 add_gtest_unit(test_engine_native_gmres test_native_gmres.cpp)
 add_gtest_unit(test_engine_fv_implicit_network test_fv_implicit_network.cpp)
 add_gtest_unit(test_engine_fv_conduit_condensation test_fv_conduit_condensation.cpp)

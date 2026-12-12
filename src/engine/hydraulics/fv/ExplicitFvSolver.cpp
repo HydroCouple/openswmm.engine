@@ -816,6 +816,13 @@ double ExplicitFvSolver::refreshConduitGeometry(int conduit, const FvGeometry& g
         return 0.0;
     const auto ur = static_cast<std::size_t>(conduit);
 
+    // With a device marcher the cell arrays stay on the device between advances
+    // (plan N3) and the host copies hold what the last advance uploaded. The
+    // reconciliation below reads and rewrites cell_a, so the device's values
+    // come down first; reinitialize() at the end pulled them AFTER the read and
+    // overwrote the reconciled areas with the device's old ones.
+    ensureHostCells();
+
     // The OLD closure must outlive the swap: CONSERVE_DEPTH inverts area in it
     // (depthOfArea -> areaOfDepth -> sectionArea -> eval->getAofY(g.xs, .)), so
     // a reference into mesh_->geom would read the new section halfway through.
@@ -934,6 +941,12 @@ double ExplicitFvSolver::refreshConduitGeometry(int conduit, const FvGeometry& g
                     cellRule(static_cast<std::size_t>(fp));
         }
     }
+
+    // The device holds its own copy of the mesh: geom has a new entry (and may
+    // have reallocated under the pointer the bind took), and this conduit's
+    // cells and faces point at it now. Bind the mesh as it is; the marcher
+    // copies all of it, a per-section upload being a follow-up.
+    refreshDeviceMesh();
 
     // Every cached quantity derived from the section is now wrong: depths and
     // free surfaces (refreshDepths), the node surface areas the coupling reads,
