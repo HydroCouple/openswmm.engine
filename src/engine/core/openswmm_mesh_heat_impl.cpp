@@ -133,10 +133,14 @@ int previewChannelGroundMap(const openswmm::SimulationContext& ctx,
         reason("The model has no parsed 2D mesh cells.");
         return SWMM_OK;
     }
-    if (std::size_t(link) >= ctx.links.xsect_batch_shape.size() ||
-        ctx.link_subtypes.conduit_row(link) < 0 ||
-        !openswmm::link::isOpenSection(ctx.links, static_cast<std::size_t>(link),
-                                       ctx.cheb_sections)) {
+    // This runs on an opened model, before initialize() fills xsect_batch_shape (0, DUMMY, an
+    // open shape): a link without a compiled section answers by its authored shape.
+    const auto ul = static_cast<std::size_t>(link);
+    if (ul >= ctx.links.xsect_batch_shape.size() || ctx.link_subtypes.conduit_row(link) < 0 ||
+        !(ctx.links.xsect_cheb_idx[ul] >= 0
+              ? openswmm::link::isOpenSection(ctx.links, ul, ctx.cheb_sections)
+              : openswmm::xsect::isOpen(
+                    openswmm::link::translateShape(ctx.links.xsect_shape[ul])))) {
         reason("MESH_CONTACTS requires an open conduit; this link is not eligible.");
         return SWMM_OK;
     }
