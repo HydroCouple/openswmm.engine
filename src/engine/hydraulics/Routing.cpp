@@ -258,7 +258,8 @@ void applyConduitLengthening(SimulationContext& ctx, RouteModel model) {
                 // xsect_isOpen is Amax == 1 (POWERFUNC, IRREGULAR and STREET
                 // included), and W(yFull) is wMax for every open shape — a
                 // transect's wMax IS its top-of-table width (transect.c:299).
-                if (xsect::isOpen(ctx.links.xsect_batch_shape[uj])) {
+                // A POLYGON channel is open by its compiled boundary.
+                if (link::isOpenSection(ctx.links, uj, ctx.cheb_sections)) {
                     double wFull = ctx.links.xsect_w_max[uj];
                     if (wFull > 0.0)
                         yFull = aFull / wFull;
@@ -929,14 +930,9 @@ void Router::computeConduitLosses(SimulationContext& ctx, double dt, double evap
             if (length <= 0.0)
                 length = CD.mod_length[ucr];
             int batch_shape = links.xsect_batch_shape[uj];
-            // isOpen(int) can't classify a compiled boundary (POLYGON, or any
-            // shape under XSECT_GEOMETRY EXACT) — look up ChebSection::is_open
-            // directly rather than building a full XSectParams for this check.
             const int cheb_idx = links.xsect_cheb_idx[uj];
-            const bool isOpenShape =
-                (cheb_idx >= 0 && static_cast<std::size_t>(cheb_idx) < ctx.cheb_sections.size())
-                    ? ctx.cheb_sections[static_cast<std::size_t>(cheb_idx)].is_open
-                    : xsect::isOpen(batch_shape);
+            // The compiled boundary decides for a POLYGON (or an EXACT section).
+            const bool isOpenShape = link::isOpenSection(links, uj, ctx.cheb_sections);
 
             // Evaporation for open conduits only.
             //
@@ -2107,8 +2103,7 @@ std::string fvDeviceStepCauses(const SimulationContext& ctx) {
         const auto uj = static_cast<std::size_t>(j);
         if (ctx.links.type[uj] != LinkType::CONDUIT)
             continue;
-        open_conduit =
-            open_conduit || xsect::isOpen(link::translateShape(ctx.links.xsect_shape[uj]));
+        open_conduit = open_conduit || link::isOpenSection(ctx.links, uj, ctx.cheb_sections);
         const int cr = ctx.link_subtypes.conduit_row(j);
         seepage = seepage || (cr >= 0 && static_cast<std::size_t>(cr) < CD.seep_rate.size() &&
                               CD.seep_rate[static_cast<std::size_t>(cr)] > 0.0);

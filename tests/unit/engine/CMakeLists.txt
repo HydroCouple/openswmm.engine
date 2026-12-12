@@ -401,6 +401,13 @@ add_gtest_unit(test_engine_polygon_link_api test_polygon_link_api.cpp)
 target_compile_definitions(test_engine_polygon_link_api PRIVATE
     OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
 
+# An open POLYGON channel is classified by its compiled boundary everywhere the
+# solver keys on open vs closed: Courant lengthening, the free surface the heat
+# and solute modules see, the section API. Writes under tests/output/polygon_open_channel.
+add_gtest_unit(test_engine_polygon_open_channel test_polygon_open_channel.cpp)
+target_compile_definitions(test_engine_polygon_open_channel PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
 # XSECT_GEOMETRY through the generic options key API (round trip, refusal
 # after open). Writes its one-conduit model under tests/output/options_api.
 add_gtest_unit(test_engine_xsect_geometry_option test_xsect_geometry_option.cpp)

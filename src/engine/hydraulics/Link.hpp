@@ -164,6 +164,22 @@ XSectParams buildXSectParams(const LinkData& links, std::size_t uj,
                              const std::vector<transect::TransectData>* transects = nullptr,
                              const std::deque<chebsec::ChebSection>* cheb_sections = nullptr);
 
+/**
+ * @brief Open-channel test for one link, read from its compiled section when it has one.
+ *
+ * A POLYGON link (or any shape compiled under XSECT_GEOMETRY EXACT) is open or closed by its
+ * boundary, recorded in ChebSection::is_open; its shape code alone cannot say. Every other link
+ * answers through xsect::isOpen(int) on its kernel shape, as before. The one classification the
+ * solver, the conduit losses, the heat modules and the section API share.
+ *
+ * @param[in] links          Link storage.
+ * @param[in] uj             Link index.
+ * @param[in] cheb_sections  The compiled-section pool (ctx.cheb_sections).
+ * @return True for an open channel.
+ */
+bool isOpenSection(const LinkData& links, std::size_t uj,
+                   const std::deque<chebsec::ChebSection>& cheb_sections);
+
 // ============================================================================
 // Batch functions (for routing hot loop)
 // ============================================================================

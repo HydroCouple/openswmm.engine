@@ -333,7 +333,7 @@ double linkFreeSurfaceFt2(const SimulationContext& ctx, int link) noexcept {
     const int cr = ctx.link_subtypes.conduit_row(link);
     if (cr < 0)
         return 0.0;
-    if (!xsect::isOpen(ctx.links.xsect_batch_shape[uj]))
+    if (!link::isOpenSection(ctx.links, uj, ctx.cheb_sections))
         return 0.0;
     const auto ucr = static_cast<std::size_t>(cr);
     const auto& CD = ctx.link_subtypes.conduits;

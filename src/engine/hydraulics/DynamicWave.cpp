@@ -2805,17 +2805,10 @@ void DWSolver::recomputeConduitLossOne(SimulationContext& ctx, double dt, int ci
                 length = CD.mod_length[ucr];
             const int shape = links.xsect_batch_shape[u];
 
-            // isOpen(int) can't classify a compiled boundary (POLYGON, or any
-            // shape under XSECT_GEOMETRY EXACT) — its open/closed-ness is a
-            // property of the specific ChebSection, not the shape code. Look
-            // that up directly rather than building the full XSectParams just
-            // for this early-exit check. (Named is_open_sect, not isOpenShape:
-            // that is a file-scope function here and a local would shadow it.)
-            const int cheb_idx = links.xsect_cheb_idx[u];
-            const bool is_open_sect =
-                (cheb_idx >= 0 && static_cast<std::size_t>(cheb_idx) < ctx.cheb_sections.size())
-                    ? ctx.cheb_sections[static_cast<std::size_t>(cheb_idx)].is_open
-                    : xsect::isOpen(shape);
+            // The compiled boundary decides for a POLYGON (or an EXACT section);
+            // see link::isOpenSection. (Named is_open_sect, not isOpenShape: that
+            // is a file-scope function here and a local would shadow it.)
+            const bool is_open_sect = link::isOpenSection(links, u, ctx.cheb_sections);
             // G-X4: an aquifer-coupled conduit runs the signed law even
             // with no [LOSSES] seepage rate — `[2D_AQUIFER_LINKS] KC` is
             // what lets a pipe that never leaked GAIN below the table.

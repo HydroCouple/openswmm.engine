@@ -16,6 +16,7 @@
 #include "../2d/mesh/MeshBuilder.hpp"
 #include "../2d/subsurface/SubsurfaceSections.hpp"
 #include "../transport/components/HeatFluxModules/HeatOverrides.hpp"
+#include "../hydraulics/Link.hpp"
 #include "../hydraulics/XSectBatch.hpp"
 #include "../core/SimulationContext.hpp"
 #include "../core/UnitConversion.hpp"
@@ -134,7 +135,8 @@ int previewChannelGroundMap(const openswmm::SimulationContext& ctx,
     }
     if (std::size_t(link) >= ctx.links.xsect_batch_shape.size() ||
         ctx.link_subtypes.conduit_row(link) < 0 ||
-        !openswmm::xsect::isOpen(ctx.links.xsect_batch_shape[link])) {
+        !openswmm::link::isOpenSection(ctx.links, static_cast<std::size_t>(link),
+                                       ctx.cheb_sections)) {
         reason("MESH_CONTACTS requires an open conduit; this link is not eligible.");
         return SWMM_OK;
     }

@@ -205,6 +205,14 @@ double getHydPower(double flow, double head_upstream, double head_downstream) {
 // Per-element: buildXSectParams
 // ============================================================================
 
+bool isOpenSection(const LinkData& links, std::size_t uj,
+                   const std::deque<chebsec::ChebSection>& cheb_sections) {
+    const int ci = links.xsect_cheb_idx[uj];
+    if (ci >= 0 && static_cast<std::size_t>(ci) < cheb_sections.size())
+        return cheb_sections[static_cast<std::size_t>(ci)].is_open;
+    return xsect::isOpen(links.xsect_batch_shape[uj]);
+}
+
 XSectParams buildXSectParams(const LinkData& links, std::size_t uj,
                              const std::vector<transect::TransectData>* transects,
                              const std::deque<chebsec::ChebSection>* cheb_sections) {
