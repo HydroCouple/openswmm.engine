@@ -712,19 +712,7 @@ SWMM_ENGINE_API int swmm_xsect_validate_boundary(const double* x, const double* 
 }
 
 SWMM_ENGINE_API const char* swmm_xsect_boundary_error_name(int code) {
-    // Indexed by the shared xsboundary::BoundaryError / chebsec::compile code.
-    static const char* const kNames[] = {"OK",
-                                         "TOO_FEW_POINTS",
-                                         "SELF_INTERSECTING",
-                                         "ZERO_AREA",
-                                         "NON_FINITE",
-                                         "PIECES_EXHAUSTED",
-                                         "NOT_MONOTONE",
-                                         "BULGE_TOO_LARGE",
-                                         "MALFORMED_CURVE_ROW",
-                                         "POOL_EXHAUSTED"};
-    constexpr int kCount = static_cast<int>(sizeof(kNames) / sizeof(kNames[0]));
-    return (code >= 0 && code < kCount) ? kNames[code] : nullptr;
+    return openswmm::xsboundary::boundaryErrorName(code);
 }
 
 SWMM_ENGINE_API int swmm_link_create_xsect(SWMM_Engine engine, int link_idx, SWMM_XSect* out) {

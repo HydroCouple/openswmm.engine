@@ -423,6 +423,13 @@ add_gtest_unit(test_engine_xpolygon_row_rule test_xpolygon_row_rule.cpp)
 target_compile_definitions(test_engine_xpolygon_row_rule PRIVATE
     OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
 
+# A POLYGON section that cannot be built is an error naming the link, the curve and
+# the reason; an unknown XSECT_GEOMETRY value is an error; the EXACT fallback has a
+# warning of its own. Writes under tests/output/polygon_diagnostics.
+add_gtest_unit(test_engine_polygon_diagnostics test_polygon_diagnostics.cpp)
+target_compile_definitions(test_engine_polygon_diagnostics PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
 # XSECT_GEOMETRY through the generic options key API (round trip, refusal
 # after open). Writes its one-conduit model under tests/output/options_api.
 add_gtest_unit(test_engine_xsect_geometry_option test_xsect_geometry_option.cpp)

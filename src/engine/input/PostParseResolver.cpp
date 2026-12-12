@@ -117,6 +117,45 @@ double legacyOffsetHeight(double offset, double invert_elev, SimulationContext& 
 
 using openswmm::format_error;
 using openswmm::format_warning;
+
+namespace {
+
+/// Why link @p uj's POLYGON row names no usable XPOLYGON curve, as the detail of an
+/// ERR_XSECT message; empty when it does, with @p ci the curve's table index.
+std::string polygon_curve_problem(const openswmm::SimulationContext& ctx, std::size_t uj, int& ci) {
+    const auto& cname = ctx.links.pump_curve_name[uj];
+    ci = -1;
+    if (cname.empty())
+        return "(POLYGON names no XPOLYGON curve)";
+    ci = ctx.find_curve(cname);
+    if (ci < 0 || ci >= static_cast<int>(ctx.tables.tables.size()))
+        return "(XPOLYGON curve " + cname + " is not defined)";
+    const auto& tbl = ctx.tables.tables[static_cast<std::size_t>(ci)];
+    if (tbl.type != openswmm::TableType::CURVE_XPOLYGON)
+        return "(curve " + cname + " is not an XPOLYGON curve)";
+    if (tbl.x.size() < 3)
+        return "(XPOLYGON curve " + cname + " has fewer than 3 vertices)";
+    return {};
+}
+
+/// "(Link C0: SELF_INTERSECTING, chords 0 and 2 cross)" and the like: a boundary or
+/// compile code with the element it names, as the detail of an ERR_CURVE_SEQUENCE message.
+std::string boundary_problem(const openswmm::SimulationContext& ctx, int j, int code, int element,
+                             int partner) {
+    const char* name = openswmm::xsboundary::boundaryErrorName(code);
+    std::string s = "(Link " + ctx.link_names.name_of(j) + ": " +
+                    (name ? std::string(name) : "code " + std::to_string(code));
+    if (code == static_cast<int>(openswmm::xsboundary::BoundaryError::SELF_INTERSECTING) &&
+        element >= 0)
+        s += ", chords " + std::to_string(element) + " and " + std::to_string(partner) + " cross";
+    else if (element >= 0)
+        s += " at vertex " + std::to_string(element);
+    else if (code == 5) // the compiler's PIECES_EXHAUSTED
+        s += ", more than " + std::to_string(openswmm::chebsec::kMaxPieces) + " pieces needed";
+    return s + ")";
+}
+
+} // namespace
 using openswmm::ERR_TRANSECT_MANNING;
 using openswmm::WarnCode;
 using openswmm::WARN_NEGATIVE_OFFSET;
@@ -3643,7 +3682,6 @@ void resolve_cross_references(SimulationContext& ctx) {
     // "near-equal geometries are different geometries" rule exists to catch,
     // just applied to a boolean parameter instead of a numeric one.
     {
-        int n_tables = static_cast<int>(ctx.tables.tables.size());
         std::map<std::tuple<int, double, bool>, int> polygon_memo;
         const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
         const double ucf_len = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(us)];
@@ -3652,13 +3690,14 @@ void resolve_cross_references(SimulationContext& ctx) {
             if (ctx.links.xsect_shape[uj] != XsectShape::POLYGON)
                 continue;
 
+            // A row whose curve cannot be used is an error naming the link; the
+            // link used to keep a zero section silently.
             const auto& cname = ctx.links.pump_curve_name[uj];
-            if (cname.empty())
+            int ci = -1;
+            if (const std::string why = polygon_curve_problem(ctx, uj, ci); !why.empty()) {
+                ctx.errors.push_back(format_error(ERR_XSECT, ctx.link_names.name_of(j), why));
                 continue;
-
-            int ci = ctx.find_curve(cname);
-            if (ci < 0 || ci >= n_tables)
-                continue;
+            }
 
             // Geom1 = scale (raw, display length units — 0/unset means "no
             // scale given", taken as 1.0 rather than collapsing the section
@@ -3678,9 +3717,13 @@ void resolve_cross_references(SimulationContext& ctx) {
             }
 
             std::string error;
-            if (resolve_polygon_section(ctx, j, &error) != 0) {
-                if (!error.empty())
-                    ctx.errors.push_back(format_error(ERR_CURVE_SEQUENCE, cname, error));
+            const int rc = resolve_polygon_section(ctx, j, &error);
+            if (rc != 0) {
+                // 1: the reference (caught above, kept for the API path); 2: the
+                // curve's boundary or its compile, named with the link and the reason.
+                ctx.errors.push_back(rc == 1
+                                         ? format_error(ERR_XSECT, ctx.link_names.name_of(j), error)
+                                         : format_error(ERR_CURVE_SEQUENCE, cname, error));
                 continue;
             }
             polygon_memo.emplace(std::tuple<int, double, bool>{ci, scale, is_open},
@@ -3986,11 +4029,17 @@ void resolve_cross_references(SimulationContext& ctx) {
                                 ctx.cheb_boundaries.push_back(std::move(elems));
                                 ctx.links.xsect_cheb_idx[uj] = cheb_idx;
                                 legacy_exact_memo.emplace(key, cheb_idx);
+                            } else {
+                                // LEGACY already evaluates this shape correctly, so
+                                // the link keeps its tables (xsect_cheb_idx stays -1);
+                                // the user asked for EXACT and is told.
+                                ctx.warnings.push_back(
+                                    format_warning(openswmm::WARN_XSECT_EXACT_FALLBACK,
+                                                   ctx.link_names.name_of(j)));
                             }
-                            // compile() failure: EXACT is alpha/best-effort for
-                            // a shape LEGACY already evaluates correctly, so
-                            // silently keep the LEGACY path (xsect_cheb_idx
-                            // stays -1) rather than failing the whole model.
+                        } else {
+                            ctx.warnings.push_back(format_warning(
+                                openswmm::WARN_XSECT_EXACT_FALLBACK, ctx.link_names.name_of(j)));
                         }
                     }
                     // The full values must describe the geometry the solver
@@ -4493,15 +4542,13 @@ void release_cheb_slot(SimulationContext& ctx, int slot) {
 
 int resolve_polygon_section(SimulationContext& ctx, int j, std::string* error) {
     const auto uj = static_cast<std::size_t>(j);
-    const auto& cname = ctx.links.pump_curve_name[uj];
-    if (cname.empty())
+    int ci = -1;
+    if (const std::string why = polygon_curve_problem(ctx, uj, ci); !why.empty()) {
+        if (error)
+            *error = why;
         return 1;
-    const int ci = ctx.find_curve(cname);
-    if (ci < 0 || ci >= static_cast<int>(ctx.tables.tables.size()))
-        return 1;
+    }
     const auto& tbl = ctx.tables.tables[static_cast<std::size_t>(ci)];
-    if (tbl.x.size() < 3)
-        return 1; // too few points; a_full stays 0
 
     const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
     const double scale = polygon_scale_ft(ctx.links.xsect_geom1[uj],
@@ -4518,11 +4565,12 @@ int resolve_polygon_section(SimulationContext& ctx, int j, std::string* error) {
     const double* bulge_ptr = tbl.bulge.empty() ? nullptr : tbl.bulge.data();
 
     std::vector<xsboundary::BElem> elems;
+    int bad = -1, partner = -1;
     int rc = xsboundary::fromArcSpec(px.data(), py.data(), bulge_ptr, static_cast<int>(px.size()),
-                                     elems);
+                                     elems, &bad, &partner);
     if (rc != 0) {
         if (error)
-            *error = "POLYGON boundary error " + std::to_string(rc);
+            *error = boundary_problem(ctx, j, rc, bad, partner);
         return 2;
     }
 
@@ -4530,7 +4578,7 @@ int resolve_polygon_section(SimulationContext& ctx, int j, std::string* error) {
     rc = chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()), is_open);
     if (rc != 0) {
         if (error)
-            *error = "POLYGON compile error " + std::to_string(rc);
+            *error = boundary_problem(ctx, j, rc, -1, -1);
         return 2;
     }
 

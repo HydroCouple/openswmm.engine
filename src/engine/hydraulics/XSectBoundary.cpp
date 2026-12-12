@@ -589,4 +589,19 @@ int fromArcSpec(const double* x, const double* y, const double* bulge, int n,
     return static_cast<int>(BoundaryError::OK);
 }
 
+const char* boundaryErrorName(int code) noexcept {
+    static const char* const kNames[] = {"OK",
+                                         "TOO_FEW_POINTS",
+                                         "SELF_INTERSECTING",
+                                         "ZERO_AREA",
+                                         "NON_FINITE",
+                                         "PIECES_EXHAUSTED",
+                                         "NOT_MONOTONE",
+                                         "BULGE_TOO_LARGE",
+                                         "MALFORMED_CURVE_ROW",
+                                         "POOL_EXHAUSTED"};
+    constexpr int kCount = static_cast<int>(sizeof(kNames) / sizeof(kNames[0]));
+    return (code >= 0 && code < kCount) ? kNames[code] : nullptr;
+}
+
 } // namespace openswmm::xsboundary

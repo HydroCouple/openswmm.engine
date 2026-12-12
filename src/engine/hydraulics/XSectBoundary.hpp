@@ -96,6 +96,12 @@ enum class BoundaryError : int {
     MALFORMED_CURVE_ROW = 8, ///< raised by the [CURVES] text parser, not here
 };
 
+/// The name of a boundary or compile code, "OK" ... "POOL_EXHAUSTED" for 0..9
+/// (the compiler's 5 PIECES_EXHAUSTED, 6 NOT_MONOTONE and 9 POOL_EXHAUSTED
+/// included); null for any other value. The one table behind the resolver's
+/// messages and swmm_xsect_boundary_error_name.
+const char* boundaryErrorName(int code) noexcept;
+
 // ===========================================================================
 // Green's theorem primitives — exact, no quadrature
 // ===========================================================================

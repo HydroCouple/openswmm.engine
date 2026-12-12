@@ -203,11 +203,13 @@ void recompute_conduit_flow_properties(SimulationContext& ctx, int j);
  *
  * @param ctx    Simulation context (mutated in place).
  * @param j      Link index; must already carry XsectShape::POLYGON.
- * @param error  Receives the message the resolver reports when the boundary
- *               or the compiler refuses the curve; may be null.
- * @returns 0 installed; 1 skipped because the link names no curve, the curve
- *          does not exist or has fewer than 3 vertices (the link keeps
- *          a_full 0, like an unresolved CUSTOM); 2 refused, @p error set.
+ * @param error  Receives the detail of the refusal, parenthesized; may be null.
+ * @returns 0 installed; 1 the row's reference cannot be used (no curve, an
+ *          unknown curve, one of another type, fewer than 3 vertices), with
+ *          @p error the detail of an ERR_XSECT message naming the link; 2 the
+ *          curve's boundary or its compile was refused, with @p error naming
+ *          the link and the reason for an ERR_CURVE_SEQUENCE message naming
+ *          the curve. The link keeps a_full 0 in both failure cases.
  */
 int resolve_polygon_section(SimulationContext& ctx, int j, std::string* error);
 
