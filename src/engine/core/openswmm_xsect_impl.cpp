@@ -798,7 +798,10 @@ SWMM_ENGINE_API int swmm_xsect_full_properties(SWMM_XSect h, double* y_full, dou
 SWMM_ENGINE_API int swmm_xsect_is_open(SWMM_XSect h, int* is_open) {
     CHECK_XSECT(h);
     CHECK_OUT(is_open);
-    *is_open = openswmm::xsect::isOpen(to_xsect(h)->params.type) ? 1 : 0;
+    // The section-aware overload: a compiled boundary (POLYGON, or any shape
+    // under XSECT_GEOMETRY EXACT) carries its open flag in ChebSection, not in
+    // the shape code.
+    *is_open = openswmm::xsect::isOpen(to_xsect(h)->params) ? 1 : 0;
     return SWMM_OK;
 }
 

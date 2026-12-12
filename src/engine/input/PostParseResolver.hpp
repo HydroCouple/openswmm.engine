@@ -189,6 +189,29 @@ void resolve_external_file_slots(SimulationContext& ctx, const std::string& anch
 void recompute_conduit_flow_properties(SimulationContext& ctx, int j);
 
 /**
+ * @brief Compile the POLYGON section a link references and install it.
+ *
+ * @details Reads the link's XPOLYGON curve name (@c pump_curve_name), its
+ *          Geom1 scale (display length units, 0 meaning 1) and Geom2 open
+ *          flag, scales the curve's vertices to feet, compiles the boundary
+ *          to a piecewise-Chebyshev section, appends it to
+ *          @c ctx.cheb_sections / @c ctx.cheb_boundaries and copies its
+ *          full-flow values onto the link. This is the per-link body shared
+ *          by @ref resolve_cross_references (parse time) and
+ *          swmm_link_set_xsect on an opened model, so a section assigned
+ *          through the API routes exactly like one read from the deck.
+ *
+ * @param ctx    Simulation context (mutated in place).
+ * @param j      Link index; must already carry XsectShape::POLYGON.
+ * @param error  Receives the message the resolver reports when the boundary
+ *               or the compiler refuses the curve; may be null.
+ * @returns 0 installed; 1 skipped because the link names no curve, the curve
+ *          does not exist or has fewer than 3 vertices (the link keeps
+ *          a_full 0, like an unresolved CUSTOM); 2 refused, @p error set.
+ */
+int resolve_polygon_section(SimulationContext& ctx, int j, std::string* error);
+
+/**
  * @brief The Manning's n a conduit actually routes with, before any Courant
  *        lengthening adjustment — legacy conduit_validate's @c roughness.
  *

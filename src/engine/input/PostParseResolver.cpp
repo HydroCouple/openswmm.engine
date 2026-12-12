@@ -70,6 +70,14 @@
 #include <unordered_map>
 #include <utility>
 
+namespace {
+/// Geom1 of a POLYGON row as a scale in feet: 0/unset means "no scale given",
+/// taken as 1.0 rather than collapsing the section to zero size.
+double polygon_scale_ft(double geom1, double ucf_len) {
+    return (geom1 > 0.0 ? geom1 : 1.0) / ucf_len;
+}
+} // namespace
+
 namespace openswmm::input {
 
 namespace {
@@ -3655,10 +3663,7 @@ void resolve_cross_references(SimulationContext& ctx) {
             // Geom1 = scale (raw, display length units — 0/unset means "no
             // scale given", taken as 1.0 rather than collapsing the section
             // to zero size). Geom2 = open-channel flag (0/1).
-            double scale = ctx.links.xsect_geom1[uj];
-            if (scale <= 0.0)
-                scale = 1.0;
-            scale /= ucf_len;
+            const double scale = polygon_scale_ft(ctx.links.xsect_geom1[uj], ucf_len);
             const bool is_open = ctx.links.xsect_geom2[uj] != 0.0;
 
             const auto memo = polygon_memo.find({ci, scale, is_open});
@@ -3672,46 +3677,14 @@ void resolve_cross_references(SimulationContext& ctx) {
                 continue;
             }
 
-            const auto& tbl = ctx.tables.tables[static_cast<std::size_t>(ci)];
-            if (tbl.x.size() < 3)
-                continue; // too few points; a_full stays 0
-
-            // Scale the raw curve coordinates (bulge is a dimensionless
-            // angle ratio, tan(theta/4) — it does NOT scale).
-            std::vector<double> px(tbl.x.size()), py(tbl.y.size());
-            for (std::size_t i = 0; i < tbl.x.size(); ++i) {
-                px[i] = tbl.x[i] * scale;
-                py[i] = tbl.y[i] * scale;
-            }
-            const double* bulge_ptr = tbl.bulge.empty() ? nullptr : tbl.bulge.data();
-
-            std::vector<xsboundary::BElem> elems;
-            int rc = xsboundary::fromArcSpec(px.data(), py.data(), bulge_ptr,
-                                             static_cast<int>(px.size()), elems);
-            if (rc != 0) {
-                ctx.errors.push_back(format_error(ERR_CURVE_SEQUENCE, cname,
-                                                  "POLYGON boundary error " + std::to_string(rc)));
+            std::string error;
+            if (resolve_polygon_section(ctx, j, &error) != 0) {
+                if (!error.empty())
+                    ctx.errors.push_back(format_error(ERR_CURVE_SEQUENCE, cname, error));
                 continue;
             }
-
-            chebsec::ChebSection cs{};
-            rc = chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()), is_open);
-            if (rc != 0) {
-                ctx.errors.push_back(format_error(ERR_CURVE_SEQUENCE, cname,
-                                                  "POLYGON compile error " + std::to_string(rc)));
-                continue;
-            }
-
-            const int cheb_idx = static_cast<int>(ctx.cheb_sections.size());
-            ctx.cheb_sections.push_back(cs);
-            ctx.cheb_boundaries.push_back(std::move(elems));
-
-            ctx.links.xsect_y_full[uj] = cs.y_full;
-            ctx.links.xsect_a_full[uj] = cs.a_full;
-            ctx.links.xsect_r_full[uj] = cs.r_full;
-            ctx.links.xsect_w_max[uj] = cs.w_max;
-            ctx.links.xsect_cheb_idx[uj] = cheb_idx;
-            polygon_memo.emplace(std::tuple<int, double, bool>{ci, scale, is_open}, cheb_idx);
+            polygon_memo.emplace(std::tuple<int, double, bool>{ci, scale, is_open},
+                                 ctx.links.xsect_cheb_idx[uj]);
         }
     }
 
@@ -4477,6 +4450,64 @@ void resolve_cross_references(SimulationContext& ctx) {
     // any in-parse re-types). No build-from-wide.
     ctx.node_subtypes.rebuild_index(ctx.nodes.count());
     lidnode::validate(ctx);
+}
+
+int resolve_polygon_section(SimulationContext& ctx, int j, std::string* error) {
+    const auto uj = static_cast<std::size_t>(j);
+    const auto& cname = ctx.links.pump_curve_name[uj];
+    if (cname.empty())
+        return 1;
+    const int ci = ctx.find_curve(cname);
+    if (ci < 0 || ci >= static_cast<int>(ctx.tables.tables.size()))
+        return 1;
+    const auto& tbl = ctx.tables.tables[static_cast<std::size_t>(ci)];
+    if (tbl.x.size() < 3)
+        return 1; // too few points; a_full stays 0
+
+    const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
+    const double scale = polygon_scale_ft(ctx.links.xsect_geom1[uj],
+                                          ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(us)]);
+    const bool is_open = ctx.links.xsect_geom2[uj] != 0.0;
+
+    // Scale the raw curve coordinates (bulge is a dimensionless angle ratio,
+    // tan(theta/4) — it does NOT scale).
+    std::vector<double> px(tbl.x.size()), py(tbl.y.size());
+    for (std::size_t i = 0; i < tbl.x.size(); ++i) {
+        px[i] = tbl.x[i] * scale;
+        py[i] = tbl.y[i] * scale;
+    }
+    const double* bulge_ptr = tbl.bulge.empty() ? nullptr : tbl.bulge.data();
+
+    std::vector<xsboundary::BElem> elems;
+    int rc = xsboundary::fromArcSpec(px.data(), py.data(), bulge_ptr, static_cast<int>(px.size()),
+                                     elems);
+    if (rc != 0) {
+        if (error)
+            *error = "POLYGON boundary error " + std::to_string(rc);
+        return 2;
+    }
+
+    chebsec::ChebSection cs{};
+    rc = chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()), is_open);
+    if (rc != 0) {
+        if (error)
+            *error = "POLYGON compile error " + std::to_string(rc);
+        return 2;
+    }
+
+    const int cheb_idx = static_cast<int>(ctx.cheb_sections.size());
+    ctx.cheb_sections.push_back(cs);
+    ctx.cheb_boundaries.push_back(std::move(elems));
+
+    ctx.links.xsect_y_full[uj] = cs.y_full;
+    ctx.links.xsect_a_full[uj] = cs.a_full;
+    ctx.links.xsect_r_full[uj] = cs.r_full;
+    ctx.links.xsect_w_max[uj] = cs.w_max;
+    ctx.links.xsect_s_full[uj] = cs.s_full;
+    ctx.links.xsect_s_max[uj] = cs.s_max;
+    ctx.links.xsect_yw_max[uj] = cs.yw_max;
+    ctx.links.xsect_cheb_idx[uj] = cheb_idx;
+    return 0;
 }
 
 } /* namespace openswmm::input */

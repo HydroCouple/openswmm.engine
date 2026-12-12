@@ -4009,14 +4009,21 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 const double scale =
                     (ctx.links.xsect_geom1[u] > 0.0) ? ctx.links.xsect_geom1[u] : 1.0;
                 const int open_flag = (ctx.links.xsect_geom2[u] != 0.0) ? 1 : 0;
-                if (warnings && ctx.links.pump_curve_name[u].empty())
+                // A boundary installed through the API names no curve: the
+                // [CURVES] section writes it as <link>_XSECT.
+                const int ci = ctx.links.xsect_cheb_idx[u];
+                std::string curve = ctx.links.pump_curve_name[u];
+                if (curve.empty() && ci >= 0 &&
+                    static_cast<size_t>(ci) < ctx.cheb_boundaries.size())
+                    curve = ctx.link_names.name_of(j) + "_XSECT";
+                if (warnings && curve.empty())
                     warnings->push_back("[XSECTIONS] link \"" + ctx.link_names.name_of(j) +
-                                        "\": POLYGON section has no XPOLYGON curve name (set at "
-                                        "run time); the written row cannot be read back");
+                                        "\": POLYGON section has neither an XPOLYGON curve nor a "
+                                        "compiled boundary; the written row cannot be read back");
                 std::fprintf(f, "%-16s %-16s %.17g %d %.17g %.17g %8d %s\n",
                              ctx.link_names.name_of(j).c_str(),
                              xsName(static_cast<int>(ctx.links.xsect_shape[u])), scale, open_flag,
-                             0.0, 0.0, xbarrels, ctx.links.pump_curve_name[u].c_str());
+                             0.0, 0.0, xbarrels, curve.c_str());
                 continue;
             }
             double g1, g2, g3, g4;
@@ -4850,7 +4857,19 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
 
     // [CURVES]
     {
-        bool has = false;
+        // A POLYGON link whose boundary was installed through the API names no
+        // curve. The file gets one, <link>_XSECT, in display length units so
+        // the scale 1 of its [XSECTIONS] row reads it back as written.
+        std::vector<int> anonymous_polygons;
+        for (int j = 0; j < ctx.n_links(); ++j) {
+            const auto u = static_cast<size_t>(j);
+            const int ci = ctx.links.xsect_cheb_idx[u];
+            if (ctx.links.xsect_shape[u] == XsectShape::POLYGON &&
+                ctx.links.pump_curve_name[u].empty() && ci >= 0 &&
+                static_cast<size_t>(ci) < ctx.cheb_boundaries.size())
+                anonymous_polygons.push_back(j);
+        }
+        bool has = !anonymous_polygons.empty();
         for (const auto& t : ctx.tables.tables)
             if (t.type != TableType::TIMESERIES) {
                 has = true;
@@ -4902,6 +4921,29 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                     else
                         std::fprintf(f, "%-16s %-12s %.17g %.17g\n", tN(ctx, t),
                                      (k == 0 ? lbl : ""), tb.x[k], tb.y[k]);
+                }
+            }
+            // The compiled chain is in feet, already counter-clockwise with
+            // its lowest point at 0; an arc's bulge is tan(sweep / 4).
+            const double len = ucf::Ucf[ucf::LENGTH][static_cast<size_t>(
+                ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units)))];
+            for (int j : anonymous_polygons) {
+                const auto& elems = ctx.cheb_boundaries[static_cast<size_t>(
+                    ctx.links.xsect_cheb_idx[static_cast<size_t>(j)])];
+                bool with_bulge = false;
+                for (const auto& e : elems)
+                    if (e.radius != 0.0)
+                        with_bulge = true;
+                const std::string name = ctx.link_names.name_of(j) + "_XSECT";
+                for (size_t k = 0; k < elems.size(); ++k) {
+                    const auto& e = elems[k];
+                    if (with_bulge)
+                        std::fprintf(f, "%-16s %-12s %.17g %.17g %.17g\n", name.c_str(),
+                                     (k == 0 ? "XPOLYGON" : ""), e.x0 * len, e.y0 * len,
+                                     (e.radius != 0.0 ? std::tan(0.25 * (e.a1 - e.a0)) : 0.0));
+                    else
+                        std::fprintf(f, "%-16s %-12s %.17g %.17g\n", name.c_str(),
+                                     (k == 0 ? "XPOLYGON" : ""), e.x0 * len, e.y0 * len);
                 }
             }
         }
