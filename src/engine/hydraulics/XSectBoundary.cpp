@@ -39,14 +39,6 @@ namespace {
 constexpr double kPi = constants::PI_EXACT;
 constexpr double kTwoPi = 2.0 * kPi;
 
-bool allFinite(const double* a, int n) noexcept {
-    for (int i = 0; i < n; ++i) {
-        if (!std::isfinite(a[i]))
-            return false;
-    }
-    return true;
-}
-
 /// Angles (within one sweep of @p e, magnitude <= 2*pi) where sin(theta) ==
 /// (y-cy)/r, i.e. where the arc's own y(theta) crosses @p y. Ascending order.
 int arcCrossingAngles(const BElem& e, double y, double theta_out[2]) noexcept {
@@ -503,15 +495,26 @@ int fromPolyline(const double* x, const double* y, int n, std::vector<BElem>& ou
 }
 
 int fromArcSpec(const double* x, const double* y, const double* bulge, int n,
-                std::vector<BElem>& out) {
+                std::vector<BElem>& out, int* bad_element, int* bad_partner) {
+    if (bad_element)
+        *bad_element = -1;
+    if (bad_partner)
+        *bad_partner = -1;
     if (n < 3)
         return static_cast<int>(BoundaryError::TOO_FEW_POINTS);
-    if (!allFinite(x, n) || !allFinite(y, n) || (bulge != nullptr && !allFinite(bulge, n))) {
-        return static_cast<int>(BoundaryError::NON_FINITE);
+    for (int i = 0; i < n; ++i) {
+        if (!std::isfinite(x[i]) || !std::isfinite(y[i]) ||
+            (bulge != nullptr && !std::isfinite(bulge[i]))) {
+            if (bad_element)
+                *bad_element = i;
+            return static_cast<int>(BoundaryError::NON_FINITE);
+        }
     }
     if (bulge != nullptr) {
         for (int i = 0; i < n; ++i) {
             if (std::fabs(bulge[i]) > 1.0) {
+                if (bad_element)
+                    *bad_element = i;
                 return static_cast<int>(BoundaryError::BULGE_TOO_LARGE);
             }
         }
@@ -530,6 +533,10 @@ int fromArcSpec(const double* x, const double* y, const double* bulge, int n,
             const BElem& ei = chain[static_cast<std::size_t>(i)];
             const BElem& ej = chain[static_cast<std::size_t>(j)];
             if (segmentsIntersect(ei.x0, ei.y0, ei.x1, ei.y1, ej.x0, ej.y0, ej.x1, ej.y1)) {
+                if (bad_element)
+                    *bad_element = i;
+                if (bad_partner)
+                    *bad_partner = j;
                 return static_cast<int>(BoundaryError::SELF_INTERSECTING);
             }
         }

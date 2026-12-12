@@ -44,6 +44,8 @@
 #include "../hydraulics/Street.hpp"
 #include "../hydraulics/Transect.hpp"
 #include "../hydraulics/XSectBatch.hpp"
+#include "../hydraulics/XSectBoundary.hpp"
+#include "../hydraulics/ChebSection.hpp"
 #include "UnitConversion.hpp"
 #include "TypeHelpers.hpp"
 
@@ -616,6 +618,113 @@ SWMM_ENGINE_API int swmm_xsect_create_street(double width, double curb_height, d
     h->adoptTable(-1);
     *out = h.release();
     return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_xsect_create_polygon(const double* x, const double* y, const double* bulge,
+                                              int n, double scale, int is_open, int unit_system,
+                                              SWMM_XSect* out) {
+    CHECK_OUT(out);
+    *out = nullptr;
+    CHECK_OUT(x);
+    CHECK_OUT(y);
+    if (n < 3)
+        return SWMM_ERR_BADPARAM;
+    if (!valid_unit_system(unit_system))
+        return SWMM_ERR_BADPARAM;
+    if (!(scale > 0.0) || !std::isfinite(scale))
+        return SWMM_ERR_BADPARAM;
+
+    // The resolver's operations for an [XSECTIONS] POLYGON row: the scale is
+    // taken to feet first, then applied to the raw vertices. A bulge is
+    // dimensionless.
+    const double ucf =
+        openswmm::ucf::Ucf[openswmm::ucf::LENGTH][static_cast<std::size_t>(unit_system)];
+    const double k = scale / ucf;
+    const auto un = static_cast<std::size_t>(n);
+    std::vector<double> px(un), py(un);
+    for (std::size_t i = 0; i < un; ++i) {
+        px[i] = x[i] * k;
+        py[i] = y[i] * k;
+    }
+    std::vector<openswmm::xsboundary::BElem> elems;
+    if (openswmm::xsboundary::fromArcSpec(px.data(), py.data(), bulge, n, elems) != 0)
+        return SWMM_ERR_GEOMETRY;
+
+    auto h = std::make_unique<XSectHandle>();
+    if (openswmm::chebsec::compile(h->cheb, elems.data(), static_cast<int>(elems.size()),
+                                   is_open != 0) != 0)
+        return SWMM_ERR_GEOMETRY;
+    if (!(h->cheb.y_full > 0.0) || !(h->cheb.a_full > 0.0))
+        return SWMM_ERR_GEOMETRY;
+
+    h->shape = XsectShape::POLYGON;
+    h->unit_system = unit_system;
+    h->flow_units = kFlowUnitsForSystem[static_cast<std::size_t>(unit_system)];
+    // The fields link::buildXSectParams copies off a POLYGON link, so this
+    // handle answers exactly as one from swmm_link_create_xsect would.
+    h->params.type = openswmm::link::translateShape(XsectShape::POLYGON);
+    h->params.y_full = h->cheb.y_full;
+    h->params.a_full = h->cheb.a_full;
+    h->params.w_max = h->cheb.w_max;
+    h->params.r_full = h->cheb.r_full;
+    h->params.s_full = h->cheb.s_full;
+    h->params.s_max = h->cheb.s_max;
+    h->params.cheb = &h->cheb;
+    *out = h.release();
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_xsect_validate_boundary(const double* x, const double* y,
+                                                 const double* bulge, int n, int is_open, int* code,
+                                                 int* element, int* partner, int* pieces_used,
+                                                 int* pieces_max) {
+    if (code)
+        *code = 0;
+    if (element)
+        *element = -1;
+    if (partner)
+        *partner = -1;
+    if (pieces_used)
+        *pieces_used = 0;
+    if (pieces_max)
+        *pieces_max = openswmm::chebsec::kMaxPieces;
+    if (!x || !y || n < 0)
+        return SWMM_ERR_BADPARAM;
+
+    std::vector<openswmm::xsboundary::BElem> elems;
+    int bad = -1, mate = -1;
+    int rc = openswmm::xsboundary::fromArcSpec(x, y, bulge, n, elems, &bad, &mate);
+    if (rc == 0) {
+        // A ChebSection is 19 kB: heap, not stack.
+        auto cs = std::make_unique<openswmm::chebsec::ChebSection>();
+        rc = openswmm::chebsec::compile(*cs, elems.data(), static_cast<int>(elems.size()),
+                                        is_open != 0);
+        if (rc == 0 && pieces_used)
+            *pieces_used = cs->n_pieces;
+    }
+    if (code)
+        *code = rc;
+    if (element)
+        *element = bad;
+    if (partner)
+        *partner = mate;
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API const char* swmm_xsect_boundary_error_name(int code) {
+    // Indexed by the shared xsboundary::BoundaryError / chebsec::compile code.
+    static const char* const kNames[] = {"OK",
+                                         "TOO_FEW_POINTS",
+                                         "SELF_INTERSECTING",
+                                         "ZERO_AREA",
+                                         "NON_FINITE",
+                                         "PIECES_EXHAUSTED",
+                                         "NOT_MONOTONE",
+                                         "BULGE_TOO_LARGE",
+                                         "MALFORMED_CURVE_ROW",
+                                         "POOL_EXHAUSTED"};
+    constexpr int kCount = static_cast<int>(sizeof(kNames) / sizeof(kNames[0]));
+    return (code >= 0 && code < kCount) ? kNames[code] : nullptr;
 }
 
 SWMM_ENGINE_API int swmm_link_create_xsect(SWMM_Engine engine, int link_idx, SWMM_XSect* out) {

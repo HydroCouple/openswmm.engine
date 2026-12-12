@@ -355,9 +355,14 @@ int fromPolyline(const double* x, const double* y, int n, std::vector<BElem>& ou
  *          SELF_INTERSECTING / ZERO_AREA / NON_FINITE / BULGE_TOO_LARGE.
  *          MALFORMED_CURVE_ROW (8) is never returned here — it belongs to
  *          the [CURVES] text-row parser that produces these arrays.
+ * @param[out] bad_element  optional: the vertex whose coordinate or bulge is
+ *             NON_FINITE / BULGE_TOO_LARGE, or the first of the two chords
+ *             that cross (chord i leaves vertex i); -1 for any other result.
+ * @param[out] bad_partner  optional: the second crossing chord for
+ *             SELF_INTERSECTING; -1 otherwise.
  */
 int fromArcSpec(const double* x, const double* y, const double* bulge, int n,
-                std::vector<BElem>& out);
+                std::vector<BElem>& out, int* bad_element = nullptr, int* bad_partner = nullptr);
 
 } // namespace openswmm::xsboundary
 
