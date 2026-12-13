@@ -32,6 +32,8 @@ inline constexpr const char* kNetcdfDimensionOnly =
  * @brief Write a scalar NUL-terminated string attribute, sized as the dimension-scale library
  * sizes CLASS and NAME.
  * @param[in] loc Borrowed open object; the attribute must not exist yet.
+ * @param[in] name Attribute name (CLASS or NAME).
+ * @param[in] value NUL-terminated string the attribute holds.
  * @return The write status, negative on any failure.
  */
 inline herr_t writeScaleAttribute(hid_t loc, const char* name, const char* value) {
