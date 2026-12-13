@@ -362,6 +362,13 @@ int fromPolyline(const double* x, const double* y, int n, std::vector<BElem>& ou
  *          SELF_INTERSECTING / ZERO_AREA / NON_FINITE / BULGE_TOO_LARGE.
  *          MALFORMED_CURVE_ROW (8) is never returned here — it belongs to
  *          the [CURVES] text-row parser that produces these arrays.
+ * @param[in]  x            the n vertices' x coordinates.
+ * @param[in]  y            the n vertices' y coordinates.
+ * @param[in]  bulge        the n bulges, `bulge[i]` for the segment from vertex i to vertex
+ *             (i+1) mod n; null for an all-straight boundary.
+ * @param[in]  n            the vertex count.
+ * @param[out] out          on success, the boundary's elements, counterclockwise, with its
+ *             lowest point at y = 0; left as it was on any error.
  * @param[out] bad_element  optional: the vertex whose coordinate or bulge is
  *             NON_FINITE / BULGE_TOO_LARGE, or the first of the two elements
  *             that meet (element i leaves vertex i); -1 for any other result.
