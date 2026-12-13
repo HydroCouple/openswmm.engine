@@ -23,16 +23,16 @@
 namespace {
 
 struct StillResult {
-    double init_storage = std::numeric_limits<double>::quiet_NaN();   // ft3
-    double final_storage = std::numeric_limits<double>::quiet_NaN();  // ft3
-    double flow_err_pct = 100.0;                                      // percent
+    double init_storage = std::numeric_limits<double>::quiet_NaN();  // ft3
+    double final_storage = std::numeric_limits<double>::quiet_NaN(); // ft3
+    double flow_err_pct = 100.0;                                     // percent
 };
 
 StillResult run_still(const std::string& deck) {
     StillResult r;
     const std::string base = std::string(DW_INIT) + "_legacy_" + deck;
-    EXPECT_EQ(swmm_open((std::string(DW_INIT) + deck + ".inp").c_str(),
-                        (base + ".rpt").c_str(), (base + ".out").c_str()),
+    EXPECT_EQ(swmm_open((std::string(DW_INIT) + deck + ".inp").c_str(), (base + ".rpt").c_str(),
+                        (base + ".out").c_str()),
               0);
     EXPECT_EQ(swmm_start(1), 0);
     double t = 0.0;
@@ -46,11 +46,11 @@ StillResult run_still(const std::string& deck) {
     swmm_getMassBalErr(&runoffErr, &flowErr, &qualErr);
     r.flow_err_pct = flowErr;
     swmm_RoutingTotals totals{};
-    swmm_getSystemRoutingTotals(&totals);  // exact ft3, not the report's 3-decimal ha-m
+    swmm_getSystemRoutingTotals(&totals); // exact ft3, not the report's 3-decimal ha-m
     r.init_storage = totals.initStorage;
     r.final_storage = totals.finalStorage;
     EXPECT_EQ(swmm_report(), 0);
-    swmm_close();  // flushes the report file, so read it only after this
+    swmm_close(); // flushes the report file, so read it only after this
     return r;
 }
 
@@ -64,12 +64,14 @@ void expect_storage_and_continuity(const StillResult& r) {
 
 class LegacyDwStillWater : public ::testing::TestWithParam<const char*> {};
 
-}  // namespace
+} // namespace
 
 // Controls (nothing is surcharged), EXTRAN at 2.0 m, and SLOT at 2.0 m (fixed by e686a129):
 // invariants 3 and 4 hold.
-TEST_P(LegacyDwStillWater, Invariants3And4) { expect_storage_and_continuity(run_still(GetParam())); }
+TEST_P(LegacyDwStillWater, Invariants3And4) {
+    expect_storage_and_continuity(run_still(GetParam()));
+}
 
 INSTANTIATE_TEST_SUITE_P(Decks, LegacyDwStillWater,
-                         ::testing::Values("still_extran_0p5", "still_slot_0p5",
-                                           "still_extran_2p0", "still_slot_2p0"));
+                         ::testing::Values("still_extran_0p5", "still_slot_0p5", "still_extran_2p0",
+                                           "still_slot_2p0"));

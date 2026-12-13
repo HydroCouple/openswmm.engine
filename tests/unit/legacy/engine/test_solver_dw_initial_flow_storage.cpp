@@ -23,8 +23,8 @@ namespace {
 /// Routing continuity error of one deck, percent.
 double run_continuity_pct(const std::string& deck) {
     const std::string base = std::string(DW_INIT) + "_legacy_" + deck;
-    EXPECT_EQ(swmm_open((std::string(DW_INIT) + deck + ".inp").c_str(),
-                        (base + ".rpt").c_str(), (base + ".out").c_str()),
+    EXPECT_EQ(swmm_open((std::string(DW_INIT) + deck + ".inp").c_str(), (base + ".rpt").c_str(),
+                        (base + ".out").c_str()),
               0);
     EXPECT_EQ(swmm_start(1), 0);
     double t = 0.0;
@@ -43,17 +43,17 @@ double run_continuity_pct(const std::string& deck) {
 
 struct Method {
     const char* name;
-    double pinned_pct;  // today's |error| of the 0.02 deck, rounded up (percent)
+    double pinned_pct; // today's |error| of the 0.02 deck, rounded up (percent)
 };
 
 // Only EXTRAN still fails. SLOT was fixed by e686a129 and has its own strict test below.
 constexpr Method kMethods[] = {
-    {"extran", 51.0},  // 6.0 measured -50.854 %
+    {"extran", 51.0}, // 6.0 measured -50.854 %
 };
 
 class LegacyDwInitialFlowStorage : public ::testing::TestWithParam<Method> {};
 
-}  // namespace
+} // namespace
 
 // SLOT: fixed by e686a129, the strict test is enabled.
 TEST(LegacyDwInitialFlowStorageSlot, InitFlowDoesNotChangeContinuity) {

@@ -21,15 +21,15 @@
 
 namespace {
 
-constexpr double kNotConvergingCeilingPct = 1.0;  // policy.md, decision 1
-constexpr double kExtranVariableStepCeilingPct = 3.27;  // policy.md, decision 10
+constexpr double kNotConvergingCeilingPct = 1.0;       // policy.md, decision 1
+constexpr double kExtranVariableStepCeilingPct = 3.27; // policy.md, decision 10
 
 struct RunStats {
     double pct_non_converged = -1.0;
     int n_steps = 0;
-    double avg_step = -1.0;  // seconds
-    double max_step = -1.0;  // seconds
-    double min_step = -1.0;  // seconds
+    double avg_step = -1.0; // seconds
+    double max_step = -1.0; // seconds
+    double min_step = -1.0; // seconds
 };
 
 /// Run the three-pipe deck to its end with the given option overrides and read the statistics.
@@ -40,10 +40,11 @@ RunStats run_slot3(const char* tag, const char* surcharge, const char* routing_s
     const std::string bin = std::string("dw_solver_health/_") + tag + ".out";
     SWMM_Engine e = swmm_engine_create();
     EXPECT_NE(e, nullptr);
-    if (e == nullptr) return out;
-    EXPECT_EQ(swmm_engine_open(e, "dw_solver_health/slot3_fixed.inp", rpt.c_str(), bin.c_str(),
-                               nullptr),
-              SWMM_OK);
+    if (e == nullptr)
+        return out;
+    EXPECT_EQ(
+        swmm_engine_open(e, "dw_solver_health/slot3_fixed.inp", rpt.c_str(), bin.c_str(), nullptr),
+        SWMM_OK);
     EXPECT_EQ(swmm_options_set(e, "SURCHARGE_METHOD", surcharge), SWMM_OK);
     EXPECT_EQ(swmm_options_set(e, "ROUTING_STEP", routing_step), SWMM_OK);
     EXPECT_EQ(swmm_options_set(e, "VARIABLE_STEP", variable_step), SWMM_OK);
@@ -66,7 +67,7 @@ RunStats run_slot3(const char* tag, const char* surcharge, const char* routing_s
     return out;
 }
 
-}  // namespace
+} // namespace
 
 // Known good: the 5 s step is well inside the iteration's stability limit.
 TEST(DwSolverHealth, SlotFixed5sConverges) {

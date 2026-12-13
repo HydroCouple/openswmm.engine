@@ -26,15 +26,15 @@
 
 namespace {
 
-constexpr double kNotConvergingCeilingPct = 1.0;        // policy.md, decision 1
-constexpr double kExtranVariableStepCeilingPct = 3.27;  // policy.md, decision 10
+constexpr double kNotConvergingCeilingPct = 1.0;       // policy.md, decision 1
+constexpr double kExtranVariableStepCeilingPct = 3.27; // policy.md, decision 10
 
 struct RunStats {
     double pct_non_converged = std::numeric_limits<double>::quiet_NaN();
     int n_steps = 0;
-    double avg_step = std::numeric_limits<double>::quiet_NaN();  // seconds, from the report
-    double max_step = std::numeric_limits<double>::quiet_NaN();  // seconds, from the report
-    double min_step = std::numeric_limits<double>::quiet_NaN();  // seconds, from the report
+    double avg_step = std::numeric_limits<double>::quiet_NaN(); // seconds, from the report
+    double max_step = std::numeric_limits<double>::quiet_NaN(); // seconds, from the report
+    double min_step = std::numeric_limits<double>::quiet_NaN(); // seconds, from the report
 };
 
 /// Value after a report label, e.g. "% of Steps Not Converging   :    0.00". NaN if absent.
@@ -44,9 +44,11 @@ double report_number(const std::string& path, const char* label) {
     const std::string key(label);
     while (std::getline(in, line)) {
         const std::size_t pos = line.find(key);
-        if (pos == std::string::npos) continue;
+        if (pos == std::string::npos)
+            continue;
         std::size_t p = pos + key.size();
-        while (p < line.size() && (line[p] == ' ' || line[p] == '.' || line[p] == ':')) ++p;
+        while (p < line.size() && (line[p] == ' ' || line[p] == '.' || line[p] == ':'))
+            ++p;
         return std::strtod(line.c_str() + p, nullptr);
     }
     ADD_FAILURE() << "report line not found: '" << label << "' in " << path;
@@ -85,12 +87,13 @@ RunStats run_deck(const std::string& inp, const std::string& tag, double routing
     int err = 0;
     do {
         err = swmm_step(&t);
-        if (!err) ++out.n_steps;
+        if (!err)
+            ++out.n_steps;
     } while (!err && t > 0.0);
     EXPECT_EQ(err, 0) << "swmm_step failed";
     EXPECT_EQ(swmm_end(), 0);
     EXPECT_EQ(swmm_report(), 0);
-    swmm_close();  // flushes the report file, so read it only after this
+    swmm_close(); // flushes the report file, so read it only after this
     out.pct_non_converged = report_number(base + ".rpt", "% of Steps Not Converging");
     out.avg_step = report_number(base + ".rpt", "Average Time Step");
     out.max_step = report_number(base + ".rpt", "Maximum Time Step");
@@ -98,7 +101,7 @@ RunStats run_deck(const std::string& inp, const std::string& tag, double routing
     return out;
 }
 
-}  // namespace
+} // namespace
 
 // Known good: the 5 s step is well inside the iteration's stability limit.
 TEST(SolverDwSolverHealth, SlotFixed5sConverges) {

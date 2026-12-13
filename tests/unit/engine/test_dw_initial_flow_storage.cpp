@@ -24,9 +24,9 @@ namespace {
 
 struct FlowResult {
     bool ran = false;
-    double init_storage = 0.0;   // ft3
-    double final_storage = 0.0;  // ft3
-    double continuity = 0.0;     // fraction
+    double init_storage = 0.0;  // ft3
+    double final_storage = 0.0; // ft3
+    double continuity = 0.0;    // fraction
 };
 
 FlowResult run_deck(const std::string& deck) {
@@ -36,7 +36,8 @@ FlowResult run_deck(const std::string& deck) {
     const std::string bin = "dw_initial_state/_" + deck + ".out";
     SWMM_Engine e = swmm_engine_create();
     EXPECT_NE(e, nullptr);
-    if (e == nullptr) return r;
+    if (e == nullptr)
+        return r;
     EXPECT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(), bin.c_str(), nullptr), SWMM_OK);
     EXPECT_EQ(swmm_engine_initialize(e), SWMM_OK);
     EXPECT_EQ(swmm_engine_start(e, 1), SWMM_OK);
@@ -76,17 +77,17 @@ void expect_same_storage(const char* method) {
 
 struct Method {
     const char* name;
-    double pinned_continuity;  // today's |error| of the 0.02 deck, rounded up (fraction)
+    double pinned_continuity; // today's |error| of the 0.02 deck, rounded up (fraction)
 };
 
 // Only EXTRAN still fails. SLOT was fixed by e686a129 and has its own strict test below.
 constexpr Method kMethods[] = {
-    {"extran", 0.51},  // measured -50.854 %
+    {"extran", 0.51}, // measured -50.854 %
 };
 
 class DwInitialFlowStorage : public ::testing::TestWithParam<Method> {};
 
-}  // namespace
+} // namespace
 
 // SLOT: fixed by e686a129, the strict test is enabled.
 TEST(DwInitialFlowStorageSlot, InitFlowDoesNotChangeStorage) {

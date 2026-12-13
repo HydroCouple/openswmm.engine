@@ -31,12 +31,12 @@ constexpr double kM3ToFt3 = 1.0 / 0.02832;
 
 struct StillResult {
     bool ran = false;
-    double max_flow = 0.0;         // m3/s, over all links and all steps
-    double max_head_drift = 0.0;   // m, over all nodes and all steps
-    double init_storage = 0.0;     // ft3
-    double final_storage = 0.0;    // ft3
-    double continuity = 0.0;       // fraction
-    double first_step_volume = 0.0;  // ft3, nodes + links after the first step
+    double max_flow = 0.0;          // m3/s, over all links and all steps
+    double max_head_drift = 0.0;    // m, over all nodes and all steps
+    double init_storage = 0.0;      // ft3
+    double final_storage = 0.0;     // ft3
+    double continuity = 0.0;        // fraction
+    double first_step_volume = 0.0; // ft3, nodes + links after the first step
 };
 
 StillResult run_still(const std::string& deck) {
@@ -46,7 +46,8 @@ StillResult run_still(const std::string& deck) {
     const std::string bin = "dw_initial_state/_" + deck + ".out";
     SWMM_Engine e = swmm_engine_create();
     EXPECT_NE(e, nullptr);
-    if (e == nullptr) return r;
+    if (e == nullptr)
+        return r;
     EXPECT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(), bin.c_str(), nullptr), SWMM_OK);
     EXPECT_EQ(swmm_engine_initialize(e), SWMM_OK);
     EXPECT_EQ(swmm_engine_start(e, 1), SWMM_OK);
@@ -54,7 +55,8 @@ StillResult run_still(const std::string& deck) {
     const int nn = swmm_node_count(e);
     const int nl = swmm_link_count(e);
     std::vector<double> head0(nn, 0.0);
-    for (int i = 0; i < nn; ++i) swmm_node_get_head(e, i, &head0[i]);
+    for (int i = 0; i < nn; ++i)
+        swmm_node_get_head(e, i, &head0[i]);
 
     double t = 0.0;
     bool first = true;
@@ -103,8 +105,8 @@ StillResult run_still(const std::string& deck) {
 /// Invariants 1 and 2: nothing moves.
 void expect_nothing_moves(const StillResult& r) {
     EXPECT_LT(r.max_flow, 1e-6) << "invariant 1: max link flow " << r.max_flow << " m3/s";
-    EXPECT_LT(r.max_head_drift, 1e-6) << "invariant 2: max node head change " << r.max_head_drift
-                                      << " m";
+    EXPECT_LT(r.max_head_drift, 1e-6)
+        << "invariant 2: max node head change " << r.max_head_drift << " m";
 }
 
 /// All five invariants of the plan's brief S2.
@@ -138,11 +140,13 @@ constexpr KnownBad kKnownBad[] = {
 class DwStillWater : public ::testing::TestWithParam<const char*> {};
 class DwStillWaterKnownBad : public ::testing::TestWithParam<KnownBad> {};
 
-}  // namespace
+} // namespace
 
 // Controls (nothing is surcharged), and the 2.0 m decks that book their t=0 water (EXTRAN, SLOT,
 // DYNAMIC_SLOT): all five invariants hold.
-TEST_P(DwStillWater, AllInvariants) { expect_all_invariants(run_still(GetParam())); }
+TEST_P(DwStillWater, AllInvariants) {
+    expect_all_invariants(run_still(GetParam()));
+}
 
 INSTANTIATE_TEST_SUITE_P(Decks, DwStillWater,
                          ::testing::Values("still_extran_0p5", "still_slot_0p5",
