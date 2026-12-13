@@ -342,8 +342,8 @@ std::string SubsurfaceSolver::initialize(const MeshData& mesh, const InertialEdg
         return {};
 
     options_ = cfg.options;
-    if (options_.independent_clock && opts.reconstruction_order == 2)
-        return "GW_CLOCK INDEPENDENT requires first-order groundwater integration (RECONSTRUCTION_ORDER 1).";
+    if (options_.independent_clock && opts.rk2Stages())
+        return "GW_CLOCK INDEPENDENT requires first-order groundwater integration (RECONSTRUCTION_ORDER 1, or 2 with ORDER2_TIME_SCHEME HANCOCK).";
     if (options_.gw_et == "AUTO")
         options_.gw_et = options_.per_subcatch ? "NONE" : "BOTH";
     // GW_ET selects the demand at the column top only. Every closure's table face runs both
@@ -626,7 +626,7 @@ void SubsurfaceSolver::refreshCellBound(int i, const MeshData& mesh, const Inert
         // exactly over the firing (2026-11-27), so the column sets no step bound; the
         // forward-Euler bound c_col/C it used to set reached ~1e-4 s for a 1 mm column
         // at Ks 1e-2 m/s. The RK2 profile still steps the flux explicitly and keeps it.
-        if (opts_ && opts_->reconstruction_order == 2) {
+        if (opts_ && opts_->rk2Stages()) {
             const double hu = state_.hu[u];
             const double d = std::max(1.0e-6 * std::max(hu, 1.0e-3), 1.0e-9);
             const double C = (soil::rechargeQ0(p, L, hu + d) - soil::rechargeQ0(p, L, hu)) / d;
@@ -2263,7 +2263,7 @@ void SubsurfaceSolver::initTransport(const RowLayoutLite& rows, const GwTranspor
                 tr_.refreshUnsat(species, i);
     }
 
-    if (opts_ && opts_->reconstruction_order == 2 && tr_.age_row >= 0) {
+    if (opts_ && opts_->rk2Stages() && tr_.age_row >= 0) {
         tr_.generated_age.assign(tr_.n_species, 0);
         tr_.gained_contact.assign(tr_.n_species, 0);
     }
@@ -2742,7 +2742,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
     const double ts = state_.theta_s[u];
     const soil::Params p = paramsOf(i);
     const auto cl = static_cast<GwClosure>(state_.closure[u]);
-    const bool sigma_stage = cl == GwClosure::SIGMA && opts_ && opts_->reconstruction_order == 2;
+    const bool sigma_stage = cl == GwClosure::SIGMA && opts_ && opts_->rk2Stages();
     // CAPILLARY_DIFF: the column solves its own table face (S2), so q0 below is an estimate.
     const bool implicit_column = cl == GwClosure::SIGMA && options_.capillary_diff;
 
@@ -2830,8 +2830,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
             });
         }
     // --- gather the accumulated cross-cadence volumes ---------------------
-    const bool runtime_rk2 =
-        opts_ && opts_->reconstruction_order == 2 && !runtime_sources_.rows.empty();
+    const bool runtime_rk2 = opts_ && opts_->rk2Stages() && !runtime_sources_.rows.empty();
     double lateral_out = 0;
     if (runtime_rk2)
         for (int k = edges_->cell_ptr[u]; k < edges_->cell_ptr[u + 1]; ++k) {
@@ -2927,7 +2926,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
         // straight through instead of forcing the step down to c_col/C. The RK2
         // profile averages two stage fluxes itself; a flux already integrated over
         // dt would take it to first order, so it keeps the explicit flux and its bound.
-        if (!(opts_ && opts_->reconstruction_order == 2)) {
+        if (!(opts_ && opts_->rk2Stages())) {
             const double x = soil::rechargeRate(p, L0) * dt;
             if (x > 0.0) {
                 const double phi = x > 1.0e-6 ? -libm::expm1(-x) / x : 1.0 - 0.5 * x;
@@ -3747,8 +3746,8 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
         // inside its ALE sweep.
         f.handover = (state_.hu[u] * A - f.v_uns0) - f.infil_in + f.et + f.recharge + f.reject;
         f.grid_volume = A * (hg0 - hg1);
-        if (opts_ && opts_->reconstruction_order == 2 && cl == GwClosure::ENSLAVED &&
-            ens_dunne < 0 && ens_short < 0 && hg1 > 0 && hg1 < zs) {
+        if (opts_ && opts_->rk2Stages() && cl == GwClosure::ENSLAVED && ens_dunne < 0 &&
+            ens_short < 0 && hg1 > 0 && hg1 < zs) {
             // Equilibrium water is nonlinear in table height. The accepted
             // projection is not an Euler transport velocity: evaluate its
             // tangent at the beginning state, as for the SIGMA ALE stage.
@@ -3798,7 +3797,7 @@ void SubsurfaceSolver::fireCell(int i, double dt, SurfaceStateData& surf, double
     const double expected = std::max(0.0, deficit_before - infil_vol / A);
     if (deficit_after > expected && deficit_after > kTiny) {
         if ((cl == GwClosure::CLOSED_FORM || cl == GwClosure::ENSLAVED) && opts_ &&
-            opts_->reconstruction_order == 2) {
+            opts_->rk2Stages()) {
             // SSP stages require the drying derivative at the old front and
             // old deficit. The finite ratio used by the first-order held
             // intake route contributes its own O(dt^2) subflow and cannot be
@@ -4409,7 +4408,7 @@ void SubsurfaceSolver::fireGroundHeatSpecies(int i, const CellFlux& f) noexcept 
     if (column.energy.empty() || cell.failed)
         return;
     try {
-        const bool euler = opts_ && opts_->reconstruction_order == 2;
+        const bool euler = opts_ && opts_->rk2Stages();
         std::vector<double> donor_temperature;
         if (euler)
             for (std::size_t j = 0; j < column.energy.size(); ++j)
@@ -4626,7 +4625,7 @@ void SubsurfaceSolver::fireCellSpecies(int i, const CellFlux& f) {
             if (heat_.cells[i].failed)
                 throw std::runtime_error(heat_.cells[i].error);
         }
-        if (!opts_ || opts_->reconstruction_order != 2)
+        if (!opts_ || !opts_->rk2Stages())
             reactCell(i, f.dt, f.hg_final);
         if (heat_.active()) {
             if (auto error = refreshSigmaPorewater(i); !error.empty())
@@ -4647,7 +4646,7 @@ void SubsurfaceSolver::fireCellSpecies(int i, const CellFlux& f) {
     // the cell). The denominators are the post-arrival water volumes; every
     // sink in this firing reads the same pair, because the water update
     // decided all of them simultaneously.
-    const bool euler = opts_ && opts_->reconstruction_order == 2;
+    const bool euler = opts_ && opts_->rk2Stages();
     const double v_sat = f.v_sat0 + f.lateral + std::max(f.link, 0.0) + f.source_in + f.boundary_in;
     const double v_uns = f.v_uns0 + f.infil_in - f.paired_refund;
     const auto uc = static_cast<std::size_t>(i);
@@ -5005,7 +5004,7 @@ void SubsurfaceSolver::fireCellSpecies(int i, const CellFlux& f) {
             book(tr_.lost_reaction[us], gone);
         }
     }
-    if (!opts_ || opts_->reconstruction_order != 2)
+    if (!opts_ || !opts_->rk2Stages())
         reactCell(i, f.dt, f.hg_final);
 }
 
@@ -5259,7 +5258,7 @@ bool SubsurfaceSolver::fireGwCellsParallel(const std::vector<int>& cells, double
         return false;
     }
     if (heat_.active() || tr_.n_layers > 0 || clock_state_ || independentClock() ||
-        lid_receipts_enabled_ || (opts_ && opts_->reconstruction_order == 2) ||
+        lid_receipts_enabled_ || (opts_ && opts_->rk2Stages()) ||
         (reactions_ && !reactors_.empty()) || !runtime_sources_.rows.empty()) {
         OPENSWMM_RUNOFF_PROFILE_COUNT(gw2d_cells_serial_profile);
         return false;

@@ -141,7 +141,7 @@ void SubsurfaceSolver::checkpoint(detail::CompletedSourceArchive& a, bool model,
     const bool finite_pore_ledgers =
         heat_.active() && std::any_of(heat_.cells.begin(), heat_.cells.end(),
                                       [](const auto& cell) { return cell.porewater.active(); });
-    const bool rk2_transport = opts_ && opts_->reconstruction_order == 2 && t.active();
+    const bool rk2_transport = opts_ && opts_->rk2Stages() && t.active();
     const char* transport_profile =
         rk2_transport ? "RK2 groundwater transport ledgers v1"
         : t.n_layers == 0 && boundaries_.empty() && reactors_.empty()

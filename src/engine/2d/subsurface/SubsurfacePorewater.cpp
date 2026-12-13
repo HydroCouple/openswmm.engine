@@ -329,7 +329,7 @@ void SubsurfaceSolver::fireGroundPorewaterSpecies(int i, const CellFlux& f) noex
         const auto& column = cell.column;
         const auto nl = column.theta.size();
         auto next = cell.porewater;
-        const bool euler = opts_ && opts_->reconstruction_order == 2;
+        const bool euler = opts_ && opts_->rk2Stages();
         auto& water_change = scratch.water_change;
         water_change.clear();
         if (euler)

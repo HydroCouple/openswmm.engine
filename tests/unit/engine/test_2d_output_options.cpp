@@ -33,9 +33,11 @@
 #include <iomanip>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <hdf5.h>
@@ -344,6 +346,147 @@ fs::path writeFile(const std::string& stem, const SolverOptions2D& opts, double 
     }
     EXPECT_EQ(plugin.finalize(ctx), 0);
     return p;
+}
+
+/**
+ * @brief Path of the object an old-style object reference points to, without its leading slash.
+ * @return Empty when the reference does not resolve.
+ */
+std::string referenceName(hid_t file, const hobj_ref_t* ref) {
+    char name[256]{};
+    const auto n = H5Rget_name(file, H5R_OBJECT, ref, name, sizeof name);
+    return n > 1 && n < static_cast<ssize_t>(sizeof name) ? std::string(name + 1) : std::string{};
+}
+
+/**
+ * @brief Check a results file's NetCDF-4 dimensions through the HDF5 C API.
+ *
+ * NetCDF-4 reads dimensions from HDF5 dimension scales. Every array checked must list one scale
+ * per axis (DIMENSION_LIST); every scale must list exactly those arrays back
+ * (REFERENCE_LIST); lengths must agree; at the root `time` is the coordinate variable; the
+ * other scales are dimension-only, and none is named like a per-cell field. Records failures
+ * with EXPECT.
+ *
+ * @param[in] p Finalized results file.
+ * @param[in] group Empty for the root's arrays; otherwise a group whose arrays, and its tables'
+ * columns one level down, must use scales linked in that group.
+ * @return Each array's dimension names, outermost first; both are paths without a leading slash.
+ */
+std::map<std::string, std::vector<std::string>>
+checkDimensionScales(const fs::path& p, const std::string& group = {}) {
+    std::map<std::string, std::vector<std::string>> dims;
+    std::map<std::string, hsize_t> scales;
+    std::map<std::string, std::vector<std::pair<std::string, unsigned>>> named;
+    H5File f(p);
+    EXPECT_GE(f.id, 0) << p;
+    if (f.id < 0)
+        return dims;
+    const auto datasets = [&](const std::string& at, bool descend, auto& self,
+                              std::vector<std::string>& out) -> void {
+        const hid_t g = H5Gopen2(f.id, at.empty() ? "/" : at.c_str(), H5P_DEFAULT);
+        EXPECT_GE(g, 0) << at;
+        H5G_info_t info{};
+        EXPECT_GE(H5Gget_info(g, &info), 0) << at;
+        for (hsize_t i = 0; i < info.nlinks; ++i) {
+            char buf[256]{};
+            H5Lget_name_by_idx(g, ".", H5_INDEX_NAME, H5_ITER_INC, i, buf, sizeof buf, H5P_DEFAULT);
+            const std::string path = at.empty() ? std::string(buf) : at + "/" + buf;
+            H5O_info2_t object{};
+            H5Oget_info_by_name3(f.id, path.c_str(), &object, H5O_INFO_BASIC, H5P_DEFAULT);
+            if (object.type == H5O_TYPE_DATASET)
+                out.push_back(path);
+            else if (descend && object.type == H5O_TYPE_GROUP)
+                self(path, false, self, out);
+        }
+        H5Gclose(g);
+    };
+    std::vector<std::string> paths;
+    datasets(group, !group.empty(), datasets, paths);
+    EXPECT_FALSE(paths.empty()) << p << " " << group;
+    const hid_t vlen = H5Tvlen_create(H5T_STD_REF_OBJ);
+    for (const auto& name : paths) {
+        const char* buf = name.c_str();
+        const auto shape = f.dims(buf);
+        const hid_t ds = H5Dopen2(f.id, buf, H5P_DEFAULT);
+        const bool listed = H5Aexists(ds, "DIMENSION_LIST") > 0;
+        if (f.strAttr(ds, "CLASS") == "DIMENSION_SCALE") {
+            EXPECT_EQ(shape.size(), 1u) << name;
+            EXPECT_NE(name.rfind("Mesh2_face_", 0), 0u) << name;
+            // A group's scales sit in the group itself, not in one of its tables.
+            EXPECT_EQ(name.rfind('/'), group.empty() ? std::string::npos : group.size()) << name;
+            const auto label = f.strAttr(ds, "NAME");
+            if (group.empty() && name == "time")
+                EXPECT_EQ(label, "time");
+            else
+                EXPECT_EQ(label.rfind("This is a netCDF dimension but not a netCDF variable.", 0),
+                          0u)
+                    << name;
+            EXPECT_FALSE(listed) << name;
+            scales[name] = shape.empty() ? 0 : shape[0];
+        } else if (shape.empty()) {
+            EXPECT_FALSE(listed) << name;
+        } else {
+            EXPECT_TRUE(listed) << name << " has no dimensions";
+            if (listed) {
+                const hid_t a = H5Aopen(ds, "DIMENSION_LIST", H5P_DEFAULT);
+                const hid_t s = H5Aget_space(a);
+                std::vector<hvl_t> list(static_cast<std::size_t>(H5Sget_simple_extent_npoints(s)));
+                EXPECT_EQ(list.size(), shape.size()) << name;
+                EXPECT_GE(H5Aread(a, vlen, list.data()), 0) << name;
+                for (unsigned axis = 0; axis < list.size(); ++axis) {
+                    EXPECT_EQ(list[axis].len, 1u) << name;
+                    if (list[axis].len == 0)
+                        continue;
+                    const auto scale =
+                        referenceName(f.id, static_cast<const hobj_ref_t*>(list[axis].p));
+                    dims[name].push_back(scale);
+                    named[scale].emplace_back(name, axis);
+                }
+                H5Dvlen_reclaim(vlen, s, H5P_DEFAULT, list.data());
+                H5Sclose(s);
+                H5Aclose(a);
+            }
+        }
+        H5Dclose(ds);
+    }
+    H5Tclose(vlen);
+    for (const auto& [name, axes] : dims) {
+        const auto shape = f.dims(name.c_str());
+        for (std::size_t axis = 0; axis < axes.size() && axis < shape.size(); ++axis) {
+            const auto scale = scales.find(axes[axis]);
+            EXPECT_NE(scale, scales.end()) << name << " axis " << axis << ": " << axes[axis];
+            if (scale != scales.end())
+                EXPECT_EQ(scale->second, shape[axis]) << name << " axis " << axis;
+        }
+    }
+    struct Entry {
+        hobj_ref_t dataset;
+        unsigned int dimension;
+    };
+    const hid_t entry = H5Tcreate(H5T_COMPOUND, sizeof(Entry));
+    H5Tinsert(entry, "dataset", HOFFSET(Entry, dataset), H5T_STD_REF_OBJ);
+    H5Tinsert(entry, "dimension", HOFFSET(Entry, dimension), H5T_NATIVE_UINT);
+    for (const auto& [scale, length] : scales) {
+        const hid_t ds = H5Dopen2(f.id, scale.c_str(), H5P_DEFAULT);
+        std::vector<std::pair<std::string, unsigned>> back;
+        if (H5Aexists(ds, "REFERENCE_LIST") > 0) {
+            const hid_t a = H5Aopen(ds, "REFERENCE_LIST", H5P_DEFAULT);
+            const hid_t s = H5Aget_space(a);
+            std::vector<Entry> entries(static_cast<std::size_t>(H5Sget_simple_extent_npoints(s)));
+            EXPECT_GE(H5Aread(a, entry, entries.data()), 0) << scale;
+            for (const auto& e : entries)
+                back.emplace_back(referenceName(f.id, &e.dataset), e.dimension);
+            H5Sclose(s);
+            H5Aclose(a);
+        }
+        H5Dclose(ds);
+        auto expected = named[scale];
+        std::sort(back.begin(), back.end());
+        std::sort(expected.begin(), expected.end());
+        EXPECT_EQ(back, expected) << scale;
+    }
+    H5Tclose(entry);
+    return dims;
 }
 
 } // namespace
@@ -700,6 +843,31 @@ TEST(Output2DWriter, Float64AllWritesEverythingExactly) {
     EXPECT_EQ(vx[0], 0.123456789);
 }
 
+// G3b: ncdump and xarray see named dimensions, not phony ones: time (the unlimited report
+// axis), faces, nodes and the per-face corner columns, plus one per other axis.
+TEST(Output2DWriter, NamesEveryDimensionForNetcdf) {
+    SolverOptions2D o;
+    o.output_precision = OutputPrecision2D::FLOAT64;
+    o.report_2d_vars = report2d::ALL_MASK;
+    const fs::path p = writeFile("netcdf_dimensions", o, 300.0, 2, 300.0 / 86400.0);
+    const auto dims = checkDimensionScales(p);
+    using Names = std::vector<std::string>;
+    const auto of = [&](const char* name) {
+        const auto it = dims.find(name);
+        return it == dims.end() ? Names{} : it->second;
+    };
+    EXPECT_EQ(of("Mesh2_node_x"), (Names{"nMesh2_node"}));
+    EXPECT_EQ(of("Mesh2_face_area"), (Names{"nMesh2_face"}));
+    EXPECT_EQ(of("Mesh2_face_nodes"), (Names{"nMesh2_face", "nMaxMesh2_face_nodes"}));
+    EXPECT_EQ(of("Mesh2_edge_length"), (Names{"nMesh2_face", "nMaxMesh2_face_nodes"}));
+    EXPECT_EQ(of("Mesh2_face_depth"), (Names{"time", "nMesh2_face"}));
+    EXPECT_EQ(of("Mesh2_edge_flux"), (Names{"time", "nMesh2_face", "nMaxMesh2_face_nodes"}));
+    EXPECT_EQ(of("Mesh2_node_head"), (Names{"time", "nMesh2_node"}));
+    EXPECT_EQ(of("Mesh2_face_max_depth"), (Names{"nMesh2_face"}));
+    EXPECT_EQ(of("Mesh2_face_species_conc"), (Names{"time", "species", "nMesh2_face"}));
+    EXPECT_TRUE(of("time").empty()); // the coordinate variable is its own scale
+}
+
 TEST(Output2DWriter, MinimalCreatesOnlyDepthNodeAndEnvelopes) {
     SolverOptions2D o;
     o.report_2d_vars = report2d::MINIMAL_MASK;
@@ -818,6 +986,7 @@ TEST(Output2DWriter, DeckAgeColumnIsHoursEndToEnd) {
     swmm_engine_close(e);
     swmm_engine_destroy(e);
 
+    checkDimensionScales(h5);
     H5File f(h5);
     ASSERT_GE(f.id, 0) << "no .h5 written";
     ASSERT_TRUE(f.has("Mesh2_face_species_conc"));
@@ -1080,6 +1249,7 @@ TEST(Output2DWriter, RainPulseBetweenReportsAccumulates) {
     swmm_engine_close(e);
     swmm_engine_destroy(e);
 
+    checkDimensionScales(h5);
     H5File f(h5);
     ASSERT_GE(f.id, 0) << "no .h5 written";
     ASSERT_TRUE(f.has("Mesh2_face_rainfall"));
@@ -1349,6 +1519,7 @@ TEST(Output2DWriter, DeckBuildupColumnEndToEnd) {
     swmm_engine_close(e);
     swmm_engine_destroy(e);
 
+    checkDimensionScales(h5);
     H5File f(h5);
     ASSERT_GE(f.id, 0) << "no .h5 written";
     ASSERT_TRUE(f.has("Mesh2_face_buildup"));
@@ -1440,6 +1611,7 @@ TEST(Output2DWriter, DeckGroundwaterFieldsEndToEnd) {
         swmm_engine_close(e);
         swmm_engine_destroy(e);
 
+        checkDimensionScales(h5);
         H5File f(h5);
         ASSERT_GE(f.id, 0) << stem << ": no .h5 written";
         const hsize_t nf = mixed ? 3 : 2;
@@ -1572,6 +1744,7 @@ TEST(Output2DWriter, CoupledGroundHeatFieldsAndBudgetsEndToEnd) {
     swmm_engine_close(e);
     swmm_engine_destroy(e);
 
+    checkDimensionScales(h5);
     H5File file(h5);
     ASSERT_GE(file.id, 0) << "No thermal mesh result was written";
     for (const char* name :
@@ -1655,6 +1828,7 @@ TEST(Output2DWriter, MeshRichardsLidThermalStateMapsToItsReciprocalGroundReceipt
     swmm_engine_close(e);
     swmm_engine_destroy(e);
 
+    checkDimensionScales(h5);
     H5File file(h5);
     ASSERT_GE(file.id, 0) << "No 2D thermal result was written";
     for (const char* name :
@@ -1934,6 +2108,18 @@ TEST(Output2DSourceHistory, SavesSourceIntervalsIndependentlyOfReportCadenceAndK
     EXPECT_EQ(h5.dims("/time"), (std::vector<hsize_t>{1}));
     EXPECT_FALSE(h5.has("/__source_history_next"));
     EXPECT_FALSE(h5.has("/__source_history_previous"));
+    checkDimensionScales(file);
+    // Republished three times: each publication names the dimensions of its own group.
+    auto dims = checkDimensionScales(file, "source_history");
+    using Names = std::vector<std::string>;
+    EXPECT_EQ(dims["source_history/source_names"], Names{"source_history/history_source"});
+    EXPECT_EQ(dims["source_history/pollutant_names"], Names{"source_history/history_pollutant"});
+    EXPECT_EQ(dims["source_history/pollutant_mass_units"],
+              Names{"source_history/history_pollutant"});
+    EXPECT_EQ(dims["source_history/checkpoint_match"],
+              Names{"source_history/checkpoint_match_byte"});
+    EXPECT_EQ(dims["source_history/et/frame"], Names{"source_history/et_row"});
+    EXPECT_EQ(dims["source_history/return_mass/row"], Names{"source_history/return_mass_row"});
 }
 TEST(Output2DSourceHistory, InvalidPrefixPreservesSavedHistoryAndOrdinaryFields) {
     fs::create_directories(kOutDir);
@@ -2051,6 +2237,8 @@ TEST(Output2DSourceHistory, RestoredPrefixContinuesInsideTheSameMeshResultFile) 
     historyColumnsEqual(m.history, read);
     H5File h5(file);
     EXPECT_EQ(h5.dims("/time"), (std::vector<hsize_t>{3}));
+    checkDimensionScales(file);
+    checkDimensionScales(file, "source_history");
 }
 TEST(Output2DSourceHistory,
      OutfallHistorySavesFutureAvailabilityAndContinuesThroughSkippedReports) {
@@ -2094,6 +2282,8 @@ TEST(Output2DSourceHistory,
     EXPECT_EQ(h5.dims("/time"), (std::vector<hsize_t>{1}));
     EXPECT_TRUE(h5.has("/source_history/source_water/outfall_return"));
     EXPECT_TRUE(h5.has("/Mesh2_face_depth"));
+    checkDimensionScales(file);
+    checkDimensionScales(file, "source_history");
 }
 TEST(Output2DSourceHistory, OutfallHistoryRefusesChangedProfilesAndMissingRequiredDataAtomically) {
     fs::create_directories(kOutDir);
@@ -2211,6 +2401,7 @@ TEST(Output2DSnow, WritesAcceptedStateWithUnitsMissingValuesAndRainfallSelection
         snap.surface_snow[1] = {3590, missing};
         ASSERT_EQ(writer.update(snap), 0);
         ASSERT_EQ(writer.finalize(ctx), 0);
+        checkDimensionScales(path);
         H5File file(path);
         ASSERT_GE(file.id, 0);
         for (std::size_t k = 0; k < openswmm::meshSnowFields.size(); ++k) {
@@ -2302,6 +2493,7 @@ TEST(Output2DThermal, WritesOnlySelectedInitializedThermalStateAndSignedBudgets)
         ASSERT_EQ(writer.update(snap), 0);
         ASSERT_EQ(writer.finalize(ctx), 0);
 
+        checkDimensionScales(path);
         H5File file(path);
         ASSERT_GE(file.id, 0);
         EXPECT_EQ(file.has("Mesh2_face_water_temperature"), selected);
@@ -2535,6 +2727,7 @@ TEST(Output2DWriter, RuntimeRk2RainExpiryPreservesAcceptedMassBalanceAndCellHdfH
     for (double value : volume)
         EXPECT_NEAR(value, 50 * .0001 * .735, 1e-12);
     ASSERT_EQ(swmm_engine_end(engine.e), SWMM_OK);
+    checkDimensionScales(h5);
     H5File file(h5);
     ASSERT_TRUE(file.has("Mesh2_face_rain_cum"));
     const auto times = file.readAll("time"), cum = file.readAll("Mesh2_face_rain_cum"),

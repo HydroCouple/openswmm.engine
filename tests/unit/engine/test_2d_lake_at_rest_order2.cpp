@@ -23,6 +23,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -81,6 +83,20 @@ struct Backend {
     ~Backend() { plattest::unsetEnvVar("OPENSWMM_2D_BACKEND"); }
 };
 
+/// Write `_hancock_<base>.inp` beside the deck: the same model with ORDER2_TIME_SCHEME HANCOCK.
+std::string hancockDeck(const std::string& base) {
+    const std::string dir = "2d_lake_at_rest_order2/";
+    std::ifstream in(dir + base + ".inp");
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string key = "RECONSTRUCTION_ORDER   2\n";
+    const auto at = text.find(key);
+    EXPECT_NE(at, std::string::npos) << base;
+    if (at != std::string::npos)
+        text.insert(at + key.size(), "ORDER2_TIME_SCHEME     HANCOCK\n");
+    std::ofstream(dir + "_hancock_" + base + ".inp") << text;
+    return "_hancock_" + base;
+}
+
 void expectAtRest(const Drift& d) {
     ASSERT_TRUE(d.ran) << d.error;
     EXPECT_GT(d.steps, 100);
@@ -120,4 +136,28 @@ TEST(LakeAtRestOrder2, KokkosOpenMpBackendKeepsTheEmergedBumpAtRest) {
     if (!d.ran)
         GTEST_SKIP() << "OpenMP surface plugin unavailable: " << d.error;
     expectAtRest(d);
+}
+
+// ORDER2_TIME_SCHEME HANCOCK: a lake at rest has zero predicted rates, so the single stage keeps
+// the walls' and the shoreline's balance exactly as the RK2 stage does.
+TEST(LakeAtRestOrder2, HancockFlatWalledStripStaysAtRest) {
+    Backend cpu("cpu");
+    expectAtRest(run(hancockDeck("flat_strip_25x2")));
+}
+
+TEST(LakeAtRestOrder2, HancockImmersedBumpWalledStripStaysAtRest) {
+    Backend cpu("cpu");
+    expectAtRest(run(hancockDeck("bump_strip_25x2")));
+}
+
+TEST(LakeAtRestOrder2, HancockEmergedBumpShorelineStaysAtRest) {
+    Backend cpu("cpu");
+    expectAtRest(run(hancockDeck("emerged_bump_50x4")));
+}
+
+TEST(LakeAtRestOrder2, HancockRequestedOnOpenMpRunsOnTheCpuMarcher) {
+    // No accelerator implements HANCOCK (OPENSWMM_GPU_CAP_SWE_HANCOCK): the request is refused
+    // loudly and the CPU marcher serves the model, so it runs (and stays at rest) either way.
+    Backend omp("omp");
+    expectAtRest(run(hancockDeck("emerged_bump_50x4")));
 }

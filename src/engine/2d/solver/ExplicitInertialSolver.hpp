@@ -759,6 +759,9 @@ private:
     /// (eta, h, u, v) per cell, refreshed at every face pass, and the SSP-RK2
     /// stage buffers. Empty at order 1.
     bool second_order_ = false;
+    /// The order-2 step is the two-stage SSP-RK2 (ORDER2_TIME_SCHEME RK2). False at order 1 and
+    /// under HANCOCK, whose single stage runs through the first-order macro cycle.
+    bool rk2_ = false;
     bool rk_transport_stage_ = false;
     std::vector<double> rk_stage_mass_, rk_stage_volume_; // scratch beginning-state donor views
     /// gex_/gey_: eta gradients in [0, n), depth gradients in [n, 2*n).
@@ -789,6 +792,21 @@ private:
      * Does not change water/momentum inventories, receipts, mesh identity or clocks.
      */
     void computeLimitedGradientsSwe();
+    /**
+     * @brief ORDER2_TIME_SCHEME HANCOCK: each active cell's half-step increments of depth (and
+     * surface) and x/y velocity from its limited gradients, for the face and wall traces.
+     * @param[in] dt Finite positive step the faces integrate over, s.
+     * @details Primitive shallow-water rates with a fixed bed: h_t = -div(h u), u_t = -(u.grad)u
+     * - g grad(eta); the half-step velocity then takes semi-implicit friction over dt/2, the
+     * cell update's law. A lake at rest has zero rates. A thin cell (depth <= 10 * dry, whose
+     * gradients are zero) and a cell whose predicted depth is not above the dry depth keep zero
+     * increments (their traces stay at the step's start).
+     * @note Requires computeLimitedGradientsSwe() for the same state; writes disjoint cells.
+     */
+    void computeHancockPredictorSwe(double dt);
+    /// HANCOCK half-step increments per cell (depth = surface, x and y velocity); sized at
+    /// initialize only under HANCOCK.
+    std::vector<double> hk_dh_, hk_du_, hk_dv_;
     MomentumPhysics2D momentum_physics_;
     std::vector<int> wall_drag_slots_;
     double wall_drag_energy_ = 0; ///< Cumulative kinetic energy removed / rho (m5/s2).

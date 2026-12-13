@@ -194,6 +194,38 @@ std::string raw(hid_t object, bool attribute) {
         }
         return result;
     }
+    if (attribute && kind == H5T_VLEN) {
+        // A DIMENSION_LIST holds object addresses, which differ between a reference image and a
+        // live file; compare the names of the scales each axis refers to instead.
+        Handle base{H5Tget_super(type.id), H5Tclose};
+        require(n >= 0 && n <= 32 && H5Tequal(base.id, H5T_STD_REF_OBJ) > 0,
+                "Unsupported mesh result dimension list.");
+        std::vector<hvl_t> list(static_cast<std::size_t>(n));
+        require(H5Aread(object, type.id, list.data()) >= 0, "Cannot read mesh dimension list.");
+        struct Reclaim {
+            hid_t type;
+            hid_t space;
+            void* values;
+            /** @brief Release HDF5-owned dimension-list elements; errors are ignored. */
+            ~Reclaim() { H5Dvlen_reclaim(type, space, H5P_DEFAULT, values); }
+        } reclaim{type.id, space.id, list.data()};
+        Handle file{H5Iget_file_id(object), H5Fclose};
+        std::string result;
+        for (const auto& axis : list) {
+            for (std::size_t j = 0; j < axis.len; ++j) {
+                char name[256];
+                const auto length =
+                    H5Rget_name(file.id, H5R_OBJECT, static_cast<const hobj_ref_t*>(axis.p) + j,
+                                name, sizeof name);
+                require(length > 0 && length < static_cast<ssize_t>(sizeof name),
+                        "Invalid mesh dimension reference.");
+                result.append(name, static_cast<std::size_t>(length));
+                result.push_back('\0');
+            }
+            result.push_back('\n');
+        }
+        return result;
+    }
     require(n >= 0 && width > 0 && std::size_t(n) <= maxBytes / width &&
                 (kind == H5T_FLOAT || kind == H5T_INTEGER ||
                  (attribute && kind == H5T_STRING && !H5Tis_variable_str(type.id))),
@@ -500,7 +532,9 @@ void Default2DOutputPlugin::validateCheckpoint(hid_t file, const SimulationConte
         if (steps == 0) {
             H5Dclose(reference.ds_face_species_conc_);
             reference.ds_face_species_conc_ = H5I_INVALID_HID;
-            require(H5Ldelete(reference.file_id_, "Mesh2_face_species_conc", H5P_DEFAULT) >= 0,
+            // Its species dimension goes with it: only this dataset names that scale.
+            require(H5Ldelete(reference.file_id_, "Mesh2_face_species_conc", H5P_DEFAULT) >= 0 &&
+                        H5Ldelete(reference.file_id_, "species", H5P_DEFAULT) >= 0,
                     "Cannot validate initial material mesh schema.");
             reference.n_species_ = 0;
             reference.species_rows_.clear();

@@ -13,6 +13,7 @@
 #include "../../io/Hdf5Mutex.hpp"
 #include "EngineSourceResultHistory.hpp"
 #ifdef OPENSWMM_HAS_HDF5_MODEL
+#include "../../io/Hdf5DimensionScales.hpp"
 #include "../../io/Hdf5ObjectCreation.hpp"
 #include "../../io/hdf5/Hdf5Util.hpp"
 #ifdef OPENSWMM_HAS_2D_HDF5_OUTPUT
@@ -188,12 +189,14 @@ std::size_t length(hid_t dataset) {
  * @param[in] name Nonnull dataset name.
  * @param[in] values At most 65536 names, each shorter than 512 bytes. Empty vector is allowed;
  * NUL/uniqueness/semantic validation belongs to history.validate() before this helper.
- * @throws std::runtime_error On size or HDF5 creation/write failure. Allocation errors
+ * @param[in] dimension NetCDF-4 dimension name of the vector, a scale in group of its length.
+ * @throws std::runtime_error On size or HDF5 creation/write/labeling failure. Allocation errors
  * propagate.
  * @note Copies 512-byte NUL-padded entries. Failure may leave a partially created staging
  * dataset; caller owns publication rollback and HDF5 serialization.
  */
-void names(hid_t group, const char* name, const std::vector<std::string>& values) {
+void names(hid_t group, const char* name, const std::vector<std::string>& values,
+           const char* dimension) {
     require(values.size() <= maxNames, "Too many source result names.");
     auto type = stringType();
     hsize_t dim = values.size();
@@ -209,6 +212,8 @@ void names(hid_t group, const char* name, const std::vector<std::string>& values
     require(d.ok() && (values.empty() || H5Dwrite(d.get(), type.get(), H5S_ALL, H5S_ALL,
                                                   H5P_DEFAULT, bytes.data()) >= 0),
             "Cannot write source result names.");
+    require(io::attachNetcdfDimensions(group, d.get(), {dimension}) >= 0,
+            "Cannot name source result dimensions.");
 }
 /**
  * @brief Read a bounded fixed-width name-vector dataset.
@@ -246,7 +251,8 @@ std::vector<std::string> names(hid_t group, const char* name) {
  * @param[in] root Borrowed open staging group; table name must not exist.
  * @param[in] name Child table-group name.
  * @param[in] t Validated table with matching fields/units/columns extents. Each column is stored
- * as a rank-one IEEE little-endian float64 dataset, preserving native diagnostic units.
+ * as a rank-one IEEE little-endian float64 dataset, preserving native diagnostic units, along the
+ * NetCDF-4 dimension `<name>_row`, a scale in root.
  * @throws std::runtime_error On HDF5 group/dataset/value/attribute failure. Allocation may
  * throw.
  * @note No input mutation. Failures may leave partial staging groups; caller owns transaction
@@ -255,6 +261,7 @@ std::vector<std::string> names(hid_t group, const char* name) {
 void writeTable(hid_t root, const std::string& name, const SourceResultTable& t) {
     auto group = h5io::make_group(root, name);
     require(group.ok(), "Cannot create source result table.");
+    const auto rows = name + "_row";
     for (std::size_t c = 0; c < t.columns.size(); ++c) {
         hsize_t dim = t.columns[c].size();
         Handle space(H5Screate_simple(1, &dim, nullptr), Handle::Kind::Space);
@@ -265,6 +272,8 @@ void writeTable(hid_t root, const std::string& name, const SourceResultTable& t)
                                                 H5P_DEFAULT, t.columns[c].data()) >= 0),
                 "Cannot write source result column.");
         attribute(d.get(), "units", t.units[c]);
+        require(io::attachNetcdfDimensions(root, d.get(), {rows.c_str()}) >= 0,
+                "Cannot name source result dimensions.");
     }
 }
 /**
@@ -306,7 +315,7 @@ void readTable(hid_t root, const std::string& name, SourceResultTable& t, std::s
  * @brief Create the checkpoint-match binary byte dataset for exact continuation binding.
  * @param[in] group Borrowed staging group with no checkpoint_match dataset yet.
  * @param[in] bytes Owned elsewhere, borrowed binary checkpoint payload; copied as rank-one
- * uint8.
+ * uint8 along the NetCDF-4 dimension checkpoint_match_byte, a scale in group.
  * @throws std::runtime_error On HDF5 dataset creation/write failure. Empty/size bounds are not
  * validated here; reader requires a nonempty payload of at most 64 MiB. Caller owns staging
  * cleanup.
@@ -320,6 +329,8 @@ void boundary(hid_t group, const std::string& bytes) {
     require(d.ok() && H5Dwrite(d.get(), H5T_NATIVE_UCHAR, H5S_ALL, H5S_ALL, H5P_DEFAULT,
                                bytes.data()) >= 0,
             "Cannot write source checkpoint match.");
+    require(io::attachNetcdfDimensions(group, d.get(), {"checkpoint_match_byte"}) >= 0,
+            "Cannot name source result dimensions.");
 }
 /**
  * @brief Read exact component/engine checkpoint-match bytes from a history group.
@@ -357,8 +368,9 @@ struct SourceResultFile {
      * it.
      * @throws std::runtime_error On HDF5 or bounded-string write failure; allocation errors
      * propagate.
-     * @note Does not validate the history or publish links. Partial staged objects may survive
-     * failure; caller owns rollback and holds HDF5 serialization.
+     * @note Does not validate the history or publish links. Every vector names its NetCDF-4
+     * dimension, a scale in group. Partial staged objects may survive failure; caller owns
+     * rollback and holds HDF5 serialization.
      */
     static void writeGroup(hid_t group, const SourceResultHistory& history) {
         for (const auto& [key, value] : metadata)
@@ -369,13 +381,15 @@ struct SourceResultFile {
                                               : value);
         if (history.outfall_returns_)
             attribute(group, "outfall_return_convention", outfallSemantics);
-        names(group, "source_names", history.sources_);
-        names(group, "pollutant_names", history.pollutants_);
-        names(group, "pollutant_mass_units", history.mass_units_);
+        names(group, "source_names", history.sources_, "history_source");
+        names(group, "pollutant_names", history.pollutants_, "history_pollutant");
+        names(group, "pollutant_mass_units", history.mass_units_, "history_pollutant");
         for (const auto& [name, t] : history.tables_)
             writeTable(group, name, t);
         if (!history.boundary_.empty())
             boundary(group, history.boundary_);
+        require(io::writeNetcdfDimensionReferences(group, true) >= 0,
+                "Cannot name source result dimensions.");
     }
     // Publish the optional group inside the engine-owned open HDF5 file.
     // Other root datasets/time axes are untouched. This is process-failure
@@ -637,11 +651,14 @@ struct EngineSourceResultFile {
                                         : (history.detailed_ ? "2" : "1"));
             attribute(group.get(), "temporal_meaning", semantics);
             attribute(group.get(), "outfall_returns", history.outfall_returns_ ? "1" : "0");
-            names(group.get(), "source_names", history.sources_);
-            names(group.get(), "node_names", history.nodes_);
+            names(group.get(), "source_names", history.sources_, "history_source");
+            names(group.get(), "node_names", history.nodes_, "history_node");
             for (const auto& [name, t] : history.tables_)
                 writeTable(group.get(), name, t);
             boundary(group.get(), history.boundary_);
+            // Before source_intervals exists: that group writes its own scales' references.
+            require(io::writeNetcdfDimensionReferences(group.get(), true) >= 0,
+                    "Cannot name engine source result dimensions.");
             if (history.detailed_) {
                 attribute(group.get(), "source_interval_convention", pairedSemantics);
                 auto source = h5io::make_group(group.get(), "source_intervals");

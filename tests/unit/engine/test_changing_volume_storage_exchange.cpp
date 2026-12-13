@@ -1643,7 +1643,8 @@ namespace {
 // FULL_SWE at RECONSTRUCTION_ORDER 2 under the exact-slice law. A two-stage step journals one
 // half leg per stage and point. The delivery spans two routing steps, so every slice is an
 // exact half whatever the leg amounts are (the four-slice decks above need authored amounts).
-std::string staged(bool positive, int order, int threads, bool connected) {
+// `hancock` selects ORDER2_TIME_SCHEME HANCOCK, which is single-stage and journals as order 1.
+std::string staged(bool positive, int order, int threads, bool connected, bool hancock = false) {
     // Eight groups keep four threads past the engine's small-mesh thread gate. Second order
     // journals two legs per point and step, so the decks stay small enough for the
     // checkpoint's bounded replay work.
@@ -1652,7 +1653,8 @@ std::string staged(bool positive, int order, int threads, bool connected) {
     const auto at = input.find(key);
     if (at == std::string::npos)
         throw std::runtime_error("Missing momentum option.");
-    input.insert(at + key.size(), "RECONSTRUCTION_ORDER " + std::to_string(order) + "\n");
+    input.insert(at + key.size(), "RECONSTRUCTION_ORDER " + std::to_string(order) + "\n" +
+                                      (hancock ? "ORDER2_TIME_SCHEME HANCOCK\n" : ""));
     return input;
 }
 void startStaged(SWMMEngine& e, const std::string& tag, const std::string& input) {
@@ -1662,17 +1664,19 @@ void startStaged(SWMMEngine& e, const std::string& tag, const std::string& input
     error = e.enableCheckpointing();
     ASSERT_TRUE(error.empty()) << error;
 }
-void stagedRun(bool positive, int order = 2, int threads = 1, bool connected = false,
-               int steps = 7) {
+void stagedRun(bool positive, int order = 2, int threads = 1, bool connected = false, int steps = 7,
+               bool hancock = false) {
     const auto tag = std::string("staged-") + (positive ? "positive" : "negative") + "-order" +
-                     std::to_string(order) +
+                     std::to_string(order) + (hancock ? "-hancock" : "") +
                      (threads == 1 ? "" : "-threads" + std::to_string(threads)) +
                      (connected ? "-connected" : "");
-    const auto input = staged(positive, order, threads, connected);
+    const auto input = staged(positive, order, threads, connected, hancock);
+    const bool two_stage = order == 2 && !hancock;
     SWMMEngine source, ordinary;
     ASSERT_NO_FATAL_FAILURE(startStaged(source, tag, input));
     ASSERT_NO_FATAL_FAILURE(start(ordinary, tag + "-ordinary", input, false, false));
     ASSERT_EQ(source.surfaceRouter2D().options().reconstruction_order, order);
+    ASSERT_EQ(source.surfaceRouter2D().options().order2_time_scheme, hancock ? 1 : 0);
     ASSERT_EQ(source.surfaceRouter2D().options().num_threads, threads);
     const double initial = source.context().nodes.volume[0] * source.context().nodes.conc[0];
     std::vector<std::unique_ptr<SWMMEngine>> restored;
@@ -1719,7 +1723,7 @@ void stagedRun(bool positive, int order = 2, int threads = 1, bool connected = f
                  << ' ' << l.water_si << ' ' << l.mass_si << ' ' << l.before << ' ' << l.after
                  << ' ' << l.volume_before << ' ' << l.volume_after << ' ' << l.offset_s << ' '
                  << l.duration_s << '\n';
-            EXPECT_EQ(l.stage != 0, order == 2) << written;
+            EXPECT_EQ(l.stage != 0, two_stage) << written;
             // A stage leg records half of what its stage moved against the stage's own donor.
             const double moved = l.weight() * l.mass_si;
             EXPECT_EQ(l.after, l.drain ? l.before - moved : l.before + moved) << written;
@@ -1747,7 +1751,7 @@ void stagedRun(bool positive, int order = 2, int threads = 1, bool connected = f
                 first += owner.leg(i).stage == 1;
                 second += owner.leg(i).stage == 2;
             }
-            EXPECT_EQ(first > 0 && second > 0, order == 2);
+            EXPECT_EQ(first > 0 && second > 0, two_stage);
             EXPECT_EQ(n.volume[0] * n.conc[0] > initial, positive);
         }
         const auto saved = evidence(tag + "-" + std::to_string(step) + ".bin"),
@@ -1771,6 +1775,14 @@ void stagedRun(bool positive, int order = 2, int threads = 1, bool connected = f
         const auto& flux = source.surfaceRouter2D().state().edge_flux;
         EXPECT_TRUE(std::any_of(flux.begin(), flux.end(), [](double q) { return q != 0; }));
     }
+    if (hancock) { // a HANCOCK state never restores into the RK2 model of the same deck
+        SWMMEngine rk2;
+        ASSERT_NO_FATAL_FAILURE(
+            startStaged(rk2, tag + "-rk2", staged(positive, order, threads, connected)));
+        const auto last = evidence(tag + "-" + std::to_string(steps) + ".bin");
+        EXPECT_FALSE(rk2.loadCheckpoint(last.string()).empty());
+        EXPECT_EQ(rk2.close(), SWMM_OK);
+    }
     for (auto& e : restored)
         EXPECT_EQ(e->close(), SWMM_OK);
     EXPECT_EQ(source.close(), SWMM_OK);
@@ -1793,6 +1805,21 @@ TEST(ChangingVolumeSecondOrder, ConnectedPoolsStageLegsMaterialAndWaterRecover) 
 }
 TEST(ChangingVolumeSecondOrder, FourThreadsStageLegsMaterialAndWaterRecover) {
     stagedRun(true, 2, 4, true, 3);
+}
+// ORDER2_TIME_SCHEME HANCOCK is single-stage: whole legs, as at order 1, and the same recovery.
+TEST(ChangingVolumeSecondOrder, HancockJournalsWholeLegsAndRecovers) {
+    stagedRun(true, 2, 1, false, 7, true);
+    stagedRun(false, 2, 1, true, 7, true);
+}
+// ...and, being single-stage, it does not need the exact-slice law.
+TEST(ChangingVolumeSecondOrder, HancockStepsUnderTheOtherLaws) {
+    SWMMEngine e;
+    ASSERT_NO_FATAL_FAILURE(
+        start(e, "staged-other-law-hancock", staged(true, 2, 1, false, true), false));
+    double elapsed = 0;
+    for (int step = 0; step < 3; ++step)
+        ASSERT_EQ(e.step(&elapsed), SWMM_OK) << e.context().error_message;
+    EXPECT_EQ(e.close(), SWMM_OK);
 }
 // The half-leg journal needs the exact-slice law: the other laws stay first order.
 TEST(ChangingVolumeSecondOrder, OtherLawsRefuseTheFirstSecondOrderStepBeforeAnyLeg) {

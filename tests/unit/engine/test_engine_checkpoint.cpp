@@ -12352,6 +12352,34 @@ TEST(EngineCheckpoint, ManagedRk2WaterSessionRestoresActualNumericalOwnerAndCale
     }
     EXPECT_NEAR(a.surfaceRouter2D().subsurface().state().continuityResidual(), 0, 1e-10);
 }
+// ORDER2_TIME_SCHEME HANCOCK is single-stage, so the managed session checkpoints it through the
+// common-source stage as it does order 1, and its state restores only into a HANCOCK model.
+TEST(EngineCheckpoint, ManagedHancockWaterSessionRestoresThroughTheCommonSourceStage) {
+    const std::string hancock = "[2D_OPTIONS]\nORDER2_TIME_SCHEME HANCOCK\n";
+    SWMMEngine a, b, rk2, order1;
+    ASSERT_NO_THROW(startManagedRk2Session(a, "managed-hancock-water-a", hancock));
+    ASSERT_NO_THROW(startManagedRk2Session(b, "managed-hancock-water-b", hancock));
+    ASSERT_EQ(a.surfaceRouter2D().options().reconstruction_order, 2);
+    ASSERT_EQ(a.surfaceRouter2D().options().order2_time_scheme, 1);
+    ASSERT_TRUE(a.surfaceRouter2D().commonSourceAttached());
+    while (a.context().current_time < 2.3)
+        ASSERT_NO_THROW(step(a));
+    const auto saved = root() / "managed-hancock-water.chk";
+    ASSERT_EQ(a.saveCheckpoint(saved.string()), "");
+    ASSERT_EQ(b.loadCheckpoint(saved.string()), "");
+    compare(a, b, "managed-hancock-water-restored");
+    while (a.context().elapsed_ms < a.context().options.totalDurationMs()) {
+        ASSERT_NO_THROW(step(a));
+        ASSERT_NO_THROW(step(b));
+        compare(a, b, "managed-hancock-water-continued");
+    }
+    EXPECT_NEAR(a.surfaceRouter2D().subsurface().state().continuityResidual(), 0, 1e-10);
+    ASSERT_NO_THROW(startManagedRk2Session(rk2, "managed-hancock-water-rk2"));
+    EXPECT_NE(rk2.loadCheckpoint(saved.string()), "");
+    ASSERT_NO_THROW(startManagedRk2Session(order1, "managed-hancock-water-order1",
+                                           "[2D_OPTIONS]\nRECONSTRUCTION_ORDER 1\n"));
+    EXPECT_NE(order1.loadCheckpoint(saved.string()), "");
+}
 #endif
 
 #ifdef OPENSWMM_HAS_2D

@@ -564,10 +564,9 @@ void validatePassiveWater(const SurfaceStateData& surface,
 std::string SurfaceRouter2D::coupledWaterProfile(const SimulationContext& ctx,
                                                  const SurfaceStateData& surface) const {
     if (!active_ || !dynamic_cast<const ExplicitInertialSolver*>(solver_.get()) ||
-        options_.reconstruction_order != 1 || options_.num_threads != 1 ||
-        !groundwaterWater(ctx, surface) || live_passive_exchange_ || common_stage_ ||
-        subsurface_.active() || runtimeActive() || runtimeWaterCheckpointing() ||
-        surface_quality_.active() || node_coupling_points_.empty() ||
+        options_.rk2Stages() || options_.num_threads != 1 || !groundwaterWater(ctx, surface) ||
+        live_passive_exchange_ || common_stage_ || subsurface_.active() || runtimeActive() ||
+        runtimeWaterCheckpointing() || surface_quality_.active() || node_coupling_points_.empty() ||
         std::any_of(coupling_points_.begin(), coupling_points_.end(),
                     [](const auto& p) { return p.is_outfall; }))
         return "Coupled water checkpoint requires isolated first-order serial CPU water exchange.";
@@ -1228,7 +1227,7 @@ std::string SurfaceRouter2D::sourceRouterModel(const SimulationContext& ctx,
                 a(p.spread, p.tw_relax);
         });
     }
-    if (options_.reconstruction_order == 2) {
+    if (options_.rk2Stages()) {
         auto boundary = boundary_;
         std::vector<int> overridden;
         for (const auto& entry : boundary.runtime_original)
@@ -1248,7 +1247,7 @@ std::string SurfaceRouter2D::sourceRouterModel(const SimulationContext& ctx,
  * boundary.
  */
 bool SurfaceRouter2D::standaloneRk2Checkpointing() const noexcept {
-    return source_context_ && options_.reconstruction_order == 2 && !common_stage_;
+    return source_context_ && options_.rk2Stages() && !common_stage_;
 }
 /**
  * @brief Qualify the completed managed standalone coupled RK2 router boundary.
@@ -1263,13 +1262,12 @@ bool SurfaceRouter2D::standaloneRk2Checkpointing() const noexcept {
  */
 std::string SurfaceRouter2D::standaloneRk2Boundary(const SimulationContext& ctx) const {
     const auto* cpu = dynamic_cast<const ExplicitInertialSolver*>(solver_.get());
-    if (!active_ || !cpu || options_.momentum != Momentum2D::FULL_SWE ||
-        options_.reconstruction_order != 2 || &ctx != source_context_ || common_stage_ ||
-        !joint_hydraulic_ || channel_ground_.active() || ctx.n_subcatches() != 0 ||
-        !aquiferConfig().surface_owners.empty() || !coupling_points_.empty() ||
-        !pond_track_ptr_.empty() || !subcatch_recharge_.empty() || !cell_subcatch_.empty() ||
-        surface_quality_.active() || !aquifer_link_shares_.empty() || pending_dt_ < 0 ||
-        !close(ctx.current_time, sim_time_ + pending_dt_) ||
+    if (!active_ || !cpu || options_.momentum != Momentum2D::FULL_SWE || !options_.rk2Stages() ||
+        &ctx != source_context_ || common_stage_ || !joint_hydraulic_ || channel_ground_.active() ||
+        ctx.n_subcatches() != 0 || !aquiferConfig().surface_owners.empty() ||
+        !coupling_points_.empty() || !pond_track_ptr_.empty() || !subcatch_recharge_.empty() ||
+        !cell_subcatch_.empty() || surface_quality_.active() || !aquifer_link_shares_.empty() ||
+        pending_dt_ < 0 || !close(ctx.current_time, sim_time_ + pending_dt_) ||
         !close(cpu->completedSourceTime(), sim_time_))
         return "Managed RK2 requires its completed CPU aquifer/router boundary without shared network or catchment owners.";
     if (auto error = cpu->rk2CheckpointProfile(); !error.empty())

@@ -47,7 +47,7 @@ void SubsurfaceSolver::fireLayerSpecies(int cell, const CellFlux& f) {
     const auto& water = *f.column;
     const int layers = tr_.n_layers, sat = layers;
     const double area = state_.area[cell];
-    const bool euler = opts_ && opts_->reconstruction_order == 2;
+    const bool euler = opts_ && opts_->rk2Stages();
     const double dz = (euler ? water.old_length : water.new_length) / layers;
     struct ColumnScratch {
         std::vector<double> capacity, rhs, initial, donor_available;
