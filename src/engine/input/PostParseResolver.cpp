@@ -72,10 +72,6 @@
 #include <unordered_map>
 #include <utility>
 
-#if defined(SWMM_USE_OPENMP)
-#include <omp.h>
-#endif
-
 namespace {
 /// Geom1 of a POLYGON row as a scale in feet: 0/unset means "no scale given",
 /// taken as 1.0 rather than collapsing the section to zero size.
@@ -175,21 +171,15 @@ struct PendingSection {
 /// Compiles every pending section that has a boundary. Each result depends only on its own
 /// boundary, and compile() keeps nothing between calls, so the results do not depend on the
 /// number of threads; the callers still assign sections and report problems in link order.
-/// The team is THREADS (OpenMP's maximum when 0 or less), never more than the sections. A
-/// section compile() refuses keeps only its code: its working stores are released, since a
-/// refused section is never used. What compile() throws (std::bad_alloc) is rethrown here,
-/// the first in section order, as the serial loop it replaces would have let it out.
+/// The team is threadinfo::sectionCompileThreads(): half of the cores at the default THREADS
+/// 1, a larger THREADS as given, never more than the sections. A section compile() refuses
+/// keeps only its code: its working stores are released, since a refused section is never
+/// used. What compile() throws (std::bad_alloc) is rethrown here, the first in section order,
+/// as the serial loop it replaces would have let it out.
 void compile_pending(const std::vector<PendingSection*>& pending, int option_threads) {
     const int n = static_cast<int>(pending.size());
-    int threads = 1;
-#if defined(SWMM_USE_OPENMP)
-    if (n > 1 && !omp_in_parallel())
-        threads = std::min(n, option_threads > 0 ? option_threads
-                                                 : openswmm::threadinfo::ompMaxThreads());
-#else
-    (void)option_threads;
+    const int threads = openswmm::threadinfo::sectionCompileThreads(option_threads, n);
     (void)threads;
-#endif
 #pragma omp parallel for schedule(dynamic, 1) num_threads(threads) if (threads > 1)
     for (int k = 0; k < n; ++k) {
         PendingSection& ps = *pending[static_cast<std::size_t>(k)];

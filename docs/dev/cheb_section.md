@@ -343,13 +343,19 @@ generalize to every shape:**
   loading: a one-step run of 10,000 distinct EXACT circles loaded in 10.7 s
   against 0.14 s under LEGACY, about half of its two-hour run. The resolver
   builds every distinct POLYGON section and EXACT circle ahead of the loops
-  that assign them and compiles them on `THREADS` threads; the loops still
-  assign sections and report problems in link order, and the sections are
-  the same for any thread count. Median of three interleaved one-step runs,
-  `THREADS 1` against `THREADS 8`: 10,000 distinct circles 10.68 to 1.73 s,
+  that assign them and compiles them on `threadinfo::sectionCompileThreads()`
+  threads: a larger `THREADS` as given, and at the default `THREADS 1` half
+  of the performance cores left after `OPENSWMM_HOST_RESERVED_THREADS`, so
+  the load does not wait on one core while the run stays single-threaded
+  (`OMP_NUM_THREADS=1` keeps the load serial). The loops still assign
+  sections and report problems in link order, and the sections are the same
+  for any thread count. Median of three interleaved one-step runs, one
+  thread against `THREADS 8`: 10,000 distinct circles 10.68 to 1.73 s,
   10,000 distinct polygons 6.38 to 1.20 s, 100,000 circles over 18,001
   distinct sections 19.92 to 3.96 s, 100,000 distinct polygons 62.97 to
-  11.91 s.
+  11.91 s. At the default `THREADS 1` on 8 performance cores (4 compile
+  threads), against the same build kept to one thread: 10.73 to 2.88 s,
+  6.39 to 1.87 s, 19.83 to 5.96 s and 62.66 to 18.61 s.
 
 The honest summary, restated from the top-level design document: **this is
 an accuracy-and-architecture project that happens not to cost performance**

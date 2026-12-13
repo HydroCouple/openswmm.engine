@@ -3,16 +3,18 @@
  * @brief The resolver's compiled sections do not depend on how many threads compile them.
  *
  * Under XSECT_GEOMETRY EXACT the resolver compiles every distinct POLYGON section and every
- * distinct circle ahead of the loops that assign them to links, on up to THREADS threads. The
- * same deck opened with THREADS 1, 4 and 0 (every core) must give the same sections, field by
- * field, in the same slots, with the same link values and warnings. Writes its decks under
- * tests/output/section_compile_threads.
+ * distinct circle ahead of the loops that assign them to links, on threadinfo::
+ * sectionCompileThreads() threads (half of the cores at THREADS 1). The same deck opened with
+ * THREADS 1, 4 and 0 (every core) must give the sections of a one-thread compile (THREADS 1
+ * with every core reserved for the host), field by field, in the same slots, with the same link
+ * values and warnings. Writes its decks under tests/output/section_compile_threads.
  */
 
 #include <gtest/gtest.h>
 
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -23,6 +25,7 @@
 
 #include "core/SWMMEngine.hpp"
 #include "core/SimulationContext.hpp"
+#include "core/ThreadInfo.hpp"
 
 namespace fs = std::filesystem;
 using openswmm::chebsec::ChebSection;
@@ -31,6 +34,18 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr int kConduits = 48;
+
+/// Sets (or, for nullptr, removes) an environment variable of this process.
+void setEnvVar(const char* name, const char* value) {
+#if defined(_WIN32)
+    _putenv_s(name, value ? value : "");
+#else
+    if (value)
+        setenv(name, value, 1);
+    else
+        unsetenv(name);
+#endif
+}
 
 fs::path outDir() {
     const fs::path dir = fs::path(OPENSWMM_FV_TEST_OUT_DIR) / "section_compile_threads";
@@ -164,10 +179,14 @@ Snapshot load(const std::string& name, int threads) {
 } // namespace
 
 TEST(SectionCompileThreads, SectionsDoNotDependOnThreads) {
-    const Snapshot serial = load("threads_1", 1);
+    // Every core reserved for the host leaves the load one thread: the serial reference.
+    setEnvVar("OPENSWMM_HOST_RESERVED_THREADS", "1000000");
+    EXPECT_EQ(openswmm::threadinfo::sectionCompileThreads(1, 32), 1);
+    const Snapshot serial = load("threads_1_serial", 1);
+    setEnvVar("OPENSWMM_HOST_RESERVED_THREADS", nullptr);
     // 24 distinct POLYGONs and 8 distinct circles.
     ASSERT_EQ(serial.sections, 32u);
-    for (const int threads : {4, 0}) {
+    for (const int threads : {1, 4, 0}) {
         const Snapshot par = load("threads_" + std::to_string(threads), threads);
         EXPECT_EQ(par.sections, serial.sections) << "THREADS " << threads;
         EXPECT_EQ(par.warnings, serial.warnings) << "THREADS " << threads;
