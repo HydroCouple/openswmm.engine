@@ -95,19 +95,19 @@ TEST(DwInitialFlowStorageSlot, InitFlowDoesNotChangeStorage) {
 }
 
 // Strict, EXTRAN: an InitFlow leaves the booked storage and the continuity error alone. Disabled
-// until the t=0 ledger stops booking InitFlow conduits at normal depth (issue: not yet filed,
+// until the t=0 ledger stops booking InitFlow conduits at normal depth (issue #256,
 // "InitFlow storage"). Today invariant 1 fails (initial storage 83208 -> 50016 ft3) and
 // invariant 3 fails (EXTRAN 0 -> -50.854 %); invariant 2 holds.
 // When the fix lands, enable it and delete the characterization case below.
 TEST_P(DwInitialFlowStorage, DISABLED_InitFlowDoesNotChangeStorage) {
-    SCOPED_TRACE("issue: not yet filed (InitFlow storage)");
+    SCOPED_TRACE("issue #256 (InitFlow storage)");
     expect_same_storage(GetParam().name);
 }
 
 // Characterization: pins today's continuity error of the InitFlow 0.02 deck. Fails if it gets
 // worse.
 TEST_P(DwInitialFlowStorage, ContinuityNoWorseThanToday) {
-    SCOPED_TRACE("issue: not yet filed (InitFlow storage)");
+    SCOPED_TRACE("issue #256 (InitFlow storage)");
     const FlowResult r = run_deck(std::string("initflow_") + GetParam().name + "_0p02");
     ASSERT_TRUE(r.ran);
     // Signed, one-sided: the error stays negative (under-booked) and no worse than today's pin.

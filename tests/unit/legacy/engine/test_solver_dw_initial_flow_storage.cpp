@@ -64,10 +64,10 @@ TEST(LegacyDwInitialFlowStorageSlot, InitFlowDoesNotChangeContinuity) {
 }
 
 // Strict, EXTRAN: an InitFlow leaves the continuity error alone (invariant 3). Disabled until the t=0
-// ledger stops booking InitFlow conduits at normal depth (issue: not yet filed, "InitFlow
+// ledger stops booking InitFlow conduits at normal depth (issue #256, "InitFlow
 // storage"). When the fix lands, enable it and delete the characterization case below.
 TEST_P(LegacyDwInitialFlowStorage, DISABLED_InitFlowDoesNotChangeContinuity) {
-    SCOPED_TRACE("issue: not yet filed (InitFlow storage)");
+    SCOPED_TRACE("issue #256 (InitFlow storage)");
     const std::string m = GetParam().name;
     const double a = run_continuity_pct("initflow_" + m + "_0");
     const double b = run_continuity_pct("initflow_" + m + "_0p02");
@@ -78,7 +78,7 @@ TEST_P(LegacyDwInitialFlowStorage, DISABLED_InitFlowDoesNotChangeContinuity) {
 // Characterization: pins today's continuity error of the InitFlow 0.02 deck. Fails if it gets
 // worse.
 TEST_P(LegacyDwInitialFlowStorage, ContinuityNoWorseThanToday) {
-    SCOPED_TRACE("issue: not yet filed (InitFlow storage)");
+    SCOPED_TRACE("issue #256 (InitFlow storage)");
     const double b = run_continuity_pct("initflow_" + std::string(GetParam().name) + "_0p02");
     // Signed, one-sided: the error stays negative (under-booked) and no worse than today's pin.
     EXPECT_GT(b, -GetParam().pinned_pct) << "routing continuity error " << b << " %";
