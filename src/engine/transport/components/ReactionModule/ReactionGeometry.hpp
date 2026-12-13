@@ -56,7 +56,7 @@ inline double reactionWallArea(const SimulationContext& c, bool link_element, in
     const double y = reference ? c.links.xsect_y_full[e] : c.links.depth[e];
     if (!(y > 0))
         return 0;
-    const auto xs = link::buildXSectParams(c.links, e, &c.transect_tables);
+    const auto xs = link::buildXSectParams(c.links, e, &c.transect_tables, &c.cheb_sections);
     const double area = xsect::getAofY(xs, y), radius = xsect::getRofY(xs, y);
     if (!(radius > 0))
         return 0;

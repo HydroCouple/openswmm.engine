@@ -351,6 +351,125 @@ if(OPENSWMM_FAST_XSECT_LOOKUP)
     target_compile_definitions(test_engine_xsect_kernels_parity
                                PRIVATE SWMM_XSECT_FAST_LOOKUP)
 endif()
+# Exact circular-arc/line boundary primitives (Green's theorem area/moment,
+# height queries, evalExact, and the polyline/bulge construction). Build-time
+# geometry compiler input for POLYGON sections — no FvGeometry/XsectEval
+# dependency, so it is a standalone target.
+add_gtest_unit(test_engine_xsect_boundary    test_xsect_boundary.cpp)
+# Piecewise-Chebyshev compression of an exact boundary: the numerical routines,
+# the coordinate map, and the two trap-setters guarding the critical-height
+# split and the sqrt-end stretch.
+add_gtest_unit(test_engine_cheb_section      test_cheb_section.cpp)
+# Batched evaluation of compiled sections (Phase 5B). Speed-only change, so
+# the whole safety argument is that it returns the SAME BITS as the scalar
+# accessors — asserted exactly, not to a tolerance, at dry / below-crown /
+# at-crown / above-crown depths across the shape catalog.
+add_gtest_unit(test_engine_cheb_section_batch test_cheb_section_batch.cpp)
+# Built-in shapes reconstructed as an exact boundary by LegacyShapeBoundary:
+# CIRCULAR/FORCE_MAIN as a true circle (what XSECT_GEOMETRY EXACT compiles),
+# and the 10 classic tabulated shapes from their own width table (which EXACT
+# leaves on their LEGACY tables: the rebuilt polyline is 2-8 % smaller than
+# the catalog shape). See the file header for the real bug this suite exists
+# to catch (a silently-declining boundary construction is indistinguishable
+# from LEGACY at full depth, invisible without a partial-depth check or a
+# full-network run).
+add_gtest_unit(test_engine_legacy_shape_boundary test_legacy_shape_boundary.cpp)
+# promptperf.md Phase C: PostParseResolver's POLYGON compiled-section dedup
+# key must cover every parameter chebsec::compile() actually takes, not just
+# (curve, scale) — see the file header for the is_open gap this pins.
+add_gtest_unit(test_engine_xsect_polygon_dedup test_xsect_polygon_dedup.cpp)
+# Phase 7: run-time cross-section change through swmm_link_set_polygon --
+# the CONSERVE_DEPTH/CONSERVE_VOLUME reconciliation, the FV-only refusal
+# (Gap D), boundary rejects, and the get_polygon round-trip.
+add_gtest_unit(test_engine_link_polygon_runtime test_link_polygon_runtime.cpp)
+target_compile_definitions(test_engine_link_polygon_runtime PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+# A POLYGON section and its XPOLYGON curve (scale, open flag, bulges) survive
+# swmm_model_write and the saved file reopens to the same boundaries and the
+# same binary results. Writes under tests/output/polygon_roundtrip.
+add_gtest_unit(test_engine_polygon_roundtrip test_polygon_roundtrip.cpp)
+target_compile_definitions(test_engine_polygon_roundtrip PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+# The curve API carries an XPOLYGON boundary's bulges (add/get/set vertices) and
+# the point calls keep the bulge column parallel.
+add_gtest_unit(test_engine_xpolygon_curve_api test_xpolygon_curve_api.cpp)
+# POLYGON sections through the link API: swmm_link_set_xsect with an XPOLYGON
+# curve on an opened model routes as the authored deck, the section boundary
+# calls carry bulges and the open flag, and a boundary installed without a
+# curve saves as <link>_XSECT and reopens. Writes under tests/output/polygon_link_api.
+add_gtest_unit(test_engine_polygon_link_api test_polygon_link_api.cpp)
+target_compile_definitions(test_engine_polygon_link_api PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
+# An open POLYGON channel is classified by its compiled boundary everywhere the
+# solver keys on open vs closed: Courant lengthening, the free surface the heat
+# and solute modules see, the section API. Writes under tests/output/polygon_open_channel.
+add_gtest_unit(test_engine_polygon_open_channel test_polygon_open_channel.cpp)
+target_compile_definitions(test_engine_polygon_open_channel PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
+# Repeated run-time section changes reuse their slot in ctx.cheb_sections instead of
+# appending a section per call: an unshared section is overwritten in place
+# before the run, a change during an FV run takes a free slot and releases the old
+# one after the reconciliation, and leaving POLYGON frees the slot. Writes under
+# tests/output/polygon_section_growth.
+add_gtest_unit(test_engine_polygon_section_growth test_polygon_section_growth.cpp)
+target_compile_definitions(test_engine_polygon_section_growth PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
+# The resolver compiles distinct sections on up to THREADS threads; the same deck opened with
+# THREADS 1, 4 and 0 must give the same sections. Writes under tests/output/section_compile_threads.
+add_gtest_unit(test_engine_section_compile_threads test_section_compile_threads.cpp)
+target_compile_definitions(test_engine_section_compile_threads PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
+# An XPOLYGON data row is one vertex, X Y or X Y Bulge; any other count is an error
+# naming the curve and the row. Writes under tests/output/xpolygon_row_rule.
+add_gtest_unit(test_engine_xpolygon_row_rule test_xpolygon_row_rule.cpp)
+target_compile_definitions(test_engine_xpolygon_row_rule PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
+# A POLYGON section that cannot be built is an error naming the link, the curve and
+# the reason; an unknown XSECT_GEOMETRY value is an error; the EXACT fallback has a
+# warning of its own. Writes under tests/output/polygon_diagnostics.
+add_gtest_unit(test_engine_polygon_diagnostics test_polygon_diagnostics.cpp)
+target_compile_definitions(test_engine_polygon_diagnostics PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
+# The hydraulic checkpoint fingerprint covers a link's compiled section boundary, so a
+# checkpoint restores only into the same geometry. Writes under
+# tests/output/polygon_checkpoint.
+add_gtest_unit(test_engine_polygon_checkpoint test_polygon_checkpoint.cpp)
+target_compile_definitions(test_engine_polygon_checkpoint PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
+# Property test: random polygons, arc sections and open channels that fromArcSpec accepts
+# compile (refused only for capacity), their area, width and perimeter match the exact
+# boundary integrals at generic depths, and y(A) returns a depth that carries A.
+add_gtest_unit(test_engine_cheb_section_property test_cheb_section_property.cpp)
+
+# XSECT_GEOMETRY EXACT against LEGACY on a circular network: the option engages,
+# results stay close, continuity holds, EXACT is deterministic. Writes under
+# tests/output/exact_geometry_run.
+add_gtest_unit(test_engine_exact_geometry_run test_exact_geometry_run.cpp)
+target_compile_definitions(test_engine_exact_geometry_run PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
+# The compiled inverse y(A) where an arc is tangent to the horizontal beside an open width
+# (rounded corners, a raised floor, a sagging roof) returns the depth that carries A.
+add_gtest_unit(test_engine_cheb_inverse_root_order test_cheb_inverse_root_order.cpp)
+
+# Simple arc sections whose area never falls compile: the monotone guard checks values.
+add_gtest_unit(test_engine_cheb_monotone_check test_cheb_monotone_check.cpp)
+
+# fromArcSpec tests arcs, not chords, for crossings; smooth joints stay accepted.
+add_gtest_unit(test_engine_xsect_arc_crossing test_xsect_arc_crossing.cpp)
+
+# XSECT_GEOMETRY through the generic options key API (round trip, refusal
+# after open). Writes its one-conduit model under tests/output/options_api.
+add_gtest_unit(test_engine_xsect_geometry_option test_xsect_geometry_option.cpp)
+target_compile_definitions(test_engine_xsect_geometry_option PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
 # GUI editor round-trip getters/setters (pollutant units, aquifer ET pattern,
 # snowpack surfaces, inlet params/type, LID layers/type).
 add_gtest_unit(test_engine_editor_roundtrip_api test_editor_roundtrip_api.cpp)
@@ -385,6 +504,10 @@ add_gtest_unit(test_engine_fv_pressure_reference test_fv_pressure_reference.cpp)
 add_gtest_unit(test_engine_fv_nonlinear_pressure_storage test_fv_nonlinear_pressure_storage.cpp)
 add_gtest_unit(test_engine_fv_pressure_candidate_adapter test_fv_pressure_candidate_adapter.cpp)
 add_gtest_unit(test_engine_fv_implicit_reach test_fv_implicit_reach.cpp)
+# A run-time section change on a solver whose cells live on a device marcher pulls
+# them before the reconciliation and binds the grown mesh to the device afterwards
+# (a recording marcher plays the device).
+add_gtest_unit(test_engine_fv_device_geometry_refresh test_fv_device_geometry_refresh.cpp)
 add_gtest_unit(test_engine_native_gmres test_native_gmres.cpp)
 add_gtest_unit(test_engine_fv_implicit_network test_fv_implicit_network.cpp)
 add_gtest_unit(test_engine_fv_conduit_condensation test_fv_conduit_condensation.cpp)
@@ -1543,6 +1666,14 @@ add_gtest_unit(test_engine_fv_analytic test_fv_solver_analytic.cpp)
 # coupling and continuity, mixed-flow filling bore vs. Rankine–Hugoniot,
 # compaction results-transparency, and the scalar-transport contracts.
 add_gtest_unit(test_engine_fv_network test_fv_solver_network.cpp)
+# Plan test 22: a POLYGON cross-section routed through a full FV network run,
+# compared against the built-in CIRCULAR conduit it replaces. The only test
+# that exercises POLYGON through the whole input path ([CURVES] parsing ->
+# fromArcSpec -> compile() -> PostParseResolver -> mesh -> FV routing).
+add_gtest_unit(test_engine_fv_polygon_network test_fv_polygon_network.cpp)
+target_compile_definitions(test_engine_fv_polygon_network PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+
 # The junction head root find, costed with the engine's own counters.
 add_gtest_unit(test_engine_fv_junction_root test_fv_junction_root.cpp)
 set_tests_properties(test_engine_fv_junction_root PROPERTIES ENVIRONMENT "OPENSWMM_PERF=1")

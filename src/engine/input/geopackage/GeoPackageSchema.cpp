@@ -375,7 +375,9 @@ CREATE TABLE IF NOT EXISTS subcatch_routing (
     UNIQUE(simulation_id, subcatch_id)
 );
 
--- Curves
+-- Curves. bulge: the XPOLYGON arc bulge from this vertex to the next (tan of a
+-- quarter of the arc angle); 0 for a straight segment and for every other
+-- curve type. Absent in older files: added by add_missing, read back as 0.
 CREATE TABLE IF NOT EXISTS curves (
     fid             INTEGER PRIMARY KEY AUTOINCREMENT,
     simulation_id   TEXT NOT NULL,
@@ -383,7 +385,8 @@ CREATE TABLE IF NOT EXISTS curves (
     curve_type      TEXT NOT NULL,
     x_value         REAL NOT NULL,
     y_value         REAL NOT NULL,
-    ordinal         INTEGER NOT NULL
+    ordinal         INTEGER NOT NULL,
+    bulge           REAL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_curves_lookup ON curves(simulation_id, curve_id, ordinal);
 
@@ -1509,6 +1512,7 @@ void create_schema(sqlite3* db) {
     };
     add_missing("nodes", "storage_area", "REAL NOT NULL DEFAULT 0");
     add_missing("pollutants", "inflow_conc", "REAL DEFAULT 0");
+    add_missing("curves", "bulge", "REAL DEFAULT 0");
     add_missing("hotstart_slots", "save_format", "TEXT CHECK(save_format IN ('LEGACY','NATIVE'))");
     add_missing("hotstart_slots", "num_subcatch", "INTEGER");
     add_missing("hotstart_slots", "num_landuses", "INTEGER");

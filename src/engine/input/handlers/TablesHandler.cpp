@@ -56,6 +56,7 @@
 #include "../SectionParser.hpp"
 #include "../../core/SimulationContext.hpp"
 #include "../../core/DateTime.hpp"
+#include "../../core/ErrorCodes.hpp"
 #include "../../data/TableData.hpp"
 
 #include "../InputParseUtils.hpp"
@@ -280,15 +281,16 @@ void handle_timeseries(SimulationContext& ctx, const std::vector<std::string>& l
 // ============================================================================
 
 // Legacy CurveTypeWords, in legacy order; table_readCurve reads them with findmatch, so
-// STORAGEZ is STORAGE and PUMP10 is PUMP1.
-static constexpr std::string_view kCurveTypeWords[] = {"STORAGE", "DIVERSION", "TIDAL", "RATING",
-                                                       "CONTROL", "SHAPE",     "WEIR",  "PUMP1",
-                                                       "PUMP2",   "PUMP3",     "PUMP4", "PUMP5"};
+// STORAGEZ is STORAGE and PUMP10 is PUMP1. XPOLYGON (not a legacy word) is appended last.
+static constexpr std::string_view kCurveTypeWords[] = {
+    "STORAGE", "DIVERSION", "TIDAL", "RATING", "CONTROL", "SHAPE",   "WEIR",
+    "PUMP1",   "PUMP2",     "PUMP3", "PUMP4",  "PUMP5",   "XPOLYGON"};
 static constexpr TableType kCurveTypes[] = {
     TableType::CURVE_STORAGE, TableType::CURVE_DIVERSION, TableType::CURVE_TIDAL,
     TableType::CURVE_RATING,  TableType::CURVE_CONTROL,   TableType::CURVE_SHAPE,
     TableType::CURVE_WEIR,    TableType::CURVE_PUMP1,     TableType::CURVE_PUMP2,
-    TableType::CURVE_PUMP3,   TableType::CURVE_PUMP4,     TableType::CURVE_PUMP5};
+    TableType::CURVE_PUMP3,   TableType::CURVE_PUMP4,     TableType::CURVE_PUMP5,
+    TableType::CURVE_XPOLYGON};
 static_assert(std::size(kCurveTypeWords) == std::size(kCurveTypes));
 
 /**
@@ -357,10 +359,30 @@ void handle_curves(SimulationContext& ctx, const std::vector<std::string>& lines
         if (tok.size() >= 2 && legacy_findmatch(tok[1], kCurveTypeWords) >= 0)
             data_start = 2; // type token consumed
 
-        // Pairs: x y [x y ...]
-        for (std::size_t i = data_start; i + 1 < tok.size(); i += 2) {
-            tbl.x.push_back(to_double(tok[i]));
-            tbl.y.push_back(to_double(tok[i + 1]));
+        if (tbl.type == TableType::CURVE_XPOLYGON) {
+            // One vertex per row, X Y or X Y Bulge, as the manual states. Any
+            // number of vertices per row used to be read, with pairs or
+            // triples decided from the first row's token count: a six-value
+            // row was two arcs on one curve and three chords on another, and
+            // a row of the wrong width was reported without its row.
+            const std::size_t n_tok = tok.size() - data_start;
+            if (n_tok == 2 || n_tok == 3) {
+                tbl.x.push_back(to_double(tok[data_start]));
+                tbl.y.push_back(to_double(tok[data_start + 1]));
+                tbl.bulge.push_back(n_tok == 3 ? to_double(tok[data_start + 2]) : 0.0);
+            } else if (n_tok > 0) {
+                // The vertices read so far number the row: the first data row is row 1.
+                ctx.errors.push_back(format_error(
+                    ERR_CURVE_SEQUENCE, current_name,
+                    "(XPOLYGON row " + std::to_string(tbl.x.size() + 1) + " has " +
+                        std::to_string(n_tok) + " values; a vertex is X Y or X Y Bulge)"));
+            }
+        } else {
+            // Pairs: x y [x y ...]
+            for (std::size_t i = data_start; i + 1 < tok.size(); i += 2) {
+                tbl.x.push_back(to_double(tok[i]));
+                tbl.y.push_back(to_double(tok[i + 1]));
+            }
         }
     }
 }

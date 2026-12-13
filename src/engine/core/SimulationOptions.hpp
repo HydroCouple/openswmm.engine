@@ -172,6 +172,37 @@ enum class NodeContinuity : int {
     SEMI_IMPLICIT = 1 ///< Unified semi-implicit formulation
 };
 
+/**
+ * @brief Cross-section geometry backend (`[OPTIONS] XSECT_GEOMETRY`).
+ *
+ * @details Maintainer decision, 2026-08-19 (see project history): ship
+ *          alpha-gated, default LEGACY.
+ *  - LEGACY: every shape (built-in and POLYGON) evaluates through the
+ *    EPA-parity 51-point tables / closed-form formulas it always has.
+ *    `test_xsect_kernels_parity` runs in this mode — existing models see no
+ *    change.
+ *  - EXACT: CIRCULAR and FORCE_MAIN conduits are compiled to a true circle
+ *    and evaluated through the piecewise-Chebyshev path (chebAll), and their
+ *    full area, hydraulic radius and section factor come from that circle.
+ *    POLYGON sections are compiled in either mode. The other tabulated shapes
+ *    (EGG, HORSESHOE, GOTHIC, CATENARY, SEMIELLIPTICAL, BASKETHANDLE,
+ *    SEMICIRCULAR, ARCH, the ellipses) stay on their LEGACY tables: rebuilt
+ *    from EPA's width tables they come out 2-8 % smaller than their catalog
+ *    sizes (see PostParseResolver and docs/dev/cheb_section.md). Shapes with
+ *    closed-form legacy geometry are left alone. Parity with EPA SWMM 5 is
+ *    INTENTIONALLY broken for the compiled circles at the ~1e-3-and-below
+ *    level documented in the design notes — the new numbers are more
+ *    accurate, not bit-identical. Alpha / experimental: no committed second
+ *    regression baseline yet.
+ *
+ * Specified in [OPTIONS] as:
+ * @code
+ * XSECT_GEOMETRY  LEGACY  ;; default
+ * XSECT_GEOMETRY  EXACT
+ * @endcode
+ */
+enum class XsectGeometryMode : int { LEGACY = 0, EXACT = 1 };
+
 // ============================================================================
 // SimulationOptions struct
 // ============================================================================
@@ -518,6 +549,9 @@ struct SimulationOptions {
 
     /** @brief Node continuity formulation for depth update. Default: EXPLICIT (legacy). */
     NodeContinuity node_continuity = NodeContinuity::EXPLICIT;
+
+    /** @brief Cross-section geometry backend. Default: LEGACY (EPA parity). */
+    XsectGeometryMode xsect_geometry = XsectGeometryMode::LEGACY;
 
     /** @brief Virtual-junction momentum treatment. Always 0 (BASIC).
      *  @details BASIC applies zero storage, the shared junction sigma and

@@ -260,6 +260,65 @@ cdef class Curve(_PointTable):
         """``float64`` ``(n_points, 2)`` numpy array."""
         return self._raw_points()
 
+    @property
+    def vertices(self):
+        """``float64`` ``(n_points, 3)`` numpy array of ``(x, y, bulge)`` rows.
+
+        The bulge column carries an ``XPOLYGON`` boundary's arcs
+        (``tan(sweep / 4)`` per vertex, for the element leaving it); every
+        other curve type reads back zeros there.
+        """
+        cdef int n = 0
+        _check(swmm_table_get_point_count(_h(self._solver), self._index, &n))
+        cdef np.ndarray[double, ndim=2] buf = np.empty((n, 3), dtype=np.float64)
+        cdef double x = 0.0, y = 0.0, b = 0.0
+        for i in range(n):
+            _check(swmm_curve_get_vertex(_h(self._solver), self._index, i, &x, &y, &b))
+            buf[i, 0] = x
+            buf[i, 1] = y
+            buf[i, 2] = b
+        return buf
+
+    def add_vertex(self, double x, double y, double bulge=0.0) -> None:
+        """Append an ``(x, y, bulge)`` vertex to an ``XPOLYGON`` curve.
+
+        @raise BadParamError: The curve is not an ``XPOLYGON``, a value is not
+            finite, or the bulge lies outside [-1, 1].
+        """
+        _check(swmm_curve_add_vertex(_h(self._solver), self._index, x, y, bulge))
+
+    def set_vertices(self, vertices) -> None:
+        """Replace an ``XPOLYGON`` curve's chain with ``(x, y[, bulge])`` rows.
+
+        The engine runs the boundary builder on the chain first: a chain that
+        cannot form a section is refused and the curve keeps its vertices.
+
+        @param vertices: Rows of ``(x, y)`` or ``(x, y, bulge)``.
+        @raise ValueError: The rows are not all 2 or all 3 values wide.
+        @raise GeometryError: The chain is not a valid simple boundary.
+        @raise BadParamError: The curve is not an ``XPOLYGON``.
+        """
+        cdef np.ndarray[double, ndim=2] rows
+        cdef np.ndarray[double, ndim=1] x, y, b
+        cdef const double* bp = NULL
+        cdef int count
+        with self._solver._operation():
+            values = list(vertices)
+            rows = np.array(values, dtype=np.float64, order='C') if values else np.empty((0, 2))
+            if rows.shape[1] != 2 and rows.shape[1] != 3:
+                raise ValueError("vertices must contain (x, y) or (x, y, bulge) rows")
+            x = np.ascontiguousarray(rows[:, 0])
+            y = np.ascontiguousarray(rows[:, 1])
+            count = rows.shape[0]
+            if rows.shape[1] == 3 and count:
+                b = np.ascontiguousarray(rows[:, 2])
+                bp = &b[0]
+            if self.id != self._captured_id:
+                from ._exceptions import StaleObjectError
+                raise StaleObjectError("Table changed; reacquire it before replacing vertices")
+            _check(swmm_curve_set_vertices(_h(self._solver), self._index,
+                &x[0] if count else NULL, &y[0] if count else NULL, bp, count))
+
 
 # =============================================================================
 # Tables collection (unified time-series + curves)

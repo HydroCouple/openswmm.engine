@@ -240,6 +240,92 @@ SWMM_ENGINE_API int swmm_xsect_create_street(double width, double curb_height, d
                                              int unit_system, SWMM_XSect* out);
 
 /**
+ * @brief Create a POLYGON cross-section from a boundary of lines and arcs.
+ *
+ * @details Mirrors an `[XSECTIONS] POLYGON` row with its `[CURVES] XPOLYGON`
+ *          entry: vertex i joins vertex (i+1) mod n by a straight segment
+ *          when `bulge[i]` is 0 and by a circular arc of sweep 4*atan(bulge)
+ *          otherwise (positive = counter-clockwise, as in DXF). The chain is
+ *          multiplied by @p scale, normalized (counter-clockwise, lowest point
+ *          at depth 0) and compiled to the piecewise-Chebyshev section the
+ *          engine routes with, closed or open as @p is_open says. The handle
+ *          answers every query of this header, and swmm_xsect_is_open()
+ *          reports @p is_open.
+ *
+ * @param[in] x,y Boundary vertices, display length units after scaling.
+ * @param[in] bulge tan(sweep/4) per vertex for the element leaving it, each
+ *            in [-1, 1]; NULL for an all-straight boundary.
+ * @param[in] n Vertex count (>= 3).
+ * @param[in] scale Factor applied to every coordinate (> 0); 1 for none.
+ * @param[in] is_open 0 for a closed conduit, non-zero for an open channel.
+ * @param[in] unit_system A SWMM_UnitSystem value.
+ * @param[out] out Receives the new handle on success.
+ * @returns SWMM_OK; SWMM_ERR_BADPARAM on a NULL pointer, `n` < 3, a
+ *          non-positive or non-finite `scale`, or an out-of-range
+ *          `unit_system`; SWMM_ERR_GEOMETRY when the chain is not a valid
+ *          simple boundary or does not compile. swmm_xsect_validate_boundary()
+ *          says which.
+ * @since 6.0
+ *
+ *
+ * @note Success transfers a newly allocated independent handle to the caller; release with
+ *     swmm_xsect_free(). A non-null out slot is cleared before validation. Input arrays are copied,
+ *     not retained.
+ */
+SWMM_ENGINE_API int swmm_xsect_create_polygon(const double* x, const double* y, const double* bulge,
+                                              int n, double scale, int is_open, int unit_system,
+                                              SWMM_XSect* out);
+
+/**
+ * @brief Check a boundary the way the engine will, without a model.
+ *
+ * @details Runs the boundary builder and the section compiler on the chain
+ *          and reports their verdict as data, for an editor that validates
+ *          as the user draws. The call succeeds whenever it could judge the
+ *          chain; `*code` carries the result:
+ *          - 0 OK
+ *          - 1 TOO_FEW_POINTS: n < 3
+ *          - 2 SELF_INTERSECTING: chords `*element` and `*partner` cross
+ *          - 3 ZERO_AREA: no enclosed area or no height
+ *          - 4 NON_FINITE: vertex `*element` has a NaN or infinite value
+ *          - 5 PIECES_EXHAUSTED: the section needs more pieces than the
+ *            compiler has (`*pieces_max`): fewer vertices or gentler arcs
+ *          - 6 NOT_MONOTONE: area does not grow with depth
+ *          - 7 BULGE_TOO_LARGE: |bulge| > 1 at vertex `*element`
+ *          - 9 POOL_EXHAUSTED: the coefficient pool is full
+ *
+ *          swmm_xsect_boundary_error_name() names each code.
+ *
+ * @param[in] x,y,bulge,n,is_open As for swmm_xsect_create_polygon(); units
+ *            do not matter here.
+ * @param[out] code Receives the code above; may be NULL.
+ * @param[out] element Receives the offending vertex or first chord (chord i
+ *             leaves vertex i), or -1; may be NULL.
+ * @param[out] partner Receives the second crossing chord for code 2, or -1;
+ *             may be NULL.
+ * @param[out] pieces_used Receives the compiled piece count when the chain
+ *             compiled, else 0; may be NULL.
+ * @param[out] pieces_max Receives the compiler's piece budget; may be NULL.
+ * @returns SWMM_OK when the chain was judged, whatever `*code` says;
+ *          SWMM_ERR_BADPARAM when `x` or `y` is NULL or `n` < 0.
+ * @since 6.0
+ */
+SWMM_ENGINE_API int swmm_xsect_validate_boundary(const double* x, const double* y,
+                                                 const double* bulge, int n, int is_open, int* code,
+                                                 int* element, int* partner, int* pieces_used,
+                                                 int* pieces_max);
+
+/**
+ * @brief Name a code from swmm_xsect_validate_boundary().
+ * @param[in] code A boundary or compile code.
+ * @returns A static, never-freed string such as `"SELF_INTERSECTING"`, or
+ *          NULL for a value that is not a code. 8, `"MALFORMED_CURVE_ROW"`,
+ *          is raised by the `[CURVES]` parser alone.
+ * @since 6.0
+ */
+SWMM_ENGINE_API const char* swmm_xsect_boundary_error_name(int code);
+
+/**
  * @brief Create a cross-section from a link of an open model.
  *
  * @details Deep-copies the geometry the engine actually built for the link,

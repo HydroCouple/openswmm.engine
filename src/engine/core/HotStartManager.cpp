@@ -2468,7 +2468,8 @@ int HotStartManager::apply(HotStartFile& hs, SimulationContext& ctx,
             if (cr >= 0) {
                 const auto& conduits = ctx.link_subtypes.conduits;
                 const auto ucr = static_cast<std::size_t>(cr);
-                const XSectParams xs = link::buildXSectParams(ctx.links, i, &ctx.transect_tables);
+                const XSectParams xs =
+                    link::buildXSectParams(ctx.links, i, &ctx.transect_tables, &ctx.cheb_sections);
                 ctx.links.volume[i] = xsect::getAofY(xs, rec.depth) * conduits.true_length[ucr] *
                                       conduits.barrels[ucr];
             }

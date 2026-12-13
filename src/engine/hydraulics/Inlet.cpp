@@ -1133,7 +1133,8 @@ double InletSolver::captureFlow(SimulationContext& ctx, int ii, double dt, bool 
     const XSectParams* xsp = nullptr;
     if (up >= 0 && (d.type == static_cast<int>(InletType::DROP_GRATE) ||
                     d.type == static_cast<int>(InletType::DROP_CURB))) {
-        xs = link::buildXSectParams(links, static_cast<std::size_t>(up), &ctx.transect_tables);
+        xs = link::buildXSectParams(links, static_cast<std::size_t>(up), &ctx.transect_tables,
+                                    &ctx.cheb_sections);
         xsp = &xs;
     }
     Geom g = geomOf(ctx, ii, xsp);

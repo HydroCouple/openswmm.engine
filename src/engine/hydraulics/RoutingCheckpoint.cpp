@@ -1183,6 +1183,20 @@ std::string Router::checkpointModel(const SimulationContext& c, bool continuatio
         auto name = c.link_names.name_of(j);
         a(name);
     }
+    // A compiled section routes on its boundary chain, which LINK_MODEL's scalars (full
+    // depth, area, width, Geom1-4, the curve name) do not pin down: two polygons can share
+    // them all. Fold the chain in for every link that has one. A model without compiled
+    // sections archives nothing here, so its fingerprint is byte-compatible.
+    for (std::size_t j = 0; j < links.xsect_cheb_idx.size(); ++j) {
+        const int ci = links.xsect_cheb_idx[j];
+        if (ci < 0 || static_cast<std::size_t>(ci) >= c.cheb_boundaries.size())
+            continue;
+        std::string tag = "compiled section boundary";
+        auto chain = c.cheb_boundaries[static_cast<std::size_t>(ci)];
+        a(tag, j);
+        a.sequence(chain,
+                   [&](auto& e) { a(e.x0, e.y0, e.x1, e.y1, e.cx, e.cy, e.radius, e.a0, e.a1); });
+    }
     for (std::size_t r = 0; r < st.lid.size(); ++r) {
         a(st.lid[r].control, st.lid[r].initial_saturation);
         // Keep CURRENT fingerprints byte-compatible with qualified R4 models.

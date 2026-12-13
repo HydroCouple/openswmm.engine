@@ -82,7 +82,8 @@ enum class TableType : int {
     CURVE_PUMP3 = 9,     ///< Pump curve type 3 (volume vs time)
     CURVE_PUMP4 = 10,    ///< Pump curve type 4 (depth vs speed)
     CURVE_PUMP5 = 11,    ///< Pump curve type 5 (head vs flow, variable speed)
-    CURVE_WEIR = 12      ///< Weir rating curve (legacy CurveTypeWords "WEIR")
+    CURVE_WEIR = 12,     ///< Weir rating curve (legacy CurveTypeWords "WEIR")
+    CURVE_XPOLYGON = 13  ///< POLYGON cross-section arc/line boundary curve
 };
 
 // ============================================================================
@@ -164,6 +165,15 @@ struct Table {
     std::vector<double> x; ///< Independent variable (time, depth, etc.)
     std::vector<double> y; ///< Dependent variable (flow, volume, etc.)
     TableCursor cursor;    ///< Bidirectional lookup cursor
+
+    /**
+     * @brief Per-point DXF-convention bulge (CURVE_XPOLYGON only).
+     * @details Parallel to x/y: bulge[i] is the arc bulge for the segment
+     *          running from point i to point i+1 (0 = straight). Empty for
+     *          every other curve type — the row loop only fills it for
+     *          XPOLYGON, where a row's optional 3rd column feeds it.
+     */
+    std::vector<double> bulge;
 
     // ---- Time-only (relative) timeseries rows ----
     // Legacy SWMM seeds every timeseries' lastDate with StartDate+StartTime

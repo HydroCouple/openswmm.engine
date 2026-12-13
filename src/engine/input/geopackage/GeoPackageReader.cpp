@@ -222,6 +222,8 @@ static XsectShape parse_xsect_shape(const std::string& s) {
         return XsectShape::VERT_ELLIPSE;
     if (s == "ARCH")
         return XsectShape::ARCH;
+    if (s == "POLYGON")
+        return XsectShape::POLYGON;
     return XsectShape::CIRCULAR;
 }
 
@@ -1074,14 +1076,15 @@ static void read_links(sqlite3* db, SimulationContext& ctx, const std::string& s
                     : g3;                    // geom3 (length only for these)
             ctx.links.xsect_r_bot[idx] = g4; // geom4 (dimensionless / not convert-scaled)
         }
-        // xsect named reference (IRREGULAR/STREET/CUSTOM): transect/street/
-        // shape-curve NAME kept in pump_curve_name (resolve_cross_references
-        // re-resolves it); other shapes resolve to a [CURVES] index.
+        // xsect named reference (IRREGULAR/STREET/CUSTOM/POLYGON): transect/street/
+        // shape-curve/XPOLYGON curve NAME kept in pump_curve_name
+        // (resolve_cross_references re-resolves it); other shapes resolve to a
+        // [CURVES] index.
         if (!column_is_null(stmt.get(), 15)) {
             std::string ref_name = column_text(stmt.get(), 15);
             const XsectShape rshp = ctx.links.xsect_shape[idx];
             if (rshp == XsectShape::IRREGULAR || rshp == XsectShape::STREET_XSECT ||
-                rshp == XsectShape::CUSTOM) {
+                rshp == XsectShape::CUSTOM || rshp == XsectShape::POLYGON) {
                 ctx.links.pump_curve_name[idx] = ref_name;
                 ctx.links.xsect_curve[idx] = -1;
             } else {
@@ -1408,8 +1411,12 @@ static void read_rain_gages(sqlite3* db, SimulationContext& ctx, const std::stri
  * @param[in] sim_id Borrowed simulation catalogue key used to filter rows; not normalized.
  */
 static void read_curves(sqlite3* db, SimulationContext& ctx, const std::string& sim_id) {
-    auto stmt = prepare(db, "SELECT curve_id, curve_type, x_value, y_value "
-                            "FROM curves WHERE simulation_id = ? ORDER BY fid");
+    // Files written before XPOLYGON curves have no bulge column: every segment
+    // of theirs is straight.
+    const bool has_bulge = column_exists(db, "curves", "bulge");
+    auto stmt = prepare(db, std::string("SELECT curve_id, curve_type, x_value, y_value, ") +
+                                (has_bulge ? "bulge" : "0") +
+                                " FROM curves WHERE simulation_id = ? ORDER BY fid");
     bind_text(stmt.get(), 1, sim_id);
 
     std::string prev_name;
@@ -1430,6 +1437,8 @@ static void read_curves(sqlite3* db, SimulationContext& ctx, const std::string& 
         double y = column_double(stmt.get(), 3);
         ctx.tables[idx].x.push_back(x);
         ctx.tables[idx].y.push_back(y);
+        if (ctx.tables[idx].type == TableType::CURVE_XPOLYGON)
+            ctx.tables[idx].bulge.push_back(column_double(stmt.get(), 4));
     }
 }
 

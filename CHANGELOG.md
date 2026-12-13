@@ -23,6 +23,75 @@ retroactive.
 
 ## [Unreleased]
 
+- **A conduit's cross-section can be an exact boundary of straight segments and circular arcs
+  (`POLYGON`), and `[OPTIONS] XSECT_GEOMETRY EXACT` routes circular pipes through a true circle.**
+  An `[XSECTIONS]` row of shape `POLYGON` names a `[CURVES]` curve of the new type `XPOLYGON`, whose
+  rows give one vertex each as `X Y` or `X Y Bulge` (the DXF bulge, the tangent of a quarter of the
+  arc's sweep); Geom1 scales the boundary and Geom2 marks it open or closed. Area, perimeter, top
+  width and first moment of area come from the boundary in closed form and are compiled at load into
+  a piecewise Chebyshev section that routing evaluates in place of a table. An open boundary is
+  routed as an open channel, a closed one as a closed conduit with a crown. Under `XSECT_GEOMETRY
+  EXACT` (default `LEGACY`), CIRCULAR and FORCE_MAIN conduits are compiled the same way as a true
+  circle instead of read from EPA's 51-point circular tables, whose lowest panel is off by several
+  hundred percent in area; their full area, hydraulic radius and section factor come from that
+  circle, so a force main's full flow uses the Manning section factor. The other tabulated shapes
+  stay on their tables under `EXACT`: rebuilt from EPA's 21- to 26-point width tables they come out
+  2-8 % smaller in area than their catalog sizes. `EXACT` is experimental and changes the results of
+  circular conduits. `LEGACY` results are unchanged, and so is a `LEGACY` report: the report names
+  the geometry path only under `EXACT` or when a `POLYGON` section is present.
+
+  The two inverses the solvers ask for most are compiled with each section. Area from section factor
+  is within 1e-9 of full area away from the section factor's peak, where the Newton search it
+  replaces stopped at 1e-4. Critical depth from flow is within 1e-8 of full depth up to just below
+  the crown, where the legacy 25-step enumeration is off by up to 8.6e-3 ft on a 4-ft circle. On the
+  Bellinge model (dynamic wave, 48 h, Apple Silicon) `EXACT` took 29.6 s and `LEGACY` 29.8 s: an
+  `EXACT` iteration costs 1.17 times a `LEGACY` one, and this model needed fewer iterations a step.
+  FV runs as fast in either mode. Each distinct section compiles once at load, in about 1 ms, in
+  parallel on half of the cores at the default `THREADS 1`, and is stored as a 216-byte header plus
+  its coefficients.
+
+  Each error names the curve or link at fault. ERROR 171 reports an `XPOLYGON` curve that cannot be
+  built, with the reason (for a self-intersecting boundary, the two elements that cross), or a row
+  that is not `X Y` or `X Y Bulge`. ERROR 119 reports a `POLYGON` row whose curve is missing,
+  unknown, of another type or too short, and ERROR 205 an unknown `XSECT_GEOMETRY` value. A circle
+  that cannot be compiled under `EXACT` keeps its tables, with WARNING 111.
+
+  A model with `POLYGON` sections saves and reopens, bulges included, through `swmm_model_write`,
+  the GeoPackage container and the HDF5 container. `swmm_link_set_section_boundary` and
+  `swmm_link_get_section_boundary` set and read a conduit's vertices, bulges and open flag;
+  `swmm_xsect_create_polygon` builds a section without a model; `swmm_xsect_validate_boundary` and
+  `swmm_xsect_boundary_error_name` say why a boundary is refused and which element is at fault; the
+  curve vertex calls carry `XPOLYGON` bulges. `swmm_link_set_polygon` and `swmm_link_get_polygon`
+  remain for a closed boundary without arcs. `XSECT_GEOMETRY` is read and set through
+  `swmm_options_get` / `swmm_options_set` before the model opens. During a run a section can change
+  only under FV routing (sediment, a liner, corrosion): the water in the conduit is reconciled by
+  `CONSERVE_DEPTH` or `CONSERVE_VOLUME` and the displaced volume is returned. The new boundary is
+  validated and compiled before anything is installed, so a refused call changes nothing, and
+  repeated changes reuse the link's section slot. Hot start files do not carry a run-time change (a
+  save at the end of the run warns); re-apply it after loading. A hydraulic checkpoint includes each
+  compiled boundary in its model fingerprint, so restoring it into a model whose boundaries differ
+  is refused. Python: `link.xsect.boundary()` / `set_boundary()`, `link.xsect.polygon()` /
+  `set_polygon()`, `Curve.vertices` / `add_vertex()` / `set_vertices()`,
+  `XSectionGeometry.from_boundary()`, `validate_boundary()`, `boundary_error_name()`, and the types
+  `GeomChangePolicy`, `BoundaryCode`, `SectionBoundary`, `BoundaryCheck` and `GeometryError`.
+
+  Input format: the engine manual's `[XSECTIONS]`, `[CURVES]` and `[OPTIONS]` sections. Design and
+  measurements: `docs/dev/cheb_section.md`. Tests: `test_cheb_section`,
+  `test_engine_cheb_section_property`, `test_engine_exact_geometry_run`,
+  `test_engine_polygon_roundtrip`, `test_engine_polygon_link_api`,
+  `test_engine_polygon_diagnostics`, `test_engine_polygon_checkpoint`. Contributed by
+  @corinne-wf-home and @wiesnerfriedman (#157).
+
+- **A register of known defects in the legacy SWMM 5.2.4 solver.** `docs/dev/legacy_defects.md`
+  (Doxygen page `legacy_defects`, linked from the manuals index) lists defects OpenSWMM inherits
+  from EPA SWMM 5.2.4 and keeps under the `LEGACY` bit-parity contract. Each entry records what is
+  wrong, what was measured, which code paths reach it and how to avoid it. The four entries: the
+  tabulated shapes' area and width tables describe different pipes (`GOTHIC` worst, 439 %); the
+  tables are badly wrong at shallow depths (470 % below `y/D = 0.10` on CIRCULAR); the conveyance
+  inverse (`generic_getAofS`) is discontinuous and non-monotone near full; and critical depth is
+  solved only to `O(y_full/25)`. Nothing in `src/legacy/` or on any `LEGACY` code path changed.
+  Contributed by @corinne-wf-home and @wiesnerfriedman (#157).
+
 - **Travel times and storage residence times no longer grow with the length of the run.** The
   flow tracer (`swmm_trace_prepare`, behind the GUI's Travel Time analysis) averaged each link's
   speed over the whole reporting span, so still periods after an event lowered the mean speed and

@@ -1171,6 +1171,7 @@ const char* const kStandardOptionKeys[] = {
     "NODE_CONTINUITY",
     "FORCE_MAIN_EQUATION",
     "NORMAL_FLOW_LIMITED",
+    "XSECT_GEOMETRY",
     "INERTIAL_DAMPING",
     "ANDERSON_ACCEL",
     "DPS_CELERITY",
@@ -1511,6 +1512,8 @@ SWMM_ENGINE_API int swmm_options_get(SWMM_Engine engine, const char* key, char* 
             val = "NEITHER";
             break;
         }
+    } else if (k == "XSECT_GEOMETRY") {
+        val = (opt.xsect_geometry == openswmm::XsectGeometryMode::EXACT) ? "EXACT" : "LEGACY";
     } else if (k == "INERTIAL_DAMPING") {
         switch (opt.inertial_damping) {
         case 0:
@@ -2147,6 +2150,26 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
                 opt.normal_flow_ltd = 3;
             else
                 return SWMM_ERR_BADPARAM;
+        } else if (k == "XSECT_GEOMETRY") {
+            // The compiled sections this selects are built once, at open, by the
+            // resolver. Flipping the flag afterwards would change what the report
+            // prints and nothing else — the hot loop would keep the geometry it
+            // was built with — so refuse rather than leave the two disagreeing.
+            // Writing back the value already in force changes nothing and is accepted.
+            std::string vu(v);
+            for (auto& c : vu)
+                c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+            openswmm::XsectGeometryMode mode;
+            if (vu == "LEGACY")
+                mode = openswmm::XsectGeometryMode::LEGACY;
+            else if (vu == "EXACT")
+                mode = openswmm::XsectGeometryMode::EXACT;
+            else
+                return SWMM_ERR_BADPARAM;
+            if (mode != opt.xsect_geometry &&
+                to_engine(engine)->context().state != openswmm::EngineState::CREATED)
+                return SWMM_ERR_LIFECYCLE;
+            opt.xsect_geometry = mode;
         } else if (k == "INERTIAL_DAMPING") {
             std::string vu(v);
             for (auto& c : vu)

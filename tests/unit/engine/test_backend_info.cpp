@@ -224,6 +224,15 @@ TEST(FvDeviceSupported, NamesWhatSendsTheStepsToTheCpuLoop) {
         {"evap_open", "\n[EVAPORATION]\nCONSTANT 0.2\n", "C1 RECT_OPEN 2 3 0 0 1",
          "conduit evaporation"},
         {"evap_closed", "\n[EVAPORATION]\nCONSTANT 0.2\n", "C1 CIRCULAR 1 0 0 0 1", nullptr},
+        // A POLYGON is open or closed by its compiled boundary, which exists before start.
+        {"evap_polygon_open",
+         "\n[EVAPORATION]\nCONSTANT 0.2\n\n[CURVES]\n"
+         "PTRI XPOLYGON -0.5 1\nPTRI 0 0\nPTRI 0.5 1\n",
+         "C1 POLYGON 1.0 1 0 0 1 PTRI", "conduit evaporation"},
+        {"evap_polygon_closed",
+         "\n[EVAPORATION]\nCONSTANT 0.2\n\n[CURVES]\n"
+         "PBOX XPOLYGON -0.5 0\nPBOX 0.5 0\nPBOX 0.5 1\nPBOX -0.5 1\n",
+         "C1 POLYGON 1.0 0 0 0 1 PBOX", nullptr},
         {"seepage", "\n[LOSSES]\nC1 0 0 0 NO 0.5\n", "C1 CIRCULAR 1 0 0 0 1", "conduit seepage"},
         {"link_steps", "\n[REPORT]\nLINK_STEPS YES\n", "C1 CIRCULAR 1 0 0 0 1", "LINK_STEPS"},
     };

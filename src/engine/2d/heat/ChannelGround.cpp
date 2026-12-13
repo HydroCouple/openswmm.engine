@@ -18,6 +18,7 @@
 #include "../gw/GwTransportData.hpp"
 #include "../../core/SimulationContext.hpp"
 #include "../../core/CompletedSourceArchive.hpp"
+#include "../../hydraulics/Link.hpp"
 #include "../../hydraulics/XSectBatch.hpp"
 #include "../../transport/components/HeatFluxModules/HeatOverrides.hpp"
 #include "../../transport/components/HeatFluxModules/HeatFluxes.hpp"
@@ -150,7 +151,7 @@ std::string ChannelGroundState::initialize(SimulationContext& ctx, const MeshDat
             continue;
         const auto& name = ctx.link_names.name_of(link);
         if (ctx.link_subtypes.conduit_row(link) < 0 ||
-            !xsect::isOpen(ctx.links.xsect_batch_shape[link])) {
+            !link::isOpenSection(ctx.links, static_cast<std::size_t>(link), ctx.cheb_sections)) {
             if (explicitlySelected(ctx, link))
                 return "Channel '" + name +
                        "': MESH_CONTACTS requires an open conduit; use PRESCRIBED for this element.";

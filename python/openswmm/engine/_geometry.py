@@ -46,7 +46,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ._enums import XSectShape
+import numpy as np
+
+from ._enums import BoundaryCode, XSectShape
 
 # ---------------------------------------------------------------------------
 # Shape-name lookup
@@ -168,3 +170,77 @@ class CrossSection:
         labels = self.geom_labels
         params = ", ".join(f"{k}={v}" for k, v in labels.items())
         return f"CrossSection({self.shape_name}, {params})"
+
+
+@dataclass(frozen=True)
+class SectionBoundary:
+    """A conduit's compiled POLYGON boundary as the engine holds it.
+
+    Vertex ``i`` joins vertex ``(i + 1) % n``: by a straight segment when
+    ``bulge[i]`` is 0, by a circular arc of sweep ``4 * atan(bulge[i])``
+    otherwise (a positive bulge turns counter-clockwise, as in DXF). The chain
+    is in the engine's normal form: counter-clockwise, lowest point at depth 0,
+    project length units.
+
+    Obtain one from ``link.xsect.boundary()``.
+
+    @ivar x: Vertex x-coordinates (``float64``).
+    @ivar y: Vertex y-coordinates (``float64``).
+    @ivar bulge: Bulge per vertex (``float64``); all zero for a polyline.
+    @ivar is_open: ``True`` for an open channel, ``False`` for a closed conduit.
+    """
+
+    x: np.ndarray
+    y: np.ndarray
+    bulge: np.ndarray
+    is_open: bool
+
+    def __len__(self) -> int:
+        return len(self.x)
+
+
+@dataclass(frozen=True)
+class BoundaryCheck:
+    """What :func:`~openswmm.engine.validate_boundary` found in a boundary.
+
+    Truthy when the chain compiles.
+
+    @ivar code: The :class:`BoundaryCode`.
+    @ivar element: The offending vertex (``NON_FINITE``, ``BULGE_TOO_LARGE``)
+        or the first of the two chords that cross (chord ``i`` leaves vertex
+        ``i``); -1 otherwise.
+    @ivar partner: The second crossing chord for ``SELF_INTERSECTING``; -1
+        otherwise.
+    @ivar pieces_used: Chebyshev pieces the compiled section uses; 0 when the
+        chain did not compile.
+    @ivar pieces_max: The compiler's piece budget.
+    """
+
+    code: BoundaryCode
+    element: int
+    partner: int
+    pieces_used: int
+    pieces_max: int
+
+    @property
+    def ok(self) -> bool:
+        return self.code == BoundaryCode.OK
+
+    @property
+    def name(self) -> str:
+        return self.code.name
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+    def describe(self) -> str:
+        """One line naming the verdict and where it applies."""
+        if self.ok:
+            return f"OK ({self.pieces_used} of {self.pieces_max} pieces)"
+        if self.code == BoundaryCode.SELF_INTERSECTING:
+            return f"SELF_INTERSECTING: chords {self.element} and {self.partner} cross"
+        if self.code in (BoundaryCode.NON_FINITE, BoundaryCode.BULGE_TOO_LARGE):
+            return f"{self.name} at vertex {self.element}"
+        if self.code == BoundaryCode.PIECES_EXHAUSTED:
+            return f"PIECES_EXHAUSTED: more than {self.pieces_max} pieces needed"
+        return self.name
