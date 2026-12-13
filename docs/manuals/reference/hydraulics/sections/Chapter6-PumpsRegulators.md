@@ -876,6 +876,43 @@ Then
 
 In addition, the correction for weir submergence is not applied.
 
+When the tailwater stands between the current crest and the crown
+(\f$Z_{C} < H_{2} < H_{C}\f$, with \f$Z_{C} = Z_{W} + (1-\omega)Y_{full}\f$ and
+\f$H_{C} = Z_{W} + Y_{full}\f$) the submerged weir equation and Equation 6-27
+disagree at the crown: the flow would jump upward for moderate tailwater and
+drop for high tailwater (for a transverse weir, by +18.3 % at half the opening
+height and by \-18.9 % at 0.97 of it). SWMM therefore fades out the difference
+at the crown,
+
+\f[\Delta Q = Q_{W,\text{sub}}\left( H_{C}, H_{2} \right) - Q_{orif}\left( H_{C}, H_{2} \right)\f]
+
+linearly over \f$\Delta_{b} = 0.25\,\omega Y_{full}\f$ above the crown:
+
+\f[Q = Q_{orif}\left( H_{1}, H_{2} \right) + \Delta Q \left( 1 - \frac{H_{1} - H_{C}}{\Delta_{b}} \right), \quad H_{C} \leq H_{1} < H_{C} + \Delta_{b}\f]
+
+Here \f$Q_{W,\text{sub}}(H_{C}, H_{2})\f$ is the submerged weir discharge of
+Section 6.3.4 evaluated with heads above the current crest \f$Z_{C}\f$ using the
+weir type's own end contractions and per-component submergence factors (for a
+trapezoidal weir, summing its rectangular and triangular submerged terms; for a
+partly open V-notch weir, using the trapezoidal free-flow geometry with the
+5/2 exponent on its primary term; for a reversed side-flow weir, using the
+transverse free-flow rating with the 5/3 submergence exponent), and
+\f$Q_{orif}\f$ is Equation 6-27 with the head of Equation 6-30. A side weir's
+crown target is taken in the forward direction, the one that defines
+*C*<sub>O</sub>; under reverse flow it keeps the difference between Equations
+6-18 and 6-25 at the crown that it also has with a free outfall. Free outflow,
+weirs that cannot surcharge (including roadway weirs), and under `EXPLICIT`
+tailwater at or above the crown or upstream heads outside the band are not
+affected. Under `NODE_CONTINUITY SEMI_IMPLICIT`, the linear surcharged-orifice
+ramp has width \f$d = \min(0.05\text{ ft},\, \omega Y_{full}/2)\f$, keeping
+discharge continuous across the crown and midpoint for openings below 0.1 ft
+(above the 0.0001 ft dry cutoff), with a slope change from
+\f$C_{O}/\sqrt{d}\f$ to \f$C_{O}/(2\sqrt{d})\f$ at \f$H_{e} = d\f$; for
+openings below 0.1 ft this also modifies `SEMI_IMPLICIT` flow wherever the
+head-difference ramp applies (\f$H_{2} \geq H_{\text{mid}}\f$ and
+\f$H_{1} - H_{2} < 0.05\text{ ft}\f$, including outside the blend band regardless
+of whether \f$H_{2}\f$ is below or above the crown).
+
 ### 6.3.6 Flap Gate Head Loss Adjustment
 
 When a weir has a flap gate it adds a small amount of head loss for flow
@@ -909,6 +946,21 @@ loss, *∆H* is computed with Equation 6-31 and subtracted from *H*<sub>e</sub>.
 Then the flow is re-computed, this time using the adjusted value of
 effective head.
 
+A weir that is allowed to surcharge uses the one-pass regime-independent form of
+Section 6.2.4 instead, so that the loss is the same on both sides of the
+crown: *U* = *Q*<sub>0</sub>/*A*<sub>e</sub> with *A*<sub>e</sub> the full open area
+\f$A(Y_{full}) - A(y_{C})\f$ (where *Q*<sub>0</sub> is the ungated, submerged
+flow), the head in the exponent is the equivalent orifice head
+\f$H_{\text{eq}} = (Q_{0}/C_{O})^{2}\f$ (so that
+\f$U/\sqrt{H_{\text{eq}}} = C_{O}/A_{e}\f$), *∆H* is subtracted from the
+upstream head, and the weir or orifice regime is selected again from the
+reduced head. Flap-gated free-outfall flows of such a weir therefore differ from
+SWMM 5: for a transverse weir with *C*<sub>W</sub> = 3.33, 4 ft width, 2 ft
+opening and no end contractions they are about +4.7 % higher at very low active
+head to +3.7 % higher just below the crown, +2.2 % higher just above it, equal
+at a head of 1.5 opening heights (3 ft), and at most \-0.61 % lower beyond
+(removing the previous +1.48 % crown jump).
+
 ### 6.3.7 Dynamic Wave Considerations
 
 A weir does not contribute any surface area to its end nodes under
@@ -934,8 +986,17 @@ rectangular portion and *Q*<sub>T</sub> is the flow through the triangular end
 portions (see Equation 6-20).
 
 These derivatives are taken before the submergence factor of Equation
-6-26. Under `NODE_CONTINUITY SEMI_IMPLICIT` the flow of a submerged or
-surcharged weir at nearly equal heads and its derivative follow Section
+6-26. A surcharged weir uses the base orifice derivative \f$Q_{orif}/(2H_{e})\f$
+on its square-root branch (or the linear ramp slope \f$C_{O}/\sqrt{d}\f$ on its
+`SEMI_IMPLICIT` ramp of width \f$d = \min(0.05\text{ ft},\, \omega Y_{full}/2)\f$);
+within the fade-out band of Section 6.3.5 the slope \f$\Delta Q / \Delta_{b}\f$
+is subtracted from that base orifice derivative, and under
+`NODE_CONTINUITY SEMI_IMPLICIT` the stored slope is
+\f$\max(|\partial Q/\partial H_{1}|,\, |\partial Q/\partial H_{2}|)\f$. For a
+flap-gated surcharging weir, the stored derivative is evaluated at the reduced
+head \f$H_{1} - \Delta H\f$ (matching Section 6.2.4 and omitting the head-loss
+chain-rule term). Under `NODE_CONTINUITY SEMI_IMPLICIT` the flow of a submerged
+or surcharged weir at nearly equal heads and its derivative follow Section
 3.5 and Figure 3-11 of @ref hydraulics_ref_ch3_dynamic_wave "Chapter 3".
 
 ### 6.3.8 Summary of Weir Computations
@@ -959,17 +1020,20 @@ requires computing flow through the weir:
 3.  If the head *H*<sub>1</sub> is above the top of the weir's opening and the
     weir is allowed to surcharge then use the equivalent orifice
     equation 6-27 to find its flow where the effective head is found
-    from Equations 6-29 and 6-30.
+    from Equations 6-29 and 6-30, and apply the fade-out of Section 6.3.5
+    for a tailwater between the crest and the crown.
 
 4.  Otherwise use Equation 6-21 to find the effective head on the weir
     and either Equation 6-18, 6-19, 6-20, or 6-25, depending on weir
     type, to find its flow rate.
 
-5.  If the weir has a flap gate then use Equation 6-31 to adjust its
-    effective head and repeat the flow calculation of steps 3 and 4.
-
-6.  If the weir is not surcharged use Equation 6-26 to correct the flow
+5.  If the weir is not surcharged use Equation 6-26 to correct the flow
     for any tailwater submergence.
+
+6.  If the weir has a flap gate then use Equation 6-31 (or, for a weir
+    allowed to surcharge, the regime-independent form of Section 6.3.6
+    using the submerged pre-loss flow from steps 3–5) to adjust the head
+    and repeat the flow calculation.
 
 7.  If the weir has reverse flow then make the computed flow negative.
 
