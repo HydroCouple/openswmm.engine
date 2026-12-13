@@ -2234,9 +2234,11 @@ static void resolve_inlet_references(SimulationContext& ctx) {
                         di = i;
                         break;
                     }
+                // At the [INLET_JUNCTIONS] row when the open fails (benchmarks #10).
                 if (di < 0)
-                    ctx.errors.push_back(format_error(ERR_IJ_DESIGN, node_name,
-                                                      "('" + U.pending_design_name[ur] + "')"));
+                    ctx.push_row_error(format_error(ERR_IJ_DESIGN, node_name,
+                                                    "('" + U.pending_design_name[ur] + "')"),
+                                       "INLET_JUNCTIONS", node_name);
                 U.design_index[ur] = di;
                 U.pending_design_name[ur].clear();
             }
@@ -2247,8 +2249,9 @@ static void resolve_inlet_references(SimulationContext& ctx) {
                 const bool bad = (ci < 0) || (ci == host_node) ||
                                  ctx.nodes.is_virtual[static_cast<std::size_t>(ci)] != 0;
                 if (bad)
-                    ctx.errors.push_back(format_error(ERR_IJ_CAPTURE_NODE, node_name,
-                                                      "('" + U.pending_capture_name[ur] + "')"));
+                    ctx.push_row_error(format_error(ERR_IJ_CAPTURE_NODE, node_name,
+                                                    "('" + U.pending_capture_name[ur] + "')"),
+                                       "INLET_JUNCTIONS", node_name);
                 U.node_index[ur] = bad ? -1 : ci;
                 U.pending_capture_name[ur].clear();
             }
@@ -3408,12 +3411,21 @@ void resolve_cross_references(SimulationContext& ctx) {
             const bool link = iq.is_link[ui] != 0;
             const auto& en = iq.elem_name[ui];
             const auto& cons = iq.constituent[ui];
+            // An unknown name is placed at the first inline row that names it, when the open
+            // fails (benchmarks #10); a sidecar row has no line.
+            const auto push_name_error = [&](std::string msg, const std::string& name, int token) {
+                if (ui < iq.from_file.size() && iq.from_file[ui] != 0)
+                    ctx.errors.push_back(std::move(msg));
+                else
+                    ctx.push_row_error(std::move(msg), "INITIAL_QUALITY", name, token);
+            };
 
             // Element name → index.
             iq.elem_idx[ui] = link ? ctx.link_names.find(en) : ctx.node_names.find(en);
             if (iq.elem_idx[ui] < 0) {
-                ctx.errors.push_back(std::string("[INITIAL_QUALITY] unknown ") +
-                                     (link ? "link" : "node") + " '" + en + "'.");
+                push_name_error(std::string("[INITIAL_QUALITY] unknown ") +
+                                    (link ? "link" : "node") + " '" + en + "'.",
+                                en, 1);
                 iq.erase(i);
                 continue;
             }
@@ -3451,11 +3463,12 @@ void resolve_cross_references(SimulationContext& ctx) {
                     }
                 }
                 if (!resolved) {
-                    ctx.errors.push_back("[INITIAL_QUALITY] unknown constituent '" + cons +
-                                         "' at " + std::string(link ? "link" : "node") + " '" + en +
-                                         "' — [POLLUTANTS] names, reactions-component "
-                                         "species and __WATER_AGE__/__TEMPERATURE__ are "
-                                         "accepted here.");
+                    push_name_error("[INITIAL_QUALITY] unknown constituent '" + cons + "' at " +
+                                        std::string(link ? "link" : "node") + " '" + en +
+                                        "' — [POLLUTANTS] names, reactions-component "
+                                        "species and __WATER_AGE__/__TEMPERATURE__ are "
+                                        "accepted here.",
+                                    cons, 2);
                     iq.erase(i);
                     continue;
                 }

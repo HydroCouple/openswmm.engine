@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <sstream>
@@ -44,6 +45,7 @@
 
 #include "core/ErrorCodes.hpp"
 #include "input/InputParseUtils.hpp"
+#include "input/Tokenizer.hpp"
 
 #include <openswmm/engine/openswmm_climate.h>
 #include <openswmm/engine/openswmm_engine.h>
@@ -1551,4 +1553,245 @@ TEST(NumberFields, EventsAndFilesRowErrorsMatchLegacy) {
                   allErrors("number_fields/_files_case.legacy.rpt"))
             << with;
     }
+}
+
+// ------------------------------------------------------------------------------------------------
+// P9: 6.0-only sections and option keys. Legacy reads none of them, so there is no oracle: a word
+// in a field must give an error that names it at the row's line, and the row is skipped.
+// ------------------------------------------------------------------------------------------------
+
+namespace {
+
+/** The 6.0-only sections number_fields/six.inp sweeps: those whose readers report in the report. */
+const std::set<std::string> kSixSections = {"OPTIONS",    "VIRTUAL_JUNCTIONS", "INLET_JUNCTIONS",
+                                            "RDII_DECAY", "FROZEN_GROUND",     "INITIAL_QUALITY",
+                                            "USER_FLAGS", "USER_FLAG_VALUES"};
+
+/** The legacy keys of six.inp's [OPTIONS]: OptionsMatchLegacy compares them with legacy. */
+const std::set<std::string> kSixLegacyOptions = {
+    "FLOW_UNITS", "INFILTRATION", "FLOW_ROUTING", "START_DATE", "START_TIME",  "END_DATE",
+    "END_TIME",   "REPORT_STEP",  "WET_STEP",     "DRY_STEP",   "ROUTING_STEP"};
+
+/**
+ * Fields that take any word on purpose: a [USER_FLAGS] type v6 does not know is read as STRING
+ * (WARNING 102) and its description is free text; a [USER_FLAG_VALUES] object is not looked up
+ * and an undefined flag is read as STRING (WARNING 103). Owner question P9-2 (benchmarks #10).
+ */
+bool sixFieldTakesAnyWord(const std::string& section, std::size_t ti) {
+    if (section == "USER_FLAGS")
+        return ti >= 1;
+    if (section == "USER_FLAG_VALUES")
+        return ti == 1 || ti == 2;
+    return false;
+}
+
+/**
+ * The report's first error placed at a row: "ERROR nnn: ...", or v6's own text that has no code,
+ * each followed by " at line N of [SECTION] section:". Empty when the report has none.
+ */
+std::string firstRowError(const std::string& rpt) {
+    const std::string text = slurp(rpt);
+    auto at = text.find("ERROR ");
+    const auto located = text.find(" at line ");
+    if (located != std::string::npos && (at == std::string::npos || located < at))
+        at = text.find_first_not_of(' ', text.rfind('\n', located) + 1);
+    return at == std::string::npos ? "" : text.substr(at, text.find('\n', at) - at);
+}
+
+/** v6 opens @p inp; the report's first error placed at a row (firstRowError). */
+std::string v6FirstRowError(const std::string& inp, const std::string& base) {
+    v6First(inp, base);
+    return firstRowError(base + ".rpt");
+}
+
+/** The 1-based line of @p text that starts with @p row, 0 when none does. */
+int lineOf(const std::string& text, const std::string& row) {
+    const auto at = text.find("\n" + row);
+    return at == std::string::npos
+               ? 0
+               : static_cast<int>(std::count(text.begin(), text.begin() + at + 1, '\n')) + 1;
+}
+
+} // namespace
+
+// Each token after a row's name in six.inp's 6.0-only sections, and the value of each [OPTIONS]
+// key legacy does not read, becomes `abc`: v6's first error must name it at the row's line. It read
+// such words as 0, dropped the row without a word, or kept a key's default.
+TEST(NumberFields, SixOnlyWordsAreNamed) {
+    const std::string deck = "number_fields/six.inp";
+    ASSERT_EQ(v6First(deck, "number_fields/_six.v6"), "") << "run from tests/unit/engine/data";
+    for (const auto& f : fs::directory_iterator("number_fields"))
+        if (f.path().filename().string().rfind("_mismatch_six_", 0) == 0)
+            fs::remove(f.path());
+    const Lines lines = readLines(deck);
+    const std::string mutant = "number_fields/_six_mutant";
+    std::string section;
+    int mutants = 0;
+    Lines misses;
+    for (std::size_t li = 0; li < lines.size(); ++li) {
+        const std::string s(openswmm::input::Tokenizer::trim(lines[li]));
+        if (!s.empty() && s.front() == '[') {
+            section = openswmm::input::Tokenizer::to_upper(s.substr(1, s.find(']') - 1));
+            continue;
+        }
+        if (s.empty() || s.front() == ';' || kSixSections.count(section) == 0)
+            continue;
+        std::istringstream row(s.substr(0, s.find(';')));
+        Lines tok{std::istream_iterator<std::string>(row), std::istream_iterator<std::string>()};
+        if (section == "OPTIONS" &&
+            kSixLegacyOptions.count(openswmm::input::Tokenizer::to_upper(tok[0])) != 0)
+            continue;
+        for (std::size_t ti = 1; ti < tok.size(); ++ti) {
+            if (tok[ti].front() == '"' || sixFieldTakesAnyWord(section, ti))
+                continue;
+            Lines mut = tok;
+            mut[ti] = "abc";
+            Lines text = lines;
+            text[li].clear();
+            for (const auto& t : mut)
+                text[li] += t + "  ";
+            std::ofstream out(mutant + ".inp");
+            for (const auto& l : text)
+                out << l << "\n";
+            out.close();
+            ++mutants;
+            const std::string first = v6FirstRowError(mutant + ".inp", mutant + ".v6");
+            if (first.find("abc") == std::string::npos ||
+                first.find(" at line " + std::to_string(li + 1) + " ") == std::string::npos) {
+                const std::string keep = "number_fields/_mismatch_six_L" + std::to_string(li + 1) +
+                                         "_T" + std::to_string(ti);
+                fs::copy_file(mutant + ".inp", keep + ".inp", fs::copy_options::overwrite_existing);
+                misses.push_back("[" + section + "] line " + std::to_string(li + 1) + " token " +
+                                 std::to_string(ti) + " (" + tok[ti] + "): " + first);
+            }
+        }
+    }
+    EXPECT_GE(mutants, 80);
+    EXPECT_TRUE(misses.empty()) << [&] {
+        std::string m = std::to_string(misses.size()) + " of " + std::to_string(mutants) + ":\n";
+        for (const auto& x : misses)
+            m += "  " + x + "\n";
+        return m;
+    }();
+}
+
+// Rows of the 6.0-only sections the sweep cannot make: short rows, keywords, names, negatives, a
+// section above the one that declares its names, a refused row whose name a conduit uses, and the
+// number spellings P0 settled (a leading '+' reads, hex does not).
+TEST(NumberFields, SixOnlyRowErrorsAreNamed) {
+    const char* const kDecay = "UH1        SHORT     0.15  0.010  0.070  10.0  0.055     0.0      "
+                               "SNOW  0.0    2.0";
+    const char* const kVj = "VJ1     13.0  5.0";
+    const char* const kIj = "IJ1     10.5  0.5       IN_A   J3           2        2.5    0     0 "
+                            "      0       ON_SAG";
+    const char* const kFrost = "S1          0.15       1.5           2.4e6         0.30          "
+                               "8.0       3.0        5.0       13        0.2               300";
+    const char* const kQuality = "NODE     J1       TSS          5.0";
+    const char* const kFlag = "NODE          J1          Active    YES";
+    struct Case {
+        const char* row;
+        std::string with;
+        std::string error; // the first error's start, then the token it names ("" = opens clean)
+        std::string token;
+    };
+    const Case cases[] = {
+        {kDecay, "UH1  SHORT  0.15  0.010  0.070  10.0  0.055", "ERROR 203", ""},
+        {kDecay, "UH9  SHORT  0.15  0.010  0.070  10.0  0.055  0.0", "ERROR 209", "UH9"},
+        {kDecay, "UH1  BRIEF  0.15  0.010  0.070  10.0  0.055  0.0", "ERROR 205", "BRIEF"},
+        {kDecay, "UH1  SHORT  0.15  -0.010  0.070  10.0  0.055  0.0", "ERROR 211", "-0.010"},
+        {kDecay, "UH1  SHORT  0.15  0.010  0.070  10.0  0.055  0.0  SNOW  0.0", "ERROR 203", ""},
+        {kDecay, "UH1  SHORT  0.15  0.010  0.070  10.0  0.055  0.0  RAIN  0.0  2.0", "ERROR 205",
+         "RAIN"},
+        {kDecay, "UH1  SHORT  0.15  0.010  0.070  10.0  0.055  0.0  SNOW  0.0  -2.0", "ERROR 211",
+         "-2.0"},
+        {kDecay, "UH1  SHORT  0.15  0.010  0.070  10.0  0.055  0.0  NOSNOW  0.0  2.0", "", ""},
+        {kVj, "VJ1  13.0  5.0  extra", "ERROR", "VJ1"},
+        {kIj, "IJ1  10.5  0.5  IN_A", "ERROR 203", ""},
+        {kIj, "IJ1  10.5  0.5  IN_X  J3  2  2.5  0  0  0  ON_SAG", "ERROR 625", "IN_X"},
+        {kFrost, "S1  1abc  1.5  2.4e6  0.30  8.0  3.0  5.0  13  0.2  300", "ERROR 211", "1abc"},
+        {kQuality, "NODE  J1  TSS  +5.0", "", ""},
+        {kQuality, "NODE  J1  TSS  0x10", "[INITIAL_QUALITY] bad value", "0x10"},
+        {kQuality, "NODE  J9  TSS  5.0", "[INITIAL_QUALITY] unknown node", "J9"},
+        {kFlag, "NODE  J1  Active", "ERROR 203", ""},
+        {kFlag, "NODE  J1  Active  maybe", "ERROR 205", "maybe"},
+        {kFlag, "NODE  J1  Active  ON", "", ""},
+        {"QUALITY_STEP         10", "QUALITY_STEP  0:00:10", "", ""},
+        {"QUALITY_STEP         10", "QUALITY_STEP  -1:10", "ERROR 213", "-1:10"},
+        {"FV_CFL               0.5", "FV_CFL  0x1", "ERROR 211", "0x1"},
+        {"FV_CFL               0.5", "FV_CFL  +0.5", "", ""},
+        {"FV_BACKEND           AUTO", "FV_BACKEND  GPU", "ERROR 205", "GPU"}};
+    const std::string inp = "number_fields/_six_case.inp";
+    for (const auto& c : cases) {
+        writeExtrasDeck(inp, c.row, c.with, "number_fields/six.inp");
+        const std::string text = slurp(inp);
+        ASSERT_NE(text.find(c.with), std::string::npos) << "run from tests/unit/engine/data";
+        const std::string first = v6FirstRowError(inp, "number_fields/_six_case.v6");
+        if (c.error.empty()) {
+            EXPECT_EQ(first, "") << c.with;
+            continue;
+        }
+        EXPECT_EQ(first.rfind(c.error, 0), 0u) << c.with << "\n  " << first;
+        EXPECT_NE(first.find(c.token), std::string::npos) << c.with << "\n  " << first;
+        EXPECT_NE(first.find(" at line " + std::to_string(lineOf(text, c.with)) + " "),
+                  std::string::npos)
+            << c.with << "\n  " << first;
+    }
+
+    // A refused [VIRTUAL_JUNCTIONS] or [INLET_JUNCTIONS] row still defines its junction: the
+    // conduits naming it are not ERROR 209 as well.
+    const std::pair<const char*, const char*> refused[] = {
+        {kVj, "VJ1  abc  5.0"}, {kIj, "IJ1  abc  0.5  IN_A  J3  2  2.5  0  0  0  ON_SAG"}};
+    for (const auto& [row, with] : refused) {
+        writeExtrasDeck(inp, row, with, "number_fields/six.inp");
+        v6First(inp, "number_fields/_six_case.v6");
+        EXPECT_EQ(allErrors("number_fields/_six_case.v6.rpt"),
+                  Lines{"ERROR 211: invalid number abc at line " +
+                        std::to_string(lineOf(slurp(inp), with))})
+            << with;
+    }
+
+    // [RDII_DECAY] above [HYDROGRAPHS] is read after it, so its unit hydrograph is declared.
+    std::string moved = slurp("number_fields/six.inp");
+    const auto from = moved.find("[RDII_DECAY]");
+    const auto to = moved.find("\n[", from + 1) + 1;
+    const std::string block = moved.substr(from, to - from);
+    moved.erase(from, to - from);
+    moved.insert(moved.find("[HYDROGRAPHS]"), block);
+    std::ofstream(inp) << moved;
+    ASSERT_LT(moved.find("[RDII_DECAY]"), moved.find("[HYDROGRAPHS]"));
+    EXPECT_EQ(v6FirstRowError(inp, "number_fields/_six_case.v6"), "");
+}
+
+// Every v6-only yes/no key reads YES, TRUE, ON and 1 as yes and NO, FALSE, OFF and 0 as no. Each
+// key read its own subset (ANDERSON_ACCEL and IGNORE_2D read ON as no, FV_LTS any word as yes).
+TEST(NumberFields, SixOnlyFlagsReadEveryYesNoSpelling) {
+    const std::pair<const char*, const char*> keys[] = {
+        {"WATER_AGE", "WATER_AGE            NO"},
+        {"IGNORE_2D", "IGNORE_2D            YES"},
+        {"FV_PRESSURIZED_IMPLICIT", "FV_PRESSURIZED_IMPLICIT NO"},
+        {"FV_COMPACTION", "FV_COMPACTION        YES"},
+        {"FV_LTS", "FV_LTS               YES"},
+        {"FV_NODE_FEEDBACK_DT", "FV_NODE_FEEDBACK_DT  NO"},
+        {"FV_LTS_CROWN_TIER", "FV_LTS_CROWN_TIER    YES"},
+        {"ANDERSON_ACCEL", "ANDERSON_ACCEL       NO"}};
+    const std::pair<const char*, bool> spellings[] = {
+        {"YES", true}, {"true", true},   {"On", true},   {"1", true},
+        {"NO", false}, {"false", false}, {"off", false}, {"0", false}};
+    const std::string inp = "number_fields/_six_flag.inp";
+    for (const auto& [key, row] : keys)
+        for (const auto& [spelling, yes] : spellings) {
+            const std::string with = std::string(key) + "  " + spelling;
+            writeExtrasDeck(inp, row, with, "number_fields/six.inp");
+            ASSERT_NE(slurp(inp).find(with), std::string::npos)
+                << "run from tests/unit/engine/data";
+            SWMM_Engine e = swmm_engine_create();
+            EXPECT_EQ(swmm_engine_open(e, inp.c_str(), "number_fields/_six_flag.rpt",
+                                       "number_fields/_six_flag.out", nullptr),
+                      0)
+                << with;
+            char buf[16] = {};
+            ASSERT_EQ(swmm_options_get(e, key, buf, sizeof buf), SWMM_OK) << with;
+            EXPECT_EQ(std::string(buf), yes ? "YES" : "NO") << with;
+            swmm_engine_destroy(e);
+        }
 }

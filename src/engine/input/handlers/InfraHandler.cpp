@@ -39,7 +39,6 @@
 #include <charconv>
 #include <cmath>
 #include <cstring>
-#include <limits>
 
 namespace openswmm::input {
 
@@ -502,10 +501,13 @@ void handle_inlet_usage(SimulationContext& ctx, const std::vector<std::string>& 
 /**
  * @brief Create inlet-junction nodes and deferred design/capture usage references.
  *
- * Requires NAME ELEV RIM DESIGN CAPTURE and <=11 tokens; validates shared usage tail before
- * registration. Duplicate node IDs refuse. Creates JUNCTION with virtual/inlet flags, nonnegative
- * rim (zero derives later), retained comment and usage with both references deferred by name. Does
- * not require design/capture to exist yet or validate approach conduits/mesh compatibility.
+ * Requires NAME ELEV RIM DESIGN CAPTURE (ERROR 203) and <=11 tokens. Duplicate node IDs refuse.
+ * Registers the junction before its numbers (ERROR 211) and the shared usage tail are read, so a
+ * refused row is not ERROR 209 at a conduit too, and marks it an inlet only once the row is read,
+ * so it is not ERROR 633 either (benchmarks #10). Creates JUNCTION with virtual/inlet flags,
+ * nonnegative rim (zero derives later), retained comment and usage with both references deferred
+ * by name. Does not require design/capture to exist yet or validate approach conduits/mesh
+ * compatibility.
  *
  * @param[in,out] ctx Authored context stores/errors updated incrementally; caller maintains
  *     coherent columns and serializes parsing.
@@ -520,18 +522,19 @@ void handle_inlet_junctions(SimulationContext& ctx, const std::vector<std::strin
     for (const auto& pl : parse_section(lines)) {
         ctx.input_row(pl.row);
         auto tok = Tokenizer::tokenize(pl.data);
-        if (tok.size() < 5)
+        if (tok.empty())
             continue;
+        // A short row was skipped without a word (benchmarks #10).
+        if (tok.size() < 5) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
 
         const std::string& name = tok[0];
         if (tok.size() > 11) {
             ctx.errors.push_back(format_error(ERR_IJ_EXTRA_TOKENS, name));
             continue;
         }
-
-        UsageTail tail;
-        if (!parse_inlet_usage_tail(ctx.errors, tok, 5, tail))
-            continue;
 
         const int idx = add_unique(ctx.node_names, name, ctx.errors);
         if (idx < 0)
@@ -541,6 +544,12 @@ void handle_inlet_junctions(SimulationContext& ctx, const std::vector<std::strin
         ctx.node_subtypes.set_node_type(ctx.nodes, idx, NodeType::JUNCTION);
         const auto ui = static_cast<std::size_t>(idx);
         ctx.nodes.is_virtual[ui] = 1;
+        // Elev and MaxDepth, then the tail, in the row's order; a word read 0 (benchmarks #10).
+        if (!numbers_ok(ctx.errors, tok, {1, 2}))
+            continue;
+        UsageTail tail;
+        if (!parse_inlet_usage_tail(ctx.errors, tok, 5, tail))
+            continue;
         ctx.nodes.is_inlet[ui] = 1;
         ctx.nodes.invert_elev[ui] = to_double(tok[1]);
         // MaxDepth: the flood threshold above the street invert (plan D-E2);
@@ -700,8 +709,9 @@ void parse_frozen_ground(SimulationContext& ctx, const std::vector<std::string>&
             &row.snow_conductivity, &row.snow_density};
         bool ok = true;
         for (std::size_t k = 1; k < tok.size() && ok; ++k) {
-            const double v = to_double(tok[k], std::numeric_limits<double>::quiet_NaN());
-            if (!std::isfinite(v)) {
+            // The whole token (benchmarks #10): to_double read 1abc as 1.
+            double v = 0.0;
+            if (!parse_double_strict(tok[k], v) || !std::isfinite(v)) {
                 ctx.errors.push_back(format_error(ERR_NUMBER, tok[k]));
                 ok = false;
             }

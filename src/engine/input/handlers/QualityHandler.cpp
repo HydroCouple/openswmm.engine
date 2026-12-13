@@ -83,7 +83,6 @@
 #include "../../math/MathExpr.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <initializer_list>
 #include <limits>
 #include <string>
@@ -893,7 +892,8 @@ void handle_loadings(SimulationContext& ctx, const std::vector<std::string>& lin
  * @brief Append per-node/link initial-quality rows or record a CSV sidecar reference.
  *
  * FILE stores its path token (last wins) for later loading without IO. Inline scope must be
- * NODE/LINK with >=4 tokens and complete from_chars_double value; malformed rows append errors.
+ * NODE/LINK with >=4 tokens and a whole-number value (parse_double_strict, one reading on every
+ * platform; benchmarks #10); malformed rows append errors.
  * Element/constituent resolution defers and raw value remains concentration units, age hours or
  * temperature degC. Does not reject negative/nonfinite values solely via a separate policy check,
  * apply seeds, clear prior rows or set error_code.
@@ -940,8 +940,7 @@ void handle_initial_quality(SimulationContext& ctx, const std::vector<std::strin
         // typo into a silent 0.0 initial condition.
         const std::string& vs = tok[3];
         double v = 0.0;
-        auto [p, ec] = openswmm::from_chars_double(vs.data(), vs.data() + vs.size(), v);
-        if (ec != std::errc{} || p != vs.data() + vs.size()) {
+        if (!parse_double_strict(vs, v)) {
             ctx.errors.push_back("[INITIAL_QUALITY] bad value '" + vs + "' for '" + tok[2] +
                                  "' at " + scope + " '" + tok[1] + "'.");
             continue;

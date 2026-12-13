@@ -259,10 +259,14 @@ void handle_virtual_junctions(SimulationContext& ctx, const std::vector<std::str
 
         ctx.node_subtypes.set_node_type(ctx.nodes, idx, NodeType::JUNCTION);
         ctx.nodes.is_virtual[static_cast<std::size_t>(idx)] = 1;
+        // Registered first, as the legacy node sections are, so a conduit naming a refused row is
+        // not ERROR 209 as well. A word in either number is ERROR 211 (benchmarks #10; it read 0).
+        if (!numbers_ok(ctx.errors, tok, {1, 2}))
+            continue;
         ctx.nodes.invert_elev[idx] = to_double(tok[1]);
         // MaxDepth: rim/ground elevation for drawings only — never read by the
         // solver, which uses the derived pipe crown (NodeData::rim_depth).
-        // Negatives and unparseable text collapse to 0 = unset.
+        // A negative collapses to 0 = unset.
         if (tok.size() > 2)
             ctx.nodes.rim_depth[static_cast<std::size_t>(idx)] = std::max(0.0, to_double(tok[2]));
         if (!pl.comment.empty())

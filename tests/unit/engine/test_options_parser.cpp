@@ -502,11 +502,13 @@ TEST(OptionsParserTest, NormalFlowLimitedNoneIsNeither) {
     EXPECT_EQ(ctx.options.normal_flow_ltd, 3);
 }
 
-// This engine's own keys keep their lenient handling.
-TEST(OptionsParserTest, EngineOwnKeyBadValueIsNotAnError) {
+// This engine's own keys take legacy's rule for a keyword: an unknown word is ERROR 205 naming it
+// (benchmarks #10; it was ignored).
+TEST(OptionsParserTest, EngineOwnKeyBadValueIsAnError) {
     SimulationContext ctx;
     parse(ctx, {"UNSTEADY_FRICTION  BOGUS", "QUALITY_SOLVER  BOGUS"});
-    EXPECT_TRUE(ctx.errors.empty());
+    EXPECT_EQ(ctx.errors.size(), 2u);
+    EXPECT_EQ(keywordErrors(ctx, "BOGUS"), 2);
 }
 
 // Each row is also opened by the real legacy engine. This protects its distinct

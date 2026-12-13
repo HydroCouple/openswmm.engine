@@ -29,23 +29,22 @@
 
 #include "UserFlagValuesHandler.hpp"
 
+#include "../InputParseUtils.hpp"
 #include "../Tokenizer.hpp"
 #include "../../core/SimulationContext.hpp"
 #include "../../core/UserFlags.hpp"
-
-#include "../../core/charconv_compat.hpp"
-
-#include <charconv>
 
 namespace openswmm::input {
 
 /**
  * @brief Parse and assign per-object flag values using the currently registered schema.
  *
- * Rows under four tokens skip silently. Object/flag categories are uppercased, object name spelling
- * retained. Undefined schema defaults STRING and sets warning_code=103 if clear. Numeric conversion
- * status/trailing text are ignored and zero-initialized values may survive refusal. No
- * object-existence check, deferred schema retyping or clearing of prior assignments.
+ * Rows under four tokens are ERROR 203. Object/flag categories are uppercased, object name spelling
+ * retained. Undefined schema defaults STRING and sets warning_code=103 if clear. A value that does
+ * not fit its flag's type refuses the row (benchmarks #10; it read 0 or false): a BOOLEAN takes
+ * YES, TRUE, ON, 1, NO, FALSE, OFF or 0 (else ERROR 205), an INTEGER a whole number read as
+ * legacy getInt reads one and a REAL a whole number (else ERROR 211). No object-existence check,
+ * deferred schema retyping or clearing of prior assignments.
  *
  * @param[in,out] ctx Model context receiving authored section state and any documented diagnostics;
  *     not automatically reset before parsing.
@@ -56,8 +55,12 @@ void handle_user_flag_values(SimulationContext& ctx, const std::vector<std::stri
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 4)
-            continue; // ObjectType ObjectName FlagName Value
+        if (tok.empty())
+            continue;
+        if (tok.size() < 4) { // ObjectType ObjectName FlagName Value
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
 
         const std::string obj_type = Tokenizer::to_upper(tok[0]);
         const std::string& obj_name = tok[1]; // preserve case
@@ -77,20 +80,35 @@ void handle_user_flag_values(SimulationContext& ctx, const std::vector<std::stri
 
         UserFlagValue value;
         switch (type) {
-        case UserFlagType::BOOLEAN:
-            value = Tokenizer::parse_boolean(raw_val);
+        case UserFlagType::BOOLEAN: {
+            const std::string b = Tokenizer::to_upper(raw_val);
+            if (b == "YES" || b == "TRUE" || b == "ON" || b == "1")
+                value = true;
+            else if (b == "NO" || b == "FALSE" || b == "OFF" || b == "0")
+                value = false;
+            else {
+                ctx.errors.push_back(format_error(ERR_KEYWORD, raw_val));
+                continue;
+            }
             break;
+        }
 
         case UserFlagType::INTEGER: {
             int v = 0;
-            std::from_chars(raw_val.data(), raw_val.data() + raw_val.size(), v);
+            if (!parse_int_legacy(raw_val, v)) {
+                ctx.errors.push_back(format_error(ERR_NUMBER, raw_val));
+                continue;
+            }
             value = v;
             break;
         }
 
         case UserFlagType::REAL: {
             double v = 0.0;
-            openswmm::from_chars_double(raw_val.data(), raw_val.data() + raw_val.size(), v);
+            if (!parse_double_strict(raw_val, v)) {
+                ctx.errors.push_back(format_error(ERR_NUMBER, raw_val));
+                continue;
+            }
             value = v;
             break;
         }

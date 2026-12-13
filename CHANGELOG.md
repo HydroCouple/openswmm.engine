@@ -23,6 +23,33 @@ retroactive.
 
 ## [Unreleased]
 
+- **A word in a number, keyword or name field of an OpenSWMM 6.0-only option or section is an error.** These have no
+  SWMM 5 reading to match, so they take SWMM 5's rule for the same kind of field: ERROR 211 for a number, 205 for a
+  keyword, 209 for a name, 213 for a time and 203 for a short row, naming the token at its row, and the row is not read.
+  OpenSWMM 6.0 read such a word as 0, as its numeric prefix or as the default, or skipped the row without a word.
+  `[OPTIONS]`: a word in a v6-only number key (`WATER_DENSITY`, the `TPA_`, `DPS_` and `FV_` numbers,
+  `MAX_SEGMENTS_PER_LINK`, `RWPT_SEED`, ...) is ERROR 211, a `QUALITY_STEP` that is not a time ERROR 213, and an unknown
+  word for a v6-only keyword key (`QUALITY_SOLVER`, `DISPERSION`, `UNSTEADY_FRICTION`, `NODE_CONTINUITY` and the `FV_`
+  scheme, backend and coupling keys) ERROR 205. The v6-only yes/no keys all read YES, TRUE, ON or 1 as yes and NO,
+  FALSE, OFF or 0 as no, any other word ERROR 205; each read its own subset (`WATER_AGE` and `HEAT_TRANSPORT` read TRUE
+  and 1 as no; `IGNORE_2D`, `ANDERSON_ACCEL` and `WRITE_ABSOLUTE_PATHS` read ON as no; `FV_LTS`, `FV_COMPACTION`,
+  `FV_NODE_FEEDBACK_DT` and `FV_LTS_CROWN_TIER` read any other word as yes, `REPORT_SIGNED_HEADS` and
+  `FV_PRESSURIZED_IMPLICIT` as no). `[VIRTUAL_JUNCTIONS]` and `[INLET_JUNCTIONS]`: a word in the elevation or depth is
+  ERROR 211 and a short `[INLET_JUNCTIONS]` row ERROR 203; a refused row still defines its node, so a conduit naming it
+  is not also ERROR 209, and a refused `[INLET_JUNCTIONS]` row is not also ERROR 633 (no inlet design); an inlet
+  junction's ERROR 625 and 627 are placed at its row. `[RDII_DECAY]`: a short row or snow clause is ERROR 203, a unit
+  hydrograph no `[HYDROGRAPHS]` row names 209, a response other than SHORT, MEDIUM or LONG or a ninth item other than
+  SNOW or NOSNOW 205, and a word or a negative rate or melt factor 211; the section is read after the rest of the file,
+  so it may come before `[HYDROGRAPHS]`. `[FROZEN_GROUND]` and `[2D_FROZEN_GROUND]` read each number whole (`1abc` read
+  1). `[INITIAL_QUALITY]` reads a value as the other sections do, and its unknown node, link or constituent is placed at
+  its row. `[USER_FLAG_VALUES]`: a short row is ERROR 203, a BOOLEAN value other than the yes/no words above 205 (ON
+  read as no), and an INTEGER or REAL value that is not a number 211 (it read 0 or its prefix); an INTEGER is read as
+  SWMM 5 reads one (`1.999` is 2, it read 1). **Results change** only for a yes/no key spelled as one whose reading
+  changed; none of 183,743 decks scanned does. A deck with `FV_TIME_INTEGRATION BACKWARD_EULER`, which no engine
+  implements, is now ERROR 205; SWMMVis's editing open still loads it, with the error as a warning.
+  `NumberFields.SixOnlyWordsAreNamed` (swept with `abc` over the new `number_fields/six.inp`),
+  `NumberFields.SixOnlyRowErrorsAreNamed` and `NumberFields.SixOnlyFlagsReadEveryYesNoSpelling`
+  (openswmm.engine.benchmarks#10).
 - **A street, inlet, inlet usage, adjustment, event or interface file row SWMM 5 refuses is an error in OpenSWMM 6.0
   too.** OpenSWMM 6.0 opened such rows without an error: it read a word in a number field as 0 or as its numeric
   prefix (`2.0x` as 2), accepted street values SWMM 5 refuses (a crown width, curb height, cross slope or roughness of

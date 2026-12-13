@@ -1039,9 +1039,12 @@ TEST(MassBalance, QualRoutingIiInResetToZero) {
 // ============================================================================
 // Tests for the new exponential / temperature-dependent IA model.
 // @see docs/RDII_ExpDecay_Implementation.md
+// Each test declares its unit hydrographs, as their [HYDROGRAPHS] rows would: a row naming an
+// undeclared one is ERROR 209 (benchmarks #10).
 
 TEST(RdiiDecayParse, EightTokenRowPopulatesEntry) {
     SimulationContext ctx;
+    ctx.declared_unit_hyds.insert("SanSewer");
     std::vector<std::string> lines = {"SanSewer  SHORT   0.15  0.010  0.070  10.0  0.055  0.0"};
     input::handle_rdii_decay(ctx, lines);
     ASSERT_EQ(ctx.rdii_decay.count(), 1);
@@ -1059,6 +1062,7 @@ TEST(RdiiDecayParse, EightTokenRowPopulatesEntry) {
 
 TEST(RdiiDecayParse, AllThreeResponses) {
     SimulationContext ctx;
+    ctx.declared_unit_hyds.insert("G1");
     std::vector<std::string> lines = {
         "G1  SHORT   0.10  0.01  0.07  10.0  0.05  0.0",
         "G1  MEDIUM  0.08  0.01  0.04  10.0  0.05  0.0",
@@ -1073,6 +1077,7 @@ TEST(RdiiDecayParse, AllThreeResponses) {
 
 TEST(RdiiDecayParse, SkipsRowsWithTooFewTokens) {
     SimulationContext ctx;
+    ctx.declared_unit_hyds.insert("Good");
     std::vector<std::string> lines = {
         "TooShort SHORT 0.1",
         "Good     SHORT 0.10 0.01 0.07 10.0 0.05 0.0",
@@ -1084,6 +1089,7 @@ TEST(RdiiDecayParse, SkipsRowsWithTooFewTokens) {
 
 TEST(RdiiDecayParse, SkipsUnknownResponse) {
     SimulationContext ctx;
+    ctx.declared_unit_hyds.insert("G1");
     std::vector<std::string> lines = {
         "G1 BOGUS  0.10 0.01 0.07 10.0 0.05 0.0",
         "G1 MEDIUM 0.10 0.01 0.07 10.0 0.05 0.0",
@@ -1095,6 +1101,7 @@ TEST(RdiiDecayParse, SkipsUnknownResponse) {
 
 TEST(RdiiDecayParse, SkipsNegativeRates) {
     SimulationContext ctx;
+    ctx.declared_unit_hyds.insert("G1");
     std::vector<std::string> lines = {
         "G1 SHORT -0.1  0.01  0.07 10.0 0.05 0.0", // k_dep < 0
         "G1 SHORT  0.1 -0.01  0.07 10.0 0.05 0.0", // k_0 < 0
@@ -1107,6 +1114,7 @@ TEST(RdiiDecayParse, SkipsNegativeRates) {
 
 TEST(RdiiDecayParse, SnowClauseParsed) {
     SimulationContext ctx;
+    ctx.declared_unit_hyds.insert("G1");
     std::vector<std::string> lines = {
         "G1 SHORT 0.15 0.010 0.070 10.0 0.055 0.0 SNOW 1.0 3.0",
     };
@@ -1120,6 +1128,7 @@ TEST(RdiiDecayParse, SnowClauseParsed) {
 
 TEST(RdiiDecayParse, MalformedSnowClauseSkipsRow) {
     SimulationContext ctx;
+    ctx.declared_unit_hyds.insert("G1");
     std::vector<std::string> lines = {
         "G1 SHORT  0.15 0.01 0.07 10.0 0.05 0.0 SNOW 1.0",      // missing ddf
         "G1 MEDIUM 0.15 0.01 0.07 10.0 0.05 0.0 SNOW 1.0 -3.0", // ddf < 0

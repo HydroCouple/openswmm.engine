@@ -541,11 +541,12 @@ void handle_hydrographs(SimulationContext& ctx, const std::vector<std::string>& 
 /**
  * @brief Append exponential RDII abstraction/recovery parameters and optional degree-day snow.
  *
- * Rows under eight tokens, unknown response, negative depletion/base/thermal rates or
- * malformed/negative SNOW melt factor skip silently. k_dep uses reciprocal project rain-depth
- * units, k_0/k_T 1/hour, temperatures degC, sensitivity 1/degC, snow_ddf project depth/degC/day.
- * Numeric parsing is permissive; no full finite-value checks or group existence validation. A
- * non-SNOW extra token does not activate the optional clause; runtime evaluation occurs later.
+ * Each refused row gives an error naming its token (benchmarks #10): under eight tokens or a SNOW
+ * clause under three ERROR 203, a unit hydrograph no [HYDROGRAPHS] row declares 209, a response
+ * or a ninth token other than SNOW/NOSNOW 205, a word or a negative depletion/base/thermal rate or
+ * SNOW melt factor 211. k_dep uses reciprocal project rain-depth units, k_0/k_T 1/hour,
+ * temperatures degC, sensitivity 1/degC, snow_ddf project depth/degC/day. No finite-value checks;
+ * runtime evaluation occurs later.
  *
  * @param[in,out] ctx Authored model stores/diagnostics modified incrementally; existing rows
  *     retained and caller serializes mutations.
@@ -553,11 +554,23 @@ void handle_hydrographs(SimulationContext& ctx, const std::vector<std::string>& 
  *     copied, no borrowed line views escape.
  */
 void handle_rdii_decay(SimulationContext& ctx, const std::vector<std::string>& lines) {
+    // Each refusal below was a row dropped without a word, a word read as 0, or (an unknown unit
+    // hydrograph) a group skipped at run time (benchmarks #10). InputReader reads this section
+    // after every other, so every [HYDROGRAPHS] name is declared.
+    const auto nonnegative = [](double v) { return v >= 0.0; };
     for (const auto& line : lines) {
         ctx.input_row(lines, line);
         auto tok = Tokenizer::tokenize(line);
-        if (tok.size() < 8)
+        if (tok.empty())
             continue;
+        if (tok.size() < 8) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+            continue;
+        }
+        if (ctx.declared_unit_hyds.count(tok[0]) == 0) {
+            ctx.errors.push_back(format_error(ERR_NAME, tok[0]));
+            continue;
+        }
 
         RDIIDecayEntry e;
         e.uh_name = tok[0];
@@ -569,9 +582,14 @@ void handle_rdii_decay(SimulationContext& ctx, const std::vector<std::string>& l
             e.response = 1;
         else if (resp_upper == "LONG")
             e.response = 2;
-        else
+        else {
+            ctx.errors.push_back(format_error(ERR_KEYWORD, tok[1]));
             continue;
+        }
 
+        if (!values_ok(ctx.errors, tok, {2, 3, 4}, nonnegative) ||
+            !numbers_ok(ctx.errors, tok, {5, 6, 7}))
+            continue;
         e.k_dep = to_double(tok[2]);
         e.k_0 = to_double(tok[3]);
         e.k_T = to_double(tok[4]);
@@ -579,19 +597,22 @@ void handle_rdii_decay(SimulationContext& ctx, const std::vector<std::string>& l
         e.theta_rec = to_double(tok[6]);
         e.T_freeze = to_double(tok[7]);
 
-        if (e.k_dep < 0.0 || e.k_0 < 0.0 || e.k_T < 0.0)
-            continue;
-
         // Optional degree-day snow model: SNOW snow_T snow_ddf. NOSNOW retains inactive parameters.
-        if (tok.size() > 8 &&
-            (Tokenizer::to_upper(tok[8]) == "SNOW" || Tokenizer::to_upper(tok[8]) == "NOSNOW")) {
-            if (tok.size() < 11)
-                continue; // malformed snow clause
-            e.snow_on = Tokenizer::to_upper(tok[8]) == "SNOW";
+        if (tok.size() > 8) {
+            const std::string snow = Tokenizer::to_upper(tok[8]);
+            if (snow != "SNOW" && snow != "NOSNOW") {
+                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[8]));
+                continue;
+            }
+            if (tok.size() < 11) {
+                ctx.errors.push_back(format_error(ERR_ITEMS, ""));
+                continue;
+            }
+            if (!numbers_ok(ctx.errors, tok, {9}) || !values_ok(ctx.errors, tok, {10}, nonnegative))
+                continue;
+            e.snow_on = snow == "SNOW";
             e.snow_T = to_double(tok[9]);
             e.snow_ddf = to_double(tok[10]);
-            if (e.snow_ddf < 0.0)
-                continue;
         }
 
         ctx.rdii_decay.add(e);
