@@ -114,6 +114,11 @@ target_compile_definitions(test_engine_si_structure_laws PRIVATE
 add_gtest_unit(test_engine_side_orifice_crown_transition test_side_orifice_crown_transition.cpp)
 target_compile_definitions(test_engine_side_orifice_crown_transition PRIVATE
     SIDE_ORIFICE_TEST_OUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/side_orifice_crown_transition_out")
+
+# Surcharged-weir crown-transition fade-out blend (issue #248, Part 1.1): legacy + v6 parity.
+add_gtest_unit(test_engine_surcharged_weir_crown_transition test_surcharged_weir_crown_transition.cpp)
+target_compile_definitions(test_engine_surcharged_weir_crown_transition PRIVATE
+    SURCHARGED_WEIR_TEST_OUT_DIR="${CMAKE_CURRENT_BINARY_DIR}/surcharged_weir_crown_transition_out")
 # NOTE: Files are created as stubs initially. Implement when the corresponding
 #       engine component is written (see MASTER_IMPLEMENTATION_PLAN.md phases).
 

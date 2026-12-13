@@ -139,7 +139,11 @@ static double weir_getInflow(int j);
 static double weir_getOpenArea(int j, double y);
 static void weir_getFlow(int j, int k, double head, double dir, int hasFlapGate, double* q1,
                          double* q2);
-static double weir_getOrificeFlow(int j, double head, double y, double cOrif);
+static double weir_evalSubmergedFlow(int j, int k, double head, double dir, int hasFlapGate,
+                                     double H1, double h2, double hcrest);
+static double weir_getSurchargeableFlow(int j, int k, double h1, double h2, double hcrest,
+                                        double hcrown, double dir);
+static double weir_getOrificeFlow(int j, double head, double cOrif);
 static double weir_getdqdh(int k, double dir, double h, double q1, double q2);
 
 static int outlet_readParams(int j, int k, char* tok[], int ntoks);
@@ -2296,7 +2300,7 @@ void weir_validate(int j, int k) {
 
     // --- compute equivalent orifice coeff. (for CFS flow units)
     head = head / 2.0; // head seen by equivalent orifice
-    Weir[k].cSurcharge = q / sqrt(head);
+    Weir[k].cSurcharge = (head > 0.0) ? q / sqrt(head) : 0.0;
 }
 
 //=============================================================================
@@ -2328,7 +2332,7 @@ void weir_setSetting(int j) {
 
         // --- compute equivalent orifice coeff. (for CFS flow units)
         h = h / 2.0; // head seen by equivalent orifice
-        Weir[k].cSurcharge = q / sqrt(h);
+        Weir[k].cSurcharge = (h > 0.0) ? q / sqrt(h) : 0.0;
     }
 }
 
@@ -2344,8 +2348,7 @@ double weir_getInflow(int j) {
     int n1;        // index of upstream node
     int n2;        // index of downstream node
     int k;         // index of weir
-    double q1;     // flow through central part of weir (cfs)
-    double q2;     // flow through end sections of weir (cfs)
+    double q;      // flow through weir (cfs)
     double head;   // head on weir (ft)
     double h1;     // upstrm nodal head (ft)
     double h2;     // downstrm nodal head (ft)
@@ -2353,11 +2356,6 @@ double weir_getInflow(int j) {
     double hcrown; // head at weir crown (ft)
     double y;      // water depth in weir (ft)
     double dir;    // direction multiplier
-    double ratio;
-    double weirPower[] = {1.5,     // transverse weir
-                          5. / 3., // side flow weir
-                          2.5,     // v-notch weir
-                          1.5};    // trapezoidal weir
 
     n1 = Link[j].node1;
     n2 = Link[j].node2;
@@ -2413,41 +2411,147 @@ double weir_getInflow(int j) {
     y = Link[j].xsect.yFull - (hcrown - MIN(h1, hcrown));
     Weir[k].surfArea = xsect_getWofY(&Link[j].xsect, y) * Weir[k].length;
 
-    // --- head is above crown
-    if (h1 >= hcrown) {
-        // --- use equivalent orifice if weir can surcharge
-        if (Weir[k].canSurcharge) {
-            y = (hcrest + hcrown) / 2.0;
-            if (h2 < y)
-                head = h1 - y;
-            else
-                head = h1 - h2;
-            y = hcrown - hcrest;
-            q1 = weir_getOrificeFlow(j, head, y, Weir[k].cSurcharge);
-            Link[j].newDepth = y;
-            return dir * q1;
-        }
+    // --- a weir that can surcharge selects the weir or orifice law from the
+    //     upstream head
+    if (Weir[k].canSurcharge) {
+        y = hcrown - hcrest;
+        q = weir_getSurchargeableFlow(j, k, h1, h2, hcrest, hcrown, dir);
 
-        // --- otherwise limit head to height of weir opening
-        else
-            head = hcrown - hcrest;
+        // --- apply regime-independent Armco flap-gate head loss to the upstream
+        //     head and re-select the flow regime from the reduced head
+        if (Link[j].hasFlapGate && q > 0.0) {
+            double area = weir_getOpenArea(j, y);
+            if (area > FUDGE) {
+                double veloc = q / area;
+                double hLoss =
+                    (4.0 / GRAVITY) * veloc * veloc * exp(-1.15 * (Weir[k].cSurcharge / area));
+                q = weir_getSurchargeableFlow(j, k, h1 - hLoss, h2, hcrest, hcrown, dir);
+            }
+        }
+        Link[j].newDepth = (h1 >= hcrown) ? y : MIN((h1 - hcrest), Link[j].xsect.yFull);
+        return dir * q;
     }
+
+    // --- otherwise limit head to height of weir opening
+    if (h1 >= hcrown)
+        head = hcrown - hcrest;
+
+    q = weir_evalSubmergedFlow(j, k, head, dir, Link[j].hasFlapGate, h1 - hcrest, h2, hcrest);
+
+    // --- return total flow through weir
+    Link[j].newDepth = MIN((h1 - hcrest), Link[j].xsect.yFull);
+    return dir * q;
+}
+
+//=============================================================================
+
+/**
+ * @brief Computes weir-equation flow with the Villemonte submergence correction.
+ *
+ * Shared by the weir regime and the crown-transition blend so that the value
+ * faded out above the crown is the value the weir regime reaches at the crown,
+ * with the weir type's own exponents and end-contraction term.
+ *
+ * @param[in] j Link index.
+ * @param[in] k Weir index.
+ * @param[in] head Head used in the weir equation (ft).
+ * @param[in] dir Flow direction indicator.
+ * @param[in] hasFlapGate Flap gate indicator passed to the weir equation.
+ * @param[in] H1 Upstream head above the weir crest used for submergence (ft).
+ * @param[in] h2 Downstream head (ft).
+ * @param[in] hcrest Crest elevation (ft).
+ * @return Flow through the weir (cfs); also sets Link[j].dqdh.
+ */
+double weir_evalSubmergedFlow(int j, int k, double head, double dir, int hasFlapGate, double H1,
+                              double h2, double hcrest) {
+    double q1; // flow through central part of weir (cfs)
+    double q2; // flow through end sections of weir (cfs)
+    double ratio;
+    double weirPower[] = {1.5,     // transverse weir
+                          5. / 3., // side flow weir
+                          2.5,     // v-notch weir
+                          1.5};    // trapezoidal weir
 
     // --- use weir eqn. to find flows through central (q1)
     //     and end sections (q2) of weir
-    weir_getFlow(j, k, head, dir, Link[j].hasFlapGate, &q1, &q2);
+    weir_getFlow(j, k, head, dir, hasFlapGate, &q1, &q2);
 
     // --- apply Villemonte eqn. to correct for submergence
     if (h2 > hcrest) {
-        ratio = (h2 - hcrest) / (h1 - hcrest);
+        ratio = (h2 - hcrest) / H1;
+        if (ratio > 1.0) {
+            Link[j].dqdh = 0.0;
+            return 0.0;
+        }
         q1 *= pow((1.0 - pow(ratio, weirPower[Weir[k].type])), 0.385);
         if (q2 > 0.0)
             q2 *= pow((1.0 - pow(ratio, weirPower[VNOTCH_WEIR])), 0.385);
     }
+    return q1 + q2;
+}
 
-    // --- return total flow through weir
-    Link[j].newDepth = MIN((h1 - hcrest), Link[j].xsect.yFull);
-    return dir * (q1 + q2);
+//=============================================================================
+
+/**
+ * @brief Computes flow through a weir that can surcharge, without flap-gate loss.
+ *
+ * Below the crown the weir equation applies; at and above it the equivalent
+ * orifice equation. When the tailwater stands between the crest and the crown
+ * the two disagree at the crown, so their difference there is faded out
+ * linearly over a quarter of the opening height.
+ *
+ * @param[in] j Link index.
+ * @param[in] k Weir index.
+ * @param[in] h1 Upstream head (ft).
+ * @param[in] h2 Downstream head (ft).
+ * @param[in] hcrest Crest elevation at the current setting (ft).
+ * @param[in] hcrown Crown elevation (ft).
+ * @param[in] dir Flow direction indicator.
+ * @return Flow through the weir (cfs); also sets Link[j].dqdh.
+ */
+double weir_getSurchargeableFlow(int j, int k, double h1, double h2, double hcrest, double hcrown,
+                                 double dir) {
+    double head, hmidpt, yOpen, q;
+
+    if (h1 <= hcrest) {
+        Link[j].dqdh = 0.0;
+        return 0.0;
+    }
+    if (h1 < hcrown) {
+        head = h1 - hcrest;
+        return weir_evalSubmergedFlow(j, k, head, dir, FALSE, head, h2, hcrest);
+    }
+
+    // --- use equivalent orifice
+    yOpen = hcrown - hcrest;
+    hmidpt = (hcrest + hcrown) / 2.0;
+    head = (h2 < hmidpt) ? (h1 - hmidpt) : (h1 - h2);
+    q = weir_getOrificeFlow(j, head, Weir[k].cSurcharge);
+
+    // --- fade out weir-to-orifice mismatch above the crown of a submerged weir
+    if (h2 > hcrest && h2 < hcrown) {
+        double blendSpan = 0.25 * yOpen;
+        if (h1 < hcrown + blendSpan) {
+            double dqdh = Link[j].dqdh;
+            double qWeir, qOrif, hCrownOrif, deltaQ, weight;
+
+            // --- weir-regime flow limit as h1 approaches hcrown from below,
+            //     taken in the forward direction that defines cSurcharge
+            //     (only a side flow weir's equation depends on direction)
+            qWeir = weir_evalSubmergedFlow(j, k, yOpen, 1.0, FALSE, yOpen, h2, hcrest);
+
+            // --- orifice-regime flow at h1 = hcrown
+            hCrownOrif = (h2 < hmidpt) ? (hcrown - hmidpt) : (hcrown - h2);
+            qOrif = weir_getOrificeFlow(j, hCrownOrif, Weir[k].cSurcharge);
+
+            // --- linearly fade crown mismatch to zero over 0.25 * opening height
+            deltaQ = qWeir - qOrif;
+            weight = 1.0 - (h1 - hcrown) / blendSpan;
+            q += deltaQ * weight;
+            Link[j].dqdh = dqdh - deltaQ / blendSpan;
+        }
+    }
+    return q;
 }
 
 //=============================================================================
@@ -2565,31 +2669,18 @@ void weir_getFlow(int j, int k, double head, double dir, int hasFlapGate, double
  *
  * @param[in] j Link index.
  * @param[in] head Head across weir (ft).
- * @param[in] y Height of upstream water level above weir crest (ft).
  * @param[in] cOrif Orifice flow coefficient.
- * @return Flow through weir.
+ * @return Flow through weir (cfs); also sets Link[j].dqdh.
  */
-double weir_getOrificeFlow(int j, double head, double y, double cOrif) {
-    double a, q, v, hloss;
+double weir_getOrificeFlow(int j, double head, double cOrif) {
+    double q;
 
-    // --- evaluate the orifice flow equation
-    q = cOrif * sqrt(head);
-
-    // --- apply Armco adjustment if weir has a flap gate
-    if (Link[j].hasFlapGate) {
-        a = weir_getOpenArea(j, y);
-        if (a > 0.0) {
-            v = q / a;
-            hloss = (4.0 / GRAVITY) * v * v * exp(-1.15 * v / sqrt(y));
-            head -= hloss;
-            head = MAX(head, 0.0);
-            q = cOrif * sqrt(head);
-        }
-    }
-    if (head > 0.0)
-        Link[j].dqdh = q / (2.0 * head);
-    else
+    if (head <= 0.0) {
         Link[j].dqdh = 0.0;
+        return 0.0;
+    }
+    q = cOrif * sqrt(head);
+    Link[j].dqdh = q / (2.0 * head);
     return q;
 }
 

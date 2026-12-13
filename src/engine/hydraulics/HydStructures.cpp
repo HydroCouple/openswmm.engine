@@ -1323,11 +1323,110 @@ void StructureSolver::computeWeirFlowK(SimulationContext& ctx, double* node_new_
             weirs_.surf_area[uk] = width_at_y * weirs_.length_eff[uk];
         }
 
-        // --- Head above crown: legacy weir_getInflow link.c:2285-2304.
-        //     canSurcharge=YES → equivalent-orifice formulation;
-        //     canSurcharge=NO  → cap head at the weir opening height and
-        //     keep the ordinary weir equation.
-        if (hgl1 >= hcrown && weirs_.can_surcharge[uk]) {
+        const bool si = siStructureLaws(ctx);
+
+        // Weir-equation flow with the submergence correction (legacy
+        // weir_evalSubmergedFlow). Shared by the weir regime and the
+        // crown-transition blend so the value faded out above the crown is the
+        // value the weir regime reaches at the crown, with the weir type's own
+        // exponents and end-contraction term. `head_w` is the head in the weir
+        // equation, `H1` the head above the crest used for submergence and
+        // `h1_abs` the upstream head it was taken from.
+        auto evalSubmergedWeirFlow = [&](double head_w, double dir_f, bool armco, double H1,
+                                         double h1_abs, double& out_dqdh,
+                                         double& out_abs_dqdh2) -> double {
+            out_dqdh = 0.0;
+            out_abs_dqdh2 = 0.0;
+            double q1 = 0.0, q2 = 0.0;
+            weirFlow(head_w, dir_f, q1, q2);
+
+            // ARMCO flap-gate head-loss adjustment of a weir that cannot
+            // surcharge (legacy weir_getFlow): velocity through the weir
+            // opening → head loss → one re-evaluation of the weir formula at
+            // the adjusted head.
+            if (armco) {
+                double area = weirOpenArea(head_w);
+                if (area > 1.0e-6) { // legacy TINY
+                    double veloc = (q1 + q2) / area;
+                    double hLoss = (4.0 / constants::GRAVITY) * veloc * veloc *
+                                   std::exp(-1.15 * veloc / std::sqrt(head_w));
+                    head_w = head_w - hLoss;
+                    if (head_w < 0.0)
+                        head_w = 0.0;
+                    weirFlow(head_w, dir_f, q1, q2);
+                }
+            }
+
+            // dqdh from the UN-submerged q1/q2 at the (possibly ARMCO-
+            // adjusted) head — legacy weir_getdqdh (link.c), called at the
+            // end of weir_getFlow BEFORE Villemonte is applied:
+            //   TRANSVERSE  : 1.5·|q1/h|
+            //   SIDEFLOW    : reverse 1.5·|q1/h|, forward 1.67·|q1/h|
+            //   V-NOTCH     : 2.5·|q1/h| (fully open, q2==0)
+            //   TRAPEZOIDAL : 1.5·|q1/h| + 2.5·|q2/h|
+            if (std::fabs(head_w) >= FUDGE_W) {
+                double q1h = std::fabs(q1 / head_w);
+                double q2h = std::fabs(q2 / head_w);
+                switch (wt) {
+                case 0:
+                    out_dqdh = 1.5 * q1h;
+                    break;
+                case 1:
+                    out_dqdh = (dir_f < 0.0 ? 1.5 : 1.67) * q1h;
+                    break;
+                case 2:
+                    out_dqdh = (q2h == 0.0) ? 2.5 * q1h : 1.5 * q1h + 2.5 * q2h;
+                    break;
+                default:
+                    out_dqdh = 1.5 * q1h + 2.5 * q2h;
+                    break;
+                }
+            }
+
+            // Villemonte submergence correction — legacy link.c: applied PER
+            // COMPONENT with the weir-type power {1.5, 5/3, 2.5, 1.5} for q1
+            // and the V-notch power 2.5 for q2; the ratio uses the head above
+            // the crest (not the surcharge-capped head).
+            if (hgl2 > hcrest) {
+                static const double weirPower[4] = {1.5, 5.0 / 3.0, 2.5, 1.5};
+                double ratio = (hgl2 - hcrest) / H1;
+                double wp = (wt >= 0 && wt < 4) ? weirPower[wt] : 1.5;
+                const double dh_now = h1_abs - hgl2;
+                if (ratio > 1.0 || (si && dh_now < 0.0)) {
+                    out_dqdh = 0.0;
+                    return 0.0;
+                }
+                if (!si) {
+                    q1 *= std::pow(1.0 - std::pow(ratio, wp), 0.385);
+                    if (q2 > 0.0)
+                        q2 *= std::pow(1.0 - std::pow(ratio, 2.5), 0.385);
+                } else {
+                    // Semi-implicit laws (see SI_SMOOTH_HEAD and the orifice): factor at a
+                    // head difference of at least d, dQ/dH with its slope, linear below d.
+                    const double d = std::min(SI_SMOOTH_HEAD, H1);
+                    if (dh_now < d)
+                        ratio = (H1 - d) / H1;
+                    const double F1 = villemonte(ratio, wp);
+                    const double F2 = villemonte(ratio, 2.5);
+                    out_abs_dqdh2 = q1 * villemonteSlope(ratio, wp, H1) +
+                                    (q2 > 0.0 ? q2 * villemonteSlope(ratio, 2.5, H1) : 0.0);
+                    double dq = std::max(out_dqdh * F1, out_abs_dqdh2);
+                    q1 *= F1;
+                    if (q2 > 0.0)
+                        q2 *= F2;
+                    if (dh_now < d && d > 0.0) {
+                        dq = (q1 + q2) / d;
+                        out_abs_dqdh2 = dq;
+                        q1 *= dh_now / d;
+                        q2 *= dh_now / d;
+                    }
+                    out_dqdh = dq;
+                }
+            }
+            return q1 + q2;
+        };
+
+        if (weirs_.can_surcharge[uk]) {
             // cSurcharge — legacy caches q(setting·yFull)/sqrt(setting·yFull/2)
             // at validation (weir_validate) and on control changes
             // (weir_setSetting), computed THROUGH weir_getFlow (so end
@@ -1339,140 +1438,128 @@ void StructureSolver::computeWeirFlowK(SimulationContext& ctx, double* node_new_
             double h_half = h_full / 2.0;
             double c_surcharge = (h_half > 0.0) ? (q1f + q2f) / std::sqrt(h_half) : 0.0;
 
-            // weir_getOrificeFlow (link.c): q = c·sqrt(head) with the head
-            // measured to the weir-opening midpoint (or to the tailwater when
-            // submerged above it), plus the ARMCO flap-gate head loss.
             double y_mid = (hcrest + hcrown) / 2.0;
-            double h_orif = (hgl2 < y_mid) ? hgl1 - y_mid : hgl1 - hgl2;
             double y_open = hcrown - hcrest;
-            q = c_surcharge * std::sqrt(h_orif);
-            if (flap) {
-                double a = weirOpenArea(y_open);
-                if (a > 0.0) {
-                    double v = q / a;
-                    double hloss = (4.0 / constants::GRAVITY) * v * v *
-                                   std::exp(-1.15 * v / std::sqrt(y_open));
-                    h_orif -= hloss;
-                    h_orif = std::max(h_orif, 0.0);
-                    q = c_surcharge * std::sqrt(h_orif);
+            // The semi-implicit ramp covers at most half the opening, as for a
+            // side orifice, so a weir under 2 * SI_SMOOTH_HEAD stays continuous.
+            const double si_ramp_head = std::min(SI_SMOOTH_HEAD, hcrown - y_mid);
+
+            // weir_getOrificeFlow (link.c): q = c·sqrt(head), plus the
+            // semi-implicit ramp (see SI_SMOOTH_HEAD): driven by the head
+            // difference, q ~ sqrt(dh) runs linearly to zero.
+            auto evalSurchargedFlow = [&](double head_o, bool head_is_diff,
+                                          double& out_dqdh) -> double {
+                if (head_o <= 0.0) {
+                    out_dqdh = 0.0;
+                    return 0.0;
+                }
+                if (si && head_is_diff && head_o < si_ramp_head) {
+                    const double q_d = c_surcharge * std::sqrt(si_ramp_head);
+                    out_dqdh = q_d / si_ramp_head;
+                    return q_d * head_o / si_ramp_head;
+                }
+                const double qo = c_surcharge * std::sqrt(head_o);
+                out_dqdh = qo / (2.0 * head_o);
+                return qo;
+            };
+
+            // Flow law without flap-gate loss at upstream head h1_cur
+            // (legacy weir_getSurchargeableFlow).
+            auto evalWeirNoFlap = [&](double h1_cur, double& out_dqdh) -> double {
+                if (h1_cur <= hcrest) {
+                    out_dqdh = 0.0;
+                    return 0.0;
+                }
+                if (h1_cur < hcrown) {
+                    double unused_dq2 = 0.0;
+                    const double H1 = h1_cur - hcrest;
+                    return evalSubmergedWeirFlow(H1, dir, false, H1, h1_cur, out_dqdh, unused_dq2);
+                }
+
+                // Head is measured to the weir-opening midpoint, or to the
+                // tailwater when submerged above it.
+                const bool head_is_diff = !(hgl2 < y_mid);
+                const double head_o = head_is_diff ? (h1_cur - hgl2) : (h1_cur - y_mid);
+                double qv = evalSurchargedFlow(head_o, head_is_diff, out_dqdh);
+
+                // --- Fade out weir-to-orifice mismatch above the crown of a submerged weir ---
+                if (hgl2 > hcrest && hgl2 < hcrown) {
+                    const double blend_span = 0.25 * y_open;
+                    if (h1_cur < hcrown + blend_span) {
+                        // Crown limit of the weir regime, in the forward
+                        // direction that defines c_surcharge.
+                        double dummy_dqdh = 0.0;
+                        double s2_crown_weir = 0.0;
+                        const double q_weir = evalSubmergedWeirFlow(
+                            y_open, 1.0, false, y_open, hcrown, dummy_dqdh, s2_crown_weir);
+
+                        const double h_crown_orif =
+                            head_is_diff ? (hcrown - hgl2) : (hcrown - y_mid);
+                        double dq_crown_orif = 0.0;
+                        const double q_orif =
+                            evalSurchargedFlow(h_crown_orif, head_is_diff, dq_crown_orif);
+
+                        const double delta_q = q_weir - q_orif;
+                        const double weight = 1.0 - (h1_cur - hcrown) / blend_span;
+                        qv += delta_q * weight;
+                        const double dqdh1 = out_dqdh - delta_q / blend_span;
+                        if (si) {
+                            const double s2_orif = head_is_diff ? out_dqdh : 0.0;
+                            const double s2_crown_orif = head_is_diff ? dq_crown_orif : 0.0;
+                            const double dqdh2_abs =
+                                std::fabs(s2_orif + weight * (s2_crown_weir - s2_crown_orif));
+                            out_dqdh = std::max(std::fabs(dqdh1), dqdh2_abs);
+                        } else {
+                            out_dqdh = dqdh1;
+                        }
+                    }
+                }
+                return qv;
+            };
+
+            double dqdh = 0.0;
+            q = evalWeirNoFlap(hgl1, dqdh);
+
+            // --- Regime-independent Armco flap-gate head loss ---
+            // Computed from the pre-loss flow and the equivalent orifice head
+            // (q / c_surcharge)^2, subtracted from the upstream head, and the
+            // flow regime re-selected from the reduced head.
+            if (flap && q > 0.0) {
+                // Full open area matching legacy xsect.c ((y*y)*slope for TRIANGULAR) without
+                // altering Surcharge NO's existing weirOpenArea() operation order.
+                const double area = [&]() -> double {
+                    if (wt == 2) {
+                        const double z = (1.0 - setting) * y_full;
+                        const double zy = std::min(z + y_open, y_full);
+                        return (zy * zy) * weirs_.slope[uk] - (z * z) * weirs_.slope[uk];
+                    }
+                    return weirOpenArea(y_open);
+                }();
+                if (area > FUDGE_W) {
+                    const double veloc = q / area;
+                    const double h_loss = (4.0 / constants::GRAVITY) * veloc * veloc *
+                                          std::exp(-1.15 * (c_surcharge / area));
+                    q = evalWeirNoFlap(hgl1 - h_loss, dqdh);
                 }
             }
+            links.dqdh[uj] = dqdh;
 
-            // Reported weir depth on the surcharge (orifice-equivalent) path:
-            // legacy weir_getInflow link.c:2294-2296 sets newDepth =
-            // hcrown-hcrest (the weir opening height).
-            links.depth[uj] = y_open;
-
-            // Surcharged weir dqdh uses the ORIFICE head (legacy
-            // weir_getOrificeFlow sets dqdh = q / (2·head)).
-            links.dqdh[uj] = (h_orif > 0.0) ? q / (2.0 * h_orif) : 0.0;
-
-            // Semi-implicit laws (see SI_SMOOTH_HEAD): driven by the head difference,
-            // q ~ sqrt(dh) runs linearly to zero below SI_SMOOTH_HEAD.
-            if (siStructureLaws(ctx) && hgl2 >= y_mid && h_orif > 0.0 && h_orif < SI_SMOOTH_HEAD &&
-                !flap) {
-                const double q_d = c_surcharge * std::sqrt(SI_SMOOTH_HEAD);
-                q = q_d * h_orif / SI_SMOOTH_HEAD;
-                links.dqdh[uj] = q_d / SI_SMOOTH_HEAD;
-            }
+            // Reported weir depth: the opening height at and above the crown,
+            // otherwise the head above the crest.
+            links.depth[uj] = (hgl1 >= hcrown) ? y_open : std::min(hgl1 - hcrest, y_full);
         } else {
-            // canSurcharge == NO with head above crown: legacy link.c:2303
+            // canSurcharge == NO with head above crown: legacy weir_getInflow
             // limits the head to the height of the weir opening.
             if (hgl1 >= hcrown)
                 head = hcrown - hcrest;
 
-            // --- Free (weir) flow path — legacy weir_getFlow + Villemonte.
-            double q1 = 0.0, q2 = 0.0;
-            weirFlow(head, dir, q1, q2);
+            double dqdh = 0.0;
+            double unused_dq2 = 0.0;
+            q = evalSubmergedWeirFlow(head, dir, flap, hgl1 - hcrest, hgl1, dqdh, unused_dq2);
+            links.dqdh[uj] = dqdh;
 
-            // ARMCO flap-gate head-loss adjustment (legacy weir_getFlow):
-            // velocity through the weir opening → head loss → one
-            // re-evaluation of the weir formula at the adjusted head.
-            if (flap) {
-                double area = weirOpenArea(head);
-                if (area > 1.0e-6) { // legacy TINY
-                    double veloc = (q1 + q2) / area;
-                    double hLoss = (4.0 / constants::GRAVITY) * veloc * veloc *
-                                   std::exp(-1.15 * veloc / std::sqrt(head));
-                    head = head - hLoss;
-                    if (head < 0.0)
-                        head = 0.0;
-                    weirFlow(head, dir, q1, q2);
-                }
-            }
-
-            // dqdh from the UN-submerged q1/q2 at the (possibly ARMCO-
-            // adjusted) head — legacy weir_getdqdh (link.c:2495), called at
-            // the end of weir_getFlow BEFORE Villemonte is applied:
-            //   TRANSVERSE  : 1.5·|q1/h|
-            //   SIDEFLOW    : reverse 1.5·|q1/h|, forward 1.67·|q1/h|
-            //   V-NOTCH     : 2.5·|q1/h| (fully open, q2==0)
-            //   TRAPEZOIDAL : 1.5·|q1/h| + 2.5·|q2/h|
-            if (std::fabs(head) >= FUDGE_W) {
-                double q1h = std::fabs(q1 / head);
-                double q2h = std::fabs(q2 / head);
-                switch (wt) {
-                case 0:
-                    links.dqdh[uj] = 1.5 * q1h;
-                    break;
-                case 1:
-                    links.dqdh[uj] = (dir < 0.0 ? 1.5 : 1.67) * q1h;
-                    break;
-                case 2:
-                    links.dqdh[uj] = (q2h == 0.0) ? 2.5 * q1h : 1.5 * q1h + 2.5 * q2h;
-                    break;
-                default:
-                    links.dqdh[uj] = 1.5 * q1h + 2.5 * q2h;
-                    break;
-                }
-            } else {
-                links.dqdh[uj] = 0.0;
-            }
-
-            // Villemonte submergence correction — legacy weir_getInflow
-            // link.c:2306-2315: applied PER COMPONENT with the weir-type
-            // power {1.5, 5/3, 2.5, 1.5} for q1 and the V-notch power 2.5
-            // for q2; the ratio uses the RAW heads above the crest (not the
-            // surcharge-capped head).
-            if (hgl2 > hcrest) {
-                static const double weirPower[4] = {1.5, 5.0 / 3.0, 2.5, 1.5};
-                double ratio = (hgl2 - hcrest) / (hgl1 - hcrest);
-                double wp = (wt >= 0 && wt < 4) ? weirPower[wt] : 1.5;
-                if (!siStructureLaws(ctx)) {
-                    q1 *= std::pow(1.0 - std::pow(ratio, wp), 0.385);
-                    if (q2 > 0.0)
-                        q2 *= std::pow(1.0 - std::pow(ratio, 2.5), 0.385);
-                } else {
-                    // Semi-implicit laws (see SI_SMOOTH_HEAD and the orifice): factor at a
-                    // head difference of at least d, dQ/dH with its slope, linear below d.
-                    const double H1 = hgl1 - hcrest;
-                    const double dh_now = hgl1 - hgl2;
-                    const double d = std::min(SI_SMOOTH_HEAD, H1);
-                    if (dh_now < d)
-                        ratio = (H1 - d) / H1;
-                    const double F1 = villemonte(ratio, wp);
-                    const double F2 = villemonte(ratio, 2.5);
-                    double dq =
-                        std::max(links.dqdh[uj] * F1,
-                                 q1 * villemonteSlope(ratio, wp, H1) +
-                                     (q2 > 0.0 ? q2 * villemonteSlope(ratio, 2.5, H1) : 0.0));
-                    q1 *= F1;
-                    if (q2 > 0.0)
-                        q2 *= F2;
-                    if (dh_now < d && d > 0.0) {
-                        dq = (q1 + q2) / d;
-                        q1 *= dh_now / d;
-                        q2 *= dh_now / d;
-                    }
-                    links.dqdh[uj] = dq;
-                }
-            }
-
-            q = q1 + q2;
-
-            // Reported weir depth on the free-flow path: legacy link.c:2318
-            // newDepth = MIN(h1 - hcrest, yFull) — RAW head above crest,
-            // not the surcharge-capped one.
+            // Reported weir depth: legacy newDepth = MIN(h1 - hcrest, yFull) —
+            // RAW head above crest, not the surcharge-capped one.
             links.depth[uj] = std::min(hgl1 - hcrest, y_full);
         }
 

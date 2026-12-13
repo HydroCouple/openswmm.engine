@@ -23,6 +23,32 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change for submerged surcharging weirs crossing their crown and for flap-gated weirs
+  that can surcharge (issue #248, Part 1.1; both refactored and legacy engines).** With `Surcharge
+  YES` and tailwater between the weir crest and crown, the Villemonte-corrected weir equation below
+  the crown did not meet the equivalent orifice above it: for a transverse weir, a +18.3 % jump at
+  half submergence and a -18.9 % drop at 0.97, which left a rising water level oscillating about the
+  crown (563 crown crossings in 12 h at 1 s steps under `EXPLICIT` in both engines and 569 under v6
+  `SEMI_IMPLICIT` on the reported SI deck; 1 after). The difference at the crown, evaluated with the
+  weir type's own exponents and end contractions, is now faded out linearly over `0.25 · ω · Y_full`
+  above the crown, as for side orifices (#244), with exact blended `dQ/dH` for ungated flow
+  (`max(|dQ/dH1|, |dQ/dH2|)` under `NODE_CONTINUITY SEMI_IMPLICIT`). The Armco flap-gate loss of such
+  a weir now takes #244's one-pass regime-independent form (equivalent orifice head, full open area,
+  with `dQ/dH` evaluated at the reduced head), which removes a free-outfall jump of about +1.48 % at
+  the crown. Flap-gated free-outfall flows of these weirs move relative to SWMM 5: for a transverse
+  weir with Cd 3.33, 4 ft width, 2 ft opening and no end contractions, about +4.7 % at low active
+  head to +3.7 % just below the crown, +2.2 % just above it, equal at 3 ft, and at most -0.61 % far
+  above it. Under `SEMI_IMPLICIT` the surcharged ramp width is `min(0.05 ft, ω · Y_full / 2)`, so
+  weirs under 0.1 ft stay discharge-continuous above the 0.0001 ft dry cutoff (for openings under
+  0.1 ft this also changes ungated `SEMI_IMPLICIT` flows wherever the head-difference ramp applies,
+  `h2 >= h_mid` and `h1 - h2 < 0.05 ft`, including outside the blend band whether tailwater is below
+  or above the crown). Ordinary-sized (`>= 0.1 ft`) free and crown-submerged flows without a flap
+  gate, heads outside the band, and `Surcharge NO` weirs (with or without a flap gate) are
+  unchanged. A reversed
+  side-flow weir keeps the crown step between its two weir equations that it also has with a free
+  outfall. Tests: `SurchargedWeirCrownTransition.*` and parity corpus deck
+  `tests/parity/corpus/decks/surcharged_weir_crown_transition.inp`.
+
 - **Travel times and storage residence times no longer grow with the length of the run.** The
   flow tracer (`swmm_trace_prepare`, behind the GUI's Travel Time analysis) averaged each link's
   speed over the whole reporting span, so still periods after an event lowered the mean speed and
