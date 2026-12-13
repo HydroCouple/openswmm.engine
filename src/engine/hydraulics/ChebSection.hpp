@@ -369,16 +369,16 @@ struct ChebSection {
     /// monotone up to the table's top; getYcrit then solves every flow.
     std::uint8_t n_ycseg = 0;
 
-    double y_full = 0.0; ///< full depth (ft)
-    double w_max = 0.0;  ///< widest top width (ft)
-    double yw_max = 0.0; ///< depth at which w_max occurs (ft)
-    double a_full = 0.0; ///< area at y_full (ft^2)
-    double r_full = 0.0; ///< hydraulic radius at y_full (ft)
-    double s_full = 0.0; ///< section factor at y_full
-    double s_max = 0.0;  ///< maximum section factor
-    double a_max = 0.0;  ///< area at which s_max occurs (ft^2)
-    double s_peak = 0.0; ///< peak of S that kSMapPeak segments measure from
-    double s_inv_q = 1.0; ///< 1/q of the invert segment's kSMapPower map
+    double y_full = 0.0;   ///< full depth (ft)
+    double w_max = 0.0;    ///< widest top width (ft)
+    double yw_max = 0.0;   ///< depth at which w_max occurs (ft)
+    double a_full = 0.0;   ///< area at y_full (ft^2)
+    double r_full = 0.0;   ///< hydraulic radius at y_full (ft)
+    double s_full = 0.0;   ///< section factor at y_full
+    double s_max = 0.0;    ///< maximum section factor
+    double a_max = 0.0;    ///< area at which s_max occurs (ft^2)
+    double s_peak = 0.0;   ///< peak of S that kSMapPeak segments measure from
+    double s_inv_q = 1.0;  ///< 1/q of the invert segment's kSMapPower map
     double yc_q_top = 0.0; ///< largest flow ycseg[] answers (critical at 0.95 y_full)
     double yc_inv_p = 1.0; ///< 1/p of ycseg[0]'s kSMapPower map
 
