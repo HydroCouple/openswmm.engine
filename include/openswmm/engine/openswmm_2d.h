@@ -1270,6 +1270,39 @@ SWMM_ENGINE_API int swmm_2d_get_coupling_fluxes_bulk(SWMM_Engine engine, double*
 SWMM_ENGINE_API int swmm_2d_get_rainfall_bulk(SWMM_Engine engine, double* rainfall);
 
 /**
+ * @brief Set a per-cell 10 m wind that replaces the [2D_OPTIONS] WIND_* series.
+ *  @ingroup engine_2d
+ *
+ * @details The drag law (WIND_DRAG) is applied per cell from the local speed, and the
+ * stress is held over each step until the next call. Passing NULL for both arrays reverts
+ * to the [2D_OPTIONS] series. See Chapter 9, section 9.2.5.
+ * @param[in] engine Borrowed live engine handle. Serialize calls with stepping.
+ * @param[in] u10 Wind toward mesh +x per cell, m/s (cell_count doubles), or NULL.
+ * @param[in] v10 Wind toward mesh +y per cell, m/s (cell_count doubles), or NULL.
+ * @param[in] count Must equal the triangle count (ignored when both arrays are NULL).
+ * @note Requires an active surface router with WIND_STRESS YES.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for a null engine; SWMM_ERR_BADPARAM when
+ * WIND_STRESS is off, only one array is NULL, count does not match, or a value is not
+ * finite; SWMM_ERR_LIFECYCLE before initialization.
+ */
+SWMM_ENGINE_API int swmm_2d_set_wind_bulk(SWMM_Engine engine, const double* u10, const double* v10,
+                                          int count);
+
+/**
+ * @brief Bulk get the kinematic wind stress τ/ρw applied to every triangle, m²/s², mesh x/y
+ *  frame, after the drag law and before the depth ramp.
+ *  @ingroup engine_2d
+ *
+ * @param[in] engine Borrowed live engine handle.
+ * @param[out] kx Caller-owned cell_count-double array, x component.
+ * @param[out] ky Caller-owned cell_count-double array, y component.
+ * @note Zeros when WIND_STRESS is off. Values are those of the last routed step.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for a null engine; SWMM_ERR_BADPARAM for
+ * NULL storage; SWMM_ERR_LIFECYCLE before initialization.
+ */
+SWMM_ENGINE_API int swmm_2d_get_wind_stress_bulk(SWMM_Engine engine, double* kx, double* ky);
+
+/**
  * @brief Bulk rainfall at a report instant, in SI m/s.
  *
  * Uses the same gage record conversion and time selection as saved 2D

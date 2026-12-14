@@ -2565,6 +2565,16 @@ These processes require CPU FULL_SWE with LTS_TIERS 1 and uncoupled surface hydr
 | CORIOLIS | OFF / LATITUDE / CONSTANT_F | OFF | Selects no rotation, a Coriolis parameter computed from latitude, or a directly authored parameter. LATITUDE requires CORIOLIS_LATITUDE; CONSTANT_F requires CORIOLIS_F. |
 | CORIOLIS_LATITUDE | finite degrees north in [-90, 90] / UNSET | Unset | Latitude used in LATITUDE mode; UNSET clears the authored value. Inactive values remain stored. |
 | CORIOLIS_F | finite number, s⁻¹ / UNSET | Unset | Signed Coriolis parameter used in CONSTANT_F mode; UNSET clears the authored value. Inactive values remain stored. |
+| WIND_STRESS | YES / NO | NO | Adds the surface wind stress ρa·Cd·\|W\|·W/ρw to the 2D momentum (FULL_SWE and LOCAL_INERTIAL; DIFFUSIVE_WAVE is refused; runs on the CPU marcher). Uniform over the mesh, from the two series below, evaluated at the midpoint of each coupling step (a per-cell wind can be set through swmm_2d_set_wind_bulk). See @ref hydraulics_ref_wind_stress "Hydraulics Reference §9.2.5" for the equations, assumptions and limits. |
+| WIND_SPEED_SERIES | [TIMESERIES] name | — | 10 m wind speed, in WIND_SPEED_UNITS. Required with WIND_STRESS YES. |
+| WIND_DIRECTION_SERIES | [TIMESERIES] name | — | Direction the wind blows FROM, degrees clockwise from grid north, mesh +y (270 pushes water east). Interpolated on the shorter arc, so 350 → 10 passes through north. Required with WIND_STRESS YES. |
+| WIND_SPEED_UNITS | MPS / KNOTS / MPH / FPS / KPH | MPS | Units of the speed series. |
+| WIND_DRAG | WU1982 / CONSTANT | WU1982 | Drag coefficient law: Wu (1982) Cd = (0.8 + 0.065·\|W\|)·10⁻³ capped at WIND_CD_MAX, or the constant WIND_CD. |
+| WIND_CD | ≥ 0 | 0.0013 | Drag coefficient for WIND_DRAG CONSTANT. |
+| WIND_CD_MAX | ≥ 0 | 0.0025 | Cap on the WU1982 drag coefficient (strong-wind levelling off, Powell et al. 2003). |
+| WIND_MIN_DEPTH | ≥ 0, m | 0.10 | The stress ramps linearly from zero at DRY_DEPTH to full at this depth. |
+| WIND_AIR_DENSITY | ≥ 0, kg/m³ | 1.225 | Air density ρa. |
+| WIND_WATER_DENSITY | > 0, kg/m³ | 1025 | Water density ρw (1000 for fresh water). |
 | TURBULENCE_MODEL | NONE / SMAGORINSKY / MIXING_LENGTH | NONE | Selects no horizontal mixing, conservative depth-integrated Smagorinsky momentum mixing (filter width from cell area), or the same operator with a shear-based depth mixing length (vorticity times a length set by water depth, capped near boundaries). This does not add scalar turbulent diffusivity or a wall-damping model. |
 | SMAGORINSKY_CS | finite dimensionless number ≥ 0 | 0.10 | Smagorinsky coefficient, used with filter width equal to the square root of cell area; 0 gives zero eddy viscosity. Only active under TURBULENCE_MODEL SMAGORINSKY. |
 | EDDY_VISCOSITY_BACKGROUND | finite number ≥ 0, m²/s | 0 | Constant horizontal eddy viscosity ν0 added to the closure's eddy viscosity (SMAGORINSKY or MIXING_LENGTH). It is a user parameter, not a calibrated constant: it does not scale with depth, velocity or model size. Inactive under TURBULENCE_MODEL NONE; an inactive value remains stored. |

@@ -253,6 +253,8 @@ enum Var : unsigned {
  * typical urban drainage surface routing problems.
  */
 enum class Coriolis2D : int8_t { OFF = 0, LATITUDE = 1, CONSTANT_F = 2 };
+/// [2D_OPTIONS] WIND_DRAG — air-water drag coefficient law for WIND_STRESS.
+enum class WindDrag2D : int8_t { WU1982 = 0, CONSTANT = 1 };
 enum class Turbulence2D : int8_t { NONE = 0, SMAGORINSKY = 1, MIXING_LENGTH = 2 };
 /// [2D_OPTIONS] TURBULENCE_MODEL token for a closure.
 inline const char* turbulenceName(Turbulence2D t) noexcept {
@@ -286,6 +288,44 @@ struct SolverOptions2D {
     /// horizontal mixing length of Stansby (2003, 2006).
     double mixing_length_coefficient = 0.5;
     bool coriolis_latitude_set = false, coriolis_f_set = false;
+    /// @brief [2D_OPTIONS] WIND_STRESS: surface wind stress on the depth-averaged momentum of
+    /// FULL_SWE and LOCAL_INERTIAL (Chapter 9, section 9.2.5). Default NO.
+    bool wind_stress = false;
+    /// @brief WIND_SPEED_SERIES / WIND_DIRECTION_SERIES: [TIMESERIES] names of the 10 m wind
+    /// speed (WIND_SPEED_UNITS) and the direction it blows FROM (degrees clockwise from mesh
+    /// +y, the grid north). Resolved when the router initializes.
+    std::string wind_speed_series, wind_direction_series;
+    /// @brief WIND_DRAG: drag-coefficient law, WU1982 (default) or CONSTANT.
+    WindDrag2D wind_drag = WindDrag2D::WU1982;
+    /// @brief WIND_CD: dimensionless Cd for WIND_DRAG CONSTANT (default 1.3e-3).
+    /// WIND_CD_MAX: dimensionless upper bound on the WU1982 Cd (default 2.5e-3), a hard cap
+    /// that simplifies the high-wind levelling-off reported by Powell et al. (2003).
+    double wind_cd = 1.3e-3, wind_cd_max = 2.5e-3;
+    /// @brief WIND_SPEED_UNITS factor converting the speed series to m/s
+    /// (MPS 1, KNOTS 0.514444, MPH 0.44704, FPS 0.3048, KPH 1/3.6).
+    double wind_speed_factor = 1.0;
+    /// @brief WIND_SPEED_UNITS token as authored (MPS, KNOTS, MPH, FPS or KPH).
+    std::string wind_speed_units = "MPS";
+    /// @brief WIND_MIN_DEPTH (m, default 0.10): the stress ramps linearly from zero at
+    /// DRY_DEPTH to full at this depth. A numerical safeguard for wetting fronts, not a
+    /// physical law.
+    double wind_min_depth = 0.10;
+    /// @brief WIND_AIR_DENSITY / WIND_WATER_DENSITY (kg/m³, defaults 1.225 / 1025): the
+    /// momentum source is τ/ρw with τ = ρa·Cd·|W|·W.
+    double wind_air_density = 1.225, wind_water_density = 1025.0;
+    /**
+     * @brief Air-water drag coefficient for a 10 m neutral wind speed.
+     * @details WU1982: Cd = (0.8 + 0.065·U10)·10⁻³ (Wu, 1982), capped at wind_cd_max;
+     * CONSTANT: wind_cd.
+     * @param speed_mps 10 m wind speed, m/s (>= 0).
+     * @return Dimensionless drag coefficient.
+     */
+    double windDragCoefficient(double speed_mps) const noexcept {
+        if (wind_drag == WindDrag2D::CONSTANT)
+            return wind_cd;
+        const double cd = (0.8 + 0.065 * speed_mps) * 1.0e-3; // Wu (1982)
+        return cd < wind_cd_max ? cd : wind_cd_max;
+    }
     /// Derived from authored WALL_DRAG edges; not a global input switch.
     bool wall_drag_enabled = false;
     bool momentumPhysics() const noexcept {

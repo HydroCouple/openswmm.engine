@@ -198,6 +198,15 @@ struct SurfaceStateData {
         return runtime_forcings.rate(2, i, evap_rate[i]) *
                (snow.owns(i) ? snow.exposedFractions()[i] : 1.);
     }
+    /// @brief Kinematic surface wind stress τ/ρw per cell (m²/s²), mesh x/y frame, after the
+    /// drag law and before the depth ramp (Chapter 9, section 9.2.5).
+    /// @details n_cells long while WIND_STRESS is on, empty otherwise. The router refreshes it
+    /// at the midpoint of every coupling step; the CPU marcher reads cell i (FULL_SWE) or the
+    /// face average of its two cells (LOCAL_INERTIAL).
+    std::vector<double> wind_kx, wind_ky;
+    /// @brief Per-cell 10 m wind override (m/s, mesh x/y frame) set by swmm_2d_set_wind_bulk;
+    /// held over each step until replaced. Empty: the [2D_OPTIONS] series drive the wind.
+    std::vector<double> wind_u10_override, wind_v10_override;
     std::vector<double> rainfall;  ///< Raw precipitation intensity (m/s)
     std::vector<double> evap_rate; ///< Evaporation demand rate (m/s, >= 0)
 

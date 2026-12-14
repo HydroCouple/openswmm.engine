@@ -21,6 +21,7 @@
 #include "../mesh/MeshBuilder.hpp"
 #include "../data/Report2DVars.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cctype>
 #include <cstring>
@@ -835,6 +836,44 @@ int swmm_2d_get_rainfall_bulk(SWMM_Engine engine, double* rainfall) {
 
     auto& s = router2d.state();
     std::memcpy(rainfall, s.rainfall.data(), s.rainfall.size() * sizeof(double));
+    return SWMM_OK;
+}
+
+int swmm_2d_set_wind_bulk(SWMM_Engine engine, const double* u10, const double* v10, int count) {
+    GET_ENGINE(engine);
+    CHECK_2D_ACTIVE(eng);
+    auto& s = router2d.state();
+    if (s.wind_kx.empty()) // WIND_STRESS off: no stress arrays to drive
+        return SWMM_ERR_BADPARAM;
+    if (!u10 && !v10) {
+        s.wind_u10_override.clear();
+        s.wind_v10_override.clear();
+        return SWMM_OK;
+    }
+    if (!u10 || !v10 || count != static_cast<int>(s.wind_kx.size()))
+        return SWMM_ERR_BADPARAM;
+    for (int i = 0; i < count; ++i)
+        if (!std::isfinite(u10[i]) || !std::isfinite(v10[i]))
+            return SWMM_ERR_BADPARAM;
+    s.wind_u10_override.assign(u10, u10 + count);
+    s.wind_v10_override.assign(v10, v10 + count);
+    return SWMM_OK;
+}
+
+int swmm_2d_get_wind_stress_bulk(SWMM_Engine engine, double* kx, double* ky) {
+    GET_ENGINE(engine);
+    CHECK_2D_ACTIVE(eng);
+    if (!kx || !ky)
+        return SWMM_ERR_BADPARAM;
+    const auto& s = router2d.state();
+    const auto n = static_cast<std::size_t>(router2d.mesh().n_triangles());
+    if (s.wind_kx.size() == n) {
+        std::memcpy(kx, s.wind_kx.data(), n * sizeof(double));
+        std::memcpy(ky, s.wind_ky.data(), n * sizeof(double));
+    } else {
+        std::fill(kx, kx + n, 0.0);
+        std::fill(ky, ky + n, 0.0);
+    }
     return SWMM_OK;
 }
 

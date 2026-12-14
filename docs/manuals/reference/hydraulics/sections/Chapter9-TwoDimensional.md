@@ -413,6 +413,126 @@ The optional global mode includes all cells in the schedule and evaluates exteri
 
 A depth-averaged closure does not resolve vertical turbulence, nonhydrostatic pressure or three-dimensional obstacle wakes. Bed-generated mixing, dynamic Smagorinsky, scalar turbulent diffusivity and wall damping are separate future closures. Suggested coefficient sensitivity is 0.05, 0.10 and 0.20; mesh and timestep convergence remain necessary. Adding mixing does not automatically resolve the UK Test 6 gauge discrepancy.
 
+### 9.2.5 Surface wind stress {#hydraulics_ref_wind_stress}
+
+Wind over open water drags the surface along. In shallow bays, lakes and
+flooded floodplains the drag tilts the water surface (wind setup), drives
+circulation and carries whatever the water carries. `WIND_STRESS YES`
+adds that drag to the momentum equation of `FULL_SWE` (9-31) and of
+`LOCAL_INERTIAL` (9-2) as a surface stress divided by the water density:
+
+| | | | |
+|---|---|---|---|
+| \f[\frac{\partial \mathbf{q}}{\partial t} + \cdots = \cdots + r(h)\,\mathbf{k}, \qquad \mathbf{k} = \frac{\boldsymbol{\tau}_{s}}{\rho_{w}}\f] | Wind source | (9-46) | |
+
+where \f$\mathbf{k}\f$ (m²/s²) is the kinematic surface stress and
+\f$r(h)\f$ the depth ramp of (9-49). The stress follows the standard bulk
+formula on the 10 m wind vector \f$\mathbf{W}\f$:
+
+| | | | |
+|---|---|---|---|
+| \f[\boldsymbol{\tau}_{s} = \rho_{a}\,C_{d}(\lvert\mathbf{W}\rvert)\,\lvert\mathbf{W}\rvert\,\mathbf{W}\f] | Bulk stress | (9-47) | |
+
+with air density \f$\rho_a\f$ (`WIND_AIR_DENSITY`) and water density
+\f$\rho_w\f$ (`WIND_WATER_DENSITY`; the default 1025 kg/m³ is sea water,
+1000 suits fresh water). `WIND_DRAG CONSTANT` takes \f$C_d\f$ from
+`WIND_CD`. The default, `WIND_DRAG WU1982`, is the linear fit of Wu (1982)
+over measurements from breeze to hurricane, capped:
+
+| | | | |
+|---|---|---|---|
+| \f[C_{d} = \min\left[ (0.8 + 0.065\,\lvert\mathbf{W}\rvert)\times10^{-3},\ C_{d,\max} \right], \quad \lvert\mathbf{W}\rvert \text{ in m/s}\f] | Drag law | (9-48) | |
+
+Wu's fit grows without bound; \f$C_{d,\max}\f$ (`WIND_CD_MAX`, default
+\f$2.5\times10^{-3}\f$, reached at about 26 m/s) stops it. The cap is a
+judgement, not a law: dropsonde profiles in hurricanes show the drag
+coefficient levelling off and then falling above about 33 m/s (Powell et
+al., 2003), so in tropical-cyclone winds (9-48) with the cap still
+over-states the stress. Models of such winds should lower
+`WIND_CD_MAX` or use a drag law fitted to those data.
+
+**Depth ramp.** The source per unit volume is \f$\mathbf{k}/h\f$, which grows
+without bound as a film thins, and wind pushing a wetting front across
+dry ground is not what (9-47) describes. The source is therefore scaled by
+
+| | | | |
+|---|---|---|---|
+| \f[r(h) = \min\left[1,\ \max\left(0,\ \frac{h - h_{dry}}{h_{wind} - h_{dry}}\right)\right]\f] | Depth ramp | (9-49) | |
+
+with \f$h_{dry}\f$ = `DRY_DEPTH` (§9.5.9) and \f$h_{wind}\f$ =
+`WIND_MIN_DEPTH` (default 0.10 m). \f$h\f$ is the cell depth under
+`FULL_SWE` and the face flow depth \f$h_f\f$ (§9.5.2) under
+`LOCAL_INERTIAL`. The ramp is a numerical safeguard with no basis in the
+literature; it keeps thin films stable and changes nothing in water deeper
+than \f$h_{wind}\f$.
+
+**Direction and frame.** `WIND_DIRECTION_SERIES` gives the meteorological
+direction the wind blows **from**, in degrees clockwise from north
+(270 is a westerly, which pushes water east). The wind vector is
+
+| | | | |
+|---|---|---|---|
+| \f[\mathbf{W} = -\,U\,(\sin\theta,\ \cos\theta), \qquad U = f_{u}\,U_{series}\f] | Wind vector | (9-50) | |
+
+in the mesh's own \f$(x, y)\f$ frame, with \f$f_u\f$ the conversion of
+`WIND_SPEED_UNITS` to m/s. North is taken as mesh \f$+y\f$, that is grid
+north: for projected coordinates the angle between grid and true north
+(the grid convergence, under about 2° in most state plane zones) is
+ignored. Between two records the direction is interpolated on the shorter
+arc, so 350° to 10° passes through north, not south; a series written
+unwrapped (350° to 370°) gives the same result.
+
+**Timing.** Both series are read at the midpoint of each coupling step
+(§9.7.3), and the resulting \f$\mathbf{k}\f$ is held over the whole 2D
+advance, every local-time-stepping tier included (§9.5.6). Wind records
+are usually hourly and the coupling step is the 1D routing step, so the
+hold costs nothing measurable.
+
+**Uniform or per cell.** From the series, \f$\mathbf{k}\f$ is the same in
+every cell. A program can instead hand the engine a 10 m wind per cell
+through `swmm_2d_set_wind_bulk(engine, u10, v10, count)` (m/s, toward
+mesh \f$+x\f$ and \f$+y\f$); the drag law is then applied cell by cell,
+and the values are held until the next call. Passing `NULL` for both
+arrays returns to the series. `swmm_2d_get_wind_stress_bulk` reads back
+the per-cell \f$\mathbf{k}\f$ before the ramp.
+
+**Where the source enters.** Under `FULL_SWE` the cell momentum update
+adds \f$r(h)\,\mathbf{k}_i\,\Delta t_c\f$ after the face fluxes and before
+the semi-implicit friction division, so the bed friction balances the
+stress in the same stable solve, and the MUSCL–Hancock predictor of
+§9.5.10 adds the same source over its half step. Under `LOCAL_INERTIAL`
+the source joins the face law (9-7) projected on the centroid chord, for
+the reason given in §9.5.3. `DIFFUSIVE_WAVE` carries no momentum and is
+refused with `WIND_STRESS YES`. Boundary edges keep their own laws and
+get no source; the cells beside them do. Only the CPU marcher implements
+the source, so the backend factory serves the CPU marcher whenever
+`WIND_STRESS` is on (§9.11.1).
+
+| Key | Values and units | Default |
+| --- | --- | --- |
+| `WIND_STRESS` | `YES`, `NO` | `NO` |
+| `WIND_SPEED_SERIES` | `[TIMESERIES]` name; 10 m wind speed in `WIND_SPEED_UNITS` | Unset; required when on |
+| `WIND_DIRECTION_SERIES` | `[TIMESERIES]` name; FROM bearing, degrees clockwise from grid north | Unset; required when on |
+| `WIND_SPEED_UNITS` | `MPS`, `KNOTS`, `MPH`, `FPS`, `KPH` | `MPS` |
+| `WIND_DRAG` | `WU1982`, `CONSTANT` | `WU1982` |
+| `WIND_CD` | Finite nonnegative dimensionless value; `CONSTANT` only | 0.0013 |
+| `WIND_CD_MAX` | Finite nonnegative dimensionless value; cap on `WU1982` | 0.0025 |
+| `WIND_MIN_DEPTH` | Finite nonnegative m; full stress from this depth | 0.10 |
+| `WIND_AIR_DENSITY` | Finite nonnegative kg/m³ | 1.225 |
+| `WIND_WATER_DENSITY` | Finite positive kg/m³ | 1025 |
+
+*Table 9-7 The `WIND_*` keys of `[2D_OPTIONS]`*
+
+A model without `WIND_STRESS` runs bit for bit as before. The keys are
+written by the input and GeoPackage writers only when the stress is on,
+are reached through the generic extended-option API, take no part in a
+units change (the speed series keeps its own units), and are part of the
+checkpoint options profile, so restoring a checkpoint under different
+wind settings is refused. A per-cell wind set through the API is not
+stored in a checkpoint; set it again after a restore. The assumptions behind (9-46)–(9-50) are listed
+in §9.12; §9.10.2 checks the balance against the exact closed-basin
+setup.
+
 ## 9.3 The computational mesh
 
 Unlike the internal discretization of
@@ -1029,6 +1149,32 @@ of the friction balance amplifies it: a persistent \f$\Delta\eta \sim 10^{-16}\f
 head, after which the friction denominator decays \f$q\f$ geometrically and
 rest states are exact rather than merely small. §9.10 measures the
 result at \f$10^{-16}\f$ relative error on the SWASHES lake-at-rest cases.
+
+**A body force must balance the same way.** A uniform wind stress
+(§9.2.5) has a rest state too: a planar surface tilted so that
+\f$g\,h\,\nabla\eta = \mathbf{k}\f$. The face law sees the surface only
+through the chord slope (9-8), the head difference between the two
+centroids divided by \f$d_n\f$. The obvious face source, the stress
+component along the face normal \f$\mathbf{k}\cdot\hat{\mathbf{n}}\f$,
+does not match that difference on a triangle whose centroid chord is not
+parallel to its normal, so no planar surface can balance it on every face
+of an unstructured mesh. In a closed rectangular basin it left a
+cross-wind tilt of about 30 % of the setup and a standing circulation.
+`LOCAL_INERTIAL` therefore projects the stress on the centroid chord, with
+the same \f$d_n\f$ the slope uses:
+
+| | | | |
+|---|---|---|---|
+| \f[F_{f} = r(h_{f})\,\frac{\bar{\mathbf{k}}_{f}\cdot(\mathbf{x}_{R} - \mathbf{x}_{L})}{d_{n}}, \qquad \bar{\mathbf{k}}_{f} = \tfrac{1}{2}(\mathbf{k}_{L} + \mathbf{k}_{R})\f] | Face wind source | (9-51) | |
+
+entering (9-7) beside \f$-g\,h_f\,S\f$. For uniform \f$\mathbf{k}\f$ this
+is the discrete difference of the potential \f$-\mathbf{k}\cdot\mathbf{x}\f$
+over the same chord, so the surface
+\f$\eta = \mathbf{k}\cdot\mathbf{x}/(g\,h_f)\f$ cancels it face by face on
+any mesh, whatever the cells' shapes and the \f$d_n\f$ floor of (9-3). The
+claim holds for `LOCAL_INERTIAL` only. `FULL_SWE` adds the stress as a
+cell source beside a Godunov flux, and its first-order tilted rest state
+carries a small steady current (§9.10.2).
 
 ### 9.5.4 The cell update, conservation and positivity
 
@@ -2990,6 +3136,64 @@ measurements are in `reviews/cpu_2d_2026_10_03/accuracy_phase9`,
 Full-engine review binaries use a consistent frozen supporting-engine
 build and do not qualify unrelated concurrent 1D changes.
 
+### 9.10.2 Wind setup in a closed basin
+
+The wind source of §9.2.5 is checked against the exact rest state of a
+closed, flat basin (benchmark
+`tests/benchmarks/manufactured/2d-wind-setup-closed-basin`, whose scripts
+write the deck and read the result). The basin is 10 km by 1 km, 2.00 m
+deep, meshed as 250 m squares split into 320 triangles, with walls on
+every side and a steady westerly of 10 or 20 m/s for three days. At rest
+the momentum equation reduces to \f$g\,H\,dH/dx = k\f$ with
+\f$H = h_0 + \eta\f$, so
+
+| | | | |
+|---|---|---|---|
+| \f[H^{2} = C + \frac{2\,k\,x}{g}\f] | Closed-basin setup | (9-52) | |
+
+with \f$C\f$ fixed by the volume (mean \f$\eta = 0\f$). Friction plays no
+part at rest. The setup reported is the head difference between the two
+end columns of cells, averaged over the last 12 h; their centroids sit at
+\f$x\f$ = 125 m and 9875 m, so the exact value is taken between those two
+points (0.0862 m and 0.5016 m), not wall to wall (0.0884 m and
+0.5147 m). The runs start on the exact profile, so the speed left at the
+end is the scheme's own imbalance rather than the 75-minute seiche that a
+start from rest rings up.
+
+| Closure | Order | Wind | Setup, model / exact | Max head error | Residual speed, max / mean |
+|---|---|---|---|---|---|
+| `FULL_SWE` | 1 | 10 m/s | 0.0862 / 0.0862 m | \f$4.9\times10^{-5}\f$ m | 1.9 / 1.9 mm/s |
+| `FULL_SWE` | 1 | 20 m/s | 0.5014 / 0.5016 m | \f$4.2\times10^{-4}\f$ m | 13 / 11 mm/s |
+| `FULL_SWE` | 2 | 10 m/s | 0.0861 / 0.0862 m | \f$4.6\times10^{-5}\f$ m | 1.7 / 0.06 mm/s |
+| `FULL_SWE` | 2 | 20 m/s | 0.5013 / 0.5016 m | \f$3.1\times10^{-4}\f$ m | 12 / 0.43 mm/s |
+| `LOCAL_INERTIAL` | 1 | 10 m/s | 0.0861 / 0.0862 m | \f$1.4\times10^{-5}\f$ m | 0.007 / 0.003 mm/s |
+| `LOCAL_INERTIAL` | 1 | 20 m/s | 0.5007 / 0.5016 m | \f$5.4\times10^{-4}\f$ m | 0.22 / 0.08 mm/s |
+
+*Table 9-8 Closed-basin wind setup against (9-52)*
+
+Every run matches the exact setup within 0.2 %, with no cross-wind tilt.
+The residual speeds differ by closure:
+
+- **`LOCAL_INERTIAL` is at rest**, as §9.5.3 predicts for the
+  chord-projected source.
+- **First-order `FULL_SWE` keeps a steady downwind current**, uniform over
+  the basin and carrying no net water. The first-order HLLC mass flux holds
+  a diffusion term proportional to the depth step between cells; on a
+  tilted surface it moves water upwind, and the steady state answers with
+  a downwind velocity that cancels it. Its size is about
+  \f$\tfrac{1}{2}\sqrt{g h_0}\,\Delta\eta/h_0\f$ for a head step
+  \f$\Delta\eta\f$ per cell, so it shrinks with the cell size. The heads
+  are unaffected.
+- **Second-order `FULL_SWE` removes most of it.** The remaining speed is
+  confined to the cells against the two end walls, where the
+  reconstruction falls back to first order.
+
+Started from rest instead, the setups and head errors agree with the
+table within 0.4 mm, but the first seiche of the basin (period
+\f$2L/\sqrt{g h_0}\f$ = 75 min) still swings ±2 to 4 mm/s at the centre
+after three days under `LOCAL_INERTIAL` and second-order `FULL_SWE`:
+Manning friction damps it only slowly at those speeds.
+
 ## 9.11 Options
 
 All keys live in `[2D_OPTIONS]`. This section is an index, not a
@@ -3046,8 +3250,18 @@ sections at @ref engine_manual_sect_2D_BOUNDARY_CONDITIONS,
 | `GROUNDWATER` | @ref hydrology_ref_ch9_mesh_groundwater |
 | `GW_ET` | @ref hydrology_ref_ch9_mesh_groundwater |
 | `DISPERSION` | @ref quality_ref_ch10_mesh_quality |
+| `WIND_STRESS` | §9.2.5, Table 9-7 |
+| `WIND_SPEED_SERIES` | §9.2.5, (9-47), (9-50) |
+| `WIND_DIRECTION_SERIES` | §9.2.5, (9-50) |
+| `WIND_SPEED_UNITS` | §9.2.5, (9-50) |
+| `WIND_DRAG` | §9.2.5, (9-48) |
+| `WIND_CD` | §9.2.5 |
+| `WIND_CD_MAX` | §9.2.5, (9-48) |
+| `WIND_MIN_DEPTH` | §9.2.5, (9-49) |
+| `WIND_AIR_DENSITY` | §9.2.5, (9-47) |
+| `WIND_WATER_DENSITY` | §9.2.5, (9-46) |
 
-*Table 9-5 The forty-two live `[2D_OPTIONS]` keys and the theory each
+*Table 9-5 The fifty-two live `[2D_OPTIONS]` keys and the theory each
 selects*
 
 ### 9.11.1 The computational backend {#hydraulics_ref_ch9_backend}
@@ -3281,6 +3495,23 @@ behaviour it once configured is now described.
   a freshly initialized matching engine and attached mesh session. Direct
   hydraulic-component checkpoint files do not include thermal state.
 
+- **Wind stress is uniform, depth-averaged and simple** (§9.2.5). From
+  the `[2D_OPTIONS]` series one wind acts on the whole mesh: right for a
+  bay or lake under synoptic weather, wrong for a hurricane, whose wind
+  field varies over a few kilometres (a per-cell field can be supplied
+  through `swmm_2d_set_wind_bulk`). The series must be a 10 m,
+  neutral-stability, over-water wind; land and shoreline anemometers read
+  low over open water and must be adjusted before use, and no sheltering
+  or fetch limit is applied near shore. The stress accelerates the whole
+  column, so the faster surface layer and the return flow at depth, and
+  with them the surface drift of floating material, are not represented.
+  Waves are absent: no wave setup, no radiation stress, no extra drag of
+  young steep waves. The stress uses the absolute wind, not the wind
+  relative to the moving water, the usual choice when currents are much
+  slower than the wind. There is no atmospheric pressure gradient
+  (inverse barometer), which storm surge needs. Other drag laws, such as
+  Large and Pond (1981), are not offered; `WIND_DRAG CONSTANT` can stand
+  in at a single speed.
 <!-- source: docs/manuals/reference/hydraulics/sections/Chapter9-TwoDimensional.md:1443-1471 (retained text); src/engine/2d/solver/ExplicitInertialSolver.cpp:89-114; src/engine/2d/solver/SurfaceSolverFactory.cpp:286-301; src/engine/2d/input/SectionHandlers2D.cpp:311-346 -->
 
 ## 9.13 References for this chapter
@@ -3355,12 +3586,20 @@ accurate, finite volume-based, integrated hydrologic modeling (FIHM)
 framework for simulation of surface and subsurface flow." *Vadose Zone
 Journal*, 8(4), 873–890.
 
+Large, W. G., and Pond, S. (1981). "Open ocean momentum flux
+measurements in moderate to strong winds." *Journal of Physical
+Oceanography*, 11(3), 324–336.
+
 Liang, Q., and Marche, F. (2009). "Numerical resolution of
 well-balanced shallow water equations with complex source terms."
 *Advances in Water Resources*, 32(6), 873–884.
 
 Perot, B. (2000). "Conservation properties of unstructured staggered
 mesh schemes." *Journal of Computational Physics*, 159(1), 58–89.
+
+Powell, M. D., Vickery, P. J., and Reinhold, T. A. (2003). "Reduced
+drag coefficient for high wind speeds in tropical cyclones." *Nature*,
+422, 279–283.
 
 Sanders, B. F., Schubert, J. E., and Gallegos, H. A. (2008). "Integral
 formulation of shallow-water equations with anisotropic porosity for
@@ -3381,5 +3620,8 @@ Flows*. Wiley, Chichester.
 Watson, D. F. (1981). "Computing the n-dimensional Delaunay tessellation
 with application to Voronoi polytopes." *The Computer Journal*, 24(2),
 167–172.
+
+Wu, J. (1982). "Wind-stress coefficients over sea surface from breeze
+to hurricane." *Journal of Geophysical Research*, 87(C12), 9704–9706.
 
 <!-- source: docs/manuals/reference/hydraulics/sections/Chapter9-TwoDimensional.md:1473-1540 (retained entries); new entries cited from src/engine/2d/solver/SweKernels.hpp:17-47 (Audusse, Toro, Liang and Marche), src/engine/2d/solver/DiffusiveKernels.hpp:17-39 (Hunter), src/engine/2d/solver/ExplicitInertialSolver.cpp:1790-1795,1859-1861 (Barth–Jespersen, SSP-RK2), src/engine/2d/solver/InertialKernels.hpp:277-292 (Stelling and Duinmeijer) -->

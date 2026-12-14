@@ -1283,6 +1283,61 @@ cdef class Surface2D:
         _check(err)
         return vx, vy
 
+    def set_wind(self, u10=None, v10=None) -> None:
+        """Set a per-cell 10 m wind in place of the WIND_STRESS series.
+
+        Requires ``[2D_OPTIONS] WIND_STRESS YES``. The drag law (WIND_DRAG) is
+        applied cell by cell and the stress is held until the next call.
+        Call with no arguments (both None) to return to the series.
+        Hydraulics Reference Chapter 9, section 9.2.5.
+
+        @param u10: Wind toward mesh +x per cell, m/s, shape C{(n_cells,)}.
+        @param v10: Wind toward mesh +y per cell, m/s, shape C{(n_cells,)}.
+        @raise ValueError: If only one array is given or a length is wrong.
+        @raise EngineError: If WIND_STRESS is off or a value is not finite.
+        """
+        cdef void* eng = self._h()
+        cdef int err
+        cdef int n = self.n_cells
+        cdef np.ndarray[double, ndim=1] au
+        cdef np.ndarray[double, ndim=1] av
+        if u10 is None and v10 is None:
+            with self._owner._operation(<uintptr_t>eng):
+                err = swmm_2d_set_wind_bulk(eng, NULL, NULL, 0)
+            _check(err)
+            return
+        if u10 is None or v10 is None:
+            raise ValueError("set_wind needs both u10 and v10, or neither")
+        au = np.ascontiguousarray(u10, dtype=np.float64).reshape(-1)
+        av = np.ascontiguousarray(v10, dtype=np.float64).reshape(-1)
+        if au.shape[0] != n or av.shape[0] != n:
+            raise ValueError(
+                f"set_wind expects one value per cell: got {au.shape[0]} and "
+                f"{av.shape[0]}, mesh has {n}")
+        with self._owner._operation(<uintptr_t>eng):
+            with nogil:
+                err = swmm_2d_set_wind_bulk(eng, <const double*>au.data,
+                                            <const double*>av.data, n)
+        _check(err)
+
+    def get_wind_stress(self):
+        """Return the per-cell kinematic wind stress (kx, ky), m²/s².
+
+        The stress tau/rho_w after the drag law and before the depth ramp,
+        in the mesh x/y frame, from the last routed step. Zeros when
+        WIND_STRESS is off. Hydraulics Reference Chapter 9, section 9.2.5.
+        """
+        cdef int n = self.n_cells
+        cdef np.ndarray[double, ndim=1] kx = np.zeros(max(n, 1), dtype=np.float64)
+        cdef np.ndarray[double, ndim=1] ky = np.zeros(max(n, 1), dtype=np.float64)
+        cdef void* eng = self._h()
+        cdef int err
+        with self._owner._operation(<uintptr_t>eng):
+            with nogil:
+                err = swmm_2d_get_wind_stress_bulk(eng, <double*>kx.data, <double*>ky.data)
+        _check(err)
+        return kx[:n], ky[:n]
+
     def get_coupling_fluxes(self):
         """Return coupling fluxes for all triangles as a NumPy array. The
         GIL is released during the C call.

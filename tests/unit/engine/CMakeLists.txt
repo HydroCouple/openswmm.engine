@@ -1433,6 +1433,7 @@ if(OPENSWMM_BUILD_2D)
         endif()
     endif()
     add_gtest_unit(test_engine_2d_momentum_physics test_2d_momentum_physics.cpp)
+    add_gtest_unit(test_engine_2d_wind_stress test_2d_wind_stress.cpp)
     # ORDER2_TIME_SCHEME HANCOCK keeps the LTS tiers on the CPU marcher: tiers kept (RK2 not),
     # conservation, lake at rest with mixed tiers, convergence, accuracy across a tier interface.
     add_gtest_unit(test_engine_2d_order2_hancock_lts test_2d_order2_hancock_lts.cpp)

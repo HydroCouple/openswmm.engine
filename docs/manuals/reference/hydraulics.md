@@ -275,9 +275,13 @@ Table 9-3 Diagonal selection of the two-plane quadrilateral closure (Begnudelli 
 
 Table 9-4 The fifteen `REPORT_2D_VARIABLES` tokens
 
-Table 9-5 The forty-two live `[2D_OPTIONS]` keys and the theory each selects
+Table 9-5 The fifty-two live `[2D_OPTIONS]` keys and the theory each selects
 
 Table 9-6 The sixteen retired `[2D_OPTIONS]` keys and values
+
+Table 9-7 The `WIND_*` keys of `[2D_OPTIONS]`
+
+Table 9-8 Closed-basin wind setup against (9-52)
 
 Table 10-1 Formulations recorded in this chapter
 

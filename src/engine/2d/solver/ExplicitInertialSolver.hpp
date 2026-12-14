@@ -760,6 +760,7 @@ private:
     // (tiers, active sets, positivity, coupling, transport) is shared.
     // -----------------------------------------------------------------------
     Momentum2D mode_ = Momentum2D::LOCAL_INERTIAL;
+    bool wind_on_ = false; ///< opts_->wind_stress, cached at initialize()
     /// Mesh carries at least one quad (2D_PERF_REGRESSION_DIAGNOSIS §2 F1):
     /// resolved ONCE in initialize(). MeshData::n_quads() is an O(n_cells)
     /// scan and was being re-run at the top of every face-tier fire.

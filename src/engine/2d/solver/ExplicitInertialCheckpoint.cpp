@@ -1497,6 +1497,13 @@ std::string ExplicitInertialSolver::rk2CheckpointModel(const Rk2CheckpointBindin
             a(length, o.mixing_length_coefficient);
         }
     }
+    // Joins the identity only when on, so existing checkpoint identities are unchanged.
+    if (o.wind_stress) {
+        std::string profile = "surface wind stress v1";
+        a(profile, o.wind_speed_series, o.wind_direction_series, o.wind_drag, o.wind_cd,
+          o.wind_cd_max, o.wind_speed_factor, o.wind_min_depth, o.wind_air_density,
+          o.wind_water_density);
+    }
     if (o.theta_reference_step > 0.0) {
         std::string profile = "physical-time momentum smoothing v1";
         a(profile, o.theta_reference_step);

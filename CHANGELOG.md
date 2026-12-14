@@ -23,6 +23,20 @@ retroactive.
 
 ## [Unreleased]
 
+- **The 2D surface can be driven by wind (`[2D_OPTIONS] WIND_STRESS YES`).** A 10 m wind, read
+  from two `[TIMESERIES]` (speed in `WIND_SPEED_UNITS`; the bearing it blows from, interpolated on
+  the shorter arc), adds the surface stress ρa·Cd·|W|·W/ρw to the FULL_SWE cell momentum (and the
+  Hancock predictor) and to the LOCAL_INERTIAL face momentum, with Wu (1982) drag capped at
+  `WIND_CD_MAX` or a constant `WIND_CD`, and a depth ramp to `WIND_MIN_DEPTH`. The LOCAL_INERTIAL
+  source is projected on the centroid chord like the surface slope, so a planar setup balances it on
+  any mesh. The stress is stored per cell: `swmm_2d_set_wind_bulk` sets a per-cell wind in place of
+  the series and `swmm_2d_get_wind_stress_bulk` reads the stress back. The wind series are left
+  alone by a units change, and the keys join the checkpoint options profile. CPU marcher only;
+  DIFFUSIVE_WAVE is refused. Closed-basin setup (benchmark
+  `tests/benchmarks/manufactured/2d-wind-setup-closed-basin`) matches the exact profile within
+  0.2 %; models without the key are bit-identical. Equations, assumptions and limits: Hydraulics
+  Reference Chapter 9, §9.2.5, §9.5.3, §9.10.2 and §9.12.
+
 - **A GeoPackage or HDF5 model opens from a read-only folder, and one that cannot be opened says why.**
   A GeoPackage is saved in SQLite's WAL mode, which needs to create a file beside the database even to
   read it, so a model in a folder that cannot be written did not open. It is now read as immutable there

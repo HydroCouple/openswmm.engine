@@ -2346,6 +2346,12 @@ private:
      * caches/table cursors; allocation/lookup can partially update.
      */
     void resolveBoundaryValues(SimulationContext& ctx, double t);
+    /// @brief Resolve the WIND_* series and size the stress arrays (initialize()).
+    /// @throws std::runtime_error when a named wind series does not exist.
+    void resolveWindSeries(SimulationContext& ctx);
+    /// @brief Publish the per-cell kinematic wind stress τ/ρw (m²/s²) at elapsed time @p t (s).
+    void updateWindStress(SimulationContext& ctx, double t);
+    int wind_speed_ts_ = -1, wind_dir_ts_ = -1; ///< ctx.tables index of the WIND_* series
 
     /**
      * @brief Accumulate the global 2D mass-balance terms for one executed step into

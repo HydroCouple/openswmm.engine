@@ -617,6 +617,16 @@ std::unique_ptr<ISurfaceSolver> makeSurfaceSolver(const SolverOptions2D& opts, s
             *chosen = label;
         return std::make_unique<ExplicitInertialSolver>();
     };
+    // WIND_STRESS lives in the CPU marcher only (Hydraulics Reference §9.2.5): serve it there
+    // rather than let a GPU backend run the model without its forcing.
+    if (opts.wind_stress) {
+        if (opts.momentum == Momentum2D::DIFFUSIVE_WAVE)
+            throw std::invalid_argument(
+                "WIND_STRESS needs MOMENTUM_EQUATION FULL_SWE or LOCAL_INERTIAL.");
+        if (notes)
+            notes->push_back("WIND_STRESS: 2D surface runs on the CPU marcher.");
+        return serial_marcher();
+    }
 
     // Policy: the environment variable (operator/CI override) wins; otherwise
     // the model's own [2D_OPTIONS] BACKEND — same precedence as the FV
