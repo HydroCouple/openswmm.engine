@@ -348,7 +348,7 @@ void handle_temperature(SimulationContext& ctx, const std::vector<std::string>& 
             key == "SHORTWAVE" || key == "LONGWAVE") {
             const auto error = surface::setSnowTemperature(ctx.snowpacks.config, tok);
             if (!error.empty())
-                ctx.errors.push_back("[TEMPERATURE] " + error);
+                ctx.errors.push_back(section_error("TEMPERATURE", error));
             continue;
         }
 
@@ -541,7 +541,8 @@ void handle_snowpacks(SimulationContext& ctx, const std::vector<std::string>& li
             const auto error = openswmm::surface::setSnowpackUeb(
                 ctx.snowpacks.config, idx, std::vector<std::string>(tok.begin() + 2, tok.end()));
             if (!error.empty())
-                ctx.errors.push_back("[SNOWPACKS] " + name + ": " + error);
+                ctx.errors.push_back(is_coded_error(error) ? error
+                                                           : "[SNOWPACKS] " + name + ": " + error);
             continue;
         }
 
@@ -598,7 +599,7 @@ void handle_ueb_options(SimulationContext& ctx, const std::vector<std::string>& 
             continue;
         const auto error = surface::setUebOption(ctx.snowpacks.config, tok, false);
         if (!error.empty())
-            ctx.errors.push_back("[UEB_OPTIONS] " + error);
+            ctx.errors.push_back(section_error("UEB_OPTIONS", error));
     }
 }
 
@@ -606,8 +607,9 @@ namespace {
 /**
  * @brief Dispatch one mesh-snow authoring section to its config parsers.
  *
- * Skips empty rows, delegates setMeshSnowOption/setMeshSnowRow and appends [2D_SNOW] errors. Does
- * not clear existing rows, resolve mesh assignments or initialize the snow solver.
+ * Skips empty rows, delegates setMeshSnowOption/setMeshSnowRow and appends their errors, v6's text
+ * after the section's tag. Does not clear existing rows, resolve mesh assignments or initialize the
+ * snow solver.
  *
  * @param[in,out] ctx Context receiving authored hydrology configuration/deferred references/errors;
  *     caller serializes parsing with coherent current stores.
@@ -626,7 +628,10 @@ void meshSnowRows(SimulationContext& ctx, const std::vector<std::string>& lines,
             section == 0 ? surface::setMeshSnowOption(ctx.snowpacks.mesh_config, tokens)
                          : surface::setMeshSnowRow(ctx.snowpacks.mesh_config, tokens, section == 2);
         if (!error.empty())
-            ctx.errors.push_back("[2D_SNOW] " + error);
+            ctx.errors.push_back(section_error(section == 0   ? "2D_SNOW_OPTIONS"
+                                               : section == 2 ? "2D_SNOW"
+                                                              : "2D_SNOW_DEFAULTS",
+                                               error));
     }
 }
 }

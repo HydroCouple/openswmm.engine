@@ -54,7 +54,11 @@ void overlay(MeshSnowRow& a, const MeshSnowRow& b) {
         a.aspect = b.aspect;
 }
 }
+// A word or a value out of range names its token with legacy's code (benchmarks #10 P9b,
+// input::token_error); a rule about the row as a whole stays v6's text.
 std::string setMeshSnowOption(MeshSnowConfig& config, const std::vector<std::string>& tokens) {
+    if (tokens.size() < 2)
+        return input::token_error(ERR_ITEMS, "", "mesh snow option requires one value");
     if (tokens.size() != 2)
         return "Mesh snow option requires one value.";
     if (upper(tokens[0]) == "SNOWMELT") {
@@ -66,7 +70,7 @@ std::string setMeshSnowOption(MeshSnowConfig& config, const std::vector<std::str
         else if (value == "NO")
             config.mode = MeshSnowConfig::Mode::No;
         else
-            return "Mesh SNOWMELT must be AUTO, YES or NO.";
+            return input::token_error(ERR_KEYWORD, tokens[1], "mesh SNOWMELT (AUTO, YES or NO)");
     } else if (upper(tokens[0]) == "SNOW_STEP") {
         if (upper(tokens[1]) == "DEFAULT")
             config.step = 0;
@@ -77,7 +81,7 @@ std::string setMeshSnowOption(MeshSnowConfig& config, const std::vector<std::str
             config.step = parsed.step;
         }
     } else
-        return "Unknown mesh snow option: " + tokens[0];
+        return input::token_error(ERR_KEYWORD, tokens[0], "mesh snow option");
     return {};
 }
 std::string setMeshSnowRow(MeshSnowConfig& config, const std::vector<std::string>& tokens,
@@ -86,19 +90,21 @@ std::string setMeshSnowRow(MeshSnowConfig& config, const std::vector<std::string
     if (!tokens.empty() && upper(tokens[0]) == (cell ? "CELL" : "TAG"))
         ++at;
     if (tokens.size() < at + 3)
-        return "Mesh snow row requires a cell/tag and SNOWPACK name.";
+        return input::token_error(ERR_ITEMS, "",
+                                  "mesh snow row requires a cell/tag and SNOWPACK name");
     int key = -1;
     const std::string tag = tokens[at];
     if (cell) {
         double value = 0;
         if (!number(tokens[at], value) || value != std::floor(value) || value < 1 ||
             value > std::numeric_limits<int>::max())
-            return "Mesh snow cell must be a positive integer.";
+            return input::token_error(ERR_NUMBER, tokens[at],
+                                      "mesh snow cell (a positive integer)");
         key = static_cast<int>(value) - 1;
     } else if (tag.empty() || tag.find_first_of("\r\n\"") != std::string::npos)
         return "Invalid mesh snow tag.";
     if (upper(tokens[++at]) != "SNOWPACK")
-        return "Expected SNOWPACK in mesh snow assignment.";
+        return input::token_error(ERR_KEYWORD, tokens[at], "mesh snow assignment (SNOWPACK)");
     MeshSnowRow row;
     row.pack = tokens[++at];
     ++at;
@@ -110,7 +116,16 @@ std::string setMeshSnowRow(MeshSnowConfig& config, const std::vector<std::string
     while (at < tokens.size()) {
         const auto name = upper(tokens[at++]);
         double value = 0;
-        if (at >= tokens.size() || !number(tokens[at++], value) || !seen.insert(name).second)
+        if (at >= tokens.size())
+            return input::token_error(ERR_ITEMS, "", "mesh snow override " + tokens[at - 1]);
+        const std::string& text = tokens[at++];
+        const bool known = name == "FC" || name == "F" || name == "QG" || name == "AEP" ||
+                           name == "SLOPE" || name == "ASPECT";
+        if (!known)
+            return input::token_error(ERR_KEYWORD, tokens[at - 2], "mesh snow override");
+        if (!number(text, value))
+            return input::token_error(ERR_NUMBER, text, "mesh snow override " + name);
+        if (!seen.insert(name).second)
             return "Mesh snow overrides require unique keys and finite values.";
         if (name == "FC" && value >= 0 && value <= 1)
             row.forest = value;
@@ -124,8 +139,8 @@ std::string setMeshSnowRow(MeshSnowConfig& config, const std::vector<std::string
             row.slope = value;
         else if (name == "ASPECT" && value >= 0 && value <= 360)
             row.aspect = value;
-        else
-            return "Invalid mesh snow override: " + name;
+        else // a known key whose value is out of its range
+            return input::token_error(ERR_NUMBER, text, "mesh snow override " + name);
     }
     if (row.slope.has_value() != row.aspect.has_value())
         return "Supply both SLOPE and ASPECT, or use cell geometry.";

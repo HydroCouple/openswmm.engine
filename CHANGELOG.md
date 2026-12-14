@@ -23,6 +23,20 @@ retroactive.
 
 ## [Unreleased]
 
+- **Every bad row of `[2D_COVERAGES]`, `[2D_LOADINGS]`, `[2D_CURB_LENGTH]`, `[2D_NODE_COUPLING]`, the mesh snow sections
+  and `[UEB_OPTIONS]` is listed at its line, a word in a field named with SWMM 5's code.** These sections reported their
+  first error only (the 2D quality sections in the open's one message, with no code and no line) or v6's own text
+  without the word: now ERROR 211 for a number, 205 for a keyword, 213 for a time and 203 for a short row name the token
+  at its row's line, followed by v6's detail (`ERROR 211: invalid number abc in [2D_LOADINGS] value for 'TSS'`), every
+  bad row is listed, and the open still fails; a rule about the row as a whole keeps v6's text, now placed at the row's
+  line and, for the mesh snow sections, after the row's own section (all three said `[2D_SNOW]`). The same holds for
+  this engine's own `[TEMPERATURE]` keys (`SITE`, `SNOWMELT_MODEL`, `SNOW_STEP`, `MET_FILE`, `SHORTWAVE`, `LONGWAVE`)
+  and `[SNOWPACKS]` UEB rows, and the snow API functions return the same text. The 2D quality numbers are read as the
+  other sections read them (`0x10` is ERROR 211; it read 16). In SWMMVis's editing open a bad 2D quality row is now
+  skipped with a warning, as a SWMM 5 section's row is, where the whole open failed. No deck read changes: none of
+  149,830 .inp and .2dm files scanned has a hexadecimal 2D quality number. `NumberFields.SixOnlyMessageReadersNameWords`
+  (swept with `abc` over the new `number_fields/six_quality2d.inp`, `six_coupling2d.inp` and `six_snow2d.inp`)
+  (openswmm.engine.benchmarks#10).
 - **A word in a number, keyword or name field of an OpenSWMM 6.0-only option or section is an error.** These have no
   SWMM 5 reading to match, so they take SWMM 5's rule for the same kind of field: ERROR 211 for a number, 205 for a
   keyword, 209 for a name, 213 for a time and 203 for a short row, naming the token at its row, and the row is not read.

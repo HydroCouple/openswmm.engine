@@ -1612,21 +1612,24 @@ int lineOf(const std::string& text, const std::string& row) {
                : static_cast<int>(std::count(text.begin(), text.begin() + at + 1, '\n')) + 1;
 }
 
-} // namespace
-
-// Each token after a row's name in six.inp's 6.0-only sections, and the value of each [OPTIONS]
-// key legacy does not read, becomes `abc`: v6's first error must name it at the row's line. It read
-// such words as 0, dropped the row without a word, or kept a key's default.
-TEST(NumberFields, SixOnlyWordsAreNamed) {
-    const std::string deck = "number_fields/six.inp";
-    ASSERT_EQ(v6First(deck, "number_fields/_six.v6"), "") << "run from tests/unit/engine/data";
+/**
+ * Sweep @p deck's rows in @p sections: each token after a row's name becomes `abc` (a KEY=VALUE
+ * token's value only), and v6's first error must name it at the row's line, with a legacy code
+ * that starts the report's line when @p coded. @p skip(section, tok, ti) leaves token ti out. A
+ * miss is kept as
+ * number_fields/_mismatch_<deck>_L<line>_T<token>.inp.
+ * @return The misses, one line each; @p mutants counts the mutants made.
+ */
+template <class Skip>
+Lines sweepSixDeck(const std::string& deck, const std::set<std::string>& sections, Skip skip,
+                   int& mutants, bool coded = false) {
+    const std::string stem = fs::path(deck).stem().string();
     for (const auto& f : fs::directory_iterator("number_fields"))
-        if (f.path().filename().string().rfind("_mismatch_six_", 0) == 0)
+        if (f.path().filename().string().rfind("_mismatch_" + stem + "_", 0) == 0)
             fs::remove(f.path());
     const Lines lines = readLines(deck);
-    const std::string mutant = "number_fields/_six_mutant";
+    const std::string mutant = "number_fields/_" + stem + "_mutant";
     std::string section;
-    int mutants = 0;
     Lines misses;
     for (std::size_t li = 0; li < lines.size(); ++li) {
         const std::string s(openswmm::input::Tokenizer::trim(lines[li]));
@@ -1634,18 +1637,17 @@ TEST(NumberFields, SixOnlyWordsAreNamed) {
             section = openswmm::input::Tokenizer::to_upper(s.substr(1, s.find(']') - 1));
             continue;
         }
-        if (s.empty() || s.front() == ';' || kSixSections.count(section) == 0)
+        if (s.empty() || s.front() == ';' || sections.count(section) == 0)
             continue;
         std::istringstream row(s.substr(0, s.find(';')));
         Lines tok{std::istream_iterator<std::string>(row), std::istream_iterator<std::string>()};
-        if (section == "OPTIONS" &&
-            kSixLegacyOptions.count(openswmm::input::Tokenizer::to_upper(tok[0])) != 0)
-            continue;
         for (std::size_t ti = 1; ti < tok.size(); ++ti) {
-            if (tok[ti].front() == '"' || sixFieldTakesAnyWord(section, ti))
+            if (tok[ti].front() == '"' || skip(section, tok, ti))
                 continue;
             Lines mut = tok;
-            mut[ti] = "abc";
+            const auto eq = tok[ti].find('=');
+            mut[ti] =
+                eq == std::string::npos || eq == 0 ? "abc" : tok[ti].substr(0, eq + 1) + "abc";
             Lines text = lines;
             text[li].clear();
             for (const auto& t : mut)
@@ -1657,22 +1659,132 @@ TEST(NumberFields, SixOnlyWordsAreNamed) {
             ++mutants;
             const std::string first = v6FirstRowError(mutant + ".inp", mutant + ".v6");
             if (first.find("abc") == std::string::npos ||
-                first.find(" at line " + std::to_string(li + 1) + " ") == std::string::npos) {
-                const std::string keep = "number_fields/_mismatch_six_L" + std::to_string(li + 1) +
-                                         "_T" + std::to_string(ti);
+                first.find(" at line " + std::to_string(li + 1) + " ") == std::string::npos ||
+                (coded && (first.rfind("ERROR 2", 0) != 0 ||
+                           slurp(mutant + ".v6.rpt")
+                                   .find("\n  " + first.substr(0, first.find(" at line "))) ==
+                               std::string::npos))) {
+                const std::string keep = "number_fields/_mismatch_" + stem + "_L" +
+                                         std::to_string(li + 1) + "_T" + std::to_string(ti);
                 fs::copy_file(mutant + ".inp", keep + ".inp", fs::copy_options::overwrite_existing);
                 misses.push_back("[" + section + "] line " + std::to_string(li + 1) + " token " +
                                  std::to_string(ti) + " (" + tok[ti] + "): " + first);
             }
         }
     }
+    return misses;
+}
+
+/** The failure text of a sweep: how many of @p mutants missed, then each miss. */
+std::string sweepMisses(const Lines& misses, int mutants) {
+    std::string m = std::to_string(misses.size()) + " of " + std::to_string(mutants) + ":\n";
+    for (const auto& x : misses)
+        m += "  " + x + "\n";
+    return m;
+}
+
+} // namespace
+
+// Each token after a row's name in six.inp's 6.0-only sections, and the value of each [OPTIONS]
+// key legacy does not read, becomes `abc`: v6's first error must name it at the row's line. It read
+// such words as 0, dropped the row without a word, or kept a key's default.
+TEST(NumberFields, SixOnlyWordsAreNamed) {
+    const std::string deck = "number_fields/six.inp";
+    ASSERT_EQ(v6First(deck, "number_fields/_six.v6"), "") << "run from tests/unit/engine/data";
+    int mutants = 0;
+    const Lines misses = sweepSixDeck(
+        deck, kSixSections,
+        [](const std::string& section, const Lines& tok, std::size_t ti) {
+            return (section == "OPTIONS" &&
+                    kSixLegacyOptions.count(openswmm::input::Tokenizer::to_upper(tok[0])) != 0) ||
+                   sixFieldTakesAnyWord(section, ti);
+        },
+        mutants);
     EXPECT_GE(mutants, 80);
-    EXPECT_TRUE(misses.empty()) << [&] {
-        std::string m = std::to_string(misses.size()) + " of " + std::to_string(mutants) + ":\n";
-        for (const auto& x : misses)
-            m += "  " + x + "\n";
-        return m;
-    }();
+    EXPECT_TRUE(misses.empty()) << sweepMisses(misses, mutants);
+}
+
+// The readers that sent a row's error through the open's one message (no code, no line, the first
+// error only) list each bad row at its line, legacy's code naming the word (benchmarks #10 P9b,
+// owner decision P9-1): the 2D quality and node-coupling sections, the mesh snow sections,
+// [UEB_OPTIONS], and this engine's own [TEMPERATURE] keys and [SNOWPACKS] UEB rows. A name these
+// sections look up only at initialize (land use, species, tag, snowpack, series) is not swept here.
+TEST(NumberFields, SixOnlyMessageReadersNameWords) {
+    const auto upper = [](const std::string& t) { return openswmm::input::Tokenizer::to_upper(t); };
+    const auto skip = [&](const std::string& section, const Lines& tok, std::size_t ti) {
+        double v = 0.0;
+        if (section == "2D_COVERAGES" || section == "2D_LOADINGS" || section == "2D_CURB_LENGTH")
+            return !openswmm::input::parse_double_strict(tok[ti], v); // a land use, species or tag
+        if (section == "2D_SNOW" || section == "2D_SNOW_DEFAULTS")
+            return upper(tok[ti - 1]) == "SNOWPACK";
+        if (section == "TEMPERATURE") // legacy's own keys: HydrologyMatchesLegacy
+            return !std::set<std::string>{"SITE", "SNOWMELT_MODEL", "SHORTWAVE", "LONGWAVE"}.count(
+                       upper(tok[0])) ||
+                   upper(tok[ti - 1]) == "TIMESERIES";
+        if (section == "SNOWPACKS")
+            return upper(tok[1]) != "UEB";
+        return false;
+    };
+    const std::pair<const char*, std::set<std::string>> decks[] = {
+        {"number_fields/six_quality2d.inp", {"2D_COVERAGES", "2D_LOADINGS", "2D_CURB_LENGTH"}},
+        {"number_fields/six_coupling2d.inp", {"2D_NODE_COUPLING"}},
+        {"number_fields/six_snow2d.inp",
+         {"TEMPERATURE", "UEB_OPTIONS", "SNOWPACKS", "2D_SNOW_OPTIONS", "2D_SNOW_DEFAULTS",
+          "2D_SNOW"}}};
+    int mutants = 0;
+    Lines misses;
+    for (const auto& [deck, sections] : decks) {
+        ASSERT_EQ(v6First(deck, "number_fields/_six_message.v6"), "")
+            << deck << ": run from tests/unit/engine/data";
+        for (auto& m : sweepSixDeck(deck, sections, skip, mutants, true))
+            misses.push_back(std::string(deck) + " " + m);
+    }
+    EXPECT_GE(mutants, 140);
+    EXPECT_TRUE(misses.empty()) << sweepMisses(misses, mutants);
+
+    // Every bad row is listed, not only the first, and v6's own text keeps its line.
+    const std::string inp = "number_fields/_six_message_case.inp";
+    std::string text = slurp("number_fields/six_quality2d.inp");
+    for (const auto& [row, with] :
+         {std::pair<std::string, std::string>{"*  TSS  12.5", "*  TSS  abc"},
+          {"TAG pan    40", "TAG pan    xyz"},
+          {"CELL 2     45", "CELL 2     0x10"},
+          {"*          LU1  60  LU2  25", "*          LU1  60  LU2  45"}}) {
+        const auto at = text.find("\n" + row + "\n");
+        ASSERT_NE(at, std::string::npos) << row;
+        text.replace(at + 1, row.size(), with);
+    }
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_message_case.v6");
+    const std::string rpt = slurp("number_fields/_six_message_case.v6.rpt");
+    EXPECT_EQ(allErrors("number_fields/_six_message_case.v6.rpt"),
+              (Lines{"ERROR 211: invalid number abc at line " +
+                         std::to_string(lineOf(text, "*  TSS  abc")),
+                     "ERROR 211: invalid number xyz at line " +
+                         std::to_string(lineOf(text, "TAG pan    xyz")),
+                     "ERROR 211: invalid number 0x10 at line " +
+                         std::to_string(lineOf(text, "CELL 2     0x10"))}))
+        << rpt;
+    EXPECT_NE(rpt.find("sum to 105.000000 (> 100) at line " +
+                       std::to_string(lineOf(text, "*          LU1  60  LU2  45")) +
+                       " of [2D_COVERAGES]"),
+              std::string::npos)
+        << rpt;
+
+    // v6's own text names the section the row is in (all three snow sections said [2D_SNOW]).
+    text = slurp("number_fields/six_snow2d.inp");
+    const std::string row = "* SNOWPACK SP QG 20";
+    const auto at = text.find("\n" + row + "\n");
+    ASSERT_NE(at, std::string::npos);
+    text.replace(at + 1, row.size(), row + " SLOPE 10");
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_message_case.v6");
+    EXPECT_NE(slurp("number_fields/_six_message_case.v6.rpt")
+                  .find("[2D_SNOW_DEFAULTS] Supply both SLOPE and ASPECT, or use cell geometry. at "
+                        "line " +
+                        std::to_string(lineOf(text, row + " SLOPE 10")) + " of [2D_SNOW_DEFAULTS]"),
+              std::string::npos)
+        << slurp("number_fields/_six_message_case.v6.rpt");
 }
 
 // Rows of the 6.0-only sections the sweep cannot make: short rows, keywords, names, negatives, a

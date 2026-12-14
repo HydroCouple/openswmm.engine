@@ -189,6 +189,35 @@ bool values_ok(std::vector<std::string>& errors, const std::vector<std::string>&
     return true;
 }
 
+/**
+ * @brief A 6.0-only reader's error for one of a row's tokens (benchmarks #10, P9b): legacy's
+ *     message for @p code naming @p tok, then "in" and v6's own text, the form P3 gave [XSECTIONS].
+ *
+ * @param[in] code ERR_NUMBER, ERR_KEYWORD, ERR_NAME or ERR_DATETIME; ERR_ITEMS, @p tok empty.
+ * @param[in] tok The token at fault.
+ * @param[in] detail v6's text naming the field, e.g. "[2D_LOADINGS] value for 'S'"; a parser
+ *     several sections share names the field alone ("SNOW_STEP"), the report's line names the
+ *     section.
+ */
+inline std::string token_error(int code, std::string_view tok, std::string_view detail) {
+    return format_error(code, tok, "in " + std::string(detail));
+}
+
+/** @brief True when @p err carries a legacy code (format_error's "  ERROR N: ..." form). */
+inline bool is_coded_error(std::string_view err) {
+    return err.starts_with("  ERROR ");
+}
+
+/**
+ * @brief The text a 6.0-only reader pushes for its row parser's error @p err (benchmarks #10, P9b):
+ *     a legacy-coded error (token_error) as it is, v6's own text after the section tag.
+ */
+inline std::string section_error(std::string_view section, std::string err) {
+    if (is_coded_error(err))
+        return err;
+    return "[" + std::string(section) + "] " + err;
+}
+
 // ============================================================================
 // Date/time parsing
 // ============================================================================

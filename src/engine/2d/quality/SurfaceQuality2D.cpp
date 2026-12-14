@@ -81,22 +81,15 @@ bool iequals(const std::string& a, const char* b) {
     return i == a.size() && b[i] == '\0';
 }
 /**
- * @brief Parse an entire floating token with std::stod.
- * @param[in] s Numeric token, including any syntax std::stod accepts.
- * @param[out] v Parsed double on conversion; may be modified even if trailing text makes return
- * false. If conversion throws, retains its previous value. NaN/infinity are not rejected here.
- * @return True only for complete-token conversion; false on trailing content or any caught
- * exception. No user diagnostic or unit conversion is performed; caller enforces its numeric
- * domain.
+ * @brief Parse an entire numeric token as the legacy sections do (input::parse_double_strict;
+ * benchmarks #10 P9b, which retired std::stod here: it read hex and leading blanks).
+ * @param[in] s Numeric token.
+ * @param[out] v Parsed double on true; unchanged on false. NaN/infinity are not rejected here.
+ * @return True only for complete-token conversion. No user diagnostic or unit conversion is
+ * performed; caller enforces its numeric domain.
  */
 bool num(const std::string& s, double& v) {
-    try {
-        std::size_t n = 0;
-        v = std::stod(s, &n);
-        return n == s.size();
-    } catch (...) {
-        return false;
-    }
+    return input::parse_double_strict(s, v);
 }
 
 /**
@@ -152,7 +145,7 @@ std::string parseSqScope(const std::vector<std::string>& tokens, std::size_t& at
     }
     if (iequals(tokens[0], "TAG")) {
         if (tokens.size() < 2)
-            return std::string(section) + " TAG needs a name";
+            return input::token_error(ERR_ITEMS, "", std::string(section) + " TAG needs a name");
         key.scope = SqScope::TAG;
         key.tag = tokens[1];
         at = 2;
@@ -160,16 +153,18 @@ std::string parseSqScope(const std::vector<std::string>& tokens, std::size_t& at
     }
     if (iequals(tokens[0], "CELL")) {
         if (tokens.size() < 2)
-            return std::string(section) + " CELL needs an index";
+            return input::token_error(ERR_ITEMS, "", std::string(section) + " CELL needs an index");
         double d = 0.0;
         if (!num(tokens[1], d) || d < 1.0 || d != std::floor(d))
-            return std::string(section) + " invalid CELL index (1-based): " + tokens[1];
+            return input::token_error(ERR_NUMBER, tokens[1],
+                                      std::string(section) + " CELL index (1-based)");
         key.scope = SqScope::CELL;
         key.cell = static_cast<int>(d) - 1;
         at = 2;
         return {};
     }
-    return std::string(section) + " row must start with CELL, TAG or '*': " + tokens[0];
+    return input::token_error(ERR_KEYWORD, tokens[0],
+                              std::string(section) + " row start (CELL, TAG or '*')");
 }
 
 std::string parse2DCoveragesLine(const std::vector<std::string>& tokens,
@@ -180,12 +175,14 @@ std::string parse2DCoveragesLine(const std::vector<std::string>& tokens,
     if (!err.empty())
         return err;
     if (at >= tokens.size() || (tokens.size() - at) % 2 != 0)
-        return "[2D_COVERAGES] expects LANDUSE PERCENT pairs after the scope";
+        return input::token_error(ERR_ITEMS, "",
+                                  "[2D_COVERAGES] expects LANDUSE PERCENT pairs after the scope");
     double sum = 0.0;
     for (; at + 1 < tokens.size(); at += 2) {
         double pct = 0.0;
         if (!num(tokens[at + 1], pct) || pct < 0.0)
-            return "[2D_COVERAGES] invalid percent for '" + tokens[at] + "': " + tokens[at + 1];
+            return input::token_error(ERR_NUMBER, tokens[at + 1],
+                                      "[2D_COVERAGES] percent for '" + tokens[at] + "'");
         sum += pct;
         r.uses.emplace_back(tokens[at], pct);
     }
@@ -211,11 +208,15 @@ std::string parse2DLoadingsLine(const std::vector<std::string>& tokens,
     std::string err = parseSqScope(tokens, at, r.key, "[2D_LOADINGS]");
     if (!err.empty())
         return err;
+    if (at + 2 > tokens.size())
+        return input::token_error(ERR_ITEMS, "",
+                                  "[2D_LOADINGS] expects SPECIES VALUE after the scope");
     if (at + 2 != tokens.size())
         return "[2D_LOADINGS] expects SPECIES VALUE after the scope";
     r.species = tokens[at];
     if (!num(tokens[at + 1], r.value) || r.value < 0.0)
-        return "[2D_LOADINGS] invalid value for '" + r.species + "': " + tokens[at + 1];
+        return input::token_error(ERR_NUMBER, tokens[at + 1],
+                                  "[2D_LOADINGS] value for '" + r.species + "'");
     rows.push_back(std::move(r));
     return {};
 }
@@ -227,10 +228,12 @@ std::string parse2DCurbLengthLine(const std::vector<std::string>& tokens,
     std::string err = parseSqScope(tokens, at, r.key, "[2D_CURB_LENGTH]");
     if (!err.empty())
         return err;
+    if (at + 1 > tokens.size())
+        return input::token_error(ERR_ITEMS, "", "[2D_CURB_LENGTH] expects LENGTH after the scope");
     if (at + 1 != tokens.size())
         return "[2D_CURB_LENGTH] expects LENGTH after the scope";
     if (!num(tokens[at], r.length) || r.length < 0.0)
-        return "[2D_CURB_LENGTH] invalid length: " + tokens[at];
+        return input::token_error(ERR_NUMBER, tokens[at], "[2D_CURB_LENGTH] length");
     rows.push_back(std::move(r));
     return {};
 }
@@ -239,16 +242,16 @@ void registerSurfaceQualitySections(SurfaceQuality2D& sq, input::SectionRegistry
     auto make = [&sq](const char* tag, auto parser, auto member) {
         return [tag, parser, member, &sq](SimulationContext& ctx,
                                           const std::vector<std::string>& lines) {
+            // Each bad row is an error at its line and is skipped; the open fails on them
+            // (benchmarks #10 P9b: the first one ended the read without a line).
             for (const auto& raw : lines) {
+                ctx.input_row(lines, raw);
                 auto tokens = input::Tokenizer::tokenize(raw);
                 if (tokens.empty())
                     continue;
-                const std::string err = parser(tokens, sq.*member);
-                if (!err.empty()) {
-                    ctx.error_code = 5; // SWMM_ERR_PARSE
-                    ctx.error_message = std::string("[2D] ") + err + " — line: " + raw;
-                    return;
-                }
+                std::string err = parser(tokens, sq.*member);
+                if (!err.empty())
+                    ctx.errors.push_back(std::move(err));
             }
             (void)tag;
         };
