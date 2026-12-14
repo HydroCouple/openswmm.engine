@@ -152,7 +152,7 @@ if [ -d /host/vcpkg ]; then
   mv /host/vcpkg/downloads /tmp/vcpkg-downloads 2>/dev/null || true
   rm -rf /host/vcpkg
 fi
-retry git clone --depth 1 --branch "${VCPKG_REF:-2025.02.14}" https://github.com/microsoft/vcpkg.git /host/vcpkg
+retry git clone --depth 1 --branch "${VCPKG_REF:-2026.07.29}" https://github.com/microsoft/vcpkg.git /host/vcpkg
 if [ -d /tmp/vcpkg-downloads ]; then
   rm -rf /host/vcpkg/downloads
   mv /tmp/vcpkg-downloads /host/vcpkg/downloads
