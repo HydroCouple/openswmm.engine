@@ -152,7 +152,7 @@ retroactive.
   storage, virtual, inlet, capture and ponded nodes, keep their update. Like EXTRAN's surcharge
   branch, the step is not under-relaxed. EXTRAN runs are unchanged. Found and proposed by Robert
   (Bob) Dickinson in his Lean 4 assessment of 6.0.0-alpha.4
-  ([SWMMBobSWMM6/Swmm6-lean](https://github.com/SWMMBobSWMM6/Swmm6-lean)). (swmm6-lean S6-10, S6-11)
+  ([SWMMBobSWMM6/Swmm6-lean](https://github.com/SWMMBobSWMM6/Swmm6-lean)). (#264; swmm6-lean S6-10, S6-11)
 
 - **`DYNAMIC_SLOT` credits each crowned end node with half the slot's plan area, over the
   conduit's input length.** `applyDPSGeometry` gave each end `0.25 * Ts * L` of surface ("(w+w)·L/4",
@@ -163,7 +163,7 @@ retroactive.
   routing continuity error; under SEMI_IMPLICIT it goes from 0.451 % to 1.735 %, the remainder of
   the lengthening gap (S6-14) that the half credit had offset. The MIN_SURFAREA floor (S6-10) still
   hides most of the change elsewhere. Found by Robert (Bob) Dickinson and proved in Lean
-  (`Dps.lean`). (swmm6-lean S6-12, S6-13)
+  (`Dps.lean`). (#265; swmm6-lean S6-12, S6-13)
 
 - **A `SAVE HOTSTART` file that cannot be written stops the run at start, as legacy's ERROR 331
   does, instead of after the last step.** The 6.0 engine writes the file at its save time or at the
@@ -172,7 +172,7 @@ retroactive.
   the report with "Report interrupted" and exit code 12. `swmm_engine_start` now tests each
   destination and fails with `ERROR 331: cannot open hot start interface file ... (SAVE HOTSTART)`
   in the report; the test leaves no file behind. Found by Robert (Bob) Dickinson.
-  (swmm6-lean S6-9)
+  (#266; swmm6-lean S6-9)
 
 - **The WebGPU 2D marcher records its active-set and tier rebuild only on the macro cycles that
   can rebuild.** Every cycle carried the 9 to 23 rebuild kernels, which return at once between
