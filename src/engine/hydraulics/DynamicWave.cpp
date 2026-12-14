@@ -4808,7 +4808,22 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
             // real-node SEMI_IMPLICIT branch (which likewise ignores the
             // is_surcharged dQ/dH split and the crown clamp), with the head
             // response applied to the change from y_last (see that branch).
-            y_vj = y_last + (surf_area * (y_old - y_last) + dV) / denom_semi;
+            // Issue #268: and with its capacitance faded above the crown under EXTRAN and TPA,
+            // as that branch fades a surcharged real junction's (ab848c45). A virtual junction
+            // books no volume, so the area it keeps when sealed moved water that no ledger held
+            // (+0.64 % on a surcharged chain under a high outfall).
+            double a_vj = surf_area;
+            double phi = 1.0; // 1: trapezoidal (free surface); 0: instantaneous (sealed)
+            if (is_surcharged &&
+                (surcharge_method == SurchargeMethod::EXTRAN ||
+                 surcharge_method == SurchargeMethod::TPA) &&
+                yCrown > 0.0 && sum > 0.0) {
+                phi = std::exp(-15.0 * (y_last - yCrown) / yCrown);
+                a_vj = surf_area * phi;
+            }
+            const double dv_eff = phi * dV + (1.0 - phi) * dQ * dt;
+            const double denom_vj = a_vj + (0.5 * phi + (1.0 - phi)) * dt * sum;
+            y_vj = y_last + (a_vj * (y_old - y_last) + dv_eff) / denom_vj;
             xnode_.old_surf_area[ui] = surf_area;
             if (step > 0)
                 y_vj = (1.0 - omega) * y_last + omega * y_vj;
