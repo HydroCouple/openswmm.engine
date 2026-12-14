@@ -203,7 +203,7 @@ Brief definitions of the domain terms used throughout this README. Full treatmen
 | CMake | 3.21+ |
 | C compiler | C17 (GCC 10+, Clang 12+, MSVC 19.29+) |
 | C++ compiler | C++20 (GCC 10+, Clang 14+, MSVC 19.29+) |
-| vcpkg | 2025.02.14 |
+| vcpkg | 2026.07.29 |
 | Python | 3.9 – 3.13 (optional) |
 | Ninja | recommended on Linux/macOS |
 
