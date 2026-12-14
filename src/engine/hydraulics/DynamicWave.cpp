@@ -691,6 +691,7 @@ void DWSolver::spatialSmoothP(const SimulationContext& ctx) {
  *     storage must outlive use.
  */
 static XSectParams buildXSP(const SimulationContext& ctx, std::size_t uk);
+static double chamberEndArea(const SimulationContext& ctx, int link, double depth);
 
 void DWSolver::init(int n_nodes, int n_links, const XSectGroups& groups,
                     const SimulationContext& ctx) {
@@ -1010,65 +1011,81 @@ void DWSolver::init(int n_nodes, int n_links, const XSectGroups& groups,
     }
 }
 
-void DWSolver::seedSurchargedStart(SimulationContext& ctx) {
-    if (surcharge_method != SurchargeMethod::SLOT &&
-        surcharge_method != SurchargeMethod::DYNAMIC_SLOT)
-        return;
+void DWSolver::seedOpeningVolumes(SimulationContext& ctx) {
     auto& links = ctx.links;
-    const auto& nodes = ctx.nodes;
-    const auto& CD = ctx.link_subtypes.conduits;
+    auto& nodes = ctx.nodes;
+    // The first step sets the outfall stages before it reads the node heads (Router::step).
+    // Read them the same way here, then put the outfalls back: the step applies them itself.
+    std::vector<std::pair<double, double>> outfall_state(static_cast<std::size_t>(n_nodes_));
+    for (int i = 0; i < n_nodes_; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        outfall_state[ui] = {nodes.depth[ui], nodes.head[ui]};
+    }
+    outfall::setAllOutfallDepths(ctx, 0.0);
+    const bool slot_mode = surcharge_method == SurchargeMethod::SLOT ||
+                           surcharge_method == SurchargeMethod::DYNAMIC_SLOT;
     for (int ci = 0; ci < n_conduits_; ++ci) {
         const auto uci = static_cast<std::size_t>(ci);
         const int j = conduit_idx_[uci];
         const auto uj = static_cast<std::size_t>(j);
-        if (is_open_[uj])
-            continue;
         const int n1 = links.node1[uj];
         const int n2 = links.node2[uj];
-        const int cr = ctx.link_subtypes.conduit_row(j);
-        if (n1 < 0 || n2 < 0 || cr < 0)
+        if (n1 < 0 || n2 < 0 || ctx.link_subtypes.conduit_row(j) < 0)
             continue;
         const double yf = links.xsect_y_full[uj];
         const double af = links.xsect_a_full[uj];
         if (yf <= 0.0 || af <= 0.0)
             continue;
-        // The first step's mid depth is the mean of the end depths the nodes
-        // give the conduit (legacy initLinks on the uncapped node depths).
-        const double y1 =
-            std::max(nodes.depth[static_cast<std::size_t>(n1)] - links.offset1[uj], 0.0);
-        const double y2 =
-            std::max(nodes.depth[static_cast<std::size_t>(n2)] - links.offset2[uj], 0.0);
-        const double y = 0.5 * (y1 + y2);
-        if (y <= yf)
-            continue;
-        double area = af;
-        if (surcharge_method == SurchargeMethod::SLOT) {
-            const double wm = links.xsect_w_max[uj];
-            if (getSlotWidth(y, yf, wm, links.xsect_shape[uj]) <= 0.0)
-                continue;
-            area += slotArea(y, yf, wm);
-        } else {
-            // DYNAMIC_SLOT accumulates dAs = T_s * dhs with T_s = T_s_target * P^2
-            // (applyDPSGeometry). A conduit that starts pressurized holds the area
-            // one increment from a dry start to this head gives at the initial P;
-            // the anchor moves with it so the first geometry pass adds nothing.
-            const double hs = y - yf;
-            const double ts = dps_.T_s_target[uci] * dps_.P[uci] * dps_.P[uci];
-            if (ts <= 0.0)
-                continue;
-            dps_.As[uci] = ts * hs;
-            dps_.hs[uci] = hs;
-            dps_.hs_prev_iter[uci] = hs;
-            area += dps_.As[uci];
+        // The end depths the first step reads from the node heads (computeDepthsAndWidths):
+        // a LID node's port head (issue #294), floored at FUDGE, capped at the full depth
+        // unless a slot is in use.
+        double y1 =
+            std::max(lidnode::portDepth(ctx, n1, links.offset1[uj]) - links.offset1[uj], FUDGE);
+        double y2 =
+            std::max(lidnode::portDepth(ctx, n2, links.offset2[uj]) - links.offset2[uj], FUDGE);
+        if (!slot_mode) {
+            y1 = std::min(y1, yf);
+            y2 = std::min(y2, yf);
         }
-        area_mid_[uj] = area;
-        const auto ucr = static_cast<std::size_t>(cr);
-        // legacy flowrout.c books the initial volume over link_getLength(): the
-        // routing length, as the cold-start seeding in SWMMEngine does.
-        const double len = CD.true_length[ucr] > 0.0 ? CD.true_length[ucr] : CD.length[ucr];
-        const double vol = area * len * static_cast<double>(std::max(CD.barrels[ucr], 1));
+        const double y = 0.5 * (y1 + y2);
+        const bool closed = is_open_[uj] == 0;
+        const double wm = links.xsect_w_max[uj];
+        const XsectShape shape = links.xsect_shape[uj];
+
+        // A closed conduit whose ends average above its crown holds the slot's water from the
+        // first step: seed the mid-point area the step starts from (issues #249, #250).
+        double dps_area = 0.0; // DYNAMIC_SLOT: af + As above the crown
+        if (closed && y > yf) {
+            if (surcharge_method == SurchargeMethod::SLOT) {
+                if (getSlotWidth(y, yf, wm, shape) > 0.0)
+                    area_mid_[uj] = af + slotArea(y, yf, wm);
+            } else if (surcharge_method == SurchargeMethod::DYNAMIC_SLOT) {
+                // DYNAMIC_SLOT accumulates dAs = T_s * dhs with T_s = T_s_target * P^2
+                // (applyDPSGeometry). A conduit that starts pressurized holds the area
+                // one increment from a dry start to this head gives at the initial P;
+                // the anchor moves with it so the first geometry pass adds nothing.
+                const double hs = y - yf;
+                const double ts = dps_.T_s_target[uci] * dps_.P[uci] * dps_.P[uci];
+                if (ts > 0.0) {
+                    dps_.As[uci] = ts * hs;
+                    dps_.hs[uci] = hs;
+                    dps_.hs_prev_iter[uci] = hs;
+                    dps_area = af + dps_.As[uci];
+                    area_mid_[uj] = dps_area;
+                }
+            }
+        }
+
+        const double vol = openingVolume(ctx, j, dps_area);
         links.volume[uj] = vol;
         links.old_volume[uj] = vol;
+    }
+    for (int i = 0; i < n_nodes_; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        if (nodes.type[ui] == NodeType::OUTFALL) {
+            nodes.depth[ui] = outfall_state[ui].first;
+            nodes.head[ui] = outfall_state[ui].second;
+        }
     }
 }
 
@@ -2117,6 +2134,73 @@ static double chamberEndArea(const SimulationContext& ctx, int link, double dept
         slot = ratio > 1.78 ? .01 * xs.w_max : xs.w_max * .5423 * std::exp(-std::pow(ratio, 2.4));
     }
     return xs.a_full + (depth - xs.y_full) * slot;
+}
+
+double openingVolume(const SimulationContext& ctx, int link, double dps_area) {
+    const auto& links = ctx.links;
+    const auto& nodes = ctx.nodes;
+    const auto uj = static_cast<std::size_t>(link);
+    const int cr = ctx.link_subtypes.conduit_row(link);
+    const int n1 = links.node1[uj];
+    const int n2 = links.node2[uj];
+    if (links.type[uj] != LinkType::CONDUIT || cr < 0 || n1 < 0 || n2 < 0)
+        return 0.0;
+    const double yf = links.xsect_y_full[uj];
+    const double af = links.xsect_a_full[uj];
+    if (yf <= 0.0 || af <= 0.0)
+        return 0.0;
+    const auto method = static_cast<SurchargeMethod>(ctx.options.surcharge_method);
+    const bool slot_mode =
+        method == SurchargeMethod::SLOT || method == SurchargeMethod::DYNAMIC_SLOT;
+    // The end depths the first step reads (computeDepthsAndWidths).
+    double y1 = std::max(lidnode::portDepth(ctx, n1, links.offset1[uj]) - links.offset1[uj], FUDGE);
+    double y2 = std::max(lidnode::portDepth(ctx, n2, links.offset2[uj]) - links.offset2[uj], FUDGE);
+    if (!slot_mode) {
+        y1 = std::min(y1, yf);
+        y2 = std::min(y2, yf);
+    }
+    const XsectShape shape = links.xsect_shape[uj];
+    bool open = isOpenShape(shape);
+    if (shape == XsectShape::POLYGON) {
+        const int cheb_i = links.xsect_cheb_idx[uj];
+        open = cheb_i >= 0 && static_cast<std::size_t>(cheb_i) < ctx.cheb_sections.size() &&
+               ctx.cheb_sections[static_cast<std::size_t>(cheb_i)].is_open;
+    }
+    const double wm = links.xsect_w_max[uj];
+    // The end areas the first step books (computeDepthsAndWidths, applyDPSGeometry): the
+    // section's area below the crown; above it the full area plus the slot's, or the dynamic
+    // slot's accumulated area at the end that is surcharged.
+    const XSectParams xs = buildXSP(ctx, uj);
+    auto end_area = [&](double d) {
+        if (d < yf)
+            return xsect::getAofY(xs, d);
+        if (dps_area > 0.0 && d > yf)
+            return dps_area;
+        double a = af;
+        // DWSolver::getSlotWidth is positive for every closed shape above its crown under SLOT.
+        if (!open && d > yf && method == SurchargeMethod::SLOT)
+            a += slotArea(d, yf, wm);
+        return a;
+    };
+    double a1 = end_area(y1);
+    double a2 = end_area(y2);
+    // A dry end at a physical chamber holds nothing (the step's chamberEndArea rule).
+    const auto un1 = static_cast<std::size_t>(n1);
+    const auto un2 = static_cast<std::size_t>(n2);
+    if (nodes.storage_area[un1] > 0.0 || nodes.storage_area[un2] > 0.0) {
+        const double yc1 = std::max(0.0, nodes.depth[un1] - links.offset1[uj]);
+        const double yc2 = std::max(0.0, nodes.depth[un2] - links.offset2[uj]);
+        if (yc1 < FUDGE)
+            a1 = chamberEndArea(ctx, link, yc1);
+        if (yc2 < FUDGE)
+            a2 = chamberEndArea(ctx, link, yc2);
+    }
+    const auto& CD = ctx.link_subtypes.conduits;
+    const auto ucr = static_cast<std::size_t>(cr);
+    // legacy flowrout.c books the initial volume over link_getLength(): the routing length, as
+    // the cold-start seeding in SWMMEngine does.
+    const double len = CD.true_length[ucr] > 0.0 ? CD.true_length[ucr] : CD.length[ucr];
+    return 0.5 * (a1 + a2) * len * static_cast<double>(std::max(CD.barrels[ucr], 1));
 }
 
 // Assign actual pipe inventory in proportion to its endpoint sections. This

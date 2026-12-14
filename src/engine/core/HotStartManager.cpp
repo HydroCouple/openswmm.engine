@@ -2,6 +2,7 @@
 #include "../hydraulics/Node.hpp"
 #include "../hydraulics/Link.hpp"
 #include "../hydraulics/XSectBatch.hpp"
+#include "../hydraulics/DynamicWave.hpp"
 #include "UnitConversion.hpp"
 // SPDX-License-Identifier: Apache-2.0
 //
@@ -2459,13 +2460,17 @@ int HotStartManager::apply(HotStartFile& hs, SimulationContext& ctx,
         ctx.links.flow[i] = rec.flow;
         ctx.links.depth[i] = rec.depth;
         ctx.links.volume[i] = rec.volume;
-        // set_link_state() leaves the volume NaN: a conduit stores area(depth) x routing length x
-        // barrels (initialization's rule); other links store none.
+        // set_link_state() leaves the volume NaN: a conduit stores initialization's volume,
+        // which under the dynamic wave is the mean of the end areas the first step reads from
+        // the restored node heads (dynwave::openingVolume, issues #256, #258) and otherwise
+        // area(depth) x routing length x barrels; other links store none.
         if (!std::isfinite(rec.volume)) {
             ctx.links.volume[i] = 0.0;
             const int cr =
                 ctx.links.type[i] == LinkType::CONDUIT ? ctx.link_subtypes.conduit_row(idx) : -1;
-            if (cr >= 0) {
+            if (cr >= 0 && ctx.options.routing_model == RoutingModel::DYNWAVE) {
+                ctx.links.volume[i] = dynwave::openingVolume(ctx, idx);
+            } else if (cr >= 0) {
                 const auto& conduits = ctx.link_subtypes.conduits;
                 const auto ucr = static_cast<std::size_t>(cr);
                 const XSectParams xs =

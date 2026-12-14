@@ -485,9 +485,13 @@ void Router::init(SimulationContext& ctx, RouteModel model) {
         dw_solver_.tpa_celerity = ctx.options.tpa_celerity; // #156
 
         dw_solver_.init(n_nodes, n_links, groups_, ctx);
-        // A conduit that starts above its crown books its slot water now, before
-        // the mass balance records the initial storage (issues #249, #250).
-        dw_solver_.seedSurchargedStart(ctx);
+        // Every conduit opens the continuity ledger with the volume the first step
+        // books, and one that starts above its crown with its slot water, before
+        // the mass balance records the initial storage (issues #249, #250, #256,
+        // #258). Not under IGNORE_ROUTING: legacy never opens routing there, and
+        // its conduits keep link_initState's volume of 0.
+        if (!ctx.options.ignore_routing)
+            dw_solver_.seedOpeningVolumes(ctx);
         break;
     }
     case RouteModel::FV: {

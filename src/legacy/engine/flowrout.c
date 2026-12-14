@@ -69,6 +69,7 @@ static void initLinkDepths(void);
 static void initNodeDepths(void);
 static void initNodes(void);
 static void initLinks(int routingModel);
+static double initConduitVolume(int i);
 static void validateTreeLayout(void);
 static void validateGeneralLayout(void);
 static void updateStorageState(int i, int j, int links[], double dt);
@@ -505,9 +506,62 @@ void initLinks(int routingModel)
             {
                 Link[i].newVolume = Conduit[k].a1 * link_getLength(i) * Conduit[k].barrels;
             }
+
+            // --- under dynamic wave routing the continuity ledger opens with the
+            //     volume the first routing step books: the mean of the end areas
+            //     at the depths the node heads give the conduit (dwflow.c
+            //     findConduitFlow), not the area at the mean depth and not the
+            //     normal depth of a user-assigned initial flow (issues #256, #258)
+            if (routingModel == DW)
+                Link[i].newVolume = initConduitVolume(i);
             Link[i].oldVolume = Link[i].newVolume;
         }
     }
+}
+
+//=============================================================================
+
+/**
+ * @brief Opening volume of a conduit under dynamic wave routing (ft3).
+ *
+ * The volume dwflow.c findConduitFlow books from the first step on: the mean
+ * of the end areas at the depths the end-node heads give the conduit, capped
+ * at the full depth unless the Preissmann slot is in use, with the slot's
+ * area above the crown and a dry end at a physical chamber holding nothing.
+ * The conduit's own depth and areas (a1, a2) are left as initialized.
+ *
+ * @param[in] i Link index of a conduit.
+ * @return Opening volume (ft3).
+ */
+double initConduitVolume(int i) {
+    int k = Link[i].subIndex;
+    int n1 = Link[i].node1;
+    int n2 = Link[i].node2;
+    TXsect* xsect = &Link[i].xsect;
+    double y1 = Node[n1].newDepth - Link[i].offset1;
+    double y2 = Node[n2].newDepth - Link[i].offset2;
+    double a1, a2;
+
+    y1 = MAX(y1, FUDGE);
+    y2 = MAX(y2, FUDGE);
+    if (SurchargeMethod != SLOT) {
+        y1 = MIN(y1, xsect->yFull);
+        y2 = MIN(y2, xsect->yFull);
+    }
+    a1 = dwflow_getStoredArea(xsect, y1);
+    a2 = dwflow_getStoredArea(xsect, y2);
+
+    // --- a dry end at a physical chamber holds no water (dwflow.c
+    //     chamberVolumeArea)
+    if (Node[n1].storageArea > 0.0 || Node[n2].storageArea > 0.0) {
+        y1 = MAX(0.0, Node[n1].newDepth - Link[i].offset1);
+        y2 = MAX(0.0, Node[n2].newDepth - Link[i].offset2);
+        if (y1 < FUDGE)
+            a1 = xsect_getAofY(xsect, y1);
+        if (y2 < FUDGE)
+            a2 = xsect_getAofY(xsect, y2);
+    }
+    return 0.5 * (a1 + a2) * link_getLength(i) * Conduit[k].barrels;
 }
 
 //=============================================================================

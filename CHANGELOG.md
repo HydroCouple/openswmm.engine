@@ -50,6 +50,19 @@ retroactive.
   on `soa_richards_lid` with a 2 ft outlet pipe, 4.04 ft3 on a node holding 15.09 ft3, invisible to the
   continuity table because the initial stored volume carried the same phantom. Both seeds now read the
   LID port head the step reads. Decks without conduits on LID nodes are unchanged (#294).
+- **The continuity ledger opens each dynamic-wave conduit with the volume the first routing step
+  books.** Both engines booked a conduit's initial volume at the area of its mean end depth, or at the
+  normal depth of a user-assigned initial flow, while the dynamic wave books the mean of the two end
+  areas read from the node heads from its first step on. A channel whose ends start at different
+  depths in a section whose area is not linear in depth, or a full pipe given an `InitFlow`, then
+  reported the difference as water created during the run: `extran3-noinflow` −23.2 % (its 4500 ft
+  triangular channel from 6 ft to an empty outfall carried 2.88 of the 3.12 acre-feet), ten full pipes
+  with `InitFlow` −50.9 %. The opening entry now uses the step's own rule, with the slot above the crown
+  and a dry end at a physical chamber holding nothing; depths, flows and every `.out` are unchanged,
+  only the printed Initial Stored Volume and continuity error move. The 6.0 seed reads a stage
+  outfall as the first step does, a hot start that edits a conduit's depth derives its volume by the
+  same rule, and nothing is seeded under IGNORE_ROUTING. EPA SWMM 5.2.4 keeps the old entry.
+  (#256, #258)
 - **The WebGPU 2D marcher reads back only the cells its applied sources touched in a round.** Each
   round read back every cell's infiltration, evaporation and coupling ledgers (24 bytes a cell) and
   folded them over the whole mesh, although a round usually touches a few cells. A new kernel now

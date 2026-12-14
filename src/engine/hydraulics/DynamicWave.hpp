@@ -215,6 +215,24 @@ enum class MomentumCategory : uint8_t {
 };
 
 /**
+ * @brief The volume a dynamic-wave conduit holds when the continuity ledger opens.
+ *
+ * @details The mean of the two end areas the first routing step reads from the node heads (a LID
+ *          node's port head, issue #294), floored at FUDGE and capped at the full depth unless a
+ *          slot is in use, with the slot's area above the crown under SLOT and the chamber rule at
+ *          a physical junction's dry end, over the routing length and barrels (issues #256, #258).
+ *          Initialization (DWSolver::seedOpeningVolumes) and a hot start that edits a conduit's
+ *          depth derive the opening volume with this one rule.
+ *
+ * @param[in] ctx Resolved context with node depths and conduit side tables.
+ * @param[in] link Global link index.
+ * @param[in] dps_area DYNAMIC_SLOT: the full area plus the dynamic slot's accumulated area, used
+ *     at an end above the crown; 0 when none applies.
+ * @return The volume in ft3; 0 for anything but a conduit with a section.
+ */
+double openingVolume(const SimulationContext& ctx, int link, double dps_area = 0.0);
+
+/**
  * @brief Dynamic wave solver — operates on entire link/node system.
  *
  * @details Working arrays are allocated once at init and reused each timestep.
@@ -245,21 +263,24 @@ public:
     void init(int n_nodes, int n_links, const XSectGroups& groups, const SimulationContext& ctx);
 
     /**
-     * @brief Book the slot storage of conduits that start above their crown.
+     * @brief Open the continuity ledger with the conduit volumes the first routing step books.
      *
-     * @details Under SLOT and DYNAMIC_SLOT a closed conduit whose end-node depths average above
-     *     its crown stores slot water from the first routing step on (refreshConduitAreas,
-     *     applyDPSGeometry). Seeds that same area into the solver's starting mid-area (the first
-     *     step's old area), the dynamic slot's accumulated area, and the conduit's volume in
-     *     @p ctx, so the continuity ledger opens with the water the routing books and a physical
-     *     chamber is not charged for it in its first step (issues #249, #250). Call after init()
-     *     and before the mass balance records the initial storage. Same as legacy flowrout.c
-     *     initLinks() with dwflow_getStoredArea().
+     * @details The dynamic wave books each conduit's volume as the mean of its two end areas at
+     *     the depths the end-node heads give it (computeDepthsAndWidths, applyDPSGeometry), from
+     *     the first step on. The cold start had booked the area at the mean depth, or the normal
+     *     depth of a user-assigned initial flow, so a channel whose ends start at different
+     *     depths, or a full pipe given an InitFlow, reported the difference as water created
+     *     during the run (issues #256, #258). Writes that same volume into @p ctx for every
+     *     conduit, and for a closed conduit whose ends average above its crown under SLOT or
+     *     DYNAMIC_SLOT also seeds the solver's starting mid-area and the dynamic slot's
+     *     accumulated area, so a physical chamber is not charged for the slot water in its first
+     *     step (issues #249, #250). Call after init() and before the mass balance records the
+     *     initial storage. Same as legacy flowrout.c initLinks() with initConduitVolume().
      *
-     * @param[in,out] ctx Context whose links.volume and links.old_volume are updated for the seeded
-     *     conduits; nothing else is written.
+     * @param[in,out] ctx Context whose links.volume and links.old_volume are rewritten for every
+     *     conduit; nothing else is written.
      */
-    void seedSurchargedStart(SimulationContext& ctx);
+    void seedOpeningVolumes(SimulationContext& ctx);
 
     /**
      * @brief Set the number of OpenMP threads for parallel loops.
