@@ -1787,6 +1787,110 @@ TEST(NumberFields, SixOnlyMessageReadersNameWords) {
         << slurp("number_fields/_six_message_case.v6.rpt");
 }
 
+// The groundwater transport and aquifer readers, which also sent a row's error through the open's
+// one message, list each bad row at its line in the same way (benchmarks #10 P9b): the [GW_*]
+// sections, the [2D_AQUIFER*] sections and [2D_SURFACE_OWNERSHIP]. A species, tag or series name,
+// and a value that may be a series name, are looked up only at initialize: not swept here.
+TEST(NumberFields, SixOnlyGroundwaterReadersNameWords) {
+    const auto upper = [](const std::string& t) { return openswmm::input::Tokenizer::to_upper(t); };
+    const std::set<std::string> names = {"TSS",   "A",      "B",      "__TEMPERATURE__", "Soil",
+                                         "Field", "GWFLOW", "GWHEAD", "GWCONC"};
+    const auto skip = [&](const std::string& section, const Lines& tok, std::size_t ti) {
+        if (names.count(tok[ti]) != 0)
+            return true;
+        if (section == "GW_BOUNDARY_QUALITY") // VALUE: a number or a series name
+            return ti == 4;
+        if (section == "GW_SOURCES") // a word for SCALE is a species name: the kind after it errs
+            return upper(tok[ti]) == "SCALE" ||
+                   std::set<std::string>{"FLOW", "CONC", "MASS"}.count(upper(tok[ti - 1])) != 0;
+        return false;
+    };
+    const std::pair<const char*, std::set<std::string>> decks[] = {
+        {"number_fields/six_gw2d.inp",
+         {"GW_TRANSPORT_OPTIONS", "GW_TRANSPORT_PARAMS", "GW_INITIAL_QUALITY",
+          "GW_BOUNDARY_QUALITY", "GW_SORPTION", "GW_SOURCES", "2D_AQUIFER_BOUNDARIES"}},
+        {"number_fields/six_aquifer2d.inp",
+         {"2D_AQUIFER_OPTIONS", "2D_AQUIFER", "2D_AQUIFER_NODE", "2D_AQUIFER_LINKS"}}};
+    int mutants = 0;
+    Lines misses;
+    for (const auto& [deck, sections] : decks) {
+        ASSERT_EQ(v6First(deck, "number_fields/_six_message.v6"), "")
+            << deck << ": run from tests/unit/engine/data";
+        for (auto& m : sweepSixDeck(deck, sections, skip, mutants, true))
+            misses.push_back(std::string(deck) + " " + m);
+    }
+    EXPECT_GE(mutants, 200);
+    EXPECT_TRUE(misses.empty()) << sweepMisses(misses, mutants);
+
+    const auto edit = [](std::string& text, const std::string& row, const std::string& with) {
+        const auto at = text.find("\n" + row + "\n");
+        ASSERT_NE(at, std::string::npos) << row;
+        text.replace(at + 1, row.size(), with);
+    };
+    const auto at = [](const std::string& text, const std::string& row) {
+        return " at line " + std::to_string(lineOf(text, row));
+    };
+    const std::string inp = "number_fields/_six_message_case.inp";
+    const std::string rpt = "number_fields/_six_message_case.v6.rpt";
+
+    // Every bad row is listed, two in one section too: DEPTH without its value (ignored before, as
+    // was a word in DEPTH's place, which the sweep makes), a first token, which the sweep leaves
+    // alone, hex and a negative decay. A leading + reads, as legacy reads it. v6's own text keeps
+    // its line.
+    std::string text = slurp("number_fields/six_gw2d.inp");
+    const std::string deep = "DEEP_THERMAL_BC        GEOTHERMAL_FLUX 0.065 DEPTH";
+    const std::string wide = "CELL 2     2600  860  1.8  0  0.8  0.08 1e-9  1e-9  0.06  7";
+    edit(text, deep + " 20", deep);
+    edit(text, "CELL 2     2600  860  1.8  0  0.8  0.08 1e-9  1e-9  0.06", wide);
+    edit(text, "1 0 TSS CONC 3", "0x1 0 TSS CONC 3");
+    edit(text, "CELL 2     B       0.5 0", "CELLS 2    B       0.5 0");
+    edit(text, "*          TSS     2   0.1", "*          TSS     +2  0.1");
+    edit(text, "TAG Soil   A       1.5 0", "TAG Soil   A       1.5 -1");
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_message_case.v6");
+    EXPECT_EQ(allErrors(rpt),
+              (Lines{"ERROR 203: too few items" + at(text, deep),
+                     "ERROR 211: invalid number 0x1" + at(text, "0x1 0 TSS CONC 3"),
+                     "ERROR 211: invalid number -1" + at(text, "TAG Soil   A       1.5 -1"),
+                     "ERROR 205: invalid keyword CELLS" + at(text, "CELLS 2    B       0.5 0")}))
+        << slurp(rpt);
+    EXPECT_NE(slurp(rpt).find("[GW_TRANSPORT_PARAMS] too many columns (max 9 after the scope)" +
+                              at(text, wide) + " of [GW_TRANSPORT_PARAMS]"),
+              std::string::npos)
+        << slurp(rpt);
+
+    // The aquifer sections and [2D_SURFACE_OWNERSHIP] list their rows the same way, two in one
+    // section too; [2D_AQUIFER]'s own text keeps its line.
+    text = slurp("number_fields/six_aquifer2d.inp");
+    const std::string ks = "CELL 2  0  8.0  0.45  0.10  2.0";
+    const std::string n = "*  36.0  8.0  0.45  0.10  2.0  HG0 6.0  N 0x2";
+    edit(text, "GW_BASE_STEP 5", "GW_BASE_STEP 0x5");
+    edit(text,
+         "*  36.0  8.0  0.45  0.10  2.0  HG0 6.0  N 2.0  L 0.5  C_LOSS 0  PSI_B 0.1  LAMBDA 0.5",
+         n + "  L 0.5  C_LOSS 0  PSI_B 0.1  LAMBDA 0.5");
+    edit(text,
+         "CELL 2  36.0  8.0  0.45  0.10  2.0  SOIL_CHAR VAN_GENUCHTEN  CLOSURE CLOSED_FORM  "
+         "M_LAYERS 4",
+         ks);
+    text += "\n[2D_SURFACE_OWNERSHIP]\nS1  MESH  UNIFORM\nS2  SUBCATCH  UNIFORM  EXTRA\n";
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_message_case.v6");
+    EXPECT_EQ(allErrors(rpt),
+              (Lines{"ERROR 211: invalid number 0x5" + at(text, "GW_BASE_STEP 0x5"),
+                     "ERROR 211: invalid number 0x2" + at(text, n),
+                     "ERROR 205: invalid keyword MESH" + at(text, "S1  MESH  UNIFORM")}))
+        << slurp(rpt);
+    EXPECT_NE(slurp(rpt).find("[2D_AQUIFER] KS must be > 0" + at(text, ks) + " of [2D_AQUIFER]"),
+              std::string::npos)
+        << slurp(rpt);
+    EXPECT_NE(slurp(rpt).find("[2D_SURFACE_OWNERSHIP] expected Subcatchment SUBCATCH UNIFORM; "
+                              "mesh conversion and unreviewed distribution are unavailable." +
+                              at(text, "S2  SUBCATCH  UNIFORM  EXTRA") +
+                              " of [2D_SURFACE_OWNERSHIP]"),
+              std::string::npos)
+        << slurp(rpt);
+}
+
 // Rows of the 6.0-only sections the sweep cannot make: short rows, keywords, names, negatives, a
 // section above the one that declares its names, a refused row whose name a conduit uses, and the
 // number spellings P0 settled (a leading '+' reads, hex does not).

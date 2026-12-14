@@ -67,8 +67,9 @@ bool iequals(const std::string& a, const char* b) {
  * @note No range/unit/sign policy beyond finiteness; read-only token, no model mutation.
  */
 bool num(const std::string& s, double& v) {
-    auto [p, ec] = openswmm::from_chars_double(s.data(), s.data() + s.size(), v);
-    return ec == std::errc{} && p == s.data() + s.size() && std::isfinite(v);
+    // The legacy sections' reading (benchmarks #10 P9b): `+5` reads and hex does not, on every
+    // platform (from_chars_double refused `+5` over std::from_chars and read hex over strtod).
+    return input::parse_double_strict(s, v) && std::isfinite(v);
 }
 
 /**
@@ -115,7 +116,7 @@ std::string parseScope(const std::vector<std::string>& tokens, const char* sec, 
     }
     if (iequals(tokens[0], "TAG")) {
         if (tokens.size() < 2)
-            return std::string(sec) + " TAG needs a name";
+            return input::token_error(ERR_ITEMS, "", std::string(sec) + " TAG needs a name");
         scope = GwScope::TAG;
         tag = tokens[1];
         at = 2;
@@ -123,16 +124,18 @@ std::string parseScope(const std::vector<std::string>& tokens, const char* sec, 
     }
     if (iequals(tokens[0], "CELL")) {
         if (tokens.size() < 2)
-            return std::string(sec) + " CELL needs an index";
+            return input::token_error(ERR_ITEMS, "", std::string(sec) + " CELL needs an index");
         int n = 0;
         if (!inum(tokens[1], n) || n < 1)
-            return std::string(sec) + " invalid CELL index (1-based): " + tokens[1];
+            return input::token_error(ERR_NUMBER, tokens[1],
+                                      std::string(sec) + " CELL index (1-based)");
         scope = GwScope::CELL;
         cell = n - 1;
         at = 2;
         return {};
     }
-    return std::string(sec) + " row must start with CELL, TAG or '*': " + tokens[0];
+    return input::token_error(ERR_KEYWORD, tokens[0],
+                              std::string(sec) + " row start (CELL, TAG or '*')");
 }
 
 /**
@@ -158,8 +161,9 @@ void valueOrSeries(const std::string& token, double& v, std::string& ts) {
  * @brief Build a section callback retaining the row parser and borrowed authored-options flag.
  * @param[in] lp Owned nonempty row parser; called once per nonempty tokenized line.
  * @param[in,out] opts Stable borrowed authoring options; must outlive returned handler uses.
- * @return Callable taking writable context and raw section lines; sets authored=true, stops on
- * first row diagnostic with parse error code5/raw line, retains previous rows. Parser/allocation
+ * @return Callable taking writable context and raw section lines; sets authored=true, lists each
+ * row's diagnostic at its line and skips the row (benchmarks #10 P9b: the first one failed the
+ * read with error code 5), retains previous rows. Parser/allocation
  * exceptions propagate. No automatic reset, rollback, physical activation or calendar advance;
  * serial authoring.
  */
@@ -169,15 +173,13 @@ input::SectionHandler makeGwHandler(std::function<std::string(const std::vector<
                                        const std::vector<std::string>& lines) {
         opts.authored = true;
         for (const auto& raw : lines) {
+            ctx.input_row(lines, raw);
             auto tokens = openswmm::input::Tokenizer::tokenize(raw);
             if (tokens.empty())
                 continue;
-            const std::string err = lp(tokens);
-            if (!err.empty()) {
-                ctx.error_code = 5; // SWMM_ERR_PARSE
-                ctx.error_message = "[GW] " + err + " — line: " + raw;
-                return;
-            }
+            std::string err = lp(tokens);
+            if (!err.empty())
+                ctx.errors.push_back(std::move(err));
         }
     };
 }
@@ -270,7 +272,7 @@ std::string parseGwTransportOptionsLine(const std::vector<std::string>& tokens,
     if (tokens.empty())
         return {};
     if (tokens.size() < 2)
-        return "[GW_TRANSPORT_OPTIONS] needs PARAMETER VALUE";
+        return input::token_error(ERR_ITEMS, "", "[GW_TRANSPORT_OPTIONS] needs PARAMETER VALUE");
     const std::string& k = tokens[0];
     const std::string& v = tokens[1];
 
@@ -282,7 +284,8 @@ std::string parseGwTransportOptionsLine(const std::vector<std::string>& tokens,
         else if (iequals(v, "LAYERED"))
             o.unsat_transport = "LAYERED";
         else
-            return "[GW_TRANSPORT_OPTIONS] UNSAT_TRANSPORT expects BULK or LAYERED";
+            return input::token_error(ERR_KEYWORD, v,
+                                      "[GW_TRANSPORT_OPTIONS] UNSAT_TRANSPORT (BULK or LAYERED)");
         return {};
     }
 
@@ -292,14 +295,17 @@ std::string parseGwTransportOptionsLine(const std::vector<std::string>& tokens,
         else if (iequals(v, "POROUS_EQUILIBRIUM"))
             o.thermal_model = "POROUS_EQUILIBRIUM";
         else
-            return "[GW_TRANSPORT_OPTIONS] THERMAL_MODEL expects WATER_ONLY or POROUS_EQUILIBRIUM";
+            return input::token_error(
+                ERR_KEYWORD, v,
+                "[GW_TRANSPORT_OPTIONS] THERMAL_MODEL (WATER_ONLY or POROUS_EQUILIBRIUM)");
         o.thermal_authored.insert("THERMAL_MODEL");
         return {};
     }
     if (iequals(k, "THERMAL_LAYERS")) {
         double count = 0;
         if (!num(v, count) || count < 1 || count > 128 || std::floor(count) != count)
-            return "[GW_TRANSPORT_OPTIONS] THERMAL_LAYERS must be an integer in [1,128]";
+            return input::token_error(
+                ERR_NUMBER, v, "[GW_TRANSPORT_OPTIONS] THERMAL_LAYERS (an integer in [1,128])");
         o.thermal_layers = int(count);
         o.thermal_authored.insert("THERMAL_LAYERS");
         return {};
@@ -310,7 +316,8 @@ std::string parseGwTransportOptionsLine(const std::vector<std::string>& tokens,
         else if (iequals(v, "NO") || iequals(v, "OFF"))
             o.lateral_conduction = false;
         else
-            return "[GW_TRANSPORT_OPTIONS] LATERAL_CONDUCTION expects YES or NO";
+            return input::token_error(ERR_KEYWORD, v,
+                                      "[GW_TRANSPORT_OPTIONS] LATERAL_CONDUCTION (YES or NO)");
         o.thermal_authored.insert("LATERAL_CONDUCTION");
         return {};
     }
@@ -320,7 +327,9 @@ std::string parseGwTransportOptionsLine(const std::vector<std::string>& tokens,
         else if (iequals(v, "SENSIBLE_ONLY"))
             o.soil_et_heat = "SENSIBLE_ONLY";
         else
-            return "[GW_TRANSPORT_OPTIONS] SOIL_ET_HEAT expects LATENT_SURFACE or SENSIBLE_ONLY";
+            return input::token_error(
+                ERR_KEYWORD, v,
+                "[GW_TRANSPORT_OPTIONS] SOIL_ET_HEAT (LATENT_SURFACE or SENSIBLE_ONLY)");
         o.thermal_authored.insert("SOIL_ET_HEAT");
         return {};
     }
@@ -329,8 +338,9 @@ std::string parseGwTransportOptionsLine(const std::vector<std::string>& tokens,
         if (iequals(k, key)) {
             double value = 0;
             if (!num(v, value) || !(value > 0))
-                return std::string("[GW_TRANSPORT_OPTIONS] ") + key +
-                       " must be finite and positive";
+                return input::token_error(ERR_NUMBER, v,
+                                          std::string("[GW_TRANSPORT_OPTIONS] ") + key +
+                                              " (finite and positive)");
             if (iequals(k, "THERMAL_MAX_STEP"))
                 o.thermal_max_step = value;
             else if (iequals(k, "WATER_THERMAL_CONDUCTIVITY"))
@@ -349,7 +359,8 @@ std::string parseGwTransportOptionsLine(const std::vector<std::string>& tokens,
         else if (iequals(v, "NO") || iequals(v, "OFF"))
             field = false;
         else
-            return "[GW_TRANSPORT_OPTIONS] " + k + ": expected YES|NO, got " + v;
+            return input::token_error(ERR_KEYWORD, v,
+                                      "[GW_TRANSPORT_OPTIONS] " + k + " (YES or NO)");
         return {};
     };
 
@@ -382,8 +393,9 @@ std::string parseGwTransportOptionsLine(const std::vector<std::string>& tokens,
         } else if (iequals(v, "FIXED") || iequals(v, "TIMESERIES") || iequals(v, "HEAT_FLUX") ||
                    iequals(v, "FLUX_TIMESERIES")) {
             if (tokens.size() < 3)
-                return "[GW_TRANSPORT_OPTIONS] SURFACE_THERMAL_BC " + v +
-                       " needs a value or series name";
+                return input::token_error(ERR_ITEMS, "",
+                                          "[GW_TRANSPORT_OPTIONS] SURFACE_THERMAL_BC " + v +
+                                              " needs a value or series name");
             o.surface_thermal_bc = iequals(v, "FIXED")             ? "FIXED"
                                    : iequals(v, "HEAT_FLUX")       ? "HEAT_FLUX"
                                    : iequals(v, "FLUX_TIMESERIES") ? "FLUX_TIMESERIES"
@@ -392,14 +404,14 @@ std::string parseGwTransportOptionsLine(const std::vector<std::string>& tokens,
             if (o.surface_thermal_bc == "FIXED" || o.surface_thermal_bc == "HEAT_FLUX") {
                 double t = 0.0;
                 if (!num(tokens[2], t))
-                    return "[GW_TRANSPORT_OPTIONS] SURFACE_THERMAL_BC FIXED "
-                           "needs a temperature, got " +
-                           tokens[2];
+                    return input::token_error(ERR_NUMBER, tokens[2],
+                                              "[GW_TRANSPORT_OPTIONS] SURFACE_THERMAL_BC " + v);
             }
         } else {
-            return "[GW_TRANSPORT_OPTIONS] SURFACE_THERMAL_BC: expected "
-                   "AIR|SURFACE_WATER|FIXED <degC>|TIMESERIES <name>, got " +
-                   v;
+            return input::token_error(ERR_KEYWORD, v,
+                                      "[GW_TRANSPORT_OPTIONS] SURFACE_THERMAL_BC (ADIABATIC, AIR, "
+                                      "SURFACE_WATER, FIXED, TIMESERIES, HEAT_FLUX or "
+                                      "FLUX_TIMESERIES)");
         }
         return {};
     }
@@ -413,12 +425,14 @@ std::string parseGwTransportOptionsLine(const std::vector<std::string>& tokens,
         }
         if (!(iequals(v, "GEOTHERMAL_FLUX") || iequals(v, "FIXED_TEMP") ||
               iequals(v, "TIMESERIES") || iequals(v, "FLUX_TIMESERIES")))
-            return "[GW_TRANSPORT_OPTIONS] DEEP_THERMAL_BC: expected "
-                   "GEOTHERMAL_FLUX|FIXED_TEMP|TIMESERIES, got " +
-                   v;
+            return input::token_error(ERR_KEYWORD, v,
+                                      "[GW_TRANSPORT_OPTIONS] DEEP_THERMAL_BC (ADIABATIC, "
+                                      "GEOTHERMAL_FLUX, FIXED_TEMP, TIMESERIES or "
+                                      "FLUX_TIMESERIES)");
         if (tokens.size() < 3)
-            return "[GW_TRANSPORT_OPTIONS] DEEP_THERMAL_BC needs a value or "
-                   "series name";
+            return input::token_error(ERR_ITEMS, "",
+                                      "[GW_TRANSPORT_OPTIONS] DEEP_THERMAL_BC needs a value or "
+                                      "series name");
         o.deep_thermal_bc = iequals(v, "GEOTHERMAL_FLUX")   ? "GEOTHERMAL_FLUX"
                             : iequals(v, "FIXED_TEMP")      ? "FIXED_TEMP"
                             : iequals(v, "FLUX_TIMESERIES") ? "FLUX_TIMESERIES"
@@ -427,16 +441,23 @@ std::string parseGwTransportOptionsLine(const std::vector<std::string>& tokens,
         if (o.deep_thermal_bc != "TIMESERIES" && o.deep_thermal_bc != "FLUX_TIMESERIES") {
             double d = 0.0;
             if (!num(tokens[2], d))
-                return "[GW_TRANSPORT_OPTIONS] DEEP_THERMAL_BC " + o.deep_thermal_bc +
-                       " needs a number, got " + tokens[2];
+                return input::token_error(ERR_NUMBER, tokens[2],
+                                          "[GW_TRANSPORT_OPTIONS] DEEP_THERMAL_BC " +
+                                              o.deep_thermal_bc);
         }
-        // Optional trailing `DEPTH <z>`.
-        if (tokens.size() >= 5 && iequals(tokens[3], "DEPTH")) {
+        // Optional trailing `DEPTH <z>`; any other word there is refused (benchmarks #10 P9b:
+        // it was ignored, and so was DEPTH without its value).
+        if (tokens.size() > 3) {
+            if (!iequals(tokens[3], "DEPTH"))
+                return input::token_error(ERR_KEYWORD, tokens[3],
+                                          "[GW_TRANSPORT_OPTIONS] DEEP_THERMAL_BC (DEPTH z)");
+            if (tokens.size() < 5)
+                return input::token_error(ERR_ITEMS, "",
+                                          "[GW_TRANSPORT_OPTIONS] DEEP_THERMAL_BC DEPTH z");
             double z = 0.0;
             if (!num(tokens[4], z) || z < 0.0)
-                return "[GW_TRANSPORT_OPTIONS] DEEP_THERMAL_BC DEPTH must be "
-                       ">= 0, got " +
-                       tokens[4];
+                return input::token_error(ERR_NUMBER, tokens[4],
+                                          "[GW_TRANSPORT_OPTIONS] DEEP_THERMAL_BC DEPTH (>= 0)");
             o.deep_depth = z;
         }
         return {};
@@ -448,9 +469,9 @@ std::string parseGwTransportOptionsLine(const std::vector<std::string>& tokens,
         else if (iequals(v, "GEOMETRIC"))
             o.thermal_mixing = "GEOMETRIC";
         else
-            return "[GW_TRANSPORT_OPTIONS] THERMAL_MIXING: expected "
-                   "ARITHMETIC|GEOMETRIC, got " +
-                   v;
+            return input::token_error(ERR_KEYWORD, v,
+                                      "[GW_TRANSPORT_OPTIONS] THERMAL_MIXING (ARITHMETIC or "
+                                      "GEOMETRIC)");
         o.thermal_authored.insert("THERMAL_MIXING");
         return {};
     }
@@ -458,12 +479,12 @@ std::string parseGwTransportOptionsLine(const std::vector<std::string>& tokens,
     if (iequals(k, "C_DIFF")) {
         double c = 0.0;
         if (!num(v, c) || c <= 0.0 || c > 1.0)
-            return "[GW_TRANSPORT_OPTIONS] C_DIFF must be in (0, 1], got " + v;
+            return input::token_error(ERR_NUMBER, v, "[GW_TRANSPORT_OPTIONS] C_DIFF (in (0, 1])");
         o.c_diff = c;
         return {};
     }
 
-    return "Unknown GW_TRANSPORT_OPTIONS parameter: " + k;
+    return input::token_error(ERR_KEYWORD, k, "[GW_TRANSPORT_OPTIONS] parameter");
 }
 
 // ---------------------------------------------------------------------------
@@ -507,12 +528,10 @@ std::string parseGwParamsLine(const std::vector<std::string>& tokens,
         if (tokens[k] == "-")
             continue; // unset — keep the default
         double v = 0.0;
-        if (!num(tokens[k], v))
-            return std::string("[GW_TRANSPORT_PARAMS] invalid ") + names[i] + ": " + tokens[k];
         // Only geo_flux (which may also be a deep temperature) is signed.
-        if (v < 0.0 && i != 8)
-            return std::string("[GW_TRANSPORT_PARAMS] ") + names[i] + " must be >= 0, got " +
-                   tokens[k];
+        if (!num(tokens[k], v) || (v < 0.0 && i != 8))
+            return input::token_error(ERR_NUMBER, tokens[k],
+                                      std::string("[GW_TRANSPORT_PARAMS] ") + names[i]);
         *slots[i] = v;
     }
     rows.push_back(std::move(r));
@@ -545,13 +564,13 @@ std::string parseGwSorptionLine(const std::vector<std::string>& tokens,
     if (!e.empty())
         return e;
     if (tokens.size() < at + 2)
-        return "[GW_SORPTION] needs SCOPE SPECIES Kd [decay]";
+        return input::token_error(ERR_ITEMS, "", "[GW_SORPTION] needs SCOPE SPECIES Kd [decay]");
     r.species = tokens[at];
     if (!num(tokens[at + 1], r.kd) || r.kd < 0.0)
-        return "[GW_SORPTION] Kd must be a finite value >= 0, got " + tokens[at + 1];
+        return input::token_error(ERR_NUMBER, tokens[at + 1], "[GW_SORPTION] Kd (>= 0)");
     if (tokens.size() > at + 2 && tokens[at + 2] != "-") {
         if (!num(tokens[at + 2], r.decay) || r.decay < 0.0)
-            return "[GW_SORPTION] decay must be a finite value >= 0, got " + tokens[at + 2];
+            return input::token_error(ERR_NUMBER, tokens[at + 2], "[GW_SORPTION] decay (>= 0)");
     }
     rows.push_back(std::move(r));
     return {};
@@ -581,7 +600,7 @@ std::string parseGwInitialQualityLine(const std::vector<std::string>& tokens,
         return {};
     if (iequals(tokens[0], "FILE")) {
         if (tokens.size() < 2)
-            return "[GW_INITIAL_QUALITY] FILE needs a path";
+            return input::token_error(ERR_ITEMS, "", "[GW_INITIAL_QUALITY] FILE needs a path");
         file = tokens[1];
         return {};
     }
@@ -591,20 +610,24 @@ std::string parseGwInitialQualityLine(const std::vector<std::string>& tokens,
     if (!e.empty())
         return e;
     if (tokens.size() < at + 3)
-        return "[GW_INITIAL_QUALITY] needs SCOPE ZONE SPECIES VALUE";
+        return input::token_error(ERR_ITEMS, "",
+                                  "[GW_INITIAL_QUALITY] needs SCOPE ZONE SPECIES VALUE");
     if (!parseGwZone(tokens[at], r.zone))
-        return "[GW_INITIAL_QUALITY] ZONE must be SAT, UNSAT or LAYER <j>, got " + tokens[at];
+        return input::token_error(ERR_KEYWORD, tokens[at],
+                                  "[GW_INITIAL_QUALITY] ZONE (SAT, UNSAT or LAYER j)");
     ++at;
     if (r.zone == GwZone::LAYER) {
         if (tokens.size() < at + 3)
-            return "[GW_INITIAL_QUALITY] LAYER needs <j> SPECIES VALUE";
+            return input::token_error(ERR_ITEMS, "",
+                                      "[GW_INITIAL_QUALITY] LAYER needs j SPECIES VALUE");
         if (!inum(tokens[at], r.layer) || r.layer < 1)
-            return "[GW_INITIAL_QUALITY] LAYER index must be >= 1, got " + tokens[at];
+            return input::token_error(ERR_NUMBER, tokens[at],
+                                      "[GW_INITIAL_QUALITY] LAYER index (>= 1)");
         ++at;
     }
     r.species = tokens[at];
     if (!num(tokens[at + 1], r.value))
-        return "[GW_INITIAL_QUALITY] VALUE must be a finite number, got " + tokens[at + 1];
+        return input::token_error(ERR_NUMBER, tokens[at + 1], "[GW_INITIAL_QUALITY] VALUE");
     // Temperature (degC) and age (signed, D-NS1) may be negative; a
     // concentration may not. The species kind is only known at resolve, so
     // the sign check lives there.
@@ -634,16 +657,18 @@ std::string parseGwBoundaryQualityLine(const std::vector<std::string>& tokens,
     if (tokens.empty())
         return {};
     if (tokens.size() < 5)
-        return "[GW_BOUNDARY_QUALITY] needs CELL EDGE SPECIES KIND VALUE";
+        return input::token_error(ERR_ITEMS, "",
+                                  "[GW_BOUNDARY_QUALITY] needs CELL EDGE SPECIES KIND VALUE");
     GwBoundaryQualityRow r;
     int cell = 0;
     if (!inum(tokens[0], cell) || cell < 1)
-        return "[GW_BOUNDARY_QUALITY] invalid CELL index (1-based): " + tokens[0];
+        return input::token_error(ERR_NUMBER, tokens[0], "[GW_BOUNDARY_QUALITY] CELL (1-based)");
     r.cell = cell - 1;
     // EDGE is the LOCAL edge of that cell, 0..nv-1 — cell-generic, so the
     // upper bound is the cell's own vertex count, checked at resolve.
     if (!inum(tokens[1], r.edge) || r.edge < 0)
-        return "[GW_BOUNDARY_QUALITY] invalid EDGE (0-based, 0..nv-1): " + tokens[1];
+        return input::token_error(ERR_NUMBER, tokens[1],
+                                  "[GW_BOUNDARY_QUALITY] EDGE (0-based, 0..nv-1)");
     r.species = tokens[2];
     const std::string& kind = tokens[3];
     if (iequals(kind, "CONC"))
@@ -655,9 +680,8 @@ std::string parseGwBoundaryQualityLine(const std::vector<std::string>& tokens,
     else if (iequals(kind, "HEATFLUX"))
         r.kind = "HEATFLUX";
     else
-        return "[GW_BOUNDARY_QUALITY] KIND must be CONC|TS|MASSFLUX|HEATFLUX, "
-               "got " +
-               kind;
+        return input::token_error(ERR_KEYWORD, kind,
+                                  "[GW_BOUNDARY_QUALITY] KIND (CONC, TS, MASSFLUX or HEATFLUX)");
     if (r.kind == "TS")
         r.ts_name = tokens[4];
     else
@@ -689,7 +713,8 @@ std::string parseGwSourcesLine(const std::vector<std::string>& tokens,
     if (tokens.empty())
         return {};
     if (tokens.size() < 4)
-        return "[GW_SOURCES] needs NAME (* | CELL n | TAG t | XY x y) FLOW value";
+        return input::token_error(
+            ERR_ITEMS, "", "[GW_SOURCES] needs NAME (* | CELL n | TAG t | XY x y) FLOW value");
     GwSourceRow r;
     r.name = tokens[0];
     std::size_t at = 1;
@@ -699,7 +724,7 @@ std::string parseGwSourcesLine(const std::vector<std::string>& tokens,
     } else if (iequals(tokens[at], "CELL")) {
         int n = 0;
         if (!inum(tokens[at + 1], n) || n < 1)
-            return "[GW_SOURCES] invalid CELL index (1-based): " + tokens[at + 1];
+            return input::token_error(ERR_NUMBER, tokens[at + 1], "[GW_SOURCES] CELL (1-based)");
         r.scope = GwScope::CELL;
         r.cell = n - 1;
         at += 2;
@@ -709,34 +734,44 @@ std::string parseGwSourcesLine(const std::vector<std::string>& tokens,
         at += 2;
     } else if (iequals(tokens[at], "XY")) {
         if (tokens.size() < at + 3)
-            return "[GW_SOURCES] XY needs x y";
-        if (!num(tokens[at + 1], r.x) || !num(tokens[at + 2], r.y))
-            return "[GW_SOURCES] XY needs two numbers";
+            return input::token_error(ERR_ITEMS, "", "[GW_SOURCES] XY needs x y");
+        if (!num(tokens[at + 1], r.x))
+            return input::token_error(ERR_NUMBER, tokens[at + 1], "[GW_SOURCES] XY x");
+        if (!num(tokens[at + 2], r.y))
+            return input::token_error(ERR_NUMBER, tokens[at + 2], "[GW_SOURCES] XY y");
         r.scope = GwScope::CELL; // resolved to a cell at resolve
         r.by_xy = true;
         at += 3;
     } else {
-        return "[GW_SOURCES] location must be *, CELL, TAG or XY, got " + tokens[at];
+        return input::token_error(ERR_KEYWORD, tokens[at],
+                                  "[GW_SOURCES] location (*, CELL, TAG or XY)");
     }
 
-    if (at >= tokens.size() || !iequals(tokens[at], "FLOW"))
-        return "[GW_SOURCES] '" + r.name + "' needs a FLOW value or series";
+    if (at >= tokens.size())
+        return input::token_error(ERR_ITEMS, "",
+                                  "[GW_SOURCES] '" + r.name + "' needs a FLOW value or series");
+    if (!iequals(tokens[at], "FLOW"))
+        return input::token_error(ERR_KEYWORD, tokens[at], "[GW_SOURCES] FLOW");
     if (at + 1 >= tokens.size())
-        return "[GW_SOURCES] FLOW needs a value or series name";
+        return input::token_error(ERR_ITEMS, "", "[GW_SOURCES] FLOW needs a value or series name");
     valueOrSeries(tokens[at + 1], r.flow, r.flow_ts);
     at += 2;
 
     if (at < tokens.size() && iequals(tokens[at], "SCALE")) {
-        if (at + 1 >= tokens.size() || !num(tokens[at + 1], r.scale) || !std::isfinite(r.scale) ||
-            r.scale < 0)
-            return "[GW_SOURCES] SCALE must be a finite nonnegative multiplier";
+        if (at + 1 >= tokens.size())
+            return input::token_error(ERR_ITEMS, "", "[GW_SOURCES] SCALE needs a multiplier");
+        if (!num(tokens[at + 1], r.scale) || !std::isfinite(r.scale) || r.scale < 0)
+            return input::token_error(ERR_NUMBER, tokens[at + 1],
+                                      "[GW_SOURCES] SCALE (a finite nonnegative multiplier)");
         at += 2;
     }
     // Trailing species terms: SPECIES (CONC|MASS) value|ts, repeated.
     while (at < tokens.size()) {
         if (at + 2 >= tokens.size())
-            return "[GW_SOURCES] '" + r.name +
-                   "' trailing species term needs SPECIES (CONC|MASS) value";
+            return input::token_error(
+                ERR_ITEMS, "",
+                "[GW_SOURCES] '" + r.name +
+                    "' trailing species term needs SPECIES (CONC|MASS) value");
         GwSourceSpeciesTerm t;
         t.species = tokens[at];
         if (iequals(tokens[at + 1], "CONC"))
@@ -744,7 +779,8 @@ std::string parseGwSourcesLine(const std::vector<std::string>& tokens,
         else if (iequals(tokens[at + 1], "MASS"))
             t.kind = "MASS";
         else
-            return "[GW_SOURCES] species term kind must be CONC or MASS, got " + tokens[at + 1];
+            return input::token_error(ERR_KEYWORD, tokens[at + 1],
+                                      "[GW_SOURCES] species term kind (CONC or MASS)");
         valueOrSeries(tokens[at + 2], t.value, t.ts_name);
         r.species.push_back(std::move(t));
         at += 3;
@@ -764,8 +800,8 @@ std::string parseGwSourcesLine(const std::vector<std::string>& tokens,
  * @param[in,out] registry Receives handlers for transport
  * options/params/sorption/initial/boundary quality and sources. Existing registry conflict
  * behavior is delegated.
- * @note Each handler marks authored, tokenizes nonblank lines, stops on first returned error
- * with ctx.error_code=5 and raw-line diagnostic; prior accepted rows remain. Initial/source
+ * @note Each handler marks authored, tokenizes nonblank lines, lists each row's error at its line
+ * and skips the row (benchmarks #10 P9b); accepted rows remain. Initial/source
  * edits invalidate derived indexes. Captures no physical runtime owner; no
  * reset/rollback/physics. Allocation/callback exceptions propagate and registration may be
  * partial. Serial registry/model authoring required.

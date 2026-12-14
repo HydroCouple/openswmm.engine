@@ -23,6 +23,18 @@ retroactive.
 
 ## [Unreleased]
 
+- **Every bad row of the `[GW_*]` transport sections, the `[2D_AQUIFER*]` sections and `[2D_SURFACE_OWNERSHIP]` is
+  listed at its line, a word in a field named with SWMM 5's code.** These readers stopped at their first bad row and
+  failed the read with error code 5 and no line number; now each bad row is listed at its line, ERROR 211 for a number,
+  205 for a keyword and 203 for a short row naming the token (`ERROR 205: invalid keyword abc in [GW_SOURCES] FLOW`),
+  and the open still fails; a rule about the row as a whole (a range checked after the row is read, too many columns, a
+  duplicate) keeps v6's text, now after the row's section tag and at the row's line. Their numbers are read as the SWMM
+  5 sections read them on every platform (`+5` is a number, `0x5` is ERROR 211), and a `DEEP_THERMAL_BC` word after its
+  value that is not `DEPTH`, or `DEPTH` without its value, is refused where it was ignored. In SWMMVis's editing open
+  such a row is now skipped with a warning where the whole open failed. No deck read changes: none of 141,579 .inp and
+  .2dm files scanned has a signed or hexadecimal number in these sections or such a `DEEP_THERMAL_BC` row.
+  `NumberFields.SixOnlyGroundwaterReadersNameWords` (swept with `abc` over the new `number_fields/six_gw2d.inp` and
+  `six_aquifer2d.inp`) (openswmm.engine.benchmarks#10).
 - **Every bad row of `[2D_COVERAGES]`, `[2D_LOADINGS]`, `[2D_CURB_LENGTH]`, `[2D_NODE_COUPLING]`, the mesh snow sections
   and `[UEB_OPTIONS]` is listed at its line, a word in a field named with SWMM 5's code.** These sections reported their
   first error only (the 2D quality sections in the open's one message, with no code and no line) or v6's own text

@@ -73,12 +73,13 @@ bool iequals(const std::string& a, const char* b) {
  * @brief Parse one complete finite double token.
  * @param[in] s Whole numeric token.
  * @param[out] v Parsed value on success, may change on failure.
- * @return True only for full from_chars conversion without error and finite value.
+ * @return True only for a whole number the legacy sections read, with a finite value
+ * (benchmarks #10 P9b: `+5` reads and hex does not, on every platform; from_chars_double
+ * refused `+5` over std::from_chars and read hex over strtod).
  * @note No physical sign/unit/range policy or model mutation.
  */
 bool num(const std::string& s, double& v) {
-    auto [p, ec] = openswmm::from_chars_double(s.data(), s.data() + s.size(), v);
-    return ec == std::errc{} && p == s.data() + s.size() && std::isfinite(v);
+    return input::parse_double_strict(s, v) && std::isfinite(v);
 }
 
 /**
@@ -136,9 +137,10 @@ std::string fmt(double v) {
  * @param[in] lp Owned nonempty per-token-row parser, whose captures retain valid stable targets.
  * @param[in,out] opts Borrowed options, stable/alive through handler uses; authored set before
  * parse.
- * @return Callable skips blank lines, stops on first diagnostic with context code5/label/raw
- * line, retaining prior accepted rows. No reset/rollback/physics or clock advance; exceptions
- * propagate. Requires serial model/registry callbacks.
+ * @return Callable skips blank lines, lists each row's diagnostic at its line and skips the row
+ * (benchmarks #10 P9b: the first one failed the read with error code 5), retaining accepted
+ * rows. No reset/rollback/physics or clock advance; exceptions propagate. Requires serial
+ * model/registry callbacks.
  */
 input::SectionHandler makeHandler(const char* label,
                                   std::function<std::string(const std::vector<std::string>&)> lp,
@@ -147,15 +149,13 @@ input::SectionHandler makeHandler(const char* label,
                                               const std::vector<std::string>& lines) {
         opts.authored = true;
         for (const auto& raw : lines) {
+            ctx.input_row(lines, raw);
             auto tokens = openswmm::input::Tokenizer::tokenize(raw);
             if (tokens.empty())
                 continue;
             const std::string err = lp(tokens);
-            if (!err.empty()) {
-                ctx.error_code = 5; // SWMM_ERR_PARSE
-                ctx.error_message = std::string("[") + label + "] " + err + " - line: " + raw;
-                return;
-            }
+            if (!err.empty())
+                ctx.errors.push_back(input::section_error(label, err));
         }
     };
 }
@@ -181,13 +181,14 @@ input::SectionHandler makeHandler(const char* label,
  */
 std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOptions& opts) {
     if (tokens.size() < 2)
-        return "expected KEY VALUE: " + tokens[0];
+        return input::token_error(ERR_ITEMS, "", "[2D_AQUIFER_OPTIONS] KEY VALUE");
     const std::string& k = tokens[0];
     const std::string& v = tokens[1];
 
     if (iequals(k, "GW_CLOCK")) {
         if (!iequals(v, "SHARED") && !iequals(v, "INDEPENDENT"))
-            return "GW_CLOCK must be SHARED or INDEPENDENT: " + v;
+            return input::token_error(ERR_KEYWORD, v,
+                                      "[2D_AQUIFER_OPTIONS] GW_CLOCK (SHARED or INDEPENDENT)");
         opts.independent_clock = iequals(v, "INDEPENDENT");
         return {};
     }
@@ -199,8 +200,10 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
     if (iequals(k, "GW_BASE_STEP") || iequals(k, "GW_MAX_STEP")) {
         double seconds = 0;
         if (!num(v, seconds) || seconds <= 0)
-            return k + " must be " + (iequals(k, "GW_BASE_STEP") ? "AUTO or " : "") +
-                   "a finite positive duration in seconds: " + v;
+            return input::token_error(ERR_NUMBER, v,
+                                      "[2D_AQUIFER_OPTIONS] " + k + " (" +
+                                          (iequals(k, "GW_BASE_STEP") ? "AUTO or " : "") +
+                                          "a finite positive duration in seconds)");
         if (iequals(k, "GW_BASE_STEP")) {
             opts.base_step = seconds;
             opts.base_step_set = true;
@@ -211,31 +214,34 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
     }
     if (iequals(k, "GW_BINDS_SURFACE_DT")) {
         if (!boolTok(v, opts.binds_surface_dt))
-            return "GW_BINDS_SURFACE_DT must be YES or NO: " + v;
+            return input::token_error(ERR_KEYWORD, v,
+                                      "[2D_AQUIFER_OPTIONS] GW_BINDS_SURFACE_DT (YES or NO)");
         return {};
     }
     if (iequals(k, "GW_BUDGET_FRACTION") || iequals(k, "GW_HEAD_TOLERANCE")) {
         double value = 0;
         const bool fraction = iequals(k, "GW_BUDGET_FRACTION");
         if (!num(v, value) || value <= 0 || value > 1 || (!fraction && value == 1))
-            return k + (fraction ? " must be in (0,1]: " : " must be in (0,1): ") + v;
+            return input::token_error(ERR_NUMBER, v,
+                                      "[2D_AQUIFER_OPTIONS] " + k +
+                                          (fraction ? " (in (0,1])" : " (in (0,1))"));
         (fraction ? opts.budget_fraction : opts.head_tolerance) = value;
         return {};
     }
     if (iequals(k, "SOIL_CHAR")) {
         if (!parseSoilChar(v, opts.soil_char))
-            return "unknown SOIL_CHAR: " + v;
+            return input::token_error(ERR_KEYWORD, v, "[2D_AQUIFER_OPTIONS] SOIL_CHAR");
         return {};
     }
     if (iequals(k, "CLOSURE")) {
         if (!parseGwClosure(v, opts.closure))
-            return "unknown CLOSURE: " + v;
+            return input::token_error(ERR_KEYWORD, v, "[2D_AQUIFER_OPTIONS] CLOSURE");
         return {};
     }
     if (iequals(k, "M_LAYERS")) {
         int m = 0;
         if (!inum(v, m) || m < 2 || m > 128)
-            return "M_LAYERS must be 2..128: " + v;
+            return input::token_error(ERR_NUMBER, v, "[2D_AQUIFER_OPTIONS] M_LAYERS (2..128)");
         opts.m_layers = m;
         return {};
     }
@@ -245,28 +251,33 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
         else if (iequals(v, "SEQUENTIAL"))
             opts.face_cap_ratio = false;
         else
-            return "GW_FACE_CAP must be SEQUENTIAL or RATIO: " + v;
+            return input::token_error(ERR_KEYWORD, v,
+                                      "[2D_AQUIFER_OPTIONS] GW_FACE_CAP (SEQUENTIAL or RATIO)");
         return {};
     }
     if (iequals(k, "CAPILLARY_DIFF")) {
         if (!boolTok(v, opts.capillary_diff))
-            return "CAPILLARY_DIFF must be YES/NO: " + v;
+            return input::token_error(ERR_KEYWORD, v,
+                                      "[2D_AQUIFER_OPTIONS] CAPILLARY_DIFF (YES or NO)");
         return {};
     }
     if (iequals(k, "FORCE_CLOSED_FORM")) {
         if (!boolTok(v, opts.force_closed_form))
-            return "FORCE_CLOSED_FORM must be YES/NO: " + v;
+            return input::token_error(ERR_KEYWORD, v,
+                                      "[2D_AQUIFER_OPTIONS] FORCE_CLOSED_FORM (YES or NO)");
         return {};
     }
     if (iequals(k, "DUNNE")) {
         if (!boolTok(v, opts.dunne))
-            return "DUNNE must be YES/NO: " + v;
+            return input::token_error(ERR_KEYWORD, v, "[2D_AQUIFER_OPTIONS] DUNNE (YES or NO)");
         return {};
     }
     if (iequals(k, "C_GW") || iequals(k, "C_COL")) {
         double d = 0.0;
         if (!num(v, d) || d <= 0.0 || d > 1.0)
-            return std::string(iequals(k, "C_GW") ? "C_GW" : "C_COL") + " must be in (0, 1]: " + v;
+            return input::token_error(ERR_NUMBER, v,
+                                      std::string("[2D_AQUIFER_OPTIONS] ") +
+                                          (iequals(k, "C_GW") ? "C_GW" : "C_COL") + " (in (0, 1])");
         (iequals(k, "C_GW") ? opts.c_gw : opts.c_col) = d;
         return {};
     }
@@ -279,7 +290,8 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
             opts.per_subcatch = true;
             return {};
         }
-        return "MODE must be MESH or PER_SUBCATCH: " + v;
+        return input::token_error(ERR_KEYWORD, v,
+                                  "[2D_AQUIFER_OPTIONS] MODE (MESH or PER_SUBCATCH)");
     }
     if (iequals(k, "NODE_ENROLMENT")) { // G-X2
         if (iequals(v, "AUTO")) {
@@ -290,7 +302,8 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
             opts.node_auto = false;
             return {};
         }
-        return "NODE_ENROLMENT must be AUTO or ROWS: " + v;
+        return input::token_error(ERR_KEYWORD, v,
+                                  "[2D_AQUIFER_OPTIONS] NODE_ENROLMENT (AUTO or ROWS)");
     }
     if (iequals(k, "LINK_SEEPAGE")) { // G-X3 / G-X4
         if (iequals(v, "DEFAULT")) {
@@ -309,7 +322,9 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
             opts.link_seepage = GwLinkMode::TWO_WAY;
             return {};
         }
-        return "LINK_SEEPAGE must be DEFAULT, ONE_WAY (legacy AUTO), NONE or TWO_WAY: " + v;
+        return input::token_error(ERR_KEYWORD, v,
+                                  "[2D_AQUIFER_OPTIONS] LINK_SEEPAGE (DEFAULT, ONE_WAY (legacy "
+                                  "AUTO), NONE or TWO_WAY)");
     }
     if (iequals(k, "GW_ET")) {
         if (iequals(v, "AUTO") || iequals(v, "NONE") || iequals(v, "CAPILLARY_RISE") ||
@@ -319,7 +334,9 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
                            [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
             return {};
         }
-        return "GW_ET must be NONE, CAPILLARY_RISE, BOUNDARY_ET or BOTH: " + v;
+        return input::token_error(ERR_KEYWORD, v,
+                                  "[2D_AQUIFER_OPTIONS] GW_ET (AUTO, NONE, CAPILLARY_RISE, "
+                                  "BOUNDARY_ET or BOTH)");
     }
     if (iequals(k, "WILTING_SUCTION")) {
         if (iequals(v, "AUTO")) {
@@ -329,12 +346,14 @@ std::string parseAquiferOptionsLine(const std::vector<std::string>& tokens, GwOp
         }
         double suction = 0.0;
         if (!num(v, suction) || !std::isfinite(suction) || !(suction > 0.0))
-            return "WILTING_SUCTION must be AUTO or a positive finite project length";
+            return input::token_error(ERR_NUMBER, v,
+                                      "[2D_AQUIFER_OPTIONS] WILTING_SUCTION (AUTO or a positive "
+                                      "finite project length)");
         opts.wilting_suction = suction;
         opts.wilting_suction_set = true;
         return {};
     }
-    return "unknown option: " + k;
+    return input::token_error(ERR_KEYWORD, k, "[2D_AQUIFER_OPTIONS] option");
 }
 
 // ---------------------------------------------------------------------------
@@ -366,19 +385,22 @@ std::string parseAquiferLine(const std::vector<std::string>& tokens,
         at = 1;
     } else if (iequals(tokens[0], "TAG")) {
         if (tokens.size() < 2)
-            return "TAG needs a name";
+            return input::token_error(ERR_ITEMS, "", "[2D_AQUIFER] TAG needs a name");
         r.scope = 1;
         r.tag = tokens[1];
         at = 2;
     } else if (iequals(tokens[0], "CELL")) {
         int n = 0;
-        if (tokens.size() < 2 || !inum(tokens[1], n) || n < 1)
-            return "CELL needs a 1-based index";
+        if (tokens.size() < 2)
+            return input::token_error(ERR_ITEMS, "", "[2D_AQUIFER] CELL needs a 1-based index");
+        if (!inum(tokens[1], n) || n < 1)
+            return input::token_error(ERR_NUMBER, tokens[1], "[2D_AQUIFER] CELL (1-based)");
         r.scope = 2;
         r.cell = n - 1;
         at = 2;
     } else {
-        return "row must start with CELL, TAG or '*': " + tokens[0];
+        return input::token_error(ERR_KEYWORD, tokens[0],
+                                  "[2D_AQUIFER] row start (CELL, TAG or '*')");
     }
 
     // Five positional columns: KS ZS THETA_S THETA_R ALPHA.
@@ -386,9 +408,11 @@ std::string parseAquiferLine(const std::vector<std::string>& tokens,
     double* const dst[5] = {&r.Ks, &r.zs, &r.theta_s, &r.theta_r, &r.alpha};
     for (int i = 0; i < 5; ++i) {
         if (at >= tokens.size())
-            return std::string("missing ") + kPos[i];
+            return input::token_error(ERR_ITEMS, "",
+                                      std::string("[2D_AQUIFER] missing ") + kPos[i]);
         if (!num(tokens[at], *dst[i]))
-            return std::string("invalid ") + kPos[i] + ": " + tokens[at];
+            return input::token_error(ERR_NUMBER, tokens[at],
+                                      std::string("[2D_AQUIFER] ") + kPos[i]);
         ++at;
     }
 
@@ -397,40 +421,41 @@ std::string parseAquiferLine(const std::vector<std::string>& tokens,
     while (at < tokens.size()) {
         const std::string& k = tokens[at];
         if (at + 1 >= tokens.size())
-            return "keyword " + k + " needs a value";
+            return input::token_error(ERR_ITEMS, "",
+                                      "[2D_AQUIFER] keyword " + k + " needs a value");
         const std::string& v = tokens[at + 1];
         at += 2;
         if (iequals(k, "PSI_B")) {
             if (!num(v, r.psi_b))
-                return "invalid PSI_B: " + v;
+                return input::token_error(ERR_NUMBER, v, "[2D_AQUIFER] PSI_B");
         } else if (iequals(k, "LAMBDA")) {
             if (!num(v, r.lambda))
-                return "invalid LAMBDA: " + v;
+                return input::token_error(ERR_NUMBER, v, "[2D_AQUIFER] LAMBDA");
         } else if (iequals(k, "N")) {
             if (!num(v, r.vg_n))
-                return "invalid N: " + v;
+                return input::token_error(ERR_NUMBER, v, "[2D_AQUIFER] N");
         } else if (iequals(k, "L")) {
             if (!num(v, r.vg_L))
-                return "invalid L: " + v;
+                return input::token_error(ERR_NUMBER, v, "[2D_AQUIFER] L");
         } else if (iequals(k, "C_LOSS")) {
             if (!num(v, r.c_loss))
-                return "invalid C_LOSS: " + v;
+                return input::token_error(ERR_NUMBER, v, "[2D_AQUIFER] C_LOSS");
         } else if (iequals(k, "HG0")) {
             if (!num(v, r.hg0))
-                return "invalid HG0: " + v;
+                return input::token_error(ERR_NUMBER, v, "[2D_AQUIFER] HG0");
         } else if (iequals(k, "SOIL_CHAR")) {
             if (!parseSoilChar(v, r.soil_char))
-                return "unknown SOIL_CHAR: " + v;
+                return input::token_error(ERR_KEYWORD, v, "[2D_AQUIFER] SOIL_CHAR");
             r.soil_char_set = true;
         } else if (iequals(k, "CLOSURE")) {
             if (!parseGwClosure(v, r.closure))
-                return "unknown CLOSURE: " + v;
+                return input::token_error(ERR_KEYWORD, v, "[2D_AQUIFER] CLOSURE");
             r.closure_set = true;
         } else if (iequals(k, "M_LAYERS")) {
             if (!inum(v, r.m_layers) || r.m_layers < 2 || r.m_layers > 128)
-                return "M_LAYERS must be 2..128: " + v;
+                return input::token_error(ERR_NUMBER, v, "[2D_AQUIFER] M_LAYERS (2..128)");
         } else {
-            return "unknown keyword: " + k;
+            return input::token_error(ERR_KEYWORD, k, "[2D_AQUIFER] keyword");
         }
     }
 
@@ -476,14 +501,17 @@ std::string parseAquiferLine(const std::vector<std::string>& tokens,
 std::string parseAquiferNodeLine(const std::vector<std::string>& tokens,
                                  std::vector<GwNodeBed>& beds, std::vector<std::string>& names) {
     if (tokens.size() < 2)
-        return "expected NODE CELL|AUTO [KC k DC d] [AREA a] [EXCHANGE YES|NO]";
+        return input::token_error(ERR_ITEMS, "",
+                                  "[2D_AQUIFER_NODE] NODE CELL|AUTO [KC k DC d] [AREA a] "
+                                  "[EXCHANGE YES|NO]");
     GwNodeBed b;
     int cell = 0;
     if (iequals(tokens[1], "AUTO")) {
         b.locate = true; // G-X2: located at resolve
     } else {
         if (!inum(tokens[1], cell) || cell < 1)
-            return "CELL must be a 1-based index or AUTO: " + tokens[1];
+            return input::token_error(ERR_NUMBER, tokens[1],
+                                      "[2D_AQUIFER_NODE] CELL (a 1-based index or AUTO)");
         b.cell = cell - 1;
     }
 
@@ -491,23 +519,24 @@ std::string parseAquiferNodeLine(const std::vector<std::string>& tokens,
     while (at < tokens.size()) {
         const std::string& k = tokens[at];
         if (at + 1 >= tokens.size())
-            return "keyword " + k + " needs a value";
+            return input::token_error(ERR_ITEMS, "",
+                                      "[2D_AQUIFER_NODE] keyword " + k + " needs a value");
         const std::string& v = tokens[at + 1];
         at += 2;
         if (iequals(k, "KC")) {
             if (!num(v, b.Kc))
-                return "invalid KC: " + v;
+                return input::token_error(ERR_NUMBER, v, "[2D_AQUIFER_NODE] KC");
         } else if (iequals(k, "DC")) {
             if (!num(v, b.dC))
-                return "invalid DC: " + v;
+                return input::token_error(ERR_NUMBER, v, "[2D_AQUIFER_NODE] DC");
         } else if (iequals(k, "AREA")) {
             if (!num(v, b.area))
-                return "invalid AREA: " + v;
+                return input::token_error(ERR_NUMBER, v, "[2D_AQUIFER_NODE] AREA");
         } else if (iequals(k, "EXCHANGE")) { // G-X2 opt-out
             if (!boolTok(v, b.exchange))
-                return "EXCHANGE must be YES/NO: " + v;
+                return input::token_error(ERR_KEYWORD, v, "[2D_AQUIFER_NODE] EXCHANGE (YES or NO)");
         } else
-            return "unknown keyword: " + k;
+            return input::token_error(ERR_KEYWORD, k, "[2D_AQUIFER_NODE] keyword");
     }
     if (b.Kc < 0.0 || b.dC < 0.0 || b.area < 0.0)
         return "KC, DC and AREA must be >= 0";
@@ -541,20 +570,22 @@ std::string parseAquiferLinkLine(const std::vector<std::string>& tokens,
     while (at < tokens.size()) {
         const std::string& k = tokens[at];
         if (at + 1 >= tokens.size())
-            return "keyword " + k + " needs a value";
+            return input::token_error(ERR_ITEMS, "",
+                                      "[2D_AQUIFER_LINKS] keyword " + k + " needs a value");
         const std::string& v = tokens[at + 1];
         at += 2;
         if (iequals(k, "KC")) {
             if (!num(v, r.Kc))
-                return "invalid KC: " + v;
+                return input::token_error(ERR_NUMBER, v, "[2D_AQUIFER_LINKS] KC");
         } else if (iequals(k, "DC")) {
             if (!num(v, r.dC))
-                return "invalid DC: " + v;
+                return input::token_error(ERR_NUMBER, v, "[2D_AQUIFER_LINKS] DC");
         } else if (iequals(k, "EXCHANGE")) {
             if (!boolTok(v, r.exchange))
-                return "EXCHANGE must be YES/NO: " + v;
+                return input::token_error(ERR_KEYWORD, v,
+                                          "[2D_AQUIFER_LINKS] EXCHANGE (YES or NO)");
         } else
-            return "unknown keyword: " + k;
+            return input::token_error(ERR_KEYWORD, k, "[2D_AQUIFER_LINKS] keyword");
     }
     if (r.Kc < 0.0 || r.dC < 0.0)
         return "KC and DC must be >= 0";
@@ -577,26 +608,38 @@ std::string parseAquiferLinkLine(const std::vector<std::string>& tokens,
  */
 std::string parseAquiferBoundaryLine(const std::vector<std::string>& t,
                                      std::vector<GwBoundaryRow>& rows) {
-    if (t.size() != 7 || !iequals(t[0], "CELL") || !iequals(t[2], "EDGE"))
+    if (t.size() < 7)
+        return input::token_error(ERR_ITEMS, "",
+                                  "[2D_AQUIFER_BOUNDARIES] CELL n EDGE e HEAD|FLOW CONST "
+                                  "value|SERIES name");
+    if (!iequals(t[0], "CELL"))
+        return input::token_error(ERR_KEYWORD, t[0], "[2D_AQUIFER_BOUNDARIES] CELL");
+    if (!iequals(t[2], "EDGE"))
+        return input::token_error(ERR_KEYWORD, t[2], "[2D_AQUIFER_BOUNDARIES] EDGE");
+    if (t.size() != 7)
         return "expected CELL n EDGE e HEAD|FLOW CONST value|SERIES name";
     GwBoundaryRow row;
     int cell = 0;
-    if (!inum(t[1], cell) || cell < 1 || !inum(t[3], row.edge) || row.edge < 0 || row.edge > 3)
-        return "CELL must be positive and EDGE must be in [0,3]";
+    if (!inum(t[1], cell) || cell < 1)
+        return input::token_error(ERR_NUMBER, t[1], "[2D_AQUIFER_BOUNDARIES] CELL (positive)");
+    if (!inum(t[3], row.edge) || row.edge < 0 || row.edge > 3)
+        return input::token_error(ERR_NUMBER, t[3], "[2D_AQUIFER_BOUNDARIES] EDGE (in [0,3])");
     row.cell = cell - 1;
     if (iequals(t[4], "HEAD"))
         row.head = true;
     else if (!iequals(t[4], "FLOW"))
-        return "boundary kind must be HEAD or FLOW";
+        return input::token_error(ERR_KEYWORD, t[4],
+                                  "[2D_AQUIFER_BOUNDARIES] boundary kind (HEAD or FLOW)");
     if (iequals(t[5], "CONST")) {
         if (!num(t[6], row.value))
-            return "boundary constant must be finite";
+            return input::token_error(ERR_NUMBER, t[6], "[2D_AQUIFER_BOUNDARIES] CONST value");
     } else if (iequals(t[5], "SERIES")) {
         if (t[6].empty())
             return "boundary SERIES requires a name";
         row.series = t[6];
     } else
-        return "boundary forcing must be CONST or SERIES";
+        return input::token_error(ERR_KEYWORD, t[5],
+                                  "[2D_AQUIFER_BOUNDARIES] boundary forcing (CONST or SERIES)");
     for (const auto& old : rows)
         if (old.cell == row.cell && old.edge == row.edge)
             return "duplicate hydraulic boundary edge";
@@ -616,9 +659,10 @@ std::string parseAquiferBoundaryLine(const std::vector<std::string>& t,
  * @param[in,out] node_names Borrowed parallel native-node name store.
  * @param[in,out] link_names Borrowed parallel conduit name store.
  * @param[in,out] registry Receives six custom section handlers, conflict policy delegated.
- * @note Aquifer wrappers mark options.authored, tokenize nonblank lines, stop at first
- * diagnostic with code5/raw line while preserving prior rows. Surface-ownership wrapper omits
- * authored marker and raw-line suffix. No reset/rollback/runtime ownership activation.
+ * @note Aquifer wrappers mark options.authored, tokenize nonblank lines, list each row's
+ * diagnostic at its line and skip the row (benchmarks #10 P9b), preserving accepted rows.
+ * Surface-ownership wrapper omits the authored marker. No reset/rollback/runtime ownership
+ * activation.
  * Allocation/row exceptions can propagate and registration may be partial; serial authoring
  * lifecycle required.
  */
@@ -628,15 +672,13 @@ void registerSubsurfaceSections(SubsurfaceConfig& cfg, std::vector<std::string>&
     registry.register_custom("2D_SURFACE_OWNERSHIP", [&cfg](SimulationContext& ctx,
                                                             const std::vector<std::string>& lines) {
         for (const auto& raw : lines) {
+            ctx.input_row(lines, raw);
             const auto t = input::Tokenizer::tokenize(raw);
             if (t.empty())
                 continue;
             const auto error = parseSurfaceOwnerLine(t, cfg.surface_owners);
-            if (!error.empty()) {
-                ctx.error_code = 5;
-                ctx.error_message = "[2D_SURFACE_OWNERSHIP] " + error;
-                return;
-            }
+            if (!error.empty())
+                ctx.errors.push_back(input::section_error("2D_SURFACE_OWNERSHIP", error));
         }
     });
     registry.register_custom("2D_AQUIFER_BOUNDARIES",
@@ -1587,7 +1629,18 @@ std::vector<GwSubcatchShare> resolveSubcatchInfiltration(const SimulationContext
  */
 std::string parseSurfaceOwnerLine(const std::vector<std::string>& t,
                                   std::vector<SurfaceOwnerRecord>& rows) {
-    if (t.size() != 3 || !iequals(t[1], "SUBCATCH") || !iequals(t[2], "UNIFORM"))
+    if (t.size() < 3)
+        return input::token_error(ERR_ITEMS, "",
+                                  "[2D_SURFACE_OWNERSHIP] Subcatchment SUBCATCH UNIFORM");
+    if (!iequals(t[1], "SUBCATCH"))
+        return input::token_error(ERR_KEYWORD, t[1],
+                                  "[2D_SURFACE_OWNERSHIP] representation (SUBCATCH; mesh "
+                                  "conversion is unavailable)");
+    if (!iequals(t[2], "UNIFORM"))
+        return input::token_error(ERR_KEYWORD, t[2],
+                                  "[2D_SURFACE_OWNERSHIP] distribution (UNIFORM; unreviewed "
+                                  "distribution is unavailable)");
+    if (t.size() != 3)
         return "expected Subcatchment SUBCATCH UNIFORM; mesh conversion and unreviewed distribution are unavailable.";
     for (const auto& r : rows)
         if (iequals(r.subcatch, t[0].c_str()))
