@@ -141,6 +141,19 @@ retroactive.
   with their nodes. The GeoPackage container stores footprints of three or more vertices in a new
   `storage_polygons` MULTIPOLYGON layer; the HDF5 container carries them in its model text. Display
   geometry only: no computation reads it, so results do not change. (#262)
+- **Under `SLOT` and `DYNAMIC_SLOT` a junction sealed above its crown takes a Newton step on its
+  slot area instead of rising on the MIN_SURFAREA floor (both engines).** Above the crown a slot
+  junction's depth moved by dV / max(As, MIN_SURFAREA) while only the slot books volume, so the
+  floor filled a standpipe nobody counted, and under SEMI_IMPLICIT the slot water was also held at
+  the junction. Small_Pump_FM, pump_exam and the Hazen-Williams force mains go from 45.854 / 59.292
+  / 49.135 % routing continuity error to 0.000 / 0.429 / 0.000 % under `SLOT` EXPLICIT and from
+  49.742 / 63.127 / 51.408 % to 0.836 / 0.030 / 0.534 % under `DYNAMIC_SLOT`; a three-pipe chain at
+  a fixed 20 s step goes from 9.099 % to −0.076 %. Junctions with an orifice, weir or outlet, and
+  storage, virtual, inlet, capture and ponded nodes, keep their update. Like EXTRAN's surcharge
+  branch, the step is not under-relaxed. EXTRAN runs are unchanged. Found and proposed by Robert
+  (Bob) Dickinson in his Lean 4 assessment of 6.0.0-alpha.4
+  ([SWMMBobSWMM6/Swmm6-lean](https://github.com/SWMMBobSWMM6/Swmm6-lean)). (swmm6-lean S6-10, S6-11)
+
 - **`DYNAMIC_SLOT` credits each crowned end node with half the slot's plan area, over the
   conduit's input length.** `applyDPSGeometry` gave each end `0.25 * Ts * L` of surface ("(w+w)·L/4",
   which is w·L/2) while the conduit books `Ts * L * (dy1 + dy2) / 2`, so the node updates accounted

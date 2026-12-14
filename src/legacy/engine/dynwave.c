@@ -86,6 +86,7 @@ static const int DEFAULT_MAXTRIALS = 8;           // Max. trials per time step
 //-----------------------------------------------------------------------------
 typedef struct {
     char converged;                 // TRUE if iterations for a node done
+    char hasRegulator;              // TRUE if an orifice, weir or outlet is attached
     int chamberFirst, chamberCount; // incident conduit slice for physical volume inversion
     double newSurfArea;             // current surface area (ft2)
     double oldSurfArea;             // previous surface area (ft2)
@@ -172,6 +173,13 @@ void dynwave_init() {
         Node[j].crownElev = MAX(Node[j].crownElev, z);
         Link[i].flowClass = DRY;
         Link[i].dqdh = 0.0;
+
+        // --- junctions with a regulator keep the free-surface update above
+        //     their crown under SLOT (see setNodeDepth)
+        if (Link[i].type == ORIFICE || Link[i].type == WEIR || Link[i].type == OUTLET) {
+            Xnode[Link[i].node1].hasRegulator = TRUE;
+            Xnode[Link[i].node2].hasRegulator = TRUE;
+        }
     }
 
     // Build only the incidence needed by physical chamber volume inversion.
@@ -937,6 +945,7 @@ void setNodeDepth(int i, double dt) {
     double denom;             // denominator term
     double corr;              // correction factor
     double f;                 // relative surcharge depth
+    int newtonStep = FALSE;   // TRUE if a slot junction took the Newton step
 
     // --- see if node can pond water above it
     canPond = (AllowPonding && Node[i].pondedArea > 0.0);
@@ -1056,12 +1065,40 @@ void setNodeDepth(int i, double dt) {
         dy = dV / surfArea;
         yNew = yOld + dy;
 
+        // --- under SLOT a plain junction that stays above its crown for the
+        //     whole step stores only the slot's plan area As, which the
+        //     conduits already book. Moving its head over the MinSurfArea
+        //     floor filled a standpipe the ledger never counted (finding S6-10
+        //     of R. Dickinson's Lean 4 assessment, github.com/SWMMBobSWMM6/
+        //     Swmm6-lean: force mains lost 44 to 74 %), so take a
+        //     Newton step on As*(y - yOld) = dV(y): its fixed point books
+        //     exactly the water that moved the node, and the dqdh term keeps
+        //     it bounded as As vanishes. Inlet capture nodes and junctions
+        //     with an orifice, weir or outlet attached keep the stock rule,
+        //     as does a junction with no slot at all.
+        if (SurchargeMethod == SLOT && Node[i].type == JUNCTION && !isPonded &&
+            Node[i].inlet != CAPTURE && !Xnode[i].hasRegulator && yCrown > 0.0 && yOld > yCrown &&
+            yLast > yCrown) {
+            double as = MAX(Xnode[i].newSurfArea, 0.0);
+            double jac = as + 0.5 * dt * Xnode[i].sumdqdh;
+            if (as > 0.0 && jac > 0.0) {
+                newtonStep = TRUE;
+                yNew = yLast + (dV - as * (yLast - yOld)) / jac;
+                // --- below the crown the junction is no longer sealed: stop
+                //     there and let the next iteration take it down
+                if (yNew < yCrown)
+                    yNew = yCrown - FUDGE;
+            }
+        }
+
         // --- save non-ponded surface area for use in surcharge algorithm
         if (!isPonded)
             Xnode[i].oldSurfArea = surfArea;
 
-        // --- apply under-relaxation to new depth estimate
-        if (Steps > 0) {
+        // --- apply under-relaxation to new depth estimate (not to the
+        //     Newton step, which like the surcharge branch below is taken
+        //     from yLast)
+        if (Steps > 0 && !newtonStep) {
             yNew = (1.0 - Omega) * yLast + Omega * yNew;
         }
 

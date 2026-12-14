@@ -725,6 +725,19 @@ void DWSolver::init(int n_nodes, int n_links, const XSectGroups& groups,
     auto un = static_cast<std::size_t>(n_nodes);
     auto ul = static_cast<std::size_t>(n_links);
 
+    // Nodes with an orifice, weir or outlet attached keep the free-surface update above their
+    // crown under a slot (setNodeDepth slot_sealed): the regulator's flow swings with the head,
+    // and with only the slot's area to damp it the iterations oscillate (One_Sub_Pump_Model).
+    regulator_node_.assign(un, 0);
+    for (std::size_t j = 0; j < ul; ++j) {
+        const auto lt = ctx.links.type[j];
+        if (lt != LinkType::ORIFICE && lt != LinkType::WEIR && lt != LinkType::OUTLET)
+            continue;
+        for (const int n : {ctx.links.node1[j], ctx.links.node2[j]})
+            if (n >= 0 && static_cast<std::size_t>(n) < un)
+                regulator_node_[static_cast<std::size_t>(n)] = 1;
+    }
+
     // Unsteady-friction cross-link stencil (issue #156): see the member
     // comment in DynamicWave.hpp. Topology is static, so build once.
     if (unsteady_friction != 0) {
@@ -4982,6 +4995,25 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
     const bool use_surcharge_dqdh = is_surcharged && (surcharge_method == SurchargeMethod::EXTRAN ||
                                                       surcharge_method == SurchargeMethod::TPA);
 
+    // Under a slot (SLOT or DYNAMIC_SLOT) a plain junction that stays above its crown for the
+    // whole step is a sealed manhole: the only storage it has is the slot's plan area As, which
+    // the conduits already book in their volumes. Moving its head over the MIN_SURFAREA floor
+    // instead filled a standpipe the ledger never counted: force mains lost 46 to 63 % of their
+    // inflow (finding S6-10 of R. Dickinson's Lean 4 assessment of 6.0.0-alpha.4,
+    // github.com/SWMMBobSWMM6/Swmm6-lean, SlotFloor.lean slot_floor_unbooked; the step below is
+    // his candidate). Such a junction takes a Newton step on
+    // As·(y − y_old) = dV(y) in both node updates below. Storage, chamber, virtual, inlet,
+    // capture and ponded nodes keep their own rules, and so does a junction with an orifice,
+    // weir or outlet attached, whose regulator flow swings with the head and has only As to
+    // damp it.
+    const bool slot_sealed = (surcharge_method == SurchargeMethod::SLOT ||
+                              surcharge_method == SurchargeMethod::DYNAMIC_SLOT) &&
+                             !is_storage && t.is_virtual == 0 && nodes.storage_area[ui] == 0.0 &&
+                             nodes.type[ui] == NodeType::JUNCTION && !is_capture &&
+                             !(ui < nodes.is_inlet.size() && nodes.is_inlet[ui] != 0) &&
+                             !is_ponded && yCrown > 0.0 && y_old > yCrown && y_last > yCrown &&
+                             !(ui < regulator_node_.size() && regulator_node_[ui] != 0);
+
     double y_new;
 
     if (node_continuity == NodeContinuity::SEMI_IMPLICIT) {
@@ -5048,10 +5080,20 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
             phi = std::exp(-15.0 * (y_last - yCrown) / yCrown);
             a_node = surf_area * phi;
         }
-        const double dv_eff = phi * dV + (1.0 - phi) * dQ * dt;
+        double dv_eff = phi * dV + (1.0 - phi) * dQ * dt;
         double denom = a_node + (0.5 * phi + (1.0 - phi)) * dt * xnode_.sumdqdh[ui];
         if (nodes.storage_area[ui] == 0.0)
             denom = std::max(denom, min_surf_area_);
+        // A slot-sealed junction's capacitance is As, not the MIN_SURFAREA floor: the same
+        // Newton step the explicit update takes (slot_sealed above).
+        if (slot_sealed) {
+            const double as = std::max(xnode_.new_surf_area[ui], 0.0);
+            if (as > 0.0 && as + 0.5 * dt * xnode_.sumdqdh[ui] > 0.0) {
+                a_node = as;
+                dv_eff = dV;
+                denom = as + 0.5 * dt * xnode_.sumdqdh[ui];
+            }
+        }
 
         y_new = y_last + (a_node * (y_old - y_last) + dv_eff) / denom;
 
@@ -5097,13 +5139,38 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
             double dy = dV / surf_area;
             y_new = y_old + dy;
 
+            // A slot-sealed junction (see slot_sealed above): Newton step on
+            // R(y) = As·(y − y_old) − dV(y), dR/dy = As + 0.5·dt·Σdq/dh. Its fixed point books
+            // exactly the water that moved the node (Lean: slotNewton_fixed_iff), and the dq/dh
+            // term keeps it bounded as As vanishes, the job the floor did. Like EXTRAN's
+            // surcharge branch, the step is taken from y_last and not under-relaxed: relaxing it
+            // halved each correction and left the #245 three-pipe deck 1.11 % unconverged (0.16 %
+            // stock) and its surcharged-orifice deck at 1.67 % continuity error (0.066 % stock).
+            bool newton_step = false;
+            if (slot_sealed) {
+                const double as = std::max(xnode_.new_surf_area[ui], 0.0);
+                const double jac = as + 0.5 * dt * xnode_.sumdqdh[ui];
+                // A junction with no slot at all (only orifices, weirs, pumps or open
+                // channels) stores nothing above the crown, and taking its head to
+                // equilibrium lets it hand back water it never held: keep the stock rule.
+                if (as > 0.0 && jac > 0.0) {
+                    newton_step = true;
+                    y_new = y_last + (dV - as * (y_last - y_old)) / jac;
+                    // Below the crown the junction is no longer sealed: stop there, as
+                    // EXTRAN's surcharge branch does, and let the next iteration's
+                    // free-surface update take the node down.
+                    if (y_new < yCrown)
+                        y_new = yCrown - FUDGE;
+                }
+            }
+
             // Save non-ponded surface area for use in surcharge algorithm
             if (!is_ponded) {
                 xnode_.old_surf_area[ui] = surf_area;
             }
 
             // Apply under-relaxation to new depth estimate
-            if (step > 0) {
+            if (step > 0 && !newton_step) {
                 y_new = (1.0 - omega) * y_last + omega * y_new;
             }
 
@@ -5356,7 +5423,12 @@ void DWSolver::commitNodeDepthState(SimulationContext& ctx, int node_idx, double
     // surcharged below the rim, the step's storage the legacy volume does not take; at the rim,
     // what it held. Plain junctions only (no storage, chamber, wet well, LID or inlet node). The
     // explicit surcharge branch drives the net flow to zero instead.
+    // Under a slot the conduits' volumes already book the slot water a surcharged junction's net
+    // inflow fills; holding it at the node as well counted it twice (swmm6-lean S6-10).
     const bool holds_surcharge = node_continuity == NodeContinuity::SEMI_IMPLICIT &&
+                                 ((surcharge_method != SurchargeMethod::SLOT &&
+                                   surcharge_method != SurchargeMethod::DYNAMIC_SLOT) ||
+                                  !(xnode_.new_surf_area[ui] > 0.0)) &&
                                  !t.is_storage && t.rpt_full_volume == 0.0 && t.y_crown > 0.0 &&
                                  nodes.storage_area[ui] == 0.0 && !is_inlet_node &&
                                  !lidnode::active(ctx, node_idx);
