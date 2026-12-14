@@ -15,32 +15,29 @@
 #include "LidNodeRichardsState.hpp"
 #include "../core/SimulationContext.hpp"
 #include "../core/UnitConversion.hpp"
+#include "../input/InputParseUtils.hpp"
 #include "../input/Tokenizer.hpp"
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <limits>
 #include <set>
 
 namespace openswmm::lidnode {
-namespace {
-/**
- * @brief Parse one complete finite numeric token with the C conversion routine.
- *
- * Does not inspect errno; a finite underflow result is accepted. Does not change locale or throw on
- * syntax failure.
- *
- * @param[in] s Token text; leading C whitespace is accepted, trailing unconsumed characters are
- *     rejected.
- * @param[out] v Always receives strtod result, even on rejection.
- * @return True when at least one character converts, the entire token is consumed and the result is
- *     finite.
- */
-bool number(const std::string& s, double& v) {
-    char* end = nullptr;
-    v = std::strtod(s.c_str(), &end);
-    return end != s.c_str() && *end == '\0' && std::isfinite(v);
+bool readNumber(const std::string& tok, double& v) {
+    double x = 0.0;
+    if (tok.empty() || !input::parse_double_strict(tok, x) || !std::isfinite(x))
+        return false;
+    v = x;
+    return true;
 }
+bool readWhole(const std::string& tok, int lo, int hi, int& v) {
+    double x = 0.0;
+    if (!readNumber(tok, x) || x != std::floor(x) || x < lo || x > hi)
+        return false;
+    v = static_cast<int>(x);
+    return true;
+}
+namespace {
 /**
  * @brief Read the project rain-depth conversion factor from native feet.
  *
@@ -191,28 +188,55 @@ double thickness(const std::vector<LidNodeLayer>& stack) {
     return d;
 }
 void readNodes(SimulationContext& ctx, const std::vector<std::string>& lines) {
+    // Each token is checked as it is read, a refusal naming it with legacy's code; a node or
+    // control not yet read defers the row, and one never read is ERROR 209 naming it at the
+    // row (benchmarks #10 P9b). Each row's errors are located at its line.
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto t = input::Tokenizer::tokenize(line);
         if (t.empty())
             continue;
+        if (t.size() < 3) {
+            ctx.errors.push_back(input::token_error(
+                ERR_ITEMS, "", "[LID_NODES] expects NODE LID_CONTROL SATURATION [BOTTOM mode]"));
+            continue;
+        }
         double sat = 0.0;
+        if (!readNumber(t[2], sat) || sat < 0.0 || sat > 100.0) {
+            ctx.errors.push_back(
+                input::token_error(ERR_NUMBER, t[2], "[LID_NODES] SATURATION (0..100 percent)"));
+            continue;
+        }
         LidNodeBottom bottom = LidNodeBottom::Current;
-        bool valid_bottom = t.size() == 3;
-        if (t.size() == 5 && input::Tokenizer::to_upper(t[3]) == "BOTTOM") {
+        if (t.size() > 3) {
+            if (input::Tokenizer::to_upper(t[3]) != "BOTTOM") {
+                ctx.errors.push_back(input::token_error(ERR_KEYWORD, t[3], "[LID_NODES] BOTTOM"));
+                continue;
+            }
+            if (t.size() < 5) {
+                ctx.errors.push_back(input::token_error(
+                    ERR_ITEMS, "", "[LID_NODES] BOTTOM needs CURRENT, SEALED or MESH_AQUIFER"));
+                continue;
+            }
             const auto mode = input::Tokenizer::to_upper(t[4]);
-            valid_bottom = mode == "CURRENT" || mode == "SEALED" || mode == "MESH_AQUIFER";
             if (mode == "SEALED")
                 bottom = LidNodeBottom::Sealed;
-            if (mode == "MESH_AQUIFER")
+            else if (mode == "MESH_AQUIFER")
                 bottom = LidNodeBottom::MeshAquifer;
-        }
-        if (!valid_bottom || !number(t[2], sat) || sat < 0.0 || sat > 100.0) {
-            ctx.errors.push_back("Invalid [LID_NODES] row: " + line);
-            continue;
+            else if (mode != "CURRENT") {
+                ctx.errors.push_back(input::token_error(
+                    ERR_KEYWORD, t[4],
+                    "[LID_NODES] BOTTOM mode (CURRENT, SEALED or MESH_AQUIFER)"));
+                continue;
+            }
+            if (t.size() > 5) {
+                ctx.errors.push_back("[LID_NODES] too many items: " + line);
+                continue;
+            }
         }
         const int n = ctx.node_names.find(t[0]), c = ctx.lid_names.find(t[1]);
         if (n < 0 || c < 0) {
-            ctx.deferred_section_rows.emplace_back("LID_NODES", line);
+            ctx.defer_row("LID_NODES", line, n < 0 ? 0 : 1);
             continue;
         }
         const int r = ctx.node_subtypes.storage_row(n);
@@ -222,35 +246,52 @@ void readNodes(SimulationContext& ctx, const std::vector<std::string>& lines) {
         }
         auto& config = ctx.node_subtypes.storages.lid[r];
         if (config.control >= 0) {
-            ctx.errors.push_back("Duplicate [LID_NODES] assignment: " + t[0]);
+            ctx.errors.push_back("[LID_NODES] duplicate assignment: " + t[0]);
             continue;
         }
         config = {c, sat, bottom};
     }
 }
 void readOutlets(SimulationContext& ctx, const std::vector<std::string>& lines) {
+    // As readNodes: each token named with legacy's code, the link looked up after every
+    // section is read (benchmarks #10 P9b).
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto t = input::Tokenizer::tokenize(line);
         if (t.empty())
             continue;
-        double layer = 0.0;
-        const std::string pos = t.size() == 3 ? input::Tokenizer::to_upper(t[2]) : "";
-        if (t.size() != 3 || !number(t[1], layer) || layer < 1.0 || layer > 2147483647.0 ||
-            layer != std::floor(layer) || (pos != "TOP" && pos != "BOTTOM")) {
-            ctx.errors.push_back("Invalid [LID_NODE_OUTLETS] row: " + line);
+        if (t.size() < 3) {
+            ctx.errors.push_back(input::token_error(
+                ERR_ITEMS, "", "[LID_NODE_OUTLETS] expects LINK LAYER TOP|BOTTOM"));
+            continue;
+        }
+        int layer = 0;
+        if (!readWhole(t[1], 1, std::numeric_limits<int>::max(), layer)) {
+            ctx.errors.push_back(input::token_error(
+                ERR_NUMBER, t[1], "[LID_NODE_OUTLETS] LAYER (a whole number >= 1)"));
+            continue;
+        }
+        const std::string pos = input::Tokenizer::to_upper(t[2]);
+        if (pos != "TOP" && pos != "BOTTOM") {
+            ctx.errors.push_back(input::token_error(ERR_KEYWORD, t[2],
+                                                    "[LID_NODE_OUTLETS] position (TOP or BOTTOM)"));
+            continue;
+        }
+        if (t.size() > 3) {
+            ctx.errors.push_back("[LID_NODE_OUTLETS] too many items: " + line);
             continue;
         }
         int link = ctx.link_names.find(t[0]);
         if (link < 0) {
-            ctx.deferred_section_rows.emplace_back("LID_NODE_OUTLETS", line);
+            ctx.defer_row("LID_NODE_OUTLETS", line, 0);
             continue;
         }
         auto& out = ctx.lid_node_outlets;
         if (std::any_of(out.begin(), out.end(), [link](const auto& a) { return a.link == link; })) {
-            ctx.errors.push_back("Duplicate LID outlet anchor: " + t[0]);
+            ctx.errors.push_back("[LID_NODE_OUTLETS] duplicate LID outlet anchor: " + t[0]);
             continue;
         }
-        out.push_back({link, static_cast<int>(layer), pos == "TOP"});
+        out.push_back({link, layer, pos == "TOP"});
     }
 }
 // Weirs and rating outlets keep their physical crest in subtype tables,

@@ -87,11 +87,32 @@ void prepareRichardsStep(SimulationContext& ctx, double dt, double evaporation,
  */
 void refreshRichardsState(SimulationContext& ctx, int row);
 /**
+ * @brief Read a node-LID row's number as the 6.0-only readers read numbers (benchmarks #10 P9b):
+ *     the whole token, a leading `+` read and hex refused (parse_double_strict), and finite.
+ * @param[in] tok The token.
+ * @param[out] v The number; written only when the token reads.
+ * @return False for a word, a partial number, hex or a nonfinite value.
+ */
+bool readNumber(const std::string& tok, double& v);
+/**
+ * @brief Read a node-LID row's whole number in [@p lo, @p hi] (a layer, a cell count), as
+ *     readNumber reads it; `3.0` is 3.
+ * @param[in] tok The token.
+ * @param[in] lo The least value accepted.
+ * @param[in] hi The greatest value accepted.
+ * @param[out] v The value; written only when the token reads.
+ * @return False for a word, a fraction or a value outside the range.
+ */
+bool readWhole(const std::string& tok, int lo, int hi, int& v);
+/**
  * @brief Parse node-LID Richards numerical options and layer retention/storage materials.
  *
- * Unknown/unavailable explicit NODE stacks defer complete rows. OPTIONS enables the first stack
- * row; material rows require a valid porous layer and kernel-valid retention parameters. Duplicate
- * options/materials, trailing tokens and invalid values append errors while later rows continue.
+ * Unknown/unavailable explicit NODE stacks defer complete rows (ERROR 209 naming the control when
+ * it is never read). OPTIONS enables the first stack row; material rows require a valid porous
+ * layer and kernel-valid retention parameters. A word or out-of-range number is ERROR 211 naming
+ * it, a short row 203; too many items, a layer that is not porous, THETA_R at or above the layer's
+ * porosity and duplicates keep v6's text (benchmarks #10 P9b). Each refused row appends one error,
+ * located at its line, and later rows continue.
  * Stores kernel SI retention/pressure options as authored, not hydraulic-ft conversions. Does not
  * initialize cells or advance a column.
  *
@@ -429,8 +450,11 @@ bool validTreatment(const SimulationContext& ctx, const LidLayerTreatment& rule,
 /**
  * @brief Parse authored node-LID layer treatment rows.
  *
- * Unresolved controls/stacks/pollutants defer whole rows. Rejects invalid/Bottom layer selection,
- * rule bounds/syntax and duplicate pollutant rules per layer by appending errors; successful
+ * Unresolved controls/stacks/pollutants defer whole rows (ERROR 209 naming the control or the
+ * pollutant when it is never read). A word or out-of-range LAYER, REMOVAL or DECAY is ERROR 211
+ * naming it, a short row 203, an expression that is not R or C 205 and one that does not parse 233,
+ * as [TREATMENT]; a layer beyond the stack or its BOTTOM and duplicate pollutant rules keep v6's
+ * text (benchmarks #10 P9b). Each refused row appends one error, located at its line; successful
  * earlier rows remain installed. Converts percent removal to a fraction, retains decay/day and
  * expression text. Does not initialize runtime pollutant inventories.
  *
@@ -530,9 +554,12 @@ double heldMass(const SimulationContext& ctx, int node, int pollutant);
  * @brief Parse LID storage-node assignments and bottom-boundary modes.
  *
  * Requires finite initial saturation in [0,100], a storage node and no existing assignment. Unknown
- * node/control names defer the entire row; malformed rows append diagnostics and processing
- * continues. Valid rows replace only the corresponding configuration. Does not initialize physical
- * cells or synchronize depths; partial successful rows remain when later input fails.
+ * node/control names defer the entire row (ERROR 209 naming the one never read). A word or
+ * out-of-range SATURATION is ERROR 211 naming it, a BOTTOM or mode word 205, a short row 203; too
+ * many items, a non-storage node and a duplicate keep v6's text (benchmarks #10 P9b). Each refused
+ * row appends one error, located at its line, and processing continues. Valid rows replace only
+ * the corresponding configuration. Does not initialize physical cells or synchronize depths;
+ * partial successful rows remain when later input fails.
  *
  * @param[in,out] ctx Model name/subtype stores and LID assignment rows;
  *     errors/deferred_section_rows are appended.
@@ -543,8 +570,11 @@ void readNodes(SimulationContext& ctx, const std::vector<std::string>& lines);
 /**
  * @brief Parse hydraulic outlet anchors to numbered LID layer interfaces.
  *
- * Layer number must fit signed int. Unknown link names defer the row; duplicate link anchors and
- * malformed tokens append errors without aborting later rows. Physical endpoint ambiguity, actual
+ * Layer number must fit signed int. Unknown link names defer the row (ERROR 209 naming it when it
+ * is never read). A layer that is not a whole number >= 1 is ERROR 211, a position other than TOP
+ * or BOTTOM 205, a short row 203; too many items and duplicate link anchors keep v6's text
+ * (benchmarks #10 P9b). Each refused row appends one error, located at its line, without aborting
+ * later rows. Physical endpoint ambiguity, actual
  * layer range and current offset agreement are checked later by validate. No hydraulic offset is
  * changed here.
  *

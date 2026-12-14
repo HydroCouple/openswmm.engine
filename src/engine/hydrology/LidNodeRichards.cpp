@@ -15,11 +15,11 @@
 #include "../core/SimulationContext.hpp"
 #include "../core/UnitConversion.hpp"
 #include "../hydraulics/Node.hpp"
+#include "../input/InputParseUtils.hpp"
 #include "../input/Tokenizer.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <sstream>
 #include <stdexcept>
 
 namespace openswmm::lidnode {
@@ -182,41 +182,104 @@ double exchangeRichardsPorts(SimulationContext& ctx, int link, double flow, doub
     return std::copysign(volume / dt, flow);
 }
 void readRichards(SimulationContext& ctx, const std::vector<std::string>& lines) {
+    // A control not yet read (or not a NODE stack yet) defers the row; one never read is ERROR
+    // 209 naming it at the row. Each token is then checked as it is read, a refusal naming it
+    // with legacy's code; a rule about the layer or a duplicate keeps v6's text (benchmarks #10
+    // P9b). Each row's errors are located at its line.
+    // A number read into v and in range when ok(v); a refusal names the token (ERROR 211).
+    const auto number = [&ctx](const std::string& tok, double& v, auto ok, const char* field) {
+        if (readNumber(tok, v) && ok(v))
+            return true;
+        ctx.errors.push_back(input::token_error(ERR_NUMBER, tok, field));
+        return false;
+    };
+    const auto positive = [](double x) { return x > 0; };
+    const auto nonnegative = [](double x) { return x >= 0; };
     for (const auto& line : lines) {
+        ctx.input_row(lines, line);
         auto t = input::Tokenizer::tokenize(line);
         if (t.empty())
             continue;
         int control = ctx.lid_names.find(t[0]);
         if (control < 0 || control >= static_cast<int>(ctx.lid_controls.node_layers.size()) ||
             ctx.lid_controls.node_layers[control].empty()) {
-            ctx.deferred_section_rows.emplace_back("LID_RICHARDS", line);
+            ctx.defer_row("LID_RICHARDS", line, 0);
             continue;
         }
         auto& stack = ctx.lid_controls.node_layers[control];
-        std::istringstream in(line);
-        std::string name, tag, trailing;
-        in >> name >> tag;
-        if (input::Tokenizer::to_upper(tag) == "OPTIONS") {
+        if (t.size() < 2) {
+            ctx.errors.push_back(input::token_error(
+                ERR_ITEMS, "", "[LID_RICHARDS] expects LID_CONTROL OPTIONS or LID_CONTROL LAYER"));
+            continue;
+        }
+        if (input::Tokenizer::to_upper(t[1]) == "OPTIONS") {
+            if (t.size() < 6) {
+                ctx.errors.push_back(input::token_error(
+                    ERR_ITEMS, "",
+                    "[LID_RICHARDS] OPTIONS needs CELLS_PER_LAYER ATOL RTOL MAX_STEP"));
+                continue;
+            }
             richards::Options o;
             o.enabled = true;
-            if (!(in >> o.cells_per_layer >> o.atol >> o.rtol >> o.max_step) || (in >> trailing) ||
-                !richards::valid(o) || stack.front().flow.enabled) {
-                ctx.errors.push_back("Invalid or duplicate [LID_RICHARDS] OPTIONS: " + line);
+            if (!readWhole(t[2], 1, 256, o.cells_per_layer)) {
+                ctx.errors.push_back(input::token_error(ERR_NUMBER, t[2],
+                                                        "[LID_RICHARDS] CELLS_PER_LAYER (1..256)"));
+                continue;
+            }
+            if (!number(t[3], o.atol, positive, "[LID_RICHARDS] ATOL (> 0)") ||
+                !number(t[4], o.rtol, positive, "[LID_RICHARDS] RTOL (> 0)") ||
+                !number(t[5], o.max_step, positive, "[LID_RICHARDS] MAX_STEP (> 0 seconds)"))
+                continue;
+            if (t.size() > 6) {
+                ctx.errors.push_back("[LID_RICHARDS] too many items: " + line);
+                continue;
+            }
+            if (stack.front().flow.enabled) {
+                ctx.errors.push_back("[LID_RICHARDS] duplicate OPTIONS: " + line);
                 continue;
             }
             stack.front().flow = o;
         } else {
-            std::istringstream layer_stream(tag);
             int layer = 0;
+            if (!readWhole(t[1], 1, std::numeric_limits<int>::max(), layer)) {
+                ctx.errors.push_back(input::token_error(
+                    ERR_NUMBER, t[1], "[LID_RICHARDS] LAYER (OPTIONS or a whole number >= 1)"));
+                continue;
+            }
+            if (t.size() < 7) {
+                ctx.errors.push_back(input::token_error(
+                    ERR_ITEMS, "",
+                    "[LID_RICHARDS] a layer row needs THETA_R ALPHA N L SPECIFIC_STORAGE"));
+                continue;
+            }
             richards::Material p;
-            if (!(layer_stream >> layer) || (layer_stream >> trailing) ||
-                !(in >> p.theta_r >> p.alpha >> p.n >> p.l >> p.specific_storage) ||
-                (in >> trailing) || layer < 1 || layer > static_cast<int>(stack.size()) ||
+            if (!number(t[2], p.theta_r, nonnegative, "[LID_RICHARDS] THETA_R (>= 0)") ||
+                !number(t[3], p.alpha, positive, "[LID_RICHARDS] ALPHA (> 0)") ||
+                !number(
+                    t[4], p.n, [](double x) { return x > 1; }, "[LID_RICHARDS] N (> 1)") ||
+                !number(t[5], p.l, nonnegative, "[LID_RICHARDS] L (>= 0)") ||
+                !number(t[6], p.specific_storage, positive,
+                        "[LID_RICHARDS] SPECIFIC_STORAGE (> 0)"))
+                continue;
+            if (t.size() > 7) {
+                ctx.errors.push_back("[LID_RICHARDS] too many items: " + line);
+                continue;
+            }
+            if (layer > static_cast<int>(stack.size()) ||
                 (stack[layer - 1].kind != LidNodeLayerKind::Media &&
-                 stack[layer - 1].kind != LidNodeLayerKind::Aggregate) ||
-                !richards::valid(p, stack[layer - 1].params[1]) ||
-                stack[layer - 1].retention.alpha > 0) {
-                ctx.errors.push_back("Invalid or duplicate [LID_RICHARDS] material: " + line);
+                 stack[layer - 1].kind != LidNodeLayerKind::Aggregate)) {
+                ctx.errors.push_back("[LID_RICHARDS] layer " + t[1] +
+                                     " is not a MEDIA or AGGREGATE layer of " + t[0]);
+                continue;
+            }
+            if (!richards::valid(p, stack[layer - 1].params[1])) {
+                ctx.errors.push_back("[LID_RICHARDS] THETA_R must be below the layer's porosity: " +
+                                     line);
+                continue;
+            }
+            if (stack[layer - 1].retention.alpha > 0) {
+                ctx.errors.push_back("[LID_RICHARDS] duplicate material for layer " + t[1] +
+                                     " of " + t[0]);
                 continue;
             }
             stack[layer - 1].retention = p;

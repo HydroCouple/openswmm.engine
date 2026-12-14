@@ -15,9 +15,11 @@
 #include "../core/SimulationContext.hpp"
 #include "../core/UnitConversion.hpp"
 #include "../quality/Treatment.hpp"
+#include "../input/InputParseUtils.hpp"
+#include "../input/Tokenizer.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
-#include <sstream>
 #include <limits>
 
 namespace openswmm::lidnode {
@@ -45,40 +47,86 @@ bool validTreatment(const SimulationContext& ctx, const LidLayerTreatment& rule,
     return true;
 }
 void readTreatment(SimulationContext& ctx, const std::vector<std::string>& lines) {
+    // Each token is checked as it is read, a refusal naming it with legacy's code; the
+    // expression is checked as [TREATMENT] checks one (205 when it is not R or C, 233 when it
+    // does not parse). A control or pollutant not yet read defers the row, and one never read
+    // is ERROR 209 naming it at the row (benchmarks #10 P9b). Each row's errors are located.
     for (const auto& line : lines) {
-        std::istringstream stream(line);
-        std::string control, pollutant, expression;
-        int layer = 0;
-        double removal = 0, decay = 0;
-        if (!(stream >> control >> layer >> pollutant >> removal >> decay)) {
-            ctx.errors.push_back("Invalid [LID_LAYER_TREATMENT] row: " + line);
+        ctx.input_row(lines, line);
+        const auto t = input::Tokenizer::tokenize(line);
+        if (t.empty())
+            continue;
+        if (t.size() < 5) {
+            ctx.errors.push_back(input::token_error(
+                ERR_ITEMS, "",
+                "[LID_LAYER_TREATMENT] expects LID_CONTROL LAYER POLLUTANT REMOVAL DECAY "
+                "[EXPRESSION]"));
             continue;
         }
-        std::getline(stream >> std::ws, expression);
+        const std::string& control = t[0];
+        const std::string& pollutant = t[2];
+        int layer = 0;
+        if (!readWhole(t[1], 1, std::numeric_limits<int>::max(), layer)) {
+            ctx.errors.push_back(input::token_error(
+                ERR_NUMBER, t[1], "[LID_LAYER_TREATMENT] LAYER (a whole number >= 1)"));
+            continue;
+        }
+        double removal = 0, decay = 0;
+        if (!readNumber(t[3], removal) || removal < 0 || removal > 100) {
+            ctx.errors.push_back(input::token_error(
+                ERR_NUMBER, t[3], "[LID_LAYER_TREATMENT] REMOVAL (0..100 percent)"));
+            continue;
+        }
+        if (!readNumber(t[4], decay) || decay < 0) {
+            ctx.errors.push_back(
+                input::token_error(ERR_NUMBER, t[4], "[LID_LAYER_TREATMENT] DECAY (>= 0 per day)"));
+            continue;
+        }
+        // The expression is the rest of the row, its tokens joined by one space as [TREATMENT]
+        // and legacy's treatmnt_readExpression join them; "-" is none.
+        std::string expression;
+        for (std::size_t i = 5; i < t.size(); ++i)
+            expression += (i > 5 ? " " : "") + t[i];
+        if (expression == "-")
+            expression.clear();
+        if (!expression.empty()) {
+            const char kind =
+                static_cast<char>(std::toupper(static_cast<unsigned char>(expression.front())));
+            if (kind != 'R' && kind != 'C') {
+                ctx.errors.push_back(input::token_error(
+                    ERR_KEYWORD, t[5], "[LID_LAYER_TREATMENT] expression (R = ... or C = ...)"));
+                continue;
+            }
+        }
         const int c = ctx.lid_names.find(control);
         if (c < 0 || c >= static_cast<int>(ctx.lid_controls.node_layers.size()) ||
             ctx.lid_controls.node_layers[c].empty() || ctx.pollutant_names.find(pollutant) < 0) {
-            ctx.deferred_section_rows.emplace_back("LID_LAYER_TREATMENT", line);
+            const bool known_control = c >= 0 &&
+                                       c < static_cast<int>(ctx.lid_controls.node_layers.size()) &&
+                                       !ctx.lid_controls.node_layers[c].empty();
+            ctx.defer_row("LID_LAYER_TREATMENT", line, known_control ? 2 : 0);
             continue;
         }
-        if (c < 0 || c >= static_cast<int>(ctx.lid_controls.node_layers.size()) || layer < 1 ||
-            layer > static_cast<int>(ctx.lid_controls.node_layers[c].size()) ||
+        if (layer > static_cast<int>(ctx.lid_controls.node_layers[c].size()) ||
             ctx.lid_controls.node_layers[c][layer - 1].kind == LidNodeLayerKind::Bottom) {
-            ctx.errors.push_back("Invalid LID treatment control/layer: " + line);
+            ctx.errors.push_back("[LID_LAYER_TREATMENT] layer " + t[1] +
+                                 " is not a treatable layer of " + control);
             continue;
         }
         auto& rules = ctx.lid_controls.node_layers[c][layer - 1].treatment;
-        LidLayerTreatment rule{pollutant, removal / 100.0, decay,
-                               expression == "-" ? "" : expression};
+        LidLayerTreatment rule{pollutant, removal / 100.0, decay, expression};
+        // Pollutant and bounds are checked above, so a refusal here is the expression's.
         std::string error;
         if (!validTreatment(ctx, rule, error)) {
-            ctx.errors.push_back("LID treatment: " + error);
+            ctx.errors.push_back(
+                format_error(ERR_MATH_EXPR, "", "in [LID_LAYER_TREATMENT] " + error));
             continue;
         }
         if (std::any_of(rules.begin(), rules.end(), [&](const auto& r) {
                 return ctx.pollutant_names.find(r.pollutant) == ctx.pollutant_names.find(pollutant);
             })) {
-            ctx.errors.push_back("Duplicate LID layer treatment: " + line);
+            ctx.errors.push_back("[LID_LAYER_TREATMENT] duplicate treatment of " + pollutant +
+                                 " in layer " + t[1] + " of " + control);
             continue;
         }
         rules.push_back(std::move(rule));

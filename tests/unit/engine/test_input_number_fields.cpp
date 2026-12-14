@@ -2019,6 +2019,155 @@ TEST(NumberFields, SixOnlyMeshReadersNameWords) {
         << slurp(rpt);
 }
 
+// The node-LID sections (benchmarks #10 P9b slice b4): each token after a row's first in
+// six_lidnode.inp becomes `abc`, and v6's first error must name it at the row's line with a
+// legacy code. They listed a refused row as "Invalid [LID_NODES] row: <row>" with no code or line,
+// read [LID_RICHARDS] and [LID_LAYER_TREATMENT] numbers with a stream (a word refused the whole
+// row unnamed), and a name read after every section named the row's first token, not the one
+// never defined. A treatment expression is free text after its R or C, as in [TREATMENT].
+TEST(NumberFields, SixOnlyLidNodeReadersNameWords) {
+    const auto skip = [](const std::string& section, const Lines&, std::size_t ti) {
+        return section == "LID_LAYER_TREATMENT" && ti > 5; // the expression after R or C
+    };
+    const std::string deck = "number_fields/six_lidnode.inp";
+    ASSERT_EQ(v6First(deck, "number_fields/_six_lidnode.v6"), "")
+        << deck << ": run from tests/unit/engine/data";
+    int mutants = 0;
+    const Lines misses =
+        sweepSixDeck(deck, {"LID_NODES", "LID_NODE_OUTLETS", "LID_LAYER_TREATMENT", "LID_RICHARDS"},
+                     skip, mutants, true);
+    EXPECT_EQ(mutants, 35);
+    EXPECT_TRUE(misses.empty()) << sweepMisses(misses, mutants);
+
+    const auto edit = [](std::string& text, const std::string& row, const std::string& with) {
+        const auto at = text.find("\n" + row + "\n");
+        ASSERT_NE(at, std::string::npos) << row;
+        text.replace(at + 1, row.size(), with);
+    };
+    const auto at = [](const std::string& text, const std::string& row) {
+        return " at line " + std::to_string(lineOf(text, row));
+    };
+    const auto lenientOpen = [](const std::string& inp) {
+        SWMM_Engine e = swmm_engine_create();
+        swmm_engine_set_lenient_open(e, 1);
+        const int rc = swmm_engine_open(e, inp.c_str(), "number_fields/_six_lidnode_case.v6.rpt",
+                                        "number_fields/_six_lidnode_case.v6.out", nullptr);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+        return rc;
+    };
+    const std::string inp = "number_fields/_six_lidnode_case.inp";
+    const std::string rpt = "number_fields/_six_lidnode_case.v6.rpt";
+
+    // Every bad row is listed, two in one section too: a saturation out of range, a BOTTOM mode
+    // word, a fractional layer, an expression that is not R or C and one that does not parse (its
+    // removal's leading '+' reads), a cell count out of range, N at 1 and a hex number. The rows
+    // are skipped, so a lenient open goes on.
+    std::string text = slurp(deck);
+    edit(text, "A Train 0", "A Train 120");
+    edit(text, "B Train 0 BOTTOM SEALED", "B Train 0 BOTTOM LEAKY");
+    edit(text, "V_BR 3 BOTTOM", "V_BR 2.5 BOTTOM");
+    edit(text, "Train 2 REACTIVE 0 2 -", "Train 2 REACTIVE 0 2 X = 1");
+    edit(text, "Train 3 REACTIVE 10 2 R = 0.1", "Train 3 REACTIVE +10 2 R = 0.1 +");
+    edit(text, "Train OPTIONS 4 1e-7 1e-5 30", "Train OPTIONS 300 1e-7 1e-5 30");
+    edit(text, "Train 2 .03 2 1.6 .5 .0001", "Train 2 .03 2 1 .5 .0001");
+    edit(text, "Train 3 .03 2 1.6 .5 .0001", "Train 3 .03 0x2 1.6 .5 .0001");
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_lidnode_case.v6");
+    EXPECT_EQ(
+        allErrors(rpt),
+        (Lines{"ERROR 211: invalid number 120" + at(text, "A Train 120"),
+               "ERROR 205: invalid keyword LEAKY" + at(text, "B Train 0 BOTTOM LEAKY"),
+               "ERROR 211: invalid number 2.5" + at(text, "V_BR 2.5 BOTTOM"),
+               "ERROR 205: invalid keyword X" + at(text, "Train 2 REACTIVE 0 2 X = 1"),
+               "ERROR 233: invalid math expression" + at(text, "Train 3 REACTIVE +10 2 R = 0.1 +"),
+               "ERROR 211: invalid number 300" + at(text, "Train OPTIONS 300 1e-7 1e-5 30"),
+               "ERROR 211: invalid number 1" + at(text, "Train 2 .03 2 1 .5 .0001"),
+               "ERROR 211: invalid number 0x2" + at(text, "Train 3 .03 0x2 1.6 .5 .0001")}))
+        << slurp(rpt);
+    EXPECT_EQ(lenientOpen(inp), 0) << slurp(rpt);
+
+    // A row cut short is ERROR 203 at its line; a row with more items than its section reads
+    // keeps v6's text at its line.
+    text = slurp(deck);
+    edit(text, "A Train 0", "A Train 0 BOTTOM CURRENT X");
+    edit(text, "B Train 0 BOTTOM SEALED", "B Train 0 BOTTOM");
+    edit(text, "V_BR 3 BOTTOM", "V_BR 3 BOTTOM X");
+    edit(text, "Train 2 REACTIVE 0 2 -", "Train 2 REACTIVE 0");
+    edit(text, "Train OPTIONS 4 1e-7 1e-5 30", "Train OPTIONS 4 1e-7 1e-5 30 9");
+    edit(text, "Train 2 .03 2 1.6 .5 .0001", "Train 2 .03 2 1.6 .5");
+    edit(text, "Train 3 .03 2 1.6 .5 .0001", "Train 3 .03 2 1.6 .5 .0001 9");
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_lidnode_case.v6");
+    EXPECT_EQ(allErrors(rpt),
+              (Lines{"ERROR 203: too few items" + at(text, "B Train 0 BOTTOM"),
+                     "ERROR 203: too few items" + at(text, "Train 2 REACTIVE 0"),
+                     "ERROR 203: too few items" + at(text, "Train 2 .03 2 1.6 .5")}))
+        << slurp(rpt);
+    for (const std::string row : {"A Train 0 BOTTOM CURRENT X", "V_BR 3 BOTTOM X",
+                                  "Train OPTIONS 4 1e-7 1e-5 30 9", "Train 3 .03 2 1.6 .5 .0001 9"})
+        EXPECT_NE(slurp(rpt).find("too many items: " + row + at(text, row)), std::string::npos)
+            << row << "\n"
+            << slurp(rpt);
+
+    // The LID sections above [STORAGE]: every row waits for the names read after it and is read
+    // again after every section, and an error found then is still at the row's line. A REMOVAL
+    // above 100 is ERROR 211 naming it, not the expression's 233.
+    text = slurp(deck);
+    {
+        const auto from = text.find("[LID_NODES]\n"), to = text.find("[CONTROLS]\n");
+        ASSERT_TRUE(from != std::string::npos && to != std::string::npos && from < to);
+        const std::string block = text.substr(from, to - from);
+        text.erase(from, to - from);
+        text.insert(text.find("[STORAGE]\n"), block);
+    }
+    edit(text, "A Train 0", "A Train 0\nA Train 0");
+    edit(text, "V_BR 3 BOTTOM", "V_BR 3 BOTTOM\nV_BR 3 BOTTOM");
+    edit(text, "Train 3 REACTIVE 10 2 R = 0.1", "Train 3 REACTIVE 101 2 R = 0.1");
+    edit(text, "Train 2 .03 2 1.6 .5 .0001", "Train 2 .03 abc 1.6 .5 .0001");
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_lidnode_case.v6");
+    EXPECT_EQ(allErrors(rpt),
+              (Lines{"ERROR 211: invalid number 101" + at(text, "Train 3 REACTIVE 101 2 R = 0.1"),
+                     "ERROR 211: invalid number abc" + at(text, "Train 2 .03 abc 1.6 .5 .0001")}))
+        << slurp(rpt);
+    for (const std::string& want :
+         {"duplicate assignment: A at line " + std::to_string(lineOf(text, "A Train 0") + 1),
+          "duplicate LID outlet anchor: V_BR at line " +
+              std::to_string(lineOf(text, "V_BR 3 BOTTOM") + 1)})
+        EXPECT_NE(slurp(rpt).find(want), std::string::npos) << want << "\n" << slurp(rpt);
+
+    // A quoted control name with a space is one token in every node-LID section, and a treatment
+    // expression still starts after DECAY (its tokens joined as [TREATMENT] joins them).
+    text = slurp(deck);
+    for (auto at = text.find("Train"); at != std::string::npos; at = text.find("Train", at + 12))
+        text.replace(at, 5, "\"Train Long\"");
+    std::ofstream(inp) << text;
+    EXPECT_EQ(v6First(inp, "number_fields/_six_lidnode_case.v6"), "") << slurp(rpt);
+
+    // A name never defined is ERROR 209 naming it, the control or pollutant after a row's first
+    // token too, at its row; a duplicate keeps v6's text at its row.
+    text = slurp(deck);
+    edit(text, "B Train 0 BOTTOM SEALED", "B Nope 0 BOTTOM SEALED");
+    edit(text, "V_BR 3 BOTTOM", "V_XX 3 BOTTOM");
+    edit(text, "Train 3 REACTIVE 10 2 R = 0.1", "Train 3 SILT 10 2 R = 0.1");
+    edit(text, "Train 3 .03 2 1.6 .5 .0001",
+         "Train 3 .03 2 1.6 .5 .0001\nTrain 3 .03 2 1.6 .5 .0001");
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_lidnode_case.v6");
+    const Lines errors = allErrors(rpt);
+    for (const auto& want :
+         {"ERROR 209: undefined object Nope" + at(text, "B Nope 0 BOTTOM SEALED"),
+          "ERROR 209: undefined object V_XX" + at(text, "V_XX 3 BOTTOM"),
+          "ERROR 209: undefined object SILT" + at(text, "Train 3 SILT 10 2 R = 0.1")})
+        EXPECT_NE(std::find(errors.begin(), errors.end(), want), errors.end()) << want << "\n"
+                                                                               << slurp(rpt);
+    EXPECT_NE(slurp(rpt).find("[LID_RICHARDS] duplicate material for layer 3 of Train at line " +
+                              std::to_string(lineOf(text, "Train 3 .03 2 1.6 .5 .0001") + 1)),
+              std::string::npos)
+        << slurp(rpt);
+}
+
 // Rows of the 6.0-only sections the sweep cannot make: short rows, keywords, names, negatives, a
 // section above the one that declares its names, a refused row whose name a conduit uses, and the
 // number spellings P0 settled (a leading '+' reads, hex does not).

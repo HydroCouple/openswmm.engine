@@ -23,6 +23,21 @@ retroactive.
 
 ## [Unreleased]
 
+- **Every bad row of the node-LID sections is listed at its line, a word in a field named with SWMM 5's code.**
+  `[LID_NODES]`, `[LID_NODE_OUTLETS]`, `[LID_RICHARDS]` and `[LID_LAYER_TREATMENT]` listed a refused row as `Invalid
+  [LID_NODES] row: <row>` (or `Invalid or duplicate [LID_RICHARDS] material: <row>`) with no code or line; now each bad
+  row is listed at its line, ERROR 211 for a number, 205 for a keyword, 203 for a short row and 233 for a treatment
+  expression that does not parse (`ERROR 211: invalid number 120 in [LID_NODES] SATURATION (0..100 percent)`); a rule
+  about the row as a whole (a layer that is not MEDIA or AGGREGATE, a duplicate, too many items) keeps v6's text, now at
+  the row's line. A node, link, LID control or pollutant never defined is ERROR 209 naming it at its row (a control or
+  pollutant after the row's first token named that first token, a name that exists). A treatment expression that does
+  not start with R or C is ERROR 205, as in `[TREATMENT]`. Refused where they read before: a hexadecimal number (`0x10`,
+  read by strtod or a stream). Read where they were refused: a `[LID_RICHARDS]` or `[LID_LAYER_TREATMENT]` layer or cell
+  count written `2.0`, a quoted `[LID_LAYER_TREATMENT]` name, and a quoted name with a space in either (the stream kept
+  the quotes and split at the space). A treatment expression is its tokens joined by one space, as `[TREATMENT]` and
+  SWMM 5 join them (it was the rest of the row as written). No deck reads differently: of 147,527 .inp files scanned,
+  only test scratch copies have such a row. `NumberFields.SixOnlyLidNodeReadersNameWords` (swept with `abc` over the new
+  `number_fields/six_lidnode.inp`) (openswmm.engine.benchmarks#10).
 - **Every bad row of the `[2D_*]` surface sections is listed at its line, a word in a field named with SWMM 5's code.**
   `[2D_OPTIONS]`, the mesh rows, the node maps, boundary conditions, edge conveyance, infiltration, initial and
   boundary quality stopped at their first bad row and failed the read with error code 5 and no line number; now each
