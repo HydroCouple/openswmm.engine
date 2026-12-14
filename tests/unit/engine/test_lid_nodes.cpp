@@ -372,6 +372,113 @@ TEST(LidNodes, MobileDepthVolumeInverseAcrossEveryLayer) {
         EXPECT_NEAR(node::getDepth(c.nodes, 0, v, &c.tables, 0, &c.node_subtypes), depth, 1.e-12);
     }
 }
+namespace {
+/**
+ * @brief Write the Richards stack deck of soa_richards_lid with an outlet pipe of the given diameter.
+ *
+ * S is a 100 ft2 storage carrying the NODE stack with Richards flow, 0.05 cfs of dry-weather inflow and
+ * one circular conduit D to the outfall O. The pipe stays dry for the whole run: the stack holds the
+ * inflow.
+ * @param[in] dir Existing output directory.
+ * @param[in] stem File stem.
+ * @param[in] diameter Pipe diameter in ft.
+ * @return Path of the written deck.
+ */
+std::string writeDryOutletDeck(const std::filesystem::path& dir, const char* stem,
+                               double diameter) {
+    const auto inp = (dir / (std::string(stem) + ".inp")).string();
+    std::ofstream f(inp);
+    f << R"([OPTIONS]
+FLOW_UNITS CFS
+FLOW_ROUTING DYNWAVE
+START_DATE 01/01/2004
+END_DATE 01/01/2004
+END_TIME 00:05:00
+ROUTING_STEP 00:00:01
+VARIABLE_STEP 0
+REPORT_STEP 00:01:00
+IGNORE_QUALITY YES
+[STORAGE]
+S 0 2 0 FUNCTIONAL 0 0 100 0 0
+[OUTFALLS]
+O 0 FREE NO
+[CONDUITS]
+D S O 10 .013 .75 0 0 0
+[XSECTIONS]
+D CIRCULAR )"
+      << diameter << R"( 0 0 0
+[DWF]
+S FLOW .05
+[LID_CONTROLS]
+Stack NODE
+Stack SURFACE 6 .1
+Stack MEDIA 12 .45 .2 .08 2 10 3
+Stack AGGREGATE 6 .4 100
+Stack BOTTOM .5 0
+[LID_NODES]
+S Stack 10
+[LID_RICHARDS]
+Stack OPTIONS 4 1e-7 1e-5 30
+Stack 2 .03 2 1.6 .5 .0001
+Stack 3 .03 2 1.6 .5 .0001
+)";
+    return inp;
+}
+}
+
+// Issue #294: the cold start seeded a conduit's opening depth and volume from its end nodes'
+// reported depths. A Richards LID node reports the depth of its stack while its port sits in
+// unsaturated media, so the first step found the conduit dry and the node's volume equation
+// credited the node the phantom opening volume: 4.04 ft3 on a 15 ft3 node for a 2 ft pipe. The
+// water a dry outlet pipe's diameter can add to its LID node is nothing.
+TEST(LidNodes, DryOutletPipeDiameterDoesNotFeedTheNode) {
+    auto dir =
+        std::filesystem::path(OPENSWMM_TEST_SOURCE_DIR) / "../../output/lid_nodes_2026_12_14";
+    std::filesystem::create_directories(dir);
+    struct Run {
+        double initial; // S mobile + retained water before the first step
+        double after;   // the same after one 1 s step
+        double ledger;  // routing_init_storage
+        double pipe;    // D's volume after one step
+    };
+    auto run = [&](const char* stem, double diameter, Run& r) {
+        const auto inp = writeDryOutletDeck(dir, stem, diameter);
+        SWMMEngine e;
+        ASSERT_EQ(e.open(inp.c_str(), (dir / (std::string(stem) + ".rpt")).string().c_str(),
+                         (dir / (std::string(stem) + ".out")).string().c_str()),
+                  0);
+        ASSERT_EQ(e.initialize(), 0);
+        ASSERT_EQ(e.start(1), 0);
+        const auto& c = e.context();
+        const int s = c.node_names.find("S");
+        const int d = c.link_names.find("D");
+        ASSERT_GE(s, 0);
+        ASSERT_GE(d, 0);
+        r.initial = c.nodes.volume[s] + lidnode::heldVolume(c, s);
+        r.ledger = c.mass_balance.routing_init_storage;
+        double t = 0;
+        ASSERT_EQ(e.step(&t), 0);
+        r.after = c.nodes.volume[s] + lidnode::heldVolume(c, s);
+        r.pipe = c.links.volume[d];
+        e.end();
+        e.close();
+    };
+    Run narrow{}, wide{};
+    run("dry_outlet_0p1ft", 0.1, narrow);
+    run("dry_outlet_2ft", 2.0, wide);
+    ASSERT_GT(narrow.initial, 10.0) << "the stack's initial moisture is the node's water";
+    EXPECT_NEAR(narrow.initial, wide.initial, 1e-9);
+    // The pipe is dry after the step in both decks.
+    EXPECT_LT(narrow.pipe, 1e-3);
+    EXPECT_LT(wide.pipe, 1e-3);
+    // One second of 0.05 cfs is all the node may gain, whatever the pipe's diameter.
+    EXPECT_NEAR(narrow.after - narrow.initial, 0.05, 1e-3) << "narrow pipe";
+    EXPECT_NEAR(wide.after - wide.initial, 0.05, 1e-3) << "wide pipe (was +4.09 ft3)";
+    // The ledger opens with the node's water and a dry pipe's wetting volume, nothing more.
+    EXPECT_NEAR(narrow.ledger, narrow.initial, 1e-3);
+    EXPECT_NEAR(wide.ledger, wide.initial, 1e-3) << "was +4.04 ft3 of phantom pipe volume";
+}
+
 TEST(LidNodes, RoutedBucketConservation) {
     auto dir =
         std::filesystem::path(OPENSWMM_TEST_SOURCE_DIR) / "../../output/lid_nodes_2026_10_04";

@@ -43,6 +43,13 @@ retroactive.
   relative, and everything else is identical, also with every advance split into one cycle per
   round. Run time falls up to 10 % and GPU time up to 15 % (80k cells, LTS 4). (#296)
 
+- **A conduit on a LID node opens dry when its port is dry.** The 6.0 cold start seeded a conduit's
+  initial depth and volume from its end nodes' reported depths. A LID node reports the depth of its
+  stack while its port can sit in unsaturated media, so a conduit leaving it opened holding water the
+  first dynamic-wave step found absent, and the node's volume equation credited the node that water:
+  on `soa_richards_lid` with a 2 ft outlet pipe, 4.04 ft3 on a node holding 15.09 ft3, invisible to the
+  continuity table because the initial stored volume carried the same phantom. Both seeds now read the
+  LID port head the step reads. Decks without conduits on LID nodes are unchanged (#294).
 - **The WebGPU 2D marcher reads back only the cells its applied sources touched in a round.** Each
   round read back every cell's infiltration, evaporation and coupling ledgers (24 bytes a cell) and
   folded them over the whole mesh, although a round usually touches a few cells. A new kernel now

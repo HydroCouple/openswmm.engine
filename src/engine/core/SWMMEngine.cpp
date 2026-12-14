@@ -1763,12 +1763,18 @@ int SWMMEngine::initialize() noexcept {
             int n2 = ctx_.links.node2[uj];
             if (n1 < 0 || n2 < 0)
                 continue;
-            double y1 =
-                std::clamp(ctx_.nodes.depth[static_cast<std::size_t>(n1)] - ctx_.links.offset1[uj],
-                           0.0, yfull);
-            double y2 =
-                std::clamp(ctx_.nodes.depth[static_cast<std::size_t>(n2)] - ctx_.links.offset2[uj],
-                           0.0, yfull);
+            // The end depths come from the heads the first dynamic-wave step reads
+            // (computeDepthsAndWidths): a LID node's port head, not its reported
+            // depth. A Richards node reports the depth of its stack while its port
+            // sits in unsaturated media, so a conduit seeded from the reported
+            // depth opened holding water the first step found absent, and the
+            // LID node was credited the difference (issue #294).
+            double y1 = std::clamp(lidnode::portDepth(ctx_, n1, ctx_.links.offset1[uj]) -
+                                       ctx_.links.offset1[uj],
+                                   0.0, yfull);
+            double y2 = std::clamp(lidnode::portDepth(ctx_, n2, ctx_.links.offset2[uj]) -
+                                       ctx_.links.offset2[uj],
+                                   0.0, yfull);
             double y = std::max(0.5 * (y1 + y2), constants::FUDGE);
             ctx_.links.depth[uj] = y;
             ctx_.links.old_depth[uj] = y;
