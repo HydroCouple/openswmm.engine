@@ -70,8 +70,9 @@ namespace openswmm::twoD {
  * REPORT_2D_VARIABLES/SPECIES consume all value tokens; most other keys use first value and
  * ignore surplus. Enum values/ranges are checked per key, but numeric parsing is not uniformly
  * finite: DISPERSION and report/infil duration explicitly enforce finiteness, while several
- * legacy scalars can retain NaN/Inf or unbounded values for later validation. Some branches
- * assign before returning a diagnostic, so use a copy for transactional edits. Retired
+ * legacy scalars can retain NaN/Inf or unbounded values for later validation. A refused value
+ * leaves its option as it was. A diagnostic names the refused token with legacy's code (205 key or
+ * word, 211 number, 213 duration, 203 short row; benchmarks #10 P9b). Retired
  * keys/INTEGRATOR values append warning and return success only with a nonnull warning sink;
  * otherwise diagnostic failure. No physical owner rebuild or clock advance; allocations can
  * throw after partial options/warnings changes.
@@ -93,8 +94,9 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
  * surplus ignored. Syntax errors return before resizing, but no finite/geometry/duplicate-tag
  * validation occurs. No topology/physical owner rebuild or clock advance occurs. Requires
  * exclusive authoring access; allocation may throw after resizing/appending begins. Numeric
- * helpers accept full strtod/strtol syntax without general finite/range/errno checks; deferred
- * model validation remains necessary.
+ * helpers accept strtod/strtol syntax except hex, without general finite/range/errno checks;
+ * deferred model validation remains necessary. A diagnostic names the refused token with legacy's
+ * code (203 short row, 211 number; benchmarks #10 P9b).
  */
 std::string parse2DVertexLine(const std::vector<std::string>& tokens, MeshData& mesh);
 
@@ -109,12 +111,14 @@ std::string parse2DVertexLine(const std::vector<std::string>& tokens, MeshData& 
  *
  * @details Vertex indices are zero-based integer tokens, with mesh range/degeneracy/orientation
  * checked later. INIT_DEPTH optional numeric nonnegative authored mean depth; a nonnumeric fifth
- * token is legacy TAG. Sixth is TAG only with numeric depth. Mannings n is retained without
+ * token is legacy TAG when it is the last, refused (211) when a sixth follows. Sixth is TAG only
+ * with numeric depth. Mannings n is retained without
  * positivity validation. Refuses triangles after any quad to preserve unified cell numbering;
  * surplus ignored. No topology/physical owner rebuild or clock advance occurs. Requires
  * exclusive authoring access; allocation may throw after resizing/appending begins. Numeric
- * helpers accept full strtod/strtol syntax without general finite/range/errno checks; deferred
- * model validation remains necessary.
+ * helpers accept strtod/strtol syntax except hex, without general finite/range/errno checks;
+ * deferred model validation remains necessary. A diagnostic names the refused token with legacy's
+ * code (203 short row, 211 number; benchmarks #10 P9b).
  */
 std::string parse2DTriangleLine(const std::vector<std::string>& tokens, MeshData& mesh);
 
@@ -126,15 +130,16 @@ std::string parse2DTriangleLine(const std::vector<std::string>& tokens, MeshData
  *
  * - Argument tokens (in): V1 V2 V3 V4 MANNINGS_N [INIT_DEPTH] [TAG], zero-based int vertex
  * indices in cyclic order. Numeric optional mean depth must be nonnegative; nonnumeric optional
- * token is TAG.
+ * token is TAG when it is the last, refused (211) when a seventh follows.
  * - Argument mesh (in,out): Appends one four-vertex cell after existing unified cells, retaining
  * authored length/depth units and n coefficient. Earlier rows retained on syntax error.
  * @return Empty on parsed row, otherwise arity/index/numeric/depth diagnostic.
  * @note No finite/index-upper-bound/convexity/degeneracy validation; caller keeps all triangles
  * before quads. Surplus ignored. No topology/physical owner rebuild or clock advance occurs.
  * Requires exclusive authoring access; allocation may throw after resizing/appending begins.
- * Numeric helpers accept full strtod/strtol syntax without general finite/range/errno checks;
- * deferred model validation remains necessary.
+ * Numeric helpers accept strtod/strtol syntax except hex, without general finite/range/errno
+ * checks; deferred model validation remains necessary. A diagnostic names the refused token with
+ * legacy's code (203 short row, 211 number; benchmarks #10 P9b).
  */
 std::string parse2DQuadLine(const std::vector<std::string>& tokens, MeshData& mesh);
 
@@ -198,9 +203,9 @@ struct TagIndex {
  *
  * @details Resolves zero-based index first, then exact tag fallback (including out-of-range
  * numeric tags), first matching tag wins. Stores deferred native node name; optional CD
- * dimensionless/AREA project-length2 are applied only when numeric, malformed optional tokens
- * are silently ignored. Valid optional values are not range/finite checked. No node-name lookup
- * yet; surplus ignored. Name allocation can throw; exclusive edit access, later
+ * dimensionless/AREA project-length2, `*` leaving either unset; any other word refuses the row
+ * (211), an unknown vertex is 209. Valid optional values are not range/finite checked. No
+ * node-name lookup yet; surplus ignored. Name allocation can throw; exclusive edit access, later
  * resolution/scaling required.
  */
 std::string parse2DVertexNodeMapLine(const std::vector<std::string>& tokens, MeshData& mesh,
@@ -219,8 +224,10 @@ std::string parse2DVertexNodeMapLine(const std::vector<std::string>& tokens, Mes
  *
  * @details Resolves zero-based unified cell index or exact first matching tag fallback,
  * including out-of-range numeric tags. Every row appends a distinct coupling (multiple nodes per
- * cell) and updates legacy per-cell name/CD/area mirror, last row wins there. Optional malformed
- * CD/area is ignored; no finite/sign/node-name check, retained AREA in project-length2. Array
+ * cell) and updates legacy per-cell name/CD/area mirror, last row wins there. `*` leaves an
+ * optional CD/area unset; any other word refuses the row (211), an unknown cell is 209; no
+ * finite/sign/node-name check,
+ * retained AREA in project-length2. Array
  * mirrors change before vector append, so allocation failure can leave partial mutation. No
  * runtime owner rebuild or physics/calendar advance; exclusive authoring access and prepared
  * per-cell arrays required.
@@ -310,7 +317,8 @@ parse2DEdgeConveyanceLine(const std::vector<std::string>& tokens,
  * ignored.
  * - Argument infil (in,out): Replaces authored cadence seconds on accepted duration, otherwise
  * unchanged.
- * @return Empty on empty/accepted row, otherwise key/arity/negative parsed duration diagnostic.
+ * @return Empty on empty/accepted row, otherwise key/arity/duration diagnostic (a word or a
+ * negative duration: 213).
  * @note Zero defers to wet-step resolution. This branch checks <0 without an independent finite
  * check. Does not resolve methods/advance infiltration capacity or clocks; serial authoring
  * only.
@@ -518,8 +526,9 @@ std::string format2DOptionValueEx(const SolverOptions2D& opts, const Infil2D* in
  * delegated to registry.
  * @note Captured references remain externally owned. Infiltration target is taken from callback
  * context twod_io.infil (null skips). Mesh-file handler takes first FILE row only and preserves
- * raw unquoted path spacing. Row handlers tokenize/skip blanks, stop on first diagnostic with
- * context code5/raw line, retaining earlier rows; options receive warning sink for retired-key
+ * raw unquoted path spacing. Row handlers tokenize/skip blanks and list each refused row in
+ * ctx.errors at its line, retaining accepted rows; a refused mesh row also sets error code 5,
+ * so the open fails even when lenient; options receive warning sink for retired-key
  * compatibility. No automatic reset/rollback/model activation/clock advance. Allocation can
  * leave registration partial; callbacks/parsers may throw. Requires serial registry/model
  * lifecycle.
@@ -641,7 +650,7 @@ parse2DBoundaryQualityLine(const std::vector<std::string>& tokens,
  * - Argument pending_bq_rows (in,out): Optional borrowed boundary-quality target; null omits its
  * handler.
  * @return Empty on successful InputReader read/adoption; otherwise path-qualified parse/read
- * diagnostic.
+ * diagnostic: the sidecar's first refused row with legacy's code and its sidecar line.
  * @note Registry excludes 2D_MESH_FILE to prevent recursion. Pre-scans SI marker, then uses
  * detached context for reader errors. Mesh/options/pending rows are direct targets, so errors
  * may leave partial append/mutation; only infiltration parses privately before adoption. No unit

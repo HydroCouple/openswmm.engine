@@ -1613,16 +1613,16 @@ int lineOf(const std::string& text, const std::string& row) {
 }
 
 /**
- * Sweep @p deck's rows in @p sections: each token after a row's name becomes `abc` (a KEY=VALUE
- * token's value only), and v6's first error must name it at the row's line, with a legacy code
- * that starts the report's line when @p coded. @p skip(section, tok, ti) leaves token ti out. A
- * miss is kept as
+ * Sweep @p deck's rows in @p sections: each token from @p first on (after a row's name by
+ * default) becomes `abc` (a KEY=VALUE token's value only), and v6's first error must name it at
+ * the row's line, with a legacy code that starts the report's line when @p coded.
+ * @p skip(section, tok, ti) leaves token ti out. A miss is kept as
  * number_fields/_mismatch_<deck>_L<line>_T<token>.inp.
  * @return The misses, one line each; @p mutants counts the mutants made.
  */
 template <class Skip>
 Lines sweepSixDeck(const std::string& deck, const std::set<std::string>& sections, Skip skip,
-                   int& mutants, bool coded = false) {
+                   int& mutants, bool coded = false, std::size_t first = 1) {
     const std::string stem = fs::path(deck).stem().string();
     for (const auto& f : fs::directory_iterator("number_fields"))
         if (f.path().filename().string().rfind("_mismatch_" + stem + "_", 0) == 0)
@@ -1641,7 +1641,7 @@ Lines sweepSixDeck(const std::string& deck, const std::set<std::string>& section
             continue;
         std::istringstream row(s.substr(0, s.find(';')));
         Lines tok{std::istream_iterator<std::string>(row), std::istream_iterator<std::string>()};
-        for (std::size_t ti = 1; ti < tok.size(); ++ti) {
+        for (std::size_t ti = first; ti < tok.size(); ++ti) {
             if (tok[ti].front() == '"' || skip(section, tok, ti))
                 continue;
             Lines mut = tok;
@@ -1887,6 +1887,134 @@ TEST(NumberFields, SixOnlyGroundwaterReadersNameWords) {
                               "mesh conversion and unreviewed distribution are unavailable." +
                               at(text, "S2  SUBCATCH  UNIFORM  EXTRA") +
                               " of [2D_SURFACE_OWNERSHIP]"),
+              std::string::npos)
+        << slurp(rpt);
+}
+
+// The [2D_OPTIONS], mesh, node-map, boundary, conveyance, infiltration and 2D quality readers
+// (SectionHandlers2D), which sent a row's error through the open's one message, list each bad row
+// at its line too (benchmarks #10 P9b), the first token included: in most of these sections it is
+// a number. A refused mesh row still fails the open, lenient or not (owner, 2026-12-14); a
+// [2D_MESH_FILE] keeps one message, now with the code and the mesh file's own line. Names looked up
+// only at initialize (node, species, tag, series) are not swept here.
+TEST(NumberFields, SixOnlyMeshReadersNameWords) {
+    const auto upper = [](const std::string& t) { return openswmm::input::Tokenizer::to_upper(t); };
+    const auto skip = [&](const std::string& section, const Lines& tok, std::size_t ti) {
+        if (section == "2D_VERTICES")
+            return ti == 3;            // TAG
+        if (section == "2D_TRIANGLES") // TAG; a lone fifth column is INIT_DEPTH or the TAG
+            return ti == 5 || (ti == 4 && tok.size() == 5);
+        if (section == "2D_QUADS")
+            return ti == 6 || (ti == 5 && tok.size() == 6);
+        if (section == "2D_VERTEX_NODE_MAP" || section == "2D_TRIANGLE_NODE_MAP")
+            return ti == 1;                      // the node
+        if (section == "2D_BOUNDARY_CONDITIONS") // PARAM_2 is reserved; GROUP; a series or curve
+            return ti == 4 || ti == 5 ||
+                   (ti == 3 && std::set<std::string>{"TS_STAGE", "TS_FLOW", "RATING_CURVE"}.count(
+                                   upper(tok[2])) != 0);
+        if (section == "2D_INFILTRATION_DEFAULTS")
+            return ti == 0; // the tag
+        if (section == "2D_INITIAL_QUALITY" || section == "2D_INITIAL_BED_QUALITY")
+            return tok[ti] == "TSS" || tok[ti] == "pan" || tok[ti] == "lot";
+        if (section == "2D_BOUNDARY_QUALITY")
+            return ti == 2; // the species
+        return false;
+    };
+    const std::string deck = "number_fields/six_mesh2d.inp";
+    ASSERT_EQ(v6First(deck, "number_fields/_six_message.v6"), "")
+        << deck << ": run from tests/unit/engine/data";
+    int mutants = 0;
+    const Lines misses = sweepSixDeck(
+        deck,
+        {"2D_OPTIONS", "2D_VERTICES", "2D_TRIANGLES", "2D_QUADS", "2D_INITIAL_VELOCITY",
+         "2D_INITIAL_HGL", "2D_VERTEX_NODE_MAP", "2D_TRIANGLE_NODE_MAP", "2D_BOUNDARY_CONDITIONS",
+         "2D_EDGE_CONVEYANCE", "2D_INFILTRATION_OPTIONS", "2D_INFILTRATION_DEFAULTS",
+         "2D_INFILTRATION", "2D_INITIAL_QUALITY", "2D_INITIAL_BED_QUALITY", "2D_BOUNDARY_QUALITY"},
+        skip, mutants, true, 0);
+    EXPECT_GE(mutants, 220);
+    EXPECT_TRUE(misses.empty()) << sweepMisses(misses, mutants);
+
+    const auto edit = [](std::string& text, const std::string& row, const std::string& with) {
+        const auto at = text.find("\n" + row + "\n");
+        ASSERT_NE(at, std::string::npos) << row;
+        text.replace(at + 1, row.size(), with);
+    };
+    const auto at = [](const std::string& text, const std::string& row) {
+        return " at line " + std::to_string(lineOf(text, row));
+    };
+    const auto lenientOpen = [](const std::string& inp) {
+        SWMM_Engine e = swmm_engine_create();
+        swmm_engine_set_lenient_open(e, 1);
+        const int rc = swmm_engine_open(e, inp.c_str(), "number_fields/_six_message_case.v6.rpt",
+                                        "number_fields/_six_message_case.v6.out", nullptr);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+        return rc;
+    };
+    const std::string inp = "number_fields/_six_message_case.inp";
+    const std::string rpt = "number_fields/_six_message_case.v6.rpt";
+
+    // Rows other than the mesh: every bad row is listed, two in one section too; an INTEGRATOR
+    // word that never was one (it warned as a retired solver), a step word, hex, a node-map CD
+    // word (ignored before), a short WALL_DRAG row and a negative INFIL_STEP. v6's own text keeps
+    // its line. The rows are skipped, so a lenient open goes on.
+    std::string text = slurp(deck);
+    edit(text, "INTEGRATOR EXPLICIT", "INTEGRATOR RK4");
+    edit(text, "COUPLING_POND_RELAX 0", "COUPLING_POND_RELAX 0x10");
+    edit(text, "REPORT_2D_STEP 00:05:00", "REPORT_2D_STEP soon");
+    edit(text, "GW_ET AUTO", "GW_ET AUTO\nINTEGRATOR CVODE");
+    edit(text, "0  O1  0.7  1.0", "0  O1  0.7  big");
+    edit(text, "1  2  WALL_DRAG  0.1", "1  2  WALL_DRAG");
+    edit(text, "0  2  0.5", "2  2  0.5");
+    edit(text, "INFIL_STEP 00:01:00", "INFIL_STEP -5");
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_message_case.v6");
+    EXPECT_EQ(allErrors(rpt),
+              (Lines{"ERROR 205: invalid keyword RK4" + at(text, "INTEGRATOR RK4"),
+                     "ERROR 211: invalid number 0x10" + at(text, "COUPLING_POND_RELAX 0x10"),
+                     "ERROR 213: invalid date/time soon" + at(text, "REPORT_2D_STEP soon"),
+                     "ERROR 211: invalid number big" + at(text, "0  O1  0.7  big"),
+                     "ERROR 203: too few items" + at(text, "1  2  WALL_DRAG"),
+                     "ERROR 213: invalid date/time -5" + at(text, "INFIL_STEP -5")}))
+        << slurp(rpt);
+    EXPECT_NE(slurp(rpt).find("[2D_EDGE_CONVEYANCE] FROM_VERTEX and TO_VERTEX must differ" +
+                              at(text, "2  2  0.5") + " of [2D_EDGE_CONVEYANCE]"),
+              std::string::npos)
+        << slurp(rpt);
+    EXPECT_EQ(lenientOpen(inp), 0) << slurp(rpt);
+
+    // Mesh rows: every bad row is listed, two in one section too, and the open fails even when
+    // lenient. A word for INIT_DEPTH with a TAG after it is refused; alone it is the TAG. A refused
+    // row keeps its slot but not its TAG, so a map row naming that TAG is refused too.
+    text = slurp(deck);
+    edit(text, "10.0  0.0 -10.0", "10.0  0.0");
+    edit(text, "20.0 10.0 -10.0", "20.0 0x1p3 -10.0");
+    edit(text, "0 1 2 0.03 0.5 pan", "0 1 2 0.03 deep pan");
+    edit(text, "0 2 3 0.03 0.25", "0 2 3 0.03 wet");
+    edit(text, "1 4 5 2 0.03 0.2 lot", "1 4 5 2");
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_message_case.v6");
+    EXPECT_EQ(allErrors(rpt),
+              (Lines{"ERROR 203: too few items" + at(text, "10.0  0.0\n"),
+                     "ERROR 211: invalid number 0x1p3" + at(text, "20.0 0x1p3 -10.0"),
+                     "ERROR 211: invalid number deep" + at(text, "0 1 2 0.03 deep pan"),
+                     "ERROR 203: too few items" + at(text, "1 4 5 2\n"),
+                     "ERROR 209: undefined object pan" + at(text, "pan  J1  0.5  2.0")}))
+        << slurp(rpt);
+    EXPECT_NE(lenientOpen(inp), 0);
+
+    // A [2D_MESH_FILE]: one message, its first bad row with the code and the mesh file's line.
+    text = slurp(deck);
+    text = text.substr(0, text.find("[2D_VERTICES]")) +
+           "[2D_MESH_FILE]\nFILE _six_mesh2d_case.2dm\n\n[REPORT]\nINPUT NO\n";
+    std::ofstream(inp) << text;
+    std::ofstream("number_fields/_six_mesh2d_case.2dm")
+        << "[2D_VERTICES]\n0 0 -10\n10 0 -10\nabc 10 -10\n0 10 -10\n"
+           "[2D_TRIANGLES]\n0 1 2 0.03\n0 2 3 x\n";
+    v6First(inp, "number_fields/_six_message_case.v6");
+    EXPECT_NE(slurp(rpt).find("2D_MESH_FILE: error reading 'number_fields/_six_mesh2d_case.2dm': "
+                              "ERROR 211: invalid number abc in [2D_VERTICES] X. at line 4 of "
+                              "[2D_VERTICES]"),
               std::string::npos)
         << slurp(rpt);
 }

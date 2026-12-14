@@ -88,16 +88,15 @@ void DefaultInputPlugin::registerContextSections(SimulationContext& ctx) {
         registry_.register_custom(
             "2D_OPTIONS", [options = io.options](SimulationContext& model,
                                                  const std::vector<std::string>& lines) {
+                // Each refused row listed at its line (benchmarks #10 P9b), as the router's.
                 for (const auto& line : lines) {
+                    model.input_row(lines, line);
                     const auto tokens = input::Tokenizer::tokenize(line);
                     if (tokens.empty())
                         continue;
-                    const auto error = twoD::parse2DOptionsLine(tokens, *options, &model.warnings);
-                    if (!error.empty()) {
-                        model.error_code = 5; // SWMM_ERR_PARSE
-                        model.error_message = "[2D] " + error + " — line: " + line;
-                        return;
-                    }
+                    auto error = twoD::parse2DOptionsLine(tokens, *options, &model.warnings);
+                    if (!error.empty())
+                        model.errors.push_back(std::move(error));
                 }
             });
     }

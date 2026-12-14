@@ -189,7 +189,8 @@ bool isPlainDecimal(std::string_view s) noexcept {
  * @return The value, even on failure. A plain decimal goes through openswmm::from_chars_double
  * (std::from_chars, or C-locale strtod_l where the library lacks it); a range error there (1e400,
  * 1e-400) and every other token use C-locale strtod, so the accepted syntax is strtod's: leading
- * whitespace and '+', hex floats, inf/infinity/nan, overflow to inf, underflow to 0.
+ * whitespace and '+', inf/infinity/nan, overflow to inf, underflow to 0. Hex is refused, as
+ * input::parse_double_strict refuses it on every platform (benchmarks #10 P0 and P9b).
  * @note Caller applies physical/unit/sign/finite checks; no model mutation.
  */
 double tryParseDouble(std::string_view s, bool& ok) {
@@ -201,6 +202,13 @@ double tryParseDouble(std::string_view s, bool& ok) {
             ok = true;
             return v;
         }
+    }
+    std::string_view digits = s.substr(std::min(s.find_first_not_of(" \t\n\v\f\r"), s.size()));
+    if (!digits.empty() && (digits[0] == '+' || digits[0] == '-'))
+        digits.remove_prefix(1);
+    if (digits.size() > 1 && digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) {
+        ok = false;
+        return 0.0;
     }
     char stack[64];
     std::string heap;
@@ -274,6 +282,12 @@ std::string retiredOption(const std::string& what, std::vector<std::string>* war
     return what + RETIRED_SUFFIX;
 }
 
+/// A [2D_OPTIONS] value's error naming it with legacy's @p code (benchmarks #10 P9b): @p what
+/// names the key and, where it helps, the values it takes.
+std::string optionError(int code, const std::string& val, const std::string& what) {
+    return input::token_error(code, val, "[2D_OPTIONS] " + what);
+}
+
 } // anonymous namespace
 
 /**
@@ -283,8 +297,9 @@ std::string retiredOption(const std::string& what, std::vector<std::string>* war
  * REPORT_2D_VARIABLES/SPECIES consume all value tokens; most other keys use first value and
  * ignore surplus. Enum values/ranges are checked per key, but numeric parsing is not uniformly
  * finite: DISPERSION and report/infil duration explicitly enforce finiteness, while several
- * legacy scalars can retain NaN/Inf or unbounded values for later validation. Some branches
- * assign before returning a diagnostic, so use a copy for transactional edits. Retired
+ * legacy scalars can retain NaN/Inf or unbounded values for later validation. A refused value
+ * leaves its option as it was. A diagnostic names the refused token with legacy's code (205 key or
+ * word, 211 number, 213 duration, 203 short row; benchmarks #10 P9b). Retired
  * keys/INTEGRATOR values append warning and return success only with a nonnull warning sink;
  * otherwise diagnostic failure. No physical owner rebuild or clock advance; allocations can
  * throw after partial options/warnings changes.
@@ -292,60 +307,67 @@ std::string retiredOption(const std::string& what, std::vector<std::string>* war
 std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOptions2D& opts,
                                std::vector<std::string>* warnings) {
     if (tokens.size() < 2)
-        return "Expected PARAMETER VALUE";
+        return input::token_error(ERR_ITEMS, "", "[2D_OPTIONS] expects PARAMETER VALUE");
 
     const auto& key = tokens[0];
     const auto& val = tokens[1];
     bool ok = false;
 
     if (iequals(key, "MAX_TIMESTEP")) {
-        opts.max_timestep = tryParseDouble(val, ok);
+        const double x = tryParseDouble(val, ok);
         if (!ok)
-            return "Invalid MAX_TIMESTEP value";
+            return optionError(ERR_NUMBER, val, "MAX_TIMESTEP");
+        opts.max_timestep = x;
     } else if (iequals(key, "DRY_DEPTH")) {
-        opts.dry_depth = tryParseDouble(val, ok);
+        const double x = tryParseDouble(val, ok);
         if (!ok)
-            return "Invalid DRY_DEPTH value";
+            return optionError(ERR_NUMBER, val, "DRY_DEPTH");
+        opts.dry_depth = x;
     } else if (iequals(key, "COUPLING_CD")) {
-        opts.coupling_cd = tryParseDouble(val, ok);
+        const double x = tryParseDouble(val, ok);
         if (!ok)
-            return "Invalid COUPLING_CD value";
+            return optionError(ERR_NUMBER, val, "COUPLING_CD");
+        opts.coupling_cd = x;
     } else if (iequals(key, "DISPERSION")) {
         // S2: isotropic species dispersion, m2/s. Refused negative, not
         // clamped (the 1D [TRANSPORT_OPTIONS] DISPERSION convention).
-        opts.dispersion = tryParseDouble(val, ok);
-        if (!ok || !std::isfinite(opts.dispersion) || opts.dispersion < 0.0)
-            return "Invalid DISPERSION value (m2/s, must be finite and >= 0)";
+        const double x = tryParseDouble(val, ok);
+        if (!ok || !std::isfinite(x) || x < 0.0)
+            return optionError(ERR_NUMBER, val, "DISPERSION (m2/s, finite and >= 0)");
+        opts.dispersion = x;
     } else if (iequals(key, "COUPLING_SYNC")) {
-        opts.coupling_sync = tryParseDouble(val, ok);
-        if (!ok || opts.coupling_sync < 0.0)
-            return "Invalid COUPLING_SYNC value (seconds, >= 0)";
+        const double x = tryParseDouble(val, ok);
+        if (!ok || x < 0.0)
+            return optionError(ERR_NUMBER, val, "COUPLING_SYNC (seconds, >= 0)");
+        opts.coupling_sync = x;
     } else if (iequals(key, "LIMITER_EPSILON")) {
-        opts.limiter_epsilon = tryParseDouble(val, ok);
+        const double x = tryParseDouble(val, ok);
         if (!ok)
-            return "Invalid LIMITER_EPSILON value";
+            return optionError(ERR_NUMBER, val, "LIMITER_EPSILON");
+        opts.limiter_epsilon = x;
     } else if (iequals(key, "FLUX_DH_EPS")) {
-        opts.flux_dh_eps = tryParseDouble(val, ok);
+        const double x = tryParseDouble(val, ok);
         if (!ok)
-            return "Invalid FLUX_DH_EPS value";
+            return optionError(ERR_NUMBER, val, "FLUX_DH_EPS");
+        opts.flux_dh_eps = x;
     } else if (iequals(key, "CELL_CLOSURE")) {
         if (iequals(val, "FLAT"))
             opts.cell_closure = CellClosure2D::FLAT;
         else if (iequals(val, "VFR"))
             opts.cell_closure = CellClosure2D::VFR;
         else
-            return "Unknown CELL_CLOSURE: " + val;
+            return optionError(ERR_KEYWORD, val, "CELL_CLOSURE (FLAT or VFR)");
     } else if (iequals(key, "FACE_RECONSTRUCTION")) {
         if (iequals(val, "MEAN"))
             opts.face_reconstruction = FaceDepth2D::MEAN;
         else if (iequals(val, "VFR_FACE"))
             opts.face_reconstruction = FaceDepth2D::VFR_FACE;
         else
-            return "Unknown FACE_RECONSTRUCTION: " + val;
+            return optionError(ERR_KEYWORD, val, "FACE_RECONSTRUCTION (MEAN or VFR_FACE)");
     } else if (iequals(key, "VFR_MIN_WET_FRAC")) {
         const double frac = tryParseDouble(val, ok);
         if (!ok || frac <= 0.0 || frac > 0.5)
-            return "Invalid VFR_MIN_WET_FRAC value (expected (0, 0.5])";
+            return optionError(ERR_NUMBER, val, "VFR_MIN_WET_FRAC (expected (0, 0.5])");
         opts.vfr_min_wet_frac = frac;
     } else if (iequals(key, "RAINFALL_MODE")) {
         if (iequals(val, "NATURAL_NEIGHBOUR") || iequals(val, "NATURAL_NEIGHBOR"))
@@ -357,14 +379,16 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "NONE"))
             opts.rainfall_mode = RainfallMode::NONE;
         else
-            return "Unknown RAINFALL_MODE: " + val;
+            return optionError(
+                ERR_KEYWORD, val,
+                "RAINFALL_MODE (NATURAL_NEIGHBOUR, NEAREST_NEIGHBOUR, SYSTEM or NONE)");
     } else if (iequals(key, "REPORT_2D")) {
         if (iequals(val, "YES") || val == "1")
             opts.report_2d = true;
         else if (iequals(val, "NO") || val == "0")
             opts.report_2d = false;
         else
-            return "Invalid REPORT_2D value (YES/NO)";
+            return optionError(ERR_KEYWORD, val, "REPORT_2D (YES/NO)");
     } else if (iequals(key, "OUTPUT_FILE")) {
         // Stored as the raw token; resolved against the .inp directory in
         // SWMMEngine::open when the Default2DOutputPlugin is instantiated.
@@ -374,9 +398,12 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         // 2026-07-29). EXPLICIT is accepted (and the default); the retired
         // CVODE/ARKODE selections warn on file load (the model opens and
         // runs the marcher — not silent, WARNING 104 names the substitution)
-        // and hard-error on the programmatic set path.
-        if (!iequals(val, "EXPLICIT"))
+        // and hard-error on the programmatic set path. Any other word was
+        // never an integrator: 205 (benchmarks #10 P9b).
+        if (iequals(val, "CVODE") || iequals(val, "ARKODE"))
             return retiredOption("INTEGRATOR " + val, warnings);
+        if (!iequals(val, "EXPLICIT"))
+            return optionError(ERR_KEYWORD, val, "INTEGRATOR (EXPLICIT)");
     } else if (iequals(key, "MOMENTUM_EQUATION")) {
         if (iequals(val, "LOCAL_INERTIAL") || iequals(val, "LI"))
             opts.momentum = Momentum2D::LOCAL_INERTIAL;
@@ -385,8 +412,9 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "DIFFUSIVE_WAVE") || iequals(val, "DW") || iequals(val, "DIFFUSIVE"))
             opts.momentum = Momentum2D::DIFFUSIVE_WAVE;
         else
-            return "Unknown MOMENTUM_EQUATION: " + val +
-                   " (expected LOCAL_INERTIAL|FULL_SWE|DIFFUSIVE_WAVE)";
+            return optionError(
+                ERR_KEYWORD, val,
+                "MOMENTUM_EQUATION (expected LOCAL_INERTIAL|FULL_SWE|DIFFUSIVE_WAVE)");
     } else if (iequals(key, "CORIOLIS")) {
         if (iequals(val, "OFF"))
             opts.coriolis = Coriolis2D::OFF;
@@ -395,7 +423,7 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "CONSTANT_F"))
             opts.coriolis = Coriolis2D::CONSTANT_F;
         else
-            return "Invalid CORIOLIS (OFF|LATITUDE|CONSTANT_F)";
+            return optionError(ERR_KEYWORD, val, "CORIOLIS (OFF|LATITUDE|CONSTANT_F)");
     } else if (iequals(key, "CORIOLIS_LATITUDE") || iequals(key, "CORIOLIS_F") ||
                iequals(key, "SMAGORINSKY_CS") || iequals(key, "EDDY_VISCOSITY_BACKGROUND") ||
                iequals(key, "MIXING_LENGTH_COEFFICIENT")) {
@@ -409,10 +437,11 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         }
         const double x = tryParseDouble(val, ok);
         if (!ok || !std::isfinite(x))
-            return "Invalid finite value for " + key;
+            return optionError(ERR_NUMBER, val, key + " (finite)");
         if (iequals(key, "CORIOLIS_LATITUDE")) {
             if (x < -90 || x > 90)
-                return "CORIOLIS_LATITUDE must be in [-90,90] degrees north";
+                return optionError(ERR_NUMBER, val,
+                                   "CORIOLIS_LATITUDE (degrees north in [-90, 90])");
             opts.coriolis_latitude = x;
             opts.coriolis_latitude_set = true;
         } else if (iequals(key, "CORIOLIS_F")) {
@@ -420,15 +449,15 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
             opts.coriolis_f_set = true;
         } else if (iequals(key, "SMAGORINSKY_CS")) {
             if (x < 0)
-                return "SMAGORINSKY_CS must be nonnegative";
+                return optionError(ERR_NUMBER, val, "SMAGORINSKY_CS (>= 0)");
             opts.smagorinsky_cs = x;
         } else if (iequals(key, "EDDY_VISCOSITY_BACKGROUND")) {
             if (x < 0)
-                return "EDDY_VISCOSITY_BACKGROUND must be nonnegative";
+                return optionError(ERR_NUMBER, val, "EDDY_VISCOSITY_BACKGROUND (>= 0)");
             opts.eddy_viscosity_background = x;
         } else {
             if (x < 0)
-                return "MIXING_LENGTH_COEFFICIENT must be nonnegative";
+                return optionError(ERR_NUMBER, val, "MIXING_LENGTH_COEFFICIENT (>= 0)");
             opts.mixing_length_coefficient = x;
         }
     } else if (iequals(key, "TURBULENCE_MODEL")) {
@@ -439,7 +468,8 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "MIXING_LENGTH"))
             opts.turbulence = Turbulence2D::MIXING_LENGTH;
         else
-            return "Invalid TURBULENCE_MODEL (NONE|SMAGORINSKY|MIXING_LENGTH)";
+            return optionError(ERR_KEYWORD, val,
+                               "TURBULENCE_MODEL (NONE|SMAGORINSKY|MIXING_LENGTH)");
     } else if (iequals(key, "FRONT_REBUILD")) {
         if (iequals(val, "AUTO"))
             opts.front_rebuild = -1;
@@ -448,25 +478,25 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "NO") || iequals(val, "OFF"))
             opts.front_rebuild = 0;
         else
-            return "Unknown FRONT_REBUILD: " + val + " (expected AUTO|YES|NO)";
+            return optionError(ERR_KEYWORD, val, "FRONT_REBUILD (expected AUTO|YES|NO)");
     } else if (iequals(key, "INFIL_MEMORY")) {
         if (iequals(val, "OFFER"))
             opts.infil_memory = 0;
         else if (iequals(val, "APPLIED"))
             opts.infil_memory = 1;
         else
-            return "Unknown INFIL_MEMORY: " + val + " (expected OFFER|APPLIED)";
+            return optionError(ERR_KEYWORD, val, "INFIL_MEMORY (expected OFFER|APPLIED)");
     } else if (iequals(key, "LAZY_SOURCE_LANDING")) {
         if (iequals(val, "STEP"))
             opts.lazy_source_landing = 0;
         else if (iequals(val, "REBUILD"))
             opts.lazy_source_landing = 1;
         else
-            return "Unknown LAZY_SOURCE_LANDING: " + val + " (expected STEP|REBUILD)";
+            return optionError(ERR_KEYWORD, val, "LAZY_SOURCE_LANDING (expected STEP|REBUILD)");
     } else if (iequals(key, "RECONSTRUCTION_ORDER")) {
         const int k = tryParseInt(val, ok);
         if (!ok || (k != 1 && k != 2))
-            return "Invalid RECONSTRUCTION_ORDER value (expected 1|2)";
+            return optionError(ERR_NUMBER, val, "RECONSTRUCTION_ORDER (expected 1|2)");
         opts.reconstruction_order = k;
     } else if (iequals(key, "ORDER2_TIME_SCHEME")) {
         if (iequals(val, "RK2"))
@@ -485,32 +515,33 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
     } else if (iequals(key, "THETA")) {
         const double th = tryParseDouble(val, ok);
         if (!ok || !std::isfinite(th) || th <= 0.0 || th > 1.0)
-            return "Invalid THETA value (expected (0, 1])";
+            return optionError(ERR_NUMBER, val, "THETA (expected (0, 1])");
         opts.theta = th;
     } else if (iequals(key, "THETA_REFERENCE_STEP")) {
         const double step = tryParseDouble(val, ok);
         if (!ok || !std::isfinite(step) || step < 0.0)
-            return "Invalid THETA_REFERENCE_STEP value (expected finite seconds >= 0)";
+            return optionError(ERR_NUMBER, val,
+                               "THETA_REFERENCE_STEP (expected finite seconds >= 0)");
         opts.theta_reference_step = step;
     } else if (iequals(key, "CFL_NUMBER")) {
         const double c = tryParseDouble(val, ok);
         if (!ok || c <= 0.0 || c > 1.0)
-            return "Invalid CFL_NUMBER value (expected (0, 1])";
+            return optionError(ERR_NUMBER, val, "CFL_NUMBER (expected (0, 1])");
         opts.cfl_number = c;
     } else if (iequals(key, "H_MOVE")) {
         const double h = tryParseDouble(val, ok);
         if (!ok || h < 0.0)
-            return "Invalid H_MOVE value (expected metres >= 0)";
+            return optionError(ERR_NUMBER, val, "H_MOVE (expected metres >= 0)");
         opts.h_move = h;
     } else if (iequals(key, "LTS_TIERS")) {
         const int k = tryParseInt(val, ok);
         if (!ok || k < 1 || k > 8)
-            return "Invalid LTS_TIERS value (expected 1..8)";
+            return optionError(ERR_NUMBER, val, "LTS_TIERS (expected 1..8)");
         opts.lts_tiers = k;
     } else if (iequals(key, "FROUDE_MAX")) {
         const double f = tryParseDouble(val, ok);
         if (!ok || f <= 0.0)
-            return "Invalid FROUDE_MAX value (expected > 0)";
+            return optionError(ERR_NUMBER, val, "FROUDE_MAX (expected > 0)");
         opts.froude_max = f;
     } else if (iequals(key, "ADVECTION")) {
         // DEPRECATED (2026-09-06): the LI + staggered-advection experiment is
@@ -525,21 +556,21 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "NO") || iequals(val, "OFF") || iequals(val, "FALSE"))
             opts.advection = false;
         else
-            return "Unknown ADVECTION: " + val + " (expected YES|NO)";
+            return optionError(ERR_KEYWORD, val, "ADVECTION (expected YES|NO)");
     } else if (iequals(key, "COUPLING_IN_FLOODING")) {
         if (iequals(val, "YES") || iequals(val, "TRUE"))
             opts.coupling_in_flooding = true;
         else if (iequals(val, "NO") || iequals(val, "FALSE"))
             opts.coupling_in_flooding = false;
         else
-            return "Unknown COUPLING_IN_FLOODING: " + val + " (expected YES|NO)";
+            return optionError(ERR_KEYWORD, val, "COUPLING_IN_FLOODING (expected YES|NO)");
     } else if (iequals(key, "COUPLING_LAW")) {
         if (iequals(val, "ORIFICE"))
             opts.coupling_law = CouplingLaw2D::ORIFICE;
         else if (iequals(val, "WEIR_ORIFICE"))
             opts.coupling_law = CouplingLaw2D::WEIR_ORIFICE;
         else
-            return "Unknown COUPLING_LAW: " + val + " (expected ORIFICE|WEIR_ORIFICE)";
+            return optionError(ERR_KEYWORD, val, "COUPLING_LAW (expected ORIFICE|WEIR_ORIFICE)");
     } else if (iequals(key, "COUPLING_HEAD")) {
         if (iequals(val, "CELL"))
             opts.coupling_head = CouplingHead2D::CELL;
@@ -548,7 +579,8 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "STENCIL_WET_MEAN"))
             opts.coupling_head = CouplingHead2D::STENCIL_WET_MEAN;
         else
-            return "Unknown COUPLING_HEAD: " + val + " (expected CELL|VERTEX|STENCIL_WET_MEAN)";
+            return optionError(ERR_KEYWORD, val,
+                               "COUPLING_HEAD (expected CELL|VERTEX|STENCIL_WET_MEAN)");
     } else if (iequals(key, "COUPLING_POND_MODE")) {
         if (iequals(val, "FOOTPRINT"))
             opts.coupling_pond_mode = CouplingPondMode2D::FOOTPRINT;
@@ -557,11 +589,12 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "TRACKING"))
             opts.coupling_pond_mode = CouplingPondMode2D::TRACKING;
         else
-            return "Unknown COUPLING_POND_MODE: " + val + " (expected FOOTPRINT|CHAMBER|TRACKING)";
+            return optionError(ERR_KEYWORD, val,
+                               "COUPLING_POND_MODE (expected FOOTPRINT|CHAMBER|TRACKING)");
     } else if (iequals(key, "COUPLING_POND_RELAX")) {
         const double v = tryParseDouble(val, ok);
         if (!ok || v < 0.0)
-            return "Invalid COUPLING_POND_RELAX value (expected seconds >= 0)";
+            return optionError(ERR_NUMBER, val, "COUPLING_POND_RELAX (expected seconds >= 0)");
         opts.coupling_pond_relax = v;
     } else if (iequals(key, "COUPLING_RIM_BAND")) {
         if (iequals(val, "DEFAULT")) {
@@ -570,7 +603,7 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         }
         const double v = tryParseDouble(val, ok);
         if (!ok || v < 0.0)
-            return "Invalid COUPLING_RIM_BAND value (expected metres >= 0)";
+            return optionError(ERR_NUMBER, val, "COUPLING_RIM_BAND (expected metres >= 0)");
         opts.coupling_rim_band = v;
     } else if (iequals(key, "COUPLING_EQUALIZE")) {
         if (iequals(val, "YES"))
@@ -580,17 +613,19 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "DEFAULT"))
             opts.coupling_equalize = -1;
         else
-            return "Unknown COUPLING_EQUALIZE: " + val + " (expected YES|NO|DEFAULT)";
+            return optionError(ERR_KEYWORD, val, "COUPLING_EQUALIZE (expected YES|NO|DEFAULT)");
     } else if (iequals(key, "COUPLING_BLOWOUT_DURATION")) {
         double sec = 0.0;
-        if (!nodecoupling2d::parseValue(NodeCoupling2DKey::BLOWOUT_DURATION, val, sec).empty())
-            return "Invalid COUPLING_BLOWOUT_DURATION value (expected HH:MM:SS or seconds >= 0)";
+        const std::string err =
+            nodecoupling2d::parseValue(NodeCoupling2DKey::BLOWOUT_DURATION, val, sec);
+        if (!err.empty()) // parseValue's text follows the code, as in [2D_NODE_COUPLING]
+            return optionError(ERR_DATETIME, val, "COUPLING_" + err);
         opts.coupling_blowout_duration = sec;
     } else if (iequals(key, "COUPLING_COEFFS")) {
         double preset = 0.0;
         const std::string err = nodecoupling2d::parseValue(NodeCoupling2DKey::COEFFS, val, preset);
         if (!err.empty())
-            return "Unknown " + err;
+            return optionError(ERR_KEYWORD, val, "COUPLING_" + err);
         opts.coupling_coeffs = static_cast<int>(preset);
     } else if (iequals(key, "COUPLING_AREA")) {
         if (iequals(val, "AUTO"))
@@ -598,7 +633,7 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "DEFAULT"))
             opts.coupling_area_auto = false;
         else
-            return "Unknown COUPLING_AREA: " + val + " (expected AUTO|DEFAULT)";
+            return optionError(ERR_KEYWORD, val, "COUPLING_AREA (expected AUTO|DEFAULT)");
     } else if (iequals(key, "BACKEND")) {
         // Same token set as [OPTIONS] FV_BACKEND; unknown tokens are rejected
         // so a typo surfaces as a failed set instead of a silent AUTO.
@@ -619,19 +654,19 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "WEBGPU"))
             opts.backend = Backend2D::WEBGPU;
         else
-            return "Unknown BACKEND: " + val +
-                   " (expected AUTO|CPU|OMP|CUDA|HIP|SYCL|METAL|WEBGPU)";
+            return optionError(ERR_KEYWORD, val,
+                               "BACKEND (expected AUTO|CPU|OMP|CUDA|HIP|SYCL|METAL|WEBGPU)");
     } else if (iequals(key, "OUTPUT_PRECISION")) {
         if (iequals(val, "FLOAT32") || iequals(val, "F32") || iequals(val, "SINGLE"))
             opts.output_precision = OutputPrecision2D::FLOAT32;
         else if (iequals(val, "FLOAT64") || iequals(val, "F64") || iequals(val, "DOUBLE"))
             opts.output_precision = OutputPrecision2D::FLOAT64;
         else
-            return "Unknown OUTPUT_PRECISION: " + val + " (expected FLOAT32|FLOAT64)";
+            return optionError(ERR_KEYWORD, val, "OUTPUT_PRECISION (expected FLOAT32|FLOAT64)");
     } else if (iequals(key, "OUTPUT_COMPRESSION")) {
         const int lvl = tryParseInt(val, ok);
         if (!ok || lvl < 0 || lvl > 9)
-            return "Invalid OUTPUT_COMPRESSION value (expected 0..9)";
+            return optionError(ERR_NUMBER, val, "OUTPUT_COMPRESSION (expected 0..9)");
         opts.output_compression = lvl;
     } else if (iequals(key, "REPORT_2D_VARIABLES")) {
         // The value may span several tokens on a file line
@@ -645,8 +680,14 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         }
         unsigned mask = 0;
         const std::string err = parseReport2DVars(joined, mask);
-        if (!err.empty())
-            return err;
+        if (!err.empty()) {
+            // Name the first value token the list refuses.
+            std::size_t bad = 1;
+            for (unsigned m = 0;
+                 bad + 1 < tokens.size() && parseReport2DVars(tokens[bad], m).empty();)
+                ++bad;
+            return optionError(ERR_KEYWORD, tokens[bad], err);
+        }
         opts.report_2d_vars = mask;
     } else if (iequals(key, "REPORT_2D_SPECIES")) {
         std::string joined;
@@ -659,8 +700,8 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
     } else if (iequals(key, "REPORT_2D_STEP")) {
         // HH:MM:SS, HH:MM or plain seconds — the [OPTIONS] *_STEP spelling.
         const double sec = openswmm::input::parse_time_seconds(val);
-        if (!(sec >= 0.0) || !std::isfinite(sec))
-            return "Invalid REPORT_2D_STEP value (expected HH:MM:SS or seconds >= 0)";
+        if (!openswmm::input::is_legacy_time(val) || !(sec >= 0.0) || !std::isfinite(sec))
+            return optionError(ERR_DATETIME, val, "REPORT_2D_STEP (HH:MM:SS or seconds >= 0)");
         opts.report_2d_step = sec;
     } else if (iequals(key, "INFILTRATION")) {
         // E2 process enable. AUTO restores the pre-E2 rule (on iff rows).
@@ -671,13 +712,13 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "AUTO"))
             opts.infiltration = -1;
         else
-            return "Unknown INFILTRATION: " + val + " (expected YES|NO|AUTO)";
+            return optionError(ERR_KEYWORD, val, "INFILTRATION (expected YES|NO|AUTO)");
     } else if (iequals(key, "INFIL_STEP")) {
         // Alias of [2D_INFILTRATION_OPTIONS] INFIL_STEP; same duration grammar
         // as WET_STEP / DRY_STEP. 0 = unset.
         const double secs = openswmm::input::parse_time_seconds(val);
-        if (!(secs >= 0.0) || !std::isfinite(secs))
-            return "Invalid INFIL_STEP value (expected hh:mm:ss or seconds >= 0)";
+        if (!openswmm::input::is_legacy_time(val) || !(secs >= 0.0) || !std::isfinite(secs))
+            return optionError(ERR_DATETIME, val, "INFIL_STEP (hh:mm:ss or seconds >= 0)");
         opts.infil_step = secs;
     } else if (iequals(key, "INFIL_DEFAULT_METHOD")) {
         static const char* kMethods[] = {
@@ -706,9 +747,9 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
             known = true;
         }
         if (!known)
-            return "Unknown INFIL_DEFAULT_METHOD: " + val +
-                   " (expected NONE|HORTON|MOD_HORTON|GREEN_AMPT|MOD_GREEN_AMPT|"
-                   "CURVE_NUMBER|CONSTANT)";
+            return optionError(ERR_KEYWORD, val,
+                               "INFIL_DEFAULT_METHOD (expected NONE|HORTON|MOD_HORTON|GREEN_AMPT|"
+                               "MOD_GREEN_AMPT|CURVE_NUMBER|CONSTANT)");
     } else if (iequals(key, "INFIL_DESTINATION")) {
         if (iequals(val, "LOST"))
             opts.infil_destination = "LOST";
@@ -717,15 +758,15 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "AQUIFER_2D"))
             opts.infil_destination = "AQUIFER_2D";
         else
-            return "Unknown INFIL_DESTINATION: " + val +
-                   " (expected LOST|SUBCATCH_AQUIFER|AQUIFER_2D)";
+            return optionError(ERR_KEYWORD, val,
+                               "INFIL_DESTINATION (expected LOST|SUBCATCH_AQUIFER|AQUIFER_2D)");
     } else if (iequals(key, "HEAT_MODEL")) {
         if (iequals(val, "COUPLED"))
             opts.coupled_heat = true;
         else if (iequals(val, "TRANSPORT_ONLY"))
             opts.coupled_heat = false;
         else
-            return "HEAT_MODEL expects TRANSPORT_ONLY or COUPLED";
+            return optionError(ERR_KEYWORD, val, "HEAT_MODEL (TRANSPORT_ONLY or COUPLED)");
         opts.heat_model_authored = true;
     } else if (iequals(key, "HEAT_SURFACE_EXCHANGE") || iequals(key, "HEAT_RADIATIVE_EXCHANGE")) {
         int mode = -1;
@@ -734,7 +775,7 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "NO"))
             mode = 0;
         else if (!iequals(val, "AUTO"))
-            return key + " expects AUTO, YES or NO";
+            return optionError(ERR_KEYWORD, val, key + " (AUTO, YES or NO)");
         (iequals(key, "HEAT_SURFACE_EXCHANGE") ? opts.heat_surface : opts.heat_radiative) = mode;
         (iequals(key, "HEAT_SURFACE_EXCHANGE") ? opts.heat_surface_authored
                                                : opts.heat_radiative_authored) = true;
@@ -746,7 +787,8 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "GROUND_COLUMN"))
             opts.bed_heat_model = 2;
         else
-            return "BED_HEAT_MODEL expects NONE, LOCAL_STORAGE or GROUND_COLUMN";
+            return optionError(ERR_KEYWORD, val,
+                               "BED_HEAT_MODEL (NONE, LOCAL_STORAGE or GROUND_COLUMN)");
         opts.bed_heat_authored = true;
     } else if (iequals(key, "EVAPORATION")) {
         if (iequals(val, "YES") || iequals(val, "ON") || iequals(val, "FORCING"))
@@ -756,7 +798,7 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "CLIMATE"))
             opts.evaporation = 2;
         else
-            return "Unknown EVAPORATION: " + val + " (expected NO|YES|CLIMATE)";
+            return optionError(ERR_KEYWORD, val, "EVAPORATION (expected NO|YES|CLIMATE)");
     } else if (iequals(key, "TRANSPORT_POLLUTANTS") || iequals(key, "TRANSPORT_MSX") ||
                iequals(key, "TRANSPORT_AGE") || iequals(key, "TRANSPORT_TEMPERATURE")) {
         bool on = false;
@@ -765,7 +807,7 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "NO") || iequals(val, "OFF"))
             on = false;
         else
-            return "Unknown " + key + ": " + val + " (expected YES|NO)";
+            return optionError(ERR_KEYWORD, val, key + " (expected YES|NO)");
         if (iequals(key, "TRANSPORT_POLLUTANTS"))
             opts.transport_pollutants = on;
         else if (iequals(key, "TRANSPORT_MSX"))
@@ -784,7 +826,7 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         else if (iequals(val, "AUTO"))
             opts.groundwater = -1;
         else
-            return "Unknown GROUNDWATER: " + val + " (expected YES|NO|AUTO)";
+            return optionError(ERR_KEYWORD, val, "GROUNDWATER (expected YES|NO|AUTO)");
     } else if (iequals(key, "GW_ET")) {
         static const char* kEt[] = {"AUTO", "NONE", "CAPILLARY_RISE", "BOUNDARY_ET", "BOTH"};
         bool known = false;
@@ -795,14 +837,15 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
                 break;
             }
         if (!known)
-            return "Unknown GW_ET: " + val + " (expected NONE|CAPILLARY_RISE|BOUNDARY_ET|BOTH)";
+            return optionError(ERR_KEYWORD, val,
+                               "GW_ET (expected NONE|CAPILLARY_RISE|BOUNDARY_ET|BOTH)");
     } else if (is2DRetiredOptionKey(key)) {
         // These keys configured the deleted CVODE/ARKODE stack. On file load
         // they are ignored with a WARNING 104 (legacy models must still
         // open); on the programmatic set path they stay hard errors.
         return retiredOption(key, warnings);
     } else {
-        return "Unknown 2D_OPTIONS parameter: " + key;
+        return input::token_error(ERR_KEYWORD, key, "[2D_OPTIONS] key");
     }
 
     return {};
@@ -1228,20 +1271,20 @@ namespace {
 template <class Tokens>
 std::string parseVertexRow(const Tokens& tokens, MeshData& mesh, int at = -1) {
     if (tokens.size() < 3)
-        return "Expected X Y Z [TAG]";
+        return input::token_error(ERR_ITEMS, "", "[2D_VERTICES] expects X Y Z [TAG]");
 
     bool ok = false;
     double x = tryParseDouble(tokens[0], ok);
     if (!ok)
-        return "Invalid X coordinate";
+        return input::token_error(ERR_NUMBER, tokens[0], "[2D_VERTICES] X");
 
     double y = tryParseDouble(tokens[1], ok);
     if (!ok)
-        return "Invalid Y coordinate";
+        return input::token_error(ERR_NUMBER, tokens[1], "[2D_VERTICES] Y");
 
     double z = tryParseDouble(tokens[2], ok);
     if (!ok)
-        return "Invalid Z coordinate";
+        return input::token_error(ERR_NUMBER, tokens[2], "[2D_VERTICES] Z");
 
     std::string tag;
     if (tokens.size() >= 4)
@@ -1280,24 +1323,25 @@ namespace {
 template <class Tokens>
 std::string parseTriangleRow(const Tokens& tokens, MeshData& mesh, int at = -1) {
     if (tokens.size() < 4)
-        return "Expected V1 V2 V3 MANNINGS_N [INIT_DEPTH] [TAG]";
+        return input::token_error(ERR_ITEMS, "",
+                                  "[2D_TRIANGLES] expects V1 V2 V3 MANNINGS_N [INIT_DEPTH] [TAG]");
 
     bool ok = false;
     int v0 = tryParseInt(tokens[0], ok);
     if (!ok)
-        return "Invalid V1 index";
+        return input::token_error(ERR_NUMBER, tokens[0], "[2D_TRIANGLES] V1 index");
 
     int v1 = tryParseInt(tokens[1], ok);
     if (!ok)
-        return "Invalid V2 index";
+        return input::token_error(ERR_NUMBER, tokens[1], "[2D_TRIANGLES] V2 index");
 
     int v2 = tryParseInt(tokens[2], ok);
     if (!ok)
-        return "Invalid V3 index";
+        return input::token_error(ERR_NUMBER, tokens[2], "[2D_TRIANGLES] V3 index");
 
     double n = tryParseDouble(tokens[3], ok);
     if (!ok)
-        return "Invalid MANNINGS_N value";
+        return input::token_error(ERR_NUMBER, tokens[3], "[2D_TRIANGLES] MANNINGS_N");
 
     // Optional column 5: INIT_DEPTH when numeric (m, >= 0, default 0 = dry),
     // otherwise it is the TAG (backward compatible with the historical
@@ -1309,9 +1353,12 @@ std::string parseTriangleRow(const Tokens& tokens, MeshData& mesh, int at = -1) 
     if (tokens.size() >= 5) {
         bool num = false;
         double d = tryParseDouble(tokens[4], num);
-        if (num) {
-            if (d < 0.0)
-                return "Invalid INIT_DEPTH (must be >= 0)";
+        // With a TAG column after it this column is INIT_DEPTH, so a word here is refused
+        // rather than read as the TAG (benchmarks #10 P9b).
+        if (num || tokens.size() >= 6) {
+            if (!num || d < 0.0)
+                return input::token_error(ERR_NUMBER, tokens[4],
+                                          "[2D_TRIANGLES] INIT_DEPTH (>= 0)");
             init_depth = d;
             if (tokens.size() >= 6)
                 tag = std::string(tokens[5]);
@@ -1368,28 +1415,32 @@ namespace {
 template <class Tokens>
 std::string parseQuadRow(const Tokens& tokens, MeshData& mesh, int at = -1) {
     if (tokens.size() < 5)
-        return "Expected V1 V2 V3 V4 MANNINGS_N [INIT_DEPTH] [TAG]";
+        return input::token_error(ERR_ITEMS, "",
+                                  "[2D_QUADS] expects V1 V2 V3 V4 MANNINGS_N [INIT_DEPTH] [TAG]");
 
     bool ok = false;
     int v[4];
     for (int k = 0; k < 4; ++k) {
         v[k] = tryParseInt(tokens[static_cast<std::size_t>(k)], ok);
         if (!ok)
-            return "Invalid V" + std::to_string(k + 1) + " index";
+            return input::token_error(ERR_NUMBER, tokens[static_cast<std::size_t>(k)],
+                                      "[2D_QUADS] V" + std::to_string(k + 1) + " index");
     }
 
     double n = tryParseDouble(tokens[4], ok);
     if (!ok)
-        return "Invalid MANNINGS_N value";
+        return input::token_error(ERR_NUMBER, tokens[4], "[2D_QUADS] MANNINGS_N");
 
     double init_depth = 0.0;
     std::string tag;
     if (tokens.size() >= 6) {
         bool num = false;
         double d = tryParseDouble(tokens[5], num);
-        if (num) {
-            if (d < 0.0)
-                return "Invalid INIT_DEPTH (must be >= 0)";
+        // With a TAG column after it this column is INIT_DEPTH, so a word here is refused
+        // rather than read as the TAG (benchmarks #10 P9b).
+        if (num || tokens.size() >= 7) {
+            if (!num || d < 0.0)
+                return input::token_error(ERR_NUMBER, tokens[5], "[2D_QUADS] INIT_DEPTH (>= 0)");
             init_depth = d;
             if (tokens.size() >= 7)
                 tag = std::string(tokens[6]);
@@ -1429,19 +1480,19 @@ std::string parse2DQuadLine(const std::vector<std::string>& tokens, MeshData& me
  */
 std::string parse2DInitialVelocityLine(const std::vector<std::string>& tokens, MeshData& mesh) {
     if (tokens.size() < 3)
-        return "Expected TRI U V";
+        return input::token_error(ERR_ITEMS, "", "[2D_INITIAL_VELOCITY] expects TRI U V");
 
     bool ok = false;
     int tri = tryParseInt(tokens[0], ok);
     if (!ok || tri < 0 || tri >= mesh.n_triangles())
-        return "Invalid triangle index: " + tokens[0];
+        return input::token_error(ERR_NUMBER, tokens[0], "[2D_INITIAL_VELOCITY] TRI index");
 
     double u = tryParseDouble(tokens[1], ok);
     if (!ok)
-        return "Invalid U value";
+        return input::token_error(ERR_NUMBER, tokens[1], "[2D_INITIAL_VELOCITY] U");
     double v = tryParseDouble(tokens[2], ok);
     if (!ok)
-        return "Invalid V value";
+        return input::token_error(ERR_NUMBER, tokens[2], "[2D_INITIAL_VELOCITY] V");
 
     mesh.tri_init_u.set(tri, u);
     mesh.tri_init_v.set(tri, v);
@@ -1461,12 +1512,12 @@ std::string parse2DInitialVelocityLine(const std::vector<std::string>& tokens, M
  */
 std::string parse2DInitialHglLine(const std::vector<std::string>& tokens, MeshData& mesh) {
     if (tokens.size() < 2)
-        return "Expected CELL HGL";
+        return input::token_error(ERR_ITEMS, "", "[2D_INITIAL_HGL] expects CELL HGL");
 
     bool ok = false;
     const double hgl = tryParseDouble(tokens[1], ok);
     if (!ok || !std::isfinite(hgl))
-        return "Invalid HGL value";
+        return input::token_error(ERR_NUMBER, tokens[1], "[2D_INITIAL_HGL] HGL (finite)");
 
     // Rows address cells already loaded. With none yet (section ahead of the
     // cells, or a [2D_MESH_FILE] mesh, which loads after the .inp), say where
@@ -1483,24 +1534,48 @@ std::string parse2DInitialHglLine(const std::vector<std::string>& tokens, MeshDa
 
     const int cell = tryParseInt(tokens[0], ok);
     if (!ok || cell < 0 || cell >= mesh.n_triangles())
-        return "Invalid cell index: " + tokens[0];
+        return input::token_error(ERR_NUMBER, tokens[0], "[2D_INITIAL_HGL] CELL index");
 
     mesh.tri_init_hgl.set(cell, hgl);
     return {};
 }
 
+namespace {
+
+/**
+ * @brief Read an optional node-map CD or AREA token. `*` leaves it unset: SWMMVis writes `*` for
+ * a default CD before an authored AREA (owner, 2026-12-14).
+ * @param[in] tok The token.
+ * @param[out] value The number, when one is read.
+ * @param[out] set True for a number, false for `*`.
+ * @return False for any other word.
+ */
+bool readCouplingToken(const std::string& tok, double& value, bool& set) {
+    set = false;
+    if (tok == "*")
+        return true;
+    bool ok = false;
+    value = tryParseDouble(tok, ok);
+    set = ok;
+    return ok;
+}
+
+} // namespace
+
 /**
  * @details Resolves zero-based index first, then exact tag fallback (including out-of-range
  * numeric tags), first matching tag wins. Stores deferred native node name; optional CD
- * dimensionless/AREA project-length2 are applied only when numeric, malformed optional tokens
- * are silently ignored. Valid optional values are not range/finite checked. No node-name lookup
- * yet; surplus ignored. Name allocation can throw; exclusive edit access, later
+ * dimensionless/AREA project-length2, `*` leaving either unset; any other word refuses the row
+ * (211), an unknown vertex is 209. Valid optional values are not range/finite checked. No
+ * node-name lookup yet; surplus ignored. Name allocation can throw; exclusive edit access, later
  * resolution/scaling required.
  */
 std::string parse2DVertexNodeMapLine(const std::vector<std::string>& tokens, MeshData& mesh,
                                      TagIndex* tag_index) {
     if (tokens.size() < 2)
-        return "Expected VERTEX_INDEX_OR_TAG SWMM_NODE_NAME [CD] [AREA]";
+        return input::token_error(
+            ERR_ITEMS, "",
+            "[2D_VERTEX_NODE_MAP] expects VERTEX_INDEX_OR_TAG SWMM_NODE_NAME [CD] [AREA]");
 
     // Token is VERTEX_INDEX_OR_TAG. Try a numeric index first, but if the number
     // is out of range fall back to a tag lookup — meshes can name vertices with
@@ -1513,30 +1588,31 @@ std::string parse2DVertexNodeMapLine(const std::vector<std::string>& tokens, Mes
     if (!ok) {
         vidx = findFirstTag(mesh.vtag, mesh.n_vertices(), tokens[0], tag_index);
         if (vidx < 0)
-            return "Unknown vertex index or tag: " + tokens[0];
+            return input::token_error(ERR_NAME, tokens[0],
+                                      "[2D_VERTEX_NODE_MAP] vertex index or tag");
     }
 
     if (vidx < 0 || vidx >= mesh.n_vertices())
         return "Vertex index out of range: " + tokens[0];
 
+    // Optional discharge coefficient and exchange area, read before the row changes the
+    // mesh: `*` leaves one unset, any other word refuses the row (benchmarks #10 P9b; a word
+    // was ignored).
+    double cd = 0.0, area = 0.0;
+    bool cd_set = false, area_set = false;
+    if (tokens.size() >= 3 && !readCouplingToken(tokens[2], cd, cd_set))
+        return input::token_error(ERR_NUMBER, tokens[2], "[2D_VERTEX_NODE_MAP] CD");
+    if (tokens.size() >= 4 && !readCouplingToken(tokens[3], area, area_set))
+        return input::token_error(ERR_NUMBER, tokens[3], "[2D_VERTEX_NODE_MAP] AREA");
+
     mesh.vert_coupled_node_name.set(vidx, tokens[1]);
-
-    // Optional discharge coefficient
-    if (tokens.size() >= 3) {
-        double cd = tryParseDouble(tokens[2], ok);
-        if (ok) {
-            mesh.vert_coupling_cd[vidx] = cd;
-            mesh.vert_coupling_cd_set[vidx] = 1;
-        }
+    if (cd_set) {
+        mesh.vert_coupling_cd[vidx] = cd;
+        mesh.vert_coupling_cd_set[vidx] = 1;
     }
-
-    // Optional exchange area
-    if (tokens.size() >= 4) {
-        double area = tryParseDouble(tokens[3], ok);
-        if (ok) {
-            mesh.vert_coupling_area[vidx] = area;
-            mesh.vert_coupling_area_set[vidx] = 1;
-        }
+    if (area_set) {
+        mesh.vert_coupling_area[vidx] = area;
+        mesh.vert_coupling_area_set[vidx] = 1;
     }
 
     return {};
@@ -1545,8 +1621,10 @@ std::string parse2DVertexNodeMapLine(const std::vector<std::string>& tokens, Mes
 /**
  * @details Resolves zero-based unified cell index or exact first matching tag fallback,
  * including out-of-range numeric tags. Every row appends a distinct coupling (multiple nodes per
- * cell) and updates legacy per-cell name/CD/area mirror, last row wins there. Optional malformed
- * CD/area is ignored; no finite/sign/node-name check, retained AREA in project-length2. Array
+ * cell) and updates legacy per-cell name/CD/area mirror, last row wins there. `*` leaves an
+ * optional CD/area unset; any other word refuses the row (211), an unknown cell is 209; no
+ * finite/sign/node-name check,
+ * retained AREA in project-length2. Array
  * mirrors change before vector append, so allocation failure can leave partial mutation. No
  * runtime owner rebuild or physics/calendar advance; exclusive authoring access and prepared
  * per-cell arrays required.
@@ -1554,7 +1632,9 @@ std::string parse2DVertexNodeMapLine(const std::vector<std::string>& tokens, Mes
 std::string parse2DTriangleNodeMapLine(const std::vector<std::string>& tokens, MeshData& mesh,
                                        TagIndex* tag_index) {
     if (tokens.size() < 2)
-        return "Expected TRIANGLE_INDEX_OR_TAG SWMM_NODE_NAME [CD] [AREA]";
+        return input::token_error(
+            ERR_ITEMS, "",
+            "[2D_TRIANGLE_NODE_MAP] expects TRIANGLE_INDEX_OR_TAG SWMM_NODE_NAME [CD] [AREA]");
 
     // Token is TRIANGLE_INDEX_OR_TAG. Try a numeric index first, but fall back to
     // a tag lookup when the number is out of range (numeric triangle tags must
@@ -1566,7 +1646,8 @@ std::string parse2DTriangleNodeMapLine(const std::vector<std::string>& tokens, M
     if (!ok) {
         tidx = findFirstTag(mesh.tri_tag, mesh.n_triangles(), tokens[0], tag_index);
         if (tidx < 0)
-            return "Unknown triangle index or tag: " + tokens[0];
+            return input::token_error(ERR_NAME, tokens[0],
+                                      "[2D_TRIANGLE_NODE_MAP] triangle index or tag");
     }
 
     if (tidx < 0 || tidx >= mesh.n_triangles())
@@ -1579,20 +1660,21 @@ std::string parse2DTriangleNodeMapLine(const std::vector<std::string>& tokens, M
     row.tri = tidx;
     row.node_name = tokens[1];
 
-    if (tokens.size() >= 3) {
-        double cd = tryParseDouble(tokens[2], ok);
-        if (ok) {
-            row.cd = cd;
-            row.cd_set = true;
-        }
+    // `*` leaves CD or AREA unset; any other word refuses the row (benchmarks #10 P9b; a word
+    // was ignored).
+    double cd = 0.0, area = 0.0;
+    bool cd_set = false, area_set = false;
+    if (tokens.size() >= 3 && !readCouplingToken(tokens[2], cd, cd_set))
+        return input::token_error(ERR_NUMBER, tokens[2], "[2D_TRIANGLE_NODE_MAP] CD");
+    if (tokens.size() >= 4 && !readCouplingToken(tokens[3], area, area_set))
+        return input::token_error(ERR_NUMBER, tokens[3], "[2D_TRIANGLE_NODE_MAP] AREA");
+    if (cd_set) {
+        row.cd = cd;
+        row.cd_set = true;
     }
-
-    if (tokens.size() >= 4) {
-        double area = tryParseDouble(tokens[3], ok);
-        if (ok) {
-            row.area = area;
-            row.area_set = true;
-        }
+    if (area_set) {
+        row.area = area;
+        row.area_set = true;
     }
 
     // Keep the legacy per-triangle mirror in step (last row wins), same as
@@ -1647,29 +1729,24 @@ template <class Line>
 using HandlerOf = std::function<void(openswmm::SimulationContext&, const std::vector<Line>&)>;
 
 /**
- * @brief Tokenize and parse a section's rows, stopping at the first returned diagnostic.
- * @param[in] lp Row parser called per nonempty tokenized line.
- * @param[in,out] ctx Receives error code 5 and "[2D] <reason> — line: <raw>" on the first
- * diagnostic; rows accepted before it are kept.
+ * @brief Tokenize and parse a section's rows, listing every refused row at its line.
+ * @param[in] lp Row parser called per nonempty tokenized line; its diagnostic names the token
+ * with legacy's code, or is v6's text naming the section.
+ * @param[in,out] ctx Each row is marked (input_row) and a refused row's diagnostic pushed to
+ * ctx.errors; the row is skipped and the read goes on (benchmarks #10 P9b: it set error code 5
+ * at the first, so the open failed even when lenient). A strict open fails on ctx.errors.
  * @param[in] lines Section lines, owned strings or borrowed views.
  */
 template <class Line>
 void parseRows(const LineParser& lp, openswmm::SimulationContext& ctx,
                const std::vector<Line>& lines) {
     for (const auto& raw : lines) {
+        ctx.input_row(lines, raw);
         auto tokens = openswmm::input::Tokenizer::tokenize(raw);
         if (tokens.empty())
             continue;
-        std::string err = lp(tokens);
-        if (!err.empty()) {
-            // 5 = public SWMM_ERR_PARSE. Must be non-zero so InputReader
-            // (which gates success on ctx.error_code == 0) treats the
-            // section as failed; previously this was 1 (SWMM_ERR_NOMEM),
-            // so every 2D section parse error surfaced as "Out of memory".
-            ctx.error_code = 5;
-            ctx.error_message = "[2D] " + err + " — line: " + std::string(raw);
-            return;
-        }
+        if (std::string err = lp(tokens); !err.empty())
+            ctx.errors.push_back(std::move(err));
     }
 }
 
@@ -1678,10 +1755,9 @@ void parseRows(const LineParser& lp, openswmm::SimulationContext& ctx,
  * @tparam Line std::string (the default, an input::SectionHandler) or std::string_view.
  * @param[in] line_parser Row parser called per nonempty tokenized line, captures its own stable
  * targets.
- * @return Callable mutating passed context error code5/message on first returned diagnostic,
- * preserving prior accepted rows; token/parser/allocation exceptions propagate. No
- * reset/rollback/physics or clock advance; captured authoring targets must outlive handler,
- * callbacks execute serially.
+ * @return Callable listing each refused row at its line (parseRows), keeping accepted rows;
+ * token/parser/allocation exceptions propagate. No reset/rollback/physics or clock advance;
+ * captured authoring targets must outlive handler, callbacks execute serially.
  */
 template <class Line = std::string> HandlerOf<Line> makeSectionHandler(LineParser line_parser) {
     return [lp = std::move(line_parser)](openswmm::SimulationContext& ctx,
@@ -1752,10 +1828,12 @@ std::string parseMeshRow(MeshRows kind, const Tokens& tokens, MeshData& mesh, in
  * @brief Section handler for [2D_VERTICES], [2D_TRIANGLES] or [2D_QUADS].
  * @param[in,out] mesh Mesh the rows append to; must outlive the handler.
  * @param[in] kind Which of the three sections.
- * @return A callable with makeSectionHandler's error behaviour. It sizes the arrays once for
- * the whole section (existing rows plus every line, comment lines included), parses each row
- * into the next slot, and trims the arrays to the rows parsed -- also after an error row, and if
- * anything throws -- so the result is what row-by-row appends gave. The reserve before it grows
+ * @return A callable listing each refused row at its line, as makeSectionHandler's does; a
+ * refused row also sets error code 5 (the first one's text the message), so the open fails even
+ * when lenient (owner, 2026-12-14). It sizes the arrays once for the whole section (existing rows
+ * plus every line, comment lines included), parses each row into the next slot (a refused row
+ * keeps its slot), and trims the arrays to the rows read -- also if anything throws -- so the
+ * result is what row-by-row appends gave. The reserve before it grows
  * capacity geometrically (MeshData::grow_capacity), which keeps repeated headers and sidecar rows
  * after inline rows linear. The view form (the sidecar loader) splits a row with no quote, comma
  * or ';' with splitPlainFields, which splits such rows exactly as Tokenizer::tokenize does; every
@@ -1769,7 +1847,7 @@ HandlerOf<Line> makeMeshRowsHandler(MeshData& mesh, MeshRows kind) {
         const int first = vertices ? mesh.n_vertices() : mesh.n_triangles();
         const int room = first + static_cast<int>(lines.size());
         // One resize for the whole section (every line could be a row), then
-        // back down to the rows actually parsed -- on an error row too, and if
+        // back down to the rows read (a refused row keeps its slot) -- also if
         // anything throws -- so the arrays end as row-by-row appends left them.
         if (vertices) {
             mesh.reserve_vertices(room);
@@ -1793,6 +1871,7 @@ HandlerOf<Line> makeMeshRowsHandler(MeshData& mesh, MeshRows kind) {
 
         std::vector<std::string_view> views;
         for (const auto& line : lines) {
+            ctx.input_row(lines, line);
             const std::string_view raw = line;
             bool plain = false; // views only: owned lines come from InputReader as before
             if constexpr (std::is_same_v<Line, std::string_view>)
@@ -1809,10 +1888,16 @@ HandlerOf<Line> makeMeshRowsHandler(MeshData& mesh, MeshRows kind) {
                     continue;
                 err = parseMeshRow(kind, tokens, mesh, next);
             }
-            if (!err.empty()) { // as parseRows
-                ctx.error_code = 5;
-                ctx.error_message = "[2D] " + err + " — line: " + std::string(raw);
-                return;
+            if (!err.empty()) {
+                // Every refused row is listed at its line, as parseRows does, but a refused
+                // mesh row still fails the open, lenient or not (owner, 2026-12-14): no
+                // editor holds a mesh with a row missing, so no later Save can drop it. The
+                // row keeps its slot, so the rows after it keep their indices.
+                if (ctx.error_code == 0) {
+                    ctx.error_code = 5;      // SWMM_ERR_PARSE: InputReader reports the read failed
+                    ctx.error_message = err; // the first; the same text as its ctx.errors entry
+                }
+                ctx.errors.push_back(std::move(err));
             }
             ++next;
         }
@@ -1843,18 +1928,21 @@ parse2DBoundaryConditionsLine(const std::vector<std::string>& tokens,
     if (tokens.empty())
         return {};
     if (tokens.size() < 3) {
-        return "[2D_BOUNDARY_CONDITIONS] needs TRI EDGE TYPE [PARAM_1 [PARAM_2 [GROUP]]]";
+        return input::token_error(
+            ERR_ITEMS, "",
+            "[2D_BOUNDARY_CONDITIONS] needs TRI EDGE TYPE [PARAM_1 [PARAM_2 [GROUP]]]");
     }
 
     bool ok = false;
     SurfaceRouter2D::PendingBoundaryRow row;
     row.tri = tryParseInt(tokens[0], ok);
     if (!ok || row.tri < 0)
-        return "[2D_BOUNDARY_CONDITIONS] invalid TRI index";
+        return input::token_error(ERR_NUMBER, tokens[0], "[2D_BOUNDARY_CONDITIONS] TRI index");
     row.edge = tryParseInt(tokens[1], ok);
     if (!ok || row.edge < 0 || row.edge >= kMaxCellVerts)
-        return "[2D_BOUNDARY_CONDITIONS] invalid EDGE (must be 0..2 for a "
-               "triangle, 0..3 for a quad)";
+        return input::token_error(
+            ERR_NUMBER, tokens[1],
+            "[2D_BOUNDARY_CONDITIONS] EDGE (0..2 for a triangle, 0..3 for a quad)");
 
     const std::string& type_tok = tokens[2];
     if (iequals(type_tok, "WALL") || iequals(type_tok, "WALL_DRAG"))
@@ -1872,7 +1960,7 @@ parse2DBoundaryConditionsLine(const std::vector<std::string>& tokens,
     else if (iequals(type_tok, "RATING_CURVE"))
         row.bc_type = static_cast<int>(BoundaryType::RATING_CURVE);
     else
-        return "[2D_BOUNDARY_CONDITIONS] unknown TYPE: " + type_tok;
+        return input::token_error(ERR_KEYWORD, type_tok, "[2D_BOUNDARY_CONDITIONS] TYPE");
 
     // PARAM_1: typed by TYPE. For *_TS variants and RATING_CURVE the
     // parameter is a name. For NORMAL_FLOW it's the slope. For
@@ -1884,9 +1972,13 @@ parse2DBoundaryConditionsLine(const std::vector<std::string>& tokens,
 
     // WALL keeps its legacy ignored parameter. WALL_DRAG explicitly opts in.
     if (iequals(type_tok, "WALL_DRAG")) {
+        if (tokens.size() <= 3)
+            return input::token_error(
+                ERR_ITEMS, "", "[2D_BOUNDARY_CONDITIONS] WALL_DRAG needs a dimensionless Cw");
         row.param1 = tryParseDouble(p1, ok);
         if (!ok || !std::isfinite(row.param1) || row.param1 < 0)
-            return "WALL_DRAG requires a finite nonnegative dimensionless Cw";
+            return input::token_error(ERR_NUMBER, tokens[3],
+                                      "[2D_BOUNDARY_CONDITIONS] WALL_DRAG Cw (finite, >= 0)");
     }
     // For Wall: PARAM_1 is irrelevant.
     if (!p1.empty() && !iequals(type_tok, "WALL") && !iequals(type_tok, "WALL_DRAG")) {
@@ -1894,7 +1986,7 @@ parse2DBoundaryConditionsLine(const std::vector<std::string>& tokens,
             iequals(type_tok, "SPECIFIED_FLOW")) {
             row.param1 = tryParseDouble(p1, ok);
             if (!ok)
-                return "[2D_BOUNDARY_CONDITIONS] non-numeric PARAM_1: " + p1;
+                return input::token_error(ERR_NUMBER, p1, "[2D_BOUNDARY_CONDITIONS] PARAM_1");
         } else {
             // TS or curve name.
             row.name = p1;
@@ -1931,7 +2023,8 @@ parse2DEdgeConveyanceLine(const std::vector<std::string>& tokens,
     if (tokens.empty())
         return {};
     if (tokens.size() < 3) {
-        return "[2D_EDGE_CONVEYANCE] needs FROM_VERTEX TO_VERTEX CONVEYANCE";
+        return input::token_error(ERR_ITEMS, "",
+                                  "[2D_EDGE_CONVEYANCE] needs FROM_VERTEX TO_VERTEX CONVEYANCE");
     }
 
     SurfaceRouter2D::PendingEdgeConveyanceRow row;
@@ -1939,23 +2032,20 @@ parse2DEdgeConveyanceLine(const std::vector<std::string>& tokens,
 
     row.v_from = tryParseInt(tokens[0], ok);
     if (!ok || row.v_from < 0)
-        return "[2D_EDGE_CONVEYANCE] invalid FROM_VERTEX: " + tokens[0];
+        return input::token_error(ERR_NUMBER, tokens[0], "[2D_EDGE_CONVEYANCE] FROM_VERTEX");
 
     row.v_to = tryParseInt(tokens[1], ok);
     if (!ok || row.v_to < 0)
-        return "[2D_EDGE_CONVEYANCE] invalid TO_VERTEX: " + tokens[1];
+        return input::token_error(ERR_NUMBER, tokens[1], "[2D_EDGE_CONVEYANCE] TO_VERTEX");
 
     if (row.v_from == row.v_to)
         return "[2D_EDGE_CONVEYANCE] FROM_VERTEX and TO_VERTEX must differ";
 
     row.conveyance = tryParseDouble(tokens[2], ok);
-    if (!ok)
-        return "[2D_EDGE_CONVEYANCE] invalid CONVEYANCE: " + tokens[2];
-
     // Q1 — strict [0, 1] clamp at parse time.
-    if (row.conveyance < 0.0 || row.conveyance > 1.0) {
-        return "[2D_EDGE_CONVEYANCE] CONVEYANCE must be in [0, 1] (got " + tokens[2] + ")";
-    }
+    if (!ok || row.conveyance < 0.0 || row.conveyance > 1.0)
+        return input::token_error(ERR_NUMBER, tokens[2],
+                                  "[2D_EDGE_CONVEYANCE] CONVEYANCE (in [0, 1])");
 
     pending_rows.push_back(std::move(row));
     return {};
@@ -1995,10 +2085,10 @@ namespace {
 std::string parseInfil2DRowTail(const std::vector<std::string>& tokens, std::size_t first,
                                 const char* section, Infil2DRow& row) {
     if (tokens.size() <= first)
-        return std::string(section) + " missing METHOD";
+        return input::token_error(ERR_ITEMS, "", std::string(section) + " missing METHOD");
 
     if (!parseInfil2DMethod(tokens[first], row.method, row.has_method))
-        return std::string(section) + " unknown METHOD: " + tokens[first];
+        return input::token_error(ERR_KEYWORD, tokens[first], std::string(section) + " METHOD");
 
     std::size_t end = tokens.size();
     if (end > first + 1) {
@@ -2007,7 +2097,7 @@ std::string parseInfil2DRowTail(const std::vector<std::string>& tokens, std::siz
         (void)tryParseDouble(last, numeric);
         if (!numeric && last != "-") {
             if (!parseInfil2DDest(last, row.dest))
-                return std::string(section) + " unknown DEST: " + last;
+                return input::token_error(ERR_KEYWORD, last, std::string(section) + " DEST");
             row.dest_explicit = true; // E2: keeps its own DEST over INFIL_DESTINATION
             --end;
         }
@@ -2023,7 +2113,7 @@ std::string parseInfil2DRowTail(const std::vector<std::string>& tokens, std::siz
         bool ok = false;
         row.p[idx] = tryParseDouble(tokens[k], ok);
         if (!ok)
-            return std::string(section) + " invalid parameter: " + tokens[k];
+            return input::token_error(ERR_NUMBER, tokens[k], std::string(section) + " parameter");
     }
 
     return {};
@@ -2041,10 +2131,9 @@ using InfilLineParser = std::function<std::string(const std::vector<std::string>
  * @brief Create an infiltration-section callback using the context's current borrowed
  * infiltration owner.
  * @param[in] line_parser Owned nonempty row parser receiving tokens and writable Infil2D.
- * @return Callable skips a null ctx.twod_io.infil, otherwise tokenizes lines and stops on first
- * returned diagnostic with code5/raw-line message, retaining prior accepted rows. Owner must
- * remain stable/alive during serial callback. No rollback/physical advance; exceptions
- * propagate.
+ * @return Callable skips a null ctx.twod_io.infil, otherwise tokenizes lines and lists each
+ * refused row at its line (as parseRows), retaining accepted rows. Owner must remain
+ * stable/alive during serial callback. No rollback/physical advance; exceptions propagate.
  */
 input::SectionHandler makeInfilSectionHandler(InfilLineParser line_parser) {
     return [lp = std::move(line_parser)](openswmm::SimulationContext& ctx,
@@ -2052,17 +2141,9 @@ input::SectionHandler makeInfilSectionHandler(InfilLineParser line_parser) {
         Infil2D* infil = ctx.twod_io.infil;
         if (!infil)
             return;
-        for (const auto& raw : lines) {
-            auto tokens = openswmm::input::Tokenizer::tokenize(raw);
-            if (tokens.empty())
-                continue;
-            std::string err = lp(tokens, *infil);
-            if (!err.empty()) {
-                ctx.error_code = 5; // SWMM_ERR_PARSE (see makeSectionHandler)
-                ctx.error_message = "[2D] " + err + " — line: " + raw;
-                return;
-            }
-        }
+        parseRows(
+            [&lp, infil](const std::vector<std::string>& tokens) { return lp(tokens, *infil); },
+            ctx, lines);
     };
 }
 
@@ -2072,7 +2153,8 @@ input::SectionHandler makeInfilSectionHandler(InfilLineParser line_parser) {
  * @param[in] tokens Empty or INFIL_STEP duration (hh:mm:ss, hh:mm or seconds); surplus ignored.
  * @param[in,out] infil Replaces authored cadence seconds on accepted duration, otherwise
  * unchanged.
- * @return Empty on empty/accepted row, otherwise key/arity/negative parsed duration diagnostic.
+ * @return Empty on empty/accepted row, otherwise key/arity/duration diagnostic (a word or a
+ * negative duration: 213).
  * @note Zero defers to wet-step resolution. This branch checks <0 without an independent finite
  * check. Does not resolve methods/advance infiltration capacity or clocks; serial authoring
  * only.
@@ -2081,17 +2163,16 @@ std::string parse2DInfiltrationOptionsLine(const std::vector<std::string>& token
     if (tokens.empty())
         return {};
     if (tokens.size() < 2)
-        return "[2D_INFILTRATION_OPTIONS] needs PARAMETER VALUE";
+        return input::token_error(ERR_ITEMS, "", "[2D_INFILTRATION_OPTIONS] needs PARAMETER VALUE");
 
     if (!iequals(tokens[0], "INFIL_STEP"))
-        return "Unknown 2D_INFILTRATION_OPTIONS parameter: " + tokens[0];
+        return input::token_error(ERR_KEYWORD, tokens[0], "[2D_INFILTRATION_OPTIONS] key");
 
     // Same duration grammar as WET_STEP / DRY_STEP in [OPTIONS].
     const double secs = openswmm::input::parse_time_seconds(tokens[1]);
-    if (secs < 0.0)
-        return "[2D_INFILTRATION_OPTIONS] invalid INFIL_STEP (expected "
-               "hh:mm:ss >= 0): " +
-               tokens[1];
+    if (!openswmm::input::is_legacy_time(tokens[1]) || secs < 0.0)
+        return input::token_error(ERR_DATETIME, tokens[1],
+                                  "[2D_INFILTRATION_OPTIONS] INFIL_STEP (hh:mm:ss >= 0)");
 
     infil.options().infil_step = secs;
     return {};
@@ -2111,7 +2192,8 @@ std::string parse2DInfiltrationDefaultsLine(const std::vector<std::string>& toke
     if (tokens.empty())
         return {};
     if (tokens.size() < 2)
-        return "[2D_INFILTRATION_DEFAULTS] needs TAG METHOD [P1..P5] [DEST]";
+        return input::token_error(ERR_ITEMS, "",
+                                  "[2D_INFILTRATION_DEFAULTS] needs TAG METHOD [P1..P5] [DEST]");
 
     Infil2DDefault entry;
     entry.tag = tokens[0];
@@ -2139,7 +2221,8 @@ std::string parse2DInfiltrationLine(const std::vector<std::string>& tokens, Infi
     if (tokens.empty())
         return {};
     if (tokens.size() < 2)
-        return "[2D_INFILTRATION] needs CELL METHOD [P1..P5] [DEST]";
+        return input::token_error(ERR_ITEMS, "",
+                                  "[2D_INFILTRATION] needs CELL METHOD [P1..P5] [DEST]");
 
     // CELL is 1-BASED in the file, 0-based in Infil2DOverride::tri. Only the
     // lower bound is checked here — the mesh may not be loaded yet, so the
@@ -2147,7 +2230,7 @@ std::string parse2DInfiltrationLine(const std::vector<std::string>& tokens, Infi
     bool ok = false;
     const int cell = tryParseInt(tokens[0], ok);
     if (!ok || cell < 1)
-        return "[2D_INFILTRATION] invalid CELL index (1-based): " + tokens[0];
+        return input::token_error(ERR_NUMBER, tokens[0], "[2D_INFILTRATION] CELL index (1-based)");
 
     Infil2DOverride entry;
     entry.tri = cell - 1;
@@ -2185,26 +2268,37 @@ parse2DInitialQualityLine(const std::vector<std::string>& tokens,
     SurfaceRouter2D::PendingInitialQualityRow r;
     std::size_t at = 0;
     if (tokens[0] == "*") {
-        if (tokens.size() != 3)
+        if (tokens.size() < 3)
+            return input::token_error(ERR_ITEMS, "",
+                                      "[2D_INITIAL_QUALITY] '*' row needs SPECIES CONC");
+        if (tokens.size() > 3)
             return "[2D_INITIAL_QUALITY] '*' row needs SPECIES CONC";
         r.all = true;
         at = 1;
     } else if (iequals(tokens[0], "CELL")) {
-        if (tokens.size() != 4)
+        if (tokens.size() < 4)
+            return input::token_error(ERR_ITEMS, "",
+                                      "[2D_INITIAL_QUALITY] CELL row needs CELL <n> SPECIES CONC");
+        if (tokens.size() > 4)
             return "[2D_INITIAL_QUALITY] CELL row needs CELL <n> SPECIES CONC";
         bool ok = false;
         const int cell = tryParseInt(tokens[1], ok);
         if (!ok || cell < 1)
-            return "[2D_INITIAL_QUALITY] invalid CELL index (1-based): " + tokens[1];
+            return input::token_error(ERR_NUMBER, tokens[1],
+                                      "[2D_INITIAL_QUALITY] CELL index (1-based)");
         r.tri = cell - 1; // upper bound is the router's, once the mesh exists
         at = 2;
     } else if (iequals(tokens[0], "TAG")) {
-        if (tokens.size() != 4)
+        if (tokens.size() < 4)
+            return input::token_error(ERR_ITEMS, "",
+                                      "[2D_INITIAL_QUALITY] TAG row needs TAG <name> SPECIES CONC");
+        if (tokens.size() > 4)
             return "[2D_INITIAL_QUALITY] TAG row needs TAG <name> SPECIES CONC";
         r.tag = tokens[1];
         at = 2;
     } else {
-        return "[2D_INITIAL_QUALITY] row must start with CELL, TAG or '*': " + tokens[0];
+        return input::token_error(ERR_KEYWORD, tokens[0],
+                                  "[2D_INITIAL_QUALITY] row start (CELL, TAG or '*')");
     }
     r.species = tokens[at];
     bool okc = false;
@@ -2212,8 +2306,9 @@ parse2DInitialQualityLine(const std::vector<std::string>& tokens,
     // Celsius is signed; pollutant, reaction-species and age values remain
     // nonnegative. Never clamp an invalid authored value into another state.
     if (!okc || !std::isfinite(r.conc) || (r.conc < 0.0 && !iequals(r.species, "__TEMPERATURE__")))
-        return "[2D_INITIAL_QUALITY] CONC must be finite and non-negative except for __TEMPERATURE__, got '" +
-               tokens[at + 1] + "'";
+        return input::token_error(
+            ERR_NUMBER, tokens[at + 1],
+            "[2D_INITIAL_QUALITY] CONC (finite, >= 0 except for __TEMPERATURE__)");
     rows.push_back(std::move(r));
     return {};
 }
@@ -2237,33 +2332,44 @@ parse2DInitialBedQualityLine(const std::vector<std::string>& tokens,
     SurfaceRouter2D::PendingInitialBedQualityRow r;
     std::size_t at = 0;
     if (tokens[0] == "*") {
-        if (tokens.size() != 3)
+        if (tokens.size() < 3)
+            return input::token_error(ERR_ITEMS, "",
+                                      "[2D_INITIAL_BED_QUALITY] '*' row needs SPECIES CONC");
+        if (tokens.size() > 3)
             return "[2D_INITIAL_BED_QUALITY] '*' row needs SPECIES CONC";
         r.all = true;
         at = 1;
     } else if (iequals(tokens[0], "CELL")) {
-        if (tokens.size() != 4)
+        if (tokens.size() < 4)
+            return input::token_error(
+                ERR_ITEMS, "", "[2D_INITIAL_BED_QUALITY] CELL row needs CELL <n> SPECIES CONC");
+        if (tokens.size() > 4)
             return "[2D_INITIAL_BED_QUALITY] CELL row needs CELL <n> SPECIES CONC";
         bool ok = false;
         const int cell = tryParseInt(tokens[1], ok);
         if (!ok || cell < 1)
-            return "[2D_INITIAL_BED_QUALITY] invalid CELL index (1-based): " + tokens[1];
+            return input::token_error(ERR_NUMBER, tokens[1],
+                                      "[2D_INITIAL_BED_QUALITY] CELL index (1-based)");
         r.tri = cell - 1;
         at = 2;
     } else if (iequals(tokens[0], "TAG")) {
-        if (tokens.size() != 4)
+        if (tokens.size() < 4)
+            return input::token_error(
+                ERR_ITEMS, "", "[2D_INITIAL_BED_QUALITY] TAG row needs TAG <name> SPECIES CONC");
+        if (tokens.size() > 4)
             return "[2D_INITIAL_BED_QUALITY] TAG row needs TAG <name> SPECIES CONC";
         r.tag = tokens[1];
         at = 2;
     } else {
-        return "[2D_INITIAL_BED_QUALITY] row must start with CELL, TAG or '*': " + tokens[0];
+        return input::token_error(ERR_KEYWORD, tokens[0],
+                                  "[2D_INITIAL_BED_QUALITY] row start (CELL, TAG or '*')");
     }
     r.species = tokens[at];
     bool okc = false;
     r.conc = tryParseDouble(tokens[at + 1], okc);
     if (!okc || !std::isfinite(r.conc) || r.conc < 0.0)
-        return "[2D_INITIAL_BED_QUALITY] CONC must be a finite non-negative number, got '" +
-               tokens[at + 1] + "'";
+        return input::token_error(ERR_NUMBER, tokens[at + 1],
+                                  "[2D_INITIAL_BED_QUALITY] CONC (finite, >= 0)");
     rows.push_back(std::move(r));
     return {};
 }
@@ -2288,24 +2394,28 @@ parse2DBoundaryQualityLine(const std::vector<std::string>& tokens,
                            std::vector<SurfaceRouter2D::PendingBoundaryQualityRow>& rows) {
     if (tokens.empty())
         return {};
-    if (tokens.size() != 4)
+    if (tokens.size() < 4)
+        return input::token_error(ERR_ITEMS, "",
+                                  "[2D_BOUNDARY_QUALITY] needs TRI EDGE SPECIES CONC");
+    if (tokens.size() > 4)
         return "[2D_BOUNDARY_QUALITY] needs TRI EDGE SPECIES CONC";
     bool ok = false;
     SurfaceRouter2D::PendingBoundaryQualityRow r;
     r.tri = tryParseInt(tokens[0], ok);
     if (!ok || r.tri < 0)
-        return "[2D_BOUNDARY_QUALITY] invalid TRI index: " + tokens[0];
+        return input::token_error(ERR_NUMBER, tokens[0], "[2D_BOUNDARY_QUALITY] TRI index");
     r.edge = tryParseInt(tokens[1], ok);
     if (!ok || r.edge < 0 || r.edge >= kMaxCellVerts)
-        return "[2D_BOUNDARY_QUALITY] invalid EDGE (must be 0..2 for a "
-               "triangle, 0..3 for a quad): " +
-               tokens[1];
+        return input::token_error(
+            ERR_NUMBER, tokens[1],
+            "[2D_BOUNDARY_QUALITY] EDGE (0..2 for a triangle, 0..3 for a quad)");
     r.species = tokens[2];
     bool okc = false;
     r.conc = tryParseDouble(tokens[3], okc);
     if (!okc || !std::isfinite(r.conc) || (r.conc < 0.0 && !iequals(r.species, "__TEMPERATURE__")))
-        return "[2D_BOUNDARY_QUALITY] CONC must be finite and non-negative except for __TEMPERATURE__, got '" +
-               tokens[3] + "'";
+        return input::token_error(
+            ERR_NUMBER, tokens[3],
+            "[2D_BOUNDARY_QUALITY] CONC (finite, >= 0 except for __TEMPERATURE__)");
     rows.push_back(std::move(r));
     return {};
 }
@@ -2328,8 +2438,9 @@ parse2DBoundaryQualityLine(const std::vector<std::string>& tokens,
  * registry.
  * @note Captured references remain externally owned. Infiltration target is taken from callback
  * context twod_io.infil (null skips). Mesh-file handler takes first FILE row only and preserves
- * raw unquoted path spacing. Row handlers tokenize/skip blanks, stop on first diagnostic with
- * context code5/raw line, retaining earlier rows; options receive warning sink for retired-key
+ * raw unquoted path spacing. Row handlers tokenize/skip blanks and list each refused row in
+ * ctx.errors at its line, retaining accepted rows; a refused mesh row also sets error code 5,
+ * so the open fails even when lenient; options receive warning sink for retired-key
  * compatibility. No automatic reset/rollback/model activation/clock advance. Allocation can
  * leave registration partial; callbacks/parsers may throw. Requires serial registry/model
  * lifecycle.
@@ -2371,17 +2482,11 @@ void register2DSections(MeshData& mesh, SolverOptions2D& options,
     // ctx.warnings so retired CVODE-era keys warn-and-ignore on file load.
     registry.register_custom("2D_OPTIONS", [&options](openswmm::SimulationContext& ctx,
                                                       const std::vector<std::string>& lines) {
-        for (const auto& raw : lines) {
-            auto tokens = openswmm::input::Tokenizer::tokenize(raw);
-            if (tokens.empty())
-                continue;
-            std::string err = parse2DOptionsLine(tokens, options, &ctx.warnings);
-            if (!err.empty()) {
-                ctx.error_code = 5; // SWMM_ERR_PARSE (see makeSectionHandler)
-                ctx.error_message = "[2D] " + err + " — line: " + raw;
-                return;
-            }
-        }
+        parseRows(
+            [&options, &ctx](const std::vector<std::string>& tokens) {
+                return parse2DOptionsLine(tokens, options, &ctx.warnings);
+            },
+            ctx, lines);
     });
 
     registry.register_custom_views("2D_VERTICES",
@@ -2537,16 +2642,16 @@ namespace {
  * @param[in] registry Section handlers. View handlers get views into the file buffer; string
  * handlers get copies (SectionRegistry::dispatch_views).
  * @param[in,out] opts Receives the `;; UNITS:` marker of any line (note2DUnitsMarker).
- * @param[in,out] ctx Detached context collecting handler errors. An unopenable file sets code 2
- * and InputReader's message.
+ * @param[in,out] ctx Detached context collecting handler errors, each with the sidecar line of
+ * its row (ctx.input_cursor, as InputReader sets it). An unopenable file sets code 2 and
+ * InputReader's message.
  * @details One walk replaces the separate units pass plus InputReader::read_stream's line loop,
  * with the same line rules: lines split at '\n' as std::getline does; one trailing '\r'
  * dropped; C-locale trim; blank lines skipped; a clean "[NAME]" (optional trailing comment)
  * starts a section and other '['-lines stay data; ';' lines are kept trimmed; data lines lose a
  * trailing comment; lines before the first header are ignored. Every header occurrence
- * dispatches separately and the walk always reaches EOF, so the last failing section's message
- * wins. Sections with no handler are skipped (InputReader only notes them in the context, which
- * this caller drops).
+ * dispatches separately and the walk always reaches EOF. Sections with no handler are skipped
+ * (InputReader only notes them in the context, which this caller drops).
  */
 void readSidecarSections(const std::string& path, const input::SectionRegistry& registry,
                          SolverOptions2D& opts, openswmm::SimulationContext& ctx) {
@@ -2585,21 +2690,28 @@ void readSidecarSections(const std::string& path, const input::SectionRegistry& 
     const std::string_view text(buf);
     std::string tag;                     // current section; empty before the first header
     std::vector<std::string_view> lines; // its lines, borrowed from buf
+    std::vector<int> line_numbers;       // the file line of each, for its errors' locations
     const auto flush = [&] {
         if (tag.empty())
             return;
         perf::ScopedTimer _dt(perf::sec_mesh2d_dispatch);
+        ctx.input_cursor = {tag, &line_numbers, static_cast<std::size_t>(-1)};
         registry.dispatch_views(tag, ctx, lines);
+        ctx.stamp_input_errors();
+        ctx.input_cursor = {};
         lines.clear();
+        line_numbers.clear();
     };
     // A leading UTF-8 byte-order mark is not part of the first line.
     std::size_t pos = text.substr(0, 3) == "\xEF\xBB\xBF" ? 3 : 0;
+    int line_no = 0;
     while (pos < text.size()) {
         std::size_t nl = text.find('\n', pos);
         if (nl == std::string_view::npos)
             nl = text.size();
         std::string_view raw = text.substr(pos, nl - pos);
         pos = nl + 1;
+        ++line_no;
 
 #if defined(_WIN32)
         // Text mode also turned a line's CR LF into LF before the CR strip below.
@@ -2621,17 +2733,22 @@ void readSidecarSections(const std::string& path, const input::SectionRegistry& 
             }
         }
         if (t.front() == ';') {
-            if (!tag.empty())
+            if (!tag.empty()) {
                 lines.push_back(t);
+                line_numbers.push_back(line_no);
+            }
             continue;
         }
         if (tag == "TITLE") { // free-form prose, kept raw as InputReader does
             lines.push_back(raw);
+            line_numbers.push_back(line_no);
             continue;
         }
         const std::string_view data = Tokenizer::trim(Tokenizer::strip_comment(t));
-        if (!data.empty() && !tag.empty())
+        if (!data.empty() && !tag.empty()) {
             lines.push_back(data);
+            line_numbers.push_back(line_no);
+        }
     }
     flush();
 }
@@ -2663,7 +2780,7 @@ void readSidecarSections(const std::string& path, const input::SectionRegistry& 
  * @param[in,out] pending_bq_rows Optional borrowed boundary-quality target; null omits its
  * handler.
  * @return Empty on successful InputReader read/adoption; otherwise path-qualified parse/read
- * diagnostic.
+ * diagnostic: the sidecar's first refused row with legacy's code and its sidecar line.
  * @note Registry excludes 2D_MESH_FILE to prevent recursion. Pre-scans SI marker, then uses
  * detached context for reader errors. Mesh/options/pending rows are direct targets, so errors
  * may leave partial append/mutation; only infiltration parses privately before adoption. No unit
@@ -2802,6 +2919,18 @@ load2DMeshExternalFile(MeshData& mesh, SolverOptions2D& opts,
     const std::string p_utf8 = openswmm::io::path_utf8(p);
     openswmm::SimulationContext dummy;
     readSidecarSections(p_utf8, mini, opts, dummy);
+    // One message for the sidecar (owner, 2026-12-14): its first refused row in file order, with
+    // legacy's code and the sidecar's own line (benchmarks #10 P9b). An unopenable file has
+    // only the message.
+    if (!dummy.errors.empty()) {
+        const std::string& err = dummy.errors.front();
+        std::string msg = "2D_MESH_FILE: error reading '" + p_utf8 +
+                          "': " + err.substr(std::min(err.find_first_not_of(' '), err.size()));
+        if (!dummy.error_locations.empty() && dummy.error_locations.front().line > 0)
+            msg += " at line " + std::to_string(dummy.error_locations.front().line) + " of [" +
+                   dummy.error_locations.front().section + "]";
+        return msg;
+    }
     if (dummy.error_code != 0) {
         return "2D_MESH_FILE: error reading '" + p_utf8 + "': " + dummy.error_message;
     }

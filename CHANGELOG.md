@@ -23,6 +23,22 @@ retroactive.
 
 ## [Unreleased]
 
+- **Every bad row of the `[2D_*]` surface sections is listed at its line, a word in a field named with SWMM 5's code.**
+  `[2D_OPTIONS]`, the mesh rows, the node maps, boundary conditions, edge conveyance, infiltration, initial and
+  boundary quality stopped at their first bad row and failed the read with error code 5 and no line number; now each
+  bad row is listed at its line, ERROR 211 for a number, 205 for a keyword, 213 for a duration, 203 for a short row and
+  209 for an unknown node-map vertex or cell (`ERROR 211: invalid number abc in [2D_TRIANGLES] MANNINGS_N`), and the
+  open still fails; a rule about the row as a whole keeps v6's text, now at the row's line. A bad `[2D_VERTICES]`,
+  `[2D_TRIANGLES]` or `[2D_QUADS]` row still fails SWMMVis's editing open, keeping its slot so later rows are not
+  renumbered; any other bad 2D row is now skipped there with a warning where the whole open failed. A bad row of an
+  external `[2D_MESH_FILE]` .2dm gives its one message with the code and the .2dm's line, the first bad row in file
+  order. Refused where they read before: a hexadecimal number (`0x10`, read by strtod), an `[2D_OPTIONS] INTEGRATOR`
+  other than `EXPLICIT` (205; `CVODE` and `ARKODE` still warn), a `REPORT_2D_STEP` or `INFIL_STEP` word (213; it read as
+  0, unset), a word in the INIT_DEPTH column with a token after it (211; it was the TAG), and a node-map CD or AREA
+  word (211; it was ignored; `*` still means not set, as SWMMVis writes it). A refused `[2D_OPTIONS]` value leaves its
+  option as it was. No deck read changes: of 150,226 .inp and .2dm files scanned, only test fixtures, old test output
+  and strings taken from test sources have such a row. `NumberFields.SixOnlyMeshReadersNameWords` (swept with `abc`
+  over the new `number_fields/six_mesh2d.inp`) (openswmm.engine.benchmarks#10).
 - **Every bad row of the `[GW_*]` transport sections, the `[2D_AQUIFER*]` sections and `[2D_SURFACE_OWNERSHIP]` is
   listed at its line, a word in a field named with SWMM 5's code.** These readers stopped at their first bad row and
   failed the read with error code 5 and no line number; now each bad row is listed at its line, ERROR 211 for a number,

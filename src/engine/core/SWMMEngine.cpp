@@ -463,6 +463,14 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
     {
         perf::ScopedTimer _pt(perf::sec_open_read);
         if (input_plugin->read(inp_path ? inp_path : "", ctx_) != 0) {
+            // A refused 2D mesh row fails the read, lenient or not (owner, 2026-12-14): the
+            // report lists every row the read refused at its line, as a failing open does below
+            // (benchmarks #10 P9b). A file that cannot be read has no such rows.
+            if (!ctx_.errors.empty()) {
+                input::InputReader::locate_row_errors(ctx_, inp_path ? inp_path : "");
+                input::InputReader::read_error_rows(ctx_, inp_path ? inp_path : "");
+                write_open_failure_report();
+            }
             return ctx_.error_code != 0 ? ctx_.error_code : SWMM_ERR_PARSE;
         }
     }

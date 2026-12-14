@@ -1488,8 +1488,15 @@ TEST(InputParsing, Parse2DOptionsRejectsUnknown) {
 
 TEST(InputParsing, Parse2DOptionsRejectsInvalidValue) {
     SolverOptions2D opts;
+    opts.max_timestep = 7.0;
+    opts.dispersion = 0.25;
     auto err = parse2DOptionsLine({"MAX_TIMESTEP", "not_a_number"}, opts);
-    EXPECT_FALSE(err.empty());
+    EXPECT_EQ(err, "  ERROR 211: invalid number not_a_number in [2D_OPTIONS] MAX_TIMESTEP.");
+    // A refused value leaves the option as it was: a lenient open skips the row (benchmarks #10
+    // P9b), so the option must not keep what the refused row half-read.
+    EXPECT_EQ(opts.max_timestep, 7.0);
+    EXPECT_FALSE(parse2DOptionsLine({"DISPERSION", "-1"}, opts).empty());
+    EXPECT_EQ(opts.dispersion, 0.25);
 }
 
 TEST(InputParsing, Parse2DVertexLine) {
@@ -1611,6 +1618,38 @@ TEST(InputParsing, Parse2DTriangleNodeMap) {
     EXPECT_EQ(mesh.tri_coupled_node_name[1], "J4");
 }
 
+// `*` in CD or AREA leaves it unset, as SWMMVis writes a default CD before an authored AREA;
+// any other word refuses the row with 211 and changes nothing (benchmarks #10 P9b; owner,
+// 2026-12-14).
+TEST(InputParsing, Parse2DNodeMapStarIsUnsetWordIs211) {
+    MeshData mesh;
+    mesh.resize_vertices(3);
+    mesh.resize_triangles(1);
+
+    auto err = parse2DVertexNodeMapLine({"0", "J1", "*", "3.5"}, mesh);
+    EXPECT_TRUE(err.empty()) << err;
+    EXPECT_EQ(mesh.vert_coupling_cd_set[0], 0);
+    EXPECT_EQ(mesh.vert_coupling_area_set[0], 1);
+    EXPECT_NEAR(mesh.vert_coupling_area[0], 3.5, 1e-12);
+    err = parse2DVertexNodeMapLine({"1", "J2", "0.6", "*"}, mesh);
+    EXPECT_TRUE(err.empty()) << err;
+    EXPECT_EQ(mesh.vert_coupling_cd_set[1], 1);
+    EXPECT_EQ(mesh.vert_coupling_area_set[1], 0);
+    EXPECT_EQ(parse2DVertexNodeMapLine({"2", "J3", "**"}, mesh),
+              "  ERROR 211: invalid number ** in [2D_VERTEX_NODE_MAP] CD.");
+    EXPECT_EQ(mesh.vert_coupled_node_name[2], "");
+
+    err = parse2DTriangleNodeMapLine({"0", "J4", "*", "3.5"}, mesh);
+    EXPECT_TRUE(err.empty()) << err;
+    ASSERT_EQ(mesh.tri_couplings.size(), 1u);
+    EXPECT_FALSE(mesh.tri_couplings[0].cd_set);
+    EXPECT_TRUE(mesh.tri_couplings[0].area_set);
+    EXPECT_NEAR(mesh.tri_couplings[0].area, 3.5, 1e-12);
+    EXPECT_EQ(parse2DTriangleNodeMapLine({"0", "J5", "0.6", "x*"}, mesh),
+              "  ERROR 211: invalid number x* in [2D_TRIANGLE_NODE_MAP] AREA.");
+    EXPECT_EQ(mesh.tri_couplings.size(), 1u);
+}
+
 TEST(InputParsing, Parse2DVertexNodeMapRejectsOutOfRange) {
     MeshData mesh;
     mesh.resize_vertices(3);
@@ -1716,19 +1755,20 @@ TEST(NodeMapTagLookup, TriangleMapResolvesIndexTagAndAppends) {
 }
 
 TEST(NodeMapTagLookup, VertexTagMatchIsCaseSensitive) {
-    // "a" matches neither A (vertices 0, 2) nor anything else.
+    // "a" matches neither A (vertices 0, 2) nor anything else: the row is refused at its line
+    // (benchmarks #10 P9b) and the read goes on.
     const SectionRead2D r(std::string(kTaggedMesh) + "[2D_VERTEX_NODE_MAP]\na J1\n");
-    EXPECT_FALSE(r.ok);
-    EXPECT_NE(r.ctx.error_message.find("Unknown vertex index or tag: a"), std::string::npos)
-        << r.ctx.error_message;
+    ASSERT_EQ(r.ctx.errors.size(), 1u);
+    EXPECT_EQ(r.ctx.errors[0],
+              "  ERROR 209: undefined object a in [2D_VERTEX_NODE_MAP] vertex index or tag.");
     EXPECT_EQ(r.mesh.vert_coupled_node_name[0], "");
 }
 
 TEST(NodeMapTagLookup, TriangleTagMatchIsCaseSensitive) {
     const SectionRead2D r(std::string(kTaggedMesh) + "[2D_TRIANGLE_NODE_MAP]\nt J1\n");
-    EXPECT_FALSE(r.ok);
-    EXPECT_NE(r.ctx.error_message.find("Unknown triangle index or tag: t"), std::string::npos)
-        << r.ctx.error_message;
+    ASSERT_EQ(r.ctx.errors.size(), 1u);
+    EXPECT_EQ(r.ctx.errors[0],
+              "  ERROR 209: undefined object t in [2D_TRIANGLE_NODE_MAP] triangle index or tag.");
     EXPECT_TRUE(r.mesh.tri_couplings.empty());
 }
 
@@ -1747,12 +1787,13 @@ TEST(NodeMapTagLookup, TagRowsSeeOnlyVerticesReadSoFar) {
 }
 
 // ============================================================================
-// 2D number tokens (mesh open plan E3c, §8 Q2): C-locale, today's syntax.
+// 2D number tokens (mesh open plan E3c, §8 Q2): C-locale, today's syntax, but hex
+// is refused as the legacy sections refuse it (benchmarks #10 P0 and P9b).
 // ============================================================================
 
-TEST(InputParsing, NumbersKeepStrtodSyntax) {
+TEST(InputParsing, NumbersKeepStrtodSyntaxButHex) {
     MeshData mesh;
-    ASSERT_TRUE(parse2DVertexLine({"+1.5", "0x1p3", "1e400"}, mesh).empty());
+    ASSERT_TRUE(parse2DVertexLine({"+1.5", "+8e0", "1e400"}, mesh).empty());
     ASSERT_TRUE(parse2DVertexLine({"-inf", "nan", "1e-400"}, mesh).empty());
     ASSERT_TRUE(parse2DVertexLine({".5", "5.", "1E+2"}, mesh).empty());
     EXPECT_EQ(mesh.vx[0], 1.5);
@@ -1767,6 +1808,12 @@ TEST(InputParsing, NumbersKeepStrtodSyntax) {
     EXPECT_FALSE(parse2DVertexLine({"1..2", "0", "0"}, mesh).empty());
     EXPECT_FALSE(parse2DVertexLine({"1x", "0", "0"}, mesh).empty());
     EXPECT_FALSE(parse2DVertexLine({"", "0", "0"}, mesh).empty());
+    for (const char* hex : {"0x1p3", "-0X1P-2", "+0x10", "0x1.8p1"}) {
+        const std::string err = parse2DVertexLine({"0", hex, "0"}, mesh);
+        EXPECT_EQ(err, "  ERROR 211: invalid number " + std::string(hex) + " in [2D_VERTICES] Y.")
+            << hex;
+    }
+    EXPECT_EQ(mesh.n_vertices(), 3);
 
     // Integer indices: +, leading zeros; long values are narrowed as strtoll + static_cast do.
     ASSERT_TRUE(parse2DTriangleLine({"+0", "0001", "2", "0.03"}, mesh).empty());
@@ -1798,10 +1845,10 @@ TEST(InputParsing, NumbersIgnoreTheProcessLocale) {
     }
     MeshData mesh;
     const std::string err = parse2DVertexLine({"0.5", "-1.25e2", "+.75"}, mesh);
-    const std::string err_hex = parse2DVertexLine({"0x1.8p1", "inf", "2.5E-3"}, mesh);
+    const std::string err_signed = parse2DVertexLine({"+3.0", "inf", "2.5E-3"}, mesh);
     std::setlocale(LC_NUMERIC, saved.c_str());
     ASSERT_TRUE(err.empty()) << comma << ": " << err;
-    ASSERT_TRUE(err_hex.empty()) << comma << ": " << err_hex;
+    ASSERT_TRUE(err_signed.empty()) << comma << ": " << err_signed;
     EXPECT_EQ(mesh.vx[0], 0.5);
     EXPECT_EQ(mesh.vy[0], -125.0);
     EXPECT_EQ(mesh.vz[0], 0.75);
