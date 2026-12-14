@@ -193,3 +193,69 @@ TEST(RomOutfallStore, VolumeWithStore) {
     }
     EXPECT_LT(mp.psi[2], 0.0);
 }
+
+// N-S2 (cross-vendor review): the store ties carry no source. A tie is a two-way line with q = 0, so it
+// adds nothing to the Manning plane's source b; this holds by construction and is pinned here directly.
+TEST(RomOutfallStore, TieEdgesCarryNoSource) {
+    const std::vector<FlowEdge> e = {conduit(0, 1, 0.4, 0.5, -0.3), conduit(1, -1, 0.5, 0.7, -0.4), conduit(2, 1, 0.2, 0.6, -0.2)};
+    const std::vector<StoreTie> ties = {{0, 0, 2.5}, {2, 0, 1.5}};
+    const auto em = remapEdgesToStores(e, 3, {-1, 0, -1}, {0.0, 1.0, 0.0}, ties);
+    ASSERT_EQ(em.size(), e.size() + ties.size());
+    std::vector<FlowEdge> tie_edges;
+    for (std::size_t k = e.size(); k < em.size(); ++k) {
+        const StoreTie& t = ties[k - e.size()];
+        EXPECT_EQ(em[k].q, 0.0) << k;
+        EXPECT_EQ(em[k].d, 0.0) << k;
+        EXPECT_TRUE(em[k].conduit) << k;
+        EXPECT_EQ(em[k].up, t.node);
+        EXPECT_EQ(em[k].dn, 3 + t.store);
+        EXPECT_EQ(em[k].ju, t.G);
+        EXPECT_EQ(em[k].jd, -t.G);
+        tie_edges.push_back(em[k]);
+    }
+    // Alone they give b = 0 everywhere; added to the remapped conduits they leave b untouched.
+    for (double v : manningPlaneSource(4, tie_edges)) EXPECT_EQ(v, 0.0);
+    const std::vector<FlowEdge> no_ties(em.begin(), em.begin() + static_cast<std::ptrdiff_t>(e.size()));
+    EXPECT_EQ(manningPlaneSource(4, em), manningPlaneSource(4, no_ties));
+}
+
+// N-S4 (cross-vendor review): the tie set changes between steps (a manhole joins the store's footprint, later
+// leaves it). Ties are rebuilt every step as plain two-way q = 0 lines (remapEdgesToStores), so nothing is booked
+// at a transition: sum S Psi (reach, manhole and store) changes only by the sources and the outfall-end outflow,
+// across both transitions, and the store keeps its volume while it is not tied.
+TEST(RomOutfallStore, TieSetChangeConservesVolume) {
+    const int n = 3, nu = 4;                       // nodes 0..2, store slot 3
+    const double dt = 20.0;
+    const std::vector<double> S = {50.0, 40.0, 30.0, 700.0};
+    const std::vector<FlowEdge> e = {conduit(0, 1, 0.4, 0.5, -0.3), conduit(1, -1, 0.5, 0.7, -0.4), conduit(2, 1, 0.2, 0.6, -0.2)};
+    ManningPlane mp;
+    mp.n = nu; mp.psi = {0.0, 0.0, 0.8, 0.3}; mp.S_prev = S;     // water in the manhole and in the store
+    const double sources = 0.5 + 0.0;              // only conduit 1 ends at the outfall (q enters b at its upstream node)
+    for (int step = 0; step < 45; ++step) {
+        const bool tied = step >= 10 && step < 30;     // joins at 10, leaves at 30
+        const std::vector<StoreTie> ties = tied ? std::vector<StoreTie>{{2, 0, 3.0}} : std::vector<StoreTie>{};
+        std::vector<FlowEdge> em = remapEdgesToStores(e, n, {-1, -1, -1}, {}, ties);
+        const std::vector<double> old = mp.psi;
+        ASSERT_TRUE(mp.step(nu, em, S.data(), dt, nullptr)) << step;
+        double dV = 0.0;
+        for (int k = 0; k < nu; ++k) {
+            ASSERT_TRUE(std::isfinite(mp.psi[static_cast<std::size_t>(k)])) << step;
+            dV += S[static_cast<std::size_t>(k)] * (mp.psi[static_cast<std::size_t>(k)] - old[static_cast<std::size_t>(k)]);
+        }
+        const double leaving = em[1].ju * mp.psi[1];
+        EXPECT_NEAR(dV / dt, sources - leaving, 1.0e-10 * (1.0 + std::fabs(sources))) << "step " << step;
+        // operator: off-diagonals <= 0, column sums >= 0 (an M-matrix, so every pivot is positive)
+        std::vector<std::vector<double>> L(nu, std::vector<double>(nu, 0.0));
+        for (const auto& ed : em) {
+            L[ed.up][ed.up] += ed.ju;
+            if (ed.dn >= 0) { L[ed.dn][ed.up] -= ed.ju; L[ed.dn][ed.dn] -= ed.jd; L[ed.up][ed.dn] += ed.jd; }
+        }
+        for (int c = 0; c < nu; ++c) {
+            double cs = 0.0;
+            for (int r = 0; r < nu; ++r) { cs += L[r][c]; if (r != c) EXPECT_LE(L[r][c], 1.0e-14); }
+            EXPECT_GE(cs, -1.0e-12) << "column " << c << " step " << step;
+            EXPECT_GE(L[c][c], 0.0) << "diagonal " << c << " step " << step;
+        }
+        if (!tied) EXPECT_NEAR(mp.psi[3], old[3], 1.0e-12) << "an untied store holds its head, step " << step;
+    }
+}

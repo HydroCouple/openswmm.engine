@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "uncertainty/RomManningPlane.hpp"
+#include "uncertainty/RomOutfallStore.hpp"
 #include "uncertainty/RomOutletChord.hpp"
 
 using namespace openswmm::uncertainty;
@@ -192,4 +193,132 @@ TEST(RomOutletChord, ChordKeepsTheOperatorAnMMatrix) {
             EXPECT_GE(cs, -1.0e-12) << "column " << c;
         }
     }
+}
+
+namespace {
+
+// Dense operator exactly as AdditiveSystem::build assembles it (n unknowns, S/dt not included).
+void expectColumnDominantMMatrix(const std::vector<FlowEdge>& e, int n, const char* what, int step) {
+    std::vector<std::vector<double>> L(static_cast<std::size_t>(n), std::vector<double>(static_cast<std::size_t>(n), 0.0));
+    auto term = [&](int from, int to, double d) { L[from][from] += d; if (to >= 0) L[to][from] -= d; };
+    for (const auto& ed : e) {
+        if (ed.conduit) { term(ed.up, ed.dn, ed.ju); if (ed.dn >= 0) term(ed.dn, ed.up, -ed.jd); }
+        else term(ed.up, ed.dn, ed.d);
+    }
+    for (int c = 0; c < n; ++c) {
+        double cs = 0.0;
+        for (int r = 0; r < n; ++r) { cs += L[r][c]; if (r != c) EXPECT_LE(L[r][c], 1.0e-14) << what << " step " << step; }
+        EXPECT_GE(cs, -1.0e-12) << what << " column " << c << " step " << step;
+        EXPECT_GE(L[c][c], 0.0) << what << " diagonal " << c << " step " << step;
+    }
+}
+
+}  // namespace
+
+// N-S3 (cross-vendor review): the chord reads Psi of the PREVIOUS step. On a sharp front (the one-way inflow into
+// the chord node switches on in a single step, Psi_up 0 -> large) the operator stays an M-matrix at every step,
+// sum S Psi changes only by the sources and the outfall-end outflow, Psi at the chord node never exceeds its value
+// without the chord (the chord only adds outflow), and the nominal member (x = 0) keeps a zero deviation.
+TEST(RomOutletChord, SharpFrontStaysAnMMatrixConservativeAndBounded) {
+    const int n = 4;
+    const double dt = 15.0;
+    const std::vector<double> S = {200.0, 25.0, 40.0, 30.0};
+    const std::vector<double> xm = manningMemberCoefficients({0.8, 1.0, 1.2}, {});
+    ASSERT_EQ(xm[1], 0.0);
+    double rms = 0.0;
+    for (double v : xm) rms += v * v;
+    const double x_ref = 1.645 * std::sqrt(rms / static_cast<double>(xm.size()));
+    ASSERT_GT(x_ref, 0.0);
+    const OutletRating dryR = outletNormalRating(kConv, 1.0, 2.0);
+    const int wet_step = 12;
+    ManningPlane with, without;
+    int fired_total = 0;
+    for (int step = 0; step < 50; ++step) {
+        // node 0 receives its conduit's source from the front on; node 1 gets the one-way inflow from node 0
+        std::vector<FlowEdge> e = {structure(0, 1, 0.6), conduit(1, 2, 0.3, 0.8, 0.4), conduit(2, -1, 0.4, 0.8, 0.5)};
+        if (step >= wet_step) e.insert(e.begin(), conduit(0, -1, 0.8, 0.8, 0.0));
+        const std::vector<FlowEdge> plain = e;
+        const std::vector<double> qref = outletReferenceFlow(n, e, with.psi, x_ref);
+        std::vector<OutletRating> flowing(e.size());
+        for (std::size_t k = 0; k < e.size(); ++k)
+            if (e[k].conduit && e[k].up == 1) flowing[k] = outletFlowingRating(kConv, 1.0, e[k].q, 0.5);
+        DryOutlet d; d.link = 9; d.up = 1; d.dn = 3; d.rating = dryR;
+        fired_total += applyOutletChord(e, n, qref, flowing, {d});
+        expectColumnDominantMMatrix(e, n, "chord", step);
+        const std::vector<double> old = with.psi.empty() ? std::vector<double>(n, 0.0) : with.psi;
+        ASSERT_TRUE(with.step(n, e, S.data(), dt, nullptr)) << step;
+        ASSERT_TRUE(without.step(n, plain, S.data(), dt, nullptr)) << step;
+        // (b) volume: sources = q of the conduits that end at the outfall; leaving = ju Psi_up of them
+        double dV = 0.0, sources = 0.0, leaving = 0.0;
+        for (int k = 0; k < n; ++k) dV += S[static_cast<std::size_t>(k)] * (with.psi[static_cast<std::size_t>(k)] - old[static_cast<std::size_t>(k)]);
+        for (const auto& ed : e)
+            if (ed.conduit && ed.dn < 0) { sources += ed.q; leaving += ed.ju * with.psi[static_cast<std::size_t>(ed.up)]; }
+        EXPECT_NEAR(dV / dt, sources - leaving, 1.0e-10 * (1.0 + std::fabs(sources))) << "step " << step;
+        // (c) the chord only adds outflow from node 1
+        EXPECT_LE(with.psi[1], without.psi[1] + 1.0e-12) << "step " << step;
+        for (double v : with.psi) ASSERT_TRUE(std::isfinite(v)) << step;
+        // (d) the nominal member (x = 0) has no deviation in any node
+        for (int k = 0; k < n; ++k) EXPECT_EQ(xm[1] * with.psi[static_cast<std::size_t>(k)], 0.0);
+    }
+    EXPECT_GT(fired_total, 0) << "the chord never fired: the fixture does not exercise it";
+    // x_ref -> 0 (all members nominal): the list is unchanged bit for bit
+    std::vector<FlowEdge> e0 = {conduit(0, -1, 0.8, 0.8, 0.0), structure(0, 1, 0.6), conduit(1, 2, 0.3, 0.8, 0.4)};
+    const auto before = e0;
+    DryOutlet d0; d0.link = 9; d0.up = 1; d0.dn = 3; d0.rating = dryR;
+    EXPECT_EQ(applyOutletChord(e0, n, outletReferenceFlow(n, e0, std::vector<double>{3.0, 0.0, 0.0, 0.0}, 0.0),
+                               std::vector<OutletRating>(e0.size()), {d0}), 0);
+    EXPECT_TRUE(sameAdditiveEdges(before, e0));
+}
+
+// N-N2 (cross-vendor review): the four pieces in one system -- the plane, a store slot with a tied manhole, lagged
+// free-surface conduits (tau > 0) and an active outlet chord. At every step the operator (with the lagged ju) is a
+// column-dominant M-matrix and sum S Psi changes only by the sources and the outfall-end outflow (the lagged edges
+// move the same flux out of one node into the next, as in T29), with S changing from step to step (O-14 carry).
+TEST(RomOutletChord, PlaneStoreLagAndChordTogether) {
+    const int na = 4, n = 5;                       // solved nodes 0..3, store slot 4
+    const double dt = 25.0, x_ref = 0.3;
+    const OutletRating dryR = outletNormalRating(kConv, 1.0, 2.0);
+    const std::vector<char> pin(static_cast<std::size_t>(n), 0);
+    ManningPlane mp;
+    int chord_fires = 0, lag_max = 0;
+    for (int step = 0; step < 80; ++step) {
+        std::vector<double> S = {60.0 + 40.0 * (step % 3), 45.0, 30.0 + 5.0 * (step % 4), 25.0, 800.0};
+        const std::vector<StoreTie> ties = {{3, 0, 2.0}};          // manhole 3 on the store
+        // lagged free-surface chain 0 -> 1 -> 2, 2 drains into the store slot; 3 is fed one-way by 0 and tied
+        std::vector<FlowEdge> base = {conduit(0, 1, 0.20, 0.9, 1.4), conduit(1, 2, 0.35, 0.5, 1.1),
+                                      conduit(2, 4, 0.40, 0.8, 0.5), conduit(3, -1, 0.30, 0.8, 0.0),
+                                      structure(0, 3, 0.6), structure(1, 2, 0.5)};
+        std::vector<FlowEdge> e = remapEdgesToStores(base, na, {-1, -1, -1, -1, -1, -1}, {}, ties);
+        const std::vector<double> qref = outletReferenceFlow(n, e, mp.psi, x_ref);
+        std::vector<OutletRating> flowing(e.size());
+        for (std::size_t k = 0; k < e.size(); ++k)
+            if (e[k].conduit && e[k].q > 0.0) flowing[k] = outletFlowingRating(kConv, 1.0, e[k].q, 0.3 + 0.1 * static_cast<double>(k));
+        DryOutlet d; d.link = 77; d.up = 2; d.dn = 3; d.rating = dryR;
+        chord_fires += applyOutletChord(e, na, qref, flowing, {d});
+        // lag time per eligible edge; links on the chain edges only (ties and structures have link < 0)
+        std::vector<double> tau(e.size(), 0.0);
+        for (std::size_t k = 0; k < e.size(); ++k)
+            if (conduitLagEligible(e[k], na, pin)) tau[k] = 300.0 + 50.0 * static_cast<double>(k);
+        // the operator as the plane assembles it: lagged edges carry ju - (1 - theta) k
+        std::vector<FlowEdge> eff = e;
+        for (std::size_t k = 0; k < eff.size(); ++k)
+            if (tau[k] > 0.0 && eff[k].link >= 0) eff[k].ju -= (1.0 - dt / (tau[k] + dt)) * (eff[k].ju + eff[k].jd);
+        expectColumnDominantMMatrix(eff, n, "combined", step);
+        std::vector<double> old = mp.psi;
+        if (old.empty()) old.assign(static_cast<std::size_t>(n), 0.0);
+        else for (int t = 0; t < n; ++t) old[static_cast<std::size_t>(t)] *= mp.S_prev[static_cast<std::size_t>(t)] / S[static_cast<std::size_t>(t)];   // the carry
+        ASSERT_TRUE(mp.step(n, e, S.data(), dt, &pin, &tau)) << step;
+        lag_max = std::max(lag_max, mp.lagged);
+        double dV = 0.0, sources = 0.0, leaving = 0.0;
+        for (int t = 0; t < n; ++t) {
+            ASSERT_TRUE(std::isfinite(mp.psi[static_cast<std::size_t>(t)])) << step;
+            dV += S[static_cast<std::size_t>(t)] * (mp.psi[static_cast<std::size_t>(t)] - old[static_cast<std::size_t>(t)]);
+        }
+        for (const auto& ed : eff)
+            if (ed.conduit && ed.dn < 0) { sources += ed.q; leaving += ed.ju * mp.psi[static_cast<std::size_t>(ed.up)]; }
+            else if (!ed.conduit && ed.dn < 0) leaving += ed.d * mp.psi[static_cast<std::size_t>(ed.up)];
+        EXPECT_NEAR(dV / dt, sources - leaving, 1.0e-10 * (1.0 + std::fabs(sources))) << "step " << step;
+    }
+    EXPECT_GT(chord_fires, 0) << "the chord never fired";
+    EXPECT_GT(lag_max, 0) << "no edge was lagged";
 }
