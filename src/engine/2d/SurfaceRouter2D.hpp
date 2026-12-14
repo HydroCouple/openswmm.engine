@@ -2322,6 +2322,13 @@ private:
      * caches/table cursors; allocation/lookup can partially update.
      */
     void resolveBoundaryValues(SimulationContext& ctx, double t);
+    /**
+     * @brief WIND_STRESS: evaluate the uniform wind at elapsed time @p t (s) and publish the
+     * kinematic surface stress τ/ρw (m²/s²) on state_.wind_kx/ky for the next solver advance.
+     * @throws std::runtime_error when a named wind series does not exist.
+     */
+    void updateWindStress(SimulationContext& ctx, double t);
+    int wind_speed_ts_ = -2, wind_dir_ts_ = -2; ///< -2 unresolved, else ctx.tables index
 
     /**
      * @brief Accumulate the global 2D mass-balance terms for one executed step into

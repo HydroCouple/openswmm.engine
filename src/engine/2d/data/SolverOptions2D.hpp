@@ -253,6 +253,8 @@ enum Var : unsigned {
  * typical urban drainage surface routing problems.
  */
 enum class Coriolis2D : int8_t { OFF = 0, LATITUDE = 1, CONSTANT_F = 2 };
+/// [2D_OPTIONS] WIND_DRAG — air-water drag coefficient law for WIND_STRESS.
+enum class WindDrag2D : int8_t { WU1982 = 0, CONSTANT = 1 };
 enum class Turbulence2D : int8_t { NONE = 0, SMAGORINSKY = 1, MIXING_LENGTH = 2 };
 /// [2D_OPTIONS] TURBULENCE_MODEL token for a closure.
 inline const char* turbulenceName(Turbulence2D t) noexcept {
@@ -286,6 +288,32 @@ struct SolverOptions2D {
     /// horizontal mixing length of Stansby (2003, 2006).
     double mixing_length_coefficient = 0.5;
     bool coriolis_latitude_set = false, coriolis_f_set = false;
+    /// [2D_OPTIONS] WIND_STRESS — surface wind stress on the depth-averaged momentum
+    /// (FULL_SWE and LOCAL_INERTIAL; see docs/design/2d-wind-stress.md). Spatially uniform wind
+    /// read from two [TIMESERIES]: speed (WIND_SPEED_UNITS) and the meteorological
+    /// direction the wind blows FROM, degrees clockwise from mesh north.
+    bool wind_stress = false;
+    std::string wind_speed_series, wind_direction_series;
+    WindDrag2D wind_drag = WindDrag2D::WU1982;
+    /// WIND_CD — drag coefficient for WIND_DRAG CONSTANT; WIND_CD_MAX caps WU1982
+    /// (Cd levels off near 2.5e-3 in strong winds, Powell et al. 2003).
+    double wind_cd = 1.3e-3, wind_cd_max = 2.5e-3;
+    /// WIND_SPEED_UNITS factor onto m/s (MPS 1, KNOTS, MPH, FPS, KPH).
+    double wind_speed_factor = 1.0;
+    std::string wind_speed_units = "MPS";
+    /// WIND_MIN_DEPTH (m): the stress ramps linearly from zero at DRY_DEPTH to full
+    /// at this depth, so thin wet/dry films are not driven.
+    double wind_min_depth = 0.10;
+    /// WIND_AIR_DENSITY / WIND_WATER_DENSITY (kg/m3): stress τ = ρa·Cd·|W|·W, the
+    /// momentum source is τ/ρw.
+    double wind_air_density = 1.225, wind_water_density = 1025.0;
+    /// Drag coefficient for a 10 m wind speed in m/s.
+    double windDragCoefficient(double speed_mps) const noexcept {
+        if (wind_drag == WindDrag2D::CONSTANT)
+            return wind_cd;
+        const double cd = (0.8 + 0.065 * speed_mps) * 1.0e-3; // Wu (1982)
+        return cd < wind_cd_max ? cd : wind_cd_max;
+    }
     /// Derived from authored WALL_DRAG edges; not a global input switch.
     bool wall_drag_enabled = false;
     bool momentumPhysics() const noexcept {

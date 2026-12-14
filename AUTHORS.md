@@ -19,6 +19,10 @@ OpenSWMM is built on the EPA SWMM 5.x foundation and extended by the contributor
   spatial fields, 1D network ROM, cross-layer coupling) is in progress on a feature
   branch and is not yet part of a release.
 
+- **Scott Jeffers** -- 2D surface wind stress (`[2D_OPTIONS] WIND_STRESS` and the
+  `WIND_*` keys) for the FULL_SWE and LOCAL_INERTIAL marchers, with its unit tests and
+  design note (`docs/design/2d-wind-stress.md`). Written with Claude (Anthropic).
+
 - **GitHub Copilot coding agent** -- `swmm_NODE_OUTFLOW` in the `getNodeValue` API and
   both binding trees (PR #85), and Error 227 for zero channel Manning's *n* in the
   transect reader, in both the legacy and refactored engines (PR #77).

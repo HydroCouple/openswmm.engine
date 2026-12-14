@@ -34,6 +34,7 @@
 #include "../core/Constants.hpp"
 #include "../core/PolygonRings.hpp"
 #include "../core/DateTime.hpp"
+#include "../math/PortableMathKernels.hpp"
 #include "../core/NodeCoupling2D.hpp"
 #include "coupling/PondModel.hpp"
 #include "../hydrology/LidNodeAquifer.hpp"
@@ -1515,6 +1516,18 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
                 options_.coriolisParameter(), turbulenceName(options_.turbulence),
                 options_.smagorinsky_cs, options_.mixing_length_coefficient,
                 options_.eddy_viscosity_background);
+            thread_warnings_.emplace_back(buf);
+        }
+        if (options_.wind_stress) {
+            std::snprintf(buf, sizeof buf,
+                          "2D wind stress: uniform wind from [TIMESERIES] %s (speed, %s) and %s "
+                          "(from-bearing, deg); drag %s (Cd %.4g, cap %.4g); rho_air/rho_water "
+                          "%.5g/%.5g; full stress from %.4g m depth.",
+                          options_.wind_speed_series.c_str(), options_.wind_speed_units.c_str(),
+                          options_.wind_direction_series.c_str(),
+                          options_.wind_drag == WindDrag2D::CONSTANT ? "CONSTANT" : "WU1982",
+                          options_.wind_cd, options_.wind_cd_max, options_.wind_air_density,
+                          options_.wind_water_density, options_.wind_min_depth);
             thread_warnings_.emplace_back(buf);
         }
     }
@@ -3186,6 +3199,8 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
                 tr.n_msx > 0 && transport::ardReactionsActive(ctx) ? &ctx.reactions : nullptr;
         }
     }
+    if (options_.wind_stress)
+        updateWindStress(ctx, sim_time_ + 0.5 * dt); // held over the step at its midpoint
     {
         perf::ScopedTimer tm_adv(perf::sec_2d_advance);
         if (live_passive_exchange_) {
@@ -5148,6 +5163,37 @@ void SurfaceRouter2D::invalidateBoundaryIndex() {
  * transfer. Requires consistent boundary/model shapes and exclusive caches/table cursors;
  * allocation/lookup can partially update.
  */
+void SurfaceRouter2D::updateWindStress(SimulationContext& ctx, double t) {
+    if (wind_speed_ts_ == -2) {
+        wind_speed_ts_ = ctx.find_timeseries(options_.wind_speed_series);
+        wind_dir_ts_ = ctx.find_timeseries(options_.wind_direction_series);
+        if (wind_speed_ts_ < 0)
+            throw std::runtime_error("[2D_OPTIONS] WIND_SPEED_SERIES: no [TIMESERIES] named '" +
+                                     options_.wind_speed_series + "'");
+        if (wind_dir_ts_ < 0)
+            throw std::runtime_error("[2D_OPTIONS] WIND_DIRECTION_SERIES: no [TIMESERIES] named '" +
+                                     options_.wind_direction_series + "'");
+    }
+    // Same clock as the boundary series: tables are keyed in absolute OADate days.
+    const double abs_t = datetime::addSeconds(ctx.options.start_date, t);
+    const double speed =
+        std::max(0.0, options_.wind_speed_factor *
+                          table_lookup_cursor(
+                              ctx.tables.tables[static_cast<std::size_t>(wind_speed_ts_)], abs_t));
+    // Direction is the meteorological FROM bearing (clockwise from mesh north). Linear
+    // interpolation of a bearing across north (350 -> 10) would swing through south, so
+    // authors should unwrap the series (350 -> 370); see docs/design/2d-wind-stress.md.
+    const double from_deg =
+        table_lookup_cursor(ctx.tables.tables[static_cast<std::size_t>(wind_dir_ts_)], abs_t);
+    const double rad = from_deg * 0.017453292519943295;
+    // Blowing TOWARD from_deg + 180: unit vector (-sin, -cos) in (east, north).
+    const double ux = -::openswmm::pmath::sin(rad), uy = -::openswmm::pmath::cos(rad);
+    const double k = options_.wind_air_density / options_.wind_water_density *
+                     options_.windDragCoefficient(speed) * speed * speed;
+    state_.wind_kx = k * ux;
+    state_.wind_ky = k * uy;
+}
+
 void SurfaceRouter2D::resolveBoundaryValues(SimulationContext& ctx, double t) {
     const int ne = boundary_.size();
     if (ne == 0)

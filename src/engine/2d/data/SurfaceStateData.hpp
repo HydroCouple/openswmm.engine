@@ -197,6 +197,9 @@ struct SurfaceStateData {
         return runtime_forcings.rate(2, i, evap_rate[i]) *
                (snow.owns(i) ? snow.exposedFractions()[i] : 1.);
     }
+    /// Kinematic wind stress τ/ρw (m²/s²), uniform over the mesh, refreshed by the
+    /// router at the midpoint of every coupling step when WIND_STRESS is on.
+    double wind_kx = 0.0, wind_ky = 0.0;
     std::vector<double> rainfall;  ///< Raw precipitation intensity (m/s)
     std::vector<double> evap_rate; ///< Evaporation demand rate (m/s, >= 0)
 

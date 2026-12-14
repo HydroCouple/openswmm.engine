@@ -88,6 +88,17 @@
 namespace openswmm::twoD {
 
 namespace {
+/// WIND_STRESS depth ramp: 0 at the dry depth, 1 from WIND_MIN_DEPTH up
+/// (docs/design/2d-wind-stress.md).
+inline double windRamp(double h, double dry, double full) noexcept {
+    if (full <= dry)
+        return h > dry ? 1.0 : 0.0;
+    const double r = (h - dry) / (full - dry);
+    return r <= 0.0 ? 0.0 : (r >= 1.0 ? 1.0 : r);
+}
+} // namespace
+
+namespace {
 /// Active-set / tier rebuild cadence in macro cycles. Between rebuilds the
 /// lists are frozen and inactive cells accumulate their (rain / held-coupling)
 /// sources lazily — this is where rain-on-grid thin films become near-free.
@@ -307,6 +318,7 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     // accumulators and a positivity-safe CFL; DIFFUSIVE_WAVE carries the
     // per-cell slope its Δx² step bound needs.
     mode_ = opts.momentum;
+    wind_on_ = opts.wind_stress;
     second_order_ = false;
     rk2_ = false;
     if (opts.order2_time_scheme == 1 &&
@@ -2002,6 +2014,16 @@ void ExplicitInertialSolver::fireFacesInertial(const std::vector<int>& faces, do
                 adv = inertial::inertialAdvection(q_[e], unL, hL, unR, hR, ed.inv_dx_normal[e]);
             }
         }
+        // WIND_STRESS: the kinematic stress enters the face balance with the opposite
+        // sign of the convective term (a push left-to-right). It is projected on the
+        // centroid chord with the same inv_dx_normal as the surface slope, i.e. as the
+        // difference of the potential -τ·x/ρw. A uniform stress is then balanced exactly
+        // by a planar surface on any mesh, as the face-normal form k·n is not on
+        // non-orthogonal triangles (spurious cross-wind tilt and circulation).
+        if (wind_on_)
+            adv -= windRamp(hf, c.dry, opts_->wind_min_depth) * ed.inv_dx_normal[e] *
+                   (state_->wind_kx * (mesh_->tri_cx[b] - mesh_->tri_cx[a]) +
+                    state_->wind_ky * (mesh_->tri_cy[b] - mesh_->tri_cy[a]));
         // CPU shortcut: the positive friction denominator cannot change an
         // exactly zero momentum numerator. Preserve its sign as well.
         double qn1 = qhat - dt_f * (inertial::kGravity * hf * slope + adv);
@@ -2765,6 +2787,13 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
             if (h_new > dry) {
                 double qx = (A * qcx_[i] + dmx) / A;
                 double qy = (A * qcy_[i] + dmy) / A;
+                // WIND_STRESS: surface stress τ/ρw (m²/s²) is a momentum source per unit
+                // area, added before the semi-implicit friction so the bed balances it.
+                if (opts_->wind_stress) {
+                    const double r = windRamp(h_new, dry, opts_->wind_min_depth) * dt_c;
+                    qx += r * state_->wind_kx;
+                    qy += r * state_->wind_ky;
+                }
                 swe::frictionUpdate(qx, qy, h_new, mesh_->mannings_n[i], dt_c);
                 qcx_[i] = qx;
                 qcy_[i] = qy;
@@ -3387,6 +3416,11 @@ void ExplicitInertialSolver::computeHancockPredictorSwe(double dt) {
             continue;
         double qx = hp * (u - half * (u * gux_[i] + v * guy_[i] + swe::kGravity * gex_[i]));
         double qy = hp * (v - half * (u * gvx_[i] + v * gvy_[i] + swe::kGravity * gey_[i]));
+        if (opts_->wind_stress) {
+            const double r = windRamp(hp, dry, opts_->wind_min_depth) * half;
+            qx += r * state_->wind_kx;
+            qy += r * state_->wind_ky;
+        }
         swe::frictionUpdate(qx, qy, hp, mesh_->mannings_n[i], half);
         hk_dh_[i] = dh;
         hk_du_[i] = qx / hp - u;
