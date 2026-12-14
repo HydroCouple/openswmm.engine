@@ -2411,6 +2411,40 @@ int SWMMEngine::start(int save_results) noexcept {
                 "SAVE HOTSTART does not yet preserve ARD/LAGRANGIAN solver inventories; use a supported engine checkpoint session.");
             return CFFI_ERR_HOTSTART;
         }
+        // Legacy opens every SAVE HOTSTART file in swmm_start (hotstart_open) and stops with
+        // ERROR 331 when it cannot. This engine writes the file at its save time or at the end
+        // of the run, so a path that could not be written ran the whole simulation and then
+        // lost its report to the error. Test the destination here, before routing, and leave
+        // nothing behind: a new file is removed, an existing hot start file is opened for
+        // append and not changed.
+        const std::string& save_path =
+            !entry.path.absolute.empty() ? entry.path.absolute : entry.path.original;
+        if (!save_path.empty()) {
+            if (!HotStartManager::may_write_hotstart(save_path)) {
+                set_error(CFFI_ERR_HOTSTART,
+                          ("SAVE HOTSTART: " + HotStartManager::last_io_error()).c_str());
+                return CFFI_ERR_HOTSTART;
+            }
+            bool writable = false;
+            try {
+                std::error_code ec;
+                const auto target = openswmm::io::utf8_path(save_path);
+                const bool existed = std::filesystem::exists(target, ec);
+                if (std::FILE* probe = openswmm::io::fopen_path(target, "ab")) {
+                    std::fclose(probe);
+                    writable = true;
+                    if (!existed)
+                        std::filesystem::remove(target, ec);
+                }
+            } catch (...) {
+                writable = false;
+            }
+            if (!writable) {
+                set_error(CFFI_ERR_HOTSTART,
+                          format_error(ERR_HOTSTART_FILE, save_path, "(SAVE HOTSTART)").c_str());
+                return CFFI_ERR_HOTSTART;
+            }
+        }
     }
 
     // No dated SAVE HOTSTART row has been written in this run yet.

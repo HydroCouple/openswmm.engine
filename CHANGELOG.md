@@ -141,6 +141,14 @@ retroactive.
   with their nodes. The GeoPackage container stores footprints of three or more vertices in a new
   `storage_polygons` MULTIPOLYGON layer; the HDF5 container carries them in its model text. Display
   geometry only: no computation reads it, so results do not change. (#262)
+- **A `SAVE HOTSTART` file that cannot be written stops the run at start, as legacy's ERROR 331
+  does, instead of after the last step.** The 6.0 engine writes the file at its save time or at the
+  end of the run, so a path that could not be written (a folder on another computer, a read-only
+  folder, an existing file that is not a hot start file) ran the whole simulation and then replaced
+  the report with "Report interrupted" and exit code 12. `swmm_engine_start` now tests each
+  destination and fails with `ERROR 331: cannot open hot start interface file ... (SAVE HOTSTART)`
+  in the report; the test leaves no file behind. Found by Robert (Bob) Dickinson.
+  (swmm6-lean S6-9)
 
 - **The WebGPU 2D marcher records its active-set and tier rebuild only on the macro cycles that
   can rebuild.** Every cycle carried the 9 to 23 rebuild kernels, which return at once between
