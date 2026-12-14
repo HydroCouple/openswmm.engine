@@ -356,7 +356,7 @@ inline constexpr std::uint32_t kChainRounds = 16;
 inline constexpr std::uint32_t kSpFlagCsrc = 1u, kSpFlagRunoff = 2u, kSpFlagNodeConc = 4u;
 inline constexpr std::uint32_t kSpNoRow = 0xffffffffu;
 inline constexpr std::uint32_t kSpLedgers = 4;
-/// Ctl::mode values.
+/// Ctl::mode values (inside a batch the device also uses 3, paused: see planCycle).
 inline constexpr std::uint32_t kModeMarch = 0u, kModeTail = 1u, kModeLanded = 2u;
 
 inline constexpr const char* kSurfaceWgsl = R"WGSL(
@@ -962,22 +962,29 @@ fn resetCounts() {
     atomicStore(&C.facesTier[k], 0u);
   }
 }
-fn planCycle() {
+// The host records the rebuild chain only on the cycles it expects to rebuild, and says so for
+// the next cycle through the selector of plan and advanceClock (S.y 5: no chain recorded). A
+// rebuild due on a cycle without the chain (a FRONT_REBUILD breach) pauses the march (mode 3,
+// where every kernel is idle) until a cycle with the chain, in this batch or the next round:
+// the same rebuild on the same state, so the schedule does not change.
+fn planCycle(chain: bool) {
   C.doFire = 0u;
   C.doRebuild = 0u;
   C.doLazy = 0u;
-  if (C.mode == 2u) { return; }
+  if (C.mode == 3u && chain) { C.mode = 0u; }
+  if (C.mode >= 2u) { return; }
   atomicStore(&C.dtMinBits, 0x7f800000u);
   // Every kRebuildEvery cycles, or once a wetting front reached the halo's outer ring.
   let breach = (P.flags & FLAG_FRONT) != 0u && atomicLoad(&C.breach) != 0u && C.cycles > 0u;
   if (C.mode == 0u && (C.cycles >= P.rebuildEvery || breach)) {
+    if (!chain) { C.mode = 3u; return; }
     C.doRebuild = 1u;
     C.doLazy = 1u;
     resetCounts();
   }
 }
 @compute @workgroup_size(1)
-fn plan() { planCycle(); }
+fn plan() { planCycle(S.y != 5u); }
 // End of the advance, recorded after the cycles of every batch: runs only once the march has
 // landed. Settle always; rebuild when due, else apply the lazy sources; then publish.
 @compute @workgroup_size(1)
@@ -1183,7 +1190,7 @@ fn adoptRebuild() {
 }
 @compute @workgroup_size(1)
 fn control() {
-  if (C.mode == 2u) { return; }
+  if (C.mode >= 2u) { return; }
   if (C.doRebuild == 1u) {
     adoptRebuild();
   } else if (C.mode == 0u) {
@@ -2496,7 +2503,8 @@ fn phWaveCfl(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 @compute @workgroup_size(1)
 fn advanceClock() {
-  if (C.doFire == 0u) { planCycle(); return; }
+  let chain = S.y != 5u;
+  if (C.doFire == 0u) { planCycle(chain); return; }
   if (C.mode == 0u) {
     clockAdd(C.dt0 * f32(P.nsub));
     C.steps = C.steps + P.nsub * select(1u, 2u, order2()); // an RK2 step counts two
@@ -2518,7 +2526,7 @@ fn advanceClock() {
       clockAdd(C.dtTail * f32(fired));
     }
   }
-  planCycle();
+  planCycle(chain);
 }
 
 // ---- initialization, conveyance changes, publication ------------------------

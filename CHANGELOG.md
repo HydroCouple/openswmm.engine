@@ -23,6 +23,16 @@ retroactive.
 
 ## [Unreleased]
 
+- **The WebGPU 2D marcher records its active-set and tier rebuild only on the macro cycles that
+  can rebuild.** Every cycle carried the 9 to 23 rebuild kernels, which return at once between
+  rebuilds (a rebuild falls due one cycle in four, or after a `FRONT_REBUILD` breach). The host now
+  predicts the rebuild cycles from the control block it reads back each round and records the chain
+  only on those; the other cycles keep the CFL refresh. A breach due on a cycle without the chain
+  pauses the march until the next one, so the rebuild runs at the same point on the same state and
+  results do not change: steps, the integer water audit and the final depths are identical on 14
+  browser decks. GPU time per cycle falls 14–33 % at first order (LTS 1 and 4, 80k and 320k cells)
+  and about 9 % at second order. (#261)
+
 - **A conduit's cross-section can be an exact boundary of straight segments and circular arcs
   (`POLYGON`), and `[OPTIONS] XSECT_GEOMETRY EXACT` routes circular pipes through a true circle.**
   An `[XSECTIONS]` row of shape `POLYGON` names a `[CURVES]` curve of the new type `XPOLYGON`, whose

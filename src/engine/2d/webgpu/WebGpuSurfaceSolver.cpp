@@ -131,8 +131,10 @@ constexpr const char* kEntry[kPipeCount] = {
 
 /// Base substeps per macro cycle at most. The group-1 table holds one entry per substep and
 /// selector S.y: 0 every tier, 1 tier 0, 2 the slower tiers (cells); 1 copy, 2 widen (FRONT_REBUILD
-/// rings); 1, 2 the Jacobi direction (tier pull-down); 3 evaluate, 4 apply (RK2 exchange passes).
-constexpr std::uint32_t kSelectors = 5;
+/// rings); 1, 2 the Jacobi direction (tier pull-down); 3 evaluate, 4 apply (RK2 exchange passes);
+/// 5 no rebuild chain recorded for the next cycle (plan, advanceClock).
+constexpr std::uint32_t kSelectors = 6;
+constexpr std::uint32_t kSelectorNoChain = 5;
 constexpr std::uint32_t kSubsteps = 1u << (kMaxTiers - 1);
 static_assert(kChainRounds + 1 < kSubsteps, "the corner rounds ride on the substep table");
 
@@ -1768,6 +1770,22 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                                 : ctl_.dt0 > 0.0f      ? std::ceil(1.05 * rem / cycle) + 1.0
                                                        : 8.0;
         const int batch = static_cast<int>(std::clamp(estimate, 1.0, 256.0));
+        // The rebuild chain goes only on the cycles that can rebuild: where the cadence falls
+        // due, predicted from the control block (exact at a round's start), and on the first
+        // cycle when a breach is pending. A breach inside the batch pauses the march until the
+        // next recorded chain (planCycle); a round never ends paused, since its last cycle
+        // leaves the planning to the next round's plan. The other cycles record only the CFL
+        // refresh, the one chain kernel that acts between rebuilds.
+        std::array<bool, 256> chain{};
+        {
+            const bool march = ctl_.mode == kModeMarch;
+            const bool pending = front_ && ctl_.breach != 0 && ctl_.cycles > 0;
+            std::uint32_t c = ctl_.cycles;
+            for (int k = 0; k < batch; ++k) {
+                chain[k] = march && (c >= params_.rebuild_every || (k == 0 && pending));
+                c = (chain[k] ? 0u : c) + 1u;
+            }
+        }
         const float thi = ctl_.thi, tlo = ctl_.tlo;
         const std::uint32_t steps = ctl_.steps;
         const double t_round = emscripten_get_now();
@@ -1832,9 +1850,13 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                         go(Pipe::RefreshBoundaryPerot, gr);
                 }
             }
+            sub_at(0, chain[0] ? 0u : kSelectorNoChain);
             go(Pipe::Plan, 1);
             for (int k = 0; k < batch; ++k) {
-                rebuild();
+                if (chain[k])
+                    rebuild();
+                else
+                    go(Pipe::Cfl, gc);
                 go(Pipe::Control, 1);
                 if (order2_) {
                     // RECONSTRUCTION_ORDER 2 (one tier): the cycle is one SSP-RK2 step, two
@@ -1878,7 +1900,9 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                         go(Pipe::Cells, gc);
                     }
                 }
-                go(Pipe::AdvanceClock, 1); // also plans the next cycle
+                // Also plans the next cycle; after the batch's last, the next round's plan does.
+                sub_at(0, k + 1 < batch && !chain[k + 1] ? kSelectorNoChain : 0u);
+                go(Pipe::AdvanceClock, 1);
             }
             go(Pipe::FinishPlan, 1);
             rebuild();
