@@ -134,7 +134,9 @@ private:
     bool pushForcings();         ///< resolve held rates (f32); true when they changed
     bool refreshConveyance();    ///< changed face factors → device; true if any changed
     void publish(double span);   ///< device → state (volume, head, depth, flux)
-    void foldLedgers();          ///< applied-source ledgers read back → additive receipts
+    void foldRoundLedgers();     ///< applied-source ledgers read back → additive receipts
+    void foldLedgerList();       ///< the same from the round's list (ledgerList)
+    void planLedgerRead(std::size_t touched); ///< list room or dense for the next round
     void foldBoundaryReceipts(); ///< boundary in/out/requested read back → additive receipts
     std::int64_t cellUnits(std::uint32_t field, std::size_t i) const; ///< read-back integer
 
@@ -164,6 +166,11 @@ private:
     std::vector<double> upload_carry_;     ///< per cell: host-edit rounding carried (units)
     std::vector<std::uint32_t> pins_;      ///< nc
     std::vector<std::uint32_t> pub_cells_; ///< volume and ledgers, lo | hi pairs (8·nc)
+    /// The round's ledger list: per workgroup the three 64-bit totals (6 words), then five
+    /// words per listed cell (cell, infiltration lo | hi, coupling lo | hi).
+    std::vector<std::uint32_t> led_list_;
+    std::uint32_t led_cap_ = 256;          ///< list entries the round's packet carries
+    bool led_dense_ = false;               ///< the last round touched most cells: read every cell's
     std::vector<float> pub_flux_;          ///< published face flux (ne)
     std::vector<float> pub_head_;          ///< VFR: the device's local heads (nc)
     std::vector<float> pub_q_;             ///< FULL_SWE: the cell momentum qx | qy (2·nc)
@@ -206,6 +213,9 @@ private:
                pub_rows_ms = 0;
         double ph_ms[8] = {}; ///< momentum physics: ms per submission kind
         long ph_runs[8] = {}; ///< and the count
+        /// Applied ledgers: rounds read as a list or dense, the entries listed, and the rounds
+        /// whose list outgrew the packet (read again in full).
+        long led_list_rounds = 0, led_dense_rounds = 0, led_entries = 0, led_overflows = 0;
     } perf_;                  ///< OPENSWMM_PERF summary at finalize
 
     double span_ = 0.0;

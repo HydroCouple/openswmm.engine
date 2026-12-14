@@ -274,10 +274,10 @@ struct Params {
     std::uint32_t nwd, nwd_groups, off_wd_idx, off_wd_g;
     /// Transport rows (ns of them; none when ns is 0): the faceS regions of kSp* below, the
     /// kSpFlag* bits, the temperature and age rows (kSpNoRow when absent) and the ledger fold's
-    /// workgroup count.
+    /// workgroup count. cellU + off_led: the round's applied-ledger list (ledgerList).
     std::uint32_t off_walld, off_sp, ns, sp_flags;
     std::uint32_t temp_row, age_row, off_sp_b, off_sp_c;
-    std::uint32_t off_sp_acc, off_sp_in, sp_groups, sp_pad;
+    std::uint32_t off_sp_acc, off_sp_in, sp_groups, off_led;
 };
 static_assert(sizeof(Params) == 272, "Params must match the WGSL uniform");
 
@@ -303,8 +303,9 @@ struct Ctl {
     /// cosine and sine, the drag interval, the mixing step, Cs, the background viscosity and the
     /// mixing-length coefficient.
     float ph_cos, ph_sin, ph_seconds, ph_dt, ph_cs, ph_bg, ph_dc, ph_pad2;
-    /// Transport rows: dispersion limiter binds since the host last reset the count.
-    std::uint32_t sp_binds, sp_pad;
+    /// Transport rows: dispersion limiter binds since the host last reset the count. The entries
+    /// ledgerList wrote this round (the host clears it before the round).
+    std::uint32_t sp_binds, led_n;
 };
 static_assert(sizeof(Ctl) == 288, "Ctl must match the WGSL storage struct");
 
@@ -377,7 +378,7 @@ struct Params {
   nwd: u32, nwdGroups: u32, offWdIdx: u32, offWdG: u32,
   offWalld: u32, offSp: u32, ns: u32, spFlags: u32,
   tempRow: u32, ageRow: u32, offSpB: u32, offSpC: u32,
-  offSpAcc: u32, offSpIn: u32, spGroups: u32, spPad: u32,
+  offSpAcc: u32, offSpIn: u32, spGroups: u32, offLed: u32,
 };
 // mode: 0 marching, 1 equal-substep tail, 2 landed. The clock (thi integer seconds, tlo the
 // fraction) and the lazy-source sync time are relative to the start of the advance.
@@ -396,7 +397,7 @@ struct Ctl {
   phStableBits: atomic<u32>, phRateBits: atomic<u32>, phBad: atomic<u32>,
   phEnergy: f32, phPad: f32,
   phCos: f32, phSin: f32, phSeconds: f32, phDt: f32, phCs: f32, phBg: f32, phDc: f32, phPad2: f32,
-  spBinds: atomic<u32>, spPad: u32,
+  spBinds: atomic<u32>, ledN: atomic<u32>,
 };
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read_write> C: Ctl;
@@ -2586,6 +2587,60 @@ fn spFold(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocatio
       workgroupBarrier();
     }
     if (lid.x == 0u) { faceS[P.offSpB + r * P.spGroups + wid.x] = phShared[0]; }
+    workgroupBarrier();
+  }
+}
+// The round's applied ledgers as a list, in place of reading every cell's: each cell with
+// nonzero infiltration or coupling units becomes five words at cellU + offLed + 6 G (G the
+// workgroup count): the cell, its infiltration (lo, hi) and its coupling (lo, hi), in no set
+// order (the host adds each cell's own units). Each workgroup also writes the 64-bit sums of its
+// cells' infiltration, evaporation and coupling to cellU + offLed + 6 wid, and every cell's
+// ledgers are drained, as the dense copy and clear did.
+var<workgroup> ledShared: array<vec2<u32>, 256>;
+var<workgroup> ledCount: atomic<u32>;
+var<workgroup> ledBase: u32;
+@compute @workgroup_size(WG)
+fn ledgerList(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,
+              @builtin(workgroup_id) wid: vec3<u32>) {
+  let i = id.x;
+  var inf = vec2<u32>(0u, 0u);
+  var ev = vec2<u32>(0u, 0u);
+  var cp = vec2<u32>(0u, 0u);
+  if (i < P.nc) {
+    inf = vec2<u32>(cu(2u, i), cu(3u, i));
+    ev = vec2<u32>(cu(4u, i), cu(5u, i));
+    cp = vec2<u32>(cu(6u, i), cu(7u, i));
+    for (var f = 2u; f < 8u; f = f + 1u) { setCu(f, i, 0u); }
+  }
+  if (lid.x == 0u) { atomicStore(&ledCount, 0u); }
+  workgroupBarrier();
+  let listed = !(isZero64(inf) && isZero64(cp));
+  var slot = 0u;
+  if (listed) { slot = atomicAdd(&ledCount, 1u); }
+  workgroupBarrier();
+  if (lid.x == 0u) { ledBase = atomicAdd(&C.ledN, atomicLoad(&ledCount)); }
+  workgroupBarrier();
+  if (listed) {
+    let at = P.offLed + 6u * ((P.nc + WG - 1u) / WG) + 5u * (ledBase + slot);
+    cellU[at] = i;
+    cellU[at + 1u] = inf.x;
+    cellU[at + 2u] = inf.y;
+    cellU[at + 3u] = cp.x;
+    cellU[at + 4u] = cp.y;
+  }
+  for (var k = 0u; k < 3u; k = k + 1u) {
+    var v = inf;
+    if (k == 1u) { v = ev; } else if (k == 2u) { v = cp; }
+    ledShared[lid.x] = v;
+    workgroupBarrier();
+    for (var stride = 128u; stride > 0u; stride = stride >> 1u) {
+      if (lid.x < stride) { ledShared[lid.x] = add64(ledShared[lid.x], ledShared[lid.x + stride]); }
+      workgroupBarrier();
+    }
+    if (lid.x == 0u) {
+      cellU[P.offLed + 6u * wid.x + 2u * k] = ledShared[0].x;
+      cellU[P.offLed + 6u * wid.x + 2u * k + 1u] = ledShared[0].y;
+    }
     workgroupBarrier();
   }
 }

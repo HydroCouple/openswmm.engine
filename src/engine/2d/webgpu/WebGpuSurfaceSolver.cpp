@@ -108,6 +108,7 @@ enum class Pipe : int {
     PhSingleFlags,
     PhChain,
     SpFold,
+    LedgerList,
     Count
 };
 constexpr int kPipeCount = static_cast<int>(Pipe::Count);
@@ -127,7 +128,7 @@ constexpr const char* kEntry[kPipeCount] = {
     "phGather",      "phPredict",     "phCorrect",
     "phAccept",      "phEnergyPart",  "phEnergySum",
     "phWaveCfl",     "phSingleFlags", "phChain",
-    "spFold"};
+    "spFold",        "ledgerList"};
 
 /// Base substeps per macro cycle at most. The group-1 table holds one entry per substep and
 /// selector S.y: 0 every tier, 1 tier 0, 2 the slower tiers (cells); 1 copy, 2 widen (FRONT_REBUILD
@@ -1223,6 +1224,11 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     params_.off_vb = static_cast<std::uint32_t>((order2_ ? kCellFOrder2Fields : kCellFFields) * nc);
     params_.off_ph_f = params_.off_vb + 4 * nv;
     params_.off_ph_u = static_cast<std::uint32_t>(kCellUFields * nc);
+    // cellU + off_led, behind the physics words: the round's applied-ledger list (ledgerList),
+    // the workgroups' totals and room for every cell.
+    const std::uint64_t ph_u = physics_ ? 7 * std::uint64_t(nc) + ne + (nc + 255) / 256 : 0;
+    const std::uint64_t led_u = 6 * std::uint64_t(groups(params_.nc, kWorkgroup)) + 5 * nc;
+    params_.off_led = static_cast<std::uint32_t>(kCellUFields * nc + ph_u);
     params_.nwd = nwd;
     params_.nwd_groups = nwd_groups;
     params_.off_wd_idx = off_wd_idx;
@@ -1284,6 +1290,8 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
         if (cp_i[kCpCell * np + k] != kCpNoCell)
             pins_[cp_i[kCpCell * np + k]] = 1u;
     pub_cells_.assign(8 * nc, 0u);
+    led_list_.assign(6 * std::size_t(groups(params_.nc, kWorkgroup)) + 5 * nc, 0u);
+    planLedgerRead(0);
     pub_flux_.assign(ne, 0.0f);
     pub_head_.assign(vfr ? nc : 0, 0.0f);
     pub_q_.assign(swe_ ? 2 * nc : 0, 0.0f);
@@ -1332,8 +1340,8 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     const std::uint64_t pub_bc_bytes = (std::size_t(kBcSFields) + kBcUFields) * nbc * 4 +
                                        (vfr ? nc * 4 : 0) + 2 * np * 4 + (swe_ ? 2 * nc * 4 : 0) +
                                        (sp_a_.size() + sp_b_.size()) * 4;
-    if (std::max<std::uint64_t>({kCellUFields * nc * 4, cell_g.size() * 4, face_g.size() * 4,
-                                 idx.size() * 4, face_s_bytes, face_u_bytes}) >
+    if (std::max<std::uint64_t>({(params_.off_led + led_u) * 4, cell_g.size() * 4,
+                                 face_g.size() * 4, idx.size() * 4, face_s_bytes, face_u_bytes}) >
         dev_.limits.maxStorageBufferBindingSize)
         throw std::invalid_argument("BACKEND WEBGPU: the mesh is larger than this GPU's storage "
                                     "buffer limit; use BACKEND CPU for this model.");
@@ -1361,8 +1369,7 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
         const std::uint64_t ph_f =
             physics_ ? 24 * std::uint64_t(nc) + 4 * std::uint64_t(ne) + (nc + 255) / 256 : 0;
         b.cell_f = makeBuffer(d, (std::uint64_t(params_.off_ph_f) + ph_f) * 4, rw, "cell_f");
-        const std::uint64_t ph_u = physics_ ? 7 * std::uint64_t(nc) + ne + (nc + 255) / 256 : 0;
-        b.cell_u = makeBuffer(d, (kCellUFields * std::uint64_t(nc) + ph_u) * 4, rw, "cell_u");
+        b.cell_u = makeBuffer(d, (params_.off_led + led_u) * 4, rw, "cell_u");
         b.face_s = makeBuffer(d, face_s_bytes, rw, "face_s");
         b.face_u = makeBuffer(d, face_u_bytes, rw, "face_u");
         b.pub_bytes = sizeof(Ctl) + pub_cells_bytes + pub_flux_bytes + pub_bc_bytes;
@@ -1676,8 +1683,15 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
     // coupling rate is set (they are zero otherwise), and the published edge flux.
     // The junction exchange books into the coupling ledger.
     const bool ledgers = sinks_ || ncp_ > 0;
+    // Few cells touched: the ledgers come as a list (ledgerList), the workgroups' totals and the
+    // first led_cap_ entries, the rest in a second read; most cells touched last round: every
+    // cell's, as a dense copy.
+    const bool led_list = ledgers && !led_dense_;
     const std::uint64_t ctl_bytes = sizeof(Ctl), vol_bytes = 2 * nc * 4;
-    const std::uint64_t led_bytes = ledgers ? 6 * nc * 4 : 0, flux_bytes = 4 * std::uint64_t(ne);
+    const std::uint64_t led_bytes = !ledgers   ? 0
+                                    : led_list ? (6 * std::uint64_t(gc) + 5 * led_cap_) * 4
+                                               : 6 * nc * 4;
+    const std::uint64_t flux_bytes = 4 * std::uint64_t(ne);
     const std::size_t nbc = static_cast<std::size_t>(nbc_);
     const std::uint64_t bcs_bytes = kBcSFields * nbc * 4, bcu_bytes = kBcUFields * nbc * 4;
     const std::uint32_t gr = groups(params_.nruns, kWorkgroup);
@@ -1798,6 +1812,8 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
             if (first && !inputs_done)
                 writeInputs();
             WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(dev_.device, nullptr);
+            if (led_list) // the round's list starts empty
+                wgpuCommandEncoderClearBuffer(enc, b.ctl, offsetof(Ctl, led_n), 4);
             if (first && !inputs_done && nbc > 0) // the boundary flux accumulates over one advance
                 wgpuCommandEncoderClearBuffer(
                     enc, b.face_s, (std::uint64_t(params_.off_bc_s) + kBcAccum * nbc) * 4, nbc * 4);
@@ -1910,6 +1926,8 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
             go(Pipe::PublishFlux, gf);
             if (ns_ > 0)
                 go(Pipe::SpFold, gc); // the rows' per-cell ledgers into the round's partials
+            if (led_list)
+                go(Pipe::LedgerList, gc); // after the finish chain, whose lazy sources book too
             wgpuComputePassEncoderEnd(pass);
             wgpuComputePassEncoderRelease(pass);
             std::uint64_t at = 0;
@@ -1917,7 +1935,12 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
             at += ctl_bytes;
             wgpuCommandEncoderCopyBufferToBuffer(enc, b.cell_u, 0, b.pub_stage, at, vol_bytes);
             at += vol_bytes;
-            if (ledgers) {
+            if (led_list) {
+                // ledgerList drained the ledgers; the totals and the list's first entries.
+                wgpuCommandEncoderCopyBufferToBuffer(
+                    enc, b.cell_u, std::uint64_t(params_.off_led) * 4, b.pub_stage, at, led_bytes);
+                at += led_bytes;
+            } else if (ledgers) {
                 // The ledgers drain at every read (after the copy; folded on the host).
                 wgpuCommandEncoderCopyBufferToBuffer(enc, b.cell_u, vol_bytes, b.pub_stage, at,
                                                      led_bytes);
@@ -1967,7 +1990,10 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                     const double t_copy = emscripten_get_now();
                     const auto* bytes = static_cast<const unsigned char*>(p);
                     std::memcpy(&ctl_, bytes, ctl_bytes);
-                    std::memcpy(pub_cells_.data(), bytes + ctl_bytes, vol_bytes + led_bytes);
+                    std::memcpy(pub_cells_.data(), bytes + ctl_bytes,
+                                vol_bytes + (led_list ? 0 : led_bytes));
+                    if (led_list)
+                        std::memcpy(led_list_.data(), bytes + ctl_bytes + vol_bytes, led_bytes);
                     const unsigned char* at = bytes + ctl_bytes + vol_bytes + led_bytes;
                     std::memcpy(pub_flux_.data(), at, flux_bytes);
                     std::memcpy(pub_bc_s_.data(), at + flux_bytes, bcs_bytes);
@@ -1993,8 +2019,10 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
         first = false;
         cycles_recorded += batch;
         const double t_fold = emscripten_get_now();
-        if (ledgers)
-            foldLedgers();
+        if (led_list)
+            foldLedgerList();
+        else if (ledgers)
+            foldRoundLedgers();
         foldBoundaryReceipts();
         foldSpecies();
         perf_.fold_ms += emscripten_get_now() - t_fold;
@@ -2301,15 +2329,15 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
     ctl_.finishing = ctl_.finished = 0;
 }
 
-void WebGpuSurfaceSolver::foldLedgers() {
+void WebGpuSurfaceSolver::foldRoundLedgers() {
     auto& s = *state_;
     const std::size_t nc = static_cast<std::size_t>(nc_);
     const bool infil = s.infil_applied.size() == nc, coupling = s.coupling_applied.size() == nc;
-    std::int64_t evap_total = 0, inf_total = 0, cpl_total = 0;
+    std::int64_t evap_total = 0, inf_total = 0, cpl_total = 0, touched = 0;
     const int workers = std::max(1, opts_->num_threads);
 #if defined(SWMM_USE_OPENMP)
 #pragma omp parallel for schedule(static) num_threads(workers)                                     \
-    reduction(+ : evap_total, inf_total, cpl_total)
+    reduction(+ : evap_total, inf_total, cpl_total, touched)
 #endif
     for (std::size_t i = 0; i < nc; ++i) {
         const std::int64_t inf = cellUnits(kInfLo, i), cpl = cellUnits(kCpLo, i);
@@ -2320,11 +2348,76 @@ void WebGpuSurfaceSolver::foldLedgers() {
         evap_total += cellUnits(kEvapLo, i);
         inf_total += inf;
         cpl_total += cpl;
+        touched += inf != 0 || cpl != 0;
     }
     audit_.infiltration += inf_total;
     audit_.coupling += cpl_total;
     s.evap_loss_total += fromUnits(evap_total);
     audit_.evaporation += evap_total;
+    ++perf_.led_dense_rounds;
+    planLedgerRead(static_cast<std::size_t>(touched));
+}
+
+void WebGpuSurfaceSolver::foldLedgerList() {
+    // The same receipts as foldRoundLedgers from the round's list: the totals are integer sums
+    // (the order does not matter), and a cell left out of the list had zero units, which add
+    // +0.0 to a ledger that is never -0.0 (it starts at +0.0 and is only added to).
+    auto& s = *state_;
+    const std::size_t nc = static_cast<std::size_t>(nc_);
+    const std::size_t G = groups(params_.nc, kWorkgroup), count = ctl_.led_n;
+    if (count > led_cap_) {
+        // The list outgrew the round's packet: read the rest of it.
+        const std::size_t head = 6 * G + 5 * std::size_t(led_cap_);
+        const std::uint64_t bytes = 5 * std::uint64_t(count - led_cap_) * 4;
+        Buffers& b = *buf_;
+        dev_.run([&](const Done& done) {
+            WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(dev_.device, nullptr);
+            wgpuCommandEncoderCopyBufferToBuffer(
+                enc, b.cell_u, (std::uint64_t(params_.off_led) + head) * 4, b.pub_stage, 0, bytes);
+            submit(dev_, enc);
+            mapThen(
+                dev_, b.pub_stage, bytes,
+                [&](const void* p) { std::memcpy(led_list_.data() + head, p, bytes); }, done);
+        });
+        ++perf_.led_overflows;
+    }
+    auto units = [&](std::size_t w) {
+        return static_cast<std::int64_t>(std::uint64_t(led_list_[w]) |
+                                         (std::uint64_t(led_list_[w + 1]) << 32));
+    };
+    std::int64_t evap_total = 0, inf_total = 0, cpl_total = 0;
+    for (std::size_t g = 0; g < G; ++g) {
+        inf_total += units(6 * g);
+        evap_total += units(6 * g + 2);
+        cpl_total += units(6 * g + 4);
+    }
+    const bool infil = s.infil_applied.size() == nc, coupling = s.coupling_applied.size() == nc;
+    for (std::size_t k = 0; k < count; ++k) {
+        const std::size_t w = 6 * G + 5 * k, i = led_list_[w];
+        if (infil)
+            s.infil_applied[i] += fromUnits(units(w + 1)) / mesh_->tri_area[i];
+        if (coupling)
+            s.coupling_applied[i] += fromUnits(units(w + 3));
+    }
+    audit_.infiltration += inf_total;
+    audit_.coupling += cpl_total;
+    s.evap_loss_total += fromUnits(evap_total);
+    audit_.evaporation += evap_total;
+    ++perf_.led_list_rounds;
+    perf_.led_entries += static_cast<long>(count);
+    planLedgerRead(count);
+}
+
+void WebGpuSurfaceSolver::planLedgerRead(std::size_t touched) {
+    // The next round: a list with room for twice this one's cells (OPENSWMM_WEBGPU_LEDGER_CAP
+    // fixes the room; 1 forces the second read), or every cell's ledgers when this round
+    // touched more than 60 % of the cells.
+    const std::size_t nc = static_cast<std::size_t>(nc_);
+    led_dense_ = 10 * touched > 6 * nc;
+    const char* fixed = std::getenv("OPENSWMM_WEBGPU_LEDGER_CAP");
+    const std::size_t want = fixed ? static_cast<std::size_t>(std::max(1L, std::atol(fixed)))
+                                   : std::max<std::size_t>(256, 2 * touched);
+    led_cap_ = static_cast<std::uint32_t>(std::min(want, nc));
 }
 
 void WebGpuSurfaceSolver::foldBoundaryReceipts() {
@@ -2640,6 +2733,12 @@ void WebGpuSurfaceSolver::finalize() {
             "folds %.1f, publish volume %.1f, head/depth %.1f, face flux %.1f, rows %.1f\n",
             perf_.copy_ms, perf_.fold_ms, perf_.pub_volume_ms, perf_.pub_closure_ms,
             perf_.pub_flux_ms, perf_.pub_rows_ms);
+    if (initialized_ && std::getenv("OPENSWMM_PERF"))
+        std::fprintf(stderr,
+                     "[PERF-2D-WEBGPU] applied ledgers: list rounds %ld (entries %ld, second "
+                     "reads %ld), dense rounds %ld\n",
+                     perf_.led_list_rounds, perf_.led_entries, perf_.led_overflows,
+                     perf_.led_dense_rounds);
     if (initialized_ && physics_ && std::getenv("OPENSWMM_PERF"))
         std::fprintf(stderr,
                      "[PERF-2D-WEBGPU] physics ms(runs): other %.1f(%ld) mix-eval %.1f(%ld) "

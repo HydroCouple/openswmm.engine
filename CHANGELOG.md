@@ -23,6 +23,15 @@ retroactive.
 
 ## [Unreleased]
 
+- **The WebGPU 2D marcher reads back only the cells its applied sources touched in a round.** Each
+  round read back every cell's infiltration, evaporation and coupling ledgers (24 bytes a cell) and
+  folded them over the whole mesh, although a round usually touches a few cells. A new kernel now
+  lists the touched cells and sums the three totals on the device; the host reads the list, with a
+  second read when it outgrows the reserved space, and falls back to the full ledgers when most
+  cells were touched. Results do not change: the final depths, the integer water audit and the mass
+  balance are identical on 22 browser decks. Run time falls 11 % at 80k cells and 17 % at 320k
+  cells, with half the bytes read back. (#263)
+
 - **A storage unit keeps its footprint polygon from `[POLYGONS]`, as the EPA SWMM 5.2.4 GUI saves
   it.** A `[POLYGONS]` row whose name is not a subcatchment's but a storage node's now gives that
   storage's footprint (a subcatchment of the same name still takes the row first), and the writer
