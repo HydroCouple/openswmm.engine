@@ -145,6 +145,19 @@ CREATE TABLE IF NOT EXISTS storages (
         ON DELETE CASCADE ON UPDATE CASCADE
 );
 
+-- Storage footprints (MULTIPOLYGON feature table): [POLYGONS] rows naming a storage node,
+-- as the EPA SWMM 5.2.4 GUI keeps them. Display geometry only.
+CREATE TABLE IF NOT EXISTS storage_polygons (
+    fid             INTEGER PRIMARY KEY AUTOINCREMENT,
+    simulation_id   TEXT NOT NULL,
+    node_id         TEXT NOT NULL,
+    geom            BLOB,
+    UNIQUE(simulation_id, node_id),
+    FOREIGN KEY (simulation_id, node_id)
+        REFERENCES nodes(simulation_id, node_id)
+        ON DELETE CASCADE ON UPDATE CASCADE
+);
+
 -- Outfalls (1:1 with an OUTFALL node). outfall_type = FREE/NORMAL/FIXED/TIDAL/
 -- TIMESERIES; param = fixed stage or tidal/timeseries reference; route_to =
 -- subcatchment name (deferred-resolved on read, like the .inp path).

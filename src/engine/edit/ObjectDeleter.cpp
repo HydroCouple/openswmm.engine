@@ -298,6 +298,8 @@ static void erase_node_spatial(SimulationContext& ctx, int idx) {
     e(ctx.spatial.node_x);
     e(ctx.spatial.node_y);
     e(ctx.spatial.node_has_xy); // G-X2
+    e(ctx.spatial.storage_polygon_x);
+    e(ctx.spatial.storage_polygon_y);
 }
 
 /**
@@ -956,6 +958,8 @@ CascadeResult delete_node(SimulationContext& ctx, int node_idx, DeleteRecord* re
         auto x = take_cell(ctx.spatial.node_x, node_idx);
         auto y = take_cell(ctx.spatial.node_y, node_idx);
         auto has_xy = take_cell(ctx.spatial.node_has_xy, node_idx);
+        auto footprint_x = take_cell(ctx.spatial.storage_polygon_x, node_idx);
+        auto footprint_y = take_cell(ctx.spatial.storage_polygon_y, node_idx);
         ctx.node_names.remove_at(node_idx);
         auto row = std::make_shared<NodeData>(ctx.nodes.take_row(node_idx));
         auto subtype = std::make_shared<NodeSubtypes::TakenRow>(
@@ -968,11 +972,14 @@ CascadeResult delete_node(SimulationContext& ctx, int node_idx, DeleteRecord* re
                 return c.node_names.find(node_name) < 0 && c.nodes.conc_n_pollutants == conc_np &&
                        c.nodes.stat_n_pollutants == stat_np;
             },
-            [node_idx, node_name, row, subtype, coupling, x, y, has_xy](SimulationContext& c) {
+            [node_idx, node_name, row, subtype, coupling, x, y, has_xy, footprint_x,
+             footprint_y](SimulationContext& c) {
                 c.nodes.put_row(node_idx, std::move(*row));
                 c.node_names.insert_at(node_idx, node_name);
                 c.node_subtypes.put_node(node_idx, std::move(*subtype), c.nodes.count());
                 c.node_coupling_2d.put_node(node_idx, coupling);
+                put_cell(c.spatial.storage_polygon_y, node_idx, footprint_y);
+                put_cell(c.spatial.storage_polygon_x, node_idx, footprint_x);
                 put_cell(c.spatial.node_has_xy, node_idx, has_xy);
                 put_cell(c.spatial.node_y, node_idx, y);
                 put_cell(c.spatial.node_x, node_idx, x);

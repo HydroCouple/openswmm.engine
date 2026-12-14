@@ -229,6 +229,7 @@ Geometry construction from `SpatialFrame` arrays:
 | Node | POINT | `node_x[i]`, `node_y[i]` | Single point |
 | Link | LINESTRING | `node_coords[from]`, `link_vertices_x[i][]`/`link_vertices_y[i][]`, `node_coords[to]` | Polyline: start node -> interior vertices -> end node |
 | Subcatchment | MULTIPOLYGON | `subcatch_polygon_x[i][]`, `subcatch_polygon_y[i][]` | Closed polygon ring (first == last point enforced) |
+| Storage footprint | MULTIPOLYGON | `storage_polygon_x[i][]`, `storage_polygon_y[i][]` | `storage_polygons` table, storage nodes with >= 3 vertices |
 | Rain gage | POINT | `gage_x[i]`, `gage_y[i]` | Single point from [SYMBOLS] section |
 
 **Spatial Indexing**

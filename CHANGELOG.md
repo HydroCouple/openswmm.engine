@@ -23,6 +23,18 @@ retroactive.
 
 ## [Unreleased]
 
+- **A storage unit keeps its footprint polygon from `[POLYGONS]`, as the EPA SWMM 5.2.4 GUI saves
+  it.** A `[POLYGONS]` row whose name is not a subcatchment's but a storage node's now gives that
+  storage's footprint (a subcatchment of the same name still takes the row first), and the writer
+  puts the storage rows after the subcatchment rows under their own `;;Storage Node` header, as
+  EPA's GUI does. Before, those rows were dropped on read, so saving a model drawn in the 5.2.4 GUI
+  lost them. The C API adds `swmm_spatial_set_storage_polygon`,
+  `swmm_spatial_get_storage_polygon_count` and `swmm_spatial_get_storage_polygon` (Python
+  `Spatial.storage_polygon` and `set_storage_polygon`). A node delete and its undo keep footprints
+  with their nodes. The GeoPackage container stores footprints of three or more vertices in a new
+  `storage_polygons` MULTIPOLYGON layer; the HDF5 container carries them in its model text. Display
+  geometry only: no computation reads it, so results do not change. (#262)
+
 - **The WebGPU 2D marcher records its active-set and tier rebuild only on the macro cycles that
   can rebuild.** Every cycle carried the 9 to 23 rebuild kernels, which return at once between
   rebuilds (a rebuild falls due one cycle in four, or after a `FRONT_REBUILD` breach). The host now

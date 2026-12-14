@@ -1186,6 +1186,10 @@ cdef extern from "openswmm_spatial.h":
     cdef int swmm_spatial_set_subcatch_polygon(SWMM_Engine e, int idx, const double* x, const double* y, int count)
     cdef int swmm_spatial_get_subcatch_polygon_count(SWMM_Engine e, int idx, int* count)
     cdef int swmm_spatial_get_subcatch_polygon(SWMM_Engine e, int idx, double* x, double* y, int max_count)
+    # Storage footprint
+    cdef int swmm_spatial_set_storage_polygon(SWMM_Engine e, int idx, const double* x, const double* y, int count)
+    cdef int swmm_spatial_get_storage_polygon_count(SWMM_Engine e, int idx, int* count)
+    cdef int swmm_spatial_get_storage_polygon(SWMM_Engine e, int idx, double* x, double* y, int max_count)
     # Gage coordinates
     cdef int swmm_spatial_set_gage_coord(SWMM_Engine e, int idx, double x, double y)
     cdef int swmm_spatial_get_gage_coord(SWMM_Engine e, int idx, double* x, double* y)

@@ -22,6 +22,7 @@
   "spatial.node_coord": "read",
   "spatial.node_coords": "read",
   "spatial.node_has_coord": "read",
+  "spatial.storage_polygon": "read",
   "spatial.subcatchment_coord": "read",
   "spatial.subcatchment_polygon": "read",
   "statistics.link_max_filling_at": "read",

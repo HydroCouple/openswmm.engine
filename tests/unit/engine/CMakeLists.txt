@@ -156,6 +156,14 @@ add_gtest_unit(test_engine_pathresolver      test_pathresolver.cpp)
 add_gtest_unit(test_engine_inp_writer_relative_paths test_inp_writer_relative_paths.cpp)
 add_gtest_unit(test_engine_inp_writer_saveas_paths test_inp_writer_saveas_paths.cpp)
 add_gtest_unit(test_engine_inp_writer_roundtrip test_inp_writer_roundtrip.cpp)
+# Storage footprints in [POLYGONS] (EPA SWMM 5.2.4 GUI layout), read, written, edited, and carried
+# by the GeoPackage and HDF5 containers when both are built.
+add_gtest_unit(test_engine_storage_polygons test_storage_polygons.cpp)
+if(OPENSWMM_WITH_GEOPACKAGE AND OPENSWMM_WITH_HDF5)
+    target_compile_definitions(test_engine_storage_polygons PRIVATE OPENSWMM_TEST_CONTAINERS=1)
+    # SQLite (through openswmm_geopackage) counts the rows of the footprint layer.
+    target_link_libraries(test_engine_storage_polygons PRIVATE openswmm_geopackage)
+endif()
 add_gtest_unit(test_engine_ui_file_io_roundtrip test_ui_file_io_roundtrip.cpp)
 add_gtest_unit(test_engine_inp_writer_atomic test_inp_writer_atomic.cpp)
 add_gtest_unit(test_engine_filled_circular_offset_api test_filled_circular_offset_api.cpp)

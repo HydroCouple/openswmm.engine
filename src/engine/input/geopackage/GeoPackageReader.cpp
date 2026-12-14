@@ -956,6 +956,38 @@ static void resolve_outfall_route_to(sqlite3* db, SimulationContext& ctx,
  *     registries and serializes access.
  * @param[in] sim_id Borrowed simulation catalogue key used to filter rows; not normalized.
  */
+/**
+ * @brief Read each storage node's footprint from the storage_polygons table.
+ *
+ * A file written before the table existed has none. Rows naming no node are skipped.
+ *
+ * @param[in] db Borrowed readable SQLite connection.
+ * @param[in,out] ctx Context whose nodes are already read.
+ * @param[in] sim_id Simulation whose rows are read.
+ */
+static void read_storage_polygons(sqlite3* db, SimulationContext& ctx, const std::string& sim_id) {
+    if (!table_exists(db, "storage_polygons"))
+        return;
+    auto stmt = prepare(
+        db, "SELECT node_id, geom FROM storage_polygons WHERE simulation_id = ? ORDER BY fid");
+    bind_text(stmt.get(), 1, sim_id);
+    auto& sx = ctx.spatial.storage_polygon_x;
+    auto& sy = ctx.spatial.storage_polygon_y;
+    while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+        const int n = ctx.node_names.find(column_text(stmt.get(), 0));
+        if (n < 0 || column_is_null(stmt.get(), 1))
+            continue;
+        const auto u = static_cast<std::size_t>(n);
+        if (sx.size() <= u) {
+            sx.resize(u + 1);
+            sy.resize(u + 1);
+        }
+        auto mp = decode_multipolygon(column_blob(stmt.get(), 1));
+        sx[u] = std::move(mp.xs);
+        sy[u] = std::move(mp.ys);
+    }
+}
+
 static void read_links(sqlite3* db, SimulationContext& ctx, const std::string& sim_id) {
     // Phase 7: slim base row; subtype config comes from the child tables below.
     auto stmt =
@@ -3293,6 +3325,7 @@ int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulatio
         ctx.gpkg_units_internal = true;
         read_options(db, ctx, simulation_id);
         read_nodes(db, ctx, simulation_id);
+        read_storage_polygons(db, ctx, simulation_id);
         if (column_exists(db, "nodes", "storage_area")) {
             auto areas =
                 prepare(db, "SELECT node_id, storage_area FROM nodes WHERE simulation_id = ?");

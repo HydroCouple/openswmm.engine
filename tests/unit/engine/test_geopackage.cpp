@@ -1892,7 +1892,8 @@ TEST_F(GeoPackageTest, FeatureTablesRegistered) {
     auto stmt =
         prepare(db.get(), "SELECT count(*) FROM gpkg_contents WHERE data_type = 'features'");
     ASSERT_EQ(sqlite3_step(stmt.get()), SQLITE_ROW);
-    EXPECT_EQ(column_int(stmt.get(), 0), 4); // nodes, links, subcatchments, rain_gages
+    // nodes, links, subcatchments, storage_polygons, rain_gages
+    EXPECT_EQ(column_int(stmt.get(), 0), 5);
 
     // Check gpkg_geometry_columns
     auto stmt2 =
@@ -1912,6 +1913,12 @@ TEST_F(GeoPackageTest, FeatureTablesRegistered) {
         "SELECT geometry_type_name FROM gpkg_geometry_columns WHERE table_name = 'subcatchments'");
     ASSERT_EQ(sqlite3_step(stmt4.get()), SQLITE_ROW);
     EXPECT_EQ(column_text(stmt4.get(), 0), "MULTIPOLYGON");
+
+    // Storage footprints are a layer of their own.
+    auto stmt5 = prepare(db.get(), "SELECT geometry_type_name FROM gpkg_geometry_columns "
+                                   "WHERE table_name = 'storage_polygons'");
+    ASSERT_EQ(sqlite3_step(stmt5.get()), SQLITE_ROW);
+    EXPECT_EQ(column_text(stmt5.get(), 0), "MULTIPOLYGON");
 }
 
 // ============================================================================

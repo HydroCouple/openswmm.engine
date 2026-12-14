@@ -659,6 +659,38 @@ static void write_nodes(sqlite3* db, const SimulationContext& ctx, const std::st
  * @param[in] srs_id GeoPackage spatial-reference integer embedded in geometry headers; coordinates
  *     are not reprojected.
  */
+/**
+ * @brief Insert each storage node's footprint as a MULTIPOLYGON row.
+ *
+ * A footprint needs three vertices to mark an area: the one-vertex row the EPA SWMM 5.2.4 GUI
+ * writes for a storage drawn without one is not a polygon, and is left out.
+ *
+ * @param[in,out] db Borrowed writable schema-compatible SQLite connection; caller owns the
+ *     transaction and prior-row cleanup.
+ * @param[in] ctx Borrowed coherent model.
+ * @param[in] sim_id Owning simulation key copied into inserted rows.
+ * @param[in] srs_id GeoPackage spatial-reference integer embedded in geometry headers.
+ */
+static void write_storage_polygons(sqlite3* db, const SimulationContext& ctx,
+                                   const std::string& sim_id, int srs_id) {
+    auto stmt =
+        prepare(db, "INSERT INTO storage_polygons (simulation_id, node_id, geom) VALUES (?,?,?)");
+    const auto& sx = ctx.spatial.storage_polygon_x;
+    const auto& sy = ctx.spatial.storage_polygon_y;
+    for (int i = 0; i < ctx.n_nodes(); ++i) {
+        const auto u = static_cast<std::size_t>(i);
+        if (u >= sx.size() || sx[u].size() < 3 || ctx.nodes.type[u] != NodeType::STORAGE)
+            continue;
+        sqlite3_reset(stmt.get());
+        sqlite3_clear_bindings(stmt.get());
+        bind_text(stmt.get(), 1, sim_id);
+        bind_text(stmt.get(), 2, ctx.node_names.name_of(i));
+        auto geom = encode_multipolygon(sx[u], sy[u], srs_id);
+        bind_blob(stmt.get(), 3, geom.data(), static_cast<int>(geom.size()));
+        checked_model_step(db, stmt.get());
+    }
+}
+
 static void write_links(sqlite3* db, const SimulationContext& ctx, const std::string& sim_id,
                         int srs_id) {
     // write_model persists canonical context values without display conversion;
@@ -3260,6 +3292,7 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
     for (const char* table : {"options",
                               "nodes",
                               "storages",
+                              "storage_polygons",
                               "outfalls",
                               "dividers",
                               "links",
@@ -3349,6 +3382,8 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
                            sp.map_x2, sp.map_y2);
     register_feature_table(db, "subcatchments", "MULTIPOLYGON", srs_id, "Subcatchments",
                            "Subcatchment areas", sp.map_x1, sp.map_y1, sp.map_x2, sp.map_y2);
+    register_feature_table(db, "storage_polygons", "MULTIPOLYGON", srs_id, "Storage Footprints",
+                           "Storage unit footprints", sp.map_x1, sp.map_y1, sp.map_x2, sp.map_y2);
     register_feature_table(db, "rain_gages", "POINT", srs_id, "Rain Gages",
                            "Rainfall measurement stations", sp.map_x1, sp.map_y1, sp.map_x2,
                            sp.map_y2);
@@ -3358,6 +3393,7 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
     // Write all sections
     write_options(db, ctx, simulation_id);
     write_nodes(db, ctx, simulation_id, srs_id);
+    write_storage_polygons(db, ctx, simulation_id, srs_id);
     write_links(db, ctx, simulation_id, srs_id);
     write_subcatchments(db, ctx, simulation_id, srs_id);
     write_rain_gages(db, ctx, simulation_id, srs_id);

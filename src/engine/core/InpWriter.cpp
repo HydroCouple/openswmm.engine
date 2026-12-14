@@ -4977,10 +4977,20 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 has_polys = true;
                 break;
             }
+        // A storage node's footprint (a node converted from a storage keeps its own unwritten).
+        const auto& fx = ctx.spatial.storage_polygon_x;
+        const auto& fy = ctx.spatial.storage_polygon_y;
+        auto has_footprint = [&](int j) {
+            const auto u = static_cast<size_t>(j);
+            return u < fx.size() && !fx[u].empty() && ctx.nodes.type[u] == NodeType::STORAGE;
+        };
+        bool has_footprints = false;
+        for (int j = 0; j < ctx.n_nodes() && !has_footprints; ++j)
+            has_footprints = has_footprint(j);
         const bool has_gages = !ctx.spatial.gage_x.empty();
-        const bool has_spatial = has_nodes || has_verts || has_polys || has_gages ||
-                                 ctx.spatial.map_x2 != 0.0 || ctx.spatial.map_y2 != 0.0 ||
-                                 !ctx.spatial.map_units.empty();
+        const bool has_spatial = has_nodes || has_verts || has_polys || has_footprints ||
+                                 has_gages || ctx.spatial.map_x2 != 0.0 ||
+                                 ctx.spatial.map_y2 != 0.0 || !ctx.spatial.map_units.empty();
 
         if (has_spatial) {
             // [MAP] first — legacy writes this before coordinates
@@ -5038,12 +5048,12 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             }
         }
 
-        // [Polygons] — subcatchment boundary polygons.
+        // [Polygons] — subcatchment boundary polygons, then storage footprints under their own
+        // header, as the EPA SWMM 5.2.4 GUI writes them (Uexport.pas).
         // Mixed-case tag matches legacy SWMM GUI (readers are case-insensitive).
-        // Legacy also appends storage-node polygons under the same section tag;
-        // storage polygon data is not yet modelled in SpatialFrame.
-        if (has_polys) {
+        if (has_polys || has_footprints)
             std::fprintf(f, "\n[Polygons]\n");
+        if (has_polys) {
             std::fprintf(f, ";;%-14s %-18s %-18s\n", "Subcatchment", "X-Coord", "Y-Coord");
             std::fprintf(f, ";;%-14s %-18s %-18s\n", "--------------", "------------------",
                          "------------------");
@@ -5056,6 +5066,21 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
                 for (size_t k = 0; k < px.size(); ++k)
                     std::fprintf(f, "%-16s %.17g %.17g\n", ctx.subcatch_names.name_of(j).c_str(),
                                  px[k], py[k]);
+            }
+        }
+        if (has_footprints) {
+            if (has_polys)
+                std::fprintf(f, "\n");
+            std::fprintf(f, ";;%-14s %-18s %-18s\n", "Storage Node", "X-Coord", "Y-Coord");
+            std::fprintf(f, ";;%-14s %-18s %-18s\n", "--------------", "------------------",
+                         "------------------");
+            for (int j = 0; j < ctx.n_nodes(); ++j) {
+                if (!has_footprint(j))
+                    continue;
+                const auto u = static_cast<size_t>(j);
+                for (size_t k = 0; k < fx[u].size(); ++k)
+                    std::fprintf(f, "%-16s %.17g %.17g\n", ctx.node_names.name_of(j).c_str(),
+                                 fx[u][k], fy[u][k]);
             }
         }
 
