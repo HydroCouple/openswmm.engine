@@ -19,6 +19,15 @@ OpenSWMM is built on the EPA SWMM 5.x foundation and extended by the contributor
   spatial fields, 1D network ROM, cross-layer coupling) is in progress on a feature
   branch and is not yet part of a release.
 
+- **Robert (Bob) Dickinson** @dickinsonre -- A Lean 4, machine-checked assessment of
+  6.0.0-alpha.4 ([SWMMBobSWMM6/Swmm6-lean](https://github.com/SWMMBobSWMM6/Swmm6-lean): 172
+  theorems tied to the C++ lines they transcribe and to runs beside EPA SWMM 5.2.4). Its findings
+  led to the Newton step that replaces the MIN_SURFAREA floor for slot-sealed junctions (S6-10,
+  adapted from his patch, both engines), the DYNAMIC_SLOT end-node credit (S6-12, S6-13) and the
+  SAVE HOTSTART check at start (S6-9). His bisect question in #249 root-caused the opening slot
+  ledger of a conduit started above its crown (e686a129, his S6-3). Also the 1729-model corpus
+  (SWMMBobSWMM6/1729-SWMM5-Models-2030) the slot changes were measured on.
+
 - **GitHub Copilot coding agent** -- `swmm_NODE_OUTFLOW` in the `getNodeValue` API and
   both binding trees (PR #85), and Error 227 for zero channel Manning's *n* in the
   transect reader, in both the legacy and refactored engines (PR #77).
