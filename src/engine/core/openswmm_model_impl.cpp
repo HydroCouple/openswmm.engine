@@ -2151,11 +2151,14 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
             else
                 return SWMM_ERR_BADPARAM;
         } else if (k == "XSECT_GEOMETRY") {
-            // The compiled sections this selects are built once, at open, by the
-            // resolver. Flipping the flag afterwards would change what the report
-            // prints and nothing else — the hot loop would keep the geometry it
-            // was built with — so refuse rather than leave the two disagreeing.
-            // Writing back the value already in force changes nothing and is accepted.
+            // The compiled sections this selects are built by the resolver when the
+            // model opens (or is finalized). Until it is initialized they can be
+            // rebuilt: on an opened model the circles are compiled or released at
+            // once, so the model runs exactly as a deck naming the new value. From
+            // initialize on, the batch groups and the solver hold the sections, so a
+            // change is refused rather than leaving the flag and the geometry
+            // disagreeing. Writing back the value already in force changes nothing
+            // and is accepted.
             std::string vu(v);
             for (auto& c : vu)
                 c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
@@ -2166,9 +2169,14 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
                 mode = openswmm::XsectGeometryMode::EXACT;
             else
                 return SWMM_ERR_BADPARAM;
-            if (mode != opt.xsect_geometry &&
-                to_engine(engine)->context().state != openswmm::EngineState::CREATED)
-                return SWMM_ERR_LIFECYCLE;
+            auto& ctx = to_engine(engine)->context();
+            if (mode != opt.xsect_geometry) {
+                if (ctx.state == openswmm::EngineState::OPENED)
+                    openswmm::input::apply_xsect_geometry(ctx, mode);
+                else if (ctx.state != openswmm::EngineState::CREATED &&
+                         ctx.state != openswmm::EngineState::BUILDING)
+                    return SWMM_ERR_LIFECYCLE;
+            }
             opt.xsect_geometry = mode;
         } else if (k == "INERTIAL_DAMPING") {
             std::string vu(v);

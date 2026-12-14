@@ -454,6 +454,10 @@ add_gtest_unit(test_engine_cheb_section_property test_cheb_section_property.cpp)
 add_gtest_unit(test_engine_exact_geometry_run test_exact_geometry_run.cpp)
 target_compile_definitions(test_engine_exact_geometry_run PRIVATE
     OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+# The saved-option case also reopens the model from a GeoPackage and an HDF5 container.
+if(OPENSWMM_WITH_GEOPACKAGE AND OPENSWMM_WITH_HDF5)
+    target_compile_definitions(test_engine_exact_geometry_run PRIVATE EXACT_RUN_HAS_CONTAINERS=1)
+endif()
 
 # The compiled inverse y(A) where an arc is tangent to the horizontal beside an open width
 # (rounded corners, a raised floor, a sagging roof) returns the depth that carries A.

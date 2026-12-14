@@ -23,8 +23,9 @@
  * added to the two key chains no program could read or set it — the
  * engine_feature_gaps audit reported it as G2 (parsed, unreachable). These pin
  * the round trip and the one way this key differs from its siblings: the
- * compiled sections it selects are built once, at open, so a change after
- * open is refused rather than left disagreeing with what the hot loop uses.
+ * compiled sections it selects are built at open, so a change on an opened
+ * model rebuilds them, and a change from initialize on is refused rather than
+ * left disagreeing with what the hot loop uses.
  *
  * @author   Corinne Wiesner-Friedman, assisted by Claude (Anthropic)
  * @copyright Copyright (c) 2026 Corinne Wiesner-Friedman.
@@ -102,7 +103,7 @@ TEST(XsectGeometryOption, RejectsAnUnknownValueAndKeepsThePreviousOne) {
     swmm_engine_destroy(e);
 }
 
-TEST(XsectGeometryOption, RefusesToChangeOnceTheModelIsOpen) {
+TEST(XsectGeometryOption, ChangesUntilTheRunIsInitialized) {
     const std::string inp = writeModel();
     const std::string rpt = inp.substr(0, inp.size() - 4) + ".rpt";
     const std::string out = inp.substr(0, inp.size() - 4) + ".out";
@@ -112,8 +113,15 @@ TEST(XsectGeometryOption, RefusesToChangeOnceTheModelIsOpen) {
     ASSERT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(), out.c_str(), nullptr), SWMM_OK);
     EXPECT_EQ(geometry(e), "LEGACY");
 
-    // The resolver has already decided, at open, which sections to compile.
-    // Accepting a change here would update the report line and nothing else.
+    // On an opened model the compiled sections are rebuilt for the new value
+    // (test_exact_geometry_run.cpp checks the run against an authored deck).
+    EXPECT_EQ(swmm_options_set(e, "XSECT_GEOMETRY", "EXACT"), SWMM_OK);
+    EXPECT_EQ(geometry(e), "EXACT");
+    EXPECT_EQ(swmm_options_set(e, "XSECT_GEOMETRY", "LEGACY"), SWMM_OK);
+    EXPECT_EQ(geometry(e), "LEGACY");
+
+    // From initialize on the solver holds the sections, so a change is refused.
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK);
     EXPECT_EQ(swmm_options_set(e, "XSECT_GEOMETRY", "EXACT"), SWMM_ERR_LIFECYCLE);
     EXPECT_EQ(geometry(e), "LEGACY") << "the refused change must leave the option untouched";
     // Writing back the value in force changes nothing, so it is accepted (the

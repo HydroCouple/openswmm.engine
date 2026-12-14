@@ -941,6 +941,15 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
     }
     }
 
+    // An opened model was resolved already, so the values above are only
+    // placeholders there. A circle takes the resolver's own body instead: its
+    // full values and the conduit's flow scalars are those a deck open computes,
+    // and under XSECT_GEOMETRY EXACT it is compiled as a true circle, so it routes
+    // as if the deck had that size.
+    if (ctx.state == openswmm::EngineState::OPENED &&
+        (xs == openswmm::XsectShape::CIRCULAR || xs == openswmm::XsectShape::FORCE_MAIN))
+        openswmm::input::resolve_circle_link(ctx, idx);
+
     (void)geom3;
     (void)geom4;
     rebump();

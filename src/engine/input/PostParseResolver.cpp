@@ -2454,6 +2454,184 @@ void seed_virtual_junction_heads(SimulationContext& ctx) {
     }
 }
 
+namespace {
+
+/// The circles XSECT_GEOMETRY EXACT compiles, keyed by (batch shape, y_full, w_max), the only
+/// inputs buildLegacyBoundary reads: every link with the same diameter shares one section.
+struct ExactCircles {
+    std::map<std::tuple<int, double, double>, int> memo;             ///< key -> slot
+    std::map<std::tuple<int, double, double>, PendingSection> ahead; ///< compiled in parallel
+};
+
+/// Whether link @p j is a CIRCULAR or FORCE_MAIN conduit, orifice or weir: the links
+/// XSECT_GEOMETRY EXACT compiles.
+bool is_exact_circle_link(const SimulationContext& ctx, int j) {
+    const auto uj = static_cast<std::size_t>(j);
+    const auto lt = ctx.links.type[uj];
+    const int type = link::translateShape(ctx.links.xsect_shape[uj]);
+    return (lt == LinkType::CONDUIT || lt == LinkType::ORIFICE || lt == LinkType::WEIR) &&
+           (type == static_cast<int>(XSectShape::CIRCULAR) ||
+            type == static_cast<int>(XSectShape::FORCE_MAIN));
+}
+
+/// Builds and compiles, in parallel, every distinct circle among @p links, from the same
+/// setParams values and key resolve_standard_section uses; it still takes them in link order.
+void compile_exact_circles_ahead(SimulationContext& ctx, const std::vector<int>& links,
+                                 ExactCircles& cache) {
+    const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
+    const double ucf_len = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(us)];
+    std::vector<PendingSection*> order;
+    for (const int j : links) {
+        const auto uj = static_cast<std::size_t>(j);
+        if (!is_exact_circle_link(ctx, j))
+            continue;
+        const int type = link::translateShape(ctx.links.xsect_shape[uj]);
+        XSectParams xs;
+        const double p[4] = {ctx.links.xsect_geom1[uj], ctx.links.xsect_geom2[uj],
+                             ctx.links.xsect_geom3[uj], ctx.links.xsect_geom4[uj]};
+        if (xsect::setParams(xs, type, p, ucf_len) != 0 || !(xs.a_full > 0.0) || xs.type != type)
+            continue;
+        const auto [it, fresh] = cache.ahead.try_emplace({xs.type, xs.y_full, xs.w_max});
+        if (!fresh)
+            continue;
+        it->second.boundary_rc =
+            xsboundary::buildLegacyBoundary(static_cast<XSectShape>(xs.type), xs, it->second.elems)
+                ? 0
+                : 1;
+        order.push_back(&it->second);
+    }
+    compile_pending(order, ctx.options.num_threads);
+}
+
+/// Full-flow values of a section, as the resolver writes them onto a link.
+struct SectionFull {
+    double y_full = 0.0, w_max = 0.0, yw_max = 0.0;
+    double a_full = 0.0, r_full = 0.0, s_full = 0.0, s_max = 0.0;
+};
+
+/// What resolve_standard_section found.
+enum class StandardSection {
+    RESOLVED, ///< values in @c out
+    REFUSED,  ///< xsect::setParams cannot build a section from Geom1-4 (legacy ERROR 119)
+    NO_AREA,  ///< setParams left the fields to the caller (DUMMY): no full area
+};
+
+/// The resolver's body for every shape xsect::setParams describes on its own: the section from
+/// the link's raw Geom1-4, its bottom fields written onto the link, and under XSECT_GEOMETRY
+/// EXACT a CIRCULAR or FORCE_MAIN link compiled as a true circle, its slot taken and its full
+/// values taken from that circle. Shared by the deck open, swmm_link_set_xsect and an
+/// XSECT_GEOMETRY change on an opened model, so each computes the section the same way.
+StandardSection resolve_standard_section(SimulationContext& ctx, int j, ExactCircles& cache,
+                                         SectionFull& out) {
+    const auto uj = static_cast<std::size_t>(j);
+    const XsectShape shape = ctx.links.xsect_shape[uj];
+    // SINGLE SOURCE OF TRUTH: delegate every self-contained shape to the
+    // legacy-faithful xsect::setParams. Feed the RAW [XSECTIONS] Geom1–4
+    // (display units, never overwritten) plus the length ucf, exactly as
+    // legacy xsect_setParams expects — setParams divides only the
+    // length-valued params by ucf and leaves slopes / size-codes /
+    // C-factors raw. Reading raw geom (not the derived working fields)
+    // makes setup idempotent and identical across the INP and
+    // programmatic-builder paths. (LinkData::XsectShape is renumbered vs
+    // the legacy/batch XSectShape, so translate first.)
+    const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
+    const double ucf_len = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(us)];
+    XSectParams xs;
+    double p[4] = {ctx.links.xsect_geom1[uj], ctx.links.xsect_geom2[uj], ctx.links.xsect_geom3[uj],
+                   ctx.links.xsect_geom4[uj]};
+    const int rc = xsect::setParams(xs, link::translateShape(shape), p, ucf_len);
+    if (rc != 0)
+        return StandardSection::REFUSED;
+    if (!(xs.a_full > 0.0))
+        return StandardSection::NO_AREA;
+    out.y_full = xs.y_full;
+    out.w_max = xs.w_max;
+    out.yw_max = xs.yw_max;
+    out.a_full = xs.a_full;
+    out.r_full = xs.r_full;
+    out.s_full = xs.s_full;
+    out.s_max = xs.s_max;
+    ctx.links.xsect_y_bot[uj] = xs.y_bot;
+    ctx.links.xsect_a_bot[uj] = xs.a_bot;
+    ctx.links.xsect_s_bot[uj] = xs.s_bot;
+    ctx.links.xsect_r_bot[uj] = xs.r_bot;
+    // legacy conduit_validate (link.c:1037): a Darcy-Weisbach
+    // force main's Geom2 is a roughness HEIGHT in inches (mm on
+    // an SI deck) and is brought to feet here — the equivalent
+    // Manning n and every per-step friction factor read it as
+    // feet. It stayed in inches, so the D-W force-main decks
+    // (extran1-forcemain-dw, routing-force-main-dw,
+    // force-main-reynolds, user1/user4-force-main-dw) ran with a
+    // 12x roughness height. The H-W C-factor is unitless.
+    if (shape == XsectShape::FORCE_MAIN &&
+        ctx.options.force_main_eqn == static_cast<int>(forcemain::FrictionModel::DARCY_WEISBACH)) {
+        ctx.links.xsect_r_bot[uj] /= ucf::Ucf[ucf::RAINDEPTH][static_cast<std::size_t>(us)];
+    }
+
+    // EXACT compiles only CIRCULAR and FORCE_MAIN. Those are rebuilt
+    // as a true circle; the tabulated shapes LegacyShapeBoundary can
+    // also rebuild come from EPA's 21-26-point width tables, and that
+    // polyline comes out 2-8% smaller in area than each shape's own
+    // catalogue (egg -4.5%, basket-handle -8.3%, standard ellipse
+    // -5.1%, measured at full depth). Compiling them would leave the
+    // full values below (from the catalogue) disagreeing with the
+    // geometry the solver routes through; taking the full values from
+    // the polyline instead would cut their capacity by 4-12%. So they
+    // stay on their LEGACY tables until there is better source
+    // geometry for them.
+    const bool exact_circle = xs.type == static_cast<int>(XSectShape::CIRCULAR) ||
+                              xs.type == static_cast<int>(XSectShape::FORCE_MAIN);
+    if (ctx.options.xsect_geometry != XsectGeometryMode::EXACT || !exact_circle)
+        return StandardSection::RESOLVED;
+
+    const auto key = std::tuple<int, double, double>{xs.type, xs.y_full, xs.w_max};
+    const auto memo = cache.memo.find(key);
+    if (memo != cache.memo.end()) {
+        ctx.links.xsect_cheb_idx[uj] = memo->second;
+    } else {
+        PendingSection own;
+        const auto ahead = cache.ahead.find(key);
+        PendingSection& ps = ahead != cache.ahead.end() ? ahead->second : own;
+        if (&ps == &own) {
+            own.boundary_rc =
+                xsboundary::buildLegacyBoundary(static_cast<XSectShape>(xs.type), xs, own.elems)
+                    ? 0
+                    : 1;
+            compile_pending({&own}, 1);
+        }
+        if (ps.boundary_rc == 0 && ps.rc == 0) {
+            const int slot = take_cheb_slot(ctx, j, false);
+            ctx.cheb_sections[static_cast<std::size_t>(slot)] = std::move(ps.cs);
+            ctx.cheb_boundaries[static_cast<std::size_t>(slot)] = std::move(ps.elems);
+            ctx.links.xsect_cheb_idx[uj] = slot;
+            cache.memo.emplace(key, slot);
+        } else {
+            // LEGACY already evaluates this shape correctly, so the link
+            // keeps its tables (xsect_cheb_idx stays -1); the user asked
+            // for EXACT and is told.
+            ctx.warnings.push_back(
+                format_warning(openswmm::WARN_XSECT_EXACT_FALLBACK, ctx.link_names.name_of(j)));
+        }
+    }
+    // The full values must describe the geometry the solver
+    // routes through, as they do for POLYGON. setParams' values
+    // are the LEGACY ones, and for FORCE_MAIN its section factor
+    // is the Hazen-Williams A*R^0.63 (issue #166), so full flow
+    // would come out 5-8% high for small mains under EXACT too.
+    const int ci = ctx.links.xsect_cheb_idx[uj];
+    if (ci >= 0 && static_cast<std::size_t>(ci) < ctx.cheb_sections.size()) {
+        const auto& cs = ctx.cheb_sections[static_cast<std::size_t>(ci)];
+        out.a_full = cs.a_full;
+        out.r_full = cs.r_full;
+        out.s_full = cs.s_full;
+        out.s_max = cs.s_max;
+        out.yw_max = cs.yw_max;
+    }
+    return StandardSection::RESOLVED;
+}
+
+} // namespace
+
 void resolve_cross_references(SimulationContext& ctx) {
     // -------------------------------------------------------------------------
     // Final counts → allocate SoA arrays to exact size
@@ -3946,47 +4124,17 @@ void resolve_cross_references(SimulationContext& ctx) {
     // which causes zero flow for all orifices.
     //
     // Under XSECT_GEOMETRY EXACT, CIRCULAR and FORCE_MAIN conduits also get
-    // compiled to a Chebyshev boundary here (see the exact_circle note below
-    // for why the other shapes LegacyShapeBoundary can rebuild are left on
-    // LEGACY). Memoized by (batch
-    // shape, y_full, w_max) — the only inputs buildLegacyBoundary reads —
-    // so every link sharing a diameter/height shares one compiled section,
-    // same as the POLYGON and CUSTOM memoization above.
-    std::map<std::tuple<int, double, double>, int> legacy_exact_memo;
-
-    // Under EXACT every distinct circle the loop below compiles is built and
-    // compiled ahead of it, in parallel, from the same setParams values and the
-    // same key; the loop still takes them in link order. A key this pass does
-    // not reach is compiled in the loop, as before.
-    std::map<std::tuple<int, double, double>, PendingSection> exact_ahead;
+    // compiled to a Chebyshev boundary here (resolve_standard_section says
+    // why the other shapes LegacyShapeBoundary can rebuild are left on
+    // LEGACY), every distinct circle ahead of the loop and in parallel, and
+    // every link sharing a diameter/height shares one compiled section, same
+    // as the POLYGON and CUSTOM memoization above.
+    ExactCircles exact_circles;
     if (ctx.options.xsect_geometry == XsectGeometryMode::EXACT) {
-        const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
-        const double ucf_len = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(us)];
-        std::vector<PendingSection*> order;
-        for (int j = 0; j < n_links; ++j) {
-            const auto uj = static_cast<std::size_t>(j);
-            const auto lt = ctx.links.type[uj];
-            const int type = link::translateShape(ctx.links.xsect_shape[uj]);
-            if ((lt != LinkType::CONDUIT && lt != LinkType::ORIFICE && lt != LinkType::WEIR) ||
-                (type != static_cast<int>(XSectShape::CIRCULAR) &&
-                 type != static_cast<int>(XSectShape::FORCE_MAIN)))
-                continue;
-            XSectParams xs;
-            const double p[4] = {ctx.links.xsect_geom1[uj], ctx.links.xsect_geom2[uj],
-                                 ctx.links.xsect_geom3[uj], ctx.links.xsect_geom4[uj]};
-            if (xsect::setParams(xs, type, p, ucf_len) != 0 || !(xs.a_full > 0.0) ||
-                xs.type != type)
-                continue;
-            const auto [it, fresh] = exact_ahead.try_emplace({xs.type, xs.y_full, xs.w_max});
-            if (!fresh)
-                continue;
-            it->second.boundary_rc = xsboundary::buildLegacyBoundary(
-                                         static_cast<XSectShape>(xs.type), xs, it->second.elems)
-                                         ? 0
-                                         : 1;
-            order.push_back(&it->second);
-        }
-        compile_pending(order, ctx.options.num_threads);
+        std::vector<int> all(static_cast<std::size_t>(n_links));
+        for (int j = 0; j < n_links; ++j)
+            all[static_cast<std::size_t>(j)] = j;
+        compile_exact_circles_ahead(ctx, all, exact_circles);
     }
 
     for (int j = 0; j < n_links; ++j) {
@@ -4112,117 +4260,18 @@ void resolve_cross_references(SimulationContext& ctx) {
         }
 
         default: {
-            // SINGLE SOURCE OF TRUTH: delegate every self-contained shape to the
-            // legacy-faithful xsect::setParams. Feed the RAW [XSECTIONS] Geom1–4
-            // (display units, never overwritten) plus the length ucf, exactly as
-            // legacy xsect_setParams expects — setParams divides only the
-            // length-valued params by ucf and leaves slopes / size-codes /
-            // C-factors raw. Reading raw geom (not the derived working fields)
-            // makes setup idempotent and identical across the INP and
-            // programmatic-builder paths. (LinkData::XsectShape is renumbered vs
-            // the legacy/batch XSectShape, so translate first.)
-            const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
-            const double ucf_len = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(us)];
-            XSectParams xs;
-            double p[4] = {ctx.links.xsect_geom1[uj], ctx.links.xsect_geom2[uj],
-                           ctx.links.xsect_geom3[uj], ctx.links.xsect_geom4[uj]};
-            int rc = xsect::setParams(xs, link::translateShape(shape), p, ucf_len);
-            if (rc == 0 && xs.a_full > 0.0) {
-                y_full = xs.y_full;
-                w_max = xs.w_max;
-                yw_max = xs.yw_max;
-                a_full = xs.a_full;
-                r_full = xs.r_full;
-                s_full = xs.s_full;
-                s_max = xs.s_max;
-                ctx.links.xsect_y_bot[uj] = xs.y_bot;
-                ctx.links.xsect_a_bot[uj] = xs.a_bot;
-                ctx.links.xsect_s_bot[uj] = xs.s_bot;
-                ctx.links.xsect_r_bot[uj] = xs.r_bot;
-                // legacy conduit_validate (link.c:1037): a Darcy-Weisbach
-                // force main's Geom2 is a roughness HEIGHT in inches (mm on
-                // an SI deck) and is brought to feet here — the equivalent
-                // Manning n and every per-step friction factor read it as
-                // feet. It stayed in inches, so the D-W force-main decks
-                // (extran1-forcemain-dw, routing-force-main-dw,
-                // force-main-reynolds, user1/user4-force-main-dw) ran with a
-                // 12x roughness height. The H-W C-factor is unitless.
-                if (shape == XsectShape::FORCE_MAIN &&
-                    ctx.options.force_main_eqn ==
-                        static_cast<int>(forcemain::FrictionModel::DARCY_WEISBACH)) {
-                    ctx.links.xsect_r_bot[uj] /=
-                        ucf::Ucf[ucf::RAINDEPTH][static_cast<std::size_t>(us)];
-                }
-
-                // EXACT compiles only CIRCULAR and FORCE_MAIN. Those are rebuilt
-                // as a true circle; the tabulated shapes LegacyShapeBoundary can
-                // also rebuild come from EPA's 21-26-point width tables, and that
-                // polyline comes out 2-8% smaller in area than each shape's own
-                // catalogue (egg -4.5%, basket-handle -8.3%, standard ellipse
-                // -5.1%, measured at full depth). Compiling them would leave the
-                // full values below (from the catalogue) disagreeing with the
-                // geometry the solver routes through; taking the full values from
-                // the polyline instead would cut their capacity by 4-12%. So they
-                // stay on their LEGACY tables until there is better source
-                // geometry for them.
-                const bool exact_circle = xs.type == static_cast<int>(XSectShape::CIRCULAR) ||
-                                          xs.type == static_cast<int>(XSectShape::FORCE_MAIN);
-                if (ctx.options.xsect_geometry == XsectGeometryMode::EXACT && exact_circle) {
-                    const int batch_shape = xs.type;
-                    const auto key =
-                        std::tuple<int, double, double>{batch_shape, xs.y_full, xs.w_max};
-                    const auto memo = legacy_exact_memo.find(key);
-                    if (memo != legacy_exact_memo.end()) {
-                        ctx.links.xsect_cheb_idx[uj] = memo->second;
-                    } else {
-                        PendingSection own;
-                        const auto ahead = exact_ahead.find(key);
-                        PendingSection& ps = ahead != exact_ahead.end() ? ahead->second : own;
-                        if (&ps == &own) {
-                            own.boundary_rc =
-                                xsboundary::buildLegacyBoundary(
-                                    static_cast<XSectShape>(batch_shape), xs, own.elems)
-                                    ? 0
-                                    : 1;
-                            compile_pending({&own}, 1);
-                        }
-                        if (ps.boundary_rc == 0) {
-                            if (ps.rc == 0) {
-                                const int cheb_idx = static_cast<int>(ctx.cheb_sections.size());
-                                ctx.cheb_sections.push_back(std::move(ps.cs));
-                                ctx.cheb_boundaries.push_back(std::move(ps.elems));
-                                ctx.links.xsect_cheb_idx[uj] = cheb_idx;
-                                legacy_exact_memo.emplace(key, cheb_idx);
-                            } else {
-                                // LEGACY already evaluates this shape correctly, so
-                                // the link keeps its tables (xsect_cheb_idx stays -1);
-                                // the user asked for EXACT and is told.
-                                ctx.warnings.push_back(
-                                    format_warning(openswmm::WARN_XSECT_EXACT_FALLBACK,
-                                                   ctx.link_names.name_of(j)));
-                            }
-                        } else {
-                            ctx.warnings.push_back(format_warning(
-                                openswmm::WARN_XSECT_EXACT_FALLBACK, ctx.link_names.name_of(j)));
-                        }
-                    }
-                    // The full values must describe the geometry the solver
-                    // routes through, as they do for POLYGON. setParams' values
-                    // are the LEGACY ones, and for FORCE_MAIN its section factor
-                    // is the Hazen-Williams A*R^0.63 (issue #166), so full flow
-                    // would come out 5-8% high for small mains under EXACT too.
-                    const int ci = ctx.links.xsect_cheb_idx[uj];
-                    if (ci >= 0 && static_cast<std::size_t>(ci) < ctx.cheb_sections.size()) {
-                        const auto& cs = ctx.cheb_sections[static_cast<std::size_t>(ci)];
-                        a_full = cs.a_full;
-                        r_full = cs.r_full;
-                        s_full = cs.s_full;
-                        s_max = cs.s_max;
-                        yw_max = cs.yw_max;
-                    }
-                }
+            SectionFull full;
+            const StandardSection found = resolve_standard_section(ctx, j, exact_circles, full);
+            if (found == StandardSection::RESOLVED) {
+                y_full = full.y_full;
+                w_max = full.w_max;
+                yw_max = full.yw_max;
+                a_full = full.a_full;
+                r_full = full.r_full;
+                s_full = full.s_full;
+                s_max = full.s_max;
             } else {
-                if (rc != 0) {
+                if (found == StandardSection::REFUSED) {
                     // setParams has answered "I cannot build a section from
                     // this" — the same verdict legacy's xsect_setParams returns
                     // as FALSE, and legacy refuses the deck on it
@@ -4230,14 +4279,15 @@ void resolve_cross_references(SimulationContext& ctx) {
                     // the verdict and then threw it away, falling through to the
                     // rectangular fallback below: a MODBASKETHANDLE with a top
                     // width of 0, which has no geometry at all, ran as a
-                    // rectangle. rc is what must be tested, not this branch —
-                    // DUMMY reaches it with rc == 0, because setParams leaves a
+                    // rectangle. REFUSED is what must be tested, not this branch —
+                    // DUMMY reaches it as NO_AREA, because setParams leaves a
                     // dummy's fields to the caller. Legacy prints the line
                     // number with it; v6 has none here, so it adds the
                     // geometry.
                     char geom[128];
-                    std::snprintf(geom, sizeof(geom), "(Geom1-4: %.10g %.10g %.10g %.10g)", p[0],
-                                  p[1], p[2], p[3]);
+                    std::snprintf(geom, sizeof(geom), "(Geom1-4: %.10g %.10g %.10g %.10g)",
+                                  ctx.links.xsect_geom1[uj], ctx.links.xsect_geom2[uj],
+                                  ctx.links.xsect_geom3[uj], ctx.links.xsect_geom4[uj]);
                     ctx.errors.push_back(format_error(ERR_XSECT, ctx.link_names.name_of(j), geom));
                 }
                 // Invalid geometry — preserve the previous generic fallback.
@@ -4702,6 +4752,83 @@ void release_cheb_slot(SimulationContext& ctx, int slot) {
     if (std::find(ctx.cheb_free_slots.begin(), ctx.cheb_free_slots.end(), slot) ==
         ctx.cheb_free_slots.end())
         ctx.cheb_free_slots.push_back(slot);
+}
+
+namespace {
+
+/// Clears the section of every link in @p links and returns to the free list each slot no link
+/// uses any more, in one pass over the links: release_cheb_slot per link scans them all for each,
+/// 2.9 s to switch 100,000 circles to LEGACY.
+void release_link_slots(SimulationContext& ctx, const std::vector<int>& links) {
+    auto& idx = ctx.links.xsect_cheb_idx;
+    std::vector<int> old;
+    for (const int j : links) {
+        int& slot = idx[static_cast<std::size_t>(j)];
+        if (slot >= 0)
+            old.push_back(slot);
+        slot = -1;
+    }
+    const std::size_t n = ctx.cheb_sections.size();
+    std::vector<char> keep(n, 0); // still referenced, or already free
+    for (const int s : idx)
+        if (s >= 0 && static_cast<std::size_t>(s) < n)
+            keep[static_cast<std::size_t>(s)] = 1;
+    for (const int s : ctx.cheb_free_slots)
+        if (s >= 0 && static_cast<std::size_t>(s) < n)
+            keep[static_cast<std::size_t>(s)] = 1;
+    for (const int s : old)
+        if (static_cast<std::size_t>(s) < n && !keep[static_cast<std::size_t>(s)]) {
+            keep[static_cast<std::size_t>(s)] = 1;
+            ctx.cheb_free_slots.push_back(s);
+        }
+}
+
+/// One CIRCULAR or FORCE_MAIN link's section recomputed on an opened model: it leaves the circle
+/// it had, its section is computed as the deck open computes it, and its full values and the
+/// conduit's flow scalars are written. False, with the link's full values untouched, when it is not
+/// such a link or its Geom1-4 describe no section.
+bool reresolve_circle_link(SimulationContext& ctx, int j, ExactCircles& cache) {
+    if (!is_exact_circle_link(ctx, j))
+        return false;
+    const auto uj = static_cast<std::size_t>(j);
+    const int old_slot = ctx.links.xsect_cheb_idx[uj];
+    ctx.links.xsect_cheb_idx[uj] = -1;
+    release_cheb_slot(ctx, old_slot);
+    SectionFull full;
+    if (resolve_standard_section(ctx, j, cache, full) != StandardSection::RESOLVED)
+        return false;
+    ctx.links.xsect_y_full[uj] = full.y_full;
+    ctx.links.xsect_a_full[uj] = full.a_full;
+    ctx.links.xsect_r_full[uj] = full.r_full;
+    ctx.links.xsect_s_full[uj] = full.s_full;
+    ctx.links.xsect_s_max[uj] = full.s_max;
+    ctx.links.xsect_w_max[uj] = full.w_max;
+    ctx.links.xsect_yw_max[uj] = full.yw_max;
+    recompute_conduit_flow_properties(ctx, j);
+    return true;
+}
+
+} // namespace
+
+int resolve_circle_link(SimulationContext& ctx, int j) {
+    ExactCircles cache;
+    return reresolve_circle_link(ctx, j, cache) ? 0 : 1;
+}
+
+void apply_xsect_geometry(SimulationContext& ctx, XsectGeometryMode mode) {
+    if (mode == ctx.options.xsect_geometry)
+        return;
+    ctx.options.xsect_geometry = mode;
+    std::vector<int> circles;
+    for (int j = 0; j < ctx.n_links(); ++j)
+        if (is_exact_circle_link(ctx, j))
+            circles.push_back(j);
+    release_link_slots(ctx, circles);
+    ExactCircles cache;
+    if (mode == XsectGeometryMode::EXACT)
+        compile_exact_circles_ahead(ctx, circles, cache);
+    for (const int j : circles)
+        reresolve_circle_link(ctx, j, cache);
 }
 
 int resolve_polygon_section(SimulationContext& ctx, int j, std::string* error) {

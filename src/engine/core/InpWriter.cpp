@@ -2363,6 +2363,13 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             std::fprintf(f, "%-20s %.17g\n", "UF_K3", o.uf_k3);
             if (o.report_signed_heads) // issue #156 O-6: non-default only
                 std::fprintf(f, "%-20s %s\n", "REPORT_SIGNED_HEADS", "YES");
+            // Non-default only, so a LEGACY model saves exactly as models did before
+            // the option existed (issue #259).
+            if (o.xsect_geometry == XsectGeometryMode::EXACT)
+                std::fprintf(f, "%-20s %s\n", "XSECT_GEOMETRY", "EXACT");
+        } else if (o.xsect_geometry == XsectGeometryMode::EXACT) {
+            note("[OPTIONS] XSECT_GEOMETRY EXACT left out (SWMM 5.x profile): circular conduits "
+                 "use the legacy tables");
         }
         std::fprintf(f, "%-20s %.17g\n", "VARIABLE_STEP", o.variable_step);
         std::fprintf(f, "%-20s %.17g\n", "LENGTHENING_STEP", o.lengthening_step);

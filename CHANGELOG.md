@@ -63,9 +63,10 @@ retroactive.
   `swmm_xsect_boundary_error_name` say why a boundary is refused and which element is at fault; the
   curve vertex calls carry `XPOLYGON` bulges. `swmm_link_set_polygon` and `swmm_link_get_polygon`
   remain for a closed boundary without arcs. `XSECT_GEOMETRY` is read and set through
-  `swmm_options_get` / `swmm_options_set` before the model opens. During a run a section can change
-  only under FV routing (sediment, a liner, corrosion): the water in the conduit is reconciled by
-  `CONSERVE_DEPTH` or `CONSERVE_VOLUME` and the displaced volume is returned. The new boundary is
+  `swmm_options_get` / `swmm_options_set` until the run is initialized (a change on an opened model
+  rebuilds its circles), and a saved model keeps `XSECT_GEOMETRY EXACT`. During a run a section can
+  change only under FV routing (sediment, a liner, corrosion): the water in the conduit is
+  reconciled by `CONSERVE_DEPTH` or `CONSERVE_VOLUME` and the displaced volume is returned. The new boundary is
   validated and compiled before anything is installed, so a refused call changes nothing, and
   repeated changes reuse the link's section slot. Hot start files do not carry a run-time change (a
   save at the end of the run warns); re-apply it after loading. A hydraulic checkpoint includes each

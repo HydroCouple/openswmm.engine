@@ -45,6 +45,7 @@
 
 namespace openswmm {
 struct SimulationContext;
+enum class XsectGeometryMode : int; // SimulationOptions.hpp
 }
 
 namespace openswmm::input {
@@ -212,6 +213,39 @@ void recompute_conduit_flow_properties(SimulationContext& ctx, int j);
  *          the curve. The link keeps a_full 0 in both failure cases.
  */
 int resolve_polygon_section(SimulationContext& ctx, int j, std::string* error);
+
+/**
+ * @brief Recompute a CIRCULAR or FORCE_MAIN conduit's, orifice's or weir's section on an opened
+ *        model the way the deck open computes it.
+ *
+ * @details The link leaves the circle it was compiled to, if any; its section is computed from
+ *          its raw Geom1-4 by the resolver's own body (xsect::setParams, and under
+ *          XSECT_GEOMETRY EXACT a compiled circle whose full values replace the table's); the
+ *          full values are written onto the link and a conduit's flow scalars recomputed. Used
+ *          by swmm_link_set_xsect on an opened model, so a resized circle routes as if the deck
+ *          had that size.
+ *
+ * @param ctx  Simulation context (mutated in place; the section pools may grow).
+ * @param j    Link index.
+ * @returns 0 recomputed; 1 the link is not such a link, or its Geom1-4 describe no section:
+ *          its full values are left as they were and it holds no compiled circle.
+ */
+int resolve_circle_link(SimulationContext& ctx, int j);
+
+/**
+ * @brief Switch an opened model between XSECT_GEOMETRY LEGACY and EXACT.
+ *
+ * @details Sets the option and recomputes every CIRCULAR and FORCE_MAIN conduit, orifice and
+ *          weir as @ref resolve_circle_link does: going to EXACT compiles their circles (every
+ *          distinct circle once, in parallel, as the open does), going to LEGACY releases them,
+ *          so the model then runs exactly as a deck naming @p mode. Only before the model is
+ *          initialized: the batch groups and the solver take the sections from then on. A
+ *          circle that cannot be compiled keeps its tables with WARNING 111, as at open.
+ *
+ * @param ctx   Simulation context of an opened model (mutated in place).
+ * @param mode  The new mode; the current one is a no-op.
+ */
+void apply_xsect_geometry(SimulationContext& ctx, XsectGeometryMode mode);
 
 /**
  * @brief A slot of @c ctx.cheb_sections / @c ctx.cheb_boundaries that link
