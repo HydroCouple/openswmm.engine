@@ -357,8 +357,12 @@ void DWSolver::applyDPSGeometry(SimulationContext& ctx) {
         // depth evolution and the reviewer's invariance argument is vacuous.
         width_mid_[uj] = Ts;
 
-        const double L = cached_length_[uj];
-        const double slot_surf_per_end = 0.25 * Ts * L; // matches SUBCRITICAL: (w+w)·L/4
+        // The slot volume grows by Ts·L·dyMid = Ts·L·(dy1 + dy2)/2, so each crowned end carries
+        // Ts·L/2 for the node updates to account for all of it; 0.25·Ts·L, "(w+w)·L/4", is
+        // w·L/2 and carried half (swmm6-lean S6-12). L is the length the conduit books its
+        // volume over, the input length (tile_links_length_, legacy dwflow.c:288), not the
+        // lengthened one (S6-13).
+        const double slot_surf_per_end = 0.5 * Ts * tile_links_length_[uci];
         if (y1 > yf)
             surf_area1_[uj] = slot_surf_per_end;
         if (y2 > yf)

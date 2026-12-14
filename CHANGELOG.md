@@ -141,6 +141,17 @@ retroactive.
   with their nodes. The GeoPackage container stores footprints of three or more vertices in a new
   `storage_polygons` MULTIPOLYGON layer; the HDF5 container carries them in its model text. Display
   geometry only: no computation reads it, so results do not change. (#262)
+- **`DYNAMIC_SLOT` credits each crowned end node with half the slot's plan area, over the
+  conduit's input length.** `applyDPSGeometry` gave each end `0.25 * Ts * L` of surface ("(w+w)·L/4",
+  which is w·L/2) while the conduit books `Ts * L * (dy1 + dy2) / 2`, so the node updates accounted
+  for half the slot's growth; and it used the lengthened length while the conduit books its volume
+  over the input length. Each crowned end now carries `0.5 * Ts * L` with the input length.
+  outletdividers (LENGTHENING_STEP 7) under `DYNAMIC_SLOT` EXPLICIT goes from 0.967 % to 0.441 %
+  routing continuity error; under SEMI_IMPLICIT it goes from 0.451 % to 1.735 %, the remainder of
+  the lengthening gap (S6-14) that the half credit had offset. The MIN_SURFAREA floor (S6-10) still
+  hides most of the change elsewhere. Found by Robert (Bob) Dickinson and proved in Lean
+  (`Dps.lean`). (swmm6-lean S6-12, S6-13)
+
 - **A `SAVE HOTSTART` file that cannot be written stops the run at start, as legacy's ERROR 331
   does, instead of after the last step.** The 6.0 engine writes the file at its save time or at the
   end of the run, so a path that could not be written (a folder on another computer, a read-only
