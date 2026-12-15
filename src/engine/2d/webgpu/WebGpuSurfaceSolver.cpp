@@ -2130,8 +2130,18 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
     // Host edits to the control block outside its physics parameters (the clock, counters,
     // dt0) go out with the next submission; every submission reads the block back.
     bool dirty = false;
-    auto run = [&](bool whole, const Record& record, int what = 0) {
-        whole = whole || dirty;
+    // Records that carry no host decision wait for the next submission, whose read-back the
+    // host uses (defer), and go ahead of its own record: the physics kernels read only the
+    // physics parameters, which the host sets before deferring and keeps until then. The
+    // hydrodynamic step reads the control block as set for it (hydro): the records queued after
+    // it go with it ahead of a decision that writes no block of its own, else alone (flush),
+    // and so before any other host edit of the block; the host's edits after the step
+    // (after_hydro) wait for the read-back of the submission that carries it.
+    std::vector<Record> queued;
+    bool hydro = false;
+    std::function<void()> after_hydro;
+    auto send = [&](bool whole, const Record* record, int what) {
+        whole = whole || dirty || hydro;
         dirty = false;
         const double t0 = emscripten_get_now();
         dev_.run([&](const Done& done) {
@@ -2141,7 +2151,10 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
                 wgpuQueueWriteBuffer(dev_.queue, b.ctl, offsetof(Ctl, ph_cos), &ctl_.ph_cos, 8 * 4);
             WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(dev_.device, nullptr);
             WGPUComputePassEncoder pass = dev_.beginPass(enc, b.group);
-            record(pass);
+            for (const Record& r : queued)
+                r(pass);
+            if (record)
+                (*record)(pass);
             wgpuComputePassEncoderEnd(pass);
             wgpuComputePassEncoderRelease(pass);
             wgpuCommandEncoderCopyBufferToBuffer(enc, b.ctl, 0, b.pub_stage, 0, sizeof(Ctl));
@@ -2150,6 +2163,11 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
                 dev_, b.pub_stage, sizeof(Ctl),
                 [&](const void* p) { std::memcpy(&ctl_, p, sizeof(Ctl)); }, done);
         });
+        queued.clear();
+        if (hydro) {
+            hydro = false;
+            after_hydro();
+        }
         ++perf_.rounds;
         perf_.ph_ms[what] += emscripten_get_now() - t0;
         ++perf_.ph_runs[what];
@@ -2157,6 +2175,16 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
             throw std::runtime_error("WebGPU 2D: nonfinite mixing viscosity or invalid mixing "
                                      "face geometry.");
     };
+    auto flush = [&] {
+        if (!queued.empty())
+            send(false, nullptr, 0);
+    };
+    auto run = [&](bool whole, const Record& record, int what = 0) {
+        if (hydro && whole)
+            flush();
+        send(whole, &record, what);
+    };
+    auto defer = [&](Record record) { queued.push_back(std::move(record)); };
     auto go = [&](WGPUComputePassEncoder pass, Pipe k, std::uint32_t n) {
         if (n == 0)
             return;
@@ -2250,7 +2278,7 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
             accept = true;
             elapsed = dt == seconds - elapsed ? seconds : elapsed + dt;
         }
-        run(false, [&](WGPUComputePassEncoder pass) { go(pass, Pipe::PhAccept, gc); });
+        defer([&](WGPUComputePassEncoder pass) { go(pass, Pipe::PhAccept, gc); });
     };
     // Half drag, half rotation, mixing, half rotation, half drag (applyMomentumPhysics).
     auto physics = [&](double seconds) {
@@ -2260,7 +2288,7 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
         ctl_.ph_sin = static_cast<float>(std::sin(angle));
         const bool drag = params_.nwd_groups > 0, rotate = angle != 0;
         if (drag || rotate)
-            run(false, [&](WGPUComputePassEncoder pass) {
+            defer([&, drag, rotate](WGPUComputePassEncoder pass) {
                 if (drag)
                     go(pass, Pipe::PhWallDrag, gw);
                 if (rotate)
@@ -2268,7 +2296,7 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
             });
         mix(seconds);
         if (drag || rotate)
-            run(false, [&](WGPUComputePassEncoder pass) {
+            defer([&, drag, rotate](WGPUComputePassEncoder pass) {
                 if (rotate)
                     go(pass, Pipe::PhRotate, gc);
                 if (drag)
@@ -2277,6 +2305,8 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
     };
     double t = 0.0;
     while (t < span) {
+        if (hydro)
+            flush(); // before the host edits the clock below
         // Rebuild or refresh, then the hydrodynamic CFL step dt0 (plan, rebuild passes, control).
         ctl_.thi = static_cast<float>(std::floor(t));
         ctl_.tlo = static_cast<float>(t - std::floor(t));
@@ -2316,9 +2346,9 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
             dt = std::min(dt, rateBound());
         }
         // Trials: the first half of the physics, then the wave CFL of the result.
-        run(false, [&](WGPUComputePassEncoder pass) { go(pass, Pipe::PhSave, gc); });
+        defer([&](WGPUComputePassEncoder pass) { go(pass, Pipe::PhSave, gc); });
         for (int trial = 0;; ++trial) {
-            run(false, [&](WGPUComputePassEncoder pass) { go(pass, Pipe::PhRestore, gc); });
+            defer([&](WGPUComputePassEncoder pass) { go(pass, Pipe::PhRestore, gc); });
             physics(0.5 * dt);
             run(false, [&](WGPUComputePassEncoder pass) {
                 go(pass, Pipe::PhReset, 1);
@@ -2340,7 +2370,16 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
         ctl_.do_fire = 1;
         ctl_.do_rebuild = ctl_.do_lazy = 0;
         ctl_.dt0 = ctl_.dt = static_cast<float>(dt);
-        run(true, [&](WGPUComputePassEncoder pass) {
+        hydro = true;
+        after_hydro = [this, dt0, dt, &dirty] {
+            ctl_.dt0 = dt0; // the hydrodynamic CFL step, which later refreshes only tighten
+            ctl_.do_fire = 0;
+            ctl_.cycles += 1;
+            ctl_.steps += order2_ ? 2u : 1u;
+            ctl_.last_dt = static_cast<float>(dt);
+            dirty = true;
+        };
+        defer([&](WGPUComputePassEncoder pass) {
             sel(pass, 0);
             if (order2_) {
                 go(pass, Pipe::RkSnapshot, gc);
@@ -2360,15 +2399,10 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
                     go(pass, Pipe::Boundary, gr);
             }
         });
-        ctl_.dt0 = dt0; // the hydrodynamic CFL step, which later refreshes only tighten
-        ctl_.do_fire = 0;
-        ctl_.cycles += 1;
-        ctl_.steps += order2_ ? 2u : 1u;
-        ctl_.last_dt = static_cast<float>(dt);
-        dirty = true;
         t = dt == span - t ? span : t + dt;
         physics(0.5 * dt);
     }
+    flush();
     // Landed: the rounds that follow settle, apply the lazy sources and publish.
     ctl_.thi = static_cast<float>(std::floor(span));
     ctl_.tlo = static_cast<float>(span - std::floor(span));

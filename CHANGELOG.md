@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **WebGPU momentum physics (Coriolis, eddy viscosity, wall drag) sends half as many submissions
+  per step.** The host decides each physics step from a read-back of the control block, and every
+  piece of work was its own submission; half carried no decision (the momentum save and restore,
+  the drag and rotation halves, the mixing sub-steps' closing accepts, the hydrodynamic step).
+  These now go with the next submission whose read-back the host uses, in the same order, so
+  results do not change: they are identical on 27 browser decks. With all three terms, run time
+  falls 28 % at 20k cells and 19 % at 80k cells. (#299)
+
 - **The WebGPU 2D marcher records only the cycles an advance needs, and an advance's totals no
   longer depend on how many rounds it takes.** A round recorded one or two macro cycles past the
   landing, and its finish always carried the rebuild chain, although about one finish in four
