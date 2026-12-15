@@ -150,6 +150,8 @@ struct DWNodeArrays {
     std::vector<double>
         sumdqdh_reg; ///< Summed |dqdh| from dt-independent links (EXPLICIT SLOT/DYNAMIC_SLOT/TPA)
     std::vector<double> dYdT;
+    /// ft3 of this iteration's conduit fill from an outfall that a LID node could not pay (#295).
+    std::vector<double> unpaid_fill;
     std::vector<double> conduit_loss; ///< Incident net conduit loss (cfs)
     std::vector<double> loss_factor;  ///< Affordable fraction of conduit loss
     std::vector<uint8_t> converged;
@@ -167,6 +169,7 @@ struct DWNodeArrays {
     void resize(std::size_t n) {
         new_surf_area.assign(n, 0.0);
         old_surf_area.assign(n, 0.0);
+        unpaid_fill.assign(n, 0.0);
         sumdqdh.assign(n, 0.0);
         sumdqdh_cond.assign(n, 0.0);
         sumdqdh_reg.assign(n, 0.0);

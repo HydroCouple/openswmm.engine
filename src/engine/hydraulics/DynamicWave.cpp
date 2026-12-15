@@ -1907,6 +1907,12 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
     // the model has no virtual junctions).
     vjAccumulateResiduals(ctx);
 
+    // Post-Picard: the conduit fill a LID node could not pay and a backwater
+    // brought in from an outfall goes to the routing ledger as inflow from
+    // that outfall (#295); the last iteration's value stands.
+    for (int i = 0; i < n_nodes_; ++i)
+        ctx.mass_balance.step_backwater_fill += xnode_.unpaid_fill[static_cast<std::size_t>(i)];
+
     // Record the actual final convergence (legacy counts a step as
     // non-converging only when this is false, even if it used all MaxTrials —
     // a step that converges ON the last allowed iteration is "converged").
@@ -4802,6 +4808,27 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
                 state.port_delta[k] -= take;
                 volume += take;
             }
+        }
+        // Issue #295: a backwater from an outfall fills the conduit, this node owns the whole
+        // storage change (share 1), and its port may hold nothing to pay it with. That water
+        // came through the conduit from the outfall, so the part the node cannot pay is booked
+        // by the routing ledger as inflow from the outfall instead of being created by the
+        // clamp below. A fill toward a junction keeps the clamp.
+        xnode_.unpaid_fill[ui] = 0.0;
+        if (volume < 0.0) {
+            double from_outfall = 0.0;
+            for (int k = csr_row_[ui]; k < csr_row_[ui + 1]; ++k) {
+                const int link = csr_link_[k];
+                const bool at_node1 = ctx.links.node1[link] == node_idx;
+                const int other = at_node1 ? ctx.links.node2[link] : ctx.links.node1[link];
+                if (ctx.nodes.type[other] != NodeType::OUTFALL)
+                    continue;
+                const double dv = ctx.links.volume[link] - ctx.links.old_volume[link];
+                const double q = ctx.links.flow[link];
+                if (dv > 0.0 && (at_node1 ? q < 0.0 : q > 0.0))
+                    from_outfall += dv;
+            }
+            xnode_.unpaid_fill[ui] = std::min(-volume, from_outfall);
         }
         volume = std::max(0.0, volume);
         nodes.overflow[ui] = 0.0;

@@ -3249,14 +3249,13 @@ TEST(LidNodes, RichardsRoutedBackwaterSupplySeepageAndQualityConserve) {
             const auto& b = e.context().mass_balance;
             const double in = b.routing_init_storage + b.routing_dry_weather + b.routing_external;
             // The backwatered pipe opens half full (its port end is dry) and is full after the
-            // first step, when the backwater has filled it; the node cannot pay that 0.039 ft3
-            // fill from its empty port and the Richards branch drops the debit (issue #295).
-            // The stock seed hid it by opening the pipe full from the node's stack depth.
-            const double water_tol = (backwater && conduit) ? .05 : .01;
+            // first step, when the backwater has filled it from the outfall. The node cannot
+            // pay that 0.039 ft3 fill from its empty port, so the ledger books it as inflow
+            // from the outfall (issue #295) and the balance closes within 0.01 ft3.
             EXPECT_NEAR(in,
                         b.routing_final_storage + b.routing_outflow + b.routing_flooding +
                             b.routing_evap_loss + b.routing_seep_loss,
-                        water_tol);
+                        .01);
             const double massin =
                 b.qual_routing_init[0] + b.qual_routing_ex_in[0] + b.qual_routing_dw_in[0];
             EXPECT_NEAR(massin,

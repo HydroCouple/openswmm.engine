@@ -6710,6 +6710,11 @@ void SWMMEngine::updateRoutingMassBalance(double dt_routing) noexcept {
     double step_loss_rate = 0.0; // legacy StepFlowTotals.evapLoss + seepLoss
     double step_ww_rate = 0.0;   // legacy StepFlowTotals.wwInflow
     ctx_.mass_balance.routing_outflow += ctx_.mass_balance.step_ext_withdrawal * dt_routing;
+    // Issue #295: a conduit fill that a backwater brought in from an outfall and that the LID
+    // node at the other end could not pay for is inflow from that outfall, not created water.
+    ctx_.mass_balance.routing_outflow -= ctx_.mass_balance.step_backwater_fill;
+    ctx_.mass_balance.step_outflow -= ctx_.mass_balance.step_backwater_fill / dt_routing;
+    ctx_.mass_balance.step_backwater_fill = 0.0;
     // Porous LID/aquifer receipts bypass the mobile lateral-flow queue. Book
     // their actual gross water once, in the same domain-transfer categories.
     for (std::size_t r = 0; r < ctx_.node_subtypes.storages.lid.size(); ++r) {
