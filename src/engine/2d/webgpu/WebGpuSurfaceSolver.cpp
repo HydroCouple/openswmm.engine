@@ -1684,12 +1684,13 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
     // The junction exchange books into the coupling ledger.
     const bool ledgers = sinks_ || ncp_ > 0;
     // Few cells touched: the ledgers come as a list (ledgerList), the workgroups' totals and the
-    // first led_cap_ entries, the rest in a second read; most cells touched last round: every
-    // cell's, as a dense copy.
+    // first led_cap entries, the rest in a second read; most cells touched last round: every
+    // cell's, as a dense copy. Both hold for the whole advance, whose packets they size.
     const bool led_list = ledgers && !led_dense_;
+    const std::uint32_t led_cap = led_cap_;
     const std::uint64_t ctl_bytes = sizeof(Ctl), vol_bytes = 2 * nc * 4;
     const std::uint64_t led_bytes = !ledgers   ? 0
-                                    : led_list ? (6 * std::uint64_t(gc) + 5 * led_cap_) * 4
+                                    : led_list ? (6 * std::uint64_t(gc) + 5 * led_cap) * 4
                                                : 6 * nc * 4;
     const std::uint64_t flux_bytes = 4 * std::uint64_t(ne);
     const std::size_t nbc = static_cast<std::size_t>(nbc_);
@@ -2020,7 +2021,7 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
         cycles_recorded += batch;
         const double t_fold = emscripten_get_now();
         if (led_list)
-            foldLedgerList();
+            foldLedgerList(led_cap);
         else if (ledgers)
             foldRoundLedgers();
         foldBoundaryReceipts();
@@ -2358,17 +2359,17 @@ void WebGpuSurfaceSolver::foldRoundLedgers() {
     planLedgerRead(static_cast<std::size_t>(touched));
 }
 
-void WebGpuSurfaceSolver::foldLedgerList() {
+void WebGpuSurfaceSolver::foldLedgerList(std::uint32_t cap) {
     // The same receipts as foldRoundLedgers from the round's list: the totals are integer sums
     // (the order does not matter), and a cell left out of the list had zero units, which add
     // +0.0 to a ledger that is never -0.0 (it starts at +0.0 and is only added to).
     auto& s = *state_;
     const std::size_t nc = static_cast<std::size_t>(nc_);
     const std::size_t G = groups(params_.nc, kWorkgroup), count = ctl_.led_n;
-    if (count > led_cap_) {
-        // The list outgrew the round's packet: read the rest of it.
-        const std::size_t head = 6 * G + 5 * std::size_t(led_cap_);
-        const std::uint64_t bytes = 5 * std::uint64_t(count - led_cap_) * 4;
+    if (count > cap) {
+        // The list outgrew the round's packet (cap entries): read the rest of it.
+        const std::size_t head = 6 * G + 5 * std::size_t(cap);
+        const std::uint64_t bytes = 5 * std::uint64_t(count - cap) * 4;
         Buffers& b = *buf_;
         dev_.run([&](const Done& done) {
             WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(dev_.device, nullptr);
@@ -2409,9 +2410,9 @@ void WebGpuSurfaceSolver::foldLedgerList() {
 }
 
 void WebGpuSurfaceSolver::planLedgerRead(std::size_t touched) {
-    // The next round: a list with room for twice this one's cells (OPENSWMM_WEBGPU_LEDGER_CAP
+    // The next advance: a list with room for twice this round's cells (OPENSWMM_WEBGPU_LEDGER_CAP
     // fixes the room; 1 forces the second read), or every cell's ledgers when this round
-    // touched more than 60 % of the cells.
+    // touched more than 60 % of the cells. Not the next round: the advance's packets are sized.
     const std::size_t nc = static_cast<std::size_t>(nc_);
     led_dense_ = 10 * touched > 6 * nc;
     const char* fixed = std::getenv("OPENSWMM_WEBGPU_LEDGER_CAP");

@@ -135,8 +135,8 @@ private:
     bool refreshConveyance();    ///< changed face factors → device; true if any changed
     void publish(double span);   ///< device → state (volume, head, depth, flux)
     void foldRoundLedgers();     ///< applied-source ledgers read back → additive receipts
-    void foldLedgerList();       ///< the same from the round's list (ledgerList)
-    void planLedgerRead(std::size_t touched); ///< list room or dense for the next round
+    void foldLedgerList(std::uint32_t cap);   ///< the same from the round's list (cap entries read)
+    void planLedgerRead(std::size_t touched); ///< list room or dense for the next advance
     void foldBoundaryReceipts(); ///< boundary in/out/requested read back → additive receipts
     std::int64_t cellUnits(std::uint32_t field, std::size_t i) const; ///< read-back integer
 
@@ -169,7 +169,7 @@ private:
     /// The round's ledger list: per workgroup the three 64-bit totals (6 words), then five
     /// words per listed cell (cell, infiltration lo | hi, coupling lo | hi).
     std::vector<std::uint32_t> led_list_;
-    std::uint32_t led_cap_ = 256;          ///< list entries the round's packet carries
+    std::uint32_t led_cap_ = 256;          ///< list entries the next advance's packets carry
     bool led_dense_ = false;               ///< the last round touched most cells: read every cell's
     std::vector<float> pub_flux_;          ///< published face flux (ne)
     std::vector<float> pub_head_;          ///< VFR: the device's local heads (nc)
