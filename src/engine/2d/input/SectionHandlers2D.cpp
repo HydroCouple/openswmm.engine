@@ -1785,6 +1785,65 @@ HandlerOf<Line> makeTagIndexedSectionHandler(TagIndexedLineParser line_parser) {
     };
 }
 
+/**
+ * @brief makeSectionHandler for an .inp section whose names the open checks
+ *        (SurfaceRouter2D::checkRowNames): a row @p parse adds to @p rows keeps its line.
+ * @param[in,out] rows The section's pending rows; must outlive the handler.
+ * @param[in] parse Row parser that adds at most one row to @p rows.
+ */
+template <class Row>
+HandlerOf<std::string_view>
+makeLinedRowsHandler(std::vector<Row>& rows,
+                     std::string (*parse)(const std::vector<std::string>&, std::vector<Row>&)) {
+    return [&rows, parse](openswmm::SimulationContext& ctx,
+                          const std::vector<std::string_view>& lines) {
+        parseRows(
+            [&](const std::vector<std::string>& tokens) {
+                const std::size_t before = rows.size();
+                std::string err = parse(tokens, rows);
+                if (rows.size() > before)
+                    rows.back().line = ctx.input_row_line();
+                return err;
+            },
+            ctx, lines);
+    };
+}
+
+using NodeMapLineParser = std::string (*)(const std::vector<std::string>&, MeshData&, TagIndex*);
+
+/**
+ * @brief makeTagIndexedSectionHandler for a node-map section of the .inp: the node a row
+ *        couples to is checked once every section is read, and an undefined one is ERROR 209
+ *        at the row, as legacy reports an undefined name (benchmarks #10 P9b c-names).
+ * @details initialize() resolves the names, and uses none under IGNORE_2D or without a mesh,
+ *          so nothing is reported then; it checks the rows of a .2dm and of the API itself.
+ * @param[in,out] mesh The mesh the rows couple; must outlive the read.
+ * @param[in] parse The section's row parser.
+ * @param[in] section The section's tag in brackets, for the error.
+ */
+HandlerOf<std::string_view> makeInpNodeMapHandler(MeshData& mesh, NodeMapLineParser parse,
+                                                  const char* section) {
+    return [&mesh, parse, section](openswmm::SimulationContext& ctx,
+                                   const std::vector<std::string_view>& lines) {
+        TagIndex index;
+        parseRows(
+            [&](const std::vector<std::string>& tokens) {
+                std::string err = parse(tokens, mesh, &index);
+                if (!err.empty())
+                    return err;
+                const std::string& node = tokens[1];
+                ctx.hold_row_error(
+                    openswmm::input::token_error(ERR_NAME, node, std::string(section) + " node"),
+                    [&mesh, node](const openswmm::SimulationContext& c) {
+                        return !c.options.ignore_2d && mesh.n_vertices() >= 3 &&
+                               mesh.n_triangles() >= 1 && c.node_names.find(node) < 0;
+                    });
+                return err;
+            },
+            ctx, lines);
+    };
+}
+
 /// The three mesh-row sections.
 enum class MeshRows { Vertices, Triangles, Quads };
 
@@ -2460,23 +2519,15 @@ void register2DSections(MeshData& mesh, SolverOptions2D& options,
 
     // S1/S2: initial surface species concentration. Main .inp only in this
     // round — the .2dm sidecar's mini-registry does not carry it (recorded).
+    // The rows keep their lines for the open's check of their names.
     registry.register_custom_views(
-        "2D_INITIAL_QUALITY", makeSectionHandler<std::string_view>(
-                                  [&pending_iq_rows](const std::vector<std::string>& tokens) {
-                                      return parse2DInitialQualityLine(tokens, pending_iq_rows);
-                                  }));
-    registry.register_custom_views("2D_INITIAL_BED_QUALITY",
-                                   makeSectionHandler<std::string_view>(
-                                       [&pending_ibq_rows](const std::vector<std::string>& tokens) {
-                                           return parse2DInitialBedQualityLine(tokens,
-                                                                               pending_ibq_rows);
-                                       }));
+        "2D_INITIAL_QUALITY", makeLinedRowsHandler(pending_iq_rows, &parse2DInitialQualityLine));
+    registry.register_custom_views(
+        "2D_INITIAL_BED_QUALITY",
+        makeLinedRowsHandler(pending_ibq_rows, &parse2DInitialBedQualityLine));
     // S2: inflow concentration on a non-WALL boundary edge. Main .inp only.
     registry.register_custom_views(
-        "2D_BOUNDARY_QUALITY", makeSectionHandler<std::string_view>(
-                                   [&pending_bq_rows](const std::vector<std::string>& tokens) {
-                                       return parse2DBoundaryQualityLine(tokens, pending_bq_rows);
-                                   }));
+        "2D_BOUNDARY_QUALITY", makeLinedRowsHandler(pending_bq_rows, &parse2DBoundaryQualityLine));
 
     // Full-form handler (not makeSectionHandler): parse2DOptionsLine needs
     // ctx.warnings so retired CVODE-era keys warn-and-ignore on file load.
@@ -2511,16 +2562,12 @@ void register2DSections(MeshData& mesh, SolverOptions2D& options,
         }));
 
     registry.register_custom_views(
-        "2D_VERTEX_NODE_MAP", makeTagIndexedSectionHandler<std::string_view>(
-                                  [&mesh](const std::vector<std::string>& tokens, TagIndex& ix) {
-                                      return parse2DVertexNodeMapLine(tokens, mesh, &ix);
-                                  }));
+        "2D_VERTEX_NODE_MAP",
+        makeInpNodeMapHandler(mesh, &parse2DVertexNodeMapLine, "[2D_VERTEX_NODE_MAP]"));
 
     registry.register_custom_views(
-        "2D_TRIANGLE_NODE_MAP", makeTagIndexedSectionHandler<std::string_view>(
-                                    [&mesh](const std::vector<std::string>& tokens, TagIndex& ix) {
-                                        return parse2DTriangleNodeMapLine(tokens, mesh, &ix);
-                                    }));
+        "2D_TRIANGLE_NODE_MAP",
+        makeInpNodeMapHandler(mesh, &parse2DTriangleNodeMapLine, "[2D_TRIANGLE_NODE_MAP]"));
 
     registry.register_custom_views(
         "2D_SUBCATCHMENT_CELL_MAP",

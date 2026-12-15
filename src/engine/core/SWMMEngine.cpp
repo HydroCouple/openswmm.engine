@@ -798,12 +798,13 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
     // "authored but inert" warning is emitted here so it reaches the report
     // whether or not the run proceeds.
     {
-        // The period open has no mesh to check the rows' cells and tags against.
-        auto gw_errs = skip_2d_mesh ? std::vector<std::string>{}
-                                    : twoD::resolveGwTransport(ctx_, surface_router_.mesh(),
-                                                               surface_router_.gwTransport());
-        for (auto& e : gw_errs)
-            ctx_.errors.push_back(std::move(e));
+        // The period open has no mesh to check the rows' cells and tags against. A bad name in
+        // a row initialize() reads is listed here at its row, as legacy reads them (benchmarks
+        // #10 P9b c-names).
+        if (!skip_2d_mesh) {
+            twoD::resolveGwTransport(ctx_, surface_router_.mesh(), surface_router_.gwTransport());
+            surface_router_.checkRowNames(ctx_);
+        }
         // [2D_SUBCATCHMENT_CELL_MAP]: subcatchments delivering straight to cells, and the `*`
         // outlet each of them needs. The period open skips the mesh sections, rows included.
         if (!skip_2d_mesh)

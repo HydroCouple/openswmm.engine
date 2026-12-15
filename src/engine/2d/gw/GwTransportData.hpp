@@ -121,6 +121,7 @@ struct GwParamsRow {
     double D_m = 1.0e-9;     ///< molecular diffusivity (m2/s)
     double D_v = 1.0e-9;     ///< vapour diffusivity (m2/s)
     double geo_flux = 0.065; ///< geothermal flux (W/m2) or deep temp (degC)
+    int line = 0;            ///< the row's .inp line, 0 when it came from no .inp row
 };
 
 /// One `[GW_SORPTION]` row: retardation input for one species in one scope.
@@ -131,6 +132,7 @@ struct GwSorptionRow {
     std::string species;
     double kd = 0.0;     ///< partition coefficient (L/kg)
     double decay = -1.0; ///< 1/day; < 0 = "use [POLLUTANTS] kdecay"
+    int line = 0;        ///< the row's .inp line, 0 when it came from no .inp row
 };
 
 /// One `[GW_INITIAL_QUALITY]` row.
@@ -142,6 +144,7 @@ struct GwInitialQualityRow {
     int layer = -1; ///< LAYER zone only
     std::string species;
     double value = 0.0;
+    int line = 0; ///< the row's .inp line, 0 for a FILE row or one from no .inp row
 };
 
 /// One `[GW_BOUNDARY_QUALITY]` row — a lateral edge BC.
@@ -153,6 +156,7 @@ struct GwBoundaryQualityRow {
     std::string kind = "CONC";
     double value = 0.0;  ///< constant form
     std::string ts_name; ///< TS form (kind == "TS", or a TS argument)
+    int line = 0;        ///< the row's .inp line, 0 when it came from no .inp row
 };
 
 /// One `[GW_SOURCES]` species term.
@@ -175,6 +179,7 @@ struct GwSourceRow {
     std::string flow_ts; ///< when the FLOW argument is a series
     double scale = 1.0;  ///< source-total multiplier, also applied to MASS (not CONC)
     std::vector<GwSourceSpeciesTerm> species;
+    int line = 0; ///< the row's .inp line, 0 when it came from no .inp row
 };
 
 /**

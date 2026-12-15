@@ -624,9 +624,10 @@ void meshSnowRows(SimulationContext& ctx, const std::vector<std::string>& lines,
         const auto tokens = Tokenizer::tokenize(line);
         if (tokens.empty())
             continue;
-        const auto error =
-            section == 0 ? surface::setMeshSnowOption(ctx.snowpacks.mesh_config, tokens)
-                         : surface::setMeshSnowRow(ctx.snowpacks.mesh_config, tokens, section == 2);
+        const auto error = section == 0
+                               ? surface::setMeshSnowOption(ctx.snowpacks.mesh_config, tokens)
+                               : surface::setMeshSnowRow(ctx.snowpacks.mesh_config, tokens,
+                                                         section == 2, ctx.input_row_line());
         if (!error.empty())
             ctx.errors.push_back(section_error(section == 0   ? "2D_SNOW_OPTIONS"
                                                : section == 2 ? "2D_SNOW"

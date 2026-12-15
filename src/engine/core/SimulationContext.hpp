@@ -1334,6 +1334,16 @@ struct SimulationContext {
         error_locations.push_back({std::move(section), 0, false, std::move(object), token});
     }
 
+    /**
+     * @brief Push an error found after reading, for the row at file line @p line of
+     *        [@p section]; 0, a row from no file, leaves it without a line.
+     */
+    void push_error_at(std::string msg, std::string section, int line) {
+        error_locations.resize(errors.size());
+        errors.push_back(std::move(msg));
+        error_locations.push_back({std::move(section), line, line > 0});
+    }
+
     /** @brief The point of legacy project_validate at which a held validation error is reported. */
     enum class ValidationStage { TABLES, LINKS, NODES };
 

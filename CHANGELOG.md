@@ -23,6 +23,28 @@ retroactive.
 
 ## [Unreleased]
 
+- **A name in a 2D, groundwater or mesh-snow row that no section defines is ERROR 209 at the row's line when the model
+  opens.** The land use, species, TAG and CELL of `[2D_COVERAGES]`, `[2D_LOADINGS]`, `[2D_CURB_LENGTH]`,
+  `[2D_INITIAL_QUALITY]` and `[2D_INITIAL_BED_QUALITY]` rows, the TRI and species of `[2D_BOUNDARY_QUALITY]` rows, the
+  node of `[2D_VERTEX_NODE_MAP]` and `[2D_TRIANGLE_NODE_MAP]` rows and the SERIES of `[2D_AQUIFER_BOUNDARIES]` rows were
+  looked up only when the run started: the model opened, then the run failed on the first bad name with no code or
+  line. Now the open lists every bad row at its line, ERROR 209 naming the name, v6's text after it (`ERROR 209:
+  undefined object pond in [2D_COVERAGES] TAG (matches no cell)`), a row's first bad name only; a CELL or TRI beyond
+  the mesh is a name. The `[GW_*]` species, TAG, CELL and series and the `[2D_SNOW]` / `[2D_SNOW_DEFAULTS]` snowpack,
+  checked at the open without a line, are reported the same way. The open checks the 2D rows only where the run reads
+  them: under IGNORE_2D, without a triangle, with no transported species, or (land-use rows) with no `[LANDUSES]`, it
+  reports nothing and the run refuses the rows for that, as before; rows read from a `[2D_MESH_FILE]` or set through the
+  API are checked when the run starts, as before. Every node-map row is checked, not only a vertex's last. Refused
+  where it was accepted: a `[2D_LOADINGS]` or `[2D_CURB_LENGTH]` TAG that matches no cell (it did nothing). Of
+  149,675 decks on this machine, the 11,721 node-map rows that name no node are all in decks whose run refused them
+  already, 10,322 in the generated `mesh_mixed_1m_inline` load deck: `gen_mesh_load_bench.py` now defines a junction
+  for each node the mixed decks' maps name, so they open and initialize (regenerate them with `--force`; the open
+  takes no longer, owner 2026-12-14); the 84 `[2D_LOADINGS]` and 66 `[2D_CURB_LENGTH]` TAG rows that match no
+  inline tag are in decks without a mesh or name a tag their `.2dm` defines; none of 412 `[2D_AQUIFER_BOUNDARIES]`
+  SERIES names a missing series. `[RESTART]` SOURCE_RUN / SOURCE_RECORD name a run inside the restart file and stay
+  checked when the run starts (owner, 2026-12-14). In SWMMVis's lenient open the rows are listed and the model loads.
+  `NumberFields.SixOnlyNamesAreCheckedAtOpen` (swept with `abc` over the names of the 2D quality, mesh, snow and
+  groundwater decks) (openswmm.engine.benchmarks#10).
 - **Every bad row of the node-LID sections is listed at its line, a word in a field named with SWMM 5's code.**
   `[LID_NODES]`, `[LID_NODE_OUTLETS]`, `[LID_RICHARDS]` and `[LID_LAYER_TREATMENT]` listed a refused row as `Invalid
   [LID_NODES] row: <row>` (or `Invalid or duplicate [LID_RICHARDS] material: <row>`) with no code or line; now each bad

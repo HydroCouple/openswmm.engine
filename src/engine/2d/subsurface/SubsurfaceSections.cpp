@@ -681,13 +681,29 @@ void registerSubsurfaceSections(SubsurfaceConfig& cfg, std::vector<std::string>&
                 ctx.errors.push_back(input::section_error("2D_SURFACE_OWNERSHIP", error));
         }
     });
-    registry.register_custom("2D_AQUIFER_BOUNDARIES",
-                             makeHandler(
-                                 "2D_AQUIFER_BOUNDARIES",
-                                 [&cfg](const std::vector<std::string>& t) {
-                                     return parseAquiferBoundaryLine(t, cfg.boundaries);
-                                 },
-                                 cfg.options));
+    // A SERIES no [TIMESERIES] defines is ERROR 209 at its row once every section is read, as
+    // legacy reports an undefined name (benchmarks #10 P9b c-names); the run resolves it again.
+    registry.register_custom("2D_AQUIFER_BOUNDARIES", [&cfg](
+                                                          SimulationContext& ctx,
+                                                          const std::vector<std::string>& lines) {
+        cfg.options.authored = true;
+        for (const auto& raw : lines) {
+            ctx.input_row(lines, raw);
+            const auto t = input::Tokenizer::tokenize(raw);
+            if (t.empty())
+                continue;
+            const std::size_t before = cfg.boundaries.size();
+            const auto error = parseAquiferBoundaryLine(t, cfg.boundaries);
+            if (!error.empty())
+                ctx.errors.push_back(input::section_error("2D_AQUIFER_BOUNDARIES", error));
+            else if (cfg.boundaries.size() > before && !cfg.boundaries.back().series.empty()) {
+                const std::string series = cfg.boundaries.back().series;
+                ctx.hold_row_error(
+                    input::token_error(ERR_NAME, series, "[2D_AQUIFER_BOUNDARIES] SERIES"),
+                    [series](const SimulationContext& c) { return c.find_timeseries(series) < 0; });
+            }
+        }
+    });
     registry.register_custom("2D_AQUIFER_OPTIONS",
                              makeHandler(
                                  "2D_AQUIFER_OPTIONS",

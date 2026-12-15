@@ -2168,6 +2168,212 @@ TEST(NumberFields, SixOnlyLidNodeReadersNameWords) {
         << slurp(rpt);
 }
 
+// The names 6.0-only rows give that were looked up only when the run started (a land use, species,
+// tag, cell, triangle, node, series or snowpack), or at the open without a line, are each ERROR
+// 209 naming the name at the row's line when the model opens, every bad row listed (benchmarks #10
+// P9b c-names). The run failed on the first, with no code or line, and only after the open.
+TEST(NumberFields, SixOnlyNamesAreCheckedAtOpen) {
+    const std::set<std::string> names = {"LU1",
+                                         "LU2",
+                                         "TSS",
+                                         "pan",
+                                         "lot",
+                                         "O1",
+                                         "J1",
+                                         "SP",
+                                         "SP2",
+                                         "Soil",
+                                         "Field",
+                                         "A",
+                                         "B",
+                                         "GWFLOW",
+                                         "GWHEAD",
+                                         "GWCONC",
+                                         "__TEMPERATURE__"};
+    const auto skip = [&](const std::string&, const Lines& tok, std::size_t ti) {
+        return names.count(tok[ti]) == 0;
+    };
+    const std::pair<const char*, std::set<std::string>> decks[] = {
+        {"number_fields/six_quality2d.inp",
+         {"2D_COVERAGES", "2D_LOADINGS", "2D_CURB_LENGTH", "2D_VERTEX_NODE_MAP"}},
+        {"number_fields/six_mesh2d.inp",
+         {"2D_VERTEX_NODE_MAP", "2D_TRIANGLE_NODE_MAP", "2D_INITIAL_QUALITY",
+          "2D_INITIAL_BED_QUALITY", "2D_BOUNDARY_QUALITY"}},
+        {"number_fields/six_snow2d.inp", {"2D_SNOW_DEFAULTS", "2D_SNOW"}},
+        {"number_fields/six_gw2d.inp",
+         {"2D_AQUIFER_BOUNDARIES", "GW_TRANSPORT_PARAMS", "GW_INITIAL_QUALITY",
+          "GW_BOUNDARY_QUALITY", "GW_SORPTION", "GW_SOURCES"}}};
+    int mutants = 0;
+    Lines misses;
+    for (const auto& [deck, sections] : decks) {
+        ASSERT_EQ(v6First(deck, "number_fields/_six_names.v6"), "")
+            << deck << ": run from tests/unit/engine/data";
+        for (auto& m : sweepSixDeck(deck, sections, skip, mutants, true))
+            misses.push_back(std::string(deck) + " " + m);
+    }
+    EXPECT_GE(mutants, 60);
+    EXPECT_TRUE(misses.empty()) << sweepMisses(misses, mutants);
+
+    const auto edit = [](std::string& text, const std::string& row, const std::string& with) {
+        const auto at = text.find("\n" + row + "\n");
+        ASSERT_NE(at, std::string::npos) << row;
+        text.replace(at + 1, row.size(), with);
+    };
+    const auto at = [](const std::string& text, const std::string& row) {
+        return " at line " + std::to_string(lineOf(text, row));
+    };
+    const auto undefined = [&](const std::string& name, const std::string& text,
+                               const std::string& row) {
+        return "ERROR 209: undefined object " + name + at(text, row);
+    };
+    const auto lenientOpen = [](const std::string& inp) {
+        SWMM_Engine e = swmm_engine_create();
+        swmm_engine_set_lenient_open(e, 1);
+        const int rc = swmm_engine_open(e, inp.c_str(), "number_fields/_six_names_case.v6.rpt",
+                                        "number_fields/_six_names_case.v6.out", nullptr);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+        return rc;
+    };
+    const std::string inp = "number_fields/_six_names_case.inp";
+    const std::string rpt = "number_fields/_six_names_case.v6.rpt";
+
+    // Every bad row is listed, two in one section too, a row's first name only; a CELL beyond the
+    // mesh is a name, and a [2D_LOADINGS] or [2D_CURB_LENGTH] TAG that matches no cell (accepted
+    // before) too. The rows are kept, so a lenient open goes on.
+    std::string text = slurp("number_fields/six_quality2d.inp");
+    edit(text, "0 O1 0.7 1.0", "0 O9 0.7 1.0");
+    edit(text, "*          LU1  60  LU2  25", "*          LU8  60  LU9  25");
+    edit(text, "TAG pan    LU1  70  LU2  30", "TAG pond   LU1  70  LU2  30");
+    edit(text, "CELL 2     LU1  10  LU2  90", "CELL 9     LU1  10  LU2  90");
+    edit(text, "CELL 1  TSS  3", "CELL 1  TSX  3\nTAG pond  TSS  4\nCELL 6  TSS  5");
+    edit(text, "TAG pan    40", "TAG pond   40");
+    edit(text, "CELL 2     45", "CELL 5     45");
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_names_case.v6");
+    EXPECT_EQ(
+        allErrors(rpt),
+        (Lines{undefined("O9", text, "0 O9 0.7 1.0"),
+               undefined("LU8", text, "*          LU8  60  LU9  25"),
+               undefined("pond", text, "TAG pond   LU1  70  LU2  30"),
+               undefined("9", text, "CELL 9     LU1  10  LU2  90"),
+               undefined("TSX", text, "CELL 1  TSX  3"),
+               undefined("pond", text, "TAG pond  TSS  4"), undefined("6", text, "CELL 6  TSS  5"),
+               undefined("pond", text, "TAG pond   40"), undefined("5", text, "CELL 5     45")}))
+        << slurp(rpt);
+    EXPECT_EQ(lenientOpen(inp), 0) << slurp(rpt);
+    // No land use: initialize() refuses the coverages for that, not for a name.
+    std::string none = text;
+    for (const std::string row : {"LU1  0  0  0", "LU2  0  0  0", "LU1  TSS  POW  100  2  1  AREA",
+                                  "LU2  TSS  POW  50  1  1  CURB", "LU1  TSS  EXP  0.1  1.0  0  0",
+                                  "LU2  TSS  EXP  0.1  1.0  0  0"})
+        edit(none, row, ";" + row);
+    std::ofstream(inp) << none;
+    v6First(inp, "number_fields/_six_names_case.v6");
+    EXPECT_EQ(allErrors(rpt).size(), 1u) << slurp(rpt); // the node map's O9
+    // No triangle: the run reads no row of the mesh, and the open passes them.
+    none = text;
+    edit(none, "0 1 2 0.03 0.5 pan", ";0 1 2 0.03 0.5 pan");
+    edit(none, "0 2 3 0.03 0.5 pan", ";0 2 3 0.03 0.5 pan");
+    std::ofstream(inp) << none;
+    EXPECT_EQ(v6FirstRowError(inp, "number_fields/_six_names_case.v6"), "") << slurp(rpt);
+    // Water age is carried, but it does not build up.
+    std::string age = slurp("number_fields/six_quality2d.inp");
+    edit(age, "ALLOW_PONDING        NO", "ALLOW_PONDING        NO\nWATER_AGE            YES");
+    edit(age, "*  TSS  12.5", "*  __WATER_AGE__  12.5");
+    std::ofstream(inp) << age;
+    v6First(inp, "number_fields/_six_names_case.v6");
+    EXPECT_EQ(allErrors(rpt), Lines{undefined("__WATER_AGE__", age, "*  __WATER_AGE__  12.5")})
+        << slurp(rpt);
+
+    // The initial, bed and boundary quality rows and the node maps of the mesh deck: a species
+    // that is not carried, a temperature bed row, a TAG, a CELL, a TRI off the mesh and a node.
+    text = slurp("number_fields/six_mesh2d.inp");
+    edit(text, "A  J1", "A  J9");
+    edit(text, "2    J1  *  1.5", "2    J8  *  1.5");
+    edit(text, "*         TSS  1.5", "*         TSX  1.5");
+    edit(text, "CELL 2    TSS  2.0", "CELL 7    TSS  2.0");
+    edit(text, "TAG pan   TSS  0.5", "TAG pond  TSS  0.5");
+    edit(text, "*         TSS  1.0", "*         __TEMPERATURE__  1.0");
+    edit(text, "CELL 1    TSS  3.0", "CELL 8    TSS  3.0");
+    edit(text, "TAG lot   TSS  0.5", "TAG pond  TSS  0.6");
+    edit(text, "1  0  TSS  1.0", "7  0  TSS  1.0");
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_names_case.v6");
+    EXPECT_EQ(allErrors(rpt),
+              (Lines{undefined("J9", text, "A  J9"), undefined("J8", text, "2    J8  *  1.5"),
+                     undefined("TSX", text, "*         TSX  1.5"),
+                     undefined("7", text, "CELL 7    TSS  2.0"),
+                     undefined("pond", text, "TAG pond  TSS  0.5"),
+                     undefined("__TEMPERATURE__", text, "*         __TEMPERATURE__  1.0"),
+                     undefined("8", text, "CELL 8    TSS  3.0"),
+                     undefined("pond", text, "TAG pond  TSS  0.6"),
+                     undefined("7", text, "7  0  TSS  1.0")}))
+        << slurp(rpt);
+    EXPECT_EQ(lenientOpen(inp), 0) << slurp(rpt);
+    // Under IGNORE_2D the run reads none of these rows; with no carried species it refuses the
+    // quality rows for that, not for a name. Either way the open passes them, as before.
+    std::string off = text;
+    edit(off, "ALLOW_PONDING        NO", "ALLOW_PONDING        NO\nIGNORE_2D            YES");
+    std::ofstream(inp) << off;
+    EXPECT_EQ(v6FirstRowError(inp, "number_fields/_six_names_case.v6"), "") << slurp(rpt);
+    off = text;
+    edit(off, "ALLOW_PONDING        NO", "ALLOW_PONDING        NO\nIGNORE_QUALITY       YES");
+    std::ofstream(inp) << off;
+    v6First(inp, "number_fields/_six_names_case.v6");
+    EXPECT_EQ(allErrors(rpt),
+              (Lines{undefined("J9", off, "A  J9"), undefined("J8", off, "2    J8  *  1.5")}))
+        << slurp(rpt);
+    // A carried temperature row: initial quality takes it, bed quality does not.
+    std::string heat = slurp("number_fields/six_mesh2d.inp");
+    edit(heat, "ALLOW_PONDING        NO", "ALLOW_PONDING        NO\nHEAT_TRANSPORT       YES");
+    edit(heat, "TRANSPORT_TEMPERATURE NO", "TRANSPORT_TEMPERATURE YES");
+    edit(heat, "*         TSS  1.5", "*         __TEMPERATURE__  1.5");
+    edit(heat, "*         TSS  1.0", "*         __TEMPERATURE__  1.0");
+    std::ofstream(inp) << heat;
+    v6First(inp, "number_fields/_six_names_case.v6");
+    EXPECT_EQ(allErrors(rpt),
+              Lines{undefined("__TEMPERATURE__", heat, "*         __TEMPERATURE__  1.0")})
+        << slurp(rpt);
+    // Rows read from a [2D_MESH_FILE] have no .inp line: the run checks them, as before.
+    text = slurp("number_fields/six_mesh2d.inp");
+    text = text.substr(0, text.find("[2D_VERTICES]")) +
+           "[2D_MESH_FILE]\nFILE _six_names_case.2dm\n\n[REPORT]\nINPUT NO\n";
+    std::ofstream(inp) << text;
+    std::ofstream("number_fields/_six_names_case.2dm")
+        << "[2D_VERTICES]\n0 0 -10\n10 0 -10\n10 10 -10\n0 10 -10\n"
+           "[2D_TRIANGLES]\n0 1 2 0.03\n0 2 3 0.03\n"
+           "[2D_INITIAL_QUALITY]\n* TSX 1.5\n";
+    EXPECT_EQ(v6FirstRowError(inp, "number_fields/_six_names_case.v6"), "") << slurp(rpt);
+
+    // The groundwater and snow rows, two in one section too; a GW row's first name only.
+    text = slurp("number_fields/six_gw2d.inp");
+    edit(text, "CELL 1 EDGE 2 FLOW SERIES GWFLOW", "CELL 1 EDGE 2 FLOW SERIES GWFLOX");
+    edit(text, "TAG Soil   A       1.5 0", "TAG Sand   C       1.5 0");
+    edit(text, "CELL 2     B       0.5 0", "CELL 9     B       0.5 0");
+    edit(text, "1 2 TSS TS GWCONC", "1 2 TSS TS GWCONX");
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_names_case.v6");
+    EXPECT_EQ(allErrors(rpt), (Lines{undefined("GWFLOX", text, "CELL 1 EDGE 2 FLOW SERIES GWFLOX"),
+                                     undefined("GWCONX", text, "1 2 TSS TS GWCONX"),
+                                     undefined("Sand", text, "TAG Sand   C       1.5 0"),
+                                     undefined("9", text, "CELL 9     B       0.5 0")}))
+        << slurp(rpt);
+    EXPECT_EQ(lenientOpen(inp), 0) << slurp(rpt);
+    text = slurp("number_fields/six_snow2d.inp");
+    edit(text, "* SNOWPACK SP QG 20", "* SNOWPACK SP9 QG 20");
+    edit(text, "CELL 2 SNOWPACK SP2 FC 0.2 F 0.8 QG 10 AEP 0.2 SLOPE 5 ASPECT 90",
+         "CELL 2 SNOWPACK SP8 FC 0.2 F 0.8 QG 10 AEP 0.2 SLOPE 5 ASPECT 90");
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_names_case.v6");
+    EXPECT_EQ(
+        allErrors(rpt),
+        (Lines{undefined("SP9", text, "* SNOWPACK SP9 QG 20"),
+               undefined("SP8", text,
+                         "CELL 2 SNOWPACK SP8 FC 0.2 F 0.8 QG 10 AEP 0.2 SLOPE 5 ASPECT 90")}))
+        << slurp(rpt);
+}
+
 // Rows of the 6.0-only sections the sweep cannot make: short rows, keywords, names, negatives, a
 // section above the one that declares its names, a refused row whose name a conduit uses, and the
 // number spellings P0 settled (a leading '+' reads, hex does not).

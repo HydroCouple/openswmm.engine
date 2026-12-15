@@ -46,7 +46,8 @@
 #include "../transport/components/ReactionModule/ReactionArdBinding.hpp" // S4
 #include "../transport/components/ReactionModule/ReactionExplicitKernel.hpp"
 #include "../transport/components/ReactionModule/ReactionLegacyBinding.hpp"
-#include "../transport/TransportPolicy.hpp"  // E2
+#include "../transport/TransportPolicy.hpp" // E2
+#include "../input/InputParseUtils.hpp"
 #include "subsurface/SubsurfaceSections.hpp" // G1
 
 #include <stdexcept>
@@ -305,6 +306,115 @@ void SurfaceRouter2D::prepareForEdit() {
     // this must not).
     if (!options_.pending_rows_drained)
         drainPendingRows();
+}
+
+void SurfaceRouter2D::checkRowNames(SimulationContext& ctx) const {
+    // initialize() reads none of the rows without a mesh or under IGNORE_2D.
+    if (mesh_.n_vertices() < 3 || mesh_.n_triangles() < 1 || ctx.options.ignore_2d)
+        return;
+    const int nt = mesh_.n_triangles();
+    const int nc = mesh_.n_cells();
+    // A row's first bad name, in the order initialize() checks them: ERROR 209 at its line.
+    const auto bad = [&](const char* section, int line, const std::string& token,
+                         const std::string& what) {
+        ctx.push_error_at(
+            input::token_error(ERR_NAME, token, "[" + std::string(section) + "] " + what), section,
+            line);
+    };
+    const auto tagged = [&](const std::string& tag, int n) {
+        for (int c = 0; c < n && static_cast<std::size_t>(c) < mesh_.tri_tag.size(); ++c)
+            if (mesh_.tri_tag[static_cast<std::size_t>(c)] == tag)
+                return true;
+        return false;
+    };
+    const std::string beyond_nt = "(beyond the mesh, " + std::to_string(nt) + " triangles)";
+    const std::string beyond_nc = "(beyond the mesh, " + std::to_string(nc) + " cells)";
+
+    // The rows initialize() carries on the mesh; without one it refuses the rows by their
+    // section, not by a name.
+    const transport::RowLayout L = transport::canonicalRows(ctx, transport::surface2DEnables(ctx));
+    if (L.ns <= 0)
+        return;
+    const auto row_of = [&](const std::string& name) {
+        for (std::size_t i = 0; i < L.names.size(); ++i)
+            if (L.names[i] == name)
+                return static_cast<int>(i);
+        return -1;
+    };
+
+    // [2D_COVERAGES] / [2D_LOADINGS] / [2D_CURB_LENGTH] (SurfaceQuality2D::resolve), when
+    // coverages name land uses there are.
+    const auto& sq = surface_quality_;
+    if (!sq.coverage_rows.empty() && ctx.n_landuses() > 0) {
+        for (const auto& r : sq.coverage_rows) {
+            if (r.line <= 0)
+                continue;
+            const auto use = std::find_if(r.uses.begin(), r.uses.end(), [&](const auto& u) {
+                return ctx.landuse_names.find(u.first) < 0;
+            });
+            if (use != r.uses.end())
+                bad("2D_COVERAGES", r.line, use->first, "land use");
+            else if (r.key.scope == SqScope::TAG && !tagged(r.key.tag, nt))
+                bad("2D_COVERAGES", r.line, r.key.tag, "TAG (matches no cell)");
+            else if (r.key.scope == SqScope::CELL && (r.key.cell < 0 || r.key.cell >= nt))
+                bad("2D_COVERAGES", r.line, std::to_string(r.key.cell + 1), "CELL " + beyond_nt);
+        }
+        for (const auto& r : sq.curb_rows) {
+            if (r.line <= 0)
+                continue;
+            if (r.key.scope == SqScope::TAG && !tagged(r.key.tag, nt))
+                bad("2D_CURB_LENGTH", r.line, r.key.tag, "TAG (matches no cell)");
+            else if (r.key.scope == SqScope::CELL && (r.key.cell < 0 || r.key.cell >= nt))
+                bad("2D_CURB_LENGTH", r.line, std::to_string(r.key.cell + 1), "CELL " + beyond_nt);
+        }
+        for (const auto& r : sq.loading_rows) {
+            if (r.line <= 0)
+                continue;
+            const int s = row_of(r.species);
+            if (s < 0 || s >= L.n_pollut + L.n_msx)
+                bad("2D_LOADINGS", r.line, r.species,
+                    "species (a pollutant or reactions-component species; age and temperature "
+                    "do not build up)");
+            else if (r.key.scope == SqScope::TAG && !tagged(r.key.tag, nt))
+                bad("2D_LOADINGS", r.line, r.key.tag, "TAG (matches no cell)");
+            else if (r.key.scope == SqScope::CELL && (r.key.cell < 0 || r.key.cell >= nt))
+                bad("2D_LOADINGS", r.line, std::to_string(r.key.cell + 1), "CELL " + beyond_nt);
+        }
+    }
+
+    const std::string carried = "species (a carried pollutant or reactions-component species, or "
+                                "__WATER_AGE__ / __TEMPERATURE__ with that option on)";
+    for (const auto& r : pending_iq_rows_) {
+        if (r.line <= 0)
+            continue;
+        if (row_of(r.species) < 0)
+            bad("2D_INITIAL_QUALITY", r.line, r.species, carried);
+        else if (!r.all && r.tri < 0 && !tagged(r.tag, nt))
+            bad("2D_INITIAL_QUALITY", r.line, r.tag, "TAG (matches no triangle)");
+        else if (!r.all && r.tri >= nt)
+            bad("2D_INITIAL_QUALITY", r.line, std::to_string(r.tri + 1), "CELL " + beyond_nt);
+    }
+    for (const auto& r : pending_ibq_rows_) {
+        if (r.line <= 0)
+            continue;
+        const int sp = row_of(r.species);
+        if (sp < 0 || sp == L.temp_row)
+            bad("2D_INITIAL_BED_QUALITY", r.line, r.species,
+                "bed species (a carried pollutant or __WATER_AGE__, not __TEMPERATURE__)");
+        else if (!r.all && r.tri < 0 && !tagged(r.tag, nc))
+            bad("2D_INITIAL_BED_QUALITY", r.line, r.tag, "TAG (matches no mesh cell)");
+        else if (!r.all && r.tri >= nc)
+            bad("2D_INITIAL_BED_QUALITY", r.line, std::to_string(r.tri + 1), "CELL " + beyond_nc);
+    }
+    for (const auto& r : pending_bq_rows_) {
+        if (r.line <= 0)
+            continue;
+        if (r.tri < 0 || r.tri >= nt)
+            bad("2D_BOUNDARY_QUALITY", r.line, std::to_string(r.tri),
+                "TRI (off the mesh, " + std::to_string(nt) + " triangles)");
+        else if (row_of(r.species) < 0)
+            bad("2D_BOUNDARY_QUALITY", r.line, r.species, carried);
+    }
 }
 
 /**

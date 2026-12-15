@@ -85,7 +85,7 @@ std::string setMeshSnowOption(MeshSnowConfig& config, const std::vector<std::str
     return {};
 }
 std::string setMeshSnowRow(MeshSnowConfig& config, const std::vector<std::string>& tokens,
-                           bool cell) {
+                           bool cell, int line) {
     std::size_t at = 0;
     if (!tokens.empty() && upper(tokens[0]) == (cell ? "CELL" : "TAG"))
         ++at;
@@ -144,6 +144,7 @@ std::string setMeshSnowRow(MeshSnowConfig& config, const std::vector<std::string
     }
     if (row.slope.has_value() != row.aspect.has_value())
         return "Supply both SLOPE and ASPECT, or use cell geometry.";
+    row.line = line;
     if (cell)
         config.cells[key] = std::move(row);
     else

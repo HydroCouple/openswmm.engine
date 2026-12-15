@@ -884,7 +884,7 @@ TEST(CapiGap2DQuality, InitialQualityRows) {
 
 TEST(CapiGap2DQuality, InitialBedQualityRows) {
     OpenedDeck d(writeQuality2DDeck(
-        "q2d_ibq", "[2D_INITIAL_BED_QUALITY]\n* TSS 2.0\nTAG east TSS 4.0\nCELL 2 TSS 7.5\n"));
+        "q2d_ibq", "[2D_INITIAL_BED_QUALITY]\n* TSS 2.0\nTAG vault TSS 4.0\nCELL 2 TSS 7.5\n"));
     ASSERT_EQ(d.rc, SWMM_OK) << swmm_get_last_error_msg(d.e);
     int count = -1;
     ASSERT_EQ(swmm_2d_initial_bed_quality_count(d.e, &count), SWMM_OK);
@@ -895,7 +895,7 @@ TEST(CapiGap2DQuality, InitialBedQualityRows) {
     ASSERT_EQ(swmm_2d_get_initial_bed_quality(d.e, 1, &scope, tag, 64, &cell, species, 64, &conc),
               SWMM_OK);
     EXPECT_EQ(scope, SWMM_2D_QUAL_SCOPE_TAG);
-    EXPECT_STREQ(tag, "east");
+    EXPECT_STREQ(tag, "vault");
     EXPECT_STREQ(species, "TSS");
     EXPECT_DOUBLE_EQ(conc, 4.0);
 

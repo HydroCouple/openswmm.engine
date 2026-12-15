@@ -243,7 +243,8 @@ void registerSurfaceQualitySections(SurfaceQuality2D& sq, input::SectionRegistry
         return [tag, parser, member, &sq](SimulationContext& ctx,
                                           const std::vector<std::string>& lines) {
             // Each bad row is an error at its line and is skipped; the open fails on them
-            // (benchmarks #10 P9b: the first one ended the read without a line).
+            // (benchmarks #10 P9b: the first one ended the read without a line). A row read
+            // keeps its line for the open's check of its names (SurfaceRouter2D::checkRowNames).
             for (const auto& raw : lines) {
                 ctx.input_row(lines, raw);
                 auto tokens = input::Tokenizer::tokenize(raw);
@@ -252,6 +253,8 @@ void registerSurfaceQualitySections(SurfaceQuality2D& sq, input::SectionRegistry
                 std::string err = parser(tokens, sq.*member);
                 if (!err.empty())
                     ctx.errors.push_back(std::move(err));
+                else // a row read is the last one (a [2D_COVERAGES] row replaces its scope's)
+                    (sq.*member).back().line = ctx.input_row_line();
             }
             (void)tag;
         };

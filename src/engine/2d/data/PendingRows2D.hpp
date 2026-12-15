@@ -92,6 +92,7 @@ struct PendingInitialQualityRow {
     bool all = false;    ///< the '*' spelling
     std::string species; ///< name in [POLLUTANTS]
     double conc = 0.0;   ///< species units (mass = conc x cell volume)
+    int line = 0;        ///< the row's .inp line, 0 for a row from a .2dm or the API
 };
 
 /**
@@ -107,6 +108,7 @@ struct PendingInitialBedQualityRow {
     bool all = false;
     std::string species;
     double conc = 0.0;
+    int line = 0; ///< the row's .inp line, 0 for a row from a .2dm or the API
 };
 
 /// S2 — one `[2D_BOUNDARY_QUALITY]` row: `TRI EDGE SPECIES CONC`, the same
@@ -118,6 +120,7 @@ struct PendingBoundaryQualityRow {
     int edge = 0;        ///< 0..2
     std::string species; ///< name in [POLLUTANTS]
     double conc = 0.0;   ///< species units
+    int line = 0;        ///< the row's .inp line, 0 for a row from a .2dm or the API
 };
 
 } // namespace openswmm::twoD

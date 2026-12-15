@@ -159,7 +159,8 @@ void valueOrSeries(const std::string& token, double& v, std::string& ts) {
 
 /**
  * @brief Build a section callback retaining the row parser and borrowed authored-options flag.
- * @param[in] lp Owned nonempty row parser; called once per nonempty tokenized line.
+ * @param[in] lp Owned nonempty row parser; called once per nonempty tokenized line, with the
+ * row's .inp line.
  * @param[in,out] opts Stable borrowed authoring options; must outlive returned handler uses.
  * @return Callable taking writable context and raw section lines; sets authored=true, lists each
  * row's diagnostic at its line and skips the row (benchmarks #10 P9b: the first one failed the
@@ -167,8 +168,9 @@ void valueOrSeries(const std::string& token, double& v, std::string& ts) {
  * exceptions propagate. No automatic reset, rollback, physical activation or calendar advance;
  * serial authoring.
  */
-input::SectionHandler makeGwHandler(std::function<std::string(const std::vector<std::string>&)> lp,
-                                    GwTransportOptions& opts) {
+input::SectionHandler
+makeGwHandler(std::function<std::string(const std::vector<std::string>&, int)> lp,
+              GwTransportOptions& opts) {
     return [lp = std::move(lp), &opts](openswmm::SimulationContext& ctx,
                                        const std::vector<std::string>& lines) {
         opts.authored = true;
@@ -177,11 +179,24 @@ input::SectionHandler makeGwHandler(std::function<std::string(const std::vector<
             auto tokens = openswmm::input::Tokenizer::tokenize(raw);
             if (tokens.empty())
                 continue;
-            std::string err = lp(tokens);
+            std::string err = lp(tokens, ctx.input_row_line());
             if (!err.empty())
                 ctx.errors.push_back(std::move(err));
         }
     };
+}
+
+/**
+ * @brief Run @p parse, and give the row it adds to @p rows the line @p line, for
+ * resolveGwTransport's errors.
+ */
+template <class Row, class Parse>
+std::string keepingLine(std::vector<Row>& rows, int line, Parse parse) {
+    const std::size_t before = rows.size();
+    std::string err = parse();
+    if (rows.size() > before)
+        rows.back().line = line;
+    return err;
 }
 
 } // namespace
@@ -807,40 +822,50 @@ std::string parseGwSourcesLine(const std::vector<std::string>& tokens,
  * partial. Serial registry/model authoring required.
  */
 void registerGwTransportSections(GwTransportData& gw, input::SectionRegistry& registry) {
-    registry.register_custom("GW_TRANSPORT_OPTIONS",
+    registry.register_custom(
+        "GW_TRANSPORT_OPTIONS",
+        makeGwHandler([&gw](const std::vector<std::string>& t,
+                            int) { return parseGwTransportOptionsLine(t, gw.options); },
+                      gw.options));
+    registry.register_custom("GW_TRANSPORT_PARAMS",
                              makeGwHandler(
-                                 [&gw](const std::vector<std::string>& t) {
-                                     return parseGwTransportOptionsLine(t, gw.options);
+                                 [&gw](const std::vector<std::string>& t, int line) {
+                                     return keepingLine(gw.params, line, [&] {
+                                         return parseGwParamsLine(t, gw.params);
+                                     });
                                  },
                                  gw.options));
-    registry.register_custom("GW_TRANSPORT_PARAMS", makeGwHandler(
-                                                        [&gw](const std::vector<std::string>& t) {
-                                                            return parseGwParamsLine(t, gw.params);
-                                                        },
-                                                        gw.options));
     registry.register_custom("GW_SORPTION", makeGwHandler(
-                                                [&gw](const std::vector<std::string>& t) {
-                                                    return parseGwSorptionLine(t, gw.sorption);
+                                                [&gw](const std::vector<std::string>& t, int line) {
+                                                    return keepingLine(gw.sorption, line, [&] {
+                                                        return parseGwSorptionLine(t, gw.sorption);
+                                                    });
                                                 },
                                                 gw.options));
     registry.register_custom("GW_INITIAL_QUALITY",
                              makeGwHandler(
-                                 [&gw](const std::vector<std::string>& t) {
+                                 [&gw](const std::vector<std::string>& t, int line) {
                                      gw.invalidateAuthoringIndexes();
-                                     return parseGwInitialQualityLine(t, gw.initial_quality,
-                                                                      gw.initial_quality_file);
+                                     return keepingLine(gw.initial_quality, line, [&] {
+                                         return parseGwInitialQualityLine(t, gw.initial_quality,
+                                                                          gw.initial_quality_file);
+                                     });
                                  },
                                  gw.options));
     registry.register_custom("GW_BOUNDARY_QUALITY",
                              makeGwHandler(
-                                 [&gw](const std::vector<std::string>& t) {
-                                     return parseGwBoundaryQualityLine(t, gw.boundary_quality);
+                                 [&gw](const std::vector<std::string>& t, int line) {
+                                     return keepingLine(gw.boundary_quality, line, [&] {
+                                         return parseGwBoundaryQualityLine(t, gw.boundary_quality);
+                                     });
                                  },
                                  gw.options));
     registry.register_custom("GW_SOURCES", makeGwHandler(
-                                               [&gw](const std::vector<std::string>& t) {
+                                               [&gw](const std::vector<std::string>& t, int line) {
                                                    gw.invalidateAuthoringIndexes();
-                                                   return parseGwSourcesLine(t, gw.sources);
+                                                   return keepingLine(gw.sources, line, [&] {
+                                                       return parseGwSourcesLine(t, gw.sources);
+                                                   });
                                                },
                                                gw.options));
 }
@@ -887,12 +912,12 @@ int nearestCell(const MeshData& mesh, double x, double y) {
  * advance time. Errors may coexist with loaded/ resolved mutations; allocation/file exceptions
  * can propagate. Exclusive authoring/resolve access.
  */
-std::vector<std::string> resolveGwTransport(SimulationContext& ctx, const MeshData& mesh,
-                                            GwTransportData& gw) {
-    std::vector<std::string> errs;
+void resolveGwTransport(SimulationContext& ctx, const MeshData& mesh, GwTransportData& gw) {
     if (gw.empty())
-        return errs;
+        return;
     gw.invalidateAuthoringIndexes();
+    // The errors with no row: a FILE row's, or one a row's names do not decide.
+    std::vector<std::string> errs;
 
     const int n_cells = mesh.n_cells();
 
@@ -938,58 +963,67 @@ std::vector<std::string> resolveGwTransport(SimulationContext& ctx, const MeshDa
         }
     }
 
-    auto checkCell = [&](int cell, const char* sec) {
+    // A bad name is ERROR 209 naming it at its row, as legacy reports an undefined name
+    // (benchmarks #10 P9b c-names); the report keeps a row's first. `sec` is "[GW_...]".
+    auto nameError = [&](const std::string& token, const char* sec, const std::string& what,
+                         int line) {
+        const std::string tag(sec);
+        ctx.push_error_at(input::token_error(ERR_NAME, token, tag + " " + what),
+                          tag.substr(1, tag.size() - 2), line);
+    };
+    auto checkCell = [&](int cell, const char* sec, int line) {
         if (cell < 0)
             return; // GLOBAL / TAG rows carry -1
         if (cell >= n_cells)
-            errs.push_back(std::string(sec) + " CELL " + std::to_string(cell + 1) +
-                           " is off the mesh (" + std::to_string(n_cells) + " cells).");
+            nameError(std::to_string(cell + 1), sec,
+                      "CELL (off the mesh, " + std::to_string(n_cells) + " cells)", line);
     };
     std::unordered_set<std::string> knownTags;
     for (std::size_t c = 0; c < mesh.tri_tag.size(); ++c)
         knownTags.insert(mesh.tri_tag[c]);
-    auto checkTag = [&](const std::string& tag, const char* sec) {
+    auto checkTag = [&](const std::string& tag, const char* sec, int line) {
         if (tag.empty() || knownTags.count(tag))
             return;
-        errs.push_back(std::string(sec) + " TAG '" + tag + "' matches no cell tag on the mesh.");
+        nameError(tag, sec, "TAG (matches no cell tag on the mesh)", line);
     };
-    auto checkSpecies = [&](const std::string& name, const char* sec) {
+    auto checkSpecies = [&](const std::string& name, const char* sec, int line) {
         if (name == "__WATER_AGE__" || name == "__TEMPERATURE__")
             return true;
         if (ctx.species_registry.find(name) >= 0)
             return true;
-        errs.push_back(std::string(sec) + " unknown species '" + name +
-                       "' — declare it in [POLLUTANTS] or the reactions "
-                       "component, or name __WATER_AGE__ / __TEMPERATURE__.");
+        nameError(name, sec,
+                  "species (declare it in [POLLUTANTS] or the reactions component, or name "
+                  "__WATER_AGE__ / __TEMPERATURE__)",
+                  line);
         return false;
     };
-    auto checkSeries = [&](const std::string& name, const char* sec) {
+    auto checkSeries = [&](const std::string& name, const char* sec, int line) {
         if (name.empty())
             return;
         if (ctx.find_timeseries(name) < 0)
-            errs.push_back(std::string(sec) + " unknown time series '" + name + "'.");
+            nameError(name, sec, "time series", line);
     };
 
     for (const auto& r : gw.params) {
-        checkCell(r.cell, "[GW_TRANSPORT_PARAMS]");
-        checkTag(r.tag, "[GW_TRANSPORT_PARAMS]");
+        checkCell(r.cell, "[GW_TRANSPORT_PARAMS]", r.line);
+        checkTag(r.tag, "[GW_TRANSPORT_PARAMS]", r.line);
     }
     for (const auto& r : gw.sorption) {
-        checkCell(r.cell, "[GW_SORPTION]");
-        checkTag(r.tag, "[GW_SORPTION]");
-        checkSpecies(r.species, "[GW_SORPTION]");
+        checkCell(r.cell, "[GW_SORPTION]", r.line);
+        checkTag(r.tag, "[GW_SORPTION]", r.line);
+        checkSpecies(r.species, "[GW_SORPTION]", r.line);
     }
     for (const auto& r : gw.initial_quality) {
-        checkCell(r.cell, "[GW_INITIAL_QUALITY]");
-        checkTag(r.tag, "[GW_INITIAL_QUALITY]");
-        if (!checkSpecies(r.species, "[GW_INITIAL_QUALITY]"))
+        checkCell(r.cell, "[GW_INITIAL_QUALITY]", r.line);
+        checkTag(r.tag, "[GW_INITIAL_QUALITY]", r.line);
+        if (!checkSpecies(r.species, "[GW_INITIAL_QUALITY]", r.line))
             continue;
         const bool signed_row = r.species == "__TEMPERATURE__" || r.species == "__WATER_AGE__";
         if (!signed_row && r.value < 0.0)
             errs.push_back("[GW_INITIAL_QUALITY] negative value for '" + r.species + "'.");
     }
     for (const auto& r : gw.boundary_quality) {
-        checkCell(r.cell, "[GW_BOUNDARY_QUALITY]");
+        checkCell(r.cell, "[GW_BOUNDARY_QUALITY]", r.line);
         // EDGE 0..nv-1 of ITS cell: a triangle has 3 local edges, a quad 4.
         if (r.cell >= 0 && r.cell < n_cells) {
             const int nv = static_cast<int>(mesh.cell_nv[static_cast<std::size_t>(r.cell)]);
@@ -1001,8 +1035,8 @@ std::vector<std::string> resolveGwTransport(SimulationContext& ctx, const MeshDa
                                "0.." +
                                std::to_string(nv - 1) + ".");
         }
-        checkSpecies(r.species, "[GW_BOUNDARY_QUALITY]");
-        checkSeries(r.ts_name, "[GW_BOUNDARY_QUALITY]");
+        checkSpecies(r.species, "[GW_BOUNDARY_QUALITY]", r.line);
+        checkSeries(r.ts_name, "[GW_BOUNDARY_QUALITY]", r.line);
     }
     for (auto& r : gw.sources) {
         if (r.by_xy) {
@@ -1012,12 +1046,12 @@ std::vector<std::string> resolveGwTransport(SimulationContext& ctx, const MeshDa
                                "' XY cannot be placed: the mesh has no cells.");
             r.cell = best;
         }
-        checkCell(r.cell, "[GW_SOURCES]");
-        checkTag(r.tag, "[GW_SOURCES]");
-        checkSeries(r.flow_ts, "[GW_SOURCES]");
+        checkCell(r.cell, "[GW_SOURCES]", r.line);
+        checkTag(r.tag, "[GW_SOURCES]", r.line);
+        checkSeries(r.flow_ts, "[GW_SOURCES]", r.line);
         for (const auto& t : r.species) {
-            checkSpecies(t.species, "[GW_SOURCES]");
-            checkSeries(t.ts_name, "[GW_SOURCES]");
+            checkSpecies(t.species, "[GW_SOURCES]", r.line);
+            checkSeries(t.ts_name, "[GW_SOURCES]", r.line);
         }
     }
 
@@ -1028,7 +1062,8 @@ std::vector<std::string> resolveGwTransport(SimulationContext& ctx, const MeshDa
         if (!sourceNames.insert(source.name).second)
             errs.push_back("[GW_SOURCES] duplicate source name '" + source.name + "'.");
 
-    return errs;
+    for (auto& e : errs)
+        ctx.errors.push_back(std::move(e));
 }
 
 /**

@@ -2794,13 +2794,17 @@ void resolve_cross_references(SimulationContext& ctx) {
     // -------------------------------------------------------------------------
     const std::string inp_dir = openswmm::io::parentDir(ctx.inp_file_path);
     resolve_external_file_slots(ctx, inp_dir);
-    const auto validate_snow_rows = [&](const auto& rows) {
+    // An undefined snowpack is ERROR 209 at its row, as legacy reports an undefined name
+    // (benchmarks #10 P9b c-names); a row from no .inp has no line.
+    const auto validate_snow_rows = [&](const auto& rows, const char* section) {
         for (const auto& [key, row] : rows)
             if (!ieq(row.pack, "NONE") && ctx.snowpack_names.find(row.pack) < 0)
-                ctx.errors.push_back("[2D_SNOW] Unknown snowpack: " + row.pack);
+                ctx.push_error_at(
+                    token_error(ERR_NAME, row.pack, "[" + std::string(section) + "] snowpack"),
+                    section, row.line);
     };
-    validate_snow_rows(ctx.snowpacks.mesh_config.defaults);
-    validate_snow_rows(ctx.snowpacks.mesh_config.cells);
+    validate_snow_rows(ctx.snowpacks.mesh_config.defaults, "2D_SNOW_DEFAULTS");
+    validate_snow_rows(ctx.snowpacks.mesh_config.cells, "2D_SNOW");
     if (const auto error = ctx.snowpacks.config.parameters.validate(); !error.empty())
         ctx.errors.push_back("[UEB_OPTIONS] " + error);
     if (!ctx.snowpacks.config.met_file.empty()) {
