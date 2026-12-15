@@ -510,7 +510,7 @@ public:
      * @param[in] node Valid node index.
      * @return Storage area in ft2, positive.
      */
-    double inletNodeStorageArea(int node) const noexcept;
+    double inletNodeStorageArea(int node) const;
 
     /// Forward DWSolver::setLateralIterate (dynamic wave only; a no-op otherwise).
     void setLateralIterate(dynwave::DWSolver::LateralIterateFunc fn) {

@@ -259,6 +259,7 @@ static const std::unordered_map<int, const char*>& warning_table() {
         {110, "land use coverages of Subcatchment %s add to more than 100 percent."},
         {111, "Conduit %s could not be compiled under XSECT_GEOMETRY EXACT and routes through "
               "its LEGACY tables."},
+        {112, "DW_BACKEND %s is not used; the CPU solver runs."},
     };
     return table;
 }

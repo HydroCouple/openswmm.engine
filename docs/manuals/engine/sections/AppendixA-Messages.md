@@ -485,3 +485,6 @@ The [COVERAGES] percentages given for the subcatchment sum to more than 100. Eac
 
 WARNING 111:     Conduit xxx could not be compiled under XSECT_GEOMETRY EXACT and routes through its LEGACY tables.
 Under XSECT_GEOMETRY EXACT a CIRCULAR or FORCE_MAIN conduit is compiled as a true circle when the model loads. When that circle cannot be compiled, the conduit is not an error: it keeps the LEGACY tables, which already describe its shape, and the run goes on. Only that conduit is affected; POLYGON sections that cannot be built stop the run with ERROR 171 instead.
+
+WARNING 112:     DW_BACKEND xxx is not used; the CPU solver runs.
+The reason in parentheses identifies an invalid OPENSWMM_DW_BACKEND override, an unavailable plugin or a model feature the device solver cannot handle. Only the OpenMP and CUDA plugins supply the dynamic wave solver. A request for HIP or SYCL uses the CPU. If an unsupported boundary, coupling or API forcing appears during a run, the CPU takes over for that step and all remaining steps.

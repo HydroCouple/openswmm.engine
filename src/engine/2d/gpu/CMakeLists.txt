@@ -67,6 +67,7 @@ elseif(OPENSWMM_GPU_BACKEND STREQUAL "omp")
         GpuPluginOmp.cpp
         ExplicitKokkosSurfaceSolver.cpp
         ../../hydraulics/fv/gpu/KokkosNetworkMarcher.cpp
+        ../../hydraulics/dw/gpu/KokkosDwMarcher.cpp
         ../subsurface/SoilCharacteristic.cpp
         ../solver/InertialEdges.cpp)
     target_include_directories(openswmm_gpu_omp PRIVATE
@@ -183,6 +184,7 @@ elseif(OPENSWMM_GPU_BACKEND STREQUAL "cuda")
         GpuPluginCuda.cpp
         ExplicitKokkosSurfaceSolver.cpp
         ../../hydraulics/fv/gpu/KokkosNetworkMarcher.cpp
+        ../../hydraulics/dw/gpu/KokkosDwMarcher.cpp
         ../solver/InertialEdges.cpp)
 
     # On Windows, mark the device-lambda sources so CMake routes them through nvcc.
@@ -192,12 +194,18 @@ elseif(OPENSWMM_GPU_BACKEND STREQUAL "cuda")
             GpuPluginCuda.cpp
             ExplicitKokkosSurfaceSolver.cpp
             ../../hydraulics/fv/gpu/KokkosNetworkMarcher.cpp
+            ../../hydraulics/dw/gpu/KokkosDwMarcher.cpp
             PROPERTIES LANGUAGE CUDA)
         set_target_properties(openswmm_gpu_cuda PROPERTIES
             CUDA_STANDARD 20
             CUDA_STANDARD_REQUIRED ON
             CUDA_SEPARABLE_COMPILATION ON)
     endif()
+
+    # Keep contraction off in the DW kernels only. nvcc_wrapper forwards
+    # --fmad=false to nvcc on Linux. Windows compiles this source as CUDA.
+    set_property(SOURCE ../../hydraulics/dw/gpu/KokkosDwMarcher.cpp APPEND PROPERTY
+        COMPILE_OPTIONS --fmad=false)
 
     target_include_directories(openswmm_gpu_cuda PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../solver

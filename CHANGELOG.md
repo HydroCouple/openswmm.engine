@@ -23,6 +23,9 @@ retroactive.
 
 ## [Unreleased]
 
+- **Dynamic wave routing can run on OpenMP or CUDA.** Set `DW_BACKEND OMP` or `CUDA` to run the Picard loop and Courant search on a compatible Kokkos plugin. Supported models use explicit junctions, FREE, NORMAL or FIXED outfalls and single-barrel CIRCULAR or RECT_CLOSED conduits with legacy geometry and EXTRAN or SLOT surcharge. The solver keeps internal arrays on the device between steps and downloads public routing state each step. Rebuild plugins for ABI 23.
+- **`DW_BACKEND` defaults to `AUTO`, which uses the CPU.** The input file, options API and GeoPackage accept `CPU`, `AUTO`, `OMP`, `CUDA`, `HIP` and `SYCL`. The environment variable `OPENSWMM_DW_BACKEND` overrides the model. WARNING 112 explains CPU fallback, including requests for the reserved HIP and SYCL backends.
+
 - **WebGPU momentum physics (Coriolis, eddy viscosity, wall drag) sends half as many submissions
   per step.** The host decides each physics step from a read-back of the control block, and every
   piece of work was its own submission; half carried no decision (the momentum save and restore,
