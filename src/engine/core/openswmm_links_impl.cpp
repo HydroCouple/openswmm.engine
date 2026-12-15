@@ -703,6 +703,16 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
     };
 
     auto xs = static_cast<openswmm::XsectShape>(shape);
+    // A CUSTOM section is drawn by a SHAPE curve, named by its table index in
+    // geom2, at the full depth in geom1: refuse anything else before the link
+    // changes.
+    if (xs == openswmm::XsectShape::CUSTOM) {
+        const int ci = std::isfinite(geom2) ? static_cast<int>(std::llround(geom2)) : -1;
+        if (ci < 0 || ci >= ctx.n_tables() ||
+            ctx.tables[ci].type != openswmm::TableType::CURVE_SHAPE ||
+            ctx.tables[ci].x.size() < 2 || !std::isfinite(geom1) || !(geom1 > 0.0))
+            return SWMM_ERR_BADPARAM;
+    }
     ctx.links.xsect_shape[uidx] = xs;
 
     // A shape edit replaces the link's compiled section (a POLYGON's, or the
@@ -844,6 +854,30 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
                 return SWMM_ERR_GEOMETRY;
             openswmm::input::recompute_conduit_flow_properties(ctx, idx);
         }
+        rebump();
+        return SWMM_OK;
+    }
+
+    // CUSTOM cross-sections reference a [CURVES] SHAPE entry by table index in
+    // geom2 (checked above); geom1 is the full depth. Like POLYGON, the
+    // curve's identity is the NAME in pump_curve_name, so the index never
+    // reaches retained storage, and the unused geom3/geom4 are saved as 0.
+    if (xs == openswmm::XsectShape::CUSTOM) {
+        const int ci = static_cast<int>(std::llround(geom2));
+        ctx.links.pump_curve_name[uidx] = ctx.tables[ci].id;
+        ctx.links.xsect_geom2[uidx] = 0.0;
+        ctx.links.xsect_geom3[uidx] = 0.0;
+        ctx.links.xsect_geom4[uidx] = 0.0;
+        // The deck open's own conversion (y / Ucf), so the section matches a
+        // deck's bit for bit.
+        const int us = openswmm::ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
+        ctx.links.xsect_y_full[uidx] =
+            geom1 / openswmm::ucf::Ucf[openswmm::ucf::LENGTH][static_cast<std::size_t>(us)];
+        // While BUILDING, finalize's resolver builds every CUSTOM section; an
+        // opened model was resolved already, so build it now with the
+        // resolver's own tables and refresh the conduit's flow scalars.
+        if (ctx.state == openswmm::EngineState::OPENED)
+            openswmm::input::resolve_custom_link(ctx, idx);
         rebump();
         return SWMM_OK;
     }
@@ -1036,6 +1070,26 @@ SWMM_ENGINE_API int swmm_link_get_xsect(SWMM_Engine engine, int idx, int* shape,
             const auto& nm = ctx.links.pump_curve_name[uidx];
             *geom3 = nm.empty() ? -1.0 : static_cast<double>(ctx.find_curve(nm));
         }
+        if (geom4)
+            *geom4 = 0.0;
+        return SWMM_OK;
+    }
+
+    // CUSTOM links report geom1 = full depth and geom2 = the SHAPE curve's
+    // table index, or -1 when its name matches no curve; geom3/geom4 are 0, as
+    // the writer saves them. geom2's retained slot holds the curve's NAME token
+    // as a number (0), never its index.
+    if (xs == openswmm::XsectShape::CUSTOM) {
+        if (geom1)
+            *geom1 = ctx.links.xsect_geom1[uidx] > 0.0
+                         ? ctx.links.xsect_geom1[uidx]
+                         : to_display(ctx, openswmm::ucf::LENGTH, ctx.links.xsect_y_full[uidx]);
+        if (geom2) {
+            const auto& nm = ctx.links.pump_curve_name[uidx];
+            *geom2 = nm.empty() ? -1.0 : static_cast<double>(ctx.find_curve(nm));
+        }
+        if (geom3)
+            *geom3 = 0.0;
         if (geom4)
             *geom4 = 0.0;
         return SWMM_OK;

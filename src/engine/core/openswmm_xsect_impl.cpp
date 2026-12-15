@@ -756,12 +756,18 @@ SWMM_ENGINE_API int swmm_link_create_xsect(SWMM_Engine engine, int link_idx, SWM
     if (h->params.a_full <= 0.0 && s != XsectShape::DUMMY)
         return SWMM_ERR_BADPARAM; // e.g. a pump: no cross-section to copy.
 
-    // buildXSectParams aimed the table pointers into ctx.transect_tables, which
-    // dies with the engine. Take our own copy and re-point at it so the handle
-    // outlives the model.
-    if (is_tabulated(s) && h->params.transect >= 0 &&
-        static_cast<std::size_t>(h->params.transect) < ctx.transect_tables.size()) {
-        h->table = ctx.transect_tables[static_cast<std::size_t>(h->params.transect)];
+    // The tables of a tabulated shape live in ctx.transect_tables, which dies
+    // with the engine: take our own copy and point at it so the handle outlives
+    // the model. buildXSectParams attaches them only when the batch-shape cache
+    // names the shape, and that cache is 0 until initialize, so take the index
+    // the resolver set, xsect_curve.
+    const int ti =
+        (s == XsectShape::IRREGULAR || s == XsectShape::CUSTOM || s == XsectShape::STREET_XSECT)
+            ? ctx.links.xsect_curve[uidx]
+            : -1;
+    if (ti >= 0 && static_cast<std::size_t>(ti) < ctx.transect_tables.size()) {
+        h->table = ctx.transect_tables[static_cast<std::size_t>(ti)];
+        h->params.transect = ti;
         h->params.area_tbl = h->table.area_tbl;
         h->params.hrad_tbl = h->table.hrad_tbl;
         h->params.width_tbl = h->table.width_tbl;

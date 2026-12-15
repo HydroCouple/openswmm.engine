@@ -109,7 +109,8 @@ typedef enum SWMM_XSectShape {
     SWMM_XSECT_ARCH = 20, /**< Arch pipe.                            geom1=height, geom2=width. */
     SWMM_XSECT_IRREGULAR = 21, /**< Irregular (from transect data).       geom1=transect index. */
     SWMM_XSECT_CUSTOM =
-        22, /**< Custom shape (from a shape curve).    geom1=height, geom2=shape-curve index. */
+        22, /**< Custom shape (from a shape curve).    geom1=height, geom2=SHAPE curve's table
+                     index (-1 when its name matches no curve). */
     SWMM_XSECT_FORCE_MAIN =
         23, /**< Circular force main.                  geom1=diameter, geom2=roughness (H-W C or D-W eps). */
     SWMM_XSECT_STREET = 24, /**< Street cross-section (from [STREETS]). geom1=street index. */
@@ -686,7 +687,10 @@ SWMM_ENGINE_API int swmm_link_get_orifice_open_close_rate(SWMM_Engine engine, in
  *     edit is not uniformly atomic. STREET/IRREGULAR geom1 is a store index, not a length.
  *     Unsupported shapes use the implementation generic geometry fallback. POLYGON geom3 is the
  *     XPOLYGON curve's table index (SWMM_ERR_BADPARAM for any other table); on an OPENED model the
- *     section is compiled at once, and SWMM_ERR_GEOMETRY means the curve cannot form one.
+ *     section is compiled at once, and SWMM_ERR_GEOMETRY means the curve cannot form one. CUSTOM
+ *     geom1 is the full depth and geom2 the SHAPE curve's table index; another table, a curve of
+ *     fewer than 2 points or a depth that is not positive returns SWMM_ERR_BADPARAM with the link
+ *     unchanged, and on an OPENED model the section is built from the curve at once.
  */
 SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, double geom1,
                                         double geom2, double geom3, double geom4);

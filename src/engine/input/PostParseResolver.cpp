@@ -2632,6 +2632,39 @@ StandardSection resolve_standard_section(SimulationContext& ctx, int j, ExactCir
 
 } // namespace
 
+namespace {
+
+/// The tables of a CUSTOM section: SHAPE curve @p tbl (x = depth / full depth,
+/// y = width / full depth) at full depth @p y_full (ft).
+transect::TransectData custom_section_table(const std::string& name, const Table& tbl,
+                                            double y_full) {
+    double w_max_norm = 0.0;
+    for (std::size_t i = 0; i < tbl.y.size(); ++i) {
+        if (tbl.y[i] > w_max_norm)
+            w_max_norm = tbl.y[i];
+    }
+    transect::TransectData ctd;
+    ctd.name = name;
+    ctd.y_full = y_full;
+    ctd.a_full = 0.0; // Computed by buildCustomTables
+    ctd.r_full = 0.0;
+    ctd.w_max = w_max_norm * y_full; // an estimate; buildCustomTables sets the true value
+    transect::buildCustomTables(ctd, y_full, tbl.x.data(), tbl.y.data(),
+                                static_cast<int>(tbl.x.size()));
+    return ctd;
+}
+
+/// The full-flow values of a CUSTOM section tabulated in ctx.transect_tables[@p ti].
+XSectParams custom_full_values(const SimulationContext& ctx, int ti, double y_full) {
+    XSectParams xs;
+    xs.type = link::translateShape(XsectShape::CUSTOM);
+    link::applyTabulatedXSectParams(xs, ctx.transect_tables[static_cast<std::size_t>(ti)], y_full,
+                                    ti);
+    return xs;
+}
+
+} // namespace
+
 void resolve_cross_references(SimulationContext& ctx) {
     // -------------------------------------------------------------------------
     // Final counts → allocate SoA arrays to exact size
@@ -3884,34 +3917,7 @@ void resolve_cross_references(SimulationContext& ctx) {
                     }
                 }
 
-                // Find max width from curve (typically at y_norm ~0.5)
-                double w_max_norm = 0.0;
-                for (std::size_t i = 0; i < tbl.y.size(); ++i) {
-                    if (tbl.y[i] > w_max_norm)
-                        w_max_norm = tbl.y[i];
-                }
-                // wMax is stored in tbl.y as normalized values, but the actual
-                // wMax comes from integrating the shape. For CUSTOM, legacy
-                // computes wMax = max width from the curve.
-                // The curve x = depth/yFull, y = width/wMax (normalized)
-                // We need to find wMax. For now, use y_full as width scale
-                // (CUSTOM shapes typically define width relative to y_full).
-                double w_max = w_max_norm * y_full; // approximate
-
-                // Physical width = curve_y * y_full (curve_y IS width/yFull, not width/wMax)
-                // buildCustomTables will compute correct a_full/r_full/w_max
-                ctx.links.xsect_w_max[uj] = w_max; // Initial estimate, refined below
-
-                // Build CUSTOM table as a TransectData for XSectBatch lookup
-                // Store offset = nt + index in supplementary vector
-                transect::TransectData ctd;
-                ctd.name = cname;
-                ctd.y_full = y_full;
-                ctd.a_full = 0.0; // Computed by buildCustomTables
-                ctd.r_full = 0.0;
-                ctd.w_max = w_max;
-                transect::buildCustomTables(ctd, y_full, tbl.x.data(), tbl.y.data(),
-                                            static_cast<int>(tbl.x.size()));
+                transect::TransectData ctd = custom_section_table(cname, tbl, y_full);
                 // Update link properties from built table
                 ctx.links.xsect_a_full[uj] = ctd.a_full;
                 ctx.links.xsect_r_full[uj] = ctd.r_full;
@@ -4161,10 +4167,7 @@ void resolve_cross_references(SimulationContext& ctx) {
             yw_max = y_full;
             int ci = ctx.links.xsect_curve[uj];
             if (ci >= 0 && static_cast<std::size_t>(ci) < ctx.transect_tables.size()) {
-                const auto& td = ctx.transect_tables[static_cast<std::size_t>(ci)];
-                XSectParams xs;
-                xs.type = link::translateShape(shape);
-                link::applyTabulatedXSectParams(xs, td, y_full, ci);
+                const XSectParams xs = custom_full_values(ctx, ci, y_full);
                 a_full = xs.a_full;
                 r_full = xs.r_full;
                 w_max = xs.w_max;
@@ -4813,6 +4816,32 @@ bool reresolve_circle_link(SimulationContext& ctx, int j, ExactCircles& cache) {
 int resolve_circle_link(SimulationContext& ctx, int j) {
     ExactCircles cache;
     return reresolve_circle_link(ctx, j, cache) ? 0 : 1;
+}
+
+int resolve_custom_link(SimulationContext& ctx, int j) {
+    const auto uj = static_cast<std::size_t>(j);
+    const auto& cname = ctx.links.pump_curve_name[uj];
+    const int ci = cname.empty() ? -1 : ctx.find_curve(cname);
+    const double y_full = ctx.links.xsect_y_full[uj];
+    if (ci < 0 || ci >= ctx.n_tables() || !(y_full > 0.0))
+        return 1;
+    const auto& tbl = ctx.tables.tables[static_cast<std::size_t>(ci)];
+    if (tbl.x.size() < 2)
+        return 1;
+    // Push-back only: tables other links point at stay where they are.
+    const int ti = static_cast<int>(ctx.transect_tables.size());
+    ctx.transect_tables.push_back(custom_section_table(cname, tbl, y_full));
+    const XSectParams xs = custom_full_values(ctx, ti, y_full);
+    ctx.links.xsect_curve[uj] = ti;
+    ctx.links.xsect_a_full[uj] = xs.a_full;
+    ctx.links.xsect_r_full[uj] = xs.r_full;
+    ctx.links.xsect_w_max[uj] = xs.w_max;
+    ctx.links.xsect_s_full[uj] = xs.s_full;
+    ctx.links.xsect_s_max[uj] = xs.s_max;
+    ctx.links.xsect_yw_max[uj] = xs.yw_max;
+    ctx.links.xsect_a_bot[uj] = xs.a_bot;
+    recompute_conduit_flow_properties(ctx, j);
+    return 0;
 }
 
 void apply_xsect_geometry(SimulationContext& ctx, XsectGeometryMode mode) {

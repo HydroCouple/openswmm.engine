@@ -176,11 +176,11 @@ SWMM_ENGINE_API int swmm_xsect_create_irregular(const double* stations, const do
  *
  * @details Mirrors a `SHAPE`-type `[CURVES]` entry scaled to `y_full`:
  *          `curve_depths` are y/yFull in [0,1] and `curve_widths` are the
- *          corresponding width/wMax.
+ *          corresponding width/yFull, as a [CURVES] SHAPE entry gives them.
  *
  * @param[in] y_full Full depth of the section, display units (> 0).
  * @param[in] curve_depths Normalized depths (y/yFull), ascending.
- * @param[in] curve_widths Normalized widths (w/wMax) at each depth.
+ * @param[in] curve_widths Normalized widths (w/yFull) at each depth.
  * @param[in] n_pts Number of curve points (>= 2).
  * @param[in] unit_system A SWMM_UnitSystem value.
  * @param[out] out Receives the new handle on success.

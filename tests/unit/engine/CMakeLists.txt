@@ -408,6 +408,13 @@ add_gtest_unit(test_engine_xpolygon_curve_api test_xpolygon_curve_api.cpp)
 add_gtest_unit(test_engine_polygon_link_api test_polygon_link_api.cpp)
 target_compile_definitions(test_engine_polygon_link_api PRIVATE
     OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
+# CUSTOM sections through the link API: get/set carry the shape curve's table
+# index in geom2, a set on an opened model routes as the authored deck, and a
+# link handle of a tabulated shape answers at every depth before initialize.
+# Writes under tests/output/custom_xsect_api.
+add_gtest_unit(test_engine_custom_xsect_api test_custom_xsect_api.cpp)
+target_compile_definitions(test_engine_custom_xsect_api PRIVATE
+    OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
 
 # An open POLYGON channel is classified by its compiled boundary everywhere the
 # solver keys on open vs closed: Courant lengthening, the free surface the heat

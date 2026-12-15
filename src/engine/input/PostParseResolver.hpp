@@ -233,6 +233,22 @@ int resolve_polygon_section(SimulationContext& ctx, int j, std::string* error);
 int resolve_circle_link(SimulationContext& ctx, int j);
 
 /**
+ * @brief Build a CUSTOM link's section on an opened model the way the deck open builds it.
+ *
+ * @details Tabulates the link's SHAPE curve (@c pump_curve_name) at its full depth
+ *          (@c xsect_y_full, feet) with the resolver's own table builder, appends the table to
+ *          @c ctx.transect_tables, writes the full values onto the link and recomputes a
+ *          conduit's flow scalars. Used by swmm_link_set_xsect on an opened model, so a CUSTOM
+ *          section assigned through the API routes exactly like one read from the deck.
+ *
+ * @param ctx  Simulation context (mutated in place; the table pool grows by one).
+ * @param j    Link index; must already carry XsectShape::CUSTOM.
+ * @returns 0 built; 1 the curve is unknown or has fewer than 2 points, or the depth is not
+ *          positive: the link is left as it was.
+ */
+int resolve_custom_link(SimulationContext& ctx, int j);
+
+/**
  * @brief Switch an opened model between XSECT_GEOMETRY LEGACY and EXACT.
  *
  * @details Sets the option and recomputes every CIRCULAR and FORCE_MAIN conduit, orifice and
