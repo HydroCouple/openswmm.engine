@@ -44,6 +44,16 @@ retroactive.
   `storage_polygons` MULTIPOLYGON layer; the HDF5 container carries them in its model text. Display
   geometry only: no computation reads it, so results do not change. (#262)
 
+- **The 2D surface can be driven by wind (`[2D_OPTIONS] WIND_STRESS YES`).** A uniform 10 m wind,
+  read from two `[TIMESERIES]` (speed in `WIND_SPEED_UNITS`, direction it blows from), adds the
+  surface stress ρa·Cd·|W|·W/ρw to the FULL_SWE cell momentum and the LOCAL_INERTIAL face momentum,
+  with Wu (1982) drag capped at `WIND_CD_MAX` or a constant `WIND_CD`, and a depth ramp to
+  `WIND_MIN_DEPTH` so wetting fronts are not driven. The LOCAL_INERTIAL source is projected on the
+  centroid chord like the surface slope, so a planar setup balances it exactly on any mesh. CPU
+  marcher only; DIFFUSIVE_WAVE is refused. Steady closed-basin setup matches k/(g·h) within 0.1 mm
+  at 10 m/s; models without the key are bit-identical. Design, assumptions and limits:
+  `docs/design/2d-wind-stress.md`.
+
 - **The WebGPU 2D marcher records its active-set and tier rebuild only on the macro cycles that
   can rebuild.** Every cycle carried the 9 to 23 rebuild kernels, which return at once between
   rebuilds (a rebuild falls due one cycle in four, or after a `FRONT_REBUILD` breach). The host now

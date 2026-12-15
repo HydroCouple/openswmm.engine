@@ -46,6 +46,7 @@
 #include "2d/data/BoundaryData.hpp"
 #include "2d/data/PendingRows2D.hpp"
 #include "2d/data/Report2DVars.hpp"
+#include "2d/input/SectionHandlers2D.hpp"
 
 #include "core/DateTime.hpp"
 
@@ -319,6 +320,13 @@ static void apply_option_2d(SimulationContext& ctx, const std::string& key,
     if (!o)
         return;
 
+    // WIND_STRESS keys share the .inp vocabulary exactly (docs/design/2d-wind-stress.md).
+    if (key.rfind("2D_WIND_", 0) == 0) {
+        const auto error = twoD::parse2DOptionsLine({key.substr(3), val}, *o);
+        if (!error.empty())
+            throw std::runtime_error("Invalid " + key + ": " + error);
+        return;
+    }
     if (key == "2D_MAX_TIMESTEP")
         o->max_timestep = std::stod(val);
     else if (key == "2D_DRY_DEPTH")

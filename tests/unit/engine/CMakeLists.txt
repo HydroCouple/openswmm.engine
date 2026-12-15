@@ -1364,6 +1364,7 @@ if(OPENSWMM_BUILD_2D)
         endif()
     endif()
     add_gtest_unit(test_engine_2d_momentum_physics test_2d_momentum_physics.cpp)
+    add_gtest_unit(test_engine_2d_wind_stress test_2d_wind_stress.cpp)
     # Tiered LTS gates: exact conservation at every tier count through a
     # multiscale dam-break, K-tier ≈ global-dt equivalence, and the
     # fine-patch-in-coarse-watershed stability case.

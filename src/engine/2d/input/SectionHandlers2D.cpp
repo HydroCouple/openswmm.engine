@@ -298,6 +298,69 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
     const auto& val = tokens[1];
     bool ok = false;
 
+    if (iequals(key, "WIND_STRESS")) {
+        if (iequals(val, "YES") || iequals(val, "ON"))
+            opts.wind_stress = true;
+        else if (iequals(val, "NO") || iequals(val, "OFF"))
+            opts.wind_stress = false;
+        else
+            return "Invalid WIND_STRESS (YES|NO)";
+        return {};
+    }
+    if (iequals(key, "WIND_SPEED_SERIES")) {
+        opts.wind_speed_series = val;
+        return {};
+    }
+    if (iequals(key, "WIND_DIRECTION_SERIES")) {
+        opts.wind_direction_series = val;
+        return {};
+    }
+    if (iequals(key, "WIND_DRAG")) {
+        if (iequals(val, "WU1982") || iequals(val, "WU"))
+            opts.wind_drag = WindDrag2D::WU1982;
+        else if (iequals(val, "CONSTANT"))
+            opts.wind_drag = WindDrag2D::CONSTANT;
+        else
+            return "Invalid WIND_DRAG (WU1982|CONSTANT)";
+        return {};
+    }
+    if (iequals(key, "WIND_SPEED_UNITS")) {
+        static const struct {
+            const char* name;
+            double factor;
+        } kUnits[] = {{"MPS", 1.0},
+                      {"KNOTS", 1852.0 / 3600.0},
+                      {"MPH", 0.44704},
+                      {"FPS", 0.3048},
+                      {"KPH", 1.0 / 3.6}};
+        for (const auto& u : kUnits)
+            if (iequals(val, u.name)) {
+                opts.wind_speed_factor = u.factor;
+                opts.wind_speed_units = u.name;
+                return {};
+            }
+        return "Invalid WIND_SPEED_UNITS (MPS|KNOTS|MPH|FPS|KPH)";
+    }
+    if (iequals(key, "WIND_CD") || iequals(key, "WIND_CD_MAX") || iequals(key, "WIND_MIN_DEPTH") ||
+        iequals(key, "WIND_AIR_DENSITY") || iequals(key, "WIND_WATER_DENSITY")) {
+        const double x = tryParseDouble(val, ok);
+        if (!ok || !std::isfinite(x) || x < 0)
+            return "Invalid nonnegative value for " + key;
+        if (iequals(key, "WIND_CD"))
+            opts.wind_cd = x;
+        else if (iequals(key, "WIND_CD_MAX"))
+            opts.wind_cd_max = x;
+        else if (iequals(key, "WIND_MIN_DEPTH"))
+            opts.wind_min_depth = x;
+        else if (iequals(key, "WIND_AIR_DENSITY"))
+            opts.wind_air_density = x;
+        else {
+            if (x <= 0)
+                return "WIND_WATER_DENSITY must be positive";
+            opts.wind_water_density = x;
+        }
+        return {};
+    }
     if (iequals(key, "MAX_TIMESTEP")) {
         opts.max_timestep = tryParseDouble(val, ok);
         if (!ok)
@@ -856,6 +919,16 @@ std::span<const char* const> current2DOptionKeys() {
         "CORIOLIS",
         "CORIOLIS_LATITUDE",
         "CORIOLIS_F",
+        "WIND_STRESS",
+        "WIND_SPEED_SERIES",
+        "WIND_DIRECTION_SERIES",
+        "WIND_SPEED_UNITS",
+        "WIND_DRAG",
+        "WIND_CD",
+        "WIND_CD_MAX",
+        "WIND_MIN_DEPTH",
+        "WIND_AIR_DENSITY",
+        "WIND_WATER_DENSITY",
         "TURBULENCE_MODEL",
         "SMAGORINSKY_CS",
         "EDDY_VISCOSITY_BACKGROUND",
@@ -956,6 +1029,26 @@ std::string format2DOptionValue(const SolverOptions2D& opts, const std::string& 
         return std::string(buf);
     };
 
+    if (iequals(key, "WIND_STRESS"))
+        return opts.wind_stress ? "YES" : "NO";
+    if (iequals(key, "WIND_SPEED_SERIES"))
+        return opts.wind_speed_series;
+    if (iequals(key, "WIND_DIRECTION_SERIES"))
+        return opts.wind_direction_series;
+    if (iequals(key, "WIND_SPEED_UNITS"))
+        return opts.wind_speed_units;
+    if (iequals(key, "WIND_DRAG"))
+        return opts.wind_drag == WindDrag2D::CONSTANT ? "CONSTANT" : "WU1982";
+    if (iequals(key, "WIND_CD"))
+        return fmt_g(opts.wind_cd);
+    if (iequals(key, "WIND_CD_MAX"))
+        return fmt_g(opts.wind_cd_max);
+    if (iequals(key, "WIND_MIN_DEPTH"))
+        return fmt_g(opts.wind_min_depth);
+    if (iequals(key, "WIND_AIR_DENSITY"))
+        return fmt_g(opts.wind_air_density);
+    if (iequals(key, "WIND_WATER_DENSITY"))
+        return fmt_g(opts.wind_water_density);
     if (iequals(key, "MAX_TIMESTEP"))
         return fmt_g(opts.max_timestep);
     if (iequals(key, "DRY_DEPTH"))
