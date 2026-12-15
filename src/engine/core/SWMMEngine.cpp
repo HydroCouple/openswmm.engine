@@ -6878,6 +6878,15 @@ void SWMMEngine::updateRoutingMassBalance(double dt_routing) noexcept {
                 // outfall reports its discharge magnitude as node inflow.
                 ctx_.nodes.inflow[uj] = std::fabs(q_sys);
             }
+            // Issue #304 (S6-17): the conduit storage a stage boundary added at this
+            // outfall this step came in through it, and what the stage took went out
+            // through it. Fold it into the system discharge the ledger books (dynamic
+            // wave only); the reported node inflow above is left as it is.
+            if (ctx_.options.routing_model == RoutingModel::DYNWAVE &&
+                uj < ctx_.mass_balance.step_stage_storage.size()) {
+                q_sys -= ctx_.mass_balance.step_stage_storage[uj] / dt_routing;
+                ctx_.mass_balance.step_stage_storage[uj] = 0.0;
+            }
             if (q_sys > 0.0) {
                 // Publish the SAME committed discharge as continuity, before
                 // report-window filtering. This is accounting only: no source

@@ -1266,8 +1266,74 @@ TEST(SlotVariableStepSurcharged, UnequalEndDepthsOpenTheLedgerAtTheMeanOfTheEndA
         // The row is the gate. The error that remains is the first second's transient: the
         // junction drains on its MIN_SURFAREA floor, which the ledger never books, and the
         // (A(y1) + A(y2)) / 2 volume moves with the end depths rather than with the water.
-        // Before the fix the run reported about -100 % (every cubic foot above A(3 ft) created).
+        // Before the fix the run reported about -100 % (every cubic foot above A(3 ft) created);
+        // after it -1.176 %. Since #304 the outfall books its surface-area share of the conduit,
+        // (w_mid + w2) L / 4 per foot of end depth, as a junction there would, and this run, whose
+        // ends start 6 ft apart and move in opposite directions, reads 4.845 %: the second-order
+        // term (3 L / 4) (y1 - y2) (dy1 - dy2) that the two nodes of an interior conduit leave,
+        // which the omitted share used to mask here. The legacy engine keeps -1.176 %.
         EXPECT_LT(std::fabs(leg.continuity_err_pct), 2.0) << leg.continuity_err_pct;
-        EXPECT_LT(std::fabs(v6.continuity_err_pct), 2.0) << v6.continuity_err_pct;
+        EXPECT_LT(std::fabs(v6.continuity_err_pct), 6.0) << v6.continuity_err_pct;
     }
+}
+
+/// The #258 channel (TRAPEZOIDAL 9 / 0 / 3 / 3, A = 3 y^2, 4500 ft) from a junction @p init_depth
+/// deep to a TIMESERIES outfall whose stage goes from @p stage0 to @p stage4 over 4 h and holds
+/// for 4 h more. No inflow: every change of the conduit's water that no flow carries is the stage
+/// boundary's (issue #304, S6-17; EXAM2_WITH_TIDE's conduit 1030 in miniature).
+static std::string tidalChannelDeck(const std::string& surcharge_method, double init_depth,
+                                    double stage0, double stage4) {
+    std::ostringstream f;
+    f << "[OPTIONS]\n"
+      << "FLOW_UNITS           CFS\n"
+      << "FLOW_ROUTING         DYNWAVE\n"
+      << "LINK_OFFSETS         DEPTH\n"
+      << "SURCHARGE_METHOD     " << surcharge_method << "\n"
+      << "START_DATE           01/01/2002\n"
+      << "START_TIME           00:00:00\n"
+      << "END_DATE             01/01/2002\n"
+      << "END_TIME             08:00:00\n"
+      << "REPORT_STEP          00:10:00\n"
+      << "ROUTING_STEP         10\n"
+      << "VARIABLE_STEP        0\n"
+      << "LENGTHENING_STEP     0\n"
+      << "MIN_SURFAREA         12.566\n"
+      << "MAX_TRIALS           8\n"
+      << "HEAD_TOLERANCE       0.005\n\n"
+      << "[JUNCTIONS]\nJ1  0  20  " << init_depth << "\n\n"
+      << "[OUTFALLS]\nO1  0  TIMESERIES  STAGE  NO\n\n"
+      << "[CONDUITS]\nC1  J1  O1  4500  0.015  0  0  0\n\n"
+      << "[XSECTIONS]\nC1  TRAPEZOIDAL  9  0  3  3\n\n"
+      << "[TIMESERIES]\nSTAGE  0:00  " << stage0 << "\nSTAGE  4:00  " << stage4 << "\nSTAGE  8:00  "
+      << stage4 << "\n\n"
+      << "[REPORT]\nNODES ALL\nLINKS ALL\n";
+    return f.str();
+}
+
+TEST(SlotVariableStepSurcharged, StageBoundaryStorageIsBookedAtTheOutfall) {
+    CaseDir out_dir("triangle_tide");
+    // Issue #304 (S6-17): a conduit's volume is (A(y1) + A(y2)) L / 2 from its end depths, and
+    // each end node books its storage through its share of the conduit's surface area times its
+    // depth change. At an outfall whose stage is prescribed no node update runs, so the
+    // downstream half followed the stage with no flow to carry it. A stage that falls from 8 ft
+    // to 0 takes 3 * 8^2 / 2 * 4500 = 432,000 ft3 (9.917 acre-feet) out of that half; one that
+    // rises from 0 to 8 ft puts it in. From rest (no surge, every step converged) the ledger
+    // reported 50.664 % for the fall and -76.993 % for the rise before the booking, under EXTRAN
+    // and SLOT alike; with the opening of #258 right, EXAM2_WITH_TIDE read 12.1 % over 8 h the
+    // same way. With the outfall's share booked: 0.038 % and 0.069 % at the 10 s step, -0.024 %
+    // and 0.014 % at 2 s, the step-size term that remains. Booking half the end area instead
+    // (w2 L / 2) left 0.688 % and 1.342 % at every step size: the junction's share is
+    // (w1 + w_mid) L / 4, so a sloped water surface leaves (w1 - w_mid) L / 4 per foot unbooked
+    // unless the outfall's share pairs with it.
+    struct Case {
+        const char* name;
+        double init_depth, stage0, stage4;
+    };
+    for (const Case& c : {Case{"fall", 8.0, 8.0, 0.0}, Case{"rise", 0.0, 0.0, 8.0}})
+        for (const char* method : {"EXTRAN", "SLOT"}) {
+            SCOPED_TRACE(std::string(c.name) + " " + method);
+            const RunMetrics v6 = runV6(out_dir.dir, std::string("tide_") + c.name + "_" + method,
+                                        tidalChannelDeck(method, c.init_depth, c.stage0, c.stage4));
+            EXPECT_LT(std::fabs(v6.continuity_err_pct), 0.5) << v6.continuity_err_pct;
+        }
 }

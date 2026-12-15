@@ -109,6 +109,16 @@ retroactive.
   from the outfall the water came through, the account outfall backflow uses. Depths, flows and every
   node and link series are unchanged; the system external inflow series moves by the booked fill at the
   step it occurs. (#295)
+- **A stage boundary's conduit water is booked at the outfall.** A conduit's volume is (A(y1) + A(y2)) L / 2
+  from its end depths, and each end node books its storage through its share of the conduit's surface area
+  times its depth change. Where a FIXED, TIDAL or TIMESERIES outfall sets an end depth no node update runs, so
+  that half's storage followed the stage with no flow to carry it, and the ledger reported the water a falling
+  stage drained as lost and a rising stage's as created: EXAM2_WITH_TIDE read 12.1 % over 8 h once the opening
+  volume was right, and 0.73 % before only because the old opening cancelled it (Bob Dickinson, S6-17). The
+  dynamic wave now gives the ledger the update the outfall never makes, its surface-area share times the
+  change of its end depth, every step, folded into that outfall's system discharge. Depths, flows and every
+  node and link series are unchanged; the system outflow and external inflow series carry it. FREE and NORMAL
+  outfalls, 2D-coupled outfalls and the legacy solver are unchanged. (#304)
 - **A conduit on a LID node opens dry when its port is dry.** The 6.0 cold start seeded a conduit's
   initial depth and volume from its end nodes' reported depths. A LID node reports the depth of its
   stack while its port can sit in unsaturated media, so a conduit leaving it opened holding water the

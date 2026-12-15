@@ -1028,6 +1028,40 @@ void DWSolver::init(int n_nodes, int n_links, const XSectGroups& groups,
     }
 }
 
+// Issue #304 (S6-17): the outfall node whose stage boundary (FIXED, TIDAL or TIMESERIES) sets one
+// end depth of a conduit, or -1. A FREE or NORMAL outfall's end depth follows the conduit's own
+// flow and is left alone; a 2D-coupled surface outfall takes its head from the mesh.
+int DWSolver::stageBoundaryEnd(const SimulationContext& ctx, int link) const {
+    const auto uj = static_cast<std::size_t>(link);
+    for (const int n : {ctx.links.node2[uj], ctx.links.node1[uj]}) {
+        if (n < 0 || ctx.nodes.type[static_cast<std::size_t>(n)] != NodeType::OUTFALL)
+            continue;
+        const auto un = static_cast<std::size_t>(n);
+        if (un < ctx.surface_outfall_link_limit.size() &&
+            std::isfinite(ctx.surface_outfall_link_limit[un]))
+            return -1;
+        const int row = ctx.node_subtypes.outfall_row(n);
+        if (row < 0)
+            return -1;
+        const auto bc = ctx.node_subtypes.outfalls.bc_type[static_cast<std::size_t>(row)];
+        return bc == OutfallType::FIXED || bc == OutfallType::TIDAL || bc == OutfallType::TIMESERIES
+                   ? n
+                   : -1;
+    }
+    return -1;
+}
+
+double DWSolver::stageEndDepth(int ci, double node_depth, bool at_node2) const {
+    const auto uci = static_cast<std::size_t>(ci);
+    const double z_off = at_node2 ? tile_z2_off_[uci] : tile_z1_off_[uci];
+    double y = std::max(node_depth - z_off, FUDGE);
+    const bool slot_mode = surcharge_method == SurchargeMethod::SLOT ||
+                           surcharge_method == SurchargeMethod::DYNAMIC_SLOT;
+    if (!slot_mode)
+        y = std::min(y, tile_y_full_[uci]);
+    return y;
+}
+
 void DWSolver::seedOpeningVolumes(SimulationContext& ctx) {
     auto& links = ctx.links;
     auto& nodes = ctx.nodes;
@@ -1929,6 +1963,34 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
     // that outfall (#295); the last iteration's value stands.
     for (int i = 0; i < n_nodes_; ++i)
         ctx.mass_balance.step_backwater_fill += xnode_.unpaid_fill[static_cast<std::size_t>(i)];
+
+    // Post-Picard (#304, S6-17): a conduit's volume is (A(y1) + A(y2)) L / 2 from its end depths,
+    // and each end node books its share of that storage through the surface area the flow class
+    // gave it this step (surf_area1_/surf_area2_, legacy findSurfArea) times its depth change.
+    // An outfall whose depth a stage boundary prescribes never runs that update, so the half of
+    // the conduit that follows the stage changed storage with no flow to carry it. Give the
+    // ledger the update the outfall would have made: its share times the change of its end depth
+    // from the old node depth (rolled by save_hyd_state before this step's stage was set) to the
+    // new one, both checkpointed state, so a restored run books what a continuous one does. The
+    // share, not half the end area: the two shares of a conduit sum to its surface area only
+    // together, so this keeps a stage-boundary conduit on the accounting an interior one gets.
+    auto& stage_storage = ctx.mass_balance.step_stage_storage;
+    if (stage_storage.size() != static_cast<std::size_t>(n_nodes_))
+        stage_storage.assign(static_cast<std::size_t>(n_nodes_), 0.0);
+    for (int ci = 0; ci < n_conduits_; ++ci) {
+        const auto uci = static_cast<std::size_t>(ci);
+        const int j = conduit_idx_[uci];
+        const int bnd = stageBoundaryEnd(ctx, j);
+        if (bnd < 0)
+            continue;
+        const auto uj = static_cast<std::size_t>(j);
+        const auto ub = static_cast<std::size_t>(bnd);
+        const bool at_node2 = bnd == ctx.links.node2[uj];
+        const double share = (at_node2 ? surf_area2_[uj] : surf_area1_[uj]) * tile_barrels_d_[uci];
+        const double y_new = stageEndDepth(ci, ctx.nodes.depth[ub], at_node2);
+        const double y_old = stageEndDepth(ci, ctx.nodes.old_depth[ub], at_node2);
+        stage_storage[ub] += share * (y_new - y_old);
+    }
 
     // Record the actual final convergence (legacy counts a step as
     // non-converging only when this is false, even if it used all MaxTrials —

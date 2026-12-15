@@ -1536,6 +1536,14 @@ struct SimulationContext {
         /// account); the dynamic wave sets it once per step and updateRoutingMassBalance
         /// consumes it.
         double step_backwater_fill = 0.0;
+        /// Issue #304 (S6-17): conduit storage that a stage boundary (a FIXED, TIDAL or TIMESERIES
+        /// outfall) added (> 0) or took away (< 0) at each outfall node this step, ft3, by node
+        /// index. A node books its end of a conduit through its share of the conduit's surface
+        /// area times its depth change; a stage-set outfall never runs that update, so the dynamic
+        /// wave fills this once per step with the outfall's share times its end-depth change;
+        /// updateRoutingMassBalance folds it into the outfall's system discharge and zeroes it.
+        /// Empty until the first dynamic-wave step.
+        std::vector<double> step_stage_storage;
 
         // Quality mass balance (per-pollutant, in mass units)
         std::vector<double> qual_init_buildup;  ///< Initial buildup mass

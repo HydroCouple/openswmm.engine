@@ -284,6 +284,13 @@ public:
      *     conduit; nothing else is written.
      */
     void seedOpeningVolumes(SimulationContext& ctx);
+    /// Issue #304 (S6-17): the outfall whose FIXED, TIDAL or TIMESERIES stage sets one end depth
+    /// of @p link, or -1.
+    int stageBoundaryEnd(const SimulationContext& ctx, int link) const;
+    /// Issue #304 (S6-17): the end depth conduit @p ci sees at the node that is @p node_depth deep
+    /// at its node2 end (@p at_node2) or node1 end, by STEP A's rules (computeDepthsAndWidths):
+    /// behind the end offset, floored at FUDGE and, without a slot, capped at the crown.
+    double stageEndDepth(int ci, double node_depth, bool at_node2) const;
 
     /**
      * @brief Set the number of OpenMP threads for parallel loops.
