@@ -23,6 +23,11 @@ retroactive.
 
 ## [Unreleased]
 
+- **`ORDER2_TIME_SCHEME HANCOCK` runs on the WebGPU marcher.** The browser marcher carries the
+  MUSCL-Hancock predictor and advertises the capability, so a HANCOCK model in the browser is served
+  on the device instead of falling back to the CPU marcher. Its RK2 and first-order results are
+  unchanged; under HANCOCK it stays at rest on the lake-at-rest decks and agrees with the CPU
+  marcher as the RK2 pair does, at device time per simulation 25-27 % below RK2 at 80k and 320k cells of the RK2 device time per step. (#306)
 - **`ORDER2_TIME_SCHEME HANCOCK` runs on the Kokkos plugins.** The OpenMP, CUDA, HIP and SYCL
   surface solvers now carry the MUSCL-Hancock predictor and advertise the capability, so a HANCOCK
   model that asks for one of them is served by it instead of falling back to the CPU marcher. The

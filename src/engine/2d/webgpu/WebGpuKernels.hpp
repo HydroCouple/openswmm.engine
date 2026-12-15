@@ -105,9 +105,10 @@ enum FaceG : std::uint32_t {
 };
 /// f32 cell state buffer (kHead: the free surface relative to the cell's reference bed).
 /// kQcx/kQcy: the Perot discharge vector (LOCAL_INERTIAL, DIFFUSIVE_WAVE) or the cell momentum
-/// (FULL_SWE). RECONSTRUCTION_ORDER 2 adds the limited gradients of eta, depth, u and v and the
-/// momentum at the start of the RK2 step (kCellFOrder2Fields), then the vertex velocity bounds
-/// (4 per vertex) at Params::off_vb.
+/// (FULL_SWE). RECONSTRUCTION_ORDER 2 adds the limited gradients of eta, depth, u and v, the
+/// momentum at the start of the RK2 step and the HANCOCK half-step increments of depth and
+/// velocity (kCellFOrder2Fields), then the vertex velocity bounds (4 per vertex) at
+/// Params::off_vb.
 enum CellF : std::uint32_t {
     kVf,
     kHead,
@@ -126,6 +127,9 @@ enum CellF : std::uint32_t {
     kGvy,
     kQx0,
     kQy0,
+    kHkDh,
+    kHkDu,
+    kHkDv,
     kCellFOrder2Fields
 };
 /// u32 cell state buffer; 64-bit integers are (lo, hi) field pairs.
@@ -312,7 +316,7 @@ static_assert(sizeof(Ctl) == 288, "Ctl must match the WGSL storage struct");
 inline constexpr std::uint32_t kFlagPerot = 1u, kFlagAdvection = 2u, kFlagTimeBlend = 4u;
 inline constexpr std::uint32_t kFlagVfr = 8u, kFlagVfrFace = 16u, kFlagQuads = 32u;
 inline constexpr std::uint32_t kFlagDiffusive = 64u, kFlagSwe = 128u, kFlagFront = 256u;
-inline constexpr std::uint32_t kFlagOrder2 = 512u, kFlagPhysics = 1024u;
+inline constexpr std::uint32_t kFlagOrder2 = 512u, kFlagPhysics = 1024u, kFlagHancock = 2048u;
 /// Momentum physics work arrays: cellU + off_ph_u: stencil cells (5 nc) | stencil size (nc) |
 /// face connected (ne); cellF + off_ph_f: kPh* fields (nc each), stencil gx | gy (5 nc each),
 /// face stress tx | ty | bounds bx | by (ne each), energy partials (one per workgroup).
@@ -432,6 +436,7 @@ const FLAG_SWE: u32 = 128u;
 const FLAG_FRONT: u32 = 256u;
 const FLAG_ORDER2: u32 = 512u;
 const FLAG_PHYSICS: u32 = 1024u;
+const FLAG_HANCOCK: u32 = 2048u;
 const SP_CSRC: u32 = 1u;
 const SP_RUNOFF: u32 = 2u;
 const SP_NODE_CONC: u32 = 4u;
@@ -491,10 +496,15 @@ fn setAccL(e: u32, v: vec2<u32>) { faceU[e] = v.x; faceU[P.ne + e] = v.y; }
 fn setAccR(e: u32, v: vec2<u32>) { faceU[2u * P.ne + e] = v.x; faceU[3u * P.ne + e] = v.y; }
 fn ftier(e: u32) -> u32 { return faceU[4u * P.ne + e]; }
 fn setFtier(e: u32, t: u32) { faceU[4u * P.ne + e] = t; }
-// RECONSTRUCTION_ORDER 2 (RK2): every stage booking T also books H = T >> 1 (rounded down; the
-// same H, with opposite signs, on both sides of a face) into the step's half accumulators and
-// ledgers, so the step ends exactly at V0 + the sum of halves (W5 notes, decision 5).
+// RECONSTRUCTION_ORDER 2: order2() selects the MUSCL reconstruction; rk2() the SSP-RK2 step, in
+// which every stage booking T also books H = T >> 1 (rounded down; the same H, with opposite
+// signs, on both sides of a face) into the step's half accumulators and ledgers, so the step
+// ends exactly at V0 + the sum of halves (W5 notes, decision 5). Under ORDER2_TIME_SCHEME
+// HANCOCK (hancock()) the step is one Euler stage from half-step-advanced traces (the predictor
+// kernel), booked whole like a first-order step.
 fn order2() -> bool { return (P.flags & FLAG_ORDER2) != 0u; }
+fn hancock() -> bool { return (P.flags & FLAG_HANCOCK) != 0u; }
+fn rk2() -> bool { return order2() && !hancock(); }
 fn half64(a: vec2<u32>) -> vec2<u32> { return vec2<u32>((a.x >> 1u) | (a.y << 31u), u32(i32(a.y) >> 1u)); }
 fn accHL(e: u32) -> vec2<u32> { return vec2<u32>(faceU[5u * P.ne + e], faceU[6u * P.ne + e]); }
 fn accHR(e: u32) -> vec2<u32> { return vec2<u32>(faceU[7u * P.ne + e], faceU[8u * P.ne + e]); }
@@ -916,13 +926,13 @@ fn gatherPending(i: u32) -> vec2<u32> {
     let e = code & 0x7fffffffu;
     if ((code & 0x80000000u) == 0u) {
       pending = add64(pending, accL(e)); setAccL(e, z);
-      if (order2()) { halves = add64(halves, accHL(e)); setAccHL(e, z); }
+      if (rk2()) { halves = add64(halves, accHL(e)); setAccHL(e, z); }
     } else {
       pending = add64(pending, accR(e)); setAccR(e, z);
-      if (order2()) { halves = add64(halves, accHR(e)); setAccHR(e, z); }
+      if (rk2()) { halves = add64(halves, accHR(e)); setAccHR(e, z); }
     }
   }
-  if (order2()) { addCellU(18u, i, halves); }
+  if (rk2()) { addCellU(18u, i, halves); }
   return pending;
 }
 fn perotRefresh(i: u32) {
@@ -1244,7 +1254,7 @@ fn bookTransfer(e: u32, m3: f32) {
   let dM = fromUnits(quantize(m3));
   setAccL(e, add64(accL(e), neg64(dM)));
   setAccR(e, add64(accR(e), dM));
-  if (order2()) {
+  if (rk2()) {
     let h = half64(dM);
     setAccHL(e, add64(accHL(e), neg64(h)));
     setAccHR(e, add64(accHR(e), h));
@@ -1339,6 +1349,12 @@ fn addMomentum(e: u32, bookL: vec2<f32>, bookR: vec2<f32>) {
 // The mass transfer is an exact integer; each side books its momentum (m^4/s) without its own
 // cell's hydrostatic pressure, which sums to zero around the cell. The second-order bed source
 // -g/2 (h + hf) * (eta extrapolation) is formed from the extrapolation itself (no cancellation).
+// HANCOCK: the surface and velocity traces take the cell's half-step increments (the predictor
+// kernel; the face beds stay those of the step-start traces), the Riemann depths, the omitted
+// pressure and the dry guards follow the advanced traces, and the bed source is formed from the
+// step-start face surface against the PREDICTED cell surface, -g/2 (hc + hf) (dEta - dh) n, so
+// that each side's booking still differs from the FP64 marchers' by its own pressure, now
+// g/2 hc^2 with the predicted cell depth hc (what sweMomentum adds back for the open edges).
 fn sweFace(e: u32, dt: f32, kf: u32) {
   let a = cL(e); let b = cR(e);
   let hA = cf(2u, a); let hB = cf(2u, b);
@@ -1347,6 +1363,7 @@ fn sweFace(e: u32, dt: f32, kf: u32) {
   if (hA > P.dry) { uA = vec2<f32>(cf(3u, a), cf(4u, a)) / hA; }
   if (hB > P.dry) { uB = vec2<f32>(cf(3u, b), cf(4u, b)) / hB; }
   var dEtaL = 0.0; var dEtaR = 0.0; var hLf = hA; var hRf = hB;
+  var dA = 0.0; var dB = 0.0; // HANCOCK: the cells' half-step depth (== surface) increments
   if (order2()) {
     let armA = vec2<f32>(fg(6u, e) - cg(2u, a), fg(7u, e) - cg(3u, a));
     let armB = vec2<f32>(fg(6u, e) - cg(2u, b), fg(7u, e) - cg(3u, b));
@@ -1354,27 +1371,36 @@ fn sweFace(e: u32, dt: f32, kf: u32) {
     hLf = max(hA + gradAt(8u, a, armA), 0.0); hRf = max(hB + gradAt(8u, b, armB), 0.0);
     uA = uA + vec2<f32>(gradAt(10u, a, armA), gradAt(12u, a, armA));
     uB = uB + vec2<f32>(gradAt(10u, b, armB), gradAt(12u, b, armB));
+    if (hancock()) {
+      dA = cf(16u, a); dB = cf(16u, b);
+      uA = uA + vec2<f32>(cf(17u, a), cf(18u, a));
+      uB = uB + vec2<f32>(cf(17u, b), cf(18u, b));
+    }
   }
-  let etaL = cf(1u, a) + fg(1u, e) + dEtaL; let etaR = cf(1u, b) + fg(9u, e) + dEtaR;
-  let zf = max(etaL - hLf, etaR - hRf);
+  // The step-start traces give the face beds; the Riemann states see the advanced surfaces.
+  let etaL0 = cf(1u, a) + fg(1u, e) + dEtaL; let etaR0 = cf(1u, b) + fg(9u, e) + dEtaR;
+  let etaL = etaL0 + dA; let etaR = etaR0 + dB;
+  let zf = max(etaL0 - hLf, etaR0 - hRf);
   let Lh = max(etaL - zf, 0.0); let Rh = max(etaR - zf, 0.0);
   let n = vec2<f32>(nx, ny); let t = vec2<f32>(-ny, nx);
   let xdt = fg(0u, e) * dt;
-  let srcL = -0.5 * P.g * (hA + hLf) * dEtaL * n;
-  let srcR = 0.5 * P.g * (hB + hRf) * dEtaR * n;
+  let hAc = hA + dA; let hBc = hB + dB;
+  let sL = dEtaL - dA; let sR = dEtaR - dB;
+  let srcL = -0.5 * P.g * (hAc + hLf) * sL * n;
+  let srcR = 0.5 * P.g * (hBc + hRf) * sR * n;
   if (Lh <= 0.0 && Rh <= 0.0) {
     // No flux; at second order the bed source still acts on a wet side. Row dispersion still
     // gets its call.
     faceS[e] = 0.0;
-    if (dEtaL != 0.0 || dEtaR != 0.0) { addMomentum(e, srcL * xdt, srcR * xdt); }
+    if (sL != 0.0 || sR != 0.0) { addMomentum(e, srcL * xdt, srcR * xdt); }
     if (P.ns > 0u) { spFace(e, 0.0, spSweDepth(e), dt, kf, 1.0); }
     return;
   }
   var dh = Rh - Lh;
-  if (Lh > 0.0 && Rh > 0.0) { dh = ((cf(1u, b) - cf(1u, a)) + fg(10u, e)) + (dEtaR - dEtaL); }
+  if (Lh > 0.0 && Rh > 0.0) { dh = ((cf(1u, b) - cf(1u, a)) + fg(10u, e)) + ((dEtaR + dB) - (dEtaL + dA)); }
   var L = Side(Lh, 0.0, 0.0); var R = Side(Rh, 0.0, 0.0);
-  if (hA > P.dry && Lh > 0.0) { L.un = dot(uA, n); L.ut = dot(uA, t); }
-  if (hB > P.dry && Rh > 0.0) { R.un = dot(uB, n); R.ut = dot(uB, t); }
+  if (hAc > P.dry && Lh > 0.0) { L.un = dot(uA, n); L.ut = dot(uA, t); }
+  if (hBc > P.dry && Rh > 0.0) { R.un = dot(uB, n); R.ut = dot(uB, t); }
   let F = hllc(L, R, dh);
   // Conveyance scales the whole flux; the positivity share scales mass and momentum together.
   var c = fg(8u, e);
@@ -1481,9 +1507,13 @@ fn faces(@builtin(global_invocation_id) id: vec3<u32>) {
 // around the cell); wherever the FP64 marchers' sum at this point does not close, the missing
 // part is added back: faces that were not marched (an inactive neighbor), the walls of a cell
 // too dry for them, and the boundary edges, which the FP64 marchers book after the cell update.
+// HANCOCK: the omitted pressure is that of the predicted cell depth hc = h0 + dh (sweFace), so
+// the add-back and the wall ghost use hc; with zero increments every term is today's.
 fn sweMomentum(i: u32, h0: f32, mFaces: vec2<f32>, dt: f32) {
   var m = mFaces;
   let qx0 = cf(3u, i); let qy0 = cf(4u, i);
+  var d = 0.0; if (hancock()) { d = cf(16u, i); }
+  let hc = h0 + d;
   var open = vec2<f32>(0.0, 0.0); // sum of n_out L over the edges whose pressure is not booked
   for (var p = rowBegin(i); p < rowEnd(i); p = p + 1u) {
     let code = rowCode(p);
@@ -1508,11 +1538,14 @@ fn sweMomentum(i: u32, h0: f32, mFaces: vec2<f32>, dt: f32) {
         dEta = gradAt(6u, i, arm);
         hf = max(h0 + gradAt(8u, i, arm), 0.0);
         u = u + vec2<f32>(gradAt(10u, i, arm), gradAt(12u, i, arm));
+        if (hancock()) { u = u + vec2<f32>(cf(17u, i), cf(18u, i)); }
       }
       let t = vec2<f32>(-n.y, n.x);
-      let un = dot(u, n); let ut = dot(u, t);
-      let F = hllc(Side(hf, un, ut), Side(hf, -un, ut), 0.0);
-      m = m + (-(F.fnL * n + F.ft * t) - 0.5 * P.g * (h0 + hf) * dEta * n) * (len * dt);
+      var un = 0.0; var ut = 0.0;
+      if (hc > P.dry) { un = dot(u, n); ut = dot(u, t); } // == faceFluxReconBed's cell-depth guard
+      let hw = max(hf + d, 0.0); // the wall face depth of the advanced surface
+      let F = hllc(Side(hw, un, ut), Side(hw, -un, ut), 0.0);
+      m = m + (-(F.fnL * n + F.ft * t) - 0.5 * P.g * (hc + hf) * (dEta - d) * n) * (len * dt);
     } else {
       open = open + len * n;
     }
@@ -1521,7 +1554,7 @@ fn sweMomentum(i: u32, h0: f32, mFaces: vec2<f32>, dt: f32) {
   // as on the FP64 marchers, whose boundary pass then books its full pressure flux against the
   // updated cell; the boundary's Riemann solve sees the same intermediate momentum.
   if ((P.flags & FLAG_SWE) != 0u) { open = open + vec2<f32>(cg(19u, i), cg(20u, i)); }
-  m = m + 0.5 * P.g * h0 * h0 * dt * open;
+  m = m + 0.5 * P.g * hc * hc * dt * open;
   let h = cf(2u, i);
   if (h <= P.dry) { setCf(3u, i, 0.0); setCf(4u, i, 0.0); return; }
   let A = cg(0u, i);
@@ -1555,10 +1588,10 @@ fn cells(@builtin(global_invocation_id) id: vec3<u32>) {
   let pending = gatherPending(i);
   let landed = add64(vol64(i), pending);
   // Rows land with the water, then mix the accepted arrivals and pay the sinks (applySources).
-  if (P.ns > 0u) { spLand(i, toM3(pending), select(1.0, 0.5, order2())); }
+  if (P.ns > 0u) { spLand(i, toM3(pending), select(1.0, 0.5, rk2())); }
   var m = vec2<f32>(0.0, 0.0);
   if ((P.flags & FLAG_SWE) != 0u) { m = gatherMomentum(i); }
-  applySources(i, landed, h0, dt, order2());
+  applySources(i, landed, h0, dt, rk2());
   if ((P.flags & FLAG_FRONT) != 0u && cu(14u, i) != 0u && cf(2u, i) >= P.hOn) {
     atomicStore(&C.breach, 1u); // the wetting front reached the halo's outer ring
   }
@@ -1760,7 +1793,7 @@ fn boundary(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if (f == 0.0) { setBcS(0u, k, 0.0); continue; }
     let dReq = fromUnits(quantize(dt * f));
-    if (order2()) { addBcU(4u, k, half64(dReq)); } else { addBcU(4u, k, dReq); }
+    if (rk2()) { addBcU(4u, k, half64(dReq)); } else { addBcU(4u, k, dReq); }
     let v0 = vol64(i);
     var v1 = add64(v0, dReq);
     if (ty == 2u && !swe) {
@@ -1784,7 +1817,7 @@ fn boundary(@builtin(global_invocation_id) id: vec3<u32>) {
     if (P.ns > 0u) {
       // Row receipts: outflow at the cell's concentration, inflow at the edge's; then the rows
       // move with the applied water.
-      let w = select(1.0, 0.5, order2());
+      let w = select(1.0, 0.5, rk2());
       let req = toM3(dReq);
       for (var s = 0u; s < P.ns; s = s + 1u) {
         var c = spBcConc(k, s);
@@ -1798,7 +1831,7 @@ fn boundary(@builtin(global_invocation_id) id: vec3<u32>) {
     if (!isZero64(dU)) {
       setVolume(i, add64(v0, dU));
       var booked = dU;
-      if (order2()) { booked = half64(dU); addCellU(18u, i, booked); }
+      if (rk2()) { booked = half64(dU); addCellU(18u, i, booked); }
       setBcS(1u, k, bcS(1u, k) + toM3(booked));
       if (isNeg64(booked)) { addBcU(2u, k, neg64(booked)); } else { addBcU(0u, k, booked); }
     }
@@ -2178,6 +2211,34 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
   setCf(10u, i, phi[1] * gx[1]); setCf(11u, i, phi[1] * gy[1]);
   setCf(12u, i, phi[2] * gx[2]); setCf(13u, i, phi[2] * gy[2]);
 }
+// ORDER2_TIME_SCHEME HANCOCK (computeHancockPredictorSwe): an active cell's half-step
+// increments of depth and velocity from its limited gradients (fields 6-13): continuity
+// dh = -dt/2 (u h_x + v h_y + h (u_x + v_y)), the momentum from the velocity advection and the
+// surface slope, friction over dt/2 as sweMomentum applies it. Zero for a thin cell (its
+// gradients are zero too) or when the predicted depth is not above the dry depth. One tier.
+@compute @workgroup_size(WG)
+fn predictor(@builtin(global_invocation_id) id: vec3<u32>) {
+  let i = id.x; if (i >= P.nc || C.doFire == 0u || cu(8u, i) == 0u) { return; }
+  var dt = C.dt0;
+  if (C.mode == 1u) { dt = C.dtTail; }
+  setCf(16u, i, 0.0); setCf(17u, i, 0.0); setCf(18u, i, 0.0);
+  let h = cf(2u, i);
+  if (h <= 10.0 * P.dry) { return; }
+  let half = 0.5 * dt;
+  let u = cf(3u, i) / h; let v = cf(4u, i) / h;
+  let dh = -half * (u * cf(8u, i) + v * cf(9u, i) + h * (cf(10u, i) + cf(13u, i)));
+  let hp = h + dh;
+  if (hp <= P.dry) { return; }
+  var qx = hp * (u - half * (u * cf(10u, i) + v * cf(11u, i) + P.g * cf(6u, i)));
+  var qy = hp * (v - half * (u * cf(12u, i) + v * cf(13u, i) + P.g * cf(7u, i)));
+  let qm = sqrt(qx * qx + qy * qy);
+  if (qm != 0.0) {
+    let n = cg(18u, i);
+    let den = 1.0 + P.g * half * n * n * qm / (hp * hp * pow(hp, 1.0 / 3.0));
+    qx = qx / den; qy = qy / den;
+  }
+  setCf(16u, i, dh); setCf(17u, i, qx / hp - u); setCf(18u, i, qy / hp - v);
+}
 // ---- momentum physics (Coriolis, eddy viscosity, wall drag; FULL_SWE with one tier) ----
 // The host drives these like the FP64 marchers' runMomentumStep / applyMomentumPhysics /
 // physicsAdvance, reading one reduction back per decision. Parameters ride in Ctl.ph*.
@@ -2512,7 +2573,7 @@ fn advanceClock() {
   if (C.doFire == 0u) { planCycle(chain); return; }
   if (C.mode == 0u) {
     clockAdd(C.dt0 * f32(P.nsub));
-    C.steps = C.steps + P.nsub * select(1u, 2u, order2()); // an RK2 step counts two
+    C.steps = C.steps + P.nsub * select(1u, 2u, rk2()); // an RK2 step counts two
     for (var k = 0u; k < P.tiers; k = k + 1u) {
       C.faceSteps = C.faceSteps + C.facesTierLast[k] * (P.nsub >> k);
     }
@@ -2520,7 +2581,7 @@ fn advanceClock() {
     C.cycles = C.cycles + 1u;
   } else if (C.mode == 1u) {
     let fired = min(C.tailLeft, P.nsub);
-    C.steps = C.steps + fired * select(1u, 2u, order2());
+    C.steps = C.steps + fired * select(1u, 2u, rk2());
     C.faceSteps = C.faceSteps + fired * C.nFacesLast;
     C.lastDt = C.dtTail;
     C.tailLeft = C.tailLeft - fired;

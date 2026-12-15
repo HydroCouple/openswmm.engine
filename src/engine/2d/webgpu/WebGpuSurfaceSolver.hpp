@@ -65,9 +65,9 @@ namespace openswmm::twoD::webgpu {
 /// Capability bits the WebGPU marcher implements (the factory's gate, as for the Kokkos plugin).
 inline constexpr std::uint64_t kWebGpuSurfaceCapabilities =
     OPENSWMM_GPU_CAP_LOCAL_INERTIAL | OPENSWMM_GPU_CAP_DIFFUSIVE_WAVE | OPENSWMM_GPU_CAP_FULL_SWE |
-    OPENSWMM_GPU_CAP_SWE_ORDER2 | OPENSWMM_GPU_CAP_QUADS | OPENSWMM_GPU_CAP_FRONT_REBUILD |
-    OPENSWMM_GPU_CAP_MOMENTUM_PHYSICS | OPENSWMM_GPU_CAP_TRANSPORT_LI |
-    OPENSWMM_GPU_CAP_TRANSPORT_DW | OPENSWMM_GPU_CAP_TRANSPORT_SWE;
+    OPENSWMM_GPU_CAP_SWE_ORDER2 | OPENSWMM_GPU_CAP_SWE_HANCOCK | OPENSWMM_GPU_CAP_QUADS |
+    OPENSWMM_GPU_CAP_FRONT_REBUILD | OPENSWMM_GPU_CAP_MOMENTUM_PHYSICS |
+    OPENSWMM_GPU_CAP_TRANSPORT_LI | OPENSWMM_GPU_CAP_TRANSPORT_DW | OPENSWMM_GPU_CAP_TRANSPORT_SWE;
 
 /**
  * @brief Name the option settings the WebGPU marcher does not implement yet.
@@ -182,6 +182,8 @@ private:
     std::vector<float> pub_head_; ///< VFR: the device's local heads (nc)
     std::vector<float> pub_q_;    ///< FULL_SWE: the cell momentum qx | qy (2·nc)
     bool swe_ = false, diffusive_ = false, front_ = false, order2_ = false, physics_ = false;
+    /// ORDER2_TIME_SCHEME HANCOCK: one predictor-corrected Euler stage per step instead of RK2.
+    bool hancock_ = false;
     void physicsMarch(double span); ///< momentum physics: host-driven global steps to the span
     std::vector<double> zref_;      ///< each cell's reference bed (FP64, mesh datum)
     bool vfr_ = false;              ///< CELL_CLOSURE VFR

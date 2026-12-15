@@ -89,6 +89,7 @@ enum class Pipe : int {
     RkAverage,
     VertexBounds,
     Gradients,
+    Predictor,
     PhReset,
     PhSave,
     PhRestore,
@@ -112,23 +113,22 @@ enum class Pipe : int {
     Count
 };
 constexpr int kPipeCount = static_cast<int>(Pipe::Count);
-constexpr const char* kEntry[kPipeCount] = {
-    "plan",          "finishPlan",    "sync",
-    "halo",          "ring",          "frontier",
-    "cfl",           "tierAssign",    "pull",
-    "tierCount",     "faceTier",      "control",
-    "finishControl", "faces",         "cells",
-    "boundary",      "advanceClock",  "reconstructAll",
-    "closeFaces",    "refreshPerot",  "refreshBoundaryPerot",
-    "publishFlux",   "exchange",      "rkSnapshot",
-    "rkAverage",     "vertexBounds",  "gradients",
-    "phReset",       "phSave",        "phRestore",
-    "phRotate",      "phWallDrag",    "phConnected",
-    "phStencil",     "phSingle",      "phFaceStress",
-    "phGather",      "phPredict",     "phCorrect",
-    "phAccept",      "phEnergyPart",  "phEnergySum",
-    "phWaveCfl",     "phSingleFlags", "phChain",
-    "spFold",        "ledgerList"};
+constexpr const char* kEntry[kPipeCount] = {"plan",          "finishPlan",   "sync",
+                                            "halo",          "ring",         "frontier",
+                                            "cfl",           "tierAssign",   "pull",
+                                            "tierCount",     "faceTier",     "control",
+                                            "finishControl", "faces",        "cells",
+                                            "boundary",      "advanceClock", "reconstructAll",
+                                            "closeFaces",    "refreshPerot", "refreshBoundaryPerot",
+                                            "publishFlux",   "exchange",     "rkSnapshot",
+                                            "rkAverage",     "vertexBounds", "gradients",
+                                            "predictor",     "phReset",      "phSave",
+                                            "phRestore",     "phRotate",     "phWallDrag",
+                                            "phConnected",   "phStencil",    "phSingle",
+                                            "phFaceStress",  "phGather",     "phPredict",
+                                            "phCorrect",     "phAccept",     "phEnergyPart",
+                                            "phEnergySum",   "phWaveCfl",    "phSingleFlags",
+                                            "phChain",       "spFold",       "ledgerList"};
 
 /// Base substeps per macro cycle at most. The group-1 table holds one entry per substep and
 /// selector S.y: 0 every tier, 1 tier 0, 2 the slower tiers (cells); 1 copy, 2 widen (FRONT_REBUILD
@@ -582,6 +582,7 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
         opts.cfl_number = 0.5;
     }
     order2_ = swe_ && opts.reconstruction_order == 2;
+    hancock_ = order2_ && opts.order2_time_scheme == 1;
     // Momentum physics (== the other marchers' initialize): the WALL_DRAG edges set
     // wall_drag_enabled, then the scheme and the model must allow it.
     std::vector<int> wd_slot;
@@ -1186,7 +1187,8 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
                     (vfr ? kFlagVfr : 0u) | (vfr_face ? kFlagVfrFace : 0u) |
                     (quads ? kFlagQuads : 0u) | (diffusive_ ? kFlagDiffusive : 0u) |
                     (swe_ ? kFlagSwe : 0u) | (front_ ? kFlagFront : 0u) |
-                    (order2_ ? kFlagOrder2 : 0u) | (physics_ ? kFlagPhysics : 0u);
+                    (order2_ ? kFlagOrder2 : 0u) | (physics_ ? kFlagPhysics : 0u) |
+                    (hancock_ ? kFlagHancock : 0u);
     params_.mwf = static_cast<float>(opts.vfr_min_wet_frac);
     params_.rebuild_every = kRebuildEvery;
     params_.tiers = static_cast<std::uint32_t>(std::clamp(opts.lts_tiers, 1, int(kMaxTiers)));
@@ -1912,7 +1914,7 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                 else
                     go(Pipe::Cfl, gc);
                 go(Pipe::Control, 1);
-                if (order2_) {
+                if (order2_ && !hancock_) {
                     // RECONSTRUCTION_ORDER 2 (one tier): the cycle is one SSP-RK2 step, two
                     // Euler stages from the limited gradients, then the exact average.
                     sub_at(0, 0);
@@ -1939,10 +1941,19 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                     }
                     go(Pipe::RkAverage, gc);
                 }
-                for (std::uint32_t sub = 0; sub < (order2_ ? 0u : params_.nsub); ++sub) {
+                for (std::uint32_t sub = 0; sub < (order2_ && !hancock_ ? 0u : params_.nsub);
+                     ++sub) {
                     // Faces due at this base substep, then cells, then the boundary edges and
                     // the junction exchange. With exchange points the tier-0 cells fire first,
                     // then the boundary and the exchange, then the slower tiers (== Kokkos).
+                    if (hancock_) {
+                        // HANCOCK (one tier): the limited gradients and the half-step
+                        // predictor, then the first-order sequence from the advanced traces.
+                        sub_at(sub, 0);
+                        go(Pipe::VertexBounds, gv);
+                        go(Pipe::Gradients, gc);
+                        go(Pipe::Predictor, gc);
+                    }
                     sub_at(sub, np > 0 ? 1u : 0u);
                     go(Pipe::Faces, gf);
                     go(Pipe::Cells, gc);
@@ -2375,13 +2386,13 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
             ctl_.dt0 = dt0; // the hydrodynamic CFL step, which later refreshes only tighten
             ctl_.do_fire = 0;
             ctl_.cycles += 1;
-            ctl_.steps += order2_ ? 2u : 1u;
+            ctl_.steps += (order2_ && !hancock_) ? 2u : 1u;
             ctl_.last_dt = static_cast<float>(dt);
             dirty = true;
         };
         defer([&](WGPUComputePassEncoder pass) {
             sel(pass, 0);
-            if (order2_) {
+            if (order2_ && !hancock_) {
                 go(pass, Pipe::RkSnapshot, gc);
                 for (int stage = 0; stage < 2; ++stage) {
                     go(pass, Pipe::VertexBounds, gv);
@@ -2393,6 +2404,11 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
                 }
                 go(pass, Pipe::RkAverage, gc);
             } else {
+                if (hancock_) {
+                    go(pass, Pipe::VertexBounds, gv);
+                    go(pass, Pipe::Gradients, gc);
+                    go(pass, Pipe::Predictor, gc);
+                }
                 go(pass, Pipe::Faces, gf);
                 go(pass, Pipe::Cells, gc);
                 if (nruns_ > 0)
