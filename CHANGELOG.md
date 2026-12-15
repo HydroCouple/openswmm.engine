@@ -23,6 +23,21 @@ retroactive.
 
 ## [Unreleased]
 
+- **Outlets that share a node can no longer take more than it holds: pumps sharing a wet well
+  pump only what comes in (both engines, every routing method).** The outflow limiter capped each
+  link on its own. At a storage unit, or under a Type 1 pump curve, every outlet could take the
+  node's inflow plus its stored volume; at a dynamic wave junction, the pump that would run the well
+  dry took the node's whole inflow. Two pumps on a dry well pumped out twice what came in (−100 %
+  routing continuity), three pumps three times, and the split depended on pump order; kinematic
+  wave and steady flow did the same at a storage unit with several outlets. An outlet now gets what
+  the node still has after its losses and the links before it. EPA SWMM 5.2.4 keeps the per-link
+  cap, so this departs from it; the legacy engine carries the same change to keep report parity.
+  Because the cap also counts a well's losses and reverse flow in its pipes, a single-pump dynamic
+  wave well moves where those meet the limiter: air_release_valve, which already loses 84 %, goes
+  to −89 %. Of 66 dynamic wave corpus decks, 40 are unchanged; NCIMM_1200_Nodes goes from −4.5 % to
+  1.1 % and NCIMM_700_Nodes from 12.8 % to 8.3 %. The 797 kinematic wave and steady flow decks in
+  the engine tests and the benchmark corpus that run give byte-identical output, though only 18 of
+  them have a storage unit. Found by Robert Dickinson as SWMM5 Lean finding 6. (#271)
 - **`ORDER2_TIME_SCHEME HANCOCK` is the order-2 default: results change for every `RECONSTRUCTION_ORDER 2`
   model that does not name its scheme; first-order and 1D results do not.** MUSCL-Hancock solves each face
   once per step instead of twice, runs on the CPU marcher, the Kokkos plugins and the WebGPU marcher, and on

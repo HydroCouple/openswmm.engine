@@ -109,7 +109,7 @@ static double storageConduitOutflow(SimulationContext& ctx, int i, int j) {
 }
 
 double getLinkInflow(SimulationContext& ctx, hydstruct::StructureSolver* structures, int j,
-                     double dt) {
+                     double dt, double pending) {
     auto& links = ctx.links;
     auto& nodes = ctx.nodes;
     const auto uj = static_cast<std::size_t>(j);
@@ -158,7 +158,9 @@ double getLinkInflow(SimulationContext& ctx, hydstruct::StructureSolver* structu
     // else: a non-conduit draining a non-storage node carries no flow under
     // KW/SF (legacy `else q = 0.0`) — there is no head to drive it.
 
-    return node::getMaxOutflow(nodes, n1, q, dt);
+    // Issue #271: the node's outflow holds its losses and the links routed before this one, so
+    // outlets sharing a node draw on it first come, first served.
+    return node::getMaxOutflow(nodes, n1, q, nodes.outflow[un1] + pending, dt);
 }
 
 void updateStorageState(SimulationContext& ctx, hydstruct::StructureSolver* structures,
@@ -186,7 +188,7 @@ void updateStorageState(SimulationContext& ctx, hydstruct::StructureSolver* stru
             const int m = order[k];
             if (ctx.links.node1[static_cast<std::size_t>(m)] != i)
                 break;
-            outflow += getLinkInflow(ctx, structures, m, dt);
+            outflow += getLinkInflow(ctx, structures, m, dt, outflow);
         }
         return outflow;
     };

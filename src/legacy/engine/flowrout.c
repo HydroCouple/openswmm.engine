@@ -74,7 +74,7 @@ static void validateTreeLayout(void);
 static void validateGeneralLayout(void);
 static void updateStorageState(int i, int j, int links[], double dt);
 static double getStorageOutflow(int node, int j, int links[], double dt);
-static double getLinkInflow(int link, double dt);
+static double getLinkInflow(int link, double pending, double dt);
 static void setNewNodeState(int node, double dt);
 static void setNewLinkState(int link);
 static void updateNodeDepth(int node, double y);
@@ -183,7 +183,7 @@ int flowrout_execute(int links[], int routingModel, double tStep) {
             updateStorageState(n1, i, links, tStep);
 
         // --- retrieve inflow at upstream end of link
-        qin = getLinkInflow(j, tStep);
+        qin = getLinkInflow(j, 0.0, tStep);
 
         // --- route flow through link
         if (routingModel == SF)
@@ -571,17 +571,21 @@ double initConduitVolume(int i) {
  *        routing.
  *
  * @param[in] j Link index.
+ * @param[in] pending Flow of the node's other outlets counted but not yet routed (cfs).
  * @param[in] dt Routing time step (sec).
  * @return Link inflow (cfs).
  */
-double getLinkInflow(int j, double dt) {
+double getLinkInflow(int j, double pending, double dt) {
     int n1 = Link[j].node1;
     double q;
     if (Link[j].type == CONDUIT || Link[j].type == PUMP || Node[n1].type == STORAGE)
         q = link_getInflow(j);
     else
         q = 0.0;
-    return node_getMaxOutflow(n1, q, dt);
+
+    // --- issue #271: Node.outflow holds the node's losses and the links routed
+    //     before this one, so outlets sharing a node draw on it first come, first served
+    return node_getMaxOutflow(n1, q, Node[n1].outflow + pending, dt);
 }
 
 //=============================================================================
@@ -675,7 +679,7 @@ double getStorageOutflow(int i, int j, int links[], double dt) {
         m = links[k];
         if (Link[m].node1 != i)
             break;
-        outflow += getLinkInflow(m, dt);
+        outflow += getLinkInflow(m, outflow, dt);
     }
     return outflow;
 }

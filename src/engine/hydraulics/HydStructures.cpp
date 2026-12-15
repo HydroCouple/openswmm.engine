@@ -548,6 +548,13 @@ void StructureSolver::computePumpFlowK(SimulationContext& ctx, double dt,
 
         // Limit pump flow to prevent inlet node from going dry
         // (matching legacy getModPumpFlow in dynwave.c lines 445-486)
+        // Issue #271: under dynamic wave a pump gets what its wet well still has, first come,
+        // first served. The node's outflow already holds its losses, its conduits and the links
+        // processed before this pump, so n pumps on one well can no longer each take the whole
+        // inflow. Kinematic wave keeps the per-link cap here and shares the node afterward, in
+        // kinwave::getLinkInflow.
+        const bool dynwave = ctx.options.routing_model == RoutingModel::DYNWAVE;
+        const double drawn = dynwave ? nodes.outflow[un1] : 0.0;
         if (q > 0.0) {
             if (nodes.type[un1] == NodeType::STORAGE || nodes.storage_area[un1] > 0.0 ||
                 pumps_.curve_type[uk] == 1 /* TYPE1 pump, legacy node_getMaxOutflow */) {
@@ -559,11 +566,10 @@ void StructureSolver::computePumpFlowK(SimulationContext& ctx, double dt,
                 // for a junction wet well unless a Type-1 pump gave it the
                 // curve's max volume; the dynamic wave books volume in that
                 // convention (NodeData::rpt_full_volume), FV in full_volume.
-                const double full_vol = (ctx.options.routing_model == RoutingModel::DYNWAVE)
-                                            ? nodes.rpt_full_volume[un1]
-                                            : nodes.full_volume[un1];
+                const double full_vol =
+                    dynwave ? nodes.rpt_full_volume[un1] : nodes.full_volume[un1];
                 if (full_vol > 0.0) {
-                    double max_q = nodes.inflow[un1] + nodes.old_volume[un1] / dt;
+                    double max_q = nodes.inflow[un1] - drawn + nodes.old_volume[un1] / dt;
                     if (q > max_q)
                         q = max_q;
                 }
@@ -586,7 +592,7 @@ void StructureSolver::computePumpFlowK(SimulationContext& ctx, double dt,
                                                               : constants::MIN_SURFAREA;
                 double y_new = nodes.old_depth[un1] + net_vol / surf;
                 if (y_new <= 0.0)
-                    q = std::max(nodes.inflow[un1], 0.0);
+                    q = std::max(nodes.inflow[un1] - drawn, 0.0);
             }
         }
 

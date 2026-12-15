@@ -1814,10 +1814,11 @@ double node_getLosses(int nodeIndex, double tStep);
 * \brief Limits outflow rate from a node with storage volume.
 * \param[in] nodeIndex Node index
 * \param[in] q Flow rate leaving node (cfs)
+* \param[in] drawn Flow already leaving the node this time step (cfs)
 * \param[in] tStep Time step (sec)
 * \return Returns modified flow rate (cfs)
 */
-double node_getMaxOutflow(int nodeIndex, double q, double tStep);
+double node_getMaxOutflow(int nodeIndex, double q, double drawn, double tStep);
 
 /*!
 * \brief Computes flow rate at outfalls and flooded nodes.

@@ -426,7 +426,7 @@ double getPondedArea(const NodeData& nodes, int idx, double depth, TableData* ta
 // Per-element: getMaxOutflow
 // ============================================================================
 
-double getMaxOutflow(const NodeData& nodes, int idx, double q, double dt) {
+double getMaxOutflow(const NodeData& nodes, int idx, double q, double drawn, double dt) {
     auto ui = static_cast<std::size_t>(idx);
 
     // Legacy node_getMaxOutflow (node.c:415-424) caps only nodes whose
@@ -439,8 +439,10 @@ double getMaxOutflow(const NodeData& nodes, int idx, double q, double dt) {
     // whose MIN_SURFAREA volume happened to clear the threshold, trimming a
     // 1-ULP overflow contribution off its conduit's inflow
     // (1710-2014-20year-r3's node 0 at routing step 6).
+    // Issue #271: `drawn` is what the node's other outlets and losses already take this step,
+    // so n outlets can no longer each take all of its inflow and stored volume.
     if (nodes.rpt_full_volume[ui] > 0.0) {
-        double q_max = nodes.inflow[ui] + nodes.old_volume[ui] / dt;
+        double q_max = nodes.inflow[ui] - drawn + nodes.old_volume[ui] / dt;
         q = std::min(q, q_max);
     }
     return std::max(0.0, q);

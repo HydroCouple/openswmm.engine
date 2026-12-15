@@ -427,13 +427,17 @@ double node_getOutflow(int nodeIndex, int linkIndex) {
 * @par Implementation arguments
  * - nodeIndex (in): Node index
 * - q (in): Flow rate leaving node (cfs)
+* - drawn (in): Flow already leaving the node this time step (cfs)
 * - tStep (in): Time step (sec)
 * \return Returns modified flow rate (cfs)
+*
+* Issue #271: links that drain one node draw on it first come, first served,
+* so n outlets can no longer each take all of its inflow and stored volume.
 */
-double node_getMaxOutflow(int nodeIndex, double q, double tStep) {
+double node_getMaxOutflow(int nodeIndex, double q, double drawn, double tStep) {
     double qMax;
     if (Node[nodeIndex].fullVolume > 0.0) {
-        qMax = Node[nodeIndex].inflow + Node[nodeIndex].oldVolume / tStep;
+        qMax = Node[nodeIndex].inflow - drawn + Node[nodeIndex].oldVolume / tStep;
         if (q > qMax)
             q = qMax;
     }

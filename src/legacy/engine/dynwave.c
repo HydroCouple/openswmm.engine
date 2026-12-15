@@ -603,15 +603,18 @@ double getModPumpFlow(int i, double q, double dt) {
 
     // --- case where inlet node is a storage node:
     //     prevent node volume from going negative
+    //     (issue #271: Node.outflow already holds the node's losses, its conduits
+    //     and the links processed before this pump, so pumps sharing a wet well
+    //     draw on it first come, first served)
     if ((Node[j].type == STORAGE || Node[j].storageArea > 0.0))
-        return node_getMaxOutflow(j, q, dt);
+        return node_getMaxOutflow(j, q, Node[j].outflow, dt);
 
     // --- case where inlet is a non-storage node
     switch (Pump[k].type) {
     // --- for Type1 pump, a volume is computed for inlet node,
     //     so make sure it doesn't go negative
     case TYPE1_PUMP:
-        return node_getMaxOutflow(j, q, dt);
+        return node_getMaxOutflow(j, q, Node[j].outflow, dt);
 
     // --- for other types of pumps, if pumping rate would make depth
     //     at upstream node negative, then set pumping rate = inflow
@@ -622,7 +625,7 @@ double getModPumpFlow(int i, double q, double dt) {
         netFlowVolume = 0.5 * (Node[j].oldNetInflow + newNetInflow) * dt;
         y = Node[j].oldDepth + netFlowVolume / Xnode[j].newSurfArea;
         if (y <= 0.0)
-            return Node[j].inflow;
+            return MAX(Node[j].inflow - Node[j].outflow, 0.0);
     }
     return q;
 }

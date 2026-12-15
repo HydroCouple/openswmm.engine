@@ -29,6 +29,7 @@
 #include <string>
 #include <cstdlib>
 #include <sstream>
+#include <vector>
 
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_forcing.h>
@@ -1539,4 +1540,104 @@ TEST(ClosedStorageBandTest, SlotTankBetweenPipesConservesWater) {
         EXPECT_GT(led->flooding_acft, 1.2);
     }
     EXPECT_NEAR(r.v6.continuity_pct, r.legacy.continuity_pct, 0.05);
+}
+
+// ---------------------------------------------------------------------------
+// Issue #271 (SWMM5 Lean finding 6). The pump limiter capped each pump on its
+// own. At a storage wet well every pump could take the well's whole inflow plus
+// its stored volume; at a junction wet well the pump that would run the well dry
+// took the node's whole inflow. Two pumps on one well pumped out twice what came
+// in: -99.95 % routing continuity at a junction, -55.7 % at a storage unit, in
+// both engines; kinematic wave did the same at a storage unit (-100 %). A pump
+// now gets what the well still holds after the links before it, so the result
+// no longer depends on pump order.
+// ---------------------------------------------------------------------------
+namespace {
+
+// 0.05 m3/s flows from IN into wet well WW, a 5 m junction or a 10 m2 storage
+// unit. Always-on pumps run from WW to J_OUT, with TYPE4 curves flat in depth at
+// the flows in `pumps_cms`, listed in that order. Together they can move more
+// than the inflow, so the well runs dry and the limiter decides every step.
+// Kinematic wave allows a junction one outlet only, so it takes storage wells.
+std::string pumpWellDeck(bool storage, const std::vector<double>& pumps_cms, bool kinwave = false) {
+    std::ostringstream s;
+    s << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING " << (kinwave ? "KINWAVE" : "DYNWAVE")
+      << "\nSTART_DATE 01/01/2020\n"
+         "END_DATE 01/01/2020\nEND_TIME 06:00:00\nREPORT_STEP 00:05:00\nROUTING_STEP 5\n"
+         "VARIABLE_STEP 0\n\n[JUNCTIONS]\nIN     10  2\nJ_OUT  12  2\n";
+    if (!storage)
+        s << "WW     0   5\n";
+    s << "\n[OUTFALLS]\nOF  11  FREE\n\n";
+    if (storage)
+        s << "[STORAGE]\nWW  0  5  0  FUNCTIONAL  0  0  10\n\n";
+    s << "[CONDUITS]\nC1  IN     WW  100  0.013  0  0\nC2  J_OUT  OF  100  0.013  0  0\n\n"
+         "[PUMPS]\n";
+    for (std::size_t i = 1; i <= pumps_cms.size(); ++i)
+        s << "P" << i << "  WW  J_OUT  K" << i << "  ON  0  0\n";
+    s << "\n[XSECTIONS]\nC1  CIRCULAR  0.5  0  0  0\nC2  CIRCULAR  0.5  0  0  0\n\n"
+         "[INFLOWS]\nIN  FLOW  \"\"  FLOW  1.0  1.0  0.05\n\n[CURVES]\n";
+    for (std::size_t i = 1; i <= pumps_cms.size(); ++i)
+        s << "K" << i << "  Pump4  0  " << pumps_cms[i - 1] << "\nK" << i << "  5  "
+          << pumps_cms[i - 1] << "\n";
+    return s.str();
+}
+
+} // namespace
+
+TEST(PumpWetWellTest, PumpsSharingAWetWellPumpOnlyWhatComesIn) {
+    std::filesystem::create_directories("massbalance_out");
+    const struct {
+        const char* tag;
+        bool storage;
+        std::vector<double> pumps;
+    } cases[] = {
+        {"pumps271_junction_one", false, {0.08}},
+        {"pumps271_junction_two", false, {0.08, 0.08}},
+        {"pumps271_junction_three", false, {0.08, 0.08, 0.08}},
+        {"pumps271_junction_big_first", false, {0.08, 0.02}},
+        {"pumps271_junction_small_first", false, {0.02, 0.08}},
+        {"pumps271_storage_one", true, {0.08}},
+        {"pumps271_storage_two", true, {0.08, 0.08}},
+        {"pumps271_storage_three", true, {0.08, 0.08, 0.08}},
+        {"pumps271_storage_big_first", true, {0.08, 0.02}},
+        {"pumps271_storage_small_first", true, {0.02, 0.08}},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.tag);
+        const std::string deck = std::string("massbalance_out/") + c.tag + ".inp";
+        std::ofstream(deck) << pumpWellDeck(c.storage, c.pumps);
+        const auto r = runBothEngines(deck, c.tag);
+        for (const auto* led : {&r.legacy, &r.v6}) {
+            SCOPED_TRACE(led == &r.legacy ? "legacy 5.3.0" : "6.0");
+            ASSERT_TRUE(led->found);
+            EXPECT_LT(std::fabs(led->continuity_pct), 1.0) << led->continuity_pct;
+        }
+        EXPECT_NEAR(r.v6.continuity_pct, r.legacy.continuity_pct, 0.05);
+    }
+}
+
+TEST(PumpWetWellTest, KinematicWaveStorageWellPumpsOnlyWhatComesIn) {
+    std::filesystem::create_directories("massbalance_out");
+    const struct {
+        const char* tag;
+        std::vector<double> pumps;
+    } cases[] = {
+        {"pumps271_kw_storage_one", {0.08}},
+        {"pumps271_kw_storage_two", {0.08, 0.08}},
+        {"pumps271_kw_storage_three", {0.08, 0.08, 0.08}},
+        {"pumps271_kw_storage_big_first", {0.08, 0.02}},
+        {"pumps271_kw_storage_small_first", {0.02, 0.08}},
+    };
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.tag);
+        const std::string deck = std::string("massbalance_out/") + c.tag + ".inp";
+        std::ofstream(deck) << pumpWellDeck(true, c.pumps, true);
+        const auto r = runBothEngines(deck, c.tag);
+        for (const auto* led : {&r.legacy, &r.v6}) {
+            SCOPED_TRACE(led == &r.legacy ? "legacy 5.3.0" : "6.0");
+            ASSERT_TRUE(led->found);
+            EXPECT_LT(std::fabs(led->continuity_pct), 1.0) << led->continuity_pct;
+        }
+        EXPECT_NEAR(r.v6.continuity_pct, r.legacy.continuity_pct, 0.05);
+    }
 }
