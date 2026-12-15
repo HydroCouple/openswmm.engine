@@ -14,6 +14,10 @@
 #include "ExplicitKokkosSurfaceSolver.hpp"
 #include "../../hydraulics/fv/FvDeviceMarcher.hpp"
 #include "../../hydraulics/fv/gpu/KokkosNetworkMarcher.hpp"
+#if defined(OPENSWMM_GPU_EXECSPACE_OPENMP) || defined(OPENSWMM_GPU_EXECSPACE_CUDA)
+#include "../../hydraulics/dw/DwDeviceMarcher.hpp"
+#include "../../hydraulics/dw/gpu/KokkosDwMarcher.hpp"
+#endif
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -121,6 +125,28 @@ void* makeNetworkMarcher(Initialize initialize, bool metal = false) noexcept {
     }
     return nullptr;
 }
+
+#if defined(OPENSWMM_GPU_EXECSPACE_OPENMP) || defined(OPENSWMM_GPU_EXECSPACE_CUDA)
+/**
+ * @brief Create the dynamic wave Picard loop after the backend runtime is initialized.
+ *
+ * @param[in] initialize Callable that initializes the backend's Kokkos runtime; may throw.
+ * @return Owning openswmm::dynwave::IDwDeviceMarcher* as void*, or nullptr with `error` set.
+ */
+template <class Initialize> void* makeDwMarcher(Initialize initialize) noexcept {
+    error[0] = '\0';
+    try {
+        initialize();
+        return static_cast<openswmm::dynwave::IDwDeviceMarcher*>(
+            openswmm::dynwave::gpu::makeKokkosDwMarcher());
+    } catch (const std::exception& e) {
+        std::snprintf(error, sizeof error, "%s", e.what());
+    } catch (...) {
+        std::snprintf(error, sizeof error, "Unknown plugin initialization failure");
+    }
+    return nullptr;
+}
+#endif
 }
 extern "C" OPENSWMM_GPU_ABI const char* openswmm_gpu_build_contract() {
     return OPENSWMM_GPU_BUILD_CONTRACT;
@@ -135,3 +161,9 @@ extern "C" OPENSWMM_GPU_ABI void openswmm_destroy_gpu_explicit_solver(void* solv
 extern "C" OPENSWMM_GPU_ABI void openswmm_destroy_gpu_network_marcher(void* marcher) {
     delete static_cast<openswmm::fv::IFvDeviceMarcher*>(marcher);
 }
+
+#if defined(OPENSWMM_GPU_EXECSPACE_OPENMP) || defined(OPENSWMM_GPU_EXECSPACE_CUDA)
+extern "C" OPENSWMM_GPU_ABI void openswmm_destroy_gpu_dw_marcher(void* marcher) {
+    delete static_cast<openswmm::dynwave::IDwDeviceMarcher*>(marcher);
+}
+#endif

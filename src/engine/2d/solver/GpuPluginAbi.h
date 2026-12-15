@@ -116,7 +116,10 @@ extern "C" {
 /* v22: the 1D finite volume marcher runs the TPA pressure closure. fv::substep::Arrays gains the
  * tpa option, the cell_tpa flags and the flag pass's tpa_prev / tpa_eta_prev snapshots;
  * FvDeviceAdvance gains refresh_cells. */
-#define OPENSWMM_GPU_ABI_VERSION 22
+/* v23: OpenMP and CUDA plugins export the dynamic wave Picard loop factory
+ * (openswmm_make_gpu_dw_marcher / openswmm_destroy_gpu_dw_marcher). No existing layout changes;
+ * the bump keeps a core from attaching a marcher built against other headers. */
+#define OPENSWMM_GPU_ABI_VERSION 23
 
 /**
  * @name Surface solver capabilities (OpenSwmmGpuProbe::capabilities)
@@ -301,6 +304,24 @@ OPENSWMM_GPU_ABI void* openswmm_make_gpu_network_marcher(const OpenSwmmGpuProbe*
  * @param[in] marcher Owned result of openswmm_make_gpu_network_marcher from this loaded plugin.
  */
 OPENSWMM_GPU_ABI void openswmm_destroy_gpu_network_marcher(void* marcher);
+
+#if !defined(OPENSWMM_GPU_PLUGIN_BUILD) || defined(OPENSWMM_GPU_EXECSPACE_OPENMP) ||               \
+    defined(OPENSWMM_GPU_EXECSPACE_CUDA)
+/**
+ * @brief (v23) Create the device Picard loop of the classic dynamic wave solver.
+ *
+ * @param[in] probe Probe record this plugin filled; requested_threads is honored by host backends.
+ * @return Owning openswmm::dynwave::IDwDeviceMarcher* as void*, or NULL with the reason available
+ * from openswmm_gpu_last_error. Destroy it with openswmm_destroy_gpu_dw_marcher from this plugin.
+ */
+OPENSWMM_GPU_ABI void* openswmm_make_gpu_dw_marcher(const OpenSwmmGpuProbe* probe);
+
+/**
+ * @brief (v23) Destroy a dynamic wave marcher through the plugin that allocated it; NULL is safe.
+ * @param[in] marcher Owned result of openswmm_make_gpu_dw_marcher from this loaded plugin.
+ */
+OPENSWMM_GPU_ABI void openswmm_destroy_gpu_dw_marcher(void* marcher);
+#endif
 
 #ifdef __cplusplus
 } /* extern "C" */

@@ -151,3 +151,9 @@ extern "C" OPENSWMM_GPU_ABI void* openswmm_make_gpu_network_marcher(const OpenSw
     return openswmm::twoD::gpu::plugin::makeNetworkMarcher(
         [device] { ensureKokkosInitialized(device); });
 }
+
+extern "C" OPENSWMM_GPU_ABI void* openswmm_make_gpu_dw_marcher(const OpenSwmmGpuProbe* probe) {
+    const int device = probe ? probe->requested_device : -1;
+    return openswmm::twoD::gpu::plugin::makeDwMarcher(
+        [device] { ensureKokkosInitialized(device); });
+}

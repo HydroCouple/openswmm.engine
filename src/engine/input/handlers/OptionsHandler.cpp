@@ -1047,6 +1047,14 @@ void handle_options(SimulationContext& ctx, const std::vector<std::string>& line
             const std::string av = norm(val);
             opt.anderson_accel = (av == "YES" || av == "TRUE" || av == "1");
 
+        } else if (key == "DW_BACKEND") {
+            if (!parseDwBackend(norm(val), opt.dw_backend)) {
+                ctx.warnings.push_back("WARNING: invalid DW_BACKEND " + val + " ignored. Keeping " +
+                                       dwBackendToken(opt.dw_backend) + ".");
+                if (ctx.warning_code == 0)
+                    ctx.warning_code = 101;
+            }
+
         } else if (key == "LINK_OFFSETS") {
             const std::string lv = norm(val);
             if (lv == "DEPTH")

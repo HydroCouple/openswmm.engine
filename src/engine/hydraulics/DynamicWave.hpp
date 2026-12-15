@@ -45,12 +45,15 @@
 #define OPENSWMM_DYNAMIC_WAVE_HPP
 
 #include "XSectBatch.hpp"
+#include "dw/DwDeviceBinding.hpp"
+#include "dw/DwDeviceMarcher.hpp"
 #include "../core/Constants.hpp"
 #include "../core/SimulationOptions.hpp"
 #include "../data/NodeData.hpp"
 #include "../data/LinkData.hpp"
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <cstdio>
 #include <vector>
@@ -61,6 +64,8 @@ struct SimulationContext;
 class Router;
 
 namespace dynwave {
+
+class IDwDeviceMarcher;
 
 // ============================================================================
 // Constants — imported from global Constants.hpp
@@ -346,7 +351,8 @@ public:
      * @param[in] node Valid node index.
      * @return Surface area in ft2.
      */
-    double nodeSurfArea(int node) const noexcept {
+    double nodeSurfArea(int node) const {
+        pullDeviceState(kDwPullPressure);
         const auto un = static_cast<std::size_t>(node);
         const double a = un < xnode_.new_surf_area.size() ? xnode_.new_surf_area[un] : 0.0;
         return std::max(a, min_surf_area_);
@@ -432,6 +438,58 @@ public:
     /// solveMomentumBatch can recompute dq6 per Picard iteration (Gap #14).
     double evap_rate = 0.0;
 
+    // ---- device Picard loop (dw/DwDeviceBinding.cpp) ----
+    /**
+     * @brief Say why the device Picard loop cannot run this model.
+     *
+     * The device path covers junctions and FREE, NORMAL or FIXED outfalls, conduits of CIRCULAR
+     * or RECT_CLOSED section with one barrel, SURCHARGE_METHOD EXTRAN or SLOT and EXPLICIT node
+     * continuity. Requires a completed init().
+     *
+     * @param[in] ctx The context init() was given.
+     * @return Empty when the model is in scope, else the first thing outside it, e.g.
+     *     "conduit C1 is not CIRCULAR or RECT_CLOSED".
+     */
+    std::string deviceScope(const SimulationContext& ctx) const;
+
+    /**
+     * @brief Bind a device marcher to this network and run every later Picard loop on it.
+     *
+     * Requires a completed init() and an empty deviceScope(). The marcher allocates its arrays
+     * now; the first execute() or getRoutingStep() uploads the static network and the whole
+     * state, and the state then stays on the device (DwDeviceMarcher.hpp). Exceptions from the
+     * marcher's bind() propagate, and the solver keeps the CPU loop.
+     *
+     * @param[in] marcher Plugin marcher; null detaches.
+     * @param[in] ctx The context init() was given.
+     */
+    void attachDeviceMarcher(std::shared_ptr<IDwDeviceMarcher> marcher,
+                             const SimulationContext& ctx);
+
+    /// True while a device marcher runs the Picard loop.
+    bool hasDeviceMarcher() const noexcept { return static_cast<bool>(device_.marcher); }
+
+    /**
+     * @brief Bring solver-only arrays back from the device marcher, if the host copy is older.
+     *
+     * While a marcher runs the steps, the public NodeData, LinkData and ConduitData arrays are
+     * current on the host after every step, but the solver's own arrays are current only on the
+     * device. Every reader of those arrays on the host calls this first. A no-op without a
+     * marcher, or when the host copy is already current.
+     *
+     * @param[in] groups kDwPull* bits (DwDeviceMarcher.hpp).
+     * @throws std::runtime_error When the marcher fails.
+     */
+    void pullDeviceState(unsigned groups) const;
+
+    /**
+     * @brief Mark the host's arrays as the latest: the next device call uploads all of them.
+     *
+     * Call after the host replaced the solver's or the context's routing state (a checkpoint
+     * restore). The host must hold every array the device reads: pull them first.
+     */
+    void invalidateDevice() noexcept { device_.current = false; }
+
 private:
     friend class openswmm::Router; // explicit internal checkpoint fields only
     int n_nodes_ = 0;
@@ -439,6 +497,68 @@ private:
     int n_conduits_ = 0;
     int num_threads_ = 1; ///< OpenMP thread count for parallel loops
     const XSectGroups* groups_ = nullptr;
+
+    // A writable host borrow must keep its changes on the next upload.
+    void prepareHostEdit() {
+        if (device_.current) {
+            pullDeviceState(kDwPullAll);
+            invalidateDevice();
+        }
+    }
+
+    mutable DwDeviceLink device_;      ///< the device marcher (dw/DwDeviceBinding.hpp)
+    DwDeviceOutfalls device_outfalls_; ///< outfall boundaries for the device path
+
+    /**
+     * @brief Point a step::Arrays at this solver's arrays and the context's.
+     *
+     * Valid only for a model in deviceScope(), where conduit c is link c and ConduitData row c.
+     *
+     * @param[in,out] ctx The context init() was given.
+     * @return Host pointers to the static network and the routing state.
+     */
+    step::Arrays deviceArrays(SimulationContext& ctx);
+
+    /// Sizes and the solver-only arrays of step::Arrays (the kDwPull* groups), for pull().
+    step::Arrays solverArrays();
+
+    /**
+     * @brief Check the run-time inputs the device loop does not cover, before a step.
+     *
+     * Forcings, 2D coupling and aquifer exchange can appear after init(). The first time one
+     * does, the marcher is detached, the run carries WARNING 112, and the CPU loop runs from that
+     * step on.
+     *
+     * @param[in,out] ctx Context of the step about to run.
+     * @return True when the device loop may run this step.
+     */
+    bool deviceStepAllowed(SimulationContext& ctx);
+
+    /**
+     * @brief Run the Picard loop of one routing step on the device marcher.
+     *
+     * @param[in,out] ctx Context of the step.
+     * @param[in] dt Routing step, s.
+     * @param[out] converged The last iteration's convergence.
+     * @return Picard iterations performed.
+     * @throws std::runtime_error When the marcher fails.
+     */
+    int executeOnDevice(SimulationContext& ctx, double dt, bool& converged);
+
+    /**
+     * @brief Search for the Courant step on the device marcher, in place of getRoutingStep's
+     *        link and node loops.
+     *
+     * @param[in,out] ctx Context of the step about to run.
+     * @param[in] fixed_step ROUTING_STEP, s.
+     * @param[in] courant_factor The COURANT factor applied to each link's step.
+     * @param[out] dt_min The smallest step below fixed_step, s; fixed_step if none.
+     * @param[out] min_link The link setting it, or -1.
+     * @param[out] min_node The node setting it, or -1.
+     * @throws std::runtime_error When the marcher fails.
+     */
+    void courantStepOnDevice(SimulationContext& ctx, double fixed_step, double courant_factor,
+                             double& dt_min, int& min_link, int& min_node);
 
     /// True if any conduit has a nonzero seepage rate (set once in init()).
     /// With zero evaporation this gates the bit-exact dead-work skip of
@@ -1169,6 +1289,7 @@ public:
      * @return Reference to the flag; valid until reinitialization/reallocation or destruction.
      */
     uint8_t& nodeSurchargedFlag(int idx) {
+        prepareHostEdit();
         return xnode_.is_surcharged[static_cast<std::size_t>(idx)];
     }
 
@@ -1181,7 +1302,10 @@ public:
      * @return data() pointer to n_nodes entries in ft2; an empty vector pointer must not be
      *     dereferenced.
      */
-    double* nodeNewSurfAreaDataMut() { return xnode_.new_surf_area.data(); }
+    double* nodeNewSurfAreaDataMut() {
+        prepareHostEdit();
+        return xnode_.new_surf_area.data();
+    }
 
     /**
      * @brief Check whether a link holds its previous Picard flow/geometry this iteration.
@@ -1194,6 +1318,7 @@ public:
      * @return True for a nonzero initialized bypass flag, otherwise false.
      */
     bool isBypassed(int j) const {
+        pullDeviceState(kDwPullRest);
         const auto uj = static_cast<std::size_t>(j);
         return uj < bypassed_.size() && bypassed_[uj] != 0;
     }
@@ -1207,7 +1332,10 @@ public:
      * @param[in] n Valid nonnegative initialized node index, unchecked.
      * @return Reference to the current sumdqdh entry in ft2/s.
      */
-    double& nodeSumDqdh(int n) { return xnode_.sumdqdh[static_cast<std::size_t>(n)]; }
+    double& nodeSumDqdh(int n) {
+        prepareHostEdit();
+        return xnode_.sumdqdh[static_cast<std::size_t>(n)];
+    }
 
     /**
      * @brief Whether the solver tracks dt-scaled/unscaled dqdh for the explicit pressure-step bound.
@@ -1291,6 +1419,7 @@ public:
     const std::vector<uint8_t>& aaSkipFlags() const { return aa_skip_; }
 
     /// Read-only access to DPS per-conduit state arrays (for tests/diagnostics).
+    // DYNAMIC_SLOT is outside deviceScope. DPS arrays always belong to the host.
     const DPSLinkArrays& dpsState() const { return dps_; }
     /// Read-only access to DPS configuration (for tests/diagnostics).
     const DPSConfig& dpsConfig() const { return dps_config_; }

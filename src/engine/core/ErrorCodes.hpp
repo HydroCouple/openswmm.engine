@@ -292,6 +292,8 @@ enum WarnCode : int {
     WARN_REPORT_OBJECT_UNDEFINED = 109, ///< undefined object %s in [REPORT] was ignored
     WARN_COVERAGE_OVER_100 = 110,    ///< land use coverages of Subcatchment %s exceed 100 percent
     WARN_XSECT_EXACT_FALLBACK = 111, ///< Conduit %s was not compiled under EXACT; LEGACY tables
+
+    WARN_DW_BACKEND_CPU = 112, ///< DW_BACKEND %s is not used; the CPU solver runs
 };
 
 // ============================================================================
