@@ -137,6 +137,7 @@ private:
     void foldRoundLedgers();     ///< applied-source ledgers read back → additive receipts
     void foldLedgerList(std::uint32_t cap);   ///< the same from the round's list (cap entries read)
     void planLedgerRead(std::size_t touched); ///< list room or dense for the next advance
+    void applyAdvanceUnits();    ///< the advance's infiltration and evaporation units → state
     void foldBoundaryReceipts(); ///< boundary in/out/requested read back → additive receipts
     std::int64_t cellUnits(std::uint32_t field, std::size_t i) const; ///< read-back integer
 
@@ -171,6 +172,12 @@ private:
     std::vector<std::uint32_t> led_list_;
     std::uint32_t led_cap_ = 256;          ///< list entries the next advance's packets carry
     bool led_dense_ = false;               ///< the last round touched most cells: read every cell's
+    /// The advance's infiltration so far, per cell (units): the rounds add integers, and the
+    /// depth is formed once per advance, so it does not depend on how the advance split.
+    std::vector<std::int64_t> inf_units_;
+    std::vector<std::uint32_t> inf_cells_; ///< the cells a list round gave units
+    bool inf_all_ = false;                 ///< a dense round added to every cell
+    std::int64_t evap_units_ = 0; ///< the advance's evaporation so far (the run total is large)
     std::vector<float> pub_flux_;          ///< published face flux (ne)
     std::vector<float> pub_head_;          ///< VFR: the device's local heads (nc)
     std::vector<float> pub_q_;             ///< FULL_SWE: the cell momentum qx | qy (2·nc)
@@ -197,11 +204,11 @@ private:
     std::vector<float> sp_a_;           ///< cell mass | runoff volume (the off_sp region)
     std::vector<float> sp_csrc_;        ///< coupling source density (ns nc)
     std::vector<float> sp_in_;          ///< boundary | node-slot | rain concentrations
-    std::vector<float> sp_b_;           ///< one round's totals read back (the off_sp_b region)
+    std::vector<float> sp_b_;           ///< the advance's totals read back (the off_sp_b region)
     std::vector<double> sp_exch_mass_;  ///< per point and row: mass drained this advance
     std::vector<double> sp_exch_spill_; ///< per point: spill volume this advance
     void pushSpecies();                 ///< host rows → sp_a_, sp_csrc_, sp_in_ and the flags
-    void foldSpecies();                 ///< one round's totals → the ledgers and receipts
+    void foldSpecies();                 ///< the advance's totals → the ledgers and receipts
     void publishSpecies();              ///< sp_a_ → cell mass and runoff; the advance's totals
 
     struct Perf {
@@ -216,6 +223,9 @@ private:
         /// Applied ledgers: rounds read as a list or dense, the entries listed, and the rounds
         /// whose list outgrew the packet (read again in full).
         long led_list_rounds = 0, led_dense_rounds = 0, led_entries = 0, led_overflows = 0;
+        /// Cycles recorded, finishes recorded with the rebuild chain, finishes that waited a
+        /// round for it.
+        long cycles = 0, finish_chains = 0, finish_waits = 0;
     } perf_;                  ///< OPENSWMM_PERF summary at finalize
 
     double span_ = 0.0;

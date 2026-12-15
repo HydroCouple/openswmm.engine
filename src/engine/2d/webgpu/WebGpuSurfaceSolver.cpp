@@ -1292,6 +1292,10 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     pub_cells_.assign(8 * nc, 0u);
     led_list_.assign(6 * std::size_t(groups(params_.nc, kWorkgroup)) + 5 * nc, 0u);
     planLedgerRead(0);
+    inf_units_.assign(nc, 0);
+    inf_cells_.clear();
+    inf_all_ = false;
+    evap_units_ = 0;
     pub_flux_.assign(ne, 0.0f);
     pub_head_.assign(vfr ? nc : 0, 0.0f);
     pub_q_.assign(swe_ ? 2 * nc : 0, 0.0f);
@@ -1768,23 +1772,45 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
             if (nbc > 0)
                 wgpuCommandEncoderClearBuffer(
                     enc, b.face_s, (std::uint64_t(params_.off_bc_s) + kBcAccum * nbc) * 4, nbc * 4);
+            if (spb_bytes) // the rows' totals accumulate over one advance
+                wgpuCommandEncoderClearBuffer(enc, b.face_s, std::uint64_t(params_.off_sp_b) * 4,
+                                              spb_bytes);
             submit(dev_, enc);
             done();
         });
         inputs_done = true;
         physicsMarch(span);
     }
+    // Test only: OPENSWMM_WEBGPU_BATCH_MAX caps the cycles a round records, which splits the
+    // advances into more rounds; OPENSWMM_WEBGPU_FINISH_WAIT records the finish's rebuild chain
+    // only after a wait, which makes every finish that rebuilds wait a round.
+    const char* batch_env = std::getenv("OPENSWMM_WEBGPU_BATCH_MAX");
+    const double batch_max =
+        batch_env ? std::clamp(static_cast<double>(std::atol(batch_env)), 1.0, 256.0) : 256.0;
+    const bool finish_wait = std::getenv("OPENSWMM_WEBGPU_FINISH_WAIT") != nullptr;
     bool first = true;
     long cycles_recorded = 0;
     int stalls = 0;
     do {
         const double rem = span - (double(ctl_.thi) + double(ctl_.tlo));
-        // Macro cycles of nsub base steps, plus one for the tail.
+        const bool march = ctl_.mode == kModeMarch;
+        const bool pending = front_ && ctl_.breach != 0 && ctl_.cycles > 0;
+        // No active cell and no rebuild on the first cycle: control lands at once and leaves the
+        // rebuild to the finish (it sets the cadence due).
+        const bool dry =
+            march && ctl_.n_active_last == 0 && !(ctl_.cycles >= params_.rebuild_every || pending);
+        // Macro cycles of nsub base steps at today's dt0: floor(x) full ones, then the one that
+        // lands (the tail, or the control's landing when x is whole), x = rem / cycle. A dt0
+        // that falls inside the batch leaves the landing to another round, which costs a round,
+        // not a result: the advance's totals do not depend on how it split. A landed march
+        // whose finish waited (below) records no cycles.
         const double cycle = double(ctl_.dt0) * params_.nsub;
-        const double estimate = ctl_.mode == kModeTail ? 1.0
-                                : ctl_.dt0 > 0.0f      ? std::ceil(1.05 * rem / cycle) + 1.0
-                                                       : 8.0;
-        const int batch = static_cast<int>(std::clamp(estimate, 1.0, 256.0));
+        const double x = ctl_.dt0 > 0.0f ? rem / cycle : 0.0;
+        const double estimate = dry || ctl_.mode == kModeTail ? 1.0
+                                : ctl_.dt0 > 0.0f             ? std::floor(x + 1e-6) + 1.0
+                                                              : 8.0;
+        const int batch =
+            ctl_.mode == kModeLanded ? 0 : static_cast<int>(std::clamp(estimate, 1.0, batch_max));
         // The rebuild chain goes only on the cycles that can rebuild: where the cadence falls
         // due, predicted from the control block (exact at a round's start), and on the first
         // cycle when a breach is pending. A breach inside the batch pauses the march until the
@@ -1792,14 +1818,22 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
         // leaves the planning to the next round's plan. The other cycles record only the CFL
         // refresh, the one chain kernel that acts between rebuilds.
         std::array<bool, 256> chain{};
+        // The finish records the chain only when the landing leaves a rebuild due: predicted
+        // at the cycle that lands at today's dt0 (a dry march: always). A rebuild due anyway
+        // moves the finish to the next round (finishPlan), which records the chain.
+        bool finish_chain = true;
         {
-            const bool march = ctl_.mode == kModeMarch;
-            const bool pending = front_ && ctl_.breach != 0 && ctl_.cycles > 0;
+            const int land =
+                march && !dry ? std::min(batch - 1, static_cast<int>(std::floor(x + 1e-6))) : 0;
             std::uint32_t c = ctl_.cycles;
             for (int k = 0; k < batch; ++k) {
                 chain[k] = march && (c >= params_.rebuild_every || (k == 0 && pending));
                 c = (chain[k] ? 0u : c) + 1u;
+                if (k == land)
+                    finish_chain = dry || c >= params_.rebuild_every;
             }
+            if (finish_wait)
+                finish_chain = ctl_.mode == kModeLanded;
         }
         const float thi = ctl_.thi, tlo = ctl_.tlo;
         const std::uint32_t steps = ctl_.steps;
@@ -1818,6 +1852,9 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
             if (first && !inputs_done && nbc > 0) // the boundary flux accumulates over one advance
                 wgpuCommandEncoderClearBuffer(
                     enc, b.face_s, (std::uint64_t(params_.off_bc_s) + kBcAccum * nbc) * 4, nbc * 4);
+            if (first && !inputs_done && spb_bytes) // so do the rows' totals
+                wgpuCommandEncoderClearBuffer(enc, b.face_s, std::uint64_t(params_.off_sp_b) * 4,
+                                              spb_bytes);
             if (first && !inputs_done && np > 0) // exchanged and drawn volumes are per advance
                 wgpuCommandEncoderClearBuffer(enc, b.face_u, std::uint64_t(params_.off_cp_u) * 4,
                                               (2 * np + 2 * std::uint64_t(ncp_nodes_)) * 4);
@@ -1921,12 +1958,16 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                 sub_at(0, k + 1 < batch && !chain[k + 1] ? kSelectorNoChain : 0u);
                 go(Pipe::AdvanceClock, 1);
             }
+            sub_at(0, finish_chain ? 0u : kSelectorNoChain);
             go(Pipe::FinishPlan, 1);
-            rebuild();
+            if (finish_chain)
+                rebuild();
+            else
+                go(Pipe::Sync, gc); // without a rebuild, only the lazy sources act
             go(Pipe::FinishControl, 1);
             go(Pipe::PublishFlux, gf);
             if (ns_ > 0)
-                go(Pipe::SpFold, gc); // the rows' per-cell ledgers into the round's partials
+                go(Pipe::SpFold, gc); // landing round: the rows' cell ledgers into the partials
             if (led_list)
                 go(Pipe::LedgerList, gc); // after the finish chain, whose lazy sources book too
             wgpuComputePassEncoderEnd(pass);
@@ -1981,8 +2022,6 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                 at += spa_bytes;
                 wgpuCommandEncoderCopyBufferToBuffer(
                     enc, b.face_s, std::uint64_t(params_.off_sp_b) * 4, b.pub_stage, at, spb_bytes);
-                wgpuCommandEncoderClearBuffer(enc, b.face_s, std::uint64_t(params_.off_sp_b) * 4,
-                                              spb_bytes);
             }
             submit(dev_, enc);
             mapThen(
@@ -2019,13 +2058,15 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
         perf_.bytes += read_bytes;
         first = false;
         cycles_recorded += batch;
+        perf_.cycles += batch;
+        perf_.finish_chains += finish_chain;
+        perf_.finish_waits += ctl_.mode == kModeLanded && !ctl_.finished;
         const double t_fold = emscripten_get_now();
         if (led_list)
             foldLedgerList(led_cap);
         else if (ledgers)
             foldRoundLedgers();
         foldBoundaryReceipts();
-        foldSpecies();
         perf_.fold_ms += emscripten_get_now() - t_fold;
         if (ctl_.n_active_last > 0 && !(std::isfinite(ctl_.dt0) && ctl_.dt0 > 0.0f))
             throw std::runtime_error("WebGPU 2D: the time step became non-finite or zero "
@@ -2037,6 +2078,11 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
         if (cycles_recorded > 50'000'000L)
             throw std::runtime_error("WebGPU 2D: more than 5e7 cycles in one advance");
     } while (!ctl_.finished);
+    // The totals that would depend on how the advance split into rounds, once per advance.
+    const double t_fold = emscripten_get_now();
+    applyAdvanceUnits();
+    foldSpecies();
+    perf_.fold_ms += emscripten_get_now() - t_fold;
 
     const double t_host = emscripten_get_now();
     publish(span);
@@ -2343,7 +2389,8 @@ void WebGpuSurfaceSolver::foldRoundLedgers() {
     for (std::size_t i = 0; i < nc; ++i) {
         const std::int64_t inf = cellUnits(kInfLo, i), cpl = cellUnits(kCpLo, i);
         if (infil)
-            s.infil_applied[i] += fromUnits(inf) / mesh_->tri_area[i];
+            inf_units_[i] += inf;
+        // Exact in any split: a step's coupling per cell stays far below 2^23 m3.
         if (coupling)
             s.coupling_applied[i] += fromUnits(cpl);
         evap_total += cellUnits(kEvapLo, i);
@@ -2351,9 +2398,10 @@ void WebGpuSurfaceSolver::foldRoundLedgers() {
         cpl_total += cpl;
         touched += inf != 0 || cpl != 0;
     }
+    inf_all_ = inf_all_ || infil;
     audit_.infiltration += inf_total;
     audit_.coupling += cpl_total;
-    s.evap_loss_total += fromUnits(evap_total);
+    evap_units_ += evap_total;
     audit_.evaporation += evap_total;
     ++perf_.led_dense_rounds;
     planLedgerRead(static_cast<std::size_t>(touched));
@@ -2395,18 +2443,53 @@ void WebGpuSurfaceSolver::foldLedgerList(std::uint32_t cap) {
     const bool infil = s.infil_applied.size() == nc, coupling = s.coupling_applied.size() == nc;
     for (std::size_t k = 0; k < count; ++k) {
         const std::size_t w = 6 * G + 5 * k, i = led_list_[w];
-        if (infil)
-            s.infil_applied[i] += fromUnits(units(w + 1)) / mesh_->tri_area[i];
+        const std::int64_t inf = units(w + 1);
+        if (infil && inf != 0) {
+            if (inf_units_[i] == 0)
+                inf_cells_.push_back(static_cast<std::uint32_t>(i));
+            inf_units_[i] += inf;
+        }
         if (coupling)
             s.coupling_applied[i] += fromUnits(units(w + 3));
     }
     audit_.infiltration += inf_total;
     audit_.coupling += cpl_total;
-    s.evap_loss_total += fromUnits(evap_total);
+    evap_units_ += evap_total;
     audit_.evaporation += evap_total;
     ++perf_.led_list_rounds;
     perf_.led_entries += static_cast<long>(count);
     planLedgerRead(count);
+}
+
+void WebGpuSurfaceSolver::applyAdvanceUnits() {
+    // The advance's infiltration depth and evaporation, each formed once from its integer units:
+    // a division per round, or a round's addition to the large run total, would round on its
+    // own, and the result would depend on how the advance split into rounds.
+    auto& s = *state_;
+    const std::size_t nc = static_cast<std::size_t>(nc_);
+    if (s.infil_applied.size() == nc) {
+        auto apply = [&](std::size_t i) {
+            if (inf_units_[i] != 0)
+                s.infil_applied[i] += fromUnits(inf_units_[i]) / mesh_->tri_area[i];
+            inf_units_[i] = 0;
+        };
+        if (inf_all_) {
+            const int workers = std::max(1, opts_->num_threads);
+#if defined(SWMM_USE_OPENMP)
+#pragma omp parallel for schedule(static) num_threads(workers)
+#endif
+            for (std::size_t i = 0; i < nc; ++i)
+                apply(i);
+        } else {
+            for (const std::uint32_t i : inf_cells_)
+                apply(i);
+        }
+    }
+    inf_cells_.clear();
+    inf_all_ = false;
+    if (evap_units_ != 0)
+        s.evap_loss_total += fromUnits(evap_units_);
+    evap_units_ = 0;
 }
 
 void WebGpuSurfaceSolver::planLedgerRead(std::size_t touched) {
@@ -2488,7 +2571,9 @@ void WebGpuSurfaceSolver::pushSpecies() {
 }
 
 void WebGpuSurfaceSolver::foldSpecies() {
-    // One round's row totals, read back and drained, into the cumulative ledgers in slot order
+    // The advance's row totals, read back with its landing round (spFold folds the cells' f32
+    // ledgers only then, and the totals clear only when the advance starts, so they do not
+    // depend on how the advance split into rounds), into the cumulative ledgers in slot order
     // (== the Kokkos publishSpecies): the ledger partials in group order, boundary totals in
     // entry order, exchange totals in point order.
     if (ns_ == 0)
@@ -2740,6 +2825,11 @@ void WebGpuSurfaceSolver::finalize() {
                      "reads %ld), dense rounds %ld\n",
                      perf_.led_list_rounds, perf_.led_entries, perf_.led_overflows,
                      perf_.led_dense_rounds);
+    if (initialized_ && std::getenv("OPENSWMM_PERF"))
+        std::fprintf(stderr,
+                     "[PERF-2D-WEBGPU] rounds: cycles recorded %ld, finishes with the rebuild "
+                     "chain %ld, finishes that waited a round %ld\n",
+                     perf_.cycles, perf_.finish_chains, perf_.finish_waits);
     if (initialized_ && physics_ && std::getenv("OPENSWMM_PERF"))
         std::fprintf(stderr,
                      "[PERF-2D-WEBGPU] physics ms(runs): other %.1f(%ld) mix-eval %.1f(%ld) "

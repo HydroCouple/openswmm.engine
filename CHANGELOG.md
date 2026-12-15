@@ -23,6 +23,18 @@ retroactive.
 
 ## [Unreleased]
 
+- **The WebGPU 2D marcher records only the cycles an advance needs, and an advance's totals no
+  longer depend on how many rounds it takes.** A round recorded one or two macro cycles past the
+  landing, and its finish always carried the rebuild chain, although about one finish in four
+  rebuilds. The batch is now the whole cycles left plus the one that lands, and the finish records
+  the chain only when the host predicts a rebuild; a rebuild due anyway moves the finish to the
+  next round, on the same state. So that an advance split over more rounds gives the same answer,
+  infiltration and evaporation are summed as integers over the advance and applied once, and the
+  transport rows fold their ledgers once per advance. Results change only where an advance took
+  several rounds: on 22 browser decks, one transport deck's rainfall ledgers move by 2e-12
+  relative, and everything else is identical, also with every advance split into one cycle per
+  round. Run time falls up to 10 % and GPU time up to 15 % (80k cells, LTS 4). (#296)
+
 - **The WebGPU 2D marcher reads back only the cells its applied sources touched in a round.** Each
   round read back every cell's infiltration, evaporation and coupling ledgers (24 bytes a cell) and
   folded them over the whole mesh, although a round usually touches a few cells. A new kernel now

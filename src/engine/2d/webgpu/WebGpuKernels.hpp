@@ -987,7 +987,10 @@ fn planCycle(chain: bool) {
 @compute @workgroup_size(1)
 fn plan() { planCycle(S.y != 5u); }
 // End of the advance, recorded after the cycles of every batch: runs only once the march has
-// landed. Settle always; rebuild when due, else apply the lazy sources; then publish.
+// landed. Settle always; rebuild when due, else apply the lazy sources; then publish. The host
+// records the rebuild chain here only when it expects the finish to rebuild, and says so through
+// the selector (S.y 5: only sync recorded); a rebuild due anyway moves the finish to the next
+// round, which records the chain, so it runs on the same state.
 @compute @workgroup_size(1)
 fn finishPlan() {
   C.doFire = 0u;
@@ -995,6 +998,7 @@ fn finishPlan() {
   C.doLazy = 0u;
   C.finishing = select(0u, 1u, C.mode == 2u && C.finished == 0u);
   if (C.finishing == 0u) { return; }
+  if (S.y == 5u && C.cycles >= P.rebuildEvery) { C.finishing = 0u; return; }
   C.doRebuild = select(0u, 1u, C.cycles >= P.rebuildEvery);
   C.doLazy = 1u;
   atomicStore(&C.dtMinBits, 0x7f800000u);
@@ -2566,16 +2570,18 @@ fn publishFlux(@builtin(global_invocation_id) id: vec3<u32>) {
   }
   faceS[P.ne + e] = qp * fg(0u, e) * fg(8u, e);
 }
-// Transport rows, every round: fold each per-cell ledger row over 256 cells (a fixed tree, so a
-// total does not depend on the dispatch) into one partial the host sums in group order, and
-// clear the cells' slots.
+// Transport rows, in the round that lands (recorded in every round): fold each per-cell ledger
+// row over 256 cells (a fixed tree, so a total does not depend on the dispatch) into one partial
+// the host sums in group order, and clear the cells' slots. The cells' f32 rows accumulate over
+// the whole advance, so the totals do not depend on how the advance split into rounds.
 @compute @workgroup_size(WG)
 fn spFold(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,
           @builtin(workgroup_id) wid: vec3<u32>) {
   let i = id.x;
+  let landing = C.finishing != 0u;
   for (var r = 0u; r < 4u * P.ns; r = r + 1u) {
     var v = 0.0;
-    if (i < P.nc) {
+    if (i < P.nc && landing) {
       let at = P.offSpC + r * P.nc + i;
       v = faceS[at];
       faceS[at] = 0.0;
@@ -2586,7 +2592,7 @@ fn spFold(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocatio
       if (lid.x < stride) { phShared[lid.x] = phShared[lid.x] + phShared[lid.x + stride]; }
       workgroupBarrier();
     }
-    if (lid.x == 0u) { faceS[P.offSpB + r * P.spGroups + wid.x] = phShared[0]; }
+    if (lid.x == 0u && landing) { faceS[P.offSpB + r * P.spGroups + wid.x] = phShared[0]; }
     workgroupBarrier();
   }
 }
