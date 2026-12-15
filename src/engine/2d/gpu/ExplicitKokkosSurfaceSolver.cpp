@@ -564,10 +564,18 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
                 "Kokkos marcher: RECONSTRUCTION_ORDER 2 requires built vertex stencils");
         second_order_ = true;
     }
+    // ORDER2_TIME_SCHEME: the two-stage SSP-RK2 step, or HANCOCK's single stage through the
+    // first-order macro cycle with half-step-advanced traces (== serial, rk2_).
+    rk2_ = second_order_ && opts.order2_time_scheme == 0;
     muscl_ = second_order_ && std::getenv("OPENSWMM_2D_MUSCL_OFF") == nullptr;
     {
         const int nv2 = second_order_ ? mesh.n_vertices() : 0;
         const int nt2 = second_order_ ? nt : 0;
+        const int ntr = rk2_ ? nt : 0;
+        const int nth = (second_order_ && !rk2_) ? nt : 0;
+        d_hk_dh_ = DView("hk_dh", nth);
+        d_hk_du_ = DView("hk_du", nth);
+        d_hk_dv_ = DView("hk_dv", nth);
         d_gex_ = DView("gex", 2 * nt2);
         d_gey_ = DView("gey", 2 * nt2);
         d_gux_ = DView("gux", nt2);
@@ -579,12 +587,12 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
         d_arm_y_ = second_order_ ? devCopy("cell_arm_y", edges_.cell_arm_y) : DView();
         d_slot_mx_ = second_order_ ? devCopy("slot_mx", mesh.edge_mid_values(0)) : DView();
         d_slot_my_ = second_order_ ? devCopy("slot_my", mesh.edge_mid_values(1)) : DView();
-        d_rk_v0_ = DView("rk_v0", nt2);
-        d_rk_qx0_ = DView("rk_qx0", nt2);
-        d_rk_qy0_ = DView("rk_qy0", nt2);
-        d_rk_inf0_ = DView("rk_inf0", nt2);
-        d_rk_cpl0_ = DView("rk_cpl0", nt2);
-        d_rk_evap0_ = DView("rk_evap0", nt2);
+        d_rk_v0_ = DView("rk_v0", ntr);
+        d_rk_qx0_ = DView("rk_qx0", ntr);
+        d_rk_qy0_ = DView("rk_qy0", ntr);
+        d_rk_inf0_ = DView("rk_inf0", ntr);
+        d_rk_cpl0_ = DView("rk_cpl0", ntr);
+        d_rk_evap0_ = DView("rk_evap0", ntr);
     }
     // Optional momentum physics: the wall-drag slots, the option checks and
     // the work arrays (== serial marcher's initialize).
@@ -2129,6 +2137,11 @@ void ExplicitKokkosSurfaceSolver::fireFacesSwe(int lo, int hi, double dt_f, bool
     if (second_order_)
         computeLimitedGradientsSwe();
     const bool so = muscl_;
+    // HANCOCK: advance every trace half a step before the faces are solved (== serial).
+    const bool hk = so && !rk2_;
+    if (hk)
+        computeHancockPredictorSwe(dt_f);
+    auto hk_dh = d_hk_dh_, hk_du = d_hk_du_, hk_dv = d_hk_dv_;
     auto gex = d_gex_, gey = d_gey_, gux = d_gux_, guy = d_guy_, gvx = d_gvx_, gvy = d_gvy_;
     auto emx = d_mx_, emy = d_my_, ccx = d_tri_cx_, ccy = d_tri_cy_;
 
@@ -2198,19 +2211,33 @@ void ExplicitKokkosSurfaceSolver::fireFacesSwe(int lo, int hi, double dt_f, bool
                 const double va = (ha > dry) ? qcy(a) / ha : 0.0;
                 const double ub = (hb > dry) ? qcx(b) / hb : 0.0;
                 const double vb = (hb > dry) ? qcy(b) / hb : 0.0;
-                const double etaLf = head(a) + gex(a) * axa + gey(a) * aya;
-                const double etaRf = head(b) + gex(b) * axb + gey(b) * ayb;
-                const double uLf = ua + gux(a) * axa + guy(a) * aya;
-                const double vLf = va + gvx(a) * axa + gvy(a) * aya;
-                const double uRf = ub + gux(b) * axb + guy(b) * ayb;
-                const double vRf = vb + gvx(b) * axb + gvy(b) * ayb;
+                double etaLf = head(a) + gex(a) * axa + gey(a) * aya;
+                double etaRf = head(b) + gex(b) * axb + gey(b) * ayb;
+                double uLf = ua + gux(a) * axa + guy(a) * aya;
+                double vLf = va + gvx(a) * axa + gvy(a) * aya;
+                double uRf = ub + gux(b) * axb + guy(b) * ayb;
+                double vRf = vb + gvx(b) * axb + gvy(b) * ayb;
                 const double hLr = ha + gex(nt + a) * axa + gey(nt + a) * aya;
                 const double hRr = hb + gex(nt + b) * axb + gey(nt + b) * ayb;
                 const double hLf = hLr > 0.0 ? hLr : 0.0;
                 const double hRf = hRr > 0.0 ? hRr : 0.0;
-                wet = swe::faceFluxReconBed(etaLf, uLf, vLf, za, ha, etaRf, uRf, vRf, zb, hb,
-                                            nxv(e), nyv(e), dry, F, cLx, cLy, cRx, cRy, etaLf - hLf,
-                                            etaRf - hRf);
+                // The face beds come from the step-start traces: the bed does not move.
+                const double zLf = etaLf - hLf, zRf = etaRf - hRf;
+                double hLc = ha, hRc = hb;
+                if (hk) {
+                    // The surface and the cell mean depth move together, so the bed term's
+                    // cell depth is the predicted one (== serial).
+                    etaLf += hk_dh(a);
+                    etaRf += hk_dh(b);
+                    uLf += hk_du(a);
+                    vLf += hk_dv(a);
+                    uRf += hk_du(b);
+                    vRf += hk_dv(b);
+                    hLc += hk_dh(a);
+                    hRc += hk_dh(b);
+                }
+                wet = swe::faceFluxReconBed(etaLf, uLf, vLf, za, hLc, etaRf, uRf, vRf, zb, hRc,
+                                            nxv(e), nyv(e), dry, F, cLx, cLy, cRx, cRy, zLf, zRf);
             } else {
                 wet = swe::faceFlux(head(a), depth(a), qcx(a), qcy(a), head(b), depth(b), qcx(b),
                                     qcy(b), nxv(e), nyv(e), dry, F, cLx, cLy, cRx, cRy);
@@ -2474,6 +2501,41 @@ void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe() {
         });
 }
 
+// ORDER2_TIME_SCHEME HANCOCK: each active cell's half-step increments of depth (and surface) and
+// x/y velocity from its limited gradients, for the face and wall traces. The arithmetic and its
+// order follow ExplicitInertialSolver::computeHancockPredictorSwe: a thin cell (depth <= 10 * dry,
+// whose gradients are zero) and a cell whose predicted depth is not above dry keep zero
+// increments, so their traces stay at the step's start.
+void ExplicitKokkosSurfaceSolver::computeHancockPredictorSwe(double dt) {
+    const int nt = mesh_->n_triangles();
+    auto active = d_active_;
+    auto depth = d_depth_, qcx = d_qcx_, qcy = d_qcy_;
+    auto gex = d_gex_, gey = d_gey_, gux = d_gux_, guy = d_guy_, gvx = d_gvx_, gvy = d_gvy_;
+    auto manning = d_mannings_n_;
+    auto hk_dh = d_hk_dh_, hk_du = d_hk_du_, hk_dv = d_hk_dv_;
+    const double dry = opts_->dry_depth, half = 0.5 * dt;
+    Kokkos::parallel_for(
+        "swe_hancock_predictor", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
+            if (!active(i))
+                return;
+            hk_dh(i) = hk_du(i) = hk_dv(i) = 0.0;
+            const double h = depth(i);
+            if (h <= 10 * dry)
+                return;
+            const double u = qcx(i) / h, v = qcy(i) / h;
+            const double dh = -half * (u * gex(nt + i) + v * gey(nt + i) + h * (gux(i) + gvy(i)));
+            const double hp = h + dh;
+            if (hp <= dry)
+                return;
+            double qx = hp * (u - half * (u * gux(i) + v * guy(i) + swe::kGravity * gex(i)));
+            double qy = hp * (v - half * (u * gvx(i) + v * gvy(i) + swe::kGravity * gey(i)));
+            swe::frictionUpdate(qx, qy, hp, manning(i), half);
+            hk_dh(i) = dh;
+            hk_du(i) = qx / hp - u;
+            hk_dv(i) = qy / hp - v;
+        });
+}
+
 // RECONSTRUCTION_ORDER 2: one SSP-RK2 step. Two global Euler stages, then the
 // average with the beginning state (the surface-only path of
 // ExplicitInertialSolver::runRk2Step).
@@ -2640,6 +2702,8 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
     auto slot_nx = d_slot_nx_, slot_ny = d_slot_ny_, slot_len = d_edge_length_;
     auto manning = d_mannings_n_;
     const bool so = muscl_;
+    const bool hk = so && !rk2_; // HANCOCK: the wall traces advance half a step too
+    auto hk_dh = d_hk_dh_, hk_du = d_hk_du_, hk_dv = d_hk_dv_;
     // Optional momentum physics: boundary edges read the state held at the start
     // of this firing, the same beginning state the interior faces used.
     const bool held = physics_ && !bc_cell_host_.empty();
@@ -2744,16 +2808,27 @@ void ExplicitKokkosSurfaceSolver::fireCells(int k, double dt_c, bool global_step
                                 ux += gux(i) * ax + guy(i) * ay;
                                 uy += gvx(i) * ax + gvy(i) * ay;
                             }
+                            // Wall bed from the step-start trace; HANCOCK then advances the trace
+                            // (and the cell depth of the bed term) half a step, and the ghost
+                            // mirrors the advanced velocity (== serial).
+                            const double zf = eta - hf;
+                            double hc = wall_h0;
+                            if (hk) {
+                                eta += hk_dh(i);
+                                ux += hk_du(i);
+                                uy += hk_dv(i);
+                                hc += hk_dh(i);
+                            }
                             const double un = ux * nx + uy * ny, ut = -ux * ny + uy * nx;
                             const double ug = -un * nx - ut * ny, vg = -un * ny + ut * nx;
                             swe::FaceFlux F;
                             double cLx, cLy, cRx, cRy;
                             bool wet;
                             if (so) {
-                                const double z = wall_eta0 - wall_h0, zf = eta - hf;
-                                wet = swe::faceFluxReconBed(eta, ux, uy, z, wall_h0, eta, ug, vg, z,
-                                                            wall_h0, nx, ny, dry, F, cLx, cLy, cRx,
-                                                            cRy, zf, zf);
+                                const double z = wall_eta0 - wall_h0;
+                                wet = swe::faceFluxReconBed(eta, ux, uy, z, hc, eta, ug, vg, z, hc,
+                                                            nx, ny, dry, F, cLx, cLy, cRx, cRy, zf,
+                                                            zf);
                             } else {
                                 wet = swe::faceFlux(eta, wall_h0, qcx(i), qcy(i), eta, wall_h0,
                                                     wall_h0 * ug, wall_h0 * vg, nx, ny, dry, F, cLx,
@@ -3762,7 +3837,7 @@ double ExplicitKokkosSurfaceSolver::runMomentumStep(double limit) {
         }
         dt = std::min(.5 * dt, stable);
     }
-    if (second_order_)
+    if (rk2_)
         runRk2Step(dt);
     else
         runMacroCycle(dt, 1);
@@ -4585,7 +4660,7 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
         }
 
         if (nsub_full * dt0_ <= remaining) {
-            if (second_order_)
+            if (rk2_)
                 runRk2Step(dt0_); // K == 1: one global step
             else
                 runMacroCycle(dt0_, nsub_full);
@@ -4613,7 +4688,7 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
         const int nt = std::max(1, static_cast<int>(std::ceil(remaining / dt0_)));
         const double dt_tail = remaining / nt;
         for (int step = 0; step < nt; ++step) {
-            if (second_order_) {
+            if (rk2_) {
                 runRk2Step(dt_tail);
                 continue;
             }

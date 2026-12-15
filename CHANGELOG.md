@@ -23,6 +23,11 @@ retroactive.
 
 ## [Unreleased]
 
+- **`ORDER2_TIME_SCHEME HANCOCK` runs on the Kokkos plugins.** The OpenMP, CUDA, HIP and SYCL
+  surface solvers now carry the MUSCL-Hancock predictor and advertise the capability, so a HANCOCK
+  model that asks for one of them is served by it instead of falling back to the CPU marcher. The
+  OpenMP plugin's HANCOCK results equal the CPU marcher's exactly on the 80k and 320k order-2 decks,
+  where it runs 1.7 to 1.8x faster than its RK2 step. RK2 and first-order plugin results are unchanged. (#305)
 - **WebGPU momentum physics (Coriolis, eddy viscosity, wall drag) sends half as many submissions
   per step.** The host decides each physics step from a read-back of the control block, and every
   piece of work was its own submission; half carried no decision (the momentum save and restore,

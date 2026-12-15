@@ -155,9 +155,29 @@ TEST(LakeAtRestOrder2, HancockEmergedBumpShorelineStaysAtRest) {
     expectAtRest(run(hancockDeck("emerged_bump_50x4")));
 }
 
-TEST(LakeAtRestOrder2, HancockRequestedOnOpenMpRunsOnTheCpuMarcher) {
-    // No accelerator implements HANCOCK (OPENSWMM_GPU_CAP_SWE_HANCOCK): the request is refused
-    // loudly and the CPU marcher serves the model, so it runs (and stays at rest) either way.
+// The Kokkos plugins serve HANCOCK (OPENSWMM_GPU_CAP_SWE_HANCOCK): their predictor has the same
+// zero rates at rest, so the walls and the shoreline keep their balance. Skipped where the plugin
+// is not built; test_2d_order2_hancock.cpp checks that the plugin, not a fallback, served it.
+TEST(LakeAtRestOrder2, KokkosOpenMpBackendKeepsHancockFlatStripAtRest) {
     Backend omp("omp");
-    expectAtRest(run(hancockDeck("emerged_bump_50x4")));
+    const Drift d = run(hancockDeck("flat_strip_25x2"));
+    if (!d.ran)
+        GTEST_SKIP() << "OpenMP surface plugin unavailable: " << d.error;
+    expectAtRest(d);
+}
+
+TEST(LakeAtRestOrder2, KokkosOpenMpBackendKeepsHancockImmersedBumpAtRest) {
+    Backend omp("omp");
+    const Drift d = run(hancockDeck("bump_strip_25x2"));
+    if (!d.ran)
+        GTEST_SKIP() << "OpenMP surface plugin unavailable: " << d.error;
+    expectAtRest(d);
+}
+
+TEST(LakeAtRestOrder2, KokkosOpenMpBackendKeepsHancockEmergedBumpAtRest) {
+    Backend omp("omp");
+    const Drift d = run(hancockDeck("emerged_bump_50x4"));
+    if (!d.ran)
+        GTEST_SKIP() << "OpenMP surface plugin unavailable: " << d.error;
+    expectAtRest(d);
 }

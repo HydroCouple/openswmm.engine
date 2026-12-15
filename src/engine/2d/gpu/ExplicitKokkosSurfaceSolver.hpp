@@ -341,6 +341,9 @@ private:
     /// Node draw of the step so far, accumulated at half weight per stage.
     DView d_rk_drawn_half_;
     bool rk_exchange_stage_ = false;
+    /// ORDER2_TIME_SCHEME HANCOCK: half-step increments per cell (depth = surface, x and y
+    /// velocity) for the face and wall traces; sized at initialize only under HANCOCK.
+    DView d_hk_dh_, d_hk_du_, d_hk_dv_;
     // Optional momentum physics (Coriolis, turbulence, wall drag). Stress work arrays, the
     // least-squares stencil of each cell (five entries), the cells whose stencil must be
     // borrowed from a neighbor, each cell's edges in ascending edge order, the wall-drag slots
@@ -473,8 +476,11 @@ private:
     bool diffusive_ = false;    ///< MOMENTUM_EQUATION DIFFUSIVE_WAVE
     bool has_quads_ = false;    ///< the mesh holds at least one quadrilateral cell
     bool swe_ = false;          ///< MOMENTUM_EQUATION FULL_SWE
-    bool second_order_ = false; ///< RECONSTRUCTION_ORDER 2 (MUSCL faces, SSP-RK2 step)
-    bool physics_ = false;      ///< Coriolis, turbulence or wall drag is enabled
+    bool second_order_ = false; ///< RECONSTRUCTION_ORDER 2 (MUSCL faces; the step is rk2_'s)
+    /// The order-2 step is the two-stage SSP-RK2 (ORDER2_TIME_SCHEME RK2). False at order 1 and
+    /// under HANCOCK, whose single stage runs through the first-order macro cycle (== serial).
+    bool rk2_ = false;
+    bool physics_ = false; ///< Coriolis, turbulence or wall drag is enabled
     int n_wall_drag_ = 0, n_wall_groups_ = 0;
     double wall_drag_energy_ = 0.0; ///< kinetic energy removed by wall drag, per unit density
     double ph_last_limit_ = 0.0;    ///< last diffusion step bound, seconds
@@ -776,6 +782,14 @@ public:
      * and counts two steps.
      */
     void runRk2Step(double dt);
+    /**
+     * @brief ORDER2_TIME_SCHEME HANCOCK: each active cell's half-step increments of depth (and
+     * surface) and x/y velocity from its limited gradients, for the face and wall traces.
+     * @param[in] dt Finite positive step the faces integrate over, s.
+     * @note Mirrors ExplicitInertialSolver::computeHancockPredictorSwe. Requires
+     * computeLimitedGradientsSwe() for the same state; one launch, no fence, no reduction.
+     */
+    void computeHancockPredictorSwe(double dt);
     /**
      * @brief One globally stepped interval with the optional momentum physics split around it.
      * @param[in] limit Largest admissible interval, seconds.
