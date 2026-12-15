@@ -267,9 +267,10 @@ TEST(CustomXsectApi, SetRefusesWhatCannotFormASection) {
         const char* why;
         double depth, curve;
     };
-    for (const Refused& r : {Refused{"a STORAGE curve", 1.5, double(swmm_table_index(m.e, "FIRST"))},
-                             Refused{"no such table", 1.5, 99.0}, Refused{"no curve", 1.5, -1.0},
-                             Refused{"no depth", 0.0, double(sh1)}}) {
+    for (const Refused& r :
+         {Refused{"a STORAGE curve", 1.5, double(swmm_table_index(m.e, "FIRST"))},
+          Refused{"no such table", 1.5, 99.0}, Refused{"no curve", 1.5, -1.0},
+          Refused{"no depth", 0.0, double(sh1)}}) {
         EXPECT_EQ(swmm_link_set_xsect(m.e, li, kCustom, r.depth, r.curve, 0.0, 0.0),
                   SWMM_ERR_BADPARAM)
             << r.why;
