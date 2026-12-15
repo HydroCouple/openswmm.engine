@@ -158,7 +158,8 @@ struct Rig {
     SurfaceStateData state;
     SolverOptions2D opts;
     ExplicitInertialSolver solver;
-    Rig(double angle, int field) : mesh(irregular(angle)) {
+    // `rk2` asks for ORDER2_TIME_SCHEME RK2; the default is the engine's (HANCOCK).
+    Rig(double angle, int field, bool rk2 = false) : mesh(irregular(angle)) {
         state.resize(mesh.n_cells(), mesh.n_vertices());
         const double co = std::cos(angle), si = std::sin(angle);
         for (int i = 0; i < mesh.n_cells(); ++i) {
@@ -176,6 +177,8 @@ struct Rig {
         }
         opts.momentum = Momentum2D::FULL_SWE;
         opts.reconstruction_order = 2;
+        if (rk2)
+            opts.order2_time_scheme = 0;
         opts.lts_tiers = 1;
         opts.num_threads = 1;
         solver.initialize(mesh, state, opts);
@@ -366,9 +369,11 @@ TEST(SweReconstruction, SlopingLakeRemainsStillOnIrregularRotatedTin) {
     }
 }
 
+// Under RK2 the wall trace is the stage-begin reconstruction. (HANCOCK advances it half a step;
+// the lake-at-rest strips with walls in test_2d_lake_at_rest_order2 cover that trace.)
 TEST(SweReconstruction, WallPressureUsesReconstructedBeginningState) {
     for (double angle : {0., 64. * std::acos(-1.) / 180}) {
-        Rig r(angle, 2);
+        Rig r(angle, 2, true);
         const double co = std::cos(angle), si = std::sin(angle);
         const auto error =
             ExplicitInertialSolverTestAccess::wallEuler(r.solver, 4, .005, {.02 * co, .02 * si});

@@ -288,10 +288,12 @@ wall-clock of the default. Two further switches belong to it:
 `RECONSTRUCTION_ORDER 2` adds coupled MUSCL reconstruction of
 \f$(\eta,h,u,v)\f$: a weighted least-squares fit to the connected wet
 neighbors (surface and depth only at shorelines), with limited
-face depths, cell-centred shoreline velocity and SSP-RK2 time stepping
-in global-step mode (§9.5.6, §9.5.10). Overland transport rows keep
-second order in time: each stage carries them on its own mass fluxes,
-upwind in space, and the two-stage step averages them with the water.
+face depths, cell-centred shoreline velocity and, in global-step mode,
+MUSCL-Hancock time stepping by default or SSP-RK2 under
+`ORDER2_TIME_SCHEME RK2` (§9.5.6, §9.5.10). Under RK2, overland
+transport rows keep second order in time: each stage carries them on
+its own mass fluxes, upwind in space, and the two-stage step averages
+them with the water.
 `FRONT_REBUILD` (§9.5.7) is switched on
 automatically, because a Godunov front outruns the fixed rebuild cadence.
 The Kokkos plugin backends serve all three closures on triangle, quad
@@ -1164,8 +1166,9 @@ under `DIFFUSIVE_WAVE`. Each is capped by `MAX_TIMESTEP`, and the tiers
 are built from whichever applies.
 
 **Global-step mode.** `RECONSTRUCTION_ORDER 2` under `FULL_SWE`
-(§9.5.10) integrates with a two-stage SSP-RK2 scheme over the global
-active lists, and a two-stage scheme cannot be tiered: `LTS_TIERS` is
+(§9.5.10) integrates over the global active lists, with MUSCL-Hancock
+by default or the two-stage SSP-RK2 scheme under `ORDER2_TIME_SCHEME
+RK2`; neither order-2 scheme is tiered: `LTS_TIERS` is
 reduced to 1 with a notice and every active cell and face fires each
 substep at \f$\Delta t_0\f$. `LTS_TIERS 1` selects the same mode by hand for
 any closure; it is bit-identical to the tiered path on a mesh where

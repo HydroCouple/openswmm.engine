@@ -928,6 +928,7 @@ struct CoupledRkRig {
               int layers = 8, bool capillary = false) {
         opts.momentum = Momentum2D::FULL_SWE;
         opts.reconstruction_order = 2;
+        opts.order2_time_scheme = 0; // the RK2 coupling these fixtures test
         opts.lts_tiers = 1;
         opts.max_timestep = dt;
         seedSurface(mesh, opts, state, pond);
@@ -1465,6 +1466,7 @@ struct SurfaceJunctionRig {
     void init(double dt, double pond, double node_head, double ponded) {
         opts.momentum = Momentum2D::FULL_SWE;
         opts.reconstruction_order = 2;
+        opts.order2_time_scheme = 0; // the RK2 coupling these fixtures test
         opts.lts_tiers = 1;
         opts.max_timestep = dt;
         opts.len_1d_to_2d = opts.vol_1d_to_2d = opts.flow_2d_to_1d = 1;

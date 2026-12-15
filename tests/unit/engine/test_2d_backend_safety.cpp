@@ -307,6 +307,7 @@ TEST(BackendSafety, RequiredCapabilitiesFollowTheModel) {
     o.momentum = Momentum2D::FULL_SWE;
     o.front_rebuild = 1; // part of the scheme under FULL_SWE, not a separate capability
     o.reconstruction_order = 2;
+    o.order2_time_scheme = 0; // RK2 by request; HANCOCK (the default) adds its own bit
     EXPECT_EQ(requiredSurfaceCapabilities(o, false, true, true, true, true),
               OPENSWMM_GPU_CAP_FULL_SWE | OPENSWMM_GPU_CAP_SWE_ORDER2 |
                   OPENSWMM_GPU_CAP_TRANSPORT_SWE | OPENSWMM_GPU_CAP_GROUNDWATER |

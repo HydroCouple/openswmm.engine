@@ -1143,7 +1143,8 @@ std::string aquiferModel(const AquiferDeck& d) {
          "[CONDUITS]\nC1 J1 O1 30.0 0.013 0 0 0\n\n"
          "[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n\n"
          "[2D_OPTIONS]\nMOMENTUM_EQUATION "
-      << (d.second_order ? "FULL_SWE\nRECONSTRUCTION_ORDER 2" : "LOCAL_INERTIAL")
+      << (d.second_order ? "FULL_SWE\nRECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME RK2"
+                         : "LOCAL_INERTIAL")
       << "\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\n"
          "MAX_TIMESTEP 5\nDRY_DEPTH 0.001\nCOUPLING_CD 0.7\nREPORT_2D NO\n"
          "\n[2D_VERTICES]\n"

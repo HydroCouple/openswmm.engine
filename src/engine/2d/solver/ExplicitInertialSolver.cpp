@@ -309,10 +309,6 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     mode_ = opts.momentum;
     second_order_ = false;
     rk2_ = false;
-    if (opts.order2_time_scheme == 1 &&
-        (opts.momentum != Momentum2D::FULL_SWE || opts.reconstruction_order != 2))
-        std::fprintf(stderr, "[openswmm 2D] ORDER2_TIME_SCHEME HANCOCK applies to FULL_SWE with "
-                             "RECONSTRUCTION_ORDER 2 only; this model runs at first order.\n");
 
     dw_slope_.clear();
     if (mode_ == Momentum2D::FULL_SWE) {

@@ -2083,7 +2083,7 @@ TEST(GwTransportKernel, FlowReversalCannotWithdrawFutureInjectionAndClosesAcross
 TEST(GwTransportKernel, CoupledGroundwaterRejectsUnsupportedRk2Route) {
     auto body = forcingDeck("");
     const auto at = body.find("[2D_OPTIONS]\n");
-    body.insert(at + 13, "RECONSTRUCTION_ORDER 2\n");
+    body.insert(at + 13, "RECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME RK2\n");
     Deck r = open("groundwater_rk2", body);
     ASSERT_TRUE(r.opened);
     EXPECT_NE(swmm_engine_initialize(r.e), SWMM_OK);
@@ -2095,7 +2095,9 @@ TEST(GwTransportKernel, CoupledGroundwaterRk2IgnoresSubcatchmentOffTheMesh) {
     auto order2 = [](std::string body) {
         const std::string li = "MOMENTUM_EQUATION LOCAL_INERTIAL\n";
         const auto at = body.find(li);
-        body.replace(at, li.size(), "MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\n");
+        body.replace(
+            at, li.size(),
+            "MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME RK2\n");
         return body;
     };
     const std::string catchment = "[SUBCATCHMENTS]\nS1 RG1 J1 1 50 100 0.5 0\n\n"
@@ -2207,10 +2209,11 @@ TEST(GwTransportKernel, DISABLED_DiagnoseRk2VersusSingleStageCoupling) {
                 const std::string scheme = rk2 ? "rk2" : "order1";
                 auto body = deck(Mesh::Tri);
                 for (const auto& [from, to] :
-                     {std::pair<std::string, std::string>{"MOMENTUM_EQUATION LOCAL_INERTIAL\n",
-                                                          std::string("MOMENTUM_EQUATION FULL_SWE\n"
-                                                                      "RECONSTRUCTION_ORDER ") +
-                                                              (rk2 ? "2" : "1") + "\n"},
+                     {std::pair<std::string, std::string>{
+                          "MOMENTUM_EQUATION LOCAL_INERTIAL\n",
+                          std::string("MOMENTUM_EQUATION FULL_SWE\n"
+                                      "RECONSTRUCTION_ORDER ") +
+                              (rk2 ? "2\nORDER2_TIME_SCHEME RK2" : "1") + "\n"},
                       {"ROUTING_STEP         5\n", "ROUTING_STEP         " + step + "\n"},
                       {"MAX_TIMESTEP 5\n", "MAX_TIMESTEP " + step + "\n" +
                                                (held ? "INFIL_STEP " + step + "\n" : "")}}) {
@@ -2268,7 +2271,7 @@ TEST(GwTransportKernel, DISABLED_DiagnoseRk2VersusOrder1WithoutAquifer) {
             std::vector<std::pair<std::string, std::string>> edits = {
                 {"MOMENTUM_EQUATION LOCAL_INERTIAL\n",
                  std::string("MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER ") +
-                     (rk2 ? "2" : "1") + "\n"},
+                     (rk2 ? "2\nORDER2_TIME_SCHEME RK2" : "1") + "\n"},
                 {"ROUTING_STEP         5\n", "ROUTING_STEP         1\n"},
                 {"MAX_TIMESTEP 5\n", "MAX_TIMESTEP 1\n"}};
             if (spread) {
@@ -4556,6 +4559,7 @@ TEST(GwIntegrated, FullEngineAdvancesTheQualifiedWaterOnlyRk2Profile) {
         "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
         "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 00:00:02\nREPORT_STEP 00:00:01\nROUTING_STEP .1\n"
         "[2D_OPTIONS]\nINTEGRATOR EXPLICIT\nMOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\n"
+        "ORDER2_TIME_SCHEME RK2\n"
         "LTS_TIERS 1\nMAX_TIMESTEP .05\nREPORT_2D NO\nEVAPORATION NO\n"
         "[2D_VERTICES]\n0 0 0\n4 0 0\n4 4 0\n0 4 0\n[2D_TRIANGLES]\n0 1 2 .03 .2\n0 2 3 .03 .2\n"
         "[2D_AQUIFER_OPTIONS]\nCLOSURE CLOSED_FORM\nNODE_ENROLMENT ROWS\nLINK_SEEPAGE NONE\nGW_ET NONE\n"

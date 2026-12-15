@@ -666,13 +666,14 @@ struct SolverOptions2D {
     double bc_flow_to_si_applied = 1.0;
 
     /// [2D_OPTIONS] ORDER2_TIME_SCHEME RK2|HANCOCK — how RECONSTRUCTION_ORDER 2 (FULL_SWE)
-    /// advances in time. RK2 (default): two forward-Euler stages, each reconstructing and solving
-    /// every face, then the average (SSP-RK2). HANCOCK: MUSCL-Hancock, one stage whose face
-    /// traces are advanced half a step by the cell's own gradients, so each face is solved once
-    /// per step. CPU marcher only (OPENSWMM_GPU_CAP_SWE_HANCOCK). Coupled owners (groundwater,
-    /// sources, live passive exchange, checkpoints) treat HANCOCK as single-stage, like order 1.
+    /// advances in time. HANCOCK (default): MUSCL-Hancock, one stage whose face traces are
+    /// advanced half a step by the cell's own gradients, so each face is solved once per step;
+    /// every marcher runs it (OPENSWMM_GPU_CAP_SWE_HANCOCK). RK2: two forward-Euler stages, each
+    /// reconstructing and solving every face, then the average (SSP-RK2). Coupled owners
+    /// (groundwater, sources, live passive exchange, checkpoints) treat HANCOCK as single-stage,
+    /// like order 1, and take their two-stage paths under RK2.
     /// Kept last so a surface plugin built against older headers reads an unchanged layout.
-    int order2_time_scheme = 0; ///< 0 RK2, 1 HANCOCK
+    int order2_time_scheme = 1; ///< 0 RK2, 1 HANCOCK
 
     /// The two-stage RK2 step is in effect (RECONSTRUCTION_ORDER 2 with ORDER2_TIME_SCHEME RK2):
     /// the coupled owners' stage receipts, half legs and RK2 checkpoint formats apply. False at

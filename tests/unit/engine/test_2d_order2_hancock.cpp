@@ -170,8 +170,8 @@ std::string startError(const std::string& inp) {
 
 TEST(Order2Hancock, OptionParsesFormatsAndIsListed) {
     SolverOptions2D o;
-    EXPECT_EQ(o.order2_time_scheme, 0);
-    EXPECT_EQ(format2DOptionValue(o, "ORDER2_TIME_SCHEME"), "RK2");
+    EXPECT_EQ(o.order2_time_scheme, 1); // HANCOCK is the default
+    EXPECT_EQ(format2DOptionValue(o, "ORDER2_TIME_SCHEME"), "HANCOCK");
     EXPECT_TRUE(is2DOptionKey("ORDER2_TIME_SCHEME"));
     const auto keys = current2DOptionKeys();
     const auto at = std::find_if(keys.begin(), keys.end(), [](const char* k) {
@@ -191,7 +191,7 @@ TEST(Order2Hancock, OptionParsesFormatsAndIsListed) {
     EXPECT_EQ(o.order2_time_scheme, 0);
 }
 
-TEST(Order2Hancock, WritersKeepTheSchemeAndOmitTheDefault) {
+TEST(Order2Hancock, WritersNameTheSchemeOfEveryOrder2Model) {
     for (const std::string scheme : {"RK2", "HANCOCK"}) {
         SWMM_Engine e = swmm_engine_create();
         const auto inp = write("writer_" + scheme, deck(scheme));
@@ -200,10 +200,7 @@ TEST(Order2Hancock, WritersKeepTheSchemeAndOmitTheDefault) {
         const auto saved = (kDir / ("_hancock_writer_" + scheme + "_written.inp")).string();
         ASSERT_EQ(swmm_model_write(e, saved.c_str()), SWMM_OK);
         const auto text = slurp(saved);
-        if (scheme == "RK2")
-            EXPECT_EQ(text.find("ORDER2_TIME_SCHEME"), std::string::npos);
-        else
-            EXPECT_NE(text.find("ORDER2_TIME_SCHEME     HANCOCK"), std::string::npos);
+        EXPECT_NE(text.find("ORDER2_TIME_SCHEME     " + scheme), std::string::npos) << scheme;
 
         const auto gpkg = (kDir / ("_hancock_writer_" + scheme + ".gpkg")).string();
         std::error_code ec;
@@ -230,12 +227,25 @@ TEST(Order2Hancock, WritersKeepTheSchemeAndOmitTheDefault) {
         if (rc != SWMM_OK)
             std::printf("geopackage plugin unavailable (rc=%d); the .inp round trip ran\n", rc);
     }
+    // The key applies at order 2 only, so a first-order model writes none.
+    auto text = deck("HANCOCK");
+    text.replace(text.find("RECONSTRUCTION_ORDER 2"), 22, "RECONSTRUCTION_ORDER 1");
+    SWMM_Engine e = swmm_engine_create();
+    const auto inp = write("writer_order1", text);
+    ASSERT_EQ(swmm_engine_open(e, inp.c_str(), "", "", nullptr), SWMM_OK)
+        << swmm_get_last_error_msg(e);
+    const auto saved = (kDir / "_hancock_writer_order1_written.inp").string();
+    ASSERT_EQ(swmm_model_write(e, saved.c_str()), SWMM_OK);
+    EXPECT_EQ(slurp(saved).find("ORDER2_TIME_SCHEME"), std::string::npos);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
 }
 
 TEST(Order2Hancock, TheKokkosPluginsServeHancock) {
     SolverOptions2D o;
     o.momentum = Momentum2D::FULL_SWE;
     o.reconstruction_order = 2;
+    o.order2_time_scheme = 0;
     EXPECT_FALSE(requiredSurfaceCapabilities(o, false, false) & OPENSWMM_GPU_CAP_SWE_HANCOCK);
     o.order2_time_scheme = 1;
     const auto need = requiredSurfaceCapabilities(o, false, false);

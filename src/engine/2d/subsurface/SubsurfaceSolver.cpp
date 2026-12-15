@@ -343,7 +343,7 @@ std::string SubsurfaceSolver::initialize(const MeshData& mesh, const InertialEdg
 
     options_ = cfg.options;
     if (options_.independent_clock && opts.rk2Stages())
-        return "GW_CLOCK INDEPENDENT requires first-order groundwater integration (RECONSTRUCTION_ORDER 1, or 2 with ORDER2_TIME_SCHEME HANCOCK).";
+        return "GW_CLOCK INDEPENDENT requires single-stage groundwater integration (RECONSTRUCTION_ORDER 1, or 2 with ORDER2_TIME_SCHEME HANCOCK, the default; not RK2).";
     if (options_.gw_et == "AUTO")
         options_.gw_et = options_.per_subcatch ? "NONE" : "BOTH";
     // GW_ET selects the demand at the column top only. Every closure's table face runs both

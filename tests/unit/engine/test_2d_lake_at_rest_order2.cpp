@@ -88,11 +88,11 @@ std::string hancockDeck(const std::string& base) {
     const std::string dir = "2d_lake_at_rest_order2/";
     std::ifstream in(dir + base + ".inp");
     std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    const std::string key = "RECONSTRUCTION_ORDER   2\n";
+    const std::string key = "ORDER2_TIME_SCHEME     RK2\n";
     const auto at = text.find(key);
     EXPECT_NE(at, std::string::npos) << base;
     if (at != std::string::npos)
-        text.insert(at + key.size(), "ORDER2_TIME_SCHEME     HANCOCK\n");
+        text.replace(at, key.size(), "ORDER2_TIME_SCHEME     HANCOCK\n");
     std::ofstream(dir + "_hancock_" + base + ".inp") << text;
     return "_hancock_" + base;
 }

@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **`ORDER2_TIME_SCHEME HANCOCK` is the order-2 default: results change for every `RECONSTRUCTION_ORDER 2`
+  model that does not name its scheme; first-order and 1D results do not.** MUSCL-Hancock solves each face
+  once per step instead of twice, runs on the CPU marcher, the Kokkos plugins and the WebGPU marcher, and on
+  the EA 2013 decks stays one to three orders of magnitude closer to RK2 than first order does for half of
+  RK2's steps (#251). `ORDER2_TIME_SCHEME RK2` keeps the two-stage scheme, which the coupled-groundwater
+  RK2 profiles still require. The `.inp` and GeoPackage writers record the key for every order-2 model, so
+  a saved deck keeps its meaning. An order-2 checkpoint written before this release restores only under
+  `ORDER2_TIME_SCHEME RK2`. (#307)
 - **`ORDER2_TIME_SCHEME HANCOCK` runs on the WebGPU marcher.** The browser marcher carries the
   MUSCL-Hancock predictor and advertises the capability, so a HANCOCK model in the browser is served
   on the device instead of falling back to the CPU marcher. Its RK2 and first-order results are
