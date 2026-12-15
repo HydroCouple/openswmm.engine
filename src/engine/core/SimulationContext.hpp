@@ -1532,8 +1532,9 @@ struct SimulationContext {
         double step_ext_withdrawal = 0.0;
         /// Issue #295: the part of a backwater's conduit fill that a LID node could not pay from
         /// its port this step, ft3. The water came through the conduit from an outfall, so the
-        /// routing ledger books it as inflow from that outfall; the dynamic wave sets it once per
-        /// step and updateRoutingMassBalance consumes it.
+        /// routing ledger books it as external inflow from that outfall (the outfall backflow
+        /// account); the dynamic wave sets it once per step and updateRoutingMassBalance
+        /// consumes it.
         double step_backwater_fill = 0.0;
 
         // Quality mass balance (per-pollutant, in mass units)

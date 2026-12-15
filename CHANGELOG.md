@@ -65,9 +65,10 @@ retroactive.
   water.** The dynamic wave charges a LID node the whole storage change of a conduit toward an outfall.
   When a backwater filled that conduit during a step and the node's port held nothing, the node's volume
   was clamped at zero and the fill stayed in the system: 0.039 ft³ on a 0.1 ft outlet pipe under a 2.5 ft
-  stage, 0.1 % of the run. The routing ledger now books the part the node cannot pay as inflow from the
-  outfall the water came through. Depths, flows and every node and link series are unchanged; the
-  system outflow series moves by the booked fill at the step it occurs. (#295)
+  stage, 0.1 % of the run. The routing ledger now books the part the node cannot pay as external inflow
+  from the outfall the water came through, the account outfall backflow uses. Depths, flows and every
+  node and link series are unchanged; the system external inflow series moves by the booked fill at the
+  step it occurs. (#295)
 - **A conduit on a LID node opens dry when its port is dry.** The 6.0 cold start seeded a conduit's
   initial depth and volume from its end nodes' reported depths. A LID node reports the depth of its
   stack while its port can sit in unsaturated media, so a conduit leaving it opened holding water the

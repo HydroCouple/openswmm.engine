@@ -4812,8 +4812,8 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
         // Issue #295: a backwater from an outfall fills the conduit, this node owns the whole
         // storage change (share 1), and its port may hold nothing to pay it with. That water
         // came through the conduit from the outfall, so the part the node cannot pay is booked
-        // by the routing ledger as inflow from the outfall instead of being created by the
-        // clamp below. A fill toward a junction keeps the clamp.
+        // by the routing ledger as external inflow from the outfall (the backflow account)
+        // instead of being created by the clamp below. A fill toward a junction keeps the clamp.
         xnode_.unpaid_fill[ui] = 0.0;
         if (volume < 0.0) {
             double from_outfall = 0.0;
