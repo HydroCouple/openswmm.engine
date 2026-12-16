@@ -23,6 +23,20 @@ retroactive.
 
 ## [Unreleased]
 
+- **A `[2D_MESH_FILE]` .2dm lists every bad row, each naming the file and line, and its rows' names are checked when the
+  model opens.** The open stopped at the .2dm's first bad row with one message (`2D_MESH_FILE: error reading '<path>':
+  ...`). Now each refused row is listed with its legacy code, the file as the .inp names it and the row's line in the
+  text (`ERROR 211: invalid number abc in [2D_VERTICES] of mesh.2dm line 4: X.`); a file that cannot be read keeps the
+  one message. The report gives these errors no `at line N of [SECTION]` location, which is the .inp's (owner,
+  2026-12-15). The node of a .2dm `[2D_VERTEX_NODE_MAP]` / `[2D_TRIANGLE_NODE_MAP]` row, and the species, TAG, CELL and
+  TRI of its `[2D_INITIAL_QUALITY]`, `[2D_INITIAL_BED_QUALITY]` and `[2D_BOUNDARY_QUALITY]` rows, were looked up only
+  when the run started; they are now ERROR 209 at the open, worded the same way, as the .inp's rows are. In SWMMVis's
+  lenient open the rows are listed and the model loads. Of the 219,724 such rows in the 7,315 local decks with a
+  readable .2dm, the 14,385 that name nothing (1,986 decks: GUI writer test outputs and the generated
+  `mesh_mixed_1m_sidecar.inp`) were refused by the run already; no deck that opened and ran before is refused.
+  `NumberFields.FileRowErrorNamesTheFileAndLine`; the mesh-file cases of `SixOnlyMeshReadersNameWords` and
+  `SixOnlyNamesAreCheckedAtOpen`; the mesh snapshots now record every bad row and a quality row's line
+  (openswmm.engine.benchmarks#10).
 - **A `[LID_CONTROLS]` REMOVALS name that is neither a pollutant nor a reaction species is ERROR 209 at its row, and
   `-` is a `[POLLUTANTS]` CoPollut name, as in legacy.** A REMOVALS name no section defines was a warning and the
   pair was ignored; now the open reports ERROR 209 naming it at the REMOVALS row's line, after every section is read

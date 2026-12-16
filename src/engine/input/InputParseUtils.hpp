@@ -218,6 +218,38 @@ inline std::string section_error(std::string_view section, std::string err) {
     return "[" + std::string(section) + "] " + err;
 }
 
+/**
+ * @brief Error @p err of the row at line @p line of [@p section] in the file @p file beside the
+ *     .inp (a .2dm or a component file), which has no report location: its text names the file
+ *     and line after the section tag, before v6's own words (owner D-1, 2026-12-15, benchmarks
+ *     #10 P9b slice d). "ERROR 211: invalid number abc in [2D_VERTICES] X." becomes "ERROR 211:
+ *     invalid number abc in [2D_VERTICES] of mesh.2dm line 4: X."; a text without the tag gets
+ *     " in [SECTION] of mesh.2dm line 4" before its final period.
+ * @param[in] file The file as the .inp names it.
+ */
+inline std::string file_row_error(std::string err, std::string_view section, std::string_view file,
+                                  int line) {
+    const std::string tag = "[" + std::string(section) + "]";
+    const std::string where = " of " + std::string(file) + " line " + std::to_string(line);
+    // token_error's " in [SECTION]" (a token holds no space), or section_error's leading tag.
+    std::size_t at = err.find(" in " + tag);
+    if (at != std::string::npos)
+        at += 4 + tag.size();
+    else if (err.starts_with(tag))
+        at = tag.size();
+    else {
+        const bool period = !err.empty() && err.back() == '.';
+        if (period)
+            err.pop_back();
+        return err + " in " + tag + where + (period ? "." : "");
+    }
+    err.insert(at, where);
+    at += where.size();
+    if (at < err.size() && err[at] == ' ')
+        err.insert(at, ":");
+    return err;
+}
+
 // ============================================================================
 // Date/time parsing
 // ============================================================================

@@ -1874,9 +1874,9 @@ TEST(Utf8Bom, MeshFileReaderSeesTheFirstHeader) {
     SolverOptions2D opts;
     std::vector<SurfaceRouter2D::PendingBoundaryRow> bc;
     std::vector<SurfaceRouter2D::PendingEdgeConveyanceRow> ec;
-    const std::string err =
+    const auto err =
         load2DMeshExternalFile(mesh, opts, bc, ec, nullptr, "mesh_bom/bom_header.2dm", "");
-    ASSERT_TRUE(err.empty()) << err;
+    ASSERT_TRUE(err.empty()) << err.front();
     EXPECT_EQ(mesh.n_vertices(), 3);
     EXPECT_EQ(mesh.n_triangles(), 1);
     EXPECT_FALSE(opts.mesh_units_si);
@@ -1887,9 +1887,9 @@ TEST(Utf8Bom, UnitsMarkerOnTheFirstLineIsRead) {
     SolverOptions2D opts;
     std::vector<SurfaceRouter2D::PendingBoundaryRow> bc;
     std::vector<SurfaceRouter2D::PendingEdgeConveyanceRow> ec;
-    const std::string err =
+    const auto err =
         load2DMeshExternalFile(mesh, opts, bc, ec, nullptr, "mesh_bom/bom_units.2dm", "");
-    ASSERT_TRUE(err.empty()) << err;
+    ASSERT_TRUE(err.empty()) << err.front();
     EXPECT_TRUE(opts.mesh_units_si);
     EXPECT_EQ(mesh.n_vertices(), 3);
 
@@ -1926,9 +1926,9 @@ TEST(CtrlZ, BothReadersEndTheFileThereOnlyOnWindows) {
 
     MeshData mesh;
     SolverOptions2D opts;
-    const std::string err =
+    const auto err =
         load2DMeshExternalFile(mesh, opts, bc, ec, nullptr, "mesh_ctrlz/ctrlz.2dm", "");
-    ASSERT_TRUE(err.empty()) << err;
+    ASSERT_TRUE(err.empty()) << err.front();
     EXPECT_EQ(mesh.n_vertices(), kVertices);
 }
 

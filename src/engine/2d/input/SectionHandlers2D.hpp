@@ -648,9 +648,13 @@ parse2DBoundaryQualityLine(const std::vector<std::string>& tokens,
  * - Argument pending_ibq_rows (in,out): Optional borrowed local-bed seed target; null omits its
  * handler.
  * - Argument pending_bq_rows (in,out): Optional borrowed boundary-quality target; null omits its
- * handler.
- * @return Empty on successful InputReader read/adoption; otherwise path-qualified parse/read
- * diagnostic: the sidecar's first refused row with legacy's code and its sidecar line.
+ * handler. The quality rows keep their .2dm line, marked in_mesh_file.
+ * - Argument model (in,out): Optional model context: each node-map row's node is held there
+ * (hold_row_error) and is ERROR 209 naming the file and line if no node is defined once every
+ * section is read; null leaves the names to initialize().
+ * @return Empty on successful InputReader read/adoption; otherwise every refused row (a row's
+ * first error) with legacy's code and the file and line in its text (input::file_row_error), or
+ * one path-qualified read diagnostic.
  * @note Registry excludes 2D_MESH_FILE to prevent recursion. Pre-scans SI marker, then uses
  * detached context for reader errors. Mesh/options/pending rows are direct targets, so errors
  * may leave partial append/mutation; only infiltration parses privately before adoption. No unit
@@ -658,7 +662,7 @@ parse2DBoundaryQualityLine(const std::vector<std::string>& tokens,
  * propagate. Exclusive authoring access; every referenced target must remain stable/alive
  * through synchronous read.
  */
-std::string load2DMeshExternalFile(
+std::vector<std::string> load2DMeshExternalFile(
     MeshData& mesh, SolverOptions2D& opts,
     std::vector<SurfaceRouter2D::PendingBoundaryRow>& pending_bc_rows,
     std::vector<SurfaceRouter2D::PendingEdgeConveyanceRow>& pending_ec_rows, Infil2D* infil,
@@ -666,7 +670,8 @@ std::string load2DMeshExternalFile(
     std::vector<std::string>* warnings = nullptr,
     std::vector<SurfaceRouter2D::PendingInitialQualityRow>* pending_iq_rows = nullptr,
     std::vector<SurfaceRouter2D::PendingInitialBedQualityRow>* pending_ibq_rows = nullptr,
-    std::vector<SurfaceRouter2D::PendingBoundaryQualityRow>* pending_bq_rows = nullptr);
+    std::vector<SurfaceRouter2D::PendingBoundaryQualityRow>* pending_bq_rows = nullptr,
+    openswmm::SimulationContext* model = nullptr);
 
 /**
  * @brief Scan @p inp_path for a `;; UNITS: <value>` comment header and set

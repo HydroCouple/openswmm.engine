@@ -314,12 +314,19 @@ void SurfaceRouter2D::checkRowNames(SimulationContext& ctx) const {
         return;
     const int nt = mesh_.n_triangles();
     const int nc = mesh_.n_cells();
-    // A row's first bad name, in the order initialize() checks them: ERROR 209 at its line.
+    // A row's first bad name, in the order initialize() checks them: ERROR 209 at its line. A
+    // row of the .2dm has no report location, so its text names the file and line (owner D-1,
+    // 2026-12-15, slice d).
     const auto bad = [&](const char* section, int line, const std::string& token,
-                         const std::string& what) {
-        ctx.push_error_at(
-            input::token_error(ERR_NAME, token, "[" + std::string(section) + "] " + what), section,
-            line);
+                         const std::string& what, bool in_mesh_file = false) {
+        std::string msg =
+            input::token_error(ERR_NAME, token, "[" + std::string(section) + "] " + what);
+        if (in_mesh_file)
+            ctx.push_error_at(
+                input::file_row_error(std::move(msg), section, options_.mesh_file.str(), line), {},
+                0);
+        else
+            ctx.push_error_at(std::move(msg), section, line);
     };
     const auto tagged = [&](const std::string& tag, int n) {
         for (int c = 0; c < n && static_cast<std::size_t>(c) < mesh_.tri_tag.size(); ++c)
@@ -388,11 +395,12 @@ void SurfaceRouter2D::checkRowNames(SimulationContext& ctx) const {
         if (r.line <= 0)
             continue;
         if (row_of(r.species) < 0)
-            bad("2D_INITIAL_QUALITY", r.line, r.species, carried);
+            bad("2D_INITIAL_QUALITY", r.line, r.species, carried, r.in_mesh_file);
         else if (!r.all && r.tri < 0 && !tagged(r.tag, nt))
-            bad("2D_INITIAL_QUALITY", r.line, r.tag, "TAG (matches no triangle)");
+            bad("2D_INITIAL_QUALITY", r.line, r.tag, "TAG (matches no triangle)", r.in_mesh_file);
         else if (!r.all && r.tri >= nt)
-            bad("2D_INITIAL_QUALITY", r.line, std::to_string(r.tri + 1), "CELL " + beyond_nt);
+            bad("2D_INITIAL_QUALITY", r.line, std::to_string(r.tri + 1), "CELL " + beyond_nt,
+                r.in_mesh_file);
     }
     for (const auto& r : pending_ibq_rows_) {
         if (r.line <= 0)
@@ -400,20 +408,23 @@ void SurfaceRouter2D::checkRowNames(SimulationContext& ctx) const {
         const int sp = row_of(r.species);
         if (sp < 0 || sp == L.temp_row)
             bad("2D_INITIAL_BED_QUALITY", r.line, r.species,
-                "bed species (a carried pollutant or __WATER_AGE__, not __TEMPERATURE__)");
+                "bed species (a carried pollutant or __WATER_AGE__, not __TEMPERATURE__)",
+                r.in_mesh_file);
         else if (!r.all && r.tri < 0 && !tagged(r.tag, nc))
-            bad("2D_INITIAL_BED_QUALITY", r.line, r.tag, "TAG (matches no mesh cell)");
+            bad("2D_INITIAL_BED_QUALITY", r.line, r.tag, "TAG (matches no mesh cell)",
+                r.in_mesh_file);
         else if (!r.all && r.tri >= nc)
-            bad("2D_INITIAL_BED_QUALITY", r.line, std::to_string(r.tri + 1), "CELL " + beyond_nc);
+            bad("2D_INITIAL_BED_QUALITY", r.line, std::to_string(r.tri + 1), "CELL " + beyond_nc,
+                r.in_mesh_file);
     }
     for (const auto& r : pending_bq_rows_) {
         if (r.line <= 0)
             continue;
         if (r.tri < 0 || r.tri >= nt)
             bad("2D_BOUNDARY_QUALITY", r.line, std::to_string(r.tri),
-                "TRI (off the mesh, " + std::to_string(nt) + " triangles)");
+                "TRI (off the mesh, " + std::to_string(nt) + " triangles)", r.in_mesh_file);
         else if (row_of(r.species) < 0)
-            bad("2D_BOUNDARY_QUALITY", r.line, r.species, carried);
+            bad("2D_BOUNDARY_QUALITY", r.line, r.species, carried, r.in_mesh_file);
     }
 }
 

@@ -2064,20 +2064,48 @@ TEST(NumberFields, SixOnlyMeshReadersNameWords) {
         << slurp(rpt);
     EXPECT_NE(lenientOpen(inp), 0);
 
-    // A [2D_MESH_FILE]: one message, its first bad row with the code and the mesh file's line.
+    // A [2D_MESH_FILE]: every bad row, with the code and the mesh file and line in the text (owner
+    // D-1, 2026-12-15, slice d); the report has no location for a row of another file.
     text = slurp(deck);
     text = text.substr(0, text.find("[2D_VERTICES]")) +
            "[2D_MESH_FILE]\nFILE _six_mesh2d_case.2dm\n\n[REPORT]\nINPUT NO\n";
     std::ofstream(inp) << text;
     std::ofstream("number_fields/_six_mesh2d_case.2dm")
         << "[2D_VERTICES]\n0 0 -10\n10 0 -10\nabc 10 -10\n0 10 -10\n"
-           "[2D_TRIANGLES]\n0 1 2 0.03\n0 2 3 x\n";
+           "[2D_TRIANGLES]\n0 1 2 0.03\n0 2 3 x\n"
+           "[2D_VERTEX_NODE_MAP]\n0 J9 x 1.0\n";
+    const Lines mesh_file_rows{
+        "ERROR 211: invalid number abc in [2D_VERTICES] of _six_mesh2d_case.2dm line 4: X.",
+        "ERROR 211: invalid number x in [2D_TRIANGLES] of _six_mesh2d_case.2dm line 8: MANNINGS_N.",
+        "ERROR 211: invalid number x in [2D_VERTEX_NODE_MAP] of _six_mesh2d_case.2dm line 10: CD."};
     v6First(inp, "number_fields/_six_message_case.v6");
-    EXPECT_NE(slurp(rpt).find("2D_MESH_FILE: error reading 'number_fields/_six_mesh2d_case.2dm': "
-                              "ERROR 211: invalid number abc in [2D_VERTICES] X. at line 4 of "
-                              "[2D_VERTICES]"),
-              std::string::npos)
-        << slurp(rpt);
+    EXPECT_EQ(allErrors(rpt), mesh_file_rows) << slurp(rpt);
+    EXPECT_EQ(lenientOpen(inp), 0) << slurp(rpt);
+    EXPECT_EQ(allErrors(rpt), mesh_file_rows) << slurp(rpt);
+}
+
+// A row of a file beside the .inp has no report location, so its error's text names the file and
+// line after the section tag, before v6's own words (owner D-1, 2026-12-15, slice d).
+TEST(NumberFields, FileRowErrorNamesTheFileAndLine) {
+    using openswmm::input::file_row_error;
+    EXPECT_EQ(file_row_error("  ERROR 211: invalid number abc in [2D_VERTICES] X.", "2D_VERTICES",
+                             "m.2dm", 4),
+              "  ERROR 211: invalid number abc in [2D_VERTICES] of m.2dm line 4: X.");
+    EXPECT_EQ(file_row_error("  ERROR 211: invalid number abc in [REACTION_COEFFICIENTS]: kb.",
+                             "REACTION_COEFFICIENTS", "m.rxn", 12),
+              "  ERROR 211: invalid number abc in [REACTION_COEFFICIENTS] of m.rxn line 12: kb.");
+    EXPECT_EQ(file_row_error("  ERROR 205: invalid keyword A in [S].", "S", "f", 1),
+              "  ERROR 205: invalid keyword A in [S] of f line 1.");
+    // A token that spells the tag is not the tag.
+    EXPECT_EQ(file_row_error("  ERROR 211: invalid number [S] in [S] X.", "S", "f", 2),
+              "  ERROR 211: invalid number [S] in [S] of f line 2: X.");
+    // section_error's form, v6's text after a leading tag.
+    EXPECT_EQ(file_row_error("[S] WALL_GEOMETRY must be YES or NO.", "S", "m.rxn", 5),
+              "[S] of m.rxn line 5: WALL_GEOMETRY must be YES or NO.");
+    // No tag: the section is named before the final period, or at the end.
+    EXPECT_EQ(file_row_error("  ERROR 209: undefined object X.", "S", "m.rxn", 30),
+              "  ERROR 209: undefined object X in [S] of m.rxn line 30.");
+    EXPECT_EQ(file_row_error("no period", "S", "f", 3), "no period in [S] of f line 3");
 }
 
 // The node-LID sections (benchmarks #10 P9b slice b4): each token after a row's first in
@@ -2396,7 +2424,8 @@ TEST(NumberFields, SixOnlyNamesAreCheckedAtOpen) {
     EXPECT_EQ(allErrors(rpt),
               Lines{undefined("__TEMPERATURE__", heat, "*         __TEMPERATURE__  1.0")})
         << slurp(rpt);
-    // Rows read from a [2D_MESH_FILE] have no .inp line: the run checks them, as before.
+    // Rows read from a [2D_MESH_FILE], the forms above: checked at the open too, each error
+    // naming the file and line (owner D-1, 2026-12-15, slice d), the report no location.
     text = slurp("number_fields/six_mesh2d.inp");
     text = text.substr(0, text.find("[2D_VERTICES]")) +
            "[2D_MESH_FILE]\nFILE _six_names_case.2dm\n\n[REPORT]\nINPUT NO\n";
@@ -2404,8 +2433,35 @@ TEST(NumberFields, SixOnlyNamesAreCheckedAtOpen) {
     std::ofstream("number_fields/_six_names_case.2dm")
         << "[2D_VERTICES]\n0 0 -10\n10 0 -10\n10 10 -10\n0 10 -10\n"
            "[2D_TRIANGLES]\n0 1 2 0.03\n0 2 3 0.03\n"
-           "[2D_INITIAL_QUALITY]\n* TSX 1.5\n";
-    EXPECT_EQ(v6FirstRowError(inp, "number_fields/_six_names_case.v6"), "") << slurp(rpt);
+           "[2D_VERTEX_NODE_MAP]\n0 J9 0.7 1.0\n"
+           "[2D_TRIANGLE_NODE_MAP]\n1 J8 * 1.5\n"
+           "[2D_INITIAL_QUALITY]\n* TSX 1.5\nCELL 7 TSS 2.0\nTAG FAR TSS 1.0\n"
+           "[2D_INITIAL_BED_QUALITY]\n* __TEMPERATURE__ 1.0\nCELL 8 TSS 3.0\nTAG FAR TSS 0.6\n"
+           "[2D_BOUNDARY_QUALITY]\n7 0 TSS 1.0\n1 0 TSY 1.0\n";
+    const auto in_mesh_file = [](const std::string& name, const std::string& section, int line,
+                                 const std::string& what) {
+        return "ERROR 209: undefined object " + name + " in [" + section +
+               "] of _six_names_case.2dm line " + std::to_string(line) + ": " + what + ".";
+    };
+    const std::string carried = "species (a carried pollutant or reactions-component species, "
+                                "or __WATER_AGE__ / __TEMPERATURE__ with that option on)";
+    const Lines from_mesh_file{
+        in_mesh_file("J9", "2D_VERTEX_NODE_MAP", 10, "node"),
+        in_mesh_file("J8", "2D_TRIANGLE_NODE_MAP", 12, "node"),
+        in_mesh_file("TSX", "2D_INITIAL_QUALITY", 14, carried),
+        in_mesh_file("7", "2D_INITIAL_QUALITY", 15, "CELL (beyond the mesh, 2 triangles)"),
+        in_mesh_file("FAR", "2D_INITIAL_QUALITY", 16, "TAG (matches no triangle)"),
+        in_mesh_file("__TEMPERATURE__", "2D_INITIAL_BED_QUALITY", 18,
+                     "bed species (a carried pollutant or __WATER_AGE__, not __TEMPERATURE__)"),
+        in_mesh_file("8", "2D_INITIAL_BED_QUALITY", 19, "CELL (beyond the mesh, 2 cells)"),
+        in_mesh_file("FAR", "2D_INITIAL_BED_QUALITY", 20, "TAG (matches no mesh cell)"),
+        in_mesh_file("7", "2D_BOUNDARY_QUALITY", 22, "TRI (off the mesh, 2 triangles)"),
+        in_mesh_file("TSY", "2D_BOUNDARY_QUALITY", 23, carried)};
+    v6First(inp, "number_fields/_six_names_case.v6");
+    EXPECT_EQ(allErrors(rpt), from_mesh_file) << slurp(rpt);
+    EXPECT_EQ(slurp(rpt).find(" at line "), std::string::npos) << slurp(rpt);
+    EXPECT_EQ(lenientOpen(inp), 0) << slurp(rpt);
+    EXPECT_EQ(allErrors(rpt), from_mesh_file) << slurp(rpt);
 
     // The groundwater and snow rows, two in one section too; a GW row's first name only.
     text = slurp("number_fields/six_gw2d.inp");

@@ -1812,11 +1812,25 @@ makeLinedRowsHandler(std::vector<Row>& rows,
 using NodeMapLineParser = std::string (*)(const std::vector<std::string>&, MeshData&, TagIndex*);
 
 /**
+ * @brief When a node-map row's held ERROR 209 is reported: initialize() reads the row (a mesh
+ *        with a triangle, IGNORE_2D off) and @p node, the node it couples to, is not defined.
+ * @param[in] mesh The mesh the row couples; must outlive the held error.
+ */
+std::function<bool(const openswmm::SimulationContext&)> nodeMapNodeUndefined(const MeshData& mesh,
+                                                                             std::string node) {
+    return [&mesh, node = std::move(node)](const openswmm::SimulationContext& c) {
+        return !c.options.ignore_2d && mesh.n_vertices() >= 3 && mesh.n_triangles() >= 1 &&
+               c.node_names.find(node) < 0;
+    };
+}
+
+/**
  * @brief makeTagIndexedSectionHandler for a node-map section of the .inp: the node a row
  *        couples to is checked once every section is read, and an undefined one is ERROR 209
  *        at the row, as legacy reports an undefined name (benchmarks #10 P9b c-names).
  * @details initialize() resolves the names, and uses none under IGNORE_2D or without a mesh,
- *          so nothing is reported then; it checks the rows of a .2dm and of the API itself.
+ *          so nothing is reported then; load2DMeshExternalFile holds a .2dm's rows the same
+ *          way, and initialize() checks the API's itself.
  * @param[in,out] mesh The mesh the rows couple; must outlive the read.
  * @param[in] parse The section's row parser.
  * @param[in] section The section's tag in brackets, for the error.
@@ -1834,10 +1848,7 @@ HandlerOf<std::string_view> makeInpNodeMapHandler(MeshData& mesh, NodeMapLinePar
                 const std::string& node = tokens[1];
                 ctx.hold_row_error(
                     openswmm::input::token_error(ERR_NAME, node, std::string(section) + " node"),
-                    [&mesh, node](const openswmm::SimulationContext& c) {
-                        return !c.options.ignore_2d && mesh.n_vertices() >= 3 &&
-                               mesh.n_triangles() >= 1 && c.node_names.find(node) < 0;
-                    });
+                    nodeMapNodeUndefined(mesh, node));
                 return err;
             },
             ctx, lines);
@@ -2825,9 +2836,13 @@ void readSidecarSections(const std::string& path, const input::SectionRegistry& 
  * @param[in,out] pending_ibq_rows Optional borrowed local-bed seed target; null omits its
  * handler.
  * @param[in,out] pending_bq_rows Optional borrowed boundary-quality target; null omits its
- * handler.
- * @return Empty on successful InputReader read/adoption; otherwise path-qualified parse/read
- * diagnostic: the sidecar's first refused row with legacy's code and its sidecar line.
+ * handler. The quality rows keep their .2dm line, marked in_mesh_file.
+ * @param[in,out] model Optional model context: each node-map row's node is held there
+ * (hold_row_error) and is ERROR 209 naming the file and line if no node is defined once every
+ * section is read; null leaves the names to initialize().
+ * @return Empty on successful InputReader read/adoption; otherwise every refused row (a row's
+ * first error) with legacy's code and the file and line in its text (input::file_row_error), or
+ * one path-qualified read diagnostic.
  * @note Registry excludes 2D_MESH_FILE to prevent recursion. Pre-scans SI marker, then uses
  * detached context for reader errors. Mesh/options/pending rows are direct targets, so errors
  * may leave partial append/mutation; only infiltration parses privately before adoption. No unit
@@ -2835,7 +2850,7 @@ void readSidecarSections(const std::string& path, const input::SectionRegistry& 
  * propagate. Exclusive authoring access; every referenced target must remain stable/alive
  * through synchronous read.
  */
-std::string
+std::vector<std::string>
 load2DMeshExternalFile(MeshData& mesh, SolverOptions2D& opts,
                        std::vector<SurfaceRouter2D::PendingBoundaryRow>& pending_bc_rows,
                        std::vector<SurfaceRouter2D::PendingEdgeConveyanceRow>& pending_ec_rows,
@@ -2843,7 +2858,8 @@ load2DMeshExternalFile(MeshData& mesh, SolverOptions2D& opts,
                        const std::string& inp_base_dir, std::vector<std::string>* warnings,
                        std::vector<SurfaceRouter2D::PendingInitialQualityRow>* pending_iq_rows,
                        std::vector<SurfaceRouter2D::PendingInitialBedQualityRow>* pending_ibq_rows,
-                       std::vector<SurfaceRouter2D::PendingBoundaryQualityRow>* pending_bq_rows) {
+                       std::vector<SurfaceRouter2D::PendingBoundaryQualityRow>* pending_bq_rows,
+                       openswmm::SimulationContext* model) {
     namespace fs = std::filesystem;
 
     // Resolve path
@@ -2852,6 +2868,29 @@ load2DMeshExternalFile(MeshData& mesh, SolverOptions2D& opts,
     fs::path p = openswmm::io::utf8_path(mesh_file);
     if (p.is_relative() && !inp_base_dir.empty())
         p = openswmm::io::utf8_path(inp_base_dir) / p;
+
+    // The read's own context: each row's errors, at the row's .2dm line (readSidecarSections).
+    openswmm::SimulationContext dummy;
+    // The open checks some names of a .2dm row once every section is read, as an .inp row's,
+    // and words an error with the file and the row's line (owner D-1, 2026-12-15, benchmarks
+    // #10 P9b slice d): a quality row keeps its line; a node-map row's node is held in @p model.
+    const auto keep_line = [&dummy](auto& rows, std::size_t before) {
+        if (rows.size() > before) {
+            rows.back().line = dummy.input_row_line();
+            rows.back().in_mesh_file = true;
+        }
+    };
+    const auto hold_node = [&dummy, &mesh, &mesh_file,
+                            model](const std::vector<std::string>& tokens, const char* section) {
+        if (model == nullptr)
+            return;
+        const std::string& node = tokens[1];
+        model->hold_row_error(
+            input::file_row_error(
+                input::token_error(ERR_NAME, node, "[" + std::string(section) + "] node"), section,
+                mesh_file, dummy.input_row_line()),
+            nodeMapNodeUndefined(mesh, node));
+    };
 
     // Build a minimal registry (no 2D_MESH_FILE — prevents recursion)
     openswmm::input::SectionRegistry mini;
@@ -2876,16 +2915,24 @@ load2DMeshExternalFile(MeshData& mesh, SolverOptions2D& opts,
         makeSectionHandler<std::string_view>([&mesh](const std::vector<std::string>& tokens) {
             return parse2DInitialHglLine(tokens, mesh);
         }));
-    mini.register_custom_views("2D_VERTEX_NODE_MAP",
-                               makeTagIndexedSectionHandler<std::string_view>(
-                                   [&mesh](const std::vector<std::string>& tokens, TagIndex& ix) {
-                                       return parse2DVertexNodeMapLine(tokens, mesh, &ix);
-                                   }));
-    mini.register_custom_views("2D_TRIANGLE_NODE_MAP",
-                               makeTagIndexedSectionHandler<std::string_view>(
-                                   [&mesh](const std::vector<std::string>& tokens, TagIndex& ix) {
-                                       return parse2DTriangleNodeMapLine(tokens, mesh, &ix);
-                                   }));
+    mini.register_custom_views(
+        "2D_VERTEX_NODE_MAP",
+        makeTagIndexedSectionHandler<std::string_view>(
+            [&mesh, &hold_node](const std::vector<std::string>& tokens, TagIndex& ix) {
+                std::string err = parse2DVertexNodeMapLine(tokens, mesh, &ix);
+                if (err.empty())
+                    hold_node(tokens, "2D_VERTEX_NODE_MAP");
+                return err;
+            }));
+    mini.register_custom_views(
+        "2D_TRIANGLE_NODE_MAP",
+        makeTagIndexedSectionHandler<std::string_view>(
+            [&mesh, &hold_node](const std::vector<std::string>& tokens, TagIndex& ix) {
+                std::string err = parse2DTriangleNodeMapLine(tokens, mesh, &ix);
+                if (err.empty())
+                    hold_node(tokens, "2D_TRIANGLE_NODE_MAP");
+                return err;
+            }));
     mini.register_custom_views(
         "2D_SUBCATCHMENT_CELL_MAP",
         makeSectionHandler<std::string_view>([&mesh](const std::vector<std::string>& tokens) {
@@ -2904,26 +2951,35 @@ load2DMeshExternalFile(MeshData& mesh, SolverOptions2D& opts,
     // travel with the mesh they address). Registered only when the caller
     // passes the pending stores, so older callers are unchanged.
     if (pending_iq_rows)
-        mini.register_custom_views("2D_INITIAL_QUALITY",
-                                   makeSectionHandler<std::string_view>(
-                                       [pending_iq_rows](const std::vector<std::string>& tokens) {
-                                           return parse2DInitialQualityLine(tokens,
-                                                                            *pending_iq_rows);
-                                       }));
+        mini.register_custom_views(
+            "2D_INITIAL_QUALITY",
+            makeSectionHandler<std::string_view>(
+                [pending_iq_rows, &keep_line](const std::vector<std::string>& tokens) {
+                    const std::size_t before = pending_iq_rows->size();
+                    std::string err = parse2DInitialQualityLine(tokens, *pending_iq_rows);
+                    keep_line(*pending_iq_rows, before);
+                    return err;
+                }));
     if (pending_ibq_rows)
-        mini.register_custom_views("2D_INITIAL_BED_QUALITY",
-                                   makeSectionHandler<std::string_view>(
-                                       [pending_ibq_rows](const std::vector<std::string>& tokens) {
-                                           return parse2DInitialBedQualityLine(tokens,
-                                                                               *pending_ibq_rows);
-                                       }));
+        mini.register_custom_views(
+            "2D_INITIAL_BED_QUALITY",
+            makeSectionHandler<std::string_view>(
+                [pending_ibq_rows, &keep_line](const std::vector<std::string>& tokens) {
+                    const std::size_t before = pending_ibq_rows->size();
+                    std::string err = parse2DInitialBedQualityLine(tokens, *pending_ibq_rows);
+                    keep_line(*pending_ibq_rows, before);
+                    return err;
+                }));
     if (pending_bq_rows)
-        mini.register_custom_views("2D_BOUNDARY_QUALITY",
-                                   makeSectionHandler<std::string_view>(
-                                       [pending_bq_rows](const std::vector<std::string>& tokens) {
-                                           return parse2DBoundaryQualityLine(tokens,
-                                                                             *pending_bq_rows);
-                                       }));
+        mini.register_custom_views(
+            "2D_BOUNDARY_QUALITY",
+            makeSectionHandler<std::string_view>(
+                [pending_bq_rows, &keep_line](const std::vector<std::string>& tokens) {
+                    const std::size_t before = pending_bq_rows->size();
+                    std::string err = parse2DBoundaryQualityLine(tokens, *pending_bq_rows);
+                    keep_line(*pending_bq_rows, before);
+                    return err;
+                }));
 
     // §11A — external .2dm may carry its own [2D_EDGE_CONVEYANCE].
     mini.register_custom_views("2D_EDGE_CONVEYANCE",
@@ -2964,23 +3020,22 @@ load2DMeshExternalFile(MeshData& mesh, SolverOptions2D& opts,
     // the right flag. path_utf8, not p.string(): the error text and
     // utf8_path both take UTF-8, and string() would re-encode to ANSI.
     const std::string p_utf8 = openswmm::io::path_utf8(p);
-    openswmm::SimulationContext dummy;
     readSidecarSections(p_utf8, mini, opts, dummy);
-    // One message for the sidecar (owner, 2026-12-14): its first refused row in file order, with
-    // legacy's code and the sidecar's own line (benchmarks #10 P9b). An unopenable file has
-    // only the message.
+    // Every refused row of the sidecar in file order (each handler lists one error a row):
+    // legacy's code, with the file as the .inp names it and the row's line in the text (owner
+    // D-1, 2026-12-15, benchmarks #10 P9b slice d). An unopenable file has only the message.
     if (!dummy.errors.empty()) {
-        const std::string& err = dummy.errors.front();
-        std::string msg = "2D_MESH_FILE: error reading '" + p_utf8 +
-                          "': " + err.substr(std::min(err.find_first_not_of(' '), err.size()));
-        if (!dummy.error_locations.empty() && dummy.error_locations.front().line > 0)
-            msg += " at line " + std::to_string(dummy.error_locations.front().line) + " of [" +
-                   dummy.error_locations.front().section + "]";
-        return msg;
+        dummy.error_locations.resize(dummy.errors.size());
+        std::vector<std::string> errors;
+        for (std::size_t i = 0; i < dummy.errors.size(); ++i) {
+            const auto& loc = dummy.error_locations[i];
+            errors.push_back(
+                input::file_row_error(dummy.errors[i], loc.section, mesh_file, loc.line));
+        }
+        return errors;
     }
-    if (dummy.error_code != 0) {
-        return "2D_MESH_FILE: error reading '" + p_utf8 + "': " + dummy.error_message;
-    }
+    if (dummy.error_code != 0)
+        return {"2D_MESH_FILE: error reading '" + p_utf8 + "': " + dummy.error_message};
 
     if (infil != nullptr) {
         if (!sidecar_infil.defaults().empty())

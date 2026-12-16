@@ -134,8 +134,11 @@ std::string dumpMeshFile(const std::string& path) {
     std::vector<PendingInitialQualityRow> iq;
     std::vector<PendingInitialBedQualityRow> ibq;
     std::vector<PendingBoundaryQualityRow> bq;
-    const std::string ret =
-        load2DMeshExternalFile(mesh, opts, bc, ec, &infil, path, "", &warnings, &iq, &ibq, &bq);
+    // Every refused row, one a line (benchmarks #10 P9b slice d); "" for a clean read.
+    std::string ret;
+    for (const auto& e :
+         load2DMeshExternalFile(mesh, opts, bc, ec, &infil, path, "", &warnings, &iq, &ibq, &bq))
+        ret += (ret.empty() ? "" : "\n") + e;
     std::ostringstream o;
     o << "return=";
     dump(o, ret);

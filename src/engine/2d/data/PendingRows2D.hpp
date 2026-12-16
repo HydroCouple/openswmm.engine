@@ -87,12 +87,13 @@ struct PendingEdgeConveyanceRow {
  *          is `* < TAG < CELL`, the D-I3 order the infiltration rows use.
  */
 struct PendingInitialQualityRow {
-    int tri = -1;        ///< 0-based cell, or -1 for TAG / '*' scope
-    std::string tag;     ///< tag name; empty with tri >= 0 or for '*'
-    bool all = false;    ///< the '*' spelling
-    std::string species; ///< name in [POLLUTANTS]
-    double conc = 0.0;   ///< species units (mass = conc x cell volume)
-    int line = 0;        ///< the row's .inp line, 0 for a row from a .2dm or the API
+    int tri = -1;              ///< 0-based cell, or -1 for TAG / '*' scope
+    std::string tag;           ///< tag name; empty with tri >= 0 or for '*'
+    bool all = false;          ///< the '*' spelling
+    std::string species;       ///< name in [POLLUTANTS]
+    double conc = 0.0;         ///< species units (mass = conc x cell volume)
+    int line = 0;              ///< the row's file line, 0 for a row from the API
+    bool in_mesh_file = false; ///< read from the [2D_MESH_FILE] .2dm; line is its line
 };
 
 /**
@@ -108,7 +109,8 @@ struct PendingInitialBedQualityRow {
     bool all = false;
     std::string species;
     double conc = 0.0;
-    int line = 0; ///< the row's .inp line, 0 for a row from a .2dm or the API
+    int line = 0;              ///< the row's file line, 0 for a row from the API
+    bool in_mesh_file = false; ///< read from the [2D_MESH_FILE] .2dm; line is its line
 };
 
 /// S2 — one `[2D_BOUNDARY_QUALITY]` row: `TRI EDGE SPECIES CONC`, the same
@@ -117,10 +119,11 @@ struct PendingInitialBedQualityRow {
 /// leaves at the cell's concentration, so no row is needed for it.
 struct PendingBoundaryQualityRow {
     int tri = 0;
-    int edge = 0;        ///< 0..2
-    std::string species; ///< name in [POLLUTANTS]
-    double conc = 0.0;   ///< species units
-    int line = 0;        ///< the row's .inp line, 0 for a row from a .2dm or the API
+    int edge = 0;              ///< 0..2
+    std::string species;       ///< name in [POLLUTANTS]
+    double conc = 0.0;         ///< species units
+    int line = 0;              ///< the row's file line, 0 for a row from the API
+    bool in_mesh_file = false; ///< read from the [2D_MESH_FILE] .2dm; line is its line
 };
 
 } // namespace openswmm::twoD

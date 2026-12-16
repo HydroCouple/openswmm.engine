@@ -161,14 +161,15 @@ public:
      */
     void initialize(SimulationContext& ctx);
     /**
-     * @brief List each bad name in the .inp rows initialize() reads, as legacy reads every row
-     * (benchmarks #10 P9b c-names): ERROR 209 naming it at the row's line, a row's first.
+     * @brief List each bad name in the .inp and .2dm rows initialize() reads, as legacy reads
+     * every row (benchmarks #10 P9b c-names, slice d): ERROR 209 naming it at the row's line, a
+     * row's first; a .2dm row's text names the file and line (owner D-1, 2026-12-15).
      * @details [2D_COVERAGES] land use, TAG and CELL; [2D_LOADINGS] species, TAG and CELL;
      * [2D_CURB_LENGTH] TAG and CELL; [2D_INITIAL_QUALITY] / [2D_INITIAL_BED_QUALITY] species,
      * TAG and CELL; [2D_BOUNDARY_QUALITY] TRI and species. initialize()'s rules, and nothing when
      * it would refuse the rows otherwise (no mesh, IGNORE_2D, no carried species, no land uses),
      * so a model it passes opens as before. A loadings or curb TAG matching no cell is new here.
-     * Rows from a .2dm or the API (line 0) are left to initialize(), which checks them again.
+     * Rows from the API (line 0) are left to initialize(), which checks every row again.
      * @param[in,out] ctx Final names, options and species; receives the errors.
      */
     void checkRowNames(SimulationContext& ctx) const;
