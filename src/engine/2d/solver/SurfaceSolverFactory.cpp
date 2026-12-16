@@ -743,7 +743,7 @@ std::unique_ptr<ISurfaceSolver> makeSurfaceSolver(const SolverOptions2D& opts, s
     };
     const long dev_floor = floor_for("OPENSWMM_2D_MIN_PARALLEL_CELLS_DEVICE", 10000);
     const long omp_floor =
-        floor_for("OPENSWMM_2D_MIN_PARALLEL_CELLS", std::numeric_limits<long>::max());
+        floor_for("OPENSWMM_2D_MIN_PARALLEL_CELLS", (std::numeric_limits<long>::max)());
 
 #ifdef OPENSWMM_ENABLE_METAL_FACES
     // Apple silicon: the Metal surface window, faster than the OpenMP plugin for a model in its
