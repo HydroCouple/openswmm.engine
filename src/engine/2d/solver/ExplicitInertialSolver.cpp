@@ -2092,6 +2092,7 @@ void ExplicitInertialSolver::refreshConveyance() {
 }
 
 void ExplicitInertialSolver::checkSweRange() const {
+    perf::ProcessTimer scan_timer(perf::ProcessPhase::surface_swe_scan);
     // On a large mesh the serial scan capped the face pass's thread scaling, so
     // past the compaction gate the team runs it and the lowest failing cell is
     // refused, as in the serial scan. Below the gate the serial scan stays: it
@@ -4619,6 +4620,7 @@ void ExplicitInertialSolver::atGroundwaterCheck(double end, const std::function<
 }
 
 void ExplicitInertialSolver::runMacroCycle(double dt0, int nsub, double time) {
+    perf::ProcessTimer cycle_timer(perf::ProcessPhase::surface_macro_cycles);
     const bool independent = gw_ && gw_->independentClock();
     const int K = static_cast<int>(cells_by_tier_.size());
     static const bool dbg_invariant = [] {
@@ -4982,11 +4984,15 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
                     continue;
                 break;
             }
-            settleAccumulators();
+            {
+                perf::ProcessTimer settle_timer(perf::ProcessPhase::surface_tail_settle);
+                settleAccumulators();
+            }
             const int nt = std::max(1, static_cast<int>(std::ceil(remaining / dt0_)));
             const double dt_tail = remaining / nt;
             const int Kgw = static_cast<int>(cells_by_tier_.size());
             for (int s = 0; s < nt; ++s) {
+                perf::ProcessTimer tail_timer(perf::ProcessPhase::surface_tail_steps);
                 if (rk2_) {
                     runRk2Step(dt_tail, t + s * dt_tail);
                     if (!gw_)

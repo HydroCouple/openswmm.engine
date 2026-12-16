@@ -108,6 +108,14 @@ enum class ProcessPhase : std::size_t {
     outfall_pre,
     surface_node_rows,
     surface_pinned_sync,
+    // X3-P1 (2026-12-16): the LTS schedule's own scopes. One full tiered macro
+    // cycle (self time: what its face and cell passes do not claim), the global
+    // tail's settle and each of its steps, and the FULL_SWE range scan, which the
+    // faces phase used to hold.
+    surface_macro_cycles,
+    surface_tail_settle,
+    surface_tail_steps,
+    surface_swe_scan,
     count
 };
 struct ProcessPhaseName {
@@ -181,7 +189,11 @@ inline constexpr std::array<ProcessPhaseName, std::size_t(ProcessPhase::count)> 
      {"HYD", "step_outfall_depths"},
      {"HYD", "outfall_pre"},
      {"2D", "node_rows"},
-     {"2D", "pinned_sync"}}};
+     {"2D", "pinned_sync"},
+     {"2D", "macro_cycles"},
+     {"2D", "tail_settle"},
+     {"2D", "tail_steps"},
+     {"2D", "swe_scan"}}};
 inline std::array<std::atomic<double>, std::size_t(ProcessPhase::count)> process_seconds{};
 inline std::array<std::atomic<unsigned long long>, std::size_t(ProcessPhase::count)>
     process_calls{};

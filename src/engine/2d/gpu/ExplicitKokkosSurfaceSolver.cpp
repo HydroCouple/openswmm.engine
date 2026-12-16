@@ -3355,6 +3355,7 @@ void ExplicitKokkosSurfaceSolver::fireExchange(double dt_c, int pass) {
 }
 
 void ExplicitKokkosSurfaceSolver::runMacroCycle(double dt0, int nsub) {
+    kperf::count_macro_cycle();
     const int K = K_;
     // HANCOCK under LTS: the cycle fits the gradients and the half-step increments at the start
     // of each cell's interval, over the cell's own step; the face pass reads them (== serial).
@@ -4748,6 +4749,7 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
         const int nt = std::max(1, static_cast<int>(std::ceil(remaining / dt0_)));
         const double dt_tail = remaining / nt;
         for (int step = 0; step < nt; ++step) {
+            kperf::count_tail_step();
             if (rk2_) {
                 runRk2Step(dt_tail);
                 continue;

@@ -83,6 +83,8 @@ struct KernelEntry {
 
 struct Counters {
     long n_advance = 0;
+    /// Tiered macro cycles and global tail steps of the advance loop (X3-P1).
+    long n_macro_cycle = 0, n_tail_step = 0;
     long n_launch = 0; ///< parallel_for + reduce + scan
     long n_fence = 0;
     double sec_fence = 0.0;
@@ -334,6 +336,30 @@ inline void count_advance() {
         ++g.n_advance;
 }
 
+/**
+ * @brief Count one tiered macro cycle of the advance loop when profiling is enabled (X3-P1).
+ * @post Increments the active n_macro_cycle counter only when both a Scope and perf::enabled()
+ * exist.
+ */
+inline void count_macro_cycle() {
+    if (!active)
+        return;
+    if (perf::enabled())
+        ++active->n_macro_cycle;
+}
+
+/**
+ * @brief Count one global tail step of the advance loop when profiling is enabled (X3-P1).
+ * @post Increments the active n_tail_step counter only when both a Scope and perf::enabled()
+ * exist.
+ */
+inline void count_tail_step() {
+    if (!active)
+        return;
+    if (perf::enabled())
+        ++active->n_tail_step;
+}
+
 /// Which way a direct (non-Kokkos) copy moved bytes, for count_direct().
 enum class Direct { ToDevice, ToHost, Fill };
 
@@ -398,13 +424,13 @@ inline void dump() {
         return;
     const double adv = static_cast<double>(g.n_advance);
     std::fprintf(stderr,
-                 "[PERF-2D-KOKKOS] advances=%ld launches=%ld launches_per_advance=%.1f "
-                 "fences=%ld fence_s=%.4f deep_copies=%ld "
+                 "[PERF-2D-KOKKOS] advances=%ld macro_cycles=%ld tail_steps=%ld launches=%ld "
+                 "launches_per_advance=%.1f fences=%ld fence_s=%.4f deep_copies=%ld "
                  "h2d_bytes=%llu d2h_bytes=%llu samespace_bytes=%llu fill_bytes=%llu "
                  "h2d_bytes_per_advance=%.0f d2h_bytes_per_advance=%.0f\n",
-                 g.n_advance, g.n_launch, g.n_launch / adv, g.n_fence, g.sec_fence, g.n_deep_copy,
-                 g.bytes_h2d, g.bytes_d2h, g.bytes_same, g.bytes_fill, g.bytes_h2d / adv,
-                 g.bytes_d2h / adv);
+                 g.n_advance, g.n_macro_cycle, g.n_tail_step, g.n_launch, g.n_launch / adv,
+                 g.n_fence, g.sec_fence, g.n_deep_copy, g.bytes_h2d, g.bytes_d2h, g.bytes_same,
+                 g.bytes_fill, g.bytes_h2d / adv, g.bytes_d2h / adv);
     // Host-resident backends copy outside Kokkos; the two lines together are every byte that
     // crossed between the host arrays and the solver's views.
     std::fprintf(stderr,

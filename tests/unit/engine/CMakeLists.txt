@@ -1392,6 +1392,9 @@ if(OPENSWMM_BUILD_2D)
     # P4 prep epochs: every writer of the held forcing arrays and the edge conveyance bumps
     # its change epoch (the WebGPU host resolves a column only when its epoch moved).
     add_gtest_unit(test_engine_2d_prep_epochs test_2d_prep_epochs.cpp)
+    # X3-P1 LTS schedule counters: macro cycles, tail steps and the FULL_SWE range scan
+    # as [PERF-2D] phases (inert without OPENSWMM_PERF).
+    add_gtest_unit(test_engine_2d_lts_counters test_2d_lts_counters.cpp)
     # swmm_2d_get_run_stats: backend label, closure, LTS tiers and the
     # cumulative marcher counters the GUI shows during a run, plus the
     # "2D solver: …" advisory in the report.

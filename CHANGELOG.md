@@ -23,6 +23,10 @@ retroactive.
 
 ## [Unreleased]
 
+- **2D perf lines: the marcher's schedule is counted.** `[PERF-2D]` gains the `macro_cycles` (one per tiered macro
+  cycle), `tail_settle` and `tail_steps` (the global tail's settle and each of its steps) and `swe_scan` (the FULL_SWE
+  range scan, until now inside the faces phase) phases, and `[PERF-2D-KOKKOS]` gains `macro_cycles=` and
+  `tail_steps=`. Measurement only: `.out` is byte-identical with `OPENSWMM_PERF` on and off (#320).
 - **WebGPU 2D: the host resolves a forcing column and rescans the edge conveyance only when a writer changed them.**
   `SurfaceStateData` gains change epochs for `rainfall`, `coupling_flux`, `evap_rate` and `infil_rate` and `MeshData`
   one for `edge_conveyance`; every writer bumps its epoch after writing (the router's forcing refresh and gage mapping,
