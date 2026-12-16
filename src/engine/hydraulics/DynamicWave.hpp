@@ -487,13 +487,13 @@ private:
 
     // Pre-computed per-link invariants (populated once at first execute, reused)
     // Using uint8_t instead of bool to allow .data() pointer access for SIMD/restrict
-    std::vector<uint8_t> is_open_;       ///< Shape is open (RECT_OPEN/TRAP/TRI/PARA)
-    std::vector<uint8_t> is_force_main_; ///< Shape is FORCE_MAIN
+    std::vector<uint8_t> is_open_;        ///< Shape is open (RECT_OPEN/TRAP/TRI/PARA)
+    std::vector<uint8_t> is_force_main_;  ///< Shape is FORCE_MAIN
     std::vector<uint8_t> regulator_node_; ///< Node has an orifice, weir or outlet attached
-    std::vector<uint8_t> has_losses_;    ///< Any minor loss coeff != 0
-    std::vector<double> barrels_d_;      ///< double(max(barrels, 1))
-    std::vector<double> cached_length_;  ///< max(mod_length, length)
-    std::vector<double> inv_length_;     ///< 1.0 / cached_length_
+    std::vector<uint8_t> has_losses_;     ///< Any minor loss coeff != 0
+    std::vector<double> barrels_d_;       ///< double(max(barrels, 1))
+    std::vector<double> cached_length_;   ///< max(mod_length, length)
+    std::vector<double> inv_length_;      ///< 1.0 / cached_length_
 
     // ------------------------------------------------------------------------
     // Phase A — Conduit-dense "hot tile" of timestep-invariant data.
