@@ -93,10 +93,10 @@ std::string deck(int routing_step) {
 
 struct Trial {
     bool ok = false;
-    int steps = 0;                             ///< routing steps taken
-    std::string line;                          ///< the [PERF-2D] line, verbatim
-    std::map<std::string, std::string> kv;     ///< its key=value pairs
-    long internal_steps = -1;                  ///< the report's 2D Internal Steps
+    int steps = 0;                         ///< routing steps taken
+    std::string line;                      ///< the [PERF-2D] line, verbatim
+    std::map<std::string, std::string> kv; ///< its key=value pairs
+    long internal_steps = -1;              ///< the report's 2D Internal Steps
     unsigned long long n(const char* key) const {
         const auto it = kv.find(key);
         return it == kv.end() ? ~0ull : std::stoull(it->second);
@@ -117,8 +117,8 @@ Trial runDeck(const fs::path& dir, const std::string& tag, int routing_step) {
     {
         SWMM_Engine eng = swmm_engine_create();
         int active = 0;
-        if (swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(),
-                             out.string().c_str(), nullptr) == SWMM_OK &&
+        if (swmm_engine_open(eng, inp.string().c_str(), rpt.string().c_str(), out.string().c_str(),
+                             nullptr) == SWMM_OK &&
             swmm_engine_initialize(eng) == SWMM_OK && swmm_2d_is_active(eng, &active) == SWMM_OK &&
             active && swmm_engine_start(eng, 1) == SWMM_OK) {
             double elapsed = 0.0;
