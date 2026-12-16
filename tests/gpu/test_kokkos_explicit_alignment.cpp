@@ -796,6 +796,92 @@ void modeParity(Momentum2D mode, const char* name, int order = 1) {
     std::cout << name << " CPU/Kokkos bit identity (" << cases << " cases) PASS\n";
 }
 /**
+ * @brief Require the Kokkos marcher to reproduce the CPU marcher bit for bit under
+ * LTS_WINDOW_ALIGN YES (X3-P4).
+ *
+ * Runs triangle and quad meshes, both closures and four tiers through a dam break, rain and
+ * rain with infiltration over windows that hold no macro cycle at the base step (0.07 s to
+ * 0.5 s), under every first-order momentum closure. Each window must take the same step count
+ * on both marchers (one aligned cycle of 2^j substeps), end with the same volume, head, depth
+ * and published flux bit for bit, and count the same cliffs. A NO twin on the CPU marcher shows
+ * the switch engaged: some window took a different step count. Requires initialized Kokkos;
+ * prints PASS or throws at the first mismatch.
+ */
+void windowAlignParity() {
+    int cases = 0, engaged = 0;
+    for (Momentum2D mode :
+         {Momentum2D::LOCAL_INERTIAL, Momentum2D::DIFFUSIVE_WAVE, Momentum2D::FULL_SWE})
+        for (int shape : {0, 1}) // triangles, quads
+            for (bool vfr : {false, true})
+                for (int scenario : {0, 2, 3}) {
+                    auto m = mesh(8, shape, true, true);
+                    auto a = state(m, .1), b = a;
+                    auto o = options(4);
+                    o.momentum = mode;
+                    o.lts_window_align = 1;
+                    if (vfr) {
+                        o.cell_closure = CellClosure2D::VFR;
+                        o.face_reconstruction = FaceDepth2D::VFR_FACE;
+                    }
+                    for (int i = 0; i < m.n_cells(); ++i) {
+                        if (scenario == 0)
+                            a.volume[i] = (m.tri_cx[i] < 4 ? .3 : 0) * m.tri_area[i];
+                        if (scenario == 2) {
+                            a.volume[i] = 0;
+                            a.rainfall[i] = .02;
+                        }
+                        if (scenario == 3) {
+                            a.rainfall[i] = .1;
+                            a.infil_rate[i] = .1;
+                        }
+                    }
+                    b = a;
+                    auto c = a; // the NO twin
+                    auto oa = o, ob = o, oc = o;
+                    oc.lts_window_align = 0;
+                    ExplicitInertialSolver cpu, twin;
+                    gpu::ExplicitKokkosSurfaceSolver kk;
+                    cpu.initialize(m, a, oa);
+                    kk.initialize(m, b, ob);
+                    twin.initialize(m, c, oc);
+                    double t = 0;
+                    int phase = 0;
+                    for (double end : {.07, .26, .33, .83, 1.0}) {
+                        cpu.advance(t, end);
+                        kk.advance(t, end);
+                        twin.advance(t, end);
+                        kk.ensureHost(ISurfaceSolver::kHostAll);
+                        const std::string tag =
+                            std::string("LTS_WINDOW_ALIGN ") +
+                            (mode == Momentum2D::FULL_SWE         ? "FULL_SWE"
+                             : mode == Momentum2D::DIFFUSIVE_WAVE ? "DIFFUSIVE_WAVE"
+                                                                  : "LOCAL_INERTIAL") +
+                            " shape=" + std::to_string(shape) + (vfr ? " VFR" : " FLAT") +
+                            " scenario=" + std::to_string(scenario) +
+                            " window=" + std::to_string(phase) + " ";
+                        require(cpu.last_num_steps() == kk.last_num_steps(),
+                                (tag + "steps").c_str());
+                        if (cpu.last_num_steps() != twin.last_num_steps())
+                            ++engaged;
+                        exact(b.volume, a.volume, tag + "volume");
+                        exact(b.head, a.head, tag + "head");
+                        exact(b.depth, a.depth, tag + "depth");
+                        exact(b.edge_flux, a.edge_flux, tag + "edge flux");
+                        exact(b.infil_applied, a.infil_applied, tag + "infiltration");
+                        require(cpu.run_stats().align_cliffs == kk.run_stats().align_cliffs,
+                                (tag + "cliffs").c_str());
+                        for (auto* st : {&a, &b, &c})
+                            std::fill(st->infil_applied.begin(), st->infil_applied.end(), 0.0);
+                        t = end;
+                        ++phase;
+                    }
+                    ++cases;
+                }
+    require(engaged > 0, "LTS_WINDOW_ALIGN YES changed no window's step count");
+    std::cout << "LTS_WINDOW_ALIGN CPU/Kokkos bit identity (" << cases << " cases, " << engaged
+              << " aligned windows) PASS\n";
+}
+/**
  * @brief Seed three transport rows on a state: a pollutant, water age and a signed temperature.
  *
  * The pollutant concentration rises with x, the age is uniform and the temperature changes sign
@@ -2417,6 +2503,7 @@ int main(int argc, char** argv) {
         modeParity(Momentum2D::DIFFUSIVE_WAVE, "DIFFUSIVE_WAVE");
         modeParity(Momentum2D::FULL_SWE, "FULL_SWE");
         modeParity(Momentum2D::FULL_SWE, "FULL_SWE order 2", 2);
+        windowAlignParity();
         rowChecks();
         physicsParity();
         wallDragOrder();

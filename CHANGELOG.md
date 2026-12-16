@@ -23,13 +23,18 @@ retroactive.
 
 ## [Unreleased]
 
+- **2D LTS: the Kokkos plugins (OpenMP, CUDA, HIP, SYCL) mirror `LTS_WINDOW_ALIGN YES`.** The plugin marcher runs
+  the window-aligned tiered cycle and assigns its tiers against the window exactly as the CPU marcher does, bit for
+  bit (the Metal face offload keeps the global steps); the plugins advertise `OPENSWMM_GPU_CAP_WINDOW_ALIGN`, so a
+  YES model no longer falls back to the CPU marcher. `[PERF-2D-KOKKOS]` gains `align_cliffs`. NO is bit-identical
+  to before. On the OpenMP plugin at 8 threads with 1 s windows: 1.45x at 80 000 cells and 1.72x at
+  320 000 (2D window time, medians of three alternated repetitions) (#324).
 - **2D LTS: `[2D_OPTIONS] LTS_WINDOW_ALIGN NO|YES` (default NO).** YES makes a routing window that holds no macro
   cycle at the base step run one tiered cycle whose base step divides the window (the fewest halvings of the window
   that fit the base step, at most 2^(LTS_TIERS-1) substeps) in place of the global tail steps that fired every active
   face at every step, and the rebuild assigns the tiers against that cycle's base, capped at its halvings, with a
-  10 % headroom. First order, LTS_TIERS > 1, no momentum physics, groundwater or source stage; the CPU marcher
-  only for now (a plugin needs `OPENSWMM_GPU_CAP_WINDOW_ALIGN`; the Kokkos plugin does not advertise it, so a YES
-  model on a plugin backend runs on the CPU marcher, with the router's notice). Written back by the `.inp` and
+  10 % headroom. First order, LTS_TIERS > 1, no momentum physics, groundwater or source stage; a plugin needs
+  `OPENSWMM_GPU_CAP_WINDOW_ALIGN` (the Kokkos plugins mirror it, below). Written back by the `.inp` and
   GeoPackage writers when YES; the results file records `lts_window_align = "YES"`. Results change under YES (the
   schedule changes); NO is bit-identical to before. `[PERF-PROCESS-COUNTS]` gains `lts.align_cliffs` (windows whose
   aligned rebuild still saw a full cycle fit). On the CPU marcher at 8 threads with 1 s windows: 1.37x at 80 000 cells

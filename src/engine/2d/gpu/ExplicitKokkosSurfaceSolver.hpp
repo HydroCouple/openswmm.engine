@@ -489,6 +489,14 @@ private:
     bool front_rebuild_ = false; ///< widened halo and breach-triggered rebuild
     bool front_breach_ = false;  ///< a wetting front reached the halo's outer ring
     double h_on_front_ = 0.0;    ///< activation depth the breach test uses, m
+    /// LTS_WINDOW_ALIGN YES (SolverOptions2D::lts_window_align): a window that holds no macro
+    /// cycle at dt0_ runs ONE tiered cycle of 2^j substeps in place of the global tail steps, and
+    /// syncAndRebuild assigns the tiers against that cycle's base (== serial marcher, X3-P3/P4).
+    bool lts_window_align_ = false;
+    double align_span_ = 0.0;      ///< the advance's window, s: the aligned rebuild's span
+    bool rebuild_aligned_ = false; ///< the last rebuild assigned the tiers against the window
+    int align_j_ = 0;              ///< the halvings the aligned rebuild assigned the tiers for
+    long align_cliffs_ = 0;        ///< RunStats::align_cliffs
     /// HANCOCK with LTS_TIERS > 1: a cell's increments are fitted once per ITS interval, over
     /// its own step, and a face scales a coarser side's increment to the face's time lag
     /// (runMacroCycle, swe::hancockLagFactor). False at one tier (== serial hk_tiered_).
@@ -670,6 +678,13 @@ public:
      * rollback. Requires exclusive initialized views.
      */
     void syncAndRebuild(double t);
+    /**
+     * @brief Whether the advance runs window-aligned cycles (ExplicitInertialSolver::windowAligned
+     * less the configurations a plugin never serves, plus the Metal face offload).
+     * @return LTS_WINDOW_ALIGN YES at first order with more than one tier, without momentum
+     * physics or the Metal face offload.
+     */
+    bool windowAligned() const noexcept;
     /**
      * @brief Tighten the current base duration against active-cell CFL limits.
      * @note Reads active device depths/optional Perot speed with existing tiers, min-reduces the

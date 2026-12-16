@@ -849,6 +849,11 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     d_dtcell_ = DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("dtcell")), nt);
 
     K_ = std::clamp(opts.lts_tiers, 1, 8);
+    lts_window_align_ = opts.lts_window_align != 0;
+    align_span_ = 0.0;
+    rebuild_aligned_ = false;
+    align_j_ = 0;
+    align_cliffs_ = 0;
 
     // Non-WALL boundary entries (host scan, same rule as the serial marcher).
     bc_cell_host_.clear();
@@ -1493,6 +1498,24 @@ void ExplicitKokkosSurfaceSolver::syncAndRebuild(double t) {
 
     // Tier assignment (active cells only; stale tiers persist like serial).
     const int K = K_;
+    // LTS_WINDOW_ALIGN (== serial syncAndRebuild): a window that holds no macro cycle at this
+    // base runs ONE tiered cycle of 2^j substeps (advance), so the tiers are assigned against
+    // that cycle's base, capped at j, with the serial marcher's 10 % headroom against the
+    // tighten-only refresh between rebuilds. dt0_ then becomes the finest step the assigned
+    // tiers allow (below, after the front pull-down).
+    constexpr double align_headroom = 0.1;
+    rebuild_aligned_ = false;
+    double tier_base = dt0;
+    int tier_cap = K - 1;
+    if (windowAligned() && align_span_ > 0.0 && align_span_ < (1 << (K - 1)) * dt0) {
+        int j = 0;
+        while ((1 << j) * dt0 < align_span_)
+            ++j;
+        tier_base = (1.0 + align_headroom) * align_span_ / (1 << j);
+        tier_cap = j;
+        align_j_ = j;
+        rebuild_aligned_ = true;
+    }
     // (refreshDt0 below re-evaluates this reduction between rebuilds,
     //  tighten-only — growth waits for the tier reassignment here.)
     auto tier = d_tier_;
@@ -1502,12 +1525,12 @@ void ExplicitKokkosSurfaceSolver::syncAndRebuild(double t) {
                 return;
             int tk = 0;
             if (K > 1) {
-                const double ratio = dtcell(i) / dt0;
+                const double ratio = dtcell(i) / tier_base;
                 if (ratio >= 2.0) {
                     // floor(log2(ratio)) exactly, == the CPU marcher's std::ilogb; a
                     // truncated std::log2 can round up within an ulp of a power of two.
                     const int lg = static_cast<int>(Kokkos::logb(ratio));
-                    tk = (lg < K - 1) ? lg : (K - 1);
+                    tk = (lg < tier_cap) ? lg : tier_cap;
                 }
                 if (coup(i) != 0.0 || pin(i))
                     tk = 0;
@@ -1523,6 +1546,23 @@ void ExplicitKokkosSurfaceSolver::syncAndRebuild(double t) {
         // edge order, so it runs on the host in that same order: since plan S6
         // over the compact list of the edges that can act (frontPullDown).
         frontPullDown();
+    }
+    if (rebuild_aligned_) {
+        // The base step the aligned tiers allow: min over the active cells of the cell's own
+        // step at its tier (>= tier_base by construction, except for a pinned cell whose own
+        // step is shorter). Exact and order-independent, like the reduction above (== serial).
+        double finest = 1.0e30;
+        Kokkos::parallel_reduce(
+            "aligned_finest", Kokkos::RangePolicy<ExecSpace>(0, nt),
+            KOKKOS_LAMBDA(int i, double& mn) {
+                if (!active(i))
+                    return;
+                const double own = dtcell(i) / (1 << tier(i));
+                if (own < mn)
+                    mn = own;
+            },
+            Kokkos::Min<double>(finest));
+        dt0_ = finest < 1.0e30 ? finest : opts_->max_timestep;
     }
 
     // Face tiers (min of incident, both-active) + stale-momentum zero.
@@ -4661,6 +4701,9 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
     pushSpecies();
     last_steps_ = 0;
     int cycles_since_rebuild = cycles_since_rebuild_;
+    // LTS_WINDOW_ALIGN: the rebuilds this advance runs align the tiers to its window (== serial).
+    align_span_ = t_target - t_current;
+    bool ran_full_cycle = false;
 #ifdef OPENSWMM_ENABLE_METAL_FACES
     if (!window_dump_dir_.empty()) {
         if (window_dump_count_ == 0) {
@@ -4721,6 +4764,13 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
         }
 
         if (nsub_full * dt0_ <= remaining) {
+            if (!ran_full_cycle && rebuild_aligned_ && windowAligned()) {
+                // The base tightened past the aligned rebuild's plan: a full cycle fits where
+                // the rebuild planned one aligned cycle (== serial).
+                kperf::count_align_cliff();
+                ++align_cliffs_;
+            }
+            ran_full_cycle = true;
             if (rk2_)
                 runRk2Step(dt0_); // K == 1: one global step
             else
@@ -4743,6 +4793,39 @@ double ExplicitKokkosSurfaceSolver::advance(double t_current, double t_target) {
         if (remaining <= dt0_ * 1.0e-9) {
             // Sub-ulp residue of the macro landing: no physics.
             t = t_target;
+            break;
+        }
+        if (windowAligned() && !ran_full_cycle) {
+            // LTS_WINDOW_ALIGN (== serial advanceImpl): the window holds no macro cycle at
+            // dt0_, so ONE tiered cycle of 2^j substeps, j the fewest halvings of the window
+            // that fit dt0_, takes the place of the global tail steps. Every tier keeps its
+            // cadence (tier k steps 2^k·dt0p <= 2^k·dt0_, inside its bound); the rebuild
+            // assigned the tiers against this cycle's base and capped them at its own j, so a
+            // populated tier above this j, left by a base the refresh has since tightened,
+            // lengthens the cycle to its own count rather than firing past the window. A
+            // complete cycle consumes every side it booked, so no settle precedes it.
+            int j = 0;
+            while ((1 << j) * dt0_ < remaining)
+                ++j; // j < K_: no full cycle fits
+            if (rebuild_aligned_ && j > align_j_) {
+                // The base tightened past the rebuild's plan: the fine tiers fire twice as
+                // often this window as the tiers were assigned for.
+                kperf::count_align_cliff();
+                ++align_cliffs_;
+            }
+            for (int k = j + 1; k < K_; ++k)
+                if (tier_off_[k + 1] > tier_off_[k])
+                    j = k;
+            const int nsub = 1 << j;
+            const double dt0p = remaining / nsub;
+            runMacroCycle(dt0p, nsub);
+            last_dt_ = dt0p;
+            ++cycles_since_rebuild;
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+            if (!window_dump_dir_.empty())
+                window_dump_dts_.push_back(dt0p);
+#endif
+            t = t_target; // exact landing
             break;
         }
         settleAccumulatorsDev();
@@ -5896,11 +5979,24 @@ void ExplicitKokkosSurfaceSolver::finalize() {
     initialized_ = false;
 }
 
+bool ExplicitKokkosSurfaceSolver::windowAligned() const noexcept {
+    // The serial predicate (ExplicitInertialSolver::windowAligned) less the configurations a
+    // plugin never serves (a coupled aquifer, the common source stage, channel ground), plus the
+    // Metal face offload, which the aligned cycle would send about six times the requests of
+    // the tail (X3 plan R14): there the switch keeps the global tail.
+    bool metal_faces = false;
+#ifdef OPENSWMM_ENABLE_METAL_FACES
+    metal_faces = metal_faces_ != nullptr || metal_swe_ != nullptr;
+#endif
+    return lts_window_align_ && !second_order_ && !physics_ && K_ > 1 && !metal_faces;
+}
+
 ISurfaceSolver::RunStats ExplicitKokkosSurfaceSolver::run_stats() const noexcept {
     RunStats s;
     s.nsteps = substeps_run_;
     s.nrhs = face_passes_;
     s.last_h = last_dt_;
+    s.align_cliffs = align_cliffs_;
     if (!telemetry_.empty() && mesh_ && mesh_->n_triangles() > 0) {
         const double nt = static_cast<double>(mesh_->n_triangles());
         double mn = 1.0e30, mx = -1.0e30, sum = 0.0;

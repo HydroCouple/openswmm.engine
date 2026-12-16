@@ -1399,6 +1399,12 @@ if(OPENSWMM_BUILD_2D)
     # reports under it and its checkpoint identity (the marcher gates sit with the LTS fixtures
     # in test_engine_2d_units_and_options).
     add_gtest_unit(test_engine_2d_lts_window_align test_2d_lts_window_align.cpp)
+    if(TARGET openswmm_gpu_omp)
+        # The OpenMP plugin's aligned cycle against the CPU marcher's, in process.
+        add_dependencies(test_engine_2d_lts_window_align openswmm_gpu_omp)
+        target_compile_definitions(test_engine_2d_lts_window_align PRIVATE
+            OPENSWMM_TEST_OMP_DIRECTORY="$<TARGET_FILE_DIR:openswmm_gpu_omp>")
+    endif()
     if(OPENSWMM_2D_HDF5_OUTPUT)
         target_compile_definitions(test_engine_2d_lts_window_align PRIVATE
             OPENSWMM_WINDOW_ALIGN_RESULTS_FILE_TEST)

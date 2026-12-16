@@ -20,6 +20,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -128,8 +130,11 @@ struct Trial {
     int steps = 0;                         ///< routing steps taken
     double continuity = 0.0;               ///< 2D continuity error (%)
     std::string line;                      ///< the [PERF-2D] line, verbatim
+    std::string kokkos_line;               ///< the [PERF-2D-KOKKOS] line of a plugin run, if any
     std::map<std::string, std::string> kv; ///< its key=value pairs, and the process counts
     long internal_steps = -1;              ///< the report's 2D Internal Steps
+    std::vector<double> depths, heads;     ///< every cell's depth and head at the end of the run
+    double volume = 0.0;                   ///< the surface's total volume at the end of the run
     unsigned long long n(const char* key) const {
         const auto it = kv.find(key);
         return it == kv.end() ? ~0ull : std::stoull(it->second);
@@ -165,6 +170,14 @@ Trial runDeck(const std::string& tag, int routing_step, const std::string& align
             double elapsed = 0.0;
             while (swmm_engine_step(eng, &elapsed) == SWMM_OK && elapsed > 0.0)
                 ++r.steps;
+            int cells = 0;
+            if (swmm_2d_cell_count(eng, &cells) == SWMM_OK && cells > 0) {
+                r.depths.assign(static_cast<std::size_t>(cells), 0.0);
+                r.heads.assign(static_cast<std::size_t>(cells), 0.0);
+                swmm_2d_get_depths_bulk(eng, r.depths.data());
+                swmm_2d_get_heads_bulk(eng, r.heads.data());
+                swmm_2d_get_total_volume(eng, &r.volume);
+            }
             swmm_engine_end(eng);
             swmm_2d_get_continuity_error(eng, &r.continuity);
             swmm_engine_report(eng);
@@ -181,15 +194,21 @@ Trial runDeck(const std::string& tag, int routing_step, const std::string& align
     for (std::string line; std::getline(f, line);) {
         const bool phases = line.rfind("[PERF-2D]", 0) == 0;
         const bool counts = line.rfind("[PERF-PROCESS-COUNTS]", 0) == 0;
-        if (!phases && !counts)
+        const bool kokkos = line.rfind("[PERF-2D-KOKKOS]", 0) == 0;
+        if (!phases && !counts && !kokkos)
             continue;
         if (phases)
             r.line = line;
+        if (kokkos)
+            r.kokkos_line = line;
+        // The plugin's counters share names with the [PERF-2D] timers (macro_cycles=<seconds>):
+        // they are keyed kokkos.<name>.
+        const std::string prefix = kokkos ? "kokkos." : "";
         std::istringstream tokens(line.substr(line.find(']') + 1));
         for (std::string tok; tokens >> tok;) {
             const auto eq = tok.find('=');
             if (eq != std::string::npos)
-                r.kv[tok.substr(0, eq)] = tok.substr(eq + 1);
+                r.kv[prefix + tok.substr(0, eq)] = tok.substr(eq + 1);
         }
     }
     std::stringstream text;
@@ -297,7 +316,8 @@ TEST(LtsWindowAlignOption, RequiredCapabilityFollowsTheMarcher) {
     o.coriolis_f = 1.0e-4;
     ASSERT_TRUE(o.momentumPhysics());
     EXPECT_FALSE(requiredSurfaceCapabilities(o, false, false) & OPENSWMM_GPU_CAP_WINDOW_ALIGN);
-    EXPECT_FALSE(kKokkosSurfaceCapabilities & OPENSWMM_GPU_CAP_WINDOW_ALIGN);
+    // The Kokkos marcher mirrors the aligned cycle (X3-P4), so a YES model reaches the plugins.
+    EXPECT_TRUE(kKokkosSurfaceCapabilities & OPENSWMM_GPU_CAP_WINDOW_ALIGN);
     EXPECT_EQ(surfaceCapabilityNames(OPENSWMM_GPU_CAP_WINDOW_ALIGN), "LTS_WINDOW_ALIGN YES");
 }
 
@@ -381,6 +401,85 @@ TEST_F(LtsWindowAlignRun, GroundwaterModelsKeepTheNoSchedule) {
     EXPECT_EQ(yes.internal_steps, no.internal_steps);
     EXPECT_EQ(yes.count("lts.align_cliffs"), 0u);
 }
+
+#ifdef OPENSWMM_TEST_OMP_DIRECTORY
+namespace {
+/// A process environment variable set for a scope and restored after it.
+struct ScopedEnv {
+    std::string key, value;
+    bool existed;
+    ScopedEnv(const char* k, const char* v) : key(k), existed(std::getenv(k) != nullptr) {
+        if (existed)
+            value = std::getenv(k);
+        plattest::setEnvVar(k, v);
+    }
+    ~ScopedEnv() {
+        if (existed)
+            plattest::setEnvVar(key.c_str(), value.c_str());
+        else
+            plattest::unsetEnvVar(key.c_str());
+    }
+};
+
+/// Every element bit for bit equal.
+bool sameBits(const std::vector<double>& a, const std::vector<double>& b) {
+    if (a.size() != b.size() || a.empty())
+        return false;
+    for (std::size_t i = 0; i < a.size(); ++i)
+        if (std::memcmp(&a[i], &b[i], sizeof(double)) != 0)
+            return false;
+    return true;
+}
+} // namespace
+
+// The Kokkos marcher mirrors the aligned cycle: on the OpenMP plugin a YES run takes the CPU
+// marcher's cycles with no tail step and ends with its depths, heads and volume bit for bit,
+// and a NO run keeps the plugin's own schedule and state.
+TEST_F(LtsWindowAlignRun, OpenMpPluginMatchesTheMarcherBitForBit) {
+    const Trial cpu_no = runDeck("omp_pair_cpu_no", 6, "NO");
+    const Trial cpu_yes = runDeck("omp_pair_cpu_yes", 6, "YES");
+    Trial omp_no, omp_yes;
+    {
+        ScopedEnv backend("OPENSWMM_2D_BACKEND", "omp"),
+            path("OPENSWMM_GPU_PLUGIN_PATH", OPENSWMM_TEST_OMP_DIRECTORY),
+            threads("OPENSWMM_2D_THREADS", "2");
+        omp_no = runDeck("omp_pair_omp_no", 6, "NO");
+        omp_yes = runDeck("omp_pair_omp_yes", 6, "YES");
+    }
+    const Trial* const all[] = {&cpu_no, &cpu_yes, &omp_no, &omp_yes};
+    for (const Trial* r : all)
+        ASSERT_TRUE(r->ok) << r->line << "\n" << r->kokkos_line;
+    ASSERT_FALSE(omp_no.kokkos_line.empty()) << "the OpenMP plugin did not run the NO deck";
+    ASSERT_FALSE(omp_yes.kokkos_line.empty()) << "the OpenMP plugin did not run the YES deck";
+    EXPECT_TRUE(cpu_no.kokkos_line.empty());
+    EXPECT_TRUE(cpu_yes.kokkos_line.empty());
+
+    // The schedule: the plugin's counters against the marcher's. Under YES every active window
+    // is one aligned cycle and no tail step, on both backends.
+    EXPECT_GE(omp_no.n("kokkos.tail_steps"), 1u) << omp_no.kokkos_line;
+    EXPECT_EQ(omp_no.n("kokkos.tail_steps"), cpu_no.n("n.tail_steps")) << omp_no.kokkos_line;
+    EXPECT_EQ(omp_no.n("kokkos.macro_cycles"), cpu_no.n("n.macro_cycles")) << omp_no.kokkos_line;
+    EXPECT_EQ(omp_yes.n("kokkos.tail_steps"), 0u) << omp_yes.kokkos_line;
+    EXPECT_GE(omp_yes.n("kokkos.macro_cycles"), 1u) << omp_yes.kokkos_line;
+    EXPECT_EQ(omp_yes.n("kokkos.macro_cycles"), cpu_yes.n("n.macro_cycles")) << omp_yes.kokkos_line;
+    EXPECT_EQ(omp_yes.n("kokkos.align_cliffs"), cpu_yes.count("lts.align_cliffs"))
+        << omp_yes.kokkos_line;
+    EXPECT_EQ(omp_no.internal_steps, cpu_no.internal_steps);
+    EXPECT_EQ(omp_yes.internal_steps, cpu_yes.internal_steps);
+
+    // The state: bit for bit, under both settings. (On this two-cell deck both cells sit on
+    // tier 0, so the aligned cycle's substeps are the tail's equal steps and YES ends where NO
+    // does; the mixed-tier case is the GPU parity test's.)
+    EXPECT_TRUE(sameBits(omp_no.depths, cpu_no.depths)) << "NO depths differ between omp and cpu";
+    EXPECT_TRUE(sameBits(omp_no.heads, cpu_no.heads)) << "NO heads differ between omp and cpu";
+    EXPECT_EQ(omp_no.volume, cpu_no.volume);
+    EXPECT_TRUE(sameBits(omp_yes.depths, cpu_yes.depths))
+        << "YES depths differ between omp and cpu";
+    EXPECT_TRUE(sameBits(omp_yes.heads, cpu_yes.heads)) << "YES heads differ between omp and cpu";
+    EXPECT_EQ(omp_yes.volume, cpu_yes.volume);
+    EXPECT_LT(std::fabs(omp_yes.continuity), 0.1) << "2D continuity error (%) under YES on omp";
+}
+#endif
 
 #ifdef OPENSWMM_WINDOW_ALIGN_RESULTS_FILE_TEST
 // The results file records the key when it is YES; a NO file keeps its layout.
