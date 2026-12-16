@@ -213,6 +213,15 @@ struct SweScanPerSubstep {
     SweScanPerSubstep& operator=(const SweScanPerSubstep&) = delete;
     ~SweScanPerSubstep() { each_firing = true; }
 };
+
+/// HANCOCK under LTS: true while a macro cycle fits the gradients and increments itself.
+struct HancockCycle {
+    bool& flag;
+    HancockCycle(bool& f, bool on) : flag(f) { flag = on; }
+    HancockCycle(const HancockCycle&) = delete;
+    HancockCycle& operator=(const HancockCycle&) = delete;
+    ~HancockCycle() { flag = false; }
+};
 } // namespace
 
 void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
@@ -326,10 +335,13 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
                              opts.cfl_number);
             opts.cfl_number = 0.5;
         }
-        if (opts.reconstruction_order == 2 && opts.lts_tiers > 1) {
+        // RK2's two stages need the global step. HANCOCK is one stage and keeps the tiers: a
+        // cell's half-step increments are fitted at its own cadence and a face scales a coarser
+        // side's to its time lag (runMacroCycle, swe::hancockLagFactor).
+        if (opts.reconstruction_order == 2 && opts.order2_time_scheme == 0 && opts.lts_tiers > 1) {
             std::fprintf(stderr,
-                         "[openswmm 2D] RECONSTRUCTION_ORDER 2 runs in global-dt mode: "
-                         "LTS_TIERS %d reduced to 1.\n",
+                         "[openswmm 2D] RECONSTRUCTION_ORDER 2 with ORDER2_TIME_SCHEME RK2 runs in "
+                         "global-dt mode: LTS_TIERS %d reduced to 1.\n",
                          opts.lts_tiers);
             opts.lts_tiers = 1;
         }
@@ -337,6 +349,7 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
         // own mass fluxes and the two-stage step blends them with the water.
         second_order_ = (opts.reconstruction_order == 2);
         rk2_ = second_order_ && opts.order2_time_scheme == 0;
+        hk_tiered_ = second_order_ && !rk2_ && opts.lts_tiers > 1;
         if (second_order_) {
             if (mesh.vert_stencil_ptr.size() != std::size_t(mesh.n_vertices() + 1))
                 buildVertexStencils(mesh);
@@ -350,6 +363,8 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
             hk_dh_.assign(rk2_ ? 0 : un, 0.0);
             hk_du_.assign(rk2_ ? 0 : un, 0.0);
             hk_dv_.assign(rk2_ ? 0 : un, 0.0);
+            vertex_bounds_.resize(static_cast<std::size_t>(mesh.n_vertices()));
+            vertex_mark_.assign(static_cast<std::size_t>(mesh.n_vertices()), 0);
         } else {
             gex_.clear();
             gey_.clear();
@@ -360,6 +375,9 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
             hk_dh_.clear();
             hk_du_.clear();
             hk_dv_.clear();
+            vertex_bounds_.clear();
+            vertex_mark_.clear();
+            vertex_list_.clear();
         }
     } else if (mode_ == Momentum2D::DIFFUSIVE_WAVE) {
         dw_slope_.assign(static_cast<std::size_t>(nt), 0.0);
@@ -2111,7 +2129,7 @@ bool ExplicitInertialSolver::sweScanPerSubstep() const {
     // Groundwater, the common source stage and channel ground write surface
     // cells outside the cell pass, and the RK2 and momentum-physics steps keep
     // their own order, so those keep the scan on every face firing.
-    return mode_ == Momentum2D::FULL_SWE && !second_order_ && !opts_->momentumPhysics() && !gw_ &&
+    return mode_ == Momentum2D::FULL_SWE && !rk2_ && !opts_->momentumPhysics() && !gw_ &&
            !common_stage_ && !channel_ground_;
 }
 
@@ -2140,12 +2158,14 @@ void ExplicitInertialSolver::fireFacesSwe(const std::vector<int>& faces, double 
 
     static const bool muscl_off = std::getenv("OPENSWMM_2D_MUSCL_OFF") != nullptr;
     const auto depth_offset = state_->depth.size();
-    if (second_order_)
+    // A tiered HANCOCK macro cycle fits the gradients and the increments itself, at each
+    // cell's own cadence (runMacroCycle); every other caller fits them here, for all active cells.
+    if (second_order_ && !hk_cycle_)
         computeLimitedGradientsSwe();
     const bool so = second_order_ && !muscl_off;
     // HANCOCK: advance every trace half a step before the faces are solved.
     const bool hk = so && !rk2_;
-    if (hk)
+    if (hk && !hk_cycle_)
         computeHancockPredictorSwe(dt_f);
     const bool species = species_on_;
     const bool has_quads = has_quads_;
@@ -2155,8 +2175,9 @@ void ExplicitInertialSolver::fireFacesSwe(const std::vector<int>& faces, double 
     const struct {
         double beta3, beta4, dry;
         std::size_t depth_offset;
-        bool so, hk, species, has_quads;
-    } c{beta3, beta4, dry, depth_offset, so, hk, species, has_quads};
+        bool so, hk, tiered, species, has_quads;
+        int substep;
+    } c{beta3, beta4, dry, depth_offset, so, hk, hk && hk_cycle_, species, has_quads, hk_substep_};
 #pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
     for (int k = 0; k < na; ++k) {
         const int e = faces[static_cast<std::size_t>(k)];
@@ -2196,15 +2217,28 @@ void ExplicitInertialSolver::fireFacesSwe(const std::vector<int>& faces, double 
             if (c.hk) {
                 // The surface and the cell mean depth move together, so the
                 // bed term's cell depth is the predicted one (lake at rest:
-                // zero increments, the RK2 stage's balance).
-                etaLf += hk_dh_[a];
-                etaRf += hk_dh_[b];
-                uLf += hk_du_[a];
-                vLf += hk_dv_[a];
-                uRf += hk_du_[b];
-                vRf += hk_dv_[b];
-                hLc += hk_dh_[a];
-                hRc += hk_dh_[b];
+                // zero increments, the RK2 stage's balance). Under LTS a
+                // coarser side's increment is scaled to this face's time lag
+                // (a side of the face's own tier reads exactly 1), and a side
+                // whose scaled depth would not stay wet keeps its step-start
+                // trace, the predictor's own rule.
+                double fa = 1.0, fb = 1.0;
+                if (c.tiered) {
+                    fa = swe::hancockLagFactor(tier_[a], face_tier_[e], c.substep);
+                    fb = swe::hancockLagFactor(tier_[b], face_tier_[e], c.substep);
+                    if (ha + fa * hk_dh_[a] <= c.dry)
+                        fa = 0.0;
+                    if (hb + fb * hk_dh_[b] <= c.dry)
+                        fb = 0.0;
+                }
+                etaLf += fa * hk_dh_[a];
+                etaRf += fb * hk_dh_[b];
+                uLf += fa * hk_du_[a];
+                vLf += fa * hk_dv_[a];
+                uRf += fb * hk_du_[b];
+                vRf += fb * hk_dv_[b];
+                hLc += fa * hk_dh_[a];
+                hRc += fb * hk_dh_[b];
             }
             wet = swe::faceFluxReconBed(etaLf, uLf, vLf, za, hLc, etaRf, uRf, vRf, zb, hRc,
                                         ed.nx[e], ed.ny[e], c.dry, F, cLx, cLy, cRx, cRy, zLf, zRf);
@@ -3184,32 +3218,58 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
 // Bound velocity at both face midpoints and cell vertices. Thin cells,
 // ill-conditioned stencils and shoreline velocity retain first-order fallback.
 void ExplicitInertialSolver::computeLimitedGradientsSwe() {
+    computeLimitedGradientsSwe(active_cells_);
+}
+
+void ExplicitInertialSolver::computeLimitedGradientsSwe(const std::vector<int>& cells) {
     const auto n = state_->depth.size();
     const auto& ed = edges_;
     const double dry = opts_->dry_depth;
-    std::vector<std::array<double, 4>> vertex_bounds;
-    {
+    auto& vertex_bounds = vertex_bounds_;
+    const auto bound = [&](int v) {
+        double ulo = 1e300, uhi = -1e300, vlo = 1e300, vhi = -1e300;
+        for (int p = mesh_->vert_stencil_ptr[v]; p < mesh_->vert_stencil_ptr[v + 1]; ++p) {
+            const int j = mesh_->vert_stencil_idx[p];
+            const double h = state_->depth[j];
+            if (cell_active_[j] != 1 || h <= dry || state_->head[j] - mesh_->vz[v] <= dry)
+                continue;
+            const double u = qcx_[j] / h, w = qcy_[j] / h;
+            ulo = std::min(ulo, u);
+            uhi = std::max(uhi, u);
+            vlo = std::min(vlo, w);
+            vhi = std::max(vhi, w);
+        }
+        vertex_bounds[v] = {ulo, uhi, vlo, vhi};
+    };
+    if (&cells == &active_cells_) {
         vertex_bounds.resize(mesh_->n_vertices());
 #pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
-        for (int v = 0; v < mesh_->n_vertices(); ++v) {
-            double ulo = 1e300, uhi = -1e300, vlo = 1e300, vhi = -1e300;
-            for (int p = mesh_->vert_stencil_ptr[v]; p < mesh_->vert_stencil_ptr[v + 1]; ++p) {
-                const int j = mesh_->vert_stencil_idx[p];
-                const double h = state_->depth[j];
-                if (cell_active_[j] != 1 || h <= dry || state_->head[j] - mesh_->vz[v] <= dry)
-                    continue;
-                const double u = qcx_[j] / h, w = qcy_[j] / h;
-                ulo = std::min(ulo, u);
-                uhi = std::max(uhi, u);
-                vlo = std::min(vlo, w);
-                vhi = std::max(vhi, w);
+        for (int v = 0; v < mesh_->n_vertices(); ++v)
+            bound(v);
+    } else {
+        // A partial refit (HANCOCK under LTS: the cells of the tiers starting an interval)
+        // rebuilds the bounds of the vertices its cells touch only; a bound depends on the
+        // vertex's ring alone, so these are the values the full pass gives.
+        vertex_list_.clear();
+        for (const int i : cells)
+            for (int k = 0, nvc = mesh_->cell_vertex_count(i); k < nvc; ++k) {
+                const int v = mesh_->cell_vertex(i, k);
+                if (!vertex_mark_[v]) {
+                    vertex_mark_[v] = 1;
+                    vertex_list_.push_back(v);
+                }
             }
-            vertex_bounds[v] = {ulo, uhi, vlo, vhi};
-        }
-    }
+        const int nv = static_cast<int>(vertex_list_.size());
 #pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
-    for (int k = 0; k < int(active_cells_.size()); ++k) {
-        const int i = active_cells_[k];
+        for (int k = 0; k < nv; ++k)
+            bound(vertex_list_[k]);
+        for (const int v : vertex_list_)
+            vertex_mark_[v] = 0;
+    }
+    const int nc = static_cast<int>(cells.size());
+#pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
+    for (int k = 0; k < nc; ++k) {
+        const int i = cells[k];
         gex_[n + i] = gey_[n + i] = gex_[i] = gey_[i] = gux_[i] = guy_[i] = gvx_[i] = gvy_[i] = 0;
         const double hi = state_->depth[i];
         if (hi <= 10 * dry)
@@ -3373,11 +3433,16 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe() {
 }
 
 void ExplicitInertialSolver::computeHancockPredictorSwe(double dt) {
+    computeHancockPredictorSwe(active_cells_, dt);
+}
+
+void ExplicitInertialSolver::computeHancockPredictorSwe(const std::vector<int>& cells, double dt) {
     const auto n = state_->depth.size();
     const double dry = opts_->dry_depth, half = 0.5 * dt;
+    const int nc = static_cast<int>(cells.size());
 #pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
-    for (int k = 0; k < int(active_cells_.size()); ++k) {
-        const int i = active_cells_[k];
+    for (int k = 0; k < nc; ++k) {
+        const int i = cells[k];
         hk_dh_[i] = hk_du_[i] = hk_dv_[i] = 0;
         // Thin cells run first order, as their gradients do (computeLimitedGradientsSwe).
         const double h = state_->depth[i];
@@ -4573,9 +4638,34 @@ void ExplicitInertialSolver::runMacroCycle(double dt0, int nsub, double time) {
     // one scan before the first refuses what a scan at each would, at the
     // same point (sweScanPerSubstep).
     const SweScanPerSubstep scan(swe_scan_each_firing_, sweScanPerSubstep());
+    // HANCOCK under LTS: the cycle fits the gradients and the half-step
+    // increments at the start of each cell's interval, over the cell's own
+    // step; the face pass reads them (fireFacesSwe, swe::hancockLagFactor).
+    const HancockCycle hancock_cycle(hk_cycle_, hk_tiered_);
     for (int s = 0; s < nsub; ++s) {
         const double inv0 = dbg_invariant ? invariant() : 0.0;
         bool scan_due = !swe_scan_each_firing_;
+        if (hk_tiered_) {
+            // The scan first, as before a face pass: no plane is fitted to a
+            // refused state.
+            if (scan_due) {
+                checkSweRange();
+                scan_due = false;
+            }
+            hk_substep_ = s;
+            // Every cell starts an interval at s = 0; later only the due
+            // tiers' cells do, and a frozen coarser neighbor keeps the
+            // gradients and increments of its own start.
+            if (s == 0)
+                computeLimitedGradientsSwe();
+            for (int k = 0; k < K; ++k) {
+                if (s % (1 << k))
+                    continue;
+                if (s != 0)
+                    computeLimitedGradientsSwe(cells_by_tier_[k]);
+                computeHancockPredictorSwe(cells_by_tier_[k], (1 << k) * dt0);
+            }
+        }
         // Faces integrate at the start of their interval; cells publish at
         // its end, after every incident face has covered that interval.
         // Thus a complete macro-cycle leaves no unconsumed surface flux.

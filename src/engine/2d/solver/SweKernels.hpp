@@ -429,6 +429,20 @@ OPENSWMM_KERNEL_FN double bjLimiter(double w, double wf, double wmin, double wma
 }
 
 /**
+ * @brief ORDER2_TIME_SCHEME HANCOCK under LTS: the time lag of a side cell of tier `t` at a face
+ * of tier `k` (k <= t) firing at substep `s` of the macro cycle, as a multiple of the cell's own
+ * half step. The face integrates [s, s + 2^k) dt0 and its traces sit at the midpoint; the cell's
+ * state and increments date from the start of its interval, floor(s / 2^t) 2^t.
+ * @return Exactly 1 for a side of the face's own tier (the one-tier path); in (0, 2) for a
+ * coarser side, whose stored half-step increment is extrapolated linearly in time.
+ * @note Pure integer arithmetic in a double; t and k are at most 7. Host/device.
+ */
+OPENSWMM_KERNEL_FN double hancockLagFactor(int t, int k, int s) noexcept {
+    const int start = (s >> t) << t;
+    return static_cast<double>(2 * (s - start) + (1 << k)) / static_cast<double>(1 << t);
+}
+
+/**
  * @brief Semi-implicit Manning friction on a cell's unit discharge over Δt: q⃗ ← q⃗ / (1 +
  * g·Δt·n²·|q⃗| / h^{7/3}). Only shrinks |q⃗|; never reverses it.
  *

@@ -549,10 +549,11 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     }
     second_order_ = false;
     if (swe_ && opts.reconstruction_order == 2) {
-        if (opts.lts_tiers > 1) {
+        // RK2's two stages need the global step; HANCOCK keeps the tiers (== serial).
+        if (opts.order2_time_scheme == 0 && opts.lts_tiers > 1) {
             std::fprintf(stderr,
-                         "[openswmm 2D] RECONSTRUCTION_ORDER 2 runs in global-dt mode: "
-                         "LTS_TIERS %d reduced to 1.\n",
+                         "[openswmm 2D] RECONSTRUCTION_ORDER 2 with ORDER2_TIME_SCHEME RK2 runs in "
+                         "global-dt mode: LTS_TIERS %d reduced to 1.\n",
                          opts.lts_tiers);
             opts.lts_tiers = 1;
         }
@@ -568,6 +569,7 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     // first-order macro cycle with half-step-advanced traces (== serial, rk2_).
     rk2_ = second_order_ && opts.order2_time_scheme == 0;
     muscl_ = second_order_ && std::getenv("OPENSWMM_2D_MUSCL_OFF") == nullptr;
+    hk_tiered_ = second_order_ && !rk2_ && opts.lts_tiers > 1;
     {
         const int nv2 = second_order_ ? mesh.n_vertices() : 0;
         const int nt2 = second_order_ ? nt : 0;
@@ -2134,13 +2136,17 @@ void ExplicitKokkosSurfaceSolver::fireFacesSwe(int lo, int hi, double dt_f, bool
     // produced it and read once per macro cycle by pollControl(), not reduced over every cell
     // before each firing.
 
-    if (second_order_)
+    // A tiered HANCOCK macro cycle fits the gradients and the increments itself, at each
+    // cell's own cadence (runMacroCycle); every other caller fits them here (== serial).
+    if (second_order_ && !hk_cycle_)
         computeLimitedGradientsSwe();
     const bool so = muscl_;
     // HANCOCK: advance every trace half a step before the faces are solved (== serial).
     const bool hk = so && !rk2_;
-    if (hk)
+    if (hk && !hk_cycle_)
         computeHancockPredictorSwe(dt_f);
+    const bool tiered = hk && hk_cycle_;
+    const int substep = hk_substep_;
     auto hk_dh = d_hk_dh_, hk_du = d_hk_du_, hk_dv = d_hk_dv_;
     auto gex = d_gex_, gey = d_gey_, gux = d_gux_, guy = d_guy_, gvx = d_gvx_, gvy = d_gvy_;
     auto emx = d_mx_, emy = d_my_, ccx = d_tri_cx_, ccy = d_tri_cy_;
@@ -2226,15 +2232,26 @@ void ExplicitKokkosSurfaceSolver::fireFacesSwe(int lo, int hi, double dt_f, bool
                 double hLc = ha, hRc = hb;
                 if (hk) {
                     // The surface and the cell mean depth move together, so the bed term's
-                    // cell depth is the predicted one (== serial).
-                    etaLf += hk_dh(a);
-                    etaRf += hk_dh(b);
-                    uLf += hk_du(a);
-                    vLf += hk_dv(a);
-                    uRf += hk_du(b);
-                    vRf += hk_dv(b);
-                    hLc += hk_dh(a);
-                    hRc += hk_dh(b);
+                    // cell depth is the predicted one; under LTS a coarser side's increment is
+                    // scaled to this face's time lag and a side whose scaled depth would not
+                    // stay wet keeps its step-start trace (== serial).
+                    double fa = 1.0, fb = 1.0;
+                    if (tiered) {
+                        fa = swe::hancockLagFactor(tier(a), ftier(e), substep);
+                        fb = swe::hancockLagFactor(tier(b), ftier(e), substep);
+                        if (ha + fa * hk_dh(a) <= dry)
+                            fa = 0.0;
+                        if (hb + fb * hk_dh(b) <= dry)
+                            fb = 0.0;
+                    }
+                    etaLf += fa * hk_dh(a);
+                    etaRf += fb * hk_dh(b);
+                    uLf += fa * hk_du(a);
+                    vLf += fa * hk_dv(a);
+                    uRf += fb * hk_du(b);
+                    vRf += fb * hk_dv(b);
+                    hLc += fa * hk_dh(a);
+                    hRc += fb * hk_dh(b);
                 }
                 wet = swe::faceFluxReconBed(etaLf, uLf, vLf, za, hLc, etaRf, uRf, vRf, zb, hRc,
                                             nxv(e), nyv(e), dry, F, cLx, cLy, cRx, cRy, zLf, zRf);
@@ -2300,15 +2317,20 @@ void ExplicitKokkosSurfaceSolver::fireFacesSwe(int lo, int hi, double dt_f, bool
 // RECONSTRUCTION_ORDER 2: limited gradients. The arithmetic and its order
 // follow ExplicitInertialSolver::computeLimitedGradientsSwe.
 void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe() {
-    const int nt = mesh_->n_triangles();
+    computeVertexBoundsSwe();
+    computeLimitedGradientsSwe(0, tier_off_[K_]);
+}
+
+// Velocity bounds at each vertex over the wet active cells that reach it: a function of the
+// state alone, so a tiered HANCOCK cycle computes them once per substep for every tier's refit.
+void ExplicitKokkosSurfaceSolver::computeVertexBoundsSwe() {
     const int nv = mesh_->n_vertices();
     auto active = d_active_;
     auto head = d_head_, depth = d_depth_, qcx = d_qcx_, qcy = d_qcy_;
-    auto vz = d_vz_, vx = d_vx_, vy = d_vy_;
+    auto vz = d_vz_;
     auto vs_ptr = d_vs_ptr_, vs_idx = d_vs_idx_;
     auto bounds = d_vbounds_;
     const double dry = opts_->dry_depth;
-    // Velocity bounds at each vertex over the wet active cells that reach it.
     Kokkos::parallel_for(
         "swe_vertex_bounds", Kokkos::RangePolicy<ExecSpace>(0, nv), KOKKOS_LAMBDA(int v) {
             double ulo = 1e300, uhi = -1e300, vlo = 1e300, vhi = -1e300;
@@ -2328,6 +2350,18 @@ void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe() {
             bounds(4 * v + 2) = vlo;
             bounds(4 * v + 3) = vhi;
         });
+}
+
+// The limited gradients of the compact cells [lo, hi): every active cell, or one tier's cells at
+// the start of their interval under HANCOCK with LTS (== serial list overload).
+void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe(int lo, int hi) {
+    const int nt = mesh_->n_triangles();
+    auto active = d_active_;
+    auto head = d_head_, depth = d_depth_, qcx = d_qcx_, qcy = d_qcy_;
+    auto vz = d_vz_, vx = d_vx_, vy = d_vy_;
+    auto bounds = d_vbounds_;
+    auto list = d_cells_compact_;
+    const double dry = opts_->dry_depth;
     auto ptr = d_cell_ptr_, edge = d_cell_edge_, cLv = d_cL_, cRv = d_cR_;
     auto cx = d_tri_cx_, cy = d_tri_cy_;
     auto arm_x = d_arm_x_, arm_y = d_arm_y_;
@@ -2336,9 +2370,8 @@ void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe() {
     auto wall_ptr = d_wall_ptr_, wall_slot = d_wall_slot_;
     auto slot_mx = d_slot_mx_, slot_my = d_slot_my_;
     Kokkos::parallel_for(
-        "swe_gradients", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
-            if (!active(i))
-                return;
+        "swe_gradients", Kokkos::RangePolicy<ExecSpace>(lo, hi), KOKKOS_LAMBDA(int idx) {
+            const int i = list(idx);
             gex(nt + i) = gey(nt + i) = gex(i) = gey(i) = 0;
             gux(i) = guy(i) = gvx(i) = gvy(i) = 0;
             const double hi = depth(i);
@@ -2507,17 +2540,22 @@ void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe() {
 // whose gradients are zero) and a cell whose predicted depth is not above dry keep zero
 // increments, so their traces stay at the step's start.
 void ExplicitKokkosSurfaceSolver::computeHancockPredictorSwe(double dt) {
+    computeHancockPredictorSwe(0, tier_off_[K_], dt);
+}
+
+// The increments of the compact cells [lo, hi) over their step dt: every active cell, or one
+// tier's cells over their own step under HANCOCK with LTS (== serial list overload).
+void ExplicitKokkosSurfaceSolver::computeHancockPredictorSwe(int lo, int hi, double dt) {
     const int nt = mesh_->n_triangles();
-    auto active = d_active_;
+    auto list = d_cells_compact_;
     auto depth = d_depth_, qcx = d_qcx_, qcy = d_qcy_;
     auto gex = d_gex_, gey = d_gey_, gux = d_gux_, guy = d_guy_, gvx = d_gvx_, gvy = d_gvy_;
     auto manning = d_mannings_n_;
     auto hk_dh = d_hk_dh_, hk_du = d_hk_du_, hk_dv = d_hk_dv_;
     const double dry = opts_->dry_depth, half = 0.5 * dt;
     Kokkos::parallel_for(
-        "swe_hancock_predictor", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
-            if (!active(i))
-                return;
+        "swe_hancock_predictor", Kokkos::RangePolicy<ExecSpace>(lo, hi), KOKKOS_LAMBDA(int idx) {
+            const int i = list(idx);
             hk_dh(i) = hk_du(i) = hk_dv(i) = 0.0;
             const double h = depth(i);
             if (h <= 10 * dry)
@@ -3318,7 +3356,29 @@ void ExplicitKokkosSurfaceSolver::fireExchange(double dt_c, int pass) {
 
 void ExplicitKokkosSurfaceSolver::runMacroCycle(double dt0, int nsub) {
     const int K = K_;
+    // HANCOCK under LTS: the cycle fits the gradients and the half-step increments at the start
+    // of each cell's interval, over the cell's own step; the face pass reads them (== serial).
+    struct HancockCycle {
+        bool& flag;
+        HancockCycle(bool& f, bool on) : flag(f) { flag = on; }
+        HancockCycle(const HancockCycle&) = delete;
+        HancockCycle& operator=(const HancockCycle&) = delete;
+        ~HancockCycle() { flag = false; }
+    } hancock_cycle(hk_cycle_, hk_tiered_);
     for (int s = 0; s < nsub; ++s) {
+        if (hk_tiered_) {
+            hk_substep_ = s;
+            // The vertex bounds depend on the state alone: once per substep. Every cell starts
+            // an interval at s = 0; later only the due tiers' cells do, and a frozen coarser
+            // neighbor keeps the gradients and increments of its own start.
+            computeVertexBoundsSwe();
+            for (int k = 0; k < K; ++k) {
+                if (s % (1 << k))
+                    continue;
+                computeLimitedGradientsSwe(tier_off_[k], tier_off_[k + 1]);
+                computeHancockPredictorSwe(tier_off_[k], tier_off_[k + 1], (1 << k) * dt0);
+            }
+        }
         for (int k = 0; k < K; ++k) {
             if (s % (1 << k))
                 continue;

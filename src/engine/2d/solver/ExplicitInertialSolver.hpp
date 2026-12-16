@@ -793,6 +793,13 @@ private:
      */
     void computeLimitedGradientsSwe();
     /**
+     * @brief The same limited gradients for a list of active cells only (HANCOCK under LTS: the
+     * cells of the tiers that start an interval at this substep); the vertex bounds are rebuilt
+     * for the vertices those cells touch. computeLimitedGradientsSwe() is the full list.
+     * @param[in] cells Active cells to refit; every other cell keeps its gradients.
+     */
+    void computeLimitedGradientsSwe(const std::vector<int>& cells);
+    /**
      * @brief ORDER2_TIME_SCHEME HANCOCK: each active cell's half-step increments of depth (and
      * surface) and x/y velocity from its limited gradients, for the face and wall traces.
      * @param[in] dt Finite positive step the faces integrate over, s.
@@ -804,9 +811,25 @@ private:
      * @note Requires computeLimitedGradientsSwe() for the same state; writes disjoint cells.
      */
     void computeHancockPredictorSwe(double dt);
+    /// The increments of `cells` only, over their own step `dt` (HANCOCK under LTS: a tier's
+    /// cells at the start of their interval). computeHancockPredictorSwe(dt) is the full list.
+    void computeHancockPredictorSwe(const std::vector<int>& cells, double dt);
     /// HANCOCK half-step increments per cell (depth = surface, x and y velocity); sized at
     /// initialize only under HANCOCK.
     std::vector<double> hk_dh_, hk_du_, hk_dv_;
+    /// HANCOCK with LTS_TIERS > 1: a cell's increments are fitted once per ITS interval, over
+    /// its own step, and a face scales a coarser side's increment to the face's time lag
+    /// (runMacroCycle, hancockLagFactor). False at one tier, where every face firing fits them.
+    bool hk_tiered_ = false;
+    /// Inside a tiered macro cycle the gradients and increments are fitted by the cycle, not by
+    /// the face pass; hk_substep_ is the cycle's current substep for the lag factors.
+    bool hk_cycle_ = false;
+    int hk_substep_ = 0;
+    /// computeLimitedGradientsSwe scratch: per-vertex velocity bounds of the wet vertex ring,
+    /// and the marks and list of the vertices a partial refit touches.
+    std::vector<std::array<double, 4>> vertex_bounds_;
+    std::vector<uint8_t> vertex_mark_;
+    std::vector<int> vertex_list_;
     MomentumPhysics2D momentum_physics_;
     std::vector<int> wall_drag_slots_;
     double wall_drag_energy_ = 0; ///< Cumulative kinetic energy removed / rho (m5/s2).

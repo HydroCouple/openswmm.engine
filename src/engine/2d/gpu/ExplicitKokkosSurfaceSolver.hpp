@@ -489,6 +489,14 @@ private:
     bool front_rebuild_ = false; ///< widened halo and breach-triggered rebuild
     bool front_breach_ = false;  ///< a wetting front reached the halo's outer ring
     double h_on_front_ = 0.0;    ///< activation depth the breach test uses, m
+    /// HANCOCK with LTS_TIERS > 1: a cell's increments are fitted once per ITS interval, over
+    /// its own step, and a face scales a coarser side's increment to the face's time lag
+    /// (runMacroCycle, swe::hancockLagFactor). False at one tier (== serial hk_tiered_).
+    bool hk_tiered_ = false;
+    /// Inside a tiered macro cycle the gradients and increments are fitted by the cycle, not by
+    /// the face pass; hk_substep_ is the cycle's current substep for the lag factors.
+    bool hk_cycle_ = false;
+    int hk_substep_ = 0;
     std::vector<double> qcx_host_, qcy_host_; ///< FULL_SWE cell momentum at publication
     /// The forcing arrays as last uploaded (plan S1): pushForcings uploads one only when the host
     /// array differs from its shadow, so a window without a forcing change moves nothing.
@@ -773,6 +781,15 @@ public:
      * gradients.
      */
     void computeLimitedGradientsSwe();
+    /// The velocity bounds at each vertex over the wet active cells that reach it, a function of
+    /// the state alone (the first half of computeLimitedGradientsSwe()).
+    void computeVertexBoundsSwe();
+    /**
+     * @brief The limited gradients of the compact active cells [lo, hi) from the current vertex
+     * bounds: every active cell, or one tier's cells at the start of their interval under
+     * HANCOCK with LTS (mirrors ExplicitInertialSolver::computeLimitedGradientsSwe(cells)).
+     */
+    void computeLimitedGradientsSwe(int lo, int hi);
     /**
      * @brief One SSP-RK2 (Heun) step of the whole active set: two global Euler stages, then the
      * average with the beginning state.
@@ -790,6 +807,9 @@ public:
      * computeLimitedGradientsSwe() for the same state; one launch, no fence, no reduction.
      */
     void computeHancockPredictorSwe(double dt);
+    /// The increments of the compact active cells [lo, hi) over their step `dt`: one tier's cells
+    /// over their own step under HANCOCK with LTS (mirrors the serial list overload).
+    void computeHancockPredictorSwe(int lo, int hi, double dt);
     /**
      * @brief One globally stepped interval with the optional momentum physics split around it.
      * @param[in] limit Largest admissible interval, seconds.

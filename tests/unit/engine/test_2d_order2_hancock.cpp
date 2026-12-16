@@ -80,10 +80,19 @@ struct Backend {
 };
 
 /// A walled 40 x 2 strip, 20 m long, with a depth step at mid-length: a dam break that keeps the
-/// limited gradients and the HANCOCK predictor busy for the whole 5 s run.
-std::string stripDeck(const std::string& scheme) {
+/// limited gradients and the HANCOCK predictor busy for the whole 5 s run. `graded` scales the
+/// cells 0.25 .. 2 m in four doublings along x (a channel that widens with its columns), so
+/// LTS_TIERS 4 spreads the cells over several tiers (43/7/4/46 % on the CPU marcher). The graded
+/// deck lifts the MAX_TIMESTEP .05 cap: a cap below the finest cell's wave step clamps every
+/// cell's step to the same value and puts every cell in tier 0.
+std::string stripDeck(const std::string& scheme, int tiers = 1, bool graded = false) {
     const int nx = 40, ny = 2;
     const double dx = 0.5;
+    std::vector<double> x(nx + 1, 0.0), scale(nx + 1, 1.0);
+    for (int i = 0; i <= nx; ++i)
+        scale[i] = graded ? 0.5 * (1 << (std::min(i, nx - 1) / 10)) : 1.0;
+    for (int i = 0; i < nx; ++i)
+        x[i + 1] = x[i] + dx * scale[i];
     std::string text =
         "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nIGNORE_QUALITY YES\n"
         "START_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 00:00:05\n"
@@ -91,11 +100,12 @@ std::string stripDeck(const std::string& scheme) {
         "REPORT_STEP 00:00:01\n"
         "[2D_OPTIONS]\nMOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\n"
         "ORDER2_TIME_SCHEME " +
-        scheme + "\nREPORT_2D NO\nMAX_TIMESTEP .05\nLTS_TIERS 1\nEVAPORATION NO\n[2D_VERTICES]\n";
+        scheme + "\nREPORT_2D NO\nMAX_TIMESTEP " + (graded ? "10" : ".05") + "\nLTS_TIERS " +
+        std::to_string(tiers) + "\nEVAPORATION NO\n[2D_VERTICES]\n";
     char line[128];
     for (int j = 0; j <= ny; ++j)
         for (int i = 0; i <= nx; ++i) {
-            std::snprintf(line, sizeof line, "%g %g 0\n", i * dx, j * dx);
+            std::snprintf(line, sizeof line, "%g %g 0\n", x[i], j * dx * scale[i]);
             text += line;
         }
     text += "[2D_TRIANGLES]\n";
@@ -115,6 +125,7 @@ struct Trace {
     bool ran = false;
     std::string error, backend;
     long steps = 0;
+    int occupied_tiers = 0; ///< LTS tiers that held cells at some rebuild
     std::vector<double> head, vx, vy;
 };
 
@@ -143,6 +154,8 @@ Trace runTrace(const std::string& inp) {
     SWMM_2DRunStats stats{};
     EXPECT_EQ(swmm_2d_get_run_stats(e, &stats), SWMM_OK);
     t.backend = stats.backend;
+    for (int k = 0; k < stats.n_tiers; ++k)
+        t.occupied_tiers += stats.tier_cells[k] > 0;
     EXPECT_EQ(swmm_2d_get_solver_steps(e, &t.steps), SWMM_OK);
     swmm_engine_end(e);
     swmm_engine_close(e);
@@ -263,8 +276,10 @@ TEST(Order2Hancock, SurfaceOnlyModelRuns) {
     EXPECT_EQ(startError(write("surface", deck("HANCOCK"))), "");
 }
 
-TEST(Order2Hancock, KokkosOpenMpAgreesWithTheCpuMarcher) {
-    const auto inp = write("strip_omp", stripDeck("HANCOCK"));
+/// Run `inp` on the CPU marcher and on the OpenMP plugin (skipping where the plugin did not
+/// serve it) and expect the same steps and results within the line-for-line mirror's rounding;
+/// with `tiers` > 1 both runs must have spread the cells over more than one LTS tier.
+void expectOmpAgreesWithCpu(const std::string& inp, int tiers) {
     Trace cpu, omp;
     {
         Backend b("cpu");
@@ -296,8 +311,23 @@ TEST(Order2Hancock, KokkosOpenMpAgreesWithTheCpuMarcher) {
     // agree to about 1e-13 (tests/unit/engine/CMakeLists.txt), far inside these bounds.
     EXPECT_LT(d_eta, 1e-9) << "surfaces differ by " << d_eta << " m";
     EXPECT_LT(d_v, 1e-8) << "velocities differ by " << d_v << " m/s";
-    std::printf("HANCOCK cpu vs omp: max |d eta| %.3e m, max |d v| %.3e m/s, %ld steps\n", d_eta,
-                d_v, cpu.steps);
+    if (tiers > 1) {
+        EXPECT_GT(cpu.occupied_tiers, 1) << "the CPU run must have used more than one tier";
+        EXPECT_GT(omp.occupied_tiers, 1) << "the plugin run must have used more than one tier";
+    }
+    std::printf("HANCOCK cpu vs omp (LTS_TIERS %d): max |d eta| %.3e m, max |d v| %.3e m/s, %ld "
+                "steps, %d/%d occupied tiers\n",
+                tiers, d_eta, d_v, cpu.steps, cpu.occupied_tiers, omp.occupied_tiers);
+}
+
+TEST(Order2Hancock, KokkosOpenMpAgreesWithTheCpuMarcher) {
+    expectOmpAgreesWithCpu(write("strip_omp", stripDeck("HANCOCK")), 1);
+}
+
+// HANCOCK keeps the LTS tiers on both marchers: the plugin fits each tier's increments at its
+// own cadence and scales a coarser side's to the face's time lag exactly as the serial code.
+TEST(Order2Hancock, KokkosOpenMpAgreesWithTheCpuMarcherUnderTiers) {
+    expectOmpAgreesWithCpu(write("strip_omp_lts4", stripDeck("HANCOCK", 4, /*graded=*/true)), 4);
 }
 
 #ifdef OPENSWMM_ORDER2_RESULTS_FILE_TEST

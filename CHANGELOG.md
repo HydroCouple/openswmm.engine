@@ -23,6 +23,20 @@ retroactive.
 
 ## [Unreleased]
 
+- **`ORDER2_TIME_SCHEME HANCOCK` keeps `LTS_TIERS` on the CPU marcher and the Kokkos plugins: results change for
+  every tiered `RECONSTRUCTION_ORDER 2` model.** Second order used to reduce `LTS_TIERS` to 1 on every marcher
+  because SSP-RK2's two stages need one global step; RK2 still does, with a notice that names the scheme. HANCOCK
+  is one stage through the first-order macro cycle, so each cell's half-step increments are now fitted once per
+  its own interval over its own step, and a face scales a coarser side's increment to the face's time lag (a side
+  the scaled depth would dry keeps its step-start trace). A lake at rest stays at rest across the tier interfaces
+  (emerged and immersed bumps, 1e-10), the volume ledger closes to 1e-10 at every tier count, and the dam-break
+  error across a 1:2:4 graded strip at four tiers is within 2 % of the one-tier error. At one tier every result is
+  byte-identical (80 000-cell synthetic deck, emerged-bump and groundwater fixtures), and the OpenMP plugin agrees
+  with the CPU marcher at four tiers as it does at one. The WebGPU marcher still reduces to one tier with the
+  notice. On the CPU marcher the 80 000-cell synthetic order-2 deck with a 30 s advance window runs 3.0x faster at
+  `LTS_TIERS 4` than at 1 (33 s vs 100 s, two alternated rounds each, one thread); Bellinge 6 h at order 2 runs 12 %
+  faster (74 s vs 85 s, eight threads, one clean pair). Depth differences between the tier counts are at the
+  3e-3 m RMS level on both (#314).
 - **WebGPU 2D momentum physics: mixing substeps decided on the device.** One submission per candidate substep instead
   of three; the step-start rate bound rides with the plan. Turbulence decks run about 24 % faster in the browser
   (the one-hour Smagorinsky-plus-Coriolis deck 14.4 s to 10.9 s); results on mixing decks can move at the f32 rounding level, rotation and drag decks are unchanged (#313).

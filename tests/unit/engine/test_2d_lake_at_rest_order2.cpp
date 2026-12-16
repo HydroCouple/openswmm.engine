@@ -97,6 +97,21 @@ std::string hancockDeck(const std::string& base) {
     return "_hancock_" + base;
 }
 
+/// Write `_lts4_<base>.inp` beside the deck: the same model with LTS_TIERS 4 (`base` is a
+/// HANCOCK deck, which keeps the tiers; RK2 would reduce them to 1).
+std::string tieredDeck(const std::string& base) {
+    const std::string dir = "2d_lake_at_rest_order2/";
+    std::ifstream in(dir + base + ".inp");
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string key = "LTS_TIERS              1\n";
+    const auto at = text.find(key);
+    EXPECT_NE(at, std::string::npos) << base;
+    if (at != std::string::npos)
+        text.replace(at, key.size(), "LTS_TIERS              4\n");
+    std::ofstream(dir + "_lts4_" + base + ".inp") << text;
+    return "_lts4_" + base;
+}
+
 void expectAtRest(const Drift& d) {
     ASSERT_TRUE(d.ran) << d.error;
     EXPECT_GT(d.steps, 100);
@@ -177,6 +192,22 @@ TEST(LakeAtRestOrder2, KokkosOpenMpBackendKeepsHancockImmersedBumpAtRest) {
 TEST(LakeAtRestOrder2, KokkosOpenMpBackendKeepsHancockEmergedBumpAtRest) {
     Backend omp("omp");
     const Drift d = run(hancockDeck("emerged_bump_50x4"));
+    if (!d.ran)
+        GTEST_SKIP() << "OpenMP surface plugin unavailable: " << d.error;
+    expectAtRest(d);
+}
+
+// HANCOCK keeps the LTS tiers: a lake at rest has zero increments in every tier, so a coarser
+// side's scaled increment is zero too and the shoreline keeps its balance across the tier
+// interfaces, on the CPU marcher and on the plugin.
+TEST(LakeAtRestOrder2, HancockEmergedBumpShorelineStaysAtRestUnderTiers) {
+    Backend cpu("cpu");
+    expectAtRest(run(tieredDeck(hancockDeck("emerged_bump_50x4"))));
+}
+
+TEST(LakeAtRestOrder2, KokkosOpenMpBackendKeepsHancockEmergedBumpAtRestUnderTiers) {
+    Backend omp("omp");
+    const Drift d = run(tieredDeck(hancockDeck("emerged_bump_50x4")));
     if (!d.ran)
         GTEST_SKIP() << "OpenMP surface plugin unavailable: " << d.error;
     expectAtRest(d);
