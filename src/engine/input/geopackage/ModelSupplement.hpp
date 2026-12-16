@@ -261,10 +261,31 @@ inline int read_model_supplement(sqlite3* db, SimulationContext& ctx,
             // relational dates are authoritative for a partial section replay.
             if (section == "OPTIONS")
                 ctx.options.report_start = reportStart;
-        } else if (section == "2D_OPTIONS" && !ctx.twod_io.options)
-            ctx.warnings.push_back("[2D_OPTIONS] ignored: no 2D options storage is attached");
-        else
+        } else if (section == "2D_OPTIONS") {
+            // Only the keys the options table does not carry reach this section. A build
+            // without the 2D module has no [2D_OPTIONS] parser, so an attached 2D options
+            // storage cannot take them: name them in a warning instead of refusing the file.
+            if (!ctx.twod_io.options)
+                ctx.warnings.push_back("[2D_OPTIONS] ignored: no 2D options storage is attached");
+            else {
+                std::string keys;
+                for (const auto& text : body) {
+                    const auto words = input::Tokenizer::tokenize(text);
+                    if (!words.empty())
+                        keys += (keys.empty() ? "" : ", ") + words[0];
+                }
+                ctx.warnings.push_back("[2D_OPTIONS] " + keys +
+                                       " skipped: this build has no 2D module");
+            }
+        } else {
+#ifndef OPENSWMM_HAS_2D
+            // The 2D section handlers exist only with the 2D module (reviewed surface
+            // ownership, groundwater transport, surface quality): say so, not "unsupported".
+            if (section.starts_with("2D_"))
+                throw GpkgError("[" + section + "] requires a 2D-enabled engine.");
+#endif
             throw GpkgError("Unsupported saved model section: " + section);
+        }
         body.clear();
     };
     while (std::getline(input, line)) {

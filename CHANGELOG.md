@@ -23,6 +23,10 @@ retroactive.
 
 ## [Unreleased]
 
+- **A GeoPackage project reads with the 2D module off.** The model supplement's `[2D_OPTIONS]` lines that
+  the options table does not carry are skipped with a warning naming their keys instead of refusing the file
+  (the build has no `[2D_OPTIONS]` parser), and a 2D-only supplement section such as `[2D_AQUIFER_OPTIONS]`
+  refuses with "requires a 2D-enabled engine" rather than "unsupported section".
 - **A GeoPackage project writes with the 2D module off.** The writer's include of the finite volume option
   rows sat under the 2D guard since 8b4c425e while the call stood outside it, so a build with
   `OPENSWMM_BUILD_2D=OFF` and `OPENSWMM_WITH_GEOPACKAGE=ON` failed to compile. The header needs nothing from 2D.
