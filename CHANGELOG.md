@@ -23,6 +23,7 @@ retroactive.
 
 ## [Unreleased]
 
+- 2D (Kokkos plugins): the CFL step and diffusive-wave slopes are refreshed over the compact active list, order-2 vertex bounds are refitted only for the vertices the due tiers read, and RK2 snapshots and averages the state with one fused kernel each instead of one host copy and one launch per array. Results are byte-identical; an RK2 advance records 21 % fewer launches and 92 % fewer host copies (#327).
 - **A dynamic wave junction deeper than an open channel that joins it stores the water above the
   channel's crown instead of surcharging: results change for models with such junctions.** A plain
   junction (no storage unit, chamber, Type 1 pump wet well or inlet capture role, no surcharge

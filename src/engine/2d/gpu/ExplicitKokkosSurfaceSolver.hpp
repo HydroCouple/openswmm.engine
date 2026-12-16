@@ -394,6 +394,10 @@ private:
     IView d_cells_compact_, d_edges_compact_; ///< per-tier segments
     IView d_scratch_;                         ///< seed flags scratch (nt)
     IView d_edge_scratch_;                    ///< edge compaction scratch (ne), plan S6
+    /// Order 2: the vertices keyed by the finest tier among the active cells that reach them, in
+    /// per-tier segments (B3); a substep refits the bounds of the first `due` segments only.
+    IView d_verts_compact_;
+    IView d_vert_key_, d_vert_scratch_; ///< that key and the vertex compaction scratch (nv)
     IView d_front_pack_; ///< the compact front-edge pack: 6 ints per candidate edge (plan S6)
     IView d_front_fix_;  ///< (cell, tier) pairs the front pull-down lowered
     std::vector<int> front_tier_host_, front_fix_host_; ///< host side of the front pull-down
@@ -469,6 +473,8 @@ private:
     // ---- host mirrors / control -------------------------------------------
     std::array<int, 9> tier_off_{};  ///< cells_compact_ segment offsets
     std::array<int, 9> ftier_off_{}; ///< edges_compact_ segment offsets
+    std::array<int, 9> vtier_off_{}; ///< verts_compact_ segment offsets (order 2)
+    bool verts_identity_ = false;    ///< one tier, most cells active: no verts_compact_
     int n_active_ = 0;
     double dt0_ = 0.0;
     int K_ = 1;
@@ -796,9 +802,10 @@ public:
      * gradients.
      */
     void computeLimitedGradientsSwe();
-    /// The velocity bounds at each vertex over the wet active cells that reach it, a function of
-    /// the state alone (the first half of computeLimitedGradientsSwe()).
-    void computeVertexBoundsSwe();
+    /// The velocity bounds at a vertex over the wet active cells that reach it, a function of the
+    /// state alone (the first half of computeLimitedGradientsSwe()), for the vertices keyed to the
+    /// first `tiers` tiers by compactByTier: every vertex a cell of those tiers has.
+    void computeVertexBoundsSwe(int tiers);
     /**
      * @brief The limited gradients of the compact active cells [lo, hi) from the current vertex
      * bounds: every active cell, or one tier's cells at the start of their interval under
@@ -862,9 +869,11 @@ public:
      * @brief Refresh each active cell's largest face surface slope for the DIFFUSIVE_WAVE step
      * bound.
      * @note Mirrors ExplicitInertialSolver::refreshDiffusiveSlopes; inactive cells keep their
-     * previous value, which no reduction reads.
+     * previous value, which no reduction reads. Over the compact active list when `compact`
+     * (between rebuilds), otherwise over every cell with the active test (inside a rebuild, whose
+     * compact list is still the previous one).
      */
-    void refreshDiffusiveSlopes();
+    void refreshDiffusiveSlopes(bool compact);
     /**
      * @brief Fire one device cell tier or a global tail selection.
      * @param[in] tier Valid tier index [0,K_), called k in the definition; unchecked.

@@ -846,6 +846,14 @@ void ExplicitKokkosSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& s
     d_edges_compact_ =
         IView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("edges_compact")), ne);
     d_scratch_ = IView("scratch", nt);
+    {
+        // Order 2: the vertex segments compactByTier keys by tier (B3).
+        const int nvc = second_order_ ? mesh.n_vertices() : 0;
+        d_verts_compact_ = IView(
+            Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("verts_compact")), nvc);
+        d_vert_key_ = IView("vert_key", nvc);
+        d_vert_scratch_ = IView("vert_scratch", nvc);
+    }
     d_dtcell_ = DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, std::string("dtcell")), nt);
 
     K_ = std::clamp(opts.lts_tiers, 1, 8);
@@ -1449,7 +1457,7 @@ void ExplicitKokkosSurfaceSolver::syncAndRebuild(double t) {
 
     // Per-cell CFL dt + exact min-reduce → dt0.
     if (diffusive_)
-        refreshDiffusiveSlopes();
+        refreshDiffusiveSlopes(false);
     auto dtcell = d_dtcell_;
     auto lchar = d_lchar_;
     auto qcx = d_qcx_, qcy = d_qcy_;
@@ -1670,6 +1678,49 @@ void ExplicitKokkosSurfaceSolver::compactByTier() {
             if (k < K)
                 edges_c(foff[k] + edge_pos(e)) = e;
         });
+    // Vertices (order 2): keyed by the finest tier among the active cells that reach them, so a
+    // HANCOCK substep refits the bounds of exactly the vertices its due tiers read, and a global
+    // step those of every active cell (B3). A vertex no active cell reaches is in no segment.
+    if (d_verts_compact_.extent(0) != 0) {
+        const int nv = mesh_->n_vertices();
+        // One tier: the list only drops the vertices no active cell reaches, and building it costs
+        // about as much as refitting the bounds of 40 % of the vertices, so the kernel walks every
+        // vertex directly unless at least half the cells are inactive.
+        verts_identity_ = (K == 1 && 2 * n_active_ >= nt);
+        if (verts_identity_) {
+            vtier_off_[0] = 0;
+            vtier_off_[1] = nv;
+        } else {
+            auto vs_ptr = d_vs_ptr_, vs_idx = d_vs_idx_;
+            auto vkey = d_vert_key_, vpos = d_vert_scratch_, verts_c = d_verts_compact_;
+            Kokkos::parallel_for(
+                "vertex_tier_key", Kokkos::RangePolicy<ExecSpace>(0, nv), KOKKOS_LAMBDA(int v) {
+                    int k = K;
+                    for (int p = vs_ptr(v); p < vs_ptr(v + 1); ++p) {
+                        const int j = vs_idx(p);
+                        if (active(j) && tier(j) < k)
+                            k = tier(j);
+                    }
+                    vkey(v) = k;
+                });
+            TierCounts verts;
+            Kokkos::parallel_scan("compact_verts_keyed", Kokkos::RangePolicy<ExecSpace>(0, nv),
+                                  KeyedCompaction{vkey, IView(), vpos, K}, verts);
+            Kokkos::Array<int, 9> voff{};
+            voff[0] = 0;
+            for (int k = 0; k < K; ++k) {
+                vtier_off_[k] = voff[k];
+                voff[k + 1] = voff[k] + verts.c[k];
+            }
+            vtier_off_[K] = voff[K];
+            Kokkos::parallel_for(
+                "compact_verts_place", Kokkos::RangePolicy<ExecSpace>(0, nv), KOKKOS_LAMBDA(int v) {
+                    const int k = vkey(v);
+                    if (k < K)
+                        verts_c(voff[k] + vpos(v)) = v;
+                });
+        }
+    }
 }
 
 void ExplicitKokkosSurfaceSolver::frontPullDown() {
@@ -1776,12 +1827,13 @@ void ExplicitKokkosSurfaceSolver::launchDtCandidate() {
     // syncAndRebuild tier reassignment. Plan S6: the minimum is reduced into
     // the control packet and applied by pollControl, so the cycle's one
     // readback carries it.
-    const int nt = mesh_->n_triangles();
     if (n_active_ == 0)
         return;
     if (diffusive_)
-        refreshDiffusiveSlopes();
-    auto active = d_active_;
+        refreshDiffusiveSlopes(true);
+    // Over the compact active list (B3): a minimum is the same without the cells that contribute
+    // nothing, and the list is the active set until the next rebuild.
+    auto list = d_cells_compact_;
     auto tier = d_tier_;
     auto depth = d_depth_;
     auto lchar = d_lchar_;
@@ -1794,10 +1846,9 @@ void ExplicitKokkosSurfaceSolver::launchDtCandidate() {
     // range check and the breach flag in one readback, then applies it to dt0_.
     auto candidate = Kokkos::subview(d_ctrl_, 2);
     Kokkos::parallel_reduce(
-        "cfl_refresh", Kokkos::RangePolicy<ExecSpace>(0, nt),
-        KOKKOS_LAMBDA(int i, double& mn) {
-            if (!active(i))
-                return;
+        "cfl_refresh", Kokkos::RangePolicy<ExecSpace>(0, tier_off_[K_]),
+        KOKKOS_LAMBDA(int idx, double& mn) {
+            const int i = list(idx);
             const double h = depth(i);
             if (h <= dry)
                 return;
@@ -2357,22 +2408,27 @@ void ExplicitKokkosSurfaceSolver::fireFacesSwe(int lo, int hi, double dt_f, bool
 // RECONSTRUCTION_ORDER 2: limited gradients. The arithmetic and its order
 // follow ExplicitInertialSolver::computeLimitedGradientsSwe.
 void ExplicitKokkosSurfaceSolver::computeLimitedGradientsSwe() {
-    computeVertexBoundsSwe();
+    computeVertexBoundsSwe(K_);
     computeLimitedGradientsSwe(0, tier_off_[K_]);
 }
 
-// Velocity bounds at each vertex over the wet active cells that reach it: a function of the
-// state alone, so a tiered HANCOCK cycle computes them once per substep for every tier's refit.
-void ExplicitKokkosSurfaceSolver::computeVertexBoundsSwe() {
-    const int nv = mesh_->n_vertices();
+// Velocity bounds at a vertex over the wet active cells that reach it: a function of the state
+// alone. Over the vertices keyed to the first `tiers` tiers (compactByTier): every vertex an
+// active cell of those tiers has, so a refit of their gradients reads bounds of this state; the
+// other vertices keep values no refit reads (B3).
+void ExplicitKokkosSurfaceSolver::computeVertexBoundsSwe(int tiers) {
     auto active = d_active_;
     auto head = d_head_, depth = d_depth_, qcx = d_qcx_, qcy = d_qcy_;
     auto vz = d_vz_;
     auto vs_ptr = d_vs_ptr_, vs_idx = d_vs_idx_;
     auto bounds = d_vbounds_;
+    auto verts = d_verts_compact_;
+    const bool ident = verts_identity_;
     const double dry = opts_->dry_depth;
     Kokkos::parallel_for(
-        "swe_vertex_bounds", Kokkos::RangePolicy<ExecSpace>(0, nv), KOKKOS_LAMBDA(int v) {
+        "swe_vertex_bounds", Kokkos::RangePolicy<ExecSpace>(0, vtier_off_[tiers]),
+        KOKKOS_LAMBDA(int idx) {
+            const int v = ident ? idx : verts(idx);
             double ulo = 1e300, uhi = -1e300, vlo = 1e300, vhi = -1e300;
             for (int p = vs_ptr(v); p < vs_ptr(v + 1); ++p) {
                 const int j = vs_idx(p);
@@ -2619,38 +2675,112 @@ void ExplicitKokkosSurfaceSolver::computeHancockPredictorSwe(int lo, int hi, dou
 // ExplicitInertialSolver::runRk2Step).
 void ExplicitKokkosSurfaceSolver::runRk2Step(double dt) {
     const int nt = mesh_->n_triangles();
-    Kokkos::deep_copy(d_rk_v0_, d_volume_);
-    Kokkos::deep_copy(d_rk_qx0_, d_qcx_);
-    Kokkos::deep_copy(d_rk_qy0_, d_qcy_);
-    Kokkos::deep_copy(d_rk_inf0_, d_infil_applied_);
-    Kokkos::deep_copy(d_rk_cpl0_, d_coupling_applied_);
-    Kokkos::deep_copy(d_rk_evap0_, d_evap_applied_);
-    auto snapshot = [](DView& keep, const DView& live) {
+    // The beginning state in one launch per group (B3), in place of one deep_copy with its two
+    // fences per array: the six cell arrays; the ledgers and the node draw; the species rows.
+    // Every array copies its own extent, so the groups mix sizes.
+    {
+        auto vol = d_volume_, qcx = d_qcx_, qcy = d_qcy_;
+        auto infil = d_infil_applied_, coupling = d_coupling_applied_, evap = d_evap_applied_;
+        auto v0 = d_rk_v0_, qx0 = d_rk_qx0_, qy0 = d_rk_qy0_;
+        auto inf0 = d_rk_inf0_, cpl0 = d_rk_cpl0_, evap0 = d_rk_evap0_;
+        Kokkos::parallel_for(
+            "rk2_snapshot", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
+                v0(i) = vol(i);
+                qx0(i) = qcx(i);
+                qy0(i) = qcy(i);
+                inf0(i) = infil(i);
+                cpl0(i) = coupling(i);
+                evap0(i) = evap(i);
+            });
+    }
+    auto fit = [](DView& keep, const DView& live) {
         if (keep.extent(0) != live.extent(0))
             keep = DView(Kokkos::view_alloc(Kokkos::WithoutInitializing, live.label() + "_rk0"),
                          live.extent(0));
-        Kokkos::deep_copy(keep, live);
     };
-    snapshot(d_rk_bc_accum0_, d_bc_accum_);
-    snapshot(d_rk_bc_in0_, d_bc_in_);
-    snapshot(d_rk_bc_out0_, d_bc_out_);
-    snapshot(d_rk_bc_req0_, d_bc_requested_);
+    auto ext = [](const DView& v) { return static_cast<int>(v.extent(0)); };
+    fit(d_rk_bc_accum0_, d_bc_accum_);
+    fit(d_rk_bc_in0_, d_bc_in_);
+    fit(d_rk_bc_out0_, d_bc_out_);
+    fit(d_rk_bc_req0_, d_bc_requested_);
+    fit(d_rk_drawn_half_, d_node_drawn_);
+    const int n_accum = ext(d_bc_accum_), n_in = ext(d_bc_in_), n_out = ext(d_bc_out_);
+    const int n_req = ext(d_bc_requested_), n_drawn = ext(d_node_drawn_);
+    const int n_ledgers = std::max({n_accum, n_in, n_out, n_req, n_drawn});
+    {
+        auto accum = d_bc_accum_, accum0 = d_rk_bc_accum0_;
+        auto bc_in = d_bc_in_, bc_in0 = d_rk_bc_in0_, bc_out = d_bc_out_, bc_out0 = d_rk_bc_out0_;
+        auto req = d_bc_requested_, req0 = d_rk_bc_req0_;
+        auto drawn = d_node_drawn_, drawn0 = d_rk_drawn_half_;
+        if (n_ledgers > 0)
+            Kokkos::parallel_for(
+                "rk2_snapshot_ledgers", Kokkos::RangePolicy<ExecSpace>(0, n_ledgers),
+                KOKKOS_LAMBDA(int k) {
+                    if (k < n_accum)
+                        accum0(k) = accum(k);
+                    if (k < n_in)
+                        bc_in0(k) = bc_in(k);
+                    if (k < n_out)
+                        bc_out0(k) = bc_out(k);
+                    if (k < n_req)
+                        req0(k) = req(k);
+                    if (k < n_drawn)
+                        drawn0(k) = drawn(k);
+                });
+    }
+    const int n_runoff = (species_ && has_runoff_) ? ext(d_runoff_) : 0;
+    int n_rows = 0;
     if (species_) {
-        snapshot(d_rk_cmass0_, d_cmass_);
-        snapshot(d_rk_exm0_, d_exch_mass_);
-        snapshot(d_rk_exs0_, d_exch_spill_);
+        fit(d_rk_cmass0_, d_cmass_);
+        fit(d_rk_exm0_, d_exch_mass_);
+        fit(d_rk_exs0_, d_exch_spill_);
         if (has_runoff_)
-            snapshot(d_rk_runoff0_, d_runoff_);
-        snapshot(d_rk_led0_, d_species_ledger_);
-        snapshot(d_rk_bcg0_, d_bc_gain_);
-        snapshot(d_rk_bcl0_, d_bc_loss_);
-        snapshot(d_rk_bcrm0_, d_bc_req_mass_);
-        snapshot(d_rk_bcam0_, d_bc_app_mass_);
-        snapshot(d_rk_cpg0_, d_cp_gain_);
+            fit(d_rk_runoff0_, d_runoff_);
+        fit(d_rk_led0_, d_species_ledger_);
+        fit(d_rk_bcg0_, d_bc_gain_);
+        fit(d_rk_bcl0_, d_bc_loss_);
+        fit(d_rk_bcrm0_, d_bc_req_mass_);
+        fit(d_rk_bcam0_, d_bc_app_mass_);
+        fit(d_rk_cpg0_, d_cp_gain_);
+        n_rows = std::max({ext(d_cmass_), ext(d_exch_mass_), ext(d_exch_spill_), n_runoff,
+                           ext(d_species_ledger_), ext(d_bc_gain_), ext(d_bc_loss_),
+                           ext(d_bc_req_mass_), ext(d_bc_app_mass_), ext(d_cp_gain_)});
+        auto cm = d_cmass_, cm0 = d_rk_cmass0_, exm = d_exch_mass_, exm0 = d_rk_exm0_;
+        auto exs = d_exch_spill_, exs0 = d_rk_exs0_, ro = d_runoff_, ro0 = d_rk_runoff0_;
+        auto led = d_species_ledger_, led0 = d_rk_led0_, bcg = d_bc_gain_, bcg0 = d_rk_bcg0_;
+        auto bcl = d_bc_loss_, bcl0 = d_rk_bcl0_, bcrm = d_bc_req_mass_, bcrm0 = d_rk_bcrm0_;
+        auto bcam = d_bc_app_mass_, bcam0 = d_rk_bcam0_, cpg = d_cp_gain_, cpg0 = d_rk_cpg0_;
+        const int n_cm = ext(cm), n_exm = ext(exm), n_exs = ext(exs), n_led = ext(led);
+        const int n_bcg = ext(bcg), n_bcl = ext(bcl), n_bcrm = ext(bcrm), n_bcam = ext(bcam);
+        const int n_cpg = ext(cpg);
+        if (n_rows > 0)
+            Kokkos::parallel_for(
+                "rk2_snapshot_rows", Kokkos::RangePolicy<ExecSpace>(0, n_rows),
+                KOKKOS_LAMBDA(int k) {
+                    if (k < n_cm)
+                        cm0(k) = cm(k);
+                    if (k < n_exm)
+                        exm0(k) = exm(k);
+                    if (k < n_exs)
+                        exs0(k) = exs(k);
+                    if (k < n_runoff)
+                        ro0(k) = ro(k);
+                    if (k < n_led)
+                        led0(k) = led(k);
+                    if (k < n_bcg)
+                        bcg0(k) = bcg(k);
+                    if (k < n_bcl)
+                        bcl0(k) = bcl(k);
+                    if (k < n_bcrm)
+                        bcrm0(k) = bcrm(k);
+                    if (k < n_bcam)
+                        bcam0(k) = bcam(k);
+                    if (k < n_cpg)
+                        cpg0(k) = cpg(k);
+                });
     }
 
     const bool exchange = !exch_host_.empty() && state_->nodes_1d;
-    snapshot(d_rk_drawn_half_, d_node_drawn_);
     for (int stage = 0; stage < 2; ++stage) {
         if (exchange)
             fireExchange(dt, 1);
@@ -2688,53 +2818,84 @@ void ExplicitKokkosSurfaceSolver::runRk2Step(double dt) {
                 qcy(i) = 0.0;
             }
         });
-    auto average = [](const DView& live, const DView& before) {
-        const int n = static_cast<int>(live.extent(0));
-        Kokkos::parallel_for(
-            "rk2_average_ledger", Kokkos::RangePolicy<ExecSpace>(0, n),
-            KOKKOS_LAMBDA(int k) { live(k) = before(k) + 0.5 * (live(k) - before(k)); });
-    };
-    average(d_bc_accum_, d_rk_bc_accum0_);
-    average(d_bc_in_, d_rk_bc_in0_);
-    average(d_bc_out_, d_rk_bc_out0_);
-    average(d_bc_requested_, d_rk_bc_req0_);
-    // d_exch_ was booked at half weight in each stage; so was the node draw, beside the
-    // full stage value the spill budget used.
-    Kokkos::deep_copy(d_node_drawn_, d_rk_drawn_half_);
-    if (species_) {
-        // The serial marcher blends every row inventory and total as
-        // one half of (before + after); the per-cell and per-point values
-        // must match it bit for bit, so they use that same form.
-        auto blend = [](const DView& live, const DView& before) {
-            const int n = static_cast<int>(live.extent(0));
+    // The ledgers' averages in one launch (B3), each element as before: before + (live - before)/2.
+    // d_exch_ was booked at half weight in each stage; so was the node draw, beside the full stage
+    // value the spill budget used, so the draw takes the snapshot back.
+    {
+        auto accum = d_bc_accum_, accum0 = d_rk_bc_accum0_;
+        auto bc_in = d_bc_in_, bc_in0 = d_rk_bc_in0_, bc_out = d_bc_out_, bc_out0 = d_rk_bc_out0_;
+        auto req = d_bc_requested_, req0 = d_rk_bc_req0_;
+        auto drawn = d_node_drawn_, drawn0 = d_rk_drawn_half_;
+        if (n_ledgers > 0)
             Kokkos::parallel_for(
-                "rk2_average_rows", Kokkos::RangePolicy<ExecSpace>(0, n),
-                KOKKOS_LAMBDA(int k) { live(k) = .5 * (before(k) + live(k)); });
-        };
-        blend(d_cmass_, d_rk_cmass0_);
-        blend(d_exch_mass_, d_rk_exm0_);
-        blend(d_exch_spill_, d_rk_exs0_);
-        if (has_runoff_)
-            blend(d_runoff_, d_rk_runoff0_);
-        blend(d_species_ledger_, d_rk_led0_);
-        blend(d_bc_gain_, d_rk_bcg0_);
-        blend(d_bc_loss_, d_rk_bcl0_);
-        blend(d_bc_req_mass_, d_rk_bcrm0_);
-        blend(d_bc_app_mass_, d_rk_bcam0_);
-        blend(d_cp_gain_, d_rk_cpg0_);
+                "rk2_average_ledgers", Kokkos::RangePolicy<ExecSpace>(0, n_ledgers),
+                KOKKOS_LAMBDA(int k) {
+                    if (k < n_accum)
+                        accum(k) = accum0(k) + 0.5 * (accum(k) - accum0(k));
+                    if (k < n_in)
+                        bc_in(k) = bc_in0(k) + 0.5 * (bc_in(k) - bc_in0(k));
+                    if (k < n_out)
+                        bc_out(k) = bc_out0(k) + 0.5 * (bc_out(k) - bc_out0(k));
+                    if (k < n_req)
+                        req(k) = req0(k) + 0.5 * (req(k) - req0(k));
+                    if (k < n_drawn)
+                        drawn(k) = drawn0(k);
+                });
+    }
+    if (species_) {
+        // The serial marcher blends every row inventory and total as one half of (before +
+        // after); the per-cell and per-point values must match it bit for bit, so they use that
+        // same form, in one launch over every row array (B3).
+        auto cm = d_cmass_, cm0 = d_rk_cmass0_, exm = d_exch_mass_, exm0 = d_rk_exm0_;
+        auto exs = d_exch_spill_, exs0 = d_rk_exs0_, ro = d_runoff_, ro0 = d_rk_runoff0_;
+        auto led = d_species_ledger_, led0 = d_rk_led0_, bcg = d_bc_gain_, bcg0 = d_rk_bcg0_;
+        auto bcl = d_bc_loss_, bcl0 = d_rk_bcl0_, bcrm = d_bc_req_mass_, bcrm0 = d_rk_bcrm0_;
+        auto bcam = d_bc_app_mass_, bcam0 = d_rk_bcam0_, cpg = d_cp_gain_, cpg0 = d_rk_cpg0_;
+        const int n_cm = ext(cm), n_exm = ext(exm), n_exs = ext(exs), n_led = ext(led);
+        const int n_bcg = ext(bcg), n_bcl = ext(bcl), n_bcrm = ext(bcrm), n_bcam = ext(bcam);
+        const int n_cpg = ext(cpg);
+        if (n_rows > 0)
+            Kokkos::parallel_for(
+                "rk2_average_rows", Kokkos::RangePolicy<ExecSpace>(0, n_rows),
+                KOKKOS_LAMBDA(int k) {
+                    if (k < n_cm)
+                        cm(k) = .5 * (cm0(k) + cm(k));
+                    if (k < n_exm)
+                        exm(k) = .5 * (exm0(k) + exm(k));
+                    if (k < n_exs)
+                        exs(k) = .5 * (exs0(k) + exs(k));
+                    if (k < n_runoff)
+                        ro(k) = .5 * (ro0(k) + ro(k));
+                    if (k < n_led)
+                        led(k) = .5 * (led0(k) + led(k));
+                    if (k < n_bcg)
+                        bcg(k) = .5 * (bcg0(k) + bcg(k));
+                    if (k < n_bcl)
+                        bcl(k) = .5 * (bcl0(k) + bcl(k));
+                    if (k < n_bcrm)
+                        bcrm(k) = .5 * (bcrm0(k) + bcrm(k));
+                    if (k < n_bcam)
+                        bcam(k) = .5 * (bcam0(k) + bcam(k));
+                    if (k < n_cpg)
+                        cpg(k) = .5 * (cpg0(k) + cpg(k));
+                });
     }
     substeps_run_ += 2;
     last_steps_ += 2;
 }
 
-void ExplicitKokkosSurfaceSolver::refreshDiffusiveSlopes() {
-    const int nt = mesh_->n_triangles();
+void ExplicitKokkosSurfaceSolver::refreshDiffusiveSlopes(bool compact) {
+    // Over the compact active list between rebuilds (B3); over every cell with the active test
+    // inside a rebuild, whose compact list is still the previous one.
+    const int n = compact ? tier_off_[K_] : mesh_->n_triangles();
+    auto list = d_cells_compact_;
     auto active = d_active_;
     auto ptr = d_cell_ptr_, edge = d_cell_edge_, cLv = d_cL_, cRv = d_cR_;
     auto head = d_head_, inv_dx = d_inv_dx_, dw_slope = d_dw_slope_;
     Kokkos::parallel_for(
-        "dw_slopes", Kokkos::RangePolicy<ExecSpace>(0, nt), KOKKOS_LAMBDA(int i) {
-            if (!active(i))
+        "dw_slopes", Kokkos::RangePolicy<ExecSpace>(0, n), KOKKOS_LAMBDA(int idx) {
+            const int i = compact ? list(idx) : idx;
+            if (!compact && !active(i))
                 return;
             double smax = 0.0;
             for (int p = ptr(i); p < ptr(i + 1); ++p) {
@@ -3409,10 +3570,14 @@ void ExplicitKokkosSurfaceSolver::runMacroCycle(double dt0, int nsub) {
     for (int s = 0; s < nsub; ++s) {
         if (hk_tiered_) {
             hk_substep_ = s;
-            // The vertex bounds depend on the state alone: once per substep. Every cell starts
-            // an interval at s = 0; later only the due tiers' cells do, and a frozen coarser
-            // neighbor keeps the gradients and increments of its own start.
-            computeVertexBoundsSwe();
+            // The vertex bounds depend on the state alone: once per substep, at the vertices the
+            // due tiers' cells read (B3). Every cell starts an interval at s = 0; later only the
+            // due tiers' cells do, and a frozen coarser neighbor keeps the gradients and
+            // increments of its own start.
+            int due = 0; // the due tiers are a prefix: 2^k divides s for every k up to the last
+            while (due < K && s % (1 << due) == 0)
+                ++due;
+            computeVertexBoundsSwe(due);
             for (int k = 0; k < K; ++k) {
                 if (s % (1 << k))
                     continue;
