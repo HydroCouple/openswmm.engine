@@ -1395,6 +1395,25 @@ if(OPENSWMM_BUILD_2D)
     # X3-P1 LTS schedule counters: macro cycles, tail steps and the FULL_SWE range scan
     # as [PERF-2D] phases (inert without OPENSWMM_PERF).
     add_gtest_unit(test_engine_2d_lts_counters test_2d_lts_counters.cpp)
+    # X3-P3 LTS_WINDOW_ALIGN: the key, its writers, the capability bit, the schedule the engine
+    # reports under it and its checkpoint identity (the marcher gates sit with the LTS fixtures
+    # in test_engine_2d_units_and_options).
+    add_gtest_unit(test_engine_2d_lts_window_align test_2d_lts_window_align.cpp)
+    if(OPENSWMM_2D_HDF5_OUTPUT)
+        target_compile_definitions(test_engine_2d_lts_window_align PRIVATE
+            OPENSWMM_WINDOW_ALIGN_RESULTS_FILE_TEST)
+        if(TARGET hdf5::hdf5-shared)
+            target_link_libraries(test_engine_2d_lts_window_align PRIVATE hdf5::hdf5-shared)
+        elseif(TARGET hdf5::hdf5-static)
+            target_link_libraries(test_engine_2d_lts_window_align PRIVATE hdf5::hdf5-static)
+        else()
+            if(NOT HDF5_FOUND)
+                find_package(HDF5 REQUIRED COMPONENTS C)
+            endif()
+            target_link_libraries(test_engine_2d_lts_window_align PRIVATE ${HDF5_C_LIBRARIES})
+            target_include_directories(test_engine_2d_lts_window_align PRIVATE ${HDF5_INCLUDE_DIRS})
+        endif()
+    endif()
     # swmm_2d_get_run_stats: backend label, closure, LTS tiers and the
     # cumulative marcher counters the GUI shows during a run, plus the
     # "2D solver: …" advisory in the report.

@@ -475,6 +475,13 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
             opts.order2_time_scheme = 1;
         else
             return "Unknown ORDER2_TIME_SCHEME: " + val + " (expected RK2|HANCOCK)";
+    } else if (iequals(key, "LTS_WINDOW_ALIGN")) {
+        if (iequals(val, "YES") || iequals(val, "ON"))
+            opts.lts_window_align = 1;
+        else if (iequals(val, "NO") || iequals(val, "OFF"))
+            opts.lts_window_align = 0;
+        else
+            return "Unknown LTS_WINDOW_ALIGN: " + val + " (expected NO|YES)";
     } else if (iequals(key, "THETA")) {
         const double th = tryParseDouble(val, ok);
         if (!ok || !std::isfinite(th) || th <= 0.0 || th > 1.0)
@@ -862,6 +869,7 @@ std::span<const char* const> current2DOptionKeys() {
         "MIXING_LENGTH_COEFFICIENT",
         "RECONSTRUCTION_ORDER",
         "ORDER2_TIME_SCHEME",
+        "LTS_WINDOW_ALIGN",
         "FRONT_REBUILD",
         "LAZY_SOURCE_LANDING",
         "INFIL_MEMORY",
@@ -1031,6 +1039,8 @@ std::string format2DOptionValue(const SolverOptions2D& opts, const std::string& 
         return std::to_string(opts.reconstruction_order);
     if (iequals(key, "ORDER2_TIME_SCHEME"))
         return opts.order2_time_scheme ? "HANCOCK" : "RK2";
+    if (iequals(key, "LTS_WINDOW_ALIGN"))
+        return opts.lts_window_align ? "YES" : "NO";
     if (iequals(key, "FRONT_REBUILD"))
         return opts.front_rebuild < 0 ? "AUTO" : (opts.front_rebuild ? "YES" : "NO");
     if (iequals(key, "LAZY_SOURCE_LANDING"))

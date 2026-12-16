@@ -456,6 +456,10 @@ static void apply_option_2d(SimulationContext& ctx, const std::string& key,
         if (val != "RK2" && val != "HANCOCK")
             throw std::runtime_error("Invalid 2D_ORDER2_TIME_SCHEME");
         o->order2_time_scheme = val == "HANCOCK" ? 1 : 0;
+    } else if (key == "2D_LTS_WINDOW_ALIGN") {
+        if (val != "NO" && val != "YES")
+            throw std::runtime_error("Invalid 2D_LTS_WINDOW_ALIGN");
+        o->lts_window_align = val == "YES" ? 1 : 0;
     } else if (key == "2D_BACKEND")
         o->backend = (val == "CPU")      ? twoD::Backend2D::CPU
                      : (val == "OMP")    ? twoD::Backend2D::OMP

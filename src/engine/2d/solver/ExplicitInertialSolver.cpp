@@ -391,6 +391,11 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
         (opts.front_rebuild < 0) ? (mode_ == Momentum2D::FULL_SWE) : (opts.front_rebuild != 0);
     frontier_.assign(front_rebuild_ ? static_cast<std::size_t>(nt) : 0, 0);
     front_breach_ = false;
+    lts_window_align_ = opts.lts_window_align != 0;
+    align_span_ = 0.0;
+    rebuild_aligned_ = false;
+    align_j_ = 0;
+    align_cliffs_ = 0;
     // Resolved once: MeshData::n_quads() is an O(n_cells) scan (F1).
     has_quads_ = mesh.n_quads() > 0;
     // FULL_SWE: WALL boundary slots per cell, CSR (F5). Slot order within a
@@ -1677,6 +1682,31 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
     }
     if (dt0_ >= 1.0e30)
         dt0_ = opts_->max_timestep; // fully quiescent
+    // LTS_WINDOW_ALIGN: a window that holds no macro cycle at this base runs ONE tiered cycle
+    // of 2^j substeps, j the fewest halvings of the window that fit the base step
+    // (advanceImpl). The tiers are assigned against that cycle's base, capped at j, rather than
+    // against the finest cell's step: the finest cells then take tier 0 at a step that fits the
+    // window (2^j substeps, at most twice the steps the window needs of them), and a coarser
+    // cell's tier counts from the step the cycle runs, not from a finer one the window never
+    // takes. The headroom keeps a coarser tier inside its bound after refreshDt0 tightens the
+    // base between rebuilds: without it a coarse cell sitting at its tier boundary pulls the base
+    // below the aligned substep and the window halves its substeps once more (P3 A/B: 0
+    // headroom took 29-44 % more substeps than 0.1 and missed the gate at both sizes). dt0_ then
+    // becomes the finest step the assigned tiers allow, which the aligned cycle's base never
+    // exceeds.
+    constexpr double align_headroom = 0.1;
+    rebuild_aligned_ = false;
+    double tier_base = dt0_;
+    int tier_cap = K - 1;
+    if (windowAligned() && align_span_ > 0.0 && align_span_ < (1 << (K - 1)) * dt0_) {
+        int j = 0;
+        while ((1 << j) * dt0_ < align_span_)
+            ++j;
+        tier_base = (1.0 + align_headroom) * align_span_ / (1 << j);
+        tier_cap = j;
+        align_j_ = j;
+        rebuild_aligned_ = true;
+    }
 
     dt_timer.stop();
     perf::ProcessTimer lists_timer(perf::ProcessPhase::surface_rebuild_lists);
@@ -1689,13 +1719,13 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
         const int i = active_cells_[k];
         int tk = 0;
         if (K > 1) {
-            const double ratio = dt_cell[k] / dt0_;
+            const double ratio = dt_cell[k] / tier_base;
             // ilogb(x) IS floor(log2(x)) for finite positive x, in a few
             // cycles instead of a libm call (std::log2 measured 1.8 % of the
             // run). They can only disagree where log2's <=1 ulp error crosses
             // an integer — within an ulp of an exact power of two, where
             // ilogb is the exactly-correct one.
-            tk = (ratio >= 2.0) ? std::min(K - 1, std::ilogb(ratio)) : 0;
+            tk = (ratio >= 2.0) ? std::min(tier_cap, std::ilogb(ratio)) : 0;
             if (state_->coupling_flux[i] != 0.0 || pin_t0_[i])
                 tk = 0;
         }
@@ -1751,6 +1781,16 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
             [&](int k) -> std::vector<int>& {
                 return cells_by_tier_[static_cast<std::size_t>(k)];
             });
+    }
+
+    if (rebuild_aligned_) {
+        // The base step the aligned tiers allow: min over the active cells of the cell's own
+        // step at its tier (≥ tier_base by construction, except for a pinned cell whose own step
+        // is shorter). Exact and order-independent, like the reduction above.
+        double finest = 1.0e30;
+        for (std::size_t k = 0; k < active_cells_.size(); ++k)
+            finest = std::min(finest, dt_cell[k] / (1 << tier_[active_cells_[k]]));
+        dt0_ = finest < 1.0e30 ? finest : opts_->max_timestep;
     }
 
     // Initial velocities may seed q before any active-face list exists.
@@ -4619,7 +4659,19 @@ void ExplicitInertialSolver::atGroundwaterCheck(double end, const std::function<
                       });
 }
 
-void ExplicitInertialSolver::runMacroCycle(double dt0, int nsub, double time) {
+bool ExplicitInertialSolver::windowAligned() const noexcept {
+    return lts_window_align_ && !second_order_ && !opts_->momentumPhysics() && !gw_ &&
+           !common_stage_ && !channel_ground_ && cells_by_tier_.size() > 1;
+}
+
+double ExplicitInertialSolver::pendingFaceAccumulatorMass() const noexcept {
+    double s = 0.0;
+    for (const double v : face_accum_)
+        s += std::fabs(v);
+    return s;
+}
+
+void ExplicitInertialSolver::runMacroCycle(double dt0, int nsub, double time, double land_at) {
     perf::ProcessTimer cycle_timer(perf::ProcessPhase::surface_macro_cycles);
     const bool independent = gw_ && gw_->independentClock();
     const int K = static_cast<int>(cells_by_tier_.size());
@@ -4701,7 +4753,8 @@ void ExplicitInertialSolver::runMacroCycle(double dt0, int nsub, double time) {
                 if ((s + 1) % (1 << k))
                     continue;
                 if (k == 0)
-                    source_phase_end_ = time + (s + 1) * dt0;
+                    source_phase_end_ =
+                        land_at >= 0.0 && s + 1 == nsub ? land_at : time + (s + 1) * dt0;
                 if (!cells_by_tier_[k].empty() || k == 0)
                     fireCells(cells_by_tier_[k], (1 << k) * dt0, k == 0);
                 // The GW cells of this rung fire AFTER the surface cells of the
@@ -4800,7 +4853,8 @@ double ExplicitInertialSolver::advance(double t_current, double t_target) {
  * books, preserves rebuild cadence across windows, tightens current stability and advances
  * active surface plus independent groundwater even when the surface is dry. Full cycles use
  * binary tiers (or qualified global RK2); tails settle first and use equal global steps,
- * preserving topology/tier assignment. Only qualified numerical sub-ulp landing skips physics,
+ * preserving topology/tier assignment, or under LTS_WINDOW_ALIGN run one tiered cycle whose base
+ * divides a window that held no cycle. Only qualified numerical sub-ulp landing skips physics,
  * reanchoring coupled accepted clocks consistently. Completes lazy inactive sources,
  * reconstructs interior flux at published heads, writes applied window-mean boundary m3/s,
  * refreshes recorder checkpoint match and restores readiness. Does not write result files itself
@@ -4848,6 +4902,10 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
     // cells. The lazy-source clock still lands exactly (syncAndRebuild at
     // every entry whose cadence is due, plus the final landing below).
     int cycles_since_rebuild = cycles_since_rebuild_;
+    // LTS_WINDOW_ALIGN: the rebuilds this advance runs align the tiers to its window, on the
+    // routing step's usual constancy; a different next window is served safely, not cheaply.
+    align_span_ = t_target - t_current;
+    bool ran_full_cycle = false;
 
     while (t < t_target) {
         if (cycles_since_rebuild >= kRebuildEveryCycles ||
@@ -4928,6 +4986,11 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
 
         if (nsub_full * dt0_ <= remaining) {
             // Full macro cycle fits (dt0_ <= remaining here, so no clamp).
+            if (!ran_full_cycle && rebuild_aligned_ && windowAligned()) {
+                perf::count(perf::ProcessCounter::lts_align_cliffs);
+                ++align_cliffs_;
+            }
+            ran_full_cycle = true;
             if (rk2_) {
                 runRk2Step(dt0_, t); // K == 1: one global step
                 // The surface-only step keeps the completed-interval clock the first-order
@@ -4980,6 +5043,39 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
                             gw_->cell_completed_[i] = target;
                 }
                 t = target;
+                if (t < t_target)
+                    continue;
+                break;
+            }
+            if (windowAligned() && !ran_full_cycle) {
+                // LTS_WINDOW_ALIGN: the window holds no macro cycle at dt0_, so ONE tiered
+                // cycle of 2^j substeps, j the fewest halvings of the window that fit dt0_,
+                // takes the place of the global tail steps. Every tier keeps its cadence (tier
+                // k steps 2^k·dt0p <= 2^k·dt0_, inside its bound) where the tail fired every
+                // active face at every step; the rebuild assigned the tiers against this
+                // cycle's base and capped them at its own j (syncAndRebuild), so a populated
+                // tier above this j, left by a base the refresh has since tightened, lengthens
+                // the cycle to its own count rather than firing past the window. A complete
+                // cycle consumes every side it booked, so no settle surrounds it.
+                int j = 0;
+                while ((1 << j) * dt0_ < remaining)
+                    ++j; // j < K: no full cycle fits
+                if (rebuild_aligned_ && j > align_j_) {
+                    // The base tightened past the rebuild's plan: the fine tiers fire twice as
+                    // often this window as the tiers were assigned for.
+                    perf::count(perf::ProcessCounter::lts_align_cliffs);
+                    ++align_cliffs_;
+                }
+                for (int k = j + 1; k < K; ++k)
+                    if (!cells_by_tier_[static_cast<std::size_t>(k)].empty())
+                        j = k;
+                const int nsub = 1 << j;
+                const double dt0p = remaining / nsub;
+                runMacroCycle(dt0p, nsub, t, /*land_at=*/target);
+                accumulators_pending_ = false; // every side gathered at the last substep
+                last_dt_ = dt0p;
+                ++cycles_since_rebuild;
+                t = target; // exact landing
                 if (t < t_target)
                     continue;
                 break;
@@ -5397,6 +5493,7 @@ ISurfaceSolver::RunStats ExplicitInertialSolver::run_stats() const noexcept {
     s.n_tiers = static_cast<int>(std::min(cells_by_tier_.size(), tier_occupancy_.size()));
     for (int k = 0; k < s.n_tiers; ++k)
         s.tier_cells[k] = tier_occupancy_[static_cast<std::size_t>(k)];
+    s.align_cliffs = align_cliffs_;
     return s;
 }
 

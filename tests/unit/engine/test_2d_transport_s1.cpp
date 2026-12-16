@@ -213,6 +213,50 @@ TEST(SurfaceTransportS1, UniformConcentrationSurvivesTieredDamBreak) {
 }
 
 // ---------------------------------------------------------------------------
+// 1b. The same gate under LTS_WINDOW_ALIGN YES on windows that hold no macro
+//     cycle (0.25 s against a 0.01-0.04 s wave step): the aligned cycle is an
+//     ordinary tiered cycle, so the species flux rides the volume flux on the
+//     same cadence there too, and the window's exact landing books every side.
+// ---------------------------------------------------------------------------
+TEST(SurfaceTransportS1, UniformConcentrationSurvivesWindowAlignedCycles) {
+    auto mesh = makeGradedStrip(24, 4, 1.0, 1.08, 0.0, 0.10);
+    SolverOptions2D opts;
+    opts.lts_tiers = 4;
+    opts.lts_window_align = 1;
+    auto s = makeState(mesh, 1);
+    const double c0 = 7.25;
+    seedDamBreak(mesh, opts, s, 4.0, c0);
+    const double m0 = totalMass(s.transport, 0);
+    ASSERT_GT(m0, 0.0);
+
+    ExplicitInertialSolver solver;
+    solver.initialize(mesh, s, opts);
+    const double W = 0.25;
+    int windows = 0, aligned = 0;
+    for (double t = 0.0; t < 50.0 - 1e-12; t += W) {
+        solver.advance(t, t + W);
+        ++windows;
+        aligned += solver.last_num_steps() <= 8; // one tiered cycle of 2^j substeps
+        ASSERT_NEAR(totalMass(s.transport, 0), m0, 1.0e-10 * m0) << "window " << windows;
+    }
+    EXPECT_GE(aligned, 160) << "of " << windows << " windows ran the aligned cycle";
+
+    int wet = 0;
+    double worst = 0.0;
+    for (int i = 0; i < mesh.n_triangles(); ++i) {
+        const double v_dry = opts.dry_depth * mesh.tri_area[i];
+        if (!(s.volume[i] > v_dry))
+            continue;
+        ++wet;
+        const double c = s.transport.concentration(0, i, s.volume[i], v_dry);
+        worst = std::max(worst, std::fabs(c - c0) / c0);
+    }
+    ASSERT_GT(wet, 20) << "the front did not spread";
+    EXPECT_LT(worst, 1.0e-12) << "a wet cell departed from the seed concentration under the "
+                                 "aligned cycle";
+}
+
+// ---------------------------------------------------------------------------
 // 2. A species FRONT (step in concentration mid-column) is transported, mass
 //    conserved to reduction round-off, and the discrete max principle holds:
 //    no cell ever exceeds the initial max or falls below the initial min.

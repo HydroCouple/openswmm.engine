@@ -345,6 +345,12 @@ public:
      */
     RunStats run_stats() const noexcept override;
     /**
+     * @brief Sum the magnitudes of every pending face-side booking (test hook).
+     * @return Σ|face_accum_| over every slot (m³ and momentum units together); exactly zero after
+     * an advance whose last firing left no side unconsumed. No mutation or synchronization.
+     */
+    double pendingFaceAccumulatorMass() const noexcept;
+    /**
      * @brief Read the marcher's stored lifecycle activation flag.
      * @return True after initialization and before finalize. Does not validate borrowed
      * geometry/context, current checkpoint phase or external source lifetime. Allocation-free
@@ -708,6 +714,8 @@ private:
      * @param[in] nsub Nonnegative base-substep count aligned with due tier horizons, normally
      * 2^(K-1).
      * @param[in] time Finite elapsed start s for source/cell completion clocks.
+     * @param[in] land_at Negative, or the exact accepted clock the last substep's tier-0 source
+     * phase ends at (a window-aligned cycle lands on the window's own target).
      * @note Faces fire at each interval start, cells gather at the corresponding endpoint.
      * Groundwater uses its own stability-assigned tiers on the same ladder, fires after matching
      * surface cells, then batch-frozen node exchange samples at tier-zero cadence. Captures
@@ -716,7 +724,11 @@ private:
      * dt0, finalize host reporting or roll back a late physics/recording exception. Requires
      * exclusive initialized prepared owners and accepted forcing cuts.
      */
-    void runMacroCycle(double dt0, int nsub, double time);
+    void runMacroCycle(double dt0, int nsub, double time, double land_at = -1.0);
+    /// LTS_WINDOW_ALIGN YES applies to this run (first order, LTS_TIERS > 1, no momentum
+    /// physics, groundwater, source stage or channel ground): advanceImpl's aligned cycle and
+    /// syncAndRebuild's aligned tiers.
+    bool windowAligned() const noexcept;
 
     MeshData* mesh_ = nullptr;
     SurfaceStateData* state_ = nullptr;
@@ -1049,6 +1061,15 @@ private:
     std::vector<int> active_faces_;
     std::vector<uint8_t> pin_t0_; ///< cells pinned active + tier 0
                                   ///< (boundary + live coupling)
+    /// LTS_WINDOW_ALIGN YES was authored (windowAligned() adds the owners it excludes).
+    bool lts_window_align_ = false;
+    /// The window advanceImpl aligns the next rebuild's tiers to (s; 0 for none), and whether
+    /// the last rebuild aligned them: a full cycle that still fits such a window is a cliff
+    /// (perf::ProcessCounter::lts_align_cliffs).
+    double align_span_ = 0.0;
+    bool rebuild_aligned_ = false;
+    int align_j_ = 0;       ///< the halvings the aligned rebuild assigned the tiers for
+    long align_cliffs_ = 0; ///< RunStats::align_cliffs
 
     // Tiered LTS. tier_[i] = k means cell i updates every 2^k base substeps
     // with Δt = 2^k·dt0; face tier = min of its incident cells so a face

@@ -335,6 +335,7 @@ std::string Default2DOutputPlugin::configureOutput(const SolverOptions2D& opts,
     turbulence_name_ = turbulenceName(opts.turbulence);
     hancock_ = opts.momentum == Momentum2D::FULL_SWE && opts.reconstruction_order == 2 &&
                opts.order2_time_scheme == 1;
+    window_align_ = opts.lts_window_align != 0;
     // Same closure inputs the solver passes: Smagorinsky uses Cs, mixing length uses c.
     mixing_cs_ = opts.turbulence == Turbulence2D::SMAGORINSKY ? opts.smagorinsky_cs : 0.0;
     mixing_depth_coefficient_ =
@@ -687,6 +688,8 @@ void Default2DOutputPlugin::prepareMeshAndDatasets(const MeshData& mesh) {
     // Only HANCOCK is recorded, so RK2 and first-order files keep their layout.
     if (hancock_)
         writeStringAttr(file_id_, "order2_time_scheme", "HANCOCK");
+    if (window_align_)
+        writeStringAttr(file_id_, "lts_window_align", "YES");
     if (mixing_enabled_) {
         if (mixing_depth_coefficient_ > 0) {
             writeDoubleAttr(file_id_, "mixing_length_coefficient", mixing_depth_coefficient_);

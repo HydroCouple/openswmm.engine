@@ -289,6 +289,10 @@ enum class ProcessCounter : std::size_t {
     runoff_idle_sources,
     runoff_zero_deliveries,
     outfall_zero_volume,
+    // LTS_WINDOW_ALIGN: windows whose refreshed base step no longer fit the aligned rebuild's
+    // plan: a full macro cycle fit (so the global tail ran after it), or the aligned cycle needed
+    // more halvings of the window than the rebuild assigned the tiers for.
+    lts_align_cliffs,
     count
 };
 inline constexpr std::array<const char*, std::size_t(ProcessCounter::count)> process_counter_names{
@@ -351,7 +355,8 @@ inline constexpr std::array<const char*, std::size_t(ProcessCounter::count)> pro
      "runoff.sources",
      "runoff.idle_sources",
      "runoff.zero_deliveries",
-     "outfall.zero_volume"}};
+     "outfall.zero_volume",
+     "lts.align_cliffs"}};
 inline std::array<std::atomic<unsigned long long>, std::size_t(ProcessCounter::count)>
     process_counts{};
 

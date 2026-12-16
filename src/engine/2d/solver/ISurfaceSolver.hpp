@@ -415,6 +415,10 @@ public:
         double active_frac_max = -1.0;  ///< max active-cell fraction
         long tier_cells[8] = {0};       ///< cumulative rebuild-sampled cells per LTS tier
         int n_tiers = 0;                ///< populated tier count (≤ 8)
+        /// LTS_WINDOW_ALIGN: windows whose refreshed base step no longer fit the aligned
+        /// rebuild's plan (a full cycle fit, or the aligned cycle needed more halvings than the
+        /// rebuild assigned the tiers for). CPU marcher only.
+        long align_cliffs = 0;
     };
 
     /**

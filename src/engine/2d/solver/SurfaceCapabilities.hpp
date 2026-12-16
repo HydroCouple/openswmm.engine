@@ -73,6 +73,12 @@ inline std::uint64_t requiredSurfaceCapabilities(const SolverOptions2D& opts, bo
     // FRONT_REBUILD AUTO is on for FULL_SWE only, where it is part of the scheme.
     if (opts.front_rebuild == 1 && opts.momentum != Momentum2D::FULL_SWE)
         need |= OPENSWMM_GPU_CAP_FRONT_REBUILD;
+    // LTS_WINDOW_ALIGN applies where the CPU marcher applies it (ExplicitInertialSolver); a
+    // groundwater model is excluded there too, and never reaches a plugin.
+    if (opts.lts_window_align != 0 && opts.lts_tiers > 1 &&
+        !(opts.momentum == Momentum2D::FULL_SWE && opts.reconstruction_order == 2) &&
+        !opts.momentumPhysics())
+        need |= OPENSWMM_GPU_CAP_WINDOW_ALIGN;
     if (has_quads)
         need |= OPENSWMM_GPU_CAP_QUADS;
     if (opts.momentumPhysics())
@@ -107,14 +113,15 @@ inline std::string surfaceCapabilityNames(std::uint64_t mask) {
                                             "surface heat exchange",
                                             "Metal face worker",
                                             "sealed lids (SurDepth on a coupled node)",
-                                            "ORDER2_TIME_SCHEME HANCOCK"};
+                                            "ORDER2_TIME_SCHEME HANCOCK",
+                                            "LTS_WINDOW_ALIGN YES"};
     std::string out;
     for (int bit = 0; bit < 64; ++bit) {
         if (!(mask & (1ull << bit)))
             continue;
         if (!out.empty())
             out += ", ";
-        out += bit < 16 ? names[bit] : "capability bit " + std::to_string(bit);
+        out += bit < 17 ? names[bit] : "capability bit " + std::to_string(bit);
     }
     return out.empty() ? "none" : out;
 }

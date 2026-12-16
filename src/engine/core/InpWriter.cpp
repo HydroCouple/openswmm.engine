@@ -1346,6 +1346,8 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
     if (o.reconstruction_order == 2)
         std::fprintf(f, "%-22s %s\n", "ORDER2_TIME_SCHEME",
                      o.order2_time_scheme != 0 ? "HANCOCK" : "RK2");
+    if (o.lts_window_align != 0)
+        std::fprintf(f, "%-22s %s\n", "LTS_WINDOW_ALIGN", "YES");
     if (o.front_rebuild >= 0)
         std::fprintf(f, "%-22s %s\n", "FRONT_REBUILD", o.front_rebuild ? "YES" : "NO");
     if (o.lazy_source_landing != 0)

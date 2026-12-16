@@ -29,7 +29,11 @@
  */
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <functional>
+#include <utility>
 #include <vector>
 
 #include "2d/data/MeshData.hpp"
@@ -345,4 +349,265 @@ TEST(LtsEquivalence, TailSplitsUniformNeverDegenerate) {
     EXPECT_DOUBLE_EQ(solver.last_step_size(), t2 - t);
 
     solver.finalize();
+}
+
+// ---------------------------------------------------------------------------
+// LTS_WINDOW_ALIGN YES (X3, 2026-12-16): a window that holds no macro cycle at
+// the base step runs ONE tiered cycle whose base divides the window, and the
+// rebuild assigns the tiers against that base, in place of the global tail
+// steps that fired every active face at every step.
+// ---------------------------------------------------------------------------
+namespace {
+
+/// A two-row channel of 40 columns that doubles its cell size every ten columns (1, 2, 4 and 8 m
+/// cells; the rows widen with the columns, so every cell keeps its aspect ratio and the vertices
+/// stay shared), as the HANCOCK LTS strip does: four size classes eight times apart, so cells of
+/// one depth sit in four tiers.
+MeshData makeWideningStrip(int n_per_class = 10, double dx0 = 1.0, double n = 0.10) {
+    const int nx = 4 * n_per_class, ny = 2;
+    std::vector<double> x(nx + 1, 0.0), scale(nx + 1, 1.0);
+    for (int i = 0; i <= nx; ++i)
+        scale[i] = double(1 << (std::min(i, nx - 1) / n_per_class));
+    for (int i = 0; i < nx; ++i)
+        x[i + 1] = x[i] + dx0 * scale[i];
+    MeshData mesh;
+    const int nvx = nx + 1;
+    mesh.resize_vertices(nvx * (ny + 1));
+    for (int j = 0; j <= ny; ++j)
+        for (int i = 0; i <= nx; ++i) {
+            const int v = j * nvx + i;
+            mesh.vx[v] = x[i];
+            mesh.vy[v] = j * dx0 * scale[i];
+            mesh.vz[v] = 0.0;
+        }
+    mesh.resize_triangles(2 * nx * ny);
+    int t = 0;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const int v00 = j * nvx + i, v10 = v00 + 1, v01 = v00 + nvx, v11 = v01 + 1;
+            mesh.set_triangle(t++, v00, v10, v11);
+            mesh.set_triangle(t++, v00, v11, v01);
+        }
+    for (int i = 0; i < mesh.n_triangles(); ++i)
+        mesh.mannings_n[i] = n;
+    buildMeshTopology(mesh);
+    return mesh;
+}
+
+/// A dam break on a strip (h_dam metres behind x = x_dam), K tiers, with the alignment switch,
+/// thread count and reconstruction order; advances windows of W seconds.
+struct AlignedRun {
+    MeshData mesh;
+    SurfaceStateData state;
+    SolverOptions2D opts;
+    ExplicitInertialSolver solver;
+    double v0 = 0.0;
+    AlignedRun(MeshData m, double x_dam, double h_dam, int K, bool align, int threads = 1,
+               int order = 1)
+        : mesh(std::move(m)) {
+        opts.lts_tiers = K;
+        opts.lts_window_align = align ? 1 : 0;
+        opts.num_threads = threads;
+        opts.reconstruction_order = order;
+        state = makeState(mesh);
+        for (int i = 0; i < mesh.n_triangles(); ++i) {
+            if (mesh.tri_cx[i] < x_dam) {
+                state.volume[i] = h_dam * mesh.tri_area[i];
+                inertial::cellEtaDepth(mesh, opts, i, state.volume[i], state.head[i],
+                                       state.depth[i]);
+            }
+        }
+        v0 = totalVolume(state, mesh.n_triangles());
+        solver.initialize(mesh, state, opts);
+    }
+    /// The graded strip (24 x 4, ratio 1.08), 1.5 m behind x = 4 m.
+    AlignedRun(int K, bool align, int threads = 1, int order = 1)
+        : AlignedRun(makeGradedStrip(24, 4, 1.0, 1.08, 0.0, 0.10), 4.0, 1.5, K, align, threads,
+                     order) {}
+    ~AlignedRun() { solver.finalize(); }
+    void windows(double W, double t_end, const std::function<void(double, double)>& after = {}) {
+        for (double t = 0.0; t < t_end - 1e-12;) {
+            const double t1 = std::min(t + W, t_end);
+            solver.advance(t, t1);
+            if (after)
+                after(t, t1);
+            t = t1;
+        }
+    }
+};
+
+} // namespace
+
+// A 0.25 s window holds no 8-substep macro cycle once the dam break's front has slowed (the wave
+// step on the 1 m cells is 0.01 s at the first front, above 0.03 s after a few seconds): under
+// YES every such window is one aligned cycle of 2^j substeps of W/2^j (the fewest halvings that
+// fit the base step) that lands exactly, leaves no face side unconsumed and conserves. The
+// first seconds' windows hold full cycles and keep the full-cycle-plus-tail path (more than 8
+// substeps); they all lie in the first 10 s.
+TEST(LtsWindowAlign, ShortWindowsRunOneAlignedCycle) {
+    AlignedRun run(4, true);
+    const double W = 0.25;
+    int windows = 0, aligned = 0, last_full = 0;
+    std::string full_log;
+    run.windows(W, 50.0, [&](double t0, double t1) {
+        ++windows;
+        const long steps = run.solver.last_num_steps();
+        if (steps > 8) {
+            last_full = windows;
+            char buf[96];
+            std::snprintf(buf, sizeof buf, " w%d:%ld@%.4g", windows, steps,
+                          run.solver.last_step_size());
+            full_log += buf;
+        } else {
+            ++aligned;
+            ASSERT_TRUE(steps == 1 || steps == 2 || steps == 4 || steps == 8)
+                << "window " << windows << ": " << steps;
+            // The window's own span as the solver saw it, divided by a power of two: exact.
+            ASSERT_EQ(run.solver.last_step_size() * steps, t1 - t0) << "window " << windows;
+        }
+        ASSERT_EQ(run.solver.pendingFaceAccumulatorMass(), 0.0) << "window " << windows;
+    });
+    EXPECT_EQ(windows, 200);
+    std::printf("windows holding full cycles (steps@last dt):%s\n", full_log.c_str());
+    EXPECT_LE(last_full, 40) << "a window after 10 s held a full cycle";
+    EXPECT_GE(aligned, 160);
+    // Those windows, and any whose base tightened past the rebuild's halvings, are the cliffs.
+    EXPECT_GT(run.solver.run_stats().align_cliffs, 0);
+    const double v = totalVolume(run.state, run.mesh.n_triangles());
+    EXPECT_NEAR(v, run.v0, 1.0e-10 * run.v0);
+    for (int i = 0; i < run.mesh.n_triangles(); ++i)
+        ASSERT_TRUE(std::isfinite(run.state.volume[i]) && run.state.volume[i] >= 0.0) << i;
+}
+
+// The aligned cycle's point: the coarse tiers fire once or twice per window where the global tail
+// fired them at every step. On the widening channel (1, 2, 4 and 8 m cells), once the front has
+// reached the wide columns, the face evaluations of 50 s of 0.25 s windows fall well below the
+// tail's. (The graded strip's 1.08 ratio spreads the cells over barely two tiers, where the
+// aligned cycle only matches the tail.)
+TEST(LtsWindowAlign, EvaluatesFewerFacesThanTheGlobalTail) {
+    AlignedRun yes(makeWideningStrip(), 10.0, 1.0, 4, true),
+        no(makeWideningStrip(), 10.0, 1.0, 4, false);
+    yes.windows(0.25, 50.0);
+    no.windows(0.25, 50.0);
+    const auto stats = yes.solver.run_stats();
+    std::printf("tier census (rebuild-sampled cells): %ld %ld %ld %ld\n", stats.tier_cells[0],
+                stats.tier_cells[1], stats.tier_cells[2], stats.tier_cells[3]);
+    const double evals_yes = double(yes.solver.run_stats().nrhs);
+    const double evals_no = double(no.solver.run_stats().nrhs);
+    ASSERT_GT(evals_no, 0.0);
+    const double ratio = evals_yes / evals_no;
+    std::printf("face evaluations: aligned %.0f, tail %.0f, ratio %.3f\n", evals_yes, evals_no,
+                ratio);
+    EXPECT_LT(ratio, 0.75);
+    // Same water, different schedule: both conserve, and the solutions stay close.
+    EXPECT_NEAR(totalVolume(yes.state, yes.mesh.n_triangles()), yes.v0, 1.0e-10 * yes.v0);
+    EXPECT_NEAR(totalVolume(no.state, no.mesh.n_triangles()), no.v0, 1.0e-10 * no.v0);
+    double diff = 0.0, scale = 0.0;
+    for (int i = 0; i < yes.mesh.n_triangles(); ++i) {
+        diff = std::max(diff, std::fabs(yes.state.depth[i] - no.state.depth[i]));
+        scale = std::max(scale, no.state.depth[i]);
+    }
+    EXPECT_LT(diff, 0.05 * scale) << "max depth difference " << diff << " of " << scale;
+}
+
+// Windows of every width land exactly and conserve: those below a cycle run the aligned cycle,
+// those holding cycles keep the full-cycle-plus-tail path; none leaves a side unconsumed.
+TEST(LtsWindowAlign, VariableWindowsLandExactlyAndConserve) {
+    AlignedRun run(4, true);
+    const double widths[] = {0.25, 0.1, 0.3, 0.05, 1.5, 0.2, 0.7, 2.5};
+    double t = 0.0;
+    int n = 0;
+    while (t < 40.0) {
+        const double W = widths[n++ % 8];
+        run.solver.advance(t, t + W);
+        t += W;
+        ASSERT_GT(run.solver.last_num_steps(), 0) << "window " << n;
+        ASSERT_EQ(run.solver.pendingFaceAccumulatorMass(), 0.0) << "window " << n;
+        const double v = totalVolume(run.state, run.mesh.n_triangles());
+        ASSERT_NEAR(v, run.v0, 1.0e-10 * run.v0) << "window " << n;
+    }
+}
+
+// A lake at rest over a sloped bed puts the cells in several tiers (depth 0.5 .. 1.9 m across the
+// graded columns); the aligned cycle moves nothing.
+TEST(LtsWindowAlign, KeepsTheLakeAtRestAcrossMixedTiers) {
+    auto mesh = makeGradedStrip(24, 4, 1.0, 1.08, /*slope=*/0.02, /*n=*/0.03);
+    SolverOptions2D opts;
+    opts.lts_tiers = 4;
+    opts.lts_window_align = 1;
+    auto state = makeState(mesh);
+    double z_max = 0.0;
+    for (int i = 0; i < mesh.n_triangles(); ++i)
+        z_max = std::max(z_max, mesh.tri_cz[i]);
+    const double eta = z_max + 0.5;
+    for (int i = 0; i < mesh.n_triangles(); ++i) {
+        state.volume[i] = (eta - mesh.tri_cz[i]) * mesh.tri_area[i];
+        inertial::cellEtaDepth(mesh, opts, i, state.volume[i], state.head[i], state.depth[i]);
+    }
+    const auto head0 = state.head;
+    const auto volume0 = state.volume;
+    ExplicitInertialSolver solver;
+    solver.initialize(mesh, state, opts);
+    // The wave step on the deepest 1 m cells is about 0.04 s: a 0.2 s window takes the aligned
+    // cycle of 8 substeps of 0.025 s (the span the solver saw, (t + W) - t, divided by a power
+    // of two: exact).
+    const double W = 0.2;
+    int aligned = 0, windows = 0;
+    for (double t = 0.0; t < 10.0 - 1e-12; t += W) {
+        const double span = (t + W) - t;
+        solver.advance(t, t + W);
+        ++windows;
+        const long steps = solver.last_num_steps();
+        if (steps > 1 && steps <= 8 && solver.last_step_size() * steps == span)
+            ++aligned;
+        else
+            ADD_FAILURE() << "window " << windows << ": " << steps << " steps of "
+                          << solver.last_step_size();
+    }
+    EXPECT_EQ(aligned, windows) << "every window ran the aligned cycle";
+    const auto stats = solver.run_stats();
+    EXPECT_EQ(stats.align_cliffs, 0) << "a base at rest never tightens past the plan";
+    int populated = 0;
+    for (const auto cells : stats.tier_cells)
+        populated += cells > 0;
+    EXPECT_GE(populated, 2) << "the tiers were mixed";
+    for (int i = 0; i < mesh.n_triangles(); ++i) {
+        ASSERT_NEAR(state.head[i], head0[i], 1.0e-12) << i;
+        ASSERT_NEAR(state.volume[i], volume0[i], 1.0e-12 * volume0[i]) << i;
+    }
+    solver.finalize();
+}
+
+// The aligned rebuild's base step is a min over the active cells and the cycle is the ordinary
+// macro cycle: eight threads produce the one thread's bits.
+TEST(LtsWindowAlign, ThreadCountDoesNotChangeTheBits) {
+    AlignedRun one(4, true, 1), eight(4, true, 8);
+    one.windows(0.25, 20.0);
+    eight.windows(0.25, 20.0);
+    EXPECT_EQ(one.state.volume, eight.state.volume);
+    EXPECT_EQ(one.solver.run_stats().nsteps, eight.solver.run_stats().nsteps);
+}
+
+// Where the switch does not apply the run is the NO run, bit for bit: one tier, windows that hold
+// full cycles, and second order (HANCOCK keeps its own tiered cycle).
+TEST(LtsWindowAlign, ExcludedRunsAreTheNoRun) {
+    {
+        AlignedRun yes(1, true), no(1, false);
+        yes.windows(0.25, 20.0);
+        no.windows(0.25, 20.0);
+        EXPECT_EQ(yes.state.volume, no.state.volume) << "one tier";
+    }
+    {
+        AlignedRun yes(4, true), no(4, false);
+        yes.windows(5.0, 40.0);
+        no.windows(5.0, 40.0);
+        EXPECT_EQ(yes.state.volume, no.state.volume) << "windows holding full cycles";
+        EXPECT_EQ(yes.solver.run_stats().nsteps, no.solver.run_stats().nsteps);
+    }
+    {
+        AlignedRun yes(4, true, 1, 2), no(4, false, 1, 2);
+        yes.windows(0.25, 10.0);
+        no.windows(0.25, 10.0);
+        EXPECT_EQ(yes.state.volume, no.state.volume) << "second order";
+    }
 }
