@@ -156,6 +156,8 @@ struct DWNodeArrays {
     std::vector<double> loss_factor;  ///< Affordable fraction of conduit loss
     std::vector<uint8_t> converged;
     std::vector<uint8_t> is_surcharged; ///< TRUE when node depth > crown elevation
+    /// ft2 the last depth update spread its volume change over (books an open-crown junction, #272)
+    std::vector<double> depth_area;
 
     /**
      * @brief Reset per-node Picard geometry, derivative and convergence state.
@@ -178,6 +180,7 @@ struct DWNodeArrays {
         loss_factor.assign(n, 1.0);
         converged.assign(n, 0);
         is_surcharged.assign(n, 0);
+        depth_area.assign(n, 0.0);
     }
 };
 
@@ -384,6 +387,21 @@ public:
     }
 
     /**
+     * @brief Tell whether a node is a plain junction an open channel joins whose full depth rises
+     *        above the channel's crown, with no surcharge depth (#272).
+     *
+     * Such a junction does not surcharge above its crown: the water there spreads and is booked
+     * as the junction's volume (legacy Node.openCrown, dynwave.c). Set from the first execute on.
+     *
+     * @param[in] node Node index; out of range reads false.
+     * @return True for an open-crown junction.
+     */
+    bool openCrown(int node) const noexcept {
+        const auto un = static_cast<std::size_t>(node);
+        return un < node_tile_.size() && node_tile_[un].open_crown != 0;
+    }
+
+    /**
      * @brief Report the final Picard convergence flag from the most recent execute.
      *
      * Iteration count alone does not indicate failure; an exhausted trial budget is non-converged only
@@ -494,6 +512,9 @@ private:
     std::vector<double> barrels_d_;       ///< double(max(barrels, 1))
     std::vector<double> cached_length_;   ///< max(mod_length, length)
     std::vector<double> inv_length_;      ///< 1.0 / cached_length_
+
+    /// Per node: an open-channel conduit joins it (#272)
+    std::vector<uint8_t> node_open_link_;
 
     // ------------------------------------------------------------------------
     // Phase A — Conduit-dense "hot tile" of timestep-invariant data.
@@ -763,6 +784,7 @@ private:
         uint8_t is_storage;
         uint8_t is_outfall;
         uint8_t is_virtual; ///< zero-storage virtual junction (see vjunc_)
+        uint8_t open_crown; ///< plain junction an open channel joins (openCrown(), #272)
     };
     std::vector<NodeTile> node_tile_;
     // Unit system for node volume/surf-area table dispatch, hoisted from the

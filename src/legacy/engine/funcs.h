@@ -1829,6 +1829,13 @@ double node_getMaxOutflow(int nodeIndex, double q, double drawn, double tStep);
 double node_getSystemOutflow(int j, int* isFlooded);
 
 /*!
+* \brief Tells whether an interior node's overflow leaves the system as flooding.
+* @param[in] j Node index
+* \return Returns TRUE if the node's overflow is lost from the system
+*/
+int node_overflowIsLoss(int j);
+
+/*!
 * \brief Computes weighted average of old and new results at a node.
 * \param[in] nodeIndex Node index
 * \param[in] wt Weighting factor

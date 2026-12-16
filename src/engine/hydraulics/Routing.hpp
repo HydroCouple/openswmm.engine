@@ -512,6 +512,19 @@ public:
      */
     double inletNodeStorageArea(int node) const noexcept;
 
+    /**
+     * @brief Tell whether a node holds the water above its crown as volume (#272).
+     *
+     * Dynamic wave: a plain junction an open channel joins whose full depth rises above the
+     * channel's crown (DWSolver::openCrown). False under the other routing models.
+     *
+     * @param[in] node Node index.
+     * @return True for an open-crown junction.
+     */
+    bool openCrownJunction(int node) const noexcept {
+        return model_ == RouteModel::DYNWAVE && dw_solver_.openCrown(node);
+    }
+
     /// Forward DWSolver::setLateralIterate (dynamic wave only; a no-op otherwise).
     void setLateralIterate(dynwave::DWSolver::LateralIterateFunc fn) {
         dw_solver_.setLateralIterate(std::move(fn));

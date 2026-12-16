@@ -592,6 +592,28 @@ evaluated at Step 2. And finally, empirical testing has shown that more
 robust performance is obtained when under-relaxation is not applied to
 *H*<sup>new</sup> at Step 5 of the solution procedure when surcharging occurs.
 
+A junction that an open channel joins is not surcharged in OpenSWMM when its
+maximum depth rises above that channel's crown, which departs from SWMM 5.2.4
+here. An open channel's crown is the top of its section, such as a street's curb
+or a ditch's bank. Water above it spreads over the junction's surface area; it
+does not pressurize a pipe. A junction given a surcharge depth stays sealed and
+surcharges as before. So does one whose maximum depth is no more than the highest
+crown of the links joining it. Such a junction keeps
+the surface-area update of Equation 3-15 above its crown, and the water standing
+there, *A*<sub>S</sub>(*H* − *H*<sub>crown</sub>), is booked as the junction's
+volume. It enters the routing mass balance and drains back out. In SWMM 5.2.4 a
+street node above its curb took Equation 3-28 with a small
+\f$\sum\frac{\partial Q}{\partial H}\f$, so its head rose without storing water. A
+street inlet on sag then captured water that was never there: the routing
+continuity error reached −37 % for a grate inlet on sag. The same holds for a deep
+manhole on a shallow channel, such as those in the EPA EXTRAN example: the water
+standing in the manhole above the channel is now stored and drains back, so
+reported flooding falls. The rule covers plain
+junctions only, not storage units, junction chambers, Type 1 pump wet wells or
+a street inlet's capture node. If such a junction cannot pond, its overflow is a
+flooding loss whatever volume it holds. The Node Flooding Summary lists it only
+while it overflows, or while it ponds above its maximum depth.
+
 ### 3.3.6 Preissmann Slot
 
 As an alternative to the surcharge algorithm described in the previous

@@ -6301,6 +6301,12 @@ static int perObjectThreads(const SimulationContext& ctx, int n) noexcept {
     return threadinfo::perObjectThreads(ctx.options.num_threads, n);
 }
 
+bool SWMMEngine::openCrownOverflowIsLoss(int node) const noexcept {
+    const auto un = static_cast<std::size_t>(node);
+    return router_.openCrownJunction(node) &&
+           !(ctx_.nodeMayPond(un) && ctx_.nodes.ponded_area[un] > 0.0);
+}
+
 void SWMMEngine::accumulateNodeRoutingTotals(double half_step) noexcept {
     // legacy massbal_updateRoutingTotals (massbal.c:581-595). An outfall, or a
     // non-storage node with no links, passes its inflow straight out.
@@ -6320,7 +6326,8 @@ void SWMMEngine::accumulateNodeRoutingTotals(double half_step) noexcept {
             ctx_.nodes.stat_total_outflow_vol[uj] += ctx_.nodes.outflow[uj] * half_step;
             // Same rule as the routing ledger (updateRoutingMassBalance).
             if (router_.fvNative() ? !router_.fvNodeKeepsOverflow(j)
-                                   : ctx_.nodes.volume[uj] <= ctx_.nodes.full_volume[uj])
+                                   : ctx_.nodes.volume[uj] <= ctx_.nodes.full_volume[uj] ||
+                                         openCrownOverflowIsLoss(j))
                 ctx_.nodes.stat_total_outflow_vol[uj] += ctx_.nodes.overflow[uj] * half_step;
         }
     }
@@ -6386,8 +6393,13 @@ void SWMMEngine::updateStatistics(double dt_routing) noexcept {
         // the crown of its highest conduit (a storage unit only if it has a
         // surcharge depth).
         if (ctx_.nodes.type[uj] != NodeType::OUTFALL) {
-            if (ctx_.nodes.volume[uj] > ctx_.nodes.full_volume[uj] ||
-                ctx_.nodes.overflow[uj] > 0.0) {
+            // Issue #272: a junction an open channel joins holds water above the channel's crown
+            // as volume; it is ponded only above its full depth (legacy stats.c).
+            const bool ponded = router_.openCrownJunction(j)
+                                    ? ctx_.nodeMayPond(uj) && ctx_.nodes.ponded_area[uj] > 0.0 &&
+                                          cur_depth > ctx_.nodes.full_depth[uj]
+                                    : ctx_.nodes.volume[uj] > ctx_.nodes.full_volume[uj];
+            if (ponded || ctx_.nodes.overflow[uj] > 0.0) {
                 ctx_.nodes.stat_time_flooded[uj] += dt_routing;
                 ctx_.nodes.stat_vol_flooded[uj] += ctx_.nodes.overflow[uj] * dt_routing;
             }
@@ -6970,8 +6982,12 @@ void SWMMEngine::updateRoutingMassBalance(double dt_routing) noexcept {
             const double full_vol = (ctx_.options.routing_model == RoutingModel::FV)
                                         ? ctx_.nodes.full_volume[uj]
                                         : ctx_.nodes.rpt_full_volume[uj];
+            // Issue #272: a junction an open channel joins keeps the water above the channel's
+            // crown as volume, so its overflow is a loss whenever it cannot pond (legacy
+            // node_overflowIsLoss).
             const bool is_loss = router_.fvNative() ? !router_.fvNodeKeepsOverflow(j)
-                                                    : ctx_.nodes.volume[uj] <= full_vol;
+                                                    : ctx_.nodes.volume[uj] <= full_vol ||
+                                                          openCrownOverflowIsLoss(j);
             if (ctx_.nodes.overflow[uj] > 0.0 && is_loss) {
                 quality_outflow = ctx_.nodes.overflow[uj];
                 quality_flooding = true;
@@ -13543,6 +13559,11 @@ double SWMMEngine::reportedNodeVolume(int i, double depth, double volume) const 
     // and the dynamic wave books the water above the rim in its volume
     // (DWSolver::commitNodeDepthState, legacy setNodeDepth).
     if (depth > fd && ui < ctx_.inlet_capture_node.size() && ctx_.inlet_capture_node[ui] != 0)
+        return volume;
+
+    // A junction an open channel joins holds the water above the channel's crown, and the dynamic
+    // wave books it in its volume (DWSolver::commitNodeDepthState, legacy setNodeDepth, #272).
+    if (router_.openCrownJunction(i))
         return volume;
 
     // A PONDING node holds real water above its rim, and both solvers write

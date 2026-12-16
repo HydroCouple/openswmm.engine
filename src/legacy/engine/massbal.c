@@ -613,7 +613,7 @@ void massbal_updateRoutingTotals(double tStep) {
             NodeOutflow[j] += Node[j].inflow * tStep;
         } else {
             NodeOutflow[j] += Node[j].outflow * tStep;
-            if (Node[j].newVolume <= Node[j].fullVolume)
+            if (node_overflowIsLoss(j))
                 NodeOutflow[j] += Node[j].overflow * tStep;
         }
     }

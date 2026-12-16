@@ -920,6 +920,17 @@ void DWSolver::init(int n_nodes, int n_links, const XSectGroups& groups,
         area_mid_[uj] = xsect::getAofY(xs0, links.depth[uj]);
     }
 
+    // Issue #272: the nodes an open-channel conduit joins (DUMMY conduits, absent from
+    // conduit_idx_, are not channels). PARITY dynwave.c dynwave_init (Node.openCrown).
+    node_open_link_.assign(static_cast<std::size_t>(n_nodes), 0);
+    for (int ci = 0; ci < n_conduits_; ++ci) {
+        const auto uj = static_cast<std::size_t>(conduit_idx_[static_cast<std::size_t>(ci)]);
+        if (is_open_[uj]) {
+            node_open_link_[static_cast<std::size_t>(links.node1[uj])] = 1;
+            node_open_link_[static_cast<std::size_t>(links.node2[uj])] = 1;
+        }
+    }
+
     // Momentum category arrays
     category_.resize(ul, MomentumCategory::SKIP_DRY);
 
@@ -1701,6 +1712,17 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
             t.is_storage = (nd.type[ui] == NodeType::STORAGE || nd.storage_area[ui] > 0.0) ? 1 : 0;
             t.is_outfall = (nd.type[ui] == NodeType::OUTFALL) ? 1 : 0;
             t.is_virtual = (ui < nd.is_virtual.size() && nd.is_virtual[ui]) ? 1 : 0;
+            // Issue #272: a plain junction an open channel joins (no chamber, wet well, virtual
+            // or capture role), whose full depth rises above the channel's crown and no surcharge
+            // depth seals. PARITY dynwave.c dynwave_init (Node.openCrown).
+            const bool capture =
+                ui < ctx.inlet_capture_node.size() && ctx.inlet_capture_node[ui] != 0;
+            t.open_crown = (nd.type[ui] == NodeType::JUNCTION && nd.storage_area[ui] == 0.0 &&
+                            t.rpt_full_volume == 0.0 && !t.is_virtual && !capture &&
+                            t.sur_depth == 0.0 && t.full_depth - t.y_crown > FUDGE &&
+                            ui < node_open_link_.size() && node_open_link_[ui])
+                               ? 1
+                               : 0;
         }
     }
 
@@ -4740,8 +4762,8 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
     // own. Under SEMI_IMPLICIT it keeps only the conduits' slot surface (the denominator stays
     // bounded through Σdq/dh as the area vanishes); under EXPLICIT the dq/dh surcharge branch
     // below takes over, as for EXTRAN.
-    const bool tpa_sealed =
-        surcharge_method == SurchargeMethod::TPA && !is_ponded && yCrown > 0.0 && y_last > yCrown;
+    const bool tpa_sealed = surcharge_method == SurchargeMethod::TPA && !is_ponded &&
+                            !t.open_crown && yCrown > 0.0 && y_last > yCrown;
     if (t.is_virtual == 0 && nodes.storage_area[ui] == 0.0 &&
         !(tpa_sealed && node_continuity == NodeContinuity::SEMI_IMPLICIT))
         surf_area = std::max(surf_area, min_surf_area_);
@@ -4950,7 +4972,10 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
         } else if (is_storage) {
             is_surcharged = (t.sur_depth > 0.0 && y_last > full_depth);
         } else {
-            is_surcharged = (yCrown > 0.0 && y_last > yCrown);
+            // Issue #272: a junction an open channel joins does not surcharge: above the channel's
+            // crown its water spreads, it is not under pressure (commitNodeDepthState books it).
+            // PARITY dynwave.c setNodeDepth.
+            is_surcharged = (yCrown > 0.0 && y_last > yCrown && !t.open_crown);
         }
     }
     xnode_.is_surcharged[ui] = is_surcharged ? 1 : 0;
@@ -5371,6 +5396,7 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
 
     // --- Commit the accepted candidate through the canonical routine ---
     // (bounds, flooding/ponding caps, overflow, volume, dYdT, depth/head).
+    xnode_.depth_area[ui] = surf_area;
     commitNodeDepthState(ctx, node_idx, y_new, dV, dt);
 }
 
@@ -5515,6 +5541,22 @@ void DWSolver::commitNodeDepthState(SimulationContext& ctx, int node_idx, double
     } else {
         // Legacy node_getVolume default branch: fullVolume * (depth / fullDepth)
         nodes.volume[ui] = (t.full_depth > 0.0) ? t.rpt_full_volume * (y_new / t.full_depth) : 0.0;
+    }
+    // Issue #272: a junction an open channel joins holds the water its depth update spread above
+    // the channel's crown, over the same surface area; a flooded step's overflow is what that
+    // volume did not take. PARITY dynwave.c setNodeDepth. SEMI_IMPLICIT books it in held_volume.
+    if (t.open_crown && !holds_surcharge && t.y_crown > 0.0 &&
+        !(can_pond && y_new > t.full_depth)) {
+        const double above_old = std::max(0.0, nodes.old_depth[ui] - t.y_crown);
+        const double above_new = std::max(0.0, y_new - t.y_crown);
+        double v_new = 0.0;
+        if (above_new > 0.0)
+            v_new = std::max(0.0, nodes.old_volume[ui] +
+                                      (above_new - above_old) * xnode_.depth_area[ui]);
+        if (nodes.overflow[ui] > 0.0)
+            nodes.overflow[ui] =
+                std::max(0.0, nodes.overflow[ui] - (v_new - nodes.old_volume[ui]) / dt);
+        nodes.volume[ui] = v_new;
     }
     // PARITY dynwave.c setNodeDepth (#32): a street inlet's capture node rises
     // above its rim without flooding, and the junction's volume curve stops at

@@ -23,6 +23,29 @@ retroactive.
 
 ## [Unreleased]
 
+- **A dynamic wave junction deeper than an open channel that joins it stores the water above the
+  channel's crown instead of surcharging: results change for models with such junctions.** A plain
+  junction (no storage unit, chamber, Type 1 pump wet well or inlet capture role, no surcharge
+  depth) whose maximum depth rises above the crown of an open, non-dummy conduit joining it was
+  treated as surcharged once its depth passed that crown: its head moved by the flow imbalance over
+  the links' small dq/dh and no water was booked. At an on-sag street inlet the inlet then captured
+  at a head the street never held, so routing continuity was −37 % for a grate inlet on sag and
+  −41 % for a grate and curb inlet in both engines, and +1.9 % under SLOT. Such a junction now keeps
+  the surface-area depth update above the crown and books the water standing there as its volume,
+  which enters the routing mass balance and drains back out. If it cannot pond, its overflow is a
+  flooding loss, and the Node Flooding Summary lists it only while it overflows or ponds above its
+  maximum depth. A junction whose maximum depth does not rise above its highest crown is unchanged.
+  The #272 sag decks now close to within 0.2 % (grate, curb and combination; EXTRAN, SLOT,
+  SEMI_IMPLICIT and TPA), and a recession run drains the street. A deep manhole on a shallow channel
+  changes the same way: in the EPA EXTRAN example family (manholes 13–43 ft deep on 1–4 ft channels)
+  flooding falls from 32.8 to 29.1 acre-ft, and in extran1-irregular from 20.4 to 9.4 acre-ft. EPA
+  SWMM 5.2.4 surcharges these junctions, so this departs from it; the legacy engine carries the same
+  change to keep report parity, and 6.0 matches legacy on every changed deck that runs in 6.0. Of 2,652 distinct
+  dynamic wave decks in the engine tests and the benchmark corpus, 1,388 run to the end in both
+  builds: 1,314 give byte-identical output and 74 change. Continuity improves on
+  many-isolated-nodes (−3.2 % → 1.0 %) and the Greenville SI deck (3.1 % → 1.0 %), and worsens on
+  3005-h-h-elements (−0.9 % → −3.2 %) and extran1-irregular (−0.4 % → 1.3 %). Found by Robert
+  Dickinson as SWMM5 Lean finding 31. (#272)
 - **2D LTS: `LTS_WINDOW_ALIGN` defaults to YES.** A first-order LTS model whose routing window is shorter than a
   macro cycle now runs the window-aligned tiered cycle (#322, #324) instead of global tail steps that fire every
   active face; such a model was global stepping in disguise (EA 2013 Test 2 at its 10 s window: 87 675 of 87 699

@@ -182,6 +182,25 @@ void dynwave_init() {
         }
     }
 
+    // --- a plain junction an open channel joins holds the water above the
+    //     channel's crown instead of surcharging (#272): only where its full
+    //     depth rises above that crown (a junction with no such band keeps its
+    //     surcharge test, rounding included) and no surcharge depth seals it
+    for (i = 0; i < Nobjects[NODE]; i++)
+        Node[i].openCrown = FALSE;
+    for (i = 0; i < Nobjects[LINK]; i++) {
+        if (Link[i].type != CONDUIT || Link[i].xsect.type == DUMMY ||
+            !xsect_isOpen(Link[i].xsect.type))
+            continue;
+        Node[Link[i].node1].openCrown = TRUE;
+        Node[Link[i].node2].openCrown = TRUE;
+    }
+    for (i = 0; i < Nobjects[NODE]; i++)
+        Node[i].openCrown = Node[i].openCrown && Node[i].type == JUNCTION &&
+                            Node[i].storageArea == 0.0 && Node[i].inlet != CAPTURE &&
+                            Node[i].fullVolume == 0.0 && Node[i].surDepth == 0.0 &&
+                            Node[i].fullDepth - (Node[i].crownElev - Node[i].invertElev) > FUDGE;
+
     // Build only the incidence needed by physical chamber volume inversion.
     {
         int count = 0;
@@ -1051,9 +1070,11 @@ void setNodeDepth(int i, double dt) {
             isSurcharged = (Node[i].surDepth > 0.0 && yLast > Node[i].fullDepth);
         }
 
-        // --- surcharge occurs when node depth exceeds top of its highest link
+        // --- surcharge occurs when node depth exceeds top of its highest link,
+        //     except at a junction an open channel joins: above the channel's
+        //     crown its water spreads, it is not under pressure (#272)
         else
-            isSurcharged = (yCrown > 0.0 && yLast > yCrown);
+            isSurcharged = (yCrown > 0.0 && yLast > yCrown && !Node[i].openCrown);
     }
 
     // --- if node not surcharged, base depth change on surface area
@@ -1154,6 +1175,19 @@ void setNodeDepth(int i, double dt) {
         yNew = getFloodedDepth(i, canPond, dV, yNew, yMax, dt);
     } else
         Node[i].newVolume = node_getVolume(i, yNew);
+    // --- a junction an open channel joins holds the water its depth update
+    //     spread above the channel's crown, over the same surface area; a
+    //     flooded step's overflow is what that volume did not take (#272)
+    if (Node[i].openCrown && yCrown > 0.0 && !(canPond && yNew > Node[i].fullDepth)) {
+        double aboveOld = MAX(0.0, yOld - yCrown);
+        double aboveNew = MAX(0.0, yNew - yCrown);
+        double vNew = 0.0;
+        if (aboveNew > 0.0)
+            vNew = MAX(0.0, Node[i].oldVolume + (aboveNew - aboveOld) * surfArea);
+        if (Node[i].overflow > 0.0)
+            Node[i].overflow = MAX(0.0, Node[i].overflow - (vNew - Node[i].oldVolume) / dt);
+        Node[i].newVolume = vNew;
+    }
     // --- a capture node above its rim holds the water its depth update
     //     stored there (the junction's volume curve stops at the rim) (#32)
     if (Node[i].inlet == CAPTURE && Node[i].type == JUNCTION && yNew > Node[i].fullDepth)

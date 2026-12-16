@@ -1835,6 +1835,17 @@ private:
      */
     void accumulateNodeRoutingTotals(double half_step) noexcept;
 
+    /**
+     * @brief Tell whether a node's overflow is a loss whatever its volume (#272).
+     *
+     * A dynamic wave junction an open channel joins keeps the water above the channel's crown as
+     * volume, so when it cannot pond its overflow leaves the system (legacy node_overflowIsLoss).
+     *
+     * @param[in] node Valid node index.
+     * @return True for an open-crown junction that cannot pond.
+     */
+    bool openCrownOverflowIsLoss(int node) const noexcept;
+
     /// True when the last stepRouting() skipped routing as steady state.
     bool last_step_steady_ = false;
 
