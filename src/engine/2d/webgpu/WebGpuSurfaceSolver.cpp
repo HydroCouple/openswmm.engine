@@ -39,6 +39,7 @@
 #include <mutex>
 #include <numeric>
 #include <stdexcept>
+#include <string>
 
 #include "../../data/NodeData.hpp"
 #include "../coupling/NodeCoupling.hpp"
@@ -1289,6 +1290,14 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     sinks_ = false;
     perf_ = Perf{};
     conveyance_.assign(ne, 0.0f);
+    // P4 prep epochs: the first advance resolves every column and scans the conveyance.
+    for (auto& e : forcing_seen_)
+        e = ~0ull;
+    conveyance_seen_ = ~0ull;
+    for (auto& f : sink_col_)
+        f = false;
+    forcing_dirty_ = 0;
+    epoch_check_ = std::getenv("OPENSWMM_2D_EPOCH_CHECK") != nullptr;
     vol_units_.assign(2 * nc, 0u);
     upload_carry_.assign(nc, 0.0);
     pins_.assign(nc, 0u);
@@ -1548,17 +1557,29 @@ bool WebGpuSurfaceSolver::pushForcings() {
     // runtime overrides); the wet/dry ramps and availability limits run on the device.
     float* const out = forcing_next_.data();
     const int workers = std::max(1, opts_->num_threads);
-    if (s.runtime_forcings.rows.empty() && !s.snow.active() && rain && evap &&
-        s.coupling_flux.size() == nc && s.infil_rate.size() == nc) {
-        // No snow and no runtime overrides: the held arrays are the rates.
+    // Held arrays (no snow, no runtime overrides): the arrays are the rates, and a column is
+    // resolved only when its epoch moved since the last resolve (P4 prep epochs; every writer
+    // bumps the epoch after writing). Otherwise every column is resolved each advance.
+    const bool held = s.runtime_forcings.rows.empty() && !s.snow.active() && rain && evap &&
+                      s.coupling_flux.size() == nc && s.infil_rate.size() == nc;
+    const std::uint64_t epochs[4] = {s.rain_epoch, s.coupling_epoch, s.evap_epoch, s.infil_epoch};
+    std::uint32_t resolve = 0;
+    for (std::uint32_t k = 0; k < 4; ++k)
+        if (!held || epoch_check_ || epochs[k] != forcing_seen_[k])
+            resolve |= 1u << k;
+    if (held) {
+        const std::vector<double>* const src[4] = {&s.rainfall, &s.coupling_flux, &s.evap_rate,
+                                                   &s.infil_rate};
+        for (std::uint32_t k = 0; k < 4; ++k) {
+            if (!(resolve & (1u << k)))
+                continue;
+            const double* const in = src[k]->data();
+            float* const col = out + k * nc;
 #if defined(SWMM_USE_OPENMP)
 #pragma omp parallel for schedule(static) num_threads(workers)
 #endif
-        for (std::size_t i = 0; i < nc; ++i) {
-            out[i] = static_cast<float>(s.rainfall[i]);
-            out[nc + i] = static_cast<float>(s.coupling_flux[i]);
-            out[2 * nc + i] = static_cast<float>(s.evap_rate[i]);
-            out[3 * nc + i] = static_cast<float>(s.infil_rate[i]);
+            for (std::size_t i = 0; i < nc; ++i)
+                col[i] = static_cast<float>(in[i]);
         }
     } else {
         for (std::size_t i = 0; i < nc; ++i) {
@@ -1570,14 +1591,21 @@ bool WebGpuSurfaceSolver::pushForcings() {
                 static_cast<float>(s.runtime_forcings.rate(3, c, at(s.infil_rate, i)));
         }
     }
-    // Branch-free: a coupling, evaporation or infiltration rate means ledgers to read back.
-    int sinks = 0;
+    // Branch-free: a coupling, evaporation or infiltration rate means ledgers to read back. A
+    // column that was not resolved keeps the flag cached at its last resolve.
+    for (std::uint32_t k = 1; k < 4; ++k) {
+        if (!(resolve & (1u << k)))
+            continue;
+        const float* const col = out + k * nc;
+        int sink = 0;
 #if defined(SWMM_USE_OPENMP)
-#pragma omp parallel for schedule(static) num_threads(workers) reduction(| : sinks)
+#pragma omp parallel for schedule(static) num_threads(workers) reduction(| : sink)
 #endif
-    for (std::size_t i = 0; i < nc; ++i)
-        sinks |= (out[nc + i] != 0.0f) | (out[2 * nc + i] > 0.0f) | (out[3 * nc + i] > 0.0f);
-    sinks_ = sinks;
+        for (std::size_t i = 0; i < nc; ++i)
+            sink |= k == 1 ? (col[i] != 0.0f) : (col[i] > 0.0f);
+        sink_col_[k] = sink != 0;
+    }
+    sinks_ = sink_col_[1] || sink_col_[2] || sink_col_[3];
     // Boundary types, slopes, stages and discharges as the router resolved them for this
     // advance (series and rating curves included). A stage is passed relative to the cell's
     // reference bed, formed in FP64.
@@ -1596,22 +1624,37 @@ bool WebGpuSurfaceSolver::pushForcings() {
         }
     }
     pushNodeState();
-    // Rates are held between gauge updates: upload them only when they change (compared in
-    // chunks on the engine's threads).
-    const std::size_t n = forcing_.size(), chunk = std::size_t(1) << 16;
-    const long chunks = static_cast<long>((n + chunk - 1) / chunk);
-    int differs = 0;
+    // A resolved column crosses only when it changed (compared in chunks on the engine's
+    // threads); forcing_ mirrors what the device holds. Under OPENSWMM_2D_EPOCH_CHECK a held
+    // column that changed while its epoch did not move names the array whose writer forgot.
+    static const char* const kColumn[4] = {"rainfall", "coupling_flux", "evap_rate", "infil_rate"};
+    forcing_dirty_ = 0;
+    const std::size_t chunk = std::size_t(1) << 16;
+    const long chunks = static_cast<long>((nc + chunk - 1) / chunk);
+    for (std::uint32_t k = 0; k < 4; ++k) {
+        if (!(resolve & (1u << k)))
+            continue;
+        const float* const next = out + k * nc;
+        float* const cur = forcing_.data() + k * nc;
+        int differs = 0;
 #if defined(SWMM_USE_OPENMP)
 #pragma omp parallel for schedule(static) num_threads(workers) reduction(| : differs)
 #endif
-    for (long c = 0; c < chunks; ++c) {
-        const std::size_t at = std::size_t(c) * chunk, len = std::min(chunk, n - at);
-        differs |= std::memcmp(forcing_next_.data() + at, forcing_.data() + at, len * 4) != 0;
+        for (long c = 0; c < chunks; ++c) {
+            const std::size_t from = std::size_t(c) * chunk, len = std::min(chunk, nc - from);
+            differs |= std::memcmp(next + from, cur + from, len * 4) != 0;
+        }
+        if (differs) {
+            if (held && epoch_check_ && epochs[k] == forcing_seen_[k])
+                throw std::logic_error(std::string("[openswmm 2D] WebGPU prep epochs: ") +
+                                       kColumn[k] + " changed under an unmoved epoch");
+            std::memcpy(cur, next, nc * 4);
+            forcing_dirty_ |= 1u << k;
+        }
+        forcing_seen_[k] = epochs[k];
+        ++perf_.forcing_cols;
     }
-    if (!differs)
-        return false;
-    forcing_.swap(forcing_next_);
-    return true;
+    return forcing_dirty_ != 0;
 }
 
 void WebGpuSurfaceSolver::pushNodeState() {
@@ -1651,8 +1694,16 @@ void WebGpuSurfaceSolver::pushNodeState() {
 }
 
 bool WebGpuSurfaceSolver::refreshConveyance() {
-    // == InertialEdges::refreshConveyance, on the engine's threads (it scans every edge each
-    // routing step), keeping the f32 copy the device reads.
+    // == InertialEdges::refreshConveyance, on the engine's threads, keeping the f32 copy the
+    // device reads. P4 prep epochs: the scan runs only when a writer moved the mesh's conveyance
+    // epoch (every writer bumps it after writing); OPENSWMM_2D_EPOCH_CHECK=1 scans anyway and
+    // fails on a change under an unmoved epoch.
+    const std::uint64_t epoch = mesh_->edge_conveyance_epoch;
+    const bool moved = epoch != conveyance_seen_;
+    if (!moved && !epoch_check_)
+        return false;
+    conveyance_seen_ = epoch;
+    ++perf_.conveyance_scans;
     const auto& factors = mesh_->edge_conveyance;
     const int workers = std::max(1, opts_->num_threads);
     int changed = 0;
@@ -1666,6 +1717,9 @@ bool WebGpuSurfaceSolver::refreshConveyance() {
         edges_.conveyance[e] = factor;
         conveyance_[e] = static_cast<float>(factor);
     }
+    if (changed != 0 && !moved)
+        throw std::logic_error("[openswmm 2D] WebGPU prep epochs: the edge conveyance changed "
+                               "under an unmoved epoch");
     return changed != 0;
 }
 
@@ -1677,7 +1731,7 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
     const bool conveyance = refreshConveyance();
     const double t_forcing = emscripten_get_now();
     perf_.conveyance_ms += t_forcing - t_begin;
-    const bool forcing = pushForcings();
+    pushForcings(); // forcing_dirty_: the columns to upload
     pushSpecies();
     perf_.forcing_ms += emscripten_get_now() - t_forcing;
     params_.span = static_cast<float>(span);
@@ -1730,9 +1784,10 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
     // march has landed) and the copies back. A good estimate lands in the first round.
     // The per-advance inputs (rates, conveyance, boundary and junction values).
     auto writeInputs = [&]() {
-        if (forcing)
-            wgpuQueueWriteBuffer(dev_.queue, b.cell_g, kRain * nc * 4, forcing_.data(),
-                                 forcing_.size() * 4);
+        for (std::uint32_t k = 0; k < 4; ++k) // the columns that changed (P4 prep epochs)
+            if (forcing_dirty_ & (1u << k))
+                wgpuQueueWriteBuffer(dev_.queue, b.cell_g, (std::uint64_t(kRain) + k) * nc * 4,
+                                     forcing_.data() + k * nc, nc * 4);
         if (conveyance && ne > 0)
             wgpuQueueWriteBuffer(dev_.queue, b.face_g, kConv * ne * 4, conveyance_.data(), ne * 4);
         if (nbc > 0) {
@@ -2856,10 +2911,11 @@ void WebGpuSurfaceSolver::finalize() {
     if (initialized_ && std::getenv("OPENSWMM_PERF"))
         std::fprintf(stderr,
                      "[PERF-2D-WEBGPU] advances=%ld rounds=%ld prep_ms=%.1f (conveyance %.1f, "
-                     "forcing %.1f) gpu_ms=%.1f host_ms=%.1f read_MB=%.1f steps=%ld\n",
+                     "forcing %.1f) gpu_ms=%.1f host_ms=%.1f read_MB=%.1f steps=%ld "
+                     "forcing_cols=%ld conveyance_scans=%ld\n",
                      perf_.advances, perf_.rounds, perf_.prep_ms, perf_.conveyance_ms,
                      perf_.forcing_ms, perf_.gpu_ms, perf_.host_ms, perf_.bytes / 1.0e6,
-                     substeps_run_);
+                     substeps_run_, perf_.forcing_cols, perf_.conveyance_scans);
     if (initialized_ && std::getenv("OPENSWMM_PERF"))
         std::fprintf(
             stderr,

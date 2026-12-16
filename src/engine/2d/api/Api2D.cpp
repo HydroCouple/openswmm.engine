@@ -1019,6 +1019,7 @@ int swmm_2d_set_edge_conveyance(SWMM_Engine engine, int tri, int edge, double co
     if (partnerSlot(mesh, tri, edge, nbr_tri, nbr_edge)) {
         mesh.edge_conveyance[openswmm::twoD::MeshData::slot(nbr_tri, nbr_edge)] = conveyance;
     }
+    ++mesh.edge_conveyance_epoch;
     return SWMM_OK;
 }
 
@@ -1044,6 +1045,7 @@ int swmm_2d_reset_edge_conveyance(SWMM_Engine engine) {
     CHECK_2D_ACTIVE(eng);
     auto& m = router2d.mesh();
     std::fill(m.edge_conveyance.begin(), m.edge_conveyance.end(), 1.0);
+    ++m.edge_conveyance_epoch;
     return SWMM_OK;
 }
 

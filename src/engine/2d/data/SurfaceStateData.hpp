@@ -33,6 +33,7 @@
 #define OPENSWMM_ENGINE_2D_SURFACE_STATE_DATA_HPP
 
 #include "LazyArray.hpp"
+#include <cstdint>
 #include <vector>
 #include <cstring>
 #include <cmath>
@@ -222,6 +223,13 @@ struct SurfaceStateData {
 
     std::vector<double> coupling_flux; ///< Exchange with SWMM node (m/s, + = into 2D)
 
+    /// Change epochs of the four held forcing arrays (P4, WebGPU prep): every writer of
+    /// rainfall, coupling_flux, evap_rate or infil_rate bumps the matching counter after it
+    /// writes, so a device backend keeps its resolved copy of a column whose counter has not
+    /// moved. A writer that forgets leaves a stale rate on the device: OPENSWMM_2D_EPOCH_CHECK=1
+    /// resolves every column anyway and fails on a difference under an unmoved counter.
+    std::uint64_t rain_epoch = 0, coupling_epoch = 0, evap_epoch = 0, infil_epoch = 0;
+
     /// SIGNED per-cell coupling exchange VOLUME (m³) accumulated since the
     /// last mass-balance read, then zeroed by it. Positive = water arrived in
     /// this cell from the 1D node (spill / outfall discharge); negative =
@@ -388,6 +396,7 @@ struct SurfaceStateData {
         boundary_requested_mass.clear();
         boundary_applied_mass.clear();
         coupling_flux.assign(nt, 0.0);
+        ++rain_epoch, ++coupling_epoch, ++evap_epoch, ++infil_epoch; // rewritten above
         coupling_native.clear();
         runtime_sources = {};
         runtime_forcings = {};

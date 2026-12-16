@@ -285,6 +285,7 @@ void SurfaceRouter2D::drainPendingRows() {
                 mesh_.edge_conveyance[slot] = r.conveyance;
             }
         }
+        ++mesh_.edge_conveyance_epoch;
     }
 
     // From here on the drained arrays are the live state (API mutators edit
@@ -2898,6 +2899,8 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
         state_.coupling_flux = state_.coupling_native;
     else if (subcatch_cells_.active())
         subcatch_cells_.clearRates(state_.coupling_flux); // last batch's roof rates; base is 0
+    if (!state_.coupling_native.empty() || subcatch_cells_.active())
+        ++state_.coupling_epoch;
 
     // Outfalls were transferred conservatively after EACH 1D routing step.
     // Do not inject their volume again as a held source here. A changed
@@ -2994,6 +2997,8 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
             else if (state_.evap_forced[i] == 2)
                 state_.evap_rate[i] += state_.evap_force_val[i];
         }
+        ++state_.rain_epoch;
+        ++state_.evap_epoch;
         co_forcing_elapsed_ = 0.0;
         co_forcing_first_ = false;
     }
@@ -3030,6 +3035,7 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
             else if (state_.coupling_forced[i] == 2)
                 state_.coupling_flux[i] += state_.coupling_force_val[i];
         }
+        ++state_.coupling_epoch;
     }
     // Roof subcatchments mapped to cells: the runoff gathered over the batch's routing steps
     // becomes a rate held over the batch, on top of the native or forced base, which every
@@ -3039,6 +3045,7 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
         ctx.mass_balance_2d.coupling_1d_to_2d_in +=
             subcatch_cells_.inject(state_.coupling_flux, mesh_, dt);
         subcatch_cells_.injectMass(state_.transport, mesh_, dt);
+        ++state_.coupling_epoch;
     }
 
     if (rain_report_due) {
@@ -5002,6 +5009,7 @@ void SurfaceRouter2D::updateRainfall(SimulationContext& ctx) {
         gage_window_rate_.size() == n_gages ? gage_window_rate_ : ctx.gages.rainfall;
     rain_gage_last_.assign(rates.begin(), rates.begin() + static_cast<std::ptrdiff_t>(n_gages));
     gageRatesToCells(ctx, rain_gage_last_, state_.rainfall);
+    ++state_.rain_epoch;
 }
 
 /**

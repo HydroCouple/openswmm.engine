@@ -1602,11 +1602,13 @@ void restoreAquiferBlock(const HotStartFile& hs, SimulationContext& ctx,
         surf.head = rows[22];
         surf.depth = rows[23];
         surf.infil_rate = rows[24];
+        ++surf.infil_epoch;
         surf.infil_applied = rows[25];
         surface_router->restoreInfiltration(rows[26], rows[27][0]);
         if (!rows[28].empty())
             surf.transport.cell_mass = rows[28];
         surf.evap_rate = rows[38];
+        ++surf.evap_epoch;
         surf.evap_loss_total = rows[39][0];
         if (!rows[40].empty())
             surf.edge_flux = rows[40];
@@ -1712,6 +1714,7 @@ void restoreAquiferBlock(const HotStartFile& hs, SimulationContext& ctx,
                     *et[k] = rows[base + k];
                 if (router) {
                     router->state().evap_rate = rows[base + 9];
+                    ++router->state().evap_epoch;
                     router->state().evap_loss_total = rows[base + 10][0];
                 }
             } else

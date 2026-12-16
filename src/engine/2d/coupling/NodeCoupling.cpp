@@ -128,6 +128,7 @@ inline void scatterCouplingFlux(const MeshData& mesh, SurfaceStateData& state,
             return;
         const double dens = q_share / area;
         state.coupling_flux[cell] += dens;
+        ++state.coupling_epoch;
         if (with_species)
             for (int s = 0; s < tr.n_species; ++s)
                 tr.coupling_src[tr.idx(s, cell)] += dens * conc[s];

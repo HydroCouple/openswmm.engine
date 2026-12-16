@@ -23,6 +23,18 @@ retroactive.
 
 ## [Unreleased]
 
+- **WebGPU 2D: the host resolves a forcing column and rescans the edge conveyance only when a writer changed them.**
+  `SurfaceStateData` gains change epochs for `rainfall`, `coupling_flux`, `evap_rate` and `infil_rate` and `MeshData`
+  one for `edge_conveyance`; every writer bumps its epoch after writing (the router's forcing refresh and gage mapping,
+  the coupling restore, forced-coupling and roof passes, the node exchange, the infiltration kernels and the subsurface
+  publishers, the hot-start reader, the `[2D_EDGE_CONVEYANCE]` drain and the set/reset conveyance API). The WebGPU
+  host resolves, sink-scans, compares and uploads only the columns whose epoch moved, each at its own offset, and
+  scans the conveyance only when its epoch moved; snow and runtime forcings keep resolving every column.
+  `OPENSWMM_2D_EPOCH_CHECK=1` resolves everything anyway and fails on an array that changed under an unmoved epoch
+  (the gate for a missed writer). `OPENSWMM_GPU_ABI_VERSION` 22 → 23 (both structs change layout; rebuild surface
+  plugins). Results are bit-identical on the 33 identity decks in the browser, with and without the check mode; the uncoupled
+  1 s-window decks resolve 248 of 14 400 columns and scan the conveyance once, and run 12 % faster at 80 000 and 320
+  000 cells (prep 1.1 s → 0.03 s and 3.6 s → 0.05 s, GPU time unchanged) (#317).
 - **WebGPU 2D: `ORDER2_TIME_SCHEME HANCOCK` keeps `LTS_TIERS` in the browser too: results change for every tiered
   `RECONSTRUCTION_ORDER 2` model on `BACKEND WEBGPU`.** Completes #314 on the third marcher: the gradients and
   predictor kernels fit a cell at its own cadence (a frozen coarser cell keeps the fit of its interval start, the half

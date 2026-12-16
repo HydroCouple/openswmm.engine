@@ -116,7 +116,10 @@ extern "C" {
 /* v22: the 1D finite volume marcher runs the TPA pressure closure. fv::substep::Arrays gains the
  * tpa option, the cell_tpa flags and the flag pass's tpa_prev / tpa_eta_prev snapshots;
  * FvDeviceAdvance gains refresh_cells. */
-#define OPENSWMM_GPU_ABI_VERSION 22
+/* v23: SurfaceStateData adds the forcing change epochs (rain_epoch, coupling_epoch, evap_epoch,
+ * infil_epoch) and MeshData adds edge_conveyance_epoch (the WebGPU host's prep epochs), so both
+ * layouts change. Rebuild surface plugins. */
+#define OPENSWMM_GPU_ABI_VERSION 23
 
 /**
  * @name Surface solver capabilities (OpenSwmmGpuProbe::capabilities)

@@ -131,7 +131,7 @@ public:
 private:
     void uploadVolumes();      ///< state.volume → device integer units; reconstruct
     void hostClosure();        ///< head/depth from state.volume (the engine's FP64 closure)
-    bool pushForcings();       ///< resolve held rates (f32); true when they changed
+    bool pushForcings();       ///< resolve forcing columns whose epoch moved; true if any changed
     bool refreshConveyance();  ///< changed face factors → device; true if any changed
     void publish(double span); ///< device → state (volume, head, depth, flux)
     void foldRoundLedgers();   ///< applied-source ledgers read back → additive receipts
@@ -167,6 +167,14 @@ private:
     std::vector<double> upload_carry_;     ///< per cell: host-edit rounding carried (units)
     std::vector<std::uint32_t> pins_;      ///< nc
     std::vector<std::uint32_t> pub_cells_; ///< volume and ledgers, lo | hi pairs (8·nc)
+    /// P4 prep epochs: the forcing epoch each column (rain | coupling | evap | infil) was last
+    /// resolved at, the conveyance epoch last scanned at, the cached sink flag per column, the
+    /// columns that changed this advance (bit k) and the OPENSWMM_2D_EPOCH_CHECK switch.
+    std::uint64_t forcing_seen_[4] = {~0ull, ~0ull, ~0ull, ~0ull};
+    std::uint64_t conveyance_seen_ = ~0ull;
+    bool sink_col_[4] = {false, false, false, false};
+    std::uint32_t forcing_dirty_ = 0;
+    bool epoch_check_ = false;
     /// The round's ledger list: per workgroup the three 64-bit totals (6 words), then five
     /// words per listed cell (cell, infiltration lo | hi, coupling lo | hi).
     std::vector<std::uint32_t> led_list_;
@@ -228,6 +236,8 @@ private:
         /// Cycles recorded, finishes recorded with the rebuild chain, finishes that waited a
         /// round for it.
         long cycles = 0, finish_chains = 0, finish_waits = 0;
+        /// P4 prep epochs: forcing columns resolved (of 4 per advance) and conveyance scans run.
+        long forcing_cols = 0, conveyance_scans = 0;
     } perf_; ///< OPENSWMM_PERF summary at finalize
 
     double span_ = 0.0;

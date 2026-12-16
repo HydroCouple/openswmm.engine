@@ -126,6 +126,10 @@ struct MeshData {
     /// Integral-Porosity Shallow-Water literature (Sanders 2008;
     /// Bruwier et al. 2017).
     std::vector<double> edge_conveyance;
+    /// Change epoch of `edge_conveyance` (P4, WebGPU prep): every writer of the factors bumps it
+    /// after writing, so a device backend rescans the edges only when a factor could have moved
+    /// (OPENSWMM_2D_EPOCH_CHECK=1 rescans anyway and fails on a change under an unmoved epoch).
+    std::uint64_t edge_conveyance_epoch = 0;
 
     // Surface properties
     std::vector<double> mannings_n;     ///< Manning's roughness coefficient
@@ -479,6 +483,7 @@ struct MeshData {
         for (std::size_t c = old_n; c < n; ++c)
             cell_v[c * kMaxCellVerts + 3] = -1;
         edge_conveyance.resize(n4, 1.0); // §11A — default unrestricted, authored
+        ++edge_conveyance_epoch;
 
         mannings_n.resize(n, 0.035);
         tri_init_depth.resize(n, 0.0);
@@ -528,6 +533,7 @@ struct MeshData {
         grow_capacity(cell_nv, n);
         grow_capacity(cell_v, n4);
         grow_capacity(edge_conveyance, n4);
+        ++edge_conveyance_epoch;
         grow_capacity(mannings_n, n);
         grow_capacity(tri_init_depth, n);
         grow_capacity(tri_init_hgl, n);

@@ -1389,6 +1389,9 @@ if(OPENSWMM_BUILD_2D)
     # solutions (first and second order), Manning steady slope, conservation.
     add_gtest_unit(test_engine_2d_momentum_modes test_2d_momentum_modes.cpp)
     add_gtest_unit(test_engine_2d_edge_conveyance test_2d_edge_conveyance.cpp)
+    # P4 prep epochs: every writer of the held forcing arrays and the edge conveyance bumps
+    # its change epoch (the WebGPU host resolves a column only when its epoch moved).
+    add_gtest_unit(test_engine_2d_prep_epochs test_2d_prep_epochs.cpp)
     # swmm_2d_get_run_stats: backend label, closure, LTS tiers and the
     # cumulative marcher counters the GUI shows during a run, plus the
     # "2D solver: …" advisory in the report.
