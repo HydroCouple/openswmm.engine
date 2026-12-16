@@ -1722,7 +1722,11 @@ closure is refreshed after the averaged state is formed. Source and
 exchange ledgers must receive the same trapezoidal weighting as the
 state: boundary/coupling volumes, infiltration and node spill budgets
 must not count two complete time intervals. Friction is applied through
-the cell momentum update.
+the cell momentum update. A coupled 2D aquifer publishes its
+infiltration offer afresh at each stage, which keeps the coupling
+second order (the one-stage schemes take the held `INFIL_STEP` rate),
+and an aquifer-covered cell below `H_MOVE` stays source-only: its
+sources and cell update run every stage, its faces do not flow.
 
 Requested second order reduces `LTS_TIERS` to 1 with a notice. Active
 surface transport keeps second order: each of the two stages carries the

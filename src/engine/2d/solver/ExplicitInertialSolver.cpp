@@ -1453,15 +1453,9 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
         if (dt_lazy > 0.0 && !cell_active_[i] && applyCellSources(i, dt_lazy))
             inertial::cellEtaDepth(*mesh_, *opts_, i, state_->volume[i], state_->head[i],
                                    state_->depth[i]);
-        const double thresh = cell_active_[i] ? h_off : h_on;
-        // Covered RK2 cells participate in both surface source evaluations,
-        // even while dry. Lazy settlement would book atmospheric demand only
-        // after the aquifer step and leave a half-blended ET backlog.
+        const double thresh = cell_active_[i] == 1 ? h_off : h_on;
         if (state_->depth[i] >= thresh || state_->coupling_flux[i] != 0.0 || pin_t0_[i] ||
-            state_->heat.enabled ||
-            (rk2_ && gw_ &&
-             (gw_->covers(i) || !state_->runtime_sources.rows.empty() ||
-              !state_->runtime_forcings.rows.empty())))
+            state_->heat.enabled)
             next[i] = 1;
     }
 
@@ -1551,6 +1545,19 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
             }
         }
     }
+    // Covered RK2 cells take part in both surface source evaluations even while dry (lazy
+    // settlement would book atmospheric demand only after the aquifer step and leave a
+    // half-blended ET backlog), but their faces follow H_MOVE like every other cell's: a cell
+    // the surface did not activate is source-only (2). The face compaction, the frontier and
+    // the reconstruction stencils test for 1.
+    if (rk2_ && gw_) {
+        const bool every_cell =
+            !state_->runtime_sources.rows.empty() || !state_->runtime_forcings.rows.empty();
+#pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
+        for (int i = 0; i < nt; ++i)
+            if (!cell_active_[i] && (every_cell || gw_->covers(i)))
+                cell_active_[i] = 2;
+    }
     active_cells_.clear();
     if (useParallelCompaction(nt, opts_->num_threads)) {
         compactOrdered<false>(
@@ -1567,11 +1574,11 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
 #pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
         for (int i = 0; i < nt; ++i) {
             uint8_t f = 0;
-            if (cell_active_[i]) {
+            if (cell_active_[i] == 1) {
                 const int nvc = mesh_->cell_vertex_count(i);
                 for (int k2 = 0; k2 < nvc; ++k2) {
                     const int j = mesh_->cell_neighbour(i, k2);
-                    if (j >= 0 && !cell_active_[j]) {
+                    if (j >= 0 && cell_active_[j] != 1) {
                         f = 1;
                         break;
                     }
@@ -1698,7 +1705,7 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
             bool changed = false;
             for (int e = 0; e < edges_.ne; ++e) {
                 const int a = edges_.cL[e], b = edges_.cR[e];
-                if (!cell_active_[a] || !cell_active_[b])
+                if (cell_active_[a] != 1 || cell_active_[b] != 1)
                     continue;
                 const bool dry_a = state_->depth[a] <= opts_->dry_depth;
                 const bool dry_b = state_->depth[b] <= opts_->dry_depth;
@@ -1733,13 +1740,13 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
     if (na < nt / 4 && active_samples_ > 0) {
         // Faces outside the previous active set already carry zero momentum.
         for (const int e : active_faces_)
-            if (!cell_active_[edges_.cL[e]] || !cell_active_[edges_.cR[e]])
+            if (cell_active_[edges_.cL[e]] != 1 || cell_active_[edges_.cR[e]] != 1)
                 q_[e] = 0.0;
         active_faces_.clear();
         for (const int i : active_cells_)
             for (int p = edges_.cell_ptr[i]; p < edges_.cell_ptr[i + 1]; ++p) {
                 const int e = edges_.cell_edge[p];
-                if (edges_.cL[e] == i && cell_active_[edges_.cR[e]])
+                if (edges_.cL[e] == i && cell_active_[i] == 1 && cell_active_[edges_.cR[e]] == 1)
                     active_faces_.push_back(e);
             }
         // Retain the full-sweep ordering, including on mixed meshes.
@@ -1756,7 +1763,7 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
                 edges_.ne, K, nthr, compactionCounts(),
                 [&](int e) {
                     const int a = edges_.cL[e], b = edges_.cR[e];
-                    if (cell_active_[a] && cell_active_[b])
+                    if (cell_active_[a] == 1 && cell_active_[b] == 1)
                         return int(std::min(tier_[a], tier_[b]));
                     // Each pass owns this edge; the repeated zero is idempotent.
                     q_[e] = 0.0;
@@ -1772,7 +1779,7 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
         } else {
             for (int e = 0; e < edges_.ne; ++e) {
                 const int a = edges_.cL[e], b = edges_.cR[e];
-                if (cell_active_[a] && cell_active_[b]) {
+                if (cell_active_[a] == 1 && cell_active_[b] == 1) {
                     const auto ft = std::min(tier_[a], tier_[b]);
                     face_tier_[e] = ft;
                     edges_by_tier_[ft].push_back(e);
@@ -3189,7 +3196,7 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe() {
             for (int p = mesh_->vert_stencil_ptr[v]; p < mesh_->vert_stencil_ptr[v + 1]; ++p) {
                 const int j = mesh_->vert_stencil_idx[p];
                 const double h = state_->depth[j];
-                if (!cell_active_[j] || h <= dry || state_->head[j] - mesh_->vz[v] <= dry)
+                if (cell_active_[j] != 1 || h <= dry || state_->head[j] - mesh_->vz[v] <= dry)
                     continue;
                 const double u = qcx_[j] / h, w = qcy_[j] / h;
                 ulo = std::min(ulo, u);
@@ -3218,7 +3225,7 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe() {
             const int e = ed.cell_edge[p], j = ed.cL[e] == i ? ed.cR[e] : ed.cL[e];
             const double hj = state_->depth[j], ej = state_->head[j];
             const double sill = std::max(wi[0] - hi, ej - hj);
-            if (hj <= dry || !cell_active_[j] || wi[0] - sill <= dry || ej - sill <= dry) {
+            if (hj <= dry || cell_active_[j] != 1 || wi[0] - sill <= dry || ej - sill <= dry) {
                 shore = true;
                 continue;
             }
@@ -3266,7 +3273,7 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe() {
                         continue;
                     const double hk = state_->depth[k], ek = state_->head[k];
                     const double sill = std::max(ej - hj, ek - hk);
-                    if (hk <= dry || !cell_active_[k] || ej - sill <= dry || ek - sill <= dry)
+                    if (hk <= dry || cell_active_[k] != 1 || ej - sill <= dry || ek - sill <= dry)
                         continue;
                     seen[nseen++] = k;
                     const double dx = mesh_->tri_cx[k] - mesh_->tri_cx[i];

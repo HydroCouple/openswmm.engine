@@ -1014,6 +1014,9 @@ private:
      * changed, and no allocation occurs.
      */
     void refreshDiffusiveSlopes();
+    /// Per cell: 0 inactive, 1 active (seeds, halo, front rings: its faces flow), 2 source-only
+    /// (a covered coupled-RK2 cell the surface did not activate: sources and the cell update run
+    /// every stage, its faces follow H_MOVE like any inactive cell's). Checkpointed.
     std::vector<uint8_t> cell_active_;
     std::vector<int> active_cells_;
     /// Every face with both sides active, ascending — the union of the face

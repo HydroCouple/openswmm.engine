@@ -599,7 +599,7 @@ void ExplicitInertialSolver::checkpointState(Archive& a, bool passive_joint) {
     std::vector<int> cells, faces;
     std::vector<std::vector<int>> cell_tiers(K), face_tiers(K);
     for (int i = 0; i < n; ++i) {
-        if (cell_active_[i] > 1 || tier_[i] >= K || pin_t0_[i] > 1 ||
+        if (cell_active_[i] > 2 || tier_[i] >= K || pin_t0_[i] > 1 ||
             (!frontier_.empty() && frontier_[i] > 1))
             throw std::runtime_error("Invalid CPU checkpoint cell mask/tier.");
         if (cell_active_[i]) {
@@ -612,7 +612,7 @@ void ExplicitInertialSolver::checkpointState(Archive& a, bool passive_joint) {
     for (int e = 0; e < edges_.ne; ++e) {
         if (face_tier_[e] >= K)
             throw std::runtime_error("Invalid CPU checkpoint face tier.");
-        if (cell_active_[edges_.cL[e]] && cell_active_[edges_.cR[e]]) {
+        if (cell_active_[edges_.cL[e]] == 1 && cell_active_[edges_.cR[e]] == 1) {
             const auto tier = std::min(tier_[edges_.cL[e]], tier_[edges_.cR[e]]);
             if (face_tier_[e] != tier)
                 throw std::runtime_error("CPU checkpoint face/cell tiers differ.");

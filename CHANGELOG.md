@@ -23,6 +23,11 @@ retroactive.
 
 ## [Unreleased]
 
+- **Coupled groundwater under `ORDER2_TIME_SCHEME RK2`: results change.** Aquifer-covered dry cells no longer join the
+  face-active set just because the aquifer covers them; their sources and cell update still run every stage, and their
+  faces follow `H_MOVE` like every other cell's. On the two-cell pan the RK2 and one-stage water tables, 0.29 m apart
+  before, now end 0.023 m apart. RK2 keeps its per-stage infiltration offer (second-order coupling); RK2 without an
+  aquifer, HANCOCK and first order are byte-identical (#310).
 - **`BACKEND AUTO` no longer selects the OpenMP host plugin on its own.** At 8 threads the plugin measured
   1.4–1.9× slower than the built-in CPU marcher at 80 000, 320 000 and 1 280 000 cells on synthetic
   first-order meshes, after the order of magnitude seen on a 25 000-cell coupled model, so AUTO's OpenMP
