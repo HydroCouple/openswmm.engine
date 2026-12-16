@@ -302,21 +302,29 @@ struct Ctl {
     /// Momentum physics reductions: the wave-CFL minimum and the mixing-rate maximum (float bits),
     /// a failure flag, and the deterministic energy sum.
     std::uint32_t ph_stable_bits, ph_rate_bits, ph_bad;
-    float ph_energy, ph_pad;
+    float ph_energy, ph_e0;
     /// Momentum physics parameters of the next dispatches, written by the host: the rotation's
     /// cosine and sine, the drag interval, the mixing step, Cs, the background viscosity and the
     /// mixing-length coefficient.
-    float ph_cos, ph_sin, ph_seconds, ph_dt, ph_cs, ph_bg, ph_dc, ph_pad2;
+    float ph_cos, ph_sin, ph_seconds, ph_dt, ph_cs, ph_bg, ph_dc, ph_left;
+    /// Mixing substeps decided on the device (B2 step 2): halvings of the current substep, the
+    /// kPh* state bits and the substeps accepted since the host started the interval.
+    std::uint32_t ph_retry, ph_state, ph_sub, ph_pad3;
     /// Transport rows: dispersion limiter binds since the host last reset the count. The entries
     /// ledgerList wrote this round (the host clears it before the round).
     std::uint32_t sp_binds, led_n;
 };
-static_assert(sizeof(Ctl) == 288, "Ctl must match the WGSL storage struct");
+static_assert(sizeof(Ctl) == 304, "Ctl must match the WGSL storage struct");
 
 inline constexpr std::uint32_t kFlagPerot = 1u, kFlagAdvection = 2u, kFlagTimeBlend = 4u;
 inline constexpr std::uint32_t kFlagVfr = 8u, kFlagVfrFace = 16u, kFlagQuads = 32u;
 inline constexpr std::uint32_t kFlagDiffusive = 64u, kFlagSwe = 128u, kFlagFront = 256u;
 inline constexpr std::uint32_t kFlagOrder2 = 512u, kFlagPhysics = 1024u, kFlagHancock = 2048u;
+/// Ctl::ph_state: an accepted mixing velocity awaits phAccept; the next candidate opens a substep
+/// (evaluate source 0); the interval is covered; no admissible substep; the predictor broke the
+/// rate bound (no correct/decide); the device is deciding (the mixing kernels read the bits).
+inline constexpr std::uint32_t kPhPending = 1u, kPhEval0 = 2u, kPhDone = 4u, kPhFail = 8u,
+                               kPhSkip = 16u, kPhMix = 32u;
 /// Momentum physics work arrays: cellU + off_ph_u: stencil cells (5 nc) | stencil size (nc) |
 /// face connected (ne); cellF + off_ph_f: kPh* fields (nc each), stencil gx | gy (5 nc each),
 /// face stress tx | ty | bounds bx | by (ne each), energy partials (one per workgroup).
@@ -399,8 +407,9 @@ struct Ctl {
   occupancy: array<u32, 8>,
   nSeed: atomic<u32>,
   phStableBits: atomic<u32>, phRateBits: atomic<u32>, phBad: atomic<u32>,
-  phEnergy: f32, phPad: f32,
-  phCos: f32, phSin: f32, phSeconds: f32, phDt: f32, phCs: f32, phBg: f32, phDc: f32, phPad2: f32,
+  phEnergy: f32, phE0: f32,
+  phCos: f32, phSin: f32, phSeconds: f32, phDt: f32, phCs: f32, phBg: f32, phDc: f32, phLeft: f32,
+  phRetry: u32, phState: u32, phSub: u32, phPad3: u32,
   spBinds: atomic<u32>, ledN: atomic<u32>,
 };
 @group(0) @binding(0) var<uniform> P: Params;
@@ -2261,12 +2270,39 @@ fn stIdAt(i: u32, k: u32) -> u32 { return P.offPhU + 5u * i + k; }
 fn stNAt(i: u32) -> u32 { return P.offPhU + 5u * P.nc + i; }
 fn connAt(e: u32) -> u32 { return P.offPhU + 6u * P.nc + e; }
 // The velocity source of an evaluation: S.y 0 the cell momentum, 1 the predictor's.
+// Mixing substeps decided on the device (B2 step 2). While the host runs a mixing interval
+// (PH_MIX) every mixing kernel exits unless its segment is due: the source-0 evaluation opens a
+// substep (PH_EVAL0), the predictor's evaluation runs for every candidate, the corrector and its
+// energy only when the predictor kept the rate bound (not PH_SKIP), and nothing once the interval
+// is covered (PH_DONE) or no admissible substep exists (PH_FAIL). Outside an interval they run.
+const PH_PENDING: u32 = 1u;
+const PH_EVAL0: u32 = 2u;
+const PH_DONE: u32 = 4u;
+const PH_FAIL: u32 = 8u;
+const PH_SKIP: u32 = 16u;
+const PH_MIX: u32 = 32u;
+const PH_TOLERANCE: f32 = 1.0e-5; // kMixingEnergyTolerance
+fn phMixing() -> bool { return (C.phState & PH_MIX) != 0u; }
+fn phIdle() -> bool { return (C.phState & (PH_DONE | PH_FAIL)) != 0u; }
+fn phGoEval() -> bool {
+  if (!phMixing()) { return true; }
+  if (phIdle()) { return false; }
+  if (S.y == 1u) { return true; }
+  return (C.phState & PH_EVAL0) != 0u;
+}
+fn phGoEnergy() -> bool {
+  if (!phMixing()) { return true; }
+  if (phIdle()) { return false; }
+  if (S.y == 1u) { return (C.phState & PH_SKIP) == 0u; }
+  return (C.phState & PH_EVAL0) != 0u;
+}
 fn phQ(i: u32) -> vec2<f32> {
   if (S.y == 1u) { return vec2<f32>(phf(6u, i), phf(7u, i)); }
   return vec2<f32>(cf(3u, i), cf(4u, i));
 }
 @compute @workgroup_size(1)
 fn phReset() {
+  if (!phGoEval()) { return; }
   atomicStore(&C.phStableBits, 0x7f800000u);
   atomicStore(&C.phRateBits, 0u);
   atomicStore(&C.phBad, 0u);
@@ -2319,7 +2355,7 @@ fn phWallDrag(@builtin(global_invocation_id) id: vec3<u32>) {
 // A face takes part in mixing when both cells are wet and the water stands above the higher bed.
 @compute @workgroup_size(WG)
 fn phConnected(@builtin(global_invocation_id) id: vec3<u32>) {
-  let e = id.x; if (e >= P.ne) { return; }
+  let e = id.x; if (e >= P.ne || !phGoEval()) { return; }
   let a = cL(e); let b = cR(e);
   let ha = cf(2u, a); let hb = cf(2u, b);
   let ea = cf(1u, a) + fg(1u, e); let eb = cf(1u, b) + fg(9u, e); // the face frame
@@ -2338,7 +2374,7 @@ fn eddyViscosity(i: u32, ux: f32, uy: f32, vx: f32, vy: f32) -> f32 {
 // Least-squares velocity stencils over the connected neighbors and the eddy viscosity.
 @compute @workgroup_size(WG)
 fn phStencil(@builtin(global_invocation_id) id: vec3<u32>) {
-  let i = id.x; if (i >= P.nc) { return; }
+  let i = id.x; if (i >= P.nc || !phGoEval()) { return; }
   setPhf(8u, i, 0.0);
   for (var k = 0u; k < 5u; k = k + 1u) { cellU[stIdAt(i, k)] = 0u; cellF[stGxAt(i, k)] = 0.0; cellF[stGyAt(i, k)] = 0.0; }
   cellU[stNAt(i)] = 0u;
@@ -2422,7 +2458,7 @@ fn cornerChoice(i: u32, round: u32) -> u32 {
 // Round S.x of the corner rule, in parallel; kChainRounds rounds, then phSingle settles the rest.
 @compute @workgroup_size(WG)
 fn phChain(@builtin(global_invocation_id) id: vec3<u32>) {
-  let i = id.x; if (i >= P.nc || cellU[ownAt(i)] != 2u) { return; }
+  let i = id.x; if (i >= P.nc || !phGoEval() || cellU[ownAt(i)] != 2u) { return; }
   let c = cornerChoice(i, S.x);
   if (c == 0u) { return; }
   setPhf(8u, i, viscosityFromStencil(i));
@@ -2430,7 +2466,7 @@ fn phChain(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 @compute @workgroup_size(WG)
 fn phSingleFlags(@builtin(global_invocation_id) id: vec3<u32>) {
-  let k = id.x; if (k >= (P.nc + 255u) / 256u) { return; }
+  let k = id.x; if (k >= (P.nc + 255u) / 256u || !phGoEval()) { return; }
   var any = 0u;
   for (var i = 256u * k; i < min(256u * (k + 1u), P.nc) && any == 0u; i = i + 1u) {
     any = select(0u, 1u, cellU[ownAt(i)] == 2u);
@@ -2441,6 +2477,7 @@ fn phSingleFlags(@builtin(global_invocation_id) id: vec3<u32>) {
 // sweep itself): S.x = kChainRounds + 1, so every corner settled before is final.
 @compute @workgroup_size(1)
 fn phSingle() {
+  if (!phGoEval()) { return; }
   for (var i = 0u; i < P.nc; i = i + 1u) {
     if ((i & 255u) == 0u && cellU[blockFlagAt(i >> 8u)] == 0u) { i = i + 255u; continue; }
     if (cellU[ownAt(i)] != 2u) { continue; }
@@ -2454,7 +2491,7 @@ fn phSingle() {
 // normal-derivative correction, and its contribution to the step bound.
 @compute @workgroup_size(WG)
 fn phFaceStress(@builtin(global_invocation_id) id: vec3<u32>) {
-  let e = id.x; if (e >= P.ne) { return; }
+  let e = id.x; if (e >= P.ne || !phGoEval()) { return; }
   for (var f = 0u; f < 4u; f = f + 1u) { cellF[stressAt(f, e)] = 0.0; }
   if (cellU[connAt(e)] == 0u) { return; }
   let i = cL(e); let j = cR(e);
@@ -2509,7 +2546,7 @@ fn phFaceStress(@builtin(global_invocation_id) id: vec3<u32>) {
 // Each cell gathers its faces' stress into its rate (S.y 0: r, 1: s) and the step bound's rate.
 @compute @workgroup_size(WG)
 fn phGather(@builtin(global_invocation_id) id: vec3<u32>) {
-  let c = id.x; if (c >= P.nc) { return; }
+  let c = id.x; if (c >= P.nc || !phGoEval()) { return; }
   var sx = 0.0; var sy = 0.0; var bx = 0.0; var by = 0.0;
   let a = cg(0u, c); let mass = a * cf(2u, c);
   for (var p = rowBegin(c); p < rowEnd(c); p = p + 1u) {
@@ -2530,18 +2567,18 @@ fn phGather(@builtin(global_invocation_id) id: vec3<u32>) {
 // Heun's predictor, corrector and acceptance over C.phDt.
 @compute @workgroup_size(WG)
 fn phPredict(@builtin(global_invocation_id) id: vec3<u32>) {
-  let i = id.x; if (i >= P.nc) { return; }
+  let i = id.x; if (i >= P.nc || (phMixing() && phIdle())) { return; }
   setPhf(6u, i, cf(3u, i) + C.phDt * phf(2u, i)); setPhf(7u, i, cf(4u, i) + C.phDt * phf(3u, i));
 }
 @compute @workgroup_size(WG)
 fn phCorrect(@builtin(global_invocation_id) id: vec3<u32>) {
-  let i = id.x; if (i >= P.nc) { return; }
+  let i = id.x; if (i >= P.nc || !phGoEnergy()) { return; }
   setPhf(6u, i, 0.5 * (cf(3u, i) + phf(6u, i) + C.phDt * phf(4u, i)));
   setPhf(7u, i, 0.5 * (cf(4u, i) + phf(7u, i) + C.phDt * phf(5u, i)));
 }
 @compute @workgroup_size(WG)
 fn phAccept(@builtin(global_invocation_id) id: vec3<u32>) {
-  let i = id.x; if (i >= P.nc) { return; }
+  let i = id.x; if (i >= P.nc || (phMixing() && (C.phState & PH_PENDING) == 0u)) { return; }
   setCf(3u, i, phf(6u, i)); setCf(4u, i, phf(7u, i));
 }
 // The kinetic energy of the velocity source (S.y), summed deterministically: a tree per
@@ -2550,23 +2587,65 @@ var<workgroup> phShared: array<f32, 256>;
 @compute @workgroup_size(WG)
 fn phEnergyPart(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>,
                 @builtin(workgroup_id) wid: vec3<u32>) {
+  // The gate reads the control block (storage), which the uniformity analysis does not trust, so
+  // the barriers run unconditionally and a workgroup that is not due reduces zeros and writes nothing.
+  let go = phGoEnergy();
   let i = id.x;
   var term = 0.0;
-  if (i < P.nc && cf(2u, i) > P.dry) { let q = phQ(i); term = 0.5 * cg(0u, i) * dot(q, q) / cf(2u, i); }
+  if (go && i < P.nc && cf(2u, i) > P.dry) { let q = phQ(i); term = 0.5 * cg(0u, i) * dot(q, q) / cf(2u, i); }
   phShared[lid.x] = term;
   workgroupBarrier();
   for (var stride = 128u; stride > 0u; stride = stride >> 1u) {
     if (lid.x < stride) { phShared[lid.x] = phShared[lid.x] + phShared[lid.x + stride]; }
     workgroupBarrier();
   }
-  if (lid.x == 0u) { cellF[P.offPhF + 24u * P.nc + 4u * P.ne + wid.x] = phShared[0]; }
+  if (go && lid.x == 0u) { cellF[P.offPhF + 24u * P.nc + 4u * P.ne + wid.x] = phShared[0]; }
 }
 @compute @workgroup_size(1)
 fn phEnergySum() {
+  if (!phGoEnergy()) { return; }
   var e = 0.0;
   let n = (P.nc + 255u) / 256u;
   for (var k = 0u; k < n; k = k + 1u) { e = e + cellF[P.offPhF + 24u * P.nc + 4u * P.ne + k]; }
   C.phEnergy = e;
+}
+// The device's mixing decisions (the host's loop in physicsMarch before B2 step 2). phMixBegin
+// opens a substep from the source-0 evaluation: e0 and dt = min(left, 0.4 / rate). phMixCheck
+// reads the predictor's rate bound. phMixDecide accepts a candidate whose kinetic energy does
+// not rise beyond the tolerance (the corrector then awaits phAccept), else halves the step.
+@compute @workgroup_size(1)
+fn phMixBegin() {
+  if (phIdle() || (C.phState & PH_EVAL0) == 0u) { return; }
+  C.phState = C.phState & ~(PH_EVAL0 | PH_PENDING | PH_SKIP);
+  C.phE0 = C.phEnergy;
+  let rate = bitcast<f32>(atomicLoad(&C.phRateBits));
+  var dt = C.phLeft;
+  if (rate > 0.0) { dt = min(dt, 0.4 / rate); }
+  C.phDt = dt;
+  C.phRetry = 0u;
+}
+@compute @workgroup_size(1)
+fn phMixCheck() {
+  if (phIdle()) { return; }
+  let rate = bitcast<f32>(atomicLoad(&C.phRateBits));
+  if (rate > 0.0 && C.phDt > 0.4 / rate) { C.phState = C.phState | PH_SKIP; } else { C.phState = C.phState & ~PH_SKIP; }
+}
+@compute @workgroup_size(1)
+fn phMixDecide() {
+  if (phIdle()) { return; }
+  let e1 = C.phEnergy;
+  let finite = abs(e1) < 3.4e38 && e1 == e1;
+  if ((C.phState & PH_SKIP) == 0u && finite && e1 <= C.phE0 + PH_TOLERANCE * max(C.phE0, 1.0e-30)) {
+    C.phState = C.phState | PH_PENDING | PH_EVAL0;
+    C.phSub = C.phSub + 1u;
+    let left = select(C.phLeft - C.phDt, 0.0, C.phDt == C.phLeft);
+    if (left <= 0.0 || left == C.phLeft) { C.phState = C.phState | select(PH_DONE, PH_FAIL, left == C.phLeft); }
+    C.phLeft = left;
+  } else {
+    C.phDt = 0.5 * C.phDt;
+    C.phRetry = C.phRetry + 1u;
+    if (C.phRetry >= 40u) { C.phState = C.phState | PH_FAIL; }
+  }
 }
 // The wave CFL after a trial's first half: the minimum over wet cells.
 @compute @workgroup_size(WG)

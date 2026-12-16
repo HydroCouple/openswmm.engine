@@ -23,6 +23,9 @@ retroactive.
 
 ## [Unreleased]
 
+- **WebGPU 2D momentum physics: mixing substeps decided on the device.** One submission per candidate substep instead
+  of three; the step-start rate bound rides with the plan. Turbulence decks run about 24 % faster in the browser
+  (the one-hour Smagorinsky-plus-Coriolis deck 14.4 s to 10.9 s); results on mixing decks can move at the f32 rounding level, rotation and drag decks are unchanged (#313).
 - **WebGPU 2D at `RECONSTRUCTION_ORDER 2`: results change on walled meshes.** The device limiter now bounds the wall
   faces like the CPU marcher has since #228, so a lake at rest on a walled strip with a bump stays at rest in the
   browser (it left rest at 1 m/s within 200 s under RK2 and HANCOCK); first order is unchanged (#303).

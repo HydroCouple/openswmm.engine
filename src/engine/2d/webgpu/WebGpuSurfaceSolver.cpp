@@ -108,6 +108,9 @@ enum class Pipe : int {
     PhWaveCfl,
     PhSingleFlags,
     PhChain,
+    PhMixBegin,
+    PhMixCheck,
+    PhMixDecide,
     SpFold,
     LedgerList,
     Count
@@ -128,7 +131,8 @@ constexpr const char* kEntry[kPipeCount] = {"plan",          "finishPlan",   "sy
                                             "phFaceStress",  "phGather",     "phPredict",
                                             "phCorrect",     "phAccept",     "phEnergyPart",
                                             "phEnergySum",   "phWaveCfl",    "phSingleFlags",
-                                            "phChain",       "spFold",       "ledgerList"};
+                                            "phChain",       "phMixBegin",   "phMixCheck",
+                                            "phMixDecide",   "spFold",       "ledgerList"};
 
 /// Base substeps per macro cycle at most. The group-1 table holds one entry per substep and
 /// selector S.y: 0 every tier, 1 tier 0, 2 the slower tiers (cells); 1 copy, 2 widen (FRONT_REBUILD
@@ -2210,9 +2214,9 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
     // predictor's, into s), and the source's kinetic energy. The corner stencils settle in
     // parallel rounds (S.x the round), then the serial remainder (S.x = kChainRounds + 1).
     auto evaluate = [&](WGPUComputePassEncoder pass, std::uint32_t source) {
+        sel(pass, source);
         go(pass, Pipe::PhReset, 1);
         go(pass, Pipe::PhConnected, gf);
-        sel(pass, source);
         go(pass, Pipe::PhStencil, gc);
         for (std::uint32_t round = 0; round < kChainRounds; ++round) {
             sel(pass, source, round);
@@ -2237,58 +2241,45 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
         return rate > 0 ? 0.4 / rate : std::numeric_limits<double>::infinity();
     };
     // Heun sub-steps of the eddy-viscosity stress over `seconds` (physicsAdvance), each accepted
-    // only if the kinetic energy does not rise beyond kMixingEnergyTolerance (f32 sums).
+    // only if the kinetic energy does not rise beyond kMixingEnergyTolerance (f32 sums). The
+    // device takes the decisions (phMixBegin, phMixCheck, phMixDecide, B2 step 2): one submission
+    // records one candidate substep, its kernels exit when their segment is not due, and the
+    // host reads back only whether the interval is covered.
     auto mix = [&](double seconds) {
         if (seconds <= 0 || !mixing)
             return;
-        double elapsed = 0;
-        bool accept = false;
-        while (elapsed < seconds) {
+        ctl_.ph_left = static_cast<float>(seconds);
+        ctl_.ph_state = kPhMix | kPhEval0;
+        ctl_.ph_sub = ctl_.ph_retry = 0;
+        dirty = true;
+        for (long candidate = 0;; ++candidate) {
             run(
                 false,
                 [&](WGPUComputePassEncoder pass) {
-                    if (accept)
-                        go(pass, Pipe::PhAccept, gc);
+                    go(pass, Pipe::PhAccept, gc);
                     evaluate(pass, 0);
                     energy(pass, 0);
+                    go(pass, Pipe::PhMixBegin, 1);
+                    sel(pass, 1);
+                    go(pass, Pipe::PhPredict, gc);
+                    evaluate(pass, 1);
+                    go(pass, Pipe::PhMixCheck, 1);
+                    sel(pass, 1);
+                    go(pass, Pipe::PhCorrect, gc);
+                    energy(pass, 1);
+                    go(pass, Pipe::PhMixDecide, 1);
                 },
                 1);
-            accept = false;
-            double dt = std::min(seconds - elapsed, rateBound());
-            const double e0 = ctl_.ph_energy;
-            bool accepted = false;
-            for (int retry = 0; retry < 40; ++retry) {
-                ctl_.ph_dt = static_cast<float>(dt);
-                run(
-                    false,
-                    [&](WGPUComputePassEncoder pass) {
-                        go(pass, Pipe::PhPredict, gc);
-                        evaluate(pass, 1);
-                    },
-                    2);
-                if (dt <= rateBound()) {
-                    run(
-                        false,
-                        [&](WGPUComputePassEncoder pass) {
-                            go(pass, Pipe::PhCorrect, gc);
-                            energy(pass, 1);
-                        },
-                        3);
-                    const double e1 = ctl_.ph_energy;
-                    if (std::isfinite(e1) &&
-                        e1 <= e0 + kMixingEnergyTolerance * std::max(e0, 1e-30)) {
-                        accepted = true;
-                        break;
-                    }
-                }
-                dt *= 0.5;
-            }
-            if (!accepted || elapsed + dt == elapsed)
+            if ((ctl_.ph_state & kPhFail) || candidate >= 40L * 1000000L)
                 throw std::runtime_error("WebGPU 2D: Smagorinsky mixing cannot find an admissible "
                                          "timestep.");
-            accept = true;
-            elapsed = dt == seconds - elapsed ? seconds : elapsed + dt;
+            if (ctl_.ph_state & kPhDone)
+                break;
         }
+        perf_.ph_runs[2] += ctl_.ph_sub;
+        // Leave the interval: the last accepted velocities land with the next record.
+        ctl_.ph_state = 0;
+        dirty = true;
         defer([&](WGPUComputePassEncoder pass) { go(pass, Pipe::PhAccept, gc); });
     };
     // Half drag, half rotation, mixing, half rotation, half drag (applyMomentumPhysics).
@@ -2344,6 +2335,10 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
                 go(pass, Pipe::TierAssign, gc);
                 go(pass, Pipe::FaceTier, gf);
                 go(pass, Pipe::Control, 1);
+                // The mixing rate bound of the step-start state does not depend on dt0: it
+                // rides with the plan and the host reads both from one block (B2 step 2).
+                if (bound_mixing)
+                    evaluate(pass, 0);
             },
             6);
         const float dt0 = ctl_.dt0;
@@ -2352,10 +2347,8 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
         double dt = std::min(double(dt0), span - t);
         if (f != 0)
             dt = std::min(dt, 0.25 / std::abs(f));
-        if (bound_mixing) {
-            run(false, [&](WGPUComputePassEncoder pass) { evaluate(pass, 0); });
+        if (bound_mixing)
             dt = std::min(dt, rateBound());
-        }
         // Trials: the first half of the physics, then the wave CFL of the result.
         defer([&](WGPUComputePassEncoder pass) { go(pass, Pipe::PhSave, gc); });
         for (int trial = 0;; ++trial) {
@@ -2882,11 +2875,10 @@ void WebGpuSurfaceSolver::finalize() {
                      perf_.cycles, perf_.finish_chains, perf_.finish_waits);
     if (initialized_ && physics_ && std::getenv("OPENSWMM_PERF"))
         std::fprintf(stderr,
-                     "[PERF-2D-WEBGPU] physics ms(runs): other %.1f(%ld) mix-eval %.1f(%ld) "
-                     "mix-predict %.1f(%ld) mix-correct %.1f(%ld) rebuild %.1f(%ld)\n",
+                     "[PERF-2D-WEBGPU] physics ms(runs): other %.1f(%ld) mix %.1f(%ld "
+                     "candidates, %ld accepted) rebuild %.1f(%ld)\n",
                      perf_.ph_ms[0], perf_.ph_runs[0], perf_.ph_ms[1], perf_.ph_runs[1],
-                     perf_.ph_ms[2], perf_.ph_runs[2], perf_.ph_ms[3], perf_.ph_runs[3],
-                     perf_.ph_ms[6], perf_.ph_runs[6]);
+                     perf_.ph_runs[2], perf_.ph_ms[6], perf_.ph_runs[6]);
     if (initialized_ && buf_ && std::getenv("OPENSWMM_PERF"))
         writeAudit();
     if (buf_) {
