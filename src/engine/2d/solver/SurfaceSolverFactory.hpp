@@ -77,10 +77,12 @@ class ISurfaceSolver;
  * @param[out] chosen  Optional out-param; receives a human-readable backend label (e.g. "cpu
  * (explicit marcher)" or "cuda (NVIDIA A100)").
  * @param[in] n_cells Triangle count of the mesh (0 = unknown). Under the default `auto` policy a
- * mesh below the parallel-worthwhile threshold (env OPENSWMM_2D_MIN_PARALLEL_CELLS, default
- * 50000) selects the serial CPU solver even when a GPU/OpenMP plugin is present — Kokkos'
- * per-kernel launch overhead makes the accelerated path slower than serial on small meshes. An
- * explicit backend (option or env) always wins (no size gate).
+ * mesh below the device floor (env OPENSWMM_2D_MIN_PARALLEL_CELLS_DEVICE, default 10000) selects
+ * the serial CPU solver even when a GPU plugin is present — Kokkos' per-kernel launch overhead
+ * makes the accelerated path slower than serial on small meshes — and the OpenMP host plugin is
+ * selected only from the cell count env OPENSWMM_2D_MIN_PARALLEL_CELLS names (no default: it
+ * measured slower than the built-in marcher at every size tried). An explicit backend (option or
+ * env) always wins (no size gate).
  * @return An owned ISurfaceSolver. For a plugin-backed solver the owning shared library is kept
  * resident for the process lifetime.
  *
@@ -96,8 +98,8 @@ class ISurfaceSolver;
  * @note Plugin probing/construction failures are caught and fall back to CPU; allocations for
  * the selected solver/label may still throw. Solver is constructed but not initialized; caller
  * supplies model arrays later.
- * @note AUTO uses a default 10000-cell device floor and 50000-cell OpenMP floor, each overridden
- * by its documented environment variable; nonpositive n_cells bypasses size gates. Explicit
+ * @note AUTO uses a default 10000-cell device floor and no default OpenMP floor, each set by its
+ * documented environment variable; nonpositive n_cells bypasses size gates. Explicit
  * named backends bypass both. Session auto_backend_cpu applies only to AUTO without an
  * environment override.
  * @note Plugin objects are wrapped by a core adapter; the adapter dispatches use/destruction to

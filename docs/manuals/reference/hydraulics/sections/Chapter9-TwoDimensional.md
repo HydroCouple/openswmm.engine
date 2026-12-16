@@ -3033,14 +3033,16 @@ outright (a plugin that is not installed, or reports no usable device,
 falls back to `CPU` with a notice — never a hard failure). `AUTO`, the
 default, prefers a device plugin when one is installed and the mesh is
 above the device floor (`OPENSWMM_2D_MIN_PARALLEL_CELLS_DEVICE`, default
-10 000 cells), then the OpenMP plugin above its own, much higher floor
-(`OPENSWMM_2D_MIN_PARALLEL_CELLS`, default 50 000), else `CPU`. The
-`OPENSWMM_2D_BACKEND` environment variable overrides the option when set
-(the same precedence `OPENSWMM_FV_BACKEND` has over `FV_BACKEND`). The
-OpenMP floor is deliberately high — on a 25 000-cell coupled model the
-OpenMP plugin measured an order of magnitude *slower* than the built-in
-marcher, because the plugin pays a launch cost on every substep while the
-built-in path is already threaded. Whether a discrete GPU pays off is
+10 000 cells), else `CPU`; it selects the OpenMP plugin only from the
+cell count `OPENSWMM_2D_MIN_PARALLEL_CELLS` names, which has no default.
+The `OPENSWMM_2D_BACKEND` environment variable overrides the option when
+set (the same precedence `OPENSWMM_FV_BACKEND` has over `FV_BACKEND`).
+`AUTO` leaves the OpenMP plugin alone because it has measured slower than
+the built-in marcher at every size tried — an order of magnitude on a
+25 000-cell coupled model, and 1.4–1.9× at 80 000, 320 000 and
+1 280 000 cells on synthetic first-order meshes at 8 threads — since the
+plugin pays a launch cost on every substep while the built-in path is
+already threaded; `BACKEND OMP` still loads it. Whether a discrete GPU pays off is
 likewise problem-dependent (§9.7.3: every routing step is a host↔device
 round trip, and the junction-exchange and boundary passes run serially),
 so a model that measures slower on `AUTO` should pin `BACKEND CPU`.
@@ -3143,7 +3145,7 @@ flowchart TD
     G4 -- no --> G5[CPU marcher with a fallback notice]
     G3 -- yes --> G6{At least 10000 cells and a CUDA, HIP or SYCL plugin with a device}
     G6 -- yes --> GP
-    G6 -- no --> G7{At least 50000 cells and the OpenMP plugin}
+    G6 -- no --> G7{OPENSWMM_2D_MIN_PARALLEL_CELLS set, at least that many cells and the OpenMP plugin}
     G7 -- yes --> GP
     G7 -- no --> G8[CPU marcher, notice gives the cell count and the device floor]
 </pre>
@@ -3156,7 +3158,7 @@ flowchart TD
 
 *Figure 9-12 How a run chooses the compute backend of the 1D finite-volume solver and of the 2D marcher, and where each falls back to the CPU (rendered diagram)*
 
-<!-- source: src/engine/2d/solver/SurfaceSolverFactory.cpp:475-580 (makeSurfaceSolver: environment over option, capability refusal before any plugin, named backends, AUTO floors 10000 and 50000); src/engine/2d/solver/SurfaceCapabilities.hpp:31-84; src/engine/2d/SurfaceRouter2D.cpp:1338-1371; src/engine/hydraulics/fv/NetworkSolverFactory.cpp:433-470 (makeNetworkSolver: AUTO stays on the CPU); src/engine/hydraulics/Routing.cpp:1562-1596 (scope check after the plugin loads, structure clamp); src/engine/hydraulics/fv/ExplicitFvSolver.cpp:363-384 (deviceSupports), 583-584 (LTS and compaction off), 588-618 (per-advance fallback) -->
+<!-- source: src/engine/2d/solver/SurfaceSolverFactory.cpp:475-580 (makeSurfaceSolver: environment over option, capability refusal before any plugin, named backends, AUTO device floor 10000, OpenMP floor only from OPENSWMM_2D_MIN_PARALLEL_CELLS); src/engine/2d/solver/SurfaceCapabilities.hpp:31-84; src/engine/2d/SurfaceRouter2D.cpp:1338-1371; src/engine/hydraulics/fv/NetworkSolverFactory.cpp:433-470 (makeNetworkSolver: AUTO stays on the CPU); src/engine/hydraulics/Routing.cpp:1562-1596 (scope check after the plugin loads, structure clamp); src/engine/hydraulics/fv/ExplicitFvSolver.cpp:363-384 (deviceSupports), 583-584 (LTS and compaction off), 588-618 (per-advance fallback) -->
 
 ### 9.11.2 Retired keys
 

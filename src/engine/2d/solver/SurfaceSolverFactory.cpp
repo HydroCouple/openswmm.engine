@@ -48,6 +48,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -730,15 +731,19 @@ std::unique_ptr<ISurfaceSolver> makeSurfaceSolver(const SolverOptions2D& opts, s
     //     Previously they shared the omp floor below and so a discrete GPU sat
     //     idle for every sub-200k mesh (the reported "CUDA not utilized").
     //   * The OMP host plugin competes with the already-OMP-threaded serial
-    //     marcher (measured 15-20x SLOWER at 25k cells on Bellinge), so it
-    //     keeps a high floor.
+    //     marcher: 15-20x SLOWER at 25k cells on Bellinge, and 1.4-1.9x slower
+    //     at 80k, 320k and 1.28M cells on synthetic order-1 meshes at 8 threads
+    //     (K, 2026-12-15), so AUTO has no default floor for it. The variable
+    //     names the cell count from which AUTO selects it; BACKEND OMP loads it
+    //     outright.
     auto floor_for = [](const char* var, long dflt) -> long {
         if (const char* s = std::getenv(var))
             return std::atol(s);
         return dflt;
     };
     const long dev_floor = floor_for("OPENSWMM_2D_MIN_PARALLEL_CELLS_DEVICE", 10000);
-    const long omp_floor = floor_for("OPENSWMM_2D_MIN_PARALLEL_CELLS", 50000);
+    const long omp_floor =
+        floor_for("OPENSWMM_2D_MIN_PARALLEL_CELLS", std::numeric_limits<long>::max());
 
 #ifdef OPENSWMM_ENABLE_METAL_FACES
     // Apple silicon: the Metal surface window, faster than the OpenMP plugin for a model in its

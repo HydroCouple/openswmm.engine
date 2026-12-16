@@ -23,6 +23,12 @@ retroactive.
 
 ## [Unreleased]
 
+- **`BACKEND AUTO` no longer selects the OpenMP host plugin on its own.** At 8 threads the plugin measured
+  1.4–1.9× slower than the built-in CPU marcher at 80 000, 320 000 and 1 280 000 cells on synthetic
+  first-order meshes, after the order of magnitude seen on a 25 000-cell coupled model, so AUTO's OpenMP
+  floor has no default: `OPENSWMM_2D_MIN_PARALLEL_CELLS` names the cell count from which AUTO selects the
+  plugin and `BACKEND OMP` loads it outright. The device floor (`OPENSWMM_2D_MIN_PARALLEL_CELLS_DEVICE`,
+  10 000 cells), the Metal window and the CPU marcher's results are unchanged (#309).
 - Fixed the tests the HANCOCK default (#307) left red in CI: the six order-2 decks of the Python groundwater tests and the
   three C++ refusal fixtures name `ORDER2_TIME_SCHEME RK2`, and the Kokkos agreement test skips in a build without a
   loadable OpenMP plugin (#308).

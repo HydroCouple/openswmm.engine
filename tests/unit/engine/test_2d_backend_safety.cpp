@@ -574,6 +574,31 @@ TEST(BackendSafety, ConcurrentRealPluginModelsRetainSeparateState) {
     for (auto& task : tasks)
         EXPECT_NO_THROW(task.get());
 }
+TEST(BackendSafety, AutoSelectsTheOpenMpPluginOnlyFromTheFloorVariable) {
+    // The OpenMP host plugin measured 1.4-1.9x slower than the CPU marcher at 80k, 320k and
+    // 1.28M cells (K, 2026-12-15), so AUTO has no default OpenMP floor: a 1.28M-cell model runs
+    // the CPU marcher with the plugin installed, and OPENSWMM_2D_MIN_PARALLEL_CELLS opens it.
+    // The device floor is raised out of reach so neither a device plugin nor the Metal window
+    // answers first.
+    Env backend("OPENSWMM_2D_BACKEND", nullptr), floor("OPENSWMM_2D_MIN_PARALLEL_CELLS", nullptr),
+        device("OPENSWMM_2D_MIN_PARALLEL_CELLS_DEVICE", "2000000000"),
+        path("OPENSWMM_GPU_PLUGIN_PATH", OPENSWMM_TEST_OMP_DIRECTORY);
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    std::string label;
+    auto s = makeSurfaceSolver(o, &label, 1280000);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "cpu") << label;
+    Env opened("OPENSWMM_2D_MIN_PARALLEL_CELLS", "1000000");
+    s = makeSurfaceSolver(o, &label, 1280000);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "omp") << label;
+    s.reset();
+    Env above("OPENSWMM_2D_MIN_PARALLEL_CELLS", "1280001");
+    s = makeSurfaceSolver(o, &label, 1280000);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "cpu") << label;
+}
 #endif
 
 TEST(BackendSafety, PriorSurfaceAbiIsRejectedBeforeFactoryConstruction) {
