@@ -1170,16 +1170,14 @@ are built from whichever applies.
 RK2`) integrates over the global active lists: `LTS_TIERS` is
 reduced to 1 with a notice and every active cell and face fires each
 substep at \f$\Delta t_0\f$. The default MUSCL-Hancock scheme is one
-stage and keeps the tiers on the CPU marcher and the Kokkos
-plugins: a cell's half-step
+stage and keeps the tiers on every marcher: a cell's half-step
 increments are fitted once per its own interval, over its own step,
 and a face beside a coarser cell scales that side's increment to the
 face's time lag (a side of the face's own tier reads the factor 1
 exactly, so one tier reproduces the global-step results bit for bit);
 the cells of a tier refit their gradients at the start of each of
 their intervals, and a frozen coarser neighbor keeps those of its own
-start. The WebGPU marcher still reduces `LTS_TIERS` to 1 with a
-notice at order 2. `LTS_TIERS 1` selects the
+start. `LTS_TIERS 1` selects the
 global-step mode by hand for any closure; it is bit-identical to the
 tiered path on a mesh where tiering finds nothing to separate.
 
@@ -1738,7 +1736,7 @@ and an aquifer-covered cell below `H_MOVE` stays source-only: its
 sources and cell update run every stage, its faces do not flow.
 
 Requested RK2 second order reduces `LTS_TIERS` to 1 with a notice
-(HANCOCK keeps the tiers on the CPU marcher and the Kokkos plugins, §9.5.6). Active
+(HANCOCK keeps the tiers on every marcher, §9.5.6). Active
 surface transport keeps second order: each of the two stages carries the
 rows on its own first-order upwind mass fluxes, and the stage results are
 averaged with the water, so the rows are second order in time and upwind

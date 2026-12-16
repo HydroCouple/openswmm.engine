@@ -635,11 +635,14 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
                      opts.eddy_viscosity_background, kMixingEnergyTolerance);
     }
     if (order2_) {
-        // Second order runs in global steps (== the other marchers).
-        if (opts.lts_tiers > 1) {
+        // RK2's two stages need the global step (== the other marchers). HANCOCK is one stage
+        // through the macro cycle and keeps the tiers: the gradients and predictor kernels fit
+        // a cell at its own cadence and sweFace scales a coarser side's increments to the
+        // face's time lag (hancockLagFactor in the WGSL).
+        if (!hancock_ && opts.lts_tiers > 1) {
             std::fprintf(stderr,
-                         "[openswmm 2D] RECONSTRUCTION_ORDER 2 runs in global-dt mode: "
-                         "LTS_TIERS %d reduced to 1.\n",
+                         "[openswmm 2D] RECONSTRUCTION_ORDER 2 with ORDER2_TIME_SCHEME RK2 runs in "
+                         "global-dt mode: LTS_TIERS %d reduced to 1.\n",
                          opts.lts_tiers);
             opts.lts_tiers = 1;
         }
@@ -1951,8 +1954,10 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                     // the junction exchange. With exchange points the tier-0 cells fire first,
                     // then the boundary and the exchange, then the slower tiers (== Kokkos).
                     if (hancock_) {
-                        // HANCOCK (one tier): the limited gradients and the half-step
-                        // predictor, then the first-order sequence from the advanced traces.
+                        // HANCOCK: the limited gradients and the half-step predictor for the
+                        // cells whose tier is due at this base substep (every cell at one tier
+                        // or in the tail), then the first-order sequence from the advanced
+                        // traces.
                         sub_at(sub, 0);
                         go(Pipe::VertexBounds, gv);
                         go(Pipe::Gradients, gc);

@@ -23,6 +23,18 @@ retroactive.
 
 ## [Unreleased]
 
+- **WebGPU 2D: `ORDER2_TIME_SCHEME HANCOCK` keeps `LTS_TIERS` in the browser too: results change for every tiered
+  `RECONSTRUCTION_ORDER 2` model on `BACKEND WEBGPU`.** Completes #314 on the third marcher: the gradients and
+  predictor kernels fit a cell at its own cadence (a frozen coarser cell keeps the fit of its interval start, the half
+  step is over the cell's own step) and the face kernel scales a coarser side's increments to the face's time lag with
+  the same factor as the FP64 marchers (a side the scaled depth would dry keeps its step-start trace). Only RK2 still
+  reduces to one tier, with the notice that names the scheme. At one tier every result is bit-identical (27 identity
+  decks and the six HANCOCK decks in the browser). At four tiers the browser agrees with the CPU marcher as at one (80
+  000-cell synthetic order-2 deck, 30 s advance window: depth RMS between the backends 4e-5 m at `LTS_TIERS 4` against
+  1e-5 m at 1, while the tiers move both backends by the same 3.07e-3 m RMS); a lake at rest with an emerged bump and
+  a tier interface stays at rest (max |v| 8e-7 m/s at one and four tiers); the integer water audit closes to 0 units
+  in every run. The 80 000-cell deck runs 1.45x faster at `LTS_TIERS 4` than at 1 in the browser (2.0/2.1 s vs 3.0/3.0
+  s, two alternated rounds, GPU time 1.7/1.8 s vs 2.7 s), the lake deck 2.6 s vs 3.9 s (#316).
 - **`ORDER2_TIME_SCHEME HANCOCK` keeps `LTS_TIERS` on the CPU marcher and the Kokkos plugins: results change for
   every tiered `RECONSTRUCTION_ORDER 2` model.** Second order used to reduce `LTS_TIERS` to 1 on every marcher
   because SSP-RK2's two stages need one global step; RK2 still does, with a notice that names the scheme. HANCOCK
@@ -32,8 +44,7 @@ retroactive.
   (emerged and immersed bumps, 1e-10), the volume ledger closes to 1e-10 at every tier count, and the dam-break
   error across a 1:2:4 graded strip at four tiers is within 2 % of the one-tier error. At one tier every result is
   byte-identical (80 000-cell synthetic deck, emerged-bump and groundwater fixtures), and the OpenMP plugin agrees
-  with the CPU marcher at four tiers as it does at one. The WebGPU marcher still reduces to one tier with the
-  notice. On the CPU marcher the 80 000-cell synthetic order-2 deck with a 30 s advance window runs 3.0x faster at
+  with the CPU marcher at four tiers as it does at one. On the CPU marcher the 80 000-cell synthetic order-2 deck with a 30 s advance window runs 3.0x faster at
   `LTS_TIERS 4` than at 1 (33 s vs 100 s, two alternated rounds each, one thread); Bellinge 6 h at order 2 runs 12 %
   faster (74 s vs 85 s, eight threads, one clean pair). Depth differences between the tier counts are at the
   3e-3 m RMS level on both (#314).

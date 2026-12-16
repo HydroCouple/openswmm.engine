@@ -510,10 +510,21 @@ fn setFtier(e: u32, t: u32) { faceU[4u * P.ne + e] = t; }
 // signs, on both sides of a face) into the step's half accumulators and ledgers, so the step
 // ends exactly at V0 + the sum of halves (W5 notes, decision 5). Under ORDER2_TIME_SCHEME
 // HANCOCK (hancock()) the step is one Euler stage from half-step-advanced traces (the predictor
-// kernel), booked whole like a first-order step.
+// kernel), booked whole like a first-order step; under LTS each cell is fitted at its own cadence
+// and a face scales a coarser side's increments to its time lag (fitDue, hancockLagFactor).
 fn order2() -> bool { return (P.flags & FLAG_ORDER2) != 0u; }
 fn hancock() -> bool { return (P.flags & FLAG_HANCOCK) != 0u; }
 fn rk2() -> bool { return order2() && !hancock(); }
+// HANCOCK under LTS (== swe::hancockLagFactor): takes a cell's half-step increments, fitted at the
+// start of its own interval of 2^t base substeps, to the mid-time of a face step of 2^k base
+// substeps that starts at base substep s: (2 (s - start) + 2^k) / 2^t; 1 when t == k.
+fn hancockLagFactor(t: u32, k: u32, s: u32) -> f32 {
+  let start = (s >> t) << t;
+  return f32(2u * (s - start) + (1u << k)) / f32(1u << t);
+}
+// A cell's gradients and half-step increments are fitted at the start of its own interval: in a
+// marching cycle only when its tier is due at this base substep (the tail steps every cell).
+fn fitDue(i: u32) -> bool { return C.mode == 1u || (S.x & ((1u << cu(11u, i)) - 1u)) == 0u; }
 fn half64(a: vec2<u32>) -> vec2<u32> { return vec2<u32>((a.x >> 1u) | (a.y << 31u), u32(i32(a.y) >> 1u)); }
 fn accHL(e: u32) -> vec2<u32> { return vec2<u32>(faceU[5u * P.ne + e], faceU[6u * P.ne + e]); }
 fn accHR(e: u32) -> vec2<u32> { return vec2<u32>(faceU[7u * P.ne + e], faceU[8u * P.ne + e]); }
@@ -1381,9 +1392,20 @@ fn sweFace(e: u32, dt: f32, kf: u32) {
     uA = uA + vec2<f32>(gradAt(10u, a, armA), gradAt(12u, a, armA));
     uB = uB + vec2<f32>(gradAt(10u, b, armB), gradAt(12u, b, armB));
     if (hancock()) {
-      dA = cf(16u, a); dB = cf(16u, b);
-      uA = uA + vec2<f32>(cf(17u, a), cf(18u, a));
-      uB = uB + vec2<f32>(cf(17u, b), cf(18u, b));
+      // Under LTS a coarser side's increments (fitted at the start of its own interval) are
+      // scaled to this face step's time lag; a side the scaled depth would dry keeps its
+      // step-start trace (== fireFacesSwe). One tier: both factors 1.
+      var fa = 1.0; var fb = 1.0;
+      if (C.mode != 1u && P.tiers > 1u) {
+        let ta = cu(11u, a); let tb = cu(11u, b);
+        if (ta != kf) { fa = hancockLagFactor(ta, kf, S.x); }
+        if (tb != kf) { fb = hancockLagFactor(tb, kf, S.x); }
+        if (hA + fa * cf(16u, a) <= P.dry) { fa = 0.0; }
+        if (hB + fb * cf(16u, b) <= P.dry) { fb = 0.0; }
+      }
+      dA = fa * cf(16u, a); dB = fb * cf(16u, b);
+      uA = uA + fa * vec2<f32>(cf(17u, a), cf(18u, a));
+      uB = uB + fb * vec2<f32>(cf(17u, b), cf(18u, b));
     }
   }
   // The step-start traces give the face beds; the Riemann states see the advanced surfaces.
@@ -2106,6 +2128,7 @@ fn cellArm(i: u32, k: u32, c: u32) -> f32 { return faceG[P.offCellArm + (3u * k 
 @compute @workgroup_size(WG)
 fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
   let i = id.x; if (i >= P.nc || C.doFire == 0u || cu(8u, i) == 0u) { return; }
+  if (!fitDue(i)) { return; } // a frozen coarser cell keeps the fit of its own start
   for (var f = 6u; f < 14u; f = f + 1u) { setCf(f, i, 0.0); }
   let hi = cf(2u, i);
   if (hi <= 10.0 * P.dry) { return; }
@@ -2238,7 +2261,9 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(WG)
 fn predictor(@builtin(global_invocation_id) id: vec3<u32>) {
   let i = id.x; if (i >= P.nc || C.doFire == 0u || cu(8u, i) == 0u) { return; }
-  var dt = C.dt0;
+  if (!fitDue(i)) { return; }
+  // Over the cell's own step: dt0 2^tier in a marching cycle, the tail step in the tail.
+  var dt = C.dt0 * f32(1u << cu(11u, i));
   if (C.mode == 1u) { dt = C.dtTail; }
   setCf(16u, i, 0.0); setCf(17u, i, 0.0); setCf(18u, i, 0.0);
   let h = cf(2u, i);

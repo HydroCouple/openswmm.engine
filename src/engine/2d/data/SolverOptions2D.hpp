@@ -327,7 +327,7 @@ struct SolverOptions2D {
     /// constant (first-order Godunov, forward Euler); 2 = MUSCL on (eta, h, u, v)
     /// with limited Green-Gauss / wet-shoreline gradients, advanced in time by
     /// ORDER2_TIME_SCHEME (RK2 runs in global-dt mode, LTS_TIERS > 1 reduced to 1 with a
-    /// warning; HANCOCK keeps the tiers on the CPU marcher and the Kokkos plugins).
+    /// warning; HANCOCK keeps the tiers on every marcher).
     int reconstruction_order = 1;
     /// Max marcher step (s): caps film-cell CFL steps (and thus the LTS tier
     /// spread) and the co-advance sync-batch span.
@@ -669,10 +669,8 @@ struct SolverOptions2D {
     /// [2D_OPTIONS] ORDER2_TIME_SCHEME RK2|HANCOCK — how RECONSTRUCTION_ORDER 2 (FULL_SWE)
     /// advances in time. HANCOCK (default): MUSCL-Hancock, one stage whose face traces are
     /// advanced half a step by the cell's own gradients, so each face is solved once per step;
-    /// every marcher runs it (OPENSWMM_GPU_CAP_SWE_HANCOCK), and the CPU marcher and the Kokkos
-    /// plugins keep the LTS tiers under it (a face beside a coarser cell reads that side's
-    /// increment scaled to the face's time lag; the WebGPU marcher reduces LTS_TIERS to 1 with a
-    /// notice).
+    /// every marcher runs it (OPENSWMM_GPU_CAP_SWE_HANCOCK) and keeps the LTS tiers under it (a
+    /// face beside a coarser cell reads that side's increment scaled to the face's time lag).
     /// RK2: two forward-Euler stages, each
     /// reconstructing and solving every face, then the average (SSP-RK2). Coupled owners
     /// (groundwater, sources, live passive exchange, checkpoints) treat HANCOCK as single-stage,
