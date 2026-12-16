@@ -23,19 +23,33 @@ retroactive.
 
 ## [Unreleased]
 
+- **2D LTS: `LTS_WINDOW_ALIGN` defaults to YES.** A first-order LTS model whose routing window is shorter than a
+  macro cycle now runs the window-aligned tiered cycle (#322, #324) instead of global tail steps that fire every
+  active face; such a model was global stepping in disguise (EA 2013 Test 2 at its 10 s window: 87 675 of 87 699
+  internal steps were tail steps). 2D results change on such models: the X3-P5 study (EA 2013 Tests 1-5, synthetic
+  80k/320k, Bellinge 6 h; switch off and on, a +-1e-6 m terrain-jitter control, an LTS 1 CFL 0.1 reference) found
+  0.2-1.4 mm RMS of depth against the previous schedule, inside the jitter control on Bellinge on every metric, at
+  most 0.11 % of 2D storage and 0.33 % of 2D->1D drain on the coupled synthetic decks, and no farther from the
+  reference than ordinary tiered LTS 4 sits when the window is long enough to run tiered without the switch;
+  face-kernel evaluations fall to 0.43-0.89x. Unchanged: 1D-only models, RECONSTRUCTION_ORDER 2, momentum
+  physics, groundwater, LTS_TIERS 1, the WebGPU marcher and the Metal face offload (both keep the global steps; the
+  WebGPU marcher advertises the capability so the default does not send browser models to the CPU marcher). A
+  surface plugin without `OPENSWMM_GPU_CAP_WINDOW_ALIGN` is refused and the CPU marcher serves. Write
+  `LTS_WINDOW_ALIGN NO` to keep the previous schedule; the `.inp` and GeoPackage writers and the 2D results file
+  record the key when it is NO (#326).
 - **2D LTS: the Kokkos plugins (OpenMP, CUDA, HIP, SYCL) mirror `LTS_WINDOW_ALIGN YES`.** The plugin marcher runs
   the window-aligned tiered cycle and assigns its tiers against the window exactly as the CPU marcher does, bit for
   bit (the Metal face offload keeps the global steps); the plugins advertise `OPENSWMM_GPU_CAP_WINDOW_ALIGN`, so a
   YES model no longer falls back to the CPU marcher. `[PERF-2D-KOKKOS]` gains `align_cliffs`. NO is bit-identical
   to before. On the OpenMP plugin at 8 threads with 1 s windows: 1.45x at 80 000 cells and 1.72x at
   320 000 (2D window time, medians of three alternated repetitions) (#324).
-- **2D LTS: `[2D_OPTIONS] LTS_WINDOW_ALIGN NO|YES` (default NO).** YES makes a routing window that holds no macro
+- **2D LTS: `[2D_OPTIONS] LTS_WINDOW_ALIGN NO|YES` (default NO; YES since #326, above).** YES makes a routing window that holds no macro
   cycle at the base step run one tiered cycle whose base step divides the window (the fewest halvings of the window
   that fit the base step, at most 2^(LTS_TIERS-1) substeps) in place of the global tail steps that fired every active
   face at every step, and the rebuild assigns the tiers against that cycle's base, capped at its halvings, with a
   10 % headroom. First order, LTS_TIERS > 1, no momentum physics, groundwater or source stage; a plugin needs
   `OPENSWMM_GPU_CAP_WINDOW_ALIGN` (the Kokkos plugins mirror it, below). Written back by the `.inp` and
-  GeoPackage writers when YES; the results file records `lts_window_align = "YES"`. Results change under YES (the
+  GeoPackage writers and recorded by the results file when it is the non-default (NO since #326). Results change under YES (the
   schedule changes); NO is bit-identical to before. `[PERF-PROCESS-COUNTS]` gains `lts.align_cliffs` (windows whose
   aligned rebuild still saw a full cycle fit). On the CPU marcher at 8 threads with 1 s windows: 1.37x at 80 000 cells
   and 1.66x at 320 000 (2D window time, medians of three alternated repetitions; face evaluations 0.45x and

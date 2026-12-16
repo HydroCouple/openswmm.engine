@@ -68,8 +68,11 @@ extern "C" OPENSWMM_GPU_ABI int openswmm_gpu_probe(OpenSwmmGpuProbe* out) {
                                                                 : OPENSWMM_GPU_ABI_VERSION;
     out->device_count = 2;
     out->vendor = OPENSWMM_GPU_VENDOR_CUDA;
-    out->capabilities =
-        std::getenv("OPENSWMM_TEST_GPU_NO_CAPABILITIES") ? 0 : OPENSWMM_GPU_CAP_LOCAL_INERTIAL;
+    // A current plugin for a first-order model: beside LOCAL_INERTIAL, the aligned LTS cycle a
+    // default model needs (LTS_WINDOW_ALIGN YES since 2026-12-16).
+    out->capabilities = std::getenv("OPENSWMM_TEST_GPU_NO_CAPABILITIES")
+                            ? 0
+                            : (OPENSWMM_GPU_CAP_LOCAL_INERTIAL | OPENSWMM_GPU_CAP_WINDOW_ALIGN);
     out->requested_device = -1;
     std::strcpy(out->device_name, "failure injection; no device used");
     return 0;

@@ -677,15 +677,17 @@ struct SolverOptions2D {
     /// like order 1, and take their two-stage paths under RK2.
     int order2_time_scheme = 1; ///< 0 RK2, 1 HANCOCK
 
-    /// LTS_WINDOW_ALIGN YES: a routing window that holds no macro cycle at the base step runs
-    /// one tiered cycle whose base step divides the window (the fewest halvings of the window
-    /// that fit the base step, at most 2^(LTS_TIERS-1) substeps) in place of the global tail
-    /// steps, and the rebuild assigns the tiers against that base
-    /// (ExplicitInertialSolver::advanceImpl, syncAndRebuild). NO (default): the global tail.
-    /// Applies at first order with LTS_TIERS > 1 and no momentum physics, groundwater or source
-    /// stage; a plugin serves it through OPENSWMM_GPU_CAP_WINDOW_ALIGN.
+    /// LTS_WINDOW_ALIGN YES (default since 2026-12-16): a routing window that holds no macro
+    /// cycle at the base step runs one tiered cycle whose base step divides the window (the
+    /// fewest halvings of the window that fit the base step, at most 2^(LTS_TIERS-1) substeps)
+    /// in place of the global tail steps, and the rebuild assigns the tiers against that base
+    /// (ExplicitInertialSolver::advanceImpl, syncAndRebuild). NO: the global tail, the schedule
+    /// before the default changed. Applies at first order with LTS_TIERS > 1 and no momentum
+    /// physics, groundwater or source stage; a plugin serves it through
+    /// OPENSWMM_GPU_CAP_WINDOW_ALIGN (an older plugin is refused and the CPU marcher serves);
+    /// the WebGPU marcher and the Metal face offload keep the global steps.
     /// Kept last so a surface plugin built against older headers reads an unchanged layout.
-    int lts_window_align = 0; ///< 0 NO, 1 YES
+    int lts_window_align = 1; ///< 0 NO, 1 YES (default)
 
     /// The two-stage RK2 step is in effect (RECONSTRUCTION_ORDER 2 with ORDER2_TIME_SCHEME RK2):
     /// the coupled owners' stage receipts, half legs and RK2 checkpoint formats apply. False at

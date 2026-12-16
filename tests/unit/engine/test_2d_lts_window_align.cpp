@@ -225,8 +225,8 @@ Trial runDeck(const std::string& tag, int routing_step, const std::string& align
 
 TEST(LtsWindowAlignOption, OptionParsesFormatsAndIsListed) {
     SolverOptions2D o;
-    EXPECT_EQ(o.lts_window_align, 0); // NO is the default
-    EXPECT_EQ(format2DOptionValue(o, "LTS_WINDOW_ALIGN"), "NO");
+    EXPECT_EQ(o.lts_window_align, 1); // YES is the default (X3-P6, 2026-12-16)
+    EXPECT_EQ(format2DOptionValue(o, "LTS_WINDOW_ALIGN"), "YES");
     EXPECT_TRUE(is2DOptionKey("LTS_WINDOW_ALIGN"));
     const auto keys = current2DOptionKeys();
     const auto at = std::find_if(keys.begin(), keys.end(), [](const char* k) {
@@ -236,22 +236,23 @@ TEST(LtsWindowAlignOption, OptionParsesFormatsAndIsListed) {
     ASSERT_NE(at, keys.begin());
     EXPECT_EQ(std::string_view(*(at - 1)), "ORDER2_TIME_SCHEME");
 
-    ASSERT_TRUE(parse2DOptionsLine({"LTS_WINDOW_ALIGN", "yes"}, o).empty());
-    EXPECT_EQ(o.lts_window_align, 1);
-    EXPECT_EQ(format2DOptionValue(o, "LTS_WINDOW_ALIGN"), "YES");
+    ASSERT_TRUE(parse2DOptionsLine({"LTS_WINDOW_ALIGN", "no"}, o).empty());
+    EXPECT_EQ(o.lts_window_align, 0);
+    EXPECT_EQ(format2DOptionValue(o, "LTS_WINDOW_ALIGN"), "NO");
     for (const char* bad : {"AUTO", "", "1", "MAYBE"})
         EXPECT_FALSE(parse2DOptionsLine({"LTS_WINDOW_ALIGN", bad}, o).empty()) << bad;
-    EXPECT_EQ(o.lts_window_align, 1);
-    ASSERT_TRUE(parse2DOptionsLine({"LTS_WINDOW_ALIGN", "NO"}, o).empty());
     EXPECT_EQ(o.lts_window_align, 0);
-    ASSERT_TRUE(parse2DOptionsLine({"LTS_WINDOW_ALIGN", "ON"}, o).empty());
+    ASSERT_TRUE(parse2DOptionsLine({"LTS_WINDOW_ALIGN", "YES"}, o).empty());
     EXPECT_EQ(o.lts_window_align, 1);
     ASSERT_TRUE(parse2DOptionsLine({"LTS_WINDOW_ALIGN", "off"}, o).empty());
     EXPECT_EQ(o.lts_window_align, 0);
+    ASSERT_TRUE(parse2DOptionsLine({"LTS_WINDOW_ALIGN", "ON"}, o).empty());
+    EXPECT_EQ(o.lts_window_align, 1);
 }
 
-// The writers record the key when it is YES and leave a NO model's text as it was.
-TEST(LtsWindowAlignOption, WritersKeepTheKeyOnlyWhenOn) {
+// The writers record the key when it is NO (the non-default) and leave a YES model's text as it
+// was.
+TEST(LtsWindowAlignOption, WritersKeepTheKeyOnlyWhenOff) {
     for (const std::string align : {"YES", "NO"}) {
         SWMM_Engine e = swmm_engine_create();
         const auto inp = write("writer_" + align, deck(6, align));
@@ -260,8 +261,8 @@ TEST(LtsWindowAlignOption, WritersKeepTheKeyOnlyWhenOn) {
         const auto saved = (kDir / ("writer_" + align + ".written.inp")).string();
         ASSERT_EQ(swmm_model_write(e, saved.c_str()), SWMM_OK);
         const auto text = slurp(saved);
-        if (align == "YES")
-            EXPECT_NE(text.find("LTS_WINDOW_ALIGN       YES"), std::string::npos) << text;
+        if (align == "NO")
+            EXPECT_NE(text.find("LTS_WINDOW_ALIGN       NO"), std::string::npos) << text;
         else
             EXPECT_EQ(text.find("LTS_WINDOW_ALIGN"), std::string::npos) << text;
 
@@ -293,11 +294,13 @@ TEST(LtsWindowAlignOption, WritersKeepTheKeyOnlyWhenOn) {
 }
 
 // A plugin needs the bit exactly where the CPU marcher applies the switch (a groundwater model,
-// excluded there too, never reaches a plugin); the Kokkos marcher does not advertise it yet, so
-// a YES model on a plugin backend runs on the CPU marcher.
+// excluded there too, never reaches a plugin). YES is the default (2026-12-16): a tiered model
+// needs the bit unless it says NO, and a plugin without it is refused (the CPU marcher serves).
 TEST(LtsWindowAlignOption, RequiredCapabilityFollowsTheMarcher) {
     SolverOptions2D o;
     o.lts_tiers = 4;
+    EXPECT_TRUE(requiredSurfaceCapabilities(o, false, false) & OPENSWMM_GPU_CAP_WINDOW_ALIGN);
+    o.lts_window_align = 0;
     EXPECT_FALSE(requiredSurfaceCapabilities(o, false, false) & OPENSWMM_GPU_CAP_WINDOW_ALIGN);
     o.lts_window_align = 1;
     EXPECT_TRUE(requiredSurfaceCapabilities(o, false, false) & OPENSWMM_GPU_CAP_WINDOW_ALIGN);
@@ -482,8 +485,8 @@ TEST_F(LtsWindowAlignRun, OpenMpPluginMatchesTheMarcherBitForBit) {
 #endif
 
 #ifdef OPENSWMM_WINDOW_ALIGN_RESULTS_FILE_TEST
-// The results file records the key when it is YES; a NO file keeps its layout.
-TEST_F(LtsWindowAlignRun, ResultsFileRecordsTheKeyOnlyWhenOn) {
+// The results file records the key when it is NO (the non-default); a YES file keeps its layout.
+TEST_F(LtsWindowAlignRun, ResultsFileRecordsTheKeyOnlyWhenOff) {
     for (const std::string align : {"YES", "NO"}) {
         const auto h5 = fs::absolute(kDir / ("results_" + align + ".h5"));
         fs::create_directories(kDir);
@@ -512,7 +515,7 @@ TEST_F(LtsWindowAlignRun, ResultsFileRecordsTheKeyOnlyWhenOn) {
         const hid_t file = H5Fopen(h5.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
         ASSERT_GE(file, 0) << h5;
         const htri_t has = H5Aexists(file, "lts_window_align");
-        if (align == "NO") {
+        if (align == "YES") {
             EXPECT_EQ(has, 0);
         } else {
             ASSERT_GT(has, 0);
@@ -520,7 +523,7 @@ TEST_F(LtsWindowAlignRun, ResultsFileRecordsTheKeyOnlyWhenOn) {
             const hid_t type = H5Aget_type(attr);
             std::string value(H5Tget_size(type), '\0');
             EXPECT_GE(H5Aread(attr, type, value.data()), 0);
-            EXPECT_STREQ(value.c_str(), "YES");
+            EXPECT_STREQ(value.c_str(), "NO");
             H5Tclose(type);
             H5Aclose(attr);
         }

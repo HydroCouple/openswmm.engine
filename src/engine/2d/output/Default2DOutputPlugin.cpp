@@ -688,8 +688,9 @@ void Default2DOutputPlugin::prepareMeshAndDatasets(const MeshData& mesh) {
     // Only HANCOCK is recorded, so RK2 and first-order files keep their layout.
     if (hancock_)
         writeStringAttr(file_id_, "order2_time_scheme", "HANCOCK");
-    if (window_align_)
-        writeStringAttr(file_id_, "lts_window_align", "YES");
+    // YES is the default (2026-12-16): a file that kept the global tail says so.
+    if (!window_align_)
+        writeStringAttr(file_id_, "lts_window_align", "NO");
     if (mixing_enabled_) {
         if (mixing_depth_coefficient_ > 0) {
             writeDoubleAttr(file_id_, "mixing_length_coefficient", mixing_depth_coefficient_);

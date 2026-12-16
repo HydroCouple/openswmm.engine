@@ -63,11 +63,16 @@ struct SolverOptions2D;
 namespace openswmm::twoD::webgpu {
 
 /// Capability bits the WebGPU marcher implements (the factory's gate, as for the Kokkos plugin).
+/// LTS_WINDOW_ALIGN is accepted, not implemented: like the Metal face offload, this marcher keeps
+/// the global tail steps where the CPU marcher runs the window-aligned cycle (X3 plan, R13:
+/// the browser gate decks pin the key NO), so the default YES does not send every first-order
+/// LTS model to the CPU marcher.
 inline constexpr std::uint64_t kWebGpuSurfaceCapabilities =
     OPENSWMM_GPU_CAP_LOCAL_INERTIAL | OPENSWMM_GPU_CAP_DIFFUSIVE_WAVE | OPENSWMM_GPU_CAP_FULL_SWE |
     OPENSWMM_GPU_CAP_SWE_ORDER2 | OPENSWMM_GPU_CAP_SWE_HANCOCK | OPENSWMM_GPU_CAP_QUADS |
     OPENSWMM_GPU_CAP_FRONT_REBUILD | OPENSWMM_GPU_CAP_MOMENTUM_PHYSICS |
-    OPENSWMM_GPU_CAP_TRANSPORT_LI | OPENSWMM_GPU_CAP_TRANSPORT_DW | OPENSWMM_GPU_CAP_TRANSPORT_SWE;
+    OPENSWMM_GPU_CAP_TRANSPORT_LI | OPENSWMM_GPU_CAP_TRANSPORT_DW | OPENSWMM_GPU_CAP_TRANSPORT_SWE |
+    OPENSWMM_GPU_CAP_WINDOW_ALIGN;
 
 /**
  * @brief Name the option settings the WebGPU marcher does not implement yet.

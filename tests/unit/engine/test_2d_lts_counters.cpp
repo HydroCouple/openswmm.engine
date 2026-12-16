@@ -77,6 +77,9 @@ std::string deck(int routing_step) {
            "\n[2D_OPTIONS]\n"
            "MOMENTUM_EQUATION FULL_SWE\n"
            "LTS_TIERS        4\n"
+           // These tests count the global tail; LTS_WINDOW_ALIGN (default YES since 2026-12-16)
+           // would replace the short window's tail steps with one aligned cycle.
+           "LTS_WINDOW_ALIGN NO\n"
            "MAX_TIMESTEP     30\n"
            "DRY_DEPTH        0.002\n"
            "RAINFALL_MODE    SYSTEM\n"

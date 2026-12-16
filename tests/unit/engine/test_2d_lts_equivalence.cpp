@@ -310,6 +310,9 @@ TEST(LtsEquivalence, TailSplitsUniformNeverDegenerate) {
     auto mesh = makeGradedStrip(24, 4, 1.0, 1.08, /*slope=*/0.0, /*n=*/0.10);
     SolverOptions2D opts;
     opts.lts_tiers = 4;
+    // The global tail is the subject: LTS_WINDOW_ALIGN YES (the default since 2026-12-16) runs one
+    // tiered cycle in a window that holds no macro cycle, and has its own tests below.
+    opts.lts_window_align = 0;
     auto state = makeState(mesh);
     for (int i = 0; i < mesh.n_triangles(); ++i) {
         if (mesh.tri_cx[i] < 4.0) {
