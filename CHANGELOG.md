@@ -23,6 +23,9 @@ retroactive.
 
 ## [Unreleased]
 
+- Fixed the tests the HANCOCK default (#307) left red in CI: the six order-2 decks of the Python groundwater tests and the
+  three C++ refusal fixtures name `ORDER2_TIME_SCHEME RK2`, and the Kokkos agreement test skips in a build without a
+  loadable OpenMP plugin (#308).
 - **Outlets that share a node can no longer take more than it holds: pumps sharing a wet well
   pump only what comes in (both engines, every routing method).** The outflow limiter capped each
   link on its own. At a storage unit, or under a Type 1 pump curve, every outlet could take the

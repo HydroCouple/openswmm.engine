@@ -1127,6 +1127,7 @@ TEST(CommonSourceStage, RegistrationRequiresMatchingInitialFirstOrderMesh) {
     second.options.momentum = Momentum2D::FULL_SWE;
     second.options.lts_tiers = 1;
     second.options.reconstruction_order = 2;
+    second.options.order2_time_scheme = 0; // the RK2 refusal this test asserts
     second.attach();
     second.marcher.initialize(second.mesh, second.surface, second.options);
     second.marcher.setSubsurface(&second.gw);

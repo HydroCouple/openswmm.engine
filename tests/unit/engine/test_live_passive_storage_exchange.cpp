@@ -259,6 +259,7 @@ TEST(LivePassiveStorageExchange, UnsealableActualDrainRetainsAppliedLegAndNoLega
 TEST(LivePassiveStorageExchange, RK2RefusesBeforeAnyNativeLegOrTrial) {
     Marcher f;
     f.options.reconstruction_order = 2;
+    f.options.order2_time_scheme = 0; // the RK2 refusal this test asserts
     const auto volume = f.state.volume, mass = f.state.transport.cell_mass;
     EXPECT_THROW(f.march(), std::exception);
     EXPECT_EQ(f.state.volume, volume);
@@ -353,6 +354,7 @@ TEST(LivePassiveStorageExchange, CanonicalAttachmentRefusesExistingCheckpointOrR
     SWMMEngine second;
     ASSERT_NO_FATAL_FAILURE(start(second, "unsupported-order", 0));
     second.surfaceRouter2D().options().reconstruction_order = 2;
+    second.surfaceRouter2D().options().order2_time_scheme = 0; // RK2 refuses the attachment
     EXPECT_FALSE(second.attachLivePassiveExchange().empty());
     EXPECT_EQ(second.livePassiveExchange(), nullptr);
     EXPECT_EQ(second.close(), SWMM_OK);

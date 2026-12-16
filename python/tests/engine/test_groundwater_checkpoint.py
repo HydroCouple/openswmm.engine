@@ -131,7 +131,7 @@ W CELL 1 FLOW WELL{forcing}{' __TEMPERATURE__ CONC -4' if porous else ''}{' __WA
 {edge}
 ''')
     if rk2:
-        path.write_text(path.read_text()+'\n[2D_OPTIONS]\nMOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\nLTS_TIERS 1\n')
+        path.write_text(path.read_text()+'\n[2D_OPTIONS]\nMOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME RK2\nLTS_TIERS 1\n')
     if authored_surface:
         kind = 'SPECIFIED_STAGE .56' if authored_surface == 1 else 'SPECIFIED_FLOW -.00001'
         if authored_surface == 3:
