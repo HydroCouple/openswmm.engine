@@ -60,6 +60,14 @@ int inactive2DError(openswmm::SWMMEngine& eng) {
     router2d.ensureHostSurface(openswmm::twoD::ISurfaceSolver::kHostAll) /* plan S4: a device    \
         backend's arrays are pulled once per window, on the first read */
 
+// Counter guard: the step counters and the run statistics are scalars the router keeps on the
+// host, so reading them pulls nothing (plan P3). A caller polling them between advances paid a
+// whole-array pull per poll, and that pull hid a stale host array from the identity gates.
+#define CHECK_2D_COUNTERS(eng)                                                                     \
+    auto& router2d = eng->surfaceRouter2D();                                                       \
+    if (!router2d.isActive())                                                                      \
+    return inactive2DError(*eng)
+
 // Mesh-data edit/query guard: requires a parsed mesh but NOT an initialized
 // solver, so these operations work in the OPENED state the GUI keeps the
 // engine in. Solver-state readers keep using CHECK_2D_ACTIVE.
@@ -1200,7 +1208,7 @@ int swmm_2d_get_total_exchange_flow(SWMM_Engine engine, double* flow) {
 
 int swmm_2d_get_solver_steps(SWMM_Engine engine, long* steps) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_COUNTERS(eng);
     if (!steps)
         return SWMM_ERR_BADPARAM;
 
@@ -1210,7 +1218,7 @@ int swmm_2d_get_solver_steps(SWMM_Engine engine, long* steps) {
 
 int swmm_2d_get_solver_last_step(SWMM_Engine engine, double* h_last) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_COUNTERS(eng);
     if (!h_last)
         return SWMM_ERR_BADPARAM;
 
@@ -1220,7 +1228,7 @@ int swmm_2d_get_solver_last_step(SWMM_Engine engine, double* h_last) {
 
 int swmm_2d_get_run_stats(SWMM_Engine engine, SWMM_2DRunStats* stats) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_COUNTERS(eng);
     if (!stats)
         return SWMM_ERR_BADPARAM;
 

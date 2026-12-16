@@ -23,6 +23,9 @@ retroactive.
 
 ## [Unreleased]
 
+- **2D step counters answer without a device pull.** `swmm_2d_get_solver_steps`, `swmm_2d_get_solver_last_step`
+  and `swmm_2d_get_run_stats` no longer copy every surface array back from a device backend before they answer:
+  the counters are host scalars. Every other reader of the 2D C API still pulls first (#312).
 - **Coupled groundwater under `ORDER2_TIME_SCHEME RK2`: results change.** Aquifer-covered dry cells no longer join the
   face-active set just because the aquifer covers them; their sources and cell update still run every stage, and their
   faces follow `H_MOVE` like every other cell's. On the two-cell pan the RK2 and one-stage water tables, 0.29 m apart

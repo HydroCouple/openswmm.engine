@@ -25,7 +25,11 @@
 #include <openswmm/engine/openswmm_2d.h>
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_model.h>
+#include "core/SWMMEngine.hpp"
 #include <atomic>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <set>
 #include <stdexcept>
@@ -598,6 +602,60 @@ TEST(BackendSafety, AutoSelectsTheOpenMpPluginOnlyFromTheFloorVariable) {
     s = makeSurfaceSolver(o, &label, 1280000);
     ASSERT_TRUE(s);
     EXPECT_EQ(label.substr(0, 3), "cpu") << label;
+}
+TEST(BackendSafety, CounterGettersDoNotPullTheDeviceArrays) {
+    // The step counters and the run statistics are scalars the router keeps on the host, so
+    // reading them between advances must not copy the device arrays back: a caller polling them
+    // paid a whole-array pull per poll, and the pull hid a stale host array from the identity
+    // gates. Under OPENSWMM_2D_POISON_STALE the plugin fills the host arrays with NaN at every
+    // publication, so a pull shows as finite water.
+    Env backend("OPENSWMM_2D_BACKEND", "omp"),
+        path("OPENSWMM_GPU_PLUGIN_PATH", OPENSWMM_TEST_OMP_DIRECTORY),
+        poison("OPENSWMM_2D_POISON_STALE", "1");
+    const std::filesystem::path dir = "2d_counter_getters_no_pull";
+    std::filesystem::create_directories(dir);
+    const std::string inp = (dir / "basin.inp").string(), rpt = (dir / "basin.rpt").string();
+    std::ofstream(inp) << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nIGNORE_QUALITY YES\n"
+                          "START_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\n"
+                          "END_TIME 00:00:05\nREPORT_START_DATE 01/01/2026\n"
+                          "REPORT_START_TIME 00:00:00\nROUTING_STEP 1\nREPORT_STEP 00:01:00\n"
+                          "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nREPORT_2D NO\n"
+                          "MAX_TIMESTEP .05\nLTS_TIERS 1\nEVAPORATION NO\n"
+                          "[2D_VERTICES]\n0 0 0\n4 0 0\n0 2 0\n4 2 0\n"
+                          "[2D_TRIANGLES]\n0 1 2 .03 .04\n1 3 2 .03 .01\n";
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(), "", nullptr), SWMM_OK)
+        << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_start(e, 0), SWMM_OK) << swmm_get_last_error_msg(e);
+    SWMM_2DRunStats stats{};
+    ASSERT_EQ(swmm_2d_get_run_stats(e, &stats), SWMM_OK);
+    if (std::string(stats.backend).rfind("omp", 0) != 0) {
+        swmm_engine_end(e);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+        GTEST_SKIP() << "Kokkos OpenMP plugin unavailable; the run fell back to " << stats.backend;
+    }
+    double elapsed = 0.0;
+    ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK) << swmm_get_last_error_msg(e);
+    const auto& host = reinterpret_cast<openswmm::SWMMEngine*>(e)->surfaceRouter2D().state().volume;
+    ASSERT_EQ(host.size(), 2u);
+    ASSERT_TRUE(std::isnan(host[0]))
+        << "the step itself pulled the arrays: the fixture cannot tell a pull from none";
+    long steps = 0;
+    double last = 0.0;
+    EXPECT_EQ(swmm_2d_get_solver_steps(e, &steps), SWMM_OK);
+    EXPECT_GT(steps, 0);
+    EXPECT_EQ(swmm_2d_get_solver_last_step(e, &last), SWMM_OK);
+    EXPECT_GT(last, 0.0);
+    EXPECT_EQ(swmm_2d_get_run_stats(e, &stats), SWMM_OK);
+    EXPECT_TRUE(std::isnan(host[0])) << "a counter getter pulled the device arrays";
+    std::vector<double> depths(2);
+    EXPECT_EQ(swmm_2d_get_depths_bulk(e, depths.data()), SWMM_OK);
+    EXPECT_TRUE(std::isfinite(host[0])) << "the depth reader did not pull";
+    swmm_engine_end(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
 }
 #endif
 
