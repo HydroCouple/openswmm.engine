@@ -211,6 +211,9 @@ public:
         step_sink_user_ = user;
     }
 
+    double refreshConduitGeometry(int conduit, const FvGeometry& g_new, double t_now,
+                                  GeomChangePolicy policy) override;
+
     /**
      * @brief Borrow the last-window signed node exchange receipt.
      *
@@ -375,6 +378,20 @@ public:
      */
     const std::vector<double>& cell_flow_integral() const noexcept { return cell_q_int_; }
 
+    /// Plan N3: what Router::publishFv reduces over each conduit row, formed on the device for the
+    /// last routing step while the cell arrays stayed there. Null when the host holds the cells
+    /// (CPU solver, a CPU-loop step, after ensureHostCells, OPENSWMM_FV_PULL_CELLS).
+    struct PublishPacket {
+        std::vector<double> sum_len, q_len, a_len, slot_vol;
+        std::vector<double> diverged; ///< per conduit: a cell may be a divergence offender
+    };
+    const PublishPacket* publishPacket() const noexcept {
+        return publish_valid_ ? &publish_ : nullptr;
+    }
+    /// Plan N3: bring the cell and face arrays back from the device before a host reader or writer
+    /// touches them; a no-op when they are on the host.
+    void ensureHostCells();
+
     /**
      * @brief Evaluate native node storage volume from depth.
      *
@@ -397,6 +414,14 @@ public:
     int lts_tiers() const noexcept { return lts_tiers_; }
 
     /**
+     * @brief Read one cell's tier from the most recent local-time-stepping assignment.
+     *
+     * @param[in] cell Valid zero-based cell index of the initialized mesh; unchecked.
+     * @return Tier k (the cell advances at 2^k·dt0); zero before the first assignment.
+     */
+    int cellTier(int cell) const noexcept { return cell_tier_[static_cast<std::size_t>(cell)]; }
+
+    /**
      * @brief Whether a device marcher can integrate a model with these options.
      *
      * The marcher covers the solver's global-step path only: first order, forward Euler, slot
@@ -405,7 +430,8 @@ public:
      *
      * @param[in] opts Solver options as they will be passed to initialize.
      * @param[in] n_species Advected species count of the state.
-     * @param[out] why Optional; receives the first unsupported item when the result is false.
+     * @param[out] why Optional; receives every unsupported item, joined by "; ", when the result
+     *     is false.
      * @return True when every option is inside the marcher's scope.
      */
     static bool deviceSupports(const FvOptions& opts, int n_species, std::string* why = nullptr);
@@ -438,6 +464,8 @@ public:
     /// Advances integrated on the device so far, and advances the CPU loop took instead.
     long deviceAdvances() const noexcept { return device_advances_; }
     long deviceFallbacks() const noexcept { return device_fallbacks_; }
+    /// Why the first advance outside the marcher's scope went to the CPU loop; null when none did.
+    const char* deviceFallbackReason() const noexcept { return device_fallback_reason_; }
 
     /**
      * @brief Borrow the run tier-occupancy histogram.
@@ -526,6 +554,21 @@ private:
     double censusDt(bool press_edit = false) const;
     void reconstructState();
     /**
+     * @brief The part of a one-cell face's flux that the node head does not enter.
+     *
+     * z* (built from stored beds), the velocity the ghost inherits from the cell, and the cell
+     * side's reconstructed state and own-section moment. A node solve's trial heads move only the
+     * ghost, so solveAlgebraicNode resolves these once per face and reuses them for every later
+     * trial and for the final full flux: the same arguments to the same functions, the same bits.
+     */
+    struct NodeFaceMemo {
+        bool valid = false;
+        double zstar = 0.0;
+        double u_int = 0.0;
+        kernels::FaceState cell;
+        double i1_cell = 0.0;
+    };
+    /**
      * @brief Evaluate one native shared hydraulic face receipt and side corrections.
      *
      * Reconstructs both sides in common face geometry, chooses far-cell ghosts for active pass-through
@@ -539,8 +582,11 @@ private:
      * @param[in] mass_only True for algebraic trial residuals: writes f_mass only among hydraulic face
      *     arrays; can still latch inlet_control telemetry. False also stores momentum, states, side
      *     corrections and optional species fan records.
+     * @param[in,out] memo Null, or for a face with exactly one cell side, the node solve's memo of
+     *     that side: filled when not yet valid, otherwise read in place of z*, the ghost velocity and
+     *     the cell side, so that only the ghost is reconstructed.
      */
-    void computeFaceFlux(int face, bool mass_only = false);
+    void computeFaceFlux(int face, bool mass_only = false, NodeFaceMemo* memo = nullptr);
     /**
      * @brief Forward shared scalar reconstruction/FCT preparation using current limited water flux.
      *
@@ -865,6 +911,39 @@ private:
                 return true;
             const FvGeometry& g = mesh_->geom[static_cast<std::size_t>(mesh_->cell_geom[uc])];
             if (!g.is_open && state_->cell_h[uc] >= g.y_crown)
+                return true;
+        }
+        return false;
+    }
+    /**
+     * @brief Whether a pressurized pass-through junction needs the solved path's head state.
+     *
+     * A splice has no head and so no rim: once a cell beside the junction stands at the rim, the
+     * water an overloaded pipe cannot pass has nowhere to go but the Preissmann slot (Bellinge,
+     * 2026-09-05; `FvEngine.AnOverloadedPassThroughJunctionFloodsAtItsRim`), and a width step
+     * leaves a residual the slot turns into head. Between two cells of one section and below the
+     * rim the splice is exact, while the solved path's ghost head costs about 0.2 v^2/2g at every
+     * junction of a pressurized pipe chain (issue #224). No state changes.
+     *
+     * @param[in] un Valid initialized node index with coherent node-face CSR.
+     * @return True when an incident cell is pressurized (incidentPressurized()) and either the
+     *     incident cells' sections differ or a cell's area has reached face_a_rim_ at its face.
+     */
+    bool pressurizedNeedsHead(std::size_t un) const noexcept {
+        if (!incidentPressurized(un))
+            return false;
+        int section = -1;
+        for (int p = mesh_->node_face_ptr[un]; p < mesh_->node_face_ptr[un + 1]; ++p) {
+            const auto uf =
+                static_cast<std::size_t>(mesh_->node_face_idx[static_cast<std::size_t>(p)]);
+            const int c = (mesh_->face_cl[uf] >= 0) ? mesh_->face_cl[uf] : mesh_->face_cr[uf];
+            if (c < 0)
+                continue;
+            const auto uc = static_cast<std::size_t>(c);
+            if (section >= 0 && mesh_->cell_geom[uc] != section)
+                return true;
+            section = mesh_->cell_geom[uc];
+            if (state_->cell_a[uc] >= face_a_rim_[uf])
                 return true;
         }
         return false;
@@ -1476,8 +1555,9 @@ private:
      *     pass-through/algebraic, or no other face is present.
      */
     int passThroughFarCell(int face, int nd) const noexcept;
-    std::vector<uint8_t> tpa_scratch_; ///< previous-flag snapshot (sweep)
-    std::vector<uint8_t> save_tpa_;    ///< step-rejection snapshot
+    std::vector<uint8_t> tpa_scratch_;    ///< previous-flag snapshot (sweep)
+    std::vector<double> tpa_eta_scratch_; ///< previous-level snapshot (sweep's vent test)
+    std::vector<uint8_t> save_tpa_;       ///< step-rejection snapshot
 
     /**
      * @brief Update active cell pressure history from crown filling, venting and column separation.
@@ -1656,6 +1736,18 @@ private:
     int tier_cap_hold_ = 0;
     static constexpr int kTierCapHoldCycles = kRetierEveryCycles;
 
+    /// FV_LTS_CROWN_TIER (FV_LTS_CROWN_TIER_PLAN_2026-11-29). retier_count_ counts assignTiers
+    /// calls; cell_up_retier_ holds, per cell, its value when the cell last crossed up into the
+    /// slot (depth from below y_full to at or above it, closed non-TPA cells, stamped in
+    /// updateCells and fireCells). For the next kCrownTierHoldRetiers re-tiers the cell is held on
+    /// tier 0, the global path's step: a cell that just crossed is the one that rings across its
+    /// crown, and the overshoot of each crossing is proportional to its step. Never stamped while
+    /// the option is off, so a run without an up-crossing is bit-identical either way.
+    std::vector<long> cell_up_retier_;
+    long retier_count_ = 0;
+    static constexpr long kCrownTierHoldRetiers = 8;
+    static constexpr long kNeverCrossedUp = -1000000L;
+
     /// Pending ∫F dt per control volume, in the cell's OWN axis for momentum.
     /// These are the tier-interface flux accumulators: a face books into them
     /// at ITS cadence and the owning volume drains them at its own.
@@ -1743,7 +1835,15 @@ private:
     bool device_note_printed_ = false;
     long device_advances_ = 0;
     long device_fallbacks_ = 0;
-    substep::Arrays dev_host_{}; ///< mesh half, pointing at host vectors
+    const char* device_fallback_reason_ = nullptr; ///< first scope reason; a string literal
+    long device_alternate_tick_ = 0;           ///< OPENSWMM_FV_DEVICE_ALTERNATE: routing steps seen
+    PublishPacket publish_;                    ///< plan N3: the last device step's per-conduit sums
+    bool publish_valid_ = false;               ///< publish_ describes the last routing step
+    bool cells_on_device_ = false;             ///< the cell and face arrays were not pulled
+    bool device_refresh_pending_ = false;      ///< the entry refresh waits for the device
+    void pointStateArrays(substep::Arrays& h); ///< the host state arrays the marcher reads/writes
+    bool alternate_note_printed_ = false;      ///< its one-line note
+    substep::Arrays dev_host_{};               ///< mesh half, pointing at host vectors
     std::vector<int> dev_face_npos_, dev_node_face_sorted_, dev_node_struct_ptr_,
         dev_node_struct_idx_, dev_node_vj_face_;
     std::vector<double> dev_struct_q_, dev_struct_q_cap_, dev_fixed_nan_, dev_node_qdummy_;

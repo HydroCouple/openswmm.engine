@@ -286,6 +286,8 @@ Conduits are pipes or channels that move water from one node to another in the c
 
 Most open channels can be represented with a rectangular, trapezoidal, or user-defined irregular cross-section shape. For irregular sections a Transect object is used to define how depth varies with distance across the cross-section (see @ref engine_manual_ch1_conceptual_model below). Most new drainage and sewer pipes are circular while culverts typically have elliptical, rectangular or arch shapes. Elliptical and Arch pipes come in standard sizes that are listed in @ref manual_reference_tables and A.13. The Filled Circular shape allows the bottom of a circular pipe to be filled with sediment and thus limit its flow capacity. The Custom Closed Shape allows any closed geometrical shape that is symmetrical about the center line to be defined by supplying a Shape Curve for the cross section (see @ref engine_manual_ch1_conceptual_model below).
 
+The Polygon shape is a more general alternative to the Custom Closed Shape: it is not required to be symmetrical, and its boundary is defined as an exact chain of straight segments and circular arcs (an optional bulge value on each vertex) rather than a normalized width-versus-depth table, so top-width discontinuities at a bench or shelf are reproduced exactly rather than smoothed by table interpolation (see Section 3.3.14 below). A boundary that self-intersects is rejected at input.
+
 SWMM uses the Manning equation to express the relationship between flow rate (Q), cross-sectional area (A), hydraulic radius (R), and slope (S) in all conduits. For standard U.S. units,
 
 \f[
@@ -329,7 +331,7 @@ Catenary    Full Height         Semi-Elliptical    Full Height
 Baskethandle    Full Height         Semi-Circular    Full Height     
 Irregular Channel    Transect Coordinates         Custom Closed Shape    Full Height, Shape Curve
 Coordinates      
-Street or Roadway    See @ref engine_manual_ch1_conceptual_model         
+Street or Roadway    See @ref engine_manual_ch1_conceptual_model         Polygon    Scale, Open/Closed Flag, Boundary Curve
 
 
 
@@ -634,7 +636,7 @@ Some additional considerations when modeling inlets are:
 - The rim elevations of nodes that receive captured inlet flow do not have to match the invert elevations of the end node of the conduit containing the inlet.
 - Two-sided street conduits (that are symmetric about the street crown) use pairs of inlets placed on each curb side of the street.
 - Multiple inlets of the same design can be assigned to a conduit (as pairs for two-sided streets). For on-grade placement the flow captured by each inlet is determined sequentially, so that the approach flow to the next inlet in line is the bypass flow from the inlet before it.
-- Flow captured by inlets is limited by the amount that its sewer node can receive before it floods. If the node has no such capacity remaining then any excess flow that would cause it to flood is routed back through the inlet and onto the street.
+- Under dynamic wave routing a sewer node that receives captured flow neither surcharges nor floods: once its head reaches the street the inlet passes water according to the head difference between the street and the sewer, and sends water back onto the street when the sewer is higher. Under kinematic wave and steady flow routing, flow captured by inlets is limited by the amount that its sewer node can receive before it floods; any excess flow that would cause it to flood is routed back through the inlet and onto the street.
 - Users can stipulate whether an inlet operates on-grade or on-sag or have SWMM decide based on the slopes of the conduits adjoining it. (On-sag refers to a sump or low point that all adjoining conduits slope towards.)
 - Inlets can have a degree of clogging and a flow capture restriction assigned to them.
 - For Kinematic Wave and Steady Flow routing it is recommended that storage nodes be used at the end of inlet conduits that converge at sag points since otherwise any non-captured flow will simply exit the system. This is not necessary for Dynamic Wave routing as any non-captured water will create a backwater effect raising water levels in the adjoining street conduits.

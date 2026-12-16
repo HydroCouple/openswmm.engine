@@ -57,6 +57,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 #include "GwRechargeBackend.hpp"
 
 namespace openswmm::twoD {
@@ -76,10 +77,12 @@ class ISurfaceSolver;
  * @param[out] chosen  Optional out-param; receives a human-readable backend label (e.g. "cpu
  * (explicit marcher)" or "cuda (NVIDIA A100)").
  * @param[in] n_cells Triangle count of the mesh (0 = unknown). Under the default `auto` policy a
- * mesh below the parallel-worthwhile threshold (env OPENSWMM_2D_MIN_PARALLEL_CELLS, default
- * 50000) selects the serial CPU solver even when a GPU/OpenMP plugin is present — Kokkos'
- * per-kernel launch overhead makes the accelerated path slower than serial on small meshes. An
- * explicit backend (option or env) always wins (no size gate).
+ * mesh below the device floor (env OPENSWMM_2D_MIN_PARALLEL_CELLS_DEVICE, default 10000) selects
+ * the serial CPU solver even when a GPU plugin is present — Kokkos' per-kernel launch overhead
+ * makes the accelerated path slower than serial on small meshes — and the OpenMP host plugin is
+ * selected only from the cell count env OPENSWMM_2D_MIN_PARALLEL_CELLS names (no default: it
+ * measured slower than the built-in marcher at every size tried). An explicit backend (option or
+ * env) always wins (no size gate).
  * @return An owned ISurfaceSolver. For a plugin-backed solver the owning shared library is kept
  * resident for the process lifetime.
  *
@@ -88,12 +91,15 @@ class ISurfaceSolver;
  * requiredSurfaceCapabilities(). The options' own requirements are always added. A model that
  * requires anything the in-tree Kokkos marcher lacks gets the built-in marcher without loading a
  * plugin, and a plugin whose probe lacks a required bit is skipped.
+ * @param[out] notes Optional: one line for each plugin module the search found but rejected or
+ * could not use (built for another engine, missing a capability, failed to construct), for the
+ * caller's warnings. The same lines go to stderr.
  * @throws std::invalid_argument For an unknown OPENSWMM_2D_BACKEND override.
  * @note Plugin probing/construction failures are caught and fall back to CPU; allocations for
  * the selected solver/label may still throw. Solver is constructed but not initialized; caller
  * supplies model arrays later.
- * @note AUTO uses a default 10000-cell device floor and 50000-cell OpenMP floor, each overridden
- * by its documented environment variable; nonpositive n_cells bypasses size gates. Explicit
+ * @note AUTO uses a default 10000-cell device floor and no default OpenMP floor, each set by its
+ * documented environment variable; nonpositive n_cells bypasses size gates. Explicit
  * named backends bypass both. Session auto_backend_cpu applies only to AUTO without an
  * environment override.
  * @note Plugin objects are wrapped by a core adapter; the adapter dispatches use/destruction to
@@ -102,7 +108,8 @@ class ISurfaceSolver;
  */
 std::unique_ptr<ISurfaceSolver> makeSurfaceSolver(const SolverOptions2D& opts,
                                                   std::string* chosen = nullptr, int n_cells = 0,
-                                                  std::uint64_t model_capabilities = 0);
+                                                  std::uint64_t model_capabilities = 0,
+                                                  std::vector<std::string>* notes = nullptr);
 
 /**
  * @brief Optional stateless host recharge operator. Surface/water/transfer ownership stays with

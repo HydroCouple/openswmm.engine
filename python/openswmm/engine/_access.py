@@ -7,7 +7,7 @@ thread may inspect state and apply supported forcing; lifecycle reentry is
 refused by the owner. Raw pointer compatibility only accepts registered owners.
 """
 from contextlib import contextmanager
-from threading import RLock
+from threading import RLock, get_ident
 from weakref import WeakValueDictionary
 from typing import Any, Callable, Iterator
 
@@ -42,15 +42,27 @@ def resolve_owner(owner: Any) -> Any:
 
 
 class NativeAccess:
-    """Per-owner native operation guard and deferred callback exception."""
+    """Per-owner native operation guard and deferred callback exception.
+
+    ``thread`` is set for an engine wrapped with ``Solver.from_handle``: only
+    that thread may use it, because its host calls the engine without this guard.
+    """
 
     def __init__(self) -> None:
         self.lock = RLock()
         self.active = 0
         self.forbid_access = False
         self.error: BaseException | None = None
+        self.thread: int | None = None
+
+    def check_thread(self) -> None:
+        if self.thread is not None and self.thread != get_ident():
+            raise LifecycleError(ErrorCode.LIFECYCLE,
+                                 "This engine was wrapped on another thread; use it only on "
+                                 "the thread that called Solver.from_handle()")
 
     def check(self) -> None:
+        self.check_thread()
         if self.forbid_access:
             raise LifecycleError(ErrorCode.LIFECYCLE, "Engine access is forbidden inside a staging mapper")
         if not self.lock.acquire(blocking=False):
@@ -66,6 +78,7 @@ class NativeAccess:
 
     @contextmanager
     def operation(self, owner: Any, expected: int = 0) -> Iterator[None]:
+        self.check_thread()
         if not self.lock.acquire(blocking=False):
             raise LifecycleError(ErrorCode.LIFECYCLE,
                                  "Engine is in use by another thread")

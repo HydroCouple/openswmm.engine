@@ -93,6 +93,9 @@ cdef extern from "openswmm_2d.h":
                                          int value_len)
     int swmm_node_set_2d_coupling_param(void* engine, int node_idx,
                                          const char* key, const char* value)
+    int swmm_node_get_2d_lid_state(void* engine, int node_idx, int* state,
+                                    double* time_blown, double* remaining)
+    int swmm_node_get_2d_lid_states_bulk(void* engine, int* buf, int count)
 
     # State — per triangle
     int swmm_2d_get_depth(void* engine, int idx, double* depth)

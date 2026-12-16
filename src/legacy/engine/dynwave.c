@@ -49,6 +49,9 @@
 //     conduit's upstream and non-outfall downstream nodes.
 //   Build 5.3.0:
 //   - Enable drainage in isolated storage with surcharge enabled.
+//   - Added getPressureStep() heuristic local time-step limiter for nodes at
+//     or above crown under SLOT surcharge with VARIABLE_STEP enabled, with
+//     separate dt-scaled conduit and dt-independent regulator dqdh tracking.
 //-----------------------------------------------------------------------------
 
 /**
@@ -83,10 +86,13 @@ static const int DEFAULT_MAXTRIALS = 8;           // Max. trials per time step
 //-----------------------------------------------------------------------------
 typedef struct {
     char converged;                 // TRUE if iterations for a node done
+    char hasRegulator;              // TRUE if an orifice, weir or outlet is attached
     int chamberFirst, chamberCount; // incident conduit slice for physical volume inversion
     double newSurfArea;             // current surface area (ft2)
     double oldSurfArea;             // previous surface area (ft2)
     double sumdqdh;                 // sum of dqdh from adjoining links
+    double sumdqdhCond;             // sum of dt-scaled conduit dqdh (SLOT)
+    double sumdqdhReg;              // sum of dt-independent link dqdh (SLOT)
     double dYdT;                    // change in depth w.r.t. time (ft/sec)
     double chamberResidual;         // last physical-chamber head iteration movement (ft)
     double conduitLoss;             // aggregate conduit loss charged to this node (cfs)
@@ -98,6 +104,7 @@ typedef struct {
 //  Shared Variables
 //-----------------------------------------------------------------------------
 static double VariableStep; // size of variable time step (sec)
+static double LastStep;     // last routing time step executed (sec)
 static TXnode* Xnode;       // extended nodal information
 static int* ChamberLinks;   // chamber incidence, absent for zero-area models
 
@@ -130,6 +137,8 @@ static double getFloodedDepth(int node, int canPond, double dV, double yNew, dou
 static double getVariableStep(double maxStep);
 static double getLinkStep(double tMin, int* minLink);
 static double getNodeStep(double tMin, int* minNode);
+static double getPressureStep(double tMin, int* minNode);
+static void addInletRegConductance(int node, double g);
 
 /*!
 * \brief Initializes dynamic wave routing method.
@@ -139,6 +148,7 @@ void dynwave_init() {
     double z;
 
     VariableStep = 0.0;
+    LastStep = 0.0;
     Xnode = (TXnode*)calloc(Nobjects[NODE], sizeof(TXnode));
     if (Xnode == NULL) {
         report_writeErrorMsg(ERR_MEMORY, " Not enough memory for dynamic wave routing.");
@@ -163,6 +173,13 @@ void dynwave_init() {
         Node[j].crownElev = MAX(Node[j].crownElev, z);
         Link[i].flowClass = DRY;
         Link[i].dqdh = 0.0;
+
+        // --- junctions with a regulator keep the free-surface update above
+        //     their crown under SLOT (see setNodeDepth)
+        if (Link[i].type == ORIFICE || Link[i].type == WEIR || Link[i].type == OUTLET) {
+            Xnode[Link[i].node1].hasRegulator = TRUE;
+            Xnode[Link[i].node2].hasRegulator = TRUE;
+        }
     }
 
     // Build only the incidence needed by physical chamber volume inversion.
@@ -248,6 +265,11 @@ double dynwave_getRoutingStep(double fixedStep) {
 
     // --- at start of simulation (when current variable step is zero)
     //     use the minimum allowable time step
+    //     (EPA SWMM 5 behavior, kept on purpose: a network that starts
+    //      surcharged at zero-storage junctions (EXTRAN, TPA) spikes its
+    //      head update at a 0.5 s first step and the run carries a
+    //      continuity error of several percent; the manual tells users to
+    //      set MINIMUM_STEP to a few seconds there, see issue #250)
     if (VariableStep == 0.0) {
         VariableStep = MinRouteStep;
     }
@@ -266,12 +288,21 @@ double dynwave_getRoutingStep(double fixedStep) {
 * @par Implementation arguments
  * - tStep (in): Time step (sec)
 */
+double dynwave_getNodeSurfArea(int i) {
+    if (Xnode == NULL)
+        return MinSurfArea;
+    return MAX(Xnode[i].newSurfArea, MinSurfArea);
+}
+
+//=============================================================================
+
 int dynwave_execute(double tStep) {
     int converged;
 
     // --- initialize
     if (ErrorCode)
         return 0;
+    LastStep = tStep;
     Steps = 0;
     converged = FALSE;
     Omega = OMEGA;
@@ -280,6 +311,8 @@ int dynwave_execute(double tStep) {
     // --- keep iterating until convergence
     while (Steps < MaxTrials) {
         // --- execute a routing step & check for nodal convergence
+        if (Steps > 0)
+            inlet_iterateSubmerged(tStep);
         initNodeStates();
         findLinkFlows(tStep);
         if (HasConduitLosses)
@@ -324,6 +357,11 @@ int dynwave_execute(double tStep) {
     }
     if (!converged)
         updateConvergenceStats();
+
+    // --- under SLOT surcharge with a variable step, add end-of-step submerged
+    //     street-inlet conductance to sumdqdhReg for the next step's getPressureStep() check
+    if (SurchargeMethod == SLOT && CourantFactor > 0.0)
+        inlet_addSubmergedConductance(addInletRegConductance);
 
     //  --- identify any capacity-limited conduits
     findLimitedLinks();
@@ -397,6 +435,11 @@ void initNodeStates() {
             Xnode[i].newSurfArea = node_getSurfArea(i, Node[i].newDepth);
         }
 
+        // --- a closed storage unit has no free surface above its full depth
+        if (Node[i].type == STORAGE && Node[i].surDepth > 0.0 &&
+            Node[i].newDepth > Node[i].fullDepth)
+            Xnode[i].newSurfArea = 0.0;
+
         // --- initialize nodal inflow & outflow
         Node[i].inflow = 0.0;
         Node[i].outflow = Node[i].losses;
@@ -406,6 +449,8 @@ void initNodeStates() {
             Node[i].outflow -= Node[i].newLatFlow;
         }
         Xnode[i].sumdqdh = 0.0;
+        Xnode[i].sumdqdhCond = 0.0;
+        Xnode[i].sumdqdhReg = 0.0;
         Xnode[i].conduitLoss = 0.0;
         Xnode[i].conduitVolumeChange = 0.0;
     }
@@ -566,15 +611,18 @@ double getModPumpFlow(int i, double q, double dt) {
 
     // --- case where inlet node is a storage node:
     //     prevent node volume from going negative
+    //     (issue #271: Node.outflow already holds the node's losses, its conduits
+    //     and the links processed before this pump, so pumps sharing a wet well
+    //     draw on it first come, first served)
     if ((Node[j].type == STORAGE || Node[j].storageArea > 0.0))
-        return node_getMaxOutflow(j, q, dt);
+        return node_getMaxOutflow(j, q, Node[j].outflow, dt);
 
     // --- case where inlet is a non-storage node
     switch (Pump[k].type) {
     // --- for Type1 pump, a volume is computed for inlet node,
     //     so make sure it doesn't go negative
     case TYPE1_PUMP:
-        return node_getMaxOutflow(j, q, dt);
+        return node_getMaxOutflow(j, q, Node[j].outflow, dt);
 
     // --- for other types of pumps, if pumping rate would make depth
     //     at upstream node negative, then set pumping rate = inflow
@@ -585,7 +633,7 @@ double getModPumpFlow(int i, double q, double dt) {
         netFlowVolume = 0.5 * (Node[j].oldNetInflow + newNetInflow) * dt;
         y = Node[j].oldDepth + netFlowVolume / Xnode[j].newSurfArea;
         if (y <= 0.0)
-            return Node[j].inflow;
+            return MAX(Node[j].inflow - Node[j].outflow, 0.0);
     }
     return q;
 }
@@ -736,6 +784,21 @@ void updateNodeFlows(int i)
         }
     } else
         Xnode[n2].sumdqdh += Link[i].dqdh;
+
+    // --- under SLOT surcharge with a variable step, track dt-scaled conduit dqdh
+    //     separately from dt-independent regulator / pump / inlet-controlled culvert dqdh
+    if (SurchargeMethod == SLOT && CourantFactor > 0.0) {
+        double absdqdh = fabs(Link[i].dqdh);
+        if (isTrueConduit(i) && !Link[i].inletControl) {
+            Xnode[n1].sumdqdhCond += absdqdh;
+            Xnode[n2].sumdqdhCond += absdqdh;
+        } else {
+            Xnode[n1].sumdqdhReg += absdqdh;
+            if (Link[i].type != PUMP || Pump[Link[i].subIndex].type != TYPE4_PUMP) {
+                Xnode[n2].sumdqdhReg += absdqdh;
+            }
+        }
+    }
 }
 
 //=============================================================================
@@ -882,6 +945,7 @@ void setNodeDepth(int i, double dt) {
     double denom;             // denominator term
     double corr;              // correction factor
     double f;                 // relative surcharge depth
+    int newtonStep = FALSE;   // TRUE if a slot junction took the Newton step
 
     // --- see if node can pond water above it
     canPond = (AllowPonding && Node[i].pondedArea > 0.0);
@@ -913,7 +977,7 @@ void setNodeDepth(int i, double dt) {
             yNew = MAX(0.0, target) / Node[i].storageArea;
             if (canPond && target > capacity)
                 yNew = Node[i].fullDepth + (target - capacity) / Node[i].pondedArea;
-            else if (!canPond && target > capacity)
+            else if (!canPond && target > capacity && Node[i].inlet != CAPTURE)
                 yNew = Node[i].fullDepth + Node[i].surDepth;
         } else {
             yNew = yLast + (target - current) / denom;
@@ -930,6 +994,8 @@ void setNodeDepth(int i, double dt) {
                                    fabs(target - current) /
                                        MIN(Node[i].storageArea, Node[i].pondedArea) +
                                    1.0);
+                else if (Node[i].inlet == CAPTURE)
+                    high = MAX(high, yLast + fabs(target - current) / Node[i].storageArea + 1.0);
                 yNew = MIN(high, MAX(low, yNew));
                 for (trial = 0; trial < 40; ++trial) {
                     double volume = node_getVolume(i, yNew);
@@ -946,12 +1012,15 @@ void setNodeDepth(int i, double dt) {
                         low = yNew;
                     yNew = .5 * (low + high);
                 }
-                if (!canPond && yNew > Node[i].fullDepth + Node[i].surDepth - 1.e-8)
+                if (!canPond && Node[i].inlet != CAPTURE &&
+                    yNew > Node[i].fullDepth + Node[i].surDepth - 1.e-8)
                     yNew = Node[i].fullDepth + Node[i].surDepth;
             }
         }
         yNew = MAX(0.0, yNew);
         yMax = Node[i].fullDepth + (canPond ? 0.0 : Node[i].surDepth);
+        if (Node[i].inlet == CAPTURE)
+            yMax += BIG;
         if (!canPond && yNew >= yMax) {
             yNew = yMax;
             Node[i].overflow = MAX(0.0, target - capacity) / dt;
@@ -973,6 +1042,10 @@ void setNodeDepth(int i, double dt) {
         if (isPonded)
             isSurcharged = FALSE;
 
+        // --- street inlet capture nodes don't surcharge
+        else if (Node[i].inlet == CAPTURE)
+            isSurcharged = FALSE;
+
         // --- closed storage units that are full are in surcharge
         else if (Node[i].type == STORAGE || Node[i].storageArea > 0.0) {
             isSurcharged = (Node[i].surDepth > 0.0 && yLast > Node[i].fullDepth);
@@ -992,12 +1065,40 @@ void setNodeDepth(int i, double dt) {
         dy = dV / surfArea;
         yNew = yOld + dy;
 
+        // --- under SLOT a plain junction that stays above its crown for the
+        //     whole step stores only the slot's plan area As, which the
+        //     conduits already book. Moving its head over the MinSurfArea
+        //     floor filled a standpipe the ledger never counted (finding S6-10
+        //     of R. Dickinson's Lean 4 assessment, github.com/SWMMBobSWMM6/
+        //     Swmm6-lean: force mains lost 44 to 74 %), so take a
+        //     Newton step on As*(y - yOld) = dV(y): its fixed point books
+        //     exactly the water that moved the node, and the dqdh term keeps
+        //     it bounded as As vanishes. Inlet capture nodes and junctions
+        //     with an orifice, weir or outlet attached keep the stock rule,
+        //     as does a junction with no slot at all.
+        if (SurchargeMethod == SLOT && Node[i].type == JUNCTION && !isPonded &&
+            Node[i].inlet != CAPTURE && !Xnode[i].hasRegulator && yCrown > 0.0 && yOld > yCrown &&
+            yLast > yCrown) {
+            double as = MAX(Xnode[i].newSurfArea, 0.0);
+            double jac = as + 0.5 * dt * Xnode[i].sumdqdh;
+            if (as > 0.0 && jac > 0.0) {
+                newtonStep = TRUE;
+                yNew = yLast + (dV - as * (yLast - yOld)) / jac;
+                // --- below the crown the junction is no longer sealed: stop
+                //     there and let the next iteration take it down
+                if (yNew < yCrown)
+                    yNew = yCrown - FUDGE;
+            }
+        }
+
         // --- save non-ponded surface area for use in surcharge algorithm
         if (!isPonded)
             Xnode[i].oldSurfArea = surfArea;
 
-        // --- apply under-relaxation to new depth estimate
-        if (Steps > 0) {
+        // --- apply under-relaxation to new depth estimate (not to the
+        //     Newton step, which like the surcharge branch below is taken
+        //     from yLast)
+        if (Steps > 0 && !newtonStep) {
             yNew = (1.0 - Omega) * yLast + Omega * yNew;
         }
 
@@ -1040,9 +1141,12 @@ void setNodeDepth(int i, double dt) {
     if (yNew < 0)
         yNew = 0.0;
 
-    // --- determine max. non-flooded depth
+    // --- determine max. non-flooded depth (a street inlet's capture node
+    //     never floods: its water returns to the street through the inlet)
     yMax = Node[i].fullDepth;
-    if (canPond == FALSE)
+    if (Node[i].inlet == CAPTURE)
+        yMax += BIG;
+    else if (canPond == FALSE)
         yMax += Node[i].surDepth;
 
     // --- find flooded depth & volume
@@ -1050,6 +1154,10 @@ void setNodeDepth(int i, double dt) {
         yNew = getFloodedDepth(i, canPond, dV, yNew, yMax, dt);
     } else
         Node[i].newVolume = node_getVolume(i, yNew);
+    // --- a capture node above its rim holds the water its depth update
+    //     stored there (the junction's volume curve stops at the rim) (#32)
+    if (Node[i].inlet == CAPTURE && Node[i].type == JUNCTION && yNew > Node[i].fullDepth)
+        Node[i].newVolume += (yNew - Node[i].fullDepth) * MinSurfArea;
 
     // --- compute change in depth w.r.t. time
     Xnode[i].dYdT = fabs(yNew - yOld) / dt;
@@ -1162,8 +1270,22 @@ double getVariableStep(double maxStep) {
         minLink = -1;
     }
 
+    // --- under SLOT surcharge, apply heuristic local stability limit at nodes at/above crown
+    int isPressureCrit = FALSE;
+    if (SurchargeMethod == SLOT) {
+        double tMinPress = getPressureStep(tMin, &minNode);
+        if (tMinPress < tMin) {
+            tMin = tMinPress;
+            minLink = -1;
+            isPressureCrit = TRUE;
+        }
+    }
+
     // --- update count of times the minimum node or link was critical
-    stats_updateCriticalTimeCount(minNode, minLink);
+    if (isPressureCrit)
+        stats_updatePressureTimeCount(minNode);
+    else
+        stats_updateCriticalTimeCount(minNode, minLink);
 
     // --- don't let time step go below an absolute minimum
     if (tMin < MinRouteStep)
@@ -1209,6 +1331,88 @@ double getLinkStep(double tMin, int* minLink) {
         }
     }
     return tLink;
+}
+
+//=============================================================================
+
+static void addInletRegConductance(int node, double g) {
+    if (Xnode && node >= 0 && node < Nobjects[NODE])
+        Xnode[node].sumdqdhReg += g;
+}
+
+/**
+ * @brief Heuristic local time-step limit for nodes at or above crown under SLOT surcharge.
+ *
+ * @details Covers the non-outfall, non-physical-chamber nodes (`storageArea == 0`) that
+ *          getNodeStep() skips for being at or above crown, where the node has a crown
+ *          (`yCrown > FUDGE`). Physical-chamber junctions (`storageArea > 0`) use an implicit
+ *          denominator and are skipped. Derived from a frozen-coefficient linearized analysis of
+ *          the relaxed link-then-node Picard pass (`omega = 0.5`), which diverges at mode
+ *          stiffness `mu = 18` and contracts by half each trial below `mu ~= 12`. Uses a fixed
+ *          stiffness target `mu_target = 10.0` (`budget = 0.5 * mu_target * area = 5.0 * area`),
+ *          decoupled from `CourantFactor` so lowering `VARIABLE_STEP` does not needlessly shorten
+ *          surcharged steps:
+ *          - shrinking/holding (`dt <= LastStep`): monotone linear bound
+ *            `dt <= budget / (dCond + dReg)`, valid at every friction level;
+ *          - growing (`dt > LastStep`): scales only dt-dependent conduit `dqdh` by `dt / LastStep`
+ *            and leaves non-conduit / inlet-control / submerged street-inlet `dqdh` unscaled,
+ *            solving `(dCond / LastStep) * dt^2 + dReg * dt = budget`.
+ *
+ * @param[in] tMin Critical time step found so far (sec).
+ * @param[out] minNode Index of node with critical time step.
+ * @return Critical time step (sec).
+ */
+double getPressureStep(double tMin, int* minNode) {
+    int i;                           // node index
+    double yCrown;                   // depth to node crown (ft)
+    double area;                     // node surface area (ft2)
+    double dCond;                    // summed dt-scaled conduit dqdh (ft2/sec)
+    double dReg;                     // summed dt-independent link/inlet dqdh (ft2/sec)
+    double dTotal;                   // total summed dqdh (ft2/sec)
+    double budget;                   // fixed local stability budget 5.0 * area (ft2)
+    double a;                        // quadratic coeff dCond / LastStep (ft2/sec2)
+    double disc;                     // discriminant dReg^2 + 4 * a * budget
+    double t;                        // time step (sec)
+    double tNode = tMin;             // critical node time step (sec)
+    const double kBudgetCoeff = 5.0; // 0.5 * mu_target (mu_target = 10.0 < 12 < 18)
+
+    if (LastStep <= 0.0 || CourantFactor <= 0.0)
+        return tNode;
+
+    for (i = 0; i < Nobjects[NODE]; i++) {
+        if (Node[i].type == OUTFALL || Node[i].storageArea > 0.0)
+            continue;
+        yCrown = Node[i].crownElev - Node[i].invertElev;
+        if (yCrown <= FUDGE)
+            continue;
+        if (Node[i].newDepth + FUDGE < yCrown)
+            continue;
+
+        dCond = Xnode[i].sumdqdhCond;
+        dReg = Xnode[i].sumdqdhReg;
+        dTotal = dCond + dReg;
+        if (dTotal <= 0.0)
+            continue;
+
+        area = MAX(Xnode[i].newSurfArea, MinSurfArea);
+        budget = kBudgetCoeff * area;
+
+        if (budget <= LastStep * dTotal) {
+            // --- shrinking or holding step: monotone bound valid for all friction
+            t = budget / dTotal;
+        } else {
+            // --- growing step: solve (dCond / LastStep) * t^2 + dReg * t = budget
+            a = dCond / LastStep;
+            disc = dReg * dReg + 4.0 * a * budget;
+            t = 2.0 * budget / (dReg + sqrt(disc));
+        }
+
+        if (t < tNode) {
+            tNode = t;
+            *minNode = i;
+        }
+    }
+    return tNode;
 }
 
 //=============================================================================

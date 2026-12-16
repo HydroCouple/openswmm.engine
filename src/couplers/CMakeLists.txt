@@ -6,6 +6,10 @@ set_target_properties(openswmm_model_component PROPERTIES
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/components")
 install(TARGETS openswmm_model_component LIBRARY DESTINATION lib/hydrocouple/components)
+# Composer reads <component_info_id>.workflow.json beside the plugin for the guided workflow
+# (Model file, Outfall mapping on the receiving mesh, Exchange schedule, Run).
+configure_file(openswmm.model.workflow.json "${CMAKE_BINARY_DIR}/components/openswmm.model.workflow.json" COPYONLY)
+install(FILES openswmm.model.workflow.json DESTINATION lib/hydrocouple/components)
 
 # Generic component; the existing FVQual module remains independently available.
 add_library(openswmm_engine_component MODULE OpenSWMMEngineComponent.cpp)

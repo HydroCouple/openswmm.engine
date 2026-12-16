@@ -116,12 +116,12 @@ static void ensure_spatial_capacity(SimulationContext& ctx, int n_nodes) {
 /**
  * @brief Parse ordinary junction definitions and retained object comments.
  *
- * Short rows skip; duplicate IDs append ERR_DUP_NAME through add_unique and retain the earlier
- * object. New rows and partial field writes are not rolled back on later refusal/allocation.
- * Registers name/grows node before checking optional depth/surcharge/ponded-area values for
- * negativity; rejected values therefore leave a default registered row. Invert may be negative.
- * Stores JUNCTION type, elevations/depths and ponded area without a complete finite/numeric check;
- * post-parse supplies topology/solver initialization.
+ * A row with fewer items than legacy requires appends ERR_ITEMS; duplicate IDs append ERR_DUP_NAME
+ * through add_unique and retain the earlier object. New rows and partial field writes are not
+ * rolled back on later refusal/allocation. Registers name/grows node before checking optional
+ * depth/surcharge/ponded-area values for negativity; rejected values therefore leave a default
+ * registered row. Invert may be negative. Stores JUNCTION type, elevations/depths and ponded area
+ * without a complete finite/numeric check; post-parse supplies topology/solver initialization.
  *
  * @param[in,out] ctx Model context receiving authored definitions and errors; caller supplies a
  *     coherent BUILDING/input phase and serializes edits.
@@ -135,8 +135,14 @@ void handle_junctions(SimulationContext& ctx, const std::vector<std::string>& li
     ctx.node_names.reserve(static_cast<std::size_t>(ctx.node_names.size()) + lines.size());
     for (const auto& pl : parse_section(lines)) {
         auto tok = Tokenizer::tokenize(pl.data);
-        if (tok.size() < 2)
+        if (tok.empty())
             continue;
+        // Legacy junc_readParams (node.c:611): a name without an elevation is
+        // ERROR 203. It used to be skipped without a word.
+        if (tok.size() < 2) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            continue;
+        }
 
         const std::string& name = tok[0];
 
@@ -201,9 +207,9 @@ void handle_junctions(SimulationContext& ctx, const std::vector<std::string>& li
 /**
  * @brief Parse virtual-junction authoring flags and optional drawing rim depth.
  *
- * Short rows skip; duplicate IDs append ERR_DUP_NAME through add_unique and retain the earlier
- * object. New rows and partial field writes are not rolled back on later refusal/allocation.
- * Accepts NAME INVERT [RIM_DEPTH]; >3 tokens appends ERR_VJ_EXTRA_TOKENS before registration.
+ * A bare name appends ERR_ITEMS; duplicate IDs append ERR_DUP_NAME through add_unique and retain
+ * the earlier object. New rows and partial field writes are not rolled back on later
+ * refusal/allocation. Accepts NAME INVERT [RIM_DEPTH]; >3 tokens appends ERR_VJ_EXTRA_TOKENS before registration.
  * Creates JUNCTION type with is_virtual=1. Rim depth is max(0,to_double), used for rendering;
  * hydraulic properties derive from attached conduits later. No topology/coupling validation here.
  *
@@ -215,8 +221,14 @@ void handle_junctions(SimulationContext& ctx, const std::vector<std::string>& li
 void handle_virtual_junctions(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& pl : parse_section(lines)) {
         auto tok = Tokenizer::tokenize(pl.data);
-        if (tok.size() < 2)
+        if (tok.empty())
             continue;
+        // A bare name used to be skipped without a word, so the deck failed
+        // later with "undefined object" at the first conduit that named it.
+        if (tok.size() < 2) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            continue;
+        }
 
         const std::string& name = tok[0];
 
@@ -255,12 +267,13 @@ void handle_virtual_junctions(SimulationContext& ctx, const std::vector<std::str
 /**
  * @brief Parse outfall boundary type, stage/reference and optional gate/route target.
  *
- * Short rows skip; duplicate IDs append ERR_DUP_NAME through add_unique and retain the earlier
- * object. New rows and partial field writes are not rolled back on later refusal/allocation.
- * Creates OUTFALL subtype; unknown boundary token keeps default FREE. FIXED stores project-length
- * stage; TIDAL/TIMESERIES retain the boundary table name with unresolved -1. FREE/NORMAL may
- * include a * stage placeholder before gate. Route-to subcatchment is looked up immediately and may
- * stay -1; no target creation or full boundary validation.
+ * A row with fewer items than legacy requires appends ERR_ITEMS; duplicate IDs append ERR_DUP_NAME
+ * through add_unique and retain the earlier object. New rows and partial field writes are not
+ * rolled back on later refusal/allocation. Creates OUTFALL subtype; an unknown boundary type
+ * appends ERR_KEYWORD. FIXED stores project-length stage; TIDAL/TIMESERIES retain the boundary
+ * table name with unresolved -1. FREE/NORMAL may include a * stage placeholder before gate.
+ * Route-to subcatchment is looked up immediately and may stay -1; no target creation or full
+ * boundary validation.
  *
  * @param[in,out] ctx Model context receiving authored definitions and errors; caller supplies a
  *     coherent BUILDING/input phase and serializes edits.
@@ -274,8 +287,31 @@ void handle_outfalls(SimulationContext& ctx, const std::vector<std::string>& lin
     ctx.node_names.reserve(static_cast<std::size_t>(ctx.node_names.size()) + lines.size());
     for (const auto& pl : parse_section(lines)) {
         auto tok = Tokenizer::tokenize(pl.data);
-        if (tok.size() < 3)
+        if (tok.empty())
             continue;
+        // Legacy outfall_readParams (node.c:1359-1379): three items, an
+        // outfall type it knows (else ERROR 205), and a fourth item for the
+        // stage data of a FIXED, TIDAL or TIMESERIES outfall; fewer is
+        // ERROR 203. Such rows used to be skipped, taken with a zero stage, or
+        // (an unknown type) run as FREE, without a word.
+        if (tok.size() < 3) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            continue;
+        }
+        // Legacy OutfallTypeWords, read with findmatch (FIXED_STAGE is FIXED).
+        const int otype =
+            legacy_findmatch(tok[2], {"FREE", "NORMAL", "FIXED", "TIDAL", "TIMESERIES"});
+        {
+            const bool staged = otype >= 2;
+            if (otype < 0) {
+                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[2]));
+                continue;
+            }
+            if (staged && tok.size() < 4) {
+                ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+                continue;
+            }
+        }
 
         const std::string& name = tok[0];
         int idx = add_unique(ctx.node_names, name, ctx.errors);
@@ -290,17 +326,10 @@ void handle_outfalls(SimulationContext& ctx, const std::vector<std::string>& lin
         ctx.nodes.invert_elev[idx] = to_double(tok[1]); // Elev
 
         // Type: FREE, NORMAL, FIXED, TIDAL, TIMESERIES
-        const std::string otype = Tokenizer::to_upper(tok[2]);
-        if (otype == "FREE")
-            O.bc_type[orow] = OutfallType::FREE;
-        else if (otype == "NORMAL")
-            O.bc_type[orow] = OutfallType::NORMAL;
-        else if (otype == "FIXED")
-            O.bc_type[orow] = OutfallType::FIXED;
-        else if (otype == "TIDAL")
-            O.bc_type[orow] = OutfallType::TIDAL;
-        else if (otype == "TIMESERIES")
-            O.bc_type[orow] = OutfallType::TIMESERIES;
+        static constexpr OutfallType kOutfallTypes[] = {OutfallType::FREE, OutfallType::NORMAL,
+                                                        OutfallType::FIXED, OutfallType::TIDAL,
+                                                        OutfallType::TIMESERIES};
+        O.bc_type[orow] = kOutfallTypes[otype];
 
         // Canonical column layout (legacy outfall_readParams):
         //   name elev FIXED      stage    (gated) (routeTo)
@@ -333,9 +362,14 @@ void handle_outfalls(SimulationContext& ctx, const std::vector<std::string>& lin
             ++next;
         }
 
-        // Gated (YES/NO)
+        // Gated (YES/NO; legacy node.c outfall_readParams findmatch, ERROR 205 otherwise)
         if (tok.size() > next) {
-            O.has_flap_gate[orow] = Tokenizer::parse_boolean(tok[next]);
+            const int gated = legacy_no_yes(tok[next]);
+            if (gated < 0) {
+                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[next]));
+                continue;
+            }
+            O.has_flap_gate[orow] = gated == 1;
             ++next;
         }
 
@@ -357,12 +391,13 @@ void handle_outfalls(SimulationContext& ctx, const std::vector<std::string>& lin
 /**
  * @brief Parse divider methods, deferred references and type-specific hydraulic fields.
  *
- * Short rows skip; duplicate IDs append ERR_DUP_NAME through add_unique and retain the earlier
- * object. New rows and partial field writes are not rolled back on later refusal/allocation.
- * Retains diversion-link name and optional TABULAR curve for post-parse resolution. CUTOFF/TABULAR
- * use one method parameter, WEIR uses qMin/dhMax/coefficient, OVERFLOW none; optional
- * depth/initial/surcharge/ponded fields follow that method-dependent tail. Unknown method keeps
- * defaults; numeric parsing is permissive, without full range/topology validation.
+ * A row with fewer items than legacy requires appends ERR_ITEMS; duplicate IDs append ERR_DUP_NAME
+ * through add_unique and retain the earlier object. New rows and partial field writes are not
+ * rolled back on later refusal/allocation. Retains diversion-link name and optional TABULAR curve
+ * for post-parse resolution. CUTOFF/TABULAR use one method parameter, WEIR uses
+ * qMin/dhMax/coefficient, OVERFLOW none; optional depth/initial/surcharge/ponded fields follow that
+ * method-dependent tail. An unknown method appends ERR_KEYWORD; numeric parsing is permissive,
+ * without full range/topology validation.
  *
  * @param[in,out] ctx Model context receiving authored definitions and errors; caller supplies a
  *     coherent BUILDING/input phase and serializes edits.
@@ -372,8 +407,34 @@ void handle_outfalls(SimulationContext& ctx, const std::vector<std::string>& lin
 void handle_dividers(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& pl : parse_section(lines)) {
         auto tok = Tokenizer::tokenize(pl.data);
-        if (tok.size() < 4)
+        if (tok.empty())
             continue;
+        // Legacy divider_readParams (node.c:1139-1195): four items, a divider
+        // type it knows (else ERROR 205), five items for a TABULAR or CUTOFF
+        // divider and seven for a WEIR; fewer is ERROR 203. Such rows used to
+        // be skipped, taken with zero parameters, or (an unknown type) run
+        // with the default method, without a word.
+        // Legacy DividerTypeWords, read with findmatch: 0 CUTOFF, 1 TABULAR, 2 WEIR, 3 OVERFLOW.
+        const int dkind = tok.size() >= 4
+                              ? legacy_findmatch(tok[3], {"CUTOFF", "TABULAR", "WEIR", "OVERFLOW"})
+                              : -1;
+        {
+            std::size_t need = 4;
+            if (tok.size() >= 4) {
+                if (dkind == 0 || dkind == 1) {
+                    need = 5;
+                } else if (dkind == 2) {
+                    need = 7;
+                } else if (dkind < 0) {
+                    ctx.errors.push_back(format_error(ERR_KEYWORD, tok[3]));
+                    continue;
+                }
+            }
+            if (tok.size() < need) {
+                ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+                continue;
+            }
+        }
 
         const std::string& name = tok[0];
         int idx = add_unique(ctx.node_names, name, ctx.errors);
@@ -396,14 +457,13 @@ void handle_dividers(SimulationContext& ctx, const std::vector<std::string>& lin
         D.link[drow] = dl; // may be -1 if not yet parsed
 
         // tok[3] = divider type
-        const std::string dtype = Tokenizer::to_upper(tok[3]);
-        if (dtype == "CUTOFF") {
+        if (dkind == 0) {
             D.method[drow] = DividerType::CUTOFF;
             if (tok.size() > 4)
                 D.cutoff[drow] = to_double(tok[4]);
-        } else if (dtype == "OVERFLOW") {
+        } else if (dkind == 3) {
             D.method[drow] = DividerType::OVERFLOW_DIV;
-        } else if (dtype == "TABULAR") {
+        } else if (dkind == 1) {
             D.method[drow] = DividerType::TABULAR;
             // tok[4] = curve name (deferred)
             if (tok.size() > 4) {
@@ -411,7 +471,7 @@ void handle_dividers(SimulationContext& ctx, const std::vector<std::string>& lin
                 int ci = ctx.find_curve(tok[4]);
                 D.curve[drow] = ci; // may be -1
             }
-        } else if (dtype == "WEIR") {
+        } else if (dkind == 2) {
             D.method[drow] = DividerType::WEIR;
             // Legacy column order (node.c:1112): qMin dhMax cWeir — dhMax is
             // token 5 and the discharge coefficient token 6 (was swapped).
@@ -433,10 +493,10 @@ void handle_dividers(SimulationContext& ctx, const std::vector<std::string>& lin
         // the InitDepth column; and initDepth/surDepth/aPond were never read
         // at all, so every divider silently lost them on load — not just on
         // save, since the live model carried the zeros into the simulation.
-        int tail = 5; // CUTOFF, TABULAR
-        if (dtype == "OVERFLOW")
+        int tail = 5;   // CUTOFF, TABULAR
+        if (dkind == 3) // OVERFLOW
             tail = 4;
-        else if (dtype == "WEIR")
+        else if (dkind == 2) // WEIR
             tail = 7;
         const int ntoks = static_cast<int>(tok.size());
         if (ntoks > tail)
@@ -459,14 +519,14 @@ void handle_dividers(SimulationContext& ctx, const std::vector<std::string>& lin
 /**
  * @brief Parse storage geometry, raw shape parameters and optional exfiltration.
  *
- * Short rows skip; duplicate IDs append ERR_DUP_NAME through add_unique and retain the earlier
- * object. New rows and partial field writes are not rolled back on later refusal/allocation.
- * Registers STORAGE with elevation/max/initial depth, then TABULAR curve name, FUNCTIONAL
- * coefficients or geometric p1/p2/p3 with derived quadratic coefficients when valid. Unknown shape
- * defaults FUNCTIONAL; invalid geometric derivation leaves default coefficients. Tail supplies
- * surcharge, evaporation fraction, then bare Ksat or suction/Ksat/IMD. Keeps raw project-unit
- * dimensions/comments; no final geometry/table/finite validation or exfiltration state
- * initialization.
+ * A row with fewer items than legacy requires appends ERR_ITEMS; duplicate IDs append ERR_DUP_NAME
+ * through add_unique and retain the earlier object. New rows and partial field writes are not
+ * rolled back on later refusal/allocation. Registers STORAGE with elevation/max/initial depth, then
+ * TABULAR curve name, FUNCTIONAL coefficients or geometric p1/p2/p3 with derived quadratic
+ * coefficients when valid. An unknown shape appends ERR_KEYWORD; invalid geometric derivation
+ * leaves default coefficients. Tail supplies surcharge, evaporation fraction, then bare Ksat or
+ * suction/Ksat/IMD. Keeps raw project-unit dimensions/comments; no final geometry/table/finite
+ * validation or exfiltration state initialization.
  *
  * @param[in,out] ctx Model context receiving authored definitions and errors; caller supplies a
  *     coherent BUILDING/input phase and serializes edits.
@@ -476,8 +536,36 @@ void handle_dividers(SimulationContext& ctx, const std::vector<std::string>& lin
 void handle_storage(SimulationContext& ctx, const std::vector<std::string>& lines) {
     for (const auto& pl : parse_section(lines)) {
         auto tok = Tokenizer::tokenize(pl.data);
-        if (tok.size() < 4)
+        if (tok.empty())
             continue;
+        // Legacy storage_readParams (node.c:672-708): six items, a shape it
+        // knows (else ERROR 205), and eight items for every shape but TABULAR
+        // (three shape parameters); fewer is ERROR 203. Rows of four or five
+        // items used to be taken as FUNCTIONAL with zero coefficients, shorter
+        // ones skipped, and an unknown shape run as FUNCTIONAL, without a word.
+        if (tok.size() < 6) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            continue;
+        }
+        // The shape word as written first (this engine also writes PARABOLOID), then legacy
+        // RelationWords read with findmatch (TABULARZ is TABULAR).
+        StorageShape sshape = StorageShape::FUNCTIONAL;
+        if (!storage_shape_from_keyword(Tokenizer::to_upper(tok[4]), sshape)) {
+            static constexpr StorageShape kRelationShapes[] = {
+                StorageShape::TABULAR, StorageShape::FUNCTIONAL, StorageShape::CYLINDRICAL,
+                StorageShape::CONICAL, StorageShape::PARABOLOID, StorageShape::PYRAMIDAL};
+            const int k = legacy_findmatch(tok[4], {"TABULAR", "FUNCTIONAL", "CYLINDRICAL",
+                                                    "CONICAL", "PARABOLIC", "PYRAMIDAL"});
+            if (k < 0) {
+                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[4]));
+                continue;
+            }
+            sshape = kRelationShapes[k];
+        }
+        if (sshape != StorageShape::TABULAR && tok.size() < 8) {
+            ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+            continue;
+        }
 
         const std::string& name = tok[0];
         int idx = add_unique(ctx.node_names, name, ctx.errors);
@@ -492,19 +580,6 @@ void handle_storage(SimulationContext& ctx, const std::vector<std::string>& line
         ctx.nodes.invert_elev[idx] = to_double(tok[1]); // Elev
         ctx.nodes.full_depth[idx] = to_double(tok[2]);  // MaxDepth
         ctx.nodes.init_depth[idx] = to_double(tok[3]);  // InitDepth
-
-        if (tok.size() < 5) {
-            if (!pl.comment.empty())
-                ctx.nodes.comments[static_cast<std::size_t>(idx)] = pl.comment;
-            continue;
-        }
-        const std::string shape = Tokenizer::to_upper(tok[4]);
-
-        // Unknown keyword ⇒ leave the row at its FUNCTIONAL default, matching how
-        // every other handler here treats an unrecognised keyword (e.g. LinksHandler's
-        // SHAPE_MAP miss): these handlers have no error channel to report into.
-        StorageShape sshape = StorageShape::FUNCTIONAL;
-        storage_shape_from_keyword(shape, sshape);
         S.shape[srow] = sshape;
 
         if (sshape == StorageShape::TABULAR) {

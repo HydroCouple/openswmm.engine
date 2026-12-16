@@ -117,7 +117,7 @@ public:
      * header. Existing objects/errors remain. Does not distinguish EOF from a stream read failure or
      * call PostParseResolver.
      *
-     * Lines end at '\n' (the last may lack one); a leading UTF-8 BOM and one trailing '\r' are
+     * Lines end at '\n' (the last may lack one); a leading UTF-8 BOM and one trailing carriage return are
      * dropped. A section whose handler takes views (SectionRegistry::register_custom_views)
      * gets views into the block it was read in; every other section gets owned lines.
      *
@@ -140,7 +140,7 @@ public:
 
     /**
      * @brief Call `observer` with every line read, untrimmed (a leading BOM removed, a trailing
-     * '\r' kept), in input order.
+     * carriage return kept), in input order.
      *
      * Lets a caller check each line during the read instead of in a pass over the file of its
      * own (the engine's `;; UNITS:` mesh marker). An empty function turns it off.

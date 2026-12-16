@@ -9,9 +9,11 @@
 
 #include "ThreadInfo.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <thread>
 
 #if defined(SWMM_USE_OPENMP)
@@ -81,7 +83,19 @@ int hostReservedThreads() {
 
 bool isOversubscribed(int threads) {
     const int logical = logicalCpus();
-    return logical > 0 && threads + hostReservedThreads() > logical;
+    // 64-bit sum: threads and the reservation are each at most INT_MAX.
+    return logical > 0 && static_cast<long long>(threads) + hostReservedThreads() > logical;
+}
+
+int maxExplicitThreads() {
+    const int logical = logicalCpus();
+    if (logical <= 0)
+        return kMaxThreadsUnknownCpus;
+    const long long cap = static_cast<long long>(logical) * kMaxThreadsPerLogicalCpu;
+    if (cap < kMaxThreadsUnknownCpus)
+        return kMaxThreadsUnknownCpus;
+    return cap > std::numeric_limits<int>::max() ? std::numeric_limits<int>::max()
+                                                 : static_cast<int>(cap);
 }
 
 int resolveRequested(int requested, const char* what, std::vector<std::string>* warnings) {
@@ -89,14 +103,27 @@ int resolveRequested(int requested, const char* what, std::vector<std::string>* 
     if (requested <= 0)
         return omp_max;
 
-    const int nt = requested;
+    // Ceiling on explicit requests: oversubscription stays the caller's
+    // choice up to kMaxThreadsPerLogicalCpu threads per logical CPU, but a
+    // typo such as THREADS 99999999 must not ask the runtime for a team that
+    // large (start-up hung on a ~1.2e9 request).
+    const int ceiling = maxExplicitThreads();
+    const int nt = requested > ceiling ? ceiling : requested;
     if (!warnings)
         return nt;
 
     char buf[512];
+    if (nt < requested) {
+        std::snprintf(buf, sizeof buf,
+                      "THREADS = %d is above this machine's ceiling of %d for the %s "
+                      "(%d per logical processor, at least %d); using %d.",
+                      requested, ceiling, what, kMaxThreadsPerLogicalCpu, kMaxThreadsUnknownCpus,
+                      nt);
+        warnings->emplace_back(buf);
+    }
     const int logical = logicalCpus();
     const int reserved = hostReservedThreads();
-    if (logical > 0 && nt + reserved > logical) {
+    if (logical > 0 && static_cast<long long>(nt) + reserved > logical) {
         if (reserved > 0)
             std::snprintf(buf, sizeof buf,
                           "THREADS = %d plus the %d threads the host application reserves "
@@ -172,14 +199,16 @@ int dwThreads(int requested, int n_conduits, std::vector<std::string>* warnings)
 
 int twoDThreads(int requested, int n_triangles, std::vector<std::string>* warnings) {
     int nt = resolveRequested(requested, "2D surface", warnings);
-    // Auto only: the same Apple Silicon performance-core clamp dwThreads
-    // applies. The marcher forks 2·(2^K−1) parallel regions per macro cycle
-    // (30 at LTS_TIERS 4), and a team member on an efficiency core turns each
-    // barrier into a straggler wait. Leave two P-cores for the OS / IO thread.
+    // Auto only: Apple Silicon performance-core clamp. The marcher forks
+    // 2·(2^K−1) parallel regions per macro cycle (30 at LTS_TIERS 4), and a
+    // team member on an efficiency core turns each barrier into a straggler
+    // wait, so auto stops at the performance cores, but uses all of them: on
+    // an 8P+2E M1 Max a 200,000-roof mesh ran 11% faster at 8 threads than at
+    // 6 (99.0 vs 111.8 s) and a 20,000-roof mesh 5% faster.
     if (requested == 0 && nt > 1) {
         const int pcores = perfCores();
-        if (pcores > 2 && nt > pcores - 2)
-            nt = pcores - 2;
+        if (pcores > 0 && nt > pcores)
+            nt = pcores;
     }
     if (n_triangles < 4 * nt) {
         if (requested > 0 && nt > 1 && warnings) {
@@ -193,6 +222,36 @@ int twoDThreads(int requested, int n_triangles, std::vector<std::string>* warnin
         nt = 1;
     }
     return nt;
+}
+
+int perObjectThreads(int option_threads, int n) noexcept {
+#if defined(SWMM_USE_OPENMP)
+    if (n < kMinObjectsPerParallelPass || omp_in_parallel())
+        return 1;
+    return option_threads > 0 ? option_threads : ompMaxThreads();
+#else
+    (void)option_threads;
+    (void)n;
+    return 1;
+#endif
+}
+
+int sectionCompileThreads(int option_threads, int n) noexcept {
+#if defined(SWMM_USE_OPENMP)
+    if (n < 2 || omp_in_parallel())
+        return 1;
+    int team = ompMaxThreads();
+    if (option_threads > 0) {
+        const int cores = perfCores() > 0 ? perfCores() : logicalCpus();
+        const int half = std::max(1, std::min((cores - hostReservedThreads()) / 2, team));
+        team = std::max(std::min(option_threads, maxExplicitThreads()), half);
+    }
+    return std::min(n, team);
+#else
+    (void)option_threads;
+    (void)n;
+    return 1;
+#endif
 }
 
 } // namespace threadinfo

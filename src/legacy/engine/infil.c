@@ -1038,15 +1038,18 @@ double curvenum_getInfil(TCurveNum* infil, double tstep, double irate, double de
     // --- case of no rainfall
     else {
         // --- if there is ponded water then use previous infil. rate
-        if (depth > MIN_TOTAL_DEPTH && infil->S > 0.0) {
+        if (depth > MIN_TOTAL_DEPTH && infil->f > 0.0) {
             f1 = infil->f;
             if (f1 * tstep > infil->S)
                 f1 = infil->S / tstep;
         }
 
-        // --- otherwise update inter-event time
-        else
-            infil->T += tstep;
+        // --- update inter-event time in every period without rainfall;
+        //     counting only unponded periods left a catchment whose storage
+        //     filled and whose depression storage stayed ponded with no new
+        //     event and no infiltration in the next storm (OpenSWMM #7,
+        //     EPA SWMM #206)
+        infil->T += tstep;
     }
 
     // --- if there is some infiltration

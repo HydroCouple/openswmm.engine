@@ -112,10 +112,11 @@ public:
     int write(const std::string& path, const SimulationContext& ctx) override;
 
     /**
-     * @brief Return the adapter's unsupported-section listing.
-     * @return Always an empty owned vector; no read diagnostics are inferred from this listing.
+     * @brief Return what the last write could not carry.
+     * @return Input files that did not exist, so the container names them rather than holding a
+     *     copy; empty after a read.
      */
-    std::vector<std::string> skipped_sections() const override { return {}; }
+    std::vector<std::string> skipped_sections() const override { return warnings_; }
 
     /**
      * @brief Mark the input adapter finalized.
@@ -137,6 +138,7 @@ public:
 private:
     PluginState state_ = PluginState::UNLOADED;
     std::string error_msg_;
+    std::vector<std::string> warnings_;
     std::string simulation_id_ = "default";
     int srs_id_ = 0;
 };

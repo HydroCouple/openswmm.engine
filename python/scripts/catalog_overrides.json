@@ -22,6 +22,7 @@
   "spatial.node_coord": "read",
   "spatial.node_coords": "read",
   "spatial.node_has_coord": "read",
+  "spatial.storage_polygon": "read",
   "spatial.subcatchment_coord": "read",
   "spatial.subcatchment_polygon": "read",
   "statistics.link_max_filling_at": "read",
@@ -41,6 +42,8 @@
   "link.quality": "read",
   "link.xsect.as_tuple": "read",
   "link.xsect.info": "read",
+  "link.xsect.boundary": "read",
+  "link.xsect.polygon": "read",
   "links.pump_stats": "read",
   "links.qualities": "read",
   "node.quality": "read",
@@ -192,6 +195,7 @@
  "exclude_members": [
   "Solver.handle",
   "Solver.generation",
+  "Solver.from_handle",
   "ModelBuilder.transport",
   "ModelBuilder.handle",
   "ModelBuilder.generation"
@@ -205,6 +209,7 @@
   "DependencyError",
   "FileError",
   "GeoPackageError",
+  "GeometryError",
   "HotStartError",
   "LifecycleError",
   "NumericalError",

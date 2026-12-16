@@ -3,6 +3,7 @@
 #include <gtest/gtest.h>
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_output2d.h>
+#include <cstring>
 #include <filesystem>
 #include <limits>
 #include <string>
@@ -160,6 +161,70 @@ TEST_F(Output2D, ReadsVariableStringAttributesAndIdentityTables) {
     EXPECT_EQ(swmm_output2d_strings(reader, "/diagnostics/names", tiny, 2, &needed),
               SWMM_ERR_BADPARAM);
     EXPECT_EQ(tiny[0], 'X');
+}
+
+// A NetCDF-4 results file links each array to its dimensions with object references
+// (DIMENSION_LIST), and stores a dimension with no variable as an unwritten dataset. Neither
+// is a result: attribute listing leaves the links out, so a caller can read every name it
+// lists, and dataset listing leaves the dimension-only datasets out.
+TEST(Output2DFiles, ListsNoNetcdfDimensionLinksOrDimensionOnlyDatasets) {
+    const auto path = fixture();
+    hid_t file = H5Fopen(path.c_str(), H5F_ACC_RDWR, H5P_DEFAULT);
+    ASSERT_GE(file, 0);
+    const auto text = [](hid_t object, const char* name, const char* value) {
+        hid_t type = H5Tcopy(H5T_C_S1);
+        H5Tset_size(type, std::strlen(value) + 1);
+        hid_t space = H5Screate(H5S_SCALAR);
+        hid_t attr = H5Acreate2(object, name, type, space, H5P_DEFAULT, H5P_DEFAULT);
+        EXPECT_GE(H5Awrite(attr, type, value), 0);
+        H5Aclose(attr);
+        H5Sclose(space);
+        H5Tclose(type);
+    };
+    hsize_t faces = 2;
+    hid_t scale_space = H5Screate_simple(1, &faces, nullptr);
+    hid_t scale = H5Dcreate2(file, "nMesh2_face", H5T_IEEE_F32BE, scale_space, H5P_DEFAULT,
+                             H5P_DEFAULT, H5P_DEFAULT);
+    text(scale, "CLASS", "DIMENSION_SCALE");
+    text(scale, "NAME", "This is a netCDF dimension but not a netCDF variable.         2");
+    H5Dclose(scale);
+    H5Sclose(scale_space);
+    hid_t time = H5Dopen2(file, "time", H5P_DEFAULT);
+    text(time, "CLASS", "DIMENSION_SCALE");
+    text(time, "NAME", "time");
+    H5Dclose(time);
+    hid_t depth = H5Dopen2(file, "Mesh2_face_depth", H5P_DEFAULT);
+    hobj_ref_t refs[2]{};
+    ASSERT_GE(H5Rcreate(&refs[0], file, "time", H5R_OBJECT, -1), 0);
+    ASSERT_GE(H5Rcreate(&refs[1], file, "nMesh2_face", H5R_OBJECT, -1), 0);
+    hvl_t list[2]{{1, &refs[0]}, {1, &refs[1]}};
+    hid_t type = H5Tvlen_create(H5T_STD_REF_OBJ);
+    hsize_t axes = 2;
+    hid_t space = H5Screate_simple(1, &axes, nullptr);
+    hid_t attr = H5Acreate2(depth, "DIMENSION_LIST", type, space, H5P_DEFAULT, H5P_DEFAULT);
+    ASSERT_GE(H5Awrite(attr, type, list), 0);
+    H5Aclose(attr);
+    H5Sclose(space);
+    H5Tclose(type);
+    H5Dclose(depth);
+    H5Fclose(file);
+
+    SWMM_Output2D reader = nullptr;
+    ASSERT_EQ(swmm_output2d_open(path.c_str(), &reader), SWMM_OK);
+    size_t needed = 0;
+    ASSERT_EQ(swmm_output2d_attributes(reader, "/Mesh2_face_depth", nullptr, 0, &needed), SWMM_OK);
+    std::vector<char> names(needed);
+    ASSERT_EQ(
+        swmm_output2d_attributes(reader, "/Mesh2_face_depth", names.data(), names.size(), &needed),
+        SWMM_OK);
+    EXPECT_EQ(std::string(names.data()), "units");
+    ASSERT_EQ(swmm_output2d_datasets(reader, nullptr, 0, &needed), SWMM_OK);
+    names.resize(needed);
+    ASSERT_EQ(swmm_output2d_datasets(reader, names.data(), names.size(), &needed), SWMM_OK);
+    const std::string listed = names.data();
+    EXPECT_EQ(listed.find("/nMesh2_face"), std::string::npos);
+    EXPECT_NE(listed.find("/time"), std::string::npos); // a coordinate variable stays listed
+    swmm_output2d_close(reader);
 }
 
 TEST(Output2DFiles, RejectsMissingAndNonResultFiles) {

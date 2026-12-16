@@ -40,6 +40,10 @@ class TimeSeries(_PointTable):
 
 class Curve(_PointTable):
     points: NDArray[Any]  # float64, shape (n_points, 2)
+    vertices: NDArray[Any]  # float64, shape (n_points, 3): x, y, bulge
+
+    def add_vertex(self, x: float, y: float, bulge: float = ...) -> None: ...
+    def set_vertices(self, vertices: Iterable[tuple[float, ...]]) -> None: ...
 
 
 class Tables:

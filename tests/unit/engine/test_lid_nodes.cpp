@@ -372,6 +372,113 @@ TEST(LidNodes, MobileDepthVolumeInverseAcrossEveryLayer) {
         EXPECT_NEAR(node::getDepth(c.nodes, 0, v, &c.tables, 0, &c.node_subtypes), depth, 1.e-12);
     }
 }
+namespace {
+/**
+ * @brief Write the Richards stack deck of soa_richards_lid with an outlet pipe of the given diameter.
+ *
+ * S is a 100 ft2 storage carrying the NODE stack with Richards flow, 0.05 cfs of dry-weather inflow and
+ * one circular conduit D to the outfall O. The pipe stays dry for the whole run: the stack holds the
+ * inflow.
+ * @param[in] dir Existing output directory.
+ * @param[in] stem File stem.
+ * @param[in] diameter Pipe diameter in ft.
+ * @return Path of the written deck.
+ */
+std::string writeDryOutletDeck(const std::filesystem::path& dir, const char* stem,
+                               double diameter) {
+    const auto inp = (dir / (std::string(stem) + ".inp")).string();
+    std::ofstream f(inp);
+    f << R"([OPTIONS]
+FLOW_UNITS CFS
+FLOW_ROUTING DYNWAVE
+START_DATE 01/01/2004
+END_DATE 01/01/2004
+END_TIME 00:05:00
+ROUTING_STEP 00:00:01
+VARIABLE_STEP 0
+REPORT_STEP 00:01:00
+IGNORE_QUALITY YES
+[STORAGE]
+S 0 2 0 FUNCTIONAL 0 0 100 0 0
+[OUTFALLS]
+O 0 FREE NO
+[CONDUITS]
+D S O 10 .013 .75 0 0 0
+[XSECTIONS]
+D CIRCULAR )"
+      << diameter << R"( 0 0 0
+[DWF]
+S FLOW .05
+[LID_CONTROLS]
+Stack NODE
+Stack SURFACE 6 .1
+Stack MEDIA 12 .45 .2 .08 2 10 3
+Stack AGGREGATE 6 .4 100
+Stack BOTTOM .5 0
+[LID_NODES]
+S Stack 10
+[LID_RICHARDS]
+Stack OPTIONS 4 1e-7 1e-5 30
+Stack 2 .03 2 1.6 .5 .0001
+Stack 3 .03 2 1.6 .5 .0001
+)";
+    return inp;
+}
+}
+
+// Issue #294: the cold start seeded a conduit's opening depth and volume from its end nodes'
+// reported depths. A Richards LID node reports the depth of its stack while its port sits in
+// unsaturated media, so the first step found the conduit dry and the node's volume equation
+// credited the node the phantom opening volume: 4.04 ft3 on a 15 ft3 node for a 2 ft pipe. The
+// water a dry outlet pipe's diameter can add to its LID node is nothing.
+TEST(LidNodes, DryOutletPipeDiameterDoesNotFeedTheNode) {
+    auto dir =
+        std::filesystem::path(OPENSWMM_TEST_SOURCE_DIR) / "../../output/lid_nodes_2026_12_14";
+    std::filesystem::create_directories(dir);
+    struct Run {
+        double initial; // S mobile + retained water before the first step
+        double after;   // the same after one 1 s step
+        double ledger;  // routing_init_storage
+        double pipe;    // D's volume after one step
+    };
+    auto run = [&](const char* stem, double diameter, Run& r) {
+        const auto inp = writeDryOutletDeck(dir, stem, diameter);
+        SWMMEngine e;
+        ASSERT_EQ(e.open(inp.c_str(), (dir / (std::string(stem) + ".rpt")).string().c_str(),
+                         (dir / (std::string(stem) + ".out")).string().c_str()),
+                  0);
+        ASSERT_EQ(e.initialize(), 0);
+        ASSERT_EQ(e.start(1), 0);
+        const auto& c = e.context();
+        const int s = c.node_names.find("S");
+        const int d = c.link_names.find("D");
+        ASSERT_GE(s, 0);
+        ASSERT_GE(d, 0);
+        r.initial = c.nodes.volume[s] + lidnode::heldVolume(c, s);
+        r.ledger = c.mass_balance.routing_init_storage;
+        double t = 0;
+        ASSERT_EQ(e.step(&t), 0);
+        r.after = c.nodes.volume[s] + lidnode::heldVolume(c, s);
+        r.pipe = c.links.volume[d];
+        e.end();
+        e.close();
+    };
+    Run narrow{}, wide{};
+    run("dry_outlet_0p1ft", 0.1, narrow);
+    run("dry_outlet_2ft", 2.0, wide);
+    ASSERT_GT(narrow.initial, 10.0) << "the stack's initial moisture is the node's water";
+    EXPECT_NEAR(narrow.initial, wide.initial, 1e-9);
+    // The pipe is dry after the step in both decks.
+    EXPECT_LT(narrow.pipe, 1e-3);
+    EXPECT_LT(wide.pipe, 1e-3);
+    // One second of 0.05 cfs is all the node may gain, whatever the pipe's diameter.
+    EXPECT_NEAR(narrow.after - narrow.initial, 0.05, 1e-3) << "narrow pipe";
+    EXPECT_NEAR(wide.after - wide.initial, 0.05, 1e-3) << "wide pipe (was +4.09 ft3)";
+    // The ledger opens with the node's water and a dry pipe's wetting volume, nothing more.
+    EXPECT_NEAR(narrow.ledger, narrow.initial, 1e-3);
+    EXPECT_NEAR(wide.ledger, wide.initial, 1e-3) << "was +4.04 ft3 of phantom pipe volume";
+}
+
 TEST(LidNodes, RoutedBucketConservation) {
     auto dir =
         std::filesystem::path(OPENSWMM_TEST_SOURCE_DIR) / "../../output/lid_nodes_2026_10_04";
@@ -1708,6 +1815,14 @@ void expectMeshStateUnchanged(const LidNodeState& a, const LidNodeState& b) {
     }
 }
 /**
+ * @brief Sum a Richards node's porous-cell water, ft3, excluding the surface row.
+ * @param[in] s Richards LID state.
+ * @return Water held in cells 1..n-1.
+ */
+double porousWater(const LidNodeState& s) {
+    return std::accumulate(s.richards_water.begin() + 1, s.richards_water.end(), 0.);
+}
+/**
  * @brief Compare selected hydraulic arrays and every reference storage LID state.
  *
  * Checks node water/head/depth/full-volume/flow/loss/bed arrays, link flow/depth/volume, storage
@@ -2261,6 +2376,7 @@ TEST(RichardsMeshCohorts, ConnectedMeshPortsRequireJointFinishAndPayBothLayersOn
     c.links.offset1[0] = c.links.offset2[0] = 1;
     auto a = lidnode::acceptRichardsNodesAtFiring(c, rig.gw, rig.surface, 0, .2, 0, rig.nodes);
     ASSERT_TRUE(a.error.empty()) << a.error;
+    c.nodes.old_volume = c.nodes.volume; // as routing saves it after LID preparation
     const double initial = rig.water();
     lidnode::resetPorts(c);
     const double q = lidnode::exchangePorts(c, 0, 100, .2);
@@ -2268,13 +2384,16 @@ TEST(RichardsMeshCohorts, ConnectedMeshPortsRequireJointFinishAndPayBothLayersOn
     const auto before = c;
     EXPECT_THROW(lidnode::finishRichardsNodes(c, 0, .2, {0}), std::runtime_error);
     expectMeshRoutingUnchanged(before, c);
-    const int k = lidnode::portCell(c.node_subtypes.storages.lid_state[0], 1);
-    const double wa = c.node_subtypes.storages.lid_state[0].richards_water[k],
-                 wb = c.node_subtypes.storages.lid_state[1].richards_water[k];
+    // The port response spreads each end over its column's cells; the surface (mobile) shares
+    // are left to the routing solve, which this rig does not run.
+    const auto& sa = c.node_subtypes.storages.lid_state[0];
+    const auto& sb = c.node_subtypes.storages.lid_state[1];
+    const double ma = sa.mobile_delta, mb = sb.mobile_delta, wa = porousWater(sa),
+                 wb = porousWater(sb);
     EXPECT_NO_THROW(lidnode::finishRichardsNodes(c, 0, .2, {2, 0}));
-    EXPECT_NEAR(c.node_subtypes.storages.lid_state[0].richards_water[k], wa - q * .2, 1e-12);
-    EXPECT_NEAR(c.node_subtypes.storages.lid_state[1].richards_water[k], wb + q * .2, 1e-12);
-    EXPECT_NEAR(initial, rig.water(), 1e-10);
+    EXPECT_NEAR(porousWater(sa), wa - (q * .2 + ma), 1e-12);
+    EXPECT_NEAR(porousWater(sb), wb + (q * .2 - mb), 1e-12);
+    EXPECT_NEAR(initial, rig.water() + (ma + mb) * .028316846592, 1e-10);
 }
 TEST(RichardsMeshCohorts, UnpreparedMismatchedOrWrongDurationPortEndpointsCannotBookWater) {
     MeshLidRig rig(2, false, GwClosure::CLOSED_FORM, 2, true);
@@ -2320,17 +2439,19 @@ TEST(RichardsMeshCohorts, PicardResetReplacesTrialsAndFinishUsesOnlyTheFinalSign
     c.links.offset1[0] = c.links.offset2[0] = 1;
     auto a = lidnode::acceptRichardsNodesAtFiring(c, rig.gw, rig.surface, 0, .2, 0, rig.nodes);
     ASSERT_TRUE(a.error.empty()) << a.error;
-    const auto wa = c.node_subtypes.storages.lid_state[0].richards_water,
-               wb = c.node_subtypes.storages.lid_state[1].richards_water;
-    const int k = lidnode::portCell(c.node_subtypes.storages.lid_state[0], 1);
+    c.nodes.old_volume = c.nodes.volume; // as routing saves it after LID preparation
+    const auto& sa = c.node_subtypes.storages.lid_state[0];
+    const auto& sb = c.node_subtypes.storages.lid_state[1];
+    const double wa = porousWater(sa), wb = porousWater(sb);
     lidnode::resetPorts(c);
     ASSERT_GT(lidnode::exchangePorts(c, 0, 1e-5, .2), 0);
     lidnode::resetPorts(c);
     const double q = lidnode::exchangePorts(c, 0, 2e-5, .2);
     ASSERT_GT(q, 0);
+    const double ma = sa.mobile_delta, mb = sb.mobile_delta;
     EXPECT_NO_THROW(lidnode::finishRichardsNodes(c, 0, .2, rig.nodes));
-    EXPECT_NEAR(c.node_subtypes.storages.lid_state[0].richards_water[k], wa[k] - q * .2, 1e-12);
-    EXPECT_NEAR(c.node_subtypes.storages.lid_state[1].richards_water[k], wb[k] + q * .2, 1e-12);
+    EXPECT_NEAR(porousWater(sa), wa - (q * .2 + ma), 1e-12);
+    EXPECT_NEAR(porousWater(sb), wb + (q * .2 - mb), 1e-12);
 }
 TEST(RichardsMeshCohorts, LateBadPortDraftRollsBackTheWholeFinishAndCanRetry) {
     MeshLidRig rig(2);
@@ -2884,6 +3005,57 @@ TEST(LidNodes, RichardsHydrostaticPortsHaveOneDonorBudgetAcrossTrials) {
     EXPECT_LT(recharge, 0);
     EXPECT_NEAR(lidnode::exchangePorts(c, 0, -100, 10), 0, 1.e-12);
 }
+TEST(LidNodes, RichardsUnderdrainDrainsAtTheColumnRateForAnyRoutingStep) {
+    // Issue #243: a held underdrain port took at most one cell's water per routing step, so
+    // drainage scaled with 1/ROUTING_STEP and ignored conductivity. The held port now takes
+    // the column's own seepage-face response over each step.
+    const auto drained = [](int step, double media_ks) {
+        const auto stem = (richardsArtifacts() / ("issue243_underdrain_dt" + std::to_string(step) +
+                                                  "_ks" + std::to_string(int(media_ks))))
+                              .string();
+        std::ofstream f(stem + ".inp");
+        f << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nLINK_OFFSETS ELEVATION\n"
+          << "START_DATE 06/01/2024\nEND_DATE 06/01/2024\nEND_TIME 00:10:00\n"
+          << "REPORT_STEP 00:01:00\nROUTING_STEP " << step << "\nVARIABLE_STEP 0\nTHREADS 1\n"
+          << "[LID_CONTROLS]\nRoof NODE\nRoof SURFACE 25 .8\nRoof MEDIA 100 .45 .3 .1 " << media_ks
+          << " 10 60\nRoof AGGREGATE 25 .4 2000\nRoof BOTTOM 0 0\n"
+          << "[LID_RICHARDS]\nRoof OPTIONS 8 1e-6 1e-4 30\nRoof 2 .05 12 2 .5 1e-4\n"
+          << "Roof 3 .02 30 2.5 .5 1e-4\n[LID_NODES]\nGR Roof 100\n"
+          << "[LID_NODE_OUTLETS]\nDrain 3 BOTTOM\n[STORAGE]\nGR 10 .15 0 FUNCTIONAL 0 0 1000 0 0\n"
+          << "[OUTFALLS]\nOUT 0 FREE NO\n[ORIFICES]\nDrain GR OUT BOTTOM 10 .65 NO 0\n"
+          << "[XSECTIONS]\nDrain CIRCULAR .3 0 0 0\n";
+        f.close();
+        SWMMEngine e;
+        if (e.open((stem + ".inp").c_str(), (stem + ".rpt").c_str(), nullptr) || e.initialize() ||
+            e.start(0)) {
+            ADD_FAILURE() << "cannot start " << stem;
+            return 0.;
+        }
+        const auto& c = e.context();
+        const int gr = c.node_names.find("GR");
+        const double before = c.nodes.volume[gr] + lidnode::heldVolume(c, gr);
+        double t = 0;
+        do
+            if (e.step(&t)) {
+                ADD_FAILURE() << "step failed at " << t << " days in " << stem;
+                return 0.;
+            }
+        while (t > 0);
+        const double after = c.nodes.volume[gr] + lidnode::heldVolume(c, gr);
+        EXPECT_EQ(e.end(), 0);
+        const auto& b = c.mass_balance;
+        EXPECT_NEAR(b.routing_init_storage + b.routing_external,
+                    b.routing_final_storage + b.routing_outflow + b.routing_flooding +
+                        b.routing_evap_loss + b.routing_seep_loss,
+                    .005 * b.routing_init_storage);
+        e.close();
+        return before - after;
+    };
+    const double coarse = drained(20, 150), fine = drained(5, 150), tight = drained(20, 75);
+    EXPECT_GT(coarse, 0);
+    EXPECT_NEAR(fine / coarse, 1, .05);
+    EXPECT_LT(tight, .9 * coarse);
+}
 TEST(LidNodes, RichardsFailureDoesNotConsumeLateralWaterOrQuality) {
     auto c = richardsModel();
     lidnode::initialize(c);
@@ -3076,6 +3248,10 @@ TEST(LidNodes, RichardsRoutedBackwaterSupplySeepageAndQualityConserve) {
             ASSERT_EQ(e.end(), 0);
             const auto& b = e.context().mass_balance;
             const double in = b.routing_init_storage + b.routing_dry_weather + b.routing_external;
+            // The backwatered pipe opens half full (its port end is dry) and is full after the
+            // first step, when the backwater has filled it from the outfall. The node cannot
+            // pay that 0.039 ft3 fill from its empty port, so the ledger books it as inflow
+            // from the outfall (issue #295) and the balance closes within 0.01 ft3.
             EXPECT_NEAR(in,
                         b.routing_final_storage + b.routing_outflow + b.routing_flooding +
                             b.routing_evap_loss + b.routing_seep_loss,

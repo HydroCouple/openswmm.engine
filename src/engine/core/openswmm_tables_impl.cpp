@@ -30,7 +30,9 @@
 #include "../edit/ObjectDeleter.hpp"
 #include "../../../include/openswmm/engine/openswmm_tables.h"
 #include "StringCase.hpp"
+#include "../hydraulics/XSectBoundary.hpp"
 #include <cmath>
+#include <vector>
 #include "openswmm/engine/openswmm_model.h"
 #ifdef OPENSWMM_HAS_2D
 #include "../2d/SurfaceRouter2D.hpp"
@@ -223,6 +225,72 @@ SWMM_ENGINE_API int swmm_table_add_point(SWMM_Engine engine, int idx, double x, 
     auto& tbl = ctx.tables[idx];
     tbl.x.push_back(x);
     tbl.y.push_back(y);
+    // The bulge column rides beside x/y on an XPOLYGON curve (TableData::bulge):
+    // a plain point is a vertex with a straight segment to the next.
+    if (tbl.type == openswmm::TableType::CURVE_XPOLYGON)
+        tbl.bulge.push_back(0.0);
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_curve_add_vertex(SWMM_Engine engine, int idx, double x, double y,
+                                          double bulge) {
+    CHECK_HANDLE(engine);
+    auto& ctx = to_engine(engine)->context();
+    CHECK_INDEX(idx >= 0 && idx < ctx.n_tables());
+    auto& tbl = ctx.tables[idx];
+    if (tbl.type != openswmm::TableType::CURVE_XPOLYGON)
+        return SWMM_ERR_BADPARAM;
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(bulge) || std::fabs(bulge) > 1.0)
+        return SWMM_ERR_BADPARAM;
+    tbl.x.push_back(x);
+    tbl.y.push_back(y);
+    tbl.bulge.push_back(bulge);
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_curve_get_vertex(SWMM_Engine engine, int idx, int pt_idx, double* x,
+                                          double* y, double* bulge) {
+    CHECK_HANDLE(engine);
+    const auto& ctx = to_engine(engine)->context();
+    CHECK_INDEX(idx >= 0 && idx < ctx.n_tables());
+    const auto& tbl = ctx.tables[idx];
+    CHECK_INDEX(pt_idx >= 0 && pt_idx < static_cast<int>(tbl.size()));
+    const auto upt = static_cast<std::size_t>(pt_idx);
+    if (x)
+        *x = tbl.x[upt];
+    if (y)
+        *y = tbl.y[upt];
+    if (bulge)
+        *bulge = (tbl.type == openswmm::TableType::CURVE_XPOLYGON && upt < tbl.bulge.size())
+                     ? tbl.bulge[upt]
+                     : 0.0;
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_curve_set_vertices(SWMM_Engine engine, int idx, const double* x,
+                                            const double* y, const double* bulge, int n) {
+    CHECK_HANDLE(engine);
+    auto& ctx = to_engine(engine)->context();
+    CHECK_EDITABLE(ctx);
+    CHECK_INDEX(idx >= 0 && idx < ctx.n_tables());
+    auto& tbl = ctx.tables[idx];
+    if (tbl.type != openswmm::TableType::CURVE_XPOLYGON)
+        return SWMM_ERR_BADPARAM;
+    if (n < 0 || (n > 0 && (!x || !y)))
+        return SWMM_ERR_BADPARAM;
+    // The same check the resolver applies when the model opens, run first so a
+    // bad chain leaves the curve as it was.
+    std::vector<openswmm::xsboundary::BElem> elems;
+    if (openswmm::xsboundary::fromArcSpec(x, y, bulge, n, elems) != 0)
+        return SWMM_ERR_GEOMETRY;
+    const auto un = static_cast<std::size_t>(n);
+    tbl.x.assign(x, x + un);
+    tbl.y.assign(y, y + un);
+    if (bulge)
+        tbl.bulge.assign(bulge, bulge + un);
+    else
+        tbl.bulge.assign(un, 0.0);
+    tbl.cursor.reset();
     return SWMM_OK;
 }
 
@@ -257,6 +325,7 @@ SWMM_ENGINE_API int swmm_table_clear(SWMM_Engine engine, int idx) {
     auto& tbl = ctx.tables[idx];
     tbl.x.clear();
     tbl.y.clear();
+    tbl.bulge.clear();
     tbl.cursor.reset();
     // A cleared series has no authored rows left, so no time-only rows
     // either; callers that rebuild a relative series re-declare it via
@@ -277,8 +346,10 @@ SWMM_ENGINE_API int swmm_table_validate_points(SWMM_Engine engine, int idx, cons
         !std::isfinite(anchor) ||
         (ctx.tables[idx].type != openswmm::TableType::TIMESERIES && relative_count))
         return SWMM_ERR_BADPARAM;
+    // An XPOLYGON curve is a closed chain of vertices, not a function of x.
+    const bool ordered = ctx.tables[idx].type != openswmm::TableType::CURVE_XPOLYGON;
     for (int i = 0; i < count; ++i)
-        if (!std::isfinite(x[i]) || !std::isfinite(y[i]) || (i && x[i] <= x[i - 1]))
+        if (!std::isfinite(x[i]) || !std::isfinite(y[i]) || (ordered && i && x[i] <= x[i - 1]))
             return SWMM_ERR_BADPARAM;
     return SWMM_OK;
 }
@@ -306,6 +377,10 @@ SWMM_ENGINE_API int swmm_table_replace_points(SWMM_Engine engine, int idx, const
     table.is_file_based = false;
     table.x.swap(xx);
     table.y.swap(yy);
+    if (table.type == openswmm::TableType::CURVE_XPOLYGON)
+        table.bulge.assign(static_cast<std::size_t>(count), 0.0);
+    else
+        table.bulge.clear();
     table.cursor.reset();
     table.first_boundary = {};
     table.last_boundary = {};
@@ -502,9 +577,17 @@ SWMM_ENGINE_API int swmm_table_set_type(SWMM_Engine engine, int idx, int type) {
     // kind-scoped name index (find_by_kind) must stay valid.
     if (ctx.tables.tables[u].type == ts || type == static_cast<int>(ts) ||
         type < static_cast<int>(openswmm::TableType::CURVE_STORAGE) ||
-        type > static_cast<int>(openswmm::TableType::CURVE_PUMP5))
+        type > static_cast<int>(openswmm::TableType::CURVE_XPOLYGON))
         return SWMM_ERR_BADPARAM;
-    ctx.tables.tables[u].type = static_cast<openswmm::TableType>(type);
+    auto& tbl = ctx.tables.tables[u];
+    tbl.type = static_cast<openswmm::TableType>(type);
+    // The bulge column exists only on an XPOLYGON curve, parallel to x/y.
+    if (tbl.type == openswmm::TableType::CURVE_XPOLYGON) {
+        if (tbl.bulge.size() != tbl.x.size())
+            tbl.bulge.assign(tbl.x.size(), 0.0);
+    } else {
+        tbl.bulge.clear();
+    }
     return SWMM_OK;
 }
 

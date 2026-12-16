@@ -94,8 +94,9 @@ calculation either way. The difference is that `IJ1` is a node, so it
 - has a head of its own, which the two street conduits see, instead of
   the capture being booked at a neighbouring node's head;
 - can flood above the curb and report it as a node would;
-- takes `MH2`'s surcharge back onto the street as backflow, which a
-  conduit attribute cannot represent at all;
+- returns water from `MH2` to the street at the junction itself once the
+  sewer head exceeds the street's, where a conduit attribute returns it
+  to the conduit's downstream node;
 - transmits momentum between `ST_B` and `ST_C` rather than terminating
   them.
 

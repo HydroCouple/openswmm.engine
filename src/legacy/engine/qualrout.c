@@ -214,8 +214,14 @@ void findLinkMassFlow(int i, double tStep) {
         w = qLink * Link[i].oldQual[p];
         Node[j].newQual[p] += w;
 
-        // --- update total load transported by link
-        Link[i].totalLoad[p] += w * tStep;
+        // --- update net load transported by link in its own direction;
+        //     reverse flow carries mass back and counts against it
+        //     (summing |Q| counted sloshing mass once each way,
+        //     OpenSWMM #20, EPA SWMM #173)
+        if (Link[i].newFlow < 0.0)
+            Link[i].totalLoad[p] -= w * tStep;
+        else
+            Link[i].totalLoad[p] += w * tStep;
     }
     Node[j].qualInflow += qLink;
 }

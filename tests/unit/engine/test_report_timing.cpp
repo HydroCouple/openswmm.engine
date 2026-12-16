@@ -206,6 +206,29 @@ TEST_F(ReportTimingTest, ElapsedTimeMeasuredFromContextWallStart) {
 }
 
 // ---------------------------------------------------------------------------
+// The begun-on stamp keeps ctime()'s text (legacy report.c prints ctime())
+// ---------------------------------------------------------------------------
+
+TEST_F(ReportTimingTest, BegunOnStampMatchesCtimeText) {
+    ASSERT_EQ(swmm_engine_open(engine_, kInp, kRpt, kOut, nullptr), SWMM_OK);
+
+    // 2025-11-01 12:26:40 UTC: a single-digit local day in every time zone,
+    // which is where ctime's space-padded day field differs from "%d".
+    const std::time_t stamp = 1762000000;
+    as_cpp_engine(engine_).context().wall_start = stamp;
+
+    run_to_report();
+    ASSERT_EQ(swmm_engine_close(engine_), SWMM_OK);
+
+    std::string expected = std::ctime(&stamp);
+    expected.pop_back(); // ctime's trailing newline
+
+    const std::string rpt = read_file(kRpt);
+    EXPECT_NE(rpt.find("Analysis begun on:  " + expected + "\n"), std::string::npos)
+        << "expected begun-on stamp: " << expected;
+}
+
+// ---------------------------------------------------------------------------
 // Short runs still report "< 1 sec" (legacy's elapsedTime < 1.0 branch)
 // ---------------------------------------------------------------------------
 

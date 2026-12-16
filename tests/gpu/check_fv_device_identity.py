@@ -11,7 +11,6 @@ CPU solver.
 """
 
 import argparse
-import filecmp
 import os
 from pathlib import Path
 import re
@@ -49,11 +48,16 @@ def forced_deck(text, forced):
         written = True
     if not written:
         raise AssertionError("deck has no [OPTIONS] section")
+    # A deck with a 2D surface saves its hot start in the native format: the engine refuses the
+    # SWMM 5 file there, which cannot hold the surface. The two runs are compared byte for byte
+    # either way; a 1D deck keeps the SWMM 5 file, which also carries the control settings.
+    surface = any(line.strip().upper().startswith("[2D_") for line in out)
+    row = "SAVE HOTSTART end_state.hsf" + (" NATIVE" if surface else "")
     files = [i for i, line in enumerate(out) if line.strip().upper().startswith("[FILES]")]
     if files:
-        out.insert(files[0] + 1, "SAVE HOTSTART end_state.hsf")
+        out.insert(files[0] + 1, row)
     else:
-        out += ["", "[FILES]", "SAVE HOTSTART end_state.hsf"]
+        out += ["", "[FILES]", row]
     return "\n".join(out) + "\n"
 
 
@@ -74,6 +78,9 @@ def main():
                         help="extra [OPTIONS] override applied to both runs")
     parser.add_argument("--expect-refusal", default=None, metavar="TEXT",
                         help="the plugin run must report this unsupported item and use the CPU")
+    parser.add_argument("--device-env", action="append", default=[], metavar="KEY=VALUE",
+                        help="extra environment for the device run only (a test switch such as "
+                             "OPENSWMM_FV_DEVICE_ALTERNATE=1)")
     args = parser.parse_args()
     # The engine runs inside each run folder, so every path must be absolute.
     args.engine = args.engine.resolve()
@@ -98,11 +105,15 @@ def main():
     cpu_env = {"OPENSWMM_FV_BACKEND": "cpu"}
     if args.expect_refusal is None:
         cpu_env["OPENSWMM_FV_SETTLE_SNAPSHOT"] = "1"
+    device_env = {"OPENSWMM_FV_BACKEND": args.backend,
+                  "OPENSWMM_GPU_PLUGIN_PATH": str(args.plugin_dir)}
+    for item in args.device_env:
+        key, value = item.split("=", 1)
+        device_env[key] = value
     logs = {}
     for tag, env, threads in (
             ("cpu", cpu_env, args.threads),
-            ("device", {"OPENSWMM_FV_BACKEND": args.backend,
-                        "OPENSWMM_GPU_PLUGIN_PATH": str(args.plugin_dir)}, args.threads)):
+            ("device", device_env, args.threads)):
         folder = args.output / tag
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
@@ -137,6 +148,16 @@ def main():
     elif "not used" in device_log or "backend not used" in device_report:
         raise AssertionError("the device backend stepped aside:\n" + device_log[-2000:])
 
+    def same_file(a, b):
+        """Byte-identical, except that a native hot start file's wall-clock timestamp (header
+        bytes 20-28, after the 16-byte magic and the version) and the CRC32 over the whole file
+        (its last 4 bytes) are left out: the two runs write the file in different seconds."""
+        x, y = a.read_bytes(), b.read_bytes()
+        if (x.startswith(b"OPENSWMM_HS_V1") and y.startswith(b"OPENSWMM_HS_V1") and
+                len(x) == len(y) and len(x) > 32):
+            return x[:20] + x[28:-4] == y[:20] + y[28:-4]
+        return x == y
+
     failures = []
     for item in ("out.out", "end_state.hsf"):
         a, b = args.output / "cpu" / item, args.output / "device" / item
@@ -144,7 +165,7 @@ def main():
             failures.append(f"{item}: missing")
         elif a.stat().st_size == 0:
             failures.append(f"{item}: empty")
-        elif not filecmp.cmp(a, b, shallow=False):
+        elif not same_file(a, b):
             failures.append(f"{item}: differs")
     cpu_lines = stable_report(args.output / "cpu" / "out.rpt")
     dev_lines = stable_report(args.output / "device" / "out.rpt")

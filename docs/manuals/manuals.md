@@ -28,10 +28,16 @@ See @ref authors for the full list of authors and contributors.
       water age and heat, and surface quality on the mesh.
 * C API Reference
     * The OpenSWMM Engine v6 C API is organized by domain into 31 public headers.
-      See the [Modules](modules.html) page for the full API reference generated from
+      See the [Topics](topics.html) page for the full API reference generated from
       the `include/openswmm/engine/` headers.
     * Start with @ref openswmm_engine.h for the engine lifecycle, then explore
       domain-specific headers such as @ref openswmm_nodes.h, @ref openswmm_links.h,
       and @ref openswmm_model.h.
 * Changelog — see [CHANGELOG.md](../../CHANGELOG.md) for the complete list of
   changes in each release.
+* Developer Notes
+    * The Chebyshev-Compressed Cross-Section (@ref dev_cheb_section) — design
+      rationale for `POLYGON` cross-sections and `XSECT_GEOMETRY EXACT`.
+    * Known Defects in the Legacy SWMM 5.2.4 Solver (@ref legacy_defects) —
+      register of inherited defects that the LEGACY bit-parity contract
+      deliberately preserves, what was measured, and how to avoid each.

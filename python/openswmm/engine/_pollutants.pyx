@@ -220,6 +220,25 @@ cdef class Pollutant:
         _check_fresh(self)
         _check(swmm_pollutant_set_dwf_conc(_h(self._solver), self._index, value))
 
+    @property
+    def inflow_conc(self) -> float:
+        """Default concentration of direct ``[INFLOWS]`` FLOW inflows (pollutant units).
+
+        The ``[POLLUTANTS]`` Cinflow column: every FLOW inflow carries it unless
+        the node has its own CONCEN or MASS row for this pollutant, which
+        displaces it, as a DWF pollutant row displaces L{dwf_conc}. Settable
+        while the simulation is running; a negative value is refused.
+        """
+        _check_fresh(self)
+        cdef double v = 0.0
+        _check(swmm_pollutant_get_inflow_conc(_h(self._solver), self._index, &v))
+        return v
+
+    @inflow_conc.setter
+    def inflow_conc(self, double value) -> None:
+        _check_fresh(self)
+        _check(swmm_pollutant_set_inflow_conc(_h(self._solver), self._index, value))
+
     # ---- Snow-only flag --------------------------------------------
 
     @property

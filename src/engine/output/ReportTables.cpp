@@ -177,7 +177,9 @@ ReportTable nodeInflow(const SimulationContext& ctx, int only_row) {
                  {"Lateral Inflow Volume", u.vol},
                  {"Total Inflow Volume", u.vol},
                  {"Flow Balance Error", "%"},
-                 {"Flow Balance Error Volume", u.si ? "ltr" : "gal"}};
+                 {"Flow Balance Error Volume", u.si ? "ltr" : "gal"},
+                 {"Error Volume", u.vol},      // #41: always, in the table's volume units
+                 {"Time-Step Critical", "%"}}; // #41: % of routed steps Courant critical
     t.reported = routingReported(ctx);
     if (!t.reported)
         return t;
@@ -208,6 +210,8 @@ ReportTable nodeInflow(const SimulationContext& ctx, int only_row) {
                 r.values[5] = (in_v - out_v) / out_v * 100.0;
                 blankColumns(r, {6});
             }
+            r.values.push_back((in_v - out_v) * u.Vcf);
+            r.values.push_back(ctx.courant_critical_percent(0, j));
             return r;
         });
     return t;
@@ -459,86 +463,96 @@ ReportTable linkFlow(const SimulationContext& ctx, int only_row) {
                  {"Time of Max Occurrence", "days"},
                  {"Maximum |Veloc|", u.vel},
                  {"Max/Full Flow", ""},
-                 {"Max/Full Depth", ""}};
+                 {"Max/Full Depth", ""},
+                 {"Time-Step Critical", "%"},     // #41: % of routed steps Courant critical
+                 {"Flow Instability Index", ""}}; // #41
     t.reported = routingReported(ctx);
     if (!t.reported)
         return t;
 
     for (int j = 0; j < ctx.n_links(); ++j)
         listRow(t, only_row, [&] {
-            auto uj = static_cast<std::size_t>(j);
-            int lt = static_cast<int>(ctx.links.type[uj]);
+            // The row's own cells, whose early returns end a pump, dummy or outlet
+            // row; then the two columns every row carries (#41).
+            ReportRow r = [&] {
+                auto uj = static_cast<std::size_t>(j);
+                int lt = static_cast<int>(ctx.links.type[uj]);
 
-            double mf = ctx.links.stat_max_flow[uj] * u.Qcf;      // CFS → display
-            double mv = ctx.links.stat_max_veloc[uj] * u.len_ucf; // ft/s → display
-            double fill = ctx.links.stat_max_filling[uj];
+                double mf = ctx.links.stat_max_flow[uj] * u.Qcf;      // CFS → display
+                double mv = ctx.links.stat_max_veloc[uj] * u.len_ucf; // ft/s → display
+                double fill = ctx.links.stat_max_filling[uj];
 
-            // Flow ratio (using CFS values, not display)
-            double flow_ratio = 0.0;
-            if (lt == static_cast<int>(LinkType::CONDUIT)) {
-                const int cr = ctx.link_subtypes.conduit_row(j);
-                const auto& CD = ctx.link_subtypes.conduits;
-                double mf_cfs = ctx.links.stat_max_flow[uj];
-                double qf = (cr >= 0) ? CD.q_full[static_cast<size_t>(cr)] : 0.0;
-                int barrels = std::max((cr >= 0) ? CD.barrels[static_cast<size_t>(cr)] : 1, 1);
-                flow_ratio = (qf > 0.0) ? mf_cfs / qf / static_cast<double>(barrels) : 0.0;
-            }
+                // Flow ratio (using CFS values, not display)
+                double flow_ratio = 0.0;
+                if (lt == static_cast<int>(LinkType::CONDUIT)) {
+                    const int cr = ctx.link_subtypes.conduit_row(j);
+                    const auto& CD = ctx.link_subtypes.conduits;
+                    double mf_cfs = ctx.links.stat_max_flow[uj];
+                    double qf = (cr >= 0) ? CD.q_full[static_cast<size_t>(cr)] : 0.0;
+                    int barrels = std::max((cr >= 0) ? CD.barrels[static_cast<size_t>(cr)] : 1, 1);
+                    flow_ratio = (qf > 0.0) ? mf_cfs / qf / static_cast<double>(barrels) : 0.0;
+                }
 
-            const double date = ctx.links.stat_max_flow_date[uj];
+                const double date = ctx.links.stat_max_flow_date[uj];
 
-            // Row layout of legacy writeLinkFlows (statsrpt.c). A link with no
-            // [XSECTIONS] row keeps xsect.type DUMMY (0) there — pumps and
-            // outlets — and an IRREGULAR section prints CHANNEL.
-            const auto shape = ctx.links.xsect_shape[uj];
-            const bool pump = lt == static_cast<int>(LinkType::PUMP);
-            const bool dummy =
-                !pump && (shape == XsectShape::DUMMY || lt == static_cast<int>(LinkType::OUTLET));
-            ReportRow r = makeRow(
-                SWMM_SUMMARY_OBJECT_LINK, j,
-                dummy                            ? "DUMMY"
-                : shape == XsectShape::IRREGULAR ? "CHANNEL"
-                                                 : linkTypeWord(lt),
-                {mf, elapsedDays(date, ctx.options.report_start), mv, flow_ratio, fill}, date);
+                // Row layout of legacy writeLinkFlows (statsrpt.c). A link with no
+                // [XSECTIONS] row keeps xsect.type DUMMY (0) there — pumps and
+                // outlets — and an IRREGULAR section prints CHANNEL.
+                const auto shape = ctx.links.xsect_shape[uj];
+                const bool pump = lt == static_cast<int>(LinkType::PUMP);
+                const bool dummy = !pump && (shape == XsectShape::DUMMY ||
+                                             lt == static_cast<int>(LinkType::OUTLET));
+                ReportRow r = makeRow(
+                    SWMM_SUMMARY_OBJECT_LINK, j,
+                    dummy                            ? "DUMMY"
+                    : shape == XsectShape::IRREGULAR ? "CHANNEL"
+                                                     : linkTypeWord(lt),
+                    {mf, elapsedDays(date, ctx.options.report_start), mv, flow_ratio, fill}, date);
 
-            // Pumps: max flow over the pump curve's largest flow (legacy
-            // Link.qFull, link.c:1505-1516; 0 for an ideal pump).
-            if (lt == static_cast<int>(LinkType::PUMP)) {
-                double q_full = 0.0;
-                const int pr = ctx.link_subtypes.pump_row(j);
-                if (pr >= 0) {
-                    const int ci = ctx.link_subtypes.pumps.curve[static_cast<std::size_t>(pr)];
-                    if (ci >= 0 && ci < static_cast<int>(ctx.tables.tables.size())) {
-                        const auto& ty = ctx.tables.tables[static_cast<std::size_t>(ci)].y;
-                        if (!ty.empty())
-                            q_full = *std::max_element(ty.begin(), ty.end()) / u.Qcf;
+                // Pumps: max flow over the pump curve's largest flow (legacy
+                // Link.qFull, link.c:1505-1516; 0 for an ideal pump).
+                if (lt == static_cast<int>(LinkType::PUMP)) {
+                    double q_full = 0.0;
+                    const int pr = ctx.link_subtypes.pump_row(j);
+                    if (pr >= 0) {
+                        const int ci = ctx.link_subtypes.pumps.curve[static_cast<std::size_t>(pr)];
+                        if (ci >= 0 && ci < static_cast<int>(ctx.tables.tables.size())) {
+                            const auto& ty = ctx.tables.tables[static_cast<std::size_t>(ci)].y;
+                            if (!ty.empty())
+                                q_full = *std::max_element(ty.begin(), ty.end()) / u.Qcf;
+                        }
+                    }
+                    if (q_full > 0.0) {
+                        r.values[3] = ctx.links.stat_max_flow[uj] / q_full;
+                        blankColumns(r, {2, 4});
+                        r.truncated = true;
+                        return r;
                     }
                 }
-                if (q_full > 0.0) {
-                    r.values[3] = ctx.links.stat_max_flow[uj] / q_full;
-                    blankColumns(r, {2, 4});
+                if (dummy || pump) {
+                    blankColumns(r, {2, 3, 4});
                     r.truncated = true;
                     return r;
                 }
-            }
-            if (dummy || pump) {
-                blankColumns(r, {2, 3, 4});
-                r.truncated = true;
+
+                if (lt != static_cast<int>(LinkType::CONDUIT))
+                    blankColumns(r, {2, 3});
+
+                // Max/full depth; a bottom orifice has no full depth.
+                bool no_full_depth = ctx.links.xsect_y_full[uj] <= 0.0;
+                if (lt == static_cast<int>(LinkType::ORIFICE)) {
+                    const int orow = ctx.link_subtypes.orifice_row(j);
+                    if (orow >= 0 &&
+                        ctx.link_subtypes.orifices.orifice_type[static_cast<std::size_t>(orow)] ==
+                            0.0)
+                        no_full_depth = true;
+                }
+                if (no_full_depth)
+                    blankColumns(r, {4});
                 return r;
-            }
-
-            if (lt != static_cast<int>(LinkType::CONDUIT))
-                blankColumns(r, {2, 3});
-
-            // Max/full depth; a bottom orifice has no full depth.
-            bool no_full_depth = ctx.links.xsect_y_full[uj] <= 0.0;
-            if (lt == static_cast<int>(LinkType::ORIFICE)) {
-                const int orow = ctx.link_subtypes.orifice_row(j);
-                if (orow >= 0 &&
-                    ctx.link_subtypes.orifices.orifice_type[static_cast<std::size_t>(orow)] == 0.0)
-                    no_full_depth = true;
-            }
-            if (no_full_depth)
-                blankColumns(r, {4});
+            }();
+            r.values.push_back(ctx.courant_critical_percent(1, j));
+            r.values.push_back(ctx.flow_instability_index(j));
             return r;
         });
     return t;

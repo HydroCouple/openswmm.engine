@@ -17,6 +17,7 @@
 #include "../data/SurfaceStateData.hpp"
 #include "../data/SolverOptions2D.hpp"
 #include "../../core/CompletedSourceArchive.hpp"
+#include "../../core/FileIO.hpp"
 #include "../../core/SimulationContext.hpp"
 #include <atomic>
 #include <cmath>
@@ -266,7 +267,7 @@ void meshStateImpl(Archive& a, SurfaceStateData& s) {
 void publish(const std::string& path, const std::string& bytes) {
     static std::atomic<uint64_t> serial{0};
     const auto part = path + ".source-part-" + std::to_string(++serial);
-    FILE* file = std::fopen(part.c_str(), "wbx");
+    FILE* file = openswmm::io::fopen_write(part.c_str(), "wbx");
     if (!file)
         throw std::runtime_error("Cannot create source checkpoint publication file.");
     const bool written = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
@@ -288,6 +289,8 @@ void publish(const std::string& path, const std::string& bytes) {
  * @param[in,out] a Sequential archive with matching prepared model and fixed extents.
  * @param[in,out] s Surface runtime state, progressively decoded on read and validated in both
  * modes.
+ * @param[in] statistics True also archives the statistics block (meshStatistics()); false writes
+ * or reads a payload without it.
  * @throws std::runtime_error On unsupported profiles, shape/value or participant errors.
  * @note Delegates to meshStateImpl(); no rollback, model reconstruction or pointer ownership
  * transfer occurs. Callers stage private state before publishing a restore.
@@ -365,6 +368,12 @@ void checkpoint::meshModel(Archive& a, const MeshData& mesh, const SolverOptions
     if (o.coupling_pond_mode != CouplingPondMode2D::FOOTPRINT || o.coupling_pond_relax != 0 ||
         o.coupling_rim_band >= 0 || o.coupling_equalize >= 0)
         a(o.coupling_pond_mode, o.coupling_pond_relax, o.coupling_rim_band, o.coupling_equalize);
+    // The order-2 time scheme joins the identity only for HANCOCK, so a HANCOCK state never
+    // restores into an RK2 or first-order run and every other identity keeps its encoding.
+    if (o.order2_time_scheme != 0) {
+        std::string scheme = "ORDER2_TIME_SCHEME HANCOCK v1";
+        a(scheme, o.order2_time_scheme);
+    }
     a(t.n_species, t.n_cells, t.n_pollut, t.n_msx, t.age_row, t.temp_row, t.row_names, t.rain_conc,
       t.bc_conc);
     a.sequence(t.bc_quality_rows, [&](auto& b) { a(b.slot, b.species, b.conc); });

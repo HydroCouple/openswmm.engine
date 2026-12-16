@@ -18,6 +18,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 namespace openswmm {
 namespace {
@@ -100,6 +101,26 @@ std::string joined(const std::vector<std::string>& items) {
     return result;
 }
 /**
+ * @brief Whether a dataset only stands for a NetCDF-4 dimension that has no variable.
+ * @param[in] dataset Live dataset identifier.
+ * @return True when its NAME attribute is the text netCDF-C gives such a dimension; such a
+ *         dataset is never written and holds no result.
+ */
+bool dimensionOnly(hid_t dataset) {
+    if (H5Aexists(dataset, "NAME") <= 0)
+        return false;
+    H5Handle attr(H5Aopen(dataset, "NAME", H5P_DEFAULT), H5Aclose);
+    H5Handle type(H5Aget_type(attr.id), H5Tclose);
+    if (H5Tget_class(type.id) != H5T_STRING || H5Tis_variable_str(type.id) != 0)
+        return false;
+    std::string value(H5Tget_size(type.id), '\0');
+    if (H5Aread(attr.id, type.id, value.data()) < 0)
+        return false;
+    static constexpr std::string_view prefix =
+        "This is a netCDF dimension but not a netCDF variable";
+    return std::string_view(value).substr(0, prefix.size()) == prefix;
+}
+/**
  * @brief Recursively append supported dataset paths beneath an HDF5 group.
  * @param[in] group Live group/file identifier whose links are enumerated in name order.
  * @param[in] prefix Absolute path of the current group; empty for the root group.
@@ -136,7 +157,8 @@ void collect(hid_t group, const std::string& prefix, std::vector<std::string>& n
         if (H5Iget_type(child.id) == H5I_DATASET) {
             H5Handle type(H5Dget_type(child.id), H5Tclose);
             auto kind = H5Tget_class(type.id);
-            if (kind == H5T_INTEGER || kind == H5T_FLOAT || kind == H5T_STRING)
+            if ((kind == H5T_INTEGER || kind == H5T_FLOAT || kind == H5T_STRING) &&
+                !dimensionOnly(child.id))
                 names.push_back(path);
         }
     }
@@ -218,7 +240,13 @@ std::string Output2DReader::attributes(const char* path) const {
         std::string name(static_cast<size_t>(length) + 1, '\0');
         check(static_cast<herr_t>(H5Aget_name(attr.id, name.size(), name.data())));
         name.resize(static_cast<size_t>(length));
-        names.push_back(name);
+        // Only what attribute() can read: the NetCDF dimension links (DIMENSION_LIST,
+        // REFERENCE_LIST) hold object references, and a caller reading every listed name
+        // would fail on them.
+        H5Handle type(H5Aget_type(attr.id), H5Tclose);
+        const auto kind = H5Tget_class(type.id);
+        if (kind == H5T_STRING || kind == H5T_INTEGER || kind == H5T_FLOAT)
+            names.push_back(name);
     }
     return joined(names);
 }

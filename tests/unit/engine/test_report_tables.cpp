@@ -670,7 +670,8 @@ std::vector<Fmt> columnFormats(int table, std::size_t columns) {
     case SWMM_SUMMARY_NODE_DEPTH:
         return {F::F2, F::F2, F::F2, F::Time, F::F2};
     case SWMM_SUMMARY_NODE_INFLOW:
-        return {F::Flow, F::Flow, F::Time, F::G3, F::G3, F::Balance, F::BalanceVolume};
+        return {F::Flow,    F::Flow,          F::Time, F::G3, F::G3,
+                F::Balance, F::BalanceVolume, F::G3,   F::F2};
     case SWMM_SUMMARY_NODE_SURCHARGE:
         return {F::F2, F::F3, F::F3};
     case SWMM_SUMMARY_NODE_FLOODING:
@@ -773,6 +774,9 @@ void expectLinkFlowLine(const DeckRun& run, const SummaryTable& t, const Summary
     EXPECT_EQ(slice(53, 10), std::isnan(vel) ? "" : vel > 50.0 ? ">50.00" : fmt("%.2f", vel));
     EXPECT_EQ(slice(63, 8), std::isnan(ratio) ? "" : fmt("%.2f", ratio));
     EXPECT_EQ(slice(71, 8), std::isnan(depth) ? "" : fmt("%.2f", depth));
+    // #41: every row carries the time-step-critical share and the flow instability index.
+    EXPECT_EQ(slice(79, 12), fmt("%.2f", row.values[5]));
+    EXPECT_EQ(slice(91, 12), fmt("%.0f", row.values[6]));
 }
 
 /** Tables whose rows carry the report's type column. */
@@ -845,7 +849,9 @@ void expectColumns(const std::vector<SummaryTable>& tables, bool si) {
                                      {"Lateral Inflow Volume", vol},
                                      {"Total Inflow Volume", vol},
                                      {"Flow Balance Error", "%"},
-                                     {"Flow Balance Error Volume", si ? "ltr" : "gal"}},
+                                     {"Flow Balance Error Volume", si ? "ltr" : "gal"},
+                                     {"Error Volume", vol},
+                                     {"Time-Step Critical", "%"}},
                                     {{"Hours Surcharged", "hours"},
                                      {"Max. Height Above Crown", len},
                                      {"Min. Depth Below Rim", len}},
@@ -873,7 +879,9 @@ void expectColumns(const std::vector<SummaryTable>& tables, bool si) {
                                      {"Time of Max Occurrence", "days"},
                                      {"Maximum |Veloc|", vel},
                                      {"Max/Full Flow", ""},
-                                     {"Max/Full Depth", ""}},
+                                     {"Max/Full Depth", ""},
+                                     {"Time-Step Critical", "%"},
+                                     {"Flow Instability Index", ""}},
                                     {{"Adjusted/Actual Length", ""},
                                      {"Dry", ""},
                                      {"Up Dry", ""},

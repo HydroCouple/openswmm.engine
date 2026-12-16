@@ -2083,7 +2083,7 @@ TEST(GwTransportKernel, FlowReversalCannotWithdrawFutureInjectionAndClosesAcross
 TEST(GwTransportKernel, CoupledGroundwaterRejectsUnsupportedRk2Route) {
     auto body = forcingDeck("");
     const auto at = body.find("[2D_OPTIONS]\n");
-    body.insert(at + 13, "RECONSTRUCTION_ORDER 2\n");
+    body.insert(at + 13, "RECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME RK2\n");
     Deck r = open("groundwater_rk2", body);
     ASSERT_TRUE(r.opened);
     EXPECT_NE(swmm_engine_initialize(r.e), SWMM_OK);
@@ -2095,7 +2095,9 @@ TEST(GwTransportKernel, CoupledGroundwaterRk2IgnoresSubcatchmentOffTheMesh) {
     auto order2 = [](std::string body) {
         const std::string li = "MOMENTUM_EQUATION LOCAL_INERTIAL\n";
         const auto at = body.find(li);
-        body.replace(at, li.size(), "MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\n");
+        body.replace(
+            at, li.size(),
+            "MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME RK2\n");
         return body;
     };
     const std::string catchment = "[SUBCATCHMENTS]\nS1 RG1 J1 1 50 100 0.5 0\n\n"
@@ -2141,6 +2143,265 @@ TEST(GwTransportKernel, CoupledGroundwaterRk2IgnoresSubcatchmentOffTheMesh) {
     EXPECT_GT(wet, 0.5); // rain reached the aquifer
     finish(with);
     finish(without);
+}
+// ORDER2_TIME_SCHEME HANCOCK is single-stage, so coupled groundwater integrates it as it does
+// order 1 (no SSP-RK2 owner), and the water and species ledgers close as they do under RK2.
+// Bound on the RK2 vs one-stage table gap on the pan below: 0.29 m while covered dry cells were
+// forced face-active under RK2, 0.023 m once they stay source-only; what remains is RK2's
+// per-stage offer against the held INFIL_STEP integral the one-stage schemes take.
+constexpr double kRk2TableGapM = 0.05;
+// FULL_SWE order 1 runs too, as the single-stage reference for the recorded table gaps.
+TEST(GwTransportKernel, CoupledGroundwaterHancockIntegratesSingleStage) {
+    std::vector<double> hg[3];
+    const char* schemes[] = {"RK2", "HANCOCK", "ORDER1"};
+    for (int k = 0; k < 3; ++k) {
+        const std::string scheme = schemes[k];
+        auto body = deck(Mesh::Tri);
+        const std::string li = "MOMENTUM_EQUATION LOCAL_INERTIAL\n";
+        body.replace(body.find(li), li.size(),
+                     k == 2 ? std::string("MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 1\n")
+                            : "MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\n"
+                              "ORDER2_TIME_SCHEME " +
+                                  scheme + "\n");
+        Deck r = open("order2_groundwater_" + scheme, body);
+        ASSERT_TRUE(r.opened) << scheme;
+        ASSERT_TRUE(run(r)) << scheme << ": " << r.eng->context().error_message;
+        const auto& w = r.eng->context().warnings;
+        EXPECT_EQ(std::any_of(w.begin(), w.end(),
+                              [](const std::string& line) {
+                                  return line.find("Coupled groundwater SSP-RK2") !=
+                                         std::string::npos;
+                              }),
+                  k == 0)
+            << scheme;
+        const auto& gw = r.eng->surfaceRouter2D().subsurface();
+        EXPECT_NEAR(gw.state().continuityResidual(), 0, 1e-7) << scheme;
+        const auto& t = gw.transport();
+        ASSERT_TRUE(t.active()) << scheme;
+        EXPECT_GT(t.gained_infil[0], 0.0) << scheme << ledgerDump(t, 0);
+        EXPECT_LT(std::fabs(t.residual(0)), 1.0e-10 * std::fabs(t.init_mass[0]))
+            << scheme << ledgerDump(t, 0);
+        hg[k] = gw.state().hg;
+        double wet = 0;
+        for (double v : hg[k])
+            wet = std::max(wet, v);
+        EXPECT_GT(wet, 0.5) << scheme; // rain reached the aquifer
+        finish(r);
+    }
+    const auto gap = [&](int a, int b) {
+        EXPECT_EQ(hg[a].size(), hg[b].size());
+        double g = 0;
+        for (std::size_t c = 0; c < hg[a].size() && c < hg[b].size(); ++c)
+            g = std::max(g, std::fabs(hg[a][c] - hg[b][c]));
+        return g;
+    };
+    const double rk2_vs_order1 = gap(0, 2), hancock_vs_order1 = gap(1, 2);
+    RecordProperty("max_hg_gap_hancock_vs_rk2_m", std::to_string(gap(1, 0)));
+    RecordProperty("max_hg_gap_order1_vs_rk2_m", std::to_string(rk2_vs_order1));
+    RecordProperty("max_hg_gap_hancock_vs_order1_m", std::to_string(hancock_vs_order1));
+    // RK2 moves water above H_MOVE only, like the one-stage schemes, so its tables end close to
+    // theirs (they ended 0.29 m apart while covered dry cells were forced face-active).
+    EXPECT_LT(rk2_vs_order1, kRk2TableGapM)
+        << "RK2 vs ORDER1 " << rk2_vs_order1 << " m; HANCOCK vs ORDER1 " << hancock_vs_order1;
+}
+// Diagnostic, not a gate (2026-12-12): RK2's two-stage coupled groundwater and the one-stage
+// coupling end 0.29 m apart on the busy pan above. Runs both at three step sizes (a gap that
+// shrinks with the step is discretization error, one that stays is a modeling difference) and
+// writes each run's time series and cumulative ledgers to kOutDir/gw_gap_<scheme>_dt<step>.csv.
+// The held infiltration rate refreshes on INFIL_STEP (here WET_STEP, 60 s) whatever the routing
+// step, so each step also runs with INFIL_STEP equal to it (the files ending _infil).
+// Run it by name with --gtest_also_run_disabled_tests.
+TEST(GwTransportKernel, DISABLED_DiagnoseRk2VersusSingleStageCoupling) {
+    for (const bool held : {false, true})
+        for (const std::string step : {"5", "1", "0.2"})
+            for (const bool rk2 : {true, false}) {
+                const std::string scheme = rk2 ? "rk2" : "order1";
+                auto body = deck(Mesh::Tri);
+                for (const auto& [from, to] :
+                     {std::pair<std::string, std::string>{
+                          "MOMENTUM_EQUATION LOCAL_INERTIAL\n",
+                          std::string("MOMENTUM_EQUATION FULL_SWE\n"
+                                      "RECONSTRUCTION_ORDER ") +
+                              (rk2 ? "2\nORDER2_TIME_SCHEME RK2" : "1") + "\n"},
+                      {"ROUTING_STEP         5\n", "ROUTING_STEP         " + step + "\n"},
+                      {"MAX_TIMESTEP 5\n", "MAX_TIMESTEP " + step + "\n" +
+                                               (held ? "INFIL_STEP " + step + "\n" : "")}}) {
+                    const auto at = body.find(from);
+                    ASSERT_NE(at, std::string::npos) << from;
+                    body.replace(at, from.size(), to);
+                }
+                const std::string tag = "gw_gap_" + scheme + "_dt" + step + (held ? "_infil" : "");
+                Deck r = open(tag, body);
+                ASSERT_TRUE(r.opened) << tag;
+                ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << r.eng->context().error_message;
+                ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+                r.started = true;
+                std::ofstream csv(kOutDir / (tag + ".csv"));
+                csv << "t_s,hg0,hg1,hu0,hu1,depth0,depth1,infil_in,recharge,deep,node,dunne,"
+                       "reject,et,lateral,surface_infil_out,rate0,rate1,remaining0,remaining1,"
+                       "front0,front1,interval0,interval1\n";
+                csv.precision(17);
+                const auto& gw = r.eng->surfaceRouter2D().subsurface().state();
+                const auto& surface = r.eng->surfaceRouter2D().state();
+                double elapsed = 1;
+                while (elapsed > 0) {
+                    ASSERT_EQ(swmm_engine_step(r.e, &elapsed), SWMM_OK)
+                        << tag << ": " << r.eng->context().error_message;
+                    csv << r.eng->context().current_time << ',' << gw.hg[0] << ',' << gw.hg[1]
+                        << ',' << gw.hu[0] << ',' << gw.hu[1] << ',' << surface.depth[0] << ','
+                        << surface.depth[1] << ',' << gw.led_infil_in << ',' << gw.led_recharge
+                        << ',' << gw.led_deep << ',' << gw.led_node << ',' << gw.led_dunne << ','
+                        << gw.led_reject << ',' << gw.led_et << ',' << gw.led_lateral << ','
+                        << r.eng->context().mass_balance_2d.infil_out << ','
+                        << surface.infil_rate[0] << ',' << surface.infil_rate[1] << ','
+                        << gw.infil_remaining[0] << ',' << gw.infil_remaining[1] << ','
+                        << gw.wetting_front[0] << ',' << gw.wetting_front[1] << ','
+                        << gw.infil_interval[0] << ',' << gw.infil_interval[1] << '\n';
+                }
+                EXPECT_NEAR(gw.continuityResidual(), 0, 1e-7) << tag;
+                finish(r);
+            }
+}
+// Diagnostic companion: the same pan, both schemes, with the aquifer removed (surface
+// infiltration only), at a 1 s step. Separates a surface difference from a coupling one.
+// The "_spread" runs also drop rain and infiltration and start 3 mm deep on one cell and dry
+// on the other: does the water spread the same way under both schemes?
+// Writes kOutDir/gw_gap_<scheme>_nogw.csv and gw_gap_<scheme>_spread.csv.
+TEST(GwTransportKernel, DISABLED_DiagnoseRk2VersusOrder1WithoutAquifer) {
+    for (const bool spread : {false, true})
+        for (const bool rk2 : {true, false}) {
+            const std::string scheme = rk2 ? "rk2" : "order1";
+            auto body = deck(Mesh::Tri);
+            const auto gw_from = body.find("[2D_AQUIFER_OPTIONS]");
+            const auto gw_to = body.find("[COORDINATES]");
+            ASSERT_NE(gw_from, std::string::npos);
+            ASSERT_NE(gw_to, std::string::npos);
+            body.erase(gw_from, gw_to - gw_from);
+            std::vector<std::pair<std::string, std::string>> edits = {
+                {"MOMENTUM_EQUATION LOCAL_INERTIAL\n",
+                 std::string("MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER ") +
+                     (rk2 ? "2\nORDER2_TIME_SCHEME RK2" : "1") + "\n"},
+                {"ROUTING_STEP         5\n", "ROUTING_STEP         1\n"},
+                {"MAX_TIMESTEP 5\n", "MAX_TIMESTEP 1\n"}};
+            if (spread) {
+                edits.push_back({"RAIN  0:00  20.0\n", "RAIN  0:00  0.0\n"});
+                edits.push_back(
+                    {"[2D_INFILTRATION_DEFAULTS]\n*  CONSTANT  40.0  -  -  -  -\n\n", ""});
+                edits.push_back({"0 1 2 0.03 0.0\n", "0 1 2 0.03 0.003\n"});
+            }
+            for (const auto& [from, to] : edits) {
+                const auto at = body.find(from);
+                ASSERT_NE(at, std::string::npos) << from;
+                body.replace(at, from.size(), to);
+            }
+            const std::string tag = "gw_gap_" + scheme + (spread ? "_spread" : "_nogw");
+            Deck r = open(tag, body);
+            ASSERT_TRUE(r.opened) << tag;
+            ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << r.eng->context().error_message;
+            ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+            r.started = true;
+            std::ofstream csv(kOutDir / (tag + ".csv"));
+            csv << "t_s,depth0,depth1,surface_infil_out\n";
+            csv.precision(17);
+            const auto& surface = r.eng->surfaceRouter2D().state();
+            double elapsed = 1;
+            while (elapsed > 0) {
+                ASSERT_EQ(swmm_engine_step(r.e, &elapsed), SWMM_OK)
+                    << tag << ": " << r.eng->context().error_message;
+                csv << r.eng->context().current_time << ',' << surface.depth[0] << ','
+                    << surface.depth[1] << ',' << r.eng->context().mass_balance_2d.infil_out
+                    << '\n';
+            }
+            finish(r);
+        }
+}
+// The two-stage scheme publishes its own instantaneous offer at every stage, which keeps its
+// coupling second order: the published interval is the stage, never the INFIL_STEP cadence, and
+// the intake does not answer INFIL_STEP (the one-stage schemes take the held cadence offer).
+TEST(GwTransportKernel, CoupledGroundwaterRk2PublishesItsOfferEveryStage) {
+    double intake[2] = {0, 0};
+    for (const bool held : {false, true}) {
+        auto body = deck(Mesh::Tri);
+        for (const auto& [from, to] :
+             {std::pair<std::string, std::string>{
+                  "MOMENTUM_EQUATION LOCAL_INERTIAL\n",
+                  "MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME RK2\n"},
+              {"MAX_TIMESTEP 5\n",
+               std::string("MAX_TIMESTEP 5\n") + (held ? "INFIL_STEP 1\n" : "")}}) {
+            const auto at = body.find(from);
+            ASSERT_NE(at, std::string::npos) << from;
+            body.replace(at, from.size(), to);
+        }
+        const std::string tag = std::string("rk2_stage_offer") + (held ? "_infil1" : "_infil60");
+        Deck r = open(tag, body);
+        ASSERT_TRUE(r.opened) << tag;
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << r.eng->context().error_message;
+        ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+        r.started = true;
+        const auto& gw = r.eng->surfaceRouter2D().subsurface().state();
+        double elapsed = 1;
+        while (elapsed > 0) {
+            ASSERT_EQ(swmm_engine_step(r.e, &elapsed), SWMM_OK)
+                << tag << ": " << r.eng->context().error_message;
+            // The start-up offer carries the 60 s WET_STEP cadence until the marcher's first
+            // step (inside the first 5 s routing step); every offer after it is a stage.
+            if (r.eng->context().current_time < 5.0)
+                continue;
+            for (int c = 0; c < 2; ++c) {
+                EXPECT_GT(gw.infil_interval[c], 0.0) << tag << " cell " << c;
+                EXPECT_LE(gw.infil_interval[c], 5.0)
+                    << tag << " cell " << c << " at t=" << r.eng->context().current_time;
+            }
+        }
+        EXPECT_NEAR(gw.continuityResidual(), 0, 1e-7) << tag;
+        intake[held] = gw.led_infil_in;
+        EXPECT_GT(intake[held], 0.0) << tag;
+        RecordProperty(held ? "intake_infil_step_1_m3" : "intake_infil_step_60_m3",
+                       std::to_string(intake[held]));
+        finish(r);
+    }
+    // The stage offer reads the pond itself, so the cadence of the held offer does not matter.
+    EXPECT_NEAR(intake[1], intake[0], 1e-9 * intake[0])
+        << "60 s: " << intake[0] << " 1 s: " << intake[1];
+}
+
+// Water shallower than H_MOVE does not move between aquifer-covered cells under either order-2
+// scheme: 3 mm beside a dry covered cell, no rain, stays where it is (it infiltrates in place).
+TEST(GwTransportKernel, CoupledGroundwaterKeepsShallowWaterStillBelowHMove) {
+    for (const std::string scheme : {"RK2", "HANCOCK"}) {
+        auto body = deck(Mesh::Tri);
+        for (const auto& [from, to] :
+             {std::pair<std::string, std::string>{
+                  "MOMENTUM_EQUATION LOCAL_INERTIAL\n",
+                  "MOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME " +
+                      scheme + "\n"},
+              {"RAIN  0:00  20.0\n", "RAIN  0:00  0.0\n"},
+              {"0 1 2 0.03 0.0\n", "0 1 2 0.03 0.003\n"}}) {
+            const auto at = body.find(from);
+            ASSERT_NE(at, std::string::npos) << from;
+            body.replace(at, from.size(), to);
+        }
+        const std::string tag = "gw_still_" + scheme;
+        Deck r = open(tag, body);
+        ASSERT_TRUE(r.opened) << tag;
+        ASSERT_EQ(swmm_engine_initialize(r.e), SWMM_OK) << r.eng->context().error_message;
+        ASSERT_EQ(swmm_engine_start(r.e, 1), SWMM_OK);
+        r.started = true;
+        const auto& surface = r.eng->surfaceRouter2D().state();
+        double elapsed = 1, moved = 0, deepest = 0;
+        while (elapsed > 0) {
+            ASSERT_EQ(swmm_engine_step(r.e, &elapsed), SWMM_OK)
+                << tag << ": " << r.eng->context().error_message;
+            deepest = std::max(deepest, surface.depth[1]);
+            for (const double q : surface.edge_flux)
+                moved = std::max(moved, std::fabs(q));
+        }
+        EXPECT_EQ(deepest, 0.0) << scheme << ": the dry covered cell took surface water";
+        EXPECT_EQ(moved, 0.0) << scheme << ": a face carried water below H_MOVE";
+        EXPECT_NEAR(r.eng->surfaceRouter2D().subsurface().state().continuityResidual(), 0, 1e-7)
+            << tag;
+        finish(r);
+    }
 }
 TEST(GwTransportKernel, AquiferOptionSnapshotsPreserveFullDoublePrecision) {
     Deck r = open("aquifer_option_precision", forcingDeck(""));
@@ -4395,6 +4656,7 @@ TEST(GwIntegrated, FullEngineAdvancesTheQualifiedWaterOnlyRk2Profile) {
         "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\n"
         "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 00:00:02\nREPORT_STEP 00:00:01\nROUTING_STEP .1\n"
         "[2D_OPTIONS]\nINTEGRATOR EXPLICIT\nMOMENTUM_EQUATION FULL_SWE\nRECONSTRUCTION_ORDER 2\n"
+        "ORDER2_TIME_SCHEME RK2\n"
         "LTS_TIERS 1\nMAX_TIMESTEP .05\nREPORT_2D NO\nEVAPORATION NO\n"
         "[2D_VERTICES]\n0 0 0\n4 0 0\n4 4 0\n0 4 0\n[2D_TRIANGLES]\n0 1 2 .03 .2\n0 2 3 .03 .2\n"
         "[2D_AQUIFER_OPTIONS]\nCLOSURE CLOSED_FORM\nNODE_ENROLMENT ROWS\nLINK_SEEPAGE NONE\nGW_ET NONE\n"
@@ -4540,6 +4802,9 @@ TEST(GwIntegrated, AvailableOpenmpPluginIsExecutedByASurfaceOnlyPositiveControl)
         status = swmm_engine_step(r.e, &elapsed);
     } while (status == SWMM_OK && elapsed > 0);
     ASSERT_EQ(status, SWMM_OK) << completionErrors(r);
+    // The plugin keeps the cell volumes on the device until a reader asks (plan S4); the engine's
+    // readers ask through the router, and so must a test that sums the state array itself.
+    r.eng->surfaceRouter2D().ensureHostSurface(openswmm::twoD::ISurfaceSolver::kHostVolume);
     EXPECT_NEAR(std::accumulate(surface.volume.begin(), surface.volume.end(), 0.), initial, 1e-10);
     ASSERT_EQ(swmm_2d_get_run_stats(r.e, &stats), SWMM_OK);
     EXPECT_GT(stats.steps, 0);

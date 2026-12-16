@@ -61,3 +61,26 @@ TEST(XsectErrorNamesLink, EveryRefusedConduitIsNamedInItsErrorLine) {
         EXPECT_TRUE(named) << id << " is not named by any ERROR line; first is: " << errors.front();
     }
 }
+
+// Legacy 5.3.0 reports the same refusals as ERROR 119 naming the link
+// (link.c:250, PR #188); v6 reported ERROR 211, so the two engines refused the
+// same deck with different codes.
+TEST(XsectErrorNamesLink, EveryRefusalIsErrorCode119LikeLegacy) {
+    EXPECT_NE(swmm_engine_run("xsect_review/IO-13_bad-xsections.inp", "xsect_review/_IO-13b.rpt",
+                              "xsect_review/_IO-13b.out", nullptr),
+              SWMM_OK);
+    const std::string want = "ERROR 119: invalid cross section for Link ";
+    std::ifstream rpt("xsect_review/_IO-13b.rpt");
+    int refusals = 0;
+    for (std::string line; std::getline(rpt, line);) {
+        const auto p = line.find("ERROR");
+        if (p == std::string::npos)
+            continue;
+        const std::string e = line.substr(p);
+        if (!namesWholeWord(e, "C1") && !namesWholeWord(e, "C2") && !namesWholeWord(e, "C3"))
+            continue;
+        ++refusals;
+        EXPECT_EQ(e.compare(0, want.size(), want), 0) << e;
+    }
+    EXPECT_EQ(refusals, 3) << "one refusal per conduit";
+}

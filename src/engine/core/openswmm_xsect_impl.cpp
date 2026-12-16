@@ -44,6 +44,8 @@
 #include "../hydraulics/Street.hpp"
 #include "../hydraulics/Transect.hpp"
 #include "../hydraulics/XSectBatch.hpp"
+#include "../hydraulics/XSectBoundary.hpp"
+#include "../hydraulics/ChebSection.hpp"
 #include "UnitConversion.hpp"
 #include "TypeHelpers.hpp"
 
@@ -69,6 +71,7 @@ using openswmm::transect::TransectData;
 struct XSectHandle {
     XSectParams params{};
     TransectData table{};                    ///< Owned; only populated for tabulated shapes.
+    openswmm::chebsec::ChebSection cheb{};   ///< Owned; only populated for a compiled boundary.
     XsectShape shape = XsectShape::CIRCULAR; ///< Public (storage) shape code.
     int unit_system = 0;                     ///< 0 = US, 1 = SI.
     int flow_units = 0;                      ///< FlowUnits code (0..5).
@@ -216,7 +219,8 @@ bool valid_input(double v) {
  * @return True only for IRREGULAR, CUSTOM or STREET_XSECT.
  */
 bool is_tabulated(XsectShape s) {
-    return s == XsectShape::IRREGULAR || s == XsectShape::CUSTOM || s == XsectShape::STREET_XSECT;
+    return s == XsectShape::IRREGULAR || s == XsectShape::CUSTOM || s == XsectShape::STREET_XSECT ||
+           s == XsectShape::POLYGON;
 }
 
 /**
@@ -226,7 +230,8 @@ bool is_tabulated(XsectShape s) {
  * @return True when s is within the contiguous enum range; does not validate shape parameters.
  */
 bool valid_shape(int s) {
-    return s >= static_cast<int>(XsectShape::CIRCULAR) && s <= static_cast<int>(XsectShape::DUMMY);
+    return s >= static_cast<int>(XsectShape::CIRCULAR) &&
+           s <= static_cast<int>(XsectShape::POLYGON);
 }
 
 // ============================================================================
@@ -407,13 +412,13 @@ double k_ycrit(const XSectParams& p, double q) {
     return openswmm::xsect::getYcrit(p, q);
 }
 
-const char* const kShapeNames[26] = {
+const char* const kShapeNames[27] = {
     "CIRCULAR",     "FILLED_CIRCULAR", "RECT_CLOSED", "RECT_OPEN",       "TRAPEZOIDAL",
     "TRIANGULAR",   "PARABOLIC",       "POWER",       "MODBASKETHANDLE", "EGGSHAPED",
     "HORSESHOE",    "GOTHIC",          "CATENARY",    "SEMIELLIPTICAL",  "BASKETHANDLE",
     "SEMICIRCULAR", "RECT_TRIANG",     "RECT_ROUND",  "HORIZ_ELLIPSE",   "VERT_ELLIPSE",
     "ARCH",         "IRREGULAR",       "CUSTOM",      "FORCE_MAIN",      "STREET_XSECT",
-    "DUMMY"};
+    "DUMMY",        "POLYGON"};
 
 } // namespace
 
@@ -615,6 +620,100 @@ SWMM_ENGINE_API int swmm_xsect_create_street(double width, double curb_height, d
     return SWMM_OK;
 }
 
+SWMM_ENGINE_API int swmm_xsect_create_polygon(const double* x, const double* y, const double* bulge,
+                                              int n, double scale, int is_open, int unit_system,
+                                              SWMM_XSect* out) {
+    CHECK_OUT(out);
+    *out = nullptr;
+    CHECK_OUT(x);
+    CHECK_OUT(y);
+    if (n < 3)
+        return SWMM_ERR_BADPARAM;
+    if (!valid_unit_system(unit_system))
+        return SWMM_ERR_BADPARAM;
+    if (!(scale > 0.0) || !std::isfinite(scale))
+        return SWMM_ERR_BADPARAM;
+
+    // The resolver's operations for an [XSECTIONS] POLYGON row: the scale is
+    // taken to feet first, then applied to the raw vertices. A bulge is
+    // dimensionless.
+    const double ucf =
+        openswmm::ucf::Ucf[openswmm::ucf::LENGTH][static_cast<std::size_t>(unit_system)];
+    const double k = scale / ucf;
+    const auto un = static_cast<std::size_t>(n);
+    std::vector<double> px(un), py(un);
+    for (std::size_t i = 0; i < un; ++i) {
+        px[i] = x[i] * k;
+        py[i] = y[i] * k;
+    }
+    std::vector<openswmm::xsboundary::BElem> elems;
+    if (openswmm::xsboundary::fromArcSpec(px.data(), py.data(), bulge, n, elems) != 0)
+        return SWMM_ERR_GEOMETRY;
+
+    auto h = std::make_unique<XSectHandle>();
+    if (openswmm::chebsec::compile(h->cheb, elems.data(), static_cast<int>(elems.size()),
+                                   is_open != 0) != 0)
+        return SWMM_ERR_GEOMETRY;
+    if (!(h->cheb.y_full > 0.0) || !(h->cheb.a_full > 0.0))
+        return SWMM_ERR_GEOMETRY;
+
+    h->shape = XsectShape::POLYGON;
+    h->unit_system = unit_system;
+    h->flow_units = kFlowUnitsForSystem[static_cast<std::size_t>(unit_system)];
+    // The fields link::buildXSectParams copies off a POLYGON link, so this
+    // handle answers exactly as one from swmm_link_create_xsect would.
+    h->params.type = openswmm::link::translateShape(XsectShape::POLYGON);
+    h->params.y_full = h->cheb.y_full;
+    h->params.a_full = h->cheb.a_full;
+    h->params.w_max = h->cheb.w_max;
+    h->params.r_full = h->cheb.r_full;
+    h->params.s_full = h->cheb.s_full;
+    h->params.s_max = h->cheb.s_max;
+    h->params.cheb = &h->cheb;
+    *out = h.release();
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_xsect_validate_boundary(const double* x, const double* y,
+                                                 const double* bulge, int n, int is_open, int* code,
+                                                 int* element, int* partner, int* pieces_used,
+                                                 int* pieces_max) {
+    if (code)
+        *code = 0;
+    if (element)
+        *element = -1;
+    if (partner)
+        *partner = -1;
+    if (pieces_used)
+        *pieces_used = 0;
+    if (pieces_max)
+        *pieces_max = openswmm::chebsec::kMaxPieces;
+    if (!x || !y || n < 0)
+        return SWMM_ERR_BADPARAM;
+
+    std::vector<openswmm::xsboundary::BElem> elems;
+    int bad = -1, mate = -1;
+    int rc = openswmm::xsboundary::fromArcSpec(x, y, bulge, n, elems, &bad, &mate);
+    if (rc == 0) {
+        openswmm::chebsec::ChebSection cs;
+        rc = openswmm::chebsec::compile(cs, elems.data(), static_cast<int>(elems.size()),
+                                        is_open != 0);
+        if (rc == 0 && pieces_used)
+            *pieces_used = cs.n_pieces;
+    }
+    if (code)
+        *code = rc;
+    if (element)
+        *element = bad;
+    if (partner)
+        *partner = mate;
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API const char* swmm_xsect_boundary_error_name(int code) {
+    return openswmm::xsboundary::boundaryErrorName(code);
+}
+
 SWMM_ENGINE_API int swmm_link_create_xsect(SWMM_Engine engine, int link_idx, SWMM_XSect* out) {
     CHECK_HANDLE(engine);
     CHECK_OUT(out);
@@ -643,7 +742,8 @@ SWMM_ENGINE_API int swmm_link_create_xsect(SWMM_Engine engine, int link_idx, SWM
 
     // buildXSectParams reads the geometry the engine actually resolved, so a
     // link handle reflects the model rather than re-deriving from raw geoms.
-    h->params = openswmm::link::buildXSectParams(ctx.links, uidx, &ctx.transect_tables);
+    h->params =
+        openswmm::link::buildXSectParams(ctx.links, uidx, &ctx.transect_tables, &ctx.cheb_sections);
 
     // ...but it takes the shape from links.xsect_batch_shape, which is a
     // hot-loop cache that SWMMEngine::initialize() fills — and then only for
@@ -656,17 +756,32 @@ SWMM_ENGINE_API int swmm_link_create_xsect(SWMM_Engine engine, int link_idx, SWM
     if (h->params.a_full <= 0.0 && s != XsectShape::DUMMY)
         return SWMM_ERR_BADPARAM; // e.g. a pump: no cross-section to copy.
 
-    // buildXSectParams aimed the table pointers into ctx.transect_tables, which
-    // dies with the engine. Take our own copy and re-point at it so the handle
-    // outlives the model.
-    if (is_tabulated(s) && h->params.transect >= 0 &&
-        static_cast<std::size_t>(h->params.transect) < ctx.transect_tables.size()) {
-        h->table = ctx.transect_tables[static_cast<std::size_t>(h->params.transect)];
+    // The tables of a tabulated shape live in ctx.transect_tables, which dies
+    // with the engine: take our own copy and point at it so the handle outlives
+    // the model. buildXSectParams attaches them only when the batch-shape cache
+    // names the shape, and that cache is 0 until initialize, so take the index
+    // the resolver set, xsect_curve.
+    const int ti =
+        (s == XsectShape::IRREGULAR || s == XsectShape::CUSTOM || s == XsectShape::STREET_XSECT)
+            ? ctx.links.xsect_curve[uidx]
+            : -1;
+    if (ti >= 0 && static_cast<std::size_t>(ti) < ctx.transect_tables.size()) {
+        h->table = ctx.transect_tables[static_cast<std::size_t>(ti)];
+        h->params.transect = ti;
         h->params.area_tbl = h->table.area_tbl;
         h->params.hrad_tbl = h->table.hrad_tbl;
         h->params.width_tbl = h->table.width_tbl;
         h->params.area_lut = &h->table.area_lut;
         h->params.transect_tbl_size = openswmm::transect::N_TRANSECT_TBL;
+    }
+
+    // Same lifetime concern for a compiled Chebyshev boundary: buildXSectParams
+    // aimed params.cheb into ctx.cheb_sections, which dies with the engine.
+    // A copy of a ChebSection copies its stores, so take our own copy and
+    // re-point at it, exactly like the transect table above.
+    if (h->params.cheb) {
+        h->cheb = *h->params.cheb;
+        h->params.cheb = &h->cheb;
     }
 
     *out = h.release();
@@ -785,7 +900,10 @@ SWMM_ENGINE_API int swmm_xsect_full_properties(SWMM_XSect h, double* y_full, dou
 SWMM_ENGINE_API int swmm_xsect_is_open(SWMM_XSect h, int* is_open) {
     CHECK_XSECT(h);
     CHECK_OUT(is_open);
-    *is_open = openswmm::xsect::isOpen(to_xsect(h)->params.type) ? 1 : 0;
+    // The section-aware overload: a compiled boundary (POLYGON, or any shape
+    // under XSECT_GEOMETRY EXACT) carries its open flag in ChebSection, not in
+    // the shape code.
+    *is_open = openswmm::xsect::isOpen(to_xsect(h)->params) ? 1 : 0;
     return SWMM_OK;
 }
 

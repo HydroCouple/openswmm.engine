@@ -300,6 +300,60 @@ SWMM_ENGINE_API int swmm_spatial_get_subcatch_polygon(SWMM_Engine engine, int id
 }
 
 // ============================================================================
+// Storage footprint
+// ============================================================================
+
+SWMM_ENGINE_API int swmm_spatial_set_storage_polygon(SWMM_Engine engine, int idx, const double* x,
+                                                     const double* y, int count) {
+    CHECK_HANDLE(engine);
+    auto& ctx = to_engine(engine)->context();
+    CHECK_INDEX(idx >= 0 && idx < ctx.n_nodes());
+    const auto ui = static_cast<std::size_t>(idx);
+    if (count < 0 || (count > 0 && (!x || !y)) || ctx.nodes.type[ui] != openswmm::NodeType::STORAGE)
+        return SWMM_ERR_BADPARAM;
+    auto& sx = ctx.spatial.storage_polygon_x;
+    auto& sy = ctx.spatial.storage_polygon_y;
+    if (sx.size() <= ui) {
+        sx.resize(ui + 1);
+        sy.resize(ui + 1);
+    }
+    sx[ui].assign(x, x + count);
+    sy[ui].assign(y, y + count);
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_spatial_get_storage_polygon_count(SWMM_Engine engine, int idx,
+                                                           int* count) {
+    CHECK_HANDLE(engine);
+    const auto& ctx = to_engine(engine)->context();
+    CHECK_INDEX(idx >= 0 && idx < ctx.n_nodes());
+    const auto ui = static_cast<std::size_t>(idx);
+    if (count)
+        *count = ui < ctx.spatial.storage_polygon_x.size()
+                     ? static_cast<int>(ctx.spatial.storage_polygon_x[ui].size())
+                     : 0;
+    return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_spatial_get_storage_polygon(SWMM_Engine engine, int idx, double* x,
+                                                     double* y, int max_count) {
+    CHECK_HANDLE(engine);
+    const auto& ctx = to_engine(engine)->context();
+    CHECK_INDEX(idx >= 0 && idx < ctx.n_nodes());
+    if (!x || !y || max_count <= 0)
+        return SWMM_ERR_BADPARAM;
+    const auto ui = static_cast<std::size_t>(idx);
+    if (ui >= ctx.spatial.storage_polygon_x.size())
+        return SWMM_OK;
+    const auto& px = ctx.spatial.storage_polygon_x[ui];
+    const auto& py = ctx.spatial.storage_polygon_y[ui];
+    const int n = std::min(max_count, static_cast<int>(px.size()));
+    std::copy(px.begin(), px.begin() + n, x);
+    std::copy(py.begin(), py.begin() + n, y);
+    return SWMM_OK;
+}
+
+// ============================================================================
 // Gage coordinates
 // ============================================================================
 

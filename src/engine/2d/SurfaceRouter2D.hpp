@@ -45,6 +45,7 @@
 #include "data/PendingRows2D.hpp"
 #include "coupling/NodeCoupling.hpp"
 #include "coupling/OutfallExchange.hpp"
+#include "coupling/SubcatchCells.hpp"
 #include "gw/GwTransportData.hpp"
 #include "quality/SurfaceQuality2D.hpp"    // S7
 #include "subsurface/SubsurfaceSolver.hpp" // G1: the two-zone GW kernel
@@ -356,6 +357,23 @@ public:
     void updateOutfallsPreRouting(SimulationContext& ctx, double dt = 0.0);
 
     /**
+     * @brief Advance the sealed lids of the coupled nodes over the routing step about to run.
+     *
+     * @details A sealed node whose head has reached rim + SurDepth blows out: its pressure
+     * head drops to the rim and it ponds and exchanges at the rim from this step on. A blown
+     * lid whose blowout duration has run out is sealed again before this step: the node stops
+     * ponding and exchanging, keeps its depth as pressure head, and the pond above its rim is
+     * recorded in coupled_lid_release for the engine to take off the node
+     * (SWMMEngine::releaseCappedPonds) and the surface to spread on the node's coupling cells
+     * after the step. A head that reaches rim + SurDepth blows the lid again on a later step.
+     * - Argument ctx (in,out): Live node state; lid flags, timers, statistics and releases.
+     * - Argument dt (in): Routing step about to run, s; nonpositive steps change nothing.
+     * @return True when a node started or stopped ponding (an FV mesh must refresh its
+     * ponding flags, and a capped lid's pond must leave its node).
+     */
+    bool updateSealedLids(SimulationContext& ctx, double dt);
+
+    /**
      * @brief Post-routing hook: compute coupling exchange and advance 2D solver.
      *
      * Must be called AFTER the 1D routing step.
@@ -380,8 +398,68 @@ public:
      * after completion. No 1D solve/engine clock increment. Invalid chronology throws
      * std::invalid_argument; physics/owner/allocation can throw after partial receipts, queues
      * and pending-time changes. Do not retry as an idempotent operation; serialize owners.
+     * @param[in] quality_follows True when the caller runs the 1D quality step next and then
+     * applyOutfallQuality(): the outfall discharges' species wait for the mixed concentrations.
      */
-    void advancePostRouting(SimulationContext& ctx, double dt, double t);
+    void advancePostRouting(SimulationContext& ctx, double dt, double t,
+                            bool quality_follows = false);
+
+    /**
+     * @brief Add the species of this routing step's outfall discharges, after the 1D quality step.
+     * @param[in] ctx The routing step's node concentrations, after its quality step: the 1D books
+     * each outfall's outflow at them, so the mesh receives the mass the 1D says left.
+     * @note No-op unless advancePostRouting(..., true) deferred a discharge this step. Uploads the
+     * edited pinned cells, as advancePostRouting does after its own edits.
+     */
+    void applyOutfallQuality(const SimulationContext& ctx);
+
+    /**
+     * @brief Bring the species of the junction spills the 1D removed this routing step to what the
+     * 1D booked for them, after its quality step.
+     * @param[in,out] ctx The routing step's node concentrations after its quality step and its
+     * coupling_spill_outflow; a warning is added the first time a correction cannot be applied.
+     * @param[in] dt The routing step, s.
+     * @details The marchers credit a spill in its batch at the node's published row values. The 1D
+     * removes the spill later through its gross spill queue and books it at the node's mixed
+     * concentration. For each point's share of a removed spill this adds the difference between
+     * the two to the point's cell, so the mesh ends with the mass the 1D says left. A negative
+     * difference on an unsigned row is limited to the mass the cell holds; the remainder is not
+     * applied (warned once). Spill queued before the record began (a hot start) keeps its batch
+     * credit.
+     * @note No-op unless advancePostRouting(..., true) ran under the gross queues. Uploads the
+     * edited cells' masses (ISurfaceSolver::syncCellMasses).
+     */
+    void applySpillQuality(SimulationContext& ctx, double dt);
+
+    /**
+     * @brief Under FV routing, bring the species of a node's net coupling outflow (junction
+     * spills and bed recharge) to what the FV transport booked for it.
+     *
+     * The marcher credited a spill's cell, and the aquifer a bed's recharge, at the node row
+     * published before the 1D quality step; the FV transport removes the node's net coupling
+     * outflow in the next routing step at the node's mixed concentration. For the part removed
+     * in this step each receiver takes the difference, plus what it owes back for a node queue
+     * the pairing floored (the node richer than its cells). A negative difference on an
+     * unsigned row is limited to what the receiver holds; the remainder is not applied (warned
+     * once).
+     * @param[in,out] ctx The routing step's node rows after its quality step.
+     * @param[in] dt The routing step (s).
+     * @note No-op unless advancePostRouting(..., true) ran under FV routing with species. Uploads
+     * the edited cells' masses (ISurfaceSolver::syncCellMasses). Not checkpointed: a restart
+     * between a batch and its removal keeps that batch's credit.
+     */
+    void applyFvOutflowQuality(SimulationContext& ctx, double dt);
+
+    /**
+     * @brief Under FV routing, book the leaking conduits' species into the aquifer after the 1D
+     * quality step: at the conduit's mixed concentration when the FV transport booked the
+     * seepage at it, else at the concentration read before the step.
+     * @param[in] ctx The routing step's link concentrations after its quality step.
+     * @param[in] fv_quality True when the FV quality transport accepted this routing step.
+     * @note No-op unless advancePostRouting(..., true) deferred a seepage this step. On layered
+     * transport the seepage water is booked here with its species.
+     */
+    void applyLinkSeepageQuality(const SimulationContext& ctx, bool fv_quality);
 
     /**
      * @brief Prepare a RESET 2D forcing to apply on the next routing step.
@@ -519,6 +597,15 @@ public:
      * still alive, before their destruction.
      */
     void finalize(SimulationContext& ctx);
+    /**
+     * @brief Close the surface's last partial sync batch as the run's final batch.
+     * @param[in,out] ctx The live context; the batch books its exchanges and balance there.
+     * @note The first step of finalize, callable earlier: an end-of-run hot start save or restart
+     * record of a 2D model takes the surface after it, so the file holds the run's end and not a
+     * state one batch short (plan W4). A second call finds no pending span and returns. Inactive
+     * router or no pending batch returns. Delegated advance failures throw.
+     */
+    void flushFinalBatch(SimulationContext& ctx);
 
     /**
      * @brief Check if the 2D module is active.
@@ -773,6 +860,38 @@ public:
         return joint_hydraulic_ && !outfall_exchange_.points_.empty();
     }
     /**
+     * @brief Router checkpoints of a mesh whose cells run their own [2D_INFILTRATION*] kernels
+     * carry the kernel state (Infil2D bank histories, the INFIL_MEMORY snapshot and ledgers): a
+     * distinct checkpoint version (2026-11-29).
+     *
+     * @return True when the resolved infiltration rows hold at least one cell with a method,
+     * i.e. one the 2D aquifer does not own. Read-only and allocation-free.
+     */
+    bool kernelInfiltrationCheckpointing() const noexcept;
+    /**
+     * @brief The profile string the kernel-infiltration checkpoint block starts with. It names
+     * the [2D_OPTIONS] INFIL_MEMORY word, so a checkpoint written under one word is refused by a
+     * model under the other: the two schemes keep different histories.
+     */
+    std::string kernelInfiltrationProfile() const;
+    /**
+     * @brief Router checkpoints of a model with sealed lids (2D-coupled nodes with SurDepth > 0)
+     * carry each lid's state, blowout timer and statistics: a distinct checkpoint version.
+     * @param[in] ctx Context holding the lid nodes.
+     * @return True when a lid node exists. Read-only and allocation-free.
+     */
+    static bool sealedLidCheckpointing(const SimulationContext& ctx) noexcept;
+    /**
+     * @brief The profile string the sealed-lid checkpoint block starts with: each lid node's
+     * index, SurDepth and blowout duration, so a checkpoint written under other lids or
+     * durations is refused.
+     * @param[in] ctx Node data supplying SurDepth.
+     */
+    std::string sealedLidProfile(const SimulationContext& ctx) const;
+    /// Names of the sealed-lid nodes, parallel to SimulationContext::coupled_lid_nodes (set by
+    /// initialize).
+    const std::vector<std::string>& lidNodeNames() const noexcept { return lid_node_names_; }
+    /**
      * @brief Coupled-outfall delivery and tailwater records (report).
      *
      * @details Borrow coupled outfall reservations, accepted receipts and tailwater diagnostics.
@@ -783,6 +902,8 @@ public:
      * query.
      */
     const OutfallExchange& outfallExchange() const noexcept { return outfall_exchange_; }
+    /// Subcatchments whose runoff goes straight to cells ([2D_SUBCATCHMENT_CELL_MAP]).
+    const SubcatchCells& subcatchCells() const noexcept { return subcatch_cells_; }
     /**
      * @brief Validate copied runtime water proposals through the attached common-source owner.
      * - Argument time (in): Proposed finite elapsed boundary s, matching the prepared source
@@ -1103,7 +1224,10 @@ public:
      * updates can change contents/invalidate views. No copy, reset, queue consumption, ownership
      * transfer or synchronization occurs in this query.
      */
-    const std::vector<double>& subcatchRecharge() const noexcept { return subcatch_recharge_; }
+    const std::vector<double>& subcatchRecharge() const noexcept {
+        ensureHostLedgers(ISurfaceSolver::kLedgerSubcatch);
+        return subcatch_recharge_;
+    }
     /**
      * @brief Move the pending recharge into @p out (m³ per subcatchment) and zero the
      * accumulator. @p out is sized to the accumulator (empty when the destination is not in
@@ -1118,8 +1242,10 @@ public:
      * duplicate delivery.
      */
     void drainSubcatchRecharge(std::vector<double>& out) {
+        ensureHostLedgers(ISurfaceSolver::kLedgerSubcatch);
         out = subcatch_recharge_;
         std::fill(subcatch_recharge_.begin(), subcatch_recharge_.end(), 0.0);
+        ledgersChangedOnHost(ISurfaceSolver::kLedgerSubcatch);
     }
     /**
      * @brief Cell → containing subcatchment index (-1 = none). Empty unless the SUBCATCH_AQUIFER
@@ -1154,7 +1280,18 @@ public:
     void restoreInfiltration(const std::vector<double>& cumulative, double elapsed) {
         infil_cum_applied_ = cumulative;
         infil_elapsed_ = elapsed;
+        ledgersChangedOnHost(ISurfaceSolver::kLedgerCumulative);
     }
+    /**
+     * @brief Take the surface arrays a hot start rewrote on the host.
+     * @param[in,out] ctx The 2D mass balance is re-seeded from the restored storage.
+     * @note Called after a hot start assigned volume, head, depth, face fluxes, infiltration and
+     * species masses while the solver already holds the initial state: the solver takes them as
+     * an arbitrary volume edit (a device backend uploads them and rebuilds its active set), the
+     * host-written ledgers, transport rows and face fluxes go up at the next fold and advance,
+     * and the balance's initial storage is the restored one. No-op for an inactive router.
+     */
+    void surfaceRestoredFromHotstart(SimulationContext& ctx);
     /**
      * @brief Borrow actually applied cumulative infiltration depth.
      * @return Router-owned const reference in m per mesh cell, empty when no model resolved.
@@ -1162,7 +1299,10 @@ public:
      * corresponding producer updates can change contents/invalidate views. No copy, reset, queue
      * consumption, ownership transfer or synchronization occurs in this query.
      */
-    const std::vector<double>& infilCumulative() const noexcept { return infil_cum_applied_; }
+    const std::vector<double>& infilCumulative() const noexcept {
+        ensureHostLedgers(ISurfaceSolver::kLedgerCumulative);
+        return infil_cum_applied_;
+    }
     /// Frozen ground on the mesh ([2D_FROZEN_GROUND]): per-cell slab enthalpy (J/m2) and the
     /// infiltration factor the held rates were scaled by. Both empty when the model is off.
     const std::vector<double>& frozenGroundEnthalpy() const noexcept {
@@ -1192,7 +1332,41 @@ public:
      * producer updates can change contents/invalidate views. No copy, reset, queue consumption,
      * ownership transfer or synchronization occurs in this query.
      */
-    const std::vector<double>& couplingCumulative() const noexcept { return coupling_cum_applied_; }
+    const std::vector<double>& couplingCumulative() const noexcept {
+        ensureHostLedgers(ISurfaceSolver::kLedgerCumulative);
+        return coupling_cum_applied_;
+    }
+    /**
+     * @brief Make the host copies of the named ledger groups current (ISurfaceSolver::LedgerField).
+     * @note Plan S3: a backend that keeps the ledgers on the device copies them back here; the
+     * accessors above call it, so a reader through them never sees a stale array. No-op for a
+     * backend that adds into the host arrays directly.
+     */
+    void ensureHostLedgers(unsigned fields) const noexcept {
+        if (solver_)
+            solver_->ensureHost(fields);
+    }
+    /// Tell the backend that the host rewrote the named ledger groups (a restore, a zeroing).
+    void ledgersChangedOnHost(unsigned fields) noexcept {
+        if (solver_)
+            solver_->ledgersChangedOnHost(fields);
+    }
+    /**
+     * @brief Make the named surface arrays current on the host (ISurfaceSolver::HostField).
+     * @note Plan S4: a device backend keeps volume, head, depth, edge_flux and its momentum
+     * between publications; a whole-array reader (the 30 s refresh, the report, the API, a
+     * checkpoint) calls this first. No-op for a backend that writes the host arrays itself.
+     */
+    void ensureHostSurface(unsigned fields) const noexcept {
+        if (solver_)
+            solver_->ensureHost(fields);
+    }
+    /// The same for the registered reader cells only: coupling, outfall and boundary cells, and
+    /// the boundary slots of edge_flux, for the readers that run between windows.
+    void ensureHostCells(unsigned fields) const noexcept {
+        if (solver_)
+            solver_->ensureHostCells(fields);
+    }
     /// Borrow the solver's latest signed point volumes for diagnostics, including a completed
     /// advance whose live seal refused. No posting, queue consumption or reconstruction.
     const std::vector<double>& couplingExchangeVolumes() const noexcept;
@@ -1762,6 +1936,13 @@ private:
     /// MassBalance2D::infil_out; empty when no [2D_INFILTRATION*] model
     /// resolved.
     std::vector<double> infil_cum_applied_;
+    /// INFIL_MEMORY APPLIED: per cell, the held offer (m) and the applied depth (m) accounted
+    /// since the last refresh, and the accounted span (s); consumed by Infil2D::commitApplied.
+    std::vector<double> infil_offered_since_, infil_applied_since_;
+    double infil_span_since_ = 0.0;
+    /// accumulateMassBalance scratch: per-block partial sums (rain, infiltration, storage,
+    /// snow rain), four per block of kMassBalanceBlock cells.
+    std::vector<double> mb_block_partials_;
 
     /// [2D_FROZEN_GROUND]: the authored rows (`*` and mesh tags) and, per cell, the row it
     /// resolved to (-1 for none). The slab enthalpy and the factor handed to
@@ -1797,6 +1978,7 @@ private:
     /// `[2D_AQUIFER]` row resolves.
     SubsurfaceConfig aquifer_cfg_;
     std::vector<std::string> aquifer_node_names_;
+    std::vector<std::string> lid_node_names_;     ///< parallel to ctx.coupled_lid_nodes
     std::vector<std::string> aquifer_link_names_; ///< G-X4
     SubsurfaceSolver subsurface_;
     /// G-X3: the (conduit, cell, length share) table `LINK_SEEPAGE AUTO`
@@ -1823,7 +2005,13 @@ private:
 
     std::vector<CouplingPoint> coupling_points_;
     OutfallExchange outfall_exchange_;
+    /// Roof subcatchments delivering straight to the cells around their mesh hole.
+    SubcatchCells subcatch_cells_;
     bool outfall_state_changed_ = false;
+    /// Plan S4: the device already holds the pending outfall edits (uploaded when they were made),
+    /// so the window start need not upload them again. Not a checkpoint field: a restored flag
+    /// above uploads at the window start as before.
+    bool pinned_edits_uploaded_ = false;
     /// Non-outfall coupling points only — the live in-marcher exchange list.
     /// Stable storage that state_.node_coupling points at; built once in
     /// initialize().
@@ -1841,6 +2029,10 @@ private:
     /// COUPLING_EQUALIZE: each coupled node's 1D surface area (m²) for the
     /// coming advance, published on the state.
     std::vector<double> node_pond_area_m2_;
+    std::vector<double> node_spill_volume_; ///< backs SurfaceStateData::node_spill_volume
+    /// The coupling cells of each lid that can be capped (CSR over lid_release_node_): where a
+    /// capped lid's pond lands (applyLidReleases). Pinned at initialize.
+    std::vector<int> lid_release_node_, lid_release_ptr_, lid_release_cell_;
     /**
      * @brief Relax tracking-mode coupled pond area toward wet footprint while preserving
      * above-rim volume.
@@ -1867,6 +2059,8 @@ private:
      * pointer clear; prepared point indices/layouts and exclusive state required. Later vector
      * rebuild/move invalidates views.
      */
+    void publishSpillVolumes(const SimulationContext& ctx);
+    bool applyLidReleases(SimulationContext& ctx);
     void publishEqualizeAreas(const SimulationContext& ctx, double window);
     /// S4: published 1D node row values `[node * n_species + s]` (pollutant
     /// conc, MSX conc, age, temperature), refreshed once per batch by
@@ -1883,6 +2077,51 @@ private:
      * admissibility.
      */
     void publishNodeRows(const SimulationContext& ctx);
+    /// One node's native values in node_row_conc_'s row order (pollutants, MSX species, age,
+    /// temperature) into row[0, n_species), zero where the source array is missing.
+    void nodeRowValues(const SimulationContext& ctx, int node, double* row) const;
+    std::vector<double> discharge_row_; ///< applyOutfallQuality's one-node row scratch
+    /// True while advancePostRouting runs under the gross queues with the 1D quality step and
+    /// applySpillQuality to follow: the spill record below is kept.
+    bool spill_correction_ = false;
+    /// [k] spill water (1D ft3) node coupling point k put in its node's gross spill queue and the
+    /// 1D has not removed yet, and [k * n_species + s] the species the marcher credited with it
+    /// (concentration x m3) (applySpillQuality).
+    std::vector<double> spill_owed_, spill_credited_;
+    /// [s] negative spill corrections the coupling cells could not supply (concentration x m3).
+    std::vector<double> spill_unapplied_;
+    bool spill_unapplied_warned_ = false;
+    std::vector<int> spill_cells_; ///< applySpillQuality's edited cells
+    /// True while advancePostRouting runs under FV routing with species and the 1D quality step
+    /// to follow (applyFvOutflowQuality): the batch close pairs the node's coupling water.
+    bool fv_outflow_correction_ = false;
+    /// True from advancePostRouting(..., true) to this step's applyFvOutflowQuality: a batch
+    /// closed in between is removed by the FV in the next step, one closed later in the next one.
+    bool fv_in_step_ = false;
+    /// Per receiver (node coupling points, then aquifer node beds): the net outflow water (m3)
+    /// the FV has still to remove, the species credited for it, and what the receiver owes back
+    /// for a floored node queue ([r * n_species + s], concentration x m3).
+    struct FvOutflowRecord {
+        std::vector<double> water, credit, adjust;
+        bool any = false;
+        void fit(std::size_t receivers, std::size_t ns);
+    };
+    FvOutflowRecord fv_pending_, fv_due_;
+    /// Per-node scratch: water in and out (m3) and the kept fraction of the outflow (-1 unset).
+    std::vector<double> fv_in_, fv_out_, fv_keep_;
+    /// [node * n_species + s] floored queue mass (concentration x m3)
+    std::vector<double> fv_clip_;
+    std::vector<double> fv_unapplied_; ///< [s] corrections the receivers could not supply
+    bool fv_unapplied_warned_ = false;
+    /// A leaking conduit's seepage share whose species wait for the FV quality step
+    /// (applyLinkSeepageQuality), with its water volume (m3) and, in seepage_conc_, the row
+    /// values read before that step. Empty between routing steps: not checkpointed.
+    struct DeferredSeepage {
+        std::size_t share;
+        double volume;
+    };
+    std::vector<DeferredSeepage> seepage_deferred_;
+    std::vector<double> seepage_conc_;
     /**
      * @brief S4: aging of the age row and the per-cell reaction stage (pollutant kdecay + MSX
      * via reactArdStage), Lie-split after each advance.
@@ -2026,6 +2265,12 @@ private:
      * context/GW access required; no hydraulic or calendar advance.
      */
     void flushAquiferNodeSpecies(SimulationContext& ctx);
+    /// Under FV routing, pair each node's coupling water of the batch just closed (gross drains
+    /// and the aquifer's return against gross spills and bed recharge), debit the node's queues
+    /// for the paired outflow and record the rest for applyFvOutflowQuality.
+    void recordFvOutflow(SimulationContext& ctx, const std::vector<double>& exch);
+    /// The node coupling queue a transport row drains into, or nullptr.
+    double* couplingQueueRow(SimulationContext& ctx, std::size_t node, std::size_t row);
     /**
      * @brief True when the batch about to run (span @p dt) is the one that closes the current
      * output-refresh window — decided BEFORE the advance so the continuity snapshot is only

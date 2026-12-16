@@ -4,3 +4,6 @@
 # Mesh reader snapshots: line endings, BOMs and stray bytes are the test data,
 # so no end-of-line conversion on checkout.
 /tests/unit/engine/data/mesh_snapshots/** -text
+# Keyword-prefix parity decks: the cases file names deck text to replace, line
+# endings included, so no end-of-line conversion on checkout.
+/tests/unit/engine/data/keyword_prefix/** -text

@@ -95,6 +95,8 @@ inline std::vector<std::pair<std::string, std::string>> fvOptionRows(const Simul
     if (!fvo.lts)
         rows.emplace_back("FV_LTS", "NO");
     rows.emplace_back("FV_LTS_MAX_TIERS", std::to_string(fvo.lts_max_tiers));
+    if (!fvo.lts_crown_tier) // non-default only
+        rows.emplace_back("FV_LTS_CROWN_TIER", "NO");
     if (fvo.cfl_census_interval != 1)
         rows.emplace_back("FV_CFL_CENSUS_INTERVAL", std::to_string(fvo.cfl_census_interval));
     return rows;

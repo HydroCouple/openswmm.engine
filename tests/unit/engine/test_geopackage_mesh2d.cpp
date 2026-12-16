@@ -265,6 +265,23 @@ TEST_F(GeoPackageMesh2DTest, ReviewedAquiferSectionsRefuseWithout2DModule) {
     {
         auto db = create_db();
         write_model(db.get(), ctx, kSimId);
+        // A 2D-enabled engine saves the reviewed aquifer sections in the model supplement.
+        exec(db.get(), "UPDATE model_supplement SET sections = sections || char(10) || "
+                       "'[2D_AQUIFER_OPTIONS]' || char(10) WHERE simulation_id='run_1'");
+    }
+    {
+        auto ctx_in = build_ctx_in();
+        auto db = open_database(db_path_, SQLITE_OPEN_READONLY);
+        EXPECT_EQ(read_model(db.get(), ctx_in, kSimId, ""), -1);
+        ASSERT_FALSE(ctx_in.errors.empty());
+        EXPECT_NE(ctx_in.errors.back().find("[2D_AQUIFER_OPTIONS] requires a 2D-enabled engine."),
+                  std::string::npos)
+            << ctx_in.errors.back();
+    }
+    // Files from before the model supplement carried them in surface_ownership_2d_input.
+    {
+        auto db = open_database(db_path_, SQLITE_OPEN_READWRITE);
+        exec(db.get(), "DELETE FROM model_supplement WHERE simulation_id='run_1'");
         exec(db.get(), "INSERT INTO surface_ownership_2d_input (simulation_id, sections) "
                        "VALUES ('run_1','[2D_AQUIFER_OPTIONS]')");
     }
@@ -273,7 +290,8 @@ TEST_F(GeoPackageMesh2DTest, ReviewedAquiferSectionsRefuseWithout2DModule) {
     EXPECT_EQ(read_model(db.get(), ctx_in, kSimId, ""), -1);
     ASSERT_FALSE(ctx_in.errors.empty());
     EXPECT_NE(ctx_in.errors.back().find("Reviewed surface ownership requires a 2D-enabled engine."),
-              std::string::npos);
+              std::string::npos)
+        << ctx_in.errors.back();
 }
 #endif
 
@@ -588,6 +606,7 @@ TEST_F(GeoPackageMesh2DTest, OptionsRoundTripFloodingMomentumBackend) {
     opts_.coupling_pond_relax = 15.0;
     opts_.coupling_rim_band = 0.02;
     opts_.coupling_equalize = 1;
+    opts_.coupling_blowout_duration = 21600.0;
     auto ctx = build_ctx_out();
     {
         auto db = create_db();
@@ -608,6 +627,7 @@ TEST_F(GeoPackageMesh2DTest, OptionsRoundTripFloodingMomentumBackend) {
     EXPECT_DOUBLE_EQ(opts_in_.coupling_pond_relax, 15.0);
     EXPECT_DOUBLE_EQ(opts_in_.coupling_rim_band, 0.02);
     EXPECT_EQ(opts_in_.coupling_equalize, 1);
+    EXPECT_DOUBLE_EQ(opts_in_.coupling_blowout_duration, 21600.0);
 }
 
 // ---------------------------------------------------------------------------

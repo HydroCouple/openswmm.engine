@@ -1,10 +1,11 @@
-"""Cross-section geometry errors name what is wrong (2026-10-24).
+"""Cross-section geometry errors name what is wrong (2026-10-24, 2026-11-30).
 
 EPA SWMM reports an unusable cross section as ``ERROR 211: invalid number``
-with an empty token and leans on the line number it prints. The engine prints
-no line number for these, so the message read ``ERROR 211: invalid number .``
-It now names the value, the column and the link, or, for a shape whose
-dimensions do not fit together, the link and its geometry.
+with an empty token and leans on the line number it prints. Legacy 5.3.0
+reports it as ``ERROR 119: invalid cross section for Link ...`` since PR #188,
+and so does the engine, which prints no line number and so also names the
+value and the column, or, for a shape whose dimensions do not fit together,
+the geometry. A Geom1 that is not a number stays ERROR 211 naming it.
 
 Outputs go to ``tests/_artifacts/`` for review.
 """
@@ -51,15 +52,20 @@ class TestXsectGeometryErrors(unittest.TestCase):
             with self.subTest(geom1=value):
                 message = self._open_error(f"C1  TRAPEZOIDAL  {value}  5  5  5  1")
                 self.assertIn(
-                    f"ERROR 211: invalid number {value} for Geom1 of link C1 in [XSECTIONS] "
-                    "(must be > 0).", message)
+                    f"ERROR 119: invalid cross section for Link C1 (Geom1 {value} in "
+                    "[XSECTIONS] must be > 0).", message)
 
     def test_inconsistent_shape_names_the_link_and_its_geometry(self):
         # A filled circular pipe filled to above its crown.
         message = self._open_error("C1  FILLED_CIRCULAR  1  1.2  0  0  1")
         self.assertIn(
-            "ERROR 211: invalid number in the cross-section geometry of link C1 "
-            "(Geom1-4: 1 1.2 0 0).", message)
+            "ERROR 119: invalid cross section for Link C1 (Geom1-4: 1 1.2 0 0).", message)
+
+    def test_geom1_that_is_not_a_number_is_error_211(self):
+        message = self._open_error("C1  TRAPEZOIDAL  deep  5  5  5  1")
+        self.assertIn(
+            "ERROR 211: invalid number deep for Geom1 of link C1 in [XSECTIONS] "
+            "(must be > 0).", message)
 
 
 if __name__ == "__main__":

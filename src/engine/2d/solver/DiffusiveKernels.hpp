@@ -45,6 +45,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include "../../math/PortableMathKernels.hpp"
 
 #ifndef OPENSWMM_KERNEL_FN
 #define OPENSWMM_KERNEL_FN inline
@@ -68,7 +69,7 @@ namespace openswmm::twoD::diffusive {
 OPENSWMM_KERNEL_FN double faceDischarge(double hf, double slope, double nf, double s_eps) noexcept {
     if (!(hf > 0.0) || !(nf > 0.0) || slope == 0.0)
         return 0.0;
-    const double h53 = hf * std::cbrt(hf * hf);
+    const double h53 = hf * ::openswmm::pmath::kernelCbrt(hf * hf);
     const double sa = std::fabs(slope);
     const double sr = std::sqrt((sa > s_eps) ? sa : s_eps);
     return -h53 * slope / (nf * sr);
@@ -93,7 +94,7 @@ OPENSWMM_KERNEL_FN double cellDiffusiveDt(double alpha, double lchar, double h, 
                                           double slope_abs, double s_eps) noexcept {
     if (!(h > 0.0))
         return 1.0e30;
-    const double h53 = h * std::cbrt(h * h);
+    const double h53 = h * ::openswmm::pmath::kernelCbrt(h * h);
     const double s = (slope_abs > s_eps) ? slope_abs : s_eps;
     return alpha * lchar * lchar * n * std::sqrt(s) / (4.0 * h53);
 }
@@ -130,7 +131,7 @@ OPENSWMM_KERNEL_FN double regSqrt(double x, double eps) noexcept {
  */
 OPENSWMM_KERNEL_FN double stageBoundaryFlux(double h_up, double dh, double n, double dx_b,
                                             double length, double dh_eps) noexcept {
-    const double h53 = h_up * std::cbrt(h_up * h_up);
+    const double h53 = h_up * ::openswmm::pmath::kernelCbrt(h_up * h_up);
     const double sign_dh = (dh > 0.0) ? 1.0 : (dh < 0.0 ? -1.0 : 0.0);
     return -h53 * sign_dh * regSqrt(std::fabs(dh), dh_eps) * length / (n * std::sqrt(dx_b));
 }

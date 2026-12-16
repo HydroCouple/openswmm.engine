@@ -25,6 +25,7 @@
  */
 
 #include "RDII.hpp"
+#include "RdiiInterface.hpp"
 #include "../core/SimulationContext.hpp"
 #include "../core/Constants.hpp"
 #include "../core/UnitConversion.hpp"
@@ -46,6 +47,7 @@ void RDIIGroupSoA::resize(int n) {
     uh_data.resize(un * 3); // 3 responses per group
     rain_interval.assign(un, 300);
     gage_elapsed.assign(un, 0.0);
+    gage_date.assign(un, 0.0);
     rate_recorded_until.assign(un, 0.0);
     pending_rates.assign(un, {});
 }
@@ -327,6 +329,8 @@ void RDIISolver::init(SimulationContext& ctx) {
         auto ui = static_cast<size_t>(i);
         groups_.node_idx[ui] = assigns.node_idx[ui];
         groups_.area[ui] = assigns.sewer_area[ui];
+        // Legacy initUnitHydData: UHGroup.gageDate = StartDateTime.
+        groups_.gage_date[ui] = ctx.options.start_date;
 
         const std::string& uh_name = assigns.uh_name[ui];
         int uh_i = findUnitHyd(uh_name);
@@ -577,7 +581,7 @@ void RDIISolver::advance(SimulationContext& ctx, double new_elapsed_sec) {
         if (gi >= 0 && gi < static_cast<int>(ctx.gages.rainfall.size()))
             rate = ctx.gages.rainfall[static_cast<size_t>(gi)];
         while (groups_.rate_recorded_until[ug] < new_elapsed_sec) {
-            groups_.pending_rates[ug].push_back(rate);
+            groups_.pending_rates[ug].push_back({groups_.rate_recorded_until[ug], rate});
             groups_.rate_recorded_until[ug] += static_cast<double>(ri);
         }
     }
@@ -594,9 +598,11 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
     const int unit_sys = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
     constexpr double ZERO_RDII = 0.0001; // legacy rdii.c:41 (cfs)
 
-    // Month of the tick date — legacy getRainfall computes it from
-    // currentDate and stamps it on every chunk stored this tick.
-    const double tick_date = datetime::addSeconds(ctx.options.start_date, T);
+    // PARITY rdii.c:810 — the tick date is ONE raw division added to the
+    // start date (currentDate = StartDateTime + elapsedTime / SECperDAY), not
+    // addSeconds(). Its rounding, not the exact grid, decides below which
+    // chunks this tick processes (legacy getRainfall) and stamps their month.
+    const double tick_date = ctx.options.start_date + T / constants::SEC_PER_DAY;
     const int tick_month = datetime::monthOfYear(tick_date) - 1;
 
     std::fill(node_rdii_flow_.begin(), node_rdii_flow_.end(), 0.0);
@@ -614,14 +620,36 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
         // --- legacy getRainfall: process rain chunks up to the tick.
         // All chunks of one tick use the rate of the FIRST chunk
         // (legacy Gage.isCurrent memo — gage_setState runs once per tick).
+        //
+        // PARITY rdii.c:1192/1225 — the loop runs on legacy's DateTime
+        // cursor, `while (gageDate < currentDate)`, with gageDate advanced by
+        // datetime_addSeconds (decoded to whole seconds, re-encoded) and
+        // currentDate the raw sum above. The two are the same instant, but
+        // once the run is 8192 days old the quotient elapsed/86400 carries a
+        // rounding error of up to a quarter ulp of the date, enough to tip the
+        // raw sum past the quantized cursor on every third 900-s tick: legacy
+        // then processes TWO chunks on that tick and none on the next, and
+        // every generated RDII row on such a tick is really the next row's.
+        // The exact-seconds cursor never does that, so v6 drifted from legacy
+        // (and from EPA 5.2.4) 22.4 years into the 1000-year corpus runs
+        // (#220). The exact seconds stay as the key into the recorded rates.
         bool have_tick_rate = false;
         double tick_rate = 0.0;
         auto& pend = groups_.pending_rates[ug];
-        while (groups_.gage_elapsed[ug] < T) {
-            double c = groups_.gage_elapsed[ug];
-            double rate = pend.empty() ? 0.0 : pend.front();
-            if (!pend.empty())
+        while (groups_.gage_date[ug] < tick_date) {
+            const double c = groups_.gage_elapsed[ug];
+            const double chunk_date = groups_.gage_date[ug];
+            // The rate recorded for this chunk start. A chunk the cursor takes
+            // a tick early has none yet; it uses the tick's rate (the memo
+            // above, as legacy does) and its late record is dropped here when
+            // the following chunk is processed.
+            while (!pend.empty() && pend.front().start_sec < c)
                 pend.erase(pend.begin());
+            double rate = 0.0;
+            if (!pend.empty() && pend.front().start_sec == c) {
+                rate = pend.front().rate;
+                pend.erase(pend.begin());
+            }
             if (!have_tick_rate) {
                 tick_rate = rate;
                 have_tick_rate = true;
@@ -633,7 +661,6 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
 
             // IA month is the month of the CHUNK date (legacy applyIA uses
             // gageDate); the buffer month is the tick's.
-            const double chunk_date = datetime::addSeconds(ctx.options.start_date, c);
             const int chunk_month = datetime::monthOfYear(chunk_date) - 1;
 
             for (int k = 0; k < 3; ++k) {
@@ -661,6 +688,7 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
                 rd.period = p + 1;
             }
             groups_.gage_elapsed[ug] = c + static_cast<double>(ri);
+            groups_.gage_date[ug] = datetime::addSeconds(chunk_date, static_cast<double>(ri));
         }
 
         // --- legacy getUnitHydConvol: convolve past rain with UH ordinates.
@@ -700,6 +728,8 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
 
     // Threshold + float32 quantization per node (legacy getNodeRdii writes
     // REAL4 records; ZERO_RDII zeroes trace flows) and append the grid row.
+    const std::size_t row_start = grid_flows_.size();
+    bool has_rdii = false; // legacy getNodeRdii() return value
     for (std::size_t col = 0; col < grid_node_.size(); ++col) {
         auto un = static_cast<std::size_t>(grid_node_[col]);
         double q = (un < node_rdii_flow_.size()) ? node_rdii_flow_[un] : 0.0;
@@ -707,12 +737,19 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
             q = 0.0;
         // Legacy TotalRdiiVol uses the unrounded generated flow, including
         // the final driver tick; routed volume uses the float32 interface.
-        if (q > 0.0)
+        if (q > 0.0) {
             ctx.mass_balance.rdii_produced += q * grid_step_;
+            has_rdii = true;
+        }
         float qf = static_cast<float>(q);
         node_rdii_flow_[un] = static_cast<double>(qf);
         grid_flows_.push_back(qf);
     }
+
+    // [FILES] SAVE RDII — legacy saveRdiiFlows(): one record per tick with
+    // RDII, dated at the tick (currentDate) with this tick's REAL4 flows.
+    if (save_file_ && has_rdii)
+        save_file_->saveRecord(tick_date, grid_flows_.data() + row_start);
 }
 
 // ---------------------------------------------------------------------------

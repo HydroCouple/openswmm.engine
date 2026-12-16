@@ -176,7 +176,7 @@ inline double boundaryEdgeFlux(const MeshData& mesh, const SurfaceStateData& sta
             if (h_out <= 0.0)
                 return 0.0;
         }
-        const double h53 = h_out * std::cbrt(h_out * h_out);
+        const double h53 = h_out * ::openswmm::pmath::cbrt(h_out * h_out);
         return -sgnS * (h53 * std::sqrt(absS) / n) * L;
     }
     case BoundaryType::SPECIFIED_FLOW:

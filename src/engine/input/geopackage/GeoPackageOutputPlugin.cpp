@@ -19,6 +19,7 @@
 
 #include <version.h>
 #include <chrono>
+#include <ctime>
 #include <sstream>
 #include <iomanip>
 
@@ -166,8 +167,14 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
         // Register simulation run
         auto now = std::chrono::system_clock::now();
         auto now_t = std::chrono::system_clock::to_time_t(now);
+        std::tm utc{};
+#ifdef _WIN32
+        gmtime_s(&utc, &now_t);
+#else
+        gmtime_r(&now_t, &utc);
+#endif
         std::ostringstream ts;
-        ts << std::put_time(std::gmtime(&now_t), "%Y-%m-%dT%H:%M:%SZ");
+        ts << std::put_time(&utc, "%Y-%m-%dT%H:%M:%SZ");
 
         // write_model() created the row. Update it in place: replacing it would
         // delete it first and cascade its hot start slots and climate rows away.

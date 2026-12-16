@@ -687,14 +687,29 @@ SWMM_ENGINE_API int swmm_climate_preview_evaporation_with_config(
                     file_tmax + adjust_temp[month] * (unit_system == 1 ? 9.0 / 5.0 : 1.0);
                 range = tmax - tmin;
                 if (hargreaves_state.last_temp_doy != openswmm::datetime::dayOfYear(date)) {
+                    const int doy = openswmm::datetime::dayOfYear(date);
+                    const double prev_hrss = hargreaves_state.hrss;
                     prev_tmax = temperature_seen ? hargreaves_state.tmax_daily : tmax;
                     hargreaves_state.tmin_daily = tmin;
                     hargreaves_state.tmax_daily = tmax;
                     hargreaves_state.has_minmax = true;
-                    hargreaves_state.last_temp_doy = openswmm::datetime::dayOfYear(date);
+                    hargreaves_state.last_temp_doy = doy;
                     hargreaves_state.prev_tmax = prev_tmax;
-                    openswmm::climate::updateTempTimes(hargreaves_state,
-                                                       openswmm::datetime::dayOfYear(date));
+                    openswmm::climate::updateTempTimes(hargreaves_state, doy);
+                    // The night runs to the next day's minimum at its sunrise (#14),
+                    // as the engine's curve does; without a record it ends at today's.
+                    hargreaves_state.prev_hrss =
+                        temperature_seen ? prev_hrss : hargreaves_state.hrss;
+                    hargreaves_state.next_hrsr =
+                        openswmm::climate::sunriseHour(hargreaves_state, doy + 1);
+                    hargreaves_state.next_tmin = tmin;
+                    openswmm::climate::DailyClimateRecord next;
+                    if (temp_file.getNextDayRecord(date, next) && std::isfinite(next.tmin)) {
+                        const int month_next = month_index(date + 1.0);
+                        hargreaves_state.next_tmin =
+                            next.tmin +
+                            adjust_temp[month_next] * (unit_system == 1 ? 9.0 / 5.0 : 1.0);
+                    }
                 }
                 hargreaves_state.tmin_daily = tmin;
                 hargreaves_state.tmax_daily = tmax;

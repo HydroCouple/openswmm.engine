@@ -34,6 +34,10 @@ inflow_heavy     the dead resolver loop and the report-preamble quadratic
 fv_variant       NetworkMeshBuilder per-conduit geometry tabulation
 roofs_N          per-subcatchment runoff at scale (roofs to free outfalls)
 mixed_N          roofs_N with pervious, Horton, inter-subarea routing
+perv_<method>_N  all-pervious roofs_N under one infiltration method
+half_horton_N    roofs_N at 50 % impervious (both subareas active)
+gw_horton_N      perv_horton_N with a lumped aquifer per subcatchment
+snow_N           half_horton_N with snow packs and a freezing storm
 ===============  =========================================================
 
 Every model is deterministic: no RNG is used at all, so a given (name, size)
@@ -361,8 +365,24 @@ def gen_fv_variant(n: int = 100_000) -> str:
     return "\n".join(parts) + "\n"
 
 
+#: [INFILTRATION] header and per-subcatchment columns of each [OPTIONS]
+#: INFILTRATION method, in US units (in/hr, in). HORTON's row is the one the
+#: roofs/mixed decks have always carried.
+ROOF_INFIL_ROWS = {
+    "HORTON": (";;Subcatch  MaxRate  MinRate  Decay  DryTime  MaxInfil", "3.0  0.5  4  7  0"),
+    "MODIFIED_HORTON": (";;Subcatch  MaxRate  MinRate  Decay  DryTime  MaxInfil",
+                        "3.0  0.5  4  7  0"),
+    "GREEN_AMPT": (";;Subcatch  Suction  Ksat  IMD", "3.5  0.5  0.25"),
+    "MODIFIED_GREEN_AMPT": (";;Subcatch  Suction  Ksat  IMD", "3.5  0.5  0.25"),
+    "CURVE_NUMBER": (";;Subcatch  CurveNo  Ksat  DryTime", "80  0.5  7"),
+}
+
+
 def gen_roofs(n_sub: int, *, n_gages: int = 4, n_outfalls: int | None = None,
-              pervious_every: int = 0, report: bool = True) -> str:
+              pervious_every: int = 0, report: bool = True,
+              imperv_pct: int | None = None, infil: str = "HORTON",
+              aquifer: bool = False, snow: bool = False,
+              name: str | None = None) -> str:
     """Building roofs as subcatchments, each draining to a FREE outfall.
 
     This is how a 2D model carries roofs: a 1D subcatchment per building whose
@@ -378,10 +398,21 @@ def gen_roofs(n_sub: int, *, n_gages: int = 4, n_outfalls: int | None = None,
     exercised too. Parameters vary with the index so no two neighbours are
     identical. ``report=False`` writes [REPORT] NONE, for sizes where a full
     binary output would not fit on disk.
+
+    The runoff / infiltration profiling round (2026-11-26) adds, each off by
+    default so the earlier decks reproduce byte for byte: ``imperv_pct`` sets
+    every subcatchment's %Imperv (0 = all pervious; 50 = both subareas
+    active); ``infil`` picks the [OPTIONS] INFILTRATION method and the
+    matching [INFILTRATION] row layout (ROOF_INFIL_ROWS); ``aquifer`` gives
+    every subcatchment a lumped aquifer draining to its outfall; ``snow`` adds
+    two snow packs (one with a REMOVAL row), an air-temperature series that
+    makes the storms fall as snow until 02:30, and the SnowPack column;
+    ``name`` replaces the title's ``<kind>_<n>`` label.
     """
     n_out = n_sub if n_outfalls is None else n_outfalls
     kind = "mixed" if pervious_every else "roofs"
-    title = (f"{kind}_{n_sub} — {n_sub} roof subcatchments, {n_gages} gages, "
+    label = name if name else f"{kind}_{n_sub}"
+    title = (f"{label} — {n_sub} roof subcatchments, {n_gages} gages, "
              f"{n_out} free outfalls")
     parts = [f"""[TITLE]
 {title}
@@ -390,7 +421,7 @@ def gen_roofs(n_sub: int, *, n_gages: int = 4, n_outfalls: int | None = None,
 
 [OPTIONS]
 FLOW_UNITS           CFS
-INFILTRATION         HORTON
+INFILTRATION         {infil}
 FLOW_ROUTING         KINWAVE
 START_DATE           01/01/2020
 START_TIME           00:00:00
@@ -407,6 +438,14 @@ ROUTING_STEP         0:00:30
 CONSTANT             0.1
 DRY_ONLY             NO
 """]
+    if snow:
+        # Long SNOWMELT form (every field explicit; see tests/parity/snow):
+        # 34 F dividing temperature, so the 25 F hours below fall as snow.
+        parts.append("""[TEMPERATURE]
+TIMESERIES           AIR
+;;                   divT  ATIwt  nrg   elev   lat   dtlong  minM  maxM
+SNOWMELT             34.0  0.5    0.6   500.0  42.0  0.0     0.0   0.0
+""")
 
     # 5-minute intensities: a 2-hour triangular storm per gage, each gage's
     # storm starting 15 minutes after the previous one and peaking higher.
@@ -422,11 +461,27 @@ DRY_ONLY             NO
             frac = k / 12 if k <= 12 else (24 - k) / 12
             parts.append(f"RAIN{g}  01/01/2020  {t // 60:02d}:{t % 60:02d}  "
                          f"{peak * frac:.4f}")
+    if snow:
+        # 25 F while the storms fall (snow), 50 F from 02:30 on (melt).
+        for t, f in (("00:00", 25.0), ("02:00", 25.0), ("02:30", 50.0), ("06:00", 50.0)):
+            parts.append(f"AIR  01/01/2020  {t}  {f:.1f}")
 
     parts.append("\n[RAINGAGES]")
     parts.append(";;Name  Format  Interval  SCF  Source")
     for g in range(n_gages):
         parts.append(f"RG{g}  INTENSITY  0:05  1.0  TIMESERIES  RAIN{g}")
+
+    if snow:
+        # SP0 starts with 1 in of snow and is plowed; SP1 starts bare. The
+        # PLOWABLE rows make both packs plowable for the runoff threading gate.
+        parts.append("\n[SNOWPACKS]")
+        parts.append(";;Name  Surface  Cmin  Cmax  Tbase  FWF  SD0  FW0  SD100/SNN0")
+        for sp, sd0 in (("SP0", 1.0), ("SP1", 0.0)):
+            parts.append(f"{sp}  PLOWABLE    0.002  0.006  32.0  0.10  {sd0:.1f}  0.0  0.25")
+            parts.append(f"{sp}  IMPERVIOUS  0.002  0.006  32.0  0.10  {sd0:.1f}  0.0  0.0")
+            parts.append(f"{sp}  PERVIOUS    0.001  0.003  32.0  0.05  {sd0:.1f}  0.0  0.0")
+        parts.append(";;      REMOVAL  Dplow  Fout  Fimp  Fperv  Fimelt  Fsub")
+        parts.append("SP0  REMOVAL  1.0  0.20  0.10  0.10  0.10  0.0")
 
     parts.append("\n[OUTFALLS]")
     parts.append(";;Name  Elev  Type  Stage  Gated")
@@ -437,15 +492,16 @@ DRY_ONLY             NO
         return pervious_every > 0 and s % pervious_every == 0
 
     parts.append("\n[SUBCATCHMENTS]")
-    parts.append(";;Name  Gage  Outlet  Area  %Imperv  Width  Slope  CurbLen")
+    parts.append(";;Name  Gage  Outlet  Area  %Imperv  Width  Slope  CurbLen"
+                 + ("  SnowPack" if snow else ""))
     for s in range(n_sub):
         gage = s * n_gages // n_sub
         area = 0.02 + (s % 97) * 0.0005
         width = 30.0 + (s % 53) * 0.5
         slope = 1.0 + (s % 31) * 0.5
-        imperv = 40 if pervious(s) else 100
+        imperv = imperv_pct if imperv_pct is not None else (40 if pervious(s) else 100)
         parts.append(f"S{s}  RG{gage}  OUT{s % n_out}  {area:.4f}  {imperv}  "
-                     f"{width:.1f}  {slope:.1f}  0")
+                     f"{width:.1f}  {slope:.1f}  0" + (f"  SP{s % 2}" if snow else ""))
 
     parts.append("\n[SUBAREAS]")
     parts.append(";;Subcatch  N-Imperv  N-Perv  S-Imperv  S-Perv  PctZero  RouteTo  PctRouted")
@@ -455,9 +511,22 @@ DRY_ONLY             NO
         parts.append(f"S{s}  0.012  0.1  {ds_imperv:.2f}  0.1  25  {route}")
 
     parts.append("\n[INFILTRATION]")
-    parts.append(";;Subcatch  MaxRate  MinRate  Decay  DryTime  MaxInfil")
+    infil_header, infil_row = ROOF_INFIL_ROWS[infil]
+    parts.append(infil_header)
     for s in range(n_sub):
-        parts.append(f"S{s}  3.0  0.5  4  7  0")
+        parts.append(f"S{s}  {infil_row}")
+
+    if aquifer:
+        # One aquifer, 5 ft of saturated depth under a 20 ft surface, every
+        # subcatchment's groundwater draining to its own outfall (the
+        # [GROUNDWATER] row layout of tests/parity/roundtrip gw-interaction).
+        parts.append("\n[AQUIFERS]")
+        parts.append(";;Name  Por  WP  FC  Ksat  Kslope  Tslope  ETu  ETs  Seep  Ebot  Egw  Umc")
+        parts.append("AQ1  0.46  0.15  0.3  5  10  15  0.35  14  0.002  0  5  0.301")
+        parts.append("\n[GROUNDWATER]")
+        parts.append(";;Subcatch  Aquifer  Node  Esurf  A1  B1  A2  B2  A3  Dsw  Egwt")
+        for s in range(n_sub):
+            parts.append(f"S{s}  AQ1  OUT{s % n_out}  20  0.001  1  0.001  1  0  2  *")
 
     parts.append("\n[REPORT]")
     parts.append("SUBCATCHMENTS ALL" if report else "SUBCATCHMENTS NONE")
@@ -466,7 +535,8 @@ DRY_ONLY             NO
     return "\n".join(parts) + "\n"
 
 
-def gen_roofs_2d(n_sub: int, *, n_gages: int = 4) -> str:
+def gen_roofs_2d(n_sub: int, *, n_gages: int = 4, storm: str = "full",
+                 name: str | None = None) -> str:
     """Roofs whose free outfalls discharge into their own 2D mesh cell.
 
     Each roof subcatchment drains to its own FREE outfall, which
@@ -476,11 +546,21 @@ def gen_roofs_2d(n_sub: int, *, n_gages: int = 4) -> str:
     so every outfall also gets one small conduit from its own upstream
     junction that receives no inflow. SI units (the mesh is in metres),
     3 h run with 1 h storms, no rain on the mesh itself.
+
+    ``storm`` picks the forcing the zero-runoff skips are measured on
+    (roof sewershed round 3, 2026-12-07): ``"full"`` is the storm above on
+    every gage; ``"partial"`` rains on gage 0 only, so three roofs in four
+    stay dry for the whole run; ``"drytail"`` keeps the full storm and runs
+    to 24 h, so most of the run is recession and then dry weather.
     """
+    if storm not in ("full", "partial", "drytail"):
+        raise ValueError(f"unknown storm {storm!r}")
     nx = max(1, int((n_sub / 2) ** 0.5 + 0.999999))
     ny = max(1, (n_sub + 2 * nx - 1) // (2 * nx))
     dx = 20.0
-    title = f"roofs2d_{n_sub} — {n_sub} roofs to free outfalls coupled to 2D cells"
+    label = name or f"roofs2d_{n_sub}"
+    title = f"{label} — {n_sub} roofs to free outfalls coupled to 2D cells, {storm} storm"
+    end_date, end_time = ("01/02/2020", "00:00:00") if storm == "drytail" else ("01/01/2020", "03:00:00")
     parts = [f"""[TITLE]
 {title}
 ;; Generated by tests/benchmarks/scripts/gen_load_bench.py — do not edit.
@@ -491,8 +571,8 @@ INFILTRATION         HORTON
 FLOW_ROUTING         KINWAVE
 START_DATE           01/01/2020
 START_TIME           00:00:00
-END_DATE             01/01/2020
-END_TIME             03:00:00
+END_DATE             {end_date}
+END_TIME             {end_time}
 REPORT_STEP          00:15:00
 WET_STEP             00:01:00
 DRY_STEP             01:00:00
@@ -505,6 +585,9 @@ DRY_ONLY             NO
     parts.append("[TIMESERIES]")
     parts.append(";;Name  Date  Time  Value (mm/h)")
     for g in range(n_gages):
+        if storm == "partial" and g > 0:
+            parts.append(f"RAIN{g}  01/01/2020  00:00  0.0")
+            continue
         start = g * 10
         peak = 50.0 * (1.0 + 0.1 * g)
         if start > 0:
@@ -575,6 +658,152 @@ DRY_ONLY             NO
     return "\n".join(parts) + "\n"
 
 
+def gen_roof_holes(n_roof: int, *, path: str = "auto", n_gages: int = 4,
+                   name: str | None = None) -> str:
+    """Roofs cut out of a 2D mesh as holes, each delivering to the cells around it.
+
+    Structured mesh of 10 m squares, two triangles each. Every other square in
+    both directions, (2i+1, 2j+1), is a roof hole, so each hole is surrounded by
+    meshed squares and holes never touch. One roof subcatchment per hole,
+    100 m2, fully impervious. SI units, 3 h run, 1 h storms, no rain on the mesh.
+
+    ``path`` picks how the roof runoff reaches the 2D on the IDENTICAL mesh:
+    ``"outfall"`` is today's workaround (subcatchment -> FREE outfall coupled
+    by [2D_TRIANGLE_NODE_MAP] to the triangle right of the hole, plus the dummy
+    junction and conduit the outfall needs); ``"cell"`` maps the subcatchment
+    straight to that same triangle ([2D_SUBCATCHMENT_CELL_MAP] explicit row),
+    the equivalence pair of ``"outfall"``; ``"auto"`` maps it with the AUTO row
+    to the four triangles around its hole, shared by edge length, from the
+    roof's [POLYGONS] outline.
+    """
+    if path not in ("outfall", "cell", "auto"):
+        raise ValueError(f"unknown path {path!r}")
+    bx = max(1, int(n_roof ** 0.5 + 0.999999))
+    by = max(1, (n_roof + bx - 1) // bx)
+    nx, ny = 2 * bx + 1, 2 * by + 1  # squares
+    d = 10.0
+    label = name or f"roofholes_{n_roof}_{path}"
+    title = f"{label} — {n_roof} roofs as mesh holes, delivered by {path}"
+
+    def is_hole(i: int, j: int) -> bool:
+        if i % 2 == 0 or j % 2 == 0:
+            return False
+        return (j // 2) * bx + (i // 2) < n_roof
+
+    def zv(i: int, j: int) -> float:
+        return 0.001 * d * i + 0.0005 * d * j
+
+    # Triangle numbering: squares row by row, holes skipped; A = (v00, v10, v11)
+    # owns the square's right edge, B = (v00, v11, v01) its left edge.
+    tri_a: dict[tuple[int, int], int] = {}
+    tri_b: dict[tuple[int, int], int] = {}
+    tris = []
+    for j in range(ny):
+        for i in range(nx):
+            if is_hole(i, j):
+                continue
+            v00 = j * (nx + 1) + i
+            v10, v01, v11 = v00 + 1, v00 + nx + 1, v00 + nx + 2
+            tri_a[(i, j)] = len(tris)
+            tris.append(f"{v00}  {v10}  {v11}  0.03")
+            tri_b[(i, j)] = len(tris)
+            tris.append(f"{v00}  {v11}  {v01}  0.03")
+
+    parts = [f"""[TITLE]
+{title}
+;; Generated by tests/benchmarks/scripts/gen_load_bench.py — do not edit.
+
+[OPTIONS]
+FLOW_UNITS           CMS
+INFILTRATION         HORTON
+FLOW_ROUTING         KINWAVE
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             03:00:00
+REPORT_STEP          00:15:00
+WET_STEP             00:01:00
+DRY_STEP             01:00:00
+ROUTING_STEP         0:00:30
+
+[EVAPORATION]
+CONSTANT             2.5
+DRY_ONLY             NO
+"""]
+    parts.append("[TIMESERIES]")
+    parts.append(";;Name  Date  Time  Value (mm/h)")
+    for g in range(n_gages):
+        start = g * 10
+        peak = 50.0 * (1.0 + 0.1 * g)
+        if start > 0:
+            parts.append(f"RAIN{g}  01/01/2020  00:00  0.0")
+        for k in range(13):
+            t = start + 5 * k
+            frac = k / 6 if k <= 6 else (12 - k) / 6
+            parts.append(f"RAIN{g}  01/01/2020  {t // 60:02d}:{t % 60:02d}  {peak * frac:.3f}")
+    parts.append("\n[RAINGAGES]")
+    for g in range(n_gages):
+        parts.append(f"RG{g}  INTENSITY  0:05  1.0  TIMESERIES  RAIN{g}")
+
+    roofs = [(2 * (r % bx) + 1, 2 * (r // bx) + 1) for r in range(n_roof)]
+    if path == "outfall":
+        parts.append("\n[JUNCTIONS]")
+        for r, (i, j) in enumerate(roofs):
+            parts.append(f"J{r}  {zv(i + 1, j) + 0.5:.4f}  1.0  0  0  0")
+        parts.append("\n[OUTFALLS]")
+        for r, (i, j) in enumerate(roofs):
+            parts.append(f"O{r}  {zv(i + 1, j):.4f}  FREE  NO")
+        parts.append("\n[CONDUITS]")
+        for r in range(n_roof):
+            parts.append(f"C{r}  J{r}  O{r}  10  0.013  0  0  0")
+        parts.append("\n[XSECTIONS]")
+        for r in range(n_roof):
+            parts.append(f"C{r}  CIRCULAR  0.1  0  0  0  1")
+
+    parts.append("\n[SUBCATCHMENTS]")
+    for r in range(n_roof):
+        gage = r * n_gages // n_roof
+        outlet = f"O{r}" if path == "outfall" else "*"
+        width = 10.0 + (r % 53) * 0.1
+        slope = 1.0 + (r % 31) * 0.5
+        parts.append(f"S{r}  RG{gage}  {outlet}  0.01000  100  {width:.1f}  {slope:.1f}  0")
+    parts.append("\n[SUBAREAS]")
+    for r in range(n_roof):
+        parts.append(f"S{r}  0.012  0.1  {1.0 + (r % 7) * 0.25:.2f}  2.5  25  OUTLET")
+    parts.append("\n[INFILTRATION]")
+    for r in range(n_roof):
+        parts.append(f"S{r}  75  12  4  7  0")
+
+    parts.append("\n[2D_OPTIONS]")
+    parts.append("RAINFALL_MODE  NONE")
+    parts.append("REPORT_2D      NO")
+    parts.append("MAX_TIMESTEP   10")
+    parts.append("\n[2D_VERTICES]")
+    for j in range(ny + 1):
+        for i in range(nx + 1):
+            parts.append(f"{i * d:.1f}  {j * d:.1f}  {zv(i, j):.4f}")
+    parts.append("\n[2D_TRIANGLES]")
+    parts.extend(tris)
+    if path == "outfall":
+        parts.append("\n[2D_TRIANGLE_NODE_MAP]")
+        for r, (i, j) in enumerate(roofs):
+            parts.append(f"{tri_b[(i + 1, j)]}  O{r}")
+    else:
+        parts.append("\n[2D_SUBCATCHMENT_CELL_MAP]")
+        parts.append(";;Subcatch  [Cell  [Fraction]]")
+        for r, (i, j) in enumerate(roofs):
+            parts.append(f"S{r}  {tri_b[(i + 1, j)]}  1" if path == "cell" else f"S{r}")
+    if path == "auto":
+        parts.append("\n[POLYGONS]")
+        for r, (i, j) in enumerate(roofs):
+            for (a, b) in ((i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)):
+                parts.append(f"S{r}  {a * d:.1f}  {b * d:.1f}")
+
+    parts.append("\n[REPORT]")
+    parts.append("SUBCATCHMENTS NONE\nNODES NONE\nLINKS NONE")
+    return "\n".join(parts) + "\n"
+
+
 # --------------------------------------------------------------------------
 # Registry / CLI
 # --------------------------------------------------------------------------
@@ -623,6 +852,62 @@ MODELS = {
                         "20k roofs, outfalls coupled to 2D cells"),
     "roofs2d_200k":    (lambda: gen_roofs_2d(200_000),
                         "200k roofs, outfalls coupled to 2D cells"),
+    # Roof sewershed round 3 (2026-12-07): the storms the zero-runoff skips
+    # are measured on, at 200k and 1M roofs.
+    "roofs2d_200k_partial": (lambda: gen_roofs_2d(200_000, storm="partial",
+                                                  name="roofs2d_200k_partial"),
+                             "200k roofs to 2D cells, rain on 1 gage of 4"),
+    "roofs2d_200k_drytail": (lambda: gen_roofs_2d(200_000, storm="drytail",
+                                                  name="roofs2d_200k_drytail"),
+                             "200k roofs to 2D cells, 1 h storms in a 24 h run"),
+    "roofs2d_1m":           (lambda: gen_roofs_2d(1_000_000, name="roofs2d_1m"),
+                             "1M roofs, outfalls coupled to 2D cells"),
+    "roofs2d_1m_partial":   (lambda: gen_roofs_2d(1_000_000, storm="partial",
+                                                  name="roofs2d_1m_partial"),
+                             "1M roofs to 2D cells, rain on 1 gage of 4"),
+    "roofs2d_1m_drytail":   (lambda: gen_roofs_2d(1_000_000, storm="drytail",
+                                                  name="roofs2d_1m_drytail"),
+                             "1M roofs to 2D cells, 1 h storms in a 24 h run"),
+    # Roof sewershed round 3, Phase D (2026-12-07): roofs as mesh holes. The
+    # outfall/cell pair is the equivalence gate; outfall/auto is the speedup.
+    "roofholes_20k_outfall":  (lambda: gen_roof_holes(20_000, path="outfall"),
+                               "20k roof holes, outfall + dummy junction/conduit per roof"),
+    "roofholes_20k_cell":     (lambda: gen_roof_holes(20_000, path="cell"),
+                               "20k roof holes, mapped to the outfall's cell"),
+    "roofholes_20k_auto":     (lambda: gen_roof_holes(20_000, path="auto"),
+                               "20k roof holes, AUTO-mapped to the cells around each hole"),
+    "roofholes_200k_outfall": (lambda: gen_roof_holes(200_000, path="outfall"),
+                               "200k roof holes, outfall + dummy junction/conduit per roof"),
+    "roofholes_200k_auto":    (lambda: gen_roof_holes(200_000, path="auto"),
+                               "200k roof holes, AUTO-mapped to the cells around each hole"),
+    # Runoff / infiltration profiling round (2026-11-26): the pervious,
+    # per-method, aquifer and snow decks the roof study did not have.
+    "perv_horton_20k":     (lambda: gen_roofs(20_000, imperv_pct=0, name="perv_horton_20k"),
+                            "20k all-pervious subcatchments, Horton"),
+    "perv_horton_200k":    (lambda: gen_roofs(200_000, imperv_pct=0, name="perv_horton_200k"),
+                            "200k all-pervious, Horton"),
+    "perv_modhorton_20k":  (lambda: gen_roofs(20_000, imperv_pct=0, infil="MODIFIED_HORTON",
+                                              name="perv_modhorton_20k"),
+                            "20k all-pervious, Modified Horton"),
+    "perv_grnampt_20k":    (lambda: gen_roofs(20_000, imperv_pct=0, infil="GREEN_AMPT",
+                                              name="perv_grnampt_20k"),
+                            "20k all-pervious, Green-Ampt"),
+    "perv_grnampt_200k":   (lambda: gen_roofs(200_000, imperv_pct=0, infil="GREEN_AMPT",
+                                              name="perv_grnampt_200k"),
+                            "200k all-pervious, Green-Ampt"),
+    "perv_modgrnampt_20k": (lambda: gen_roofs(20_000, imperv_pct=0, infil="MODIFIED_GREEN_AMPT",
+                                              name="perv_modgrnampt_20k"),
+                            "20k all-pervious, Modified Green-Ampt"),
+    "perv_cn_20k":         (lambda: gen_roofs(20_000, imperv_pct=0, infil="CURVE_NUMBER",
+                                              name="perv_cn_20k"),
+                            "20k all-pervious, Curve Number"),
+    "half_horton_20k":     (lambda: gen_roofs(20_000, imperv_pct=50, name="half_horton_20k"),
+                            "20k at 50% impervious, Horton, both subareas"),
+    "gw_horton_20k":       (lambda: gen_roofs(20_000, imperv_pct=0, aquifer=True,
+                                              name="gw_horton_20k"),
+                            "20k all-pervious, Horton, lumped aquifer each"),
+    "snow_20k":            (lambda: gen_roofs(20_000, imperv_pct=50, snow=True, name="snow_20k"),
+                            "20k at 50% impervious, snow packs, freezing storm"),
 }
 
 #: Small stand-ins used by the ctest smoke target — same code paths, seconds
@@ -655,6 +940,31 @@ SMOKE_OVERRIDES = {
     "mixed_200k":      lambda: gen_roofs(500, pervious_every=4),
     "roofs2d_20k":     lambda: gen_roofs_2d(500),
     "roofs2d_200k":    lambda: gen_roofs_2d(500),
+    "roofs2d_200k_partial": lambda: gen_roofs_2d(500, storm="partial", name="roofs2d_200k_partial"),
+    "roofs2d_200k_drytail": lambda: gen_roofs_2d(500, storm="drytail", name="roofs2d_200k_drytail"),
+    "roofs2d_1m":           lambda: gen_roofs_2d(500, name="roofs2d_1m"),
+    "roofs2d_1m_partial":   lambda: gen_roofs_2d(500, storm="partial", name="roofs2d_1m_partial"),
+    "roofs2d_1m_drytail":   lambda: gen_roofs_2d(500, storm="drytail", name="roofs2d_1m_drytail"),
+    "roofholes_20k_outfall":  lambda: gen_roof_holes(16, path="outfall", name="roofholes_20k_outfall"),
+    "roofholes_20k_cell":     lambda: gen_roof_holes(16, path="cell", name="roofholes_20k_cell"),
+    "roofholes_20k_auto":     lambda: gen_roof_holes(16, path="auto", name="roofholes_20k_auto"),
+    "roofholes_200k_outfall": lambda: gen_roof_holes(16, path="outfall", name="roofholes_200k_outfall"),
+    "roofholes_200k_auto":    lambda: gen_roof_holes(16, path="auto", name="roofholes_200k_auto"),
+    "perv_horton_20k":     lambda: gen_roofs(500, imperv_pct=0, name="perv_horton_20k"),
+    "perv_horton_200k":    lambda: gen_roofs(500, imperv_pct=0, name="perv_horton_200k"),
+    "perv_modhorton_20k":  lambda: gen_roofs(500, imperv_pct=0, infil="MODIFIED_HORTON",
+                                             name="perv_modhorton_20k"),
+    "perv_grnampt_20k":    lambda: gen_roofs(500, imperv_pct=0, infil="GREEN_AMPT",
+                                             name="perv_grnampt_20k"),
+    "perv_grnampt_200k":   lambda: gen_roofs(500, imperv_pct=0, infil="GREEN_AMPT",
+                                             name="perv_grnampt_200k"),
+    "perv_modgrnampt_20k": lambda: gen_roofs(500, imperv_pct=0, infil="MODIFIED_GREEN_AMPT",
+                                             name="perv_modgrnampt_20k"),
+    "perv_cn_20k":         lambda: gen_roofs(500, imperv_pct=0, infil="CURVE_NUMBER",
+                                             name="perv_cn_20k"),
+    "half_horton_20k":     lambda: gen_roofs(500, imperv_pct=50, name="half_horton_20k"),
+    "gw_horton_20k":       lambda: gen_roofs(500, imperv_pct=0, aquifer=True, name="gw_horton_20k"),
+    "snow_20k":            lambda: gen_roofs(500, imperv_pct=50, snow=True, name="snow_20k"),
 }
 
 

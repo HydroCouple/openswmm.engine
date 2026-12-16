@@ -331,15 +331,17 @@ TEST_F(OutfallCoupling2DTest, OutfallDischargeReaches2DAndContinuityCloses) {
         << "continuity_routing_frac," << r.cont_routing << "\n";
 }
 
-// A 2D aquifer under the pan at second order: the outfall operator runs between the marcher's
-// two-stage advances, so the discharge reaches the surface and the aquifer and every ledger closes.
+// A 2D aquifer under the pan at second order with the two-stage RK2 scheme: the outfall operator
+// runs between the marcher's two-stage advances, so the discharge reaches the surface and the
+// aquifer and every ledger closes. (HANCOCK, the default, couples in one stage; the node-bed test
+// below runs it.)
 TEST_F(OutfallCoupling2DTest, SecondOrderAquiferAcceptsOutfallDischargeAndClosesEveryLedger) {
     auto model = [](int order) {
         auto text = build_outfall_model();
         const std::string at = "[2D_OPTIONS]\n";
         text.insert(text.find(at) + at.size(),
                     "MOMENTUM_EQUATION FULL_SWE\nLTS_TIERS 1\nRECONSTRUCTION_ORDER " +
-                        std::to_string(order) + "\n");
+                        std::to_string(order) + (order == 2 ? "\nORDER2_TIME_SCHEME RK2\n" : "\n"));
         return text + "\n[2D_INFILTRATION_DEFAULTS]\n*  CONSTANT  40.0  -  -  -  -\n\n"
                       "[2D_AQUIFER_OPTIONS]\nCLOSURE CLOSED_FORM\nNODE_ENROLMENT ROWS\n"
                       "LINK_SEEPAGE NONE\n\n"
@@ -372,8 +374,8 @@ TEST_F(OutfallCoupling2DTest, SecondOrderAquiferAcceptsOutfallDischargeAndCloses
         << "continuity_routing_frac," << second.cont_routing << ',' << first.cont_routing << "\n";
 }
 
-// The same aquifer with the pan mapped to the junction: the junction exchange fires in both
-// stages of every step and is averaged with it. A ponded pan drains into the junction, and a
+// The same aquifer with the pan mapped to the junction, under RK2: the junction exchange fires in
+// both stages of every step and is averaged with it. A ponded pan drains into the junction, and a
 // surcharged junction spills onto a dry pan.
 TEST_F(OutfallCoupling2DTest, SecondOrderAquiferJunctionDrainAndSpillCloseEveryLedger) {
     auto model = [](int order, bool spill, bool aquifer = true) {
@@ -386,7 +388,8 @@ TEST_F(OutfallCoupling2DTest, SecondOrderAquiferJunctionDrainAndSpillCloseEveryL
         replace("0         O1    0.7  2.5\n", "0         J1    0.7  0.2\n");
         replace("[2D_OPTIONS]\n", "[2D_OPTIONS]\nMOMENTUM_EQUATION FULL_SWE\nLTS_TIERS 1\n"
                                   "RECONSTRUCTION_ORDER " +
-                                      std::to_string(order) + "\n");
+                                      std::to_string(order) +
+                                      (order == 2 ? "\nORDER2_TIME_SCHEME RK2\n" : "\n"));
         if (spill) { // rim at the pan level, a pipe too small for the inflow
             replace("J1      1.0   5.0       0          0         0\n",
                     "J1      -2.0  2.0       0          0         0\n");

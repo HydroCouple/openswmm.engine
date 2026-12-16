@@ -37,7 +37,12 @@
  * ;; Subcatchment X             Y
  * S1              2174.216      8125.000
  * S1              2482.570      8125.000
+ *
+ * ;; Storage Node X             Y
+ * SU1             2600.000      8000.000
  * ```
+ * A row's name is a subcatchment's, otherwise a storage node's (its footprint), as the EPA
+ * SWMM 5.2.4 GUI reads the section; rows naming anything else are ignored.
  *
  * ### [SYMBOLS] format
  * ```
@@ -173,9 +178,11 @@ void handle_vertices(SimulationContext& ctx, const std::vector<std::string>& lin
 // ============================================================================
 
 /**
- * @brief Rebuild each subcatchment's ordered polygon coordinate lists.
+ * @brief Rebuild each subcatchment's polygon and each storage node's footprint.
  *
  * Grows outer arrays then clears every current polygon before appending known SUBCATCH X Y rows.
+ * A name is a subcatchment's first, otherwise a node already read as a storage gets the row as
+ * its footprint (the EPA SWMM 5.2.4 GUI's rule, Uimport.pas ReadPolygonData).
  * Short/unknown rows skip silently; numeric conversion is permissive. Does not enforce ring
  * closure, orientation, point count or calculate area/centroid. Separate X/Y appends can fail
  * without rollback.
@@ -214,6 +221,10 @@ void handle_polygons(SimulationContext& ctx, const std::vector<std::string>& lin
         xs.clear();
     for (auto& ys : ctx.spatial.subcatch_polygon_y)
         ys.clear();
+    for (auto& xs : ctx.spatial.storage_polygon_x)
+        xs.clear();
+    for (auto& ys : ctx.spatial.storage_polygon_y)
+        ys.clear();
 
     for (const auto& line : lines) {
         const auto& tok = split(line);
@@ -221,8 +232,22 @@ void handle_polygons(SimulationContext& ctx, const std::vector<std::string>& lin
             continue;
 
         const int idx = ctx.subcatch_names.find(tok[0]);
-        if (idx < 0)
+        if (idx < 0) {
+            // Not a subcatchment: a storage node's footprint, or nothing.
+            const int node = ctx.node_names.find(tok[0]);
+            const auto un = static_cast<std::size_t>(node);
+            if (node < 0 || un >= ctx.nodes.type.size() || ctx.nodes.type[un] != NodeType::STORAGE)
+                continue;
+            auto& sx = ctx.spatial.storage_polygon_x;
+            auto& sy = ctx.spatial.storage_polygon_y;
+            if (sx.size() <= un) {
+                sx.resize(un + 1);
+                sy.resize(un + 1);
+            }
+            sx[un].push_back(to_double(tok[1]));
+            sy[un].push_back(to_double(tok[2]));
             continue;
+        }
 
         const auto uidx = static_cast<std::size_t>(idx);
         if (ctx.spatial.subcatch_polygon_x.size() <= uidx) {

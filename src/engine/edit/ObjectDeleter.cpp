@@ -25,6 +25,7 @@
 
 #include "ObjectDeleter.hpp"
 #include "../core/NamedObjectOverrides.hpp"
+#include "../2d/data/MeshData.hpp"
 #include "../quality/Treatment.hpp"
 #include "../data/LinkData.hpp"
 #include "../data/SoaRow.hpp"
@@ -297,6 +298,8 @@ static void erase_node_spatial(SimulationContext& ctx, int idx) {
     e(ctx.spatial.node_x);
     e(ctx.spatial.node_y);
     e(ctx.spatial.node_has_xy); // G-X2
+    e(ctx.spatial.storage_polygon_x);
+    e(ctx.spatial.storage_polygon_y);
 }
 
 /**
@@ -879,10 +882,10 @@ CascadeResult delete_node(SimulationContext& ctx, int node_idx, DeleteRecord* re
         }
         if (record && !taken.empty())
             record->add({}, [member, taken](SimulationContext& c) {
-                auto& s = c.*member;
                 for (auto it = taken.rbegin(); it != taken.rend(); ++it) {
                     auto row = it->second;
-                    soa::put_row(s, std::min(it->first, s.count()), std::move(row));
+                    soa::put_row(c.*member, std::min(it->first, (c.*member).count()),
+                                 std::move(row));
                 }
             });
     };
@@ -955,6 +958,8 @@ CascadeResult delete_node(SimulationContext& ctx, int node_idx, DeleteRecord* re
         auto x = take_cell(ctx.spatial.node_x, node_idx);
         auto y = take_cell(ctx.spatial.node_y, node_idx);
         auto has_xy = take_cell(ctx.spatial.node_has_xy, node_idx);
+        auto footprint_x = take_cell(ctx.spatial.storage_polygon_x, node_idx);
+        auto footprint_y = take_cell(ctx.spatial.storage_polygon_y, node_idx);
         ctx.node_names.remove_at(node_idx);
         auto row = std::make_shared<NodeData>(ctx.nodes.take_row(node_idx));
         auto subtype = std::make_shared<NodeSubtypes::TakenRow>(
@@ -967,11 +972,14 @@ CascadeResult delete_node(SimulationContext& ctx, int node_idx, DeleteRecord* re
                 return c.node_names.find(node_name) < 0 && c.nodes.conc_n_pollutants == conc_np &&
                        c.nodes.stat_n_pollutants == stat_np;
             },
-            [node_idx, node_name, row, subtype, coupling, x, y, has_xy](SimulationContext& c) {
+            [node_idx, node_name, row, subtype, coupling, x, y, has_xy, footprint_x,
+             footprint_y](SimulationContext& c) {
                 c.nodes.put_row(node_idx, std::move(*row));
                 c.node_names.insert_at(node_idx, node_name);
                 c.node_subtypes.put_node(node_idx, std::move(*subtype), c.nodes.count());
                 c.node_coupling_2d.put_node(node_idx, coupling);
+                put_cell(c.spatial.storage_polygon_y, node_idx, footprint_y);
+                put_cell(c.spatial.storage_polygon_x, node_idx, footprint_x);
                 put_cell(c.spatial.node_has_xy, node_idx, has_xy);
                 put_cell(c.spatial.node_y, node_idx, y);
                 put_cell(c.spatial.node_x, node_idx, x);
@@ -1313,6 +1321,32 @@ CascadeResult delete_subcatch(SimulationContext& ctx, int sc_idx, DeleteRecord* 
                     c.lid_usage.drain_to[static_cast<std::size_t>(row)] = name;
                 for (const auto& [row, name] : cleared_removals)
                     c.snowpacks.removal_subcatch[static_cast<std::size_t>(row)] = name;
+            });
+    }
+
+    // --- Step 2d: cascade-delete this subcatchment's [2D_SUBCATCHMENT_CELL_MAP] rows ---
+    // Rows are keyed by name; the rest keep their order. Undo puts each back at its index.
+    if (auto* mesh = ctx.twod_io.mesh; mesh && !sc_name.empty()) {
+        auto& rows = mesh->subcatch_cells;
+        std::vector<std::pair<std::size_t, twoD::MeshData::SubcatchCellRow>> taken;
+        std::size_t keep = 0;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (CiEqual{}(rows[i].subcatch_name, sc_name)) {
+                taken.emplace_back(i, std::move(rows[i]));
+            } else {
+                if (keep != i)
+                    rows[keep] = std::move(rows[i]);
+                ++keep;
+            }
+        }
+        rows.resize(keep);
+        if (record && !taken.empty())
+            record->add({}, [taken](SimulationContext& c) {
+                if (!c.twod_io.mesh)
+                    return;
+                auto& r = c.twod_io.mesh->subcatch_cells;
+                for (const auto& [i, row] : taken) // ascending, so each index is exact
+                    r.insert(r.begin() + static_cast<std::ptrdiff_t>(std::min(i, r.size())), row);
             });
     }
 

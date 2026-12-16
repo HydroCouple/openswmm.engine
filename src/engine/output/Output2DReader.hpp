@@ -67,7 +67,8 @@ public:
      * @pre The reader is open and the caller holds the shared HDF5 mutex.
      * @throws std::invalid_argument If recursive group traversal reaches its depth limit.
      * @throws std::runtime_error If enumeration or an HDF5 object operation fails.
-     * @note Only hard links are followed. External and symbolic links are skipped.
+     * @note Only hard links are followed. External and symbolic links are skipped, and so
+     *       are the unwritten datasets that stand for NetCDF-4 dimensions without a variable.
      */
     std::string datasets() const;
 
@@ -90,10 +91,12 @@ public:
                uint64_t& unlimited_axes) const;
 
     /**
-     * @brief List attribute names on a dataset, group, or root object.
+     * @brief List the names of the string, integer and floating attributes on a dataset, group,
+     *        or root object: those attribute() can read.
      * @param[in] path Non-null, non-empty HDF5 object path; "/" selects the root.
      * @return Names in HDF5 name-index order, newline-separated without a final newline;
-     *         empty when the object has no attributes.
+     *         empty when the object has no such attributes. Attributes of other types, such as
+     *         the object references of NetCDF dimension links, are left out.
      * @pre The reader is open and the shared HDF5 mutex is held by the caller.
      * @throws std::invalid_argument For an empty path or an invalid attribute enumeration.
      * @throws std::out_of_range If the object cannot be opened.

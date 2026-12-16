@@ -229,7 +229,9 @@ void advanceLidPollutants(SourcePollutantLedger& b, const lid::LIDGroupSoA& g,
         b.spatial_infiltration[j] += leaving(bottom, spatial);
         b.outside_infiltration[j] += leaving(bottom, infiltration - spatial);
         const double drain_mass = leaving(drain_layer, drain);
-        const double removal = g.drain_rmvl[u * g.n_pollutants + j];
+        const auto unit_row =
+            static_cast<std::size_t>(u) * static_cast<std::size_t>(g.n_pollutants);
+        const double removal = g.drain_rmvl[unit_row + j];
         b.removed[j] += drain_mass * removal;
         b.surface_mass[j] = leaving(transport::kSurf, surface);
         b.drain_mass[j] = drain_mass * (1 - removal);

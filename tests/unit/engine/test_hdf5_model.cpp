@@ -345,3 +345,65 @@ TEST(Hdf5Model, RefusesMissingNativeConfiguration) {
               std::string::npos);
     EXPECT_EQ(ctx.n_nodes(), 0);
 }
+
+// A POLYGON section is a shape keyword like any other, its XPOLYGON curve a type
+// like any other, and the bulge of every arc rides beside x and y: a reader of the
+// columnar export sees the section the solver compiles, not a CIRCULAR of size 1
+// over a STORAGE curve of straight segments.
+TEST(Hdf5Model, PolygonSectionsKeepTheirShapeCurveTypeAndBulges) {
+    const auto path =
+        writeFixture("../container_roundtrip/polygon_sections.inp", "_polygon_model.h5");
+    ASSERT_FALSE(path.empty());
+    File f(path);
+    ASSERT_TRUE(f.ok());
+
+    {
+        Handle g = open_group(f.get(), "links/xsections");
+        ASSERT_TRUE(g.ok());
+        const int c1 = find_row(g.get(), "link", "C1");
+        const int c2 = find_row(g.get(), "link", "C2");
+        ASSERT_GE(c1, 0);
+        ASSERT_GE(c2, 0);
+        std::vector<std::string> shape, ref;
+        std::vector<double> g1, g2;
+        ASSERT_TRUE(read_column(g.get(), "shape", shape));
+        ASSERT_TRUE(read_column(g.get(), "reference", ref));
+        ASSERT_TRUE(read_column(g.get(), "geom1", g1));
+        ASSERT_TRUE(read_column(g.get(), "geom2", g2));
+        const auto u1 = static_cast<std::size_t>(c1), u2 = static_cast<std::size_t>(c2);
+        EXPECT_EQ(shape.at(u1), "POLYGON");
+        EXPECT_EQ(ref.at(u1), "PCIRC") << "the boundary curve is a name, not a dimension";
+        EXPECT_NEAR(g1.at(u1), 1.0, 1e-12) << "scale";
+        EXPECT_NEAR(g2.at(u1), 0.0, 1e-12) << "closed";
+        EXPECT_EQ(shape.at(u2), "POLYGON");
+        EXPECT_EQ(ref.at(u2), "PCHAN");
+        EXPECT_NEAR(g1.at(u2), 0.5, 1e-12) << "scale";
+        EXPECT_NEAR(g2.at(u2), 1.0, 1e-12) << "open";
+    }
+    {
+        Handle g = open_group(f.get(), "tables/curves");
+        ASSERT_TRUE(g.ok());
+        std::vector<std::string> name, type;
+        std::vector<int> offs;
+        std::vector<double> x, bulge;
+        ASSERT_TRUE(read_column(g.get(), "name", name));
+        ASSERT_TRUE(read_column(g.get(), "type", type));
+        ASSERT_TRUE(read_column(g.get(), "offsets", offs));
+        ASSERT_TRUE(read_column(g.get(), "x", x));
+        ASSERT_TRUE(read_column(g.get(), "bulge", bulge)) << "no bulge column";
+        ASSERT_EQ(bulge.size(), x.size()) << "bulge rides beside every x";
+        const int pc = find_row(g.get(), "name", "PCIRC");
+        const int ph = find_row(g.get(), "name", "PCHAN");
+        ASSERT_GE(pc, 0);
+        ASSERT_GE(ph, 0);
+        EXPECT_EQ(type.at(static_cast<std::size_t>(pc)), "XPOLYGON");
+        EXPECT_EQ(type.at(static_cast<std::size_t>(ph)), "XPOLYGON");
+        const double b = 0.41421356237309503; // tan(pi/8): a quarter arc
+        for (int k = offs.at(static_cast<std::size_t>(pc));
+             k < offs.at(static_cast<std::size_t>(pc) + 1); ++k)
+            EXPECT_EQ(bulge.at(static_cast<std::size_t>(k)), b) << "arc row " << k;
+        for (int k = offs.at(static_cast<std::size_t>(ph));
+             k < offs.at(static_cast<std::size_t>(ph) + 1); ++k)
+            EXPECT_EQ(bulge.at(static_cast<std::size_t>(k)), 0.0) << "straight row " << k;
+    }
+}

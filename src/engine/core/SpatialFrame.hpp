@@ -226,6 +226,18 @@ struct SpatialFrame {
     std::vector<std::vector<double>> subcatch_polygon_y;
 
     // -----------------------------------------------------------------------
+    // Storage footprints
+    // -----------------------------------------------------------------------
+
+    /** @brief Per-node footprint X vertices: [POLYGONS] rows naming a storage node, as the EPA
+     *  SWMM 5.2.4 GUI keeps them. Display geometry only. Rings as subcatch_polygon_x. Sized
+     *  lazily: a node past the end has none. Only storage nodes' footprints are written. */
+    std::vector<std::vector<double>> storage_polygon_x;
+
+    /** @brief Per-node footprint Y vertices, parallel to storage_polygon_x. */
+    std::vector<std::vector<double>> storage_polygon_y;
+
+    // -----------------------------------------------------------------------
     // Gage coordinates
     // -----------------------------------------------------------------------
 
@@ -301,6 +313,13 @@ struct SpatialFrame {
             v.shrink_to_fit();
         subcatch_polygon_y.shrink_to_fit();
         for (auto& v : subcatch_polygon_y)
+            v.shrink_to_fit();
+
+        storage_polygon_x.shrink_to_fit();
+        for (auto& v : storage_polygon_x)
+            v.shrink_to_fit();
+        storage_polygon_y.shrink_to_fit();
+        for (auto& v : storage_polygon_y)
             v.shrink_to_fit();
     }
 };

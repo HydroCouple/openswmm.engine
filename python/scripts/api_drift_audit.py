@@ -103,7 +103,7 @@ def collect_c_enums() -> dict[str, str]:
     return enums
 
 
-# These have Python-native replacements rather than missing wrappers.
+# These have Python-native replacements rather than missing wrappers, or serve host applications only.
 KNOWN_UNBOUND = frozenset({
     "swmm_get_current_time",    # Solver.current_datetime
     "swmm_coupling_set_source", # scalar C convenience; Python uses identical atomic set_sources
@@ -111,6 +111,13 @@ KNOWN_UNBOUND = frozenset({
     "swmm_lid_get_pavement",    # LIDs.get_pavement reads all seven values via the _ex form
     "swmm_passive_exchange_leg_v1",     # PassiveExchange.leg reads the v2 record (adds stage)
     "swmm_passive_exchange_attempt_v1", # PassiveExchange.attempt reads the v2 record (adds stage)
+    # GPU device selection is a process-wide control for host applications (the GUI's device
+    # picker). Python chooses the device with OPENSWMM_GPU_DEVICE before the first run.
+    "swmm_gpu_set_device",      # Python sets OPENSWMM_GPU_DEVICE
+    "swmm_gpu_get_device",      # Python reads OPENSWMM_GPU_DEVICE
+    "swmm_gpu_device_count",    # device listing for the GUI's device picker
+    "swmm_gpu_device_info",     # device listing for the GUI's device picker
+    "swmm_gpu_active_device",   # device listing for the GUI's device picker
 })
 
 

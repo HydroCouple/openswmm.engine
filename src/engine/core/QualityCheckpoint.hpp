@@ -58,7 +58,7 @@ inline void networkPollutantModel(CompletedSourceArchive& a, const SimulationCon
     auto solver = c.options.quality_solver;
     auto treatment = c.treatment.expressions;
     a(policy, solver, names, p.units, p.mwt, p.k_decay, p.c_rain, p.c_gw, p.c_rdii, p.c_dwf,
-      p.init_conc, p.co_pollut, p.co_frac, p.snow_only, q.is_link, q.elem_name, q.elem_idx,
-      q.constituent, q.kind, q.value, q.from_file, q.file, treatment);
+      p.c_inflow, p.init_conc, p.co_pollut, p.co_frac, p.snow_only, q.is_link, q.elem_name,
+      q.elem_idx, q.constituent, q.kind, q.value, q.from_file, q.file, treatment);
 }
 } // namespace openswmm::detail

@@ -26,10 +26,12 @@ public:
     void initialize(const MeshData&, const std::vector<CouplingPoint>&, SimulationContext&);
     void prepare(const MeshData&, const SurfaceStateData&, const SolverOptions2D&,
                  SimulationContext&, double dt);
+    /// With defer_mass, a discharge's water lands now and its species wait in discharge_ for
+    /// SurfaceRouter2D::applyOutfallQuality, after the 1D quality step has mixed the outfall.
     bool apply(const MeshData&, SurfaceStateData&, const SolverOptions2D&, SimulationContext&,
                double dt, std::vector<double>& accumulated,
                const std::vector<double>* node_conc = nullptr,
-               std::vector<double>* cell_accumulated = nullptr);
+               std::vector<double>* cell_accumulated = nullptr, bool defer_mass = false);
     /// Book one routing step of each coupled outfall's tailwater (after
     /// updateOutfallBoundaries cached it): time the override is engaged,
     /// time the outlet crown is drowned, and the highest engaged stage.
@@ -82,6 +84,13 @@ private:
     /// Per node: tailwater record (s, s, 1D length); see recordTailwater().
     std::vector<double> tw_engaged_s_, tw_submerged_s_, tw_max_;
     std::vector<double> pending_; // accepted per-cell receipts since the last surface batch
+    /// Discharge water applied this routing step whose species wait for
+    /// SurfaceRouter2D::applyOutfallQuality. Empty between routing steps: not checkpointed.
+    struct Discharge {
+        int cell, node;
+        double volume; // m3
+    };
+    std::vector<Discharge> discharge_;
     double prepared_dt_ = 0;
     bool prepared_ = false; // false after consumption; unused reservations expire
 };

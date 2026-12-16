@@ -27,6 +27,7 @@
 
 #include "HydStructures.hpp"
 #include "../core/Constants.hpp"
+#include "../core/FileIO.hpp"
 #include "../core/SimulationContext.hpp"
 #include "../core/UnitConversion.hpp"
 #include "../math/SIMD.hpp"
@@ -84,7 +85,11 @@ static inline double tailwaterHead(const SimulationContext& ctx, std::size_t un1
 // SEMI_IMPLICIT (no legacy counterpart) the submerged laws run linearly to zero below a head
 // difference of SI_SMOOTH_HEAD, the dQ/dH includes the factor's slope, the bottom orifice is
 // corrected once, and outlets ramp linearly below a head of SI_SMOOTH_HEAD. EXPLICIT keeps the
-// legacy laws bit for bit.
+// legacy laws bit for bit. The full-orifice ramp applies to a side orifice over at most half its
+// opening, where its law meets the weir regime at the crown and the head switches from the
+// midpoint to the tailwater; a bottom orifice does not ramp, as its weir regime already runs to
+// zero with a bounded slope and would otherwise end above the ramp when its critical head is
+// below SI_SMOOTH_HEAD (issue #248).
 constexpr double SI_SMOOTH_HEAD = 0.05; // ft
 
 /**
@@ -544,6 +549,13 @@ void StructureSolver::computePumpFlowK(SimulationContext& ctx, double dt,
 
         // Limit pump flow to prevent inlet node from going dry
         // (matching legacy getModPumpFlow in dynwave.c lines 445-486)
+        // Issue #271: under dynamic wave a pump gets what its wet well still has, first come,
+        // first served. The node's outflow already holds its losses, its conduits and the links
+        // processed before this pump, so n pumps on one well can no longer each take the whole
+        // inflow. Kinematic wave keeps the per-link cap here and shares the node afterward, in
+        // kinwave::getLinkInflow.
+        const bool dynwave = ctx.options.routing_model == RoutingModel::DYNWAVE;
+        const double drawn = dynwave ? nodes.outflow[un1] : 0.0;
         if (q > 0.0) {
             if (nodes.type[un1] == NodeType::STORAGE || nodes.storage_area[un1] > 0.0 ||
                 pumps_.curve_type[uk] == 1 /* TYPE1 pump, legacy node_getMaxOutflow */) {
@@ -555,11 +567,10 @@ void StructureSolver::computePumpFlowK(SimulationContext& ctx, double dt,
                 // for a junction wet well unless a Type-1 pump gave it the
                 // curve's max volume; the dynamic wave books volume in that
                 // convention (NodeData::rpt_full_volume), FV in full_volume.
-                const double full_vol = (ctx.options.routing_model == RoutingModel::DYNWAVE)
-                                            ? nodes.rpt_full_volume[un1]
-                                            : nodes.full_volume[un1];
+                const double full_vol =
+                    dynwave ? nodes.rpt_full_volume[un1] : nodes.full_volume[un1];
                 if (full_vol > 0.0) {
-                    double max_q = nodes.inflow[un1] + nodes.old_volume[un1] / dt;
+                    double max_q = nodes.inflow[un1] - drawn + nodes.old_volume[un1] / dt;
                     if (q > max_q)
                         q = max_q;
                 }
@@ -582,7 +593,7 @@ void StructureSolver::computePumpFlowK(SimulationContext& ctx, double dt,
                                                               : constants::MIN_SURFAREA;
                 double y_new = nodes.old_depth[un1] + net_vol / surf;
                 if (y_new <= 0.0)
-                    q = std::max(nodes.inflow[un1], 0.0);
+                    q = std::max(nodes.inflow[un1] - drawn, 0.0);
             }
         }
 
@@ -609,6 +620,10 @@ void StructureSolver::computePumpFlowK(SimulationContext& ctx, double dt,
 static XSectParams buildXSP(const SimulationContext& ctx, std::size_t uk) {
     const LinkData& links = ctx.links;
     XSectParams xs{};
+    // link::translateShape is the canonical LinkData-enum -> batch-enum
+    // translation (Link.cpp) — POLYGON=26 was appended to both enums at the
+    // same numeric value, breaking the flat +1 offset every earlier shape
+    // follows, so this delegates rather than re-deriving the mapping here.
     auto ls = links.xsect_shape[uk];
     xs.type = link::translateShape(ls);
     xs.y_full = links.xsect_y_full[uk];
@@ -638,6 +653,12 @@ static XSectParams buildXSP(const SimulationContext& ctx, std::size_t uk) {
             xs.area_lut = &td.area_lut;
             xs.transect_tbl_size = transect::N_TRANSECT_TBL;
         }
+    }
+
+    {
+        const int ci = links.xsect_cheb_idx[uk];
+        if (ci >= 0 && static_cast<std::size_t>(ci) < ctx.cheb_sections.size())
+            xs.cheb = &ctx.cheb_sections[static_cast<std::size_t>(ci)];
     }
     return xs;
 }
@@ -769,21 +790,20 @@ void StructureSolver::computeOrificeFlowK(SimulationContext& ctx, double* node_n
         // hcrest always uses n1 invert (link's declared upstream node)
         double hcrest = nodes.invert_elev[un1] + links.offset1[uj];
         double hcrown = 0.0;
+        double hmidpt = 0.0;
 
         double head, f;
-        bool head_is_difference = false; // head = h1 - h2 (the tailwater controls)
-        if (!is_side) {                  // BOTTOM orifice
+        if (!is_side) { // BOTTOM orifice
             if (h1 < hcrest)
                 head = 0.0;
-            else if (h2 > hcrest) {
+            else if (h2 > hcrest)
                 head = h1 - h2;
-                head_is_difference = true;
-            } else
+            else
                 head = h1 - hcrest;
             f = std::min(head / hCrit, 1.0);
         } else { // SIDE orifice
             hcrown = hcrest + y_full * setting;
-            double hmidpt = (hcrest + hcrown) / 2.0;
+            hmidpt = (hcrest + hcrown) / 2.0;
             if (h1 < hcrown && hcrown > hcrest)
                 f = (h1 - hcrest) / (hcrown - hcrest);
             else
@@ -792,10 +812,8 @@ void StructureSolver::computeOrificeFlowK(SimulationContext& ctx, double* node_n
                 head = h1 - hcrest;
             else if (h2 < hmidpt)
                 head = h1 - hmidpt;
-            else {
+            else
                 head = h1 - h2;
-                head_is_difference = true;
-            }
         }
 
         // --- Check if flow possible ---
@@ -849,77 +867,185 @@ void StructureSolver::computeOrificeFlowK(SimulationContext& ctx, double* node_n
         // --- Compute flow (matching legacy orifice_getFlow) ---
         // PARITY link.c orifice_getFlow: legacy uses pow(f, 1.5) — the
         // x·sqrt(x) closed form is not bit-identical, so keep std::pow.
-        double q = 0.0;
+        const bool si = siStructureLaws(ctx);
+        const bool has_flap = (links.has_flap_gate[uj] != 0);
+
+        // Single shared helper for side-orifice weir-regime flow (and dqdh / |dQ/dh2|)
+        // used by both the main weir-regime branch and the crown-transition blend.
+        auto evalSideWeirFlow = [&](double H1_in, double f_in, double h2_in, double& out_dqdh,
+                                    double& out_abs_dqdh2) -> double {
+            out_abs_dqdh2 = 0.0;
+            if (H1_in <= 0.0 || f_in <= 0.0) {
+                out_dqdh = 0.0;
+                return 0.0;
+            }
+            double qw = cWeir * std::pow(f_in, 1.5);
+            double dq = 1.5 * qw / (f_in * hCrit);
+            if (h2_in > hcrest) {
+                if (!si) {
+                    const double ratio = (h2_in - hcrest) / H1_in;
+                    if (ratio >= 1.0) {
+                        out_dqdh = 0.0;
+                        return 0.0;
+                    }
+                    qw *= std::pow(1.0 - std::pow(ratio, 1.5), 0.385);
+                } else {
+                    // Semi-implicit laws (see SI_SMOOTH_HEAD): the factor is taken at a head
+                    // difference of at least d, dQ/dH includes its slope, and below d the flow
+                    // runs linearly to zero.
+                    const double dh_now = (hcrest + H1_in) - h2_in;
+                    if (dh_now <= 0.0) {
+                        out_dqdh = 0.0;
+                        return 0.0;
+                    }
+                    const double d = std::min(SI_SMOOTH_HEAD, H1_in);
+                    const double ratio =
+                        (dh_now >= d) ? (h2_in - hcrest) / H1_in : (H1_in - d) / H1_in;
+                    if (ratio >= 1.0) {
+                        out_dqdh = 0.0;
+                        return 0.0;
+                    }
+                    const double F = villemonte(ratio, 1.5);
+                    const double q_unsub = qw;
+                    qw *= F;
+                    if (dh_now < d && d > 0.0) {
+                        dq = qw / d;
+                        out_abs_dqdh2 = dq;
+                        qw *= dh_now / d;
+                    } else {
+                        out_abs_dqdh2 = q_unsub * villemonteSlope(ratio, 1.5, H1_in);
+                        dq = std::max(dq * F, out_abs_dqdh2);
+                    }
+                }
+            }
+            out_dqdh = dq;
+            return qw;
+        };
+
+        // Single shared helper for full-orifice flow (including the SI linear ramp below
+        // SI_SMOOTH_HEAD when driven by head difference), used by both the main orifice
+        // branch and the crown-transition blend. The ramp covers at most half a side orifice's
+        // opening, the head at which its law takes over from the weir regime and the switch
+        // from the midpoint head to the head difference happens, so both stay continuous for an
+        // opening under 2 * SI_SMOOTH_HEAD; a bottom orifice never ramps, since its weir regime
+        // reaches zero with a bounded slope and its head difference below hCrit never gets here.
+        const double si_ramp_head = is_side ? std::min(SI_SMOOTH_HEAD, hcrown - hmidpt) : 0.0;
+        auto evalFullOrificeFlow = [&](double head_in, bool head_is_diff,
+                                       double& out_dqdh) -> double {
+            if (head_in <= 0.0) {
+                out_dqdh = 0.0;
+                return 0.0;
+            }
+            if (si && head_is_diff && si_ramp_head > 0.0 && head_in < si_ramp_head) {
+                const double q_d = cOrif * std::sqrt(si_ramp_head);
+                out_dqdh = q_d / si_ramp_head;
+                return q_d * head_in / si_ramp_head;
+            }
+            const double qo = cOrif * std::sqrt(head_in);
+            out_dqdh = qo / (2.0 * head_in);
+            return qo;
+        };
+
+        // Complete no-flap orifice flow law at (h1_cur, h2_cur), selecting weir vs. orifice
+        // regime from the supplied upstream head.
+        auto evalOrificeNoFlap = [&](double h1_cur, double h2_cur, double& out_dqdh) -> double {
+            if (!is_side) {
+                if (h1_cur <= hcrest) {
+                    out_dqdh = 0.0;
+                    return 0.0;
+                }
+                const bool head_is_diff = (h2_cur > hcrest);
+                const double head_cur = head_is_diff ? (h1_cur - h2_cur) : (h1_cur - hcrest);
+                if (head_cur <= 0.0) {
+                    out_dqdh = 0.0;
+                    return 0.0;
+                }
+                const double f_cur = std::min(head_cur / hCrit, 1.0);
+                if (f_cur < 1.0) {
+                    double qb = cWeir * std::pow(f_cur, 1.5);
+                    out_dqdh = 1.5 * qb / (f_cur * hCrit);
+                    // Under SEMI_IMPLICIT a bottom orifice whose head is already h1 - h2 skips
+                    // Villemonte: legacy corrects it for submergence twice.
+                    if (head_is_diff && !si) {
+                        const double ratio = (h2_cur - hcrest) / (h1_cur - hcrest);
+                        if (ratio >= 1.0) {
+                            out_dqdh = 0.0;
+                            return 0.0;
+                        }
+                        qb *= std::pow(1.0 - std::pow(ratio, 1.5), 0.385);
+                    }
+                    return qb;
+                }
+                return evalFullOrificeFlow(head_cur, head_is_diff, out_dqdh);
+            }
+
+            if (h1_cur <= hcrest || h1_cur <= h2_cur) {
+                out_dqdh = 0.0;
+                return 0.0;
+            }
+            const double f_cur =
+                (h1_cur < hcrown && hcrown > hcrest) ? (h1_cur - hcrest) / (hcrown - hcrest) : 1.0;
+            if (f_cur < 1.0) {
+                double unused_dq2 = 0.0;
+                return evalSideWeirFlow(h1_cur - hcrest, f_cur, h2_cur, out_dqdh, unused_dq2);
+            }
+
+            const bool head_is_diff = (h2_cur >= hmidpt);
+            const double head_cur = head_is_diff ? (h1_cur - h2_cur) : (h1_cur - hmidpt);
+            double qv = evalFullOrificeFlow(head_cur, head_is_diff, out_dqdh);
+
+            // --- Fade out weir-to-orifice mismatch above the crown of a submerged side orifice ---
+            if (f_cur >= 1.0 && y_link > 0.0 && h2_cur > hcrest && h2_cur < hcrown) {
+                const double blend_span = 0.25 * y_link;
+                if (h1_cur < hcrown + blend_span) {
+                    double dummy_dqdh = 0.0;
+                    double s2_crown_weir = 0.0;
+                    const double q_weir =
+                        evalSideWeirFlow(y_link, 1.0, h2_cur, dummy_dqdh, s2_crown_weir);
+
+                    const double h_crown_orif =
+                        head_is_diff ? (hcrown - h2_cur) : (hcrown - hmidpt);
+                    double dq_crown_orif = 0.0;
+                    const double q_orif =
+                        evalFullOrificeFlow(h_crown_orif, head_is_diff, dq_crown_orif);
+
+                    const double delta_q = q_weir - q_orif;
+                    const double weight = 1.0 - (h1_cur - hcrown) / blend_span;
+                    qv += delta_q * weight;
+                    const double dqdh1 = out_dqdh - delta_q / blend_span;
+                    if (si) {
+                        const double s2_orif = head_is_diff ? out_dqdh : 0.0;
+                        const double s2_crown_orif = head_is_diff ? dq_crown_orif : 0.0;
+                        const double dqdh2_abs =
+                            std::fabs(s2_orif + weight * (s2_crown_weir - s2_crown_orif));
+                        out_dqdh = std::max(dqdh1, dqdh2_abs);
+                    } else {
+                        out_dqdh = dqdh1;
+                    }
+                }
+            }
+            return qv;
+        };
+
         double dqdh = 0.0;
-        if (f <= 0.0) {
-            q = 0.0;
-        } else if (f < 1.0) {
-            q = cWeir * std::pow(f, 1.5);
-            dqdh = 1.5 * q / (f * hCrit);
-        } else {
-            q = cOrif * std::sqrt(head);
-            dqdh = q / (2.0 * head);
-        }
+        double q = evalOrificeNoFlap(h1, h2, dqdh);
 
-        // --- ARMCO flap gate head loss (matching legacy orifice_getFlow) ---
-        if (links.has_flap_gate[uj] && q > 0.0 && a_eff > FUDGE_ORI) {
-            double veloc = q / a_eff;
-            double hLoss =
-                (4.0 / GRAVITY) * veloc * veloc * std::exp(-1.15 * veloc / std::sqrt(head));
-            if (f < 1.0) {
-                f = f - hLoss / hCrit;
-                f = std::max(f, 0.0);
-            } else {
-                head = head - hLoss;
-                head = std::max(head, 0.0);
+        // --- Regime-independent Armco flap-gate head loss ---
+        // Compute head loss from pre-loss flow and the equivalent orifice head
+        // h_eq = (q_loss / cOrif)^2 (so veloc / sqrt(h_eq) == cOrif / a_eff, matching
+        // SWMM 5's Armco formula in the full-orifice regime), subtract it from the
+        // upstream head, and re-select the flow regime from the reduced head.
+        if (has_flap && q > 0.0 && a_eff > FUDGE_ORI) {
+            double q_loss = q;
+            if (!is_side && !si && h2 > hcrest) {
+                const double head_b = h1 - h2;
+                const double f_b = std::min(head_b / hCrit, 1.0);
+                q_loss = (f_b < 1.0) ? (cWeir * std::pow(f_b, 1.5)) : (cOrif * std::sqrt(head_b));
             }
-            // Recompute flow at adjusted head/f (matching legacy recursive call)
-            if (f <= 0.0 || head <= 0.0) {
-                q = 0.0;
-                dqdh = 0.0;
-            } else if (f < 1.0) {
-                q = cWeir * std::pow(f, 1.5); // PARITY: legacy pow(f, 1.5)
-                dqdh = 1.5 * q / (f * hCrit);
-            } else {
-                q = cOrif * std::sqrt(head);
-                dqdh = q / (2.0 * head);
-            }
-        }
-
-        // --- Villemonte submergence correction ---
-        // PARITY link.c orifice_getInflow:1929-1934: legacy applies the
-        // correction UNGUARDED whenever f < 1 and h2 > hcrest, with
-        // pow(ratio, 1.5) (ratio ≤ 1 since h1 ≥ h2 after the direction
-        // swap; ratio == 1 must zero the flow, which the previous
-        // `ratio < 1` guard skipped).
-        if (!siStructureLaws(ctx)) {
-            if (f < 1.0 && h2 > hcrest) {
-                double ratio = (h2 - hcrest) / (h1 - hcrest);
-                q *= std::pow(1.0 - std::pow(ratio, 1.5), 0.385);
-            }
-        } else if (f < 1.0 && h2 > hcrest && !(head_is_difference && !is_side)) {
-            // Semi-implicit laws (see SI_SMOOTH_HEAD). A bottom orifice whose head is already
-            // h1 - h2 skips this block: legacy corrects it for submergence twice. Otherwise the
-            // factor is taken at a head difference of at least d, dQ/dH includes its slope, and
-            // below d the flow runs linearly to zero.
-            const double H1 = h1 - hcrest;
-            const double dh_now = h1 - h2;
-            const double d = std::min(SI_SMOOTH_HEAD, H1);
-            const double ratio = (dh_now >= d) ? (h2 - hcrest) / H1 : (H1 - d) / H1;
-            const double F = villemonte(ratio, 1.5);
-            double dq = std::max(dqdh * F, q * villemonteSlope(ratio, 1.5, H1));
-            q *= F;
-            if (dh_now < d && d > 0.0) {
-                dq = q / d;
-                q *= dh_now / d;
-            }
-            dqdh = dq;
-        } else if (head_is_difference && f >= 1.0 && head > 0.0 && head < SI_SMOOTH_HEAD) {
-            // Semi-implicit laws: a full orifice driven by the head difference, q ~ sqrt(dh),
-            // runs linearly to zero below SI_SMOOTH_HEAD.
-            const double q_d = cOrif * std::sqrt(SI_SMOOTH_HEAD);
-            q = q_d * head / SI_SMOOTH_HEAD;
-            dqdh = q_d / SI_SMOOTH_HEAD;
+            const double veloc = q_loss / a_eff;
+            const double h_loss =
+                (4.0 / GRAVITY) * veloc * veloc * std::exp(-1.15 * (cOrif / a_eff));
+            q = evalOrificeNoFlap(h1 - h_loss, h2, dqdh);
         }
 
         q = std::max(q, 0.0);
@@ -935,7 +1061,7 @@ void StructureSolver::computeOrificeFlowK(SimulationContext& ctx, double* node_n
             static int of_rows = 0;
             if (of_target == -2) {
                 const char* p = std::getenv("SWMM_TRACE_ORIF");
-                const char* tr = std::getenv("SWMM_TRACE_RSTEP");
+                const char* tr = openswmm::io::trace_env("SWMM_TRACE_RSTEP");
                 const char* ls = std::getenv("SWMM_TRACE_LSTEP");
                 of_target = -1;
                 if (ls && *ls)
@@ -944,7 +1070,7 @@ void StructureSolver::computeOrificeFlowK(SimulationContext& ctx, double* node_n
                     char fname[512];
                     of_target = std::atol(p);
                     std::snprintf(fname, sizeof(fname), "%s.orif%ld", tr, of_target);
-                    of = std::fopen(fname, "w");
+                    of = openswmm::io::fopen_write(fname, "w");
                     if (of)
                         std::fprintf(
                             of,
@@ -1013,7 +1139,12 @@ void StructureSolver::computeWeirFlowK(SimulationContext& ctx, double* node_new_
 
         double hgl1 = nodes.depth[un1] + nodes.invert_elev[un1];
         double hgl2 = tailwaterHead(ctx, un1, un2);
-        double dir = (hgl1 >= hgl2) ? 1.0 : -1.0;
+        // legacy weir_getInflow: dir = (h1 > h2) ? +1 : -1, so equal heads
+        // run in reverse and a flap gate closes (orifices and outlets take
+        // h1 >= h2 as forward). Read forward, a surcharged gated weir between
+        // two full nodes reported its full depth where legacy reports 0
+        // (benchmarks 392-nodes).
+        double dir = (hgl1 > hgl2) ? 1.0 : -1.0;
 
         // ROADWAY weir — legacy weir_getInflow hands the swapped heads and
         // the DESIGN crest (invert + offset, no setting adjustment) to
@@ -1023,9 +1154,8 @@ void StructureSolver::computeWeirFlowK(SimulationContext& ctx, double* node_new_
         // (extran4-roadway's 90010, first overtopping step 0.0144 vs
         // legacy's HDS-5 0.0124 cfs).
         if (weirs_.weir_type[uk] == 4) {
-            // legacy: dir = (h1 > h2) ? +1 : -1 — equal heads run in
-            // reverse, and the submerged HDS-5 flow is not zero there.
-            dir = (hgl1 > hgl2) ? 1.0 : -1.0;
+            // Equal heads run in reverse (above), and the submerged HDS-5
+            // flow is not zero there.
             if (dir < 0.0)
                 std::swap(hgl1, hgl2);
             const double h_road =

@@ -21,9 +21,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -169,6 +171,25 @@ TEST(ThreadInfo, ExplicitAboveLogicalIsHonouredAndWarned) {
     EXPECT_FALSE(ti::isOversubscribed(logical));
 }
 
+// Deliberate oversubscription is honored (above), but only up to a ceiling:
+// THREADS 2147483647 must not ask the runtime for a 2^31 team (fuzz F2).
+TEST(ThreadInfo, ExplicitAboveCeilingIsLoweredAndWarned) {
+    const int ceiling = ti::maxExplicitThreads();
+    EXPECT_GE(ceiling, ti::kMaxThreadsUnknownCpus);
+    EXPECT_GE(ceiling, ti::logicalCpus() * ti::kMaxThreadsPerLogicalCpu);
+
+    std::vector<std::string> w;
+    EXPECT_EQ(ti::resolveRequested(ceiling, "test", &w), ceiling);
+    EXPECT_FALSE(hasWarningContaining(w, "ceiling"));
+
+    for (const int req : {ceiling + 1, 1215752191, std::numeric_limits<int>::max()}) {
+        std::vector<std::string> wc;
+        EXPECT_EQ(ti::resolveRequested(req, "test", &wc), ceiling) << req;
+        EXPECT_TRUE(hasWarningContaining(wc, "ceiling")) << req;
+        EXPECT_EQ(ti::resolveRequested(req, "test", nullptr), ceiling) << req;
+    }
+}
+
 namespace {
 /**
  * @brief Set or remove a thread-test process environment variable.
@@ -224,6 +245,40 @@ TEST(ThreadInfo, HostReservedThreadsCountTowardOversubscription) {
     setEnvVar("OPENSWMM_HOST_RESERVED_THREADS", nullptr);
 }
 
+// Compiling a model's distinct cross sections at load uses some of the cores even at the
+// default THREADS 1: half of the performance cores (all logical CPUs where the platform does
+// not report performance cores) left after the host's reservation, within OpenMP's maximum. A
+// larger THREADS is used as given, THREADS 0 or less uses OpenMP's maximum, and the team never
+// exceeds the sections or the explicit-request ceiling. The sections do not depend on it
+// (test_section_compile_threads).
+TEST(ThreadInfo, SectionCompileUsesHalfTheCoresAtTheDefault) {
+    if (!ti::ompAvailable())
+        GTEST_SKIP() << "needs OpenMP";
+    const int cores = ti::perfCores() > 0 ? ti::perfCores() : ti::logicalCpus();
+    if (cores < 4 || ti::ompMaxThreads() < 2)
+        GTEST_SKIP() << "needs >= 4 cores and an OpenMP maximum >= 2";
+
+    setEnvVar("OPENSWMM_HOST_RESERVED_THREADS", nullptr);
+    const int half = std::min(cores / 2, ti::ompMaxThreads());
+    EXPECT_GT(half, 1);
+    EXPECT_EQ(ti::sectionCompileThreads(1, 1000), half);
+    EXPECT_EQ(ti::sectionCompileThreads(1, 1), 1);
+    EXPECT_EQ(ti::sectionCompileThreads(1, 2), std::min(2, half));
+    EXPECT_EQ(ti::sectionCompileThreads(half + 3, 1000), half + 3);
+    EXPECT_EQ(ti::sectionCompileThreads(0, 1000), std::min(1000, ti::ompMaxThreads()));
+    EXPECT_EQ(ti::sectionCompileThreads(-1, 3), std::min(3, ti::ompMaxThreads()));
+    EXPECT_EQ(ti::sectionCompileThreads(std::numeric_limits<int>::max(), 1 << 20),
+              std::min(ti::maxExplicitThreads(), 1 << 20));
+
+    // The host's reservation comes off before halving: all of them reserved leaves one.
+    setEnvVar("OPENSWMM_HOST_RESERVED_THREADS", "2");
+    EXPECT_EQ(ti::sectionCompileThreads(1, 1000),
+              std::max(1, std::min((cores - 2) / 2, ti::ompMaxThreads())));
+    setEnvVar("OPENSWMM_HOST_RESERVED_THREADS", std::to_string(cores).c_str());
+    EXPECT_EQ(ti::sectionCompileThreads(1, 1000), 1);
+    setEnvVar("OPENSWMM_HOST_RESERVED_THREADS", nullptr);
+}
+
 TEST(ThreadInfo, DwSizeGateReducesExplicitRequestWithWarning) {
     std::vector<std::string> w;
     // 40 conduits / 2000 per thread → cap 1.
@@ -267,6 +322,16 @@ TEST(ThreadInfo, TwoDTriangleGate) {
     EXPECT_TRUE(hasWarningContaining(w, "triangles"));
     w.clear();
     EXPECT_EQ(ti::twoDThreads(1, 3, &w), 1); // serial request: no warning
+    EXPECT_TRUE(w.empty());
+}
+
+// THREADS 0 for the 2D marcher stops at the performance cores on Apple Silicon
+// and uses all of them; elsewhere it is the runtime maximum.
+TEST(ThreadInfo, TwoDAutoUsesEveryPerformanceCore) {
+    std::vector<std::string> w;
+    const int omp = ti::ompMaxThreads(), pcores = ti::perfCores();
+    const int expected = pcores > 0 && omp > pcores ? pcores : omp;
+    EXPECT_EQ(ti::twoDThreads(0, 1 << 24, &w), expected);
     EXPECT_TRUE(w.empty());
 }
 

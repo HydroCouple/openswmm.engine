@@ -610,6 +610,19 @@ void addExternalInflows(DateTime currentDate) {
             q = q - Node[j].oldNetInflow;
         }
 
+        // --- add default direct inflow pollutant loads (#29): the
+        //     [POLLUTANTS] cInflow concentration rides every FLOW inflow,
+        //     as cDWF rides dry weather flow
+        if (q > 0.0) {
+            for (p = 0; p < Nobjects[POLLUT]; p++) {
+                if (Pollut[p].inflowConcen > 0.0) {
+                    w = q * Pollut[p].inflowConcen;
+                    Node[j].newQual[p] += w;
+                    massbal_addInflowQual(EXTERNAL_INFLOW, p, w);
+                }
+            }
+        }
+
         // --- get pollutant mass inflows
         inflow = Node[j].extInflow;
         while (inflow) {
@@ -620,6 +633,13 @@ void addExternalInflows(DateTime currentDate) {
                     w *= q;
                 Node[j].newQual[p] += w;
                 massbal_addInflowQual(EXTERNAL_INFLOW, p, w);
+
+                // --- a node's own row displaces the default inflow load
+                if (q > 0.0 && Pollut[p].inflowConcen > 0.0) {
+                    w = q * Pollut[p].inflowConcen;
+                    Node[j].newQual[p] -= w;
+                    massbal_addInflowQual(EXTERNAL_INFLOW, p, -w);
+                }
             }
             inflow = inflow->next;
         }

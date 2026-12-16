@@ -1024,10 +1024,12 @@ TEST(FrozenGroundMesh, TheResultsFileCarriesTheSlabState) {
     EXPECT_GT(read("mesh_results_plain", "Mesh2_face_infil_rate", none), 1);
 }
 
-// The memory of a per-cell infiltration method (Horton's decay, Green-Ampt's wetting front) is in
-// no surface archive. That is safe only because a mesh whose cells keep their own method cannot
-// be checkpointed: the session is refused with its reason, with or without frozen ground.
-TEST(FrozenGroundMesh, AMeshWithItsOwnCellMethodsCannotStartACheckpointSession) {
+// A mesh whose cells keep their own method and that has no 2D aquifer has no common-source
+// profile, so it cannot start a managed session: the refusal names the profile, with or without
+// frozen ground. (Since 2026-11-29 cells with their own kernels ARE admitted beside a 2D aquifer;
+// the router checkpoint then carries their kernel memory, and the slab state travels in the mesh
+// state as it does for aquifer-owned cells. test_2d_infil_memory covers that restart.)
+TEST(FrozenGroundMesh, AMeshWithoutAnAquiferCannotStartACheckpointSession) {
     for (const bool frozen : {false, true}) {
         MeshDeck d;
         if (frozen)
@@ -1042,7 +1044,8 @@ TEST(FrozenGroundMesh, AMeshWithItsOwnCellMethodsCannotStartACheckpointSession) 
             SWMM_OK);
         const std::string error =
             e.startCheckpointSession(SWMM_CHECKPOINT_OUTPUT_NONE, "", false, "");
-        EXPECT_NE(error.find("aquifer"), std::string::npos) << tag << ": " << error;
+        EXPECT_NE(error.find("aquifer/common-source profile"), std::string::npos)
+            << tag << ": " << error;
     }
 }
 
@@ -1140,7 +1143,8 @@ std::string aquiferModel(const AquiferDeck& d) {
          "[CONDUITS]\nC1 J1 O1 30.0 0.013 0 0 0\n\n"
          "[XSECTIONS]\nC1 CIRCULAR 0.5 0 0 0 1\n\n"
          "[2D_OPTIONS]\nMOMENTUM_EQUATION "
-      << (d.second_order ? "FULL_SWE\nRECONSTRUCTION_ORDER 2" : "LOCAL_INERTIAL")
+      << (d.second_order ? "FULL_SWE\nRECONSTRUCTION_ORDER 2\nORDER2_TIME_SCHEME RK2"
+                         : "LOCAL_INERTIAL")
       << "\nINTEGRATOR EXPLICIT\nLTS_TIERS 1\n"
          "MAX_TIMESTEP 5\nDRY_DEPTH 0.001\nCOUPLING_CD 0.7\nREPORT_2D NO\n"
          "\n[2D_VERTICES]\n"

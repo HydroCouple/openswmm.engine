@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Caleb Buahin
 #include "FvQualityTransport.hpp"
+#include "../core/FileIO.hpp"
 #include "core/SimulationContext.hpp"
 #include "quality/NegativeSources.hpp"
 #include "transport/InitialQualitySeeds.hpp"
@@ -51,7 +52,7 @@ bool FvQualityTransport::execute(SimulationContext& ctx, double dt) {
             w.exported[i] += ctx.nodes.qual_vol_in[i];
     }
     if (!solute_mixer_.prepare(w)) {
-        if (const char* path = std::getenv("OPENSWMM_FV_WATER_GRAPH_TRACE")) {
+        if (const char* path = openswmm::io::trace_env("OPENSWMM_FV_WATER_GRAPH_TRACE")) {
             std::ofstream os(path, std::ios::app);
             os << std::setprecision(17);
             std::vector<double> incoming = w.source_volume, outgoing = w.exported;

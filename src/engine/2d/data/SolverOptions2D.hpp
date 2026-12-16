@@ -34,7 +34,9 @@
 #include <string>
 #include <vector>
 
+#include "../../core/Constants.hpp"
 #include "../../core/FilePathPair.hpp"
+#include "../../math/PortableMathKernels.hpp"
 
 namespace openswmm::twoD {
 
@@ -166,7 +168,8 @@ enum class CouplingPondMode2D : int8_t { FOOTPRINT = 0, CHAMBER = 1, TRACKING = 
  * The OPENSWMM_2D_BACKEND environment variable, when set, overrides this
  * option (same precedence as OPENSWMM_FV_BACKEND over FV_BACKEND).
  *
- * Parsed from [2D_OPTIONS] BACKEND (AUTO|CPU|OMP|CUDA|HIP|SYCL).
+ * Parsed from [2D_OPTIONS] BACKEND (AUTO|CPU|OMP|CUDA|HIP|SYCL|METAL|WEBGPU). AUTO never
+ * selects WEBGPU; a build without it runs the CPU marcher with a notice.
  */
 enum class Backend2D : int8_t {
     CPU = 0,  ///< Built-in marcher (OpenMP-threaded on the host), no plugin.
@@ -175,7 +178,8 @@ enum class Backend2D : int8_t {
     CUDA = 3, ///< Kokkos CUDA device plugin (NVIDIA).
     HIP = 4,  ///< Kokkos HIP device plugin (AMD).
     SYCL = 5,
-    METAL = 6 ///< Apple GPU face flux through Kokkos SYCL.
+    METAL = 6, ///< Apple GPU face flux through Kokkos SYCL.
+    WEBGPU = 7 ///< Browser build only: the WebGPU marcher (WebGpuSurfaceSolver); opt-in.
 };
 
 /**
@@ -290,7 +294,8 @@ struct SolverOptions2D {
     double coriolisParameter() const noexcept {
         return coriolis == Coriolis2D::CONSTANT_F ? coriolis_f
                : coriolis == Coriolis2D::LATITUDE
-                   ? 1.4584231711061317e-4 * std::sin(coriolis_latitude * 0.017453292519943295)
+                   ? 1.4584231711061317e-4 *
+                         ::openswmm::pmath::sin(coriolis_latitude * 0.017453292519943295)
                    : 0.0;
     }
     /// [2D_OPTIONS] FRONT_REBUILD AUTO|YES|NO — rebuild the flux-active set
@@ -301,10 +306,28 @@ struct SolverOptions2D {
     /// AUTO (default): YES for FULL_SWE / DIFFUSIVE_WAVE, NO for
     /// LOCAL_INERTIAL (which stays bit-identical to its pre-2026-09 results).
     int front_rebuild = -1; ///< -1 AUTO, 0 NO, 1 YES
+    /// [2D_OPTIONS] LAZY_SOURCE_LANDING STEP|REBUILD — when the cells outside the
+    /// flux-active set (the lazy tier) receive their held rain, evaporation and
+    /// infiltration. STEP (default): at the end of every advance, an O(cells) pass per
+    /// routing step. REBUILD: only when the active set is rebuilt (every
+    /// kRebuildEveryCycles macro cycles), at report instants and at the end of the run,
+    /// over the accumulated span; the same held rates are applied in fewer, larger
+    /// steps, so a cell's depth-dependent sinks differ slightly and inactive cells'
+    /// depths lag between landings. Host marcher only; a run with an attached common
+    /// source stage (checkpointable) keeps STEP. Track 3D, 2026-11-27.
+    int lazy_source_landing = 0; ///< 0 STEP, 1 REBUILD
+    /// [2D_OPTIONS] INFIL_MEMORY OFFER|APPLIED — what advances a cell's infiltration kernel
+    /// history. APPLIED (default since 2026-11-27): the depth the surface actually infiltrated
+    /// over the accounted span; a cell that dried mid-hold is re-advanced from its pre-refresh
+    /// snapshot by the applied depth, so its capacity memory agrees with the mass-balance
+    /// ledger. OFFER (the scheme before, kept for comparison): the held rate times the step at
+    /// each INFIL_STEP refresh, whatever the surface then delivers. Track 3C.
+    int infil_memory = 1; ///< 0 OFFER, 1 APPLIED
     /// [2D_OPTIONS] RECONSTRUCTION_ORDER 1|2 — FULL_SWE only: 1 = piecewise
     /// constant (first-order Godunov, forward Euler); 2 = MUSCL on (eta, h, u, v)
-    /// with limited Green-Gauss / wet-shoreline gradients + SSP-RK2
-    /// (global-dt mode; LTS_TIERS > 1 is reduced to 1 with a warning).
+    /// with limited Green-Gauss / wet-shoreline gradients, advanced in time by
+    /// ORDER2_TIME_SCHEME (RK2 runs in global-dt mode, LTS_TIERS > 1 reduced to 1 with a
+    /// warning; HANCOCK keeps the tiers on the CPU marcher and the Kokkos plugins).
     int reconstruction_order = 1;
     /// Max marcher step (s): caps film-cell CFL steps (and thus the LTS tier
     /// spread) and the co-advance sync-batch span.
@@ -353,6 +376,10 @@ struct SolverOptions2D {
     /// -1 = DEFAULT, on for every junction coupling (it was on only under WEIR_ORIFICE: an
     /// ORIFICE point at a rim-full junction then reversed nearly every window).
     int8_t coupling_equalize = -1;
+    /// [2D_OPTIONS] COUPLING_BLOWOUT_DURATION — seconds a blown sealed lid
+    /// (a coupled node with SurDepth > 0) stays open before it is capped
+    /// again; a node's BLOWOUT_DURATION overrides it. 0 = never re-cap.
+    double coupling_blowout_duration = constants::SEC_PER_DAY;
     bool report_2d = true; ///< Write 2D results to output
 
     // ---- Results-file size controls (plans/2D_OUTPUT_FLOAT32_AND_VARIABLE_SELECTION_PLAN) ----
@@ -638,6 +665,26 @@ struct SolverOptions2D {
      *  for flows, unlike lengths — so the writers divide edge_bc_flow by this
      *  before emitting. Never parsed/persisted. */
     double bc_flow_to_si_applied = 1.0;
+
+    /// [2D_OPTIONS] ORDER2_TIME_SCHEME RK2|HANCOCK — how RECONSTRUCTION_ORDER 2 (FULL_SWE)
+    /// advances in time. HANCOCK (default): MUSCL-Hancock, one stage whose face traces are
+    /// advanced half a step by the cell's own gradients, so each face is solved once per step;
+    /// every marcher runs it (OPENSWMM_GPU_CAP_SWE_HANCOCK), and the CPU marcher and the Kokkos
+    /// plugins keep the LTS tiers under it (a face beside a coarser cell reads that side's
+    /// increment scaled to the face's time lag; the WebGPU marcher reduces LTS_TIERS to 1 with a
+    /// notice).
+    /// RK2: two forward-Euler stages, each
+    /// reconstructing and solving every face, then the average (SSP-RK2). Coupled owners
+    /// (groundwater, sources, live passive exchange, checkpoints) treat HANCOCK as single-stage,
+    /// like order 1, and take their two-stage paths under RK2.
+    /// Kept last so a surface plugin built against older headers reads an unchanged layout.
+    int order2_time_scheme = 1; ///< 0 RK2, 1 HANCOCK
+
+    /// The two-stage RK2 step is in effect (RECONSTRUCTION_ORDER 2 with ORDER2_TIME_SCHEME RK2):
+    /// the coupled owners' stage receipts, half legs and RK2 checkpoint formats apply. False at
+    /// order 1 and for HANCOCK, which take the single-stage paths.
+    bool rk2Stages() const noexcept { return reconstruction_order == 2 && order2_time_scheme == 0; }
+
     // ------------------------------------------------------------------------
     // Surface uncertainty ROM ([2D_ROM] / [UNCERTAINTY] LAYER 2D)
     // ------------------------------------------------------------------------

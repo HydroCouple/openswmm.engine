@@ -66,7 +66,6 @@
 #include <ctime>
 #include <cmath>
 #include <vector>
-#include <cstring>
 
 namespace openswmm {
 
@@ -85,7 +84,7 @@ static const char* XsectShapeWords[] = {
     "HORSESHOE",    "GOTHIC",          "CATENARY",    "SEMIELLIPTICAL",  "BASKETHANDLE",
     "SEMICIRCULAR", "RECT_TRIANGULAR", "RECT_ROUND",  "HORIZ_ELLIPSE",   "VERT_ELLIPSE",
     "ARCH",         "IRREGULAR",       "CUSTOM",      "FORCE_MAIN",      "STREET",
-    "DUMMY"};
+    "DUMMY",        "POLYGON"};
 
 // ---------------------------------------------------------------------------
 // Date/time helpers using DateTime.hpp
@@ -191,12 +190,51 @@ static const char* lt_str(int lt) {
 
 #define WRITE(f, s) std::fprintf(f, "\n  %s", s)
 
-// Flow format string (legacy: "%9.3f" for MGD/CMS, "%9.2f" otherwise)
-/** @brief Select the legacy fixed-width flow-number printf format.
+/** @brief Decimals of a reported flow (legacy FlowFmt: 3 for MGD/CMS, 2 otherwise).
  * @param fu Flow-unit enum; MGD/CMS use three decimals, every other integer two.
- * @return Borrowed static format string; does not perform a numeric conversion. */
-static const char* flowFmt(int fu) {
-    return (fu == 2 || fu == 3) ? "%9.3f" : "%9.2f";
+ * @return 3 or 2. */
+static int flowPrec(int fu) {
+    return (fu == 2 || fu == 3) ? 3 : 2;
+}
+
+/** @brief Write a number in a fixed-width column without ever running into its neighbor
+ * (#35, EPA SWMM #109; legacy statsrpt.c writeFixed()).
+ * @param f Open report stream.
+ * @param width Column width in characters.
+ * @param prec Decimals of the fixed form.
+ * @param x Value to write.
+ * @details "%W.Pf" when it fits the column, which keeps every report that fit before
+ * byte-identical; a wider value switches to the exponent form in the same width (W-6 significant
+ * digits), so a 7-digit flow prints as 1.06e+06 instead of fusing with the column before it. */
+static void writeFixed(FILE* f, int width, int prec, double x) {
+    char buf[64];
+    const int n = std::snprintf(buf, sizeof(buf), "%*.*f", width, prec, x);
+    if (n > width)
+        std::snprintf(buf, sizeof(buf), "%*.*g", width, std::max(1, width - 6), x);
+    std::fprintf(f, "%s", buf);
+}
+
+/** @brief Write a flow in the report's 9-character flow column (see writeFixed()).
+ * @param f Open report stream.
+ * @param fu Flow-unit enum selecting the decimals.
+ * @param x Flow in report units. */
+static void writeFlow(FILE* f, int fu, double x) {
+    writeFixed(f, 9, flowPrec(fu), x);
+}
+
+/** @brief Pad the current report row with spaces to a fixed width, so that columns appended
+ * after a row of variable length line up (#41; legacy statsrpt.c padRowTo()).
+ * @param f Open report stream.
+ * @param row_start std::ftell just after the row's newline, so that a text-mode CR+LF never
+ * counts toward the row; negative (an unseekable stream) writes one space instead.
+ * @param width Width the row is padded to. */
+static void padRowTo(FILE* f, long row_start, int width) {
+    if (row_start < 0) {
+        std::fprintf(f, " ");
+        return;
+    }
+    for (long n = std::ftell(f) - row_start; n < width; ++n)
+        std::fputc(' ', f);
 }
 
 // Project land-area units → internal ft². Subcatchment area is stored in
@@ -737,7 +775,7 @@ void DefaultReportPlugin::write_preamble(std::FILE* f, const SimulationContext& 
 
                     int shape = static_cast<int>(ctx.links.xsect_shape[ui]);
                     const char* shape_str =
-                        (shape >= 0 && shape <= 25) ? XsectShapeWords[shape] : "CIRCULAR";
+                        (shape >= 0 && shape <= 26) ? XsectShapeWords[shape] : "CIRCULAR";
                     // legacy names a CUSTOM / IRREGULAR / STREET section by its
                     // curve, transect or street
                     const auto xs = ctx.links.xsect_shape[ui];
@@ -894,6 +932,9 @@ void DefaultReportPlugin::write_preamble(std::FILE* f, const SimulationContext& 
         if (im < 0 || im > 4)
             im = 0;
         std::fprintf(f, "\n  Infiltration Method ...... %s", InfilModelWords[im]);
+        // v6-only ponded-depth integrator, shown only when changed from the default.
+        if (opt.runoff_ode_solver == RunoffOdeSolver::EXACT)
+            std::fprintf(f, "\n  Runoff ODE Solver ........ EXACT");
     }
 
     if (ctx.n_links() > 0) {
@@ -907,6 +948,36 @@ void DefaultReportPlugin::write_preamble(std::FILE* f, const SimulationContext& 
         // TPA pressure closure (issue #156 Phase 4): FV, non-default only.
         if (rm == 3 && opt.fv.pressure_closure == 1) {
             std::fprintf(f, "\n  Pressure Closure ......... TPA");
+        }
+
+        // Shown only when a compiled section is in play: under EXACT, or when a
+        // POLYGON section compiled under LEGACY. A plain LEGACY run keeps the
+        // report header every existing model had, like the other v6-only
+        // options below.
+        if (opt.xsect_geometry == XsectGeometryMode::EXACT || !ctx.cheb_sections.empty()) {
+            const char* xg_name =
+                (opt.xsect_geometry == XsectGeometryMode::EXACT) ? "EXACT" : "LEGACY";
+            std::fprintf(f, "\n  Cross-Section Geometry ... %s", xg_name);
+        }
+
+        // promptperf.md Phase C diagnostic: a compiled ChebSection is shared
+        // (memoized) across every link with an identical geometric identity
+        // — POLYGON links on the same (curve, scale, open flag), and, under
+        // XSECT_GEOMETRY EXACT, built-in shapes on the same (shape, y_full,
+        // w_max) — see PostParseResolver.cpp. Recomputed here from the
+        // resolved link/section state rather than cached at build time, so
+        // it can never drift from what the run actually used.
+        if (!ctx.cheb_sections.empty()) {
+            int n_compiled = 0;
+            for (std::size_t li = 0; li < ctx.links.xsect_cheb_idx.size(); ++li)
+                if (ctx.links.xsect_cheb_idx[li] >= 0)
+                    ++n_compiled;
+            // Slots released by run-time section changes hold no section in use.
+            const int n_unique =
+                static_cast<int>(ctx.cheb_sections.size() - ctx.cheb_free_slots.size());
+            std::fprintf(f, "\n  Compiled Cross-Sections .. %d link%s -> %d unique section%s",
+                         n_compiled, (n_compiled == 1 ? "" : "s"), n_unique,
+                         (n_unique == 1 ? "" : "s"));
         }
 
         // Unsteady friction (issue #156): applies to DW and FV alike.
@@ -998,7 +1069,6 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
     int fu = static_cast<int>(opt.flow_units);
     if (fu < 0 || fu > 5)
         fu = 0;
-    const char* ff = flowFmt(fu);
 
     // Single source of truth for internal→display factors + unit words. The
     // local aliases below preserve the names used throughout this function and
@@ -1386,36 +1456,8 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
                 row("Final Slot Storage .......", slot_ft3);
         }
 
-        // legacy massbal_getFlowError: signed terms move sides; |in - out|
-        // under 1 ft3 reads 0 (TINY).
-        {
-            double tin = mb.routing_init_storage + rr[1] + rr[4] + rr[3];
-            double tout = mb.routing_final_storage + rr[6] + rr[7] + rr[9] + rr[10];
-            if (rr[0] >= 0.0)
-                tin += rr[0];
-            else
-                tout -= rr[0];
-            if (rr[2] >= 0.0)
-                tin += rr[2];
-            else
-                tout -= rr[2];
-            if (rr[5] >= 0.0)
-                tin += rr[5];
-            else
-                tout -= rr[5];
-            if (rr[8] >= 0.0)
-                tout += rr[8];
-            else
-                tin -= rr[8];
-            double pct = 0.0;
-            if (std::fabs(tin - tout) < 1.0)
-                pct = 0.0;
-            else if (std::fabs(tin) > 0.0)
-                pct = 100.0 * (1.0 - tout / tin);
-            else if (std::fabs(tout) > 0.0)
-                pct = 100.0 * (tin / tout - 1.0);
-            std::fprintf(f, "\n  Continuity Error (%%) .....%14.3f", pct);
-        }
+        // legacy massbal_getFlowError (MassBalance::routing_report_error).
+        std::fprintf(f, "\n  Continuity Error (%%) .....%14.3f", 100.0 * mb.routing_report_error());
     }
 
     // =====================================================================
@@ -1705,13 +1747,14 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
         std::vector<std::array<double, 12>> vals(static_cast<std::size_t>(np));
         double max_err = 0.0;
         for (int p = 0; p < np; ++p) {
-            std::array<double, 11> raw = {
-                at(mb.qual_routing_dw_in, p),   at(mb.qual_routing_wet, p),
-                at(mb.qual_routing_gw_in, p),   at(mb.qual_routing_ii_in, p),
-                at(mb.qual_routing_ex_in, p),   at(mb.qual_routing_outflow, p),
-                at(mb.qual_routing_flood, p),   at(mb.qual_routing_seep, p),
-                at(mb.qual_routing_reacted, p), at(mb.qual_routing_init, p),
-                at(mb.qual_routing_final, p)};
+            // The time-integrated terms as legacy integrates them (qual_routing_report),
+            // then the initial and final stored mass.
+            std::array<double, 11> raw{};
+            const auto up = static_cast<std::size_t>(p);
+            for (std::size_t k = 0; k < SimulationContext::MassBalance::kQualReportTerms; ++k)
+                raw[k] = mb.qualReportTerm(up, k);
+            raw[9] = at(mb.qual_routing_init, p);
+            raw[10] = at(mb.qual_routing_final, p);
             const double in_ = raw[0] + raw[1] + raw[2] + raw[3] + raw[4] + raw[9];
             const double out_ = raw[6] + raw[5] + raw[8] + raw[7] + raw[10];
             double err = 0.0;
@@ -1903,10 +1946,22 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
             WRITE(f, "*************************");
             WRITE(f, "Highest Continuity Errors");
             WRITE(f, "*************************");
-            const int count = std::min(5, static_cast<int>(errors.size()));
-            for (int i = 0; i < count; ++i)
-                std::fprintf(f, "\n  Node %s (%.2f%%)",
-                             ctx.node_names.name_of(errors[i].idx).c_str(), errors[i].error);
+            // [REPORT] STATS_COUNT caps the list (0 = ALL, the default, #41); each
+            // line also gives the error as a volume in the Node Inflow Summary's
+            // volume units, as legacy report_writeMaxStats does.
+            const int count = opt.rpt_stats_count > 0
+                                  ? std::min(opt.rpt_stats_count, static_cast<int>(errors.size()))
+                                  : static_cast<int>(errors.size());
+            for (int i = 0; i < count; ++i) {
+                const auto ui = static_cast<std::size_t>(errors[i].idx);
+                const double err_vol =
+                    (ctx.nodes.stat_total_inflow_vol[ui] - ctx.nodes.stat_total_outflow_vol[ui] -
+                     ctx.nodes.volume[ui]) *
+                    Vcf;
+                std::fprintf(f, "\n  Node %s (%.2f%%, %.3g %s)",
+                             ctx.node_names.name_of(errors[i].idx).c_str(), errors[i].error,
+                             err_vol, vol_word);
+            }
         }
     }
 
@@ -1929,16 +1984,17 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
             WRITE(f, "***************************");
             {
                 int k = 0;
-                for (int i = 0; i < SimulationContext::MAX_STATS; ++i) {
-                    const auto& ms = ctx.max_courant_crit[i];
-                    if (ms.index < 0)
-                        continue;
+                for (const auto& ms : ctx.courant_crit_list) { // ranked, capped (#41)
                     ++k;
                     if (ms.obj_type == 0)
-                        std::fprintf(f, "\n  Node %s", ctx.node_names.name_of(ms.index).c_str());
+                        std::fprintf(f, "\n  Node %s (%.2f%%)",
+                                     ctx.node_names.name_of(ms.index).c_str(), ms.value);
+                    else if (ms.obj_type == 2)
+                        std::fprintf(f, "\n  Node %s (%.2f%%, pressure)",
+                                     ctx.node_names.name_of(ms.index).c_str(), ms.value);
                     else
-                        std::fprintf(f, "\n  Link %s", ctx.link_names.name_of(ms.index).c_str());
-                    std::fprintf(f, " (%.2f%%)", ms.value);
+                        std::fprintf(f, "\n  Link %s (%.2f%%)",
+                                     ctx.link_names.name_of(ms.index).c_str(), ms.value);
                 }
                 if (k == 0)
                     std::fprintf(f, "\n  None");
@@ -1957,16 +2013,13 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
             WRITE(f, "********************************");
             WRITE(f, "Highest Flow Instability Indexes");
             WRITE(f, "********************************");
-            if (ctx.max_flow_turns[0].index <= 0) {
+            const auto& turns = ctx.flow_turns_list; // ranked, capped (#41)
+            if (turns.empty() || turns[0].index <= 0) {
                 std::fprintf(f, "\n  All links are stable.");
             } else {
-                for (int i = 0; i < SimulationContext::MAX_STATS; ++i) {
-                    const auto& ms = ctx.max_flow_turns[i];
-                    if (ms.index < 0)
-                        continue;
+                for (const auto& ms : turns)
                     std::fprintf(f, "\n  Link %s (%.0f)", ctx.link_names.name_of(ms.index).c_str(),
                                  ms.value);
-                }
             }
         }
 
@@ -1984,13 +2037,12 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
             WRITE(f, "Most Frequent Nonconverging Nodes");
             WRITE(f, "*********************************");
             {
-                if (ctx.max_non_converged[0].index <= 0 ||
-                    ctx.max_non_converged[0].value < 0.00005) {
+                const auto& nonconv = ctx.non_converged_list; // ranked, capped (#41)
+                if (nonconv.empty() || nonconv[0].index <= 0 || nonconv[0].value < 0.00005) {
                     WRITE(f, "Convergence obtained at all time steps.");
                 } else {
-                    for (int i = 0; i < SimulationContext::MAX_STATS; ++i) {
-                        const auto& ms = ctx.max_non_converged[i];
-                        if (ms.index < 0 || ms.value <= 0.0)
+                    for (const auto& ms : nonconv) {
+                        if (ms.value <= 0.0)
                             continue;
                         std::fprintf(f, "\n  Node %s (%.2f%%)",
                                      ctx.node_names.name_of(ms.index).c_str(), 100.0 * ms.value);
@@ -2493,7 +2545,7 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
             std::fprintf(f, " %10.2f", imperv_in);
             std::fprintf(f, " %10.2f", perv_in);
             std::fprintf(f, " %10.2f", runoff_in);
-            std::fprintf(f, "%12.2f", runoff_vol);
+            writeFixed(f, 12, 2, runoff_vol);
             std::fprintf(f, " %8.2f", peak);
             std::fprintf(f, "%8.3f", coeff);
         }
@@ -2574,8 +2626,8 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
                         k < ms_wo.led_subcatch_load.size() ? ms_wo.led_subcatch_load[k] : 0.0;
                 }
                 sys_loads[up] += load_lbs;
-                std::fprintf(f, "%14.3f",
-                             isCount(p) && load_lbs > 0.0 ? std::log10(load_lbs) : load_lbs);
+                writeFixed(f, 14, 3,
+                           isCount(p) && load_lbs > 0.0 ? std::log10(load_lbs) : load_lbs);
             }
         }
 
@@ -2586,7 +2638,7 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
         std::fprintf(f, "\n  System                        ");
         for (int p = 0; p < np; ++p) {
             const double x = sys_loads[static_cast<std::size_t>(p)];
-            std::fprintf(f, "%14.3f", isCount(p) && x > 0.0 ? std::log10(x) : x);
+            writeFixed(f, 14, 3, isCount(p) && x > 0.0 ? std::log10(x) : x);
         }
 
         WRITE(f, "");
@@ -2682,6 +2734,45 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
             WRITE(f, "");
             WRITE(f, "");
         }
+    }
+
+    // Coupled Node Blowout Summary: each 2D-coupled node with a sealed lid
+    // (SurDepth > 0): how often the lid blew out, when it first did, how long
+    // it stayed blown out and its state at the end of the run.
+    if (!ctx.coupled_lid_nodes.empty()) {
+        static const char* const kLidStates[] = {"-", "SEALED", "BLOWN OUT"};
+        WRITE(f, "****************************");
+        WRITE(f, "Coupled Node Blowout Summary");
+        WRITE(f, "****************************");
+        std::fprintf(f, "\n");
+        std::fprintf(
+            f,
+            "\n  ------------------------------------------------------------------------------");
+        std::fprintf(f, "\n  %-20s %10s %10s %14s %10s   %s", "", "Surcharge", "", "First Blowout",
+                     "Hours", "State");
+        std::fprintf(f, "\n  %-20s %10s %10s %14s %10s   %s", "Node", "Depth", "Blowouts",
+                     "days hr:min", "Blown", "at End");
+        std::fprintf(f, "\n  %-20s %10s", "", len_word);
+        std::fprintf(
+            f,
+            "\n  ------------------------------------------------------------------------------");
+        for (const int n : ctx.coupled_lid_nodes) {
+            const auto i = static_cast<std::size_t>(n);
+            std::fprintf(f, "\n  %-20s %10.2f %10d", ctx.node_names.name_of(n).c_str(),
+                         ctx.nodes.sur_depth[i] * len_ucf, ctx.coupled_blowout_count[i]);
+            if (ctx.coupled_first_blowout[i] > 0.0) {
+                int days, hrs, mins;
+                elapsedToParts(ctx.coupled_first_blowout[i], ctx.options.report_start, days, hrs,
+                               mins);
+                std::fprintf(f, "    %4d  %02d:%02d", days, hrs, mins);
+            } else {
+                std::fprintf(f, " %14s", "-");
+            }
+            std::fprintf(f, " %10.2f   %s", ctx.coupled_time_blown[i] / 3600.0,
+                         kLidStates[ctx.lidStateCode(n)]);
+        }
+        WRITE(f, "");
+        WRITE(f, "");
     }
 
 #endif
@@ -2835,31 +2926,46 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
         std::fprintf(f, "\n");
         std::fprintf(
             f,
-            "\n  -------------------------------------------------------------------------------------------------"
+            "\n  -----------------------------------------------------------------------------------------"
+            "------------------------------------"
             "\n                                  Maximum  Maximum                  Lateral       Total        Flow"
+            "            Flow   Time-Step"
             "\n                                  Lateral    Total  Time of Max      Inflow      Inflow     Balance"
+            "         Balance    Critical"
             "\n                                   Inflow   Inflow   Occurrence      Volume      Volume       Error"
+            "    Error Volume        Time"
             "\n  Node                 Type           %3s      %3s  days hr:min    %8s    %8s     Percent"
-            "\n  -------------------------------------------------------------------------------------------------",
-            FlowUnitWords[fu], FlowUnitWords[fu], vol_word, vol_word);
+            "        %8s     Percent"
+            "\n  -----------------------------------------------------------------------------------------"
+            "------------------------------------",
+            FlowUnitWords[fu], FlowUnitWords[fu], vol_word, vol_word, vol_word);
 
         for (const ReportRow& r : node_inflow.rows) {
             int days, hrs, mins;
             elapsedToParts(r.date, ctx.options.report_start, days, hrs, mins);
 
-            std::fprintf(f, "\n  %-20s", ctx.node_names.name_of(r.object_index).c_str());
+            std::fprintf(f, "\n");
+            const long row_start = std::ftell(f);
+            std::fprintf(f, "  %-20s", ctx.node_names.name_of(r.object_index).c_str());
             std::fprintf(f, " %-9s", r.label.c_str());
-            std::fprintf(f, ff, r.values[0]);
-            std::fprintf(f, ff, r.values[1]);
+            writeFlow(f, fu, r.values[0]);
+            writeFlow(f, fu, r.values[1]);
             std::fprintf(f, "  %4d  %02d:%02d", days, hrs, mins);
             std::fprintf(f, "%12.3g", r.values[3]);
             std::fprintf(f, "%12.3g", r.values[4]);
             // Flow balance error: a percent, or below 1 ft3 of outflow the
             // volume difference.
-            if (r.shows(5))
-                std::fprintf(f, "%12.3f", r.values[5]);
-            else
-                std::fprintf(f, "%12.3f %s", r.values[6], si_report ? "ltr" : "gal");
+            if (r.shows(5)) {
+                writeFixed(f, 12, 3, r.values[5]);
+            } else {
+                writeFixed(f, 12, 3, r.values[6]);
+                std::fprintf(f, " %s", si_report ? "ltr" : "gal");
+            }
+            // The flow balance error as a volume and the share of time steps the
+            // node was Courant critical, for every node (#41).
+            padRowTo(f, row_start, 103);
+            std::fprintf(f, "%12.3g", r.values[7]);
+            writeFixed(f, 12, 2, r.values[8]);
         }
     }
 
@@ -2940,9 +3046,9 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
 
                 std::fprintf(f, "\n  %-20s", ctx.node_names.name_of(r.object_index).c_str());
                 std::fprintf(f, " %7.2f ", r.values[0]);
-                std::fprintf(f, ff, r.values[1]);
+                writeFlow(f, fu, r.values[1]);
                 std::fprintf(f, "   %4d  %02d:%02d", days, hrs, mins);
-                std::fprintf(f, "%12.3f", r.values[3]);
+                writeFixed(f, 12, 3, r.values[3]);
                 std::fprintf(f, " %9.3f", r.values[4]);
             }
         }
@@ -3002,7 +3108,7 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
             std::fprintf(f, "%10.3f  %5.1f  %5.1f  %5.1f  %10.3f  %5.1f", r.values[0], r.values[1],
                          r.values[2], r.values[3], r.values[4], r.values[5]);
             std::fprintf(f, "    %4d  %02d:%02d  ", days, hrs, mins);
-            std::fprintf(f, ff, r.values[7]);
+            writeFlow(f, fu, r.values[7]);
         }
         WRITE(f, "");
         WRITE(f, "");
@@ -3061,24 +3167,24 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
 
                 std::fprintf(f, "\n  System              ");
                 std::fprintf(f, "%7.2f ", r.values[0]);
-                std::fprintf(f, ff, r.values[1]);
+                writeFlow(f, fu, r.values[1]);
                 std::fprintf(f, " ");
-                std::fprintf(f, ff, r.values[2]);
-                std::fprintf(f, "%12.3f", r.values[3]);
+                writeFlow(f, fu, r.values[2]);
+                writeFixed(f, 12, 3, r.values[3]);
                 for (int p = 0; p < np; ++p)
-                    std::fprintf(f, "%14.3f", r.values[static_cast<std::size_t>(4 + p)]);
+                    writeFixed(f, 14, 3, r.values[static_cast<std::size_t>(4 + p)]);
                 continue;
             }
 
             std::fprintf(f, "\n  %-20s", ctx.node_names.name_of(r.object_index).c_str());
             std::fprintf(f, "%7.2f", r.values[0]);
             std::fprintf(f, " ");
-            std::fprintf(f, ff, r.values[1]);
+            writeFlow(f, fu, r.values[1]);
             std::fprintf(f, " ");
-            std::fprintf(f, ff, r.values[2]);
-            std::fprintf(f, "%12.3f", r.values[3]);
+            writeFlow(f, fu, r.values[2]);
+            writeFixed(f, 12, 3, r.values[3]);
             for (int p = 0; p < np; ++p)
-                std::fprintf(f, "%14.3f", r.values[static_cast<std::size_t>(4 + p)]);
+                writeFixed(f, 14, 3, r.values[static_cast<std::size_t>(4 + p)]);
         }
     }
 
@@ -3097,10 +3203,15 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
         std::fprintf(
             f,
             "\n  -----------------------------------------------------------------------------"
+            "------------------------"
             "\n                                 Maximum  Time of Max   Maximum    Max/    Max/"
+            "   Time-Step        Flow"
             "\n                                  |Flow|   Occurrence   |Veloc|    Full    Full"
+            "    Critical Instability"
             "\n  Link                 Type          %3s  days hr:min    %6s    Flow   Depth"
-            "\n  -----------------------------------------------------------------------------",
+            "     Percent       Index"
+            "\n  -----------------------------------------------------------------------------"
+            "------------------------",
             FlowUnitWords[fu], si_report ? "m/sec" : "ft/sec");
 
         for (const ReportRow& r : link_flow.rows) {
@@ -3109,9 +3220,11 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
 
             // Row layout of legacy writeLinkFlows (statsrpt.c): DUMMY for a
             // link without a cross section, CHANNEL for an IRREGULAR one.
-            std::fprintf(f, "\n  %-20s", ctx.link_names.name_of(r.object_index).c_str());
+            std::fprintf(f, "\n");
+            const long row_start = std::ftell(f);
+            std::fprintf(f, "  %-20s", ctx.link_names.name_of(r.object_index).c_str());
             std::fprintf(f, " %-7s ", r.label.c_str());
-            std::fprintf(f, ff, r.values[0]);
+            writeFlow(f, fu, r.values[0]);
             std::fprintf(f, "  %4d  %02d:%02d", days, hrs, mins);
 
             // Pumps with a curve print max flow over its largest flow; other
@@ -3121,24 +3234,29 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
                     std::fprintf(f, "          ");
                     std::fprintf(f, "  %6.2f", r.values[3]);
                 }
-                continue;
-            }
-
-            if (r.shows(2)) { // conduits
-                if (r.values[2] > 50.0)
-                    std::fprintf(f, "    >50.00");
-                else
-                    std::fprintf(f, "   %7.2f", r.values[2]);
-                std::fprintf(f, "  %6.2f", r.values[3]);
             } else {
-                std::fprintf(f, "                  ");
+                if (r.shows(2)) { // conduits
+                    if (r.values[2] > 50.0)
+                        std::fprintf(f, "    >50.00");
+                    else
+                        std::fprintf(f, "   %7.2f", r.values[2]);
+                    std::fprintf(f, "  %6.2f", r.values[3]);
+                } else {
+                    std::fprintf(f, "                  ");
+                }
+
+                // Max/full depth; a bottom orifice has no full depth.
+                if (r.shows(4))
+                    std::fprintf(f, "  %6.2f", r.values[4]);
+                else
+                    std::fprintf(f, "        ");
             }
 
-            // Max/full depth; a bottom orifice has no full depth.
-            if (r.shows(4))
-                std::fprintf(f, "  %6.2f", r.values[4]);
-            else
-                std::fprintf(f, "        ");
+            // The share of time steps the link was Courant critical and its flow
+            // instability index, for every link (#41).
+            padRowTo(f, row_start, 79);
+            writeFixed(f, 12, 2, r.values[5]);
+            writeFixed(f, 12, 0, r.values[6]);
         }
     }
 
@@ -3225,10 +3343,18 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
             FlowUnitWords[fu], FlowUnitWords[fu], FlowUnitWords[fu], vol_word);
 
         for (const ReportRow& r : pumping.rows) {
-            std::fprintf(f, "\n  %-20s %8.2f  %10d %9.2f %9.2f %9.2f %9.3f %9.2f",
+            std::fprintf(f, "\n  %-20s %8.2f  %10d ",
                          ctx.link_names.name_of(r.object_index).c_str(), r.values[0],
-                         static_cast<int>(r.values[1]), r.values[2], r.values[3], r.values[4],
-                         r.values[5], r.values[6]);
+                         static_cast<int>(r.values[1]));
+            writeFixed(f, 9, 2, r.values[2]);
+            std::fprintf(f, " ");
+            writeFixed(f, 9, 2, r.values[3]);
+            std::fprintf(f, " ");
+            writeFixed(f, 9, 2, r.values[4]);
+            std::fprintf(f, " ");
+            writeFixed(f, 9, 3, r.values[5]);
+            std::fprintf(f, " ");
+            writeFixed(f, 9, 2, r.values[6]);
             std::fprintf(f, " %6.1f %6.1f", r.values[7], r.values[8]);
         }
         WRITE(f, "");
@@ -3475,9 +3601,9 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
                     ((idx < ctx.links.stat_total_load.size()) ? ctx.links.stat_total_load[idx]
                                                               : 0.0) *
                     mass_cf[up];
-                if (isCount(p) && x > 0.0)
-                    x = std::log10(x);
-                std::fprintf(f, x < 10000.0 ? "%14.3f" : "%14.3e", x);
+                if (isCount(p) && x != 0.0)
+                    x = std::log10(std::fabs(x)); // the net load can be negative
+                writeFixed(f, 14, 3, x);
             }
         }
 
@@ -3512,24 +3638,27 @@ void DefaultReportPlugin::write_timing(std::FILE* f, const SimulationContext& ct
         // "< 1 sec" rather than seconds-since-the-epoch.
         std::time_t wall_start = (ctx.wall_start != 0) ? ctx.wall_start : wall_end;
 
-        {
-            const char* ct = std::ctime(&wall_start);
-            if (ct) {
-                std::strncpy(begin_str, ct, sizeof(begin_str) - 1);
-                char* nl = std::strchr(begin_str, '\n');
-                if (nl)
-                    *nl = '\0';
-            }
-        }
-        {
-            const char* ct = std::ctime(&wall_end);
-            if (ct) {
-                std::strncpy(end_str, ct, sizeof(end_str) - 1);
-                char* nl = std::strchr(end_str, '\n');
-                if (nl)
-                    *nl = '\0';
-            }
-        }
+        // The text ctime() gives ("Sun Nov 29 14:05:09 2026"), built from a
+        // reentrant localtime so engines on other threads do not share
+        // ctime's static buffer. Names are fixed, as in ctime, not localized.
+        const auto stamp = [](std::time_t t, char* out, std::size_t n) {
+            static const char* const days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+            static const char* const months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                                 "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+            std::tm tm{};
+#ifdef _WIN32
+            if (localtime_s(&tm, &t) != 0)
+                return;
+#else
+            if (!localtime_r(&t, &tm))
+                return;
+#endif
+            std::snprintf(out, n, "%s %s %2d %02d:%02d:%02d %d", days[tm.tm_wday],
+                          months[tm.tm_mon], tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
+                          tm.tm_year + 1900);
+        };
+        stamp(wall_start, begin_str, sizeof(begin_str));
+        stamp(wall_end, end_str, sizeof(end_str));
 
         std::fprintf(f, "\n\n  Analysis begun on:  %s", begin_str);
         std::fprintf(f, "\n  Analysis ended on:  %s", end_str);

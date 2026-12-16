@@ -24,18 +24,29 @@
 //   STD_SPACE_DELIMITED: standard SWMM space delimted format:
 //                        StaID  Year  Month  Day  Hour  Minute  Rainfall
 //
-//   The layout of the SWMM binary rainfall interface file is:
-//     File stamp ("SWMM5-RAIN") (10 bytes)
-//     Number of SWMM rain gages in file (4-byte int)
-//     Repeated for each rain gage:
-//       recording station ID (not SWMM rain gage ID) (MAXMSG+1 (=80) bytes)
+//   The layout of the SWMM binary rainfall interface file is (all fields
+//   are written with fwrite in the native byte order, with no padding
+//   between them; byte offsets are 0-based from the start of the file):
+//     File stamp "SWMM5-RAIN" (10 bytes, no terminating NUL)
+//     Number of rain gages in the file (4-byte int)
+//     Repeated for each rain gage (1037 bytes each, so gage k's header
+//     starts at byte 14 + 1037*k):
+//       recording station ID (not the SWMM rain gage ID): a NUL-terminated
+//         string in a fixed field of MAXMSG+1 = 1025 bytes; the bytes after
+//         the terminator are not meaningful
 //       gage recording interval (seconds) (4-byte int)
-//       starting byte of rain data in file (4-byte int)
-//       ending byte+1 of rain data in file (4-byte int)
-//     For each gage:
-//       For each time period with non-zero rain:
-//         Date/time for start of period (8-byte double)
+//       starting byte of the gage's rain data in the file (4-byte int)
+//       ending byte+1 of the gage's rain data in the file (4-byte int),
+//         i.e. the first byte after its last record
+//     For each gage, starting at the byte its header names:
+//       For each time period with non-zero rain (12 bytes each):
+//         Date/time for start of period (8-byte double, days since
+//           12/30/1899 00:00, the SWMM DateTime)
 //         Rain depth (inches) (4-byte float)
+//   The first gage's records therefore begin at byte 14 + 1037*N for N
+//   gages. (Earlier releases documented the station field as 80 bytes,
+//   its size before MAXMSG became 1024; the engine has written 1025
+//   bytes since.) See createRainFile(), saveRainfall() and findGageInFile().
 //
 //   Update History
 //   ==============

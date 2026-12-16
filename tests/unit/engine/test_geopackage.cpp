@@ -16,6 +16,7 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -306,6 +307,7 @@ protected:
             ctx.pollutants.c_gw.resize(n);
             ctx.pollutants.c_rdii.resize(n);
             ctx.pollutants.c_dwf.resize(n);
+            ctx.pollutants.c_inflow.resize(n);
             ctx.pollutants.init_conc.resize(n);
             ctx.pollutants.k_decay.resize(n);
             ctx.pollutants.snow_only.resize(n);
@@ -318,6 +320,7 @@ protected:
             // Iteration 4 — the three previously-dropped fields.
             ctx.pollutants.c_rdii[idx] = 2.5;
             ctx.pollutants.c_dwf[idx] = 3.5;
+            ctx.pollutants.c_inflow[idx] = 7.25; // [POLLUTANTS] Cinflow (#29)
             ctx.pollutants.init_conc[idx] = 4.5;
             ctx.pollutants.k_decay[idx] = 0.1;
         }
@@ -1154,6 +1157,31 @@ TEST_F(GeoPackageTest, LegacyGpkgWithoutScaleColumnsDefaultsToOne) {
     EXPECT_DOUBLE_EQ(in.subcatches.snow_scale_factor[s1], 1.0);
 }
 
+// A .gpkg written before a subcatchment could repeat an LID control keyed lid_usage by
+// (simulation, subcatchment, LID); opening it drops that key and keeps its rows in order.
+TEST_F(GeoPackageTest, LegacyLidUsageKeyGivesWayToRepeatedUnits) {
+    {
+        DbPtr db = open_database(db_path_);
+        exec(db.get(), "CREATE TABLE lid_usage (fid INTEGER PRIMARY KEY AUTOINCREMENT, "
+                       "simulation_id TEXT NOT NULL, subcatch_id TEXT NOT NULL, "
+                       "lid_id TEXT NOT NULL, number INTEGER, area REAL, width REAL, "
+                       "init_sat REAL, from_imperv REAL, to_perv INTEGER DEFAULT 0, "
+                       "rpt_file TEXT, drain_to TEXT, from_perv REAL DEFAULT 0.0, "
+                       "UNIQUE(simulation_id, subcatch_id, lid_id))");
+        exec(db.get(), "INSERT INTO lid_usage (simulation_id, subcatch_id, lid_id, number) "
+                       "VALUES ('older', 'S1', 'BC', 1)");
+    }
+    auto db = create_db();
+    EXPECT_NO_THROW(exec(db.get(), "INSERT INTO lid_usage (simulation_id, subcatch_id, lid_id, "
+                                   "number) VALUES ('older', 'S1', 'BC', 2)"));
+    auto stmt = prepare(db.get(), "SELECT number FROM lid_usage WHERE simulation_id = 'older' "
+                                  "ORDER BY fid");
+    std::vector<int> numbers;
+    while (sqlite3_step(stmt.get()) == SQLITE_ROW)
+        numbers.push_back(column_int(stmt.get(), 0));
+    EXPECT_EQ(numbers, (std::vector<int>{1, 2}));
+}
+
 // Phase 7: relational link child tables (conduits/pumps/orifices/weirs/outlets):
 // lossless field-set round-trip with the param1/param2 -> NAMED column mapping.
 // Emphasis on weir + outlet (no QA model exercises them) and the TABULAR outlet
@@ -1684,6 +1712,7 @@ TEST_F(GeoPackageTest, PollutantsRoundTrip) {
     // Iteration 4 — Crdii/Cdwf/Cinit no longer drop on a .gpkg round-trip.
     EXPECT_DOUBLE_EQ(ctx_in.pollutants.c_rdii[tss], 2.5);
     EXPECT_DOUBLE_EQ(ctx_in.pollutants.c_dwf[tss], 3.5);
+    EXPECT_DOUBLE_EQ(ctx_in.pollutants.c_inflow[tss], 7.25);
     EXPECT_DOUBLE_EQ(ctx_in.pollutants.init_conc[tss], 4.5);
 }
 
@@ -1863,7 +1892,8 @@ TEST_F(GeoPackageTest, FeatureTablesRegistered) {
     auto stmt =
         prepare(db.get(), "SELECT count(*) FROM gpkg_contents WHERE data_type = 'features'");
     ASSERT_EQ(sqlite3_step(stmt.get()), SQLITE_ROW);
-    EXPECT_EQ(column_int(stmt.get(), 0), 4); // nodes, links, subcatchments, rain_gages
+    // nodes, links, subcatchments, storage_polygons, rain_gages
+    EXPECT_EQ(column_int(stmt.get(), 0), 5);
 
     // Check gpkg_geometry_columns
     auto stmt2 =
@@ -1883,6 +1913,12 @@ TEST_F(GeoPackageTest, FeatureTablesRegistered) {
         "SELECT geometry_type_name FROM gpkg_geometry_columns WHERE table_name = 'subcatchments'");
     ASSERT_EQ(sqlite3_step(stmt4.get()), SQLITE_ROW);
     EXPECT_EQ(column_text(stmt4.get(), 0), "MULTIPOLYGON");
+
+    // Storage footprints are a layer of their own.
+    auto stmt5 = prepare(db.get(), "SELECT geometry_type_name FROM gpkg_geometry_columns "
+                                   "WHERE table_name = 'storage_polygons'");
+    ASSERT_EQ(sqlite3_step(stmt5.get()), SQLITE_ROW);
+    EXPECT_EQ(column_text(stmt5.get(), 0), "MULTIPOLYGON");
 }
 
 // ============================================================================
@@ -2707,7 +2743,10 @@ TEST(GeoPackageMapAnnotations, LabelsBackdropAndProfilesSurviveAGpkgRoundTrip) {
     swmm_engine_destroy(b);
 }
 
-TEST(GeoPackagePollutantBasis, RawUnitCodesRetainDeclarationValidity) {
+// The writer stores units as 0, 1 or 2. Any other value is ERROR 205 (#96), as an unknown
+// [POLLUTANTS] unit is in an input file; the row keeps a valid MG/L placeholder with its
+// declaration marked invalid, so the exchange still refuses it, and opening the file fails.
+TEST(GeoPackagePollutantBasis, RawUnitCodesOtherThanTheWritersAreRefused) {
     const auto root = fs::path(__FILE__).parent_path().parent_path().parent_path() /
                       "verification/component_species_bases_2026-11-07/geopackage";
     fs::create_directories(root);
@@ -2732,6 +2771,18 @@ TEST(GeoPackagePollutantBasis, RawUnitCodesRetainDeclarationValidity) {
         const bool recognized = index < 3;
         EXPECT_EQ(loaded.pollutants.unit_declaration_valid[0], recognized);
         EXPECT_EQ(static_cast<int>(loaded.pollutants.units[0]), recognized ? index : 0);
+        const bool refused =
+            std::any_of(loaded.errors.begin(), loaded.errors.end(), [&](const std::string& m) {
+                return m.find("ERROR 205") != std::string::npos &&
+                       m.find(code) != std::string::npos;
+            });
+        EXPECT_EQ(refused, !recognized);
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_NE(e, nullptr);
+        EXPECT_EQ(swmm_engine_open(e, file.c_str(), nullptr, nullptr, kGpkgPluginId) == SWMM_OK,
+                  recognized);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
         if (!recognized) {
             quality::PassiveStorageExchange book;
             quality::PassiveStorageExchange::Row row;

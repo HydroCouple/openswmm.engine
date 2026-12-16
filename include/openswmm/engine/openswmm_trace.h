@@ -87,12 +87,27 @@ typedef struct SWMM_TraceOptions {
     double solver_tolerance;
     int max_iterations;
 } SWMM_TraceOptions;
+/**
+ * @brief Node averages over the scanned reporting periods.
+ *
+ * Volumes and flows are time means over the reporting span. A storage node's residence_s is the
+ * flow-weighted mean volume over the flow-weighted mean outflow, integral Q V dt / integral Q^2 dt
+ * with Q its outflow (algorithm version 3), so periods without outflow do not lengthen it as the
+ * run grows longer. Other nodes have zero residence.
+ */
 typedef struct SWMM_TraceNodeAverage {
     double volume_m3, inflow_m3s, lateral_in_m3s, withdrawal_m3s;
     double overflow_m3s, outgoing_m3s, residence_s;
     double first_volume_m3, last_volume_m3;
     int flags;
 } SWMM_TraceNodeAverage;
+/**
+ * @brief Link averages over the scanned reporting periods.
+ *
+ * Flows are time means over the reporting span. absolute_velocity_mps is the flow-weighted mean
+ * speed, integral |Q||v| dt / integral |Q| dt (algorithm version 3), so periods without flow do
+ * not lower it and travel_s, a conduit's length over it, does not grow with the run's length.
+ */
 typedef struct SWMM_TraceLinkAverage {
     double net_flow_m3s, absolute_flow_m3s, absolute_velocity_mps;
     double forward_volume_m3, reverse_volume_m3, travel_s;
@@ -133,8 +148,8 @@ SWMM_ENGINE_API void swmm_trace_default_options(SWMM_TraceOptions* options);
  * @brief Copy model topology and options into an independent offline trace handle.
  *
  * No editable engine is retained. Close every successful handle exactly once. Call
- * prepare/prepare_live/set_averages before estimating; initial info has schema/algorithm version 2
- * and zero periods.
+ * prepare/prepare_live/set_averages before estimating; initial info has schema version 2,
+ * algorithm version 3 and zero periods.
  *
  * @param[in] nodes Non-null array of node_count nodes. IDs must be nonempty and unique within
  *     nodes; node type must be 0..3. IDs and topology are copied.
@@ -229,9 +244,12 @@ SWMM_ENGINE_API int swmm_trace_prepare_live(SWMM_Trace handle, const char* outpu
 /**
  * @brief Copy supplied SI hydraulic averages and recompute derived trace fields.
  *
- * Derived link direction/travel time/flags and node outgoing flow/residence time/flags are
- * recomputed. The operation copies arrays before validating all metadata/averages, so refusal can
- * change stored data and clear preparation; a successful retry is required before estimation.
+ * Derived link direction/travel time/flags and node outgoing flow/flags are recomputed. A storage
+ * node keeps a positive finite residence_s, as swmm_trace_get_averages() returned it after a scan;
+ * zero (or any other value) gets mean volume over mean outflow, equal to the scanned value only in
+ * steady flow. Other nodes get zero residence. The operation copies arrays before validating all
+ * metadata/averages, so refusal can change stored data and clear preparation; a successful retry
+ * is required before estimation.
  *
  * @param[in] handle Non-null live trace handle, used by one thread at a time; caller retains
  *     ownership until swmm_trace_close().
@@ -243,8 +261,8 @@ SWMM_ENGINE_API int swmm_trace_prepare_live(SWMM_Trace handle, const char* outpu
  *     absolute net flow within tolerance.
  * @param[in] link_count Must equal copied link count exactly.
  * @param[in] info Optional metadata to copy, with finite nonnegative duration_s. Node/link counts
- *     are overwritten from topology and schema/algorithm versions forced to 2; NULL keeps existing
- *     metadata.
+ *     are overwritten from topology, the schema version forced to 2 and the algorithm version to 3;
+ *     NULL keeps existing metadata.
  * @return SWMM_TRACE_OK when derived state is ready, otherwise SWMM_TRACE_INVALID.
  */
 SWMM_ENGINE_API int swmm_trace_set_averages(SWMM_Trace handle, const SWMM_TraceNodeAverage* nodes,

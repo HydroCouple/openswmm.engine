@@ -162,6 +162,7 @@ SECTION_API: dict[str, list[str]] = {
     "2D_INITIAL_HGL": [r"^swmm_2d_.*init_hgl"],
     "2D_VERTEX_NODE_MAP": [r"^swmm_2d_.*vertex_coupl"],
     "2D_TRIANGLE_NODE_MAP": [r"^swmm_2d_.*(triangle|cell)_coupl"],
+    "2D_SUBCATCHMENT_CELL_MAP": [],  # no C function yet; justified in the allow-list
     "2D_NODE_COUPLING": [r"^swmm_node_.*2d_coupling"],
     "2D_BOUNDARY_CONDITIONS": [r"^swmm_2d_.*edge_bc"],
     "2D_EDGE_CONVEYANCE": [r"^swmm_2d_.*conveyance"],
@@ -355,7 +356,13 @@ def option_keys() -> dict[str, dict[str, dict]]:
     i = ch.find("handle_report")
     rep = ch[i: ch.find("\n}", i)] if i >= 0 else ""
     sec = {}
-    for key in sorted(set(re.findall(r'"([A-Z][A-Z0-9_]+)"', rep))):
+    # The parser matches a legacy word as a prefix (kReportWords) and then reads the
+    # key that word names (kReportKeys): the keys are what the API must reach.
+    keys = set(re.findall(r'keyword\s*==\s*"([A-Z][A-Z0-9_]+)"', rep))
+    table = re.search(r"kReportKeys\[\]\s*=\s*\{([^}]*)\}", rep)
+    if table:
+        keys |= set(re.findall(r'"([A-Z][A-Z0-9_]+)"', table.group(1)))
+    for key in sorted(keys):
         ok, via = reach(key, set(), aliases=(f"RPT_{key}",))
         sec[key] = {"fields": [], "reachable": ok, "via": via}
     out["REPORT"] = sec

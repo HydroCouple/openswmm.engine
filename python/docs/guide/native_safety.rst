@@ -17,6 +17,33 @@ are rejected with ``BadHandleError``.
 become stale, and a second transfer raises ``BadHandleError``. The returned
 solver has the same initialized Python state as a normally constructed solver.
 
+Engines owned by a host
+-----------------------
+
+An application that embeds Python and owns an engine itself (SWMMVis, for
+example) hands it to Python with ``Solver.from_handle(address)``. The solver
+borrows the engine: it reads and edits the host's model, but the host keeps
+the lifecycle and the callbacks. ``create()``, ``set_lenient_open()``, the
+``open`` calls, ``initialize()``, ``start()``, ``advance_to()``, ``step()``,
+``stride()``, ``end()``, ``report()``, ``destroy()``, the runoff interface
+calls, a ``with`` block and every callback setter (including
+``split.set_callback()`` and ``material_split.set_transport()`` and
+``bind()``) raise ``LifecycleError``. ``close()`` only lets go of the engine.
+It bumps ``generation``, so nodes, links and 2D views taken from the solver
+go stale, and ``solver.handle`` raises ``BadHandleError`` afterwards. Garbage
+collection never destroys a borrowed engine.
+
+A borrowed solver answers only on the thread that called ``from_handle``; any
+other thread gets ``LifecycleError``, because the host calls the engine
+without the bindings' guard. One live Python object holds an engine at a time:
+wrapping it again, or wrapping ``solver.handle`` of a ``Solver``, raises
+``LifecycleError`` until the first holder lets go. The host calls ``close()``
+on the borrowing thread before it closes, destroys or replaces its engine.
+
+``Solver.from_handle(address, owns=True)`` takes ownership instead: the solver
+runs and destroys the engine as if it had created it. It is also bound to the
+calling thread.
+
 Threads
 -------
 

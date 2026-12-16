@@ -113,7 +113,10 @@ template <class T> std::vector<T> take_chunk(std::vector<T>& v, int idx, int str
 
 /**
  * @brief Insert a chunk returned by take_chunk back at row idx; nothing when it is empty.
+ * @param[in,out] v The row-major vector the chunk is inserted into.
+ * @param[in] idx Zero-based row at which the chunk is inserted.
  * @param[in] stride Must equal the stride the chunk was taken with.
+ * @param[in] chunk The values take_chunk returned; an empty chunk inserts nothing.
  */
 template <class T>
 void put_chunk(std::vector<T>& v, int idx, int stride, const std::vector<T>& chunk) {

@@ -281,6 +281,14 @@ struct FvOptions {
     /// Maximum LTS tier count (tier k advances at 2^k·dt₀). 6 ⇒ 64× spread.
     int lts_max_tiers = 6;
 
+    /// [OPTIONS] FV_LTS_CROWN_TIER YES|NO (default YES; read only under FV_LTS). A closed, non-TPA
+    /// cell that crosses up into the slot is held on tier 0 (dt0, the global path's step) for the
+    /// next ExplicitFvSolver::kCrownTierHoldRetiers re-tiers. Each crossing overshoots the slot in
+    /// proportion to the cell's step, and LTS otherwise steps such a cell on its free-surface
+    /// tier, 4-8 times the global step (FV_LTS_CROWN_TIER_PLAN_2026-11-29). NO keeps the
+    /// free-surface tier. A run in which no cell crosses up is bit-identical either way.
+    bool lts_crown_tier = true;
+
     /// Recompute the global CFL min-reduction every k substeps instead of every
     /// substep. 1 = every substep (exact).
     ///

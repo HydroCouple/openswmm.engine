@@ -198,12 +198,14 @@ struct Case {
  *     true; otherwise ordinary junction.
  * @param[in] routing_step Positive fixed routing interval in seconds.
  * @param[in] end_s Simulated duration in whole seconds, below 24 h.
+ * @param[in] default_head_tolerance Leave HEAD_TOLERANCE at the engine's default (0.005 ft)
+ *     instead of the rig's 1e-5 m.
  * @return Owned CMS/DYNWAVE deck (five minutes by default) with graded triangular flume, center vertex MH map,
  *     downstream normal flow and optional upstream flow boundary.
  */
 std::string deck(const Case& c, const std::map<std::string, double>& rig, const std::string& law,
                  double h0, const std::string& extra2d, bool physical_shaft = false,
-                 double routing_step = 0.5, int end_s = 300) {
+                 double routing_step = 0.5, int end_s = 300, bool default_head_tolerance = false) {
     const double L = rig.at("flume_length_m"), W = rig.at("flume_width_m");
     const double slope = rig.at("flume_slope"), n = rig.at("flume_manning_n");
     const double zc = rig.at("z_crest_m"), xm = 0.5 * L, ym = 0.5 * W;
@@ -219,7 +221,13 @@ std::string deck(const Case& c, const std::map<std::string, double>& rig, const 
          "END_DATE 01/01/2026\nEND_TIME "
       << std::setfill('0') << std::setw(2) << end_s / 3600 << ":" << std::setw(2) << end_s / 60 % 60
       << ":" << std::setw(2) << end_s % 60 << std::setfill(' ')
-      << "\nREPORT_STEP 00:01:00\nROUTING_STEP " << routing_step << "\n\n";
+      << "\nREPORT_STEP 00:01:00\nROUTING_STEP " << routing_step;
+    // The rig's heads are millimeters and the WEIR_ORIFICE law switches regime over
+    // sigma_band * h_s, about 1 mm here; the default head tolerance (0.005 ft, 1.5 mm) let
+    // the node head wander +-3 mm across that band and the S2 drains burst between the free
+    // and submerged forms every few steps (S2_2 one-minute rates 0.19 to 0.34 L/s around
+    // 0.26). The archived steady comparison (manual, Rubinato section) used this tolerance.
+    m << (default_head_tolerance ? "\n\n" : "\nHEAD_TOLERANCE 0.00001\n\n");
     if (physical_shaft) {
         const double d = rig.at("manhole_diameter_m"), a = 3.14159265358979323846 * d * d / 4.0;
         // A laboratory shaft has real storage below the rim. The default
@@ -261,7 +269,10 @@ std::string deck(const Case& c, const std::map<std::string, double>& rig, const 
       << "\n"
          "[2D_NODE_COUPLING]\nMH MANHOLE D="
       << rig.at("manhole_diameter_m")
-      << " COEFFS=RUBINATO2017\n\n"
+      // The law's regularization head at the 1/6 rig scale, as the law-only test uses; at the
+      // field default (0.02 m) the rig's 6-8 mm head differences sit below the knee of the
+      // regularized root and the submerged drains read a fifth low.
+      << " COEFFS=RUBINATO2017 H_EPS=0.0033333\n\n"
          "[2D_VERTICES]\n";
     for (int j = 0; j < ny; ++j)
         for (int i = 0; i < nx; ++i) {
@@ -326,20 +337,22 @@ struct Result {
  * @param[in] routing_step Positive fixed routing interval in seconds; default solver tolerances.
  * @param[in] end_s Simulated duration in whole seconds. The 180-240 s and 240-300 s windows keep
  *     their meaning; a longer run also fills the long-span fields of Result.
+ * @param[in] default_head_tolerance Forwarded to deck: the engine's default HEAD_TOLERANCE.
  * @return Owned result with exchange L/s, native continuity converted to percent, sampled mean
  *     surface depth/node head metres, probe coordinates, duration seconds, cell count and validity
  *     flag.
  */
 Result run(const Case& c, const std::map<std::string, double>& rig, const std::string& law,
            const std::string& tag, double h0 = 0.0, const std::string& extra2d = {},
-           bool physical_shaft = false, double routing_step = 0.5, int end_s = 300) {
+           bool physical_shaft = false, double routing_step = 0.5, int end_s = 300,
+           bool default_head_tolerance = false) {
     Result r;
     fs::create_directories(kOut);
     const fs::path inp = kOut / (tag + ".inp"), rpt = kOut / (tag + ".rpt");
     {
         std::ofstream f(inp);
         f << deck(c, rig, law, h0 > 0 ? h0 : rig.at("mesh_size_boundary_m"), extra2d,
-                  physical_shaft, routing_step, end_s);
+                  physical_shaft, routing_step, end_s, default_head_tolerance);
     }
     SWMM_Engine e = swmm_engine_create();
     if (swmm_engine_open(e, inp.string().c_str(), rpt.string().c_str(), "", nullptr) != SWMM_OK ||
@@ -597,6 +610,59 @@ TEST(RubinatoModel, PhysicalShaftSensitivity) {
         }
     }
     std::printf("%d of 36 shaft rows not steady over 300-900 s\n", unsteady);
+    // With the head tolerance below the law's regime band every row holds its rate; at the
+    // default tolerance S2_2 drains in bursts and S2_3 and S2_5 miss the 2 % measure.
+    EXPECT_EQ(unsteady, 0);
+}
+
+// A steady surcharge must spill at a steady rate. The spill is limited to the
+// pond the manhole holds above its rim; taken from dynamic wave's booked node
+// volume, that limit drifted away from the pond the node's depth holds and cut
+// this row's exchange from about 4.1 to about 1 l/s for minutes at a time.
+TEST(RubinatoModel, DryFloodplainSpillHoldsItsRate) {
+    const auto rig = read_yaml(kRef / "rig_geometry.yaml");
+    const auto rows = read_csv(kRef / "table2_steady_exchange.csv");
+    ASSERT_EQ(rows.size(), 36u);
+    const auto& row = rows.at(33); // S4_6: dry floodplain, the row that varied most
+    ASSERT_EQ(row.at("scenario"), "S4");
+    Case c;
+    c.scenario = "S4";
+    c.q_e = std::atof(row.at("q_e_lps").c_str());
+    c.h_p = std::atof(row.at("h_p_m").c_str());
+    c.q3 = std::fabs(0.1 * c.q_e / std::atof(row.at("surcharge_pct").c_str()));
+    const Result r = run(c, rig, "WEIR_ORIFICE", "S4_6_SHAFT_steady", 0, {}, true, 0.5, 900);
+    ASSERT_TRUE(r.ok);
+    ASSERT_GE(r.long_windows, 9);
+    EXPECT_GT(r.q_long_lps, 0.0);
+    EXPECT_TRUE(r.steady) << "one-minute exchange " << r.q_minute_min_lps << " to "
+                          << r.q_minute_max_lps << " l/s around a mean of " << r.q_long_lps;
+}
+
+// Issue #254: S4_1's outfall holds the shaft 28 mm above its rim. At the default head tolerance
+// an iteration that dipped below the rim was clamped back to it while the node's ledger kept the
+// step's pond water, and the next step that ended below the rim booked the shaft from its depth
+// and dropped that water: 1D continuity 22 %, the spill 0.7 l/s instead of 2.0, never steady.
+TEST(RubinatoModel, ShaftHeldAboveItsRimKeepsItsWaterAtTheDefaultHeadTolerance) {
+    const auto rig = read_yaml(kRef / "rig_geometry.yaml");
+    const auto rows = read_csv(kRef / "table2_steady_exchange.csv");
+    ASSERT_EQ(rows.size(), 36u);
+    const auto& row = rows.at(28); // S4_1
+    ASSERT_EQ(row.at("scenario"), "S4");
+    Case c;
+    c.scenario = "S4";
+    c.q_e = std::atof(row.at("q_e_lps").c_str());
+    c.h_p = std::atof(row.at("h_p_m").c_str());
+    c.q3 = std::fabs(0.1 * c.q_e / std::atof(row.at("surcharge_pct").c_str()));
+    const Result tight =
+        run(c, rig, "WEIR_ORIFICE", "S4_1_SHAFT_tight_tolerance", 0, {}, true, 0.5, 900);
+    const Result r =
+        run(c, rig, "WEIR_ORIFICE", "S4_1_SHAFT_default_tolerance", 0, {}, true, 0.5, 900, true);
+    ASSERT_TRUE(tight.ok && r.ok);
+    ASSERT_GE(r.long_windows, 9);
+    EXPECT_LT(std::fabs(r.continuity_pct), 1.0);
+    EXPECT_TRUE(r.steady) << "one-minute exchange " << r.q_minute_min_lps << " to "
+                          << r.q_minute_max_lps << " l/s around a mean of " << r.q_long_lps;
+    EXPECT_NEAR(r.q_long_lps, tight.q_long_lps, 0.02 * tight.q_long_lps);
 }
 
 // Guard temporal consistency independently of experimental goodness of fit.

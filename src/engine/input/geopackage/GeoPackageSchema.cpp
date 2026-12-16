@@ -145,6 +145,19 @@ CREATE TABLE IF NOT EXISTS storages (
         ON DELETE CASCADE ON UPDATE CASCADE
 );
 
+-- Storage footprints (MULTIPOLYGON feature table): [POLYGONS] rows naming a storage node,
+-- as the EPA SWMM 5.2.4 GUI keeps them. Display geometry only.
+CREATE TABLE IF NOT EXISTS storage_polygons (
+    fid             INTEGER PRIMARY KEY AUTOINCREMENT,
+    simulation_id   TEXT NOT NULL,
+    node_id         TEXT NOT NULL,
+    geom            BLOB,
+    UNIQUE(simulation_id, node_id),
+    FOREIGN KEY (simulation_id, node_id)
+        REFERENCES nodes(simulation_id, node_id)
+        ON DELETE CASCADE ON UPDATE CASCADE
+);
+
 -- Outfalls (1:1 with an OUTFALL node). outfall_type = FREE/NORMAL/FIXED/TIDAL/
 -- TIMESERIES; param = fixed stage or tidal/timeseries reference; route_to =
 -- subcatchment name (deferred-resolved on read, like the .inp path).
@@ -375,7 +388,9 @@ CREATE TABLE IF NOT EXISTS subcatch_routing (
     UNIQUE(simulation_id, subcatch_id)
 );
 
--- Curves
+-- Curves. bulge: the XPOLYGON arc bulge from this vertex to the next (tan of a
+-- quarter of the arc angle); 0 for a straight segment and for every other
+-- curve type. Absent in older files: added by add_missing, read back as 0.
 CREATE TABLE IF NOT EXISTS curves (
     fid             INTEGER PRIMARY KEY AUTOINCREMENT,
     simulation_id   TEXT NOT NULL,
@@ -383,7 +398,8 @@ CREATE TABLE IF NOT EXISTS curves (
     curve_type      TEXT NOT NULL,
     x_value         REAL NOT NULL,
     y_value         REAL NOT NULL,
-    ordinal         INTEGER NOT NULL
+    ordinal         INTEGER NOT NULL,
+    bulge           REAL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_curves_lookup ON curves(simulation_id, curve_id, ordinal);
 
@@ -543,6 +559,7 @@ CREATE TABLE IF NOT EXISTS subcatch_adjustments (
 
 -- Pollutants. dwf_conc/init_conc (iteration 4): the [POLLUTANTS] Cdwf and
 -- Cinit columns — absent in older files, read back as 0 via column_exists.
+-- inflow_conc (#29): the Cinflow column, added to older files by add_missing.
 CREATE TABLE IF NOT EXISTS pollutants (
     fid             INTEGER PRIMARY KEY AUTOINCREMENT,
     simulation_id   TEXT NOT NULL,
@@ -557,6 +574,7 @@ CREATE TABLE IF NOT EXISTS pollutants (
     co_fraction     REAL,
     dwf_conc        REAL DEFAULT 0,
     init_conc       REAL DEFAULT 0,
+    inflow_conc     REAL DEFAULT 0,
     UNIQUE(simulation_id, pollutant_id)
 );
 
@@ -668,23 +686,6 @@ CREATE TABLE IF NOT EXISTS lid_node_outlets (
     top INTEGER NOT NULL, PRIMARY KEY(simulation_id, link_id)
 );
 
--- LID usage assignments (one row per subcatchment-LID pair)
-CREATE TABLE IF NOT EXISTS lid_usage (
-    fid             INTEGER PRIMARY KEY AUTOINCREMENT,
-    simulation_id   TEXT NOT NULL,
-    subcatch_id     TEXT NOT NULL,
-    lid_id          TEXT NOT NULL,
-    number          INTEGER,
-    area            REAL,
-    width           REAL,
-    init_sat        REAL,
-    from_imperv     REAL,
-    to_perv         INTEGER DEFAULT 0,
-    rpt_file        TEXT,
-    drain_to        TEXT,
-    from_perv       REAL DEFAULT 0.0,
-    UNIQUE(simulation_id, subcatch_id, lid_id)
-);
 
 -- RDII assignments (one row per node-UH pair)
 CREATE TABLE IF NOT EXISTS rdii_assignments (
@@ -1435,6 +1436,27 @@ CREATE INDEX IF NOT EXISTS idx_mesh2d_tc_node
     ON mesh_2d_triangle_coupling(simulation_id, node_id);
 )SQL";
 
+// LID usage assignments, one row per [LID_USAGE] line in fid order: a subcatchment may use
+// the same LID control on several lines. Created apart from PART_A4_DDL so create_schema can
+// rebuild an older table that was keyed by (simulation, subcatchment, LID).
+static const char* LID_USAGE_DDL = R"SQL(
+CREATE TABLE IF NOT EXISTS lid_usage (
+    fid             INTEGER PRIMARY KEY AUTOINCREMENT,
+    simulation_id   TEXT NOT NULL,
+    subcatch_id     TEXT NOT NULL,
+    lid_id          TEXT NOT NULL,
+    number          INTEGER,
+    area            REAL,
+    width           REAL,
+    init_sat        REAL,
+    from_imperv     REAL,
+    to_perv         INTEGER DEFAULT 0,
+    rpt_file        TEXT,
+    drain_to        TEXT,
+    from_perv       REAL DEFAULT 0.0
+);
+)SQL";
+
 // ============================================================================
 // Implementation
 // ============================================================================
@@ -1449,6 +1471,31 @@ void create_schema(sqlite3* db) {
     exec(db, PART_A2_DDL);
     exec(db, PART_A3_DDL);
     exec(db, PART_A4_DDL);
+    // An older lid_usage refused a second line of the same LID control on one subcatchment:
+    // rebuild it without that key, keeping its rows, in one transaction.
+    {
+        std::string sql;
+        auto old = prepare(db, "SELECT sql FROM sqlite_master WHERE type='table' "
+                               "AND name='lid_usage'");
+        if (sqlite3_step(old.get()) == SQLITE_ROW)
+            sql = column_text(old.get(), 0);
+        old.reset();
+        if (sql.find("UNIQUE(simulation_id, subcatch_id, lid_id)") != std::string::npos) {
+            exec(db, "SAVEPOINT lid_usage_v1");
+            try {
+                exec(db, "ALTER TABLE lid_usage RENAME TO lid_usage_v1");
+                exec(db, LID_USAGE_DDL);
+                exec(db, "INSERT INTO lid_usage SELECT * FROM lid_usage_v1 ORDER BY fid");
+                exec(db, "DROP TABLE lid_usage_v1");
+            } catch (...) {
+                exec(db, "ROLLBACK TO lid_usage_v1");
+                exec(db, "RELEASE lid_usage_v1");
+                throw;
+            }
+            exec(db, "RELEASE lid_usage_v1");
+        }
+    }
+    exec(db, LID_USAGE_DDL);
     exec(db, PART_A5_DDL);
     // Saving into an older database retains all simulations and gives their
     // old LID assignments the unchanged bottom behavior.
@@ -1477,6 +1524,8 @@ void create_schema(sqlite3* db) {
             exec(db, std::string("ALTER TABLE ") + table + " ADD COLUMN " + column + " " + type);
     };
     add_missing("nodes", "storage_area", "REAL NOT NULL DEFAULT 0");
+    add_missing("pollutants", "inflow_conc", "REAL DEFAULT 0");
+    add_missing("curves", "bulge", "REAL DEFAULT 0");
     add_missing("hotstart_slots", "save_format", "TEXT CHECK(save_format IN ('LEGACY','NATIVE'))");
     add_missing("hotstart_slots", "num_subcatch", "INTEGER");
     add_missing("hotstart_slots", "num_landuses", "INTEGER");

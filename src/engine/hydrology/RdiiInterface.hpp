@@ -104,15 +104,15 @@ public:
      * caller owns per-step accumulator reset and complete file-data qualification. */
     void applyFlows(SimulationContext& ctx, double current_date);
 
-    /** @brief Append a native double date and float cfs values for selected node indices.
-     * @param current_date Finite supported absolute SWMM/OLE start day, normally ordered
-     * and separated by step(); no interval/date validation occurs here.
-     * @param node_flows Borrowed project-indexed cfs vector. Missing/out-of-range indices
-     * (including stored negative indices converted to size_t) write zero; values narrow
-     * to float without finite/range checks.
+    /** @brief Append one record: a native double date and the float cfs of every node
+     * given at open, in that order (legacy saveRdiiFlows()).
+     * @param tick_date Finite supported absolute SWMM/OLE day of the RDII tick, normally
+     * ordered and separated by step(); no interval/date validation occurs here.
+     * @param flows Borrowed float32 cfs, one per node of the header, already thresholded
+     * and quantized by the caller; written without finite/range checks.
      * No-op unless open for writing. fwrite failures are ignored, no explicit flush or
      * success status is supplied, and the caller serializes against close(). */
-    void saveFlows(double current_date, const std::vector<double>& node_flows);
+    void saveRecord(double tick_date, const float* flows);
 
     /** @brief Close owned IO and clear writing/have-record flags.
      * Ignores fclose status; retains step, format, node mapping, flow buffers and dates.

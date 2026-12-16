@@ -104,16 +104,31 @@ void ensureKokkosInitialized(int requested_threads) {
 extern "C" OPENSWMM_GPU_ABI int openswmm_gpu_probe(OpenSwmmGpuProbe* out) {
     if (out == nullptr)
         return 1;
-    std::memset(out, 0, sizeof(*out));
-    out->abi_version = OPENSWMM_GPU_ABI_VERSION;
-    out->capabilities = openswmm::twoD::kKokkosSurfaceCapabilities;
+    openswmm::twoD::gpu::plugin::beginProbe(out, OPENSWMM_GPU_VENDOR_OPENMP,
+                                            openswmm::twoD::kKokkosSurfaceCapabilities, 0);
 #ifdef OPENSWMM_ENABLE_METAL_FACES
     out->capabilities |= OPENSWMM_GPU_CAP_METAL_FACES;
 #endif
     out->device_count = 1; // the OpenMP host backend is always usable
-    out->vendor = OPENSWMM_GPU_VENDOR_OPENMP;
     std::strncpy(out->device_name, "Kokkos OpenMP (CPU, Phase 1)", sizeof(out->device_name) - 1);
     return 0; // usable backend present
+}
+
+// The host backend has one device, the CPU, at index 0.
+extern "C" OPENSWMM_GPU_ABI int openswmm_gpu_probe_device(int index, OpenSwmmGpuProbe* out) {
+    if (out == nullptr)
+        return 1;
+    openswmm_gpu_probe(out);
+    out->device_index = index;
+    if (index == 0)
+        return 0;
+    std::snprintf(out->reason, sizeof(out->reason),
+                  "the OpenMP backend has one device, the CPU (index 0); %d was requested", index);
+    return 1;
+}
+
+extern "C" OPENSWMM_GPU_ABI int openswmm_gpu_active_device(void) {
+    return Kokkos::is_initialized() ? 0 : -1;
 }
 
 extern "C" OPENSWMM_GPU_ABI int openswmm_gpu_host_threads(void) {

@@ -10,6 +10,7 @@
 #include <openswmm/engine/openswmm_edit.h>
 #include "2d/coupling/NodeCoupling.hpp"
 #include "live_passive_recovery_test_support.hpp"
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -40,8 +41,8 @@ std::string model(bool positive, bool tail, int threads = 1, int groups = 3,
       << (tail ? .125 : 1. / 1024) << "\nVARIABLE_STEP 0\nREPORT_STEP 00:00:01\nTHREADS " << threads
       << "\nALLOW_PONDING YES\nIGNORE_QUALITY NO\n"
          "[STORAGE]\nTank -10 1 10 FUNCTIONAL 0 0 "
-      << 2 * .02832 / (.3048 * .3048 * .3048) << ' ' << 2 * .02832 / (.3048 * .3048 * .3048)
-      << " 0\n"
+      << 2 * .02832 / (.3048 * .3048 * .3048)
+      << " 0 0\n"
          "[2D_OPTIONS]\nMOMENTUM_EQUATION "
       << momentum << "\nINTEGRATOR EXPLICIT\nBACKEND CPU\nLTS_TIERS 1\nMAX_TIMESTEP "
       << (tail ? .25 : 1. / 512) << "\nCOUPLING_SYNC " << (tail ? .25 : 1. / 512)
@@ -1642,7 +1643,9 @@ namespace {
 // FULL_SWE at RECONSTRUCTION_ORDER 2 under the exact-slice law. A two-stage step journals one
 // half leg per stage and point. The delivery spans two routing steps, so every slice is an
 // exact half whatever the leg amounts are (the four-slice decks above need authored amounts).
-std::string staged(bool positive, int order, int threads, bool connected) {
+// At order 2 the deck names its scheme: `hancock` selects ORDER2_TIME_SCHEME HANCOCK (the engine's
+// default), which is single-stage and journals as order 1; otherwise the two-stage RK2.
+std::string staged(bool positive, int order, int threads, bool connected, bool hancock = false) {
     // Eight groups keep four threads past the engine's small-mesh thread gate. Second order
     // journals two legs per point and step, so the decks stay small enough for the
     // checkpoint's bounded replay work.
@@ -1651,7 +1654,10 @@ std::string staged(bool positive, int order, int threads, bool connected) {
     const auto at = input.find(key);
     if (at == std::string::npos)
         throw std::runtime_error("Missing momentum option.");
-    input.insert(at + key.size(), "RECONSTRUCTION_ORDER " + std::to_string(order) + "\n");
+    input.insert(at + key.size(), "RECONSTRUCTION_ORDER " + std::to_string(order) + "\n" +
+                                      (order != 2 ? ""
+                                       : hancock  ? "ORDER2_TIME_SCHEME HANCOCK\n"
+                                                  : "ORDER2_TIME_SCHEME RK2\n"));
     return input;
 }
 void startStaged(SWMMEngine& e, const std::string& tag, const std::string& input) {
@@ -1661,17 +1667,20 @@ void startStaged(SWMMEngine& e, const std::string& tag, const std::string& input
     error = e.enableCheckpointing();
     ASSERT_TRUE(error.empty()) << error;
 }
-void stagedRun(bool positive, int order = 2, int threads = 1, bool connected = false,
-               int steps = 7) {
+void stagedRun(bool positive, int order = 2, int threads = 1, bool connected = false, int steps = 7,
+               bool hancock = false) {
     const auto tag = std::string("staged-") + (positive ? "positive" : "negative") + "-order" +
-                     std::to_string(order) +
+                     std::to_string(order) + (hancock ? "-hancock" : "") +
                      (threads == 1 ? "" : "-threads" + std::to_string(threads)) +
                      (connected ? "-connected" : "");
-    const auto input = staged(positive, order, threads, connected);
+    const auto input = staged(positive, order, threads, connected, hancock);
+    const bool two_stage = order == 2 && !hancock;
     SWMMEngine source, ordinary;
     ASSERT_NO_FATAL_FAILURE(startStaged(source, tag, input));
     ASSERT_NO_FATAL_FAILURE(start(ordinary, tag + "-ordinary", input, false, false));
     ASSERT_EQ(source.surfaceRouter2D().options().reconstruction_order, order);
+    if (order == 2)
+        ASSERT_EQ(source.surfaceRouter2D().options().order2_time_scheme, hancock ? 1 : 0);
     ASSERT_EQ(source.surfaceRouter2D().options().num_threads, threads);
     const double initial = source.context().nodes.volume[0] * source.context().nodes.conc[0];
     std::vector<std::unique_ptr<SWMMEngine>> restored;
@@ -1718,7 +1727,7 @@ void stagedRun(bool positive, int order = 2, int threads = 1, bool connected = f
                  << ' ' << l.water_si << ' ' << l.mass_si << ' ' << l.before << ' ' << l.after
                  << ' ' << l.volume_before << ' ' << l.volume_after << ' ' << l.offset_s << ' '
                  << l.duration_s << '\n';
-            EXPECT_EQ(l.stage != 0, order == 2) << written;
+            EXPECT_EQ(l.stage != 0, two_stage) << written;
             // A stage leg records half of what its stage moved against the stage's own donor.
             const double moved = l.weight() * l.mass_si;
             EXPECT_EQ(l.after, l.drain ? l.before - moved : l.before + moved) << written;
@@ -1746,7 +1755,7 @@ void stagedRun(bool positive, int order = 2, int threads = 1, bool connected = f
                 first += owner.leg(i).stage == 1;
                 second += owner.leg(i).stage == 2;
             }
-            EXPECT_EQ(first > 0 && second > 0, order == 2);
+            EXPECT_EQ(first > 0 && second > 0, two_stage);
             EXPECT_EQ(n.volume[0] * n.conc[0] > initial, positive);
         }
         const auto saved = evidence(tag + "-" + std::to_string(step) + ".bin"),
@@ -1770,6 +1779,14 @@ void stagedRun(bool positive, int order = 2, int threads = 1, bool connected = f
         const auto& flux = source.surfaceRouter2D().state().edge_flux;
         EXPECT_TRUE(std::any_of(flux.begin(), flux.end(), [](double q) { return q != 0; }));
     }
+    if (hancock) { // a HANCOCK state never restores into the RK2 model of the same deck
+        SWMMEngine rk2;
+        ASSERT_NO_FATAL_FAILURE(
+            startStaged(rk2, tag + "-rk2", staged(positive, order, threads, connected)));
+        const auto last = evidence(tag + "-" + std::to_string(steps) + ".bin");
+        EXPECT_FALSE(rk2.loadCheckpoint(last.string()).empty());
+        EXPECT_EQ(rk2.close(), SWMM_OK);
+    }
     for (auto& e : restored)
         EXPECT_EQ(e->close(), SWMM_OK);
     EXPECT_EQ(source.close(), SWMM_OK);
@@ -1792,6 +1809,21 @@ TEST(ChangingVolumeSecondOrder, ConnectedPoolsStageLegsMaterialAndWaterRecover) 
 }
 TEST(ChangingVolumeSecondOrder, FourThreadsStageLegsMaterialAndWaterRecover) {
     stagedRun(true, 2, 4, true, 3);
+}
+// ORDER2_TIME_SCHEME HANCOCK is single-stage: whole legs, as at order 1, and the same recovery.
+TEST(ChangingVolumeSecondOrder, HancockJournalsWholeLegsAndRecovers) {
+    stagedRun(true, 2, 1, false, 7, true);
+    stagedRun(false, 2, 1, true, 7, true);
+}
+// ...and, being single-stage, it does not need the exact-slice law.
+TEST(ChangingVolumeSecondOrder, HancockStepsUnderTheOtherLaws) {
+    SWMMEngine e;
+    ASSERT_NO_FATAL_FAILURE(
+        start(e, "staged-other-law-hancock", staged(true, 2, 1, false, true), false));
+    double elapsed = 0;
+    for (int step = 0; step < 3; ++step)
+        ASSERT_EQ(e.step(&elapsed), SWMM_OK) << e.context().error_message;
+    EXPECT_EQ(e.close(), SWMM_OK);
 }
 // The half-leg journal needs the exact-slice law: the other laws stay first order.
 TEST(ChangingVolumeSecondOrder, OtherLawsRefuseTheFirstSecondOrderStepBeforeAnyLeg) {
@@ -2128,84 +2160,66 @@ TEST(ChangingVolumeNativeBases, CrcValidRowBasisChangesRefuseBeforePublication) 
     }
 }
 
-TEST(ChangingVolumeNativeBases, UnrecognizedAuthoredUnitsRefuseCouplingAndPreserveNativeFallback) {
+// An unknown [POLLUTANTS] unit is ERROR 205, as in legacy (#96). It used to run as MG/L, with
+// only this profile refusing the pollutant.
+TEST(ChangingVolumeNativeBases, UnrecognizedAuthoredUnitsAreRefusedAtOpen) {
     for (const char* token : {"COUNTS/L", "PPM", "KG/M3"}) {
+        SCOPED_TRACE(token);
         auto input = authoredSlices(true);
         const auto at = input.find("Dye MG/L");
+        ASSERT_NE(at, std::string::npos);
         input.replace(at, strlen("Dye MG/L"), std::string("Dye ") + token);
-        SWMMEngine invalid, ordinary;
-        ASSERT_NO_FATAL_FAILURE(start(invalid, "basis-unknown", input, false, false));
-        ASSERT_NO_FATAL_FAILURE(
-            start(ordinary, "basis-fallback", authoredSlices(true), false, false));
-        EXPECT_EQ(invalid.context().pollutants.units[0], MassUnits::MG_PER_L);
-        ASSERT_EQ(invalid.context().pollutants.unit_declaration_valid.size(), 1u);
-        EXPECT_EQ(invalid.context().pollutants.unit_declaration_valid[0], 0);
-        const auto error = invalid.attachLiveChangingVolumeSlicedExchange();
-        EXPECT_NE(error.find("unit declaration"), std::string::npos) << error;
-        EXPECT_EQ(invalid.livePassiveExchange(), nullptr);
-        EXPECT_EQ(invalid.context().elapsed_ms, 0);
-        double elapsed = 0;
-        for (int k = 0; k < 8; ++k) {
-            ASSERT_EQ(invalid.step(&elapsed), SWMM_OK);
-            ASSERT_EQ(ordinary.step(&elapsed), SWMM_OK);
-            ASSERT_NO_FATAL_FAILURE(sameWater(invalid, ordinary));
-            EXPECT_EQ(invalid.context().nodes.conc, ordinary.context().nodes.conc);
-            EXPECT_EQ(invalid.surfaceRouter2D().state().transport.cell_mass,
-                      ordinary.surfaceRouter2D().state().transport.cell_mass);
-        }
-        EXPECT_EQ(invalid.close(), SWMM_OK);
-        EXPECT_EQ(ordinary.close(), SWMM_OK);
+        std::ofstream(evidence("basis-unknown.inp")) << input;
+        SWMMEngine e;
+        EXPECT_NE(e.open(io::path_utf8(evidence("basis-unknown.inp")).c_str(),
+                         io::path_utf8(evidence("basis-unknown.rpt")).c_str(), nullptr),
+                  SWMM_OK);
+        const auto& errors = e.context().errors;
+        EXPECT_TRUE(std::any_of(errors.begin(), errors.end(), [&](const std::string& m) {
+            return m.find("ERROR 205") != std::string::npos && m.find(token) != std::string::npos;
+        })) << (errors.empty() ? std::string("no errors") : errors.front());
+        e.close();
     }
 }
-TEST(ChangingVolumeNativeBases, DeclarationValiditySurvivesDeletionAndExplicitCorrection) {
-    for (int basis = 0; basis < 3; ++basis)
-        for (bool correct : {false, true}) {
-            auto input = authoredSlices(true);
-            const auto at = input.find("[POLLUTANTS]\nDye MG/L");
-            input.replace(at, strlen("[POLLUTANTS]\nDye MG/L"),
-                          "[POLLUTANTS]\nEarlier MG/L 0 0 0 0 NO * 0 0 0\nDye COUNTS/L");
-            const auto tag =
-                "basis-repair-" + std::to_string(basis) + "-" + std::to_string(correct);
-            std::ofstream(evidence(tag + ".inp")) << input;
-            SWMMEngine e;
-            ASSERT_EQ(e.open(io::path_utf8(evidence(tag + ".inp")).c_str(),
-                             io::path_utf8(evidence(tag + ".rpt")).c_str(), nullptr),
-                      SWMM_OK);
-            auto handle = static_cast<SWMM_Engine>(&e);
-            ASSERT_EQ(e.context().pollutants.unit_declaration_valid,
-                      (std::vector<std::uint8_t>{1, 0}));
-            ASSERT_EQ(swmm_pollutant_delete(handle, 0, nullptr), SWMM_OK);
-            EXPECT_EQ(e.context().pollutants.unit_declaration_valid,
-                      (std::vector<std::uint8_t>{0}));
-            ASSERT_EQ(swmm_pollutant_add(handle, "Extra", 1), SWMM_OK);
-            EXPECT_EQ(e.context().pollutants.unit_declaration_valid,
-                      (std::vector<std::uint8_t>{0, 1}));
-            ASSERT_EQ(swmm_pollutant_add(handle, "Wrapped", 256), SWMM_OK);
-            EXPECT_EQ(e.context().pollutants.unit_declaration_valid,
-                      (std::vector<std::uint8_t>{0, 1, 0}));
-            ASSERT_EQ(swmm_pollutant_delete(handle, 1, nullptr), SWMM_OK);
-            EXPECT_EQ(e.context().pollutants.unit_declaration_valid,
-                      (std::vector<std::uint8_t>{0, 0}));
-            ASSERT_EQ(swmm_pollutant_delete(handle, 1, nullptr), SWMM_OK);
-            const auto before = e.context().pollutants.units;
-            EXPECT_EQ(swmm_pollutant_set_units(handle, 0, 99), SWMM_ERR_BADPARAM);
-            EXPECT_EQ(e.context().pollutants.units, before);
-            EXPECT_EQ(e.context().pollutants.unit_declaration_valid,
-                      (std::vector<std::uint8_t>{0}));
-            if (correct) {
-                ASSERT_EQ(swmm_pollutant_set_units(handle, 0, basis), SWMM_OK);
-                EXPECT_EQ(e.context().pollutants.unit_declaration_valid,
-                          (std::vector<std::uint8_t>{1}));
-            }
-            ASSERT_EQ(e.initialize(), SWMM_OK);
-            ASSERT_EQ(e.start(0), SWMM_OK);
-            auto error = e.attachLiveChangingVolumeSlicedExchange();
-            if (correct)
-                EXPECT_TRUE(error.empty()) << error;
-            else
-                EXPECT_NE(error.find("unit declaration"), std::string::npos) << error;
-            EXPECT_EQ(e.close(), SWMM_OK);
+
+// The API refuses a units code other than 0, 1 or 2 in swmm_pollutant_add, as it already did in
+// swmm_pollutant_set_units, so every pollutant carries a recognized declaration through deletion
+// and addition, and the profile attaches for each basis.
+TEST(ChangingVolumeNativeBases, UnitCodesOutsideTheEnumAreRefusedThroughTheApi) {
+    for (int basis = 0; basis < 3; ++basis) {
+        auto input = authoredSlices(true);
+        const auto at = input.find("[POLLUTANTS]\nDye MG/L");
+        ASSERT_NE(at, std::string::npos);
+        input.replace(at, strlen("[POLLUTANTS]\nDye MG/L"),
+                      "[POLLUTANTS]\nEarlier MG/L 0 0 0 0 NO * 0 0 0\nDye MG/L");
+        const auto tag = "basis-api-" + std::to_string(basis);
+        std::ofstream(evidence(tag + ".inp")) << input;
+        SWMMEngine e;
+        ASSERT_EQ(e.open(io::path_utf8(evidence(tag + ".inp")).c_str(),
+                         io::path_utf8(evidence(tag + ".rpt")).c_str(), nullptr),
+                  SWMM_OK);
+        auto handle = static_cast<SWMM_Engine>(&e);
+        ASSERT_EQ(e.context().pollutants.unit_declaration_valid, (std::vector<std::uint8_t>{1, 1}));
+        ASSERT_EQ(swmm_pollutant_delete(handle, 0, nullptr), SWMM_OK);
+        EXPECT_EQ(e.context().pollutants.unit_declaration_valid, (std::vector<std::uint8_t>{1}));
+        ASSERT_EQ(swmm_pollutant_add(handle, "Extra", 1), SWMM_OK);
+        for (const int code : {256, 3, -1}) {
+            EXPECT_EQ(swmm_pollutant_add(handle, "Wrapped", code), SWMM_ERR_BADPARAM) << code;
+            EXPECT_EQ(e.context().n_pollutants(), 2) << code;
         }
+        EXPECT_EQ(e.context().pollutants.unit_declaration_valid, (std::vector<std::uint8_t>{1, 1}));
+        ASSERT_EQ(swmm_pollutant_delete(handle, 1, nullptr), SWMM_OK);
+        const auto before = e.context().pollutants.units;
+        EXPECT_EQ(swmm_pollutant_set_units(handle, 0, 99), SWMM_ERR_BADPARAM);
+        EXPECT_EQ(e.context().pollutants.units, before);
+        ASSERT_EQ(swmm_pollutant_set_units(handle, 0, basis), SWMM_OK);
+        EXPECT_EQ(e.context().pollutants.unit_declaration_valid, (std::vector<std::uint8_t>{1}));
+        ASSERT_EQ(e.initialize(), SWMM_OK);
+        ASSERT_EQ(e.start(0), SWMM_OK);
+        const auto error = e.attachLiveChangingVolumeSlicedExchange();
+        EXPECT_TRUE(error.empty()) << error;
+        EXPECT_EQ(e.close(), SWMM_OK);
+    }
 }
 
 TEST(PassiveStorageFunding, AuthoredNegativeRReducesAvailablePreCreditInventory) {

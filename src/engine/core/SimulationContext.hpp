@@ -107,6 +107,8 @@
 #include "../data/InfraData.hpp"
 #include "../data/NodeCoupling2DData.hpp"
 #include "../hydraulics/Transect.hpp"
+#include "../hydraulics/XSectBoundary.hpp"
+#include "../hydraulics/ChebSection.hpp"
 #include "../data/HydrologyData.hpp"
 #include "../data/ForcingData.hpp"
 #include "../hydrology/Climate.hpp"
@@ -115,6 +117,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <string>
 #include <utility>
@@ -841,11 +844,63 @@ struct SimulationContext {
     TransectStore transects;
     /// Built transect geometry tables (indexed same as transects).
     std::vector<transect::TransectData> transect_tables;
+
+    /**
+     * @brief Compiled piecewise-Chebyshev cross-sections (Phase 4/5).
+     * @details One entry per distinct compiled boundary — every POLYGON
+     *          link's `[CURVES] XPOLYGON` curve (memoized by
+     *          (curve, scale, is_open), see PostParseResolver), and, under
+     *          `[OPTIONS] XSECT_GEOMETRY EXACT`, one per distinct built-in
+     *          (shape, y_full, w_max) too. Both memoizations mean the pool is
+     *          usually far smaller than one entry per link: measured on
+     *          Bellinge (953 CIRCULAR conduits), dedup collapses them to 46
+     *          unique sections (promptperf.md Phase C — see ChebSection.hpp's
+     *          own note for the full finding).
+     *          `LinkData::xsect_cheb_idx` indexes into this. `std::deque`,
+     *          NOT `std::vector`: `XSectParams::cheb` holds raw pointers into
+     *          it, and a vector's reallocation-on-growth would dangle them —
+     *          mirroring the same stability concern already documented for
+     *          @ref transect_tables in XSectBatch.cpp. A deque never
+     *          invalidates existing elements on push_back, and its per-chunk
+     *          overhead is negligible beside the sections' own stores.
+     */
+    std::deque<chebsec::ChebSection> cheb_sections;
+
+    /**
+     * @brief Source boundary (arcs/lines) behind each @ref cheb_sections
+     *        entry, indexed identically. Host-only; kept only so a boundary
+     *        can be recompiled later (e.g. Phase 7 run-time geometry
+     *        changes) without re-parsing the originating curve.
+     */
+    std::deque<std::vector<xsboundary::BElem>> cheb_boundaries;
+
+    /**
+     * @brief Slots of @ref cheb_sections / @ref cheb_boundaries no link points
+     *        at any more, left behind by run-time section changes
+     *        (input::release_cheb_slot). The next section compiled takes one
+     *        back before the pools grow (input::take_cheb_slot), so a client
+     *        re-applying a link's section thousands of times holds at most
+     *        two slots. Host-only, like the pools.
+     */
+    std::vector<int> cheb_free_slots;
     /// Bumped whenever a link's cross-section/flow properties are recomputed
     /// mid-run (C-API setters via recompute_conduit_flow_properties), so
     /// consumers holding per-link XSectParams caches know to rebuild
     /// (e.g. SWMMEngine's reporting-path cache).
     std::uint64_t xsect_generation = 0;
+
+    /**
+     * @brief Links whose cross-section was replaced at run time (Phase 7).
+     *
+     * @details Populated by swmm_link_set_polygon once the run has STARTED.
+     *          A hotstart file records depths and flows but NOT geometry, so a
+     *          file saved after such a change reloads with the `.inp` shape and
+     *          the changed run's depths — the two no longer describe the same
+     *          model. SAVE HOTSTART warns when this is non-empty rather than
+     *          serialising the modified boundary chain, which would need a new
+     *          `.hsf` version the legacy reader could not consume.
+     */
+    std::vector<int> xsect_runtime_changed_links;
 
     /// True when the model was loaded from a GeoPackage, whose hydraulic fields
     /// are stored in CANONICAL internal units (feet/cfs/ft³) — NOT the display
@@ -1208,6 +1263,16 @@ struct SimulationContext {
     std::vector<std::uint8_t> coupled_node;
 
     /**
+     * @brief Per-node flag: 1 if the node is the capture (sewer) node of a street inlet, else 0.
+     * @details Populated by inlet::InletSolver::init from the inlet usages (legacy
+     *          `Node[].inlet == CAPTURE`); empty when the model has no inlets. A capture node
+     *          under dynamic wave or finite-volume routing neither surcharges nor floods: its
+     *          water returns to the street through the inlet as backflow once its head exceeds
+     *          the street's (issue #32, EPA SWMM inlet_improvement dae725b1).
+     */
+    std::vector<std::uint8_t> inlet_capture_node;
+
+    /**
      * @brief Above-rim pond of each 2D-coupled junction under dynamic wave
      *        (2D_OPTIONS COUPLING_POND_MODE / COUPLING_RIM_BAND).
      * @details Set by SurfaceRouter2D::initialize; EMPTY reproduces the legacy
@@ -1218,6 +1283,72 @@ struct SimulationContext {
      */
     std::vector<double> coupled_pond_area;
     std::vector<double> coupled_pond_band;
+
+    /**
+     * @brief Sealed-lid state of the 2D-coupled nodes with a surcharge depth.
+     * @details Set by SurfaceRouter2D::initialize, n_nodes long whenever the model is
+     *          2D-coupled. A coupled MANHOLE, GRATE, CURB or OPEN node with SurDepth > 0
+     *          starts sealed: it neither ponds nor exchanges with the mesh, and surcharges
+     *          like a sealed junction up to rim + SurDepth. When its head reaches that level
+     *          the lid blows out (SurfaceRouter2D::updateSealedLids): the head drops to the
+     *          rim, the node ponds on its mesh footprint and exchanges at the rim for its
+     *          BLOWOUT_DURATION, then the lid is capped again at once and the pond above
+     *          the rim moves onto the mesh. coupled_lid_sealed holds a LidState;
+     *          coupled_blowout_remaining is the seconds the blown lid stays open (+inf =
+     *          never capped again; -1 while capped or for a node without a lid).
+     */
+    enum LidState : std::uint8_t {
+        kLidOpen = 0,   ///< no lid, or a blown lid: ponds and exchanges at the rim
+        kLidSealed = 1, ///< the lid holds: no pond, no exchange, surcharges to rim + SurDepth
+    };
+    std::vector<std::uint8_t> coupled_lid_sealed;
+    std::vector<double> coupled_blowout_remaining;
+    /// Per node: the pond (1D ft3) a lid capped this routing step took off the node, for the
+    /// 2D surface to spread over the node's coupling cells after the step. Set before the step
+    /// (SurfaceRouter2D::updateSealedLids, then SWMMEngine::releaseCappedPonds), consumed by
+    /// SurfaceRouter2D::advancePostRouting; 0 between steps. A split network process sends it
+    /// with each phase request.
+    std::vector<double> coupled_lid_release;
+    /// Per node: lid blowouts so far, seconds spent blown, and the date of the first blowout
+    /// (0 = none).
+    std::vector<int> coupled_blowout_count;
+    std::vector<double> coupled_time_blown;
+    std::vector<double> coupled_first_blowout;
+    /// The coupled nodes with a sealed lid, ascending, and per node the blowout duration in
+    /// seconds (its BLOWOUT_DURATION, else COUPLING_BLOWOUT_DURATION; 0 = never capped again).
+    /// Set by SurfaceRouter2D::initialize; a split network process takes them from the
+    /// surface's geometry frame, since it advances the lids itself.
+    std::vector<int> coupled_lid_nodes;
+    std::vector<double> coupled_blowout_duration;
+
+    /**
+     * @brief Whether node i may pond above its rim.
+     * @details A 2D-coupled node ponds on its mesh footprint whatever ALLOW_PONDING says,
+     *          unless its sealed lid holds; any other node ponds
+     *          under ALLOW_PONDING. The caller still requires a positive ponded area.
+     */
+    bool nodeMayPond(std::size_t i) const noexcept {
+        if (i < coupled_node.size() && coupled_node[i])
+            return !(i < coupled_lid_sealed.size() && coupled_lid_sealed[i] == kLidSealed);
+        return options.allow_ponding;
+    }
+
+    /// A 2D-coupled node that ponds on its footprint: its lid is open (always, for a node
+    /// without a sealed lid).
+    bool coupledPondOpen(std::size_t i) const noexcept {
+        return i < coupled_node.size() && coupled_node[i] &&
+               !(i < coupled_lid_sealed.size() && coupled_lid_sealed[i] == kLidSealed);
+    }
+
+    /**
+     * @brief Public lid code of node i, as the C API, the report and the 2D results file give it.
+     * @return 0 no sealed lid, 1 sealed, 2 blown out.
+     */
+    int lidStateCode(int i) const noexcept {
+        if (!std::binary_search(coupled_lid_nodes.begin(), coupled_lid_nodes.end(), i))
+            return 0;
+        return coupled_lid_sealed[static_cast<std::size_t>(i)] == kLidSealed ? 1 : 2;
+    }
 
     /**
      * @brief Remaining seconds of the current 1D↔2D coupling delivery window.
@@ -1330,6 +1461,39 @@ struct SimulationContext {
         /// rates. The ledger above remains the exact cross-domain authority.
         std::array<double, 11> routing_report{};
 
+        /// Number of time-integrated routing quality terms in `qual_routing_report`.
+        static constexpr std::size_t kQualReportTerms = 9;
+        /// The nine time-integrated routing quality terms of each pollutant (dry weather, wet
+        /// weather, groundwater, RDII, external inflow, outflow, flooding, seepage, reacted;
+        /// pollutant-major) for the printed Quality Routing Continuity block, integrated as
+        /// `routing_report` is: FV accepted-window totals, otherwise legacy half steps. The
+        /// qual_routing_* ledger remains exact.
+        std::vector<double> qual_routing_report;
+        /// The ledger values `qual_routing_report` was last brought up to (same layout).
+        std::vector<double> qual_routing_report_ledger;
+        /// The previous routing step's rates of the same terms (same layout): legacy
+        /// StepQualTotals as the next step's first massbal_updateRoutingTotals(dt/2) read them.
+        std::vector<double> qual_routing_report_rates;
+
+        /// The ledger vectors of the `qual_routing_report` terms, in its order.
+        std::array<const std::vector<double>*, kQualReportTerms> qualReportLedger() const {
+            return {&qual_routing_dw_in, &qual_routing_wet,   &qual_routing_gw_in,
+                    &qual_routing_ii_in, &qual_routing_ex_in, &qual_routing_outflow,
+                    &qual_routing_flood, &qual_routing_seep,  &qual_routing_reacted};
+        }
+
+        /// Printed value of quality report term `k` for pollutant `p`: the integrated copy plus
+        /// any ledger change since it was last brought up to date (the ledger value when the
+        /// copy is not sized).
+        double qualReportTerm(std::size_t p, std::size_t k) const {
+            const std::vector<double>& v = *qualReportLedger()[k];
+            const double now = p < v.size() ? v[p] : 0.0;
+            const std::size_t i = p * kQualReportTerms + k;
+            if (i >= qual_routing_report.size() || i >= qual_routing_report_ledger.size())
+                return now;
+            return qual_routing_report[i] + (now - qual_routing_report_ledger[i]);
+        }
+
         // User-forced volumes (diagnostic — subset of routing_external)
         double routing_forcing_inflow = 0.0; ///< Cumulative user-forced lateral inflow (ft3)
 
@@ -1374,6 +1538,20 @@ struct SimulationContext {
         /// external inflow; summed here per step, ahead of the outfall and
         /// flooding terms as legacy's StepFlowTotals.outflow is.
         double step_ext_withdrawal = 0.0;
+        /// Issue #295: the part of a backwater's conduit fill that a LID node could not pay from
+        /// its port this step, ft3. The water came through the conduit from an outfall, so the
+        /// routing ledger books it as external inflow from that outfall (the outfall backflow
+        /// account); the dynamic wave sets it once per step and updateRoutingMassBalance
+        /// consumes it.
+        double step_backwater_fill = 0.0;
+        /// Issue #304 (S6-17): conduit storage that a stage boundary (a FIXED, TIDAL or TIMESERIES
+        /// outfall) added (> 0) or took away (< 0) at each outfall node this step, ft3, by node
+        /// index. A node books its end of a conduit through its share of the conduit's surface
+        /// area times its depth change; a stage-set outfall never runs that update, so the dynamic
+        /// wave fills this once per step with the outfall's share times its end-depth change;
+        /// updateRoutingMassBalance folds it into the outfall's system discharge and zeroes it.
+        /// Empty until the first dynamic-wave step.
+        std::vector<double> step_stage_storage;
 
         // Quality mass balance (per-pollutant, in mass units)
         std::vector<double> qual_init_buildup;  ///< Initial buildup mass
@@ -1439,6 +1617,9 @@ struct SimulationContext {
             qual_routing_evap.assign(np, 0.0);
             qual_routing_final_dry.assign(np, 0.0);
             routing_forcing_qual_inflow.assign(np, 0.0);
+            qual_routing_report.assign(np * kQualReportTerms, 0.0);
+            qual_routing_report_ledger.assign(np * kQualReportTerms, 0.0);
+            qual_routing_report_rates.assign(np * kQualReportTerms, 0.0);
         }
 
         /**
@@ -1472,6 +1653,9 @@ struct SimulationContext {
             auto qrseep = std::move(qual_routing_seep);
             auto qrevap = std::move(qual_routing_evap);
             auto qrfd = std::move(qual_routing_final_dry);
+            auto qrrp = std::move(qual_routing_report);
+            auto qrrl = std::move(qual_routing_report_ledger);
+            auto qrrr = std::move(qual_routing_report_rates);
             auto qrfqi = std::move(routing_forcing_qual_inflow);
             *this = MassBalance{};
             qual_init_buildup = std::move(qi);
@@ -1496,6 +1680,9 @@ struct SimulationContext {
             qual_routing_seep = std::move(qrseep);
             qual_routing_evap = std::move(qrevap);
             qual_routing_final_dry = std::move(qrfd);
+            qual_routing_report = std::move(qrrp);
+            qual_routing_report_ledger = std::move(qrrl);
+            qual_routing_report_rates = std::move(qrrr);
             routing_forcing_qual_inflow = std::move(qrfqi);
             // Zero out the quality vectors (except init_buildup which is
             // computed once during initQuality and must survive reset)
@@ -1509,9 +1696,11 @@ struct SimulationContext {
                             &qual_routing_ii_in,     &qual_routing_dw_in,
                             &qual_routing_gw_in,     &qual_routing_ex_in,
                             &qual_routing_seep,      &qual_routing_evap,
-                            &qual_routing_final_dry, &routing_forcing_qual_inflow}) {
+                            &qual_routing_final_dry, &routing_forcing_qual_inflow,
+                            &qual_routing_report,    &qual_routing_report_ledger}) {
                 std::fill(v->begin(), v->end(), 0.0);
             }
+            std::fill(qual_routing_report_rates.begin(), qual_routing_report_rates.end(), 0.0);
         }
 
         /// Runoff continuity error (fraction).
@@ -1539,6 +1728,40 @@ struct SimulationContext {
             double total_out = routing_flooding + routing_coupling_out + routing_outflow +
                                routing_evap_loss + routing_seep_loss + routing_final_storage;
             return (total_in > 0.0) ? (total_in - total_out) / total_in : 0.0;
+        }
+
+        /// Routing continuity error (fraction) as the report prints it: from the
+        /// printed terms (`routing_report`) with legacy massbal_getFlowError's
+        /// rules — a signed term moves to the other side, an imbalance under
+        /// 1 ft³ reads zero, and the error is relative to the inflow side.
+        /// `routing_error()` remains the exact ledger's residual.
+        double routing_report_error() const {
+            const auto& rr = routing_report;
+            double tin = routing_init_storage + rr[1] + rr[4] + rr[3];
+            double tout = routing_final_storage + rr[6] + rr[7] + rr[9] + rr[10];
+            if (rr[0] >= 0.0)
+                tin += rr[0];
+            else
+                tout -= rr[0];
+            if (rr[2] >= 0.0)
+                tin += rr[2];
+            else
+                tout -= rr[2];
+            if (rr[5] >= 0.0)
+                tin += rr[5];
+            else
+                tout -= rr[5];
+            if (rr[8] >= 0.0)
+                tout += rr[8];
+            else
+                tin -= rr[8];
+            if (std::fabs(tin - tout) < 1.0)
+                return 0.0;
+            if (std::fabs(tin) > 0.0)
+                return 1.0 - tout / tin;
+            if (std::fabs(tout) > 0.0)
+                return tin / tout - 1.0;
+            return 0.0;
         }
 
         /// Groundwater continuity error (fraction). Gap #72.
@@ -1715,7 +1938,7 @@ struct SimulationContext {
 
     /// Top-N element statistic entry (matching legacy TMaxStats).
     struct MaxStats {
-        int obj_type = -1;  ///< 0 = NODE, 1 = LINK
+        int obj_type = -1;  ///< 0 = NODE, 1 = LINK, 2 = pressure-step-limited NODE
         int index = -1;     ///< element index (-1 = unused slot)
         double value = 0.0; ///< statistic value (percentage or index)
     };
@@ -1730,6 +1953,15 @@ struct SimulationContext {
     MaxStats max_non_converged[MAX_STATS] = {};
     /// Top-5 nodes with highest continuity errors.
     MaxStats max_mass_bal_errs[MAX_STATS] = {};
+
+    /// The ranked accuracy lists the report prints (#41): every element whose statistic exceeds
+    /// the magnitude SWMM 5's slots started at (1 for time-step criticality and flow turns, 0 for
+    /// nonconvergence), largest first and earlier elements first on a tie (SWMM 5's insertion
+    /// order), cut to options.rpt_stats_count (0 = ALL). The first five equal the fixed arrays
+    /// above, which the checkpoint keeps. Filled by finalize_max_stats(); not checkpointed.
+    std::vector<MaxStats> courant_crit_list;
+    std::vector<MaxStats> flow_turns_list;
+    std::vector<MaxStats> non_converged_list;
 
     struct RoutingStepStats {
         double min_step = 1.0e30; ///< Minimum routing time step used (sec)
@@ -2115,6 +2347,14 @@ struct SimulationContext {
     std::string inp_file_path;
 
     /**
+     * @brief Folder holding the input-file copies a model container restored on open
+     *        (external_inputs::restore); empty for a model read from an .inp file.
+     * @details The .inp writer copies the files in it beside a new .inp, so the .inp does not
+     *          depend on the container.
+     */
+    std::string container_inputs_dir;
+
+    /**
      * @brief Identifier of this execution, set by SWMMEngine::open() (see newRunId()).
      *
      * Result, report and restart writers key what they store by it, so two runs into one file
@@ -2167,39 +2407,104 @@ struct SimulationContext {
             max_flow_turns[k] = MaxStats{1, -1, -1.0};
             max_non_converged[k] = MaxStats{0, -1, 0.0};
         }
+        courant_crit_list.clear();
+        flow_turns_list.clear();
+        non_converged_list.clear();
 
         // Flow instability over the steps after the report start.
-        const long rpt_steps = routing_stats.report_steps;
-        if (rpt_steps > 2) {
-            double z = 100.0 / (2.0 / 3.0 * static_cast<double>(rpt_steps - 2));
+        if (routing_stats.report_steps > 2) {
             for (int j = 0; j < n_links(); ++j) {
-                double x =
-                    static_cast<double>(links.stat_flow_turns[static_cast<std::size_t>(j)]) * z;
+                const double x = flow_instability_index(j);
                 updateMaxStats(max_flow_turns, 1, j, x);
+                addRanked(flow_turns_list, 1, j, x, 1.0);
             }
         }
+        finishRanked(flow_turns_list);
 
         // The rest are over all routed (non-steady) steps.
         const long step_count = routing_stats.n_steps;
         const bool dw = options.routing_model == RoutingModel::DYNWAVE;
         if (dw) {
-            for (int j = 0; j < n_nodes(); ++j)
-                updateMaxStats(max_non_converged, 0, j,
-                               static_cast<double>(
-                                   nodes.stat_non_converged_count[static_cast<std::size_t>(j)]) /
-                                   static_cast<double>(step_count));
+            for (int j = 0; j < n_nodes(); ++j) {
+                const double x = static_cast<double>(
+                                     nodes.stat_non_converged_count[static_cast<std::size_t>(j)]) /
+                                 static_cast<double>(step_count);
+                updateMaxStats(max_non_converged, 0, j, x);
+                addRanked(non_converged_list, 0, j, x, 0.0);
+            }
         }
+        finishRanked(non_converged_list);
         if (!dw || options.variable_step == 0.0 || step_count == 0)
             return;
-        const double inv_steps = 1.0 / static_cast<double>(step_count);
+        const double inv_steps = 100.0 / static_cast<double>(step_count);
         for (int j = 0; j < n_nodes(); ++j) {
-            double x = nodes.stat_time_courant_critical[static_cast<std::size_t>(j)] * inv_steps;
-            updateMaxStats(max_courant_crit, 0, j, 100.0 * x);
+            const auto u = static_cast<std::size_t>(j);
+            const double x = nodes.stat_time_courant_critical[u] * inv_steps;
+            updateMaxStats(max_courant_crit, 0, j, x);
+            addRanked(courant_crit_list, 0, j, x, 1.0);
+            if (u < nodes.stat_time_pressure_critical.size() &&
+                nodes.stat_time_pressure_critical[u] > 0.0) {
+                const double xp = nodes.stat_time_pressure_critical[u] * inv_steps;
+                updateMaxStats(max_courant_crit, 2, j, xp);
+                addRanked(courant_crit_list, 2, j, xp, 1.0);
+            }
         }
         for (int j = 0; j < n_links(); ++j) {
-            double x = links.stat_time_courant_critical[static_cast<std::size_t>(j)] * inv_steps;
-            updateMaxStats(max_courant_crit, 1, j, 100.0 * x);
+            const double x = courant_critical_percent(1, j);
+            updateMaxStats(max_courant_crit, 1, j, x);
+            addRanked(courant_crit_list, 1, j, x, 1.0);
         }
+        finishRanked(courant_crit_list);
+    }
+
+    /// Percent of the routed steps at which node (obj_type 0) or link (1) @p idx was time-step
+    /// critical (Courant or pressure-limited); 0 without a variable dynamic-wave step (#41; legacy
+    /// stats_getCourantCritPercent). The Time-Step Critical Elements list ranks these values.
+    double courant_critical_percent(int obj_type, int idx) const {
+        const long step_count = routing_stats.n_steps;
+        if (options.routing_model != RoutingModel::DYNWAVE || options.variable_step == 0.0 ||
+            step_count == 0)
+            return 0.0;
+        const double inv_steps = 1.0 / static_cast<double>(step_count);
+        const auto u = static_cast<std::size_t>(idx);
+        double t = 0.0;
+        if (obj_type == 0) {
+            t = nodes.stat_time_courant_critical[u];
+            if (u < nodes.stat_time_pressure_critical.size())
+                t += nodes.stat_time_pressure_critical[u];
+        } else {
+            t = links.stat_time_courant_critical[u];
+        }
+        return 100.0 * (t * inv_steps);
+    }
+
+    /// Flow instability index of link @p j over the steps after the report start; 0 over fewer
+    /// than three report steps (#41; legacy stats_getFlowInstability). The Highest Flow
+    /// Instability Indexes list ranks this value.
+    double flow_instability_index(int j) const {
+        const long rpt_steps = routing_stats.report_steps;
+        if (rpt_steps <= 2)
+            return 0.0;
+        const double z = 100.0 / (2.0 / 3.0 * static_cast<double>(rpt_steps - 2));
+        return static_cast<double>(links.stat_flow_turns[static_cast<std::size_t>(j)]) * z;
+    }
+
+    /// Append a ranked-list candidate when its magnitude exceeds @p floor (a NaN never does).
+    static void addRanked(std::vector<MaxStats>& list, int obj_type, int idx, double value,
+                          double floor) {
+        if (std::fabs(value) > floor)
+            list.push_back(MaxStats{obj_type, idx, value});
+    }
+
+    /// Rank a list as SWMM 5's insertion did (largest magnitude first, earlier first on a tie)
+    /// and cut it to options.rpt_stats_count (0 = ALL).
+    void finishRanked(std::vector<MaxStats>& list) const {
+        std::stable_sort(list.begin(), list.end(), [](const MaxStats& a, const MaxStats& b) {
+            return std::fabs(a.value) > std::fabs(b.value);
+        });
+        if (options.rpt_stats_count > 0 &&
+            list.size() > static_cast<std::size_t>(options.rpt_stats_count))
+            list.resize(static_cast<std::size_t>(options.rpt_stats_count));
     }
 
     /**

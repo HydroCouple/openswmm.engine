@@ -767,11 +767,13 @@ int output_openAvgResults()
 {
     int i;
 
-    // --- allocate memory for averages at reportable nodes
-    AvgNodeResults = (TAvgResults*)calloc(NumNodes, sizeof(TAvgResults));
+    // --- allocate memory for averages at every node (a node's reported
+    //     maximum depth is taken from its averages whether it is reported
+    //     or not)
+    AvgNodeResults = (TAvgResults*)calloc(Nobjects[NODE], sizeof(TAvgResults));
     if (AvgNodeResults == NULL)
         return FALSE;
-    for (i = 0; i < NumNodes; i++)
+    for (i = 0; i < Nobjects[NODE]; i++)
         AvgNodeResults[i].xAvg = NULL;
 
     // --- allocate memory for averages at reportable links
@@ -783,8 +785,8 @@ int output_openAvgResults()
     for (i = 0; i < NumLinks; i++)
         AvgLinkResults[i].xAvg = NULL;
 
-    // --- allocate memory for each reportable variable for each reportable node
-    for (i = 0; i < NumNodes; i++) {
+    // --- allocate memory for each reportable variable for each node
+    for (i = 0; i < Nobjects[NODE]; i++) {
         AvgNodeResults[i].xAvg = (REAL4*)calloc(NumNodeVars, sizeof(REAL4));
         if (AvgNodeResults[i].xAvg == NULL) {
             output_closeAvgResults();
@@ -817,7 +819,7 @@ void output_closeAvgResults()
 {
     int i;
     if (AvgNodeResults) {
-        for (i = 0; i < NumNodes; i++)
+        for (i = 0; i < Nobjects[NODE]; i++)
             FREE(AvgNodeResults[i].xAvg);
         FREE(AvgNodeResults);
     }
@@ -841,7 +843,7 @@ void output_initAvgResults()
 {
     int i, j;
     Nsteps = 0;
-    for (i = 0; i < NumNodes; i++) {
+    for (i = 0; i < Nobjects[NODE]; i++) {
         for (j = 0; j < NumNodeVars; j++)
             AvgNodeResults[i].xAvg[j] = 0.0;
     }
@@ -865,15 +867,11 @@ void output_updateAvgResults() {
     int i, j, k, sign;
 
     // --- update average accumulations for nodes
-    k = 0;
     for (i = 0; i < Nobjects[NODE]; i++) {
-        if (!Node[i].rptFlag)
-            continue;
         node_getResults(i, 1.0, NodeResults);
         for (j = 0; j < NumNodeVars; j++) {
-            AvgNodeResults[k].xAvg[j] += NodeResults[j];
+            AvgNodeResults[i].xAvg[j] += NodeResults[j];
         }
-        k++;
     }
 
     // --- update average accumulations for links
@@ -925,20 +923,20 @@ void output_updateAvgResults() {
 void output_saveAvgResults(FILE* file) {
     int i, j;
 
-    // --- examine each reportable node
-    for (i = 0; i < NumNodes; i++) {
+    // --- examine each node
+    for (i = 0; i < Nobjects[NODE]; i++) {
         // --- determine the node's average results
         for (j = 0; j < NumNodeVars; j++) {
             NodeResults[j] = AvgNodeResults[i].xAvg[j] / Nsteps;
         }
 
-        // --- save average results to file
-        fwrite(NodeResults, sizeof(REAL4), NumNodeVars, file);
-    }
+        // --- save a reportable node's average results to file
+        if (Node[i].rptFlag)
+            fwrite(NodeResults, sizeof(REAL4), NumNodeVars, file);
 
-    // --- update each node's max depth and contribution to system storage
-    for (i = 0; i < Nobjects[NODE]; i++) {
-        stats_updateMaxNodeDepth(i, AvgNodeResults[i].xAvg[NODE_DEPTH] * UCF(LENGTH) / Nsteps);
+        // --- update the node's max reported depth (the averages are
+        //     already in report units) and its contribution to system storage
+        stats_updateMaxNodeDepth(i, NodeResults[NODE_DEPTH]);
         SysResults[SYS_STORAGE] += (REAL4)(Node[i].newVolume * UCF(VOLUME));
     }
 

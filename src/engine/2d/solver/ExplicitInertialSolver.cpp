@@ -31,6 +31,7 @@
 #include "../../core/Constants.hpp"
 #include "core/ProcessPerf.hpp"
 #include "ExplicitInertialSolver.hpp"
+#include "../Math2D.hpp"
 #include "../../quality/PassiveStorageAdmission.hpp"
 #include "../coupling/Rk2RuntimeSources.hpp"
 #include "core/FileIO.hpp" // issue #7: UTF-8 paths on Windows
@@ -182,6 +183,45 @@ std::vector<int>& compactionCounts() {
 struct SurfaceLatentIntervalLimit : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
+// FULL_SWE range refusal: a negative depth, or water whose hydrostatic pressure
+// or kinetic flux exceeds the finite range of double precision.
+inline bool sweOutOfRange(double h, double eta, double qx, double qy, double dry) noexcept {
+    // Comparisons alone accept ordinary water: with depth and discharge within
+    // 1e100, and a wet depth at least 1e-100, the pressure stays below 5e200 and
+    // the kinetic flux below 2e300. Only water past a bound reaches the exact test.
+    constexpr double kBig = 1e100, kTiny = 1e-100;
+    if (h >= 0 && h <= kBig && (h >= kTiny || h <= dry) &&
+        std::fabs(eta) <= std::numeric_limits<double>::max() && std::fabs(qx) <= kBig &&
+        std::fabs(qy) <= kBig)
+        return false;
+    return !(h >= 0) || !std::isfinite(eta) || !std::isfinite(qx) || !std::isfinite(qy) ||
+           !std::isfinite(.5 * swe::kGravity * h * h) ||
+           (h > dry && !std::isfinite((qx / h) * qx + (qy / h) * qy));
+}
+[[noreturn]] void refuseSweRange(int cell) {
+    throw std::runtime_error("FULL_SWE pressure or momentum exceeds finite range at cell " +
+                             std::to_string(cell));
+}
+// Turns the per-firing FULL_SWE range scan off while a macro cycle scans once
+// per substep, and back on when the cycle ends, by return or exception.
+struct SweScanPerSubstep {
+    bool& each_firing;
+    SweScanPerSubstep(bool& flag, bool per_substep) : each_firing(flag) {
+        each_firing = !per_substep;
+    }
+    SweScanPerSubstep(const SweScanPerSubstep&) = delete;
+    SweScanPerSubstep& operator=(const SweScanPerSubstep&) = delete;
+    ~SweScanPerSubstep() { each_firing = true; }
+};
+
+/// HANCOCK under LTS: true while a macro cycle fits the gradients and increments itself.
+struct HancockCycle {
+    bool& flag;
+    HancockCycle(bool& f, bool on) : flag(f) { flag = on; }
+    HancockCycle(const HancockCycle&) = delete;
+    HancockCycle& operator=(const HancockCycle&) = delete;
+    ~HancockCycle() { flag = false; }
+};
 } // namespace
 
 void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
@@ -277,6 +317,7 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     // per-cell slope its Δx² step bound needs.
     mode_ = opts.momentum;
     second_order_ = false;
+    rk2_ = false;
 
     dw_slope_.clear();
     if (mode_ == Momentum2D::FULL_SWE) {
@@ -294,16 +335,21 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
                              opts.cfl_number);
             opts.cfl_number = 0.5;
         }
-        if (opts.reconstruction_order == 2 && opts.lts_tiers > 1) {
+        // RK2's two stages need the global step. HANCOCK is one stage and keeps the tiers: a
+        // cell's half-step increments are fitted at its own cadence and a face scales a coarser
+        // side's to its time lag (runMacroCycle, swe::hancockLagFactor).
+        if (opts.reconstruction_order == 2 && opts.order2_time_scheme == 0 && opts.lts_tiers > 1) {
             std::fprintf(stderr,
-                         "[openswmm 2D] RECONSTRUCTION_ORDER 2 runs in global-dt mode: "
-                         "LTS_TIERS %d reduced to 1.\n",
+                         "[openswmm 2D] RECONSTRUCTION_ORDER 2 with ORDER2_TIME_SCHEME RK2 runs in "
+                         "global-dt mode: LTS_TIERS %d reduced to 1.\n",
                          opts.lts_tiers);
             opts.lts_tiers = 1;
         }
         // Transport rows keep second order: each stage carries them on its
         // own mass fluxes and the two-stage step blends them with the water.
         second_order_ = (opts.reconstruction_order == 2);
+        rk2_ = second_order_ && opts.order2_time_scheme == 0;
+        hk_tiered_ = second_order_ && !rk2_ && opts.lts_tiers > 1;
         if (second_order_) {
             if (mesh.vert_stencil_ptr.size() != std::size_t(mesh.n_vertices() + 1))
                 buildVertexStencils(mesh);
@@ -314,6 +360,11 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
             guy_.assign(un, 0.0);
             gvx_.assign(un, 0.0);
             gvy_.assign(un, 0.0);
+            hk_dh_.assign(rk2_ ? 0 : un, 0.0);
+            hk_du_.assign(rk2_ ? 0 : un, 0.0);
+            hk_dv_.assign(rk2_ ? 0 : un, 0.0);
+            vertex_bounds_.resize(static_cast<std::size_t>(mesh.n_vertices()));
+            vertex_mark_.assign(static_cast<std::size_t>(mesh.n_vertices()), 0);
         } else {
             gex_.clear();
             gey_.clear();
@@ -321,6 +372,12 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
             guy_.clear();
             gvx_.clear();
             gvy_.clear();
+            hk_dh_.clear();
+            hk_du_.clear();
+            hk_dv_.clear();
+            vertex_bounds_.clear();
+            vertex_mark_.clear();
+            vertex_list_.clear();
         }
     } else if (mode_ == Momentum2D::DIFFUSIVE_WAVE) {
         dw_slope_.assign(static_cast<std::size_t>(nt), 0.0);
@@ -360,7 +417,7 @@ void ExplicitInertialSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     // S1: species accumulators, sized only when transport is live so a
     // hydrodynamics-only model allocates nothing here.
     species_on_ = state.transport.active(); // S7: see the member note
-    if (second_order_ && opts.groundwater && state.transport.age_row >= 0)
+    if (rk2_ && opts.groundwater && state.transport.age_row >= 0)
         state.transport.generated_age.assign(state.transport.n_species, 0);
     if (species_on_) {
         const auto ns = static_cast<std::size_t>(state.transport.n_species);
@@ -671,7 +728,7 @@ OPENSWMM_SOURCE_INLINE bool ExplicitInertialSolver::prepareCellSources(int i, do
                                                                        CellSourceStep& source) {
     const double area = mesh_->tri_area[i];
     const double area_dt = area * dt;
-    const bool split_snow = second_order_ && gw_ && state_->snow.owns(i);
+    const bool split_snow = rk2_ && gw_ && state_->snow.owns(i);
     const double rain = split_snow ? 0 : std::max(0.0, state_->liquidRainfall(i)) * area_dt;
     if (!state_->rk2_rain_pending.empty())
         state_->rk2_rain_pending[i] += rain;
@@ -680,10 +737,9 @@ OPENSWMM_SOURCE_INLINE bool ExplicitInertialSolver::prepareCellSources(int i, do
         std::max(0.0, infilSink(state_->runtime_forcings.rate(3, i, state_->infil_rate[i]),
                                 state_->depth[i], opts_->dry_depth)) *
         area_dt;
-    double evap_demand = second_order_ && gw_
-                             ? state_->runtime_forcings.rate(
-                                   2, i, opts_->evaporation != 0 ? state_->evap_rate[i] : 0)
-                             : state_->exposedEvaporation(i);
+    double evap_demand = rk2_ && gw_ ? state_->runtime_forcings.rate(
+                                           2, i, opts_->evaporation != 0 ? state_->evap_rate[i] : 0)
+                                     : state_->exposedEvaporation(i);
     if (split_snow)
         evap_demand *= state_->snow.exposedFractions()[i];
     const double requested_evap =
@@ -714,18 +770,22 @@ OPENSWMM_SOURCE_INLINE bool ExplicitInertialSolver::prepareCellSources(int i, do
         donor_water = std::min(available, std::max(0., rk_stage_volume_[i] - exported));
     }
     const double scale = requested > donor_water && requested > 0.0 ? donor_water / requested : 1.0;
-    // Proportional sharing gives all held sinks the same satisfaction ratio.
+    // Proportional sharing gives all held sinks the same satisfaction ratio. The aquifer
+    // accepts water only for the cells it covers; a cell running its own infiltration kernel
+    // beside it keeps the kernel's intake (the aquifer refuses uncovered cells, which left such
+    // cells unable to infiltrate at all).
+    const bool aquifer_cell = gw_ && gw_->covers(i);
     const double infil =
-        gw_ ? gw_->acceptSurfaceInfiltration(i, requested_infil * scale,
-                                             state_->runtime_forcings.get(3, i) != nullptr)
-            : requested_infil * scale;
+        aquifer_cell ? gw_->acceptSurfaceInfiltration(i, requested_infil * scale,
+                                                      state_->runtime_forcings.get(3, i) != nullptr)
+                     : requested_infil * scale;
     const double evap = requested_evap * scale;
     if (rk_transport_stage_ && state_->heat.enabled)
         state_->heat.evaporated_m3[i] += evap;
     if (gw_)
         gw_->bookSurfaceEt(i, dt, evap_demand, evap);
     const double out = requested_out * scale;
-    if (gw_ && gw_->heat().active() && state_->transport.temp_row < 0) {
+    if (aquifer_cell && gw_->heat().active() && state_->transport.temp_row < 0) {
         // Without a surface temperature state, surface water is an external
         // prescribed-temperature reservoir. Use the existing rainfall/source
         // temperature rather than inventing zero-degree infiltration. Return
@@ -1179,7 +1239,7 @@ void advanceRk2RuntimeSources(SurfaceStateData& state, const SolverOptions2D& op
  * rollback; producer validation owns admissibility.
  */
 bool ExplicitInertialSolver::applyRuntimeSources(int i, double dt) {
-    if (second_order_ && gw_)
+    if (rk2_ && gw_)
         return false; // symmetric owner, outside both water Euler evaluations
     auto& store = state_->runtime_sources;
     if (i >= static_cast<int>(store.cells.size()) || store.cells[i].empty())
@@ -1362,6 +1422,7 @@ void ExplicitInertialSolver::lazySourcesOnly(double t) {
     const double dt_lazy = t - t_last_sync_;
     if (dt_lazy <= 0.0)
         return;
+    perf::ProcessTimer process_timer(perf::ProcessPhase::surface_lazy_sources);
     const int nt = mesh_->n_triangles();
 #pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
     for (int i = 0; i < nt; ++i) {
@@ -1380,7 +1441,10 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
     if (gw_ && gw_->independentClock())
         gw_->setProducerEnd(t);
     perf::ProcessTimer process_timer(perf::ProcessPhase::surface_rebuild);
-    settleAccumulators();
+    {
+        perf::ProcessTimer settle_timer(perf::ProcessPhase::surface_rebuild_settle);
+        settleAccumulators();
+    }
     const double dt_lazy = t - t_last_sync_;
     const int nt = mesh_->n_triangles();
 
@@ -1397,6 +1461,7 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
     const double h_on = opts_->h_move + band;
     h_on_front_ = h_on;
     const double h_off = std::max(0.0, opts_->h_move - band);
+    perf::ProcessTimer seed_timer(perf::ProcessPhase::surface_rebuild_seed);
     rebuild_seed_.assign(static_cast<std::size_t>(nt), 0);
     std::vector<uint8_t>& next = rebuild_seed_;
 #pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
@@ -1406,15 +1471,9 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
         if (dt_lazy > 0.0 && !cell_active_[i] && applyCellSources(i, dt_lazy))
             inertial::cellEtaDepth(*mesh_, *opts_, i, state_->volume[i], state_->head[i],
                                    state_->depth[i]);
-        const double thresh = cell_active_[i] ? h_off : h_on;
-        // Covered RK2 cells participate in both surface source evaluations,
-        // even while dry. Lazy settlement would book atmospheric demand only
-        // after the aquifer step and leave a half-blended ET backlog.
+        const double thresh = cell_active_[i] == 1 ? h_off : h_on;
         if (state_->depth[i] >= thresh || state_->coupling_flux[i] != 0.0 || pin_t0_[i] ||
-            state_->heat.enabled ||
-            (second_order_ && gw_ &&
-             (gw_->covers(i) || !state_->runtime_sources.rows.empty() ||
-              !state_->runtime_forcings.rows.empty())))
+            state_->heat.enabled)
             next[i] = 1;
     }
 
@@ -1436,6 +1495,8 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
             if (i >= 0 && i < nt)
                 next[static_cast<std::size_t>(i)] = 1;
     }
+    seed_timer.stop();
+    perf::ProcessTimer halo_timer(perf::ProcessPhase::surface_rebuild_halo);
 
     // 3. One-ring halo so fronts can enter their neighbours within a rebuild
     //    period, then compact the work lists. A face flows only when BOTH
@@ -1449,12 +1510,32 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
     cell_active_ = next;
     const int n_seed = static_cast<int>(std::count(next.begin(), next.end(), uint8_t{1}));
     if (n_seed != 0 && n_seed != nt) {
-        for (int e = 0; e < edges_.ne; ++e) {
-            const int a = edges_.cL[e], b = edges_.cR[e];
-            if (next[a] && !next[b])
-                cell_active_[b] = 1;
-            else if (next[b] && !next[a])
-                cell_active_[a] = 1;
+        if (opts_->num_threads > 1) {
+            // Track 3D (2026-11-27): with a team, the one-ring halo in the cell-parallel Jacobi
+            // form the front rings below already use (each thread writes only its own cell,
+            // reading the seed copy): the same set the serial edge walk produces. One thread
+            // keeps the edge walk, which touches each pair once.
+#pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
+            for (int i = 0; i < nt; ++i) {
+                if (next[i])
+                    continue;
+                const int nvc = mesh_->cell_vertex_count(i);
+                for (int k2 = 0; k2 < nvc; ++k2) {
+                    const int j = mesh_->cell_neighbour(i, k2);
+                    if (j >= 0 && next[j]) {
+                        cell_active_[i] = 1;
+                        break;
+                    }
+                }
+            }
+        } else {
+            for (int e = 0; e < edges_.ne; ++e) {
+                const int a = edges_.cL[e], b = edges_.cR[e];
+                if (next[a] && !next[b])
+                    cell_active_[b] = 1;
+                else if (next[b] && !next[a])
+                    cell_active_[a] = 1;
+            }
         }
     }
     // FRONT_REBUILD: a dry-bed front travels ~2√(gh) — about one cell per
@@ -1482,6 +1563,19 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
             }
         }
     }
+    // Covered RK2 cells take part in both surface source evaluations even while dry (lazy
+    // settlement would book atmospheric demand only after the aquifer step and leave a
+    // half-blended ET backlog), but their faces follow H_MOVE like every other cell's: a cell
+    // the surface did not activate is source-only (2). The face compaction, the frontier and
+    // the reconstruction stencils test for 1.
+    if (rk2_ && gw_) {
+        const bool every_cell =
+            !state_->runtime_sources.rows.empty() || !state_->runtime_forcings.rows.empty();
+#pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
+        for (int i = 0; i < nt; ++i)
+            if (!cell_active_[i] && (every_cell || gw_->covers(i)))
+                cell_active_[i] = 2;
+    }
     active_cells_.clear();
     if (useParallelCompaction(nt, opts_->num_threads)) {
         compactOrdered<false>(
@@ -1498,11 +1592,11 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
 #pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
         for (int i = 0; i < nt; ++i) {
             uint8_t f = 0;
-            if (cell_active_[i]) {
+            if (cell_active_[i] == 1) {
                 const int nvc = mesh_->cell_vertex_count(i);
                 for (int k2 = 0; k2 < nvc; ++k2) {
                     const int j = mesh_->cell_neighbour(i, k2);
-                    if (j >= 0 && !cell_active_[j]) {
+                    if (j >= 0 && cell_active_[j] != 1) {
                         f = 1;
                         break;
                     }
@@ -1516,6 +1610,8 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
     // 4. Tier assignment from the local CFL step. Pinned to tier 0: cells with
     //    concentrated sources (coupling points) and boundary cells — their
     //    forcing changes fastest. dt0_ = the finest active requirement.
+    halo_timer.stop();
+    perf::ProcessTimer dt_timer(perf::ProcessPhase::surface_rebuild_dt);
     const int K = static_cast<int>(cells_by_tier_.size());
     const int na = static_cast<int>(active_cells_.size());
     if (mode_ == Momentum2D::DIFFUSIVE_WAVE)
@@ -1582,6 +1678,8 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
     if (dt0_ >= 1.0e30)
         dt0_ = opts_->max_timestep; // fully quiescent
 
+    dt_timer.stop();
+    perf::ProcessTimer lists_timer(perf::ProcessPhase::surface_rebuild_lists);
     const bool parallel_tier_lists = useParallelCompaction(na, nthr);
     for (auto& v : cells_by_tier_)
         v.clear();
@@ -1625,7 +1723,7 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
             bool changed = false;
             for (int e = 0; e < edges_.ne; ++e) {
                 const int a = edges_.cL[e], b = edges_.cR[e];
-                if (!cell_active_[a] || !cell_active_[b])
+                if (cell_active_[a] != 1 || cell_active_[b] != 1)
                     continue;
                 const bool dry_a = state_->depth[a] <= opts_->dry_depth;
                 const bool dry_b = state_->depth[b] <= opts_->dry_depth;
@@ -1660,13 +1758,13 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
     if (na < nt / 4 && active_samples_ > 0) {
         // Faces outside the previous active set already carry zero momentum.
         for (const int e : active_faces_)
-            if (!cell_active_[edges_.cL[e]] || !cell_active_[edges_.cR[e]])
+            if (cell_active_[edges_.cL[e]] != 1 || cell_active_[edges_.cR[e]] != 1)
                 q_[e] = 0.0;
         active_faces_.clear();
         for (const int i : active_cells_)
             for (int p = edges_.cell_ptr[i]; p < edges_.cell_ptr[i + 1]; ++p) {
                 const int e = edges_.cell_edge[p];
-                if (edges_.cL[e] == i && cell_active_[edges_.cR[e]])
+                if (edges_.cL[e] == i && cell_active_[i] == 1 && cell_active_[edges_.cR[e]] == 1)
                     active_faces_.push_back(e);
             }
         // Retain the full-sweep ordering, including on mixed meshes.
@@ -1683,7 +1781,7 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
                 edges_.ne, K, nthr, compactionCounts(),
                 [&](int e) {
                     const int a = edges_.cL[e], b = edges_.cR[e];
-                    if (cell_active_[a] && cell_active_[b])
+                    if (cell_active_[a] == 1 && cell_active_[b] == 1)
                         return int(std::min(tier_[a], tier_[b]));
                     // Each pass owns this edge; the repeated zero is idempotent.
                     q_[e] = 0.0;
@@ -1699,7 +1797,7 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
         } else {
             for (int e = 0; e < edges_.ne; ++e) {
                 const int a = edges_.cL[e], b = edges_.cR[e];
-                if (cell_active_[a] && cell_active_[b]) {
+                if (cell_active_[a] == 1 && cell_active_[b] == 1) {
                     const auto ft = std::min(tier_[a], tier_[b]);
                     face_tier_[e] = ft;
                     edges_by_tier_[ft].push_back(e);
@@ -1750,6 +1848,7 @@ void ExplicitInertialSolver::syncAndRebuild(double t) {
 }
 
 void ExplicitInertialSolver::refreshDt0() {
+    perf::ProcessTimer process_timer(perf::ProcessPhase::surface_refresh_dt);
     // Between rebuilds the tier lists are frozen and depths keep evolving, so
     // a dt0_ computed up to kRebuildEveryCycles macro cycles ago can realize
     // an effective CFL well above the configured bound (measured: the
@@ -1992,6 +2091,48 @@ void ExplicitInertialSolver::refreshConveyance() {
     }
 }
 
+void ExplicitInertialSolver::checkSweRange() const {
+    // On a large mesh the serial scan capped the face pass's thread scaling, so
+    // past the compaction gate the team runs it and the lowest failing cell is
+    // refused, as in the serial scan. Below the gate the serial scan stays: it
+    // measured faster there (cache-resident, the fork dominates).
+    const int n_active = static_cast<int>(active_cells_.size());
+    const double* OPENSWMM_RESTRICT depth = state_->depth.data();
+    const double* OPENSWMM_RESTRICT head = state_->head.data();
+    const double dry = opts_->dry_depth;
+    if (useParallelCompaction(n_active, opts_->num_threads)) {
+        // Each thread keeps its own lowest failing index and the team folds
+        // them under a critical section: MSVC's OpenMP 2.0 has no min reduction.
+        int first_bad = n_active;
+#pragma omp parallel num_threads(opts_->num_threads)
+        {
+            int local_bad = n_active;
+#pragma omp for schedule(static) nowait
+            for (int k = 0; k < n_active; ++k) {
+                const int i = active_cells_[static_cast<std::size_t>(k)];
+                if (sweOutOfRange(depth[i], head[i], qcx_[i], qcy_[i], dry))
+                    local_bad = std::min(local_bad, k);
+            }
+#pragma omp critical
+            first_bad = std::min(first_bad, local_bad);
+        }
+        if (first_bad < n_active)
+            refuseSweRange(active_cells_[static_cast<std::size_t>(first_bad)]);
+    } else {
+        for (int i : active_cells_)
+            if (sweOutOfRange(depth[i], head[i], qcx_[i], qcy_[i], dry))
+                refuseSweRange(i);
+    }
+}
+
+bool ExplicitInertialSolver::sweScanPerSubstep() const {
+    // Groundwater, the common source stage and channel ground write surface
+    // cells outside the cell pass, and the RK2 and momentum-physics steps keep
+    // their own order, so those keep the scan on every face firing.
+    return mode_ == Momentum2D::FULL_SWE && !rk2_ && !opts_->momentumPhysics() && !gw_ &&
+           !common_stage_ && !channel_ground_;
+}
+
 // ---------------------------------------------------------------------------
 // MOMENTUM_EQUATION FULL_SWE — Godunov face flux (SweKernels.hpp).
 // ---------------------------------------------------------------------------
@@ -1999,15 +2140,12 @@ void ExplicitInertialSolver::fireFacesSwe(const std::vector<int>& faces, double 
                                           bool global_step) {
     // A finite water proposal can still exceed the pressure/kinetic-flux
     // range of double precision. Refuse it before booking any face so a
-    // coupled RK2 trial rolls back instead of collapsing its timestep.
-    for (int i : active_cells_) {
-        const double h = state_->depth[i], qx = qcx_[i], qy = qcy_[i];
-        if (!(h >= 0) || !std::isfinite(state_->head[i]) || !std::isfinite(qx) ||
-            !std::isfinite(qy) || !std::isfinite(.5 * swe::kGravity * h * h) ||
-            (h > opts_->dry_depth && !std::isfinite((qx / h) * qx + (qy / h) * qy)))
-            throw std::runtime_error("FULL_SWE pressure or momentum exceeds finite range at cell " +
-                                     std::to_string(i));
-    }
+    // coupled RK2 trial rolls back instead of collapsing its timestep. A
+    // first-order macro cycle scans once per substep instead, before its first
+    // face firing (sweScanPerSubstep); every other firing scans all active
+    // cells here.
+    if (swe_scan_each_firing_)
+        checkSweRange();
     const auto& ed = edges_;
     // Distinct owned vectors; these inputs stay read-only through face booking.
     const double* OPENSWMM_RESTRICT head = state_->head.data();
@@ -2020,9 +2158,15 @@ void ExplicitInertialSolver::fireFacesSwe(const std::vector<int>& faces, double 
 
     static const bool muscl_off = std::getenv("OPENSWMM_2D_MUSCL_OFF") != nullptr;
     const auto depth_offset = state_->depth.size();
-    if (second_order_)
+    // A tiered HANCOCK macro cycle fits the gradients and the increments itself, at each
+    // cell's own cadence (runMacroCycle); every other caller fits them here, for all active cells.
+    if (second_order_ && !hk_cycle_)
         computeLimitedGradientsSwe();
     const bool so = second_order_ && !muscl_off;
+    // HANCOCK: advance every trace half a step before the faces are solved.
+    const bool hk = so && !rk2_;
+    if (hk && !hk_cycle_)
+        computeHancockPredictorSwe(dt_f);
     const bool species = species_on_;
     const bool has_quads = has_quads_;
 
@@ -2031,8 +2175,9 @@ void ExplicitInertialSolver::fireFacesSwe(const std::vector<int>& faces, double 
     const struct {
         double beta3, beta4, dry;
         std::size_t depth_offset;
-        bool so, species, has_quads;
-    } c{beta3, beta4, dry, depth_offset, so, species, has_quads};
+        bool so, hk, tiered, species, has_quads;
+        int substep;
+    } c{beta3, beta4, dry, depth_offset, so, hk, hk && hk_cycle_, species, has_quads, hk_substep_};
 #pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
     for (int k = 0; k < na; ++k) {
         const int e = faces[static_cast<std::size_t>(k)];
@@ -2056,19 +2201,47 @@ void ExplicitInertialSolver::fireFacesSwe(const std::vector<int>& faces, double 
                          va = (ha > c.dry) ? qcy_[a] / ha : 0.0;
             const double ub = (hb > c.dry) ? qcx_[b] / hb : 0.0,
                          vb = (hb > c.dry) ? qcy_[b] / hb : 0.0;
-            const double etaLf = head[a] + gex_[a] * axa + gey_[a] * aya;
-            const double etaRf = head[b] + gex_[b] * axb + gey_[b] * ayb;
-            const double uLf = ua + gux_[a] * axa + guy_[a] * aya;
-            const double vLf = va + gvx_[a] * axa + gvy_[a] * aya;
-            const double uRf = ub + gux_[b] * axb + guy_[b] * ayb;
-            const double vRf = vb + gvx_[b] * axb + gvy_[b] * ayb;
+            double etaLf = head[a] + gex_[a] * axa + gey_[a] * aya;
+            double etaRf = head[b] + gex_[b] * axb + gey_[b] * ayb;
+            double uLf = ua + gux_[a] * axa + guy_[a] * aya;
+            double vLf = va + gvx_[a] * axa + gvy_[a] * aya;
+            double uRf = ub + gux_[b] * axb + guy_[b] * ayb;
+            double vRf = vb + gvx_[b] * axb + gvy_[b] * ayb;
             const double hLf =
                 std::max(0.0, ha + gex_[c.depth_offset + a] * axa + gey_[c.depth_offset + a] * aya);
             const double hRf =
                 std::max(0.0, hb + gex_[c.depth_offset + b] * axb + gey_[c.depth_offset + b] * ayb);
-            wet = swe::faceFluxReconBed(etaLf, uLf, vLf, za, ha, etaRf, uRf, vRf, zb, hb, ed.nx[e],
-                                        ed.ny[e], c.dry, F, cLx, cLy, cRx, cRy, etaLf - hLf,
-                                        etaRf - hRf);
+            // The face beds come from the step-start traces: the bed does not move.
+            const double zLf = etaLf - hLf, zRf = etaRf - hRf;
+            double hLc = ha, hRc = hb;
+            if (c.hk) {
+                // The surface and the cell mean depth move together, so the
+                // bed term's cell depth is the predicted one (lake at rest:
+                // zero increments, the RK2 stage's balance). Under LTS a
+                // coarser side's increment is scaled to this face's time lag
+                // (a side of the face's own tier reads exactly 1), and a side
+                // whose scaled depth would not stay wet keeps its step-start
+                // trace, the predictor's own rule.
+                double fa = 1.0, fb = 1.0;
+                if (c.tiered) {
+                    fa = swe::hancockLagFactor(tier_[a], face_tier_[e], c.substep);
+                    fb = swe::hancockLagFactor(tier_[b], face_tier_[e], c.substep);
+                    if (ha + fa * hk_dh_[a] <= c.dry)
+                        fa = 0.0;
+                    if (hb + fb * hk_dh_[b] <= c.dry)
+                        fb = 0.0;
+                }
+                etaLf += fa * hk_dh_[a];
+                etaRf += fb * hk_dh_[b];
+                uLf += fa * hk_du_[a];
+                vLf += fa * hk_dv_[a];
+                uRf += fb * hk_du_[b];
+                vRf += fb * hk_dv_[b];
+                hLc += fa * hk_dh_[a];
+                hRc += fb * hk_dh_[b];
+            }
+            wet = swe::faceFluxReconBed(etaLf, uLf, vLf, za, hLc, etaRf, uRf, vRf, zb, hRc,
+                                        ed.nx[e], ed.ny[e], c.dry, F, cLx, cLy, cRx, cRy, zLf, zRf);
         } else {
             wet = swe::faceFlux(head[a], depth[a], qcx_[a], qcy_[a], head[b], depth[b], qcx_[b],
                                 qcy_[b], ed.nx[e], ed.ny[e], c.dry, F, cLx, cLy, cRx, cRy);
@@ -2580,6 +2753,7 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
             if (wall_h0 > dry) {
                 static const bool muscl_off = std::getenv("OPENSWMM_2D_MUSCL_OFF") != nullptr;
                 const bool so = second_order_ && !muscl_off;
+                const bool hk = so && !rk2_;
                 for (int w = wall_ptr_[i]; w < wall_ptr_[i + 1]; ++w) {
                     const int slot = wall_slot_[w];
                     const double nx = mesh_->edge_nx[slot], ny = mesh_->edge_ny[slot];
@@ -2594,16 +2768,26 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
                         ux += gux_[i] * ax + guy_[i] * ay;
                         uy += gvx_[i] * ax + gvy_[i] * ay;
                     }
+                    // Wall bed from the step-start trace; HANCOCK then advances the trace
+                    // (and the cell depth of the bed term) half a step, and the ghost
+                    // mirrors the advanced velocity.
+                    const double zf = eta - hf;
+                    double hc = wall_h0;
+                    if (hk) {
+                        eta += hk_dh_[i];
+                        ux += hk_du_[i];
+                        uy += hk_dv_[i];
+                        hc += hk_dh_[i];
+                    }
                     const double un = ux * nx + uy * ny, ut = -ux * ny + uy * nx;
                     const double ug = -un * nx - ut * ny, vg = -un * ny + ut * nx;
                     swe::FaceFlux F;
                     double cLx, cLy, cRx, cRy;
                     bool wet;
                     if (so) {
-                        const double z = wall_eta0 - wall_h0, zf = eta - hf;
-                        wet =
-                            swe::faceFluxReconBed(eta, ux, uy, z, wall_h0, eta, ug, vg, z, wall_h0,
-                                                  nx, ny, dry, F, cLx, cLy, cRx, cRy, zf, zf);
+                        const double z = wall_eta0 - wall_h0;
+                        wet = swe::faceFluxReconBed(eta, ux, uy, z, hc, eta, ug, vg, z, hc, nx, ny,
+                                                    dry, F, cLx, cLy, cRx, cRy, zf, zf);
                     } else
                         wet = swe::faceFlux(eta, wall_h0, qcx_[i], qcy_[i], eta, wall_h0,
                                             wall_h0 * ug, wall_h0 * vg, nx, ny, dry, F, cLx, cLy,
@@ -2900,10 +3084,20 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
                 // assigns them the 2D-cell footprint as ponded_area and
                 // DynamicWave lets is_coupled bypass ALLOW_PONDING — so this
                 // budget is non-zero whenever there is water to give.
+                //
+                // Under DW that booked volume is a running sum of the step
+                // volume changes, while the node's depth moves by ΔV / pond
+                // area; held at a head by a nearby boundary, the sum drifted to
+                // an eighth of the pond the depth holds and cut a steady spill
+                // to a quarter for minutes at a time. The router therefore
+                // publishes the pond the depth holds (node_spill_volume).
                 const auto ni = static_cast<std::size_t>(cp.node_idx);
                 const double pond_base = state_->node_pond_base ? (*state_->node_pond_base)[ni]
                                                                 : state_->nodes_1d->full_volume[ni];
-                const double ponded_1d = std::max(0.0, state_->nodes_1d->volume[ni] - pond_base);
+                const double ponded_1d =
+                    state_->node_spill_volume
+                        ? (*state_->node_spill_volume)[ni]
+                        : std::max(0.0, state_->nodes_1d->volume[ni] - pond_base);
                 const double avail = ponded_1d * opts_->vol_1d_to_2d - node_drawn_[ni];
                 if (avail <= 0.0)
                     continue;
@@ -3024,32 +3218,58 @@ void ExplicitInertialSolver::fireCellsImpl(const std::vector<int>& cells, double
 // Bound velocity at both face midpoints and cell vertices. Thin cells,
 // ill-conditioned stencils and shoreline velocity retain first-order fallback.
 void ExplicitInertialSolver::computeLimitedGradientsSwe() {
+    computeLimitedGradientsSwe(active_cells_);
+}
+
+void ExplicitInertialSolver::computeLimitedGradientsSwe(const std::vector<int>& cells) {
     const auto n = state_->depth.size();
     const auto& ed = edges_;
     const double dry = opts_->dry_depth;
-    std::vector<std::array<double, 4>> vertex_bounds;
-    {
+    auto& vertex_bounds = vertex_bounds_;
+    const auto bound = [&](int v) {
+        double ulo = 1e300, uhi = -1e300, vlo = 1e300, vhi = -1e300;
+        for (int p = mesh_->vert_stencil_ptr[v]; p < mesh_->vert_stencil_ptr[v + 1]; ++p) {
+            const int j = mesh_->vert_stencil_idx[p];
+            const double h = state_->depth[j];
+            if (cell_active_[j] != 1 || h <= dry || state_->head[j] - mesh_->vz[v] <= dry)
+                continue;
+            const double u = qcx_[j] / h, w = qcy_[j] / h;
+            ulo = std::min(ulo, u);
+            uhi = std::max(uhi, u);
+            vlo = std::min(vlo, w);
+            vhi = std::max(vhi, w);
+        }
+        vertex_bounds[v] = {ulo, uhi, vlo, vhi};
+    };
+    if (&cells == &active_cells_) {
         vertex_bounds.resize(mesh_->n_vertices());
 #pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
-        for (int v = 0; v < mesh_->n_vertices(); ++v) {
-            double ulo = 1e300, uhi = -1e300, vlo = 1e300, vhi = -1e300;
-            for (int p = mesh_->vert_stencil_ptr[v]; p < mesh_->vert_stencil_ptr[v + 1]; ++p) {
-                const int j = mesh_->vert_stencil_idx[p];
-                const double h = state_->depth[j];
-                if (!cell_active_[j] || h <= dry || state_->head[j] - mesh_->vz[v] <= dry)
-                    continue;
-                const double u = qcx_[j] / h, w = qcy_[j] / h;
-                ulo = std::min(ulo, u);
-                uhi = std::max(uhi, u);
-                vlo = std::min(vlo, w);
-                vhi = std::max(vhi, w);
+        for (int v = 0; v < mesh_->n_vertices(); ++v)
+            bound(v);
+    } else {
+        // A partial refit (HANCOCK under LTS: the cells of the tiers starting an interval)
+        // rebuilds the bounds of the vertices its cells touch only; a bound depends on the
+        // vertex's ring alone, so these are the values the full pass gives.
+        vertex_list_.clear();
+        for (const int i : cells)
+            for (int k = 0, nvc = mesh_->cell_vertex_count(i); k < nvc; ++k) {
+                const int v = mesh_->cell_vertex(i, k);
+                if (!vertex_mark_[v]) {
+                    vertex_mark_[v] = 1;
+                    vertex_list_.push_back(v);
+                }
             }
-            vertex_bounds[v] = {ulo, uhi, vlo, vhi};
-        }
-    }
+        const int nv = static_cast<int>(vertex_list_.size());
 #pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
-    for (int k = 0; k < int(active_cells_.size()); ++k) {
-        const int i = active_cells_[k];
+        for (int k = 0; k < nv; ++k)
+            bound(vertex_list_[k]);
+        for (const int v : vertex_list_)
+            vertex_mark_[v] = 0;
+    }
+    const int nc = static_cast<int>(cells.size());
+#pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
+    for (int k = 0; k < nc; ++k) {
+        const int i = cells[k];
         gex_[n + i] = gey_[n + i] = gex_[i] = gey_[i] = gux_[i] = guy_[i] = gvx_[i] = gvy_[i] = 0;
         const double hi = state_->depth[i];
         if (hi <= 10 * dry)
@@ -3065,7 +3285,7 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe() {
             const int e = ed.cell_edge[p], j = ed.cL[e] == i ? ed.cR[e] : ed.cL[e];
             const double hj = state_->depth[j], ej = state_->head[j];
             const double sill = std::max(wi[0] - hi, ej - hj);
-            if (hj <= dry || !cell_active_[j] || wi[0] - sill <= dry || ej - sill <= dry) {
+            if (hj <= dry || cell_active_[j] != 1 || wi[0] - sill <= dry || ej - sill <= dry) {
                 shore = true;
                 continue;
             }
@@ -3083,6 +3303,54 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe() {
                 by[m] += wt * dy * (wj[m] - wi[m]);
                 lo[m] = std::min(lo[m], wj[m]);
                 hiw[m] = std::max(hiw[m], wj[m]);
+            }
+        }
+        // A shoreline cell lost at least one neighbor to the dry side. With two left, the plane
+        // through them is an exact interpolant, and on a skewed stencil the connected face
+        // midpoints lie outside the hull of its data, so the face values take negative weights:
+        // a lake at rest around an emerged bump left rest from rounding at 30 s and reached 1e-2 m
+        // by 200 s (#228). Borrow the wet neighbors of the connected neighbors so the plane is a
+        // least-squares fit again. It stays exact for a linear surface; the first-ring count still
+        // decides the depth positivity scaling below.
+        const int ring1 = count;
+        if (shore && count >= 1 && count < mesh_->cell_vertex_count(i)) {
+            int seen[16], nseen = 0;
+            for (int p = begin; p < end; ++p) {
+                if (!(connected & (1u << (p - begin))))
+                    continue;
+                const int e = ed.cell_edge[p], j = ed.cL[e] == i ? ed.cR[e] : ed.cL[e];
+                const double hj = state_->depth[j], ej = state_->head[j];
+                for (int q = ed.cell_ptr[j]; q < ed.cell_ptr[j + 1] && nseen < 16; ++q) {
+                    const int e2 = ed.cell_edge[q], k = ed.cL[e2] == j ? ed.cR[e2] : ed.cL[e2];
+                    bool skip = (k == i);
+                    for (int r = begin; r < end && !skip; ++r) {
+                        const int e3 = ed.cell_edge[r];
+                        skip = (ed.cL[e3] == i ? ed.cR[e3] : ed.cL[e3]) == k;
+                    }
+                    for (int r = 0; r < nseen && !skip; ++r)
+                        skip = seen[r] == k;
+                    if (skip)
+                        continue;
+                    const double hk = state_->depth[k], ek = state_->head[k];
+                    const double sill = std::max(ej - hj, ek - hk);
+                    if (hk <= dry || cell_active_[k] != 1 || ej - sill <= dry || ek - sill <= dry)
+                        continue;
+                    seen[nseen++] = k;
+                    const double dx = mesh_->tri_cx[k] - mesh_->tri_cx[i];
+                    const double dy = mesh_->tri_cy[k] - mesh_->tri_cy[i];
+                    const double wt = 1.0 / (dx * dx + dy * dy);
+                    xx += wt * dx * dx;
+                    xy += wt * dx * dy;
+                    yy += wt * dy * dy;
+                    const double wk[4] = {ek, qcx_[k] / hk, qcy_[k] / hk, hk};
+                    for (int m = 0; m < 4; ++m) {
+                        bx[m] += wt * dx * (wk[m] - wi[m]);
+                        by[m] += wt * dy * (wk[m] - wi[m]);
+                        lo[m] = std::min(lo[m], wk[m]);
+                        hiw[m] = std::max(hiw[m], wk[m]);
+                    }
+                    ++count;
+                }
             }
         }
         if (count < 2)
@@ -3108,6 +3376,19 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe() {
                 phi[m] = std::min(phi[m], swe::bjLimiter(wi[m], wf, lo[m], hiw[m]));
             }
         }
+        // The reflecting wall flux reads this cell's state reconstructed at each wall face
+        // midpoint, so the wall faces are bounded by the same neighbor extrema. Unbounded, a lake
+        // at rest on a walled strip (every cell a wall cell) grew from rounding to 0.2 m in 200 s
+        // (#228).
+        for (int w = wall_ptr_[i]; w < wall_ptr_[i + 1]; ++w) {
+            const int slot = wall_slot_[w];
+            const double ax = mesh_->edge_mx(slot) - mesh_->tri_cx[i];
+            const double ay = mesh_->edge_my(slot) - mesh_->tri_cy[i];
+            for (int m = 0; m < 4; ++m) {
+                const double wf = wi[m] + gx[m] * ax + gy[m] * ay;
+                phi[m] = std::min(phi[m], swe::bjLimiter(wi[m], wf, lo[m], hiw[m]));
+            }
+        }
         const int nvc = mesh_->cell_vertex_count(i);
         if (!shore) {
             for (int k = 0; k < nvc; ++k) {
@@ -3127,7 +3408,7 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe() {
                                                     std::min(wi[2], b[2]), std::max(wi[2], b[3])));
             }
         }
-        if (count < nvc) {
+        if (ring1 < nvc) {
             double positive = 1;
             for (int e = 0; e < nvc; ++e) {
                 const int a = mesh_->cell_vertex(i, e), b = mesh_->cell_vertex(i, (e + 1) % nvc);
@@ -3148,6 +3429,36 @@ void ExplicitInertialSolver::computeLimitedGradientsSwe() {
         guy_[i] = phi[1] * gy[1];
         gvx_[i] = phi[2] * gx[2];
         gvy_[i] = phi[2] * gy[2];
+    }
+}
+
+void ExplicitInertialSolver::computeHancockPredictorSwe(double dt) {
+    computeHancockPredictorSwe(active_cells_, dt);
+}
+
+void ExplicitInertialSolver::computeHancockPredictorSwe(const std::vector<int>& cells, double dt) {
+    const auto n = state_->depth.size();
+    const double dry = opts_->dry_depth, half = 0.5 * dt;
+    const int nc = static_cast<int>(cells.size());
+#pragma omp parallel for schedule(static) num_threads(opts_->num_threads)
+    for (int k = 0; k < nc; ++k) {
+        const int i = cells[k];
+        hk_dh_[i] = hk_du_[i] = hk_dv_[i] = 0;
+        // Thin cells run first order, as their gradients do (computeLimitedGradientsSwe).
+        const double h = state_->depth[i];
+        if (h <= 10 * dry)
+            continue;
+        const double u = qcx_[i] / h, v = qcy_[i] / h;
+        const double dh = -half * (u * gex_[n + i] + v * gey_[n + i] + h * (gux_[i] + gvy_[i]));
+        const double hp = h + dh;
+        if (hp <= dry)
+            continue;
+        double qx = hp * (u - half * (u * gux_[i] + v * guy_[i] + swe::kGravity * gex_[i]));
+        double qy = hp * (v - half * (u * gvx_[i] + v * gvy_[i] + swe::kGravity * gey_[i]));
+        swe::frictionUpdate(qx, qy, hp, mesh_->mannings_n[i], half);
+        hk_dh_[i] = dh;
+        hk_du_[i] = qx / hp - u;
+        hk_dv_[i] = qy / hp - v;
     }
 }
 
@@ -3175,8 +3486,7 @@ std::string ExplicitInertialSolver::configureRk2BoundarySignals(SimulationContex
                                                                 double stage_scale,
                                                                 double flow_scale) {
     try {
-        if (!initialized_ || !second_order_ || !gw_ || mode_ != Momentum2D::FULL_SWE ||
-            t_last_sync_ != 0)
+        if (!initialized_ || !rk2_ || !gw_ || mode_ != Momentum2D::FULL_SWE || t_last_sync_ != 0)
             return "RK2 surface signals require their fresh standalone numerical owner.";
         if (!state_->boundary)
             return {};
@@ -3299,7 +3609,7 @@ void ExplicitInertialSolver::resolveRk2BoundarySignals(double time) {
     }
 }
 bool ExplicitInertialSolver::surfaceLatentCooling() const noexcept {
-    return gw_ && second_order_ && state_->heat.enabled && state_->heat.surface &&
+    return gw_ && rk2_ && state_->heat.enabled && state_->heat.surface &&
            (opts_->evaporation != 0 ||
             std::any_of(state_->runtime_forcings.rows.begin(), state_->runtime_forcings.rows.end(),
                         [](const auto& row) { return row.channel == 2; }));
@@ -4015,7 +4325,7 @@ void ExplicitInertialSolver::runRk2Step(double interval, double start, unsigned 
  * before any advance.
  */
 std::string ExplicitInertialSolver::configureRk2Reactions(const SimulationContext& ctx) {
-    if (!initialized_ || !second_order_ || !gw_ || t_last_sync_ != 0)
+    if (!initialized_ || !rk2_ || !gw_ || t_last_sync_ != 0)
         return "RK2 surface reactions require a fresh coupled numerical owner.";
     const auto& tr = state_->transport;
     const auto& rx = ctx.reactions;
@@ -4084,7 +4394,7 @@ void ExplicitInertialSolver::advanceRk2SurfaceReactions(double seconds) {
     const double decay_interval = rk_reactions_ ? .5 * seconds : seconds;
     std::vector<double> decay_keep(tr.n_pollut);
     for (int row = 0; row < tr.n_pollut; ++row)
-        decay_keep[row] = std::exp(-rk_decay_[row] * decay_interval);
+        decay_keep[row] = ::openswmm::twoD::libm::exp(-rk_decay_[row] * decay_interval);
     for (int cell = 0; cell < tr.n_cells; ++cell) {
         const double volume = state_->volume[cell];
         if (!(volume > opts_->dry_depth * mesh_->tri_area[cell]))
@@ -4267,9 +4577,9 @@ double ExplicitInertialSolver::runMomentumStep(double limit, double time) {
         for (int i = 0; i < mesh_->n_cells(); ++i)
             if (state_->depth[i] > opts_->dry_depth)
                 stable = std::min(
-                    stable,
-                    inertial::cellCflDt(opts_->cfl_number, edges_.cell_lpos[i], state_->depth[i],
-                                        std::hypot(qcx_[i], qcy_[i]) / state_->depth[i]));
+                    stable, inertial::cellCflDt(
+                                opts_->cfl_number, edges_.cell_lpos[i], state_->depth[i],
+                                ::openswmm::pmath::hypot(qcx_[i], qcy_[i]) / state_->depth[i]));
         if (dt <= stable)
             break;
         if (trial == 39) {
@@ -4280,7 +4590,7 @@ double ExplicitInertialSolver::runMomentumStep(double limit, double time) {
         }
         dt = std::min(.5 * dt, stable);
     }
-    if (second_order_)
+    if (rk2_)
         runRk2Step(dt, time);
     else
         runMacroCycle(dt, 1, time);
@@ -4324,16 +4634,51 @@ void ExplicitInertialSolver::runMacroCycle(double dt0, int nsub, double time) {
         return s;
     };
 
+    // A substep's face firings run back to back and write no cell state, so
+    // one scan before the first refuses what a scan at each would, at the
+    // same point (sweScanPerSubstep).
+    const SweScanPerSubstep scan(swe_scan_each_firing_, sweScanPerSubstep());
+    // HANCOCK under LTS: the cycle fits the gradients and the half-step
+    // increments at the start of each cell's interval, over the cell's own
+    // step; the face pass reads them (fireFacesSwe, swe::hancockLagFactor).
+    const HancockCycle hancock_cycle(hk_cycle_, hk_tiered_);
     for (int s = 0; s < nsub; ++s) {
         const double inv0 = dbg_invariant ? invariant() : 0.0;
+        bool scan_due = !swe_scan_each_firing_;
+        if (hk_tiered_) {
+            // The scan first, as before a face pass: no plane is fitted to a
+            // refused state.
+            if (scan_due) {
+                checkSweRange();
+                scan_due = false;
+            }
+            hk_substep_ = s;
+            // Every cell starts an interval at s = 0; later only the due
+            // tiers' cells do, and a frozen coarser neighbor keeps the
+            // gradients and increments of its own start.
+            if (s == 0)
+                computeLimitedGradientsSwe();
+            for (int k = 0; k < K; ++k) {
+                if (s % (1 << k))
+                    continue;
+                if (s != 0)
+                    computeLimitedGradientsSwe(cells_by_tier_[k]);
+                computeHancockPredictorSwe(cells_by_tier_[k], (1 << k) * dt0);
+            }
+        }
         // Faces integrate at the start of their interval; cells publish at
         // its end, after every incident face has covered that interval.
         // Thus a complete macro-cycle leaves no unconsumed surface flux.
         for (int k = 0; k < K; ++k) {
             if (s % (1 << k))
                 continue;
-            if (!edges_by_tier_[k].empty())
+            if (!edges_by_tier_[k].empty()) {
+                if (scan_due) {
+                    checkSweRange();
+                    scan_due = false;
+                }
                 fireFaces(edges_by_tier_[k], (1 << k) * dt0);
+            }
             // G1: the subsurface's lateral Darcy faces ride the SAME rung of
             // the SAME ladder. Its tier lists are its own (G-A), so a GW face
             // fires here only if the groundwater's stability step put it on
@@ -4398,15 +4743,15 @@ double ExplicitInertialSolver::advance(double t_current, double t_target) {
     if (state_->live_passive_exchange && state_->live_passive_exchange->failed())
         throw std::runtime_error(state_->live_passive_exchange->error());
     // Second order journals half legs per stage (surface only); a reconstruction order
-    // that does not take the two-stage step stays refused, as before.
+    // that does not take the two-stage step stays refused, as before. HANCOCK is single-stage.
     if (state_->live_passive_exchange &&
-        ((second_order_ ? gw_ != nullptr : opts_->reconstruction_order != 1) ||
-         state_->transport.n_species != 1 || !state_->node_row_conc)) {
+        ((rk2_ ? gw_ != nullptr : opts_->rk2Stages()) || state_->transport.n_species != 1 ||
+         !state_->node_row_conc)) {
         state_->live_passive_exchange->fail(
             "Live passive exchange requires first-order or surface-only second-order CPU transport.");
         throw std::runtime_error(state_->live_passive_exchange->error());
     }
-    if (!(second_order_ && gw_))
+    if (!(rk2_ && gw_))
         return advanceImpl(t_current, t_target);
     if (auto error = rk2CheckpointProfile(/*for_advance=*/true); !error.empty())
         throw std::runtime_error(error);
@@ -4469,7 +4814,7 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
     if (!initialized_ || t_target <= t_current)
         return t_target;
     refreshConveyance();
-    plain_sources_ = !second_order_ && !gw_ && !common_stage_ && !channel_ground_ &&
+    plain_sources_ = !rk2_ && !gw_ && !common_stage_ && !channel_ground_ &&
                      state_->transport.n_species == 0 && !state_->heat.enabled &&
                      !state_->snow.active() && state_->runtime_forcings.rows.empty() &&
                      state_->runtime_sources.rows.empty() && state_->rk2_rain_pending.empty();
@@ -4547,7 +4892,7 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
                 const bool on_check =
                     std::abs(index - std::round(index)) <=
                     64 * std::numeric_limits<double>::epsilon() * std::max(1., std::abs(index));
-                if (on_check && !second_order_ && nsub_full * p <= t_target - t) {
+                if (on_check && !rk2_ && nsub_full * p <= t_target - t) {
                     runMacroCycle(p, nsub_full, t);
                     t += nsub_full * p;
                     last_dt_ = p;
@@ -4581,7 +4926,7 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
 
         if (nsub_full * dt0_ <= remaining) {
             // Full macro cycle fits (dt0_ <= remaining here, so no clamp).
-            if (second_order_) {
+            if (rk2_) {
                 runRk2Step(dt0_, t); // K == 1: one global step
                 // The surface-only step keeps the completed-interval clock the first-order
                 // paths keep (the aquifer step sets its own); nothing reads it for physics.
@@ -4620,8 +4965,8 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
             const double clock_ulp = 8 * std::numeric_limits<double>::epsilon() *
                                      std::max({1., std::abs(t), std::abs(target)});
             if (!(gw_ && gw_->independentClock()) && !common_stage_ && remaining <= dt0_ * 1.0e-9 &&
-                (!(second_order_ && gw_) || remaining <= clock_ulp)) {
-                if (second_order_ && gw_) {
+                (!(rk2_ && gw_) || remaining <= clock_ulp)) {
+                if (rk2_ && gw_) {
                     // Numerical landing only: no physical interval is replayed.
                     // Both owners adopt the same representable accepted clock.
                     source_phase_end_ = target;
@@ -4642,7 +4987,7 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
             const double dt_tail = remaining / nt;
             const int Kgw = static_cast<int>(cells_by_tier_.size());
             for (int s = 0; s < nt; ++s) {
-                if (second_order_) {
+                if (rk2_) {
                     runRk2Step(dt_tail, t + s * dt_tail);
                     if (!gw_)
                         source_phase_end_ = s + 1 == nt ? target : t + (s + 1) * dt_tail;
@@ -4692,14 +5037,23 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
     }
 
     cycles_since_rebuild_ = cycles_since_rebuild;
-    settleAccumulators();
+    {
+        perf::ProcessTimer settle_timer(perf::ProcessPhase::surface_settle);
+        settleAccumulators();
+    }
     // Final lazy-source landing: cheap when nothing is pending — the full
-    // rebuild only runs on its own cadence.
+    // rebuild only runs on its own cadence. Under LAZY_SOURCE_LANDING REBUILD the
+    // landing waits for the rebuild cadence unless the router asked for it (report
+    // and final batches); a run with an attached source stage keeps the per-advance
+    // landing its checkpoint invariants assume.
+    const bool land_now = opts_->lazy_source_landing == 0 || lazy_landing_requested_ ||
+                          common_stage_ != nullptr || state_->snow.active();
+    lazy_landing_requested_ = false;
     if (t_target > t_last_sync_) {
         if (cycles_since_rebuild_ >= kRebuildEveryCycles) {
             syncAndRebuild(t_target);
             cycles_since_rebuild_ = 0;
-        } else {
+        } else if (land_now) {
             lazySourcesOnly(t_target);
         }
     }
@@ -4776,7 +5130,15 @@ double ExplicitInertialSolver::advanceImpl(double t_current, double t_target) {
     publish_timer.stop();
     refreshSourceResultBoundary();
     checkpoint_ready_ = true;
+    last_advance_end_ = t_target;
     return t_target;
+}
+
+void ExplicitInertialSolver::landLazySources() noexcept {
+    if (!initialized_ || !opts_ || opts_->lazy_source_landing == 0 || common_stage_ ||
+        last_advance_end_ <= t_last_sync_)
+        return;
+    lazySourcesOnly(last_advance_end_);
 }
 
 void ExplicitInertialSolver::refreshSourceResultBoundary() {
@@ -4908,7 +5270,7 @@ void ExplicitInertialSolver::setCommonSourceStage(CommonSourceStage& stage) {
     if (((state_ && state_->heat.enabled) || (gw_ && gw_->heat().active())) && !stage.meshOnly())
         throw std::invalid_argument(
             "Coupled heat with catchment/LID source ownership is not yet qualified.");
-    if (!initialized_ || second_order_ || t_last_sync_ != 0.0 || stage.completedEnd() != 0.0 ||
+    if (!initialized_ || rk2_ || t_last_sync_ != 0.0 || stage.completedEnd() != 0.0 ||
         !stage.matches(mesh_, state_, gw_))
         throw std::invalid_argument(
             "Common source stage requires matching initial first-order mesh/receiver state.");

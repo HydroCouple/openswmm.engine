@@ -1293,6 +1293,8 @@ TEST_F(EngineComponent, SplitWaterComponentsMatchIndependentNativeRuns) {
                              "PerStepExchange",
                              "VariableRouting",
                              "DrySurface",
+                             "SealedLidBlowsOutAlike",
+                             "SealedLidRecapsAlike",
                              "CompetingWithdrawals",
                              "BinaryOnlyRetainsReportFlushes",
                              "EarlyFinishFlushesPendingBatch",
@@ -1985,7 +1987,7 @@ BED_HEAT_MODEL GROUND_COLUMN
 HEAT_SURFACE_EXCHANGE NO
 HEAT_RADIATIVE_EXCHANGE NO
 RECONSTRUCTION_ORDER )"
-      << order << R"(
+      << order << (order == 2 ? "\nORDER2_TIME_SCHEME RK2" : "") << R"(
 [2D_VERTICES]
 0 0 0
 2 0 0

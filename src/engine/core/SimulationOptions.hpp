@@ -127,6 +127,20 @@ enum class RunoffModel : int {
 };
 
 /**
+ * @brief Integrator for the subarea ponded-depth equation dd/dt = i - alpha (d - Ds)^(5/3).
+ *
+ * @details LEGACY is SWMM 5's adaptive Cash-Karp RK45 at tolerance 1e-4 and reproduces it bit
+ * for bit. EXACT evaluates the equation's exact solution from tabulated universal curves (no
+ * step control, error near 1e-10 relative) at about a fifth of the cost per solve; its results
+ * differ from LEGACY by LEGACY's own solver error (about 1e-4 relative). Option
+ * RUNOFF_ODE_SOLVER (Track 1C, 2026-11-26).
+ */
+enum class RunoffOdeSolver : int {
+    LEGACY = 0, ///< Adaptive Cash-Karp RK45, tolerance 1e-4 (default)
+    EXACT = 1   ///< Exact solution from tabulated universal curves
+};
+
+/**
  * @brief Node continuity formulation for depth update.
  *
  * @details Controls how node depths are updated in the dynamic wave solver:
@@ -141,9 +155,11 @@ enum class RunoffModel : int {
  *    same depths as EXPLICIT. It also changes three regulator laws that
  *    keep the iteration from converging (HydStructures.cpp,
  *    SI_SMOOTH_HEAD): submerged orifices and weirs run linearly below a
- *    0.05 ft head difference and report the submergence factor's slope,
- *    a bottom orifice under tailwater is corrected for submergence once,
- *    and outlets ramp linearly below a 0.05 ft head.
+ *    0.05 ft head difference (a side orifice: at most half its opening;
+ *    a bottom orifice: its weir regime, which already ends at zero) and
+ *    report the submergence factor's slope, a bottom orifice under
+ *    tailwater is corrected for submergence once, and outlets ramp
+ *    linearly below a 0.05 ft head.
  *
  * Specified in [OPTIONS] as:
  * @code
@@ -155,6 +171,37 @@ enum class NodeContinuity : int {
     EXPLICIT = 0,     ///< Classic explicit two-branch (default)
     SEMI_IMPLICIT = 1 ///< Unified semi-implicit formulation
 };
+
+/**
+ * @brief Cross-section geometry backend (`[OPTIONS] XSECT_GEOMETRY`).
+ *
+ * @details Maintainer decision, 2026-08-19 (see project history): ship
+ *          alpha-gated, default LEGACY.
+ *  - LEGACY: every shape (built-in and POLYGON) evaluates through the
+ *    EPA-parity 51-point tables / closed-form formulas it always has.
+ *    `test_xsect_kernels_parity` runs in this mode — existing models see no
+ *    change.
+ *  - EXACT: CIRCULAR and FORCE_MAIN conduits are compiled to a true circle
+ *    and evaluated through the piecewise-Chebyshev path (chebAll), and their
+ *    full area, hydraulic radius and section factor come from that circle.
+ *    POLYGON sections are compiled in either mode. The other tabulated shapes
+ *    (EGG, HORSESHOE, GOTHIC, CATENARY, SEMIELLIPTICAL, BASKETHANDLE,
+ *    SEMICIRCULAR, ARCH, the ellipses) stay on their LEGACY tables: rebuilt
+ *    from EPA's width tables they come out 2-8 % smaller than their catalog
+ *    sizes (see PostParseResolver and docs/dev/cheb_section.md). Shapes with
+ *    closed-form legacy geometry are left alone. Parity with EPA SWMM 5 is
+ *    INTENTIONALLY broken for the compiled circles at the ~1e-3-and-below
+ *    level documented in the design notes — the new numbers are more
+ *    accurate, not bit-identical. Alpha / experimental: no committed second
+ *    regression baseline yet.
+ *
+ * Specified in [OPTIONS] as:
+ * @code
+ * XSECT_GEOMETRY  LEGACY  ;; default
+ * XSECT_GEOMETRY  EXACT
+ * @endcode
+ */
+enum class XsectGeometryMode : int { LEGACY = 0, EXACT = 1 };
 
 // ============================================================================
 // SimulationOptions struct
@@ -433,6 +480,7 @@ struct SimulationOptions {
 
     /** @brief Runoff routing method. */
     RunoffModel runoff_model = RunoffModel::NL_POND;
+    RunoffOdeSolver runoff_ode_solver = RunoffOdeSolver::LEGACY; ///< RUNOFF_ODE_SOLVER
 
     // -----------------------------------------------------------------------
     // Solver settings
@@ -501,6 +549,9 @@ struct SimulationOptions {
 
     /** @brief Node continuity formulation for depth update. Default: EXPLICIT (legacy). */
     NodeContinuity node_continuity = NodeContinuity::EXPLICIT;
+
+    /** @brief Cross-section geometry backend. Default: LEGACY (EPA parity). */
+    XsectGeometryMode xsect_geometry = XsectGeometryMode::LEGACY;
 
     /** @brief Virtual-junction momentum treatment. Always 0 (BASIC).
      *  @details BASIC applies zero storage, the shared junction sigma and
@@ -820,6 +871,11 @@ struct SimulationOptions {
 
     /** @brief Report flow statistics (default true). */
     bool rpt_flowstats = true;
+
+    /** @brief [REPORT] STATS_COUNT: entries listed in each accuracy list (Highest Continuity
+     *  Errors, Time-Step Critical Elements, Highest Flow Instability Indexes, Most Frequent
+     *  Nonconverging Nodes); 0 = ALL, the default (#41). SWMM 5 lists five. */
+    int rpt_stats_count = 0;
 
     /** @brief Report control actions (default false). */
     bool rpt_controls = false;

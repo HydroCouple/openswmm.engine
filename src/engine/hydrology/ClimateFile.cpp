@@ -51,6 +51,8 @@ void ClimateFileReader::close() {
     }
     format_ = ClimateFileFormat::UNKNOWN;
     buf_year_ = buf_month_ = -1;
+    next_year_ = next_month_ = -1;
+    target_ = file_data_;
     has_saved_line_ = false;
 }
 
@@ -193,15 +195,27 @@ void ClimateFileReader::oaDateToYMD(double oa_date, int& y, int& m, int& d) {
 void ClimateFileReader::clearBuffer() {
     for (int v = 0; v < 4; ++v)
         for (int d = 0; d < 32; ++d)
-            file_data_[v][d] = MISSING;
+            target_[v][d] = MISSING;
 }
 
 bool ClimateFileReader::bufferMonth(int year, int month) {
     if (!file_)
         return false;
-    clearBuffer();
     buf_year_ = year;
     buf_month_ = month;
+    if (year == next_year_ && month == next_month_) {
+        // getNextDayRecord() already read this month ahead.
+        std::memcpy(file_data_, next_data_, sizeof(file_data_));
+        next_year_ = next_month_ = -1;
+        return true;
+    }
+    next_year_ = next_month_ = -1; // the stream moves past any read-ahead month
+    return readMonthInto(file_data_, year, month);
+}
+
+bool ClimateFileReader::readMonthInto(double (*buf)[32], int year, int month) {
+    target_ = buf;
+    clearBuffer();
 
     // Parse lines until we hit a different month or EOF
     char line[MAX_LINE + 1];
@@ -311,22 +325,22 @@ void ClimateFileReader::parseUserLine(const char* line) {
         // User-prepared files: temps in user units, convert if SI
         if (unit_system_ == 1)
             v = v * 9.0 / 5.0 + constants::F_AT_0C; // °C → °F
-        file_data_[TMAX][d] = v;
+        target_[TMAX][d] = v;
     }
     // TMIN
     if (s1[0] != '\0' && s1[0] != '*') {
         double v = std::atof(s1);
         if (unit_system_ == 1)
             v = v * 9.0 / 5.0 + constants::F_AT_0C;
-        file_data_[TMIN][d] = v;
+        target_[TMIN][d] = v;
     }
     // EVAP
     if (s2[0] != '\0' && s2[0] != '*') {
-        file_data_[EVAP][d] = std::atof(s2);
+        target_[EVAP][d] = std::atof(s2);
     }
     // WIND
     if (s3[0] != '\0' && s3[0] != '*') {
-        file_data_[WIND][d] = std::atof(s3);
+        target_[WIND][d] = std::atof(s3);
     }
 }
 
@@ -377,7 +391,7 @@ void ClimateFileReader::parseGhcndLine(const char* line) {
             }
         }
 
-        file_data_[i][d] = v;
+        target_[i][d] = v;
     }
 }
 
@@ -467,7 +481,7 @@ void ClimateFileReader::parseTD3200Line(const char* line) {
             v /= 24.0; // miles/day → mph
         }
 
-        file_data_[var][d] = v;
+        target_[var][d] = v;
     }
 }
 
@@ -525,13 +539,23 @@ void ClimateFileReader::parseDLY0204Line(const char* line) {
                 v /= ucf::IN_TO_MM; // → inches for US
         }
 
-        file_data_[var][d] = v;
+        target_[var][d] = v;
     }
 }
 
 // ============================================================================
 // Public lookup
 // ============================================================================
+
+namespace {
+void fillRecord(const double (*buf)[32], int d, DailyClimateRecord& rec) {
+    constexpr double MISSING = -1.0e10;
+    rec.tmin = (buf[TMIN][d] > MISSING + 1.0) ? buf[TMIN][d] : NAN;
+    rec.tmax = (buf[TMAX][d] > MISSING + 1.0) ? buf[TMAX][d] : NAN;
+    rec.evap = (buf[EVAP][d] > MISSING + 1.0) ? buf[EVAP][d] : NAN;
+    rec.wind = (buf[WIND][d] > MISSING + 1.0) ? buf[WIND][d] : NAN;
+}
+} // namespace
 
 bool ClimateFileReader::getRecord(double oa_date, DailyClimateRecord& rec) {
     int y, m, d;
@@ -546,11 +570,28 @@ bool ClimateFileReader::getRecord(double oa_date, DailyClimateRecord& rec) {
     if (d < 1 || d > 31)
         return false;
 
-    rec.tmin = (file_data_[TMIN][d] > MISSING + 1.0) ? file_data_[TMIN][d] : NAN;
-    rec.tmax = (file_data_[TMAX][d] > MISSING + 1.0) ? file_data_[TMAX][d] : NAN;
-    rec.evap = (file_data_[EVAP][d] > MISSING + 1.0) ? file_data_[EVAP][d] : NAN;
-    rec.wind = (file_data_[WIND][d] > MISSING + 1.0) ? file_data_[WIND][d] : NAN;
+    fillRecord(file_data_, d, rec);
+    return true;
+}
 
+bool ClimateFileReader::getNextDayRecord(double oa_date, DailyClimateRecord& rec) {
+    if (!file_)
+        return false;
+    int y, m, d;
+    oaDateToYMD(oa_date + day_offset_ + 1.0, y, m, d);
+    if (d < 1 || d > 31)
+        return false;
+    if (y == buf_year_ && m == buf_month_) {
+        fillRecord(file_data_, d, rec);
+        return true;
+    }
+    if (y != next_year_ || m != next_month_) {
+        if (!readMonthInto(next_data_, y, m))
+            return false;
+        next_year_ = y;
+        next_month_ = m;
+    }
+    fillRecord(next_data_, d, rec);
     return true;
 }
 

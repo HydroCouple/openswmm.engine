@@ -12,6 +12,7 @@
 #include "../../core/Constants.hpp"
 #include "core/ProcessPerf.hpp"
 #include "MeshHeat.hpp"
+#include "../Math2D.hpp"
 #include "../data/MeshData.hpp"
 #include "../data/SurfaceStateData.hpp"
 #include "../data/SolverOptions2D.hpp"
@@ -63,7 +64,7 @@ bool hyporheicEligible(const SimulationContext& ctx, const MeshData& mesh, int i
 double phi2(double z) noexcept {
     if (std::abs(z) < 1e-3)
         return .5 + z * (1. / 6 + z * (1. / 24 + z * (1. / 120 + z / 720)));
-    return (std::expm1(z) - z) / (z * z);
+    return (::openswmm::twoD::libm::expm1(z) - z) / (z * z);
 }
 /**
  * @brief Evaluate the derivative of the second exponential phi function.
@@ -74,7 +75,8 @@ double phi2(double z) noexcept {
 double phi2prime(double z) noexcept {
     if (std::abs(z) < 1e-3)
         return 1. / 6 + z * (1. / 12 + z * (1. / 40 + z / 180));
-    return (z * std::expm1(z) - 2 * (std::expm1(z) - z)) / (z * z * z);
+    return (z * ::openswmm::twoD::libm::expm1(z) - 2 * (::openswmm::twoD::libm::expm1(z) - z)) /
+           (z * z * z);
 }
 // Integral of the temperature increments of the SAME exact linear pair.
 // Keeping increments avoids cancellation against the absolute temperatures.
@@ -203,7 +205,8 @@ ThermalSolution solveColumnMidpoint(const GroundColumnAssembly& a,
                      difference = water.energy / water.capacity - soil.energy / soil.capacity;
         if (!(capacity > 0) || !std::isfinite(difference))
             return false;
-        receipt = capacity * difference * (-std::expm1(-(.5 * dt) * conductance / capacity));
+        receipt = capacity * difference *
+                  (-::openswmm::twoD::libm::expm1(-(.5 * dt) * conductance / capacity));
         water.energy -= receipt;
         soil.energy += receipt;
         return std::isfinite(receipt) && std::isfinite(water.energy) &&
@@ -306,7 +309,9 @@ ThermalSolution solveAtmosphericColumnMidpoint(GroundColumnAssembly& a,
     const double slope = derivative(a.temperature);
     if (!std::isfinite(slope) || slope < 0 || !(a.temperature + constants::KELVIN_OFFSET > 0))
         return refused("Invalid atmospheric temperature, weather or heat-transfer derivative.");
-    rate[a.water] += 2 * a.wet * slope;
+    // Formed in double, as it always was; only the sum is extended.
+    const double atmosphere_rate = 2 * a.wet * slope;
+    rate[a.water] += atmosphere_rate;
     long double divisions = 1;
     for (std::size_t i = 0; i < stores.size(); ++i)
         divisions = std::max(divisions, std::ceil(static_cast<long double>(dt) * rate[i] /
@@ -1497,8 +1502,8 @@ double applyMeshHeatCell(const MeshData& mesh, const SolverOptions2D& options, M
     if (!(volume > 0)) {
         if (h.bed) {
             const double old = h.bed_energy[i], tb = old / h.bed_capacity[i];
-            const double delta =
-                h.bed_capacity[i] * (tground - tb) * (-std::expm1(-gb * dt / h.bed_capacity[i]));
+            const double delta = h.bed_capacity[i] * (tground - tb) *
+                                 (-::openswmm::twoD::libm::expm1(-gb * dt / h.bed_capacity[i]));
             h.bed_energy[i] += delta;
             h.ground_j[i] += delta;
         }

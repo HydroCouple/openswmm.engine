@@ -22,6 +22,7 @@
 #include "../core/SimulationContext.hpp"
 #include "../core/QualityCheckpoint.hpp"
 #include "../core/DateTime.hpp"
+#include "../core/FileIO.hpp"
 #include "../hydraulics/Routing.hpp"
 #include "../hydrology/LidNode.hpp"
 #include <cstdlib>
@@ -33,6 +34,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <set>
+#include <sstream>
 
 namespace openswmm::twoD {
 namespace {
@@ -117,7 +119,7 @@ void publish(const std::string& path, const std::string& bytes, const char* expe
     }
     static std::atomic<uint64_t> serial{0};
     const auto part = path + ".router-part-" + std::to_string(++serial);
-    FILE* file = std::fopen(part.c_str(), "wbx");
+    FILE* file = openswmm::io::fopen_write(part.c_str(), "wbx");
     if (!file)
         throw std::runtime_error("Cannot create router checkpoint publication file.");
     const bool written = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
@@ -238,6 +240,7 @@ struct SurfaceRouter2D::RestartState {
      * changed.
      */
     RestartState(const SurfaceRouter2D& r, const SimulationContext& c) {
+        r.ensureHostLedgers(ISurfaceSolver::kHostAll); // a device backend's arrays, pulled
 #define COPY(v) v = r.v;
         ROUTER_FIELDS(COPY)
 #undef COPY
@@ -319,6 +322,8 @@ struct SurfaceRouter2D::RestartState {
      * @param[in] r Stable prepared live router model supplying mesh/cadence/owner identity.
      * @param[in] c Exact attached prepared context supplying gage/native/outfall model and
      * initial storage.
+     * @param[in] material True also validates the joint material-transport state archived with
+     * the candidate; false checks the water state alone.
      * @throws std::runtime_error On shape, nonfinite/negative water, completed/report clock,
      * unsupported exchange, boundary slots, joint delivery/outfall feedback or pre-finalization
      * statistics mismatch.
@@ -493,6 +498,7 @@ struct SurfaceRouter2D::RestartState {
     r.v = std::move(v);
         ROUTER_FIELDS(MOVE)
 #undef MOVE
+        r.ledgersChangedOnHost(ISurfaceSolver::kLedgerAll);
         c.current_time = current_time;
         c.current_date = current_date;
         c.elapsed_ms = elapsed_ms;
@@ -558,10 +564,9 @@ void validatePassiveWater(const SurfaceStateData& surface,
 std::string SurfaceRouter2D::coupledWaterProfile(const SimulationContext& ctx,
                                                  const SurfaceStateData& surface) const {
     if (!active_ || !dynamic_cast<const ExplicitInertialSolver*>(solver_.get()) ||
-        options_.reconstruction_order != 1 || options_.num_threads != 1 ||
-        !groundwaterWater(ctx, surface) || live_passive_exchange_ || common_stage_ ||
-        subsurface_.active() || runtimeActive() || runtimeWaterCheckpointing() ||
-        surface_quality_.active() || node_coupling_points_.empty() ||
+        options_.rk2Stages() || options_.num_threads != 1 || !groundwaterWater(ctx, surface) ||
+        live_passive_exchange_ || common_stage_ || subsurface_.active() || runtimeActive() ||
+        runtimeWaterCheckpointing() || surface_quality_.active() || node_coupling_points_.empty() ||
         std::any_of(coupling_points_.begin(), coupling_points_.end(),
                     [](const auto& p) { return p.is_outfall; }))
         return "Coupled water checkpoint requires isolated first-order serial CPU water exchange.";
@@ -734,6 +739,11 @@ std::string SurfaceRouter2D::liveCheckpointBoundary(const SimulationContext& ctx
         &ctx != source_context_ || joint_hydraulic_->checkpoint_context_ != &ctx ||
         !joint_hydraulic_->checkpoint_owned_session_)
         return "Live checkpoint requires its paired engine hydraulic owner.";
+    if (subcatch_cells_.active())
+        return "Live checkpoint does not carry [2D_SUBCATCHMENT_CELL_MAP] roof delivery.";
+    if (sealedLidCheckpointing(ctx))
+        return "Live checkpoint does not carry sealed-lid state (2D-coupled nodes with "
+               "SurDepth > 0).";
     if (auto error =
             paired_water_checkpoint_ ? coupledWaterProfile(ctx, state_) : livePassiveProfile();
         !error.empty())
@@ -1137,6 +1147,34 @@ std::string SurfaceRouter2D::loadLiveCheckpointBytes(
     return {};
 }
 
+bool SurfaceRouter2D::kernelInfiltrationCheckpointing() const noexcept {
+    if (!infil_.active())
+        return false;
+    // Aquifer-owned cells resolve to no method (their rows are skipped); a row with a method is
+    // a cell running its own kernel.
+    const auto& rows = infil_.resolvedRows();
+    return std::any_of(rows.begin(), rows.end(), [](const Infil2DRow& r) { return r.has_method; });
+}
+
+std::string SurfaceRouter2D::kernelInfiltrationProfile() const {
+    return std::string("2D kernel infiltration v1 INFIL_MEMORY ") +
+           (options_.infil_memory != 0 ? "APPLIED" : "OFFER");
+}
+
+bool SurfaceRouter2D::sealedLidCheckpointing(const SimulationContext& ctx) noexcept {
+    return !ctx.coupled_lid_nodes.empty();
+}
+
+std::string SurfaceRouter2D::sealedLidProfile(const SimulationContext& ctx) const {
+    std::ostringstream p;
+    p.precision(17);
+    p << "2D sealed lids v1";
+    for (const int n : ctx.coupled_lid_nodes)
+        p << ' ' << n << ':' << ctx.nodes.sur_depth[static_cast<std::size_t>(n)] << ':'
+          << ctx.coupled_blowout_duration[static_cast<std::size_t>(n)];
+    return p.str();
+}
+
 std::string SurfaceRouter2D::sourceRouterModel(const SimulationContext& ctx,
                                                bool passive_joint) const {
     Archive a;
@@ -1189,7 +1227,7 @@ std::string SurfaceRouter2D::sourceRouterModel(const SimulationContext& ctx,
                 a(p.spread, p.tw_relax);
         });
     }
-    if (options_.reconstruction_order == 2) {
+    if (options_.rk2Stages()) {
         auto boundary = boundary_;
         std::vector<int> overridden;
         for (const auto& entry : boundary.runtime_original)
@@ -1209,7 +1247,7 @@ std::string SurfaceRouter2D::sourceRouterModel(const SimulationContext& ctx,
  * boundary.
  */
 bool SurfaceRouter2D::standaloneRk2Checkpointing() const noexcept {
-    return source_context_ && options_.reconstruction_order == 2 && !common_stage_;
+    return source_context_ && options_.rk2Stages() && !common_stage_;
 }
 /**
  * @brief Qualify the completed managed standalone coupled RK2 router boundary.
@@ -1224,13 +1262,12 @@ bool SurfaceRouter2D::standaloneRk2Checkpointing() const noexcept {
  */
 std::string SurfaceRouter2D::standaloneRk2Boundary(const SimulationContext& ctx) const {
     const auto* cpu = dynamic_cast<const ExplicitInertialSolver*>(solver_.get());
-    if (!active_ || !cpu || options_.momentum != Momentum2D::FULL_SWE ||
-        options_.reconstruction_order != 2 || &ctx != source_context_ || common_stage_ ||
-        !joint_hydraulic_ || channel_ground_.active() || ctx.n_subcatches() != 0 ||
-        !aquiferConfig().surface_owners.empty() || !coupling_points_.empty() ||
-        !pond_track_ptr_.empty() || !subcatch_recharge_.empty() || !cell_subcatch_.empty() ||
-        surface_quality_.active() || !aquifer_link_shares_.empty() || pending_dt_ < 0 ||
-        !close(ctx.current_time, sim_time_ + pending_dt_) ||
+    if (!active_ || !cpu || options_.momentum != Momentum2D::FULL_SWE || !options_.rk2Stages() ||
+        &ctx != source_context_ || common_stage_ || !joint_hydraulic_ || channel_ground_.active() ||
+        ctx.n_subcatches() != 0 || !aquiferConfig().surface_owners.empty() ||
+        !coupling_points_.empty() || !pond_track_ptr_.empty() || !subcatch_recharge_.empty() ||
+        !cell_subcatch_.empty() || surface_quality_.active() || !aquifer_link_shares_.empty() ||
+        pending_dt_ < 0 || !close(ctx.current_time, sim_time_ + pending_dt_) ||
         !close(cpu->completedSourceTime(), sim_time_))
         return "Managed RK2 requires its completed CPU aquifer/router boundary without shared network or catchment owners.";
     if (auto error = cpu->rk2CheckpointProfile(); !error.empty())
@@ -1297,6 +1334,8 @@ void SurfaceRouter2D::attachStandaloneRk2Checkpoint(SimulationContext& ctx) {
  * inconsistent layout.
  */
 std::string SurfaceRouter2D::sourceBoundary(const SimulationContext& ctx) const {
+    if (subcatch_cells_.active())
+        return "Router checkpoint does not carry [2D_SUBCATCHMENT_CELL_MAP] roof delivery.";
     if (live_passive_exchange_ || paired_water_checkpoint_)
         return liveCheckpointBoundary(ctx);
     if (standaloneRk2Checkpointing())
@@ -1343,11 +1382,13 @@ std::string SurfaceRouter2D::sourceBoundary(const SimulationContext& ctx) const 
     }
     const auto& infiltration_rows = infil_.resolvedRows();
     if (!infiltration_rows.empty() && infiltration_rows.size() != mesh_.tri_area.size())
-        return "Router checkpoint requires complete aquifer-owned infiltration rows.";
+        return "Router checkpoint requires complete infiltration rows.";
+    // Cells running their own [2D_INFILTRATION*] kernel beside the aquifer are admitted
+    // (2026-11-29): the common source stage awards their held rate as LOST intake and the
+    // checkpoint carries their kernel histories (kernelInfiltrationCheckpointing()).
     for (int i = 0; i < mesh_.n_cells(); ++i)
-        if (state_.coupling_flux[i] != 0 || state_.coupling_forced[i] != 0 ||
-            (!infiltration_rows.empty() && infiltration_rows[i].has_method))
-            return "Router checkpoint requires aquifer-owned cells without external coupling donors.";
+        if (state_.coupling_flux[i] != 0 || state_.coupling_forced[i] != 0)
+            return "Router checkpoint requires cells without external coupling donors.";
     const auto* cpu = dynamic_cast<ExplicitInertialSolver*>(solver_.get());
     if (!cpu)
         return "Router checkpoint requires the first-order CPU marcher.";
@@ -1531,12 +1572,10 @@ void SurfaceRouter2D::attachCommonSourceStage(SimulationContext& ctx, CommonSour
             throw std::invalid_argument(
                 "Joint source attachment requires a supported exchange profile without head ramps or transported node/link beds.");
     }
-    const auto& infiltration_rows = infil_.resolvedRows();
     for (int i = 0; i < mesh_.n_cells(); ++i) {
-        if (state_.coupling_flux[i] != 0 || state_.coupling_forced[i] != 0 ||
-            (!infiltration_rows.empty() && infiltration_rows[i].has_method))
+        if (state_.coupling_flux[i] != 0 || state_.coupling_forced[i] != 0)
             throw std::invalid_argument(
-                "Router source attachment requires aquifer-owned cells without external coupling donors.");
+                "Router source attachment requires cells without external coupling donors.");
         for (int k = 0; k < mesh_.cell_vertex_count(i); ++k)
             if (!stage.runtimeBoundariesEnabled() && mesh_.cell_neighbour(i, k) < 0 &&
                 boundary_.edge_bc_type.at(MeshData::slot(i, k)) != int8_t(BoundaryType::WALL))
@@ -1673,6 +1712,34 @@ std::string SurfaceRouter2D::checkpointBytes(const SimulationContext& ctx,
         Archive state;
         snapshot.archive(state);
         state(cpu);
+        if (kernelInfiltrationCheckpointing()) {
+            // Kernel cells (2026-11-29): the bank's histories and cumulative depths, the
+            // INFIL_MEMORY APPLIED pre-refresh snapshot and the offered/applied ledgers of the span
+            // since the last refresh. The held rates travel in the CPU surface state.
+            std::string profile = kernelInfiltrationProfile();
+            state(profile);
+            auto bank = infil_.bank();
+            bank.checkpoint(state, false);
+            bank.checkpointSnapshot(state);
+            auto offered = infil_offered_since_, applied = infil_applied_since_;
+            double span = infil_span_since_;
+            state(offered, applied, span);
+        }
+        if (sealedLidCheckpointing(ctx)) {
+            // Sealed lids: per lid node its LidState, blowout timer, blowout count, seconds blown
+            // and first blowout date.
+            std::string profile = sealedLidProfile(ctx);
+            std::vector<double> lids;
+            lids.reserve(5 * ctx.coupled_lid_nodes.size());
+            for (const int n : ctx.coupled_lid_nodes) {
+                const auto i = static_cast<std::size_t>(n);
+                lids.insert(lids.end(),
+                            {double(ctx.coupled_lid_sealed[i]), ctx.coupled_blowout_remaining[i],
+                             double(ctx.coupled_blowout_count[i]), ctx.coupled_time_blown[i],
+                             ctx.coupled_first_blowout[i]});
+            }
+            state(profile, lids);
+        }
         if (channel_ground_.active()) {
             std::string profile = "routed channel thermal and species receipts v2";
             state(profile);
@@ -1700,6 +1767,10 @@ std::string SurfaceRouter2D::checkpointBytes(const SimulationContext& ctx,
             version += 2;
         if (outfallTailwaterCheckpointing())
             version += 8; // coupled outfalls carry their tailwater record
+        if (kernelInfiltrationCheckpointing())
+            version += 16; // cells with their own infiltration kernels carry the kernel state
+        if (sealedLidCheckpointing(ctx))
+            version += 32; // sealed lids carry their state, timers and statistics
         Archive file;
         file(magic, version, endian, longBytes, model, payload, crc);
         if (file.bytes().size() > maxBytes)
@@ -1798,7 +1869,9 @@ std::string SurfaceRouter2D::loadCheckpointBytes(
             version !=
                 (joint_hydraulic_ ? 2u : 1u) + (runtimeWaterCheckpointing() ? 2u : 0u) +
                     ((runtimeBoundaryCheckpointing() || standaloneRk2Checkpointing()) ? 2u : 0u) +
-                    (outfallTailwaterCheckpointing() ? 8u : 0u) ||
+                    (outfallTailwaterCheckpointing() ? 8u : 0u) +
+                    (kernelInfiltrationCheckpointing() ? 16u : 0u) +
+                    (sealedLidCheckpointing(ctx) ? 32u : 0u) ||
             endian != 0x01020304 || longBytes != sizeof(long))
             return "Unsupported router checkpoint version/platform.";
         if (model != source_router_model_)
@@ -1811,6 +1884,74 @@ std::string SurfaceRouter2D::loadCheckpointBytes(
         snapshot.archive(state);
         std::string cpu, hydraulic;
         state(cpu);
+        surface::InfilBank kernel_bank;
+        std::vector<double> kernel_offered, kernel_applied;
+        double kernel_span = 0;
+        if (kernelInfiltrationCheckpointing()) {
+            std::string profile;
+            state(profile);
+            if (profile != kernelInfiltrationProfile())
+                return "Router checkpoint infiltration memory profile differs: saved \"" + profile +
+                       "\", model \"" + kernelInfiltrationProfile() + "\".";
+            kernel_bank = infil_.bank();
+            kernel_bank.checkpoint(state, false);
+            kernel_bank.checkpointSnapshot(state);
+            kernel_bank.validateCheckpoint(infil_.bank());
+            state(kernel_offered, kernel_applied, kernel_span);
+            const std::size_t n_memory = infil_.appliedMemory() ? mesh_.tri_area.size() : 0;
+            if (kernel_offered.size() != n_memory || kernel_applied.size() != n_memory)
+                return "Router checkpoint infiltration memory ledger shape differs.";
+            for (const auto* row : {&kernel_offered, &kernel_applied})
+                for (double v : *row)
+                    if (!std::isfinite(v) || v < 0)
+                        return "Invalid router checkpoint infiltration memory ledger.";
+            // The span accounted since the last refresh runs from one routing step (the refresh
+            // step itself) to the whole INFIL_STEP (the step before the next refresh).
+            if (!std::isfinite(kernel_span) || kernel_span < 0 ||
+                kernel_span > infil_.stepSeconds() * (1 + 1e-9))
+                return "Invalid router checkpoint infiltration memory span.";
+        }
+        const auto install_kernel_only = [&]() noexcept {
+            if (!kernelInfiltrationCheckpointing())
+                return;
+            infil_.bank() = std::move(kernel_bank);
+            infil_offered_since_ = std::move(kernel_offered);
+            infil_applied_since_ = std::move(kernel_applied);
+            infil_span_since_ = kernel_span;
+        };
+        std::vector<double> lids;
+        if (sealedLidCheckpointing(ctx)) {
+            std::string profile;
+            state(profile, lids);
+            if (profile != sealedLidProfile(ctx))
+                return "Router checkpoint sealed-lid profile differs (the lid nodes, their "
+                       "SurDepth or their BLOWOUT_DURATION changed).";
+            if (lids.size() != 5 * ctx.coupled_lid_nodes.size())
+                return "Router checkpoint sealed-lid shape differs.";
+            for (std::size_t k = 0; k < ctx.coupled_lid_nodes.size(); ++k) {
+                const double lid = lids[5 * k], remaining = lids[5 * k + 1],
+                             count = lids[5 * k + 2], blown = lids[5 * k + 3],
+                             first = lids[5 * k + 4];
+                const bool open = lid == SimulationContext::kLidOpen;
+                if (!(open || lid == SimulationContext::kLidSealed) ||
+                    (open ? !(remaining >= 0.0) : remaining != -1.0) || !(count >= 0.0) ||
+                    count != std::floor(count) || count > 2147483647.0 || !std::isfinite(blown) ||
+                    blown < 0.0 || !std::isfinite(first) || first < 0.0 ||
+                    ((count == 0.0) != (first == 0.0)))
+                    return "Invalid router checkpoint sealed-lid state.";
+            }
+        }
+        const auto install_kernel = [&]() noexcept {
+            install_kernel_only();
+            for (std::size_t k = 0; k < ctx.coupled_lid_nodes.size() && !lids.empty(); ++k) {
+                const auto i = static_cast<std::size_t>(ctx.coupled_lid_nodes[k]);
+                ctx.coupled_lid_sealed[i] = static_cast<std::uint8_t>(lids[5 * k]);
+                ctx.coupled_blowout_remaining[i] = lids[5 * k + 1];
+                ctx.coupled_blowout_count[i] = static_cast<int>(lids[5 * k + 2]);
+                ctx.coupled_time_blown[i] = lids[5 * k + 3];
+                ctx.coupled_first_blowout[i] = lids[5 * k + 4];
+            }
+        };
         if (channel.active()) {
             std::string profile;
             state(profile);
@@ -1842,8 +1983,18 @@ std::string SurfaceRouter2D::loadCheckpointBytes(
         if (joint_hydraulic_) {
             prepared = joint_hydraulic_->prepareCheckpointBytes(
                 ctx, std::move(hydraulic), &clock, &snapshot.delivery, &snapshot.feedback);
-            if (engine_storage && clock[0] > 0)
-                Router::validateSessionStorage(prepared, ctx, *engine_storage, engine_routed);
+            if (engine_storage && clock[0] > 0) {
+                // The checkpoint's lids, not the fresh target's, decide which nodes pond.
+                std::vector<std::uint8_t> staged_lids;
+                if (!lids.empty()) {
+                    staged_lids = ctx.coupled_lid_sealed;
+                    for (std::size_t k = 0; k < ctx.coupled_lid_nodes.size(); ++k)
+                        staged_lids[static_cast<std::size_t>(ctx.coupled_lid_nodes[k])] =
+                            static_cast<std::uint8_t>(lids[5 * k]);
+                }
+                Router::validateSessionStorage(prepared, ctx, *engine_storage, engine_routed,
+                                               staged_lids.empty() ? nullptr : &staged_lids);
+            }
         }
         if (standaloneRk2Checkpointing()) {
             if (validate_source)
@@ -1924,6 +2075,7 @@ std::string SurfaceRouter2D::loadCheckpointBytes(
             }
             if (joint_hydraulic_)
                 joint_hydraulic_->installCheckpoint(ctx, std::move(prepared));
+            install_kernel();
             snapshot.install(*this, ctx);
             return {};
         }
@@ -1946,6 +2098,7 @@ std::string SurfaceRouter2D::loadCheckpointBytes(
         if (joint_hydraulic_)
             joint_hydraulic_->installCheckpoint(ctx, std::move(prepared));
         channel_ground_ = std::move(channel);
+        install_kernel();
         snapshot.install(*this, ctx);
         return {};
     } catch (const std::exception& e) {

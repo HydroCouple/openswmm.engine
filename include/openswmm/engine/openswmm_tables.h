@@ -122,7 +122,9 @@ SWMM_ENGINE_API int swmm_timeseries_add(SWMM_Engine engine, const char* id);
  *
  * @details Curve types use the unified TableType codes: 1=STORAGE,
  *          2=DIVERSION, 3=RATING, 4=SHAPE, 5=CONTROL, 6=TIDAL,
- *          7..11=PUMP1..PUMP5. Code 0 denotes TIMESERIES, not STORAGE.
+ *          7..11=PUMP1..PUMP5, 12=WEIR, 13=XPOLYGON (a POLYGON
+ *          cross-section boundary: see swmm_curve_add_vertex). Code 0 denotes
+ *          TIMESERIES, not STORAGE.
  *
  * @param[in] engine Engine handle (SWMM_STATE_BUILDING or SWMM_STATE_OPENED).
  * @param[in] id Unique null-terminated identifier.
@@ -159,9 +161,69 @@ SWMM_ENGINE_API int swmm_curve_add(SWMM_Engine engine, const char* id, int type)
  *     returns SWMM_ERR_BADINDEX. No lifecycle, finite-value or ascending-x validation is imposed;
  *     the point appends in insertion order and does not reset the existing lookup cursor. Caller
  *     must maintain a usable ordered table. Time-series x is an absolute SWMM DateTime; curve x/y
- *     units depend on curve type.
+ *     units depend on curve type. On an XPOLYGON curve the point is a vertex joined to the next
+ *     by a straight segment (bulge 0); use swmm_curve_add_vertex for an arc.
  */
 SWMM_ENGINE_API int swmm_table_add_point(SWMM_Engine engine, int idx, double x, double y);
+
+/**
+ * @brief Append a vertex (x, y, bulge) to an XPOLYGON curve.
+ *
+ * @details An XPOLYGON curve is the boundary of a POLYGON cross-section: vertex i joins vertex
+ *          i+1 (and the last joins the first) by a straight segment when its bulge is 0, or by a
+ *          circular arc whose bulge is tan(theta/4) for the included angle theta (the DXF
+ *          convention; positive bulges bow to the left of the direction of travel). Coordinates
+ *          are in the curve's own units; the link's `[XSECTIONS]` scale multiplies them.
+ *
+ * @param[in] engine Engine handle.
+ * @param[in] idx Zero-based table index of an XPOLYGON curve.
+ * @param[in] x Vertex abscissa.
+ * @param[in] y Vertex ordinate.
+ * @param[in] bulge Arc bulge from this vertex to the next, in [-1, 1]; 0 for a straight segment.
+ * @returns SWMM_OK; SWMM_ERR_BADHANDLE, SWMM_ERR_BADINDEX; SWMM_ERR_BADPARAM when the table is
+ *          not an XPOLYGON curve, a value is not finite, or |bulge| > 1.
+ *
+ * @note No lifecycle guard, like swmm_table_add_point. The chain is validated as a whole when the
+ *     model opens (or by swmm_curve_set_vertices and swmm_xsect_validate_boundary), not here, so a
+ *     boundary can be built one vertex at a time.
+ */
+SWMM_ENGINE_API int swmm_curve_add_vertex(SWMM_Engine engine, int idx, double x, double y,
+                                          double bulge);
+
+/**
+ * @brief Read a vertex (x, y, bulge) of a curve.
+ *
+ * @param[in] engine Engine handle.
+ * @param[in] idx Zero-based table index.
+ * @param[in] pt_idx Zero-based vertex index.
+ * @param[out] x Receives the abscissa; may be NULL.
+ * @param[out] y Receives the ordinate; may be NULL.
+ * @param[out] bulge Receives the arc bulge from this vertex to the next (0 for a straight segment
+ *     and for every table that is not an XPOLYGON curve); may be NULL.
+ * @returns SWMM_OK; SWMM_ERR_BADHANDLE; SWMM_ERR_BADINDEX for a table or vertex index out of range.
+ */
+SWMM_ENGINE_API int swmm_curve_get_vertex(SWMM_Engine engine, int idx, int pt_idx, double* x,
+                                          double* y, double* bulge);
+
+/**
+ * @brief Replace every vertex of an XPOLYGON curve with a validated closed chain.
+ *
+ * @details The chain is checked as swmm_link_set_polygon checks a boundary: at least 3 vertices,
+ *          finite values, |bulge| <= 1, no two non-adjacent chords crossing, non-zero area. A chain
+ *          that fails leaves the curve exactly as it was.
+ *
+ * @param[in] engine Engine handle (SWMM_STATE_BUILDING or SWMM_STATE_OPENED).
+ * @param[in] idx Zero-based table index of an XPOLYGON curve.
+ * @param[in] x Vertex abscissas, @p n of them.
+ * @param[in] y Vertex ordinates, @p n of them.
+ * @param[in] bulge Arc bulges, @p n of them, or NULL for straight segments throughout.
+ * @param[in] n Vertex count (>= 3).
+ * @returns SWMM_OK; SWMM_ERR_BADHANDLE, SWMM_ERR_BADINDEX, SWMM_ERR_LIFECYCLE; SWMM_ERR_BADPARAM
+ *          when the table is not an XPOLYGON curve or an array is NULL with n > 0;
+ *          SWMM_ERR_GEOMETRY when the chain is not a valid simple closed boundary.
+ */
+SWMM_ENGINE_API int swmm_curve_set_vertices(SWMM_Engine engine, int idx, const double* x,
+                                            const double* y, const double* bulge, int n);
 
 /**
  * @brief Get the number of data points in a table.
@@ -207,13 +269,15 @@ SWMM_ENGINE_API int swmm_table_get_point(SWMM_Engine engine, int idx, int pt_idx
 SWMM_ENGINE_API int swmm_table_clear(SWMM_Engine engine, int idx);
 
 /** Preflight a complete ordered table payload without mutation. Requires BUILDING/OPENED;
- * finite values and strictly increasing X, valid relative prefix/anchor. Arrays borrowed. */
+ * finite values and strictly increasing X (an XPOLYGON curve's vertices are exempt from the
+ * ordering, being a closed chain), valid relative prefix/anchor. Arrays borrowed. */
 SWMM_ENGINE_API int swmm_table_validate_points(SWMM_Engine engine, int idx, const double* x,
                                                const double* y, int count, int relative_count,
                                                double anchor);
 /** Atomically publish validated points/relative metadata and an optional timeseries FILE token.
  * A null token preserves the binding. Non-null empty token detaches to inline. Existing id/type
- * and comment are preserved; cursor/stream caches reset. All allocations precede publication. */
+ * and comment are preserved; cursor/stream caches reset. All allocations precede publication. On
+ * an XPOLYGON curve every segment becomes straight; use swmm_curve_set_vertices to keep arcs. */
 SWMM_ENGINE_API int swmm_table_replace_points(SWMM_Engine engine, int idx, const double* x,
                                               const double* y, int count, int relative_count,
                                               double anchor, const char* file_token);
@@ -486,12 +550,15 @@ SWMM_ENGINE_API int swmm_pattern_rename(SWMM_Engine engine, int idx, const char*
 SWMM_ENGINE_API int swmm_table_rename(SWMM_Engine engine, int idx, const char* newId);
 
 /**
- * @brief Change a curve's type (STORAGE … PUMP5) in place, keeping its points
+ * @brief Change a curve's type (STORAGE … XPOLYGON) in place, keeping its points
  *        and every reference to it.
+ *
+ * @details Becoming an XPOLYGON curve gives every existing point a straight segment (bulge 0);
+ *          leaving the type drops the bulges.
  *
  * @param[in] engine Engine handle (SWMM_STATE_BUILDING or SWMM_STATE_OPENED).
  * @param[in] idx Zero-based table index of a curve.
- * @param[in] type New curve type code (1 = STORAGE … 11 = PUMP5).
+ * @param[in] type New curve type code (1 = STORAGE … 11 = PUMP5, 12 = WEIR, 13 = XPOLYGON).
  * @returns SWMM_OK on success; SWMM_ERR_BADPARAM if @p idx is a timeseries or
  *          @p type is not a curve type; SWMM_ERR_LIFECYCLE if not editable;
  *          SWMM_ERR_BADINDEX if @p idx is out of range.

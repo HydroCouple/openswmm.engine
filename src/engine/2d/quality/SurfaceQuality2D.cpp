@@ -33,6 +33,7 @@
 #include "core/ProcessPerf.hpp"
 #include "core/PolygonRings.hpp"
 #include "SurfaceQuality2D.hpp"
+#include "../Math2D.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -113,9 +114,9 @@ double buildupAt(int type, double c0, double c1, double c2, double days) {
         return 0.0;
     switch (type) {
     case 1:
-        return std::min(c1 * std::pow(days, c2), c0); // POW
+        return std::min(c1 * ::openswmm::twoD::libm::pow(days, c2), c0); // POW
     case 2:
-        return c0 * (1.0 - std::exp(-c1 * days)); // EXP
+        return c0 * (1.0 - ::openswmm::twoD::libm::exp(-c1 * days)); // EXP
     case 3:
         return (c2 + days > 0.0) ? c0 * days / (c2 + days) : 0.0; // SAT
     default:
@@ -311,9 +312,9 @@ void SurfaceQuality2D::loadParams(const SimulationContext& ctx) {
             }
             // refreshLanduseParams(): time to reach 99.9 % of the maximum
             if (P.bu_type == 2 && P.c1 > 0.0)
-                P.max_days = -std::log(0.001) / P.c1;
+                P.max_days = -::openswmm::twoD::libm::log(0.001) / P.c1;
             else if (P.bu_type == 1 && P.c1 > 0.0 && P.c2 > 0.0 && P.c0 > 0.0)
-                P.max_days = std::pow(P.c0 / P.c1, 1.0 / P.c2);
+                P.max_days = ::openswmm::twoD::libm::pow(P.c0 / P.c1, 1.0 / P.c2);
             else if (P.bu_type == 3 && P.c2 > 0.0 && P.c0 > 0.0)
                 P.max_days = 999.0 * P.c2;
         }
@@ -731,11 +732,13 @@ void SurfaceQuality2D::step(const SimulationContext& ctx, const MeshData& mesh,
                         if (B > 0.0) {
                             switch (P.bu_type) {
                             case 1:
-                                days = (P.c1 * P.c2 > 0.0) ? std::pow(B / P.c1, 1.0 / P.c2) : 0.0;
+                                days = (P.c1 * P.c2 > 0.0)
+                                           ? ::openswmm::twoD::libm::pow(B / P.c1, 1.0 / P.c2)
+                                           : 0.0;
                                 break;
                             case 2:
                                 days = (P.c0 * P.c1 > 0.0 && B < P.c0)
-                                           ? -std::log(1.0 - B / P.c0) / P.c1
+                                           ? -::openswmm::twoD::libm::log(1.0 - B / P.c0) / P.c1
                                            : 0.0;
                                 break;
                             case 3:
@@ -776,10 +779,12 @@ void SurfaceQuality2D::step(const SimulationContext& ctx, const MeshData& mesh,
                         break; // EMC, the land use's share
                     case 1:
                         if (B > 0.0)
-                            w_row = (P.coeff / 3600.0) * std::pow(q_expon, P.expon) * b_mass_row;
+                            w_row = (P.coeff / 3600.0) *
+                                    ::openswmm::twoD::libm::pow(q_expon, P.expon) * b_mass_row;
                         break; // EXP
                     case 2:
-                        w_row = P.coeff * std::pow(q_flow * frac, P.expon) / 1000.0;
+                        w_row =
+                            P.coeff * ::openswmm::twoD::libm::pow(q_flow * frac, P.expon) / 1000.0;
                         break; // RC on the land use's flow
                     default:
                         break;

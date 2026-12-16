@@ -221,3 +221,60 @@ TEST(StorageExfilGeometry, FixedStageGreenAmptGeometryBenchmark) {
     EXPECT_LT(max_cumulative_err, 3e-3)
         << "Cumulative exfil max error " << max_cumulative_err << " ft^3 exceeds 3e-3 ft^3";
 }
+// Issue #23 (USEPA #167). A storage curve that widens and then narrows, such
+// as an underground chamber: legacy exfil_getLoss takes the bank area as
+// MIN(area, bankMaxArea) - btmArea, where bankMaxArea is the area at the top
+// of the curve's first rising run (bankMaxDepth). Above that depth the surface
+// area shrinks again, so the bank area, and the exfiltration with it, fell as
+// the chamber filled, although the walls below the widest point stay wet.
+// Above bankMaxDepth the bank area is now bankMaxArea - btmArea, in legacy
+// 5.3.0 and here alike; below it nothing changes, and neither does any curve
+// whose area never falls after its first maximum.
+//
+// Chamber (US units, ft and ft2): 0:100, 1:300, 2:500, 3:300, 4:100, so
+// btmArea = 100, bankMaxArea = 500 at bankMaxDepth = 2. A zero initial moisture
+// deficit makes both rates the constant Ks, so the loss is exactly
+// Ks * (btmArea + bank area) at any depth held fixed.
+TEST(StorageExfilGeometry, ChamberBankAreaStaysAtItsWidestAboveThePeak) {
+    SimulationContext ctx;
+    auto& nodes = ctx.nodes;
+    nodes.resize(1);
+    nodes.full_depth[0] = 4.0;
+    const int sr = ctx.node_subtypes.set_node_type(nodes, 0, NodeType::STORAGE);
+    auto& S = ctx.node_subtypes.storages;
+    const auto ur = static_cast<std::size_t>(sr);
+    const int ci = ctx.tables.add("Chamber", TableType::CURVE_STORAGE);
+    ctx.tables[ci].x = {0.0, 1.0, 2.0, 3.0, 4.0};
+    ctx.tables[ci].y = {100.0, 300.0, 500.0, 300.0, 100.0};
+    S.curve[ur] = ci;
+    S.exfil_suction[ur] = 6.0;
+    S.exfil_ksat[ur] = 4.32; // in/hr -> Ks = 1.0e-4 ft/s
+    S.exfil_imd[ur] = 0.0;   // constant rate Ks
+    nodes.volume[0] = 1.0e9; // only the depth matters here
+
+    exfil::ExfilSolver solver;
+    solver.init(ctx);
+    const auto& st = solver.state();
+    ASSERT_EQ(st.count, 1);
+    EXPECT_DOUBLE_EQ(st.btm_area[0], 100.0);
+    EXPECT_DOUBLE_EQ(st.bank_max_area[0], 500.0);
+    EXPECT_DOUBLE_EQ(st.bank_max_depth[0], 2.0);
+
+    const double Ks = 4.32 / 12.0 / 3600.0;
+    struct Point {
+        double depth, bank_area;
+    };
+    const Point points[] = {
+        {0.5, 100.0}, // rising run: 200 - 100
+        {2.0, 400.0}, // the widest point
+        {2.5, 400.0}, // area 400 here; legacy took 400 - 100 = 300
+        {3.0, 400.0}, // area 300 here; legacy took 200
+        {3.5, 400.0}, // area 200 here; legacy took 100
+    };
+    for (const auto& p : points) {
+        SCOPED_TRACE(p.depth);
+        nodes.depth[0] = p.depth;
+        solver.computeAll(ctx, 60.0);
+        EXPECT_NEAR(S.exfil_rate[ur], Ks * (100.0 + p.bank_area), 1e-12);
+    }
+}

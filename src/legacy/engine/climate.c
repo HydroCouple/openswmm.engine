@@ -196,20 +196,28 @@ static double Tmin;
  */
 static double Tmax;
 /*!
- * \var Trng
- * \brief 1/2 range of daily temperatures
+ * \var TminNext
+ * \brief Next day's min. temp. (deg F)
  */
-static double Trng;
+static double TminNext;
+
 /*!
- * \var Trng1
- * \brief Previous day's max - current day's min temperature
+ * \var HrsrNext
+ * \brief Next day's sunrise hour
  */
-static double Trng1;
+static double HrsrNext;
+
 /*!
- * \var Tave
- * \brief Average daily temperature (deg F)
+ * \var HrssPrev
+ * \brief Previous day's hour of max. temp.
  */
-static double Tave;
+static double HrssPrev;
+
+/*!
+ * \var TmaxPrev
+ * \brief Previous day's max. temp. (deg F)
+ */
+static double TmaxPrev;
 /*!
  * \var Hrsr
  * \brief Time of min. temp. (hrs)
@@ -220,21 +228,6 @@ static double Hrsr;
  * \brief Time of max. temp. (hrs)
  */
 static double Hrss;
-/*!
- * \var Hrday
- * \brief Avg. of min/max temp times
- */
-static double Hrday;
-/*!
- * \var Dhrdy
- * \brief Hrs. between min. & max. temp. times
- */
-static double Dhrdy;
-/*!
- * \var Dydif
- * \brief Hrs. between max. & min. temp. times
- */
-static double Dydif;
 /*!
  * \var LastDay
  * \brief Date of last day with temp. data
@@ -309,6 +302,30 @@ static double FileValue[4]; // current day's values of climate data
  * \brief Month's worth of daily climate data
  */
 static double FileData[4][32]; // month's worth of daily climate data
+
+/*!
+ * \var FileDataNext
+ * \brief Following month's daily climate data, read ahead for FileTminNext
+ */
+static double FileDataNext[4][32];
+
+/*!
+ * \var FileNextYear, FileNextMonth
+ * \brief Month held in FileDataNext (0 = none)
+ */
+static int FileNextYear, FileNextMonth;
+
+/*!
+ * \var FileTminNext
+ * \brief Next day's min. temp. from the file (MISSING if none)
+ */
+static double FileTminNext;
+
+/*!
+ * \var FileTarget
+ * \brief Month buffer the file line parsers fill
+ */
+static double (*FileTarget)[32] = FileData;
 
 /*!
  * \var FileLine
@@ -402,6 +419,10 @@ static void readDLY0204FileLine(int* y, int* m);
  * \brief Reads next month's worth of data from a GHCND climate file.
  */
 static void readFileValues(void);
+static void readMonthValues(int year, int month, double data[][32]);
+static void setFileTminNext(void);
+static double getSunriseHour(int day);
+static double getContinuousTemp(double hour);
 
 /*!
  * \brief Finds date for next change in evaporation after the current date.
@@ -513,9 +534,6 @@ static void parseGhcndFileLine(void);
  * \return Climate variable value in SWMM's internal units
  */
 static double convertGhcndValue(int var, double v);
-/*!
- * \}
- */
 
 /*!
  * @see Declaration contract for climate_readParams().
@@ -906,12 +924,14 @@ void climate_openFile() {
     if (!ErrorCode) {
         FileElapsedDays = 0;
         FileLastDay = datetime_daysPerMonth(FileYear, FileMonth);
+        FileNextYear = FileNextMonth = 0;
         readFileValues();
         for (i = TMIN; i <= WIND; i++) {
             if (FileData[i][FileDay] == MISSING)
                 continue;
             FileValue[i] = FileData[i][FileDay];
         }
+        setFileTminNext();
     }
 }
 
@@ -1054,7 +1074,12 @@ void updateFileValues(DateTime theDate) {
                 FileMonth = 1;
                 FileYear++;
             }
-            readFileValues();
+            if (FileNextYear == FileYear && FileNextMonth == FileMonth) {
+                // --- setFileTminNext() already read this month ahead
+                memcpy(FileData, FileDataNext, sizeof(FileData));
+                FileNextYear = FileNextMonth = 0;
+            } else
+                readFileValues();
             FileDay = 1;
             FileLastDay = datetime_daysPerMonth(FileYear, FileMonth);
         }
@@ -1066,7 +1091,36 @@ void updateFileValues(DateTime theDate) {
                 continue;
             FileValue[i] = FileData[i][FileDay];
         }
+        setFileTminNext();
     }
+}
+
+/*
+ * @see Declaration contract for setFileTminNext().
+ * \note local function. Finds the next day's min. temp. in the file, which
+ *       the night's temperature runs to, reading the following month ahead
+ *       when the current day is the last of its month (#14).
+ */
+void setFileTminNext() {
+    int y, m;
+
+    FileTminNext = MISSING;
+    if (FileDay < FileLastDay) {
+        FileTminNext = FileData[TMIN][FileDay + 1];
+        return;
+    }
+    y = FileYear;
+    m = FileMonth + 1;
+    if (m > 12) {
+        m = 1;
+        y++;
+    }
+    if (!(FileNextYear == y && FileNextMonth == m)) {
+        readMonthValues(y, m, FileDataNext);
+        FileNextYear = y;
+        FileNextMonth = m;
+    }
+    FileTminNext = FileDataNext[TMIN][1];
 }
 
 /*
@@ -1081,6 +1135,8 @@ void setTemp(DateTime theDate) {
     DateTime theDay; // calendar day
     double hour;     // hour of day
     double tmp;      // temporary temperature
+    double hrssPrev; // previous day's hour of max. temp.
+    int hadDay;      // TRUE if a previous day's max. temp. exists
 
     // --- see if a new day has started
     mon = datetime_monthOfYear(theDate);
@@ -1096,7 +1152,18 @@ void setTemp(DateTime theDate) {
                 Tmin = Tmax;
                 Tmax = tmp;
             }
+            hadDay = (Temp.tmax != MISSING);
+            hrssPrev = Hrss;
+            TmaxPrev = hadDay ? Temp.tmax : Tmax;
             updateTempTimes(day);
+            // --- the night runs to the next day's min. at its sunrise;
+            //     with no record for tomorrow it ends at today's min.
+            HrssPrev = hadDay ? hrssPrev : Hrss;
+            HrsrNext = getSunriseHour(day + 1);
+            if (FileTminNext == MISSING)
+                TminNext = Tmin;
+            else
+                TminNext = FileTminNext + Adjust.temp[datetime_monthOfYear(theDay + 1.0) - 1];
             if (Evap.type == TEMPERATURE_EVAP) {
                 updateTempMoveAve(Tmin, Tmax);
                 FileValue[EVAP] = getTempEvap(day, Tma.tAve, Tma.tRng);
@@ -1114,15 +1181,10 @@ void setTemp(DateTime theDate) {
     }
 
     // --- for min/max daily temps. from climate file,
-    //     compute hourly temp. by sinusoidal interp.
+    //     interpolate the hourly temp. between the daily extremes
     if (Temp.dataSource == FILE_TEMP) {
         hour = (theDate - theDay) * 24.0;
-        if (hour < Hrsr)
-            Temp.ta = Tmin + Trng1 / 2.0 * sin(PI / Dydif * (Hrsr - hour));
-        else if (hour >= Hrsr && hour <= Hrss)
-            Temp.ta = Tave + Trng * sin(PI / Dhrdy * (Hrday - hour));
-        else
-            Temp.ta = Tmax - Trng * sin(PI / Dydif * (hour - Hrss));
+        Temp.ta = getContinuousTemp(hour);
     }
 
     // --- for user-supplied temperature time series,
@@ -1250,16 +1312,62 @@ void updateTempTimes(int day) {
     hrang = 3.8197 * arg;
     Hrsr = 12.0 - hrang + Temp.dtlong;
     Hrss = 12.0 + hrang + Temp.dtlong - 3.0;
-    Dhrdy = Hrsr - Hrss;
-    Dydif = 24.0 + Hrsr - Hrss;
-    Hrday = (Hrsr + Hrss) / 2.0;
-    Tave = (Tmin + Tmax) / 2.0;
-    Trng = (Tmax - Tmin) / 2.0;
-    if (Temp.tmax == MISSING)
-        Trng1 = Tmax - Tmin;
-    else
-        Trng1 = Temp.tmax - Tmin;
     Temp.tmax = Tmax;
+}
+
+/*
+ * @see Declaration contract for getSunriseHour().
+ * \note local function. Sunrise hour of a day of the year, as updateTempTimes()
+ *       computes Hrsr; a day past the year's end continues the declination curve.
+ */
+double getSunriseHour(int day) {
+    double decl;
+    double arg;
+
+    decl = 0.40928 * cos(0.017202 * (172.0 - day));
+    arg = -tan(decl) * Temp.tanAnglat;
+    if (arg <= -1.0)
+        arg = PI;
+    else if (arg >= 1.0)
+        arg = 0.0;
+    else
+        arg = acos(arg);
+    return 12.0 - 3.8197 * arg + Temp.dtlong;
+}
+
+/*
+ * @see Declaration contract for getContinuousTemp().
+ * \note local function. Hourly temperature from the daily extremes (#14,
+ *       EPA SWMM #187): the hydrology manual's three periods, each a
+ *       half-cosine between the bracketing extremes, so the curve is
+ *       continuous across midnight: previous day's max. at its hour ->
+ *       today's min. at sunrise -> today's max. -> the next day's min. at its
+ *       sunrise. The SWMM 5 sinusoids ended the night at today's min. and
+ *       restarted at midnight from the next day's, a step of up to 20 deg F
+ *       between consecutive winter days.
+ */
+double getContinuousTemp(double hour) {
+    double from, to, x, span;
+
+    if (hour < Hrsr) {
+        from = TmaxPrev;
+        to = Tmin;
+        x = hour + 24.0 - HrssPrev;
+        span = 24.0 + Hrsr - HrssPrev;
+    } else if (hour <= Hrss) {
+        from = Tmin;
+        to = Tmax;
+        x = hour - Hrsr;
+        span = Hrss - Hrsr;
+    } else {
+        from = Tmax;
+        to = TminNext;
+        x = hour - Hrss;
+        span = 24.0 + HrsrNext - Hrss;
+    }
+    if (span <= 1.0e-10)
+        return to;
+    return from + (to - from) * (1.0 - cos(PI * x / span)) / 2.0;
 }
 
 /*
@@ -1427,13 +1535,25 @@ void readDLY0204FileLine(int* y, int* m) {
  * \note local function
  */
 void readFileValues() {
+    readMonthValues(FileYear, FileMonth, FileData);
+}
+
+/*
+ * @see Declaration contract for readMonthValues().
+ * \note local function. Reads one month's values into data, the file's
+ *       current month (readFileValues) or the following one read ahead
+ *       (setFileTminNext); the first line of a later month stays in
+ *       FileLine for the next read.
+ */
+void readMonthValues(int year, int month, double data[][32]) {
     int i, j;
     int y, m;
 
-    // --- initialize FileData array to missing values
+    // --- initialize data array to missing values
+    FileTarget = data;
     for (i = 0; i < MAXCLIMATEVARS; i++) {
         for (j = 0; j < MAXDAYSPERMONTH; j++)
-            FileData[i][j] = MISSING;
+            FileTarget[i][j] = MISSING;
     }
 
     while (!ErrorCode) {
@@ -1441,7 +1561,7 @@ void readFileValues() {
         if (feof(Fclimate.file))
             return;
         readFileLine(&y, &m);
-        if (y > FileYear || m > FileMonth)
+        if (y > year || m > month)
             return;
 
         // --- parse climate values from file line
@@ -1489,7 +1609,7 @@ void parseUserFileLine() {
         x = atof(s0);
         if (UnitSystem == SI)
             x = 9. / 5. * x + 32.0;
-        FileData[TMAX][d] = x;
+        FileTarget[TMAX][d] = x;
     }
 
     // --- process TMIN
@@ -1497,16 +1617,16 @@ void parseUserFileLine() {
         x = atof(s1);
         if (UnitSystem == SI)
             x = 9. / 5. * x + 32.0;
-        FileData[TMIN][d] = x;
+        FileTarget[TMIN][d] = x;
     }
 
     // --- process EVAP
     if (strlen(s2) > 0 && *s2 != '*')
-        FileData[EVAP][d] = atof(s2);
+        FileTarget[EVAP][d] = atof(s2);
 
     // --- process WIND
     if (strlen(s3) > 0 && *s3 != '*')
-        FileData[WIND][d] = atof(s3);
+        FileTarget[WIND][d] = atof(s3);
 }
 
 /*
@@ -1579,7 +1699,7 @@ void setTD3200FileValues(int i) {
                     x /= 24.0;
 
                 // --- store value
-                FileData[i][d] = x;
+                FileTarget[i][d] = x;
             }
         }
     }
@@ -1645,7 +1765,7 @@ void parseDLY0204FileLine() {
             default:
                 return;
             }
-            FileData[p][j] = x;
+            FileTarget[p][j] = x;
         }
     }
 }
@@ -1728,7 +1848,7 @@ void parseGhcndFileLine() {
         if (FileFieldPos[i] >= 0) {
             if (sscanf(&FileLine[FileFieldPos[i]], "%8lf", &v) > 0) {
                 if (fabs(v) < 9999.)
-                    FileData[i][d] = convertGhcndValue(i, v);
+                    FileTarget[i][d] = convertGhcndValue(i, v);
             }
         }
     }
@@ -1847,5 +1967,11 @@ void updateTempMoveAve(double tmin, double tmax) {
             Tma.front = 0;
     }
 }
+
+// The Climate_Local_Function group closes here so that its members' definitions
+// above belong to it as their prototypes do (Doxygen matches the two by group).
+/*!
+ * \}
+ */
 
 /** @} */ // Climate_File_Constants_and_Shared_Variables

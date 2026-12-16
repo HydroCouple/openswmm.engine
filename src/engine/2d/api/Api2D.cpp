@@ -56,6 +56,16 @@ int inactive2DError(openswmm::SWMMEngine& eng) {
 #define CHECK_2D_ACTIVE(eng)                                                                       \
     auto& router2d = eng->surfaceRouter2D();                                                       \
     if (!router2d.isActive())                                                                      \
+        return inactive2DError(*eng);                                                              \
+    router2d.ensureHostSurface(openswmm::twoD::ISurfaceSolver::kHostAll) /* plan S4: a device    \
+        backend's arrays are pulled once per window, on the first read */
+
+// Counter guard: the step counters and the run statistics are scalars the router keeps on the
+// host, so reading them pulls nothing (plan P3). A caller polling them between advances paid a
+// whole-array pull per poll, and that pull hid a stale host array from the identity gates.
+#define CHECK_2D_COUNTERS(eng)                                                                     \
+    auto& router2d = eng->surfaceRouter2D();                                                       \
+    if (!router2d.isActive())                                                                      \
     return inactive2DError(*eng)
 
 // Mesh-data edit/query guard: requires a parsed mesh but NOT an initialized
@@ -862,6 +872,41 @@ int swmm_2d_get_coupling_volume_bulk(SWMM_Engine engine, double* volumes) {
     return SWMM_OK;
 }
 
+int swmm_node_get_2d_lid_state(SWMM_Engine engine, int node_idx, int* state, double* time_blown,
+                               double* remaining) {
+    GET_ENGINE(engine);
+    if (!eng->surfaceRouter2D().isActive())
+        return inactive2DError(*eng);
+    const auto& ctx = eng->context();
+    if (node_idx < 0 || node_idx >= ctx.n_nodes())
+        return SWMM_ERR_BADINDEX;
+    if (!state)
+        return SWMM_ERR_BADPARAM;
+    const int code = ctx.lidStateCode(node_idx);
+    const auto i = static_cast<std::size_t>(node_idx);
+    *state = code;
+    if (time_blown)
+        *time_blown = code ? ctx.coupled_time_blown[i] : 0.0;
+    if (remaining) {
+        const double r = ctx.coupled_blowout_remaining[i];
+        *remaining = code != 2 ? 0.0 : std::isfinite(r) ? r : -1.0;
+    }
+    return SWMM_OK;
+}
+
+int swmm_node_get_2d_lid_states_bulk(SWMM_Engine engine, int* buf, int count) {
+    GET_ENGINE(engine);
+    if (!eng->surfaceRouter2D().isActive())
+        return inactive2DError(*eng);
+    if (!buf || count <= 0)
+        return SWMM_ERR_BADPARAM;
+    const auto& ctx = eng->context();
+    const int n = std::min(count, ctx.n_nodes());
+    for (int i = 0; i < n; ++i)
+        buf[i] = ctx.lidStateCode(i);
+    return SWMM_OK;
+}
+
 int swmm_2d_get_heads_bulk(SWMM_Engine engine, double* heads) {
     GET_ENGINE(engine);
     CHECK_2D_ACTIVE(eng);
@@ -1163,7 +1208,7 @@ int swmm_2d_get_total_exchange_flow(SWMM_Engine engine, double* flow) {
 
 int swmm_2d_get_solver_steps(SWMM_Engine engine, long* steps) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_COUNTERS(eng);
     if (!steps)
         return SWMM_ERR_BADPARAM;
 
@@ -1173,7 +1218,7 @@ int swmm_2d_get_solver_steps(SWMM_Engine engine, long* steps) {
 
 int swmm_2d_get_solver_last_step(SWMM_Engine engine, double* h_last) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_COUNTERS(eng);
     if (!h_last)
         return SWMM_ERR_BADPARAM;
 
@@ -1183,7 +1228,7 @@ int swmm_2d_get_solver_last_step(SWMM_Engine engine, double* h_last) {
 
 int swmm_2d_get_run_stats(SWMM_Engine engine, SWMM_2DRunStats* stats) {
     GET_ENGINE(engine);
-    CHECK_2D_ACTIVE(eng);
+    CHECK_2D_COUNTERS(eng);
     if (!stats)
         return SWMM_ERR_BADPARAM;
 

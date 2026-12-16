@@ -72,6 +72,16 @@ using CDView = Kokkos::View<const double*, MemSpace>; ///< const double array
 using IView = Kokkos::View<int*, MemSpace>;           ///< mutable int array
 using CIView = Kokkos::View<const int*, MemSpace>;    ///< const int array
 
+/// Pinned host memory for the window packets (plan S7): a page-locked buffer on CUDA, HIP and
+/// SYCL, so the one transfer each way per window runs asynchronously on the solver's stream;
+/// plain host memory on a host-resident backend.
+#if defined(KOKKOS_HAS_SHARED_HOST_PINNED_SPACE)
+using PinnedHostSpace = Kokkos::SharedHostPinnedSpace;
+#else
+using PinnedHostSpace = Kokkos::HostSpace;
+#endif
+using PinnedView = Kokkos::View<double*, PinnedHostSpace>; ///< pinned host double array
+
 } // namespace openswmm::twoD::gpu
 
 #endif // OPENSWMM_ENGINE_2D_GPU_KOKKOS_TYPES_HPP

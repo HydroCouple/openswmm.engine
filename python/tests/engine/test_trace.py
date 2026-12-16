@@ -196,7 +196,8 @@ def test_prepare_file_id_mapping_errors_and_cancellation(tmp_path):
         nodes, links = trace.averages
         assert nodes[0].volume_m3 == pytest.approx(25)
         assert links[0].net_flow_m3s == pytest.approx(8 / 3)
-        assert links[0].travel_s == pytest.approx(10)
+        # 30 m at the flow-weighted speed, integral |Q||v| dt / integral |Q| dt = 4 m/s.
+        assert links[0].travel_s == pytest.approx(7.5)
         # Mean withdrawal is 1/6 m3/s while net link flow is 8/3 m3/s.
         result = trace.estimate('S')
         assert result.nodes[1].ratio == pytest.approx(16 / 17)

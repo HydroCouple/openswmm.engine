@@ -39,8 +39,8 @@ std::string model(bool positive) {
          "END_DATE 01/01/2026\nEND_TIME 00:00:01\nROUTING_STEP .0009765625\nVARIABLE_STEP 0\n"
          "REPORT_STEP 00:00:01\nTHREADS 1\nALLOW_PONDING YES\nIGNORE_QUALITY YES\n"
          "[STORAGE]\nTank -10 1 10 FUNCTIONAL 0 0 "
-      << 2 * .02832 / (.3048 * .3048 * .3048) << ' ' << 2 * .02832 / (.3048 * .3048 * .3048)
-      << " 0\n"
+      << 2 * .02832 / (.3048 * .3048 * .3048)
+      << " 0 0\n"
          "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nBACKEND CPU\nLTS_TIERS 1\n"
          "MAX_TIMESTEP .001953125\nCOUPLING_SYNC .001953125\nREPORT_2D NO\n[2D_VERTICES]\n";
     for (int k = 0; k < 3; ++k) {

@@ -21,7 +21,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "openswmm-gpu-omp"
-version = "6.0.0a4.dev2"
+version = "6.0.0a4"
 description = "OpenMP (Kokkos) GPU-plugin companion for the OpenSWMM 2D surface solver."
 requires-python = ">=3.10"
 readme = { file = "README.md", content-type = "text/markdown" }
@@ -41,7 +41,7 @@ classifiers = [
 # Runtime version-locked to the base package: the plugin and the engine share
 # the GpuPluginAbi C ABI, and the loader additionally enforces the ABI version
 # at dlopen() time (GpuPluginAbi.h OPENSWMM_GPU_ABI_VERSION).
-dependencies = ["openswmm == 6.0.0a4.dev2"]
+dependencies = ["openswmm == 6.0.0a4"]
 
 [project.urls]
 Homepage   = "https://github.com/hydrocouple/openswmm.engine"
@@ -93,7 +93,7 @@ test-skip = "*"
 
 [tool.cibuildwheel.linux]
 # Bootstrap vcpkg inside the manylinux/musllinux container and pre-install the
-# engine manifest's `gpu` feature only (Kokkos + sundials[kokkos]); no default
+# engine manifest's `gpu` feature only (Kokkos); no default
 # features. cibuildwheel mounts the repo root at /project (the engine vcpkg.json
 # + overlays live there); this package is built from /project/packages/gpu-omp.
 before-all = """
@@ -152,19 +152,18 @@ if [ -d /host/vcpkg ]; then
   mv /host/vcpkg/downloads /tmp/vcpkg-downloads 2>/dev/null || true
   rm -rf /host/vcpkg
 fi
-retry git clone --depth 1 --branch "${VCPKG_REF:-2025.02.14}" https://github.com/microsoft/vcpkg.git /host/vcpkg
+retry git clone --depth 1 --branch "${VCPKG_REF:-2026.07.29}" https://github.com/microsoft/vcpkg.git /host/vcpkg
 if [ -d /tmp/vcpkg-downloads ]; then
   rm -rf /host/vcpkg/downloads
   mv /tmp/vcpkg-downloads /host/vcpkg/downloads
 fi
-/host/vcpkg/bootstrap-vcpkg.sh -disableMetrics
+retry /host/vcpkg/bootstrap-vcpkg.sh -disableMetrics
 /host/vcpkg/vcpkg install \
   --triplet "$VCPKG_TRIPLET" \
   --x-manifest-root /project \
   --x-install-root /host/vcpkg/installed \
   --x-no-default-features \
-  --x-feature gpu \
-  --x-feature hypre
+  --x-feature gpu
 """
 before-build = "pip install ninja"
 environment  = { VCPKG_ROOT = "/host/vcpkg", CMAKE_POLICY_VERSION_MINIMUM = "3.5", VCPKG_FORCE_SYSTEM_BINARIES = "1" }

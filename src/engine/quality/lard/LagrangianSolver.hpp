@@ -484,6 +484,9 @@ public:
      * assembly; receives node/segment mixing, pollutant decay, treatment/HRT/native kinetics and
      * diagnostics.
      * @param[in] dt Positive finite subinterval s.
+     * @param[in] start_fraction Fraction of the routing step already elapsed when this substep
+     * starts; the hydraulic state it routes against is interpolated there between the step's old
+     * and new values (0 at the step's start).
      * - Additional argument frac: Positive hydraulic interval fraction used on already
      * integrated qual_vol_in; external mass/scalar rates use dt independently, so fractions
      * across routing step must sum1.

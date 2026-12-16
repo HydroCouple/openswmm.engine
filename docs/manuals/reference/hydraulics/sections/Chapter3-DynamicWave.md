@@ -646,6 +646,22 @@ Section 3.3.2. It also contributes to the conduit's flow area when it
 rises above the full depth. It is not used when computing the conduit's
 hydraulic radius.
 
+Above the full depth the slot adds the integral of equation 3-30 from
+*Y*<sub>full</sub> to *Y* to the flow area, so the area keeps rising with
+depth. Because the slot narrows twentyfold between the crown and
+1.78 *Y*<sub>full</sub>, the width at the new depth is the narrowest one on a
+rising time step. A node whose head crossed the crown in a single step,
+as a filling bore carries it, rose by its inflow divided by that narrow
+width, and the conduit then held the top of the closed section and the
+slot up to the new depth: more water than had entered. For a conduit in
+subcritical flow (case one of Section 3.3.2) each width *W* in equation
+3-21 whose time step reaches above the full depth, at the start of the
+step or at the current trial depth, is therefore the change in flow area
+over the step divided by the change in depth,
+\f$W = \left( A(Y) - A(Y^{t}) \right)/\left( Y - Y^{t} \right)\f$,
+so the water a node's head change stores is the water the conduit
+gains.
+
 ### 3.3.7 Flooding and Ponding
 
 Each non-outfall node is assigned a maximum allowable head *H*<sub>max</sub> by
@@ -736,6 +752,17 @@ earlier in Section 3.2:
     head when it exceeds the node's maximum value. Otherwise a node's
     head cannot exceed its maximum value and any excess inflow it
     receives is lost from the system (see Section 3.3.7).
+
+Dynamic wave is not a shock-capturing scheme. A front advancing over a dry
+bed, as after a dam break or a sudden gate opening, lags the exact solution
+and the depths behind it can oscillate from node to node; this is the SWMM 5
+formulation and SWMM 5.2.4 gives the same result. On a frictionless strip
+with a 1 ft reservoir released onto a dry bed, the front (where the depth
+last exceeds 0.01 ft) is about 40 ft behind its exact position after 8 s, and
+reducing the time step does not close the gap. Use `FLOW_ROUTING FV`
+(Chapter 8) where the arrival of a dry-bed front matters: on the same strip
+it stays within about 10 ft of the exact position with a mean depth error
+near 2 % of the reservoir depth.
 
 ### 3.3.9 Dynamic Preissmann Slot
 
@@ -1168,9 +1195,10 @@ toward the node; at a sag both conduits contribute — using the street
 geometry and the design dimensions exactly as for a conduit-attribute
 inlet. The captured flow leaves the junction as a negative lateral
 inflow and enters the capture node as a positive one; the bypass
-continues down the street. When the capture node floods, its overflow
-returns to the street through the inlet as backflow, so the transfer runs
-in either direction. Placement `AUTOMATIC` resolves by slope: the node is
+continues down the street. The capture node neither surcharges nor
+floods: once its head reaches the street the inlet passes water by the
+head difference across it, back onto the street when the sewer is the
+higher (Section 7.6.6), so the transfer runs in either direction. Placement `AUTOMATIC` resolves by slope: the node is
 a sag when both conduits fall toward it, on-grade otherwise.
 
 **Continuity.** Unlike a plain virtual junction the node is *not*
@@ -1302,23 +1330,23 @@ negative-pressure siphon class — are finite-volume territory
 (@ref hydraulics_ref_ch8_finite_volume "Chapter 8"). DW TPA's value is
 sealed sub-crown behavior: no spurious geometry flip, no spurious
 flooding, and a head that recovers smoothly when inflow returns. On the
-rapid-filling laboratory case of Vasconcelos et al. (2006), DW TPA's
-bore arrival lands within 2 % of the finite-volume timing (10.25 s
-against 10.45 s), where the Sjőberg static slot arrives about 20 %
-early (8.35 s) — measured on the mixed-flow closure study of issue
-#156. Phase 6 of that study, scoring against the digitized laboratory
-record on a shared absolute threshold (head first exceeding 0.15 m at
-the 9.9 m station, measured at 6.69 s), places the columns in absolute
-terms: the dynamic slot lands 0.14 s early (6.55 s), the static slot
-at 9.95 s, DW TPA at 12.25 s, and EXTRAN at 14.35 s — so DW TPA's
-agreement with the finite-volume timing above is scheme consistency,
-not accuracy on this filling case (and the finite-volume columns'
-own timing there is compromised by a documented initial-condition
-seeding defect). On the negative-pressure siphon case, Phase 6
-measured every dynamic-wave column bottoming at 0.231–0.233 m of
-crest head against 0.1035 m for finite-volume TPA — the quantified
-form of the invert-floor limit above. To observe signed heads in the
-binary output file at all, set
+rapid-filling laboratory case of Vasconcelos et al. (2006), scored
+against the digitized laboratory record on a shared absolute threshold
+(head first exceeding 0.15 m at the 9.9 m station, measured at 6.69 s;
+the mixed-flow closure study of issue #156, re-measured 2026-11-25,
+hydraulics Chapter 8 §8.4.6), the finite-volume columns arrive at
+6.70–6.75 s and every dynamic-wave column late: the dynamic slot at
+7.70 s, DW TPA at 8.00 s, the static slot at 9.98 s and EXTRAN at
+14.37 s. DW TPA and the dynamic slot also put a brief pressurization
+spike (12–19 m of head for one or two report steps) on the virtual
+junction as the bore passes, which the slot does not. On the
+negative-pressure siphon case the same study measures EXTRAN and both
+slots bottoming at 0.232 m of crest head, DW TPA at 0.174 m (0.031 m
+above the crest invert, NSE 0.57 on the 14.1 m pressure trace against
+−0.5 to −0.6 for the other dynamic-wave columns) and finite-volume TPA
+at 0.1035 m, 0.040 m *below* the invert — the quantified form of the
+invert-floor limit above. To observe signed heads in the binary output
+file at all, set
 `REPORT_SIGNED_HEADS YES` (default `NO` preserves legacy bit-parity;
 the HEAD field then carries the true signed head while DEPTH stays
 floored — both solvers honor the option).
@@ -1772,7 +1800,7 @@ pair well.
 | Active dynamic slot | `SURCHARGE_METHOD DYNAMIC_SLOT`; node touches a conduit with *A*<sub>s</sub> > 0 | The slot geometry of Section 3.3.9 is rewritten each iteration, so the operator differs between iterates. |
 | Near the static slot cutoff | `SURCHARGE_METHOD SLOT`; node touches a closed conduit with \f$0.98 \leq \overline{Y}/Y_{full} \leq 1.02\f$ | The slot width of Equation 3-30 engages abruptly at the crown cutoff. |
 | TPA latch transition | `SURCHARGE_METHOD TPA`; node touches a conduit whose pressurized latch changed this routing step | A latch transition is a discrete operator switch (Section 3.3.11). Steadily latched or steadily free conduits remain eligible. |
-| Weir or orifice at its crown | Upstream hydraulic grade line at or above the structure crown; both end nodes | The flow equation switches discontinuously (weir to orifice; partial to full submergence). |
+| Weir or orifice at its crown | Upstream hydraulic grade line at or above the structure crown; both end nodes | The flow law changes branch at the crown: surcharged weirs switch discontinuously (weir to orifice), and side orifices enter the crown-transition blend band (Chapter 6, §6.2.3) where the flow is continuous but its slope switches at the crown and at the top of the band. |
 | Pump end nodes | Always; both end nodes of every pump | Pump on/off status is discrete. |
 
 Finally, a node is counted as converged only when both the plain

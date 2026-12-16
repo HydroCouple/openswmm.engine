@@ -406,10 +406,11 @@ std::vector<int> find_control_rule_refs(const SimulationContext& ctx,
  * @param[in,out] ctx Caller-owned editable BUILDING/OPENED context with aligned stores. Caller
  *     enforces lifecycle/index validity; no guards or solver-cache rebuild are provided here.
  * @param[in] node_idx Existing zero-based node index, validated by the caller.
+ * @param[out] record Optional; receives every step this delete takes, including its cascaded link
+ *     deletes, so DeleteRecord::restore can reverse it exactly. Must be empty.
  * @return Owned impact entries with static field-name literals and indices at the time each entry
  *     was recorded.
  */
-// record: optional; receives every step this delete takes, including its cascaded link deletes.
 CascadeResult delete_node(SimulationContext& ctx, int node_idx, DeleteRecord* record = nullptr);
 /**
  * @brief Delete a link.
@@ -423,10 +424,11 @@ CascadeResult delete_node(SimulationContext& ctx, int node_idx, DeleteRecord* re
  * @param[in,out] ctx Caller-owned editable BUILDING/OPENED context with aligned stores. Caller
  *     enforces lifecycle/index validity; no guards or solver-cache rebuild are provided here.
  * @param[in] link_idx Existing zero-based link index, validated by the caller.
+ * @param[out] record Optional; receives every step this delete takes, so DeleteRecord::restore
+ *     can reverse it exactly. Must be empty.
  * @return Owned impact entries with static field-name literals and indices at the time each entry
  *     was recorded.
  */
-// record: optional; receives every step this delete takes (see delete_gage).
 CascadeResult delete_link(SimulationContext& ctx, int link_idx, DeleteRecord* record = nullptr);
 /**
  * @brief Delete a subcatchment.
@@ -441,10 +443,11 @@ CascadeResult delete_link(SimulationContext& ctx, int link_idx, DeleteRecord* re
  * @param[in,out] ctx Caller-owned editable BUILDING/OPENED context with aligned stores. Caller
  *     enforces lifecycle/index validity; no guards or solver-cache rebuild are provided here.
  * @param[in] sc_idx Existing zero-based subcatchment index, validated by the caller.
+ * @param[out] record Optional; receives every step this delete takes, so DeleteRecord::restore
+ *     can reverse it exactly. Must be empty.
  * @return Owned impact entries with static field-name literals and indices at the time each entry
  *     was recorded.
  */
-// record: optional; receives every step this delete takes (see delete_gage).
 CascadeResult delete_subcatch(SimulationContext& ctx, int sc_idx, DeleteRecord* record = nullptr);
 /**
  * @brief Delete a rain gage.
@@ -477,6 +480,8 @@ CascadeResult delete_gage(SimulationContext& ctx, int gage_idx, DeleteRecord* re
  *     enforces lifecycle/index validity; no guards or solver-cache rebuild are provided here.
  * @param[in] indices Owned index-vector copy/move; every value must name an existing pre-batch
  *     node. Empty is a no-op; duplicates are deduplicated.
+ * @param[out] record Optional; receives every step of every delete in the batch, in order, so
+ *     DeleteRecord::restore can reverse the batch exactly. Must be empty.
  * @return Owned aggregate cascade report with each entry using the index at its sequential deletion
  *     time.
  */
@@ -494,6 +499,8 @@ CascadeResult delete_nodes_many(SimulationContext& ctx, std::vector<int> indices
  *     enforces lifecycle/index validity; no guards or solver-cache rebuild are provided here.
  * @param[in] indices Owned index-vector copy/move; every value must name an existing pre-batch
  *     link. Empty is a no-op; duplicates are deduplicated.
+ * @param[out] record Optional; receives every step of every delete in the batch, in order, so
+ *     DeleteRecord::restore can reverse the batch exactly. Must be empty.
  * @return Owned aggregate cascade report with each entry using the index at its sequential deletion
  *     time.
  */
@@ -511,6 +518,8 @@ CascadeResult delete_links_many(SimulationContext& ctx, std::vector<int> indices
  *     enforces lifecycle/index validity; no guards or solver-cache rebuild are provided here.
  * @param[in] indices Owned index-vector copy/move; every value must name an existing pre-batch
  *     subcatchment. Empty is a no-op; duplicates are deduplicated.
+ * @param[out] record Optional; receives every step of every delete in the batch, in order, so
+ *     DeleteRecord::restore can reverse the batch exactly. Must be empty.
  * @return Owned aggregate cascade report with each entry using the index at its sequential deletion
  *     time.
  */
@@ -528,6 +537,8 @@ CascadeResult delete_subcatches_many(SimulationContext& ctx, std::vector<int> in
  *     enforces lifecycle/index validity; no guards or solver-cache rebuild are provided here.
  * @param[in] indices Owned index-vector copy/move; every value must name an existing pre-batch rain
  *     gage. Empty is a no-op; duplicates are deduplicated.
+ * @param[out] record Optional; receives every step of every delete in the batch, in order, so
+ *     DeleteRecord::restore can reverse the batch exactly. Must be empty.
  * @return Owned aggregate cascade report with each entry using the index at its sequential deletion
  *     time.
  */

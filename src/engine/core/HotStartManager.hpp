@@ -422,6 +422,8 @@ public:
      * @param[in] path UTF-8 destination path overwritten by native binary serialization.
      * @param[in] engine_checkpoint Owned-by-caller opaque accepted-boundary SWMMEngine checkpoint bytes
      *     copied into the file; empty requests a partial native save.
+     * @param[out] bytes Optional; when non-null the file is encoded into this string instead of
+     *     being written to @p path.
      * @return Heap-allocated file on success, caller deletes it; NULL on handled refusal/IO failure
      *     with last_io_error().
      */
@@ -553,8 +555,11 @@ public:
      *                (legacy_runoff_size() doubles) for the caller to apply
      *                once the hydrology and quality state exist; when null the
      *                section is skipped with a warning.
-     * @returns 0 on success; non-zero error code otherwise (description in
-     *          last_io_error()).
+     * @returns 0 on success; 3 when the file is not a SWMM5 hot start file, its
+     *          header is cut short, or its object counts or flow units differ
+     *          from the model's (legacy ERROR 333); 4 when a section ends
+     *          before its records do (legacy ERROR 335); another non-zero code
+     *          otherwise. The description is in last_io_error().
      * @param[out] species Optional trailer destination for deferred surface-species application; NULL discards it.
      * @note Parsing applies records incrementally; later failure does not roll back earlier context mutations.
      */

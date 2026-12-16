@@ -89,7 +89,8 @@ SWMM_ENGINE_API const char* swmm_output2d_error(void);
  * @return SWMM_OK on success; BADHANDLE for a null reader, BADPARAM for an invalid
  *         or short destination, or the IO/allocation/backend errors described by open().
  * @details Paths are sorted lexicographically. Only hard links are followed; external
- *          and symbolic links are skipped. Excessive group nesting is rejected.
+ *          and symbolic links are skipped, and so are the unwritten datasets that stand
+ *          for NetCDF-4 dimensions without a variable. Excessive group nesting is rejected.
  *          A short buffer updates required without writing partial text. Even a size
  *          query enumerates the datasets and can fail during HDF5 access.
  */
@@ -124,7 +125,9 @@ SWMM_ENGINE_API int swmm_output2d_shape(SWMM_Output2D output, const char* datase
  * @param[in] capacity Available bytes in text, including its NUL terminator.
  * @param[out] required Required pointer receiving the complete byte count including NUL.
  * @return SWMM_OK, or BADHANDLE/BADPARAM/BADINDEX and backend/IO/allocation errors.
- * @note Names are enumerated in HDF5 name-index order. A too-small buffer updates
+ * @note Names are enumerated in HDF5 name-index order. Only string, integer and
+ *       floating attributes are listed, the ones swmm_output2d_attribute() reads; others,
+ *       such as NetCDF dimension links, are left out. A too-small buffer updates
  *       required but is not partially written; an object with no attributes needs one byte.
  */
 SWMM_ENGINE_API int swmm_output2d_attributes(SWMM_Output2D output, const char* object, char* text,

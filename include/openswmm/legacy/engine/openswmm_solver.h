@@ -399,6 +399,8 @@ typedef enum {
     swmm_POLLUT_SNOW_ONLY,
     /*! \brief Initial conveyance-network concentration (pre-start only) */
     swmm_POLLUT_INIT_CONCEN,
+    /*! \brief Default concentration of direct [INFLOWS] FLOW inflows (cInflow) */
+    swmm_POLLUT_INFLOW_CONCEN,
 } swmm_PollutProperty;
 
 /*!
@@ -697,7 +699,9 @@ typedef struct {
     double volFlooded;          /*!< Flooded volume (ft3) */
     double timeFlooded;         /*!< Total time flooded (seconds) */
     double timeSurcharged;      /*!< Total time surcharged (seconds) */
-    double timeCourantCritical; /*!< Number of Courant-critical events, not duration */
+    double timeCourantCritical; /*!< Number of Courant-critical events, not duration; SLOT
+                                     pressure-step events are counted separately and only
+                                     added in the report's Time-Step Critical Elements */
     double totLatFlow;          /*!< Lateral inflow volume (ft3) */
     double maxLatFlow;          /*!< Maximum lateral inflow (cfs) */
     double maxInflow;           /*!< Maximum total inflow (cfs) */

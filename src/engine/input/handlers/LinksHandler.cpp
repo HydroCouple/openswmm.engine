@@ -50,6 +50,7 @@
 
 #include "../InputParseUtils.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <limits>
 #include <string>
@@ -222,9 +223,15 @@ void handle_pumps(SimulationContext& ctx, const std::vector<std::string>& lines)
             ctx.links.pump_curve_name[idx] = tok[3];
             ctx.link_subtypes.pumps.curve[upr] = ctx.find_curve(tok[3]);
         }
-        // tok[4]: init status (ON/OFF)
+        // tok[4]: init status (legacy link.c pump_readParams: findmatch over OffOnWords,
+        // ERROR 205 when the word begins with neither OFF nor ON)
         if (tok.size() > 4) {
-            const bool on = Tokenizer::to_upper(tok[4]) == "ON";
+            const int state = legacy_findmatch(tok[4], {"OFF", "ON"});
+            if (state < 0) {
+                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[4]));
+                continue;
+            }
+            const bool on = state == 1;
             ctx.link_subtypes.pumps.init_state[upr] = on ? uint8_t{1} : uint8_t{0};
             double init_val = on ? 1.0 : 0.0;
             ctx.links.setting[idx] = init_val;
@@ -275,19 +282,31 @@ void handle_orifices(SimulationContext& ctx, const std::vector<std::string>& lin
         const int orr = ctx.link_subtypes.set_link_type(ctx.links, idx, LinkType::ORIFICE);
         const auto uorr = static_cast<std::size_t>(orr);
         set_link_nodes(ctx, idx, tok[1], tok[2]);
-        // tok[3]: SIDE or BOTTOM → orifice_type (0=BOTTOM, 1=SIDE)
-        if (tok.size() > 3)
-            ctx.link_subtypes.orifices.orifice_type[uorr] =
-                (Tokenizer::to_upper(tok[3]) == "SIDE") ? 1.0 : 0.0;
+        // tok[3]: SIDE or BOTTOM → orifice_type (0=BOTTOM, 1=SIDE); legacy
+        // orifice_readParams reads OrificeTypeWords with findmatch, ERROR 205 otherwise
+        if (tok.size() > 3) {
+            const int otype = legacy_findmatch(tok[3], {"SIDE", "BOTTOM"});
+            if (otype < 0) {
+                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[3]));
+                continue;
+            }
+            ctx.link_subtypes.orifices.orifice_type[uorr] = otype == 0 ? 1.0 : 0.0;
+        }
         // tok[4]: offset (height above invert)
         if (tok.size() > 4)
             ctx.links.offset1[idx] = offsetToken(ctx, tok[4]);
         // tok[5]: discharge coefficient
         if (tok.size() > 5)
             ctx.link_subtypes.orifices.cd[uorr] = to_double(tok[5]);
-        // tok[6]: flap gate (YES/NO)
-        if (tok.size() > 6)
-            ctx.links.has_flap_gate[idx] = Tokenizer::parse_boolean(tok[6]);
+        // tok[6]: flap gate (YES/NO; legacy findmatch, ERROR 205 otherwise)
+        if (tok.size() > 6) {
+            const int gated = legacy_no_yes(tok[6]);
+            if (gated < 0) {
+                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[6]));
+                continue;
+            }
+            ctx.links.has_flap_gate[idx] = gated == 1;
+        }
         // tok[7]: open/close time (seconds)
         if (tok.size() > 7)
             ctx.link_subtypes.orifices.orate[uorr] = to_double(tok[7]);
@@ -333,18 +352,17 @@ void handle_weirs(SimulationContext& ctx, const std::vector<std::string>& lines)
         const auto uwr = static_cast<std::size_t>(wr);
         set_link_nodes(ctx, idx, tok[1], tok[2]);
         // tok[3]: weir type (TRANSVERSE=0, SIDEFLOW=1, V-NOTCH=2, TRAPEZOIDAL=3,
-        // ROADWAY=4 — legacy WeirTypeWords order)
+        // ROADWAY=4 — legacy WeirTypeWords order, read with findmatch in
+        // weir_readParams; ERROR 205 when none matches)
         double wt = 0.0;
         if (tok.size() > 3) {
-            std::string wtype = Tokenizer::to_upper(tok[3]);
-            if (wtype == "SIDEFLOW")
-                wt = 1.0;
-            else if (wtype == "V-NOTCH")
-                wt = 2.0;
-            else if (wtype == "TRAPEZOIDAL")
-                wt = 3.0;
-            else if (wtype == "ROADWAY")
-                wt = 4.0;
+            const int wtype = legacy_findmatch(
+                tok[3], {"TRANSVERSE", "SIDEFLOW", "V-NOTCH", "TRAPEZOIDAL", "ROADWAY"});
+            if (wtype < 0) {
+                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[3]));
+                continue;
+            }
+            wt = wtype;
             ctx.link_subtypes.weirs.weir_type[uwr] = wt;
         }
         // tok[4]: crest height (above invert)
@@ -353,9 +371,15 @@ void handle_weirs(SimulationContext& ctx, const std::vector<std::string>& lines)
         // tok[5]: discharge coefficient
         if (tok.size() > 5)
             ctx.link_subtypes.weirs.cd[uwr] = to_double(tok[5]);
-        // tok[6]: flap gate (YES/NO)
-        if (tok.size() > 6)
-            ctx.links.has_flap_gate[idx] = Tokenizer::parse_boolean(tok[6]);
+        // tok[6]: flap gate (YES/NO; legacy findmatch, ERROR 205 otherwise; '*' keeps NO)
+        if (tok.size() > 6 && tok[6] != "*") {
+            const int gated = legacy_no_yes(tok[6]);
+            if (gated < 0) {
+                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[6]));
+                continue;
+            }
+            ctx.links.has_flap_gate[idx] = gated == 1;
+        }
         // tok[7]: end contractions
         if (tok.size() > 7)
             ctx.link_subtypes.weirs.end_contractions[uwr] = to_double(tok[7]);
@@ -363,9 +387,14 @@ void handle_weirs(SimulationContext& ctx, const std::vector<std::string>& lines)
         if (tok.size() > 8 && tok[8] != "*")
             ctx.link_subtypes.weirs.cd2[uwr] = to_double(tok[8]);
         // tok[9]: can-surcharge flag (legacy x[6], default YES)
-        if (tok.size() > 9 && tok[9] != "*")
-            ctx.link_subtypes.weirs.can_surcharge[uwr] =
-                (Tokenizer::to_upper(tok[9]) == "YES") ? uint8_t{1} : uint8_t{0};
+        if (tok.size() > 9 && tok[9] != "*") {
+            const int surcharge = legacy_no_yes(tok[9]);
+            if (surcharge < 0) {
+                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[9]));
+                continue;
+            }
+            ctx.link_subtypes.weirs.can_surcharge[uwr] = static_cast<uint8_t>(surcharge);
+        }
         // tok[10] road width, tok[11] road surface (legacy weir_readParams
         // x[7], x[8]: read for a ROADWAY weir only; an unknown surface word
         // leaves 0 = no surface → the user's Cd is used as is)
@@ -442,12 +471,28 @@ void handle_outlets(SimulationContext& ctx, const std::vector<std::string>& line
         // tok[6]: C2 exponent (FUNCTIONAL only)
         // outlet_type: 0=FUNCTIONAL_HEAD, 1=FUNCTIONAL_DEPTH,
         //              2=TABULAR_HEAD,     3=TABULAR_DEPTH
+        // Legacy outlet_readParams: findmatch over RelationWords picks the rating, FUNCTIONAL
+        // or (any other relation word) a curve, and ERROR 205 when none matches; the rating
+        // is head-based only when the word after '/' is HEAD (any case, whole word).
         if (tok.size() > 4) {
-            const auto& type_str = tok[4];
-            bool is_tabular = (type_str.find("TABULAR") != std::string::npos);
-            bool is_depth_based = (type_str.find("DEPTH") != std::string::npos);
+            const std::string_view type_str = tok[4];
+            const int rel = legacy_findmatch(type_str, {"TABULAR", "FUNCTIONAL", "CYLINDRICAL",
+                                                        "CONICAL", "PARABOLIC", "PYRAMIDAL"});
+            if (rel < 0) {
+                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[4]));
+                continue;
+            }
+            std::string_view qualifier;
+            if (const auto slash = type_str.find('/'); slash != std::string_view::npos) {
+                qualifier = type_str.substr(slash);
+                qualifier.remove_prefix(
+                    std::min(qualifier.find_first_not_of('/'), qualifier.size()));
+                qualifier = qualifier.substr(0, qualifier.find('/'));
+            }
+            const bool is_tabular = rel != 1;
+            const bool is_head_based = legacy_strcomp(qualifier, "HEAD");
             ctx.link_subtypes.outlets.outlet_type[uolr] =
-                is_tabular ? (is_depth_based ? 3.0 : 2.0) : (is_depth_based ? 1.0 : 0.0);
+                is_tabular ? (is_head_based ? 2.0 : 3.0) : (is_head_based ? 0.0 : 1.0);
         }
         int outlet_type = static_cast<int>(ctx.link_subtypes.outlets.outlet_type[uolr]);
         bool is_tabular = (outlet_type >= 2);
@@ -469,8 +514,14 @@ void handle_outlets(SimulationContext& ctx, const std::vector<std::string>& line
         //   TABULAR/*    : Name N1 N2 Offset Type Curve  [Gated]  -> tok[6]
         //   FUNCTIONAL/* : Name N1 N2 Offset Type C1 C2  [Gated]  -> tok[7]
         const std::size_t gate_tok = is_tabular ? 6u : 7u;
-        if (tok.size() > gate_tok)
-            ctx.links.has_flap_gate[idx] = Tokenizer::parse_boolean(tok[gate_tok]);
+        if (tok.size() > gate_tok) {
+            const int gated = legacy_no_yes(tok[gate_tok]);
+            if (gated < 0) {
+                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[gate_tok]));
+                continue;
+            }
+            ctx.links.has_flap_gate[idx] = gated == 1;
+        }
         if (!pl.comment.empty())
             ctx.links.comments[static_cast<std::size_t>(idx)] = pl.comment;
     }
@@ -511,6 +562,7 @@ static const std::pair<std::string_view, XsectShape> SHAPE_WORDS[] = {
     {"CUSTOM", XsectShape::CUSTOM},
     {"FORCE_MAIN", XsectShape::FORCE_MAIN},
     {"STREET", XsectShape::STREET_XSECT},
+    {"POLYGON", XsectShape::POLYGON},
 };
 
 // Legacy findmatch(tok[1], XsectTypeWords): first keyword that prefixes the
@@ -593,24 +645,40 @@ void handle_xsections(SimulationContext& ctx, const std::vector<std::string>& li
             ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
             continue;
         }
-        // Legacy xsect_setParams (xsect.c:233) refuses Geom1 <= 0 for every
-        // shape but DUMMY, and link.c:250 reports it as ERR_XSECT naming the
-        // link (code review IO-13). v6 reports parse errors without a line
-        // number, so its message names the value, the column and
-        // the link. (CUSTOM's own Geom1 test is link.c:226.)
+        // Legacy link.c reads Geom1 with getDouble, so a token that is not a
+        // number is ERROR 211 naming it; xsect_setParams (xsect.c:233) then
+        // refuses Geom1 <= 0 for every shape but DUMMY, and link.c:250
+        // reports that as ERR_XSECT naming the link (code review IO-13).
+        // v6 reports parse errors without a line number, so its messages
+        // also name the value and the column. (CUSTOM's own Geom1 test is
+        // link.c:226.)
+        // POLYGON's Geom1 is a Scale, not a full height; 0/blank is
+        // documented as "no scale given" and resolves to 1.0
+        // (PostParseResolver: `if (scale <= 0.0) scale = 1.0`), so the
+        // > 0 test would reject a legal deck.
         if (ctx.links.xsect_shape[idx] != XsectShape::IRREGULAR &&
             ctx.links.xsect_shape[idx] != XsectShape::STREET_XSECT &&
             ctx.links.xsect_shape[idx] != XsectShape::CUSTOM &&
-            ctx.links.xsect_shape[idx] != XsectShape::DUMMY && !(to_double(tok[2]) > 0.0)) {
-            ctx.errors.push_back(
-                format_error(ERR_NUMBER, tok[2],
-                             "for Geom1 of link " + tok[0] + " in [XSECTIONS] (must be > 0)"));
+            ctx.links.xsect_shape[idx] != XsectShape::DUMMY &&
+            ctx.links.xsect_shape[idx] != XsectShape::POLYGON && !(to_double(tok[2]) > 0.0)) {
+            double geom1 = 0.0;
+            if (!parse_double_strict(tok[2], geom1))
+                ctx.errors.push_back(
+                    format_error(ERR_NUMBER, tok[2],
+                                 "for Geom1 of link " + tok[0] + " in [XSECTIONS] (must be > 0)"));
+            else
+                ctx.errors.push_back(format_error(
+                    ERR_XSECT, tok[0], "(Geom1 " + tok[2] + " in [XSECTIONS] must be > 0)"));
             continue;
         }
 
         // IRREGULAR shapes: tok[2] is transect name, not a dimension.
         // STREET shapes:    tok[2] is street name, not a dimension.
         // CUSTOM shapes:    tok[2] = y_full, tok[3] = shape curve name.
+        // POLYGON shapes:   tok[2] = scale, tok[3] = open-flag (both genuine
+        //                   numbers, captured by the raw Geom1-4 block below);
+        //                   curve name follows Barrels at tok[7], not tok[3]
+        //                   like CUSTOM, since tok[3] here is real geometry.
         // All need deferred resolution (TRANSECTS/STREETS/CURVES may not be
         // parsed yet).
         if (ctx.links.xsect_shape[idx] == XsectShape::IRREGULAR ||
@@ -626,14 +694,33 @@ void handle_xsections(SimulationContext& ctx, const std::vector<std::string>& li
                 ctx.links.pump_curve_name[idx] = tok[3]; // Shape curve name
                 ctx.links.xsect_curve[idx] = -1;
             }
+        } else if (ctx.links.xsect_shape[idx] == XsectShape::POLYGON) {
+            // y_full/w_max come from PostParseResolver's compile() of the
+            // boundary curve, not from these tokens — leave them at their
+            // zero default rather than transiently holding scale/open-flag.
+            if (tok.size() > 7) {
+                ctx.links.pump_curve_name[idx] = tok[7]; // Boundary curve name
+                ctx.links.xsect_cheb_idx[idx] = -1;
+            } else {
+                // A row short of tok[7] (e.g. Barrels omitted, which is
+                // optional for every other shape) leaves pump_curve_name
+                // empty; PostParseResolver's POLYGON block silently skips an
+                // empty curve name, so without this the link would fall
+                // through to a much later, harder-to-place "no usable
+                // cross-section" error instead of pointing at the actual
+                // malformed [XSECTIONS] row.
+                ctx.errors.push_back(format_error(ERR_ITEMS, tok[0]));
+                continue;
+            }
         } else {
             // Geom1 = full depth (diameter for circular, etc.)
             if (tok.size() > 2)
                 ctx.links.xsect_y_full[idx] = to_double(tok[2]);
         }
 
-        // Geom2 = width or second parameter (shape-dependent, skip for CUSTOM)
-        if (ctx.links.xsect_shape[idx] != XsectShape::CUSTOM) {
+        // Geom2 = width or second parameter (shape-dependent, skip for CUSTOM/POLYGON)
+        if (ctx.links.xsect_shape[idx] != XsectShape::CUSTOM &&
+            ctx.links.xsect_shape[idx] != XsectShape::POLYGON) {
             if (tok.size() > 3)
                 ctx.links.xsect_w_max[idx] = to_double(tok[3]);
         }
@@ -685,8 +772,9 @@ void handle_xsections(SimulationContext& ctx, const std::vector<std::string>& li
             }
         }
 
-        // Culvert code (optional, token 7)
-        if (tok.size() > 7 && cr >= 0) {
+        // Culvert code (optional, token 7). Not for POLYGON — token 7 there
+        // is the boundary curve name, not a number.
+        if (tok.size() > 7 && cr >= 0 && ctx.links.xsect_shape[idx] != XsectShape::POLYGON) {
             int cc = static_cast<int>(to_double(tok[7]));
             if (cc > 0)
                 ctx.link_subtypes.conduits.culvert_code[static_cast<std::size_t>(cr)] = cc;
@@ -738,8 +826,14 @@ void handle_losses(SimulationContext& ctx, const std::vector<std::string>& lines
             if (tok.size() > 5)
                 ctx.link_subtypes.conduits.seep_rate[ucr] = to_double(tok[5]);
         }
-        if (tok.size() > 4)
-            ctx.links.has_flap_gate[idx] = Tokenizer::parse_boolean(tok[4]);
+        if (tok.size() > 4) {
+            const int gated = legacy_no_yes(tok[4]); // legacy link.c: ERROR 205 otherwise
+            if (gated < 0) {
+                ctx.errors.push_back(format_error(ERR_KEYWORD, tok[4]));
+                continue;
+            }
+            ctx.links.has_flap_gate[idx] = gated == 1;
+        }
     }
 }
 
@@ -780,7 +874,13 @@ void handle_transects(SimulationContext& ctx, const std::vector<std::string>& li
         if (tok.empty())
             continue;
 
-        const std::string keyword = Tokenizer::to_upper(tok[0]);
+        // Legacy transect_readParams reads TransectKeyWords with findmatch, ERROR 205 otherwise.
+        const int key = legacy_findmatch(tok[0], {"NC", "X1", "GR"});
+        if (key < 0) {
+            ctx.errors.push_back(format_error(ERR_KEYWORD, tok[0]));
+            continue;
+        }
+        const std::string keyword = key == 0 ? "NC" : key == 1 ? "X1" : "GR";
 
         if (keyword == "NC") {
             // NC  nLeft  nRight  nChannel

@@ -138,6 +138,17 @@ public:
      * Read errors and malformed rows are not reported separately. */
     bool getRecord(double oa_date, DailyClimateRecord& rec);
 
+    /** @brief Fetch the record of the day after @p oa_date without moving the current month.
+     * @param oa_date Finite supported SWMM/OLE date of the current day; day_offset is added.
+     * @param[out] rec Assigned as getRecord() assigns it; retained on false.
+     * @return False while closed or for a day outside [1,31]; true otherwise, with NaN for
+     * missing fields. When the next day lies in the month after the buffered one, that month
+     * is read into a second buffer, consuming the file forward, and getRecord() later
+     * promotes it; the current month stays served. The forward-month discipline still holds:
+     * requesting an earlier month afterwards is not supported. ([TEMPERATURE] INTERPOLATION
+     * CONTINUOUS needs the next day's minimum, #14.) */
+    bool getNextDayRecord(double oa_date, DailyClimateRecord& rec);
+
     /** @brief Store the date shift used by subsequent lookups.
      * @param days Finite offset in days, normally a whole number. Positive reads later
      * file dates, negative earlier dates. No rounding/validation, rewind or cache reset
@@ -167,7 +178,13 @@ private:
     double file_data_[4][32] = {};
     int buf_year_ = -1;
     int buf_month_ = -1;
-    double day_offset_ = 0.0; // see setDayOffset()
+    // The month after it, filled only by getNextDayRecord() and promoted by
+    // bufferMonth() when that month is asked for.
+    double next_data_[4][32] = {};
+    int next_year_ = -1;
+    int next_month_ = -1;
+    double (*target_)[32] = file_data_; ///< Buffer the line parsers fill
+    double day_offset_ = 0.0;           // see setDayOffset()
 
     // GHCND header-derived field positions
     int field_pos_[4] = {-1, -1, -1, -1}; // column start for TMIN,TMAX,EVAP,WIND
@@ -203,6 +220,10 @@ private:
      * first recognized future month, saved for next time. Parsers do not filter earlier
      * row year/month; rows can overwrite a day entry. No rewind, full month validation,
      * missing-value carry-forward or station selection is performed here. */
+    /** @brief Read one month's rows from the stream into @p buf (the shared body of
+     * bufferMonth() and getNextDayRecord()); the first row of a later month is saved for
+     * the next read. */
+    bool readMonthInto(double (*buf)[32], int year, int month);
     bool bufferMonth(int year, int month);
     /** @brief Set every variable/day cell, including unused day zero, to MISSING.
      * Does not change cached year/month, stream position, format or read-ahead state. */

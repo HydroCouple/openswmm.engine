@@ -75,6 +75,16 @@ elseif(OPENSWMM_GPU_BACKEND STREQUAL "omp")
     target_link_libraries(openswmm_gpu_omp PRIVATE Kokkos::kokkos)
     target_compile_definitions(openswmm_gpu_omp PRIVATE
         OPENSWMM_GPU_EXECSPACE_OPENMP OPENSWMM_GPU_PLUGIN_BUILD)
+    if(OPENSWMM_PORTABLE_2D_MATH)
+        # The plugin carries its own copy of the soil law for the CLOSED_FORM recharge operator.
+        # It must call the portable functions the engine's copy calls, or its recharge differs
+        # from the CPU's in the last bit wherever the system libm differs from them (macOS
+        # x86-64 did, on GwRechargePlugin.ActualStatusAndSourceKnotsPreserveCanonicalCpuState).
+        target_sources(openswmm_gpu_omp PRIVATE ../../math/PortableMath.cpp)
+        # Math2D.hpp includes "math/PortableMath.hpp" from the engine source root.
+        target_include_directories(openswmm_gpu_omp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+        target_compile_definitions(openswmm_gpu_omp PRIVATE OPENSWMM_PORTABLE_2D_MATH=1)
+    endif()
     # MSVC's legacy `/openmp` (OpenMP 2.0/2.5) lacks omp_get_level(), which
     # Kokkos' OpenMP backend (<OpenMP/Kokkos_OpenMP_Instance.hpp>) calls — it
     # fails to compile with C3861. `/openmp:llvm` provides OpenMP 3.0+ runtime
@@ -137,7 +147,28 @@ elseif(OPENSWMM_GPU_BACKEND STREQUAL "cuda")
         if(OPENSWMM_GPU_CUDA_ARCHITECTURES)
             set(CMAKE_CUDA_ARCHITECTURES ${OPENSWMM_GPU_CUDA_ARCHITECTURES})
         endif()
+        # Compile with the CUDA release Kokkos was built with: relocatable device
+        # code from two releases does not device-link. Unless CMAKE_CUDA_COMPILER or
+        # CUDACXX names an nvcc, take that release's from its default install folder,
+        # so a machine with several toolkits side by side picks the right one.
+        string(REGEX MATCH "^[0-9]+\\.[0-9]+" _kokkos_cuda_release "${Kokkos_CXX_COMPILER_VERSION}")
+        if(_kokkos_cuda_release AND NOT CMAKE_CUDA_COMPILER AND "$ENV{CUDACXX}" STREQUAL "")
+            set(_kokkos_nvcc
+                "C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v${_kokkos_cuda_release}/bin/nvcc.exe")
+            if(EXISTS "${_kokkos_nvcc}")
+                set(CMAKE_CUDA_COMPILER "${_kokkos_nvcc}")
+            endif()
+        endif()
         enable_language(CUDA)
+        string(REGEX MATCH "^[0-9]+\\.[0-9]+" _plugin_cuda_release "${CMAKE_CUDA_COMPILER_VERSION}")
+        if(_kokkos_cuda_release AND NOT _plugin_cuda_release VERSION_EQUAL _kokkos_cuda_release)
+            message(FATAL_ERROR
+                "Kokkos was built with CUDA ${_kokkos_cuda_release}, but the GPU plugin would be "
+                "compiled with CUDA ${_plugin_cuda_release} (${CMAKE_CUDA_COMPILER}). Relocatable "
+                "device code from two CUDA releases does not link. Point CMAKE_CUDA_COMPILER at "
+                "CUDA ${_kokkos_cuda_release}'s nvcc, or rebuild Kokkos with CUDA_PATH set to the "
+                "toolkit you want (vcpkg does not rebuild it when only the toolkit changes).")
+        endif()
         # Propagate the C++20 standard to nvcc; nvcc does not inherit CXX_STANDARD.
         set(CMAKE_CUDA_STANDARD 20)
         set(CMAKE_CUDA_STANDARD_REQUIRED ON)
@@ -296,6 +327,15 @@ if(OPENSWMM_INSTALL)
         "Install destination (relative to prefix) for the GPU plugin shared library")
     if(OPENSWMM_ENABLE_METAL_FACES)
         install(PROGRAMS "${_openswmm_metal_executable}" DESTINATION "${OPENSWMM_GPU_PLUGIN_INSTALL_DESTINATION}")
+        # The worker loads the AdaptiveCpp runtime, LLVM and zstd from the build machine; copy them
+        # beside it so the installed worker runs on a Mac without that toolchain.
+        find_package(Python3 REQUIRED COMPONENTS Interpreter)
+        install(CODE "
+            execute_process(
+                COMMAND \"${Python3_EXECUTABLE}\" -B \"${CMAKE_CURRENT_LIST_DIR}/../../../../scripts/bundle_metal_runtime.py\"
+                    \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${OPENSWMM_GPU_PLUGIN_INSTALL_DESTINATION}/openswmm_metal_faces\"
+                    --licenses \"${OPENSWMM_METAL_LICENSES}\"
+                COMMAND_ERROR_IS_FATAL ANY)")
     endif()
     install(TARGETS ${_OPENSWMM_GPU_TARGET}
         LIBRARY DESTINATION "${OPENSWMM_GPU_PLUGIN_INSTALL_DESTINATION}"

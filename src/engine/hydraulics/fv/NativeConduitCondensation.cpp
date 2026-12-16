@@ -541,10 +541,11 @@ bool treeSolve(const S::Matrix& a, const std::vector<double>& b, const std::vect
                 ++core_cells;
             for (int j = 0; j < node.size; ++j)
                 core_map[node.begin + j] = static_cast<int>(nc++);
-            entries += node.size * node.size;
+            const auto size = static_cast<std::size_t>(node.size);
+            entries += size * size;
             for (auto t = row[k]; t < row[k + 1]; ++t)
                 if (nodes[edges[t].column].active)
-                    entries += node.size * nodes[edges[t].column].size;
+                    entries += size * static_cast<std::size_t>(nodes[edges[t].column].size);
         }
     d.core_scalars = static_cast<int>(nc);
     d.core_entries = entries;

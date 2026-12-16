@@ -259,6 +259,7 @@ TEST(LivePassiveStorageExchange, UnsealableActualDrainRetainsAppliedLegAndNoLega
 TEST(LivePassiveStorageExchange, RK2RefusesBeforeAnyNativeLegOrTrial) {
     Marcher f;
     f.options.reconstruction_order = 2;
+    f.options.order2_time_scheme = 0; // the RK2 refusal this test asserts
     const auto volume = f.state.volume, mass = f.state.transport.cell_mass;
     EXPECT_THROW(f.march(), std::exception);
     EXPECT_EQ(f.state.volume, volume);
@@ -353,6 +354,7 @@ TEST(LivePassiveStorageExchange, CanonicalAttachmentRefusesExistingCheckpointOrR
     SWMMEngine second;
     ASSERT_NO_FATAL_FAILURE(start(second, "unsupported-order", 0));
     second.surfaceRouter2D().options().reconstruction_order = 2;
+    second.surfaceRouter2D().options().order2_time_scheme = 0; // RK2 refuses the attachment
     EXPECT_FALSE(second.attachLivePassiveExchange().empty());
     EXPECT_EQ(second.livePassiveExchange(), nullptr);
     EXPECT_EQ(second.close(), SWMM_OK);
@@ -557,8 +559,8 @@ void startPonded(SWMMEngine& e, const std::string& name, const std::string& node
         << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nSTART_DATE 01/01/2026\nSTART_TIME 00:00:00\n"
            "END_DATE 01/01/2026\nEND_TIME 00:00:01\nROUTING_STEP 0.0009765625\nVARIABLE_STEP 0\nREPORT_STEP 00:00:01\nTHREADS 1\nALLOW_PONDING YES\n"
            "[POLLUTANTS]\nDye MG/L 0 0 0 0 NO * 0 0 "
-        << node_c << "\n[STORAGE]\nTank -10 1 10 FUNCTIONAL 0 0 " << area << " " << area
-        << " 0\n"
+        << node_c << "\n[STORAGE]\nTank -10 1 10 FUNCTIONAL 0 0 " << area
+        << " 0 0\n"
            "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nBACKEND CPU\nLTS_TIERS 1\nMAX_TIMESTEP "
         << sync << "\nCOUPLING_SYNC " << sync
         << "\nREPORT_2D NO\n"
@@ -1352,8 +1354,7 @@ void startAggregatePonded(
            "[POLLUTANTS]\nDye MG/L 0 0 0 0 NO * 0 0 "
         << (repeated ? (positive ? .3 : .6) : (positive ? 1 : 2))
         << "\n[STORAGE]\nTank -10 1 10 FUNCTIONAL 0 0 " << (repeated ? 2 * .02832 / ft3 : .0006)
-        << ' ' << (repeated ? 2 * .02832 / ft3 : .0006)
-        << " 0\n"
+        << " 0 0\n"
            "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nINTEGRATOR EXPLICIT\nBACKEND CPU\nLTS_TIERS 1\nMAX_TIMESTEP "
         << (repeated && !long_history ? ".0009765625" : ".001953125")
         << "\nCOUPLING_SYNC .001953125\nREPORT_2D NO\n[2D_VERTICES]\n";

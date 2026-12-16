@@ -141,14 +141,20 @@ public:
  * variable was absent, ignoring removal errors; an environment-selected folder is never cleared.
  * Later calls re-evaluate the path but do not repeat cleanup. Creates the returned directory and
  * propagates creation/path errors. Fixed-name artifacts are intentionally retained for review after
- * this run; callers serialize test writes.
+ * this run; callers serialize test writes. A Google Test shard works in its own shard-<index>
+ * subfolder of that directory.
  * @return Owned SWMM_R4_SESSION_OUT directory when present, otherwise source-relative
- *     engine_checkpoint_out.
+ *     engine_checkpoint_out; under a shard, its shard-<GTEST_SHARD_INDEX> subfolder.
  */
 std::filesystem::path root() {
     const auto* env = std::getenv("SWMM_R4_SESSION_OUT");
     auto p = env ? std::filesystem::path(env)
                  : std::filesystem::path(__FILE__).parent_path() / "engine_checkpoint_out";
+    // CTest runs these cases as two Google Test shards, possibly at once. Each shard keeps
+    // to its own subfolder, so neither empties nor overwrites the other's files.
+    if (const auto* shard = std::getenv("GTEST_SHARD_INDEX")) {
+        p /= std::string("shard-") + shard;
+    }
     // The tests write fixed names here and some refuse an existing
     // destination, so a previous run's files made them fail. The default
     // folder starts empty once per run and keeps this run's files for review;
@@ -2723,8 +2729,13 @@ TEST(EngineCheckpoint, MeshThermalRejectedIntakeRefundConservesEnergyAcrossLtsSo
                                 << " cell tiers=" << int(gw.state().tier[0]) << ","
                                 << int(gw.state().tier[1]);
     ASSERT_GT(returned_temperature_volume, 0);
-    EXPECT_NEAR(refund_volume, cell0_intake_volume, 1e-12);
-    EXPECT_NEAR(refund_temperature_volume, cell0_temperature_volume, 1e-12);
+    // The closed-form column's exact relaxation step (2026-11-27) lets a sliver of the
+    // intake reach the table within the firing (~1e-8 of it at the old rate, 1.8e-7 at the
+    // Richards-linearized rate of 2026-11-29); a table already at the ground returns it as
+    // saturation excess, not as the tagged refund. The energy residual below counts both.
+    EXPECT_NEAR(refund_volume, cell0_intake_volume, 1e-6 * cell0_intake_volume);
+    EXPECT_NEAR(refund_temperature_volume, cell0_temperature_volume,
+                1e-6 * cell0_temperature_volume);
     const double energy_after = initial_energy();
     const double external = cp * (intake_temperature_volume + link_volume * link_temperature);
     const double residual =
@@ -12170,6 +12181,7 @@ REPORT_STEP 00:00:01
 [2D_OPTIONS]
 MOMENTUM_EQUATION FULL_SWE
 RECONSTRUCTION_ORDER 2
+ORDER2_TIME_SCHEME RK2
 REPORT_2D NO
 MAX_TIMESTEP .05
 LTS_TIERS 1
@@ -12340,6 +12352,34 @@ TEST(EngineCheckpoint, ManagedRk2WaterSessionRestoresActualNumericalOwnerAndCale
         compare(a, b, "managed-rk2-water-continued");
     }
     EXPECT_NEAR(a.surfaceRouter2D().subsurface().state().continuityResidual(), 0, 1e-10);
+}
+// ORDER2_TIME_SCHEME HANCOCK is single-stage, so the managed session checkpoints it through the
+// common-source stage as it does order 1, and its state restores only into a HANCOCK model.
+TEST(EngineCheckpoint, ManagedHancockWaterSessionRestoresThroughTheCommonSourceStage) {
+    const std::string hancock = "[2D_OPTIONS]\nORDER2_TIME_SCHEME HANCOCK\n";
+    SWMMEngine a, b, rk2, order1;
+    ASSERT_NO_THROW(startManagedRk2Session(a, "managed-hancock-water-a", hancock));
+    ASSERT_NO_THROW(startManagedRk2Session(b, "managed-hancock-water-b", hancock));
+    ASSERT_EQ(a.surfaceRouter2D().options().reconstruction_order, 2);
+    ASSERT_EQ(a.surfaceRouter2D().options().order2_time_scheme, 1);
+    ASSERT_TRUE(a.surfaceRouter2D().commonSourceAttached());
+    while (a.context().current_time < 2.3)
+        ASSERT_NO_THROW(step(a));
+    const auto saved = root() / "managed-hancock-water.chk";
+    ASSERT_EQ(a.saveCheckpoint(saved.string()), "");
+    ASSERT_EQ(b.loadCheckpoint(saved.string()), "");
+    compare(a, b, "managed-hancock-water-restored");
+    while (a.context().elapsed_ms < a.context().options.totalDurationMs()) {
+        ASSERT_NO_THROW(step(a));
+        ASSERT_NO_THROW(step(b));
+        compare(a, b, "managed-hancock-water-continued");
+    }
+    EXPECT_NEAR(a.surfaceRouter2D().subsurface().state().continuityResidual(), 0, 1e-10);
+    ASSERT_NO_THROW(startManagedRk2Session(rk2, "managed-hancock-water-rk2"));
+    EXPECT_NE(rk2.loadCheckpoint(saved.string()), "");
+    ASSERT_NO_THROW(startManagedRk2Session(order1, "managed-hancock-water-order1",
+                                           "[2D_OPTIONS]\nRECONSTRUCTION_ORDER 1\n"));
+    EXPECT_NE(order1.loadCheckpoint(saved.string()), "");
 }
 #endif
 
@@ -13569,11 +13609,14 @@ TEST(EngineCheckpoint, NetworkPollutantsFirstOrderSharedMeshOwnsPhysicalQueuesAn
     }
 }
 // Routing checkpoints before version 6 carry no gross 1D<->2D exchange water
-// (NodeData::coupling_drain_queue and siblings), and before version 7 no SEMI_IMPLICIT held
-// surcharge water (NodeData::held_volume). The gross queues restore from the net queue (the mass
+// (NodeData::coupling_drain_queue and siblings), before version 7 no SEMI_IMPLICIT held
+// surcharge water (NodeData::held_volume), before version 8 no LID free-port response (at the end
+// of the archive), and before version 9 no per-node pressure-step critical counts
+// (NodeData::stat_time_pressure_critical). The gross queues restore from the net queue (the mass
 // queue was paired against the net water: drained water is its positive part, spilled water its
-// negative part) and the held water as none. The older files are a version 7 checkpoint with
-// those blocks cut out, re-framed through the surface and engine records around it.
+// negative part), and the held water and pressure-critical counts as zero. The older files are a
+// version 9 checkpoint with those blocks cut out, re-framed through the surface and engine records
+// around it.
 TEST(EngineCheckpoint, RoutingVersions5And6RestoreTheColumnsTheyLack) {
     SWMMEngine a;
     ASSERT_NO_THROW(startNetworkPollutants(a, "routing-v5-a", 0, true, true, 0));
@@ -13631,31 +13674,50 @@ TEST(EngineCheckpoint, RoutingVersions5And6RestoreTheColumnsTheyLack) {
     Archive hydraulic(spayload.substr(h_at + 8, h_size));
     hydraulic(hmagic, hversion, hmodel, hsum, body);
     hydraulic.finish();
-    ASSERT_EQ(hversion, 7u);
+    ASSERT_EQ(hversion, 9u);
 
     // Version 6 archives the four gross columns right after the node columns, version 7 the held
-    // surcharge column after them.
+    // surcharge column after them, version 8 each storage's LID port response at the end, and
+    // version 9 the pressure-step critical column after the held column.
     const auto& live = a.context().nodes;
     auto drain = live.coupling_drain_queue, spill = live.coupling_spill_queue,
          drain_in = live.coupling_drain_inflow, spill_out = live.coupling_spill_outflow;
     auto held = live.held_volume;
+    auto pressure_crit = live.stat_time_pressure_critical;
     ASSERT_TRUE(drain[us] != 0 || spill[us] != 0);
-    Archive gross_block, held_block;
+    Archive gross_block, held_block, pressure_block;
     gross_block.fixed(drain, spill, drain_in, spill_out);
     held_block.fixed(held);
+    pressure_block.fixed(pressure_crit);
     const auto cut = body.find(gross_block.bytes());
     ASSERT_NE(cut, std::string::npos) << "the gross block is not where version 6 puts it";
     ASSERT_EQ(body.find(gross_block.bytes(), cut + 1), std::string::npos);
     const auto held_at = cut + gross_block.bytes().size();
     ASSERT_EQ(body.compare(held_at, held_block.bytes().size(), held_block.bytes()), 0)
         << "the held column is not where version 7 puts it";
+    const auto pressure_at = held_at + held_block.bytes().size();
+    ASSERT_EQ(body.compare(pressure_at, pressure_block.bytes().size(), pressure_block.bytes()), 0)
+        << "the pressure-critical column is not where version 9 puts it";
+    auto lids = a.context().node_subtypes.storages.lid_state;
+    ASSERT_FALSE(lids.empty());
+    Archive port_block;
+    for (auto& l : lids) {
+        port_block(l.port_drain, l.port_fill);
+        port_block.sequence(l.port_capacity, [&](auto& c) { port_block(c.link, c.out, c.in); });
+    }
+    const auto ports_at = body.size() - port_block.bytes().size();
+    ASSERT_EQ(body.compare(ports_at, std::string::npos, port_block.bytes()), 0)
+        << "the LID port block is not where version 8 puts it";
 
-    for (const uint32_t target : {6u, 5u}) {
+    for (const uint32_t target : {8u, 7u, 6u, 5u}) {
         SCOPED_TRACE(target);
-        auto older = body;
+        // Version 8 keeps the LID port block at the end; every older version lacks it. None of
+        // them carries the version 9 pressure column, which sits right after the held column.
+        auto older = target == 8 ? body : body.substr(0, ports_at);
+        older.erase(pressure_at, pressure_block.bytes().size());
         if (target == 6)
             older.erase(held_at, held_block.bytes().size());
-        else
+        else if (target == 5)
             older.erase(cut, gross_block.bytes().size() + held_block.bytes().size());
         uint32_t older_version = target, older_sum = crc(older);
         Archive hout;
@@ -13682,16 +13744,19 @@ TEST(EngineCheckpoint, RoutingVersions5And6RestoreTheColumnsTheyLack) {
         EXPECT_EQ(restored.coupling_qual_queue, live.coupling_qual_queue);
         EXPECT_EQ(restored.depth, live.depth);
         EXPECT_EQ(b.context().links.flow, a.context().links.flow);
-        EXPECT_EQ(restored.held_volume, std::vector<double>(live.volume.size(), 0.0));
+        EXPECT_EQ(restored.held_volume,
+                  target >= 7 ? held : std::vector<double>(live.volume.size(), 0.0));
+        EXPECT_EQ(restored.stat_time_pressure_critical,
+                  std::vector<double>(live.volume.size(), 0.0));
         ASSERT_EQ(restored.coupling_drain_queue.size(), live.coupling_queue.size());
         for (std::size_t i = 0; i < live.coupling_queue.size(); ++i) {
             const double q = live.coupling_queue[i];
-            EXPECT_EQ(restored.coupling_drain_queue[i], target == 6 ? drain[i] : std::max(0.0, q))
+            EXPECT_EQ(restored.coupling_drain_queue[i], target >= 6 ? drain[i] : std::max(0.0, q))
                 << i;
-            EXPECT_EQ(restored.coupling_spill_queue[i], target == 6 ? spill[i] : std::max(0.0, -q))
+            EXPECT_EQ(restored.coupling_spill_queue[i], target >= 6 ? spill[i] : std::max(0.0, -q))
                 << i;
-            EXPECT_EQ(restored.coupling_drain_inflow[i], target == 6 ? drain_in[i] : 0.0) << i;
-            EXPECT_EQ(restored.coupling_spill_outflow[i], target == 6 ? spill_out[i] : 0.0) << i;
+            EXPECT_EQ(restored.coupling_drain_inflow[i], target >= 6 ? drain_in[i] : 0.0) << i;
+            EXPECT_EQ(restored.coupling_spill_outflow[i], target >= 6 ? spill_out[i] : 0.0) << i;
         }
         while (b.context().elapsed_ms < b.context().options.totalDurationMs())
             ASSERT_NO_THROW(step(b));

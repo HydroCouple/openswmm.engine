@@ -337,6 +337,21 @@ cdef extern from "openswmm_links.h":
     cdef int swmm_link_set_nodes(SWMM_Engine e, int idx, int from_node, int to_node)
     cdef int swmm_link_get_from_node(SWMM_Engine e, int idx, int* node_idx)
     cdef int swmm_link_get_to_node(SWMM_Engine e, int idx, int* node_idx)
+    # Run-time cross-section replacement (POLYGON boundary)
+    cdef int swmm_link_set_polygon(SWMM_Engine e, int link,
+                                   const double* x, const double* y,
+                                   int n, int policy,
+                                   double* displaced_volume_out)
+    cdef int swmm_link_get_polygon(SWMM_Engine e, int link,
+                                   double* x, double* y, int* n)
+    cdef int swmm_link_set_section_boundary(SWMM_Engine e, int link,
+                                            const double* x, const double* y,
+                                            const double* bulge, int n,
+                                            int is_open, int policy,
+                                            double* displaced_volume_out)
+    cdef int swmm_link_get_section_boundary(SWMM_Engine e, int link,
+                                            double* x, double* y, double* bulge,
+                                            int* n, int* is_open)
     # Geometry setters
     cdef int swmm_link_set_length(SWMM_Engine e, int idx, double length)
     cdef int swmm_link_set_roughness(SWMM_Engine e, int idx, double n)
@@ -659,6 +674,7 @@ cdef extern from "openswmm_gages.h":
 cdef extern from "openswmm_massbalance.h":
     cdef int swmm_get_runoff_continuity_error(SWMM_Engine e, double* error)
     cdef int swmm_get_routing_continuity_error(SWMM_Engine e, double* error)
+    cdef int swmm_get_routing_report_continuity_error(SWMM_Engine e, double* error)
     cdef int swmm_get_quality_continuity_error(SWMM_Engine e, int pollutant_idx, double* error)
     cdef int swmm_get_runoff_total(SWMM_Engine e, int component, double* volume)
     cdef int swmm_get_routing_total(SWMM_Engine e, int component, double* volume)
@@ -790,6 +806,12 @@ cdef extern from "openswmm_tables.h":
     cdef int swmm_table_add_point(SWMM_Engine e, int idx, double x, double y)
     cdef int swmm_table_get_point_count(SWMM_Engine e, int idx, int* count)
     cdef int swmm_table_get_point(SWMM_Engine e, int idx, int pt_idx, double* x, double* y)
+    # XPOLYGON vertices: (x, y, bulge)
+    cdef int swmm_curve_add_vertex(SWMM_Engine e, int idx, double x, double y, double bulge)
+    cdef int swmm_curve_get_vertex(SWMM_Engine e, int idx, int pt_idx,
+                                   double* x, double* y, double* bulge)
+    cdef int swmm_curve_set_vertices(SWMM_Engine e, int idx, const double* x,
+                                     const double* y, const double* bulge, int n)
     cdef int swmm_table_clear(SWMM_Engine e, int idx)
     # Lookup
     cdef int swmm_table_lookup(SWMM_Engine e, int idx, double x, double* y)
@@ -1164,6 +1186,10 @@ cdef extern from "openswmm_spatial.h":
     cdef int swmm_spatial_set_subcatch_polygon(SWMM_Engine e, int idx, const double* x, const double* y, int count)
     cdef int swmm_spatial_get_subcatch_polygon_count(SWMM_Engine e, int idx, int* count)
     cdef int swmm_spatial_get_subcatch_polygon(SWMM_Engine e, int idx, double* x, double* y, int max_count)
+    # Storage footprint
+    cdef int swmm_spatial_set_storage_polygon(SWMM_Engine e, int idx, const double* x, const double* y, int count)
+    cdef int swmm_spatial_get_storage_polygon_count(SWMM_Engine e, int idx, int* count)
+    cdef int swmm_spatial_get_storage_polygon(SWMM_Engine e, int idx, double* x, double* y, int max_count)
     # Gage coordinates
     cdef int swmm_spatial_set_gage_coord(SWMM_Engine e, int idx, double x, double y)
     cdef int swmm_spatial_get_gage_coord(SWMM_Engine e, int idx, double* x, double* y)
@@ -1405,6 +1431,8 @@ cdef extern from "openswmm_forcing.h":
     # Pollutant DWF concentration
     cdef int swmm_pollutant_set_dwf_conc(SWMM_Engine e, int idx, double conc)
     cdef int swmm_pollutant_get_dwf_conc(SWMM_Engine e, int idx, double* conc)
+    cdef int swmm_pollutant_set_inflow_conc(SWMM_Engine e, int idx, double conc)
+    cdef int swmm_pollutant_get_inflow_conc(SWMM_Engine e, int idx, double* conc)
     # Gage forcing
     cdef int swmm_forcing_gage_rainfall(SWMM_Engine e, int idx, double value, int mode, int persist)
     # Clear
@@ -1500,6 +1528,14 @@ cdef extern from "openswmm_xsect.h":
                                       double back_width, double back_slope,
                                       double back_roughness,
                                       int unit_system, SWMM_XSect* out)
+    cdef int swmm_xsect_create_polygon(const double* x, const double* y,
+                                       const double* bulge, int n, double scale,
+                                       int is_open, int unit_system, SWMM_XSect* out)
+    cdef int swmm_xsect_validate_boundary(const double* x, const double* y,
+                                          const double* bulge, int n, int is_open,
+                                          int* code, int* element, int* partner,
+                                          int* pieces_used, int* pieces_max)
+    cdef const char* swmm_xsect_boundary_error_name(int code)
     cdef int swmm_link_create_xsect(SWMM_Engine e, int link_idx, SWMM_XSect* out)
     cdef int swmm_xsect_free(SWMM_XSect xs)
 

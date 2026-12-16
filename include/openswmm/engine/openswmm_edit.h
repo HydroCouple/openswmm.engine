@@ -522,11 +522,11 @@ SWMM_ENGINE_API int swmm_link_delete_many_recorded(SWMM_Engine engine, const int
 
 /**
  * @brief Delete a node as swmm_node_delete() does, and record how to undo it: the node's row,
- *        subtype and 2D coupling rows, name and coordinates, every link it cascade-deletes (as
- *        swmm_link_delete_recorded() records them), its inlet usages, inflow, DWF and RDII rows,
- *        treatment, reaction rows, initial quality, user flags and heat overrides, and every
- *        reference the delete cleared or renumbered. Arguments and return as
- *        swmm_gage_delete_recorded().
+ *        subtype and 2D coupling rows, name, coordinates and storage footprint, every link it
+ *        cascade-deletes (as swmm_link_delete_recorded() records them), its inlet usages,
+ *        inflow, DWF and RDII rows, treatment, reaction rows, initial quality, user flags and
+ *        heat overrides, and every reference the delete cleared or renumbered. Arguments and
+ *        return as swmm_gage_delete_recorded().
  */
 SWMM_ENGINE_API int swmm_node_delete_recorded(SWMM_Engine engine, int idx,
                                               SWMM_ImpactReport* cascade_out,

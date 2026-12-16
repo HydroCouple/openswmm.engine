@@ -40,7 +40,7 @@ physics when evaluating an optimization.
 | Requested configuration | Actual route or restriction |
 |---|---|
 | `FULL_SWE`, order 1 | Piecewise-constant Godunov route; local time tiers available |
-| `FULL_SWE`, order 2, water only | Limited surface/depth/velocity reconstruction and SSP-RK2; global one-tier stepping |
+| `FULL_SWE`, order 2, water only | Limited surface/depth/velocity reconstruction; MUSCL-Hancock by default or SSP-RK2 under `ORDER2_TIME_SCHEME RK2`; global one-tier stepping |
 | Order 2 with multiple tiers | Tiers reduced to one with a diagnostic |
 | Order 2 with active surface transport | Second order is kept: the rows ride each stage's mass fluxes (upwind in space) and are averaged by the two-stage step; one tier |
 | Active second-order RK2 with groundwater | Standalone CPU pollutant/MSX/age/water-temperature CLOSED_FORM/ENSLAVED/SIGMA with symmetric groundwater/surface reactions, authored wells and HEAD/FLOW edges; porous RK2 adds soil energy/conduction and chemical/age inventories under constant, time-series or held AIR thermal boundaries and sensible or latent soil ET; a fully covered COUPLED/GROUND_COLUMN finite-contact profile also supports RK2 heat, chemical/age contact and reactions with nonlinear radiation, sensible atmosphere and accepted surface latent cooling; copied surface/groundwater sources, runtime aquifer HEAD/FLOW edges and rain/quality/ET/paired infiltration and authored surface STAGE/FLOW, in-memory series/rating, normal-flow boundaries and copied overrides use bounded stages, shared expiry and component continuation, with accepted rain reports; managed standalone RK2 sessions preserve native weather/calendar state, pending batches, copied prescriptions and numerical, binary or combined mesh-HDF5 history; disjoint water-only or qualified native LEGACY pollutant networks also preserve their actual hydraulic/quality state; independent owned degree-day/UEB snow supports water delivery with native or cached weather, full point/ledger restart and all four output modes; zero transport rows, heat disabled, no soil contact or copied weather are required; further heat, wider network quality and shared RK2 network owners remain guarded (Hydrology §9.11) |
@@ -196,9 +196,9 @@ choice from the reviewed workloads, not a hardware-independent optimum.
 
 *Figure 7-2 Face-local species storage, cell-owned gathering and the conditional fused source pass. Both routes preserve the same physical budgets.*
 
-**Restrict additional reconstruction work to where it is needed.** Wet
-interiors use the Green–Gauss path. Only shoreline stencils attempt the
-conditioned least-squares fit, and only for elevation and depth. A small
+**Restrict additional reconstruction work to where it is needed.** Every
+connected wet stencil uses the conditioned weighted least-squares fit;
+shoreline stencils fit only elevation and depth. A small
 connectivity mask is reused across stencil passes. Fully connected wet
 interiors already have positive bounded face depths; omitted shoreline
 and boundary faces require the extra positivity check. Thin or poorly

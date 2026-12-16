@@ -38,10 +38,10 @@
 #include "2d/data/PendingRows2D.hpp"
 #include "2d/data/Serialize2D.hpp"
 #include "2d/data/Report2DVars.hpp"
+#include "core/FvOptionRows.hpp"
 #ifdef OPENSWMM_HAS_2D
 #include "2d/subsurface/SubsurfaceSections.hpp"
 #include "2d/gw/GwTransportData.hpp"
-#include "core/FvOptionRows.hpp"
 #include "core/InpWriter.hpp"
 #include "transport/components/ReactionModule/ReactionsWriter.hpp"
 #endif
@@ -284,6 +284,8 @@ static const char* xsect_shape_str(XsectShape s) {
         return "STREET";
     case XsectShape::DUMMY:
         return "DUMMY";
+    case XsectShape::POLYGON:
+        return "POLYGON";
     }
     return "CIRCULAR";
 }
@@ -393,6 +395,7 @@ static void write_options(sqlite3* db, const SimulationContext& ctx, const std::
     insert("NODE_CONTINUITY", std::to_string(static_cast<int>(opts.node_continuity)));
     insert("ANDERSON_ACCEL", std::to_string(opts.anderson_accel ? 1 : 0));
     insert("SURCHARGE_METHOD", std::to_string(opts.surcharge_method));
+    insert("RUNOFF_ODE_SOLVER", std::to_string(static_cast<int>(opts.runoff_ode_solver)));
     insert("UNSTEADY_FRICTION", std::to_string(opts.unsteady_friction)); // issue #156
     insert_d("UF_K3", opts.uf_k3);
     insert("FV_PRESSURE_CLOSURE", std::to_string(opts.fv.pressure_closure)); // issue #156
@@ -432,6 +435,8 @@ static void write_options(sqlite3* db, const SimulationContext& ctx, const std::
     insert("RPT_CONTROLS", opts.rpt_controls ? "YES" : "NO");
     insert("RPT_AVERAGES", opts.rpt_averages ? "YES" : "NO");
     insert("RPT_LINK_STEPS", opts.rpt_link_steps ? "YES" : "NO");
+    insert("RPT_STATS_COUNT",
+           opts.rpt_stats_count > 0 ? std::to_string(opts.rpt_stats_count) : std::string("ALL"));
     if (opts.rpt_subcatchments == 0)
         insert("RPT_SUBCATCHMENTS", "NONE");
     else if (opts.rpt_subcatchments == 1)
@@ -654,13 +659,46 @@ static void write_nodes(sqlite3* db, const SimulationContext& ctx, const std::st
  * @param[in] srs_id GeoPackage spatial-reference integer embedded in geometry headers; coordinates
  *     are not reprojected.
  */
+/**
+ * @brief Insert each storage node's footprint as a MULTIPOLYGON row.
+ *
+ * A footprint needs three vertices to mark an area: the one-vertex row the EPA SWMM 5.2.4 GUI
+ * writes for a storage drawn without one is not a polygon, and is left out.
+ *
+ * @param[in,out] db Borrowed writable schema-compatible SQLite connection; caller owns the
+ *     transaction and prior-row cleanup.
+ * @param[in] ctx Borrowed coherent model.
+ * @param[in] sim_id Owning simulation key copied into inserted rows.
+ * @param[in] srs_id GeoPackage spatial-reference integer embedded in geometry headers.
+ */
+static void write_storage_polygons(sqlite3* db, const SimulationContext& ctx,
+                                   const std::string& sim_id, int srs_id) {
+    auto stmt =
+        prepare(db, "INSERT INTO storage_polygons (simulation_id, node_id, geom) VALUES (?,?,?)");
+    const auto& sx = ctx.spatial.storage_polygon_x;
+    const auto& sy = ctx.spatial.storage_polygon_y;
+    for (int i = 0; i < ctx.n_nodes(); ++i) {
+        const auto u = static_cast<std::size_t>(i);
+        if (u >= sx.size() || sx[u].size() < 3 || ctx.nodes.type[u] != NodeType::STORAGE)
+            continue;
+        sqlite3_reset(stmt.get());
+        sqlite3_clear_bindings(stmt.get());
+        bind_text(stmt.get(), 1, sim_id);
+        bind_text(stmt.get(), 2, ctx.node_names.name_of(i));
+        auto geom = encode_multipolygon(sx[u], sy[u], srs_id);
+        bind_blob(stmt.get(), 3, geom.data(), static_cast<int>(geom.size()));
+        checked_model_step(db, stmt.get());
+    }
+}
+
 static void write_links(sqlite3* db, const SimulationContext& ctx, const std::string& sim_id,
                         int srs_id) {
     // write_model persists canonical context values without display conversion;
-    // fields are written here as-is. pump_startup/
-    // pump_shutoff are NOT in the convert set (left ctx-native, like the .inp
-    // path), so they round-trip verbatim — the previous per-field ×ucf_len was
-    // a one-sided conversion the reader never undid (broke SI round-trip).
+    // fields are written here as-is, except pump startup/shutoff depths: the
+    // engine converts those from authored units to internal feet when it
+    // resolves the model, after any reader, so they are stored as authored, as
+    // the .inp writer emits them. Stored as feet they grew ×3.28 per save/open
+    // cycle of an SI model (model_supplement version 1).
     // Phase 7: slim base row + one 1:1 child row per link type.
     auto stmt =
         prepare(db, "INSERT INTO links (simulation_id, link_id, link_type, geom, "
@@ -760,14 +798,14 @@ static void write_links(sqlite3* db, const SimulationContext& ctx, const std::st
         bind_double(stmt.get(), 14, safe_dbl(ctx.links.xsect_geom2, i));
         bind_double(stmt.get(), 15, safe_dbl(ctx.links.xsect_geom3, i));
         bind_double(stmt.get(), 16, safe_dbl(ctx.links.xsect_geom4, i));
-        // xsect named reference (col 17): IRREGULAR/STREET/CUSTOM reference a
-        // transect/street/shape-curve by NAME, kept in pump_curve_name.
+        // xsect named reference (col 17): IRREGULAR/STREET/CUSTOM/POLYGON reference
+        // a transect/street/shape-curve/XPOLYGON curve by NAME, kept in pump_curve_name.
         {
             const XsectShape wshp =
                 safe_get(ctx.links.xsect_shape, (size_t)i, XsectShape::CIRCULAR);
             std::string xname;
             if ((wshp == XsectShape::IRREGULAR || wshp == XsectShape::STREET_XSECT ||
-                 wshp == XsectShape::CUSTOM) &&
+                 wshp == XsectShape::CUSTOM || wshp == XsectShape::POLYGON) &&
                 i < (int)ctx.links.pump_curve_name.size())
                 xname = ctx.links.pump_curve_name[i];
             if (!xname.empty())
@@ -819,8 +857,12 @@ static void write_links(sqlite3* db, const SimulationContext& ctx, const std::st
             else
                 bind_null(st_pump.get(), 3);
             bind_double(st_pump.get(), 4, PD.init_state[u] ? 1.0 : 0.0);
-            bind_double(st_pump.get(), 5, PD.startup[u]);
-            bind_double(st_pump.get(), 6, PD.shutoff[u]);
+            const double len = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(
+                ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units)))];
+            bind_double(st_pump.get(), 5,
+                        PD.startup[u] > 0.0 ? PD.startup[u] * len : PD.startup[u]);
+            bind_double(st_pump.get(), 6,
+                        PD.shutoff[u] > 0.0 ? PD.shutoff[u] * len : PD.shutoff[u]);
             checked_model_step(db, st_pump.get());
         } else if (orr >= 0) {
             const auto& ORF = ctx.link_subtypes.orifices;
@@ -921,8 +963,12 @@ static void write_subcatchments(sqlite3* db, const SimulationContext& ctx,
         // Outlet
         int out_node = safe_int(ctx.subcatches.outlet_node, i);
         int out_sub = safe_int(ctx.subcatches.outlet_subcatch, i);
+        const auto ui = static_cast<std::size_t>(i);
         if (out_node >= 0 && out_node < ctx.node_names.size())
             bind_text(stmt.get(), 4, ctx.node_names.name_of(out_node));
+        else if (out_sub < 0 && ui < ctx.subcatches.outlet_name.size() &&
+                 ctx.subcatches.outlet_name[ui] == "*")
+            bind_text(stmt.get(), 4, "*"); // runoff to 2D cells, [2D_SUBCATCHMENT_CELL_MAP]
         else
             bind_null(stmt.get(), 4);
         if (out_sub >= 0 && out_sub < ctx.subcatch_names.size())
@@ -931,9 +977,12 @@ static void write_subcatchments(sqlite3* db, const SimulationContext& ctx,
             bind_null(stmt.get(), 5);
 
         // Rain gage
+        // An undefined gage keeps its name, as the .inp writer keeps it.
         int gage_idx = safe_int(ctx.subcatches.gage, i);
         if (gage_idx >= 0 && gage_idx < ctx.gage_names.size())
             bind_text(stmt.get(), 6, ctx.gage_names.name_of(gage_idx));
+        else if (ui < ctx.subcatches.gage_name.size() && !ctx.subcatches.gage_name[ui].empty())
+            bind_text(stmt.get(), 6, ctx.subcatches.gage_name[ui]);
         else
             bind_null(stmt.get(), 6);
 
@@ -991,8 +1040,9 @@ static void write_subcatchments(sqlite3* db, const SimulationContext& ctx,
 static void write_rain_gages(sqlite3* db, const SimulationContext& ctx, const std::string& sim_id,
                              int srs_id) {
     auto stmt = prepare(db, "INSERT INTO rain_gages (simulation_id, gage_id, geom, "
-                            "rain_type, rain_interval, snow_catch, data_source, source_name) "
-                            "VALUES (?,?,?,?,?,?,?,?)");
+                            "rain_type, rain_interval, snow_catch, data_source, source_name, "
+                            "station_id, rain_units) "
+                            "VALUES (?,?,?,?,?,?,?,?,?,?)");
 
     int n = ctx.gage_names.size();
     for (int i = 0; i < n; ++i) {
@@ -1015,11 +1065,22 @@ static void write_rain_gages(sqlite3* db, const SimulationContext& ctx, const st
         bind_int(stmt.get(), 7,
                  static_cast<int>(safe_get(ctx.gages.source, (size_t)i, RainSource::TIMESERIES)));
 
+        // An undefined series keeps its name, as the .inp writer keeps it.
+        const auto u = static_cast<std::size_t>(i);
         int ts = safe_int(ctx.gages.ts_index, i);
         if (ts >= 0 && ts < ctx.n_tables())
             bind_text(stmt.get(), 8, ctx.tables[ts].id);
+        else if (u < ctx.gages.ts_name.size() && !ctx.gages.ts_name[u].empty())
+            bind_text(stmt.get(), 8, ctx.gages.ts_name[u]);
         else
             bind_null(stmt.get(), 8);
+
+        // A rain file's station and units; empty station reads every row.
+        if (u < ctx.gages.station_id.size() && !ctx.gages.station_id[u].empty())
+            bind_text(stmt.get(), 9, ctx.gages.station_id[u]);
+        else
+            bind_null(stmt.get(), 9);
+        bind_text(stmt.get(), 10, safe_get(ctx.gages.rain_units, u, 0) == 1 ? "MM" : "IN");
 
         checked_model_step(db, stmt.get());
     }
@@ -1118,8 +1179,8 @@ static void write_topology(sqlite3* db, const SimulationContext& ctx, const std:
  */
 static void write_curves(sqlite3* db, const SimulationContext& ctx, const std::string& sim_id) {
     auto stmt = prepare(
-        db, "INSERT INTO curves (simulation_id, curve_id, curve_type, x_value, y_value, ordinal) "
-            "VALUES (?,?,?,?,?,?)");
+        db, "INSERT INTO curves (simulation_id, curve_id, curve_type, x_value, y_value, ordinal, "
+            "bulge) VALUES (?,?,?,?,?,?,?)");
 
     int n = ctx.n_tables();
     for (int i = 0; i < n; ++i) {
@@ -1139,6 +1200,10 @@ static void write_curves(sqlite3* db, const SimulationContext& ctx, const std::s
             bind_double(stmt.get(), 4, tbl.x[j]);
             bind_double(stmt.get(), 5, tbl.y[j]);
             bind_int(stmt.get(), 6, j);
+            // Only an XPOLYGON curve carries bulges; a short vector means
+            // straight segments, as the [CURVES] reader fills it.
+            bind_double(stmt.get(), 7,
+                        static_cast<std::size_t>(j) < tbl.bulge.size() ? tbl.bulge[j] : 0.0);
             checked_model_step(db, stmt.get());
         }
     }
@@ -1208,11 +1273,14 @@ static void write_timeseries(sqlite3* db, const SimulationContext& ctx, const st
  * @return Owned comma-separated std::to_string values (normally six fractional decimals).
  */
 static std::string join_doubles(const double* arr, int n) {
+    // %.17g round-trips every double; std::to_string kept six decimals (1.23456789e-05 -> 0.000012).
     std::string out;
+    char buf[32];
     for (int i = 0; i < n; ++i) {
         if (i > 0)
             out += ',';
-        out += std::to_string(arr[i]);
+        std::snprintf(buf, sizeof buf, "%.17g", arr[i]);
+        out += buf;
     }
     return out;
 }
@@ -1221,7 +1289,7 @@ static std::string join_doubles(const double* arr, int n) {
  * @brief Insert evaporation source metadata and twelve monthly/pan values.
  *
  * Unknown source ordinal defaults CONSTANT. Values retain project evaporation units and names
- * remain unresolved authoring references; comma-array formatting has std::to_string precision. No
+ * remain unresolved authoring references; comma-array formatting keeps full double precision. No
  * climate-file loading or rate computation. Preparation/allocation can throw; SQLite bind and step
  * status are otherwise ignored, so this void helper cannot attest that every row was inserted.
  *
@@ -1474,8 +1542,9 @@ static void write_pollutants(sqlite3* db, const SimulationContext& ctx, const st
     // Crdii/Cdwf/Cinit fields now round-trip.
     auto stmt = prepare(
         db, "INSERT INTO pollutants (simulation_id, pollutant_id, units, rain_conc, gw_conc, "
-            "decay_coeff, snow_only, co_pollutant, co_fraction, ii_conc, dwf_conc, init_conc) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
+            "decay_coeff, snow_only, co_pollutant, co_fraction, ii_conc, dwf_conc, init_conc, "
+            "inflow_conc) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)");
 
     int n = ctx.pollutant_names.size();
     for (int i = 0; i < n; ++i) {
@@ -1500,6 +1569,7 @@ static void write_pollutants(sqlite3* db, const SimulationContext& ctx, const st
         bind_double(stmt.get(), 10, safe_dbl(ctx.pollutants.c_rdii, i));
         bind_double(stmt.get(), 11, safe_dbl(ctx.pollutants.c_dwf, i));
         bind_double(stmt.get(), 12, safe_dbl(ctx.pollutants.init_conc, i));
+        bind_double(stmt.get(), 13, safe_dbl(ctx.pollutants.c_inflow, i));
         checked_model_step(db, stmt.get());
     }
 }
@@ -1969,11 +2039,32 @@ static void write_lid_nodes(sqlite3* db, const SimulationContext& ctx, const std
 }
 
 /**
+ * @brief Name a file the model writes as the .inp writer names it.
+ *
+ * A resolved path is named relative to the .gpkg's folder, so the reopened model keeps writing
+ * the same file; a token that was never resolved is kept as written.
+ *
+ * @param[in] slot Authored token and resolved path.
+ * @param[in] folder The .gpkg's folder; empty keeps the token.
+ * @param[in] absolute The model asks for absolute paths (WRITE_ABSOLUTE_PATHS).
+ * @return Token to store.
+ */
+static std::string output_token(const FilePathPair& slot, const std::string& folder,
+                                bool absolute) {
+    if (absolute)
+        return !slot.absolute.empty() ? slot.absolute : slot.original;
+    if (folder.empty() || (slot.absolute.empty() && !io::isAbsolutePath(slot.original)))
+        return slot.original.empty() ? slot.absolute : slot.original;
+    return io::makeRelative(!slot.absolute.empty() ? slot.absolute : slot.original, folder).path;
+}
+
+/**
  * @brief Insert conventional catchment LID deployments and optional report/drain references.
  *
  * Copies authored area/width/saturation/routing values and replicate count; negative
- * subcatch/control references use *, but nonnegative subcatch keys must be valid. Report
- * FilePathPair emits its authored token. Does not serialize water-balance/runtime unit state.
+ * subcatch/control references use *, but nonnegative subcatch keys must be valid. A report file
+ * is named relative to the .gpkg's folder (output_token). Does not serialize water-balance/runtime
+ * unit state.
  * Preparation/allocation can throw; SQLite bind and step status are otherwise ignored, so this void
  * helper cannot attest that every row was inserted.
  *
@@ -1983,8 +2074,10 @@ static void write_lid_nodes(sqlite3* db, const SimulationContext& ctx, const std
  *     optional twod_io attachments.
  * @param[in] sim_id Owning simulation key copied into inserted/deleted rows; existing referenced
  *     catalogues must match.
+ * @param[in] folder The .gpkg's folder, which report file names are relative to.
  */
-static void write_lid_usage(sqlite3* db, const SimulationContext& ctx, const std::string& sim_id) {
+static void write_lid_usage(sqlite3* db, const SimulationContext& ctx, const std::string& sim_id,
+                            const std::string& folder) {
     auto stmt = prepare(db, "INSERT INTO lid_usage (simulation_id, subcatch_id, lid_id, number, "
                             "area, width, init_sat, from_imperv, to_perv, rpt_file, drain_to, "
                             "from_perv) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)");
@@ -2012,7 +2105,9 @@ static void write_lid_usage(sqlite3* db, const SimulationContext& ctx, const std
         bind_int(stmt.get(), 9, ctx.lid_usage.to_perv[uj]);
 
         if (uj < ctx.lid_usage.rpt_file.size() && !ctx.lid_usage.rpt_file[uj].empty())
-            bind_text(stmt.get(), 10, ctx.lid_usage.rpt_file[uj]);
+            bind_text(
+                stmt.get(), 10,
+                output_token(ctx.lid_usage.rpt_file[uj], folder, ctx.options.write_absolute_paths));
         else
             bind_null(stmt.get(), 10);
 
@@ -2647,8 +2742,9 @@ bool has_mesh_2d(const SimulationContext& ctx) {
 /**
  * @brief Insert active mesh solver/output/process options as named 2D key/value rows.
  *
- * No-op without options and minimum-sized mesh. Numeric values use17 significant digits; path
- * strings are authored tokens, mesh-unit flag persists and mesh-file path is provenance only. Each
+ * No-op without options and minimum-sized mesh. Numeric values use17 significant digits; the
+ * results file is named relative to the .gpkg's folder (output_token), mesh-unit flag persists and
+ * mesh-file path is provenance only. Each
  * step is checked via step_or_throw. Does not write HDF5 results or execute/validate the solver.
  * Preparation/checked step/allocation failures throw; no local transaction or rollback is started.
  *
@@ -2658,8 +2754,10 @@ bool has_mesh_2d(const SimulationContext& ctx) {
  *     optional twod_io attachments.
  * @param[in] sim_id Owning simulation key copied into inserted/deleted rows; existing referenced
  *     catalogues must match.
+ * @param[in] folder The .gpkg's folder, which the results file name is relative to.
  */
-static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const std::string& sim_id) {
+static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const std::string& sim_id,
+                             const std::string& folder) {
     if (!ctx.twod_io.options)
         return;
     const auto& o = *ctx.twod_io.options;
@@ -2708,6 +2806,8 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
         insert("2D_COUPLING_RIM_BAND", fmt_g17(o.coupling_rim_band));
     if (o.coupling_equalize >= 0)
         insert("2D_COUPLING_EQUALIZE", o.coupling_equalize ? "YES" : "NO");
+    if (o.coupling_blowout_duration != twoD::SolverOptions2D{}.coupling_blowout_duration)
+        insert("2D_COUPLING_BLOWOUT_DURATION", fmt_g17(o.coupling_blowout_duration));
     if (o.coupling_coeffs != 0)
         insert("2D_COUPLING_COEFFS",
                nodecoupling2d::formatValue(NodeCoupling2DKey::COEFFS, o.coupling_coeffs));
@@ -2727,6 +2827,8 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
         insert("2D_MIXING_LENGTH_COEFFICIENT", fmt_g17(o.mixing_length_coefficient));
     if (o.reconstruction_order != 1)
         insert("2D_RECONSTRUCTION_ORDER", std::to_string(o.reconstruction_order));
+    if (o.reconstruction_order == 2)
+        insert("2D_ORDER2_TIME_SCHEME", o.order2_time_scheme != 0 ? "HANCOCK" : "RK2");
     insert("2D_MOMENTUM_EQUATION", o.momentum == twoD::Momentum2D::FULL_SWE ? "FULL_SWE"
                                    : o.momentum == twoD::Momentum2D::DIFFUSIVE_WAVE
                                        ? "DIFFUSIVE_WAVE"
@@ -2751,6 +2853,9 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
             break;
         case twoD::Backend2D::METAL:
             backend = "METAL";
+            break;
+        case twoD::Backend2D::WEBGPU:
+            backend = "WEBGPU";
             break;
         case twoD::Backend2D::AUTO:
             break;
@@ -2783,7 +2888,8 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
     // Restored to SolverOptions2D::output_file on read so SWMMEngine::open
     // re-creates the Default2DOutputPlugin.
     if (!o.output_file.empty())
-        insert("2D_OUTPUT_FILE", o.output_file);
+        insert("2D_OUTPUT_FILE",
+               output_token(o.output_file, folder, ctx.options.write_absolute_paths));
     // Authored units flag (replaces the `;; UNITS: SI (m)` text header).
     insert("2D_MESH_UNITS_SI", o.mesh_units_si ? "YES" : "NO");
     // Provenance only. NEVER restored into SolverOptions2D::mesh_file — the
@@ -3123,7 +3229,7 @@ static void write_mesh_2d(sqlite3* db, const SimulationContext& ctx, const std::
 // ============================================================================
 
 void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& simulation_id,
-                 int srs_id) {
+                 int srs_id, std::vector<std::string>* warnings) {
     // The .gpkg is the engine's CANONICAL store: values are persisted in
     // internal units (feet/cfs/ft³) exactly as the engine holds them after
     // open, NO display conversion. The read path sets ctx.gpkg_units_internal
@@ -3167,6 +3273,17 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
                          "triangle", t);
     }
 
+    // The model's input files, read before anything is written, so a file that cannot be read
+    // fails the save with the container unchanged.
+    const char* destination = sqlite3_db_filename(db, "main");
+    const auto inputs = external_inputs::collect(
+        ctx, destination && *destination ? destination : ctx.inp_file_path);
+    // Files the model writes are named relative to the .gpkg's folder.
+    const std::string folder =
+        destination && *destination ? io::parentDir(destination) : std::string();
+    if (warnings)
+        warnings->insert(warnings->end(), inputs.missing.begin(), inputs.missing.end());
+
     Transaction txn(db);
     // Replace this simulation's authored rows as one transaction. Other runs,
     // observations and saved states remain in the container. Deferred FK checks
@@ -3175,6 +3292,7 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
     for (const char* table : {"options",
                               "nodes",
                               "storages",
+                              "storage_polygons",
                               "outfalls",
                               "dividers",
                               "links",
@@ -3264,6 +3382,8 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
                            sp.map_x2, sp.map_y2);
     register_feature_table(db, "subcatchments", "MULTIPOLYGON", srs_id, "Subcatchments",
                            "Subcatchment areas", sp.map_x1, sp.map_y1, sp.map_x2, sp.map_y2);
+    register_feature_table(db, "storage_polygons", "MULTIPOLYGON", srs_id, "Storage Footprints",
+                           "Storage unit footprints", sp.map_x1, sp.map_y1, sp.map_x2, sp.map_y2);
     register_feature_table(db, "rain_gages", "POINT", srs_id, "Rain Gages",
                            "Rainfall measurement stations", sp.map_x1, sp.map_y1, sp.map_x2,
                            sp.map_y2);
@@ -3273,6 +3393,7 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
     // Write all sections
     write_options(db, ctx, simulation_id);
     write_nodes(db, ctx, simulation_id, srs_id);
+    write_storage_polygons(db, ctx, simulation_id, srs_id);
     write_links(db, ctx, simulation_id, srs_id);
     write_subcatchments(db, ctx, simulation_id, srs_id);
     write_rain_gages(db, ctx, simulation_id, srs_id);
@@ -3291,7 +3412,7 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
     write_snowpacks(db, ctx, simulation_id);
     write_adjustments(db, ctx, simulation_id);
     write_lid_controls(db, ctx, simulation_id);
-    write_lid_usage(db, ctx, simulation_id);
+    write_lid_usage(db, ctx, simulation_id, folder);
     write_lid_nodes(db, ctx, simulation_id);
     write_rdii(db, ctx, simulation_id);
     write_treatment(db, ctx, simulation_id);
@@ -3309,7 +3430,7 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
     // loaded. Runs after write_nodes so the coupling-table FKs to
     // nodes(simulation_id, node_id) can resolve. 2D RESULTS are not written
     // here — they always stream to the HDF5 file named by 2D_OUTPUT_FILE.
-    write_options_2d(db, ctx, simulation_id);
+    write_options_2d(db, ctx, simulation_id, folder);
     write_mesh_2d(db, ctx, simulation_id, srs_id);
     // Preserve the reviewed records together with their receiving aquifer.
     // Older files without this optional table retain their existing path.
@@ -3342,11 +3463,12 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
 
     // Slice IO-7 — fan out every external-file reference (timeseries
     // FILE, raingage FILE, climate FILE, [FILES] routing/hotstart) into
-    // the Part D content tables created in IO-5. Runs inside the same
-    // transaction so a Part D parse failure rolls back the whole save.
+    // the Part D content tables created in IO-5, as a queryable copy of
+    // the input files stored below.
     write_external_content(db, ctx, simulation_id);
 
     write_model_supplement(db, ctx, simulation_id);
+    write_external_inputs(db, simulation_id, inputs);
     txn.commit();
 }
 

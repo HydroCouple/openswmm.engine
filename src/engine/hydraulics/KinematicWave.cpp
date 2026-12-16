@@ -33,9 +33,11 @@
  */
 
 #include "KinematicWave.hpp"
+#include "Link.hpp"
 #include "XSectBatch.hpp"
 #include "Link.hpp"
 #include "../core/SimulationContext.hpp"
+#include "../core/ThreadInfo.hpp"
 #include "../core/UnitConversion.hpp"
 #include "HydStructures.hpp"
 #include "Node.hpp"
@@ -107,7 +109,7 @@ static double storageConduitOutflow(SimulationContext& ctx, int i, int j) {
 }
 
 double getLinkInflow(SimulationContext& ctx, hydstruct::StructureSolver* structures, int j,
-                     double dt) {
+                     double dt, double pending) {
     auto& links = ctx.links;
     auto& nodes = ctx.nodes;
     const auto uj = static_cast<std::size_t>(j);
@@ -156,7 +158,9 @@ double getLinkInflow(SimulationContext& ctx, hydstruct::StructureSolver* structu
     // else: a non-conduit draining a non-storage node carries no flow under
     // KW/SF (legacy `else q = 0.0`) — there is no head to drive it.
 
-    return node::getMaxOutflow(nodes, n1, q, dt);
+    // Issue #271: the node's outflow holds its losses and the links routed before this one, so
+    // outlets sharing a node draw on it first come, first served.
+    return node::getMaxOutflow(nodes, n1, q, nodes.outflow[un1] + pending, dt);
 }
 
 void updateStorageState(SimulationContext& ctx, hydstruct::StructureSolver* structures,
@@ -184,7 +188,7 @@ void updateStorageState(SimulationContext& ctx, hydstruct::StructureSolver* stru
             const int m = order[k];
             if (ctx.links.node1[static_cast<std::size_t>(m)] != i)
                 break;
-            outflow += getLinkInflow(ctx, structures, m, dt);
+            outflow += getLinkInflow(ctx, structures, m, dt, outflow);
         }
         return outflow;
     };
@@ -345,11 +349,16 @@ int KWSolver::solveConduit(int idx, const XSectParams& xs, double q_full, double
     double aHi = 1.0;
     double fHi = 1.0 + C1 + C2;
     // xsect_getAmax: Amax[type]*aFull, or aBot for IRREGULAR / CUSTOM
-    // (the kernel's getAmax is the ratio Amax[type]).
-    double aLo = (xs.type == static_cast<int>(XSectShape::IRREGULAR) ||
-                  xs.type == static_cast<int>(XSectShape::CUSTOM))
-                     ? xs.a_bot / a_full
-                     : xsect::getAmax(xs);
+    // (the kernel's getAmax is the ratio Amax[type]). Legacy divides that
+    // area by aFull again, and the round trip is not always the ratio: for a
+    // 10-inch circle it comes back 1 ulp above 0.9756. The bracket end feeds
+    // the root finder's start guess and bisection, so the ratio itself took
+    // another path as a full pipe receded (benchmarks 487-nodes-copper).
+    const double a_max = (xs.type == static_cast<int>(XSectShape::IRREGULAR) ||
+                          xs.type == static_cast<int>(XSectShape::CUSTOM))
+                             ? xs.a_bot
+                             : xsect::getAmax(xs) * a_full;
+    double aLo = a_max / a_full;
     double fLo;
     if (aLo < aHi)
         fLo = (beta1 * xs.s_max) + (C1 * aLo) + C2;
@@ -431,6 +440,10 @@ int KWSolver::solveConduit(int idx, const XSectParams& xs, double q_full, double
 static XSectParams buildXSP_KW(const SimulationContext& ctx, std::size_t uk) {
     const LinkData& links = ctx.links;
     XSectParams xs{};
+    // link::translateShape is the canonical LinkData-enum -> batch-enum
+    // translation (Link.cpp) — POLYGON=26 was appended to both enums at the
+    // same numeric value, breaking the flat +1 offset every earlier shape
+    // follows, so this delegates rather than re-deriving the mapping here.
     auto ls = links.xsect_shape[uk];
     xs.type = link::translateShape(ls);
     xs.y_full = links.xsect_y_full[uk];
@@ -460,6 +473,12 @@ static XSectParams buildXSP_KW(const SimulationContext& ctx, std::size_t uk) {
             xs.area_lut = &td.area_lut;
             xs.transect_tbl_size = transect::N_TRANSECT_TBL;
         }
+    }
+
+    {
+        const int ci = links.xsect_cheb_idx[uk];
+        if (ci >= 0 && static_cast<std::size_t>(ci) < ctx.cheb_sections.size())
+            xs.cheb = &ctx.cheb_sections[static_cast<std::size_t>(ci)];
     }
     return xs;
 }
@@ -654,7 +673,15 @@ void finishRouting(SimulationContext& ctx, hydstruct::StructureSolver* structure
     // volume (legacy pump_validate). The engine-internal full_volume
     // convention (MIN_SURFAREA·fullDepth, for the DW surcharge test) must
     // not leak in here — it would let a junction store water legacy sheds.
-    std::vector<double> legacy_fv(static_cast<std::size_t>(n_nodes), 0.0);
+    // Per-call scratch, reused across steps (Track 1A, 2026-11-26: two fresh
+    // vectors of n_nodes per routing step were allocated and zeroed here). The
+    // references bind the CALLING thread's objects: the parallel node loop
+    // below runs on worker threads, whose own thread-local vectors are empty.
+    static thread_local std::vector<double> legacy_fv_tls;
+    static thread_local std::vector<int> degree_tls;
+    std::vector<double>& legacy_fv = legacy_fv_tls;
+    std::vector<int>& degree = degree_tls;
+    legacy_fv.assign(static_cast<std::size_t>(n_nodes), 0.0);
     {
         const double ucf_vol = ucf::Ucf[ucf::VOLUME][us];
         for (int j = 0; j < n_links; ++j) {
@@ -682,7 +709,7 @@ void finishRouting(SimulationContext& ctx, hydstruct::StructureSolver* structure
 
     // Outflow-link count per node (legacy toposort.c:75-91 — a link whose
     // upstream node is an outfall counts toward its DOWNSTREAM node).
-    std::vector<int> degree(static_cast<std::size_t>(n_nodes), 0);
+    degree.assign(static_cast<std::size_t>(n_nodes), 0);
     for (int j = 0; j < n_links; ++j) {
         auto uj = static_cast<std::size_t>(j);
         int n = (links.direction[uj] < 0) ? links.node2[uj] : links.node1[uj];
@@ -697,16 +724,11 @@ void finishRouting(SimulationContext& ctx, hydstruct::StructureSolver* structure
     }
 
     // --- legacy setNewNodeState for every node (flowrout.c:558-599) ---
-    for (int i = 0; i < n_nodes; ++i) {
-        auto ui = static_cast<std::size_t>(i);
-        if (nodes.type[ui] == NodeType::STORAGE) {
-            // Terminal storage (no outlet link) was never visited by the
-            // sorted-link loop; update it here (legacy flowrout.c:88-91).
-            if (ui >= storage_updated.size() || !storage_updated[ui])
-                updateStorageState(ctx, structures, order, static_cast<int>(order.size()), i, dt);
-            continue;
-        }
-
+    // Track 1A (2026-11-26): a non-storage node writes only its own rows, so
+    // those run in parallel when the node count warrants it; the storage
+    // updates (shared structures, curve lookups) follow serially in index
+    // order. Bit for bit the serial loop's results.
+    const auto set_node_state = [&](std::size_t ui) {
         double net = nodes.inflow[ui] - nodes.outflow[ui] - nodes.losses[ui];
         double v = nodes.old_volume[ui] + net * dt;
         if (v < constants::FUDGE)
@@ -727,6 +749,32 @@ void finishRouting(SimulationContext& ctx, hydstruct::StructureSolver* structure
         // from the conduit-end raises below.
         nodes.depth[ui] = 0.0;
         nodes.head[ui] = nodes.invert_elev[ui];
+    };
+    // Terminal storage (no outlet link) was never visited by the sorted-link
+    // loop; update it here (legacy flowrout.c:88-91).
+    const auto set_storage_state = [&](int i) {
+        auto ui = static_cast<std::size_t>(i);
+        if (ui >= storage_updated.size() || !storage_updated[ui])
+            updateStorageState(ctx, structures, order, static_cast<int>(order.size()), i, dt);
+    };
+    const int threads = threadinfo::perObjectThreads(ctx.options.num_threads, n_nodes);
+    if (threads > 1) {
+#if defined(SWMM_USE_OPENMP)
+#pragma omp parallel for schedule(static) num_threads(threads)
+#endif
+        for (int i = 0; i < n_nodes; ++i)
+            if (nodes.type[static_cast<std::size_t>(i)] != NodeType::STORAGE)
+                set_node_state(static_cast<std::size_t>(i));
+        for (int i = 0; i < n_nodes; ++i)
+            if (nodes.type[static_cast<std::size_t>(i)] == NodeType::STORAGE)
+                set_storage_state(i);
+    } else {
+        for (int i = 0; i < n_nodes; ++i) {
+            if (nodes.type[static_cast<std::size_t>(i)] == NodeType::STORAGE)
+                set_storage_state(i);
+            else
+                set_node_state(static_cast<std::size_t>(i));
+        }
     }
 
     // --- legacy setNewLinkState → updateNodeDepth raises (flowrout.c:632) ---

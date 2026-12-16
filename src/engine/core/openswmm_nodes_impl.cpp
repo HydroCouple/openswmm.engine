@@ -182,6 +182,11 @@ SWMM_ENGINE_API int swmm_node_pop_last(SWMM_Engine engine, const char* id) {
         ctx.spatial.node_x.pop_back();
     if (!ctx.spatial.node_y.empty())
         ctx.spatial.node_y.pop_back();
+    // A node added later must not take this one's footprint.
+    if (ctx.spatial.storage_polygon_x.size() > static_cast<std::size_t>(tail)) {
+        ctx.spatial.storage_polygon_x.resize(static_cast<std::size_t>(tail));
+        ctx.spatial.storage_polygon_y.resize(static_cast<std::size_t>(tail));
+    }
     return SWMM_OK;
 }
 

@@ -1813,6 +1813,11 @@ TEST(GroundHeat, SkewedHeterogeneousFaceCarriesAdvectionAndDispersiveHeatConserv
               .01);
     const double centroid_distance =
         std::hypot(mesh.tri_cx[0] - mesh.tri_cx[1], mesh.tri_cy[0] - mesh.tri_cy[1]);
+    // The Darcy flux and the dispersive flux take the face-normal gradient arm (the chord's
+    // projection on the face normal, 2026-11-26): on this skewed pair the centroid chord itself
+    // would over-estimate both gradients by chord / (chord . n).
+    const double gradient_arm = 1.0 / edges.inv_dx_normal[0];
+    EXPECT_LT(gradient_arm, centroid_distance);
     const double head_left = gw.state().z_bed[0] + gw.state().hg[0];
     const double head_right = gw.state().z_bed[1] + gw.state().hg[1];
     ASSERT_GT(head_left, head_right);
@@ -1821,8 +1826,8 @@ TEST(GroundHeat, SkewedHeterogeneousFaceCarriesAdvectionAndDispersiveHeatConserv
     constexpr double dt = .01;
     gw.state().dt_cell[0] = gw.state().dt_cell[1] = dt;
     gw.assignTiers(dt, 1);
-    const double expected_volume = conductivity * gw.state().hg[0] * edges.xi[0] /
-                                   centroid_distance * (head_left - head_right) * dt;
+    const double expected_volume = conductivity * gw.state().hg[0] * edges.xi[0] / gradient_arm *
+                                   (head_left - head_right) * dt;
     const double initial_water = gw.state().storage(), initial_energy = energy(gw.heat());
     gw.fireGwFaces(0, dt);
     EXPECT_NEAR(-gw.state().eacc_L[0], expected_volume, 1e-12);
@@ -1831,7 +1836,7 @@ TEST(GroundHeat, SkewedHeterogeneousFaceCarriesAdvectionAndDispersiveHeatConserv
     const double alpha = .5 * (tr.alpha_L[0] + tr.alpha_L[1]);
     const double expected_temperature_volume =
         expected_volume * temp_left +
-        alpha * expected_volume / centroid_distance * (temp_left - temp_right);
+        alpha * expected_volume / gradient_arm * (temp_left - temp_right);
     const std::size_t mass_index = gwPacketIndex(tr, tr.temp_row, 0, std::size_t(edges.ne));
     EXPECT_NEAR(-tr.sacc_L[mass_index], expected_temperature_volume, 1e-12);
     gw.fireGwCells(0, dt, router.state(), dt);
@@ -2883,6 +2888,25 @@ TEST(GroundHeat, ChannelGroundCoverageCanBePreviewedBeforeInitialization) {
     }
     EXPECT_EQ(actual_cells.size(), std::size_t(preview.contact_cells));
     EXPECT_EQ(actual_cells, std::set<int>({mapped[0].cell, mapped[1].cell}));
+}
+TEST(GroundHeat, ChannelGroundPreviewRefusesAClosedConduitBeforeInitialization) {
+    // The preview runs on an opened model, before initialize() fills the kernel shape
+    // (xsect_batch_shape: 0, DUMMY, an open shape). Read there, a closed pipe passed the
+    // open-conduit check and was mapped onto the ground like a channel.
+    Model m("channel-ground-map-closed", "SIGMA", .5, false, "", true);
+    ASSERT_NE(m.e, nullptr);
+    ASSERT_EQ(swmm_heat_set_sediment(m.e, SWMM_HEAT_SED_GROUND_SOURCE, 1), SWMM_OK);
+    ASSERT_EQ(swmm_heat_set_module(m.e, SWMM_HEAT_SEDIMENT_EXCHANGE, 1), SWMM_OK);
+    ASSERT_EQ(swmm_link_set_xsect(m.e, 0, SWMM_XSECT_CIRCULAR, 1.0, 0, 0, 0), SWMM_OK);
+
+    SWMM_ChannelGroundPreview preview{};
+    preview.struct_size = sizeof preview;
+    int required = -1;
+    ASSERT_EQ(swmm_heat_preview_channel_ground_map(m.e, 0, &preview, nullptr, 0, &required),
+              SWMM_OK);
+    EXPECT_FALSE(preview.valid);
+    EXPECT_NE(std::string(preview.reason).find("requires an open conduit"), std::string::npos)
+        << preview.reason;
 }
 TEST(GroundHeat, ChannelGroundPreviewCancellationIsResponsiveAndLeavesOutputsUntouched) {
     Model m("channel-ground-map-cancel", "SIGMA", .5, false, "", true);

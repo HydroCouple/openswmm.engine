@@ -290,8 +290,15 @@ OPENSWMM_KERNEL_FN double errNorm(const Program& p, const double* y, const doubl
 
 /**
  * @brief Rates of the RATE species at trial state @p y.
+ * @param[in] p The compiled reaction program: rate species, formulas and coupling flags.
  * @param[in] y The RATE species' trial values, packed in rate_idx order.
  * @param[out] out Their rates, per second.
+ * @param[in,out] species The full species vector the trial values are written into (by rate_idx)
+ * and the formulas are projected on.
+ * @param[in] hydvar The hydraulic variables the formulas may reference.
+ * @param[in] pollutants The conventional pollutant concentrations the formulas may reference.
+ * @param[in] coefs The program's coefficient values.
+ * @param[in,out] w Scratch work arrays sized for the program; the trial copy and term buffers.
  * @param[in,out] status Receives kProjection when the projected state is not finite and no
  * earlier failure is recorded.
  * @return False when the algebraic projection failed; @p out is then all NaN.

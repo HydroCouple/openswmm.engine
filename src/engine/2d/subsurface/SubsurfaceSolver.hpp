@@ -665,6 +665,8 @@ public:
      * @param[in] accepted_end Negative selects time+dt, otherwise exact completed end s for
      * reviewed source/LID cells using their own previous completion. Must advance every selected
      * owner.
+     * @param[in] origin Which marcher path requested the firing (direct tier, macro step, tail or
+     * RK2 stage); recorded in the clock telemetry only, never consulted by the physics.
      * @throws std::runtime_error Richards-owned beds lack enabled joint LID receipt acceptance,
      * or a cell/forcing/thermal preflight rejects later work.
      * @note Invokes fireGwCellList and increments tier telemetry only after success. Earlier
@@ -1042,6 +1044,16 @@ public:
      * the addressed cell/row slot; independent slots may be produced separately.
      */
     void bookLinkSeepageMass(int cell, int species, double mass);
+    /**
+     * @brief Book a signed species amount where a node bed's recharge mass arrives: the
+     * contact layer the bed last recharged into, or the bed's node-mass slot.
+     * @param[in] bed Index into nodeBeds(); out of range or inactive transport books nothing.
+     * @param[in] species Transport row.
+     * @param[in] mass Signed amount (concentration x m3).
+     * @return The amount booked. An unsigned row books no further down than the arrival still
+     * pending plus what the receiving store holds.
+     */
+    double bookBedMass(int bed, int species, double mass);
 
     /**
      * @brief Node ↔ aquifer exchange, evaluated at tier-0 cadence against the batch-frozen 1D
@@ -1078,6 +1090,12 @@ public:
      * matching node/bed/transport identity.
      */
     const std::vector<double>& nodeExchangeVolumes() const noexcept { return node_exchange_vol_; }
+    /**
+     * @brief Water each node bed took from its node in this batch (m3, >= 0), in nodeBeds()
+     * order; reset with resetNodeExchangeVolumes(). Its species were booked at the published
+     * node row.
+     */
+    const std::vector<double>& bedRechargeVolumes() const noexcept { return bed_recharge_vol_; }
     /**
      * @brief Zero the per-node ledger at the start of a routing batch.
      *
@@ -2072,6 +2090,8 @@ private:
     std::vector<uint8_t> pending_flag_;
     std::vector<int> cell_nface_;           ///< incident GW faces per cell
     std::vector<double> node_exchange_vol_; ///< per 1D node (m³)
+    std::vector<double> bed_recharge_vol_;  ///< per bed, node -> aquifer this batch (m³)
+    std::vector<double> bed_contact_;       ///< per bed, contact elevation last sampled (m)
     long drain_cap_binds_ = 0;              ///< G-W1b
     long node_refunds_ = 0;                 ///< G-W1b
     bool accumulators_pending_ = false;
@@ -2087,7 +2107,7 @@ private:
     std::vector<uint8_t> covered_;
     /// Derived scratch owner; reconstructed from bed_gathered_ on checkpoint restore.
     int bed_gathered_cell_ = -1;
-    bool et_boundary_ = false, et_caprise_ = false;
+    bool et_boundary_ = false;
     std::vector<int> reaction_rows_;
 
     // Nonphysical, pointer-free work storage. Snapshots do not copy its capacity;

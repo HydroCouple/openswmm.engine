@@ -436,6 +436,42 @@ bool read_column(hid_t group, const std::string& name, std::vector<int>& out) {
     return H5Dread(ds.get(), H5T_NATIVE_INT, H5S_ALL, H5S_ALL, H5P_DEFAULT, out.data()) >= 0;
 }
 
+// Contract: openswmm::h5io::write_bytes.
+bool write_bytes(hid_t group, const std::string& name, const std::string& bytes, int compression) {
+    const hsize_t n = bytes.size();
+    Handle space(H5Screate_simple(1, &n, nullptr), Handle::Kind::Space);
+    if (!space)
+        return false;
+    Handle dcpl;
+    if (n > 0 && compression > 0) {
+        dcpl = Handle(H5Pcreate(H5P_DATASET_CREATE), Handle::Kind::Plist);
+        if (!dcpl)
+            return false;
+        const hsize_t chunk = n < (hsize_t{1} << 20) ? n : (hsize_t{1} << 20);
+        H5Pset_chunk(dcpl.get(), 1, &chunk);
+        H5Pset_deflate(dcpl.get(), static_cast<unsigned>(compression));
+    }
+    Handle ds(H5Dcreate2(group, name.c_str(), H5T_STD_U8LE, space.get(), H5P_DEFAULT,
+                         dcpl ? dcpl.get() : H5P_DEFAULT, H5P_DEFAULT),
+              Handle::Kind::Dataset);
+    if (!ds)
+        return false;
+    return n == 0 ||
+           H5Dwrite(ds.get(), H5T_NATIVE_UCHAR, H5S_ALL, H5S_ALL, H5P_DEFAULT, bytes.data()) >= 0;
+}
+
+// Contract: openswmm::h5io::read_bytes.
+bool read_bytes(hid_t group, const std::string& name, std::string& out) {
+    if (H5Lexists(group, name.c_str(), H5P_DEFAULT) <= 0)
+        return false;
+    Handle ds(H5Dopen2(group, name.c_str(), H5P_DEFAULT), Handle::Kind::Dataset);
+    if (!ds)
+        return false;
+    out.assign(static_cast<std::size_t>(dataset_length(ds.get())), '\0');
+    return out.empty() ||
+           H5Dread(ds.get(), H5T_NATIVE_UCHAR, H5S_ALL, H5S_ALL, H5P_DEFAULT, out.data()) >= 0;
+}
+
 // Contract: openswmm::h5io::read_column(hid_t, const std::string&, std::vector<std::string>&).
 bool read_column(hid_t group, const std::string& name, std::vector<std::string>& out) {
     if (H5Lexists(group, name.c_str(), H5P_DEFAULT) <= 0)

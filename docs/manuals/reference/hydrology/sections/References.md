@@ -225,6 +225,9 @@ Bay (Oakland-Berkeley Area) I/I Study." Proceedings of the 1983
 International Symposium on Urban Hydrology, Hydraulics and Sediment
 Control. University of Kentucky, July 25-28, 1983, Lexington, KY, 1983.
 
+Gillham, R.W., "The Capillary Fringe and Its Effect on Water-Table
+Response", *Journal of Hydrology*, Vol. 67, pp. 307-324, 1984.
+
 GironÃ¡s, J., L.A. Roesner, and J. Davis, "Storm Water Management Model
 Applications Manual", EPA/600/R-09/077, U.S. Environmental Protection
 Agency, Cincinnati, OH, July, 2009.
@@ -600,7 +603,7 @@ Water Resources Association*, Vol. 45, No. 1, February 2007, pp.
 198--209.
 
 Saxton, K.E. and W.J. Rawls, "Soil Water Characteristic Estimates by
-Texture and Organic Matter for Hydrologic Solutions",*Soil Science
+Texture and Organic Matter for Hydrologic Solutions", *Soil Science
 American Journal*. 70:1569-1578. 2006.
 
 Schroeder, P. R., Aziz, N. M., Lloyd, C. M. and Zappi, P. A., \"The
@@ -720,8 +723,8 @@ Hydraulics and Hydrology*, B.C. Yen, ed., Proc. Second International
 Conference on Urban Storm Drainage, Urbana, IL, Water Resources
 Publications, Littleton, CO, June 1981, pp. 452-459.
 
-WesterstrÃ¶m, G., 1984. *"Snowmelt runoff from PorsÃ¶n residential area.
-LuleÃ¥, Sweden*." 3rd International Conference on Urban Storm Drainage,
+WesterstrÃ¶m, G., 1984. "Snowmelt runoff from PorsÃ¶n residential area.
+LuleÃ¥, Sweden." 3rd International Conference on Urban Storm Drainage,
 Gothenburg, Sweden, pp. 315--323.
 
 Wright, L.T., Heaney, J.P., and N. Weinstein, "Modeling of Low Impact

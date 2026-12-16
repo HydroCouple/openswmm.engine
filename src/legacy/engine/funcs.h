@@ -264,11 +264,13 @@ void report_writeQualError(TRoutingTotals* QualTotals);
 /*!
  * \brief Lists nodes and links with highest mass balance errors and courant time
  *        step violations to report file
- * @param[in] maxMassBalErrs Nodes with highest mass balance errors
- * @param[in] maxCourantCrit Nodes most often Courant time step critical
- * @param[in] nMaxStats Number of most critical nodes/links saved
+ * @param[in] maxMassBalErrs Nodes with highest mass balance errors, largest first
+ * @param[in] nMassBalErrs Number of entries in maxMassBalErrs[]
+ * @param[in] maxCourantCrit Nodes and links most often Courant time step critical
+ * @param[in] nCourantCrit Number of entries in maxCourantCrit[]
  */
-void report_writeMaxStats(TMaxStats maxMassBalErrs[], TMaxStats maxCourantCrit[], int nMaxStats);
+void report_writeMaxStats(TMaxStats maxMassBalErrs[], int nMassBalErrs, TMaxStats maxCourantCrit[],
+                          int nCourantCrit);
 
 /*!
  * \brief Lists links with highest number of flow turns to report (i.e., fraction
@@ -1047,6 +1049,14 @@ double dynwave_getRoutingStep(double fixedStep);
 */
 int dynwave_execute(double tStep);
 
+/**
+ * @brief Node surface area the last dynamic wave node update used.
+ * @param[in] i Valid node index.
+ * @return Surface area (ft2), at least MinSurfArea; MinSurfArea before the first step or when
+ *     dynamic wave routing is not in use.
+ */
+double dynwave_getNodeSurfArea(int i);
+
 /*!
 * \brief Updates flow in conduit link by solving finite difference
 * form of continuity and momentum equations.
@@ -1056,6 +1066,14 @@ int dynwave_execute(double tStep);
 * \param[in] dt Time step (sec)
 */
 void dwflow_findConduitFlow(int linkIndex, int steps, double omega, double dt);
+
+/*!
+* \brief Returns the flow area a conduit books at a depth, including any Preissmann slot above its crown.
+* \param[in] xsect Ptr. to conduit cross section
+* \param[in] y Flow depth (ft)
+* \return Stored flow area (ft2)
+*/
+double dwflow_getStoredArea(TXsect* xsect, double y);
 
 /*!
 * \brief Initializes water quality concentrations in all nodes and links.
@@ -1292,11 +1310,33 @@ void stats_close(void);
 void stats_report(void);
 
 /*!
+* \brief Percent of the routed time steps at which a node or link was Courant
+*        time step critical (0 without a variable dynamic wave step) (#41).
+* \param[in] objType NODE or LINK
+* \param[in] index Object index
+* \return Percent of time steps
+*/
+double stats_getCourantCritPercent(int objType, int index);
+
+/*!
+* \brief A link's flow instability index (0 over fewer than three report steps) (#41).
+* \param[in] link Link index
+* \return Flow instability index
+*/
+double stats_getFlowInstability(int link);
+
+/*!
 * \brief Updates count of times a node or link was time step-critical.
 * \param[in] nodeIndex Node index
 * \param[in] linkIndex Link index
 */
 void stats_updateCriticalTimeCount(int nodeIndex, int linkIndex);
+
+/*!
+* \brief Updates count of times a node was pressure-step limited (SLOT surcharge).
+* \param[in] nodeIndex Node index
+*/
+void stats_updatePressureTimeCount(int nodeIndex);
 
 /*!
 * \brief Updates various flow routing statistics at current time period.
@@ -1774,10 +1814,11 @@ double node_getLosses(int nodeIndex, double tStep);
 * \brief Limits outflow rate from a node with storage volume.
 * \param[in] nodeIndex Node index
 * \param[in] q Flow rate leaving node (cfs)
+* \param[in] drawn Flow already leaving the node this time step (cfs)
 * \param[in] tStep Time step (sec)
 * \return Returns modified flow rate (cfs)
 */
-double node_getMaxOutflow(int nodeIndex, double q, double tStep);
+double node_getMaxOutflow(int nodeIndex, double q, double drawn, double tStep);
 
 /*!
 * \brief Computes flow rate at outfalls and flooded nodes.

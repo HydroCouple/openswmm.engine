@@ -256,7 +256,7 @@ std::string SWMMEngine::startCheckpointSession(int output, const std::string& so
             require(!r.aquiferConfig().empty() && r.options().groundwater != 0 &&
                         !r.aquiferConfig().options.per_subcatch,
                     "Managed surface sessions require the mesh aquifer/common-source profile.");
-            if (r.options().reconstruction_order == 2)
+            if (r.options().rk2Stages())
                 require(
                     ctx_.n_subcatches() == 0 && owners.empty() && source_path.empty(),
                     "Managed RK2 requires the mesh/aquifer owner without catchment or source journal; any network must have no shared exchanges.");
@@ -336,7 +336,7 @@ std::string SWMMEngine::startCheckpointSession(int output, const std::string& so
 #endif
         require(initialized == SWMM_OK, ctx_.error_message);
 #ifdef OPENSWMM_HAS_2D
-        if (mesh_quality && r.options().reconstruction_order == 1)
+        if (mesh_quality && !r.options().rk2Stages())
             require(
                 twoD::CommonSourceStage::supportsMeshGroundQuality(ctx_, r.state(), r.subsurface()),
                 "Managed mesh quality requires matched bulk-species layouts and either WATER_ONLY without heat or paired porous-ground thermal owners.");
@@ -354,7 +354,7 @@ std::string SWMMEngine::startCheckpointSession(int output, const std::string& so
         // Own before non-owning attachments are installed, including failures.
         checkpoint_session_resources_ = resources;
 #ifdef OPENSWMM_HAS_2D
-        if (r.isActive() && r.options().reconstruction_order == 2) {
+        if (r.isActive() && r.options().rk2Stages()) {
             checked(enableCheckpointing());
         } else if (r.isActive()) {
             const bool spatial = !owners.empty();

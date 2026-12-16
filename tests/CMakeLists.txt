@@ -172,6 +172,15 @@ if(OPENSWMM_BUILD_UNIT_TESTS)
     add_test(NAME test_legacy_solver_slot_area_monotonic
         COMMAND $<TARGET_FILE:test_solver_slot_area_monotonic>
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_slot_rapid_fill
+        COMMAND $<TARGET_FILE:test_solver_slot_rapid_fill>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_inlet_backflow_ratio
+        COMMAND $<TARGET_FILE:test_solver_inlet_backflow_ratio>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_inlet_submergence
+        COMMAND $<TARGET_FILE:test_solver_inlet_submergence>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
     add_test(NAME test_legacy_solver_custom_ellipse
         COMMAND $<TARGET_FILE:test_solver_custom_ellipse>
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
@@ -186,6 +195,33 @@ if(OPENSWMM_BUILD_UNIT_TESTS)
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
     add_test(NAME test_legacy_solver_force_main_full_flow
         COMMAND $<TARGET_FILE:test_solver_force_main_full_flow>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_storage_crown_warning
+        COMMAND $<TARGET_FILE:test_solver_storage_crown_warning>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_exfil_chamber
+        COMMAND $<TARGET_FILE:test_solver_exfil_chamber>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_temp_interpolation
+        COMMAND $<TARGET_FILE:test_solver_temp_interpolation>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_cn_interevent
+        COMMAND $<TARGET_FILE:test_solver_cn_interevent>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_link_load_reversal
+        COMMAND $<TARGET_FILE:test_solver_link_load_reversal>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_rain_interface_layout
+        COMMAND $<TARGET_FILE:test_solver_rain_interface_layout>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_pollut_inflow_concen
+        COMMAND $<TARGET_FILE:test_solver_pollut_inflow_concen>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_report_wide_numbers
+        COMMAND $<TARGET_FILE:test_solver_report_wide_numbers>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_report_stats_lists
+        COMMAND $<TARGET_FILE:test_solver_report_stats_lists>
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
     # NOT the data directory: this one reads "./data/gage_scalefactor.inp",
     # so its working directory is the PARENT of the others'.
@@ -211,11 +247,23 @@ if(OPENSWMM_BUILD_UNIT_TESTS)
         test_legacy_solver_xsect_error_names_link
         test_legacy_solver_size_code_overrides
         test_legacy_solver_slot_area_monotonic
+        test_legacy_solver_slot_rapid_fill
+        test_legacy_solver_inlet_backflow_ratio
+        test_legacy_solver_inlet_submergence
         test_legacy_solver_custom_ellipse
         test_legacy_solver_transect_right_wall
         test_legacy_solver_transect_si_width_factor
         test_legacy_solver_arch_size_codes
         test_legacy_solver_force_main_full_flow
+        test_legacy_solver_storage_crown_warning
+        test_legacy_solver_exfil_chamber
+        test_legacy_solver_temp_interpolation
+        test_legacy_solver_cn_interevent
+        test_legacy_solver_link_load_reversal
+        test_legacy_solver_rain_interface_layout
+        test_legacy_solver_pollut_inflow_concen
+        test_legacy_solver_report_wide_numbers
+        test_legacy_solver_report_stats_lists
         test_legacy_gage_scalefactor
         test_legacy_output
         PROPERTIES LABELS "unit"

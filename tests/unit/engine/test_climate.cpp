@@ -594,12 +594,14 @@ TEST(DailyClimate, EaMatchesLegacyFormula) {
 }
 
 // ============================================================================
-// Gap #9: Sub-daily sinusoidal temperature interpolation
+// Gap #9 / #14: Sub-daily temperature from the daily extremes
 // ============================================================================
 //
 // Legacy climate.c: updateTempTimes() computes sunrise/sunset from latitude
-// and day-of-year; setTemp() applies a three-zone sinusoidal model.
-// Must match: tmin at sunrise, tmax at hrss, smooth curves between.
+// and day-of-year; getContinuousTemp() joins the previous day's maximum, this
+// day's minimum at sunrise, this day's maximum at hrss and the next day's
+// minimum at its sunrise with half-cosines. Must match: tmin at sunrise, tmax
+// at hrss, smooth curves between, and no step at midnight (EPA SWMM #187).
 
 /**
  * @brief Seed daily air-temperature extrema and compute astronomical temperature times.
@@ -613,7 +615,8 @@ TEST(DailyClimate, EaMatchesLegacyFormula) {
  * @param[in] tmax Daily maximum temperature in degrees F.
  * @param[in] prev_tmax Previous daily maximum in degrees F for nighttime interpolation.
  * @return Owned ClimateState with has_minmax true, zero longitude-time correction and updated
- *     sunrise/sunset timing.
+ *     sunrise/sunset timing; the previous day's hour of maximum and the next day's minimum
+ *     and sunrise are this day's, as on a run's first day with no record for tomorrow.
  */
 static openswmm::climate::ClimateState makeTempState(double lat, int doy, double tmin, double tmax,
                                                      double prev_tmax) {
@@ -625,6 +628,9 @@ static openswmm::climate::ClimateState makeTempState(double lat, int doy, double
     s.prev_tmax = prev_tmax;
     s.has_minmax = true;
     updateTempTimes(s, doy);
+    s.prev_hrss = s.hrss;
+    s.next_tmin = tmin;
+    s.next_hrsr = s.hrsr;
     return s;
 }
 
@@ -671,22 +677,20 @@ TEST(SubdailyTemp9, MonotonicallyRisingFromSunriseToHrss) {
     EXPECT_NEAR(t_prev, 90.0, 0.5);
 }
 
-// Zone 3 is a half-period sinusoid: temp falls from tmax (at hrss) to a minimum
-// at hrss + dydif/2, then rises again.  Verify that the midpoint gives
-// approximately tmax - trng (i.e., tave).
-TEST(SubdailyTemp9, Zone3MinAtMidpoint) {
+// Zone 3 is a half-cosine from tmax (at hrss) to the next day's minimum (at
+// its sunrise, 24 + next_hrsr); at its midpoint it is the mean of the two.
+TEST(SubdailyTemp9, Zone3MeanAtMidpoint) {
     auto s = makeTempState(35.0, 172, 50.0, 90.0, 88.0);
-    double h_mid = s.hrss + s.dydif / 2.0;
+    double h_mid = s.hrss + (24.0 + s.next_hrsr - s.hrss) / 2.0;
     double ta_mid = getSubdailyTemp(s, h_mid);
-    // At the midpoint sin=1 → ta = tmax - trng = tave
-    double tave = (s.tmin_daily + s.tmax_daily) / 2.0;
-    EXPECT_NEAR(ta_mid, tave, 0.5);
+    double tave = (s.next_tmin + s.tmax_daily) / 2.0;
+    EXPECT_NEAR(ta_mid, tave, 1e-6);
 }
 
-// Temperature falls from hrss to the midpoint (hrss + dydif/2)
+// Temperature falls from hrss to the midpoint of the night
 TEST(SubdailyTemp9, FallingToMidpoint) {
     auto s = makeTempState(35.0, 172, 50.0, 90.0, 88.0);
-    double h_mid = s.hrss + s.dydif / 2.0;
+    double h_mid = s.hrss + (24.0 + s.next_hrsr - s.hrss) / 2.0;
     double t_prev = s.tmax_daily;
     for (double h = s.hrss; h <= std::min(h_mid, 23.9); h += 0.5) {
         double t = getSubdailyTemp(s, h);
@@ -695,22 +699,69 @@ TEST(SubdailyTemp9, FallingToMidpoint) {
     }
 }
 
-// Polar night (lat=90, winter doy=355): hrsr==hrss==12, daily average returned
+// Polar night (lat=90, winter doy=355): hrsr==hrss==12, so zone 2 has no
+// length; every hour lies on the half-cosine into or out of the extremes.
 TEST(SubdailyTemp9, PolarNightFlatTemp) {
     auto s = makeTempState(90.0, 355, 10.0, 20.0, 18.0);
-    // hrsr == hrss → no zone 2, all points in zone 1 or 3
-    // verify it returns a finite temperature in [tmin, tmax]
     for (double h = 0.0; h <= 23.5; h += 1.0) {
         double t = getSubdailyTemp(s, h);
-        EXPECT_GE(t, 9.0);  // slightly below tmin is allowed by zone 1
-        EXPECT_LE(t, 25.0); // slightly above prev_tmax is allowed
+        EXPECT_GE(t, 10.0); // never below the minimum it joins
+        EXPECT_LE(t, 20.0); // never above the maximum it joins
+    }
+    EXPECT_NEAR(getSubdailyTemp(s, s.hrss), 20.0, 1e-9); // the zero-length zone returns tmax
+}
+
+// The night from hrss to the next sunrise has positive length
+TEST(SubdailyTemp9, NightSpanIsPositive) {
+    auto s = makeTempState(35.0, 172, 55.0, 90.0, 88.0);
+    EXPECT_LT(s.hrsr, s.hrss);
+    EXPECT_GT(24.0 + s.next_hrsr - s.hrss, 0.0);
+}
+
+// #14 (EPA SWMM #187): two consecutive days with different minima meet at
+// midnight. Lawrence MA, 2-3 Feb 2023: 38/22 F then 33/-10 F. SWMM 5 ended
+// the night of 2 Feb at 22 F and began 3 Feb from -10 F, a 19.6 F step in one
+// 15-minute report period; here hour 24 of the first day IS hour 0 of the next.
+TEST(SubdailyTemp9, ConsecutiveDaysMeetAtMidnight) {
+    auto day1 = makeTempState(42.7, 33, 22.0, 38.0, 30.0);
+    auto day2 = makeTempState(42.7, 34, -10.0, 33.0, 38.0);
+    day1.next_tmin = day2.tmin_daily;
+    day1.next_hrsr = day2.hrsr;
+    day2.prev_hrss = day1.hrss;
+    EXPECT_NEAR(getSubdailyTemp(day1, 24.0), getSubdailyTemp(day2, 0.0), 1e-9);
+    // Half an hour across midnight moves at most 2.2 F: the night falls 48 F
+    // over about 17 h and the half-cosine's steepest slope is pi/2 times the
+    // mean one. (SWMM 5 moved 19.6 F in the quarter hour after midnight.)
+    EXPECT_NEAR(getSubdailyTemp(day1, 23.75), getSubdailyTemp(day2, 0.25), 2.5);
+    // The night reaches the next day's minimum exactly at its sunrise.
+    EXPECT_NEAR(getSubdailyTemp(day2, day2.hrsr), -10.0, 1e-9);
+    // And on the way it stays between the two extremes it joins.
+    for (double h = day1.hrss; h <= 24.0; h += 0.25) {
+        const double t = getSubdailyTemp(day1, h);
+        EXPECT_LE(t, 38.0 + 1e-9);
+        EXPECT_GE(t, -10.0 - 1e-9);
     }
 }
 
-// dydif and dhrdy have correct sign relationships
-TEST(SubdailyTemp9, DerivedParamsSign) {
-    auto s = makeTempState(35.0, 172, 55.0, 90.0, 88.0);
-    EXPECT_LT(s.dhrdy, 0.0); // hrsr < hrss → negative
-    EXPECT_NEAR(s.dydif, 24.0 + s.dhrdy, 1e-9);
-    EXPECT_NEAR(s.hrday, (s.hrsr + s.hrss) / 2.0, 1e-9);
+// The UEB snow forcing integrates the curve in closed form; the integral must
+// be the curve's own mean, including across the segment boundaries.
+TEST(SubdailyTemp9, MeanDailyTemperatureIsTheCurvesMean) {
+    auto s = makeTempState(42.7, 34, -10.0, 33.0, 38.0);
+    s.prev_hrss = 14.2;
+    s.next_tmin = -12.0;
+    s.next_hrsr = 6.9;
+    const auto quadrature = [&](double a, double b) {
+        const int n = 20000;
+        const double h = (b - a) / n;
+        double sum = 0.0;
+        for (int i = 0; i < n; ++i)
+            sum += getSubdailyTemp(s, a + (i + 0.5) * h);
+        return sum / n;
+    };
+    const double spans[][2] = {
+        {0.0, 24.0},  {0.0, 1.0},   {s.hrsr - 0.5, s.hrsr + 0.5}, {s.hrss - 0.25, s.hrss + 0.75},
+        {20.0, 24.0}, {10.0, 10.25}};
+    for (const auto& ab : spans)
+        EXPECT_NEAR(meanDailyTemperature(s, ab[0], ab[1]), quadrature(ab[0], ab[1]), 1e-6)
+            << "[" << ab[0] << ", " << ab[1] << "]";
 }

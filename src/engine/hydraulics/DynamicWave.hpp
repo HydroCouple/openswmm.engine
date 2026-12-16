@@ -52,6 +52,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <cstdio>
 #include <vector>
 
 namespace openswmm {
@@ -208,7 +209,13 @@ struct DWNodeArrays {
     std::vector<double> new_surf_area;
     std::vector<double> old_surf_area; ///< Surface area from last non-surcharged state
     std::vector<double> sumdqdh;
+    std::vector<double>
+        sumdqdh_cond; ///< Summed |dqdh| from dt-scaled conduits (EXPLICIT SLOT/DYNAMIC_SLOT/TPA)
+    std::vector<double>
+        sumdqdh_reg; ///< Summed |dqdh| from dt-independent links (EXPLICIT SLOT/DYNAMIC_SLOT/TPA)
     std::vector<double> dYdT;
+    /// ft3 of this iteration's conduit fill from an outfall that a LID node could not pay (#295).
+    std::vector<double> unpaid_fill;
     std::vector<double> conduit_loss; ///< Incident net conduit loss (cfs)
     std::vector<double> loss_factor;  ///< Affordable fraction of conduit loss
     std::vector<uint8_t> converged;
@@ -226,7 +233,10 @@ struct DWNodeArrays {
     void resize(std::size_t n) {
         new_surf_area.assign(n, 0.0);
         old_surf_area.assign(n, 0.0);
+        unpaid_fill.assign(n, 0.0);
         sumdqdh.assign(n, 0.0);
+        sumdqdh_cond.assign(n, 0.0);
+        sumdqdh_reg.assign(n, 0.0);
         dYdT.assign(n, 0.0);
         conduit_loss.assign(n, 0.0);
         loss_factor.assign(n, 1.0);
@@ -272,6 +282,24 @@ enum class MomentumCategory : uint8_t {
 };
 
 /**
+ * @brief The volume a dynamic-wave conduit holds when the continuity ledger opens.
+ *
+ * @details The mean of the two end areas the first routing step reads from the node heads (a LID
+ *          node's port head, issue #294), floored at FUDGE and capped at the full depth unless a
+ *          slot is in use, with the slot's area above the crown under SLOT and the chamber rule at
+ *          a physical junction's dry end, over the routing length and barrels (issues #256, #258).
+ *          Initialization (DWSolver::seedOpeningVolumes) and a hot start that edits a conduit's
+ *          depth derive the opening volume with this one rule.
+ *
+ * @param[in] ctx Resolved context with node depths and conduit side tables.
+ * @param[in] link Global link index.
+ * @param[in] dps_area DYNAMIC_SLOT: the full area plus the dynamic slot's accumulated area, used
+ *     at an end above the crown; 0 when none applies.
+ * @return The volume in ft3; 0 for anything but a conduit with a section.
+ */
+double openingVolume(const SimulationContext& ctx, int link, double dps_area = 0.0);
+
+/**
  * @brief Dynamic wave solver — operates on entire link/node system.
  *
  * @details Working arrays are allocated once at init and reused each timestep.
@@ -300,6 +328,33 @@ public:
      *     options; not retained as a pointer.
      */
     void init(int n_nodes, int n_links, const XSectGroups& groups, const SimulationContext& ctx);
+
+    /**
+     * @brief Open the continuity ledger with the conduit volumes the first routing step books.
+     *
+     * @details The dynamic wave books each conduit's volume as the mean of its two end areas at
+     *     the depths the end-node heads give it (computeDepthsAndWidths, applyDPSGeometry), from
+     *     the first step on. The cold start had booked the area at the mean depth, or the normal
+     *     depth of a user-assigned initial flow, so a channel whose ends start at different
+     *     depths, or a full pipe given an InitFlow, reported the difference as water created
+     *     during the run (issues #256, #258). Writes that same volume into @p ctx for every
+     *     conduit, and for a closed conduit whose ends average above its crown under SLOT or
+     *     DYNAMIC_SLOT also seeds the solver's starting mid-area and the dynamic slot's
+     *     accumulated area, so a physical chamber is not charged for the slot water in its first
+     *     step (issues #249, #250). Call after init() and before the mass balance records the
+     *     initial storage. Same as legacy flowrout.c initLinks() with initConduitVolume().
+     *
+     * @param[in,out] ctx Context whose links.volume and links.old_volume are rewritten for every
+     *     conduit; nothing else is written.
+     */
+    void seedOpeningVolumes(SimulationContext& ctx);
+    /// Issue #304 (S6-17): the outfall whose FIXED, TIDAL or TIMESERIES stage sets one end depth
+    /// of @p link, or -1.
+    int stageBoundaryEnd(const SimulationContext& ctx, int link) const;
+    /// Issue #304 (S6-17): the end depth conduit @p ci sees at the node that is @p node_depth deep
+    /// at its node2 end (@p at_node2) or node1 end, by STEP A's rules (computeDepthsAndWidths):
+    /// behind the end offset, floored at FUDGE and, without a slot, capped at the crown.
+    double stageEndDepth(int ci, double node_depth, bool at_node2) const;
 
     /**
      * @brief Set the number of OpenMP threads for parallel loops.
@@ -346,6 +401,51 @@ public:
      *     convergence.
      */
     int execute(SimulationContext& ctx, double dt, NonConduitFlowFunc non_conduit_fn = nullptr);
+
+    /// Callback that re-solves lateral exchanges for the current iterate: (ctx, dt).
+    using LateralIterateFunc = std::function<void(SimulationContext&, double)>;
+
+    /**
+     * @brief Set the exchange re-solved before every Picard iteration after the first.
+     *
+     * Legacy dynwave_execute calls inlet_iterateSubmerged() at the top of each iteration but the
+     * first, so a submerged street inlet's exchange converges with the heads it depends on (#32).
+     * The callback runs on the team's single thread before the node flows are initialized from
+     * `nodes.lat_flow`, and may change only lateral flows and inlet state.
+     *
+     * @param[in] fn Callback, or an empty function to clear it.
+     */
+    void setLateralIterate(LateralIterateFunc fn) { lateral_iterate_fn_ = std::move(fn); }
+
+    /// Callback that reports submerged street-inlet conductance |dQ/dh| for pressure-step limiting.
+    using InletConductanceFunc =
+        std::function<void(SimulationContext&, const std::function<void(int, double)>&)>;
+
+    /**
+     * @brief Set the end-of-step submerged street-inlet conductance callback.
+     *
+     * Invoked once after the Picard loop under explicit SLOT/DYNAMIC_SLOT/TPA surcharge to fold
+     * submerged street-inlet head sensitivity into `sumdqdh_reg` for `getPressureStep()`.
+     * Matches legacy `inlet_addSubmergedConductance()`.
+     *
+     * @param[in] fn Callback, or an empty function to clear it.
+     */
+    void setInletConductance(InletConductanceFunc fn) { inlet_conductance_fn_ = std::move(fn); }
+
+    /**
+     * @brief Surface area a node update last used, floored at the MIN_SURFAREA option.
+     *
+     * Legacy dynwave_getNodeSurfArea: between routing steps this is the previous step's final
+     * surface area (the node's own area plus its conduits' half widths).
+     *
+     * @param[in] node Valid node index.
+     * @return Surface area in ft2.
+     */
+    double nodeSurfArea(int node) const noexcept {
+        const auto un = static_cast<std::size_t>(node);
+        const double a = un < xnode_.new_surf_area.size() ? xnode_.new_surf_area[un] : 0.0;
+        return std::max(a, min_surf_area_);
+    }
 
     /**
      * @brief Report the final Picard convergence flag from the most recent execute.
@@ -428,7 +528,7 @@ public:
     double evap_rate = 0.0;
 
 private:
-    friend class ::openswmm::Router; // explicit internal checkpoint fields only
+    friend class openswmm::Router; // explicit internal checkpoint fields only
     int n_nodes_ = 0;
     int n_links_ = 0;
     int n_conduits_ = 0;
@@ -453,6 +553,7 @@ private:
     // Using uint8_t instead of bool to allow .data() pointer access for SIMD/restrict
     std::vector<uint8_t> is_open_;       ///< Shape is open (RECT_OPEN/TRAP/TRI/PARA)
     std::vector<uint8_t> is_force_main_; ///< Shape is FORCE_MAIN
+    std::vector<uint8_t> regulator_node_; ///< Node has an orifice, weir or outlet attached
     std::vector<uint8_t> has_losses_;    ///< Any minor loss coeff != 0
     std::vector<double> barrels_d_;      ///< double(max(barrels, 1))
     std::vector<double> cached_length_;  ///< max(mod_length, length)
@@ -560,12 +661,16 @@ private:
     /// dy oscillation and the 99.74 % vs 73.27 % non-convergence gap.
     /// Set in `init()` from `ctx.options.min_surf_area`.
     double min_surf_area_ = constants::MIN_SURFAREA;
+    LateralIterateFunc lateral_iterate_fn_;     ///< setLateralIterate()
+    InletConductanceFunc inlet_conductance_fn_; ///< setInletConductance()
 
     // Pre-allocated width-capping buffers (avoids thread_local per-call allocation)
     std::vector<double> wcap_d1_, wcap_d2_, wcap_dm_;
 
-    // Variable timestep state (matching legacy VariableStep in dynwave.c)
+    // Variable timestep state (matching legacy VariableStep / LastStep in dynwave.c)
     mutable double variable_step_ = 0.0;
+    double last_step_ = 0.0;        ///< Last routing time step executed (sec)
+    bool variable_step_on_ = false; ///< VARIABLE_STEP > 0 at init(); gates tracksPressureStep()
 
     // Per-node working state (SoA)
     DWNodeArrays xnode_;
@@ -1108,6 +1213,44 @@ private:
      */
     double getLinkStep(const SimulationContext& ctx, int link_idx) const;
 
+    /**
+     * @brief Heuristic local time-step limit for surcharged nodes under EXPLICIT SLOT /
+     *        DYNAMIC_SLOT / TPA surcharge.
+     *
+     * Covers non-outfall, non-physical-chamber nodes (`storage_area == 0`) with a crown
+     * (`y_crown > FUDGE`) at or above crown (plus TPA-latched sub-crown nodes) that the
+     * free-surface node CFL check skips or underestimates. Physical-chamber junctions
+     * (`storage_area > 0`) and `SEMI_IMPLICIT` continuity use an implicit denominator and are
+     * excluded. Enforces a fixed stiffness target `mu_target = 10.0` (`budget = 5.0 * area`),
+     * decoupled from `courant_factor`, using a two-branch shrinking/growing bound. Does not mutate
+     * solver or context state.
+     *
+     * @param[in] ctx Matching resolved context with current node depths and crown elevations.
+     * @param[in] t_min Critical time step found so far (sec).
+     * @param[in] courant_factor Dimensionless variable-step safety factor (> 0 enables variable step).
+     * @param[in,out] min_node Updated with the limiting node index when a tighter step is found.
+     * @return Critical time step (sec), at most t_min.
+     */
+    double getPressureStep(const SimulationContext& ctx, double t_min, double courant_factor,
+                           int& min_node) const;
+
+    /**
+     * @brief Reconstruct pressure-step tracking state after restoring a hydraulic checkpoint.
+     *
+     * Sets `last_step_` and rebuilds `sumdqdh_cond` / `sumdqdh_reg` from the restored link
+     * sensitivities, culvert inlet-control flags, any positive 2D/split coupling conductance
+     * residual in `xnode_.sumdqdh`, and submerged street-inlet conductance so resumed variable-step
+     * runs match uninterrupted runs.
+     * The interval is taken from the routing clock, so a restore that follows a
+     * `SKIP_STEADY_STATE` step, or a step shortened to a control-rule boundary, can
+     * select a different first variable step than the uninterrupted run.
+     *
+     * @param[in,out] ctx Matching restored simulation context (depths temporarily perturbed/restored
+     *                    if submerged street inlets are present).
+     * @param[in] last_step Previous completed routing interval in seconds (<= 0 at t = 0).
+     */
+    void rebuildPressureStepState(SimulationContext& ctx, double last_step) noexcept;
+
 public:
     /**
      * @brief Check whether the node head-sensitivity working array is nonempty.
@@ -1168,6 +1311,36 @@ public:
      * @return Reference to the current sumdqdh entry in ft2/s.
      */
     double& nodeSumDqdh(int n) { return xnode_.sumdqdh[static_cast<std::size_t>(n)]; }
+
+    /**
+     * @brief Whether the solver tracks dt-scaled/unscaled dqdh for the explicit pressure-step bound.
+     *
+     * Active only with a variable routing step (VARIABLE_STEP > 0, read at init()) under
+     * `NodeContinuity::EXPLICIT` with `SurchargeMethod::SLOT`, `SurchargeMethod::DYNAMIC_SLOT`, or
+     * `SurchargeMethod::TPA`. A fixed step never consults getPressureStep(), so the tracking and
+     * the street-inlet conductance probe are skipped. `SEMI_IMPLICIT` uses an implicit node
+     * continuity denominator and `EXTRAN` uses zero-storage Newton updates above crown.
+     *
+     * @return True when explicit pressure-step tracking and limiting are enabled.
+     */
+    bool tracksPressureStep() const noexcept {
+        return variable_step_on_ && node_continuity == NodeContinuity::EXPLICIT &&
+               (surcharge_method == SurchargeMethod::SLOT ||
+                surcharge_method == SurchargeMethod::DYNAMIC_SLOT ||
+                surcharge_method == SurchargeMethod::TPA);
+    }
+
+    /**
+     * @brief Borrow mutable node dt-independent flow/head sensitivity accumulation.
+     *
+     * Used by the non-conduit structure and 2D-coupling callbacks when `tracksPressureStep()` is
+     * true to track dt-independent regulator/pump/dummy-link/2D sensitivities separately from
+     * conduit dqdh.
+     *
+     * @param[in] n Valid nonnegative initialized node index, unchecked.
+     * @return Reference to the current sumdqdh_reg entry in ft2/s.
+     */
+    double& nodeSumDqdhReg(int n) { return xnode_.sumdqdh_reg[static_cast<std::size_t>(n)]; }
 
     /**
      * @brief Apply the private continuity update directly for a test fixture.
@@ -1311,6 +1484,19 @@ private:
     std::vector<uint8_t> tpa_latch_;
     /// Latch transitions this routing step (for the AA skip walk, §B3).
     std::vector<uint8_t> tpa_latch_changed_;
+    /// Engaged state per conduit after the last applyTpaGeometry pass (diagnostic).
+    std::vector<uint8_t> tpa_engaged_;
+    // SWMM_TPA_BUDGET=<csv>: per-node step budget — accepted dV against the change in booked
+    // storage (node volume + half-conduit volumes at the node). Diagnostic only.
+    std::FILE* tpa_budget_file_ = nullptr;
+    int tpa_budget_step_ = 0;
+    std::vector<double> tpa_budget_dV_;
+    std::vector<double> tpa_budget_store_;
+    std::vector<double> tpa_budget_depth_;
+    std::vector<uint8_t> tpa_budget_engaged_prev_;
+    void tpaBudgetStore(const SimulationContext& ctx, std::vector<double>& out) const;
+    void tpaBudgetSnapshot(const SimulationContext& ctx);
+    void tpaBudgetWrite(const SimulationContext& ctx, double dt);
 
     /**
      * @brief Advance sub-atmospheric regime history once before the Picard loop.
@@ -1327,12 +1513,13 @@ private:
     void updateTpaLatch(SimulationContext& ctx);
 
     /**
-     * @brief Apply the signed TPA slot-line geometry to engaged closed conduits.
+     * @brief Keep the signed TPA slot line below the crown for latched (sub-atmospheric) conduits.
      *
-     * Requires initialized tpa widths/latches and current depths. Engages when latched or midpoint
-     * reaches SLOT_CROWN_CUTOFF*y_full. Overrides end/mid area with
-     * max(a_full+w*(y-y_full),0.05*a_full), width w, full hydraulic radius and endpoint slot surface
-     * contributions. ctx is read-only; only working geometry changes. Run serially after batch
+     * Requires initialized tpa widths/latches and current depths. Acts on latched conduits only:
+     * overrides end/mid area with max(a_full+w*(y-y_full),0.05*a_full), width w, full hydraulic
+     * radius and endpoint slot surface contributions. Above the crown every closed conduit already
+     * rides the same line through STEP B (width w) and STEP E (area) of computeLinkGeometry /
+     * momentumKernels. ctx is read-only; only working geometry changes. Run serially after batch
      * geometry.
      *
      * @param[in] ctx Matching resolved context; all solver conduit/node maps and geometry/history

@@ -194,4 +194,108 @@ TEST(SemiImplicitContinuity, SurchargedJunctionBooksTheWaterItHolds) {
         << " %; held " << si_held << " ft3";
 }
 
+/**
+ * @brief Build a one-hour fixture whose first junction ponds: a 40 cfs pulse into 2 ft pipes.
+ *
+ * J1 has a 4 ft rim over a 2 ft crown and a 2000 ft2 ponded area under ALLOW_PONDING. The pulse
+ * (0 to 40 cfs over one minute, held 19 minutes, then cut) lifts J1 from its free surface past
+ * its rim within a routing step or two and later lets the pond drain back below the rim. Trials
+ * and tolerance are the engine defaults a model carries (20, 0.005 ft).
+ *
+ * @param[in] continuity "EXPLICIT" or "SEMI_IMPLICIT".
+ * @return Deck text.
+ */
+std::string pondDeck(const std::string& continuity) {
+    std::ostringstream f;
+    f << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING DYNWAVE\nLINK_OFFSETS DEPTH\nALLOW_PONDING YES\n"
+      << "START_DATE 01/01/2026\nEND_DATE 01/01/2026\nEND_TIME 01:00:00\n"
+      << "REPORT_STEP 00:05:00\nROUTING_STEP 10\nVARIABLE_STEP 0\nLENGTHENING_STEP 0\n"
+      << "INERTIAL_DAMPING PARTIAL\nNORMAL_FLOW_LIMITED BOTH\nTHREADS 1\n"
+      << "NODE_CONTINUITY " << continuity << "\n"
+      << "[JUNCTIONS]\nJ1 3 4 0 0 2000\nJ2 2 4 0 0 2000\nJ3 1 4 0 0 2000\n"
+      << "[OUTFALLS]\nO1 0 FREE NO\n"
+      << "[CONDUITS]\nC1 J1 J2 200 0.013 0 0 0\nC2 J2 J3 200 0.013 0 0 0\n"
+      << "C3 J3 O1 200 0.013 0 0 0\n"
+      << "[XSECTIONS]\nC1 CIRCULAR 2 0 0 0\nC2 CIRCULAR 2 0 0 0\nC3 CIRCULAR 2 0 0 0\n"
+      << "[INFLOWS]\nJ1 FLOW pulse FLOW 1.0 1.0\n"
+      << "[TIMESERIES]\npulse 0:10 0\npulse 0:11 40\npulse 0:30 40\npulse 0:31 0\npulse 1:00 0\n"
+      << "[REPORT]\nINPUT NO\n";
+    return f.str();
+}
+
+struct PondTrace {
+    double worst_excess = 0.0;  ///< max over steps of (depth - rim) - volume / ponded area (ft)
+    double max_above_rim = 0.0; ///< max depth above the rim (ft)
+    int steps_above_rim = 0;    ///< routing steps J1 ended above its rim
+    int steps_below_after = 0;  ///< steps J1 ended at or below its rim after having ponded
+    double error = 0.0;         ///< routing continuity error (fraction)
+};
+
+/**
+ * @brief Run the ponding fixture and check J1's head against its booked pond after every step.
+ *
+ * A junction above its rim holds its water on the ponded area (legacy max(oldVolume + dV,
+ * fullVolume) with fullVolume 0), so its depth above the rim can exceed volume / ponded area only
+ * by the step it just took. An excess of feet means the head was extrapolated over the area the
+ * node had below its rim and the pond the ledger booked is not the one the head describes.
+ *
+ * @param[in] continuity "EXPLICIT" or "SEMI_IMPLICIT".
+ * @return The trace.
+ */
+PondTrace runPonding(const std::string& continuity) {
+    PondTrace t;
+    std::filesystem::create_directories(out);
+    const auto path = (out / ("ponding_" + continuity + ".inp")).string();
+    std::ofstream(path) << pondDeck(continuity);
+    openswmm::SWMMEngine engine;
+    EXPECT_EQ(engine.open(path.c_str(), (path + ".rpt").c_str(), ""), 0);
+    EXPECT_EQ(engine.initialize(), 0);
+    EXPECT_EQ(engine.start(0), 0);
+    const auto& ctx = engine.context();
+    const double rim = ctx.nodes.full_depth[0];
+    const double area = ctx.nodes.ponded_area[0];
+    EXPECT_GT(area, 0.0);
+    double elapsed = 0.0;
+    bool ponded = false;
+    do {
+        EXPECT_EQ(engine.step(&elapsed), 0);
+        const double above = ctx.nodes.depth[0] - rim;
+        if (above > 0.0) {
+            ponded = true;
+            ++t.steps_above_rim;
+            t.max_above_rim = std::max(t.max_above_rim, above);
+            t.worst_excess = std::max(t.worst_excess, above - ctx.nodes.volume[0] / area);
+        } else if (ponded) {
+            ++t.steps_below_after;
+        }
+    } while (elapsed > 0.0);
+    EXPECT_EQ(engine.end(), 0);
+    t.error = ctx.mass_balance.routing_error();
+    return t;
+}
+
+// A pondable junction that reaches its rim within a step was extrapolated over the area it had
+// below the rim (the links' ends, MIN_SURFAREA, a TPA slot), not over its pond: the head landed
+// feet above the rim while the commit booked only the step's net inflow as pond volume. From
+// there the links (and a 2D coupling spill) drained a head the ledger had never filled, and the
+// pond's volume floor made the water: on the Bellinge x30 storm a trunk manhole went from 3.2 m
+// below its rim to 2.6 m above in one 10 s step and then fed the mesh 4.5 m3/s for six minutes
+// from an empty node (-43 % routing continuity). Legacy's surcharge branch caps a newly ponded
+// node at its rim; the unified SEMI_IMPLICIT update now does the same.
+TEST(SemiImplicitContinuity, PondableJunctionReachingItsRimKeepsItsHeadOnItsPond) {
+    const PondTrace si = runPonding("SEMI_IMPLICIT");
+    ASSERT_GT(si.steps_above_rim, 10) << "J1 never ponded; deck defect";
+    ASSERT_GT(si.steps_below_after, 10) << "J1 never drained back; deck defect";
+    EXPECT_GT(si.max_above_rim, 0.5) << "the pond stayed shallow; the crossing is not exercised";
+    // One step's inflow over the pond: 40 cfs * 10 s / 2000 ft2 = 0.2 ft.
+    EXPECT_LT(si.worst_excess, 0.25)
+        << "J1's head stood " << si.worst_excess << " ft above the pond its volume describes";
+    EXPECT_LT(std::fabs(si.error), 0.01)
+        << "SEMI_IMPLICIT routing continuity " << si.error * 100 << " %";
+    // EXPLICIT takes legacy's surcharge branch to the rim and is bit-identical to SWMM 5.
+    const PondTrace ex = runPonding("EXPLICIT");
+    EXPECT_LT(std::fabs(ex.error), 0.01)
+        << "EXPLICIT routing continuity " << ex.error * 100 << " %";
+}
+
 } // namespace

@@ -105,35 +105,28 @@ double dailyRange(SimulationContext& ctx, double date) {
     }
     return std::isfinite(low) && std::isfinite(high) ? high - low : -1;
 }
-/** @brief Integrate the native three-part sinusoidal daily temperature curve.
- * @param s Climate state with consistent sunrise/sunset and temperature-curve fields;
- * all temperature fields use the same units, normally Fahrenheit.
- * @param a Start local hour in [0,24].
- * @param b End local hour with a<b<=24.
- * @return Mean in the state temperature units, integrating each overlapping segment.
- * Near-zero curve-period denominators use legacy finite fallbacks; input validity,
- * interval length and finite output are not checked here. */
+} // namespace
+
 double meanDailyTemperature(const ClimateState& s, double a, double b) {
     double sum = 0;
-    const auto integrate = [&](double lo, double hi, double base, double amplitude, double phase,
-                               double frequency) {
-        lo = std::max(a, lo);
-        hi = std::min(b, hi);
-        if (hi > lo)
-            sum += base * (hi - lo) +
-                   amplitude *
-                       (std::cos(phase + frequency * lo) - std::cos(phase + frequency * hi)) /
-                       frequency;
+    // A segment runs from `from` at hour `start` to `to` at `start + span` as
+    // mid - amp * cos(k * (hour - start)); its integral is closed-form.
+    const auto integrate = [&](double start, double span, double from, double to) {
+        const double lo = std::max(a, start), hi = std::min(b, start + span);
+        if (hi <= lo)
+            return;
+        const double mid = .5 * (from + to), amp = .5 * (to - from);
+        const double k = constants::PI_EXACT / span;
+        sum +=
+            mid * (hi - lo) - amp * (std::sin(k * (hi - start)) - std::sin(k * (lo - start))) / k;
     };
-    const double night = constants::PI_EXACT / (std::abs(s.dydif) > 1e-10 ? s.dydif : 1.);
-    const double daylight = constants::PI_EXACT / (std::abs(s.dhrdy) > 1e-10 ? s.dhrdy : -1.);
-    integrate(0, s.hrsr, s.tmin_daily, .5 * (s.prev_tmax - s.tmin_daily), night * s.hrsr, -night);
-    integrate(s.hrsr, s.hrss, .5 * (s.tmin_daily + s.tmax_daily),
-              .5 * (s.tmax_daily - s.tmin_daily), daylight * s.hrday, -daylight);
-    integrate(s.hrss, 24, s.tmax_daily, -.5 * (s.tmax_daily - s.tmin_daily), -night * s.hrss,
-              night);
+    integrate(s.prev_hrss - 24, 24 + s.hrsr - s.prev_hrss, s.prev_tmax, s.tmin_daily);
+    integrate(s.hrsr, s.hrss - s.hrsr, s.tmin_daily, s.tmax_daily);
+    integrate(s.hrss, 24 + s.next_hrsr - s.hrss, s.tmax_daily, s.next_tmin);
     return sum / (b - a);
 }
+
+namespace {
 /** @brief Evaluate the pinned UEB Lowe saturation-vapour polynomial.
  * @param temperature Air/dewpoint temperature in degrees Celsius within the model's
  * physical calibration range; no range validation/clamp is applied.
@@ -214,7 +207,9 @@ std::string initializeRadiation(SimulationContext& ctx) {
                                       std::floor(ctx.options.start_date)
                                 : 0);
         double low = 70, high = 70, wind = 0, previous = 70;
-        for (double day = std::floor(ctx.options.start_date); day < ctx.options.end_date;
+        // One row past the end as well: the last day's night runs to the next
+        // day's minimum, which the engine reads ahead from the file (#14).
+        for (double day = std::floor(ctx.options.start_date); day < ctx.options.end_date + 1;
              day += 1) {
             DailyClimateRecord rec;
             if (reader.getRecord(day, rec)) {
@@ -380,10 +375,22 @@ std::string resolveRadiation(SimulationContext& ctx, double date, double seconds
                     return "Daily climate cache does not cover the snow interval.";
                 auto daily = climate;
                 const int month = datetime::monthOfYear(a) - 1;
+                const int doy = datetime::dayOfYear(a);
                 daily.tmin_daily = row->tmin + climate.adjust_temp[month];
                 daily.tmax_daily = row->tmax + climate.adjust_temp[month];
                 daily.prev_tmax = row->previous_max + climate.adjust_temp[month];
-                updateTempTimes(daily, datetime::dayOfYear(a));
+                // The curve's end points as the engine sets them (#14): the previous
+                // day's hour of maximum (this day's on the first day), the next day's
+                // minimum at its sunrise (this day's when the cache has no next row).
+                updateTempTimes(daily, row == records.begin() ? doy : doy - 1);
+                daily.prev_hrss = daily.hrss;
+                updateTempTimes(daily, doy);
+                daily.next_hrsr = sunriseHour(daily, doy + 1);
+                const auto next = row + 1;
+                daily.next_tmin =
+                    next != records.end() && next->date == day + 1
+                        ? next->tmin + climate.adjust_temp[datetime::monthOfYear(a + 1) - 1]
+                        : daily.tmin_daily;
                 sum += meanDailyTemperature(daily, (a - day) * 24, (b - day) * 24) * (b - a);
                 span += b - a;
                 a = b;

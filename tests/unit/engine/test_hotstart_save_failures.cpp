@@ -121,6 +121,42 @@ TEST(HotstartSaveFailures, EndOfRunSaveThatCannotBeWrittenFailsTheRun) {
     }
 }
 
+// Legacy opens a SAVE HOTSTART file in swmm_start and stops with ERROR 331 when it cannot. A
+// destination that cannot be written stops the run at start, before any routing, so a finished
+// run's report is never lost to it, and the report carries the error.
+TEST(HotstartSaveFailures, UnwritableSaveStopsTheRunAtStart) {
+    for (const std::string when : {"", " 01/01/2020 00:30:00"}) {
+        const fs::path dir = caseDir(when.empty() ? "at_start_end_row" : "at_start_dated_row");
+        const fs::path target = dir / "no_such_folder" / "unwritable.hsf";
+        const fs::path inp = writeModel(dir, "SAVE HOTSTART \"" + target.string() + "\"" + when);
+        const fs::path rpt = dir / "model.rpt";
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_EQ(swmm_engine_open(e, inp.string().c_str(), rpt.string().c_str(),
+                                   (dir / "model.out").string().c_str(), nullptr),
+                  SWMM_OK);
+        ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK);
+        EXPECT_EQ(swmm_engine_start(e, 1), SWMM_ERR_HOTSTART) << when;
+        const std::string message = swmm_get_last_error_msg(e);
+        EXPECT_NE(message.find("ERROR 331"), std::string::npos) << message;
+        EXPECT_NE(message.find("unwritable.hsf"), std::string::npos) << message;
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+        const std::string report = bytes(rpt);
+        EXPECT_NE(report.find("ERROR 331"), std::string::npos) << report;
+    }
+}
+
+// The start-of-run test leaves nothing behind: a dated save the run never reaches is still not
+// written.
+TEST(HotstartSaveFailures, StartTestLeavesNoFileBehind) {
+    const fs::path dir = caseDir("start_test_leaves_nothing");
+    const fs::path target = dir / "after_the_end.hsf";
+    const auto r =
+        runModel(writeModel(dir, "SAVE HOTSTART \"" + target.string() + "\" 01/01/2020 02:00:00"));
+    EXPECT_EQ(r.rc, SWMM_OK) << r.message;
+    EXPECT_FALSE(fs::exists(target));
+}
+
 // D4: a scheduled save never overwrites a file that is not a hot start file.
 TEST(HotstartSaveFailures, ScheduledSaveLeavesAContainerUnchanged) {
     const fs::path dir = caseDir("scheduled_container");

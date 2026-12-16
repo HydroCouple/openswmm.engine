@@ -17,12 +17,24 @@
 #include "2d/solver/SurfaceSolverFactory.hpp"
 #include "2d/solver/SurfaceCapabilities.hpp"
 #include "2d/solver/PluginSurfaceSolver.hpp"
+#include "2d/solver/ExplicitInertialSolver.hpp"
 #include "2d/gpu/CudaArchitectureMatch.hpp"
+#ifndef _WIN32
+#include "2d/gpu/metal/FaceProtocol.hpp"
+#endif
 #include <openswmm/engine/openswmm_2d.h>
+#include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_model.h>
+#include "core/SWMMEngine.hpp"
 #include <atomic>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <future>
 #include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
 using namespace openswmm::twoD;
 /**
  * @brief Read the failure-injection plugin's cumulative probe-call count.
@@ -36,6 +48,11 @@ extern "C" int openswmm_test_probe_count();
  *     does not reset it.
  */
 extern "C" int openswmm_test_factory_count();
+/**
+ * @brief Read the requested_device the failure-injection plugin's last factory call was given.
+ * @return The index, -1 for the default device, or -2 before any factory call.
+ */
+extern "C" int openswmm_test_last_requested_device();
 namespace {
 struct Env {
     std::string key, value;
@@ -86,6 +103,35 @@ TEST(BackendSafety, CpuDefaultDoesNotProbeEvenForLargeModels) {
     EXPECT_EQ(openswmm_test_probe_count(), before);
     EXPECT_EQ(o.backend, Backend2D::AUTO);
     EXPECT_FALSE(makeGwRechargeBackend(o, 1000000).evaluate);
+}
+TEST(BackendSafety, WebGpuOutsideTheBrowserBuildRunsTheCpuMarcher) {
+    // BACKEND WEBGPU names the browser build's marcher. Elsewhere it is a notice and the CPU
+    // marcher, never an error, and no GPU plugin is probed; the authored token round-trips.
+    Env env("OPENSWMM_2D_BACKEND", nullptr);
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    o.backend = Backend2D::WEBGPU;
+    const auto before = openswmm_test_probe_count();
+    std::string label;
+    auto s = makeSurfaceSolver(o, &label, 1000000);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "cpu");
+    EXPECT_NE(label.find("WebGPU"), std::string::npos);
+    {
+        Env override("OPENSWMM_2D_BACKEND", "webgpu");
+        o.backend = Backend2D::AUTO;
+        s = makeSurfaceSolver(o, &label, 1000000);
+        ASSERT_TRUE(s);
+        EXPECT_EQ(label.substr(0, 3), "cpu");
+    }
+    EXPECT_EQ(openswmm_test_probe_count(), before);
+    auto e = swmm_engine_new();
+    ASSERT_NE(e, nullptr);
+    ASSERT_EQ(swmm_options_set_ext(e, "BACKEND", "WEBGPU"), SWMM_OK);
+    char value[32] = {};
+    ASSERT_EQ(swmm_options_get_ext(e, "BACKEND", value, sizeof value), SWMM_OK);
+    EXPECT_STREQ(value, "WEBGPU");
+    swmm_engine_destroy(e);
 }
 TEST(BackendSafety, StalePluginRejectedBeforeProbe) {
     Env env("OPENSWMM_2D_BACKEND", "cuda"), stale("OPENSWMM_TEST_STALE_GPU", "1");
@@ -167,6 +213,87 @@ TEST(BackendSafety, PluginLackingARequiredCapabilityIsSkipped) {
     EXPECT_GT(openswmm_test_probe_count(), probes);
     EXPECT_EQ(openswmm_test_factory_count(), factories);
 }
+// Kokkos aborts the process on a device it cannot use, so a requested GPU device is described by
+// the plugin first: one it refuses never reaches the factory and the note says why; one it can
+// use reaches the factory as requested_device and names the label. No request leaves the
+// backend's default (-1) and the label without an index.
+TEST(BackendSafety, SelectedGpuDeviceIsCheckedBeforeTheFactory) {
+    Env env("OPENSWMM_2D_BACKEND", "cuda"), stale("OPENSWMM_TEST_STALE_GPU", nullptr),
+        none("OPENSWMM_TEST_GPU_NO_CAPABILITIES", nullptr);
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    std::string label;
+    for (const char* refused : {"1", "7"}) {
+        Env device("OPENSWMM_GPU_DEVICE", refused);
+        std::vector<std::string> notes;
+        const int factories = openswmm_test_factory_count();
+        auto s = makeSurfaceSolver(o, &label, 1, 0, &notes);
+        ASSERT_TRUE(s);
+        EXPECT_EQ(label.substr(0, 3), "cpu");
+        EXPECT_EQ(openswmm_test_factory_count(), factories) << refused;
+        bool named = false;
+        for (const auto& note : notes)
+            named = named || note.find(std::string(refused) == "1"
+                                           ? "no device code"
+                                           : "this machine has 2") != std::string::npos;
+        EXPECT_TRUE(named) << refused;
+    }
+    {
+        Env device("OPENSWMM_GPU_DEVICE", "0");
+        const int factories = openswmm_test_factory_count();
+        auto s = makeSurfaceSolver(o, &label, 1);
+        ASSERT_TRUE(s); // the fake factory throws, so the CPU marcher runs
+        EXPECT_EQ(openswmm_test_factory_count(), factories + 1);
+        EXPECT_EQ(openswmm_test_last_requested_device(), 0);
+    }
+    {
+        Env device("OPENSWMM_GPU_DEVICE", nullptr);
+        auto s = makeSurfaceSolver(o, &label, 1);
+        ASSERT_TRUE(s);
+        EXPECT_EQ(openswmm_test_last_requested_device(), -1);
+    }
+}
+// The C API lists a plugin's devices as the plugin numbers them, with its reason for a device it
+// cannot use, and swmm_backend_info answers for the device this process asks for.
+TEST(BackendSafety, DevicesAreListedAndTheChosenOneAnswersForTheBackend) {
+    Env stale("OPENSWMM_TEST_STALE_GPU", nullptr),
+        none("OPENSWMM_TEST_GPU_NO_CAPABILITIES", nullptr), device("OPENSWMM_GPU_DEVICE", nullptr);
+    int n = 0;
+    ASSERT_EQ(swmm_gpu_device_count("cuda", &n), SWMM_OK);
+    ASSERT_EQ(n, 2);
+    SWMM_GpuDeviceInfo d{};
+    ASSERT_EQ(swmm_gpu_device_info("CUDA", 0, &d), SWMM_OK);
+    EXPECT_EQ(d.usable, 1);
+    EXPECT_STREQ(d.name, "fake card 0");
+    EXPECT_STREQ(d.compute, "8.9");
+    EXPECT_STREQ(d.pci_bus_id, "0000:01:00.0");
+    EXPECT_EQ(d.mem_bytes, 1024ull * 1024ull * 1024ull);
+    EXPECT_STREQ(d.reason, "");
+    ASSERT_EQ(swmm_gpu_device_info("CUDA", 1, &d), SWMM_OK);
+    EXPECT_EQ(d.usable, 0);
+    EXPECT_NE(std::string(d.reason).find("no device code"), std::string::npos) << d.reason;
+    EXPECT_EQ(swmm_gpu_device_info("CUDA", 2, &d), SWMM_ERR_BADINDEX);
+
+    SWMM_BackendInfo b{};
+    ASSERT_EQ(swmm_backend_info(SWMM_BACKEND_SOLVER_2D_SURFACE, "CUDA", &b), SWMM_OK);
+    EXPECT_EQ(b.usable, 1) << b.reason;
+    EXPECT_STREQ(b.device_name, "failure injection; no device used");
+    {
+        Env one("OPENSWMM_GPU_DEVICE", "1");
+        ASSERT_EQ(swmm_backend_info(SWMM_BACKEND_SOLVER_2D_SURFACE, "CUDA", &b), SWMM_OK);
+        EXPECT_EQ(b.usable, 0);
+        EXPECT_NE(std::string(b.reason).find("no device code"), std::string::npos) << b.reason;
+    }
+    {
+        Env zero("OPENSWMM_GPU_DEVICE", "0");
+        ASSERT_EQ(swmm_backend_info(SWMM_BACKEND_SOLVER_2D_SURFACE, "CUDA", &b), SWMM_OK);
+        EXPECT_EQ(b.usable, 1) << b.reason;
+        EXPECT_STREQ(b.device_name, "fake card 0 (device 0)");
+    }
+    int active = 5;
+    ASSERT_EQ(swmm_gpu_active_device("CUDA", &active), SWMM_OK);
+    EXPECT_EQ(active, -1);
+}
 TEST(BackendSafety, RequiredCapabilitiesFollowTheModel) {
     SolverOptions2D o;
     o.momentum = Momentum2D::LOCAL_INERTIAL;
@@ -184,6 +311,7 @@ TEST(BackendSafety, RequiredCapabilitiesFollowTheModel) {
     o.momentum = Momentum2D::FULL_SWE;
     o.front_rebuild = 1; // part of the scheme under FULL_SWE, not a separate capability
     o.reconstruction_order = 2;
+    o.order2_time_scheme = 0; // RK2 by request; HANCOCK (the default) adds its own bit
     EXPECT_EQ(requiredSurfaceCapabilities(o, false, true, true, true, true),
               OPENSWMM_GPU_CAP_FULL_SWE | OPENSWMM_GPU_CAP_SWE_ORDER2 |
                   OPENSWMM_GPU_CAP_TRANSPORT_SWE | OPENSWMM_GPU_CAP_GROUNDWATER |
@@ -435,6 +563,9 @@ TEST(BackendSafety, ConcurrentRealPluginModelsRetainSeparateState) {
                 solver->initialize(mesh, state, options);
                 for (int i = 0; i < 10; ++i)
                     solver->advance(i * .01, (i + 1) * .01);
+                // The plugin keeps the surface arrays on the device until a reader asks (plan
+                // S4): a direct caller pulls them itself before reading the state.
+                solver->ensureHost(ISurfaceSolver::kHostAll);
                 if (state.volume[0] < 0 || state.volume[1] <= 0)
                     throw std::runtime_error("invalid closed-basin redistribution");
                 const double error = std::abs(state.volume[0] + state.volume[1] - .1 * (run + 1));
@@ -446,6 +577,85 @@ TEST(BackendSafety, ConcurrentRealPluginModelsRetainSeparateState) {
         }));
     for (auto& task : tasks)
         EXPECT_NO_THROW(task.get());
+}
+TEST(BackendSafety, AutoSelectsTheOpenMpPluginOnlyFromTheFloorVariable) {
+    // The OpenMP host plugin measured 1.4-1.9x slower than the CPU marcher at 80k, 320k and
+    // 1.28M cells (K, 2026-12-15), so AUTO has no default OpenMP floor: a 1.28M-cell model runs
+    // the CPU marcher with the plugin installed, and OPENSWMM_2D_MIN_PARALLEL_CELLS opens it.
+    // The device floor is raised out of reach so neither a device plugin nor the Metal window
+    // answers first.
+    Env backend("OPENSWMM_2D_BACKEND", nullptr), floor("OPENSWMM_2D_MIN_PARALLEL_CELLS", nullptr),
+        device("OPENSWMM_2D_MIN_PARALLEL_CELLS_DEVICE", "2000000000"),
+        path("OPENSWMM_GPU_PLUGIN_PATH", OPENSWMM_TEST_OMP_DIRECTORY);
+    SolverOptions2D o;
+    o.momentum = Momentum2D::LOCAL_INERTIAL;
+    std::string label;
+    auto s = makeSurfaceSolver(o, &label, 1280000);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "cpu") << label;
+    Env opened("OPENSWMM_2D_MIN_PARALLEL_CELLS", "1000000");
+    s = makeSurfaceSolver(o, &label, 1280000);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "omp") << label;
+    s.reset();
+    Env above("OPENSWMM_2D_MIN_PARALLEL_CELLS", "1280001");
+    s = makeSurfaceSolver(o, &label, 1280000);
+    ASSERT_TRUE(s);
+    EXPECT_EQ(label.substr(0, 3), "cpu") << label;
+}
+TEST(BackendSafety, CounterGettersDoNotPullTheDeviceArrays) {
+    // The step counters and the run statistics are scalars the router keeps on the host, so
+    // reading them between advances must not copy the device arrays back: a caller polling them
+    // paid a whole-array pull per poll, and the pull hid a stale host array from the identity
+    // gates. Under OPENSWMM_2D_POISON_STALE the plugin fills the host arrays with NaN at every
+    // publication, so a pull shows as finite water.
+    Env backend("OPENSWMM_2D_BACKEND", "omp"),
+        path("OPENSWMM_GPU_PLUGIN_PATH", OPENSWMM_TEST_OMP_DIRECTORY),
+        poison("OPENSWMM_2D_POISON_STALE", "1");
+    const std::filesystem::path dir = "2d_counter_getters_no_pull";
+    std::filesystem::create_directories(dir);
+    const std::string inp = (dir / "basin.inp").string(), rpt = (dir / "basin.rpt").string();
+    std::ofstream(inp) << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING DYNWAVE\nIGNORE_QUALITY YES\n"
+                          "START_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\n"
+                          "END_TIME 00:00:05\nREPORT_START_DATE 01/01/2026\n"
+                          "REPORT_START_TIME 00:00:00\nROUTING_STEP 1\nREPORT_STEP 00:01:00\n"
+                          "[2D_OPTIONS]\nMOMENTUM_EQUATION LOCAL_INERTIAL\nREPORT_2D NO\n"
+                          "MAX_TIMESTEP .05\nLTS_TIERS 1\nEVAPORATION NO\n"
+                          "[2D_VERTICES]\n0 0 0\n4 0 0\n0 2 0\n4 2 0\n"
+                          "[2D_TRIANGLES]\n0 1 2 .03 .04\n1 3 2 .03 .01\n";
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(), "", nullptr), SWMM_OK)
+        << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_start(e, 0), SWMM_OK) << swmm_get_last_error_msg(e);
+    SWMM_2DRunStats stats{};
+    ASSERT_EQ(swmm_2d_get_run_stats(e, &stats), SWMM_OK);
+    if (std::string(stats.backend).rfind("omp", 0) != 0) {
+        swmm_engine_end(e);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+        GTEST_SKIP() << "Kokkos OpenMP plugin unavailable; the run fell back to " << stats.backend;
+    }
+    double elapsed = 0.0;
+    ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK) << swmm_get_last_error_msg(e);
+    const auto& host = reinterpret_cast<openswmm::SWMMEngine*>(e)->surfaceRouter2D().state().volume;
+    ASSERT_EQ(host.size(), 2u);
+    ASSERT_TRUE(std::isnan(host[0]))
+        << "the step itself pulled the arrays: the fixture cannot tell a pull from none";
+    long steps = 0;
+    double last = 0.0;
+    EXPECT_EQ(swmm_2d_get_solver_steps(e, &steps), SWMM_OK);
+    EXPECT_GT(steps, 0);
+    EXPECT_EQ(swmm_2d_get_solver_last_step(e, &last), SWMM_OK);
+    EXPECT_GT(last, 0.0);
+    EXPECT_EQ(swmm_2d_get_run_stats(e, &stats), SWMM_OK);
+    EXPECT_TRUE(std::isnan(host[0])) << "a counter getter pulled the device arrays";
+    std::vector<double> depths(2);
+    EXPECT_EQ(swmm_2d_get_depths_bulk(e, depths.data()), SWMM_OK);
+    EXPECT_TRUE(std::isfinite(host[0])) << "the depth reader did not pull";
+    swmm_engine_end(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
 }
 #endif
 
@@ -482,3 +692,75 @@ TEST(BackendSafety, CudaDeviceMustMatchABuiltArchitecture) {
     const int unrecorded[] = {0};
     EXPECT_TRUE(cudaDeviceRunsBuiltCode(unrecorded, 1, 12, 0));
 }
+
+// A Metal request for a model Metal face flow cannot serve runs on the CPU marcher with a note
+// (R6, as for Kokkos and WebGPU), it does not stop the run: a capability the plugin lacks
+// (HANCOCK) or, outside the window, what face offload lacks (order 2 RK2, transport rows).
+TEST(BackendSafety, MetalRequestForAMissingFeatureRunsOnTheCpuMarcher) {
+    Env env("OPENSWMM_2D_BACKEND", "metal");
+    struct Case {
+        const char* name;
+        Momentum2D momentum;
+        int order, scheme;
+        std::uint64_t model;
+    };
+    for (const Case& c :
+         {Case{"hancock", Momentum2D::FULL_SWE, 2, 1, 0},
+          Case{"order 2 rk2", Momentum2D::FULL_SWE, 2, 0, 0},
+          Case{"transport", Momentum2D::LOCAL_INERTIAL, 1, 0, OPENSWMM_GPU_CAP_TRANSPORT_LI}}) {
+        SolverOptions2D o;
+        o.momentum = c.momentum;
+        o.reconstruction_order = c.order;
+        o.order2_time_scheme = c.scheme;
+        std::string label;
+        std::unique_ptr<ISurfaceSolver> s;
+        try {
+            s = makeSurfaceSolver(o, &label, 1000000, c.model);
+        } catch (const std::invalid_argument& e) {
+            // A build without OPENSWMM_ENABLE_METAL_FACES knows no 'metal' backend.
+            if (std::string(e.what()) == "Invalid OPENSWMM_2D_BACKEND: metal")
+                GTEST_SKIP() << "this build has no Metal face flow";
+            FAIL() << c.name << ": " << e.what();
+        }
+        ASSERT_TRUE(s) << c.name;
+        EXPECT_NE(dynamic_cast<ExplicitInertialSolver*>(s.get()), nullptr)
+            << c.name << ": " << label;
+        EXPECT_EQ(label.substr(0, 3), "cpu") << c.name << ": " << label;
+    }
+}
+
+#ifndef _WIN32
+// The Metal surface window's scope: the worker refuses an init with it, the plugin picks the
+// window or face offload with it and AUTO starts no worker outside it. Every exclusion is named as
+// the input file names it.
+TEST(BackendSafety, MetalWindowScopeNamesEveryExclusion) {
+    namespace mw = openswmm::twoD::metal;
+    using M = mw::WindowMomentum;
+    EXPECT_EQ(mw::windowOutOfScope(M::full_swe, 1, 1, 0), "");
+    const auto refused = [](M momentum, std::uint32_t order, std::uint32_t tiers,
+                            std::uint32_t features, const std::string& named) {
+        const std::string why = mw::windowOutOfScope(momentum, order, tiers, features);
+        EXPECT_EQ(why.rfind("Metal surface window requires FULL_SWE, first order, one LTS tier "
+                            "and water only; this model uses ",
+                            0),
+                  0u)
+            << why;
+        EXPECT_NE(why.find(named), std::string::npos) << why;
+    };
+    refused(M::local_inertial, 1, 1, 0, "MOMENTUM_EQUATION LOCAL_INERTIAL");
+    refused(M::diffusive_wave, 1, 1, 0, "MOMENTUM_EQUATION DIFFUSIVE_WAVE");
+    refused(M::full_swe, 2, 1, 0, "RECONSTRUCTION_ORDER 2");
+    refused(M::full_swe, 1, 4, 0, "LTS_TIERS 4");
+    refused(M::full_swe, 1, 1, mw::feature_species, "pollutant transport rows");
+    refused(M::full_swe, 1, 1, mw::feature_groundwater, "2D groundwater");
+    refused(M::full_swe, 1, 1, mw::feature_heat, "2D heat");
+    refused(M::full_swe, 1, 1, mw::feature_momentum_physics, "momentum physics");
+    refused(M::full_swe, 1, 1, mw::feature_advection, "ADVECTION YES");
+    refused(M::full_swe, 1, 1, mw::feature_sealed_lids, "sealed lids (SurDepth on a coupled node)");
+    refused(M::full_swe, 1, 1, 1u << 6, "an unknown model feature");
+    EXPECT_EQ(mw::windowOutOfScope(M::local_inertial, 1, 4, mw::feature_species),
+              "Metal surface window requires FULL_SWE, first order, one LTS tier and water only; "
+              "this model uses MOMENTUM_EQUATION LOCAL_INERTIAL, LTS_TIERS 4, pollutant transport "
+              "rows");
+}
+#endif

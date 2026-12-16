@@ -30,6 +30,22 @@ void InfilBank::checkpoint(detail::CompletedSourceArchive& a, bool model) {
         curvenum_, [&](auto& c) { a(c.Smax, c.S, c.Se, c.P, c.F, c.f, c.regen, c.T, c.Tmax); },
         true);
 }
+void InfilBank::checkpointSnapshot(detail::CompletedSourceArchive& a) {
+    a(saved_, saved_valid_);
+    if (!a.reading())
+        return;
+    const std::size_t n = methods_.size();
+    if (!(saved_.empty() && saved_valid_.empty()) &&
+        (saved_valid_.size() != n || saved_.size() != 7 * n))
+        throw std::runtime_error("Infiltration snapshot checkpoint shape differs from its bank.");
+    for (unsigned char v : saved_valid_)
+        if (v > 1)
+            throw std::runtime_error("Invalid infiltration snapshot checkpoint flag.");
+    for (double v : saved_)
+        if (!std::isfinite(v))
+            throw std::runtime_error("Nonfinite infiltration snapshot checkpoint value.");
+}
+
 void InfilBank::validateCheckpoint(const InfilBank& model) const {
     const auto require = [](bool ok) {
         if (!ok)

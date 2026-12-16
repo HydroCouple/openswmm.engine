@@ -1136,6 +1136,7 @@ const char* const kStandardOptionKeys[] = {
     "RPT_CONTROLS",
     "RPT_AVERAGES",
     "RPT_LINK_STEPS",
+    "RPT_STATS_COUNT",
     "RPT_SUBCATCHMENTS",
     "RPT_NODES",
     "RPT_LINKS",
@@ -1161,6 +1162,7 @@ const char* const kStandardOptionKeys[] = {
     "IGNORE_QUALITY",
     "IGNORE_ROUTING",
     "IGNORE_2D",
+    "RUNOFF_ODE_SOLVER",
     "SURCHARGE_METHOD",
     "TPA_CELERITY",
     "UNSTEADY_FRICTION",
@@ -1169,6 +1171,7 @@ const char* const kStandardOptionKeys[] = {
     "NODE_CONTINUITY",
     "FORCE_MAIN_EQUATION",
     "NORMAL_FLOW_LIMITED",
+    "XSECT_GEOMETRY",
     "INERTIAL_DAMPING",
     "ANDERSON_ACCEL",
     "DPS_CELERITY",
@@ -1206,6 +1209,7 @@ const char* const kStandardOptionKeys[] = {
     "FV_MIN_PARALLEL_CELLS",
     "FV_LTS",
     "FV_LTS_MAX_TIERS",
+    "FV_LTS_CROWN_TIER",
     "FV_CFL_CENSUS_INTERVAL",
     "QUALITY_SOLVER",
     "WATER_AGE",
@@ -1308,6 +1312,8 @@ SWMM_ENGINE_API int swmm_options_get(SWMM_Engine engine, const char* key, char* 
         val = opt.rpt_averages ? "YES" : "NO";
     else if (k == "RPT_LINK_STEPS")
         val = opt.rpt_link_steps ? "YES" : "NO";
+    else if (k == "RPT_STATS_COUNT") // ALL or n (#41)
+        val = opt.rpt_stats_count > 0 ? std::to_string(opt.rpt_stats_count) : "ALL";
     else if (k == "RPT_SUBCATCHMENTS") {
         if (opt.rpt_subcatchments == 0)
             val = "NONE";
@@ -1465,6 +1471,9 @@ SWMM_ENGINE_API int swmm_options_get(SWMM_Engine engine, const char* key, char* 
     else if (k == "IGNORE_2D")
         val = opt.ignore_2d ? "YES" : "NO";
 
+    else if (k == "RUNOFF_ODE_SOLVER")
+        val = opt.runoff_ode_solver == openswmm::RunoffOdeSolver::EXACT ? "EXACT" : "LEGACY";
+
     // Routing & Hydraulics — enums + scalars.
     else if (k == "SURCHARGE_METHOD") {
         if (opt.surcharge_method == 0)
@@ -1503,6 +1512,8 @@ SWMM_ENGINE_API int swmm_options_get(SWMM_Engine engine, const char* key, char* 
             val = "NEITHER";
             break;
         }
+    } else if (k == "XSECT_GEOMETRY") {
+        val = (opt.xsect_geometry == openswmm::XsectGeometryMode::EXACT) ? "EXACT" : "LEGACY";
     } else if (k == "INERTIAL_DAMPING") {
         switch (opt.inertial_damping) {
         case 0:
@@ -1640,6 +1651,8 @@ SWMM_ENGINE_API int swmm_options_get(SWMM_Engine engine, const char* key, char* 
         val = opt.fv.lts ? "YES" : "NO";
     else if (k == "FV_LTS_MAX_TIERS")
         val = fmt_full(opt.fv.lts_max_tiers);
+    else if (k == "FV_LTS_CROWN_TIER")
+        val = opt.fv.lts_crown_tier ? "YES" : "NO";
     else if (k == "FV_CFL_CENSUS_INTERVAL")
         val = fmt_full(opt.fv.cfl_census_interval);
 
@@ -1938,6 +1951,18 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
                 if (b < 0)
                     return SWMM_ERR_BADPARAM;
                 opt.rpt_link_steps = (b == 1);
+            } else if (k == "RPT_STATS_COUNT") { // ALL or n >= 1 (#41)
+                std::string u = v;
+                for (auto& c : u)
+                    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                if (u == "ALL") {
+                    opt.rpt_stats_count = 0;
+                } else {
+                    const int n = stoi_strict(v);
+                    if (n < 1)
+                        return SWMM_ERR_BADPARAM;
+                    opt.rpt_stats_count = n;
+                }
             } else if (k == "RPT_SUBCATCHMENTS")
                 parse_selector(opt.rpt_subcatchments, opt.rpt_subcatch_names);
             else if (k == "RPT_NODES")
@@ -2003,6 +2028,19 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
                 opt.infiltration = openswmm::InfiltrationModel::MOD_GREEN_AMPT;
             else if (vu == "CURVE_NUMBER")
                 opt.infiltration = openswmm::InfiltrationModel::CURVE_NUMBER;
+            else
+                return SWMM_ERR_BADPARAM;
+        }
+
+        // Ponded-depth integrator — token (mirrors OptionsHandler).
+        else if (k == "RUNOFF_ODE_SOLVER") {
+            std::string vu(v);
+            for (auto& c : vu)
+                c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+            if (vu == "LEGACY")
+                opt.runoff_ode_solver = openswmm::RunoffOdeSolver::LEGACY;
+            else if (vu == "EXACT")
+                opt.runoff_ode_solver = openswmm::RunoffOdeSolver::EXACT;
             else
                 return SWMM_ERR_BADPARAM;
         }
@@ -2112,6 +2150,34 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
                 opt.normal_flow_ltd = 3;
             else
                 return SWMM_ERR_BADPARAM;
+        } else if (k == "XSECT_GEOMETRY") {
+            // The compiled sections this selects are built by the resolver when the
+            // model opens (or is finalized). Until it is initialized they can be
+            // rebuilt: on an opened model the circles are compiled or released at
+            // once, so the model runs exactly as a deck naming the new value. From
+            // initialize on, the batch groups and the solver hold the sections, so a
+            // change is refused rather than leaving the flag and the geometry
+            // disagreeing. Writing back the value already in force changes nothing
+            // and is accepted.
+            std::string vu(v);
+            for (auto& c : vu)
+                c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+            openswmm::XsectGeometryMode mode;
+            if (vu == "LEGACY")
+                mode = openswmm::XsectGeometryMode::LEGACY;
+            else if (vu == "EXACT")
+                mode = openswmm::XsectGeometryMode::EXACT;
+            else
+                return SWMM_ERR_BADPARAM;
+            auto& ctx = to_engine(engine)->context();
+            if (mode != opt.xsect_geometry) {
+                if (ctx.state == openswmm::EngineState::OPENED)
+                    openswmm::input::apply_xsect_geometry(ctx, mode);
+                else if (ctx.state != openswmm::EngineState::CREATED &&
+                         ctx.state != openswmm::EngineState::BUILDING)
+                    return SWMM_ERR_LIFECYCLE;
+            }
+            opt.xsect_geometry = mode;
         } else if (k == "INERTIAL_DAMPING") {
             std::string vu(v);
             for (auto& c : vu)
@@ -2202,7 +2268,10 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
             opt.fv.lts = !(vu == "NO" || vu == "FALSE" || vu == "0" || vu == "OFF");
         } else if (k == "FV_LTS_MAX_TIERS")
             opt.fv.lts_max_tiers = std::max(1, stoi_strict(v));
-        else if (k == "FV_CFL_CENSUS_INTERVAL")
+        else if (k == "FV_LTS_CROWN_TIER") {
+            const std::string vu = upper_copy(v);
+            opt.fv.lts_crown_tier = !(vu == "NO" || vu == "FALSE" || vu == "0" || vu == "OFF");
+        } else if (k == "FV_CFL_CENSUS_INTERVAL")
             opt.fv.cfl_census_interval = std::max(1, stoi_strict(v));
         else if (k == "FV_RIEMANN") {
             const std::string vu = upper_copy(v);
@@ -2547,8 +2616,8 @@ SWMM_ENGINE_API int swmm_get_crs(SWMM_Engine engine, char* buf, int buflen) {
     CHECK_HANDLE(engine);
     if (!buf || buflen <= 0)
         return SWMM_ERR_BADPARAM;
-    // Prefer the [OPTIONS] value; fall back to the spatial frame, which is
-    // the only store a GeoPackage open fills (see swmm_spatial_set_crs).
+    // Prefer the [OPTIONS] value; fall back to the spatial frame. Every reader
+    // and setter fills both (see swmm_spatial_set_crs).
     const auto& ctx = to_engine(engine)->context();
     const auto& crs = !ctx.options.crs.empty() ? ctx.options.crs : ctx.spatial.crs;
     if (crs.empty())

@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -1168,6 +1169,77 @@ TEST(FvNetwork, DryStoragePortsRemainConservativeUnderCompaction) {
             if (mode == 2)
                 EXPECT_GT(compact.run_stats().n_macro_cycles, 0);
         }
+}
+
+// A dry ordinary junction fed by a lateral inflow. Its ports were seeded only
+// once the head stood above the invert, so between rebuilds the node solve had
+// no live face to send the inflow into and the compacted run diverged from the
+// full sweep (#226: a dry culvert fed 120 cfs flooded its inlet). Conduits used
+// to start on a 1e-4 ft film, which kept every such port active.
+TEST(FvNetwork, FedDryJunctionPortsMatchTheFullSweepUnderCompaction) {
+    for (int mode : {0, 1, 2}) {
+        SCOPED_TRACE(mode == 1 ? "RK2" : mode == 2 ? "LTS" : "Euler");
+        auto make = [] {
+            auto ch = makeNodedChannel(rectOpen(1., 10.), 256, 1., [](double) { return 0.; }, 0.);
+            // A remote wet patch supplies a finite CFL step while the fed
+            // junction and its receiving cells start exactly dry.
+            ch.state.cell_a[128] = .1;
+            return ch;
+        };
+        auto plain = make(), packed = make();
+        FvOptions options = defaultOptions();
+        options.time_integration = mode == 1 ? TimeIntegration::RK2 : TimeIntegration::EULER;
+        options.lts = mode == 2;
+        options.lts_max_tiers = 3;
+        ExplicitFvSolver full, compact;
+        full.initialize(plain.mesh, plain.state, options);
+        options.compaction = true;
+        compact.initialize(packed.mesh, packed.state, options);
+        double lateral[2] = {1., 0.};
+        FvStepForcing forcing;
+        forcing.node_lateral = lateral;
+        forcing.n_nodes = 2;
+        for (double start : {0., 2., 4.}) {
+            ASSERT_EQ(full.advance(start, start + 2., forcing), start + 2.);
+            ASSERT_EQ(compact.advance(start, start + 2., forcing), start + 2.);
+            EXPECT_EQ(packed.state.cell_a, plain.state.cell_a);
+            EXPECT_EQ(packed.state.cell_q, plain.state.cell_q);
+            EXPECT_EQ(packed.state.node_volume, plain.state.node_volume);
+            EXPECT_EQ(compact.node_flood_volume()[0], full.node_flood_volume()[0]);
+        }
+        EXPECT_GT(packed.state.cell_a[0], 0.);
+        EXPECT_LT(compact.run_stats().active_frac_max, .9);
+    }
+}
+
+// A run-time section change between routing steps reads no forcing. The
+// Router's forcing is a local of its step, so once advance() has returned the
+// solver's pointer to it dangles; refreshConduitGeometry rebuilt the active
+// lists, reading the junction's lateral inflow through that pointer, though
+// every advance rebuilds them from its own forcing. Here the forcing points at
+// unmapped memory while the section changes, as a dead one may: a read faults.
+TEST(FvNetwork, SectionChangeBetweenStepsReadsNoForcing) {
+    auto ch = makeNodedChannel(rectOpen(1., 10.), 256, 1., [](double) { return 0.; }, 0.);
+    ch.state.cell_a[128] = .1;
+    FvOptions options = defaultOptions();
+    options.compaction = true;
+    ExplicitFvSolver s;
+    s.initialize(ch.mesh, ch.state, options);
+    double lateral[2] = {1., 0.};
+    FvStepForcing forcing;
+    forcing.node_lateral = lateral;
+    forcing.n_nodes = 2;
+    ASSERT_EQ(s.advance(0., 2., forcing), 2.);
+
+    forcing.node_lateral = reinterpret_cast<const double*>(std::uintptr_t{8});
+    FvGeometry wider{};
+    buildGeometry(rectOpen(1.5, 10.), true, 100., wider);
+    wider.barrels = 1;
+    s.refreshConduitGeometry(0, wider, 2., GeomChangePolicy::CONSERVE_VOLUME);
+
+    forcing.node_lateral = lateral;
+    ASSERT_EQ(s.advance(2., 4., forcing), 4.);
+    EXPECT_GT(ch.state.cell_a[0], 0.);
 }
 
 // Isolate the two-stage support requirement without any storage or source.

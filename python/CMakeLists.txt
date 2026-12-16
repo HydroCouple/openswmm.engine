@@ -204,6 +204,25 @@ else()
 endif()
 
 # ============================================================================
+# 1a. External engine: bindings for a host process that loads the engine
+#
+# An application that embeds Python and links the engine itself (SWMMVis) needs
+# bindings that use its engine image. The extensions already reference the
+# engine by install name (@rpath/libopenswmm.engine.6.dylib, the SONAME, the
+# DLL's module name), which the loader matches to the image the host loaded;
+# this build ships no engine and no legacy library beside them. Build the wheel
+# with python/scripts/build_external_engine_wheel.py: it runs no repair tool
+# (delocate, auditwheel and delvewheel copy the engine in under a new name,
+# which loads a second engine) and stamps a local version naming the ABI.
+# ============================================================================
+option(OPENSWMM_EXTERNAL_ENGINE
+    "Use the engine the host process loads; ship no engine or legacy library" OFF)
+if(OPENSWMM_EXTERNAL_ENGINE AND NOT OPENSWMM_USE_PREBUILT_ENGINE)
+    message(FATAL_ERROR "OPENSWMM_EXTERNAL_ENGINE builds against a pre-built engine: "
+        "set OPENSWMM_ENGINE_INSTALL_PREFIX to the engine install the host uses.")
+endif()
+
+# ============================================================================
 # 2. Global settings
 # ============================================================================
 set(CMAKE_MACOSX_RPATH          ON)

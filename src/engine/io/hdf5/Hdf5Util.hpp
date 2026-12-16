@@ -370,6 +370,28 @@ bool read_column(hid_t group, const std::string& name, std::vector<int>& out);
  */
 bool read_column(hid_t group, const std::string& name, std::vector<std::string>& out);
 
+/**
+ * @brief Create a one-dimensional byte dataset holding a file's content.
+ * @param[in] group Borrowed destination group from this HDF5 instance.
+ * @param[in] name New dataset name; an existing link is not replaced.
+ * @param[in] bytes Borrowed content; empty creates an explicit zero-length dataset.
+ * @param[in] compression Deflate level 1..9; <= 0 disables compression. Positive levels request
+ * chunks of up to 1 MiB.
+ * @return True when dataset creation and the data write succeed; false otherwise.
+ */
+bool write_bytes(hid_t group, const std::string& name, const std::string& bytes,
+                 int compression = 4);
+
+/**
+ * @brief Read a one-dimensional byte dataset written by write_bytes().
+ * @param[in] group Borrowed source group from this HDF5 instance.
+ * @param[in] name Existing dataset name relative to group.
+ * @param[out] out Receives the content on success.
+ * @return True after a successful read, including an empty dataset; false for a missing link,
+ * failed open or failed data read.
+ */
+bool read_bytes(hid_t group, const std::string& name, std::string& out);
+
 /// Row count of a group's columns — the length of `probe`, or 0 if absent.
 /**
  * @brief Inspect the number of rows in a one-dimensional probe column.

@@ -109,11 +109,16 @@ typedef enum SWMM_XSectShape {
     SWMM_XSECT_ARCH = 20, /**< Arch pipe.                            geom1=height, geom2=width. */
     SWMM_XSECT_IRREGULAR = 21, /**< Irregular (from transect data).       geom1=transect index. */
     SWMM_XSECT_CUSTOM =
-        22, /**< Custom shape (from a shape curve).    geom1=height, geom2=shape-curve index. */
+        22, /**< Custom shape (from a shape curve).    geom1=height, geom2=SHAPE curve's table
+                     index (-1 when its name matches no curve). */
     SWMM_XSECT_FORCE_MAIN =
         23, /**< Circular force main.                  geom1=diameter, geom2=roughness (H-W C or D-W eps). */
     SWMM_XSECT_STREET = 24, /**< Street cross-section (from [STREETS]). geom1=street index. */
-    SWMM_XSECT_DUMMY = 25   /**< Dummy — no geometry; all queries return 0. */
+    SWMM_XSECT_DUMMY = 25,  /**< Dummy — no geometry; all queries return 0. */
+    SWMM_XSECT_POLYGON = 26 /**< Arc/line boundary from a [CURVES] XPOLYGON entry, compressed to a
+                                 piecewise-Chebyshev series. geom1=scale, geom2=open-channel flag (0/1),
+                                 geom3=XPOLYGON curve index (-1 when the boundary was installed by
+                                 swmm_link_set_section_boundary). */
 } SWMM_XSectShape;
 
 /* =========================================================================
@@ -355,8 +360,8 @@ SWMM_ENGINE_API int swmm_link_set_max_flow(SWMM_Engine engine, int idx, double f
 /**
  * @brief Get the initial flow in a link at simulation start.
  *
- * @details Symmetric getter for @ref swmm_link_set_initial_flow: the authored
- *          initial flow, in any post-construction engine state.
+ * @details Symmetric getter for @ref swmm_link_set_initial_flow "swmm_link_set_initial_flow":
+ *          the authored initial flow, in any post-construction engine state.
  *
  * @param[in] engine Engine handle.
  * @param[in] idx Zero-based link index.
@@ -680,7 +685,12 @@ SWMM_ENGINE_API int swmm_link_get_orifice_open_close_rate(SWMM_Engine engine, in
  *     SWMM_ERR_BADHANDLE. A failed link/pollutant index check returns SWMM_ERR_BADINDEX. Some
  *     reference-validation failures occur after shape/raw geometry fields have been assigned; this
  *     edit is not uniformly atomic. STREET/IRREGULAR geom1 is a store index, not a length.
- *     Unsupported shapes use the implementation generic geometry fallback.
+ *     Unsupported shapes use the implementation generic geometry fallback. POLYGON geom3 is the
+ *     XPOLYGON curve's table index (SWMM_ERR_BADPARAM for any other table); on an OPENED model the
+ *     section is compiled at once, and SWMM_ERR_GEOMETRY means the curve cannot form one. CUSTOM
+ *     geom1 is the full depth and geom2 the SHAPE curve's table index; another table, a curve of
+ *     fewer than 2 points or a depth that is not positive returns SWMM_ERR_BADPARAM with the link
+ *     unchanged, and on an OPENED model the section is built from the curve at once.
  */
 SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, double geom1,
                                         double geom2, double geom3, double geom4);
@@ -704,7 +714,8 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
  *     index (or -1), with other geometry outputs zero. IRREGULAR geom1 is the transect index;
  *     retained geom2-4 are returned. Ordinary shapes prefer retained raw authoring; absent raw
  *     geom1 falls back to derived depth/width/area, so geom3 in that fallback is area rather than
- *     the original input field.
+ *     the original input field. POLYGON reports geom1 = scale, geom2 = open flag, geom3 = XPOLYGON
+ *     curve index (-1 for a boundary installed directly) and geom4 = 0.
  */
 SWMM_ENGINE_API int swmm_link_get_xsect(SWMM_Engine engine, int idx, int* shape, double* geom1,
                                         double* geom2, double* geom3, double* geom4);
@@ -1725,6 +1736,181 @@ SWMM_ENGINE_API int swmm_link_get_tag(SWMM_Engine engine, int idx, char* buf, in
  * @return SWMM_OK; SWMM_ERR_BADHANDLE for null engine or SWMM_ERR_BADINDEX for invalid link index.
  */
 SWMM_ENGINE_API int swmm_link_set_tag(SWMM_Engine engine, int idx, const char* tag);
+
+/* =========================================================================
+ * Polygon cross-section — exact arc/line boundary, changeable at run time
+ * ========================================================================= */
+
+/**
+ * @brief Install a conduit's cross-section from an explicit boundary of lines
+ *        and arcs, before or during a run.
+ *
+ * @details The general form of swmm_link_set_polygon(): vertex i joins vertex
+ *          (i+1) mod n by a straight segment when bulge[i] is 0 and by a
+ *          circular arc of sweep 4*atan(bulge[i]) otherwise. A positive bulge
+ *          turns counter-clockwise from vertex i to i+1, the convention of
+ *          the [CURVES] XPOLYGON rows and of DXF, which bows outward on a
+ *          counter-clockwise boundary. The chain is compiled to the same
+ *          piecewise-Chebyshev section a [CURVES] XPOLYGON reference produces,
+ *          closed or open as @p is_open says, and installed on the link; a
+ *          chain traced clockwise is reversed. The link then names no curve:
+ *          swmm_link_get_xsect() reports scale 1, the open flag and curve
+ *          index -1, and swmm_model_write() saves the boundary as an XPOLYGON
+ *          curve named `<link>_XSECT`, so the file reopens to the same
+ *          section. Every other rule of swmm_link_set_polygon() applies:
+ *          project length units, a lowest point above y = 0 raising the bed,
+ *          the FV-only run-time change reconciled by @p policy, and the
+ *          hot-start caveat.
+ *
+ * @param engine  engine handle.
+ * @param link    link index of a conduit.
+ * @param x,y     boundary vertices in PROJECT length units, in either
+ *                orientation; the chain closes automatically.
+ * @param bulge   tan(sweep/4) per vertex for the element leaving it, in
+ *                [-1, 1]; NULL for an all-straight boundary.
+ * @param n       vertex count (>= 3).
+ * @param is_open 0 for a closed conduit (the chain has a crown and a
+ *                Preissmann slot above it); non-zero for an open channel.
+ * @param policy  0 = CONSERVE_DEPTH, 1 = CONSERVE_VOLUME, as for
+ *                swmm_link_set_polygon().
+ * @param[out] displaced_volume_out  as for swmm_link_set_polygon(); may be NULL.
+ *
+ * @returns SWMM_OK; SWMM_ERR_BADHANDLE / SWMM_ERR_BADINDEX / SWMM_ERR_BADPARAM
+ *          as usual; SWMM_ERR_GEOMETRY when the chain is not a valid simple
+ *          boundary (too few points, self-intersecting, zero area, a
+ *          non-finite value, |bulge| > 1), does not compile, or the link is
+ *          not an FV-routed conduit once the run has started. A refused call
+ *          changes nothing.
+ *
+ * @since 6.0.0
+ */
+SWMM_ENGINE_API int swmm_link_set_section_boundary(SWMM_Engine engine, int link, const double* x,
+                                                   const double* y, const double* bulge, int n,
+                                                   int is_open, int policy,
+                                                   double* displaced_volume_out);
+
+/**
+ * @brief Read back a conduit's compiled boundary with its arcs and open flag.
+ *
+ * @details Returns the chain installed on the link in its normal form:
+ *          counter-clockwise, lifted so its lowest point is at y = 0, in
+ *          PROJECT length units, with each vertex's bulge (tan(sweep/4) of the
+ *          element leaving it; 0 for a straight segment). Works for a section
+ *          read from a [CURVES] XPOLYGON reference as well as for one set
+ *          through swmm_link_set_section_boundary() or swmm_link_set_polygon().
+ *
+ * @param engine  Engine handle.
+ * @param link    Zero-based link index.
+ * @param[out] x,y,bulge  Receive the vertices; any may be NULL, and when all
+ *                three are NULL only the count and the flag are returned.
+ * @param[in,out] n  on entry, the capacity of the buffers; on return, the
+ *                   vertex count. Required (non-NULL).
+ * @param[out] is_open  Receives 1 for an open channel, 0 for a closed
+ *                      conduit; may be NULL.
+ *
+ * @returns SWMM_OK; SWMM_ERR_GEOMETRY when the link carries no compiled
+ *          boundary (`*n` is 0); SWMM_ERR_BADPARAM when @p n is NULL or a
+ *          buffer is too small (`*n` is still set to the required count).
+ *
+ * @since 6.0.0
+ */
+SWMM_ENGINE_API int swmm_link_get_section_boundary(SWMM_Engine engine, int link, double* x,
+                                                   double* y, double* bulge, int* n, int* is_open);
+
+/**
+ * @brief Replace a conduit's cross-section with an arbitrary closed polygon.
+ *
+ * @details The boundary is compiled to a piecewise-Chebyshev closure and
+ *          installed on the link, replacing whatever shape it carried. Legal
+ *          both before the run and BETWEEN routing steps; during a run the
+ *          water already in the conduit's cells is reconciled by @p policy.
+ *
+ * @param engine  engine handle.
+ * @param link    link index.
+ * @param x,y     boundary vertices in PROJECT length units, counter-clockwise
+ *                or clockwise (the orientation is normalised). Point i joins
+ *                point (i+1) mod n; the chain closes automatically, so do not
+ *                repeat the first vertex.
+ * @param n       vertex count (>= 3).
+ * @param policy  0 = CONSERVE_DEPTH — solid material INTRUDES (sediment, a
+ *                CIPP liner). The free surface stays put and the displaced
+ *                water leaves the conduit.
+ *                1 = CONSERVE_VOLUME — material is REMOVED (corrosion,
+ *                erosion, cleaning). The water stays and the surface moves.
+ *                There is deliberately no default: the two describe opposite
+ *                physical events, and choosing wrongly is silent — the run
+ *                completes and the numbers are wrong.
+ * @param[out] displaced_volume_out  water volume removed from the conduit, in
+ *                PROJECT volume units (+ = removed). Always 0 for
+ *                CONSERVE_VOLUME by construction. **Book this into your mass
+ *                balance**: an unbooked change is indistinguishable from a
+ *                continuity error in the report. May be NULL.
+ *
+ * @returns SWMM_OK;
+ *          SWMM_ERR_BADHANDLE / SWMM_ERR_BADINDEX / SWMM_ERR_BADPARAM as usual;
+ *          SWMM_ERR_GEOMETRY when the polygon is not a valid simple closed
+ *          boundary (fewer than 3 points, self-intersecting, zero area,
+ *          non-finite coordinate), when it does not compile to a usable
+ *          closure, or when the link is not an FV-routed conduit (below).
+ *          A refused call changes nothing: the link keeps its section, no
+ *          compiled section is added, and the solver state is untouched.
+ *
+ * @warning **Run-time change is FV-only.** Under `FLOW_ROUTING FV` the solver
+ *          state is per-cell flow AREA, which is exactly what a section change
+ *          has to be reconciled against. DYNWAVE and KINWAVE instead hold
+ *          per-link state derived from the section at init (conveyance, full
+ *          flow, the Picard depth/area history), and there is no defined way to
+ *          re-seed that mid-Picard. Calling this once the run has STARTED under
+ *          any other routing model returns SWMM_ERR_GEOMETRY rather than
+ *          quietly producing state that half describes each section. Before the
+ *          run starts it is accepted in every routing model — the section is
+ *          simply part of the model at that point.
+ *
+ * @warning **Not carried in hot starts.** A hotstart file records depths and
+ *          flows, not geometry, so a file saved after a run-time change reloads
+ *          with the `.inp` shape and the changed run's depths. An end-of-run
+ *          `[FILES] SAVE HOTSTART` appends a plain-text warning to the run's
+ *          warning list when any link's geometry was changed at run time;
+ *          `swmm_hotstart_save()`, called directly at an arbitrary point, does
+ *          not check for this and emits no warning. Re-apply the polygons
+ *          after loading either way.
+ *
+ * @see swmm_link_set_section_boundary for arcs and open channels.
+ * @since 6.0.0
+ */
+SWMM_ENGINE_API int swmm_link_set_polygon(SWMM_Engine engine, int link, const double* x,
+                                          const double* y, int n, int policy,
+                                          double* displaced_volume_out);
+
+/**
+ * @brief Read back a conduit's polygon boundary.
+ *
+ * @details Returns the vertices of the boundary chain currently installed on
+ *          the link, in PROJECT length units. Pass @p x and @p y as NULL to
+ *          query the count first.
+ *
+ * @param engine  Engine handle.
+ * @param link    Zero-based link index.
+ * @param[out] x  X-coordinates of the boundary vertices, or NULL to query
+ *                the count only.
+ * @param[out] y  Y-coordinates of the boundary vertices, or NULL to query
+ *                the count only.
+ * @param[in,out] n  on entry, the capacity of @p x / @p y; on return, the
+ *                   vertex count. Required (non-NULL).
+ *
+ * @returns SWMM_OK; SWMM_ERR_GEOMETRY when the link carries no polygon
+ *          boundary; SWMM_ERR_BADPARAM when @p n is NULL or the buffers are
+ *          too small (`*n` is still set to the required count).
+ *
+ * @note Arc segments are reported by their endpoints only, so a boundary
+ *       with arcs reads back as the inscribed polyline; use
+ *       swmm_link_get_section_boundary() for the bulges and the open flag.
+ *       A boundary set through swmm_link_set_polygon round-trips exactly.
+ *
+ * @since 6.0.0
+ */
+SWMM_ENGINE_API int swmm_link_get_polygon(SWMM_Engine engine, int link, double* x, double* y,
+                                          int* n);
 
 #ifdef __cplusplus
 } /* extern "C" */

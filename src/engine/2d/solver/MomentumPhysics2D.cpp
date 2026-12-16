@@ -3,6 +3,13 @@
 #include "MomentumPhysics2D.hpp"
 #include "../data/BoundaryData.hpp"
 #include "InertialKernels.hpp"
+
+namespace {
+/// x² as one rounded product: the same bits on every platform, where pow(x, 2) is the libm's.
+inline double square(double x) noexcept {
+    return x * x;
+}
+} // namespace
 #include "InertialEdges.hpp"
 #include "../data/MeshData.hpp"
 #include <stdexcept>
@@ -11,7 +18,9 @@ namespace openswmm::twoD {
 void MomentumPhysics2D::rotate(std::vector<double>& qx, std::vector<double>& qy, double angle) {
     if (angle == 0)
         return;
-    const double c = std::cos(angle), s = std::sin(angle);
+    // Portable sin and cos (math/PortableMathKernels.hpp): the system ones differ in the last bit
+    // between libms, and the Kokkos plugin's physicsRotate() must give the same c and s.
+    const double c = ::openswmm::pmath::cos(angle), s = ::openswmm::pmath::sin(angle);
     for (std::size_t i = 0; i < qx.size(); ++i) {
         const double x = qx[i], y = qy[i];
         qx[i] = c * x + s * y;
@@ -88,13 +97,12 @@ double MomentumPhysics2D::evaluate(const MeshData& m, const InertialEdges& edges
         }
         strain[i] = std::sqrt(2 * ux * ux + 2 * vy * vy + (uy + vx) * (uy + vx));
         vorticity[i] = std::abs(vx - uy);
-        viscosity[i] =
-            fixed_viscosity >= 0 ? fixed_viscosity
-            : depth_coefficient > 0
-                ? background +
-                      std::pow(std::min(depth_coefficient * h[i], kappa * wall_distance[i]), 2) *
-                          vorticity[i]
-                : background + cs * cs * m.tri_area[i] * strain[i];
+        viscosity[i] = fixed_viscosity >= 0 ? fixed_viscosity
+                       : depth_coefficient > 0
+                           ? background + square(std::min(depth_coefficient * h[i],
+                                                          kappa * wall_distance[i])) *
+                                              vorticity[i]
+                           : background + cs * cs * m.tri_area[i] * strain[i];
         if (!std::isfinite(viscosity[i]))
             throw std::runtime_error("Nonfinite Smagorinsky viscosity.");
     }
@@ -126,13 +134,12 @@ double MomentumPhysics2D::evaluate(const MeshData& m, const InertialEdges& edges
         }
         strain[i] = std::sqrt(2 * ux * ux + 2 * vy * vy + (uy + vx) * (uy + vx));
         vorticity[i] = std::abs(vx - uy);
-        viscosity[i] =
-            fixed_viscosity >= 0 ? fixed_viscosity
-            : depth_coefficient > 0
-                ? background +
-                      std::pow(std::min(depth_coefficient * h[i], kappa * wall_distance[i]), 2) *
-                          vorticity[i]
-                : background + cs * cs * m.tri_area[i] * strain[i];
+        viscosity[i] = fixed_viscosity >= 0 ? fixed_viscosity
+                       : depth_coefficient > 0
+                           ? background + square(std::min(depth_coefficient * h[i],
+                                                          kappa * wall_distance[i])) *
+                                              vorticity[i]
+                           : background + cs * cs * m.tri_area[i] * strain[i];
     }
     for (int e = 0; e < edges.ne; ++e) {
         if (!connected_[e])
@@ -158,8 +165,8 @@ double MomentumPhysics2D::evaluate(const MeshData& m, const InertialEdges& edges
             gy[k] += y;
         };
         const double fx = edges.mx[e], fy = edges.my[e];
-        const double di = std::hypot(fx - m.tri_cx[i], fy - m.tri_cy[i]);
-        const double dj = std::hypot(fx - m.tri_cx[j], fy - m.tri_cy[j]);
+        const double di = ::openswmm::pmath::hypot(fx - m.tri_cx[i], fy - m.tri_cy[i]);
+        const double dj = ::openswmm::pmath::hypot(fx - m.tri_cx[j], fy - m.tri_cy[j]);
         const double wi = dj / (di + dj), wj = 1 - wi;
         for (int cell : {i, j}) {
             const auto& st = stencils_[cell];
@@ -286,7 +293,7 @@ void MomentumPhysics2D::computeWallDistance(const MeshData& m) {
             const double dx = s[2] - s[0], dy = s[3] - s[1], len2 = dx * dx + dy * dy;
             const double t =
                 len2 > 0 ? std::clamp(((px - s[0]) * dx + (py - s[1]) * dy) / len2, 0.0, 1.0) : 0.0;
-            best = std::min(best, std::hypot(px - s[0] - t * dx, py - s[1] - t * dy));
+            best = std::min(best, ::openswmm::pmath::hypot(px - s[0] - t * dx, py - s[1] - t * dy));
         }
         wall_distance[c] = best;
     }

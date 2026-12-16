@@ -192,6 +192,7 @@ from ._exceptions import (
     NumericalError,
     CRSError,
     DependencyError,
+    GeometryError,
     GeoPackageError,
     StaleObjectError,
 )
@@ -201,8 +202,8 @@ from ._exceptions import (
 # =============================================================================
 from ._model import ModelBuilder
 from ._edit import ModelEditor, ImpactEntry, ConversionResult, DeleteRecord, TypeChange
-from ._geometry import CrossSection
-from ._xsect import XSectionGeometry, shape_name
+from ._geometry import BoundaryCheck, CrossSection, SectionBoundary
+from ._xsect import XSectionGeometry, boundary_error_name, shape_name, validate_boundary
 from ._report import (
     get_report_snapshot,
     ReportSnapshot,
@@ -307,7 +308,7 @@ from ._enums import (
     ErrorCode, EngineState, WarnCode, ObjectType,
     # Hydraulics
     FlowUnits, RouteModel, NodeType, LinkType, OutfallType, StorageShape,
-    XSectShape, OrificeType, WeirType, OutletRatingType,
+    XSectShape, OrificeType, WeirType, OutletRatingType, GeomChangePolicy,
     # Hydrology
     InfilModel, GageDataSource, GageRainType,
     # Water quality / LID
@@ -324,7 +325,7 @@ from ._enums import (
     # Nodes / editing
     DividerType, RefType,
     # Tables / model files
-    TableType, FilePathRole, UserFlagType,
+    TableType, BoundaryCode, FilePathRole, UserFlagType,
     # Transport processes — heat, water age, reactions
     HeatFluxModule, HeatShortwaveMode, HeatRadiativeParam, HeatSolarParam,
     HeatCloudParam, HeatSourceKind, HeatSedimentParam, HeatAttr, HeatOverrideScope,
@@ -349,13 +350,18 @@ __all__ = [
     "BadHandleError", "BadIndexError", "BadParamError",
     "LifecycleError", "HotStartError", "PluginError",
     "FileError", "ParseError", "NumericalError",
-    "CRSError", "DependencyError", "GeoPackageError", "StaleObjectError",
+    "CRSError", "DependencyError", "GeometryError", "GeoPackageError",
+    "StaleObjectError",
     # --- Programmatic model building & editing ---
     "ModelBuilder", "ModelEditor", "ImpactEntry", "ConversionResult", "DeleteRecord", "TypeChange",
     # --- Geometry helpers ---
     "CrossSection",
+    "SectionBoundary",
+    "BoundaryCheck",
     "XSectionGeometry",
     "shape_name",
+    "validate_boundary",
+    "boundary_error_name",
     # --- Report snapshot ---
     "get_report_snapshot",
     "ReportSnapshot", "RoutingDiagnostics",
@@ -389,7 +395,7 @@ __all__ = [
     # --- Enumerations: hydraulics ---
     "FlowUnits", "RouteModel", "NodeType", "LinkType",
     "OutfallType", "StorageShape", "XSectShape",
-    "OrificeType", "WeirType", "OutletRatingType",
+    "OrificeType", "WeirType", "OutletRatingType", "GeomChangePolicy",
     # --- Enumerations: hydrology ---
     "InfilModel", "GageDataSource", "GageRainType",
     # --- Enumerations: water quality / LID ---
@@ -404,7 +410,7 @@ __all__ = [
     "SurfaceForcingMode", "SurfaceBoundaryType",
     "SurfaceInfilMethod", "SurfaceInfilDest", "NodeCoupling2DType",
     "DividerType", "RefType",
-    "TableType", "FilePathRole", "UserFlagType",
+    "TableType", "BoundaryCode", "FilePathRole", "UserFlagType",
     # --- Enumerations: transport processes ---
     "HeatFluxModule", "HeatShortwaveMode", "HeatRadiativeParam", "HeatSolarParam",
     "HeatCloudParam", "HeatSourceKind", "HeatSedimentParam", "HeatAttr",

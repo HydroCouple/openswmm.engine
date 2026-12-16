@@ -185,8 +185,14 @@ double exfil_getLoss(TExfil* exfil, double tStep, double depth, double area) {
 
     // --- find infiltration through sloped banks
     if (depth > exfil->bankMinDepth) {
-        // --- get area of banks
-        area = MIN(area, exfil->bankMaxArea) - exfil->btmArea;
+        // --- get area of banks; above bankMaxDepth the banks below it stay
+        //     wet, so a curve that narrows again (an underground chamber)
+        //     keeps its widest bank area instead of losing bank as it fills
+        //     (OpenSWMM #23, EPA SWMM #167)
+        if (depth > exfil->bankMaxDepth)
+            area = exfil->bankMaxArea - exfil->btmArea;
+        else
+            area = MIN(area, exfil->bankMaxArea) - exfil->btmArea;
         if (area > 0.0) {
             // --- if infil. rate not a function of depth
             if (exfil->btmExfil->IMDmax == 0.0) {

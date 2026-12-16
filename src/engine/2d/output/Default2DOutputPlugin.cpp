@@ -15,6 +15,7 @@
 #include "../../core/Constants.hpp"
 #include "Default2DOutputPlugin.hpp"
 #include "../../io/Hdf5Mutex.hpp"
+#include "../../io/Hdf5DimensionScales.hpp"
 #include "../../io/Hdf5ObjectCreation.hpp"
 #include "../../io/CheckpointHdf5.hpp"
 #include "../subsurface/SourceResultHistory.hpp"
@@ -38,6 +39,15 @@ namespace openswmm::twoD {
 // ============================================================================
 // Helpers
 // ============================================================================
+
+namespace {
+// The dimensions every mesh file has. Scale names must not start with "Mesh2_face_": readers
+// list the per-cell fields by that prefix.
+constexpr const char* kTimeDim = "time";
+constexpr const char* kFaceDim = "nMesh2_face";
+constexpr const char* kNodeDim = "nMesh2_node";
+constexpr const char* kCornerDim = "nMaxMesh2_face_nodes";
+} // namespace
 
 void Default2DOutputPlugin::writeStringAttr(hid_t loc, const char* name, const char* value) {
     // H5Tset_size rejects 0, and nothing here checks return codes — an empty
@@ -149,6 +159,7 @@ hid_t Default2DOutputPlugin::createFaceEnvelopeDataset(const char* name, const c
     hid_t space = H5Screate_simple(1, &n_faces_, nullptr);
     hid_t ds = io::createHdf5Dataset(file_id_, name, storage_type_, space, H5P_DEFAULT, H5P_DEFAULT,
                                      H5P_DEFAULT);
+    attachDimensions(ds, {kFaceDim});
     writeStringAttr(ds, "long_name", long_name);
     writeStringAttr(ds, "units", units);
     writeStringAttr(ds, "mesh", "Mesh2");
@@ -175,6 +186,7 @@ void Default2DOutputPlugin::ensureRomExceedDataset(double threshold_m) {
     writeStringAttr(ds, "units", "1");
     writeStringAttr(ds, "mesh", "Mesh2");
     writeStringAttr(ds, "location", "face");
+    attachDimensions(ds, {kTimeDim, kFaceDim});
     writeDoubleAttr(ds, "threshold_depth_m", threshold_m);
     ds_face_rom_pexceed_ = ds;
 }
@@ -185,6 +197,7 @@ void Default2DOutputPlugin::ensureRomQuantileDatasets() {
     hsize_t face_chunk[2] = { 1, n_faces_ };
     auto make = [&](const char* name, const char* long_name) -> hid_t {
         hid_t ds = createUnlimitedDataset(name, 2, zero2, face_chunk);
+        attachDimensions(ds, {kTimeDim, kFaceDim});
         writeStringAttr(ds, "long_name", long_name);
         writeStringAttr(ds, "units", "m");
         writeStringAttr(ds, "mesh", "Mesh2");
@@ -194,6 +207,19 @@ void Default2DOutputPlugin::ensureRomQuantileDatasets() {
     ds_face_rom_q05_ = make("Mesh2_face_rom_q05", "5th-percentile overland depth (2D uncertainty ROM)");
     ds_face_rom_q50_ = make("Mesh2_face_rom_q50", "median overland depth (2D uncertainty ROM)");
     ds_face_rom_q95_ = make("Mesh2_face_rom_q95", "95th-percentile overland depth (2D uncertainty ROM)");
+}
+
+void Default2DOutputPlugin::attachDimensions(hid_t ds, std::initializer_list<const char*> dims) {
+    if (ds < 0)
+        return;
+    checkpointWriteStatus(io::attachNetcdfDimensions(file_id_, ds, dims));
+}
+
+void Default2DOutputPlugin::writeDimensionReferences() {
+    if (file_id_ == H5I_INVALID_HID)
+        return;
+    // Root datasets only: an embedded source_history names its own dimensions.
+    checkpointWriteStatus(io::writeNetcdfDimensionReferences(file_id_, false));
 }
 
 // ============================================================================
@@ -341,6 +367,8 @@ std::string Default2DOutputPlugin::configureOutput(const SolverOptions2D& opts,
     momentum_velocity_ = opts.momentum == Momentum2D::FULL_SWE;
     mixing_enabled_ = opts.turbulence != Turbulence2D::NONE;
     turbulence_name_ = turbulenceName(opts.turbulence);
+    hancock_ = opts.momentum == Momentum2D::FULL_SWE && opts.reconstruction_order == 2 &&
+               opts.order2_time_scheme == 1;
     // Same closure inputs the solver passes: Smagorinsky uses Cs, mixing length uses c.
     mixing_cs_ = opts.turbulence == Turbulence2D::SMAGORINSKY ? opts.smagorinsky_cs : 0.0;
     mixing_depth_coefficient_ =
@@ -427,6 +455,8 @@ void Default2DOutputPlugin::writeCrsVariable() {
  * attributes; invoked synchronously with local buffers whose lifetimes end after each call.
  * @param[in,out] writeStatusFn Borrowed callable receiving HDF5 write statuses for owner
  * tracking.
+ * @param[in,out] attachDimensionsFn Borrowed callable (dataset,{dimension names}) naming each
+ * dataset's NetCDF dimensions.
  * @note Writes CF/UGRID descriptor, SI coordinates, zero-based padded cell connectivity,
  * roughness and edge fields, closing local handles. Does not acquire mutex, validate source
  * shapes or roll back partial file writes. Caller serializes HDF5 and consumes status/errors;
@@ -434,7 +464,8 @@ void Default2DOutputPlugin::writeCrsVariable() {
  * modified.
  */
 void writeMeshToHDF5(hid_t file_id, const MeshData& mesh, hsize_t& n_faces, hsize_t& n_nodes,
-                     hsize_t& edge_stride, auto& writeStringAttrFn, auto& writeStatusFn) {
+                     hsize_t& edge_stride, auto& writeStringAttrFn, auto& writeStatusFn,
+                     auto& attachDimensionsFn) {
     n_faces = static_cast<hsize_t>(mesh.n_triangles());
     n_nodes = static_cast<hsize_t>(mesh.n_vertices());
     // UGRID mixed topology: [nFace, max_nv] with _FillValue in the padding.
@@ -472,6 +503,7 @@ void writeMeshToHDF5(hid_t file_id, const MeshData& mesh, hsize_t& n_faces, hsiz
                                            H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
         writeStatusFn(
             H5Dwrite(ds_x, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, mesh.vx.data()));
+        attachDimensionsFn(ds_x, {kNodeDim});
         writeStringAttrFn(ds_x, "standard_name", "projection_x_coordinate");
         writeStringAttrFn(ds_x, "units", "m");
         writeStringAttrFn(ds_x, "openswmm_crs", "crs");
@@ -482,6 +514,7 @@ void writeMeshToHDF5(hid_t file_id, const MeshData& mesh, hsize_t& n_faces, hsiz
                                            H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
         writeStatusFn(
             H5Dwrite(ds_y, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, mesh.vy.data()));
+        attachDimensionsFn(ds_y, {kNodeDim});
         writeStringAttrFn(ds_y, "standard_name", "projection_y_coordinate");
         writeStringAttrFn(ds_y, "units", "m");
         writeStringAttrFn(ds_y, "openswmm_crs", "crs");
@@ -492,6 +525,7 @@ void writeMeshToHDF5(hid_t file_id, const MeshData& mesh, hsize_t& n_faces, hsiz
                                            H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
         writeStatusFn(
             H5Dwrite(ds_z, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, mesh.vz.data()));
+        attachDimensionsFn(ds_z, {kNodeDim});
         writeStringAttrFn(ds_z, "standard_name", "altitude");
         writeStringAttrFn(ds_z, "units", "m");
         writeStringAttrFn(ds_z, "positive", "up");
@@ -526,6 +560,7 @@ void writeMeshToHDF5(hid_t file_id, const MeshData& mesh, hsize_t& n_faces, hsiz
                     (k < nv) ? mesh.cell_vertex(c, k) : -1;
         }
         writeStatusFn(H5Dwrite(ds, H5T_NATIVE_INT, H5S_ALL, H5S_ALL, H5P_DEFAULT, conn.data()));
+        attachDimensionsFn(ds, {kFaceDim, kCornerDim});
 
         writeStringAttrFn(ds, "cf_role", "face_node_connectivity");
         writeStringAttrFn(ds, "start_index", "0");
@@ -552,6 +587,7 @@ void writeMeshToHDF5(hid_t file_id, const MeshData& mesh, hsize_t& n_faces, hsiz
         for (hsize_t i = 0; i < n_faces; ++i)
             nv[i] = static_cast<int8_t>(mesh.cell_vertex_count(static_cast<int>(i)));
         writeStatusFn(H5Dwrite(ds, H5T_NATIVE_INT8, H5S_ALL, H5S_ALL, H5P_DEFAULT, nv.data()));
+        attachDimensionsFn(ds, {kFaceDim});
         writeStringAttrFn(ds, "long_name", "vertices per face (3 = triangle, 4 = quadrilateral)");
         writeStringAttrFn(ds, "mesh", "Mesh2");
         writeStringAttrFn(ds, "location", "face");
@@ -568,6 +604,7 @@ void writeMeshToHDF5(hid_t file_id, const MeshData& mesh, hsize_t& n_faces, hsiz
                                             H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
         writeStatusFn(
             H5Dwrite(ds_cx, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, mesh.tri_cx.data()));
+        attachDimensionsFn(ds_cx, {kFaceDim});
         writeStringAttrFn(ds_cx, "units", "m");
         writeStringAttrFn(ds_cx, "openswmm_crs", "crs");
         H5Dclose(ds_cx);
@@ -576,6 +613,7 @@ void writeMeshToHDF5(hid_t file_id, const MeshData& mesh, hsize_t& n_faces, hsiz
                                             H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
         writeStatusFn(
             H5Dwrite(ds_cy, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, mesh.tri_cy.data()));
+        attachDimensionsFn(ds_cy, {kFaceDim});
         writeStringAttrFn(ds_cy, "units", "m");
         writeStringAttrFn(ds_cy, "openswmm_crs", "crs");
         H5Dclose(ds_cy);
@@ -584,6 +622,7 @@ void writeMeshToHDF5(hid_t file_id, const MeshData& mesh, hsize_t& n_faces, hsiz
                                             H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
         writeStatusFn(
             H5Dwrite(ds_cz, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, mesh.tri_cz.data()));
+        attachDimensionsFn(ds_cz, {kFaceDim});
         writeStringAttrFn(ds_cz, "units", "m");
         H5Dclose(ds_cz);
 
@@ -592,6 +631,7 @@ void writeMeshToHDF5(hid_t file_id, const MeshData& mesh, hsize_t& n_faces, hsiz
                                            space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
         writeStatusFn(H5Dwrite(ds_n, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT,
                                mesh.mannings_n.data()));
+        attachDimensionsFn(ds_n, {kFaceDim});
         writeStringAttrFn(ds_n, "long_name", "Manning roughness coefficient");
         writeStringAttrFn(ds_n, "units", "s m^(-1/3)");
         writeStringAttrFn(ds_n, "mesh", "Mesh2");
@@ -603,6 +643,7 @@ void writeMeshToHDF5(hid_t file_id, const MeshData& mesh, hsize_t& n_faces, hsiz
                                            H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
         writeStatusFn(
             H5Dwrite(ds_a, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, mesh.tri_area.data()));
+        attachDimensionsFn(ds_a, {kFaceDim});
         writeStringAttrFn(ds_a, "long_name", "face planimetric area");
         writeStringAttrFn(ds_a, "units", "m2");
         writeStringAttrFn(ds_a, "mesh", "Mesh2");
@@ -637,6 +678,7 @@ void writeMeshToHDF5(hid_t file_id, const MeshData& mesh, hsize_t& n_faces, hsiz
                                              H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
         writeStatusFn(
             H5Dwrite(ds_len, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, len_p.data()));
+        attachDimensionsFn(ds_len, {kFaceDim, kCornerDim});
         writeStringAttrFn(ds_len, "long_name", "edge length");
         writeStringAttrFn(ds_len, "units", "m");
         writeStringAttrFn(ds_len, "mesh", "Mesh2");
@@ -647,6 +689,7 @@ void writeMeshToHDF5(hid_t file_id, const MeshData& mesh, hsize_t& n_faces, hsiz
                                             H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
         writeStatusFn(
             H5Dwrite(ds_nx, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, nx_p.data()));
+        attachDimensionsFn(ds_nx, {kFaceDim, kCornerDim});
         writeStringAttrFn(ds_nx, "long_name", "edge outward unit normal x component");
         writeStringAttrFn(ds_nx, "units", "1");
         writeStringAttrFn(ds_nx, "mesh", "Mesh2");
@@ -657,6 +700,7 @@ void writeMeshToHDF5(hid_t file_id, const MeshData& mesh, hsize_t& n_faces, hsiz
                                             H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
         writeStatusFn(
             H5Dwrite(ds_ny, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, ny_p.data()));
+        attachDimensionsFn(ds_ny, {kFaceDim, kCornerDim});
         writeStringAttrFn(ds_ny, "long_name", "edge outward unit normal y component");
         writeStringAttrFn(ds_ny, "units", "1");
         writeStringAttrFn(ds_ny, "mesh", "Mesh2");
@@ -674,6 +718,9 @@ void Default2DOutputPlugin::prepareMeshAndDatasets(const MeshData& mesh) {
     writeCrsVariable();
     writeDoubleAttr(file_id_, "coriolis_f_s-1", coriolis_f_);
     writeStringAttr(file_id_, "turbulence_model", turbulence_name_);
+    // Only HANCOCK is recorded, so RK2 and first-order files keep their layout.
+    if (hancock_)
+        writeStringAttr(file_id_, "order2_time_scheme", "HANCOCK");
     if (mixing_enabled_) {
         if (mixing_depth_coefficient_ > 0) {
             writeDoubleAttr(file_id_, "mixing_length_coefficient", mixing_depth_coefficient_);
@@ -711,7 +758,11 @@ void Default2DOutputPlugin::prepareMeshAndDatasets(const MeshData& mesh) {
         writeStringAttr(loc, name, val);
     };
     auto writeStatus = [this](herr_t status) { checkpointWriteStatus(status); };
-    writeMeshToHDF5(file_id_, mesh, n_faces_, n_nodes_, edge_stride_, writeAttr, writeStatus);
+    auto attach = [this](hid_t ds, std::initializer_list<const char*> dims) {
+        attachDimensions(ds, dims);
+    };
+    writeMeshToHDF5(file_id_, mesh, n_faces_, n_nodes_, edge_stride_, writeAttr, writeStatus,
+                    attach);
 
     // --- Create time-varying datasets with unlimited time dimension ---
     // Chunk size: 1 time step x all faces (or nodes)
@@ -731,11 +782,15 @@ void Default2DOutputPlugin::prepareMeshAndDatasets(const MeshData& mesh) {
     writeStringAttr(ds_time_, "standard_name", "time");
     writeStringAttr(ds_time_, "units", "days since 1899-12-30 00:00:00");
     writeStringAttr(ds_time_, "calendar", "standard");
+    // The time variable is the unlimited dimension's coordinate variable in NetCDF-4.
+    checkpointWriteStatus(io::writeScaleAttribute(ds_time_, "CLASS", "DIMENSION_SCALE"));
+    checkpointWriteStatus(io::writeScaleAttribute(ds_time_, "NAME", kTimeDim));
 
     // Helper lambda for face datasets
     auto createFaceDS = [&](const char* name, const char* long_name, const char* units,
                             const char* std_name = nullptr) -> hid_t {
         hid_t ds = createUnlimitedDataset(name, 2, zero2, face_chunk);
+        attachDimensions(ds, {kTimeDim, kFaceDim});
         writeStringAttr(ds, "long_name", long_name);
         writeStringAttr(ds, "units", units);
         writeStringAttr(ds, "mesh", "Mesh2");
@@ -827,6 +882,7 @@ void Default2DOutputPlugin::prepareMeshAndDatasets(const MeshData& mesh) {
     if (want(report2d::EDGE_FLUX)) {
         // Edge flux [nTime, nFace, stride]
         ds_edge_flux_ = createUnlimitedDataset("Mesh2_edge_flux", 3, zero3, edge_chunk);
+        attachDimensions(ds_edge_flux_, {kTimeDim, kFaceDim, kCornerDim});
         writeStringAttr(ds_edge_flux_, "long_name", "normal flux through cell edges");
         // Volumetric edge flux F_e = -ψ·q·n_e·L_e, as published by the explicit
         // marcher after conveyance and availability limiting. Matches the
@@ -839,6 +895,7 @@ void Default2DOutputPlugin::prepareMeshAndDatasets(const MeshData& mesh) {
     if (want(report2d::NODE_HEAD)) {
         // Node head [nTime, nNode]
         ds_node_head_ = createUnlimitedDataset("Mesh2_node_head", 2, zero2n, node_chunk);
+        attachDimensions(ds_node_head_, {kTimeDim, kNodeDim});
         writeStringAttr(ds_node_head_, "long_name", "reconstructed vertex head");
         writeStringAttr(ds_node_head_, "units", "m");
         writeStringAttr(ds_node_head_, "mesh", "Mesh2");
@@ -851,6 +908,7 @@ void Default2DOutputPlugin::prepareMeshAndDatasets(const MeshData& mesh) {
         // interpolate; Mesh2_node_head is the solver field (dry-cell head =
         // bed elevation) kept for back-compat.
         ds_node_depth_ = createUnlimitedDataset("Mesh2_node_depth", 2, zero2n, node_chunk);
+        attachDimensions(ds_node_depth_, {kTimeDim, kNodeDim});
         writeStringAttr(ds_node_depth_, "long_name",
                         "signed vertex water depth (wet-masked render reconstruction)");
         writeStringAttr(ds_node_depth_, "units", "m");
@@ -1051,6 +1109,15 @@ int Default2DOutputPlugin::update(const SimulationSnapshot& snap) {
         snap.surface_edge_flux.size() == static_cast<std::size_t>(n_faces_ * edge_stride_))
         extendAndWrite3D(ds_edge_flux_, snap.surface_edge_flux.data(), n_faces_, edge_stride_);
 
+    // Sealed lids of the coupled nodes: written whenever a coupled node has a
+    // sealed lid (SurDepth > 0), whatever REPORT_2D_VARIABLES selects.
+    if (!snap.coupling_lid_state.empty()) {
+        createLidDataset(snap);
+        if (ds_coupling_lid_state_ != H5I_INVALID_HID &&
+            snap.coupling_lid_state.size() == static_cast<std::size_t>(n_lid_nodes_))
+            extendAndWrite2D(ds_coupling_lid_state_, snap.coupling_lid_state.data(), n_lid_nodes_);
+    }
+
     // Overland transport S1: species concentration [nTime, nSpecies, nFace].
     // Created LAZILY on the first step that carries species, and only then:
     // a model with no 2D transport gets no variable, which is the correct
@@ -1076,6 +1143,7 @@ int Default2DOutputPlugin::update(const SimulationSnapshot& snap) {
             hsize_t zero3b[3] = {0, n_buildup_, n_faces_};
             hsize_t chunk3b[3] = {1, n_buildup_, std::min<hsize_t>(n_faces_, 4096)};
             ds_face_buildup_ = createUnlimitedDataset("Mesh2_face_buildup", 3, zero3b, chunk3b);
+            attachDimensions(ds_face_buildup_, {kTimeDim, "buildup_species", kFaceDim});
             writeStringAttr(ds_face_buildup_, "long_name",
                             "surface pollutant buildup per unit land area");
             // The 1D washoff summary's unit: lbs/acre (US) or kg/ha (SI);
@@ -1362,6 +1430,7 @@ void Default2DOutputPlugin::createThermalDatasets(const SimulationSnapshot& snap
     const hsize_t zero2[2]{0, n_faces_}, face_chunk[2]{1, std::min<hsize_t>(n_faces_, 4096)};
     auto createFace = [&](const char* name, const char* label, const char* units) {
         hid_t ds = createUnlimitedDataset(name, 2, zero2, face_chunk);
+        attachDimensions(ds, {kTimeDim, kFaceDim});
         writeStringAttr(ds, "long_name", label);
         writeStringAttr(ds, "units", units);
         writeStringAttr(ds, "mesh", "Mesh2");
@@ -1377,6 +1446,9 @@ void Default2DOutputPlugin::createThermalDatasets(const SimulationSnapshot& snap
         const hsize_t zero3[3]{0, n_faces_, static_cast<hsize_t>(terms)};
         const hsize_t chunk3[3]{1, std::min<hsize_t>(n_faces_, 1024), static_cast<hsize_t>(terms)};
         hid_t ds = createUnlimitedDataset(name, 3, zero3, chunk3);
+        // Each budget has its own terms, so each has its own term dimension.
+        const std::string term_dim = std::string(name) + "_term";
+        attachDimensions(ds, {kTimeDim, kFaceDim, term_dim.c_str()});
         writeStringAttr(ds, "long_name", label);
         writeStringAttr(ds, "units", "J");
         writeStringAttr(ds, "mesh", "Mesh2");
@@ -1420,6 +1492,7 @@ void Default2DOutputPlugin::createThermalDatasets(const SimulationSnapshot& snap
         auto createBedSpecies = [&](const char* name, const char* label, const char* layout,
                                     bool amount) {
             hid_t ds = createUnlimitedDataset(name, 3, zero3, chunk3);
+            attachDimensions(ds, {kTimeDim, "bed_species", kFaceDim});
             writeStringAttr(ds, "long_name", label);
             writeStringAttr(ds, "units", "1");
             writeStringAttr(ds, "mesh", "Mesh2");
@@ -1490,6 +1563,7 @@ void Default2DOutputPlugin::createThermalDatasets(const SimulationSnapshot& snap
         const hsize_t chunk3[3]{1, n_heat_layers_, std::min<hsize_t>(n_faces_, 2048)};
         auto createLayer = [&](const char* name, const char* label, const char* units) {
             hid_t ds = createUnlimitedDataset(name, 3, zero3, chunk3);
+            attachDimensions(ds, {kTimeDim, "soil_layer", kFaceDim});
             writeStringAttr(ds, "long_name", label);
             writeStringAttr(ds, "units", units);
             writeStringAttr(ds, "mesh", "Mesh2");
@@ -1516,6 +1590,7 @@ void Default2DOutputPlugin::createThermalDatasets(const SimulationSnapshot& snap
                                       space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
             checkpointWriteStatus(H5Dwrite(ds, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT,
                                            snap.thermal2d_ground_layer_center_m.data()));
+            attachDimensions(ds, {"soil_layer", kFaceDim});
             writeStringAttr(ds, "long_name",
                             "fixed-grid soil layer center depth below ground surface");
             writeStringAttr(ds, "units", "m");
@@ -1547,6 +1622,7 @@ void Default2DOutputPlugin::createThermalDatasets(const SimulationSnapshot& snap
             hid_t ds = io::createHdf5Dataset(file_id_, name, file_type, space, H5P_DEFAULT,
                                              H5P_DEFAULT, H5P_DEFAULT);
             checkpointWriteStatus(H5Dwrite(ds, memory_type, H5S_ALL, H5S_ALL, H5P_DEFAULT, values));
+            attachDimensions(ds, {"lid_layer"});
             writeStringAttr(ds, "long_name", label);
             writeStringAttr(ds, "units", units);
             writeStringAttr(ds, "mesh", "Mesh2");
@@ -1595,6 +1671,7 @@ void Default2DOutputPlugin::createThermalDatasets(const SimulationSnapshot& snap
             node_name_values.push_back(name.c_str());
         checkpointWriteStatus(H5Dwrite(node_names, string_type, H5S_ALL, H5S_ALL, H5P_DEFAULT,
                                        node_name_values.data()));
+        attachDimensions(node_names, {"lid_layer"});
         writeStringAttr(node_names, "long_name",
                         "network node ID for each mesh-connected LID thermal layer");
         writeStringAttr(node_names, "mesh", "Mesh2");
@@ -1609,6 +1686,7 @@ void Default2DOutputPlugin::createThermalDatasets(const SimulationSnapshot& snap
         auto createLidState = [&](const char* name, const char* label, const char* units,
                                   const char* missing) {
             hid_t ds = createUnlimitedDataset(name, 2, zero2, chunk2);
+            attachDimensions(ds, {kTimeDim, "lid_layer"});
             writeStringAttr(ds, "long_name", label);
             writeStringAttr(ds, "units", units);
             writeStringAttr(ds, "mesh", "Mesh2");
@@ -1654,6 +1732,35 @@ void Default2DOutputPlugin::createThermalDatasets(const SimulationSnapshot& snap
  * partial file/handle/count mutation; no rollback and not all setup statuses are promoted to
  * writer error. Does not change simulation state.
  */
+/**
+ * @brief Create the [nTime, nLid] sealed-lid state series once, sized by the snapshot's lid nodes.
+ * @param[in] snap Snapshot carrying at least one lid state and, optionally, the node names.
+ * @note Caller holds the result HDF5 mutex; a second call is a no-op.
+ */
+void Default2DOutputPlugin::createLidDataset(const SimulationSnapshot& snap) {
+    if (ds_coupling_lid_state_ != H5I_INVALID_HID)
+        return;
+    n_lid_nodes_ = static_cast<hsize_t>(snap.coupling_lid_state.size());
+    hsize_t zero[2] = {0, n_lid_nodes_}, chunk[2] = {64, n_lid_nodes_};
+    ds_coupling_lid_state_ =
+        createUnlimitedDataset("coupling_node_lid_state", 2, zero, chunk, H5T_NATIVE_INT8);
+    attachDimensions(ds_coupling_lid_state_, {kTimeDim, "lid_node"});
+    writeStringAttr(ds_coupling_lid_state_, "long_name",
+                    "sealed-lid state of the 2D-coupled nodes with SurDepth > 0");
+    writeStringAttr(ds_coupling_lid_state_, "codes", "1 sealed, 2 blown out");
+    writeStringAttr(ds_coupling_lid_state_, "layout", "[time, node]; node order = node_names");
+    if (snap.coupling_lid_node_names) {
+        std::string names;
+        for (hsize_t k = 0; k < n_lid_nodes_ && k < snap.coupling_lid_node_names->size(); ++k) {
+            if (k)
+                names += ",";
+            names += (*snap.coupling_lid_node_names)[static_cast<std::size_t>(k)];
+        }
+        if (!names.empty())
+            writeStringAttr(ds_coupling_lid_state_, "node_names", names.c_str());
+    }
+}
+
 void Default2DOutputPlugin::createSnowDatasets(const SimulationSnapshot& snap) {
     if (!want(report2d::RAINFALL) || snap.surface_snow[0].empty() || ds_snow_[0] >= 0)
         return;
@@ -1662,6 +1769,7 @@ void Default2DOutputPlugin::createSnowDatasets(const SimulationSnapshot& snap) {
         const auto& field = meshSnowFields[k];
         auto& id = ds_snow_[k];
         id = createUnlimitedDataset(field.name, 2, zero, chunk, H5T_NATIVE_DOUBLE);
+        attachDimensions(id, {kTimeDim, kFaceDim});
         writeStringAttr(id, "long_name", field.label);
         writeStringAttr(id, "units", field.units);
         writeStringAttr(id, "mesh", "Mesh2");
@@ -1747,6 +1855,7 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
     };
     for (int k = 0; k < kGwFaceFields; ++k) {
         hid_t ds = createUnlimitedDataset(kFields[k].name, 2, zero2, face_chunk);
+        attachDimensions(ds, {kTimeDim, kFaceDim});
         writeStringAttr(ds, "long_name", kFields[k].long_name);
         writeStringAttr(ds, "units", kFields[k].units);
         writeStringAttr(ds, "mesh", "Mesh2");
@@ -1762,6 +1871,7 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
                                          space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
         checkpointWriteStatus(H5Dwrite(ds, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT,
                                        snap.gw2d_bed_elev.data()));
+        attachDimensions(ds, {kFaceDim});
         writeStringAttr(ds, "long_name",
                         "aquifer bottom elevation (cell bed minus soil column thickness)");
         writeStringAttr(ds, "units", "m");
@@ -1776,6 +1886,7 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
                                          H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT);
         checkpointWriteStatus(
             H5Dwrite(ds, H5T_NATIVE_INT, H5S_ALL, H5S_ALL, H5P_DEFAULT, snap.gw2d_closure.data()));
+        attachDimensions(ds, {kFaceDim});
         writeStringAttr(ds, "long_name", "resolved unsaturated-zone closure per cell");
         writeStringAttr(ds, "flag_values", "0 1 2");
         writeStringAttr(ds, "flag_meanings", "closed_form enslaved sigma");
@@ -1802,6 +1913,7 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
         };
         for (const auto& z : kZones) {
             *z.ds = createUnlimitedDataset(z.name, 3, zero3, chunk3);
+            attachDimensions(*z.ds, {kTimeDim, "gw_species", kFaceDim});
             const std::string ln =
                 std::string("groundwater species concentration in the ") + z.what;
             writeStringAttr(*z.ds, "long_name", ln.c_str());
@@ -1846,6 +1958,7 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
         hsize_t chunkl[3] = {64, n_gw_species_, kGwSpeciesLedgerTerms};
         ds_gw_species_ledger_ = createUnlimitedDataset("groundwater_species_ledger", 3, zerol,
                                                        chunkl, H5T_NATIVE_DOUBLE);
+        attachDimensions(ds_gw_species_ledger_, {kTimeDim, "gw_species", "gw_species_ledger_term"});
         writeStringAttr(ds_gw_species_ledger_, "long_name",
                         "two-zone aquifer species ledger, cumulative");
         writeStringAttr(ds_gw_species_ledger_, "units", "1");
@@ -1867,6 +1980,7 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
         hsize_t zero[2] = {0, kGwLedgerTerms}, chunk[2] = {64, kGwLedgerTerms};
         ds_gw_ledger_ =
             createUnlimitedDataset("groundwater_ledger", 2, zero, chunk, H5T_NATIVE_DOUBLE);
+        attachDimensions(ds_gw_ledger_, {kTimeDim, "gw_ledger_term"});
         writeStringAttr(ds_gw_ledger_, "long_name", "two-zone aquifer domain ledger, cumulative");
         writeStringAttr(ds_gw_ledger_, "units", "m3");
         writeStringAttr(
@@ -1883,6 +1997,7 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
         hsize_t zero[2] = {0, n_gw_beds_}, chunk[2] = {64, n_gw_beds_};
         ds_gw_bed_exchange_ = createUnlimitedDataset("groundwater_node_exchange_cum", 2, zero,
                                                      chunk, H5T_NATIVE_DOUBLE);
+        attachDimensions(ds_gw_bed_exchange_, {kTimeDim, "gw_node"});
         writeStringAttr(
             ds_gw_bed_exchange_, "long_name",
             "cumulative aquifer <-> 1D node exchange per [2D_AQUIFER_NODE] bed, positive out of the aquifer");
@@ -1906,6 +2021,7 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
         ds_gw_layer_mass_ = createUnlimitedDataset("Mesh2_face_gw_layer_mass", 4, zero, chunk);
         ds_gw_layer_conc_ = createUnlimitedDataset("Mesh2_face_gw_layer_conc", 4, zero, chunk);
         for (hid_t id : {ds_gw_layer_mass_, ds_gw_layer_conc_}) {
+            attachDimensions(id, {kTimeDim, "gw_species", "gw_transport_layer", kFaceDim});
             writeStringAttr(id, "mesh", "Mesh2");
             writeStringAttr(id, "location", "face");
             writeStringAttr(id, "layout",
@@ -1941,6 +2057,8 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
         hsize_t zero[3] = {0, n_gw_boundaries_, 4}, chunk[3] = {1, n_gw_boundaries_, 4};
         ds_gw_boundary_water_ =
             createUnlimitedDataset("groundwater_boundary_water", 3, zero, chunk);
+        attachDimensions(ds_gw_boundary_water_,
+                         {kTimeDim, "gw_boundary", "gw_boundary_water_term"});
         writeStringAttr(ds_gw_boundary_water_, "terms",
                         "requested_in,requested_out,accepted_in,accepted_out");
         writeStringAttr(ds_gw_boundary_water_, "layout",
@@ -1958,6 +2076,8 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
                     chunk4[4] = {1, 1, n_gw_boundaries_, 4};
             ds_gw_boundary_species_ =
                 createUnlimitedDataset("groundwater_boundary_species", 4, zero4, chunk4);
+            attachDimensions(ds_gw_boundary_species_,
+                             {kTimeDim, "gw_species", "gw_boundary", "gw_boundary_species_term"});
             writeStringAttr(ds_gw_boundary_species_, "terms",
                             "advective_in,advective_out,imposed_in,imposed_out");
             writeStringAttr(
@@ -1969,6 +2089,8 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
         hsize_t zero[3] = {0, n_gw_species_, 20}, chunk[3] = {64, n_gw_species_, 20};
         ds_gw_transport_ledger_ =
             createUnlimitedDataset("groundwater_transport_ledger", 3, zero, chunk);
+        attachDimensions(ds_gw_transport_ledger_,
+                         {kTimeDim, "gw_species", "gw_transport_ledger_term"});
         writeStringAttr(
             ds_gw_transport_ledger_, "terms",
             "init,storage,infil_in,node_in,link_in,lateral_net,deep_out,node_out,link_out,dunne_out,et_out,reaction_out,residual,source_in,source_out,boundary_in,boundary_out,boundary_flux_in,boundary_flux_out,age_generated");
@@ -1983,6 +2105,7 @@ void Default2DOutputPlugin::createGroundwaterDatasets(const SimulationSnapshot& 
         hsize_t zero3[3] = {0, n_gw_layers_, n_faces_};
         hsize_t chunk3[3] = {1, n_gw_layers_, std::min<hsize_t>(n_faces_, 4096)};
         ds_gw_theta_ = createUnlimitedDataset("Mesh2_face_gw_theta_sigma", 3, zero3, chunk3);
+        attachDimensions(ds_gw_theta_, {kTimeDim, "gw_layer", kFaceDim});
         writeStringAttr(ds_gw_theta_, "long_name", "closure B water content per sigma layer");
         writeStringAttr(ds_gw_theta_, "units", "1");
         writeStringAttr(ds_gw_theta_, "mesh", "Mesh2");
@@ -2028,6 +2151,7 @@ void Default2DOutputPlugin::createSpeciesDatasets(const SimulationSnapshot& snap
         hsize_t chunk3[3] = {1, n_species_, std::min<hsize_t>(n_faces_, 4096)};
         ds_face_species_conc_ =
             createUnlimitedDataset("Mesh2_face_species_conc", 3, zero3s, chunk3);
+        attachDimensions(ds_face_species_conc_, {kTimeDim, "species", kFaceDim});
         writeStringAttr(ds_face_species_conc_, "long_name", "surface species concentration");
         // Species units are per species; the dataset carries the
         // layout, a name list and (S4b) a parallel unit list so a
@@ -2175,6 +2299,7 @@ int Default2DOutputPlugin::finalize(const SimulationContext& ctx) {
             H5Gclose(grp);
         }
     }
+    writeDimensionReferences();
 
     closeDatasets();
 
@@ -2282,7 +2407,8 @@ std::vector<hid_t*> Default2DOutputPlugin::checkpointDatasets() {
                             &ds_face_peak_vx_,
                             &ds_face_peak_vy_,
                             &ds_face_time_max_depth_,
-                            &ds_face_time_max_velocity_};
+                            &ds_face_time_max_velocity_,
+                            &ds_coupling_lid_state_};
     for (auto& id : ds_gw_face_)
         ids.push_back(&id);
     for (auto& id : ds_snow_)
@@ -2330,6 +2456,7 @@ void Default2DOutputPlugin::closeDatasets() noexcept {
     closeDS(ds_gw_species_ledger_);
     closeDS(ds_gw_ledger_);
     closeDS(ds_gw_bed_exchange_);
+    closeDS(ds_coupling_lid_state_);
     closeDS(ds_gw_theta_);
     closeDS(ds_gw_layer_mass_);
     closeDS(ds_gw_layer_conc_);

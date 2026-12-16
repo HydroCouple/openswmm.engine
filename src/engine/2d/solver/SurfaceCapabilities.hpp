@@ -31,7 +31,8 @@ namespace openswmm::twoD {
 inline constexpr std::uint64_t kKokkosSurfaceCapabilities =
     OPENSWMM_GPU_CAP_LOCAL_INERTIAL | OPENSWMM_GPU_CAP_DIFFUSIVE_WAVE | OPENSWMM_GPU_CAP_FULL_SWE |
     OPENSWMM_GPU_CAP_QUADS | OPENSWMM_GPU_CAP_SWE_ORDER2 | OPENSWMM_GPU_CAP_MOMENTUM_PHYSICS |
-    OPENSWMM_GPU_CAP_TRANSPORT_LI | OPENSWMM_GPU_CAP_TRANSPORT_DW | OPENSWMM_GPU_CAP_TRANSPORT_SWE;
+    OPENSWMM_GPU_CAP_TRANSPORT_LI | OPENSWMM_GPU_CAP_TRANSPORT_DW | OPENSWMM_GPU_CAP_TRANSPORT_SWE |
+    OPENSWMM_GPU_CAP_SEALED_LIDS | OPENSWMM_GPU_CAP_SWE_HANCOCK;
 
 /**
  * @brief Capabilities a model requires of a plugin surface solver.
@@ -63,6 +64,8 @@ inline std::uint64_t requiredSurfaceCapabilities(const SolverOptions2D& opts, bo
         need |= OPENSWMM_GPU_CAP_FULL_SWE;
         if (opts.reconstruction_order == 2)
             need |= OPENSWMM_GPU_CAP_SWE_ORDER2;
+        if (opts.reconstruction_order == 2 && opts.order2_time_scheme == 1)
+            need |= OPENSWMM_GPU_CAP_SWE_HANCOCK;
         if (transport)
             need |= OPENSWMM_GPU_CAP_TRANSPORT_SWE;
         break;
@@ -102,14 +105,16 @@ inline std::string surfaceCapabilityNames(std::uint64_t mask) {
                                             "coupled groundwater",
                                             "porous ground heat",
                                             "surface heat exchange",
-                                            "Metal face worker"};
+                                            "Metal face worker",
+                                            "sealed lids (SurDepth on a coupled node)",
+                                            "ORDER2_TIME_SCHEME HANCOCK"};
     std::string out;
     for (int bit = 0; bit < 64; ++bit) {
         if (!(mask & (1ull << bit)))
             continue;
         if (!out.empty())
             out += ", ";
-        out += bit < 14 ? names[bit] : "capability bit " + std::to_string(bit);
+        out += bit < 16 ? names[bit] : "capability bit " + std::to_string(bit);
     }
     return out.empty() ? "none" : out;
 }

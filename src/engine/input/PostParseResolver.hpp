@@ -45,6 +45,7 @@
 
 namespace openswmm {
 struct SimulationContext;
+enum class XsectGeometryMode : int; // SimulationOptions.hpp
 }
 
 namespace openswmm::input {
@@ -59,6 +60,20 @@ namespace openswmm::input {
  * @param ctx  Simulation context (mutated in place).
  */
 void resolve_cross_references(SimulationContext& ctx);
+
+/**
+ * @brief Seed each DYNWAVE virtual junction's initial head from the surface interpolated
+ *        between the nearest non-virtual nodes along its chain of conduits.
+ *
+ * Distance-weighted linear interpolation; requires at least one wet endpoint and leaves a
+ * virtual junction dry when the interpolated surface sits below its invert. Writes init_depth,
+ * depth, old_depth and head. Decks without virtual junctions, and FV models, are untouched.
+ * Called at post-parse and again from SWMMEngine::initialize after the outfall stages are set,
+ * so a chain ending at an outfall is seeded to its stage, not its invert (#227).
+ *
+ * @param[in,out] ctx Fully parsed simulation context with node depths and heads populated.
+ */
+void seed_virtual_junction_heads(SimulationContext& ctx);
 
 /**
  * @brief (Re)load every FILE-source rain gage's data from disk.
@@ -173,6 +188,116 @@ void resolve_external_file_slots(SimulationContext& ctx, const std::string& anch
  * @param j    Link index.
  */
 void recompute_conduit_flow_properties(SimulationContext& ctx, int j);
+
+/**
+ * @brief Compile the POLYGON section a link references and install it.
+ *
+ * @details Reads the link's XPOLYGON curve name (@c pump_curve_name), its
+ *          Geom1 scale (display length units, 0 meaning 1) and Geom2 open
+ *          flag, scales the curve's vertices to feet, compiles the boundary
+ *          to a piecewise-Chebyshev section, appends it to
+ *          @c ctx.cheb_sections / @c ctx.cheb_boundaries and copies its
+ *          full-flow values onto the link. This is the per-link body shared
+ *          by @ref resolve_cross_references (parse time) and
+ *          swmm_link_set_xsect on an opened model, so a section assigned
+ *          through the API routes exactly like one read from the deck.
+ *
+ * @param ctx    Simulation context (mutated in place).
+ * @param j      Link index; must already carry XsectShape::POLYGON.
+ * @param error  Receives the detail of the refusal, parenthesized; may be null.
+ * @returns 0 installed; 1 the row's reference cannot be used (no curve, an
+ *          unknown curve, one of another type, fewer than 3 vertices), with
+ *          @p error the detail of an ERR_XSECT message naming the link; 2 the
+ *          curve's boundary or its compile was refused, with @p error naming
+ *          the link and the reason for an ERR_CURVE_SEQUENCE message naming
+ *          the curve. The link keeps a_full 0 in both failure cases.
+ */
+int resolve_polygon_section(SimulationContext& ctx, int j, std::string* error);
+
+/**
+ * @brief Recompute a CIRCULAR or FORCE_MAIN conduit's, orifice's or weir's section on an opened
+ *        model the way the deck open computes it.
+ *
+ * @details The link leaves the circle it was compiled to, if any; its section is computed from
+ *          its raw Geom1-4 by the resolver's own body (xsect::setParams, and under
+ *          XSECT_GEOMETRY EXACT a compiled circle whose full values replace the table's); the
+ *          full values are written onto the link and a conduit's flow scalars recomputed. Used
+ *          by swmm_link_set_xsect on an opened model, so a resized circle routes as if the deck
+ *          had that size.
+ *
+ * @param ctx  Simulation context (mutated in place; the section pools may grow).
+ * @param j    Link index.
+ * @returns 0 recomputed; 1 the link is not such a link, or its Geom1-4 describe no section:
+ *          its full values are left as they were and it holds no compiled circle.
+ */
+int resolve_circle_link(SimulationContext& ctx, int j);
+
+/**
+ * @brief Build a CUSTOM link's section on an opened model the way the deck open builds it.
+ *
+ * @details Tabulates the link's SHAPE curve (@c pump_curve_name) at its full depth
+ *          (@c xsect_y_full, feet) with the resolver's own table builder, appends the table to
+ *          @c ctx.transect_tables, writes the full values onto the link and recomputes a
+ *          conduit's flow scalars. Used by swmm_link_set_xsect on an opened model, so a CUSTOM
+ *          section assigned through the API routes exactly like one read from the deck.
+ *
+ * @param ctx  Simulation context (mutated in place; the table pool grows by one).
+ * @param j    Link index; must already carry XsectShape::CUSTOM.
+ * @returns 0 built; 1 the curve is unknown or has fewer than 2 points, or the depth is not
+ *          positive: the link is left as it was.
+ */
+int resolve_custom_link(SimulationContext& ctx, int j);
+
+/**
+ * @brief Switch an opened model between XSECT_GEOMETRY LEGACY and EXACT.
+ *
+ * @details Sets the option and recomputes every CIRCULAR and FORCE_MAIN conduit, orifice and
+ *          weir as @ref resolve_circle_link does: going to EXACT compiles their circles (every
+ *          distinct circle once, in parallel, as the open does), going to LEGACY releases them,
+ *          so the model then runs exactly as a deck naming @p mode. Only before the model is
+ *          initialized: the batch groups and the solver take the sections from then on. A
+ *          circle that cannot be compiled keeps its tables with WARNING 111, as at open.
+ *
+ * @param ctx   Simulation context of an opened model (mutated in place).
+ * @param mode  The new mode; the current one is a no-op.
+ */
+void apply_xsect_geometry(SimulationContext& ctx, XsectGeometryMode mode);
+
+/**
+ * @brief A slot of @c ctx.cheb_sections / @c ctx.cheb_boundaries that link
+ *        @p j may fill with a compiled section.
+ *
+ * @details The link's own slot when it has one that no other link points at
+ *          and @p reuse_own is set; otherwise the slot released most recently
+ *          (@c ctx.cheb_free_slots), and only when none is free a new one
+ *          appended to both pools. The caller writes the section and its
+ *          boundary into the slot and points the link at it. Pass
+ *          @p reuse_own false while the solver runs: its reconciliation reads
+ *          the link's OLD section through the mesh's pointer into the pool,
+ *          so that slot must stay intact until the refresh is done
+ *          (release it afterwards with @ref release_cheb_slot).
+ *
+ * @param ctx        Simulation context (pools may grow).
+ * @param j          Link index.
+ * @param reuse_own  Whether the link's current slot may be overwritten.
+ * @returns The slot index; valid in both pools.
+ */
+int take_cheb_slot(SimulationContext& ctx, int j, bool reuse_own);
+
+/**
+ * @brief Give a slot of @c ctx.cheb_sections back for reuse once no link
+ *        points at it any more.
+ *
+ * @details A no-op for a negative or out-of-range slot and for one some link
+ *          still evaluates through (the resolver shares one section between
+ *          links with the same curve, scale and open flag). The slot's
+ *          contents stay until @ref take_cheb_slot hands it out again, so
+ *          stale mesh entries that still name it are never read.
+ *
+ * @param ctx   Simulation context.
+ * @param slot  The slot a link just left.
+ */
+void release_cheb_slot(SimulationContext& ctx, int slot);
 
 /**
  * @brief The Manning's n a conduit actually routes with, before any Courant

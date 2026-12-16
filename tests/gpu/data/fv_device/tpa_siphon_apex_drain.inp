@@ -1,0 +1,55 @@
+[TITLE]
+;;Two tanks joined over a sealed apex junction (test_fv_tpa_closure.cpp, overTopModel), drained
+;;through a bottom orifice instead of a withdrawal so the device marcher integrates every step.
+;;As the shared head falls below the apex crown, TPA holds the full pipes at negative gauge
+;;pressure and the column stays coupled.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         FV
+START_DATE           01/01/2026
+START_TIME           00:00:00
+END_DATE             01/01/2026
+END_TIME             00:30:00
+REPORT_STEP          00:00:02
+ROUTING_STEP         0.5
+FV_MIN_CELLS         6
+FV_SLOT_CELERITY     100
+FV_PRESSURE_CLOSURE  TPA
+
+[STORAGE]
+;;Name Elev MaxDepth InitDepth Shape      A1 A2 A0
+TA     0.0  20.0     8  FUNCTIONAL 0  0  100
+TB     0.0  20.0     8  FUNCTIONAL 0  0  100
+
+[JUNCTIONS]
+;;Name Elev MaxDepth InitDepth SurDepth
+JS     6.0  2.0      2     30
+
+[OUTFALLS]
+;;Name Elev Type Gated
+O_OUT  0.0  FREE NO
+
+[ORIFICES]
+;;Name    From To    Type   Offset Qcoeff Gated
+OR_DRAIN  TB   O_OUT BOTTOM 0      0.65   NO
+
+[WEIRS]
+;;Name From To    Type       CrestHt Cd
+W_OVF  TB   O_OUT TRANSVERSE 19.5    3.33
+
+[CONDUITS]
+;;Name From To Length N     Z1 Z2
+C_UP   TA   JS 60.0   0.013 0  0
+C_DN   JS   TB 60.0   0.013 0  0
+
+[XSECTIONS]
+;;Link   Shape     G1  G2 G3 G4 Barrels
+C_UP     CIRCULAR  1.0 0  0  0  1
+C_DN     CIRCULAR  1.0 0  0  0  1
+OR_DRAIN CIRCULAR  0.2 0  0  0
+W_OVF    RECT_OPEN 3.0 1.0 0 0
+
+[REPORT]
+NODES ALL
+LINKS ALL

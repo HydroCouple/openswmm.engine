@@ -539,6 +539,10 @@ void massbal_addSeepageLoss(int pollutIndex, double w) {
 
 /*!
 * \brief Adds mass remaining on dry surface to routing totals.
+*
+* Booked straight into the run's final storage: it is a mass, not a rate, so the two
+* half-step massbal_updateRoutingTotals calls that read each step's totals (SWMM 5 kept
+* it there) counted it twice.
 * @par Implementation arguments
  * - pollutIndex (in): Pollutant index
 * - w (in): Pollutant mass
@@ -546,7 +550,7 @@ void massbal_addSeepageLoss(int pollutIndex, double w) {
 void massbal_addToFinalStorage(int pollutIndex, double w) {
     if (pollutIndex < 0 || pollutIndex >= Nobjects[POLLUT])
         return;
-    StepQualTotals[pollutIndex].finalStorage += w;
+    QualTotals[pollutIndex].finalStorage += w;
 }
 
 /*!
@@ -600,7 +604,6 @@ void massbal_updateRoutingTotals(double tStep) {
         QualTotals[j].outflow += StepQualTotals[j].outflow * tStep;
         QualTotals[j].reacted += StepQualTotals[j].reacted * tStep;
         QualTotals[j].seepLoss += StepQualTotals[j].seepLoss * tStep;
-        QualTotals[j].finalStorage += StepQualTotals[j].finalStorage;
     }
 
     for (j = 0; j < Nobjects[NODE]; j++) {

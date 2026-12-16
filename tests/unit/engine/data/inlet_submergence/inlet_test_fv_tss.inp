@@ -1,0 +1,180 @@
+;; inlet_test_extran_tss.inp (issue #32 InletTest, 100 mg/L TSS at P1 and S1) under FLOW_ROUTING FV.
+;; The finite volume quality transport mixes over the water the solver accepted and requires every
+;; node and conduit to close. A street inlet moves water between its street and capture nodes'
+;; lateral flows, which no solver flux shows, so S2 and P2 missed it by the same volume and the run
+;; stopped at the first capture ("FV quality accepted-water graph does not close"). The exchange is
+;; a transfer in that graph: the run completes, P2 carries 100 mg/L and quality continuity is 0.00 %.
+;; Used by test_inlet_submergence.cpp.
+[TITLE]
+;;Project Title/Notes
+
+[OPTIONS]
+;;Option             Value
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         FV
+LINK_OFFSETS         ELEVATION
+MIN_SLOPE            0
+ALLOW_PONDING        NO
+SKIP_STEADY_STATE    NO
+
+START_DATE           02/25/2022
+START_TIME           00:00:00
+REPORT_START_DATE    02/25/2022
+REPORT_START_TIME    00:00:00
+END_DATE             02/25/2022
+END_TIME             06:00:00
+SWEEP_START          01/01
+SWEEP_END            12/31
+DRY_DAYS             0
+REPORT_STEP          00:00:05
+WET_STEP             00:05:00
+DRY_STEP             01:00:00
+ROUTING_STEP         5
+RULE_STEP            00:00:00
+
+INERTIAL_DAMPING     PARTIAL
+NORMAL_FLOW_LIMITED  BOTH
+FORCE_MAIN_EQUATION  H-W
+SURCHARGE_METHOD     EXTRAN
+VARIABLE_STEP        0.75
+LENGTHENING_STEP     0
+MIN_SURFAREA         12.566
+MAX_TRIALS           8
+HEAD_TOLERANCE       0.005
+SYS_FLOW_TOL         5
+LAT_FLOW_TOL         5
+MINIMUM_STEP         0.5
+THREADS              1
+
+[EVAPORATION]
+;;Data Source    Parameters
+;;-------------- ----------------
+CONSTANT         0.0
+DRY_ONLY         NO
+
+[JUNCTIONS]
+;;Name           Elevation  MaxDepth   InitDepth  SurDepth   Aponded   
+;;-------------- ---------- ---------- ---------- ---------- ----------
+P1               6.6        5          0          10         1000      
+P2               6.2        3.94       0          0          0         
+P3               5.8        10         0          10         0         
+P4               5.4        4.74       0          0          0         
+S1               10.28      2          0          0          0         
+S2               10.14      2          0          0          0         
+S3               10.28      2          0          0          0         
+S4               10.14      2          0          0          0         
+
+[OUTFALLS]
+;;Name           Elevation  Type       Stage Data       Gated    Route To        
+;;-------------- ---------- ---------- ---------------- -------- ----------------
+P5               5          FREE                        NO                       
+S5               10         FREE                        NO                       
+
+[CONDUITS]
+;;Name           From Node        To Node          Length     Roughness  InOffset   OutOffset  InitFlow   MaxFlow   
+;;-------------- ---------------- ---------------- ---------- ---------- ---------- ---------- ---------- ----------
+1                S3               S4               400        0.016      10.28      10.14      0          0         
+11               S4               S5               400        0.016      10.14      10         0          0         
+2                S2               S3               400        0.016      10.14      10.28      0          0         
+3                P2               P3               400        0.01       6.2        5.8        0          0         
+4                P4               P5               400        .02        5.4        5          0          0         
+5                P3               P4               400        0.01       5.8        5.4        0          0         
+8                S1               S2               400        0.016      10.28      10.14      0          0         
+9                P1               P2               400        0.01       6.6        6.2        0          0         
+
+[XSECTIONS]
+;;Link           Shape        Geom1            Geom2      Geom3      Geom4      Barrels    Culvert   
+;;-------------- ------------ ---------------- ---------- ---------- ---------- ---------- ----------
+1                STREET       Street          
+11               STREET       Street          
+2                STREET       Street          
+3                CIRCULAR     2                0          0          0          1                    
+4                CIRCULAR     2                0          0          0          1                    
+5                CIRCULAR     2                0          0          0          1                    
+8                STREET       Street          
+9                CIRCULAR     2                0          0          0          1                    
+
+[STREETS]
+;;Name           Tcrown   Hcurb    Sx       nRoad    a        W        Sides    Tback    Sback    nBack   
+;;-------------- -------- -------- -------- -------- -------- -------- -------- -------- -------- --------
+Street           30       0.5      2        0.016    0.25     01.5     1        010      2        0.04    
+
+[INLETS]
+;;Name           Type             Parameters:
+;;-------------- ---------------- -----------
+TypeC            CURB             5        0.5      INCLINED
+
+[INLET_USAGE]
+;;Conduit        Inlet            Node             Number    %Clogged  Qmax      aLocal    wLocal    Placement
+;;-------------- ---------------- ---------------- --------- --------- --------- --------- --------- --------- ---------
+1                TypeC            P4               1         0         0         0         0         ON_SAG   
+8                TypeC            P2               1         0         0         0         0         ON_SAG   
+
+[LOSSES]
+;;Link           Kentry     Kexit      Kavg       Flap Gate  Seepage   
+;;-------------- ---------- ---------- ---------- ---------- ----------
+
+[POLLUTANTS]
+;;Name Units Crain Cgw Crdii Kdecay SnowOnly CoPollut CoFrac Cdwf Cinit
+TSS    MG/L  0     0   0     0      NO       *        0      0    0
+
+[INFLOWS]
+;;Node           Constituent      Time Series      Type     Mfactor  Sfactor  Baseline Pattern
+;;-------------- ---------------- ---------------- -------- -------- -------- -------- --------
+P1               TSS              Conc             CONCEN   1.0      1
+S1               TSS              Conc             CONCEN   1.0      1
+P1               FLOW             Inflow           FLOW     1.0      5                         
+S1               FLOW             Inflow           FLOW     1.0      1                         
+
+[TIMESERIES]
+Conc                        0          100
+Conc                        24         100
+;;Name           Date       Time       Value     
+;;-------------- ---------- ---------- ----------
+Inflow                      0          0         
+Inflow                      1          1         
+Inflow                      3          2         
+Inflow                      5          2.5       
+Inflow                      24         3         
+
+[REPORT]
+;;Reporting Options
+INPUT      YES
+CONTROLS   YES
+AVERAGES   YES
+SUBCATCHMENTS ALL
+NODES ALL
+LINKS ALL
+
+[TAGS]
+
+[MAP]
+DIMENSIONS       1025.2706        4608.303         8649.8194        6077.617        
+UNITS            None
+
+[COORDINATES]
+;;Node           X-Coord            Y-Coord           
+;;-------------- ------------------ ------------------
+P1               1371.841           5018.051          
+P2               2978.339           4927.798          
+P3               4783.394           4855.596          
+P4               6083.032           4837.545          
+S1               1498.195           6010.83           
+S2               3122.744           5902.527          
+S3               4873.646           5830.325          
+S4               6281.588           5740.072          
+P5               8303.249           4675.09           
+S5               8285.199           5631.769          
+
+[VERTICES]
+;;Link           X-Coord            Y-Coord           
+;;-------------- ------------------ ------------------
+
+[POLYGONS]
+
+[PROFILES]
+;;Name           Links     
+;;-------------- ----------
+"Street          " 8 2 1 11
+"Pipe            " 9 3 5 4

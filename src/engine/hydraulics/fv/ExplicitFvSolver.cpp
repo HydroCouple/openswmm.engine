@@ -52,12 +52,21 @@ int ompMinEnv(const char* name, int dflt) {
     const char* e = std::getenv(name);
     return (e && e[0]) ? std::atoi(e) : dflt;
 }
-const int kOmpMinFaces = ompMinEnv("OPENSWMM_FV_OMP_MIN_FACES", 4096);
+/// Face flux loops (the global pass and each LTS firing): each face writes only
+/// its own flux and states, so the loop is bit-identical at any thread count.
+/// Measured 2026-11-29 on Bellinge (10 h, THREADS 8, quiet, cell gate 2,048;
+/// due faces per firing by LTS level 160 / 1,244 / 3,592 / 4,400 / 4,608 /
+/// 5,075): router step 146.8 s at 4,096, 142.7 s at 2,048. At 1,024 the gain
+/// over 2,048 was not steady and system time rose.
+const int kOmpMinFaces = ompMinEnv("OPENSWMM_FV_OMP_MIN_FACES", 2048);
 
-/// Same trade for the per-cell loops (depth refresh, cell update). Kept at the
-/// face threshold: a conduit mesh carries comparable cell and face counts, and
-/// the per-item work is the same order.
-const int kOmpMinCells = ompMinEnv("OPENSWMM_FV_OMP_MIN_CELLS", 4096);
+/// The per-cell loops (depth refresh, cell update, LTS cell firing): each
+/// writes only its own cell. Measured the same way with the face gate at 4,096
+/// (due cells per firing 64 / 768 / 2,693 / 3,457 / 3,655 / 4,060 of 4,060):
+/// wall 244.7 s at 4,096 against 218.9 s at 2,048 (the global cell update
+/// 21.7 to 8.5 s). Under a machine load of 91 the threaded run lost; the
+/// variables restore 4,096 there.
+const int kOmpMinCells = ompMinEnv("OPENSWMM_FV_OMP_MIN_CELLS", 2048);
 
 /// Node solves (Phase 3d): each junction's algebraic solve re-evaluates only
 /// its own incident faces and writes only its own head, so the loop is
@@ -74,13 +83,8 @@ const int kOmpMinCells = ompMinEnv("OPENSWMM_FV_OMP_MIN_CELLS", 4096);
 /// when the machine is loaded (see plan §5k item 4).
 const int kOmpMinNodes = ompMinEnv("OPENSWMM_FV_OMP_MIN_NODES", 256);
 
-/// Column-separation vacuum limit, ~1 atm of water column (issue #156): a
-/// sealed TPA reach can sustain sub-atmospheric pressure only to about
-/// hs ≈ −30 ft before the column separates and a vapor cavity forms — modeled
-/// as an unconditional exit to free surface (documented limitation; real
-/// cavity dynamics are out of scope). Shared by the substep entry/exit rule
-/// (updateTpaFlags) and the same-substep floor check (R4d).
-constexpr double kCavHead = 30.0; // ft
+/// Column-separation vacuum limit (FvKernels.hpp), shared with the device marcher.
+using k::kCavHead;
 
 /// limitSlope moved to transport/fvkernels/SpeciesTransportKernels.hpp
 /// (phase E0) — shared between the species kernels and the hydrodynamic
@@ -182,9 +186,11 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
     if (tpa_) {
         state.cell_tpa.assign(nc, 0);
         tpa_scratch_.assign(nc, 0);
+        tpa_eta_scratch_.assign(nc, 0.0);
     } else {
         state.cell_tpa.clear();
         tpa_scratch_.clear();
+        tpa_eta_scratch_.clear();
     }
 
     withdrawal_rates_.assign(nn, 0.0);
@@ -204,6 +210,8 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
     cell_tier_.assign(nc, 0);
     node_tier_.assign(nn, 0);
     face_tier_.assign(nf, 0);
+    cell_up_retier_.assign(nc, kNeverCrossedUp);
+    retier_count_ = 0;
     relax_beta_.assign(nf, 0.0);
     acc_a_.clear();
     acc_q_.clear();
@@ -258,7 +266,9 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
     // booked as flooding (Bellinge G80F66X, 2026-11-03). Their end junctions
     // keep the bucket path with the engine surface area, as DW gives every
     // junction. DUMMY links take their discharge from the solver's own fluxes
-    // and leave their ends eligible.
+    // and leave their ends eligible. A street inlet's capture and street nodes
+    // exchange water by the head difference between them (#32), a source of the
+    // same kind, so they keep the bucket path too.
     std::vector<char> struct_end(nn, 0);
     for (std::size_t s = 0; s < mesh_->struct_link.size(); ++s) {
         if (!mesh_->struct_is_dummy.empty() && mesh_->struct_is_dummy[s])
@@ -266,6 +276,9 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
         struct_end[static_cast<std::size_t>(mesh_->struct_n1[s])] = 1;
         struct_end[static_cast<std::size_t>(mesh_->struct_n2[s])] = 1;
     }
+    for (std::size_t un = 0; un < mesh_->node_inlet.size() && un < nn; ++un)
+        if (mesh_->node_inlet[un])
+            struct_end[un] = 1;
     node_alg_.assign(nn, 0);
     node_carry_.assign(nn, 0.0);
     node_vfull_.assign(nn, 0.0);
@@ -352,6 +365,7 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
     device_note_printed_ = false;
     device_advances_ = 0;
     device_fallbacks_ = 0;
+    device_fallback_reason_ = nullptr;
     if (marcher_)
         bindDevice();
 }
@@ -361,26 +375,30 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
 // ===========================================================================
 
 bool ExplicitFvSolver::deviceSupports(const FvOptions& opts, int n_species, std::string* why) {
-    const char* reason = nullptr;
+    // Every item, not the first: a user who clears one must not find the next only by trying.
+    std::string reasons;
+    auto add = [&reasons](const char* reason) {
+        if (!reasons.empty())
+            reasons += "; ";
+        reasons += reason;
+    };
     if (opts.order >= 2)
-        reason = "FV_ORDER 2";
-    else if (opts.time_integration != TimeIntegration::EULER)
-        reason = "FV_TIME_INTEGRATION RK2";
-    else if (opts.pressure_closure != 0)
-        reason = "the TPA pressure closure";
-    else if (opts.unsteady_friction != 0)
-        reason = "unsteady friction";
-    else if (opts.pressurized_implicit)
-        reason = "FV_PRESSURIZED_IMPLICIT";
-    else if (n_species > 0)
-        reason = "advected species";
-    else if (opts.cfl_census_interval > 1)
-        reason = "FV_CFL_CENSUS_INTERVAL above 1";
-    else if (opts.node_feedback_dt)
-        reason = "the node feedback step bound";
-    if (reason && why)
-        *why = reason;
-    return reason == nullptr;
+        add("FV_ORDER 2");
+    if (opts.time_integration != TimeIntegration::EULER)
+        add("FV_TIME_INTEGRATION RK2");
+    if (opts.unsteady_friction != 0)
+        add("unsteady friction");
+    if (opts.pressurized_implicit)
+        add("FV_PRESSURIZED_IMPLICIT");
+    if (n_species > 0)
+        add("advected species");
+    if (opts.cfl_census_interval > 1)
+        add("FV_CFL_CENSUS_INTERVAL above 1");
+    if (opts.node_feedback_dt)
+        add("the node feedback step bound");
+    if (!reasons.empty() && why)
+        *why = reasons;
+    return reasons.empty();
 }
 
 void ExplicitFvSolver::bindDevice() {
@@ -441,7 +459,7 @@ void ExplicitFvSolver::bindDevice() {
         need(m.node_vol_atop.size(), nn, "node_vol_atop");
     }
     if (!ok) {
-        std::fprintf(stderr, "[openswmm FV] %s backend not used: %s is outside its scope\n",
+        std::fprintf(stderr, "[openswmm FV] %s backend not used: outside its scope: %s\n",
                      marcher_->label(), why.c_str());
         if (std::string_view(marcher_->label()) == "metal")
             throw std::runtime_error("Metal FV network does not support " + why);
@@ -565,10 +583,18 @@ void ExplicitFvSolver::bindDevice() {
     h.deg1_guard_slot = deg1_guard_slot_;
     h.census_pass_far = census_pass_far_;
     h.have_dummy = !m.struct_is_dummy.empty();
+    h.tpa = tpa_;
     dev_host_ = h;
 
     FvDeviceMesh dm;
     dm.n_conduits = ncond;
+    dm.conduit_cell_begin = m.conduit_cell_begin.data(); // plan N3: the publish kernel's rows
+    dm.conduit_cell_count = m.conduit_cell_count.data();
+    for (auto* v : {&publish_.sum_len, &publish_.q_len, &publish_.a_len, &publish_.slot_vol,
+                    &publish_.diverged})
+        v->assign(static_cast<std::size_t>(ncond), 0.0);
+    cells_on_device_ = false;
+    publish_valid_ = false;
     dm.n_geom = static_cast<int>(m.geom.size());
     dm.n_node_faces = n_node_faces;
     dm.n_node_structs = dev_node_struct_ptr_[static_cast<std::size_t>(nn)];
@@ -607,6 +633,8 @@ bool ExplicitFvSolver::advanceOnDevice(double t_current, double t_target,
         if (std::string_view(marcher_->label()) == "metal")
             throw std::runtime_error(std::string("Metal FV network cannot advance with ") + why);
         ++device_fallbacks_;
+        if (!device_fallback_reason_)
+            device_fallback_reason_ = why;
         if (!device_note_printed_) {
             device_note_printed_ = true;
             std::fprintf(stderr,
@@ -614,6 +642,20 @@ bool ExplicitFvSolver::advanceOnDevice(double t_current, double t_target,
                          "scope; the CPU loop runs instead\n",
                          marcher_->label(), why);
         }
+        return false;
+    }
+    // Test switch (plan N2 gate): every other routing step runs on the CPU loop, so the device
+    // step after it starts from state the host wrote and the identity harness checks the handoff.
+    static const bool alternate = std::getenv("OPENSWMM_FV_DEVICE_ALTERNATE") != nullptr;
+    if (alternate && (++device_alternate_tick_ % 2) == 0) {
+        if (!alternate_note_printed_) {
+            alternate_note_printed_ = true;
+            std::fprintf(stderr,
+                         "[openswmm FV] %s backend alternating with the CPU loop "
+                         "(OPENSWMM_FV_DEVICE_ALTERNATE)\n",
+                         marcher_->label());
+        }
+        ++device_fallbacks_;
         return false;
     }
 
@@ -627,10 +669,6 @@ bool ExplicitFvSolver::advanceOnDevice(double t_current, double t_target,
         if (forcing.link_q_cap)
             dev_struct_q_cap_[us] = forcing.link_q_cap[link];
     }
-    // node_qdummy_ is sized only when the mesh has DUMMY links.
-    double* qdummy = node_qdummy_.size() >= static_cast<std::size_t>(nn) ? node_qdummy_.data()
-                                                                         : dev_node_qdummy_.data();
-
     FvDeviceAdvance a;
     a.t_current = t_current;
     a.t_target = t_target;
@@ -654,6 +692,62 @@ bool ExplicitFvSolver::advanceOnDevice(double t_current, double t_target,
     h.node_lat_div = node_lat_div_.data();
     h.node_surf_area = state_->node_surf_area.data();
 
+    pointStateArrays(h);
+    // Plan N3: the per-conduit publish values form on the device and the cell and face arrays
+    // stay there, unless OPENSWMM_FV_PULL_CELLS asks for the old full pull (the bisection switch).
+    static const bool pull_cells = std::getenv("OPENSWMM_FV_PULL_CELLS") != nullptr;
+    a.keep_cells_on_device = !pull_cells && !publish_.sum_len.empty();
+    a.publish.sum_len = publish_.sum_len.data();
+    a.publish.q_len = publish_.q_len.data();
+    a.publish.a_len = publish_.a_len.data();
+    a.publish.slot_vol = publish_.slot_vol.data();
+    a.publish.cell_h = state_->cell_h.data(); // comes down with the packet, so it stays current
+    a.publish.diverged = publish_.diverged.data();
+    a.diverged_velocity = kDivergedVelocity;
+    a.diverged_depth = kDivergedDepth;
+    a.refresh_cells = device_refresh_pending_;
+
+    const FvDeviceResult r = marcher_->advance(a);
+    if (!r.ok)
+        throw std::runtime_error(std::string("FV device backend failed: ") +
+                                 (r.error ? r.error : "no detail"));
+    cells_on_device_ = r.cells_on_device;
+    publish_valid_ = r.cells_on_device;
+    device_refresh_pending_ = false;
+    if (cells_on_device_) {
+        // The test switch: a host reader that forgot ensureHostCells sees NaN, not old water.
+        // (The flow integral is left alone: advanceImpl zeroes it before the next upload.)
+        static const bool poison = std::getenv("OPENSWMM_FV_POISON_STALE") != nullptr;
+        if (poison) {
+            const double nan = std::numeric_limits<double>::quiet_NaN();
+            for (auto* v : {&state_->cell_a, &state_->cell_q, &cell_eta_, &cell_u_, &cell_ah_,
+                            &cell_t_, &cell_i1_, &f_mass_, &f_mom_, &f_corr_l_, &f_corr_r_,
+                            &relax_beta_, &face_lat_spill_})
+                std::fill(v->begin(), v->end(), nan);
+        }
+    }
+
+    ++device_advances_;
+    t_reached = r.t_reached;
+    steps = r.steps;
+    total_flux_ += r.flux_evals;
+    if (r.steps > 0) {
+        last_h_ = r.last_h;
+        min_h_ = (min_h_ <= 0.0) ? r.min_h : std::min(min_h_, r.min_h);
+        dt_cache_ = r.dt_cache;
+    }
+    // The device ran every face with every cell active; whatever the CPU loop
+    // cached about its own lists and census is stale.
+    all_faces_live_ = true;
+    lists_valid_ = false;
+    census_count_ = 0;
+    return true;
+}
+
+void ExplicitFvSolver::pointStateArrays(substep::Arrays& h) {
+    const int nn = mesh_->n_nodes();
+    double* qdummy = node_qdummy_.size() >= static_cast<std::size_t>(nn) ? node_qdummy_.data()
+                                                                         : dev_node_qdummy_.data();
     h.cell_a = state_->cell_a.data();
     h.cell_q = state_->cell_q.data();
     h.cell_h = state_->cell_h.data();
@@ -684,35 +778,27 @@ bool ExplicitFvSolver::advanceOnDevice(double t_current, double t_target,
     h.struct_applied_vol = struct_applied_vol_.data();
     h.dummy_vol = dummy_vol_.data();
     h.inlet_control = inlet_control_.data();
+    h.cell_tpa = tpa_ ? state_->cell_tpa.data() : nullptr;
+}
 
-    const FvDeviceResult r = marcher_->advance(a);
-    if (!r.ok)
-        throw std::runtime_error(std::string("FV device backend failed: ") +
-                                 (r.error ? r.error : "no detail"));
-
-    ++device_advances_;
-    t_reached = r.t_reached;
-    steps = r.steps;
-    total_flux_ += r.flux_evals;
-    if (r.steps > 0) {
-        last_h_ = r.last_h;
-        min_h_ = (min_h_ <= 0.0) ? r.min_h : std::min(min_h_, r.min_h);
-        dt_cache_ = r.dt_cache;
-    }
-    // The device ran every face with every cell active; whatever the CPU loop
-    // cached about its own lists and census is stale.
-    all_faces_live_ = true;
-    lists_valid_ = false;
-    census_count_ = 0;
-    return true;
+void ExplicitFvSolver::ensureHostCells() {
+    if (!cells_on_device_ || !marcher_ || !device_bound_)
+        return;
+    substep::Arrays h = dev_host_;
+    pointStateArrays(h);
+    marcher_->pullCells(h);
+    cells_on_device_ = false;
+    publish_valid_ = false;
 }
 
 void ExplicitFvSolver::reinitialize(double /*t0*/) {
     if (!mesh_)
         return;
+    ensureHostCells(); // plan N3: refreshDepths reads the cell areas
     lts_valid_ = false;
     cell_dt_cap_.clear();
     tier_cap_hold_ = 0;
+    std::fill(cell_up_retier_.begin(), cell_up_retier_.end(), kNeverCrossedUp);
     lists_valid_ = false;
     census_count_ = 0;
     dt_cache_ = 0.0;
@@ -720,6 +806,157 @@ void ExplicitFvSolver::reinitialize(double /*t0*/) {
     state_clean_ = false; // the caller may have written the state
     refreshDepths();
     refreshNodeAreas();
+}
+
+double ExplicitFvSolver::refreshConduitGeometry(int conduit, const FvGeometry& g_new,
+                                                double /*t_now*/, GeomChangePolicy policy) {
+    if (!mesh_ || !state_)
+        return 0.0;
+    if (conduit < 0 || conduit >= mesh_->n_conduits())
+        return 0.0;
+    const auto ur = static_cast<std::size_t>(conduit);
+
+    // With a device marcher the cell arrays stay on the device between advances
+    // (plan N3) and the host copies hold what the last advance uploaded. The
+    // reconciliation below reads and rewrites cell_a, so the device's values
+    // come down first; reinitialize() at the end pulled them AFTER the read and
+    // overwrote the reconciled areas with the device's old ones.
+    ensureHostCells();
+
+    // The OLD closure must outlive the swap: CONSERVE_DEPTH inverts area in it
+    // (depthOfArea -> areaOfDepth -> sectionArea -> eval->getAofY(g.xs, .)), so
+    // a reference into mesh_->geom would read the new section halfway through.
+    //
+    // Sections are SHARED: mesh_->geom is indexed by section, and every
+    // conduit with identical geometry points at the same entry
+    // (NetworkMeshBuilder's geom_memo). Overwriting it in place would silently
+    // re-shape every one of them, so this conduit is given a section of its
+    // own and repointed at it — the conduit it was sharing with keeps the
+    // original. geom may reallocate here, so g_old is a value and g is bound
+    // only after the push_back.
+    const int sec_old = mesh_->conduit_section[ur];
+    const FvGeometry g_old = mesh_->geom[static_cast<std::size_t>(sec_old)];
+
+    const int c0 = mesh_->conduit_cell_begin[ur];
+    const int nc = mesh_->conduit_cell_count[ur];
+
+    const int sec_new = static_cast<int>(mesh_->geom.size());
+    mesh_->geom.push_back(g_new);
+    mesh_->conduit_section[ur] = sec_new;
+    for (int i = 0; i < nc; ++i)
+        mesh_->cell_geom[static_cast<std::size_t>(c0 + i)] = sec_new;
+    const FvGeometry& g = mesh_->geom[static_cast<std::size_t>(sec_new)];
+
+    // How far the FLOW INVERT moved. Both closures measure depth from their own
+    // lowest point, so a section sitting on a raised bed reports a smaller depth
+    // for the same water surface. Moving cell_zb by the same amount keeps the
+    // free-surface ELEVATION the physical quantity and the local depth the
+    // bookkeeping one — which is the only reading under which "sediment
+    // deposition removes capacity" comes out with the right sign.
+    const double dz = g.bed_offset - g_old.bed_offset;
+
+    double displaced = 0.0;
+    for (int i = 0; i < nc; ++i) {
+        const auto uc = static_cast<std::size_t>(c0 + i);
+        double a_old = state_->cell_a[uc];
+        if (a_old < 0.0)
+            a_old = 0.0;
+        mesh_->cell_zb[uc] += dz;
+
+        if (policy == GeomChangePolicy::CONSERVE_DEPTH) {
+            // Solid material intruded: the free surface stays where it is and
+            // the displaced water leaves the conduit. Booked and returned, so
+            // the caller can close the mass balance — an unbooked change is
+            // indistinguishable from a continuity bug in the report.
+            const double h_old = k::depthOfArea(g_old, a_old);
+            // Same surface elevation, new bed: the depth available above the
+            // raised bed is smaller by exactly the bed rise. Clamped at dry —
+            // a bed that rises above the old surface leaves no water at all,
+            // and all of it is displaced.
+            double h_new = h_old - dz;
+            if (h_new < 0.0)
+                h_new = 0.0;
+            const double a_new = k::areaOfDepth(g, h_new);
+            state_->cell_a[uc] = a_new;
+            displaced += (a_old - a_new) * mesh_->cell_dx[uc];
+
+            // Momentum: hold the VELOCITY, not the discharge. Q = u*A with A
+            // changed would keep the flux constant through a section that just
+            // lost part of its opening, which is the one reading that cannot be
+            // right; velocity continuity is what a sudden area change actually
+            // preserves for the water that stays.
+            const double u_old = (a_old > 0.0) ? state_->cell_q[uc] / a_old : 0.0;
+            state_->cell_q[uc] = u_old * a_new;
+        }
+        // CONSERVE_VOLUME: cell_a is left exactly as it is. Depth follows from
+        // the new closure in refreshDepths() below, and the displaced volume is
+        // 0 by construction — nothing left the conduit.
+    }
+
+    // Faces. buildNetworkMesh assigns face sections in two passes: every face
+    // takes its adjacent cell's section — the LEFT cell's, or the right one's
+    // at an upstream boundary (NetworkMeshData::deriveFaceGeom) — and then both
+    // faces at a clean degree-2 node between two different sections get one
+    // section-averaged geometry, unless either side carries a compiled
+    // boundary. Every run-time change installs a compiled boundary
+    // (Router::refreshConduitGeometry builds it from the polygon), so after it
+    // no averaged pair can involve this conduit, and a full rebuild's result
+    // is reproduced exactly by:
+    //   * re-deriving every face that touches one of this conduit's cells, and
+    //   * giving the PARTNER face at each of its degree-2 end nodes — the
+    //     neighbouring conduit's boundary face, which carried the averaged
+    //     section — its own cell's section back.
+    // Faces are found through cell OWNERSHIP (this conduit's contiguous cell
+    // range), never by comparing a section index with a conduit index: sections
+    // are shared between conduits with identical geometry, so the two index
+    // spaces differ, and the cells above already point at sec_new. Faces of
+    // every other conduit — including ones still sharing sec_old, and averaged
+    // pairs at nodes this conduit does not touch — are left as they are. The
+    // C-property holds for ANY consistent per-face choice, so well-balancedness
+    // is untouched; the interface merely drops to first order in the width
+    // step, as it does everywhere else a compiled boundary meets a section.
+    const auto ownsCell = [&](int c) { return c >= c0 && c < c0 + nc; };
+    const auto cellRule = [&](std::size_t uf) {
+        const int c = (mesh_->face_cl[uf] >= 0) ? mesh_->face_cl[uf] : mesh_->face_cr[uf];
+        return (c >= 0) ? mesh_->cell_geom[static_cast<std::size_t>(c)] : mesh_->face_geom[uf];
+    };
+    const int nfaces = mesh_->n_faces();
+    for (int f = 0; f < nfaces; ++f) {
+        const auto uf = static_cast<std::size_t>(f);
+        if (!ownsCell(mesh_->face_cl[uf]) && !ownsCell(mesh_->face_cr[uf]))
+            continue;
+        mesh_->face_geom[uf] = cellRule(uf);
+        const int node = mesh_->face_node[uf];
+        if (node < 0)
+            continue; // interior or spliced face
+        const auto un = static_cast<std::size_t>(node);
+        const int nb = mesh_->node_face_ptr[un];
+        const int ne = mesh_->node_face_ptr[un + 1];
+        if (ne - nb != 2)
+            continue; // averaging needs degree 2
+        for (int k = nb; k < ne; ++k) {
+            const int fp = mesh_->node_face_idx[static_cast<std::size_t>(k)];
+            if (fp != f)
+                mesh_->face_geom[static_cast<std::size_t>(fp)] =
+                    cellRule(static_cast<std::size_t>(fp));
+        }
+    }
+
+    // The device holds its own copy of the mesh: geom has a new entry (and may
+    // have reallocated under the pointer the bind took), and this conduit's
+    // cells and faces point at it now. Bind the mesh as it is; the marcher
+    // copies all of it, a per-section upload being a follow-up.
+    refreshDeviceMesh();
+
+    // Every cached quantity derived from the section is now wrong: depths and
+    // free surfaces (refreshDepths), the node surface areas the coupling reads,
+    // the LTS tiering, and the active lists. reinitialize() is exactly this
+    // set, and routing it through one place keeps the two entry points from
+    // drifting apart. The lists it invalidates are rebuilt by the next advance
+    // from that step's forcing, as every advance does; between steps there is
+    // no forcing to rebuild them from (the Router's is a local of its step).
+    reinitialize(0.0);
+    return displaced;
 }
 
 void ExplicitFvSolver::finalize() {
@@ -1020,7 +1257,15 @@ void ExplicitFvSolver::rebuildActiveLists() {
         // while updateCells skips its receiver, destroying the transferred water.
         const bool independent_head =
             !node_alg_[un] || (!mesh_->node_can_pond.empty() && mesh_->node_can_pond[un]);
-        if (!independent_head && state_->node_head[un] - mesh_->face_zb[uf] <= k::kDryDepth)
+        // A dry junction that is being fed (a lateral inflow, or a structure
+        // discharging into it) rises between rebuilds, and its next node solve
+        // sends the water into its conduits. Its ports are therefore live now,
+        // not when the head is seen above the invert at the next rebuild: a dry
+        // culvert fed 120 cfs flooded its inlet for the held steps (#226; a
+        // conduit used to start on a 1e-4 ft film that kept it active).
+        const bool fed = (forcing_ && forcing_->node_lateral && forcing_->node_lateral[un] > 0.0) ||
+                         (un < node_qstruct_.size() && node_qstruct_[un] > 0.0);
+        if (!independent_head && !fed && state_->node_head[un] - mesh_->face_zb[uf] <= k::kDryDepth)
             continue;
         const int cell = (mesh_->face_cl[uf] >= 0) ? mesh_->face_cl[uf] : mesh_->face_cr[uf];
         if (cell >= 0)
@@ -1521,9 +1766,18 @@ void ExplicitFvSolver::reconstructState() {
         for (int i = b; i < e; ++i) {
             const int c = mesh_->chain_cells[static_cast<std::size_t>(i)];
             const auto uc = static_cast<std::size_t>(c);
+            // A cell without a stencil is FIRST order: not a second-order cell
+            // with zero slopes. The latter still bed-extrapolated its face
+            // depths under a flat surface and a flat velocity and still took
+            // the centred bed source — a scheme of neither order. Ordinary
+            // junctions end chains, so at one cell per conduit every cell was
+            // one: on the SWASHES transcritical bump FV_ORDER 2 read l1 17.8 %
+            // against 5.2 % at order 1, with MINMOD and VANLEER bit-identical
+            // because no slope was ever limited (#229).
             if (i == b || i == e - 1 || !cell_active_[uc] || !cell_ho2_[uc]) {
                 cell_eta_slope_[uc] = 0.0;
                 cell_u_slope_[uc] = 0.0;
+                cell_ho2_[uc] = 0;
                 continue;
             }
             const int cm = mesh_->chain_cells[static_cast<std::size_t>(i - 1)];
@@ -1532,10 +1786,15 @@ void ExplicitFvSolver::reconstructState() {
             const auto up = static_cast<std::size_t>(cp);
             // A dry neighbour carries no usable state; falling back to first
             // order at the wet/dry front is what keeps the front positive.
+            // Fully first order, as above: a thin film beside the front kept
+            // on the second-order face path took a bed source its faces did
+            // not balance, and the SWASHES Thacker bowl diverged on the dry
+            // bank at -1000 to -2000 ft/s (#229).
             if (state_->cell_h[um] <= k::kDryDepth || state_->cell_h[up] <= k::kDryDepth ||
                 state_->cell_h[uc] <= k::kDryDepth) {
                 cell_eta_slope_[uc] = 0.0;
                 cell_u_slope_[uc] = 0.0;
+                cell_ho2_[uc] = 0;
                 continue;
             }
             const double dm = 0.5 * (mesh_->cell_dx[um] + mesh_->cell_dx[uc]);
@@ -1838,80 +2097,104 @@ void ExplicitFvSolver::computeFluxes() {
     total_flux_ += n_act;
 }
 
-void ExplicitFvSolver::computeFaceFlux(int f, bool mass_only) {
+void ExplicitFvSolver::computeFaceFlux(int f, bool mass_only, NodeFaceMemo* memo) {
     {
         const auto uf = static_cast<std::size_t>(f);
         const int cl = mesh_->face_cl[uf];
         const int cr = mesh_->face_cr[uf];
         const int nd = mesh_->face_node[uf];
 
-        // Pass 1: resolve each side's reconstructed bed, so the hydrostatic
-        // z* = max(z_L, z_R) is built from the values the flux will actually
-        // use. At first order these are the cell-centred beds and this is a
-        // no-op; at second order taking z* from the cell CENTRES instead would
-        // reintroduce the very imbalance the reconstruction removes.
-        k::FaceState probe;
-        double zl = 0.0, zr = 0.0, i1probe = 0.0;
-        if (cl >= 0 && cr >= 0 &&
-            (opts_.order < 2 || (!cell_ho2_[static_cast<std::size_t>(cl)] &&
-                                 !cell_ho2_[static_cast<std::size_t>(cr)]))) {
-            // Centred physical sides use exactly these stored beds. Resolve
-            // them without traversing the general ghost/geometry path twice.
-            zl = mesh_->cell_zb[static_cast<std::size_t>(cl)];
-            zr = mesh_->cell_zb[static_cast<std::size_t>(cr)];
-        } else {
-            faceSide(f, cl, nd, 0.0, mesh_->face_dir_l[uf], 0.0, probe, i1probe, zl, true);
-            faceSide(f, cr, nd, 0.0, mesh_->face_dir_r[uf], 0.0, probe, i1probe, zr, true);
-        }
-        const double zstar = std::max(zl, zr);
-
-        // The ghost inherits the interior cell's velocity, expressed in the
-        // face frame — resolve it first, regardless of which side the node is on.
-        const int interior = (cl >= 0) ? cl : cr;
-        double u_int = (interior >= 0) ? static_cast<double>((cl >= 0) ? mesh_->face_dir_l[uf]
-                                                                       : mesh_->face_dir_r[uf]) *
-                                             cell_u_[static_cast<std::size_t>(interior)]
-                                       : 0.0;
-
-        // PASS-THROUGH junction: the ghost carries the FAR cell's velocity —
-        // the water that actually arrives through the node — instead of its
-        // own side's, which never transmitted momentum across the interface
-        // (bump-subcritical L1 0.105 → 0.008 with this treatment; see the
-        // matching depth/bed presentation in faceSide).
-        if (nd >= 0 && !node_pass_.empty() && node_pass_[static_cast<std::size_t>(nd)] &&
-            algebraicActive(nd)) {
-            const auto und2 = static_cast<std::size_t>(nd);
-            const int nb2 = mesh_->node_face_ptr[und2];
-            const int ne2 = mesh_->node_face_ptr[und2 + 1];
-            double s_this = 0.0, s_far = 0.0;
-            int oc = -1;
-            std::size_t uof = 0;
-            for (int p2 = nb2; p2 < ne2; ++p2) {
-                const auto up2 = static_cast<std::size_t>(p2);
-                const int of = mesh_->node_face_idx[up2];
-                if (of == f) {
-                    s_this = mesh_->node_face_sign[up2];
-                    continue;
-                }
-                uof = static_cast<std::size_t>(of);
-                s_far = mesh_->node_face_sign[up2];
-                oc = (mesh_->face_cl[uof] >= 0) ? mesh_->face_cl[uof] : mesh_->face_cr[uof];
-            }
-            if (oc >= 0 && s_this != 0.0 && s_far != 0.0) {
-                // Through-flow continuity: inflow at the far face is outflow
-                // here; map the far cell's velocity from its face frame into
-                // this one.
-                const double odir = (mesh_->face_cl[uof] >= 0)
-                                        ? static_cast<double>(mesh_->face_dir_l[uof])
-                                        : static_cast<double>(mesh_->face_dir_r[uof]);
-                u_int = -s_this * s_far * odir * cell_u_[static_cast<std::size_t>(oc)];
-            }
-        }
-
         k::FaceState L, R;
         double i1l = 0.0, i1r = 0.0, zdummy = 0.0;
-        faceSide(f, cl, nd, zstar, mesh_->face_dir_l[uf], u_int, L, i1l, zdummy, false);
-        faceSide(f, cr, nd, zstar, mesh_->face_dir_r[uf], u_int, R, i1r, zdummy, false);
+        if (memo != nullptr && memo->valid) {
+            // A later trial head of one node solve: z*, the ghost velocity and the cell side
+            // are the first trial's (NodeFaceMemo); only the ghost reads the node head.
+            if (cl >= 0) {
+                L = memo->cell;
+                i1l = memo->i1_cell;
+                faceSide(f, cr, nd, memo->zstar, mesh_->face_dir_r[uf], memo->u_int, R, i1r, zdummy,
+                         false);
+            } else {
+                faceSide(f, cl, nd, memo->zstar, mesh_->face_dir_l[uf], memo->u_int, L, i1l, zdummy,
+                         false);
+                R = memo->cell;
+                i1r = memo->i1_cell;
+            }
+        } else {
+            // Pass 1: resolve each side's reconstructed bed, so the hydrostatic
+            // z* = max(z_L, z_R) is built from the values the flux will actually
+            // use. At first order these are the cell-centred beds and this is a
+            // no-op; at second order taking z* from the cell CENTRES instead would
+            // reintroduce the very imbalance the reconstruction removes.
+            k::FaceState probe;
+            double zl = 0.0, zr = 0.0, i1probe = 0.0;
+            if (cl >= 0 && cr >= 0 &&
+                (opts_.order < 2 || (!cell_ho2_[static_cast<std::size_t>(cl)] &&
+                                     !cell_ho2_[static_cast<std::size_t>(cr)]))) {
+                // Centred physical sides use exactly these stored beds. Resolve
+                // them without traversing the general ghost/geometry path twice.
+                zl = mesh_->cell_zb[static_cast<std::size_t>(cl)];
+                zr = mesh_->cell_zb[static_cast<std::size_t>(cr)];
+            } else {
+                faceSide(f, cl, nd, 0.0, mesh_->face_dir_l[uf], 0.0, probe, i1probe, zl, true);
+                faceSide(f, cr, nd, 0.0, mesh_->face_dir_r[uf], 0.0, probe, i1probe, zr, true);
+            }
+            const double zstar = std::max(zl, zr);
+
+            // The ghost inherits the interior cell's velocity, expressed in the
+            // face frame — resolve it first, regardless of which side the node is on.
+            const int interior = (cl >= 0) ? cl : cr;
+            double u_int = (interior >= 0)
+                               ? static_cast<double>((cl >= 0) ? mesh_->face_dir_l[uf]
+                                                               : mesh_->face_dir_r[uf]) *
+                                     cell_u_[static_cast<std::size_t>(interior)]
+                               : 0.0;
+
+            // PASS-THROUGH junction: the ghost carries the FAR cell's velocity —
+            // the water that actually arrives through the node — instead of its
+            // own side's, which never transmitted momentum across the interface
+            // (bump-subcritical L1 0.105 → 0.008 with this treatment; see the
+            // matching depth/bed presentation in faceSide).
+            if (nd >= 0 && !node_pass_.empty() && node_pass_[static_cast<std::size_t>(nd)] &&
+                algebraicActive(nd)) {
+                const auto und2 = static_cast<std::size_t>(nd);
+                const int nb2 = mesh_->node_face_ptr[und2];
+                const int ne2 = mesh_->node_face_ptr[und2 + 1];
+                double s_this = 0.0, s_far = 0.0;
+                int oc = -1;
+                std::size_t uof = 0;
+                for (int p2 = nb2; p2 < ne2; ++p2) {
+                    const auto up2 = static_cast<std::size_t>(p2);
+                    const int of = mesh_->node_face_idx[up2];
+                    if (of == f) {
+                        s_this = mesh_->node_face_sign[up2];
+                        continue;
+                    }
+                    uof = static_cast<std::size_t>(of);
+                    s_far = mesh_->node_face_sign[up2];
+                    oc = (mesh_->face_cl[uof] >= 0) ? mesh_->face_cl[uof] : mesh_->face_cr[uof];
+                }
+                if (oc >= 0 && s_this != 0.0 && s_far != 0.0) {
+                    // Through-flow continuity: inflow at the far face is outflow
+                    // here; map the far cell's velocity from its face frame into
+                    // this one.
+                    const double odir = (mesh_->face_cl[uof] >= 0)
+                                            ? static_cast<double>(mesh_->face_dir_l[uof])
+                                            : static_cast<double>(mesh_->face_dir_r[uof]);
+                    u_int = -s_this * s_far * odir * cell_u_[static_cast<std::size_t>(oc)];
+                }
+            }
+
+            faceSide(f, cl, nd, zstar, mesh_->face_dir_l[uf], u_int, L, i1l, zdummy, false);
+            faceSide(f, cr, nd, zstar, mesh_->face_dir_r[uf], u_int, R, i1r, zdummy, false);
+            if (memo != nullptr) {
+                memo->valid = true;
+                memo->zstar = zstar;
+                memo->u_int = u_int;
+                memo->cell = (cl >= 0) ? L : R;
+                memo->i1_cell = (cl >= 0) ? i1l : i1r;
+            }
+        }
 
         // Mass-only trial (plan Phase 1c): the algebraic node solve reads back
         // f_mass_ alone per trial head. Same reconstruction, same wave speeds,
@@ -2468,12 +2751,17 @@ void ExplicitFvSolver::computeUfGradients(const std::vector<int>* cells) {
 // free surface is atmospheric (the paper's own assumption): an unsealed node
 // face (SURCHARGE_DEPTH == 0; virtual junctions never reach the node set and
 // are sealed splices by construction, plan §2.2(6)), or a face neighbor that
-// was free-surface last step. Transitions read the PREVIOUS flags via the
-// tpa_scratch_ snapshot, so the pass is order-independent and parallel-safe.
+// was free-surface last step. Transitions read the PREVIOUS flags and levels via
+// the tpa_scratch_ and tpa_eta_scratch_ snapshots, so the pass is
+// order-independent and parallel-safe: a neighbor that changes regime in this
+// pass rewrites its own level, which the vent test must not see (it did before
+// 2026-12-04, so the serial order, and the thread split above kOmpMinCells,
+// decided some vent tests at a pressurization front).
 void ExplicitFvSolver::updateTpaFlags() {
     const int nc = mesh_->n_cells();
     tpa_scratch_ = state_->cell_tpa;
-    constexpr double kEpsHead = 1.0e-4; // ft — FUDGE-scale hysteresis
+    tpa_eta_scratch_ = cell_eta_;
+    using k::kEpsHead; // ft — FUDGE-scale hysteresis (FvKernels.hpp)
 #ifdef SWMM_USE_OPENMP
 #pragma omp parallel for schedule(static) if (nc >= kOmpMinCells)
 #endif
@@ -2521,7 +2809,7 @@ void ExplicitFvSolver::updateTpaFlags() {
                 // sits at the shared face: a free-surface neighbor whose
                 // level is below the shared crown.
                 if (nb >= 0 && tpa_scratch_[static_cast<std::size_t>(nb)] == 0 &&
-                    cell_eta_[static_cast<std::size_t>(nb)] < crown_elev)
+                    tpa_eta_scratch_[static_cast<std::size_t>(nb)] < crown_elev)
                     return true;
             }
             return false;
@@ -2552,7 +2840,7 @@ void ExplicitFvSolver::updateTpaFlags() {
             continue;
         }
         // Column separation floor (the paper's own two-phase boundary; the
-        // kCavHead constant is file-scope, shared with the R4d same-substep
+        // kCavHead constant lives in FvKernels.hpp, shared with the R4d same-substep
         // check in takeSubstep).
         if (a < g.a_crown - g.t_slot * kCavHead) {
             refresh(0); // column separation: exit + regime-true h
@@ -2582,6 +2870,7 @@ void ExplicitFvSolver::updateCells(double dt, const FvStepForcing& forcing) {
     const int nc = mesh_->n_cells();
     const int nf = mesh_->n_faces();
     const int ns = state_->n_species;
+    const bool crown_tier = opts_.lts && opts_.lts_crown_tier; // stamps up-crossings
 
     // Cell-local update: every write is indexed by this cell (state cell_a /
     // cell_h / cell_q / cell_phi, cell_eta_, cell_u_, cell_q_int_), the face
@@ -2748,6 +3037,11 @@ void ExplicitFvSolver::updateCells(double dt, const FvStepForcing& forcing) {
         ++n_inv;
         const bool tpa_cell = tpaCell(uc); // regime-consistent closure (#156)
         const double h_new = tpa_cell ? k::tpaDepthOfArea(g, a_new) : k::depthOfArea(g, a_new);
+        if (!tpa_cell && !g.is_open && state_->cell_h[uc] < g.y_full && h_new >= g.y_full) {
+            perf::count(perf::n_fv_crown_upcross);
+            if (crown_tier) // FV_LTS_CROWN_TIER: crossed up into the slot
+                cell_up_retier_[uc] = retier_count_;
+        }
         state_->cell_a[uc] = a_new;
         state_->cell_h[uc] = h_new;
         cell_eta_[uc] = mesh_->cell_zb[uc] + h_new;
@@ -2781,6 +3075,7 @@ void ExplicitFvSolver::updateCells(double dt, const FvStepForcing& forcing) {
         cell_u_[uc] = q_new / a_new;
     }
     perf::count(perf::n_fv_invert, n_inv);
+    perf::count(perf::n_fv_invert_cellstep, n_inv);
 }
 
 // ===========================================================================
@@ -2922,6 +3217,8 @@ void ExplicitFvSolver::solveAlgebraicNode(int n, double dt, const FvStepForcing&
         return;
     }
     perf::count(perf::n_fv_alg_solve);
+    const long lts_solve = all_faces_live_ ? 0L : 1L; // fireFaces' due set, not the global path
+    perf::count(perf::n_fv_lts_alg_solve, lts_solve);
     const int b = mesh_->node_face_ptr[un];
     const int e = mesh_->node_face_ptr[un + 1];
     const double invert = mesh_->node_invert[un];
@@ -2989,8 +3286,18 @@ void ExplicitFvSolver::solveAlgebraicNode(int n, double dt, const FvStepForcing&
     // live and the balance is complete.
     double h_best = 0.0, r_best = std::numeric_limits<double>::infinity();
     double h_last = std::numeric_limits<double>::quiet_NaN();
+    // The first trial resolves each one-cell incident face's cell side; the later trials and
+    // finalize() reuse it (NodeFaceMemo). Faces past the first kMemoFaces go without.
+    constexpr int kMemoFaces = 8;
+    std::array<NodeFaceMemo, kMemoFaces> memo;
+    auto memoFor = [&](int p, std::size_t uf) -> NodeFaceMemo* {
+        if (p - b >= kMemoFaces || (mesh_->face_cl[uf] >= 0) == (mesh_->face_cr[uf] >= 0))
+            return nullptr;
+        return &memo[static_cast<std::size_t>(p - b)];
+    };
     auto residual = [&](double h) -> double {
         perf::count(perf::n_fv_alg_resid);
+        perf::count(perf::n_fv_lts_alg_resid, lts_solve);
         state_->node_head[un] = h;
         h_last = h;
         double r = q_ext;
@@ -3009,7 +3316,8 @@ void ExplicitFvSolver::solveAlgebraicNode(int n, double dt, const FvStepForcing&
                 // the residual count so the multiplier is measured, not assumed.
                 if (la || ra) {
                     perf::count(perf::n_fv_alg_flux);
-                    computeFaceFlux(f, true);
+                    perf::count(perf::n_fv_lts_alg_flux, lts_solve);
+                    computeFaceFlux(f, true, memoFor(p, uf));
                 }
             }
             r += mesh_->node_face_sign[up] * f_mass_[uf];
@@ -3040,7 +3348,7 @@ void ExplicitFvSolver::solveAlgebraicNode(int n, double dt, const FvStepForcing&
             const bool la = (cl >= 0) && cell_active_[static_cast<std::size_t>(cl)];
             const bool ra = (cr >= 0) && cell_active_[static_cast<std::size_t>(cr)];
             if (la || ra)
-                computeFaceFlux(f);
+                computeFaceFlux(f, false, memoFor(p, uf));
         }
         state_->node_head[un] = keep;
     };
@@ -3277,7 +3585,7 @@ void ExplicitFvSolver::refreshStructFlows(const FvStepForcing& forcing) {
         // the pass-through removes water at it, so its two neighbours are not
         // presenting anything to each other.
         const bool drains = !mesh_->node_dummy_drain.empty() && mesh_->node_dummy_drain[un];
-        // A SURCHARGED degree-2 junction takes the solved path too. The splice
+        // A SURCHARGED degree-2 junction can need the solved path too. The splice
         // has no head state and so no rim: the water an overloaded pipe cannot
         // pass has nowhere to go but the Preissmann slot, and its ~1e-3 m² of
         // storage per pipe turns a tenth of a m³ of excess into a hundred
@@ -3287,17 +3595,26 @@ void ExplicitFvSolver::refreshStructFlows(const FvStepForcing& forcing) {
         // stiff acoustic line, which chatters and still diverged on chains of
         // small pipes. The solved path is the boundary condition DW provides:
         // a ghost head clamped at the rim, the surplus booked as flooding or
-        // ponding. Under pressure the ~1 mm splice accuracy is moot, so the
-        // trade is free. Evaluated here, at the top of a cycle with the
-        // ledger settled, like every other forcing change; the injection cap
-        // covers the cycle in between. Sticky in practice — a solved node
-        // banks a tolerance-scale residual carry every substep, which the
-        // carry test below reads as "not clean" — exactly as a structure flow
-        // has always revoked the splice for good.
+        // ponding. It is not free: its ghost head costs about 0.2 v²/2g at
+        // every junction of a pressurized pipe chain (issue #224: 1.34 m too
+        // much head over 400 m of a filled 1 m pipe), so a junction between
+        // two cells of one section keeps the splice until a cell reaches the
+        // rim (pressurizedNeedsHead). Evaluated here, at the top of a cycle
+        // with the ledger settled, like every other forcing change; the
+        // injection cap covers the cycle in between. Sticky in practice — a
+        // solved node banks a tolerance-scale residual carry every substep,
+        // which the carry test below reads as "not clean" — exactly as a
+        // structure flow has always revoked the splice for good. A prescribed
+        // head revokes it too: the splice would bypass it. The engine pins
+        // only outfalls, which are never pass-through; a caller that pins a
+        // junction (the implicit operator's comparison test) relied on the
+        // pressurized rule for this before #224.
         const bool extracting = forcing.node_withdrawal && forcing.node_withdrawal[un] > 0 &&
                                 forcing.node_lateral && forcing.node_lateral[un] < 0.0;
-        const bool clean = node_pass_static_[un] && !drains && node_qstruct_[un] == 0.0 &&
-                           node_carry_[un] == 0.0 && !incidentPressurized(un) && !extracting;
+        const bool pinned = forcing.node_fixed_head && std::isfinite(forcing.node_fixed_head[un]);
+        const bool clean = node_pass_static_[un] && !drains && !pinned &&
+                           node_qstruct_[un] == 0.0 && node_carry_[un] == 0.0 &&
+                           !pressurizedNeedsHead(un) && !extracting;
         const double lat = forcing.node_lateral ? forcing.node_lateral[un] : 0.0;
         if (clean && lat != 0.0) {
             bool credited = false;
@@ -3998,6 +4315,7 @@ void ExplicitFvSolver::restoreState() {
     // substep, so nothing should be pending here; a rolled-back step must not
     // leave any to be booked against the restored state.
     std::fill(face_lat_spill_.begin(), face_lat_spill_.end(), 0.0);
+    perf::count(perf::n_fv_invert_restore, static_cast<long>(mesh_->n_cells()));
     if (tpa_)
         state_->cell_tpa = save_tpa_; // BEFORE refreshDepths: h(A)
                                       // is regime-dependent (#156)
@@ -4068,6 +4386,7 @@ PressurizedView ExplicitFvSolver::pressView(const FvStepForcing& forcing) {
 }
 
 bool ExplicitFvSolver::takeSubstep(double dt, const FvStepForcing& forcing) {
+    perf::GatedTimer _pt(perf::sec_fv_substep_other);
     if (tpa_)
         updateTpaFlags(); // once per substep, before reconstruction;
                           // rolled back with the state on rejection
@@ -4553,6 +4872,27 @@ int ExplicitFvSolver::assignTiers(double& dt0, int k_cap_override) {
         const auto uc = static_cast<std::size_t>(c);
         cell_tier_[uc] = static_cast<std::uint8_t>(tier_of(dt_cell[uc]));
     }
+    // FV_LTS_CROWN_TIER: a closed cell that crossed up into the slot within the last
+    // kCrownTierHoldRetiers re-tiers steps at dt0, the global path's step. Each crossing overshoots
+    // the slot in proportion to the cell's step, and the cell that just crossed is the one that
+    // rings across its crown (FV_LTS_SPIKE_MECHANISM_2026-11-29: 99 % of the Bellinge jumps came
+    // from cells that had up-crossed within 8 re-tiers). The grading below then brings the
+    // neighbors to within one level, as for any fine cell.
+    ++retier_count_;
+    perf::count(perf::n_fv_lts_retier);
+    if (opts_.lts_crown_tier) {
+        long held = 0;
+        for (int c = 0; c < nc; ++c) {
+            const auto uc = static_cast<std::size_t>(c);
+            if (cell_tier_[uc] == 0 || retier_count_ - cell_up_retier_[uc] > kCrownTierHoldRetiers)
+                continue;
+            if (tpaCell(uc) || mesh_->geom[static_cast<std::size_t>(mesh_->cell_geom[uc])].is_open)
+                continue;
+            cell_tier_[uc] = 0;
+            ++held;
+        }
+        perf::count(perf::n_fv_crown_tier, held);
+    }
     for (int n = 0; n < nn; ++n) {
         const auto un = static_cast<std::size_t>(n);
         node_tier_[un] = static_cast<std::uint8_t>(tier_of(dt_node[un]));
@@ -4745,6 +5085,11 @@ void ExplicitFvSolver::fireFaces(const std::vector<int>& faces, double dt0) {
         live_stamp_[static_cast<std::size_t>(faces[static_cast<std::size_t>(i)])] = live_gen_;
 
     perf::CounterBatch counters;
+    // Phase timers of this pass. All but the node-solve timer stay open to the
+    // end of the function, so a later one nests inside an earlier one and self
+    // time leaves each phase its own part.
+    perf::GatedTimer _pt_flux(perf::sec_fv_lts_flux);
+    perf::count(perf::n_fv_lts_face_gate, (n >= kOmpMinFaces) ? 1L : 0L);
 #ifdef SWMM_USE_OPENMP
 #pragma omp parallel for schedule(static) if (n >= kOmpMinFaces) private(counters)
 #endif
@@ -4757,6 +5102,7 @@ void ExplicitFvSolver::fireFaces(const std::vector<int>& faces, double dt0) {
     // correction lands in f_mass_, which is what gets booked into both incident
     // accumulators below.
     if (forcing_) {
+        perf::GatedTimer _pt_nodes(perf::sec_fv_lts_nodes);
         static thread_local std::vector<char> touched;
         static thread_local std::vector<int> touched_nodes;
         // Clear only the previous discovery set; capacities can be shared by
@@ -4772,6 +5118,7 @@ void ExplicitFvSolver::fireFaces(const std::vector<int>& faces, double dt0) {
                 touched_nodes.push_back(nd);
             }
         }
+        perf::count(perf::n_fv_lts_touched, static_cast<long>(touched_nodes.size()));
         // Face order, deduplicated by the bitmap: the node solves are
         // independent, so the visiting order does not affect the result.
         // Algebraic junctions share one tier across their incident faces
@@ -4790,6 +5137,7 @@ void ExplicitFvSolver::fireFaces(const std::vector<int>& faces, double dt0) {
     // multiplied by its own step. The volume a control volume can supply is
     // what it has published PLUS what has already accumulated for it — the
     // published value alone is stale by up to one coarse step.
+    perf::GatedTimer _pt_positivity(perf::sec_fv_lts_positivity);
     static thread_local std::vector<double> out_cell, out_node;
     static thread_local std::vector<std::size_t> exporting_cells, exporting_nodes;
     static thread_local bool previous_sparse = false;
@@ -4890,6 +5238,7 @@ void ExplicitFvSolver::fireFaces(const std::vector<int>& faces, double dt0) {
 
     // Book. The IDENTICAL scaled flux enters both incident accumulators, which
     // is what makes the tier interface conserve exactly.
+    perf::GatedTimer _pt_book(perf::sec_fv_lts_book);
     for (const int f : faces) {
         const auto uf = static_cast<std::size_t>(f);
         const int cl = mesh_->face_cl[uf];
@@ -4951,6 +5300,8 @@ void ExplicitFvSolver::fireFaces(const std::vector<int>& faces, double dt0) {
 
 void ExplicitFvSolver::fireCells(const std::vector<int>& cells, double dt0,
                                  const FvStepForcing& forcing) {
+    perf::GatedTimer _pt(perf::sec_fv_lts_cells);
+    const bool crown_tier = opts_.lts_crown_tier; // stamps up-crossings (FV_LTS_CROWN_TIER)
     // Each due cell appears once and owns its state, closure and accumulator
     // writes. A finite spill rim exists only on a node face with one incident
     // cell; spills are gathered later by fireNodes in the original order.
@@ -5025,6 +5376,11 @@ void ExplicitFvSolver::fireCells(const std::vector<int>& cells, double dt0,
         perf::count(perf::n_fv_invert);
         const bool tpa_cell = tpaCell(uc); // regime-consistent closure (#156)
         const double h_new = tpa_cell ? k::tpaDepthOfArea(g, a_new) : k::depthOfArea(g, a_new);
+        if (!tpa_cell && !g.is_open && state_->cell_h[uc] < g.y_full && h_new >= g.y_full) {
+            perf::count(perf::n_fv_crown_upcross);
+            if (crown_tier) // FV_LTS_CROWN_TIER: crossed up into the slot
+                cell_up_retier_[uc] = retier_count_;
+        }
         state_->cell_a[uc] = a_new;
         state_->cell_h[uc] = h_new;
         cell_eta_[uc] = mesh_->cell_zb[uc] + h_new;
@@ -5051,6 +5407,8 @@ void ExplicitFvSolver::fireCells(const std::vector<int>& cells, double dt0,
         cell_u_[uc] = q_new / a_new;
     };
     const int n = static_cast<int>(cells.size());
+    perf::count(perf::n_fv_invert_ltscell, static_cast<long>(n)); // one inversion per due cell
+    perf::count(perf::n_fv_lts_cell_gate, (n >= kOmpMinCells) ? 1L : 0L);
     perf::CounterBatch counters;
 #ifdef SWMM_USE_OPENMP
     // Avoid entering a serialized OpenMP region for small due sets.
@@ -5067,6 +5425,7 @@ void ExplicitFvSolver::fireCells(const std::vector<int>& cells, double dt0,
 
 void ExplicitFvSolver::fireNodes(const std::vector<int>& nodes, double dt0,
                                  const FvStepForcing& forcing) {
+    perf::GatedTimer _pt(perf::sec_fv_lts_nodeupdate);
     // Both ends of a structure link are pinned to tier 0 (assignTiers), so a
     // dummy's two nodes always fire in the same window with the same dt — the
     // source and the sink integrate the identical discharge over the identical
@@ -5142,6 +5501,7 @@ bool ExplicitFvSolver::macroCycleCellsAdmissible(double dt0) {
     // Only the crown crossing is tested. Free-surface speed drift and wetting
     // are what tier grading absorbs; holding every cell to its taken step
     // rejected nearly every cycle of a dry-weather sewer (Bellinge, 2026-11-02).
+    perf::GatedTimer _pt(perf::sec_fv_lts_admissible);
     const int nc = mesh_->n_cells();
     bool ok = true;
     for (int c = 0; c < nc; ++c) {
@@ -5152,6 +5512,7 @@ bool ExplicitFvSolver::macroCycleCellsAdmissible(double dt0) {
         const FvGeometry& g = mesh_->geom[static_cast<std::size_t>(mesh_->cell_geom[uc])];
         if (!tpaCell(uc) && (g.is_open || state_->cell_h[uc] < g.y_crown))
             continue;
+        perf::count(perf::n_fv_lts_adm_cell);
         const double dt_post = cellStableDt(c);
         if (stepAdmissible(dt_post, static_cast<double>(1 << k) * dt0))
             continue;
@@ -5167,6 +5528,7 @@ bool ExplicitFvSolver::macroCycleCellsAdmissible(double dt0) {
 
 void ExplicitFvSolver::runMacroCycle(double dt0, int nsub, const FvStepForcing& forcing,
                                      double t_elapsed) {
+    perf::GatedTimer _pt(perf::sec_fv_lts_cycle);
     if (tpa_)
         updateTpaFlags(); // once per macro cycle (#156); the caller's
                           // saveState precedes this, so rejection
@@ -5206,6 +5568,9 @@ void ExplicitFvSolver::runMacroCycle(double dt0, int nsub, const FvStepForcing& 
         const auto jf =
             static_cast<std::size_t>(std::min((s == 0) ? K - 1 : trailing_zeros(s), K - 1));
         const auto jv = static_cast<std::size_t>(std::min(trailing_zeros(s + 1), K - 1));
+        perf::count_lts_firing(jf, static_cast<long>(due_f_upto_[jf].size()), jv,
+                               static_cast<long>(due_c_upto_[jv].size()),
+                               static_cast<long>(due_n_upto_[jv].size()));
 
         if (opts_.order >= 2)
             reconstructState();
@@ -5286,6 +5651,7 @@ void ExplicitFvSolver::settleAccumulators() {
     // heads stopped being overwritten by invert+depth (Routing.cpp).
     if (tpa_)
         updateTpaFlags();
+    perf::count(perf::n_fv_invert_settle, static_cast<long>(nc));
     refreshDepths();
 }
 
@@ -5374,6 +5740,7 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
                                      const FvStepForcing& forcing) {
     if (!mesh_ || t_target <= t_current)
         return t_target;
+    perf::GatedTimer _pt(perf::sec_fv_advance);
     forcing_ = &forcing;
 
     // Per-routing-step bookkeeping.
@@ -5395,8 +5762,16 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
     // wrote cell_a since the last advance() (see state_clean_). The solver's
     // own last update left cell_h/cell_eta_/cell_u_ as exactly what this call
     // would recompute, so skipping it is bit-identical.
-    if (!state_clean_)
-        refreshDepths();
+    if (!state_clean_) {
+        perf::count(perf::n_fv_invert_entry, static_cast<long>(mesh_->n_cells()));
+        // Plan N3: cells that live on the device are refreshed there, before its first substep.
+        // Pulling them here would also bring back the device's flow integral after the fill
+        // above zeroed the host's, and the device would then keep the old step's integral.
+        if (cells_on_device_)
+            device_refresh_pending_ = true;
+        else
+            refreshDepths();
+    }
     // Re-seed the node volume ledger from the head the engine currently holds,
     // so external edits (API writes, hot start, an outfall stage) take effect.
     // With the junction area fixed at init this is EXACT — it reproduces the
@@ -5425,6 +5800,17 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
     // With a device marcher attached the whole substep loop of this routing
     // step runs there; the CPU loop below is then skipped.
     const bool on_device = advanceOnDevice(t_current, t_target, forcing, t, steps);
+    if (!on_device) {
+        // Plan N3: the CPU loop starts from the device's state. The pull brings the previous
+        // device step's flow integral with it; this step's integral starts at zero (the fill above
+        // ran before the pull, and the alternating gate published two steps' flow without this).
+        ensureHostCells();
+        std::fill(cell_q_int_.begin(), cell_q_int_.end(), 0.0);
+        if (device_refresh_pending_) {
+            device_refresh_pending_ = false;
+            refreshDepths();
+        }
+    }
 
     while (!on_device && t < t_target) {
         // FV_STRUCTURE_COUPLING SUBSTEP: let the caller re-evaluate the
@@ -5795,7 +6181,17 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
     // by its ratio to the bound so the reported element is the one furthest
     // gone, not the first one found.
     div_link_ = -1;
-    {
+    // Plan N3: with the cells on the device, the packet's per-conduit pre-screen says whether any
+    // cell can be an offender (non-finite, or beyond either bound); only then are the cells pulled
+    // and the scan below runs as it always did. No flag, no offender: the scan would find nothing.
+    if (cells_on_device_) {
+        bool any = false;
+        for (const double f : publish_.diverged)
+            any = any || f != 0.0;
+        if (any)
+            ensureHostCells();
+    }
+    if (!cells_on_device_) {
         double worst = 1.0;
         const int n_cells = mesh_->n_cells();
         for (int c = 0; c < n_cells; ++c) {

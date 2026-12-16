@@ -11,7 +11,7 @@ below remain the dated 21 October record.
 
 - [Illustrated report](review.pdf) and [editable source](review.md).
 - [All 36 steady measurements and model comparisons](steady_comparison.csv).
-- [Experimental/simulated comparisons and animated results](../../manuals/reference/hydraulics/downloads/rubinato2017_results.html).
+- [Experimental/simulated comparisons and animated results](https://www.hydrocouple.org/openswmm.engine/rubinato2017_results.html).
 - [Printable visual supplement](../../manuals/reference/hydraulics/downloads/rubinato2017_visual_supplement.pdf).
 - [Reusable PNG/SVG figures, viewer and plotted data](../../manuals/reference/hydraulics/downloads/rubinato2017_visuals.zip).
 - [Computed summaries and binary identifiers](results_summary.json).

@@ -15,6 +15,7 @@
 #include "../core/SimulationContext.hpp"
 #include "../core/QualityCheckpoint.hpp"
 #include "../core/DateTime.hpp"
+#include "../core/FileIO.hpp"
 #include "../hydrology/LidNode.hpp"
 #include "Node.hpp"
 #include "../core/UnitConversion.hpp"
@@ -138,7 +139,7 @@ void publish(const std::string& path, const std::string& bytes) {
     }
     static std::atomic<uint64_t> serial{0};
     auto part = path + ".hydraulic-part-" + std::to_string(++serial);
-    FILE* file = std::fopen(part.c_str(), "wbx");
+    FILE* file = openswmm::io::fopen_write(part.c_str(), "wbx");
     require(file, "Cannot create hydraulic checkpoint publication file.");
     bool written = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
     bool closed = std::fclose(file) == 0;
@@ -338,7 +339,12 @@ void lidState(Archive& a, LidNodeState& s, bool mesh, bool thermal, bool thermal
     X(coupling_spill_outflow)
 /// Version 7: the surcharge water a SEMI_IMPLICIT junction holds (NodeData::held_volume), after
 /// the gross block.
+/// Version 8: each LID state's free-port response (port_drain, port_fill, port_capacity), after
+/// the DPS block.
 #define HELD_STATE(X) X(held_volume)
+/// Version 9: per-node pressure-step critical count (NodeData::stat_time_pressure_critical),
+/// archived after HELD_STATE so earlier versions keep their layout.
+#define PRESSURE_CRIT_STATE(X) X(stat_time_pressure_critical)
 #define LINK_STATE(X)                                                                              \
     X(setting)                                                                                     \
     X(target_setting)                                                                              \
@@ -518,13 +524,30 @@ struct Router::RestartState {
      * @param[in] thermal_lid_state Producer-compatible flag selecting LID thermal energy payload.
      * @param[in] thermal_lid_contact_receipts Producer-compatible flag selecting LID ground energy
      *     receipt payload.
+     * @param[in] gross_coupling Producer-compatible flag selecting the gross 2D coupling node
+     *     columns.
+     * @param[in] held Producer-compatible flag selecting the held surcharge-volume node column
+     *     (version 7); false zeroes it on read.
+     * @param[in] lid_ports Producer-compatible flag selecting the LID free-port response
+     *     (version 8); false clears it on read, so a restored interval falls back to the
+     *     single-cell port rule.
+     * @param[in] pressure_crit Producer-compatible flag selecting the per-node pressure-step
+     *     critical count column (version 9); false zeroes it on read.
      */
     void archive(Archive& a, bool thermal_lid_state, bool thermal_lid_contact_receipts,
-                 bool gross_coupling = true, bool held = true) {
+                 bool gross_coupling = true, bool held = true, bool lid_ports = true,
+                 bool pressure_crit = true) {
         a.fixed(exports.water_m3, exports.reverse_m3, exports.heat_j, exports.pollutant_amounts);
         a(time, date, elapsed, old_elapsed, next_report, evap, infil_factor, recovery_factor,
           link_steps, link_step_span);
         Router::checkpointNodeColumns(a, nodes, false, gross_coupling, held);
+        if (pressure_crit) {
+#define FIELD(v) a.fixed(nodes.v);
+            PRESSURE_CRIT_STATE(FIELD)
+#undef FIELD
+        } else if (a.reading()) {
+            nodes.stat_time_pressure_critical.assign(nodes.volume.size(), 0.0);
+        }
 #define FIELD(v) a.fixed(links.v);
         LINK_STATE(FIELD)
 #undef FIELD
@@ -552,6 +575,15 @@ struct Router::RestartState {
         auto& d = dw.dps_;
         a.fixed(d.As, d.hs, d.hs_prev_iter, d.P, d.P_hat, d.P_hat_0, d.T_s_target, d.t_s,
                 d.surcharged);
+        for (auto& s : storages.lid_state)
+            if (lid_ports) {
+                a(s.port_drain, s.port_fill);
+                a.sequence(s.port_capacity, [&](auto& c) { a(c.link, c.out, c.in); });
+            } else {
+                s.port_drain.clear();
+                s.port_fill.clear();
+                s.port_capacity.clear();
+            }
     }
     /**
      * @brief Validate decoded hydraulic state against initialized model and accepted-boundary
@@ -619,6 +651,7 @@ struct Router::RestartState {
         NODE_STATE(FINITE)
         GROSS_COUPLING_STATE(FINITE)
         HELD_STATE(FINITE)
+        PRESSURE_CRIT_STATE(FINITE)
 #undef FINITE
 #define FINITE(v) finite(links.v);
         LINK_STATE(FINITE)
@@ -708,6 +741,21 @@ struct Router::RestartState {
             finite(s.richards_water);
             finite(s.richards_pressure);
             finite(s.port_delta);
+            finite(s.port_drain);
+            finite(s.port_fill);
+            require((s.port_drain.empty() || s.port_drain.size() == s.cells.size()) &&
+                        (s.port_fill.empty() || s.port_fill.size() == s.cells.size()) &&
+                        std::all_of(s.port_drain.begin(), s.port_drain.end(),
+                                    [](double v) { return v >= 0; }) &&
+                        std::all_of(s.port_fill.begin(), s.port_fill.end(),
+                                    [](double v) { return v >= 0; }) &&
+                        std::all_of(s.port_capacity.begin(), s.port_capacity.end(),
+                                    [&](const LidPortCapacity& p) {
+                                        return p.link >= 0 && p.link < c.n_links() &&
+                                               std::isfinite(p.out) && p.out >= 0 &&
+                                               std::isfinite(p.in) && p.in >= 0;
+                                    }),
+                    "Hydraulic checkpoint LID port response is invalid.");
             finite(s.quality_old_water);
             finite(s.thermal_energy);
             finite(s.thermal_ground_contact_j);
@@ -769,8 +817,13 @@ struct Router::RestartState {
                             t.cell < int(s.cells.size()) && std::isfinite(t.volume),
                         "Invalid hydraulic checkpoint LID port transfer.");
                 const int n = storages.node_idx[r];
+                // A Richards port response spreads the link's water over porous cells.
+                bool spread = false;
+                for (const auto& p : s.port_capacity)
+                    spread |= s.richards && t.cell > 0 && p.link == t.link;
                 require((links.node1[t.link] == n || links.node2[t.link] == n) &&
-                            lidnode::portCell(s, lidnode::portOffset(c, t.link, n)) == t.cell,
+                            (spread ||
+                             lidnode::portCell(s, lidnode::portOffset(c, t.link, n)) == t.cell),
                         "Hydraulic checkpoint LID port is attached to another node/cell.");
                 portBalance[t.cell] += t.volume;
             }
@@ -889,6 +942,7 @@ struct Router::RestartState {
         NODE_STATE(MOVE)
         GROSS_COUPLING_STATE(MOVE)
         HELD_STATE(MOVE)
+        PRESSURE_CRIT_STATE(MOVE)
 #undef MOVE
 #define MOVE(v)                                                                                    \
     static_assert(std::is_nothrow_move_assignable_v<decltype(links.v)>);                           \
@@ -910,6 +964,7 @@ struct Router::RestartState {
 #undef MOVE
         r.dw_solver_.xnode_ = std::move(dw.xnode_);
         r.dw_solver_.dps_ = std::move(dw.dps_);
+        r.dw_solver_.rebuildPressureStepState(c, (elapsed - old_elapsed) / 1000.0);
         c.current_time = time;
         c.current_date = date;
         c.elapsed_ms = elapsed;
@@ -1128,6 +1183,20 @@ std::string Router::checkpointModel(const SimulationContext& c, bool continuatio
         auto name = c.link_names.name_of(j);
         a(name);
     }
+    // A compiled section routes on its boundary chain, which LINK_MODEL's scalars (full
+    // depth, area, width, Geom1-4, the curve name) do not pin down: two polygons can share
+    // them all. Fold the chain in for every link that has one. A model without compiled
+    // sections archives nothing here, so its fingerprint is byte-compatible.
+    for (std::size_t j = 0; j < links.xsect_cheb_idx.size(); ++j) {
+        const int ci = links.xsect_cheb_idx[j];
+        if (ci < 0 || static_cast<std::size_t>(ci) >= c.cheb_boundaries.size())
+            continue;
+        std::string tag = "compiled section boundary";
+        auto chain = c.cheb_boundaries[static_cast<std::size_t>(ci)];
+        a(tag, j);
+        a.sequence(chain,
+                   [&](auto& e) { a(e.x0, e.y0, e.x1, e.y1, e.cx, e.cy, e.radius, e.a0, e.a1); });
+    }
     for (std::size_t r = 0; r < st.lid.size(); ++r) {
         a(st.lid[r].control, st.lid[r].initial_saturation);
         // Keep CURRENT fingerprints byte-compatible with qualified R4 models.
@@ -1235,7 +1304,7 @@ std::string Router::checkpointBytes(const SimulationContext& c, std::string& res
         auto bytes = payload.bytes(), model = checkpoint_model_;
         auto crc = checksum(bytes);
         std::string magic = magicName;
-        uint32_t version = 7;
+        uint32_t version = 9;
         Archive out;
         out(magic, version, model, crc, bytes);
         require(out.bytes().size() <= maxBytes, "Hydraulic checkpoint exceeds its size limit.");
@@ -1272,11 +1341,11 @@ Router::prepareCheckpointBytes(const SimulationContext& c, std::string bytes,
     uint32_t version = 0, crc = 0;
     in(magic, version, model, crc, payload);
     in.finish();
-    require(magic == magicName && version >= 3 && version <= 7 &&
+    require(magic == magicName && version >= 3 && version <= 9 &&
                 (model == checkpoint_model_ || accept_continuation_model_) &&
                 crc == checksum(payload),
             "Hydraulic checkpoint format/model/checksum differs.");
-    require(version >= 3 && version <= 7, "Hydraulic checkpoint version is unsupported.");
+    require(version >= 3 && version <= 9, "Hydraulic checkpoint version is unsupported.");
     if (version == 3)
         for (const auto& lid : c.node_subtypes.storages.lid_state)
             require(lid.thermal_energy.empty(),
@@ -1287,7 +1356,8 @@ Router::prepareCheckpointBytes(const SimulationContext& c, std::string bytes,
                     "Legacy hydraulic checkpoint cannot restore LID ground-contact receipts.");
     auto s = std::make_shared<RestartState>(*this, c);
     Archive state(std::move(payload));
-    s->archive(state, version >= 4, version >= 5, version >= 6, version >= 7);
+    s->archive(state, version >= 4, version >= 5, version >= 6, version >= 7, version >= 8,
+               version >= 9);
     state.finish();
     s->validate(*this, c);
     if (boundary)
@@ -1309,7 +1379,8 @@ Router::prepareCheckpointBytes(const SimulationContext& c, std::string bytes,
     return s;
 }
 void Router::validateSessionStorage(const std::shared_ptr<RestartState>& s,
-                                    const SimulationContext& c, double expected, bool routed) {
+                                    const SimulationContext& c, double expected, bool routed,
+                                    const std::vector<std::uint8_t>* lid_state) {
     // Same reported mobile + retained storage convention as SWMMEngine.
     double volume = 0;
     for (std::size_t n = 0; n < s->nodes.depth.size(); ++n) {
@@ -1324,8 +1395,10 @@ void Router::validateSessionStorage(const std::shared_ptr<RestartState>& s,
         } else if (nodes.storage_area[n] > 0.0) {
             volume += nodes.volume[n];
         } else if (nodes.full_depth[n] > 0) {
-            const bool can_pond =
-                c.options.allow_ponding || (n < c.coupled_node.size() && c.coupled_node[n] != 0);
+            bool can_pond = c.nodeMayPond(n);
+            if (lid_state && n < lid_state->size() && n < c.coupled_node.size() &&
+                c.coupled_node[n])
+                can_pond = (*lid_state)[n] != SimulationContext::kLidSealed;
             volume += (can_pond && nodes.ponded_area[n] > 0 && nodes.depth[n] > nodes.full_depth[n])
                           ? nodes.volume[n]
                           : nodes.rpt_full_volume[n] * (nodes.depth[n] / nodes.full_depth[n]);
