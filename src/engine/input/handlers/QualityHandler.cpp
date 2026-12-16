@@ -256,9 +256,9 @@ void handle_pollutants(SimulationContext& ctx, const std::vector<std::string>& l
             ctx.errors.push_back(format_error(ERR_KEYWORD, tok[6]));
             continue;
         }
-        // From nine items, a CoPollut other than `*` (or this engine's `-`) is a pollutant and its
-        // CoFrac a number >= 0; a `*` row's CoFrac is not read.
-        if (tok.size() > 8 && tok[7] != "*" && tok[7] != "-") {
+        // From nine items, a CoPollut other than `*` is a pollutant and its CoFrac a number >= 0;
+        // a `*` row's CoFrac is not read. A `-` is a name, as in legacy (it meant none here).
+        if (tok.size() > 8 && tok[7] != "*") {
             if (ctx.pollutant_names.find(tok[7]) < 0) {
                 ctx.errors.push_back(format_error(ERR_NAME, tok[7]));
                 continue;
@@ -266,10 +266,11 @@ void handle_pollutants(SimulationContext& ctx, const std::vector<std::string>& l
             if (!values_ok(ctx.errors, tok, {8}, non_negative))
                 continue;
         }
-        // Cdwf, Cinit and Cinflow (the 13th column, after this engine's Mwt, which legacy does
-        // not read) are numbers >= 0. Legacy names Cdwf for a bad Cinit (landuse.c); this reader
-        // names Cinit.
-        if (!values_ok(ctx.errors, tok, {9, 10, 12}, non_negative))
+        // Cdwf and Cinit are numbers >= 0 (legacy names Cdwf for a bad Cinit, landuse.c; this
+        // reader names Cinit). This engine's Mwt, which legacy does not read, is a number (ERROR
+        // 211 for a word, which read as 0), and Cinflow, the 13th column, a number >= 0.
+        if (!values_ok(ctx.errors, tok, {9, 10}, non_negative) ||
+            !numbers_ok(ctx.errors, tok, {11}) || !values_ok(ctx.errors, tok, {12}, non_negative))
             continue;
 
         static constexpr MassUnits kUnits[] = {MassUnits::MG_PER_L, MassUnits::UG_PER_L,
@@ -294,7 +295,7 @@ void handle_pollutants(SimulationContext& ctx, const std::vector<std::string>& l
 
         // CoPollut
         if (tok.size() > 7) {
-            if (tok[7] == "*" || tok[7] == "-") {
+            if (tok[7] == "*") {
                 ctx.pollutants.co_pollut[idx] = -1;
             } else {
                 ctx.pollutants.co_pollut[idx] = ctx.pollutant_names.find(tok[7]);

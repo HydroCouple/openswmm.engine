@@ -23,6 +23,19 @@ retroactive.
 
 ## [Unreleased]
 
+- **A `[LID_CONTROLS]` REMOVALS name that is neither a pollutant nor a reaction species is ERROR 209 at its row, and
+  `-` is a `[POLLUTANTS]` CoPollut name, as in legacy.** A REMOVALS name no section defines was a warning and the
+  pair was ignored; now the open reports ERROR 209 naming it at the REMOVALS row's line, after every section is read
+  (a pollutant may be declared further down and a species in a `[PROCESS_COMPONENTS]` reactions file), in legacy
+  readRemovalsData's order: a pair's name, then its number. A CoPollut of `-` read as "no co-pollutant"; it is now a
+  name, ERROR 209 unless a pollutant has that name, as legacy reads it (a `*` is still none). This engine's Mwt
+  column, which legacy does not read, is a number: a word, read as 0, is ERROR 211 naming it and the row is skipped.
+  The external buildup save keeps writing `*` (owner, 2026-12-13). Of 177,895 decks on this machine (53,501 with
+  `[POLLUTANTS]` rows, 262 with REMOVALS rows), none has a word for Mwt or `-` for CoPollut, and every REMOVALS name
+  is a pollutant or a species its deck or reactions file declares. `NumberFields.PollutantMwtIsANumber`,
+  `NumberFields.CoPollutantDashNamesAPollutant`, `MsxSurfaceTwin.LidRemovalNamingNoSpeciesFailsTheOpen`
+  (openswmm.engine.benchmarks#10).
+
 - **A name in a 2D, groundwater or mesh-snow row that no section defines is ERROR 209 at the row's line when the model
   opens.** The land use, species, TAG and CELL of `[2D_COVERAGES]`, `[2D_LOADINGS]`, `[2D_CURB_LENGTH]`,
   `[2D_INITIAL_QUALITY]` and `[2D_INITIAL_BED_QUALITY]` rows, the TRI and species of `[2D_BOUNDARY_QUALITY]` rows, the

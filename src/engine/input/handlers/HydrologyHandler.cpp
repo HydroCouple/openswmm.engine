@@ -936,6 +936,20 @@ void handle_gwf(SimulationContext& ctx, const std::vector<std::string>& lines) {
     }
 }
 
+namespace {
+/**
+ * @brief True when each of @p names is a pollutant or a reactions-component species, as a
+ *     [LID_CONTROLS] REMOVALS name may be. The component is applied after the read, so this is
+ *     decided when resolve_cross_references reports the held row errors.
+ */
+bool removal_names_known(const SimulationContext& c, const std::vector<std::string>& names) {
+    return std::all_of(names.begin(), names.end(), [&c](const std::string& n) {
+        return c.pollutant_names.find(n) >= 0 ||
+               (c.reactions.configured && c.reactions.find_species(n) >= 0);
+    });
+}
+} // namespace
+
 // ============================================================================
 // handle_lid_controls()
 // ============================================================================
@@ -946,8 +960,9 @@ void handle_gwf(SimulationContext& ctx, const std::vector<std::string>& lines) {
  * Reuses control names; two tokens set the type. Conventional layers fill available raw parameter
  * slots permissively; unknown layer tokens become the type. NODE layers require recognized kind,
  * exact arity and complete finite strtod values, otherwise errors. REMOVALS clamp percent/100
- * to[0,1], appending known pollutant pairs or deferred constituent names. Does not build runtime
- * units, convert geometry/rates or enforce all material/range/layer-order rules.
+ * to[0,1], appending known pollutant pairs or deferred constituent names; a name that is neither a
+ * pollutant nor a reactions species is ERROR 209 at its row, held until resolve. Does not build
+ * runtime units, convert geometry/rates or enforce all material/range/layer-order rules.
  *
  * @param[in,out] ctx Context receiving authored hydrology configuration/deferred references/errors;
  *     caller serializes parsing with coherent current stores.
@@ -1037,8 +1052,8 @@ void handle_lid_controls(SimulationContext& ctx, const std::vector<std::string>&
 
         // Legacy's layer readers (lid.c readSurfaceData ... readRemovalsData): the layer's items
         // (ERROR 203), then each value, which is ERROR 211 when it is not a number or is below
-        // zero. A drain curve or pollutant never defined is ERROR 209, found when every section
-        // is read; values that do not make a layer are ERROR 184 or 185
+        // zero. A drain curve or REMOVALS pollutant never defined is ERROR 209, found when every
+        // section is read; values that do not make a layer are ERROR 184 or 185
         // (SWMMEngine::validate_project).
         const std::size_t items = layer_word == "SURFACE" || layer_word == "PAVEMENT" ? 7
                                   : layer_word == "SOIL"                              ? 9
@@ -1071,15 +1086,33 @@ void handle_lid_controls(SimulationContext& ctx, const std::vector<std::string>&
             values = ctx.lid_controls.lid_type[idx] != "GR" ||
                      values_ok(errs, tok, {2, 3, 4}, not_negative);
         } else if (layer_word == "REMOVALS") {
-            // Pairs of a pollutant and its removal, a percent of 0 to 100.
+            // Pairs of a pollutant and its removal, a percent of 0 to 100, in legacy
+            // readRemovalsData's order: each pair's name (ERROR 209), then its number. A name that
+            // is no pollutant read so far may be one declared further down or a reactions-component
+            // species, both known only once every section is read, so its 209, and every error
+            // after it in the row, is held until then (benchmarks #10).
+            std::vector<std::string> held;
             for (std::size_t i = 3; values && i <= tok.size(); i += 2) {
-                if (i == tok.size()) {
-                    errs.push_back(format_error(ERR_ITEMS, ""));
-                    values = false;
-                } else {
-                    values =
-                        values_ok(errs, tok, {i}, [](double x) { return x >= 0.0 && x <= 100.0; });
+                const std::string& pollutant = tok[i - 1];
+                if (ctx.pollutant_names.find(pollutant) < 0) {
+                    ctx.hold_row_error(format_error(ERR_NAME, pollutant),
+                                       [held, pollutant](const SimulationContext& c) {
+                                           return removal_names_known(c, held) &&
+                                                  !removal_names_known(c, {pollutant});
+                                       });
+                    held.push_back(pollutant);
                 }
+                std::vector<std::string> err;
+                if (i == tok.size())
+                    err.push_back(format_error(ERR_ITEMS, ""));
+                else
+                    values_ok(err, tok, {i}, [](double x) { return x >= 0.0 && x <= 100.0; });
+                if (err.empty())
+                    continue;
+                values = false;
+                ctx.row_error_after_names(
+                    std::move(err.front()),
+                    [held](const SimulationContext& c) { return removal_names_known(c, held); });
             }
         }
         if (!values)

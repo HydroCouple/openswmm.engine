@@ -212,19 +212,19 @@ bool applyLatePollutantRow(SimulationContext& ctx, const MsxSurfaceRows::Loading
 // Multispecies Phase 2 (S3): LID REMOVALS entries kept by name at parse time.
 // A pollutant declared after [LID_CONTROLS] (the usual file order) goes back
 // to the pollutant table, where the parser could not put it; a species gets
-// its drain removal fraction; anything else is reported.
+// its drain removal fraction. Anything else is ERROR 209 at its row
+// (handle_lid_controls holds it until resolve_cross_references).
 /**
  * @brief Bind by-name LID removals to pollutant or native species identities.
  * @param[in,out] ctx Final pollutant/species/LID control names; resets dense control*n_species
  * MSX removals and migrates recognized pollutant rows into each control's indexed pollutant
  * removal list.
- * @param[in,out] warnings Appends unknown-species warnings; preserves previous entries.
  * @note MSX rows remain by-name for repeat resolution, pollutant rows are removed after
  * migration. Fractions are copied without range/finite validation. Requires stable matching
  * counts; allocations can leave partial tables/migrations. Exclusive configuration phase; no
  * hydraulic/clock change.
  */
-void resolveLidRemovals(SimulationContext& ctx, std::vector<std::string>& warnings) {
+void resolveLidRemovals(SimulationContext& ctx) {
     auto& lc = ctx.lid_controls;
     auto& s = ctx.reactions.surface;
     const int nm = ctx.reactions.configured ? ctx.reactions.n_species() : 0;
@@ -246,11 +246,6 @@ void resolveLidRemovals(SimulationContext& ctx, std::vector<std::string>& warnin
             const int m = nm > 0 ? ctx.reactions.find_species(name) : -1;
             if (m >= 0 && static_cast<int>(c) < nc)
                 s.lid_rmvl[c * static_cast<std::size_t>(nm) + static_cast<std::size_t>(m)] = frac;
-            else
-                warnings.push_back("[LID_CONTROLS] " +
-                                   (c < lc.names.size() ? lc.names[c] : std::string("?")) +
-                                   " REMOVALS: '" + name +
-                                   "' is neither a pollutant nor a reaction species; ignored.");
         }
         rows = std::move(keep);
     }
@@ -275,7 +270,7 @@ std::vector<std::string> resolveRows(SimulationContext& ctx) {
     std::vector<std::string> warnings;
     auto& s = ctx.reactions.surface;
     s.resolved = false;
-    resolveLidRemovals(ctx, warnings);
+    resolveLidRemovals(ctx);
     if (s.rows.empty())
         return warnings;
 
@@ -448,7 +443,7 @@ void activateForRain(SimulationContext& ctx) noexcept {
  * @brief Resolve named surface rows then activate rainfall/reaction-only species storage.
  * @param[in,out] ctx Stable final species, pollutant, land-use, subcatchment and control names;
  * receives resolved parameters/removal tables and activation state.
- * @return Nonfatal row/removal warnings from resolveRows. Allocation/configuration exceptions
+ * @return Nonfatal row warnings from resolveRows. Allocation/configuration exceptions
  * can leave partial changes; no rollback, physical water advance or engine clock change.
  * Exclusive setup.
  */

@@ -943,6 +943,42 @@ TEST(MsxSurfaceTwin, LidRemovalsRoundTripThroughTheWriter) {
     swmm_engine_destroy(e2);
 }
 
+// A REMOVALS name that is neither a pollutant nor a reaction species is ERROR 209 at its row when
+// the model opens, as legacy's for a name that is no pollutant (benchmarks #10, owner 2026-12-13);
+// it warned and was ignored. A lenient open lists it and keeps the row.
+TEST(MsxSurfaceTwin, LidRemovalNamingNoSpeciesFailsTheOpen) {
+    TwinOpts o;
+    o.lid_controls = kFlowingBioRetention;
+    o.lid_extra = "BC2  REMOVALS  TSS  30  X  40  NOSPEC  20\n";
+    o.lid_usage = "S1  BC2  1  4000  50  100  100  0  *  J1\n";
+    write("_tw_rm_bad.rxn", rxn_inert());
+    const std::string deck = twinDeck(o) + "\n[PROCESS_COMPONENTS]\n" + pc("_tw_rm_bad.rxn") +
+                             "\n\n[REPORT]\nINPUT NO\n";
+    write("_tw_rm_bad.inp", deck);
+    const std::string row = "BC2  REMOVALS  TSS  30  X  40  NOSPEC  20";
+    const auto line =
+        std::count(deck.begin(), deck.begin() + static_cast<std::ptrdiff_t>(deck.find(row)), '\n') +
+        1;
+    for (const int lenient : {0, 1}) {
+        SWMM_Engine e = swmm_engine_create();
+        swmm_engine_set_lenient_open(e, lenient);
+        const int rc =
+            swmm_engine_open(e, "_tw_rm_bad.inp", "_tw_rm_bad.rpt", "_tw_rm_bad.out", nullptr);
+        EXPECT_EQ(rc == SWMM_OK, lenient == 1);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+        std::ifstream f("_tw_rm_bad.rpt");
+        std::stringstream ss;
+        ss << f.rdbuf();
+        const std::string rpt = ss.str();
+        EXPECT_NE(rpt.find("ERROR 209: undefined object NOSPEC. at line " + std::to_string(line) +
+                           " of [LID_CONTROLS] section:"),
+                  std::string::npos)
+            << rpt;
+        EXPECT_EQ(rpt.find("neither a pollutant nor a reaction species"), std::string::npos) << rpt;
+    }
+}
+
 // S3 parity: a pollutant's LID REMOVALS row read before [POLLUTANTS] (the
 // usual SWMM file order) was dropped, because the name was not yet known.
 // Legacy applies it. The same deck in either section order must book the

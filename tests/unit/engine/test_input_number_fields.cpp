@@ -53,6 +53,7 @@
 #include <openswmm/engine/openswmm_infrastructure.h>
 #include <openswmm/engine/openswmm_model.h>
 #include <openswmm/engine/openswmm_nodes.h>
+#include <openswmm/engine/openswmm_pollutants.h>
 #include <openswmm/engine/openswmm_subcatchments.h>
 #include <openswmm/engine/openswmm_tables.h>
 #include <openswmm/legacy/engine/openswmm_solver.h>
@@ -246,6 +247,11 @@ Sweep sweep(const std::string& handler, const Lines& values) {
                         continue;
                     // Owner (2026-12-05): a [REPORT] name not in the model stays v6's WARNING 109.
                     if (section == "REPORT" && lg.rfind("ERROR 209:", 0) == 0 && v6.empty())
+                        continue;
+                    // Owner (2026-12-13): a word in [POLLUTANTS] Mwt, which legacy does not read,
+                    // is v6's ERROR 211 (PollutantMwtIsANumber).
+                    if (section == "POLLUTANTS" && ti == 11 && lg.empty() &&
+                        v6.rfind("ERROR 211: invalid number " + value + " ", 0) == 0)
                         continue;
                     if (legacyNamesTokenBefore(section, tok, ti)) {
                         std::string named = v6;
@@ -869,6 +875,12 @@ TEST(NumberFields, HydrologyRowErrorsMatchLegacy) {
         {kDrainMat, "LB   REMOVALS   TSS"},
         {kDrainMat, "LB   REMOVALS   TSS   150"},
         {kDrainMat, "LB   REMOVALS   TSS   50   TSS"},
+        {kDrainMat, "LB   REMOVALS   NOPOLL   50"},
+        {kDrainMat, "LB   REMOVALS   NOPOLL   150"},
+        {kDrainMat, "LB   REMOVALS   TSS   50   NOPOLL"},
+        {kDrainMat, "LB   REMOVALS   TSS   abc   NOPOLL   50"},
+        {kDrainMat, "LB   REMOVALS   TSS   50   NOPOLL   abc"},
+        {kDrainMat, "LB   REMOVALS   TSS   50\nLB   REMOVALS   NOPOLL   50"},
         {"LV   VS", "LV   VS\nLX   SURFACE    6     0.25   0.1   1     5"},
         {kSwale, "S2   LV   1   100"},
         {kSwale, "S2   NOLID   1   abc   10   0   20   0"},
@@ -1234,8 +1246,9 @@ TEST(NumberFields, QualityRowErrorsMatchLegacy) {
         {kBod, "BOD   UG/L   1   2   3   0.5   YES   NOPOLL"},
         {kBod, "BOD   UG/L   1   2   3   0.5   YES   NOPOLL   0.2"},
         {kBod, "BOD   UG/L   1   2   3   -0.5   YES"},
+        {kBod, "BOD   UG/L   1   2   3   0.5   YES   -   0.2"},
+        {kBod, "BOD   UG/L   1   2   3   0.5   YES   -"},
         {kTss, "TSS   MG/L   1   2   3   0.5   NO   *   abc"},
-        {kTss, "TSS   MG/L   1   2   3   0.5   NO   *   0   4   5   abc   6"},
         {kTss, "TSS   MG/L   1   2   3   0.5   NO   *   0   4   5   1   -6"},
         {kRes, "RES   7"},
         {kRes, "RES   7   0.5"},
@@ -1306,6 +1319,54 @@ TEST(NumberFields, QualityRowErrorsMatchLegacy) {
                   allErrors("number_fields/_quality_case.legacy.rpt"))
             << with;
     }
+}
+
+// [POLLUTANTS] Mwt, this engine's 12th column, which legacy does not read: a word there is ERROR
+// 211 at the row's line (owner, 2026-12-13); it read as 0. A number, of any sign, reads.
+TEST(NumberFields, PollutantMwtIsANumber) {
+    const std::string tss = "TSS   MG/L   1   2   3   0.5   NO    *     0     4   5   1   6";
+    const std::string inp = "number_fields/_quality_mwt.inp";
+    const std::string word = "TSS   MG/L   1   2   3   0.5   NO   *   0   4   5   abc   6";
+    writeExtrasDeck(inp, tss, word, "number_fields/quality.inp");
+    const std::string text = slurp(inp);
+    const auto at = text.find(word);
+    ASSERT_NE(at, std::string::npos) << "run from tests/unit/engine/data";
+    const auto line =
+        std::count(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(at), '\n');
+    EXPECT_EQ(legacyFirst(inp, "number_fields/_quality_mwt.legacy"), "");
+    EXPECT_EQ(v6First(inp, "number_fields/_quality_mwt.v6"),
+              "ERROR 211: invalid number abc at line " + std::to_string(line + 1));
+    for (const char* mwt : {"-1", "0", "1e2"}) {
+        std::string with = word;
+        with.replace(with.find("abc"), 3, mwt);
+        writeExtrasDeck(inp, tss, with, "number_fields/quality.inp");
+        EXPECT_EQ(v6First(inp, "number_fields/_quality_mwt.v6"), "") << with;
+    }
+}
+
+// A pollutant may be named `-`, and a CoPollut `-` names it, as in legacy (owner 2026-12-13:
+// `-` is no longer this engine's "no co-pollutant").
+TEST(NumberFields, CoPollutantDashNamesAPollutant) {
+    const std::string inp = "number_fields/_quality_dash.inp";
+    const std::string nit = "NIT   #/L    0   0   0   0";
+    writeExtrasDeck(inp, nit, nit + "\n-     MG/L   0   0   0   0", "number_fields/quality.inp");
+    writeExtrasDeck(inp, "BOD   UG/L   1   2   3   0.5   YES   TSS   0.2   4   5",
+                    "BOD   UG/L   1   2   3   0.5   YES   -     0.2   4   5", inp);
+    ASSERT_NE(slurp(inp).find("YES   -"), std::string::npos) << "run from tests/unit/engine/data";
+    EXPECT_EQ(legacyFirst(inp, "number_fields/_quality_dash.legacy"), "");
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, inp.c_str(), "number_fields/_quality_dash.v6.rpt",
+                               "number_fields/_quality_dash.v6.out", nullptr),
+              SWMM_OK);
+    int co = -2;
+    double frac = 0.0;
+    EXPECT_EQ(swmm_pollutant_get_co_pollutant(e, swmm_pollutant_index(e, "BOD"), &co, &frac),
+              SWMM_OK);
+    EXPECT_GE(co, 0);
+    EXPECT_EQ(co, swmm_pollutant_index(e, "-"));
+    EXPECT_DOUBLE_EQ(frac, 0.2);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
 }
 
 // Two legacy defects 6.0 does not copy (benchmarks #10 keeps 6.0's reading where legacy's own
