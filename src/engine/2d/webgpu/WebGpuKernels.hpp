@@ -2186,6 +2186,16 @@ fn gradients(@builtin(global_invocation_id) id: vec3<u32>) {
       phi[m] = min(phi[m], bj(wi[m], wi[m] + gx[m] * ax + gy[m] * ay, lo[m], hw[m]));
     }
   }
+  // The reflecting wall flux reads this cell's state reconstructed at each wall face midpoint,
+  // so the wall faces take the same bound as the connected faces (#228, #303; == serial).
+  // Unbounded, a lake at rest on a walled strip with a bump left rest at 1 m/s in 200 s.
+  for (var w = idx[P.offWallPtr + i]; w < idx[P.offWallPtr + i + 1u]; w = w + 1u) {
+    let ax = faceG[P.offWallG + 3u * P.nw + w] - cg(2u, i);
+    let ay = faceG[P.offWallG + 4u * P.nw + w] - cg(3u, i);
+    for (var m = 0u; m < 4u; m = m + 1u) {
+      phi[m] = min(phi[m], bj(wi[m], wi[m] + gx[m] * ax + gy[m] * ay, lo[m], hw[m]));
+    }
+  }
   if (!shore) {
     for (var k = 0u; k < nvc; k = k + 1u) {
       let v = idx[P.offCellV + 4u * i + k];

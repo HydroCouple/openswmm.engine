@@ -23,6 +23,9 @@ retroactive.
 
 ## [Unreleased]
 
+- **WebGPU 2D at `RECONSTRUCTION_ORDER 2`: results change on walled meshes.** The device limiter now bounds the wall
+  faces like the CPU marcher has since #228, so a lake at rest on a walled strip with a bump stays at rest in the
+  browser (it left rest at 1 m/s within 200 s under RK2 and HANCOCK); first order is unchanged (#303).
 - **A GeoPackage project reads with the 2D module off.** The model supplement's `[2D_OPTIONS]` lines that
   the options table does not carry are skipped with a warning naming their keys instead of refusing the file
   (the build has no `[2D_OPTIONS]` parser), and a 2D-only supplement section such as `[2D_AQUIFER_OPTIONS]`
