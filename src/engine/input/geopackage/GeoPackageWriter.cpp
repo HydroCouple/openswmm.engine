@@ -38,10 +38,10 @@
 #include "2d/data/PendingRows2D.hpp"
 #include "2d/data/Serialize2D.hpp"
 #include "2d/data/Report2DVars.hpp"
+#include "core/FvOptionRows.hpp"
 #ifdef OPENSWMM_HAS_2D
 #include "2d/subsurface/SubsurfaceSections.hpp"
 #include "2d/gw/GwTransportData.hpp"
-#include "core/FvOptionRows.hpp"
 #include "core/InpWriter.hpp"
 #include "transport/components/ReactionModule/ReactionsWriter.hpp"
 #endif

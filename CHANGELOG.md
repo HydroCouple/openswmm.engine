@@ -23,6 +23,10 @@ retroactive.
 
 ## [Unreleased]
 
+- **A GeoPackage project writes with the 2D module off.** The writer's include of the finite volume option
+  rows sat under the 2D guard since 8b4c425e while the call stood outside it, so a build with
+  `OPENSWMM_BUILD_2D=OFF` and `OPENSWMM_WITH_GEOPACKAGE=ON` failed to compile. The header needs nothing from 2D.
+
 - **2D step counters answer without a device pull.** `swmm_2d_get_solver_steps`, `swmm_2d_get_solver_last_step`
   and `swmm_2d_get_run_stats` no longer copy every surface array back from a device backend before they answer:
   the counters are host scalars. Every other reader of the 2D C API still pulls first (#312).
