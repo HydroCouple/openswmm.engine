@@ -23,6 +23,26 @@ retroactive.
 
 ## [Unreleased]
 
+- **A concentration treatment function without DT treats the water entering the node once, so its result
+  no longer depends on the routing step (both engines).** This departs from EPA SWMM 5.2.4. A `C =`
+  function in `[TREATMENT]` was applied to the whole contents of its node on every routing step, so at a
+  storage unit it compounded: `C = 0.25 * TSS` on 0.2 m3/s at 100 mg/L into a 2,000 m2 unit left 0.073
+  mg/L at a 5 s step and 0.431 mg/L at 30 s, where the function asks for 25. A `C =` function that does
+  not use DT now treats only the inflow stream, as an `R =` function does: its pollutant names read the
+  inflow concentration, its result caps the node's concentration, and nothing is treated while no water
+  enters. That deck now leaves 25.000 mg/L at both steps. As with an `R =` function, a burst of cleaner
+  inflow (reverse flow over a weir, say) lowers a storage unit's concentration to the treated inflow's.
+  A `C =` function that uses DT (first-order decay written as `C = TSS * EXP(-k * DT)`) still treats the
+  node's contents every step, and `R =` functions are unchanged (byte-identical). Of 764 distinct decks
+  with a `[TREATMENT]` section in the engine tests and the benchmark corpus, four change, alike in both
+  engines: two copies of 193-h-h-si-units-elements, whose `C = TSS * (1 - EXP(-11*Temperature))` at a
+  storage unit now reads the inflow's Temperature rather than the filling unit's (TSS reacted 32.68 to
+  3.54 kg), and two simon-epa decks with a `C =` function at a junction, in the last digit. Three more
+  decks with `C =` functions at storage units never treat in the corpus (kembla's rain file is missing;
+  master-gw and 132-nodes-96-subs set IGNORE_QUALITY); run with kembla's own design storm or with
+  quality on, their TSS reacted goes from 2,286 to 1,927 kg, 1,421 to 1,134 kg and 3.23 to 0.11 lb.
+  Found by Robert Dickinson as SWMM5 Lean finding 30. (#275)
+
 - **Water-age and ARD files list every bad row with legacy's code, naming the file and line, and a boundary's or
   source's node, conduit, species or series that names nothing is reported at its row.** A refused .age or .ard row had
   v6's own message with no code or line (`[WATER_AGE_SOURCES] unknown node 'J9'.`, `[TRANSPORT_OPTIONS] SCALAR_SCHEME

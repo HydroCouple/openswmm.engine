@@ -1783,7 +1783,7 @@ Func    mathematical function expressing treatment result in terms of pollutant 
 
 Remarks:
 Treatment functions can be any well-formed mathematical expression involving:
-    pollutant concentrations (use the pollutant name to represent a concentration: the inflow concentration in an R function, the node's concentration before treatment in a C function; the two are equal at a node that holds no water)
+    pollutant concentrations (use the pollutant name to represent a concentration: the inflow concentration in an R function or in a C function that does not use DT, the node's concentration before treatment in a C function that uses DT; the two are equal at a node that holds no water)
     removal of other pollutants (use R_ pre-pended to the pollutant name to represent removal)
     process variables which include:
 FLOW     for flow rate into node (user’s flow units)
@@ -1804,6 +1804,8 @@ Any of the following math functions can be used in a treatment function:
     the inverse trig functions (asin, acos, atan, and acot)
     the hyperbolic trig functions (sinh, cosh, tanh, and coth)
 along with the standard operators +, -, *, /, ^ (for exponentiation ) and any level of nested parentheses.
+
+An R function, and a C function that does not use DT, are applied to the water entering the node, once; the result never exceeds the node's mixed concentration, and neither removes anything while the node takes no inflow. A C function that uses DT is a per-step rate (e.g., C = TSS * exp(-0.001*DT/DEPTH)) and is applied to the node's contents every routing step. EPA SWMM 5.2.4 applies every C function to the node's contents, so at a node that holds water a C function without DT treated water already treated and its result depended on the routing step.
 
 Examples:
 ; 1-st order decay of BOD

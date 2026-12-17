@@ -2502,6 +2502,9 @@ add_gtest_unit(test_engine_ignore_routing_initial_state test_ignore_routing_init
 # expression's type calls for (Reference Manual Vol. III 5.4.2), in both
 # engines (benchmarks 193-h-h-si-units-elements).
 add_gtest_unit(test_engine_treatment_expression_type test_treatment_expression_type.cpp)
+# A concentration treatment without DT treats the inflow once, so the treated
+# concentration does not depend on the routing step (#275).
+add_gtest_unit(test_engine_treatment_concen_step test_treatment_concen_step.cpp)
 # A LID unit that starts with water makes the first runoff step a wet one,
 # as in legacy (benchmarks greenroofs).
 add_gtest_unit(test_engine_lid_initial_wet_step test_lid_initial_wet_step.cpp)
