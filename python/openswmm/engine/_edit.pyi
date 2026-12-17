@@ -101,6 +101,38 @@ class TypeChange:
     def __repr__(self) -> str: ...
 
 
+class UnitsChange:
+    """Outcome of L{ModelEditor.change_flow_units} (a dry run or an applied change).
+
+    @ivar status: 0, or C{ErrorCode.BADPARAM} when the change was refused
+        (a mesh stored in feet, or keep on a model not opened from an .inp).
+    @ivar blocked: A mesh stored in feet blocked a change of unit system.
+    @ivar values_changed: Numbers restated (convert) or re-read (keep).
+    @ivar sections_changed: Sections holding at least one such number.
+    @ivar rules_changed: Control rules with a converted threshold.
+    @ivar review_items: Items left unchanged for the user to review.
+    @ivar reloaded: Keep wrote and reopened the model; indices may differ.
+    @ivar sections: C{(section, value_count)} per changed section.
+    @ivar rules: C{(rule, text_before, text_after)} per changed rule.
+    @ivar reviews: C{(item, text, reason)} per item left unchanged.
+    """
+
+    status: int
+    blocked: bool
+    values_changed: int
+    sections_changed: int
+    rules_changed: int
+    review_items: int
+    reloaded: bool
+    sections: list[tuple[str, int]]
+    rules: list[tuple[str, str, str]]
+    reviews: list[tuple[str, str, str]]
+
+    def __init__(self, status: int, summary: dict, sections: list, rules: list,
+                 reviews: list) -> None: ...
+    def __repr__(self) -> str: ...
+
+
 class ConversionResult:
     """Result of an in-place node or link type conversion.
 
@@ -701,6 +733,23 @@ class ModelEditor:
         @raise KeyError: If C{id_or_idx} is a name and the node is not found.
         @raise EngineError: If the node is not a two-conduit through junction,
             or on C API failure.
+        """
+        ...
+
+    def change_flow_units(self, new_units: int, convert: bool = True,
+                          dry_run: bool = False) -> UnitsChange:
+        """Change the model's flow units, restating (convert) or keeping every number.
+
+        @param new_units: Target flow units (L{openswmm.engine.FlowUnits}).
+        @type new_units: int
+        @param convert: C{True} to convert the values, C{False} to keep them.
+        @type convert: bool
+        @param dry_run: C{True} to report what would change, changing nothing.
+        @type dry_run: bool
+        @return: The summary and the detail rows.
+        @rtype: L{UnitsChange}
+        @raise EngineError: For a bad handle, state, units code, or a failed
+            keep rewrite; a refused change is returned with a nonzero status.
         """
         ...
 

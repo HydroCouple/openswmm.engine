@@ -44,6 +44,7 @@
 #include "../input/Tokenizer.hpp"
 #include "../input/InputParseUtils.hpp"
 #include "../input/PostParseResolver.hpp"
+#include "../edit/UnitsChange.hpp"
 #include "../../../include/openswmm/engine/openswmm_model.h"
 #include "../../../include/openswmm/engine/openswmm_hotstart.h"
 #include "../../../include/openswmm/plugin_sdk/IInputPlugin.hpp"
@@ -58,6 +59,7 @@
 #endif
 
 #include <cstdio>
+#include <cstring>
 #include <cstdlib>
 
 namespace {
@@ -2421,6 +2423,72 @@ SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const 
         return SWMM_ERR_BADPARAM;
     }
 
+    return SWMM_OK;
+}
+
+// ============================================================================
+// Flow-units change (edit/UnitsChange.cpp)
+// ============================================================================
+
+namespace {
+/// Copy @p text into a caller buffer; false when the buffer is too small (nothing written).
+bool copyDetailText(const std::string& text, char* buf, int buflen) {
+    if (!buf)
+        return true;
+    if (buflen <= 0 || text.size() + 1 > static_cast<std::size_t>(buflen))
+        return false;
+    std::memcpy(buf, text.c_str(), text.size() + 1);
+    return true;
+}
+} // namespace
+
+SWMM_ENGINE_API int swmm_model_change_flow_units(SWMM_Engine engine, int new_flow_units, int mode,
+                                                 int dry_run, SWMM_UnitsChangeSummary* summary) {
+    CHECK_HANDLE(engine);
+    if (summary)
+        *summary = SWMM_UnitsChangeSummary{};
+    if (new_flow_units < 0 || new_flow_units > static_cast<int>(openswmm::FlowUnits::MLD))
+        return SWMM_ERR_BADPARAM;
+    if (mode != SWMM_UNITS_KEEP_VALUES && mode != SWMM_UNITS_CONVERT_VALUES)
+        return SWMM_ERR_BADPARAM;
+    auto* eng = to_engine(engine);
+    CHECK_EDITABLE(eng->context());
+    openswmm::edit::units::Summary s;
+    const int rc = openswmm::edit::units::changeFlowUnits(
+        *eng, static_cast<openswmm::FlowUnits>(new_flow_units),
+        static_cast<openswmm::edit::units::Mode>(mode), dry_run != 0, s, eng->unitsChangeDetails());
+    if (summary) {
+        summary->blocked = s.blocked;
+        summary->values_changed = s.values_changed;
+        summary->sections_changed = s.sections_changed;
+        summary->rules_changed = s.rules_changed;
+        summary->review_items = s.review_items;
+        summary->reloaded = s.reloaded;
+    }
+    return rc;
+}
+
+SWMM_ENGINE_API int swmm_model_units_change_detail_count(SWMM_Engine engine) {
+    if (!engine)
+        return 0;
+    return static_cast<int>(to_engine(engine)->unitsChangeDetails().size());
+}
+
+SWMM_ENGINE_API int swmm_model_units_change_detail(SWMM_Engine engine, int index, int* kind,
+                                                   int* count, char* subject, int subject_len,
+                                                   char* before, int before_len, char* after,
+                                                   int after_len) {
+    CHECK_HANDLE(engine);
+    const auto& rows = to_engine(engine)->unitsChangeDetails();
+    CHECK_INDEX(index >= 0 && static_cast<std::size_t>(index) < rows.size());
+    const auto& d = rows[static_cast<std::size_t>(index)];
+    if (!copyDetailText(d.subject, subject, subject_len) ||
+        !copyDetailText(d.before, before, before_len) || !copyDetailText(d.after, after, after_len))
+        return SWMM_ERR_BUFSIZE;
+    if (kind)
+        *kind = d.kind;
+    if (count)
+        *count = d.count;
     return SWMM_OK;
 }
 

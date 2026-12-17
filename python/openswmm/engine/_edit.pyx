@@ -185,6 +185,53 @@ class ConversionResult:
                 f"cleared={self.cleared_fields}, warnings={self.warnings})")
 
 
+class UnitsChange:
+    """Outcome of L{ModelEditor.change_flow_units} (a dry run or an applied change).
+
+    @ivar status: 0, or C{ErrorCode.BADPARAM} when the change was refused: a
+        2D mesh stored in feet blocks a change of unit system (C{blocked}), or
+        keep was asked of a model not opened from an C{.inp} file (one review
+        item named C{KEEP}). A refused change leaves the model unchanged.
+    @ivar blocked: C{True} when a mesh stored in feet blocked the change.
+    @ivar values_changed: Numbers restated (convert) or re-read (keep).
+    @ivar sections_changed: Sections holding at least one such number.
+    @ivar rules_changed: Control rules with a converted threshold.
+    @ivar review_items: Items left unchanged for the user to review.
+    @ivar reloaded: C{True} when keep wrote and reopened the model: object
+        indices may differ from before the call.
+    @ivar sections: C{(section, value_count)} per changed section.
+    @ivar rules: C{(rule, text_before, text_after)} per changed rule.
+    @ivar reviews: C{(item, text, reason)} per item left unchanged.
+    """
+
+    __slots__ = ("status", "blocked", "values_changed", "sections_changed",
+                 "rules_changed", "review_items", "reloaded", "sections", "rules",
+                 "reviews")
+
+    def __init__(self, int status, dict summary, list sections, list rules, list reviews):
+        self.status = status
+        self.blocked = bool(summary["blocked"])
+        self.values_changed = summary["values_changed"]
+        self.sections_changed = summary["sections_changed"]
+        self.rules_changed = summary["rules_changed"]
+        self.review_items = summary["review_items"]
+        self.reloaded = bool(summary["reloaded"])
+        self.sections = sections
+        self.rules = rules
+        self.reviews = reviews
+
+    def __repr__(self):
+        """Return a developer-readable representation.
+
+        @return: String with the summary counts.
+        @rtype: str
+        """
+        return (f"UnitsChange(status={self.status}, blocked={self.blocked}, "
+                f"values={self.values_changed}, sections={self.sections_changed}, "
+                f"rules={self.rules_changed}, reviews={self.review_items}, "
+                f"reloaded={self.reloaded})")
+
+
 # =============================================================================
 # Internal C-to-Python converters
 # =============================================================================
@@ -1766,6 +1813,84 @@ cdef class ModelEditor:
         self._owner._bump_generation()
         _check(swmm_inlet_junction_fuse(self._h(), idx, &surviving))
         return surviving
+
+    # =========================================================================
+    # Flow-units change
+    # =========================================================================
+
+    def change_flow_units(self, int new_units, bint convert=True,
+                          bint dry_run=False) -> UnitsChange:
+        """Change the model's flow units, restating or keeping every number.
+
+        Convert restates each stored number in the new units, so the physical
+        model is unchanged; control-rule thresholds follow their attribute.
+        Keep (C{convert=False}) is for a model whose numbers were already in
+        the new units: only the option changes, the model is written and
+        reopened, and object indices may move. Items without a proven rule
+        are left unchanged and listed in L{UnitsChange.reviews}.
+
+        @param new_units: Target flow units (L{openswmm.engine.FlowUnits}).
+            The current units are a no-op.
+        @type new_units: int
+        @param convert: C{True} to convert the values, C{False} to keep them.
+        @type convert: bool
+        @param dry_run: C{True} to report what would change, changing nothing.
+        @type dry_run: bool
+        @return: The summary and the detail rows.
+        @rtype: L{UnitsChange}
+        @raise EngineError: For a bad handle, state, units code, or a keep
+            rewrite that fails. A refused change is returned with a nonzero
+            L{UnitsChange.status}, not raised.
+        """
+        cdef SWMM_UnitsChangeSummary summary
+        cdef SWMM_Engine h = self._h()
+        cdef int i, n, kind, count, rc, rc_row
+        cdef int cap = 4096
+        cdef char* subject = NULL
+        cdef char* before = NULL
+        cdef char* after = NULL
+        cdef list sections = [], rules = [], reviews = []
+        summary.blocked = summary.values_changed = summary.sections_changed = 0
+        summary.rules_changed = summary.review_items = summary.reloaded = 0
+        if not dry_run:
+            self._owner._bump_generation()
+        rc = swmm_model_change_flow_units(h, new_units, 1 if convert else 0,
+                                          1 if dry_run else 0, &summary)
+        n = swmm_model_units_change_detail_count(h)
+        if rc != 0 and not (rc == 9 and (summary.blocked or n > 0)):  # 9: SWMM_ERR_BADPARAM
+            _check(rc)
+        try:
+            i = 0
+            while i < n:
+                free(subject)
+                free(before)
+                free(after)
+                subject = <char*>malloc(cap)
+                before = <char*>malloc(cap)
+                after = <char*>malloc(cap)
+                if subject == NULL or before == NULL or after == NULL:
+                    raise MemoryError()
+                rc_row = swmm_model_units_change_detail(h, i, &kind, &count, subject, cap,
+                                                        before, cap, after, cap)
+                if rc_row == 17:  # SWMM_ERR_BUFSIZE: a long rule; read it again
+                    cap *= 4
+                    continue
+                _check(rc_row)
+                name = subject.decode('utf-8', 'replace')
+                if kind == 0:
+                    sections.append((name, count))
+                elif kind == 1:
+                    rules.append((name, before.decode('utf-8', 'replace'),
+                                  after.decode('utf-8', 'replace')))
+                else:
+                    reviews.append((name, before.decode('utf-8', 'replace'),
+                                    after.decode('utf-8', 'replace')))
+                i += 1
+        finally:
+            free(subject)
+            free(before)
+            free(after)
+        return UnitsChange(rc, summary, sections, rules, reviews)
 
     # =========================================================================
     # Convenience: node / link counts (useful after deletions)

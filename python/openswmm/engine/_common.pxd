@@ -140,6 +140,21 @@ cdef extern from "openswmm_model.h":
     cdef int swmm_model_write(SWMM_Engine e, const char* path)
     cdef int swmm_model_write_with_plugin(SWMM_Engine e, const char* new_path,
                                            const char* output_plugin_id)
+    # Flow-units change
+    ctypedef struct SWMM_UnitsChangeSummary:
+        int blocked
+        int values_changed
+        int sections_changed
+        int rules_changed
+        int review_items
+        int reloaded
+    cdef int swmm_model_change_flow_units(SWMM_Engine e, int new_flow_units, int mode,
+                                          int dry_run, SWMM_UnitsChangeSummary* summary)
+    cdef int swmm_model_units_change_detail_count(SWMM_Engine e)
+    cdef int swmm_model_units_change_detail(SWMM_Engine e, int index, int* kind, int* count,
+                                            char* subject, int subject_len,
+                                            char* before, int before_len,
+                                            char* after, int after_len)
     # Plugins
     cdef int swmm_plugins_count(SWMM_Engine e, int* count)
     cdef int swmm_plugin_get(SWMM_Engine e, int idx,

@@ -529,8 +529,115 @@ SWMM_ENGINE_API int swmm_options_get(SWMM_Engine engine, const char* key, char* 
  * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for null engine or SWMM_ERR_BADPARAM for invalid
  *     required arguments. SWMM_ERR_LIFECYCLE can refuse thermal-physics changes outside editable
  *     states.
+ * @note FLOW_UNITS changes the option only: no stored value is restated. To change the units of a
+ *     model that holds data, call swmm_model_change_flow_units().
  */
 SWMM_ENGINE_API int swmm_options_set(SWMM_Engine engine, const char* key, const char* value);
+
+/* =========================================================================
+ * Flow-units change
+ * ========================================================================= */
+
+/** How swmm_model_change_flow_units() treats the stored numbers. */
+typedef enum {
+    SWMM_UNITS_KEEP_VALUES = 0,   /**< The numbers were already in the new units and only the
+                                       option was wrong: keep every stored number and re-read it
+                                       in the new units (the model changes physically). */
+    SWMM_UNITS_CONVERT_VALUES = 1 /**< Restate every number in the new units: the physical model
+                                       is unchanged. */
+} SWMM_UnitsChangeMode;
+
+/** Kind of a detail row of the last swmm_model_change_flow_units() call. */
+typedef enum {
+    SWMM_UNITS_DETAIL_SECTION = 0, /**< One [SECTION]: subject names it, count is its values. */
+    SWMM_UNITS_DETAIL_RULE = 1,    /**< One control rule with a converted threshold: subject is the
+                                        rule name, before/after its text. */
+    SWMM_UNITS_DETAIL_REVIEW = 2   /**< One item left unchanged for the user: subject names it,
+                                        before holds its text, after the reason. */
+} SWMM_UnitsChangeDetailKind;
+
+/** Summary of one swmm_model_change_flow_units() call (dry run or applied). */
+typedef struct SWMM_UnitsChangeSummary {
+    int blocked;          /**< 1 when the change was refused because a 2D mesh is stored in feet
+                               and the unit system would change; nothing was changed. */
+    int values_changed;   /**< Numbers restated (convert) or re-read in the new units (keep). */
+    int sections_changed; /**< Sections holding at least one such number. */
+    int rules_changed;    /**< Control rules with a converted threshold (convert only). */
+    int review_items;     /**< Items left unchanged for the user to review. */
+    int reloaded;         /**< 1 when the model was written and reopened (keep): object indices
+                               may differ from before the call. */
+} SWMM_UnitsChangeSummary;
+
+/**
+ * @brief Change the model's flow units, restating or keeping every stored number.
+ *
+ * The engine stores unit-bearing input three ways (internal units converted at the API boundary,
+ * authored numbers converted where used, and derived cross-section geometry beside the raw
+ * Geom1-4), so swmm_options_set("FLOW_UNITS") alone leaves a model half converted. This call is
+ * driven by one table of every input section and column (tests/unit/engine/test_units_change_*).
+ *
+ * Convert: each authored number is multiplied by the engine's own factor ratio (UnitConversion.hpp)
+ * and snapped as the getters snap, so a value written with up to 15 significant digits converts
+ * there and back exactly; derived geometry is untouched and object indices do not move. Control
+ * rule thresholds follow their premise attribute (a storage node's VOLUME in true cubic meters).
+ * Empirical coefficients follow their law where the rule is proven by a run in both units (weir
+ * and roadway Cd, outlet, storage function, LID drain, groundwater flow, buildup, loading and
+ * washoff: test_units_change_physics). Expressions, external files, time series with consumers of
+ * different quantities or none, and the remaining empirical coefficients (a divider's weir
+ * coefficient, 2D initial buildup) are left unchanged and listed as review items.
+ *
+ * Keep: the model is written losslessly with the one option line changed and reopened on the same
+ * handle (summary->reloaded = 1). An undeclared 2D mesh of an SI model is declared in metres so
+ * the reopen reads it the same. Keep needs a model OPENED from an .inp file: an API-built,
+ * GeoPackage or HDF5 model is refused with SWMM_ERR_BADPARAM and one review row named KEEP (the
+ * caller then writes the model, changes the option line and reopens it).
+ *
+ * A change within one unit system (CFS, GPM, MGD or CMS, LPS, MLD) touches flow-dimensioned
+ * values only. A change of unit system is refused (SWMM_ERR_BADPARAM, summary->blocked = 1) when
+ * a 2D mesh stored in feet is present; the mesh and the 1D map coordinates are never rescaled.
+ *
+ * @param[in] engine Non-null handle in the BUILDING or OPENED state.
+ * @param[in] new_flow_units swmm_FlowUnitsProperty value (swmm_CFS .. swmm_MLD). The current
+ *     value is a no-op returning SWMM_OK with an all-zero summary.
+ * @param[in] mode SWMM_UnitsChangeMode.
+ * @param[in] dry_run Nonzero: fill the summary and the detail rows, change nothing.
+ * @param[out] summary Optional; zeroed, then filled.
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null engine; SWMM_ERR_LIFECYCLE outside BUILDING /
+ *     OPENED; SWMM_ERR_BADPARAM for unknown units or mode, a blocked change or a refused keep;
+ *     SWMM_ERR_IO when the keep rewrite cannot be written or does not open (the model is then
+ *     unchanged and still open).
+ */
+SWMM_ENGINE_API int swmm_model_change_flow_units(SWMM_Engine engine, int new_flow_units, int mode,
+                                                 int dry_run, SWMM_UnitsChangeSummary* summary);
+
+/**
+ * @brief Number of detail rows recorded by the last swmm_model_change_flow_units() call.
+ * @param[in] engine Non-null live engine handle.
+ * @return The count, or 0 for a null engine or when no call has been made.
+ */
+SWMM_ENGINE_API int swmm_model_units_change_detail_count(SWMM_Engine engine);
+
+/**
+ * @brief Read one detail row of the last swmm_model_change_flow_units() call.
+ *
+ * @param[in] engine Non-null live engine handle.
+ * @param[in] index Row index in [0, swmm_model_units_change_detail_count()).
+ * @param[out] kind Optional SWMM_UnitsChangeDetailKind.
+ * @param[out] count Optional value count (sections) or 0.
+ * @param[out] subject Optional caller buffer for the section, rule or item name.
+ * @param[in] subject_len Capacity of subject in bytes including the NUL.
+ * @param[out] before Optional caller buffer for the text before the change (rules, review items).
+ * @param[in] before_len Capacity of before in bytes including the NUL.
+ * @param[out] after Optional caller buffer for the text after the change (rules) or the reason
+ *     (review items).
+ * @param[in] after_len Capacity of after in bytes including the NUL.
+ * @return SWMM_OK; SWMM_ERR_BADHANDLE for a null engine; SWMM_ERR_BADINDEX for a bad index;
+ *     SWMM_ERR_BUFSIZE when a given buffer is too small (nothing is written to that buffer).
+ */
+SWMM_ENGINE_API int swmm_model_units_change_detail(SWMM_Engine engine, int index, int* kind,
+                                                   int* count, char* subject, int subject_len,
+                                                   char* before, int before_len, char* after,
+                                                   int after_len);
 
 /**
  * @brief Read a live 2D option or stored extension string.

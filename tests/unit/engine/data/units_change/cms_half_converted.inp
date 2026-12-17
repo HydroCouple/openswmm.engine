@@ -1,0 +1,68 @@
+[TITLE]
+Units-change fixture (CMS). The GUI plan's section 1.2 example: a metric model whose
+switch to CFS must restate every value, not only the class A ones.
+
+[OPTIONS]
+FLOW_UNITS           CMS
+INFILTRATION         HORTON
+FLOW_ROUTING         DYNWAVE
+LINK_OFFSETS         DEPTH
+START_DATE           01/01/2020
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2020
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2020
+END_TIME             02:00:00
+REPORT_STEP          00:05:00
+WET_STEP             00:05:00
+DRY_STEP             01:00:00
+ROUTING_STEP         0:00:05
+
+[RAINGAGES]
+;;Name   Format    Interval SCF  Source
+RG1      INTENSITY 0:05     1.0  TIMESERIES TS1
+
+[SUBCATCHMENTS]
+;;Name   Gage  Outlet  Area  %Imperv  Width  %Slope  CurbLen
+S1       RG1   J1      2     50       100    0.5     0
+
+[SUBAREAS]
+;;Subcatch  N-Imperv  N-Perv  S-Imperv  S-Perv  PctZero  RouteTo
+S1          0.01      0.1     1.27      2.54    25       OUTLET
+
+[INFILTRATION]
+;;Subcatch  MaxRate  MinRate  Decay  DryTime  MaxInfil
+S1          76.2     12.7     4      7        0
+
+[JUNCTIONS]
+;;Name  Elevation  MaxDepth  InitDepth  SurDepth  Aponded
+J1      13.439     2         0          0         0
+
+[OUTFALLS]
+;;Name  Elevation  Type  Gated
+O1      12.0       FREE  NO
+
+[CONDUITS]
+;;Name  From  To  Length  Roughness  InOffset  OutOffset  InitFlow  MaxFlow
+C1      J1    O1  80.55   0.013      0         0          0         0
+
+[XSECTIONS]
+;;Link  Shape     Geom1  Geom2  Geom3  Geom4  Barrels
+C1      CIRCULAR  0.6    0      0      0      1
+
+[TIMESERIES]
+;;Name  Time  Value (mm/hr)
+TS1     0:00  10
+TS1     1:00  10
+TS1     2:00  0
+
+[REPORT]
+INPUT      NO
+CONTROLS   NO
+SUBCATCHMENTS ALL
+NODES ALL
+LINKS ALL
+
+[COORDINATES]
+J1  0   0
+O1  80  0

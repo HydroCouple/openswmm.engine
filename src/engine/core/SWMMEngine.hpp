@@ -142,8 +142,28 @@ struct EngineCallbacks {
  *
  * @ingroup engine_core
  */
+/**
+ * @brief One row of the report of a flow-units change (swmm_model_units_change_detail).
+ */
+struct UnitsChangeDetail {
+    int kind = 0;        ///< SWMM_UnitsChangeDetailKind: 0 section, 1 rule, 2 review item
+    int count = 0;       ///< Values changed in the section; 0 otherwise
+    std::string subject; ///< Section tag, rule name or item name
+    std::string before;  ///< Rule text before / review item text
+    std::string after;   ///< Rule text after / review reason
+};
+
 class SWMMEngine {
 public:
+    /// Detail rows of the last flow-units change (read by swmm_model_units_change_detail).
+    std::vector<UnitsChangeDetail>& unitsChangeDetails() noexcept { return units_change_details_; }
+    const std::vector<UnitsChangeDetail>& unitsChangeDetails() const noexcept {
+        return units_change_details_;
+    }
+    /// Report and output paths given to open(), kept for a keep-mode reopen.
+    const std::string& reportPath() const noexcept { return rpt_path_; }
+    const std::string& outputPath() const noexcept { return out_path_; }
+
     /**
      * @brief Construct one independent CREATED engine and register process components once.
      *
@@ -1165,6 +1185,10 @@ private:
 
     std::string rpt_path_; ///< Report file path
     std::string out_path_; ///< Binary output file path
+
+    /// Detail rows of the last changeFlowUnits() call (edit/UnitsChange.hpp); survive the keep
+    /// reopen so the caller can read them after the model came back.
+    std::vector<UnitsChangeDetail> units_change_details_;
 
     bool step_active_ = false, runtime_pipeline_ = false;
     std::unique_ptr<SplitExecution> split_;

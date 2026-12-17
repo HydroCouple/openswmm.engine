@@ -1,0 +1,278 @@
+[TITLE]
+Units-change fixture: a row in every unit-bearing 1D section (US, CFS)
+
+[OPTIONS]
+FLOW_UNITS           CFS
+INFILTRATION         HORTON
+FLOW_ROUTING         DYNWAVE
+LINK_OFFSETS         DEPTH
+FORCE_MAIN_EQUATION  D-W
+START_DATE           01/01/2020
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2020
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2020
+END_TIME             06:00:00
+DRY_STEP             01:00:00
+WET_STEP             00:05:00
+REPORT_STEP          00:15:00
+ROUTING_STEP         0:00:10
+MIN_SURFAREA         12.5
+HEAD_TOLERANCE       0.005
+
+[EVAPORATION]
+MONTHLY    0.01 0.02 0.03 0.04 0.05 0.06 0.07 0.08 0.09 0.1 0.11 0.12
+DRY_ONLY   NO
+
+[TEMPERATURE]
+TIMESERIES TEMP1
+WINDSPEED MONTHLY 1 2 3 4 5 6 7 8 9 10 11 12
+SNOWMELT 34 0.5 0.6 50 40 0
+ADC IMPERVIOUS 0.1 0.35 0.53 0.66 0.75 0.82 0.87 0.92 0.95 0.98
+ADC PERVIOUS 0.1 0.35 0.53 0.66 0.75 0.82 0.87 0.92 0.95 0.98
+
+[ADJUSTMENTS]
+TEMPERATURE 1 2 3 0 0 0 0 0 0 0 0 0
+EVAPORATION 0.01 0 0 0 0 0 0 0 0 0 0 0
+
+[RAINGAGES]
+RG1              INTENSITY 0:15     1.0      TIMESERIES RAIN1
+RG2              VOLUME    0:15     1.0      TIMESERIES RAIN2
+
+[SUBCATCHMENTS]
+S1               RG1              J1               5        50       500      0.5      1000     SNOW1
+S2               RG2              J2               3        25       300      1.0      0
+
+[SUBAREAS]
+S1               0.01       0.1        0.05       0.1        25         OUTLET
+S2               0.012      0.15       0.06       0.2        25         OUTLET
+
+[INFILTRATION]
+S1               3          0.5        4          7          2          HORTON
+S2               3.5        0.4        0.25       0          0          GREEN_AMPT
+
+[LID_CONTROLS]
+BC1              BC
+BC1              SURFACE    6          0.0        0.1        1.0        5
+BC1              SOIL       12         0.5        0.2        0.1        0.5        10         3.5
+BC1              STORAGE    12         0.75       0.5        0
+BC1              DRAIN      0.5        0.5        6          6          0          0
+
+[LID_USAGE]
+S1               BC1              1          500        20         0          50         0
+
+[AQUIFERS]
+AQ1              0.5    0.15   0.3    0.1    12     15     0.35   14     0.002  0      3.5    0.25
+
+[GROUNDWATER]
+S1               AQ1              J1               10     0.001  2      0      0      0      0      4      0      5      0.3
+
+[SNOWPACKS]
+SNOW1            PLOWABLE   0.001      0.002      32         0.1        0.5        0.1        0.1
+SNOW1            IMPERVIOUS 0.001      0.002      32         0.1        0.5        0.1        0.5
+SNOW1            PERVIOUS   0.001      0.002      32         0.1        0.5        0.1        0.5
+SNOW1            REMOVAL    1          0          0          1          0          0
+
+[JUNCTIONS]
+J1               10         6          0          0          0
+J2               9          6          0          0          0
+J3               8          6          0          0          0
+
+[OUTFALLS]
+O1               2          FIXED      3          NO
+O2               2          TIDAL      TIDE1      NO
+O3               2          TIMESERIES STAGE1     NO
+O4               2          FREE                  NO
+
+[DIVIDERS]
+D1               8.5        C3               WEIR       0.5        2          3.3        6          0          0          0
+
+[STORAGE]
+SU1              7          10         0          FUNCTIONAL 1000       0.5        100        0          0
+SU2              7          10         0          TABULAR    SCURVE     0          0
+SU3              5          10         0          CYLINDRICAL 20        10         0          0          0          4          0.5        0.25
+
+[CONDUITS]
+C1               J1               J2               400        0.013      0          0          0          0
+C2               J2               D1               300        0.013      0          0          0          0
+C3               D1               SU1              200        0.013      0          0          0          0
+C4               D1               SU2              200        0.013      0          0          0          0
+C5               J3               O3               200        0.03       0          0          0          0
+C6               J3               O4               200        0.016      0          0          0          0
+C7               J2               O4               300        0.013      0          0          0          0
+
+[PUMPS]
+P1               SU1              J3               PC1              ON         2          1
+P2               SU1              J3               PC2              ON         0          0
+P3               SU1              J3               PC3              ON         0          0
+P4               SU1              J3               PC4              ON         0          0
+P5               SU1              J3               PC5              ON         0          0
+
+[ORIFICES]
+OR1              J3               SU3              SIDE       0.5        0.65       NO         0
+
+[WEIRS]
+W1               SU2              J3               TRANSVERSE 3          3.33       NO         0          0
+W2               SU2              J3               ROADWAY    4          2.8        NO         0          0          YES        30         PAVED
+
+[OUTLETS]
+OL1              SU3              O1               1          FUNCTIONAL/DEPTH 10   0.5        NO
+OL2              SU3              O2               1          TABULAR/DEPTH    RC1             NO
+
+[XSECTIONS]
+C1               CIRCULAR         1.5        0          0          0          1
+C2               FORCE_MAIN       1          0.06       0          0          1
+C3               TRAPEZOIDAL      2          3          1          1          1
+C4               RECT_TRIANGULAR  3          4          1          0          1
+C5               IRREGULAR        TR1        0          0          0          1
+C6               STREET           HalfStreet
+C7               CUSTOM           2          SHAPE1     0          0          1
+OR1              CIRCULAR         1          0          0          0
+W1               RECT_OPEN        2          5          0          0
+W2               RECT_OPEN        2          20         0          0
+
+[LOSSES]
+C1               0.5        0.5        0          NO         0.01
+
+[TRANSECTS]
+NC 0.05     0.05     0.03
+X1 TR1               4        10       30       0.0      0.0      0.0      1.0      1.0      0.5
+GR 5        0        3        10       3        30       5        40
+
+[STREETS]
+HalfStreet       20       0.5      4        0.016    0.1      2        1        20       4        0.016
+
+[INLETS]
+GrateIn          GRATE            2        2        P_BAR-50
+
+[INLET_USAGE]
+C6               GrateIn          J1               1        0        5        0.5      2
+
+[INFLOWS]
+J1               FLOW             INF1             FLOW     1.0      1.0      2.5
+J2               TSS              ""               CONCEN   1.0      1.0      10
+
+[DWF]
+J1               FLOW             0.5
+J1               TSS              100
+
+[RDII]
+J2               UH1              50
+
+[HYDROGRAPHS]
+UH1              RG1
+UH1              ALL      SHORT    0.01     1        2        0.5      0.1      0.25
+
+[CURVES]
+TIDE1            TIDAL      0          1
+TIDE1                       12         3
+TIDE1                       24         1
+SCURVE           STORAGE    0          100
+SCURVE                      10         1000
+PC1              PUMP1      0          0
+PC1                         100        1
+PC1                         1000       2
+PC2              PUMP2      0          1
+PC2                         5          2
+PC3              PUMP3      0          3
+PC3                         10         1
+PC4              PUMP4      0          0
+PC4                         5          2
+PC5              PUMP5      0          3
+PC5                         10         1
+RC1              RATING     0          0
+RC1                         5          10
+SHAPE1           SHAPE      0          0
+SHAPE1                      0.5        1
+SHAPE1                      1          0.5
+DIV1             DIVERSION  0          0
+DIV1                        10         5
+CTRL1            CONTROL    0          0
+CTRL1                       5          1
+
+[TIMESERIES]
+RAIN1            0:00       0
+RAIN1            0:15       1
+RAIN1            1:00       0.5
+RAIN1            2:00       0
+RAIN2            0:00       0
+RAIN2            0:15       0.1
+RAIN2            1:00       0.05
+INF1             0:00       0
+INF1             1:00       2
+INF1             3:00       0
+STAGE1           0:00       2
+STAGE1           6:00       3
+TEMP1            0:00       40
+TEMP1            6:00       30
+UNUSED1          0:00       1
+UNUSED1          6:00       2
+
+[CONTROLS]
+RULE R1
+IF NODE J1 DEPTH > 2.5
+THEN ORIFICE OR1 SETTING = 0.5
+ELSE ORIFICE OR1 SETTING = 1
+PRIORITY 1
+
+RULE R2
+IF LINK C1 FLOW >= 10
+AND SIMULATION TIME > 1.5
+THEN PUMP P2 STATUS = OFF
+
+RULE R3
+IF NODE SU1 DEPTH > 1
+THEN PUMP P3 SETTING = CURVE CTRL1
+
+VARIABLE V1 = NODE J2 HEAD
+RULE R4
+IF V1 > 12
+THEN PUMP P4 STATUS = ON
+
+EXPRESSION E1 = V1 * 2
+RULE R5
+IF E1 > 30
+THEN PUMP P5 STATUS = ON
+
+RULE R6
+IF GAGE RG1 INTENSITY > 0.5
+THEN WEIR W1 SETTING = 0.5
+
+[POLLUTANTS]
+TSS              MG/L       0.0        0.0        0.0        0.0        NO         *          0.0        0.0        0.0
+BAC              #/L        0.0        0.0        0.0        0.0        NO         *          0.0        0.0        0.0
+
+[LANDUSES]
+RES              0          0          0
+
+[COVERAGES]
+S1               RES        100
+S2               RES        100
+
+[LOADINGS]
+S1               TSS        5
+S1               BAC        1000
+
+[BUILDUP]
+RES              TSS        POW        50         2          0.5        AREA
+RES              BAC        EXP        1000       0.5        0          AREA
+
+[WASHOFF]
+RES              TSS        EXP        0.1        2          0          0
+RES              BAC        RC         1          1.2        0          0
+
+[TREATMENT]
+J2               TSS        R = 0.5
+
+[COORDINATES]
+J1               0          100
+J2               100        100
+J3               300        100
+D1               150        100
+SU1              200        50
+SU2              200        150
+SU3              350        100
+O1               450        100
+O2               450        50
+O3               350        0
+O4               300        200

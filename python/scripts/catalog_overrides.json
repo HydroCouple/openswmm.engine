@@ -190,7 +190,8 @@
   "ImpactEntry",
   "ConversionResult",
   "DeleteRecord",
-  "TypeChange"
+  "TypeChange",
+  "UnitsChange"
  ],
  "exclude_members": [
   "Solver.handle",

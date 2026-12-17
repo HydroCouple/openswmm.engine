@@ -134,6 +134,44 @@ target_compile_definitions(test_engine_keyword_prefix PRIVATE
     KEYWORD_PREFIX_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/keyword_prefix"
     KEYWORD_PREFIX_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/keyword_prefix_out")
 add_gtest_unit(test_engine_inp_path_spaces   test_inp_path_spaces.cpp)
+# Flow-units change (gui plan FLOW_UNITS_AND_OFFSET_MODE_CONVERSION_AUDIT_PLAN_2026-12-16,
+# engine plan FLOW_UNITS_CHANGE_API_PLAN_2026-12-16): a change must restate every value.
+add_gtest_unit(test_engine_units_change_convert test_units_change_convert.cpp)
+target_compile_definitions(test_engine_units_change_convert PRIVATE
+    UNITS_CHANGE_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change"
+    UNITS_CHANGE_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change/out")
+add_gtest_unit(test_engine_units_change_roundtrip test_units_change_roundtrip.cpp)
+target_compile_definitions(test_engine_units_change_roundtrip PRIVATE
+    UNITS_CHANGE_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change"
+    UNITS_CHANGE_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change/out")
+add_gtest_unit(test_engine_units_change_keep test_units_change_keep.cpp)
+target_compile_definitions(test_engine_units_change_keep PRIVATE
+    UNITS_CHANGE_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change"
+    UNITS_CHANGE_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change/out")
+if(OPENSWMM_WITH_GEOPACKAGE AND OPENSWMM_WITH_HDF5)
+    target_compile_definitions(test_engine_units_change_keep PRIVATE UNITS_CHANGE_HAS_CONTAINERS=1)
+endif()
+add_gtest_unit(test_engine_units_change_physics test_units_change_physics.cpp)
+target_compile_definitions(test_engine_units_change_physics PRIVATE
+    UNITS_CHANGE_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change"
+    UNITS_CHANGE_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change/out"
+    UNITS_CHANGE_REGRESSION_DIR="${PROJECT_SOURCE_DIR}/tests/regression/data")
+add_gtest_unit(test_engine_units_change_symmetry test_units_change_symmetry.cpp)
+target_compile_definitions(test_engine_units_change_symmetry PRIVATE
+    UNITS_CHANGE_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change"
+    UNITS_CHANGE_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change/out"
+    UNITS_CHANGE_INCLUDE_DIR="${PROJECT_SOURCE_DIR}/include/openswmm/engine")
+add_gtest_unit(test_engine_units_change_table test_units_change_table.cpp)
+target_compile_definitions(test_engine_units_change_table PRIVATE
+    UNITS_CHANGE_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change"
+    UNITS_CHANGE_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change/out"
+    UNITS_CHANGE_SRC_DIR="${PROJECT_SOURCE_DIR}/src/engine")
+if(OPENSWMM_BUILD_2D)
+    add_gtest_unit(test_engine_units_change_2d test_units_change_2d.cpp)
+    target_compile_definitions(test_engine_units_change_2d PRIVATE
+        UNITS_CHANGE_DATA_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change"
+        UNITS_CHANGE_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/unit/engine/data/units_change/out")
+endif()
 add_gtest_unit(test_engine_binary_model_refused test_binary_model_refused.cpp)
 add_gtest_unit(test_engine_options
     test_options_parser.cpp

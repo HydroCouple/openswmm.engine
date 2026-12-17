@@ -201,7 +201,7 @@ from ._exceptions import (
 # Programmatic model building & editing
 # =============================================================================
 from ._model import ModelBuilder
-from ._edit import ModelEditor, ImpactEntry, ConversionResult, DeleteRecord, TypeChange
+from ._edit import ModelEditor, ImpactEntry, ConversionResult, DeleteRecord, TypeChange, UnitsChange
 from ._geometry import BoundaryCheck, CrossSection, SectionBoundary
 from ._xsect import XSectionGeometry, boundary_error_name, shape_name, validate_boundary
 from ._report import (
@@ -353,7 +353,7 @@ __all__ = [
     "CRSError", "DependencyError", "GeometryError", "GeoPackageError",
     "StaleObjectError",
     # --- Programmatic model building & editing ---
-    "ModelBuilder", "ModelEditor", "ImpactEntry", "ConversionResult", "DeleteRecord", "TypeChange",
+    "ModelBuilder", "ModelEditor", "ImpactEntry", "ConversionResult", "DeleteRecord", "TypeChange", "UnitsChange",
     # --- Geometry helpers ---
     "CrossSection",
     "SectionBoundary",

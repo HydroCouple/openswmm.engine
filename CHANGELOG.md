@@ -116,6 +116,24 @@ retroactive.
   introduced). Decks without a submerged bottom orifice are byte-identical; EPA SWMM 5.2.4 keeps the
   second factor, so this departs from it, and the legacy engine carries the same change to keep
   report parity. (#282)
+- **New `swmm_model_change_flow_units()` changes a model's flow units without leaving it half
+  converted.** `swmm_options_set("FLOW_UNITS")` changes the option only, while the engine keeps
+  unit-bearing input three ways (internal units converted at the API, authored numbers converted
+  where used, and cross-section geometry beside derived fields), so a model edited that way mixed
+  units. The new call either converts every number to the new units (the physical model is
+  unchanged: Example1, a deck using every input section and a control deck of 14 rules run the
+  same in the other units to 1e-9 of each series' peak, with identical rule firing times; SI
+  storage-node concentrations move by up to 2.5e-4 because the legacy report factor of 0.02832
+  m³/ft³ is not 0.3048³) or keeps the numbers and re-reads
+  them in the new units (the model is written and reopened on the same handle). Control-rule
+  thresholds follow their premise attribute; empirical coefficients are converted only where a run
+  in both units proves the rule (weir and roadway Cd, outlet, storage function, LID drain,
+  groundwater flow, buildup, loading, washoff); a divider's weir coefficient, expressions, external
+  files and time series with mixed or no consumers stay unchanged and are reported. A change of
+  unit system is refused when a 2D mesh is stored in feet; mesh and map coordinates are never
+  rescaled. A dry run reports the sections, rules and review items without changing anything;
+  `swmm_model_units_change_detail()` reads them. Python: `ModelEditor.change_flow_units()`.
+
 - **A stiff 2D-coupled junction under the default EXPLICIT node continuity takes a Newton step:
   results change for 2D-coupled models whose coupled junctions answer slower than their links.**
   Below its rim a coupled junction's area is its links' ends and MIN_SURFAREA, above it the mesh
