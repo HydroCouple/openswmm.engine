@@ -2166,6 +2166,57 @@ void ExplicitInertialSolver::checkSweRange() const {
     }
 }
 
+void ExplicitInertialSolver::checkSweRange(unsigned tiers) const {
+    perf::ProcessTimer scan_timer(perf::ProcessPhase::surface_swe_scan);
+    // A cell that passed its last scan and was not fired since still passes, so
+    // the lowest failing index over the fired tiers is the lowest over all
+    // active cells (active_cells_ is ascending, so the full scan's first failing
+    // position is the lowest failing index too).
+    const double* OPENSWMM_RESTRICT depth = state_->depth.data();
+    const double* OPENSWMM_RESTRICT head = state_->head.data();
+    const double dry = opts_->dry_depth;
+    const int nt = mesh_->n_triangles();
+    int first_bad = nt;
+    for (std::size_t k = 0; k < cells_by_tier_.size(); ++k) {
+        if (!((tiers >> k) & 1u))
+            continue;
+        const auto& cells = cells_by_tier_[k];
+        const int n = static_cast<int>(cells.size());
+        if (useParallelCompaction(n, opts_->num_threads)) {
+            int tier_bad = nt;
+#pragma omp parallel num_threads(opts_->num_threads)
+            {
+                int local_bad = nt;
+#pragma omp for schedule(static) nowait
+                for (int j = 0; j < n; ++j) {
+                    const int i = cells[static_cast<std::size_t>(j)];
+                    if (sweOutOfRange(depth[i], head[i], qcx_[i], qcy_[i], dry))
+                        local_bad = std::min(local_bad, i);
+                }
+#pragma omp critical
+                tier_bad = std::min(tier_bad, local_bad);
+            }
+            first_bad = std::min(first_bad, tier_bad);
+        } else {
+            for (const int i : cells)
+                if (sweOutOfRange(depth[i], head[i], qcx_[i], qcy_[i], dry))
+                    first_bad = std::min(first_bad, i);
+        }
+    }
+    if (first_bad < nt)
+        refuseSweRange(first_bad);
+}
+
+void ExplicitInertialSolver::checkSweRangeDue() {
+    const unsigned all = (1u << cells_by_tier_.size()) - 1u;
+    const unsigned tiers = swe_scan_dirty_ & all;
+    swe_scan_dirty_ = 0;
+    if (tiers == all)
+        checkSweRange();
+    else if (tiers != 0)
+        checkSweRange(tiers);
+}
+
 bool ExplicitInertialSolver::sweScanPerSubstep() const {
     // Groundwater, the common source stage and channel ground write surface
     // cells outside the cell pass, and the RK2 and momentum-physics steps keep
@@ -4692,6 +4743,10 @@ void ExplicitInertialSolver::runMacroCycle(double dt0, int nsub, double time, do
     // one scan before the first refuses what a scan at each would, at the
     // same point (sweScanPerSubstep).
     const SweScanPerSubstep scan(swe_scan_each_firing_, sweScanPerSubstep());
+    // Between two of those scans only the cell passes of the tiers whose
+    // interval ended write cell state, so each scan walks the tiers fired
+    // since the last one; the first walks every tier (X2(a)).
+    swe_scan_dirty_ = (1u << K) - 1u;
     // HANCOCK under LTS: the cycle fits the gradients and the half-step
     // increments at the start of each cell's interval, over the cell's own
     // step; the face pass reads them (fireFacesSwe, swe::hancockLagFactor).
@@ -4703,7 +4758,7 @@ void ExplicitInertialSolver::runMacroCycle(double dt0, int nsub, double time, do
             // The scan first, as before a face pass: no plane is fitted to a
             // refused state.
             if (scan_due) {
-                checkSweRange();
+                checkSweRangeDue();
                 scan_due = false;
             }
             hk_substep_ = s;
@@ -4728,7 +4783,7 @@ void ExplicitInertialSolver::runMacroCycle(double dt0, int nsub, double time, do
                 continue;
             if (!edges_by_tier_[k].empty()) {
                 if (scan_due) {
-                    checkSweRange();
+                    checkSweRangeDue();
                     scan_due = false;
                 }
                 fireFaces(edges_by_tier_[k], (1 << k) * dt0);
@@ -4755,8 +4810,10 @@ void ExplicitInertialSolver::runMacroCycle(double dt0, int nsub, double time, do
                 if (k == 0)
                     source_phase_end_ =
                         land_at >= 0.0 && s + 1 == nsub ? land_at : time + (s + 1) * dt0;
-                if (!cells_by_tier_[k].empty() || k == 0)
+                if (!cells_by_tier_[k].empty() || k == 0) {
                     fireCells(cells_by_tier_[k], (1 << k) * dt0, k == 0);
+                    swe_scan_dirty_ |= 1u << k;
+                }
                 // The GW cells of this rung fire AFTER the surface cells of the
                 // same rung, so a cell that infiltrated in this substep hands the
                 // water down within the substep rather than a rung later.

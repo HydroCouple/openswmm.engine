@@ -910,6 +910,11 @@ private:
     /// firing; false while a macro cycle scans once per substep instead
     /// (sweScanPerSubstep).
     bool swe_scan_each_firing_ = true;
+    /// FULL_SWE macro cycle: bit k set while tier k's cells were fired since
+    /// the cycle's last range scan; the scan walks only those tiers' cells
+    /// (every tier at cycle entry: settles, rebuilds and lazy landings sit
+    /// between cycles). Cleared by the scan.
+    unsigned swe_scan_dirty_ = 0;
     /// DIFFUSIVE_WAVE: per-cell largest |surface slope| over its faces, from
     /// the last rebuild/refresh — the explicit diffusion step bound's slope.
     std::vector<double> dw_slope_;
@@ -962,6 +967,22 @@ private:
      * @note Team scan past the compaction gate, serial below it; reads only.
      */
     void checkSweRange() const;
+    /**
+     * @brief Refuse the lowest-index active cell of the given tiers whose state the FULL_SWE
+     * range test rejects.
+     * @param[in] tiers Bit k set selects cells_by_tier_[k]; the cells of a clear tier are not
+     * read.
+     * @throws std::runtime_error Naming the lowest failing cell index, which is the cell
+     * checkSweRange() would name when every cell outside the given tiers passes.
+     * @note Team scan of a tier past the compaction gate, serial below it; reads only.
+     */
+    void checkSweRange(unsigned tiers) const;
+    /**
+     * @brief Run a macro cycle's per-substep range scan over the tiers fired since the last
+     * scan (swe_scan_dirty_) and clear the mark.
+     * @note With every tier marked this is checkSweRange(); otherwise checkSweRange(tiers).
+     */
+    void checkSweRangeDue();
     /**
      * @brief Whether a macro cycle may scan the FULL_SWE range once per substep, before its
      * first face firing, instead of at every face firing.

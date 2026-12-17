@@ -75,7 +75,22 @@ struct ExplicitInertialSolverTestAccess {
         }
         s.runMacroCycle(.001, nsub, 0);
     }
+    // The same cycle with the volume booked into each of `cells` before it starts.
+    static void macroCycle(ExplicitInertialSolver& s, std::initializer_list<int> cells,
+                           double volume, int nsub) {
+        s.syncAndRebuild(0);
+        for (const int cell : cells) {
+            const int p = s.edges_.cell_ptr[cell], e = s.edges_.cell_edge[p];
+            s.face_accum_[s.face_accum_stride_ * e + (s.edges_.cell_sign[p] > 0 ? 0 : 1)] += volume;
+        }
+        s.runMacroCycle(.001, nsub, 0);
+    }
     static bool scansEachFiring(const ExplicitInertialSolver& s) { return s.swe_scan_each_firing_; }
+    static long substeps(const ExplicitInertialSolver& s) { return s.substeps_run_; }
+    static int tier(const ExplicitInertialSolver& s, int i) { return s.tier_[i]; }
+    static void rebuild(ExplicitInertialSolver& s) { s.syncAndRebuild(0); }
+    // The range scan over the tiers of `mask`, as a macro cycle runs it.
+    static void scanTiers(ExplicitInertialSolver& s, unsigned mask) { s.checkSweRange(mask); }
     template <class Solver>
     static double momentumBooking(const Solver& s, int edge, bool left, bool x) {
         // Support both the separate and interleaved private scratch layouts.
@@ -522,6 +537,97 @@ TEST(SweReconstruction, NextSubstepRefusesOutOfRangeBoundaryWater) {
     Pond pond(1e300);
     EXPECT_EQ(pond.refusal(-1, 0, 2),
               "FULL_SWE pressure or momentum exceeds finite range at cell 0");
+}
+
+// A still first-order FULL_SWE pond with two LTS tiers: 0.3 m deep except the
+// `deep` cells at 2 m, whose faster waves make them the finest (tier 0) cells
+// and leave every other cell on tier 1.
+struct TieredPond {
+    MeshData mesh = irregular(0);
+    SurfaceStateData state;
+    SolverOptions2D opts;
+    ExplicitInertialSolver solver;
+    explicit TieredPond(std::initializer_list<int> deep) {
+        state.resize(mesh.n_cells(), mesh.n_vertices());
+        for (int i = 0; i < mesh.n_cells(); ++i) {
+            const double h = std::find(deep.begin(), deep.end(), i) != deep.end() ? 2 : .3;
+            state.head[i] = state.depth[i] = h;
+            state.volume[i] = mesh.tri_area[i] * h;
+        }
+        opts.momentum = Momentum2D::FULL_SWE;
+        opts.lts_tiers = 2;
+        opts.num_threads = 1;
+        solver.initialize(mesh, state, opts);
+    }
+    std::string refusal(std::initializer_list<int> cells, double volume, int nsub) {
+        try {
+            ExplicitInertialSolverTestAccess::macroCycle(solver, cells, volume, nsub);
+        } catch (const std::runtime_error& e) {
+            return e.what();
+        }
+        return "";
+    }
+    void spoil(int i) {
+        state.head[i] = state.depth[i] = 1e200;
+        state.volume[i] = 1e200 * mesh.tri_area[i];
+    }
+};
+
+static const std::string kRangeAt = "FULL_SWE pressure or momentum exceeds finite range at cell ";
+
+TEST(SweReconstruction, TieredCycleRefusesWaterACoarserCellPassWrote) {
+    // A tier-1 cell publishes at the end of substep 1, so substep 2's scan,
+    // which walks only the tiers fired since substep 1's scan, refuses it
+    // before any face of substep 2 books; two substeps ran.
+    TieredPond pond({60});
+    EXPECT_EQ(pond.refusal({21}, 1e200, 4), kRangeAt + "21");
+    EXPECT_EQ(ExplicitInertialSolverTestAccess::tier(pond.solver, 21), 1);
+    EXPECT_EQ(ExplicitInertialSolverTestAccess::tier(pond.solver, 60), 0);
+    EXPECT_EQ(ExplicitInertialSolverTestAccess::substeps(pond.solver), 2);
+    EXPECT_TRUE(ExplicitInertialSolverTestAccess::zeroBookings(pond.solver));
+    EXPECT_TRUE(ExplicitInertialSolverTestAccess::scansEachFiring(pond.solver));
+}
+
+TEST(SweReconstruction, TieredCycleRefusesTheLowestOfTwoCoarserCells) {
+    // Two tier-1 cells fail at the same scan; the lower index is named, as the
+    // scan over every active cell names it.
+    TieredPond pond({100});
+    EXPECT_EQ(pond.refusal({60, 21}, 1e200, 4), kRangeAt + "21");
+    EXPECT_EQ(ExplicitInertialSolverTestAccess::tier(pond.solver, 21), 1);
+    EXPECT_EQ(ExplicitInertialSolverTestAccess::tier(pond.solver, 60), 1);
+    EXPECT_EQ(ExplicitInertialSolverTestAccess::substeps(pond.solver), 2);
+}
+
+TEST(SweReconstruction, TieredCycleRefusesAFinerCellBeforeACoarserOne) {
+    // The tier-0 cell's pass writes its water at the end of substep 0 and
+    // substep 1 refuses it, a substep before the tier-1 cell publishes.
+    TieredPond pond({60});
+    EXPECT_EQ(pond.refusal({60, 21}, 1e200, 4), kRangeAt + "60");
+    EXPECT_EQ(ExplicitInertialSolverTestAccess::substeps(pond.solver), 1);
+}
+
+TEST(SweReconstruction, RangeScanOverFiredTiersNamesTheLowestFailingCell) {
+    // The scan reads only the tiers it is given: with both tiers the lower
+    // index of the two failing cells is named, with one tier that tier's. The
+    // cells are spoiled after the rebuild assigned the tiers, as a cell pass
+    // writes them.
+    const auto refusal = [](unsigned mask) {
+        TieredPond pond({60});
+        ExplicitInertialSolverTestAccess::rebuild(pond.solver);
+        EXPECT_EQ(ExplicitInertialSolverTestAccess::tier(pond.solver, 60), 0);
+        EXPECT_EQ(ExplicitInertialSolverTestAccess::tier(pond.solver, 21), 1);
+        pond.spoil(60);
+        pond.spoil(21);
+        try {
+            ExplicitInertialSolverTestAccess::scanTiers(pond.solver, mask);
+        } catch (const std::runtime_error& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
+    EXPECT_EQ(refusal(0b11u), kRangeAt + "21");
+    EXPECT_EQ(refusal(0b01u), kRangeAt + "60");
+    EXPECT_EQ(refusal(0b10u), kRangeAt + "21");
 }
 
 TEST(SweReconstruction, ClosedBankReleaseDoesNotGenerateRunawayEnergy) {

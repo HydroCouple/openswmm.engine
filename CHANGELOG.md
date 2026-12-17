@@ -23,6 +23,9 @@ retroactive.
 
 ## [Unreleased]
 
+- 2D (CPU marcher): inside a FULL_SWE macro cycle the finite-range scan before each substep's face
+  firings walks only the cells of the tiers fired since the last scan instead of every active cell;
+  the refused cell and every result are unchanged (#332).
 - **A kinematic wave conduit whose inflow exceeds full flow passes on only the inflow it books: results
   change for kinematic wave models with a conduit above full flow (both engines).** The inflow was capped
   at full flow for the conduit's books and for the upstream node, which floods the excess, but the
