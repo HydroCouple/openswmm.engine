@@ -147,6 +147,13 @@ struct GWSoA {
     // Outputs
     std::vector<double> gw_flow;    ///< Lateral GW flux over full subcatchment area (ft/s)
     std::vector<double> upper_evap; ///< Upper-zone evaporation flux (ft/s over full area)
+    /// Per-step integrals (ft over the step) of the four fluxes the integration
+    /// removed, booked by the ledger instead of the end-state rates (#274).
+    /// Scratch, not state: rewritten every step, not checkpointed.
+    std::vector<double> step_upper_evap;
+    std::vector<double> step_lower_evap;
+    std::vector<double> step_deep_loss;
+    std::vector<double> step_lateral;
     std::vector<double> lower_evap; ///< Lower-zone evaporation flux (ft/s over full area)
     std::vector<double> deep_loss;  ///< Deep percolation flux (ft/s over full area)
     /// Gap #40: max infiltration volume upper zone can accept in next step (ft).

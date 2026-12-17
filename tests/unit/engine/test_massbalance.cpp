@@ -669,6 +669,118 @@ TEST(RunoffLedgerDryingPondTest, EvaporationAndInfiltrationDoNotChargeTheSameWat
     EXPECT_LT(std::fabs(error), 1.0e-4) << "runoff continuity error " << error * 100.0 << " %";
 }
 
+namespace {
+
+/// One 10 ac pervious subcatchment over a thin aquifer (3 ft to the surface,
+/// water table at 1.5 ft) under 0.5 in/day of evaporation and a lateral
+/// groundwater flow to J1: sixty dry days at a 1 h dry step (#274).
+const char* kThinAquiferDeck = "[OPTIONS]\n"
+                               "FLOW_UNITS CFS\n"
+                               "INFILTRATION HORTON\n"
+                               "FLOW_ROUTING KINWAVE\n"
+                               "LINK_OFFSETS DEPTH\n"
+                               "MIN_SLOPE 0\n"
+                               "ALLOW_PONDING NO\n"
+                               "SKIP_STEADY_STATE NO\n"
+                               "START_DATE 01/01/2020\n"
+                               "START_TIME 00:00:00\n"
+                               "REPORT_START_DATE 01/01/2020\n"
+                               "REPORT_START_TIME 00:00:00\n"
+                               "END_DATE 03/01/2020\n"
+                               "END_TIME 00:00:00\n"
+                               "SWEEP_START 01/01\n"
+                               "SWEEP_END 12/31\n"
+                               "DRY_DAYS 0\n"
+                               "REPORT_STEP 01:00:00\n"
+                               "WET_STEP 00:05:00\n"
+                               "DRY_STEP 01:00:00\n"
+                               "ROUTING_STEP 60\n"
+                               "RULE_STEP 00:00:00\n"
+                               "IGNORE_SNOWMELT YES\n"
+                               "IGNORE_QUALITY YES\n"
+                               "[EVAPORATION]\n"
+                               "CONSTANT 0.5\n"
+                               "DRY_ONLY NO\n"
+                               "[RAINGAGES]\n"
+                               "RG1 INTENSITY 1:00 1.0 TIMESERIES TS1\n"
+                               "[SUBCATCHMENTS]\n"
+                               "S1 RG1 J1 10 0 1000 0.5 0\n"
+                               "[SUBAREAS]\n"
+                               "S1 0.01 0.1 0.05 0.05 25 OUTLET\n"
+                               "[INFILTRATION]\n"
+                               "S1 3.0 0.5 4 7 0\n"
+                               "[AQUIFERS]\n"
+                               "A1 0.5 0.15 0.30 5.0 10 15 0.35 2.5 0.002 0 1.5 0.30\n"
+                               "[GROUNDWATER]\n"
+                               "S1 A1 J1 3 0.02 1.5 0 0 0 0 * * * *\n"
+                               "[JUNCTIONS]\n"
+                               "J1 0.5 10 0 0 0\n"
+                               "[OUTFALLS]\n"
+                               "O1 0 FREE NO\n"
+                               "[CONDUITS]\n"
+                               "C1 J1 O1 400 0.01 0 0 0\n"
+                               "[XSECTIONS]\n"
+                               "C1 CIRCULAR 1 0 0 0 1\n"
+                               "[TIMESERIES]\n"
+                               "TS1 01/01/2020 00:00 0.0\n"
+                               "TS1 03/01/2020 00:00 0.0\n"
+                               "[REPORT]\n"
+                               "INPUT NO\n"
+                               "CONTROLS NO\n"
+                               "SUBCATCHMENTS ALL\n"
+                               "NODES ALL\n"
+                               "LINKS ALL\n";
+
+/// The "Continuity Error (%)" line of the report's Groundwater Continuity block.
+double groundwaterContinuityErrorPercent(const std::string& rpt_path) {
+    std::ifstream in(rpt_path);
+    std::string line;
+    bool in_block = false;
+    while (std::getline(in, line)) {
+        if (line.find("Groundwater Continuity") != std::string::npos)
+            in_block = true;
+        if (in_block && line.find("Continuity Error") != std::string::npos) {
+            return std::stod(line.substr(line.find_last_of(' ') + 1));
+        }
+    }
+    return 1.0e9;
+}
+
+} // namespace
+
+TEST(GroundwaterLedgerTest, BooksTheFluxesTheStepIntegrated) {
+    // EPA SWMM 5.2.4 charged the groundwater ledger with the END-of-step
+    // evaporation and deep-loss rates and the trapezoid of the old and new
+    // lateral flow, not what the adaptive integration removed: this deck
+    // closed at 0.107 % with a 1 h dry step (0.008 % at 1 min). The ledger
+    // now books the integrals carried as passive ODE components.
+    const std::string inp = forcedOutPath("thin_aquifer_274.inp");
+    const std::string rpt = forcedOutPath("thin_aquifer_274.rpt");
+    std::ofstream(inp) << kThinAquiferDeck;
+
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_NE(e, nullptr);
+    ASSERT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(),
+                               forcedOutPath("thin_aquifer_274.out").c_str(), nullptr),
+              0)
+        << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_initialize(e), 0) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_start(e, 1), 0) << swmm_get_last_error_msg(e);
+    double elapsed = 0.0;
+    int guard = 0;
+    do {
+        ASSERT_EQ(swmm_engine_step(e, &elapsed), 0) << swmm_get_last_error_msg(e);
+    } while (elapsed > 0.0 && ++guard < 100000);
+    ASSERT_EQ(swmm_engine_end(e), 0) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_report(e), 0) << swmm_get_last_error_msg(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+
+    const double error_pct = groundwaterContinuityErrorPercent(rpt);
+    ASSERT_LT(std::fabs(error_pct), 1.0e8) << "no Groundwater Continuity block in " << rpt;
+    EXPECT_LT(std::fabs(error_pct), 0.02) << "groundwater continuity error " << error_pct << " %";
+}
+
 TEST(RunoffLedgerCascadeTest, RunOnIsNotBookedAsASystemOutput) {
     double rain_direct = -1.0, rain_cascade = -1.0;
     // SA -> JN: both subcatchments discharge to the drainage system.

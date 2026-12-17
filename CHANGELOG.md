@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **Groundwater continuity now books the fluxes the step removed, not the rates at the end of the
+  step (both engines; report and API only, `.out` files unchanged).** EPA SWMM 5.2.4 integrates the
+  aquifer state over the step, then recomputes evaporation, percolation and deep loss at the new
+  state and books those rates for the whole step, with the lateral flow as the trapezoid of the
+  old and new rate; over a 1 h dry step this left 6.46 % of the groundwater budget unaccounted for
+  (0.22 % at 1 min). Both engines now integrate the four fluxes alongside the state as passive
+  components that never steer the adaptive step, so θ and the water table are bit-identical and
+  the ledger books their integrals. This departs from EPA SWMM 5.2.4. (#274)
 - **Snow plowed to another subcatchment now carries the donor/receiver area ratio (both engines;
   results change only for decks that plow to a subcatchment of a different size).** EPA SWMM
   5.2.4 moves the `[SNOWPACKS] REMOVAL` subcatchment share as a depth scaled only by the plowable

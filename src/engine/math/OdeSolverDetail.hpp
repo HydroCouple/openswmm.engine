@@ -140,16 +140,19 @@ template <typename F> void rkck(OdeWorkspace& ws_, double x, int n, double h, F&
  * @pre ws_.y, ws_.dydx and ws_.yscal are initialized for x.
  */
 template <typename F>
-int rkqs(OdeWorkspace& ws_, double* x, int n, double htry, double eps, double* hdid, double* hnext,
-         F&& derivs) {
+int rkqs(OdeWorkspace& ws_, double* x, int n, int n_err, double htry, double eps, double* hdid,
+         double* hnext, F&& derivs) {
     double err, errmax, h, htemp, xnew, xold = *x;
 
     h = htry;
     for (;;) {
         rkck(ws_, xold, n, h, derivs);
 
+        // Components past n_err ride along (cumulative fluxes, #274): they are
+        // integrated with the same stages but never steer the step size, so
+        // the first n_err components are bit-identical to an n_err-only system.
         errmax = 0.0;
-        for (int i = 0; i < n; i++) {
+        for (int i = 0; i < n_err; i++) {
             err = std::fabs(ws_.yerr[i] / ws_.yscal[i]);
             if (err > errmax)
                 errmax = err;
@@ -187,9 +190,10 @@ int rkqs(OdeWorkspace& ws_, double* x, int n, double htry, double eps, double* h
 }
 
 template <typename F>
-int integrate(double* ystart, int n, double x1, double x2, double eps, double h1, F&& derivs) {
+int integrate(double* ystart, int n, int n_err, double x1, double x2, double eps, double h1,
+              F&& derivs) {
     auto& ws_ = workspace(n);
-    if (ws_.nmax < n)
+    if (ws_.nmax < n || n_err < 1 || n_err > n)
         return ODE_TOO_MANY;
 
     double hdid, hnext;
@@ -206,7 +210,7 @@ int integrate(double* ystart, int n, double x1, double x2, double eps, double h1
         if ((x + h - x2) * (x + h - x1) > 0.0)
             h = x2 - x;
 
-        int errcode = rkqs(ws_, &x, n, h, eps, &hdid, &hnext, derivs);
+        int errcode = rkqs(ws_, &x, n, n_err, h, eps, &hdid, &hnext, derivs);
         if (errcode)
             break;
 
@@ -225,7 +229,13 @@ int integrate(double* ystart, int n, double x1, double x2, double eps, double h1
 
 template <typename F>
 int integrateCallable(double* y, int n, double x1, double x2, double eps, double h1, F&& derivs) {
-    return detail::integrate(y, n, x1, x2, eps, h1, std::forward<F>(derivs));
+    return detail::integrate(y, n, n, x1, x2, eps, h1, std::forward<F>(derivs));
+}
+
+template <typename F>
+int integrateCallable(double* y, int n, int n_err, double x1, double x2, double eps, double h1,
+                      F&& derivs) {
+    return detail::integrate(y, n, n_err, x1, x2, eps, h1, std::forward<F>(derivs));
 }
 
 // detail::integrate / rkqs / rkck with n == 1, each expression written as it

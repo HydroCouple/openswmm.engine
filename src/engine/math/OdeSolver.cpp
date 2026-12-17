@@ -111,7 +111,7 @@ OdeWorkspace& workspace(int n) {
 // Contract: openswmm::ode::integrate.
 int integrate(double* ystart, int n, double x1, double x2, double eps, double h1,
               const DerivFunc& derivs) {
-    return detail::integrate(ystart, n, x1, x2, eps, h1, derivs);
+    return detail::integrate(ystart, n, n, x1, x2, eps, h1, derivs);
 }
 
 // ============================================================================

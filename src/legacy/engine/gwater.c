@@ -99,6 +99,13 @@ static TGroundwater* GW;       // groundwater object being analyzed
 static MathExpr* LatFlowExpr;  // user-supplied lateral GW flow expression
 static MathExpr* DeepFlowExpr; // user-supplied deep GW flow expression
 
+// Integrals over the step (ft) of the four fluxes the integration removed,
+// booked by the mass balance instead of the end-of-step rates (#274)
+static double StepUpperEvap;
+static double StepLowerEvap;
+static double StepLowerLoss;
+static double StepGWFlow;
+
 //-----------------------------------------------------------------------------
 //  External Functions (declared in funcs.h)
 //-----------------------------------------------------------------------------
@@ -513,7 +520,7 @@ double gwater_getVolume(int subcatchIndex) {
  */
 void gwater_getGroundwater(int j, double evap, double infil, double tStep) {
     int n;           // node exchanging groundwater
-    double x[2];     // upper moisture content & lower depth
+    double x[6];     // upper moisture content & lower depth
     double vUpper;   // upper vol. available for percolation
     double nodeFlow; // max. possible GW flow from node
 
@@ -599,7 +606,16 @@ void gwater_getGroundwater(int j, double evap, double infil, double tStep) {
 
     // --- integrate eqns. for d(Theta)/dt and d(LowerDepth)/dt
     //     NOTE: ODE solver must have been initialized previously
-    odesolve_integrate(x, 2, 0, tStep, GWTOL, tStep, getDxDt);
+    //     x[2..5] accumulate the upper evaporation, lower evaporation, deep
+    //     loss and lateral flow (ft) as passive components that never steer
+    //     the step, so theta and the lower depth are what a 2-equation
+    //     system gives (#274)
+    x[2] = x[3] = x[4] = x[5] = 0.0;
+    odesolve_integrate_partial(x, 6, 2, 0, tStep, GWTOL, tStep, getDxDt);
+    StepUpperEvap = x[2];
+    StepLowerEvap = x[3];
+    StepLowerLoss = x[4];
+    StepGWFlow = x[5];
 
     // --- keep state variables within allowable bounds
     x[THETA] = MAX(x[THETA], A.wiltingPoint);
@@ -650,10 +666,14 @@ void updateMassBal(double area, double tStep) {
     double ft2sec = area * tStep;
 
     vInfil = Infil * ft2sec;
-    vUpperEvap = UpperEvap * ft2sec;
-    vLowerEvap = LowerEvap * ft2sec;
-    vLowerPerc = LowerLoss * ft2sec;
-    vGwater = 0.5 * (GW->oldFlow + GW->newFlow) * ft2sec;
+    // --- the step's integrated fluxes, not the end-of-step rates: EPA SWMM
+    //     5.2.4 booked the latter and the trapezoid of the old and new
+    //     lateral flow, which over a 1 h dry step left 6 % of the
+    //     groundwater budget unaccounted for (#274)
+    vUpperEvap = StepUpperEvap * area;
+    vLowerEvap = StepLowerEvap * area;
+    vLowerPerc = StepLowerLoss * area;
+    vGwater = StepGWFlow * area;
     massbal_updateGwaterTotals(vInfil, vUpperEvap, vLowerEvap, vLowerPerc, vGwater);
 }
 
@@ -746,6 +766,12 @@ void getDxDt(double t, double* x, double* dxdt) {
         dxdt[LOWERDEPTH] = qLower / denom;
     else
         dxdt[LOWERDEPTH] = 0.0;
+
+    // --- passive components (#274): the fluxes the step removes
+    dxdt[2] = UpperEvap;
+    dxdt[3] = LowerEvap;
+    dxdt[4] = LowerLoss;
+    dxdt[5] = GWFlow;
 }
 
 //=============================================================================

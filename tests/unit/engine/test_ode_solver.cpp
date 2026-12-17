@@ -109,6 +109,55 @@ TEST(OdeSolver, WorkerThreadsMatchMainThreadExactly) {
 // FindRoot basic tests
 // ============================================================================
 
+TEST(OdeSolver, PassiveComponentsLeaveTheControlledOnesBitIdentical) {
+    // Two coupled states with two passive integrals riding along (#274: the
+    // groundwater fluxes). The error norm and the step control look only at
+    // the first n_err components, so the states must be bit-for-bit what the
+    // two-equation system gives, and the passive components must carry the
+    // integrals of their rates.
+    auto rates = [](double, double* y, double* dydt) {
+        dydt[0] = -0.7 * y[0] + 0.3 * y[1];
+        dydt[1] = 0.2 * y[0] - 1.1 * y[1];
+    };
+    auto rates_with_passives = [&rates](double t, double* y, double* dydt) {
+        rates(t, y, dydt);
+        dydt[2] = y[0];  // integral of y0
+        dydt[3] = -y[1]; // minus the integral of y1
+    };
+    double states[2] = {1.0, 0.5};
+    double with_passives[4] = {1.0, 0.5, 0.0, 0.0};
+    ASSERT_EQ(openswmm::ode::integrateCallable(states, 2, 0.0, 3.0, 1e-6, 0.5, rates),
+              openswmm::ode::ODE_OK);
+    ASSERT_EQ(openswmm::ode::integrateCallable(with_passives, 4, 2, 0.0, 3.0, 1e-6, 0.5,
+                                               rates_with_passives),
+              openswmm::ode::ODE_OK);
+    EXPECT_EQ(states[0], with_passives[0]);
+    EXPECT_EQ(states[1], with_passives[1]);
+
+    // The passive integrals agree with a fully controlled 4-component run to
+    // the integration tolerance (they take the same Cash-Karp stages; only
+    // the step sequence differs).
+    double controlled[4] = {1.0, 0.5, 0.0, 0.0};
+    ASSERT_EQ(
+        openswmm::ode::integrateCallable(controlled, 4, 0.0, 3.0, 1e-6, 0.5, rates_with_passives),
+        openswmm::ode::ODE_OK);
+    EXPECT_NEAR(with_passives[2], controlled[2], 1e-5);
+    EXPECT_NEAR(with_passives[3], controlled[3], 1e-5);
+    EXPECT_GT(with_passives[2], 0.0);
+    EXPECT_LT(with_passives[3], 0.0);
+
+    // n_err outside 1..n is refused before anything is touched.
+    double untouched[4] = {1.0, 0.5, 0.0, 0.0};
+    EXPECT_EQ(
+        openswmm::ode::integrateCallable(untouched, 4, 0, 0.0, 3.0, 1e-6, 0.5, rates_with_passives),
+        openswmm::ode::ODE_TOO_MANY);
+    EXPECT_EQ(
+        openswmm::ode::integrateCallable(untouched, 4, 5, 0.0, 3.0, 1e-6, 0.5, rates_with_passives),
+        openswmm::ode::ODE_TOO_MANY);
+    EXPECT_EQ(untouched[0], 1.0);
+    EXPECT_EQ(untouched[2], 0.0);
+}
+
 TEST(FindRoot, NewtonSquareRoot) {
     // Find x such that x^2 - 2 = 0 → x = sqrt(2)
     double root = 1.5;

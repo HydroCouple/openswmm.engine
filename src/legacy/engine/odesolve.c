@@ -42,7 +42,7 @@ double* dydx;  // derivatives of y
 double* ak;    // derivatives at intermediate points
 
 // function that integrates over an error-controlled stepsize
-int rkqs(double* x, int n, double htry, double eps, double* hdid, double* hnext,
+int rkqs(double* x, int n, int nErr, double htry, double eps, double* hdid, double* hnext,
          void (*derivs)(double, double*, double*));
 
 // function that performs the Runge-Kutta integration step
@@ -135,11 +135,26 @@ int odesolve_integrate(double ystart[], int n, double x1, double x2, double eps,
 //   new values of y at the end of the integration interval.
 //---------------------------------------------------------------
 {
+    return odesolve_integrate_partial(ystart, n, n, x1, x2, eps, h1, derivs);
+}
+
+/**
+ * @brief odesolve_integrate() whose error control looks only at the first
+ *        nErr components.
+ *
+ * Components nErr..n-1 are passive: integrated with the same Cash-Karp
+ * stages but excluded from the error norm and the step-size control, so the
+ * first nErr components take exactly the steps an nErr-component system
+ * would (#274: the groundwater fluxes ride along with the state).
+ * @return As odesolve_integrate(); one when nErr is outside 1..n.
+ */
+int odesolve_integrate_partial(double ystart[], int n, int nErr, double x1, double x2, double eps,
+                               double h1, void (*derivs)(double, double*, double*)) {
     int i, errcode, nstp;
     double hdid, hnext;
     double x = x1;
     double h = h1;
-    if (nmax < n)
+    if (nmax < n || nErr < 1 || nErr > n)
         return 1;
     for (i = 0; i < n; i++)
         y[i] = ystart[i];
@@ -149,7 +164,7 @@ int odesolve_integrate(double ystart[], int n, double x1, double x2, double eps,
             yscal[i] = fabs(y[i]) + fabs(dydx[i] * h) + TINY;
         if ((x + h - x2) * (x + h - x1) > 0.0)
             h = x2 - x;
-        errcode = rkqs(&x, n, h, eps, &hdid, &hnext, derivs);
+        errcode = rkqs(&x, n, nErr, h, eps, &hdid, &hnext, derivs);
         if (errcode)
             break;
         if ((x - x2) * (x2 - x1) >= 0.0) {
@@ -178,7 +193,7 @@ int odesolve_integrate(double ystart[], int n, double x1, double x2, double eps,
  * two when a rejected step becomes too small to change the coordinate.
  * @pre Current y, dydx and yscal arrays are initialized by odesolve_integrate().
  */
-int rkqs(double* x, int n, double htry, double eps, double* hdid, double* hnext,
+int rkqs(double* x, int n, int nErr, double htry, double eps, double* hdid, double* hnext,
          void (*derivs)(double, double*, double*))
 //---------------------------------------------------------------
 //   Fifth-order Runge-Kutta integration step with monitoring of
@@ -198,8 +213,10 @@ int rkqs(double* x, int n, double htry, double eps, double* hdid, double* hnext,
         rkck(xold, n, h, derivs);
 
         // --- compute scaled maximum error
+        //     over the first nErr components only: the rest ride along as
+        //     passive integrals (#274) and never steer the step size
         errmax = 0.0;
-        for (i = 0; i < n; i++) {
+        for (i = 0; i < nErr; i++) {
             err = fabs(yerr[i] / yscal[i]);
             if (err > errmax)
                 errmax = err;
