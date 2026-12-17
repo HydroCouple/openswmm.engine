@@ -663,3 +663,48 @@ TEST(SentinelParityControls, ClockTimeMidnightRuleFiresJustBeforeMidnight) {
     EXPECT_TRUE(contains(rpt, "00:00:06 Link P1 setting changed to   1.00 by Control MIDNIGHT"))
         << rpt;
 }
+
+// ---------------------------------------------------------------------------
+// #277 (SWMM 5 Lean finding 15): under RULE_STEP 5 min a TIME = 0:06:00
+// premise lies between two rule evaluations; it fires at the nearer one
+// (0:05:00). Before the fix the window was half the 60 s routing step and the
+// rule never fired.
+// ---------------------------------------------------------------------------
+TEST(SentinelParityControls, TimePremiseBetweenRuleEvaluationsFiresAtTheNearerOne) {
+    std::string rpt;
+    ASSERT_EQ(run_model("sentinel_controls_time_between_rule_steps", rpt), SWMM_OK) << rpt;
+    EXPECT_TRUE(contains(rpt, "00:05:00 Link P1 setting changed to   0.00 by Control SIXMIN"))
+        << rpt;
+}
+
+// Run a deck to its end and return one node's final depth (project units), or
+// -1 when the run fails.
+static double final_node_depth(const std::string& stem, const char* node) {
+    const std::string inp = stem + ".inp", rpt = stem + ".rpt", out = stem + ".out";
+    SWMM_Engine e = swmm_engine_create();
+    double depth = -1.0;
+    if (swmm_engine_open(e, inp.c_str(), rpt.c_str(), out.c_str(), nullptr) == SWMM_OK &&
+        swmm_engine_initialize(e) == SWMM_OK && swmm_engine_start(e, 1) == SWMM_OK) {
+        double elapsed = 0.0;
+        while (swmm_engine_step(e, &elapsed) == SWMM_OK && elapsed > 0.0) {
+        }
+        const int idx = swmm_node_index(e, node);
+        if (idx >= 0)
+            swmm_node_get_depth(e, idx, &depth);
+        swmm_engine_end(e);
+    }
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    return depth;
+}
+
+// ---------------------------------------------------------------------------
+// #276 (SWMM 5 Lean finding 17): a PID orifice holds a storage at 6 ft under
+// RULE_STEP 5 min. The controller now integrates over the rule step and holds
+// 6.000 ft; before the fix it used the 10 s routing step and the pond stood at
+// 4.69 ft after 12 h, still rising.
+// ---------------------------------------------------------------------------
+TEST(SentinelParityControls, PidUnderRuleStepHoldsThePondAtItsTarget) {
+    const double depth = final_node_depth("pid_pond_rule_step_05", "STOR1");
+    EXPECT_NEAR(depth, 6.0, 0.05) << depth;
+}

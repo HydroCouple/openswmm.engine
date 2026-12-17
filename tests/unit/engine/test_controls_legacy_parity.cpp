@@ -634,3 +634,52 @@ TEST_F(ControlsParityTest, ClockTimeEqualityAwayFromMidnightIsUnchanged) {
     eng.evaluate(ctx, ctx.current_date, 7.0);
     EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 1.0);
 }
+
+// ============================================================================
+// #277 (SWMM 5 Lean finding 15) — under RULE_STEP an equality time premise
+// fires at the nearer rule evaluation
+// ============================================================================
+
+// Rules every 5 min, routing every 60 s, target 0:06:00. The window is half
+// a rule step either side of the evaluation, so 360 s lies in the one at
+// 300 s. Legacy 5.2.4 kept half a routing step (30 s) and never fired.
+TEST_F(ControlsParityTest, TimeEqualityBetweenRuleEvaluationsFiresAtTheNearerOne) {
+    ControlEngine eng;
+    const char* rule = "RULE SixMin\n"
+                       "IF SIMULATION TIME = 0:06:00\n"
+                       "THEN PUMP P1 STATUS = OFF\n";
+    ASSERT_EQ(eng.parseRuleText(rule, ctx), 1);
+    ctx.options.rule_step = 300.0;
+
+    double fired_at = -1.0;
+    for (int t_sec = 0; t_sec <= 600; t_sec += 60) {
+        ctx.current_time = static_cast<double>(t_sec);
+        ctx.current_date = openswmm::datetime::addSeconds(ctx.options.start_date, ctx.current_time);
+        const bool on_grid = (t_sec % 300) == 0;
+        eng.evaluate(ctx, ctx.current_date, 60.0, on_grid);
+        if (fired_at < 0.0 && ctx.links.target_setting[0] == 0.0)
+            fired_at = ctx.current_time;
+    }
+    EXPECT_DOUBLE_EQ(fired_at, 300.0);
+}
+
+// ============================================================================
+// #276 (SWMM 5 Lean finding 17) — a PID action integrates over the rule step
+// ============================================================================
+
+// kp 1, integral time 1 min, no derivative: the first update is
+// kp * (e0 + e0 * dt_min / ki) with e0 = (setpoint - depth) / setpoint = 0.5.
+// Over the 5 min rule step that is 0.5 + 2.5 = 3.0 on top of the setting 1.0;
+// over the 60 s routing step it was 1.0.
+TEST_F(ControlsParityTest, PidIntegratesOverTheRuleStep) {
+    ControlEngine eng;
+    const char* rule = "RULE Hold\n"
+                       "IF NODE J1 DEPTH <> 1\n"
+                       "THEN PUMP P1 SETTING = PID 1 1 0\n";
+    ASSERT_EQ(eng.parseRuleText(rule, ctx), 1);
+    ctx.nodes.depth[0] = 0.5;
+    ctx.options.rule_step = 300.0;
+
+    eng.evaluate(ctx, ctx.options.start_date, 60.0, true);
+    EXPECT_NEAR(ctx.links.target_setting[0], 4.0, 1e-9);
+}

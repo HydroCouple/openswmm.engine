@@ -376,9 +376,14 @@ int evaluateControlRules(DateTime currentDate, double routingStep) {
     for (j = 0; j < Nobjects[LINK]; j++)
         link_setTargetSetting(j);
 
-    // --- evaluate control rules if next evaluation time reached
+    // --- evaluate control rules if next evaluation time reached, over the
+    //     time since the previous evaluation: the rule step when RuleStep > 0
+    //     (an equality time premise fires at the nearer rule evaluation and a
+    //     PID action integrates over the whole interval, #276 #277), else the
+    //     routing step
     if (RuleStep == 0 || fabs(NewRoutingTime - NewRuleTime) < 1.0) {
-        controls_evaluate(currentDate, currentDate - StartDateTime, routingStep / SECperDAY);
+        double ruleInterval = (RuleStep > 0) ? (double)RuleStep : routingStep;
+        controls_evaluate(currentDate, currentDate - StartDateTime, ruleInterval / SECperDAY);
     }
 
     // --- change each link's actual setting if it differs from its target

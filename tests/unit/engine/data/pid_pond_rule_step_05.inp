@@ -1,0 +1,57 @@
+[TITLE]
+#276 (SWMM 5 Lean finding 17): a PID action under RULE_STEP must integrate over the rule step,
+not the routing step. Storage fed 50 cfs, bottom orifice to an outfall under a PID that holds
+the depth at 6 ft (kp -0.5, ki 10 min, kd 0); RULE_STEP 00:05:00, ROUTING_STEP 10 s.
+
+[OPTIONS]
+FLOW_UNITS           CFS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2026
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2026
+REPORT_START_TIME    00:00:00
+END_DATE             01/01/2026
+END_TIME             12:00:00
+REPORT_STEP          00:05:00
+ROUTING_STEP         10
+RULE_STEP            00:05:00
+VARIABLE_STEP        0
+INERTIAL_DAMPING     PARTIAL
+NORMAL_FLOW_LIMITED  BOTH
+FORCE_MAIN_EQUATION  H-W
+
+[STORAGE]
+;;Name  Elev  MaxDepth  InitDepth  Shape       CurveCoeff  Exponent  Constant
+STOR1   100   20        0          FUNCTIONAL  0           0         10000
+
+[OUTFALLS]
+;;Name  Elev  Type  Gated
+OUT1    90    FREE  NO
+
+[ORIFICES]
+;;Name  FromNode  ToNode  Type    Offset  Cd    Gated  CloseTime
+OR1     STOR1     OUT1    BOTTOM  0       0.65  NO     0
+
+[XSECTIONS]
+;;Link  Shape        Geom1  Geom2  Geom3  Geom4
+OR1     RECT_CLOSED  4      4      0      0
+
+[INFLOWS]
+;;Node  Constituent  TimeSeries  Type  Mfactor  Sfactor  Baseline
+STOR1   FLOW         TS1         FLOW  1.0      1.0
+
+[TIMESERIES]
+;;Name  Date  Time  Value
+TS1           0     50
+TS1           24    50
+
+[CONTROLS]
+RULE HOLD6
+IF NODE STOR1 DEPTH <> 6
+THEN ORIFICE OR1 SETTING = PID -0.5 10 0
+
+[REPORT]
+INPUT     NO
+CONTROLS  NO
+NODES     ALL
+LINKS     ALL

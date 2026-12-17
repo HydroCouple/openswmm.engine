@@ -223,11 +223,16 @@ int ControlEngine::evaluate(SimulationContext& ctx, double current_date, double 
     elapsed_days_ = current_date - ctx.options.start_date;
     const double current_time = current_date; // threaded to the value getters
 
-    // dt is passed in seconds (matches the rest of stepRouting).  Convert
-    // to days so compareTimes() tolerances are in the same unit as the
-    // LHS for SIM_TIME / CLOCK_TIME / LINK_TIMEOPEN / LINK_TIMECLOSED.
-    // (P0-C03 — legacy routing.c:289 passes routingStep/SECperDAY.)
-    const double dt_days = dt / constants::SEC_PER_DAY;
+    // dt is passed in seconds (matches the rest of stepRouting). Under
+    // RULE_STEP the rules run once per rule step, so the time since the
+    // previous evaluation is the rule step, not the routing step: an
+    // equality time premise fires at the nearer rule evaluation (#277) and
+    // a PID action integrates over the whole interval (#276). Convert to
+    // days so compareTimes() tolerances are in the same unit as the LHS
+    // for SIM_TIME / CLOCK_TIME / LINK_TIMEOPEN / LINK_TIMECLOSED.
+    // (P0-C03 — legacy routing.c passes the same interval / SECperDAY.)
+    const double interval = ctx.options.rule_step > 0.0 ? ctx.options.rule_step : dt;
+    const double dt_days = interval / constants::SEC_PER_DAY;
     const double half_step = dt_days / 2.0;
     pending_actions_.clear();
 
@@ -303,7 +308,7 @@ int ControlEngine::evaluate(SimulationContext& ctx, double current_date, double 
                     (void)evaluatePremise(ctx, rules_[ur].premises.back(), current_time, half_step);
                 }
             }
-            updateActionValue(a, ctx, current_time, dt);
+            updateActionValue(a, ctx, current_time, interval);
             PendingAction pa;
             pa.link_idx = a.link_idx;
             pa.value = a.value;
@@ -689,7 +694,7 @@ double ControlEngine::computePIDSetting(PIDState& pid, double control_value, dou
     if (dt <= 0.0)
         return current_setting;
 
-    // legacy getPIDSetting receives tStep = routingStep / SECperDAY (days)
+    // legacy getPIDSetting receives tStep = interval / SECperDAY (days)
     // and forms minutes as dt *= 1440.0 — the same two roundings here, not
     // dt / 60 (an ulp apart for a 20 s step, and the PID integrates it:
     // extran3-bottom-orifice-pid drifted from period 41).

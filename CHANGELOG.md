@@ -23,6 +23,19 @@ retroactive.
 
 ## [Unreleased]
 
+- **Control rules under `RULE_STEP` are evaluated over the rule step (both engines).** With
+  `RULE_STEP` > 0 the rules run once per rule step, but an equality time premise (`TIME =`,
+  `CLOCKTIME =`, `TIMEOPEN =`, `TIMECLOSED =`) still matched only within half a routing step of its
+  target, so a target between two evaluations never fired (SWMM 5 Lean finding 15), and a PID action
+  integrated and differentiated over the routing step as if only that much time had passed, so a
+  pond held at a 6 ft target stood at 4.69 ft / 2.29 ft after 12 h under 5 / 15 min rule steps
+  where `RULE_STEP 0` held 6.03 ft (finding 17). Both engines now pass the time since the previous
+  evaluation, the rule step or the routing step when `RULE_STEP` is 0, to the premise window and to
+  the PID: the premise fires at the nearer rule evaluation and the controller integrates the time that
+  passed (the 5 min rule step now holds 6.00 ft). Decks with `RULE_STEP 0` are byte-identical (both
+  corpora). This departs from EPA SWMM 5.2.4.
+  (#276, #277)
+
 - 2D (CPU marcher): inside a FULL_SWE macro cycle the finite-range scan before each substep's face
   firings walks only the cells of the tiers fired since the last scan instead of every active cell;
   the refused cell and every result are unchanged (#332).
