@@ -519,6 +519,15 @@ void snow_plowSnow(int subcatchIndex, double tStep)
                     f = 0.0;
                 if (f > 0.0) {
                     f = snowpack->fArea[SNOW_PLOWABLE] / f;
+                    // --- the snow moves as a depth, so the donor/receiver
+                    //     (non-LID) area ratio is part of the conversion (#286;
+                    //     EPA SWMM 5.2.4 scales only by the subarea fractions,
+                    //     which creates or loses water when the two
+                    //     subcatchments differ in size)
+                    f *= (Subcatch[m].area - Subcatch[m].lidArea) > 0.0
+                             ? (Subcatch[subcatchIndex].area - Subcatch[subcatchIndex].lidArea) /
+                                   (Subcatch[m].area - Subcatch[m].lidArea)
+                             : 0.0;
                     Subcatch[m].snowpack->wsnow[SNOW_PERV] += Snowmelt[k].sfrac[4] * exc * f;
                     sfracTotal += Snowmelt[k].sfrac[4];
                 }

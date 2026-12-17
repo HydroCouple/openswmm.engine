@@ -1160,6 +1160,89 @@ TEST(SnowEngineIntegration, ADegreeDayPackMeltsWhenSteppedThroughTheEngine) {
 // subcatchment has a snowpack or an aquifer: a model with neither (city-scale
 // roof subcatchments) runs with empty snow, UEB and groundwater arrays, and a
 // pack-less subcatchment still answers the snow-state query as before.
+TEST(SnowEngineIntegration, PlowingToALargerSubcatchmentConservesTheSnowVolume) {
+    // The REMOVAL subcatchment share moves as a depth. Scaled only by the
+    // subarea fractions, a 2-acre donor plowing onto a 40-acre receiver made
+    // twenty times the water (#286; EPA SWMM 5.2.4 does this). The donor /
+    // receiver area ratio must be part of the conversion: the total snow
+    // water across both subcatchments is the same before and after the plow.
+    {
+        std::ofstream f("_snowplow_area.inp");
+        f << "[TITLE]\nplow to a larger subcatchment\n\n[OPTIONS]\n"
+             "FLOW_UNITS CFS\nFLOW_ROUTING KINWAVE\nINFILTRATION HORTON\n"
+             "START_DATE 01/01/2026\nSTART_TIME 00:00:00\n"
+             "END_DATE 01/01/2026\nEND_TIME 00:10:00\n"
+             "WET_STEP 00:05:00\nDRY_STEP 00:05:00\nROUTING_STEP 60\n"
+             "REPORT_STEP 00:05:00\n\n"
+             "[TEMPERATURE]\nTIMESERIES air_ts\n"
+             "SNOWMELT 32.0 0.5 0.6 40.0 0.0 0.0\n\n"
+             "[RAINGAGES]\nRG1 INTENSITY 0:05 1.0 TIMESERIES rain_ts\n\n"
+             "[TIMESERIES]\n"
+             "rain_ts 01/01/2026 00:00 0.0\nrain_ts 01/01/2026 01:00 0.0\n\n"
+             // Ten degrees below freezing: nothing melts, only the plow moves water.
+             "air_ts 01/01/2026 00:00 22.0\nair_ts 01/01/2026 01:00 22.0\n\n"
+             // SP1: 2 in of snow on the plowable area, plowed above 0.5 in,
+             // all of the excess sent to S2. SP2: bare receiver.
+             "[SNOWPACKS]\n"
+             "SP1 PLOWABLE   0.001 0.001 32.0 0.10 2.0 0.0 1.0\n"
+             "SP1 IMPERVIOUS 0.001 0.001 32.0 0.10 0.0 0.0 0.0\n"
+             "SP1 PERVIOUS   0.001 0.001 32.0 0.10 0.0 0.0 0.0\n"
+             "SP1 REMOVAL    0.5 0.0 0.0 0.0 0.0 1.0 S2\n"
+             "SP2 PLOWABLE   0.001 0.001 32.0 0.10 0.0 0.0 0.0\n"
+             "SP2 IMPERVIOUS 0.001 0.001 32.0 0.10 0.0 0.0 0.0\n"
+             "SP2 PERVIOUS   0.001 0.001 32.0 0.10 0.0 0.0 0.0\n"
+             "SP2 REMOVAL    0.0 0.0 0.0 0.0 0.0 0.0\n\n"
+             "[SUBCATCHMENTS]\nS1 RG1 OUT 2 50 300 0.5 0 SP1\n"
+             "S2 RG1 OUT 40 50 1000 0.5 0 SP2\n\n"
+             "[SUBAREAS]\nS1 0.01 0.1 0.02 0.02 25 OUTLET\nS2 0.01 0.1 0.02 0.02 25 OUTLET\n\n"
+             "[INFILTRATION]\nS1 3.0 0.5 4 7 0\nS2 3.0 0.5 4 7 0\n\n"
+             "[OUTFALLS]\nOUT 9.0 FREE  NO\n\n"
+             "[REPORT]\nINPUT NO\n";
+    }
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_NE(e, nullptr);
+    ASSERT_EQ(swmm_engine_open(e, "_snowplow_area.inp", "_snowplow_area.rpt", "_snowplow_area.out",
+                               nullptr),
+              SWMM_OK)
+        << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK) << swmm_get_last_error_msg(e);
+
+    auto& eng = *static_cast<SWMMEngine*>(e);
+    const auto& ctx = eng.context();
+    const auto& sn = eng.snowSolver().state();
+    ASSERT_EQ(ctx.n_subcatches(), 2);
+    ASSERT_GE(ctx.subcatches.snowpack[0], 0);
+    ASSERT_GE(ctx.subcatches.snowpack[1], 0);
+    // Snow water volume over both subcatchments (ft of SWE times subarea
+    // fraction times the subcatchment's area; the unit of area cancels).
+    const auto snowVolume = [&]() {
+        double v = 0.0;
+        for (int sc = 0; sc < 2; ++sc)
+            for (int k = SNOW_PLOWABLE; k <= SNOW_PERV; ++k) {
+                const auto idx = static_cast<std::size_t>(sc * N_SUBAREAS + k);
+                v += (sn.wsnow[idx] + sn.fw[idx]) * sn.fArea[idx] * ctx.subcatches.area[sc];
+            }
+        return v;
+    };
+    const double before = snowVolume();
+    ASSERT_GT(before, 0.0) << "the deck built no initial snow on S1";
+
+    double elapsed = 0.0;
+    ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK) << swmm_get_last_error_msg(e);
+    const double after = snowVolume();
+    const auto s2_perv = static_cast<std::size_t>(1 * N_SUBAREAS + SNOW_PERV);
+    EXPECT_GT(sn.wsnow[s2_perv], 0.0) << "nothing was plowed onto S2";
+    swmm_engine_end(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+
+    // Before the fix the receiver gained the donor's depth without the
+    // 2 / 40 area ratio, so the total was about twenty times the initial.
+    EXPECT_NEAR(after, before, before * 1e-9)
+        << "snow water before " << before << ", after the plow " << after;
+}
+
 TEST(SnowEngineIntegration, SnowAndGroundwaterStateIsAllocatedOnlyWhenUsed) {
     auto deck = [](const char* path, bool with_pack) {
         std::ofstream f(path);

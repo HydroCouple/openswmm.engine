@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **Snow plowed to another subcatchment now carries the donor/receiver area ratio (both engines;
+  results change only for decks that plow to a subcatchment of a different size).** EPA SWMM
+  5.2.4 moves the `[SNOWPACKS] REMOVAL` subcatchment share as a depth scaled only by the plowable
+  and pervious area fractions, so a 1 ha donor plowing onto a 20 ha receiver created water
+  (−1.33 % runoff continuity on the reporting deck; equal areas closed). The ratio of the two
+  subcatchments' non-LID areas is now part of the conversion for every receiver; 6.0 applied it
+  only for completed snow sources and external receivers. This departs from EPA SWMM 5.2.4.
+  (#286)
 - **Results change for every deck with evaporation on a pervious subarea: infiltration now sees
   the ponded depth left after surface evaporation (both engines).** EPA SWMM 5.2.4 limits
   surface evaporation to the ponded depth and then lets every infiltration model cap itself at
