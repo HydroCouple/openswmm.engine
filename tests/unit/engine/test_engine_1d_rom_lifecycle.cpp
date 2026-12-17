@@ -890,21 +890,22 @@ TEST(SwmmEngine1DRomLifecycle, StructureSecantKeepsDeterministicRunBitIdentical)
 #endif
 
 
-// D10 (L-9 commit 6): the surcharged bands are a ranking only under NODE_CONTINUITY EXPLICIT, so the
-// engine records a report warning there, and stays silent under SEMI_IMPLICIT.
+// D10 (L-9 commit 6) and swmm6_rel ab848c45: surcharged-junction bands are a ranking only with
+// SURCHARGE_METHOD EXTRAN under either NODE_CONTINUITY mode, so the engine records one report warning
+// whenever the sidecar runs; no sidecar, no warning.
 namespace {
 int countExplicitWarnings(SWMM_Engine eng) {
     int n = 0;
     const int cnt = swmm_get_warning_count(eng);
     for (int i = 0; i < cnt; ++i) {
         const char* w = swmm_get_warning_at(eng, i);
-        if (w && std::string(w).find("NODE_CONTINUITY EXPLICIT") != std::string::npos) ++n;
+        if (w && std::string(w).find("surcharged junctions are a ranking only") != std::string::npos) ++n;
     }
     return n;
 }
 }  // namespace
 
-TEST(SwmmEngine1DRomLifecycle, ExplicitNodeContinuityRecordsRankingOnlyWarning) {
+TEST(SwmmEngine1DRomLifecycle, SurchargedBandsRecordRankingOnlyWarningInBothContinuityModes) {
     const fs::path dir = fs::current_path() / "1d_rom_lifecycle_out";
     fs::create_directories(dir);
 
@@ -916,7 +917,7 @@ TEST(SwmmEngine1DRomLifecycle, ExplicitNodeContinuityRecordsRankingOnlyWarning) 
     auto semi = driveRun(dir, "warn_semi",
                          "\n[OPTIONS]\nNODE_CONTINUITY SEMI_IMPLICIT\n\n[UNCERTAINTY]\n1D MANNINGS_N 0.20\n");
     ASSERT_NE(semi.eng, nullptr);
-    EXPECT_EQ(countExplicitWarnings(semi.eng), 0);
+    EXPECT_EQ(countExplicitWarnings(semi.eng), 1);
     swmm_engine_close(semi.eng); swmm_engine_destroy(semi.eng);
 
     auto none = driveRun(dir, "warn_none", "");

@@ -14858,15 +14858,17 @@ void SWMMEngine::buildROM1D() noexcept {
             "(a ranking only) (docs/uncertainty/USER_GUIDE.md, limitation 10a).", 0);
     }
 
-    // D10 (L-9): under NODE_CONTINUITY EXPLICIT the surcharged plateau carries
-    // no storage, so the Manning plane cannot follow a member's jump: the
-    // surcharged band is a ranking only. Bellinge runs SEMI_IMPLICIT.
-    if (ctx_.options.node_continuity == NodeContinuity::EXPLICIT) {
+    // D10 (L-9) and swmm6_rel ab848c45: with SURCHARGE_METHOD EXTRAN a surcharged
+    // junction carries no storage (under EXPLICIT by design, under SEMI_IMPLICIT its
+    // capacitance fades to zero), so the Manning plane cannot follow a member's jump
+    // when the pipe seals: surcharged-junction bands are a ranking only, in either
+    // continuity mode. One warning per run.
+    if (ctx_.options.surcharge_method == 0) {
         push_report_warning(
-            "WARNING: under NODE_CONTINUITY EXPLICIT the 1D uncertainty bands of surcharged "
-            "nodes are a ranking only (the zero-storage surcharge plateau cannot follow a "
-            "member's roughness jump); use NODE_CONTINUITY SEMI_IMPLICIT for calibrated "
-            "surcharged bands (docs/uncertainty/USER_GUIDE.md).", 0);
+            "WARNING: the 1D uncertainty bands of surcharged junctions are a ranking only "
+            "(a surcharged EXTRAN junction carries no storage, so the band cannot follow a "
+            "member's jump when the pipe seals); free-surface bands are not affected "
+            "(docs/uncertainty/USER_GUIDE.md).", 0);
     }
 
     // Forward to the 2D module so per-member coupling heads can be read at

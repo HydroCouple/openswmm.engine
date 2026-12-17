@@ -29,7 +29,7 @@ label, applied uniformly from `tests/regression/mc_quantiles.hpp`.
 |---|---|---|---|---|
 | PR-10 free-surface chain | 0.102 → 0.097 (old fixture) → 1.961 (P8 fixture) → 1.177 (H5b) → **1.210** (H14) | 0.20 → 0.94 → 0.867 → **0.993** | **green since P8** | **calibrated** since H5b (`alpha_free = 0.6` closes most of H13); H14 gates its steep reaches too |
 | H5 surcharged, EXPLICIT | 0.033 → 0.033 → 0.694 (H5b) → 0.781 (H14) → **0.322** (L-9 joint law, 2026-12-10) | 0.38 → 0.69 → 0.73 → **0.710** | not asserted since L-9 (owner decision D10) | ranking only, documented limitation: zero-storage surcharge under EXPLICIT; report warning; use SEMI_IMPLICIT |
-| H5 surcharged, SEMI_IMPLICIT | 1.031 → 0.982 → 5.446 (H5b) → 1.208 (H14) → **0.988** (L-9 joint law, 2026-12-10) | 0.51 → 0.842 → 0.832 → **0.866** | **green** (ceiling 3.0 never moved) | **calibrated** (0.866 ≥ 0.80, 0.988 ≤ 1.5); the surcharged band of the 2026-12-10 law, see its section |
+| H5 surcharged, SEMI_IMPLICIT | 1.031 → 0.982 → 5.446 (H5b) → 1.208 (H14) → **0.988** (L-9 joint law, 2026-12-10) | 0.51 → 0.842 → 0.832 → **0.866** | **green** (ceiling 3.0 never moved) | **ranking only** after the December merge (0.739 / 0.684; was calibrated 0.866 / 0.988 before swmm6_rel ab848c45), see "Surcharged chain under SEMI_IMPLICIT after the December merge" |
 | H11 front passage, phase coordinate | 1.354 → 1.295 → 1.290 (H5b) → 1.181 (after H17/H18, before the joint law) → **1.061** (L-9 joint law, 2026-12-10) | 0.83 → 0.829 → 0.959 (after H17/H18) → **0.919** | passes [0.5, 2] | **calibrated** (0.919 ≥ 0.80, 1.061 ≤ 1.5; floor asserted); the phase channel itself is gone, the front timing now comes from the plane's conduit lag |
 | H11 amplitude-only baseline (ungated) | 0.009 → **0.009** | **0.05** | ungated | superseded by H11 |
 | SR-5 soft rain, FULL | 0.822 → 0.710 → **0.976** (SR-6) | 0.76 → **0.88** | passes | **calibrated** since SR-6 (floor asserted) |
@@ -4239,6 +4239,16 @@ the gate for L-1 or for this change; the cross-vendor review ran it (2026-12-10)
 The three remaining samples are the storages G71F04R, G71F05R and G71F320 at one report (06:35); no other
 sample exceeds 0.3. They are the nodes of the open stage-2 item below. The bound of 0.5 is unchanged and the
 test stays red until that item is fixed. Outputs: `data/l9_impl/review/`.
+
+**Surcharged chain under SEMI_IMPLICIT after the December merge.** Upstream commit ab848c45 makes the capacitance of a surcharged EXTRAN junction fade to zero under SEMI_IMPLICIT (exp(-15 (y - y_crown)/y_crown)). The surcharged-chain cell (`RomCoverageSurcharged.SemiImplicitContinuity`) is now a documented limitation, ranking only; its member-coverage floor is printed, not asserted. Free-surface bands are unaffected.
+
+| State | Member coverage / median width ratio | Status |
+|---|---|---|
+| Before the merge (3350b36a line) | 0.866 / 0.988 | calibrated |
+| Merge bf92e692 | 0.739 / 0.684 | ranking only |
+| Sidecar node storage following the engine's fade (prototype, not adopted; sidecar field maximum 33 -> 375 ft per unit coefficient) | 0.758 / 0.746 | ranking only |
+
+Cause: the storage the engine shows the J5 head was 460 ft2 before, is 42-97 ft2 while the pipe seals and climbs, and is 1,500-1,880 ft2 on the next pipe's shelf. Members with a roughness multiplier of 0.855-0.946 are still up to 15 ft below the deterministic run at 3600 s, and a band scaled from one slope cannot cover that staircase. The EXPLICIT cell is unchanged at 0.710 / 0.322. The engine now records the ranking-only report warning under both continuity modes with EXTRAN.
 
 **Open items.**
 - Trunk band 1.29× wide in 06:30–08:00, from the release of carried volume at crown entry. Assigned to L-2.
