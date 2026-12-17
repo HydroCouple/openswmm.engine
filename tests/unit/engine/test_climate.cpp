@@ -149,6 +149,24 @@ TEST(DailyClimate, MonthlyAdjustmentApplied) {
     EXPECT_NEAR(state.evap_rate, 1.5e-6, 1e-12);
 }
 
+TEST(DailyClimate, NegativeAdjustmentIsFlooredAtZero) {
+    // A -3 mm/day adjustment on a 1 mm/day rate gave -2 mm/day in EPA SWMM
+    // 5.2.4, so "evaporation" added water (#292). The adjusted rate stops at
+    // zero; an adjustment that only lowers the rate is applied in full.
+    ClimateState state;
+    state.evap_method = EvapMethod::CONSTANT;
+    state.evaprate_ucf = 1.0;
+    state.monthly_evap[0] = 1e-6;
+    state.adjust_evap[3] = -3e-6;   // April: below the source rate
+    state.adjust_evap[4] = -0.5e-6; // May: lowers the rate, stays positive
+
+    updateDailyClimate(state, 100, 3);
+    EXPECT_DOUBLE_EQ(state.evap_rate, 0.0);
+
+    updateDailyClimate(state, 130, 4);
+    EXPECT_NEAR(state.evap_rate, 0.5e-6, 1e-12);
+}
+
 TEST(DailyClimate, SaturationVaporPressureComputed) {
     ClimateState state;
     state.evap_method = EvapMethod::CONSTANT;

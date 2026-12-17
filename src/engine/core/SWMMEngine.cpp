@@ -3511,7 +3511,9 @@ void SWMMEngine::stepRunoff(double dt_routing) {
             if (abs_time >= ctx_.climate_state.next_evap_date)
                 ctx_.climate_state.evap_rate =
                     ctx_.climate_state.next_evap_rate / ucf::Ucf[ucf::EVAPRATE][unit_sys];
-            ctx_.climate_state.evap_rate += ctx_.climate_state.adjust_evap[mon];
+            // Floored at zero like climate::updateDailyClimate (#292).
+            ctx_.climate_state.evap_rate =
+                std::max(0.0, ctx_.climate_state.evap_rate + ctx_.climate_state.adjust_evap[mon]);
         } else if (ctx_.climate_state.evap_method == climate::EvapMethod::PAN &&
                    climate_file_.isOpen()) {
             // Pan evaporation from climate file × monthly pan coefficient
@@ -3520,7 +3522,8 @@ void SWMMEngine::stepRunoff(double dt_routing) {
                 // rec.evap is in user units (in/day US, mm/day SI)
                 ctx_.climate_state.evap_rate = rec.evap / ucf::Ucf[ucf::EVAPRATE][unit_sys];
                 ctx_.climate_state.evap_rate *= ctx_.options.pan_coeff[mon];
-                ctx_.climate_state.evap_rate += ctx_.climate_state.adjust_evap[mon];
+                ctx_.climate_state.evap_rate = std::max(
+                    0.0, ctx_.climate_state.evap_rate + ctx_.climate_state.adjust_evap[mon]);
             }
         }
         // legacy climate_setState ends by advancing NextEvapDate past the

@@ -1249,8 +1249,9 @@ void setEvap(DateTime theDate) {
         Evap.rate = 0.0;
     }
 
-    // --- apply climate change adjustment
-    Evap.rate += Adjust.evap[mon - 1];
+    // --- apply climate change adjustment, floored at zero: a negative rate
+    //     would add water as "evaporation" (#292; EPA SWMM 5.2.4 has no floor)
+    Evap.rate = MAX(0.0, Evap.rate + Adjust.evap[mon - 1]);
 
     // --- an API prescribed evaporation rate overrides the data-source
     //     value (applied after adjustments so the prescription is final;

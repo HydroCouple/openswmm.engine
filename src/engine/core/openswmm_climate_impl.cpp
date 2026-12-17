@@ -612,7 +612,7 @@ SWMM_ENGINE_API int swmm_climate_preview_evaporation_with_config(
         case SWMM_EVAP_MONTHLY: {
             source = evap_monthly[evap_type == SWMM_EVAP_CONSTANT ? 0 : month];
             adjustment = adjust_evap[month];
-            effective = source + adjustment;
+            effective = std::max(0.0, source + adjustment);
             break;
         }
         case SWMM_EVAP_TIMESERIES: {
@@ -630,7 +630,7 @@ SWMM_ENGINE_API int swmm_climate_preview_evaporation_with_config(
                 }
                 source = evap_current;
                 adjustment = adjust_evap[month];
-                effective = source + adjustment;
+                effective = std::max(0.0, source + adjustment);
                 if (date < x.front() || date > x.back())
                     status = SWMM_EVAP_PREVIEW_HELD;
             }
@@ -642,7 +642,7 @@ SWMM_ENGINE_API int swmm_climate_preview_evaporation_with_config(
             if (has_record && std::isfinite(record.evap)) {
                 source = record.evap * pan_coeff[month];
                 adjustment = adjust_evap[month];
-                effective = source + adjustment;
+                effective = std::max(0.0, source + adjustment);
                 last_pan_source = source;
                 last_pan_effective = effective;
                 pan_rate_seen = true;
@@ -726,7 +726,7 @@ SWMM_ENGINE_API int swmm_climate_preview_evaporation_with_config(
             if (unit_system == 0)
                 source /= openswmm::climate::MM_PER_INCH;
             adjustment = adjust_evap[month];
-            effective = source + adjustment;
+            effective = std::max(0.0, source + adjustment);
             if (!available && temp_source != SWMM_TEMP_NONE)
                 status = SWMM_EVAP_PREVIEW_MISSING;
             else if (held)

@@ -148,9 +148,11 @@ void updateDailyClimate(ClimateState& state, int day_of_year, int month) {
     // Apply monthly adjustment — legacy setEvap: Evap.rate += Adjust.evap[mon-1]
     // (the [ADJUSTMENTS] EVAP row is a rate ADDED to the source, not a factor).
     // TIMESERIES and PAN are resolved by the engine's climate step, which
-    // adds the adjustment itself.
+    // adds the adjustment itself. The adjusted rate is floored at zero: a
+    // negative rate would add water as "evaporation" (#292; EPA SWMM 5.2.4
+    // has no floor).
     if (state.evap_method != EvapMethod::TIMESERIES && state.evap_method != EvapMethod::PAN)
-        state.evap_rate += state.adjust_evap[month];
+        state.evap_rate = std::max(0.0, state.evap_rate + state.adjust_evap[month]);
 
     // Saturation vapor pressure (for snowmelt rain-on-snow)
     double ta = state.temperature;

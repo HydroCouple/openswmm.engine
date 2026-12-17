@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **A negative monthly evaporation adjustment no longer drives the evaporation rate below zero
+  (both engines; results change only where it did).** The `[ADJUSTMENTS] EVAPORATION` value is
+  added to the month's rate; EPA SWMM 5.2.4 applies no floor, so a -3 mm/day adjustment on a
+  1 mm/day rate gave -2 mm/day and "evaporation" added water (-0.108 ha-m on the reporting deck).
+  The adjusted rate is now floored at zero at every site: the daily climate step, the time-series
+  and pan paths, the source-clock groups, and the evaporation preview (`effective_rate`); the
+  legacy mirror floors `Evap.rate` the same way. A negative adjustment that never crosses zero
+  is unchanged. This departs from EPA SWMM 5.2.4. (#292)
 - **A continuity imbalance under 1 ft³ is no longer printed as 0.000 %: the runoff, groundwater and
   flow routing continuity lines, and `swmm_get_routing_report_continuity_error`, now report small
   decks' errors (both engines; `.out` files unchanged).** EPA SWMM 5.2.4 prints zero whenever the

@@ -307,7 +307,8 @@ std::string SourceClockGroups::stage(int group, double end, double completed_thr
             pet = p > 0 ? evap_values_[p - 1] : 0.0;
             f.end = next(evap_times_, t, f.end);
         }
-        pet = forcing_.effective_climate_evap(pet + adjust_evap_[m]);
+        // The adjusted rate is floored at zero as in the climate step (#292).
+        pet = forcing_.effective_climate_evap(std::max(0.0, pet + adjust_evap_[m]));
         for (int sc : g.subcatches) {
             double rain = 0.0;
             const int gi = source_gage_[sc];
