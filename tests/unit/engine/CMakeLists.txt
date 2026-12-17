@@ -1706,6 +1706,12 @@ add_gtest_unit(test_engine_tpa_continuity test_tpa_continuity.cpp)
 add_gtest_unit(test_engine_dw_slot_area_monotonic test_dw_slot_area_monotonic.cpp)
 # SLOT routing continuity when a bore front carries nodes across the crown (#225).
 add_gtest_unit(test_engine_dw_slot_rapid_fill test_dw_slot_rapid_fill.cpp)
+# Canary: the not-converging statistic sees a bad SLOT run and passes good SLOT and EXTRAN runs (plan brief S1).
+add_gtest_unit(test_engine_dw_solver_health test_dw_solver_health.cpp)
+# Still water at rest keeps zero flow, constant heads and a closed storage ledger (plan brief S2).
+add_gtest_unit(test_engine_dw_still_water test_dw_still_water.cpp)
+# A conduit InitFlow does not change the water booked at t=0 (plan brief S3).
+add_gtest_unit(test_engine_dw_initial_flow_storage test_dw_initial_flow_storage.cpp)
 # A capture node's overflow returns through its own inlets, as in EPA SWMM 5.2.4 (#32).
 add_gtest_unit(test_engine_inlet_backflow_ratio test_inlet_backflow_ratio.cpp)
 # A street inlet's sewer node rises above the street under dynamic wave (#32, EPA dae725b1).

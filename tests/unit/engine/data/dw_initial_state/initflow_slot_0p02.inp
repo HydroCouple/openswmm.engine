@@ -1,0 +1,67 @@
+[TITLE]
+Ten flat 300 m x 1 m pipes, fully surcharged by 2 m tailwater; conduit InitFlow 0.02 m3/s
+
+[OPTIONS]
+FLOW_UNITS           CMS
+FLOW_ROUTING         DYNWAVE
+LINK_OFFSETS         DEPTH
+SURCHARGE_METHOD     SLOT
+START_DATE           01/01/2020
+START_TIME           00:00:00
+END_DATE             01/01/2020
+END_TIME             06:00:00
+REPORT_STEP          00:05:00
+ROUTING_STEP         5
+VARIABLE_STEP        0
+LENGTHENING_STEP     0
+MAX_TRIALS           8
+
+[JUNCTIONS]
+J1      0     50        2.0
+J2      0     50        2.0
+J3      0     50        2.0
+J4      0     50        2.0
+J5      0     50        2.0
+J6      0     50        2.0
+J7      0     50        2.0
+J8      0     50        2.0
+J9      0     50        2.0
+J10      0     50        2.0
+
+[OUTFALLS]
+O1      0     FIXED  2.0
+
+[CONDUITS]
+C1      J1    J2  300     0.01  0      0   0.02
+C2      J2    J3  300     0.01  0      0   0.02
+C3      J3    J4  300     0.01  0      0   0.02
+C4      J4    J5  300     0.01  0      0   0.02
+C5      J5    J6  300     0.01  0      0   0.02
+C6      J6    J7  300     0.01  0      0   0.02
+C7      J7    J8  300     0.01  0      0   0.02
+C8      J8    J9  300     0.01  0      0   0.02
+C9      J9    J10  300     0.01  0      0   0.02
+C10      J10    O1  300     0.01  0      0   0.02
+
+[XSECTIONS]
+C1      CIRCULAR  1.0    0      0      0
+C2      CIRCULAR  1.0    0      0      0
+C3      CIRCULAR  1.0    0      0      0
+C4      CIRCULAR  1.0    0      0      0
+C5      CIRCULAR  1.0    0      0      0
+C6      CIRCULAR  1.0    0      0      0
+C7      CIRCULAR  1.0    0      0      0
+C8      CIRCULAR  1.0    0      0      0
+C9      CIRCULAR  1.0    0      0      0
+C10      CIRCULAR  1.0    0      0      0
+
+[INFLOWS]
+J1      FLOW         QIN
+
+[TIMESERIES]
+QIN     0:00   0.02
+QIN     6:00   0.02
+
+[REPORT]
+NODES ALL
+LINKS ALL
