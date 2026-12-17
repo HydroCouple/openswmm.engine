@@ -465,9 +465,12 @@ private:
      * @param op Comparison selector; only EQ/NE use the window.
      * @param rhs Reference time in days.
      * @param half_step Finite nonnegative day tolerance.
+     * @param circular True for a time of day (CLOCK_TIME): lhs is first moved by whole days
+     *        to within half a day of rhs, so an EQ window round midnight sees both of its
+     *        halves (#278). SIM_TIME and the link timers are unbounded and pass false.
      * @return EQ accepts [rhs-half_step,rhs+half_step); NE is its complement.
      * Other operators use compareValues(). A zero-width EQ window is empty. */
-    bool compareTimes(double lhs, CompareOp op, double rhs, double half_step) const;
+    bool compareTimes(double lhs, CompareOp op, double rhs, double half_step, bool circular) const;
 
     /** @brief Advance recursive PID history and compute a bounded link setting.
      * @param[in,out] pid Controller gains, setpoint and previous relative errors; ki/kd

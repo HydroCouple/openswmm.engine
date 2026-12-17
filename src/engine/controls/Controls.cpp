@@ -171,6 +171,7 @@ void ControlEngine::batchEvaluateGroup(PremiseSoA& g, const SimulationContext& c
     bool is_time =
         (g.var_type == ConditionVar::SIM_TIME || g.var_type == ConditionVar::CLOCK_TIME ||
          g.var_type == ConditionVar::LINK_TIMEOPEN || g.var_type == ConditionVar::LINK_TIMECLOSED);
+    const bool circular = (g.var_type == ConditionVar::CLOCK_TIME);
 
     for (int i = 0; i < g.count; ++i) {
         auto ui = static_cast<size_t>(i);
@@ -185,7 +186,7 @@ void ControlEngine::batchEvaluateGroup(PremiseSoA& g, const SimulationContext& c
             // Variable RHS — handled separately by the per-rule scalar pass.
             r = 0;
         } else if (is_time) {
-            r = compareTimes(lhs, op, rhs, half_step) ? 1 : 0;
+            r = compareTimes(lhs, op, rhs, half_step, circular) ? 1 : 0;
         } else {
             r = compareValues(lhs, op, rhs) ? 1 : 0;
         }
@@ -466,7 +467,8 @@ bool ControlEngine::evaluatePremise(const SimulationContext& ctx, const Premise&
         (p.lhs_var == ConditionVar::SIM_TIME || p.lhs_var == ConditionVar::CLOCK_TIME ||
          p.lhs_var == ConditionVar::LINK_TIMEOPEN || p.lhs_var == ConditionVar::LINK_TIMECLOSED);
     if (is_time) {
-        bool result = compareTimes(lhs, p.op, rhs, half_step);
+        bool result =
+            compareTimes(lhs, p.op, rhs, half_step, p.lhs_var == ConditionVar::CLOCK_TIME);
         if (p.lhs_var == ConditionVar::LINK_TIMEOPEN || p.lhs_var == ConditionVar::LINK_TIMECLOSED)
             control_value_ = lhs * 24.0;
         return result;
@@ -497,7 +499,16 @@ bool ControlEngine::compareValues(double lhs, CompareOp op, double rhs) const {
     return false;
 }
 
-bool ControlEngine::compareTimes(double lhs, CompareOp op, double rhs, double half_step) const {
+bool ControlEngine::compareTimes(double lhs, CompareOp op, double rhs, double half_step,
+                                 bool circular) const {
+    // #278: a time of day lives on a circle. Move lhs by whole days to within
+    // half a day of rhs, so the equality window round midnight sees its
+    // pre-midnight half too; legacy 5.2.4 never did and a CLOCKTIME =
+    // 00:00:00 rule missed the day whenever the step grid fell just before
+    // midnight. The shift is exactly 0 when |lhs - rhs| < half a day, so
+    // every other comparison is bit for bit what it was.
+    if (circular && (op == CompareOp::EQ || op == CompareOp::NE))
+        lhs -= std::floor(lhs - rhs + 0.5);
     if (op == CompareOp::EQ)
         return (lhs >= rhs - half_step && lhs < rhs + half_step);
     if (op == CompareOp::NE)

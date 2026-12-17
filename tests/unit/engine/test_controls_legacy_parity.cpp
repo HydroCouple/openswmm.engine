@@ -567,3 +567,70 @@ TEST_F(ControlsParityTest, MalformedRuleReturnsError) {
                        "THEN PUMP P1 STATUS = OFF\n";
     EXPECT_LT(eng.parseRuleText(rule, ctx), 0);
 }
+
+// ============================================================================
+// #278 (SWMM 5 Lean finding 24) — CLOCKTIME equality wraps round midnight
+// ============================================================================
+
+// The time of day lives on a circle. With a 7 s step the half-step window of
+// CLOCKTIME = 00:00:00 is [-3.5 s, 3.5 s); the evaluation at 23:59:58 lies in
+// its pre-midnight half and must fire, the one at 00:00:05 must not. Legacy
+// 5.2.4 never wrapped the window, so neither fired and the rule missed the day.
+TEST_F(ControlsParityTest, ClockTimeEqualityWindowWrapsRoundMidnight) {
+    ControlEngine eng;
+    const char* rule = "RULE Midnight\n"
+                       "IF SIMULATION CLOCKTIME = 00:00:00\n"
+                       "THEN PUMP P1 STATUS = OFF\n"
+                       "ELSE PUMP P1 STATUS = ON\n";
+    ASSERT_EQ(eng.parseRuleText(rule, ctx), 1);
+
+    ctx.current_date = ctx.options.start_date + openswmm::datetime::encodeTime(23, 59, 58);
+    eng.evaluate(ctx, ctx.current_date, 7.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 0.0);
+
+    ctx.current_date = ctx.options.start_date + 1.0 + openswmm::datetime::encodeTime(0, 0, 5);
+    eng.evaluate(ctx, ctx.current_date, 7.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 1.0);
+}
+
+// <> is the window's complement, on the circle too.
+TEST_F(ControlsParityTest, ClockTimeInequalityIsTheWrappedComplement) {
+    ControlEngine eng;
+    const char* rule = "RULE NotMidnight\n"
+                       "IF SIMULATION CLOCKTIME <> 00:00:00\n"
+                       "THEN PUMP P1 STATUS = ON\n"
+                       "ELSE PUMP P1 STATUS = OFF\n";
+    ASSERT_EQ(eng.parseRuleText(rule, ctx), 1);
+
+    // 23:59:58 is inside the wrapped window: the premise is false.
+    ctx.current_date = ctx.options.start_date + openswmm::datetime::encodeTime(23, 59, 58);
+    eng.evaluate(ctx, ctx.current_date, 7.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 0.0);
+
+    ctx.current_date = ctx.options.start_date + openswmm::datetime::encodeTime(23, 59, 50);
+    eng.evaluate(ctx, ctx.current_date, 7.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 1.0);
+}
+
+// Away from midnight the window is what it was: a noon rule fires at
+// 11:59:58, not at 12:00:05 and not at 23:59:58.
+TEST_F(ControlsParityTest, ClockTimeEqualityAwayFromMidnightIsUnchanged) {
+    ControlEngine eng;
+    const char* rule = "RULE Noon\n"
+                       "IF SIMULATION CLOCKTIME = 12:00:00\n"
+                       "THEN PUMP P1 STATUS = OFF\n"
+                       "ELSE PUMP P1 STATUS = ON\n";
+    ASSERT_EQ(eng.parseRuleText(rule, ctx), 1);
+
+    ctx.current_date = ctx.options.start_date + openswmm::datetime::encodeTime(11, 59, 58);
+    eng.evaluate(ctx, ctx.current_date, 7.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 0.0);
+
+    ctx.current_date = ctx.options.start_date + openswmm::datetime::encodeTime(12, 0, 5);
+    eng.evaluate(ctx, ctx.current_date, 7.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 1.0);
+
+    ctx.current_date = ctx.options.start_date + openswmm::datetime::encodeTime(23, 59, 58);
+    eng.evaluate(ctx, ctx.current_date, 7.0);
+    EXPECT_DOUBLE_EQ(ctx.links.target_setting[0], 1.0);
+}

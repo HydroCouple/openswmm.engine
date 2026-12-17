@@ -647,3 +647,19 @@ TEST(SentinelParityLid, RoofDisconnectionWithRoughnessDrains) {
     EXPECT_EQ(run_model("sentinel_lid_roof_rough01", rpt), SWMM_OK) << rpt;
     EXPECT_FALSE(contains(rpt, "ERROR")) << rpt;
 }
+
+// ---------------------------------------------------------------------------
+// #278 (SWMM 5 Lean finding 24): the time of day lives on a circle, so the
+// equality window of a CLOCKTIME premise wraps round midnight. The deck's 7 s
+// grid lands at 23:59:59 and 00:00:06 either side of midnight; the rule fires
+// on the pre-midnight step (OFF) and its ELSE turns the pump back ON on the
+// next. Before the fix neither step matched and the day had no action.
+// ---------------------------------------------------------------------------
+TEST(SentinelParityControls, ClockTimeMidnightRuleFiresJustBeforeMidnight) {
+    std::string rpt;
+    ASSERT_EQ(run_model("sentinel_controls_clocktime_midnight", rpt), SWMM_OK) << rpt;
+    EXPECT_TRUE(contains(rpt, "23:59:59 Link P1 setting changed to   0.00 by Control MIDNIGHT"))
+        << rpt;
+    EXPECT_TRUE(contains(rpt, "00:00:06 Link P1 setting changed to   1.00 by Control MIDNIGHT"))
+        << rpt;
+}

@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **A `CLOCKTIME =` control premise now matches on both sides of midnight (both engines).** The
+  time of day lives on a circle, but the half-step equality window `[target - h/2, target + h/2)`
+  was never wrapped round the day, so for `CLOCKTIME = 00:00:00` the half before midnight was never
+  seen: with a 7 s step, evaluations at 23:59:59 and 00:00:06 both missed and the rule did not fire
+  that day (SWMM 5 Lean finding 24). Both engines now move the clock time by whole days to within
+  half a day of the target before testing the window; `<>` is the complement, and `<`, `<=`, `>`,
+  `>=` are unchanged. Decks without a `CLOCKTIME =` or `<>` premise are byte-identical (both
+  corpora). This departs from EPA SWMM 5.2.4. (#278)
 - **A rooftop disconnection LID with surface roughness 0 is refused as an input error (both
   engines).** Its only outlet is the surface flow `alpha = PHI / roughness * sqrt(slope)` and it can
   never overflow, so EPA SWMM 5.2.4 sets alpha to 0 and the roof holds every drop with no message

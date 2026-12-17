@@ -1691,7 +1691,14 @@ int evaluatePremise(struct TPremise* p, double tStep) {
     // --- compare the lhs of the premise to the rhs
     switch (p->lhsVar.attribute) {
     case r_TIME:
+        return compareTimes(lhsValue, p->relation, rhsValue, tStep / 2.0);
     case r_CLOCKTIME:
+        // #278: the time of day lives on a circle. Move the lhs by whole days
+        // to within half a day of the rhs so an equality window round
+        // midnight sees its pre-midnight half too (EPA SWMM 5.2.4 never did).
+        // The shift is 0 whenever |lhs - rhs| < half a day.
+        if (p->relation == EQ || p->relation == NE)
+            lhsValue -= floor(lhsValue - rhsValue + 0.5);
         return compareTimes(lhsValue, p->relation, rhsValue, tStep / 2.0);
     case r_TIMEOPEN:
     case r_TIMECLOSED:
