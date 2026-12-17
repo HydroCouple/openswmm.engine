@@ -97,6 +97,7 @@
 #define ERR_SOIL_LAYER " - check soil layer parameters"
 #define ERR_STOR_LAYER " - check storage layer parameters"
 #define ERR_SWALE_SURF " - check swale surface parameters"
+#define ERR_ROOF_SURF " - check rooftop surface roughness"
 #define ERR_GREEN_AMPT " - check subcatchment Green-Ampt parameters"
 #define ERR_DRAIN_OFFSET " - drain offset exceeds storage height"
 #define ERR_DRAIN_HEADS " - invalid drain open/closed heads"
@@ -1031,6 +1032,19 @@ void validateLidProc(int j) {
         sstrncpy(Msg, LidProcs[j].ID, MAXMSG);
         sstrcat(Msg, ERR_DRAIN_HEADS, MAXMSG);
         report_writeErrorMsg(ERR_LID_PARAMS, Msg);
+    }
+
+    //... a rooftop disconnection's only outlet is its surface flow and it
+    //    cannot overflow, so a zero roughness (alpha 0) holds every drop
+    //    on the roof (#291)
+    if (LidProcs[j].lidType == ROOF_DISCON && LidProcs[j].surface.roughness <= 0.0) {
+        //    (a local buffer: report_writeErrorMsg formats the code's text
+        //    into the shared Msg before it reads its argument, so a message
+        //    built in Msg loses its LID name)
+        char msg[MAXMSG + 1];
+        sstrncpy(msg, LidProcs[j].ID, MAXMSG);
+        sstrcat(msg, ERR_ROOF_SURF, MAXMSG);
+        report_writeErrorMsg(ERR_LID_PARAMS, msg);
     }
 
     //... compute the surface layer's overland flow constant (alpha)

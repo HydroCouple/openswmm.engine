@@ -31,6 +31,7 @@
 #include <cstring>
 #include <fstream>
 #include <sstream>
+#include <string>
 
 #include "openswmm_solver.h"
 
@@ -282,4 +283,34 @@ TEST(SolverTransectErrors, ZeroChannelManningIsError227) {
     std::remove(inpPath.c_str());
     std::remove(rptPath.c_str());
     std::remove(outPath.c_str());
+}
+
+// ---------------------------------------------------------------------------
+// Input check (#291, SWMM 5 Lean finding 12): a rooftop disconnection with a
+// surface roughness of 0 can neither drain nor overflow. lid_validate reports
+// ERROR 185 naming the LID; the fixtures are shared with the 6.0 sentinel test.
+// ---------------------------------------------------------------------------
+static bool reportHasLine(const char* rpt, const char* needle) {
+    std::ifstream in(rpt);
+    std::string line;
+    while (std::getline(in, line))
+        if (line.find(needle) != std::string::npos)
+            return true;
+    return false;
+}
+
+TEST(SolverLidInputErrors, RoofDisconnectionRoughnessZeroIs185) {
+    EXPECT_NE(swmm_run("../../../engine/data/sentinel_lid_roof_rough0.inp",
+                       "../../../engine/data/_sentinel_lid_roof_rough0_legacy.rpt",
+                       "../../../engine/data/_sentinel_lid_roof_rough0_legacy.out"),
+              0);
+    EXPECT_TRUE(reportHasLine("../../../engine/data/_sentinel_lid_roof_rough0_legacy.rpt",
+                              "ERROR 185: invalid parameter value for LID RD1"));
+}
+
+TEST(SolverLidInputErrors, RoofDisconnectionWithRoughnessDrains) {
+    EXPECT_EQ(swmm_run("../../../engine/data/sentinel_lid_roof_rough01.inp",
+                       "../../../engine/data/_sentinel_lid_roof_rough01_legacy.rpt",
+                       "../../../engine/data/_sentinel_lid_roof_rough01_legacy.out"),
+              0);
 }

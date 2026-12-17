@@ -23,6 +23,13 @@ retroactive.
 
 ## [Unreleased]
 
+- **A rooftop disconnection LID with surface roughness 0 is refused as an input error (both
+  engines).** Its only outlet is the surface flow `alpha = PHI / roughness * sqrt(slope)` and it can
+  never overflow, so EPA SWMM 5.2.4 sets alpha to 0 and the roof holds every drop with no message
+  (runoff and drain 0 where the same roof with roughness 0.1 drains 1.98 in). Both engines now
+  report "ERROR 185: invalid parameter value for LID …" for a rooftop disconnection with roughness
+  <= 0; the other LID types keep roughness 0 as immediate overflow. This departs from EPA SWMM
+  5.2.4. (#291)
 - **A `RECT_TRIANGULAR` cross section whose triangle is taller than the section is refused as an
   input error (both engines).** EPA SWMM 5.2.4 accepts `RECT_TRIANGULAR 1.0 2.0 1.5` and runs it
   with a full area of 0.50 m², the triangle cut off at the full depth, and a negative rectangular

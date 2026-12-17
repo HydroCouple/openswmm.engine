@@ -1457,15 +1457,20 @@ void report_LinkHeader(char* id) {
  * - s (borrowed/value): Error message text.
  */
 void report_writeErrorMsg(int code, char* s) {
+    // --- s may be the shared Msg buffer itself (lid.c builds "ID - check
+    //     ..." in it), which error_getMsg() overwrites with the format:
+    //     keep a copy so the name survives (#291)
+    char text[MAXMSG + 1];
+    sstrncpy(text, s ? s : "", MAXMSG);
     if (Frpt.file) {
         WRITE("");
-        fprintf(Frpt.file, error_getMsg(code, Msg), s);
+        fprintf(Frpt.file, error_getMsg(code, Msg), text);
     }
     ErrorCode = code;
 
     // --- save message to ErrorMsg if it's not for a line of input data
     if (ErrorCode <= ERR_INPUT || ErrorCode >= ERR_FILE_NAME) {
-        snprintf(ErrorMsg, MAXMSG, error_getMsg(ErrorCode, Msg), s);
+        snprintf(ErrorMsg, MAXMSG, error_getMsg(ErrorCode, Msg), text);
     }
 }
 

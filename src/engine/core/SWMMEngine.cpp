@@ -12424,6 +12424,16 @@ void SWMMEngine::initHydrology() noexcept {
                     set_error(SWMM_ERR_PARSE, ctx_.errors.back().c_str());
                 }
             }
+            // Rooftop disconnection: its only outlet is the surface flow
+            // alpha = PHI / roughness * sqrt(slope), and it can never
+            // overflow, so roughness 0 (alpha 0) holds every drop on the
+            // roof with no message (#291). The other types read roughness
+            // 0 as immediate overflow and keep it.
+            if (uj < ctx_.lid_controls.surface.size() && ctx_.lid_controls.lid_type[uj] == "RD" &&
+                ctx_.lid_controls.surface[uj][2] <= 0.0) {
+                ctx_.errors.push_back(format_error(ERR_LID_PARAMS, lname));
+                set_error(SWMM_ERR_PARSE, ctx_.errors.back().c_str());
+            }
         }
     }
 }

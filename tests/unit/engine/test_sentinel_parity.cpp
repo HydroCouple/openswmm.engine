@@ -625,3 +625,25 @@ TEST(SentinelParityOptions, ReportStepEqualToRoutingStepRuns) {
     EXPECT_EQ(run_model("sentinel_report_step_equal", rpt), SWMM_OK) << rpt;
     EXPECT_FALSE(contains(rpt, "ERROR")) << rpt;
 }
+
+// ---------------------------------------------------------------------------
+// [LID_CONTROLS] (#291, SWMM 5 Lean finding 12): a rooftop disconnection's only
+// outlet is its surface flow (alpha = PHI / roughness * sqrt(slope)) and it can
+// never overflow, so a surface roughness of 0 held every drop on the roof with
+// no message. Both engines now refuse it as ERROR 185 naming the LID; the
+// other LID types keep roughness 0 as immediate overflow.
+// ---------------------------------------------------------------------------
+TEST(SentinelParityLid, RoofDisconnectionRoughnessZeroIs185) {
+    // The check runs at initialize (LID parameter validation), after a clean
+    // open, so the verdict is the report's ERROR line, as for the other
+    // initialize-time sentinels.
+    std::string rpt;
+    (void)run_model("sentinel_lid_roof_rough0", rpt);
+    EXPECT_TRUE(contains(rpt, "ERROR 185: invalid parameter value for LID RD1")) << rpt;
+}
+
+TEST(SentinelParityLid, RoofDisconnectionWithRoughnessDrains) {
+    std::string rpt;
+    EXPECT_EQ(run_model("sentinel_lid_roof_rough01", rpt), SWMM_OK) << rpt;
+    EXPECT_FALSE(contains(rpt, "ERROR")) << rpt;
+}
