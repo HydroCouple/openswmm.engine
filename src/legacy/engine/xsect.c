@@ -258,7 +258,7 @@ int xsect_setParams(TXsect* xsect, int type, double p[], double ucf) {
         xsect->aFull = PI / 4.0 * xsect->yFull * xsect->yFull;
         xsect->rFull = 0.2500 * xsect->yFull;
         xsect->sFull = xsect->aFull * pow(xsect->rFull, 2. / 3.);
-        xsect->sMax = 1.08 * xsect->sFull;
+        xsect->sMax = 1.08208 * xsect->sFull;
         xsect->ywMax = 0.5 * xsect->yFull;
         break;
 
@@ -268,7 +268,7 @@ int xsect_setParams(TXsect* xsect, int type, double p[], double ucf) {
         xsect->aFull = PI / 4.0 * xsect->yFull * xsect->yFull;
         xsect->rFull = 0.2500 * xsect->yFull;
         xsect->sFull = xsect->aFull * pow(xsect->rFull, 2. / 3.);
-        xsect->sMax = 1.08 * xsect->sFull;
+        xsect->sMax = 1.08208 * xsect->sFull;
         xsect->ywMax = 0.5 * xsect->yFull;
 
         // --- save C-factor or roughness in rBot position
@@ -300,7 +300,7 @@ int xsect_setParams(TXsect* xsect, int type, double p[], double ucf) {
         xsect->aFull -= xsect->aBot;
         xsect->rFull = xsect->aFull / (PI * xsect->yFull - xsect->rBot + xsect->sBot);
         xsect->sFull = xsect->aFull * pow(xsect->rFull, 2. / 3.);
-        xsect->sMax = 1.08 * xsect->sFull;
+        xsect->sMax = 1.08208 * xsect->sFull;
         xsect->yFull -= xsect->yBot;
         xsect->ywMax = 0.5 * xsect->yFull;
         break;

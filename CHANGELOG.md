@@ -551,6 +551,14 @@ retroactive.
   solves with the uncapped inflow, so this departs from it; the legacy engine carries the same change to
   keep report parity. Found by Robert Dickinson as SWMM5 Lean finding 28. (#273)
 
+- **The circular family's section-factor cap is the table's peak, 1.08208 · sFull (both engines).**
+  `sMax` caps the section factor the normal-depth and kinematic-wave inversions can reach. The
+  section-factor tables were rebuilt on 27 November and the circle's now peaks at 1.08208 · sFull,
+  but CIRCULAR, FORCE_MAIN and FILLED_CIRCULAR kept EPA SWMM 5.2.4's 1.08, so section factors
+  between the two were unreachable (SWMM 5 Lean finding 3). Both engines now use 1.08208; the
+  other closed shapes' constants already sit at or above their peaks and are unchanged. Only
+  circular conduits whose normal-depth lookup is capped (flow above 1.08 · Qfull) or routed by
+  kinematic wave can move, by at most 0.19 % in the cap. This departs from EPA SWMM 5.2.4. (#289)
 - **A culvert mitered to its slope (inlet codes 5, 37, 46) now uses HDS-5's slope correction (both
   engines).** The FHWA inlet-control equations carry a slope term `Ks * S` with `Ks = -0.5` for
   every inlet and `+0.7` for the mitered ones; EPA SWMM 5.2.4 uses `+7.0`, ten times HDS-5, so a

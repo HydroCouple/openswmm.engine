@@ -308,7 +308,7 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         xs.a_full = PI / 4.0 * d * d;
         xs.r_full = d / 4.0;
         xs.s_full = xs.a_full * std::pow(xs.r_full, 2.0 / 3.0);
-        xs.s_max = 1.08 * xs.s_full;
+        xs.s_max = 1.08208 * xs.s_full;
         return 0;
     }
     case XSectShape::FORCE_MAIN: {
@@ -319,7 +319,7 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         xs.a_full = PI / 4.0 * d * d;
         xs.r_full = d / 4.0;
         xs.s_full = xs.a_full * std::pow(xs.r_full, 2.0 / 3.0); // Manning, as CIRCULAR
-        xs.s_max = 1.08 * xs.s_full;
+        xs.s_max = 1.08208 * xs.s_full;
         xs.r_bot = p[1]; // C-factor / roughness stored in rBot
         return 0;
     }
@@ -437,7 +437,7 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         xs.a_full -= xs.a_bot;
         xs.r_full = xs.a_full / (PI * xs.y_full - xs.r_bot + xs.s_bot);
         xs.s_full = xs.a_full * std::pow(xs.r_full, 2.0 / 3.0);
-        xs.s_max = 1.08 * xs.s_full;
+        xs.s_max = 1.08208 * xs.s_full;
         xs.y_full -= xs.y_bot;
         xs.yw_max = 0.5 * xs.y_full;
         return 0;
