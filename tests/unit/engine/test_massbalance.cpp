@@ -604,6 +604,71 @@ double runOnceAndGetRunoffTotal(const std::string& base, const char* sa_outlet,
 
 } // namespace
 
+namespace {
+
+/// One 1 ha pervious subcatchment under 5 mm/day of evaporation: 10 mm of rain
+/// over two hours, then three dry days while the pond drains by infiltration
+/// (Green-Ampt) and evaporation together (#285).
+const char* kDryingPondDeck = "[OPTIONS]\n"
+                              "FLOW_UNITS LPS\n"
+                              "INFILTRATION GREEN_AMPT\n"
+                              "FLOW_ROUTING KINWAVE\n"
+                              "START_DATE 06/01/2020\nSTART_TIME 00:00:00\n"
+                              "REPORT_START_DATE 06/01/2020\nREPORT_START_TIME 00:00:00\n"
+                              "END_DATE 06/04/2020\nEND_TIME 00:00:00\n"
+                              "REPORT_STEP 00:15:00\nWET_STEP 00:05:00\nDRY_STEP 00:15:00\n"
+                              "ROUTING_STEP 0:00:30\nALLOW_PONDING NO\n"
+                              "[EVAPORATION]\nCONSTANT 5\nDRY_ONLY NO\n"
+                              "[RAINGAGES]\nG1 VOLUME 1:00 1.0 TIMESERIES R1\n"
+                              "[SUBCATCHMENTS]\nS1 G1 O1 1 0 100 0.5 0\n"
+                              "[SUBAREAS]\nS1 0.01 0.2 1.5 10 25 OUTLET\n"
+                              "[INFILTRATION]\nS1 90 1 0.3\n"
+                              "[OUTFALLS]\nO1 0 FREE NO\n"
+                              "[TIMESERIES]\nR1 06/01/2020 00:00 5\nR1 06/01/2020 01:00 5\n"
+                              "R1 06/01/2020 02:00 0\n"
+                              "[REPORT]\nINPUT NO\nCONTINUITY YES\n";
+
+} // namespace
+
+TEST(RunoffLedgerDryingPondTest, EvaporationAndInfiltrationDoNotChargeTheSameWater) {
+    // Surface evaporation is limited to the ponded depth; infiltration then
+    // capped itself at the rainfall plus the FULL ponded depth, so as the pond
+    // drained the same last water was booked twice. EPA SWMM 5.2.4 and the
+    // engine before #285 closed this deck at -0.52 % runoff continuity.
+    const std::string inp = forcedOutPath("drying_pond_285.inp");
+    std::ofstream(inp) << kDryingPondDeck;
+
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_NE(e, nullptr);
+    ASSERT_EQ(swmm_engine_open(e, inp.c_str(), forcedOutPath("drying_pond_285.rpt").c_str(),
+                               forcedOutPath("drying_pond_285.out").c_str(), nullptr),
+              0)
+        << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_initialize(e), 0) << swmm_get_last_error_msg(e);
+    ASSERT_EQ(swmm_engine_start(e, 1), 0) << swmm_get_last_error_msg(e);
+    double elapsed = 0.0;
+    int guard = 0;
+    do {
+        ASSERT_EQ(swmm_engine_step(e, &elapsed), 0) << swmm_get_last_error_msg(e);
+    } while (elapsed > 0.0 && ++guard < 100000);
+    ASSERT_EQ(swmm_engine_end(e), 0) << swmm_get_last_error_msg(e);
+
+    double error = 1.0, rain = 0.0, infil = 0.0, evap = 0.0;
+    EXPECT_EQ(swmm_get_runoff_continuity_error(e, &error), SWMM_OK);
+    EXPECT_EQ(swmm_get_runoff_total(e, SWMM_RUNOFF_RAINFALL, &rain), SWMM_OK);
+    EXPECT_EQ(swmm_get_runoff_total(e, SWMM_RUNOFF_INFIL, &infil), SWMM_OK);
+    EXPECT_EQ(swmm_get_runoff_total(e, SWMM_RUNOFF_EVAP, &evap), SWMM_OK);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+
+    ASSERT_GT(rain, 0.0) << "the deck produced no rainfall at all";
+    EXPECT_GT(infil, 0.0);
+    EXPECT_GT(evap, 0.0);
+    // Both losses act on the draining pond, and together they must not exceed
+    // what fell: the ledger closes to the printed precision (fraction, not %).
+    EXPECT_LT(std::fabs(error), 1.0e-4) << "runoff continuity error " << error * 100.0 << " %";
+}
+
 TEST(RunoffLedgerCascadeTest, RunOnIsNotBookedAsASystemOutput) {
     double rain_direct = -1.0, rain_cascade = -1.0;
     // SA -> JN: both subcatchments discharge to the drainage system.

@@ -563,10 +563,13 @@ void RunoffSolver::execute(SimulationContext& ctx, double dt, double evap_rate_i
                 const double open = ctx.frozen_ground.factorOf(ui);
                 double native = 0.0;
                 if (open > 0.0) {
-                    native = infilGetInfil(ctx, i, precip, runon,
-                                           spatial_fractions ? std::max(0.0, depth - surfEvap * dt)
-                                                             : depth,
-                                           dt, local_infil, recovery_factor);
+                    // Infiltration sees the depth left after surface evaporation:
+                    // every model caps itself at precip + depth / dt, so the full
+                    // depth charged the same last ponded water twice (#285; EPA
+                    // SWMM 5.2.4 passes the full depth).
+                    native =
+                        infilGetInfil(ctx, i, precip, runon, std::max(0.0, depth - surfEvap * dt),
+                                      dt, local_infil, recovery_factor);
                     if (open < 1.0)
                         native *= open;
                 }

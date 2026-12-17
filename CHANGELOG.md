@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change for every deck with evaporation on a pervious subarea: infiltration now sees
+  the ponded depth left after surface evaporation (both engines).** EPA SWMM 5.2.4 limits
+  surface evaporation to the ponded depth and then lets every infiltration model cap itself at
+  the rainfall plus the full ponded depth, so as a pond drains the same last water is charged
+  twice and runoff continuity goes negative (−0.15 % Horton and Green-Ampt, −0.125 % curve
+  number on the reporting decks). Both engines pass `max(0, depth − evaporation × dt)` to the
+  infiltration model, as the 6.0 spatial-fractions path already did. Decks without evaporation
+  are byte-identical. This departs from EPA SWMM 5.2.4. (#285)
 - **A negative monthly evaporation adjustment no longer drives the evaporation rate below zero
   (both engines; results change only where it did).** The `[ADJUSTMENTS] EVAPORATION` value is
   added to the month's rate; EPA SWMM 5.2.4 applies no floor, so a -3 mm/day adjustment on a

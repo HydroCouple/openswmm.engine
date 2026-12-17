@@ -120,7 +120,8 @@ static char* RunoffRoutingWords[] = {w_OUTLET, w_IMPERV, w_PERV, NULL};
 static void getNetPrecip(int j, double* netPrecip, double tStep);
 static double getSubareaRunoff(int subcatch, int subarea, double area, double rainfall, double evap,
                                double tStep);
-static double getSubareaInfil(int j, TSubarea* subarea, double precip, double tStep);
+static double getSubareaInfil(int j, TSubarea* subarea, double precip, double surfEvap,
+                              double tStep);
 static double findSubareaRunoff(TSubarea* subarea, double tRunoff);
 static void updatePondedDepth(TSubarea* subarea, double* tx);
 static void getDdDt(double t, double* d, double* dddt);
@@ -1002,7 +1003,7 @@ double getSubareaRunoff(int j, int i, double area, double precip, double evap, d
 
     // --- compute infiltration loss rate
     if (i == PERV)
-        infil = getSubareaInfil(j, subarea, precip, tStep);
+        infil = getSubareaInfil(j, subarea, precip, surfEvap, tStep);
 
     // --- add precip to other subarea inflows
     subarea->inflow += precip;
@@ -1050,14 +1051,19 @@ double getSubareaRunoff(int j, int i, double area, double precip, double evap, d
  * @param[in] j Subcatchment index.
  * @param subarea Ptr. to a subarea.
  * @param[in] precip Rainfall + snowmelt over subarea (ft/sec).
+ * @param[in] surfEvap Surface evaporation rate already taken from the ponded depth (ft/sec).
  * @param[in] tStep Time step (sec).
  * @return Infiltration rate (ft/s).
  */
-double getSubareaInfil(int j, TSubarea* subarea, double precip, double tStep) {
+double getSubareaInfil(int j, TSubarea* subarea, double precip, double surfEvap, double tStep) {
     double infil = 0.0; // actual infiltration rate (ft/sec)
 
-    // --- compute infiltration rate
-    infil = infil_getInfil(j, tStep, precip, subarea->inflow, subarea->depth);
+    // --- compute infiltration rate from the depth left after surface
+    //     evaporation: every model caps itself at the rainfall plus the
+    //     ponded depth over the step, so the full depth charged the same
+    //     last ponded water twice (#285; EPA SWMM 5.2.4 passes the full depth)
+    infil = infil_getInfil(j, tStep, precip, subarea->inflow,
+                           MAX(0.0, subarea->depth - surfEvap * tStep));
 
     // --- limit infiltration rate by available void space in unsaturated
     //     zone of any groundwater aquifer
