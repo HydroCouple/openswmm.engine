@@ -2042,6 +2042,7 @@ void DWSolver::initNodeStates(SimulationContext& ctx) {
         xnode_.sumdqdh[ui] = 0.0;
         xnode_.sumdqdh_cond[ui] = 0.0;
         xnode_.sumdqdh_reg[ui] = 0.0;
+        xnode_.coupling_dqdh[ui] = 0.0;
 
         // Initial nodal surface area, matching legacy initNodeStates
         // (dynwave.c:296-303): when ALLOW_PONDING is on, a node flooded above
@@ -5248,6 +5249,36 @@ void DWSolver::setNodeDepth(SimulationContext& ctx, int node_idx, double dt, int
                     // free-surface update take the node down.
                     if (y_new < yCrown)
                         y_new = yCrown - FUDGE;
+                }
+            }
+
+            // A 2D-coupled junction can be a stiff node: its area is the links' ends and
+            // MIN_SURFAREA below the rim and the mesh footprint it was given above it, and the
+            // links' response ½·dt·Σdq/dh can exceed either (Rubinato's 0.045 m2 shaft cell behind
+            // a 0.2 m stub: 19 times). The dV/A step from y_old then lands meters above the rim,
+            // the rim cap below, the ponded floor and the surcharge branch throw the node across
+            // its rim on every iteration, and a step that ends on a floored iterate commits the
+            // stub flow of a head 0.7 m above the depth it books: S3 started dry below its stage
+            // created 0.35 m3 (-15.7 %), and with the stage below the crown the node swung between
+            // empty and its rim every step and lost 11 % (issue #328). Where the links' response
+            // exceeds the area, take the Newton step on A·(y − y_old) = dV(y) with
+            // dR/dy = A + ½·dt·Σdq/dh (the SEMI_IMPLICIT form, derived in the branch above),
+            // unrelaxed like the slot-sealed step: the response in the denominator keeps it bounded
+            // whatever the area, and its fixed point is the same. Only the links count: the 2D
+            // exchange flow is a source held through the step, so its head sensitivity in sumdqdh
+            // damps the Picard churn but answers no head change here, and a Newton step that
+            // carried it converged at ratio G/(A + G) and stopped at the head tolerance a
+            // millimeter short of the ledger's depth on every draining step (0.85 m after a
+            // 40-minute drain of a ponded junction, whose exchange then drained water the ledger
+            // never held). Where the area holds the links' response, legacy's step stays: its first
+            // iterate already sits on the ledger's depth. An uncoupled node keeps legacy's step
+            // (bit parity); a coupled storage node follows its two-area curve below; the surcharge
+            // branch already divides by Σdq/dh.
+            if (!is_storage && !newton_step && ctx.coupledPondOpen(ui)) {
+                const double response = 0.5 * dt * (xnode_.sumdqdh[ui] - xnode_.coupling_dqdh[ui]);
+                if (response > surf_area) {
+                    newton_step = true;
+                    y_new = y_last + (surf_area * (y_old - y_last) + dV) / (surf_area + response);
                 }
             }
 

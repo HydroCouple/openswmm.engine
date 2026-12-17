@@ -149,6 +149,8 @@ struct DWNodeArrays {
         sumdqdh_cond; ///< Summed |dqdh| from dt-scaled conduits (EXPLICIT SLOT/DYNAMIC_SLOT/TPA)
     std::vector<double>
         sumdqdh_reg; ///< Summed |dqdh| from dt-independent links (EXPLICIT SLOT/DYNAMIC_SLOT/TPA)
+    /// ft2/s of sumdqdh the 2D exchange added this iteration: damping only, its flow is held (#328)
+    std::vector<double> coupling_dqdh;
     std::vector<double> dYdT;
     /// ft3 of this iteration's conduit fill from an outfall that a LID node could not pay (#295).
     std::vector<double> unpaid_fill;
@@ -175,6 +177,7 @@ struct DWNodeArrays {
         sumdqdh.assign(n, 0.0);
         sumdqdh_cond.assign(n, 0.0);
         sumdqdh_reg.assign(n, 0.0);
+        coupling_dqdh.assign(n, 0.0);
         dYdT.assign(n, 0.0);
         conduit_loss.assign(n, 0.0);
         loss_factor.assign(n, 1.0);
@@ -1262,6 +1265,18 @@ public:
      * @return Reference to the current sumdqdh entry in ft2/s.
      */
     double& nodeSumDqdh(int n) { return xnode_.sumdqdh[static_cast<std::size_t>(n)]; }
+
+    /**
+     * @brief Borrow the share of a node's sumdqdh the 2D exchange contributed this iteration.
+     *
+     * The exchange flow is an explicit source held through the step's iterations, so its head
+     * sensitivity only damps the Picard churn; setNodeDepth subtracts it to learn how fast the links
+     * alone answer a head change (#328). Same lifetime and serialization rules as nodeSumDqdh().
+     *
+     * @param[in] n Valid nonnegative initialized node index, unchecked.
+     * @return Reference to the current coupling_dqdh entry in ft2/s.
+     */
+    double& nodeCouplingDqdh(int n) { return xnode_.coupling_dqdh[static_cast<std::size_t>(n)]; }
 
     /**
      * @brief Whether the solver tracks dt-scaled/unscaled dqdh for the explicit pressure-step bound.

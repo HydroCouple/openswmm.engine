@@ -5984,6 +5984,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
             surface_router_.computeCouplingConductances(ctx_, gs);
             for (const auto& [gn, gv] : gs) {
                 dw.nodeSumDqdh(gn) += gv;
+                dw.nodeCouplingDqdh(gn) += gv;
                 if (dw.tracksPressureStep())
                     dw.nodeSumDqdhReg(gn) += std::fabs(gv);
             }
@@ -5997,6 +5998,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
                 splitExchange(SWMM_SPLIT_CONDUCTANCE, dt, &gs);
                 for (const auto& [node, value] : gs) {
                     dw.nodeSumDqdh(node) += value;
+                    dw.nodeCouplingDqdh(node) += value;
                     if (dw.tracksPressureStep())
                         dw.nodeSumDqdhReg(node) += std::fabs(value);
                 }

@@ -23,6 +23,27 @@ retroactive.
 
 ## [Unreleased]
 
+- **A stiff 2D-coupled junction under the default EXPLICIT node continuity takes a Newton step:
+  results change for 2D-coupled models whose coupled junctions answer slower than their links.**
+  Below its rim a coupled junction's area is its links' ends and MIN_SURFAREA, above it the mesh
+  footprint it was given, and the links' response over half a routing step (½·dt·Σdq/dh) can exceed
+  either. The explicit step y_old + dV/A then overshot by meters, the rim cap, the ponded floor and
+  the surcharge branch threw the node across its rim on every Picard iteration, and a step that
+  ended on a floored iterate committed link flows from a head far above the depth it booked. On the
+  Rubinato (2017) flume rig, a 0.24 m shaft behind a 0.2 m stub of 300 mm pipe started dry below a
+  0.51 m outfall stage, 0.35 m³ was created in the first twelve seconds (routing continuity −15.7 %,
+  S4 −18.5 %); with the stage below the stub's crown the shaft swung between empty and its rim every
+  step and lost 11 %. Where the links' response exceeds the area the coupled junction now takes the
+  Newton step on A·(y − y_old) = dV(y), y_last + (A·(y_old − y_last) + dV)/(A + ½·dt·Σdq/dh),
+  unrelaxed. Only the links count: the 2D exchange flow is a source held through the step, so its
+  head sensitivity damps the Picard iteration but answers no head change, and a Newton step that
+  carried it stopped short of the ledger's depth on every draining step of a pond. All of those
+  Rubinato decks close to 0.000 %; the parity corpus is bit-identical, its 2D-coupled quality pans
+  included, and Bellinge 12 h EXPLICIT improves from −1.32 to −1.02 % (EXTRAN) and from −1.70 to
+  −1.63 % (TPA). Where the area holds the links' response the legacy step stays, since its first
+  iterate sits exactly on the ledger's depth. Uncoupled nodes keep the legacy step (1D results
+  unchanged), coupled storage nodes keep their two-area curve, and `NODE_CONTINUITY SEMI_IMPLICIT`
+  is unchanged. (#328)
 - 2D (Kokkos plugins): the CFL step and diffusive-wave slopes are refreshed over the compact active list, order-2 vertex bounds are refitted only for the vertices the due tiers read, and RK2 snapshots and averages the state with one fused kernel each instead of one host copy and one launch per array. Results are byte-identical; an RK2 advance records 21 % fewer launches and 92 % fewer host copies (#327).
 - **A dynamic wave junction deeper than an open channel that joins it stores the water above the
   channel's crown instead of surcharging: results change for models with such junctions.** A plain

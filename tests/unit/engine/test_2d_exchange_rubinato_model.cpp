@@ -197,6 +197,8 @@ struct Case {
  * @param[in] physical_shaft Use a real circular-area manhole storage and matching minimum area when
  *     true; otherwise ordinary junction.
  * @param[in] routing_step Positive fixed routing interval in seconds.
+ * @param[in] junction_min_area MIN_SURFAREA (m²) for the junction variant when positive; 0 keeps the
+ *     default floor.
  * @param[in] end_s Simulated duration in whole seconds, below 24 h.
  * @param[in] default_head_tolerance Leave HEAD_TOLERANCE at the engine's default (0.005 ft)
  *     instead of the rig's 1e-5 m.
@@ -205,7 +207,8 @@ struct Case {
  */
 std::string deck(const Case& c, const std::map<std::string, double>& rig, const std::string& law,
                  double h0, const std::string& extra2d, bool physical_shaft = false,
-                 double routing_step = 0.5, int end_s = 300, bool default_head_tolerance = false) {
+                 double routing_step = 0.5, int end_s = 300, bool default_head_tolerance = false,
+                 double junction_min_area = 0.0) {
     const double L = rig.at("flume_length_m"), W = rig.at("flume_width_m");
     const double slope = rig.at("flume_slope"), n = rig.at("flume_manning_n");
     const double zc = rig.at("z_crest_m"), xm = 0.5 * L, ym = 0.5 * W;
@@ -236,6 +239,8 @@ std::string deck(const Case& c, const std::map<std::string, double>& rig, const 
         m << "MIN_SURFAREA " << a << "\n\n[STORAGE]\nMH 0 " << zc << " 0 FUNCTIONAL 0 0 " << a
           << " 0 0\n\n";
     } else {
+        if (junction_min_area > 0.0)
+            m << "MIN_SURFAREA " << junction_min_area << "\n\n";
         m << "[JUNCTIONS]\nMH 0 " << zc << " 0 0 0\n\n";
     }
     m << "[OUTFALLS]\n";
@@ -335,6 +340,7 @@ struct Result {
  * @param[in] extra2d Raw2D option overrides forwarded unchanged.
  * @param[in] physical_shaft Enable physical manhole storage geometry in deck.
  * @param[in] routing_step Positive fixed routing interval in seconds; default solver tolerances.
+ * @param[in] junction_min_area MIN_SURFAREA (m²) for the junction variant when positive.
  * @param[in] end_s Simulated duration in whole seconds. The 180-240 s and 240-300 s windows keep
  *     their meaning; a longer run also fills the long-span fields of Result.
  * @param[in] default_head_tolerance Forwarded to deck: the engine's default HEAD_TOLERANCE.
@@ -345,14 +351,14 @@ struct Result {
 Result run(const Case& c, const std::map<std::string, double>& rig, const std::string& law,
            const std::string& tag, double h0 = 0.0, const std::string& extra2d = {},
            bool physical_shaft = false, double routing_step = 0.5, int end_s = 300,
-           bool default_head_tolerance = false) {
+           bool default_head_tolerance = false, double junction_min_area = 0.0) {
     Result r;
     fs::create_directories(kOut);
     const fs::path inp = kOut / (tag + ".inp"), rpt = kOut / (tag + ".rpt");
     {
         std::ofstream f(inp);
         f << deck(c, rig, law, h0 > 0 ? h0 : rig.at("mesh_size_boundary_m"), extra2d,
-                  physical_shaft, routing_step, end_s, default_head_tolerance);
+                  physical_shaft, routing_step, end_s, default_head_tolerance, junction_min_area);
     }
     SWMM_Engine e = swmm_engine_create();
     if (swmm_engine_open(e, inp.string().c_str(), rpt.string().c_str(), "", nullptr) != SWMM_OK ||
@@ -663,6 +669,32 @@ TEST(RubinatoModel, ShaftHeldAboveItsRimKeepsItsWaterAtTheDefaultHeadTolerance) 
     EXPECT_TRUE(r.steady) << "one-minute exchange " << r.q_minute_min_lps << " to "
                           << r.q_minute_max_lps << " l/s around a mean of " << r.q_long_lps;
     EXPECT_NEAR(r.q_long_lps, tight.q_long_lps, 0.02 * tight.q_long_lps);
+}
+
+// A junction started dry below the stage its outfall imposes, with the shaft's own area as
+// MIN_SURFAREA (the benchmark corpus's deck), fills through the 0.2 m stub in a surge. The
+// explicit footprint update threw it across its rim on every iteration and a step that ended
+// on a floored iterate booked the stub flow of a head 0.7 m above the rim beside a depth at
+// the rim: 0.35 m3 created, -15.7 % (issue #328). The semi-implicit step for a ponded coupled
+// junction settles it at the stage.
+TEST(RubinatoModel, DryJunctionBelowItsStageSettlesAtTheStage) {
+    const auto rig = read_yaml(kRef / "rig_geometry.yaml");
+    const auto rows = read_csv(kRef / "table2_steady_exchange.csv");
+    ASSERT_EQ(rows.size(), 36u);
+    const auto& row = rows.at(20); // S3_1: h_p 0.510 m, 32 mm above the crest
+    ASSERT_EQ(row.at("scenario"), "S3");
+    Case c;
+    c.scenario = "S3";
+    c.q_e = std::atof(row.at("q_e_lps").c_str());
+    c.h_p = std::atof(row.at("h_p_m").c_str());
+    c.q3 = std::fabs(0.1 * c.q_e / std::atof(row.at("surcharge_pct").c_str()));
+    const double d = rig.at("manhole_diameter_m");
+    const double shaft = 3.14159265358979323846 * d * d / 4.0;
+    const Result r = run(c, rig, "WEIR_ORIFICE", "S3_1_dry_junction_shaft_floor", 0, {}, false, 0.5,
+                         300, false, shaft);
+    ASSERT_TRUE(r.ok);
+    EXPECT_LT(std::fabs(r.continuity_pct), 1.0);
+    EXPECT_NEAR(r.node_head_m, c.h_p, 0.05) << "steady-window manhole head (m)";
 }
 
 // Guard temporal consistency independently of experimental goodness of fit.
