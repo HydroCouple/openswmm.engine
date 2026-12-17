@@ -147,15 +147,24 @@ double updateIA_exp(const UnitHydParams& uh, UHResponseData& rd, const ExpDecayP
                     int month, int response, double rainDepth, double dt_sec,
                     const SimulationContext& ctx);
 
+/// One entry per [RDII] assignment (node, unit hydrograph, sewer area). Every
+/// assignment of one unit hydrograph has the same gage, rain interval and
+/// rain/abstraction history, so only its `lead` (the first assignment of that
+/// unit hydrograph) carries that state and convolves; each assignment scales
+/// the lead's result by its own area, as legacy UHGroup does.
 struct RDIIGroupSoA {
     int count = 0;
     std::vector<int> node_idx; ///< Target node index
     std::vector<int> uh_idx;   ///< Unit hydrograph parameter index
     std::vector<int> gage_idx; ///< Rain gage index per UH group (legacy: UnitHyd[j].rainGage)
     std::vector<double> area;  ///< Contributing area, project land-area units (acres/ha)
+    std::vector<int> lead;     ///< Assignment holding this unit hydrograph's shared state
 
-    /// Per-response data: [group * 3 + response]
+    /// Per-response data: [group * 3 + response]; allocated for leads only
     std::vector<UHResponseData> uh_data;
+
+    std::vector<std::vector<double>> tick_depths; ///< Lead: rain depth of each chunk this tick
+    std::vector<double> tick_rdii;                ///< Lead: convolved RDII this tick (rain units)
 
     std::vector<int> rain_interval; ///< Rain processing interval (sec) per group
 
@@ -181,7 +190,8 @@ struct RDIIGroupSoA {
 
     /** @brief Reset group metadata/queues and resize response objects.
      * @param n Nonnegative assignment count with 3*n and allocations representable.
-     * Sets indices -1, areas/clocks zero, interval 300 s and empty queues. Existing
+     * Sets indices -1 (each assignment its own lead), areas/clocks zero, interval 300 s
+     * and empty queues/tick scratch. Existing
      * UHResponseData entries survive resize (their buffers/IA/SWE are not reset here);
      * init allocates active responses separately. Allocation failure can leave a prefix. */
     void resize(int n);
@@ -288,9 +298,11 @@ public:
      * @param uh Qualified monthly peak/base seconds; values must fit integer conversions.
      * @param wet_step Finite wet-step seconds fitting int; truncated, nonpositive falls
      * back to 300 before comparing positive truncated rise/fall limbs.
-     * @return Greatest common divisor of the wet step and the minimum positive whole-second
-     * wet-step/limb duration, so whole chunks tile every wet step (#279); at least one
-     * second. Scans all months/responses, skipping nonpositive limbs; no model mutation. */
+     * @return A divisor of the wet step not above the minimum positive whole-second
+     * wet-step/limb duration ri, so whole chunks tile every wet step (#279): their greatest
+     * common divisor, or the largest divisor of the wet step not above ri when that is
+     * under ri / 4; at least one second. Scans all months/responses, skipping nonpositive
+     * limbs; no model mutation. */
     static int getRainInterval(const UnitHydParams& uh, double wet_step);
 
     /** @brief Size one response rainfall ring to its longest monthly base duration.
@@ -317,10 +329,12 @@ private:
      * @param[in,out] ctx Compatible model/units/start date/current climate and ft3 RDII
      * rainfall/produced totals; queues/rings and latest/grid flow buffers also mutate.
      * @param T Finite tick elapsed seconds matching the next_tick_ schedule.
-     * Each group's chunks use its first pending rate for this tick (missing is zero),
-     * stamp IA with chunk month and ring with tick month, then convolve triangular
-     * ordinates at mid-chunk lags. Converts project rainfall/land area to cfs, sums per
-     * node, zeroes q<0.0001 cfs and stores float32. Produced ft3 uses thresholded unrounded
+     * Each lead processes the chunks up to the tick, each chunk's rain integrated over
+     * the recorded rate segments and stamped with the chunk's month for IA and ring, then
+     * convolves triangular ordinates at mid-chunk lags once. Every assignment then books
+     * the lead's chunk rain times its own area, in assignment order, and converts the
+     * lead's RDII and its project land area to cfs; sums per node, zeroes q<0.0001 cfs
+     * and stores float32. Produced ft3 uses thresholded unrounded
      * q*grid_step, including final tick. A row with any flow is also written to the
      * save file when one is set. Requires prevalidated in-range node assignments,
      * positive steps and aligned arrays. Does not update next_tick_ itself or route flows;

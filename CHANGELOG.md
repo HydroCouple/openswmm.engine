@@ -492,6 +492,11 @@ retroactive.
   from 7.500 to 6.667 (6.667) for a chunk that straddles the end of a 20-minute gage record, and from
   5.208 to 6.250 (6.250) for a storm on the last hour of a month. A limb breakpoint
   that falls inside a chunk is still sampled at the chunk midpoint, as in EPA SWMM (#279).
+- **The 6.0 engine convolves RDII once per unit hydrograph instead of once per RDII node; results are
+  unchanged.** Every node that one unit hydrograph serves shares its gage, rain interval and rain history, so
+  the state is now computed once and scaled by each node's sewer area, as legacy does. A 15,346-node model
+  with 29 unit hydrographs (benchmarks `swmm5-ncimm/115468-nodes`, reporting off) runs in 251 s instead of
+  564 s with byte-identical output (#279).
 
 - **An RDII unit hydrograph with a negative K is refused as an input error (both engines).** With
   K < 0 the base time `T (1 + K)` falls before the time to peak, so the triangle is cut off on its
