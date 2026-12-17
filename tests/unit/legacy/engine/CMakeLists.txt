@@ -69,6 +69,8 @@ add_solver_test(test_solver_transect_x1_layouts test_solver_transect_x1_layouts.
 add_solver_test(test_solver_xsect_error_names_link test_solver_xsect_error_names_link.cpp)
 # Control rule premises and actions on sentinel decks (#278).
 add_solver_test(test_solver_controls test_solver_controls.cpp)
+# MINIMUM_STEP rounded up to a whole millisecond (#283).
+add_solver_test(test_solver_minimum_step test_solver_minimum_step.cpp)
 add_solver_test(test_solver_size_code_overrides test_solver_size_code_overrides.cpp)
 add_solver_test(test_solver_slot_area_monotonic test_solver_slot_area_monotonic.cpp)
 add_solver_test(test_solver_slot_rapid_fill test_solver_slot_rapid_fill.cpp)

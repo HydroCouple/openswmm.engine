@@ -90,6 +90,7 @@
 
 namespace openswmm {
 struct SimulationContext;
+struct SimulationOptions;
 }
 
 namespace openswmm::hydraulics {
@@ -133,6 +134,17 @@ public:
      * @post Return value >= ctx.options.min_routing_step.
      */
     static double compute_next(const SimulationContext& ctx, double dt_cfl) noexcept;
+
+    /**
+     * @brief The minimum variable routing step the dynamic wave honors.
+     *
+     * MINIMUM_STEP rounded up to a whole millisecond, then clamped to
+     * [MIN_TIMESTEP, fixed_step] as legacy dynwave_validate() does. Routing
+     * steps are rounded down to whole milliseconds, so a minimum between two
+     * milliseconds (0.0015 s) was honored once and then cut to the lower one
+     * on every later step (issue #283).
+     */
+    static double effective_minimum_step(const SimulationOptions& opt, double fixed_step) noexcept;
 
     // -----------------------------------------------------------------------
     // Timer management

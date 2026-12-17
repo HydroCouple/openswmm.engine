@@ -23,6 +23,16 @@ retroactive.
 
 ## [Unreleased]
 
+- **`MINIMUM_STEP` is honored as written (both engines).** Routing steps are rounded down to whole
+  milliseconds, so a minimum between two milliseconds (`MINIMUM_STEP 0.0015`) was honored on the first
+  step and then cut to 0.001 s on every later one (4995 of 4997 steps on a Courant-limited deck), and a
+  whole millisecond typed as `1.001` was cut to 1.000 s whenever its product with 1000 landed an ulp
+  below the integer (finding 7 of the SWMM 5 Lean review). The minimum is now rounded up to a whole
+  millisecond before it is clamped to the routing step, and the millisecond rounding tolerates an ulp;
+  the report's time-step histogram starts at the same rounded minimum in both engines. Decks whose steps
+  already landed on whole milliseconds are byte-identical (both corpora). This departs from EPA SWMM
+  5.2.4. (#283)
+
 - **Control rules under `RULE_STEP` are evaluated over the rule step (both engines).** With
   `RULE_STEP` > 0 the rules run once per rule step, but an equality time premise (`TIME =`,
   `CLOCKTIME =`, `TIMEOPEN =`, `TIMECLOSED =`) still matched only within half a routing step of its

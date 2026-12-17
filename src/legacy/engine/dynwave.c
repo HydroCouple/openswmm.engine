@@ -252,6 +252,12 @@ void dynwave_close() {
 * \brief Adjusts dynamic wave routing options.
 */
 void dynwave_validate() {
+    // --- round the minimum step up to a whole millisecond: routing steps
+    //     are rounded down to whole milliseconds, so a minimum between two
+    //     milliseconds (0.0015 s) was honored once and then cut to the
+    //     lower one on every later step (issue #283); the slack keeps
+    //     1.001 from becoming 1.002 when 1000 * 1.001 lands an ulp above 1001
+    MinRouteStep = ceil(1000.0 * MinRouteStep - 1e-9) / 1000.0;
     if (MinRouteStep > RouteStep)
         MinRouteStep = RouteStep;
     if (MinRouteStep < MINTIMESTEP)
@@ -297,8 +303,11 @@ double dynwave_getRoutingStep(double fixedStep) {
     else
         VariableStep = getVariableStep(fixedStep);
 
-    // --- adjust step to be a multiple of a millisecond
-    VariableStep = floor(1000.0 * VariableStep) / 1000.0;
+    // --- adjust step to be a multiple of a millisecond; the slack keeps a
+    //     step that already is one (a 1.001 s minimum) from dropping to the
+    //     millisecond below when 1000 * step lands an ulp under the integer
+    //     (issue #283)
+    VariableStep = floor(1000.0 * VariableStep + 1e-9) / 1000.0;
     return VariableStep;
 }
 

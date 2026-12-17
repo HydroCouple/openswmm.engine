@@ -37,6 +37,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -707,4 +708,64 @@ static double final_node_depth(const std::string& stem, const char* node) {
 TEST(SentinelParityControls, PidUnderRuleStepHoldsThePondAtItsTarget) {
     const double depth = final_node_depth("pid_pond_rule_step_05", "STOR1");
     EXPECT_NEAR(depth, 6.0, 0.05) << depth;
+}
+
+// ---------------------------------------------------------------------------
+// #283 (SWMM 5 Lean finding 7): MINIMUM_STEP is honored as written. Routing
+// steps are rounded down to whole milliseconds, so a minimum between two
+// milliseconds (0.0015 s) was honored on the first step and then cut to
+// 0.001 s on every later one (4995 of 4997 steps on a Courant-limited deck),
+// and a whole millisecond typed as 1.001 s was cut to 1.000 s whenever
+// 1000 * 1.001 landed an ulp below 1001 (57 of 60). The minimum is now
+// rounded up to a whole millisecond before the clamp and the floor tolerates
+// an ulp.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct StepSweep {
+    long steps = 0;
+    long below = 0;
+    double shortest = 1e9;
+};
+
+// Every routing step of a run but the last, which only lands on the end of
+// the simulation and is not held to the minimum.
+StepSweep sweep_steps(const std::string& stem, double min_step) {
+    const std::string inp = stem + ".inp", rpt = stem + ".rpt", out = stem + ".out";
+    SWMM_Engine e = swmm_engine_create();
+    StepSweep s;
+    if (swmm_engine_open(e, inp.c_str(), rpt.c_str(), out.c_str(), nullptr) == SWMM_OK &&
+        swmm_engine_initialize(e) == SWMM_OK && swmm_engine_start(e, 1) == SWMM_OK) {
+        double elapsed = 0.0, prev = 0.0, pending = -1.0;
+        while (swmm_engine_step(e, &elapsed) == SWMM_OK && elapsed > 0.0) {
+            if (pending >= 0.0) {
+                ++s.steps;
+                s.shortest = std::min(s.shortest, pending);
+                if (pending < min_step - 1e-9)
+                    ++s.below;
+            }
+            pending = (elapsed - prev) * 86400.0;
+            prev = elapsed;
+        }
+        swmm_engine_end(e);
+    }
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    return s;
+}
+
+} // namespace
+
+TEST(SentinelParityRouting, MinimumStepBetweenMillisecondsIsRoundedUpAndHonored) {
+    const StepSweep s = sweep_steps("sentinel_minimum_step_ms", 0.0015);
+    ASSERT_GT(s.steps, 1000);
+    EXPECT_EQ(s.below, 0);
+    EXPECT_NEAR(s.shortest, 0.002, 1e-9);
+}
+
+TEST(SentinelParityRouting, WholeMillisecondMinimumIsNotCutByTheFloor) {
+    const StepSweep s = sweep_steps("sentinel_minimum_step_1001", 1.001);
+    ASSERT_GT(s.steps, 50);
+    EXPECT_EQ(s.below, 0);
+    EXPECT_NEAR(s.shortest, 1.001, 1e-9);
 }

@@ -63,6 +63,7 @@
 #include "Link.hpp"
 #include "ForceMain.hpp"
 #include "HydClosureKernels.hpp"
+#include "TimestepController.hpp"
 #include "Culvert.hpp"
 #include "AquiferLinkExchange.hpp"      // G-X4
 #include "../2d/coupling/PondModel.hpp" // coupled-junction pond area
@@ -5645,11 +5646,12 @@ double DWSolver::getRoutingStep(SimulationContext& ctx, double fixed_step, doubl
     if (fixed_step < MIN_TIMESTEP)
         return fixed_step;
 
-    // Effective minimum step — legacy dynwave_validate (dynwave.c:178-179)
-    // clamps MinRouteStep = min(MinRouteStep, RouteStep), then >= MINTIMESTEP,
-    // so the floor can never exceed the user's fixed routing step.
+    // Effective minimum step — MINIMUM_STEP rounded up to a whole millisecond
+    // (#283), then clamped as legacy dynwave_validate does: min(MinRouteStep,
+    // RouteStep), then >= MINTIMESTEP, so the floor can never exceed the
+    // user's fixed routing step.
     const double min_route_step =
-        std::max(std::min(ctx.options.min_routing_step, fixed_step), MIN_TIMESTEP);
+        hydraulics::TimestepController::effective_minimum_step(ctx.options, fixed_step);
 
     // On first call (no flows yet), use minimum step (matching legacy line 201-204:
     // "if (VariableStep == 0.0) VariableStep = MinRouteStep").
@@ -5766,8 +5768,11 @@ double DWSolver::getRoutingStep(SimulationContext& ctx, double fixed_step, doubl
     const double min_step = min_route_step;
     const bool floored = dt_min < min_step;
     dt_min = std::max(dt_min, min_step);
-    // Round to milliseconds for deterministic behavior
-    dt_min = std::floor(1000.0 * dt_min) / 1000.0;
+    // Round down to whole milliseconds for deterministic behavior. The slack
+    // keeps a step that already is a whole millisecond (a 1.001 s minimum)
+    // from dropping to the millisecond below when 1000 * dt lands an ulp
+    // under the integer (#283).
+    dt_min = std::floor(1000.0 * dt_min + 1e-9) / 1000.0;
 
     // Temporary diagnostic (2026-07-29 Task 2, step-shrink investigation):
     // OPENSWMM_DT_TRACE=1 prints the governing constraint each routing step.
