@@ -818,6 +818,28 @@ std::vector<std::string> node_depth_row(const std::string& rpt, const std::strin
     }
     return {};
 }
+
+// The row of one object in a report summary table, split on whitespace.
+std::vector<std::string> summary_row(const std::string& rpt, const std::string& table,
+                                     const std::string& name) {
+    std::istringstream in(rpt);
+    std::string line;
+    bool in_table = false;
+    while (std::getline(in, line)) {
+        if (line.find(table) != std::string::npos)
+            in_table = true;
+        if (!in_table)
+            continue;
+        std::istringstream ss(line);
+        std::vector<std::string> tok;
+        std::string t;
+        while (ss >> t)
+            tok.push_back(t);
+        if (!tok.empty() && tok[0] == name)
+            return tok;
+    }
+    return {};
+}
 } // namespace
 
 TEST(SentinelParityCulvert, MiteredInletUsesHds5SlopeCorrection) {
@@ -829,4 +851,17 @@ TEST(SentinelParityCulvert, MiteredInletUsesHds5SlopeCorrection) {
     // Maximum column holds the first step's filling spike in both engines.
     EXPECT_NEAR(std::stod(row[2]), 5.63, 0.03) << rpt;
     EXPECT_NEAR(std::stod(row[7]), 5.63, 0.03) << rpt;
+}
+
+TEST(SentinelParityInlet, GrateSplashOverCaptureIsNotNegative) {
+    std::string rpt;
+    ASSERT_EQ(run_model("sentinel_grate_splash_over", rpt), SWMM_OK) << rpt;
+    // O2 drains only the grate's capture node S1. The street runs at 12.6 ft/s,
+    // 12.1 ft/s past the grate's splash-over velocity, where HEC-22 Eq(4-18)
+    // gives Rf < 0 and the grate drew a negative flow out of S1 (#287). With Rf
+    // floored at 0 the grate keeps its side-flow share, about 1.15 of 60 cfs.
+    const std::vector<std::string> row = summary_row(rpt, "Outfall Loading Summary", "O2");
+    ASSERT_GE(row.size(), 5u) << rpt;
+    EXPECT_GT(std::stod(row[1]), 90.0) << rpt;         // flow frequency, percent
+    EXPECT_NEAR(std::stod(row[2]), 1.15, 0.25) << rpt; // average flow, cfs
 }

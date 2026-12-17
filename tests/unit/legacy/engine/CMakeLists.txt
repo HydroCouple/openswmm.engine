@@ -73,6 +73,7 @@ add_solver_test(test_solver_controls test_solver_controls.cpp)
 add_solver_test(test_solver_minimum_step test_solver_minimum_step.cpp)
 # Culvert inlet control against HDS-5 hand values (#281).
 add_solver_test(test_solver_culvert_inlet test_solver_culvert_inlet.cpp)
+add_solver_test(test_solver_grate_splash_over test_solver_grate_splash_over.cpp)
 add_solver_test(test_solver_size_code_overrides test_solver_size_code_overrides.cpp)
 add_solver_test(test_solver_slot_area_monotonic test_solver_slot_area_monotonic.cpp)
 add_solver_test(test_solver_slot_rapid_fill test_solver_slot_rapid_fill.cpp)

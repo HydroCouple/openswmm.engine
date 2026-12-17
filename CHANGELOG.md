@@ -551,6 +551,14 @@ retroactive.
   solves with the uncapped inflow, so this departs from it; the legacy engine carries the same change to
   keep report parity. Found by Robert Dickinson as SWMM5 Lean finding 28. (#273)
 
+- **A grate inlet's frontal capture efficiency is floored at zero (both engines).** HEC-22
+  Eq. 4-18, `Rf = 1 - 0.09 (V - Vo)`, is a fit that turns negative once the street velocity
+  passes the splash-over velocity by 11.1 ft/s, and EPA SWMM 5.2.4 never floors it, so a
+  grate on a steep street captured a negative flow: on a 10 % street carrying 60 cfs a
+  GENERIC grate with a 0.5 ft/s splash-over velocity drew 1.0 cfs out of its sewer node
+  (SWMM 5 Lean finding 16). Floored, the grate keeps its side-flow share, 1.15 cfs. Grates
+  below splash-over and every other inlet are unchanged. This departs from EPA SWMM 5.2.4.
+  (#287)
 - **The circular family's section-factor cap is the table's peak, 1.08208 · sFull (both engines).**
   `sMax` caps the section factor the normal-depth and kinematic-wave inversions can reach. The
   section-factor tables were rebuilt on 27 November and the circle's now peaks at 1.08208 · sFull,
