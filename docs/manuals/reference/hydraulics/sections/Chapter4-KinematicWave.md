@@ -120,6 +120,16 @@ weather runoff or dry weather sanitary flow. The area
 evaluating the inverse of the section factor at the value of
 \f$\frac{Q_{1}^{t + \Delta t}}{\beta}\f$.
 
+A conduit takes in no more than its full flow *Q*<sub>full</sub>. When the flow
+arriving at its upstream end is larger, \f$Q_{1}^{t + \Delta t}\f$ is set to
+*Q*<sub>full</sub> and \f$A_{1}^{t + \Delta t}\f$ to *A*<sub>full</sub>, and the
+excess stays at the upstream node, where it floods or ponds as described in
+Section 4.3.6. In OpenSWMM this capped inflow is also the one used in C2
+(Equation 4-10). EPA SWMM 5.2.4 capped the inflow only after solving Equation
+4-8, so the conduit passed the excess on while the node flooded it too, and
+water was counted twice: about −2 % routing continuity on SWMM5 Lean finding
+28's deck, whose egg conduit cannot carry the flow of the pipe above it.
+
 The Manning equation 4-6 can be substituted into Equation 4-7 which
 after some rearrangement results in the following nonlinear equation
 with single unknown \f$A_{2}^{t + \Delta t}\f$:

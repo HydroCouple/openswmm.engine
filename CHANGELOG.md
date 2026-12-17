@@ -23,6 +23,24 @@ retroactive.
 
 ## [Unreleased]
 
+- **A kinematic wave conduit whose inflow exceeds full flow passes on only the inflow it books: results
+  change for kinematic wave models with a conduit above full flow (both engines).** The inflow was capped
+  at full flow for the conduit's books and for the upstream node, which floods the excess, but the
+  continuity equation was solved with the uncapped inflow, so the conduit also passed the excess on and
+  that water was counted twice, at the outfalls or again as flooding downstream. The inflow is now capped
+  before the solve. On SWMM5 Lean finding 28's decks (five shapes in a chain and a flow divider, four
+  divider types, 30 s and 60 s steps), routing continuity goes from −2.15 to −1.98 % to −0.01 to 0.16 %
+  at a peak of 0.8 m³/s and from about −2.0 % to −0.06 % at 1.8 m³/s; at 0.5 m³/s, where no conduit is
+  full, the output is byte-identical. Of 1,327 distinct kinematic wave decks in the engine tests and the
+  benchmark corpus, 252 change (219 of them parser mutants of one inflows deck). The error never moves
+  down (median +0.022 points), as outflow or flooding falls by the water no longer counted twice: its
+  size falls on 28 decks, rises on 215 (where the doubled water had been offsetting kinematic wave's
+  usual small positive error) and moves by less than 0.001 points on 9. extran1-kw-divider goes from
+  −3.256 to −1.540 % (flooding 19.60 → 19.03 acre-ft) and 490-kw-h-h-elements from −0.774 to −0.056 %;
+  EPA example1 goes from 0.099 to 0.267 % and 487-nodes-copper from 0.482 to 0.990 %. EPA SWMM 5.2.4
+  solves with the uncapped inflow, so this departs from it; the legacy engine carries the same change to
+  keep report parity. Found by Robert Dickinson as SWMM5 Lean finding 28. (#273)
+
 - **A `CLOCKTIME =` control premise now matches on both sides of midnight (both engines).** The
   time of day lives on a circle, but the half-step equality window `[target - h/2, target + h/2)`
   was never wrapped round the day, so for `CLOCKTIME = 00:00:00` the half before midnight was never

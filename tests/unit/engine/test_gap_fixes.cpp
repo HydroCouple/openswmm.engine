@@ -1792,8 +1792,8 @@ TEST(SteadyFlowRouting, ZeroInflowZeroDepth) {
 // on the wrong (supra-Amax) root, giving q_out > q_full.
 //
 // Tests:
-//   (a) With q_in = 2*q_full, the solver must return the full-pipe solution
-//       (return code -2) and not a diverged area > a_full.
+//   (a) With q_in above q_full (capped at q_full before the solve, #273), the
+//       solver must not return a diverged area > a_full.
 //   (b) With q_in = 0, the solver must return zero flow (return code -3 or 0).
 //   (c) Normal partial-flow case: bounded result is <= a_full and > 0.
 // ============================================================================
@@ -1829,9 +1829,11 @@ TEST(KWAmaxBounds, OverflowReturnsFullPipe) {
     double dt = 300.0;
     int ret = solver.solveConduit(0, xs, q_full, xs.a_full, xs.s_full, beta, length, dt, 0.0);
 
-    // Legacy kinwave_execute folds the full-flow (-2) / no-flow (-3) branch
-    // codes into 1 before returning (kinwave.c `if (result <= 0) result = 1`).
-    EXPECT_EQ(ret, 1) << "Over-full inflow must take the full-flow branch (returns 1)";
+    // The over-full inflow is capped at q_full before the solve (#273), so a
+    // cold pipe filling at full flow brackets a root and the Newton solve
+    // returns its evaluation count; before #273 the uncapped 3 * q_full made
+    // both bracket ends negative and took the full-flow branch (folded to 1).
+    EXPECT_GT(ret, 0) << "Over-full inflow must be solved";
     // Outlet area must not exceed a_full
     EXPECT_LE(solver.a_out_[0], xs.a_full * (1.0 + 1e-9))
         << "a_out must not exceed a_full under over-capacity inflow";
