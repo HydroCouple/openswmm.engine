@@ -11676,12 +11676,17 @@ void SWMMEngine::initHydraulics() noexcept {
                 for (int k = 0; k < 3; ++k) {
                     // Legacy rdii.c:873: a zero base time means the UH does
                     // not exist for this month/term — skipped entirely, no
-                    // rsum contribution. Legacy checks ONLY tPeak < 0; a
-                    // recession constant K < 0 (tBase < tPeak) is accepted
-                    // (e.g. simple-two-pump-model CHES_47_SEP Short K=-0.42).
+                    // rsum contribution.
                     if (uh.tBase[m][k] == 0.0)
                         continue;
-                    if (!time_err && uh.tPeak[m][k] < 0.0) {
+                    // A base time short of the peak (K < 0 with R > 0) cuts
+                    // the triangle off on its rising limb and loses -K of the
+                    // unit volume; K = 0 (a vertical fall at the peak) still
+                    // carries the whole volume and stays accepted (#293). EPA
+                    // SWMM 5.2.4 checked only tPeak < 0 and ran
+                    // simple-two-pump-model's CHES_47_SEP Short K = -0.42.
+                    if (!time_err && (uh.tPeak[m][k] < 0.0 ||
+                                      (uh.r[m][k] > 0.0 && uh.tBase[m][k] < uh.tPeak[m][k]))) {
                         ctx_.errors.push_back(format_error(ERR_UNITHYD_TIMES, uh_name));
                         set_error(SWMM_ERR_PARSE, ctx_.errors.back().c_str());
                         time_err = true;

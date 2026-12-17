@@ -314,3 +314,25 @@ TEST(SolverLidInputErrors, RoofDisconnectionWithRoughnessDrains) {
                        "../../../engine/data/_sentinel_lid_roof_rough01_legacy.out"),
               0);
 }
+
+// ---------------------------------------------------------------------------
+// #293 (SWMM 5 Lean finding 27): a unit hydrograph with K < 0 puts its base
+// time before its peak and loses -K of the unit volume; it is refused as an
+// invalid time base. K = 0 keeps the volume and runs. Decks shared with the
+// 6.0 sentinel tests.
+// ---------------------------------------------------------------------------
+TEST(SolverRdiiInputErrors, UnitHydrographWithNegativeKIs151) {
+    EXPECT_NE(swmm_run("../../../engine/data/sentinel_rdii_k_negative.inp",
+                       "../../../engine/data/_sentinel_rdii_k_negative_legacy.rpt",
+                       "../../../engine/data/_sentinel_rdii_k_negative_legacy.out"),
+              0);
+    EXPECT_TRUE(reportHasLine("../../../engine/data/_sentinel_rdii_k_negative_legacy.rpt",
+                              "ERROR 151: a Unit Hydrograph in set UH1 has invalid time base"));
+}
+
+TEST(SolverRdiiInputErrors, UnitHydrographWithZeroKRuns) {
+    EXPECT_EQ(swmm_run("../../../engine/data/sentinel_rdii_k_zero.inp",
+                       "../../../engine/data/_sentinel_rdii_k_zero_legacy.rpt",
+                       "../../../engine/data/_sentinel_rdii_k_zero_legacy.out"),
+              0);
+}

@@ -875,8 +875,12 @@ void validateRdii() {
                 // --- restriction on time to peak being less than the
                 //     rain gage's recording interval no longer applies
 
-                // --- can't have negative UH parameters
-                if (UnitHyd[j].tPeak[m][k] < 0.0) {
+                // --- can't have negative UH parameters, nor a base time short
+                //     of the peak (K < 0 with R > 0): the triangle is cut off
+                //     on its rising limb and loses -K of the unit volume (#293).
+                //     K = 0 keeps the whole volume and stays accepted.
+                if (UnitHyd[j].tPeak[m][k] < 0.0 ||
+                    (UnitHyd[j].r[m][k] > 0.0 && UnitHyd[j].tBase[m][k] < UnitHyd[j].tPeak[m][k])) {
                     report_writeErrorMsg(ERR_UNITHYD_TIMES, UnitHyd[j].ID);
                 }
 

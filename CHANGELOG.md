@@ -23,6 +23,15 @@ retroactive.
 
 ## [Unreleased]
 
+- **An RDII unit hydrograph with a negative K is refused as an input error (both engines).** With
+  K < 0 the base time `T (1 + K)` falls before the time to peak, so the triangle is cut off on its
+  rising limb and the response loses `-K` of its unit volume with no message (SWMM 5 Lean finding
+  27; the EPA example simple-two-pump-model carries `CHES_47_SEP Short ... K -0.4177`, 58 % of the
+  volume). Both engines now report `ERROR 151: a Unit Hydrograph in set <name> has invalid time
+  base` for a response with R > 0 and K < 0. K = 0 (a vertical fall at the peak) keeps the whole
+  volume and stays accepted, as do rows with R = 0. Valid decks are unchanged (parity corpus
+  byte-identical). This departs from EPA SWMM 5.2.4. (#293)
+
 - **`MINIMUM_STEP` is honored as written (both engines).** Routing steps are rounded down to whole
   milliseconds, so a minimum between two milliseconds (`MINIMUM_STEP 0.0015`) was honored on the first
   step and then cut to 0.001 s on every later one (4995 of 4997 steps on a Courant-limited deck), and a

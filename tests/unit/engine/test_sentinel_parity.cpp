@@ -769,3 +769,22 @@ TEST(SentinelParityRouting, WholeMillisecondMinimumIsNotCutByTheFloor) {
     EXPECT_EQ(s.below, 0);
     EXPECT_NEAR(s.shortest, 1.001, 1e-9);
 }
+
+// ---------------------------------------------------------------------------
+// #293 (SWMM 5 Lean finding 27): a unit hydrograph with K < 0 puts its base
+// time before its peak and loses -K of the unit volume; it is refused as an
+// invalid time base. K = 0 (a vertical fall at the peak) keeps the volume and
+// runs. The check fires at initialize, so the report text carries the verdict.
+// ---------------------------------------------------------------------------
+TEST(SentinelParityRdii, UnitHydrographWithNegativeKIs151) {
+    std::string rpt;
+    (void)run_model("sentinel_rdii_k_negative", rpt);
+    EXPECT_TRUE(contains(rpt, "ERROR 151: a Unit Hydrograph in set UH1 has invalid time base"))
+        << rpt;
+}
+
+TEST(SentinelParityRdii, UnitHydrographWithZeroKRuns) {
+    std::string rpt;
+    EXPECT_EQ(run_model("sentinel_rdii_k_zero", rpt), SWMM_OK) << rpt;
+    EXPECT_FALSE(contains(rpt, "ERROR")) << rpt;
+}
