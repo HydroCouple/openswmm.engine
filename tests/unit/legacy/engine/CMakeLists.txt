@@ -88,3 +88,5 @@ add_solver_test(test_solver_rain_interface_layout test_solver_rain_interface_lay
 add_solver_test(test_solver_pollut_inflow_concen test_solver_pollut_inflow_concen.cpp)
 add_solver_test(test_solver_report_wide_numbers test_solver_report_wide_numbers.cpp)
 add_solver_test(test_solver_report_stats_lists test_solver_report_stats_lists.cpp)
+# A land use with a buildup function washes off (#330, USEPA #249).
+add_solver_test(test_solver_washoff_buildup_guard test_solver_washoff_buildup_guard.cpp)

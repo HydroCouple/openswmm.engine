@@ -2270,6 +2270,13 @@ retroactive.
   accumulators with the mass, so a cell re-tiered between firings cannot strand or replay them.
   SWASHES depth error: bump-shock 0.070 → 0.032 (gate 0.05), bump-transcritical 0.042 → 0.033.
   All-triangle `LOCAL_INERTIAL` results are unchanged (byte-identical on four decks).
+- **Legacy engine: a land use with a buildup function washes off again** (#330, USEPA #249).
+  `landuse_getWashoffQual` skipped washoff when buildup was `>= 0.0` instead of `== 0.0`, so any
+  land use with a buildup function washed off nothing, whatever its washoff function. The legacy
+  engine in v6.0.0-alpha.1 through alpha.3 has this fault. Restored to EPA SWMM 5.2.4's `== 0.0`
+  on 2026-08-23 (4721d7e8) and written `<= 0.0` on 2026-12-17, which agrees with it and avoids
+  an exact floating-point equality; `test_solver_washoff_buildup_guard` checks EXP, RATING and EMC
+  washoff against 5.2.4. The 6.0 engine was not affected.
 
 ### Added
 
