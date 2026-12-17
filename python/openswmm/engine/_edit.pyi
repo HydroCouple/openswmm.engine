@@ -128,8 +128,9 @@ class UnitsChange:
     rules: list[tuple[str, str, str]]
     reviews: list[tuple[str, str, str]]
 
-    def __init__(self, status: int, summary: dict, sections: list, rules: list,
-                 reviews: list) -> None: ...
+    def __init__(self, status: int, summary: dict[str, int],
+                 sections: list[tuple[str, int]], rules: list[tuple[str, str, str]],
+                 reviews: list[tuple[str, str, str]]) -> None: ...
     def __repr__(self) -> str: ...
 
 
