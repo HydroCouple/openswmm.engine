@@ -33,9 +33,39 @@
 #include "../core/ErrorCodes.hpp"
 #include <cmath>
 #include <algorithm>
+#include <numeric>
 
 namespace openswmm {
 namespace rdii {
+
+namespace {
+
+// Rain depth that fell over the chunk [c, c + ri): the recorded rate segments
+// integrated over it, each run of equal rate one term (rate * seconds / 3600)
+// in time order, as legacy getChunkRainfall sums them (#279). Segments that
+// end by the chunk start are dropped. The tail past `recorded_until`, which
+// only a chunk the #220 date cursor takes a tick early can have, extends the
+// latest rate (legacy reads the gage record there).
+double chunkRainDepth(std::vector<RDIIGroupSoA::RateSegment>& seg, double recorded_until, double c,
+                      double ri) {
+    while (seg.size() > 1 && seg[1].start_sec <= c)
+        seg.erase(seg.begin());
+    const double end = c + ri;
+    double depth = 0.0;
+    double t = c;
+    for (std::size_t s = 0; s < seg.size() && t < end; ++s) {
+        const double seg_end =
+            (s + 1 < seg.size()) ? seg[s + 1].start_sec : std::max(recorded_until, end);
+        const double hi = std::min(seg_end, end);
+        if (hi > t) {
+            depth += seg[s].rate * (hi - t) / 3600.0;
+            t = hi;
+        }
+    }
+    return depth;
+}
+
+} // namespace
 
 void RDIIGroupSoA::resize(int n) {
     count = n;
@@ -106,6 +136,7 @@ int RDIISolver::getRainInterval(const UnitHydParams& uh, double wet_step) {
     int ri = static_cast<int>(wet_step);
     if (ri <= 0)
         ri = 300;
+    const int wet = ri;
     for (int m = 0; m < 12; ++m) {
         for (int k = 0; k < 3; ++k) {
             double tp = uh.tPeak[m][k];
@@ -119,7 +150,11 @@ int RDIISolver::getRainInterval(const UnitHydParams& uh, double wet_step) {
             }
         }
     }
-    return std::max(ri, 1);
+    // Shrink the interval to a divisor of the wet step so that whole chunks
+    // tile every RDII step: chunks that drift against the steps are sampled
+    // unevenly by the convolution and miss the unit hydrograph's volume
+    // (#279). An interval that already divides the wet step is unchanged.
+    return std::gcd(wet, std::max(ri, 1));
 }
 
 int RDIISolver::getMaxPeriods(const UnitHydParams& uh, int response, int rainInterval) {
@@ -558,19 +593,19 @@ static void updateDryPeriod(UHResponseData& rd, double rainDepth, int rainInterv
 // Two facts make the embedded driver exact without re-scanning gage series:
 //   1. computeRunoffTimestep caps every runoff substep at the next gage
 //      entry boundary, so the CURRENT gage rate (with the monthly adjustment
-//      applied by the caller) is the step-function rate at every chunk start
-//      inside the substep. Rates are recorded per chunk as substeps pass.
-//   2. Legacy samples the gage ONCE per driver tick (Gage.isCurrent memo) —
-//      all chunks of one tick use the FIRST chunk's rate. Replicated below.
+//      applied by the caller) is constant over the substep. Each substep's
+//      rate is recorded as a segment; runs of equal rate merge.
+//   2. The rain interval divides the wet step (getRainInterval), so the
+//      chunks a tick processes end by the tick and their rain is recorded:
+//      each chunk's rain is the segments integrated over it, as legacy
+//      getChunkRainfall integrates the gage record (#279).
 // ---------------------------------------------------------------------------
 void RDIISolver::advance(SimulationContext& ctx, double new_elapsed_sec) {
     if (groups_.count == 0 || grid_step_ <= 0.0)
         return;
 
-    // 1. Record the gage rate for every chunk whose start lies inside the
-    //    just-computed substep (chunk starts advance in rain_interval steps
-    //    from simulation start; strictly-before keeps the boundary chunk for
-    //    the substep that owns it).
+    // 1. Record the just-computed substep's gage rate as a segment from the
+    //    end of the last one (a run of equal rates stays one segment).
     for (int g = 0; g < groups_.count; ++g) {
         auto ug = static_cast<size_t>(g);
         int ri = groups_.rain_interval[ug];
@@ -580,9 +615,11 @@ void RDIISolver::advance(SimulationContext& ctx, double new_elapsed_sec) {
         double rate = 0.0;
         if (gi >= 0 && gi < static_cast<int>(ctx.gages.rainfall.size()))
             rate = ctx.gages.rainfall[static_cast<size_t>(gi)];
-        while (groups_.rate_recorded_until[ug] < new_elapsed_sec) {
-            groups_.pending_rates[ug].push_back({groups_.rate_recorded_until[ug], rate});
-            groups_.rate_recorded_until[ug] += static_cast<double>(ri);
+        if (groups_.rate_recorded_until[ug] < new_elapsed_sec) {
+            auto& seg = groups_.pending_rates[ug];
+            if (seg.empty() || seg.back().rate != rate)
+                seg.push_back({groups_.rate_recorded_until[ug], rate});
+            groups_.rate_recorded_until[ug] = new_elapsed_sec;
         }
     }
 
@@ -601,9 +638,8 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
     // PARITY rdii.c:810 — the tick date is ONE raw division added to the
     // start date (currentDate = StartDateTime + elapsedTime / SECperDAY), not
     // addSeconds(). Its rounding, not the exact grid, decides below which
-    // chunks this tick processes (legacy getRainfall) and stamps their month.
+    // chunks this tick processes (legacy getRainfall).
     const double tick_date = ctx.options.start_date + T / constants::SEC_PER_DAY;
-    const int tick_month = datetime::monthOfYear(tick_date) - 1;
 
     std::fill(node_rdii_flow_.begin(), node_rdii_flow_.end(), 0.0);
 
@@ -618,8 +654,6 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
             continue;
 
         // --- legacy getRainfall: process rain chunks up to the tick.
-        // All chunks of one tick use the rate of the FIRST chunk
-        // (legacy Gage.isCurrent memo — gage_setState runs once per tick).
         //
         // PARITY rdii.c:1192/1225 — the loop runs on legacy's DateTime
         // cursor, `while (gageDate < currentDate)`, with gageDate advanced by
@@ -633,34 +667,19 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
         // The exact-seconds cursor never does that, so v6 drifted from legacy
         // (and from EPA 5.2.4) 22.4 years into the 1000-year corpus runs
         // (#220). The exact seconds stay as the key into the recorded rates.
-        bool have_tick_rate = false;
-        double tick_rate = 0.0;
         auto& pend = groups_.pending_rates[ug];
         while (groups_.gage_date[ug] < tick_date) {
             const double c = groups_.gage_elapsed[ug];
             const double chunk_date = groups_.gage_date[ug];
-            // The rate recorded for this chunk start. A chunk the cursor takes
-            // a tick early has none yet; it uses the tick's rate (the memo
-            // above, as legacy does) and its late record is dropped here when
-            // the following chunk is processed.
-            while (!pend.empty() && pend.front().start_sec < c)
-                pend.erase(pend.begin());
-            double rate = 0.0;
-            if (!pend.empty() && pend.front().start_sec == c) {
-                rate = pend.front().rate;
-                pend.erase(pend.begin());
-            }
-            if (!have_tick_rate) {
-                tick_rate = rate;
-                have_tick_rate = true;
-            }
-            double rainDepth = tick_rate * static_cast<double>(ri) / 3600.0;
+            const double rainDepth =
+                chunkRainDepth(pend, groups_.rate_recorded_until[ug], c, static_cast<double>(ri));
             const double sewer_area_ft2 = groups_.area[ug] / ucf::Ucf[ucf::LANDAREA][unit_sys];
             ctx.mass_balance.rdii_rainfall +=
                 rainDepth / ucf::Ucf[ucf::RAINDEPTH][unit_sys] * sewer_area_ft2;
 
-            // IA month is the month of the CHUNK date (legacy applyIA uses
-            // gageDate); the buffer month is the tick's.
+            // The chunk's month sets its initial abstraction (legacy applyIA)
+            // and the R, T, K its convolution uses (#279: the tick's month gave
+            // the chunk that ends at midnight on the 1st the new month's).
             const int chunk_month = datetime::monthOfYear(chunk_date) - 1;
 
             for (int k = 0; k < 3; ++k) {
@@ -684,7 +703,7 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
                 if (p >= rd.max_periods)
                     p = 0;
                 rd.past_rain[static_cast<size_t>(p)] = excessDepth;
-                rd.past_month[static_cast<size_t>(p)] = tick_month;
+                rd.past_month[static_cast<size_t>(p)] = chunk_month;
                 rd.period = p + 1;
             }
             groups_.gage_elapsed[ug] = c + static_cast<double>(ri);

@@ -23,6 +23,23 @@ retroactive.
 
 ## [Unreleased]
 
+- **RDII rain chunks book the rain that fell over them, in their own month, on a grid that tiles every
+  wet step: results change for RDII models whose shortest unit hydrograph limb does not divide the wet
+  step, whose gage records end inside a rain chunk, or whose storms cross a month boundary (both
+  engines).** This departs from EPA SWMM 5.2.4. RDII convolves rain in chunks of the shortest unit
+  hydrograph limb, capped at the wet step, and three faults lost or misplaced rain. A chunk took the
+  gage rate at the start of the first chunk of its RDII step, so a chunk that straddles the end of a gage
+  record booked the earlier rate for its whole length; each chunk now integrates the gage's rate over
+  itself. A chunk length that does not divide the wet step drifted against the RDII steps, which the
+  convolution samples unevenly; the chunk length is now the greatest common divisor of the old length
+  and the wet step, so an interval that already divides it is unchanged. And a chunk was tagged with the
+  month of the RDII step that processed it, so the chunk that ends at midnight on the 1st took the new
+  month's R, T and K; it now takes its own month. On SWMM5 Lean finding 10's decks (100 acres, R = 1),
+  RDII inflow goes from 4.180 to 5.000 acre-ft (by hand 5.000) for a 600 s limb against a 900 s wet step,
+  from 7.500 to 6.667 (6.667) for a chunk that straddles the end of a 20-minute gage record, and from
+  5.208 to 6.250 (6.250) for a storm on the last hour of a month. A limb breakpoint
+  that falls inside a chunk is still sampled at the chunk midpoint, as in EPA SWMM (#279).
+
 - **An RDII unit hydrograph with a negative K is refused as an input error (both engines).** With
   K < 0 the base time `T (1 + K)` falls before the time to peak, so the triangle is cut off on its
   rising limb and the response loses `-K` of its unit volume with no message (SWMM 5 Lean finding

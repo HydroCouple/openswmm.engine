@@ -131,11 +131,13 @@ static void validateRdii(void);
 static void openRdiiProcessor(void);
 static int allocRdiiMemory(void);
 static int getRainInterval(int i);
+static int getCommonDivisor(int a, int b);
 static int getMaxPeriods(int i, int k);
 static void initGageData(void);
 static void initUnitHydData(void);
 static int openNewRdiiFile(void);
 static void getRainfall(DateTime currentDate);
+static double getChunkRainfall(int g, DateTime start, int rainInterval);
 
 static double applyIA(int j, int k, DateTime aDate, double dt, double rainDepth);
 static void updateDryPeriod(int j, int k, double rain, int gageInterval);
@@ -1021,7 +1023,32 @@ int getRainInterval(int i) {
             }
         }
     }
-    return ri;
+
+    // --- shrink the interval to a divisor of the wet step so that whole
+    //     chunks tile every RDII step: chunks that drift against the steps
+    //     are sampled unevenly by the convolution and miss the unit
+    //     hydrograph's volume (issue #279); an interval that already divides
+    //     the wet step is unchanged
+    return getCommonDivisor(WetStep, ri);
+}
+
+//=============================================================================
+
+/**
+ * @brief Finds the greatest common divisor of two positive whole numbers.
+ *
+ * @param[in] a A positive whole number of seconds.
+ * @param[in] b A positive whole number of seconds.
+ * @return The largest whole number of seconds that divides both.
+ */
+int getCommonDivisor(int a, int b) {
+    int r;
+    while (b > 0) {
+        r = a % b;
+        a = b;
+        b = r;
+    }
+    return a;
 }
 
 //=============================================================================
@@ -1179,30 +1206,25 @@ void getRainfall(DateTime currentDate) {
     int k;              // UH index
     int g;              // rain gage index
     int i;              // past rainfall index
-    int month;          // month of current date
+    int month;          // month of the rain chunk
     int rainInterval;   // rainfall interval (sec)
     double rainDepth;   // rainfall depth (inches or mm)
     double excessDepth; // excess rainfall depth (inches or mm))
     DateTime gageDate;  // calendar date for rain gage
 
     // --- examine each UH group
-    month = datetime_monthOfYear(currentDate) - 1;
-    for (g = 0; g < Nobjects[GAGE]; g++)
-        Gage[g].isCurrent = FALSE;
     for (j = 0; j < Nobjects[UNITHYD]; j++) {
         // --- repeat until gage's date reaches or exceeds current date
         g = UnitHyd[j].rainGage;
         rainInterval = UHGroup[j].rainInterval;
         while (UHGroup[j].gageDate < currentDate) {
-            // --- get rainfall volume over gage's recording interval
-            //     at gage'a current date (in original depth units)
+            // --- get the rainfall that fell over the chunk that starts at
+            //     the gage's current date (in original depth units); the
+            //     chunk's month also tags it for the convolution (issue #279)
             gageDate = UHGroup[j].gageDate;
-            Adjust.rainFactor = Adjust.rain[datetime_monthOfYear(gageDate) - 1];
-            if (!Gage[g].isCurrent) {
-                gage_setState(g, gageDate);
-                Gage[g].isCurrent = TRUE;
-            }
-            rainDepth = Gage[g].rainfall * (double)rainInterval / 3600.0;
+            month = datetime_monthOfYear(gageDate) - 1;
+            Adjust.rainFactor = Adjust.rain[month];
+            rainDepth = getChunkRainfall(g, gageDate, rainInterval);
 
             // --- update amount of total rainfall volume (ft3)
             TotalRainVol += rainDepth / UCF(RAINDEPTH) * UHGroup[j].area;
@@ -1229,6 +1251,46 @@ void getRainfall(DateTime currentDate) {
             UHGroup[j].gageDate = datetime_addSeconds(gageDate, rainInterval);
         }
     }
+}
+
+//=============================================================================
+
+/**
+ * @brief Finds the rainfall that fell over one RDII rain chunk.
+ *
+ * Integrates the gage's step-function rate over the chunk, summing each run
+ * of equal rate as one term in time order, so a chunk inside one run gives
+ * rate * rainInterval / 3600. The rate at the first chunk of an RDII step
+ * used to be held for every chunk of that step, misplacing the rain of a
+ * chunk that straddles a gage record boundary (issue #279).
+ *
+ * @param[in] g Rain gage index.
+ * @param[in] start Chunk start date.
+ * @param[in] rainInterval Chunk length (sec).
+ * @return Rainfall depth over the chunk (inches or mm).
+ */
+double getChunkRainfall(int g, DateTime start, int rainInterval) {
+    DateTime t = start;
+    DateTime tEnd = datetime_addSeconds(start, rainInterval);
+    DateTime tNext;
+    double rate = 0.0;  // rate of the current run (in/hr or mm/hr)
+    double depth = 0.0; // depth of the completed runs
+    long seconds = 0;   // length of the current run (sec)
+
+    while (t < tEnd) {
+        gage_setState(g, t);
+        tNext = gage_getNextRainDate(g, t);
+        if (tNext <= t || tNext > tEnd)
+            tNext = tEnd;
+        if (seconds > 0 && Gage[g].rainfall != rate) {
+            depth += rate * (double)seconds / 3600.0;
+            seconds = 0;
+        }
+        rate = Gage[g].rainfall;
+        seconds += datetime_timeDiff(tNext, t);
+        t = tNext;
+    }
+    return depth + rate * (double)seconds / 3600.0;
 }
 
 //=============================================================================

@@ -152,7 +152,6 @@ typedef struct {
     int pastInterval;                 // seconds since pastRain last updated
     int coGage;                       // index of gage with same rain timeseries
     int isUsed;                       // TRUE if gage used by any subcatchment
-    int isCurrent;                    // TRUE if gage's rainfall is current
     double scaleFactor;               // rainfall scaling factor added in Build 5.3.0
 } TGage;
 

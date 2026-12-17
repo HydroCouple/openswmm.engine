@@ -159,24 +159,25 @@ struct RDIIGroupSoA {
 
     std::vector<int> rain_interval; ///< Rain processing interval (sec) per group
 
-    /// A gage rate recorded for the chunk starting at `start_sec`.
-    struct ChunkRate {
-        double start_sec; ///< Chunk start (elapsed sec, a multiple of rain_interval)
-        double rate;      ///< Gage rate current at that start (project depth/hr)
+    /// A run of constant gage rate from `start_sec` to the next segment's
+    /// start (the last segment runs to rate_recorded_until).
+    struct RateSegment {
+        double start_sec; ///< Segment start (elapsed sec)
+        double rate;      ///< Gage rate over the segment (project depth/hr)
     };
 
     // Strict-grid driver state (legacy createRdiiFile embedded at runtime).
-    // Chunk starts advance in rain_interval steps from simulation start;
-    // rates are recorded per chunk while the runoff substep containing the
-    // chunk's start is current (the substep never crosses a gage entry
-    // boundary, so the current gage rate IS the rate at the chunk start).
+    // Chunk starts advance in rain_interval steps from simulation start; the
+    // gage rate of every runoff substep is recorded as a segment (the substep
+    // never crosses a gage entry boundary, so its rate is constant) and each
+    // chunk's rain integrates the segments it overlaps (#279).
     // The cursor that decides WHICH chunks a tick processes is the legacy
     // DateTime `gage_date` (UHGroup.gageDate), not the exact seconds: see
     // RDIISolver::emitTick for the 8192-day rounding it reproduces.
-    std::vector<double> gage_elapsed;                  ///< Next chunk start (exact sec)
-    std::vector<double> gage_date;                     ///< Next chunk start as a legacy DateTime
-    std::vector<double> rate_recorded_until;           ///< Chunk starts with recorded rates (sec)
-    std::vector<std::vector<ChunkRate>> pending_rates; ///< FIFO of recorded chunk rates
+    std::vector<double> gage_elapsed;                    ///< Next chunk start (exact sec)
+    std::vector<double> gage_date;                       ///< Next chunk start as a legacy DateTime
+    std::vector<double> rate_recorded_until;             ///< Rates recorded up to here (sec)
+    std::vector<std::vector<RateSegment>> pending_rates; ///< FIFO of recorded rate segments
 
     /** @brief Reset group metadata/queues and resize response objects.
      * @param n Nonnegative assignment count with 3*n and allocations representable.
@@ -236,10 +237,10 @@ public:
      * climate temperature must match each processed chunk's intended forcing. Accumulates
      * RDII rainfall/produced volumes in ft3; does not mutate node inflow arrays.
      * @param new_elapsed_sec Finite nonnegative, monotonically nondecreasing END seconds
-     * of a runoff substep capped at every gage boundary. Current gage rate is recorded
-     * for chunk starts strictly before this endpoint. Caller guarantees bounded run size.
-     * No-op for zero groups/nonpositive grid step. Emits inclusive grid ticks starting at
-     * zero; legacy sampling uses the first pending chunk rate for every chunk of a tick.
+     * of a runoff substep capped at every gage boundary. The current gage rate is
+     * recorded as the rate segment ending at this endpoint. Caller guarantees bounded run
+     * size. No-op for zero groups/nonpositive grid step. Emits inclusive grid ticks starting
+     * at zero; each processed chunk's rain integrates the recorded segments over the chunk.
      * Retains all float32 rows and latest node flow. Does not advance global simulation
      * clocks, rescan historical gages, validate time ordering or roll back partial queues/
      * balances on allocation/error; repeated same time ordinarily emits nothing new. */
@@ -287,8 +288,9 @@ public:
      * @param uh Qualified monthly peak/base seconds; values must fit integer conversions.
      * @param wet_step Finite wet-step seconds fitting int; truncated, nonpositive falls
      * back to 300 before comparing positive truncated rise/fall limbs.
-     * @return Minimum positive whole-second wet-step/limb duration, at least one second.
-     * Scans all months/responses, skipping nonpositive limbs; no model mutation. */
+     * @return Greatest common divisor of the wet step and the minimum positive whole-second
+     * wet-step/limb duration, so whole chunks tile every wet step (#279); at least one
+     * second. Scans all months/responses, skipping nonpositive limbs; no model mutation. */
     static int getRainInterval(const UnitHydParams& uh, double wet_step);
 
     /** @brief Size one response rainfall ring to its longest monthly base duration.

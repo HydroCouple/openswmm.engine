@@ -824,6 +824,7 @@ add_gtest_unit(test_engine_rdii             test_rdii.cpp)
 # Issue #220: the RDII chunk cursor follows legacy's DateTime arithmetic, which
 # processes two rain chunks on every third tick once a run is 8192 days old.
 add_gtest_unit(test_engine_rdii_cursor_parity test_rdii_cursor_parity.cpp)
+add_gtest_unit(test_engine_rdii_chunks test_rdii_chunks.cpp)
 add_gtest_unit(test_engine_table_mutation
     test_hydrograph_mutation_api.cpp
     test_pattern_mutation_api.cpp

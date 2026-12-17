@@ -232,6 +232,9 @@ if(OPENSWMM_BUILD_UNIT_TESTS)
     add_test(NAME test_legacy_solver_washoff_buildup_guard
         COMMAND $<TARGET_FILE:test_solver_washoff_buildup_guard>
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_rdii_chunks
+        COMMAND $<TARGET_FILE:test_solver_rdii_chunks>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
     # NOT the data directory: this one reads "./data/gage_scalefactor.inp",
     # so its working directory is the PARENT of the others'.
     add_test(NAME test_legacy_gage_scalefactor
@@ -276,6 +279,7 @@ if(OPENSWMM_BUILD_UNIT_TESTS)
         test_legacy_solver_report_wide_numbers
         test_legacy_solver_report_stats_lists
         test_legacy_solver_washoff_buildup_guard
+        test_legacy_solver_rdii_chunks
         test_legacy_gage_scalefactor
         test_legacy_output
         PROPERTIES LABELS "unit"

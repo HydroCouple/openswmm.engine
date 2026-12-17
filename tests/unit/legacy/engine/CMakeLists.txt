@@ -92,3 +92,4 @@ add_solver_test(test_solver_report_wide_numbers test_solver_report_wide_numbers.
 add_solver_test(test_solver_report_stats_lists test_solver_report_stats_lists.cpp)
 # A land use with a buildup function washes off (#330, USEPA #249).
 add_solver_test(test_solver_washoff_buildup_guard test_solver_washoff_buildup_guard.cpp)
+add_solver_test(test_solver_rdii_chunks test_solver_rdii_chunks.cpp)

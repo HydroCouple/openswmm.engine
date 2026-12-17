@@ -139,10 +139,18 @@ TEST(RainInterval, MinimumLimbDuration) {
 
 TEST(RainInterval, ShortPeakDeterminesInterval) {
     // UH with tPeak=120s, tBase=600s → min limb = 120s
-    // With wet_step=300, should return 120
+    // With wet_step=300, 120 does not divide the wet step: gcd(300, 120) = 60 (#279)
     UnitHydParams uh = makeUniformUH(0.5, 120.0, 600.0);
     int ri = RDIISolver::getRainInterval(uh, 300.0);
-    EXPECT_EQ(ri, 120);
+    EXPECT_EQ(ri, 60);
+}
+
+TEST(RainInterval, DividesTheWetStep) {
+    // UH with tPeak=720s, tBase=1440s → min limb = 720s
+    // With wet_step=900, chunks must tile every wet step: gcd(900, 720) = 180 (#279)
+    UnitHydParams uh = makeUniformUH(0.5, 720.0, 1440.0);
+    int ri = RDIISolver::getRainInterval(uh, 900.0);
+    EXPECT_EQ(ri, 180);
 }
 
 TEST(RainInterval, WetStepCapsInterval) {
