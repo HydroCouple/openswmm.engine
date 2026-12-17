@@ -189,6 +189,7 @@ struct HeatOverrideRow {
     HeatScope scope = HeatScope::GLOBAL;
     std::string name; ///< tag or element name; empty at GLOBAL scope
     double value = 0.0;
+    int line = 0; ///< the row's line in the .heat file, for its error; 0 when the API added it
 };
 
 // The dense storage that these rows resolve into lives in HeatData.hpp, as

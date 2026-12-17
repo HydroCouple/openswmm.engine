@@ -2947,3 +2947,163 @@ TEST(NumberFields, SixOnlyReactionReadersNameWords) {
     swmm_engine_close(e);
     swmm_engine_destroy(e);
 }
+
+// The heat file (benchmarks #10 P9b slice d3): each token of number_fields/six_heat.heat becomes
+// `abc`, and v6's first error must carry legacy's code, name it, and name the file and line in its
+// text (owner D-1). They had one message per row with no code, and a row's later bad token could
+// be reported before its first. A TAG, LINK, NODE, CELL2D or MESH_TAG override that names nothing
+// is found at open, and is reported at its row of the file.
+TEST(NumberFields, SixOnlyHeatReadersNameWords) {
+    const std::string deck = "number_fields/six_heat.inp";
+    ASSERT_EQ(v6First(deck, "number_fields/_six_heat.v6"), "")
+        << deck << ": run from tests/unit/engine/data";
+    const std::string heat = slurp("number_fields/six_heat.heat");
+    int mutants = 0;
+    const Lines misses = sweepComponentFile(
+        deck, "six_heat.heat", [](const std::string&, const Lines&, std::size_t) { return false; },
+        mutants);
+    EXPECT_GE(mutants, 140);
+    EXPECT_TRUE(misses.empty()) << sweepMisses(misses, mutants);
+
+    const auto edit = [](std::string& text, const std::string& row, const std::string& with) {
+        const auto at = text.find("\n" + row + "\n");
+        ASSERT_NE(at, std::string::npos) << row;
+        text.replace(at + 1, row.size(), with);
+    };
+    const std::string inp = "number_fields/_six_heat_case.inp";
+    const std::string rpt = "number_fields/_six_heat_case.v6.rpt";
+    const std::string file = "_six_heat_case.heat";
+    // Each error of the report up to its file line: v6's words after it are cut.
+    const auto fileRows = [&]() {
+        Lines out;
+        for (const auto& e : allErrors(rpt)) {
+            const auto of = e.find(" of " + file + " line ");
+            out.push_back(
+                of == std::string::npos
+                    ? e
+                    : e.substr(0, e.find_first_not_of("0123456789", of + file.size() + 10)));
+        }
+        return out;
+    };
+    const auto row = [&](const std::string& head, const std::string& section,
+                         const std::string& text, const std::string& line) {
+        return head + " in [" + section + "] of " + file + " line " +
+               std::to_string(lineOf(text, line));
+    };
+    std::string text = slurp(deck);
+    edit(text, "org.hydrocouple.openswmm.heat config=\"six_heat.heat\"",
+         "org.hydrocouple.openswmm.heat config=\"" + file + "\"");
+    std::ofstream(inp) << text;
+
+    // Every bad row of the file, in file order: a toggle word, hex in a temperature and in a
+    // coefficient, the first of a row's two bad tokens, a series no [TIMESERIES] declares, three
+    // out-of-range values and a lone key. v6's own text keeps the file and line.
+    std::string hx = heat;
+    edit(hx, "LAYER_CONDUCTION OFF", "LAYER_CONDUCTION MAYBE");
+    edit(hx, "RAINFALL GLOBAL 12", "RAINFALL GLOBAL 0x10");
+    edit(hx, "DWF GLOBAL 18", "DWF SUBCATCH 18");
+    edit(hx, "DWF NODE J0 20", "DWF NODE J9 abc");
+    edit(hx, "SHORTWAVE GLOBAL COMPUTED", "SHORTWAVE GLOBAL TIMESERIES nosuch");
+    edit(hx, "SKY_VIEW GLOBAL 0.9", "SKY_VIEW GLOBAL 1.5");
+    edit(hx, "LATITUDE GLOBAL 40.5", "LATITUDE GLOBAL 100");
+    edit(hx, "SW_ATTEN_K GLOBAL 0.65", "SW_ATTEN_K");
+    edit(hx, "SW_ATTEN_N GLOBAL 3.4", "SW_ATTEN_N GLOBAL 0x3");
+    edit(hx, "BED_THICKNESS GLOBAL 0.3", "BED_THICKNESS GLOBAL 0");
+    std::ofstream("number_fields/" + file) << hx;
+    v6First(inp, "number_fields/_six_heat_case.v6");
+    const Lines bad_rows = {
+        row("ERROR 205: invalid keyword MAYBE", "HEAT_FLUXES", hx, "LAYER_CONDUCTION MAYBE"),
+        row("ERROR 211: invalid number 0x10", "HEAT_SOURCES", hx, "RAINFALL GLOBAL 0x10"),
+        row("ERROR 209: undefined object J9", "HEAT_SOURCES", hx, "DWF NODE J9 abc"),
+        row("ERROR 209: undefined object nosuch", "RADIATIVE_FLUXES", hx,
+            "SHORTWAVE GLOBAL TIMESERIES nosuch"),
+        row("ERROR 211: invalid number 1.5", "RADIATIVE_FLUXES", hx, "SKY_VIEW GLOBAL 1.5"),
+        row("ERROR 211: invalid number 100", "SOLAR_RADIATION", hx, "LATITUDE GLOBAL 100"),
+        row("ERROR 203: too few items", "CLOUD_COVER", hx, "SW_ATTEN_K\n"),
+        row("ERROR 211: invalid number 0x3", "CLOUD_COVER", hx, "SW_ATTEN_N GLOBAL 0x3"),
+        row("ERROR 211: invalid number 0", "SEDIMENT_EXCHANGE", hx, "BED_THICKNESS GLOBAL 0")};
+    EXPECT_EQ(fileRows(), bad_rows) << slurp(rpt);
+    EXPECT_NE(slurp(rpt).find("  ERROR 211: invalid number 1.5 in [RADIATIVE_FLUXES] of " + file +
+                              " line " + std::to_string(lineOf(hx, "SKY_VIEW GLOBAL 1.5")) +
+                              ": SKY_VIEW (a fraction in [0,1])."),
+              std::string::npos)
+        << slurp(rpt);
+    EXPECT_NE(slurp(rpt).find("[HEAT_SOURCES] of " + file + " line " +
+                              std::to_string(lineOf(hx, "DWF SUBCATCH 18")) +
+                              ": SUBCATCH scope arrives with plan phase H5"),
+              std::string::npos)
+        << slurp(rpt);
+    // A lenient open stands, and reports the same rows.
+    {
+        SWMM_Engine e = swmm_engine_create();
+        swmm_engine_set_lenient_open(e, 1);
+        EXPECT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(),
+                                   "number_fields/_six_heat_case.v6.out", nullptr),
+                  0);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+        EXPECT_EQ(fileRows(), bad_rows) << slurp(rpt);
+    }
+
+    // A row's value before its extra tokens, as legacy reads them in order.
+    const struct {
+        const char* from;
+        const char* to;
+        const char* section;
+    } extra_tokens[] = {
+        {"SHORTWAVE GLOBAL COMPUTED", "SHORTWAVE GLOBAL abc sw", "RADIATIVE_FLUXES"},
+        {"LATITUDE GLOBAL 40.5", "LATITUDE GLOBAL abc 5", "SOLAR_RADIATION"},
+        {"SW_ATTEN_K GLOBAL 0.65", "SW_ATTEN_K GLOBAL abc 5", "CLOUD_COVER"}};
+    for (const auto& [from, to, section] : extra_tokens) {
+        hx = heat;
+        edit(hx, from, to);
+        std::ofstream("number_fields/" + file) << hx;
+        v6First(inp, "number_fields/_six_heat_case.v6");
+        EXPECT_EQ(fileRows(), (Lines{row("ERROR 211: invalid number abc", section, hx, to)}))
+            << slurp(rpt);
+    }
+
+    // The names open resolves: a NODE, a TAG and a LINK no object has, in file order though TAG
+    // rows are resolved first.
+    hx = heat;
+    edit(hx, "ALBEDO NODE JA 0.15", "ALBEDO NODE J9 0.15");
+    edit(hx, "GROUND_DEPTH TAG RIPARIAN 1.5", "GROUND_DEPTH TAG NOBODY 1.5");
+    edit(hx, "GROUND_DEPTH LINK CA 1.25", "GROUND_DEPTH LINK C9 1.25");
+    std::ofstream("number_fields/" + file) << hx;
+    v6First(inp, "number_fields/_six_heat_case.v6");
+    EXPECT_EQ(fileRows(), (Lines{row("ERROR 209: undefined object J9", "RADIATIVE_FLUXES", hx,
+                                     "ALBEDO NODE J9 0.15"),
+                                 row("ERROR 209: undefined object NOBODY", "SEDIMENT_EXCHANGE", hx,
+                                     "GROUND_DEPTH TAG NOBODY 1.5"),
+                                 row("ERROR 209: undefined object C9", "SEDIMENT_EXCHANGE", hx,
+                                     "GROUND_DEPTH LINK C9 1.25")}))
+        << slurp(rpt);
+    EXPECT_NE(slurp(rpt).find("  ERROR 209: undefined object J9 in [RADIATIVE_FLUXES] of " + file +
+                              " line " + std::to_string(lineOf(hx, "ALBEDO NODE J9 0.15")) +
+                              ": node."),
+              std::string::npos)
+        << slurp(rpt);
+
+    // The mesh names: a cell that is not a number, a cell beyond the three of the mesh and a
+    // region no cell has, in file order though MESH_TAG rows are resolved first.
+    hx = "[RADIATIVE_FLUXES]\nALBEDO CELL2D x 0.1\nALBEDO CELL2D 9 0.1\n"
+         "SHADE_FACTOR MESH_TAG Nowhere 0.5\nSKY_VIEW MESH_TAG pan 0.5\n";
+    std::ofstream("number_fields/" + file) << hx;
+    text = slurp("number_fields/six_mesh2d.inp");
+    text.insert(text.find("[REPORT]"),
+                "[PROCESS_COMPONENTS]\norg.hydrocouple.openswmm.heat config=\"" + file + "\"\n\n");
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_heat_case.v6");
+    EXPECT_EQ(
+        fileRows(),
+        (Lines{row("ERROR 211: invalid number x", "RADIATIVE_FLUXES", hx, "ALBEDO CELL2D x 0.1"),
+               row("ERROR 209: undefined object 9", "RADIATIVE_FLUXES", hx, "ALBEDO CELL2D 9 0.1"),
+               row("ERROR 209: undefined object Nowhere", "RADIATIVE_FLUXES", hx,
+                   "SHADE_FACTOR MESH_TAG Nowhere 0.5")}))
+        << slurp(rpt);
+    EXPECT_NE(slurp(rpt).find(row("ERROR 209: undefined object 9", "RADIATIVE_FLUXES", hx,
+                                  "ALBEDO CELL2D 9 0.1") +
+                              ": CELL2D (beyond the mesh, 3 cells)."),
+              std::string::npos)
+        << slurp(rpt);
+}

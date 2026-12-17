@@ -33,7 +33,10 @@
 #include <string>
 #include <vector>
 
+#include "../../../core/ErrorCodes.hpp"
 #include "../../../core/SimulationContext.hpp"
+#include "../../../input/InputParseUtils.hpp"
+#include "../../../plugins/ComponentRowErrors.hpp"
 #include "../../../plugins/ProcessComponentRegistry.hpp"
 
 namespace openswmm::transport {
@@ -93,19 +96,15 @@ std::string upper(std::string s) {
  * >= lo && v <= hi`), which NaN fails. The `[RADIATIVE_FLUXES]` ladder did, via its reject-form
  * `frac()` guard; its parse now comes through here (step 3 validation round).
  *
- * @details Parse a complete finite scalar token with strtod.
+ * @details Parse a complete finite scalar token; hexadecimal is refused, as on every other reader
+ * (input::parse_double_strict, benchmarks #10).
  * @param[in] tok Numeric token; nonempty full consumption required.
- * @param[out] out Parsed scalar even on false; not unit-converted.
+ * @param[out] out Parsed scalar; unchanged when the token is not a number. Not unit-converted.
  * @return True for finite completely parsed value; false for empty/trailing/nonfinite input.
- * Does not inspect errno (finite underflow accepted) or validate physical range. No
- * allocation/model change.
+ * Does not validate physical range. No allocation/model change.
  */
 bool parse_finite(const std::string& tok, double& out) {
-    char* end = nullptr;
-    out = std::strtod(tok.c_str(), &end);
-    if (end == nullptr || *end != '\0' || end == tok.c_str())
-        return false;
-    return std::isfinite(out);
+    return !tok.empty() && input::parse_double_strict(tok, out) && std::isfinite(out);
 }
 
 /**
@@ -114,17 +113,26 @@ bool parse_finite(const std::string& tok, double& out) {
  * test.
  *
  * @details Parse a complete source-temperature token within supported Celsius bounds.
- * @param[in] tok Numeric degC token, nonempty full consumption required.
- * @param[out] out Parsed value even on false.
+ * @param[in] tok Numeric degC token, nonempty full consumption required; hexadecimal refused.
+ * @param[out] out Parsed value; unchanged when the token is not a number.
  * @return True for finite value in[-50,100]degC inclusive; NaN/inf fail range test. No locale
  * change, unit conversion, allocation or model mutation.
  */
 bool parse_celsius(const std::string& tok, double& out) {
-    char* end = nullptr;
-    out = std::strtod(tok.c_str(), &end);
-    if (end == nullptr || *end != '\0' || end == tok.c_str())
-        return false;
-    return out >= kMinTemp && out <= kMaxTemp;
+    return !tok.empty() && input::parse_double_strict(tok, out) && out >= kMinTemp &&
+           out <= kMaxTemp;
+}
+
+/// Legacy's error @p code naming @p tok in [@p section]: v6's words @p what after the tag
+/// (input::token_error; benchmarks #10 P9b slice d3).
+std::string tokErr(int code, const std::string& tok, const std::string& section,
+                   const std::string& what) {
+    return input::token_error(code, tok, "[" + section + "] " + what);
+}
+
+/// ERROR 203 (too few items) in [@p section]: the row's form after the tag.
+std::string itemsErr(const std::string& section, const std::string& form) {
+    return input::token_error(ERR_ITEMS, "", "[" + section + "] expects " + form);
 }
 
 /**
@@ -264,20 +272,17 @@ struct ScopeRef {
  * @param[in] toks Space/tab tokens of parameter GLOBAL value or parameter scoped-kind name
  * value.
  * @param[in] section Diagnostic section label.
- * @param[in] line Original row retained for diagnostics.
- * @param[in,out] errors Appends missing-token or unknown-scope error; prior entries preserved.
+ * @param[in,out] err Receives the row's ERROR 203 (too few items) or 205 (scope).
  * @return ScopeRef with ok=true and value_at2 for GLOBAL or3 for TAG/LINK/NODE/CELL2D/MESH_TAG;
  * otherwise ok=false. Does not enforce exact final token count or actual name/element validity.
  * String/error allocations may throw; no context state/water/clock change.
  */
 ScopeRef parseScope(const std::vector<std::string>& toks, const std::string& section,
-                    const std::string& line, std::vector<std::string>& errors) {
+                    components::RowErrors& err) {
     ScopeRef r;
     if (toks.size() < 3) {
-        errors.push_back("[" + section +
-                         "] expects '<param> GLOBAL <value>' "
-                         "or '<param> TAG|LINK|NODE <name> <value>': '" +
-                         line + "'.");
+        err.push(itemsErr(section, "<param> GLOBAL <value> or <param> "
+                                   "TAG|LINK|NODE|CELL2D|MESH_TAG <name> <value>"));
         return r;
     }
     const std::string sc = upper(toks[1]);
@@ -289,8 +294,7 @@ ScopeRef parseScope(const std::vector<std::string>& toks, const std::string& sec
     }
     if (sc == "TAG" || sc == "LINK" || sc == "NODE" || sc == "CELL2D" || sc == "MESH_TAG") {
         if (toks.size() < 4) {
-            errors.push_back("[" + section + "] " + sc + " scope needs a name and a value: '" +
-                             line + "'.");
+            err.push(itemsErr(section, "<param> " + sc + " <name> <value>"));
             return r;
         }
         r.scope = (sc == "TAG")      ? HeatScope::TAG
@@ -303,8 +307,7 @@ ScopeRef parseScope(const std::vector<std::string>& toks, const std::string& sec
         r.ok = true;
         return r;
     }
-    errors.push_back("[" + section + "] unknown scope '" + toks[1] +
-                     "' (GLOBAL, TAG, LINK, NODE, CELL2D, MESH_TAG): '" + line + "'.");
+    err.push(tokErr(ERR_KEYWORD, toks[1], section, "scope (GLOBAL|TAG|LINK|NODE|CELL2D|MESH_TAG)"));
     return r;
 }
 
@@ -322,44 +325,26 @@ ScopeRef parseScope(const std::vector<std::string>& toks, const std::string& sec
  * diffusivity/velocity>=0, ground source0/1.
  * @param[in] section Diagnostic section label.
  * @param[in] tok Original numeric spelling for error message.
- * @param[in,out] errors Appends first violated constraint message, preserving existing errors.
- * @return True for accepted range, false with error. No configuration/clock mutation;
- * diagnostics can allocate. NaN passes some non-positive-only constraints if caller omitted
- * finite validation.
+ * @return Empty for an accepted range, else the first violated constraint as ERROR 211 naming
+ * @p tok (benchmarks #10 P9b slice d3). No configuration/clock mutation; diagnostics can
+ * allocate. NaN passes some non-positive-only constraints if caller omitted finite validation.
  */
-bool validateAttr(const AttrSpec& spec, double v, const std::string& section,
-                  const std::string& tok, std::vector<std::string>& errors) {
-    if (spec.is_fraction && (v < 0.0 || v > 1.0)) {
-        errors.push_back("[" + section + "] '" + std::string(spec.key) +
-                         "' must be a fraction in [0,1], got " + tok + ".");
-        return false;
-    }
-    if (spec.positive_only && !(v > 0.0)) {
-        errors.push_back("[" + section + "] " + std::string(spec.key) +
-                         " must be greater than zero, got " + tok + ".");
-        return false;
-    }
-    if (spec.attr == HeatAttr::SED_HYPORHEIC_VELOCITY && v < 0.0) {
-        errors.push_back("[" + section +
-                         "] HYPORHEIC_VELOCITY cannot be "
-                         "negative: the exchange direction follows the "
-                         "gradient, not this sign. Got " +
-                         tok + ".");
-        return false;
-    }
-    if (spec.attr == HeatAttr::SED_SOLUTE_DIFFUSIVITY && v < 0.0) {
-        errors.push_back("[" + section +
-                         "] SOLUTE_DIFFUSIVITY cannot be "
-                         "negative, got " +
-                         tok + ".");
-        return false;
-    }
-    if (spec.attr == HeatAttr::SED_GROUND_SOURCE && v != 0 && v != 1) {
-        errors.push_back("[" + section +
-                         "] GROUND_SOURCE expects PRESCRIBED or MESH_CONTACTS (0 or 1).");
-        return false;
-    }
-    return true;
+std::string attrRangeError(const AttrSpec& spec, double v, const std::string& section,
+                           const std::string& tok) {
+    const std::string key = spec.key;
+    if (spec.is_fraction && (v < 0.0 || v > 1.0))
+        return tokErr(ERR_NUMBER, tok, section, key + " (a fraction in [0,1])");
+    if (spec.positive_only && !(v > 0.0))
+        return tokErr(ERR_NUMBER, tok, section, key + " (> 0)");
+    if (spec.attr == HeatAttr::SED_HYPORHEIC_VELOCITY && v < 0.0)
+        return tokErr(ERR_NUMBER, tok, section,
+                      "HYPORHEIC_VELOCITY (>= 0: the exchange direction follows the gradient, "
+                      "not this sign)");
+    if (spec.attr == HeatAttr::SED_SOLUTE_DIFFUSIVITY && v < 0.0)
+        return tokErr(ERR_NUMBER, tok, section, "SOLUTE_DIFFUSIVITY (>= 0)");
+    if (spec.attr == HeatAttr::SED_GROUND_SOURCE && v != 0 && v != 1)
+        return tokErr(ERR_KEYWORD, tok, section, "GROUND_SOURCE (PRESCRIBED|MESH_CONTACTS)");
+    return {};
 }
 
 /**
@@ -376,31 +361,30 @@ bool validateAttr(const AttrSpec& spec, double v, const std::string& section,
  * @param[in] v Already finite/range-qualified value in stored units.
  * @param[in] section Diagnostic section.
  * @param[in] line Original row for duplicate diagnostic.
- * @param[in,out] errors Appends refused duplicate attr/scope/name or disallowed ground-source
- * scope error.
+ * @param[in,out] err Receives the row's refused duplicate attr/scope/name or disallowed
+ * ground-source scope error; the row keeps its file line (err.line()) for the open's name check.
  * @return True after append, false without append on these checks. GROUND_SOURCE allowed here
  * only network TAG/LINK (global handled by caller). No water/clock change; allocation can throw,
  * exclusive setup.
  */
 bool recordOverride(SimulationContext& ctx, HeatAttr attr, const ScopeRef& sr, double v,
                     const std::string& section, const std::string& line,
-                    std::vector<std::string>& errors) {
+                    components::RowErrors& err) {
     if (attr == HeatAttr::SED_GROUND_SOURCE && sr.scope != HeatScope::TAG &&
         sr.scope != HeatScope::LINK) {
-        errors.push_back("[" + section +
-                         "] GROUND_SOURCE applies only to GLOBAL, network TAG or LINK.");
+        err.push("[" + section + "] GROUND_SOURCE applies only to GLOBAL, network TAG or LINK.");
         return false;
     }
     auto& rows = ctx.heat_config.overrides.rows;
     for (const auto& r : rows) {
         if (r.attr == attr && r.scope == sr.scope && r.name == sr.name) {
-            errors.push_back("[" + section + "] duplicate " + std::string(attrKey(attr)) +
-                             " row at the same scope for '" + sr.name +
-                             "' — one of the two would silently win: '" + line + "'.");
+            err.push("[" + section + "] duplicate " + std::string(attrKey(attr)) +
+                     " row at the same scope for '" + sr.name +
+                     "' — one of the two would silently win: '" + line + "'.");
             return false;
         }
     }
-    rows.push_back(HeatOverrideRow{attr, sr.scope, sr.name, v});
+    rows.push_back(HeatOverrideRow{attr, sr.scope, sr.name, v, err.line()});
     return true;
 }
 
@@ -428,7 +412,12 @@ bool recordOverride(SimulationContext& ctx, HeatAttr attr, const ScopeRef& sr, d
 void applyHeatSections(SimulationContext& ctx, const components::ComponentConfigSections& config,
                        std::vector<std::string>& errors) {
     ctx.heat_config = HeatConfigData{}; // reopen hygiene
+    ctx.heat_config.config_file = config.name;
     const std::size_t errors_before = errors.size();
+
+    // Each row's error is placed at its row, legacy's code where a token is at fault; they are
+    // appended in file order before the check below (benchmarks #10 P9b slice d3).
+    components::RowErrors rows(config, nullptr);
 
     // H6a (D-H6a-3). The three SHORTWAVE spellings are MUTUALLY EXCLUSIVE,
     // so the parser has to remember whether it has seen one. A precedence
@@ -452,17 +441,33 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
     std::vector<std::string> pending_warnings;
 
     for (const auto& sec : config.sections) {
+        const auto si = static_cast<std::size_t>(&sec - config.sections.data());
+        rows.section(sec.first, si < config.lines.size() ? &config.lines[si] : nullptr);
         // H2: [HEAT_FLUXES] toggles the plan §2 modules, one row per module.
         // H3: [RADIATIVE_FLUXES] carries the plan §2.2 parameters. GLOBAL
         // scope only; RHE's per-element ranges are a later phase.
         if (sec.first == "RADIATIVE_FLUXES") {
             for (const auto& line : sec.second) {
+                rows.row(sec.second, line);
                 const auto toks = tokenize(line);
-                const ScopeRef sr = parseScope(toks, "RADIATIVE_FLUXES", line, errors);
+                const std::string k = toks.empty() ? std::string() : upper(toks[0]);
+                // The parameter before its scope and value: legacy reads a row's tokens in order.
+                const AttrSpec* spec = nullptr;
+                for (const auto& e : kAttrTable)
+                    if (k == e.key && !isSedimentAttr(e.attr))
+                        spec = &e;
+                if (toks.size() >= 3 && spec == nullptr && k != "SHORTWAVE" &&
+                    k != "ATM_EMISS_COEFF" && k != "ATM_LW_REFLECTION") {
+                    rows.push(tokErr(ERR_KEYWORD, toks[0], "RADIATIVE_FLUXES",
+                                     "parameter (SHORTWAVE|ATM_EMISS_COEFF|ATM_LW_REFLECTION|"
+                                     "ALBEDO|SHADE_FACTOR|SKY_VIEW|EMISS_WATER|EMISS_LANDCOVER|"
+                                     "LANDCOVER_TEMPERATURE)"));
+                    continue;
+                }
+                const ScopeRef sr = parseScope(toks, "RADIATIVE_FLUXES", rows);
                 if (!sr.ok)
                     continue;
                 auto& rc = ctx.heat_config.radiative;
-                const std::string k = upper(toks[0]);
 
                 // PE2 §2.2: SHORTWAVE stays GLOBAL. The deck states one
                 // incident resource and SHADE_FACTOR modulates it per
@@ -472,12 +477,12 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                 // precedence is stated once. See ForcingData PE4.)
                 if (sr.scope != HeatScope::GLOBAL &&
                     (k == "SHORTWAVE" || k == "ATM_EMISS_COEFF" || k == "ATM_LW_REFLECTION")) {
-                    errors.push_back("[RADIATIVE_FLUXES] " + toks[0] +
-                                     " is GLOBAL only — "
-                                     "it describes the incident resource or the "
-                                     "atmosphere, not the reach. Per-element shading is "
-                                     "SHADE_FACTOR / SKY_VIEW: '" +
-                                     line + "'.");
+                    rows.push("[RADIATIVE_FLUXES] " + toks[0] +
+                              " is GLOBAL only — "
+                              "it describes the incident resource or the "
+                              "atmosphere, not the reach. Per-element shading is "
+                              "SHADE_FACTOR / SKY_VIEW: '" +
+                              line + "'.");
                     continue;
                 }
 
@@ -491,19 +496,19 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                 // shape was the A1a defect.
                 if (k == "SHORTWAVE") {
                     if (shortwave_seen) {
-                        errors.push_back("[RADIATIVE_FLUXES] SHORTWAVE is given more than "
-                                         "once. The constant, TIMESERIES and COMPUTED "
-                                         "spellings are mutually exclusive — pick one "
-                                         "(plan D-H6a-3).");
+                        rows.push("[RADIATIVE_FLUXES] SHORTWAVE is given more than "
+                                  "once. The constant, TIMESERIES and COMPUTED "
+                                  "spellings are mutually exclusive — pick one "
+                                  "(plan D-H6a-3).");
                         continue;
                     }
                     const std::string spelling = upper(toks[2]);
 
                     if (spelling == "COMPUTED") {
                         if (toks.size() != 3) {
-                            errors.push_back("[RADIATIVE_FLUXES] SHORTWAVE GLOBAL COMPUTED "
-                                             "takes no further tokens: '" +
-                                             line + "'.");
+                            rows.push("[RADIATIVE_FLUXES] SHORTWAVE GLOBAL COMPUTED "
+                                      "takes no further tokens: '" +
+                                      line + "'.");
                             continue;
                         }
                         rc.sw_mode = ShortwaveMode::COMPUTED;
@@ -512,17 +517,21 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                     }
 
                     if (spelling == "TIMESERIES") {
+                        if (toks.size() < 4) {
+                            rows.push(
+                                itemsErr("RADIATIVE_FLUXES", "SHORTWAVE GLOBAL TIMESERIES <name>"));
+                            continue;
+                        }
                         if (toks.size() != 4) {
-                            errors.push_back("[RADIATIVE_FLUXES] SHORTWAVE GLOBAL "
-                                             "TIMESERIES takes a series name: '" +
-                                             line + "'.");
+                            rows.push("[RADIATIVE_FLUXES] SHORTWAVE GLOBAL "
+                                      "TIMESERIES takes a series name: '" +
+                                      line + "'.");
                             continue;
                         }
                         const int ts = ctx.find_timeseries(toks[3]);
                         if (ts < 0) {
-                            errors.push_back("[RADIATIVE_FLUXES] SHORTWAVE TIMESERIES '" + toks[3] +
-                                             "' is not a [TIMESERIES] in the "
-                                             "model.");
+                            rows.push(tokErr(ERR_NAME, toks[3], "RADIATIVE_FLUXES",
+                                             "SHORTWAVE TIMESERIES (a [TIMESERIES])"));
                             continue;
                         }
                         rc.sw_mode = ShortwaveMode::TIMESERIES;
@@ -531,22 +540,21 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                         continue;
                     }
 
-                    // Constant — the H3 spelling, still the default.
-                    if (toks.size() != 3) {
-                        errors.push_back("[RADIATIVE_FLUXES] malformed SHORTWAVE row: '" + line +
-                                         "'.");
-                        continue;
-                    }
+                    // Constant — the H3 spelling, still the default. The value before the
+                    // row's extra tokens, as legacy reads them in order.
                     double sw = 0.0;
                     if (!parse_finite(toks[2], sw)) {
-                        errors.push_back("[RADIATIVE_FLUXES] SHORTWAVE '" + toks[2] +
-                                         "' is not a finite number, TIMESERIES, or "
-                                         "COMPUTED.");
+                        rows.push(tokErr(ERR_NUMBER, toks[2], "RADIATIVE_FLUXES",
+                                         "SHORTWAVE (W/m2, TIMESERIES or COMPUTED)"));
                         continue;
                     }
                     if (sw < 0.0) {
-                        errors.push_back("[RADIATIVE_FLUXES] SHORTWAVE must "
-                                         "be >= 0 W/m2.");
+                        rows.push(tokErr(ERR_NUMBER, toks[2], "RADIATIVE_FLUXES",
+                                         "SHORTWAVE (>= 0 W/m2)"));
+                        continue;
+                    }
+                    if (toks.size() != 3) {
+                        rows.push("[RADIATIVE_FLUXES] malformed SHORTWAVE row: '" + line + "'.");
                         continue;
                     }
                     rc.shortwave_wm2 = sw;
@@ -557,9 +565,8 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
 
                 const auto vt = static_cast<std::size_t>(sr.value_at);
                 double v = 0.0;
-                if (vt >= toks.size() || !parse_finite(toks[vt], v)) {
-                    errors.push_back("[RADIATIVE_FLUXES] '" + toks[0] +
-                                     "': missing or non-finite value in '" + line + "'.");
+                if (!parse_finite(toks[vt], v)) {
+                    rows.push(tokErr(ERR_NUMBER, toks[vt], "RADIATIVE_FLUXES", toks[0]));
                     continue;
                 }
                 // Fractions are refused outside [0,1] rather than clamped: a
@@ -570,8 +577,8 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                 // GLOBAL and per-element paths validate identically (D-PE6).
                 if (k == "ATM_EMISS_COEFF" || k == "ATM_LW_REFLECTION") {
                     if (v < 0.0 || v > 1.0) {
-                        errors.push_back("[RADIATIVE_FLUXES] '" + toks[0] +
-                                         "' must be a fraction in [0,1], got " + toks[vt] + ".");
+                        rows.push(tokErr(ERR_NUMBER, toks[vt], "RADIATIVE_FLUXES",
+                                         toks[0] + " (a fraction in [0,1])"));
                         continue;
                     }
                     if (k == "ATM_EMISS_COEFF")
@@ -581,16 +588,10 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                     continue;
                 }
 
-                const AttrSpec* spec = nullptr;
-                for (const auto& e : kAttrTable)
-                    if (k == e.key && !isSedimentAttr(e.attr))
-                        spec = &e;
-                if (spec == nullptr) {
-                    errors.push_back("[RADIATIVE_FLUXES] unknown parameter '" + toks[0] + "'.");
+                if (auto e = attrRangeError(*spec, v, "RADIATIVE_FLUXES", toks[vt]); !e.empty()) {
+                    rows.push(std::move(e));
                     continue;
                 }
-                if (!validateAttr(*spec, v, "RADIATIVE_FLUXES", toks[vt], errors))
-                    continue;
 
                 if (sr.scope == HeatScope::GLOBAL) {
                     switch (spec->attr) {
@@ -616,7 +617,7 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                         break;
                     }
                 } else {
-                    recordOverride(ctx, spec->attr, sr, v, "RADIATIVE_FLUXES", line, errors);
+                    recordOverride(ctx, spec->attr, sr, v, "RADIATIVE_FLUXES", line, rows);
                 }
             }
             continue;
@@ -625,21 +626,40 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
         // SHORTWAVE ... COMPUTED. Same '<param> GLOBAL <value>' shape as
         // [RADIATIVE_FLUXES] so the two sections read alike.
         if (sec.first == "SOLAR_RADIATION") {
+            static const char* const kSolarKeys[] = {
+                "LATITUDE",      "LONGITUDE",    "TIMEZONE", "ELEVATION",    "TURBIDITY_380",
+                "TURBIDITY_500", "PRECIP_WATER", "OZONE",    "GROUND_ALBEDO"};
             for (const auto& line : sec.second) {
+                rows.row(sec.second, line);
                 const auto toks = tokenize(line);
-                if (toks.size() != 3 || upper(toks[1]) != "GLOBAL") {
-                    errors.push_back("[SOLAR_RADIATION] expects '<param> GLOBAL <value>': '" +
-                                     line + "'.");
+                if (toks.size() < 3) {
+                    rows.push(itemsErr("SOLAR_RADIATION", "<param> GLOBAL <value>"));
+                    continue;
+                }
+                const std::string k = upper(toks[0]);
+                if (std::none_of(std::begin(kSolarKeys), std::end(kSolarKeys),
+                                 [&](const char* key) { return k == key; })) {
+                    rows.push(tokErr(ERR_KEYWORD, toks[0], "SOLAR_RADIATION",
+                                     "parameter (LATITUDE|LONGITUDE|TIMEZONE|ELEVATION|"
+                                     "TURBIDITY_380|TURBIDITY_500|PRECIP_WATER|OZONE|"
+                                     "GROUND_ALBEDO)"));
+                    continue;
+                }
+                if (upper(toks[1]) != "GLOBAL") {
+                    rows.push(tokErr(ERR_KEYWORD, toks[1], "SOLAR_RADIATION", "scope (GLOBAL)"));
                     continue;
                 }
                 double v = 0.0;
                 if (!parse_finite(toks[2], v)) {
-                    errors.push_back("[SOLAR_RADIATION] '" + toks[0] + "': '" + toks[2] +
-                                     "' is not a finite number.");
+                    rows.push(tokErr(ERR_NUMBER, toks[2], "SOLAR_RADIATION", toks[0]));
+                    continue;
+                }
+                if (toks.size() != 3) {
+                    rows.push("[SOLAR_RADIATION] expects '<param> GLOBAL <value>': '" + line +
+                              "'.");
                     continue;
                 }
                 auto& sc = ctx.heat_config.solar;
-                const std::string k = upper(toks[0]);
 
                 // Ranges are REFUSED, not clamped — the [RADIATIVE_FLUXES]
                 // precedent. A latitude of 100 is a typo, and silently
@@ -654,9 +674,9 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                 // the flag read false.
                 auto ranged = [&](double lo, double hi, double& dst, const char* units) -> bool {
                     if (v < lo || v > hi) {
-                        errors.push_back("[SOLAR_RADIATION] '" + toks[0] + "' must be in [" +
-                                         std::to_string(lo) + ", " + std::to_string(hi) + "] " +
-                                         units + ", got " + toks[2] + ".");
+                        rows.push(tokErr(ERR_NUMBER, toks[2], "SOLAR_RADIATION",
+                                         toks[0] + " (" + fmt_degc(lo) + " to " + fmt_degc(hi) +
+                                             " " + units + ")"));
                         return false;
                     }
                     dst = v;
@@ -664,8 +684,8 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                 };
                 auto nonneg = [&](double& dst) {
                     if (v < 0.0)
-                        errors.push_back("[SOLAR_RADIATION] '" + toks[0] + "' must be >= 0, got " +
-                                         toks[2] + ".");
+                        rows.push(
+                            tokErr(ERR_NUMBER, toks[2], "SOLAR_RADIATION", toks[0] + " (>= 0)"));
                     else
                         dst = v;
                 };
@@ -694,18 +714,12 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                     nonneg(sc.precip_water_cm);
                 } else if (k == "OZONE") {
                     nonneg(sc.ozone_cm);
-                } else if (k == "GROUND_ALBEDO") {
+                } else { // GROUND_ALBEDO, the last of kSolarKeys
                     if (v < 0.0 || v > 1.0)
-                        errors.push_back("[SOLAR_RADIATION] GROUND_ALBEDO must "
-                                         "be a fraction in [0,1], got " +
-                                         toks[2] + ".");
+                        rows.push(tokErr(ERR_NUMBER, toks[2], "SOLAR_RADIATION",
+                                         "GROUND_ALBEDO (a fraction in [0,1])"));
                     else
                         sc.ground_albedo = v;
-                } else {
-                    errors.push_back("[SOLAR_RADIATION] unknown parameter '" + toks[0] +
-                                     "' (LATITUDE, LONGITUDE, TIMEZONE, ELEVATION, "
-                                     "TURBIDITY_380, TURBIDITY_500, PRECIP_WATER, OZONE, "
-                                     "GROUND_ALBEDO).");
                 }
             }
             continue;
@@ -720,12 +734,27 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
         // same shape [CLOUD_COVER] and [RADIATIVE_FLUXES] already use.
         if (sec.first == "SEDIMENT_EXCHANGE") {
             for (const auto& line : sec.second) {
+                rows.row(sec.second, line);
                 const auto toks = tokenize(line);
-                const ScopeRef sr = parseScope(toks, "SEDIMENT_EXCHANGE", line, errors);
+                const std::string k = toks.empty() ? std::string() : upper(toks[0]);
+                // The parameter before its scope and value: legacy reads a row's tokens in order.
+                const bool known =
+                    k == "INITIAL_TEMPERATURE" ||
+                    std::any_of(std::begin(kAttrTable), std::end(kAttrTable), [&](const auto& e) {
+                        return k == e.key && isSedimentAttr(e.attr);
+                    });
+                if (toks.size() >= 3 && !known) {
+                    rows.push(tokErr(ERR_KEYWORD, toks[0], "SEDIMENT_EXCHANGE",
+                                     "parameter (THERMAL_DIFFUSIVITY|SOLUTE_DIFFUSIVITY|"
+                                     "BED_THICKNESS|GROUND_DEPTH|GROUND_TEMPERATURE|"
+                                     "HYPORHEIC_VELOCITY|SEDIMENT_DENSITY|SEDIMENT_SPECIFIC_HEAT|"
+                                     "MESH_POROSITY|GROUND_SOURCE|INITIAL_TEMPERATURE)"));
+                    continue;
+                }
+                const ScopeRef sr = parseScope(toks, "SEDIMENT_EXCHANGE", rows);
                 if (!sr.ok)
                     continue;
                 auto& sd = ctx.heat_config.sediment;
-                const std::string k = upper(toks[0]);
 
                 // The bed zone is CONDUITS ONLY (BedZoneState), so a
                 // node-scoped bed attribute would describe a body that does
@@ -733,10 +762,10 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                 // that can never take effect is the silent-override failure
                 // D-PE5 exists to prevent.
                 if (sr.scope == HeatScope::NODE) {
-                    errors.push_back("[SEDIMENT_EXCHANGE] NODE scope is not available — "
-                                     "the bed zone exists beneath CONDUITS only. Use LINK "
-                                     "or TAG: '" +
-                                     line + "'.");
+                    rows.push("[SEDIMENT_EXCHANGE] NODE scope is not available — "
+                              "the bed zone exists beneath CONDUITS only. Use LINK "
+                              "or TAG: '" +
+                              line + "'.");
                     continue;
                 }
 
@@ -746,16 +775,21 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                 // time is not a thing a deck means.
                 if (k == "GROUND_TEMPERATURE" && sr.scope == HeatScope::GLOBAL) {
                     if (upper(toks[2]) == "TIMESERIES") {
+                        if (toks.size() < 4) {
+                            rows.push(itemsErr("SEDIMENT_EXCHANGE",
+                                               "GROUND_TEMPERATURE GLOBAL TIMESERIES <name>"));
+                            continue;
+                        }
                         if (toks.size() != 4) {
-                            errors.push_back("[SEDIMENT_EXCHANGE] GROUND_TEMPERATURE "
-                                             "GLOBAL TIMESERIES takes a series name: '" +
-                                             line + "'.");
+                            rows.push("[SEDIMENT_EXCHANGE] GROUND_TEMPERATURE "
+                                      "GLOBAL TIMESERIES takes a series name: '" +
+                                      line + "'.");
                             continue;
                         }
                         const int ts = ctx.find_timeseries(toks[3]);
                         if (ts < 0) {
-                            errors.push_back("[SEDIMENT_EXCHANGE] TIMESERIES '" + toks[3] +
-                                             "' is not a [TIMESERIES] in the model.");
+                            rows.push(tokErr(ERR_NAME, toks[3], "SEDIMENT_EXCHANGE",
+                                             "GROUND_TEMPERATURE TIMESERIES (a [TIMESERIES])"));
                             continue;
                         }
                         sd.ground_ts_index = ts;
@@ -767,8 +801,8 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                 const auto vt = static_cast<std::size_t>(sr.value_at);
                 double v = 0.0;
                 if (k == "GROUND_SOURCE") {
-                    if (vt >= toks.size() || toks.size() != vt + 1) {
-                        errors.push_back(
+                    if (toks.size() != vt + 1) {
+                        rows.push(
                             "[SEDIMENT_EXCHANGE] GROUND_SOURCE needs one PRESCRIBED or MESH_CONTACTS value.");
                         continue;
                     }
@@ -778,8 +812,8 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                     else if (mode == "MESH_CONTACTS")
                         v = 1;
                     else if (!parse_finite(toks[vt], v) || (v != 0 && v != 1)) {
-                        errors.push_back(
-                            "[SEDIMENT_EXCHANGE] GROUND_SOURCE expects PRESCRIBED or MESH_CONTACTS.");
+                        rows.push(tokErr(ERR_KEYWORD, toks[vt], "SEDIMENT_EXCHANGE",
+                                         "GROUND_SOURCE (PRESCRIBED|MESH_CONTACTS)"));
                         continue;
                     }
                     if (sr.scope == HeatScope::GLOBAL) {
@@ -787,12 +821,11 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                         sd.ground_source_configured = true;
                     } else
                         recordOverride(ctx, HeatAttr::SED_GROUND_SOURCE, sr, v, "SEDIMENT_EXCHANGE",
-                                       line, errors);
+                                       line, rows);
                     continue;
                 }
-                if (vt >= toks.size() || !parse_finite(toks[vt], v)) {
-                    errors.push_back("[SEDIMENT_EXCHANGE] " + toks[0] +
-                                     ": missing or non-finite value in '" + line + "'.");
+                if (!parse_finite(toks[vt], v)) {
+                    rows.push(tokErr(ERR_NUMBER, toks[vt], "SEDIMENT_EXCHANGE", toks[0]));
                     continue;
                 }
 
@@ -805,14 +838,17 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                         if (k == e.key && isSedimentAttr(e.attr))
                             spec = &e;
                     if (spec == nullptr) {
-                        errors.push_back("[SEDIMENT_EXCHANGE] '" + toks[0] +
-                                         "' has no "
-                                         "per-element form (INITIAL_TEMPERATURE is the "
-                                         "bed's own seed and is GLOBAL).");
+                        rows.push("[SEDIMENT_EXCHANGE] '" + toks[0] +
+                                  "' has no "
+                                  "per-element form (INITIAL_TEMPERATURE is the "
+                                  "bed's own seed and is GLOBAL).");
                         continue;
                     }
-                    if (validateAttr(*spec, v, "SEDIMENT_EXCHANGE", toks[vt], errors))
-                        recordOverride(ctx, spec->attr, sr, v, "SEDIMENT_EXCHANGE", line, errors);
+                    if (auto e = attrRangeError(*spec, v, "SEDIMENT_EXCHANGE", toks[vt]);
+                        !e.empty())
+                        rows.push(std::move(e));
+                    else
+                        recordOverride(ctx, spec->attr, sr, v, "SEDIMENT_EXCHANGE", line, rows);
                     continue;
                 }
 
@@ -824,8 +860,8 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                 // look like a working model.
                 const auto positive = [&](double& dst) {
                     if (!(v > 0.0)) {
-                        errors.push_back("[SEDIMENT_EXCHANGE] " + toks[0] +
-                                         " must be greater than zero, got " + toks[vt] + ".");
+                        rows.push(
+                            tokErr(ERR_NUMBER, toks[vt], "SEDIMENT_EXCHANGE", toks[0] + " (> 0)"));
                         return;
                     }
                     dst = v;
@@ -838,10 +874,8 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                     // selects advection-only transient storage, which is a
                     // configuration a tracer study deliberately runs.
                     if (v < 0.0)
-                        errors.push_back("[SEDIMENT_EXCHANGE] "
-                                         "SOLUTE_DIFFUSIVITY cannot be "
-                                         "negative, got " +
-                                         toks[vt] + ".");
+                        rows.push(tokErr(ERR_NUMBER, toks[vt], "SEDIMENT_EXCHANGE",
+                                         "SOLUTE_DIFFUSIVITY (>= 0)"));
                     else
                         sd.solute_diffusivity = v;
                 } else if (k == "BED_THICKNESS")
@@ -854,7 +888,8 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                     positive(sd.sed_specific_heat);
                 else if (k == "MESH_POROSITY") {
                     if (v < 0 || v > 1)
-                        errors.push_back("[SEDIMENT_EXCHANGE] MESH_POROSITY must be in [0,1].");
+                        rows.push(tokErr(ERR_NUMBER, toks[vt], "SEDIMENT_EXCHANGE",
+                                         "MESH_POROSITY (a fraction in [0,1])"));
                     else
                         sd.mesh_porosity = v;
                 } else if (k == "HYPORHEIC_VELOCITY") {
@@ -863,27 +898,18 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                     // exchange is symmetric and its direction is set by the
                     // temperature difference, not by a sign here.
                     if (v < 0.0)
-                        errors.push_back("[SEDIMENT_EXCHANGE] "
-                                         "HYPORHEIC_VELOCITY cannot be "
-                                         "negative: the exchange direction "
-                                         "follows the gradient, not this "
-                                         "sign. Got " +
-                                         toks[vt] + ".");
+                        rows.push(tokErr(ERR_NUMBER, toks[vt], "SEDIMENT_EXCHANGE",
+                                         "HYPORHEIC_VELOCITY (>= 0: the exchange direction "
+                                         "follows the gradient, not this sign)"));
                     else
                         sd.hyporheic_velocity = v;
                 } else if (k == "GROUND_TEMPERATURE") {
                     sd.ground_temp = v;
                     sd.ground_ts_index = -1;
                     sd.has_ground_temp = true;
-                } else if (k == "INITIAL_TEMPERATURE") {
+                } else { // INITIAL_TEMPERATURE: every other key is one of the above
                     sd.initial_temp = v;
                     sd.has_initial_temp = true;
-                } else {
-                    errors.push_back("[SEDIMENT_EXCHANGE] unknown parameter '" + toks[0] +
-                                     "' (THERMAL_DIFFUSIVITY, SOLUTE_DIFFUSIVITY, "
-                                     "BED_THICKNESS, GROUND_DEPTH, GROUND_TEMPERATURE, "
-                                     "HYPORHEIC_VELOCITY, SEDIMENT_DENSITY, "
-                                     "SEDIMENT_SPECIFIC_HEAT, INITIAL_TEMPERATURE).");
                 }
             }
             continue;
@@ -891,27 +917,45 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
 
         if (sec.first == "CLOUD_COVER") {
             for (const auto& line : sec.second) {
+                rows.row(sec.second, line);
                 const auto toks = tokenize(line);
-                if (toks.size() < 3 || upper(toks[1]) != "GLOBAL") {
-                    errors.push_back("[CLOUD_COVER] expects '<param> GLOBAL <value>': '" + line +
-                                     "'.");
+                if (toks.size() < 3) {
+                    rows.push(itemsErr("CLOUD_COVER", "<param> GLOBAL <value>"));
                     continue;
                 }
                 auto& cc = ctx.heat_config.cloud;
                 const std::string k = upper(toks[0]);
+                // Unknown key is checked BEFORE the scope and the numeric parse, so a
+                // misspelled parameter reports itself rather than reporting
+                // its value as "not a number" — the report should name the
+                // thing the user can act on (and legacy reads a row's tokens in order).
+                if (k != "FRACTION" && k != "SW_ATTEN_K" && k != "SW_ATTEN_N" &&
+                    k != "LW_CLOUD_K") {
+                    rows.push(tokErr(ERR_KEYWORD, toks[0], "CLOUD_COVER",
+                                     "parameter (FRACTION|SW_ATTEN_K|SW_ATTEN_N|LW_CLOUD_K)"));
+                    continue;
+                }
+                if (upper(toks[1]) != "GLOBAL") {
+                    rows.push(tokErr(ERR_KEYWORD, toks[1], "CLOUD_COVER", "scope (GLOBAL)"));
+                    continue;
+                }
 
                 if (k == "FRACTION") {
                     if (upper(toks[2]) == "TIMESERIES") {
+                        if (toks.size() < 4) {
+                            rows.push(itemsErr("CLOUD_COVER", "FRACTION GLOBAL TIMESERIES <name>"));
+                            continue;
+                        }
                         if (toks.size() != 4) {
-                            errors.push_back("[CLOUD_COVER] FRACTION GLOBAL TIMESERIES "
-                                             "takes a series name: '" +
-                                             line + "'.");
+                            rows.push("[CLOUD_COVER] FRACTION GLOBAL TIMESERIES "
+                                      "takes a series name: '" +
+                                      line + "'.");
                             continue;
                         }
                         const int ts = ctx.find_timeseries(toks[3]);
                         if (ts < 0) {
-                            errors.push_back("[CLOUD_COVER] TIMESERIES '" + toks[3] +
-                                             "' is not a [TIMESERIES] in the model.");
+                            rows.push(tokErr(ERR_NAME, toks[3], "CLOUD_COVER",
+                                             "FRACTION TIMESERIES (a [TIMESERIES])"));
                             continue;
                         }
                         cc.use_timeseries = true;
@@ -920,17 +964,10 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                         cloud_fraction_seen = true;
                         continue;
                     }
-                    if (toks.size() != 3) {
-                        errors.push_back("[CLOUD_COVER] malformed FRACTION "
-                                         "row: '" +
-                                         line + "'.");
-                        continue;
-                    }
                     double c = 0.0;
                     if (!parse_finite(toks[2], c)) {
-                        errors.push_back("[CLOUD_COVER] FRACTION '" + toks[2] +
-                                         "' is not a finite number or "
-                                         "TIMESERIES.");
+                        rows.push(tokErr(ERR_NUMBER, toks[2], "CLOUD_COVER",
+                                         "FRACTION (0 to 1, or TIMESERIES)"));
                         continue;
                     }
                     // Refused, not clamped — a 75 meant as 75% would
@@ -938,8 +975,14 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                     // TIMESERIES path DOES clamp, at runtime: a series value
                     // arrives mid-run where there is no user to ask.)
                     if (c < 0.0 || c > 1.0) {
-                        errors.push_back("[CLOUD_COVER] FRACTION must be in [0,1], got " + toks[2] +
-                                         " (it is a fraction, not a percent).");
+                        rows.push(tokErr(ERR_NUMBER, toks[2], "CLOUD_COVER",
+                                         "FRACTION (a fraction in [0,1], not a percent)"));
+                        continue;
+                    }
+                    if (toks.size() != 3) {
+                        rows.push("[CLOUD_COVER] malformed FRACTION "
+                                  "row: '" +
+                                  line + "'.");
                         continue;
                     }
                     cc.use_timeseries = false;
@@ -949,30 +992,19 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                     continue;
                 }
 
-                // Unknown key is checked BEFORE the numeric parse, so a
-                // misspelled parameter reports itself rather than reporting
-                // its value as "not a number" — the report should name the
-                // thing the user can act on.
-                if (k != "SW_ATTEN_K" && k != "SW_ATTEN_N" && k != "LW_CLOUD_K") {
-                    errors.push_back("[CLOUD_COVER] unknown parameter '" + toks[0] +
-                                     "' (FRACTION, SW_ATTEN_K, SW_ATTEN_N, LW_CLOUD_K).");
-                    continue;
-                }
-                if (toks.size() != 3) {
-                    errors.push_back("[CLOUD_COVER] expects '<param> GLOBAL "
-                                     "<value>': '" +
-                                     line + "'.");
-                    continue;
-                }
                 double v = 0.0;
                 if (!parse_finite(toks[2], v)) {
-                    errors.push_back("[CLOUD_COVER] '" + toks[0] + "': '" + toks[2] +
-                                     "' is not a finite number.");
+                    rows.push(tokErr(ERR_NUMBER, toks[2], "CLOUD_COVER", toks[0]));
                     continue;
                 }
                 if (v < 0.0) {
-                    errors.push_back("[CLOUD_COVER] '" + toks[0] + "' must be >= 0, got " +
-                                     toks[2] + ".");
+                    rows.push(tokErr(ERR_NUMBER, toks[2], "CLOUD_COVER", toks[0] + " (>= 0)"));
+                    continue;
+                }
+                if (toks.size() != 3) {
+                    rows.push("[CLOUD_COVER] expects '<param> GLOBAL "
+                              "<value>': '" +
+                              line + "'.");
                     continue;
                 }
                 if (k == "SW_ATTEN_K")
@@ -995,13 +1027,27 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
 
         if (sec.first == "HEAT_FLUXES") {
             for (const auto& line : sec.second) {
+                rows.row(sec.second, line);
                 const auto toks = tokenize(line);
-                if (toks.size() != 2) {
-                    errors.push_back("[HEAT_FLUXES] expects '<module> ON|OFF': '" + line + "'.");
+                if (toks.size() < 2) {
+                    rows.push(itemsErr("HEAT_FLUXES", "<module> ON|OFF"));
                     continue;
                 }
                 const std::string mod = upper(toks[0]);
                 const std::string val = upper(toks[1]);
+                // The module before its value: legacy reads a row's tokens in order.
+                if (mod != "SURFACE_EXCHANGE" && mod != "RADIATIVE_EXCHANGE" &&
+                    mod != "LAYER_CONDUCTION" && mod != "SEDIMENT_EXCHANGE" &&
+                    mod != "DRY_ELEMENT_TEMPERATURE") {
+                    rows.push(tokErr(ERR_KEYWORD, toks[0], "HEAT_FLUXES",
+                                     "module (SURFACE_EXCHANGE|RADIATIVE_EXCHANGE|LAYER_CONDUCTION|"
+                                     "SEDIMENT_EXCHANGE|DRY_ELEMENT_TEMPERATURE)"));
+                    continue;
+                }
+                if (toks.size() != 2) {
+                    rows.push("[HEAT_FLUXES] expects '<module> ON|OFF': '" + line + "'.");
+                    continue;
+                }
 
                 // H5a/D-H5c. Checked BEFORE the ON|OFF validation because it
                 // is the one key in this section whose value is a named mode
@@ -1016,14 +1062,13 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                     else if (val == "DEFAULT")
                         ctx.heat_config.dry_temp_policy = DryTempPolicy::DEFAULT;
                     else
-                        errors.push_back("[HEAT_FLUXES] DRY_ELEMENT_TEMPERATURE '" + toks[1] +
-                                         "' is not HOLD, AIR, or DEFAULT.");
+                        rows.push(tokErr(ERR_KEYWORD, toks[1], "HEAT_FLUXES",
+                                         "DRY_ELEMENT_TEMPERATURE (HOLD|AIR|DEFAULT)"));
                     continue;
                 }
 
                 if (val != "ON" && val != "OFF" && val != "YES" && val != "NO") {
-                    errors.push_back("[HEAT_FLUXES] '" + toks[0] + "': '" + toks[1] +
-                                     "' is not ON or OFF.");
+                    rows.push(tokErr(ERR_KEYWORD, toks[1], "HEAT_FLUXES", toks[0] + " (ON|OFF)"));
                     continue;
                 }
                 const bool on = (val == "ON" || val == "YES");
@@ -1033,51 +1078,50 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                     ctx.heat_config.radiative_exchange = on;
                 } else if (mod == "LAYER_CONDUCTION") {
                     ctx.heat_config.layer_conduction = on;
-                } else if (mod == "SEDIMENT_EXCHANGE") {
+                } else { // SEDIMENT_EXCHANGE: every other module is one of the above
                     ctx.heat_config.sediment_exchange = on; // H6b
-                } else {
-                    errors.push_back("[HEAT_FLUXES] unknown module '" + toks[0] +
-                                     "' (SURFACE_EXCHANGE in H2, RADIATIVE_EXCHANGE in "
-                                     "H3, DRY_ELEMENT_TEMPERATURE in H5a, "
-                                     "LAYER_CONDUCTION in H5b, SEDIMENT_EXCHANGE in "
-                                     "H6b).");
                 }
             }
             continue;
         }
         if (sec.first != "HEAT_SOURCES") {
-            errors.push_back("model.heat: unknown section [" + sec.first +
+            rows.push_at({}, 0,
+                         "model.heat: unknown section [" + sec.first +
                              "] (recognized: [HEAT_SOURCES], [HEAT_FLUXES], "
                              "[RADIATIVE_FLUXES], [SOLAR_RADIATION], [CLOUD_COVER], "
                              "[SEDIMENT_EXCHANGE]).");
             continue;
         }
         for (const auto& line : sec.second) {
+            rows.row(sec.second, line);
             const auto toks = tokenize(line);
             if (toks.size() < 3) {
-                errors.push_back("[HEAT_SOURCES] expects '<source> <scope> [name] "
-                                 "<degC>': '" +
-                                 line + "'.");
+                rows.push(itemsErr("HEAT_SOURCES", "<source> GLOBAL <degC> or <source> NODE "
+                                                   "<name> <degC>"));
                 continue;
             }
             const int src = source_of(upper(toks[0]));
             if (src < 0) {
-                errors.push_back("[HEAT_SOURCES] unknown source '" + toks[0] +
-                                 "' (RAINFALL, DWF, GW, RDII, EXTERNAL_INFLOW, IFACE, "
-                                 "INITIAL_STATE).");
+                rows.push(tokErr(ERR_KEYWORD, toks[0], "HEAT_SOURCES",
+                                 "source (RAINFALL|DWF|GW|RDII|EXTERNAL_INFLOW|IFACE|"
+                                 "INITIAL_STATE)"));
                 continue;
             }
             const std::string scope = upper(toks[1]);
 
             // Deferral surface — precise phase names, never silence.
             if (scope == "SUBCATCH") {
-                errors.push_back("[HEAT_SOURCES] SUBCATCH scope arrives with plan phase "
-                                 "H5 (watershed temperature states).");
+                rows.push("[HEAT_SOURCES] SUBCATCH scope arrives with plan phase "
+                          "H5 (watershed temperature states).");
                 continue;
             }
             if (scope == "EDGE_BC") {
-                errors.push_back("[HEAT_SOURCES] EDGE_BC scope arrives with phase T6 "
-                                 "(2D transport).");
+                rows.push("[HEAT_SOURCES] EDGE_BC scope arrives with phase T6 "
+                          "(2D transport).");
+                continue;
+            }
+            if (scope != "GLOBAL" && scope != "NODE") {
+                rows.push(tokErr(ERR_KEYWORD, toks[1], "HEAT_SOURCES", "scope (GLOBAL|NODE)"));
                 continue;
             }
             // Bind the value token only once the row is known to HAVE that
@@ -1086,8 +1130,24 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
             const bool has_name = (scope == "NODE");
             const std::size_t vpos = has_name ? 3u : 2u;
             if (toks.size() <= vpos) {
-                errors.push_back("[HEAT_SOURCES] malformed row: '" + line + "'.");
+                rows.push(itemsErr("HEAT_SOURCES", "<source> NODE <name> <degC>"));
                 continue;
+            }
+            // The node name before the value it carries (legacy reads a row's tokens in order).
+            int nd = -1;
+            if (has_name) {
+                if (src != static_cast<int>(HeatSource::DWF) &&
+                    src != static_cast<int>(HeatSource::EXTERNAL_INFLOW)) {
+                    rows.push("[HEAT_SOURCES] NODE scope applies to DWF and "
+                              "EXTERNAL_INFLOW in H1; '" +
+                              toks[0] + "' takes GLOBAL.");
+                    continue;
+                }
+                nd = ctx.node_names.find(toks[2]);
+                if (nd < 0) {
+                    rows.push(tokErr(ERR_NAME, toks[2], "HEAT_SOURCES", "node"));
+                    continue;
+                }
             }
             const std::string& vtok = toks[vpos];
             // TIMESERIES is checked BEFORE the exact-arity test: its
@@ -1096,55 +1156,40 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
             // would report "malformed" for the documented spelling —
             // making this deferral unreachable (the A1a defect).
             if (upper(vtok).rfind("TIMESERIES", 0) == 0) {
-                errors.push_back("[HEAT_SOURCES] TIMESERIES temperatures arrive with a "
-                                 "later heat phase — H1 takes constant degC.");
+                rows.push("[HEAT_SOURCES] TIMESERIES temperatures arrive with a "
+                          "later heat phase — H1 takes constant degC.");
                 continue;
             }
             if (toks.size() != vpos + 1) {
-                errors.push_back("[HEAT_SOURCES] malformed row: '" + line + "'.");
+                rows.push("[HEAT_SOURCES] malformed row: '" + line + "'.");
                 continue;
             }
             double degc = 0.0;
             if (!parse_celsius(vtok, degc)) {
-                errors.push_back("[HEAT_SOURCES] '" + toks[0] + "': '" + vtok +
-                                 "' is not a temperature in degC between -50 and 100.");
+                rows.push(
+                    tokErr(ERR_NUMBER, vtok, "HEAT_SOURCES", toks[0] + " (degC, -50 to 100)"));
                 continue;
             }
 
-            if (scope == "GLOBAL") {
+            if (!has_name) {
                 ctx.heat_config.global_temp[src] = degc;
                 ctx.heat_config.configured_source[src] = true;
-            } else if (scope == "NODE") {
-                if (src != static_cast<int>(HeatSource::DWF) &&
-                    src != static_cast<int>(HeatSource::EXTERNAL_INFLOW)) {
-                    errors.push_back("[HEAT_SOURCES] NODE scope applies to DWF and "
-                                     "EXTERNAL_INFLOW in H1; '" +
-                                     toks[0] + "' takes GLOBAL.");
-                    continue;
-                }
-                const int nd = ctx.node_names.find(toks[2]);
-                if (nd < 0) {
-                    errors.push_back("[HEAT_SOURCES] unknown node '" + toks[2] + "'.");
-                    continue;
-                }
-                bool dup = false;
-                for (std::size_t i = 0; i < ctx.heat_config.node_over_source.size(); ++i)
-                    if (ctx.heat_config.node_over_source[i] == src &&
-                        ctx.heat_config.node_over_node[i] == nd) {
-                        errors.push_back("[HEAT_SOURCES] duplicate NODE row for '" + toks[0] +
-                                         "' at '" + toks[2] + "'.");
-                        dup = true;
-                        break;
-                    }
-                if (dup)
-                    continue;
-                ctx.heat_config.node_over_source.push_back(src);
-                ctx.heat_config.node_over_node.push_back(nd);
-                ctx.heat_config.node_over_temp.push_back(degc);
-            } else {
-                errors.push_back("[HEAT_SOURCES] unknown scope '" + toks[1] +
-                                 "' (GLOBAL or NODE in H1).");
+                continue;
             }
+            bool dup = false;
+            for (std::size_t i = 0; i < ctx.heat_config.node_over_source.size(); ++i)
+                if (ctx.heat_config.node_over_source[i] == src &&
+                    ctx.heat_config.node_over_node[i] == nd) {
+                    rows.push("[HEAT_SOURCES] duplicate NODE row for '" + toks[0] + "' at '" +
+                              toks[2] + "'.");
+                    dup = true;
+                    break;
+                }
+            if (dup)
+                continue;
+            ctx.heat_config.node_over_source.push_back(src);
+            ctx.heat_config.node_over_node.push_back(nd);
+            ctx.heat_config.node_over_temp.push_back(degc);
         }
     }
 
@@ -1162,12 +1207,13 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
         // that survives review.
         if (rc.sw_mode == ShortwaveMode::COMPUTED) {
             if (!ctx.snowpacks.config.site && (!sc.has_latitude || !sc.has_longitude))
-                errors.push_back("[RADIATIVE_FLUXES] SHORTWAVE GLOBAL COMPUTED requires "
-                                 "[SOLAR_RADIATION] LATITUDE and LONGITUDE. They are NOT "
-                                 "taken from the [TEMPERATURE] SNOWMELT line: that "
-                                 "latitude defaults to 0 and its longitude field is a "
-                                 "solar-time correction in minutes, not a longitude "
-                                 "(plan §2.5).");
+                rows.push_at({}, 0,
+                             "[RADIATIVE_FLUXES] SHORTWAVE GLOBAL COMPUTED requires "
+                             "[SOLAR_RADIATION] LATITUDE and LONGITUDE. They are NOT "
+                             "taken from the [TEMPERATURE] SNOWMELT line: that "
+                             "latitude defaults to 0 and its longitude field is a "
+                             "solar-time correction in minutes, not a longitude "
+                             "(plan §2.5).");
         } else if (ctx.heat_config.solar.has_latitude || ctx.heat_config.solar.has_longitude) {
             // Not an error — the section is harmless — but silence here is
             // exactly the bypass lessons 10/20 are about: the user wrote
@@ -1214,6 +1260,7 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
         }
     }
 
+    rows.flush(errors);
     if (errors.size() != errors_before) {
         ctx.heat_config = HeatConfigData{}; // never half-apply
         return;                             // ...and never half-warn either:
@@ -1542,7 +1589,7 @@ std::string saveHeatConfig(const SimulationContext& ctx) {
  * @param[in] value Finite scalar in stored SI/degC/dimensionless attribute units.
  * @return True for known finite range-valid value; false otherwise. Does not install value,
  * check scope/element compatibility or invalidate caches.
- * @note Invalid-range diagnostic is built into a discarded vector; allocation can occur inside
+ * @note The refused value's diagnostic is built and discarded; allocation can occur inside
  * noexcept and terminate on failure. No model/clock mutation; do not assume allocation-free
  * validation.
  */
@@ -1550,8 +1597,7 @@ bool heatAttrValueOk(HeatAttr attr, double value) noexcept {
     const AttrSpec* spec = findAttr(attr);
     if (spec == nullptr || !std::isfinite(value))
         return false;
-    std::vector<std::string> ignored;
-    return validateAttr(*spec, value, "", "", ignored);
+    return attrRangeError(*spec, value, "", "").empty();
 }
 
 /**

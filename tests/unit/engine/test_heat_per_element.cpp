@@ -343,7 +343,8 @@ TEST(HeatPerElementTest, MalformedOverridesAreRefusedNotIgnored) {
          "[RADIATIVE_FLUXES]\nSHADE_FACTOR LINK CA 0.2\n"
          "SHADE_FACTOR LINK CA 0.8\n",
          "duplicate"},
-        {"_pe_unk", "[RADIATIVE_FLUXES]\nSHADE_FACTOR LINK C99 0.5\n", "unknown link"},
+        {"_pe_unk", "[RADIATIVE_FLUXES]\nSHADE_FACTOR LINK C99 0.5\n",
+         "ERROR 209: undefined object C99 in [RADIATIVE_FLUXES] of _pe_unk.heat line 2: link."},
         {"_pe_tag0", "[RADIATIVE_FLUXES]\nSHADE_FACTOR TAG NOBODY 0.5\n", "matches no link"},
         {"_pe_range", "[RADIATIVE_FLUXES]\nSHADE_FACTOR LINK CA 7.5\n", "fraction in [0,1]"},
         {"_pe_nodebed", "[SEDIMENT_EXCHANGE]\nGROUND_DEPTH NODE JA 1.0\n", "CONDUITS only"},

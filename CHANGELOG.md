@@ -23,6 +23,20 @@ retroactive.
 
 ## [Unreleased]
 
+- **A heat file lists every bad row with legacy's code, naming the file and line, and a TAG, LINK, NODE, CELL2D or
+  MESH_TAG override that names nothing is reported at its row.** A refused .heat row had v6's own message with no
+  code or line (`[HEAT_SOURCES] unknown node 'J9'.`, `[CLOUD_COVER] FRACTION must be in [0,1], got 75`), and an
+  override naming no object said `model.heat: unknown link 'C9' in a per-element heat override.` with no row. Now a
+  token at fault takes legacy's code (203, 205, 209, 211) with v6's words after the file and line (`ERROR 209:
+  undefined object C9 in [SEDIMENT_EXCHANGE] of model.heat line 12: link.`), a rule with no token keeps v6's text
+  after them, a row keeps its first error, and the rows are listed in file order (owner, 2026-12-15), the override
+  names too, though TAG rows are resolved before element rows. A row's tokens are read in order: a misspelled
+  parameter or module, a scope and a `[HEAT_SOURCES]` node name are reported before the value after them, and a
+  value before the row's extra tokens. Read differently: a hexadecimal number (`0x10`) was read and is ERROR 211, as
+  in every other section. Of the 2,393 local .heat files (8,455 rows), none has a hexadecimal number.
+  `NumberFields.SixOnlyHeatReadersNameWords`; the per-element heat test expects the coded text
+  (openswmm.engine.benchmarks#10).
+
 - **A reactions file lists every bad row with legacy's code, naming the file and line; embedded `[REACTION_*]` rows are
   reported at their .inp row; and a `[REACTION_SUBSURFACE]` TAG or CELL and a MASSFLUX species' units are checked when
   the model opens.** A refused .rxn row had v6's own message with no code or line (`undeclared species 'NOPE'`,
