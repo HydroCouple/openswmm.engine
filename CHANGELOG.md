@@ -23,6 +23,12 @@ retroactive.
 
 ## [Unreleased]
 
+- **A `RECT_TRIANGULAR` cross section whose triangle is taller than the section is refused as an
+  input error (both engines).** EPA SWMM 5.2.4 accepts `RECT_TRIANGULAR 1.0 2.0 1.5` and runs it
+  with a full area of 0.50 m², the triangle cut off at the full depth, and a negative rectangular
+  depth in every formula above the triangle. Both engines now reject `Geom3 > Geom1` with
+  "ERROR 119: invalid cross section for Link …"; a triangle that exactly fills the section is
+  still accepted. This departs from EPA SWMM 5.2.4. (#290)
 - **Groundwater continuity now books the fluxes the step removed, not the rates at the end of the
   step (both engines; report and API only, `.out` files unchanged).** EPA SWMM 5.2.4 integrates the
   aquifer state over the step, then recomputes evaporation, percolation and deep loss at the new

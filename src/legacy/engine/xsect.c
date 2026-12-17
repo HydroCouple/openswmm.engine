@@ -404,7 +404,8 @@ int xsect_setParams(TXsect* xsect, int type, double p[], double ucf) {
         break;
 
     case RECT_TRIANG:
-        if (p[1] <= 0.0 || p[2] <= 0.0)
+        // --- a triangle taller than the section is refused (#290)
+        if (p[1] <= 0.0 || p[2] <= 0.0 || p[2] > p[0])
             return FALSE;
         xsect->yFull = p[0] / ucf;
         xsect->wMax = p[1] / ucf;

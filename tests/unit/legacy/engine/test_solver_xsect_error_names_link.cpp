@@ -64,3 +64,27 @@ TEST(SolverXsectErrorNamesLink, EveryRefusedConduitIsNamedInItsErrorLine) {
         EXPECT_TRUE(named) << id << " is not named by any ERROR line; first is: " << errors.front();
     }
 }
+
+// #290 (SWMM 5 Lean finding 2): a RECT_TRIANGULAR section whose triangle is
+// taller than the section was accepted and ran with a full area of
+// w * (yFull - yBot / 2), the triangle cut off at the full depth. The fixtures
+// are shared with the 6.0 test under tests/unit/engine/data/xsect_review.
+TEST(SolverRectTriangTall, TriangleTallerThanTheSectionIsRefusedAs119) {
+    EXPECT_NE(swmm_run(XR "rect_triang_tall.inp", XR "_rect_triang_tall_legacy.rpt",
+                       XR "_rect_triang_tall_legacy.out"),
+              0)
+        << "a 1.0 m deep section over a 1.5 m triangle must be rejected";
+    std::ifstream rpt(XR "_rect_triang_tall_legacy.rpt");
+    std::string line;
+    bool named = false;
+    while (std::getline(rpt, line))
+        if (line.find("ERROR 119: invalid cross section for Link C1") != std::string::npos)
+            named = true;
+    EXPECT_TRUE(named) << "no ERROR 119 line naming C1 in the report";
+}
+
+TEST(SolverRectTriangTall, TriangleThatFillsTheSectionIsStillAccepted) {
+    EXPECT_EQ(swmm_run(XR "rect_triang_full.inp", XR "_rect_triang_full_legacy.rpt",
+                       XR "_rect_triang_full_legacy.out"),
+              0);
+}

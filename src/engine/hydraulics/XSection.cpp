@@ -493,7 +493,10 @@ int setParams(XSectParams& xs, int type, const double p[], double ucf) {
         return 0;
 
     case XSectShape::RECT_TRIANG: {
-        if (p[1] <= 0.0 || p[2] <= 0.0)
+        // A triangle taller than the section has no rectangle above it and
+        // a negative "rectangular" depth everywhere (#290); EPA SWMM 5.2.4
+        // accepts it with a full area of w * (y_full - y_bot / 2).
+        if (p[1] <= 0.0 || p[2] <= 0.0 || p[2] > p[0])
             return -1;
         xs.y_full = p[0] / ucf;
         xs.w_max = p[1] / ucf;
