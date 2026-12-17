@@ -183,6 +183,8 @@ int odesolve_integrate_partial(double ystart[], int n, int nErr, double x1, doub
  * @brief Reject and shrink trial RK45 steps until scaled local error is acceptable.
  * @param[in,out] x Non-null current coordinate; advanced only on acceptance.
  * @param[in] n Positive equation count covered by shared workspace.
+ * @param[in] nErr Count of leading components whose scaled error steers the
+ * step; components nErr..n-1 ride along as passive integrals (#274).
  * @param[in] htry Initial trial step in independent-variable units.
  * @param[in] eps Positive dimensionless scaled-error tolerance.
  * @param[out] hdid Non-null slot for the accepted step; unchanged on underflow.
