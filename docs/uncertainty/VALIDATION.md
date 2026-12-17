@@ -4199,7 +4199,7 @@ was accidental cover, not skill, and the cell is no longer calibrated); SEMI_IMP
 | Class | Before (L-1, a1cbc364) | After (3350b36a) |
 |---|---|---|
 | 1D, all manholes | 0.949 / 1.191, calibrated | 0.937 / 1.041, calibrated |
-| Trunk transect | 0.825 / 1.067, calibrated | 0.888 / 1.127, calibrated |
+| Trunk transect | 0.825 / 1.067, calibrated | 0.888 / 1.127, calibrated (before the December merge; see "Bellinge on the merged engine (mc_v5)") |
 | Lateral cluster (10 nodes) | width 6.27 → 1.90; 7 of 10 within 1.5× | 0.880 / 1.094; 10 of 10 within 1.5× |
 | Near-rim | 0.872 / 1.136 (mc_v4 table) | 0.855 / 1.028 |
 | Storage nodes | 0.783 / 0.821, ranking | 0.757 / 0.798, ranking |
@@ -4260,3 +4260,29 @@ Cause: the storage the engine shows the J5 head was 460 ft2 before, is 42-97 ft2
 - EXPLICIT surcharged zero-storage: ranking only (D10).
 - Storage nodes and 2D street bands: ranking only.
 - Clean wall-time measurement (H-1) is owed.
+
+### Bellinge on the merged engine (mc_v5)
+
+After merging swmm6_rel cc72fbcf (merge bf92e692), the 10 Monte Carlo (MC) members were regenerated on the merged engine as set mc_v5, with the same roughness and rain multipliers as mc_v4. The window is 05:00–10:00. Values are member coverage / median width ratio, where member coverage is the share of MC members inside the band and the width ratio is the band width divided by the MC spread.
+
+| Set | Before the merge (mc_v4) | Merged engine (mc_v5) | Verdict for merged |
+|---|---|---|---|
+| 1D, all nodes | 0.937 / 1.041 | 0.936 / 1.038 | calibrated |
+| Trunk transect | 0.888 / 1.127 | 0.783 / 0.934 | ranking only |
+| Lateral cluster | 0.880 / 1.094 | 0.896 / 1.012 | calibrated (10 of 10 nodes within 1.5×) |
+| Near-rim nodes | 0.855 / 1.028 | 0.912 / 1.023 | calibrated |
+| Storage nodes | 0.757 / 0.798 | 0.751 / 0.782 | ranking only |
+| 2D street depth | 0.531 / 0.181 | 0.450 / 0.139 | ranking only |
+| Brier score, depth > 20 cm (no-skill reference in brackets) | 0.0242 (0.1400) | 0.0136 (0.1162) | — |
+
+**Cause of the trunk change (confirmed).** The cause is swmm6_rel commit ab848c45, which fades the storage of a surcharged EXTRAN junction to zero under SEMI_IMPLICIT. With only that fade switched off in a diagnostic build of the merged engine (the deterministic run and all 10 members rerun), the trunk scores 0.882 / 1.110, the deterministic trunk heads match the pre-merge run to a median of 0.3 mm, and 1D all nodes score 0.938 / 1.042, 2D street 0.527 / 0.178, and Brier 0.0246. No other part of the merge moves the trunk score.
+
+**What happens on the trunk.** The trunk transect is 24 junctions on 0.5–0.6 m pipes, ending at the 2D-coupled outfall pond. With the fade, the trunk fills in about 30 minutes instead of about 3 hours, and late in the window it sits 1.5–2.3 m above the pipe crowns. Three parts of the window behave differently:
+
+- **A, lower trunk, 05:30–07:00.** The members spread 0.29–0.39 m, mostly because rain raises the outfall pond. The band narrows from 0.34 m to 0.12 m, and coverage there falls from 0.85 to 0.37. The rain part of the band holds the outfall pond fixed, so it cannot carry the pond's rain spread up the trunk. Before the merge the last pipe was nearly stagnant, and the trunk's own storage gave about the right band there. This is a gap in the sidecar and is an open item (pond store in the rain planes).
+- **B, the climb, 06:30–07:15.** Each member is close to the deterministic run shifted in time by −10 to +15 minutes, as before the merge. The head now rises about 4.6 m/h instead of 0.9–1.5 m/h, so the members span about 1 m. The band stays near 0.36 m, which is too narrow during the climb and too wide just after the crown is passed.
+- **C, the plateau, 07:30–10:00, upper and middle trunk.** The deterministic head wanders by ±5–8 cm, with 22 reversals in 46 two-minute steps at G60F210 between 08:00 and 09:36, and none without the fade. The members scatter 6–7 cm with no order in roughness or rain. The band is ±1–2 cm. Coverage on the upper trunk at 08:30–09:30 falls from 0.88 to 0.49.
+
+**Verdict.** B and C are the surcharged-junction limitation already recorded: bands are ranking only with `SURCHARGE_METHOD EXTRAN` under both continuity modes. The trunk transect is therefore recorded as ranking only on the merged engine. The 0.80 trunk floor used for earlier landings is not applied, because the trunk is in zero-storage surcharge for most of the window. With 10 members, differences below about 0.05–0.1 in a single node or half-hour cell are sampling noise. Not checked: what drives the plateau wander.
+
+A variant in which the sidecar's node storage follows the engine's fade was measured on Bellinge. It changed no class by more than 0.005 (trunk 0.784 / 0.936). It was not adopted, because the sidecar's storage on the surcharged trunk is already at its floor.

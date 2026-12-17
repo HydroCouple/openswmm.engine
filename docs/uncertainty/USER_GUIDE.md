@@ -1504,7 +1504,10 @@ xarray as a supplementary group.
     Under `EXPLICIT` the measured member coverage is 0.710 and the median width ratio 0.322. Under `SEMI_IMPLICIT`
     this holds since swmm6_rel ab848c45 (0.739 / 0.684; it was calibrated at 0.866 / 0.988 before). Free-surface bands
     are unaffected. Neither cell is asserted. The engine writes one report warning when the 1D sidecar runs with EXTRAN.
-    (VALIDATION.md, "L-8/L-9 joint law", decision D10, and "Surcharged chain under SEMI_IMPLICIT after the December merge".)
+    On the Bellinge model, whose trunk sewer is surcharged for most of the storm, the trunk band covers 0.78 of Monte Carlo
+    members at a width ratio of 0.93 (0.89 / 1.13 before the December merge); all 1D nodes together stay calibrated at 0.94 / 1.04.
+    Bands on a sewer that runs surcharged for most of an event should be read as a ranking.
+    (VALIDATION.md, "L-8/L-9 joint law", decision D10, "Surcharged chain under SEMI_IMPLICIT after the December merge", and "Bellinge on the merged engine (mc_v5)".)
 
 10b. **Engine checkpoints are refused while uncertainty runs.** The engine's checkpoint/restart
     does not yet save the sidecar's ensemble, so enabling a checkpoint with `[UNCERTAINTY]`,
