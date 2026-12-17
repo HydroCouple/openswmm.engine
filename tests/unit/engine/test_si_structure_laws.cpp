@@ -1,7 +1,8 @@
 /**
  * @file      test_si_structure_laws.cpp
  * @brief     Under NODE_CONTINUITY SEMI_IMPLICIT the structure laws have a fixed point and a
- *            usable slope; EXPLICIT keeps the legacy laws.
+ *            usable slope; EXPLICIT keeps the legacy laws, except that both engines now
+ *            correct a submerged bottom orifice for its tailwater once (#282).
  *
  * @details Three legacy structure laws keep the dynamic-wave iteration from converging:
  *          - A bottom orifice whose tailwater stands above its crest takes the head difference
@@ -12,8 +13,9 @@
  *            the node update is taken before the factor.
  *          - An outlet whose rating starts at a nonzero flow switches between full flow and
  *            none on a nearly empty node.
- *          Under SEMI_IMPLICIT (a 6.0 option with no legacy counterpart) the bottom orifice is
- *          corrected once, the submerged laws run linearly to zero below a head difference of
+ *          Since #282 both engines correct the bottom orifice once on every path (EPA SWMM
+ *          5.2.4 keeps the second factor). Under SEMI_IMPLICIT (a 6.0 option with no legacy
+ *          counterpart) the submerged laws run linearly to zero below a head difference of
  *          0.05 ft with dQ/dH including the factor's slope, and outlets ramp linearly below a
  *          head of 0.05 ft. Each fixture here has an analytic steady state.
  *
@@ -204,7 +206,7 @@ struct BottomOrifice {
     }
     /// Weir-regime flow at head difference dh, without the second factor (continuous at f = 1).
     double once(double dh) const { return c_weir * std::pow(dh / h_crit, 1.5); }
-    /// Legacy weir-regime flow: the same, times F at r = H2 / H1.
+    /// EPA SWMM 5.2.4's weir-regime flow: the same, times F at r = H2 / H1 (counted twice).
     double legacy(double dh) const { return once(dh) * villemonte(STAGE / (STAGE + dh), 1.5); }
 };
 
@@ -227,8 +229,9 @@ TEST(SemiImplicitStructureLaws, BottomOrificeBelowTailwaterIsCorrectedForSubmerg
     EXPECT_NEAR(si.y.back(), STAGE + dh_si, 1e-4);
     EXPECT_NEAR(si.q.back(), inflow, 1e-4);
 
+    // EXPLICIT counts the tailwater once as well since #282 (5.2.4 would settle at dh_legacy).
     const Trace ex = run("orifice_weir_regime_ex", orificeDeck("EXPLICIT", inflow), false);
-    EXPECT_NEAR(ex.y.back(), STAGE + dh_legacy, 1e-4);
+    EXPECT_NEAR(ex.y.back(), STAGE + dh_si, 1e-4);
     EXPECT_NEAR(ex.q.back(), inflow, 1e-4);
 }
 
@@ -245,6 +248,13 @@ TEST(SemiImplicitStructureLaws, BottomOrificeHasSteadyStateInsideLegacyJump) {
     EXPECT_NEAR(si.y.back(), STAGE + dh_si, 1e-4);
     EXPECT_NEAR(si.q.back(), inflow, 1e-4);
     EXPECT_LT(si.tailRange(120), 1e-6); // steady over the last 10 minutes
+
+    // Without the second factor the jump is gone under EXPLICIT too (#282): the same steady
+    // state, and no chatter between the regimes.
+    const Trace ex = run("orifice_jump_ex", orificeDeck("EXPLICIT", inflow), false);
+    EXPECT_NEAR(ex.y.back(), STAGE + dh_si, 1e-4);
+    EXPECT_NEAR(ex.q.back(), inflow, 1e-4);
+    EXPECT_LT(ex.tailRange(120), 1e-6);
 }
 
 TEST(SemiImplicitStructureLaws, SubmergedWeirRunsLinearlyBelowSmoothingHead) {

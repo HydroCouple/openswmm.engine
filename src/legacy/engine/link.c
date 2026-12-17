@@ -2066,7 +2066,7 @@ double orifice_evalFullFlow(int j, int k, double head) {
  */
 double orifice_getFlow(int j, int k, double h1, double h2, double hcrest, double hcrown,
                        double hmidpt, double yOpen) {
-    double head, f, q, ratio;
+    double head, f, q;
 
     if (Orifice[k].type == BOTTOM_ORIFICE) {
         if (h1 <= hcrest) {
@@ -2083,14 +2083,8 @@ double orifice_getFlow(int j, int k, double h1, double h2, double hcrest, double
         if (f < 1.0) {
             q = Orifice[k].cWeir * pow(f, 1.5);
             Link[j].dqdh = 1.5 * q / (f * Orifice[k].hCrit);
-            if (h2 > hcrest) {
-                ratio = (h2 - hcrest) / (h1 - hcrest);
-                if (ratio >= 1.0) {
-                    Link[j].dqdh = 0.0;
-                    return 0.0;
-                }
-                q *= pow((1.0 - pow(ratio, 1.5)), 0.385);
-            }
+            // The head is already h1 - h2 when the tailwater stands above the crest; EPA SWMM
+            // 5.2.4 also multiplied by Villemonte's factor, counting the tailwater twice (#282).
             return q;
         }
         return orifice_evalFullFlow(j, k, head);

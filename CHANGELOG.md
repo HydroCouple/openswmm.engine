@@ -23,6 +23,17 @@ retroactive.
 
 ## [Unreleased]
 
+- **A submerged bottom orifice is corrected for its tailwater once under the default EXPLICIT node
+  continuity too: results change for models with a bottom orifice whose tailwater stands above its
+  crest (both engines).** In its weir regime such an orifice already takes the head difference h1 −
+  h2 as its head; EPA SWMM 5.2.4 then multiplies the flow by Villemonte's submergence factor as
+  well, so the tailwater counts twice and the flow jumps by 1/F where the orifice regime takes over.
+  An inflow inside that jump has no steady state: a storage unit draining through a 1 ft bottom
+  orifice to a 1 ft stage showed 2840 flow reversals in six hours under EXPLICIT
+  (0 after, 0 under `SEMI_IMPLICIT`, which had skipped the second factor since it was
+  introduced). Decks without a submerged bottom orifice are byte-identical; EPA SWMM 5.2.4 keeps the
+  second factor, so this departs from it, and the legacy engine carries the same change to keep
+  report parity. (#282)
 - **A stiff 2D-coupled junction under the default EXPLICIT node continuity takes a Newton step:
   results change for 2D-coupled models whose coupled junctions answer slower than their links.**
   Below its rim a coupled junction's area is its links' ends and MIN_SURFAREA, above it the mesh

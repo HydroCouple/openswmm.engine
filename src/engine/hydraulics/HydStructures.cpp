@@ -961,18 +961,12 @@ void StructureSolver::computeOrificeFlowK(SimulationContext& ctx, double* node_n
                 }
                 const double f_cur = std::min(head_cur / hCrit, 1.0);
                 if (f_cur < 1.0) {
-                    double qb = cWeir * std::pow(f_cur, 1.5);
+                    const double qb = cWeir * std::pow(f_cur, 1.5);
                     out_dqdh = 1.5 * qb / (f_cur * hCrit);
-                    // Under SEMI_IMPLICIT a bottom orifice whose head is already h1 - h2 skips
-                    // Villemonte: legacy corrects it for submergence twice.
-                    if (head_is_diff && !si) {
-                        const double ratio = (h2_cur - hcrest) / (h1_cur - hcrest);
-                        if (ratio >= 1.0) {
-                            out_dqdh = 0.0;
-                            return 0.0;
-                        }
-                        qb *= std::pow(1.0 - std::pow(ratio, 1.5), 0.385);
-                    }
+                    // A bottom orifice whose head is already h1 - h2 carries its tailwater in
+                    // that head; EPA SWMM 5.2.4 also multiplies by Villemonte's factor, counting
+                    // it twice, and its weir-regime flow then jumps by 1/F where the orifice
+                    // regime takes over (470 flow reversals in 6 h on a submerged pan, #282).
                     return qb;
                 }
                 return evalFullOrificeFlow(head_cur, head_is_diff, out_dqdh);
