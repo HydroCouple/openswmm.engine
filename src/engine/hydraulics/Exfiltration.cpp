@@ -160,11 +160,11 @@ void ExfilSolver::init(SimulationContext& ctx) {
             //     Legacy: exfil_initState() FUNCTIONAL case (exfil.c:134-141)
             //     Bottom area: at depth=0, area = A*0^B + C = C
             //     Exception: if B==0 (exponent is zero), area = A*1 + C = A+C
-            //     PARITY QUIRK: legacy does NOT unit-convert the FUNCTIONAL
-            //     bottom area (its /UCF at exfil.c:126-129 is inside the
-            //     TABULAR case only), so the raw USER-unit coefficients are
-            //     used directly — storage coefficients stay user-unit
-            //     end-to-end (see PostParseResolver), matching this quirk.
+            //     The coefficients stay in user units end to end (see
+            //     PostParseResolver) and node::getSurfArea returns ft2, so the
+            //     bottom area is converted to ft2 below, in legacy too. Left
+            //     in user units, an SI deck's floor was 10.76 times too small
+            //     and the rest of it seeped as bank at half the depth (#280).
             double a_coeff =
                 (sr >= 0) ? ctx.node_subtypes.storages.a[static_cast<size_t>(sr)] : 0.0;
             double b_coeff =
@@ -189,7 +189,8 @@ void ExfilSolver::init(SimulationContext& ctx) {
             } else if (b_coeff == 0.0) {
                 btm += a_coeff;
             }
-            soa_.btm_area[uk] = btm;
+            const double ucf_len = ucf::UCF(ucf::LENGTH, ctx.options);
+            soa_.btm_area[uk] = btm / (ucf_len * ucf_len);
 
             // For functional/cylindrical/conical/pyramidal shapes,
             // bank seepage extends from depth 0 to infinity (BIG)

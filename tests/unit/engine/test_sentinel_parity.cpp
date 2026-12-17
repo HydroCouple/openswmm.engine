@@ -865,3 +865,23 @@ TEST(SentinelParityInlet, GrateSplashOverCaptureIsNotNegative) {
     EXPECT_GT(std::stod(row[1]), 90.0) << rpt;         // flow frequency, percent
     EXPECT_NEAR(std::stod(row[2]), 1.15, 0.25) << rpt; // average flow, cfs
 }
+
+// ---------------------------------------------------------------------------
+// #280 (SWMM 5 Lean finding 9): a vertical-walled 1000 m2 pond, 0.5 m deep,
+// drains only by Green-Ampt seepage (Psi 320 mm, Ksat 1.0 mm/h, IMD 0.3).
+// Green-Ampt under the full ponded depth, dF/dt = Ks (1 + (S + d) IMD / F)
+// with d = 0.5 - F, seeps F = 0.1201 m in 24 h. A functional storage's bottom
+// area was left in user units, so in this metric deck the floor was 93 m2 and
+// the other 907 m2 seeped as bank at half the depth: 0.106 m. The same pond
+// in US units seeped 0.120 m. The fixtures are shared with the legacy test.
+// ---------------------------------------------------------------------------
+TEST(SentinelParityExfil, MetricPondSeepsLikeItsUsUnitsCopy) {
+    const double depth_si = final_node_depth("sentinel_storage_ga_seepage_si", "S1"); // m
+    const double depth_us = final_node_depth("sentinel_storage_ga_seepage_us", "S1"); // ft
+    ASSERT_GT(depth_si, 0.0);
+    ASSERT_GT(depth_us, 0.0);
+    const double seep_si = 0.5 - depth_si;
+    const double seep_us = (1.64042 - depth_us) * 0.3048;
+    EXPECT_NEAR(seep_si, seep_us, 0.002 * seep_us) << seep_si << " m vs " << seep_us << " m";
+    EXPECT_NEAR(seep_si, 0.1201, 0.0024) << seep_si;
+}

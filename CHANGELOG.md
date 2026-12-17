@@ -43,6 +43,15 @@ retroactive.
   quality on, their TSS reacted goes from 2,286 to 1,927 kg, 1,421 to 1,134 kg and 3.23 to 0.11 lb.
   Found by Robert Dickinson as SWMM5 Lean finding 30. (#275)
 
+- **A metric storage unit with Green-Ampt seepage now seeps through its whole floor at the full ponded depth (both
+  engines).** The bottom area of a FUNCTIONAL, CYLINDRICAL, CONICAL or PYRAMIDAL storage unit came from its shape
+  coefficients in the deck's units, while the surface area it is compared with is in ft2, so in an SI deck the floor
+  was 10.76 times too small and the rest of it seeped as bank, at half the ponded depth. A vertical-walled 1000 m2
+  pond 0.5 m deep (Psi 320 mm, Ksat 1.0 mm/h, IMD 0.3) seeped 0.106 m in 24 h where Green-Ampt gives 0.120 m, and the
+  same pond in US units already seeped 0.120 m. The bottom area is now converted to ft2. US decks, tabular storage
+  curves and constant-rate seepage (IMD 0) are unchanged (both parity corpora byte-identical); of the benchmark decks
+  only `gw-mod-horton-seepage-swmm5` moves (exfiltration 0.029 to 0.032 x10^6 L). Found by Robert Dickinson as SWMM5
+  Lean finding 9, read there as a dropped suction term. This departs from EPA SWMM 5.2.4. (#280)
 - **Water-age and ARD files list every bad row with legacy's code, naming the file and line, and a boundary's or
   source's node, conduit, species or series that names nothing is reported at its row.** A refused .age or .ard row had
   v6's own message with no code or line (`[WATER_AGE_SOURCES] unknown node 'J9'.`, `[TRANSPORT_OPTIONS] SCALAR_SCHEME

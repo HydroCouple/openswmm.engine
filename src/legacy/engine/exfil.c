@@ -139,10 +139,15 @@ void exfil_initState(int k) {
             break;
 
         // --- functional storage shape curve
+        //     (its coefficients are in user units and storage_getSurfArea
+        //     returns ft2, so the bottom area is converted to ft2 too: in an
+        //     SI deck the floor was 10.76 times too small and the rest of it
+        //     seeped as bank at half the depth, #280)
         case FUNCTIONAL:
             exfil->btmArea = Storage[k].a0;
             if (Storage[k].a2 == 0.0)
                 exfil->btmArea += Storage[k].a1;
+            exfil->btmArea /= UCF(LENGTH) * UCF(LENGTH);
             exfil->bankMinDepth = 0.0;
             exfil->bankMaxDepth = BIG;
             exfil->bankMaxArea = BIG;
@@ -152,7 +157,7 @@ void exfil_initState(int k) {
         case CYLINDRICAL:
         case CONICAL:
         case PYRAMIDAL:
-            exfil->btmArea = Storage[k].a0;
+            exfil->btmArea = Storage[k].a0 / (UCF(LENGTH) * UCF(LENGTH));
             exfil->bankMinDepth = 0.0;
             exfil->bankMaxDepth = BIG;
             exfil->bankMaxArea = BIG;
