@@ -27,8 +27,12 @@
  *          - straddle: a chunk from 00:30 to 00:45 took the 00:30 rate for all
  *            15 minutes of a gage record that ends at 00:40, 7.500 (hand 6.667);
  *          - month: the chunk that ends at midnight on the 1st took the new
- *            month's R, 5.208 (hand 6.250).
- *          Legacy gave the same four numbers; tests/unit/legacy/engine/
+ *            month's R, 5.208 (hand 6.250);
+ *          - shared: a gage drops from 1.2 to 0.6 in/hr inside a step and a
+ *            second unit hydrograph (no node) also reads it, 6.250 (hand
+ *            5.000); legacy's first chunk fix gave 4.167 there, the second
+ *            group's earlier reads zeroing the gage rate the first one used.
+ *          Legacy gave the same numbers; tests/unit/legacy/engine/
  *          test_solver_rdii_chunks.cpp pins it on the same decks.
  *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
@@ -124,4 +128,8 @@ TEST(RdiiChunks, ChunkStraddlingAGageRecordBooksTheRainThatFell) {
 
 TEST(RdiiChunks, ChunkEndingAtMonthBoundaryUsesItsOwnMonth) {
     EXPECT_NEAR(runAndRead("month"), 6.250, 0.002);
+}
+
+TEST(RdiiChunks, SecondUnitHydrographOnTheGageKeepsTheFirstOnesRain) {
+    EXPECT_NEAR(runAndRead("shared"), 5.000, 0.002);
 }

@@ -153,8 +153,18 @@ int RDIISolver::getRainInterval(const UnitHydParams& uh, double wet_step) {
     // Shrink the interval to a divisor of the wet step so that whole chunks
     // tile every RDII step: chunks that drift against the steps are sampled
     // unevenly by the convolution and miss the unit hydrograph's volume
-    // (#279). An interval that already divides the wet step is unchanged.
-    return std::gcd(wet, std::max(ri, 1));
+    // (#279). An interval that already divides the wet step is unchanged. The
+    // common divisor keeps limb breakpoints on chunk edges, but when it is
+    // under a quarter of the interval (odd limbs: 233 s at a 900 s step gives
+    // 1 s, multiplying the chunks to convolve) the largest divisor of the wet
+    // step not above the interval is used instead, as legacy getRainInterval.
+    ri = std::max(ri, 1);
+    int d = std::gcd(wet, ri);
+    if (4 * d < ri) {
+        for (d = ri; wet % d != 0; --d) {
+        }
+    }
+    return d;
 }
 
 int RDIISolver::getMaxPeriods(const UnitHydParams& uh, int response, int rainInterval) {

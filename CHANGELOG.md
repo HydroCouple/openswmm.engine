@@ -30,9 +30,12 @@ retroactive.
   hydrograph limb, capped at the wet step, and three faults lost or misplaced rain. A chunk took the
   gage rate at the start of the first chunk of its RDII step, so a chunk that straddles the end of a gage
   record booked the earlier rate for its whole length; each chunk now integrates the gage's rate over
-  itself. A chunk length that does not divide the wet step drifted against the RDII steps, which the
+  itself, from rate runs recorded once per gage, so unit hydrographs that share a gage book the same
+  rain. A chunk length that does not divide the wet step drifted against the RDII steps, which the
   convolution samples unevenly; the chunk length is now the greatest common divisor of the old length
-  and the wet step, so an interval that already divides it is unchanged. And a chunk was tagged with the
+  and the wet step, or, where that is under a quarter of the old length, the largest divisor of the wet
+  step not above it (a 233 s limb at a 900 s wet step gives 225 s, not 1 s), so an interval that
+  already divides the wet step is unchanged. And a chunk was tagged with the
   month of the RDII step that processed it, so the chunk that ends at midnight on the 1st took the new
   month's R, T and K; it now takes its own month. On SWMM5 Lean finding 10's decks (100 acres, R = 1),
   RDII inflow goes from 4.180 to 5.000 acre-ft (by hand 5.000) for a 600 s limb against a 900 s wet step,

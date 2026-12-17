@@ -8,7 +8,9 @@
  *   900 s WET_STEP gave 4.180 (hand 5.000); a chunk that straddles the end of
  *   a gage record took its start rate for the whole chunk, 7.500 (hand 6.667);
  *   the chunk that ends at midnight on the 1st took the new month's R, 5.208
- *   (hand 6.250). The 6.0 engine is pinned on the same decks in
+ *   (hand 6.250). With a second unit hydrograph on the gage, the first chunk
+ *   fix let that group's earlier reads zero the gage rate the first group used
+ *   next, 4.167 (hand 5.000). The 6.0 engine is pinned on the same decks in
  *   tests/unit/engine/test_rdii_chunks.cpp.
  *
  *   Working directory is tests/unit/legacy/engine/data; the decks are shared
@@ -68,4 +70,8 @@ TEST(SolverRdiiChunks, ChunkStraddlingAGageRecordBooksTheRainThatFell) {
 
 TEST(SolverRdiiChunks, ChunkEndingAtMonthBoundaryUsesItsOwnMonth) {
     EXPECT_NEAR(run_and_read("month"), 6.250, 0.002);
+}
+
+TEST(SolverRdiiChunks, SecondUnitHydrographOnTheGageKeepsTheFirstOnesRain) {
+    EXPECT_NEAR(run_and_read("shared"), 5.000, 0.002);
 }

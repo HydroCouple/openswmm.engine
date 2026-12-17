@@ -153,6 +153,15 @@ TEST(RainInterval, DividesTheWetStep) {
     EXPECT_EQ(ri, 180);
 }
 
+TEST(RainInterval, OddLimbKeepsChunksLong) {
+    // UH with tPeak=233s, tBase=466s → min limb = 233s
+    // With wet_step=900, gcd(900, 233) = 1 s would convolve 233x the chunks: the
+    // largest divisor of the wet step not above 233 s is used instead (#279)
+    UnitHydParams uh = makeUniformUH(0.5, 233.0, 466.0);
+    int ri = RDIISolver::getRainInterval(uh, 900.0);
+    EXPECT_EQ(ri, 225);
+}
+
 TEST(RainInterval, WetStepCapsInterval) {
     // UH with large time scales, wet_step limits
     UnitHydParams uh = makeUniformUH(0.5, 7200.0, 14400.0);
