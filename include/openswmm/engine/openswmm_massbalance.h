@@ -76,9 +76,10 @@ SWMM_ENGINE_API int swmm_get_routing_continuity_error(SWMM_Engine engine, double
  *
  * This is the "Continuity Error (%)" of the report's Flow Routing Continuity block divided by 100.
  * It is formed from the printed totals, which integrate each flow term over half steps as SWMM 5
- * does (finite-volume routing uses accepted-window volumes), with SWMM 5's rules: a negative term
- * moves to the other side of the balance and an imbalance under 1 ft3 reads zero.
- * swmm_get_routing_continuity_error() is the exact ledger's residual and can differ from it.
+ * does (finite-volume routing uses accepted-window volumes), with SWMM 5's rule that a negative
+ * term moves to the other side of the balance. Unlike SWMM 5.2.4, an imbalance under 1 ft3 is not
+ * read as zero (#284). swmm_get_routing_continuity_error() is the exact ledger's residual and can
+ * differ from it.
  *
  * @param[in] engine Non-null live engine. No lifecycle guard is imposed; a running query reflects
  *     the totals accumulated so far.

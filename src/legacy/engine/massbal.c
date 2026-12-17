@@ -682,7 +682,7 @@ void massbal_getSysFlows(double f, double sysFlows[]) {
 /**
  * @brief Compute the signed surface runoff continuity error from accumulated totals.
  * @return Percent discrepancy, positive for excess inflow and negative for
- * excess outflow; a difference below one cubic foot returns TINY.
+ * excess outflow; no absolute cut-off (#284).
  * @post Updates RunoffTotals.finalStorage and pctError and the corresponding
  * global error value. Recomputes final surface storage and snow cover and copies Snow.removed.
  * @pre The global model and mass-balance totals are initialized; values use
@@ -717,9 +717,7 @@ double massbal_getRunoffError()
                    RunoffTotals.drains + RunoffTotals.snowRemoved + RunoffTotals.finalStorage +
                    RunoffTotals.finalSnowCover;
     RunoffTotals.pctError = 0.0;
-    if (fabs(totalInflow - totalOutflow) < 1.0) {
-        RunoffTotals.pctError = TINY;
-    } else if (totalInflow > 0.0) {
+    if (totalInflow > 0.0) {
         RunoffTotals.pctError = 100.0 * (1.0 - totalOutflow / totalInflow);
     } else if (totalOutflow > 0.0) {
         RunoffTotals.pctError = 100.0 * (totalInflow / totalOutflow - 1.0);
@@ -794,7 +792,7 @@ double massbal_getLoadingError()
 /**
  * @brief Compute the signed groundwater continuity error from accumulated totals.
  * @return Percent discrepancy, positive for excess inflow and negative for
- * excess outflow; a difference below one cubic foot returns TINY.
+ * excess outflow; no absolute cut-off (#284).
  * @post Updates GwaterTotals.finalStorage and pctError and the corresponding
  * global error value. Recomputes final groundwater volume over all subcatchments.
  * @pre The global model and mass-balance totals are initialized; values use
@@ -822,9 +820,7 @@ double massbal_getGwaterError()
     totalOutflow = GwaterTotals.upperEvap + GwaterTotals.lowerEvap + GwaterTotals.lowerPerc +
                    GwaterTotals.gwater + GwaterTotals.finalStorage;
     GwaterTotals.pctError = 0.0;
-    if (fabs(totalInflow - totalOutflow) < 1.0) {
-        GwaterTotals.pctError = TINY;
-    } else if (totalInflow > 0.0) {
+    if (totalInflow > 0.0) {
         GwaterTotals.pctError = 100.0 * (1.0 - totalOutflow / totalInflow);
     } else if (totalOutflow > 0.0) {
         GwaterTotals.pctError = 100.0 * (totalInflow / totalOutflow - 1.0);
@@ -838,7 +834,7 @@ double massbal_getGwaterError()
 /**
  * @brief Compute the signed flow routing continuity error from accumulated totals.
  * @return Percent discrepancy, positive for excess inflow and negative for
- * excess outflow; a difference below one cubic foot returns TINY.
+ * excess outflow; no absolute cut-off (#284).
  * @post Updates FlowTotals.finalStorage and pctError and the corresponding
  * global error value. Recomputes final network storage and separates signed inflow/outflow categories.
  * @pre The global model and mass-balance totals are initialized; values use
@@ -881,10 +877,11 @@ double massbal_getFlowError()
         totalInflow -= FlowTotals.outflow;
 
     // --- find percent difference between total inflow and outflow
+    // No absolute cut-off: EPA SWMM 5.2.4 reported a difference under one cubic foot as
+    // TINY whatever the totals, which hid a 7 % error on a lab flume (#284). The runoff
+    // and groundwater errors above follow the same rule.
     FlowTotals.pctError = 0.0;
-    if (fabs(totalInflow - totalOutflow) < 1.0) {
-        FlowTotals.pctError = TINY;
-    } else if (fabs(totalInflow) > 0.0) {
+    if (fabs(totalInflow) > 0.0) {
         FlowTotals.pctError = 100.0 * (1.0 - totalOutflow / totalInflow);
     } else if (fabs(totalOutflow) > 0.0) {
         FlowTotals.pctError = 100.0 * (totalInflow / totalOutflow - 1.0);

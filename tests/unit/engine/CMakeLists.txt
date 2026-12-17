@@ -550,6 +550,7 @@ target_compile_definitions(test_engine_ode_solver PRIVATE
     "BENCHMARK_DATA_DIR=\"${PROJECT_SOURCE_DIR}/tests/benchmarks\""
 )
 add_gtest_unit(test_engine_massbalance      test_massbalance.cpp)
+add_gtest_unit(test_engine_report_continuity_cutoff test_report_continuity_cutoff.cpp)
 # Runtime-effect coverage for the [OPTIONS] IGNORE_* process flags (closes the
 # gap that left five of the six flags as parsed-but-dead no-ops).
 add_gtest_unit(test_engine_runoff           test_runoff.cpp)

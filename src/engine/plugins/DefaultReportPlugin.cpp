@@ -1384,10 +1384,10 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
         double totalIn = mb.gw_infil + mb.gw_init_storage;
         double totalOut = mb.gw_upper_evap + mb.gw_lower_evap + mb.gw_lower_perc +
                           mb.gw_lateral_flow + mb.gw_final_storage;
+        // No absolute cut-off: EPA SWMM 5.2.4 printed an imbalance under 1 ft3 as zero
+        // whatever the totals (#284).
         double pctError = 0.0;
-        if (std::fabs(totalIn - totalOut) < 1.0)
-            pctError = 0.0;
-        else if (totalIn > 0.0)
+        if (totalIn > 0.0)
             pctError = 100.0 * (1.0 - totalOut / totalIn);
         else if (totalOut > 0.0)
             pctError = 100.0 * (totalIn / totalOut - 1.0);

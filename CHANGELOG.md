@@ -23,6 +23,17 @@ retroactive.
 
 ## [Unreleased]
 
+- **A continuity imbalance under 1 ft³ is no longer printed as 0.000 %: the runoff, groundwater and
+  flow routing continuity lines, and `swmm_get_routing_report_continuity_error`, now report small
+  decks' errors (both engines; `.out` files unchanged).** EPA SWMM 5.2.4 prints zero whenever the
+  inflow and outflow totals differ by less than one cubic foot, whatever the totals: a lab flume
+  with 5.3 ft³ of inflow read 0.000 % at a 7 % imbalance, and the Rubinato steady decks read 0.000 %
+  while carrying 0.66-0.76 % (about 2 m³ through the flume). At the printed precision the cut-off
+  could only change the line for decks with under 200,000 ft³ of inflow, so large models' reports do
+  not move; a negative imbalance below the printed precision now prints as -0.000, as it always did
+  on large decks. The `totalInflow > 0` guard stays and the quality ledgers keep their 0.001 mass
+  cut-off. This departs from EPA SWMM 5.2.4, and the legacy engine carries the same change to keep
+  report parity. (#284)
 - **A submerged bottom orifice is corrected for its tailwater once under the default EXPLICIT node
   continuity too: results change for models with a bottom orifice whose tailwater stands above its
   crest (both engines).** In its weir regime such an orifice already takes the head difference h1 −

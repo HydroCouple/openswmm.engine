@@ -1719,8 +1719,10 @@ struct SimulationContext {
 
         /// Routing continuity error (fraction) as the report prints it: from the
         /// printed terms (`routing_report`) with legacy massbal_getFlowError's
-        /// rules — a signed term moves to the other side, an imbalance under
-        /// 1 ft³ reads zero, and the error is relative to the inflow side.
+        /// rules — a signed term moves to the other side and the error is
+        /// relative to the inflow side. EPA SWMM 5.2.4 also prints an imbalance
+        /// under 1 ft³ as zero whatever the totals, which hid a 7 % error on a
+        /// lab flume (#284); there is no absolute cut-off here.
         /// `routing_error()` remains the exact ledger's residual.
         double routing_report_error() const {
             const auto& rr = routing_report;
@@ -1742,8 +1744,6 @@ struct SimulationContext {
                 tout += rr[8];
             else
                 tin -= rr[8];
-            if (std::fabs(tin - tout) < 1.0)
-                return 0.0;
             if (std::fabs(tin) > 0.0)
                 return 1.0 - tout / tin;
             if (std::fabs(tout) > 0.0)
