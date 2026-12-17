@@ -1427,6 +1427,10 @@ TEST(TransportSnowTest, ArrivingAgeBlendsStrictlyBetweenItsTwoSources) {
 // ---------------------------------------------------------------------------
 TEST(TransportSnowTest, PlowedSnowCarriesTheDonorsAgeAcrossSubcatchments) {
     openswmm::SimulationContext ctx;
+    // Two subcatchments of equal area: the plow converts the moved depth by
+    // the donor/receiver area ratio (#286), which reads these and is 1 here,
+    // so the depth expectations below are unchanged.
+    ctx.subcatches.area.assign(2, 10.0);
     openswmm::snow::SnowSolver solver;
     solver.init(2);
     auto& st = solver.state();
