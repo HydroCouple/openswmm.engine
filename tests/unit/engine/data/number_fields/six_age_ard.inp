@@ -1,0 +1,67 @@
+[TITLE]
+P9b slice d4 sweep deck (benchmarks #10): the water-age and ARD rows of six_age.age, six_ard.ard
+;; From the ARD transport tests: a five-conduit chain under EULERIAN_ARD, two inert reactions
+;; species for the boundary and source rows, and their two series.
+
+[OPTIONS]
+FLOW_UNITS CFS
+FLOW_ROUTING DYNWAVE
+QUALITY_SOLVER EULERIAN_ARD
+WATER_AGE YES
+START_DATE 01/01/2026
+START_TIME 00:00:00
+END_DATE 01/01/2026
+END_TIME 01:00:00
+ROUTING_STEP 5
+REPORT_STEP 00:01:00
+
+[JUNCTIONS]
+J0 10.0 10 1.5 0 0
+J1 9.4  10 1.5 0 0
+J2 8.8  10 1.5 0 0
+J3 8.2  10 1.5 0 0
+J4 7.6  10 1.5 0 0
+
+[OUTFALLS]
+OUT 7.0 FREE NO
+
+[CONDUITS]
+C1 J0 J1 500 0.013 0 0 0
+C2 J1 J2 500 0.013 0 0 0
+C3 J2 J3 500 0.013 0 0 0
+C4 J3 J4 500 0.013 0 0 0
+C5 J4 OUT 500 0.013 0 0 0
+
+[XSECTIONS]
+C1 CIRCULAR 2.0 0 0 0
+C2 CIRCULAR 2.0 0 0 0
+C3 CIRCULAR 2.0 0 0 0
+C4 CIRCULAR 2.0 0 0 0
+C5 CIRCULAR 2.0 0 0 0
+
+[INFLOWS]
+J0 FLOW "" FLOW 1.0 1.0 2.0
+
+[TIMESERIES]
+bcts 01/01/2026 00:00 5
+bcts 01/01/2026 02:00 5
+srcts 01/01/2026 00:00 0.01
+srcts 01/01/2026 02:00 0.01
+
+[REACTION_OPTIONS]
+RATE_UNITS SEC
+
+[REACTION_SPECIES]
+BULK X MG
+BULK Y MG
+
+[REACTION_PIPES]
+RATE X 0
+RATE Y 0
+
+[PROCESS_COMPONENTS]
+org.hydrocouple.openswmm.waterage config="six_age.age"
+org.hydrocouple.openswmm.transport.ard config="six_ard.ard"
+
+[REPORT]
+INPUT NO

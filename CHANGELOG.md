@@ -23,6 +23,21 @@ retroactive.
 
 ## [Unreleased]
 
+- **Water-age and ARD files list every bad row with legacy's code, naming the file and line, and a boundary's or
+  source's node, conduit, species or series that names nothing is reported at its row.** A refused .age or .ard row had
+  v6's own message with no code or line (`[WATER_AGE_SOURCES] unknown node 'J9'.`, `[TRANSPORT_OPTIONS] SCALAR_SCHEME
+  'BOGUS' is not UPWIND, MUSCL, or QUICKEST_ULTIMATE.`), and a transport row naming no object said
+  `[TRANSPORT_BOUNDARIES] unknown node 'NOPE'.` with no row. Now a token at fault takes legacy's code (203, 205, 209,
+  211) with v6's words after the file and line (`ERROR 209: undefined object NOPE in [TRANSPORT_BOUNDARIES] of model.ard
+  line 2: node.`), a rule with no token keeps v6's text after them, a row keeps its first error, and the rows are listed
+  in file order (owner, 2026-12-15), the names open resolves too, though boundary rows are resolved before source rows.
+  A row's tokens are read in order: a source word, a scope, an option key and a node name are reported before the value
+  after them, and a value before the row's extra tokens, as a heat file's `[HEAT_SOURCES]` value now is too. A reactions
+  component is refused for its own errors only: an error in a component applied before it (a bad .age row) refused it
+  too, and every transport row then named an undefined species. Read differently: a hexadecimal number (`0x10`) was read
+  and is ERROR 211, as in every other section. Of the 644 local .age files (918 rows) and 566 .ard files (972 rows),
+  none has a hexadecimal number. `NumberFields.SixOnlyAgeArdReadersNameWords`; the water-age and ARD tests expect the
+  coded text (openswmm.engine.benchmarks#10).
 - **A heat file lists every bad row with legacy's code, naming the file and line, and a TAG, LINK, NODE, CELL2D or
   MESH_TAG override that names nothing is reported at its row.** A refused .heat row had v6's own message with no
   code or line (`[HEAT_SOURCES] unknown node 'J9'.`, `[CLOUD_COVER] FRACTION must be in [0,1], got 75`), and an

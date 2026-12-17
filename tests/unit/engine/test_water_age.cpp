@@ -427,16 +427,20 @@ TEST(WaterAgeTest, ConfigErrorsArePrecise) {
          "prescribed as [INFLOWS] rows naming __WATER_AGE__"},
         {"_a1_e_sc", "[WATER_AGE_SOURCES]\nGW SUBCATCH S1 10\n",
          "SUBCATCH scope arrives with plan phase A3"},
-        {"_a1_e_uk", "[WATER_AGE_SOURCES]\nMAGIC GLOBAL 1\n", "unknown source 'MAGIC'"},
+        {"_a1_e_uk", "[WATER_AGE_SOURCES]\nMAGIC GLOBAL 1\n",
+         "ERROR 205: invalid keyword MAGIC in [WATER_AGE_SOURCES] of _a1_e_uk.age line 2: source"},
         {"_a1_e_ns", "[WATER_AGE_SOURCES]\nGW NODE J0 10\n",
          "NODE scope applies to DWF and EXTERNAL_INFLOW"},
-        {"_a1_e_un", "[WATER_AGE_SOURCES]\nDWF NODE NOPE 10\n", "unknown node 'NOPE'"},
+        {"_a1_e_un", "[WATER_AGE_SOURCES]\nDWF NODE NOPE 10\n",
+         "ERROR 209: undefined object NOPE in [WATER_AGE_SOURCES] of _a1_e_un.age line 2: node."},
         // D-NS1 (X6) FLIP: "GW GLOBAL -1" is no longer an ERROR — a
         // negative source age extracts age-volume and parses with a
         // warning instead. The refusal row keeps this table's shape with a
         // genuinely non-numeric value; the negative-row WARNING has its
         // own gate in test_negative_sources.cpp.
-        {"_a1_e_bad", "[WATER_AGE_SOURCES]\nGW GLOBAL abc\n", "is not an age in hours"},
+        {"_a1_e_bad", "[WATER_AGE_SOURCES]\nGW GLOBAL abc\n",
+         "ERROR 211: invalid number abc in [WATER_AGE_SOURCES] of _a1_e_bad.age line 2: "
+         "GW (hours)."},
         // The spelling plan §2 actually documents — the series NAME makes
         // the row one column wider than a constant row. Checking arity
         // first reported "malformed row" here and left the TIMESERIES
@@ -446,7 +450,8 @@ TEST(WaterAgeTest, ConfigErrorsArePrecise) {
         // A NODE row with the age omitted. The value token used to be bound
         // as toks[3] BEFORE the arity check, reading one past the end of a
         // 3-token row.
-        {"_a1_e_short", "[WATER_AGE_SOURCES]\nDWF NODE J0\n", "malformed row"},
+        {"_a1_e_short", "[WATER_AGE_SOURCES]\nDWF NODE J0\n",
+         "ERROR 203: too few items in [WATER_AGE_SOURCES] of _a1_e_short.age line 2"},
     };
     for (const auto& c : cases) {
         write_file((std::string(c.tag) + ".age").c_str(), c.body);

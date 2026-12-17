@@ -1190,9 +1190,9 @@ const std::vector<std::string>& reactionSectionTags() {
  * species.
  * @param[in] config Supported REACTION_* sections and source path used in diagnostics; read
  * synchronously.
- * @param[in,out] errors Appends parse/profile/compile diagnostics; any nonempty vector at final
- * parse check (including preexisting caller errors) clears reaction metadata and prevents
- * registration.
+ * @param[in,out] errors Appends parse/profile/compile diagnostics; an error of its own at the final
+ * parse check clears reaction metadata and prevents registration. Errors already in the vector (a
+ * component applied before) do not (benchmarks #10 P9b slice d4).
  * @param[out] at Set for embedded .inp rows: (section, .inp line) of each error appended,
  * index-parallel to @p errors (null: a component file's errors name its file and line, the API's
  * neither).
@@ -1218,6 +1218,9 @@ void applyReactionSections(SimulationContext& ctx,
     }
     ctx.reactions.clear();
     ctx.reactions.config_file = config.name;
+    // Only this config's own errors refuse it: an earlier component's error left the species
+    // unregistered, and every transport row naming one undefined (benchmarks #10 P9b slice d4).
+    const std::size_t errors_before = errors.size();
 
     // Each row's error is placed at its row; done() appends them, in file order, before any
     // return (benchmarks #10 P9b slice d2).
@@ -1550,7 +1553,7 @@ void applyReactionSections(SimulationContext& ctx,
             "LAGRANGIAN reaction transport does not support attached WALL species; use QUALITY_SOLVER LEGACY.");
 
     done();
-    if (!errors.empty()) {
+    if (errors.size() != errors_before) {
         // Transactional: a rejected config leaves NOTHING behind — neither
         // reaction state nor registry entries (nothing was committed yet).
         ctx.reactions.clear();

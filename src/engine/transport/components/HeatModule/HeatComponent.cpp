@@ -1160,14 +1160,15 @@ void applyHeatSections(SimulationContext& ctx, const components::ComponentConfig
                           "later heat phase — H1 takes constant degC.");
                 continue;
             }
-            if (toks.size() != vpos + 1) {
-                rows.push("[HEAT_SOURCES] malformed row: '" + line + "'.");
-                continue;
-            }
+            // The value before the row's extra tokens, as legacy reads them in order.
             double degc = 0.0;
             if (!parse_celsius(vtok, degc)) {
                 rows.push(
                     tokErr(ERR_NUMBER, vtok, "HEAT_SOURCES", toks[0] + " (degC, -50 to 100)"));
+                continue;
+            }
+            if (toks.size() != vpos + 1) {
+                rows.push("[HEAT_SOURCES] malformed row: '" + line + "'.");
                 continue;
             }
 

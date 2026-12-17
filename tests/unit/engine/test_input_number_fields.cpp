@@ -3051,6 +3051,7 @@ TEST(NumberFields, SixOnlyHeatReadersNameWords) {
         const char* to;
         const char* section;
     } extra_tokens[] = {
+        {"RAINFALL GLOBAL 12", "RAINFALL GLOBAL abc 5", "HEAT_SOURCES"},
         {"SHORTWAVE GLOBAL COMPUTED", "SHORTWAVE GLOBAL abc sw", "RADIATIVE_FLUXES"},
         {"LATITUDE GLOBAL 40.5", "LATITUDE GLOBAL abc 5", "SOLAR_RADIATION"},
         {"SW_ATTEN_K GLOBAL 0.65", "SW_ATTEN_K GLOBAL abc 5", "CLOUD_COVER"}};
@@ -3104,6 +3105,227 @@ TEST(NumberFields, SixOnlyHeatReadersNameWords) {
     EXPECT_NE(slurp(rpt).find(row("ERROR 209: undefined object 9", "RADIATIVE_FLUXES", hx,
                                   "ALBEDO CELL2D 9 0.1") +
                               ": CELL2D (beyond the mesh, 3 cells)."),
+              std::string::npos)
+        << slurp(rpt);
+}
+
+// The water-age and ARD files (benchmarks #10 P9b slice d4): each token of
+// number_fields/six_age.age and six_ard.ard becomes `abc`, and v6's first error must carry
+// legacy's code, name it, and name the file and line in its text (owner D-1). They had one message
+// per row with no code, read a hex number, and reported a row's extra tokens before its value. A
+// boundary's or source's node, conduit, species or series that names nothing is found at open, and
+// is reported at its row of the file.
+TEST(NumberFields, SixOnlyAgeArdReadersNameWords) {
+    const std::string deck = "number_fields/six_age_ard.inp";
+    ASSERT_EQ(v6First(deck, "number_fields/_six_age_ard.v6"), "")
+        << deck << ": run from tests/unit/engine/data";
+    const std::string age = slurp("number_fields/six_age.age");
+    const std::string ard = slurp("number_fields/six_ard.ard");
+    int age_mutants = 0;
+    Lines misses = sweepComponentFile(
+        deck, "six_age.age", [](const std::string&, const Lines&, std::size_t) { return false; },
+        age_mutants);
+    EXPECT_EQ(age_mutants, 17);
+    EXPECT_TRUE(misses.empty()) << sweepMisses(misses, age_mutants);
+    int ard_mutants = 0;
+    misses = sweepComponentFile(
+        deck, "six_ard.ard",
+        [](const std::string& section, const Lines& tok, std::size_t ti) {
+            // The detailed-output path is any text.
+            return section == "TRANSPORT_OPTIONS" && ti == 1 &&
+                   openswmm::input::Tokenizer::to_upper(tok[0]) == "DETAILED_OUTPUT";
+        },
+        ard_mutants);
+    EXPECT_EQ(ard_mutants, 29);
+    EXPECT_TRUE(misses.empty()) << sweepMisses(misses, ard_mutants);
+
+    const auto edit = [](std::string& text, const std::string& row, const std::string& with) {
+        const auto at = text.find("\n" + row + "\n");
+        ASSERT_NE(at, std::string::npos) << row;
+        text.replace(at + 1, row.size(), with);
+    };
+    const std::string inp = "number_fields/_six_age_ard_case.inp";
+    const std::string rpt = "number_fields/_six_age_ard_case.v6.rpt";
+    const std::string age_file = "_six_age_case.age";
+    const std::string ard_file = "_six_ard_case.ard";
+    // Each error of the report up to its file line: v6's words after it are cut.
+    const auto fileRows = [&]() {
+        Lines out;
+        for (auto e : allErrors(rpt)) {
+            for (const auto& file : {age_file, ard_file}) {
+                const auto of = e.find(" of " + file + " line ");
+                if (of != std::string::npos) {
+                    e = e.substr(0, e.find_first_not_of("0123456789", of + file.size() + 10));
+                    break;
+                }
+            }
+            out.push_back(e);
+        }
+        return out;
+    };
+    const auto row = [](const std::string& head, const std::string& section,
+                        const std::string& file, const std::string& text, const std::string& line) {
+        return head + " in [" + section + "] of " + file + " line " +
+               std::to_string(lineOf(text, line));
+    };
+    // Write the two case files and open the case deck.
+    const auto open = [&](const std::string& age_text, const std::string& ard_text) {
+        std::ofstream("number_fields/" + age_file) << age_text;
+        std::ofstream("number_fields/" + ard_file) << ard_text;
+        v6First(inp, "number_fields/_six_age_ard_case.v6");
+    };
+    std::string text = slurp(deck);
+    edit(text, "org.hydrocouple.openswmm.waterage config=\"six_age.age\"",
+         "org.hydrocouple.openswmm.waterage config=\"" + age_file + "\"");
+    edit(text, "org.hydrocouple.openswmm.transport.ard config=\"six_ard.ard\"",
+         "org.hydrocouple.openswmm.transport.ard config=\"" + ard_file + "\"");
+    std::ofstream(inp) << text;
+
+    // Every bad row of the age file, in file order: a value before the row's extra token, hex, a
+    // scope v6 has yet to read, a node before its bad value and a short NODE row. v6's own text
+    // keeps the file and line.
+    std::string ax = age;
+    edit(ax, "RAINFALL GLOBAL 0", "RAINFALL GLOBAL abc 5");
+    edit(ax, "DWF GLOBAL 12", "DWF GLOBAL 0x1");
+    edit(ax, "GW GLOBAL 240", "GW SUBCATCH 240");
+    edit(ax, "DWF NODE J0 24", "DWF NODE J9 abc");
+    edit(ax, "EXTERNAL_INFLOW NODE J1 6", "EXTERNAL_INFLOW NODE J1");
+    open(ax, ard);
+    const std::string age_section = "WATER_AGE_SOURCES";
+    const Lines age_rows = {
+        row("ERROR 211: invalid number abc", age_section, age_file, ax, "RAINFALL GLOBAL abc 5"),
+        row("ERROR 211: invalid number 0x1", age_section, age_file, ax, "DWF GLOBAL 0x1"),
+        row("ERROR 209: undefined object J9", age_section, age_file, ax, "DWF NODE J9 abc"),
+        row("ERROR 203: too few items", age_section, age_file, ax, "EXTERNAL_INFLOW NODE J1\n")};
+    EXPECT_EQ(fileRows(), age_rows) << slurp(rpt);
+    EXPECT_NE(slurp(rpt).find("  " +
+                              row("ERROR 209: undefined object J9", age_section, age_file, ax,
+                                  "DWF NODE J9 abc") +
+                              ": node."),
+              std::string::npos)
+        << slurp(rpt);
+    EXPECT_NE(slurp(rpt).find("[WATER_AGE_SOURCES] of " + age_file + " line " +
+                              std::to_string(lineOf(ax, "GW SUBCATCH 240")) +
+                              ": SUBCATCH scope arrives with plan phase A3"),
+              std::string::npos)
+        << slurp(rpt);
+    // A lenient open stands, and reports the same rows.
+    const auto lenient = [&]() {
+        SWMM_Engine e = swmm_engine_create();
+        swmm_engine_set_lenient_open(e, 1);
+        EXPECT_EQ(swmm_engine_open(e, inp.c_str(), rpt.c_str(),
+                                   "number_fields/_six_age_ard_case.v6.out", nullptr),
+                  0);
+        return e;
+    };
+    {
+        SWMM_Engine e = lenient();
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+        EXPECT_EQ(fileRows(), age_rows) << slurp(rpt);
+    }
+
+    // Every bad row of the ARD file, in file order: a lone key, hex in a scheme word and in a
+    // coefficient, a cell length and a boundary value out of range, a conduit no link has, a
+    // source's value before its extra token and a mode word.
+    std::string dx = ard;
+    edit(dx, "DISPERSION 0.5", "DISPERSION");
+    edit(dx, "SCALAR_SCHEME MUSCL", "SCALAR_SCHEME 0x2");
+    edit(dx, "TARGET_DX 50", "TARGET_DX -5");
+    edit(dx, "C2 1.5", "C2 0x1");
+    edit(dx, "C3 0", "C9 0");
+    edit(dx, "C3 X VALUE 0.01", "C3 X VALUE abc extra");
+    edit(dx, "J0 X VALUE 8", "J0 X VALUE -1");
+    edit(dx, "J1 Y TIMESERIES bcts", "J1 Y SERIES bcts");
+    open(age, dx);
+    const Lines ard_rows = {
+        row("ERROR 203: too few items", "TRANSPORT_OPTIONS", ard_file, dx, "DISPERSION\n"),
+        row("ERROR 205: invalid keyword 0x2", "TRANSPORT_OPTIONS", ard_file, dx,
+            "SCALAR_SCHEME 0x2"),
+        row("ERROR 211: invalid number -5", "TRANSPORT_OPTIONS", ard_file, dx, "TARGET_DX -5"),
+        row("ERROR 211: invalid number 0x1", "CONDUIT_DISPERSION", ard_file, dx, "C2 0x1"),
+        row("ERROR 209: undefined object C9", "CONDUIT_DISPERSION", ard_file, dx, "C9 0"),
+        row("ERROR 211: invalid number abc", "TRANSPORT_SOURCES", ard_file, dx,
+            "C3 X VALUE abc extra"),
+        row("ERROR 211: invalid number -1", "TRANSPORT_BOUNDARIES", ard_file, dx, "J0 X VALUE -1"),
+        row("ERROR 205: invalid keyword SERIES", "TRANSPORT_BOUNDARIES", ard_file, dx,
+            "J1 Y SERIES bcts")};
+    EXPECT_EQ(fileRows(), ard_rows) << slurp(rpt);
+    EXPECT_NE(slurp(rpt).find("  " +
+                              row("ERROR 211: invalid number -1", "TRANSPORT_BOUNDARIES", ard_file,
+                                  dx, "J0 X VALUE -1") +
+                              ": VALUE (a non-negative concentration)."),
+              std::string::npos)
+        << slurp(rpt);
+    {
+        SWMM_Engine e = lenient();
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+        EXPECT_EQ(fileRows(), ard_rows) << slurp(rpt);
+    }
+
+    // A row's value before its extra tokens, as legacy reads them in order.
+    const struct {
+        const char* from;
+        const char* to;
+        const char* head;
+        const char* section;
+    } extra_tokens[] = {
+        {"DISPERSION 0.5", "DISPERSION abc 5", "ERROR 211: invalid number abc",
+         "TRANSPORT_OPTIONS"},
+        {"SCALAR_SCHEME MUSCL", "SCALAR_SCHEME abc x", "ERROR 205: invalid keyword abc",
+         "TRANSPORT_OPTIONS"},
+        {"LIMITER VANLEER", "LIMITER abc x", "ERROR 205: invalid keyword abc", "TRANSPORT_OPTIONS"},
+        {"TARGET_DX 50", "TARGET_DX abc 5", "ERROR 211: invalid number abc", "TRANSPORT_OPTIONS"},
+        {"C2 1.5", "C2 abc 5", "ERROR 211: invalid number abc", "CONDUIT_DISPERSION"},
+        {"J0 X VALUE 8", "J0 X VALUE abc 5", "ERROR 211: invalid number abc",
+         "TRANSPORT_BOUNDARIES"}};
+    for (const auto& [from, to, head, section] : extra_tokens) {
+        dx = ard;
+        edit(dx, from, to);
+        open(age, dx);
+        EXPECT_EQ(fileRows(), (Lines{row(head, section, ard_file, dx, to)})) << slurp(rpt);
+    }
+
+    // A scheme or limiter row refused for its extra token leaves the shared FV options as they
+    // were.
+    dx = ard;
+    edit(dx, "SCALAR_SCHEME MUSCL", "SCALAR_SCHEME QUICKEST_ULTIMATE x");
+    edit(dx, "LIMITER VANLEER", "LIMITER SUPERBEE x");
+    open(age, dx);
+    {
+        SWMM_Engine e = lenient();
+        char scheme[64] = {};
+        char limiter[64] = {};
+        EXPECT_EQ(swmm_options_get(e, "FV_SCALAR_SCHEME", scheme, sizeof scheme), SWMM_OK);
+        EXPECT_EQ(swmm_options_get(e, "FV_LIMITER", limiter, sizeof limiter), SWMM_OK);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+        EXPECT_EQ(std::string(scheme), "MUSCL");
+        EXPECT_EQ(std::string(limiter), "MINMOD");
+    }
+
+    // The names open resolves: a source's conduit and series, a boundary's node and species, in
+    // file order though boundary rows are resolved first.
+    dx = ard;
+    edit(dx, "C3 X VALUE 0.01", "C9 X VALUE 0.01");
+    edit(dx, "C4 Y TIMESERIES srcts", "C4 Y TIMESERIES nosuch");
+    edit(dx, "J0 X VALUE 8", "J9 X VALUE 8");
+    edit(dx, "J1 Y TIMESERIES bcts", "J1 Z TIMESERIES bcts");
+    open(age, dx);
+    EXPECT_EQ(fileRows(), (Lines{row("ERROR 209: undefined object C9", "TRANSPORT_SOURCES",
+                                     ard_file, dx, "C9 X VALUE 0.01"),
+                                 row("ERROR 209: undefined object nosuch", "TRANSPORT_SOURCES",
+                                     ard_file, dx, "C4 Y TIMESERIES nosuch"),
+                                 row("ERROR 209: undefined object J9", "TRANSPORT_BOUNDARIES",
+                                     ard_file, dx, "J9 X VALUE 8"),
+                                 row("ERROR 209: undefined object Z", "TRANSPORT_BOUNDARIES",
+                                     ard_file, dx, "J1 Z TIMESERIES bcts")}))
+        << slurp(rpt);
+    EXPECT_NE(slurp(rpt).find("  " +
+                              row("ERROR 209: undefined object C9", "TRANSPORT_SOURCES", ard_file,
+                                  dx, "C9 X VALUE 0.01") +
+                              ": conduit."),
               std::string::npos)
         << slurp(rpt);
 }

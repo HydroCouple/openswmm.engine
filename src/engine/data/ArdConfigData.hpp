@@ -76,6 +76,7 @@ struct ArdTransportRow {
     double value = 0.0;  ///< VALUE mode: conc (BC, species units) or
                          ///< mass rate (source, species mass units/s)
     std::string ts_name; ///< TIMESERIES mode
+    int line = 0; ///< the row's line in the .ard file, for its error; 0 when the API added it
 };
 
 /// Global dispersion coefficient model ([TRANSPORT_OPTIONS] DISPERSION).
@@ -151,6 +152,10 @@ struct ArdConfigData {
     /// [TRANSPORT_OPTIONS] DETAILED_OUTPUT: per-cell CSV sidecar path,
     /// resolved at apply against the CONFIG file's directory (empty ⇒ off).
     std::string detailed_output_path;
+
+    /// The .ard file as the .inp names it, for a boundary or source row's error at the open; empty
+    /// when the configuration came from the API (benchmarks #10 P9b slice d4).
+    std::string config_file;
 
     /**
      * @brief Test whether a global dispersion mode or conduit override is authored.
