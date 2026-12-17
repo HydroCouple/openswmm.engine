@@ -885,3 +885,12 @@ TEST(SentinelParityExfil, MetricPondSeepsLikeItsUsUnitsCopy) {
     EXPECT_NEAR(seep_si, seep_us, 0.002 * seep_us) << seep_si << " m vs " << seep_us << " m";
     EXPECT_NEAR(seep_si, 0.1201, 0.0024) << seep_si;
 }
+
+// #280: the paraboloid pond of sentinel_storage_ga_seepage_parabolic.inp
+// (40 m by 40 m at its 5 m top, 0.5 m deep) seeps through its banks to
+// 0.3953 m in 24 h. Legacy seeped nothing from a paraboloid until #280; its
+// test pins the same depth.
+TEST(SentinelParityExfil, ParaboloidPondSeepsThroughItsBanks) {
+    const double depth = final_node_depth("sentinel_storage_ga_seepage_parabolic", "S1");
+    EXPECT_NEAR(depth, 0.3953, 0.0005);
+}

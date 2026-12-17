@@ -153,9 +153,13 @@ void exfil_initState(int k) {
             exfil->bankMaxArea = BIG;
             break;
 
-        // --- cylindrical, conical & prismatic shapes
+        // --- cylindrical, conical, paraboloid & prismatic shapes
+        //     (a paraboloid had no case, so its bottom and bank fields were
+        //     never set and it seeped nothing; its a0 is 0, so its whole
+        //     wetted area seeps as bank, as in the 6.0 engine, #280)
         case CYLINDRICAL:
         case CONICAL:
+        case PARABOLOID:
         case PYRAMIDAL:
             exfil->btmArea = Storage[k].a0 / (UCF(LENGTH) * UCF(LENGTH));
             exfil->bankMinDepth = 0.0;

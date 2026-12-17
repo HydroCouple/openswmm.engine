@@ -43,6 +43,13 @@ retroactive.
   quality on, their TSS reacted goes from 2,286 to 1,927 kg, 1,421 to 1,134 kg and 3.23 to 0.11 lb.
   Found by Robert Dickinson as SWMM5 Lean finding 30. (#275)
 
+- **A paraboloid storage unit with seepage now seeps in the legacy engine, as it does in 6.0.** Legacy's seepage
+  geometry had no case for the PARABOLIC shape, so the unit's bottom and bank areas were never set and it seeped
+  nothing; a paraboloid pond 40 m by 40 m at its 5 m top, 0.5 m deep, stayed at 0.5 m through a day of Green-Ampt
+  seepage where 6.0 drains it to 0.3953 m. The shape now joins the cylindrical, conical and pyramidal ones: its floor
+  comes to a point, so all of its wetted area seeps as bank. The two engines' outputs for that pond now match; 6.0 is
+  unchanged, both parity corpora are byte-identical, and no benchmark deck has a paraboloid storage unit with
+  seepage. EPA SWMM 5.2.4 has the same gap. (#280)
 - **A metric storage unit with Green-Ampt seepage now seeps through its whole floor at the full ponded depth (both
   engines).** The bottom area of a FUNCTIONAL, CYLINDRICAL, CONICAL or PYRAMIDAL storage unit came from its shape
   coefficients in the deck's units, while the surface area it is compared with is in ft2, so in an SI deck the floor

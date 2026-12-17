@@ -1,0 +1,41 @@
+[TITLE]
+;; #280: a paraboloid pond (40 m by 40 m at its 5 m top), 0.5 m deep, drains only by Green-Ampt seepage
+;; (Psi 320 mm, Ksat 1.0 mm/h, IMD 0.3). C1 sits above the water. Its floor comes to a point, so all of its
+;; wetted area seeps as bank.
+
+[OPTIONS]
+FLOW_UNITS           CMS
+FLOW_ROUTING         DYNWAVE
+START_DATE           01/01/2024
+START_TIME           00:00:00
+REPORT_START_DATE    01/01/2024
+REPORT_START_TIME    00:00:00
+END_DATE             01/02/2024
+END_TIME             00:00:00
+REPORT_STEP          01:00:00
+WET_STEP             00:05:00
+DRY_STEP             00:05:00
+ROUTING_STEP         10
+VARIABLE_STEP        0
+MIN_SURFAREA         1.167
+MAX_TRIALS           8
+HEAD_TOLERANCE       0.0015
+
+[STORAGE]
+;;Name  Elev  MaxDepth  InitDepth  Shape       A1  A2  A0    Ysur  Fevap  Psi  Ksat  IMD
+S1      100   5         0.5        PARABOLIC   40  40  5     0     0      320  1.0   0.3
+
+[OUTFALLS]
+O1      100   FREE  NO
+
+[CONDUITS]
+;;Name  From  To  Length  Roughness  InOffset  OutOffset
+C1      S1    O1  100     0.013      4         0
+
+[XSECTIONS]
+C1      CIRCULAR  0.5  0  0  0  1
+
+[REPORT]
+INPUT      NO
+NODES      ALL
+LINKS      ALL

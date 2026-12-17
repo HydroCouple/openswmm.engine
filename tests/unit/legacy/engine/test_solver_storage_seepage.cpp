@@ -56,3 +56,18 @@ TEST(SolverStorageSeepage, MetricPondSeepsLikeItsUsUnitsCopy) {
     EXPECT_NEAR(seepSi, seepUs, 0.002 * seepUs) << seepSi << " m vs " << seepUs << " m";
     EXPECT_NEAR(seepSi, 0.1201, 0.0024) << seepSi;
 }
+
+// ---------------------------------------------------------------------------
+// #280: a paraboloid storage unit had no case in exfil_initState, so its
+// bottom and bank areas were never set and it seeped nothing: the pond of
+// sentinel_storage_ga_seepage_parabolic.inp (40 m by 40 m at its 5 m top,
+// 0.5 m deep) stayed at 0.5 m. Its floor comes to a point, so all of its
+// wetted area seeps as bank; the 6.0 engine always did this and ends the day
+// at 0.3953 m, and the two engines' outputs now match.
+// ---------------------------------------------------------------------------
+TEST(SolverStorageSeepage, ParaboloidPondSeepsThroughItsBanks) {
+    const double depth = finalDepth(DATA "sentinel_storage_ga_seepage_parabolic.inp",
+                                    DATA "_sentinel_storage_ga_seepage_parabolic_legacy.rpt",
+                                    DATA "_sentinel_storage_ga_seepage_parabolic_legacy.out");
+    EXPECT_NEAR(depth, 0.3953, 0.0005);
+}
