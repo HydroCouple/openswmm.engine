@@ -41,6 +41,7 @@
 #define OPENSWMM_ENGINE_TRANSPORT_REACTIONS_COMPONENT_HPP
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace openswmm {
@@ -62,18 +63,25 @@ const std::vector<std::string>& reactionSectionTags();
 
 /// Parse + validate a set of reaction sections into ctx.reactions and the
 /// species registry. Shared by the component apply hook (external file) and
-/// the embedded fallback. Diagnostics are appended to `errors` (fatal).
+/// the embedded fallback. Diagnostics are appended to `errors` (fatal): a row's
+/// error takes legacy's code where a token is at fault, and a component file's
+/// names the file and line (config.name; benchmarks #10 P9b slice d2). With `at`
+/// (embedded .inp rows), each error appended gets its (section, .inp line) there,
+/// index-parallel to `errors` (0: no row).
 void applyReactionSections(SimulationContext& ctx,
                            const components::ComponentConfigSections& config,
-                           std::vector<std::string>& errors);
+                           std::vector<std::string>& errors,
+                           std::vector<std::pair<std::string, int>>* at = nullptr);
 
 /// Embedded fallback (called from SWMMEngine::open after component
 /// resolution): if [REACTION_*] sections were found in the legacy .inp,
 /// apply them with a style warning — unless an external reactions component
 /// was registered, in which case the external file wins wholesale and the
 /// embedded sections are reported ignored.
+/// `at` as for applyReactionSections: each row's error is placed at its .inp row.
 void applyEmbeddedReactionSections(SimulationContext& ctx, bool external_component_registered,
-                                   std::vector<std::string>& errors);
+                                   std::vector<std::string>& errors,
+                                   std::vector<std::pair<std::string, int>>* at = nullptr);
 
 /// Recompile every reaction expression (terms, pipes, tanks) into a fresh
 /// flat token pool from the sources in ctx.reactions (E-C2: the one compile

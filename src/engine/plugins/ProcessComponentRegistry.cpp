@@ -93,8 +93,12 @@ bool looks_like_library(const std::string& id) {
 std::string parse_component_config_stream(std::istream& in, const std::string& label,
                                           ComponentConfigSections& out) {
     std::vector<std::string>* current = nullptr;
+    std::vector<int>* current_lines = nullptr;
+    out.lines.resize(out.sections.size());
     std::string raw;
+    int line_no = 0;
     while (std::getline(in, raw)) {
+        ++line_no;
         const std::string line = strip_comment(raw);
         if (line.empty())
             continue;
@@ -111,13 +115,16 @@ std::string parse_component_config_stream(std::istream& in, const std::string& l
                        "component files cannot register components (no "
                        "recursion; TRANSPORT_IO_PLUGIN_CONFIG_PLAN §3.3).";
             out.sections.emplace_back(tag, std::vector<std::string>{});
+            out.lines.emplace_back();
             current = &out.sections.back().second;
+            current_lines = &out.lines.back();
             continue;
         }
         if (current == nullptr)
             return "Component config '" + label +
                    "' has content before its first [SECTION] header.";
         current->push_back(line);
+        current_lines->push_back(line_no);
     }
     return {};
 }
@@ -288,6 +295,7 @@ std::vector<std::string> resolve_process_components(SimulationContext& ctx,
         // IO3: remember where the config was actually read from so a
         // save-as can copy the file alongside the written .inp.
         spec.resolved_config_path = config.source_path;
+        config.name = spec.config_path;
         entry->apply(ctx, spec, config, errors);
     }
     return errors;

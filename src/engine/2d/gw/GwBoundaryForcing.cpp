@@ -66,6 +66,16 @@ void knots(const GwSourceSignal& signal, double start, double end, std::vector<d
         out.push_back(*i);
 }
 }
+bool gwNativeAmountUnits(std::string units) {
+    for (auto& c : units)
+        c = char(std::toupper(static_cast<unsigned char>(c)));
+    if (units.size() > 2 && units.ends_with("/L"))
+        units.resize(units.size() - 2);
+    static const std::set<std::string> known{"MG",   "UG",   "G",     "KG", "MOL",
+                                             "MMOL", "UMOL", "COUNT", "#"};
+    return known.contains(units);
+}
+
 /**
  * @brief Resolve authored exterior hydraulic edges and explicit groundwater quality
  * prescriptions.
@@ -162,14 +172,7 @@ resolveGwBoundaries(SimulationContext& ctx, const MeshData& mesh, const Subsurfa
                             if (m < 0 || m >= ctx.reactions.n_species() ||
                                 ctx.reactions.species_is_wall[m])
                                 bad("MASSFLUX needs a dissolved species");
-                            std::string unit = ctx.reactions.species_units[m];
-                            for (auto& c : unit)
-                                c = char(std::toupper(static_cast<unsigned char>(c)));
-                            if (unit.size() > 2 && unit.ends_with("/L"))
-                                unit.resize(unit.size() - 2);
-                            const std::set<std::string> known{"MG",   "UG",   "G",     "KG", "MOL",
-                                                              "MMOL", "UMOL", "COUNT", "#"};
-                            if (!known.contains(unit))
+                            if (!gwNativeAmountUnits(ctx.reactions.species_units[m]))
                                 bad("unresolved native amount basis for species '" + row.species +
                                     "'");
                         }

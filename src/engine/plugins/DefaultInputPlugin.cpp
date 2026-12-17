@@ -262,6 +262,10 @@ void DefaultInputPlugin::register_builtin_handlers() {
         registry_.register_builtin(
             tag, [tag](SimulationContext& ctx, const std::vector<std::string>& lines) {
                 ctx.embedded_component_sections.emplace_back(tag, lines);
+                // Each row's .inp line, for its error (benchmarks #10 P9b slice d2).
+                ctx.embedded_component_lines.resize(ctx.embedded_component_sections.size() - 1);
+                ctx.embedded_component_lines.emplace_back(
+                    ctx.input_cursor.lines ? *ctx.input_cursor.lines : std::vector<int>{});
             });
     }
 }

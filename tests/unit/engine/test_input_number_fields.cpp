@@ -54,6 +54,7 @@
 #include <openswmm/engine/openswmm_model.h>
 #include <openswmm/engine/openswmm_nodes.h>
 #include <openswmm/engine/openswmm_pollutants.h>
+#include <openswmm/engine/openswmm_reactions.h>
 #include <openswmm/engine/openswmm_subcatchments.h>
 #include <openswmm/engine/openswmm_tables.h>
 #include <openswmm/legacy/engine/openswmm_solver.h>
@@ -2610,4 +2611,339 @@ TEST(NumberFields, SixOnlyFlagsReadEveryYesNoSpelling) {
             EXPECT_EQ(std::string(buf), yes ? "YES" : "NO") << with;
             swmm_engine_destroy(e);
         }
+}
+
+namespace {
+
+/**
+ * The token skip of a reactions sweep: a name the file declares (a species, coefficient, term or
+ * pattern), a species' units (looked up only where a unit is read) and an expression, free text
+ * after its species, compiled after every row is read.
+ */
+bool reactionTokenSkipped(const std::string& section, const Lines& tok, std::size_t ti) {
+    if (section == "REACTION_SPECIES")
+        return ti == 1 || ti == 2;
+    if (section == "REACTION_COEFFICIENTS")
+        return ti == 1;
+    if (section == "REACTION_TERMS")
+        return true;
+    if (section == "REACTION_PATTERNS")
+        return ti == 0;
+    const auto form = std::find_if(tok.begin(), tok.end(), [](const std::string& t) {
+        const std::string u = openswmm::input::Tokenizer::to_upper(t);
+        return u == "RATE" || u == "EQUIL" || u == "FORMULA";
+    });
+    if (form == tok.end())
+        return false;
+    // [REACTION_SUBSURFACE] reads the species before the form, the others after it.
+    const auto f = static_cast<std::size_t>(form - tok.begin());
+    return ti > f + (section == "REACTION_SUBSURFACE" ? 0 : 1);
+}
+
+/**
+ * Sweep the rows of the component file number_fields/<@p file> that @p deck names: each token
+ * becomes `abc` in turn, and v6's first error must carry a legacy code, name the token, and name
+ * the mutant file and the row's line after the section tag (owner D-1). @p skip as in
+ * sweepSixDeck. A miss is kept as number_fields/_mismatch_<file stem>_L<line>_T<token>.<ext>.
+ * @return The misses, one line each; @p mutants counts the mutants made.
+ */
+template <class Skip>
+Lines sweepComponentFile(const std::string& deck, const std::string& file, Skip skip,
+                         int& mutants) {
+    const fs::path path(file);
+    const std::string stem = path.stem().string();
+    const std::string ext = path.extension().string();
+    for (const auto& f : fs::directory_iterator("number_fields"))
+        if (f.path().filename().string().rfind("_mismatch_" + stem + "_", 0) == 0)
+            fs::remove(f.path());
+    const std::string mutant_file = "_" + stem + "_mutant" + ext;
+    const std::string mutant = "number_fields/_" + stem + "_mutant";
+    std::string inp = slurp(deck);
+    const auto named = inp.find("config=\"" + file + "\"");
+    if (named == std::string::npos)
+        return {deck + " does not name " + file};
+    inp.replace(named + 8, file.size(), mutant_file);
+    std::ofstream(mutant + ".inp") << inp;
+    const Lines lines = readLines("number_fields/" + file);
+    std::string section;
+    Lines misses;
+    for (std::size_t li = 0; li < lines.size(); ++li) {
+        const std::string s(openswmm::input::Tokenizer::trim(lines[li]));
+        if (!s.empty() && s.front() == '[') {
+            section = openswmm::input::Tokenizer::to_upper(s.substr(1, s.find(']') - 1));
+            continue;
+        }
+        if (s.empty() || s.front() == ';')
+            continue;
+        std::istringstream row(s.substr(0, s.find(';')));
+        Lines tok{std::istream_iterator<std::string>(row), std::istream_iterator<std::string>()};
+        for (std::size_t ti = 0; ti < tok.size(); ++ti) {
+            if (skip(section, tok, ti))
+                continue;
+            Lines mut = tok;
+            mut[ti] = "abc";
+            Lines text = lines;
+            text[li].clear();
+            for (const auto& t : mut)
+                text[li] += t + "  ";
+            std::ofstream out("number_fields/" + mutant_file);
+            for (const auto& l : text)
+                out << l << "\n";
+            out.close();
+            ++mutants;
+            const std::string first = v6FirstRowError(mutant + ".inp", mutant + ".v6");
+            const std::string at = " of " + mutant_file + " line " + std::to_string(li + 1);
+            if (first.rfind("ERROR 2", 0) != 0 || first.find("abc") == std::string::npos ||
+                (first.find(at + ":") == std::string::npos &&
+                 first.find(at + ".") == std::string::npos)) {
+                fs::copy_file("number_fields/" + mutant_file,
+                              "number_fields/_mismatch_" + stem + "_L" + std::to_string(li + 1) +
+                                  "_T" + std::to_string(ti) + ext,
+                              fs::copy_options::overwrite_existing);
+                misses.push_back("[" + section + "] line " + std::to_string(li + 1) + " token " +
+                                 std::to_string(ti) + " (" + tok[ti] + "): " + first);
+            }
+        }
+    }
+    return misses;
+}
+
+} // namespace
+
+// The reactions file (benchmarks #10 P9b slice d2): each token of number_fields/six_reaction.rxn
+// becomes `abc`, and v6's first error must carry legacy's code, name it, and name the file and
+// line in its text (owner D-1). The same sections embedded in the .inp are reported at their .inp
+// row. They had one message per row with no code; a bad option word, a lone key and a hex number
+// were each read their own way. A [REACTION_SUBSURFACE] TAG or CELL and a MASSFLUX species' units,
+// which only initialize read, are checked at open.
+TEST(NumberFields, SixOnlyReactionReadersNameWords) {
+    const std::string deck = "number_fields/six_reaction.inp";
+    ASSERT_EQ(v6First(deck, "number_fields/_six_reaction.v6"), "")
+        << deck << ": run from tests/unit/engine/data";
+    const std::string rxn = slurp("number_fields/six_reaction.rxn");
+    const std::set<std::string> sections = {
+        "REACTION_OPTIONS",  "REACTION_SPECIES",       "REACTION_COEFFICIENTS",
+        "REACTION_TERMS",    "REACTION_PIPES",         "REACTION_TANKS",
+        "REACTION_WALLS",    "REACTION_QUALITY",       "REACTION_RAINFALL",
+        "REACTION_PATTERNS", "REACTION_SOURCES",       "REACTION_PARAMETERS",
+        "REACTION_REPORT",   "REACTION_SUBCATCHMENTS", "REACTION_BUILDUP",
+        "REACTION_LIDS",     "REACTION_SUBSURFACE"};
+    int mutants = 0;
+    Lines misses = sweepComponentFile(deck, "six_reaction.rxn", reactionTokenSkipped, mutants);
+    EXPECT_GE(mutants, 90);
+    EXPECT_TRUE(misses.empty()) << sweepMisses(misses, mutants);
+
+    // The same rows embedded in the .inp.
+    std::string text = slurp(deck);
+    const std::string embedded = "number_fields/_six_reaction_embedded.inp";
+    const std::string embedded_head =
+        text.substr(0, text.find("[PROCESS_COMPONENTS]")) + "[REPORT]\nINPUT NO\n\n";
+    std::ofstream(embedded) << embedded_head + rxn;
+    ASSERT_EQ(v6First(embedded, "number_fields/_six_reaction.v6"), "");
+    mutants = 0;
+    misses = sweepSixDeck(embedded, sections, reactionTokenSkipped, mutants, true, 0);
+    EXPECT_GE(mutants, 90);
+    EXPECT_TRUE(misses.empty()) << sweepMisses(misses, mutants);
+
+    // The groundwater deck's reactions rows: a subsurface TAG is now looked up at open.
+    mutants = 0;
+    misses = sweepSixDeck("number_fields/six_gw2d.inp",
+                          {"REACTION_OPTIONS", "REACTION_SPECIES", "REACTION_SUBSURFACE"},
+                          reactionTokenSkipped, mutants, true, 0);
+    EXPECT_GE(mutants, 25);
+    EXPECT_TRUE(misses.empty()) << sweepMisses(misses, mutants);
+
+    const auto edit = [](std::string& text, const std::string& row, const std::string& with) {
+        const auto at = text.find("\n" + row + "\n");
+        ASSERT_NE(at, std::string::npos) << row;
+        text.replace(at + 1, row.size(), with);
+    };
+    const auto at = [](const std::string& text, const std::string& row) {
+        return " at line " + std::to_string(lineOf(text, row));
+    };
+    const auto lenientOpen = [](const std::string& inp) {
+        SWMM_Engine e = swmm_engine_create();
+        swmm_engine_set_lenient_open(e, 1);
+        const int rc = swmm_engine_open(e, inp.c_str(), "number_fields/_six_reaction_case.v6.rpt",
+                                        "number_fields/_six_reaction_case.v6.out", nullptr);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+        return rc;
+    };
+    const std::string inp = "number_fields/_six_reaction_case.inp";
+    const std::string rpt = "number_fields/_six_reaction_case.v6.rpt";
+    const std::string file = "_six_reaction_case.rxn";
+    // Each error of the report up to its file line: v6's words after it are cut.
+    const auto fileRows = [&]() {
+        Lines out;
+        for (const auto& e : allErrors(rpt)) {
+            const auto of = e.find(" of " + file + " line ");
+            out.push_back(
+                of == std::string::npos
+                    ? e
+                    : e.substr(0, e.find_first_not_of("0123456789", of + file.size() + 10)));
+        }
+        return out;
+    };
+    const auto row = [&](const std::string& head, const std::string& section,
+                         const std::string& text, const std::string& line) {
+        return head + " in [" + section + "] of " + file + " line " +
+               std::to_string(lineOf(text, line));
+    };
+    text = slurp(deck);
+    edit(text, "org.hydrocouple.openswmm.reactions config=\"six_reaction.rxn\"",
+         "org.hydrocouple.openswmm.reactions config=\"" + file + "\"");
+    const std::string with_file = text;
+    std::ofstream(inp) << with_file;
+
+    // Every bad row of the file, in file order though [REACTION_WALLS] is read after the rows
+    // below it: an option word, a lone key (read as no value before), hex, the first of a row's
+    // two bad tokens, and one error for a row of two bad pattern factors. v6's own text keeps the
+    // file and line.
+    std::string rx = rxn;
+    edit(rx, "SOLVER RK5", "SOLVER RK9");
+    edit(rx, "ATOL 1e-8", "ATOL");
+    edit(rx, "TEMPERATURE 20", "TEMPERATURE 0x10");
+    edit(rx, "NODE Tank 100", "NODE Tanks big");
+    edit(rx, "pat 1.0 0.5", "pat x 0.5 y");
+    edit(rx, "SPECIES B NO", "SPECIES ALL NO");
+    std::ofstream("number_fields/" + file) << rx;
+    v6First(inp, "number_fields/_six_reaction_case.v6");
+    EXPECT_EQ(
+        fileRows(),
+        (Lines{row("ERROR 205: invalid keyword RK9", "REACTION_OPTIONS", rx, "SOLVER RK9"),
+               row("ERROR 203: too few items", "REACTION_OPTIONS", rx, "ATOL\n"),
+               row("ERROR 211: invalid number 0x10", "REACTION_OPTIONS", rx, "TEMPERATURE 0x10"),
+               row("ERROR 209: undefined object Tanks", "REACTION_WALLS", rx, "NODE Tanks big"),
+               row("ERROR 211: invalid number x", "REACTION_PATTERNS", rx, "pat x 0.5 y")}))
+        << slurp(rpt);
+    EXPECT_NE(slurp(rpt).find("  ERROR 209: undefined object Tanks in [REACTION_WALLS] of " + file +
+                              " line " + std::to_string(lineOf(rx, "NODE Tanks big")) + ": node."),
+              std::string::npos)
+        << slurp(rpt);
+    EXPECT_NE(slurp(rpt).find("[REACTION_REPORT] of " + file + " line " +
+                              std::to_string(lineOf(rx, "SPECIES ALL NO")) +
+                              ": duplicate ALL row."),
+              std::string::npos)
+        << slurp(rpt);
+
+    // An expression that does not compile is ERROR 233 at its row, in the file and embedded.
+    rx = rxn;
+    edit(rx, "RATE B loss", "RATE B abc * A");
+    std::ofstream("number_fields/" + file) << rx;
+    v6First(inp, "number_fields/_six_reaction_case.v6");
+    Lines errors = allErrors(rpt);
+    ASSERT_EQ(errors.size(), 1u) << slurp(rpt);
+    EXPECT_EQ(errors[0].rfind(row("ERROR 233: invalid math expression", "REACTION_PIPES", rx,
+                                  "RATE B abc * A") +
+                                  ": 'B'",
+                              0),
+              0u)
+        << errors[0];
+    EXPECT_NE(errors[0].find("abc"), std::string::npos) << errors[0];
+    text = slurp(embedded);
+    edit(text, "RATE B loss", "RATE B abc * A");
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_reaction_case.v6");
+    EXPECT_EQ(allErrors(rpt),
+              (Lines{"ERROR 233: invalid math expression" + at(text, "RATE B abc * A")}))
+        << slurp(rpt);
+    // The report gives the row under its location, as for every .inp row.
+    EXPECT_NE(slurp(rpt).find(at(text, "RATE B abc * A") +
+                              " of [REACTION_PIPES] section:\n  RATE B abc * A\n"),
+              std::string::npos)
+        << slurp(rpt);
+    EXPECT_EQ(lenientOpen(inp), 0) << slurp(rpt);
+    EXPECT_EQ(allErrors(rpt),
+              (Lines{"ERROR 233: invalid math expression" + at(text, "RATE B abc * A")}))
+        << slurp(rpt);
+
+    // The last token of each expression row: ERROR 233 at that row, in the file and embedded.
+    const std::set<std::string> with_expressions = {
+        "REACTION_TERMS",   "REACTION_PIPES", "REACTION_TANKS",     "REACTION_SUBCATCHMENTS",
+        "REACTION_BUILDUP", "REACTION_LIDS",  "REACTION_SUBSURFACE"};
+    const Lines rxn_lines = readLines("number_fields/six_reaction.rxn");
+    const int head_lines = lineOf(embedded_head + rxn, "[REACTION_OPTIONS]") - 1;
+    int expressions = 0;
+    std::string section;
+    for (std::size_t li = 0; li < rxn_lines.size(); ++li) {
+        std::istringstream in(rxn_lines[li]);
+        const Lines tok{std::istream_iterator<std::string>(in),
+                        std::istream_iterator<std::string>()};
+        if (!tok.empty() && tok[0].front() == '[') {
+            section = tok[0].substr(1, tok[0].find(']') - 1);
+            continue;
+        }
+        if (tok.empty() || with_expressions.count(section) == 0 ||
+            !reactionTokenSkipped(section, tok, tok.size() - 1))
+            continue;
+        ++expressions;
+        std::string mutated;
+        for (std::size_t k = 0; k < rxn_lines.size(); ++k)
+            mutated += (k == li ? rxn_lines[k].substr(0, rxn_lines[k].rfind(' ') + 1) + "abc"
+                                : rxn_lines[k]) +
+                       "\n";
+        std::ofstream("number_fields/" + file) << mutated;
+        std::ofstream(inp) << with_file;
+        v6First(inp, "number_fields/_six_reaction_case.v6");
+        errors = allErrors(rpt);
+        const std::string head = "ERROR 233: invalid math expression in [" + section + "] of " +
+                                 file + " line " + std::to_string(li + 1) + ": ";
+        EXPECT_TRUE(errors.size() == 1 && errors[0].rfind(head, 0) == 0 &&
+                    errors[0].find("abc") != std::string::npos)
+            << rxn_lines[li] << "\n"
+            << slurp(rpt);
+        std::ofstream(inp) << embedded_head + mutated;
+        v6First(inp, "number_fields/_six_reaction_case.v6");
+        EXPECT_EQ(allErrors(rpt), (Lines{"ERROR 233: invalid math expression at line " +
+                                         std::to_string(head_lines + li + 1)}))
+            << rxn_lines[li] << "\n"
+            << slurp(rpt);
+    }
+    EXPECT_EQ(expressions, 13);
+
+    // The names initialize read: a species' units for a MASSFLUX row, a subsurface TAG no cell
+    // has and a CELL beyond the mesh, at their .inp rows and in a reactions file.
+    text = slurp("number_fields/six_gw2d.inp");
+    edit(text, "BULK A MG", "BULK A abc");
+    edit(text, "TAG Soil UNSAT A RATE -0.002*A", "TAG Nowhere UNSAT A RATE -0.002*A");
+    edit(text, "CELL 2 UNSAT B RATE 0.002*A", "CELL 99 UNSAT B RATE 0.002*A");
+    std::ofstream(inp) << text;
+    v6First(inp, "number_fields/_six_reaction_case.v6");
+    EXPECT_EQ(allErrors(rpt),
+              (Lines{"ERROR 205: invalid keyword abc" + at(text, "1 0 A MASSFLUX 2"),
+                     "ERROR 209: undefined object Nowhere" +
+                         at(text, "TAG Nowhere UNSAT A RATE -0.002*A"),
+                     "ERROR 209: undefined object 99" + at(text, "CELL 99 UNSAT B RATE 0.002*A")}))
+        << slurp(rpt);
+    const auto rxn_at = text.find("[REACTION_OPTIONS]");
+    const auto rxn_end = text.find("[COORDINATES]");
+    rx = text.substr(rxn_at, rxn_end - rxn_at);
+    edit(rx, "BULK A abc", "BULK A MG");
+    std::ofstream("number_fields/" + file) << rx;
+    std::ofstream(inp)
+        << text.substr(0, rxn_at) + text.substr(rxn_end) +
+               "\n[PROCESS_COMPONENTS]\norg.hydrocouple.openswmm.reactions config=\"" + file +
+               "\"\n";
+    v6First(inp, "number_fields/_six_reaction_case.v6");
+    EXPECT_EQ(fileRows(), (Lines{row("ERROR 209: undefined object Nowhere", "REACTION_SUBSURFACE",
+                                     rx, "TAG Nowhere UNSAT A RATE -0.002*A"),
+                                 row("ERROR 209: undefined object 99", "REACTION_SUBSURFACE", rx,
+                                     "CELL 99 UNSAT B RATE 0.002*A")}))
+        << slurp(rpt);
+
+    // The API's text has no file: its error has the code and no file line.
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, deck.c_str(), "number_fields/_six_reaction.v6.rpt",
+                               "number_fields/_six_reaction.v6.out", nullptr),
+              0);
+    char buf[512] = {};
+    EXPECT_NE(swmm_reactions_check_text(e, "[REACTION_SPECIES]\nBULK Z MG 0x1\n", buf, sizeof buf),
+              0);
+    const std::string api(buf);
+    EXPECT_NE(api.find("ERROR 211: invalid number 0x1 in [REACTION_SPECIES]"), std::string::npos)
+        << api;
+    EXPECT_EQ(api.find(" line "), std::string::npos) << api;
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
 }

@@ -337,6 +337,43 @@ void SurfaceRouter2D::checkRowNames(SimulationContext& ctx) const {
     const std::string beyond_nt = "(beyond the mesh, " + std::to_string(nt) + " triangles)";
     const std::string beyond_nc = "(beyond the mesh, " + std::to_string(nc) + " cells)";
 
+    // The [REACTION_SUBSURFACE] laws and [GW_BOUNDARY_QUALITY] rows initialize() reads for the
+    // aquifer kernel, when [2D_AQUIFER] rows are authored (benchmarks #10 P9b slice d2). A row
+    // of the reactions component file names the file and line in its text (owner D-1).
+    if (!aquifer_cfg_.empty()) {
+        const auto& rx = ctx.reactions;
+        const auto bad_law = [&](int line, const std::string& token, const std::string& what) {
+            std::string msg = input::token_error(ERR_NAME, token, "[REACTION_SUBSURFACE] " + what);
+            if (rx.config_file.empty())
+                ctx.push_error_at(std::move(msg), "REACTION_SUBSURFACE", line);
+            else
+                ctx.push_error_at(input::file_row_error(std::move(msg), "REACTION_SUBSURFACE",
+                                                        rx.config_file, line),
+                                  {}, 0);
+        };
+        for (const auto& law : rx.subsurface_laws) {
+            if (law.line <= 0)
+                continue;
+            if (law.scope == 1 && !tagged(law.tag, nc))
+                bad_law(law.line, law.tag, "TAG (matches no mesh cell)");
+            else if (law.scope == 2 && law.cell >= nc)
+                bad_law(law.line, std::to_string(law.cell + 1), "CELL " + beyond_nc);
+        }
+        for (const auto& r : gw_.boundary_quality) {
+            if (r.line <= 0 || r.kind != "MASSFLUX")
+                continue;
+            const int m = rx.find_species(r.species);
+            if (m >= 0 && !rx.species_is_wall[static_cast<std::size_t>(m)] &&
+                !gwNativeAmountUnits(rx.species_units[static_cast<std::size_t>(m)]))
+                ctx.push_error_at(
+                    input::token_error(ERR_KEYWORD, rx.species_units[static_cast<std::size_t>(m)],
+                                       "[GW_BOUNDARY_QUALITY] MASSFLUX units of species '" +
+                                           r.species +
+                                           "' (MG|UG|G|KG|MOL|MMOL|UMOL|COUNT|#, per L or not)"),
+                    "GW_BOUNDARY_QUALITY", r.line);
+        }
+    }
+
     // The rows initialize() carries on the mesh; without one it refuses the rows by their
     // section, not by a name.
     const transport::RowLayout L = transport::canonicalRows(ctx, transport::surface2DEnables(ctx));

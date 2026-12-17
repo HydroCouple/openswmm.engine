@@ -1065,6 +1065,10 @@ struct SimulationContext {
      */
     std::vector<std::pair<std::string, std::vector<std::string>>> embedded_component_sections;
 
+    /// The .inp line of each row of each embedded section, beside embedded_component_sections
+    /// (missing = none: rows from a GeoPackage), so a row's error is reported at its row.
+    std::vector<std::vector<int>> embedded_component_lines;
+
     /**
      * @brief Secondary file references parsed from [FILES].
      * @details Mirrors legacy SWMM5's TFile struct array — rainfall,

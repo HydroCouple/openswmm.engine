@@ -263,7 +263,10 @@ TEST_F(ReactionsConfigTest, UndeclaredSpeciesReferenceFailsOpen) {
                                 "[REACTION_PIPES]\nRATE  NOPE  -1.0 * NOPE\n");
     write_deck("_rx_badref.inp", "org.hydrocouple.openswmm.reactions  config=\"_rx_badref.rxn\"");
     EXPECT_NE(open_deck("_rx_badref.inp", "_rx_badref.rpt", "_rx_badref.out"), SWMM_OK);
-    EXPECT_TRUE(contains(as_cpp_engine(engine_).context().errors, "undeclared species 'NOPE'"));
+    // Legacy's code, with the file and the row's line in the text (benchmarks #10 P9b d2).
+    EXPECT_TRUE(contains(as_cpp_engine(engine_).context().errors,
+                         "ERROR 209: undefined object NOPE in [REACTION_PIPES] of _rx_badref.rxn "
+                         "line 4: species"));
     std::remove("_rx_badref.inp");
     std::remove("_rx_badref.rxn");
 }
@@ -273,8 +276,9 @@ TEST_F(ReactionsConfigTest, PollutantNameCollisionFailsOpen) {
     write_rxn("_rx_coll.rxn", "[REACTION_SPECIES]\nBULK TSS MG\n");
     write_deck("_rx_coll.inp", "org.hydrocouple.openswmm.reactions  config=\"_rx_coll.rxn\"");
     EXPECT_NE(open_deck("_rx_coll.inp", "_rx_coll.rpt", "_rx_coll.out"), SWMM_OK);
-    EXPECT_TRUE(
-        contains(as_cpp_engine(engine_).context().errors, "collides with an existing pollutant"));
+    EXPECT_TRUE(contains(as_cpp_engine(engine_).context().errors,
+                         "ERROR 207: duplicate ID name TSS in [REACTION_SPECIES] of _rx_coll.rxn "
+                         "line 2: species (a pollutant or species has the name)"));
     std::remove("_rx_coll.inp");
     std::remove("_rx_coll.rxn");
 }
@@ -407,18 +411,28 @@ TEST_F(ReactionsConfigTest, NodeLinkQualityRowsParse) {
 // leaves ctx.reactions fully clean (the R2 lesson re-applied to the new
 // vectors) and the species registry at the pollutant block only.
 TEST_F(ReactionsConfigTest, NodeLinkQualityErrorsAreLoudAndTransactional) {
+    // Each error names the file and the row's line between its section and v6's words,
+    // with legacy's code when a token is at fault (benchmarks #10 P9b d2).
     struct Case {
         const char* tag;
         const char* rows;
-        const char* needle;
+        const char* head; ///< the error before " of <file> line N"
+        int line;
+        const char* tail;
     };
     const Case cases[] = {
-        {"uelem", "NODE NOPE HOCL 1.0\n", "unknown node 'NOPE'"},
-        {"ulink", "LINK NOPE HOCL 1.0\n", "unknown link 'NOPE'"},
-        {"uspec", "NODE J0 NOPE 1.0\n", "undeclared species 'NOPE'"},
-        {"dup", "NODE J0 HOCL 1.0\nNODE J0 HOCL 2.0\n", "duplicate row"},
-        {"neg", "NODE J0 HOCL -1.0\n", "bad value for 'HOCL'"},
-        {"scope", "CELL J0 HOCL 1.0\n", "not GLOBAL, NODE, or LINK"},
+        {"uelem", "NODE NOPE HOCL 1.0\n", "ERROR 209: undefined object NOPE in [REACTION_QUALITY]",
+         4, ": node."},
+        {"ulink", "LINK NOPE HOCL 1.0\n", "ERROR 209: undefined object NOPE in [REACTION_QUALITY]",
+         4, ": link."},
+        {"uspec", "NODE J0 NOPE 1.0\n", "ERROR 209: undefined object NOPE in [REACTION_QUALITY]", 4,
+         ": species."},
+        {"dup", "NODE J0 HOCL 1.0\nNODE J0 HOCL 2.0\n", "[REACTION_QUALITY]", 5,
+         ": duplicate row for 'HOCL' at node 'J0'."},
+        {"neg", "NODE J0 HOCL -1.0\n", "ERROR 211: invalid number -1.0 in [REACTION_QUALITY]", 4,
+         ": value for 'HOCL' (>= 0)."},
+        {"scope", "CELL J0 HOCL 1.0\n", "ERROR 205: invalid keyword CELL in [REACTION_QUALITY]", 4,
+         ": scope (GLOBAL|NODE|LINK)."},
     };
     for (const auto& c : cases) {
         SWMM_Engine e = swmm_engine_create();
@@ -433,7 +447,9 @@ TEST_F(ReactionsConfigTest, NodeLinkQualityErrorsAreLoudAndTransactional) {
         EXPECT_NE(swmm_engine_open(e, inp.c_str(), rpt.c_str(), nullptr, nullptr), SWMM_OK)
             << c.tag;
         const auto& ctx = as_cpp_engine(e).context();
-        EXPECT_TRUE(contains(ctx.errors, c.needle)) << c.tag;
+        const std::string needle =
+            std::string(c.head) + " of " + rxn + " line " + std::to_string(c.line) + c.tail;
+        EXPECT_TRUE(contains(ctx.errors, needle)) << c.tag << ": " << needle;
         // Transactional: nothing committed.
         EXPECT_FALSE(ctx.reactions.configured) << c.tag;
         EXPECT_TRUE(ctx.reactions.init_elem_idx.empty()) << c.tag;
@@ -615,7 +631,9 @@ TEST_F(ReactionsConfigTest, UnpopulatedHydraulicVariablesAreRefused) {
                                  "[REACTION_TANKS]\nRATE  A  -KW * A\n");
     write_deck("_rx_hv_term.inp", "org.hydrocouple.openswmm.reactions  config=\"_rx_hv_term.rxn\"");
     EXPECT_NE(open_deck("_rx_hv_term.inp", "_rx_hv_term.rpt", "_rx_hv_term.out"), SWMM_OK);
-    EXPECT_TRUE(contains(as_cpp_engine(engine_).context().errors, "[REACTION_TERMS] 'KW'"));
+    EXPECT_TRUE(contains(as_cpp_engine(engine_).context().errors,
+                         "ERROR 233: invalid math expression in [REACTION_TERMS] of "
+                         "_rx_hv_term.rxn line 4: 'KW'"));
 }
 
 TEST_F(ReactionsConfigTest, PopulatedHydraulicVariablesStayAccepted) {

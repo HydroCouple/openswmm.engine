@@ -209,6 +209,7 @@ struct ReactionData {
         std::string tag, expression;
         ReactionExprForm form = ReactionExprForm::NONE;
         RxExprSpan compiled;
+        int line = 0; ///< the row's file line (config_file's, or the .inp's); 0 = none
     };
     std::vector<SubsurfaceLaw> subsurface_laws;
 
@@ -340,6 +341,10 @@ struct ReactionData {
     MsxSurfaceData surface;
 
     bool configured = false; ///< a reactions component applied
+
+    /// The component file the rows came from, as the .inp names it; empty for rows of the .inp
+    /// or the API. A row error found later names it with the row's line (benchmarks #10 P9b d2).
+    std::string config_file;
 
     /**
      * @brief Count authored reaction species.

@@ -591,7 +591,10 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
         for (const auto& spec : ctx_.process_component_specs)
             if (spec.id == "org.hydrocouple.openswmm.reactions")
                 reactions_registered = true;
-        transport::applyEmbeddedReactionSections(ctx_, reactions_registered, errs);
+        // An embedded row's error is reported at its .inp row (benchmarks #10 P9b slice d2):
+        // (section, line) of each error in errs, index-parallel (missing: no row).
+        std::vector<std::pair<std::string, int>> err_rows;
+        transport::applyEmbeddedReactionSections(ctx_, reactions_registered, errs, &err_rows);
 
         // E5a: [TRANSPORT_BOUNDARIES]/[TRANSPORT_SOURCES] rows reference MSX
         // species by NAME, and the reactions component may apply before OR
@@ -617,11 +620,15 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
         }
 
         if (!errs.empty()) {
-            for (const auto& e : errs)
-                ctx_.errors.push_back(e);
+            err_rows.resize(errs.size());
+            for (std::size_t i = 0; i < errs.size(); ++i)
+                ctx_.push_error_at(errs[i], err_rows[i].first, err_rows[i].second);
             if (!lenient_open_ || metadata_only_) {
                 ctx_.error_code = SWMM_ERR_PARSE;
                 ctx_.error_message = errs.front();
+                // The report gives each located error its row, as the final gate does.
+                input::InputReader::locate_row_errors(ctx_, inp_path ? inp_path : "");
+                input::InputReader::read_error_rows(ctx_, inp_path ? inp_path : "");
                 write_open_failure_report();
                 return SWMM_ERR_PARSE;
             }

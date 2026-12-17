@@ -65,6 +65,11 @@ namespace openswmm::components {
 struct ComponentConfigSections {
     std::string source_path; ///< resolved absolute/effective path
     std::vector<std::pair<std::string, std::vector<std::string>>> sections;
+    /// The file line of each row of each section, beside `sections` (0 or missing = none).
+    std::vector<std::vector<int>> lines;
+    /// The file as the .inp names it (config="..."), for a row error's text (owner D-1,
+    /// benchmarks #10 P9b slice d); empty for text from the API or the .inp itself.
+    std::string name;
 
     /** @brief Borrow the first exact section-tag match.
      * @param upper_tag Already uppercase tag with exact interior spacing; this helper
@@ -74,6 +79,14 @@ struct ComponentConfigSections {
         for (const auto& s : sections)
             if (s.first == upper_tag)
                 return &s.second;
+        return nullptr;
+    }
+
+    /** @brief The file lines of the rows find(@p upper_tag) returns, or null when none. */
+    const std::vector<int>* find_lines(const std::string& upper_tag) const {
+        for (std::size_t i = 0; i < sections.size() && i < lines.size(); ++i)
+            if (sections[i].first == upper_tag)
+                return &lines[i];
         return nullptr;
     }
 };

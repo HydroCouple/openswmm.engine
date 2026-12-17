@@ -23,6 +23,27 @@ retroactive.
 
 ## [Unreleased]
 
+- **A reactions file lists every bad row with legacy's code, naming the file and line; embedded `[REACTION_*]` rows are
+  reported at their .inp row; and a `[REACTION_SUBSURFACE]` TAG or CELL and a MASSFLUX species' units are checked when
+  the model opens.** A refused .rxn row had v6's own message with no code or line (`undeclared species 'NOPE'`,
+  `bad value for 'HOCL'`), some naming the field rather than the token, listed in the order the sections are read.
+  Now a token at fault takes legacy's code (203, 205, 207, 209, 211) with v6's words after the file and line
+  (`ERROR 209: undefined object NOPE in [REACTION_PIPES] of model.rxn line 4: species (declare it in
+  [REACTION_SPECIES]).`), a rule with no token keeps v6's text after them, a row keeps its first error, and the rows are
+  listed in file order (owner, 2026-12-15). The same rows embedded in the .inp are reported at their row (`at line N of
+  [REACTION_PIPES] section:`); text given to `swmm_reactions_check_text` / `swmm_reactions_apply_text` has the code
+  and no line. An expression that does not compile is ERROR 233 at its row, as in `[TREATMENT]`, and a
+  `[REACTION_BUILDUP]` or SUBCATCHMENT law names its own section instead of "Surface reaction". Read differently: a
+  `[REACTION_OPTIONS]` key with no value was skipped and is ERROR 203; a hexadecimal number (`0x10`) was read and is
+  ERROR 211, as in every other section. A `[REACTION_SUBSURFACE]` TAG no cell has, or a CELL beyond the mesh, is
+  ERROR 209 at the open, and a `[GW_BOUNDARY_QUALITY]` MASSFLUX row whose species' units are not an amount (MG, UG, G,
+  KG, MOL, MMOL, UMOL, COUNT or #, per L or not) is ERROR 205 naming the units at that row; both were refused only
+  when the run started. In SWMMVis's lenient open the rows are listed and the model loads without its reactions. Of
+  the 5,721 local files with reactions rows (44,000 rows), none has a lone option key, a hexadecimal number or a
+  MASSFLUX species without an amount, and the 24 subsurface TAG/CELL rows (copies of one test deck) resolve.
+  `NumberFields.SixOnlyReactionReadersNameWords`; the reactions config tests now expect the coded texts
+  (openswmm.engine.benchmarks#10).
+
 - **A `[2D_MESH_FILE]` .2dm lists every bad row, each naming the file and line, and its rows' names are checked when the
   model opens.** The open stopped at the .2dm's first bad row with one message (`2D_MESH_FILE: error reading '<path>':
   ...`). Now each refused row is listed with its legacy code, the file as the .inp names it and the row's line in the
