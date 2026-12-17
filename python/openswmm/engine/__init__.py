@@ -325,7 +325,7 @@ from ._enums import (
     # Nodes / editing
     DividerType, RefType,
     # Tables / model files
-    TableType, BoundaryCode, FilePathRole, UserFlagType,
+    TableType, SeriesQuantity, BoundaryCode, FilePathRole, UserFlagType,
     # Transport processes — heat, water age, reactions
     HeatFluxModule, HeatShortwaveMode, HeatRadiativeParam, HeatSolarParam,
     HeatCloudParam, HeatSourceKind, HeatSedimentParam, HeatAttr, HeatOverrideScope,
@@ -410,7 +410,7 @@ __all__ = [
     "SurfaceForcingMode", "SurfaceBoundaryType",
     "SurfaceInfilMethod", "SurfaceInfilDest", "NodeCoupling2DType",
     "DividerType", "RefType",
-    "TableType", "BoundaryCode", "FilePathRole", "UserFlagType",
+    "TableType", "SeriesQuantity", "BoundaryCode", "FilePathRole", "UserFlagType",
     # --- Enumerations: transport processes ---
     "HeatFluxModule", "HeatShortwaveMode", "HeatRadiativeParam", "HeatSolarParam",
     "HeatCloudParam", "HeatSourceKind", "HeatSedimentParam", "HeatAttr",

@@ -942,6 +942,21 @@ class TableType(IntEnum):
     CURVE_XPOLYGON = 13
 
 
+class SeriesQuantity(IntEnum):
+    """What a time series' values are, from ``swmm_timeseries_get_quantity``."""
+
+    UNUSED = -2
+    MIXED = -1
+    NO_PROJECT_UNIT = 0
+    RAINFALL = 1
+    RAIN_DEPTH = 2
+    FLOW = 3
+    LENGTH = 4
+    EVAPORATION = 5
+    TEMPERATURE = 6
+    FLOW_PER_LENGTH = 7
+
+
 class BoundaryCode(IntEnum):
     """Verdict of ``validate_boundary`` on a POLYGON boundary."""
 

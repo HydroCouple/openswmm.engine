@@ -33,6 +33,7 @@
 #include <openswmm/engine/openswmm_nodes.h>
 #include <openswmm/engine/openswmm_pollutants.h>
 #include <openswmm/engine/openswmm_subcatchments.h>
+#include <openswmm/engine/openswmm_tables.h>
 
 #include <openswmm/legacy/engine/openswmm_solver.h>
 
@@ -1298,6 +1299,38 @@ TEST(UnitsChangeTables, SeriesAndCurvesFollowTheirConsumers) {
         EXPECT_EQ(reviewed.count(name), 1u) << name << " must be listed\n" << joined(c.reviews);
     for (const char* name : {"TIMESERIES QIN", "TIMESERIES STG", "CURVES CTRL_C"})
         EXPECT_EQ(reviewed.count(name), 0u) << name;
+}
+
+// swmm_timeseries_get_quantity() reads the same lookup: each series names what its users read it
+// as, and an unused or a mixed one says so.
+TEST(UnitsChangeTables, SeriesQuantityFollowsTheConsumers) {
+    const fs::path inp = outDir() / "e4_series_quantity.inp";
+    spit(inp, seriesDeck(true));
+    const fs::path rpt = outDir() / "e4_series_quantity.rpt";
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(e, inp.string().c_str(), rpt.string().c_str(), nullptr, nullptr),
+              SWMM_OK);
+    const std::map<std::string, int> expected = {
+        {"RAIN_I", SWMM_SERIES_RAINFALL},     {"RAIN_V", SWMM_SERIES_RAIN_DEPTH},
+        {"RAIN_C", SWMM_SERIES_RAIN_DEPTH},   {"QIN", SWMM_SERIES_FLOW},
+        {"CIN", SWMM_SERIES_NO_PROJECT_UNIT}, {"MIN", SWMM_SERIES_NO_PROJECT_UNIT},
+        {"STG", SWMM_SERIES_LENGTH},          {"EVTS", SWMM_SERIES_EVAPORATION},
+        {"TEMPTS", SWMM_SERIES_TEMPERATURE},  {"RULE_TS", SWMM_SERIES_NO_PROJECT_UNIT},
+        {"UNUSED", SWMM_SERIES_UNUSED},       {"MIXED", SWMM_SERIES_MIXED}};
+    for (const auto& [name, q] : expected) {
+        int got = -99;
+        EXPECT_EQ(swmm_timeseries_get_quantity(e, swmm_table_index(e, name.c_str()), &got), SWMM_OK)
+            << name;
+        EXPECT_EQ(got, q) << name;
+    }
+    int got = 0;
+    EXPECT_EQ(swmm_timeseries_get_quantity(e, swmm_table_index(e, "CTRL_C"), &got),
+              SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_timeseries_get_quantity(e, -1, &got), SWMM_ERR_BADINDEX);
+    EXPECT_EQ(swmm_timeseries_get_quantity(e, 0, nullptr), SWMM_ERR_BADPARAM);
+    EXPECT_EQ(swmm_timeseries_get_quantity(nullptr, 0, &got), SWMM_ERR_BADHANDLE);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
 }
 
 // Without the mixed consumers the converted model computes what the original computed.

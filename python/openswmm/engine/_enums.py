@@ -1122,6 +1122,38 @@ class TableType(IntEnum):
     CURVE_XPOLYGON = 13
 
 
+class SeriesQuantity(IntEnum):
+    """What a time series' values are, from C{swmm_timeseries_get_quantity}.
+
+    Read from the inputs that use the series; the same lookup decides how a
+    flow-units change converts it. Mirrors C{SWMM_SeriesQuantity}.
+
+    @cvar UNUSED: No input uses the series.
+    @cvar MIXED: Inputs that read different quantities use it.
+    @cvar NO_PROJECT_UNIT: Read in a unit that does not follow FLOW_UNITS
+        (a concentration or mass inflow, a buildup scale, a control-rule
+        value, a groundwater flow in m3/s).
+    @cvar RAINFALL: Rain intensity, in/hr or mm/hr.
+    @cvar RAIN_DEPTH: Rain volume or cumulative rain, in or mm.
+    @cvar FLOW: Flow in the model's flow units.
+    @cvar LENGTH: Stage or head, ft or m.
+    @cvar EVAPORATION: Evaporation rate, in/day or mm/day.
+    @cvar TEMPERATURE: Air or dew-point temperature, deg F or deg C.
+    @cvar FLOW_PER_LENGTH: 2D boundary flow, flow units per metre of edge.
+    """
+
+    UNUSED = -2
+    MIXED = -1
+    NO_PROJECT_UNIT = 0
+    RAINFALL = 1
+    RAIN_DEPTH = 2
+    FLOW = 3
+    LENGTH = 4
+    EVAPORATION = 5
+    TEMPERATURE = 6
+    FLOW_PER_LENGTH = 7
+
+
 class BoundaryCode(IntEnum):
     """Verdict of :func:`openswmm.engine.validate_boundary` on a POLYGON boundary.
 

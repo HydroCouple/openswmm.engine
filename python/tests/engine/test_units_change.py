@@ -3,6 +3,7 @@
 Convert restates every number in the new units, so a length reads back in
 meters and a CFS -> CMS -> CFS round trip returns the authored value. Keep
 changes only the option: the stored number is re-read in the new units.
+TimeSeries.quantity reads the consumer lookup the convert uses (2026-12-17).
 
 Outputs go to ``tests/_artifacts/`` for review.
 """
@@ -14,7 +15,7 @@ import shutil
 import unittest
 
 try:
-    from openswmm.engine import FlowUnits, ModelEditor, Solver
+    from openswmm.engine import FlowUnits, ModelEditor, SeriesQuantity, Solver
 except ImportError as _exc:  # pragma: no cover - environment dependent
     raise unittest.SkipTest(f"requires compiled engine: {_exc}")
 
@@ -60,6 +61,12 @@ class TestChangeFlowUnits(unittest.TestCase):
         self.assertTrue(result.reloaded)
         self.assertEqual(solver.flow_units, FlowUnits.CMS)
         self.assertEqual(solver.nodes[0].invert_elev, invert)
+
+    def test_series_quantity_follows_its_users(self):
+        tables = self._solver().tables
+        # 2-yr feeds a VOLUME rain gage; 10-yr is in the model but nothing uses it.
+        self.assertEqual(tables.as_timeseries("2-yr").quantity, SeriesQuantity.RAIN_DEPTH)
+        self.assertEqual(tables.as_timeseries("10-yr").quantity, SeriesQuantity.UNUSED)
 
 
 if __name__ == "__main__":

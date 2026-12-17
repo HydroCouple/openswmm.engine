@@ -41,6 +41,7 @@
 #include "../core/SimulationContext.hpp"
 #include "../core/UnitConversion.hpp"
 #include "../core/openswmm_api_common.hpp"
+#include "../../../include/openswmm/engine/openswmm_tables.h"
 #include "../data/StorageGeometry.hpp"
 #include "../hydraulics/ForceMain.hpp"
 #include "../input/InputParseUtils.hpp"
@@ -2158,6 +2159,62 @@ int changeFlowUnits(SWMMEngine& engine, FlowUnits new_units, Mode mode, bool dry
         details.push_back(std::move(d));
     summary.rules_changed = c.rules_changed;
     summary.review_items = c.review_items;
+    return SWMM_OK;
+}
+
+int seriesQuantity(SWMMEngine& engine, int table, int& quantity) {
+    auto& ctx = engine.context();
+    const auto& T = ctx.tables.tables;
+    if (table < 0 || static_cast<std::size_t>(table) >= T.size())
+        return SWMM_ERR_BADINDEX;
+    if (T[static_cast<std::size_t>(table)].type != TableType::TIMESERIES)
+        return SWMM_ERR_BADPARAM;
+
+    // The convert path's lookup, on a count-only context that keeps the current units.
+    std::vector<UnitsChangeDetail> unused;
+    const int fu = static_cast<int>(ctx.options.flow_units);
+    const int sys = ucf::getUnitSystem(fu);
+    Context c{engine, ctx, fu, fu, sys, sys, false, unused};
+    RuleNames names;
+    std::vector<RuleRewrite> rules;
+    for (const auto& block : ctx.control_rules.rule_text)
+        rules.push_back(rewriteRule(c, block, names));
+    const Uses uses = consumers(c, rules);
+
+    std::set<Quantity> kinds;
+    if (const auto it = uses.find(table); it != uses.end())
+        for (const auto& u : it->second)
+            kinds.insert(u.q);
+    if (kinds.size() != 1) {
+        quantity = kinds.empty() ? SWMM_SERIES_UNUSED : SWMM_SERIES_MIXED;
+        return SWMM_OK;
+    }
+    switch (*kinds.begin()) {
+    case Quantity::Rainfall:
+        quantity = SWMM_SERIES_RAINFALL;
+        break;
+    case Quantity::RainDepth:
+        quantity = SWMM_SERIES_RAIN_DEPTH;
+        break;
+    case Quantity::Flow:
+        quantity = SWMM_SERIES_FLOW;
+        break;
+    case Quantity::Length:
+        quantity = SWMM_SERIES_LENGTH;
+        break;
+    case Quantity::EvapRate:
+        quantity = SWMM_SERIES_EVAPORATION;
+        break;
+    case Quantity::Temperature:
+        quantity = SWMM_SERIES_TEMPERATURE;
+        break;
+    case Quantity::FlowPerLength:
+        quantity = SWMM_SERIES_FLOW_PER_LENGTH;
+        break;
+    default:
+        quantity = SWMM_SERIES_NO_PROJECT_UNIT;
+        break;
+    }
     return SWMM_OK;
 }
 

@@ -133,6 +133,11 @@ retroactive.
   unit system is refused when a 2D mesh is stored in feet; mesh and map coordinates are never
   rescaled. A dry run reports the sections, rules and review items without changing anything;
   `swmm_model_units_change_detail()` reads them. Python: `ModelEditor.change_flow_units()`.
+- **New `swmm_timeseries_get_quantity()` says what a time series' values are** (rain intensity or
+  depth, flow, stage, evaporation, temperature, 2D boundary flow per metre, a value outside the
+  project units), from the inputs that use the series, or that it is unused or used as different
+  quantities. It is the lookup `swmm_model_change_flow_units()` converts a series by, so an editor
+  can label a series in the model's units. Python: `TimeSeries.quantity` (`SeriesQuantity`).
 
 - **A stiff 2D-coupled junction under the default EXPLICIT node continuity takes a Newton step:
   results change for 2D-coupled models whose coupled junctions answer slower than their links.**

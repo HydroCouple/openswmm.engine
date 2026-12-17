@@ -146,6 +146,17 @@ enum class Mode : int { KeepValues = 0, ConvertValues = 1 };
 int changeFlowUnits(SWMMEngine& engine, FlowUnits new_units, Mode mode, bool dry_run,
                     Summary& summary, std::vector<UnitsChangeDetail>& details);
 
+/**
+ * @brief The quantity a time series' values are read as (see swmm_timeseries_get_quantity()):
+ *        the consumer lookup changeFlowUnits() converts the series by.
+ *
+ * @param[in] engine Engine with a parsed model.
+ * @param[in] table Table index of a time series.
+ * @param[out] quantity SWMM_SeriesQuantity.
+ * @return SWMM_OK; SWMM_ERR_BADINDEX for an index out of range; SWMM_ERR_BADPARAM for a curve.
+ */
+int seriesQuantity(SWMMEngine& engine, int table, int& quantity);
+
 } // namespace openswmm::edit::units
 
 #endif // OPENSWMM_ENGINE_UNITS_CHANGE_HPP

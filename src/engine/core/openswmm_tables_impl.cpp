@@ -28,6 +28,7 @@
 
 #include "openswmm_api_common.hpp"
 #include "../edit/ObjectDeleter.hpp"
+#include "../edit/UnitsChange.hpp"
 #include "../../../include/openswmm/engine/openswmm_tables.h"
 #include "StringCase.hpp"
 #include "../hydraulics/XSectBoundary.hpp"
@@ -419,6 +420,15 @@ SWMM_ENGINE_API int swmm_timeseries_set_relative_info(SWMM_Engine engine, int id
     tbl.n_relative = std::min(n_relative, static_cast<int>(tbl.x.size()));
     tbl.rel_anchor = anchor;
     return SWMM_OK;
+}
+
+SWMM_ENGINE_API int swmm_timeseries_get_quantity(SWMM_Engine engine, int idx, int* quantity) {
+    CHECK_HANDLE(engine);
+    auto* eng = to_engine(engine);
+    CHECK_INDEX(idx >= 0 && idx < eng->context().n_tables());
+    if (!quantity)
+        return SWMM_ERR_BADPARAM;
+    return openswmm::edit::units::seriesQuantity(*eng, idx, *quantity);
 }
 
 // ============================================================================
