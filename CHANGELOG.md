@@ -551,6 +551,15 @@ retroactive.
   solves with the uncapped inflow, so this departs from it; the legacy engine carries the same change to
   keep report parity. Found by Robert Dickinson as SWMM5 Lean finding 28. (#273)
 
+- **A partly open V-notch weir's submerged center uses the rectangle's exponent (both
+  engines).** A V-notch weir with a setting below 1 is routed as a trapezoid: a rectangular
+  center of width W(y) at the gate's bottom (`q1 = Cd W h^1.5`) and the triangular sides
+  (`q2 = Cd2 s h^2.5`). Villemonte's submergence factor `(1 - (h2/h1)^n)^0.385` takes `n`
+  from each part's free-flow law, and EPA SWMM 5.2.4 looked it up by the weir's input type,
+  so the center was corrected with the triangle's 2.5 instead of 1.5: at a submergence ratio
+  of 0.5 that is 10 % more flow through the center (SWMM 5 Lean finding 18). Fully open
+  V-notch weirs, every other weir type and unsubmerged flow are unchanged. This departs from
+  EPA SWMM 5.2.4. (#288)
 - **A grate inlet's frontal capture efficiency is floored at zero (both engines).** HEC-22
   Eq. 4-18, `Rf = 1 - 0.09 (V - Vo)`, is a fit that turns negative once the street velocity
   passes the splash-over velocity by 11.1 ft/s, and EPA SWMM 5.2.4 never floors it, so a

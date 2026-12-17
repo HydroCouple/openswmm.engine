@@ -1440,14 +1440,17 @@ void StructureSolver::computeWeirFlowK(SimulationContext& ctx, double* node_new_
             }
 
             // Villemonte submergence correction — legacy weir_getInflow
-            // link.c:2306-2315: applied PER COMPONENT with the weir-type
-            // power {1.5, 5/3, 2.5, 1.5} for q1 and the V-notch power 2.5
-            // for q2; the ratio uses the RAW heads above the crest (not the
-            // surcharge-capped head).
+            // link.c:2306-2315: applied PER COMPONENT with the effective
+            // weir type's power {1.5, 5/3, 2.5, 1.5} for q1 and the V-notch
+            // power 2.5 for q2; the ratio uses the RAW heads above the crest
+            // (not the surcharge-capped head). A partly open V-notch is
+            // routed as a trapezoid, so its center takes the rectangle's 1.5,
+            // not the notch's 2.5 (#288).
             if (hgl2 > hcrest) {
                 static const double weirPower[4] = {1.5, 5.0 / 3.0, 2.5, 1.5};
                 double ratio = (hgl2 - hcrest) / (hgl1 - hcrest);
-                double wp = (wt >= 0 && wt < 4) ? weirPower[wt] : 1.5;
+                const int wt_eff = (wt == 2 && setting < 1.0) ? 3 : wt;
+                double wp = (wt_eff >= 0 && wt_eff < 4) ? weirPower[wt_eff] : 1.5;
                 if (!siStructureLaws(ctx)) {
                     q1 *= std::pow(1.0 - std::pow(ratio, wp), 0.385);
                     if (q2 > 0.0)

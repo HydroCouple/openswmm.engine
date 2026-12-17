@@ -2492,6 +2492,9 @@ add_gtest_unit(test_engine_hotstart_legacy_node_volume test_hotstart_legacy_node
 # A weir between two equal heads runs in reverse, as in legacy
 # (benchmarks 392-nodes).
 add_gtest_unit(test_engine_weir_equal_heads test_weir_equal_heads.cpp)
+# A partly open V-notch weir's submerged center uses the rectangle's
+# exponent (#288); both engines on one deck.
+add_gtest_unit(test_engine_weir_partly_open_vnotch test_weir_partly_open_vnotch.cpp)
 # Under IGNORE_ROUTING a conduit with an initial flow starts as legacy's
 # does (benchmarks 3525-nodes).
 add_gtest_unit(test_engine_ignore_routing_initial_state test_ignore_routing_initial_state.cpp)

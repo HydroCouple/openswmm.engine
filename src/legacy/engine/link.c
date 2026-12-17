@@ -2348,6 +2348,7 @@ double weir_getInflow(int j) {
     double y;      // water depth in weir (ft)
     double dir;    // direction multiplier
     double ratio;
+    int wType;                     // effective weir type (a partly open V-notch is a trapezoid)
     double weirPower[] = {1.5,     // transverse weir
                           5. / 3., // side flow weir
                           2.5,     // v-notch weir
@@ -2431,10 +2432,14 @@ double weir_getInflow(int j) {
     //     and end sections (q2) of weir
     weir_getFlow(j, k, head, dir, Link[j].hasFlapGate, &q1, &q2);
 
-    // --- apply Villemonte eqn. to correct for submergence
+    // --- apply Villemonte eqn. to correct for submergence; the center of a
+    //     partly open V-notch is the trapezoid's rectangle, power 1.5 (#288)
     if (h2 > hcrest) {
+        wType = Weir[k].type;
+        if (wType == VNOTCH_WEIR && Link[j].setting < 1.0)
+            wType = TRAPEZOIDAL_WEIR;
         ratio = (h2 - hcrest) / (h1 - hcrest);
-        q1 *= pow((1.0 - pow(ratio, weirPower[Weir[k].type])), 0.385);
+        q1 *= pow((1.0 - pow(ratio, weirPower[wType])), 0.385);
         if (q2 > 0.0)
             q2 *= pow((1.0 - pow(ratio, weirPower[VNOTCH_WEIR])), 0.385);
     }
