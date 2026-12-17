@@ -211,12 +211,14 @@ double culvert_getInflow(int j, double q0, double h) {
     culvert.yFull = culvert.xsect->yFull;
     culvert.ad = culvert.xsect->aFull * sqrt(culvert.yFull);
 
-    // --- slope correction factor (-7 for mitered inlets, 0.5 for others)
+    // --- slope correction factor, subtracted from HW/D below: HDS-5's Ks
+    //     is -0.5 for every inlet except the mitered ones (5, 37, 46), where
+    //     it is +0.7. EPA SWMM 5.2.4 carried -7.0, ten times HDS-5 (#281).
     switch (code) {
     case 5:
     case 37:
     case 46:
-        culvert.scf = -7.0 * Conduit[k].slope;
+        culvert.scf = -0.7 * Conduit[k].slope;
         break;
     default:
         culvert.scf = 0.5 * Conduit[k].slope;

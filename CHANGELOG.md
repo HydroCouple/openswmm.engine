@@ -551,6 +551,13 @@ retroactive.
   solves with the uncapped inflow, so this departs from it; the legacy engine carries the same change to
   keep report parity. Found by Robert Dickinson as SWMM5 Lean finding 28. (#273)
 
+- **A culvert mitered to its slope (inlet codes 5, 37, 46) now uses HDS-5's slope correction (both
+  engines).** The FHWA inlet-control equations carry a slope term `Ks * S` with `Ks = -0.5` for
+  every inlet and `+0.7` for the mitered ones; EPA SWMM 5.2.4 uses `+7.0`, ten times HDS-5, so a
+  mitered inlet on a 2 % slope demanded 0.38 ft more headwater for 60 cfs through a 3 ft pipe
+  (6.01 ft against HDS-5's 5.63 ft; SWMM 5 Lean finding 14). Both engines now use `+0.7 S`.
+  Culverts with any other inlet code, and decks without culverts, are byte-identical (both
+  corpora). This departs from EPA SWMM 5.2.4. (#281)
 - **A `CLOCKTIME =` control premise now matches on both sides of midnight (both engines).** The
   time of day lives on a circle, but the half-step equality window `[target - h/2, target + h/2)`
   was never wrapped round the day, so for `CLOCKTIME = 00:00:00` the half before midnight was never

@@ -172,6 +172,9 @@ if(OPENSWMM_BUILD_UNIT_TESTS)
     add_test(NAME test_legacy_solver_minimum_step
         COMMAND $<TARGET_FILE:test_solver_minimum_step>
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
+    add_test(NAME test_legacy_solver_culvert_inlet
+        COMMAND $<TARGET_FILE:test_solver_culvert_inlet>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
     add_test(NAME test_legacy_solver_size_code_overrides
         COMMAND $<TARGET_FILE:test_solver_size_code_overrides>
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/unit/legacy/engine/data)
@@ -259,6 +262,7 @@ if(OPENSWMM_BUILD_UNIT_TESTS)
         test_legacy_solver_xsect_error_names_link
         test_legacy_solver_controls
         test_legacy_solver_minimum_step
+        test_legacy_solver_culvert_inlet
         test_legacy_solver_size_code_overrides
         test_legacy_solver_slot_area_monotonic
         test_legacy_solver_slot_rapid_fill

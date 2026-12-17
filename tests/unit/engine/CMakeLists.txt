@@ -845,6 +845,8 @@ add_gtest_unit(test_engine_controls
     test_control_rule_runtime_add.cpp
     test_controls_legacy_parity.cpp
 )
+# Culvert inlet control against HDS-5 hand values (#281).
+add_gtest_unit(test_engine_culvert_inlet test_culvert_inlet.cpp)
 # Both [TRANSECTS] X1 line layouts, 10 items (GUI) and 11 (manual) (code review IO-29, #173).
 add_gtest_unit(test_engine_transect_x1_layouts test_transect_x1_layouts.cpp)
 # Transect right end wall in the wetted perimeter (code review NUM-24, #169).

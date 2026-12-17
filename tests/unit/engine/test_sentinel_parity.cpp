@@ -42,6 +42,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include <openswmm/engine/openswmm_climate.h>
 #include <openswmm/engine/openswmm_engine.h>
@@ -785,4 +786,47 @@ TEST(SentinelParityRdii, UnitHydrographWithZeroKRuns) {
     std::string rpt;
     EXPECT_EQ(run_model("sentinel_rdii_k_zero", rpt), SWMM_OK) << rpt;
     EXPECT_FALSE(contains(rpt, "ERROR")) << rpt;
+}
+
+// ---------------------------------------------------------------------------
+// #281 (SWMM 5 Lean finding 14): a 3 ft CMP culvert mitered to a 2 % slope
+// (inlet code 5) under a steady 60 cfs is inlet-controlled and submerged
+// (Q/(A sqrt D) = 4.90 > 4), so the upstream depth settles at HDS-5's
+// headwater HW/D = c (Q/(A sqrt D))^2 + Y + 0.7 S = 1.876, 5.63 ft. EPA SWMM
+// 5.2.4 carries +7.0 S for the mitered inlets, ten times HDS-5, and both
+// engines settled at 6.01 ft. The fixture is shared with the legacy test.
+// ---------------------------------------------------------------------------
+namespace {
+// The Node Depth Summary row of one node, split on whitespace: name, type,
+// average, maximum, maximum HGL, days, hr:min, reported maximum.
+std::vector<std::string> node_depth_row(const std::string& rpt, const std::string& node) {
+    std::istringstream in(rpt);
+    std::string line;
+    bool in_table = false;
+    while (std::getline(in, line)) {
+        if (line.find("Node Depth Summary") != std::string::npos)
+            in_table = true;
+        if (!in_table)
+            continue;
+        std::istringstream ss(line);
+        std::vector<std::string> tok;
+        std::string t;
+        while (ss >> t)
+            tok.push_back(t);
+        if (!tok.empty() && tok[0] == node)
+            return tok;
+    }
+    return {};
+}
+} // namespace
+
+TEST(SentinelParityCulvert, MiteredInletUsesHds5SlopeCorrection) {
+    std::string rpt;
+    ASSERT_EQ(run_model("sentinel_culvert_mitered_inlet", rpt), SWMM_OK) << rpt;
+    const std::vector<std::string> row = node_depth_row(rpt, "J1");
+    ASSERT_EQ(row.size(), 8u) << rpt;
+    // The average and the reported depth are the steady headwater; the
+    // Maximum column holds the first step's filling spike in both engines.
+    EXPECT_NEAR(std::stod(row[2]), 5.63, 0.03) << rpt;
+    EXPECT_NEAR(std::stod(row[7]), 5.63, 0.03) << rpt;
 }
