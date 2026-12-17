@@ -11,7 +11,7 @@
  * twice: routing continuity -2.0 % in both engines at peaks 0.8 and 1.8, against 0.3 % at 0.5, where
  * no conduit is full. The inflow is now capped before the solve. Both engines run each deck in this
  * process and must close and agree. The decks and reports are written to
- * tests/unit/engine/data/kinwave_full (working directory tests/unit/engine/data).
+ * tests/unit/engine/data/kinwave_full_out (working directory tests/unit/engine/data).
  */
 
 #include <gtest/gtest.h>
@@ -90,10 +90,10 @@ double legacyRun(const std::string& base) {
 } // namespace
 
 TEST(KinwaveAboveFullFlow, ConduitPassesOnOnlyTheInflowItBooks) {
-    std::filesystem::create_directories("kinwave_full");
+    std::filesystem::create_directories("kinwave_full_out");
     // 0.5: no conduit full (control); 0.8: C1 above full flow; 1.8: C0 and C1 above full flow.
     for (const char* peak : {"0.5", "0.8", "1.8"}) {
-        const std::string base = std::string("kinwave_full/_273_CUTOFF_30s_peak") + peak;
+        const std::string base = std::string("kinwave_full_out/_273_CUTOFF_30s_peak") + peak;
         std::ofstream(base + ".inp") << kinwaveDeck(peak);
         const double v6 = currentRun(base);
         const double legacy = legacyRun(base);
