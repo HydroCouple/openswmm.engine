@@ -1480,15 +1480,15 @@ xarray as a supplementary group.
    row in `[DWF]` was added to the node's dry-weather flow instead of loading the
    pollutant. Both were already fixed upstream and arrived with the rebase.
 
-10. **Storage nodes and some 2D cells are rankings; 1D bands are calibrated on the fixtures and on Bellinge.**
+10. **Storage nodes, surcharged sewers and some 2D cells are rankings; other 1D bands are calibrated on the fixtures and on Bellinge.**
     Measured against Monte Carlo (member coverage / median width ratio, `NODE_CONTINUITY SEMI_IMPLICIT` unless noted):
     front passage 0.919 / 1.061; surcharged zero-storage chain 0.739 / 0.684 (ranking only since swmm6_rel ab848c45; 0.866 / 0.988 before); EPA Example 8 0.882 / 0.997; Bellinge
-    (10 members, 05:00–10:00): all 1D manholes 0.937 / 1.041, trunk transect 0.888 / 1.127, lateral cluster
-    0.880 / 1.094 with 10 of 10 within 1.5×. Storage nodes (Bellinge 0.757 / 0.798) and 2D street cells (0.531 / 0.181)
-    are rankings, not calibrated bands. At two Bellinge storages (G71F04R, G71F05R) the roughness field reaches 147 ft per unit
+    (10 members, 05:00–10:00, merged engine): all 1D manholes 0.936 / 1.038, lateral cluster
+    0.896 / 1.012 with 10 of 10 within 1.5×. The trunk transect (0.783 / 0.934; surcharged for most of the storm, see 10c),
+    storage nodes (0.751 / 0.782) and 2D street cells (0.450 / 0.139) are rankings, not calibrated bands. At two Bellinge storages (G71F04R, G71F05R) the roughness field reaches 147 ft per unit
     roughness deviation, so their bands are too wide; this is an open item. At manholes tied to a 2D pond, the rain-only band is near zero at G80O010,
     G70F62X and G70F11P (Monte Carlo 0.41–0.65 m), because the pond is not in the rain planes. See
-    `docs/uncertainty/VALIDATION.md`, "L-8/L-9 joint law".
+    `docs/uncertainty/VALIDATION.md`, "L-8/L-9 joint law" and "Bellinge on the merged engine (mc_v5)".
 
 10a. **Under `FLOW_ROUTING FV`, front timing and pumped networks are not calibrated.** The
     sidecar runs under the finite-volume solver: its inputs are derived from the published
