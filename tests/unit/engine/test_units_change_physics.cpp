@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <sstream>
 #include <string>
@@ -377,6 +378,34 @@ std::string joined(const std::vector<std::string>& v) {
     return s;
 }
 
+/// True when a WEIR row of @p inp's [DIVIDERS] is one legacy divider_validate refuses with ERROR
+/// 137 (node.c:1270-1276): dhMax or cWeir not positive, or the minimum flow above the full flow
+/// cWeir·dhMax^1.5, both in the deck's flow units. The converter leaves cWeir as authored (an
+/// unproven law) while the minimum flow and dhMax move, so a copy can be refused where its
+/// original was not.
+bool legacyRefusesWeirDivider(const fs::path& inp) {
+    std::istringstream in(slurp(inp));
+    std::string line;
+    bool dividers = false;
+    while (std::getline(in, line)) {
+        std::istringstream row(line.substr(0, line.find(';')));
+        const std::vector<std::string> tok{std::istream_iterator<std::string>(row), {}};
+        if (tok.empty())
+            continue;
+        if (tok[0].front() == '[') {
+            dividers = tok[0] == "[DIVIDERS]";
+            continue;
+        }
+        if (!dividers || tok.size() < 7 || tok[3] != "WEIR")
+            continue;
+        const double q_min = std::stod(tok[4]), dh_max = std::stod(tok[5]);
+        const double c_weir = std::stod(tok[6]);
+        if (dh_max <= 0.0 || c_weir <= 0.0 || q_min > c_weir * std::pow(dh_max, 1.5))
+            return true;
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // E6 micro-models: one per empirical law, authored in CFS.
 // ---------------------------------------------------------------------------
@@ -638,6 +667,16 @@ double physics(const std::string& name, const fs::path& inp, int fa, const std::
     for (const int fb : to) {
         const Converted c = convert(inp, fb);
         const Trace b = run(c.deck);
+        if (legacyRefusesWeirDivider(c.deck)) {
+            // Both engines refuse the copy, as legacy does (benchmarks #10): nothing to compare.
+            EXPECT_NE(b.rc, SWMM_OK) << c.deck;
+            const fs::path rpt = c.deck.parent_path() / (c.deck.stem().string() + ".rpt");
+            EXPECT_NE(slurp(rpt).find("ERROR 137"), std::string::npos) << rpt;
+            EXPECT_EQ(runLegacy(c.deck).rc, 137) << c.deck;
+            report += std::string(kWords[fa]) + " -> " + kWords[fb] +
+                      ": refused, weir divider (ERROR 137)\n" + joined(c.reviews);
+            continue;
+        }
         EXPECT_EQ(b.rc, SWMM_OK) << b.error;
         const Difference d = compare(a, fa, b, fb);
         record(name, fa, fb, d, static_cast<int>(c.reviews.size()));
