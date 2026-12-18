@@ -511,3 +511,98 @@ TEST(FvCoupledPonding, ARunEndingWhilePondedReportsOnlyThePond) {
     EXPECT_GT(fv.peak_depth, 1.2) << "the junction is not ponded at the end";
     EXPECT_LT(std::fabs(fv.continuity), 0.002) << "stored volume counts more than the pond";
 }
+
+namespace {
+/**
+ * @brief A pond its inflow refills every substep: J0 -> 0.15 m C0 (entering J1 0.3 m up) -> J1
+ *        (rim 3.16 m, Aponded 10 m2) -> 0.25 m C1 -> FREE O1. A 0.15 m3/s pulse at J1 surcharges
+ *        both junctions to their rims; steady 0.004 m3/s at J1 and 0.003 m3/s at J0 follow.
+ * @param[in] routing FLOW_ROUTING token.
+ * @return Owned one-hour CMS deck.
+ */
+std::string refilledPondDeck(const char* routing) {
+    std::ostringstream m;
+    m << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING " << routing
+      << "\nSTART_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 01:00:00\n"
+         "REPORT_STEP 00:01:00\nROUTING_STEP 2\nALLOW_PONDING YES\n\n"
+         "[JUNCTIONS]\nJ0 0.9 3.16 0 0 10\nJ1 0.0 3.16 0 0 10\n\n[OUTFALLS]\nO1 -0.4 FREE NO\n\n"
+         "[CONDUITS]\nC0 J0 J1 59 0.013 0 0.3 0\nC1 J1 O1 38 0.013 0 0 0\n\n"
+         "[XSECTIONS]\nC0 CIRCULAR 0.15 0 0 0 1\nC1 CIRCULAR 0.25 0 0 0 1\n\n"
+         "[INFLOWS]\nJ0 FLOW UP_TS FLOW 1.0 1.0\nJ1 FLOW LAT_TS FLOW 1.0 1.0\n\n"
+         "[TIMESERIES]\nUP_TS 0:00 0.003\nUP_TS 1:00 0.003\n"
+         "LAT_TS 0:00 0.0\nLAT_TS 0:05 0.0\nLAT_TS 0:06 0.15\nLAT_TS 0:08 0.15\n"
+         "LAT_TS 0:09 0.004\nLAT_TS 1:00 0.004\n\n"
+         "[REPORT]\nCONTINUITY YES\n";
+    return m.str();
+}
+struct RefilledPond {
+    double j0_after = 0.0, j1_after = 0.0, j1_peak = 0.0, continuity = 0.0;
+};
+RefilledPond refilledPond(const char* routing) {
+    RefilledPond out;
+    fs::create_directories(kOut);
+    const std::string tag = std::string("refilled_pond_") + routing;
+    const fs::path inp = kOut / (tag + ".inp");
+    {
+        std::ofstream f(inp);
+        f << refilledPondDeck(routing);
+    }
+    SWMM_Engine e = swmm_engine_create();
+    EXPECT_EQ(swmm_engine_open(e, inp.string().c_str(), (kOut / (tag + ".rpt")).string().c_str(),
+                               "", nullptr),
+              SWMM_OK);
+    EXPECT_EQ(swmm_engine_initialize(e), SWMM_OK);
+    EXPECT_EQ(swmm_engine_start(e, 0), SWMM_OK);
+    const int j0 = swmm_node_index(e, "J0");
+    const int j1 = swmm_node_index(e, "J1");
+    std::ofstream trace(kOut / (tag + "_trace.csv"));
+    trace << "t_s,j0_depth_m,j1_depth_m\n";
+    double elapsed = 0.0, sum0 = 0.0, sum1 = 0.0;
+    int n_after = 0;
+    for (;;) {
+        if (swmm_engine_step(e, &elapsed) != SWMM_OK || elapsed <= 0.0)
+            break;
+        double d0 = 0.0, d1 = 0.0;
+        swmm_node_get_depth(e, j0, &d0);
+        swmm_node_get_depth(e, j1, &d1);
+        const double t = elapsed * 86400.0;
+        trace << t << ',' << d0 << ',' << d1 << '\n';
+        out.j1_peak = std::max(out.j1_peak, d1);
+        if (t >= 1200.0) { // from 00:20, eleven minutes after the pulse
+            sum0 += d0;
+            sum1 += d1;
+            ++n_after;
+        }
+    }
+    swmm_engine_end(e);
+    swmm_get_routing_continuity_error(e, &out.continuity);
+    swmm_engine_report(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    out.j0_after = n_after ? sum0 / n_after : -1.0;
+    out.j1_after = n_after ? sum1 / n_after : -1.0;
+    std::printf("[fv-refilled-pond] %-8s J0 %.3f m, J1 %.3f m after the pulse, J1 peak %.3f m, "
+                "routing continuity %.4f\n",
+                routing, out.j0_after, out.j1_after, out.j1_peak, out.continuity);
+    return out;
+}
+} // namespace
+
+// A pond its inflow refilled every substep never drained: the bucket's faces
+// may draw only the pond, so the pond never emptied and the head stayed on the
+// rim while the junction passed the flow dynamic wave passed with no pond at
+// all (Bellinge, 2026-12-18: some 170 junctions on their rims for hours after
+// the first burst). On this deck J1 averaged 3.16 m and J0 2.90 m after the
+// pulse; dynamic wave 0.06 m and 0.09 m. Once the junctions drained, C0's end
+// cell stood at a slot head of 11 m as the pipe unloaded and was published as
+// J1's depth; a junction's published head stops at its own ceiling.
+TEST(FvCoupledPonding, APondRefilledEverySubstepStillDrains) {
+    const RefilledPond fv = refilledPond("FV");
+    const RefilledPond dw = refilledPond("DYNWAVE");
+    EXPECT_GT(dw.j1_peak, 3.15) << "the pulse never filled J1 to its rim";
+    EXPECT_GT(fv.j1_peak, 3.15) << "the pulse never filled J1 to its rim";
+    EXPECT_LT(fv.j1_after, dw.j1_after + 0.25) << "J1 held on its rim after the pulse";
+    EXPECT_LT(fv.j0_after, dw.j0_after + 0.25) << "J0 held on its rim after the pulse";
+    EXPECT_LT(fv.j1_peak, dw.j1_peak + 0.5) << "a pipe's slot head was published as J1's depth";
+    EXPECT_LT(std::fabs(fv.continuity), 0.005) << "the refilled pond created or lost water";
+}

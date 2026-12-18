@@ -356,7 +356,8 @@ private:
     DevView<std::uint8_t> cell_tpa_; ///< TPA regime flags; empty unless d_.tpa
 
     // ---- scratch and the step-rejection snapshot ------------------------------
-    DevView<double> out_cell_, out_node_, node_struct_scale_, dummy_q_, settle_carry_, absorb_;
+    DevView<double> out_cell_, out_node_, pond_refused_, node_struct_scale_, dummy_q_,
+        settle_carry_, absorb_;
     DevView<std::uint8_t> dep_;
     DevView<double> sv_cell_a_, sv_cell_q_, sv_cell_q_int_;
     DevView<double> sv_node_volume_, sv_node_head_, sv_node_carry_, sv_node_exch_, sv_node_in_,
@@ -505,6 +506,7 @@ void KokkosNetworkMarcher::bind(const FvDeviceMesh& mesh) {
 
     out_cell_ = alloc<double>("fv_out_cell", nc);
     out_node_ = alloc<double>("fv_out_node", nn);
+    pond_refused_ = alloc<double>("fv_pond_refused", nn);
     node_struct_scale_ = alloc<double>("fv_node_struct_scale", nn);
     dummy_q_ = alloc<double>("fv_dummy_q", ns);
     settle_carry_ = alloc<double>("fv_settle_carry", nn);
@@ -633,6 +635,7 @@ void KokkosNetworkMarcher::bind(const FvDeviceMesh& mesh) {
     d_.tpa_eta_prev = tpa_eta_prev_.data();
     d_.out_cell = out_cell_.data();
     d_.out_node = out_node_.data();
+    d_.pond_refused = pond_refused_.data();
     d_.node_struct_scale = node_struct_scale_.data();
     d_.dummy_q = dummy_q_.data();
     d_.settle_carry = settle_carry_.data();

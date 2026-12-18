@@ -185,6 +185,7 @@ struct Arrays {
     // ---- scratch ----------------------------------------------------------
     double* out_cell = nullptr;
     double* out_node = nullptr;
+    double* pond_refused = nullptr; ///< per node: outflow volume refused a demoted pond
     double* node_struct_scale = nullptr;
     double* dummy_q = nullptr;
     double* settle_carry = nullptr;

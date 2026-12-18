@@ -946,6 +946,7 @@ OPENSWMM_KERNEL_FN void positivityCell(const Arrays& A, int c, double dt) noexce
 
 /// Outflow of one node through its faces, then its scale.
 OPENSWMM_KERNEL_FN void positivityNode(const Arrays& A, int n, double dt) noexcept {
+    A.pond_refused[n] = 0.0;
     double out = 0.0;
     for (int p = A.node_face_ptr[n]; p < A.node_face_ptr[n + 1]; ++p) {
         const int f = A.node_face_sorted[p];
@@ -973,6 +974,8 @@ OPENSWMM_KERNEL_FN void positivityNode(const Arrays& A, int n, double dt) noexce
         return;
     }
     A.out_node[n] = k::positivityScale(A.node_volume[n] - pondBase(A, n), out, dt);
+    if (A.out_node[n] < 1.0 && pondBase(A, n) > 0.0)
+        A.pond_refused[n] = (1.0 - A.out_node[n]) * out * dt; // see nodeUpdate
 }
 
 /// Last face loop: the identical scaled flux updates both incident volumes.
@@ -1375,6 +1378,13 @@ OPENSWMM_KERNEL_FN void nodeUpdate(const Arrays& A, int n, double dt) noexcept {
     const double v_floor = pondBase(A, n);
     if (vol < v_floor)
         vol = v_floor;
+    // A spent pond returns to the algebraic path (ExplicitFvSolver::updateNodes).
+    if (A.pond_refused[n] > 0.0 && vol - A.pond_refused[n] < v_floor &&
+        A.node_carry[n] + vol - v_floor <= A.node_vfull[n]) {
+        A.node_carry[n] += vol - v_floor;
+        A.node_volume[n] = std::max(0.0, A.node_carry[n]);
+        return;
+    }
 
     double depth = nodeDepthFromVolume(A, n, vol);
     applyNodeCapacity(A, n, v_prev, vol, depth);

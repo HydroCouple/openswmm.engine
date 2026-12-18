@@ -282,6 +282,7 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
     node_alg_.assign(nn, 0);
     node_carry_.assign(nn, 0.0);
     node_vfull_.assign(nn, 0.0);
+    pond_refused_.assign(nn, 0.0);
     node_pass_static_.assign(nn, 0);
     node_pass_.assign(nn, 0);
     node_pub_static_.assign(nn, 0);
@@ -2457,7 +2458,11 @@ void ExplicitFvSolver::limitPositivity(double dt) {
                                : 1.0;
             continue;
         }
-        out_node[un] = k::positivityScale(state_->node_volume[un] - pondBase(un), out_node[un], dt);
+        const double scale =
+            k::positivityScale(state_->node_volume[un] - pondBase(un), out_node[un], dt);
+        if (scale < 1.0 && pondBase(un) > 0.0)
+            pond_refused_[un] += (1.0 - scale) * out_node[un] * dt; // see updateNodes
+        out_node[un] = scale;
     }
 
     for (const int f : active_faces_) {
@@ -3963,6 +3968,34 @@ void ExplicitFvSolver::updateNodes(double dt, const FvStepForcing& forcing) {
                 water_.node_deficit[un] += v_floor - vol;
             vol = v_floor;
         }
+        // A SPENT pond: its faces asked for more than the pond and everything
+        // that arrived with it (vol less what the limiter refused them ends
+        // below the base), so the rim no longer binds. Hand what stands above
+        // the base back to the algebraic path as carry, with any carry the
+        // junction kept beside the pond (bookLateralSpills); the junction solve
+        // then sets the head, and settleAlgebraicNode re-ponds the node if the
+        // rim binds again. The bucket could not do this on its own: its faces
+        // may draw only the pond, so an inflow that refilled the pond every
+        // substep held the head on the rim for as long as it ran (Bellinge,
+        // 2026-12-18: some 290 junctions on their rims for hours after the
+        // first burst, carrying the flow DW carried below them).
+        //
+        // A pond its faces could not empty against what arrived stays a pond:
+        // returned, a junction surcharged at its rim alternated between the two
+        // paths and its 2D exchange reversed with it. So does an account above
+        // v_full: algebraicActive reads such a volume as a pond, whose base is
+        // not water, and the next spent pond counted the carry a second time
+        // (-0.30 % routing continuity on the coupled Bellinge window).
+        if (pond_refused_[un] > 0.0) {
+            const double refused = pond_refused_[un];
+            pond_refused_[un] = 0.0;
+            const double carry = node_carry_[un] + vol - v_floor;
+            if (vol - refused < v_floor && carry <= node_vfull_[un]) {
+                node_carry_[un] = carry;
+                state_->node_volume[un] = std::max(0.0, carry);
+                continue;
+            }
+        }
 
         double depth = nodeDepthFromVolume(n, vol);
         applyNodeCapacity(n, v_prev, vol, depth);
@@ -4322,6 +4355,7 @@ void ExplicitFvSolver::restoreState() {
     // substep, so nothing should be pending here; a rolled-back step must not
     // leave any to be booked against the restored state.
     std::fill(face_lat_spill_.begin(), face_lat_spill_.end(), 0.0);
+    std::fill(pond_refused_.begin(), pond_refused_.end(), 0.0);
     perf::count(perf::n_fv_invert_restore, static_cast<long>(mesh_->n_cells()));
     if (tpa_)
         state_->cell_tpa = save_tpa_; // BEFORE refreshDepths: h(A)
@@ -5239,8 +5273,11 @@ void ExplicitFvSolver::fireFaces(const std::vector<int>& faces, double dt0) {
                     : 1.0;
             continue;
         }
-        out_node[nn] = k::positivityScale(state_->node_volume[nn] + acc_nvol_[nn] - pondBase(nn),
-                                          out_node[nn], 1.0);
+        const double scale = k::positivityScale(
+            state_->node_volume[nn] + acc_nvol_[nn] - pondBase(nn), out_node[nn], 1.0);
+        if (scale < 1.0 && pondBase(nn) > 0.0)
+            pond_refused_[nn] += (1.0 - scale) * out_node[nn]; // see updateNodes
+        out_node[nn] = scale;
     }
 
     // Book. The IDENTICAL scaled flux enters both incident accumulators, which
@@ -5478,6 +5515,16 @@ void ExplicitFvSolver::fireNodes(const std::vector<int>& nodes, double dt0,
                 water_.node_deficit[un] += v_floor - vol;
             vol = v_floor;
         }
+        if (pond_refused_[un] > 0.0) { // see updateNodes
+            const double refused = pond_refused_[un];
+            pond_refused_[un] = 0.0;
+            const double carry = node_carry_[un] + vol - v_floor;
+            if (vol - refused < v_floor && carry <= node_vfull_[un]) {
+                node_carry_[un] = carry;
+                state_->node_volume[un] = std::max(0.0, carry);
+                continue;
+            }
+        }
 
         double depth = nodeDepthFromVolume(n, vol);
         applyNodeCapacity(n, v_prev, vol, depth);
@@ -5645,6 +5692,9 @@ void ExplicitFvSolver::settleAccumulators() {
         state_->node_volume[un] = vol;
         state_->node_head[un] = mesh_->node_invert[un] + nodeDepthFromVolume(n, vol);
     }
+    // A draw refused in a window its node did not close is dropped: the next
+    // window tests the pond against the volume settled here (see updateNodes).
+    std::fill(pond_refused_.begin(), pond_refused_.end(), 0.0);
     acc_dirty_ = false; // everything booked has now been drained
     // TPA (#156): re-evaluate the regime BEFORE deriving depths, so the state
     // this cycle exports is regime-consistent. updateTpaFlags otherwise runs

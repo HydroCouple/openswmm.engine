@@ -825,6 +825,11 @@ private:
     void bookLateralSpills(const std::vector<int>* nodes);
     /// Cached V(full_depth) per node, for the ponding demote test.
     std::vector<double> node_vfull_;
+    /// Outflow volume the positivity limiter refused a demoted pond's faces since the node last
+    /// updated (ft3). The node update reads and clears it: when its volume less the refused draw
+    /// ends below the base, the faces could have emptied the pond and everything that arrived, and
+    /// the junction returns to the algebraic path (updateNodes).
+    std::vector<double> pond_refused_;
 
     /**
      * @brief Test whether a node currently uses zero-storage algebraic continuity.

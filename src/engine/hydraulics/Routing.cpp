@@ -2411,6 +2411,20 @@ void Router::publishFv(SimulationContext& ctx, double dt) {
             }
             if (wet)
                 head = eta;
+            // Never above the junction's own ceiling: the rim of a pondable
+            // node (above it the node is demoted and leaves this set), the rim
+            // plus SURCHARGE_DEPTH of a sealed one -- the bracket top of its
+            // head solve. A cell standing higher is a pipe's slot pressure as
+            // the pipe unloads, not the node's water surface: a 0.15 m pipe's
+            // end cell published 7.7 m at a 1.7 m junction (Bellinge,
+            // 2026-12-18), and the 2D coupling reads this head.
+            const double full = fv_mesh_.node_full_depth[un];
+            if (wet && full > 0.0) {
+                const double ceiling =
+                    fv_mesh_.node_invert[un] + full +
+                    (fv_mesh_.node_can_pond[un] ? 0.0 : fv_mesh_.node_sur_depth[un]);
+                head = std::min(head, std::max(ceiling, fv_state_.node_head[un]));
+            }
         }
         const double depth = head - fv_mesh_.node_invert[un];
         ctx.nodes.depth[un] = std::max(0.0, depth);
