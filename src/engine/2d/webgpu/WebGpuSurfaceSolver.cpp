@@ -78,7 +78,6 @@ enum class Pipe : int {
     FinishControl,
     Faces,
     Cells,
-    Boundary,
     AdvanceClock,
     ReconstructAll,
     CloseFaces,
@@ -117,23 +116,20 @@ enum class Pipe : int {
     Count
 };
 constexpr int kPipeCount = static_cast<int>(Pipe::Count);
-constexpr const char* kEntry[kPipeCount] = {"plan",          "finishPlan",   "sync",
-                                            "halo",          "ring",         "frontier",
-                                            "cfl",           "tierAssign",   "pull",
-                                            "tierCount",     "faceTier",     "control",
-                                            "finishControl", "faces",        "cells",
-                                            "boundary",      "advanceClock", "reconstructAll",
-                                            "closeFaces",    "refreshPerot", "refreshBoundaryPerot",
-                                            "publishFlux",   "exchange",     "rkSnapshot",
-                                            "rkAverage",     "vertexBounds", "gradients",
-                                            "predictor",     "phReset",      "phSave",
-                                            "phRestore",     "phRotate",     "phWallDrag",
-                                            "phConnected",   "phStencil",    "phSingle",
-                                            "phFaceStress",  "phGather",     "phPredict",
-                                            "phCorrect",     "phAccept",     "phEnergyPart",
-                                            "phEnergySum",   "phWaveCfl",    "phSingleFlags",
-                                            "phChain",       "phMixBegin",   "phMixCheck",
-                                            "phMixDecide",   "spFold",       "ledgerList"};
+constexpr const char* kEntry[kPipeCount] = {
+    "plan",           "finishPlan",  "sync",         "halo",
+    "ring",           "frontier",    "cfl",          "tierAssign",
+    "pull",           "tierCount",   "faceTier",     "control",
+    "finishControl",  "faces",       "cells",        "advanceClock",
+    "reconstructAll", "closeFaces",  "refreshPerot", "refreshBoundaryPerot",
+    "publishFlux",    "exchange",    "rkSnapshot",   "rkAverage",
+    "vertexBounds",   "gradients",   "predictor",    "phReset",
+    "phSave",         "phRestore",   "phRotate",     "phWallDrag",
+    "phConnected",    "phStencil",   "phSingle",     "phFaceStress",
+    "phGather",       "phPredict",   "phCorrect",    "phAccept",
+    "phEnergyPart",   "phEnergySum", "phWaveCfl",    "phSingleFlags",
+    "phChain",        "phMixBegin",  "phMixCheck",   "phMixDecide",
+    "spFold",         "ledgerList"};
 
 /// Base substeps per macro cycle at most. The group-1 table holds one entry per substep and
 /// selector S.y: 0 every tier, 1 tier 0, 2 the slower tiers (cells); 1 copy, 2 widen (FRONT_REBUILD
@@ -472,6 +468,11 @@ struct Buffers {
 /// phAccept), which recordHeld relies on.
 constexpr std::uint64_t kCtlHostBytes = offsetof(Ctl, n_active);
 static_assert(kCtlHostBytes == 80, "Ctl words 0-19: thi .. finished");
+
+/// The pin word (kPin) of a pinned cell with no boundary run (an exchange or external source
+/// cell); a boundary cell's holds its run r + 1, which cells() uses to run the cell's boundary
+/// edges. The kernels test the word only against 0.
+constexpr std::uint32_t kPinNoRun = 0xFFFFFFFFu;
 
 namespace {
 
@@ -1331,12 +1332,13 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     vol_units_.assign(2 * nc, 0u);
     upload_carry_.assign(nc, 0.0);
     pins_.assign(nc, 0u);
-    for (const int c : bc_cell_)
-        pins_[static_cast<std::size_t>(c)] = 1u;
+    for (std::size_t k = 0, r = 0; k < nbc; ++k) // the runs, as built above
+        if (k == 0 || bc_cell_[k] != bc_cell_[k - 1])
+            pins_[static_cast<std::size_t>(bc_cell_[k])] = static_cast<std::uint32_t>(++r);
     // Exchange cells too: their forcing changes at the fastest cadence (== the CPU pin_t0_).
     for (std::size_t k = 0; k < np; ++k)
-        if (cp_i[kCpCell * np + k] != kCpNoCell)
-            pins_[cp_i[kCpCell * np + k]] = 1u;
+        if (cp_i[kCpCell * np + k] != kCpNoCell && pins_[cp_i[kCpCell * np + k]] == 0u)
+            pins_[cp_i[kCpCell * np + k]] = kPinNoRun;
     pub_cells_.assign(8 * nc, 0u);
     led_list_.assign(6 * std::size_t(groups(params_.nc, kWorkgroup)) + 5 * nc, 0u);
     planLedgerRead(0);
@@ -2033,8 +2035,6 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                         go(Pipe::Gradients, gc);
                         go(Pipe::Faces, gf);
                         go(Pipe::Cells, gc);
-                        if (nruns_ > 0)
-                            go(Pipe::Boundary, gr);
                         if (np > 0) {
                             sub_at(0, 4);
                             go(Pipe::Exchange, gx);
@@ -2045,9 +2045,10 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                 }
                 for (std::uint32_t sub = 0; sub < (order2_ && !hancock_ ? 0u : params_.nsub);
                      ++sub) {
-                    // Faces due at this base substep, then cells, then the boundary edges and
-                    // the junction exchange. With exchange points the tier-0 cells fire first,
-                    // then the boundary and the exchange, then the slower tiers (== Kokkos).
+                    // Faces due at this base substep, then cells, each boundary cell with its
+                    // boundary edges, then the junction exchange. With exchange points the tier-0
+                    // cells and the boundary fire first, then the exchange, then the slower tiers
+                    // (== Kokkos).
                     if (hancock_) {
                         // HANCOCK: the limited gradients and the half-step predictor for the
                         // cells whose tier is due at this base substep (every cell at one tier
@@ -2061,8 +2062,6 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                     sub_at(sub, np > 0 ? 1u : 0u);
                     go(Pipe::Faces, gf);
                     go(Pipe::Cells, gc);
-                    if (nruns_ > 0)
-                        go(Pipe::Boundary, gr);
                     if (np > 0) {
                         go(Pipe::Exchange, gx);
                         sub_at(sub, 2u);
@@ -2217,7 +2216,7 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
     Buffers& b = *buf_;
     const SolverOptions2D& o = *opts_;
     const std::uint32_t gc = groups(params_.nc, kWorkgroup), gf = groups(params_.ne, kWorkgroup);
-    const std::uint32_t gr = groups(params_.nruns, kWorkgroup), gv = groups(params_.nv, kWorkgroup);
+    const std::uint32_t gv = groups(params_.nv, kWorkgroup);
     const std::uint32_t gw = groups(params_.nwd_groups, kWorkgroup);
     const double f = o.coriolisParameter();
     double cs = 0, dc = 0;
@@ -2504,7 +2503,7 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
             ctl_.last_dt = static_cast<float>(dt);
             dirty = true;
         };
-        defer([this, go, sel, gc, gv, gf, gr](WGPUComputePassEncoder pass) {
+        defer([this, go, sel, gc, gv, gf](WGPUComputePassEncoder pass) {
             sel(pass, 0);
             if (order2_ && !hancock_) {
                 go(pass, Pipe::RkSnapshot, gc);
@@ -2513,8 +2512,6 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
                     go(pass, Pipe::Gradients, gc);
                     go(pass, Pipe::Faces, gf);
                     go(pass, Pipe::Cells, gc);
-                    if (nruns_ > 0)
-                        go(pass, Pipe::Boundary, gr);
                 }
                 go(pass, Pipe::RkAverage, gc);
             } else {
@@ -2525,8 +2522,6 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
                 }
                 go(pass, Pipe::Faces, gf);
                 go(pass, Pipe::Cells, gc);
-                if (nruns_ > 0)
-                    go(pass, Pipe::Boundary, gr);
             }
         });
         t = dt == span - t ? span : t + dt;
@@ -2968,7 +2963,8 @@ void WebGpuSurfaceSolver::pinExternalSourceCells(const std::vector<int>& cells) 
         if (c < 0 || c >= nc_)
             throw std::out_of_range("pinExternalSourceCells: cell outside the mesh");
     for (const int c : cells)
-        pins_[static_cast<std::size_t>(c)] = 1u;
+        if (pins_[static_cast<std::size_t>(c)] == 0u) // a boundary cell keeps its run
+            pins_[static_cast<std::size_t>(c)] = kPinNoRun;
     dev_.run([&](const Done& done) {
         wgpuQueueWriteBuffer(dev_.queue, buf_->cell_u, std::uint64_t(kPin) * nc_ * 4, pins_.data(),
                              pins_.size() * 4);

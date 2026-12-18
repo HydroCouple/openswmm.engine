@@ -23,6 +23,10 @@ retroactive.
 
 ## [Unreleased]
 
+- **WebGPU 2D: the boundary edges run inside the `cells` kernel.** A boundary cell's edges now run in that cell's
+  own `cells` thread right after its update, instead of in a dispatch of their own on every substep, RK2 stage and
+  physics step; the cell's pin word carries its run. Timed GPU time on the browser EA 2013 Test 4 deck at LTS 4
+  falls 13 %; models without open boundaries are unaffected. Results are unchanged (#337).
 - **Water an outfall routes onto a subcatchment carries its pollutants (6.0).** An outfall with a
   route-to subcatchment handed its water back as run-on but not the pollutant mass in it, so the
   subcatchment mixed the returned water in at zero concentration and Runoff Quality Continuity

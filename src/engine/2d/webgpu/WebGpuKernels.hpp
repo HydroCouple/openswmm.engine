@@ -1626,8 +1626,13 @@ fn cells(@builtin(global_invocation_id) id: vec3<u32>) {
   if ((P.flags & FLAG_FRONT) != 0u && cu(14u, i) != 0u && cf(2u, i) >= P.hOn) {
     atomicStore(&C.breach, 1u); // the wetting front reached the halo's outer ring
   }
-  if ((P.flags & FLAG_SWE) != 0u) { sweMomentum(i, h0, m, dt); return; }
-  perotRefresh(i);
+  if ((P.flags & FLAG_SWE) != 0u) { sweMomentum(i, h0, m, dt); } else { perotRefresh(i); }
+  // The cell's boundary edges, after its own update: a boundary cell's pin word holds its run
+  // r + 1. They read and write only this cell and their own edges, and no cells() thread reads
+  // another cell's state, so none sees them early. Boundary cells stay on tier 0, so they fire
+  // with every base substep (or tail step) and never in the S.y == 2 firing.
+  let pin = cu(10u, i);
+  if (pin != 0u && pin <= P.nruns) { boundaryRun(pin - 1u, select(C.dt0, C.dtTail, C.mode == 1u)); }
 }
 // Signed comparisons of 64-bit integers (|a - b| < 2^63).
 fn lt64(a: vec2<u32>, b: vec2<u32>) -> bool { return isNeg64(add64(a, neg64(b))); }
@@ -1741,15 +1746,9 @@ fn sweBoundary(i: u32, k: u32, ty: u32, L: f32, nMan: f32, dt: f32) -> vec3<f32>
   let dq = book * (L * dt / cg(0u, i));
   return vec3<f32>(flow, dq.x, dq.y);
 }
-@compute @workgroup_size(WG)
-fn boundary(@builtin(global_invocation_id) id: vec3<u32>) {
-  let r = id.x; if (r >= P.nruns || C.doFire == 0u) { return; }
-  // With the tier-0 cells: every base substep, or every tail step.
-  var dt = C.dt0;
-  if (C.mode == 1u) {
-    if (S.x >= C.tailLeft) { return; }
-    dt = C.dtTail;
-  }
+// Run r's boundary edges (one cell's), from cells() after that cell's update: dt0 with the tier-0
+// cells at every base substep, or dtTail at every tail step.
+fn boundaryRun(r: u32, dt: f32) {
   let runs = P.offBcIdx + P.nbc;
   let types = runs + P.nruns + 1u;
   for (var k = idx[runs + r]; k < idx[runs + r + 1u]; k = k + 1u) {
