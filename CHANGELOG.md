@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **[LID_USAGE] rows keep their file order when a row drains to a node defined further down.**
+  Since the rows were checked as legacy checks them, a row whose DrainTo names an object not read
+  yet waits for a second pass after every section. In the usual section order [LID_USAGE] comes
+  before [JUNCTIONS] and [OUTFALLS], so every row draining to a node waited, and the second pass
+  added it after all the other rows. A subcatchment's LID units changed order, a saved model kept
+  the new order, and in the GUI an edited LID placement read back as another one after a save and
+  reopen. Legacy reads the rows in file order; a row from the second pass now goes back to its
+  place in the file. Errors are unchanged. (#331)
 - **WebGPU 2D: the boundary edges run inside the `cells` kernel.** A boundary cell's edges now run in that cell's
   own `cells` thread right after its update, instead of in a dispatch of their own on every substep, RK2 stage and
   physics step; the cell's pin word carries its run. Timed GPU time on the browser EA 2013 Test 4 deck at LTS 4

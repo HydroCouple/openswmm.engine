@@ -442,6 +442,7 @@ bool InputReader::read_blocks(LineBlocks& blocks, SimulationContext& ctx) {
     // declared further down could not resolve. Give those rows one more pass now
     // that every section has been read.
     replay_deferred_rows(ctx);
+    ctx.lid_usage_input_lines.clear();
 
     order_input_errors(ctx, first_error);
     return ctx.error_code == 0;

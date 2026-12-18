@@ -1181,7 +1181,9 @@ void handle_lid_controls(SimulationContext& ctx, const std::vector<std::string>&
  * Requires >=8 tokens and known references; unknown names skip silently. NODE controls report an
  * error requiring LID_NODES. Negative replicate count reports ERR_NUMBER, zero skips; positive
  * count appends raw project area/width and authored saturation/routing percentages. Report * maps
- * empty, optional drain target stays by name. Independent appends can fail without rollback;
+ * empty, optional drain target stays by name. A row deferred to the replay is put back at its
+ * place in the file (SimulationContext::lid_usage_input_lines). Independent appends can fail
+ * without rollback;
  * runtime groups, water balance and final validation are separate.
  *
  * @param[in,out] ctx Context receiving authored hydrology configuration/deferred references/errors;
@@ -1257,6 +1259,20 @@ void handle_lid_usage(SimulationContext& ctx, const std::vector<std::string>& li
         ctx.lid_usage.rpt_file.push_back(tok.size() > 8 && tok[8] != "*" ? tok[8] : std::string{});
         ctx.lid_usage.drain_to.push_back(tok.size() > 9 && tok[9] != "*" ? tok[9] : std::string{});
         ctx.lid_usage.from_perv.push_back(tok.size() > 10 ? to_double(tok[10]) : 0.0);
+
+        // A row the replay brings back (its DrainTo node is further down the file) goes before
+        // the rows that follow it in the file, so the store, a save and a subcatchment's units
+        // keep legacy's file order. A row whose line is not known stays appended.
+        auto& row_lines = ctx.lid_usage_input_lines;
+        const int row_line = ctx.input_row_line();
+        const int last = ctx.lid_usage.count() - 1;
+        if (row_line > 0 && static_cast<int>(row_lines.size()) == last) {
+            const auto at = std::upper_bound(row_lines.begin(), row_lines.end(), row_line);
+            const int pos = static_cast<int>(at - row_lines.begin());
+            row_lines.insert(at, row_line);
+            if (pos < last)
+                soa::put_row(ctx.lid_usage, pos, soa::take_row(ctx.lid_usage, last));
+        }
     }
 }
 

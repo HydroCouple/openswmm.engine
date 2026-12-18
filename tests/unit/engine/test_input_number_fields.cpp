@@ -928,6 +928,52 @@ TEST(NumberFields, LidUsageAboveItsNamesIsRead) {
     swmm_engine_destroy(e);
 }
 
+// Legacy reads [LID_USAGE] rows in file order, since its counting pass knows every name first. v6
+// deferred a row whose DrainTo names a node further down to the replay after every section and
+// appended it there, so a subcatchment's units changed order, and a saved model kept the new order
+// (GUI test_usagebulk). A replayed row now goes back to its place in the file.
+TEST(NumberFields, LidUsageDrainingToALaterNodeKeepsItsPlace) {
+    const std::string inp = "number_fields/_lid_usage_order.inp";
+    writeExtrasDeck(inp, "S2   LV   1   100    10   0   20   0",
+                    "S1   LP   1   200    10   0   10   0\nS2   LV   1   100    10   0   20   0",
+                    "number_fields/hydrology.inp");
+    ASSERT_NE(slurp(inp).find("S1   LP"), std::string::npos) << "run from tests/unit/engine/data";
+    using Rows = std::vector<std::pair<std::string, std::string>>;
+    const Rows file_order{{"S1", "LB"}, {"S1", "LP"}, {"S2", "LV"}};
+    const auto rows = [](SWMM_Engine e) {
+        Rows out;
+        for (int i = 0; i < swmm_lid_usage_count(e); ++i) {
+            SWMM_LidUsageRecord r{};
+            EXPECT_EQ(swmm_lid_usage_get_record(e, i, &r), SWMM_OK);
+            out.emplace_back(swmm_subcatch_id(e, r.subcatch_idx), swmm_lid_id(e, r.control_idx));
+        }
+        return out;
+    };
+
+    const std::string base = "number_fields/_lid_usage_order";
+    SWMM_Engine e = swmm_engine_create();
+    ASSERT_EQ(
+        swmm_engine_open(e, inp.c_str(), (base + ".rpt").c_str(), (base + ".out").c_str(), nullptr),
+        0)
+        << slurp(base + ".rpt");
+    EXPECT_EQ(rows(e), file_order);
+    SWMM_LidUsageRecord first{};
+    ASSERT_EQ(swmm_lid_usage_get_record(e, 0, &first), SWMM_OK);
+    EXPECT_STREQ(first.drain_to, "J1"); // the row's own fields came back with it
+    EXPECT_DOUBLE_EQ(first.from_perv, 20.0);
+    const std::string saved = base + ".saved.inp";
+    ASSERT_EQ(swmm_model_write(e, saved.c_str()), SWMM_OK);
+    swmm_engine_destroy(e);
+
+    SWMM_Engine again = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(again, saved.c_str(), (base + ".saved.rpt").c_str(),
+                               (base + ".saved.out").c_str(), nullptr),
+              0)
+        << slurp(base + ".saved.rpt");
+    EXPECT_EQ(rows(again), file_order);
+    swmm_engine_destroy(again);
+}
+
 // Legacy checks snow removal fractions only for a sum above 1.01 (ERROR 182, snow.c
 // snow_validateSnowmelt). v6 also refused a negative fraction, a sum in (1, 1.01] and a transfer
 // with no subcatchment named; it now opens them as legacy does (owner 2026-12-08).

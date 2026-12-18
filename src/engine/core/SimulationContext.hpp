@@ -1202,6 +1202,14 @@ struct SimulationContext {
     std::vector<DeferredRow> deferred_section_rows;
 
     /**
+     * @brief The file line of each [LID_USAGE] row read so far, beside lid_usage, so a row the
+     *        replay brings back is put at its place in the file rather than after every other
+     *        row. Legacy reads the rows in file order. Parse-time scratch, cleared after the
+     *        replay; empty when a row's line is not known.
+     */
+    std::vector<int> lid_usage_input_lines;
+
+    /**
      * @brief Defer the current row of a section handler's loop to the replay, with its file
      *        line, so an error the replay raises for it is reported at the row.
      * @param section The section tag.
