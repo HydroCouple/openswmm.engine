@@ -169,8 +169,15 @@ struct ProcessComponentSpec {
     /// Effective path the config was READ from (set by
     /// resolve_process_components; empty until then). IO3 uses it to copy
     /// the config file alongside a save-as so relative references never
-    /// dangle in the destination directory.
+    /// dangle in the destination directory. A model read from a container
+    /// has it set before resolution, to the copy restored beside the container.
     std::string resolved_config_path;
+
+    /// The path to read the configuration from: the restored or resolved file when there is
+    /// one, else the authored token (relative to the model's folder).
+    [[nodiscard]] const std::string& read_path() const noexcept {
+        return resolved_config_path.empty() ? config_path : resolved_config_path;
+    }
 };
 
 // ============================================================================

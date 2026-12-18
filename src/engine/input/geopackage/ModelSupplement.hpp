@@ -8,6 +8,8 @@
 #include "../../core/SimulationContext.hpp"
 #include "../../plugins/DefaultInputPlugin.hpp"
 #include "../Tokenizer.hpp"
+#include <memory>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <iomanip>
@@ -48,9 +50,10 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
         if (sqlite3_step(property.get()) != SQLITE_DONE)
             throw GpkgError(sqlite3_errmsg(db));
     };
+    // An empty comment or snowpack name is the reader's default: it gets no row (#347).
     auto comments = [&](const char* scope, const auto& names, const auto& values) {
         for (int i = 0; i < names.size(); ++i)
-            if (static_cast<std::size_t>(i) < values.size())
+            if (static_cast<std::size_t>(i) < values.size() && !values[i].empty())
                 put(scope, names.name_of(i), "comment", values[i]);
     };
     put("model", "", "title_count", ctx.title_notes.size());
@@ -62,7 +65,8 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
     comments("gage", ctx.gage_names, ctx.gages.comments);
     comments("pollutant", ctx.pollutant_names, ctx.pollutants.comments);
     for (int i = 0; i < ctx.n_tables(); ++i)
-        put("table", ctx.tables[i].id, "comment", ctx.tables[i].comment);
+        if (!ctx.tables[i].comment.empty())
+            put("table", ctx.tables[i].id, "comment", ctx.tables[i].comment);
     for (int i = 0; i < ctx.gage_names.size(); ++i) {
         const auto& id = ctx.gage_names.name_of(i);
         const auto u = static_cast<std::size_t>(i);
@@ -81,7 +85,8 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
         std::string name = i < static_cast<int>(s.snowpack_name.size()) ? s.snowpack_name[i] : "";
         if (i < static_cast<int>(s.snowpack.size()) && s.snowpack[i] >= 0)
             name = ctx.snowpack_names.name_of(s.snowpack[i]);
-        put("subcatch", ctx.subcatch_names.name_of(i), "snowpack", name);
+        if (!name.empty())
+            put("subcatch", ctx.subcatch_names.name_of(i), "snowpack", name);
     }
     for (int i = 0; i < ctx.n_pollutants(); ++i)
         put("pollutant", ctx.pollutant_names.name_of(i), "mwt",
@@ -169,8 +174,20 @@ inline void write_model_supplement(sqlite3* db, const SimulationContext& ctx,
                                               "2D_EDGE_CONVEYANCE",
                                               "2D_INITIAL_HGL"};
     const char* destination = sqlite3_db_filename(db, "main");
-    std::istringstream native(inp_writer::modelText(
-        ctx, destination && *destination ? destination : ctx.inp_file_path, true));
+    const std::string anchor = destination && *destination ? destination : ctx.inp_file_path;
+    // The text names an input file the container holds by the file's name alone, on a private
+    // copy of the model (with its own 2D groundwater data, which a copy shares by pointer).
+    std::unique_ptr<SimulationContext> named;
+    std::optional<twoD::GwTransportData> named_gw;
+    if (external_inputs::holdsFiles(ctx, anchor)) {
+        named = std::make_unique<SimulationContext>(ctx);
+        if (named->twod_io.gw) {
+            named_gw = *named->twod_io.gw;
+            named->twod_io.gw = &*named_gw;
+        }
+        external_inputs::nameStoredFiles(*named, anchor);
+    }
+    std::istringstream native(inp_writer::modelText(named ? *named : ctx, anchor, true));
     std::string line, section, previous;
     std::ostringstream extra;
     while (std::getline(native, line)) {

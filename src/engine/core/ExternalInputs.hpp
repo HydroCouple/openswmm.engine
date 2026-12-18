@@ -250,6 +250,77 @@ inline Bundle collect(const SimulationContext& ctx, const std::string& container
 }
 
 /**
+ * @brief The token a container stores for an input reference whose file it holds a copy of.
+ *
+ * That is the file's name alone, with a time series' `:column`. A reader binds the reference to
+ * the restored copy whatever the token says, so the folder in an authored token, or in the path
+ * of a copy another container restored, would only record where the model was read from, and
+ * two containers of one model would differ (#346).
+ *
+ * @param[in] key The referring slot, as forEachSlot() names it.
+ * @param[in] slot The slot.
+ * @param[in] folder The model's folder, which a relative token resolves against.
+ * @param[in] container Destination container path.
+ * @return The name to store; empty when the file does not exist or is the container itself, so
+ *     the reference keeps its path.
+ */
+template <class Slot>
+std::string storedToken(const std::string& key, const Slot& slot, const std::string& folder,
+                        const std::string& container) {
+    std::string path = detail::resolved(slot, folder), column, file;
+    const bool series = key.starts_with("timeseries/");
+    if (series && input::split_series_file_token(path, file, column))
+        path = file;
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(io::utf8_path(path), ec)) {
+        // The fallback collect() takes: the token as written, against the working folder.
+        std::string written = detail::token(slot);
+        if (series && input::split_series_file_token(written, file, column))
+            written = file;
+        if (!std::filesystem::is_regular_file(io::utf8_path(written), ec))
+            return {};
+        path = written;
+    }
+    if (detail::identity(path) == detail::identity(container))
+        return {};
+    return io::path_utf8(io::utf8_path(path).filename()) + (column.empty() ? "" : ":" + column);
+}
+
+/**
+ * @brief Whether a container will hold a copy of any file the model reads.
+ * @param[in] ctx Model to save.
+ * @param[in] container Destination container path.
+ */
+inline bool holdsFiles(const SimulationContext& ctx, const std::string& container) {
+    const std::string folder = io::parentDir(ctx.inp_file_path);
+    bool any = false;
+    forEachSlot(ctx, false, [&](const std::string& key, const auto& slot, const std::string&) {
+        any |= !storedToken(key, slot, folder, container).empty();
+    });
+    return any;
+}
+
+/**
+ * @brief Make the .inp text writer name each file a container holds by its stored token.
+ *
+ * Binds every such reference to that name in the container's own folder: the writer names a
+ * path relative to its destination, which for a container's text is that folder.
+ *
+ * @param[in,out] ctx A private copy of the model to save; the 2D groundwater data it points at
+ *     must be its own.
+ * @param[in] container Destination container path.
+ */
+inline void nameStoredFiles(SimulationContext& ctx, const std::string& container) {
+    const std::string folder = io::parentDir(ctx.inp_file_path);
+    const auto beside = io::utf8_path(io::parentDir(detail::identity(container)));
+    forEachSlot(ctx, false, [&](const std::string& key, auto& slot, const std::string&) {
+        const std::string stored = storedToken(key, slot, folder, container);
+        if (!stored.empty())
+            detail::bind(slot, io::path_utf8(beside / io::utf8_path(stored)));
+    });
+}
+
+/**
  * @brief Write the copied files into a folder and point the model's references at them.
  *
  * The folder is recorded in SimulationContext::container_inputs_dir, so the .inp writer can copy

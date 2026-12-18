@@ -1371,9 +1371,14 @@ static void write_climate_settings(sqlite3* db, const SimulationContext& ctx,
     else
         bind_null(stmt.get(), 3);
 
-    if (!opts.temp_file.empty())
-        bind_text(stmt.get(), 4, opts.temp_file);
-    else
+    // A climate file the container holds a copy of is named by its file name alone.
+    if (!opts.temp_file.empty()) {
+        const char* container = sqlite3_db_filename(db, "main");
+        const std::string stored = external_inputs::storedToken("temperature/FILE", opts.temp_file,
+                                                                io::parentDir(ctx.inp_file_path),
+                                                                container ? container : "");
+        bind_text(stmt.get(), 4, stored.empty() ? opts.temp_file.str() : stored);
+    } else
         bind_null(stmt.get(), 4);
 
     bind_double(stmt.get(), 5, opts.temp_file_start);
@@ -2901,8 +2906,11 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
     // Provenance only. NEVER restored into SolverOptions2D::mesh_file — the
     // mesh lives in the gpkg tables, and restoring the path would make
     // SWMMEngine::open attempt a second external-file load.
+    // A model read from a container has no mesh_file: it carries the source it was stored with.
     if (!o.mesh_file.empty())
         insert("2D_MESH_FILE_SOURCE", o.mesh_file);
+    else if (!o.mesh_file_source.empty())
+        insert("2D_MESH_FILE_SOURCE", o.mesh_file_source);
 }
 
 // Mesh geometry, topology, BCs, conveyance, and 1D-2D coupling.

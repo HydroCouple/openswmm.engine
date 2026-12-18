@@ -244,6 +244,10 @@ inline std::vector<uint8_t> encode_linestring(const std::vector<double>& xs,
  * their nesting. No coordinate finiteness,
  * minimum point count, topology or ring orientation validation. Allocation failures propagate.
  *
+ * Fewer than three distinct vertices mark no area (EPA SWMM writes a one-vertex polygon for a
+ * subcatchment drawn as a point). They are kept as one zero-area ring, padded to the four points
+ * a linear ring needs by repeating the last vertex; decode_multipolygon gives the vertices back.
+ *
  * @param[in] xs Borrowed X coordinates; count must fit the encoded uint32 length including any
  *     automatically appended closure point.
  * @param[in] ys Borrowed Y coordinates with at least xs.size() entries; extra entries are ignored.
@@ -259,6 +263,27 @@ inline std::vector<uint8_t> encode_multipolygon(const std::vector<double>& xs,
         detail::append_u8(buf, WKB_LITTLE_ENDIAN);
         detail::append_u32(buf, WKB_MULTIPOLYGON);
         detail::append_u32(buf, 0);
+        return buf;
+    }
+    std::size_t distinct = xs.size();
+    if (distinct > 1 && xs[distinct - 1] == xs[0] && ys[distinct - 1] == ys[0])
+        --distinct; // an explicit closing vertex
+    if (distinct < 3) {
+        const std::size_t last = distinct - 1;
+        std::vector<uint8_t> buf;
+        detail::write_gp_header(buf, srs_id, std::min(xs[0], xs[last]), std::min(ys[0], ys[last]),
+                                std::max(xs[0], xs[last]), std::max(ys[0], ys[last]));
+        detail::append_u8(buf, WKB_LITTLE_ENDIAN);
+        detail::append_u32(buf, WKB_MULTIPOLYGON);
+        detail::append_u32(buf, 1);
+        detail::append_u8(buf, WKB_LITTLE_ENDIAN);
+        detail::append_u32(buf, WKB_POLYGON);
+        detail::append_u32(buf, 1);
+        detail::append_u32(buf, 4);
+        for (const std::size_t v : {std::size_t{0}, last, last, std::size_t{0}}) {
+            detail::append_f64(buf, xs[v]);
+            detail::append_f64(buf, ys[v]);
+        }
         return buf;
     }
     const auto rings = polygon::rings(xs, ys);
@@ -519,7 +544,8 @@ inline DecodedLinestring decode_linestring(const std::vector<uint8_t>& blob) {
  * @brief Decode MULTIPOLYGON coordinates from a prevalidated native-endian GP blob.
  *
  * Reads native 32-bit/double values and ignores WKB byte-order markers; compatible little-endian
- * encoding is required. All polygon rings are retained as concatenated, explicitly closed rings. Member
+ * encoding is required. All polygon rings are retained as concatenated, explicitly closed rings,
+ * except the padded ring of a one- or two-vertex polygon, which comes back as those vertices. Member
  * counts are checked against the available payload. The top-level header still requires a
  * prevalidated native-endian blob.
  * @throws
@@ -560,6 +586,16 @@ inline DecodedMultipolygon decode_multipolygon(const std::vector<uint8_t>& blob)
             for (uint32_t i = 0; i < n_pts; ++i) {
                 mp.xs.push_back(detail::read_val<double>(blob.data(), offset));
                 mp.ys.push_back(detail::read_val<double>(blob.data(), offset));
+            }
+            // A lone four-point ring whose middle points coincide is the encoder's padding of a
+            // one- or two-vertex polygon: give back the authored vertices, unclosed.
+            if (n_polys == 1 && n_rings == 1 && n_pts == 4 &&
+                mp.xs[first + 1] == mp.xs[first + 2] && mp.ys[first + 1] == mp.ys[first + 2]) {
+                const bool one =
+                    mp.xs[first + 1] == mp.xs[first] && mp.ys[first + 1] == mp.ys[first];
+                mp.xs.resize(first + (one ? 1 : 2));
+                mp.ys.resize(first + (one ? 1 : 2));
+                continue;
             }
             if (n_pts && (mp.xs.back() != mp.xs[first] || mp.ys.back() != mp.ys[first])) {
                 mp.xs.push_back(mp.xs[first]);

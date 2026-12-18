@@ -582,6 +582,11 @@ struct SolverOptions2D {
     /// reference pointing at the old directory).
     openswmm::FilePathPair mesh_file;
 
+    /// The mesh file a container's mesh was first imported from, as a GeoPackage stores it in
+    /// 2D_MESH_FILE_SOURCE. Provenance only: nothing loads it, and a model read from a container
+    /// keeps mesh_file empty. Held here so that saving such a model again writes the key back.
+    std::string mesh_file_source;
+
     /// HDF5 output file path from [2D_OPTIONS] OUTPUT_FILE token. Empty =
     /// no 2D output is written. Resolved relative to the parent .inp directory
     /// at the point of use (SWMMEngine::open) and re-anchored on save from

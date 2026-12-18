@@ -1120,8 +1120,6 @@ CREATE TABLE IF NOT EXISTS raingage_data (
         REFERENCES rain_gages(simulation_id, gage_id)
         ON DELETE CASCADE ON UPDATE CASCADE
 );
-CREATE INDEX IF NOT EXISTS idx_raingage_data
-    ON raingage_data(simulation_id, gage_id, record_time);
 
 -- ----------------------------------------------------------------------------
 -- Climate observations (Tmin/Tmax/evap/wind/sky/humidity). Daily-grain
@@ -1326,30 +1324,6 @@ CREATE TABLE IF NOT EXISTS mesh_2d_quads (
 );
 
 -- ----------------------------------------------------------------------------
--- Per-edge boundary conditions; canonical (tri_idx, edge) form matching
--- [2D_BOUNDARY_CONDITIONS]. Rows exist only for non-default edges (absent
--- row == WALL). bc_type uses the .inp grammar tokens (WALL | NORMAL_FLOW |
--- SPECIFIED_STAGE | TS_STAGE | SPECIFIED_FLOW | TS_FLOW | RATING_CURVE).
--- param1 = slope / head / unit-flow; ref_name = timeseries or rating-curve
--- name (mutually exclusive with param1 by type); bc_group = optional GROUP
--- label ("group" is an SQL keyword).
--- ----------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS mesh_2d_boundary_conditions (
-    fid             INTEGER PRIMARY KEY AUTOINCREMENT,
-    simulation_id   TEXT NOT NULL,
-    tri_idx         INTEGER NOT NULL,
-    edge            INTEGER NOT NULL CHECK (edge BETWEEN 0 AND 2),
-    bc_type         TEXT NOT NULL,
-    param1          REAL,
-    ref_name        TEXT,
-    bc_group        TEXT,
-    UNIQUE(simulation_id, tri_idx, edge),
-    FOREIGN KEY (simulation_id, tri_idx)
-        REFERENCES mesh_2d_triangles(simulation_id, tri_idx)
-        ON DELETE CASCADE ON UPDATE CASCADE
-);
-
--- ----------------------------------------------------------------------------
 -- Edge conveyance; canonical undirected vertex-pair form matching
 -- [2D_EDGE_CONVEYANCE] (resolution-independent; interior-edge mirroring is
 -- re-derived in SurfaceRouter2D::initialize). Rows exist only for
@@ -1414,10 +1388,41 @@ CREATE TABLE IF NOT EXISTS node_2d_coupling (
 );
 )SQL";
 
+// Per-edge boundary conditions; canonical (tri_idx, edge) form matching
+// [2D_BOUNDARY_CONDITIONS]. Rows exist only for non-default edges (absent
+// row == WALL). bc_type uses the .inp grammar tokens (WALL | NORMAL_FLOW |
+// SPECIFIED_STAGE | TS_STAGE | SPECIFIED_FLOW | TS_FLOW | RATING_CURVE).
+// param1 = slope / head / unit-flow; ref_name = timeseries or rating-curve
+// name (mutually exclusive with param1 by type); bc_group = optional GROUP
+// label ("group" is an SQL keyword).
+//
+// tri_idx is the CELL index: a triangle's tri_idx, or the number of triangles
+// plus a quad's quad_idx. So it has no foreign key onto mesh_2d_triangles, and
+// edge runs to 3. Files written before this had that key and edge 0..2, which
+// refused a row on a quad cell (#346); create_schema() rebuilds those in place.
+static const char* MESH_2D_BC_DDL = R"SQL(
+CREATE TABLE IF NOT EXISTS mesh_2d_boundary_conditions (
+    fid             INTEGER PRIMARY KEY AUTOINCREMENT,
+    simulation_id   TEXT NOT NULL,
+    tri_idx         INTEGER NOT NULL,
+    edge            INTEGER NOT NULL CHECK (edge BETWEEN 0 AND 3),
+    bc_type         TEXT NOT NULL,
+    param1          REAL,
+    ref_name        TEXT,
+    bc_group        TEXT,
+    UNIQUE(simulation_id, tri_idx, edge)
+);
+)SQL";
+
 // Repeated-row [2D_TRIANGLE_NODE_MAP]: one table row per coupling row, as
 // the model holds them (several nodes may couple to one triangle). Files
 // written before this were keyed by triangle alone; create_schema() rebuilds
 // those in place.
+//
+// tri_idx is the CELL index, as in mesh_2d_boundary_conditions, so it has no
+// foreign key onto mesh_2d_triangles: with that key a model that couples a
+// node to a quad cell could not be saved (#346). create_schema() rebuilds
+// tables that still have it.
 static const char* MESH_2D_TRI_COUPLING_DDL = R"SQL(
 CREATE TABLE IF NOT EXISTS mesh_2d_triangle_coupling (
     fid             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1426,9 +1431,6 @@ CREATE TABLE IF NOT EXISTS mesh_2d_triangle_coupling (
     node_id         TEXT NOT NULL,
     coupling_cd     REAL NOT NULL DEFAULT 0.65,
     coupling_area   REAL NOT NULL DEFAULT 1.0,
-    FOREIGN KEY (simulation_id, tri_idx)
-        REFERENCES mesh_2d_triangles(simulation_id, tri_idx)
-        ON DELETE CASCADE ON UPDATE CASCADE,
     FOREIGN KEY (simulation_id, node_id)
         REFERENCES nodes(simulation_id, node_id)
         ON DELETE CASCADE ON UPDATE CASCADE
@@ -1512,6 +1514,9 @@ void create_schema(sqlite3* db) {
     exec(db, PART_B_DDL);
     exec(db, PART_C_DDL);
     exec(db, PART_D_DDL);
+    // raingage_data's primary key already indexes these three columns; files written before
+    // #347 carry a second, identical index.
+    exec(db, "DROP INDEX IF EXISTS idx_raingage_data");
     // Older databases lack the newer hot-start columns. Their rows read back
     // as they were written: format AUTO (NULL), no subcatchment section, no
     // trailer, no residence times.
@@ -1556,28 +1561,63 @@ void create_schema(sqlite3* db) {
     // Older databases lack the initial water-surface elevation column.
     add_missing("mesh_2d_triangles", "init_hgl", "REAL");
     add_missing("mesh_2d_quads", "init_hgl", "REAL");
-    // An older triangle-coupling table is keyed by triangle alone and would
-    // refuse a second node on the same triangle: rebuild it without that
-    // key, keeping its rows.
-    {
+    // Rebuild a table whose stored definition still holds one of `markers`, keeping its rows
+    // (the named columns, in fid order) in one savepoint. A column of `later` is one that
+    // add_missing appends: the new table gets it and the copy carries it when the old table has
+    // it. The DDL runs again after the old table is dropped: its indexes carry the old table's
+    // index names until then.
+    auto rebuild = [&](const char* table, const char* ddl, std::string columns,
+                       std::initializer_list<const char*> later,
+                       std::initializer_list<const char*> markers) {
         std::string sql;
-        auto old = prepare(db, "SELECT sql FROM sqlite_master WHERE type='table' "
-                               "AND name='mesh_2d_triangle_coupling'");
+        auto old = prepare(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name=?");
+        bind_text(old.get(), 1, table);
         if (sqlite3_step(old.get()) == SQLITE_ROW)
             sql = column_text(old.get(), 0);
         old.reset();
-        if (sql.find("UNIQUE(simulation_id, tri_idx),") != std::string::npos) {
-            exec(db,
-                 "ALTER TABLE mesh_2d_triangle_coupling RENAME TO mesh_2d_triangle_coupling_v1");
-            exec(db, MESH_2D_TRI_COUPLING_DDL);
-            exec(db, "INSERT INTO mesh_2d_triangle_coupling "
-                     "(fid, simulation_id, tri_idx, node_id, coupling_cd, coupling_area) "
-                     "SELECT fid, simulation_id, tri_idx, node_id, coupling_cd, coupling_area "
-                     "FROM mesh_2d_triangle_coupling_v1");
-            exec(db, "DROP TABLE mesh_2d_triangle_coupling_v1");
+        bool stale = false;
+        for (const char* marker : markers)
+            stale |= sql.find(marker) != std::string::npos;
+        if (stale) {
+            const std::string name = table, v1 = name + "_v1";
+            exec(db, "SAVEPOINT " + v1);
+            try {
+                exec(db, "ALTER TABLE " + name + " RENAME TO " + v1);
+                exec(db, ddl);
+                for (const char* column : later) {
+                    bool had = false;
+                    auto cols = prepare(db, "PRAGMA table_info(" + v1 + ")");
+                    while (sqlite3_step(cols.get()) == SQLITE_ROW)
+                        had |= column_text(cols.get(), 1) == column;
+                    cols.reset();
+                    if (had) {
+                        add_missing(table, column, "INTEGER");
+                        columns += std::string(", ") + column;
+                    }
+                }
+                exec(db, "INSERT INTO " + name + " (" + columns + ") SELECT " + columns + " FROM " +
+                             v1 + " ORDER BY fid");
+                exec(db, "DROP TABLE " + v1);
+            } catch (...) {
+                exec(db, "ROLLBACK TO " + v1);
+                exec(db, "RELEASE " + v1);
+                throw;
+            }
+            exec(db, "RELEASE " + v1);
         }
-    }
-    exec(db, MESH_2D_TRI_COUPLING_DDL);
+        exec(db, ddl);
+    };
+    // An older triangle-coupling table is keyed by triangle alone and would
+    // refuse a second node on the same triangle; one with a foreign key onto
+    // mesh_2d_triangles refuses a quad cell, and so does an older
+    // boundary-condition table, which also stops at edge 2 (#346).
+    rebuild("mesh_2d_triangle_coupling", MESH_2D_TRI_COUPLING_DDL,
+            "fid, simulation_id, tri_idx, node_id, coupling_cd, coupling_area",
+            {"coupling_cd_set", "coupling_area_set"},
+            {"UNIQUE(simulation_id, tri_idx),", "REFERENCES mesh_2d_triangles"});
+    rebuild("mesh_2d_boundary_conditions", MESH_2D_BC_DDL,
+            "fid, simulation_id, tri_idx, edge, bc_type, param1, ref_name, bc_group", {},
+            {"REFERENCES mesh_2d_triangles"});
     // Whether CD / AREA were authored (1) or are defaults (0). NULL — files
     // written before these columns — reads as authored: their writers stored
     // an explicit value for every row.

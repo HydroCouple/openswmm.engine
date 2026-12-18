@@ -36,6 +36,11 @@
  *          local sweep over larger example sets. Each model's files and a diff report are
  *          kept under data/container_roundtrip_out/<model>/ for review.
  *
+ *          A second check saves each model as a GeoPackage, reads that and saves it under
+ *          another name, and compares the model rows of the two files: a container must store
+ *          the same rows whichever file the model came from (#346). Its files are kept under
+ *          data/container_roundtrip_out/<model>_second_save/.
+ *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
  * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
  * @license   Apache-2.0
@@ -44,6 +49,7 @@
 #include <gtest/gtest.h>
 
 #include <openswmm/engine/openswmm_engine.h>
+#include <openswmm/engine/openswmm_geopackage.h>
 #include <openswmm/engine/openswmm_model.h>
 #include <sqlite3.h>
 
@@ -656,6 +662,180 @@ TEST_P(ContainerRoundTrip, KeepsTheModelAndItsInputs) {
     EXPECT_TRUE(report.empty()) << model.string() << "\n" << report;
 }
 
+/**
+ * @brief Every model row of a GeoPackage as text, table by table, in stored order.
+ *
+ * Takes each table with a simulation_id column except the run catalogue and run output, and
+ * every column except fid (a save deletes and re-inserts, so fid values move). Numbers print
+ * with 17 significant digits and BLOBs as hex.
+ *
+ * @param[in] container Existing GeoPackage, not open elsewhere in this process.
+ * @param[in] only When not empty, the only tables to read.
+ * @return Rows by table name; a table that cannot be read holds its SQLite error as one row.
+ */
+std::map<std::string, std::vector<std::string>> modelRows(const fs::path& container,
+                                                          const std::set<std::string>& only = {}) {
+    std::map<std::string, std::vector<std::string>> rows;
+    sqlite3* db = nullptr;
+    if (sqlite3_open_v2(container.string().c_str(), &db, SQLITE_OPEN_READONLY, nullptr) !=
+        SQLITE_OK) {
+        rows["(open)"].push_back(db ? sqlite3_errmsg(db) : "cannot open");
+        sqlite3_close(db);
+        return rows;
+    }
+    const std::set<std::string> runOutput = {"simulations", "result_timeseries", "result_summary",
+                                             "restart_records", "restart_record_chunks"};
+    std::vector<std::string> tables;
+    sqlite3_stmt* list = nullptr;
+    sqlite3_prepare_v2(db,
+                       "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE "
+                       "'sqlite_%' AND name NOT LIKE 'gpkg_%' AND name NOT LIKE 'rtree_%'",
+                       -1, &list, nullptr);
+    while (list && sqlite3_step(list) == SQLITE_ROW)
+        tables.emplace_back(reinterpret_cast<const char*>(sqlite3_column_text(list, 0)));
+    sqlite3_finalize(list);
+    for (const auto& table : tables) {
+        if (runOutput.contains(table) || (!only.empty() && !only.contains(table)))
+            continue;
+        std::string columns;
+        bool partitioned = false;
+        sqlite3_stmt* info = nullptr;
+        sqlite3_prepare_v2(db, ("PRAGMA table_info(" + table + ")").c_str(), -1, &info, nullptr);
+        while (info && sqlite3_step(info) == SQLITE_ROW) {
+            const std::string column = reinterpret_cast<const char*>(sqlite3_column_text(info, 1));
+            partitioned |= column == "simulation_id";
+            if (column != "fid")
+                columns += (columns.empty() ? "\"" : ", \"") + column + "\"";
+        }
+        sqlite3_finalize(info);
+        if (!partitioned)
+            continue;
+        auto& out = rows[table];
+        sqlite3_stmt* select = nullptr;
+        if (sqlite3_prepare_v2(db,
+                               ("SELECT " + columns + " FROM " + table + " ORDER BY rowid").c_str(),
+                               -1, &select, nullptr) != SQLITE_OK) {
+            out.push_back(sqlite3_errmsg(db));
+            sqlite3_finalize(select);
+            continue;
+        }
+        while (sqlite3_step(select) == SQLITE_ROW) {
+            std::string row;
+            for (int c = 0; c < sqlite3_column_count(select); ++c) {
+                row += c ? " | " : "";
+                switch (sqlite3_column_type(select, c)) {
+                case SQLITE_NULL:
+                    row += "NULL";
+                    break;
+                case SQLITE_FLOAT: {
+                    char number[40];
+                    std::snprintf(number, sizeof(number), "%.17g",
+                                  sqlite3_column_double(select, c));
+                    row += number;
+                    break;
+                }
+                case SQLITE_BLOB: {
+                    const auto* bytes =
+                        static_cast<const unsigned char*>(sqlite3_column_blob(select, c));
+                    row += "x";
+                    for (int k = 0; k < sqlite3_column_bytes(select, c); ++k) {
+                        char hex[3];
+                        std::snprintf(hex, sizeof(hex), "%02x", bytes[k]);
+                        row += hex;
+                    }
+                    break;
+                }
+                default:
+                    row += reinterpret_cast<const char*>(sqlite3_column_text(select, c));
+                }
+            }
+            out.push_back(std::move(row));
+        }
+        sqlite3_finalize(select);
+    }
+    sqlite3_close(db);
+    return rows;
+}
+
+/**
+ * @brief Describe how two containers' model rows differ.
+ * @param[in] first Rows of the first container, from modelRows().
+ * @param[in] second Rows of the second container.
+ * @return Empty when equal; else one entry per differing table, with its first differing row.
+ */
+std::string compareRows(const std::map<std::string, std::vector<std::string>>& first,
+                        const std::map<std::string, std::vector<std::string>>& second) {
+    std::string report;
+    const auto clip = [](const std::string& row) {
+        return row.size() > 400 ? row.substr(0, 400) + " ..." : row;
+    };
+    std::set<std::string> tables;
+    for (const auto& [table, rows] : first)
+        tables.insert(table);
+    for (const auto& [table, rows] : second)
+        tables.insert(table);
+    for (const auto& table : tables) {
+        static const std::vector<std::string> none;
+        const auto a = first.find(table), b = second.find(table);
+        const auto& want = a == first.end() ? none : a->second;
+        const auto& got = b == second.end() ? none : b->second;
+        if (want == got)
+            continue;
+        report += "  " + table + ": " + std::to_string(want.size()) + " rows, then " +
+                  std::to_string(got.size()) + "\n";
+        for (std::size_t i = 0; i < std::max(want.size(), got.size()); ++i) {
+            const std::string x = i < want.size() ? want[i] : "(no row)";
+            const std::string y = i < got.size() ? got[i] : "(no row)";
+            if (x != y) {
+                report += "    row " + std::to_string(i + 1) + " first:  " + clip(x) + "\n" +
+                          "    row " + std::to_string(i + 1) + " second: " + clip(y) + "\n";
+                break;
+            }
+        }
+    }
+    return report;
+}
+
+// A GeoPackage is a fixed point of read and save: a model read from one container and saved
+// under another name stores the same rows (#346). Row order counts, and so does every byte of
+// a geometry.
+TEST_P(ContainerRoundTrip, ASecondGeoPackageStoresTheSameRows) {
+    const fs::path model = GetParam();
+    // A model whose first container cannot hold what the second does.
+    const std::map<std::string, std::string> notComparable = {
+        {"rain_series/rain_us.inp",
+         "its rain files are named relative to the working folder; the first save, from the "
+         "model's own folder, stores the files but none of their rainfall rows, and the second, "
+         "from the restored copies, stores both"}};
+    if (const auto skip = notComparable.find(model.generic_string()); skip != notComparable.end())
+        GTEST_SKIP() << skip->second;
+    const fs::path out = fs::path("container_roundtrip_out") / (caseName(model) + "_second_save");
+    std::error_code ec;
+    fs::remove_all(out, ec);
+    fs::create_directories(out, ec);
+    const fs::path first = out / "first.gpkg", second = out / "second.gpkg";
+    {
+        Engine source;
+        const std::string err = openModel(source, model, nullptr);
+        if (!err.empty())
+            GTEST_SKIP() << "the source model does not open, so it is not a container case: "
+                         << err;
+        ASSERT_EQ(swmm_model_write_with_plugin(source.handle, first.string().c_str(), kGeoPackage),
+                  0)
+            << engineErrors(source.handle);
+    }
+    {
+        Engine reopened;
+        ASSERT_EQ(openModel(reopened, first, kGeoPackage), "");
+        ASSERT_EQ(
+            swmm_model_write_with_plugin(reopened.handle, second.string().c_str(), kGeoPackage), 0)
+            << engineErrors(reopened.handle);
+    }
+    const std::string report = compareRows(modelRows(first), modelRows(second));
+    std::ofstream(out / "diff.txt") << (report.empty() ? "no differences\n" : report);
+    EXPECT_TRUE(report.empty()) << model.string() << "\n" << report;
+}
+
 INSTANTIATE_TEST_SUITE_P(Corpus, ContainerRoundTrip, ::testing::ValuesIn(corpus()),
                          [](const ::testing::TestParamInfo<fs::path>& info) {
                              return caseName(info.param);
@@ -745,6 +925,114 @@ TEST(ContainerSave, AnOlderGeoPackageGivesBackItsPumpDepths) {
     }
 }
 
+// A GeoPackage written before #346 keyed its triangle-coupling and boundary-condition rows to
+// mesh_2d_triangles and stopped boundary edges at 2, so it refused a quad cell; one written
+// before #347 carries a second index on raingage_data. Opening such a file for writing rebuilds
+// the two tables with their rows and drops the index.
+TEST(ContainerSave, AnOlderGeoPackageGivesUpItsTriangleKeysAndKeepsItsRows) {
+    const fs::path out = fs::path("container_roundtrip_out") / "older_mesh_tables";
+    std::error_code ec;
+    fs::remove_all(out, ec);
+    fs::create_directories(out, ec);
+    const fs::path container = out / "model.gpkg";
+    {
+        Engine source;
+        ASSERT_EQ(openModel(source, "container_roundtrip/quad_cells.inp", nullptr), "");
+        ASSERT_EQ(
+            swmm_model_write_with_plugin(source.handle, container.string().c_str(), kGeoPackage), 0)
+            << engineErrors(source.handle);
+    }
+    const std::set<std::string> tables = {"mesh_2d_triangle_coupling",
+                                          "mesh_2d_boundary_conditions"};
+    const auto scalar = [&](const char* sql) {
+        sqlite3* db = nullptr;
+        sqlite3_stmt* statement = nullptr;
+        std::string text;
+        sqlite3_open_v2(container.string().c_str(), &db, SQLITE_OPEN_READONLY, nullptr);
+        if (sqlite3_prepare_v2(db, sql, -1, &statement, nullptr) == SQLITE_OK &&
+            sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_text(statement, 0))
+            text = reinterpret_cast<const char*>(sqlite3_column_text(statement, 0));
+        sqlite3_finalize(statement);
+        sqlite3_close(db);
+        return text;
+    };
+    {
+        // As an older writer left them. The quad's rows are kept: such a file could not hold
+        // them, but the rebuild must carry whatever it finds. One flag is cleared to show that
+        // the "authored" columns travel too.
+        sqlite3* db = nullptr;
+        ASSERT_EQ(sqlite3_open(container.string().c_str(), &db), SQLITE_OK);
+        char* error = nullptr;
+        const int rc = sqlite3_exec(
+            db,
+            "PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON;"
+            "ALTER TABLE mesh_2d_triangle_coupling RENAME TO coupling_new;"
+            "CREATE TABLE mesh_2d_triangle_coupling ("
+            " fid INTEGER PRIMARY KEY AUTOINCREMENT, simulation_id TEXT NOT NULL,"
+            " tri_idx INTEGER NOT NULL, node_id TEXT NOT NULL,"
+            " coupling_cd REAL NOT NULL DEFAULT 0.65, coupling_area REAL NOT NULL DEFAULT 1.0,"
+            " FOREIGN KEY (simulation_id, tri_idx)"
+            "  REFERENCES mesh_2d_triangles(simulation_id, tri_idx)"
+            "  ON DELETE CASCADE ON UPDATE CASCADE,"
+            " FOREIGN KEY (simulation_id, node_id) REFERENCES nodes(simulation_id, node_id)"
+            "  ON DELETE CASCADE ON UPDATE CASCADE);"
+            "ALTER TABLE mesh_2d_triangle_coupling ADD COLUMN coupling_cd_set INTEGER;"
+            "ALTER TABLE mesh_2d_triangle_coupling ADD COLUMN coupling_area_set INTEGER;"
+            "INSERT INTO mesh_2d_triangle_coupling SELECT fid, simulation_id, tri_idx, node_id,"
+            " coupling_cd, coupling_area, coupling_cd_set, 0 FROM coupling_new;"
+            "DROP TABLE coupling_new;"
+            "ALTER TABLE mesh_2d_boundary_conditions RENAME TO bc_new;"
+            "CREATE TABLE mesh_2d_boundary_conditions ("
+            " fid INTEGER PRIMARY KEY AUTOINCREMENT, simulation_id TEXT NOT NULL,"
+            " tri_idx INTEGER NOT NULL, edge INTEGER NOT NULL CHECK (edge BETWEEN 0 AND 2),"
+            " bc_type TEXT NOT NULL, param1 REAL, ref_name TEXT, bc_group TEXT,"
+            " UNIQUE(simulation_id, tri_idx, edge),"
+            " FOREIGN KEY (simulation_id, tri_idx)"
+            "  REFERENCES mesh_2d_triangles(simulation_id, tri_idx)"
+            "  ON DELETE CASCADE ON UPDATE CASCADE);"
+            "INSERT INTO mesh_2d_boundary_conditions SELECT * FROM bc_new;"
+            "DROP TABLE bc_new;"
+            "CREATE INDEX idx_raingage_data ON raingage_data(simulation_id, gage_id, record_time);",
+            nullptr, nullptr, &error);
+        const std::string message = error ? error : "";
+        sqlite3_free(error);
+        sqlite3_close(db);
+        ASSERT_EQ(rc, SQLITE_OK) << message;
+    }
+    const auto before = modelRows(container, tables);
+    ASSERT_EQ(before.at("mesh_2d_triangle_coupling").size(), 1u);
+    ASSERT_EQ(before.at("mesh_2d_boundary_conditions").size(), 2u);
+    ASSERT_NE(scalar("SELECT sql FROM sqlite_master WHERE name='mesh_2d_boundary_conditions'")
+                  .find("mesh_2d_triangles"),
+              std::string::npos);
+
+    SWMM_Gpkg opened = swmm_gpkg_open(container.string().c_str());
+    ASSERT_NE(opened, nullptr);
+    swmm_gpkg_close(opened);
+
+    EXPECT_EQ(compareRows(before, modelRows(container, tables)), "");
+    for (const auto& table : tables) {
+        const std::string sql =
+            scalar(("SELECT sql FROM sqlite_master WHERE name='" + table + "'").c_str());
+        EXPECT_EQ(sql.find("mesh_2d_triangles"), std::string::npos) << sql;
+    }
+    EXPECT_NE(scalar("SELECT sql FROM sqlite_master WHERE name='mesh_2d_boundary_conditions'")
+                  .find("BETWEEN 0 AND 3"),
+              std::string::npos);
+    EXPECT_EQ(scalar("SELECT count(*) FROM sqlite_master WHERE name='idx_raingage_data'"), "0");
+    EXPECT_EQ(scalar("SELECT count(*) FROM sqlite_master WHERE name='idx_mesh2d_tc_node'"), "1");
+    EXPECT_EQ(scalar("SELECT count(*) FROM sqlite_master WHERE type='table' AND name LIKE "
+                     "'%\\_v1' ESCAPE '\\'"),
+              "0");
+
+    // The model still opens from the rebuilt file, and saves into it again.
+    Engine reopened;
+    ASSERT_EQ(openModel(reopened, container, kGeoPackage), "");
+    EXPECT_EQ(
+        swmm_model_write_with_plugin(reopened.handle, container.string().c_str(), kGeoPackage), 0)
+        << engineErrors(reopened.handle);
+}
+
 /**
  * @brief Run a model to its end and record every node depth and link flow after each step.
  * @param[in] path Model file.
@@ -813,7 +1101,8 @@ TEST_P(ContainerRuns, ExactlyAsItsInp) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Models, ContainerRuns,
-                         ::testing::Values("si_xsections.inp", "polygon_sections.inp"),
+                         ::testing::Values("si_xsections.inp", "polygon_sections.inp",
+                                           "dummy_conduit.inp"),
                          [](const ::testing::TestParamInfo<const char*>& info) {
                              return fs::path(info.param).stem().string();
                          });

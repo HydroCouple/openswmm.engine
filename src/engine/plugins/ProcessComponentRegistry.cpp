@@ -247,7 +247,7 @@ std::vector<std::string> resolve_process_components(SimulationContext& ctx,
                 if (spec.config_path.empty())
                     throw std::runtime_error("missing config= hosting document");
                 const auto path = std::filesystem::absolute(io::utf8_path(base_dir) /
-                                                            io::utf8_path(spec.config_path));
+                                                            io::utf8_path(spec.read_path()));
                 std::ifstream file(path);
                 if (!file)
                     throw std::runtime_error("cannot read " + io::path_utf8(path));
@@ -287,7 +287,7 @@ std::vector<std::string> resolve_process_components(SimulationContext& ctx,
             continue;
         }
         ComponentConfigSections config;
-        const std::string err = read_component_config(spec.config_path, base_dir, config);
+        const std::string err = read_component_config(spec.read_path(), base_dir, config);
         if (!err.empty()) {
             errors.push_back(err);
             continue;

@@ -56,7 +56,11 @@ inline void restoreConfigurations(SimulationContext& ctx,
                 found->second.size() ||
             !file.commit())
             throw std::runtime_error("Cannot restore component configuration: " + file.error());
-        component.config_path = component.resolved_config_path = io::path_utf8(path);
+        // The authored config= token stays, so a container stores the same [PROCESS_COMPONENTS]
+        // text whatever its own file name; the restored copy is where the configuration is read.
+        component.resolved_config_path = io::path_utf8(path);
+        if (component.config_path.empty())
+            component.config_path = component.resolved_config_path;
     }
 }
 }

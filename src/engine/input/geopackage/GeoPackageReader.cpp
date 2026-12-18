@@ -224,6 +224,8 @@ static XsectShape parse_xsect_shape(const std::string& s) {
         return XsectShape::ARCH;
     if (s == "POLYGON")
         return XsectShape::POLYGON;
+    if (s == "DUMMY")
+        return XsectShape::DUMMY;
     return XsectShape::CIRCULAR;
 }
 
@@ -325,11 +327,15 @@ static void read_option_2d(SimulationContext& ctx, const std::string& key, const
         o->mesh_units_si = (val == "YES");
         return;
     }
+    if (k == "MESH_FILE_SOURCE") {
+        o->mesh_file_source = val; // kept for the next save, never loaded
+        return;
+    }
     if (val.empty() || (k == "INFIL_DEFAULT_METHOD" && val == "NONE") ||
         (k == "INFIL_DESTINATION" && val == "LOST"))
         return;
     if (!twoD::is2DOptionKey(k) && !twoD::is2DRetiredOptionKey(k))
-        return; // MESH_FILE_SOURCE and keys of a newer engine
+        return; // keys of a newer engine
     const std::string error = twoD::parse2DOptionsLine({k, val}, *o, &ctx.warnings);
     if (!error.empty())
         throw GpkgError("GeoPackage option " + key + ": " + error);
@@ -1960,7 +1966,7 @@ static void read_snowpacks(sqlite3* db, SimulationContext& ctx, const std::strin
         return;
     auto stmt = prepare(db, "SELECT snowpack_id, surface_type, p1, p2, p3, p4, p5, p6, p7, "
                             "removal_subcatch FROM snowpacks WHERE simulation_id = ? "
-                            "ORDER BY snowpack_id, surface_type");
+                            "ORDER BY fid"); // the writer's order: each pack's rows together
     bind_text(stmt.get(), 1, sim_id);
 
     while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
@@ -2102,7 +2108,7 @@ static void read_lid_controls(sqlite3* db, SimulationContext& ctx, const std::st
         return;
     auto stmt = prepare(db, "SELECT lid_id, layer_type, p1, p2, p3, p4, p5, p6, p7 "
                             "FROM lid_controls WHERE simulation_id = ? "
-                            "ORDER BY lid_id, fid");
+                            "ORDER BY fid"); // the writer's order: each control's rows together
     bind_text(stmt.get(), 1, sim_id);
 
     while (sqlite3_step(stmt.get()) == SQLITE_ROW) {

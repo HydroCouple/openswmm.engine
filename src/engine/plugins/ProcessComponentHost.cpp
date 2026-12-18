@@ -220,7 +220,7 @@ struct Binding {
         require(info != nullptr, loadError.empty()
                                      ? "no compatible model component in " + io::path_utf8(library)
                                      : loadError);
-        configPath = fs::absolute(base / io::utf8_path(spec.config_path));
+        configPath = fs::absolute(base / io::utf8_path(spec.read_path()));
         configBytes = fileText(configPath);
         config = Json::parse(configBytes);
         require(config.at("schema") == "openswmm.hosted-component/1", "invalid hosting schema");

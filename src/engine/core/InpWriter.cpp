@@ -2449,7 +2449,11 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
             put("WIND_FUNC_COEFF_B", o.wind_func_coeff_b, defaults.wind_func_coeff_b);
             put("PRESSURE_RATIO", o.pressure_ratio, defaults.pressure_ratio);
         }
-        for (const auto& kv : o.ext_options) {
+        // In key order: ext_options is a hash map, whose own order differs from one load of a
+        // model to the next, so two saves of one model would differ.
+        const std::map<std::string, std::string> ext_sorted(o.ext_options.begin(),
+                                                            o.ext_options.end());
+        for (const auto& kv : ext_sorted) {
             // "GWF:<subcatch>:<type>" entries are the parsed [GWF] section, not real
             // options — they are re-emitted by the [GWF] writer. Round-tripping them
             // through here corrupts them: handle_options() uppercases the key and

@@ -530,7 +530,8 @@ ObjectHashes hashPartition(sqlite3* db, const std::string& simulation, const Has
         };
         while (sqlite3_step(s.get()) == SQLITE_ROW) {
             std::pair<std::string, std::string> key{text(s.get(), 0), text(s.get(), 1)};
-            // 2D_MESH_FILE_SOURCE names the file a mesh was imported from; the reader drops it.
+            // 2D_MESH_FILE_SOURCE names the file a mesh was imported from; readers before #346
+            // dropped it.
             if (options.skip_provenance_options && key.first == "option" &&
                 key.second == "2D_MESH_FILE_SOURCE")
                 continue;
