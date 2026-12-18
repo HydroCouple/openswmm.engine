@@ -426,8 +426,8 @@ multiplier differs from 1? The engine answers it with one full-order field Ψ ov
   the carried flow range. The chord has no tuning constants.
 - **Outfall-pond store.** When a 2D water body sets a coupled outfall's stage, the water body acts as a storage node
   of the plane, with storage equal to its footprint area. Manholes inside the footprint are tied to that store and
-  are not pinned. The roughness plane includes this store. The rain planes do not, so a pond's rain-only band can be
-  near zero (§8, item 10).
+  are not pinned. The roughness plane includes this store. Since 5f8cc46d the rain planes include it too, so a pond's
+  rain-only band follows the pond (§8, item 10).
 
 The 1D rain, soft-rain and inflow fields keep their own full-order planes (§4.5). The 2D ROM is unchanged by this law.
 
@@ -1483,11 +1483,12 @@ xarray as a supplementary group.
 10. **Storage nodes, surcharged sewers and some 2D cells are rankings; other 1D bands are calibrated on the fixtures and on Bellinge.**
     Measured against Monte Carlo (member coverage / median width ratio, `NODE_CONTINUITY SEMI_IMPLICIT` unless noted):
     front passage 0.919 / 1.061; surcharged zero-storage chain 0.739 / 0.684 (ranking only since swmm6_rel ab848c45; 0.866 / 0.988 before); EPA Example 8 0.882 / 0.997; Bellinge
-    (10 members, 05:00–10:00, merged engine): all 1D manholes 0.936 / 1.038, lateral cluster
-    0.896 / 1.012 with 10 of 10 within 1.5×. The trunk transect (0.783 / 0.934; surcharged for most of the storm, see 10c),
-    storage nodes (0.751 / 0.782) and 2D street cells (0.450 / 0.139) are rankings, not calibrated bands. At two Bellinge storages (G71F04R, G71F05R) the roughness field reaches 147 ft per unit
-    roughness deviation, so their bands are too wide; this is an open item. At manholes tied to a 2D pond, the rain-only band is near zero at G80O010,
-    G70F62X and G70F11P (Monte Carlo 0.41–0.65 m), because the pond is not in the rain planes. See
+    (10 members, 05:00–10:00, merged engine with the rain-side outfall-pond store, 5f8cc46d): all 1D manholes 0.942 / 1.045,
+    lateral cluster 0.919 / 1.052 with 10 of 10 within 1.5×. The trunk transect is calibrated as a set (0.861 / 1.017);
+    its individual bands at surcharged junctions are rankings (see 10c). Storage nodes (0.768 / 0.805) and 2D street cells
+    (0.457 / 0.140) are rankings, not calibrated bands. At two Bellinge storages (G71F04R, G71F05R) the roughness field reaches 147 ft per unit
+    roughness deviation, so their bands are too wide; this is an open item. The rain planes carry the outfall-pond store since 5f8cc46d. A few nodes next to coupled outfall ponds are too
+    wide, which is conservative: G80O010 and G60O220. The cause is not diagnosed. See
     `docs/uncertainty/VALIDATION.md`, "L-8/L-9 joint law" and "Bellinge on the merged engine (mc_v5)".
 
 10a. **Under `FLOW_ROUTING FV`, front timing and pumped networks are not calibrated.** The
@@ -1504,9 +1505,10 @@ xarray as a supplementary group.
     Under `EXPLICIT` the measured member coverage is 0.710 and the median width ratio 0.322. Under `SEMI_IMPLICIT`
     this holds since swmm6_rel ab848c45 (0.739 / 0.684; it was calibrated at 0.866 / 0.988 before). Free-surface bands
     are unaffected. Neither cell is asserted. The engine writes one report warning when the 1D sidecar runs with EXTRAN.
-    On the Bellinge model, whose trunk sewer is surcharged for most of the storm, the trunk band covers 0.78 of Monte Carlo
-    members at a width ratio of 0.93 (0.89 / 1.13 before the December merge); all 1D nodes together stay calibrated at 0.94 / 1.04.
-    Bands on a sewer that runs surcharged for most of an event should be read as a ranking.
+    On the Bellinge model, whose trunk sewer is surcharged for most of the storm, the trunk band covers 0.86 of Monte Carlo
+    members at a width ratio of 1.02 (0.78 / 0.93 before the rain-side store, 5f8cc46d; 0.89 / 1.13 before the December merge).
+    The trunk is calibrated as a set. Individual bands at surcharged junctions in the trunk's surcharge episodes remain a ranking.
+    All 1D nodes together stay calibrated at 0.942 / 1.045 (0.936 / 1.038 before the store).
     (VALIDATION.md, "L-8/L-9 joint law", decision D10, "Surcharged chain under SEMI_IMPLICIT after the December merge", and "Bellinge on the merged engine (mc_v5)".)
 
 10b. **Engine checkpoints are refused while uncertainty runs.** The engine's checkpoint/restart

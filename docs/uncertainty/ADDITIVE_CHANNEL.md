@@ -35,7 +35,9 @@ field Ψ_p (all active nodes, no mode truncation), shared by all members:
 - **J:** the linearized flow Jacobian of the flow-response sweep: per conduit
   δQ = Ju·Ψ_up + Jd·Ψ_dn, and per structure δQ = |dQ/dH|·Ψ_up, oriented by
   flow. This includes the one-way transfer, the Froude relay and the full-pipe
-  bound exactly as the Manning target uses them. Outfalls hold zero deviation.
+  bound exactly as the Manning target uses them. Outfalls hold zero deviation,
+  except a coupled outfall whose stage a 2D water body sets. That outfall is the
+  outfall-pond store, which the rain planes also carry since 5f8cc46d.
   A node overflowing at its rim is pinned at zero (the extra water spills).
 - **δq_p:** the source's extra inflow per unit member coefficient (§4).
 

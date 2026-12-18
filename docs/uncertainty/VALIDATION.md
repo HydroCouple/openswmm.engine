@@ -4158,7 +4158,7 @@ the per-member phase coordinate. Four parts accompany it:
 1. **Outfall-pond store.** A 2D water body that sets a coupled outfall's stage is a storage node of the
    Manning plane. Its area is dV/dη of its footprint, plus a one-cell shoreline. Manholes inside the footprint
    are tied to it and are not pinned. The store is in the roughness plane only. The rain planes carry no store
-   (owner decision D9).
+   (owner decision D9). Superseded by 5f8cc46d: the rain planes now carry the same store (see the last section).
 2. **Conduit lag.** Each free-surface conduit between two solved nodes carries a conveyance-depth lag state,
    τ = m·s_e/k. Its steady limit is the plane's own steady solution, so the steady balance is unchanged.
 3. **Outlet chord.** At a node fed through one-way edges, each leaving conduit gets a symmetric chord of its
@@ -4223,7 +4223,7 @@ The engine writes a report WARNING when the 1D sidecar runs with EXPLICIT. Valid
 
 **Tests.** `test_engine_rom_l9.cpp` covers the plane, the store and the lag. `test_rom_manning_plane.cpp`,
 `test_rom_outfall_store.cpp` and `test_rom_outlet_chord.cpp` cover the three headers. The D9 rule is guarded by
-`RomL9Engine.RainPlanesCarryNoStoreSlot` and `TiedManholeCarriesNoRainDeviation`. Each commit
+`RomL9Engine.RainPlanesCarryNoStoreSlot` and `TiedManholeCarriesNoRainDeviation`. (Superseded by 5f8cc46d: the D9 rule described here no longer holds for the rain planes.) Each commit
 body records the mutations it killed. Non-slow ctest: 409 of 413 pass. The four reds are not sidecar tests:
 two also fail on the parent line, and two pass on rerun.
 
@@ -4254,7 +4254,7 @@ Cause: the storage the engine shows the J5 head was 460 ft2 before, is 42-97 ft2
 - Trunk band 1.29× wide in 06:30–08:00, from the release of carried volume at crown entry. Assigned to L-2.
 - Brier 0.0242 against 0.0199: the 2D surface does not yet receive the pond's roughness deviation (D4, 2D write-back).
 - Rain bands near zero at G80O010, G70F62X and G70F11P (MC 0.41–0.65 m), because the pond is out of the rain
-  planes (D11, rain-side store and lag).
+  planes (D11, rain-side store and lag). Superseded by 5f8cc46d: the rain planes now carry the pond store (see the last section).
 - Plane value up to 147 ft per unit coefficient at storages G71F04R and G71F05R. These one-sided storages are their own item.
 - Member values below invert at some nodes. This predates the work.
 - EXPLICIT surcharged zero-storage: ranking only (D10).
@@ -4279,10 +4279,39 @@ After merging swmm6_rel cc72fbcf (merge bf92e692), the 10 Monte Carlo (MC) membe
 
 **What happens on the trunk.** The trunk transect is 24 junctions on 0.5–0.6 m pipes, ending at the 2D-coupled outfall pond. With the fade, the trunk fills in about 30 minutes instead of about 3 hours, and late in the window it sits 1.5–2.3 m above the pipe crowns. Three parts of the window behave differently:
 
-- **A, lower trunk, 05:30–07:00.** The members spread 0.29–0.39 m, mostly because rain raises the outfall pond. The band narrows from 0.34 m to 0.12 m, and coverage there falls from 0.85 to 0.37. The rain part of the band holds the outfall pond fixed, so it cannot carry the pond's rain spread up the trunk. Before the merge the last pipe was nearly stagnant, and the trunk's own storage gave about the right band there. This is a gap in the sidecar and is an open item (pond store in the rain planes).
+- **A, lower trunk, 05:30–07:00.** The members spread 0.29–0.39 m, mostly because rain raises the outfall pond. The band narrows from 0.34 m to 0.12 m, and coverage there falls from 0.85 to 0.37. The rain part of the band holds the outfall pond fixed, so it cannot carry the pond's rain spread up the trunk. Before the merge the last pipe was nearly stagnant, and the trunk's own storage gave about the right band there. This is a gap in the sidecar and is an open item (pond store in the rain planes). Superseded by 5f8cc46d: the rain planes now carry the pond store, and the lower trunk coverage is 0.82 and 0.87 in the two half-hours (see the subsection below).
 - **B, the climb, 06:30–07:15.** Each member is close to the deterministic run shifted in time by −10 to +15 minutes, as before the merge. The head now rises about 4.6 m/h instead of 0.9–1.5 m/h, so the members span about 1 m. The band stays near 0.36 m, which is too narrow during the climb and too wide just after the crown is passed.
 - **C, the plateau, 07:30–10:00, upper and middle trunk.** The deterministic head wanders by ±5–8 cm, with 22 reversals in 46 two-minute steps at G60F210 between 08:00 and 09:36, and none without the fade. The members scatter 6–7 cm with no order in roughness or rain. The band is ±1–2 cm. Coverage on the upper trunk at 08:30–09:30 falls from 0.88 to 0.49.
 
-**Verdict.** B and C are the surcharged-junction limitation already recorded: bands are ranking only with `SURCHARGE_METHOD EXTRAN` under both continuity modes. The trunk transect is therefore recorded as ranking only on the merged engine. The 0.80 trunk floor used for earlier landings is not applied, because the trunk is in zero-storage surcharge for most of the window. With 10 members, differences below about 0.05–0.1 in a single node or half-hour cell are sampling noise. Not checked: what drives the plateau wander.
+**Verdict (at ec255967, before the rain-side store).** B and C are the surcharged-junction limitation already recorded: bands are ranking only with `SURCHARGE_METHOD EXTRAN` under both continuity modes. At that commit the trunk transect was recorded as ranking only on the merged engine. The 0.80 trunk floor used for earlier landings was not applied, because the trunk is in zero-storage surcharge for most of the window. With 10 members, differences below about 0.05–0.1 in a single node or half-hour cell are sampling noise. Not checked: what drives the plateau wander. Revised by 5f8cc46d: see the next subsection. The trunk is calibrated as a set. Episodes B and C remain limits of surcharged junctions, and their individual bands are ranking only.
 
 A variant in which the sidecar's node storage follows the engine's fade was measured on Bellinge. It changed no class by more than 0.005 (trunk 0.784 / 0.936). It was not adopted, because the sidecar's storage on the surcharged trunk is already at its floor.
+
+#### Rain-side outfall-pond store (5f8cc46d)
+
+Commit 5f8cc46d changes the sidecar. When a two-dimensional (2D) water body sets the stage of a coupled outfall (the outfall-pond store), the rain part of the band now runs on the same store system as the roughness part: the pond store, the manholes tied to the pond, and those manholes not pinned. Before this commit, the rain part held the outfall at zero deviation. Models without such a pond, including all one-dimensional (1D) fixtures, are unchanged and identical at every printed digit of the gates.
+
+The table uses the same 10 Monte Carlo (MC) members as mc_v5. Each cell is member coverage / median width ratio.
+
+| Set | Before (ec255967) | With the rain-side store (5f8cc46d) |
+|---|---|---|
+| Trunk transect | 0.783 / 0.934 (ranking only) | 0.861 / 1.017 (calibrated) |
+| 1D, all manholes | 0.936 / 1.038 | 0.942 / 1.045 |
+| Lateral cluster | 0.896 / 1.012 | 0.919 / 1.052 (10 of 10 within 1.5) |
+| Near-rim nodes | 0.912 / 1.023 | 0.929 / 1.047 |
+| Storage nodes | 0.751 / 0.782 (ranking only) | 0.768 / 0.805 (ranking only) |
+| 2D street depth | 0.450 / 0.139 (ranking only) | 0.457 / 0.140 (ranking only) |
+| Brier score, depth above 20 cm (no-skill 0.1162) | 0.0136 | 0.0182 |
+
+The Brier score (mean squared error of the forecast probability) rises. It stays far below its no-skill value.
+
+**Trunk by window.** Lower trunk coverage over the whole window rises from 0.730 to 0.860. In the two bins between 05:30 and 06:30, it rises from 0.44 and 0.38 to 0.82 and 0.87. Upper trunk coverage at 08:30–09:30 rises from 0.49 to 0.70.
+
+**Known costs.** These bands are too wide, so they are conservative. The cause is not diagnosed. The data are in `data/merge_dec/rain_store_nodes/` (outside the repository; measured, not diagnosed).
+
+- G80O010: band 1.8 to 2.5 m between 07:00 and 09:00, against a member spread of about 0.5 m. Coverage rises from 0.41 to 0.91.
+- G60O220: band 1.2 to 2.0 m, against a member spread of 0.01 to 0.05 m. The band was already 0.42 to 0.74 m before this commit.
+- G71R050 (storage node): band 5.67 m, against a member spread of 1.66 m at 07:21. The band was 1.10 m before.
+- Manholes tied to a pond (G70F11P, G70F62X, G70F300, G70F301, G70F105, G70F120 and neighbours): between 08:00 and 09:00 the band is 0.3 to 2.5 m, against a member spread of 0.07 to 0.44 m. Over the whole window their coverage rises from 0.64–0.76 to 0.82–0.87.
+
+**Verdict after 5f8cc46d.** The trunk transect is calibrated as a set. Episodes B and C above remain limits of surcharged junctions under `SURCHARGE_METHOD EXTRAN` (the Extended Transport surcharge method). Bands at surcharged junctions are ranking only, and the engine warning is unchanged. The 1D-only Bellinge lock test is still red (maximum 0.838), as before this commit.
