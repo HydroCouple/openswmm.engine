@@ -426,6 +426,10 @@ struct SubcatchData {
     /// last runoff step; joins runon_qual_rate at the next assembleRunon, the
     /// drain water's own lag (legacy lid_addDrainRunon).
     std::vector<double> lid_drain_runon_qual;
+    /// [sc * np + p] pollutant mass (concentration x ft3) the outfalls routed onto this
+    /// subcatchment carried since the last runoff step: legacy Outfall[k].wRouted, summed over
+    /// those outfalls. Joins runon_qual_rate with outfall_runon_vol at the next assembleRunon.
+    std::vector<double> outfall_runon_qual;
 
     /**
      * @brief Area-averaged subarea runoff RATE, ft/sec — legacy's
@@ -990,7 +994,7 @@ struct SubcatchData {
         if (conc_n_pollutants > 0) {
             const auto size = un * static_cast<std::size_t>(conc_n_pollutants);
             for (auto* matrix : {&conc, &conc_old, &init_loading, &ponded_qual, &runon_qual_rate,
-                                 &lid_drain_runon_qual, &washoff_load})
+                                 &lid_drain_runon_qual, &outfall_runon_qual, &washoff_load})
                 matrix->resize(size, 0.0);
         }
         if (total_load_n_pollutants > 0)
@@ -1254,6 +1258,7 @@ struct SubcatchData {
         auto q_ponded_qual = soa::take_chunk(ponded_qual, idx, conc_n_pollutants);
         auto q_runon_qual_rate = soa::take_chunk(runon_qual_rate, idx, conc_n_pollutants);
         auto q_lid_drain_runon_qual = soa::take_chunk(lid_drain_runon_qual, idx, conc_n_pollutants);
+        auto q_outfall_runon_qual = soa::take_chunk(outfall_runon_qual, idx, conc_n_pollutants);
         auto q_washoff_load = soa::take_chunk(washoff_load, idx, conc_n_pollutants);
         auto load = soa::take_chunk(total_load, idx, total_load_n_pollutants);
         auto l_coverage = soa::take_chunk(coverage, idx, coverage_n_landuses);
@@ -1267,6 +1272,7 @@ struct SubcatchData {
         row.ponded_qual = std::move(q_ponded_qual);
         row.runon_qual_rate = std::move(q_runon_qual_rate);
         row.lid_drain_runon_qual = std::move(q_lid_drain_runon_qual);
+        row.outfall_runon_qual = std::move(q_outfall_runon_qual);
         row.washoff_load = std::move(q_washoff_load);
         row.total_load = std::move(load);
         row.coverage = std::move(l_coverage);
@@ -1288,6 +1294,7 @@ struct SubcatchData {
         soa::put_chunk(ponded_qual, idx, conc_n_pollutants, row.ponded_qual);
         soa::put_chunk(runon_qual_rate, idx, conc_n_pollutants, row.runon_qual_rate);
         soa::put_chunk(lid_drain_runon_qual, idx, conc_n_pollutants, row.lid_drain_runon_qual);
+        soa::put_chunk(outfall_runon_qual, idx, conc_n_pollutants, row.outfall_runon_qual);
         soa::put_chunk(washoff_load, idx, conc_n_pollutants, row.washoff_load);
         soa::put_chunk(total_load, idx, total_load_n_pollutants, row.total_load);
         soa::put_chunk(coverage, idx, coverage_n_landuses, row.coverage);
@@ -1301,8 +1308,8 @@ struct SubcatchData {
      * @brief Set the pollutant stride and replace positive-sized quality arrays.
      *
      * Always stores conc_n_pollutants; nonpositive counts leave existing vectors unchanged. Zeroes
-     * current/old concentrations, initial loading, ponded/run-on/LID drain species loads and
-     * washoff_load. Allocation failure may leave partial assignments. No pollutant registry update or
+     * current/old concentrations, initial loading, ponded/run-on/LID drain/outfall return species
+     * loads and washoff_load. Allocation failure may leave partial assignments. No pollutant registry update or
      * initial-concentration seeding.
      *
      * @param[in] n_pollutants Pollutants per subcatchment; positive count requires count()*n_pollutants
@@ -1318,6 +1325,7 @@ struct SubcatchData {
             ponded_qual.assign(total, 0.0);
             runon_qual_rate.assign(total, 0.0);
             lid_drain_runon_qual.assign(total, 0.0);
+            outfall_runon_qual.assign(total, 0.0);
             washoff_load.assign(total, 0.0);
         }
     }
@@ -1430,6 +1438,7 @@ struct SubcatchData {
         ponded_qual.shrink_to_fit();
         runon_qual_rate.shrink_to_fit();
         lid_drain_runon_qual.shrink_to_fit();
+        outfall_runon_qual.shrink_to_fit();
         washoff_load.shrink_to_fit();
         total_load.shrink_to_fit();
         coverage.shrink_to_fit();

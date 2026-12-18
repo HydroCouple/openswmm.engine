@@ -2098,6 +2098,7 @@ CascadeResult delete_pollutant(SimulationContext& ctx, int pollut_idx) {
         erase_matrix_column(S.ponded_qual, n, np, pollut_idx);
         erase_matrix_column(S.runon_qual_rate, n, np, pollut_idx);
         erase_matrix_column(S.lid_drain_runon_qual, n, np, pollut_idx);
+        erase_matrix_column(S.outfall_runon_qual, n, np, pollut_idx);
         erase_matrix_column(S.washoff_load, n, np, pollut_idx);
         S.conc_n_pollutants = np - 1;
     }

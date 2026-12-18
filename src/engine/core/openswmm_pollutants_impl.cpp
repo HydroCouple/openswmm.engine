@@ -181,6 +181,7 @@ SWMM_ENGINE_API int swmm_pollutant_add(SWMM_Engine engine, const char* id, int u
         insert_pollut_column(ctx.subcatches.ponded_qual, rows, np_old);
         insert_pollut_column(ctx.subcatches.runon_qual_rate, rows, np_old);
         insert_pollut_column(ctx.subcatches.lid_drain_runon_qual, rows, np_old);
+        insert_pollut_column(ctx.subcatches.outfall_runon_qual, rows, np_old);
         insert_pollut_column(ctx.subcatches.washoff_load, rows, np_old);
         ctx.subcatches.conc_n_pollutants = n;
     }

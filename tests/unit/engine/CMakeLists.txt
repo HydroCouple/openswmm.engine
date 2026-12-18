@@ -2510,6 +2510,9 @@ add_gtest_unit(test_engine_treatment_expression_type test_treatment_expression_t
 # A concentration treatment without DT treats the inflow once, so the treated
 # concentration does not depend on the routing step (#275).
 add_gtest_unit(test_engine_treatment_concen_step test_treatment_concen_step.cpp)
+# Water an outfall routes onto a subcatchment carries its pollutants, as in
+# legacy (benchmarks kembla).
+add_gtest_unit(test_engine_outfall_runon_quality test_outfall_runon_quality.cpp)
 # A LID unit that starts with water makes the first runoff step a wet one,
 # as in legacy (benchmarks greenroofs).
 add_gtest_unit(test_engine_lid_initial_wet_step test_lid_initial_wet_step.cpp)

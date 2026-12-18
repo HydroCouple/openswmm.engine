@@ -6910,6 +6910,15 @@ void SWMMEngine::updateRoutingMassBalance(double dt_routing) noexcept {
                 if (sc >= 0 && sc < ctx_.n_subcatches() && !ownsSpatialSource(sc) && q_in > 0.0) {
                     auto usc = static_cast<std::size_t>(sc);
                     ctx_.subcatches.outfall_runon_vol[usc] += q_in * dt_routing;
+                    // Its pollutant mass goes with it (legacy removeOutflows:
+                    // Outfall[k].wRouted[p] += Node.newQual[p] * v).
+                    auto& wq = ctx_.subcatches.outfall_runon_qual;
+                    for (int p = 0; p < np; ++p) {
+                        const auto k = usc * np + static_cast<std::size_t>(p);
+                        const auto c = uj * np + static_cast<std::size_t>(p);
+                        if (k < wq.size() && c < ctx_.nodes.conc.size())
+                            wq[k] += q_in * dt_routing * ctx_.nodes.conc[c];
+                    }
                     // A4: water returning from an outfall carries that
                     // node's age. Without it the run-on age is divided by a
                     // rate this volume contributed to but its age did not.
@@ -13340,6 +13349,31 @@ void SWMMEngine::assembleRunon() noexcept {
             double vol = ctx_.subcatches.outfall_runon_vol[ui];
             if (vol > 0.0) {
                 add_runon(i, vol / dt_prev);
+                // The returned water's pollutant load joins the run-on load
+                // and is booked as wet deposition (legacy
+                // runoff_getOutfallRunon, runoff.c:510-518: w = wRouted *
+                // LperFT3, newQual += w / tStep, DEPOSITION_LOAD += w * mcf).
+                // Without it the subcatchment mixed the returned water at
+                // zero concentration (benchmarks kembla's pump outfalls).
+                const int np_r = ctx_.n_pollutants();
+                auto& wq = ctx_.subcatches.outfall_runon_qual;
+                if (np_r > 0 && ctx_.subcatches.area[ui] > 0.0) {
+                    const auto mcf = pollutantSurfaceMcf(ctx_);
+                    auto& wet = ctx_.mass_balance.qual_wet_deposition;
+                    for (int p = 0; p < np_r; ++p) {
+                        const auto up = static_cast<std::size_t>(p);
+                        const auto k = ui * static_cast<std::size_t>(np_r) + up;
+                        if (k >= wq.size() || k >= ctx_.subcatches.runon_qual_rate.size())
+                            continue;
+                        const double w = wq[k] * ucf::FT3_TO_L;
+                        ctx_.subcatches.runon_qual_rate[k] += w / dt_prev;
+                        if (up < wet.size() && up < mcf.size())
+                            wet[up] += w * mcf[up];
+                    }
+                }
+                const auto row = ui * static_cast<std::size_t>(np_r > 0 ? np_r : 0);
+                for (int p = 0; p < np_r && row + static_cast<std::size_t>(p) < wq.size(); ++p)
+                    wq[row + static_cast<std::size_t>(p)] = 0.0;
                 auto& wo = ctx_.water_age_state.subcatch_outfall_age_vol;
                 if (ctx_.options.water_age && ui < wo.size() &&
                     ui < ctx_.water_age_state.subcatch_runon_age_vol_in.size()) {

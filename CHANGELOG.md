@@ -23,6 +23,16 @@ retroactive.
 
 ## [Unreleased]
 
+- **Water an outfall routes onto a subcatchment carries its pollutants (6.0).** An outfall with a
+  route-to subcatchment handed its water back as run-on but not the pollutant mass in it, so the
+  subcatchment mixed the returned water in at zero concentration and Runoff Quality Continuity
+  booked no wet deposition for it. 6.0 now gathers the mass with the volume at each routing step and
+  adds it to the subcatchment's run-on load at the next runoff step, booked as wet deposition, as
+  legacy and EPA SWMM 5.2.4 do. On benchmarks kembla, whose pump outfalls route onto two stockpiles
+  (run with its own 100-year storm because its rain file is missing), stockpile 3's peak runoff zinc
+  goes from the 300 mg/L land-use EMC to legacy's 991.6 mg/L, and 6.0 now matches legacy on every
+  subcatchment, node and link value in the binary output, where 163 series differed. Only decks
+  whose route-to outfall receives polluted water change; legacy is untouched.
 - **Deleting a curve no longer breaks the model: the delete is refused while something uses it.**
   `swmm_table_analyze_impact()` and `swmm_table_delete()` compared each link's section-table index
   with the curve's index, but that index points into the section tables, not the curves. So a
