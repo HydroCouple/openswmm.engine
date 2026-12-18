@@ -15536,6 +15536,14 @@ void SWMMEngine::stepRom1dManningPlane(double dt) noexcept {
         return uncertainty::remapEdgesToStores(in, na, es, eo, rom1d_store_ties_);
     };
     rom1d_man_edges_x_ = remap(rom1d_fs_edges_);
+    // The rain planes run on the same store system as the Manning plane when there is a store
+    // slot (outfall pond): slots, ties, unpinned manholes. Without a slot they keep their own lists.
+    rom1d_rain_pos_x_.clear();
+    rom1d_rain_neg_x_.clear();
+    if (slots > 0) {
+        rom1d_rain_pos_x_ = remap(rom1d_rain_pos_);
+        rom1d_rain_neg_x_ = remap(rom1d_rain_neg_);
+    }
     rom1d_man_x_ = rom1d_->manningCoefficients();
     // 4c (spec Revision 2026-12-09, T2): a node that receives one-way inflow relays it through the
     // chord of its outlet conduits, over the member range of the Manning coefficient.
@@ -15776,14 +15784,33 @@ void SWMMEngine::stepRom1dAdditiveChannel(double dt) noexcept {
     const int P = static_cast<int>(q.size());
     // L-9: with the stores the planes live on na + slots unknowns (the lists, S and
     // the pinned set of stepRom1dManningPlane); the ROM gets the first na entries.
-    // 4c: the rain planes are the store-free system (the store-free system): the na active nodes, the
-    // unmapped lists, their own storage, and the pinned set before the store ties unpin manholes.
-    const std::vector<uncertainty::FlowEdge>& lpos = rom1d_rain_pos_;
-    const std::vector<uncertainty::FlowEdge>& lneg = rom1d_rain_neg_;
-    const double* Sx = rom1d_h18_S_.data();
-    const std::vector<char>* pinx = (rom1d_rain_pinned_.size() == un) ? &rom1d_rain_pinned_ : &rom1d_fs_pinned_;
+    // With a store slot the rain planes run on the same system as the Manning plane (slots, ties,
+    // unpinned manholes, storage of the store system); the state is cut back to the na active nodes
+    // for output. Without a slot they run on the na active nodes with their own lists, storage and
+    // the pinned set before the store ties unpin manholes.
+    const bool xl = rom1d_l9_ready_ && rom1d_store_slots_ > 0 &&
+                    rom1d_store_Sx_.size() == un + static_cast<std::size_t>(rom1d_store_slots_) &&
+                    rom1d_pinned_x_.size() == rom1d_store_Sx_.size();
+    const int nx = xl ? na + rom1d_store_slots_ : na;
+    const auto unx = static_cast<std::size_t>(nx);
+    const std::vector<uncertainty::FlowEdge>& lpos = xl ? rom1d_rain_pos_x_ : rom1d_rain_pos_;
+    const std::vector<uncertainty::FlowEdge>& lneg = xl ? rom1d_rain_neg_x_ : rom1d_rain_neg_;
+    const double* Sx = xl ? rom1d_store_Sx_.data() : rom1d_h18_S_.data();
+    const std::vector<char>* pinx = xl ? &rom1d_pinned_x_
+                                       : ((rom1d_rain_pinned_.size() == un) ? &rom1d_rain_pinned_ : &rom1d_fs_pinned_);
     auto runSplit = [&](const std::vector<std::vector<double>>& qq, const std::vector<std::vector<double>>& kk) -> int {
-        return rom1d_add_split_.step(na, lpos, lneg, Sx, dt, pinx, qq, kk, M);
+        if (!xl) return rom1d_add_split_.step(na, lpos, lneg, Sx, dt, pinx, qq, kk, M);
+        std::vector<std::vector<double>> qe = qq;
+        for (auto& v : qe) v.resize(unx, 0.0);
+        const int npl = rom1d_add_split_.step(nx, lpos, lneg, Sx, dt, pinx, qe, kk, M);
+        if (npl > 0) {
+            std::vector<double> st(static_cast<std::size_t>(npl) * un);
+            for (std::size_t p = 0; p < static_cast<std::size_t>(npl); ++p)
+                std::copy_n(rom1d_add_split_.state.begin() + static_cast<std::ptrdiff_t>(p * unx), un,
+                            st.begin() + static_cast<std::ptrdiff_t>(p * un));
+            rom1d_add_split_.state = std::move(st);
+        }
+        return npl;
     };
     // The planes handed to the ROM: the rain planes, then the Manning plane (kappa = x_i).
     auto handPlanes = [&](int npl) {

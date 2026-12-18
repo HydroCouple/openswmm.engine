@@ -1343,6 +1343,7 @@ public:
     int rom1dManningBuilds() const noexcept { return rom1d_man_.builds; }
     int rom1dStoreSlots() const noexcept { return rom1d_store_slots_; }
     const std::vector<char>& rom1dRainPinned() const noexcept { return rom1d_rain_pinned_; }   ///< the rain planes' pinned set of the last step (empty = none captured)
+    const std::vector<uncertainty::FlowEdge>& rom1dRainEdgesOnStores() const noexcept { return rom1d_rain_pos_x_; }   ///< the rain planes' positive-half edges on the store system (empty = no store slot)
     const std::vector<uncertainty::FlowEdge>& rom1dManningEdges() const noexcept { return rom1d_man_edges_x_; }   ///< the Manning plane's edges of the last step (store-augmented, outlet chord applied)
     /// Diagnostic: solver passes of the last additive-channel step (1 since the direct solve).
     int rom1dAdditiveSweeps() const noexcept { return rom1d_add_sweeps_; }
@@ -1431,7 +1432,8 @@ private:
     std::vector<uncertainty::FlowEdge> rom1d_man_edges_x_;
     std::vector<double> rom1d_store_Sx_;           ///< S of the augmented system (na + slots)
     std::vector<char> rom1d_pinned_x_;
-    std::vector<char> rom1d_rain_pinned_;          ///< 4c: the pinned set before the store ties unpin manholes (rain planes use it)
+    std::vector<char> rom1d_rain_pinned_;          ///< the pinned set before the store ties unpin manholes (rain planes run on it when there is no store slot)
+    std::vector<uncertainty::FlowEdge> rom1d_rain_pos_x_, rom1d_rain_neg_x_;   ///< the rain planes' edge lists on the store system (only with a store slot)
     int rom1d_add_sweeps_ = 0;
     int rom1d_add_np_ = 0;
     uncertainty::SignSplitPlanes rom1d_add_split_;   ///< O-16b: the planes' two halves (kappa > 0, kappa < 0)
