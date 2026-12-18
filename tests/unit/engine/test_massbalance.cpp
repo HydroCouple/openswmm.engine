@@ -1845,3 +1845,75 @@ TEST(PondedJunctionVolumeTest, ZeroDepthJunctionKeepsItsPondInFinalStorage) {
         EXPECT_NEAR(led->final_acft, 7200.0 / kAcreFt, 0.002); // both ponds, 2 x 3,600 ft3
     }
 }
+
+// ---------------------------------------------------------------------------
+// Steady Flow routing closes both ledgers without its conduits (benchmarks #11).
+// Legacy massbal_getStorage leaves link volume out of the final stored volume under SF, though
+// massbal_open counts it in the initial one; massbal_getStoredMass leaves link mass out of both
+// stored masses. 6.0 counted the conduits at the close, so their water read as lost: -2.765 %
+// against legacy's -0.179 % on benchmarks lew-chi-swmm5-2/control-rules-test.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct QualityLedger {
+    double final_mass = 0.0, continuity_pct = 0.0;
+    bool found = false;
+};
+
+// The Quality Routing Continuity table of a report whose deck has one pollutant.
+QualityLedger readQualityLedger(const std::string& rpt_path) {
+    QualityLedger r;
+    std::ifstream in(rpt_path);
+    std::string line;
+    auto last_number = [](const std::string& l) { return std::stod(l.substr(l.rfind(' ') + 1)); };
+    while (std::getline(in, line)) {
+        if (line.find("Quality Routing Continuity") != std::string::npos)
+            r.found = true;
+        else if (!r.found)
+            continue;
+        else if (line.find("Final Stored Mass") != std::string::npos)
+            r.final_mass = last_number(line);
+        else if (line.find("Continuity Error (%)") != std::string::npos) {
+            r.continuity_pct = last_number(line);
+            break;
+        }
+    }
+    return r;
+}
+
+} // namespace
+
+// 20 cfs at 100 mg/L through two 5,000 ft, 4 ft pipes (about 0.99 ac-ft and 268 lbs of conduit
+// contents at the close) for 3 h (4.96 ac-ft in).
+TEST(SteadyFlowLedgerTest, ConduitsAreNotInTheFinalStorage) {
+    std::filesystem::create_directories("massbalance_out");
+    const std::string inp = "massbalance_out/steady_final_storage.inp";
+    std::ofstream(inp, std::ios::trunc)
+        << "[OPTIONS]\nFLOW_UNITS CFS\nFLOW_ROUTING STEADY\n"
+           "START_DATE 01/01/2026\nSTART_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME 03:00:00\n"
+           "REPORT_STEP 00:15:00\nROUTING_STEP 0:00:30\n\n"
+           "[JUNCTIONS]\nJ1 100 6\nJ2 90 6\n\n[OUTFALLS]\nO1 80 FREE\n\n"
+           "[CONDUITS]\nC1 J1 J2 5000 0.013 0 0\nC2 J2 O1 5000 0.013 0 0\n\n"
+           "[XSECTIONS]\nC1 CIRCULAR 4 0 0 0\nC2 CIRCULAR 4 0 0 0\n\n"
+           "[POLLUTANTS]\nTSS MG/L 0 0 0 0\n\n"
+           "[INFLOWS]\nJ1 FLOW \"\" FLOW 1.0 1.0 20\nJ1 TSS \"\" CONCEN 1.0 1.0 100\n\n"
+           "[REPORT]\nINPUT NO\nCONTINUITY YES\n";
+    const auto r = runBothEngines(inp, "steady_final_storage");
+    const auto ql = readQualityLedger("massbalance_out/steady_final_storage.legacy.rpt");
+    const auto qv = readQualityLedger("massbalance_out/steady_final_storage.rpt");
+    ASSERT_TRUE(r.legacy.found && r.v6.found && ql.found && qv.found);
+    for (const auto* led : {&r.legacy, &r.v6}) {
+        SCOPED_TRACE(led == &r.legacy ? "legacy 5.3.0" : "6.0");
+        EXPECT_LT(led->final_acft, 0.01) << led->final_acft;
+        EXPECT_LT(std::fabs(led->continuity_pct), 0.1) << led->continuity_pct;
+    }
+    // The quality ledger reads 0.556 % in legacy here (1345.587 lbs in, 1338.101 out); the bar is
+    // that 6.0 reads the same, where 268 lbs of conduit mass at the close would read about 20 %.
+    for (const auto* led : {&ql, &qv}) {
+        SCOPED_TRACE(led == &ql ? "legacy 5.3.0" : "6.0");
+        EXPECT_LT(led->final_mass, 1.0) << led->final_mass;
+        EXPECT_LT(std::fabs(led->continuity_pct), 1.0) << led->continuity_pct;
+    }
+    EXPECT_NEAR(r.v6.continuity_pct, r.legacy.continuity_pct, 0.01);
+    EXPECT_NEAR(qv.continuity_pct, ql.continuity_pct, 0.01);
+}

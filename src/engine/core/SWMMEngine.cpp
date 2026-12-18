@@ -7356,10 +7356,13 @@ void SWMMEngine::computeFinalStorage() noexcept {
     ctx_.mass_balance.routing_final_storage = 0.0;
     for (int j = 0; j < n_nodes; ++j)
         ctx_.mass_balance.routing_final_storage += final_store_terms_[static_cast<std::size_t>(j)];
-    for (int j = 0; j < ctx_.n_links(); ++j) {
-        auto uj = static_cast<std::size_t>(j);
-        ctx_.mass_balance.routing_final_storage += ctx_.links.volume[uj];
-    }
+    // Steady Flow routing stores nothing in its links at the close (legacy
+    // massbal_getStorage skips them there, though massbal_open counts them).
+    if (ctx_.options.routing_model != RoutingModel::STEADY)
+        for (int j = 0; j < ctx_.n_links(); ++j) {
+            auto uj = static_cast<std::size_t>(j);
+            ctx_.mass_balance.routing_final_storage += ctx_.links.volume[uj];
+        }
 
     // B8a. Final stored pollutant mass — the closing term of the quality
     //      ledger, mirroring the opening term recorded in initMassBalance().
@@ -7368,6 +7371,7 @@ void SWMMEngine::computeFinalStorage() noexcept {
     //      Legacy: massbal_getStoredMass().
     {
         const int np = ctx_.n_pollutants();
+        const bool steady = ctx_.options.routing_model == RoutingModel::STEADY;
         for (int p = 0; p < np; ++p) {
             const auto up = static_cast<std::size_t>(p);
             if (up >= ctx_.mass_balance.qual_routing_final.size())
@@ -7386,7 +7390,8 @@ void SWMMEngine::computeFinalStorage() noexcept {
                 if (idx < ctx_.nodes.conc.size())
                     m += ctx_.nodes.conc[idx] * volume + lidnode::heldMass(ctx_, j, p);
             }
-            for (int j = 0; j < ctx_.n_links(); ++j) {
+            // Not the links' mass under Steady Flow routing, as at the opening.
+            for (int j = 0; j < ctx_.n_links() && !steady; ++j) {
                 const auto uj = static_cast<std::size_t>(j);
                 const auto idx = uj * static_cast<std::size_t>(np) + up;
                 if (idx < ctx_.links.conc.size())
@@ -13990,6 +13995,7 @@ void SWMMEngine::initMassBalance() noexcept {
     // depth-derived volume is not in legacy's newVolume).
     {
         const int np = ctx_.n_pollutants();
+        const bool steady = ctx_.options.routing_model == RoutingModel::STEADY;
         for (int p = 0; p < np; ++p) {
             const auto up = static_cast<std::size_t>(p);
             if (up >= ctx_.mass_balance.qual_routing_init.size())
@@ -14001,7 +14007,8 @@ void SWMMEngine::initMassBalance() noexcept {
                     m += ctx_.nodes.conc[idx] * reportedNodeVolume(j) +
                          lidnode::heldMass(ctx_, j, p);
             }
-            for (int j = 0; j < ctx_.n_links(); ++j) {
+            // massbal_getStoredMass leaves the links out under Steady Flow routing.
+            for (int j = 0; j < ctx_.n_links() && !steady; ++j) {
                 const auto uj = static_cast<std::size_t>(j);
                 const auto idx = uj * static_cast<std::size_t>(np) + up;
                 if (idx < ctx_.links.conc.size())

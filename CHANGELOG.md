@@ -23,6 +23,11 @@ retroactive.
 
 ## [Unreleased]
 
+- **Steady Flow routing closes its ledgers without the conduits (6.0).** Under FLOW_ROUTING STEADY, legacy leaves
+  link volume out of the final stored volume, though it counts it in the initial one, and link mass out of both
+  stored masses of the quality ledger. 6.0 counted the conduits at the close, so their water read as lost:
+  -2.765 % against legacy's -0.179 % on benchmarks control-rules-test. Results are unchanged; the Flow and
+  Quality Routing Continuity tables now match legacy. (#341)
 - **Legacy solver: a DUMMY conduit stores nothing again.** Since #258 the legacy solver opens a dynamic-wave
   conduit at (A(y1) + A(y2)) L / 2 with the end depths capped at the full depth. A DUMMY section's full depth and
   area are 1e-6, so a DUMMY conduit opened with 1e-6 ft2 times its length and, routed as a non-conduit link, kept
