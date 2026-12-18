@@ -54,6 +54,7 @@
 #include "../input/handlers/ControlsHandler.hpp"
 #include "../input/handlers/SpatialHandler.hpp"
 #include "../input/handlers/InfraHandler.hpp"
+#include "../input/handlers/Options2DHandler.hpp"
 
 #include "../input/InputReader.hpp"
 #include "../core/SimulationContext.hpp"
@@ -69,9 +70,9 @@
 namespace openswmm {
 
 void DefaultInputPlugin::registerContextSections(SimulationContext& ctx) {
+    const auto& io = ctx.twod_io;
 #ifdef OPENSWMM_HAS_2D
     auto* r = ctx.twod_io.surface_router;
-    const auto& io = ctx.twod_io;
     if (r) {
         twoD::register2DSections(r->mesh(), r->options(), r->pendingBCRows(),
                                  r->pendingEdgeConveyanceRows(), r->pendingInitialQualityRows(),
@@ -83,8 +84,10 @@ void DefaultInputPlugin::registerContextSections(SimulationContext& ctx) {
                                          r->aquiferLinkNames(), registry_);
         return;
     }
+#endif
     if (io.options) {
-        // Detached persistence contexts carry authored storage without a running router.
+        // Detached persistence contexts, and engines built without the 2D module (#318), carry
+        // authored storage without a running router.
         registry_.register_custom(
             "2D_OPTIONS", [options = io.options](SimulationContext& model,
                                                  const std::vector<std::string>& lines) {
@@ -100,6 +103,7 @@ void DefaultInputPlugin::registerContextSections(SimulationContext& ctx) {
                 }
             });
     }
+#ifdef OPENSWMM_HAS_2D
     if (io.gw)
         twoD::registerGwTransportSections(*io.gw, registry_);
     if (io.surface_quality)
@@ -107,8 +111,6 @@ void DefaultInputPlugin::registerContextSections(SimulationContext& ctx) {
     if (io.aquifer && io.aquifer_nodes && io.aquifer_links)
         twoD::registerSubsurfaceSections(*io.aquifer, *io.aquifer_nodes, *io.aquifer_links,
                                          registry_);
-#else
-    (void)ctx;
 #endif
 }
 

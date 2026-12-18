@@ -92,6 +92,8 @@ class Default2DOutputPlugin;
 class EngineSourceResultHistory;
 class EngineSourceResultStream;
 }
+#else
+#include "../2d/data/SolverOptions2D.hpp"
 #endif
 
 #include <array>
@@ -1181,6 +1183,10 @@ private:
      * keep them valid until engine destruction. No allocation or ownership transfer.
      */
     void wire2DModelIO() noexcept;
+#else
+    /// [2D_OPTIONS] storage without the 2D module (#318): the engine reads, keeps and re-saves the
+    /// block through ctx_.twod_io.options. It runs no 2D mesh.
+    twoD::SolverOptions2D options_2d_;
 #endif
 
     std::string rpt_path_; ///< Report file path

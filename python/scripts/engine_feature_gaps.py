@@ -367,7 +367,7 @@ def option_keys() -> dict[str, dict[str, dict]]:
         sec[key] = {"fields": [], "reachable": ok, "via": via}
     out["REPORT"] = sec
     # [2D_OPTIONS]: is2DOptionKey() keys are served by swmm_options_*_ext.
-    s2 = SRC / "2d" / "input" / "SectionHandlers2D.cpp"
+    s2 = SRC / "input" / "handlers" / "Options2DHandler.cpp"
     if s2.exists():
         t = _text(s2)
         parse = t[t.find("parse2DOptionsLine"): t.find("bool is2DOptionKey")]

@@ -381,6 +381,7 @@ add_gtest_unit(test_engine_xsect
 add_gtest_unit(test_engine_transect_table_stability test_transect_table_stability.cpp)
 # Edits to SHAPE curves, streets and transects rebuild the sections that use them (#319).
 add_gtest_unit(test_engine_section_rebuild_on_edit test_section_rebuild_on_edit.cpp)
+add_gtest_unit(test_engine_2d_options_always_built test_2d_options_always_built.cpp)
 # STREET cross-section programmatic builder API (set/get xsect + get_params).
 # Standalone cross-section geometry API + SWMM_XSectShape enum parity guard.
 # Table lookups with an out-of-range or NaN ratio survive (code review CRASH-07, #174).

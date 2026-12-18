@@ -183,6 +183,8 @@ SWMMEngine::SWMMEngine()
     ctx_.state = EngineState::CREATED;
 #ifdef OPENSWMM_HAS_2D
     wire2DModelIO();
+#else
+    ctx_.twod_io.options = &options_2d_;
 #endif
 }
 
@@ -358,6 +360,8 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
     // first triangle look like an out-of-order append. Member addresses used
     // by ctx_.twod_io stay stable across move assignment.
     surface_router_ = twoD::SurfaceRouter2D{};
+#else
+    options_2d_ = twoD::SolverOptions2D{};
 #endif
 
     // Zero the load-phase accumulators so a process that opens several models
@@ -458,6 +462,10 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
         perf::ScopedTimer _pt(perf::sec_open_prescan2d);
         twoD::prescan2DUnitsHeader(inp_path, surface_router_.options());
     }
+#else
+    // Without the 2D module the reader still takes [2D_OPTIONS] into options_2d_ (#318).
+    if (auto* dip = dynamic_cast<DefaultInputPlugin*>(input_plugin))
+        dip->registerContextSections(ctx_);
 #endif
 
     {

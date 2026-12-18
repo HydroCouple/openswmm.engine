@@ -23,6 +23,16 @@ retroactive.
 
 ## [Unreleased]
 
+- **Engines built without the 2D module read, keep and re-save `[2D_OPTIONS]`.** The `[2D_OPTIONS]` parser and
+  its key table move out of the 2D module into an always-built file (`input/handlers/Options2DHandler.cpp`), and
+  an engine without the module keeps its own 2D options storage. An .inp file's `[2D_OPTIONS]` is no longer
+  skipped as an unknown section and is written back on save; every save now carries a `[2D_OPTIONS]` block, as
+  a 2D-enabled engine's saves already do. A GeoPackage saved by a 2D-enabled engine reads with no `[2D_OPTIONS]`
+  warning, and its model supplement saves back unchanged. The GeoPackage reader's own copy of the option table
+  (`apply_option_2d`) is gone; its `2D_*` rows go through the same parser. As a result, a retired CVODE/ARKODE
+  row warns and is ignored, as in an .inp file, instead of failing the read, and a word a key does not take now
+  fails the read instead of falling back to a default. No 2D run changes. (#318)
+
 - **RDII: a rain chunk is never taken a step early, in either engine.** Both engines took a tick's rain chunks while
   each chunk's date was before the tick's, two dates of the same instant rounded two ways. Once a run's elapsed days
   were large against its start date (8192 days from 1948, about 359 years from 2548, one day from 12/31/1899), every

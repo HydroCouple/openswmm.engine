@@ -40,12 +40,12 @@
 #include "data/HydrologyData.hpp"
 
 // 2D model definition (plain define-free data structs; reached at runtime
-// through ctx.twod_io — null in non-2D engine builds).
+// through ctx.twod_io — a non-2D engine build attaches only the options).
 #include "2d/data/MeshData.hpp"
 #include "2d/data/SolverOptions2D.hpp"
 #include "2d/data/BoundaryData.hpp"
 #include "2d/data/PendingRows2D.hpp"
-#include "2d/data/Report2DVars.hpp"
+#include "input/handlers/Options2DHandler.hpp"
 
 #include "core/DateTime.hpp"
 
@@ -296,228 +296,43 @@ static void ensure_subcatch_capacity(SimulationContext& ctx, int idx) {
 // Read sections
 // ============================================================================
 
-// Apply one "2D_*" option key from the options table to SolverOptions2D.
-// Keys/values mirror write_options_2d in GeoPackageWriter.cpp and use the
-// same value tokens as the [2D_OPTIONS] inp parser (parse2DOptionsLine) —
-// implemented locally because that parser TU only exists in 2D builds.
-// Silently ignored when the engine has no 2D module (ctx.twod_io.options
-// is null) or for unknown future keys.
+// Apply one "2D_*" row of the options table through the [2D_OPTIONS] parser (#318), the one
+// reader of those keys in every engine build. Keys are "2D_" + the [2D_OPTIONS] token and values
+// are the tokens write_options_2d stores. Silently ignored when no 2D options storage is attached
+// (a detached context) or for keys this engine does not know (a newer file).
 /**
- * @brief Apply one recognized persisted 2D option to attached solver configuration.
+ * @brief Apply one persisted 2D option row to the attached solver options.
  *
- * Copies option values and output path without opening a mesh/output file. Retired CVODE/ARKODE
- * keys throw runtime_error. Enum tokens use their branch-specific defaults; no complete
- * numerical/range validation occurs here. Earlier options remain changed on failure.
+ * 2D_MESH_UNITS_SI is a GeoPackage-only key. 2D_MESH_FILE_SOURCE is provenance only and is NOT
+ * restored into SolverOptions2D::mesh_file, otherwise SWMMEngine::open would attempt a second
+ * external-file mesh load on top of the gpkg mesh. An empty value, INFIL_DEFAULT_METHOD NONE and
+ * INFIL_DESTINATION LOST are the writer's spellings of an unset option and leave it unset (NONE
+ * set explicitly would drop the '*' infiltration row). A retired CVODE/ARKODE key warns and is
+ * ignored, as on .inp load. Earlier options remain changed on failure.
  *
- * @param[in,out] ctx Borrowed context; absent twod_io.options makes every key a no-op.
- * @param[in] key Exact uppercase 2D option key; unknown keys and mesh-file provenance are ignored.
- * @param[in] val Borrowed text; numeric options use std::stoi/stod prefix parsing and can throw.
+ * @param[in,out] ctx Borrowed context; absent twod_io.options makes every key a no-op. Parser
+ *     warnings are appended to ctx.warnings.
+ * @param[in] key Option table key: "2D_" and the [2D_OPTIONS] token.
+ * @param[in] val Option table value, one token (a results path may hold spaces).
+ * @throws GpkgError naming the key when the parser refuses the value.
  */
-static void apply_option_2d(SimulationContext& ctx, const std::string& key,
-                            const std::string& val) {
+static void read_option_2d(SimulationContext& ctx, const std::string& key, const std::string& val) {
     auto* o = ctx.twod_io.options;
     if (!o)
         return;
-
-    if (key == "2D_MAX_TIMESTEP")
-        o->max_timestep = std::stod(val);
-    else if (key == "2D_DRY_DEPTH")
-        o->dry_depth = std::stod(val);
-    else if (key == "2D_LIMITER_EPSILON")
-        o->limiter_epsilon = std::stod(val);
-    else if (key == "2D_COUPLING_CD")
-        o->coupling_cd = std::stod(val);
-    else if (key == "2D_COUPLING_SYNC")
-        o->coupling_sync = std::stod(val);
-    else if (key == "2D_MIN_TIMESTEP" || key == "2D_REL_TOLERANCE" || key == "2D_ABS_TOLERANCE" ||
-             key == "2D_MAX_KRYLOV_DIM" || key == "2D_COUPLING_INTERVAL" ||
-             key == "2D_COUPLING_WINDOW" || key == "2D_ACTIVE_SET" || key == "2D_ACTIVE_SET_HALO" ||
-             key == "2D_MAX_CVODE_STEPS" || key == "2D_LINEAR_SOLVER" ||
-             key == "2D_PRECONDITIONER") {
-        // Retired with the CVODE/ARKODE stack (D2, 2026-07-29): same hard-
-        // error policy as the .inp parser — a package authored for the
-        // implicit solvers must not silently run different physics.
-        throw std::runtime_error("GeoPackage option '" + key +
-                                 "' was retired with the "
-                                 "CVODE/ARKODE 2D solvers; re-save the package (the explicit "
-                                 "local-inertial marcher is the only 2D integrator).");
-    } else if (key == "2D_RAINFALL_MODE") {
-        if (val == "NATURAL_NEIGHBOUR")
-            o->rainfall_mode = twoD::RainfallMode::NATURAL_NEIGHBOUR;
-        else if (val == "NEAREST_NEIGHBOUR" || val == "NEAREST_NEIGHBOR")
-            o->rainfall_mode = twoD::RainfallMode::NEAREST_NEIGHBOUR;
-        else if (val == "SYSTEM")
-            o->rainfall_mode = twoD::RainfallMode::SYSTEM;
-        else if (val == "NONE")
-            o->rainfall_mode = twoD::RainfallMode::NONE;
-    } else if (key == "2D_FLUX_DH_EPS")
-        o->flux_dh_eps = std::stod(val);
-    else if (key == "2D_CELL_CLOSURE")
-        o->cell_closure = (val == "VFR") ? twoD::CellClosure2D::VFR : twoD::CellClosure2D::FLAT;
-    else if (key == "2D_FACE_RECONSTRUCTION")
-        o->face_reconstruction =
-            (val == "VFR_FACE") ? twoD::FaceDepth2D::VFR_FACE : twoD::FaceDepth2D::MEAN;
-    else if (key == "2D_VFR_MIN_WET_FRAC")
-        o->vfr_min_wet_frac = std::stod(val);
-    else if (key == "2D_THETA")
-        o->theta = std::stod(val);
-    else if (key == "2D_CFL_NUMBER")
-        o->cfl_number = std::stod(val);
-    else if (key == "2D_H_MOVE")
-        o->h_move = std::stod(val);
-    else if (key == "2D_LTS_TIERS")
-        o->lts_tiers = std::stoi(val);
-    else if (key == "2D_FROUDE_MAX")
-        o->froude_max = std::stod(val);
-    else if (key == "2D_ADVECTION")
-        o->advection = (val == "YES");
-    else if (key == "2D_COUPLING_AREA")
-        o->coupling_area_auto = (val == "AUTO");
-    else if (key == "2D_COUPLING_IN_FLOODING")
-        o->coupling_in_flooding = (val == "YES");
-    else if (key == "2D_COUPLING_LAW")
-        o->coupling_law = (val == "WEIR_ORIFICE") ? twoD::CouplingLaw2D::WEIR_ORIFICE
-                                                  : twoD::CouplingLaw2D::ORIFICE;
-    else if (key == "2D_COUPLING_HEAD")
-        o->coupling_head = (val == "VERTEX")             ? twoD::CouplingHead2D::VERTEX
-                           : (val == "STENCIL_WET_MEAN") ? twoD::CouplingHead2D::STENCIL_WET_MEAN
-                                                         : twoD::CouplingHead2D::CELL;
-    else if (key == "2D_COUPLING_POND_MODE")
-        o->coupling_pond_mode = (val == "CHAMBER")    ? twoD::CouplingPondMode2D::CHAMBER
-                                : (val == "TRACKING") ? twoD::CouplingPondMode2D::TRACKING
-                                                      : twoD::CouplingPondMode2D::FOOTPRINT;
-    else if (key == "2D_COUPLING_POND_RELAX")
-        o->coupling_pond_relax = std::stod(val);
-    else if (key == "2D_COUPLING_RIM_BAND")
-        o->coupling_rim_band = std::stod(val);
-    else if (key == "2D_COUPLING_EQUALIZE")
-        o->coupling_equalize = (val == "YES") ? 1 : 0;
-    else if (key == "2D_COUPLING_BLOWOUT_DURATION")
-        o->coupling_blowout_duration = std::stod(val);
-    else if (key == "2D_COUPLING_COEFFS") {
-        double preset = 0.0;
-        if (nodecoupling2d::parseValue(NodeCoupling2DKey::COEFFS, val, preset).empty())
-            o->coupling_coeffs = static_cast<int>(preset);
-    } else if (key == "2D_MOMENTUM_EQUATION")
-        o->momentum = (val == "FULL_SWE")         ? twoD::Momentum2D::FULL_SWE
-                      : (val == "DIFFUSIVE_WAVE") ? twoD::Momentum2D::DIFFUSIVE_WAVE
-                                                  : twoD::Momentum2D::LOCAL_INERTIAL;
-    else if (key == "2D_CORIOLIS") {
-        if (val == "OFF")
-            o->coriolis = twoD::Coriolis2D::OFF;
-        else if (val == "LATITUDE")
-            o->coriolis = twoD::Coriolis2D::LATITUDE;
-        else if (val == "CONSTANT_F")
-            o->coriolis = twoD::Coriolis2D::CONSTANT_F;
-        else
-            throw std::runtime_error("Invalid 2D_CORIOLIS value");
-    } else if (key == "2D_TURBULENCE_MODEL") {
-        if (val == "NONE")
-            o->turbulence = twoD::Turbulence2D::NONE;
-        else if (val == "SMAGORINSKY")
-            o->turbulence = twoD::Turbulence2D::SMAGORINSKY;
-        else if (val == "MIXING_LENGTH")
-            o->turbulence = twoD::Turbulence2D::MIXING_LENGTH;
-        else
-            throw std::runtime_error("Invalid 2D_TURBULENCE_MODEL value");
-    } else if (key == "2D_CORIOLIS_LATITUDE" || key == "2D_CORIOLIS_F" ||
-               key == "2D_SMAGORINSKY_CS" || key == "2D_EDDY_VISCOSITY_BACKGROUND" ||
-               key == "2D_MIXING_LENGTH_COEFFICIENT") {
-        std::size_t used = 0;
-        const double x = std::stod(val, &used);
-        if (!std::isfinite(x) || used != val.size())
-            throw std::runtime_error("Invalid " + key);
-        if (key == "2D_CORIOLIS_LATITUDE") {
-            if (std::abs(x) > 90)
-                throw std::runtime_error("Invalid 2D_CORIOLIS_LATITUDE");
-            o->coriolis_latitude = x;
-            o->coriolis_latitude_set = true;
-        } else if (key == "2D_CORIOLIS_F") {
-            o->coriolis_f = x;
-            o->coriolis_f_set = true;
-        } else if (key == "2D_SMAGORINSKY_CS") {
-            if (x < 0)
-                throw std::runtime_error("Invalid 2D_SMAGORINSKY_CS");
-            o->smagorinsky_cs = x;
-        } else if (key == "2D_EDDY_VISCOSITY_BACKGROUND") {
-            if (x < 0)
-                throw std::runtime_error("Invalid 2D_EDDY_VISCOSITY_BACKGROUND");
-            o->eddy_viscosity_background = x;
-        } else {
-            if (x < 0)
-                throw std::runtime_error("Invalid 2D_MIXING_LENGTH_COEFFICIENT");
-            o->mixing_length_coefficient = x;
-        }
-    } else if (key == "2D_RECONSTRUCTION_ORDER") {
-        if (val != "1" && val != "2")
-            throw std::runtime_error("Invalid 2D_RECONSTRUCTION_ORDER");
-        o->reconstruction_order = val == "2" ? 2 : 1;
-    } else if (key == "2D_ORDER2_TIME_SCHEME") {
-        if (val != "RK2" && val != "HANCOCK")
-            throw std::runtime_error("Invalid 2D_ORDER2_TIME_SCHEME");
-        o->order2_time_scheme = val == "HANCOCK" ? 1 : 0;
-    } else if (key == "2D_LTS_WINDOW_ALIGN") {
-        if (val != "NO" && val != "YES")
-            throw std::runtime_error("Invalid 2D_LTS_WINDOW_ALIGN");
-        o->lts_window_align = val == "YES" ? 1 : 0;
-    } else if (key == "2D_BACKEND")
-        o->backend = (val == "CPU")      ? twoD::Backend2D::CPU
-                     : (val == "OMP")    ? twoD::Backend2D::OMP
-                     : (val == "CUDA")   ? twoD::Backend2D::CUDA
-                     : (val == "HIP")    ? twoD::Backend2D::HIP
-                     : (val == "SYCL")   ? twoD::Backend2D::SYCL
-                     : (val == "METAL")  ? twoD::Backend2D::METAL
-                     : (val == "WEBGPU") ? twoD::Backend2D::WEBGPU
-                                         : twoD::Backend2D::AUTO;
-    else if (key == "2D_REPORT_2D")
-        o->report_2d = (val == "YES");
-    else if (key == "2D_OUTPUT_PRECISION")
-        o->output_precision = (val == "FLOAT64") ? twoD::OutputPrecision2D::FLOAT64
-                                                 : twoD::OutputPrecision2D::FLOAT32;
-    else if (key == "2D_OUTPUT_COMPRESSION")
-        o->output_compression = std::stoi(val);
-    else if (key == "2D_REPORT_2D_VARIABLES") {
-        unsigned mask = 0;
-        if (twoD::report2d::parseMask(val, mask).empty())
-            o->report_2d_vars = mask;
-    } else if (key == "2D_REPORT_2D_SPECIES")
-        o->report_2d_species = twoD::report2d::parseSpecies(val);
-    else if (key == "2D_REPORT_2D_STEP")
-        o->report_2d_step = std::stod(val);
-    // E2 process enables.
-    else if (key == "2D_INFILTRATION")
-        o->infiltration = (val == "AUTO") ? -1 : (val == "YES" ? 1 : 0);
-    else if (key == "2D_INFIL_DEFAULT_METHOD")
-        o->infil_default_method = (val == "NONE" || val.empty()) ? std::string() : val;
-    else if (key == "2D_INFIL_DESTINATION")
-        o->infil_destination = (val == "LOST" || val.empty()) ? std::string() : val;
-    else if (key == "2D_EVAPORATION")
-        o->evaporation = (val == "NO") ? 0 : (val == "CLIMATE" ? 2 : 1);
-    else if (key == "2D_TRANSPORT_POLLUTANTS")
-        o->transport_pollutants = (val != "NO");
-    else if (key == "2D_TRANSPORT_MSX")
-        o->transport_msx = (val != "NO");
-    else if (key == "2D_TRANSPORT_AGE")
-        o->transport_age = (val != "NO");
-    else if (key == "2D_TRANSPORT_TEMPERATURE")
-        o->transport_temperature = (val != "NO");
-    // U5 — groundwater page keys.
-    // AUTO / absent both mean "unset"; older files spelled ON|OFF.
-    else if (key == "2D_GROUNDWATER")
-        o->groundwater = (val == "AUTO" || val.empty())
-                             ? int8_t{-1}
-                             : ((val == "ON" || val == "YES") ? int8_t{1} : int8_t{0});
-    else if (key == "2D_GW_ET")
-        o->gw_et = val;
-    // HDF5 results path — restoring it lets SWMMEngine::open re-create the
-    // Default2DOutputPlugin (2D results always stream to HDF5, never gpkg).
-    else if (key == "2D_OUTPUT_FILE")
-        o->output_file = val;
-    else if (key == "2D_MESH_UNITS_SI")
+    const std::string k = key.substr(3);
+    if (k == "MESH_UNITS_SI") {
         o->mesh_units_si = (val == "YES");
-    // 2D_MESH_FILE_SOURCE is provenance only — intentionally NOT restored
-    // into SolverOptions2D::mesh_file, otherwise SWMMEngine::open would
-    // attempt a second external-file mesh load on top of the gpkg mesh.
+        return;
+    }
+    if (val.empty() || (k == "INFIL_DEFAULT_METHOD" && val == "NONE") ||
+        (k == "INFIL_DESTINATION" && val == "LOST"))
+        return;
+    if (!twoD::is2DOptionKey(k) && !twoD::is2DRetiredOptionKey(k))
+        return; // MESH_FILE_SOURCE and keys of a newer engine
+    const std::string error = twoD::parse2DOptionsLine({k, val}, *o, &ctx.warnings);
+    if (!error.empty())
+        throw GpkgError("GeoPackage option " + key + ": " + error);
 }
 
 /**
@@ -525,7 +340,7 @@ static void apply_option_2d(SimulationContext& ctx, const std::string& key,
  *
  * Applies enum ordinals, YES flags, OADate dates, timestep seconds and comma-delimited report
  * lists. Numeric conversions can throw; unknown ordinary keys are ignored or routed through
- * apply_option_2d. No solver initialization or full option validation. Preparation/allocation can
+ * read_option_2d. No solver initialization or full option validation. Preparation/allocation can
  * throw. SQLite step errors generally end the row loop without a distinct status; no local
  * rollback.
  *
@@ -715,7 +530,7 @@ static void read_options(sqlite3* db, SimulationContext& ctx, const std::string&
         else if (key == "MAP_Y2")
             ctx.spatial.map_y2 = std::stod(val);
         else if (key.rfind("2D_", 0) == 0)
-            apply_option_2d(ctx, key, val);
+            read_option_2d(ctx, key, val);
         else if (key.rfind("FV_", 0) == 0)
             fv_lines.push_back(key + " " + val);
     }

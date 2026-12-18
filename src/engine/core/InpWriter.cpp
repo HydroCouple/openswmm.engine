@@ -1261,9 +1261,10 @@ static bool copyContainerInputs(SimulationContext& ctx, const std::string& path,
 /**
  * @brief Serialize 2D options and publish the current external mesh when configured.
  *
- * No-op without mesh/options or any mesh/reference. Inline mode writes geometry to f; external mode
- * emits FILE and writes loaded current mesh via AtomicOutputFile, preserving a referenced unloaded
- * mesh. Publishing sidecar is an individual atomic replace, not coordinated with main INP commit.
+ * No-op without options; without a mesh it writes the options alone. Inline mode writes geometry
+ * to f; external mode emits FILE and writes loaded current mesh via AtomicOutputFile, preserving a
+ * referenced unloaded mesh.
+ * Publishing sidecar is an individual atomic replace, not coordinated with main INP commit.
  * Main stream errors are checked by caller; exceptions can propagate.
  *
  * @param[in,out] f Borrowed non-NULL writable FILE stream; caller owns flush/error checks/close and
@@ -1281,12 +1282,12 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
                             bool force_abs_paths, std::vector<std::string>* warnings,
                             const InpWriteOptions& opts) {
     const auto& tio = ctx.twod_io;
-    if (!tio.mesh || !tio.options)
+    if (!tio.options)
         return true;
-    const auto& mesh = *tio.mesh;
     const auto& o = *tio.options;
 
-    const bool has_mesh = mesh.n_vertices() > 0 && mesh.n_triangles() > 0;
+    // An engine built without the 2D module attaches options but no mesh (#318).
+    const bool has_mesh = tio.mesh && tio.mesh->n_vertices() > 0 && tio.mesh->n_triangles() > 0;
     const bool external = !opts.inline_mesh && !o.mesh_file.empty();
 
     // ---- [2D_OPTIONS] -----------------------------------------------------
@@ -5461,8 +5462,8 @@ int writeInpFile(const SimulationContext& ctx_internal, const std::string& path,
         }
     }
 
-    // [2D_*] — 2D surface-routing model definition (no-op for 1D models
-    // and for engine builds without the 2D module).
+    // [2D_*] — 2D surface-routing model definition: [2D_OPTIONS] in every
+    // engine build (#318), plus the mesh sections when the model has a mesh.
     // Do not publish a sidecar after an already-detected main stream failure.
     // The outputs still need coordinated publication/rollback at project level.
     if (std::ferror(f) || std::fflush(f) != 0) {
