@@ -2199,6 +2199,9 @@ if(OPENSWMM_WITH_GEOPACKAGE)
     )
     set_tests_properties(test_engine_geopackage_external_content_reader
         PROPERTIES LABELS "unit")
+
+    # Scenario provenance phase 0 spike (test-only library, tests and driver).
+    add_subdirectory(scenario_spike)
 endif()
 
 
