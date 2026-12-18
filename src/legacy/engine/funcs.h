@@ -1057,6 +1057,15 @@ int dynwave_execute(double tStep);
  */
 double dynwave_getNodeSurfArea(int i);
 
+/**
+ * @brief Take the conduit storage a stage boundary moved at an outfall since the last call.
+ * @param[in] i Valid node index.
+ * @return Storage added (> 0) or taken away (< 0) at the outfall (ft3), issue #304; zero when
+ *     the node is not a FIXED, TIDAL or TIMESERIES outfall or dynamic wave routing is not in
+ *     use. The amount is reset to zero.
+ */
+double dynwave_takeStageStorage(int i);
+
 /*!
 * \brief Updates flow in conduit link by solving finite difference
 * form of continuity and momentum equations.

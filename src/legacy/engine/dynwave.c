@@ -107,6 +107,7 @@ static double VariableStep; // size of variable time step (sec)
 static double LastStep;     // last routing time step executed (sec)
 static TXnode* Xnode;       // extended nodal information
 static int* ChamberLinks;   // chamber incidence, absent for zero-area models
+static double* StageStorage; // conduit storage a stage boundary moved, per outfall (ft3)
 
 static int HasConduitLosses; // evaporation or seepage possible this step
 static double Omega;         // actual under-relaxation parameter
@@ -128,6 +129,9 @@ static double getModPumpFlow(int link, double q, double dt);
 static void updateNodeFlows(int link);
 static void limitConduitLosses(double dt);
 static void updateConvergenceStats();
+static void bookStageStorage(void);
+static int stageBoundaryEnd(int link);
+static double stageEndDepth(int link, double nodeDepth, int atNode2);
 
 static int findNodeDepths(double dt);
 static void setNodeDepth(int node, double dt);
@@ -150,7 +154,8 @@ void dynwave_init() {
     VariableStep = 0.0;
     LastStep = 0.0;
     Xnode = (TXnode*)calloc(Nobjects[NODE], sizeof(TXnode));
-    if (Xnode == NULL) {
+    StageStorage = (double*)calloc(Nobjects[NODE], sizeof(double));
+    if (Xnode == NULL || (Nobjects[NODE] > 0 && StageStorage == NULL)) {
         report_writeErrorMsg(ERR_MEMORY, " Not enough memory for dynamic wave routing.");
         return;
     }
@@ -246,6 +251,7 @@ void dynwave_init() {
 void dynwave_close() {
     FREE(Xnode);
     FREE(ChamberLinks);
+    FREE(StageStorage);
 }
 
 /*!
@@ -383,6 +389,7 @@ int dynwave_execute(double tStep) {
                 }
             }
     }
+    bookStageStorage();
     if (!converged)
         updateConvergenceStats();
 
@@ -417,6 +424,81 @@ void updateConvergenceStats() {
             continue;
         stats_updateConvergenceStats(i, Xnode[i].converged);
     }
+}
+
+//=============================================================================
+
+double dynwave_takeStageStorage(int i) {
+    double v;
+    if (StageStorage == NULL)
+        return 0.0;
+    v = StageStorage[i];
+    StageStorage[i] = 0.0;
+    return v;
+}
+
+/**
+ * @brief Book the conduit storage each stage boundary moved this step (issue #304).
+ * @post Adds to StageStorage, per outfall, the update the outfall would have made as an
+ *     end node: the share of each conduit's surface area it was given this step times the
+ *     change of its end depth. dynwave_takeStageStorage hands it to the mass balance.
+ * @details A conduit's volume is (A(y1) + A(y2)) L / 2 from its end depths, and each end
+ *     node books its storage through its share of the conduit's surface area times its
+ *     depth change. A FIXED, TIDAL or TIMESERIES outfall sets its depth but never runs that
+ *     update, so the half of the conduit that follows the stage changed storage with no
+ *     flow to carry it. The share rather than half the end area keeps a stage-boundary
+ *     conduit on the accounting an interior one gets from its two nodes.
+ */
+void bookStageStorage(void) {
+    int i, n, atNode2;
+    double share;
+    if (StageStorage == NULL)
+        return;
+    for (i = 0; i < Nobjects[LINK]; i++) {
+        if (Link[i].type != CONDUIT)
+            continue;
+        n = stageBoundaryEnd(i);
+        if (n < 0)
+            continue;
+        atNode2 = n == Link[i].node2;
+        share =
+            (atNode2 ? Link[i].surfArea2 : Link[i].surfArea1) * Conduit[Link[i].subIndex].barrels;
+        StageStorage[n] += share * (stageEndDepth(i, Node[n].newDepth, atNode2) -
+                                    stageEndDepth(i, Node[n].oldDepth, atNode2));
+    }
+}
+
+/**
+ * @brief The outfall whose FIXED, TIDAL or TIMESERIES stage sets one end depth of a link.
+ * @param[in] link Valid link index.
+ * @return The outfall's node index, or -1. A FREE or NORMAL outfall's end depth follows the
+ *     conduit's own flow and gives -1, as does a link with no outfall end.
+ */
+int stageBoundaryEnd(int link) {
+    int k, n, end;
+    for (end = 0; end < 2; end++) {
+        n = end == 0 ? Link[link].node2 : Link[link].node1;
+        if (Node[n].type != OUTFALL)
+            continue;
+        k = Outfall[Node[n].subIndex].type;
+        return k == FIXED_OUTFALL || k == TIDAL_OUTFALL || k == TIMESERIES_OUTFALL ? n : -1;
+    }
+    return -1;
+}
+
+/**
+ * @brief The end depth a conduit sees at a node of a given depth, by dwflow_execute's rules.
+ * @param[in] link Valid conduit link index.
+ * @param[in] nodeDepth Depth of the end node (ft).
+ * @param[in] atNode2 TRUE for the conduit's node2 end, FALSE for its node1 end.
+ * @return The depth behind the end offset, floored at FUDGE and, without a slot, capped at
+ *     the conduit's full depth (ft).
+ */
+double stageEndDepth(int link, double nodeDepth, int atNode2) {
+    double y = MAX(nodeDepth - (atNode2 ? Link[link].offset2 : Link[link].offset1), FUDGE);
+    if (SurchargeMethod != SLOT)
+        y = MIN(y, Link[link].xsect.yFull);
+    return y;
 }
 
 //=============================================================================

@@ -1271,9 +1271,10 @@ TEST(SlotVariableStepSurcharged, UnequalEndDepthsOpenTheLedgerAtTheMeanOfTheEndA
         // (w_mid + w2) L / 4 per foot of end depth, as a junction there would, and this run, whose
         // ends start 6 ft apart and move in opposite directions, reads 4.845 %: the second-order
         // term (3 L / 4) (y1 - y2) (dy1 - dy2) that the two nodes of an interior conduit leave,
-        // which the omitted share used to mask here. The legacy engine keeps -1.176 %.
-        EXPECT_LT(std::fabs(leg.continuity_err_pct), 2.0) << leg.continuity_err_pct;
+        // which the omitted share used to mask here. The legacy engine books the same share.
+        EXPECT_LT(std::fabs(leg.continuity_err_pct), 6.0) << leg.continuity_err_pct;
         EXPECT_LT(std::fabs(v6.continuity_err_pct), 6.0) << v6.continuity_err_pct;
+        EXPECT_NEAR(leg.continuity_err_pct, v6.continuity_err_pct, 0.002);
     }
 }
 
@@ -1391,7 +1392,7 @@ TEST(SlotVariableStepSurcharged, StageBoundaryStorageIsBookedAtTheOutfall) {
     // and 0.014 % at 2 s, the step-size term that remains. Booking half the end area instead
     // (w2 L / 2) left 0.688 % and 1.342 % at every step size: the junction's share is
     // (w1 + w_mid) L / 4, so a sloped water surface leaves (w1 - w_mid) L / 4 per foot unbooked
-    // unless the outfall's share pairs with it.
+    // unless the outfall's share pairs with it. The legacy engine books the same share.
     struct Case {
         const char* name;
         double init_depth, stage0, stage4;
@@ -1399,8 +1400,12 @@ TEST(SlotVariableStepSurcharged, StageBoundaryStorageIsBookedAtTheOutfall) {
     for (const Case& c : {Case{"fall", 8.0, 8.0, 0.0}, Case{"rise", 0.0, 0.0, 8.0}})
         for (const char* method : {"EXTRAN", "SLOT"}) {
             SCOPED_TRACE(std::string(c.name) + " " + method);
-            const RunMetrics v6 = runV6(out_dir.dir, std::string("tide_") + c.name + "_" + method,
-                                        tidalChannelDeck(method, c.init_depth, c.stage0, c.stage4));
+            const std::string name = std::string("tide_") + c.name + "_" + method;
+            const std::string deck = tidalChannelDeck(method, c.init_depth, c.stage0, c.stage4);
+            const RunMetrics leg = runLegacy(out_dir.dir, name, deck);
+            const RunMetrics v6 = runV6(out_dir.dir, name, deck);
+            EXPECT_LT(std::fabs(leg.continuity_err_pct), 0.5) << leg.continuity_err_pct;
             EXPECT_LT(std::fabs(v6.continuity_err_pct), 0.5) << v6.continuity_err_pct;
+            EXPECT_NEAR(leg.continuity_err_pct, v6.continuity_err_pct, 0.002);
         }
 }

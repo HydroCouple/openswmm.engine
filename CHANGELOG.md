@@ -23,6 +23,11 @@ retroactive.
 
 ## [Unreleased]
 
+- **Legacy solver: a stage boundary's conduit water is booked at the outfall, as 6.0 does.** The legacy solver now
+  gives its ledger the term 6.0 books since #304: each FIXED, TIDAL or TIMESERIES outfall's share of a conduit's
+  surface area times the change of its end depth, every dynamic-wave step, folded into that outfall's system
+  discharge. Its continuity error and its system outflow, external inflow and total lateral inflow series now
+  match 6.0's; depths, flows and every node and link series are unchanged. (#342)
 - **Steady Flow routing closes its ledgers without the conduits (6.0).** Under FLOW_ROUTING STEADY, legacy leaves
   link volume out of the final stored volume, though it counts it in the initial one, and link mass out of both
   stored masses of the quality ledger. 6.0 counted the conduits at the close, so their water read as lost:

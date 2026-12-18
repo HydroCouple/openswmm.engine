@@ -1052,6 +1052,12 @@ void removeOutflows(double tStep)
         // --- update mass balance with flow and mass leaving the system
         //     through outfalls and flooded interior nodes
         q = node_getSystemOutflow(i, &isFlooded);
+
+        // --- the conduit storage a stage boundary added at an outfall this step
+        //     came in through it, and what the stage took went out through it
+        //     (issue #304); the node's reported inflow is left as it is
+        if (Node[i].type == OUTFALL && RouteModel == DW)
+            q -= dynwave_takeStageStorage(i) / tStep;
         if (q > 0.0) {
             massbal_addOutflowFlow(q, isFlooded);
             for (p = 0; p < Nobjects[POLLUT]; p++) {
