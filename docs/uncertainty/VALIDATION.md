@@ -4223,7 +4223,7 @@ The engine writes a report WARNING when the 1D sidecar runs with EXPLICIT. Valid
 
 **Tests.** `test_engine_rom_l9.cpp` covers the plane, the store and the lag. `test_rom_manning_plane.cpp`,
 `test_rom_outfall_store.cpp` and `test_rom_outlet_chord.cpp` cover the three headers. The D9 rule is guarded by
-`RomL9Engine.RainPlanesCarryNoStoreSlot` and `TiedManholeCarriesNoRainDeviation`. (Superseded by 5f8cc46d: the D9 rule described here no longer holds for the rain planes.) Each commit
+`RomL9Engine.RainPlanesCarryNoStoreSlot` and `TiedManholeCarriesNoRainDeviation`. (Superseded by 5f8cc46d: the rain planes now run on the store system; the two tests are now `RomL9Engine.RainPlanesCarryTheStoreSlot` and `TiedManholeCarriesRainDeviationOnTheStoreSystem`.) Each commit
 body records the mutations it killed. Non-slow ctest: 409 of 413 pass. The four reds are not sidecar tests:
 two also fail on the parent line, and two pass on rerun.
 
