@@ -690,20 +690,25 @@ SWMM_ENGINE_API int swmm_gage_delete_many(SWMM_Engine engine, const int* indices
                                           SWMM_ImpactReport* cascade_out);
 
 /**
- * @brief Delete a time series or curve and nullify all referencing objects.
+ * @brief Delete a time series or curve and nullify the references to it, or refuse while a curve
+ *        user still names it.
  *
- * @details Affected references: gage ts_index, node storage_curve /
- *          outfall_param (TIDAL/TIMESERIES) / divider_curve, link pump_curve /
- *          xsect_curve.
- *
+ * @details Refused, changing nothing, while any of these uses the table: a conduit whose CUSTOM or
+ *          POLYGON section names it (field xsect_curve), a pump or outlet (pump_curve), a divider
+ *          (divider_curve) or a storage unit (storage_curve). Their saved rows name the curve, so
+ *          clearing only the reference would save a model that does not open again. Reassign or
+ *          delete those users first. Otherwise cleared: gage ts_index, external-inflow ts_name,
+ *          outfall_param (TIDAL/TIMESERIES) and subcatchment patterns.
  *
  * @param[in] engine Non-null live engine; caller serializes access.
  * @param[in] idx Zero-based existing time-series/curve table index.
  * @param[out] cascade_out Optional caller-owned result struct. Receives a newly allocated report;
  *     free any previous contents first and release new contents with swmm_impact_report_free().
- *     Preserved on validation failure.
- * @return SWMM_OK; SWMM_ERR_BADHANDLE for null engine, SWMM_ERR_BADINDEX for an invalid object
- *     index, or SWMM_ERR_LIFECYCLE for a refused engine state.
+ *     On SWMM_ERR_DEPENDENCY it lists the users that block the delete. Preserved on validation
+ *     failure.
+ * @return SWMM_OK; SWMM_ERR_DEPENDENCY when a curve user still names the table (nothing changed);
+ *     SWMM_ERR_BADHANDLE for null engine, SWMM_ERR_BADINDEX for an invalid object index, or
+ *     SWMM_ERR_LIFECYCLE for a refused engine state.
  * @note Requires BUILDING or OPENED. Erasing rows can shift object and dependent indices;
  *     re-resolve cached indices after success.
  */
@@ -712,9 +717,9 @@ SWMM_ENGINE_API int swmm_table_delete(SWMM_Engine engine, int idx, SWMM_ImpactRe
 /**
  * @brief Delete a transect and nullify link xsect_curve references.
  *
- * @details Links with IRREGULAR cross-section shape whose xsect_curve equals
- *          `idx` have their xsect_curve set to -1 and shape reset to CIRCULAR.
- *
+ * @details Conduits whose IRREGULAR section names the transect have their xsect_curve set to -1
+ *          and their shape reset to CIRCULAR. Every other conduit keeps its section, STREET and
+ *          CUSTOM ones included.
  *
  * @param[in] engine Non-null live engine; caller serializes access.
  * @param[in] idx Zero-based existing transect index.

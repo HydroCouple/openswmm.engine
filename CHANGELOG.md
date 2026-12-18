@@ -23,6 +23,25 @@ retroactive.
 
 ## [Unreleased]
 
+- **Deleting a curve no longer breaks the model: the delete is refused while something uses it.**
+  `swmm_table_analyze_impact()` and `swmm_table_delete()` compared each link's section-table index
+  with the curve's index, but that index points into the section tables, not the curves. So a
+  POLYGON or CUSTOM conduit was never listed under its own curve, and an IRREGULAR, CUSTOM or STREET
+  conduit was listed under whatever curve or time series had the same number. Deleting that curve or
+  time series, even an unused one, cleared or re-pointed those conduits' sections in the open model.
+  And pumps, outlets, dividers and CUSTOM or POLYGON conduits kept the deleted curve's name, so a
+  model saved afterwards did not open again (ERROR 209/119); a TABULAR storage unit was saved as a
+  FUNCTIONAL unit with zero area. The report now finds CUSTOM and POLYGON users by curve name.
+  `swmm_table_delete()` now returns `SWMM_ERR_DEPENDENCY`, changes nothing and lists the users while
+  a conduit section, pump, outlet, divider or storage unit uses the curve. Time-series users (rain
+  gages, external inflows, outfalls) are still cleared as before. The Python `delete_table()` raises
+  `DependencyError` in that case. `swmm_transect_delete()` had the same kind of fault. It found a
+  transect's conduits by section-table slot, so it reset a CUSTOM conduit that shared the number to
+  CIRCULAR and missed a conduit moved onto the transect after the model opened. It removed the
+  section table at the transect's number even when that slot held another conduit's section, and it
+  skipped STREET conduits when it renumbered, so they read the next section. It now finds the
+  conduits by transect name, removes the table only when it is that transect's, and renumbers
+  IRREGULAR, CUSTOM and STREET sections alike. (#325)
 - **A flow-units change converts a weir divider's coefficient, so the converted model opens.**
   `swmm_model_change_flow_units()` converted a WEIR divider's minimum flow and height but left its
   weir coefficient as authored and listed it for review, so the copy's full flow cWeir·dhMax^1.5

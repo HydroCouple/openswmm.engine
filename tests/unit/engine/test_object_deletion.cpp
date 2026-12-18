@@ -334,10 +334,10 @@ TEST_F(DeletionTest, DeleteNodeKeepsOutfallRouteTo) {
 }
 
 // ============================================================================
-// Delete table nullifies pump_curve on link
+// Delete table is refused while a pump uses it (#325)
 // ============================================================================
 
-TEST_F(DeletionTest, DeleteTableNullifiesPumpCurve) {
+TEST_F(DeletionTest, DeleteTableRefusedWhileAPumpUsesIt) {
     ASSERT_EQ(swmm_node_add(engine, "A", SWMM_NODE_JUNCTION), SWMM_OK);
     ASSERT_EQ(swmm_node_add(engine, "B", SWMM_NODE_JUNCTION), SWMM_OK);
     ASSERT_EQ(swmm_link_add(engine, "P", SWMM_LINK_PUMP), SWMM_OK);
@@ -351,19 +351,21 @@ TEST_F(DeletionTest, DeleteTableNullifiesPumpCurve) {
     // Assign it to the pump link
     ASSERT_EQ(swmm_link_set_pump_curve(engine, 0, ti), SWMM_OK);
 
+    // The pump's saved row names the curve, so the delete is refused and names the pump.
     SWMM_ImpactReport report{};
-    ASSERT_EQ(swmm_table_delete(engine, ti, &report), SWMM_OK);
-
-    EXPECT_EQ(swmm_table_count(engine), 0);
-
-    // Pump link should have pump_curve nullified
-    bool found = false;
-    for (int i = 0; i < report.n_entries; ++i) {
-        if (report.entries[i].obj_type == SWMM_REF_LINK && report.entries[i].cascaded == 0)
-            found = true;
-    }
-    EXPECT_TRUE(found);
+    ASSERT_EQ(swmm_table_delete(engine, ti, &report), SWMM_ERR_DEPENDENCY);
+    ASSERT_EQ(report.n_entries, 1);
+    EXPECT_EQ(report.entries[0].obj_type, SWMM_REF_LINK);
+    EXPECT_EQ(report.entries[0].obj_idx, 0);
+    EXPECT_STREQ(report.entries[0].field, "pump_curve");
+    EXPECT_EQ(report.entries[0].cascaded, 0);
     swmm_impact_report_free(&report);
+
+    // Nothing changed: the table is there and the pump still uses it.
+    EXPECT_EQ(swmm_table_count(engine), 1);
+    int curve = -1;
+    ASSERT_EQ(swmm_link_get_pump_curve(engine, 0, &curve), SWMM_OK);
+    EXPECT_EQ(curve, ti);
 }
 
 // ============================================================================

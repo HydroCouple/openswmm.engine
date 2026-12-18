@@ -331,6 +331,8 @@ add_gtest_unit(test_engine_object_edit
     test_object_deletion.cpp
     test_object_deletion_ext.cpp
     test_object_deletion_many.cpp
+    test_table_delete_curve_users.cpp
+    test_transect_delete_section_users.cpp
     test_type_conversion.cpp
 )
 # CRS lives in two stores (spatial frame + [OPTIONS]); every C-API write path

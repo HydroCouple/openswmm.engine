@@ -1244,11 +1244,14 @@ cdef class ModelEditor:
         return _impact_report_to_list(&report)
 
     def delete_table(self, id_or_idx) -> list:
-        """Delete a time series or curve and nullify all referencing objects.
+        """Delete a time series or curve and nullify the references to it.
 
-        Affected references include: gage C{ts_index}, node
-        C{storage_curve} / C{outfall_param} / C{divider_curve}, link
-        C{pump_curve} / C{xsect_curve}.
+        Refused, changing nothing, while a curve user still names the
+        table: a conduit's CUSTOM or POLYGON section (C{xsect_curve}), a
+        pump or outlet (C{pump_curve}), a divider (C{divider_curve}) or a
+        storage unit (C{storage_curve}). L{analyze_table_impact} lists
+        them. Otherwise clears gage C{ts_index}, external-inflow
+        C{ts_name}, C{outfall_param} and subcatchment patterns.
 
         @param id_or_idx: Table name (C{str}) or zero-based index (C{int}).
         @type id_or_idx: int or str
@@ -1258,6 +1261,7 @@ cdef class ModelEditor:
         @raise RuntimeError: If the engine is not in C{BUILDING} or
             C{OPENED} state.
         @raise KeyError: If C{id_or_idx} is a name and the table is not found.
+        @raise DependencyError: If a curve user still names the table.
         @raise EngineError: On C API failure.
         """
         cdef int idx = self._table_idx(id_or_idx)
@@ -1265,8 +1269,11 @@ cdef class ModelEditor:
         report.entries = NULL
         report.n_entries = 0
         self._owner._bump_generation()
-        _check(swmm_table_delete(self._h(), idx, &report))
-        return _impact_report_to_list(&report)
+        cdef int rc = swmm_table_delete(self._h(), idx, &report)
+        # A refusal still fills the report (the blocking users); free it before raising.
+        cdef list entries = _impact_report_to_list(&report)
+        _check(rc)
+        return entries
 
     def delete_transect(self, int idx) -> list:
         """Delete a transect and reset referencing conduit cross-sections.

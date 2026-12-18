@@ -39,6 +39,7 @@
 #include <optional>
 #include <type_traits>
 #include <sstream>
+#include <string_view>
 #include <vector>
 
 namespace openswmm::edit {
@@ -713,11 +714,21 @@ CascadeResult analyze_table_impact(const SimulationContext& ctx, int table_idx) 
                 result.add(SWMM_REF_LINK, OUT.link_idx[static_cast<std::size_t>(r)], "pump_curve",
                            false);
     }
-    const int nl = ctx.n_links();
-    for (int i = 0; i < nl; ++i) {
-        const auto ui = static_cast<std::size_t>(i);
-        if (ctx.links.xsect_curve[ui] == table_idx)
-            result.add(SWMM_REF_LINK, i, "xsect_curve", false);
+    // Conduits whose section names this curve: a POLYGON section's XPOLYGON curve or a CUSTOM
+    // section's SHAPE curve, both kept by NAME in pump_curve_name. links.xsect_curve is not a
+    // table index (IRREGULAR holds a transect index, CUSTOM and STREET a transect_tables slot,
+    // POLYGON -1), so comparing it with table_idx matched unrelated links (#325).
+    {
+        const std::string& c_name = ctx.tables[table_idx].id;
+        const int nl = ctx.n_links();
+        for (int i = 0; !c_name.empty() && i < nl; ++i) {
+            const auto ui = static_cast<std::size_t>(i);
+            const XsectShape s = ctx.links.xsect_shape[ui];
+            if (ctx.links.type[ui] == LinkType::CONDUIT &&
+                (s == XsectShape::POLYGON || s == XsectShape::CUSTOM) &&
+                iequals(ctx.links.pump_curve_name[ui], c_name))
+                result.add(SWMM_REF_LINK, i, "xsect_curve", false);
+        }
     }
 
     // Subcatchment adjustment patterns index table_names (see InpWriter tN)
@@ -737,16 +748,32 @@ CascadeResult analyze_table_impact(const SimulationContext& ctx, int table_idx) 
 // ANALYZE — transect
 // ============================================================================
 
+/**
+ * @brief True when a conduit's IRREGULAR section names the transect.
+ *
+ * The transect is named in pump_curve_name. xsect_curve is a section-table slot, which equals the
+ * transect's index only for tables the resolver built at open; a transect assigned after open has
+ * an appended slot, and CUSTOM and STREET slots never name a transect (#325).
+ *
+ * @param[in] ctx Borrowed context with aligned link arrays.
+ * @param[in] link Zero-based link index within the link arrays.
+ * @param[in] t_name The transect's name.
+ * @return True for a conduit with an IRREGULAR section on that transect.
+ */
+static bool section_uses_transect(const SimulationContext& ctx, std::size_t link,
+                                  const std::string& t_name) {
+    return ctx.links.type[link] == LinkType::CONDUIT &&
+           ctx.links.xsect_shape[link] == XsectShape::IRREGULAR &&
+           iequals(ctx.links.pump_curve_name[link], t_name);
+}
+
 CascadeResult analyze_transect_impact(const SimulationContext& ctx, int transect_idx) {
     CascadeResult result;
+    const std::string& t_name = ctx.transects.names[static_cast<std::size_t>(transect_idx)];
     const int nl = ctx.n_links();
-    for (int i = 0; i < nl; ++i) {
-        const auto ui = static_cast<std::size_t>(i);
-        if ((ctx.links.xsect_shape[ui] == XsectShape::IRREGULAR ||
-             ctx.links.xsect_shape[ui] == XsectShape::CUSTOM) &&
-            ctx.links.xsect_curve[ui] == transect_idx)
+    for (int i = 0; i < nl; ++i)
+        if (section_uses_transect(ctx, static_cast<std::size_t>(i), t_name))
             result.add(SWMM_REF_LINK, i, "xsect_curve[transect]", false);
-    }
     return result;
 }
 
@@ -1651,9 +1678,28 @@ void seal_delete_record(const SimulationContext& ctx, DeleteRecord& record) {
 // ============================================================================
 
 CascadeResult delete_table(SimulationContext& ctx, int table_idx) {
+    // --- Step 0: refuse while a curve user names the table (#325) ---
+    // Conduit sections, pumps, outlets, dividers and storage units name their curve in their saved
+    // rows. Clearing only the reference saved a model that did not open again (ERROR 209/119), or,
+    // for a storage unit, one that turned into a zero-area FUNCTIONAL unit. Change nothing and
+    // report the users instead.
+    {
+        CascadeResult users;
+        for (const CascadeEntry& e : analyze_table_impact(ctx, table_idx).entries) {
+            const std::string_view f = e.field;
+            if (f == "storage_curve" || f == "divider_curve" || f == "pump_curve" ||
+                f == "xsect_curve")
+                users.entries.push_back(e);
+        }
+        if (!users.entries.empty()) {
+            users.refused = true;
+            return users;
+        }
+    }
+
     CascadeResult result;
 
-    // --- Step 1: nullify all cross-references ---
+    // --- Step 1: nullify the remaining cross-references ---
     const int ng = ctx.n_gages();
     for (int i = 0; i < ng; ++i) {
         const auto ui = static_cast<std::size_t>(i);
@@ -1683,24 +1729,6 @@ CascadeResult delete_table(SimulationContext& ctx, int table_idx) {
     const int nn = ctx.n_nodes();
     for (int i = 0; i < nn; ++i) {
         switch (ctx.nodes.type[static_cast<std::size_t>(i)]) {
-        case NodeType::STORAGE: {
-            const int r = ctx.node_subtypes.storage_row(i);
-            if (r >= 0 &&
-                ctx.node_subtypes.storages.curve[static_cast<std::size_t>(r)] == table_idx) {
-                ctx.node_subtypes.storages.curve[static_cast<std::size_t>(r)] = -1;
-                result.add(SWMM_REF_NODE, i, "storage_curve", false);
-            }
-            break;
-        }
-        case NodeType::DIVIDER: {
-            const int r = ctx.node_subtypes.divider_row(i);
-            if (r >= 0 &&
-                ctx.node_subtypes.dividers.curve[static_cast<std::size_t>(r)] == table_idx) {
-                ctx.node_subtypes.dividers.curve[static_cast<std::size_t>(r)] = -1;
-                result.add(SWMM_REF_NODE, i, "divider_curve", false);
-            }
-            break;
-        }
         case NodeType::OUTFALL: {
             // outfall param encodes table index as double for TIDAL/TIMESERIES
             const int r = ctx.node_subtypes.outfall_row(i);
@@ -1721,31 +1749,6 @@ CascadeResult delete_table(SimulationContext& ctx, int table_idx) {
         }
         default:
             break;
-        }
-    }
-
-    {
-        auto& PD = ctx.link_subtypes.pumps;
-        for (int r = 0; r < PD.count(); ++r)
-            if (PD.curve[static_cast<std::size_t>(r)] == table_idx) {
-                PD.curve[static_cast<std::size_t>(r)] = -1;
-                result.add(SWMM_REF_LINK, PD.link_idx[static_cast<std::size_t>(r)], "pump_curve",
-                           false);
-            }
-        auto& OUT = ctx.link_subtypes.outlets;
-        for (int r = 0; r < OUT.count(); ++r)
-            if (OUT.curve[static_cast<std::size_t>(r)] == table_idx) {
-                OUT.curve[static_cast<std::size_t>(r)] = -1;
-                result.add(SWMM_REF_LINK, OUT.link_idx[static_cast<std::size_t>(r)], "pump_curve",
-                           false);
-            }
-    }
-    const int nl = ctx.n_links();
-    for (int i = 0; i < nl; ++i) {
-        const auto ui = static_cast<std::size_t>(i);
-        if (ctx.links.xsect_curve[ui] == table_idx) {
-            ctx.links.xsect_curve[ui] = -1;
-            result.add(SWMM_REF_LINK, i, "xsect_curve", false);
         }
     }
 
@@ -1775,7 +1778,6 @@ CascadeResult delete_table(SimulationContext& ctx, int table_idx) {
     renumber_refs(ctx.node_subtypes.dividers.curve, table_idx);
     renumber_refs(ctx.link_subtypes.pumps.curve, table_idx);
     renumber_refs(ctx.link_subtypes.outlets.curve, table_idx);
-    renumber_refs(ctx.links.xsect_curve, table_idx);
     renumber_refs(ctx.subcatch_n_perv_pattern, table_idx);
     renumber_refs(ctx.subcatch_d_store_pattern, table_idx);
     renumber_refs(ctx.subcatch_infil_pattern, table_idx);
@@ -1803,21 +1805,20 @@ CascadeResult delete_table(SimulationContext& ctx, int table_idx) {
 CascadeResult delete_transect(SimulationContext& ctx, int transect_idx) {
     CascadeResult result;
 
-    // --- Step 1: nullify link xsect_curve references for IRREGULAR/CUSTOM shapes ---
+    // --- Step 1: conduits whose IRREGULAR section names this transect fall back to CIRCULAR ---
+    const auto ui = static_cast<std::size_t>(transect_idx);
+    const std::string t_name = ctx.transects.names[ui]; // a copy: the store row is erased below
     const int nl = ctx.n_links();
     for (int i = 0; i < nl; ++i) {
-        const auto ui = static_cast<std::size_t>(i);
-        if ((ctx.links.xsect_shape[ui] == XsectShape::IRREGULAR ||
-             ctx.links.xsect_shape[ui] == XsectShape::CUSTOM) &&
-            ctx.links.xsect_curve[ui] == transect_idx) {
-            ctx.links.xsect_curve[ui] = -1;
-            ctx.links.xsect_shape[ui] = XsectShape::CIRCULAR;
+        const auto li = static_cast<std::size_t>(i);
+        if (section_uses_transect(ctx, li, t_name)) {
+            ctx.links.xsect_curve[li] = -1;
+            ctx.links.xsect_shape[li] = XsectShape::CIRCULAR;
             result.add(SWMM_REF_LINK, i, "xsect_curve[transect]", false);
         }
     }
 
     // --- Step 2: erase from TransectStore ---
-    const auto ui = static_cast<std::size_t>(transect_idx);
     auto erase_ts = [&](auto& v) {
         if (ui < v.size())
             v.erase(v.begin() + static_cast<std::ptrdiff_t>(transect_idx));
@@ -1842,18 +1843,21 @@ CascadeResult delete_transect(SimulationContext& ctx, int transect_idx) {
     erase_ts(ctx.transects.stations);
     erase_ts(ctx.transects.elevations);
 
-    // Also erase from the built transect_tables (if populated)
-    if (ui < ctx.transect_tables.size())
+    // --- Step 3: erase the transect's built table, and move later section tables down one ---
+    // The resolver builds transect_tables store-aligned at open, so slot transect_idx holds this
+    // transect's table only when the names match (the test swmm_link_set_xsect uses). A transect
+    // added after open has no table there: that slot is another section's, and is kept.
+    if (ui < ctx.transect_tables.size() && ctx.transect_tables[ui].name == t_name) {
         ctx.transect_tables.erase(ctx.transect_tables.begin() +
                                   static_cast<std::ptrdiff_t>(transect_idx));
-
-    // --- Step 3: renumber xsect_curve for IRREGULAR/CUSTOM links with ref > transect_idx ---
-    for (int i = 0; i < nl; ++i) {
-        const auto li = static_cast<std::size_t>(i);
-        if ((ctx.links.xsect_shape[li] == XsectShape::IRREGULAR ||
-             ctx.links.xsect_shape[li] == XsectShape::CUSTOM) &&
-            ctx.links.xsect_curve[li] > transect_idx) {
-            --ctx.links.xsect_curve[li];
+        // Every tabulated section past the erased slot moves down one, STREET included.
+        for (int i = 0; i < nl; ++i) {
+            const auto li = static_cast<std::size_t>(i);
+            const XsectShape s = ctx.links.xsect_shape[li];
+            if ((s == XsectShape::IRREGULAR || s == XsectShape::CUSTOM ||
+                 s == XsectShape::STREET_XSECT) &&
+                ctx.links.xsect_curve[li] > transect_idx)
+                --ctx.links.xsect_curve[li];
         }
     }
 
