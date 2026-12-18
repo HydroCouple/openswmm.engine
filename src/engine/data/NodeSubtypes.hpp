@@ -304,6 +304,9 @@ struct OutfallData {
     /** @brief Cached wet/dry ramp factor [0,1] for the 2D tailwater override
      *  (0 = dry → free discharge, 1 = wet → full tailwater); default 0. */
     std::vector<double> ramp_2d;
+    /** @brief d h_outfall / d h_2d of the last tailwater override: ramp_2d when the
+     *  override raised the stage this step, else 0 (L-9 outfall store reads it). */
+    std::vector<double> omega_2d;
 
     /**
      * @brief Count OutfallData rows from the base-object join-key column.
@@ -329,6 +332,7 @@ struct OutfallData {
         link_offset.clear();
         head_2d.clear();
         ramp_2d.clear();
+        omega_2d.clear();
     }
 
     /**
@@ -352,6 +356,7 @@ struct OutfallData {
         link_offset.reserve(un);
         head_2d.reserve(un);
         ramp_2d.reserve(un);
+        omega_2d.reserve(un);
     }
 
     /**
@@ -380,6 +385,7 @@ struct OutfallData {
         link_offset.insert(link_offset.begin() + p, 0.0);
         head_2d.insert(head_2d.begin() + p, -1.0e30);
         ramp_2d.insert(ramp_2d.begin() + p, 0.0);
+        omega_2d.insert(omega_2d.begin() + p, 0.0);
         return static_cast<int>(p);
     }
 
@@ -410,6 +416,7 @@ struct OutfallData {
         f(&OutfallData::link_offset);
         f(&OutfallData::head_2d);
         f(&OutfallData::ramp_2d);
+        f(&OutfallData::omega_2d);
     }
 };
 

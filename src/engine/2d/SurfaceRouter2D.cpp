@@ -29,6 +29,9 @@
 #include "subsurface/CommonSourceStage.hpp"
 #ifdef OPENSWMM_HAS_2D
 #include "solver/SurfaceSolverFactory.hpp"
+#include "uncertainty/CorrelatedFieldGenerator.hpp"
+#include "../uncertainty/UncertaintyConfig.hpp"
+#include "../uncertainty/GridMappingWeights.hpp"
 #include "solver/SurfaceCapabilities.hpp"
 #endif
 #include "../core/Constants.hpp"
@@ -1922,6 +1925,10 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
                 publishLinkCoupling(ctx);
         }
     }
+
+    // The ROM observes whichever backend was just constructed — it reads mesh
+    // and state, so both marcher backends are supported with no backend code.
+    initROM(ctx);
 #endif
 
     // §5.5 track I — resolve the [2D_INFILTRATION*] rows against the mesh
@@ -3643,6 +3650,11 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
         recordFvOutflow(ctx, exch);
     if (subsurface_.active())
         subsurface_.resetNodeExchangeVolumes();
+    // Uncertainty ensemble, after the deterministic batch is complete and its
+    // exchange published: state_.depth is now the post-step h_det the ensemble
+    // anchors on, and last_coupling_exchange() holds this batch's Q_det.
+    // Read-only — see the ROM block below.
+    advanceROM(ctx, dt);
 
     // … then hand the batch's junction volumes to the delivery QUEUE so
     // assembleLateralInflows drains them at a uniform rate over the batch
@@ -3692,6 +3704,12 @@ void SurfaceRouter2D::coAdvanceStep(SimulationContext& ctx, double dt, double t,
             ledgersChangedOnHost(ISurfaceSolver::kHostStats | ISurfaceSolver::kHostVelocity);
         }
         co_refresh_elapsed_ = 0.0;
+
+        // Reassemble the ROM's reduced operator on this same output-refresh
+        // cadence, right after computeFaceVelocity gives it a fresh flow
+        // direction — this is the "basis-update cadence" the operator is
+        // meant to move on, not per routing step.
+        refreshROMOperator();
     }
 
     // Render fields on the REPORT_STEP grid. They feed the output snapshot and
@@ -3736,6 +3754,81 @@ void SurfaceRouter2D::computeCouplingConductances(const SimulationContext& ctx,
         if (g > 0.0)
             out.emplace_back(cp.node_idx, g * to_1d);
     }
+}
+
+void SurfaceRouter2D::romStoreOutfalls(std::vector<int>& nodes,
+                                       std::vector<std::vector<int>>& seeds) const {
+    nodes.clear();
+    seeds.clear();
+    if (!active_)
+        return;
+    for (const auto& cp : coupling_points_) {
+        if (!cp.is_outfall)
+            continue;
+        std::size_t k = 0;
+        while (k < nodes.size() && nodes[k] != cp.node_idx)
+            ++k;
+        if (k == nodes.size()) {
+            nodes.push_back(cp.node_idx);
+            seeds.emplace_back();
+        }
+        auto& cells = seeds[k];
+        if (cp.vertex_idx >= 0) {
+            for (int s = mesh_.vert_stencil_ptr[cp.vertex_idx]; s < mesh_.vert_stencil_ptr[cp.vertex_idx + 1]; ++s)
+                cells.push_back(mesh_.vert_stencil_idx[s]);
+        } else {
+            cells.push_back(cp.cell_idx);
+        }
+        for (int s = cp.head_begin; s < cp.head_end; ++s)
+            if (s >= 0 && s < static_cast<int>(coupling_head_cells_.size()))
+                cells.push_back(coupling_head_cells_[static_cast<std::size_t>(s)]);
+    }
+}
+
+void SurfaceRouter2D::romStoreManholes(const SimulationContext& ctx, std::vector<int>& nodes,
+                                       std::vector<std::vector<int>>& stencils,
+                                       std::vector<double>& G_ft2s) const {
+    nodes.clear();
+    stencils.clear();
+    G_ft2s.clear();
+    if (!active_)
+        return;
+    const double to_1d = options_.flow_2d_to_1d * options_.len_1d_to_2d;
+    for (const auto& cp : node_coupling_points_) {
+        const double g = computeNodeCouplingDQdh1d(cp, mesh_, state_, ctx.nodes, options_) * to_1d;
+        std::vector<int> cells{cp.cell_idx};
+        for (int s = cp.head_begin; s < cp.head_end; ++s)
+            if (s >= 0 && s < static_cast<int>(coupling_head_cells_.size()))
+                cells.push_back(coupling_head_cells_[static_cast<std::size_t>(s)]);
+        // The live list carries no vertex index: take it from the full list.
+        for (const auto& full : coupling_points_) {
+            if (full.is_outfall || full.node_idx != cp.node_idx || full.vertex_idx < 0)
+                continue;
+            for (int s = mesh_.vert_stencil_ptr[full.vertex_idx]; s < mesh_.vert_stencil_ptr[full.vertex_idx + 1]; ++s)
+                cells.push_back(mesh_.vert_stencil_idx[s]);
+        }
+        std::size_t k = 0;
+        while (k < nodes.size() && nodes[k] != cp.node_idx)
+            ++k;
+        if (k == nodes.size()) {
+            nodes.push_back(cp.node_idx);
+            stencils.push_back(std::move(cells));
+            G_ft2s.push_back(g);
+        } else {
+            stencils[k].insert(stencils[k].end(), cells.begin(), cells.end());
+            G_ft2s[k] += g;
+        }
+    }
+}
+
+double SurfaceRouter2D::romCellDvolDeta(int c) const {
+    const double area = mesh_.tri_area[static_cast<std::size_t>(c)];
+    if (options_.cell_closure != CellClosure2D::VFR)
+        return state_.depth[static_cast<std::size_t>(c)] > 0.0 ? area : 0.0;
+    const double eta = state_.head[static_cast<std::size_t>(c)];
+    const double h = 1.0e-3;
+    const double dd = meanDepthFromHead(mesh_, options_, c, eta + h) - meanDepthFromHead(mesh_, options_, c, eta - h);
+    return area * dd / (2.0 * h);
 }
 
 // G-X4 (2026-09-20): freeze the aquifer's side of the conduit exchange for
@@ -4037,6 +4130,410 @@ void SurfaceRouter2D::publishLinkCoupling(SimulationContext& ctx) {
         CD.gw_gain_max[ucr] = gain_max_2d / (dt_step * options_.vol_1d_to_2d * barrels);
     }
 }
+
+
+#ifdef OPENSWMM_HAS_2D
+// ============================================================================
+// Surface uncertainty ROM
+// ============================================================================
+//
+// Read-only observer. Everything below reads mesh_ and state_ and writes only
+// ROM-owned buffers; with enable_rom off nothing is allocated and none of it
+// runs. That is the invariant the ROM-on-vs-off bit-identity test guards, and
+// it is what lets the ROM ride along without perturbing the float32 parity
+// ladder the deterministic engine is held to.
+
+const CouplingUncertaintyOutput& SurfaceRouter2D::couplingUncertainty() const noexcept {
+    static const CouplingUncertaintyOutput kEmpty;
+    return rom_ ? rom_->coupling_unc_output : kEmpty;
+}
+
+
+double SurfaceRouter2D::computeKEff() const {
+    // Explicit override wins: the tests and the MC-calibration harness pin
+    // K_eff so the deviation operator is held fixed across runs.
+    if (options_.rom_k_eff > 0.0) return options_.rom_k_eff;
+
+    // Mean wet depth. All-dry ⇒ 0, which leaves the ensemble on forcing alone.
+    double h_sum = 0.0;
+    int    n_wet = 0;
+    for (const double h : state_.depth)
+        if (h > options_.dry_depth) { h_sum += h; ++n_wet; }
+    if (n_wet == 0) return 0.0;
+    const double h_mean = h_sum / static_cast<double>(n_wet);
+    if (h_mean < 1.0e-9) return 0.0;
+
+    // Mean Manning's n over the mesh.
+    double n_mean = 0.035;
+    if (!mesh_.mannings_n.empty()) {
+        double n_sum = 0.0;
+        for (const double n : mesh_.mannings_n) n_sum += n;
+        n_mean = n_sum / static_cast<double>(mesh_.mannings_n.size());
+    }
+    n_mean = std::max(n_mean, 1.0e-4);
+
+    // Mean bed slope over interior faces (|Δz| / centroid distance).
+    const int nt = mesh_.n_triangles();
+    double s_sum = 0.0;
+    int    n_faces = 0;
+    for (int i = 0; i < nt; ++i) {
+        for (int e = 0; e < mesh_.cell_vertex_count(static_cast<int>(i)); ++e) {
+            const int j = mesh_.cell_neighbour(static_cast<int>(i), e);
+            if (j <= i) continue;   // boundary, or this face already counted
+            const double dx = mesh_.tri_cx[static_cast<std::size_t>(j)]
+                            - mesh_.tri_cx[static_cast<std::size_t>(i)];
+            const double dy = mesh_.tri_cy[static_cast<std::size_t>(j)]
+                            - mesh_.tri_cy[static_cast<std::size_t>(i)];
+            const double dz = mesh_.tri_cz[static_cast<std::size_t>(j)]
+                            - mesh_.tri_cz[static_cast<std::size_t>(i)];
+            const double d  = std::sqrt(dx * dx + dy * dy);
+            if (d < 1.0e-14) continue;
+            s_sum += std::abs(dz) / d;
+            ++n_faces;
+        }
+    }
+    // Floor keeps a perfectly flat domain out of the 1/sqrt(0) singularity.
+    constexpr double kSlopeFloor = 1.0e-6;
+    const double s_mean = n_faces > 0
+        ? std::max(s_sum / static_cast<double>(n_faces), kSlopeFloor)
+        : kSlopeFloor;
+
+    return std::pow(h_mean, 5.0 / 3.0) / (2.0 * n_mean * std::sqrt(s_mean));
+}
+
+
+void SurfaceRouter2D::computeGroundWeights() {
+    const auto nt = static_cast<std::size_t>(mesh_.n_triangles());
+    rom_ground_w_.assign(nt, 0.0);
+    if (options_.rom_ground_scale <= 0.0) return;
+
+    // boundary_ is sized and drained (drainPendingRows) before initROM runs.
+    if (boundary_.edge_bc_type.size() < static_cast<std::size_t>(mesh_.n_edge_slots())) return;
+
+    for (std::size_t i = 0; i < nt; ++i) {
+        for (int e = 0; e < mesh_.cell_vertex_count(static_cast<int>(i)); ++e) {
+            if (mesh_.cell_neighbour(static_cast<int>(i), e) >= 0) continue;  // interior face
+            const auto idx = static_cast<std::size_t>(openswmm::twoD::MeshData::slot(static_cast<int>(i), e));
+            // WALL faces are zero-flux: deviations don't flush there, so they
+            // are not grounded. Everything else (NORMAL_FLOW, SPECIFIED_*,
+            // RATING_CURVE) is an open face water can actually leave through.
+            if (static_cast<BoundaryType>(boundary_.edge_bc_type[idx]) ==
+                BoundaryType::WALL)
+                continue;
+            const double dx = mesh_.edge_mx(idx) - mesh_.tri_cx[i];
+            const double dy = mesh_.edge_my(idx) - mesh_.tri_cy[i];
+            const double d  = 2.0 * std::sqrt(dx * dx + dy * dy);
+            if (d < 1.0e-12) continue;
+            rom_ground_w_[i] +=
+                options_.rom_ground_scale * mesh_.edge_length[idx] / d;
+        }
+    }
+}
+
+
+void SurfaceRouter2D::initROM(SimulationContext& ctx) {
+    rom_.reset();
+    rom_basis_.reset();
+    rom_seeded_ = false;
+    rom_ground_w_.clear();
+    if (!options_.enable_rom) return;
+    if (options_.momentum != Momentum2D::LOCAL_INERTIAL)
+        ctx.warnings.push_back(
+            "WARNING: the 2D uncertainty bands are validated for MOMENTUM_EQUATION "
+            "LOCAL_INERTIAL only; under other momentum closures (upstream's default is "
+            "FULL_SWE) they are a ranking, not calibrated intervals "
+            "(docs/uncertainty/LOCAL_INERTIAL_DEVIATION_OPERATOR.md).");
+
+    // The eigenbasis comes from mesh geometry alone, so it is built once here
+    // and never re-solved — only its depth weighting is refitted at seed time
+    // (legacy path) or the separate reduced operator is reassembled (default
+    // path; the basis itself still never changes).
+    const bool use_reduced = !options_.rom_legacy_operator;
+    if (use_reduced) computeGroundWeights();
+    const double* ground_w_ptr = use_reduced ? rom_ground_w_.data() : nullptr;
+
+    // H16 relative form needs the constant mode, which only a GROUNDED basis
+    // carries (see below); the A-orthonormal basis (PORT_HAMILTONIAN.md S-2)
+    // is the unconditional path (phase-2 cleanup: H-4).
+    bool grounded = false;
+    for (const double w : rom_ground_w_) if (w > 0.0) { grounded = true; break; }
+    const bool relative_form = options_.rom_relative_deviation && use_reduced && grounded;
+
+    auto basis = std::make_unique<MeshEigenBasis>();
+    const int k_req = std::max(1, options_.rom_modes);
+    if (!basis->build(mesh_, k_req, ground_w_ptr,
+                      relative_form ? mesh_.tri_area.data() : nullptr)) {
+        // Too few cells for an eigenbasis (< 4 triangles) or a failed solve.
+        // The ROM simply stays off; the deterministic run is unaffected.
+        return;
+    }
+
+    auto rom = std::make_unique<SpectralROM>();
+    rom->basis               = basis.get();
+    rom->n_ensemble          = std::max(1, options_.rom_members);
+    rom->manning_elasticity  = options_.rom_manning_elasticity;   // H13 (2D)
+    // H16, default since 2026-10-11: relative reconstruction needs the
+    // constant mode, which only a GROUNDED basis carries. A closed domain
+    // (all WALL) or the legacy operator has no grounding: there the
+    // relative source would project to ~0 and silently show no Manning
+    // spread, so the absolute form is used instead.
+    rom->relative_deviation  = relative_form;
+    rom->relative_depth_floor = options_.dry_depth > 0.0 ? options_.dry_depth : 1.0e-3;
+    rom->mannings_pert       = options_.rom_mannings_pert;
+    rom->rainfall_pert       = options_.rom_rainfall_pert;
+    rom->cd_pert             = options_.rom_cd_pert;
+    rom->exceed_depth        = options_.rom_exceed_depth;
+    rom->mode_drop_threshold = options_.rom_mode_drop_threshold;
+    rom->initialize();
+    if (!rom->is_ready()) return;
+
+    rom_basis_ = std::move(basis);
+    rom_       = std::move(rom);
+}
+
+
+void SurfaceRouter2D::seedROM() {
+    if (!rom_ || !rom_basis_) return;
+
+    const int nt = mesh_.n_triangles();
+
+    if (options_.rom_legacy_operator) {
+        // Refit the eigenmodes to the current depth distribution: edge
+        // conductances D_t = (h_t / h̄)^(5/3), normalised by the mean so a
+        // uniform depth field reproduces the geometric basis exactly and the
+        // global K_eff keeps multiplying the eigenvalues on the same scale.
+        // buildDepthWeighted rolls back to the existing basis if the solve
+        // fails, so this cannot degrade it.
+        //
+        // Only on the legacy path: the reduced operator applies its own depth
+        // weighting at assembly time (DeviationOperator2D's h_cell), and the
+        // W3 calibration was measured against the plain grounded geometric
+        // basis — rebuilding it here would silently leave the calibrated
+        // configuration.
+        double h_sum = 0.0;
+        for (int t = 0; t < nt; ++t)
+            h_sum += std::max(state_.depth[static_cast<std::size_t>(t)], 0.0);
+        const double h_mean = h_sum / static_cast<double>(nt);
+
+        if (h_mean > 1.0e-9) {
+            std::vector<double> d_cell(static_cast<std::size_t>(nt), 1.0);
+            const double inv_h53 = 1.0 / std::pow(h_mean, 5.0 / 3.0);
+            for (int t = 0; t < nt; ++t) {
+                const double h_t =
+                    std::max(state_.depth[static_cast<std::size_t>(t)], 0.0);
+                d_cell[static_cast<std::size_t>(t)] =
+                    std::pow(h_t, 5.0 / 3.0) * inv_h53;
+            }
+            rom_basis_->buildDepthWeighted(mesh_, rom_basis_->num_modes,
+                                           d_cell.data());
+        }
+    }
+
+    rom_->seed(state_.depth.data());
+    rom_seeded_ = true;
+
+    // Spatially-correlated parameter fields. corr_len == 0 clears them, which
+    // selects the cheaper scalar path (one multiplier per member) in advance()
+    // and applyCouplingFlux().
+    if (options_.rom_mannings_corr_len > 0.0) {
+        CorrelatedFieldGenerator::generate(
+            mesh_.tri_cx.data(), mesh_.tri_cy.data(), nt,
+            rom_->mannings_mult, options_.rom_mannings_pert,
+            options_.rom_mannings_corr_len,
+            /*seed=*/UINT64_C(0xdeadbeef01), rom_->spatial_mannings);
+    } else {
+        rom_->spatial_mannings.clear();
+    }
+
+    if (options_.rom_rainfall_corr_len > 0.0) {
+        CorrelatedFieldGenerator::generate(
+            mesh_.tri_cx.data(), mesh_.tri_cy.data(), nt,
+            rom_->rainfall_mult, options_.rom_rainfall_pert,
+            options_.rom_rainfall_corr_len,
+            /*seed=*/UINT64_C(0xcafebabe02), rom_->spatial_rainfall);
+    } else {
+        rom_->spatial_rainfall.clear();
+    }
+
+    constexpr double kWetThreshold = 1.0e-4;
+    rom_wet_count_at_seed_ = 0;
+    for (const double h : state_.depth)
+        if (h > kWetThreshold) ++rom_wet_count_at_seed_;
+
+    // Assemble immediately rather than waiting for the next output-refresh
+    // cadence: the very first advance should already integrate the real
+    // operator, not one report interval of the diagonal fallback. Face
+    // velocity has typically not been computed yet at this point (it is only
+    // refreshed on the report cadence) — DeviationOperator2D::assemble
+    // degrades gracefully to the isotropic mean conductance when the supplied
+    // velocity is all zero, so this is a safe, self-correcting default.
+    if (!options_.rom_legacy_operator) refreshROMOperator();
+}
+
+
+void SurfaceRouter2D::maybeReseedROM(double t) {
+    if (!rom_ || !rom_seeded_) return;
+    // Settings audit (2026-10-12): only the legacy depth-weighted path
+    // rebuilds its basis on reseed. On the shipped path the basis is fixed
+    // geometry, so a reseed would only zero every member's deviation and
+    // erase the band when the wetted area grows.
+    if (!options_.rom_legacy_operator) return;
+    if (options_.rom_wet_reseed_fraction <= 0.0) return;
+    if (t - rom_last_seed_t_ < options_.rom_wet_reseed_min_interval) return;
+
+    constexpr double kWetThreshold = 1.0e-4;
+    int wet_now = 0;
+    for (const double h : state_.depth)
+        if (h > kWetThreshold) ++wet_now;
+
+    const int threshold = static_cast<int>(
+        options_.rom_wet_reseed_fraction *
+        static_cast<double>(mesh_.n_triangles()));
+    if (std::abs(wet_now - rom_wet_count_at_seed_) > threshold) {
+        seedROM();
+        rom_last_seed_t_ = t;
+    }
+}
+
+
+void SurfaceRouter2D::applyROMCoupling(SimulationContext& ctx, double dt) {
+    if (!rom_ || !rom_seeded_ || dt <= 0.0) return;
+    if (node_coupling_points_.empty()) return;
+
+    // The live point list: the ROM skips outfalls anyway.
+    // 1D node heads in the 2D metre frame. Used as the shared 1D head wherever
+    // the 1D ROM has no per-member reconstruction for the node.
+    const auto nn = static_cast<std::size_t>(ctx.nodes.count());
+    rom_node_head_buf_.assign(nn, 0.0);
+    for (std::size_t i = 0; i < nn; ++i)
+        rom_node_head_buf_[i] = ctx.nodes.head[i] * options_.len_1d_to_2d;
+
+    rom_->applyCouplingFlux(node_coupling_points_, rom_node_head_buf_.data(),
+                            mesh_, dt, rom1d_, options_.len_1d_to_2d);
+}
+
+
+void SurfaceRouter2D::refreshROMOperator() {
+    if (!rom_ || !rom_basis_ || options_.rom_legacy_operator) return;
+
+    rom_operator_.alpha_par  = options_.rom_alpha_par;
+    rom_operator_.alpha_perp = options_.rom_alpha_perp;
+    rom_operator_.c_factor   = options_.rom_c_factor;
+
+    // D_scale: the same Manning diffusion-wave value computeKEff() already
+    // derives for the legacy path (h̄^{5/3}/(2n̄√S), or the pinned
+    // options_.rom_k_eff override) — a physical diffusivity, meaningful
+    // regardless of which operator consumes it.
+    const double D_scale = computeKEff() * options_.rom_diffusivity_scale;   // H13 (2D)
+
+    // state_.face_vx/vy are refreshed on the output-refresh cadence
+    // (report-scale), not per step — so the flow direction used here is at
+    // most one refresh interval stale. That is the point: the operator is
+    // reassembled "when the flow field has moved materially," not per step,
+    // and this reuses the router's own existing refresh cadence instead of
+    // running a second gradient estimator.
+    // Two-channel relative mode (see SpectralROM::relative_deviation): the
+    // additive channel (rain, soft rain, coupling) propagates with the PLAIN
+    // operator; the Manning channel with the depth-weighted Galerkin one.
+    rom_operator_.similarity_floor = rom_->relative_depth_floor;
+    if (rom_->relative_deviation) {
+        // Energy-stable form for the additive channel: skew-form advection is
+        // now unconditional, applied whenever c_factor != 0 and flow is present.
+        rom_operator_.similarity_h = nullptr;
+        const bool ok_add = rom_operator_.assemble(mesh_, *rom_basis_, D_scale, state_.depth.data(),
+                                                   state_.face_vx.data(), state_.face_vy.data(),
+                                                   rom_ground_w_.data());
+        if (!ok_add) return;
+        rom_->setAdditiveOperator(rom_operator_.M);
+    } else {
+        rom_->setAdditiveOperator({});
+    }
+    rom_operator_.similarity_h = rom_->relative_deviation ? state_.depth.data() : nullptr;
+    const bool ok = rom_operator_.assemble(
+        mesh_, *rom_basis_, D_scale, state_.depth.data(),
+        state_.face_vx.data(), state_.face_vy.data(), rom_ground_w_.data());
+    if (!ok) return;  // leave whatever operator was previously installed
+
+    rom_->setReducedOperator(rom_operator_.M);
+    // Relative mode's forcing projections need the same Gram matrix.
+    rom_->setRelativeGram(rom_operator_.similarity_h ? rom_operator_.Ginv : std::vector<double>{},
+                          rom_operator_.similarity_h ? rom_operator_.GramWeight : std::vector<double>{});
+
+    // PR H15: with a spatially correlated Manning field (MANNINGS_CORR_LEN),
+    // one shared operator cannot carry the per-member roughness. Assemble one
+    // operator per member with the cell-wise 1/W_n factor so the field rides
+    // the same reduced path as everything else (previously it silently fell
+    // back to the diagonal λ·K_eff path -- W4 measured that at 0.649 member
+    // coverage for a 20 m correlation length).
+    const auto& W = rom_->spatial_mannings;
+    if (!W.is_spatial()) {
+        rom_operator_members_.clear();
+        return;
+    }
+    const int M  = rom_->n_ensemble;
+    const int nt = mesh_.n_triangles();
+    const auto kk = static_cast<std::size_t>(rom_operator_.k) *
+                    static_cast<std::size_t>(rom_operator_.k);
+    rom_operator_members_.assign(static_cast<std::size_t>(M) * kk, 0.0);
+    rom_cond_mult_.assign(static_cast<std::size_t>(nt), 1.0);
+    for (int i = 0; i < M; ++i) {
+        for (int t = 0; t < nt; ++t) {
+            const double w = W.at(i, t);
+            rom_cond_mult_[static_cast<std::size_t>(t)] = (w > 1.0e-12) ? 1.0 / w : 1.0;
+        }
+        const bool ok_i = rom_operator_.assemble(
+            mesh_, *rom_basis_, D_scale, state_.depth.data(),
+            state_.face_vx.data(), state_.face_vy.data(), rom_ground_w_.data(),
+            rom_cond_mult_.data());
+        if (!ok_i) { rom_operator_members_.clear(); return; }
+        std::copy(rom_operator_.M.begin(), rom_operator_.M.end(),
+                  rom_operator_members_.begin() + static_cast<std::ptrdiff_t>(i) *
+                      static_cast<std::ptrdiff_t>(kk));
+    }
+    // Restore the nominal operator in rom_operator_.M (the last assembly was
+    // member M-1's) and install the per-member set.
+    (void)rom_operator_.assemble(
+        mesh_, *rom_basis_, D_scale, state_.depth.data(),
+        state_.face_vx.data(), state_.face_vy.data(), rom_ground_w_.data());
+    rom_->setReducedOperatorPerMember(rom_operator_members_);
+}
+
+
+void SurfaceRouter2D::advanceROM(SimulationContext& ctx, double dt) {
+    if (!rom_ || dt <= 0.0) return;
+
+    // Seed on the first advance rather than at initialize(): the ensemble
+    // anchors on h_det, and h_det is by definition post-step state.
+    if (!rom_seeded_) {
+        seedROM();
+        rom_last_seed_t_ = sim_time_;
+    }
+
+    const double k_eff = computeKEff();
+
+    // A depth-weighted basis already carries the depth dependence in its mode
+    // shapes, so the per-cell Rayleigh weighting would double-count it.
+    const double* h_cell = rom_basis_->depth_weighted
+                               ? nullptr
+                               : state_.depth.data();
+
+    rom_->advance(dt, k_eff, state_.rainfall.data(), h_cell,
+                  state_.depth.data());
+
+    applyROMCoupling(ctx, dt);
+    maybeReseedROM(sim_time_);
+}
+
+void SurfaceRouter2D::refreshROMQuantiles() {
+    // Called by the engine at each report boundary, against the depth the
+    // report writes. An own elapsed-time cadence drifted off the report frames
+    // (up to a full report step stale; on Bellinge's rising limb the median
+    // then lagged the written depth by ~2 m).
+    if (!rom_ || !rom_seeded_) return;
+    rom_->computeQuantiles(state_.depth.data(), options_.rom_parametric_tails);
+}
+#endif // OPENSWMM_HAS_2D
+
 
 /**
  * @brief Resolve the surface batch duration from process override or coupling policy.
@@ -5151,6 +5648,119 @@ double SurfaceRouter2D::totalExchangeFlow() const {
     return flow;
 }
 
+
+// ============================================================================
+// initGridRainfall (SR-2c) — build the pixel mapping and open the grid file
+// ============================================================================
+
+bool SurfaceRouter2D::initGridRainfall(const uncertainty::SoftGridSourceSpec& spec,
+                                       const std::string& inp_dir) {
+    grid_init_error_.clear();
+    std::string path = spec.file_path;
+    if (!path.empty() && path[0] != '/' && !inp_dir.empty())
+        path = inp_dir + "/" + path;
+
+    if (!grid_reader_.open(path)) {
+        // Failed to open — the grid forcing stays inactive and updateRainfall
+        // falls back to the gage path, exactly as if it were never configured.
+        return false;
+    }
+    grid_reader_opened_ = true;
+
+    const int nx = grid_reader_.nx();
+    const int ny = grid_reader_.ny();
+    const auto& x_coords = grid_reader_.x_coords();
+    const auto& y_coords = grid_reader_.y_coords();
+
+    // CENTROID mapping: nearest pixel center to each triangle centroid. Grids
+    // are small (this is a rainfall field, not the surface mesh), so a linear
+    // nearest-index scan per axis is simpler than a binary search and not
+    // worth optimizing — this runs once, at init.
+    const int nt = mesh_.n_triangles();
+    grid_px_.resize(static_cast<std::size_t>(nt));
+    for (int i = 0; i < nt; ++i) {
+        const double cx = mesh_.tri_cx[static_cast<std::size_t>(i)];
+        const double cy = mesh_.tri_cy[static_cast<std::size_t>(i)];
+
+        int ix = 0;
+        for (int j = 1; j < nx; ++j)
+            if (std::abs(cx - x_coords[static_cast<std::size_t>(j)])
+                < std::abs(cx - x_coords[static_cast<std::size_t>(ix)]))
+                ix = j;
+
+        int iy = 0;
+        for (int j = 1; j < ny; ++j)
+            if (std::abs(cy - y_coords[static_cast<std::size_t>(j)])
+                < std::abs(cy - y_coords[static_cast<std::size_t>(iy)]))
+                iy = j;
+
+        // Row-major (ny, nx) flat index, matching the HDF5 plane layout.
+        grid_px_[static_cast<std::size_t>(i)] =
+            static_cast<uint32_t>(iy * nx + ix);
+    }
+
+    // BILINEAR mapping: 4-pixel weighted gather. Needs at least a 2x2 grid;
+    // a degenerate grid falls back to the CENTROID mapping already built above.
+    grid_mapping_ = spec.mapping;
+    if (grid_mapping_ == uncertainty::GridMapping::BILINEAR) {
+        if (nx < 2 || ny < 2) {
+            grid_mapping_ = uncertainty::GridMapping::CENTROID;
+        } else {
+            grid_bilin_idx_.assign(static_cast<std::size_t>(4 * nt), 0);
+            grid_bilin_w_.assign(static_cast<std::size_t>(4 * nt), 0.0f);
+            for (int i = 0; i < nt; ++i) {
+                const double cx = mesh_.tri_cx[static_cast<std::size_t>(i)];
+                const double cy = mesh_.tri_cy[static_cast<std::size_t>(i)];
+                uint32_t idx4[4];
+                double   w4[4];
+                uncertainty::bilinearWeights(cx, cy, x_coords, y_coords, idx4, w4);
+                const auto base = static_cast<std::size_t>(4 * i);
+                for (int k = 0; k < 4; ++k) {
+                    grid_bilin_idx_[base + static_cast<std::size_t>(k)] = idx4[k];
+                    grid_bilin_w_[base + static_cast<std::size_t>(k)] =
+                        static_cast<float>(w4[k]);
+                }
+            }
+        }
+    }
+
+    // SP2: spread planes for the ROM's soft-forcing channel. Sized exactly once
+    // (the ROM holds raw pointers into them) and zeroed here.
+    grid_force_location_ = spec.force_location;
+    grid_spread_a_.assign(static_cast<std::size_t>(nt), 0.0);
+    grid_spread_b_.assign(static_cast<std::size_t>(nt), 0.0);
+    grid_soft_warned_ = false;
+
+    // SP3: correlated coherence. The field is built lazily on the first spread
+    // step (it needs the ROM's coefficient column). H7 scope guard: CORR_LEN x
+    // MIXED is refused here, where the file's family is first known, as a hard
+    // error surfaced by the engine (see gridInitError()).
+    grid_soft_corr_len_ = (spec.coherence == uncertainty::Coherence::CORR_LEN)
+                              ? spec.corr_len : 0.0;
+    grid_soft_field_built_ = false;
+    grid_soft_reduced_ = false;
+    grid_soft_corr_warned_ = false;
+    grid_soft_field_.clear();
+    grid_soft_basis_.clear();
+    grid_soft_psi_.clear();
+    grid_soft_a_.clear();
+    if (grid_soft_corr_len_ > 0.0 && grid_reader_.family() == GridFamily::MIXED) {
+        grid_init_error_ =
+            "[SOFT_RAINFALL_GRID]: COHERENCE CORR_LEN cannot be combined with a "
+            "family=MIXED grid: the correlated field carries one coefficient "
+            "family per source. Use COHERENCE FULL for MIXED grids, or a single "
+            "family with CORR_LEN. (CORR_LEN x MIXED is additive future work -- "
+            "PR H7 scope guard.)";
+        grid_reader_.close();
+        grid_reader_opened_ = false;
+        return false;
+    }
+
+    grid_2d_active_ = true;
+    return true;
+}
+
+
 /**
  * @brief Publish the current batch gage-mean rainfall field before external forcing composition.
  * @param[in,out] ctx Matching gage rainfall/display-unit configuration; logically read by this
@@ -5162,6 +5772,88 @@ double SurfaceRouter2D::totalExchangeFlow() const {
  * field access required.
  */
 void SurfaceRouter2D::updateRainfall(SimulationContext& ctx) {
+    // SR-2c: with FORCE_LOCATION the grid's /location plane, when present,
+    // overrides the gage path entirely for this step -- deterministic gridded
+    // rainfall is a complete replacement for the gage forcing, not a blend.
+    // SP2: the /spread plane is independent of that choice. It is mapped every
+    // step the grid is active and handed to the ROM, using whatever rainfall
+    // was finally decided (grid or gages) as the location.
+    const float* spread_plane = nullptr;
+    bool location_from_grid   = false;
+
+    if (grid_2d_active_ && grid_reader_opened_) {
+        const double t_now = ctx.current_time;
+        const bool grid_ready = grid_reader_.has_current() || grid_reader_.advance();
+        if (grid_ready) {
+            // Advance only while a NEXT plane exists and has become valid.
+            // GridFileReader::time_next() returns the CURRENT plane's own time
+            // when there is no next plane, so without the spread_next() guard
+            // this loop runs off the end once t_now passes the last plane's
+            // timestamp: advance() then marks the reader exhausted and the
+            // grid silently stops forcing for the rest of the run. The last
+            // plane is held, as for any step function of time. (The pre-port
+            // code had this guard; the SR-2c re-port dropped it. A single-plane
+            // grid therefore only worked at t = 0.)
+            while (grid_reader_.has_current()
+                   && grid_reader_.spread_next() != nullptr
+                   && grid_reader_.time_next() < t_now) {
+                if (!grid_reader_.advance()) break;
+            }
+
+            const float* loc = grid_reader_.location_now();
+            spread_plane = grid_reader_.spread_now();
+
+            if (grid_force_location_ && loc) {
+                const double to_ms =
+                    (ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units)) == 0)
+                        ? (0.0254 / 3600.0)   // US: in/hr -> m/s
+                        : (0.001  / 3600.0);  // SI: mm/hr -> m/s
+                const int      nx   = grid_reader_.nx();
+                const int      ny   = grid_reader_.ny();
+                const uint32_t npix = static_cast<uint32_t>(nx * ny);
+                const int      nt   = mesh_.n_triangles();
+
+                for (int i = 0; i < nt; ++i) {
+                    double v;
+                    if (grid_mapping_ == uncertainty::GridMapping::BILINEAR
+                        && !grid_bilin_idx_.empty()) {
+                        const auto base = static_cast<std::size_t>(4 * i);
+                        v = 0.0;
+                        for (int k = 0; k < 4; ++k) {
+                            const uint32_t px =
+                                grid_bilin_idx_[base + static_cast<std::size_t>(k)];
+                            if (px < npix)
+                                v += static_cast<double>(
+                                        grid_bilin_w_[base + static_cast<std::size_t>(k)])
+                                   * static_cast<double>(loc[px]);
+                        }
+                    } else {
+                        const uint32_t px = grid_px_[static_cast<std::size_t>(i)];
+                        v = (px < npix) ? static_cast<double>(loc[px]) : 0.0;
+                    }
+                    state_.rainfall[static_cast<std::size_t>(i)] = v * to_ms;
+                }
+                location_from_grid = true;
+            }
+        }
+        // No current plane (or no /location while forced) -- the gage path
+        // decides the location for this step.
+    }
+
+    if (!location_from_grid) updateRainfallFromGages(ctx);
+
+    // SP2: soft forcing from /spread. Only meaningful with a live 2D ROM; the
+    // deterministic rainfall above is never altered by it.
+    // The mapping and the SR-3c warning run whenever a spread plane exists;
+    // only the ROM calls inside need a ROM.
+    if (grid_2d_active_ && grid_reader_opened_) {
+        if (spread_plane)  updateGridSoftSpread(ctx, spread_plane);
+        else if (rom_)     rom_->clearSoftForcing();
+    }
+}
+
+
+void SurfaceRouter2D::updateRainfallFromGages(SimulationContext& ctx) {
     const auto n_gages = static_cast<std::size_t>(std::max(ctx.n_gages(), 0));
     const std::vector<double>& rates =
         gage_window_rate_.size() == n_gages ? gage_window_rate_ : ctx.gages.rainfall;
@@ -5300,6 +5992,213 @@ void SurfaceRouter2D::invalidateBoundaryIndex() {
     if (auto* marcher = dynamic_cast<ExplicitInertialSolver*>(solver_.get()))
         marcher->refreshBoundaries();
 }
+
+// ============================================================================
+// updateGridSoftSpread (SP2) -- grid /spread -> 2D ROM, two coefficient planes
+// ============================================================================
+//
+// Re-home of SR-4b/SR-3c onto H7's two-plane API. Differences from the pre-port
+// block, all deliberate:
+//   * Cells are routed to one of two DISJOINT planes by coefficient family:
+//     UNIFORM cells -> plane B (2u-1), NORMAL/LOGNORMAL cells -> plane A
+//     (probit). The pre-port `sp *= 3.0` pre-scale of UNIFORM cells under a
+//     shared NORMAL column is gone; each cell meets its own family's
+//     coefficient. The planes sum to the original spread field.
+//   * A CV spread is converted with the rainfall actually in force this step
+//     (grid /location when forced, otherwise the gages), so a grid that carries
+//     no /location plane still yields a nonzero absolute spread. The pre-port
+//     block multiplied by the /location value and so produced zero there.
+//   * COHERENCE CORR_LEN is not wired (SP3): the grid runs with FULL coherence
+//     and a one-time warning says so.
+//
+void SurfaceRouter2D::updateGridSoftSpread(SimulationContext& ctx,
+                                           const float* spread) {
+    using uncertainty::DistType;
+    using openswmm::GridFamily;
+    using openswmm::GridSpreadKind;
+
+    const int      nt   = mesh_.n_triangles();
+    const int      nx   = grid_reader_.nx();
+    const int      ny   = grid_reader_.ny();
+    const uint32_t npix = static_cast<uint32_t>(nx * ny);
+    const double to_ms =
+        (ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units)) == 0)
+            ? (0.0254 / 3600.0)   // US: in/hr -> m/s
+            : (0.001  / 3600.0);  // SI: mm/hr -> m/s
+
+    // Gather one grid field value for triangle i under the active mapping.
+    // Out-of-range pixels contribute zero.
+    auto gather = [&](const float* field, int i) -> double {
+        if (grid_mapping_ == uncertainty::GridMapping::BILINEAR
+            && !grid_bilin_idx_.empty()) {
+            const auto base = static_cast<std::size_t>(4 * i);
+            double acc = 0.0;
+            for (int k = 0; k < 4; ++k) {
+                const uint32_t px = grid_bilin_idx_[base + static_cast<std::size_t>(k)];
+                if (px < npix)
+                    acc += static_cast<double>(grid_bilin_w_[base + static_cast<std::size_t>(k)])
+                           * static_cast<double>(field[px]);
+            }
+            return acc;
+        }
+        const uint32_t px = grid_px_[static_cast<std::size_t>(i)];
+        return (px >= npix) ? 0.0 : static_cast<double>(field[px]);
+    };
+
+    const uint8_t*       fcodes = grid_reader_.family_code_now();
+    const GridFamily     gf     = grid_reader_.family();
+    const GridSpreadKind sk     = grid_reader_.spread_kind();
+    const bool           mixed  = (gf == GridFamily::MIXED) && fcodes;
+
+    bool has_a = false, has_b = false, any_normal = false, any_lognormal = false;
+    double max_cv_lognormal = 0.0;
+
+    for (int i = 0; i < nt; ++i) {
+        const auto ui = static_cast<std::size_t>(i);
+        const double loc_i = state_.rainfall[ui];   // m/s, final for this step
+
+        // SD / HALFRANGE are absolute rates converted like the location field;
+        // CV is relative and becomes an absolute rate via the location rate.
+        const double sp = (sk == GridSpreadKind::CV)
+            ? gather(spread, i) * loc_i
+            : gather(spread, i) * to_ms;
+
+        // Family is categorical: take it from the CENTROID pixel even when the
+        // value mapping is BILINEAR.
+        DistType fam;
+        if (mixed) {
+            const uint32_t px = grid_px_[ui];
+            const uint8_t code = (px < npix) ? fcodes[px] : uint8_t{0};
+            fam = (code == 2) ? DistType::UNIFORM
+                : (code == 1) ? DistType::LOGNORMAL : DistType::NORMAL;
+        } else {
+            fam = (gf == GridFamily::UNIFORM)   ? DistType::UNIFORM
+                : (gf == GridFamily::LOGNORMAL) ? DistType::LOGNORMAL
+                                                : DistType::NORMAL;
+        }
+
+        if (fam == DistType::UNIFORM) {
+            grid_spread_b_[ui] = sp;
+            grid_spread_a_[ui] = 0.0;
+            has_b = true;
+        } else {
+            grid_spread_a_[ui] = sp;
+            grid_spread_b_[ui] = 0.0;
+            has_a = true;
+            if (fam == DistType::LOGNORMAL) {
+                any_lognormal = true;
+                if (loc_i > 1.0e-30)
+                    max_cv_lognormal = std::max(max_cv_lognormal, std::abs(sp / loc_i));
+            } else {
+                any_normal = true;
+            }
+        }
+    }
+
+    // NORMAL and LOGNORMAL share the probit coefficient, so one plane serves
+    // both; the family label only matters for naming.
+    const DistType fam_a = (!any_normal && any_lognormal) ? DistType::LOGNORMAL
+                                                          : DistType::NORMAL;
+    const double* loc_ptr = state_.rainfall.empty() ? nullptr : state_.rainfall.data();
+
+    if (rom_ && grid_soft_corr_len_ > 0.0) {
+        // SP3: correlated coherence. Single family by construction (MIXED was
+        // refused at init), so exactly one plane is live.
+        const double* sp_plane = has_b ? grid_spread_b_.data() : grid_spread_a_.data();
+        const DistType fam = has_b ? DistType::UNIFORM : fam_a;
+        if (!grid_soft_field_built_) buildGridSoftField(ctx, fam, sp_plane);
+        if (grid_soft_reduced_) {
+            rom_->setSoftForcingReduced(loc_ptr, sp_plane, fam,
+                                        grid_soft_psi_.data(), grid_soft_a_.data(),
+                                        grid_soft_basis_.n_modes());
+        } else {
+            const SpatialUncertaintyField* sf =
+                grid_soft_field_.is_spatial() ? &grid_soft_field_ : nullptr;
+            rom_->setSoftForcing(loc_ptr, sp_plane, fam, sf);
+        }
+    } else if (rom_) {
+        if (has_a && has_b) {
+            // MIXED: both planes, each with its own family.
+            rom_->setSoftForcing(loc_ptr, grid_spread_a_.data(), fam_a, nullptr,
+                                 grid_spread_b_.data(), DistType::UNIFORM);
+        } else if (has_b) {
+            // UNIFORM only: plane B is the sole plane, passed as the primary.
+            rom_->setSoftForcing(loc_ptr, grid_spread_b_.data(), DistType::UNIFORM);
+        } else {
+            // NORMAL/LOGNORMAL only: single plane + null second plane, so this
+            // is bit-identical to the pre-H7 single-family call.
+            rom_->setSoftForcing(loc_ptr, grid_spread_a_.data(), fam_a);
+        }
+    }
+
+    // SR-3c: warn once when the lognormal delta-linearization is likely weak.
+    if (!grid_soft_warned_ && any_lognormal && max_cv_lognormal > 0.5) {
+        ctx.warnings.push_back(
+            "WARNING: soft rainfall LOGNORMAL delta approximation has CV > 0.5 "
+            "(max CV = " + std::to_string(max_cv_lognormal)
+            + ") for the active 2D grid source"
+            + (mixed ? " (MIXED family)" : "") + ".");
+        grid_soft_warned_ = true;
+    }
+}
+
+
+// ============================================================================
+// buildGridSoftField (SP3) -- SPDE reduced spatial basis for CORR_LEN (2D)
+// ============================================================================
+//
+// Re-home of the pre-port CL-2c block. Once, lazily: the per-member coefficient
+// field depends only on c_i, triangle geometry and corr_len. Marks itself
+// attempted first so a fallback never retries per step.
+//
+void SurfaceRouter2D::buildGridSoftField(SimulationContext& ctx,
+                                         uncertainty::DistType family,
+                                         const double* spread) {
+    grid_soft_field_built_ = true;
+    grid_soft_field_.clear();
+    grid_soft_basis_.clear();
+    grid_soft_psi_.clear();
+    grid_soft_a_.clear();
+    grid_soft_reduced_ = false;
+    if (!rom_ || grid_soft_corr_len_ <= 0.0) return;
+
+    const int M  = rom_->n_ensemble;
+    const int nt = mesh_.n_triangles();
+    if (M < 2 || nt <= 0) return;
+
+    // Populate the ROM's family-selected coefficients first.
+    const double* loc_ptr = state_.rainfall.empty() ? nullptr : state_.rainfall.data();
+    rom_->setSoftForcing(loc_ptr, spread, family);
+    const std::vector<double> coeff = rom_->softCoeff();  // copy
+    if (static_cast<int>(coeff.size()) != M) return;
+
+    try {
+        grid_soft_basis_.build(mesh_.tri_cx.data(), mesh_.tri_cy.data(), nt,
+                               grid_soft_corr_len_);
+        grid_soft_basis_.sampleCoefficients(coeff, family,
+                                            UINT64_C(0x2d50f7c0de5eed02), grid_soft_a_);
+        const int Ks = grid_soft_basis_.n_modes();
+        if (Ks < M) {
+            grid_soft_basis_.normalizedModes(grid_soft_a_, M, grid_soft_psi_);
+            grid_soft_reduced_ = true;
+        } else {
+            grid_soft_basis_.materializeField(grid_soft_a_, M, grid_soft_field_.values);
+            grid_soft_field_.n_members = M;
+            grid_soft_field_.n_cells   = nt;
+            grid_soft_reduced_ = false;
+        }
+    } catch (const std::exception& e) {
+        grid_soft_field_.clear(); grid_soft_psi_.clear(); grid_soft_a_.clear();
+        grid_soft_reduced_ = false;
+        if (!grid_soft_corr_warned_) {
+            ctx.warnings.push_back(std::string(
+                "WARNING: [SOFT_RAINFALL_GRID] COHERENCE CORR_LEN spatial basis could "
+                "not be built (") + e.what() + "); falling back to comonotone (FULL).");
+            grid_soft_corr_warned_ = true;
+        }
+    }
+}
+
 
 /**
  * @brief Resolve compact non-wall boundary descriptors at a held elapsed routing sample.

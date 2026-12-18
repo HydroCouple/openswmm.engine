@@ -36,6 +36,11 @@
 #include "../../../include/openswmm/engine/openswmm_snow.h"
 #include "../hydraulics/SurfaceExchange.hpp"
 #include "../hydrology/LidNode.hpp"
+#include <fstream>
+#include <map>
+#ifdef OPENSWMM_HAS_2D
+#include "../uncertainty/GridMappingWeights.hpp"
+#endif
 #include "DateTime.hpp"
 #include "FileIO.hpp" // issue #7: UTF-8 paths on Windows
 #include "SimulationContext.hpp"
@@ -55,6 +60,7 @@
 #include "../hydraulics/ForceMain.hpp"
 #include <cmath>
 #include <algorithm>
+#include <limits>
 #include <cassert>
 #include <vector>
 #include "../hydraulics/TimestepController.hpp"
@@ -90,6 +96,10 @@
 
 #ifdef OPENSWMM_HAS_2D
 #include "../2d/input/SectionHandlers2D.hpp"
+#include "../uncertainty/QualityUncertaintyHandler.hpp"
+#include "../uncertainty/RomDiagTrust.hpp"
+#include "../uncertainty/RomStorePorts.hpp"
+#include "../uncertainty/RomPortGraphDump.hpp"
 #include "../2d/subsurface/CommonSourceStage.hpp"
 #include "../2d/subsurface/EngineSourceResultHistory.hpp"
 #include "../2d/subsurface/EngineSourceResultStream.hpp"
@@ -358,6 +368,13 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
     // first triangle look like an out-of-order append. Member addresses used
     // by ctx_.twod_io stay stable across move assignment.
     surface_router_ = twoD::SurfaceRouter2D{};
+    uncertainty_config_ = uncertainty::UncertaintyConfig{};
+    wq_unc_active_ = false;
+    wq_pollut_indices_.clear();
+    wq_pollut_perturbations_.clear();
+    wq_pollut_dists_.clear();
+    wq_conc_prev_.clear();
+    if (wq_csv_.is_open()) wq_csv_.close();
 #endif
 
     // Zero the load-phase accumulators so a process that opens several models
@@ -412,7 +429,8 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
                                  surface_router_.pendingEdgeConveyanceRows(),
                                  surface_router_.pendingInitialQualityRows(),
                                  surface_router_.pendingInitialBedQualityRows(),
-                                 surface_router_.pendingBoundaryQualityRows(), dip->registry());
+                                 surface_router_.pendingBoundaryQualityRows(),
+                                 dip->registry(), &uncertainty_config_);
         // U4 (2026-09-07): the [GW_*] subsurface-transport authoring
         // sections. Parsed, validated and round-tripped; inert at run until
         // the integrated groundwater kernel lands (one warning, below).
@@ -427,6 +445,23 @@ int SWMMEngine::open(const char* inp_path, const char* rpt_path, const char* out
                                          surface_router_.aquiferNodeNames(),
                                          surface_router_.aquiferLinkNames(), // G-X4
                                          dip->registry());
+
+        // [SOFT_RAINFALL_GRID] (SR-2b): records grid source specs into
+        // uncertainty_config_.grid_sources. Only the deterministic 2D
+        // /location path (SR-2c, wired into SurfaceRouter2D below) consumes
+        // them on this base — RUNOFF/INFLOWS targets and the soft-forcing
+        // (/spread) half are recorded but not yet acted on. NOT
+        // registerQualityUncertaintySection: that handler's own
+        // "UNCERTAINTY" registration is superseded by register2DSections'
+        // general LAYER-aware one above (this file never calls it).
+        uncertainty::registerSoftRainfallGridSection(uncertainty_config_,
+                                                     dip->registry());
+
+        // [SOFT_RAINGAGES] (SR-1a): gage-level soft rainfall -> ctx_.soft_rain.
+        // Consumed by initSoftRain1D() (SP1) to feed the 1D ROM's soft-forcing
+        // channel. Needs [RAINGAGES] to appear earlier in the file (gage names
+        // are resolved at parse time), same as the pre-port line.
+        uncertainty::registerSoftRaingagesSection(dip->registry());
     }
 
     // Scan the inline .inp for `;; UNITS: SI (m)` so SurfaceRouter2D::initialize
@@ -2105,6 +2140,15 @@ int SWMMEngine::initialize() noexcept {
         reopenMassBalance();
     }
 
+    // SP3 (2026-10-03): a hard error raised during module init (set_error ->
+    // ERROR_STATE inside init_modules: the CORR_LEN x mixed-families refusal,
+    // the 2D-init failure path, initHydrology/initQuality error pushes) used to
+    // be overwritten by INITIALIZED here and swallowed -- initialize() returned
+    // SWMM_OK, start() saw INITIALIZED, and the run proceeded with whatever
+    // partial state the failing step left behind. Honour it instead.
+    if (ctx_.state == EngineState::ERROR_STATE)
+        return (ctx_.error_code != 0) ? ctx_.error_code : SWMM_ERR_PARSE;
+
     ctx_.state = EngineState::INITIALIZED;
     try {
         initializeSplitSources();
@@ -2912,6 +2956,9 @@ int SWMMEngine::step(double* elapsed_time) noexcept {
         resetStepMassBalance();
 
         // ---- Apply user-injected runtime forcings ----
+#ifdef OPENSWMM_HAS_2D
+        stageSoftGridForcings();   // SP4: RUNOFF/INFLOWS grid /location -> ctx_.forcing (RESET)
+#endif
         applyForcings(dt_next);
 
         // ---- Full simulation pipeline (matching legacy swmm_step order) ----
@@ -3455,6 +3502,22 @@ void SWMMEngine::stepRunoff(double dt_routing) {
             if (ctx_.gages.rainfall[static_cast<std::size_t>(g)] > 0.0)
                 is_raining = true;
         }
+        // SP4 (SR-2d re-port): a RUNOFF grid override may supply rainfall
+        // even when the gages read zero. Detect it here so the runoff clock
+        // uses the wet step (matching the equivalent gage-driven run);
+        // otherwise the nonlinear reservoir diverges on the coarser dry step.
+        // No-op when no subcatchment rainfall forcing is staged.
+        if (!is_raining) {
+            for (int i = 0; i < ctx_.n_subcatches(); ++i) {
+                auto ui = static_cast<std::size_t>(i);
+                if (ui < ctx_.forcing.subcatch_rainfall_mode.size() &&
+                    ctx_.forcing.subcatch_rainfall_mode[ui] != ForcingMode::NONE &&
+                    ctx_.forcing.subcatch_rainfall_value[ui] > 0.0) {
+                    is_raining = true;
+                    break;
+                }
+            }
+        }
 
         // A2. Update climate state
         int doy = datetime::dayOfYear(abs_time);
@@ -3945,6 +4008,22 @@ void SWMMEngine::stepRunoff(double dt_routing) {
         // A4. Runoff (computes subcatches.runoff[i] = newRunoff rate)
         //     Runoff solver is self-contained; output is subcatches.runoff[i].
         //     Routing picks it up via Phase 2 interpolation → nodes.runoff_inflow[].
+        // SR-6: advance the two perturbed runoff members through the SAME
+        // kernel call with the SAME arguments, BEFORE the deterministic run
+        // (they read this step's deterministic runon/snow/gw inputs and leave
+        // solver + ctx exactly as found). Only when gage-level soft rain is
+        // active, so every other run is untouched.
+        // (The 1D ROM and its soft-rain state are declared inside the
+        // OPENSWMM_HAS_2D block on this line -- the documented pre-existing
+        // quirk -- so the probe is gated the same way.)
+#ifdef OPENSWMM_HAS_2D
+        if (soft_rain_1d_active_ && rom1d_runoff_elasticity_enabled_) {
+            rom1d_runoff_probe_.step(runoff_, ctx_, dt_runoff, ctx_.climate_state.evap_rate,
+                                     ctx_.climate_state.infil_factor,
+                                     ctx_.climate_state.recovery_factor, mon,
+                                     ordinarySourceOwners());
+        }
+#endif
         runoff_.execute(ctx_, dt_runoff, ctx_.climate_state.evap_rate,
                         ctx_.climate_state.infil_factor, ctx_.climate_state.recovery_factor, mon,
                         nullptr, nullptr, nullptr, ordinarySourceOwners());
@@ -6216,6 +6295,92 @@ void SWMMEngine::stepRouting(double dt_routing) {
     }
     if (surface_router_.isActive())
         tracePhase(SWMM_PHASE_INTEGRATED_ADVANCED, ctx_.current_time, dt_routing);
+
+    // B3++. Advance 1D spectral ROM for uncertainty propagation (deviation
+    //       form: members carry only their deviation from the deterministic
+    //       run, so no reseeding is ever needed and spread is never
+    //       collapsed).
+    if (rom1d_ && rom1d_->is_ready()) {
+        const int n_active = static_cast<int>(rom1d_active_map_.size());
+
+        // Deterministic head reference h_det (quantile anchor).
+        for (int ai = 0; ai < n_active; ++ai) {
+            const auto uai = static_cast<std::size_t>(ai);
+            const auto ui  = static_cast<std::size_t>(rom1d_active_map_[uai]);
+            rom1d_h_buf_[uai] = ctx_.nodes.head[ui];
+        }
+
+        // SP1/H19: gage-level soft rainfall. Per active node, the extra inflow
+        // per unit member coefficient: the runoff of each contributing
+        // subcatchment times its gage's relative spread (x the SR-6
+        // rain->runoff elasticity), split by coefficient family into plane A
+        // (NORMAL/LOGNORMAL) and plane B (UNIFORM). The full-order additive
+        // channel carries it (stepRom1dAdditiveChannel); the ROM only supplies
+        // the member coefficients, drawn from one shared rank u_i (COHERENCE FULL).
+        if (soft_rain_1d_active_ && rom1d_add_qa_.size() == static_cast<std::size_t>(n_active)) {
+            const auto& sr = ctx_.soft_rain;
+            auto relSpread1D = [&](int g) -> double {
+                const auto ug = static_cast<std::size_t>(g);
+                const double sval = (sr.spread_ts[ug] >= 0)
+                    ? table_tseries_lookup_cursor(ctx_.tables[sr.spread_ts[ug]],
+                                                  ctx_.current_date)
+                    : sr.spread_const[ug];
+                if (sval <= 0.0) return 0.0;
+                switch (sr.spread_kind[ug]) {
+                    case uncertainty::SoftSpreadKind::CV:
+                        return sval;                       // already relative
+                    case uncertainty::SoftSpreadKind::SD:
+                    case uncertainty::SoftSpreadKind::HALFRANGE: {
+                        // Gage rainfall is in project rain units, the same
+                        // units the spread is entered in, so the ratio is
+                        // dimensionless with no conversion.
+                        const double rain = std::abs(ctx_.gages.rainfall[ug]);
+                        return (rain > 1.0e-12) ? sval / rain : 0.0;
+                    }
+                }
+                return 0.0;
+            };
+            // SR-6: scale each contribution's relative spread by its
+            // subcatchment's rain->runoff elasticity (1.0 when the probe is
+            // off or not yet seeded), so the band carries the runoff response
+            // to rain, not the rain itself. See RunoffElasticity.hpp.
+            const std::vector<double>& elas = rom1d_runoff_probe_.elasticity();
+            const bool use_elas = rom1d_runoff_elasticity_enabled_ && rom1d_runoff_probe_.seeded();
+            for (int ai = 0; ai < n_active; ++ai) {
+                const auto uai = static_cast<std::size_t>(ai);
+                double qa = 0.0, qb = 0.0;
+                for (int k = rom1d_soft_off_[uai]; k < rom1d_soft_off_[uai + 1]; ++k) {
+                    const auto uk = static_cast<std::size_t>(k);
+                    const int sidx = rom1d_soft_sub_[uk];
+                    const double e = (use_elas && sidx >= 0 &&
+                                      static_cast<std::size_t>(sidx) < elas.size())
+                                     ? elas[static_cast<std::size_t>(sidx)] : 1.0;
+                    const double rel = relSpread1D(rom1d_soft_gage_[uk]) * e;
+                    const double runoff = (sidx >= 0) ? ctx_.subcatches.runoff[static_cast<std::size_t>(sidx)] : 0.0;
+                    (rom1d_soft_is_b_[uk] ? qb : qa) += runoff * rel;
+                }
+                rom1d_add_qa_[uai] = qa;
+                rom1d_add_qb_[uai] = qb;
+            }
+            // SP3: correlated coherence (single family by construction; mixed
+            // was refused at init). The spatial field is built once; the
+            // additive channel multiplies the source by it pointwise.
+            if (rom1d_soft_corr_len_ > 0.0 && !rom1d_soft_field_built_) buildRom1DSoftField();
+        }
+
+        // Flow-response edges (slopes, relay, pinned set) for the planes.
+        const bool flow_src = rom1d_flow_source_ && computeRom1dFlowSource();
+        // L-9: stores, store-augmented edge lists, the Manning plane (before the rain planes),
+        // then the H19 rain planes on the same system.
+        rom1d_l9_ready_ = false;
+        rom1d_man_on_ = false;
+        rom1d_rain_pinned_.clear();
+        if (flow_src) stepRom1dManningPlane(dt_routing);
+        stepRom1dAdditiveChannel(dt_routing);
+        // The 1D ROM holds no modal state: advance() only keeps h_det.
+        rom1d_->advance(rom1d_h_buf_.data());
+        // computeQuantiles() is called only at report boundaries (postOutputSnapshot)
+    }
 #endif
 
     // B3a. Inlet capture (street inlet HEC-22 calculations) runs at the END of
@@ -6765,14 +6930,23 @@ void SWMMEngine::updateStatistics(double dt_routing) noexcept {
  * @param[in] uj Existing node index; base user_lat_flow is unchecked.
  * @return Internal cfs: user value, OVERRIDE value or user+ADD value.
  */
+//
+// Units (SP4, 2026-10-05, carried onto the overlay in the 2026-10 rebase):
+// swmm_forcing_node_lat_inflow() documents its value in PROJECT flow units
+// (CFS/CMS, openswmm_forcing.h) and stores it unconverted, while
+// user_lat_flow is internal cfs (its setter converts). The forced value is
+// therefore converted here, once. For CFS projects UCF(FLOW) == 1 and this
+// is bit-identical; before it, 0.02 CMS was consumed as 0.02 cfs.
 static double effectiveUserLatFlow(const SimulationContext& ctx, std::size_t uj) noexcept {
     double q = ctx.nodes.user_lat_flow[uj];
     if (uj < ctx.forcing.node_lat_inflow_mode.size()) {
         const auto m = ctx.forcing.node_lat_inflow_mode[uj];
-        if (m == ForcingMode::OVERRIDE)
-            q = ctx.forcing.node_lat_inflow_value[uj];
-        else if (m == ForcingMode::ADD)
-            q += ctx.forcing.node_lat_inflow_value[uj];
+        if (m == ForcingMode::OVERRIDE || m == ForcingMode::ADD) {
+            const double forced = ctx.forcing.node_lat_inflow_value[uj]
+                                / ucf::UCF(ucf::FLOW, ctx.options);
+            if (m == ForcingMode::OVERRIDE) q = forced;
+            else                            q += forced;
+        }
     }
     return q;
 }
@@ -8181,6 +8355,127 @@ void SWMMEngine::postOutputSnapshot(double /*dt_step*/) {
             iface_.writeOutfallResults(ctx_, report_date);
         }
 
+#ifdef OPENSWMM_HAS_2D
+        // 2D ROM quantiles for this frame, against the depth it writes.
+        surface_router_.refreshROMQuantiles();
+
+        // Compute 1D ROM head quantiles once per report boundary. This is
+        // done up front (not inside the plugin-gated snapshot block below)
+        // so the CSV sidecar is written correctly even when no output plugin
+        // is attached. Quantiles are anchored to the current DynWave heads
+        // (deviation form: reconstruction = h_det + P*delta_a, clamped at
+        // the node invert).
+        if (rom1d_ && rom1d_->is_ready()) {
+            const int n_active = static_cast<int>(rom1d_active_map_.size());
+            for (int ai = 0; ai < n_active; ++ai) {
+                const auto ui = static_cast<std::size_t>(
+                    rom1d_active_map_[static_cast<std::size_t>(ai)]);
+                rom1d_h_buf_[static_cast<std::size_t>(ai)] = ctx_.nodes.head[ui];
+            }
+            // The member floor is the node invert, but never above the
+            // deterministic head: FLOW_ROUTING FV can publish an upstream
+            // node's head below its invert (the first cell inside a steep
+            // pipe), and clamping there would collapse the band to a point
+            // above the deterministic value. Under dynamic wave head >= invert,
+            // so this is the invert exactly.
+            rom1d_floor_buf_.resize(rom1d_invert_buf_.size());
+            for (std::size_t a = 0; a < rom1d_invert_buf_.size(); ++a)
+                rom1d_floor_buf_[a] = std::min(rom1d_invert_buf_[a], rom1d_h_buf_[a]);
+            rom1d_->computeQuantiles(rom1d_h_buf_.data(), rom1d_floor_buf_.data());
+
+            // PR H3: H_skew trust diagnostic. The Picard operator carries one
+            // dqdh per link applied antisymmetrically, so the assembled H is
+            // symmetric by construction — an entrywise skew ratio is always
+            // zero (upstream audit finding, §0.5.4). The honest computable
+            // signal for band-trust degradation is Froude-based instead: the
+            // O(Fr^2) gap between the Picard surrogate and the true
+            // Saint-Venant Jacobian grows with the advective terms the
+            // surrogate drops.
+            if (rom_diag_csv_.is_open()) {
+                const auto snap = router_.dwSolver().lastConvergedH();
+                double fr_trust = 0.0;
+                if (snap.valid && snap.link_froude != nullptr) {
+                    const int n_links = std::min(ctx_.n_links(), snap.n_links);
+                    std::vector<uint8_t> eligible(static_cast<std::size_t>(n_links));
+                    for (int j = 0; j < n_links; ++j) {
+                        const auto uj = static_cast<std::size_t>(j);
+                        eligible[uj] = (ctx_.links.type[uj] == LinkType::CONDUIT &&
+                                        !router_.dwSolver().isBypassed(j)) ? 1 : 0;
+                    }
+                    fr_trust = uncertainty::computeFrTrust(
+                        ctx_.links.flow.data(), snap.link_froude,
+                        eligible.data(), n_links);
+                }
+
+                double surcharge_frac = 0.0;
+                if (snap.valid && snap.node_surcharged != nullptr) {
+                    surcharge_frac = uncertainty::computeSurchargeFrac(
+                        snap.node_surcharged, snap.n_nodes,
+                        rom1d_active_map_.data(), n_active);
+                }
+
+                // basis_age_s/basis_rebuilds/cold_restarts/cache_hits: 0 until
+                // H1 (cold-restart tracking) and H2 (basis cache) land — see
+                // this PR's spec.
+                rom_diag_csv_ << ctx_.current_time << ','
+                              << fr_trust           << ','
+                              << surcharge_frac     << ','
+                              << 0.0 << ',' << 0 << ',' << 0 << ',' << 0 << '\n';
+            }
+
+            // PR H10: threshold-crossing probability + bimodality flag.
+            // Reads the member values computeQuantiles() just reconstructed
+            // AND SORTED (sortedMemberValues(), node-major) — no second
+            // reconstruction, no second sort. Nodes with no resolvable
+            // threshold emit no row at all.
+            if (rom_threshold_csv_.is_open() &&
+                rom1d_thresholds_.size() == rom1d_active_map_.size()) {
+                const auto& mv = rom1d_->sortedMemberValues();
+                const int M = rom1d_->n_ensemble;
+                const int n_act = static_cast<int>(rom1d_active_map_.size());
+                if (static_cast<int>(mv.size()) >= n_act * M) {
+                    for (int ai = 0; ai < n_act; ++ai) {
+                        const auto& th = rom1d_thresholds_[static_cast<std::size_t>(ai)];
+                        if (th.kind == uncertainty::ThresholdKind::NONE) continue;
+
+                        const double* row = &mv[static_cast<std::size_t>(ai) *
+                                                static_cast<std::size_t>(M)];
+                        const double p_exceed =
+                            uncertainty::exceedanceFraction(row, M, th.head);
+                        const double p_ctrl = th.has_ctrl
+                            ? uncertainty::exceedanceFraction(row, M, th.ctrl_head)
+                            : 0.0;
+                        // A spilling node is above its rim in every member by
+                        // definition (its head is pinned there, see
+                        // SpectralROM1D::setPinnedNodes); a strict comparison
+                        // of equal heads would call that zero risk.
+                        const bool spilling = static_cast<std::size_t>(ai) < rom1d_fs_pinned_.size()
+                                              && rom1d_fs_pinned_[static_cast<std::size_t>(ai)] != 0;
+                        const double p_rim = th.has_rim
+                            ? (spilling ? 1.0 : uncertainty::exceedanceFraction(row, M, th.rim_head))
+                            : std::numeric_limits<double>::quiet_NaN();
+                        const auto mod = uncertainty::gapModality(
+                            row, M, rom1d_modality_gap_ratio_, rom1d_modality_min_side_);
+
+                        const auto ui = static_cast<std::size_t>(
+                            rom1d_active_map_[static_cast<std::size_t>(ai)]);
+                        rom_threshold_csv_
+                            << ctx_.current_time                                 << ','
+                            << ctx_.node_names.name_of(static_cast<int>(ui))     << ','
+                            << uncertainty::thresholdKindName(th.kind)           << ','
+                            << th.head                                           << ','
+                            << p_exceed                                          << ','
+                            << p_ctrl                                            << ','
+                            << (mod.flagged ? 1 : 0)                             << ','
+                            << (th.has_rim ? th.rim_head
+                                           : std::numeric_limits<double>::quiet_NaN()) << ','
+                            << p_rim                                             << '\n';
+                    }
+                }
+            }
+        }
+#endif
+
         if (save_results_ && !plugins_.empty()) {
             // Build a SimulationSnapshot from the current context.
             // Vector assignments are O(n) memcpy; the I/O thread consumes
@@ -9029,6 +9324,67 @@ void SWMMEngine::postOutputSnapshot(double /*dt_step*/) {
                 io_thread_.post(std::move(snap));
             }
         }
+
+        // Flush the 1D ROM quantile CSV row for every active node. Deviation
+        // form: quantiles are natively anchored to the deterministic DynWave
+        // head (reconstruction = h_det + P*delta_a, clamped at the node
+        // invert), so q05/q50/q95 are written directly — no manual
+        // re-anchoring. Quantiles were already computed above; reuse them.
+        if (rom1d_ && rom1d_->is_ready()) refreshRom1dBandFlags();
+        if (rom1d_ && rom1d_->is_ready() && rom1d_csv_.is_open()) {
+            const int n_active = static_cast<int>(rom1d_active_map_.size());
+            for (int ai = 0; ai < n_active; ++ai) {
+                const auto ui  = static_cast<std::size_t>(rom1d_active_map_[static_cast<std::size_t>(ai)]);
+                const auto uai = static_cast<std::size_t>(ai);
+                rom1d_csv_ << ctx_.current_time                              << ','
+                           << ctx_.node_names.name_of(static_cast<int>(ui))  << ','
+                           << rom1d_->q05[uai]                               << ','
+                           << rom1d_->q50[uai]                               << ','
+                           << rom1d_->q95[uai]                               << ','
+                           << rom1dBandFlagName(uai < rom1d_flag_.size() ? rom1d_flag_[uai] : 0) << '\n';
+            }
+        }
+
+        // PR 13b / H6: WQ decay-rate band for every node x configured
+        // pollutant, anchored on the concentration at the START of this
+        // report interval; then roll the anchor forward. NOT nested under
+        // the ROM condition -- the WQ layer runs without any ROM.
+        if (wq_unc_active_ && wq_csv_.is_open()) {
+            const int    n_nodes        = ctx_.nodes.count();
+            const int    n_polluts      = ctx_.n_pollutants();
+            const double report_dt_days = ctx_.options.report_step / 86400.0;
+            constexpr int kWqMembers = 50;
+            if (wq_conc_prev_.size() != ctx_.nodes.conc.size())
+                wq_conc_prev_ = ctx_.nodes.conc;   // defensive: layout changed under us
+            for (int i = 0; i < n_nodes; ++i) {
+                const auto ui = static_cast<std::size_t>(i);
+                const double* conc_prev = wq_conc_prev_.data() + ui * static_cast<std::size_t>(n_polluts);
+                for (std::size_t s = 0; s < wq_pollut_indices_.size(); ++s) {
+                    const int p = wq_pollut_indices_[s];
+                    if (p < 0 || p >= n_polluts) continue;   // unresolved name, warned at init
+                    wq_bounds_.decay_pert = wq_pollut_perturbations_[s];
+                    wq_bounds_.dist       = wq_pollut_dists_[s];
+                    // Units: QualityHandler stores Kdecay in 1/s (upstream
+                    // KD1, as legacy landuse.c does: /SECperDAY at parse),
+                    // and the band pairs a per-day rate with dt in days.
+                    // Before the 2026-10 rebase this line stored 1/day and
+                    // read it unconverted; dropping the factor shrinks every
+                    // band 86,400x.
+                    // EngineWQUncertaintyContent.RealLoadGivesOrderedNonZeroBands
+                    // pins the physical width and fails if this drifts.
+                    const double k_per_day =
+                        ctx_.pollutants.k_decay[static_cast<std::size_t>(p)]
+                        * constants::SEC_PER_DAY;
+                    const auto b = wq_bounds_.compute(conc_prev[p], k_per_day,
+                                                      report_dt_days, kWqMembers);
+                    wq_csv_ << ctx_.current_time                 << ','
+                            << ctx_.node_names.name_of(i)        << ','
+                            << ctx_.pollutant_names.name_of(p)   << ','
+                            << b.q05 << ',' << b.q50 << ',' << b.q95 << '\n';
+                }
+            }
+            wq_conc_prev_ = ctx_.nodes.conc;
+        }
 #endif
         hydraulics::TimestepController::reset_output_timer(ctx_);
     }
@@ -9829,6 +10185,20 @@ void SWMMEngine::fillSurfaceSnapshot(SimulationSnapshot& snap) const noexcept {
         }
         snap.thermal2d_lid_layer_count = static_cast<int>(snap.thermal2d_lid_layer_energy.size());
     }
+    // Optional 2D ROM uncertainty quantiles — copied only when a 2D ROM is
+    // active and has produced per-face quantiles (refreshed at report cadence).
+    // Additive: q50 tracks the deterministic depth by construction, so this
+    // leaves every deterministic output field and the mass balance untouched.
+    if (const auto* rom = surface_router_.rom();
+        rom && rom->q05.size() == static_cast<std::size_t>(snap.surface_tri_count)) {
+        snap.surface_rom_q05 = rom->q05;
+        snap.surface_rom_q50 = rom->q50;
+        snap.surface_rom_q95 = rom->q95;
+        if (rom->p_exceed.size() == rom->q05.size()) {
+            snap.surface_rom_p_exceed = rom->p_exceed;
+            snap.surface_rom_exceed_depth = rom->exceed_depth;
+        }
+    }
 #else
     (void)snap;
 #endif
@@ -10092,6 +10462,106 @@ int SWMMEngine::end() noexcept {
         }
     } else {
         surface_router_.finalize(ctx_);
+    }
+
+    if (rom1d_csv_.is_open()) {
+        rom1d_csv_.close();
+    }
+    if (rom1d_nl_enabled_ && rom1d_pg_.stats.solves > 0) {
+        // PH_STORES_AND_PORTS §3: a fallback that silently rescues a method is not allowed.
+        const auto& st = rom1d_pg_.stats;
+        std::printf("[PH-ports] member solves %ld, Newton iterations %ld (Armijo rejected %ld, kink-bounded %ld (per node %ld), active-set re-solves %ld, fp-floor converged %ld), "
+                    "Jacobi fallbacks %ld (anomaly; not converged %ld, member-steps rejected %ld), "
+                    "zero-data exits %ld, k x k factorisations %ld (k <= %ld), sparse factorisations %ld, L factorisations %ld, L solves %ld, "
+                    "admitted nodes %zu, links on a monotone envelope %zu, "
+                    "store member-steps > 0.05 ft below invert %ld (deepest %.3f ft), largest storage rescale %.3g\n",
+                    st.solves, st.newton_iters, st.armijo_failures, st.kink_bounded, st.node_bounded, st.side_switches, st.fp_floor_converged, st.jacobi_fallbacks, st.jacobi_failed, rom1d_pg_rejected_, st.zero_exits,
+                    st.factorisations, st.k_max, st.sparse_factorisations, st.l_factorisations, st.l_solves,
+                    rom1d_nl_nodes_.size(), rom1d_pg_envelope_links_.size(), rom1d_pg_below_floor_, rom1d_pg_min_depth_, rom1d_pg_rescale_max_);
+        // Where: a store drained below its invert through a linear (plane) edge,
+        // which has no floor (the drowned-pipe line, note §1.2 kind 3).
+        std::vector<std::size_t> worst;
+        for (std::size_t a = 0; a < rom1d_pg_below_floor_node_.size(); ++a)
+            if (rom1d_pg_below_floor_node_[a] > 0) worst.push_back(a);
+        std::sort(worst.begin(), worst.end(), [&](std::size_t x, std::size_t y) {
+            return rom1d_pg_below_floor_node_[x] > rom1d_pg_below_floor_node_[y]; });
+        if (!worst.empty()) {
+            std::printf("[PH-ports] below invert by node:");
+            for (std::size_t k = 0; k < worst.size() && k < 8; ++k)
+                std::printf(" %s %ld", ctx_.node_names.name_of(rom1d_active_map_[worst[k]]).c_str(),
+                            rom1d_pg_below_floor_node_[worst[k]]);
+            std::printf("\n");
+        }
+        // O-8: every active node, store or linear, and the deficits carried into admission.
+        auto byNode = [&](const char* what, const std::vector<long>& cnt) {
+            std::vector<std::size_t> w;
+            for (std::size_t a = 0; a < cnt.size(); ++a)
+                if (cnt[a] > 0) w.push_back(a);
+            std::sort(w.begin(), w.end(), [&](std::size_t x, std::size_t y) { return cnt[x] > cnt[y]; });
+            if (w.empty()) return;
+            std::printf("[PH-ports] %s by node:", what);
+            for (std::size_t k = 0; k < w.size() && k < 8; ++k)
+                std::printf(" %s %ld", ctx_.node_names.name_of(rom1d_active_map_[w[k]]).c_str(), cnt[w[k]]);
+            std::printf("\n");
+        };
+        std::printf("[PH-ports] admission closure added %ld nodes; any node: member-steps > 0.05 ft below invert %ld (deepest %.3f ft); "
+                    "members already below invert when admitted %ld\n",
+                    rom1d_cl_added_, rom1d_pg_below_all_, rom1d_pg_min_all_, rom1d_pg_admit_below_);
+        byNode("any node below invert", rom1d_pg_below_all_node_);
+        std::printf("[PH-ports] of those, below invert only through the per-member correction (shared-plane level >= -0.05 ft): %ld member-steps, deepest %.3f ft\n",
+                    rom1d_pg_below_corr_, rom1d_pg_min_corr_);
+        byNode("correction-only below invert", rom1d_pg_below_corr_node_);
+        byNode("admitted below invert", rom1d_pg_admit_below_node_);
+        for (int j : rom1d_pg_envelope_links_) std::printf("[PH-ports] monotone envelope on link %s\n", ctx_.link_names.name_of(j).c_str());
+        std::fflush(stdout);
+    }
+    if (!rom1d_tie_log_.empty() || rom1d_psi_max_ > 0.0) {
+        std::printf("[L9] max |Psi| of the Manning plane %.3f (internal ft per unit coefficient); largest lag tau %.0f s\n", rom1d_psi_max_, rom1d_lag_tau_max_);
+        for (const auto& [full, tt] : rom1d_tie_log_)
+            std::printf("[L9] tied manhole %s first %.0f s last %.0f s\n", ctx_.node_names.name_of(full).c_str(), tt.first, tt.second);
+        std::fflush(stdout);
+    }
+    if (!rom1d_sink_cnt_.empty()) {
+        // O-16 sink counter (OPENSWMM_ADD_SINK_REPORT=1): the plane's low side.
+        std::vector<std::size_t> w;
+        long tot = 0;
+        double deep = 0.0;
+        for (std::size_t a = 0; a < rom1d_sink_cnt_.size(); ++a) {
+            tot += rom1d_sink_cnt_[a];
+            deep = std::min(deep, rom1d_sink_min_[a]);
+            if (rom1d_sink_cnt_[a] > 0) w.push_back(a);
+        }
+        std::sort(w.begin(), w.end(), [&](std::size_t x, std::size_t y) { return rom1d_sink_cnt_[x] > rom1d_sink_cnt_[y]; });
+        std::printf("[ADD-sinks] member-steps > 0.05 ft below invert %ld (deepest %.3f ft) at %zu nodes\n", tot, deep, w.size());
+        for (std::size_t k = 0; k < w.size() && k < 12; ++k)
+            std::printf("[ADD-sinks] %s %ld deepest %.3f ft, highest member above main %.3f ft\n",
+                        ctx_.node_names.name_of(rom1d_active_map_[w[k]]).c_str(), rom1d_sink_cnt_[w[k]],
+                        rom1d_sink_min_[w[k]], rom1d_sink_max_[w[k]]);
+        if (const char* nl = std::getenv("OPENSWMM_ADD_SINK_NODES")) {
+            std::string all(nl), tok;
+            for (std::size_t k = 0; k <= all.size(); ++k) {
+                if (k == all.size() || all[k] == ',') {
+                    const int full = ctx_.node_names.find(tok);
+                    const int a = (full >= 0 && rom1d_ && full < static_cast<int>(rom1d_->full_to_active.size()))
+                                      ? rom1d_->full_to_active[static_cast<std::size_t>(full)] : -1;
+                    if (a >= 0 && static_cast<std::size_t>(a) < rom1d_sink_cnt_.size())
+                        std::printf("[ADD-sinks] node %s %ld deepest %.3f ft, highest member above main %.3f ft\n", tok.c_str(),
+                                    rom1d_sink_cnt_[static_cast<std::size_t>(a)], rom1d_sink_min_[static_cast<std::size_t>(a)],
+                                    rom1d_sink_max_[static_cast<std::size_t>(a)]);
+                    tok.clear();
+                } else tok.push_back(all[k]);
+            }
+        }
+        std::fflush(stdout);
+    }
+    if (wq_csv_.is_open()) {
+        wq_csv_.close();
+    }
+    if (rom_diag_csv_.is_open()) {
+        rom_diag_csv_.close();
+    }
+    if (rom_threshold_csv_.is_open()) {
+        rom_threshold_csv_.close();
     }
 #endif
 
@@ -11605,6 +12075,15 @@ void SWMMEngine::init_modules() noexcept {
 #endif
     initMassBalance();
 
+    // PR H10 — resolve the 1D ROM's per-node exceedance thresholds. Must run
+    // AFTER initGeometry(): the crown/surcharge threshold reads
+    // nodes.crown_elev, which initGeometry() is what fills in, while
+    // buildROM1D() itself runs earlier inside initHydraulics(). Resolving at
+    // ROM-build time silently degraded every node to the MaxDepth branch.
+#ifdef OPENSWMM_HAS_2D
+    if (rom1d_ && rom1d_->is_ready()) buildRom1dThresholds();
+#endif
+
     // Allocate forcing arrays to match object counts
     ctx_.forcing.resize(ctx_.n_nodes(), ctx_.n_links(), ctx_.n_subcatches(), ctx_.n_gages(),
                         ctx_.n_pollutants());
@@ -11885,6 +12364,99 @@ void SWMMEngine::initHydraulics() noexcept {
     } catch (...) {
         ctx_.errors.push_back("2D initialization failed: unknown error.");
         set_error(SWMM_ERR_PARSE, ctx_.errors.back().c_str());
+    }
+
+    // 1a-i. SR-2c/SP2: initialize 2D gridded rainfall when a TWO_D-target
+    //       [SOFT_RAINFALL_GRID] source is configured. Opens the grid file and
+    //       precomputes the per-triangle pixel mapping once. v1: one 2D grid
+    //       source. FORCE_LOCATION no longer gates opening the grid: it only
+    //       decides whether the /location plane overrides the gages (SR-2c).
+    //       The /spread plane drives the 2D ROM's soft forcing (SP2) either way,
+    //       which is what the USER_GUIDE has always said a spread-only grid does.
+    for (const auto& gs : uncertainty_config_.grid_sources) {
+        if (gs.target == uncertainty::GridTarget::TWO_D) {
+            std::string inp_dir;
+            if (!ctx_.inp_file_path.empty())
+                inp_dir = std::filesystem::path(ctx_.inp_file_path).parent_path().string();
+            surface_router_.initGridRainfall(gs, inp_dir);
+            if (!surface_router_.gridInitError().empty()) {
+                ctx_.errors.push_back(surface_router_.gridInitError());
+                set_error(SWMM_ERR_PARSE, ctx_.errors.back().c_str());
+            }
+            break;
+        }
+    }
+
+    // 1a-iii. SP4 (SR-2d): RUNOFF / INFLOWS grid targets with FORCE_LOCATION
+    //         get their own readers + target mappings; staged per step.
+    initSoftGridRuntimes();
+
+    // 1a-ii. Build the optional 1D spectral ROM: triggered by an explicit
+    //        [UNCERTAINTY] 1D source, or automatically when the 2D ROM is
+    //        active (a coupled 1D+2D uncertainty run needs both sides, and
+    //        SpectralROM::applyCouplingFlux already reads per-member 1D
+    //        heads whenever setROM1D() has registered one — see buildROM1D).
+    bool need_rom1d = uncertainty_config_.has_1d() || surface_router_.options().enable_rom;
+    // Gage-level soft rainfall (SR-1a/1b) is itself a 1D uncertainty source:
+    // any configured soft gage should activate the network ROM.
+    for (int g = 0; g < ctx_.soft_rain.count() && !need_rom1d; ++g)
+        if (ctx_.soft_rain.configured[static_cast<std::size_t>(g)])
+            need_rom1d = true;
+    if (need_rom1d) {
+        buildROM1D();
+    }
+
+    // 1a-iii. Water-quality decay-rate uncertainty layer (PR 13b, ported for
+    //         H6). Independent of the ROMs: active whenever an [UNCERTAINTY]
+    //         QUALITY source is configured. Pollutant NAME -> index resolution
+    //         is deliberately late (here, not at parse time) because
+    //         [UNCERTAINTY] may precede [POLLUTANTS] in the file.
+    wq_unc_active_ = uncertainty_config_.has_quality();
+    if (wq_unc_active_) {
+        // Anchor the first report interval on the deterministic start state.
+        wq_conc_prev_ = ctx_.nodes.conc;
+
+        const auto& quality_specs =
+            uncertainty_config_.specs_for(uncertainty::LayerTarget::QUALITY);
+        wq_pollut_indices_.clear();
+        wq_pollut_perturbations_.clear();
+        wq_pollut_dists_.clear();
+        for (const auto& spec : quality_specs) {
+            const int pollut_index = ctx_.pollutant_names.find(spec.name);
+            if (pollut_index < 0) {
+                // Recorded (report + swmm_get_warning_count), not just
+                // emitted to a callback: a typo here silently produces an
+                // empty band file otherwise.
+                push_report_warning(
+                    "[UNCERTAINTY] QUALITY: pollutant '" + spec.name +
+                    "' not found in [POLLUTANTS]; its uncertainty bounds "
+                    "will not be reported.",
+                    SWMM_ERR_PARSE);
+            }
+            wq_pollut_indices_.push_back(pollut_index);
+            wq_pollut_perturbations_.push_back(spec.perturbation);
+            wq_pollut_dists_.push_back(spec.dist);
+        }
+
+        if (!rpt_path_.empty()) {
+            std::string wq_csv_path = rpt_path_;
+            const std::string rpt_ext = ".rpt";
+            if (wq_csv_path.size() >= rpt_ext.size() &&
+                wq_csv_path.compare(wq_csv_path.size() - rpt_ext.size(), rpt_ext.size(), rpt_ext) == 0) {
+                wq_csv_path.replace(wq_csv_path.size() - rpt_ext.size(), rpt_ext.size(), ".wq_uncertainty.csv");
+            } else {
+                wq_csv_path += ".wq_uncertainty.csv";
+            }
+            wq_csv_.open(wq_csv_path);
+            if (wq_csv_.is_open()) {
+                // A decay-rate band over one report interval is a small
+                // relative width (k·dt·1.8p, e.g. 1e-5 for slow decay):
+                // the stream default of 6 significant digits would print
+                // q05 == q50 == q95. 12 keeps the band resolvable.
+                wq_csv_.precision(12);
+                wq_csv_ << "time_s,node_name,pollutant,q05,q50,q95\n";
+            }
+        }
     }
 #endif
 
@@ -14023,6 +14595,2825 @@ void SWMMEngine::initMassBalance() noexcept {
         }
     }
 }
+
+#ifdef OPENSWMM_HAS_2D
+// ============================================================================
+// initSoftGridRuntimes() / stageSoftGridForcings() -- SP4 (SR-2d re-port):
+// RUNOFF / INFLOWS targets of [SOFT_RAINFALL_GRID], deterministic /location
+// ============================================================================
+// Ported verbatim from the pre-port branch (a39471c0 / SR-2d) except for the
+// surrounding OPENSWMM_HAS_2D guard (GridFileReader is compiled only with 2D
+// on this line). The stage call sits in step() before applyForcings(), as there.
+
+void SWMMEngine::initSoftGridRuntimes() noexcept {
+    soft_grid_runtimes_.clear();
+
+    auto nearest_index = [](const std::vector<double>& coords, double value) -> int {
+        if (coords.empty()) return -1;
+        int best = 0;
+        for (int i = 1; i < static_cast<int>(coords.size()); ++i) {
+            if (std::abs(value - coords[static_cast<std::size_t>(i)])
+                < std::abs(value - coords[static_cast<std::size_t>(best)])) {
+                best = i;
+            }
+        }
+        return best;
+    };
+
+    auto subcatch_centroid = [this](int idx, double& x, double& y) -> bool {
+        auto ui = static_cast<std::size_t>(idx);
+        if (ui < ctx_.spatial.subcatch_polygon_x.size() &&
+            ui < ctx_.spatial.subcatch_polygon_y.size() &&
+            !ctx_.spatial.subcatch_polygon_x[ui].empty() &&
+            ctx_.spatial.subcatch_polygon_x[ui].size() == ctx_.spatial.subcatch_polygon_y[ui].size()) {
+            const auto& xs = ctx_.spatial.subcatch_polygon_x[ui];
+            const auto& ys = ctx_.spatial.subcatch_polygon_y[ui];
+            double sx = 0.0, sy = 0.0;
+            for (std::size_t k = 0; k < xs.size(); ++k) {
+                sx += xs[k];
+                sy += ys[k];
+            }
+            x = sx / static_cast<double>(xs.size());
+            y = sy / static_cast<double>(ys.size());
+            return true;
+        }
+        if (ui < ctx_.spatial.subcatch_x.size() && ui < ctx_.spatial.subcatch_y.size()) {
+            x = ctx_.spatial.subcatch_x[ui];
+            y = ctx_.spatial.subcatch_y[ui];
+            return true;
+        }
+        return false;
+    };
+
+    auto trim = [](std::string s) -> std::string {
+        const auto first = s.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) return {};
+        const auto last = s.find_last_not_of(" \t\r\n");
+        return s.substr(first, last - first + 1);
+    };
+
+    std::string inp_dir;
+    if (!ctx_.inp_file_path.empty()) {
+        inp_dir = std::filesystem::path(ctx_.inp_file_path).parent_path().string();
+    }
+
+    for (const auto& spec : uncertainty_config_.grid_sources) {
+        if (!spec.force_location) continue;
+        if (spec.target != uncertainty::GridTarget::RUNOFF &&
+            spec.target != uncertainty::GridTarget::INFLOWS) continue;
+
+        SoftGridRuntime runtime;
+        runtime.target = spec.target;
+        runtime.force_location = spec.force_location;
+        runtime.file_path = spec.file_path;
+        runtime.nodes_file = spec.nodes_file;
+        runtime.mapping = spec.mapping;
+
+        std::string resolved = spec.file_path;
+        if (!resolved.empty() && resolved[0] != '/' && !inp_dir.empty()) {
+            resolved = (std::filesystem::path(inp_dir) / resolved).string();
+        }
+        if (!runtime.reader.open(resolved) || !runtime.reader.has_location()) {
+            continue;
+        }
+
+        const int nx = runtime.reader.nx();
+        const auto& xs = runtime.reader.x_coords();
+        const auto& ys = runtime.reader.y_coords();
+
+        if (spec.target == uncertainty::GridTarget::RUNOFF) {
+            // SR-4a: AREA_MEAN uses polygon∩pixel area weights (subcatchments);
+            // build a per-target CSR. Falls back to CENTROID (with a warning)
+            // for subcatchments lacking a usable polygon.
+            const bool want_area_mean =
+                (spec.mapping == uncertainty::GridMapping::AREA_MEAN);
+            bool area_mean_used = false;
+            bool warned_fallback = false;
+            if (want_area_mean) {
+                runtime.csr_off.push_back(0);
+            }
+            for (int i = 0; i < ctx_.n_subcatches(); ++i) {
+                double cx = 0.0, cy = 0.0;
+                if (!subcatch_centroid(i, cx, cy)) continue;
+
+                if (want_area_mean) {
+                    const auto ui = static_cast<std::size_t>(i);
+                    std::vector<uint32_t> wpx;
+                    std::vector<float> ww;
+                    if (ui < ctx_.spatial.subcatch_polygon_x.size() &&
+                        ui < ctx_.spatial.subcatch_polygon_y.size()) {
+                        uncertainty::polygonPixelWeights(ctx_.spatial.subcatch_polygon_x[ui],
+                                              ctx_.spatial.subcatch_polygon_y[ui],
+                                              xs, ys, wpx, ww);
+                    }
+                    if (!wpx.empty()) {
+                        runtime.target_indices.push_back(i);
+                        for (std::size_t k = 0; k < wpx.size(); ++k) {
+                            runtime.csr_px.push_back(wpx[k]);
+                            runtime.csr_w.push_back(ww[k]);
+                        }
+                        runtime.csr_off.push_back(static_cast<int>(runtime.csr_px.size()));
+                        // Keep a representative pixel for any CENTROID-style use.
+                        runtime.pixel_indices.push_back(wpx[0]);
+                        area_mean_used = true;
+                        continue;
+                    }
+                    // Fall back to CENTROID for this subcatchment.
+                    if (!warned_fallback) {
+                        ctx_.warnings.push_back(
+                            "WARNING: AREA_MEAN grid mapping fell back to CENTROID for "
+                            "one or more subcatchments without a usable [POLYGONS] outline.");
+                        warned_fallback = true;
+                    }
+                }
+
+                int ix = nearest_index(xs, cx);
+                int iy = nearest_index(ys, cy);
+                if (ix < 0 || iy < 0) continue;
+                runtime.target_indices.push_back(i);
+                const auto px = static_cast<uint32_t>(iy * nx + ix);
+                runtime.pixel_indices.push_back(px);
+                if (want_area_mean) {
+                    // Single-pixel CSR row (weight 1) so the staging loop stays uniform.
+                    runtime.csr_px.push_back(px);
+                    runtime.csr_w.push_back(1.0f);
+                    runtime.csr_off.push_back(static_cast<int>(runtime.csr_px.size()));
+                }
+            }
+            // If AREA_MEAN was requested but nothing used real polygon weights,
+            // drop the CSR so staging uses the plain CENTROID path.
+            if (want_area_mean && !area_mean_used) {
+                runtime.mapping = uncertainty::GridMapping::CENTROID;
+                runtime.csr_off.clear();
+                runtime.csr_px.clear();
+                runtime.csr_w.clear();
+            }
+        } else if (spec.target == uncertainty::GridTarget::INFLOWS) {
+            std::vector<int> node_indices;
+            if (!spec.nodes_file.empty()) {
+                std::string nodes_path = spec.nodes_file;
+                if (!nodes_path.empty() && nodes_path[0] != '/' && !inp_dir.empty()) {
+                    nodes_path = (std::filesystem::path(inp_dir) / nodes_path).string();
+                }
+                std::ifstream f(nodes_path);
+                std::string line;
+                while (std::getline(f, line)) {
+                    line = trim(line);
+                    if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+                    int idx = ctx_.node_names.find(line);
+                    if (idx >= 0) node_indices.push_back(idx);
+                }
+            } else {
+                for (int i = 0; i < ctx_.n_nodes(); ++i) node_indices.push_back(i);
+            }
+
+            for (int idx : node_indices) {
+                auto ui = static_cast<std::size_t>(idx);
+                if (ui >= ctx_.spatial.node_x.size() || ui >= ctx_.spatial.node_y.size()) continue;
+                int ix = nearest_index(xs, ctx_.spatial.node_x[ui]);
+                int iy = nearest_index(ys, ctx_.spatial.node_y[ui]);
+                if (ix < 0 || iy < 0) continue;
+                runtime.target_indices.push_back(idx);
+                runtime.pixel_indices.push_back(static_cast<uint32_t>(iy * nx + ix));
+            }
+        }
+
+        soft_grid_runtimes_.push_back(std::move(runtime));
+    }
+}
+
+void SWMMEngine::stageSoftGridForcings() noexcept {
+    for (auto& runtime : soft_grid_runtimes_) {
+        if (!runtime.reader.has_current()) {
+            if (!runtime.reader.advance()) continue;
+        }
+        while (runtime.reader.has_current() && runtime.reader.spread_next() != nullptr
+               && runtime.reader.time_next() < ctx_.current_time) {
+            if (!runtime.reader.advance()) break;
+        }
+
+        const float* loc = runtime.reader.location_now();
+        if (!loc) continue;
+
+        if (runtime.target == uncertainty::GridTarget::RUNOFF) {
+            const bool use_csr =
+                (runtime.mapping == uncertainty::GridMapping::AREA_MEAN)
+                && !runtime.csr_off.empty();
+            for (std::size_t k = 0; k < runtime.target_indices.size(); ++k) {
+                const int idx = runtime.target_indices[k];
+                const auto ui = static_cast<std::size_t>(idx);
+                double value;
+                if (use_csr) {
+                    // Area-weighted mean over the polygon∩pixel intersections.
+                    value = 0.0;
+                    const int lo = runtime.csr_off[k];
+                    const int hi = runtime.csr_off[k + 1];
+                    for (int m = lo; m < hi; ++m)
+                        value += static_cast<double>(runtime.csr_w[static_cast<std::size_t>(m)])
+                                 * static_cast<double>(loc[runtime.csr_px[static_cast<std::size_t>(m)]]);
+                } else {
+                    value = static_cast<double>(loc[runtime.pixel_indices[k]]);
+                }
+                ctx_.forcing.subcatch_rainfall_mode[ui] = ForcingMode::OVERRIDE;
+                ctx_.forcing.subcatch_rainfall_value[ui] = value;
+                ctx_.forcing.subcatch_rainfall_persist[ui] = ForcingPersist::RESET;
+            }
+        } else if (runtime.target == uncertainty::GridTarget::INFLOWS) {
+            for (std::size_t k = 0; k < runtime.target_indices.size(); ++k) {
+                const int idx = runtime.target_indices[k];
+                const auto ui = static_cast<std::size_t>(idx);
+                const uint32_t px = runtime.pixel_indices[k];
+                ctx_.forcing.node_lat_inflow_mode[ui] = ForcingMode::ADD;
+                ctx_.forcing.node_lat_inflow_value[ui] = static_cast<double>(loc[px]);
+                ctx_.forcing.node_lat_inflow_persist[ui] = ForcingPersist::RESET;
+            }
+        }
+    }
+}
+
+// ============================================================================
+// initSoftRain1D() -- per-active-node gage-level soft rainfall CSR (SP1)
+// ============================================================================
+//
+// Re-home of SR-1b onto the H7 two-plane API. Differences from the pre-port
+// version, all deliberate:
+//   * Contributions are tagged by coefficient family: UNIFORM gages feed plane
+//     B (2u-1 coefficient), NORMAL/LOGNORMAL gages feed plane A (probit
+//     coefficient). The two planes are disjoint and sum to the single-plane
+//     spread, so there is NO first-family fallback and NO mixed-family warning.
+//   * COHERENCE CORR_LEN is parsed but not wired on this line (SP3). A gage
+//     carrying it is run with comonotone (FULL) coherence and a one-time
+//     warning says so, rather than silently dropping the option.
+//
+void SWMMEngine::initSoftRain1D(const std::vector<int>& active_map) noexcept {
+    const auto n_active = active_map.size();
+    // Per-node soft-rain sources for the additive channel (H19), one per
+    // coefficient family; sized once here.
+    rom1d_add_qa_.assign(n_active, 0.0);
+    rom1d_add_qb_.assign(n_active, 0.0);
+    rom1d_soft_off_.assign(n_active + 1, 0);
+    rom1d_soft_gage_.clear();
+    rom1d_soft_is_b_.clear();
+    rom1d_soft_sub_.clear();
+    soft_rain_1d_active_ = false;
+    soft_rain_1d_has_a_ = false;
+    soft_rain_1d_has_b_ = false;
+    soft_rain_1d_family_a_ = uncertainty::DistType::NORMAL;
+    rom1d_soft_corr_len_ = 0.0;
+    rom1d_soft_field_built_ = false;
+    rom1d_soft_reduced_ = false;
+    rom1d_soft_field_.clear();
+    rom1d_soft_basis_.clear();
+    rom1d_soft_psi_.clear();
+    rom1d_soft_a_.clear();
+
+    const auto& sr = ctx_.soft_rain;
+    if (sr.count() == 0) return;
+
+    // Reverse map: full node index -> active index (-1 if not in the active set).
+    std::vector<int> full_to_active(static_cast<std::size_t>(ctx_.nodes.count()), -1);
+    for (std::size_t ai = 0; ai < n_active; ++ai) {
+        const auto ui = static_cast<std::size_t>(active_map[ai]);
+        if (ui < full_to_active.size())
+            full_to_active[ui] = static_cast<int>(ai);
+    }
+
+    // Pass 1: count configured contributions per active node and accumulate
+    // each node's total drained area (ALL subcatchments, configured or not).
+    std::vector<int> counts(n_active, 0);
+    const int n_sub = ctx_.subcatches.count();
+    bool lognormal_seen = false;
+    for (int s = 0; s < n_sub; ++s) {
+        const int node = ctx_.subcatches.outlet_node[static_cast<std::size_t>(s)];
+        if (node < 0 || node >= ctx_.nodes.count()) continue;
+        const int ai = full_to_active[static_cast<std::size_t>(node)];
+        if (ai < 0) continue;
+        const int g = ctx_.subcatches.gage[static_cast<std::size_t>(s)];
+        if (g < 0 || g >= sr.count()) continue;
+        const auto ug = static_cast<std::size_t>(g);
+        if (!sr.configured[ug]) continue;
+        ++counts[static_cast<std::size_t>(ai)];
+        if (sr.family[ug] == uncertainty::DistType::UNIFORM) soft_rain_1d_has_b_ = true;
+        else {
+            soft_rain_1d_has_a_ = true;
+            if (sr.family[ug] == uncertainty::DistType::LOGNORMAL) lognormal_seen = true;
+        }
+        // SP3 (CL-1c v1 policy): one correlation length for the whole 1D field,
+        // the max over contributing CORR_LEN gages.
+        if (sr.coherence[ug] == uncertainty::GageCoherence::CORR_LEN &&
+            sr.corr_len[ug] > rom1d_soft_corr_len_)
+            rom1d_soft_corr_len_ = sr.corr_len[ug];
+    }
+
+    // CSR offsets.
+    for (std::size_t ai = 0; ai < n_active; ++ai)
+        rom1d_soft_off_[ai + 1] = rom1d_soft_off_[ai] + counts[ai];
+    const auto nnz = static_cast<std::size_t>(rom1d_soft_off_[n_active]);
+    if (nnz == 0) return;
+    rom1d_soft_gage_.assign(nnz, -1);
+    rom1d_soft_is_b_.assign(nnz, 0);
+    rom1d_soft_sub_.assign(nnz, -1);
+
+    // Pass 2: fill the CSR (counts reused as a running cursor).
+    std::vector<int> cursor(rom1d_soft_off_.begin(),
+                            rom1d_soft_off_.begin() + static_cast<std::ptrdiff_t>(n_active));
+    for (int s = 0; s < n_sub; ++s) {
+        const int node = ctx_.subcatches.outlet_node[static_cast<std::size_t>(s)];
+        if (node < 0 || node >= ctx_.nodes.count()) continue;
+        const int ai = full_to_active[static_cast<std::size_t>(node)];
+        if (ai < 0) continue;
+        const int g = ctx_.subcatches.gage[static_cast<std::size_t>(s)];
+        if (g < 0 || g >= sr.count()) continue;
+        const auto ug = static_cast<std::size_t>(g);
+        if (!sr.configured[ug]) continue;
+        const auto k = static_cast<std::size_t>(cursor[static_cast<std::size_t>(ai)]++);
+        rom1d_soft_gage_[k] = g;
+        rom1d_soft_sub_[k]  = s;
+        rom1d_soft_is_b_[k] = (sr.family[ug] == uncertainty::DistType::UNIFORM) ? 1 : 0;
+    }
+
+    // NORMAL and LOGNORMAL share the same probit member coefficient (the
+    // lognormal difference lives in the caller's spread scaling), so one
+    // plane serves both. Name the plane after LOGNORMAL only when no NORMAL
+    // gage exists -- purely a label, the coefficient is identical.
+    soft_rain_1d_family_a_ = (lognormal_seen && !soft_rain_1d_has_a_)
+        ? uncertainty::DistType::LOGNORMAL : uncertainty::DistType::NORMAL;
+
+    // H7 scope guard, enforced at the earliest point the network-wide fact is
+    // known: the correlated paths carry ONE coefficient family per source, so
+    // CORR_LEN x mixed families is refused, not approximated. (Per-line parsing
+    // cannot see this; init is the first place that can.)
+    if (rom1d_soft_corr_len_ > 0.0 && soft_rain_1d_has_a_ && soft_rain_1d_has_b_) {
+        ctx_.errors.push_back(
+            "[SOFT_RAINGAGES]: COHERENCE CORR_LEN cannot be combined with mixed "
+            "distribution families (UNIFORM together with NORMAL/LOGNORMAL) on one "
+            "network: the correlated field carries one coefficient family per "
+            "source. Use COHERENCE FULL for mixed families, or a single family with "
+            "CORR_LEN. (CORR_LEN x MIXED is additive future work -- PR H7 scope guard.)");
+        set_error(SWMM_ERR_PARSE, ctx_.errors.back().c_str());
+        soft_rain_1d_active_ = false;
+        return;
+    }
+    soft_rain_1d_active_ = true;
+}
+
+// ============================================================================
+// buildRom1DSoftField() -- SP3: SPDE reduced spatial basis for CORR_LEN (1D)
+// ============================================================================
+//
+// Re-home of the pre-port CL-2c builder. Called once, lazily, from the first
+// soft-forcing step (it needs the ROM's coefficient column, softCoefficients()).
+// Marks itself attempted up front so a fallback never retries per step.
+//
+void SWMMEngine::buildRom1DSoftField() noexcept {
+    rom1d_soft_field_built_ = true;
+    rom1d_soft_field_.clear();
+    rom1d_soft_basis_.clear();
+    rom1d_soft_psi_.clear();
+    rom1d_soft_a_.clear();
+    rom1d_soft_reduced_ = false;
+
+    if (!rom1d_ || !soft_rain_1d_active_ || rom1d_soft_corr_len_ <= 0.0) return;
+    const int n_active = static_cast<int>(rom1d_active_map_.size());
+    const int M = rom1d_->n_ensemble;
+    if (n_active <= 0 || M < 2) return;
+
+    // Mixed families were refused at init, so exactly one family is live.
+    const uncertainty::DistType fam = soft_rain_1d_has_b_
+        ? uncertainty::DistType::UNIFORM : soft_rain_1d_family_a_;
+
+    // The family's per-member coefficients c_i (mode 0 of the spatial basis).
+    const std::vector<double> coeff = rom1d_->softCoefficients(fam);
+    if (static_cast<int>(coeff.size()) != M) return;
+
+    // Node [COORDINATES] give the geometry the correlation length acts over.
+    // The SPDE basis is analytic (cosine eigenpairs) and 2D-independent.
+    // NOTE: PostParseResolver zero-fills spatial.node_x/y to n_nodes whether or
+    // not [COORDINATES] was present, so "no coordinates" cannot be detected by
+    // emptiness on this line; detect it as a degenerate (zero-extent) point set.
+    std::vector<double> nx(static_cast<std::size_t>(n_active));
+    std::vector<double> ny(static_cast<std::size_t>(n_active));
+    double xmin = 0.0, xmax = 0.0, ymin = 0.0, ymax = 0.0;
+    for (int ai = 0; ai < n_active; ++ai) {
+        const auto uai = static_cast<std::size_t>(ai);
+        const auto ui  = static_cast<std::size_t>(rom1d_active_map_[uai]);
+        nx[uai] = (ui < ctx_.spatial.node_x.size()) ? ctx_.spatial.node_x[ui] : 0.0;
+        ny[uai] = (ui < ctx_.spatial.node_y.size()) ? ctx_.spatial.node_y[ui] : 0.0;
+        if (ai == 0) { xmin = xmax = nx[0]; ymin = ymax = ny[0]; }
+        xmin = std::min(xmin, nx[uai]); xmax = std::max(xmax, nx[uai]);
+        ymin = std::min(ymin, ny[uai]); ymax = std::max(ymax, ny[uai]);
+    }
+    if (!(xmax > xmin) && !(ymax > ymin)) {
+        if (!rom1d_soft_corr_warned_) {
+            ctx_.warnings.push_back(
+                "WARNING: COHERENCE CORR_LEN for soft raingages requires node "
+                "[COORDINATES]; none found (all active nodes coincide) -- falling "
+                "back to comonotone (FULL).");
+            rom1d_soft_corr_warned_ = true;
+        }
+        return;
+    }
+
+    try {
+        rom1d_soft_basis_.build(nx.data(), ny.data(), n_active, rom1d_soft_corr_len_);
+        rom1d_soft_basis_.sampleCoefficients(coeff, fam, UINT64_C(0x1d50f7c0de5eed01),
+                                             rom1d_soft_a_);
+        const int Ks = rom1d_soft_basis_.n_modes();
+        if (Ks < M) {
+            // CL-2c reduced projection: fold g(t) into the mode fields (the
+            // "seam", SPDE_SPATIAL_BASIS.md s4) and let the ROM assemble
+            // R_ij = sum_m a_im (P^T (spread . psi_m))_j per step.
+            rom1d_soft_basis_.normalizedModes(rom1d_soft_a_, M, rom1d_soft_psi_);
+            rom1d_soft_reduced_ = true;
+        } else {
+            // K_s >= M: a materialized field is cheaper than the reduced path.
+            rom1d_soft_basis_.materializeField(rom1d_soft_a_, M, rom1d_soft_field_.values);
+            rom1d_soft_field_.n_members = M;
+            rom1d_soft_field_.n_cells   = n_active;
+            rom1d_soft_reduced_ = false;
+        }
+    } catch (const std::exception& e) {
+        // Invalid geometry etc. -> comonotone fallback, said once.
+        rom1d_soft_field_.clear(); rom1d_soft_psi_.clear(); rom1d_soft_a_.clear();
+        rom1d_soft_reduced_ = false;
+        if (!rom1d_soft_corr_warned_) {
+            ctx_.warnings.push_back(std::string(
+                "WARNING: COHERENCE CORR_LEN spatial basis could not be built (")
+                + e.what() + "); falling back to comonotone (FULL).");
+            rom1d_soft_corr_warned_ = true;
+        }
+    }
+}
+
+// ============================================================================
+// buildROM1D() — build + seed the 1D spectral ROM
+// ============================================================================
+
+void SWMMEngine::buildROM1D() noexcept {
+    const int n_full = ctx_.n_nodes();
+    if (n_full < 4) return;
+
+    // Collect conduit node pairs
+    std::vector<int> n1_vec, n2_vec;
+    rom1d_conduit_link_.clear();
+    for (int j = 0; j < ctx_.n_links(); ++j) {
+        auto uj = static_cast<std::size_t>(j);
+        if (ctx_.links.type[uj] != LinkType::CONDUIT) continue;
+        n1_vec.push_back(ctx_.links.node1[uj]);
+        n2_vec.push_back(ctx_.links.node2[uj]);
+        rom1d_conduit_link_.push_back(j);   // PR H14: ci -> link index
+    }
+    if (n1_vec.empty()) return;
+    // PR H17: structures are edges too. A pump, orifice, weir or outlet
+    // carries flow between two nodes exactly as a conduit does, and the
+    // solver's H has its dQ/dH on the same two rows. Leaving them out cut
+    // the graph at every structure, so a deviation upstream of a pump never
+    // reached the force main it feeds. Same order as the snapshot's
+    // structure list (link order).
+    for (int j = 0; j < ctx_.n_links(); ++j) {
+        auto uj = static_cast<std::size_t>(j);
+        if (ctx_.links.type[uj] == LinkType::CONDUIT) continue;
+        n1_vec.push_back(ctx_.links.node1[uj]);
+        n2_vec.push_back(ctx_.links.node2[uj]);
+        rom1d_conduit_link_.push_back(j);
+    }
+
+    // Build outfall flag array
+    std::vector<int> is_outfall(static_cast<std::size_t>(n_full), 0);
+    for (int i = 0; i < n_full; ++i) {
+        auto ui = static_cast<std::size_t>(i);
+        if (ctx_.nodes.type[ui] == NodeType::OUTFALL)
+            is_outfall[ui] = 1;
+    }
+
+    // The 1D ROM holds no eigenbasis (L-9): only the active-node maps are
+    // needed. Outfalls are not solved; every other node is an active unknown.
+    const int n_conduits = static_cast<int>(n1_vec.size());
+    const std::vector<double> weights(static_cast<std::size_t>(n_conduits), 1.0);
+    std::vector<int> active_map, full_to_active;
+    (void)uncertainty::NetworkLaplacian1D::buildWeighted(
+        n_full, n_conduits,
+        n1_vec.data(), n2_vec.data(), is_outfall.data(), weights.data(),
+        active_map, full_to_active);
+
+    const int n_active = static_cast<int>(active_map.size());
+    if (n_active < 4) return;  // fewer than 4 solved nodes: no ROM
+
+    rom1d_ = std::make_unique<uncertainty::SpectralROM1D>();
+    rom1d_->n_nodes        = n_active;
+    rom1d_->full_to_active = std::move(full_to_active);
+    rom1d_->n_full_nodes   = n_full;
+
+    // Inherit ensemble size / Manning's perturbation from the active 2D ROM
+    // when it's on, so a coupled 1D+2D uncertainty run shares one perturbation
+    // budget by default; otherwise no Manning uncertainty unless an explicit
+    // [UNCERTAINTY] 1D MANNINGS_N spec overrides it below. The SpectralROM1D
+    // struct default (0.20) is meant for standalone unit tests — in the
+    // engine it must not silently inject roughness spread into e.g. a
+    // 1D-only run with no uncertainty configured at all.
+    if (surface_router_.options().enable_rom) {
+        rom1d_->n_ensemble    = std::max(2, surface_router_.options().rom_members);
+        rom1d_->mannings_pert = surface_router_.options().rom_mannings_pert;
+    } else {
+        rom1d_->mannings_pert = 0.0;
+    }
+    rom1d_->runoff_pert = 0.0;
+
+    // Override with explicit 1D uncertainty specs from [UNCERTAINTY] — these
+    // take precedence over whatever the 2D ROM inheritance above set.
+    for (const auto& s : uncertainty_config_.sources) {
+        if (s.layer != uncertainty::LayerTarget::ONE_D || !s.is_active()) continue;
+        if (s.name == "MANNINGS_N") rom1d_->mannings_pert = s.perturbation;
+        if (s.name == "RAINFALL")   rom1d_->runoff_pert   = s.perturbation;
+    }
+
+    rom1d_->initialize();
+
+    // Store active map + per-step buffers for head extraction in stepRouting
+    rom1d_active_map_ = active_map;
+    rom1d_h_buf_.assign(static_cast<std::size_t>(n_active), 0.0);
+    rom1d_invert_buf_.assign(static_cast<std::size_t>(n_active), 0.0);
+    for (int ai = 0; ai < n_active; ++ai) {
+        auto ui = static_cast<std::size_t>(active_map[static_cast<std::size_t>(ai)]);
+        rom1d_invert_buf_[static_cast<std::size_t>(ai)] = ctx_.nodes.invert_elev[ui];
+    }
+
+    // SP1: gage-level soft rainfall. Build a per-active-node CSR of the
+    // subcatchments draining to that node whose gage carries a soft-rain
+    // spread; each step their runoff x relative spread is the node's extra
+    // inflow per unit member coefficient (H19).
+    initSoftRain1D(active_map);
+
+    // PR H19: the full-order additive channel carries every additive deviation.
+    rom1d_vec_cols_.clear();
+    rom1d_fmult_cols_.clear();
+    rom1d_add_np_ = 0;
+    rom1d_add_state_.clear();
+    rom1d_add_kappa_.clear();
+    rom1d_add_split_.reset();
+
+    // Generic registered-parameter path (PARAMETER_REGISTRY.md §6). MANNINGS_N/
+    // RAINFALL are the built-in path handled above; every other active 1D spec
+    // (e.g. an INFLOW FORCING_VECTOR source) gets a registry-generated column.
+    // FORCING_VECTOR columns stay with the engine: the full-order additive
+    // channel carries them with the node lateral inflow as source, so an INFLOW
+    // member with theta = 1.3 receives 30 % more lateral inflow (H19).
+    {
+        uncertainty::UncertaintyEnsemble reg;
+        reg.n_members = rom1d_->n_ensemble;
+        reg.registerDefaults();  // occupy legacy seed offsets 0..3
+        bool any_extra = false;
+        for (const auto& s : uncertainty_config_.specs_for(uncertainty::LayerTarget::ONE_D)) {
+            if (s.name == "MANNINGS_N" || s.name == "RAINFALL") continue;
+            reg.registerParam(s.name, s.layer, s.entry, s.dist, s.perturbation);
+            any_extra = true;
+        }
+        if (any_extra) {
+            reg.generate();
+            for (const auto& s : uncertainty_config_.specs_for(uncertainty::LayerTarget::ONE_D)) {
+                if (s.name == "MANNINGS_N" || s.name == "RAINFALL") continue;
+                const auto* col = reg.column(s.name, uncertainty::LayerTarget::ONE_D);
+                if (!col) continue;
+                // H19: additive entries stay with the engine's full-order
+                // channel; only RATE_MULT / COUPLING_MULT reach the ROM.
+                if (s.entry == uncertainty::ParamEntry::FORCING_VECTOR) {
+                    rom1d_vec_cols_.push_back(*col);
+                    continue;
+                }
+                if (s.entry == uncertainty::ParamEntry::FORCING_MULT) {
+                    rom1d_fmult_cols_.push_back(*col);
+                    continue;
+                }
+                rom1d_->addRegisteredParam(s.entry, *col);
+            }
+        }
+    }
+
+    // Seed: zero all deviations, prime h_det_last_ from current node heads
+    std::vector<double> h0(static_cast<std::size_t>(n_active));
+    for (int ai = 0; ai < n_active; ++ai) {
+        auto ui = static_cast<std::size_t>(active_map[static_cast<std::size_t>(ai)]);
+        h0[static_cast<std::size_t>(ai)] = ctx_.nodes.head[ui];
+    }
+    rom1d_->seed(h0.data());
+
+    rom1d_man_.reset();
+    rom1d_man_psi_.clear();
+    rom1d_add_split_.reset();
+    // FLOW_ROUTING FV: roughness and rain bands are calibrated on the FV
+    // chains (H18/H19), but front-arrival timing is ~8x wide and pumped
+    // networks are a ranking (FV publishes no pump/orifice dQ/dH). Say so.
+    if (ctx_.options.routing_model == RoutingModel::FV) {
+        push_report_warning(
+            "WARNING: under FLOW_ROUTING FV the 1D uncertainty bands are calibrated "
+            "for free-surface and surcharged flow and for soft rain, but not while a "
+            "filling front arrives (about 8x wide) nor across pumps and orifices "
+            "(a ranking only) (docs/uncertainty/USER_GUIDE.md, limitation 10a).", 0);
+    }
+
+    // D10 (L-9) and swmm6_rel ab848c45: with SURCHARGE_METHOD EXTRAN a surcharged
+    // junction carries no storage (under EXPLICIT by design, under SEMI_IMPLICIT its
+    // capacitance fades to zero), so the Manning plane cannot follow a member's jump
+    // when the pipe seals: surcharged-junction bands are a ranking only, in either
+    // continuity mode. One warning per run.
+    if (ctx_.options.surcharge_method == 0) {
+        push_report_warning(
+            "WARNING: the 1D uncertainty bands of surcharged junctions are a ranking only "
+            "(a surcharged EXTRAN junction carries no storage, so the band cannot follow a "
+            "member's jump when the pipe seals); free-surface bands are not affected "
+            "(docs/uncertainty/USER_GUIDE.md).", 0);
+    }
+
+    // Forward to the 2D module so per-member coupling heads can be read at
+    // shared nodes (SpectralROM::applyCouplingFlux -> reconstructHead). A
+    // no-op when the 2D module is inactive.
+    surface_router_.setROM1D(rom1d_.get());
+
+    // Open CSV for quantile output at report intervals (path = rpt with .uncertainty.csv)
+    if (!rpt_path_.empty()) {
+        std::string csv_path = rpt_path_;
+        const std::string rpt_ext = ".rpt";
+        if (csv_path.size() >= rpt_ext.size() &&
+            csv_path.compare(csv_path.size() - rpt_ext.size(), rpt_ext.size(), rpt_ext) == 0) {
+            csv_path.replace(csv_path.size() - rpt_ext.size(), rpt_ext.size(), ".uncertainty.csv");
+        } else {
+            csv_path += ".uncertainty.csv";
+        }
+        rom1d_csv_.open(csv_path);
+        if (rom1d_csv_.is_open()) {
+            rom1d_csv_ << "time_s,node_name,q05,q50,q95,flag\n";
+        }
+
+        // PR H3: <rpt>.rom_diag.csv — Fr-based band-trust diagnostic. Deliberately
+        // a SEPARATE sidecar from .uncertainty.csv (schema is scalar-per-timestep,
+        // not per-node; widening the node-indexed file would break its schema and
+        // downstream scripts, same reasoning as the PR 13a WQ-uncertainty decision).
+        std::string diag_csv_path = rpt_path_;
+        if (diag_csv_path.size() >= rpt_ext.size() &&
+            diag_csv_path.compare(diag_csv_path.size() - rpt_ext.size(), rpt_ext.size(), rpt_ext) == 0) {
+            diag_csv_path.replace(diag_csv_path.size() - rpt_ext.size(), rpt_ext.size(), ".rom_diag.csv");
+        } else {
+            diag_csv_path += ".rom_diag.csv";
+        }
+        rom_diag_csv_.open(diag_csv_path);
+        if (rom_diag_csv_.is_open()) {
+            rom_diag_csv_ << "time_s,fr_trust,surcharge_frac,basis_age_s,"
+                             "basis_rebuilds,cold_restarts,cache_hits\n";
+        }
+
+        // PR H10: companion threshold-crossing file. Deliberately its own file
+        // rather than extra columns on .uncertainty.csv — that schema is
+        // scalar-per-(node,time) and adding threshold metadata would break it
+        // and every downstream script (same reasoning as the PR 13a decision).
+        std::string thr_path = rpt_path_;
+        if (thr_path.size() >= rpt_ext.size() &&
+            thr_path.compare(thr_path.size() - rpt_ext.size(), rpt_ext.size(), rpt_ext) == 0) {
+            thr_path.replace(thr_path.size() - rpt_ext.size(), rpt_ext.size(), ".rom_threshold.csv");
+        } else {
+            thr_path += ".rom_threshold.csv";
+        }
+        rom_threshold_csv_.open(thr_path);
+        if (rom_threshold_csv_.is_open()) {
+            rom_threshold_csv_ << "time_s,node_name,threshold_kind,threshold_value,"
+                                  "p_exceed,p_ctrl,modality_flag,rim_value,p_rim\n";
+        }
+    }
+
+    // NOTE: thresholds are NOT resolved here. buildROM1D() runs inside
+    // initHydraulics(), which init_modules() calls BEFORE initGeometry() —
+    // and initGeometry() is what populates nodes.crown_elev. Resolving here
+    // would see crown_elev == 0 on every node, silently fall through to the
+    // MaxDepth branch, and lose the crown/surcharge threshold that the spec
+    // ranks first — while still producing a perfectly well-formed CSV.
+    // buildRom1dThresholds() is therefore called from init_modules() after
+    // initGeometry(); see there.
+}
+
+// ============================================================================
+// buildRom1dThresholds() — PR H10 per-node threshold + control setpoint
+// ============================================================================
+
+void SWMMEngine::buildRom1dThresholds() noexcept {
+    const int n_active = static_cast<int>(rom1d_active_map_.size());
+    rom1d_thresholds_.assign(static_cast<std::size_t>(n_active), Rom1dThreshold{});
+    if (n_active == 0) return;
+
+    // Exceedance threshold, in priority order:
+    //   1. conduit crown at the node  → surcharge onset
+    //   2. node MaxDepth              → flooding
+    //   3. neither resolvable         → node skipped (no row emitted)
+    // Stored as an ABSOLUTE head so the per-boundary comparison against the
+    // reconstructed member values (also absolute heads) needs no arithmetic.
+    for (int ai = 0; ai < n_active; ++ai) {
+        const auto ui = static_cast<std::size_t>(
+            rom1d_active_map_[static_cast<std::size_t>(ai)]);
+        auto& th = rom1d_thresholds_[static_cast<std::size_t>(ai)];
+
+        const double invert = ctx_.nodes.invert_elev[ui];
+        const double crown  = ctx_.nodes.crown_elev[ui];
+        const double full   = ctx_.nodes.full_depth[ui];
+
+        // The flooding level is reported alongside whichever threshold ranks
+        // first, so a node with a crown still says how likely it is to
+        // overflow (rim_value / p_rim columns).
+        if (full > 0.0) {
+            th.has_rim = true;
+            th.rim_head = invert + full;
+        }
+
+        if (crown > invert) {
+            th.kind = uncertainty::ThresholdKind::CROWN;
+            th.head = crown;                 // crown_elev IS an absolute head
+        } else if (full > 0.0) {
+            th.kind = uncertainty::ThresholdKind::MAX_DEPTH;
+            th.head = invert + full;
+        } else {
+            th.kind = uncertainty::ThresholdKind::NONE;
+        }
+    }
+
+    // Control setpoints. REPORTING ONLY — this does not evaluate, re-time or
+    // otherwise touch control actions (that is H2's forward note, §7.1); it
+    // reports how close the ensemble is to disagreeing about a rule.
+    //
+    // UNITS: rule thresholds are compared by ControlEngine in DISPLAY units
+    // (it converts internal state via `* ucf_len` before comparing — see
+    // Controls.cpp::getVariableValue). The reconstructed member values here
+    // are INTERNAL, so setpoints are divided back by the same factor. Getting
+    // this backwards would silently mis-scale every p_ctrl in non-US models.
+    const int fu = static_cast<int>(ctx_.options.flow_units);
+    const int us = ucf::getUnitSystem(fu);
+    const double ucf_len = ucf::Ucf[3][us];      // internal → display
+    if (!(ucf_len > 0.0)) return;
+
+    // full node index → active index, for premise lookup.
+    std::vector<int> full_to_active(static_cast<std::size_t>(ctx_.n_nodes()), -1);
+    for (int ai = 0; ai < n_active; ++ai)
+        full_to_active[static_cast<std::size_t>(
+            rom1d_active_map_[static_cast<std::size_t>(ai)])] = ai;
+
+    for (const auto& rule : controls_.rules()) {
+        for (const auto& p : rule.premises) {
+            if (p.rhs_is_variable) continue;          // sensor-vs-sensor: no fixed setpoint
+            if (p.lhs_idx < 0 || p.lhs_idx >= ctx_.n_nodes()) continue;
+            const bool is_depth = (p.lhs_var == controls::ConditionVar::NODE_DEPTH);
+            const bool is_head  = (p.lhs_var == controls::ConditionVar::NODE_HEAD);
+            if (!is_depth && !is_head) continue;
+
+            const int ai = full_to_active[static_cast<std::size_t>(p.lhs_idx)];
+            if (ai < 0) continue;                     // outfall / not in the ROM
+            auto& th = rom1d_thresholds_[static_cast<std::size_t>(ai)];
+            if (th.has_ctrl) continue;                // keep the FIRST setpoint
+
+            const auto uli = static_cast<std::size_t>(p.lhs_idx);
+            const double setpoint_internal = p.rhs_value / ucf_len;
+            th.ctrl_head = is_depth
+                         ? ctx_.nodes.invert_elev[uli] + setpoint_internal
+                         : setpoint_internal;
+            th.has_ctrl  = true;
+        }
+    }
+}
+
+// ============================================================================
+// computeRom1dFlowSource() — PR H17 steady linearized Manning response
+// ============================================================================
+//
+// Manning flow scales as 1/n. Raise every roughness by d(ln n) = eps and each
+// conduit loses eps*|Q| of capacity; in the new steady state the heads have
+// shifted by eps*phi so that every node balances again. Linearizing
+//   |Q| = K(y_up) * sqrt(|dh| / L) / n          (conveyance at the upstream
+//                                                 end, as the kinematic wave)
+// gives dQ = Ju*dh_up + Jd*dh_dn - eps*|Q| with
+//   Ju = |Q| * (1/(2|dh|) + K'(y_up)/K(y_up)),   Jd = -|Q| / (2|dh|).
+// Node continuity on the perturbation (outflow minus inflow = 0) is a sparse
+// linear system A*phi = s with s = conduit outflow minus conduit inflow.
+// Structures add their |dQ/dH| as a plain conductance and no source (they do
+// not depend on n). Outfalls are not unknowns (deviation 0).
+//
+// The two textbook limits come out with no constant put in: a free-surface
+// reach (|dh| large, K ~ y^(5/3)) gives phi = 0.6*y; a full pipe (K' = 0)
+// gives phi_up - phi_dn = 2*|dh|, twice its friction loss. A node with no
+// flow through it has phi = 0, so still water carries no Manning band.
+bool SWMMEngine::computeRom1dFlowSource() noexcept {
+    if (!rom1d_ || !rom1d_->is_ready()) return false;
+    const int na = static_cast<int>(rom1d_active_map_.size());
+    if (na <= 0) return false;
+    const auto& f2a = rom1d_->full_to_active;
+    ensureXspCache();
+    auto& edges = rom1d_fs_edges_;
+    edges.clear();
+    rom1d_rain_pos_.clear();
+    rom1d_rain_neg_.clear();
+    std::vector<uncertainty::FlowEdge> dry_pos, dry_neg;   // the rain lists' dry pipes, appended last
+    auto act = [&](int full) -> int {
+        return (full >= 0 && full < static_cast<int>(f2a.size())) ? f2a[static_cast<std::size_t>(full)] : -1;
+    };
+    auto conveyance = [&](const XSectParams& xs, double y) -> double {
+        const double a = xsect::getAofY(xs, y);
+        const double r = xsect::getRofY(xs, y);
+        return (a > 0.0 && r > 0.0) ? a * std::pow(r, 2.0 / 3.0) : 0.0;
+    };
+    const auto& nodes = ctx_.nodes;
+    const auto& links = ctx_.links;
+    rom1d_fs_relay_.assign(static_cast<std::size_t>(ctx_.n_links()), 1.0);
+    // Structure conductance over the head range the ensemble spans: the
+    // secant of the rating, (Q(h+σ) − Q(h−σ)) / 2σ, with σ the upstream
+    // node's current half-band. A weir or flow brake just below the level at
+    // which it starts has zero local slope, so a linearisation at the
+    // deterministic state sees a closed outlet and lets every member's extra
+    // water pile up behind it; the members themselves start it within
+    // millimetres (Bellinge, real storm, 2026-10-24: G72R basins 2–4 m band
+    // against 5–13 mm in the Monte Carlo). The larger of secant and tangent
+    // is used, so a flowing structure keeps at least its local slope.
+    // The member range a secant spans at active node a. With additive planes:
+    // 1.645 x the RMS of the members' rain-channel deviation at a, from the
+    // last step's state. Not the report band: a secant over its own output,
+    // refreshed once per report, fed back on itself — a wide band made a steep
+    // secant, which drained the node, so the next band was narrow and the
+    // secant flat (2026-10-31: a dry pipe below a weir flipped 2.7 ft / 0.1 ft
+    // every report; Bellinge G71F68Y swung invert to rim at the same cadence).
+    // Without additive planes (Manning only) the report band is kept.
+    auto memberRange = [&](int a) -> double {
+        const auto ua = static_cast<std::size_t>(a);
+        const auto uP = static_cast<std::size_t>(std::max(rom1d_add_np_, 0));
+        const auto uM = static_cast<std::size_t>(rom1d_->n_ensemble);
+        const auto un = static_cast<std::size_t>(rom1d_active_map_.size());
+        if (uP > 0 && rom1d_add_state_.size() == uP * un && rom1d_add_kappa_.size() == uM * uP && uM > 0) {
+            const bool corr = rom1d_corr_.size() == uM * un;
+            double s2 = 0.0;
+            for (std::size_t i = 0; i < uM; ++i) {
+                double v = corr ? rom1d_corr_[i * un + ua] : 0.0;
+                for (std::size_t p = 0; p < uP; ++p) v += rom1d_add_kappa_[i * uP + p] * rom1d_add_state_[p * un + ua];
+                s2 += v * v;
+            }
+            return 1.645 * std::sqrt(s2 / static_cast<double>(uM));
+        }
+        if (rom1d_->q95.empty() || ua >= rom1d_->q95.size()) return 0.0;
+        return 0.5 * (rom1d_->q95[ua] - rom1d_->q05[ua]);
+    };
+    auto secant = [&](int j, int up_full) -> double {
+        if (!rom1d_ || rom1d_->q95.empty()) return 0.0;
+        const int a = act(up_full);
+        if (a < 0 || static_cast<std::size_t>(a) >= rom1d_->q95.size()) return 0.0;
+        const double sig = memberRange(a);
+        if (!(sig > 1.0e-6)) return 0.0;
+        const double qp = hydstruct_.flowAtShiftedDepth(ctx_, j, up_full, +sig);
+        const double qm = hydstruct_.flowAtShiftedDepth(ctx_, j, up_full, -sig);
+        if (!std::isfinite(qp) || !std::isfinite(qm)) return 0.0;
+        const double sgn = (up_full == ctx_.links.node1[static_cast<std::size_t>(j)]) ? 1.0 : -1.0;
+        return std::max(sgn * (qp - qm) / (2.0 * sig), 0.0);
+    };
+    // O-16b (docs/uncertainty/O16_PLANE_SINKS.md §4): the rain channel carries
+    // two planes, one for the members above the main run (kappa > 0) and one
+    // for those below (kappa < 0), and each half sees a threshold outlet's
+    // rating over ITS half of the member range: sigma+ / sigma- = 1.645 x the
+    // RMS of the members' deviation at the node on that side (the members with
+    // positive / negative deviation). Without planes, the report band's upper /
+    // lower half.
+    auto memberRangeHalves = [&](int a, double& sp, double& sm) {
+        sp = sm = 0.0;
+        const auto ua = static_cast<std::size_t>(a);
+        const auto uP = static_cast<std::size_t>(std::max(rom1d_add_np_, 0));
+        const auto uM = static_cast<std::size_t>(rom1d_->n_ensemble);
+        const auto un = static_cast<std::size_t>(rom1d_active_map_.size());
+        if (uP > 0 && rom1d_add_state_.size() == uP * un && rom1d_add_kappa_.size() == uM * uP && uM > 0) {
+            const bool corr = rom1d_corr_.size() == uM * un;
+            double s2p = 0.0, s2m = 0.0;
+            std::size_t np = 0, nm = 0;
+            for (std::size_t i = 0; i < uM; ++i) {
+                double v = corr ? rom1d_corr_[i * un + ua] : 0.0;
+                for (std::size_t p = 0; p < uP; ++p) v += rom1d_add_kappa_[i * uP + p] * rom1d_add_state_[p * un + ua];
+                if (v > 0.0) { s2p += v * v; ++np; }
+                else if (v < 0.0) { s2m += v * v; ++nm; }
+            }
+            if (np > 0) sp = 1.645 * std::sqrt(s2p / static_cast<double>(np));
+            if (nm > 0) sm = 1.645 * std::sqrt(s2m / static_cast<double>(nm));
+            return;
+        }
+        if (rom1d_->q95.empty() || ua >= rom1d_->q95.size() || ua >= rom1d_->q50.size()) return;
+        sp = std::max(rom1d_->q95[ua] - rom1d_->q50[ua], 0.0);
+        sm = std::max(rom1d_->q50[ua] - rom1d_->q05[ua], 0.0);
+    };
+    // One-sided secants of a structure's rating at its upstream node:
+    //   d+ = (Q(h* + sigma+) - Q*) / sigma+,  d- = (Q* - Q(h* - sigma-)) / sigma-,
+    // floored at 0 (ratings rise with the upstream head). The low member's line
+    // Q* + d-·z is >= 0 at z = -sigma-: it never runs a closed outlet backwards.
+    auto structHalves = [&](int j, int up_full, double& dp, double& dm) {
+        dp = dm = 0.0;
+        const int a = act(up_full);
+        if (a < 0) return;
+        double sp = 0.0, sm = 0.0;
+        memberRangeHalves(a, sp, sm);
+        if (!(sp > 1.0e-6) && !(sm > 1.0e-6)) return;
+        const double sgn = (up_full == ctx_.links.node1[static_cast<std::size_t>(j)]) ? 1.0 : -1.0;
+        const double q0 = sgn * hydstruct_.flowAtShiftedDepth(ctx_, j, up_full, 0.0);
+        if (!std::isfinite(q0)) return;
+        if (sp > 1.0e-6) {
+            const double qp = sgn * hydstruct_.flowAtShiftedDepth(ctx_, j, up_full, +sp);
+            if (std::isfinite(qp)) dp = std::max((qp - q0) / sp, 0.0);
+        }
+        if (sm > 1.0e-6) {
+            const double qm = sgn * hydstruct_.flowAtShiftedDepth(ctx_, j, up_full, -sm);
+            if (std::isfinite(qm)) dm = std::max((q0 - qm) / sm, 0.0);
+        }
+    };
+    // The same for a depth-rated pump (PUMP2/PUMP4: StructureSolver::
+    // pumpFlowAtDepth, at the main run's setting, honouring y_on/y_off: the
+    // (b1) semantics), about the main run's actual flow Q*. A pump below its
+    // capacity (a junction wet well whose pump is limited to its inflow, or a
+    // pump about to start) passes a wetter member's extra water: d+ =
+    // (Q_cap - Q*)/sigma+. A flat curve has dQ/dH = 0, so its tangent alone left
+    // the well with no outlet (Bellinge G70F11P, O-16). Returns false for
+    // volume/head/ideal pumps (their flow is not a function of the inlet depth).
+    auto pumpHalves = [&](int j, int up_full, double q_star, double& dp, double& dm) -> bool {
+        dp = dm = 0.0;
+        const auto uu = static_cast<std::size_t>(up_full);
+        const double d_star = std::max(nodes.head[uu] - nodes.invert_elev[uu], 0.0);
+        const double q_rated = hydstruct_.pumpFlowAtDepth(ctx_, j, d_star);
+        if (!std::isfinite(q_rated)) return false;
+        const int a = act(up_full);
+        if (a < 0) return true;
+        double sp = 0.0, sm = 0.0;
+        memberRangeHalves(a, sp, sm);
+        if (sp > 1.0e-6) dp = std::max((hydstruct_.pumpFlowAtDepth(ctx_, j, d_star + sp) - q_star) / sp, 0.0);
+        if (sm > 1.0e-6) {
+            dm = std::max((q_star - hydstruct_.pumpFlowAtDepth(ctx_, j, std::max(d_star - sm, 0.0))) / sm, 0.0);
+            // A pump running below its curve at the main run's depth is held to
+            // its inflow (the wet-well limiter, legacy getModPumpFlow): a member
+            // with less inflow pumps less and its well holds, as the main run's
+            // does (Bellinge G70F11P: Monte Carlo spread 0.08 ft at 2 ft depth).
+            // Its lower line is the secant to zero flow at the bottom of the
+            // member range, q*/sigma-. BEYOND THE O-16 NOTE (O16_PLANE_SINKS.md §4):
+            // added in O-16b, kept by owner decision 2026-11-23 (VALIDATION.md "O-16b").
+            if (q_star < q_rated - 1.0e-6) dm = std::max(dm, q_star / sm);
+        }
+        return true;
+    };
+    for (int j = 0; j < ctx_.n_links(); ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        const double qs = links.flow[uj];
+        const double q = std::fabs(qs);
+        const bool is_struct = links.type[uj] != LinkType::CONDUIT && links.type[uj] != LinkType::PUMP;
+        // A pipe the main run leaves dry still carries what members put into
+        // it: its normal-flow capacity is zero at zero depth (so is the
+        // tangent), which would let every member's extra water sit at its
+        // upstream end for good (a weir that only the wetter members spill
+        // over, 2026-10-24: 11–84 ft bands below it). It gets the secant of its
+        // normal-flow rating over the upstream node's member range, one-way
+        // downhill, like a structure; an empty pipe carries no backwater.
+        if (q < 1.0e-6 && links.type[uj] == LinkType::CONDUIT) {
+            const int crow = ctx_.link_subtypes.conduit_row(j);
+            if (crow < 0 || uj >= xsp_cache_.size() || !rom1d_ || rom1d_->q95.empty()) continue;
+            const auto ucr = static_cast<std::size_t>(crow);
+            const double S0 = ctx_.link_subtypes.conduits.slope[ucr];
+            if (!(std::fabs(S0) > 1.0e-6)) continue;
+            const int up = (S0 >= 0.0) ? links.node1[uj] : links.node2[uj];
+            const int dn = (S0 >= 0.0) ? links.node2[uj] : links.node1[uj];
+            const int a = act(up);
+            if (a < 0 || static_cast<std::size_t>(a) >= rom1d_->q95.size()) continue;
+            // The upper half of the member range only (O-16b): a member below
+            // the main run puts nothing into a pipe the main run leaves dry, so
+            // the dry pipe's line in the lower half is d- = 0.
+            double sig = 0.0, sig_lo = 0.0;
+            memberRangeHalves(a, sig, sig_lo);
+            if (!(sig > 1.0e-6)) continue;
+            const XSectParams& xs = xsp_cache_[uj];
+            const double off = (up == links.node1[uj]) ? links.offset1[uj] : links.offset2[uj];
+            double y = nodes.head[static_cast<std::size_t>(up)] + sig - (nodes.invert_elev[static_cast<std::size_t>(up)] + off);
+            if (!(y > 1.0e-4)) continue;
+            if (xs.y_full > 0.0) y = std::min(y, xs.y_full);
+            const double n = ctx_.link_subtypes.conduits.roughness[ucr];
+            const int nbar = std::max(ctx_.link_subtypes.conduits.barrels[ucr], 1);
+            const double A = xsect::getAofY(xs, y), R = xsect::getRofY(xs, y);
+            if (!(A > 0.0 && R > 0.0 && n > 0.0)) continue;
+            const double qn = constants::PHI / n * A * std::pow(R, 2.0 / 3.0) * std::sqrt(std::fabs(S0)) * nbar;
+            uncertainty::FlowEdge e;
+            e.up = a;
+            e.dn = act(dn);
+            e.link = j;
+            e.conduit = false;
+            e.d = qn / sig;
+            dry_pos.push_back(e);   // rain channel only: the roughness response is unchanged
+            e.d = 0.0;
+            dry_neg.push_back(e);
+            continue;
+        }
+        const bool is_pump = links.type[uj] == LinkType::PUMP;
+        if (q < 1.0e-6 && !is_struct && !is_pump) continue;   // a still pump: rain channel only (below)
+        const bool fwd = q < 1.0e-6 ? true : qs >= 0.0;   // a still structure: its own direction
+        const int up = fwd ? links.node1[uj] : links.node2[uj];
+        const int dn = fwd ? links.node2[uj] : links.node1[uj];
+        uncertainty::FlowEdge e;
+        e.up = act(up);
+        e.dn = act(dn);
+        e.link = j;
+        if (e.up < 0) continue;   // flow leaves an outfall: nothing to solve
+        if (links.type[uj] != LinkType::CONDUIT) {
+            e.conduit = false;
+            const double tangent = std::fabs(links.dqdh[uj]);
+            // Rain channel (O-16b): one-sided secants per half. A closed
+            // structure or a stopped pump (Q* = 0) has no line in the lower
+            // half (d- = 0): a member below the main run cannot run it backwards.
+            uncertainty::FlowEdge ep = e, em = e;
+            ep.d = em.d = tangent;
+            bool rated = true;
+            double dp = 0.0, dm = 0.0;
+            if (is_struct) structHalves(j, up, dp, dm);
+            else rated = pumpHalves(j, up, std::max(qs, 0.0), dp, dm);
+            if (rated) {
+                ep.d = std::max(tangent, dp);
+                em.d = (q < 1.0e-6) ? 0.0 : std::max(tangent, dm);
+            }
+            if ((q >= 1.0e-6 || ep.d > 0.0 || em.d > 0.0) && (rated || q >= 1.0e-6)) {
+                rom1d_rain_pos_.push_back(ep);
+                rom1d_rain_neg_.push_back(em);
+            }
+            // Roughness response: unchanged (symmetric secant for structures,
+            // the tangent for pumps; a still pump is not an edge).
+            if (is_pump && q < 1.0e-6) continue;
+            e.d = tangent;
+            if (is_struct) e.d = std::max(e.d, secant(j, up));
+            if (q < 1.0e-6 && !(e.d > 0.0)) continue;
+            edges.push_back(e);
+            continue;
+        }
+        if (uj >= xsp_cache_.size()) continue;
+        const auto uup = static_cast<std::size_t>(up), udn = static_cast<std::size_t>(dn);
+        const double dh = std::max(std::fabs(nodes.head[uup] - nodes.head[udn]), 1.0e-4);
+        const XSectParams& xs = xsp_cache_[uj];
+        const double off = fwd ? links.offset1[uj] : links.offset2[uj];
+        const double yfull = xs.y_full;
+        double y = nodes.head[uup] - (nodes.invert_elev[uup] + off);
+        // A node head need not give a depth at the conduit's upstream end:
+        // FLOW_ROUTING FV publishes a piezometric head from the first cell
+        // inside the pipe, which on a steep reach lies below the node's own
+        // invert. Fall back to the conduit's published depth there.
+        if (!(y > 1.0e-3) && links.depth[uj] > 1.0e-3) y = links.depth[uj];
+        y = std::clamp(y, 1.0e-3, yfull > 0.0 ? yfull : 1.0e-3);
+        double kfac = 0.0;
+        if (yfull > 0.0 && y < 0.999 * yfull) {
+            const double dy = 1.0e-3 * yfull;
+            const double ylo = std::max(y - dy, 1.0e-4), yhi = std::min(y + dy, yfull);
+            const double K = conveyance(xs, y);
+            if (K > 0.0) kfac = std::max((conveyance(xs, yhi) - conveyance(xs, ylo)) / ((yhi - ylo) * K), 0.0);
+        }
+        // Supercritical conduits do not feel their downstream head: the flow
+        // over a steep reach is set upstream, so a pool below it cannot push a
+        // response back up. Ramp the downstream relay out over the same
+        // Froude band the one-way operator (H14) uses. The Froude number is
+        // the larger of the published mid-conduit value and the one at the
+        // conduit's upstream end: a steep reach drowned from below by a pool
+        // reads subcritical at mid length (the pool has backed into it) while
+        // its inlet is still supercritical, and the head above it is then set
+        // at the inlet (2026-10-13: chain C3, Fr 0.38 mid vs 3.57 at the
+        // inlet; J3's band read the pool's response, 2.9x the Monte Carlo).
+        double relay = 1.0;
+        {
+            const int crow = ctx_.link_subtypes.conduit_row(j);
+            const int nb = (crow >= 0) ? std::max(ctx_.link_subtypes.conduits.barrels[static_cast<std::size_t>(crow)], 1) : 1;
+            auto froudeAt = [&](double yy) -> double {
+                const double A = xsect::getAofY(xs, yy), W = xsect::getWofY(xs, yy);
+                if (!(A > 1.0e-9 && W > 1.0e-9 && yy < 0.999 * yfull)) return 0.0;
+                return (q / nb / A) / std::sqrt(constants::GRAVITY * A / W);
+            };
+            const double ym = std::clamp(links.depth[uj], 0.0, yfull > 0.0 ? yfull : links.depth[uj]);
+            const double fr = std::max(froudeAt(ym), froudeAt(y));
+            relay = 1.0 - uncertainty::upstreamGate(fr, rom1d_directional_cfg_);
+        }
+        rom1d_fs_relay_[uj] = relay;
+        e.q  = q;
+        // A supercritical reach's flow is set by its upstream depth alone (the
+        // kinematic limit): both head-gradient terms fade with the relay.
+        e.ju = q * (0.5 / dh * relay + kfac);
+        e.jd = -q * 0.5 / dh * relay;
+        // A pipe near capacity (conveyance no longer growing with depth) on a
+        // steep slope would read an unbounded free-surface response here.
+        // Such a pipe pressurizes instead, so it is bounded by the full-pipe
+        // form: twice its friction loss plus what lies downstream (Bellinge
+        // G70F142, 2026-10-13: 92 ft band against 0.27 ft in the Monte Carlo).
+        const double j_full = q * 0.5 / dh;
+        if (!(e.ju >= j_full)) {
+            e.ju = j_full;
+            e.jd = -j_full;
+        }
+        edges.push_back(e);
+        rom1d_rain_pos_.push_back(e);   // a flowing conduit: the same line in both halves
+        rom1d_rain_neg_.push_back(e);
+    }
+    rom1d_rain_pos_.insert(rom1d_rain_pos_.end(), dry_pos.begin(), dry_pos.end());
+    rom1d_rain_neg_.insert(rom1d_rain_neg_.end(), dry_neg.begin(), dry_neg.end());
+    // A node overflowing at its rim has its head pinned by the spill: no
+    // roughness change can raise it (2026-10-13: Bellinge G70F143 at its rim
+    // with zero Monte Carlo spread read 2x the drop below it, up to 106 ft).
+    rom1d_fs_pinned_.assign(static_cast<std::size_t>(na), 0);
+    for (int a = 0; a < na; ++a) {
+        const auto ui = static_cast<std::size_t>(rom1d_active_map_[static_cast<std::size_t>(a)]);
+        if (ui < ctx_.nodes.overflow.size() && ctx_.nodes.overflow[ui] > 0.0)
+            rom1d_fs_pinned_[static_cast<std::size_t>(a)] = 1;
+    }
+    rom1d_->setPinnedNodes(&rom1d_fs_pinned_);
+    return true;   // L-9: the Manning plane replaces the phi sweep
+}
+
+// MIN_SURFAREA is stored in project units (m2 on metric decks); the ROM works in
+// ft2. Same conversion as SWMMEngine.cpp (full_volume setup) and DynamicWave.
+static double romMinSurfAreaFt2(const SimulationOptions& o) noexcept {
+    if (!(o.min_surf_area > 0.0)) return constants::MIN_SURFAREA;
+    const double ucf_len = ucf::Ucf[ucf::LENGTH][ucf::getUnitSystem(static_cast<int>(o.flow_units))];
+    return o.min_surf_area / (ucf_len * ucf_len);
+}
+
+// ============================================================================
+// computeRom1dStorage() — node storage for H18 rates and the H19 channel
+// ============================================================================
+//
+// S_i = storage-curve area + half the top-width area of every attached conduit,
+// floored at MIN_SURFAREA: the dynamic-wave findSurfArea rule from published
+// state, so every routing method gets it.
+void SWMMEngine::computeRom1dStorage() noexcept {
+    const int na = static_cast<int>(rom1d_active_map_.size());
+    const int ne = static_cast<int>(rom1d_conduit_link_.size());
+    if (!rom1d_ || na <= 0) { rom1d_h18_S_.clear(); return; }
+    const auto& f2a = rom1d_->full_to_active;
+    const auto& links = ctx_.links;
+    const auto& nodes = ctx_.nodes;
+    ensureXspCache();
+    const int unit_sys = ucf::getUnitSystem(static_cast<int>(ctx_.options.flow_units));
+    const double s_min = romMinSurfAreaFt2(ctx_.options);
+    rom1d_h18_S_.assign(static_cast<std::size_t>(na), 0.0);
+    for (int a = 0; a < na; ++a) {
+        const int i = rom1d_active_map_[static_cast<std::size_t>(a)];
+        const double ar = node::getSurfArea(nodes, i, nodes.depth[static_cast<std::size_t>(i)],
+                                            &ctx_.tables, unit_sys, &ctx_.node_subtypes);
+        rom1d_h18_S_[static_cast<std::size_t>(a)] = std::max(ar, 0.0);
+    }
+    for (int e = 0; e < ne; ++e) {
+        const int j = rom1d_conduit_link_[static_cast<std::size_t>(e)];
+        const auto uj = static_cast<std::size_t>(j);
+        if (links.type[uj] != LinkType::CONDUIT || uj >= xsp_cache_.size()) continue;
+        const int crow = ctx_.link_subtypes.conduit_row(j);
+        if (crow < 0) continue;
+        const auto ucr = static_cast<std::size_t>(crow);
+        const XSectParams& xs = xsp_cache_[uj];
+        const double y = std::clamp(links.depth[uj], 0.0, xs.y_full > 0.0 ? xs.y_full : links.depth[uj]);
+        double L = ctx_.link_subtypes.conduits.mod_length[ucr];
+        if (!(L > 0.0)) L = ctx_.link_subtypes.conduits.length[ucr];
+        const int nb = std::max(ctx_.link_subtypes.conduits.barrels[ucr], 1);
+        const double half = 0.5 * xsect::getWofY(xs, y) * L * nb;
+        if (!(half > 0.0)) continue;
+        for (int end : {links.node1[uj], links.node2[uj]}) {
+            const int a = (end >= 0 && end < static_cast<int>(f2a.size())) ? f2a[static_cast<std::size_t>(end)] : -1;
+            if (a >= 0) rom1d_h18_S_[static_cast<std::size_t>(a)] += half;
+        }
+    }
+    for (double& v : rom1d_h18_S_) v = std::max(v, s_min);
+}
+
+// ============================================================================
+// stepRom1dManningPlane() -- L-9 (docs/uncertainty/notes/L8L9_JOINT_SPEC.md)
+// ============================================================================
+//
+// Reads the 2D state as the 1D routing step ends, builds the outfall pond stores
+// (RomOutfallStore.hpp), appends them as unknowns n + slot behind the active
+// nodes of the Manning and rain edge lists, ties the coupled manholes standing
+// in a pond to its store (and unpins them), and advances the Manning plane
+// S dPsi/dt = -J Psi + b (RomManningPlane.hpp). A slot exists for every coupled
+// outfall for the whole run; a slot that is not the root of a store is an
+// isolated unknown (S = 1, no edge) that stays 0. Without a 2D module there are
+// no slots and the lists are the old ones bit for bit.
+void SWMMEngine::stepRom1dManningPlane(double dt) noexcept {
+    rom1d_l9_ready_ = false;
+    rom1d_man_on_ = false;
+    rom1d_store_ties_.clear();
+    if (!rom1d_ || !rom1d_->is_ready() || dt <= 0.0) return;
+    const int na = static_cast<int>(rom1d_active_map_.size());
+    const auto un = static_cast<std::size_t>(na);
+    if (na <= 0 || rom1d_->n_ensemble <= 0) return;
+    computeRom1dStorage();
+    if (rom1d_h18_S_.size() != un) return;
+    const auto& f2a = rom1d_->full_to_active;
+    auto act = [&](int full) -> int {
+        return (full >= 0 && full < static_cast<int>(f2a.size())) ? f2a[static_cast<std::size_t>(full)] : -1;
+    };
+
+    int slots = 0;
+    std::vector<int> slot_of_o;                       // per coupled outfall: its store's slot or -1
+    std::vector<double> omega;
+    std::vector<int> o_nodes;
+    std::vector<int> o_of_node;
+    std::vector<double> slotS;
+    rom1d_pinned_x_.assign(un, 0);
+    for (std::size_t a = 0; a < un; ++a) rom1d_pinned_x_[a] = (a < rom1d_fs_pinned_.size()) ? rom1d_fs_pinned_[a] : 0;
+    rom1d_rain_pinned_ = rom1d_fs_pinned_;   // 4c: the rain planes keep the pinned set the store ties do not touch
+#ifdef OPENSWMM_HAS_2D
+    {
+        std::vector<std::vector<int>> seeds;
+        surface_router_.romStoreOutfalls(o_nodes, seeds);
+        slots = static_cast<int>(o_nodes.size());
+        if (slots > 0) {
+            const auto& mesh = surface_router_.mesh();
+            const auto& stt = surface_router_.state();
+            const auto& opt = surface_router_.options();
+            uncertainty::StoreMesh m;
+            m.n_cells = mesh.n_triangles();
+            m.n_faces = [&](int c) { return mesh.cell_vertex_count(c); };
+            m.neighbour = [&](int c, int e) { return mesh.cell_neighbour(c, e); };
+            m.mean_depth = [&](int c) { return stt.depth[static_cast<std::size_t>(c)]; };
+            m.area = [&](int c) { return mesh.tri_area[static_cast<std::size_t>(c)]; };
+            m.dvol_deta = [&](int c) { return surface_router_.romCellDvolDeta(c); };
+            uncertainty::StoreParams prm;
+            prm.dry_depth = opt.dry_depth;
+            prm.len = opt.len_1d_to_2d;
+            uncertainty::buildOutfallStores(rom1d_stores_, m, prm, seeds);
+            const auto& st = rom1d_stores_;
+            std::vector<int> slot_of_store(static_cast<std::size_t>(st.n_stores), -1);
+            slot_of_o.assign(static_cast<std::size_t>(slots), -1);
+            omega.assign(static_cast<std::size_t>(slots), 0.0);
+            slotS.assign(static_cast<std::size_t>(slots), 1.0);
+            for (int o = 0; o < slots; ++o) {
+                const int p = st.store_of_outfall[static_cast<std::size_t>(o)];
+                if (p < 0) continue;
+                if (slot_of_store[static_cast<std::size_t>(p)] < 0) {
+                    slot_of_store[static_cast<std::size_t>(p)] = o;
+                    slotS[static_cast<std::size_t>(o)] = std::max(st.S_ft2[static_cast<std::size_t>(p)], 1.0e-6);
+                }
+                slot_of_o[static_cast<std::size_t>(o)] = slot_of_store[static_cast<std::size_t>(p)];
+                const int orow = ctx_.node_subtypes.outfall_row(o_nodes[static_cast<std::size_t>(o)]);
+                if (orow >= 0 && static_cast<std::size_t>(orow) < ctx_.node_subtypes.outfalls.omega_2d.size())
+                    omega[static_cast<std::size_t>(o)] = ctx_.node_subtypes.outfalls.omega_2d[static_cast<std::size_t>(orow)];
+            }
+            o_of_node.assign(static_cast<std::size_t>(ctx_.n_nodes()), -1);
+            for (int o = 0; o < slots; ++o) {
+                const int nd = o_nodes[static_cast<std::size_t>(o)];
+                if (nd >= 0 && nd < ctx_.n_nodes()) o_of_node[static_cast<std::size_t>(nd)] = o;
+            }
+            // Coupled manholes standing in a pond.
+            if (st.n_stores > 0) {
+                std::vector<int> mh_nodes;
+                std::vector<std::vector<int>> mh_sten;
+                std::vector<double> mh_G;
+                surface_router_.romStoreManholes(ctx_, mh_nodes, mh_sten, mh_G);
+                for (std::size_t k = 0; k < mh_nodes.size(); ++k) {
+                    if (!(mh_G[k] > 0.0)) continue;
+                    const int a = act(mh_nodes[k]);
+                    if (a < 0) continue;
+                    const int p = uncertainty::manholeStore(st, m, prm, mh_sten[k]);
+                    if (p < 0 || slot_of_store[static_cast<std::size_t>(p)] < 0) continue;
+                    rom1d_store_ties_.push_back({a, slot_of_store[static_cast<std::size_t>(p)], mh_G[k]});
+                    rom1d_pinned_x_[static_cast<std::size_t>(a)] = 0;
+                    if (static_cast<std::size_t>(a) < rom1d_fs_pinned_.size()) rom1d_fs_pinned_[static_cast<std::size_t>(a)] = 0;
+                }
+            }
+        }
+    }
+#endif
+    // Edge lists: every conduit that drains into a store's outfall now drains into the slot.
+    const auto& links = ctx_.links;
+    auto remap = [&](const std::vector<uncertainty::FlowEdge>& in) {
+        if (slots == 0) return in;
+        std::vector<int> es(in.size(), -1);
+        std::vector<double> eo(in.size(), 0.0);
+        for (std::size_t k = 0; k < in.size(); ++k) {
+            const auto& e = in[k];
+            if (!e.conduit || e.dn >= 0 || e.up < 0 || e.link < 0) continue;
+            const auto ul = static_cast<std::size_t>(e.link);
+            const int n1 = links.node1[ul], n2 = links.node2[ul];
+            const int dn_full = (act(n1) == e.up) ? n2 : n1;
+            if (dn_full < 0 || dn_full >= static_cast<int>(o_of_node.size())) continue;
+            const int o = o_of_node[static_cast<std::size_t>(dn_full)];
+            if (o < 0 || slot_of_o[static_cast<std::size_t>(o)] < 0) continue;
+            es[k] = slot_of_o[static_cast<std::size_t>(o)];
+            eo[k] = omega[static_cast<std::size_t>(o)];
+        }
+        return uncertainty::remapEdgesToStores(in, na, es, eo, rom1d_store_ties_);
+    };
+    rom1d_man_edges_x_ = remap(rom1d_fs_edges_);
+    // The rain planes run on the same store system as the Manning plane when there is a store
+    // slot (outfall pond): slots, ties, unpinned manholes. Without a slot they keep their own lists.
+    rom1d_rain_pos_x_.clear();
+    rom1d_rain_neg_x_.clear();
+    if (slots > 0) {
+        rom1d_rain_pos_x_ = remap(rom1d_rain_pos_);
+        rom1d_rain_neg_x_ = remap(rom1d_rain_neg_);
+    }
+    rom1d_man_x_ = rom1d_->manningCoefficients();
+    // 4c (spec Revision 2026-12-09, T2): a node that receives one-way inflow relays it through the
+    // chord of its outlet conduits, over the member range of the Manning coefficient.
+    if (uncertainty::manningPlaneNeeded(rom1d_man_x_)) {
+        double s2 = 0.0;
+        for (double v : rom1d_man_x_) s2 += v * v;
+        const double x_ref = rom1d_man_x_.empty() ? 0.0 : 1.645 * std::sqrt(s2 / static_cast<double>(rom1d_man_x_.size()));
+        const std::vector<double> q_ref = uncertainty::outletReferenceFlow(na, rom1d_man_edges_x_, rom1d_man_.psi, x_ref);
+        bool any = false;
+        for (double v : q_ref) if (v > 0.0) { any = true; break; }
+        if (any) {
+            ensureXspCache();
+            auto conveyance = [this](int j) -> std::function<double(double)> {
+                const XSectParams& xs = xsp_cache_[static_cast<std::size_t>(j)];
+                return [&xs](double y) { const double A = xsect::getAofY(xs, y), R = xsect::getRofY(xs, y); return (A > 0.0 && R > 0.0) ? A * std::pow(R, 2.0 / 3.0) : 0.0; };
+            };
+            std::vector<uncertainty::OutletRating> flowing(rom1d_man_edges_x_.size());
+            for (std::size_t k = 0; k < rom1d_man_edges_x_.size(); ++k) {
+                const auto& e = rom1d_man_edges_x_[k];
+                if (!e.conduit || e.link < 0 || e.up < 0 || e.up >= na || !(e.q > 0.0)) continue;
+                if (!(q_ref[static_cast<std::size_t>(e.up)] > 0.0)) continue;
+                const auto uj = static_cast<std::size_t>(e.link);
+                if (uj >= xsp_cache_.size()) continue;
+                const double yf = xsp_cache_[uj].y_full;
+                const int upf = rom1d_active_map_[static_cast<std::size_t>(e.up)];
+                const auto uup = static_cast<std::size_t>(upf);
+                const double off = (ctx_.links.node1[uj] == upf) ? ctx_.links.offset1[uj] : ctx_.links.offset2[uj];
+                double y0 = ctx_.nodes.head[uup] - (ctx_.nodes.invert_elev[uup] + off);
+                if (!(y0 > 1.0e-3) && ctx_.links.depth[uj] > 1.0e-3) y0 = ctx_.links.depth[uj];
+                y0 = std::clamp(y0, 1.0e-3, yf > 0.0 ? yf : 1.0e-3);
+                if (!(yf > 0.0) || !(y0 < 0.999 * yf)) continue;
+                flowing[k] = uncertainty::outletFlowingRating(conveyance(e.link), yf, e.q, y0);
+            }
+            std::vector<uncertainty::DryOutlet> dry;
+            const auto& lk = ctx_.links;
+            for (int j = 0; j < ctx_.n_links(); ++j) {
+                const auto uj = static_cast<std::size_t>(j);
+                if (lk.type[uj] != LinkType::CONDUIT || !(std::fabs(lk.flow[uj]) < 1.0e-6)) continue;
+                const int crow = ctx_.link_subtypes.conduit_row(j);
+                if (crow < 0) continue;
+                const double S0 = ctx_.link_subtypes.conduits.slope[static_cast<std::size_t>(crow)];
+                if (!(std::fabs(S0) > 1.0e-6)) continue;
+                const int upf = (S0 >= 0.0) ? lk.node1[uj] : lk.node2[uj];
+                const int dnf = (S0 >= 0.0) ? lk.node2[uj] : lk.node1[uj];
+                const int a = act(upf);
+                if (a < 0 || !(q_ref[static_cast<std::size_t>(a)] > 0.0)) continue;
+                uncertainty::DryOutlet d;
+                d.link = j;
+                d.up = a;
+                d.dn = act(dnf);
+                if (d.dn < 0 && slots > 0 && dnf >= 0 && dnf < static_cast<int>(o_of_node.size())) {
+                    const int o = o_of_node[static_cast<std::size_t>(dnf)];
+                    if (o >= 0 && slot_of_o[static_cast<std::size_t>(o)] >= 0) d.dn = na + slot_of_o[static_cast<std::size_t>(o)];
+                }
+                if (uj >= xsp_cache_.size()) continue;
+                const auto ucr = static_cast<std::size_t>(crow);
+                const double nn = ctx_.link_subtypes.conduits.roughness[ucr];
+                const int nbar = std::max(ctx_.link_subtypes.conduits.barrels[ucr], 1);
+                if (!(nn > 0.0)) continue;
+                d.rating = uncertainty::outletNormalRating(conveyance(j), xsp_cache_[uj].y_full,
+                                                           constants::PHI / nn * std::sqrt(std::fabs(S0)) * nbar);
+                if (d.rating.valid) dry.push_back(std::move(d));
+            }
+            static const char* chord_log_path = std::getenv("OPENSWMM_L9_CHORD_LOG");
+            static std::FILE* cf = (chord_log_path && *chord_log_path) ? std::fopen(chord_log_path, "w") : nullptr;
+            std::vector<uncertainty::ChordFire> fires;
+            uncertainty::applyOutletChord(rom1d_man_edges_x_, na, q_ref, flowing, dry, cf ? &fires : nullptr);
+            if (cf) {
+                for (const auto& f : fires)
+                    std::fprintf(cf, "%.1f,%s,%s,%.6g,%.6g,%.6g\n", ctx_.current_time,
+                                 ctx_.node_names.name_of(rom1d_active_map_[static_cast<std::size_t>(f.node)]).c_str(),
+                                 f.dry ? "dry" : "wet", f.q_ref, f.k_edge, f.chord);
+                std::fflush(cf);
+            }
+        }
+    }
+    rom1d_store_slots_ = slots;
+    rom1d_store_Sx_.assign(rom1d_h18_S_.begin(), rom1d_h18_S_.end());
+    rom1d_store_Sx_.insert(rom1d_store_Sx_.end(), slotS.begin(), slotS.end());
+    rom1d_pinned_x_.resize(un + static_cast<std::size_t>(slots), 0);
+    rom1d_l9_ready_ = true;
+
+    // Tie log (diagnostic): OPENSWMM_ADD_SINK_REPORT=1 keeps the first and last time each manhole was tied.
+    static const bool rep = [] { const char* e = std::getenv("OPENSWMM_ADD_SINK_REPORT"); return e && *e == '1'; }();
+    if (rep && !rom1d_store_ties_.empty()) {
+        for (const auto& t : rom1d_store_ties_) {
+            const int full = rom1d_active_map_[static_cast<std::size_t>(t.node)];
+            auto it = rom1d_tie_log_.find(full);
+            if (it == rom1d_tie_log_.end()) rom1d_tie_log_.emplace(full, std::make_pair(ctx_.current_time, ctx_.current_time));
+            else it->second.second = ctx_.current_time;
+        }
+    }
+
+    // The Manning plane.
+    if (!uncertainty::manningPlaneNeeded(rom1d_man_x_)) return;
+    const int nx = na + slots;
+    // R2: conveyance-depth lag. tau per edge (0 = not eligible): a flowing free-surface conduit
+    // between two solved, unpinned active nodes; outfall / store ends, ties, full pipes and
+    // structures pass through unchanged.
+    std::vector<double> lag_tau;
+    {
+        ensureXspCache();
+        lag_tau.assign(rom1d_man_edges_x_.size(), 0.0);
+        const auto& nodes = ctx_.nodes;
+        for (std::size_t k = 0; k < rom1d_man_edges_x_.size(); ++k) {
+            const auto& e = rom1d_man_edges_x_[k];
+            const double kk = e.ju + e.jd;
+            if (!uncertainty::conduitLagEligible(e, na, rom1d_pinned_x_)) continue;
+            const auto uj = static_cast<std::size_t>(e.link);
+            const int crow = ctx_.link_subtypes.conduit_row(e.link);
+            if (crow < 0 || uj >= xsp_cache_.size()) continue;
+            const auto ucr = static_cast<std::size_t>(crow);
+            const XSectParams& xs = xsp_cache_[uj];
+            const double yf = xs.y_full;
+            const double ym = std::clamp(ctx_.links.depth[uj], 0.0, yf > 0.0 ? yf : ctx_.links.depth[uj]);
+            if (!(ym < 0.999 * yf)) continue;
+            const double A = xsect::getAofY(xs, ym), W = xsect::getWofY(xs, ym);
+            if (!(A > 1.0e-9 && W > 1.0e-9)) continue;
+            double L = ctx_.link_subtypes.conduits.mod_length[ucr];
+            if (!(L > 0.0)) L = ctx_.link_subtypes.conduits.length[ucr];
+            const int nb = std::max(ctx_.link_subtypes.conduits.barrels[ucr], 1);
+            const auto upf = static_cast<std::size_t>(rom1d_active_map_[static_cast<std::size_t>(e.up)]);
+            const auto dnf = static_cast<std::size_t>(rom1d_active_map_[static_cast<std::size_t>(e.dn)]);
+            const double fr = (e.q / nb / A) / std::sqrt(constants::GRAVITY * A / W);
+            const double rho = uncertainty::conduitRho(fr, nodes.head[upf] >= nodes.head[dnf]);
+            const double m = uncertainty::conduitMidShare(rho, W, A, e.q, kk);
+            lag_tau[k] = uncertainty::conduitLagTime(m, W, L, nb, kk);
+            rom1d_lag_tau_max_ = std::max(rom1d_lag_tau_max_, lag_tau[k]);
+        }
+    }
+    if (rom1d_man_.step(nx, rom1d_man_edges_x_, rom1d_store_Sx_.data(), dt, &rom1d_pinned_x_,
+                        &lag_tau)) {
+        rom1d_man_psi_.assign(rom1d_man_.psi.begin(), rom1d_man_.psi.begin() + na);
+        rom1d_man_on_ = true;
+        for (double v : rom1d_man_psi_) rom1d_psi_max_ = std::max(rom1d_psi_max_, std::fabs(v));
+        // OPENSWMM_L9_TRACE=<file>: every 600 s, each store slot's level and volume (S*Psi, ft3 per unit coefficient).
+        static std::FILE* tf = [] {
+            const char* e = std::getenv("OPENSWMM_L9_TRACE");
+            std::FILE* f = (e && *e) ? std::fopen(e, "w") : nullptr;
+            if (f) std::fprintf(f, "t_s,slot,outfall,S_ft2,psi,volume_ft3\n");
+            return f;
+        }();
+        if (tf && ctx_.current_time - rom1d_l9_trace_t_ >= 600.0) {
+            rom1d_l9_trace_t_ = ctx_.current_time;
+            for (int o = 0; o < slots; ++o) {
+                const auto k = static_cast<std::size_t>(na + o);
+                if (!(slotS[static_cast<std::size_t>(o)] > 1.0)) continue;
+                std::fprintf(tf, "%.0f,%d,%s,%.6g,%.6g,%.6g\n", ctx_.current_time, o,
+                             ctx_.node_names.name_of(o_nodes[static_cast<std::size_t>(o)]).c_str(),
+                             rom1d_store_Sx_[k], rom1d_man_.psi[k], rom1d_store_Sx_[k] * rom1d_man_.psi[k]);
+            }
+            std::fflush(tf);
+        }
+    }
+}
+
+// ============================================================================
+// stepRom1dAdditiveChannel() — PR H19 full-order additive channel
+// ============================================================================
+//
+// One head-deviation field Psi_p per additive source, shared by all members,
+// advanced one backward-Euler step of S dPsi/dt = -J Psi + dq_p on the
+// flow-response Jacobian (docs/uncertainty/ADDITIVE_CHANNEL.md). Planes:
+//   soft rain   COHERENCE FULL: plane A (NORMAL/LOGNORMAL gages, kappa = c_i)
+//               and plane B (UNIFORM gages, kappa = c_i^B); CORR_LEN: one plane
+//               per spatial mode (kappa = a_im) or per member (materialized);
+//   runoff      built-in 1D RAINFALL multiplier and FORCING_MULT columns: node
+//               runoff, kappa = rm_i * prod(theta_i) - 1;
+//   vectors     registered FORCING_VECTOR sources: node lateral inflow,
+//               kappa = theta_i - 1.
+// Member deviations sum_p kappa_ip Psi_p are added at reconstruction.
+void SWMMEngine::stepRom1dAdditiveChannel(double dt) noexcept {
+    if (!rom1d_ || !rom1d_->is_ready() || dt <= 0.0) return;
+    const int na = static_cast<int>(rom1d_active_map_.size());
+    const auto un = static_cast<std::size_t>(na);
+    const int M = rom1d_->n_ensemble;
+    const auto uM = static_cast<std::size_t>(M);
+    if (na <= 0 || M <= 0) return;
+    computeRom1dStorage();
+    if (rom1d_h18_S_.size() != un) return;
+
+    // Sources (cfs per unit coefficient) and coefficients, plane by plane.
+    std::vector<std::vector<double>> q;       // P x n
+    std::vector<std::vector<double>> kap;     // P x M
+    if (soft_rain_1d_active_ && rom1d_add_qa_.size() == un) {
+        const std::vector<double> cA = rom1d_->softCoefficients(soft_rain_1d_family_a_);
+        const std::vector<double> cB = rom1d_->softCoefficients(uncertainty::DistType::UNIFORM);
+        const bool corr = rom1d_soft_corr_len_ > 0.0 && rom1d_soft_field_built_;
+        const std::vector<double>& qs = soft_rain_1d_has_b_ && !soft_rain_1d_has_a_ ? rom1d_add_qb_ : rom1d_add_qa_;
+        if (corr && rom1d_soft_reduced_) {
+            const int Ks = rom1d_soft_basis_.n_modes();
+            for (int m = 0; m < Ks; ++m) {
+                std::vector<double> f(un), k(uM);
+                for (std::size_t t = 0; t < un; ++t) f[t] = qs[t] * rom1d_soft_psi_[static_cast<std::size_t>(m) * un + t];
+                for (std::size_t i = 0; i < uM; ++i) k[i] = rom1d_soft_a_[i * static_cast<std::size_t>(Ks) + static_cast<std::size_t>(m)];
+                q.push_back(std::move(f)); kap.push_back(std::move(k));
+            }
+        } else if (corr && rom1d_soft_field_.is_spatial()) {
+            for (int i = 0; i < M; ++i) {
+                std::vector<double> f(un), k(uM, 0.0);
+                for (std::size_t t = 0; t < un; ++t) f[t] = qs[t] * rom1d_soft_field_.at(i, static_cast<int>(t));
+                k[static_cast<std::size_t>(i)] = 1.0;
+                q.push_back(std::move(f)); kap.push_back(std::move(k));
+            }
+        } else if (soft_rain_1d_has_a_ && soft_rain_1d_has_b_) {
+            q.push_back(rom1d_add_qa_); kap.push_back(cA);
+            q.push_back(rom1d_add_qb_); kap.push_back(cB);
+        } else {
+            // Single family: its own coefficients (UNIFORM-only networks use plane B).
+            q.push_back(qs); kap.push_back(soft_rain_1d_has_a_ ? cA : cB);
+        }
+    }
+    // Runoff multiplier (built-in 1D RAINFALL) and registered FORCING_MULT
+    // columns scale the same source: member i's runoff is rm_i * prod(theta_i).
+    if (rom1d_->runoff_pert > 0.0 || !rom1d_fmult_cols_.empty()) {
+        std::vector<double> f(un, 0.0), k(uM);
+        const auto& f2a = rom1d_->full_to_active;
+        for (int sc = 0; sc < ctx_.n_subcatches(); ++sc) {
+            const int node = ctx_.subcatches.outlet_node[static_cast<std::size_t>(sc)];
+            const int a = (node >= 0 && node < static_cast<int>(f2a.size())) ? f2a[static_cast<std::size_t>(node)] : -1;
+            if (a >= 0) f[static_cast<std::size_t>(a)] += ctx_.subcatches.runoff[static_cast<std::size_t>(sc)];
+        }
+        for (std::size_t i = 0; i < uM; ++i) {
+            double scale = rom1d_->runoff_mult[i];
+            for (const auto& col : rom1d_fmult_cols_) scale *= col[i];
+            k[i] = scale - 1.0;
+        }
+        q.push_back(std::move(f)); kap.push_back(std::move(k));
+    }
+    for (const auto& col : rom1d_vec_cols_) {
+        std::vector<double> f(un), k(uM);
+        for (std::size_t a = 0; a < un; ++a)
+            f[a] = ctx_.nodes.lat_flow[static_cast<std::size_t>(rom1d_active_map_[a])];
+        for (std::size_t i = 0; i < uM; ++i) k[i] = col[i] - 1.0;
+        q.push_back(std::move(f)); kap.push_back(std::move(k));
+    }
+
+    const int P = static_cast<int>(q.size());
+    // L-9: with the stores the planes live on na + slots unknowns (the lists, S and
+    // the pinned set of stepRom1dManningPlane); the ROM gets the first na entries.
+    // With a store slot the rain planes run on the same system as the Manning plane (slots, ties,
+    // unpinned manholes, storage of the store system); the state is cut back to the na active nodes
+    // for output. Without a slot they run on the na active nodes with their own lists, storage and
+    // the pinned set before the store ties unpin manholes.
+    const bool xl = rom1d_l9_ready_ && rom1d_store_slots_ > 0 &&
+                    rom1d_store_Sx_.size() == un + static_cast<std::size_t>(rom1d_store_slots_) &&
+                    rom1d_pinned_x_.size() == rom1d_store_Sx_.size();
+    const int nx = xl ? na + rom1d_store_slots_ : na;
+    const auto unx = static_cast<std::size_t>(nx);
+    const std::vector<uncertainty::FlowEdge>& lpos = xl ? rom1d_rain_pos_x_ : rom1d_rain_pos_;
+    const std::vector<uncertainty::FlowEdge>& lneg = xl ? rom1d_rain_neg_x_ : rom1d_rain_neg_;
+    const double* Sx = xl ? rom1d_store_Sx_.data() : rom1d_h18_S_.data();
+    const std::vector<char>* pinx = xl ? &rom1d_pinned_x_
+                                       : ((rom1d_rain_pinned_.size() == un) ? &rom1d_rain_pinned_ : &rom1d_fs_pinned_);
+    auto runSplit = [&](const std::vector<std::vector<double>>& qq, const std::vector<std::vector<double>>& kk) -> int {
+        if (!xl) return rom1d_add_split_.step(na, lpos, lneg, Sx, dt, pinx, qq, kk, M);
+        std::vector<std::vector<double>> qe = qq;
+        for (auto& v : qe) v.resize(unx, 0.0);
+        const int npl = rom1d_add_split_.step(nx, lpos, lneg, Sx, dt, pinx, qe, kk, M);
+        if (npl > 0) {
+            std::vector<double> st(static_cast<std::size_t>(npl) * un);
+            for (std::size_t p = 0; p < static_cast<std::size_t>(npl); ++p)
+                std::copy_n(rom1d_add_split_.state.begin() + static_cast<std::ptrdiff_t>(p * unx), un,
+                            st.begin() + static_cast<std::ptrdiff_t>(p * un));
+            rom1d_add_split_.state = std::move(st);
+        }
+        return npl;
+    };
+    // The planes handed to the ROM: the rain planes, then the Manning plane (kappa = x_i).
+    auto handPlanes = [&](int npl) {
+        if (rom1d_man_on_ && rom1d_man_psi_.size() == un && rom1d_man_x_.size() == uM) {
+            std::vector<double> st(static_cast<std::size_t>(npl + 1) * un, 0.0);
+            std::vector<double> kp(uM * static_cast<std::size_t>(npl + 1), 0.0);
+            if (npl > 0) std::copy_n(rom1d_add_state_.begin(), static_cast<std::size_t>(npl) * un, st.begin());
+            std::copy(rom1d_man_psi_.begin(), rom1d_man_psi_.end(), st.begin() + static_cast<std::ptrdiff_t>(npl) * static_cast<std::ptrdiff_t>(un));
+            for (std::size_t i = 0; i < uM; ++i) {
+                for (int p = 0; p < npl; ++p) kp[i * static_cast<std::size_t>(npl + 1) + static_cast<std::size_t>(p)] = rom1d_add_kappa_[i * static_cast<std::size_t>(npl) + static_cast<std::size_t>(p)];
+                kp[i * static_cast<std::size_t>(npl + 1) + static_cast<std::size_t>(npl)] = rom1d_man_x_[i];
+            }
+            rom1d_->setAdditivePlanes(npl + 1, st.data(), kp.data());
+        } else if (npl > 0) {
+            rom1d_->setAdditivePlanes(npl, rom1d_add_state_.data(), rom1d_add_kappa_.data());
+        } else {
+            rom1d_->setAdditivePlanes(0, nullptr, nullptr);
+        }
+    };
+    if (P == 0) {
+        runSplit(q, kap);
+        rom1d_add_np_ = 0;
+        rom1d_add_state_.clear();
+        rom1d_add_kappa_.clear();
+        handPlanes(0);
+        rom1d_->setMemberAdditive(nullptr);
+        return;
+    }
+
+    rom1d_add_edges_ = rom1d_rain_pos_;
+    rom1d_add_edges_neg_ = rom1d_rain_neg_;
+    // O-14: the planes carry the members' extra VOLUME, not their extra head.
+    // Member i's balance is d[V(h + Psi_i) - V(h)]/dt = dq_i - dQ_out,i, whose
+    // first-order form is d(S Psi)/dt = -J Psi + dq with S = dV/dh of the main
+    // run AT THE TIME, so backward Euler is
+    //   (S_new/dt + J) Psi_new = (S_old/dt) Psi_old + dq.
+    // Holding Psi across a change of S (S dPsi/dt) books (S_new - S_old) Psi_old
+    // of water that no member has: at a pipe crown S jumps between MIN_SURFAREA
+    // and half the top-width area of the attached pipes, so every surcharge
+    // burst that recedes creates extra water out of nothing. Bellinge 1D smoke,
+    // 06:19-06:50 (2026-11-18, PORT_HAMILTONIAN O-14): plane volume 120,000 ->
+    // 290,000 ft^3 per unit coefficient while the sources added 31,000 and the
+    // Monte Carlo's extra network storage per +20 % rain was 12,000-47,000 ft^3;
+    // carried as volume, the plane holds 25,000-60,000.
+    // O-16b (docs/uncertainty/O16_PLANE_SINKS.md): every plane is carried in two
+    // halves, Psi+ for kappa > 0 and Psi- for kappa < 0, each on its own edge
+    // list (one-sided secants of threshold outlets and pumps, d- = 0 for a
+    // closed outlet or dry pipe). Where the lists coincide and the halves never
+    // differed this is the single-plane channel bit for bit (SignSplitPlanes).
+    const int np = runSplit(q, kap);
+    rom1d_add_sweeps_ = rom1d_add_split_.sweeps;
+    rom1d_add_np_ = np;
+    rom1d_add_state_ = rom1d_add_split_.state;
+    rom1d_add_kappa_ = rom1d_add_split_.kappa;
+    // Plane trace (diagnostic only, PORT_HAMILTONIAN O-14): with
+    // OPENSWMM_ADD_DUMP_NODES=name,... and OPENSWMM_PH_DUMP_DIR set, every
+    // routing step writes one row per named node to <dir>/plane_trace.csv:
+    // main-run head, depth and rim, overflow, pinned flag, storage S, the
+    // plane-0 source dq (cfs per unit coefficient), the summed runoff of the
+    // node's soft-rain contributions, plane 0's level Psi after the step, and
+    // every incident flow-response edge (link, role, q, ju, jd, d). From
+    // OPENSWMM_PH_DUMP_T0 (s) on. Unset, nothing changes.
+    {
+        static std::FILE* pf = nullptr;
+        static std::vector<std::pair<int, std::string>> pn;
+        static double pt0 = 0.0;
+        static bool pinit = false;
+        if (!pinit) {
+            pinit = true;
+            const char* nl = std::getenv("OPENSWMM_ADD_DUMP_NODES");
+            const char* dd = std::getenv("OPENSWMM_PH_DUMP_DIR");
+            if (nl && *nl && dd && *dd) {
+                if (const char* t0 = std::getenv("OPENSWMM_PH_DUMP_T0")) pt0 = std::atof(t0);
+                const auto& f2a = rom1d_->full_to_active;
+                std::string all(nl), tok;
+                for (std::size_t k = 0; k <= all.size(); ++k) {
+                    if (k == all.size() || all[k] == ',') {
+                        const int full = ctx_.node_names.find(tok);
+                        const int a = (full >= 0 && full < static_cast<int>(f2a.size())) ? f2a[static_cast<std::size_t>(full)] : -1;
+                        if (a >= 0) pn.emplace_back(a, tok);
+                        if (tok == "*")
+                            for (int b = 0; b < static_cast<int>(rom1d_active_map_.size()); ++b)
+                                pn.emplace_back(b, ctx_.node_names.name_of(rom1d_active_map_[static_cast<std::size_t>(b)]));
+                        tok.clear();
+                    } else tok.push_back(all[k]);
+                }
+                std::error_code ec;
+                std::filesystem::create_directories(dd, ec);
+                pf = std::fopen((std::string(dd) + "/plane_trace.csv").c_str(), "w");
+                if (pf) std::fprintf(pf, "t_s,node,head,depth,rim,overflow,pinned,S,dq,runoff,psi,psi_neg,edges\n");
+            }
+        }
+        static const double pt1 = std::getenv("OPENSWMM_PH_DUMP_T1") ? std::atof(std::getenv("OPENSWMM_PH_DUMP_T1")) : 1.0e300;
+        if (pf && ctx_.current_time >= pt0 && ctx_.current_time <= pt1) {
+            for (const auto& [a, name] : pn) {
+                const auto ua = static_cast<std::size_t>(a);
+                const auto ui = static_cast<std::size_t>(rom1d_active_map_[ua]);
+                double ro = 0.0;
+                if (ua + 1 < rom1d_soft_off_.size())
+                    for (int k = rom1d_soft_off_[ua]; k < rom1d_soft_off_[ua + 1]; ++k) {
+                        const int sidx = rom1d_soft_sub_[static_cast<std::size_t>(k)];
+                        if (sidx >= 0) ro += ctx_.subcatches.runoff[static_cast<std::size_t>(sidx)];
+                    }
+                // psi_neg: plane 0's lower half after the O-16b split (= psi before it).
+                const double psi_neg = (rom1d_add_np_ == 2 * rom1d_add_split_.n_src && rom1d_add_split_.n_src > 0)
+                                           ? rom1d_add_state_[static_cast<std::size_t>(rom1d_add_split_.n_src) * rom1d_active_map_.size() + ua]
+                                           : rom1d_add_state_[ua];
+                std::fprintf(pf, "%.1f,%s,%.4f,%.4f,%.4f,%.4g,%d,%.4g,%.5g,%.5g,%.5g,%.5g,", ctx_.current_time, name.c_str(),
+                             ctx_.nodes.head[ui], ctx_.nodes.depth[ui],
+                             ctx_.nodes.invert_elev[ui] + ctx_.nodes.full_depth[ui], ctx_.nodes.overflow[ui],
+                             (ua < rom1d_fs_pinned_.size() && rom1d_fs_pinned_[ua]) ? 1 : 0, rom1d_h18_S_[ua],
+                             q[0][ua], ro, rom1d_add_state_[ua], psi_neg);
+                for (std::size_t ke = 0; ke < rom1d_add_edges_.size(); ++ke) {
+                    const auto& e = rom1d_add_edges_[ke];
+                    if (e.up != a && e.dn != a) continue;
+                    const double dm = ke < rom1d_add_edges_neg_.size() ? rom1d_add_edges_neg_[ke].d : e.d;
+                    std::fprintf(pf, "%s%s:q%.4g:u%.4g:d%.4g:k%.4g:m%.4g;", e.up == a ? ">" : "<",
+                                 ctx_.link_names.name_of(e.link).c_str(), e.q, e.ju, e.jd, e.d, dm);
+                }
+                std::fputc('\n', pf);
+            }
+        }
+    }
+    // The per-member path reads the planes as handed to the ROM: with the split,
+    // 2P planes (each source twice, kappa+ then kappa-), so its linear nodes'
+    // plane level is u_i = sum_p kappa+_ip Psi+_p + kappa-_ip Psi-_p.
+    if (np == P) {
+        stepRom1dStorageMembers(dt, q, kap);
+    } else {
+        std::vector<std::vector<double>> q2(q), kap2;
+        q2.insert(q2.end(), q.begin(), q.end());
+        kap2.reserve(static_cast<std::size_t>(np));
+        for (int h = 0; h < 2; ++h)
+            for (int p = 0; p < P; ++p) {
+                std::vector<double> k(uM, 0.0);
+                for (std::size_t i = 0; i < uM; ++i) k[i] = rom1d_add_kappa_[i * static_cast<std::size_t>(np) + static_cast<std::size_t>(h * P + p)];
+                kap2.push_back(std::move(k));
+            }
+        stepRom1dStorageMembers(dt, q2, kap2);
+    }
+    handPlanes(np);
+    accumulateRom1dSinks();
+}
+
+// O-16 sink counter (diagnostic only): with OPENSWMM_ADD_SINK_REPORT=1, every
+// routing step counts, per active node, the members whose unclamped level
+// (main run + sum_p kappa_ip Psi_p + per-member correction) lies more than
+// 0.05 ft below the invert, and keeps the deepest such depth and the largest
+// member deviation above the main run. Printed by end(). Unset, nothing runs.
+void SWMMEngine::accumulateRom1dSinks() noexcept {
+    static const bool on = [] { const char* e = std::getenv("OPENSWMM_ADD_SINK_REPORT"); return e && *e == '1'; }();
+    if (!on || !rom1d_) return;
+    const auto un = rom1d_active_map_.size();
+    const auto uM = static_cast<std::size_t>(rom1d_->n_ensemble);
+    const auto uP = static_cast<std::size_t>(std::max(rom1d_add_np_, 0));
+    if (uP == 0 || rom1d_add_state_.size() != uP * un || rom1d_add_kappa_.size() != uM * uP) return;
+    if (rom1d_sink_cnt_.size() != un) {
+        rom1d_sink_cnt_.assign(un, 0);
+        rom1d_sink_min_.assign(un, 0.0);
+        rom1d_sink_max_.assign(un, 0.0);
+    }
+    const bool corr = rom1d_nl_enabled_ && rom1d_corr_.size() == uM * un;
+    for (std::size_t a = 0; a < un; ++a) {
+        const auto ui = static_cast<std::size_t>(rom1d_active_map_[a]);
+        const double d0 = ctx_.nodes.head[ui] - ctx_.nodes.invert_elev[ui];
+        for (std::size_t i = 0; i < uM; ++i) {
+            double v = corr ? rom1d_corr_[i * un + a] : 0.0;
+            for (std::size_t p = 0; p < uP; ++p) v += rom1d_add_kappa_[i * uP + p] * rom1d_add_state_[p * un + a];
+            const double d = d0 + v;
+            if (d < -0.05) {
+                ++rom1d_sink_cnt_[a];
+                rom1d_sink_min_[a] = std::min(rom1d_sink_min_[a], d);
+            }
+            rom1d_sink_max_[a] = std::max(rom1d_sink_max_[a], v);
+        }
+    }
+}
+
+// ============================================================================
+// stepRom1dStorageMembers() — per-member stores and ports
+// ============================================================================
+//
+// docs/uncertainty/PH_STORES_AND_PORTS.md (PORT_HAMILTONIAN phase 5). The shared
+// planes give member i the extra head kappa_i·Psi everywhere, one straight-line
+// slope per link. Behind an outlet that starts at a level (weir crest, flow
+// brake, a pipe that ends above the next manhole's water) that slope is zero or
+// near zero at the main run's level, so the extra water piles up for the whole
+// storm (Bellinge G72R basins, 2026-10-24: 1–3 m bands against 5–13 mm in the
+// Monte Carlo).
+//
+// Here every member takes one implicit step of its own water balance on the
+// whole active network (uncertainty::PortGraph): admitted nodes are stores with
+// a member-level volume V(h) (SWMM's surface-area function, integrated); every
+// link touching one is a monotone port with its own rating
+// (uncertainty/RomStorePorts.hpp: structure and pump tables at the member's
+// level, free-end and raised-end pipes, dry pipes, rim overflow, the street
+// orifice); every other link is the planes' edge. Each link is booked once, so a
+// store's level travels upstream through the plane edges' backwater and its
+// outflow arrives downstream in the same solve; the correction handed to the
+// ROM is C_i = z_i − kappa_i·Psi.
+//
+// Stability: the ports are monotone and conservative, so the step is an
+// M-function — unique, order-preserving, non-expansive in l1 of volume
+// differences. The quadratic energy ½ zᵀ S z is NOT monotone for one-way ports
+// (weir, free outlet, supercritical pipe, pump: note §2.2), so it is not the
+// stability notion here.
+// The street pond over a coupled manhole is a store of the same solve (O-3):
+// linear volume a_pond·p, joined to the manhole by the orifice two-port
+// (RomStorePorts.hpp orificePortFlow), no inner integration.
+// Approximations kept: structure ratings hold the downstream node at the main
+// run (no member submergence); the pond's own 2D dynamics within the step
+// (rain, overland flow) stay with the 2D ROM, the pond store carries only the
+// exchange; rim overflow is a loss (no ponding).
+namespace {
+double conveyance1d(const XSectParams& xs, double y) {
+    const double a = xsect::getAofY(xs, y);
+    const double r = xsect::getRofY(xs, y);
+    return (a > 0.0 && r > 0.0) ? a * std::pow(r, 2.0 / 3.0) : 0.0;
+}
+}  // namespace
+
+void SWMMEngine::stepRom1dStorageMembers(double dt, const std::vector<std::vector<double>>& q,
+                                         const std::vector<std::vector<double>>& kap) noexcept {
+    namespace PP = uncertainty::ports;
+    using uncertainty::PortGraph;
+    const int na = static_cast<int>(rom1d_active_map_.size());
+    const auto un = static_cast<std::size_t>(na);
+    const int M = rom1d_->n_ensemble;
+    const auto uM = static_cast<std::size_t>(M);
+    const auto P = q.size();
+    const auto& f2a = rom1d_->full_to_active;
+    auto act = [&](int full) -> int {
+        return (full >= 0 && full < static_cast<int>(f2a.size())) ? f2a[static_cast<std::size_t>(full)] : -1;
+    };
+    if (!rom1d_nl_init_) {
+        rom1d_nl_init_ = true;
+        rom1d_nl_nodes_.clear();
+        // Storage nodes with a structure outlet (weir, orifice, outlet): the
+        // candidates whose outflow starts at a level. Pipe outlets are checked
+        // every step (a pipe ending above the next node's water, or a dry pipe).
+        rom1d_nl_struct_.assign(un, 0);
+        for (int j = 0; j < ctx_.n_links(); ++j) {
+            const auto uj = static_cast<std::size_t>(j);
+            const LinkType t = ctx_.links.type[uj];
+            if (t != LinkType::WEIR && t != LinkType::ORIFICE && t != LinkType::OUTLET) continue;
+            // The structure's upstream node drains over it; its downstream
+            // node only receives (G71F04R sits below a weir, 2026-10-24).
+            const int nd = ctx_.links.node1[uj];
+            const int a = act(nd);
+            if (a >= 0 && ctx_.nodes.type[static_cast<std::size_t>(nd)] == NodeType::STORAGE)
+                rom1d_nl_struct_[static_cast<std::size_t>(a)] = 1;
+        }
+        // ... and storage nodes drained by a pipe whose far end is raised
+        // above the node's floor, and the node at that raised end: the
+        // raised-end two-port is defined by geometry, so both stores exist from
+        // the start (Bellinge G72R83B: the pipe climbs 1.78 m to its end in G72UD11).
+        for (int j = 0; j < ctx_.n_links(); ++j) {
+            const auto uj = static_cast<std::size_t>(j);
+            if (ctx_.links.type[uj] != LinkType::CONDUIT) continue;
+            for (int end = 0; end < 2; ++end) {
+                const int nd = end == 0 ? ctx_.links.node1[uj] : ctx_.links.node2[uj];
+                const int far = end == 0 ? ctx_.links.node2[uj] : ctx_.links.node1[uj];
+                if (nd < 0 || far < 0 || act(nd) < 0) continue;
+                if (ctx_.nodes.type[static_cast<std::size_t>(nd)] != NodeType::STORAGE) continue;
+                const double off_far = end == 0 ? ctx_.links.offset2[uj] : ctx_.links.offset1[uj];
+                const double z_far = ctx_.nodes.invert_elev[static_cast<std::size_t>(far)] + off_far;
+                if (off_far > 0.1 && z_far > ctx_.nodes.invert_elev[static_cast<std::size_t>(nd)] + 0.1) {
+                    rom1d_nl_struct_[static_cast<std::size_t>(act(nd))] = 1;
+                    if (act(far) >= 0) rom1d_nl_struct_[static_cast<std::size_t>(act(far))] = 1;
+                }
+            }
+        }
+        // The admission closure's link table (O-8): conduits are free two-way
+        // links, except the raised-end pipes above; pumps and structures are
+        // one-way. An end that is not an active node is an outfall (-1).
+        rom1d_cl_links_.clear();
+        for (int j = 0; j < ctx_.n_links(); ++j) {
+            const auto uj = static_cast<std::size_t>(j);
+            uncertainty::ClosureLink cl;
+            cl.a = act(ctx_.links.node1[uj]);
+            cl.b = act(ctx_.links.node2[uj]);
+            if (cl.a < 0 && cl.b < 0) continue;
+            const LinkType t = ctx_.links.type[uj];
+            if (t != LinkType::CONDUIT) {
+                cl.kind = uncertainty::ClosureLink::ONE_WAY;
+            } else {
+                for (int end = 0; end < 2; ++end) {
+                    const int nd = end == 0 ? ctx_.links.node1[uj] : ctx_.links.node2[uj];
+                    const int far = end == 0 ? ctx_.links.node2[uj] : ctx_.links.node1[uj];
+                    if (nd < 0 || far < 0 || act(nd) < 0) continue;
+                    if (ctx_.nodes.type[static_cast<std::size_t>(nd)] != NodeType::STORAGE) continue;
+                    const double off_far = end == 0 ? ctx_.links.offset2[uj] : ctx_.links.offset1[uj];
+                    const double z_far = ctx_.nodes.invert_elev[static_cast<std::size_t>(far)] + off_far;
+                    if (off_far > 0.1 && z_far > ctx_.nodes.invert_elev[static_cast<std::size_t>(nd)] + 0.1)
+                        cl.kind = uncertainty::ClosureLink::RAISED;
+                }
+            }
+            rom1d_cl_links_.push_back(cl);
+        }
+        rom1d_cl_count_ = static_cast<std::size_t>(-1);
+        rom1d_nl_y_.clear();
+        rom1d_corr_.assign(uM * un, 0.0);
+        rom1d_mem_z_.clear();
+        rom1d_mem_dv_.clear();
+        rom1d_mem_np_ = -1;
+        rom1d_node_links_.assign(static_cast<std::size_t>(ctx_.n_nodes()), {});
+        for (int j = 0; j < ctx_.n_links(); ++j)
+            for (int nd : {ctx_.links.node1[static_cast<std::size_t>(j)], ctx_.links.node2[static_cast<std::size_t>(j)]})
+                if (nd >= 0 && nd < ctx_.n_nodes()) rom1d_node_links_[static_cast<std::size_t>(nd)].push_back(j);
+        rom1d_cp_of_active_.assign(un, -1);
+#ifdef OPENSWMM_HAS_2D
+        const auto& cps = surface_router_.nodeCouplingPoints();
+        for (std::size_t k = 0; k < cps.size(); ++k) {
+            const int nd = cps[k].node_idx;
+            if (cps[k].is_outfall || cps[k].cell_idx < 0 || act(nd) < 0) continue;
+            rom1d_cp_of_active_[static_cast<std::size_t>(act(nd))] = static_cast<int>(k);
+        }
+#endif
+    }
+    if (!rom1d_nl_enabled_ || P == 0) { rom1d_->setMemberAdditive(nullptr); return; }
+
+    // Members' shared-plane deviation u_i = Σ_p kappa_ip Psi_p (this step).
+    std::vector<double> u(uM * un, 0.0);
+    for (std::size_t p = 0; p < P; ++p) {
+        const double* psi = &rom1d_add_state_[p * un];
+        for (std::size_t i = 0; i < uM; ++i) {
+            const double k = (i < kap[p].size()) ? kap[p][i] : 0.0;
+            if (k == 0.0) continue;
+            double* ui = &u[i * un];
+            for (std::size_t t = 0; t < un; ++t) ui[t] += k * psi[t];
+        }
+    }
+    // Member state z^n: the planes restart at zero when their count changes, and so do the members.
+    // (The O-16b split doubles the planes handed over without restarting them:
+    // the state belongs to the source count.)
+    if (rom1d_mem_np_ != rom1d_add_split_.n_src || rom1d_mem_z_.size() != uM * un) {
+        rom1d_mem_np_ = rom1d_add_split_.n_src;
+        rom1d_mem_z_.assign(uM * un, 0.0);
+        rom1d_mem_dv_.clear();
+        rom1d_store_W_.clear();
+    }
+    std::vector<int> nl_of(un, -1);
+    for (std::size_t b = 0; b < rom1d_nl_nodes_.size(); ++b) nl_of[static_cast<std::size_t>(rom1d_nl_nodes_[b])] = static_cast<int>(b);
+    auto isA = [&](int a) { return a >= 0 && nl_of[static_cast<std::size_t>(a)] >= 0; };
+    auto admit = [&](int a) {
+        nl_of[static_cast<std::size_t>(a)] = static_cast<int>(rom1d_nl_nodes_.size());
+        rom1d_nl_nodes_.push_back(a);
+        // Diagnostic (O-8): members that are already below the invert when
+        // their node becomes a store carry that deficit into it.
+        const auto uf = static_cast<std::size_t>(rom1d_active_map_[static_cast<std::size_t>(a)]);
+        const double d0 = ctx_.nodes.head[uf] - ctx_.nodes.invert_elev[uf];
+        long below = 0;
+        for (std::size_t i = 0; i < uM && (i + 1) * un <= rom1d_mem_z_.size(); ++i)
+            if (d0 + rom1d_mem_z_[i * un + static_cast<std::size_t>(a)] < -0.05) ++below;
+        if (below > 0) {
+            rom1d_pg_admit_below_ += below;
+            if (rom1d_pg_admit_below_node_.size() != un) rom1d_pg_admit_below_node_.assign(un, 0);
+            rom1d_pg_admit_below_node_[static_cast<std::size_t>(a)] += below;
+        }
+    };
+    // Storage nodes join when an outlet starts at a level: a structure, a pipe
+    // that ends above the next node's water, or a pipe the main run leaves
+    // dry. A storage node draining through plain flowing pipes stays in the
+    // planes: the straight line is right there. Once in, they stay (sticky:
+    // swapping a link between its linear and its nonlinear law at z != 0
+    // would inject volume). A node with a rule-switched pump is admitted with
+    // the pump at the main run's setting ((b1), note §2.5).
+    {
+        std::vector<char> thr(rom1d_nl_struct_.begin(), rom1d_nl_struct_.end());
+        thr.resize(un, 0);
+        for (const auto& ed : rom1d_add_edges_) {
+            if (ed.up < 0 || ed.link < 0) continue;
+            const auto uu = static_cast<std::size_t>(ed.up);
+            const int fu = rom1d_active_map_[uu];
+            if (ctx_.nodes.type[static_cast<std::size_t>(fu)] != NodeType::STORAGE) continue;
+            const auto lj = static_cast<std::size_t>(ed.link);
+            if (ctx_.links.type[lj] != LinkType::CONDUIT) continue;
+            if (!ed.conduit) {   // a dry pipe below a node that holds water
+                if (ctx_.nodes.depth[static_cast<std::size_t>(fu)] > 0.03) thr[uu] = 1;
+                continue;
+            }
+            const int fd = ed.dn >= 0 ? rom1d_active_map_[static_cast<std::size_t>(ed.dn)] : -1;
+            if (fd < 0) continue;
+            const double off_dn = (ctx_.links.node2[lj] == fd) ? ctx_.links.offset2[lj] : ctx_.links.offset1[lj];
+            const double z_end = ctx_.nodes.invert_elev[static_cast<std::size_t>(fd)] + off_dn;
+            if (z_end > ctx_.nodes.head[static_cast<std::size_t>(fd)]) thr[uu] = 1;   // pours over a raised end
+        }
+        for (int a = 0; a < na; ++a)
+            if (thr[static_cast<std::size_t>(a)] && nl_of[static_cast<std::size_t>(a)] < 0) admit(a);
+    }
+    // Coupled manholes join when a member can reach the street, when the
+    // street above them holds water, or when they overflow; once in, they stay
+    // (ADDITIVE_CHANNEL.md §8).
+#ifdef OPENSWMM_HAS_2D
+    twoD::SpectralROM* rom2d = surface_router_.rom();
+    const bool coupled = rom2d && rom2d->is_ready() && !rom1d_cp_of_active_.empty();
+    constexpr double kFt = 0.3048;
+    if (coupled) {
+        const auto& cps = surface_router_.nodeCouplingPoints();
+        const auto& mesh = surface_router_.mesh();
+        for (int a = 0; a < na; ++a) {
+            const auto ua = static_cast<std::size_t>(a);
+            const int k = rom1d_cp_of_active_[ua];
+            if (k < 0 || nl_of[ua] >= 0 || static_cast<std::size_t>(k) >= cps.size()) continue;
+            const auto full = static_cast<std::size_t>(rom1d_active_map_[ua]);
+            const double sig = (ua < rom1d_->q95.size()) ? 0.5 * (rom1d_->q95[ua] - rom1d_->q05[ua]) : 0.0;
+            const double z = mesh.tri_cz[static_cast<std::size_t>(cps[static_cast<std::size_t>(k)].cell_idx)];
+            const bool near = (ctx_.nodes.head[full] + std::max(sig, 0.0)) * kFt >= z - 0.10 ||
+                              rom2d->detCouplingDepth(static_cast<std::size_t>(k)) > 0.01 ||
+                              (full < ctx_.nodes.overflow.size() && ctx_.nodes.overflow[full] > 0.0);
+            if (near) admit(a);
+        }
+    }
+#endif
+    // Admission closure (O-8, uncertainty/RomAdmissionClosure.hpp): a node that
+    // exchanges water with the rest only through floored or one-way ports (a
+    // line into an admitted store, a raised end, a pump, a structure) has no
+    // linear path to an outfall, so a member's deficit there can only go below
+    // its invert; it becomes a store with a floor, recursively. Sticky, like
+    // every admission; re-run whenever the admitted set grew.
+    static const bool closure_off = [] { const char* e = std::getenv("OPENSWMM_PH_NO_CLOSURE"); return e && *e == '1'; }();   // diagnostic A/B only
+    if (!closure_off && rom1d_nl_nodes_.size() != rom1d_cl_count_) {
+        std::vector<char> adm(un, 0);
+        for (int a : rom1d_nl_nodes_) adm[static_cast<std::size_t>(a)] = 1;
+        const auto add = uncertainty::admissionClosure(na, rom1d_cl_links_, adm);
+        for (int a : add) admit(a);
+        rom1d_cl_added_ += static_cast<long>(add.size());
+        rom1d_cl_count_ = rom1d_nl_nodes_.size();
+    }
+    // No admitted node: F is the plane system scaled by kappa_i, so C = 0
+    // exactly (bit-identical to per-member off).
+    if (rom1d_nl_nodes_.empty()) { rom1d_mem_z_ = u; rom1d_pg_S_prev_ = rom1d_h18_S_; rom1d_->setMemberAdditive(nullptr); return; }
+    const auto nb = rom1d_nl_nodes_.size();
+    const auto& nodes = ctx_.nodes;
+    const auto& links = ctx_.links;
+    auto fullOf = [&](int a) { return rom1d_active_map_[static_cast<std::size_t>(a)]; };
+    auto offAt = [&](std::size_t lj, int full) { return links.node1[lj] == full ? links.offset1[lj] : links.offset2[lj]; };
+    auto otherEnd = [&](std::size_t lj, int full) { return links.node1[lj] == full ? links.node2[lj] : links.node1[lj]; };
+
+    // ---- the port graph of this step (shared by members) ----
+    PortGraph& g = rom1d_pg_;
+    g.resize(na);
+    g.dt = dt;
+    for (std::size_t t = 0; t < un; ++t) {
+        g.S[t] = std::max(rom1d_h18_S_[t], 1.0e-6);
+        g.pinned[t] = (t < rom1d_fs_pinned_.size() && rom1d_fs_pinned_[t] && nl_of[t] < 0) ? 1 : 0;
+        g.level[t] = ctx_.nodes.head[static_cast<std::size_t>(rom1d_active_map_[t])];   // main-run level h* (ft): the fp floor's scale
+    }
+    // Level range the members span at node a (the rating tables' half-range).
+    auto spanAt = [&](int a) {
+        double ymax = 0.0;
+        if (a >= 0)
+            for (std::size_t i = 0; i < uM; ++i)
+                ymax = std::max({ymax, std::fabs(rom1d_mem_z_[i * un + static_cast<std::size_t>(a)]),
+                                 std::fabs(u[i * un + static_cast<std::size_t>(a)])});
+        return std::max(0.1, 2.0 * ymax + 0.1);
+    };
+    // Stores. A member's water at an admitted node is V(d*) + dV: one absolute
+    // volume curve V(depth) = ∫ A, A = node surface area + ½·top width·length
+    // of attached conduits (SWMM's surface-area rule at the member's level),
+    // floored at MIN_SURFAREA, so "a member's water >= 0" is exactly "its level
+    // >= the invert", which is what the ports' dry factors hold.
+    // The main run's own volume change over a step, V(d*_new) − V(d*_old), is
+    // not exactly dt × its net inflow through the links the ports are anchored
+    // on (the dynamic-wave level carries the conduits' own storage, lagged
+    // areas, flap/surcharge weir terms). The unaccounted change m belongs to the
+    // storage function: it is shared by every member in proportion to its water,
+    // i.e. dV is carried scaled by s = (V(d*_new) − dt·net*) / V(d*_old) = 1 + m/V(d*_old),
+    // on a loss AND on a gain (O-15). The earlier rule clamped s ≤ 1: a loss shrank
+    // every deviation, a gain left it, so an alternating mismatch ratcheted the
+    // band narrower (G72UD11: product 0.51 over 526 loss / 317 gain steps). With
+    // s on both sides the product over a cycle that returns the main run's water
+    // is exactly 1 (loss m then gain m: (W−m)/W · W/(W−m)). Measured against the
+    // additive alternative (dV unchanged, mismatch added to every member alike):
+    // the raised-end basin gate R falls 0.952 → 0.624, so the proportional share
+    // stays. A member cannot hold negative water: the carried dV is bounded below
+    // by −V(d*_new) (carryStoreVolume; monotone, zero stays zero). s is 1 while the
+    // main run's water is below the dry threshold, where V(d*_old) is not a divisor.
+    std::vector<double> d_eff(un, std::numeric_limits<double>::quiet_NaN());
+    std::vector<double> store_sc(nb, 1.0);
+    std::vector<double> store_floor(nb, 0.0);   // lower bound of the carried dV: minus the main run's water after the step
+    rom1d_pg_wold_.assign(nb, 0.0);
+    {
+        const int unit_sys = ucf::getUnitSystem(static_cast<int>(ctx_.options.flow_units));
+        const double s_min = romMinSurfAreaFt2(ctx_.options);
+        const std::size_t nW = rom1d_store_W_.size();
+        for (std::size_t b = 0; b < nb; ++b) {
+            const int a = rom1d_nl_nodes_[b];
+            const int fu = fullOf(a);
+            const auto ufu = static_cast<std::size_t>(fu);
+            auto area = [&](double depth) {
+                double ar = std::max(node::getSurfArea(nodes, fu, std::max(depth, 0.0), &ctx_.tables, unit_sys, &ctx_.node_subtypes), 0.0);
+                for (int j : rom1d_node_links_[ufu]) {
+                    const auto uj = static_cast<std::size_t>(j);
+                    if (links.type[uj] != LinkType::CONDUIT || uj >= xsp_cache_.size()) continue;
+                    const int crow = ctx_.link_subtypes.conduit_row(j);
+                    if (crow < 0) continue;
+                    const auto ucr = static_cast<std::size_t>(crow);
+                    const XSectParams& xs = xsp_cache_[uj];
+                    const double y = std::clamp(depth - offAt(uj, fu), 0.0, xs.y_full > 0.0 ? xs.y_full : 0.0);
+                    double L = ctx_.link_subtypes.conduits.mod_length[ucr];
+                    if (!(L > 0.0)) L = ctx_.link_subtypes.conduits.length[ucr];
+                    const int nbar = std::max(ctx_.link_subtypes.conduits.barrels[ucr], 1);
+                    const double w = xsect::getWofY(xs, y);
+                    if (w > 0.0) ar += 0.5 * w * L * nbar;
+                }
+                return std::max(ar, s_min);
+            };
+            // Absolute curve on a uniform depth grid from the invert, past the rim.
+            const double d_star = std::max(nodes.head[ufu] - nodes.invert_elev[ufu], 0.0);
+            const double top = std::max({nodes.full_depth[ufu] + std::max(nodes.sur_depth[ufu], 0.0), d_star, 1.0}) + 2.0 * spanAt(a);
+            constexpr int G = 128;
+            const double hd = top / G;
+            std::vector<double> Vg(G + 1, 0.0), Ag(G + 1);
+            for (int m = 0; m <= G; ++m) Ag[static_cast<std::size_t>(m)] = area(m * hd);
+            for (int m = 1; m <= G; ++m)
+                Vg[static_cast<std::size_t>(m)] = Vg[static_cast<std::size_t>(m) - 1] + 0.5 * (Ag[static_cast<std::size_t>(m)] + Ag[static_cast<std::size_t>(m) - 1]) * hd;
+            auto Vabs = [Vg, Ag, hd](double d, double* ar) {
+                if (d <= 0.0) { if (ar) *ar = Ag[0]; return Ag[0] * d; }   // below the invert: the floor area (negative water)
+                const double x = d / hd;
+                const auto k = std::min(static_cast<std::size_t>(x), Vg.size() - 2);
+                const double slope = (Vg[k + 1] - Vg[k]) / hd;
+                if (ar) *ar = slope;
+                return Vg[k] + slope * (d - static_cast<double>(k) * hd);
+            };
+            const double Wnew = Vabs(d_star, nullptr);
+            if (b < nW) {
+                rom1d_pg_wold_[b] = rom1d_store_W_[b];
+                double net = ufu < nodes.lat_flow.size() ? nodes.lat_flow[ufu] : 0.0;
+                for (int j : rom1d_node_links_[ufu]) {
+                    const auto uj = static_cast<std::size_t>(j);
+                    if (links.node2[uj] == fu) net += links.flow[uj];
+                    if (links.node1[uj] == fu) net -= links.flow[uj];
+                }
+                if (ufu < nodes.overflow.size()) net -= std::max(nodes.overflow[ufu], 0.0);
+                store_sc[b] = PP::storeCarryScale(rom1d_store_W_[b], Wnew - dt * net, Ag[0] * PP::kDeltaDry);
+                rom1d_pg_rescale_max_ = std::max(rom1d_pg_rescale_max_, std::fabs(store_sc[b] - 1.0));
+                rom1d_store_W_[b] = Wnew;
+            } else {
+                rom1d_store_W_.push_back(Wnew);
+            }
+            store_floor[b] = -std::max(Wnew, 0.0);
+            const double de = d_star;
+            if (b >= nW) rom1d_pg_wold_[b] = Wnew;
+            d_eff[static_cast<std::size_t>(a)] = de;
+            const double V0 = Vabs(de, nullptr);
+            PortGraph::Store st;
+            st.dV = [Vabs, de, V0](double z, double* ar) {
+                const double v = Vabs(de + z, ar);
+                return z == 0.0 ? 0.0 : v - V0;
+            };
+            g.store_of[static_cast<std::size_t>(a)] = static_cast<int>(b);
+            g.stores.push_back(std::move(st));
+        }
+    }
+    // Newly admitted stores start from the member's present level.
+    for (std::size_t b = rom1d_mem_dv_.size() / std::max<std::size_t>(uM, 1); b < nb; ++b) {
+        const auto a = static_cast<std::size_t>(rom1d_nl_nodes_[b]);
+        for (std::size_t i = 0; i < uM; ++i) rom1d_mem_dv_.push_back(g.stores[b].dV(rom1d_mem_z_[i * un + a], nullptr));
+    }
+    // Main-run depth at an active node, for the dry factor a member's outflow
+    // from a store carries (the accounted depth d_eff at a store).
+    auto depthAt = [&](int a) {
+        if (a < 0) return 0.0;
+        if (std::isfinite(d_eff[static_cast<std::size_t>(a)])) return d_eff[static_cast<std::size_t>(a)];
+        const auto uf = static_cast<std::size_t>(fullOf(a));
+        return nodes.head[uf] - nodes.invert_elev[uf];
+    };
+    // Monotone envelope of a conduit's conveyance A·R^(2/3) (circular falls above ≈0.94 D).
+    struct KEnv {
+        const XSectParams* xs = nullptr;
+        double yfull = 0.0, dy = 0.0;
+        std::vector<double> km;
+        double eval(double y) const {
+            if (!xs || !(yfull > 0.0) || km.empty()) return 0.0;
+            y = std::clamp(y, 0.0, yfull);
+            const auto m = std::min(static_cast<std::size_t>(y / dy), km.size() - 1);
+            return std::max(conveyance1d(*xs, y), km[m]);
+        }
+    };
+    auto kenv = [&](std::size_t lj) {
+        KEnv e;
+        if (lj >= xsp_cache_.size()) return e;
+        e.xs = &xsp_cache_[lj];
+        e.yfull = e.xs->y_full;
+        if (!(e.yfull > 0.0)) return e;
+        constexpr int G = 64;
+        e.dy = e.yfull / G;
+        e.km.resize(G + 1);
+        double run = 0.0;
+        for (int m = 0; m <= G; ++m) { run = std::max(run, conveyance1d(*e.xs, m * e.dy)); e.km[static_cast<std::size_t>(m)] = run; }
+        return e;
+    };
+    // The bound every conduit law carries in a member (RomStorePorts.hpp HeadBound, O-13):
+    // no flow against the member's own head. fu/fd: full node indices of the main-run
+    // up and down ends; q_star: the main run's flow up -> dn.
+    auto headBound = [&](int j, int fu, int fd, double q_star) {
+        const auto uj = static_cast<std::size_t>(j);
+        const int crow = ctx_.link_subtypes.conduit_row(j);
+        if (crow < 0 || fu < 0 || fd < 0 || uj >= xsp_cache_.size()) return PP::HeadBound{};
+        const auto ucr = static_cast<std::size_t>(crow);
+        const double n = ctx_.link_subtypes.conduits.roughness[ucr];
+        const double Lc = ctx_.link_subtypes.conduits.length[ucr];
+        const int nbar = std::max(ctx_.link_subtypes.conduits.barrels[ucr], 1);
+        const KEnv K = kenv(uj);
+        if (!(n > 0.0 && Lc > 0.0) || K.km.empty()) return PP::HeadBound{};
+        const double Kf = constants::PHI / n * K.km.back() * nbar / std::sqrt(Lc);
+        const double z_end = nodes.invert_elev[static_cast<std::size_t>(fd)] + offAt(uj, fd);
+        return PP::HeadBound::make(Kf, q_star, nodes.head[static_cast<std::size_t>(fu)], nodes.head[static_cast<std::size_t>(fd)], z_end);
+    };
+    std::vector<char> is_port(static_cast<std::size_t>(ctx_.n_links()), 0), has_edge(is_port.size(), 0);
+    for (const auto& ed : rom1d_add_edges_) if (ed.link >= 0) has_edge[static_cast<std::size_t>(ed.link)] = 1;
+    // One-way rated port: a table of the rating at the member's level (the
+    // downstream node held at the main run), made monotone, anchored on the
+    // main run's actual flow.
+    auto addRatedPort = [&](int j, int fu, int fd, double q_star, PP::RatingTable T, double d_star) {
+        if (act(fu) < 0) return false;
+        T.makeMonotone();
+        if (T.raised > 0 && std::find(rom1d_pg_envelope_links_.begin(), rom1d_pg_envelope_links_.end(), j) == rom1d_pg_envelope_links_.end())
+            rom1d_pg_envelope_links_.push_back(j);
+        const double T0 = T.eval(0.0) * PP::ramp(d_star);
+        PortGraph::Port p;
+        p.up = act(fu);
+        p.dn = act(fd);
+        p.dq = [T, T0, q_star, d_star](int, double zu, double) {
+            if (zu == 0.0) return 0.0;
+            return PP::anchoredRatedFlow(T.eval(zu) * PP::ramp(d_star + zu), T0, q_star, d_star, zu) - q_star;
+        };
+        g.ports.push_back(std::move(p));
+        is_port[static_cast<std::size_t>(j)] = 1;
+        return true;
+    };
+    auto tableOffsets = [&](int a, double d_star) {
+        std::vector<double> y = PP::clusteredOffsets(spanAt(a), 17);
+        if (-d_star < y.front()) y.insert(y.begin(), -d_star);   // reach down to the dry level
+        return y;
+    };
+    auto structurePort = [&](int j, int fu) {
+        const auto uj = static_cast<std::size_t>(j);
+        const double sgn = (fu == links.node1[uj]) ? 1.0 : -1.0;
+        const double d_star = std::max(nodes.head[static_cast<std::size_t>(fu)] - nodes.invert_elev[static_cast<std::size_t>(fu)], 0.0);
+        PP::RatingTable T;
+        T.y = tableOffsets(act(fu), d_star);
+        for (double y : T.y) {
+            const double qq = hydstruct_.flowAtShiftedDepth(ctx_, j, fu, y);
+            if (!std::isfinite(qq)) return false;
+            T.q.push_back(std::max(sgn * qq, 0.0));
+        }
+        return addRatedPort(j, fu, otherEnd(uj, fu), std::max(sgn * links.flow[uj], 0.0), std::move(T), d_star);
+    };
+    // A pump at the main run's setting, curve at the member's depth ((b1)).
+    auto pumpPort = [&](int j) {
+        const auto uj = static_cast<std::size_t>(j);
+        const int fu = links.node1[uj];
+        if (fu < 0) return false;
+        const double d_star = std::max(nodes.head[static_cast<std::size_t>(fu)] - nodes.invert_elev[static_cast<std::size_t>(fu)], 0.0);
+        if (!std::isfinite(hydstruct_.pumpFlowAtDepth(ctx_, j, d_star))) return false;   // volume/head/ideal: plane line
+        PP::RatingTable T;
+        T.y = tableOffsets(act(fu), d_star);
+        for (double y : T.y) T.q.push_back(hydstruct_.pumpFlowAtDepth(ctx_, j, std::max(d_star + y, 0.0)));
+        return addRatedPort(j, fu, links.node2[uj], std::max(links.flow[uj], 0.0), std::move(T), d_star);
+    };
+    // Raised-end pipe (note §1.3): full-pipe friction between the two sides'
+    // controlling levels, two-way, positive B -> F.
+    auto raisedPort = [&](int j, int fB, int fF) {
+        const auto uj = static_cast<std::size_t>(j);
+        const int crow = ctx_.link_subtypes.conduit_row(j);
+        if (crow < 0 || uj >= xsp_cache_.size() || act(fB) < 0) return false;
+        const auto ucr = static_cast<std::size_t>(crow);
+        const double n = ctx_.link_subtypes.conduits.roughness[ucr];
+        const double Lc = ctx_.link_subtypes.conduits.length[ucr];
+        const XSectParams& xs = xsp_cache_[uj];
+        const double Af = xsect::getAofY(xs, xs.y_full), Rf = xsect::getRofY(xs, xs.y_full);
+        const int nbar = std::max(ctx_.link_subtypes.conduits.barrels[ucr], 1);
+        if (!(n > 0.0 && Lc > 0.0 && Af > 0.0 && Rf > 0.0)) return false;
+        const double K = constants::PHI / n * Af * std::pow(Rf, 2.0 / 3.0) * nbar / std::sqrt(Lc);
+        const double zB = nodes.invert_elev[static_cast<std::size_t>(fB)] + offAt(uj, fB);
+        const double zF = nodes.invert_elev[static_cast<std::size_t>(fF)] + offAt(uj, fF);
+        const double hB = nodes.head[static_cast<std::size_t>(fB)], hF = nodes.head[static_cast<std::size_t>(fF)];
+        const double q0 = PP::raisedEndFlow(K, hB, zB, hF, zF);
+        // The main run's own flow B -> F, which the law at h* need not match.
+        const double q_star = (links.node1[uj] == fB ? 1.0 : -1.0) * links.flow[uj];
+        const double dB = depthAt(act(fB)), dF = depthAt(act(fF));
+        // Both ends carry their own floor, admitted or not (O-6, as for the floored lines below).
+        const bool flB = act(fB) >= 0, flF = act(fF) >= 0;
+        PortGraph::Port p;
+        p.up = act(fB);
+        p.dn = act(fF);
+        p.dq = [=](int, double zu, double zd) {
+            if (zu == 0.0 && zd == 0.0) return 0.0;
+            const double qm = q_star + PP::raisedEndFlow(K, hB + zu, zB, hF + zd, zF) - q0;
+            return PP::flooredFlow(qm, flB ? PP::dryFactor(dB, zu) : 1.0, flF ? PP::dryFactor(dF, zd) : 1.0) - q_star;
+        };
+        g.ports.push_back(std::move(p));
+        is_port[uj] = 1;
+        return true;
+    };
+    // A dry pipe: normal-flow rating at the member's depth over its upstream end, one-way downhill.
+    auto dryPort = [&](const uncertainty::FlowEdge& e) {
+        const auto uj = static_cast<std::size_t>(e.link);
+        const int crow = ctx_.link_subtypes.conduit_row(e.link);
+        if (crow < 0 || uj >= xsp_cache_.size()) return false;
+        const auto ucr = static_cast<std::size_t>(crow);
+        const double S0 = ctx_.link_subtypes.conduits.slope[ucr];
+        const double n = ctx_.link_subtypes.conduits.roughness[ucr];
+        const int nbar = std::max(ctx_.link_subtypes.conduits.barrels[ucr], 1);
+        if (!(n > 0.0) || !(std::fabs(S0) > 1.0e-6)) return false;
+        const int fu = fullOf(e.up);
+        const double y0 = nodes.head[static_cast<std::size_t>(fu)] - (nodes.invert_elev[static_cast<std::size_t>(fu)] + offAt(uj, fu));
+        const double coef = constants::PHI / n * std::sqrt(std::fabs(S0)) * nbar;
+        const KEnv K = kenv(uj);
+        auto Qn = [K, coef](double y) { return y > 0.0 ? coef * K.eval(y) : 0.0; };
+        const double T0 = Qn(y0), q_star = std::fabs(links.flow[uj]), d_star = std::max(y0, 0.0);
+        const PP::HeadBound hb = headBound(e.link, fu, otherEnd(uj, fu), q_star);
+        PortGraph::Port p;
+        p.up = e.up;
+        p.dn = act(otherEnd(uj, fu));
+        p.dq = [=](int, double zu, double zd) {
+            if (zu == 0.0 && zd == 0.0) return 0.0;
+            return hb.apply(PP::anchoredRatedFlow(Qn(y0 + zu), T0, q_star, d_star, zu), zu, zd) - q_star;
+        };
+        g.ports.push_back(std::move(p));
+        is_port[uj] = 1;
+        return true;
+    };
+    // A flowing pipe with a free end: q0·K(y_up)/K(y0)·s(H)/s(H0), H the head
+    // over the higher of the downstream water and the pipe's downstream end.
+    // A drowned end (or a head below δ0) keeps the plane's straight line.
+    auto conduitPort = [&](const uncertainty::FlowEdge& e) {
+        const auto uj = static_cast<std::size_t>(e.link);
+        const int fu = fullOf(e.up), fd = otherEnd(uj, fu);
+        if (fd < 0) return false;
+        const double off_dn = offAt(uj, fd);
+        const double z_end = nodes.invert_elev[static_cast<std::size_t>(fd)] + off_dn;
+        const double hu = nodes.head[static_cast<std::size_t>(fu)], hd = nodes.head[static_cast<std::size_t>(fd)];
+        const bool free_end = hd < z_end;
+        const double y0 = hu - (nodes.invert_elev[static_cast<std::size_t>(fu)] + offAt(uj, fu));
+        const KEnv K = kenv(uj);
+        const double K0 = K.eval(y0), H0 = hu - std::max(hd, z_end);
+        const bool use_dn = uj < rom1d_fs_relay_.size() ? rom1d_fs_relay_[uj] >= 0.5 : true;
+        if (e.q > 0.0 && K0 > 0.0 && free_end && H0 > PP::kDelta0) {
+            const double q0 = e.q;
+            const PP::HeadBound hb = headBound(e.link, fu, fd, q0);
+            PortGraph::Port p;
+            p.up = e.up;
+            p.dn = act(fd);
+            p.dq = [=](int, double zu, double zd) {
+                if (zu == 0.0 && zd == 0.0) return 0.0;
+                const double H = hu + zu - std::max(hd + zd, z_end);
+                return hb.apply(PP::freeEndFlow(q0, K.eval(y0 + zu), K0, H, H0, use_dn), zu, zd) - q0;
+            };
+            g.ports.push_back(std::move(p));
+            is_port[uj] = 1;
+            return true;
+        }
+        if (free_end && off_dn > 0.1) return raisedPort(e.link, fu, fd);   // no usable flow, raised far end
+        return false;
+    };
+    // Raised-end geometry first: a storage node whose pipe's far end is raised.
+    for (int b = 0; b < static_cast<int>(nb); ++b) {
+        const int nd = fullOf(rom1d_nl_nodes_[static_cast<std::size_t>(b)]);
+        if (nodes.type[static_cast<std::size_t>(nd)] != NodeType::STORAGE) continue;
+        for (int j : rom1d_node_links_[static_cast<std::size_t>(nd)]) {
+            const auto uj = static_cast<std::size_t>(j);
+            if (links.type[uj] != LinkType::CONDUIT || is_port[uj]) continue;
+            const int far = otherEnd(uj, nd);
+            if (far < 0) continue;
+            const double off_far = offAt(uj, far);
+            const double z_far = nodes.invert_elev[static_cast<std::size_t>(far)] + off_far;
+            if (off_far > 0.1 && z_far > nodes.invert_elev[static_cast<std::size_t>(nd)] + 0.1) raisedPort(j, nd, far);
+        }
+    }
+    // Plane edges touching an admitted node become ports where their law is nonlinear.
+    for (const auto& ed : rom1d_add_edges_) {
+        if (ed.link < 0 || is_port[static_cast<std::size_t>(ed.link)] || !(isA(ed.up) || isA(ed.dn))) continue;
+        const LinkType t = links.type[static_cast<std::size_t>(ed.link)];
+        if (t == LinkType::CONDUIT) { if (!ed.conduit) dryPort(ed); else conduitPort(ed); }
+        else if (t == LinkType::PUMP) pumpPort(ed.link);
+        else structurePort(ed.link, fullOf(ed.up));
+    }
+    // One-way structures and pumps (O-9): a weir, orifice, outlet or pump
+    // passes water only in its own direction, and its plane line
+    // q* + d·z_up runs backwards once a member's deficit exceeds q*/d: the
+    // structure would pull water out of the node it drains into (Bellinge
+    // G80F13P's pump behind the outlet from G80F310). So every one with an end
+    // that is already an unknown of the member graph (an admitted node, or the
+    // end of a port above) is a port itself, with the monotone rating floored at
+    // zero. The loop repeats while it adds ports (each makes its far end an
+    // unknown); a link is a port or a plane edge, never both.
+    std::vector<char> nclass(un, 0);
+    auto markEnds = [&]() {
+        for (std::size_t a = 0; a < un; ++a)
+            if (isA(static_cast<int>(a))) nclass[a] = 1;
+        for (const auto& pt : g.ports) {
+            if (pt.up >= 0 && pt.up < na) nclass[static_cast<std::size_t>(pt.up)] = 1;
+            if (pt.dn >= 0 && pt.dn < na) nclass[static_cast<std::size_t>(pt.dn)] = 1;
+        }
+    };
+    auto isUnknown = [&](int a) { return a >= 0 && a < na && nclass[static_cast<std::size_t>(a)]; };
+    for (bool grew = true; grew;) {
+        grew = false;
+        markEnds();
+        for (const auto& ed : rom1d_add_edges_) {
+            if (ed.link < 0 || is_port[static_cast<std::size_t>(ed.link)]) continue;
+            const LinkType t = links.type[static_cast<std::size_t>(ed.link)];
+            if (t == LinkType::CONDUIT || !(isUnknown(ed.up) || isUnknown(ed.dn))) continue;
+            grew |= (t == LinkType::PUMP) ? pumpPort(ed.link) : structurePort(ed.link, fullOf(ed.up));
+        }
+    }
+    // Structures and pumps the main run leaves without an edge (closed), so a
+    // member that rises over them can still spill (Bellinge G71F68Y, 2026-10-24).
+    for (int j = 0; j < ctx_.n_links(); ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        if (is_port[uj] || has_edge[uj]) continue;
+        const LinkType t = links.type[uj];
+        if (t != LinkType::WEIR && t != LinkType::ORIFICE && t != LinkType::OUTLET && t != LinkType::PUMP) continue;
+        const int n1 = links.node1[uj];
+        if (act(n1) < 0 || !(isA(act(n1)) || isA(act(links.node2[uj])))) continue;
+        if (t == LinkType::PUMP) pumpPort(j); else structurePort(j, n1);
+    }
+    // The remaining plane edges keep their straight line; one touching an
+    // admitted node becomes a port limited by the dry factor of the end the
+    // water leaves (a drowned pipe out of an empty member cannot keep draining
+    // it: Bellinge 1D smoke, 2026-11-01, members 3,600 ft below G72R83B's invert
+    // before this). Both ends carry their floor, admitted or not (O-6): a node
+    // that drains only through such a port into an empty admitted store had none,
+    // and the line q* + ju·z_up + jd·z_dn pulled it toward the store's deficit
+    // (Bellinge G71F06R_ovl -> the empty wet well G71F68Y, members 95–117 ft
+    // below the main run, 2026-11-04; residual 1e4 cfs at the storm peak).
+    const bool neg_aligned = rom1d_add_edges_neg_.size() == rom1d_add_edges_.size();
+    for (std::size_t ke = 0; ke < rom1d_add_edges_.size(); ++ke) {
+        const auto& ed = rom1d_add_edges_[ke];
+        if (ed.link >= 0 && is_port[static_cast<std::size_t>(ed.link)]) continue;
+        const bool fu = isA(ed.up), fd = isA(ed.dn);
+        // O-16b: a one-way edge's line is d+ for a member above the main run and
+        // d- below it (aligned lists). In the member graph's linear part the
+        // planes' edge is the + half's: those nodes ride the planes anyway.
+        if (!fu && !fd) { g.edges.push_back(ed); continue; }
+        const bool gu = ed.up >= 0, gd = ed.dn >= 0;
+        const double q_star = ed.conduit ? ed.q : std::fabs(links.flow[static_cast<std::size_t>(ed.link)]);
+        const double ju_p = ed.conduit ? ed.ju : ed.d, jd = ed.conduit ? ed.jd : 0.0;
+        const double ju_m = ed.conduit ? ed.ju : (neg_aligned ? rom1d_add_edges_neg_[ke].d : ed.d);
+        const double dU = depthAt(ed.up), dD = depthAt(ed.dn);
+        const bool one_way = !ed.conduit;   // structure, pump or dry pipe the tables above did not take: never backwards (O-9)
+        const bool is_conduit = ed.link >= 0 && links.type[static_cast<std::size_t>(ed.link)] == LinkType::CONDUIT;
+        const PP::HeadBound hb = is_conduit ? headBound(ed.link, fullOf(ed.up), ed.dn >= 0 ? fullOf(ed.dn) : otherEnd(static_cast<std::size_t>(ed.link), fullOf(ed.up)), q_star)
+                                            : PP::HeadBound{};
+        PortGraph::Port p;
+        p.up = ed.up;
+        p.dn = ed.dn;
+        p.dq = [=](int, double zu, double zd) {
+            if (zu == 0.0 && zd == 0.0) return 0.0;
+            double qm = hb.apply(q_star + (zu >= 0.0 ? ju_p : ju_m) * zu + jd * zd, zu, zd);
+            if (one_way) qm = std::max(qm, 0.0);
+            return PP::flooredFlow(qm, gu ? PP::dryFactor(dU, zu) : 1.0, gd ? PP::dryFactor(dD, zd) : 1.0) - q_star;
+        };
+        g.ports.push_back(std::move(p));
+    }
+    // Rim overflow out of every admitted node: the main run's own spill plus a
+    // stiff loss above it (no ponding), so the rim is a port, not a clamp.
+    for (std::size_t b = 0; b < nb; ++b) {
+        const int a = rom1d_nl_nodes_[b];
+        const auto ufu = static_cast<std::size_t>(fullOf(a));
+        if (!(nodes.full_depth[ufu] > 0.0)) continue;
+        const double z_rim = nodes.invert_elev[ufu] + nodes.full_depth[ufu] + std::max(nodes.sur_depth[ufu], 0.0) - nodes.head[ufu];
+        const double q_ovf = ufu < nodes.overflow.size() ? std::max(nodes.overflow[ufu], 0.0) : 0.0;
+        const double k = 100.0 * g.S[static_cast<std::size_t>(a)] / dt;
+        PortGraph::Port p;
+        p.up = a;
+        p.dn = -1;
+        p.dq = [=](int, double zu, double) { return zu == 0.0 ? 0.0 : PP::overflowFlow(q_ovf, k, z_rim, zu) - q_ovf; };
+        g.ports.push_back(std::move(p));
+    }
+    // A member's negative extra inflow at a store is a sink limited by the
+    // member's water, like every outlet: the planes' source (soft rain c·CV·E,
+    // E up to 3) can ask a dry member for more than its runoff (Bellinge 1D
+    // smoke, 2026-11-01: G72R83B members 170 ft below the invert with zero
+    // residual). The port returns what the sink cannot take: |b|·(g − 1) <= 0.
+    std::vector<double> b_all(uM * nb, 0.0);
+    for (std::size_t i = 0; i < uM; ++i)
+        for (std::size_t b = 0; b < nb; ++b) {
+            const auto a = static_cast<std::size_t>(rom1d_nl_nodes_[b]);
+            double bt = 0.0;
+            for (std::size_t p = 0; p < P; ++p) bt += (i < kap[p].size() ? kap[p][i] : 0.0) * q[p][a];
+            b_all[b * uM + i] = bt;
+        }
+    for (std::size_t b = 0; b < nb; ++b) {
+        const int a = rom1d_nl_nodes_[b];
+        bool any_neg = false;
+        for (std::size_t i = 0; i < uM && !any_neg; ++i) any_neg = b_all[b * uM + i] < 0.0;
+        if (!any_neg) continue;
+        std::vector<double> bneg(uM);
+        for (std::size_t i = 0; i < uM; ++i) bneg[i] = std::max(-b_all[b * uM + i], 0.0);
+        const double dA = depthAt(a);
+        PortGraph::Port p;
+        p.up = a;
+        p.dn = -1;
+        p.dq = [bneg, dA](int i, double zu, double) {
+            const double s = bneg[static_cast<std::size_t>(i)];
+            return s > 0.0 ? s * (PP::dryFactor(dA, zu) - 1.0) : 0.0;
+        };
+        g.ports.push_back(std::move(p));
+    }
+    // Street exchange at coupled manholes (O-3, O-10): the member's street pond
+    // is a store of the 2D ROM's footprint (volume a_pond·p, its unknown the
+    // pond depth's deviation from the main run's) joined to the manhole by the
+    // orifice two-port. Its only port in the step is that orifice, so its level
+    // is a scalar function of the manhole's and it is eliminated here: ONE
+    // composite port manhole -> street whose law solves the pond's own
+    // backward-Euler equation (PondOrificePort::compositeFlow). The pond's start
+    // level per member is the 2D ROM's member depth at the coupling cell; its
+    // volume change is the exchange, booked by the 2D ROM
+    // (addExternalCouplingVolume, summed over the routing steps of its sync
+    // batch, then held per cell in its coupling residual).
+    constexpr double kCfsPerCms = 1.0 / (0.3048 * 0.3048 * 0.3048);
+    struct Pond { int cp = -1; std::size_t port = 0, slot = 0; double p_det_ft = 0.0; };
+    std::vector<Pond> ponds;
+    std::vector<double> pond_zp(nb * uM, 0.0);   // per pond slot × member: the pond's level deviation at the start of the step
+#ifdef OPENSWMM_HAS_2D
+    std::vector<double> ext_vol;
+    if (coupled) {
+        constexpr double kTwoG = 2.0 * 9.80665;
+        const double d0_m = PP::kDelta0 * kFt;   // the regularisation length in the law's unit (m)
+        ext_vol.assign(surface_router_.nodeCouplingPoints().size() * uM, std::numeric_limits<double>::quiet_NaN());
+        for (std::size_t b = 0; b < nb; ++b) {
+            const int a = rom1d_nl_nodes_[b];
+            const int kcp = rom1d_cp_of_active_[static_cast<std::size_t>(a)];
+            if (kcp < 0) continue;
+            const auto& cp = surface_router_.nodeCouplingPoints()[static_cast<std::size_t>(kcp)];
+            const double c_or = cp.cd * cp.area;
+            const double z_or = surface_router_.mesh().tri_cz[static_cast<std::size_t>(cp.cell_idx)];
+            const double a_pond = rom2d->pondArea(static_cast<std::size_t>(kcp));
+            const double p_det = rom2d->detCouplingDepth(static_cast<std::size_t>(kcp));
+            if (!(a_pond > 0.0) || p_det < 0.0 || !(c_or > 0.0)) continue;
+            Pond pd;
+            pd.cp = kcp;
+            pd.p_det_ft = p_det / kFt;
+            pd.slot = ponds.size();
+            std::vector<double> cd_mem(uM);
+            for (std::size_t i = 0; i < uM; ++i) cd_mem[i] = i < rom2d->cd_mult.size() ? rom2d->cd_mult[i] : 1.0;
+            PP::PondOrificePort po;
+            po.c_or = c_or;
+            po.two_g = kTwoG;
+            po.d0 = d0_m;
+            po.ft_to_m = kFt;
+            po.cfs_per_cms = kCfsPerCms;
+            po.h_det = nodes.head[static_cast<std::size_t>(fullOf(a))];
+            po.z_or = z_or;
+            po.p_det = pd.p_det_ft;
+            po.d_mh = depthAt(a);
+            po.a = a_pond / (kFt * kFt);
+            po.anchor();
+            long* cnt = &rom1d_pg_cpl_evals_;
+            ++*cnt;
+            const double* zp_start = pond_zp.data() + pd.slot * uM;
+            const double dt_step = dt;
+            PortGraph::Port p;
+            p.up = a;
+            p.dn = -1;
+            p.dq = [=](int i, double zu, double) {
+                const double cm = cd_mem[static_cast<std::size_t>(i)];
+                if (zu == 0.0 && zp_start[i] == 0.0 && cm == 1.0) return 0.0;
+                ++*cnt;
+                return po.compositeFlow(cm, zu, zp_start[i], dt_step);   // extra flow manhole -> street (cfs)
+            };
+            pd.port = g.ports.size();
+            g.ports.push_back(std::move(p));
+            ponds.push_back(pd);
+        }
+    }
+#endif
+    rom1d_pg_scale_ = store_sc;
+    rom1d_pg_floor_ = store_floor;
+    rom1d_pg_carried_.assign(nb * uM, 0.0);
+    // Failure dumps (diagnostic, PORT_HAMILTONIAN O-6): every member solve whose
+    // Newton fails is written under OPENSWMM_PH_DUMP_DIR; unset, nothing changes.
+    if (!rom1d_pg_dump_init_) {
+        rom1d_pg_dump_init_ = true;
+        if (const char* dd = std::getenv("OPENSWMM_PH_DUMP_DIR"); dd && *dd) {
+            std::error_code ec;
+            std::filesystem::create_directories(dd, ec);
+            uncertainty::dump::installPortGraphDump(g, dd);
+        }
+    }
+    if (g.on_failure) {
+        rom1d_pg_names_.assign(static_cast<std::size_t>(g.n), std::string());
+        for (std::size_t t = 0; t < un; ++t) rom1d_pg_names_[t] = ctx_.node_names.name_of(rom1d_active_map_[t]);
+        g.node_names = &rom1d_pg_names_;
+        g.sim_time = ctx_.current_time;
+    }
+    // Per-node trace (diagnostic only, PORT_HAMILTONIAN O-13): with
+    // OPENSWMM_PH_DUMP_NODES=name,name,... and OPENSWMM_PH_DUMP_DIR set, every
+    // member's solve writes one row per named node to <dir>/node_trace.csv: the
+    // node's class this step (store / port end / linear), main-run depth, the
+    // plane level u_i, start and solved level, correction, source, and the extra
+    // flow on every incident edge and port at the solved levels (the node's own
+    // balance row, linear nodes included: the L recovery). From
+    // OPENSWMM_PH_DUMP_T0 (s, default 0) on; rows with every level below 0.01 ft
+    // are skipped. Unset, nothing changes.
+    struct TraceNode { int a = -1; std::string name; std::vector<std::size_t> e, p; };
+    static std::vector<TraceNode> trace_nodes;
+    static std::FILE* trace_f = nullptr;
+    static double trace_t0 = 0.0;
+    static bool trace_init = false;
+    if (!trace_init) {
+        trace_init = true;
+        const char* nl = std::getenv("OPENSWMM_PH_DUMP_NODES");
+        const char* dd = std::getenv("OPENSWMM_PH_DUMP_DIR");
+        if (nl && *nl && dd && *dd) {
+            if (const char* t0 = std::getenv("OPENSWMM_PH_DUMP_T0")) trace_t0 = std::atof(t0);
+            std::string all(nl), tok;
+            for (std::size_t k = 0; k <= all.size(); ++k) {
+                if (k == all.size() || all[k] == ',') {
+                    const int full = ctx_.node_names.find(tok);
+                    if (full >= 0 && act(full) >= 0) { TraceNode tn; tn.a = act(full); tn.name = tok; trace_nodes.push_back(tn); }
+                    tok.clear();
+                } else tok.push_back(all[k]);
+            }
+            std::error_code ec;
+            std::filesystem::create_directories(dd, ec);
+            trace_f = std::fopen((std::string(dd) + "/node_trace.csv").c_str(), "w");
+            if (trace_f) std::fprintf(trace_f, "t_s,member,node,cls,d_star,S,b,u,z_prev,z,C,solved,flows\n");
+        }
+    }
+    const double t_now_s = ctx_.current_time;   // elapsed s
+    const bool tracing = trace_f && !trace_nodes.empty() && t_now_s >= trace_t0;
+    if (tracing && !g.node_names) {
+        rom1d_pg_names_.assign(static_cast<std::size_t>(g.n), std::string());
+        for (std::size_t t = 0; t < un; ++t) rom1d_pg_names_[t] = ctx_.node_names.name_of(rom1d_active_map_[t]);
+        g.node_names = &rom1d_pg_names_;
+    }
+    if (tracing) g.sim_time = ctx_.current_time;
+    if (tracing)
+        for (auto& tn : trace_nodes) {
+            tn.e.clear(); tn.p.clear();
+            for (std::size_t q = 0; q < g.edges.size(); ++q) if (g.edges[q].up == tn.a || g.edges[q].dn == tn.a) tn.e.push_back(q);
+            for (std::size_t q = 0; q < g.ports.size(); ++q) if (g.ports[q].up == tn.a || g.ports[q].dn == tn.a) tn.p.push_back(q);
+        }
+    // ---- one solve per member ----
+    // The linear part (every node no port touches) is the same for all members:
+    // factored once here, with its Schur complement on the port/store nodes (O-5).
+    g.prepare();
+    ++rom1d_pg_steps_;
+    const bool pg_S_prev_ok = rom1d_pg_S_prev_.size() == un;
+    g.dV_prev.assign(g.stores.size(), 0.0);
+    rom1d_nl_y_.assign(nb * uM, 0.0);
+    std::vector<double> z(static_cast<std::size_t>(g.n));
+    for (std::size_t i = 0; i < uM; ++i) {
+        g.member = static_cast<int>(i);
+        for (std::size_t t = 0; t < un; ++t) {
+            double bt = 0.0;
+            for (std::size_t p = 0; p < P; ++p) bt += (i < kap[p].size() ? kap[p][i] : 0.0) * q[p][t];
+            g.b[t] = bt;
+            // O-14: a linear node carries the member's extra volume S*z, as the
+            // planes do (stepRom1dAdditiveChannel): its start level is last
+            // step's volume over this step's storage. Stores carry dV themselves.
+            const bool lin = nl_of[t] < 0 && pg_S_prev_ok;
+            g.z_prev[t] = rom1d_mem_z_[i * un + t] * (lin ? rom1d_pg_S_prev_[t] / g.S[t] : 1.0);
+        }
+        for (std::size_t b = 0; b < nb; ++b) {
+            g.dV_prev[b] = PP::carryStoreVolume(store_sc[b] * rom1d_mem_dv_[b * uM + i], store_floor[b]);
+            if (rom1d_mem_dv_[b * uM + i] != g.dV_prev[b])
+                rom1d_pg_rescale_max_ = std::max(rom1d_pg_rescale_max_, std::fabs(g.dV_prev[b] - rom1d_mem_dv_[b * uM + i]) / std::max(-store_floor[b], 1e-30));
+            rom1d_pg_carried_[b * uM + i] = g.dV_prev[b];
+        }
+#ifdef OPENSWMM_HAS_2D
+        // The member's pond at the start of the step, as the 2D ROM holds it.
+        for (const Pond& pd : ponds) {
+            const double pm = rom2d->memberCouplingDepth(static_cast<std::size_t>(pd.cp), static_cast<int>(i));
+            pond_zp[pd.slot * uM + i] = pm >= 0.0 ? pm / kFt - pd.p_det_ft : 0.0;
+        }
+#endif
+        z = g.z_prev;
+        // Test-only seam (member_ports tests): starve this member's solve at one step so it fails for real.
+        const bool force_fail = rom1d_pg_fail_member_ == static_cast<int>(i) && rom1d_pg_fail_step_ == rom1d_pg_steps_;
+        const int keep_newton = g.max_newton, keep_jacobi = g.max_jacobi;
+        if (force_fail) { g.max_newton = 0; g.max_jacobi = 0; }
+        const bool solved = g.solve(z);
+        g.max_newton = keep_newton; g.max_jacobi = keep_jacobi;
+        if (!solved) {
+            // R-1: a failed member solve is REJECTED for this step. The member rides the
+            // shared plane (C_i = 0, level = plane level), books no street exchange (its
+            // ext_vol stays NaN, the 2D ROM's own path handles it as for a non-admitted
+            // point), and the next step starts from the plane level, not the iterate.
+            ++rom1d_pg_rejected_;
+            for (std::size_t t = 0; t < un; ++t) z[t] = u[i * un + t];
+        }
+        double* c = &rom1d_corr_[i * un];
+        for (std::size_t t = 0; t < un; ++t) {
+            rom1d_mem_z_[i * un + t] = z[t];
+            c[t] = z[t] - u[i * un + t];
+            // Diagnostic (O-8): the member's depth at every node, store or linear.
+            const double dm = depthAt(static_cast<int>(t)) + z[t];
+            if (dm < -0.05 && depthAt(static_cast<int>(t)) + u[i * un + t] >= -0.05) {
+                // The shared plane left this member above the invert; the solve put it below (O-9).
+                ++rom1d_pg_below_corr_;
+                rom1d_pg_min_corr_ = std::min(rom1d_pg_min_corr_, dm);
+                if (rom1d_pg_below_corr_node_.size() != un) rom1d_pg_below_corr_node_.assign(un, 0);
+                ++rom1d_pg_below_corr_node_[t];
+            }
+            if (dm < -0.05) {
+                ++rom1d_pg_below_all_;
+                rom1d_pg_min_all_ = std::min(rom1d_pg_min_all_, dm);
+                if (rom1d_pg_below_all_node_.size() != un) rom1d_pg_below_all_node_.assign(un, 0);
+                ++rom1d_pg_below_all_node_[t];
+            }
+        }
+        for (std::size_t b = 0; b < nb; ++b) {
+            const auto a = static_cast<std::size_t>(rom1d_nl_nodes_[b]);
+            rom1d_mem_dv_[b * uM + i] = g.stores[b].dV(z[a], nullptr);
+            rom1d_nl_y_[b * uM + i] = z[a];
+            const auto ufa = static_cast<std::size_t>(fullOf(static_cast<int>(a)));
+            const double dm = depthAt(static_cast<int>(a)) + z[a];   // the member's own depth (accounted)
+            rom1d_pg_min_depth_ = std::min(rom1d_pg_min_depth_, dm);
+            if (dm < -0.05) {
+                ++rom1d_pg_below_floor_;
+                if (rom1d_pg_below_floor_node_.size() != un) rom1d_pg_below_floor_node_.assign(un, 0);
+                ++rom1d_pg_below_floor_node_[a];
+            }
+        }
+        if (tracing) {
+            auto nm = [&](int t) { return t < 0 ? std::string("OUT") : rom1d_pg_names_.size() > static_cast<std::size_t>(t) && !rom1d_pg_names_[static_cast<std::size_t>(t)].empty()
+                                                                         ? rom1d_pg_names_[static_cast<std::size_t>(t)] : ctx_.node_names.name_of(fullOf(t)); };
+            auto zz = [&](int t) { return (t < 0 || g.pinned[static_cast<std::size_t>(t)]) ? 0.0 : z[static_cast<std::size_t>(t)]; };
+            for (const auto& tn : trace_nodes) {
+                const auto ua = static_cast<std::size_t>(tn.a);
+                if (std::fabs(z[ua]) < 0.01 && std::fabs(u[i * un + ua]) < 0.01 && std::fabs(g.z_prev[ua]) < 0.01) continue;
+                bool port_end = false;
+                for (std::size_t q : tn.p) port_end |= g.ports[q].up >= 0 || g.ports[q].dn >= 0;
+                const int cls = g.store_of[ua] >= 0 ? 2 : (port_end ? 1 : 0);
+                std::string fl;
+                char buf[160];
+                for (std::size_t q : tn.e) {
+                    const auto& e = g.edges[q];
+                    const double f = e.conduit ? e.ju * zz(e.up) + (e.dn >= 0 ? e.jd * zz(e.dn) : 0.0) : e.d * zz(e.up);
+                    const int other = e.up == tn.a ? e.dn : e.up;
+                    std::snprintf(buf, sizeof buf, "E%s%s:%.5g:%s%.4g/%.4g;", e.up == tn.a ? ">" : "<", nm(other).c_str(), f,
+                                  e.conduit ? "c" : "d", e.conduit ? e.ju : e.d, e.jd);
+                    fl += buf;
+                }
+                for (std::size_t q : tn.p) {
+                    const auto& pt = g.ports[q];
+                    const double f = g.evalPort(pt, zz(pt.up), zz(pt.dn));
+                    const int other = pt.up == tn.a ? pt.dn : pt.up;
+                    std::snprintf(buf, sizeof buf, "P%s%s#%zu:%.5g;", pt.up == tn.a ? ">" : "<", nm(other).c_str(), q, f);
+                    fl += buf;
+                }
+                if (g.store_of[ua] >= 0) {   // store: the carry scale, main-run water before/after, carried and solved volume deviation
+                    const auto sb = static_cast<std::size_t>(g.store_of[ua]);
+                    std::snprintf(buf, sizeof buf, "ST:s=%.9g:floor=%.9g:Wold=%.6g:Wnew=%.6g:carried=%.6g:dv=%.6g;", store_sc[sb], store_floor[sb], rom1d_pg_wold_[sb],
+                                  rom1d_store_W_[sb], g.dV_prev[sb], g.stores[sb].dV(z[ua], nullptr));
+                    fl += buf;
+                }
+                std::fprintf(trace_f, "%.1f,%zu,%s,%d,%.4f,%.4g,%.5g,%.5f,%.5f,%.5f,%.5f,%d,%s\n", t_now_s, i, tn.name.c_str(), cls, depthAt(tn.a),
+                             g.S[ua], g.b[ua], u[i * un + ua], g.z_prev[ua], z[ua], z[ua] - u[i * un + ua], solved ? 1 : 0, fl.c_str());
+                // A full graph dump (RomPortGraphDump format) of a solve that lifts the node
+                // more than 1 ft while it is an unknown, at most one per node per 900 s, 40 in all.
+                static std::vector<double> last_dump;
+                static int n_dumps = 0;
+                if (last_dump.size() != trace_nodes.size()) last_dump.assign(trace_nodes.size(), -1.0e30);
+                const auto kk = static_cast<std::size_t>(&tn - trace_nodes.data());
+                if (cls >= 1 && z[ua] > 1.0 && n_dumps < 40 && t_now_s - last_dump[kk] >= 900.0) {
+                    last_dump[kk] = t_now_s;
+                    ++n_dumps;
+                    PortGraph::FailureInfo info;
+                    info.converged = solved;
+                    info.z_start = g.z_prev;
+                    info.z_newton = z;
+                    char path[200];
+                    std::snprintf(path, sizeof path, "%s/trace_%s_t%.0f_m%02zu.bin", std::getenv("OPENSWMM_PH_DUMP_DIR"), tn.name.c_str(), t_now_s, i);
+                    uncertainty::dump::writePortGraphDump(path, g, info, z);
+                }
+            }
+        }
+#ifdef OPENSWMM_HAS_2D
+        // Exchange booked to the 2D ROM: dt·Q_port, the orifice two-port's own
+        // flow over the step (m^3, positive into the pipe) at the solved levels.
+        // The manhole store gained exactly this; the pond store (the unknown)
+        // gained it up to the Newton tolerance. Booking the port flow makes the
+        // 1D<->2D transfer exact by construction.
+        if (solved)
+            for (const Pond& pd : ponds)
+                ext_vol[static_cast<std::size_t>(pd.cp) * uM + i] = -g.portVolume(pd.port, z) / kCfsPerCms;
+#endif
+    }
+    rom1d_pg_S_prev_.assign(g.S.begin(), g.S.begin() + static_cast<std::ptrdiff_t>(un));
+    rom1d_->setMemberAdditive(rom1d_corr_.data());
+    // Per-member nodes carry their own level, spilling or not: they are not
+    // pinned to the main run's head in the ROM's reconstruction.
+    rom1d_rom_pinned_ = rom1d_fs_pinned_;
+    for (int a : rom1d_nl_nodes_)
+        if (static_cast<std::size_t>(a) < rom1d_rom_pinned_.size()) rom1d_rom_pinned_[static_cast<std::size_t>(a)] = 0;
+    rom1d_->setPinnedNodes(&rom1d_rom_pinned_);
+#ifdef OPENSWMM_HAS_2D
+    if (coupled) {
+        // One call per routing step; the 2D ROM adds them up until its next
+        // sync batch books the sum (O-7).
+        if (rom1d_pg_street_vol_.size() != ext_vol.size()) rom1d_pg_street_vol_.assign(ext_vol.size(), 0.0);
+        for (std::size_t k = 0; k < ext_vol.size(); ++k)
+            if (std::isfinite(ext_vol[k])) rom1d_pg_street_vol_[k] += ext_vol[k];
+        rom2d->addExternalCouplingVolume(ext_vol);
+    }
+#endif
+}
+
+// ============================================================================
+// refreshRom1dBandFlags() — PR H17 step 4 per-band validity flags
+// ============================================================================
+//
+// One flag per active node, each naming a regime the Monte Carlo gates
+// measured (VALIDATION.md "H17 §6"):
+//   no_flow    nothing leaves the node, so the Manning response is zero.
+//              Members can still differ by stored volume (a force main after
+//              its pump stops, a channel after a weir spills); the band can be
+//              too narrow there. Example 8: coverage 0.69, width 0.21.
+//   transient  inflow and outflow differ by more than 10 % of the larger: the
+//              node is filling or draining, not at the steady response the
+//              band relaxes to. Measured both ways (a draining force main runs
+//              narrow, a filling pool wide). Example 8: coverage 0.32.
+//   steady     neither: the regime the calibrated gates cover. Example 8:
+//              coverage 0.90, width 1.33. Not a guarantee on every network:
+//              Bellinge's first Monte Carlo gives 0.71 / 1.58 for steady.
+// A supercritical flag was measured and dropped: with the directional operator
+// (H14) supercritical samples are calibrated on every fixture (0.88-0.91).
+void SWMMEngine::refreshRom1dBandFlags() noexcept {
+    const int na = static_cast<int>(rom1d_active_map_.size());
+    rom1d_flag_.assign(static_cast<std::size_t>(na), 0);
+    if (na <= 0 || !rom1d_) return;
+    const auto& f2a = rom1d_->full_to_active;
+    std::vector<char> has_out(static_cast<std::size_t>(na), 0);
+    const auto& links = ctx_.links;
+    for (int j = 0; j < ctx_.n_links(); ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        const double q = links.flow[uj];
+        if (std::fabs(q) < 1.0e-6) continue;
+        const int up = (q >= 0.0) ? links.node1[uj] : links.node2[uj];
+        const int a_up = (up >= 0 && up < static_cast<int>(f2a.size())) ? f2a[static_cast<std::size_t>(up)] : -1;
+        if (a_up >= 0) has_out[static_cast<std::size_t>(a_up)] = 1;
+    }
+    for (int ai = 0; ai < na; ++ai) {
+        const auto uai = static_cast<std::size_t>(ai);
+        const auto ui  = static_cast<std::size_t>(rom1d_active_map_[uai]);
+        if (!has_out[uai]) { rom1d_flag_[uai] = 1; continue; }
+        const double qin = ctx_.nodes.inflow[ui], qout = ctx_.nodes.outflow[ui];
+        const double qmax = std::max(std::fabs(qin), std::fabs(qout));
+        if (qmax > 0.0 && std::fabs(qin - qout) > 0.10 * qmax) rom1d_flag_[uai] = 2;
+    }
+}
+
+#endif // OPENSWMM_HAS_2D
 
 } /* namespace openswmm */
 

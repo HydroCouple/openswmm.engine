@@ -87,6 +87,7 @@
 #include "../data/HeatData.hpp"
 #include "../data/WaterAgeData.hpp"
 #include "../data/LidLayerSpeciesData.hpp"
+#include "../uncertainty/SoftRainData.hpp"
 #include "../data/LinkData.hpp"
 #include "../data/NameIndex.hpp"
 #include "../data/NodeData.hpp"
@@ -646,6 +647,13 @@ struct SimulationContext {
      * @see Legacy: Gage[] in globals.h + TGage in objects.h
      */
     GageData gages;
+
+    /**
+     * @brief Gage-level soft rainfall configuration (SR-1a).
+     * @details Separate from GageData so the deterministic gage path stays
+     *          untouched. Populated only by the [SOFT_RAINGAGES] parser.
+     */
+    uncertainty::SoftRainData soft_rain;
 
     /**
      * @brief Pollutant definitions and per-object quality state.
@@ -1958,6 +1966,11 @@ struct SimulationContext {
 
         /// Routing continuity error (fraction).
         double routing_error() const {
+            // routing_forcing_inflow (runtime-API / grid-forced lateral inflow)
+            // was tracked but omitted from the inflow total until SP4
+            // (2026-10-05); any forced run then reported a spurious continuity
+            // error of the forced volume over initial storage. Zero in every
+            // run without forcing, so parity results are unchanged.
             double total_in = routing_dry_weather + routing_wet_weather + routing_gw_inflow +
                               routing_link_gw_inflow + // G-X4
                               routing_rdii + routing_external + routing_init_storage;
@@ -2884,6 +2897,7 @@ struct SimulationContext {
         links.shrink_to_fit();
         subcatches.shrink_to_fit();
         gages.shrink_to_fit();
+        soft_rain.shrink_to_fit();
         pollutants.shrink_to_fit();
         landuses.shrink_to_fit();
         buildup.shrink_to_fit();

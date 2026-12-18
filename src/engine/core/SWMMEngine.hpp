@@ -84,6 +84,26 @@
 
 #ifdef OPENSWMM_HAS_2D
 #include "../2d/SurfaceRouter2D.hpp"
+#include "../uncertainty/UncertaintyConfig.hpp"
+#include "../uncertainty/NetworkLaplacian1D.hpp"
+#include "../uncertainty/SpectralROM1D.hpp"
+#include "../uncertainty/RomThreshold.hpp"
+#include "../uncertainty/RomDirectionalOperator.hpp"
+#include "../uncertainty/RomFlowResponse.hpp"
+#include "../uncertainty/RomAdditiveChannel.hpp"
+#include "../uncertainty/RomManningPlane.hpp"
+#include "../uncertainty/RomOutfallStore.hpp"
+#include "../uncertainty/RomOutletChord.hpp"
+#include "../uncertainty/RomPortGraph.hpp"
+#include "../uncertainty/RomAdmissionClosure.hpp"
+#include "../uncertainty/UncertaintyEnsemble.hpp"
+#include "../uncertainty/SoftSpatialField.hpp"
+#include "../uncertainty/SpdeSpatialBasis.hpp"
+#include "../uncertainty/RunoffElasticity.hpp"
+#include "../uncertainty/WQUncertaintyBounds.hpp"
+#ifdef OPENSWMM_HAS_2D
+#include "../uncertainty/GridFileReader.hpp"
+#endif
 #include "../quality/LivePassiveStorageExchange.hpp"
 #include "../2d/coupling/RuntimeWaterDriverCheckpoint.hpp"
 #include "../hydrology/SourceWaterDeliveryBridge.hpp"
@@ -95,6 +115,7 @@ class EngineSourceResultStream;
 #endif
 
 #include <array>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <string>
@@ -1050,6 +1071,23 @@ public:
      *     lifecycle/readiness check.
      */
     const twoD::SurfaceRouter2D& surfaceRouter2D() const noexcept { return surface_router_; }
+
+    /** @brief Read the [UNCERTAINTY]-parsed configuration (see uncertainty_config_). */
+    const uncertainty::UncertaintyConfig& uncertaintyConfig() const noexcept {
+        return uncertainty_config_;
+    }
+
+    /** @brief 1D spectral ROM (null if not built, or the network is too small). */
+    const uncertainty::SpectralROM1D* rom1d() const noexcept { return rom1d_.get(); }
+
+    /** @brief True when an [UNCERTAINTY] QUALITY source is active (PR 13b WQ layer). */
+    bool wq_unc_active() const noexcept { return wq_unc_active_; }
+
+    /// H14: mutable access to the Froude-gate dials (enabled, fr_lo, fr_hi) of the
+    /// flow response's supercritical relay (L-9: the only remaining use of the gate).
+    /// Read every routing step. Not parser-exposed; test/calibration knob.
+    uncertainty::DirectionalOperatorConfig& rom1dDirectionalConfig() noexcept { return rom1d_directional_cfg_; }
+
 #endif
 
 private:
@@ -1164,6 +1202,334 @@ private:
     /// by SimulationSnapshot::surface_species_units. The IO thread reads them
     /// through that pointer, so they change only when the labels do.
     mutable std::vector<std::string> surface_species_units_;
+
+    /// Populated from the [UNCERTAINTY] section by register2DSections's
+    /// parseUncertaintyLine. 2D-layer specs also set fields directly on
+    /// surface_router_.options() (see that function). 1D specs drive
+    /// buildROM1D() below; QUALITY specs drive the analytic WQ decay-rate
+    /// band (PR 13b, ported 2026-10-10 as part of H6 — see wq_* members).
+    uncertainty::UncertaintyConfig uncertainty_config_;
+
+#ifdef OPENSWMM_HAS_2D
+    /**
+     * @brief SP4 (SR-2d re-port): deterministic gridded forcing for the RUNOFF
+     *        and INFLOWS targets of [SOFT_RAINFALL_GRID].
+     *
+     * One runtime per FORCE_LOCATION source: its own GridFileReader, the
+     * target subcatchment/node indices, the pixel per target (nearest pixel
+     * centre) or, for RUNOFF with AREA_MEAN and [POLYGONS], a polygon-pixel
+     * area-weight CSR. Staged every step into ctx_.forcing (RUNOFF: rainfall
+     * OVERRIDE in user units; INFLOWS: lateral inflow ADD) with RESET
+     * persistence, so applyForcings() and the runoff solver consume them like
+     * any API forcing. Only the deterministic /location plane is used; the
+     * /spread plane of these two targets has no ROM consumer on either branch.
+     */
+    struct SoftGridRuntime {
+        uncertainty::GridTarget target = uncertainty::GridTarget::TWO_D;
+        bool force_location = false;
+        std::string file_path;
+        std::string nodes_file;
+        GridFileReader reader;
+        std::vector<int> target_indices;       ///< subcatch/node indices in parse order
+        std::vector<uint32_t> pixel_indices;   ///< nearest grid-cell center per target index
+        uncertainty::GridMapping mapping = uncertainty::GridMapping::CENTROID;
+        std::vector<int> csr_off;              ///< CSR row offsets (n_targets+1); empty => CENTROID
+        std::vector<uint32_t> csr_px;          ///< CSR pixel indices
+        std::vector<float> csr_w;              ///< CSR area-fraction weights (row-sum 1)
+    };
+    std::vector<SoftGridRuntime> soft_grid_runtimes_; ///< RUNOFF/INFLOWS grid forcing runtimes
+    void initSoftGridRuntimes() noexcept;
+    void stageSoftGridForcings() noexcept;
+#endif
+
+    // ---- 1D network spectral ROM (owned) ----
+    // Deviation-form ensemble propagating uncertainty alongside the
+    // deterministic DynWave solve. Built once in initHydraulics() when
+    // uncertainty_config_.has_1d() or the 2D ROM is active; advanced every
+    // routing step in stepRouting(); its quantiles are computed and flushed
+    // to <rpt>.uncertainty.csv at report boundaries in postOutputSnapshot().
+    // Forwarded to surface_router_.setROM1D() so 2D coupling can read
+    // per-member 1D heads (SpectralROM::applyCouplingFlux).
+    std::unique_ptr<uncertainty::SpectralROM1D>   rom1d_;
+    std::vector<int>    rom1d_active_map_; ///< active_idx -> full_node_idx (for head extraction)
+    std::vector<double> rom1d_h_buf_;      ///< per-active-node deterministic head buffer (reused each step)
+    std::vector<double> rom1d_invert_buf_; ///< per-active-node invert elevations (filled once at build)
+    // PR H14 — Froude-gated directional operator
+    uncertainty::DirectionalOperatorConfig rom1d_directional_cfg_;
+    std::vector<int>    rom1d_conduit_link_;   ///< edge -> link index: conduits, then (PR H17) structures, each group in link order
+    std::vector<char>   rom1d_fs_pinned_;   ///< nodes overflowing at the rim (phi = 0)
+    std::vector<double> rom1d_floor_buf_;   ///< per-node member floor min(invert, h_det)
+    bool rom1d_flow_source_ = true;
+    /// PR H17 step 4: per-active-node band validity flag, refreshed at each
+    /// report boundary (see refreshRom1dBandFlags()).
+    std::vector<std::uint8_t> rom1d_flag_;
+    void refreshRom1dBandFlags() noexcept;
+    std::vector<uncertainty::FlowEdge> rom1d_fs_edges_;   ///< flowing links, oriented (scratch)
+    /// Flow-response edges for the planes (L-9: no phi sweep): the oriented flowing links with
+    /// their slopes, the supercritical relay and the pinned set. Returns false when no ROM.
+    bool computeRom1dFlowSource() noexcept;
+
+    // ---- SP1: gage-level soft rainfall -> 1D additive channel (H19) ----
+    // The spread is split into TWO disjoint planes by coefficient family (H7):
+    // plane A is NORMAL/LOGNORMAL gages (probit coefficient), plane B is
+    // UNIFORM gages (2u-1 coefficient). They sum to the single-plane spread,
+    // so each gage's spread meets exactly its own family's member coefficient
+    // and there is no first-family fallback.
+    std::vector<int>    rom1d_soft_off_;       ///< CSR offsets (n_active+1)
+    std::vector<int>    rom1d_soft_gage_;      ///< CSR gage index per configured subcatchment contribution
+    std::vector<char>   rom1d_soft_is_b_;      ///< CSR: 1 when the contribution's gage is UNIFORM (plane B)
+    std::vector<int>    rom1d_soft_sub_;       ///< CSR: subcatchment index per contribution (SR-6 elasticity lookup)
+    // ---- SR-6: rain->runoff elasticity for the soft-rain spread mapping ----
+    uncertainty::RunoffElasticityProbe rom1d_runoff_probe_;
+    bool rom1d_runoff_elasticity_enabled_ = true;   ///< Internal knob (A/B measurement), default on
+    bool soft_rain_1d_active_ = false;         ///< True when any configured gage feeds an active node
+    bool soft_rain_1d_has_a_  = false;         ///< Any NORMAL/LOGNORMAL contribution exists
+    bool soft_rain_1d_has_b_  = false;         ///< Any UNIFORM contribution exists
+    uncertainty::DistType soft_rain_1d_family_a_ = uncertainty::DistType::NORMAL; ///< Plane A family (NORMAL or LOGNORMAL)
+
+    // ---- SP3: COHERENCE CORR_LEN for the gage path (CL-1c/CL-2c re-port) ----
+    // One correlation length per network (max over contributing CORR_LEN gages,
+    // the pre-port v1 policy). The per-member coefficient field depends only on
+    // the fixed c_i, node geometry and corr_len, so it is built ONCE on the
+    // first soft-forcing step. K_s < M -> reduced projection (psi/a, CL-2c);
+    // K_s >= M -> materialized SoftSpatialField (CL-1c shape, SPDE-generated).
+    double rom1d_soft_corr_len_ = 0.0;        ///< 0 => comonotone (FULL)
+    uncertainty::SoftSpatialField rom1d_soft_field_; ///< Materialized M x n_active field (K_s >= M only)
+    uncertainty::SpdeSpatialBasis rom1d_soft_basis_; ///< Whittle-Matern nu=2 basis over active nodes
+    std::vector<double> rom1d_soft_psi_;      ///< psi_m(t), K_s x n_active row-major (ROM holds a pointer)
+    std::vector<double> rom1d_soft_a_;        ///< a_im, M x K_s row-major (ROM holds a pointer)
+    bool rom1d_soft_field_built_ = false;     ///< Build attempted (success or fallback) -- never retried
+    bool rom1d_soft_reduced_ = false;         ///< Reduced path active (K_s < M)
+    bool rom1d_soft_corr_warned_ = false;     ///< One-shot "no [COORDINATES]" fallback warning
+    std::ofstream rom1d_csv_;              ///< 1D ROM quantile CSV, written at report intervals
+
+    // ---- PR 13b / H6: water-quality decay-rate uncertainty layer ----------
+    // Analytic post-processing (WQ_LAYER_DESIGN.md): at every report
+    // boundary, for each configured pollutant and every node, bound
+    // c_prev*exp(-k*km_i*dt_report) over M multipliers km_i drawn from the
+    // spec's distribution family. Independent of every ROM; v1 semantics =
+    // the most recent report interval only (no parcel age in routing).
+    std::vector<double> wq_conc_prev_;            ///< node concentrations at the previous report boundary (node*nPollut + p)
+    std::ofstream       wq_csv_;                  ///< <rpt>.wq_uncertainty.csv (time_s,node_name,pollutant,q05,q50,q95)
+    uncertainty::WQUncertaintyBounds wq_bounds_;  ///< the analytic bounds calculator
+    std::vector<int>    wq_pollut_indices_;       ///< per QUALITY spec: pollutant index (-1 = unresolved, skipped)
+    std::vector<double> wq_pollut_perturbations_; ///< per QUALITY spec: fractional decay-rate perturbation
+    std::vector<uncertainty::DistType> wq_pollut_dists_; ///< per QUALITY spec: multiplier family (H6)
+    bool                wq_unc_active_ = false;   ///< true when uncertainty_config_.has_quality()
+    std::ofstream rom_diag_csv_;           ///< PR H3: <rpt>.rom_diag.csv (fr_trust/surcharge_frac/...)
+
+    // ---- PR H10: threshold-crossing probability + modality flag ----------
+    /// Per-active-node exceedance threshold, resolved ONCE at build time.
+    /// `head` is an ABSOLUTE head in internal units, directly comparable to
+    /// the reconstructed member values (which are absolute heads), so the
+    /// per-boundary hot path is a plain comparison with no unit arithmetic.
+    struct Rom1dThreshold {
+        uncertainty::ThresholdKind kind = uncertainty::ThresholdKind::NONE;
+        double head = 0.0;      ///< Absolute head at which the node crosses
+        bool   has_ctrl = false;///< Node is a sensor in a [CONTROLS] premise
+        double ctrl_head = 0.0; ///< That rule's setpoint as an absolute head
+        bool   has_rim = false; ///< Node has a MaxDepth (rim) above its invert
+        double rim_head = 0.0;  ///< Absolute head at which the node floods
+    };
+    std::vector<Rom1dThreshold> rom1d_thresholds_;
+    std::ofstream rom_threshold_csv_;      ///< PR H10 <rpt>.rom_threshold.csv
+
+    /// PR H10 modality criteria (spec defaults). Config fields rather than
+    /// literals so H5's and H11's fixtures can exercise the boundaries, and
+    /// so the G54 statistical review has one place to retune.
+    double rom1d_modality_gap_ratio_ = 0.5;  ///< g_max/IQR must exceed this
+    double rom1d_modality_min_side_  = 0.20; ///< min share on EACH side of the gap
+
+    /// Resolve each active node's exceedance threshold and control setpoint.
+    /// Called once from buildROM1D(); see the definition for the priority
+    /// order and the display-vs-internal unit handling of setpoints.
+    void buildRom1dThresholds() noexcept;
+
+    /** @brief Build + seed the 1D spectral ROM from conduit connectivity and node heads. */
+    void buildROM1D() noexcept;
+    /// SP1: build the per-active-node gage CSR for gage-level soft rainfall.
+    void initSoftRain1D(const std::vector<int>& active_map) noexcept;
+    /// SP3: build the SPDE spatial basis / coefficient field for CORR_LEN gages.
+    void buildRom1DSoftField() noexcept;
+
+public:
+    int rom1dConduitLagCount() const noexcept { return rom1d_man_.lagged; }
+    /// Diagnostics (L-9): the Manning plane's level per active node (unit coefficient), the
+    /// current stores and the tied manholes.
+    const std::vector<double>& rom1dManningPsi() const noexcept { return rom1d_man_psi_; }
+    const uncertainty::OutfallStores& rom1dStores() const noexcept { return rom1d_stores_; }
+    const std::vector<uncertainty::StoreTie>& rom1dStoreTies() const noexcept { return rom1d_store_ties_; }
+    const std::vector<double>& rom1dManningPlaneState() const noexcept { return rom1d_man_.psi; }   ///< na + slots entries
+    int rom1dManningBuilds() const noexcept { return rom1d_man_.builds; }
+    int rom1dStoreSlots() const noexcept { return rom1d_store_slots_; }
+    const std::vector<char>& rom1dRainPinned() const noexcept { return rom1d_rain_pinned_; }   ///< the rain planes' pinned set of the last step (empty = none captured)
+    const std::vector<uncertainty::FlowEdge>& rom1dRainEdgesOnStores() const noexcept { return rom1d_rain_pos_x_; }   ///< the rain planes' positive-half edges on the store system (empty = no store slot)
+    const std::vector<uncertainty::FlowEdge>& rom1dManningEdges() const noexcept { return rom1d_man_edges_x_; }   ///< the Manning plane's edges of the last step (store-augmented, outlet chord applied)
+    /// Diagnostic: solver passes of the last additive-channel step (1 since the direct solve).
+    int rom1dAdditiveSweeps() const noexcept { return rom1d_add_sweeps_; }
+    /// Diagnostic: number of additive-channel planes on the last step (H19).
+    int rom1dAdditivePlanes() const noexcept { return rom1d_add_np_; }
+    /// Diagnostic: node storage S (ft^2) of the last step, active space.
+    const std::vector<double>& rom1dStorage() const noexcept { return rom1d_h18_S_; }
+    /// Diagnostics: the oriented flow-response edges (H17/H19) and the additive
+    /// channel state handed to the ROM (P planes × active nodes, or 2P after the
+    /// O-16b sign split: the + halves, then the - halves) of the last step.
+    const std::vector<uncertainty::FlowEdge>& rom1dFlowEdges() const noexcept { return rom1d_fs_edges_; }
+    const std::vector<double>& rom1dAdditiveState() const noexcept { return rom1d_add_state_; }
+    /// Diagnostics (O-16b): the rain channel's edges of the last step, + and - half (aligned).
+    const std::vector<uncertainty::FlowEdge>& rom1dAdditiveEdges() const noexcept { return rom1d_add_edges_; }
+    const std::vector<uncertainty::FlowEdge>& rom1dAdditiveEdgesNeg() const noexcept { return rom1d_add_edges_neg_; }
+    /// Diagnostic: the soft-rain plane A source of the last step (cfs per unit coefficient, active space).
+    const std::vector<double>& rom1dSoftSource() const noexcept { return rom1d_add_qa_; }
+    /// Diagnostics: the storage nodes whose members carry their own level
+    /// (active indices), and those levels relative to the main run
+    /// (nodes x members, ft) after the last step. ADDITIVE_CHANNEL.md §7.
+    const std::vector<int>& rom1dStorageMemberNodes() const noexcept { return rom1d_nl_nodes_; }
+    const std::vector<double>& rom1dStorageMemberLevels() const noexcept { return rom1d_nl_y_; }
+    /// Diagnostic: per-member correction field (members x active nodes, ft).
+    const std::vector<double>& rom1dMemberCorrection() const noexcept { return rom1d_corr_; }
+    /// Per-member storage and rim levels (default OFF: stable on the threshold gate, not yet on
+    /// Bellinge's coupled storage, 2026-10-24). Set before the first step.
+    bool& rom1dStorageMembersEnabled() noexcept { return rom1d_nl_enabled_; }
+    /// Diagnostic: counters of the per-member port-graph solves (PH_STORES_AND_PORTS §3).
+    const uncertainty::PortGraph::Stats& rom1dPortGraphStats() const noexcept { return rom1d_pg_.stats; }
+    /// O-8 diagnostics: member-steps any active node ended > 0.05 ft below its
+    /// invert, members already below when their node was admitted, nodes the
+    /// admission closure added.
+    long rom1dBelowInvertAllNodes() const noexcept { return rom1d_pg_below_all_; }
+    long rom1dAdmittedBelowInvert() const noexcept { return rom1d_pg_admit_below_; }
+    long rom1dClosureAdmitted() const noexcept { return rom1d_cl_added_; }
+    /// Diagnostic (cost): per-member steps that reached the solve, and street-orifice law
+    /// evaluations (the square-root law itself, wherever it is evaluated) over the run.
+    long rom1dPortGraphSteps() const noexcept { return rom1d_pg_steps_; }
+    /// R-1: member-steps whose solve failed (Newton and Jacobi) and were rejected:
+    /// the member rode the shared plane that step (C_i = 0, no street exchange booked).
+    /// Diagnostics of the main-run volume-mismatch sharing (per admitted store, last step):
+    /// the factor the members' volume deviations were carried by (<= 1), the main run's water
+    /// before and after the step (ft^3), and the members' volume deviations (store x member, ft^3).
+    const std::vector<double>& rom1dStoreCarryScale() const noexcept { return rom1d_pg_scale_; }
+    const std::vector<double>& rom1dStoreCarryFloor() const noexcept { return rom1d_pg_floor_; }
+    const std::vector<double>& rom1dStoreWaterBefore() const noexcept { return rom1d_pg_wold_; }
+    const std::vector<double>& rom1dStoreWaterAfter() const noexcept { return rom1d_store_W_; }
+    const std::vector<double>& rom1dStoreCarriedVolumes() const noexcept { return rom1d_pg_carried_; }   ///< the dV each member's solve started from (store x member)
+    const std::vector<double>& rom1dMemberStoreVolumes() const noexcept { return rom1d_mem_dv_; }
+    long rom1dMemberSolvesRejected() const noexcept { return rom1d_pg_rejected_; }
+    /// TEST ONLY: starve one member's solve (no Newton, no Jacobi) at port-graph step `step`
+    /// (1-based count of rom1dPortGraphSteps()) so it fails for real. Not an input option.
+    void rom1dForceMemberSolveFailureForTest(int member, long step) noexcept { rom1d_pg_fail_member_ = member; rom1d_pg_fail_step_ = step; }
+    long rom1dCouplingLawEvals() const noexcept { return rom1d_pg_cpl_evals_; }
+    /// Diagnostic (O-7): street exchange each member's per-member solve moved through
+    /// the orifice two-port, summed over every routing step (m^3, deviation from the
+    /// deterministic exchange, positive into the pipe), coupling point × member. The
+    /// 2D ROM must book exactly this (booked + pending), whatever its sync batches.
+    const std::vector<double>& rom1dStreetExchangeVolume() const noexcept { return rom1d_pg_street_vol_; }
+    /// PR H17: Manning sensitivity from the steady linearized flow response
+    /// instead of depth x a fixed elasticity (internal hook while measured).
+    bool& rom1dFlowSource() noexcept { return rom1d_flow_source_; }
+    /// Band validity flag per active node at the last report boundary:
+    /// 0 steady, 1 no_flow, 2 transient (rom1dBandFlagName()).
+    const std::vector<std::uint8_t>& rom1dBandFlags() const noexcept { return rom1d_flag_; }
+    static const char* rom1dBandFlagName(std::uint8_t f) noexcept {
+        switch (f) { case 1: return "no_flow"; case 2: return "transient"; default: return "steady"; }
+    }
+    /// SR-6: enable/disable the runoff-elasticity correction of the soft-rain
+    /// spread (default on). Off reproduces the pre-SR-6 mapping bit-for-bit.
+    bool& rom1dRunoffElasticityEnabled() noexcept { return rom1d_runoff_elasticity_enabled_; }
+    const uncertainty::RunoffElasticityProbe& rom1dRunoffProbe() const noexcept { return rom1d_runoff_probe_; }
+private:
+    double rom1d_lag_tau_max_ = 0.0;   ///< largest tau_e used (report only)
+    uncertainty::ManningPlane rom1d_man_;
+    std::vector<double> rom1d_man_psi_;            ///< Manning plane level, active nodes (unit coefficient)
+    std::vector<double> rom1d_man_x_;              ///< member coefficients x_i
+    bool rom1d_man_on_ = false;                    ///< the plane carries a deviation this step
+    uncertainty::OutfallStores rom1d_stores_;
+    std::vector<uncertainty::StoreTie> rom1d_store_ties_;
+    double rom1d_psi_max_ = 0.0;                   ///< max |Psi| of the Manning plane over the run (report only)
+    double rom1d_l9_trace_t_ = -1.0e30;
+    std::map<int, std::pair<double, double>> rom1d_tie_log_;   ///< tied manhole (full index) -> first, last time (s); report only
+    int rom1d_store_slots_ = 0;                    ///< unknowns appended after the active nodes
+    bool rom1d_l9_ready_ = false;                  ///< the store-augmented lists below belong to this step
+    std::vector<uncertainty::FlowEdge> rom1d_man_edges_x_;
+    std::vector<double> rom1d_store_Sx_;           ///< S of the augmented system (na + slots)
+    std::vector<char> rom1d_pinned_x_;
+    std::vector<char> rom1d_rain_pinned_;          ///< the pinned set before the store ties unpin manholes (rain planes run on it when there is no store slot)
+    std::vector<uncertainty::FlowEdge> rom1d_rain_pos_x_, rom1d_rain_neg_x_;   ///< the rain planes' edge lists on the store system (only with a store slot)
+    int rom1d_add_sweeps_ = 0;
+    int rom1d_add_np_ = 0;
+    uncertainty::SignSplitPlanes rom1d_add_split_;   ///< O-16b: the planes' two halves (kappa > 0, kappa < 0)
+    std::vector<double> rom1d_add_qa_, rom1d_add_qb_;           ///< soft-rain extra inflow per unit coefficient (cfs)
+    std::vector<double> rom1d_add_state_, rom1d_add_kappa_, rom1d_add_q_;
+    std::vector<double> rom1d_pg_S_prev_;    ///< O-14: storage of the member graph's last step (linear nodes carry volume S*z)
+    std::vector<std::vector<double>> rom1d_vec_cols_;          ///< FORCING_VECTOR columns (theta) under H19
+    std::vector<std::vector<double>> rom1d_fmult_cols_;        ///< FORCING_MULT columns (theta): scale the runoff plane
+    /** @brief Node storage S (ft^2, active space) into rom1d_h18_S_. */
+    void computeRom1dStorage() noexcept;
+    /** @brief H19: advance every additive plane one backward-Euler step and hand them to the ROM. */
+    void stepRom1dAdditiveChannel(double dt) noexcept;
+    /// L-9: outfall stores, store-augmented edge lists and the Manning plane for this step.
+    void stepRom1dManningPlane(double dt) noexcept;
+    /** @brief Per-member stores and ports (PH_STORES_AND_PORTS.md): one implicit
+     *  step per member on the whole active network, admitted nodes as stores,
+     *  every link touching one as a monotone port, the rest as plane edges; the
+     *  correction field C_i = z_i - kappa_i·Psi goes to the ROM. Called by
+     *  stepRom1dAdditiveChannel. */
+    void stepRom1dStorageMembers(double dt, const std::vector<std::vector<double>>& q,
+                                 const std::vector<std::vector<double>>& kap) noexcept;
+    std::vector<uncertainty::FlowEdge> rom1d_add_edges_;      ///< the rain channel's edges, + half: flowing links, structures, pumps, dry pipes
+    std::vector<uncertainty::FlowEdge> rom1d_add_edges_neg_;  ///< the same edges, - half (aligned; only d differs)
+    /// O-16b: the rain channel's edge lists built by computeRom1dFlowSource, one
+    /// per half of the member range (aligned edge for edge; conduits identical,
+    /// structures/pumps/dry pipes carry their one-sided secants d+ / d-).
+    std::vector<uncertainty::FlowEdge> rom1d_rain_pos_, rom1d_rain_neg_;
+    /// O-16 sink counter (diagnostic only, env OPENSWMM_ADD_SINK_REPORT=1): per
+    /// active node, member-steps whose unclamped level (main run + additive
+    /// deviation + correction) lies > 0.05 ft below the invert, the deepest such
+    /// depth, and the largest member deviation above the main run.
+    std::vector<long> rom1d_sink_cnt_;
+    std::vector<double> rom1d_sink_min_, rom1d_sink_max_;
+    void accumulateRom1dSinks() noexcept;
+    bool rom1d_nl_init_ = false;
+    bool rom1d_nl_enabled_ = false;  ///< per-member storage/rim levels: off until stable on Bellinge (ADDITIVE_CHANNEL.md §7)
+    std::vector<int> rom1d_nl_nodes_;                     ///< active indices of storage nodes
+    std::vector<double> rom1d_nl_y_;                      ///< nodes x members, level above the main run (ft)
+    std::vector<double> rom1d_corr_;                      ///< members x active nodes (ft)
+    std::vector<char> rom1d_nl_struct_;                   ///< storage node with a structure link
+    std::vector<int> rom1d_cp_of_active_;                 ///< coupling point per active node (-1 none)
+    std::vector<char> rom1d_rom_pinned_;                  ///< ROM pin mask: spilling, minus per-member nodes
+    uncertainty::PortGraph rom1d_pg_;                     ///< the per-member port graph of the current step
+    std::vector<std::string> rom1d_pg_names_;             ///< node labels for failure dumps (O-6; only with OPENSWMM_PH_DUMP_DIR)
+    bool rom1d_pg_dump_init_ = false;                     ///< OPENSWMM_PH_DUMP_DIR read
+    std::vector<double> rom1d_mem_z_;                     ///< members x active nodes: z at the end of the last step (ft)
+    std::vector<double> rom1d_mem_dv_;                    ///< admitted nodes x members: volume deviation (ft^3)
+    std::vector<double> rom1d_store_W_;                   ///< per admitted node: the main run's water V(d*) at the last step (ft^3)
+    double rom1d_pg_rescale_max_ = 0.0;                   ///< largest |scale - 1| of the carried dV (storage-function mismatch)
+    int rom1d_mem_np_ = -1;                               ///< plane count the member state belongs to
+    std::vector<std::vector<int>> rom1d_node_links_;      ///< full node -> attached links
+    std::vector<int> rom1d_pg_envelope_links_;            ///< links whose rating needed a monotone envelope
+    long rom1d_pg_below_floor_ = 0;                       ///< member-steps a store ended > 0.05 ft below its invert (counted, not projected)
+    std::vector<long> rom1d_pg_below_floor_node_;         ///< the same, per active node
+    double rom1d_pg_min_depth_ = 0.0;                     ///< deepest member depth below an admitted store's invert (ft, <= 0)
+    std::vector<double> rom1d_pg_scale_, rom1d_pg_floor_, rom1d_pg_wold_, rom1d_pg_carried_;  ///< last step's per-store lower bound of the carried dV / main-run water before it
+    long rom1d_pg_rejected_ = 0;                          ///< member-steps whose solve failed and were rejected (R-1)
+    int rom1d_pg_fail_member_ = -1;                       ///< test seam: member whose solve is starved
+    long rom1d_pg_fail_step_ = -1;                        ///< test seam: port-graph step it is starved at
+    long rom1d_pg_steps_ = 0;                             ///< steps that ran the per-member solve
+    long rom1d_pg_cpl_evals_ = 0;                         ///< street-orifice law evaluations (cost diagnostic)
+    std::vector<double> rom1d_pg_street_vol_;             ///< Σ over routing steps of the per-member street exchange (m^3, cp × member)
+    std::vector<uncertainty::ClosureLink> rom1d_cl_links_; ///< link table of the admission closure (O-8; active ends, -1 = outfall)
+    std::size_t rom1d_cl_count_ = static_cast<std::size_t>(-1);   ///< admitted count the closure last ran on
+    long rom1d_cl_added_ = 0;                             ///< nodes admitted by the closure
+    long rom1d_pg_below_all_ = 0;                         ///< member-steps ANY active node ended > 0.05 ft below its invert (O-8 diagnostic)
+    std::vector<long> rom1d_pg_below_all_node_;           ///< the same, per active node
+    double rom1d_pg_min_all_ = 0.0;                       ///< deepest member depth below any node's invert (ft, <= 0)
+    long rom1d_pg_below_corr_ = 0;                        ///< of those, member-steps whose shared-plane level was still >= -0.05 ft: the per-member solve took them below (O-9)
+    double rom1d_pg_min_corr_ = 0.0;                      ///< deepest such member depth (ft, <= 0)
+    std::vector<long> rom1d_pg_below_corr_node_;          ///< the same, per active node
+    long rom1d_pg_admit_below_ = 0;                       ///< members already > 0.05 ft below the invert when their node was admitted
+    std::vector<long> rom1d_pg_admit_below_node_;         ///< the same, per active node
+    std::vector<double> rom1d_fs_relay_;   ///< H18: per-link head relay (1 - Froude gate) from the flow response
+    std::vector<double> rom1d_h18_S_;   ///< node storage S (ft^2, active space): storage curve + half the top-width area of attached conduits
+
     /// Non-owning pointer to the 2D HDF5 output plugin (lifetime owned by
     /// PluginFactory's output_plugins_). Set in open() when [2D_OPTIONS]
     /// OUTPUT_FILE is configured; used in start() to call prepareMeshAndDatasets

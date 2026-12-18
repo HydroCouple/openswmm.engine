@@ -214,6 +214,21 @@ add_gtest_unit(test_engine_inp_writer_atomic test_inp_writer_atomic.cpp)
 add_gtest_unit(test_engine_filled_circular_offset_api test_filled_circular_offset_api.cpp)
 add_gtest_unit(test_engine_plugin_lifecycle      test_plugin_lifecycle.cpp)
 add_gtest_unit(test_engine_plugin_filter_invariant test_plugin_filter_invariant.cpp)
+# PR H3 — Froude band-trust diagnostic (fr_trust / surcharge_frac).
+add_gtest_unit(test_engine_rom_diag_trust    test_rom_diag_trust.cpp)
+add_gtest_unit(test_engine_spectral_rom1d    test_spectral_rom1d.cpp)
+# PR H10 — threshold-crossing probability + gap-statistic bimodality flag.
+add_gtest_unit(test_engine_rom_threshold     test_rom_threshold.cpp)
+add_gtest_unit(test_engine_rom_flow_response test_rom_flow_response.cpp)
+add_gtest_unit(test_engine_rom_flow_split test_rom_flow_split.cpp)
+add_gtest_unit(test_engine_rom_additive_channel test_rom_additive_channel.cpp)
+add_gtest_unit(test_engine_rom_manning_plane test_rom_manning_plane.cpp)
+add_gtest_unit(test_engine_rom_outfall_store test_rom_outfall_store.cpp)
+add_gtest_unit(test_engine_rom_outlet_chord test_rom_outlet_chord.cpp)
+add_gtest_unit(test_engine_ph_operator test_ph_operator.cpp)
+# PR H5 — surcharged-regime sensitivity attenuation (alpha ramp).
+# PR H11 — per-member phase coordinate (travel-time accumulation + history ring).
+add_gtest_unit(test_engine_rom_directional_operator test_rom_directional_operator.cpp)
 # Slice RC.5 — GeoPackage explicit-builtin registration + is_builtin flag.
 add_gtest_unit(test_engine_pluginfactory_builtins test_pluginfactory_builtins.cpp)
 if(NOT EMSCRIPTEN)
@@ -976,6 +991,211 @@ if(OPENSWMM_BUILD_2D AND OPENSWMM_2D_HDF5_OUTPUT)
             set_tests_properties(test_engine_split_${_case}_hdf5 PROPERTIES FIXTURES_REQUIRED engine_split LABELS "unit")
         endforeach()
     endif()
+
+# Mesh geometric graph-Laplacian eigenbasis (the surface uncertainty ROM's
+# reduced basis). Links the engine library rather than compiling MeshEigenBasis
+# into the exe, for the ODR reason documented on test_engine_2d_surface below.
+if(OPENSWMM_BUILD_2D)
+    add_gtest_unit(test_engine_2d_mesh_eigen_basis test_2d_mesh_eigen_basis.cpp)
+
+    # Guard on the ROM's read-only contract: the deterministic 2D run must be
+    # bit-identical with the ensemble on or off.
+    add_gtest_unit(test_engine_2d_rom_nonintrusive test_2d_rom_nonintrusive.cpp)
+
+    # L-9 (L8L9_JOINT_SPEC.md section 9, T23/T25/T26/T27): the Manning plane and the
+    # outfall store through the engine.
+    add_gtest_unit(test_engine_rom_l9 test_engine_rom_l9.cpp)
+    target_compile_definitions(test_engine_rom_l9 PRIVATE OPENSWMM_L9_EX8_INP="${CMAKE_SOURCE_DIR}/tests/regression/data/Example8.inp")
+
+    # Unit tests for the 2D SpectralROM itself (linear ensemble ROM math).
+    # Present on disk since an early mechanical-port pass but never wired
+    # into this file until PR H4 needed a home for its GEMM-vs-naive
+    # quantile-reconstruction equivalence tests -- found dormant, registered.
+    add_gtest_unit(test_engine_2d_spectral_rom test_2d_spectral_rom.cpp)
+
+    # Soft-forcing (SR-3a) API on BOTH ROMs -- 1D and 2D in one binary, which
+    # is why it lives in the 2D-gated block rather than next to
+    # test_engine_spectral_rom1d. Same dormant-file story as the line above:
+    # on disk since the mechanical port, never registered until PR H7 needed
+    # a home for its per-family-coefficient-plane tests.
+    add_gtest_unit(test_engine_soft_forcing_rom test_soft_forcing_rom.cpp)
+
+    # SurfaceRouter2D's wiring of the calibrated reduced operator: production
+    # default vs rom_legacy_operator fallback, and open-boundary grounding
+    # reachable through the router's own boundary_ (not just at the
+    # DeviationOperator2D/MeshEigenBasis unit level).
+    add_gtest_unit(test_engine_2d_rom_router_operator test_2d_rom_router_operator.cpp)
+
+    # [2D_ROM] / [UNCERTAINTY] input-section parsing.
+    add_gtest_unit(test_engine_2d_rom_input_parser test_2d_rom_input_parser.cpp)
+
+    # 1D network spectral ROM lifecycle: build/advance/quantile/CSV through
+    # the real engine, and the HSnapshot-driven weighted-Laplacian re-solve.
+    add_gtest_unit(test_engine_1d_rom_lifecycle test_engine_1d_rom_lifecycle.cpp)
+    target_compile_definitions(test_engine_1d_rom_lifecycle PRIVATE
+        "REGRESSION_DATA_DIR=\"${PROJECT_SOURCE_DIR}/tests/regression/data\"")
+
+    # SR-2c deterministic gridded rainfall: the HDF5 grid-plane reader
+    # (GridFileReader) writes its own fixture files with the raw HDF5 C API,
+    # so it needs hdf5 include dirs + link libs directly, same as
+    # test_engine_2d_surface below (openswmm_engine links HDF5 PRIVATEly).
+    add_executable(test_engine_grid_file_reader test_grid_file_reader.cpp)
+    target_link_libraries(test_engine_grid_file_reader
+        PRIVATE
+            GTest::gtest GTest::gtest_main GTest::gmock
+            openswmm_engine
+    )
+    # This test calls H5Fcreate/H5Dcreate2/etc directly (writing its own HDF5
+    # fixtures), unlike test_engine_2d_surface below — which only calls into
+    # openswmm_engine.dylib and so never actually needs its own hdf5 link
+    # regardless of which branch here resolves. re-run find_package (cheap,
+    # idempotent) rather than assume the imported target from src/engine's
+    # own invocation is visible in this sibling directory scope.
+    find_package(hdf5 CONFIG QUIET)
+    if(TARGET hdf5::hdf5-shared)
+        target_link_libraries(test_engine_grid_file_reader PRIVATE hdf5::hdf5-shared)
+    elseif(TARGET hdf5::hdf5-static)
+        target_link_libraries(test_engine_grid_file_reader PRIVATE hdf5::hdf5-static)
+    else()
+        find_package(HDF5 REQUIRED COMPONENTS C)
+        target_link_libraries(test_engine_grid_file_reader PRIVATE ${HDF5_C_LIBRARIES})
+        target_include_directories(test_engine_grid_file_reader PRIVATE ${HDF5_INCLUDE_DIRS})
+    endif()
+    target_include_directories(test_engine_grid_file_reader
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/engine
+    )
+    set_target_properties(test_engine_grid_file_reader PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        RUNTIME_OUTPUT_DIRECTORY ${TEST_BIN_DIRECTORY}
+        INSTALL_RPATH "${LIB_ROOT}"
+    )
+    openswmm_stage_test_runtime_deps(test_engine_grid_file_reader)
+    add_test(
+        NAME    test_engine_grid_file_reader
+        COMMAND $<TARGET_FILE:test_engine_grid_file_reader>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/data
+    )
+    set_tests_properties(test_engine_grid_file_reader PROPERTIES LABELS "unit")
+
+    # SR-2c: SurfaceRouter2D::initGridRainfall()/gridRainfallActive() and the
+    # /location-overrides-gages path in updateRainfall(). Also writes its own
+    # HDF5 fixtures directly, so it needs the same direct hdf5 link as above.
+    add_executable(test_engine_soft_rain_grid_2d test_soft_rain_grid_2d.cpp)
+    target_link_libraries(test_engine_soft_rain_grid_2d
+        PRIVATE
+            GTest::gtest GTest::gtest_main GTest::gmock
+            openswmm_engine
+    )
+    find_package(hdf5 CONFIG QUIET)
+    if(TARGET hdf5::hdf5-shared)
+        target_link_libraries(test_engine_soft_rain_grid_2d PRIVATE hdf5::hdf5-shared)
+    elseif(TARGET hdf5::hdf5-static)
+        target_link_libraries(test_engine_soft_rain_grid_2d PRIVATE hdf5::hdf5-static)
+    else()
+        find_package(HDF5 REQUIRED COMPONENTS C)
+        target_link_libraries(test_engine_soft_rain_grid_2d PRIVATE ${HDF5_C_LIBRARIES})
+        target_include_directories(test_engine_soft_rain_grid_2d PRIVATE ${HDF5_INCLUDE_DIRS})
+    endif()
+    target_include_directories(test_engine_soft_rain_grid_2d
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/engine
+    )
+    set_target_properties(test_engine_soft_rain_grid_2d PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        RUNTIME_OUTPUT_DIRECTORY ${TEST_BIN_DIRECTORY}
+        INSTALL_RPATH "${LIB_ROOT}"
+    )
+    openswmm_stage_test_runtime_deps(test_engine_soft_rain_grid_2d)
+    add_test(
+        NAME    test_engine_soft_rain_grid_2d
+        COMMAND $<TARGET_FILE:test_engine_soft_rain_grid_2d>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/data
+    )
+    set_tests_properties(test_engine_soft_rain_grid_2d PROPERTIES LABELS "unit")
+
+    # SP4 (SR-2d re-port): RUNOFF/INFLOWS grid targets. Writes its own HDF5
+    # fixtures, so the same direct hdf5 link as test_engine_soft_rain_grid_2d.
+    add_executable(test_engine_soft_rain_grid_engine test_soft_rain_grid_engine.cpp)
+    target_link_libraries(test_engine_soft_rain_grid_engine
+        PRIVATE
+            GTest::gtest GTest::gtest_main GTest::gmock
+            openswmm_engine
+    )
+    find_package(hdf5 CONFIG QUIET)
+    if(TARGET hdf5::hdf5-shared)
+        target_link_libraries(test_engine_soft_rain_grid_engine PRIVATE hdf5::hdf5-shared)
+    elseif(TARGET hdf5::hdf5-static)
+        target_link_libraries(test_engine_soft_rain_grid_engine PRIVATE hdf5::hdf5-static)
+    else()
+        find_package(HDF5 REQUIRED COMPONENTS C)
+        target_link_libraries(test_engine_soft_rain_grid_engine PRIVATE ${HDF5_C_LIBRARIES})
+        target_include_directories(test_engine_soft_rain_grid_engine PRIVATE ${HDF5_INCLUDE_DIRS})
+    endif()
+    target_include_directories(test_engine_soft_rain_grid_engine
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/engine
+    )
+    set_target_properties(test_engine_soft_rain_grid_engine PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        RUNTIME_OUTPUT_DIRECTORY ${TEST_BIN_DIRECTORY}
+        INSTALL_RPATH "${LIB_ROOT}"
+    )
+    openswmm_stage_test_runtime_deps(test_engine_soft_rain_grid_engine)
+    add_test(
+        NAME    test_engine_soft_rain_grid_engine
+        COMMAND $<TARGET_FILE:test_engine_soft_rain_grid_engine>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/data
+    )
+    set_tests_properties(test_engine_soft_rain_grid_engine PROPERTIES LABELS "unit")
+
+    # SP4 (SR-2d re-port): RUNOFF/INFLOWS grid targets. Writes its own HDF5
+    # fixtures, so the same direct hdf5 link as test_engine_soft_rain_grid_2d.
+    add_executable(test_engine_soft_rain_grid_targets test_soft_rain_grid_targets.cpp)
+    target_link_libraries(test_engine_soft_rain_grid_targets
+        PRIVATE
+            GTest::gtest GTest::gtest_main GTest::gmock
+            openswmm_engine
+    )
+    find_package(hdf5 CONFIG QUIET)
+    if(TARGET hdf5::hdf5-shared)
+        target_link_libraries(test_engine_soft_rain_grid_targets PRIVATE hdf5::hdf5-shared)
+    elseif(TARGET hdf5::hdf5-static)
+        target_link_libraries(test_engine_soft_rain_grid_targets PRIVATE hdf5::hdf5-static)
+    else()
+        find_package(HDF5 REQUIRED COMPONENTS C)
+        target_link_libraries(test_engine_soft_rain_grid_targets PRIVATE ${HDF5_C_LIBRARIES})
+        target_include_directories(test_engine_soft_rain_grid_targets PRIVATE ${HDF5_INCLUDE_DIRS})
+    endif()
+    target_include_directories(test_engine_soft_rain_grid_targets
+        PRIVATE
+            ${PROJECT_SOURCE_DIR}/include
+            ${PROJECT_SOURCE_DIR}/src/engine
+    )
+    set_target_properties(test_engine_soft_rain_grid_targets PROPERTIES
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        RUNTIME_OUTPUT_DIRECTORY ${TEST_BIN_DIRECTORY}
+        INSTALL_RPATH "${LIB_ROOT}"
+    )
+    openswmm_stage_test_runtime_deps(test_engine_soft_rain_grid_targets)
+    add_test(
+        NAME    test_engine_soft_rain_grid_targets
+        COMMAND $<TARGET_FILE:test_engine_soft_rain_grid_targets>
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/data
+    )
+    set_tests_properties(test_engine_soft_rain_grid_targets PROPERTIES LABELS "unit")
+
+    # Reduced k×k deviation operator: expm/φ₁ propagator, anisotropic assembly
+    # structure, and the SpectralROM matrix-path ≡ diagonal-path parity pin.
+    add_gtest_unit(test_engine_2d_deviation_operator test_2d_deviation_operator.cpp)
+endif()
 
 # 2D surface routing tests — geometry, gradients, flux, parsing.
 # The 2D engine sources (MeshBuilder, VertexReconstruction, SurfaceFluxCalculator,
@@ -1948,6 +2168,15 @@ if(OPENSWMM_WITH_HDF5)
     # meaningless to the other — which presents exactly as a corrupt file.
     # Every H5* call therefore lives behind the h5io helpers in the engine.
     if(hdf5_FOUND)
+        # _OPENSWMM_HDF5_TARGET is set in src/engine's scope, not this one;
+        # hdf5_FOUND is TRUE here because the uncertainty grid tests above
+        # re-run find_package(hdf5) in this directory. Resolve the imported
+        # target locally (headers only, as below).
+        if(TARGET hdf5::hdf5-shared)
+            set(_OPENSWMM_HDF5_TARGET hdf5::hdf5-shared)
+        elseif(TARGET hdf5::hdf5-static)
+            set(_OPENSWMM_HDF5_TARGET hdf5::hdf5-static)
+        endif()
         get_target_property(_h5_inc ${_OPENSWMM_HDF5_TARGET} INTERFACE_INCLUDE_DIRECTORIES)
         if(_h5_inc)
             target_include_directories(test_engine_hdf5_model PRIVATE ${_h5_inc})
@@ -2428,6 +2657,101 @@ if(OPENSWMM_BUILD_2D)
     target_compile_definitions(test_engine_surface_processes PRIVATE
         OPENSWMM_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
+# ===========================================================================
+# DORMANT-TEST SWEEP (2026-08-18)
+#
+# Every test source under tests/unit/engine/ that was present on disk but
+# referenced by no CMakeLists -- i.e. had never run under ctest on this line.
+# Four such files had already been found one at a time (PR-10's coverage
+# harness before P4, test_spectral_rom1d.cpp before H1, test_2d_spectral_rom.cpp
+# before H4, test_soft_forcing_rom.cpp before H7), each passing immediately once
+# switched on. This block is the deliberate sweep for the rest of them rather
+# than waiting to trip over the next one.
+#
+# Files that genuinely cannot build on this base (they reference APIs the R0
+# port deliberately left behind) are listed at the bottom of this block, NOT
+# registered, with the reason -- so the gap stays visible instead of silently
+# reverting to "present on disk, never run".
+# ===========================================================================
+
+if(OPENSWMM_BUILD_2D)
+    # Depends on 2d/uncertainty/CorrelatedFieldGenerator.cpp, which
+    # src/engine/CMakeLists.txt only compiles into OPENSWMM_2D_SOURCES --
+    # undefined-reference at link time with -DOPENSWMM_BUILD_2D=OFF otherwise.
+    add_gtest_unit(test_engine_2d_spatial_field   test_2d_spatial_field.cpp)
+endif()
+if(OPENSWMM_BUILD_2D)
+    # SWMMEngine::rom1d() is itself declared inside #ifdef OPENSWMM_HAS_2D in
+    # SWMMEngine.hpp (a pre-existing quirk -- the 1D ROM member is unconditional,
+    # only its accessor is gated), so this test cannot build without 2D.
+    add_gtest_unit(test_engine_1d_rom_integration test_engine_1d_rom_integration.cpp)
+    # PORT_HAMILTONIAN phase 5: per-member stores and monotone ports
+    # (docs/uncertainty/PH_STORES_AND_PORTS.md). Pure laws and solver plus
+    # engine checks through rom1d(), hence 2D-gated like the test above.
+    add_gtest_unit(test_engine_rom_member_ports test_rom_member_ports.cpp)
+    # PORT_HAMILTONIAN O-6: replay of per-member solve failure dumps
+    # (uncertainty/RomPortGraphDump.hpp); committed Bellinge subset in data/ph_dumps.
+    add_gtest_unit(test_engine_rom_port_graph_replay test_rom_port_graph_replay.cpp)
+    target_compile_definitions(test_engine_rom_port_graph_replay PRIVATE
+        "PH_DUMP_DATA_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/data/ph_dumps\""
+        "PH_TEST_OUTPUT_DIR=\"${PROJECT_SOURCE_DIR}/tests/output\"")
+endif()
+# Two independently-written PR 11 regression tests for the same fix, same
+# subject, different fixtures -- kept as two targets rather than merged.
+# Named after each file's own stem (not the usual test_engine_<x> <- test_<x>.cpp
+# convention) because that convention collides here: stripping "test_" from
+# both stems and re-prefixing would make both targets "test_engine_final_boundary_stall".
+add_gtest_unit(test_engine_final_boundary_stall   test_engine_final_boundary_stall.cpp)
+add_gtest_unit(test_final_boundary_stall          test_final_boundary_stall.cpp)
+add_gtest_unit(test_engine_grid_mapping_weights   test_grid_mapping_weights.cpp)
+# RunoffEnsemble.cpp is NOT in the engine library -- src/engine/CMakeLists.txt
+# lists uncertainty/*.cpp explicitly "as each lands", and it has no ported
+# consumer yet. Compile it straight into its own test target (the same pattern
+# test_engine_spectral_rom1d used before its source was wired) so the code is
+# exercised without pre-empting the port decision about whether to link it
+# into the engine. (SpdeSpatialBasis.cpp left this list in SP3.)
+add_gtest_unit(test_engine_runoff_ensemble        test_runoff_ensemble.cpp)
+target_sources(test_engine_runoff_ensemble PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/engine/uncertainty/RunoffEnsemble.cpp)
+# test_engine_site_drainage_model: registered upstream (swmm6_rel, with its
+# site_drainage_model_out RESOURCE_LOCK) -- the sweep's duplicate was dropped at the 2026-11 merge.
+if(OPENSWMM_BUILD_2D)
+    # parseSoftRainfallGridLine is defined in uncertainty/QualityUncertaintyHandler.cpp,
+    # which src/engine/CMakeLists.txt only compiles into OPENSWMM_2D_SOURCES --
+    # undefined-reference at link time with -DOPENSWMM_BUILD_2D=OFF otherwise.
+    add_gtest_unit(test_engine_soft_rain_grid_parser test_soft_rain_grid_parser.cpp)
+endif()
+# SpdeSpatialBasis.cpp is in the engine library since SP3; link it, don't
+# recompile it (ODR).
+add_gtest_unit(test_engine_spde_spatial_basis     test_spde_spatial_basis.cpp)
+if(OPENSWMM_BUILD_2D)
+    add_gtest_unit(test_engine_2d_rom_integration test_engine_2d_rom_integration.cpp)
+endif()
+
+# SP1 (gage-level soft rainfall re-port). Both were ready-made acceptance gates
+# for exactly this port: the parser test needs ctx.soft_rain +
+# parseSoftRaingagesLine, and the gage-engine test drives [SOFT_RAINGAGES]
+# end to end through the 1D ROM. Both live in the 2D-only QualityUncertainty
+# handler and the 2D-gated 1D-ROM block, so they are gated the same way.
+if(OPENSWMM_BUILD_2D)
+    add_gtest_unit(test_engine_soft_rain_parser      test_soft_rain_parser.cpp)
+    add_gtest_unit(test_engine_soft_rain_gage_engine test_soft_rain_gage_engine.cpp)
+    # PR 13b / H6 (2026-10-10): the WQ QUALITY uncertainty layer is now wired
+    # (SWMMEngine::wq_unc_active / wq_conc_prev_ / <rpt>.wq_uncertainty.csv).
+    # 2D-gated only because the [UNCERTAINTY] parser lives in the 2D-compiled
+    # SectionHandlers2D -- the layer itself has no 2D dependency.
+    add_gtest_unit(test_engine_wq_uncertainty        test_engine_wq_uncertainty.cpp)
+endif()
+
+# ---- Deliberately NOT registered: these do not build on this base ----------
+# Each was compile-checked during the 2026-08-18 sweep; the blocker is a
+# genuinely un-ported feature, not a broken test.
+#
+#   test_spectral_correction.cpp    -- needs hydraulics/SpectralCoarse.cpp,
+#       which src/engine/CMakeLists.txt EXCLUDES on purpose (the DW
+#       spectral_accel scaffolding is unported and the feature itself was
+#       closed as unsafe for large networks -- see .memory/current.md).
+#       Registering this would mean un-excluding closed code; leave it off.
 
 # Loader/runtime safety is hardware independent. The fake CUDA library never
 # allocates a device; it fails deliberately after a matched capability probe.

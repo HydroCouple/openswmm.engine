@@ -175,6 +175,40 @@ void Default2DOutputPlugin::writeFaceEnvelope(hid_t ds, const double* data) {
     checkpointWriteStatus(H5Dwrite(ds, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, data));
 }
 
+void Default2DOutputPlugin::ensureRomExceedDataset(double threshold_m) {
+    if (ds_face_rom_pexceed_ != H5I_INVALID_HID) return;
+    hsize_t zero2[2]      = { 0, n_faces_ };
+    hsize_t face_chunk[2] = { 1, n_faces_ };
+    hid_t ds = createUnlimitedDataset("Mesh2_face_rom_p_exceed", 2, zero2, face_chunk);
+    writeStringAttr(ds, "long_name",
+                    "probability that overland depth exceeds threshold_depth_m "
+                    "(fraction of 2D uncertainty ROM members)");
+    writeStringAttr(ds, "units", "1");
+    writeStringAttr(ds, "mesh", "Mesh2");
+    writeStringAttr(ds, "location", "face");
+    attachDimensions(ds, {kTimeDim, kFaceDim});
+    writeDoubleAttr(ds, "threshold_depth_m", threshold_m);
+    ds_face_rom_pexceed_ = ds;
+}
+
+void Default2DOutputPlugin::ensureRomQuantileDatasets() {
+    if (ds_face_rom_q50_ != H5I_INVALID_HID) return;  // created once, on first use
+    hsize_t zero2[2]      = { 0, n_faces_ };
+    hsize_t face_chunk[2] = { 1, n_faces_ };
+    auto make = [&](const char* name, const char* long_name) -> hid_t {
+        hid_t ds = createUnlimitedDataset(name, 2, zero2, face_chunk);
+        attachDimensions(ds, {kTimeDim, kFaceDim});
+        writeStringAttr(ds, "long_name", long_name);
+        writeStringAttr(ds, "units", "m");
+        writeStringAttr(ds, "mesh", "Mesh2");
+        writeStringAttr(ds, "location", "face");
+        return ds;
+    };
+    ds_face_rom_q05_ = make("Mesh2_face_rom_q05", "5th-percentile overland depth (2D uncertainty ROM)");
+    ds_face_rom_q50_ = make("Mesh2_face_rom_q50", "median overland depth (2D uncertainty ROM)");
+    ds_face_rom_q95_ = make("Mesh2_face_rom_q95", "95th-percentile overland depth (2D uncertainty ROM)");
+}
+
 void Default2DOutputPlugin::attachDimensions(hid_t ds, std::initializer_list<const char*> dims) {
     if (ds < 0)
         return;
@@ -1358,6 +1392,22 @@ int Default2DOutputPlugin::update(const SimulationSnapshot& snap) {
         if (values->size() == n_faces_)
             writeFaceEnvelope(ds, values->data());
 
+    // Optional per-face 2D ROM uncertainty quantiles (present only when a 2D
+    // ROM ran). Lazily create the datasets the first time they appear so a
+    // run without a ROM writes a byte-identical file.
+    if (snap.surface_rom_q50.size() == n_faces_ &&
+        snap.surface_rom_q05.size() == n_faces_ &&
+        snap.surface_rom_q95.size() == n_faces_) {
+        ensureRomQuantileDatasets();
+        extendAndWrite2D(ds_face_rom_q05_, snap.surface_rom_q05.data(), n_faces_);
+        extendAndWrite2D(ds_face_rom_q50_, snap.surface_rom_q50.data(), n_faces_);
+        extendAndWrite2D(ds_face_rom_q95_, snap.surface_rom_q95.data(), n_faces_);
+        if (snap.surface_rom_p_exceed.size() == n_faces_) {
+            ensureRomExceedDataset(snap.surface_rom_exceed_depth);
+            extendAndWrite2D(ds_face_rom_pexceed_, snap.surface_rom_p_exceed.data(), n_faces_);
+        }
+    }
+
     if (checkpoint_write_failed_)
         return 1;
     ++n_steps_;
@@ -2451,6 +2501,10 @@ void Default2DOutputPlugin::closeDatasets() noexcept {
     closeDS(ds_edge_flux_);
     closeDS(ds_node_head_);
     closeDS(ds_node_depth_);
+    closeDS(ds_face_rom_q05_);
+    closeDS(ds_face_rom_q50_);
+    closeDS(ds_face_rom_q95_);
+    closeDS(ds_face_rom_pexceed_);
     closeDS(ds_face_max_depth_);
     closeDS(ds_face_max_velocity_);
     closeDS(ds_face_max_continuity_err_);

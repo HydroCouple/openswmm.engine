@@ -270,7 +270,8 @@ public:
                  const InfiltrationBoundary* boundary = nullptr,
                  const std::vector<RunoffSourceForcing>* source_forcing = nullptr,
                  const std::vector<double>* spatial_fractions = nullptr,
-                 const std::vector<int>* source_owners = nullptr);
+                 const std::vector<int>* source_owners = nullptr,
+                 double rain_scale = 1.0);
 
     /** @brief Advance native soil for a full-LID/fully impervious runoff source.
      * @param ctx Compatible native rainfall/runon ft/s rows, borrowed unchanged.
@@ -288,6 +289,31 @@ public:
      * @return Factor, initially one. Retained when soil is skipped or fully spatial;
      * therefore not necessarily the factor a current pattern would resolve. No mutation. */
     double infilFactorUsed(int i) const { return infil_factor_used_[static_cast<std::size_t>(i)]; }
+
+    /**
+     * @brief Snapshot of everything execute() mutates inside the solver (SR-6).
+     *
+     * Lets the uncertainty sidecar advance PERTURBED copies of the runoff state
+     * through the unmodified production kernel: save, swap a copy in, run
+     * execute(), swap back. Plain value copies, so a save/restore round trip
+     * is exact and the deterministic path is bit-identical. Does NOT cover the
+     * ctx.subcatches arrays execute() writes; the caller restores those.
+     *
+     * Whole objects, not a field list (2026-10 rebase): the SoA, the
+     * infiltration bank, the interval-routing history and the applied
+     * factors are copied entire, so a field upstream adds is covered without
+     * this struct changing. The SoA's per-subcatchment parameters are set at
+     * init() and never written by execute(), so carrying them in a member's
+     * copy is inert.
+     */
+    struct State {
+        RunoffSoA            soa;
+        surface::InfilBank   infil_bank;
+        std::vector<double>  completed_step_seconds;
+        std::vector<double>  infil_factor_used;
+    };
+    State saveState() const;
+    void  restoreState(const State& st);
 
     /** @brief Borrow the current owned reservoir geometry, water and diagnostics.
      * @return Member reference until destruction; init/execute/restore/assignment can

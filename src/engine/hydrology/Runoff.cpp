@@ -337,7 +337,8 @@ void RunoffSolver::execute(SimulationContext& ctx, double dt, double evap_rate_i
                            const InfiltrationBoundary* boundary,
                            const std::vector<RunoffSourceForcing>* source_forcing,
                            const std::vector<double>* spatial_fractions,
-                           const std::vector<int>* source_owners) {
+                           const std::vector<int>* source_owners,
+                           double rain_scale) {
     perf::ProcessTimer process_timer(perf::ProcessPhase::runoff);
     int n = soa_.n_subcatch;
     if (source_forcing) {
@@ -416,6 +417,9 @@ void RunoffSolver::execute(SimulationContext& ctx, double dt, double evap_rate_i
             rain_inhr = ctx.forcing.effective_rainfall(ui, rain_inhr);
             rain = rain_inhr / ucf::UCF(ucf::RAINFALL, ctx.options);
         }
+        // SR-6: perturbed-member evaluation scales RAIN only (snow is not the
+        // uncertain input). Guarded so the production call (1.0) is untouched.
+        if (rain_scale != 1.0) rain *= rain_scale;
         double snow = ctx.forcing.effective_snowfall(ui, p.snowfall);
         precip_[ui] = rain + snow;
         ctx.subcatches.rainfall[ui] = precip_[ui]; // ft/sec (internal units)
@@ -1021,6 +1025,27 @@ void RunoffSolver::infil_get_state(int i, int& model, double state[6]) const noe
 }
 void RunoffSolver::infil_set_state(int i, int model, const double state[6]) noexcept {
     infil_bank_.unpack(i, model, state);
+}
+
+
+// ============================================================================
+// SR-6: state snapshot for perturbed-member evaluation
+// ============================================================================
+
+RunoffSolver::State RunoffSolver::saveState() const {
+    State st;
+    st.soa                    = soa_;
+    st.infil_bank             = infil_bank_;
+    st.completed_step_seconds = completed_step_seconds_;
+    st.infil_factor_used      = infil_factor_used_;
+    return st;
+}
+
+void RunoffSolver::restoreState(const State& st) {
+    soa_                    = st.soa;
+    infil_bank_             = st.infil_bank;
+    completed_step_seconds_ = st.completed_step_seconds;
+    infil_factor_used_      = st.infil_factor_used;
 }
 
 } // namespace runoff

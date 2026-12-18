@@ -2891,6 +2891,13 @@ void resolve_cross_references(SimulationContext& ctx) {
                 ctx.push_row_error(format_error(ERR_NAME, ctx.gages.ts_name[ug]), "RAINGAGES",
                                    ctx.gage_names.name_of(g));
         }
+
+        // SR-1a: late resolution for [SOFT_RAINGAGES] TIMESERIES spread names.
+        if (ug < ctx.soft_rain.spread_ts.size() &&
+            ctx.soft_rain.spread_ts[ug] < 0 &&
+            !ctx.soft_rain.spread_ts_name[ug].empty()) {
+            ctx.soft_rain.spread_ts[ug] = ctx.find_timeseries(ctx.soft_rain.spread_ts_name[ug]);
+        }
     }
 
     // -------------------------------------------------------------------------

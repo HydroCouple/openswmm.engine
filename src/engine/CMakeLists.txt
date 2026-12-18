@@ -52,6 +52,43 @@ list(FILTER OPENSWMM_ENGINE_SOURCES EXCLUDE REGEX "io/hdf5/.*")
 # The checkpoint VFD is compiled with the optional mesh HDF5 writer below.
 list(FILTER OPENSWMM_ENGINE_SOURCES EXCLUDE REGEX "io/CheckpointHdf5[.]cpp$")
 
+# PORT v2 (2026-07-31): the uncertainty sidecar is being re-homed onto the
+# explicit-marcher base incrementally (PORT_V2_PREFLIGHT.md). Its 1D sources
+# (uncertainty/*.cpp) and 2D sources (2d/uncertainty/*) are NOT swept by these
+# globs, so they sit inert until wired — each is listed explicitly as it lands.
+# The one exception is hydraulics/SpectralCoarse.cpp (caught by hydraulics/*.cpp):
+# it depends on the DW spectral_accel scaffolding that has not been re-applied to
+# this base (and is flagged droppable), so exclude it until/unless that lands.
+list(FILTER OPENSWMM_ENGINE_SOURCES EXCLUDE REGEX "hydraulics/SpectralCoarse.*")
+
+# Shared graph-Laplacian eigensolver (reorthogonalized Lanczos + tridiagonal QL)
+# backing both the 1D network ROM basis and the 2D MeshEigenBasis. Dimension-
+# agnostic: it takes a CSR Laplacian and returns the k smallest nontrivial
+# eigenpairs.
+list(APPEND OPENSWMM_ENGINE_SOURCES uncertainty/GraphEigenBasis.cpp)
+
+# 1D network spectral ROM. Built unconditionally: the 2D surface ROM links it
+# for per-member 1D heads at coupling points (SpectralROM::applyCouplingFlux →
+# SpectralROM1D::reconstructHead), and the 1D ROM stands alone without 2D.
+list(APPEND OPENSWMM_ENGINE_SOURCES uncertainty/SpectralROM1D.cpp)
+
+# Shared parameter-registry ensemble (PARAMETER_REGISTRY.md §6): generic LHS
+# columns for any registered [UNCERTAINTY] source beyond the ROMs' built-in
+# Manning/rainfall pair (e.g. a 1D INFLOW FORCING_VECTOR spec). Consumed by
+# SWMMEngine::buildROM1D().
+list(APPEND OPENSWMM_ENGINE_SOURCES uncertainty/UncertaintyEnsemble.cpp)
+# SP3 (2026-10-03): CL-2b analytic SPDE (Whittle-Matern nu=2) reduced spatial
+# basis. Consumer: COHERENCE CORR_LEN soft rainfall on both ROMs (SWMMEngine::
+# buildRom1DSoftField, SurfaceRouter2D::buildGridSoftField). 2D-independent, so
+# it lives in the base list like SpectralROM1D.cpp. Until SP3 it was compiled
+# only into its own test targets; those direct compilations were removed when
+# it landed here (two definitions of one class in one process is the ODR
+# hazard this file's test notes already warn about).
+list(APPEND OPENSWMM_ENGINE_SOURCES uncertainty/SpdeSpatialBasis.cpp)
+# SR-6 (2026-10-05): per-subcatchment runoff elasticity for the soft-rain spread
+# mapping (two perturbed runoff states through the unmodified kernel).
+list(APPEND OPENSWMM_ENGINE_SOURCES uncertainty/RunoffElasticity.cpp)
+
 file(GLOB_RECURSE OPENSWMM_ENGINE_HEADERS
     RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
     core/*.hpp
@@ -202,6 +239,26 @@ if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
     target_link_libraries(openswmm_engine PRIVATE dl)
 elseif(APPLE)
     # dl is part of libSystem on macOS
+endif()
+
+# ---- CBLAS (PR H4 — quantile-reconstruction GEMM) ----
+# Apple's Accelerate framework ships a full CBLAS implementation as part of
+# the base OS (zero new deps, per the H4 spec) and is the only platform this
+# PR wires up directly. Elsewhere, SpectralROM1D/SpectralROM fall back to a
+# portable triple-loop GEMM (OPENSWMM_HAVE_CBLAS undefined) -- correct
+# everywhere, just not BLAS-accelerated off Apple. Adding a system BLAS
+# (OpenBLAS/MKL) dependency for Linux/Windows is explicitly out of scope here.
+if(APPLE)
+    find_library(ACCELERATE_FRAMEWORK Accelerate)
+    if(ACCELERATE_FRAMEWORK)
+        target_link_libraries(openswmm_engine PRIVATE ${ACCELERATE_FRAMEWORK})
+        target_compile_definitions(openswmm_engine PRIVATE OPENSWMM_HAVE_CBLAS)
+        message(STATUS "OpenSWMM Engine: CBLAS via Accelerate framework enabled (quantile-reconstruction GEMM)")
+    else()
+        message(STATUS "OpenSWMM Engine: Accelerate framework not found — quantile reconstruction uses the portable fallback")
+    endif()
+else()
+    message(STATUS "OpenSWMM Engine: no CBLAS wired on this platform — quantile reconstruction uses the portable fallback")
 endif()
 
 # ---- SIMD compiler flags ----
@@ -572,6 +629,26 @@ if(OPENSWMM_BUILD_2D)
             2d/output/Default2DOutputCheckpoint.cpp
             io/CheckpointHdf5.cpp)
     endif()
+    # Surface uncertainty ROM: the mesh eigenbasis it projects onto, the
+    # deviation-form ensemble integrator itself, and the correlated-field
+    # generator for spatial parameter perturbation. All read mesh + state only
+    # (never solver internals), so they are integrator-independent and owned by
+    # SurfaceRouter2D rather than by any backend.
+    list(APPEND OPENSWMM_2D_SOURCES 2d/uncertainty/MeshEigenBasis.cpp)
+    list(APPEND OPENSWMM_2D_SOURCES 2d/uncertainty/DeviationOperator2D.cpp)
+    list(APPEND OPENSWMM_2D_SOURCES 2d/uncertainty/SpectralROM.cpp)
+    list(APPEND OPENSWMM_2D_SOURCES 2d/uncertainty/CorrelatedFieldGenerator.cpp)
+
+    # SR-2c deterministic gridded rainfall: the HDF5 grid-plane reader
+    # (already required by Default2DOutputPlugin below, so no new dependency)
+    # consumed by SurfaceRouter2D::initGridRainfall(), and the [SOFT_RAINFALL_GRID]
+    # parser (registerSoftRainfallGridSection) that produces the grid-source specs
+    # it's called with. NOT registerQualityUncertaintySection from the same file
+    # (superseded by register2DSections' own general LAYER-aware [UNCERTAINTY]
+    # handler) — the file compiles as a unit regardless, only the one function
+    # is ever called.
+    list(APPEND OPENSWMM_2D_SOURCES uncertainty/GridFileReader.cpp)
+    list(APPEND OPENSWMM_2D_SOURCES uncertainty/QualityUncertaintyHandler.cpp)
 
     target_sources(openswmm_engine PRIVATE ${OPENSWMM_2D_SOURCES})
 

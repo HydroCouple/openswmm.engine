@@ -502,6 +502,19 @@ struct SimulationSnapshot {
     // list. Codes: 1 sealed, 2 blown out, 3 closing. Empty (null) without sealed lids.
     std::vector<double> coupling_lid_state;
     const std::vector<std::string>* coupling_lid_node_names = nullptr;
+
+    // Optional per-face uncertainty quantiles from the 2D spectral ROM
+    // ([2D_ROM]/[UNCERTAINTY]). Empty when no 2D ROM is active; otherwise sized
+    // `surface_tri_count` and refreshed at report cadence. q50 tracks the
+    // deterministic depth by construction (nominal member is zero-deviation),
+    // so these are purely additive and change no deterministic output field.
+    std::vector<double> surface_rom_q05; ///< 5th-percentile overland depth (m), per face
+    std::vector<double> surface_rom_q50; ///< Median overland depth (m), per face
+    std::vector<double> surface_rom_q95; ///< 95th-percentile overland depth (m), per face
+    /// Fraction of ROM members whose depth exceeds surface_rom_exceed_depth, per
+    /// face. Empty unless [2D_ROM] EXCEED_DEPTH > 0.
+    std::vector<double> surface_rom_p_exceed;
+    double surface_rom_exceed_depth = 0.0; ///< Threshold (m) behind surface_rom_p_exceed
 };
 
 } /* namespace openswmm */

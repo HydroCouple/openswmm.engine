@@ -693,6 +693,131 @@ struct SolverOptions2D {
     /// the coupled owners' stage receipts, half legs and RK2 checkpoint formats apply. False at
     /// order 1 and for HANCOCK, which take the single-stage paths.
     bool rk2Stages() const noexcept { return reconstruction_order == 2 && order2_time_scheme == 0; }
+
+    // ------------------------------------------------------------------------
+    // Surface uncertainty ROM ([2D_ROM] / [UNCERTAINTY] LAYER 2D)
+    // ------------------------------------------------------------------------
+    // The ROM is a read-only observer: it runs an M-member deviation-form
+    // ensemble alongside the deterministic marcher and never writes mesh or
+    // state. With enable_rom = false nothing is allocated and the deterministic
+    // path is untouched — the invariant the bit-identical on/off test guards.
+
+    bool enable_rom      = false;  ///< Master switch for the 2D ROM.
+    int  rom_members     = 50;     ///< Ensemble size M.
+    int  rom_modes       = 20;     ///< Eigenmodes k retained from MeshEigenBasis.
+
+    double rom_mannings_pert = 0.20; ///< Manning's n half-range: n ∈ [1±p]·base.
+    double rom_rainfall_pert = 0.20; ///< Rainfall half-range: r ∈ [1±p]·base.
+    double rom_cd_pert       = 0.00; ///< Coupling Cd half-range; 0 = disabled.
+    /*! Reporting threshold (m): when > 0 the ROM also reports, per cell, the
+     *  fraction of ensemble members whose depth exceeds it (a flood-risk
+     *  probability). A reporting choice, not a tuning dial: it changes no
+     *  member and no deterministic result. 0 = off. */
+    double rom_exceed_depth  = 0.0;
+
+    /*! Deviation decay coefficient K_eff [m^(4/3)/s]. 0 (default) = AUTO:
+     *  SurfaceRouter2D derives it each advance from mesh Manning/slope and the
+     *  current depth field. A positive value pins it, which is what the unit
+     *  tests and the MC-calibration harness use to hold the operator fixed. */
+    double rom_k_eff = 0.0;
+
+    /*! Correlation lengths (m) for spatially-varying parameter perturbation.
+     *  0 = scalar (one multiplier per member, uniform over the mesh); > 0 draws
+     *  a correlated random field at that length scale instead. */
+    double rom_mannings_corr_len = 0.0;
+    double rom_rainfall_corr_len = 0.0;
+
+    /*! Drop mode j from the advance when its ensemble energy and rainfall
+     *  forcing are both below this — the modes that carry no spread cost
+     *  nothing to skip. */
+    double rom_mode_drop_threshold = 1.0e-10;
+
+    /*! Re-seed when the wet-cell count has moved by more than this fraction of
+     *  the mesh since the last seed, no more often than every
+     *  rom_wet_reseed_min_interval seconds. This exists for BASIS COVERAGE, not
+     *  for drift: the depth-weighted eigenmodes are fitted to the wet domain, so
+     *  a domain that has grown substantially is no longer well represented by
+     *  them. The deviation form removed any need to re-seed for drift — the
+     *  median tracks the deterministic run by construction. Re-seeding does zero
+     *  the accumulated deviations, so keep the fraction high enough that it fires
+     *  on genuine domain growth only. 0 disables. */
+    double rom_wet_reseed_fraction     = 0.25;
+    double rom_wet_reseed_min_interval = 600.0;  ///< Seconds; 0 = no throttle.
+
+    /*! Fit a log-normal upper tail to the wet sub-population for q95 instead of
+     *  taking the sort-based order statistic. Helps when M is small enough that
+     *  the empirical 95th percentile is noisy. q05/q50 stay sort-based. */
+    bool rom_parametric_tails = false;
+
+    // ------------------------------------------------------------------------
+    // Reduced deviation operator (W3, docs/uncertainty/P3_2D_REHOME_SPEC.md,
+    // calibrated docs/uncertainty/VALIDATION.md "Solver-mode compatibility")
+    // ------------------------------------------------------------------------
+    // The production default: a flow-aligned anisotropic advection-diffusion
+    // operator, reduced onto the eigenbasis as M = PᵀL_opP and integrated
+    // exactly via a matrix exponential (DeviationOperator2D, SpectralROM::
+    // setReducedOperator). Reassembled from readable mesh/flow state on the
+    // report-scale cadence — never per step, never touching solver internals.
+
+    /*! true reverts to the pre-W3 behaviour: a depth-weighted eigenbasis
+     *  (refit at each seed) and the diagonal per-mode decay rate K_eff·λ_j.
+     *  That convention is NOT the one W3 validated against brute-force
+     *  marcher Monte Carlo — see VALIDATION.md's "legacy" row (coverage 1.0,
+     *  but width badly under-spread on a grounded fixture). Kept for
+     *  backward compatibility and as the reference the reduced-operator
+     *  path was pinned against (test_engine_2d_deviation_operator's
+     *  RomMatrixPathMatchesDiagonalPathForDiagonalOperator). */
+    bool rom_legacy_operator = false;
+
+    /*! Streamwise / transverse diffusivity multiples of the diffusivity scale
+     *  (K_eff, see rom_k_eff) and the advection celerity multiple of the local
+     *  Manning speed. Calibrated 2026-08-02 against the explicit marcher on a
+     *  steady-runoff plane (VALIDATION.md): coverage 1.000, width-ratio
+     *  median 1.43, in-band 0.884. alpha_par = alpha_perp = 1, c_factor = 0
+     *  is the isotropic-no-advection baseline (still grounded — see
+     *  rom_ground_scale); recalibrate these three together, never in
+     *  isolation, against that harness before changing the defaults. */
+    double rom_alpha_par  = 0.62;
+    double rom_alpha_perp = 2.00;
+    double rom_c_factor   = 5.0 / 3.0;
+
+    /*! Open-boundary grounding conductance scale (0 disables). A domain-wide
+     *  parameter shift is mostly a uniform profile response, which a pure-
+     *  Neumann eigenbasis cannot represent — every retained mode is zero-
+     *  mean by construction (see MeshEigenBasis::build's ground_w note).
+     *  Grounding faces where water can actually leave (NORMAL_FLOW,
+     *  SPECIFIED_STAGE/FLOW, RATING_CURVE — anything but WALL) restores a
+     *  quasi-uniform drain mode. Softened well below 1.0 because most open
+     *  boundaries are not absorbing: a member's own depth deviation persists
+     *  at, say, a NORMAL_FLOW outlet (normal depth depends on that member's
+     *  n), so a full-strength zero-deviation ghost over-drains the adjacent
+     *  cells. 0.25 was the calibrated value; only rom_legacy_operator skips
+     *  grounding entirely. */
+    double rom_ground_scale = 0.25;
+
+    /*! H13 (2D half): elasticity of steady depth to Manning's n applied to
+     *  the ROM's Manning-sensitivity source (SpectralROM::manning_elasticity).
+     *  1.0 = the pre-H13 source (depth moves one-for-one with n); 0.6 is the
+     *  sheet-flow normal-depth exponent. Calibrated together with the
+     *  diffusivity scale below — see VALIDATION.md "H13 (2D)". */
+    double rom_manning_elasticity = 1.0;
+
+    /*! H13 (2D half): multiplier on the diffusivity scale (K_eff) handed to
+     *  the reduced operator. The W3 calibration left the operator slow
+     *  enough that the band was still growing at the scoring window
+     *  (measured: adv rung width 1.10 → 1.26 → 1.30 at 30/90/180 min); the
+     *  elasticity and this scale are recalibrated as a pair. */
+    double rom_diffusivity_scale = 1.0;
+
+    /*! H16: reconstruct depth deviations as a local fraction of h_det
+     *  (`h_i = h_det·(1 + Σ_j P[j,t]·δa_{i,j})`) instead of an added
+     *  constant. THE DEFAULT since 2026-10-11 and not an .inp setting: the
+     *  absolute form mis-sizes bands wherever depth varies sharply (thin
+     *  films beside a channel). The router applies it only when the basis
+     *  is grounded (an open boundary exists); on a closed or legacy-operator
+     *  domain the constant mode relative mode needs is not in the basis, and
+     *  the absolute form is used. Internal test hook only. */
+    bool rom_relative_deviation = true;
 };
 
 } // namespace openswmm::twoD

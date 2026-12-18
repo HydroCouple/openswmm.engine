@@ -78,6 +78,70 @@ using constants::FUDGE;
 using constants::MIN_SURFAREA;
 
 // ============================================================================
+// HSnapshot — read-only view of the last-converged DYNWAVE Picard Jacobian H
+//
+// Exposed by DWSolver::lastConvergedH() after each execute() call.
+// Contains only const pointers/values — nothing can be written through them.
+// Valid until the next execute() call.
+// ============================================================================
+
+/**
+ * @brief Read-only snapshot of H = surfArea/dt − dQ/dH components, AND the
+ *        current surcharge/Froude regime classification, after the last
+ *        converged DYNWAVE Picard iteration.
+ *
+ * Originally the conductance view only (H_sym = (H+H^T)/2) used by the 1D
+ * network uncertainty ROM to build a Jacobian-informed weighted Laplacian
+ * basis. Widened (PR P5, 2026-08-04) to also be the sanctioned *regime* view
+ * for H1/H3/H5 — those PRs were written against the public
+ * `SWMM_OperatorSnapshot`, but PR P3 was resolved by substitution (owner's
+ * 2026-07-31 decision made that type reference-only), so `HSnapshot` is now
+ * the actual input surface for surcharge-transition triggers and Froude-based
+ * trust diagnostics, not just conductance.
+ *
+ * DWSolver owns dqdh_, xnode_.is_surcharged, froude_, and the tile arrays;
+ * every pointer here is a non-owning view into that storage (no copies) —
+ * valid until the next execute() call, exactly like the conductance fields.
+ */
+struct HSnapshot {
+    /// 0.5*dt*dqdh per conduit (ci-indexed, length n_conduits).
+    /// Proportional to the off-diagonal conductance of H.
+    const double* conduit_off  = nullptr;
+    /// Upstream node index per conduit (ci-indexed), full node space.
+    const int*    conduit_n1   = nullptr;
+    /// Downstream node index per conduit (ci-indexed), full node space.
+    const int*    conduit_n2   = nullptr;
+    int    n_conduits = 0;
+    double dt         = 0.0;
+
+    /// Per-node surcharge flag (full node space, length n_nodes):
+    /// TRUE when node depth > crown elevation. Points directly into
+    /// DWSolver::xnode_.is_surcharged — live state, not a per-step copy.
+    const uint8_t* node_surcharged = nullptr;
+    /// Per-link Froude number (full link space, length n_links). Points
+    /// directly into DWSolver::froude_ — live state, not a per-step copy.
+    /// Non-conduit links (weirs/orifices/pumps/outlets) hold whatever value
+    /// was last written there (0.0 if never touched); Froude is a conduit
+    /// momentum-solve quantity.
+    const double*  link_froude     = nullptr;
+    int n_nodes = 0;
+    int n_links = 0;
+
+    /// PR H17: the same conductance view for every NON-conduit link (pumps,
+    /// orifices, weirs, outlets) -- 0.5*dt*|dqdh| per structure, with its end
+    /// nodes and its link index. Without these the ROM graph was conduit-only
+    /// and a structure split the network into pieces that could not exchange
+    /// deviations. Sized n_structs; 0 when a structure is closed (dqdh 0).
+    const double* struct_off  = nullptr;
+    const int*    struct_n1   = nullptr;
+    const int*    struct_n2   = nullptr;
+    const int*    struct_link = nullptr;
+    int n_structs = 0;
+
+    bool   valid      = false;  ///< false until first execute() completes
+};
+
+// ============================================================================
 // Dynamic Preissmann Slot (DPS) configuration and per-link state
 // Sharior, Hodges & Vasconcelos (2023), J. Hydraul. Eng. 149(11)
 // ============================================================================
@@ -817,6 +881,13 @@ private:
     std::vector<double> aa_r_prev_; ///< Residual r_{k-1} = G(y_{k-1}) - y_{k-1}
     std::vector<uint8_t> aa_skip_;  ///< Per-node flag: skip AA this iteration
 
+    // H snapshot — populated once per execute() call after Picard convergence
+    std::vector<double> snap_conduit_off_;  ///< 0.5*dt*dqdh[ci], ci-indexed
+    std::vector<double> snap_struct_off_;   ///< PR H17: 0.5*dt*|dqdh| per non-conduit link
+    std::vector<int>    snap_struct_n1_, snap_struct_n2_, snap_struct_link_;
+    double snap_dt_    = 0.0;
+    bool   snap_valid_ = false;
+
     // Per-conduit momentum category (rebuilt each Picard iteration).
     // solveMomentumBatch dispatches on category_[uj] inline — no auxiliary
     // per-category index list is needed.
@@ -1358,6 +1429,39 @@ public:
 
     /// Access per-node AA skip flags (read-only, for testing/diagnostics).
     const std::vector<uint8_t>& aaSkipFlags() const { return aa_skip_; }
+
+    /**
+     * @brief Return a read-only snapshot of the last-converged H components.
+     *
+     * Valid after the first execute() call; valid() is false beforehand.
+     * The snapshot's pointers remain valid until the next execute() call.
+     */
+    HSnapshot lastConvergedH() const noexcept {
+        HSnapshot s;
+        s.conduit_off = snap_conduit_off_.empty()
+                        ? nullptr : snap_conduit_off_.data();
+        s.conduit_n1  = tile_n1_.empty()  ? nullptr : tile_n1_.data();
+        s.conduit_n2  = tile_n2_.empty()  ? nullptr : tile_n2_.data();
+        s.n_conduits  = n_conduits_;
+        s.dt          = snap_dt_;
+        s.node_surcharged = xnode_.is_surcharged.empty()
+                            ? nullptr : xnode_.is_surcharged.data();
+        s.link_froude     = froude_.empty() ? nullptr : froude_.data();
+        s.n_nodes         = n_nodes_;
+        s.n_links         = n_links_;
+        s.n_structs   = static_cast<int>(snap_struct_link_.size());
+        if (s.n_structs > 0) {
+            s.struct_off  = snap_struct_off_.data();
+            s.struct_n1   = snap_struct_n1_.data();
+            s.struct_n2   = snap_struct_n2_.data();
+            s.struct_link = snap_struct_link_.data();
+        }
+        s.valid       = snap_valid_;
+        return s;
+    }
+
+    /// True once execute() has been called at least once.
+    bool isHSnapshotValid() const noexcept { return snap_valid_; }
 
     /// Read-only access to DPS per-conduit state arrays (for tests/diagnostics).
     const DPSLinkArrays& dpsState() const { return dps_; }

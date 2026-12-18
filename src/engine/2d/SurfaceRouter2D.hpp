@@ -53,8 +53,13 @@
 #include "infil/Infil2D.hpp"
 #include "../hydrology/FrozenGround.hpp"
 #include "mesh/RainfallInterpolator.hpp"
+#include "../uncertainty/GridFileReader.hpp"
+#include "../uncertainty/SpdeSpatialBasis.hpp"
+#include "uncertainty/SpatialUncertaintyField.hpp"
 
+#include <cstdint>
 #include <memory>
+#include <string>
 #include <functional>
 #include <array>
 #include <unordered_map>
@@ -63,6 +68,9 @@
 #include <vector>
 #ifdef OPENSWMM_HAS_2D
 #include "solver/ISurfaceSolver.hpp"
+#include "uncertainty/DeviationOperator2D.hpp"
+#include "uncertainty/MeshEigenBasis.hpp"
+#include "uncertainty/SpectralROM.hpp"
 #endif
 
 namespace openswmm::runoff {
@@ -83,6 +91,16 @@ struct ClimateState;
 }
 class Router;
 class SWMMEngine;
+}
+
+// Forward declarations — the 2D ROM holds a non-owning pointer to the 1D ROM
+// for per-member heads at coupling points, and SR-2c's gridded-rainfall init
+// takes a parsed grid-source spec; neither needs the full uncertainty headers
+// here.
+namespace openswmm::uncertainty {
+struct SpectralROM1D;
+struct SoftGridSourceSpec;
+enum class GridMapping : int8_t;
 }
 
 namespace openswmm::twoD {
@@ -1407,6 +1425,66 @@ public:
     const RainfallInterpolator& rainfallInterpolator() const noexcept { return interp_; }
 
     /**
+     * @brief Initialize deterministic 2D gridded rainfall forcing (SR-2c).
+     *
+     * Opens the HDF5 grid file, builds the per-triangle-centroid pixel
+     * mapping (CENTROID: nearest cell; BILINEAR: 4-pixel weighted gather,
+     * falling back to CENTROID on a degenerate < 2x2 grid), and marks the
+     * grid forcing active. Call from SWMMEngine::initHydraulics() (after
+     * initialize(), so mesh_ is built) when uncertainty_config_.grid_sources
+     * has a TWO_D-target spec with force_location.
+     *
+     * Two independent roles, set by the spec:
+     *  - /location (deterministic rainfall): with `force_location` it
+     *    overrides the gage rainfall path entirely for every step while
+     *    active. Without it the model's own rainfall (the gages) stays the
+     *    location.
+     *  - /spread (soft, uncertain rainfall, SP2): when the 2D ROM is active
+     *    the spread plane drives its soft-forcing channel in either case,
+     *    split into two disjoint planes by coefficient family (H7) so a MIXED
+     *    grid needs no pre-scale. It never alters the deterministic rainfall.
+     *
+     * AREA_MEAN mapping is recorded in the spec but not implemented; a spec
+     * requesting it still opens under the CENTROID/BILINEAR mapping actually
+     * built. COHERENCE CORR_LEN is recorded but not wired (SP3): the grid runs
+     * with comonotone (FULL) coherence and a one-time warning says so.
+     *
+     * @param spec     The parsed grid source specification.
+     * @param inp_dir  Directory of the parent .inp file, for resolving a
+     *                 relative file_path (empty = spec.file_path is used as-is).
+     * @return true on success; false if the file failed to open (the grid
+     *         forcing then stays inactive and rainfall falls back to gages).
+     */
+    bool initGridRainfall(const uncertainty::SoftGridSourceSpec& spec,
+                          const std::string& inp_dir);
+
+    /// True once initGridRainfall() has succeeded.
+    bool gridRainfallActive() const noexcept { return grid_2d_active_; }
+
+    /// SP3: non-empty when initGridRainfall() refused the spec for a reason the
+    /// engine must report as a hard error (CORR_LEN x MIXED). Empty on success
+    /// and on the soft "file failed to open" fallback.
+    const std::string& gridInitError() const noexcept { return grid_init_error_; }
+
+    /// SP3 diagnostics: correlation length in force for the grid source (0 =>
+    /// comonotone) and whether the reduced (K_s < M) projection is active.
+    double gridSoftCorrLen() const noexcept { return grid_soft_corr_len_; }
+    bool   gridSoftReduced() const noexcept { return grid_soft_reduced_; }
+    /// True when the correlated path is engaged in either form (reduced K_s < M
+    /// projection, or materialized field when K_s >= M).
+    bool   gridSoftCorrelatedActive() const noexcept {
+        return grid_soft_reduced_ || grid_soft_field_.is_spatial();
+    }
+    int    gridSoftBasisModes() const noexcept { return grid_soft_basis_.n_modes(); }
+
+    /// SP2 diagnostics: the per-triangle soft-spread planes (m/s) most recently
+    /// installed on the ROM, split by coefficient family. Plane A is
+    /// NORMAL/LOGNORMAL cells, plane B is UNIFORM cells; disjoint, zero
+    /// elsewhere. Empty until initGridRainfall() has succeeded.
+    const std::vector<double>& gridSoftSpreadPlaneA() const noexcept { return grid_spread_a_; }
+    const std::vector<double>& gridSoftSpreadPlaneB() const noexcept { return grid_spread_b_; }
+
+    /**
      * @brief Per-row buffer for `[2D_BOUNDARY_CONDITIONS]` parse output.
      *
      * V-E3. Populated by the input parser during reading (before the mesh is finalized), drained
@@ -1593,6 +1671,61 @@ public:
      * consumption, ownership transfer or synchronization occurs in this query.
      */
     const std::string& backendName() const noexcept { return backend_name_; }
+
+    // ------------------------------------------------------------------------
+    // Surface uncertainty ROM
+    // ------------------------------------------------------------------------
+    // The ROM lives here rather than on a solver: this class already owns the
+    // mesh, the state, and the solver, and the ROM consumes exactly those —
+    // mesh geometry for its basis, post-step depth as the deterministic anchor,
+    // and the solver's published coupling exchange. Both marcher backends get
+    // it with no backend-side code, and nothing about it is integrator-specific.
+
+#ifdef OPENSWMM_HAS_2D
+    /// The ensemble ROM, or null when [2D_ROM] is off / the mesh is too small
+    /// for an eigenbasis. Null is the normal disabled state, not an error.
+    const SpectralROM* rom() const noexcept { return rom_.get(); }
+    SpectralROM*       rom()       noexcept { return rom_.get(); }
+
+    /// Recompute the ROM quantiles (and exceedance probability) from the
+    /// current deterministic depth. The engine calls this at every report
+    /// boundary so the saved bands belong to the frame they are written with.
+    void refreshROMQuantiles();
+
+    /// The eigenbasis the ROM projects onto (null until initialize()).
+    const MeshEigenBasis* romBasis() const noexcept { return rom_basis_.get(); }
+
+    /// Diagnostics for operator probes: the grounding weights the reduced
+    /// operator and basis share, and the diffusivity scale it is assembled with.
+    const std::vector<double>& romGroundWeights() const noexcept { return rom_ground_w_; }
+    /// Diagnostics: the live 1D-2D coupling points, in the order the ROM sees them.
+    const std::vector<CouplingPoint>& nodeCouplingPoints() const noexcept { return node_coupling_points_; }
+    double romDiffusivityScale() const { return computeKEff() * options_.rom_diffusivity_scale; }
+
+    /// L-9 outfall store (1D ROM): per coupled outfall node, the cells its 2D stage is
+    /// sampled from (vertex stencil or coupling cell, plus the head-sampling cells).
+    void romStoreOutfalls(std::vector<int>& nodes, std::vector<std::vector<int>>& seeds) const;
+    /// L-9: per coupled non-outfall node, the cells its exchange reads (coupling cell, vertex
+    /// stencil, head-sampling cells) and the coupling slope G in ft2/s (1D native units).
+    void romStoreManholes(const SimulationContext& ctx, std::vector<int>& nodes,
+                          std::vector<std::vector<int>>& stencils, std::vector<double>& G_ft2s) const;
+    /// L-9: dV/d(eta) of cell c in m2 under the configured closure (plain: the area of a wet
+    /// cell; VFR: A times the derivative of the mean depth by a centred +-1 mm difference).
+    double romCellDvolDeta(int c) const;
+
+    /// Register the 1D network ROM so coupling fluxes use each member's own
+    /// reconstructed 1D head instead of the shared deterministic head.
+    /// Non-owning; the 1D ROM must outlive this router. Safe to call with null.
+    void setROM1D(const openswmm::uncertainty::SpectralROM1D* r) noexcept {
+        rom1d_ = r;
+    }
+
+    /// Per-point ensemble exchange-flow bounds, or an empty (invalid) struct
+    /// when the ROM is off or has not applied a coupling flux yet.
+    const CouplingUncertaintyOutput& couplingUncertainty() const noexcept;
+#else
+    void setROM1D(const openswmm::uncertainty::SpectralROM1D*) noexcept {}
+#endif
 
 private:
     friend class openswmm::SWMMEngine;
@@ -2035,7 +2168,7 @@ private:
     /// Per-cell free-surface scratch for the render-depth reconstruction,
     /// held across refreshes so the pass allocates nothing.
     std::vector<double> render_eta_;
-    /// Flat mesh edge slots (3*i+e) carrying a non-WALL boundary condition.
+    /// Flat mesh edge slots (MeshData::slot(i, e)) carrying a non-WALL boundary condition.
     /// The BC TYPE of a slot is fixed once the model is resolved, so the list
     /// is built once in initialize(); the per-step boundary ledger and the
     /// per-step TS/rating resolve walk it instead of all 3*n_triangles slots.
@@ -2254,11 +2387,93 @@ private:
     /// or the Kokkos marcher plugin when installed/eligible (constructed in
     /// initialize() via makeSurfaceSolver).
     std::unique_ptr<ISurfaceSolver> solver_;
+
+    // ---- Surface uncertainty ROM (see the accessors above) ----
+
+    /// Eigenbasis of the mesh geometric graph-Laplacian. Built once in
+    /// initialize() from mesh geometry alone — it does not depend on the flow
+    /// field, so it is never re-solved during the run.
+    std::unique_ptr<MeshEigenBasis> rom_basis_;
+
+    /// Deviation-form ensemble. Allocated in initialize() when
+    /// options_.enable_rom and the basis built; null otherwise.
+    std::unique_ptr<SpectralROM> rom_;
+
+    /// Non-owning 1D network ROM, registered by SWMMEngine via setROM1D().
+    const openswmm::uncertainty::SpectralROM1D* rom1d_ = nullptr;
+
+    /// False until the first co-advance seeds the ROM from the initial depth
+    /// field. Seeding is deferred to the first advance so the ROM anchors on
+    /// state the solver has actually stepped, matching h_det's definition.
+    bool rom_seeded_ = false;
+
+    /// Scratch: 1D node heads converted to the 2D metre frame. Reused.
+    std::vector<double> rom_node_head_buf_;
+
+    /// Per-cell open-boundary grounding conductance (dimensionless len/d
+    /// convention), computed once in initROM() from boundary_'s non-WALL
+    /// faces. Zero everywhere for a fully closed domain — grounding then
+    /// contributes nothing and the basis/operator are the plain Neumann ones.
+    /// Unused when options_.rom_legacy_operator is set.
+    std::vector<double> rom_ground_w_;
+
+    /// The reduced deviation operator (calibrated production rung: flow-
+    /// aligned anisotropic diffusion + upwind advection). Reassembled from
+    /// readable state on the report-scale cadence; never touched when
+    /// options_.rom_legacy_operator is set.
+    DeviationOperator2D rom_operator_;
+    /// PR H15 scratch: per-member operators (n_ensemble × k × k) and the
+    /// per-cell 1/W_n multiplier, used only with a spatial Manning field.
+    std::vector<double> rom_operator_members_;
+    std::vector<double> rom_cond_mult_;
+
+    /// Build the eigenbasis and allocate the ensemble. No-op when the ROM is
+    /// disabled or the mesh has too few cells for an eigenbasis.
+    void initROM(SimulationContext& ctx);
+
+    /// Fill rom_ground_w_ from boundary_'s non-WALL faces, scaled by
+    /// options_.rom_ground_scale. See MeshEigenBasis::build's ground_w note
+    /// for why deviations need a drain path at open boundaries.
+    void computeGroundWeights();
+
+    /// (Re-)assemble the reduced operator from the current mesh, basis, and
+    /// readable flow state, and install it on rom_. No-op on the legacy path.
+    /// Reads mesh_/state_ only.
+    void refreshROMOperator();
+
+    /// Advance the ensemble over one co-advance batch and, on the report
+    /// cadence, refresh the depth quantiles. Reads state_/mesh_ only.
+    void advanceROM(SimulationContext& ctx, double dt);
+
+    /// Deviation decay coefficient K_eff [m^(4/3)/s] from mesh Manning/slope
+    /// and the current depth field, or options_.rom_k_eff when that is pinned.
+    /// A physical quantity — independent of which backend integrated the step.
+    double computeKEff() const;
+
+    /// (Re-)seed the ensemble from the current depth field: refit the
+    /// depth-weighted eigenmodes, zero the deviations, redraw the spatial
+    /// parameter fields, and record the wet-cell count.
+    void seedROM();
+
+    /// Re-seed if the wet domain has grown or shrunk past
+    /// options_.rom_wet_reseed_fraction since the last seed. Basis coverage
+    /// only — see that option's note.
+    void maybeReseedROM(double t);
+
+    /// Wet-cell count at the last seed, and the time of that seed.
+    int    rom_wet_count_at_seed_ = 0;
+    double rom_last_seed_t_       = 0.0;
+
+    /// Apply the ensemble's per-member coupling fluxes for one batch, using the
+    /// solver's published deterministic exchange as the reference the member
+    /// deviations are taken against.
+    void applyROMCoupling(SimulationContext& ctx, double dt);
 #endif
 
     /**
      * @brief Update rainfall from the rain gages (natural-neighbour interpolation or the uniform
-     * SYSTEM mean, per options_.rainfall_mode).
+     * SYSTEM mean, per options_.rainfall_mode) — or, when SR-2c gridded rainfall is active, from
+     * the grid's /location plane instead (which then skips the gage path for that step entirely).
      *
      * @details Publish the current batch gage-mean rainfall field before external forcing
      * composition.
@@ -2292,6 +2507,53 @@ private:
      */
     void gageRatesToCells(const SimulationContext& ctx, const std::vector<double>& rates,
                           std::vector<double>& out) const;
+    /// The gage rainfall path of updateRainfall() (natural-neighbour or SYSTEM
+    /// mean), factored out so the grid's soft-spread step can run after the
+    /// location rainfall has been decided, whichever path decided it.
+    void updateRainfallFromGages(SimulationContext& ctx);
+
+    /// SP2: map the grid's /spread plane (and /family_code for MIXED) onto the
+    /// mesh and install it on the 2D ROM through the two-plane soft-forcing API.
+    /// `state_.rainfall` (already final for this step) is the ROM's location.
+    void updateGridSoftSpread(SimulationContext& ctx, const float* spread);
+
+    /// SP3: build the SPDE basis / coefficient field over triangle centroids for
+    /// a CORR_LEN grid source. Called once, lazily, from updateGridSoftSpread.
+    void buildGridSoftField(SimulationContext& ctx,
+                            uncertainty::DistType family, const double* spread);
+
+    // --- SR-2c: deterministic gridded rainfall forcing (/location plane) ---
+    bool   grid_2d_active_     = false;  ///< True once initGridRainfall() has succeeded.
+    bool   grid_reader_opened_ = false;  ///< True after grid_reader_.open() succeeded.
+    GridFileReader grid_reader_;         ///< HDF5 grid-plane reader (one 2D source).
+    std::vector<uint32_t> grid_px_;      ///< CENTROID mapping: pixel index per triangle centroid.
+    /// BILINEAR mapping: 4-pixel weighted gather per triangle centroid.
+    /// Value-initialized to CENTROID (0); set explicitly in initGridRainfall()
+    /// only when the spec requests BILINEAR and the grid is at least 2x2.
+    uncertainty::GridMapping grid_mapping_{};
+    std::vector<uint32_t> grid_bilin_idx_;  ///< 4 pixel indices per triangle (row-major: [4*i+k]).
+    std::vector<float>    grid_bilin_w_;    ///< 4 bilinear weights per triangle (sum to 1).
+
+    // --- SP2: soft-forcing planes from the grid's /spread ---------------------
+    bool grid_force_location_ = false;   ///< Spec asked for /location to override the gages.
+    /// Per-triangle spread (m/s), split by coefficient family (H7). Plane A =
+    /// NORMAL/LOGNORMAL cells (probit coefficient); plane B = UNIFORM cells
+    /// (2u-1). Disjoint, zero elsewhere. Bound BY POINTER inside the ROM, so
+    /// sized once in initGridRainfall() and never resized.
+    std::vector<double> grid_spread_a_;
+    std::vector<double> grid_spread_b_;
+    bool grid_soft_warned_ = false;      ///< SR-3c one-shot LOGNORMAL-CV warning issued.
+    std::string grid_init_error_;        ///< See gridInitError().
+
+    // --- SP3: COHERENCE CORR_LEN for the grid source (CL-1c/CL-2c re-port) ---
+    double grid_soft_corr_len_ = 0.0;    ///< 0 => comonotone (FULL)
+    SpatialUncertaintyField grid_soft_field_; ///< Materialized M x n_tri field (K_s >= M only)
+    uncertainty::SpdeSpatialBasis grid_soft_basis_; ///< Whittle-Matern nu=2 basis over centroids
+    std::vector<double> grid_soft_psi_;  ///< psi_m(t), K_s x n_tri row-major (ROM holds a pointer)
+    std::vector<double> grid_soft_a_;    ///< a_im, M x K_s row-major (ROM holds a pointer)
+    bool grid_soft_field_built_ = false; ///< Build attempted -- never retried
+    bool grid_soft_reduced_ = false;     ///< Reduced path active (K_s < M)
+    bool grid_soft_corr_warned_ = false; ///< One-shot fallback warning
 
     /// Static per-cell rainfall-interpolation weights. Built once in
     /// initialize() (gage positions are fixed for a run); applied each step in
