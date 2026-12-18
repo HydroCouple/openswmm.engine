@@ -1099,13 +1099,15 @@ void DWSolver::seedOpeningVolumes(SimulationContext& ctx) {
         const double af = links.xsect_a_full[uj];
         if (yf <= 0.0 || af <= 0.0)
             continue;
-        // The end depths the first step reads from the node heads (computeDepthsAndWidths):
-        // a LID node's port head (issue #294), floored at FUDGE, capped at the full depth
-        // unless a slot is in use.
+        // The end depths legacy initLinks averages for the seed below: from the node heads (a LID
+        // node's port head, issue #294) behind the offsets, floored at 0 rather than at the first
+        // step's FUDGE, capped at the full depth unless a slot is in use. With FUDGE, a dry end
+        // against a stage of exactly twice the crown averaged above the crown and seeded a slot
+        // that legacy does not (benchmarks backinflow-slot).
         double y1 =
-            std::max(lidnode::portDepth(ctx, n1, links.offset1[uj]) - links.offset1[uj], FUDGE);
+            std::max(lidnode::portDepth(ctx, n1, links.offset1[uj]) - links.offset1[uj], 0.0);
         double y2 =
-            std::max(lidnode::portDepth(ctx, n2, links.offset2[uj]) - links.offset2[uj], FUDGE);
+            std::max(lidnode::portDepth(ctx, n2, links.offset2[uj]) - links.offset2[uj], 0.0);
         if (!slot_mode) {
             y1 = std::min(y1, yf);
             y2 = std::min(y2, yf);

@@ -1409,3 +1409,78 @@ TEST(SlotVariableStepSurcharged, StageBoundaryStorageIsBookedAtTheOutfall) {
             EXPECT_NEAR(leg.continuity_err_pct, v6.continuity_err_pct, 0.002);
         }
 }
+
+/// A dry junction draining through a 100 ft, 1 ft pipe to a FIXED outfall whose stage, @p stage
+/// ft, the outfall holds from the start (legacy initNodeDepths), under SURCHARGE_METHOD SLOT.
+static std::string stageAtTwiceTheCrownDeck(double stage) {
+    std::ostringstream f;
+    f << "[OPTIONS]\n"
+      << "FLOW_UNITS           CFS\n"
+      << "FLOW_ROUTING         DYNWAVE\n"
+      << "LINK_OFFSETS         DEPTH\n"
+      << "SURCHARGE_METHOD     SLOT\n"
+      << "START_DATE           01/01/2002\n"
+      << "START_TIME           00:00:00\n"
+      << "END_DATE             01/01/2002\n"
+      << "END_TIME             00:01:00\n"
+      << "REPORT_STEP          00:00:10\n"
+      << "ROUTING_STEP         1\n"
+      << "VARIABLE_STEP        0\n\n"
+      << "[JUNCTIONS]\nJ1  0  20  0\n\n"
+      << "[OUTFALLS]\nO1  0  FIXED  " << stage << "  NO\n\n"
+      << "[CONDUITS]\nC1  J1  O1  100  0.01  0  0  0\n\n"
+      << "[XSECTIONS]\nC1  CIRCULAR  1  0  0  0\n\n"
+      << "[REPORT]\nNODES ALL\nLINKS ALL\n";
+    return f.str();
+}
+
+TEST(SlotVariableStepSurcharged, ADryEndAgainstAStageAtTwiceTheCrownSeedsNoSlot) {
+    CaseDir out_dir("stage_twice_crown");
+    // Issues #249, #250: under SLOT a closed conduit whose end depths average above its crown
+    // starts with the slot's area. Legacy initLinks averages the end depths floored at 0; the
+    // 6.0 seed of #258 floored them at FUDGE, so a dry end against a stage of exactly twice the
+    // crown averaged (FUDGE + 2) / 2 ft, above the 1 ft crown, and 6.0 alone started the pipe
+    // surcharged: from the first step its flows and depths left legacy's (benchmarks
+    // backinflow-slot, 2255 node depths over tolerance). At 2.5 ft both engines seed the slot.
+    for (const double stage : {2.0, 2.5}) {
+        SCOPED_TRACE(stage);
+        const auto inp = out_dir.dir / ("stage_" + std::to_string(stage) + ".inp");
+        std::ofstream(inp) << stageAtTwiceTheCrownDeck(stage);
+        const std::string base = (out_dir.dir / ("stage_" + std::to_string(stage))).string();
+
+        std::vector<double> leg_depth, leg_flow;
+        ASSERT_EQ(swmm_open(inp.string().c_str(), (base + "_leg.rpt").c_str(), ""), 0);
+        ASSERT_EQ(swmm_start(0), 0);
+        double elapsed = 0.0;
+        for (int k = 0; k < 10; ++k) {
+            ASSERT_EQ(swmm_step(&elapsed), 0);
+            leg_depth.push_back(swmm_getValue(swmm_NODE_DEPTH, 0));
+            leg_flow.push_back(swmm_getValue(swmm_LINK_FLOW, 0));
+        }
+        EXPECT_EQ(swmm_end(), 0);
+        EXPECT_EQ(swmm_close(), 0);
+
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_EQ(
+            swmm_engine_open(e, inp.string().c_str(), (base + "_v6.rpt").c_str(), "", nullptr),
+            SWMM_OK)
+            << swmm_get_last_error_msg(e);
+        ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK) << swmm_get_last_error_msg(e);
+        ASSERT_EQ(swmm_engine_start(e, 0), SWMM_OK) << swmm_get_last_error_msg(e);
+        for (int k = 0; k < 10; ++k) {
+            ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
+            double depth = 0.0, flow = 0.0;
+            ASSERT_EQ(swmm_node_get_depth(e, 0, &depth), SWMM_OK);
+            ASSERT_EQ(swmm_link_get_flow(e, 0, &flow), SWMM_OK);
+            EXPECT_NEAR(depth, leg_depth[k], 1e-9 * std::max(1.0, std::fabs(leg_depth[k])))
+                << "step " << k;
+            EXPECT_NEAR(flow, leg_flow[k], 1e-9 * std::max(1.0, std::fabs(leg_flow[k])))
+                << "step " << k;
+        }
+        swmm_engine_end(e);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+        // The outfall fills the pipe backwards in both: water reaches the junction.
+        EXPECT_GT(leg_depth.back(), 0.0);
+    }
+}

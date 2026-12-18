@@ -23,6 +23,11 @@ retroactive.
 
 ## [Unreleased]
 
+- **SURCHARGE_METHOD SLOT: a dry end against a stage of exactly twice the crown no longer starts the pipe surcharged
+  (6.0).** Since #258, 6.0 averaged a closed conduit's end depths floored at FUDGE to decide whether it starts with
+  the slot's area (#249, #250); legacy floors them at 0. A dry junction draining to a FIXED outfall at twice the
+  pipe's diameter then averaged just above the crown, and 6.0 alone started the pipe surcharged: its depths and
+  flows left legacy's from the first step (benchmarks backinflow-slot). The seed floors at 0 again. (#343)
 - **Legacy solver: a stage boundary's conduit water is booked at the outfall, as 6.0 does.** The legacy solver now
   gives its ledger the term 6.0 books since #304: each FIXED, TIDAL or TIMESERIES outfall's share of a conduit's
   surface area times the change of its end depth, every dynamic-wave step, folded into that outfall's system
