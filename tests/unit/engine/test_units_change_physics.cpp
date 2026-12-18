@@ -22,7 +22,6 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
-#include <iterator>
 #include <map>
 #include <sstream>
 #include <string>
@@ -378,34 +377,6 @@ std::string joined(const std::vector<std::string>& v) {
     return s;
 }
 
-/// True when a WEIR row of @p inp's [DIVIDERS] is one legacy divider_validate refuses with ERROR
-/// 137 (node.c:1270-1276): dhMax or cWeir not positive, or the minimum flow above the full flow
-/// cWeir·dhMax^1.5, both in the deck's flow units. The converter leaves cWeir as authored (an
-/// unproven law) while the minimum flow and dhMax move, so a copy can be refused where its
-/// original was not.
-bool legacyRefusesWeirDivider(const fs::path& inp) {
-    std::istringstream in(slurp(inp));
-    std::string line;
-    bool dividers = false;
-    while (std::getline(in, line)) {
-        std::istringstream row(line.substr(0, line.find(';')));
-        const std::vector<std::string> tok{std::istream_iterator<std::string>(row), {}};
-        if (tok.empty())
-            continue;
-        if (tok[0].front() == '[') {
-            dividers = tok[0] == "[DIVIDERS]";
-            continue;
-        }
-        if (!dividers || tok.size() < 7 || tok[3] != "WEIR")
-            continue;
-        const double q_min = std::stod(tok[4]), dh_max = std::stod(tok[5]);
-        const double c_weir = std::stod(tok[6]);
-        if (dh_max <= 0.0 || c_weir <= 0.0 || q_min > c_weir * std::pow(dh_max, 1.5))
-            return true;
-    }
-    return false;
-}
-
 // ---------------------------------------------------------------------------
 // E6 micro-models: one per empirical law, authored in CFS.
 // ---------------------------------------------------------------------------
@@ -479,7 +450,6 @@ struct Micro {
     std::string text;
     const char* coefficient; ///< text of the law's coefficient in the deck
     const char* perturbed;   ///< the same coefficient a quarter larger (the sensitivity check)
-    bool proven = true;      ///< false: the engine leaves the coefficient and lists it (D5)
 };
 
 std::vector<Micro> micros() {
@@ -522,10 +492,12 @@ OL1              SU1              O1               1 FUNCTIONAL/DEPTH 10 0.5 NO
 OL2              SU1              O2               2 FUNCTIONAL/HEAD  4 1.5 NO
 )"),
                  "FUNCTIONAL/DEPTH 10", "FUNCTIONAL/DEPTH 12.5"});
-    m.push_back({"DividerCWeir", deck("KINWAVE", R"([JUNCTIONS]
-J0               10         6          0          0          0
-
-[DIVIDERS]
+    // A divider acts only under kinematic-wave or steady routing, and kinematic-wave results move
+    // with FLOW_UNITS (KinematicWaveChainRecord). Here the divider takes QIN itself and, under
+    // steady routing below full flow, each conduit carries exactly what the divider sends it, so
+    // the links' flows are the divider's own (#333). QIN's 30 cfs peak passes the full flow
+    // 3.3·1.5^1.5 = 6.06 cfs, so the weir and the surcharged (orifice) branch are both used.
+    m.push_back({"DividerCWeir", deck("STEADY", R"([DIVIDERS]
 D1               9          C2               WEIR       2          1.5        3.3        6          0          0          0
 
 [OUTFALLS]
@@ -533,19 +505,17 @@ O1               0          FREE       NO
 O2               0          FREE       NO
 
 [INFLOWS]
-J0               FLOW       QIN        FLOW       1.0        1.0
+D1               FLOW       QIN        FLOW       1.0        1.0
 
 [CONDUITS]
-C0               J0               D1               300        0.013      0          0          0          0
 C1               D1               O1               300        0.013      0          0          0          0
 C2               D1               O2               300        0.013      0          0          0          0
 
 [XSECTIONS]
-C0               CIRCULAR         3          0          0          0          1
 C1               CIRCULAR         3          0          0          0          1
 C2               CIRCULAR         3          0          0          0          1
 )"),
-                 "1.5        3.3", "1.5        4.125", false});
+                 "1.5        3.3", "1.5        4.125"});
     m.push_back({"StorageFunc", deck("DYNWAVE", R"([STORAGE]
 SU1              5          10         0          FUNCTIONAL 1000       0.5        100        0          0
 
@@ -667,16 +637,6 @@ double physics(const std::string& name, const fs::path& inp, int fa, const std::
     for (const int fb : to) {
         const Converted c = convert(inp, fb);
         const Trace b = run(c.deck);
-        if (legacyRefusesWeirDivider(c.deck)) {
-            // Both engines refuse the copy, as legacy does (benchmarks #10): nothing to compare.
-            EXPECT_NE(b.rc, SWMM_OK) << c.deck;
-            const fs::path rpt = c.deck.parent_path() / (c.deck.stem().string() + ".rpt");
-            EXPECT_NE(slurp(rpt).find("ERROR 137"), std::string::npos) << rpt;
-            EXPECT_EQ(runLegacy(c.deck).rc, 137) << c.deck;
-            report += std::string(kWords[fa]) + " -> " + kWords[fb] +
-                      ": refused, weir divider (ERROR 137)\n" + joined(c.reviews);
-            continue;
-        }
         EXPECT_EQ(b.rc, SWMM_OK) << b.error;
         const Difference d = compare(a, fa, b, fb);
         record(name, fa, fb, d, static_cast<int>(c.reviews.size()));
@@ -729,19 +689,7 @@ TEST_P(UnitsChangePhysics, EmpiricalLawMicroModel) {
     std::string report;
     const double w1 = physics(std::string("e6 ") + m.law, us, kCFS, {kCMS, kGPM, kLPS}, report);
     const double w2 = physics(std::string("e6 ") + m.law, si, kCMS, {kCFS, kMLD}, report);
-    if (m.proven) {
-        EXPECT_LE(std::max(w1, w2), kTolerance) << report;
-        return;
-    }
-    // Unproven: the coefficient is left as authored and listed for review.
-    const Converted c = convert(us, kGPM);
-    bool listed = false;
-    for (const auto& r : c.reviews)
-        listed = listed || r.find("cWeir") != std::string::npos;
-    EXPECT_TRUE(listed) << joined(c.reviews);
-    // The writer prints the authored 3.3 at 17 digits.
-    EXPECT_NE(slurp(c.deck).find(" 1.5 3.2999999999999998 "), std::string::npos)
-        << "cWeir must stay as authored";
+    EXPECT_LE(std::max(w1, w2), kTolerance) << report;
 }
 
 INSTANTIATE_TEST_SUITE_P(Laws, UnitsChangePhysics, ::testing::Range(0, 10),

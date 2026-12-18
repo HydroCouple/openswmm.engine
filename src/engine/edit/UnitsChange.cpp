@@ -332,16 +332,17 @@ bool proven(Law law) {
     case Law::WeirCd:
     case Law::RoadwayCd:
     case Law::OutletC1:
+    case Law::DividerCWeir:
     case Law::StorageFunc:
     case Law::LidDrain:
     case Law::GwFlowTerms:
     case Law::Buildup:
     case Law::Loading:
     case Law::Washoff:
-        return true; // test_units_change_physics EmpiricalLawMicroModel/<law>
-    // DividerCWeir: dividers act only under kinematic-wave / steady routing, whose results move
-    // with FLOW_UNITS for physically identical decks (also in the legacy solver), so no
-    // micro-model can show the rule; it stays a review item.
+        // test_units_change_physics EmpiricalLawMicroModel/<law>. DividerCWeir's micro-model
+        // compares the divider's own flows under steady routing (#333): kinematic-wave results
+        // move with FLOW_UNITS for physically identical decks, also in the legacy solver.
+        return true;
     default:
         return false;
     }

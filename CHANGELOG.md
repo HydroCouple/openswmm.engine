@@ -23,6 +23,16 @@ retroactive.
 
 ## [Unreleased]
 
+- **A flow-units change converts a weir divider's coefficient, so the converted model opens.**
+  `swmm_model_change_flow_units()` converted a WEIR divider's minimum flow and height but left its
+  weir coefficient as authored and listed it for review, so the copy's full flow cWeir·dhMax^1.5
+  no longer matched its minimum flow. Converted to GPM or LPS, or from CMS to CFS or MLD, the
+  minimum flow passed the full flow and both engines refused the model with ERROR 137; where the
+  copy opened, it split a different flow. The coefficient now follows its law,
+  cWeir × r(flow) / r(length)^1.5, which keeps the divider's full and diverted flows the same.
+  The proof feeds a divider directly under steady routing, so each link carries exactly the
+  divider's split: every series matches the original to 1e-14 of its peak in both engines, in
+  every unit pair tested, through the weir and its surcharged branch. (#333)
 - **WebGPU 2D momentum physics: the hydrodynamic step rides with the next submission.** The physics loop sent the
   step alone whenever the host had to edit the control block next (each later step's clock, the landing). It is now
   held and recorded first in that next submission, with the host's edits to the block's first 80 bytes copied over
