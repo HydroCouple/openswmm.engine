@@ -10,8 +10,11 @@
  *   the chunk that ends at midnight on the 1st took the new month's R, 5.208
  *   (hand 6.250). With a second unit hydrograph on the gage, the first chunk
  *   fix let that group's earlier reads zero the gage rate the first group used
- *   next, 4.167 (hand 5.000). The 6.0 engine is pinned on the same decks in
- *   tests/unit/engine/test_rdii_chunks.cpp.
+ *   next, 4.167 (hand 5.000). An hour of rain from 01:00 on the second day of a
+ *   run that starts on 12/31/1899 gave 10.312 (hand 10.000): the chunk cursor
+ *   compared dates rounded two ways and took the 01:00 chunk a tick early
+ *   (issue #344); the same storm from 01/01/2026 gave 10.000. The 6.0 engine is
+ *   pinned on the same decks in tests/unit/engine/test_rdii_chunks.cpp.
  *
  *   Working directory is tests/unit/legacy/engine/data; the decks are shared
  *   with the 6.0 tests under tests/unit/engine/data.
@@ -74,4 +77,12 @@ TEST(SolverRdiiChunks, ChunkEndingAtMonthBoundaryUsesItsOwnMonth) {
 
 TEST(SolverRdiiChunks, SecondUnitHydrographOnTheGageKeepsTheFirstOnesRain) {
     EXPECT_NEAR(run_and_read("shared"), 5.000, 0.002);
+}
+
+TEST(SolverRdiiChunks, StormFromAStartOn18991231KeepsTheVolume) {
+    EXPECT_NEAR(run_and_read("cursor_1899"), 10.000, 0.002);
+}
+
+TEST(SolverRdiiChunks, StormFromAStartOn20260101KeepsTheVolume) {
+    EXPECT_NEAR(run_and_read("cursor_2026"), 10.000, 0.002);
 }

@@ -75,6 +75,7 @@ typedef struct         // Data for a unit hydrograph group
     double area;       // sewered area covered by UH's gage (ft2)
     double rdii;       // rdii flow (in rainfall units)
     DateTime gageDate; // calendar date of rain gage period
+    double gageTime;   // elapsed time at the rain gage period's start (sec)
     DateTime lastDate; // date of last rdii computed
     TUHData uh[3];     // data for each unit hydrograph
 } TUHGroup;
@@ -146,7 +147,7 @@ static int getMaxPeriods(int i, int k);
 static void initGageData(void);
 static void initUnitHydData(void);
 static int openNewRdiiFile(void);
-static void getRainfall(DateTime currentDate);
+static void getRainfall(double elapsedTime);
 static double getChunkRainfall(int g, DateTime start, int rainInterval);
 static void recordGageRuns(int g, DateTime tEnd);
 static void trimGageRuns(void);
@@ -824,7 +825,7 @@ void createRdiiFile() {
             currentDate = StartDateTime + elapsedTime / SECperDAY;
 
             // --- update rainfall at all rain gages
-            getRainfall(currentDate);
+            getRainfall(elapsedTime);
 
             // --- compute convolutions of past rainfall with UH's
             getUnitHydRdii(currentDate);
@@ -1167,6 +1168,7 @@ void initUnitHydData() {
 
         // --- initialize gage date to simulation start date
         UHGroup[i].gageDate = StartDateTime;
+        UHGroup[i].gageTime = 0.0;
         UHGroup[i].area = 0.0;
         UHGroup[i].rdii = 0.0;
     }
@@ -1233,9 +1235,9 @@ int openNewRdiiFile() {
 /**
  * @brief Determines rainfall at current RDII processing date.
  *
- * @param[in] currentDate Current calendar date/time.
+ * @param[in] elapsedTime Current elapsed time (sec).
  */
-void getRainfall(DateTime currentDate) {
+void getRainfall(double elapsedTime) {
     int j;              // UH group index
     int k;              // UH index
     int g;              // rain gage index
@@ -1251,10 +1253,13 @@ void getRainfall(DateTime currentDate) {
 
     // --- examine each UH group
     for (j = 0; j < Nobjects[UNITHYD]; j++) {
-        // --- repeat until gage's date reaches or exceeds current date
+        // --- repeat until gage's time reaches or exceeds current time; whole
+        //     seconds, so that no chunk is taken a step early as when the
+        //     gage's date was compared with StartDateTime + elapsedTime /
+        //     SECperDAY, whose roundings can differ (issue #344)
         g = UnitHyd[j].rainGage;
         rainInterval = UHGroup[j].rainInterval;
-        while (UHGroup[j].gageDate < currentDate) {
+        while (UHGroup[j].gageTime < elapsedTime) {
             // --- get the rainfall that fell over the chunk that starts at
             //     the gage's current date (in original depth units); the
             //     chunk's month also tags it for the convolution (issue #279)
@@ -1286,6 +1291,7 @@ void getRainfall(DateTime currentDate) {
 
             // --- advance rain date by gage recording interval
             UHGroup[j].gageDate = datetime_addSeconds(gageDate, rainInterval);
+            UHGroup[j].gageTime += rainInterval;
         }
     }
 }

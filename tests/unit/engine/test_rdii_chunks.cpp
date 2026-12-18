@@ -32,6 +32,12 @@
  *            second unit hydrograph (no node) also reads it, 6.250 (hand
  *            5.000); legacy's first chunk fix gave 4.167 there, the second
  *            group's earlier reads zeroing the gage rate the first one used.
+ *          - cursor_1899 (#344): an hour of rain from 01:00 on a run's second
+ *            day, the run starting on 12/31/1899; the chunk cursor compared
+ *            dates rounded two ways and took the 01:00 chunk a tick early, which
+ *            6.0 booked at the rate before it, 7.500 (hand 10.000); legacy, which
+ *            read the gage there, gave 10.312. cursor_2026, the same storm from
+ *            01/01/2026, gave 10.000 in both.
  *          Legacy gave the same numbers; tests/unit/legacy/engine/
  *          test_solver_rdii_chunks.cpp pins it on the same decks.
  *
@@ -132,4 +138,12 @@ TEST(RdiiChunks, ChunkEndingAtMonthBoundaryUsesItsOwnMonth) {
 
 TEST(RdiiChunks, SecondUnitHydrographOnTheGageKeepsTheFirstOnesRain) {
     EXPECT_NEAR(runAndRead("shared"), 5.000, 0.002);
+}
+
+TEST(RdiiChunks, StormFromAStartOn18991231KeepsTheVolume) {
+    EXPECT_NEAR(runAndRead("cursor_1899"), 10.000, 0.002);
+}
+
+TEST(RdiiChunks, StormFromAStartOn20260101KeepsTheVolume) {
+    EXPECT_NEAR(runAndRead("cursor_2026"), 10.000, 0.002);
 }

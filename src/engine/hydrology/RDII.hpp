@@ -180,9 +180,9 @@ struct RDIIGroupSoA {
     // gage rate of every runoff substep is recorded as a segment (the substep
     // never crosses a gage entry boundary, so its rate is constant) and each
     // chunk's rain integrates the segments it overlaps (#279).
-    // The cursor that decides WHICH chunks a tick processes is the legacy
-    // DateTime `gage_date` (UHGroup.gageDate), not the exact seconds: see
-    // RDIISolver::emitTick for the 8192-day rounding it reproduces.
+    // The exact seconds `gage_elapsed` decide WHICH chunks a tick processes
+    // (#344); the legacy DateTime `gage_date` (UHGroup.gageDate) sets each
+    // chunk's month.
     std::vector<double> gage_elapsed;                    ///< Next chunk start (exact sec)
     std::vector<double> gage_date;                       ///< Next chunk start as a legacy DateTime
     std::vector<double> rate_recorded_until;             ///< Rates recorded up to here (sec)

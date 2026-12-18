@@ -43,19 +43,16 @@ namespace {
 // Rain depth that fell over the chunk [c, c + ri): the recorded rate segments
 // integrated over it, each run of equal rate one term (rate * seconds / 3600)
 // in time order, as legacy getChunkRainfall sums them (#279). Segments that
-// end by the chunk start are dropped. The tail past `recorded_until`, which
-// only a chunk the #220 date cursor takes a tick early can have, extends the
-// latest rate (legacy reads the gage record there).
-double chunkRainDepth(std::vector<RDIIGroupSoA::RateSegment>& seg, double recorded_until, double c,
-                      double ri) {
+// end by the chunk start are dropped. A chunk ends by the tick that takes it
+// (#344), so the segments recorded reach its end.
+double chunkRainDepth(std::vector<RDIIGroupSoA::RateSegment>& seg, double c, double ri) {
     while (seg.size() > 1 && seg[1].start_sec <= c)
         seg.erase(seg.begin());
     const double end = c + ri;
     double depth = 0.0;
     double t = c;
     for (std::size_t s = 0; s < seg.size() && t < end; ++s) {
-        const double seg_end =
-            (s + 1 < seg.size()) ? seg[s + 1].start_sec : std::max(recorded_until, end);
+        const double seg_end = (s + 1 < seg.size()) ? seg[s + 1].start_sec : end;
         const double hi = std::min(seg_end, end);
         if (hi > t) {
             depth += seg[s].rate * (hi - t) / 3600.0;
@@ -665,8 +662,8 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
 
     // PARITY rdii.c:810 — the tick date is ONE raw division added to the
     // start date (currentDate = StartDateTime + elapsedTime / SECperDAY), not
-    // addSeconds(). Its rounding, not the exact grid, decides below which
-    // chunks this tick processes (legacy getRainfall).
+    // addSeconds(). It dates the tick's saved RDII record only; the exact
+    // seconds decide which chunks this tick processes (#344).
     const double tick_date = ctx.options.start_date + T / constants::SEC_PER_DAY;
 
     std::fill(node_rdii_flow_.begin(), node_rdii_flow_.end(), 0.0);
@@ -688,26 +685,22 @@ void RDIISolver::emitTick(SimulationContext& ctx, double T) {
 
         // --- legacy getRainfall: process rain chunks up to the tick.
         //
-        // PARITY rdii.c:1192/1225 — the loop runs on legacy's DateTime
-        // cursor, `while (gageDate < currentDate)`, with gageDate advanced by
-        // datetime_addSeconds (decoded to whole seconds, re-encoded) and
-        // currentDate the raw sum above. The two are the same instant, but
-        // once the run is 8192 days old the quotient elapsed/86400 carries a
-        // rounding error of up to a quarter ulp of the date, enough to tip the
-        // raw sum past the quantized cursor on every third 900-s tick: legacy
-        // then processes TWO chunks on that tick and none on the next, and
-        // every generated RDII row on such a tick is really the next row's.
-        // The exact-seconds cursor never does that, so v6 drifted from legacy
-        // (and from EPA 5.2.4) 22.4 years into the 1000-year corpus runs
-        // (#220). The exact seconds stay as the key into the recorded rates.
+        // PARITY rdii.c getRainfall — the loop runs on exact elapsed seconds,
+        // `while (gageTime < elapsedTime)`, in both engines (#344). Legacy
+        // compared the chunk's datetime_addSeconds date with the raw sum
+        // StartDateTime + elapsed / 86400, the same instant rounded two ways;
+        // once the elapsed days are large enough against the start date (8192
+        // days from 1948, 2^17 from 2548, one from 12/31/1899) the sum tipped
+        // past the chunk date on every third 900-s tick, and that tick took
+        // the chunk starting at its own instant, a tick early (#220 reproduced
+        // that in 6.0). The chunk date still sets the chunk's month.
         auto& pend = groups_.pending_rates[ug];
         auto& depths = groups_.tick_depths[ug];
         depths.clear();
-        while (groups_.gage_date[ug] < tick_date) {
+        while (groups_.gage_elapsed[ug] < T) {
             const double c = groups_.gage_elapsed[ug];
             const double chunk_date = groups_.gage_date[ug];
-            const double rainDepth =
-                chunkRainDepth(pend, groups_.rate_recorded_until[ug], c, static_cast<double>(ri));
+            const double rainDepth = chunkRainDepth(pend, c, static_cast<double>(ri));
             depths.push_back(rainDepth);
 
             // The chunk's month sets its initial abstraction (legacy applyIA)

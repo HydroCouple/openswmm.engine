@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **RDII: a rain chunk is never taken a step early, in either engine.** Both engines took a tick's rain chunks while
+  each chunk's date was before the tick's, two dates of the same instant rounded two ways. Once a run's elapsed days
+  were large against its start date (8192 days from 1948, about 359 years from 2548, one day from 12/31/1899), every
+  third 900-s tick also took the chunk starting at its own instant and the next tick took none. Since #279 legacy read
+  that chunk's rain from the gage while 6.0 held the rate before it, so 6.0 lost or gained a chunk of rain wherever a
+  storm started or ended on such a tick (benchmarks 1000yearsimulation-case5, from its 359th year). Both engines now
+  compare elapsed seconds, and every tick takes the one chunk that ends at it: after that point every third RDII row no
+  longer carries the next row's value. This departs from EPA SWMM 5.2.4. (#344)
 - **SURCHARGE_METHOD SLOT: a dry end against a stage of exactly twice the crown no longer starts the pipe surcharged
   (6.0).** Since #258, 6.0 averaged a closed conduit's end depths floored at FUDGE to decide whether it starts with
   the slot's area (#249, #250); legacy floors them at 0. A dry junction draining to a FIXED outfall at twice the
