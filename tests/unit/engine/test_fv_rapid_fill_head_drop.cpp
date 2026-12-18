@@ -9,7 +9,9 @@
  * 1.647 m. Every pressurized degree-2 junction took the solved path, whose
  * ghost head cost about 0.2 v^2/2g at each junction, and the drop read
  * 2.984 m. A junction between two cells of one section keeps the splice
- * until a cell reaches its rim; the drop is 1.529 m. The gate is 0.2 m.
+ * until a cell reaches its rim; the drop was 1.529 m, and is 1.565 m since
+ * friction above the crown takes the conveyance velocity (benchmarks #2).
+ * The gate is 0.2 m.
  *
  * @note Working directory is tests/unit/engine/data (set by CMakeLists).
  */

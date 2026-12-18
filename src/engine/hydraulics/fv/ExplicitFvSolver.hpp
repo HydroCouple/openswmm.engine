@@ -1140,21 +1140,24 @@ private:
      *
      * At full FORCE_MAIN uses q/(1+dt*g*Sf/abs(u)); otherwise delegates to Manning frictionUpdate. Does
      * not add local loss/UF, change state or validate every coefficient. Increments geometry
-     * performance telemetry.
+     * performance telemetry. Above a closed conduit's crown area the slot stores water but carries
+     * none, so Sf is taken at the conveyance velocity q/a_crown and applied over the whole area
+     * (benchmarks issue #2).
      *
      * @param[in] g Initialized section closure with positive wet friction radius.
      * @param[in] roughness Full FORCE_MAIN parameter: <1 means Darcy-Weisbach roughness ft, >=1 means
      *     Hazen-Williams C.
      * @param[in] rough_factor Native Manning g*(n/1.486)^2 for ordinary/part-full flow.
      * @param[in] q Candidate aggregate discharge in ft3/s.
-     * @param[in] u Consistent conveyance velocity in ft/s.
+     * @param[in] u Cell velocity q/a in ft/s.
+     * @param[in] a Positive aggregate cell area in ft2.
      * @param[in] h Friction depth in ft; TPA callers use y_full to retain the full-pipe law.
      * @param[in] dt Positive finite timestep in seconds matching the current flux/source window.
      * @param[in] radius Hydraulic radius evaluated at h in ft, from the current closure.
      * @return Damped discharge in ft3/s; force-main zero velocity is unchanged.
      */
     double frictionFor(const FvGeometry& g, double roughness, double rough_factor, double q,
-                       double u, double h, double dt, double radius) const;
+                       double u, double a, double h, double dt, double radius) const;
 
     /**
      * @brief Apply ponding or sealed surcharge/flood capacity to an integrated node bucket.

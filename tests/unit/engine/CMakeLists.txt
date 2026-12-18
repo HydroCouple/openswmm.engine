@@ -1804,6 +1804,9 @@ target_compile_definitions(test_engine_fv_integration PRIVATE
     OPENSWMM_FV_TEST_OUT_DIR="${PROJECT_SOURCE_DIR}/tests/output")
 # A filled FV pipe chain keeps the friction head drop across its junctions (#224).
 add_gtest_unit(test_engine_fv_rapid_fill_head_drop test_fv_rapid_fill_head_drop.cpp)
+# Friction above a closed conduit's crown is the conveyance velocity's, whatever
+# the slot width (benchmarks #2).
+add_gtest_unit(test_engine_fv_slot_friction test_fv_slot_friction.cpp)
 
 # Thread-capability query + THREADS resolution rules
 # (THREAD_LIMITS_AND_OVERSUBSCRIPTION_PLAN_2026-09-03): explicit THREADS is

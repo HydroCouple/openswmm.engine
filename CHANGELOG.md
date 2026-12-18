@@ -23,6 +23,17 @@ retroactive.
 
 ## [Unreleased]
 
+- **Results change for FV models whose closed conduits pressurize: friction above the crown is the conveyance
+  velocity's.** Above a closed conduit's crown the Preissmann slot stores water but carries none, yet the FV cell
+  update took the friction velocity as the discharge over the whole area, slot included. The friction slope therefore
+  fell as the pressure head rose, by about twice the slot's share of the area: at the default `FV_SLOT_CELERITY`
+  (100 ft/s) a 1 m pipe 1 to 6 m above its crown lost 2 to 13 % of its friction slope, and the grade line moved with
+  the slot width. On the benchmarks' surcharge-cycle deck the hold head sat 0.126 m under the analytic grade line.
+  Friction is now taken at the discharge over the crown area and acts over the whole area, as the pressure gradient
+  does, so a pressurized reach follows the Manning line whatever the slot width: surcharge-cycle reads 0.025 m (gate
+  0.10 m), and a horizontal pipe held 1 to 5 m above its crown falls 0.4 % more than Sf·L (5.8 % short before).
+  The CPU and device marchers change alike; `FV_PRESSURIZED_IMPLICIT` already took friction this way and is
+  unchanged. Free-surface flow is bit-identical. Gates `FvSlotFriction.*`. (#335; openswmm.engine.benchmarks#2)
 - **A concentration treatment function without DT treats the water entering the node once, so its result
   no longer depends on the routing step (both engines).** This departs from EPA SWMM 5.2.4. A `C =`
   function in `[TREATMENT]` was applied to the whole contents of its node on every routing step, so at a

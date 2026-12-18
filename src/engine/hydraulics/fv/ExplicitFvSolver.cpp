@@ -3063,7 +3063,7 @@ void ExplicitFvSolver::updateCells(double dt, const FvStepForcing& forcing) {
         q_new = frictionFor(
             g, mesh_->conduit_roughness[static_cast<std::size_t>(mesh_->cell_conduit[uc])],
             mesh_->conduit_rough_factor[static_cast<std::size_t>(mesh_->cell_conduit[uc])], q_new,
-            u, tpa_cell ? g.y_full : h_new, dt, radius);
+            u, a_new, tpa_cell ? g.y_full : h_new, dt, radius);
         if (k_loss > 0.0)
             q_new = k::localLossUpdate(q_new, u, k_loss, dx, dt);
         // Unsteady friction (issue #156): cell_u_[uc] still holds Vⁿ here —
@@ -4205,17 +4205,24 @@ void ExplicitFvSolver::bookLateralSpills(const std::vector<int>* nodes) {
 // ForceMain.cpp's public entry points forward to — so this compiles unchanged
 // for the device backend (plan §5.1).
 double ExplicitFvSolver::frictionFor(const FvGeometry& g, double roughness, double rough_factor,
-                                     double q, double u, double h, double dt, double r) const {
+                                     double q, double u, double a, double h, double dt,
+                                     double r) const {
     perf::count(perf::n_fv_geom_hydrad);
+    // Above a closed conduit's crown the slot stores water but carries none: Sf is the conveyance
+    // velocity's, q / a_crown, and acts over the whole area, as the pressure gradient does, so a
+    // pressurized reach falls at Sf(q / a_crown) whatever the slot width (benchmarks issue #2).
+    const bool slot = !g.is_open && a > g.a_crown;
+    const double uc = slot ? q / g.a_crown : u;
     if (g.xs.type == static_cast<int>(XSectShape::FORCE_MAIN) && h >= g.y_full) {
         const double absu = std::fabs(u);
         if (absu <= 0.0)
             return q;
-        const double sf = (roughness < 1.0) ? hydkernels::fricSlopeDW(u, r, roughness)
-                                            : hydkernels::fricSlopeHW(u, r, roughness);
+        const double sf = (roughness < 1.0) ? hydkernels::fricSlopeDW(uc, r, roughness)
+                                            : hydkernels::fricSlopeHW(uc, r, roughness);
         return q / (1.0 + dt * k::kGravity * sf / absu);
     }
-    return k::frictionUpdate(q, u, r, dt, rough_factor);
+    // frictionUpdate's sink is rf*|u|*q/R^(4/3); g*a*Sf(uc) is u = uc * a / a_crown.
+    return k::frictionUpdate(q, slot ? uc * (a / g.a_crown) : u, r, dt, rough_factor);
 }
 
 // ===========================================================================
@@ -5395,7 +5402,7 @@ void ExplicitFvSolver::fireCells(const std::vector<int>& cells, double dt0,
         q_new = frictionFor(
             g, mesh_->conduit_roughness[static_cast<std::size_t>(mesh_->cell_conduit[uc])],
             mesh_->conduit_rough_factor[static_cast<std::size_t>(mesh_->cell_conduit[uc])], q_new,
-            u, tpa_cell ? g.y_full : h_new, dt, radius);
+            u, a_new, tpa_cell ? g.y_full : h_new, dt, radius);
         if (k_loss > 0.0)
             q_new = k::localLossUpdate(q_new, u, k_loss, dx, dt);
         // Unsteady friction (issue #156): dt here is the tier window span,
