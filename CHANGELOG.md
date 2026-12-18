@@ -23,6 +23,12 @@ retroactive.
 
 ## [Unreleased]
 
+- **WebGPU 2D momentum physics: the hydrodynamic step rides with the next submission.** The physics loop sent the
+  step alone whenever the host had to edit the control block next (each later step's clock, the landing). It is now
+  held and recorded first in that next submission, with the host's edits to the block's first 80 bytes copied over
+  the block between the two passes. One GPU round trip fewer per step on drag- and Coriolis-only decks and per
+  advance on mixing decks: run time falls about 10 % on the one-step browser drag and Coriolis decks, 14–16 % with
+  several steps per advance and 3–5 % on mixing decks. Results are unchanged (#336).
 - **Results change for FV models whose closed conduits pressurize: friction above the crown is the conveyance
   velocity's.** Above a closed conduit's crown the Preissmann slot stores water but carries none, yet the FV cell
   update took the friction velocity as the discharge over the whole area, slot included. The friction slope therefore

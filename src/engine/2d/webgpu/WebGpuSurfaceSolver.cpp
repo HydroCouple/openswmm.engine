@@ -453,9 +453,25 @@ struct Buffers {
     WGPUBuffer params = nullptr, ctl = nullptr, cell_g = nullptr, face_g = nullptr, idx = nullptr,
                cell_f = nullptr, cell_u = nullptr, face_s = nullptr, face_u = nullptr,
                pub_stage = nullptr;
+    /// Momentum physics: the host's edits of the control block's first words, copied over the
+    /// block between a submission's two passes (recordHeld).
+    WGPUBuffer ctl_next = nullptr;
     WGPUBindGroup group = nullptr;
     std::uint64_t pub_bytes = 0;
+    /// Momentum physics: the records still queued when physicsMarch lands, recorded first in the
+    /// advance's landing round, and the control block they run with.
+    std::vector<std::function<void(WGPUComputePassEncoder)>> held;
+    Ctl held_ctl{};
 };
+
+/// The control block's words the host edits between a hydrodynamic step and the next record:
+/// after the step (dt0, do_fire, cycles, steps, last_dt), then the clock or the landing (thi, tlo,
+/// mode, tail_left, finishing, finished). Only the control chain (advanceClock, control,
+/// finishControl, finishPlan and their helpers) writes them on the device; none of the kernels
+/// physicsMarch holds does (the hydrodynamic step, phSave, phRestore, phRotate, phWallDrag,
+/// phAccept), which recordHeld relies on.
+constexpr std::uint64_t kCtlHostBytes = offsetof(Ctl, n_active);
+static_assert(kCtlHostBytes == 80, "Ctl words 0-19: thi .. finished");
 
 namespace {
 
@@ -478,6 +494,20 @@ void release(WGPUBuffer& b) {
 
 std::uint32_t groups(std::uint32_t threads, std::uint32_t size) {
     return std::max<std::uint32_t>(1, (threads + size - 1) / size);
+}
+
+/// Momentum physics: the records held since the last host decision, in a pass of their own with
+/// the control block as written for them, then ctl_next's host edits (kCtlHostBytes) copied over
+/// the block, ahead of the submission's own pass. One submission instead of two, with the
+/// device seeing the same block for each record.
+void recordHeld(const Device& dev, const Buffers& b, WGPUCommandEncoder enc,
+                const std::vector<std::function<void(WGPUComputePassEncoder)>>& records) {
+    WGPUComputePassEncoder pass = dev.beginPass(enc, b.group);
+    for (const auto& r : records)
+        r(pass);
+    wgpuComputePassEncoderEnd(pass);
+    wgpuComputePassEncoderRelease(pass);
+    wgpuCommandEncoderCopyBufferToBuffer(enc, b.ctl_next, 0, b.ctl, 0, kCtlHostBytes);
 }
 
 /// Map @p bytes of @p stage for reading, hand them to @p use, unmap, then call @p done.
@@ -1397,6 +1427,9 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
         b.pub_bytes = sizeof(Ctl) + pub_cells_bytes + pub_flux_bytes + pub_bc_bytes;
         b.pub_stage = makeBuffer(d, b.pub_bytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst,
                                  "pub_stage");
+        if (physics_)
+            b.ctl_next = makeBuffer(d, kCtlHostBytes,
+                                    WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc, "ctl_next");
         WGPUBuffer bound[9] = {b.params, b.ctl,    b.cell_g, b.face_g, b.idx,
                                b.cell_f, b.cell_u, b.face_s, b.face_u};
         WGPUBindGroupEntry entries[9];
@@ -1903,9 +1936,14 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
         const std::uint32_t steps = ctl_.steps;
         const double t_round = emscripten_get_now();
         dev_.run([&](const Done& done) {
+            // The records physicsMarch still held go first, with the block written for them; the
+            // host's edits since (the step's bookkeeping, the landing) follow them (recordHeld).
+            const bool held = first && !b.held.empty();
             if (first) {
                 // Later rounds continue from the device's own control block.
-                wgpuQueueWriteBuffer(dev_.queue, b.ctl, 0, &ctl_, sizeof(Ctl));
+                wgpuQueueWriteBuffer(dev_.queue, b.ctl, 0, held ? &b.held_ctl : &ctl_, sizeof(Ctl));
+                if (held)
+                    wgpuQueueWriteBuffer(dev_.queue, b.ctl_next, 0, &ctl_, kCtlHostBytes);
                 wgpuQueueWriteBuffer(dev_.queue, b.params, 0, &params_, sizeof(Params));
             }
             if (first && !inputs_done)
@@ -1922,6 +1960,8 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
             if (first && !inputs_done && np > 0) // exchanged and drawn volumes are per advance
                 wgpuCommandEncoderClearBuffer(enc, b.face_u, std::uint64_t(params_.off_cp_u) * 4,
                                               (2 * np + 2 * std::uint64_t(ncp_nodes_)) * 4);
+            if (held)
+                recordHeld(dev_, b, enc, b.held);
             WGPUComputePassEncoder pass = dev_.beginPass(enc, b.group);
             auto go = [&](Pipe k, std::uint32_t n) {
                 wgpuComputePassEncoderSetPipeline(pass, dev_.pipe[int(k)]);
@@ -2132,6 +2172,7 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
         ++perf_.rounds;
         perf_.bytes += read_bytes;
         first = false;
+        b.held.clear();
         cycles_recorded += batch;
         perf_.cycles += batch;
         perf_.finish_chains += finish_chain;
@@ -2209,25 +2250,38 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
     // host uses (defer), and go ahead of its own record: the physics kernels read only the
     // physics parameters, which the host sets before deferring and keeps until then. The
     // hydrodynamic step reads the control block as set for it (hydro): the records queued after
-    // it go with it ahead of a decision that writes no block of its own, else alone (flush),
-    // and so before any other host edit of the block; the host's edits after the step
-    // (after_hydro) wait for the read-back of the submission that carries it.
+    // it go with it ahead of a decision that writes no block of its own, and the host's edits
+    // after the step (after_hydro) wait for that submission's read-back; before any other host
+    // edit of the block it is held instead (split, below).
     std::vector<Record> queued;
     bool hydro = false;
     std::function<void()> after_hydro;
+    // The hydrodynamic step, once the host goes on to edit the block (the next step's clock), is
+    // held: it and the records queued after it go first in the next submission in a pass of
+    // their own with the block as set for them (pre), and the host's edits since (after_hydro,
+    // the clock) are copied over the block before that submission's own record (recordHeld).
+    bool split = false;
+    Ctl pre{};
     auto send = [&](bool whole, const Record* record, int what) {
         whole = whole || dirty || hydro;
         dirty = false;
         const double t0 = emscripten_get_now();
         dev_.run([&](const Done& done) {
-            if (whole)
+            if (split) {
+                wgpuQueueWriteBuffer(dev_.queue, b.ctl, 0, &pre, sizeof(Ctl));
+                wgpuQueueWriteBuffer(dev_.queue, b.ctl_next, 0, &ctl_, kCtlHostBytes);
+            } else if (whole) {
                 wgpuQueueWriteBuffer(dev_.queue, b.ctl, 0, &ctl_, sizeof(Ctl));
-            else
+            } else {
                 wgpuQueueWriteBuffer(dev_.queue, b.ctl, offsetof(Ctl, ph_cos), &ctl_.ph_cos, 8 * 4);
+            }
             WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(dev_.device, nullptr);
+            if (split)
+                recordHeld(dev_, b, enc, queued);
             WGPUComputePassEncoder pass = dev_.beginPass(enc, b.group);
-            for (const Record& r : queued)
-                r(pass);
+            if (!split)
+                for (const Record& r : queued)
+                    r(pass);
             if (record)
                 (*record)(pass);
             wgpuComputePassEncoderEnd(pass);
@@ -2239,6 +2293,7 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
                 [&](const void* p) { std::memcpy(&ctl_, p, sizeof(Ctl)); }, done);
         });
         queued.clear();
+        split = false;
         if (hydro) {
             hydro = false;
             after_hydro();
@@ -2340,7 +2395,7 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
         // Leave the interval: the last accepted velocities land with the next record.
         ctl_.ph_state = 0;
         dirty = true;
-        defer([&](WGPUComputePassEncoder pass) { go(pass, Pipe::PhAccept, gc); });
+        defer([go, gc](WGPUComputePassEncoder pass) { go(pass, Pipe::PhAccept, gc); });
     };
     // Half drag, half rotation, mixing, half rotation, half drag (applyMomentumPhysics).
     auto physics = [&](double seconds) {
@@ -2349,8 +2404,9 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
         ctl_.ph_cos = static_cast<float>(std::cos(angle));
         ctl_.ph_sin = static_cast<float>(std::sin(angle));
         const bool drag = params_.nwd_groups > 0, rotate = angle != 0;
+        // By value: held records outlive physicsMarch (Buffers::held).
         if (drag || rotate)
-            defer([&, drag, rotate](WGPUComputePassEncoder pass) {
+            defer([go, gw, gc, drag, rotate](WGPUComputePassEncoder pass) {
                 if (drag)
                     go(pass, Pipe::PhWallDrag, gw);
                 if (rotate)
@@ -2358,7 +2414,7 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
             });
         mix(seconds);
         if (drag || rotate)
-            defer([&, drag, rotate](WGPUComputePassEncoder pass) {
+            defer([go, gw, gc, drag, rotate](WGPUComputePassEncoder pass) {
                 if (rotate)
                     go(pass, Pipe::PhRotate, gc);
                 if (drag)
@@ -2367,8 +2423,13 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
     };
     double t = 0.0;
     while (t < span) {
-        if (hydro)
-            flush(); // before the host edits the clock below
+        if (hydro) {
+            // Before the host edits the clock below: the step is held (split).
+            pre = ctl_;
+            split = true;
+            hydro = false;
+            after_hydro();
+        }
         // Rebuild or refresh, then the hydrodynamic CFL step dt0 (plan, rebuild passes, control).
         ctl_.thi = static_cast<float>(std::floor(t));
         ctl_.tlo = static_cast<float>(t - std::floor(t));
@@ -2443,7 +2504,7 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
             ctl_.last_dt = static_cast<float>(dt);
             dirty = true;
         };
-        defer([&](WGPUComputePassEncoder pass) {
+        defer([this, go, sel, gc, gv, gf, gr](WGPUComputePassEncoder pass) {
             sel(pass, 0);
             if (order2_ && !hancock_) {
                 go(pass, Pipe::RkSnapshot, gc);
@@ -2471,7 +2532,16 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
         t = dt == span - t ? span : t + dt;
         physics(0.5 * dt);
     }
-    flush();
+    // The records still queued are held for the advance's landing round, which records them
+    // first with the block as set for them (held_ctl) and the host's edits since after them.
+    if (!queued.empty()) {
+        b.held_ctl = ctl_;
+        b.held = std::move(queued);
+        if (hydro) {
+            hydro = false;
+            after_hydro();
+        }
+    }
     // Landed: the rounds that follow settle, apply the lazy sources and publish.
     ctl_.thi = static_cast<float>(std::floor(span));
     ctl_.tlo = static_cast<float>(span - std::floor(span));
@@ -2949,7 +3019,7 @@ void WebGpuSurfaceSolver::finalize() {
                 wgpuBindGroupRelease(b.group);
             b.group = nullptr;
             for (WGPUBuffer* p : {&b.params, &b.ctl, &b.cell_g, &b.face_g, &b.idx, &b.cell_f,
-                                  &b.cell_u, &b.face_s, &b.face_u, &b.pub_stage})
+                                  &b.cell_u, &b.face_s, &b.face_u, &b.pub_stage, &b.ctl_next})
                 release(*p);
             done();
         });
