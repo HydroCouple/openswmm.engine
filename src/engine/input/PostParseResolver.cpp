@@ -2700,6 +2700,26 @@ XSectParams custom_full_values(const SimulationContext& ctx, int ti, double y_fu
 
 } // namespace
 
+void build_street_table(const SimulationContext& ctx, int s, transect::TransectData& td) {
+    const auto su = static_cast<std::size_t>(s);
+    const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
+    // legacy street_readParams DIVIDES by UCF(LENGTH) (street.c:125-132);
+    // multiplying by the inverse differs by an ulp in SI
+    const double ucf_len = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(us)];
+    street::StreetParams sp;
+    sp.width = ctx.streets.t_crown[su] / ucf_len;
+    sp.curb_height = ctx.streets.h_curb[su] / ucf_len;
+    sp.slope = ctx.streets.sx[su] / 100.0; // % → fraction
+    sp.roughness = ctx.streets.n_road[su];
+    sp.gutter_depression = ctx.streets.gutter_depres[su] / ucf_len;
+    sp.gutter_width = ctx.streets.gutter_width[su] / ucf_len;
+    sp.sides = ctx.streets.sides[su];
+    sp.back_width = ctx.streets.back_width[su] / ucf_len;
+    sp.back_slope = ctx.streets.back_slope[su] / 100.0; // % → fraction
+    sp.back_roughness = ctx.streets.back_n[su];
+    street::buildTransect(sp, td);
+}
+
 void resolve_cross_references(SimulationContext& ctx) {
     // -------------------------------------------------------------------------
     // Final counts → allocate SoA arrays to exact size
@@ -4129,12 +4149,8 @@ void resolve_cross_references(SimulationContext& ctx) {
     // IRREGULAR/CUSTOM table. Slopes are %→fraction and lengths display→ft,
     // matching legacy street_readParams.
     {
-        const int us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
-        // legacy street_readParams DIVIDES by UCF(LENGTH) (street.c:125-132);
-        // multiplying by the inverse differs by an ulp in SI
-        const double ucf_len = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(us)];
-        // StreetParams derives entirely from the street index (ucf_len is
-        // constant across links), so every link on a street produces the same
+        // StreetParams derives entirely from the street index (build_street_table),
+        // so every link on a street produces the same
         // ~1.2 KB table. N links over S streets used to allocate and tabulate
         // N of them; now it is S. TransectData::name is write-only for these
         // entries — nothing reads it back — so sharing one is safe even when
@@ -4169,7 +4185,6 @@ void resolve_cross_references(SimulationContext& ctx) {
                                    ctx.link_names.name_of(j));
                 continue;
             }
-            auto su = static_cast<std::size_t>(si);
 
             if (const auto memo = street_memo.find(si); memo != street_memo.end()) {
                 const auto& shared = ctx.transect_tables[static_cast<std::size_t>(memo->second)];
@@ -4181,21 +4196,9 @@ void resolve_cross_references(SimulationContext& ctx) {
                 continue;
             }
 
-            street::StreetParams sp;
-            sp.width = ctx.streets.t_crown[su] / ucf_len;
-            sp.curb_height = ctx.streets.h_curb[su] / ucf_len;
-            sp.slope = ctx.streets.sx[su] / 100.0; // % → fraction
-            sp.roughness = ctx.streets.n_road[su];
-            sp.gutter_depression = ctx.streets.gutter_depres[su] / ucf_len;
-            sp.gutter_width = ctx.streets.gutter_width[su] / ucf_len;
-            sp.sides = ctx.streets.sides[su];
-            sp.back_width = ctx.streets.back_width[su] / ucf_len;
-            sp.back_slope = ctx.streets.back_slope[su] / 100.0; // % → fraction
-            sp.back_roughness = ctx.streets.back_n[su];
-
             transect::TransectData td;
             td.name = sname;
-            street::buildTransect(sp, td);
+            build_street_table(ctx, si, td);
 
             int idx_tbl = static_cast<int>(ctx.transect_tables.size());
             ctx.transect_tables.push_back(std::move(td));
@@ -5014,6 +5017,109 @@ int resolve_custom_link(SimulationContext& ctx, int j) {
     ctx.links.xsect_a_bot[uj] = xs.a_bot;
     recompute_conduit_flow_properties(ctx, j);
     return 0;
+}
+
+void refresh_tabulated_link(SimulationContext& ctx, int j) {
+    const auto uj = static_cast<std::size_t>(j);
+    const int ti = ctx.links.xsect_curve[uj];
+    if (ti < 0 || static_cast<std::size_t>(ti) >= ctx.transect_tables.size())
+        return;
+    // The deck open's shape pass: CUSTOM keeps its own full depth, IRREGULAR and
+    // STREET take theirs from the table, and a STREET link's a_bot is left alone.
+    const XsectShape shape = ctx.links.xsect_shape[uj];
+    XSectParams xs;
+    xs.type = link::translateShape(shape);
+    link::applyTabulatedXSectParams(xs, ctx.transect_tables[static_cast<std::size_t>(ti)],
+                                    ctx.links.xsect_y_full[uj], ti);
+    ctx.links.xsect_y_full[uj] = xs.y_full;
+    ctx.links.xsect_a_full[uj] = xs.a_full;
+    ctx.links.xsect_r_full[uj] = xs.r_full;
+    ctx.links.xsect_w_max[uj] = xs.w_max;
+    ctx.links.xsect_s_full[uj] = xs.s_full;
+    ctx.links.xsect_s_max[uj] = xs.s_max;
+    ctx.links.xsect_yw_max[uj] = xs.yw_max;
+    if (shape != XsectShape::STREET_XSECT)
+        ctx.links.xsect_a_bot[uj] = xs.a_bot;
+    recompute_conduit_flow_properties(ctx, j);
+}
+
+namespace {
+
+/// rebuild_*_sections for links of @p shape drawn from @p source with name @p name.
+int rebuild_sections_from(SimulationContext& ctx, XsectShape shape, int source,
+                          const std::string& name) {
+    if (ctx.state != EngineState::OPENED)
+        return 0;
+    const int t_us = ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
+    const double t_ucf = ucf::Ucf[ucf::LENGTH][static_cast<std::size_t>(t_us)];
+    std::vector<int> rebuilt, kept;
+    int n = 0;
+    for (int j = 0; j < ctx.n_links(); ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        if (ctx.links.xsect_shape[uj] != shape || !ieq(ctx.links.pump_curve_name[uj], name))
+            continue;
+        const int ti = ctx.links.xsect_curve[uj];
+        if (ti < 0 || static_cast<std::size_t>(ti) >= ctx.transect_tables.size())
+            continue;
+        auto& slot = ctx.transect_tables[static_cast<std::size_t>(ti)];
+        // A CUSTOM table is built at its link's full depth; a link whose section was
+        // never built still holds the curve's table index here, not a table.
+        if (shape == XsectShape::CUSTOM &&
+            (!(slot.y_full > 0.0) || slot.y_full != ctx.links.xsect_y_full[uj]))
+            continue;
+        if (std::find(kept.begin(), kept.end(), ti) != kept.end())
+            continue;
+        if (std::find(rebuilt.begin(), rebuilt.end(), ti) == rebuilt.end()) {
+            transect::TransectData td;
+            bool built = true;
+            if (shape == XsectShape::CUSTOM) {
+                const auto& tbl = ctx.tables.tables[static_cast<std::size_t>(source)];
+                built = tbl.type == TableType::CURVE_SHAPE && tbl.x.size() >= 2;
+                if (built)
+                    td = custom_section_table(slot.name, tbl, slot.y_full);
+            } else if (shape == XsectShape::STREET_XSECT) {
+                td.name = slot.name;
+                build_street_table(ctx, source, td);
+            } else {
+                built = transect::buildFromStore(ctx.transects, source, t_ucf, td);
+            }
+            if (!built || !(td.y_full > 0.0) || !(td.a_full > 0.0)) {
+                kept.push_back(ti);
+                continue;
+            }
+            slot = std::move(td);
+            rebuilt.push_back(ti);
+        }
+        refresh_tabulated_link(ctx, j);
+        ++n;
+    }
+    return n;
+}
+
+} // namespace
+
+int rebuild_shape_curve_sections(SimulationContext& ctx, int source) {
+    if (source < 0 || source >= ctx.n_tables())
+        return 0;
+    // Only the curve itself: a time series may have the same name.
+    const auto& name = ctx.tables.tables[static_cast<std::size_t>(source)].id;
+    if (ctx.find_curve(name) != source)
+        return 0;
+    return rebuild_sections_from(ctx, XsectShape::CUSTOM, source, name);
+}
+
+int rebuild_street_sections(SimulationContext& ctx, int source) {
+    if (source < 0 || source >= ctx.streets.count())
+        return 0;
+    return rebuild_sections_from(ctx, XsectShape::STREET_XSECT, source,
+                                 ctx.streets.names[static_cast<std::size_t>(source)]);
+}
+
+int rebuild_transect_sections(SimulationContext& ctx, int source) {
+    if (source < 0 || source >= ctx.transects.count())
+        return 0;
+    return rebuild_sections_from(ctx, XsectShape::IRREGULAR, source,
+                                 ctx.transects.names[static_cast<std::size_t>(source)]);
 }
 
 void apply_xsect_geometry(SimulationContext& ctx, XsectGeometryMode mode) {

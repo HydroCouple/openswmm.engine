@@ -23,6 +23,20 @@ retroactive.
 
 ## [Unreleased]
 
+- **Editing a SHAPE curve, street or transect in an open model rebuilds the sections that use it.**
+  `swmm_table_replace_points()`, `swmm_table_add_point()`, `swmm_table_clear()` and
+  `swmm_table_set_type()` on a SHAPE curve, `swmm_street_set_params()`, and the transect station,
+  roughness, bank-station and modifier setters only stored the new data: the CUSTOM, STREET and
+  IRREGULAR conduits drawn from it kept the section built at open until the model was opened again.
+  Setting a conduit's section again worked around it for CUSTOM only; for STREET each call appended
+  another section table, and for IRREGULAR the old table was reused. Now, while the model is open
+  and not yet initialized, each such edit rebuilds the section tables of every conduit drawn from the
+  source in place and refreshes their full values and flow scalars. An edit that leaves the source
+  unbuildable (too few points or stations, no channel roughness) keeps the previous section until a
+  later edit completes it. Setting a conduit again to the source it already uses rebuilds in place
+  instead of appending a table, and a STREET section set through the API converts the street's
+  lengths as the open does, so in SI it matches an opened deck to the bit. After initialize, edits are
+  still stored for the next open only. (#319)
 - **[LID_USAGE] rows keep their file order when a row drains to a node defined further down.**
   Since the rows were checked as legacy checks them, a row whose DrainTo names an object not read
   yet waits for a second pass after every section. In the usual section order [LID_USAGE] comes

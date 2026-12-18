@@ -31,7 +31,6 @@
 #include "../../../include/openswmm/engine/openswmm_links.h"
 #include "../input/PostParseResolver.hpp"
 #include "../hydraulics/Link.hpp"
-#include "../hydraulics/Street.hpp"
 #include "../hydraulics/Transect.hpp"
 #include "TypeHelpers.hpp"
 #include "StringCase.hpp"
@@ -713,6 +712,24 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
             ctx.tables[ci].x.size() < 2 || !std::isfinite(geom1) || !(geom1 > 0.0))
             return SWMM_ERR_BADPARAM;
     }
+    // On an opened model, the link's section table when the link already draws
+    // a section of this shape from source `name` (CUSTOM: at full depth
+    // `y_full`, ft): setting it again rebuilds the source's tables in place
+    // instead of appending another (#319). Read before the branches below
+    // overwrite the link's reference.
+    const openswmm::XsectShape old_shape = ctx.links.xsect_shape[uidx];
+    const auto own_table = [&](const std::string& name, double y_full) -> int {
+        const int ti = ctx.links.xsect_curve[uidx];
+        if (ctx.state != openswmm::EngineState::OPENED || old_shape != xs ||
+            !openswmm::ieq(ctx.links.pump_curve_name[uidx], name) || ti < 0 ||
+            static_cast<std::size_t>(ti) >= ctx.transect_tables.size())
+            return -1;
+        if (xs == openswmm::XsectShape::CUSTOM &&
+            (ctx.links.xsect_y_full[uidx] != y_full ||
+             ctx.transect_tables[static_cast<std::size_t>(ti)].y_full != y_full))
+            return -1;
+        return ti;
+    };
     ctx.links.xsect_shape[uidx] = xs;
 
     // A shape edit replaces the link's compiled section (a POLYGON's, or the
@@ -745,26 +762,18 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
         if (si < 0 || si >= ctx.streets.count())
             return SWMM_ERR_BADPARAM;
         const auto su = static_cast<std::size_t>(si);
+        const bool again = own_table(ctx.streets.names[su], 0.0) >= 0;
         ctx.links.pump_curve_name[uidx] = ctx.streets.names[su];
-
-        const int us = openswmm::ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
-        const double inv_len =
-            openswmm::ucf::Ucf_inv[openswmm::ucf::LENGTH][static_cast<std::size_t>(us)];
-        openswmm::street::StreetParams sp;
-        sp.width = ctx.streets.t_crown[su] * inv_len;
-        sp.curb_height = ctx.streets.h_curb[su] * inv_len;
-        sp.slope = ctx.streets.sx[su] / 100.0; // % → fraction
-        sp.roughness = ctx.streets.n_road[su];
-        sp.gutter_depression = ctx.streets.gutter_depres[su] * inv_len;
-        sp.gutter_width = ctx.streets.gutter_width[su] * inv_len;
-        sp.sides = ctx.streets.sides[su];
-        sp.back_width = ctx.streets.back_width[su] * inv_len;
-        sp.back_slope = ctx.streets.back_slope[su] / 100.0; // % → fraction
-        sp.back_roughness = ctx.streets.back_n[su];
+        if (again) { // rebuild its table, and every other drawn from this street
+            openswmm::input::rebuild_street_sections(ctx, si);
+            openswmm::input::refresh_tabulated_link(ctx, idx);
+            rebump();
+            return SWMM_OK;
+        }
 
         openswmm::transect::TransectData td;
         td.name = ctx.streets.names[su];
-        openswmm::street::buildTransect(sp, td);
+        openswmm::input::build_street_table(ctx, si, td);
 
         const int idx_tbl = static_cast<int>(ctx.transect_tables.size());
         ctx.transect_tables.push_back(std::move(td));
@@ -774,6 +783,10 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
         ctx.links.xsect_a_full[uidx] = built.a_full;
         ctx.links.xsect_r_full[uidx] = built.r_full;
         ctx.links.xsect_w_max[uidx] = built.w_max;
+        // An opened model was resolved already: give the link every full value and
+        // its flow scalars, as the open does (finalize's resolver does it while BUILDING).
+        if (ctx.state == openswmm::EngineState::OPENED)
+            openswmm::input::refresh_tabulated_link(ctx, idx);
         rebump();
         return SWMM_OK;
     }
@@ -788,6 +801,7 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
         if (si < 0 || si >= ctx.transects.count())
             return SWMM_ERR_BADPARAM;
         const auto su = static_cast<std::size_t>(si);
+        const int own = own_table(ctx.transects.names[su], 0.0);
         ctx.links.pump_curve_name[uidx] = ctx.transects.names[su];
         // geom1 for IRREGULAR is the transect reference, whose identity is the
         // NAME in pump_curve_name — never keep the numeric index in retained
@@ -802,13 +816,14 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
         // matching the resolver's xsect_curve = store index. A transect added
         // through the API after open has no table yet: build one from the
         // store with the shared helper (bit-identical to the resolver) and
-        // push it. Push-back only — cached table pointers must stay stable
+        // push it, once: setting the link again reuses it. Push-back only —
+        // cached table pointers must stay stable
         // (test_transect_table_stability).
-        int ti;
-        if (su < ctx.transect_tables.size() &&
-            ctx.transect_tables[su].name == ctx.transects.names[su]) {
+        int ti = own;
+        if (ti < 0 && su < ctx.transect_tables.size() &&
+            ctx.transect_tables[su].name == ctx.transects.names[su])
             ti = si;
-        } else {
+        if (ti < 0) {
             const int t_us = openswmm::ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
             const double t_ucf =
                 openswmm::ucf::Ucf[openswmm::ucf::LENGTH][static_cast<std::size_t>(t_us)];
@@ -824,6 +839,13 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
         ctx.links.xsect_a_full[uidx] = built.a_full;
         ctx.links.xsect_r_full[uidx] = built.r_full;
         ctx.links.xsect_w_max[uidx] = built.w_max;
+        // An opened model: rebuild the table from the transect's current data
+        // (edits made while no link drew it never reached it) and give the link
+        // every full value and its flow scalars, as the open does.
+        if (ctx.state == openswmm::EngineState::OPENED) {
+            openswmm::input::rebuild_transect_sections(ctx, si);
+            openswmm::input::refresh_tabulated_link(ctx, idx);
+        }
         rebump();
         return SWMM_OK;
     }
@@ -864,20 +886,28 @@ SWMM_ENGINE_API int swmm_link_set_xsect(SWMM_Engine engine, int idx, int shape, 
     // reaches retained storage, and the unused geom3/geom4 are saved as 0.
     if (xs == openswmm::XsectShape::CUSTOM) {
         const int ci = static_cast<int>(std::llround(geom2));
+        // The deck open's own conversion (y / Ucf), so the section matches a
+        // deck's bit for bit.
+        const int us = openswmm::ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
+        const double y_full =
+            geom1 / openswmm::ucf::Ucf[openswmm::ucf::LENGTH][static_cast<std::size_t>(us)];
+        const bool again = own_table(ctx.tables[ci].id, y_full) >= 0;
         ctx.links.pump_curve_name[uidx] = ctx.tables[ci].id;
         ctx.links.xsect_geom2[uidx] = 0.0;
         ctx.links.xsect_geom3[uidx] = 0.0;
         ctx.links.xsect_geom4[uidx] = 0.0;
-        // The deck open's own conversion (y / Ucf), so the section matches a
-        // deck's bit for bit.
-        const int us = openswmm::ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units));
-        ctx.links.xsect_y_full[uidx] =
-            geom1 / openswmm::ucf::Ucf[openswmm::ucf::LENGTH][static_cast<std::size_t>(us)];
+        ctx.links.xsect_y_full[uidx] = y_full;
         // While BUILDING, finalize's resolver builds every CUSTOM section; an
         // opened model was resolved already, so build it now with the
-        // resolver's own tables and refresh the conduit's flow scalars.
-        if (ctx.state == openswmm::EngineState::OPENED)
+        // resolver's own tables and refresh the conduit's flow scalars. Set
+        // again, the link's table and every other drawn from the curve are
+        // rebuilt in place.
+        if (again) {
+            openswmm::input::rebuild_shape_curve_sections(ctx, ci);
+            openswmm::input::refresh_tabulated_link(ctx, idx);
+        } else if (ctx.state == openswmm::EngineState::OPENED) {
             openswmm::input::resolve_custom_link(ctx, idx);
+        }
         rebump();
         return SWMM_OK;
     }

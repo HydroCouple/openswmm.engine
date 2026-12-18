@@ -46,7 +46,10 @@
 namespace openswmm {
 struct SimulationContext;
 enum class XsectGeometryMode : int; // SimulationOptions.hpp
+namespace transect {
+struct TransectData; // Transect.hpp
 }
+} // namespace openswmm
 
 namespace openswmm::input {
 
@@ -247,6 +250,46 @@ int resolve_circle_link(SimulationContext& ctx, int j);
  *          positive: the link is left as it was.
  */
 int resolve_custom_link(SimulationContext& ctx, int j);
+
+/**
+ * @brief Tabulate street @p s into @p td as the deck open does (lengths divided by UCF).
+ *
+ * @param ctx  Simulation context (borrowed).
+ * @param s    Street index into @c ctx.streets.
+ * @param td   Filled with the street's section; its name is left to the caller.
+ */
+void build_street_table(const SimulationContext& ctx, int s, transect::TransectData& td);
+
+/**
+ * @brief Set a CUSTOM, IRREGULAR or STREET link's full values from the section table it points
+ *        at, as the deck open sets them, and recompute a conduit's flow scalars.
+ *
+ * @param ctx  Simulation context (mutated in place).
+ * @param j    Link index; a link without a table in @c ctx.transect_tables is left alone.
+ */
+void refresh_tabulated_link(SimulationContext& ctx, int j);
+
+/**
+ * @brief Rebuild, on an opened model, the sections drawn from one SHAPE curve, street or
+ *        transect after an edit to it (#319).
+ *
+ * @details Each table of @c ctx.transect_tables that a link of the matching shape draws from
+ *          the source is rebuilt in place from the source's current data, and every such link
+ *          gets its full values and flow scalars again (@ref refresh_tabulated_link). A table
+ *          the new data cannot build (an unfinished edit: too few points or stations, no
+ *          channel roughness, a curve that is no longer a SHAPE curve) is kept as it was. No
+ *          table is appended. Only while the model is OPENED: initialize caches pointers into
+ *          the tables, so from then on an edit is stored for the next open only.
+ *
+ * @param ctx     Simulation context (mutated in place).
+ * @param source  Table index (shape curve), street index or transect index.
+ * @returns The number of links whose section was rebuilt.
+ */
+int rebuild_shape_curve_sections(SimulationContext& ctx, int source);
+/// @copydoc rebuild_shape_curve_sections
+int rebuild_street_sections(SimulationContext& ctx, int source);
+/// @copydoc rebuild_shape_curve_sections
+int rebuild_transect_sections(SimulationContext& ctx, int source);
 
 /**
  * @brief Switch an opened model between XSECT_GEOMETRY LEGACY and EXACT.

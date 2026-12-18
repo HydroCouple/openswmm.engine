@@ -32,6 +32,7 @@
 #include "StringCase.hpp"
 #include "ErrorCodes.hpp"
 #include "../edit/VirtualJunctionOps.hpp"
+#include "../input/PostParseResolver.hpp"
 
 #include <cctype>
 #include <cmath>
@@ -88,6 +89,7 @@ SWMM_ENGINE_API int swmm_transect_set_roughness(SWMM_Engine engine, int idx, dou
     ctx.transects.n_left[ui] = n_left;
     ctx.transects.n_right[ui] = n_right;
     ctx.transects.n_channel[ui] = n_channel;
+    openswmm::input::rebuild_transect_sections(ctx, idx);
     return SWMM_OK;
 }
 
@@ -99,6 +101,7 @@ SWMM_ENGINE_API int swmm_transect_add_station(SWMM_Engine engine, int idx, doubl
     const auto ui = static_cast<std::size_t>(idx);
     ctx.transects.stations[ui].push_back(station);
     ctx.transects.elevations[ui].push_back(elevation);
+    openswmm::input::rebuild_transect_sections(ctx, idx);
     return SWMM_OK;
 }
 
@@ -156,6 +159,7 @@ SWMM_ENGINE_API int swmm_transect_set_bank_stations(SWMM_Engine engine, int idx,
     const auto ui = static_cast<std::size_t>(idx);
     ts.x_left_bank[ui] = x_left;
     ts.x_right_bank[ui] = x_right;
+    openswmm::input::rebuild_transect_sections(to_engine(engine)->context(), idx);
     return SWMM_OK;
 }
 
@@ -205,6 +209,7 @@ SWMM_ENGINE_API int swmm_transect_set_modifiers(SWMM_Engine engine, int idx, dou
     ts.x_factor[ui] = x_factor;
     ts.y_factor[ui] = y_factor;
     ts.length_factor[ui] = length_factor;
+    openswmm::input::rebuild_transect_sections(to_engine(engine)->context(), idx);
     return SWMM_OK;
 }
 
@@ -279,6 +284,7 @@ SWMM_ENGINE_API int swmm_transect_clear_stations(SWMM_Engine engine, int idx) {
     const auto ui = static_cast<std::size_t>(idx);
     ts.stations[ui].clear();
     ts.elevations[ui].clear();
+    openswmm::input::rebuild_transect_sections(to_engine(engine)->context(), idx);
     return SWMM_OK;
 }
 
@@ -423,6 +429,8 @@ SWMM_ENGINE_API int swmm_street_set_params(SWMM_Engine engine, int idx, double t
     ctx.streets.back_width[ui] = back_width;
     ctx.streets.back_slope[ui] = back_slope;
     ctx.streets.back_n[ui] = back_n;
+    // An opened model's STREET conduits take the new section at once (#319).
+    openswmm::input::rebuild_street_sections(ctx, idx);
 
     return SWMM_OK;
 }
