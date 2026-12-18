@@ -1325,6 +1325,14 @@ void Router::initFv(SimulationContext& ctx) {
         fv_warnings_.push_back(format_warning(WARN_FV_OPTION_INERT, "FV_DISPERSION"));
     if (ctx.options.fv.scalar_scheme != fv::ScalarScheme::MUSCL)
         fv_warnings_.push_back(format_warning(WARN_FV_OPTION_INERT, "FV_SCALAR_SCHEME"));
+    // RK2 averages two stages over one shared step, so the tiered path never
+    // runs (ExplicitFvSolver::ltsEligible): every cell takes the smallest
+    // stable step, which on a pressurized network costs an order of magnitude.
+    if (ctx.options.fv.lts && ctx.options.fv.time_integration == fv::TimeIntegration::RK2)
+        fv_warnings_.push_back(format_warning(
+            WARN_FV_OPTION_INERT, "FV_LTS",
+            "(FV_TIME_INTEGRATION RK2 steps every cell at the global step; use EULER to keep "
+            "local time stepping)"));
 
     // Dynamic wave options that carry no meaning for an explicit solver. FV
     // takes one step rather than iterating, resolves transcritical flow

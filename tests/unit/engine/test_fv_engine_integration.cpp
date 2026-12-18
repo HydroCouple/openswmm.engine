@@ -1620,6 +1620,42 @@ TEST(FvEngine, ReportDescribesTheRunItActuallyMade) {
         << "CB missing from the surcharge table";
 }
 
+// FV_TIME_INTEGRATION RK2 takes the tiered path away for the whole run
+// (ExplicitFvSolver::ltsEligible), and nothing said so: a Bellinge run on RK2
+// stepped every cell at the smallest stable step and stalled at its first
+// storm while FV_LTS still read YES. The warning names FV_LTS only when local
+// time stepping was asked for and is lost.
+TEST(FvEngine, Rk2WarnsThatLocalTimeSteppingIsOff) {
+    auto run_with = [](const char* tag, const char* extra) {
+        std::ifstream in(std::string(kUnitDataDir) + "/fv_structures.inp");
+        EXPECT_TRUE(in.good()) << "cannot open fv_structures.inp";
+        const std::string inp = outDir() + "/lts_rk2_" + tag + ".inp";
+        {
+            std::ofstream os(inp);
+            std::string line;
+            while (std::getline(in, line)) {
+                if (line.rfind("FLOW_ROUTING", 0) == 0)
+                    os << "FLOW_ROUTING         FV\n" << extra;
+                else
+                    os << line << "\n";
+            }
+        }
+        const std::string rpt = outDir() + "/lts_rk2_" + tag + ".rpt";
+        const std::string out = outDir() + "/lts_rk2_" + tag + ".out";
+        EXPECT_EQ(swmm_engine_run(inp.c_str(), rpt.c_str(), out.c_str(), nullptr), 0);
+        return rpt;
+    };
+    const std::string warning = "WARNING 105: FV_LTS";
+
+    EXPECT_TRUE(reportHas(run_with("rk2", "FV_TIME_INTEGRATION  RK2\n"), warning))
+        << "RK2 turned local time stepping off without a warning";
+    EXPECT_FALSE(reportHas(run_with("euler", "FV_TIME_INTEGRATION  EULER\n"), warning))
+        << "EULER keeps local time stepping, so there is nothing to warn about";
+    EXPECT_FALSE(
+        reportHas(run_with("rk2_nolts", "FV_TIME_INTEGRATION  RK2\nFV_LTS  NO\n"), warning))
+        << "FV_LTS NO asked for no tiers, so RK2 takes nothing away";
+}
+
 // ===========================================================================
 // Stage 4 — the corpus that would have caught all of it
 // ===========================================================================
