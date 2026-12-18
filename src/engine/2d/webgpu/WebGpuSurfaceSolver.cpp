@@ -113,6 +113,7 @@ enum class Pipe : int {
     PhMixDecide,
     SpFold,
     LedgerList,
+    VertexTier,
     Count
 };
 constexpr int kPipeCount = static_cast<int>(Pipe::Count);
@@ -129,7 +130,7 @@ constexpr const char* kEntry[kPipeCount] = {
     "phGather",       "phPredict",   "phCorrect",    "phAccept",
     "phEnergyPart",   "phEnergySum", "phWaveCfl",    "phSingleFlags",
     "phChain",        "phMixBegin",  "phMixCheck",   "phMixDecide",
-    "spFold",         "ledgerList"};
+    "spFold",         "ledgerList",  "vertexTier"};
 
 /// Base substeps per macro cycle at most. The group-1 table holds one entry per substep and
 /// selector S.y: 0 every tier, 1 tier 0, 2 the slower tiers (cells); 1 copy, 2 widen (FRONT_REBUILD
@@ -1270,6 +1271,8 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     const std::uint64_t ph_u = physics_ ? 7 * std::uint64_t(nc) + ne + (nc + 255) / 256 : 0;
     const std::uint64_t led_u = 6 * std::uint64_t(groups(params_.nc, kWorkgroup)) + 5 * nc;
     params_.off_led = static_cast<std::uint32_t>(kCellUFields * nc + ph_u);
+    // cellU + off_vt, behind the ledger list: per vertex the finest active tier (order 2).
+    params_.off_vt = static_cast<std::uint32_t>(params_.off_led + led_u);
     params_.nwd = nwd;
     params_.nwd_groups = nwd_groups;
     params_.off_wd_idx = off_wd_idx;
@@ -1394,7 +1397,7 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
     const std::uint64_t pub_bc_bytes = (std::size_t(kBcSFields) + kBcUFields) * nbc * 4 +
                                        (vfr ? nc * 4 : 0) + 2 * np * 4 + (swe_ ? 2 * nc * 4 : 0) +
                                        (sp_a_.size() + sp_b_.size()) * 4;
-    if (std::max<std::uint64_t>({(params_.off_led + led_u) * 4, cell_g.size() * 4,
+    if (std::max<std::uint64_t>({(std::uint64_t(params_.off_vt) + nv) * 4, cell_g.size() * 4,
                                  face_g.size() * 4, idx.size() * 4, face_s_bytes, face_u_bytes}) >
         dev_.limits.maxStorageBufferBindingSize)
         throw std::invalid_argument("BACKEND WEBGPU: the mesh is larger than this GPU's storage "
@@ -1423,7 +1426,7 @@ void WebGpuSurfaceSolver::initialize(MeshData& mesh, SurfaceStateData& state,
         const std::uint64_t ph_f =
             physics_ ? 24 * std::uint64_t(nc) + 4 * std::uint64_t(ne) + (nc + 255) / 256 : 0;
         b.cell_f = makeBuffer(d, (std::uint64_t(params_.off_ph_f) + ph_f) * 4, rw, "cell_f");
-        b.cell_u = makeBuffer(d, (params_.off_led + led_u) * 4, rw, "cell_u");
+        b.cell_u = makeBuffer(d, (std::uint64_t(params_.off_vt) + nv) * 4, rw, "cell_u");
         b.face_s = makeBuffer(d, face_s_bytes, rw, "face_s");
         b.face_u = makeBuffer(d, face_u_bytes, rw, "face_u");
         b.pub_bytes = sizeof(Ctl) + pub_cells_bytes + pub_flux_bytes + pub_bc_bytes;
@@ -1999,6 +2002,8 @@ double WebGpuSurfaceSolver::advance(double t_current, double t_target) {
                     go(Pipe::TierCount, gc);
                 }
                 go(Pipe::FaceTier, gf);
+                if (order2_)
+                    go(Pipe::VertexTier, gv);
             };
             if (first && conveyance) {
                 // refreshConveyance: close faces whose factor fell to zero, refresh the Perot
@@ -2454,6 +2459,8 @@ void WebGpuSurfaceSolver::physicsMarch(double span) {
                 go(pass, Pipe::Cfl, gc);
                 go(pass, Pipe::TierAssign, gc);
                 go(pass, Pipe::FaceTier, gf);
+                if (order2_)
+                    go(pass, Pipe::VertexTier, gv);
                 go(pass, Pipe::Control, 1);
                 // The mixing rate bound of the step-start state does not depend on dt0: it
                 // rides with the plan and the host reads both from one block (B2 step 2).

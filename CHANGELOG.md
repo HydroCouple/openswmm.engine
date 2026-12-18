@@ -35,6 +35,10 @@ retroactive.
   own `cells` thread right after its update, instead of in a dispatch of their own on every substep, RK2 stage and
   physics step; the cell's pin word carries its run. Timed GPU time on the browser EA 2013 Test 4 deck at LTS 4
   falls 13 %; models without open boundaries are unaffected. Results are unchanged (#337).
+- **WebGPU 2D: order-2 vertex bounds are computed only where a due cell reads them.** A new rebuild kernel
+  records each vertex's finest active tier, and `vertexBounds` skips the vertices whose tier is not due at the
+  substep, instead of rebuilding every vertex on every HANCOCK substep and RK2 stage. Timed GPU time on the browser
+  80k-cell HANCOCK deck at LTS 4 falls 10 %; order 1 is unaffected. Results are unchanged (#339).
 - **Water an outfall routes onto a subcatchment carries its pollutants (6.0).** An outfall with a
   route-to subcatchment handed its water back as run-on but not the pollutant mass in it, so the
   subcatchment mixed the returned water in at zero concentration and Runoff Quality Continuity

@@ -262,7 +262,10 @@ struct Params {
     std::uint32_t nruns, off_bc_idx, off_bc_g, off_bc_s, off_bc_u, tiers, nsub, ncp;
     std::uint32_t ncp_groups, ncp_nodes, nst, off_cp_idx, off_cp_g, off_cp_u, off_wall_ptr,
         off_wall_g;
-    float beta, dh_eps, dispersion, pad4;
+    float beta, dh_eps, dispersion;
+    /// RECONSTRUCTION_ORDER 2: cellU + off_vt: per vertex the finest tier among its active cells
+    /// (vertexTier; tiers when none).
+    std::uint32_t off_vt;
     std::uint32_t nw, off_mom, nv, off_vs_ptr;
     /// RECONSTRUCTION_ORDER 2: idx + off_vs_ptr: vertex stencil pointers (nv+1), cells; faceG +
     /// off_vs_off: per stencil entry the cell's reference bed minus the vertex bed; idx +
@@ -383,7 +386,7 @@ struct Params {
   offBcU: u32, tiers: u32, nsub: u32, ncp: u32,
   ncpGroups: u32, ncpNodes: u32, nst: u32, offCpIdx: u32,
   offCpG: u32, offCpU: u32, offWallPtr: u32, offWallG: u32,
-  beta: f32, dhEps: f32, dispersion: f32, pad4: f32,
+  beta: f32, dhEps: f32, dispersion: f32, offVt: u32,
   nw: u32, offMom: u32, nv: u32, offVsPtr: u32,
   offVsOff: u32, offCellV: u32, offCellArm: u32, offCsrArm: u32,
   offVb: u32, ncsr: u32, offPhU: u32, offPhF: u32,
@@ -2095,10 +2098,27 @@ fn rkAverage(@builtin(global_invocation_id) id: vec3<u32>) {
   for (var s = 0u; s < P.ns; s = s + 1u) { setSpMass(s, i, 0.5 * (faceS[spMass0(s, i)] + spMass(s, i))); }
 }
 fn vb(v: u32, m: u32) -> f32 { return cellF[P.offVb + 4u * v + m]; }
-// Velocity bounds at each vertex over the wet active cells that reach it (above its bed).
+// At a rebuild, per vertex the finest tier among its active cells (P.tiers when none): only a
+// due cell's gradients read a vertex's bounds, and every cell is in its vertices' stencils.
+@compute @workgroup_size(WG)
+fn vertexTier(@builtin(global_invocation_id) id: vec3<u32>) {
+  let v = id.x; if (v >= P.nv || C.doRebuild == 0u) { return; }
+  var k = P.tiers;
+  let base = P.offVsPtr + P.nv + 1u;
+  for (var p = idx[P.offVsPtr + v]; p < idx[P.offVsPtr + v + 1u]; p = p + 1u) {
+    let j = idx[base + p];
+    if (cu(8u, j) != 0u) { k = min(k, cu(11u, j)); }
+  }
+  cellU[P.offVt + v] = k;
+}
+// Velocity bounds at each vertex over the wet active cells that reach it (above its bed), for
+// the vertices whose finest active tier is due (fitDue; every one beside an active cell at one
+// tier or in the tail). The others keep stale bounds that no gradients call reads now.
 @compute @workgroup_size(WG)
 fn vertexBounds(@builtin(global_invocation_id) id: vec3<u32>) {
   let v = id.x; if (v >= P.nv || C.doFire == 0u) { return; }
+  let kv = cellU[P.offVt + v];
+  if (kv >= P.tiers || (C.mode != 1u && (S.x & ((1u << kv) - 1u)) != 0u)) { return; }
   var ulo = 1.0e30; var uhi = -1.0e30; var vlo = 1.0e30; var vhi = -1.0e30;
   let base = P.offVsPtr + P.nv + 1u;
   for (var p = idx[P.offVsPtr + v]; p < idx[P.offVsPtr + v + 1u]; p = p + 1u) {
