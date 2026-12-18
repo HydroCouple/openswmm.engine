@@ -1277,6 +1277,73 @@ TEST(SlotVariableStepSurcharged, UnequalEndDepthsOpenTheLedgerAtTheMeanOfTheEndA
     }
 }
 
+/// A 500 ft DUMMY conduit from a junction 2 ft deep to a 3 ft pipe that drains to a free outfall.
+static std::string dummyConduitDeck(const std::string& surcharge_method) {
+    std::ostringstream f;
+    f << "[OPTIONS]\n"
+      << "FLOW_UNITS           CFS\n"
+      << "FLOW_ROUTING         DYNWAVE\n"
+      << "SURCHARGE_METHOD     " << surcharge_method << "\n"
+      << "START_DATE           01/01/2002\n"
+      << "START_TIME           00:00:00\n"
+      << "END_DATE             01/01/2002\n"
+      << "END_TIME             00:01:00\n"
+      << "REPORT_STEP          00:00:10\n"
+      << "ROUTING_STEP         1\n"
+      << "VARIABLE_STEP        0\n\n"
+      << "[JUNCTIONS]\nJ1  100  6  2\nJ2  99  6  1\n\n"
+      << "[OUTFALLS]\nO1  98  FREE  NO\n\n"
+      << "[CONDUITS]\nD1  J1  J2  500  0.015  0  0  0\nC1  J2  O1  400  0.015  0  0  0\n\n"
+      << "[XSECTIONS]\nD1  DUMMY  0  0  0  0\nC1  CIRCULAR  3  0  0  0\n\n"
+      << "[INFLOWS]\nJ1  FLOW  \"\"  FLOW  1.0  1.0  2\n\n"
+      << "[REPORT]\nNODES ALL\nLINKS ALL\n";
+    return f.str();
+}
+
+TEST(SlotVariableStepSurcharged, ADummyConduitStoresNothing) {
+    CaseDir out_dir("dummy_conduit");
+    // The #258 opening (initConduitVolume) caps a conduit's end depths at yFull and books
+    // getArea = aFull. A DUMMY section's yFull and aFull are TINY (1e-6), so the legacy engine
+    // opened this 500 ft DUMMY conduit with 0.0005 ft3, and, routing a DUMMY conduit as a
+    // non-conduit link, never changed it: every period of the .out carried it, where 6.0 (and
+    // legacy before #258, from xsect_getAofY(DUMMY) = 0) report 0. Benchmarks parity: 25 decks.
+    for (const char* method : {"EXTRAN", "SLOT"}) {
+        SCOPED_TRACE(method);
+        const std::string deck = dummyConduitDeck(method);
+        const auto inp = out_dir.dir / (std::string("dummy_") + method + ".inp");
+        std::ofstream(inp) << deck;
+        const std::string base = (out_dir.dir / (std::string("dummy_") + method)).string();
+
+        ASSERT_EQ(swmm_open(inp.string().c_str(), (base + "_leg.rpt").c_str(), ""), 0);
+        ASSERT_EQ(swmm_start(0), 0);
+        double elapsed = 0.0;
+        for (int k = 0; k < 5; ++k) {
+            ASSERT_EQ(swmm_step(&elapsed), 0);
+            EXPECT_EQ(swmm_getValue(swmm_LINK_VOLUME, 0), 0.0) << "legacy step " << k;
+        }
+        EXPECT_GT(swmm_getValue(swmm_LINK_VOLUME, 1), 0.0);
+        EXPECT_EQ(swmm_end(), 0);
+        EXPECT_EQ(swmm_close(), 0);
+
+        SWMM_Engine e = swmm_engine_create();
+        ASSERT_EQ(
+            swmm_engine_open(e, inp.string().c_str(), (base + "_v6.rpt").c_str(), "", nullptr),
+            SWMM_OK)
+            << swmm_get_last_error_msg(e);
+        ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK) << swmm_get_last_error_msg(e);
+        ASSERT_EQ(swmm_engine_start(e, 0), SWMM_OK) << swmm_get_last_error_msg(e);
+        for (int k = 0; k < 5; ++k) {
+            ASSERT_EQ(swmm_engine_step(e, &elapsed), SWMM_OK);
+            double volume = -1.0;
+            ASSERT_EQ(swmm_link_get_volume(e, 0, &volume), SWMM_OK);
+            EXPECT_EQ(volume, 0.0) << "6.0 step " << k;
+        }
+        swmm_engine_end(e);
+        swmm_engine_close(e);
+        swmm_engine_destroy(e);
+    }
+}
+
 /// The #258 channel (TRAPEZOIDAL 9 / 0 / 3 / 3, A = 3 y^2, 4500 ft) from a junction @p init_depth
 /// deep to a TIMESERIES outfall whose stage goes from @p stage0 to @p stage4 over 4 h and holds
 /// for 4 h more. No inflow: every change of the conduit's water that no flow carries is the stage

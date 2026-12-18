@@ -23,6 +23,10 @@ retroactive.
 
 ## [Unreleased]
 
+- **Legacy solver: a DUMMY conduit stores nothing again.** Since #258 the legacy solver opens a dynamic-wave
+  conduit at (A(y1) + A(y2)) L / 2 with the end depths capped at the full depth. A DUMMY section's full depth and
+  area are 1e-6, so a DUMMY conduit opened with 1e-6 ft2 times its length and, routed as a non-conduit link, kept
+  it to the end of the run. Its Volume series is 0 again, as in 6.0; continuity is unchanged. (#340)
 - **Editing a SHAPE curve, street or transect in an open model rebuilds the sections that use it.**
   `swmm_table_replace_points()`, `swmm_table_add_point()`, `swmm_table_clear()` and
   `swmm_table_set_type()` on a SHAPE curve, `swmm_street_set_params()`, and the transect station,
