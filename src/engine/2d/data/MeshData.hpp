@@ -211,6 +211,17 @@ struct MeshData {
     };
     std::vector<SubcatchCellRow> subcatch_cells;
 
+    /// [2D_REFINEMENT] (plans/2D_AMR_COARSENING_REFRAME_PLAN_2026-12-19.md): the
+    /// refinement tree whose closure is the authored triangles. A BASE row is the three
+    /// vertex ids of a base triangle; a SPLIT row is a node id and the vertex ids at its
+    /// three edge midpoints (M12, M23, M31), in the order the tree was built. Empty when
+    /// the mesh carries no tree. Read and written with the mesh; checked against the
+    /// triangles at initialize and ignored, with a warning, when they disagree.
+    std::vector<int> refine_base;  ///< 3 ints per BASE row
+    std::vector<int> refine_split; ///< 4 ints per SPLIT row: node, m12, m23, m31
+    /// True when [2D_REFINEMENT] rows are held.
+    bool has_refinement() const noexcept { return !refine_base.empty(); }
+
     // -----------------------------------------------------------------------
     // Capacity queries
     // -----------------------------------------------------------------------

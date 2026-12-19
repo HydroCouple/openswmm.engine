@@ -680,6 +680,10 @@ public:
      * synchronization or physical update.
      */
     const MeshData& mesh() const noexcept { return mesh_; }
+    /// True when the mesh's [2D_REFINEMENT] rows attached at initialize and their closure is
+    /// the authored cells; false with no rows, or with a mismatch (reported once in the
+    /// warnings and ignored: the run uses the authored mesh either way).
+    bool refinementValid() const noexcept { return refinement_valid_; }
 
     /**
      * @brief Access mesh data (mutable, for input parsing).
@@ -1803,6 +1807,7 @@ private:
     void drainPendingRows();
 
     MeshData mesh_;
+    bool refinement_valid_ = false; ///< [2D_REFINEMENT] attached and matched at initialize
     SurfaceStateData state_;
     ChannelGroundState channel_ground_;
     SolverOptions2D options_;

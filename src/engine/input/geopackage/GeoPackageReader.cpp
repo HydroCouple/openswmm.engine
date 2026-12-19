@@ -3024,6 +3024,28 @@ static void read_mesh_2d(sqlite3* db, SimulationContext& ctx, const std::string&
         }
     }
 
+    // ---- refinement tree (AMR A2') ------------------------------------------
+    // Rows in file order; attached and checked against the cells at initialize. The table
+    // is the whole tree, so the rows replace whatever an earlier read left.
+    if (table_exists(db, "mesh_2d_refinement")) {
+        mesh.refine_base.clear();
+        mesh.refine_split.clear();
+        auto stmt = prepare(db, "SELECT kind, node, v1, v2, v3 FROM mesh_2d_refinement "
+                                "WHERE simulation_id = ? ORDER BY row_idx");
+        bind_text(stmt.get(), 1, sim_id);
+        while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
+            const std::string kind = column_text(stmt.get(), 0);
+            if (kind == "BASE")
+                mesh.refine_base.insert(mesh.refine_base.end(),
+                                        {column_int(stmt.get(), 2), column_int(stmt.get(), 3),
+                                         column_int(stmt.get(), 4)});
+            else if (kind == "SPLIT")
+                mesh.refine_split.insert(mesh.refine_split.end(),
+                                         {column_int(stmt.get(), 1), column_int(stmt.get(), 2),
+                                          column_int(stmt.get(), 3), column_int(stmt.get(), 4)});
+        }
+    }
+
     // ---- coupling maps -------------------------------------------------------
     // Restored as NAMES (indices stay -1): SurfaceRouter2D::initialize()
     // resolves them against ctx.node_names with the same unknown-node fatal

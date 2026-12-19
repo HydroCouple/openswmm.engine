@@ -180,6 +180,18 @@
      "solver"
     ]
    }
+  },
+  "refinement_forest": {
+   "class": "RefinementForest",
+   "construct": {
+    "via": "new",
+    "args": [
+     "x",
+     "y",
+     "z",
+     "triangles"
+    ]
+   }
   }
  },
  "function_modules": [

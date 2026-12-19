@@ -2840,6 +2840,10 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
         insert("2D_ORDER2_TIME_SCHEME", o.order2_time_scheme != 0 ? "HANCOCK" : "RK2");
     if (o.lts_window_align == 0)
         insert("2D_LTS_WINDOW_ALIGN", "NO");
+    if (o.amr != 0)
+        insert("2D_AMR", "DYNAMIC");
+    if (o.amr_terrain_tol != 0.05)
+        insert("2D_AMR_TERRAIN_TOL", fmt_g17(o.amr_terrain_tol));
     insert("2D_MOMENTUM_EQUATION", o.momentum == twoD::Momentum2D::FULL_SWE ? "FULL_SWE"
                                    : o.momentum == twoD::Momentum2D::DIFFUSIVE_WAVE
                                        ? "DIFFUSIVE_WAVE"
@@ -3236,6 +3240,35 @@ static void write_mesh_2d(sqlite3* db, const SimulationContext& ctx, const std::
             }
         }
     }
+
+    // ---- refinement tree (AMR A2') ------------------------------------------
+    if (mesh.has_refinement()) {
+        auto stmt = prepare(db, "INSERT INTO mesh_2d_refinement "
+                                "(simulation_id, row_idx, kind, node, v1, v2, v3) "
+                                "VALUES (?,?,?,?,?,?,?)");
+        int row = 0;
+        const auto put = [&](const std::string& kind, int node, int v1, int v2, int v3) {
+            sqlite3_reset(stmt.get());
+            sqlite3_clear_bindings(stmt.get());
+            bind_text(stmt.get(), 1, sim_id);
+            bind_int(stmt.get(), 2, row++);
+            bind_text(stmt.get(), 3, kind);
+            if (node < 0)
+                sqlite3_bind_null(stmt.get(), 4);
+            else
+                bind_int(stmt.get(), 4, node);
+            bind_int(stmt.get(), 5, v1);
+            bind_int(stmt.get(), 6, v2);
+            bind_int(stmt.get(), 7, v3);
+            step_or_throw(db, stmt.get(), "mesh_2d_refinement insert failed");
+        };
+        const auto& b = mesh.refine_base;
+        for (std::size_t i = 0; i + 2 < b.size(); i += 3)
+            put("BASE", -1, b[i], b[i + 1], b[i + 2]);
+        const auto& s = mesh.refine_split;
+        for (std::size_t i = 0; i + 3 < s.size(); i += 4)
+            put("SPLIT", s[i], s[i + 1], s[i + 2], s[i + 3]);
+    }
 }
 
 // ============================================================================
@@ -3364,6 +3397,7 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
                               "mesh_2d_quads",
                               "mesh_2d_boundary_conditions",
                               "mesh_2d_edge_conveyance",
+                              "mesh_2d_refinement",
                               "mesh_2d_vertex_coupling",
                               "node_2d_coupling",
                               "mesh_2d_triangle_coupling",

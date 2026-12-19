@@ -22,6 +22,7 @@
 #include "mesh/VertexReconstruction.hpp"
 #include "mesh/VfrClosure.hpp"
 #include "mesh/QuadVfr.hpp"
+#include "mesh/RefinementForest.hpp"
 #include "heat/MeshHeat.hpp"
 #include "solver/SurfaceFluxCalculator.hpp"
 #include "solver/ExplicitInertialSolver.hpp"
@@ -513,6 +514,10 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
         return;
     }
 
+    if (options_.amr != 0)
+        throw std::runtime_error("[2D_OPTIONS] AMR DYNAMIC is not available yet: adaptive mesh "
+                                 "coarsening is not built in this engine. Use AMR OFF.");
+
     // Resolve unit-system conversion factors. The 2D solver runs internally in
     // SI, but the 1D engine ALWAYS computes internally in feet (g=32.2,
     // PHI=1.486) — even for SI/metric FLOW_UNITS, whose metric inputs the 1D
@@ -637,6 +642,18 @@ void SurfaceRouter2D::initialize(SimulationContext& ctx) {
     auto err = validateMesh(mesh_);
     if (!err.empty()) {
         throw std::runtime_error("2D mesh validation failed: " + err);
+    }
+
+    // [2D_REFINEMENT] (AMR A2'): attach the tree and compare its closure to the cells. A
+    // tree that does not match is reported once and ignored; the run uses the authored mesh
+    // either way.
+    refinement_valid_ = false;
+    if (mesh_.has_refinement()) {
+        const std::string why = refinementMismatch(mesh_);
+        if (why.empty())
+            refinement_valid_ = true;
+        else
+            ctx.warnings.push_back("WARNING: [2D_REFINEMENT] ignored: " + why);
     }
 
     // Build pseudo-Laplacian vertex reconstruction stencils

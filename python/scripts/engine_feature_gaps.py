@@ -158,6 +158,7 @@ SECTION_API: dict[str, list[str]] = {
     "2D_VERTICES": [r"^swmm_2d_.*vert(ex|ices)"],
     "2D_TRIANGLES": [r"^swmm_2d_.*(triangle|cell)"],
     "2D_QUADS": [r"^swmm_2d_.*(quad|cell|triangle)"],  # quads are cells; setters are triangle-named
+    "2D_REFINEMENT": [r"^swmm_2d_refinement_"],  # the tree behind the triangles (AMR A2')
     "2D_INITIAL_VELOCITY": [r"^swmm_2d_.*(initial_vel|velocity)"],
     "2D_INITIAL_HGL": [r"^swmm_2d_.*init_hgl"],
     "2D_VERTEX_NODE_MAP": [r"^swmm_2d_.*vertex_coupl"],

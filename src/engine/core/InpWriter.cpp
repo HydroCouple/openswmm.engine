@@ -81,6 +81,7 @@
 #include "../2d/data/BoundaryData.hpp"
 #include "../2d/data/PendingRows2D.hpp"
 #include "../2d/data/Serialize2D.hpp"
+#include "../2d/input/SectionHandlers2D.hpp" // AMR A2': [2D_REFINEMENT]
 
 #ifdef OPENSWMM_HAS_2D
 // Unlike the 2D data headers above, Infil2D's grammar helpers
@@ -1351,6 +1352,10 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
     // YES is the default (2026-12-16); a model that keeps the global tail names it.
     if (o.lts_window_align == 0)
         std::fprintf(f, "%-22s %s\n", "LTS_WINDOW_ALIGN", "NO");
+    if (o.amr != 0)
+        std::fprintf(f, "%-22s %s\n", "AMR", "DYNAMIC");
+    if (o.amr_terrain_tol != 0.05)
+        std::fprintf(f, "%-22s %.17g\n", "AMR_TERRAIN_TOL", o.amr_terrain_tol);
     if (o.front_rebuild >= 0)
         std::fprintf(f, "%-22s %s\n", "FRONT_REBUILD", o.front_rebuild ? "YES" : "NO");
     if (o.lazy_source_landing != 0)
@@ -1650,6 +1655,14 @@ static void emit2DMeshSections(FILE* f, const SimulationContext& ctx) {
                 std::fprintf(f, " %s", mesh.tri_tag[t].c_str());
             std::fprintf(f, "\n");
         }
+    }
+
+    // ---- [2D_REFINEMENT] ------------------------------------------------------
+    // The refinement tree behind the triangles (AMR A2'); only a mesh that holds one
+    // writes it, so every other file is byte-identical to before.
+    if (mesh.has_refinement()) {
+        std::fputs("\n", f);
+        std::fputs(twoD::format2DRefinementSection(mesh.refine_base, mesh.refine_split).c_str(), f);
     }
 
     // ---- [2D_INITIAL_VELOCITY] ------------------------------------------------

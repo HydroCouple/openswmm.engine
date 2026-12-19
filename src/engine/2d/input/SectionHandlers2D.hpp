@@ -118,6 +118,24 @@ std::string parse2DTriangleLine(const std::vector<std::string>& tokens, MeshData
 std::string parse2DQuadLine(const std::vector<std::string>& tokens, MeshData& mesh);
 
 /**
+ * @brief Parse one [2D_REFINEMENT] line: `BASE V1 V2 V3` or `SPLIT NODE M12 M23 M31`.
+ *
+ * The rows describe the refinement tree whose closure is the mesh's triangles
+ * (plans/2D_AMR_COARSENING_REFRAME_PLAN_2026-12-19.md). They are appended to
+ * MeshData::refine_base and MeshData::refine_split as authored; the tree is attached and
+ * checked against the triangles at initialize, not here.
+ * @return Empty on a parsed row, otherwise the keyword, arity or number diagnostic.
+ */
+std::string parse2DRefinementLine(const std::vector<std::string>& tokens, MeshData& mesh);
+
+/**
+ * @brief The [2D_REFINEMENT] section text for the given rows: the header, two comment lines
+ * and one line per row. `base` holds 3 ints per BASE row, `split` 4 per SPLIT row.
+ * Empty rows give the header alone. parse2DRefinementLine reads the lines back.
+ */
+std::string format2DRefinementSection(std::span<const int> base, std::span<const int> split);
+
+/**
  * @brief Parse a single line from the [2D_INITIAL_VELOCITY] section.
  *
  * Format: TRI U V   (m/s; default 0,0 — rows may cover any subset)

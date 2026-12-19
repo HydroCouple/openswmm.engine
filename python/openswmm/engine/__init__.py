@@ -278,7 +278,8 @@ from ._spatial import Spatial
 # =============================================================================
 try:
     from ._2d import (Surface2D, Infiltration2DView, Infil2DDefaults,
-                      Infil2DRow, Infil2DCell, InitialQuality2D, BoundaryQuality2D)
+                      Infil2DRow, Infil2DCell, InitialQuality2D, BoundaryQuality2D,
+                      RefinementForest, ForestNode, ForestClosure)
     from ._snow2d import MeshSnow
     HAS_2D = True
 except ModuleNotFoundError as error:
@@ -386,7 +387,7 @@ __all__ = [
     "ProcessComponents", "ProcessComponent",
     # --- Spatial / infrastructure / 2D ---
     "Infrastructure", "Spatial",
-    "Surface2D", "HAS_2D",
+    "Surface2D", "HAS_2D", "RefinementForest", "ForestNode", "ForestClosure",
     "Infiltration2DView", "Infil2DDefaults", "Infil2DRow", "Infil2DCell",
     # --- Optional extensions ---
     "HAS_GEOPACKAGE",
@@ -438,7 +439,8 @@ __all__ += ['Transport', 'ThreadInfo', 'EffectiveThreads', 'TransportCell', 'Tra
 
 if not HAS_2D:
     __all__ = [name for name in __all__ if name not in {
-        "Surface2D", "Infiltration2DView", "Infil2DDefaults", "Infil2DRow", "Infil2DCell", "MeshSnow"}]
+        "Surface2D", "Infiltration2DView", "Infil2DDefaults", "Infil2DRow", "Infil2DCell", "MeshSnow",
+        "RefinementForest", "ForestNode", "ForestClosure"}]
 if HAS_GEOPACKAGE:
     __all__ += ["GeoPackage", "History", "HistoryError", "apply_patch_to_inp", "inspect_patch"]
 

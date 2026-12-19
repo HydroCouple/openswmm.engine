@@ -167,6 +167,8 @@ const std::vector<TableSpec>& registry() {
          "tri_idx, edge", "", "ordered", false},
         {"mesh_2d_edge_conveyance", "mesh_2d_edge_conveyance", "'mesh'", "'mesh'", "v_from, v_to",
          "", "ordered", false},
+        {"mesh_2d_refinement", "mesh_2d_refinement", "'mesh'", "'mesh'", "row_idx", "", "ordered",
+         false},
         {"mesh_2d_vertex_coupling", "mesh_2d_vertex_coupling", "'mesh'", "'mesh'", "vertex_idx", "",
          "ordered", false},
         {"mesh_2d_triangle_coupling", "mesh_2d_triangle_coupling", "'mesh'", "'mesh'", "fid", "",

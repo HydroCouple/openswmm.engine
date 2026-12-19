@@ -691,8 +691,19 @@ struct SolverOptions2D {
     /// physics, groundwater or source stage; a plugin serves it through
     /// OPENSWMM_GPU_CAP_WINDOW_ALIGN (an older plugin is refused and the CPU marcher serves);
     /// the WebGPU marcher and the Metal face offload keep the global steps.
-    /// Kept last so a surface plugin built against older headers reads an unchanged layout.
+    /// Appended at the end so a surface plugin built against older headers reads an unchanged
+    /// layout.
     int lts_window_align = 1; ///< 0 NO, 1 YES (default)
+
+    /// [2D_OPTIONS] AMR OFF|DYNAMIC — adaptive mesh refinement. OFF (default): the authored mesh
+    /// is the computational mesh. DYNAMIC: the authored mesh is the finest level of the
+    /// refinement tree in [2D_REFINEMENT]; the run coarsens families of cells where the water
+    /// is absent or calm and refines back toward the authored mesh where a front arrives (not
+    /// available yet: the router refuses it at initialize). AMR_TERRAIN_TOL (m) is the terrain
+    /// mismatch a coarsened family may hide. Appended after lts_window_align for the same
+    /// plugin-layout reason; no marcher reads them.
+    int amr = 0;                   ///< 0 OFF, 1 DYNAMIC
+    double amr_terrain_tol = 0.05; ///< AMR_TERRAIN_TOL (m)
 
     /// The two-stage RK2 step is in effect (RECONSTRUCTION_ORDER 2 with ORDER2_TIME_SCHEME RK2):
     /// the coupled owners' stage receipts, half legs and RK2 checkpoint formats apply. False at

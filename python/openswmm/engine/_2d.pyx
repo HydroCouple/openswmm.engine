@@ -1173,6 +1173,54 @@ cdef class Surface2D:
         _check(swmm_node_get_2d_lid_states_bulk(self._h(), &values[0], max(n, 1)))
         return np.asarray(values)[:n]
 
+
+    # ====================================================================
+    # [2D_REFINEMENT] — the refinement tree behind the triangles (AMR A2')
+    # ====================================================================
+
+    def refinement_rows(self):
+        """The mesh's C{[2D_REFINEMENT]} rows as two C{int32} arrays: C{base} of
+        shape C{(n_base, 3)} (the vertex ids of each base triangle) and C{split}
+        of shape C{(n_split, 4)} (node, M12, M23, M31). Both are empty when the
+        mesh carries no tree."""
+        cdef int nb = 0, ns = 0
+        cdef void* h = self._h()
+        _check(swmm_2d_refinement_count(h, &nb, &ns))
+        cdef np.ndarray[np.int32_t, ndim=2, mode="c"] base = np.zeros((nb, 3), dtype=np.int32)
+        cdef np.ndarray[np.int32_t, ndim=2, mode="c"] split = np.zeros((ns, 4), dtype=np.int32)
+        _check(swmm_2d_refinement_get(h, <int*>base.data, nb * 3, <int*>split.data, ns * 4))
+        return base, split
+
+    def set_refinement(self, base, split):
+        """Replace the C{[2D_REFINEMENT]} rows: C{base} is C{(n, 3)} vertex ids
+        per base triangle, C{split} is C{(m, 4)} rows of node, M12, M23, M31
+        (see L{RefinementForest.rows}). An empty C{base} clears the tree; the
+        rows are checked against the cells at initialize."""
+        cdef np.ndarray[np.int32_t, ndim=2, mode="c"] b = np.ascontiguousarray(
+            np.asarray(base, dtype=np.int32).reshape(-1, 3))
+        cdef np.ndarray[np.int32_t, ndim=2, mode="c"] s = np.ascontiguousarray(
+            np.asarray(split, dtype=np.int32).reshape(-1, 4))
+        _check(swmm_2d_refinement_set(self._h(), <const int*>b.data, <int>b.shape[0],
+                                      <const int*>s.data, <int>s.shape[0]))
+
+    def refinement_check(self):
+        """Attach the rows and compare their closure to the cells, as initialize
+        does. Returns C{(valid, why)}; C{why} is empty when valid and names the
+        first difference otherwise (also when the mesh carries no rows)."""
+        cdef int valid = 0
+        cdef void* h = self._h()
+        cdef _TextBufs t
+        _tb_open(&t, 1)
+        try:
+            while True:
+                _check(swmm_2d_refinement_check(h, &valid, t.p[0], t.size))
+                if not _tb_retry(&t):
+                    break
+            why = _tb_str(&t, 0)
+        finally:
+            _tb_close(&t)
+        return bool(valid), why
+
     # ====================================================================
     # State (depth/velocity) - per triangle bulk arrays
     # ====================================================================
@@ -2820,6 +2868,178 @@ cdef class Infiltration2DView:
                     f"defaults={len(self.defaults)}>")
         except Exception:
             return "<Infiltration2DView (unavailable)>"
+
+
+
+ForestNode = namedtuple("ForestNode", "v1 v2 v3 level is_leaf")
+ForestClosure = namedtuple("ForestClosure", "x y z triangles node level green")
+
+
+cdef class RefinementForest:
+    """A red-green refinement forest over a base triangle mesh: the tool a
+    mesher builds a C{[2D_REFINEMENT]} tree with (AMR A2').
+
+    Build it from the base mesh, L{refine} the leaves the terrain asks for,
+    give the new midpoints their elevations with L{set_vertex_z}, then write
+    L{closure} as the model's C{[2D_VERTICES]}/C{[2D_TRIANGLES]} and L{rows}
+    (or L{section}) as its C{[2D_REFINEMENT]}. Standalone: no engine needed.
+    """
+
+    cdef void* _f
+
+    def __cinit__(self, x, y, z, triangles):
+        self._f = NULL
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] ax = np.ascontiguousarray(x, dtype=np.float64)
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] ay = np.ascontiguousarray(y, dtype=np.float64)
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] az = np.ascontiguousarray(z, dtype=np.float64)
+        cdef np.ndarray[np.int32_t, ndim=2, mode="c"] tri = np.ascontiguousarray(
+            np.asarray(triangles, dtype=np.int32).reshape(-1, 3))
+        if ax.shape[0] != ay.shape[0] or ax.shape[0] != az.shape[0]:
+            raise ValueError("x, y and z must have one entry per vertex")
+        self._f = swmm_2d_forest_create(<int>ax.shape[0], <const double*>ax.data,
+                                        <const double*>ay.data, <const double*>az.data,
+                                        <int>tri.shape[0], <const int*>tri.data)
+        if self._f == NULL:
+            raise ValueError(swmm_2d_forest_last_error().decode("utf-8", "replace"))
+
+    def __dealloc__(self):
+        if self._f != NULL:
+            swmm_2d_forest_destroy(self._f)
+            self._f = NULL
+
+    cdef void* _h(self) except NULL:
+        if self._f == NULL:
+            raise StaleObjectError("RefinementForest is closed")
+        return self._f
+
+    def _counts(self):
+        cdef int nv = 0, nn = 0, nl = 0
+        _check(swmm_2d_forest_counts(self._h(), &nv, &nn, &nl))
+        return nv, nn, nl
+
+    @property
+    def vertex_count(self) -> int:
+        """Base vertices plus the midpoints made so far."""
+        return self._counts()[0]
+
+    @property
+    def node_count(self) -> int:
+        """Tree nodes: base triangles plus four per split."""
+        return self._counts()[1]
+
+    @property
+    def leaf_count(self) -> int:
+        """Red leaves (the cells before green closure)."""
+        return self._counts()[2]
+
+    def leaves(self):
+        """The red leaves' node ids in leaf order (base order, then depth first)."""
+        cdef int n = self._counts()[2]
+        cdef np.ndarray[np.int32_t, ndim=1, mode="c"] ids = np.zeros(max(n, 1), dtype=np.int32)
+        _check(swmm_2d_forest_leaves(self._h(), <int*>ids.data, max(n, 1)))
+        return ids[:n]
+
+    def node(self, int node):
+        """A node's three vertex ids, level (0 for a base triangle) and leaf flag."""
+        cdef int v1 = 0, v2 = 0, v3 = 0, level = 0, leaf = 0
+        _check(swmm_2d_forest_node(self._h(), node, &v1, &v2, &v3, &level, &leaf))
+        return ForestNode(v1, v2, v3, level, bool(leaf))
+
+    def refine(self, nodes) -> int:
+        """Split the listed leaves red, with the balance and closure splits that
+        follow; returns the number of red splits made. New midpoints start at
+        the mean elevation of their edge's ends."""
+        cdef np.ndarray[np.int32_t, ndim=1, mode="c"] ids = np.ascontiguousarray(
+            np.asarray(nodes, dtype=np.int32).reshape(-1))
+        cdef int made = 0
+        _check(swmm_2d_forest_refine(self._h(), <const int*>ids.data, <int>ids.shape[0], &made))
+        return made
+
+    def vertex(self, int vertex):
+        """C{(x, y, z)} of one vertex."""
+        cdef double x = 0.0, y = 0.0, z = 0.0
+        _check(swmm_2d_forest_vertex_get_xyz(self._h(), vertex, &x, &y, &z))
+        return x, y, z
+
+    def vertices(self):
+        """C{(x, y, z)} float64 arrays over every vertex, base vertices first."""
+        cdef int n = self._counts()[0]
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] x = np.zeros(n, dtype=np.float64)
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] y = np.zeros(n, dtype=np.float64)
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] z = np.zeros(n, dtype=np.float64)
+        _check(swmm_2d_forest_vertices(self._h(), <double*>x.data, <double*>y.data,
+                                       <double*>z.data, n))
+        return x, y, z
+
+    def set_vertex_z(self, int vertex, double z):
+        """Set one vertex's elevation (a terrain sample at a new midpoint)."""
+        _check(swmm_2d_forest_set_vertex_z(self._h(), vertex, z))
+
+    def set_vertex_z_bulk(self, vertices, z):
+        """Set the elevations of several vertices at once."""
+        cdef np.ndarray[np.int32_t, ndim=1, mode="c"] ids = np.ascontiguousarray(
+            np.asarray(vertices, dtype=np.int32).reshape(-1))
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] zs = np.ascontiguousarray(
+            np.asarray(z, dtype=np.float64).reshape(-1))
+        if ids.shape[0] != zs.shape[0]:
+            raise ValueError("vertices and z must have the same length")
+        _check(swmm_2d_forest_set_vertex_z_bulk(self._h(), <const int*>ids.data,
+                                                <const double*>zs.data, <int>ids.shape[0]))
+
+    def terrain_error(self, int node) -> float:
+        """The terrain a node hides: the largest distance from the plane through
+        its corners to a midpoint inside it. 0 for a node never split."""
+        cdef double e = 0.0
+        _check(swmm_2d_forest_terrain_error(self._h(), node, &e))
+        return e
+
+    def closure(self):
+        """The conforming closure (the mesh to write): C{x, y, z} per vertex and,
+        per cell, C{triangles} C{(n, 3)}, the tree C{node}, its C{level} and a
+        C{green} flag for the halves that close a hanging node."""
+        cdef int nv = 0, nc = 0
+        cdef void* f = self._h()
+        _check(swmm_2d_forest_closure_counts(f, &nv, &nc))
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] x = np.zeros(nv, dtype=np.float64)
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] y = np.zeros(nv, dtype=np.float64)
+        cdef np.ndarray[np.float64_t, ndim=1, mode="c"] z = np.zeros(nv, dtype=np.float64)
+        _check(swmm_2d_forest_closure_vertices(f, <double*>x.data, <double*>y.data,
+                                               <double*>z.data, nv))
+        cdef np.ndarray[np.int32_t, ndim=2, mode="c"] tri = np.zeros((nc, 3), dtype=np.int32)
+        cdef np.ndarray[np.int32_t, ndim=1, mode="c"] node = np.zeros(nc, dtype=np.int32)
+        cdef np.ndarray[np.int32_t, ndim=1, mode="c"] level = np.zeros(nc, dtype=np.int32)
+        cdef np.ndarray[np.int32_t, ndim=1, mode="c"] green = np.zeros(nc, dtype=np.int32)
+        _check(swmm_2d_forest_closure_cells(f, <int*>tri.data, <int*>node.data,
+                                            <int*>level.data, <int*>green.data, nc))
+        return ForestClosure(x, y, z, tri, node, level, green)
+
+    def rows(self):
+        """The C{[2D_REFINEMENT]} rows that re-create the tree, numbered as the
+        closure is: C{base} C{(n, 3)} and C{split} C{(m, 4)} int32 arrays, the
+        form L{Surface2D.set_refinement} takes."""
+        cdef int nb = 0, ns = 0
+        cdef void* f = self._h()
+        _check(swmm_2d_forest_rows_counts(f, &nb, &ns))
+        cdef np.ndarray[np.int32_t, ndim=2, mode="c"] base = np.zeros((nb, 3), dtype=np.int32)
+        cdef np.ndarray[np.int32_t, ndim=2, mode="c"] split = np.zeros((ns, 4), dtype=np.int32)
+        _check(swmm_2d_forest_rows(f, <int*>base.data, nb * 3, <int*>split.data, ns * 4))
+        return base, split
+
+    def section(self) -> str:
+        """The C{[2D_REFINEMENT]} section as text, ready to append to a .inp or .2dm."""
+        cdef int needed = 0
+        cdef void* f = self._h()
+        _check(swmm_2d_forest_section(f, NULL, 0, &needed))
+        cdef np.ndarray[np.uint8_t, ndim=1, mode="c"] buf = np.zeros(max(needed, 1), dtype=np.uint8)
+        _check(swmm_2d_forest_section(f, <char*>buf.data, max(needed, 1), NULL))
+        return (<const char*>buf.data).decode("utf-8", "replace")
+
+    def __repr__(self):
+        try:
+            nv, nn, nl = self._counts()
+            return f"<RefinementForest vertices={nv} nodes={nn} leaves={nl}>"
+        except Exception:
+            return "<RefinementForest (closed)>"
 
 cdef extern from "openswmm/engine/openswmm_2d.h":
     int swmm_2d_get_rainfall_bulk(void*, double*) noexcept nogil

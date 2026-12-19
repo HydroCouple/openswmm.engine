@@ -1347,6 +1347,24 @@ CREATE TABLE IF NOT EXISTS mesh_2d_edge_conveyance (
 );
 
 -- ----------------------------------------------------------------------------
+-- [2D_REFINEMENT]: the refinement tree behind the triangles (AMR A2'). One row
+-- per BASE or SPLIT line in file order. A BASE row's v1..v3 are the base
+-- triangle's vertices (node NULL); a SPLIT row's node is the tree node and
+-- v1..v3 the vertices at its edge midpoints M12, M23, M31.
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS mesh_2d_refinement (
+    fid             INTEGER PRIMARY KEY AUTOINCREMENT,
+    simulation_id   TEXT NOT NULL,
+    row_idx         INTEGER NOT NULL,
+    kind            TEXT NOT NULL CHECK (kind IN ('BASE', 'SPLIT')),
+    node            INTEGER,
+    v1              INTEGER NOT NULL,
+    v2              INTEGER NOT NULL,
+    v3              INTEGER NOT NULL,
+    UNIQUE(simulation_id, row_idx)
+);
+
+-- ----------------------------------------------------------------------------
 -- 1D-2D coupling maps ([2D_VERTEX_NODE_MAP] / [2D_TRIANGLE_NODE_MAP]).
 -- Sparse: one row per coupled vertex/triangle. coupling_area is in authored
 -- project-length-squared units (scaled together with the mesh coordinates).

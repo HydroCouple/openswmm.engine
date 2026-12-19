@@ -1457,6 +1457,15 @@ if(OPENSWMM_BUILD_2D)
     # X3-P1 LTS schedule counters: macro cycles, tail steps and the FULL_SWE range scan
     # as [PERF-2D] phases (inert without OPENSWMM_PERF).
     add_gtest_unit(test_engine_2d_lts_counters test_2d_lts_counters.cpp)
+    # AMR A0': the [2D_OPTIONS] AMR keys, their writers, and AMR DYNAMIC refused until built
+    # (plans/2D_AMR_COARSENING_REFRAME_PLAN_2026-12-19.md).
+    add_gtest_unit(test_engine_2d_amr_options test_2d_amr_options.cpp)
+    # AMR A1': RefinementForest, red-green refinement and coarsening of the triangles, the
+    # attach from [2D_REFINEMENT] rows, terrain error and overlap shares (geometry only).
+    add_gtest_unit(test_engine_2d_amr_forest test_2d_amr_forest.cpp)
+    # AMR A2': [2D_REFINEMENT] through the parser, the .inp/.2dm/GeoPackage writers, the check
+    # at initialize and the swmm_2d_forest_* / swmm_2d_refinement_* C API.
+    add_gtest_unit(test_engine_2d_amr_refinement_io test_2d_amr_refinement_io.cpp)
     # X3-P3 LTS_WINDOW_ALIGN: the key, its writers, the capability bit, the schedule the engine
     # reports under it and its checkpoint identity (the marcher gates sit with the LTS fixtures
     # in test_engine_2d_units_and_options).

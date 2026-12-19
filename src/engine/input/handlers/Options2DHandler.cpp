@@ -303,6 +303,18 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
             opts.lts_window_align = 0;
         else
             return "Unknown LTS_WINDOW_ALIGN: " + val + " (expected NO|YES)";
+    } else if (iequals(key, "AMR")) {
+        if (iequals(val, "OFF"))
+            opts.amr = 0;
+        else if (iequals(val, "DYNAMIC"))
+            opts.amr = 1;
+        else
+            return optionError(ERR_KEYWORD, val, "AMR (expected OFF|DYNAMIC)");
+    } else if (iequals(key, "AMR_TERRAIN_TOL")) {
+        const double x = tryParseDouble(val, ok);
+        if (!ok || !std::isfinite(x) || x < 0.0)
+            return optionError(ERR_NUMBER, val, "AMR_TERRAIN_TOL (expected meters >= 0)");
+        opts.amr_terrain_tol = x;
     } else if (iequals(key, "THETA")) {
         const double th = tryParseDouble(val, ok);
         if (!ok || !std::isfinite(th) || th <= 0.0 || th > 1.0)
@@ -704,6 +716,8 @@ std::span<const char* const> current2DOptionKeys() {
         "RECONSTRUCTION_ORDER",
         "ORDER2_TIME_SCHEME",
         "LTS_WINDOW_ALIGN",
+        "AMR",
+        "AMR_TERRAIN_TOL",
         "FRONT_REBUILD",
         "LAZY_SOURCE_LANDING",
         "INFIL_MEMORY",

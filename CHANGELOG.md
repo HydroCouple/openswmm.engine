@@ -23,6 +23,21 @@ retroactive.
 
 ## [Unreleased]
 
+- **2D adaptive mesh refinement, release 1: a model may carry the refinement tree its mesh is the closure of.**
+  A new `[2D_REFINEMENT]` section holds the red-green tree behind an all-triangle mesh: `BASE V1 V2 V3` rows
+  name the base triangles and `SPLIT NODE M12 M23 M31` rows the red splits, in the order the tree was built.
+  The rows ride with the mesh in the .inp, the .2dm sidecar and the GeoPackage (table `mesh_2d_refinement`).
+  At initialize the engine attaches the tree to the authored vertices and compares its conforming closure to
+  `[2D_TRIANGLES]`; a tree that does not match is reported once ("WARNING: [2D_REFINEMENT] ignored: ...") and
+  the run uses the authored mesh. A tree-carrying model runs byte-identical to the same model without the
+  section, and a model without one is written as before. `[2D_OPTIONS]` gains `AMR OFF|DYNAMIC` (default OFF;
+  DYNAMIC is refused until the coarsening solver lands) and `AMR_TERRAIN_TOL` (meters, default 0.05). The C API
+  gains `swmm_2d_refinement_count/get/set/check` for an open model's rows and a standalone forest for meshers,
+  `swmm_2d_forest_*` (create from a base mesh, refine marked leaves with 2:1 balance and green closure, read
+  and set the new midpoints, exact per-node terrain error, the closure to write as the mesh, the rows and the
+  section text); Python mirrors them as `Surface2D.refinement_rows/set_refinement/refinement_check` and
+  `RefinementForest`. No existing run changes.
+
 - **The per-step spill cap is reported.** The live junction exchange caps a coupled node's 1D -> 2D spill within
   one routing step at the pond it held above its rim when the step began (hydraulics reference eq. 9-30b), so a
   node refilled within the step spills at most its pond per step and its steady spill scales with `ROUTING_STEP`.

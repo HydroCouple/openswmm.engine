@@ -512,6 +512,20 @@ class Surface2D:
     # Every bulk getter in this section releases the GIL for the C call.
     # ====================================================================
 
+    def refinement_rows(self) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]:
+        """The mesh's [2D_REFINEMENT] rows: base (n_base, 3) vertex ids and split
+        (n_split, 4) rows of node, M12, M23, M31; both empty without a tree."""
+        ...
+
+    def set_refinement(self, base: npt.ArrayLike, split: npt.ArrayLike) -> None:
+        """Replace the [2D_REFINEMENT] rows; an empty base clears the tree."""
+        ...
+
+    def refinement_check(self) -> tuple[bool, str]:
+        """Attach the rows and compare their closure to the cells, as initialize
+        does: (valid, why), why empty when valid."""
+        ...
+
     def get_depths(self) -> npt.NDArray[np.float64]:
         """Return depths for all triangles as a NumPy array. GIL is
         released during the C call.
@@ -1376,4 +1390,73 @@ class Infiltration2DView:
     @property
     def total_volume(self) -> float:
         """Cumulative 2D infiltration loss (m³) — the C{infil_out} row."""
+        ...
+
+
+class ForestNode(NamedTuple):
+    v1: int
+    v2: int
+    v3: int
+    level: int
+    is_leaf: bool
+
+
+class ForestClosure(NamedTuple):
+    x: npt.NDArray[np.float64]
+    y: npt.NDArray[np.float64]
+    z: npt.NDArray[np.float64]
+    triangles: npt.NDArray[np.int32]
+    node: npt.NDArray[np.int32]
+    level: npt.NDArray[np.int32]
+    green: npt.NDArray[np.int32]
+
+
+class RefinementForest:
+    """A red-green refinement forest over a base triangle mesh: the tool a mesher
+    builds a [2D_REFINEMENT] tree with. Standalone; no engine needed."""
+
+    def __init__(self, x: npt.ArrayLike, y: npt.ArrayLike, z: npt.ArrayLike,
+                 triangles: npt.ArrayLike) -> None: ...
+
+    @property
+    def vertex_count(self) -> int: ...
+
+    @property
+    def node_count(self) -> int: ...
+
+    @property
+    def leaf_count(self) -> int: ...
+
+    def leaves(self) -> npt.NDArray[np.int32]:
+        """The red leaves' node ids in leaf order."""
+        ...
+
+    def node(self, node: int) -> ForestNode: ...
+
+    def refine(self, nodes: npt.ArrayLike) -> int:
+        """Split the listed leaves red, with balance and closure; the number of red splits."""
+        ...
+
+    def vertex(self, vertex: int) -> tuple[float, float, float]: ...
+
+    def vertices(self) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]]: ...
+
+    def set_vertex_z(self, vertex: int, z: float) -> None: ...
+
+    def set_vertex_z_bulk(self, vertices: npt.ArrayLike, z: npt.ArrayLike) -> None: ...
+
+    def terrain_error(self, node: int) -> float:
+        """The terrain a node hides: largest midpoint distance to its corner plane."""
+        ...
+
+    def closure(self) -> ForestClosure:
+        """The conforming closure: the mesh to write."""
+        ...
+
+    def rows(self) -> tuple[npt.NDArray[np.int32], npt.NDArray[np.int32]]:
+        """The [2D_REFINEMENT] rows, numbered as the closure is."""
+        ...
+
+    def section(self) -> str:
+        """The [2D_REFINEMENT] section text."""
         ...

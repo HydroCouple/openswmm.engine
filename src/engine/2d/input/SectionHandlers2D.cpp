@@ -169,6 +169,10 @@ std::string format2DOptionValue(const SolverOptions2D& opts, const std::string& 
         return opts.order2_time_scheme ? "HANCOCK" : "RK2";
     if (iequals(key, "LTS_WINDOW_ALIGN"))
         return opts.lts_window_align ? "YES" : "NO";
+    if (iequals(key, "AMR"))
+        return opts.amr == 1 ? "DYNAMIC" : "OFF";
+    if (iequals(key, "AMR_TERRAIN_TOL"))
+        return fmt_g(opts.amr_terrain_tol);
     if (iequals(key, "FRONT_REBUILD"))
         return opts.front_rebuild < 0 ? "AUTO" : (opts.front_rebuild ? "YES" : "NO");
     if (iequals(key, "LAZY_SOURCE_LANDING"))
@@ -549,6 +553,55 @@ std::string parseQuadRow(const Tokens& tokens, MeshData& mesh, int at = -1) {
 
 std::string parse2DQuadLine(const std::vector<std::string>& tokens, MeshData& mesh) {
     return parseQuadRow(tokens, mesh);
+}
+
+// [2D_REFINEMENT] — the refinement tree behind the triangles (AMR A2'):
+//   BASE   V1 V2 V3           one row per base triangle
+//   SPLIT  NODE M12 M23 M31   one row per red split, in the order the tree was built
+std::string parse2DRefinementLine(const std::vector<std::string>& tokens, MeshData& mesh) {
+    if (tokens.empty())
+        return input::token_error(
+            ERR_ITEMS, "", "[2D_REFINEMENT] expects BASE V1 V2 V3 or SPLIT NODE M12 M23 M31");
+    const bool base = iequals(tokens[0], "BASE");
+    if (!base && !iequals(tokens[0], "SPLIT"))
+        return input::token_error(ERR_KEYWORD, tokens[0],
+                                  "[2D_REFINEMENT] row kind (BASE or SPLIT)");
+    const std::size_t width = base ? 3 : 4;
+    if (tokens.size() < width + 1)
+        return input::token_error(ERR_ITEMS, "",
+                                  base ? "[2D_REFINEMENT] BASE expects V1 V2 V3"
+                                       : "[2D_REFINEMENT] SPLIT expects NODE M12 M23 M31");
+    int v[4] = {0, 0, 0, 0};
+    for (std::size_t k = 0; k < width; ++k) {
+        bool ok = false;
+        v[k] = tryParseInt(tokens[k + 1], ok);
+        if (!ok || v[k] < 0)
+            return input::token_error(ERR_NUMBER, tokens[k + 1], "[2D_REFINEMENT] index (>= 0)");
+    }
+    auto& rows = base ? mesh.refine_base : mesh.refine_split;
+    rows.insert(rows.end(), v, v + width);
+    return {};
+}
+
+std::string format2DRefinementSection(std::span<const int> base, std::span<const int> split) {
+    std::string out = "[2D_REFINEMENT]\n";
+    char buf[96];
+    std::snprintf(buf, sizeof buf, ";;%-6s %-8s %-8s %s\n", "BASE", "V1", "V2", "V3");
+    out += buf;
+    std::snprintf(buf, sizeof buf, ";;%-6s %-8s %-8s %-8s %s\n", "SPLIT", "Node", "M12", "M23",
+                  "M31");
+    out += buf;
+    for (std::size_t i = 0; i + 2 < base.size(); i += 3) {
+        std::snprintf(buf, sizeof buf, "%-8s %-8d %-8d %d\n", "BASE", base[i], base[i + 1],
+                      base[i + 2]);
+        out += buf;
+    }
+    for (std::size_t i = 0; i + 3 < split.size(); i += 4) {
+        std::snprintf(buf, sizeof buf, "%-8s %-8d %-8d %-8d %d\n", "SPLIT", split[i], split[i + 1],
+                      split[i + 2], split[i + 3]);
+        out += buf;
+    }
+    return out;
 }
 
 // [2D_INITIAL_VELOCITY] — optional per-triangle initial velocity (m/s):
@@ -1645,6 +1698,13 @@ void register2DSections(MeshData& mesh, SolverOptions2D& options,
     registry.register_custom_views("2D_QUADS",
                                    makeMeshRowsHandler<std::string_view>(mesh, MeshRows::Quads));
 
+    // AMR A2': the refinement tree behind the triangles; checked at initialize.
+    registry.register_custom_views(
+        "2D_REFINEMENT",
+        makeSectionHandler<std::string_view>([&mesh](const std::vector<std::string>& tokens) {
+            return parse2DRefinementLine(tokens, mesh);
+        }));
+
     registry.register_custom_views(
         "2D_INITIAL_VELOCITY",
         makeSectionHandler<std::string_view>([&mesh](const std::vector<std::string>& tokens) {
@@ -1732,6 +1792,7 @@ const std::vector<std::string>& meshSectionTags() {
     static const std::vector<std::string> tags{"2D_VERTICES",
                                                "2D_TRIANGLES",
                                                "2D_QUADS",
+                                               "2D_REFINEMENT",
                                                "2D_INITIAL_VELOCITY",
                                                "2D_INITIAL_HGL",
                                                "2D_VERTEX_NODE_MAP",
@@ -1990,6 +2051,11 @@ load2DMeshExternalFile(MeshData& mesh, SolverOptions2D& opts,
                                makeMeshRowsHandler<std::string_view>(mesh, MeshRows::Triangles));
     mini.register_custom_views("2D_QUADS",
                                makeMeshRowsHandler<std::string_view>(mesh, MeshRows::Quads));
+    mini.register_custom_views(
+        "2D_REFINEMENT",
+        makeSectionHandler<std::string_view>([&mesh](const std::vector<std::string>& tokens) {
+            return parse2DRefinementLine(tokens, mesh);
+        }));
     mini.register_custom_views(
         "2D_INITIAL_VELOCITY",
         makeSectionHandler<std::string_view>([&mesh](const std::vector<std::string>& tokens) {
