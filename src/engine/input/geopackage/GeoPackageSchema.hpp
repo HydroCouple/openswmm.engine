@@ -85,6 +85,23 @@ void register_feature_table(sqlite3* db, const std::string& table_name,
                             double max_x, double max_y);
 
 /**
+ * @brief Create and register the views nodes_current, links_current, subcatchments_current and
+ *        rain_gages_current: the saved model's features (partition `default`) only.
+ *
+ * @details Runs and snapshots keep copies of the same features in the base tables, which GIS
+ *          tools draw stacked; each view shows one model. A view reads every column of its
+ *          table, including columns added later. Idempotent. A migration that rebuilds one of
+ *          these tables (rename, create, copy, drop) must drop its view first: SQLite moves the
+ *          view onto the renamed table and later schema changes then fail on it.
+ *
+ * @param db      Open database handle; the feature tables exist.
+ * @param srs_id  SRS ID of the feature tables.
+ * @param min_x, min_y, max_x, max_y  Bounding box.
+ */
+void register_current_views(sqlite3* db, int srs_id, double min_x, double min_y, double max_x,
+                            double max_y);
+
+/**
  * @brief Pre-populate the variables catalog with known SWMM output variables.
  * @param db  Open database handle.
  */

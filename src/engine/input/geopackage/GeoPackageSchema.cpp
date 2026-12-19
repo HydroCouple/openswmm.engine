@@ -1678,6 +1678,27 @@ void register_feature_table(sqlite3* db, const std::string& table_name,
     sqlite3_step(stmt2.get());
 }
 
+void register_current_views(sqlite3* db, int srs_id, double min_x, double min_y, double max_x,
+                            double max_y) {
+    struct View {
+        const char *table, *geom_type, *identifier, *description;
+    };
+    static const View views[] = {
+        {"nodes", "POINT", "Network Nodes (saved model)", "Nodes of the saved model only"},
+        {"links", "LINESTRING", "Network Links (saved model)", "Links of the saved model only"},
+        {"subcatchments", "MULTIPOLYGON", "Subcatchments (saved model)",
+         "Subcatchments of the saved model only"},
+        {"rain_gages", "POINT", "Rain Gages (saved model)", "Rain gages of the saved model only"},
+    };
+    for (const View& v : views) {
+        const std::string name = std::string(v.table) + "_current";
+        exec(db, "CREATE VIEW IF NOT EXISTS " + name + " AS SELECT * FROM " + v.table +
+                     " WHERE simulation_id = 'default'");
+        register_feature_table(db, name, v.geom_type, srs_id, v.identifier, v.description, min_x,
+                               min_y, max_x, max_y);
+    }
+}
+
 void populate_default_variables(sqlite3* db) {
     auto stmt = prepare(
         db, "INSERT OR IGNORE INTO variables (name, object_type, category, units, description) "

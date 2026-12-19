@@ -585,3 +585,46 @@ TEST(GeoPackageRunLifecycle, ARunOfAnInpExportsItsDigest) {
     ASSERT_NE(doc.get("entity")->get("hcp:input/" + inp_hash), nullptr) << text;
     EXPECT_EQ(doc.get("used")->get("u1")->get("prov:entity")->text, "hcp:input/" + inp_hash);
 }
+
+// The *_current views list the saved model's features once, while the base tables also hold
+// the copies of snapshots and older runs; GIS tools see them as feature layers.
+TEST(GeoPackageRunLifecycle, CurrentViewsShowTheSavedModelOnce) {
+    const fs::path dir = caseDir("current_views");
+    const fs::path gpkg = projectWithOutputToItself(dir);
+    {
+        Db db(gpkg);
+        scn::commit(db.get(), "Base", kAda);
+        openswmm::scn_test::exec(db.get(), "UPDATE nodes SET invert_elev = 9 WHERE node_id = "
+                                           "'J1' AND simulation_id = 'default'");
+        scn::commit(db.get(), "Lower J1", kAda);
+    }
+    std::string why;
+    ASSERT_EQ(runModel(gpkg, &why, kGeoPackagePlugin), SWMM_OK) << why;
+    Db db(gpkg);
+    for (const char* table : {"nodes", "links", "subcatchments", "rain_gages"}) {
+        const std::string view = std::string(table) + "_current";
+        EXPECT_EQ(db.scalar("SELECT type FROM sqlite_master WHERE name = '" + view + "'"), "view");
+        EXPECT_EQ(db.scalar("SELECT count(*) FROM " + view),
+                  db.scalar(std::string("SELECT count(*) FROM ") + table +
+                            " WHERE simulation_id = 'default'"))
+            << view;
+        EXPECT_EQ(db.scalar("SELECT data_type || ' ' || srs_id FROM gpkg_contents WHERE "
+                            "table_name = '" +
+                            view + "'"),
+                  db.scalar(std::string("SELECT data_type || ' ' || srs_id FROM gpkg_contents "
+                                        "WHERE table_name = '") +
+                            table + "'"))
+            << view;
+        EXPECT_EQ(db.scalar("SELECT geometry_type_name FROM gpkg_geometry_columns WHERE "
+                            "table_name = '" +
+                            view + "'"),
+                  db.scalar(std::string("SELECT geometry_type_name FROM gpkg_geometry_columns "
+                                        "WHERE table_name = '") +
+                            table + "'"))
+            << view;
+    }
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM nodes_current"), "2");
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM nodes"), "6") << "two snapshots hold copies";
+    EXPECT_EQ(db.scalar("SELECT invert_elev FROM nodes_current WHERE node_id = 'J1'"), "9.0");
+    EXPECT_EQ(db.scalar("PRAGMA foreign_key_check"), "");
+}

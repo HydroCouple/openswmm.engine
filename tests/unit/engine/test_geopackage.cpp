@@ -1920,11 +1920,22 @@ TEST_F(GeoPackageTest, FeatureTablesRegistered) {
     auto db = open_database(db_path_, SQLITE_OPEN_READONLY);
 
     // Check gpkg_contents
-    auto stmt =
-        prepare(db.get(), "SELECT count(*) FROM gpkg_contents WHERE data_type = 'features'");
+    auto stmt = prepare(db.get(), "SELECT count(*) FROM gpkg_contents c JOIN sqlite_master m ON "
+                                  "m.name = c.table_name WHERE c.data_type = 'features' AND "
+                                  "m.type = 'table'");
     ASSERT_EQ(sqlite3_step(stmt.get()), SQLITE_ROW);
     // nodes, links, subcatchments, storage_polygons, rain_gages
     EXPECT_EQ(column_int(stmt.get(), 0), 5);
+    // and the views of the saved model alone
+    auto views = prepare(db.get(), "SELECT c.table_name FROM gpkg_contents c JOIN sqlite_master "
+                                   "m ON m.name = c.table_name WHERE c.data_type = 'features' "
+                                   "AND m.type = 'view' ORDER BY c.table_name");
+    std::vector<std::string> view_names;
+    while (sqlite3_step(views.get()) == SQLITE_ROW)
+        view_names.push_back(column_text(views.get(), 0));
+    EXPECT_EQ(view_names,
+              (std::vector<std::string>{"links_current", "nodes_current", "rain_gages_current",
+                                        "subcatchments_current"}));
 
     // Check gpkg_geometry_columns
     auto stmt2 =

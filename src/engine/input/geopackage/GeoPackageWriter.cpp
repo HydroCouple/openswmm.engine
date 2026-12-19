@@ -3401,6 +3401,7 @@ void write_model(sqlite3* db, const SimulationContext& ctx, const std::string& s
     register_feature_table(db, "rain_gages", "POINT", srs_id, "Rain Gages",
                            "Rainfall measurement stations", sp.map_x1, sp.map_y1, sp.map_x2,
                            sp.map_y2);
+    register_current_views(db, srs_id, sp.map_x1, sp.map_y1, sp.map_x2, sp.map_y2);
 
     populate_default_variables(db);
 
