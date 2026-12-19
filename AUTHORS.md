@@ -18,7 +18,7 @@ see [Publications and authorship](./CONTRIBUTING.md#publications-and-authorship)
 
 - Caleb Buahin ([@cbuahin](https://github.com/cbuahin))
 
-## Maintainers
+## Chief Scientist
 
 - Corinne Wiesner-Friedman ([@corinne-wf-home](https://github.com/corinne-wf-home))
 <!-- END GENERATED: roles -->

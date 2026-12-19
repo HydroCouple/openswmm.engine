@@ -11,7 +11,7 @@ This page mirrors the repository's [AUTHORS.md](https://github.com/HydroCouple/o
 
 - Caleb Buahin ([@cbuahin](https://github.com/cbuahin))
 
-## Maintainers
+## Chief Scientist
 
 - Corinne Wiesner-Friedman ([@corinne-wf-home](https://github.com/corinne-wf-home))
 <!-- END GENERATED: roles -->

@@ -8,6 +8,12 @@ The people who maintain **openswmm.engine**. The roles in [AUTHORS.md](./AUTHORS
 |---|---|
 | Caleb Buahin | [@cbuahin](https://github.com/cbuahin) |
 
+## Chief Scientist
+
+| Name | GitHub |
+|---|---|
+| Corinne Wiesner-Friedman | [@corinne-wf-home](https://github.com/corinne-wf-home) |
+
 ## Maintainers
 
 | Name | GitHub |
