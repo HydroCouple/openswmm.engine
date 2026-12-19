@@ -5398,6 +5398,36 @@ void ExplicitInertialSolver::refreshBoundaries() {
     cycles_since_rebuild_ = kRebuildEveryCycles;
 }
 
+std::vector<double> ExplicitInertialSolver::faceDischargeBySlot() const {
+    const auto n = static_cast<std::size_t>(mesh_ ? mesh_->n_cells() : 0) * kMaxCellVerts;
+    std::vector<double> out(n, 0.0);
+    for (int e = 0; e < edges_.ne; ++e) {
+        const auto ei = static_cast<std::size_t>(e);
+        out[static_cast<std::size_t>(edges_.slotL[ei])] = q_[ei];
+        out[static_cast<std::size_t>(edges_.slotR[ei])] = -q_[ei];
+    }
+    return out;
+}
+
+void ExplicitInertialSolver::setFaceDischargeBySlot(const std::vector<double>& q_out) {
+    const auto n = static_cast<std::size_t>(mesh_ ? mesh_->n_cells() : 0) * kMaxCellVerts;
+    if (q_out.size() != n)
+        throw std::invalid_argument("setFaceDischargeBySlot: one value per edge slot is required");
+    for (int e = 0; e < edges_.ne; ++e) {
+        const auto ei = static_cast<std::size_t>(e);
+        q_[ei] = 0.5 * (q_out[static_cast<std::size_t>(edges_.slotL[ei])] -
+                        q_out[static_cast<std::size_t>(edges_.slotR[ei])]);
+    }
+}
+
+void ExplicitInertialSolver::setCellDischarge(const std::vector<double>& qx,
+                                              const std::vector<double>& qy) {
+    if (qx.size() != qcx_.size() || qy.size() != qcy_.size())
+        throw std::invalid_argument("setCellDischarge: one value per cell is required");
+    qcx_ = qx;
+    qcy_ = qy;
+}
+
 void ExplicitInertialSolver::resyncFromVolumes(double /*t0*/) {
     if (common_stage_)
         throw std::runtime_error("Common source stage external volume edits are not qualified.");

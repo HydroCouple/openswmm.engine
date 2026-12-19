@@ -53,6 +53,7 @@
 #include "infil/Infil2D.hpp"
 #include "../hydrology/FrozenGround.hpp"
 #include "mesh/RainfallInterpolator.hpp"
+#include "mesh/RunMesh.hpp"
 
 #include <memory>
 #include <functional>
@@ -677,11 +678,46 @@ public:
      * resolution/rebuild before routing. This getter performs no automatic cache/solver
      * synchronization or physical update.
      */
-    const MeshData& mesh() const noexcept { return mesh_; }
+    const MeshData& mesh() const noexcept { return amr_dynamic_ ? authored_mesh_ : mesh_; }
     /// True when the mesh's [2D_REFINEMENT] rows attached at initialize and their closure is
     /// the authored cells; false with no rows, or with a mismatch (reported once in the
     /// warnings and ignored: the run uses the authored mesh either way).
     bool refinementValid() const noexcept { return refinement_valid_; }
+
+    /**
+     * @brief AMR DYNAMIC (plans/2D_AMR_COARSENING_REFRAME_PLAN_2026-12-19.md §3.2): true once
+     * initialize() attached the [2D_REFINEMENT] forest and the run mesh may differ from the
+     * authored mesh. mesh() and state() then publish the authored view (§3.3): the authored
+     * mesh, and the run state carried onto it; runMesh() and runState() are the solver's.
+     */
+    bool amrDynamic() const noexcept { return amr_dynamic_; }
+    /// Per authored cell, the level of the run cell holding it (-(level + 1) for a green half
+    /// of a coarse leaf); empty when AMR is OFF.
+    const std::vector<std::int8_t>& amrPublishedLevel() const noexcept {
+        return amr_level_authored_;
+    }
+    /// Run statistics of AMR DYNAMIC (the .rpt "2D Solver Statistics" block reports them).
+    struct AmrStats {
+        long adapts = 0;            ///< adapt checks that changed the run mesh
+        long families_joined = 0;   ///< families coarsened
+        long families_split = 0;    ///< coarse leaves refined (the forest's balance splits too)
+        long refused = 0;           ///< marked families the closure refused
+        int cells_min = 0;          ///< fewest run cells
+        int cells_max = 0;          ///< most run cells (the authored count)
+        int cells_now = 0;          ///< run cells after the last adapt
+        double max_eta_shift = 0.0; ///< largest |η* − η| of any transfer (m)
+        double volume_drift = 0.0;  ///< largest |ΣV_after − ΣV_before| of any transfer (m³)
+    };
+    const AmrStats& amrStats() const noexcept { return amr_stats_; }
+    /// The run mesh under AMR DYNAMIC, null when AMR is OFF.
+    const RunMesh* runMesh() const noexcept { return amr_dynamic_ ? &run_ : nullptr; }
+    /// The solver's state, per run cell (the authored state when AMR is OFF).
+    const SurfaceStateData& runState() const noexcept { return state_; }
+    /// The solver's mesh (the authored mesh when AMR is OFF).
+    const MeshData& runMeshData() const noexcept { return mesh_; }
+    /// Test hook: the next adapt check coarsens every family the rules of §4.1 item 1 allow
+    /// (1) or refines every coarse leaf (2), instead of marking by the water.
+    void amrForce(int mode) noexcept { amr_force_ = mode; }
 
     /**
      * @brief Access mesh data (mutable, for input parsing).
@@ -696,7 +732,7 @@ public:
      * resolution/rebuild before routing. This getter performs no automatic cache/solver
      * synchronization or physical update.
      */
-    MeshData& mesh() noexcept { return mesh_; }
+    MeshData& mesh() noexcept { return amr_dynamic_ ? authored_mesh_ : mesh_; }
 
     /**
      * @brief Access surface state (read-only).
@@ -711,7 +747,13 @@ public:
      * resolution/rebuild before routing. This getter performs no automatic cache/solver
      * synchronization or physical update.
      */
-    const SurfaceStateData& state() const noexcept { return state_; }
+    const SurfaceStateData& state() const noexcept {
+        if (amr_dynamic_) {
+            publishIfStale();
+            return published_;
+        }
+        return state_;
+    }
 
     /**
      * @brief Access surface state (mutable, for forcing).
@@ -726,7 +768,13 @@ public:
      * resolution/rebuild before routing. This getter performs no automatic cache/solver
      * synchronization or physical update.
      */
-    SurfaceStateData& state() noexcept { return state_; }
+    SurfaceStateData& state() noexcept {
+        if (amr_dynamic_) {
+            publishIfStale();
+            return published_;
+        }
+        return state_;
+    }
 
     /**
      * @brief Signed native surface reaction loss for the qualified RK2 owner.
@@ -1807,6 +1855,41 @@ private:
     MeshData mesh_;
     bool refinement_valid_ = false; ///< [2D_REFINEMENT] attached and matched at initialize
     SurfaceStateData state_;
+
+    // AMR DYNAMIC (plan §3.2–3.3, A3'). mesh_ and state_ are the RUN mesh and state while
+    // amr_dynamic_; the authored mesh and the publication onto it live here.
+    bool amr_dynamic_ = false;
+    std::unique_ptr<RefinementForest> forest_;
+    MeshData authored_mesh_;
+    RunMesh run_;                               ///< the current run mesh
+    RunMesh authored_run_;                      ///< the identity run mesh (publication target)
+    std::vector<std::uint8_t> pinned_authored_; ///< authored cells that never coarsen
+    mutable SurfaceStateData published_;        ///< the run state on the authored mesh
+    mutable SurfaceStateData publish_scratch_;
+    mutable std::vector<double> publish_eta_;
+    mutable bool published_stale_ = false;
+    mutable std::string amr_publish_error_;
+    std::vector<std::int8_t> amr_level_authored_;
+    AmrStats amr_stats_;
+    ISurfaceSolver::RunStats amr_prior_stats_; ///< counters of the marchers the adapts replaced
+    int amr_force_ = 0;
+    bool amr_force_alternate_ = false; ///< OPENSWMM_2D_AMR_FORCE=ALTERNATE
+    bool amr_alternate_next_coarsen_ = true;
+    long amr_batches_ = 0;
+    std::vector<std::int8_t> amr_streak_; ///< per forest node: consecutive eligible checks
+    double amr_gage_to_si_ = 1.0;         ///< the gage-coordinate factor interp_ was built with
+    RainfallInterpolator authored_interp_;
+    bool solver_announced_ = false;
+    void amrAttach(SimulationContext& ctx, double mesh_to_si);
+    void amrAdaptIfDue(SimulationContext& ctx, double dt, bool final_batch);
+    void amrMark(double dt_interval, std::vector<int>& to_join, std::vector<int>& to_split);
+    void amrApply(SimulationContext& ctx, const std::vector<int>& to_join,
+                  const std::vector<int>& to_split);
+    void amrRefreshLevels();
+    void publishIfStale() const noexcept;
+    void attachSolver(SimulationContext& ctx);
+    void buildNodeCoupling(SimulationContext& ctx, bool announce);
+    int authoredOfRunCell(int run_cell) const noexcept;
     ChannelGroundState channel_ground_;
     SolverOptions2D options_;
     BoundaryData boundary_;
@@ -2302,7 +2385,7 @@ private:
      * because output is resized first.
      */
     void gageRatesToCells(const SimulationContext& ctx, const std::vector<double>& rates,
-                          std::vector<double>& out) const;
+                          std::vector<double>& out, bool authored_view = false) const;
 
     /// Static per-cell rainfall-interpolation weights. Built once in
     /// initialize() (gage positions are fixed for a run); applied each step in

@@ -2716,6 +2716,8 @@ std::string SWMMEngine::enableCheckpointingImpl(
 #ifdef OPENSWMM_HAS_2D
         require(!live_passive_exchange_ || !stage,
                 "Live checkpoint cannot also attach a source stage.");
+        require(!surface_router_.amrDynamic(),
+                "Checkpoints are not available while AMR DYNAMIC coarsens the 2D mesh.");
 #endif
         require(
             !split_,

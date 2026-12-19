@@ -9139,6 +9139,7 @@ void SWMMEngine::fillSurfaceSnapshot(SimulationSnapshot& snap) const noexcept {
         snap.surface_cell_nv = msh.cell_nv;
     else
         snap.surface_cell_nv.clear();
+    snap.surface_level = surface_router_.amrPublishedLevel();
     snap.surface_depth = st.depth;
     snap.surface_head = st.head;
     // Report-time blend (the 2D analogue of the 1D old/new interpolation):

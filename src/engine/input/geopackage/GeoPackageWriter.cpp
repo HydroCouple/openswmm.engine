@@ -2844,6 +2844,14 @@ static void write_options_2d(sqlite3* db, const SimulationContext& ctx, const st
         insert("2D_AMR", "DYNAMIC");
     if (o.amr_terrain_tol != 0.05)
         insert("2D_AMR_TERRAIN_TOL", fmt_g17(o.amr_terrain_tol));
+    if (o.amr_terrain_ratio != 0.25)
+        insert("2D_AMR_TERRAIN_RATIO", fmt_g17(o.amr_terrain_ratio));
+    if (o.amr_surface_tol != 0.002)
+        insert("2D_AMR_SURFACE_TOL", fmt_g17(o.amr_surface_tol));
+    if (o.amr_interval != 1)
+        insert("2D_AMR_INTERVAL", std::to_string(o.amr_interval));
+    if (o.amr_min_level != 0)
+        insert("2D_AMR_MIN_LEVEL", std::to_string(o.amr_min_level));
     insert("2D_MOMENTUM_EQUATION", o.momentum == twoD::Momentum2D::FULL_SWE ? "FULL_SWE"
                                    : o.momentum == twoD::Momentum2D::DIFFUSIVE_WAVE
                                        ? "DIFFUSIVE_WAVE"

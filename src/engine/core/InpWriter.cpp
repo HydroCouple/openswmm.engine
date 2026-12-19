@@ -1355,6 +1355,14 @@ static bool write2DSections(FILE* f, const SimulationContext& ctx, const std::st
         std::fprintf(f, "%-22s %s\n", "AMR", "DYNAMIC");
     if (o.amr_terrain_tol != 0.05)
         std::fprintf(f, "%-22s %.17g\n", "AMR_TERRAIN_TOL", o.amr_terrain_tol);
+    if (o.amr_terrain_ratio != 0.25)
+        std::fprintf(f, "%-22s %.17g\n", "AMR_TERRAIN_RATIO", o.amr_terrain_ratio);
+    if (o.amr_surface_tol != 0.002)
+        std::fprintf(f, "%-22s %.17g\n", "AMR_SURFACE_TOL", o.amr_surface_tol);
+    if (o.amr_interval != 1)
+        std::fprintf(f, "%-22s %d\n", "AMR_INTERVAL", o.amr_interval);
+    if (o.amr_min_level != 0)
+        std::fprintf(f, "%-22s %d\n", "AMR_MIN_LEVEL", o.amr_min_level);
     if (o.front_rebuild >= 0)
         std::fprintf(f, "%-22s %s\n", "FRONT_REBUILD", o.front_rebuild ? "YES" : "NO");
     if (o.lazy_source_landing != 0)

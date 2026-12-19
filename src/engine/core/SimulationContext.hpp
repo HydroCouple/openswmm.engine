@@ -2203,6 +2203,14 @@ struct SimulationContext {
         long solver_tier_cells[8] = {0};  ///< cumulative cells per LTS tier
         int solver_n_tiers = 0;           ///< populated tier count
 
+        // AMR DYNAMIC (plans/2D_AMR_COARSENING_REFRAME_PLAN_2026-12-19.md §6, A3'); -1 = AMR OFF.
+        long amr_adapts = -1;         ///< adapts that changed the run mesh
+        long amr_families_joined = 0; ///< families coarsened over the run
+        long amr_families_split = 0;  ///< coarse leaves refined over the run
+        long amr_refused = 0;         ///< marked families the closure refused
+        int amr_cells_min = 0;        ///< fewest run cells seen
+        int amr_cells_max = 0;        ///< most run cells seen (the authored count)
+
         /// 2D surface continuity error (fraction).
         double error() const {
             double total_in = rainfall_in + coupling_1d_to_2d_in + outfall_in + boundary_in +

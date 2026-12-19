@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: Apache-2.0
+#ifndef OPENSWMM_ENGINE_2D_MESH_RUN_MESH_HPP
+#define OPENSWMM_ENGINE_2D_MESH_RUN_MESH_HPP
+/**
+ * @file RunMesh.hpp
+ * @brief The run mesh of a refinement forest over an authored mesh (plan
+ * 2D_AMR_COARSENING_REFRAME_PLAN_2026-12-19 §3.2, phase A3'): the closure of the forest's
+ * current leaves as a MeshData the solver runs on, with the maps that publication (§3.3) and
+ * state transfer (§4.3) need.
+ *
+ * The run mesh keeps every authored vertex at its authored id (a midpoint no leaf uses stays as
+ * an isolated vertex, which the topology, validation and stencil builders accept); its cells are
+ * the forest's leaves and green halves in leaf-mesh order. Per-cell columns come from the
+ * authored cells beneath each run cell: copied bit for bit where one authored cell is the run
+ * cell (so the run mesh at full refinement IS the authored mesh), otherwise by the rules of
+ * plan §4.1 rule 1 (Manning n and tag must agree; initial depth, HGL and velocity are
+ * area-weighted; coupling and conveyance stay at their defaults, because a cell carrying them is
+ * pinned and never coarsens).
+ */
+#include <array>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "../data/MeshData.hpp"
+#include "RefinementForest.hpp"
+
+namespace openswmm::twoD {
+
+struct BoundaryData;
+
+/**
+ * @brief Authored cells that must stay at the authored level (plan decision DC5).
+ * @details A cell is pinned when it has an exterior edge, a boundary slot that is not the
+ * default wall (type, wall drag) or a conveyance factor other than 1, a coupled cell or vertex,
+ * a triangle-coupling row, a resolved subcatchment delivery row, or is named in `extra`.
+ * @param[in] authored Authored mesh with topology built (cell_nbr).
+ * @param[in] boundary Its boundary data, or null when the model has none.
+ * @param[in] extra Further authored cells to pin (LID release, outfall exchange, delivery cells
+ * resolved by the router).
+ * @return One flag per authored cell.
+ */
+std::vector<std::uint8_t> pinnedAuthoredCells(const MeshData& authored,
+                                              const BoundaryData* boundary,
+                                              std::span<const int> extra);
+
+/// The run mesh and the maps between it, the forest and the authored mesh.
+struct RunMesh {
+    MeshData mesh; ///< Topology, validation and vertex stencils built
+    LeafMesh leaf; ///< The forest's leaf mesh the cells came from (its own vertex numbering)
+    /// Authored cell -> the run cell that contains its centroid (plan §3.3, intensive values).
+    std::vector<int> run_of_authored;
+    /// Per run cell: the level of its leaf; a green half is -(level + 1), so the sign tells the
+    /// halves apart at level 0 too.
+    std::vector<std::int8_t> level;
+    CellOverlaps overlaps;            ///< Run cell -> authored cells and their area shares
+    std::vector<std::uint8_t> pinned; ///< Per run cell: it covers a pinned authored cell
+    /// Per forest node: its run cells (two for a green leaf), -1 where none.
+    std::vector<std::array<int, 2>> cells_of_node;
+    /// The run mesh is the authored mesh, cell for cell (no family coarsened).
+    bool identity = false;
+};
+
+/**
+ * @brief Build the run mesh of the forest's current leaves over the authored mesh.
+ * @param[in] forest Attached to `authored` (every authored vertex is a forest vertex).
+ * @param[in] authored The authored mesh with topology built.
+ * @param[in] pinned_authored One flag per authored cell (pinnedAuthoredCells()).
+ * @throws std::invalid_argument if the forest is not attached to this mesh, if a coarse run
+ * cell's authored cells disagree in Manning n or tag or one of them carries coupling or
+ * conveyance (a family that must not have been coarsened), or if the run mesh fails validation.
+ */
+RunMesh buildRunMesh(const RefinementForest& forest, const MeshData& authored,
+                     std::span<const std::uint8_t> pinned_authored);
+
+/**
+ * @brief The mesh-side part of plan §4.1 rule 1: may this family be joined?
+ * @details True when `parent` is a split node whose four children are leaves at or above
+ * `min_level` + 1, none of the children's run cells is pinned, no same-level neighbor across a
+ * parent edge is pinned (it would lose its green split: record D3), and the children's
+ * authored cells agree in Manning n and tag. The water rules (§4.1 rules 2–5) are the
+ * caller's.
+ * @param[out] why Optional: the first failing condition, or empty.
+ */
+bool familyMayCoarsen(const RefinementForest& forest, const RunMesh& run, const MeshData& authored,
+                      int parent, int min_level, std::string* why = nullptr);
+
+} // namespace openswmm::twoD
+
+#endif // OPENSWMM_ENGINE_2D_MESH_RUN_MESH_HPP

@@ -411,6 +411,28 @@ int RefinementForest::coarsen(std::span<const int> parents) {
     return static_cast<int>(std::count(joined.begin(), joined.end(), std::uint8_t{1}));
 }
 
+int RefinementForest::leafAcross(int n, int k) const noexcept {
+    const auto t = nodeVertices(n);
+    const auto it =
+        edge_.find(key(t[static_cast<std::size_t>(k)], t[static_cast<std::size_t>((k + 1) % 3)]));
+    if (it == edge_.end())
+        return -1;
+    const auto& s = it->second;
+    return s[0] == n ? s[1] : s[0];
+}
+
+std::vector<int> RefinementForest::coarsenableParents() const {
+    std::vector<int> count(static_cast<std::size_t>(nodeCount()), 0);
+    std::vector<int> out;
+    for (const int n : leaves()) {
+        const int p = parent(n);
+        if (p >= 0 && ++count[static_cast<std::size_t>(p)] == 4)
+            out.push_back(p);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 std::string RefinementForest::invariantBreach() const {
     for (const int n : leaves()) {
         if (splitEdges(n) >= 2)

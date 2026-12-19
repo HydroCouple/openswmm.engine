@@ -142,6 +142,35 @@ public:
     int vertexCount() const noexcept { return static_cast<int>(vx_.size()); }
     /// True for a forest built by the attaching constructor.
     bool attached() const noexcept { return !authored_tri_.empty(); }
+    /**
+     * @brief Whether node n was a leaf when the forest was attached, that is an authored cell
+     * (or the two green halves of one). Refinement back toward the authored mesh never splits
+     * such a node. False for every node of a forest that was built rather than attached.
+     */
+    bool authoredLeaf(int n) const noexcept {
+        const auto i = static_cast<std::size_t>(n);
+        return i < authored_of_.size() && authored_of_[i][0] >= 0;
+    }
+    /**
+     * @brief The leaf, other than n, that uses the whole edge k of node n (from vertex k to
+     * vertex k + 1 of nodeVertices(n)): the neighbor at n's level across that edge.
+     * @return -1 when the edge is on the boundary or the neighbor is finer (its leaves use the
+     * edge's halves). n need not be a leaf: for a split node whose children are leaves this is
+     * the neighbor that would lose its green split if the family were coarsened.
+     */
+    int leafAcross(int n, int k) const noexcept;
+    /**
+     * @brief The split nodes whose four children are all leaves: the families coarsen() can
+     * join, in increasing node order.
+     */
+    std::vector<int> coarsenableParents() const;
+    /// The midpoint vertex of edge (a, b), or -1 when the edge has none.
+    int midpointOf(int a, int b) const noexcept { return findMidpoint(a, b); }
+    /// The ends of the edge vertex v is the midpoint of; {-1, -1} for a base corner.
+    std::array<int, 2> midpointEnds(int v) const noexcept {
+        const auto i = static_cast<std::size_t>(v);
+        return {mid_a_[i], mid_b_[i]};
+    }
 
     bool isLeaf(int n) const noexcept { return leaf_[static_cast<std::size_t>(n)] != 0; }
     int level(int n) const noexcept { return level_[static_cast<std::size_t>(n)]; }

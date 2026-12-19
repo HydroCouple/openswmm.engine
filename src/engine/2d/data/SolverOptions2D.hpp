@@ -698,12 +698,21 @@ struct SolverOptions2D {
     /// [2D_OPTIONS] AMR OFF|DYNAMIC — adaptive mesh refinement. OFF (default): the authored mesh
     /// is the computational mesh. DYNAMIC: the authored mesh is the finest level of the
     /// refinement tree in [2D_REFINEMENT]; the run coarsens families of cells where the water
-    /// is absent or calm and refines back toward the authored mesh where a front arrives (not
-    /// available yet: the router refuses it at initialize). AMR_TERRAIN_TOL (m) is the terrain
-    /// mismatch a coarsened family may hide. Appended after lts_window_align for the same
-    /// plugin-layout reason; no marcher reads them.
-    int amr = 0;                   ///< 0 OFF, 1 DYNAMIC
-    double amr_terrain_tol = 0.05; ///< AMR_TERRAIN_TOL (m)
+    /// is absent or calm and refines back toward the authored mesh where a front arrives (first
+    /// release: the CPU marcher at RECONSTRUCTION_ORDER 1 and LTS_TIERS 1; the router refuses
+    /// the other combinations at initialize). AMR_TERRAIN_TOL (m) is the terrain mismatch a
+    /// coarsened family may hide outright; AMR_TERRAIN_RATIO is the share of the family's mean
+    /// depth it may hide when wet; AMR_SURFACE_TOL (m) is the spread of the children's water
+    /// surfaces a family may hide, and the surface step that refines a coarse leaf back;
+    /// AMR_INTERVAL is the number of 2D steps between adapt checks; AMR_MIN_LEVEL is the
+    /// coarsest level a leaf may reach (0 = the base of the tree). Appended after
+    /// lts_window_align for the same plugin-layout reason; no marcher reads them.
+    int amr = 0;                     ///< 0 OFF, 1 DYNAMIC
+    double amr_terrain_tol = 0.05;   ///< AMR_TERRAIN_TOL (m)
+    double amr_terrain_ratio = 0.25; ///< AMR_TERRAIN_RATIO (share of the family's mean depth)
+    double amr_surface_tol = 0.002;  ///< AMR_SURFACE_TOL (m)
+    int amr_interval = 1;            ///< AMR_INTERVAL (2D steps between adapt checks, >= 1)
+    int amr_min_level = 0;           ///< AMR_MIN_LEVEL (coarsest leaf level, >= 0)
 
     /// The two-stage RK2 step is in effect (RECONSTRUCTION_ORDER 2 with ORDER2_TIME_SCHEME RK2):
     /// the coupled owners' stage receipts, half legs and RK2 checkpoint formats apply. False at

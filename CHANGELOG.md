@@ -74,6 +74,25 @@ retroactive.
   section text); Python mirrors them as `Surface2D.refinement_rows/set_refinement/refinement_check` and
   `RefinementForest`. No existing run changes.
 
+- **2D adaptive mesh refinement, release 2: `[2D_OPTIONS] AMR DYNAMIC` runs.** The run mesh coarsens from the
+  authored mesh toward the base of its `[2D_REFINEMENT]` tree where the water is flat and the bed a coarse cell
+  would hide is small, and refines back toward the authored mesh at the wet/dry front, in the rings around it a
+  wave can cross in one interval, and wherever a coarse cell's free surface disagrees with a neighbor's or hides
+  more terrain than `AMR_TERRAIN_TOL` (m) or `AMR_TERRAIN_RATIO` of its depth; `AMR_SURFACE_TOL` (m) bounds the
+  spread a family may have and still coarsen, `AMR_INTERVAL` sets the 2D steps between checks and `AMR_MIN_LEVEL`
+  the coarsest level a cell may reach. Cells with a node coupling, an exterior edge, a boundary condition, a wall
+  drag, an edge conveyance or a subcatchment delivery never coarsen. Water and momentum transfer exactly at every
+  adapt (one shared free surface per family through each cell's closure; face discharge by vertex pair), the
+  marcher is re-initialized on the new mesh with its source clock and step counters carried, and everything the
+  engine shows stays per authored cell: results, the report, the API and the results file, which gains
+  `Mesh2_face_level`. The "2D Solver Statistics" block reports the adapts, families joined, leaves split, marks
+  refused and the run-cell range. This release runs the CPU marcher at `RECONSTRUCTION_ORDER 1` on all-triangle
+  meshes with water only: Coriolis, turbulence and `WALL_DRAG`, surface transport, surface heat, 2D groundwater,
+  2D infiltration, mesh snow, frozen ground, common source stages, the live passive exchange, runtime forcings and
+  checkpoints are refused at initialize, and the 2D API's per-cell and per-edge setters and forcers return
+  `SWMM_ERR_LIFECYCLE` while it runs. `AMR OFF` runs, and a DYNAMIC run that coarsens nothing, are byte-identical
+  to before. Refs #373.
+
 - **The per-step spill cap is reported.** The live junction exchange caps a coupled node's 1D -> 2D spill within
   one routing step at the pond it held above its rim when the step began (hydraulics reference eq. 9-30b), so a
   node refilled within the step spills at most its pond per step and its steady spill scales with `ROUTING_STEP`.

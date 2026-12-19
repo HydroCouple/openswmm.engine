@@ -315,6 +315,26 @@ std::string parse2DOptionsLine(const std::vector<std::string>& tokens, SolverOpt
         if (!ok || !std::isfinite(x) || x < 0.0)
             return optionError(ERR_NUMBER, val, "AMR_TERRAIN_TOL (expected meters >= 0)");
         opts.amr_terrain_tol = x;
+    } else if (iequals(key, "AMR_TERRAIN_RATIO")) {
+        const double x = tryParseDouble(val, ok);
+        if (!ok || !std::isfinite(x) || x < 0.0)
+            return optionError(ERR_NUMBER, val, "AMR_TERRAIN_RATIO (expected >= 0)");
+        opts.amr_terrain_ratio = x;
+    } else if (iequals(key, "AMR_SURFACE_TOL")) {
+        const double x = tryParseDouble(val, ok);
+        if (!ok || !std::isfinite(x) || x < 0.0)
+            return optionError(ERR_NUMBER, val, "AMR_SURFACE_TOL (expected meters >= 0)");
+        opts.amr_surface_tol = x;
+    } else if (iequals(key, "AMR_INTERVAL")) {
+        const int k = tryParseInt(val, ok);
+        if (!ok || k < 1)
+            return optionError(ERR_NUMBER, val, "AMR_INTERVAL (expected an integer >= 1)");
+        opts.amr_interval = k;
+    } else if (iequals(key, "AMR_MIN_LEVEL")) {
+        const int k = tryParseInt(val, ok);
+        if (!ok || k < 0)
+            return optionError(ERR_NUMBER, val, "AMR_MIN_LEVEL (expected an integer >= 0)");
+        opts.amr_min_level = k;
     } else if (iequals(key, "THETA")) {
         const double th = tryParseDouble(val, ok);
         if (!ok || !std::isfinite(th) || th <= 0.0 || th > 1.0)
@@ -718,6 +738,10 @@ std::span<const char* const> current2DOptionKeys() {
         "LTS_WINDOW_ALIGN",
         "AMR",
         "AMR_TERRAIN_TOL",
+        "AMR_TERRAIN_RATIO",
+        "AMR_SURFACE_TOL",
+        "AMR_INTERVAL",
+        "AMR_MIN_LEVEL",
         "FRONT_REBUILD",
         "LAZY_SOURCE_LANDING",
         "INFIL_MEMORY",

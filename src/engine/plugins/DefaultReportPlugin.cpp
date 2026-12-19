@@ -1663,6 +1663,15 @@ void DefaultReportPlugin::write_results(std::FILE* f, const SimulationContext& c
                                          static_cast<double>(total));
                 }
             }
+            // AMR DYNAMIC: how the run mesh moved (populated only for a dynamic run).
+            if (mb2.amr_adapts >= 0) {
+                srow("AMR Adapts ...............", mb2.amr_adapts);
+                srow("AMR Families Joined ......", mb2.amr_families_joined);
+                srow("AMR Leaves Split .........", mb2.amr_families_split);
+                srow("AMR Marks Refused ........", mb2.amr_refused);
+                std::fprintf(f, "\n  AMR Run Cells min/max ....%7d /%6d", mb2.amr_cells_min,
+                             mb2.amr_cells_max);
+            }
         }
 
 #ifdef OPENSWMM_HAS_2D

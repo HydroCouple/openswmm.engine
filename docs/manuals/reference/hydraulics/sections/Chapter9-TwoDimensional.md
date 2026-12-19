@@ -2691,7 +2691,11 @@ occupancy share of each local-time-stepping tier. Those last two are the
 diagnostic for the two performance mechanisms of §9.5.6 and §9.5.7: a
 mesh with 100 % active cells is telling you the active set is not
 helping, and a tier histogram concentrated in tier 0 is telling you the
-same about local time stepping.
+same about local time stepping. A run under `[2D_OPTIONS] AMR DYNAMIC`
+adds the adapts that changed the run mesh, the families joined and leaves
+split, the coarsening marks the tree's closure refused, and the fewest and
+most run cells; its substep counters sum over the marchers the adapts
+replaced.
 
 Per-cell results — depth, free-surface elevation, velocity, gradients,
 maximum-depth and maximum-velocity envelopes, cumulative volume and a

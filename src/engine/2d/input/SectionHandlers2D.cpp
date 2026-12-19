@@ -173,6 +173,14 @@ std::string format2DOptionValue(const SolverOptions2D& opts, const std::string& 
         return opts.amr == 1 ? "DYNAMIC" : "OFF";
     if (iequals(key, "AMR_TERRAIN_TOL"))
         return fmt_g(opts.amr_terrain_tol);
+    if (iequals(key, "AMR_TERRAIN_RATIO"))
+        return fmt_g(opts.amr_terrain_ratio);
+    if (iequals(key, "AMR_SURFACE_TOL"))
+        return fmt_g(opts.amr_surface_tol);
+    if (iequals(key, "AMR_INTERVAL"))
+        return std::to_string(opts.amr_interval);
+    if (iequals(key, "AMR_MIN_LEVEL"))
+        return std::to_string(opts.amr_min_level);
     if (iequals(key, "FRONT_REBUILD"))
         return opts.front_rebuild < 0 ? "AUTO" : (opts.front_rebuild ? "YES" : "NO");
     if (iequals(key, "LAZY_SOURCE_LANDING"))

@@ -418,7 +418,11 @@ and in `h5py`:
   `Mesh2_face_species_conc` (faces × species) — each present only when its
   group is selected by `REPORT_2D_VARIABLES`. A model with a
   `[2D_FROZEN_GROUND]` section adds `Mesh2_face_frozen_fraction` and
-  `Mesh2_face_frozen_ground_temperature` to the infiltration group.
+  `Mesh2_face_frozen_ground_temperature` to the infiltration group. A run
+  under `[2D_OPTIONS] AMR DYNAMIC` adds `Mesh2_face_level` (8-bit integer):
+  the refinement-tree level of the run cell that covers each authored face,
+  negative (-level - 1) when that cell is a green closure half, so a frame in
+  which nothing is coarsened shows the authored levels.
 - **Groundwater**, when the mesh carries an aquifer and the `GROUNDWATER`
   group is selected: `Mesh2_face_gw_table_elev`, `Mesh2_face_gw_hg`
   (saturated thickness), `Mesh2_face_gw_hu` (unsaturated storage),

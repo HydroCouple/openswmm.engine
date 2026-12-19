@@ -145,6 +145,8 @@ extern "C" {
 #define OPENSWMM_GPU_CAP_SEALED_LIDS (1ull << 14)     /**< coupled nodes with a sealed lid */
 #define OPENSWMM_GPU_CAP_SWE_HANCOCK (1ull << 15)     /**< ORDER2_TIME_SCHEME HANCOCK */
 #define OPENSWMM_GPU_CAP_WINDOW_ALIGN (1ull << 16)    /**< LTS_WINDOW_ALIGN YES */
+#define OPENSWMM_GPU_CAP_AMR_DYNAMIC                                                               \
+    (1ull << 17) /**< AMR DYNAMIC: the run mesh changes between advances */
 /** @} */
 
 /** GPU vendor / backend identifier reported by a plugin. */

@@ -1466,6 +1466,14 @@ if(OPENSWMM_BUILD_2D)
     # AMR A2': [2D_REFINEMENT] through the parser, the .inp/.2dm/GeoPackage writers, the check
     # at initialize and the swmm_2d_forest_* / swmm_2d_refinement_* C API.
     add_gtest_unit(test_engine_2d_amr_refinement_io test_2d_amr_refinement_io.cpp)
+    # AMR A3': the run mesh of the forest's leaves over the authored mesh, pinned cells and
+    # the mesh-side family rule (geometry only).
+    add_gtest_unit(test_engine_2d_amr_run_mesh test_2d_amr_run_mesh.cpp)
+    # AMR A3': state transfer between run meshes (volume exact, η* split, momentum rules).
+    add_gtest_unit(test_engine_2d_amr_transfer test_2d_amr_transfer.cpp)
+    # AMR A3': AMR DYNAMIC through the router and the engine (R1' identity, 1,000 forced
+    # adapts under rain, a stage boundary and a coupled node, lake at rest, dam-break front).
+    add_gtest_unit(test_engine_2d_amr_dynamic test_2d_amr_dynamic.cpp)
     # X3-P3 LTS_WINDOW_ALIGN: the key, its writers, the capability bit, the schedule the engine
     # reports under it and its checkpoint identity (the marcher gates sit with the LTS fixtures
     # in test_engine_2d_units_and_options).
