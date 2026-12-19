@@ -107,7 +107,8 @@ std::vector<Change> comparePartitions(sqlite3* db, const std::string& from_parti
  * @brief Compare two references.
  *
  * @details A revision compared with one of its parents returns the rows stored in prov_changes
- *          at commit; anything else is compared now.
+ *          at commit; anything else is compared now. The working copy is compared with the
+ *          renames its uncommitted journal entries name.
  *
  * @param[in] db Open database with the provenance tables.
  * @param[in] from_ref Revision, scenario, milestone or run; empty for the working copy's base.

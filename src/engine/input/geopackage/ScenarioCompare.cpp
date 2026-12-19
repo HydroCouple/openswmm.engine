@@ -798,7 +798,7 @@ std::vector<Change> compare(sqlite3* db, const std::string& from_ref, const std:
         return sqlite3_step(s.get()) == SQLITE_ROW ? textOf(s.get(), 0) : std::string();
     };
     if (to_ref.empty())
-        return comparePartitions(db, snapshotOf(from), kWorkingCopy);
+        return comparePartitions(db, snapshotOf(from), kWorkingCopy, journalRenames(db));
     const std::string to = resolve(db, to_ref);
     auto parent = prepare(db, "SELECT 1 FROM prov_revision_parents WHERE revision_id = ?1 AND "
                               "parent_id = ?2");

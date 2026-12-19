@@ -168,6 +168,77 @@ CommitResult commit(sqlite3* db, const std::string& message, const Actor& who,
  */
 CommitResult storeSnapshot(sqlite3* db, const std::string& partition, const ObjectHashes& objects);
 
+/// One entry of the intent journal.
+struct JournalEntry {
+    std::string session;       ///< Editing session that wrote it.
+    int seq = 0;               ///< Position in the session, from 1.
+    std::string at;            ///< UTC time it was appended.
+    std::string actor;         ///< Author.
+    std::string agent_session; ///< Script or AI agent acting for the author; empty when none.
+    std::string description;   ///< The command's text, or a tool name and its arguments.
+    std::string object_refs;   ///< JSON array of {kind, id}; empty when none.
+    bool undone = false;       ///< The command was undone and is in no revision.
+    std::string revision_id;   ///< Revision that committed it; empty while uncommitted.
+};
+
+/**
+ * @brief Append one edit to the intent journal.
+ *
+ * @details The journal explains changes; it is never used to rebuild a model. An object
+ *          reference may carry `"renamed_from": "<old ID>"`, which lets compare pair a renamed
+ *          object whose content changed too.
+ *
+ * @param[in,out] db Open writable database, not in a transaction.
+ * @param[in] session ID of the editing session, chosen by the caller.
+ * @param[in] description What was done, in the modeler's words.
+ * @param[in] object_refs_json JSON array of objects with text members, such as
+ *     `[{"kind": "node", "id": "J12"}]`; may be empty.
+ * @param[in] who Author (required) and agent session.
+ * @return The entry's position in its session, from 1.
+ * @throws HistoryError Invalid.
+ */
+int journalAppend(sqlite3* db, const std::string& session, const std::string& description,
+                  const std::string& object_refs_json, const Actor& who);
+
+/**
+ * @brief Flag the session's newest standing uncommitted entry as undone.
+ * @param[in,out] db Open writable database, not in a transaction.
+ * @param[in] session ID of the editing session.
+ * @return The entry's position; 0 when the session has none, for example because its newest
+ *     entry is committed. An undo of a committed edit is a new edit: append it.
+ */
+int journalUndo(sqlite3* db, const std::string& session);
+
+/**
+ * @brief Clear the undone flag of the entry that was undone last.
+ * @param[in,out] db Open writable database, not in a transaction.
+ * @param[in] session ID of the editing session.
+ * @return The entry's position; 0 when nothing can be redone, as after a new entry.
+ */
+int journalRedo(sqlite3* db, const std::string& session);
+
+/**
+ * @brief The journal entries of a revision, or the uncommitted ones.
+ * @param[in] db Open database.
+ * @param[in] revision_id Revision ID; empty for the entries no revision holds yet.
+ * @return The entries by time, session and position, undone ones included.
+ */
+std::vector<JournalEntry> journal(sqlite3* db, const std::string& revision_id);
+
+/**
+ * @brief A commit message drafted from the uncommitted entries that stand.
+ * @param[in] db Open database.
+ * @return Their descriptions, joined with "; "; empty when there are none.
+ */
+std::string journalDraft(sqlite3* db);
+
+/**
+ * @brief The renames the uncommitted entries that stand name in their object references.
+ * @param[in] db Open database.
+ * @return One rename an object; two renames of one object in a row are joined.
+ */
+std::vector<Rename> journalRenames(sqlite3* db);
+
 /// What a run's row says about the model it used.
 struct RunLink {
     std::string model_hash;     ///< Canonical hash of the model the run used.

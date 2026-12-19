@@ -38,6 +38,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -274,6 +275,117 @@ inline TableQuery tableQuery(sqlite3* db, const TableSpec& spec) {
     for (const auto& c : q.columns)
         q.select_list += ", \"" + c + "\"";
     return q;
+}
+
+/// Read a JSON array of flat objects, such as [{"kind": "node", "id": "J1"}]. Only text
+/// members are kept; numbers, true, false and null are read and dropped.
+/// @return The objects, or nothing when the text is not such an array.
+inline std::optional<std::vector<std::map<std::string, std::string>>>
+parseObjectRefs(const std::string& json) {
+    std::size_t i = 0;
+    auto space = [&] {
+        while (i < json.size() && std::strchr(" \t\r\n", json[i]))
+            ++i;
+    };
+    auto eat = [&](char c) {
+        space();
+        if (i < json.size() && json[i] == c) {
+            ++i;
+            return true;
+        }
+        return false;
+    };
+    auto text = [&](std::string& out) {
+        space();
+        if (i >= json.size() || json[i] != '"')
+            return false;
+        for (++i; i < json.size() && json[i] != '"'; ++i) {
+            if (json[i] != '\\') {
+                out += json[i];
+                continue;
+            }
+            if (++i >= json.size())
+                return false;
+            switch (json[i]) {
+            case 'n':
+                out += '\n';
+                break;
+            case 't':
+                out += '\t';
+                break;
+            case 'r':
+                out += '\r';
+                break;
+            case 'b':
+                out += '\b';
+                break;
+            case 'f':
+                out += '\f';
+                break;
+            case 'u': {
+                // \uXXXX as UTF-8; surrogate pairs are not joined.
+                if (i + 4 >= json.size())
+                    return false;
+                const unsigned code =
+                    static_cast<unsigned>(std::strtoul(json.substr(i + 1, 4).c_str(), nullptr, 16));
+                i += 4;
+                if (code < 0x80) {
+                    out += static_cast<char>(code);
+                } else if (code < 0x800) {
+                    out += static_cast<char>(0xC0 | (code >> 6));
+                    out += static_cast<char>(0x80 | (code & 0x3F));
+                } else {
+                    out += static_cast<char>(0xE0 | (code >> 12));
+                    out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+                    out += static_cast<char>(0x80 | (code & 0x3F));
+                }
+                break;
+            }
+            default:
+                out += json[i]; // \" \\ \/
+            }
+        }
+        return i < json.size() && json[i++] == '"';
+    };
+    std::vector<std::map<std::string, std::string>> out;
+    if (!eat('['))
+        return std::nullopt;
+    if (!eat(']')) {
+        do {
+            if (!eat('{'))
+                return std::nullopt;
+            std::map<std::string, std::string> object;
+            if (!eat('}')) {
+                do {
+                    std::string name, value;
+                    if (!text(name) || !eat(':'))
+                        return std::nullopt;
+                    space();
+                    if (i < json.size() && json[i] == '"') {
+                        if (!text(value))
+                            return std::nullopt;
+                        object[name] = value;
+                    } else {
+                        const std::size_t start = i;
+                        while (i < json.size() && !std::strchr(",}] \t\r\n", json[i]) &&
+                               json[i] != '{' && json[i] != '[' && json[i] != '"')
+                            ++i;
+                        if (i == start)
+                            return std::nullopt;
+                    }
+                } while (eat(','));
+                if (!eat('}'))
+                    return std::nullopt;
+            }
+            out.push_back(std::move(object));
+        } while (eat(','));
+        if (!eat(']'))
+            return std::nullopt;
+    }
+    space();
+    if (i != json.size())
+        return std::nullopt;
+    return out;
 }
 
 /// A count as 8 bytes, big-endian.

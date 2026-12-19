@@ -401,6 +401,73 @@ TEST(ScenarioHistory, SwitchRefusesASnapshotThatLostItsHash) {
     EXPECT_EQ(scn::status(db.get()).base_revision_id, r2.revision_id);
 }
 
+// The journal says what was done: entries are kept, flagged when undone and tied to the
+// revision that commits them.
+TEST(ScenarioHistory, JournalEntriesAreStoredFlaggedOnUndoAndStampedOnCommit) {
+    Db db(project("journal"));
+    const scn::CommitResult base = scn::commit(db.get(), "Base", kAda);
+    const scn::Actor agent{"Ada Modeler", "mcp-session-9", ""};
+    EXPECT_EQ(scn::journalAppend(db.get(), "s1", "Raised invert of J1 by 0.5 ft",
+                                 R"([{"kind": "node", "id": "J1"}])", kAda),
+              1);
+    EXPECT_EQ(scn::journalAppend(db.get(), "s1", "Bulk-edited roughness on 2 conduits",
+                                 R"([{"kind":"link","id":"C1"},{"kind":"link","id":"C2"}])", agent),
+              2);
+    EXPECT_EQ(scn::journalAppend(db.get(), "s1", "Moved \"O1\"", "", kAda), 3);
+    EXPECT_EQ(scn::journalAppend(db.get(), "s2", "set_option(ALLOW_PONDING, YES)", "[]", agent), 1);
+    EXPECT_EQ(codeOf([&] { scn::journalAppend(db.get(), "s1", "", "", kAda); }),
+              code(scn::Error::Invalid));
+    EXPECT_EQ(codeOf([&] { scn::journalAppend(db.get(), "s1", "x", "{\"kind\": 1}", kAda); }),
+              code(scn::Error::Invalid));
+    EXPECT_EQ(
+        codeOf([&] { scn::journalAppend(db.get(), "s1", "x", "[{\"kind\": \"node\"]", kAda); }),
+        code(scn::Error::Invalid));
+    EXPECT_EQ(codeOf([&] { scn::journalAppend(db.get(), "s1", "x", "", {}); }),
+              code(scn::Error::Invalid));
+
+    auto open = scn::journal(db.get(), "");
+    ASSERT_EQ(open.size(), 4u);
+    EXPECT_EQ(open[1].description, "Bulk-edited roughness on 2 conduits");
+    EXPECT_EQ(open[1].agent_session, "mcp-session-9");
+    EXPECT_EQ(open[1].actor, "Ada Modeler");
+    EXPECT_EQ(open[0].object_refs, R"([{"kind": "node", "id": "J1"}])");
+
+    // Undo flags the newest standing entry; redo clears the flag undone last.
+    EXPECT_EQ(scn::journalUndo(db.get(), "s1"), 3);
+    EXPECT_EQ(scn::journalUndo(db.get(), "s1"), 2);
+    EXPECT_EQ(scn::journalRedo(db.get(), "s1"), 2);
+    EXPECT_EQ(scn::journalDraft(db.get()),
+              "Raised invert of J1 by 0.5 ft; Bulk-edited roughness on 2 conduits; "
+              "set_option(ALLOW_PONDING, YES)");
+    EXPECT_EQ(db.scalar("SELECT group_concat(seq) FROM prov_journal WHERE undone = 1"), "3");
+    EXPECT_EQ(scn::journalUndo(db.get(), "nobody"), 0);
+
+    flipPonding(db.get());
+    const scn::CommitResult next = scn::commit(db.get(), scn::journalDraft(db.get()), kAda);
+    ASSERT_TRUE(next.created);
+    const auto committed = scn::journal(db.get(), next.revision_id);
+    ASSERT_EQ(committed.size(), 3u);
+    for (const auto& entry : committed)
+        EXPECT_FALSE(entry.undone);
+    // The undone entry is in no revision. Redone, it waits for the next commit.
+    open = scn::journal(db.get(), "");
+    ASSERT_EQ(open.size(), 1u);
+    EXPECT_TRUE(open[0].undone);
+    EXPECT_EQ(open[0].seq, 3);
+    EXPECT_EQ(scn::journalDraft(db.get()), "");
+    EXPECT_EQ(scn::journalUndo(db.get(), "s1"), 0) << "a committed entry is not flagged";
+    EXPECT_EQ(scn::journalRedo(db.get(), "s1"), 3);
+    EXPECT_EQ(scn::journalDraft(db.get()), "Moved \"O1\"");
+    // A new entry ends what can be redone.
+    EXPECT_EQ(scn::journalUndo(db.get(), "s1"), 3);
+    EXPECT_EQ(scn::journalAppend(db.get(), "s1", "Added C3", "", kAda), 4);
+    EXPECT_EQ(scn::journalRedo(db.get(), "s1"), 0);
+    EXPECT_EQ(scn::log(db.get(), "")[0].message,
+              "Raised invert of J1 by 0.5 ft; Bulk-edited roughness on 2 conduits; "
+              "set_option(ALLOW_PONDING, YES)");
+    (void)base;
+}
+
 // A project written before the provenance tables: provenance/pre_provenance.gpkg holds a saved
 // model and three runs with their own model copies, two of the saved model (C1 roughness 0.013)
 // and then one of an edited model (0.015). See test_geopackage_run_lifecycle.cpp.

@@ -259,13 +259,15 @@ std::string writeRevision(sqlite3* db, const CommitResult& snapshot, const std::
             bind_text(parent.get(), 3, parents[i]);
             checked_model_step(db, parent.get());
             // What the revision changed, for the history list and the map overlay.
+            // Renames the journal names apply to a commit of the working copy.
             storeChanges(db, id, parents[i],
                          comparePartitions(db,
                                            scalar(db,
                                                   "SELECT snapshot_id FROM prov_revisions WHERE "
                                                   "revision_id = ?1",
                                                   parents[i]),
-                                           snapshot.snapshot_id));
+                                           snapshot.snapshot_id,
+                                           move_head ? journalRenames(db) : std::vector<Rename>{}));
         }
     }
     if (!move_head)
@@ -289,9 +291,10 @@ std::string writeRevision(sqlite3* db, const CommitResult& snapshot, const std::
     }
     writeHead(db, next);
 
-    // Journal entries of this working copy now belong to the revision.
-    auto journal =
-        prepare(db, "UPDATE prov_journal SET revision_id = ?1 WHERE revision_id IS NULL");
+    // Journal entries of this working copy now belong to the revision. An undone entry is in
+    // no revision; it joins the next one when it is redone.
+    auto journal = prepare(db, "UPDATE prov_journal SET revision_id = ?1 WHERE revision_id IS "
+                               "NULL AND undone = 0");
     bind_text(journal.get(), 1, id);
     checked_model_step(db, journal.get());
     return id;
@@ -431,6 +434,132 @@ CommitResult commit(sqlite3* db, const std::string& message, const Actor& who,
     result.created = true;
     transaction.commit();
     return result;
+}
+
+int journalAppend(sqlite3* db, const std::string& session, const std::string& description,
+                  const std::string& object_refs_json, const Actor& who) {
+    if (session.empty() || description.empty())
+        throw HistoryError(Error::Invalid, "a journal entry needs a session and a description");
+    requireAuthor(who);
+    if (!object_refs_json.empty() && !parseObjectRefs(object_refs_json))
+        throw HistoryError(Error::Invalid,
+                           "object_refs is not a JSON array of objects with text members");
+    enable(db);
+    gpkg::Transaction transaction(db);
+    const std::string last =
+        scalar(db, "SELECT max(seq) FROM prov_journal WHERE session_id = ?1", session);
+    const int seq = last.empty() ? 1 : std::stoi(last) + 1;
+    auto row = prepare(db, "INSERT INTO prov_journal (session_id, seq, at, actor, agent_session, "
+                           "description, object_refs) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)");
+    bind_text(row.get(), 1, session);
+    gpkg::bind_int(row.get(), 2, seq);
+    bind_text(row.get(), 3, nowUtc(db));
+    bind_text(row.get(), 4, who.author);
+    bindOptional(row.get(), 5, who.agent_session);
+    bind_text(row.get(), 6, description);
+    bindOptional(row.get(), 7, object_refs_json);
+    checked_model_step(db, row.get());
+    transaction.commit();
+    return seq;
+}
+
+int journalUndo(sqlite3* db, const std::string& session) {
+    gpkg::Transaction transaction(db);
+    const std::string seq = scalar(db,
+                                   "SELECT max(seq) FROM prov_journal WHERE session_id = ?1 AND "
+                                   "undone = 0 AND revision_id IS NULL",
+                                   session);
+    if (seq.empty())
+        return 0;
+    auto flag =
+        prepare(db, "UPDATE prov_journal SET undone = 1 WHERE session_id = ?1 AND seq = ?2");
+    bind_text(flag.get(), 1, session);
+    gpkg::bind_int(flag.get(), 2, std::stoi(seq));
+    checked_model_step(db, flag.get());
+    transaction.commit();
+    return std::stoi(seq);
+}
+
+int journalRedo(sqlite3* db, const std::string& session) {
+    gpkg::Transaction transaction(db);
+    // The entry undone last: the first flagged one after every entry that still stands.
+    const std::string seq = scalar(db,
+                                   "SELECT min(seq) FROM prov_journal WHERE session_id = ?1 AND "
+                                   "undone = 1 AND revision_id IS NULL AND seq > (SELECT "
+                                   "COALESCE(max(seq), 0) FROM prov_journal WHERE session_id = ?1 "
+                                   "AND undone = 0)",
+                                   session);
+    if (seq.empty())
+        return 0;
+    auto flag =
+        prepare(db, "UPDATE prov_journal SET undone = 0 WHERE session_id = ?1 AND seq = ?2");
+    bind_text(flag.get(), 1, session);
+    gpkg::bind_int(flag.get(), 2, std::stoi(seq));
+    checked_model_step(db, flag.get());
+    transaction.commit();
+    return std::stoi(seq);
+}
+
+std::vector<JournalEntry> journal(sqlite3* db, const std::string& revision_id) {
+    std::vector<JournalEntry> out;
+    if (!existingTables(db).count("prov_journal"))
+        return out;
+    auto s = prepare(db, std::string("SELECT session_id, seq, at, actor, agent_session, "
+                                     "description, object_refs, undone, revision_id FROM "
+                                     "prov_journal WHERE ") +
+                             (revision_id.empty() ? "revision_id IS NULL" : "revision_id = ?1") +
+                             " ORDER BY at, session_id, seq");
+    if (!revision_id.empty())
+        bind_text(s.get(), 1, revision_id);
+    while (sqlite3_step(s.get()) == SQLITE_ROW) {
+        JournalEntry e;
+        e.session = textOf(s.get(), 0);
+        e.seq = sqlite3_column_int(s.get(), 1);
+        e.at = textOf(s.get(), 2);
+        e.actor = textOf(s.get(), 3);
+        e.agent_session = textOf(s.get(), 4);
+        e.description = textOf(s.get(), 5);
+        e.object_refs = textOf(s.get(), 6);
+        e.undone = sqlite3_column_int(s.get(), 7) != 0;
+        e.revision_id = textOf(s.get(), 8);
+        out.push_back(std::move(e));
+    }
+    return out;
+}
+
+std::string journalDraft(sqlite3* db) {
+    std::string draft;
+    for (const auto& entry : journal(db, {}))
+        if (!entry.undone)
+            draft += (draft.empty() ? "" : "; ") + entry.description;
+    return draft;
+}
+
+std::vector<Rename> journalRenames(sqlite3* db) {
+    std::vector<Rename> renames;
+    for (const auto& entry : journal(db, {})) {
+        if (entry.undone || entry.object_refs.empty())
+            continue;
+        const auto refs = parseObjectRefs(entry.object_refs);
+        if (!refs)
+            continue;
+        for (const auto& ref : *refs) {
+            const auto kind = ref.find("kind"), id = ref.find("id"),
+                       from = ref.find("renamed_from");
+            if (kind == ref.end() || id == ref.end() || from == ref.end())
+                continue;
+            // A second rename of one object continues the first.
+            bool chained = false;
+            for (auto& r : renames)
+                if (r.kind == kind->second && r.to == from->second) {
+                    r.to = id->second;
+                    chained = true;
+                }
+            if (!chained)
+                renames.push_back({kind->second, from->second, id->second});
+        }
+    }
+    return renames;
 }
 
 std::string modelPartition(sqlite3* db, const std::string& simulation_id) {

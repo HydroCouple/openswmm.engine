@@ -311,6 +311,36 @@ TEST(ScenarioCompare, ARenameWithAnEditNeedsAHint) {
     expectGolden(gpkg, "rename_hint", {{"node", "J2", "J2X"}});
 }
 
+// The journal's rename does the same for the working copy and for the commit.
+TEST(ScenarioCompare, AJournalRenamePairsAnEditedObject) {
+    const fs::path gpkg = project("rename_journal");
+    reimport(gpkg, {{R"(\bJ2\b)", "J2X"}, {R"(^(J2X +)9\.0)", "$018.25"}});
+    {
+        Db db(gpkg);
+        // Renamed twice in the session: J2 to J2A, then J2A to J2X.
+        scn::journalAppend(db.get(), "s1", "Rename J2 to J2A",
+                           R"([{"kind": "node", "id": "J2A", "renamed_from": "J2"}])", kAda);
+        scn::journalAppend(db.get(), "s1", "Rename J2A to J2X",
+                           R"([{"kind": "node", "id": "J2X", "renamed_from": "J2A"}])", kAda);
+        scn::journalAppend(db.get(), "s1", "Lower J2X", R"([{"kind": "node", "id": "J2X"}])", kAda);
+        const auto renames = scn::journalRenames(db.get());
+        ASSERT_EQ(renames.size(), 1u);
+        EXPECT_EQ(renames[0].from, "J2");
+        EXPECT_EQ(renames[0].to, "J2X");
+    }
+    // The same list as the hinted compare, here from compare() and from the commit.
+    {
+        Db db(gpkg);
+        EXPECT_EQ(toJson(scn::compare(db.get(), "", "")),
+                  readFile(kData / "changes_rename_hint.json"));
+    }
+    Db db(gpkg);
+    const std::string base = scn::status(db.get()).base_revision_id;
+    const scn::CommitResult next = scn::commit(db.get(), scn::journalDraft(db.get()), kAda);
+    EXPECT_EQ(toJson(scn::storedChanges(db.get(), next.revision_id, base)),
+              readFile(kData / "changes_rename_hint.json"));
+}
+
 // Point lists report their sizes; rules and text sections get a line diff.
 TEST(ScenarioCompare, ListsAndText) {
     const fs::path gpkg = project("lists_text");
