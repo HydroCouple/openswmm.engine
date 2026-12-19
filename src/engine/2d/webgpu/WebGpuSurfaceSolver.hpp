@@ -218,11 +218,11 @@ private:
     /// #357: per node slot, the units the law asked for and the budget withheld, read back
     /// (asked lo | asked hi | withheld lo | withheld hi).
     std::vector<std::uint32_t> pub_cp_n_;
-    std::vector<double> exch_;             ///< per point: m3 exchanged in the last advance
-    std::vector<double> spill_asked_;      ///< per 1D node: m3 the law asked for, last advance
-    std::vector<double> spill_withheld_;   ///< per 1D node: m3 the budget withheld, last advance
-    double exch_span_ = 0.0;               ///< the advance exch_ covers (s)
-    void pushNodeState();                  ///< held 1D node state → cp_drive_, cp_budget_
+    std::vector<double> exch_;           ///< per point: m3 exchanged in the last advance
+    std::vector<double> spill_asked_;    ///< per 1D node: m3 the law asked for, last advance
+    std::vector<double> spill_withheld_; ///< per 1D node: m3 the budget withheld, last advance
+    double exch_span_ = 0.0;             ///< the advance exch_ covers (s)
+    void pushNodeState();                ///< held 1D node state → cp_drive_, cp_budget_
 
     // Transport rows (WebGpuKernels.hpp kSp* regions; f32 mass). The router edits the rows
     // between advances (aging, decay, reactions, washoff), so they cross both ways each advance.
