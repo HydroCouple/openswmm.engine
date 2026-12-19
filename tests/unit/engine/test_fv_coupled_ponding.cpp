@@ -207,14 +207,16 @@ TEST(FvCoupledPonding, FvAndDynamicWaveAgreeOnThePond) {
 }
 
 namespace {
-std::string pondOnlyDeck(const char* routing, const char* end_time = "00:40:00") {
+std::string pondOnlyDeck(const char* routing, const char* end_time = "00:40:00", bool rk2 = false) {
     std::ostringstream m;
     m << "[OPTIONS]\nFLOW_UNITS CMS\nFLOW_ROUTING " << routing
       << "\nSTART_DATE 01/01/2026\n"
          "START_TIME 00:00:00\nEND_DATE 01/01/2026\nEND_TIME "
       << end_time
       << "\nREPORT_STEP 00:01:00\n"
-         "ROUTING_STEP 2\nALLOW_PONDING YES\n\n"
+         "ROUTING_STEP 2\nALLOW_PONDING YES\n"
+      << (rk2 ? "FV_TIME_INTEGRATION RK2\n" : "")
+      << "\n"
          "[JUNCTIONS]\nJ1 0.0 1.0 0 0 1.0\n\n[OUTFALLS]\nO1 -0.5 FREE NO\n\n"
          "[CONDUITS]\nC1 J1 O1 30.0 0.013 0 0 0\n\n[XSECTIONS]\nC1 CIRCULAR 0.2 0 0 0 1\n\n"
          "[INFLOWS]\nJ1 FLOW IN_TS FLOW 1.0 1.0\n\n"
@@ -227,16 +229,18 @@ std::string pondOnlyDeck(const char* routing, const char* end_time = "00:40:00")
 struct PondOnly {
     double peak_depth = 0.0, max_volume = 0.0, continuity = 0.0;
 };
-PondOnly pondOnly(const char* routing, const char* end_time = "00:40:00") {
+PondOnly pondOnly(const char* routing, const char* end_time = "00:40:00", bool rk2 = false) {
     PondOnly out;
     fs::create_directories(kOut);
     std::string tag = std::string("pond_only_") + routing;
     if (std::string(end_time) != "00:40:00")
         tag += "_ends_ponded";
+    if (rk2)
+        tag += "_rk2";
     const fs::path inp = kOut / (tag + ".inp");
     {
         std::ofstream f(inp);
-        f << pondOnlyDeck(routing, end_time);
+        f << pondOnlyDeck(routing, end_time, rk2);
     }
     SWMM_Engine e = swmm_engine_create();
     EXPECT_EQ(swmm_engine_open(e, inp.string().c_str(), (kOut / (tag + ".rpt")).string().c_str(),
@@ -287,6 +291,18 @@ TEST(FvCoupledPonding, APondingJunctionConservesWithoutAnySurface) {
     const PondOnly fv = pondOnly("FV");
     const PondOnly dw = pondOnly("DYNWAVE");
     EXPECT_LT(std::fabs(fv.continuity), 0.005) << "FV pond created or lost water";
+    EXPECT_NEAR(fv.peak_depth, dw.peak_depth, 0.1) << "pond depth differs between the routers";
+    EXPECT_GT(fv.peak_depth, 1.5) << "the junction never ponded";
+}
+
+// The same junction under FV_TIME_INTEGRATION RK2. Heun averages Uⁿ with the second stage, and a
+// junction that crossed its rim between the two averaged v_full + pond with its carry: the result
+// read as algebraic and the pond was dropped, every step the junction began to pond (Bellinge
+// 04:00-07:00 lost 90 % of its routed water). rkAverage now averages the water itself.
+TEST(FvCoupledPonding, APondingJunctionConservesUnderRk2) {
+    const PondOnly fv = pondOnly("FV", "00:40:00", true);
+    const PondOnly dw = pondOnly("DYNWAVE");
+    EXPECT_LT(std::fabs(fv.continuity), 0.005) << "FV RK2 pond created or lost water";
     EXPECT_NEAR(fv.peak_depth, dw.peak_depth, 0.1) << "pond depth differs between the routers";
     EXPECT_GT(fv.peak_depth, 1.5) << "the junction never ponded";
 }

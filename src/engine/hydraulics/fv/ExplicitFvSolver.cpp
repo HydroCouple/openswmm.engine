@@ -4553,11 +4553,26 @@ void ExplicitFvSolver::rkAverage(const FvStepForcing& forcing) {
     // conserved variable, and averaging head instead would move water in and
     // out of a storage node's non-linear curve. Fixed-head nodes are unaffected
     // — both stages imposed the same head.
+    rk_crossed_.clear();
     for (int n = 0; n < mesh_->n_nodes(); ++n) {
         const auto un = static_cast<std::size_t>(n);
         if (mesh_->node_kind[un] == kNodeVirtual)
             continue;
         if (forcing.node_fixed_head && std::isfinite(forcing.node_fixed_head[un])) {
+            state_->node_head[un] = 0.5 * (rk_node_head_[un] + state_->node_head[un]);
+            continue;
+        }
+        // A pondable junction holds its water as a pond above the v_full base
+        // (which is not water) while it ponds, and as the carry ledger while it
+        // is algebraic. One that crossed its rim between Uⁿ and the second
+        // stage cannot average either form alone: the volume average mixes the
+        // base with water and the carry average misses the pond. Average the
+        // water and settle it after the carry average below.
+        if (const double base = pondBase(un);
+            base > 0.0 && (rk_node_vol_[un] > base) != (state_->node_volume[un] > base)) {
+            const double w0 = rk_carry_[un] + std::max(0.0, rk_node_vol_[un] - base);
+            const double w2 = node_carry_[un] + std::max(0.0, state_->node_volume[un] - base);
+            rk_crossed_.emplace_back(un, 0.5 * (w0 + w2));
             state_->node_head[un] = 0.5 * (rk_node_head_[un] + state_->node_head[un]);
             continue;
         }
@@ -4591,6 +4606,23 @@ void ExplicitFvSolver::rkAverage(const FvStepForcing& forcing) {
     avg_delta(unmet_withdrawal_, rk_unmet_);
     if (water_tracking_)
         water_.averageDelta(rk_water_);
+    // A junction that crossed its rim keeps the second stage's form when the
+    // averaged water allows it: a pond of what the averaged carry leaves, or a
+    // carry of all of it. A carry above v_full would read as a pond whose base
+    // is water (updateNodes), so that water ponds instead.
+    for (const auto& [un, water] : rk_crossed_) {
+        const int n = static_cast<int>(un);
+        const double base = pondBase(un);
+        const double pond = water - node_carry_[un];
+        if (pond > 0.0 && (state_->node_volume[un] > base || water > base)) {
+            state_->node_volume[un] = base + pond;
+            state_->node_head[un] =
+                mesh_->node_invert[un] + nodeDepthFromVolume(n, state_->node_volume[un]);
+        } else {
+            node_carry_[un] = water;
+            state_->node_volume[un] = std::max(0.0, water);
+        }
+    }
     // Publish the accepted carry, not the unaveraged second-stage balance.
     // settleAlgebraicNode treats any excess published volume as real water
     // returning from ponding; a stale value would create it on the next step.

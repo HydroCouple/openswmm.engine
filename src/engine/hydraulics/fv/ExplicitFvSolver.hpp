@@ -1628,6 +1628,9 @@ private:
     std::vector<double> rk_node_vol_, rk_node_head_;
     std::vector<double> rk_exch_, rk_in_, rk_out_, rk_flood_, rk_qint_, rk_carry_;
     std::vector<uint8_t> rk_tpa_; ///< Uⁿ regime latch (issue #156 R4c)
+    /// Pondable junctions that crossed their rim between Uⁿ and the second stage, with the
+    /// average of the water they held at the two (rkAverage).
+    std::vector<std::pair<std::size_t, double>> rk_crossed_;
 
     /// Accept a substep when the post-step stable step is at least this
     /// fraction of the step actually taken.
