@@ -13779,7 +13779,7 @@
    "name": "remove",
    "form": "method",
    "python": "Transects.remove",
-   "doc": "Remove a transect (by index or id), clearing reference sites.",
+   "doc": "Remove a transect (by index or id) that no conduit uses.",
    "c": [
     "swmm_transect_remove"
    ],

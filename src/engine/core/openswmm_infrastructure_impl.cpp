@@ -31,6 +31,7 @@
 #include "../../../include/openswmm/engine/openswmm_infrastructure.h"
 #include "StringCase.hpp"
 #include "ErrorCodes.hpp"
+#include "../edit/ObjectDeleter.hpp"
 #include "../edit/VirtualJunctionOps.hpp"
 #include "../input/PostParseResolver.hpp"
 
@@ -292,7 +293,8 @@ SWMM_ENGINE_API int swmm_transect_rename(SWMM_Engine engine, int idx, const char
     CHECK_HANDLE(engine);
     if (!new_id || new_id[0] == '\0')
         return SWMM_ERR_BADPARAM;
-    auto& ts = to_engine(engine)->context().transects;
+    auto& ctx = to_engine(engine)->context();
+    auto& ts = ctx.transects;
     CHECK_INDEX(idx >= 0 && idx < ts.count());
     const auto ui = static_cast<std::size_t>(idx);
 
@@ -309,33 +311,35 @@ SWMM_ENGINE_API int swmm_transect_rename(SWMM_Engine engine, int idx, const char
             return SWMM_ERR_BADPARAM;
     }
 
+    const std::string prev = ts.names[ui];
     ts.names[ui] = newName;
+
+    // As a street's, a transect is referenced by name after parsing: IRREGULAR links keep it in
+    // links.pump_curve_name, which the writer saves and the section rebuild and roughness lookups
+    // match. The section table the open built for it is matched by name too, by
+    // swmm_link_set_xsect and swmm_transect_delete (#350).
+    for (std::size_t i = 0; i < ctx.links.pump_curve_name.size(); ++i) {
+        if (ctx.links.xsect_shape[i] == openswmm::XsectShape::IRREGULAR &&
+            openswmm::ieq(ctx.links.pump_curve_name[i], prev))
+            ctx.links.pump_curve_name[i] = newName;
+    }
+    if (ui < ctx.transect_tables.size() && ctx.transect_tables[ui].name == prev)
+        ctx.transect_tables[ui].name = newName;
     return SWMM_OK;
 }
 
 SWMM_ENGINE_API int swmm_transect_remove(SWMM_Engine engine, int idx) {
     CHECK_HANDLE(engine);
-    auto& ts = to_engine(engine)->context().transects;
+    auto& ctx = to_engine(engine)->context();
+    CHECK_EDITABLE(ctx);
     // Out-of-range is a no-op SWMM_OK (mirrors pattern mutation API).
-    if (idx < 0 || idx >= ts.count())
+    if (idx < 0 || idx >= ctx.transects.count())
         return SWMM_OK;
-    const auto ui = static_cast<std::size_t>(idx);
-
-    ts.names.erase(ts.names.begin() + ui);
-    ts.comments.erase(ts.comments.begin() + ui);
-    ts.n_left.erase(ts.n_left.begin() + ui);
-    ts.n_right.erase(ts.n_right.begin() + ui);
-    ts.n_channel.erase(ts.n_channel.begin() + ui);
-    ts.x_left_bank.erase(ts.x_left_bank.begin() + ui);
-    ts.x_right_bank.erase(ts.x_right_bank.begin() + ui);
-    ts.x_left_encroachment.erase(ts.x_left_encroachment.begin() + ui);
-    ts.x_right_encroachment.erase(ts.x_right_encroachment.begin() + ui);
-    ts.x_factor.erase(ts.x_factor.begin() + ui);
-    ts.y_factor.erase(ts.y_factor.begin() + ui);
-    ts.length_factor.erase(ts.length_factor.begin() + ui);
-    ts.stations.erase(ts.stations.begin() + ui);
-    ts.elevations.erase(ts.elevations.begin() + ui);
-
+    // A transect a conduit draws stays: the conduit would name a missing transect, and the saved
+    // model would not open (#350). An unused one goes as swmm_transect_delete removes it.
+    if (!openswmm::edit::analyze_transect_impact(ctx, idx).entries.empty())
+        return SWMM_ERR_DEPENDENCY;
+    openswmm::edit::delete_transect(ctx, idx);
     return SWMM_OK;
 }
 

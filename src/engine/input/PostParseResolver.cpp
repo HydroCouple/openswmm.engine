@@ -1380,6 +1380,23 @@ void load_external_rain_files(SimulationContext& ctx) {
     load_external_rain_files_impl(ctx, file_cache);
 }
 
+int conduit_transect(const SimulationContext& ctx, int j) {
+    const auto uj = static_cast<std::size_t>(j);
+    if (ctx.links.xsect_shape[uj] != XsectShape::IRREGULAR)
+        return -1;
+    const int ti = ctx.links.xsect_curve[uj];
+    const bool in_store = ti >= 0 && ti < ctx.transects.count();
+    const std::string& name = ctx.links.pump_curve_name[uj];
+    if (name.empty())
+        return in_store ? ti : -1;
+    if (in_store && ieq(ctx.transects.names[static_cast<std::size_t>(ti)], name))
+        return ti;
+    for (int t = 0; t < ctx.transects.count(); ++t)
+        if (ieq(ctx.transects.names[static_cast<std::size_t>(t)], name))
+            return t;
+    return -1;
+}
+
 /**
  * @brief Resolve effective conduit Manning roughness for the current routing/section model.
  *
@@ -1413,7 +1430,7 @@ double conduit_manning_n(const SimulationContext& ctx, int j) {
     // n_conduit/n_transect — e.g. user5's LIB transects (conduit n=0.014 vs
     // transect n=0.04) conveyed ~2.9× too much flow; 50-transects authors 1.0
     // against a transect n of 0.1.
-    const int ti = (shape == XsectShape::IRREGULAR) ? ctx.links.xsect_curve[uj] : -1;
+    const int ti = conduit_transect(ctx, j);
     if (ti >= 0 && static_cast<std::size_t>(ti) < ctx.transects.n_channel.size()) {
         const double nch = ctx.transects.n_channel[static_cast<std::size_t>(ti)];
         if (nch > 0.0)
@@ -1468,9 +1485,7 @@ double conduit_true_length(const SimulationContext& ctx, int j) {
     if (cr < 0)
         return 0.0;
     const double len = ctx.link_subtypes.conduits.length[static_cast<std::size_t>(cr)];
-    if (ctx.links.xsect_shape[uj] != XsectShape::IRREGULAR)
-        return len;
-    const int ti = ctx.links.xsect_curve[uj];
+    const int ti = conduit_transect(ctx, j);
     if (ti < 0 || static_cast<std::size_t>(ti) >= ctx.transects.length_factor.size())
         return len;
     const double lf = ctx.transects.length_factor[static_cast<std::size_t>(ti)];

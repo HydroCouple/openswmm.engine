@@ -343,6 +343,23 @@ int take_cheb_slot(SimulationContext& ctx, int j, bool reuse_own);
 void release_cheb_slot(SimulationContext& ctx, int slot);
 
 /**
+ * @brief The transect an IRREGULAR conduit draws, found by the name it holds.
+ *
+ * @details The conduit names its transect in @c links.pump_curve_name;
+ *          @c links.xsect_curve is the index of its section table, which is
+ *          the transect's index for every table the open built, so it is
+ *          tried first. A transect added, removed or renamed after open is
+ *          found by name (#350). A conduit holding no name keeps its table
+ *          index.
+ *
+ * @param ctx Simulation context.
+ * @param j   Existing link index.
+ * @return The index in @c ctx.transects, or -1 for a link that is not
+ *         IRREGULAR or whose transect is not in the store.
+ */
+int conduit_transect(const SimulationContext& ctx, int j);
+
+/**
  * @brief The Manning's n a conduit actually routes with, before any Courant
  *        lengthening adjustment — legacy conduit_validate's @c roughness.
  *

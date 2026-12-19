@@ -358,7 +358,9 @@ SWMM_ENGINE_API int swmm_transect_clear_stations(SWMM_Engine engine, int idx);
  * @brief Rename an existing transect.
  *
  * @details Refuses on collision with another existing transect name (case
- *          insensitive); same-name is a no-op SWMM_OK.
+ *          insensitive); same-name is a no-op SWMM_OK. The IRREGULAR links that
+ *          name the transect, and the section table built for it at open, take
+ *          the new name.
  *
  * @param[in] engine Engine handle.
  * @param[in] idx Zero-based transect index.
@@ -376,19 +378,21 @@ SWMM_ENGINE_API int swmm_transect_rename(SWMM_Engine engine, int idx, const char
  * @brief Remove a transect by index.
  *
  * @details Out-of-range indices are a SWMM_OK no-op (mirrors the pattern
- *          mutation API — see test_pattern_mutation_api.cpp). Remaining
- *          transects preserve their relative order; their indices shift
- *          down by one.
+ *          mutation API — see test_pattern_mutation_api.cpp). A transect an
+ *          IRREGULAR conduit uses is not removed. An unused one is removed as
+ *          swmm_transect_delete() removes it: its section table goes too, and
+ *          the remaining transects keep their relative order, their indices
+ *          shifting down by one.
  *
  * @param[in] engine Engine handle.
  * @param[in] idx Zero-based transect index.
- * @returns SWMM_OK on success, or an error code.
+ * @returns SWMM_OK on success; SWMM_ERR_DEPENDENCY when a conduit uses the
+ *          transect (nothing changed); or another error code.
  *
  *
- * @note A null engine returns SWMM_ERR_BADHANDLE. No lifecycle guard in this wrapper; authoring
- *     edits do not generally rebuild running hydraulic/geometry caches. Out-of-range indices
- *     succeed without mutation. Erases only the transect arrays; does not nullify/renumber
- *     referring link cross-sections. Use swmm_transect_delete() for cascaded reference repair.
+ * @note A null engine returns SWMM_ERR_BADHANDLE. Allowed while BUILDING or OPENED, otherwise
+ *     SWMM_ERR_LIFECYCLE. Out-of-range indices succeed without mutation. Use
+ *     swmm_transect_delete() to remove a transect in use, its conduits falling back to CIRCULAR.
  */
 SWMM_ENGINE_API int swmm_transect_remove(SWMM_Engine engine, int idx);
 

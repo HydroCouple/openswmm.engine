@@ -1827,7 +1827,7 @@ CascadeResult delete_transect(SimulationContext& ctx, int transect_idx) {
     // — missing one here leaves every transect past the deleted index reading
     // its neighbour's value for that field (comments/encroachments/Lfactor
     // were missed once and the writer then emitted the wrong Lfactor for all
-    // of them). swmm_transect_remove keeps its own complete copy of this list.
+    // of them). swmm_transect_remove removes an unused transect through here too.
     erase_ts(ctx.transects.names);
     erase_ts(ctx.transects.comments);
     erase_ts(ctx.transects.n_left);

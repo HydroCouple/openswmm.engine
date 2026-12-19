@@ -47,6 +47,7 @@
 #include "../hydraulics/XSectBatch.hpp" // xsect::getWofY
 #include "../hydraulics/Transect.hpp"   // shape / street geometry tables
 #include "../hydraulics/Street.hpp"
+#include "../input/PostParseResolver.hpp"     // conduit_transect — a conduit's transect by name
 #include "../transport/TransportPolicy.hpp"   // E2: Domain x Species matrix block
 #include "../2d/quality/SurfaceQuality2D.hpp" // S7: 2D Surface Washoff Summary
 #include "../2d/data/MeshData.hpp"
@@ -730,7 +731,7 @@ void DefaultReportPlugin::write_preamble(std::FILE* f, const SimulationContext& 
                     double n_rep = (cr >= 0) ? CD.roughness[static_cast<size_t>(cr)] : 0.01;
                     if (cr >= 0 &&
                         ctx.links.xsect_shape[static_cast<size_t>(i)] == XsectShape::IRREGULAR) {
-                        const int ti = ctx.links.xsect_curve[static_cast<size_t>(i)];
+                        const int ti = openswmm::input::conduit_transect(ctx, i);
                         if (ti >= 0 && static_cast<size_t>(ti) < ctx.transects.n_channel.size() &&
                             ctx.transects.n_channel[static_cast<size_t>(ti)] > 0.0)
                             n_rep = ctx.transects.n_channel[static_cast<size_t>(ti)];
