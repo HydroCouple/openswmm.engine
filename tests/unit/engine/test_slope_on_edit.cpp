@@ -25,7 +25,9 @@
  *          the model as opened. Each test edits an opened model, saves it, runs it, then opens the
  *          saved model and runs that: the slopes, the Link Summary, the Link Flow Summary and the
  *          binary output must match. An edit that turns a conduit adverse changes the slope's sign
- *          only: the conduit keeps its ends (a reopened model reverses it). An invert edit finds the
+ *          only: the conduit keeps its ends until a run starts, which reverses it as the open of the
+ *          saved model does (#358); the run reports its flow in the authored direction, negative when
+ *          the water runs against it. An invert edit finds the
  *          conduits on its node through an index of the links on each node; the tests that change
  *          the topology after the index was built keep both counts where they were, so only the
  *          index's own invalidation can catch the change. Files are written to
@@ -274,10 +276,12 @@ TEST(SlopeOnEdit, AnEditThatTurnsAConduitAdverseKeepsItsEnds) {
         EXPECT_EQ(to, node_of(e, "J3"));
     };
     const auto s = edit_and_reopen(kInp, edit, {"C3", "C4"});
-    // The reopened model reverses C3 under DYNWAVE; in place it keeps its ends and a negative slope.
+    // The reopened model reverses C3 under DYNWAVE; in place it keeps its ends and a negative slope
+    // until the run starts, which reverses it the same way (#358).
     EXPECT_GT(s.reopened.at("C3"), 0.0);
     EXPECT_EQ(s.in_place.at("C3"), -s.reopened.at("C3"));
     EXPECT_EQ(s.in_place.at("C4"), s.reopened.at("C4"));
+    expect_same_runs();
 }
 
 TEST(SlopeOnEdit, AZeroDropTakesTheSavedModelsFloorWithoutANewWarning) {
@@ -491,6 +495,141 @@ TEST(SlopeOnEdit, AnInvertEditAfterASplitRefreshesTheNewConduit) {
         EXPECT_EQ(s.in_place.at(l), s.reopened.at(l)) << l;
     // The split puts V1 after the outfalls; the saved model lists it with the junctions, so the
     // binary outputs order the nodes differently.
+    expect_same_link_reports();
+}
+
+// ---------------------------------------------------------------------------------------------
+// #358: a run started from the engine that was edited reverses each adverse conduit as the open of
+// the saved model does.
+// ---------------------------------------------------------------------------------------------
+
+/// kInp with its one line @p from replaced by @p to, written to the running test's folder as
+/// @p name; returns its path.
+std::string variant(const std::string& from, const std::string& to, const std::string& name) {
+    std::string text = bytes(kInp);
+    const auto at = text.find(from);
+    EXPECT_NE(at, std::string::npos) << from;
+    EXPECT_EQ(text.find(from, at + 1), std::string::npos) << from;
+    if (at != std::string::npos)
+        text.replace(at, from.size(), to);
+    const std::string path = out_path(name);
+    std::ofstream(path, std::ios::binary) << text;
+    return path;
+}
+
+/// kInp with J3 raised above J4, so the open reverses C3.
+std::string adverse_model() {
+    return variant("J3      10     5", "J3      11.5   5", "adverse.inp");
+}
+
+TEST(SlopeOnEdit, AnAdverseConduitRunsReversedWithItsOffsetsLossesAndInitialFlow) {
+    const auto edit = [](SWMM_Engine e) {
+        const int c3 = link_of(e, "C3");
+        ASSERT_EQ(swmm_link_set_offset_up(e, c3, 0.5), SWMM_OK);
+        ASSERT_EQ(swmm_link_set_offset_dn(e, c3, 0.25), SWMM_OK);
+        ASSERT_EQ(swmm_link_set_loss_coeff(e, c3, 0.5, 1.0, 0.0), SWMM_OK);
+        ASSERT_EQ(swmm_link_set_initial_flow(e, c3, 1.5), SWMM_OK);
+        ASSERT_EQ(swmm_node_set_invert_elev(e, node_of(e, "J3"), 12.0), SWMM_OK);
+    };
+    const auto s = edit_and_reopen(kInp, edit, {"C3"});
+    EXPECT_GT(s.reopened.at("C3"), 0.0);
+    EXPECT_EQ(s.in_place.at("C3"), -s.reopened.at("C3"));
+    expect_same_runs();
+}
+
+TEST(SlopeOnEdit, AnEditThatTurnsAConduitTheOpenReversedDownhillRunsItAsAuthored) {
+    const std::string inp = adverse_model();
+    const auto edit = [](SWMM_Engine e) {
+        ASSERT_EQ(swmm_node_set_invert_elev(e, node_of(e, "J3"), 10.0), SWMM_OK);
+    };
+    const auto s = edit_and_reopen(inp.c_str(), edit, {"C3"});
+    EXPECT_GT(s.reopened.at("C3"), 0.0);
+    EXPECT_EQ(s.in_place.at("C3"), -s.reopened.at("C3"));
+    expect_same_runs();
+}
+
+TEST(SlopeOnEdit, ARestoredModelRunsAsTheSavedModel) {
+    const std::string inp = adverse_model();
+    const auto edit = [](SWMM_Engine e) {
+        int restored = 0;
+        ASSERT_EQ(swmm_links_restore_authored_orientation(e, &restored), SWMM_OK);
+        EXPECT_EQ(restored, 1);
+    };
+    const auto s = edit_and_reopen(inp.c_str(), edit, {"C3"});
+    EXPECT_GT(s.reopened.at("C3"), 0.0);
+    EXPECT_EQ(s.in_place.at("C3"), -s.reopened.at("C3"));
+    expect_same_runs();
+}
+
+TEST(SlopeOnEdit, AnAdverseConduitUnderFvRunsAsTheSavedModel) {
+    const std::string inp =
+        variant("FLOW_ROUTING         DYNWAVE", "FLOW_ROUTING         FV", "fv.inp");
+    const auto edit = [](SWMM_Engine e) {
+        ASSERT_EQ(swmm_node_set_invert_elev(e, node_of(e, "J3"), 11.5), SWMM_OK);
+    };
+    const auto s = edit_and_reopen(inp.c_str(), edit, {"C3"});
+    EXPECT_GT(s.reopened.at("C3"), 0.0);
+    EXPECT_EQ(s.in_place.at("C3"), -s.reopened.at("C3"));
+    expect_same_runs();
+}
+
+TEST(SlopeOnEdit, AnAdverseDummyConduitStaysUnreversed) {
+    const auto edit = [](SWMM_Engine e) {
+        ASSERT_EQ(swmm_link_set_xsect(e, link_of(e, "C3"), SWMM_XSECT_DUMMY, 0.0, 0.0, 0.0, 0.0),
+                  SWMM_OK);
+        ASSERT_EQ(swmm_node_set_invert_elev(e, node_of(e, "J3"), 11.5), SWMM_OK);
+    };
+    const auto s = edit_and_reopen(kInp, edit, {"C3"});
+    // The open never reverses a DUMMY conduit, so neither does the run.
+    EXPECT_LT(s.reopened.at("C3"), 0.0);
+    EXPECT_EQ(s.in_place.at("C3"), s.reopened.at("C3"));
+    expect_same_runs();
+}
+
+/// The code swmm_engine_initialize returns for the model @p inp opened as @p tag, closed after.
+int initialize_code(const std::string& inp, const std::string& tag,
+                    const std::function<void(SWMM_Engine)>& edit) {
+    SWMM_Engine e = nullptr;
+    EXPECT_EQ(open_model(inp, tag, &e), SWMM_OK);
+    if (e == nullptr)
+        return SWMM_ERR_BADHANDLE;
+    edit(e);
+    if (tag == "open")
+        EXPECT_EQ(swmm_model_write(e, out_path("saved.inp").c_str()), SWMM_OK);
+    const int rc = swmm_engine_initialize(e);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    return rc;
+}
+
+TEST(SlopeOnEdit, AnAdverseConduitUnderKinwaveIsRefusedAsInTheSavedModel) {
+    const std::string inp =
+        variant("FLOW_ROUTING         DYNWAVE", "FLOW_ROUTING         KINWAVE", "kinwave.inp");
+    const auto edit = [](SWMM_Engine e) {
+        ASSERT_EQ(swmm_node_set_invert_elev(e, node_of(e, "J3"), 11.5), SWMM_OK);
+    };
+    // Kinematic wave reverses nothing and refuses an adverse conduit (ERROR 115), in place as in
+    // the saved model.
+    const int in_place = initialize_code(inp, "open", edit);
+    const int reopened = initialize_code(out_path("saved.inp"), "reopened", [](SWMM_Engine) {});
+    EXPECT_NE(reopened, SWMM_OK);
+    EXPECT_EQ(in_place, reopened);
+    EXPECT_TRUE(report_has(out_path("reopened.rpt"), "ERROR 115"));
+    EXPECT_TRUE(report_has(out_path("open.rpt"), "ERROR 115"));
+}
+
+TEST(SlopeOnEdit, AnAdverseConduitBesideAVirtualJunctionRunsAsTheSavedModel) {
+    const auto edit = [](SWMM_Engine e) {
+        ASSERT_EQ(swmm_conduit_split(e, link_of(e, "C1"), 0.5, "V1", "C1B", 0, nullptr, nullptr),
+                  SWMM_OK);
+        // O1 above V1: C1B runs uphill, and V1 becomes a sag between two conduits draining into it.
+        ASSERT_EQ(swmm_node_set_invert_elev(e, node_of(e, "O1"), 10.0), SWMM_OK);
+    };
+    const auto s = edit_and_reopen(kInp, edit, {"C1", "C1B"});
+    EXPECT_GT(s.reopened.at("C1B"), 0.0);
+    EXPECT_EQ(s.in_place.at("C1B"), -s.reopened.at("C1B"));
+    EXPECT_EQ(s.in_place.at("C1"), s.reopened.at("C1"));
+    // The split puts V1 after the outfalls; the saved model lists it with the junctions.
     expect_same_link_reports();
 }
 

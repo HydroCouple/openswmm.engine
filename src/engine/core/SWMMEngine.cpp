@@ -1415,6 +1415,13 @@ int SWMMEngine::initialize() noexcept {
     // which is broken into its own four legs.
     const auto _pt_state0 = perf::now();
 
+    // An edit in an opened model never reverses a conduit it makes adverse, and an editing host
+    // may have undone the open's reversals: reverse them now, as the open of the saved model
+    // would, so the run routes the model the file describes (#358). Before the link state is
+    // seeded from each conduit's (reversed) initial flow and the solvers read the conduit ends;
+    // nothing on a model as opened.
+    input::reverse_adverse_conduits(ctx_);
+
     // Apply initial depths/flows from input (all defaults already in NodeData etc.)
     // reset_state() applies init_depth to depth/old_depth/head but volumes need
     // separate computation using node geometry tables.

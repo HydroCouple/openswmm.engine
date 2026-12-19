@@ -132,6 +132,20 @@ bool needs_authored_conversion(const SimulationContext& ctx);
 int restore_authored_orientation(SimulationContext& ctx);
 
 /**
+ * @brief Reverse every conduit the open would reverse for an adverse slope: under DYNWAVE or FV,
+ *        each non-DUMMY conduit whose stored slope is negative (#358).
+ *
+ * @details The open reverses such a conduit (node1/node2, offset1/offset2, q0 sign, inlet/outlet
+ *          losses, slope sign, direction). An edit in an opened model keeps the conduit's ends
+ *          and changes the sign of its slope only, and restore_authored_orientation() undoes the
+ *          open's reversal, so a model edited in place can hold negative slopes the open of the
+ *          saved model would reverse. Called when a run initializes, so the run routes each
+ *          conduit as the saved model would. Does nothing on a model as opened.
+ * @returns Number of conduits reversed.
+ */
+int reverse_adverse_conduits(SimulationContext& ctx);
+
+/**
  * @brief Restore authored link data for writing: un-reverse adverse-slope
  *        conduits (node1/node2, offset1/offset2, q0 sign, inlet/outlet losses)
  *        and, in ELEVATION offset mode, re-add each node's invert to the

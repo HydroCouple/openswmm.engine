@@ -276,7 +276,9 @@ SWMM_ENGINE_API int swmm_engine_open_simulation_period(SWMM_Engine engine, const
  * @brief Allocate simulation modules and initial state, entering SWMM_STATE_INITIALIZED.
  *
  * Requires OPENED, or INITIALIZED for a pre-start rebuild. Resolves runtime physics/transport
- * guards, initializes forcing arrays and compiles stored control rules. Metadata-only handles are
+ * guards, initializes forcing arrays and compiles stored control rules. Under DYNWAVE or FV,
+ * reverses each conduit with an adverse slope that the open would reverse, including one an edit
+ * made adverse or that swmm_links_restore_authored_orientation() restored. Metadata-only handles are
  * refused. Reinitializing after a run requires a fresh open; initialization may change state to an
  * error state on failure.
  *

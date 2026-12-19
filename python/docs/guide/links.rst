@@ -384,3 +384,7 @@ opening to undo adverse-slope conduit reversal. The return value is the number
 of conduits restored; a repeated call returns zero. Reacquire retained object
 views after a change. Simulation-only hosts do not need this operation, and
 the INP writer already restores authored orientation during serialization.
+A run started from the same solver reverses every conduit with an adverse
+slope again internally, as the open of the saved model would, including one an
+edit made adverse; its results report each such conduit's flow in the authored
+direction, negative when the water runs against it.

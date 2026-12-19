@@ -2051,6 +2051,34 @@ bool needs_authored_conversion(const SimulationContext& ctx) {
     return false;
 }
 
+namespace {
+
+/// Whether the routing model reverses adverse conduits: DYNWAVE, as legacy does, and FV (see the
+/// reversal in resolve_cross_references).
+bool reverses_adverse_slopes(const SimulationContext& ctx) {
+    return ctx.options.routing_model == RoutingModel::DYNWAVE ||
+           ctx.options.routing_model == RoutingModel::FV;
+}
+
+/// Reverse conduit @p j (matching legacy conduit_reverse in link.c): swap its end nodes, offsets
+/// and inlet/outlet losses, negate its initial flow and slope, and flip its direction.
+void reverse_conduit(SimulationContext& ctx, int j) {
+    const auto uj = static_cast<std::size_t>(j);
+    std::swap(ctx.links.node1[uj], ctx.links.node2[uj]);
+    std::swap(ctx.links.offset1[uj], ctx.links.offset2[uj]);
+    ctx.links.direction[uj] *= -1;
+    ctx.links.q0[uj] = -ctx.links.q0[uj];
+    const int cr = ctx.link_subtypes.conduit_row(j);
+    if (cr >= 0) {
+        const auto ucr = static_cast<std::size_t>(cr);
+        std::swap(ctx.link_subtypes.conduits.loss_inlet[ucr],
+                  ctx.link_subtypes.conduits.loss_outlet[ucr]);
+        ctx.link_subtypes.conduits.slope[ucr] = -ctx.link_subtypes.conduits.slope[ucr];
+    }
+}
+
+} // namespace
+
 // Un-reverse adverse-slope conduits. Offsets/losses travel with their node, so
 // swapping both pairs keeps them aligned. Vertices were never touched by the
 // reversal and stay as authored. Safe on a live editing context: the GUI runs
@@ -2084,6 +2112,23 @@ int restore_authored_orientation(SimulationContext& ctx) {
                       ctx.link_subtypes.conduits.loss_outlet[ucr]);
             ctx.link_subtypes.conduits.slope[ucr] = -ctx.link_subtypes.conduits.slope[ucr];
         }
+        ++n;
+    }
+    return n;
+}
+
+int reverse_adverse_conduits(SimulationContext& ctx) {
+    if (!reverses_adverse_slopes(ctx))
+        return 0;
+    int n = 0;
+    for (int j = 0; j < ctx.n_links(); ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        const int cr = ctx.link_subtypes.conduit_row(j);
+        if (ctx.links.type[uj] != LinkType::CONDUIT || cr < 0 ||
+            ctx.links.xsect_shape[uj] == XsectShape::DUMMY ||
+            !(ctx.link_subtypes.conduits.slope[static_cast<std::size_t>(cr)] < 0.0))
+            continue;
+        reverse_conduit(ctx, j);
         ++n;
     }
     return n;
@@ -4636,20 +4681,9 @@ void resolve_cross_references(SimulationContext& ctx) {
         // need this reversal — but it is kept so the same .inp preprocesses
         // identically under both models and the virtual-junction pair tables
         // stay orientation-consistent between them.
-        if ((ctx.options.routing_model == RoutingModel::DYNWAVE ||
-             ctx.options.routing_model == RoutingModel::FV) &&
-            slope < 0.0 && ctx.links.xsect_shape[uj] != XsectShape::DUMMY) {
-
-            std::swap(ctx.links.node1[uj], ctx.links.node2[uj]);
-            std::swap(ctx.links.offset1[uj], ctx.links.offset2[uj]);
-            ctx.links.direction[uj] *= -1;
-            ctx.links.q0[uj] = -ctx.links.q0[uj];
-            if (cr >= 0) {
-                std::swap(ctx.link_subtypes.conduits.loss_inlet[ucr],
-                          ctx.link_subtypes.conduits.loss_outlet[ucr]);
-                ctx.link_subtypes.conduits.slope[ucr] = -slope;
-            }
-        }
+        if (reverses_adverse_slopes(ctx) && slope < 0.0 &&
+            ctx.links.xsect_shape[uj] != XsectShape::DUMMY)
+            reverse_conduit(ctx, j);
     }
 
     // -------------------------------------------------------------------------

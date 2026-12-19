@@ -1105,7 +1105,9 @@ cdef class Links:
         """Restore reversed conduits after open; return the number restored.
 
         Intended for editing hosts. The INP writer already restores orientation
-        when writing. Reacquire retained object views after this structural edit.
+        when writing, and a run started from the same solver reverses these
+        conduits again internally. Reacquire retained object views after this
+        structural edit.
         """
         cdef int count = 0
         _check(swmm_links_restore_authored_orientation(_h(self._solver), &count))
