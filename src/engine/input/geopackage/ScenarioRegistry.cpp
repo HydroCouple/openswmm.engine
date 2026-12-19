@@ -33,6 +33,9 @@ namespace openswmm::scn {
 
 const std::vector<TableSpec>& registry() {
     // table, source, kind, id, row order, excluded columns, compare as, feature
+    //
+    // An object's hash labels each digest with its entry's position in this list, and stored
+    // revisions hold those hashes: a new entry goes at the end, never between two others.
     static const std::vector<TableSpec> specs = {
         {"options", "options", "'option'", "key", "", "key", "columns", false},
 
@@ -167,8 +170,6 @@ const std::vector<TableSpec>& registry() {
          "tri_idx, edge", "", "ordered", false},
         {"mesh_2d_edge_conveyance", "mesh_2d_edge_conveyance", "'mesh'", "'mesh'", "v_from, v_to",
          "", "ordered", false},
-        {"mesh_2d_refinement", "mesh_2d_refinement", "'mesh'", "'mesh'", "row_idx", "", "ordered",
-         false},
         {"mesh_2d_vertex_coupling", "mesh_2d_vertex_coupling", "'mesh'", "'mesh'", "vertex_idx", "",
          "ordered", false},
         {"mesh_2d_triangle_coupling", "mesh_2d_triangle_coupling", "'mesh'", "'mesh'", "fid", "",
@@ -191,6 +192,10 @@ const std::vector<TableSpec>& registry() {
          "external_input_files f WHERE f.simulation_id = r.simulation_id AND "
          "f.file_index = r.file_index) AS file_name FROM external_input_refs r) AS x",
          "'input_ref'", "ref_key", "", "ref_key", "columns", false},
+
+        // Added after the first stored hashes: see the note at the top of the list.
+        {"mesh_2d_refinement", "mesh_2d_refinement", "'mesh'", "'mesh'", "row_idx", "", "ordered",
+         false},
     };
     return specs;
 }

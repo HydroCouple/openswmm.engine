@@ -222,6 +222,30 @@ TEST(ScenarioHash, EveryModelTableIsClassified) {
     EXPECT_EQ(std::adjacent_find(tables.begin(), tables.end()), tables.end());
 }
 
+// A digest's label holds its registry entry's position, so an entry put between two others
+// changes the hash of every object stored before it. provenance/registry_positions.txt lists
+// the positions stored hashes rely on; the registry may only grow at its end.
+TEST(ScenarioHash, RegistryEntriesKeepTheirPositions) {
+    std::ifstream in(fs::path("provenance") / "registry_positions.txt");
+    ASSERT_TRUE(in) << "cannot read provenance/registry_positions.txt";
+    const auto& specs = scn::registry();
+    std::string line;
+    std::size_t listed = 0;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#')
+            continue;
+        const auto space = line.find(' ');
+        ASSERT_NE(space, std::string::npos) << line;
+        const std::size_t position = std::stoul(line.substr(0, space));
+        ASSERT_EQ(position, listed) << "positions are listed in order";
+        ASSERT_LT(position, specs.size()) << "registry lost entry " << line;
+        EXPECT_EQ(std::string(specs[position].table), line.substr(space + 1))
+            << "registry entry " << position << " moved";
+        ++listed;
+    }
+    EXPECT_EQ(listed, specs.size()) << "a new registry entry goes last and is listed last";
+}
+
 namespace {
 
 class ScenarioHashRoundTrip : public ::testing::TestWithParam<fs::path> {};
