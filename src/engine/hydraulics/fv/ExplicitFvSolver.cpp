@@ -317,6 +317,32 @@ void ExplicitFvSolver::initialize(NetworkMeshData& mesh, NetworkStateData& state
             node_pass_static_[un] = 1;
     }
 
+    // Each face of such a junction and what it sees through it (face_far_):
+    // the lookups faceSide, computeFaceFlux and the census made per call by
+    // walking the junction's two faces.
+    face_far_.assign(nf, FaceFar{});
+    for (std::size_t un = 0; un < nn; ++un) {
+        if (!node_pass_static_[un])
+            continue;
+        const auto ub = static_cast<std::size_t>(mesh_->node_face_ptr[un]);
+        if (mesh_->node_face_idx[ub] == mesh_->node_face_idx[ub + 1])
+            continue;
+        for (std::size_t e = 0; e < 2; ++e) {
+            const std::size_t up_this = ub + e;
+            const std::size_t up_far = ub + (1 - e);
+            const auto uof = static_cast<std::size_t>(mesh_->node_face_idx[up_far]);
+            FaceFar& far = face_far_[static_cast<std::size_t>(mesh_->node_face_idx[up_this])];
+            far.cell = (mesh_->face_cl[uof] >= 0) ? mesh_->face_cl[uof] : mesh_->face_cr[uof];
+            const double s_this = mesh_->node_face_sign[up_this];
+            const double s_far = mesh_->node_face_sign[up_far];
+            far.carries_u = far.cell >= 0 && s_this != 0.0 && s_far != 0.0;
+            const double odir = (mesh_->face_cl[uof] >= 0)
+                                    ? static_cast<double>(mesh_->face_dir_l[uof])
+                                    : static_cast<double>(mesh_->face_dir_r[uof]);
+            far.ufac = -s_this * s_far * odir;
+        }
+    }
+
     // Rim cap for the diverted lateral (face_a_rim_ in the header): the
     // receiving cell's area at the junction rim, per boundary face of every
     // statically pass-through-eligible junction. Static for the run, as the
@@ -1373,15 +1399,7 @@ int ExplicitFvSolver::passThroughFarCell(int face, int nd) const noexcept {
     if (nd < 0 || node_pass_.empty() || !node_pass_[static_cast<std::size_t>(nd)] ||
         !algebraicActive(nd))
         return -1;
-    const auto und = static_cast<std::size_t>(nd);
-    for (int p = mesh_->node_face_ptr[und]; p < mesh_->node_face_ptr[und + 1]; ++p) {
-        const int of = mesh_->node_face_idx[static_cast<std::size_t>(p)];
-        if (of == face)
-            continue;
-        const auto uof = static_cast<std::size_t>(of);
-        return (mesh_->face_cl[uof] >= 0) ? mesh_->face_cl[uof] : mesh_->face_cr[uof];
-    }
-    return -1;
+    return face_far_[static_cast<std::size_t>(face)].cell;
 }
 
 double ExplicitFvSolver::censusDt(bool press_edit) const {
@@ -1949,22 +1967,13 @@ void ExplicitFvSolver::faceSide(int face, int cell, int node, double zstar, int 
             // subcritical chain integrates into a 0.23 m backwater
             // (macdonald-long-sub L1 0.228 → 0.0064 with this treatment).
             if (!node_pass_.empty() && node_pass_[und] && algebraicActive(node)) {
-                const int nb2 = mesh_->node_face_ptr[und];
-                const int ne2 = mesh_->node_face_ptr[und + 1];
-                for (int p2 = nb2; p2 < ne2; ++p2) {
-                    const int of = mesh_->node_face_idx[static_cast<std::size_t>(p2)];
-                    if (of == face)
-                        continue;
-                    const auto uof = static_cast<std::size_t>(of);
-                    const int oc =
-                        (mesh_->face_cl[uof] >= 0) ? mesh_->face_cl[uof] : mesh_->face_cr[uof];
-                    if (oc >= 0) {
-                        const auto uoc = static_cast<std::size_t>(oc);
-                        eta = cell_eta_[uoc];
-                        h_raw = state_->cell_h[uoc];
-                        z_side = mesh_->cell_zb[uoc];
-                        node_head_ghost = false;
-                    }
+                const int oc = face_far_[uf].cell;
+                if (oc >= 0) {
+                    const auto uoc = static_cast<std::size_t>(oc);
+                    eta = cell_eta_[uoc];
+                    h_raw = state_->cell_h[uoc];
+                    z_side = mesh_->cell_zb[uoc];
+                    node_head_ghost = false;
                 }
             }
         } else {
@@ -2183,31 +2192,12 @@ void ExplicitFvSolver::computeFaceFlux(int f, bool mass_only, NodeFaceMemo* memo
             // matching depth/bed presentation in faceSide).
             if (nd >= 0 && !node_pass_.empty() && node_pass_[static_cast<std::size_t>(nd)] &&
                 algebraicActive(nd)) {
-                const auto und2 = static_cast<std::size_t>(nd);
-                const int nb2 = mesh_->node_face_ptr[und2];
-                const int ne2 = mesh_->node_face_ptr[und2 + 1];
-                double s_this = 0.0, s_far = 0.0;
-                int oc = -1;
-                std::size_t uof = 0;
-                for (int p2 = nb2; p2 < ne2; ++p2) {
-                    const auto up2 = static_cast<std::size_t>(p2);
-                    const int of = mesh_->node_face_idx[up2];
-                    if (of == f) {
-                        s_this = mesh_->node_face_sign[up2];
-                        continue;
-                    }
-                    uof = static_cast<std::size_t>(of);
-                    s_far = mesh_->node_face_sign[up2];
-                    oc = (mesh_->face_cl[uof] >= 0) ? mesh_->face_cl[uof] : mesh_->face_cr[uof];
-                }
-                if (oc >= 0 && s_this != 0.0 && s_far != 0.0) {
+                const FaceFar& far = face_far_[uf];
+                if (far.carries_u) {
                     // Through-flow continuity: inflow at the far face is outflow
                     // here; map the far cell's velocity from its face frame into
                     // this one.
-                    const double odir = (mesh_->face_cl[uof] >= 0)
-                                            ? static_cast<double>(mesh_->face_dir_l[uof])
-                                            : static_cast<double>(mesh_->face_dir_r[uof]);
-                    u_int = -s_this * s_far * odir * cell_u_[static_cast<std::size_t>(oc)];
+                    u_int = far.ufac * cell_u_[static_cast<std::size_t>(far.cell)];
                 }
             }
 
