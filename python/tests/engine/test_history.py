@@ -9,6 +9,7 @@ Each test saves the site drainage example as a project under
 the project is closed, so two SQLite libraries never hold the file at once.
 """
 
+import json
 import os
 import shutil
 import sqlite3
@@ -269,6 +270,31 @@ class TestPatches(HistoryCase):
         self.assertEqual(caught.exception.reason, "error")
 
 
+class TestProvenance(HistoryCase):
+
+    def test_head_document(self):
+        gpkg, history = self.open(self.project())
+        path = os.path.join(artifact_dir(self), "head.prov.json")
+        with self.assertRaises(HistoryError) as caught:
+            history.export_prov(path)
+        self.assertEqual(caught.exception.reason, "not_found")
+        first = history.commit("Imported", author="Ada Modeler", agent_session="mcp-1",
+                               app="openswmm.mcp")
+        history.export_prov(path)
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+        self.assertEqual(list(doc), ["prefix", "activity", "entity", "agent", "used",
+                                     "wasGeneratedBy", "wasDerivedFrom", "wasAssociatedWith",
+                                     "actedOnBehalfOf"])
+        self.assertEqual(list(doc["entity"]), [f"hcp:revision/{first}"])
+        self.assertEqual(doc["agent"]["hcp:agent-session/mcp-1"], {"hcp:client": "openswmm.mcp"})
+        self.assertEqual(doc["actedOnBehalfOf"]["d0"]["prov:responsible"],
+                         "hcp:human/Ada%20Modeler")
+        with self.assertRaises(HistoryError) as caught:
+            history.export_prov(path, simulation_id="no such run")
+        self.assertEqual(caught.exception.reason, "not_found")
+
+
 @unittest.skipUnless(os.path.exists(PRE_PROVENANCE_GPKG), "engine test data not present")
 class TestAdopt(HistoryCase):
 
@@ -281,7 +307,17 @@ class TestAdopt(HistoryCase):
         gpkg, history = self.open(path)
         run = gpkg.simulation_ids()[0]
         self.assertIsNone(history.run_revision(run))
+        prov = os.path.join(artifact_dir(self), "run.prov.json")
+        with self.assertRaises(HistoryError) as caught:
+            history.export_prov(prov, simulation_id=run)
+        self.assertEqual(caught.exception.reason, "not_found")
         self.assertEqual(history.adopt(), 3)
+        history.export_prov(prov, simulation_id=run)
+        with open(prov, encoding="utf-8") as f:
+            doc = json.load(f)
+        self.assertEqual(list(doc), ["prefix", "activity", "entity", "agent", "used",
+                                     "wasAssociatedWith"])
+        self.assertIn(f"hcp:attempt/{run}", doc["activity"])
         self.assertEqual(history.adopt(), 0)
         revision = history.run_revision(run)
         self.assertEqual(len(revision), 64)

@@ -538,6 +538,30 @@ SWMM_ENGINE_API int swmm_scn_patch_text(SWMM_Gpkg g, const char* from_ref, const
  */
 SWMM_ENGINE_API int swmm_scn_patch_inspect(const char* path, SWMM_ScnPatchInfo* out);
 
+/* =========================================================================
+ * Provenance export
+ * ========================================================================= */
+
+/**
+ * @brief Write a W3C PROV-JSON document: a run's, or the head revision's lineage.
+ *
+ * @details A run's document has the shape of hydrocouple.platform's `Provenance.to_prov()`:
+ *          the run used the revision it ran and, when it started from one, its .inp file. A
+ *          run records no actor of its own, so it is associated with the revision's author and
+ *          with the agent session that acted for them; the engine is a software agent when it
+ *          made the revision. The head revision's document lists each revision back to the
+ *          first with the commit that made it. The same document is kept in `gpkg_metadata`
+ *          at file scope and replaced whenever the head moves.
+ *
+ * @param[in] g Open GeoPackage.
+ * @param[in] simulation_id The run; NULL or "" for the head revision.
+ * @param[in] path File to write; it is replaced.
+ * @return SWMM_SCN_OK; SWMM_SCN_ERR_NOT_FOUND for no such run, a run that names no revision
+ *     (call swmm_scn_adopt_history() first) or a project with no revision; or another negative
+ *     error code.
+ */
+SWMM_ENGINE_API int swmm_scn_export_prov(SWMM_Gpkg g, const char* simulation_id, const char* path);
+
 #ifdef __cplusplus
 }
 #endif

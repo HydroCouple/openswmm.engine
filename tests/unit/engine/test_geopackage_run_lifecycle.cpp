@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <tuple>
 #include <vector>
 #include <sqlite3.h>
 #include <string>
@@ -20,10 +21,12 @@
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_geopackage.h>
 #include <openswmm/engine/openswmm_model.h>
+#include <openswmm/engine/openswmm_scenario.h>
 
 #include "ScenarioTestSupport.hpp"
 #include "core/restart/Sha256.hpp"
 #include "input/geopackage/ScenarioHistory.hpp"
+#include "input/geopackage/ScenarioProv.hpp"
 #include "input/geopackage/ScenarioRegistry.hpp"
 
 namespace fs = std::filesystem;
@@ -472,4 +475,113 @@ TEST(GeoPackageRunLifecycle, WithoutASavedModelTheHeadSnapshotIsRead) {
     Db db(reread);
     EXPECT_EQ(hashOf(db, "default"), base.model_hash);
     EXPECT_NE(hashOf(db, "default"), other.model_hash);
+}
+
+// A run's PROV-JSON has the shape hydrocouple.platform's Provenance.to_prov() gives
+// (provenance/platform_to_prov_*.json, written by provenance/platform_to_prov_reference.py).
+TEST(GeoPackageRunLifecycle, ARunExportsItsProvenanceInThePlatformShape) {
+    using openswmm::scn_test::parseJson;
+    using openswmm::scn_test::provShapeDifferences;
+    using openswmm::scn_test::readFile;
+    const auto reference = [](const char* who) {
+        return parseJson(
+            readFile(fs::path("provenance") / ("platform_to_prov_" + std::string(who) + ".json")));
+    };
+    // Runs one project; returns the run's document, kept in the case folder for review.
+    const auto runDocument = [](const std::string& name, const scn::Actor& who, bool dirty) {
+        const fs::path dir = caseDir(name);
+        const fs::path gpkg = projectWithOutputToItself(dir);
+        {
+            Db db(gpkg);
+            scn::commit(db.get(), "Base", who);
+            if (dirty)
+                openswmm::scn_test::exec(db.get(), "UPDATE nodes SET invert_elev = 9 WHERE "
+                                                   "node_id = 'J1' AND simulation_id = 'default'");
+        }
+        std::string why;
+        EXPECT_EQ(runModel(gpkg, &why, kGeoPackagePlugin), SWMM_OK) << why;
+        Db db(gpkg);
+        const auto runs = runsOf(db);
+        EXPECT_EQ(runs.size(), 1u);
+        const std::string doc = runs.empty() ? "" : scn::runProv(db.get(), runs[0]);
+        std::ofstream(dir / "run.prov.json", std::ios::binary) << doc;
+        return std::make_tuple(gpkg, runs.empty() ? "" : runs[0],
+                               scn::runRevision(db.get(), runs.empty() ? "" : runs[0]), doc);
+    };
+
+    // An agent session acting for a person.
+    const scn::Actor agent{"Ada Modeler", "s1", "openswmm.mcp 0.4"};
+    auto [gpkg, run, revision, text] = runDocument("prov_agent", agent, false);
+    const auto doc = parseJson(text);
+    for (const auto& difference : provShapeDifferences(doc, reference("agent"), true))
+        ADD_FAILURE() << difference;
+    const std::string act = "hcp:attempt/" + run;
+    ASSERT_NE(doc.get("activity")->get(act), nullptr) << text;
+    EXPECT_EQ(doc.get("activity")->get(act)->get("hcp:workflow")->text.rfind("openswmm.engine@", 0),
+              0u);
+    EXPECT_EQ(doc.get("used")->get("u0")->get("prov:entity")->text, "hcp:revision/" + revision);
+    EXPECT_EQ(doc.get("entity")->get("hcp:revision/" + revision)->get("hcp:path")->text,
+              "project.gpkg#" + scn::modelPartition(Db(gpkg).get(), run));
+    EXPECT_EQ(doc.get("agent")->get("hcp:agent-session/s1")->get("hcp:client")->text,
+              "openswmm.mcp 0.4");
+    const auto* d0 = doc.get("actedOnBehalfOf")->get("d0");
+    EXPECT_EQ(d0->get("prov:delegate")->text, "hcp:agent-session/s1");
+    EXPECT_EQ(d0->get("prov:responsible")->text, "hcp:human/Ada%20Modeler");
+    EXPECT_EQ(d0->get("prov:activity")->text, act);
+
+    // The C API writes the same document.
+    SWMM_Gpkg g = swmm_gpkg_open(gpkg.string().c_str());
+    ASSERT_NE(g, nullptr);
+    const fs::path file = gpkg.parent_path() / "run_from_capi.prov.json";
+    EXPECT_EQ(swmm_scn_export_prov(g, run.c_str(), file.string().c_str()), SWMM_SCN_OK)
+        << swmm_gpkg_last_error(g);
+    EXPECT_EQ(readFile(file), text);
+    EXPECT_EQ(swmm_scn_export_prov(g, "run_none", file.string().c_str()), SWMM_SCN_ERR_NOT_FOUND);
+    EXPECT_EQ(swmm_scn_export_prov(g, run.c_str(), nullptr), SWMM_SCN_ERR_INVALID);
+    swmm_gpkg_close(g);
+
+    // A person alone.
+    auto [gpkg2, run2, revision2, text2] = runDocument("prov_person", kAda, false);
+    for (const auto& difference : provShapeDifferences(parseJson(text2), reference("human"), true))
+        ADD_FAILURE() << difference;
+
+    // A run of uncommitted changes ran a revision the engine made: a software agent.
+    auto [gpkg3, run3, revision3, text3] = runDocument("prov_run_snapshot", kAda, true);
+    const auto doc3 = parseJson(text3);
+    for (const auto& difference : provShapeDifferences(doc3, reference("human"), true))
+        ADD_FAILURE() << difference;
+    const auto* engine = doc3.get("agent")->get("hcp:software/openswmm.engine");
+    ASSERT_NE(engine, nullptr) << text3;
+    EXPECT_EQ(engine->get("prov:type")->text, "prov:SoftwareAgent");
+}
+
+// A run of an .inp file names its digest; a run of a file without history cannot be exported
+// until its history is adopted.
+TEST(GeoPackageRunLifecycle, ARunOfAnInpExportsItsDigest) {
+    using openswmm::scn_test::parseJson;
+    const fs::path dir = caseDir("prov_inp_run");
+    const fs::path gpkg = dir / "results.gpkg";
+    const fs::path inp = writeModel(dir,
+                                    "IO_OUTPUT_WRITER " + std::string(kGeoPackagePlugin) +
+                                        "\nIO_OUTPUT_PATH " + gpkg.string(),
+                                    "");
+    std::string why;
+    ASSERT_EQ(runModel(inp, &why), SWMM_OK) << why;
+    Db db(gpkg);
+    const auto runs = runsOf(db);
+    ASSERT_EQ(runs.size(), 1u);
+    const std::string inp_hash = openswmm::restart::sha256Hex(openswmm::scn_test::readFile(inp));
+    try {
+        scn::runProv(db.get(), runs[0]);
+        ADD_FAILURE() << "a run that names no revision was exported";
+    } catch (const scn::HistoryError& e) {
+        EXPECT_EQ(e.code(), scn::Error::NotFound);
+        EXPECT_NE(std::string(e.what()).find("adopt"), std::string::npos) << e.what();
+    }
+    ASSERT_GT(scn::adoptHistory(db.get()), 0);
+    const std::string text = scn::runProv(db.get(), runs[0]);
+    std::ofstream(dir / "run.prov.json", std::ios::binary) << text;
+    const auto doc = parseJson(text);
+    ASSERT_NE(doc.get("entity")->get("hcp:input/" + inp_hash), nullptr) << text;
+    EXPECT_EQ(doc.get("used")->get("u1")->get("prov:entity")->text, "hcp:input/" + inp_hash);
 }

@@ -552,6 +552,10 @@ class History:
         """Write the patch from one state of the project to another."""
         ...
 
+    def export_prov(self, path: str, simulation_id: Optional[str] = None) -> None:
+        """Write a W3C PROV-JSON document: a run's, or the head revision's lineage."""
+        ...
+
 
 def inspect_patch(path: str) -> Dict[str, Any]:
     """Read a patch file without a model: its header, whether its patch-id

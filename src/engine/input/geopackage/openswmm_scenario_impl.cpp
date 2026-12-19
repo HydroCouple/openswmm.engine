@@ -30,6 +30,7 @@
 #include "ScenarioCompare.hpp"
 #include "ScenarioHistory.hpp"
 #include "ScenarioPatch.hpp"
+#include "ScenarioProv.hpp"
 
 #include <cstring>
 #include <fstream>
@@ -458,6 +459,21 @@ SWMM_ENGINE_API int swmm_scn_patch_inspect(const char* path, SWMM_ScnPatchInfo* 
         copyOut(e.what(), out->error, sizeof(out->error));
         return SWMM_SCN_ERR_INVALID;
     }
+}
+
+SWMM_ENGINE_API int swmm_scn_export_prov(SWMM_Gpkg g, const char* simulation_id, const char* path) {
+    if (!path || !*path)
+        return SWMM_SCN_ERR_INVALID;
+    return guarded(g, [&](sqlite3* db) {
+        const std::string doc =
+            simulation_id && *simulation_id ? scn::runProv(db, simulation_id) : scn::headProv(db);
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << doc;
+        out.close();
+        if (!out)
+            throw std::runtime_error(std::string("cannot write ") + path);
+        return SWMM_SCN_OK;
+    });
 }
 
 } // extern "C"

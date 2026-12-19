@@ -28,6 +28,7 @@
 #include "ProvenanceSchema.hpp"
 #include "ScenarioCompare.hpp"
 #include "ScenarioDetail.hpp"
+#include "ScenarioProv.hpp"
 #include "ScenarioRegistry.hpp"
 
 #include <version.h>
@@ -79,6 +80,7 @@ void writeHead(sqlite3* db, const Head& head) {
     bindOptional(s.get(), 2, head.base_revision_id);
     bindOptional(s.get(), 3, head.base_model_hash);
     checked_model_step(db, s.get());
+    publishHeadProv(db);
 }
 
 /// The first column of the first row; empty when there is no row.

@@ -45,9 +45,11 @@
 #include <fstream>
 #include <map>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace openswmm::scn_test {
@@ -350,6 +352,224 @@ inline std::string caseName(const fs::path& model) {
         if (!std::isalnum(static_cast<unsigned char>(c)))
             c = '_';
     return name.size() > 120 ? name.substr(name.size() - 120) : name;
+}
+
+/// A JSON value as the PROV tests read it: an object with its members in order, a string, or
+/// any other value kept as its text. Arrays are not read: PROV-JSON documents here have none.
+struct JsonValue {
+    enum class Kind { Object, String, Other } kind = Kind::Other;
+    std::string text;
+    std::vector<std::pair<std::string, JsonValue>> members;
+
+    const JsonValue* get(const std::string& key) const {
+        for (const auto& [k, v] : members)
+            if (k == key)
+                return &v;
+        return nullptr;
+    }
+    std::vector<std::string> keys() const {
+        std::vector<std::string> out;
+        for (const auto& member : members)
+            out.push_back(member.first);
+        return out;
+    }
+};
+
+/// A strict reader for JsonValue; throws std::runtime_error naming the offset of an error.
+class JsonReader {
+public:
+    explicit JsonReader(const std::string& text) : t_(text) {}
+
+    JsonValue document() {
+        JsonValue v = value();
+        space();
+        if (i_ != t_.size())
+            fail("text after the document");
+        return v;
+    }
+
+private:
+    [[noreturn]] void fail(const std::string& what) const {
+        throw std::runtime_error("JSON at offset " + std::to_string(i_) + ": " + what);
+    }
+    void space() {
+        while (i_ < t_.size() && std::isspace(static_cast<unsigned char>(t_[i_])))
+            ++i_;
+    }
+    char peek() {
+        space();
+        if (i_ >= t_.size())
+            fail("end of text");
+        return t_[i_];
+    }
+    JsonValue value() {
+        const char c = peek();
+        JsonValue v;
+        if (c == '{')
+            return object();
+        if (c == '"') {
+            v.kind = JsonValue::Kind::String;
+            v.text = string();
+            return v;
+        }
+        if (c == '[')
+            fail("arrays are not read");
+        const std::size_t start = i_;
+        while (i_ < t_.size() && (std::isalnum(static_cast<unsigned char>(t_[i_])) ||
+                                  t_[i_] == '-' || t_[i_] == '+' || t_[i_] == '.'))
+            ++i_;
+        if (start == i_)
+            fail("unexpected character");
+        v.text = t_.substr(start, i_ - start);
+        return v;
+    }
+    JsonValue object() {
+        JsonValue v;
+        v.kind = JsonValue::Kind::Object;
+        ++i_;
+        if (peek() == '}') {
+            ++i_;
+            return v;
+        }
+        for (;;) {
+            if (peek() != '"')
+                fail("expected a key");
+            std::string key = string();
+            if (peek() != ':')
+                fail("expected ':'");
+            ++i_;
+            JsonValue member = value();
+            v.members.emplace_back(std::move(key), std::move(member));
+            const char next = peek();
+            ++i_;
+            if (next == '}')
+                return v;
+            if (next != ',')
+                fail("expected ',' or '}'");
+        }
+    }
+    std::string string() {
+        ++i_;
+        std::string out;
+        while (i_ < t_.size() && t_[i_] != '"') {
+            const char c = t_[i_++];
+            if (static_cast<unsigned char>(c) < 0x20)
+                fail("control character in a string");
+            if (c != '\\') {
+                out += c;
+                continue;
+            }
+            if (i_ >= t_.size())
+                fail("end of text");
+            const char e = t_[i_++];
+            switch (e) {
+            case '"':
+            case '\\':
+            case '/':
+                out += e;
+                break;
+            case 'n':
+                out += '\n';
+                break;
+            case 't':
+                out += '\t';
+                break;
+            case 'r':
+                out += '\r';
+                break;
+            case 'b':
+                out += '\b';
+                break;
+            case 'f':
+                out += '\f';
+                break;
+            case 'u': {
+                if (i_ + 4 > t_.size())
+                    fail("short \\u escape");
+                const unsigned code =
+                    static_cast<unsigned>(std::stoul(t_.substr(i_, 4), nullptr, 16));
+                i_ += 4;
+                if (code >= 0xD800 && code <= 0xDFFF)
+                    fail("surrogate escapes are not read");
+                if (code < 0x80)
+                    out += static_cast<char>(code);
+                else if (code < 0x800) {
+                    out += static_cast<char>(0xC0 | (code >> 6));
+                    out += static_cast<char>(0x80 | (code & 0x3F));
+                } else {
+                    out += static_cast<char>(0xE0 | (code >> 12));
+                    out += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+                    out += static_cast<char>(0x80 | (code & 0x3F));
+                }
+                break;
+            }
+            default:
+                fail(std::string("bad escape \\") + e);
+            }
+        }
+        if (i_ >= t_.size())
+            fail("unterminated string");
+        ++i_;
+        return out;
+    }
+
+    const std::string& t_;
+    std::size_t i_ = 0;
+};
+
+inline JsonValue parseJson(const std::string& text) {
+    return JsonReader(text).document();
+}
+
+/**
+ * @brief Where a PROV-JSON document differs in shape from one hydrocouple.platform's
+ *        `Provenance.to_prov()` wrote (provenance/platform_to_prov_*.json).
+ *
+ * @details Keys are compared, not values: the top-level keys in order (with @p whole), the
+ *          prefixes, and the keys of every record of each relation both documents have.
+ *          Descriptions of entities and agents may leave out keys the reference has (a run
+ *          keeps no .inp file name) but add none, except `prov:type` of a software agent.
+ *          Without @p whole, entities are not compared.
+ * @return One line per difference; empty when the shapes agree.
+ */
+inline std::vector<std::string> provShapeDifferences(const JsonValue& doc, const JsonValue& ref,
+                                                     bool whole) {
+    auto joined = [](const std::vector<std::string>& keys) {
+        std::string out = "[";
+        for (const auto& k : keys)
+            out += (out.size() > 1 ? ", " : "") + k;
+        return out + "]";
+    };
+    std::vector<std::string> out;
+    if (whole && doc.keys() != ref.keys())
+        out.push_back("top-level keys " + joined(doc.keys()) + ", reference " + joined(ref.keys()));
+    for (const auto& [name, ref_relation] : ref.members) {
+        const JsonValue* relation = doc.get(name);
+        if (!relation || (!whole && name == "entity"))
+            continue;
+        if (name == "prefix") {
+            if (relation->keys() != ref_relation.keys())
+                out.push_back("prefixes " + joined(relation->keys()));
+            continue;
+        }
+        std::set<std::string> allowed;
+        for (const auto& record : ref_relation.members)
+            for (const auto& key : record.second.keys())
+                allowed.insert(key);
+        const std::vector<std::string> expected = ref_relation.members.empty()
+                                                      ? std::vector<std::string>{}
+                                                      : ref_relation.members.front().second.keys();
+        for (const auto& [id, record] : relation->members) {
+            if (name == "entity" || name == "agent") {
+                for (const auto& key : record.keys())
+                    if (!allowed.count(key) && !(name == "agent" && key == "prov:type"))
+                        out.push_back(name + " " + id + " has " + key);
+            } else if (record.keys() != expected)
+                out.push_back(name + " " + id + " " + joined(record.keys()) + ", reference " +
+                              joined(expected));
+        }
+    }
+    return out;
 }
 
 } // namespace openswmm::scn_test

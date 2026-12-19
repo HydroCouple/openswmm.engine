@@ -820,6 +820,7 @@ cdef extern from "openswmm_scenario.h":
     int swmm_scn_patch_text(SWMM_Gpkg g, const char* from_ref, const char* to_ref,
                             const SWMM_ScnPatchFilter* filter, char* buf, int bufsz) nogil
     int swmm_scn_patch_inspect(const char* path, SWMM_ScnPatchInfo* out) nogil
+    int swmm_scn_export_prov(SWMM_Gpkg g, const char* simulation_id, const char* path) nogil
 
 
 # Return codes of openswmm_scenario.h, by name.
@@ -1221,6 +1222,23 @@ cdef class History:
             return bytes(buf[:n]).decode('utf-8')
         finally:
             free(id_ptrs)
+
+    def export_prov(self, str path, simulation_id=None):
+        """Write a W3C PROV-JSON document: a run's, or the head revision's lineage.
+
+        A run's document has the shape of hydrocouple.platform's
+        C{Provenance.to_prov()}; it is associated with the author of the
+        revision the run used. The head revision's document is the one kept
+        in C{gpkg_metadata}.
+
+        @param path: File to write; it is replaced.
+        @param simulation_id: The run; C{None} for the head revision.
+        @raise HistoryError: Reason C{not_found} for no such run, a run that
+            names no revision (call L{adopt} first) or no revision yet.
+        """
+        cdef bytes b_path = _enc(path), b_run = _enc(simulation_id)
+        self._check(swmm_scn_export_prov(self._gpkg._h(), _ptr(b_run), _ptr(b_path)),
+                    f"Writing provenance {path} failed")
 
 
 def inspect_patch(str path) -> dict:
