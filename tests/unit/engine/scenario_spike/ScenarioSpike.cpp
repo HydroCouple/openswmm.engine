@@ -684,7 +684,9 @@ CommitResult commit(sqlite3* db, const std::string& simulation, int id_hex) {
         }
 
         auto snapshot =
-            prepare(db, "INSERT INTO prov_snapshots VALUES (?1, ?2, 'none', "
+            prepare(db, "INSERT INTO prov_snapshots (snapshot_id, model_hash, schema_version, "
+                        "hash_version, engine_version, object_count, created_at) "
+                        "VALUES (?1, ?2, 'none', 1, "
                         "(SELECT engine_version FROM simulations WHERE simulation_id=?1), "
                         "?3, strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
         bindText(snapshot.get(), 1, result.snapshot_id);
