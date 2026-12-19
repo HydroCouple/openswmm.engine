@@ -46,6 +46,10 @@ namespace {
 
 /// A JSON string or an object whose members keep the order they were set in.
 struct Json {
+    // Defaulted after the class: an implicit default constructor here has libstdc++ complete
+    // std::pair<std::string, Json> while Json is still incomplete, which clang rejects.
+    Json();
+
     bool is_string = false;
     std::string text;
     std::vector<std::pair<std::string, Json>> members;
@@ -73,6 +77,8 @@ struct Json {
         return false;
     }
 };
+
+Json::Json() = default;
 
 void escapeInto(const std::string& s, std::string& out) {
     out += '"';

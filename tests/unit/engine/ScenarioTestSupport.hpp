@@ -357,6 +357,10 @@ inline std::string caseName(const fs::path& model) {
 /// A JSON value as the PROV tests read it: an object with its members in order, a string, or
 /// any other value kept as its text. Arrays are not read: PROV-JSON documents here have none.
 struct JsonValue {
+    // Defaulted after the class: an implicit default constructor here has libstdc++ complete
+    // std::pair<std::string, JsonValue> while JsonValue is still incomplete, which clang rejects.
+    JsonValue();
+
     enum class Kind { Object, String, Other } kind = Kind::Other;
     std::string text;
     std::vector<std::pair<std::string, JsonValue>> members;
@@ -374,6 +378,8 @@ struct JsonValue {
         return out;
     }
 };
+
+inline JsonValue::JsonValue() = default;
 
 /// A strict reader for JsonValue; throws std::runtime_error naming the offset of an error.
 class JsonReader {
