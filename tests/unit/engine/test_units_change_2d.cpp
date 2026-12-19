@@ -315,10 +315,13 @@ TEST_F(UnitsChange2D, UndeclaredSiMeshIsDeclaredAndInputsRestated) {
     EXPECT_EQ(num(ga, 4), 0.3);
     EXPECT_REL(num(row(b, "2D_INFILTRATION", {"3"}), 2), 5.0 / kIn);
 
-    // Surface quality: curb length in ft; loadings wait for their law (E6) and are listed.
+    // Surface quality: curb length in ft; loadings kg/ha to lb/ac with the engine's mass factor
+    // (UnitConversion.hpp, lb per kg 2.203e-6 / 1e-6) and the exact acre the 2D store uses
+    // (4046.8564224 m2): the law proven by EmpiricalLawMicroModel/Loading2D.
     EXPECT_REL(num(row(b, "2D_CURB_LENGTH", {"*"}), 1), 12.0 / kFt);
-    EXPECT_EQ(num(row(b, "2D_LOADINGS", {"*"}), 2), 2.5);
-    EXPECT_TRUE(hasDetail(rows, SWMM_UNITS_DETAIL_REVIEW, "2D_LOADINGS TSS"));
+    EXPECT_REL(num(row(b, "2D_LOADINGS", {"*"}), 2),
+               2.5 * (2.203e-6 / 1.0e-6) * (4046.8564224 / 10000.0));
+    EXPECT_FALSE(hasDetail(rows, SWMM_UNITS_DETAIL_REVIEW, "2D_LOADINGS TSS"));
 
     // Aquifer: rates in/hr, lengths ft, alpha 1/ft, areas ft2; FLOW stays m3/s.
     const auto aq = row(b, "2D_AQUIFER", {"*"});

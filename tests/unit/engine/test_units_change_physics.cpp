@@ -613,6 +613,63 @@ RES              TSS        RC         2          1.2        0          0
 RES              PB         EXP        0.05       1.5        0          0
 )"),
                  "RC         2 ", "RC         2.5 "});
+    // A 2D pan whose initial buildup washes into J1. The mesh is declared in metres so the
+    // change between unit systems is allowed (an undeclared feet mesh refuses it). The buildup
+    // rate is zero so the loading is the only mass: a [BUILDUP] AREA row is converted by the
+    // legacy acre of the subcatchments, while the 2D store measures an exact acre, so accrual on
+    // a cell moves by 3.6e-5 when the unit system changes (the Buildup law's 1D consumer wins).
+    m.push_back({"Loading2D", deck("DYNWAVE", R"([JUNCTIONS]
+J1               0          1          0          0          0
+
+[OUTFALLS]
+O1               -0.5       FREE       NO
+
+[CONDUITS]
+C1               J1         O1         30         0.013      0          0          0
+
+[XSECTIONS]
+C1               CIRCULAR   0.3        0          0          0          1
+
+[POLLUTANTS]
+TSS              MG/L       0.0        0.0        0.0        0.0        NO         *          0.0        0.0        0.0
+
+[LANDUSES]
+RES              0          0          0
+
+[BUILDUP]
+RES              TSS        POW        1000       0          0.5        AREA
+
+[WASHOFF]
+RES              TSS        EMC        20         0          0          0
+
+[2D_OPTIONS]
+INTEGRATOR EXPLICIT
+LTS_TIERS 1
+MAX_TIMESTEP 5
+DRY_DEPTH 0.001
+REPORT_2D NO
+
+[2D_VERTICES]
+;; UNITS: SI (m)
+0 0 5
+10 0 5
+10 10 5
+0 10 5
+
+[2D_TRIANGLES]
+0 1 2 0.03 0.15 pan
+0 2 3 0.03 0.15 pan
+
+[2D_VERTEX_NODE_MAP]
+0 J1 0.7 0.002
+
+[2D_COVERAGES]
+*                RES        100
+
+[2D_LOADINGS]
+*                TSS        0.05
+)"),
+                 "TSS        0.05\n", "TSS        0.0625\n"});
     return m;
 }
 
@@ -692,7 +749,7 @@ TEST_P(UnitsChangePhysics, EmpiricalLawMicroModel) {
     EXPECT_LE(std::max(w1, w2), kTolerance) << report;
 }
 
-INSTANTIATE_TEST_SUITE_P(Laws, UnitsChangePhysics, ::testing::Range(0, 10),
+INSTANTIATE_TEST_SUITE_P(Laws, UnitsChangePhysics, ::testing::Range(0, 11),
                          [](const ::testing::TestParamInfo<int>& i) {
                              return std::string(micros()[static_cast<std::size_t>(i.param)].law);
                          });

@@ -582,9 +582,9 @@ typedef struct SWMM_UnitsChangeSummary {
  * rule thresholds follow their premise attribute (a storage node's VOLUME in true cubic meters).
  * Empirical coefficients follow their law where the rule is proven by a run in both units (weir
  * and roadway Cd, outlet, divider weir, storage function, LID drain, groundwater flow, buildup,
- * loading and washoff: test_units_change_physics). Expressions, external files, time series with
- * consumers of different quantities or none, and the remaining empirical coefficient (2D initial
- * buildup) are left unchanged and listed as review items.
+ * loading, 2D initial buildup and washoff: test_units_change_physics). Expressions, external
+ * files and time series with consumers of different quantities or none are left unchanged and
+ * listed as review items.
  *
  * Keep: the model is written losslessly with the one option line changed and reopened on the same
  * handle (summary->reloaded = 1). An undeclared 2D mesh of an SI model is declared in metres so

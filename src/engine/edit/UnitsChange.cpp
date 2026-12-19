@@ -338,6 +338,7 @@ bool proven(Law law) {
     case Law::GwFlowTerms:
     case Law::Buildup:
     case Law::Loading:
+    case Law::Loading2D:
     case Law::Washoff:
         // test_units_change_physics EmpiricalLawMicroModel/<law>. DividerCWeir's micro-model
         // compares the divider's own flows under steady routing (#333): kinematic-wave results
@@ -402,6 +403,13 @@ Factors massFactors(const Context& c, int p) {
     return units[static_cast<std::size_t>(p)] == MassUnits::COUNTS_PER_L
                ? Factors{}
                : c.factors(Quantity::Mass);
+}
+
+/// Land area as the 2D surface store measures it: exact acres or hectares per square metre
+/// (SurfaceQuality2D.cpp kSqMPerAcre, kSqMPerHa), not the legacy UCF table of [LOADINGS].
+Factors meshLandAreaFactors(const Context& c) {
+    auto perSqM = [](int sys) { return sys == 1 ? 1.0 / 10000.0 : 1.0 / 4046.8564224; };
+    return {perSqM(c.sys_old), perSqM(c.sys_new)};
 }
 
 std::string nodeName(const Context& c, int i) {
@@ -1967,7 +1975,7 @@ std::map<std::string, int> convert2D(Context& c) {
     }
 
     // Curb length is a project length, as [SUBCATCHMENTS] CurbLen; loadings are mass per
-    // land area, under the same law as [LOADINGS].
+    // land area as [LOADINGS], with the land area the 2D store measures (meshLandAreaFactors).
     if (io.surface_quality) {
         int k = 0;
         for (auto& r : io.surface_quality->curb_rows)
@@ -1977,7 +1985,7 @@ std::map<std::string, int> convert2D(Context& c) {
         for (auto& r : io.surface_quality->loading_rows)
             kl += empirical(c, Law::Loading2D, r.value,
                             massFactors(c, ctx.pollutant_names.find(r.species)) /
-                                c.factors(Quantity::LandArea),
+                                meshLandAreaFactors(c),
                             "2D_LOADINGS " + r.species);
         n["2D_LOADINGS"] = kl;
     }

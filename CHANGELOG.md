@@ -23,6 +23,14 @@ retroactive.
 
 ## [Unreleased]
 
+- **A flow-units change converts `[2D_LOADINGS]`.** `swmm_model_change_flow_units()` left a 2D initial buildup as
+  authored and listed it for review. It is now restated, lb/ac to kg/ha and back, with the engine's mass factor and
+  the exact acre and hectare the 2D surface store measures (4046.8564224 and 10000 m2). The legacy acre of
+  `[LOADINGS]` would have moved the copy's washoff by 3.6e-5. The proof runs a 2D pan whose loading washes into a
+  junction: every series of the converted copy matches the original to 1.3e-15 of its peak, to and from SI. A
+  `[BUILDUP]` rate per area is shared with the subcatchments and keeps their legacy acre, so accrual on a 2D cell
+  still moves by 3.6e-5 when the unit system changes. (#353)
+
 - **Seven setters refuse an object of another type instead of dropping the value.** `swmm_link_set_length`,
   `swmm_link_set_roughness` and `swmm_link_set_seep_rate` on a link that is not a conduit,
   `swmm_link_set_crest_height` on one that is not a weir or an outlet, `swmm_link_set_discharge_coeff` on a conduit
