@@ -103,10 +103,10 @@ typedef struct {
 //-----------------------------------------------------------------------------
 //  Shared Variables
 //-----------------------------------------------------------------------------
-static double VariableStep; // size of variable time step (sec)
-static double LastStep;     // last routing time step executed (sec)
-static TXnode* Xnode;       // extended nodal information
-static int* ChamberLinks;   // chamber incidence, absent for zero-area models
+static double VariableStep;  // size of variable time step (sec)
+static double LastStep;      // last routing time step executed (sec)
+static TXnode* Xnode;        // extended nodal information
+static int* ChamberLinks;    // chamber incidence, absent for zero-area models
 static double* StageStorage; // conduit storage a stage boundary moved, per outfall (ft3)
 
 static int HasConduitLosses; // evaporation or seepage possible this step

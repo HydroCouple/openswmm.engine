@@ -99,8 +99,8 @@ struct Status {
     std::string base_model_hash;  ///< That revision's model hash.
     std::string model_hash;       ///< The working copy's hash now; empty without a working copy.
     bool has_working_copy = false;
-    bool dirty = false; ///< The working copy differs from its base, or has no base.
-    int objects = 0;    ///< Objects in the working copy.
+    bool dirty = false;   ///< The working copy differs from its base, or has no base.
+    int objects = 0;      ///< Objects in the working copy.
     ChangeCounts changes; ///< Objects that differ from the base, from their hashes.
 };
 

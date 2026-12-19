@@ -3320,11 +3320,11 @@ int read_model(sqlite3* db, SimulationContext& ctx, const std::string& simulatio
                 external_inputs::restore(ctx, inputs, folder / "inputs");
             }
         } else if (!scratch_dir.empty())
-            read_external_content(db, ctx, simulation_id,
-                                  openswmm::io::path_utf8(
-                                      container_folder::unpackInto(
-                                          ctx, openswmm::io::utf8_path(scratch_dir)),
-                                      /*generic=*/true));
+            read_external_content(
+                db, ctx, simulation_id,
+                openswmm::io::path_utf8(
+                    container_folder::unpackInto(ctx, openswmm::io::utf8_path(scratch_dir)),
+                    /*generic=*/true));
         return 0;
     } catch (const std::exception& error) {
         ctx.errors.push_back(error.what());

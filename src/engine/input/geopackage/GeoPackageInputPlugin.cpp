@@ -96,8 +96,8 @@ int GeoPackageInputPlugin::read(const std::string& path, SimulationContext& ctx)
         int rc = read_model(db.get(), ctx, scn::modelPartition(db.get(), simulation_id_),
                             scratchDirFor(path));
         if (rc != 0) {
-            error_msg_ = ctx.errors.empty() ? "Failed to read model from GeoPackage"
-                                            : ctx.errors.back();
+            error_msg_ =
+                ctx.errors.empty() ? "Failed to read model from GeoPackage" : ctx.errors.back();
             return rc;
         }
         return 0;

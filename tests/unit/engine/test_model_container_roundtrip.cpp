@@ -928,9 +928,9 @@ TEST(ContainerSave, AContainerInAReadOnlyFolderOpens) {
             Engine source;
             ASSERT_EQ(openModel(source, "container_roundtrip/" + c.model + ".inp", nullptr), "");
             ASSERT_EQ(swmm_model_write(source.handle, (out / "A.inp").string().c_str()), 0);
-            ASSERT_EQ(swmm_model_write_with_plugin(source.handle, container.string().c_str(),
-                                                   c.plugin),
-                      0)
+            ASSERT_EQ(
+                swmm_model_write_with_plugin(source.handle, container.string().c_str(), c.plugin),
+                0)
                 << engineErrors(source.handle);
         }
         if (c.older) {
