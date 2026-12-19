@@ -223,6 +223,8 @@
   "FileError",
   "GeoPackageError",
   "GeometryError",
+  "History",
+  "HistoryError",
   "HotStartError",
   "LifecycleError",
   "NumericalError",
