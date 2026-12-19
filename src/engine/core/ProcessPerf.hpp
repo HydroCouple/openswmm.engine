@@ -116,6 +116,20 @@ enum class ProcessPhase : std::size_t {
     surface_tail_settle,
     surface_tail_steps,
     surface_swe_scan,
+    // Routing-step scopes around the hydraulic solve: control-rule evaluation, the link
+    // setting transitions, the inflow and RDII passes. Then the dynamic-wave Picard phases
+    // as the master thread sees them (each includes its team barrier).
+    step_controls,
+    step_settings,
+    step_inflows,
+    step_rdii,
+    dw_node_init,
+    dw_geometry,
+    dw_momentum,
+    dw_gather,
+    dw_structures,
+    dw_node_depths,
+    dw_bypass,
     count
 };
 struct ProcessPhaseName {
@@ -193,7 +207,18 @@ inline constexpr std::array<ProcessPhaseName, std::size_t(ProcessPhase::count)> 
      {"2D", "macro_cycles"},
      {"2D", "tail_settle"},
      {"2D", "tail_steps"},
-     {"2D", "swe_scan"}}};
+     {"2D", "swe_scan"},
+     {"HYD", "step_controls"},
+     {"HYD", "step_settings"},
+     {"HYD", "step_inflows"},
+     {"HYD", "step_rdii"},
+     {"DW", "node_init"},
+     {"DW", "geometry"},
+     {"DW", "momentum"},
+     {"DW", "gather"},
+     {"DW", "structures"},
+     {"DW", "node_depths"},
+     {"DW", "bypass"}}};
 inline std::array<std::atomic<double>, std::size_t(ProcessPhase::count)> process_seconds{};
 inline std::array<std::atomic<unsigned long long>, std::size_t(ProcessPhase::count)>
     process_calls{};
@@ -576,7 +601,7 @@ inline void dump_process() noexcept {
         return;
     }
     fold_thread_process_totals();
-    for (const char* group : {"2D", "GW2D", "HYD"}) {
+    for (const char* group : {"2D", "GW2D", "HYD", "DW"}) {
         bool any = false;
         for (std::size_t i = 0; i < process_names.size(); ++i)
             if (std::string_view(process_names[i].group) == group && process_calls[i].load())

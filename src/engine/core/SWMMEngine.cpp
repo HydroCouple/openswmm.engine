@@ -5769,8 +5769,12 @@ void SWMMEngine::stepRouting(double dt_routing) {
     //      (|NewRoutingTime - NewRuleTime| < 1).
     const bool rule_time_reached =
         ctx_.options.rule_step <= 0.0 || std::fabs(ctx_.elapsed_ms - new_rule_time_ms_) < 1.0;
-    controls_.evaluate(ctx_, routing_date, dt_routing, rule_time_reached);
+    {
+        perf::ProcessTimer t_controls(perf::ProcessPhase::step_controls);
+        controls_.evaluate(ctx_, routing_date, dt_routing, rule_time_reached);
+    }
     // Apply setting transitions: move setting toward target_setting
+    perf::ProcessTimer t_settings(perf::ProcessPhase::step_settings);
     for (int j = 0; j < ctx_.n_links(); ++j) {
         auto uj = static_cast<std::size_t>(j);
         double target = ctx_.links.target_setting[uj];
@@ -5809,13 +5813,17 @@ void SWMMEngine::stepRouting(double dt_routing) {
             }
         }
     }
+    t_settings.stop();
 
     // B2. Compute all inflow sources into decomposed arrays, then assemble.
     //     Each source writes to its own per-node buffer; assembleLateralInflows()
     //     sums them all into nodes.lat_flow[] for the routing solver.
     ctx_.nodes.clearInflowSources();
 
-    inflow_.computeAll(ctx_, routing_date, dt_routing);
+    {
+        perf::ProcessTimer t_inflows(perf::ProcessPhase::step_inflows);
+        inflow_.computeAll(ctx_, routing_date, dt_routing);
+    }
     // BW-MSX: this step's species washoff joins the external species loads
     // (msx_ext_mass_in, re-zeroed by computeAll) that the ARD engine, the
     // legacy MSX dispatch and LARD consume later in the step.
@@ -5842,6 +5850,7 @@ void SWMMEngine::stepRouting(double dt_routing) {
         if (rdii_iface_file_.isOpen() && !rdii_iface_file_.isWriting()) {
             rdii_iface_file_.applyFlows(ctx_, routing_date);
         } else {
+            perf::ProcessTimer t_rdii(perf::ProcessPhase::step_rdii);
             rdii_.applyRdiiInflows(ctx_, routing_secs);
         }
     }

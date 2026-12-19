@@ -69,6 +69,7 @@
 #include "../2d/coupling/PondModel.hpp" // coupled-junction pond area
 #include "../core/Constants.hpp"
 #include "../core/FileIO.hpp"
+#include "../core/ProcessPerf.hpp"
 #include "../core/SimulationContext.hpp"
 #include "../core/UnitConversion.hpp"
 #include "../core/ThreadInfo.hpp"
@@ -80,6 +81,7 @@
 #include <cstdlib>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <stdexcept>
 
 // OpenMP support — graceful degradation when not available
@@ -1759,6 +1761,16 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
     bool converged_final = false;
     int unconv_shared = 0; // shared team tally (see updateNodeDepthsTeam)
     const bool has_nc = static_cast<bool>(non_conduit_fn);
+    // Phase timers (OPENSWMM_PERF): the master thread's wall time per phase, each with the
+    // barrier that ends it. initNodeStates is nowait, so its tail lands in geometry.
+    const bool perf_on = perf::enabled();
+    struct MasterTimer {
+        std::optional<perf::ProcessTimer> t;
+        MasterTimer(bool on, perf::ProcessPhase p) {
+            if (on)
+                t.emplace(p);
+        }
+    };
 
 #pragma omp parallel num_threads(num_threads_) if (num_threads_ > 1) default(shared)
     {
@@ -1771,6 +1783,7 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
 #endif
         int t_steps = 0;          // per-thread replica of legacy `Steps`
         bool t_converged = false; // per-thread replica of `converged`
+        const bool t_on = perf_on && omp_get_thread_num() == 0;
 
         while (t_steps < max_trials) {
             // PARITY dynwave.c dynwave_execute (#32): re-solve submerged street
@@ -1783,7 +1796,10 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
 
             // Step 0: init node states (team `omp for nowait` — overlaps with
             // geometry STEP A, which touches none of its outputs).
-            initNodeStates(ctx);
+            {
+                MasterTimer pt(t_on, perf::ProcessPhase::dw_node_init);
+                initNodeStates(ctx);
+            }
 
             // Step 1: batch compute ALL cross-section geometry (with slot
             // overrides). Team-callable: parallel per-conduit passes (STEP
@@ -1792,13 +1808,17 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
             // node depth set at the END of the PREVIOUS Picard iteration
             // (Step 4b below), exactly as legacy findLinkFlows[iter N] uses
             // the outfall depth from findNodeDepths[iter N-1].
-            computeLinkGeometry(ctx);
+            {
+                MasterTimer pt(t_on, perf::ProcessPhase::dw_geometry);
+                computeLinkGeometry(ctx);
+            }
 
             // ---- Steps 1.5 + 2 fused (team): per-conduit loss recompute,
             // EXTRAN/static-slot STEP E overrides, momentum classification,
             // momentum kernel dispatch, links.flow commit — one `omp for`
             // over conduits (own-element sub-steps preserve the former
             // pass-by-pass per-element operation order exactly).
+            MasterTimer pt_momentum(t_on, perf::ProcessPhase::dw_momentum);
             momentumKernels(ctx, dt, t_steps);
 
 #pragma omp single
@@ -1832,6 +1852,7 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
                     }
                 }
             }
+            pt_momentum.t.reset();
 
             // ---- Step 3a: scatter conduit flows to nodes (team) ----
             // Production path (callback present): parallel CSR node-centric
@@ -1840,10 +1861,13 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
             // callback in Step 4, exactly as legacy findLinkFlows scatters
             // conduits first (dynwave.c:385-388), then computes+scatters
             // each non-conduit serially (dynwave.c:391-398).
-            if (has_nc)
+            if (has_nc) {
+                MasterTimer pt(t_on, perf::ProcessPhase::dw_gather);
                 gatherConduitNodeFlows(ctx);
+            }
 
             // ---- Serial scatter/structures phase (one thread) ----
+            MasterTimer pt_structures(t_on, perf::ProcessPhase::dw_structures);
 #pragma omp single
             {
                 // Step 3b: no-callback path (tests/standalone): serial
@@ -1882,9 +1906,13 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
                 // single's implicit barrier, so no thread has started adding).
                 unconv_shared = 0;
             }
+            pt_structures.t.reset();
 
             // ---- Step 6: update node depths, tally convergence (team) ----
-            updateNodeDepthsTeam(ctx, dt, t_steps, unconv_shared);
+            {
+                MasterTimer pt(t_on, perf::ProcessPhase::dw_node_depths);
+                updateNodeDepthsTeam(ctx, dt, t_steps, unconv_shared);
+            }
             t_converged = (unconv_shared == 0);
 
             t_steps++;
@@ -1898,6 +1926,7 @@ int DWSolver::execute(SimulationContext& ctx, double dt,
                 // findBypassedLinks; contains a team `omp for`). Conditional
                 // worksharing is legal here: every thread evaluates the
                 // identical replicated condition.
+                MasterTimer pt(t_on, perf::ProcessPhase::dw_bypass);
                 findBypassedLinks(ctx);
             }
         }
