@@ -1660,6 +1660,7 @@ const std::vector<SectionNote>& unitlessSections() {
         {"2D_VERTEX_NODE_MAP", "mesh indices, coefficients and coupling areas in mesh units (D8)"},
         {"2D_TRIANGLE_NODE_MAP",
          "mesh indices, coefficients and coupling areas in mesh units (D8)"},
+        {"2D_REFINEMENT", "the mesh's refinement tree: vertex and node indices only"},
         {"2D_SUBCATCHMENT_CELL_MAP", "cells and fractions"},
         {"2D_EDGE_CONVEYANCE", "fractions"},
         {"2D_INFILTRATION_OPTIONS", "seconds"},
