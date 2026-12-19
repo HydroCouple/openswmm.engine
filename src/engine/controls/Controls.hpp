@@ -50,6 +50,7 @@
 #include <vector>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include "../core/StringCase.hpp"
 #include "../math/MathExpr.hpp"
 
@@ -394,6 +395,10 @@ private:
 
     std::vector<uint8_t> premise_results_; ///< Flat per-(rule,premise) cache
     std::vector<int> rule_premise_offset_; ///< Size rules.size()+1; cumulative offsets
+    std::vector<uint8_t> premise_is_or_;   ///< Flat per-(rule,premise): 1 when joined by OR
+    /// (rule, premise) pairs evaluated by the scalar path (expression LHS or variable RHS),
+    /// in rule then premise order. Rebuilt by buildPremiseSoA().
+    std::vector<std::pair<int, int>> scalar_premises_;
     int total_premises_ = 0;               ///< Sum of premises across all rules
 
     // Per-rule premise result tracking (for combining AND/OR)
@@ -429,6 +434,10 @@ private:
     /// is PREPENDED only when every node is in use. Holds the index into
     /// pending_actions_ of each slot's action, -1 when empty.
     std::vector<int> action_slots_;
+    /// applyPendingActions scratch: each link's arrival order among this call's actions
+    /// (-1 between calls), and the winning pending-action index per arrival.
+    std::vector<int> link_arrival_;
+    std::vector<int> slot_winners_;
 
     /** @brief Read one premise attribute in control-rule units.
      * @param ctx Compatible initialized context with aligned arrays and a valid [0,5]
