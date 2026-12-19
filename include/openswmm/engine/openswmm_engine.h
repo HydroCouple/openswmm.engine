@@ -138,7 +138,8 @@ typedef enum SWMM_ErrorCode {
     SWMM_ERR_CRS = 13,
     SWMM_ERR_NUMERICAL = 14,
     SWMM_ERR_DEPENDENCY = 15, /**< Object has dependents that would be affected by deletion. */
-    SWMM_ERR_CANCELLED = 16,  /**< A caller cancelled a cancellable read-only operation. */
+    SWMM_ERR_CANCELLED = 16,  /**< A caller cancelled a cancellable read, or a simulation step after
+                                   swmm_engine_request_cancel(). */
     SWMM_ERR_BUFSIZE = 17,    /**< A caller's output buffer is too small for the value; nothing
                                    was written. Retry with a larger buffer. */
     SWMM_ERR_GEOMETRY = 18,   /**< Cross-section geometry is invalid, or cannot be changed at run
@@ -391,6 +392,21 @@ SWMM_ENGINE_API int swmm_engine_step(SWMM_Engine engine, double* elapsed_time);
  *     by swmm_engine_step().
  */
 SWMM_ENGINE_API int swmm_engine_stride(SWMM_Engine engine, int n_steps, double* elapsed_time);
+
+/**
+ * @brief Ask a running simulation to stop at its next physical step.
+ *
+ * The next swmm_engine_step() (also one inside swmm_engine_stride(), swmm_engine_advance_to() or
+ * the swmm_engine_run*() loop) returns SWMM_ERR_CANCELLED before advancing and clears the request.
+ * The lifecycle state and the error state are not changed: swmm_engine_end() finalizes the
+ * accepted steps normally, and stepping may even resume. This is the one engine call that may
+ * be made from another thread while the owning thread is inside a step; a progress callback may
+ * also make it with the engine it is given, which is how a swmm_engine_run*() caller cancels.
+ *
+ * @param[in] engine Non-null live engine handle.
+ * @return SWMM_OK, or SWMM_ERR_BADHANDLE for a null engine.
+ */
+SWMM_ENGINE_API int swmm_engine_request_cancel(SWMM_Engine engine);
 
 /**
  * @brief Finalize a running or completed simulation and enter SWMM_STATE_ENDED.

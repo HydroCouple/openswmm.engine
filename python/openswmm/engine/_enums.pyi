@@ -189,6 +189,30 @@ class FlowUnits(IntEnum):
     MLD = 5
 
 
+class UnitsChangeMode(IntEnum):
+    """How ``ModelEditor.change_flow_units`` treats the stored numbers (``SWMM_UnitsChangeMode``).
+
+    @cvar KEEP_VALUES: Keep every stored number and re-read it in the new units.
+    @cvar CONVERT_VALUES: Restate every number in the new units.
+    """
+
+    KEEP_VALUES = 0
+    CONVERT_VALUES = 1
+
+
+class UnitsChangeDetailKind(IntEnum):
+    """Kind of a detail row of the last flow-units change (``SWMM_UnitsChangeDetailKind``).
+
+    @cvar SECTION: One [SECTION] with its changed-value count.
+    @cvar RULE: One control rule with a converted threshold.
+    @cvar REVIEW: One item left unchanged for the user to review.
+    """
+
+    SECTION = 0
+    RULE = 1
+    REVIEW = 2
+
+
 class RouteModel(IntEnum):
     """Hydraulic routing models.
 

@@ -25,6 +25,10 @@ jobs:
         run: python python/scripts/api_drift_audit.py --strict
       - name: Check generated catalog freshness
         run: python python/scripts/gen_catalog.py --check
+      - name: Check engine feature gaps (header documentation against the bindings)
+        run: python python/scripts/engine_feature_gaps.py --check
+      - name: Check the stub surface is implemented
+        run: python python/scripts/python_surface.py --check
       - name: Check enums, stubs and Cython contracts
         working-directory: python
         run: python -m pytest tests/test_api_coverage.py tests/test_enum_drift.py tests/test_solver_pxd_attrs.py tests/test_catalog.py -q

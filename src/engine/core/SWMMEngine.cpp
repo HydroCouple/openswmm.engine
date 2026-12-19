@@ -2675,6 +2675,8 @@ int SWMMEngine::advanceTo(double seconds, double* actual) noexcept {
 }
 
 int SWMMEngine::step(double* elapsed_time) noexcept {
+    if (cancel_requested_.exchange(false, std::memory_order_relaxed))
+        return SWMM_ERR_CANCELLED;
     if (split_ && split_->material_pair && split_->material_pair->transporting)
         return SWMM_ERR_LIFECYCLE;
 #ifdef OPENSWMM_HAS_2D

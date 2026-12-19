@@ -282,6 +282,40 @@ hydraulic questions about the section:
 
 See :doc:`xsect_geometry` for the full geometry surface.
 
+POLYGON sections
+----------------
+
+A conduit whose shape is ``POLYGON`` carries an arbitrary closed boundary
+instead of Geom1–Geom4: the vertices of a ``[CURVES]`` entry of type
+``XPOLYGON``, each with an optional *bulge* that bows the edge to the next
+vertex into a circular arc. ``x.polygon()`` returns the vertices as
+``(x, y)`` arrays; ``x.boundary()`` returns a :class:`SectionBoundary`
+with the bulges and the ``is_open`` flag as well. Both raise
+:class:`GeometryError` when the link carries no polygon boundary.
+
+``x.set_polygon(x, y, policy)`` and
+``x.set_boundary(x, y, policy, bulge=None, is_open=False)`` replace the
+section, before the run or between routing steps, and return the water
+volume the change removed from the conduit (project volume units). The
+*policy* is a :class:`GeomChangePolicy` and has no default, because the two
+members describe opposite physical events: ``CONSERVE_DEPTH`` when solid
+material intrudes (sediment, a liner) and ``CONSERVE_VOLUME`` when material
+is removed (corrosion, cleaning). Book the returned volume into your own
+mass balance; an unbooked change is indistinguishable from a continuity
+error in the report. Validate a boundary first with
+:func:`validate_boundary` (see :doc:`xsect_geometry`).
+
+.. code-block:: python
+
+    from openswmm.engine import GeomChangePolicy, validate_boundary
+
+    xs = [0.0, 2.0, 2.0, 0.0]
+    ys = [0.0, 0.0, 1.5, 1.5]
+    assert validate_boundary(xs, ys).ok
+    removed = c1.xsect.set_polygon(xs, ys, GeomChangePolicy.CONSERVE_DEPTH)
+
+    b = c1.xsect.boundary()        # SectionBoundary: b.x, b.y, b.bulge, b.is_open
+
 ----
 
 Type-specific sub-views
@@ -315,6 +349,11 @@ raises :exc:`AttributeError`:
     out = s.links["OUT1"]
     out.outlet.rating_type = OutletRatingType.FUNCTIONAL_HEAD
     out.outlet.expon = 0.5
+
+Reading a sub-view on a link of another type raises :exc:`AttributeError`.
+Setting ``length``, ``roughness`` or ``seep_rate`` on a link that is not a
+conduit raises :class:`BadParamError` (a :exc:`ValueError`) and changes
+nothing; earlier builds dropped the value without an error.
 
 ----
 

@@ -156,7 +156,11 @@ Deletion
    * - :meth:`delete_gage(id_or_idx)`
      - Same, for a rain gage.
    * - :meth:`delete_table(id_or_idx)`
-     - Same, for a table / curve.
+     - Same, for a time series or curve. A curve that a conduit section,
+       pump, outlet, divider or storage unit still uses is **refused**:
+       :class:`DependencyError` is raised and nothing changes.
+       :meth:`analyze_table_impact` lists the users. Time-series users (rain gages,
+       external inflows, outfalls) are cleared as before.
    * - :meth:`delete_transect(idx)`
      - Same, for a transect.
    * - :meth:`delete_pollutant(id_or_idx)`
@@ -217,6 +221,31 @@ Type conversion
      - :class:`ConversionResult` summarising the conversion.
    * - :meth:`convert_link(id_or_idx, new_type)`
      - Same, for a link.
+
+Flow units
+----------
+
+:meth:`change_flow_units(new_units, convert=True, dry_run=False)` changes
+the model's flow units (a :class:`FlowUnits` value) and returns a
+:class:`UnitsChange`. With ``convert=True`` (:attr:`UnitsChangeMode.CONVERT_VALUES`)
+every stored number is restated in the new units, so the physical model is
+unchanged and control-rule thresholds follow their attribute. With
+``convert=False`` (:attr:`UnitsChangeMode.KEEP_VALUES`), for a model whose
+numbers were already in the new units, only the option changes; the model
+is written and reopened, so object indices may move. ``dry_run=True``
+reports what would change and changes nothing. Items without a proven rule
+are left unchanged and listed under ``reviews``; a refused change is
+returned with a nonzero ``status``, not raised.
+
+.. code-block:: python
+
+    from openswmm.engine import FlowUnits
+
+    plan = solver.editor.change_flow_units(FlowUnits.CMS, dry_run=True)
+    print(plan.values_changed, plan.sections_changed, plan.rules_changed)
+    for subject, before, after in plan.reviews:        # UnitsChangeDetailKind.REVIEW rows
+        print("review:", subject, before, after)
+    result = solver.editor.change_flow_units(FlowUnits.CMS)
 
 ----
 

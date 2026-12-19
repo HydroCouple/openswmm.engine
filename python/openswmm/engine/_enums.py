@@ -64,7 +64,8 @@ class ErrorCode(IntEnum):
     @cvar CRS: Coordinate reference system error.
     @cvar NUMERICAL: Numerical error (e.g., divergence).
     @cvar DEPENDENCY: Object has dependents that block the requested operation.
-    @cvar CANCELLED: A caller cancelled a cancellable read-only operation.
+    @cvar CANCELLED: A caller cancelled a cancellable read, or a simulation
+        step after L{Solver.request_cancel}.
     @cvar BUFSIZE: An output buffer is too small for the value; nothing was written.
     @cvar GEOMETRY: Cross-section geometry is invalid, or cannot be
         changed in the current state.
@@ -203,6 +204,39 @@ class FlowUnits(IntEnum):
     CMS = 3
     LPS = 4
     MLD = 5
+
+
+class UnitsChangeMode(IntEnum):
+    """How L{ModelEditor.change_flow_units} treats the stored numbers.
+
+    Mirrors C{SWMM_UnitsChangeMode}.
+
+    @cvar KEEP_VALUES: The numbers were already in the new units and only the
+        option was wrong: keep every stored number and re-read it in the new
+        units (the model changes physically).
+    @cvar CONVERT_VALUES: Restate every number in the new units: the physical
+        model is unchanged.
+    """
+
+    KEEP_VALUES = 0
+    CONVERT_VALUES = 1
+
+
+class UnitsChangeDetailKind(IntEnum):
+    """Kind of a detail row of the last flow-units change.
+
+    Mirrors C{SWMM_UnitsChangeDetailKind}.
+
+    @cvar SECTION: One [SECTION]: the subject names it, the count is its values.
+    @cvar RULE: One control rule with a converted threshold: the subject is
+        the rule name, before/after its text.
+    @cvar REVIEW: One item left unchanged for the user: the subject names it,
+        before holds its text, after the reason.
+    """
+
+    SECTION = 0
+    RULE = 1
+    REVIEW = 2
 
 
 class RouteModel(IntEnum):

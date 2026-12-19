@@ -2197,6 +2197,11 @@ TEST(SwmmEngineStride50, StepCountAccumulates) {
     EXPECT_EQ(n_actual, 4);
 }
 
+// swmm_engine_request_cancel(): NULL handle is refused, not dereferenced.
+TEST(SwmmEngineRequestCancel, NullHandleReturnsError) {
+    EXPECT_EQ(swmm_engine_request_cancel(nullptr), SWMM_ERR_BADHANDLE);
+}
+
 // ============================================================================
 // Gap #31 — Cumulative rainfall conversion
 // ============================================================================

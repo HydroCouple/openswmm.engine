@@ -38,6 +38,13 @@ from ._solver import (
     Solver as Solver,
     abi_tag as abi_tag,
     backend_info as backend_info,
+    BackendInfo as BackendInfo,
+    InputError as InputError,
+    GpuDevice as GpuDevice,
+    gpu_set_device as gpu_set_device,
+    gpu_device as gpu_device,
+    gpu_devices as gpu_devices,
+    gpu_active_device as gpu_active_device,
     run as run,
     run_with_callback as run_with_callback,
 )
@@ -151,6 +158,13 @@ from ._geopackage import History as History
 from ._geopackage import HistoryError as HistoryError
 from ._geopackage import inspect_patch as inspect_patch
 from ._geopackage import apply_patch_to_inp as apply_patch_to_inp
+from ._geopackage import HistoryStatus as HistoryStatus
+from ._geopackage import HistoryRef as HistoryRef
+from ._geopackage import HistoryChange as HistoryChange
+from ._geopackage import Revision as Revision
+from ._geopackage import PatchInfo as PatchInfo
+from ._geopackage import PatchChange as PatchChange
+from ._geopackage import PatchReport as PatchReport
 
 # =============================================================================
 # DateTime conversion (SWMM DateTime double <-> Python datetime / calendar parts)

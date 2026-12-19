@@ -103,11 +103,22 @@ file or a header, regenerate it:
    python python/scripts/gen_catalog.py --check  # what CI runs
 
 ``--check`` fails when the committed catalog is stale, when a public class is
-neither reachable nor excluded, or when a float field has no unit kind (mark
-a true ratio ``dimensionless``). ``python/tests/test_catalog.py`` adds the
-runtime contract: every catalogued member exists on its compiled class,
-every public attribute is catalogued or excluded, and every target resolves
-on an opened model.
+neither reachable nor excluded, when a float field has no unit kind (mark
+a true ratio ``dimensionless``), or when a method's **effect** cannot be
+derived. ``python/tests/test_catalog.py`` adds the runtime contract: every
+catalogued member exists on its compiled class, every public attribute is
+catalogued or excluded, and every target resolves on an opened model.
+
+Every method, item and function carries an ``effect`` a consumer can act on
+before calling it: ``read`` changes nothing; ``write`` changes model values
+or engine state with the same elements; ``structural`` adds, removes,
+renames or converts elements, so views must be rebuilt; ``file`` reads or
+writes a file at a path the caller supplies. ``read`` is derived only when
+every C symbol the method wraps is a getter-like call and its name does not
+say otherwise; ``write`` when its name or any C symbol says it changes
+something. A method no rule places (one with no C symbol, or whose symbols
+are bare nouns) must be listed under ``effects`` in the overrides after a
+review of its source, so an unreviewed method is never offered as harmless.
 
 
 Consumer compatibility

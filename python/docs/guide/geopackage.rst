@@ -125,6 +125,90 @@ carries the last library error message.
 
 ----
 
+Scenarios, revisions and patches
+================================
+
+A GeoPackage project keeps its own history: revisions of the model, named
+scenarios and milestones, a journal of uncommitted edits, and the runs each
+revision was used for. :class:`History` is a thin layer over the
+``swmm_scn_*`` calls of ``openswmm_scenario.h``, so a revision made from
+Python shows up in SWMMVis and the ``openswmm`` CLI like one made there.
+Every ``ref`` argument takes a scenario or milestone name, a revision ID or
+a unique prefix of one (four characters or more), or a run ID.
+
+.. code-block:: python
+
+    from openswmm.engine import GeoPackage, History
+
+    with GeoPackage("project.gpkg") as gpkg:
+        history = History(gpkg)
+        history.enable()                       # create the tables; harmless when present
+        status = history.status()              # HistoryStatus record
+        if status.dirty:
+            first = history.commit("Imported", author="Ada Modeler",
+                                   agent_session="script-1", app="my-tool 1.0")
+        history.create("Alt A", description="Upsized trunk")
+        history.tag("Submitted", note="Permit set")
+        # ... edit the project, reopen ...
+        history.switch("Alt A")                # on_dirty="refuse" | "park" | "discard"
+        second = history.commit("Allowed ponding", author="Ada Modeler")
+        for change in history.compare("Baseline", "Alt A"):   # HistoryChange records
+            print(change.object_kind, change.object_id, change.change,
+                  change.old_value, "->", change.new_value)
+        for rev in history.log():                             # Revision records, newest first
+            print(rev.revision_id[:8], rev.kind, rev.author, rev.message)
+        refs = {ref.name: ref for ref in history.refs()}      # HistoryRef records
+        history.revert(second, None, author="Ada Modeler")    # a revision of kind "revert"
+
+The records are :class:`~typing.NamedTuple` types (:class:`HistoryStatus`,
+:class:`HistoryRef`, :class:`HistoryChange`, :class:`Revision`); read their
+fields by attribute, or call ``._asdict()`` for JSON. A refused call raises
+:class:`HistoryError`, whose ``reason`` is one word: ``not_found``,
+``ambiguous``, ``dirty``, ``no_working_copy``, ``exists``, ``invalid``,
+``corrupt``, ``conflict``, ``model`` or ``error``.
+
+**Patches** carry the changes between two states of a project to another
+model. :meth:`History.patch_text` returns one as text and
+:meth:`History.patch_create` writes it, optionally filtered by object kinds
+or IDs; :func:`inspect_patch` reads a patch file's header without a model
+(:class:`PatchInfo`); :meth:`History.check_patch` classifies every change
+against the working copy and writes nothing, :meth:`History.apply_patch`
+applies it in one transaction (``mode="strict"``, ``"interactive"`` with
+``resolutions``, or ``"force"``; ``reverse=True`` takes it back out;
+``commit=True`` records a revision of kind ``patch``), and
+:func:`apply_patch_to_inp` patches a model kept as an ``.inp`` file. The
+three return a :class:`PatchReport` whose ``changes`` are
+:class:`PatchChange` records; a refused apply is returned with ``refused``
+set, not raised.
+
+.. code-block:: python
+
+    history.patch_create("ponding.swmmpatch", first, "Alt A")
+    info = inspect_patch("ponding.swmmpatch")          # info.verified, info.changes, ...
+    report = history.check_patch("ponding.swmmpatch")  # report.clean, report.conflicts
+    if not report.conflicts:
+        report = history.apply_patch("ponding.swmmpatch", commit=True, author="Ben Reviewer")
+
+**Exports and provenance.** :meth:`History.export_inp` writes a revision's
+model, or the working copy, as an ``.inp`` file without switching;
+:meth:`History.export_prov` writes a W3C PROV-JSON document for a run or
+for the head revision's lineage; :meth:`History.run_revision` names the
+revision a run used, and :meth:`History.adopt` turns the saved model and
+runs of an older file into revisions. Who started a run is recorded by
+:meth:`Solver.set_run_actor` (see :doc:`solver`).
+
+The **journal** of uncommitted edits (:meth:`History.journal_append`,
+:meth:`journal_undo`, :meth:`journal_redo`, :meth:`journal_draft`) is what
+an editor records between commits; ``journal_draft`` drafts a commit
+message from the standing entries.
+
+The same operations are available from the shell for scripts without
+Python: ``openswmm scenario status|commit|revert|create|switch|tag|list|log|adopt|export``,
+``openswmm diff`` and ``openswmm patch create|show|apply`` (run any of
+them without arguments for the usage text).
+
+----
+
 See also
 ========
 

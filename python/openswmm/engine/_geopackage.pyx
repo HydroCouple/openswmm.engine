@@ -39,6 +39,7 @@ and performing spatial analysis.
 
 import numpy as np
 cimport numpy as np
+from typing import NamedTuple, Optional
 
 from ._common cimport _TextBufs, _tb_open, _tb_retry, _tb_str, _tb_close
 from openswmm.engine._enums import ErrorCode
@@ -933,6 +934,134 @@ cdef inline object _dec(const char* s):
     return None if s is NULL else s.decode('utf-8')
 
 
+class HistoryStatus(NamedTuple):
+    """The working copy against the revision it started from; from :meth:`History.status`."""
+    scenario: str
+    base_revision_id: str
+    base_model_hash: str
+    model_hash: str
+    has_working_copy: bool
+    dirty: bool
+    objects: int
+    added: int
+    removed: int
+    modified: int
+    moved: int
+    renamed: int
+
+
+class HistoryRef(NamedTuple):
+    """A scenario or milestone; from :meth:`History.refs`."""
+    name: str
+    kind: str
+    revision_id: str
+    description: Optional[str]
+    created_at: str
+    updated_at: str
+
+
+class HistoryChange(NamedTuple):
+    """One change between two states of the project; from :meth:`History.compare`."""
+    object_kind: str
+    object_id: str
+    change: str
+    table_name: Optional[str]
+    column_name: Optional[str]
+    old_value: Optional[str]
+    new_value: Optional[str]
+    renamed_from: Optional[str]
+    extent: Optional[tuple]
+    display_units: bool
+
+
+class Revision(NamedTuple):
+    """One revision of the history; from :meth:`History.log`."""
+    revision_id: str
+    snapshot_id: str
+    model_hash: str
+    kind: str
+    message: Optional[str]
+    author: Optional[str]
+    agent_session: Optional[str]
+    app: Optional[str]
+    created_at: str
+    rebased_from: Optional[str]
+    parents: list
+    scenarios: list
+    milestones: list
+    runs: list
+
+
+class PatchInfo(NamedTuple):
+    """A patch file's header and block counts; from :func:`inspect_patch`. Absent text is ``""``."""
+    patch_id: str
+    title: str
+    author: str
+    agent: str
+    created: str
+    source: str
+    from_revision: str
+    from_model: str
+    to_revision: str
+    to_model: str
+    schema: str
+    units: str
+    crs: str
+    omitted: str
+    verified: bool
+    hash_version: int
+    changes: int
+    added: int
+    removed: int
+    modified: int
+    renamed: int
+    moved: int
+    replaced: int
+
+
+class PatchChange(NamedTuple):
+    """One change of a patch checked or applied against a model; in :attr:`PatchReport.changes`."""
+    block: int
+    object_kind: str
+    object_id: str
+    target_id: Optional[str]
+    change: str
+    table_name: Optional[str]
+    column_name: Optional[str]
+    key: Optional[str]
+    expected: Optional[str]
+    target: Optional[str]
+    patch: Optional[str]
+    status: str
+    reason: Optional[str]
+    action: Optional[str]
+    written: Optional[str]
+    extent: Optional[tuple]
+
+
+class PatchReport(NamedTuple):
+    """What checking or applying a patch did; from :meth:`History.check_patch`,
+    :meth:`History.apply_patch` and :func:`apply_patch_to_inp`."""
+    patch_id: str
+    title: str
+    clean: int
+    already: int
+    conflicts: int
+    skipped: int
+    resolved: int
+    overwritten: int
+    written: int
+    applied: bool
+    refused: Optional[str]
+    applied_in: Optional[str]
+    revision_id: Optional[str]
+    error: Optional[str]
+    warnings: list
+    model_errors: list
+    model_warnings: list
+    changes: list
+
+
 cdef class History:
     """Scenarios, revisions and the edit journal of one GeoPackage project.
 
@@ -976,33 +1105,37 @@ cdef class History:
         @return: Revisions made; 0 when there was nothing to adopt.
         @rtype: int
         """
-        return self._check(swmm_scn_adopt_history(self._gpkg._h()), "Adopting history failed")
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef int rc
+        with nogil:
+            rc = swmm_scn_adopt_history(g)
+        return self._check(rc, "Adopting history failed")
 
-    def status(self) -> dict:
+    def status(self) -> HistoryStatus:
         """The working copy against the revision it started from.
 
         @return: C{scenario} (C{""} when on none), C{base_revision_id},
             C{base_model_hash}, C{model_hash}, C{has_working_copy},
             C{dirty}, C{objects}, and the object counts C{added},
             C{removed}, C{modified}, C{moved} and C{renamed}.
-        @rtype: dict
+        @rtype: HistoryStatus
         """
         cdef SWMM_ScnStatus s
         self._check(swmm_scn_status(self._gpkg._h(), &s), "Status failed")
-        return {
-            "scenario": s.scenario.decode('utf-8'),
-            "base_revision_id": s.base_revision_id.decode('utf-8'),
-            "base_model_hash": s.base_model_hash.decode('utf-8'),
-            "model_hash": s.model_hash.decode('utf-8'),
-            "has_working_copy": bool(s.has_working_copy),
-            "dirty": bool(s.dirty),
-            "objects": s.objects,
-            "added": s.added,
-            "removed": s.removed,
-            "modified": s.modified,
-            "moved": s.moved,
-            "renamed": s.renamed,
-        }
+        return HistoryStatus(
+            scenario=s.scenario.decode('utf-8'),
+            base_revision_id=s.base_revision_id.decode('utf-8'),
+            base_model_hash=s.base_model_hash.decode('utf-8'),
+            model_hash=s.model_hash.decode('utf-8'),
+            has_working_copy=bool(s.has_working_copy),
+            dirty=bool(s.dirty),
+            objects=s.objects,
+            added=s.added,
+            removed=s.removed,
+            modified=s.modified,
+            moved=s.moved,
+            renamed=s.renamed,
+        )
 
     def commit(self, message, str author, agent_session=None, app=None) -> str:
         """Record the working copy as a revision of the current scenario.
@@ -1023,7 +1156,12 @@ cdef class History:
         who.app = _ptr(b_app)
         cdef char buf[65]
         buf[0] = 0
-        self._check(swmm_scn_commit(self._gpkg._h(), _ptr(b_msg), &who, buf, 65), "Commit failed")
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef const char* c_msg = _ptr(b_msg)
+        cdef int rc
+        with nogil:
+            rc = swmm_scn_commit(g, c_msg, &who, buf, 65)
+        self._check(rc, "Commit failed")
         return buf.decode('utf-8')
 
     def revert(self, str ref, message, str author, agent_session=None, app=None) -> str:
@@ -1051,8 +1189,13 @@ cdef class History:
         who.app = _ptr(b_app)
         cdef char buf[65]
         buf[0] = 0
-        self._check(swmm_scn_revert(self._gpkg._h(), _ptr(b_ref), _ptr(b_msg), &who, buf, 65),
-                    f"Reverting {ref} failed")
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef const char* c_ref = _ptr(b_ref)
+        cdef const char* c_msg = _ptr(b_msg)
+        cdef int rc
+        with nogil:
+            rc = swmm_scn_revert(g, c_ref, c_msg, &who, buf, 65)
+        self._check(rc, f"Reverting {ref} failed")
         return buf.decode('utf-8')
 
     def switch(self, str ref, str on_dirty="refuse"):
@@ -1066,8 +1209,13 @@ cdef class History:
         if on_dirty not in _ON_DIRTY:
             raise ValueError(f"on_dirty must be one of {sorted(_ON_DIRTY)}, not {on_dirty!r}")
         cdef bytes b_ref = _enc(ref)
-        self._check(swmm_scn_switch(self._gpkg._h(), _ptr(b_ref), _ON_DIRTY[on_dirty]),
-                    f"Switch to {ref} failed")
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef const char* c_ref = _ptr(b_ref)
+        cdef int mode = _ON_DIRTY[on_dirty]
+        cdef int rc
+        with nogil:
+            rc = swmm_scn_switch(g, c_ref, mode)
+        self._check(rc, f"Switch to {ref} failed")
 
     def create(self, str name, from_ref=None, description=None):
         """Start a scenario.
@@ -1077,8 +1225,14 @@ cdef class History:
         @param description: What it is for, or C{None}.
         """
         cdef bytes b_name = _enc(name), b_from = _enc(from_ref), b_desc = _enc(description)
-        self._check(swmm_scn_create(self._gpkg._h(), _ptr(b_name), _ptr(b_from), _ptr(b_desc)),
-                    f"Creating scenario {name} failed")
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef const char* c_name = _ptr(b_name)
+        cdef const char* c_from = _ptr(b_from)
+        cdef const char* c_desc = _ptr(b_desc)
+        cdef int rc
+        with nogil:
+            rc = swmm_scn_create(g, c_name, c_from, c_desc)
+        self._check(rc, f"Creating scenario {name} failed")
 
     def tag(self, str name, ref=None, note=None):
         """Name a revision with a milestone that never moves.
@@ -1094,7 +1248,7 @@ cdef class History:
     def refs(self) -> list:
         """Scenarios and milestones, by name.
 
-        @return: One dict per ref: C{name}, C{kind} (C{scenario} or
+        @return: One L{HistoryRef} per ref: C{name}, C{kind} (C{scenario} or
             C{milestone}), C{revision_id}, C{description}, C{created_at},
             C{updated_at}.
         @rtype: list
@@ -1106,11 +1260,11 @@ cdef class History:
         try:
             for i in range(swmm_scn_refs_count(refs)):
                 swmm_scn_refs_get(refs, i, &r)
-                out.append({"name": _dec(r.name), "kind": _dec(r.kind),
-                            "revision_id": _dec(r.revision_id),
-                            "description": _dec(r.description),
-                            "created_at": _dec(r.created_at),
-                            "updated_at": _dec(r.updated_at)})
+                out.append(HistoryRef(name=_dec(r.name), kind=_dec(r.kind),
+                                      revision_id=_dec(r.revision_id),
+                                      description=_dec(r.description),
+                                      created_at=_dec(r.created_at),
+                                      updated_at=_dec(r.updated_at)))
         finally:
             swmm_scn_refs_free(refs)
         return out
@@ -1120,7 +1274,7 @@ cdef class History:
 
         @param from_ref: The older side; C{None} for the working copy's base.
         @param to_ref: The newer side; C{None} for the working copy.
-        @return: One dict per change: C{object_kind}, C{object_id},
+        @return: One L{HistoryChange} per change: C{object_kind}, C{object_id},
             C{change} (added, removed, modified, moved or renamed),
             C{table_name}, C{column_name}, C{old_value}, C{new_value},
             C{renamed_from}, C{extent} (C{(min_x, min_y, max_x, max_y)} or
@@ -1136,14 +1290,14 @@ cdef class History:
         try:
             for i in range(swmm_scn_changes_count(changes)):
                 swmm_scn_changes_get(changes, i, &c)
-                out.append({"object_kind": _dec(c.object_kind), "object_id": _dec(c.object_id),
-                            "change": _dec(c.change), "table_name": _dec(c.table_name),
-                            "column_name": _dec(c.column_name),
-                            "old_value": _dec(c.old_value), "new_value": _dec(c.new_value),
-                            "renamed_from": _dec(c.renamed_from),
-                            "extent": ((c.min_x, c.min_y, c.max_x, c.max_y)
-                                       if c.has_extent else None),
-                            "display_units": bool(c.display_units)})
+                out.append(HistoryChange(
+                    object_kind=_dec(c.object_kind), object_id=_dec(c.object_id),
+                    change=_dec(c.change), table_name=_dec(c.table_name),
+                    column_name=_dec(c.column_name),
+                    old_value=_dec(c.old_value), new_value=_dec(c.new_value),
+                    renamed_from=_dec(c.renamed_from),
+                    extent=((c.min_x, c.min_y, c.max_x, c.max_y) if c.has_extent else None),
+                    display_units=bool(c.display_units)))
         finally:
             swmm_scn_changes_free(changes)
         return out
@@ -1152,7 +1306,7 @@ cdef class History:
         """A revision and its ancestors, newest first.
 
         @param ref: Where to start; C{None} for the working copy's base.
-        @return: One dict per revision: C{revision_id}, C{snapshot_id},
+        @return: One L{Revision} per revision: C{revision_id}, C{snapshot_id},
             C{model_hash}, C{kind}, C{message}, C{author},
             C{agent_session}, C{app}, C{created_at}, C{rebased_from}, and
             the lists C{parents}, C{scenarios}, C{milestones} and C{runs}.
@@ -1166,20 +1320,20 @@ cdef class History:
         try:
             for i in range(swmm_scn_log_count(log)):
                 swmm_scn_log_get(log, i, &r)
-                out.append({
-                    "revision_id": _dec(r.revision_id), "snapshot_id": _dec(r.snapshot_id),
-                    "model_hash": _dec(r.model_hash), "kind": _dec(r.kind),
-                    "message": _dec(r.message), "author": _dec(r.author),
-                    "agent_session": _dec(r.agent_session), "app": _dec(r.app),
-                    "created_at": _dec(r.created_at), "rebased_from": _dec(r.rebased_from),
-                    "parents": [_dec(swmm_scn_log_parent(log, i, k))
-                                for k in range(r.parent_count)],
-                    "scenarios": [_dec(swmm_scn_log_scenario(log, i, k))
-                                  for k in range(r.scenario_count)],
-                    "milestones": [_dec(swmm_scn_log_milestone(log, i, k))
-                                   for k in range(r.milestone_count)],
-                    "runs": [_dec(swmm_scn_log_run(log, i, k)) for k in range(r.run_count)],
-                })
+                out.append(Revision(
+                    revision_id=_dec(r.revision_id), snapshot_id=_dec(r.snapshot_id),
+                    model_hash=_dec(r.model_hash), kind=_dec(r.kind),
+                    message=_dec(r.message), author=_dec(r.author),
+                    agent_session=_dec(r.agent_session), app=_dec(r.app),
+                    created_at=_dec(r.created_at), rebased_from=_dec(r.rebased_from),
+                    parents=[_dec(swmm_scn_log_parent(log, i, k))
+                             for k in range(r.parent_count)],
+                    scenarios=[_dec(swmm_scn_log_scenario(log, i, k))
+                               for k in range(r.scenario_count)],
+                    milestones=[_dec(swmm_scn_log_milestone(log, i, k))
+                                for k in range(r.milestone_count)],
+                    runs=[_dec(swmm_scn_log_run(log, i, k)) for k in range(r.run_count)],
+                ))
         finally:
             swmm_scn_log_free(log)
         return out
@@ -1194,8 +1348,12 @@ cdef class History:
         cdef bytes b_id = _enc(simulation_id)
         cdef char buf[65]
         buf[0] = 0
-        self._check(swmm_scn_run_revision(self._gpkg._h(), _ptr(b_id), buf, 65),
-                    f"Run {simulation_id}")
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef const char* c_id = _ptr(b_id)
+        cdef int rc
+        with nogil:
+            rc = swmm_scn_run_revision(g, c_id, buf, 65)
+        self._check(rc, f"Run {simulation_id}")
         return buf.decode('utf-8') or None
 
     def journal_append(self, str session, str description, str author,
@@ -1306,15 +1464,19 @@ cdef class History:
         if id_ptrs == NULL:
             raise MemoryError()
         cdef SWMM_Gpkg g = self._gpkg._h()
-        cdef int n
+        cdef const char* c_from = _ptr(b_from)
+        cdef const char* c_to = _ptr(b_to)
+        cdef const char* c_path = _ptr(b_path)
+        cdef int n, rc
         cdef bytearray buf
         try:
             for k in range(len(b_ids)):
                 id_ptrs[k] = _ptr(b_ids[k])
             f.ids = id_ptrs if b_ids else NULL
             if path is not None:
-                self._check(swmm_scn_patch_create(g, _ptr(b_from), _ptr(b_to), &f, _ptr(b_path)),
-                            f"Writing patch {path} failed")
+                with nogil:
+                    rc = swmm_scn_patch_create(g, c_from, c_to, &f, c_path)
+                self._check(rc, f"Writing patch {path} failed")
                 return None
             buf = bytearray(64 * 1024)
             n = self._check(swmm_scn_patch_text(g, _ptr(b_from), _ptr(b_to), &f, <char*>buf,
@@ -1342,8 +1504,13 @@ cdef class History:
             C{invalid} when the model cannot be read or written.
         """
         cdef bytes b_path = _enc(path), b_ref = _enc(ref)
-        self._check(swmm_scn_export_inp(self._gpkg._h(), _ptr(b_ref), _ptr(b_path)),
-                    f"Exporting {path} failed")
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef const char* c_ref = _ptr(b_ref)
+        cdef const char* c_path = _ptr(b_path)
+        cdef int rc
+        with nogil:
+            rc = swmm_scn_export_inp(g, c_ref, c_path)
+        self._check(rc, f"Exporting {path} failed")
 
     def export_prov(self, str path, simulation_id=None):
         """Write a W3C PROV-JSON document: a run's, or the head revision's lineage.
@@ -1360,11 +1527,16 @@ cdef class History:
             names no revision (call L{adopt} first) or no revision yet.
         """
         cdef bytes b_path = _enc(path), b_run = _enc(simulation_id)
-        self._check(swmm_scn_export_prov(self._gpkg._h(), _ptr(b_run), _ptr(b_path)),
-                    f"Writing provenance {path} failed")
+        cdef SWMM_Gpkg g = self._gpkg._h()
+        cdef const char* c_run = _ptr(b_run)
+        cdef const char* c_path = _ptr(b_path)
+        cdef int rc
+        with nogil:
+            rc = swmm_scn_export_prov(g, c_run, c_path)
+        self._check(rc, f"Writing provenance {path} failed")
 
     def check_patch(self, str path, mode="strict", reverse=False, id_map=None,
-                    resolutions=None) -> dict:
+                    resolutions=None) -> object:
         """Classify every change of a patch against the working copy; write nothing.
 
         @param path: The patch file.
@@ -1384,7 +1556,7 @@ cdef class History:
 
     def apply_patch(self, str path, mode="strict", reverse=False, id_map=None, commit=False,
                     message=None, author=None, agent_session=None, app=None,
-                    resolutions=None) -> dict:
+                    resolutions=None) -> object:
         """Apply a patch to the working copy.
 
         Writes the changes in one transaction, loads the result through the
@@ -1422,7 +1594,7 @@ cdef class History:
                            author, agent_session, app, resolutions, False)
 
 
-def inspect_patch(str path) -> dict:
+def inspect_patch(str path) -> object:
     """Read a patch file without a model.
 
     @param path: The patch file.
@@ -1453,11 +1625,11 @@ def inspect_patch(str path) -> dict:
                 changes=info.changes, added=info.added, removed=info.removed,
                 modified=info.modified, renamed=info.renamed, moved=info.moved,
                 replaced=info.replaced)
-    return text
+    return PatchInfo(**text)
 
 
 def apply_patch_to_inp(str inp_in, str path, inp_out=None, mode="strict", reverse=False,
-                       id_map=None, resolutions=None) -> dict:
+                       id_map=None, resolutions=None) -> object:
     """Apply a patch to a model kept as an .inp file.
 
     The model is read into a GeoPackage beside C{inp_out}, patched there and
@@ -1475,7 +1647,7 @@ def apply_patch_to_inp(str inp_in, str path, inp_out=None, mode="strict", revers
                        reverse, id_map, False, None, None, None, None, resolutions, False)
 
 
-cdef dict _apply_report(SWMM_ScnApplyReport report):
+cdef object _apply_report(SWMM_ScnApplyReport report):
     cdef SWMM_ScnApplySummary s
     cdef SWMM_ScnApplyChange c
     swmm_scn_apply_summary(report, &s)
@@ -1499,8 +1671,8 @@ cdef dict _apply_report(SWMM_ScnApplyReport report):
             "patch": _dec(c.patch), "status": _dec(c.status), "reason": _dec(c.reason),
             "action": _dec(c.action), "written": _dec(c.written),
             "extent": (c.min_x, c.min_y, c.max_x, c.max_y) if c.has_extent else None})
-    out["changes"] = changes
-    return out
+    out["changes"] = [PatchChange(**change) for change in changes]
+    return PatchReport(**out)
 
 
 def _apply_call(History history, inp_in, str path, inp_out, mode, reverse, id_map, commit,
@@ -1529,6 +1701,10 @@ def _apply_call(History history, inp_in, str path, inp_out, mode, reverse, id_ma
     if answers == NULL:
         raise MemoryError()
     cdef SWMM_ScnApplyReport report = NULL
+    cdef SWMM_Gpkg g = history._gpkg._h() if history is not None else NULL
+    cdef const char* c_in = _ptr(b_in)
+    cdef const char* c_path = _ptr(b_path)
+    cdef const char* c_out = _ptr(b_out)
     cdef int rc
     try:
         for k, (index, choice) in enumerate(items):
@@ -1545,17 +1721,21 @@ def _apply_call(History history, inp_in, str path, inp_out, mode, reverse, id_ma
                                  f"('value', text), not {choice!r}")
         o.resolutions = answers if items else NULL
         if history is None:
-            rc = swmm_scn_patch_apply_inp(_ptr(b_in), _ptr(b_path), _ptr(b_out), &o, &report)
+            with nogil:
+                rc = swmm_scn_patch_apply_inp(c_in, c_path, c_out, &o, &report)
         elif check:
-            rc = swmm_scn_patch_check(history._gpkg._h(), _ptr(b_path), &o, &report)
+            with nogil:
+                rc = swmm_scn_patch_check(g, c_path, &o, &report)
         else:
-            rc = swmm_scn_patch_apply(history._gpkg._h(), _ptr(b_path), &o, &report)
+            with nogil:
+                rc = swmm_scn_patch_apply(g, c_path, &o, &report)
         result = _apply_report(report) if report != NULL else None
         if rc < 0 and rc not in (-9, -10):
             if history is not None:
                 history._check(rc, f"Applying patch {path} failed")
             raise HistoryError(_SCN_REASONS.get(rc, "error"),
-                               (result or {}).get("error") or f"Applying patch {path} failed")
+                               (result.error if result is not None else None)
+                               or f"Applying patch {path} failed")
         return result
     finally:
         free(answers)

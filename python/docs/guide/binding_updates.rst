@@ -1,6 +1,54 @@
 Editing, forcing and live output
 ================================
 
+Error rows, cancel, GPU devices and history records (2026-12-19)
+-----------------------------------------------------------------
+
+The December C API is bound in full, and what the bindings return is typed:
+
+* :attr:`Solver.open_error_locations` pairs each ``open_errors`` message
+  with the ``[SECTION]`` and 1-based ``.inp`` line it was read at, as
+  :class:`InputError` records (:doc:`solver`).
+* :meth:`Solver.request_cancel` stops a running simulation at its next
+  step from any thread; a :func:`run_with_callback` callback that returns
+  ``False`` does the same, and both :func:`run` and :func:`run_with_callback`
+  release the GIL while the engine runs. The engine stays ``RUNNING`` so
+  ``end()`` finalizes normally (:doc:`solver`; C API
+  ``swmm_engine_request_cancel``).
+* :func:`gpu_set_device`, :func:`gpu_device`, :func:`gpu_devices`
+  (:class:`GpuDevice`) and :func:`gpu_active_device` expose the process-wide
+  GPU device choice; :func:`backend_info` returns a :class:`BackendInfo`
+  record; :func:`capabilities` gains ``abi_tag``, ``backends`` and
+  ``gpu_devices``.
+* :meth:`Solver.plugins_count` / :meth:`plugin_get` / :meth:`plugin_set` /
+  :meth:`plugin_remove` edit the ``[PLUGINS]`` rows of an opened model.
+* :class:`UnitsChangeMode` and :class:`UnitsChangeDetailKind` name the
+  :meth:`ModelEditor.change_flow_units` modes and detail kinds
+  (:doc:`editing`).
+* :class:`History` returns records instead of dicts: :class:`HistoryStatus`,
+  :class:`HistoryRef`, :class:`HistoryChange`, :class:`Revision`,
+  :class:`PatchInfo`, :class:`PatchReport` and :class:`PatchChange`; read
+  fields by attribute or ``._asdict()`` for JSON. Its writing calls release
+  the GIL (:doc:`geopackage`).
+* The catalog's effects were reviewed: ``rename_*`` is ``structural``,
+  about a hundred getters whose C names carry ``init``, ``step``, ``start``,
+  ``end``, ``run`` or ``read`` are ``read``, and a method no rule places
+  fails ``gen_catalog.py --check`` until reviewed (:doc:`catalog`).
+
+Guide sections were added for the families that landed in December:
+scenarios, revisions and patches (:doc:`geopackage`), POLYGON sections and
+section boundaries (:doc:`links`, :doc:`xsect_geometry`), 2-D refinement
+(:doc:`2d`), the flow-units change and the table-delete refusal
+(:doc:`editing`), the run actor (:doc:`solver`), storage footprints
+(:doc:`spatial`) and ``TimeSeries.quantity`` (:doc:`tables`).
+
+Two maintained checks joined the CI contracts job:
+
+.. code-block:: console
+
+   python python/scripts/engine_feature_gaps.py --check
+   python python/scripts/python_surface.py --check
+
 Saved results and C API parity (2026-10-21)
 -------------------------------------------
 

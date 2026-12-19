@@ -70,35 +70,35 @@ class TestCommitAndLog(HistoryCase):
         gpkg, history = self.open(self.project())
         history.enable()
         status = history.status()
-        self.assertTrue(status["has_working_copy"])
-        self.assertTrue(status["dirty"])
-        self.assertEqual(status["scenario"], "")
-        self.assertEqual(len(status["model_hash"]), 64)
-        self.assertGreater(status["objects"], 10)
+        self.assertTrue(status.has_working_copy)
+        self.assertTrue(status.dirty)
+        self.assertEqual(status.scenario, "")
+        self.assertEqual(len(status.model_hash), 64)
+        self.assertGreater(status.objects, 10)
 
         first = history.commit("Imported", author="Ada Modeler",
                                agent_session="script-1", app="test_history")
         self.assertEqual(len(first), 64)
         self.assertEqual(history.commit("Again", author="Ada Modeler"), first)
         status = history.status()
-        self.assertFalse(status["dirty"])
-        self.assertEqual(status["scenario"], "Baseline")
-        self.assertEqual(status["base_revision_id"], first)
+        self.assertFalse(status.dirty)
+        self.assertEqual(status.scenario, "Baseline")
+        self.assertEqual(status.base_revision_id, first)
 
         log = history.log()
         self.assertEqual(len(log), 1)
-        self.assertEqual(log[0]["revision_id"], first)
-        self.assertEqual(log[0]["snapshot_id"], "m:" + log[0]["model_hash"])
-        self.assertEqual(log[0]["kind"], "edit")
-        self.assertEqual(log[0]["message"], "Imported")
-        self.assertEqual(log[0]["author"], "Ada Modeler")
-        self.assertEqual(log[0]["agent_session"], "script-1")
-        self.assertEqual(log[0]["app"], "test_history")
-        self.assertIsNone(log[0]["rebased_from"])
-        self.assertEqual(log[0]["parents"], [])
-        self.assertEqual(log[0]["scenarios"], ["Baseline"])
-        self.assertEqual(log[0]["milestones"], [])
-        self.assertEqual(log[0]["runs"], [])
+        self.assertEqual(log[0].revision_id, first)
+        self.assertEqual(log[0].snapshot_id, "m:" + log[0].model_hash)
+        self.assertEqual(log[0].kind, "edit")
+        self.assertEqual(log[0].message, "Imported")
+        self.assertEqual(log[0].author, "Ada Modeler")
+        self.assertEqual(log[0].agent_session, "script-1")
+        self.assertEqual(log[0].app, "test_history")
+        self.assertIsNone(log[0].rebased_from)
+        self.assertEqual(log[0].parents, [])
+        self.assertEqual(log[0].scenarios, ["Baseline"])
+        self.assertEqual(log[0].milestones, [])
+        self.assertEqual(log[0].runs, [])
         # A history call shares the project's handle.
         self.assertEqual(gpkg.query_int("SELECT count(*) FROM prov_revisions"), 1)
 
@@ -115,35 +115,35 @@ class TestScenarios(HistoryCase):
         gpkg, history = self.open(path)
 
         status = history.status()
-        self.assertTrue(status["dirty"])
-        self.assertEqual(status["modified"], 1)
+        self.assertTrue(status.dirty)
+        self.assertEqual(status.modified, 1)
         changes = history.compare()
         self.assertEqual(len(changes), 1)
-        self.assertEqual(changes[0]["object_kind"], "option")
-        self.assertEqual(changes[0]["object_id"], "ALLOW_PONDING")
-        self.assertEqual(changes[0]["change"], "modified")
-        self.assertEqual((changes[0]["old_value"], changes[0]["new_value"]), ("NO", "YES"))
-        self.assertIsNone(changes[0]["extent"])
-        self.assertFalse(changes[0]["display_units"])
+        self.assertEqual(changes[0].object_kind, "option")
+        self.assertEqual(changes[0].object_id, "ALLOW_PONDING")
+        self.assertEqual(changes[0].change, "modified")
+        self.assertEqual((changes[0].old_value, changes[0].new_value), ("NO", "YES"))
+        self.assertIsNone(changes[0].extent)
+        self.assertFalse(changes[0].display_units)
 
         # Alt A starts where the working copy does, so the switch keeps the edit.
         history.switch("Alt A")
         status = history.status()
-        self.assertEqual((status["scenario"], status["dirty"]), ("Alt A", True))
+        self.assertEqual((status.scenario, status.dirty), ("Alt A", True))
         second = history.commit("Allowed ponding", author="Ada Modeler")
         history.switch("Baseline")
-        self.assertEqual(history.status()["base_revision_id"], first)
+        self.assertEqual(history.status().base_revision_id, first)
         self.assertEqual(len(history.compare("Baseline", "Alt A")), 1)
         self.assertEqual(history.compare(first, second), history.compare("Submitted", "Alt A"))
 
-        refs = {ref["name"]: ref for ref in history.refs()}
+        refs = {ref.name: ref for ref in history.refs()}
         self.assertEqual(sorted(refs), ["Alt A", "Baseline", "Submitted"])
-        self.assertEqual(refs["Alt A"]["revision_id"], second)
-        self.assertEqual(refs["Baseline"]["revision_id"], first)
-        self.assertEqual(refs["Submitted"]["kind"], "milestone")
-        self.assertEqual(refs["Submitted"]["description"], "Permit set")
-        self.assertEqual([r["revision_id"] for r in history.log("Alt A")], [second, first])
-        self.assertEqual(history.log(second[:8])[0]["parents"], [first])
+        self.assertEqual(refs["Alt A"].revision_id, second)
+        self.assertEqual(refs["Baseline"].revision_id, first)
+        self.assertEqual(refs["Submitted"].kind, "milestone")
+        self.assertEqual(refs["Submitted"].description, "Permit set")
+        self.assertEqual([r.revision_id for r in history.log("Alt A")], [second, first])
+        self.assertEqual(history.log(second[:8])[0].parents, [first])
 
         self.edit(gpkg, path, self.ALLOW_PONDING)
         gpkg, history = self.open(path)
@@ -166,14 +166,14 @@ class TestScenarios(HistoryCase):
         gpkg, history = self.open(path)
         history.switch("Baseline", on_dirty="park")
         status = history.status()
-        self.assertEqual((status["base_revision_id"], status["dirty"]), (second, False))
+        self.assertEqual((status.base_revision_id, status.dirty), (second, False))
         self.assertEqual(gpkg.query_int("SELECT count(*) FROM prov_revisions"), 3)
 
         self.edit(gpkg, path, self.NO_PONDING)
         gpkg, history = self.open(path)
         history.switch("Alt A", on_dirty="discard")
         status = history.status()
-        self.assertEqual((status["base_revision_id"], status["dirty"]), (first, False))
+        self.assertEqual((status.base_revision_id, status.dirty), (first, False))
         self.assertEqual(gpkg.query_int("SELECT count(*) FROM prov_revisions"), 3)
 
     def test_revert_and_description(self):
@@ -181,18 +181,18 @@ class TestScenarios(HistoryCase):
         gpkg, history = self.open(path)
         first = history.commit("Imported", author="Ada Modeler")
         history.create("Alt A", description="Upsized trunk")
-        refs = {ref["name"]: ref for ref in history.refs()}
-        self.assertEqual(refs["Alt A"]["description"], "Upsized trunk")
-        self.assertIsNone(refs["Baseline"]["description"])
+        refs = {ref.name: ref for ref in history.refs()}
+        self.assertEqual(refs["Alt A"].description, "Upsized trunk")
+        self.assertIsNone(refs["Baseline"].description)
 
         self.edit(gpkg, path, self.ALLOW_PONDING)
         gpkg, history = self.open(path)
         second = history.commit("Allowed ponding", author="Ada Modeler")
         third = history.revert(second, None, author="Ada Modeler")
         log = history.log()
-        self.assertEqual(log[0]["revision_id"], third)
-        self.assertEqual((log[0]["kind"], log[0]["message"]), ("revert", 'Revert "Allowed ponding"'))
-        self.assertEqual(log[0]["parents"], [second])
+        self.assertEqual(log[0].revision_id, third)
+        self.assertEqual((log[0].kind, log[0].message), ("revert", 'Revert "Allowed ponding"'))
+        self.assertEqual(log[0].parents, [second])
         self.assertEqual(history.compare(first, third), [])
         self.assertEqual(history.revert(second, "Again", author="Ada Modeler"), third)
         with self.assertRaises(HistoryError) as caught:
@@ -263,14 +263,14 @@ class TestPatches(HistoryCase):
         patch = os.path.join(artifact_dir(self), "ponding.swmmpatch")
         history.patch_create(patch, first, "Baseline")
         info = inspect_patch(patch)
-        self.assertTrue(info["verified"])
-        self.assertEqual(info["patch_id"], text[23:87],
+        self.assertTrue(info.verified)
+        self.assertEqual(info.patch_id, text[23:87],
                          "the working copy's patch and the revision's patch have one body")
-        self.assertEqual((info["title"], info["author"], info["agent"]),
+        self.assertEqual((info.title, info.author, info.agent),
                          ("Allowed ponding", "Ben Reviewer", ""))
-        self.assertEqual((info["from_revision"], info["to_revision"]), (first, second))
-        self.assertEqual((info["schema"], info["hash_version"], info["units"]), ("1.3.0", 1, "US"))
-        self.assertEqual((info["changes"], info["modified"], info["added"]), (1, 1, 0))
+        self.assertEqual((info.from_revision, info.to_revision), (first, second))
+        self.assertEqual((info.schema, info.hash_version, info.units), ("1.3.0", 1, "US"))
+        self.assertEqual((info.changes, info.modified, info.added), (1, 1, 0))
 
         # Filters, and a title and author of the caller's.
         self.assertIn("\nchanges:   0\n", history.patch_text(first, second, kinds=["node", "link"]))
@@ -311,31 +311,31 @@ class TestPatches(HistoryCase):
         patch = self.ponding_patch()
         gpkg, history = self.open(self.project())
         report = history.check_patch(patch)
-        self.assertEqual((report["clean"], report["conflicts"], report["written"]), (1, 0, 0))
-        self.assertEqual(report["title"], "Allowed ponding")
-        change = report["changes"][0]
-        self.assertEqual((change["object_kind"], change["object_id"], change["table_name"],
-                          change["column_name"], change["expected"], change["patch"],
-                          change["status"], change["action"]),
+        self.assertEqual((report.clean, report.conflicts, report.written), (1, 0, 0))
+        self.assertEqual(report.title, "Allowed ponding")
+        change = report.changes[0]
+        self.assertEqual((change.object_kind, change.object_id, change.table_name,
+                          change.column_name, change.expected, change.patch,
+                          change.status, change.action),
                          ("option", "ALLOW_PONDING", "options", "value", "NO", "YES", "clean",
                           "write"))
 
         report = history.apply_patch(patch, commit=True, author="Ben Reviewer", app="test")
-        self.assertTrue(report["applied"])
-        self.assertEqual(report["written"], 1)
-        self.assertEqual(len(report["revision_id"]), 64)
-        self.assertFalse(history.status()["dirty"])
-        self.assertEqual([r["kind"] for r in history.log()][:2], ["patch", "import"])
+        self.assertTrue(report.applied)
+        self.assertEqual(report.written, 1)
+        self.assertEqual(len(report.revision_id), 64)
+        self.assertFalse(history.status().dirty)
+        self.assertEqual([r.kind for r in history.log()][:2], ["patch", "import"])
 
         again = history.apply_patch(patch, commit=True, author="Ben Reviewer")
-        self.assertFalse(again["applied"])
-        self.assertEqual((again["already"], again["written"]), (1, 0))
-        self.assertEqual(again["applied_in"], report["revision_id"])
-        self.assertTrue(any("applied before" in w for w in again["warnings"]))
+        self.assertFalse(again.applied)
+        self.assertEqual((again.already, again.written), (1, 0))
+        self.assertEqual(again.applied_in, report.revision_id)
+        self.assertTrue(any("applied before" in w for w in again.warnings))
 
         back = history.apply_patch(patch, reverse=True, author="Ben Reviewer")
-        self.assertTrue(back["applied"])
-        self.assertEqual(back["changes"][0]["patch"], "NO")
+        self.assertTrue(back.applied)
+        self.assertEqual(back.changes[0].patch, "NO")
 
     def test_conflict_answers(self):
         patch = self.ponding_patch()
@@ -345,26 +345,26 @@ class TestPatches(HistoryCase):
                               "AND key = 'ALLOW_PONDING'")
         gpkg, history = self.open(path)
         report = history.apply_patch(patch)
-        self.assertEqual((report["refused"], report["conflicts"], report["written"]),
+        self.assertEqual((report.refused, report.conflicts, report.written),
                          ("conflict", 1, 0))
-        self.assertEqual(report["changes"][0]["target"], "no")
+        self.assertEqual(report.changes[0].target, "no")
         with self.assertRaises(HistoryError) as caught:
             history.apply_patch(patch, mode="interactive", resolutions={5: "take"})
         self.assertEqual(caught.exception.reason, "invalid")
         with self.assertRaises(ValueError):
             history.apply_patch(patch, mode="interactive", resolutions={0: "merge"})
         report = history.apply_patch(patch, mode="interactive", resolutions={0: ("value", "YES")})
-        self.assertTrue(report["applied"])
-        self.assertEqual((report["resolved"], report["overwritten"]), (1, 1))
-        self.assertEqual(report["changes"][0]["written"], "YES")
-        self.assertEqual(history.check_patch(patch)["already"], 1)
+        self.assertTrue(report.applied)
+        self.assertEqual((report.resolved, report.overwritten), (1, 1))
+        self.assertEqual(report.changes[0].written, "YES")
+        self.assertEqual(history.check_patch(patch).already, 1)
 
     def test_apply_to_inp(self):
         patch = self.ponding_patch()
         inp = os.path.join(artifact_dir(self), "site_drainage.inp")
         shutil.copyfile(SITE_DRAINAGE_INP, inp)
         report = apply_patch_to_inp(inp, patch)
-        self.assertTrue(report["applied"])
+        self.assertTrue(report.applied)
         self.assertTrue(os.path.exists(inp + ".orig"))
         with open(inp, encoding="utf-8") as f:
             self.assertRegex(f.read(), r"ALLOW_PONDING\s+YES")
@@ -452,9 +452,9 @@ class TestAdopt(HistoryCase):
         revision = history.run_revision(run)
         self.assertEqual(len(revision), 64)
         log = history.log(run)
-        self.assertEqual(log[0]["revision_id"], revision)
-        self.assertEqual(log[0]["kind"], "import")
-        self.assertIn(run, log[0]["runs"])
+        self.assertEqual(log[0].revision_id, revision)
+        self.assertEqual(log[0].kind, "import")
+        self.assertIn(run, log[0].runs)
 
 
 

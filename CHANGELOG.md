@@ -23,6 +23,33 @@ retroactive.
 
 ## [Unreleased]
 
+- **A running simulation can be asked to stop.** `swmm_engine_request_cancel()` sets a flag the next
+  `swmm_engine_step()` consumes: that step (also one inside `swmm_engine_stride()`, `swmm_engine_advance_to()`
+  or the `swmm_engine_run*()` loop) returns `SWMM_ERR_CANCELLED` before advancing. The lifecycle and error
+  state are untouched, so `swmm_engine_end()` finalizes the accepted steps and stepping may resume. It is the
+  one engine call another thread may make while the owning thread is inside a step; a progress callback may
+  make it with the engine it is given, which is how a `swmm_engine_run*()` caller cancels. Python:
+  `Solver.request_cancel()`; a `run_with_callback()` callback that returns `False` cancels the run, and both
+  `run()` and `run_with_callback()` now release the GIL while the engine runs.
+- **Python binds the rest of the December C API and types what it returns.** `Solver.open_error_locations`
+  pairs each `open_errors` message with the `[SECTION]` and 1-based `.inp` line it was read at
+  (`InputError`, from `swmm_get_error_location_at()`). `gpu_set_device()`, `gpu_device()`, `gpu_devices()`
+  (`GpuDevice` records) and `gpu_active_device()` expose the process-wide GPU device choice and the devices
+  each backend's plugin sees. `Solver.plugins_count/plugin_get/plugin_set/plugin_remove` read and edit the
+  `[PLUGINS]` rows of an opened model, as `ModelBuilder` already could. `UnitsChangeMode` and
+  `UnitsChangeDetailKind` name the `change_flow_units()` modes and detail kinds. `backend_info()` returns a
+  `BackendInfo` record (was a dict), and `History.status/refs/compare/log`, `inspect_patch()`,
+  `History.check_patch/apply_patch` and `apply_patch_to_inp()` return `HistoryStatus`, `HistoryRef`,
+  `HistoryChange`, `Revision`, `PatchInfo` and `PatchReport`/`PatchChange` records (were dicts): read
+  fields by attribute, or `._asdict()` for JSON. The History calls that write release the GIL.
+  `capabilities()` gains `abi_tag`, `backends` (each backend's usability per solver) and `gpu_devices`.
+- **The catalog's effects are reviewed, and an unreviewed method fails the check.** `gen_catalog.py` derives
+  `read` from the C symbols a method wraps (about a hundred getters whose C names carry `init`, `step`,
+  `start`, `end`, `run`, `stride`, `read` or `apply` were `write` by default), classifies `rename_*` as
+  `structural`, and refuses a method no rule places until it is listed in `catalog_overrides.json`;
+  35 such methods were reviewed. `api_drift_audit.py` now sees anonymous `typedef enum { ... } SWMM_X;`
+  enums, and CI runs `engine_feature_gaps.py --check` and `python_surface.py --check` with the other
+  contracts.
 - **A GeoPackage or HDF5 model opens from a read-only folder, and one that cannot be opened says why.**
   A GeoPackage is saved in SQLite's WAL mode, which needs to create a file beside the database even to
   read it, so a model in a folder that cannot be written did not open. It is now read as immutable there

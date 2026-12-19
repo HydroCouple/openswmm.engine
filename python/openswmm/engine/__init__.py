@@ -178,7 +178,10 @@ Advanced forcing
 # =============================================================================
 # Engine lifecycle & errors
 # =============================================================================
-from ._solver import Solver, run, run_with_callback, GEOPACKAGE_PLUGIN_ID, abi_tag, backend_info
+from ._solver import (
+    Solver, run, run_with_callback, GEOPACKAGE_PLUGIN_ID, abi_tag, backend_info, BackendInfo,
+    InputError, GpuDevice, gpu_set_device, gpu_device, gpu_devices, gpu_active_device,
+)
 from ._exceptions import (
     EngineError,
     BadHandleError,
@@ -288,7 +291,10 @@ except ModuleNotFoundError as error:
     HAS_2D = False
 
 try:
-    from ._geopackage import GeoPackage, History, HistoryError, apply_patch_to_inp, inspect_patch
+    from ._geopackage import (
+        GeoPackage, History, HistoryError, apply_patch_to_inp, inspect_patch,
+        HistoryStatus, HistoryRef, HistoryChange, Revision, PatchInfo, PatchChange, PatchReport,
+    )
     HAS_GEOPACKAGE = True
 except ModuleNotFoundError as error:
     if error.name != __name__ + "._geopackage":
@@ -308,7 +314,8 @@ from ._enums import (
     # Lifecycle / errors
     ErrorCode, EngineState, WarnCode, ObjectType,
     # Hydraulics
-    FlowUnits, RouteModel, NodeType, LinkType, OutfallType, StorageShape,
+    FlowUnits, UnitsChangeMode, UnitsChangeDetailKind, RouteModel, NodeType, LinkType,
+    OutfallType, StorageShape,
     XSectShape, OrificeType, WeirType, OutletRatingType, GeomChangePolicy,
     # Hydrology
     InfilModel, GageDataSource, GageRainType,
@@ -342,7 +349,8 @@ from ._enums import (
 
 __all__ = [
     "abi_tag",
-    "backend_info",
+    "backend_info", "BackendInfo", "InputError",
+    "GpuDevice", "gpu_set_device", "gpu_device", "gpu_devices", "gpu_active_device",
     # --- DateTime conversion (SWMM DateTime <-> Python datetime) ---
     "oadate_to_datetime", "datetime_to_oadate", "datetime_api",
     # --- Engine lifecycle & errors ---
@@ -394,7 +402,7 @@ __all__ = [
     # --- Enumerations: lifecycle / errors ---
     "ErrorCode", "EngineState", "WarnCode", "ObjectType",
     # --- Enumerations: hydraulics ---
-    "FlowUnits", "RouteModel", "NodeType", "LinkType",
+    "FlowUnits", "UnitsChangeMode", "UnitsChangeDetailKind", "RouteModel", "NodeType", "LinkType",
     "OutfallType", "StorageShape", "XSectShape",
     "OrificeType", "WeirType", "OutletRatingType", "GeomChangePolicy",
     # --- Enumerations: hydrology ---
@@ -442,7 +450,9 @@ if not HAS_2D:
         "Surface2D", "Infiltration2DView", "Infil2DDefaults", "Infil2DRow", "Infil2DCell", "MeshSnow",
         "RefinementForest", "ForestNode", "ForestClosure"}]
 if HAS_GEOPACKAGE:
-    __all__ += ["GeoPackage", "History", "HistoryError", "apply_patch_to_inp", "inspect_patch"]
+    __all__ += ["GeoPackage", "History", "HistoryError", "apply_patch_to_inp", "inspect_patch",
+                "HistoryStatus", "HistoryRef", "HistoryChange", "Revision", "PatchInfo",
+                "PatchChange", "PatchReport"]
 
 from ._process_components import KnownProcessComponent as KnownProcessComponent
 from ._process_components import ComponentLibrary as ComponentLibrary

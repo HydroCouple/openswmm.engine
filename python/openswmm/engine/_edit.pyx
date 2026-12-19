@@ -70,6 +70,7 @@ The editor works with both :class:`ModelBuilder` (BUILDING state) and
 # cython: language_level=3
 
 from ._exceptions import ElementNotFoundError
+from ._enums import UnitsChangeMode, UnitsChangeDetailKind
 from datetime import datetime
 
 from ._common cimport *
@@ -1861,8 +1862,10 @@ cdef class ModelEditor:
         summary.rules_changed = summary.review_items = summary.reloaded = 0
         if not dry_run:
             self._owner._bump_generation()
-        rc = swmm_model_change_flow_units(h, new_units, 1 if convert else 0,
-                                          1 if dry_run else 0, &summary)
+        rc = swmm_model_change_flow_units(
+            h, new_units,
+            <int>(UnitsChangeMode.CONVERT_VALUES if convert else UnitsChangeMode.KEEP_VALUES),
+            1 if dry_run else 0, &summary)
         n = swmm_model_units_change_detail_count(h)
         if rc != 0 and not (rc == 9 and (summary.blocked or n > 0)):  # 9: SWMM_ERR_BADPARAM
             _check(rc)
@@ -1884,9 +1887,9 @@ cdef class ModelEditor:
                     continue
                 _check(rc_row)
                 name = subject.decode('utf-8', 'replace')
-                if kind == 0:
+                if kind == UnitsChangeDetailKind.SECTION:
                     sections.append((name, count))
-                elif kind == 1:
+                elif kind == UnitsChangeDetailKind.RULE:
                     rules.append((name, before.decode('utf-8', 'replace'),
                                   after.decode('utf-8', 'replace')))
                 else:

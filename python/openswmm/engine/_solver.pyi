@@ -200,8 +200,57 @@ class EventsView(MutableSequence[Event]):
 # ---------------------------------------------------------------------------
 
 
-def backend_info(solver: int, backend: str) -> dict[str, Any]:
+class BackendInfo(NamedTuple):
+    """Whether a compute backend is usable on this machine; from ``backend_info()``."""
+    usable: bool
+    device_name: str
+    device_mem_bytes: int
+    reason: str
+
+
+class GpuDevice(NamedTuple):
+    """One device a GPU backend's plugin can run on; from ``gpu_devices()``."""
+    index: int
+    usable: bool
+    name: str
+    mem_bytes: int
+    compute: str
+    pci_bus_id: str
+    reason: str
+
+
+class InputError(NamedTuple):
+    """One error recorded while opening a model, with the input row it was found at
+    (``section == ""`` and ``line == 0`` when it has none)."""
+    message: str
+    section: str
+    line: int
+
+
+def backend_info(solver: int, backend: str) -> BackendInfo:
     """Whether a compute backend is installed and usable on this machine, without a model."""
+    ...
+
+
+def gpu_set_device(index: int) -> None:
+    """Choose the GPU device this process's device backends run on; -1 for each backend's first.
+    Process-wide; ``OPENSWMM_GPU_DEVICE`` overrides it."""
+    ...
+
+
+def gpu_device() -> int:
+    """The GPU device index this process asks for; -1 for each backend's first device."""
+    ...
+
+
+def gpu_devices(backend: str) -> list[GpuDevice]:
+    """The devices a backend's plugin (OMP, CUDA, HIP or SYCL) sees; empty when it is not
+    installed or sees none."""
+    ...
+
+
+def gpu_active_device(backend: str) -> int:
+    """The device a backend's plugin runs on in this process, or -1 before any run started it."""
     ...
 
 
@@ -231,11 +280,14 @@ def run_with_callback(
     inp: _PathLike,
     rpt: Optional[_PathLike] = None,
     out: Optional[_PathLike] = None,
-    callback: Optional[Callable[[float], None]] = None,
+    callback: Optional[Callable[[float], Optional[bool]]] = None,
     *,
     plugin_lib: Optional[_PathLike] = None,
 ) -> None:
-    """Run a SWMM simulation with an optional progress callback. Raises
+    """Run a SWMM simulation with an optional progress callback; the GIL is
+    released while the engine runs. A callback that returns ``False`` cancels
+    the run at its next step: the accepted steps are finalized and reported,
+    and :class:`EngineError` with ``ErrorCode.CANCELLED`` is raised. Raises
     :class:`EngineError` on failure."""
     ...
 
@@ -328,6 +380,11 @@ class Solver:
     def groundwater2d(self) -> Groundwater: ...
     def step(self) -> timedelta: ...
     def stride(self, n_steps: int) -> timedelta: ...
+    def request_cancel(self) -> None:
+        """Ask the running simulation to stop at its next step: that ``step()``, ``stride()`` or
+        ``advance_to()`` raises ``EngineError`` with ``ErrorCode.CANCELLED`` and the engine stays
+        running, so ``end()`` finalizes normally. May be called from another thread."""
+        ...
     def end(self) -> None: ...
     def report(self) -> None: ...
     def close(self) -> None: ...
@@ -347,6 +404,8 @@ class Solver:
     def handle(self) -> int: ...
     @property
     def open_errors(self) -> list[str]: ...
+    @property
+    def open_error_locations(self) -> list[InputError]: ...
     @property
     def open_warnings(self) -> list[str]: ...
     @property
@@ -492,6 +551,20 @@ class Solver:
     def write_with_plugin(self, path: _PathLike, output_plugin_id: str = ...) -> None: ...
     def write_geopackage(self, path: _PathLike, crs: Optional[str] = ...) -> None: ...
 
+    # ------------- [PLUGINS] rows -------------
+    def plugins_count(self) -> int:
+        """Number of ``[PLUGINS]`` rows on the engine."""
+        ...
+    def plugin_get(self, idx: int) -> tuple[str, str]:
+        """One ``[PLUGINS]`` row by index: ``(path_or_id, args)``, args space-joined."""
+        ...
+    def plugin_set(self, path_or_id: str, args: str = "") -> None:
+        """Add a ``[PLUGINS]`` row, or replace the args of the row with this path or id."""
+        ...
+    def plugin_remove(self, path_or_id: str) -> None:
+        """Remove the ``[PLUGINS]`` row with this path or id; nothing when there is none."""
+        ...
+
     # ------------- Runoff interface file -------------
     def open_runoff_interface_write(self, path: _PathLike) -> None: ...
     def open_runoff_interface_read(self, path: _PathLike) -> None: ...
@@ -517,11 +590,14 @@ class Solver:
         self, callback: Optional[Callable[[int, str], None]]
     ) -> None: ...
     def set_progress_callback(
-        self, callback: Optional[Callable[[float], None]]
+        self, callback: Optional[Callable[[float], Optional[bool]]]
     ) -> None:
         """Register a progress callback receiving the elapsed fraction [0, 1].
 
-        @param callback: ``(elapsed_frac: float) -> None`` or ``None`` to clear.
+        @param callback: ``(elapsed_frac: float) -> bool | None`` or ``None``
+            to clear. Returning ``False`` requests a cancel: the next step
+            raises :class:`EngineError` with ``ErrorCode.CANCELLED`` (see
+            :meth:`request_cancel`).
         """
         ...
 

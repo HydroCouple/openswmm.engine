@@ -97,6 +97,7 @@ class EngineSourceResultStream;
 #endif
 
 #include <array>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <string>
@@ -258,6 +259,13 @@ public:
      * @returns SWMM_OK or an error code.
      */
     int step(double* elapsed_time) noexcept;
+    /**
+     * @brief Ask the next step() to return SWMM_ERR_CANCELLED before advancing, and clear the request.
+     *
+     * Changes neither the lifecycle nor the error state. The one engine call another thread may make
+     * while the owning thread is inside step(); see swmm_engine_request_cancel().
+     */
+    void request_cancel() noexcept { cancel_requested_.store(true, std::memory_order_relaxed); }
     /// Private settled-output mode is native-only and unavailable to packet schemas 1-9.
     int configureSplit(int role, bool settled_reports = false) noexcept;
     /// Opt-in no-link passive-material pair.
@@ -1573,6 +1581,7 @@ private:
     bool has_snow_ = false;   ///< Prev step had snow cover   (legacy HasSnow)
 
     EngineCallbacks callbacks_; ///< Registered callback bundle
+    std::atomic<bool> cancel_requested_{false}; ///< Set by request_cancel()
     void tracePhase(int phase, double start, double duration) noexcept;
     std::unique_ptr<components::ProcessComponentHost> process_component_host_;
     int save_results_ = 0; ///< Whether to save binary results

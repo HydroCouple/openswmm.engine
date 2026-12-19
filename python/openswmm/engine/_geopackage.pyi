@@ -33,7 +33,7 @@ with ``OPENSWMM_WITH_GEOPACKAGE=ON``.
 """
 
 from types import TracebackType
-from typing import Any, Dict, List, Literal, Optional, Tuple, Type
+from typing import Any, Dict, List, Literal, NamedTuple, Optional, Tuple, Type
 
 from ._exceptions import GeoPackageError
 
@@ -462,6 +462,134 @@ class HistoryError(GeoPackageError):
     def __init__(self, reason: str, message: str) -> None: ...
 
 
+class HistoryStatus(NamedTuple):
+    """The working copy against the revision it started from; from ``History.status()``."""
+    scenario: str
+    base_revision_id: str
+    base_model_hash: str
+    model_hash: str
+    has_working_copy: bool
+    dirty: bool
+    objects: int
+    added: int
+    removed: int
+    modified: int
+    moved: int
+    renamed: int
+
+
+class HistoryRef(NamedTuple):
+    """A scenario or milestone; from ``History.refs()``."""
+    name: str
+    kind: str
+    revision_id: str
+    description: Optional[str]
+    created_at: str
+    updated_at: str
+
+
+class HistoryChange(NamedTuple):
+    """One change between two states of the project; from ``History.compare()``."""
+    object_kind: str
+    object_id: str
+    change: str
+    table_name: Optional[str]
+    column_name: Optional[str]
+    old_value: Optional[str]
+    new_value: Optional[str]
+    renamed_from: Optional[str]
+    extent: Optional[Tuple[float, float, float, float]]
+    display_units: bool
+
+
+class Revision(NamedTuple):
+    """One revision of the history; from ``History.log()``."""
+    revision_id: str
+    snapshot_id: str
+    model_hash: str
+    kind: str
+    message: Optional[str]
+    author: Optional[str]
+    agent_session: Optional[str]
+    app: Optional[str]
+    created_at: str
+    rebased_from: Optional[str]
+    parents: List[str]
+    scenarios: List[str]
+    milestones: List[str]
+    runs: List[str]
+
+
+class PatchInfo(NamedTuple):
+    """A patch file's header and block counts; from ``inspect_patch()``. Absent text is ``""``."""
+    patch_id: str
+    title: str
+    author: str
+    agent: str
+    created: str
+    source: str
+    from_revision: str
+    from_model: str
+    to_revision: str
+    to_model: str
+    schema: str
+    units: str
+    crs: str
+    omitted: str
+    verified: bool
+    hash_version: int
+    changes: int
+    added: int
+    removed: int
+    modified: int
+    renamed: int
+    moved: int
+    replaced: int
+
+
+class PatchChange(NamedTuple):
+    """One change of a patch checked or applied against a model; in ``PatchReport.changes``."""
+    block: int
+    object_kind: str
+    object_id: str
+    target_id: Optional[str]
+    change: str
+    table_name: Optional[str]
+    column_name: Optional[str]
+    key: Optional[str]
+    expected: Optional[str]
+    target: Optional[str]
+    patch: Optional[str]
+    status: str
+    reason: Optional[str]
+    action: Optional[str]
+    written: Optional[str]
+    extent: Optional[Tuple[float, float, float, float]]
+
+
+class PatchReport(NamedTuple):
+    """What checking or applying a patch did; from ``History.check_patch()``,
+    ``History.apply_patch()`` and ``apply_patch_to_inp()``."""
+    patch_id: str
+    title: str
+    clean: int
+    already: int
+    conflicts: int
+    skipped: int
+    resolved: int
+    overwritten: int
+    written: int
+    applied: bool
+    refused: Optional[str]
+    applied_in: Optional[str]
+    revision_id: Optional[str]
+    error: Optional[str]
+    warnings: List[str]
+    model_errors: List[str]
+    model_warnings: List[str]
+    changes: List[PatchChange]
+
+
 class History:
     """Scenarios, revisions and the edit journal of one GeoPackage project.
 
@@ -482,7 +610,7 @@ class History:
         """Turn the saved model and the runs of an older file into revisions; return how many."""
         ...
 
-    def status(self) -> Dict[str, Any]:
+    def status(self) -> HistoryStatus:
         """The working copy against the revision it started from."""
         ...
 
@@ -510,16 +638,16 @@ class History:
         """Name a revision with a milestone that never moves."""
         ...
 
-    def refs(self) -> List[Dict[str, Any]]:
+    def refs(self) -> List[HistoryRef]:
         """Scenarios and milestones, by name."""
         ...
 
     def compare(self, from_ref: Optional[str] = None,
-                to_ref: Optional[str] = None) -> List[Dict[str, Any]]:
+                to_ref: Optional[str] = None) -> List[HistoryChange]:
         """What changed between two refs; C{None} means the base and the working copy."""
         ...
 
-    def log(self, ref: Optional[str] = None) -> List[Dict[str, Any]]:
+    def log(self, ref: Optional[str] = None) -> List[Revision]:
         """A revision and its ancestors, newest first."""
         ...
 
@@ -570,7 +698,7 @@ class History:
 
     def check_patch(self, path: str, mode: str = "strict", reverse: bool = False,
                     id_map: Optional[str] = None,
-                    resolutions: Optional[Dict[int, Any]] = None) -> Dict[str, Any]:
+                    resolutions: Optional[Dict[int, Any]] = None) -> PatchReport:
         """Classify every change of a patch against the working copy; write nothing."""
         ...
 
@@ -578,7 +706,7 @@ class History:
                     id_map: Optional[str] = None, commit: bool = False,
                     message: Optional[str] = None, author: Optional[str] = None,
                     agent_session: Optional[str] = None, app: Optional[str] = None,
-                    resolutions: Optional[Dict[int, Any]] = None) -> Dict[str, Any]:
+                    resolutions: Optional[Dict[int, Any]] = None) -> PatchReport:
         """Apply a patch to the working copy; a refused apply returns its report."""
         ...
 
@@ -586,12 +714,12 @@ class History:
 def apply_patch_to_inp(inp_in: str, path: str, inp_out: Optional[str] = None,
                        mode: str = "strict", reverse: bool = False,
                        id_map: Optional[str] = None,
-                       resolutions: Optional[Dict[int, Any]] = None) -> Dict[str, Any]:
+                       resolutions: Optional[Dict[int, Any]] = None) -> PatchReport:
     """Apply a patch to a model kept as an .inp file; the old file is kept as .orig."""
     ...
 
 
-def inspect_patch(path: str) -> Dict[str, Any]:
+def inspect_patch(path: str) -> PatchInfo:
     """Read a patch file without a model: its header, whether its patch-id
     verifies, and its blocks by change."""
     ...

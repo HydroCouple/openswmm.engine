@@ -116,6 +116,12 @@ int swmm_engine_step(SWMM_Engine engine, double* elapsed_time) {
     return to_engine(engine)->step(elapsed_time);
 }
 
+SWMM_ENGINE_API int swmm_engine_request_cancel(SWMM_Engine engine) {
+    CHECK_HANDLE(engine);
+    to_engine(engine)->request_cancel();
+    return SWMM_OK;
+}
+
 // Gap #50: swmm_stride equivalent — advance up to n_steps routing steps.
 SWMM_ENGINE_API int swmm_engine_stride(SWMM_Engine engine, int n_steps, double* elapsed_time) {
     CHECK_HANDLE(engine);

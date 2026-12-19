@@ -71,10 +71,15 @@ _FUNC_RE = re.compile(
     r"SWMM_ENGINE_API\b[^;{]*?\b(swmm_[A-Za-z0-9_]+)\s*\(",
     re.DOTALL,
 )
-_ENUM_RE = re.compile(r"typedef\s+enum\s+(SWMM_[A-Za-z0-9_]+)")
+# A named enum (``typedef enum SWMM_X {``) or an anonymous one (``typedef enum { ... } SWMM_X;``).
+_ENUM_RE = re.compile(
+    r"typedef\s+enum\s+(SWMM_[A-Za-z0-9_]+)\s*\{"
+    r"|typedef\s+enum\s*\{[^}]*\}\s*(SWMM_[A-Za-z0-9_]+)\s*;",
+    re.DOTALL,
+)
 # pxd / pyx: any swmm_* token that is being called/declared (followed by paren).
 _PXD_FUNC_RE = re.compile(r"\b(swmm_[A-Za-z0-9_]+)\s*\(")
-_PY_ENUM_RE = re.compile(r"^class\s+([A-Za-z0-9_]+)\s*\(\s*IntEnum\s*\)", re.M)
+_PY_ENUM_RE = re.compile(r"^class\s+([A-Za-z0-9_]+)\s*\(\s*(?:IntEnum|IntFlag)\s*\)", re.M)
 
 
 def _read(p: Path) -> str:
@@ -99,7 +104,7 @@ def collect_c_enums() -> dict[str, str]:
         if h.name in HEADER_EXCLUDE:
             continue
         for m in _ENUM_RE.finditer(_read(h)):
-            enums.setdefault(m.group(1), h.name)
+            enums.setdefault(m.group(1) or m.group(2), h.name)
     return enums
 
 
@@ -111,14 +116,6 @@ KNOWN_UNBOUND = frozenset({
     "swmm_lid_get_pavement",    # LIDs.get_pavement reads all seven values via the _ex form
     "swmm_passive_exchange_leg_v1",     # PassiveExchange.leg reads the v2 record (adds stage)
     "swmm_passive_exchange_attempt_v1", # PassiveExchange.attempt reads the v2 record (adds stage)
-    # GPU device selection is a process-wide control for host applications (the GUI's device
-    # picker). Python chooses the device with OPENSWMM_GPU_DEVICE before the first run.
-    "swmm_gpu_set_device",      # Python sets OPENSWMM_GPU_DEVICE
-    "swmm_gpu_get_device",      # Python reads OPENSWMM_GPU_DEVICE
-    "swmm_gpu_device_count",    # device listing for the GUI's device picker
-    "swmm_gpu_device_info",     # device listing for the GUI's device picker
-    "swmm_gpu_active_device",   # device listing for the GUI's device picker
-    "swmm_get_error_location_at", # input row of an error, for hosts that open it; Solver.errors has the text
 })
 
 

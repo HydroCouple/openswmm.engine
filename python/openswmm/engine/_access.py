@@ -114,12 +114,15 @@ callbacks in that operation are suppressed; its current native step may finish.
         self.access = access
         self.callback = callback
 
-    def __call__(self, *args: Any) -> None:
+    def __call__(self, *args: Any) -> Any:
+        # The callback's return value is handed back so a trampoline can act on it
+        # (a progress callback that returns False requests a cancel).
         if self.access.error is None:
             try:
-                self.callback(*args)
+                return self.callback(*args)
             except BaseException as error:
                 self.access.error = error
+        return None
 
 
 class EngineView:
