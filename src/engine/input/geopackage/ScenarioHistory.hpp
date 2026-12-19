@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Copyright 2026 Caleb Buahin
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+/**
+ * @file      ScenarioHistory.hpp
+ * @brief     The revision graph of a project GeoPackage: snapshots, commit, scenarios,
+ *            milestones, switch, status and log.
+ * @ingroup engine_geopackage
+ *
+ * @details The working copy is the partition `default`. A revision is an immutable snapshot,
+ *          stored once under `m:<model_hash>`, with parents, a message and an author. A
+ *          scenario is a named pointer that moves with each commit; a milestone is a named
+ *          pointer that stays. This module is the only writer of the prov_ tables and of
+ *          snapshot partitions. Each public operation runs in one BEGIN IMMEDIATE
+ *          transaction.
+ *
+ * @author    Caleb Buahin <caleb.buahin@gmail.com>
+ * @copyright Copyright (c) 2026 Caleb Buahin. All rights reserved.
+ * @license   Apache-2.0
+ */
+
+#ifndef OPENSWMM_GEOPACKAGE_SCENARIO_HISTORY_HPP
+#define OPENSWMM_GEOPACKAGE_SCENARIO_HISTORY_HPP
+
+#include "ScenarioHash.hpp"
+
+#include <sqlite3.h>
+
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace openswmm::scn {
+
+/// The partition SWMMVis saves to and the reader loads first.
+inline constexpr const char* kWorkingCopy = "default";
+
+/// The scenario a project's first commit starts.
+inline constexpr const char* kFirstScenario = "Baseline";
+
+/// Why a history operation did not run.
+enum class Error {
+    NotFound,      ///< A reference names no revision, scenario, milestone or run.
+    Ambiguous,     ///< A revision prefix matches more than one revision.
+    Dirty,         ///< The working copy has uncommitted changes and the caller said to refuse.
+    NoWorkingCopy, ///< The file has no `default` partition to commit.
+    Exists,        ///< A scenario or milestone of that name exists.
+    Invalid,       ///< An argument is missing or malformed.
+    Corrupt,       ///< A snapshot no longer has the hash it is named for.
+};
+
+/// A refused or failed history operation.
+class HistoryError : public std::runtime_error {
+public:
+    HistoryError(Error code, const std::string& what) : std::runtime_error(what), code_(code) {}
+    /// @return The reason, for mapping to an API error code.
+    [[nodiscard]] Error code() const noexcept { return code_; }
+
+private:
+    Error code_;
+};
+
+/// Who made a change.
+struct Actor {
+    std::string author;        ///< The person responsible. Required.
+    std::string agent_session; ///< Script or AI agent acting for the author; empty when none.
+    std::string app;           ///< For example "SWMMVis 6.0.0"; empty when unknown.
+};
+
+/// What to do with uncommitted changes before a switch.
+enum class OnDirty {
+    Refuse = 0,  ///< Fail with Error::Dirty.
+    Park = 1,    ///< Keep them as a revision no scenario points at.
+    Discard = 2, ///< Drop them.
+};
+
+/// The working copy and what it is based on.
+struct Status {
+    std::string scenario;         ///< Current scenario; empty when detached or before a commit.
+    std::string base_revision_id; ///< Revision the working copy started from; empty before one.
+    std::string base_model_hash;  ///< That revision's model hash.
+    std::string model_hash;       ///< The working copy's hash now; empty without a working copy.
+    bool has_working_copy = false;
+    bool dirty = false; ///< The working copy differs from its base, or has no base.
+    int objects = 0;    ///< Objects in the working copy.
+};
+
+/// One revision with what points at it.
+struct RevisionInfo {
+    std::string revision_id, snapshot_id, model_hash, kind, message, author, agent_session, app,
+        created_at, rebased_from;
+    std::vector<std::string> parents;    ///< In ordinal order; the first continues the scenario.
+    std::vector<std::string> scenarios;  ///< Scenarios whose head this is.
+    std::vector<std::string> milestones; ///< Milestones on this revision.
+    std::vector<std::string> runs;       ///< Runs that used this revision.
+};
+
+/// A scenario or milestone.
+struct RefInfo {
+    std::string name, kind, revision_id, description, created_at, updated_at;
+};
+
+/// The result of a commit.
+struct CommitResult {
+    std::string revision_id; ///< The new revision, or the base when nothing changed.
+    std::string snapshot_id;
+    std::string model_hash;
+    bool created = false;         ///< False when the working copy equals its base.
+    bool snapshot_reused = false; ///< True when the model was stored already.
+    long long rows = 0;           ///< Model rows copied into a new snapshot.
+};
+
+/**
+ * @brief Make a file ready for history (idempotent).
+ * @details Creates the provenance tables when absent and the prov_head row.
+ * @param[in,out] db Open writable database.
+ */
+void enable(sqlite3* db);
+
+/**
+ * @brief The working copy's scenario, base and whether it has uncommitted changes.
+ * @param[in] db Open database with the provenance tables.
+ * @return The status; hashing the working copy is a read-only scan.
+ */
+Status status(sqlite3* db);
+
+/**
+ * @brief Commit the working copy as a new revision of the current scenario.
+ *
+ * @details Nothing is written when the working copy equals its base. A model that is stored
+ *          already is not copied again. The first commit of a project starts the scenario
+ *          kFirstScenario. Journal entries not yet committed are stamped with the revision.
+ *
+ * @param[in,out] db Open writable database.
+ * @param[in] message Commit message; may be empty.
+ * @param[in] who Author (required), agent session and app.
+ * @param[in] kind Revision kind; `edit` unless another operation made the change.
+ * @return The revision and what was stored.
+ * @throws HistoryError NoWorkingCopy, Invalid.
+ */
+CommitResult commit(sqlite3* db, const std::string& message, const Actor& who,
+                    const std::string& kind = "edit");
+
+/**
+ * @brief Store one partition as a content-addressed snapshot, inside the caller's transaction.
+ * @param[in,out] db Open writable database, in a transaction with deferred foreign keys.
+ * @param[in] partition Partition to store.
+ * @param[in] objects Its object hashes.
+ * @return snapshot_id, model_hash, snapshot_reused and rows are set.
+ */
+CommitResult storeSnapshot(sqlite3* db, const std::string& partition, const ObjectHashes& objects);
+
+/**
+ * @brief Name a new scenario at a revision. No model rows are copied and nothing is switched.
+ * @param[in,out] db Open writable database.
+ * @param[in] name New scenario name.
+ * @param[in] from_ref Revision, scenario, milestone or run to start from; empty for the working
+ *     copy's base.
+ * @param[in] description Optional description.
+ * @throws HistoryError Exists, NotFound, Ambiguous, Invalid.
+ */
+void createScenario(sqlite3* db, const std::string& name, const std::string& from_ref,
+                    const std::string& description = {});
+
+/**
+ * @brief Put a milestone on a revision.
+ * @param[in,out] db Open writable database.
+ * @param[in] name New milestone name.
+ * @param[in] ref Revision, scenario, milestone or run; empty for the working copy's base.
+ * @param[in] note Optional note.
+ * @throws HistoryError Exists, NotFound, Ambiguous, Invalid.
+ */
+void tag(sqlite3* db, const std::string& name, const std::string& ref, const std::string& note);
+
+/**
+ * @brief Copy a revision into the working copy and make it the base.
+ *
+ * @details Switching to a scenario makes it current; any other reference leaves the working
+ *          copy detached. When the reference names the revision the working copy is based on,
+ *          only the current scenario changes and uncommitted changes stay. Otherwise the copied
+ *          model is hashed and the switch is undone when the hash is not the revision's. The
+ *          caller reloads its engine afterwards.
+ *
+ * @param[in,out] db Open writable database.
+ * @param[in] ref Revision, scenario, milestone or run.
+ * @param[in] on_dirty What to do with uncommitted changes.
+ * @param[in] who Author of the parked revision; used only by OnDirty::Park.
+ * @return The parked revision's ID; empty when nothing was parked.
+ * @throws HistoryError Dirty, NotFound, Ambiguous, Corrupt, Invalid.
+ */
+std::string switchTo(sqlite3* db, const std::string& ref, OnDirty on_dirty, const Actor& who = {});
+
+/**
+ * @brief The revision a reference names.
+ * @param[in] db Open database with the provenance tables.
+ * @param[in] ref A scenario or milestone name, a run ID, a revision ID or a unique prefix of
+ *     one (at least four characters).
+ * @return The revision ID.
+ * @throws HistoryError NotFound, Ambiguous.
+ */
+std::string resolve(sqlite3* db, const std::string& ref);
+
+/**
+ * @brief A revision and its ancestors, newest first.
+ * @param[in] db Open database with the provenance tables.
+ * @param[in] ref Where to start; empty for the working copy's base.
+ * @return The revisions, each with its parents, names and runs; empty before a first commit.
+ */
+std::vector<RevisionInfo> log(sqlite3* db, const std::string& ref);
+
+/**
+ * @brief Every scenario and milestone, by name.
+ * @param[in] db Open database with the provenance tables.
+ */
+std::vector<RefInfo> refs(sqlite3* db);
+
+/**
+ * @brief The revision a run used.
+ * @param[in] db Open database with the provenance tables.
+ * @param[in] simulation_id Run ID.
+ * @return The revision ID; empty for a run of an older file, which holds its own model copy.
+ * @throws HistoryError NotFound when there is no such run.
+ */
+std::string runRevision(sqlite3* db, const std::string& simulation_id);
+
+} // namespace openswmm::scn
+
+#endif // OPENSWMM_GEOPACKAGE_SCENARIO_HISTORY_HPP

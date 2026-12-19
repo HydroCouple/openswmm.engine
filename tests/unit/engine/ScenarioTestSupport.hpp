@@ -35,10 +35,14 @@
 #include <openswmm/engine/openswmm_model.h>
 #include <sqlite3.h>
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -269,6 +273,46 @@ inline void removeLink(sqlite3* db, const std::string& id) {
     exec(db, "DELETE FROM model_properties WHERE simulation_id='default' AND scope IN "
              "('link','weir') AND object_id='" +
                  id + "'");
+}
+
+/// The models the scenario tests cover: every .inp under provenance/, container_roundtrip/,
+/// inp_roundtrip/ and the repository's examples, plus the files listed, one a line, in the file
+/// the environment variable OPENSWMM_SCENARIO_MODELS names.
+inline std::vector<fs::path> corpusModels() {
+    std::vector<fs::path> out;
+    std::error_code ec;
+    for (const fs::path dir : {fs::path("provenance"), fs::path("container_roundtrip"),
+                               fs::path("inp_roundtrip"), fs::path("../../../../examples")}) {
+        for (auto it = fs::recursive_directory_iterator(dir, ec);
+             !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            const std::string text = it->path().generic_string();
+            if (it->path().filename().string().front() == '_' ||
+                text.find(".resources/") != std::string::npos ||
+                text.find(".scratch/") != std::string::npos)
+                continue;
+            if (it->is_regular_file(ec) && it->path().extension() == ".inp")
+                out.push_back(it->path());
+        }
+    }
+    std::sort(out.begin(), out.end());
+    if (const char* list = std::getenv("OPENSWMM_SCENARIO_MODELS")) {
+        std::ifstream in(list);
+        for (std::string line; std::getline(in, line);)
+            if (!line.empty())
+                out.emplace_back(line);
+    }
+    return out;
+}
+
+/// A test-case and folder name for a model path.
+inline std::string caseName(const fs::path& model) {
+    std::string name = model.generic_string();
+    while (name.rfind("../", 0) == 0)
+        name.erase(0, 3);
+    for (char& c : name)
+        if (!std::isalnum(static_cast<unsigned char>(c)))
+            c = '_';
+    return name.size() > 120 ? name.substr(name.size() - 120) : name;
 }
 
 } // namespace openswmm::scn_test
