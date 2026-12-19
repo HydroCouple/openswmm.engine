@@ -1567,14 +1567,46 @@ void refresh_conduit_slope(SimulationContext& ctx, int j) {
     recompute_conduit_flow_properties(ctx, j);
 }
 
+std::span<const int> node_links(SimulationContext& ctx, int node) {
+    auto& index = ctx.node_link_index;
+    const int n_nodes = ctx.n_nodes();
+    const int n_links = ctx.n_links();
+    if (index.generation != ctx.link_ends_generation || index.n_links != n_links ||
+        index.start.size() != static_cast<std::size_t>(n_nodes) + 1) {
+        const auto ends = [&](int j, auto&& visit) {
+            const auto uj = static_cast<std::size_t>(j);
+            const int a = ctx.links.node1[uj];
+            const int b = ctx.links.node2[uj];
+            if (a >= 0 && a < n_nodes)
+                visit(static_cast<std::size_t>(a));
+            if (b >= 0 && b < n_nodes && b != a)
+                visit(static_cast<std::size_t>(b));
+        };
+        auto& start = index.start;
+        start.assign(static_cast<std::size_t>(n_nodes) + 1, 0);
+        for (int j = 0; j < n_links; ++j)
+            ends(j, [&](std::size_t n) { ++start[n + 1]; });
+        for (std::size_t n = 0; n + 1 < start.size(); ++n)
+            start[n + 1] += start[n];
+        index.links.resize(static_cast<std::size_t>(start.back()));
+        std::vector<int> next(start.begin(), start.end() - 1);
+        for (int j = 0; j < n_links; ++j)
+            ends(j, [&](std::size_t n) { index.links[static_cast<std::size_t>(next[n]++)] = j; });
+        index.generation = ctx.link_ends_generation;
+        index.n_links = n_links;
+    }
+    if (node < 0 || node >= n_nodes)
+        return {};
+    const auto first = static_cast<std::size_t>(index.start[static_cast<std::size_t>(node)]);
+    const auto last = static_cast<std::size_t>(index.start[static_cast<std::size_t>(node) + 1]);
+    return std::span<const int>(index.links).subspan(first, last - first);
+}
+
 void refresh_node_conduit_slopes(SimulationContext& ctx, int node) {
     if (ctx.state != EngineState::OPENED)
         return;
-    for (int j = 0; j < ctx.n_links(); ++j) {
-        const auto uj = static_cast<std::size_t>(j);
-        if (ctx.links.node1[uj] == node || ctx.links.node2[uj] == node)
-            refresh_conduit_slope(ctx, j);
-    }
+    for (const int j : node_links(ctx, node))
+        refresh_conduit_slope(ctx, j);
 }
 
 void refresh_transect_conduit_slopes(SimulationContext& ctx, int transect) {

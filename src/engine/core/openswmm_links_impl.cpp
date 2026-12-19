@@ -222,6 +222,7 @@ SWMM_ENGINE_API int swmm_link_set_nodes(SWMM_Engine engine, int idx, int from_no
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
     ctx.links.node1[static_cast<std::size_t>(idx)] = from_node_idx;
     ctx.links.node2[static_cast<std::size_t>(idx)] = to_node_idx;
+    ++ctx.link_ends_generation;
     openswmm::input::refresh_conduit_slope(ctx, idx); // the drop is between the new ends (#354)
     return SWMM_OK;
 }

@@ -890,6 +890,25 @@ struct SimulationContext {
     /// (e.g. SWMMEngine's reporting-path cache).
     std::uint64_t xsect_generation = 0;
 
+    /// Bumped by every edit that moves a link's end node or removes or restores a node or link
+    /// row before the end of its table, so node_link_index knows to rebuild.
+    std::uint64_t link_ends_generation = 0;
+
+    /**
+     * @brief The links ending at each node, built on demand by input::node_links.
+     *
+     * @details Node n's links are links[start[n]] up to links[start[n + 1]], in increasing index;
+     *          a link with both ends at n is listed once. Valid while generation equals
+     *          link_ends_generation and the node and link counts are the ones it was built at: an
+     *          add or pop at the end of a table changes a count, so it needs no bump.
+     */
+    struct NodeLinkIndex {
+        std::uint64_t generation = 0;
+        int n_links = -1;
+        std::vector<int> start;
+        std::vector<int> links;
+    } node_link_index;
+
     /**
      * @brief Links whose cross-section was replaced at run time (Phase 7).
      *

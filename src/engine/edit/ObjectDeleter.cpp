@@ -1025,6 +1025,7 @@ CascadeResult delete_node(SimulationContext& ctx, int node_idx, DeleteRecord* re
     // --- Step 6: renumber cross-references for nodes with index > node_idx ---
     renumber_refs(ctx.links.node1, node_idx);
     renumber_refs(ctx.links.node2, node_idx);
+    ++ctx.link_ends_generation;
     renumber_refs(ctx.subcatches.outlet_node, node_idx);
     renumber_refs(ctx.inlet_usages.node_index, node_idx);
     renumber_refs(ctx.inlet_usages.node_host, node_idx);
@@ -1038,6 +1039,7 @@ CascadeResult delete_node(SimulationContext& ctx, int node_idx, DeleteRecord* re
         record->add({}, [node_idx](SimulationContext& c) {
             renumber_refs_up(c.links.node1, node_idx);
             renumber_refs_up(c.links.node2, node_idx);
+            ++c.link_ends_generation;
             renumber_refs_up(c.subcatches.outlet_node, node_idx);
             renumber_refs_up(c.inlet_usages.node_index, node_idx);
             renumber_refs_up(c.inlet_usages.node_host, node_idx);
@@ -1158,6 +1160,7 @@ CascadeResult delete_link(SimulationContext& ctx, int link_idx, DeleteRecord* re
             },
             [link_idx, link_name, row, subtype, x, y, vx, vy](SimulationContext& c) {
                 c.links.put_row(link_idx, std::move(*row));
+                ++c.link_ends_generation;
                 c.link_names.insert_at(link_idx, link_name);
                 c.link_subtypes.put_link(link_idx, std::move(*subtype), c.links.count());
                 put_cell(c.spatial.link_vertices_y, link_idx, vy);
@@ -1173,6 +1176,7 @@ CascadeResult delete_link(SimulationContext& ctx, int link_idx, DeleteRecord* re
         // delete_node's erase_node). Must run after LinkData::erase_at.
         ctx.link_subtypes.erase_link(link_idx, ctx.links.count());
     }
+    ++ctx.link_ends_generation;
 
     // --- Step 4: renumber cross-references ---
     renumber_refs(ctx.node_subtypes.dividers.link, link_idx);

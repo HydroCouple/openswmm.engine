@@ -484,6 +484,7 @@ SplitResult vj_split_conduit(SimulationContext& ctx, int link_idx, double t,
     links.node2[unj] = n2;
     links.node2[uj] = ni;
     links.offset2[uj] = bump;
+    ++ctx.link_ends_generation;
 
     // Vertex partition: interior points at cumulative length <= t stay with
     // the original conduit; the rest move to the new conduit.

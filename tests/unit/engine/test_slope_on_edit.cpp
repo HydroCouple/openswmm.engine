@@ -25,7 +25,10 @@
  *          the model as opened. Each test edits an opened model, saves it, runs it, then opens the
  *          saved model and runs that: the slopes, the Link Summary, the Link Flow Summary and the
  *          binary output must match. An edit that turns a conduit adverse changes the slope's sign
- *          only: the conduit keeps its ends (a reopened model reverses it). Files are written to
+ *          only: the conduit keeps its ends (a reopened model reverses it). An invert edit finds the
+ *          conduits on its node through an index of the links on each node; the tests that change
+ *          the topology after the index was built keep both counts where they were, so only the
+ *          index's own invalidation can catch the change. Files are written to
  *          data/slope_on_edit_out/<test name>/.
  *
  * @author    Caleb Buahin <caleb.buahin@gmail.com>
@@ -35,6 +38,10 @@
 
 #include <gtest/gtest.h>
 
+#include "core/SWMMEngine.hpp"
+#include "input/PostParseResolver.hpp"
+
+#include <openswmm/engine/openswmm_edit.h>
 #include <openswmm/engine/openswmm_engine.h>
 #include <openswmm/engine/openswmm_infrastructure.h>
 #include <openswmm/engine/openswmm_links.h>
@@ -178,13 +185,18 @@ Slopes edit_and_reopen(const char* inp, const std::function<void(SWMM_Engine)>& 
     return s;
 }
 
-/// The in-place and reopened runs report the same link slopes and flows and write the same output.
-void expect_same_runs() {
+/// The in-place and reopened runs report the same link slopes and flows.
+void expect_same_link_reports() {
     for (const char* title : {"Link Summary", "Link Flow Summary"}) {
         const auto expected = section(out_path("reopened.rpt"), title);
         ASSERT_FALSE(expected.empty()) << title << " missing from the reopened model's report";
         EXPECT_EQ(section(out_path("open.rpt"), title), expected) << title;
     }
+}
+
+/// The in-place and reopened runs report the same link slopes and flows and write the same output.
+void expect_same_runs() {
+    expect_same_link_reports();
     EXPECT_TRUE(bytes(out_path("open.out")) == bytes(out_path("reopened.out")))
         << "the binary outputs differ";
 }
@@ -308,6 +320,178 @@ TEST(SlopeOnEdit, AnOffsetEditOnAFilledConduitWithElevationOffsetsRunsAsTheSaved
     EXPECT_NEAR(s.reopened.at("C1"), 0.015, 1e-5);
     EXPECT_EQ(s.in_place.at("C1"), s.reopened.at("C1"));
     expect_same_runs();
+}
+
+/// The links ending at @p node, by a scan of every link, in increasing index.
+std::vector<int> scanned_links(const openswmm::SimulationContext& ctx, int node) {
+    std::vector<int> found;
+    for (int j = 0; j < ctx.n_links(); ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        if (ctx.links.node1[uj] == node || ctx.links.node2[uj] == node)
+            found.push_back(j);
+    }
+    return found;
+}
+
+TEST(SlopeOnEdit, TheNodeLinkIndexListsTheLinksOnEachNodeAfterEveryTopologyEdit) {
+    SWMM_Engine e = nullptr;
+    ASSERT_EQ(open_model(kInp, "open", &e), SWMM_OK);
+    auto& ctx = static_cast<openswmm::SWMMEngine*>(e)->context();
+    const auto expect_index_matches_scan = [&](const char* step) {
+        for (int n = 0; n < ctx.n_nodes(); ++n) {
+            const auto listed = openswmm::input::node_links(ctx, n);
+            EXPECT_EQ(std::vector<int>(listed.begin(), listed.end()), scanned_links(ctx, n))
+                << step << ", node " << n;
+        }
+    };
+    expect_index_matches_scan("opened");
+    ASSERT_EQ(swmm_link_set_nodes(e, link_of(e, "C1"), node_of(e, "J2"), node_of(e, "O1")),
+              SWMM_OK);
+    expect_index_matches_scan("reconnected");
+    ASSERT_EQ(swmm_link_delete(e, link_of(e, "C2"), nullptr), SWMM_OK);
+    expect_index_matches_scan("link deleted");
+    ASSERT_EQ(swmm_node_add(e, "J6", SWMM_NODE_JUNCTION), SWMM_OK);
+    expect_index_matches_scan("node added");
+    ASSERT_EQ(swmm_link_add(e, "C5", SWMM_LINK_CONDUIT), SWMM_OK);
+    expect_index_matches_scan("link added without ends");
+    ASSERT_EQ(swmm_link_set_nodes(e, link_of(e, "C5"), node_of(e, "J6"), node_of(e, "J6")),
+              SWMM_OK);
+    expect_index_matches_scan("both ends at one node");
+    ASSERT_EQ(swmm_link_set_nodes(e, link_of(e, "C5"), node_of(e, "J6"), node_of(e, "O4")),
+              SWMM_OK);
+    expect_index_matches_scan("link connected");
+    ASSERT_EQ(swmm_link_pop_last(e, "C5"), SWMM_OK);
+    expect_index_matches_scan("connected link popped");
+    ASSERT_EQ(swmm_conduit_split(e, link_of(e, "C3"), 0.5, "V1", "C3B", 0, nullptr, nullptr),
+              SWMM_OK);
+    expect_index_matches_scan("conduit split");
+    ASSERT_EQ(swmm_node_delete(e, node_of(e, "J4"), nullptr), SWMM_OK);
+    expect_index_matches_scan("node deleted");
+    EXPECT_TRUE(openswmm::input::node_links(ctx, -1).empty());
+    EXPECT_TRUE(openswmm::input::node_links(ctx, ctx.n_nodes()).empty());
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+}
+
+/// An invert edit to J1's own value: no slope changes, and the node-to-link index is built for the
+/// model as it stands.
+void build_index(SWMM_Engine e) {
+    ASSERT_EQ(swmm_node_set_invert_elev(e, node_of(e, "J1"), 10.0), SWMM_OK);
+}
+
+TEST(SlopeOnEdit, AnInvertEditAfterAReconnectRefreshesTheConduitAtItsNewEnd) {
+    const auto edit = [](SWMM_Engine e) {
+        build_index(e);
+        ASSERT_EQ(swmm_link_set_nodes(e, link_of(e, "C1"), node_of(e, "J2"), node_of(e, "O1")),
+                  SWMM_OK);
+        ASSERT_EQ(swmm_node_set_invert_elev(e, node_of(e, "J2"), 10.5), SWMM_OK);
+    };
+    const auto s = edit_and_reopen(kInp, edit, {"C1", "C2"});
+    EXPECT_NEAR(s.reopened.at("C1"), 0.015, 1e-5);
+    for (const char* l : {"C1", "C2"})
+        EXPECT_EQ(s.in_place.at(l), s.reopened.at(l)) << l;
+    expect_same_runs();
+}
+
+TEST(SlopeOnEdit, AnInvertEditAfterALinkDeleteRefreshesTheRenumberedConduits) {
+    const auto edit = [](SWMM_Engine e) {
+        build_index(e);
+        // The delete moves C3 and C4 down one row; the add puts the link count back.
+        ASSERT_EQ(swmm_link_delete(e, link_of(e, "C2"), nullptr), SWMM_OK);
+        ASSERT_EQ(swmm_link_add(e, "C5", SWMM_LINK_CONDUIT), SWMM_OK);
+        ASSERT_EQ(swmm_node_set_invert_elev(e, node_of(e, "J3"), 10.5), SWMM_OK);
+        ASSERT_EQ(swmm_link_pop_last(e, "C5"), SWMM_OK);
+    };
+    const auto s = edit_and_reopen(kInp, edit, {"C3", "C4"});
+    EXPECT_NEAR(s.reopened.at("C3"), 0.005, 1e-5);
+    EXPECT_NEAR(s.reopened.at("C4"), 0.015, 1e-5);
+    for (const char* l : {"C3", "C4"})
+        EXPECT_EQ(s.in_place.at(l), s.reopened.at(l)) << l;
+    expect_same_runs();
+}
+
+TEST(SlopeOnEdit, AnInvertEditAfterALinkDeleteIsUndoneRefreshesTheRenumberedConduits) {
+    const auto edit = [](SWMM_Engine e) {
+        SWMM_DeleteRecord record = nullptr;
+        ASSERT_EQ(swmm_link_delete_recorded(e, link_of(e, "C2"), nullptr, &record), SWMM_OK);
+        ASSERT_EQ(swmm_link_add(e, "C5", SWMM_LINK_CONDUIT), SWMM_OK);
+        build_index(e);
+        ASSERT_EQ(swmm_link_pop_last(e, "C5"), SWMM_OK);
+        // The undo moves C3 and C4 up one row and puts the link count back.
+        ASSERT_EQ(swmm_delete_record_restore(e, record), SWMM_OK);
+        swmm_delete_record_destroy(record);
+        ASSERT_EQ(swmm_node_set_invert_elev(e, node_of(e, "J3"), 10.5), SWMM_OK);
+    };
+    const auto s = edit_and_reopen(kInp, edit, {"C3", "C4"});
+    EXPECT_NEAR(s.reopened.at("C3"), 0.005, 1e-5);
+    EXPECT_NEAR(s.reopened.at("C4"), 0.015, 1e-5);
+    for (const char* l : {"C3", "C4"})
+        EXPECT_EQ(s.in_place.at(l), s.reopened.at(l)) << l;
+    expect_same_runs();
+}
+
+TEST(SlopeOnEdit, AnInvertEditAfterANodeDeleteRefreshesTheRenumberedNodesConduits) {
+    const auto edit = [](SWMM_Engine e) {
+        // J2 loses its only conduit, so its delete takes no link with it.
+        ASSERT_EQ(swmm_link_set_nodes(e, link_of(e, "C2"), node_of(e, "J1"), node_of(e, "O2")),
+                  SWMM_OK);
+        build_index(e);
+        // The delete moves every later node down one row; the add puts the node count back.
+        ASSERT_EQ(swmm_node_delete(e, node_of(e, "J2"), nullptr), SWMM_OK);
+        ASSERT_EQ(swmm_node_add(e, "J6", SWMM_NODE_JUNCTION), SWMM_OK);
+        ASSERT_EQ(swmm_node_set_invert_elev(e, node_of(e, "J3"), 10.5), SWMM_OK);
+        ASSERT_EQ(swmm_node_pop_last(e, "J6"), SWMM_OK);
+    };
+    const auto s = edit_and_reopen(kInp, edit, {"C3", "C4"});
+    EXPECT_NEAR(s.reopened.at("C3"), 0.005, 1e-5);
+    EXPECT_NEAR(s.reopened.at("C4"), 0.015, 1e-5);
+    for (const char* l : {"C3", "C4"})
+        EXPECT_EQ(s.in_place.at(l), s.reopened.at(l)) << l;
+    expect_same_runs();
+}
+
+TEST(SlopeOnEdit, AnInvertEditAfterANodeDeleteIsUndoneRefreshesTheRenumberedNodesConduits) {
+    const auto edit = [](SWMM_Engine e) {
+        ASSERT_EQ(swmm_link_set_nodes(e, link_of(e, "C2"), node_of(e, "J1"), node_of(e, "O2")),
+                  SWMM_OK);
+        SWMM_DeleteRecord record = nullptr;
+        ASSERT_EQ(swmm_node_delete_recorded(e, node_of(e, "J2"), nullptr, &record), SWMM_OK);
+        ASSERT_EQ(swmm_node_add(e, "J6", SWMM_NODE_JUNCTION), SWMM_OK);
+        build_index(e);
+        ASSERT_EQ(swmm_node_pop_last(e, "J6"), SWMM_OK);
+        // The undo moves every later node up one row and puts the node count back.
+        ASSERT_EQ(swmm_delete_record_restore(e, record), SWMM_OK);
+        swmm_delete_record_destroy(record);
+        ASSERT_EQ(swmm_node_set_invert_elev(e, node_of(e, "J3"), 10.5), SWMM_OK);
+    };
+    const auto s = edit_and_reopen(kInp, edit, {"C3", "C4"});
+    EXPECT_NEAR(s.reopened.at("C3"), 0.005, 1e-5);
+    EXPECT_NEAR(s.reopened.at("C4"), 0.015, 1e-5);
+    for (const char* l : {"C3", "C4"})
+        EXPECT_EQ(s.in_place.at(l), s.reopened.at(l)) << l;
+    expect_same_runs();
+}
+
+TEST(SlopeOnEdit, AnInvertEditAfterASplitRefreshesTheNewConduit) {
+    const auto edit = [](SWMM_Engine e) {
+        ASSERT_EQ(swmm_node_add(e, "N9", SWMM_NODE_JUNCTION), SWMM_OK);
+        ASSERT_EQ(swmm_link_add(e, "X5", SWMM_LINK_CONDUIT), SWMM_OK);
+        build_index(e);
+        ASSERT_EQ(swmm_link_pop_last(e, "X5"), SWMM_OK);
+        ASSERT_EQ(swmm_node_pop_last(e, "N9"), SWMM_OK);
+        // The split adds a node and a link, back to the counts the index was built at.
+        ASSERT_EQ(swmm_conduit_split(e, link_of(e, "C1"), 0.5, "V1", "C1B", 0, nullptr, nullptr),
+                  SWMM_OK);
+        ASSERT_EQ(swmm_node_set_invert_elev(e, node_of(e, "O1"), 8.5), SWMM_OK);
+    };
+    const auto s = edit_and_reopen(kInp, edit, {"C1", "C1B"});
+    EXPECT_NEAR(s.reopened.at("C1"), 0.01, 1e-5);
+    EXPECT_NEAR(s.reopened.at("C1B"), 0.02, 1e-5);
+    for (const char* l : {"C1", "C1B"})
+        EXPECT_EQ(s.in_place.at(l), s.reopened.at(l)) << l;
+    // The split puts V1 after the outfalls; the saved model lists it with the junctions, so the
+    // binary outputs order the nodes differently.
+    expect_same_link_reports();
 }
 
 } // namespace

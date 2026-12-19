@@ -41,6 +41,7 @@
 #ifndef OPENSWMM_ENGINE_POST_PARSE_RESOLVER_HPP
 #define OPENSWMM_ENGINE_POST_PARSE_RESOLVER_HPP
 
+#include <span>
 #include <string>
 
 namespace openswmm {
@@ -422,6 +423,17 @@ double conduit_slope(SimulationContext& ctx, int j, double length, bool warn);
  * @param[in] j Link index; any value.
  */
 void refresh_conduit_slope(SimulationContext& ctx, int j);
+
+/**
+ * @brief The links ending at @p node, in increasing index, from ctx.node_link_index.
+ *
+ * Rebuilds the index first when an edit has changed the links' ends or the node or link count
+ * since it was built. The view lasts until the next call or edit.
+ *
+ * @param[in,out] ctx Model.
+ * @param[in] node Node index; any value (none for one outside the table).
+ */
+std::span<const int> node_links(SimulationContext& ctx, int node);
 
 /// refresh_conduit_slope for every link ending at @p node; nothing unless OPENED.
 void refresh_node_conduit_slopes(SimulationContext& ctx, int node);
