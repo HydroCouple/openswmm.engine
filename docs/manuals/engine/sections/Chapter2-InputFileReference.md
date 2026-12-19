@@ -2578,6 +2578,8 @@ Time control
 | CFL_NUMBER | (0, 1] | 0.7 | Courant fraction of the marcher step. 1.0 is the linear stability limit; the default keeps a 30 percent margin. |
 | LTS_TIERS | 1 .. 8 | 4 | Number of local-time-stepping tiers. 1 forces one global step for every cell. |
 | LTS_WINDOW_ALIGN | NO / YES | YES | YES: a routing window that holds no macro cycle at the base step runs one tiered cycle whose base step divides the window (the fewest halvings of the window that fit the base step, at most 2^(LTS_TIERS-1) substeps), in place of the global steps that fire every active face, and the marcher's rebuild assigns the tiers against that base. NO: those global steps, the schedule before the default changed (2026-12-16); the step schedule, and so the results, differ between the two. Applies at first order with LTS_TIERS > 1 and no momentum physics, groundwater or source stage, on the CPU marcher and the Kokkos plugins alike (bit for bit); the WebGPU marcher and the Metal face offload keep the global steps. The writers record the key when it is NO. |
+| AMR | OFF / DYNAMIC | OFF | Adaptive mesh. OFF runs the mesh as authored. DYNAMIC, which is to coarsen cells where the water is absent or calm using the tree in [2D_REFINEMENT], is not available yet: the value is read and saved, but the model does not initialise. |
+| AMR_TERRAIN_TOL | finite number >= 0, metres | 0.05 | Terrain mismatch a coarsened group of cells may hide under AMR DYNAMIC; no effect with AMR OFF. Always metres. |
 
 Wetting and drying
 
@@ -2776,6 +2778,33 @@ This section has no counterpart in SWMM 5.
 
 <!-- source: src/engine/2d/input/SectionHandlers2D.cpp:656-699 (registration 1252-1255) -->
 
+### Section: [2D_REFINEMENT] {#engine_manual_sect_2D_REFINEMENT}
+
+Purpose:
+Records the refinement tree behind the triangles of a mesh that was built by splitting a coarser one. A mesher writes it; it is rarely typed by hand.
+
+Format:
+```
+BASE   V1  V2  V3
+SPLIT  Node  M12  M23  M31
+```
+
+Parameters:
+V1, V2, V3    0-based indices, from [2D_VERTICES], of the three vertices of a base (unrefined) triangle.
+Node    0-based index of the tree node that is split into four triangles.
+M12, M23, M31    0-based indices, from [2D_VERTICES], of the vertices at the midpoints of the node's edges V1-V2, V2-V3 and V3-V1.
+
+Remarks:
+The BASE rows are nodes 0, 1, 2, ... in file order. Each SPLIT row, in file order, adds the next four nodes: the corner triangles at V1, V2 and V3, then the interior one. A SPLIT row therefore names only a node that an earlier row made and that is not split yet. Where a split leaves one midpoint on an edge of an unsplit neighbour, that neighbour appears in [2D_TRIANGLES] as two halves; the halves have no row here.
+
+A row kind other than BASE or SPLIT, a missing value, or an index that is not a whole number >= 0 is a parse error. The tree itself is checked when the model initialises, on an all-triangle mesh only: each midpoint must lie at its edge's midpoint, neighbours may differ by at most one level, and the triangles the tree produces must be those of [2D_TRIANGLES], in order. A tree that fails the check is reported once (`WARNING: [2D_REFINEMENT] ignored: ...`) and the run uses the mesh as authored.
+
+The rows do not change the results of a run: with [2D_OPTIONS] AMR OFF, the only setting this engine runs, they are checked and carried with the mesh. The section is written only when the mesh holds rows, and may also be placed in the external mesh file.
+
+This section has no counterpart in SWMM 5.
+
+<!-- source: src/engine/2d/input/SectionHandlers2D.cpp:558-584 (registration 1680-1685); src/engine/2d/mesh/RefinementForest.cpp -->
+
 ### Section: [2D_MESH_FILE] {#engine_manual_sect_2D_MESH_FILE}
 
 Purpose:
@@ -2790,7 +2819,7 @@ Parameters:
 Path    absolute path, or a path relative to the directory of the input file. Surrounding double quotes are stripped; an unquoted path containing spaces is rejoined from its tokens.
 
 Remarks:
-Only the first FILE line of the section is read. The conventional extension is `.2dm`, but the file is plain input-file text: any of [2D_OPTIONS], [2D_VERTICES], [2D_TRIANGLES], [2D_QUADS], [2D_INITIAL_VELOCITY], [2D_INITIAL_HGL], [2D_VERTEX_NODE_MAP], [2D_TRIANGLE_NODE_MAP], [2D_SUBCATCHMENT_CELL_MAP], [2D_BOUNDARY_CONDITIONS], [2D_EDGE_CONVEYANCE], [2D_INITIAL_QUALITY], [2D_INITIAL_BED_QUALITY], [2D_BOUNDARY_QUALITY], [2D_INFILTRATION_OPTIONS], [2D_INFILTRATION_DEFAULTS] and [2D_INFILTRATION], with the same grammar as here. It may not contain [2D_MESH_FILE] itself, and it does not carry the aquifer, coverage, loading, curb-length or [GW_*] sections, which stay in the main file.
+Only the first FILE line of the section is read. The conventional extension is `.2dm`, but the file is plain input-file text: any of [2D_OPTIONS], [2D_VERTICES], [2D_TRIANGLES], [2D_QUADS], [2D_REFINEMENT], [2D_INITIAL_VELOCITY], [2D_INITIAL_HGL], [2D_VERTEX_NODE_MAP], [2D_TRIANGLE_NODE_MAP], [2D_SUBCATCHMENT_CELL_MAP], [2D_BOUNDARY_CONDITIONS], [2D_EDGE_CONVEYANCE], [2D_INITIAL_QUALITY], [2D_INITIAL_BED_QUALITY], [2D_BOUNDARY_QUALITY], [2D_INFILTRATION_OPTIONS], [2D_INFILTRATION_DEFAULTS] and [2D_INFILTRATION], with the same grammar as here. It may not contain [2D_MESH_FILE] itself, and it does not carry the aquifer, coverage, loading, curb-length or [GW_*] sections, which stay in the main file.
 
 The external file is parsed after the main file. Per section, the external file wins: a section present in both replaces the inline rows rather than adding to them, and its [2D_OPTIONS] values override inline ones. Its own `;; UNITS:` header is honoured (see [2D_VERTICES]). A missing or unreadable file is fatal when the model is opened for a run.
 
