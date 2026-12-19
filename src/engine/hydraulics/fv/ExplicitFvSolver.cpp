@@ -1505,9 +1505,11 @@ double ExplicitFvSolver::censusDt(bool press_edit) const {
     // face's wettest side (ghost included), or the node bound when a node
     // loop below lowers dt past the face census. Telemetry only.
     bool node_owns_dt = false;
+    census_argmin_ = 0;
     auto count_argmin = [&]() {
         if (node_owns_dt) {
             ++dt_argmin_node_;
+            census_argmin_ = 1;
             return;
         }
         if (trace_face < 0)
@@ -1536,12 +1538,16 @@ double ExplicitFvSolver::censusDt(bool press_edit) const {
         }
         if (!gm)
             return;
-        if (h_max >= gm->y_full)
+        if (h_max >= gm->y_full) {
             ++dt_argmin_pressurized_;
-        else if (h_max >= gm->y_crown)
+            census_argmin_ = 2;
+        } else if (h_max >= gm->y_crown) {
             ++dt_argmin_band_;
-        else
+            census_argmin_ = 3;
+        } else {
             ++dt_argmin_free_;
+            census_argmin_ = 4;
+        }
     };
 
     // Diagnostic: report which face is setting the step, and what its dx and
@@ -1662,6 +1668,25 @@ double ExplicitFvSolver::censusDt(bool press_edit) const {
         dt = 1.0e30;
     count_argmin();
     return dt;
+}
+
+void ExplicitFvSolver::recountCensusArgmin() const noexcept {
+    switch (census_argmin_) {
+    case 1:
+        ++dt_argmin_node_;
+        break;
+    case 2:
+        ++dt_argmin_pressurized_;
+        break;
+    case 3:
+        ++dt_argmin_band_;
+        break;
+    case 4:
+        ++dt_argmin_free_;
+        break;
+    default:
+        break;
+    }
 }
 
 // ===========================================================================
@@ -3546,6 +3571,7 @@ void ExplicitFvSolver::refreshStructFlows(const FvStepForcing& forcing) {
     perf::GatedTimer _pt(perf::sec_fv_structref);
     perf::count(perf::n_fv_structref);
     const auto nn = static_cast<std::size_t>(mesh_->n_nodes());
+    node_pass_changed_ = false;
     node_qstruct_.assign(nn, 0.0);
     if (forcing.structure_flow) {
         const int nstruct = static_cast<int>(mesh_->struct_link.size());
@@ -3661,7 +3687,10 @@ void ExplicitFvSolver::refreshStructFlows(const FvStepForcing& forcing) {
                     lists_valid_ = false;
             }
         }
-        node_pass_[un] = (clean && (lat == 0.0 || node_lat_div_[un])) ? 1 : 0;
+        const std::uint8_t pass = (clean && (lat == 0.0 || node_lat_div_[un])) ? 1 : 0;
+        if (node_pass_[un] != pass)
+            node_pass_changed_ = true;
+        node_pass_[un] = pass;
         // PUBLISH eligibility at any degree. A structure flow means the node
         // head carries information the incident conduit cells do not, so it
         // must be reported as solved.
@@ -5885,6 +5914,15 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
     long steps = 0;
     lists_valid_ = false;
     census_count_ = 0;
+    // The post-step census of an accepted substep or macro cycle is the
+    // census of the state the next one starts from, unless something in
+    // between moves what censusDt() reads: a forcing refresh that changes a
+    // pass-through flag, a rebuild of the active lists, a settle or re-tier,
+    // a rollback. `reached_valid` says the bound in `dt_reached` survived to
+    // the top of the loop; each of those sites withdraws it for the pass.
+    // Only bounds taken without the pressurized edit are carried.
+    double dt_reached = 0.0;
+    bool reached_valid = false;
 
     // With a device marcher attached the whole substep loop of this routing
     // step runs there; the CPU loop below is then skipped.
@@ -5902,6 +5940,16 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
     }
 
     while (!on_device && t < t_target) {
+        bool reuse_census = reached_valid;
+        reached_valid = false;
+        // The same bound and the same argmin count a census here would give.
+        auto census = [&](bool press_edit) {
+            if (!reuse_census)
+                return censusDt(press_edit);
+            recountCensusArgmin();
+            return dt_reached;
+        };
+
         // FV_STRUCTURE_COUPLING SUBSTEP: let the caller re-evaluate the
         // head-dependent boundary flows against where the solver has actually
         // got to. A routing step spans many substeps, across which a pump's
@@ -5924,10 +5972,13 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
                 forcing.refresh(forcing.refresh_user, t - t_current);
             }
             refreshStructFlows(forcing);
+            if (node_pass_changed_)
+                reuse_census = false;
         }
 
         if (!lists_valid_ || since_rebuild_ >= kRebuildInterval) {
             rebuildActiveLists();
+            reuse_census = false;
             // A rebuild rewrites active_faces_ and cell_active_, which are
             // exactly what censusDt() iterates. A cached Courant bound from
             // the old list makes no promise about the new one, so the
@@ -5945,6 +5996,8 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
         // that never pressurizes takes none of these branches and stays
         // bit-identical, option on or off.
         const bool press = anyPressurizedCell();
+        if (press)
+            reuse_census = false;
         if (press && lts_valid_) {
             // The macro cycle may hold booked-but-undrained flux; settle it
             // before stepping globally or that water is double-timed.
@@ -5978,12 +6031,13 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
             // matters just as much — pinning it at an old small value for the
             // whole countdown was measurably slower than not tiering at all.
             // The census is already needed to bound dt₀, so the test is free.
-            const double now = (lts_valid_ && lts_tiers_ > 1) ? censusDt() : 0.0;
+            const double now = (lts_valid_ && lts_tiers_ > 1) ? census(false) : 0.0;
             const bool stiffness_moved =
                 lts_valid_ && lts_tiers_ > 1 && (now < 0.9 * lts_dt0_ || now > 2.0 * lts_dt0_);
             bool retiered = false;
             if (!lts_valid_ || lts_countdown_ <= 0 || stiffness_moved) {
                 retiered = true;
+                reuse_census = false;
                 settleAccumulators();
                 lts_tiers_ = assignTiers(lts_dt0_);
                 lts_valid_ = true;
@@ -6011,10 +6065,12 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
                 // the same post-step rejection applies — with the accumulators
                 // cleared on rollback, since the fluxes that produced them are
                 // being discarded with the state that produced them.
-                if (!stepAdmissible(censusDt(), dt0) || !macroCycleCellsAdmissible(dt0)) {
+                const double dt_cycle = censusDt();
+                if (!stepAdmissible(dt_cycle, dt0) || !macroCycleCellsAdmissible(dt0)) {
                     ++n_macro_rejected_;
                     perf::count(perf::n_fv_macro_rejected);
                     restoreState();
+                    reuse_census = false;
                     lts_valid_ = false; // the state that produced these
                                         // tiers is being discarded
                     std::fill(acc_a_.begin(), acc_a_.end(), 0.0);
@@ -6040,6 +6096,8 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
                     min_h_ = (min_h_ <= 0.0) ? dt0 : std::min(min_h_, dt0);
                     dt_cache_ = dt0;
                     census_count_ = 0;
+                    dt_reached = dt_cycle;
+                    reached_valid = true;
                     continue;
                 }
             } else if (K > 1 && lts_fit_ && (t_target - t) >= 2.0 * dt0) {
@@ -6053,6 +6111,7 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
                 int kf = 1 + static_cast<int>(std::floor(std::log2(remaining / dt0)));
                 kf = std::min(kf, K);
                 if (kf >= 2) {
+                    reuse_census = false;
                     settleAccumulators();
                     double dt0f = lts_dt0_;
                     const int Kf = assignTiers(dt0f, kf);
@@ -6107,7 +6166,7 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
         }
 
         if (census_count_ <= 0) {
-            dt_census_ = censusDt(press);
+            dt_census_ = census(press);
             census_count_ = std::max(1, opts_.cfl_census_interval);
         }
         --census_count_;
@@ -6182,9 +6241,13 @@ double ExplicitFvSolver::advanceImpl(double t_current, double t_target,
             // Post-step census on the state actually reached — membership is
             // memoryless, so re-derive it (a cell may have crossed the crown
             // inside the step, in EITHER direction).
-            const double dt_post = censusDt(anyPressurizedCell());
-            if (stepAdmissible(dt_post, dt))
+            const bool press_post = anyPressurizedCell();
+            const double dt_post = censusDt(press_post);
+            if (stepAdmissible(dt_post, dt)) {
+                dt_reached = dt_post;
+                reached_valid = !press_post;
                 break; // admissible
+            }
             restoreState();
             dt = std::max(0.9 * dt_post, kMinSubstep);
             if (dt > remaining)

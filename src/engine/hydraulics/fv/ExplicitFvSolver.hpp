@@ -552,6 +552,13 @@ private:
      * @return Stable/accuracy interval in seconds; 1e30 when no finite constraint is found.
      */
     double censusDt(bool press_edit = false) const;
+    /**
+     * @brief Count the last census's dt-argmin once more.
+     *
+     * For a caller that reuses the bound censusDt() last returned in place of a second census of
+     * the same state: the repeated call would have bumped the same telemetry counter.
+     */
+    void recountCensusArgmin() const noexcept;
     void reconstructState();
     /**
      * @brief The part of a one-cell face's flux that the node head does not enter.
@@ -737,6 +744,10 @@ private:
     /// other directly (faceSide/computeFaceFlux) — the direct spliced face —
     /// which transmits both momentum and depth across the interface exactly.
     std::vector<std::uint8_t> node_pass_;
+    /// True when the last refreshStructFlows changed any node_pass_ entry. A
+    /// census bound taken before the refresh then no longer describes the
+    /// state after it (censusDt reads node_pass_ through passThroughFarCell).
+    bool node_pass_changed_ = false;
     /// Static/full halves of the PUBLISH-stage test — see
     /// node_publish_stage(). Deliberately separate from node_pass_, which the
     /// SOLVER reads: widening node_pass_ instead would change the direct-face
@@ -1811,6 +1822,9 @@ private:
     mutable long dt_argmin_band_ = 0;
     mutable long dt_argmin_free_ = 0;
     mutable long dt_argmin_node_ = 0;
+    /// Which of the four the last censusDt() bumped: 0 none, 1 node,
+    /// 2 pressurized, 3 band, 4 free (recountCensusArgmin).
+    mutable std::uint8_t census_argmin_ = 0;
     double active_sum_ = 0.0;
     double active_min_ = -1.0;
     double active_max_ = -1.0;
