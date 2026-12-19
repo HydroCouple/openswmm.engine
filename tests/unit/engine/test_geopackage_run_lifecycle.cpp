@@ -24,6 +24,7 @@
 #include <openswmm/engine/openswmm_scenario.h>
 
 #include "ScenarioTestSupport.hpp"
+#include "core/SWMMEngine.hpp"
 #include "core/restart/Sha256.hpp"
 #include "input/geopackage/ScenarioHistory.hpp"
 #include "input/geopackage/ScenarioProv.hpp"
@@ -69,12 +70,17 @@ fs::path writeModel(const fs::path& dir, const std::string& options, const std::
 /**
  * @brief Run a model to completion; returns the first nonzero lifecycle code.
  * @param plugin Input plugin that reads @p inp; nullptr for an .inp file.
+ * @param who Who starts the run; nullptr names no one.
  */
-int runModel(const fs::path& inp, std::string* error = nullptr, const char* plugin = nullptr) {
+int runModel(const fs::path& inp, std::string* error = nullptr, const char* plugin = nullptr,
+             const openswmm::scn::Actor* who = nullptr) {
     SWMM_Engine e = swmm_engine_create();
     const std::string rpt = (inp.parent_path() / "model.rpt").string();
     const std::string out = (inp.parent_path() / "model.out").string();
     int rc = swmm_engine_open(e, inp.string().c_str(), rpt.c_str(), out.c_str(), plugin);
+    if (rc == SWMM_OK && who)
+        rc = swmm_engine_set_run_actor(e, who->author.c_str(), who->agent_session.c_str(),
+                                       who->app.c_str());
     if (rc == SWMM_OK)
         rc = swmm_engine_initialize(e);
     if (rc == SWMM_OK)
@@ -580,6 +586,109 @@ TEST(GeoPackageRunLifecycle, ARunExportsItsProvenanceInThePlatformShape) {
     const auto* engine = doc3.get("agent")->get("hcp:software/openswmm.engine");
     ASSERT_NE(engine, nullptr) << text3;
     EXPECT_EQ(engine->get("prov:type")->text, "prov:SoftwareAgent");
+}
+
+// A run records who started it (owner decision at gate G1, 2026-12-19): its row names them, the
+// run-snapshot revision of its uncommitted changes is theirs, and its PROV-JSON associates the
+// run with them, not with the author of the revision it ran.
+TEST(GeoPackageRunLifecycle, ARunRecordsWhoStartedIt) {
+    using openswmm::scn_test::parseJson;
+    using openswmm::scn_test::provShapeDifferences;
+    using openswmm::scn_test::readFile;
+    const fs::path dir = caseDir("run_actor");
+    const fs::path gpkg = projectWithOutputToItself(dir);
+    {
+        Db db(gpkg);
+        scn::commit(db.get(), "Base", kAda);
+        openswmm::scn_test::exec(db.get(), "UPDATE nodes SET invert_elev = 9 WHERE node_id = "
+                                           "'J1' AND simulation_id = 'default'");
+    }
+    const scn::Actor bea{"Bea Runner", "s9", "SWMMVis 6.0.0"};
+    std::string why;
+    ASSERT_EQ(runModel(gpkg, &why, kGeoPackagePlugin, &bea), SWMM_OK) << why;
+    Db db(gpkg);
+    const auto runs = runsOf(db);
+    ASSERT_EQ(runs.size(), 1u);
+    EXPECT_EQ(db.scalar("SELECT author || ' | ' || agent_session || ' | ' || app FROM "
+                        "simulations WHERE simulation_id = '" +
+                        runs[0] + "'"),
+              "Bea Runner | s9 | SWMMVis 6.0.0");
+    const auto log = scn::log(db.get(), runs[0]);
+    ASSERT_EQ(log.size(), 2u);
+    EXPECT_EQ(log[0].kind, "run-snapshot");
+    EXPECT_EQ(log[0].author, "Bea Runner");
+    EXPECT_EQ(log[0].agent_session, "s9");
+    EXPECT_EQ(log[0].app, "SWMMVis 6.0.0");
+    EXPECT_EQ(log[1].author, kAda.author);
+
+    const std::string text = scn::runProv(db.get(), runs[0]);
+    std::ofstream(dir / "run.prov.json", std::ios::binary) << text;
+    const auto doc = parseJson(text);
+    const auto reference =
+        parseJson(readFile(fs::path("provenance") / "platform_to_prov_agent.json"));
+    for (const auto& difference : provShapeDifferences(doc, reference, true))
+        ADD_FAILURE() << difference;
+    EXPECT_EQ(doc.get("wasAssociatedWith")->get("w0")->get("prov:agent")->text,
+              "hcp:human/Bea%20Runner");
+    EXPECT_EQ(doc.get("actedOnBehalfOf")->get("d0")->get("prov:responsible")->text,
+              "hcp:human/Bea%20Runner");
+    EXPECT_EQ(doc.get("agent")->get("hcp:agent-session/s9")->get("hcp:client")->text,
+              "SWMMVis 6.0.0");
+    EXPECT_EQ(doc.get("agent")->get("hcp:human/Ada%20Modeler"), nullptr) << text;
+    EXPECT_EQ(doc.get("agent")->get("hcp:software/openswmm.engine"), nullptr) << text;
+}
+
+// Naming who runs is refused before open and once the run has started; "" names no one; and an
+// open forgets the name the last open was given.
+TEST(GeoPackageRunLifecycle, ARunActorBelongsToOneOpen) {
+    const fs::path dir = caseDir("run_actor_lifecycle");
+    const fs::path gpkg = dir / "results.gpkg";
+    const fs::path inp = writeModel(dir,
+                                    "IO_OUTPUT_WRITER " + std::string(kGeoPackagePlugin) +
+                                        "\nIO_OUTPUT_PATH " + gpkg.string(),
+                                    "");
+    const std::string rpt = (dir / "model.rpt").string(), out = (dir / "model.out").string();
+    EXPECT_EQ(swmm_engine_set_run_actor(nullptr, "Bea Runner", nullptr, nullptr),
+              SWMM_ERR_BADHANDLE);
+    SWMM_Engine e = swmm_engine_create();
+    EXPECT_EQ(swmm_engine_set_run_actor(e, "Bea Runner", nullptr, nullptr), SWMM_ERR_LIFECYCLE);
+    ASSERT_EQ(swmm_engine_open(e, inp.string().c_str(), rpt.c_str(), out.c_str(), nullptr),
+              SWMM_OK);
+    EXPECT_EQ(swmm_engine_set_run_actor(e, "Bea Runner", "s9", "openswmm 6.0.0"), SWMM_OK);
+    ASSERT_EQ(swmm_engine_initialize(e), SWMM_OK);
+    EXPECT_EQ(swmm_engine_set_run_actor(e, "", "s9", "openswmm 6.0.0"), SWMM_OK);
+    ASSERT_EQ(swmm_engine_start(e, 1), SWMM_OK);
+    EXPECT_EQ(swmm_engine_set_run_actor(e, "Bea Runner", nullptr, nullptr), SWMM_ERR_LIFECYCLE);
+    double elapsed = 0.0;
+    int rc = SWMM_OK;
+    while (rc == SWMM_OK) {
+        rc = swmm_engine_step(e, &elapsed);
+        if (rc != SWMM_OK || elapsed <= 0.0)
+            break;
+    }
+    EXPECT_EQ(rc, SWMM_OK);
+    EXPECT_EQ(swmm_engine_end(e), SWMM_OK);
+    swmm_engine_close(e);
+    swmm_engine_destroy(e);
+    Db db(gpkg);
+    const auto runs = runsOf(db);
+    ASSERT_EQ(runs.size(), 1u);
+    EXPECT_EQ(db.scalar("SELECT count(*) FROM simulations WHERE simulation_id = '" + runs[0] +
+                        "' AND author IS NULL AND agent_session IS NULL AND app IS NULL"),
+              "1");
+
+    // An engine reopened on a model forgets who the last open named. (An engine whose model
+    // writes through an output plugin cannot be reopened, so this one writes no results.)
+    const fs::path plain = writeModel(caseDir("run_actor_reopen"), "", "");
+    SWMM_Engine f = swmm_engine_create();
+    ASSERT_EQ(swmm_engine_open(f, plain.string().c_str(), nullptr, nullptr, nullptr), SWMM_OK);
+    ASSERT_EQ(swmm_engine_set_run_actor(f, "Bea Runner", nullptr, nullptr), SWMM_OK);
+    EXPECT_EQ(static_cast<openswmm::SWMMEngine*>(f)->context().run_actor.author, "Bea Runner");
+    ASSERT_EQ(swmm_engine_close(f), SWMM_OK);
+    ASSERT_EQ(swmm_engine_open(f, plain.string().c_str(), nullptr, nullptr, nullptr), SWMM_OK);
+    EXPECT_EQ(static_cast<openswmm::SWMMEngine*>(f)->context().run_actor.author, "");
+    swmm_engine_close(f);
+    swmm_engine_destroy(f);
 }
 
 // A run of an .inp file names its digest; a run of a file without history cannot be exported

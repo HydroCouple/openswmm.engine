@@ -2613,6 +2613,13 @@ struct SimulationContext {
      */
     std::string run_id;
 
+    /// Who starts this execution (swmm_engine_set_run_actor); an empty author names no one.
+    struct RunActor {
+        std::string author;        ///< Person responsible for the run.
+        std::string agent_session; ///< Script or AI agent session acting for them.
+        std::string app;           ///< Client that started the run.
+    } run_actor;
+
     // =========================================================================
     // Context-level operations
     // =========================================================================

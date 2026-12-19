@@ -52,7 +52,8 @@ inline constexpr const char* kWorkingCopy = "default";
 /// The scenario a project's first commit starts.
 inline constexpr const char* kFirstScenario = "Baseline";
 
-/// The author of a revision the engine makes on its own (a run's model, an adopted file).
+/// The author of a revision the engine makes on its own: an adopted file's, or a run's model
+/// when the run names no one who started it.
 inline constexpr const char* kEngineAuthor = "openswmm.engine";
 
 /// Why a history operation did not run.
@@ -254,7 +255,8 @@ struct RunLink {
  *          In a file with history (the working copy has a base revision) the model is kept
  *          once: when a snapshot with the hash exists, the run's own model rows are deleted;
  *          otherwise they become a snapshot with a revision of kind run-snapshot on the base,
- *          which no scenario points at. Either way model_snapshot and revision_id are set. A
+ *          which no scenario points at, authored by whoever the run's row names as starting
+ *          it (else kEngineAuthor). Either way model_snapshot and revision_id are set. A
  *          file without history keeps the run's own copy, as before.
  *
  * @param[in,out] db Open writable database, not in a transaction.

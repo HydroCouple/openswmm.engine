@@ -11,6 +11,8 @@
 #ifndef OPENSWMM_CLI_SCENARIO_CLI_HPP
 #define OPENSWMM_CLI_SCENARIO_CLI_HPP
 
+#include <string>
+
 /**
  * @brief Whether a first argument names a subcommand rather than an input file.
  *
@@ -32,5 +34,12 @@ int run_scenario_cli(int argc, char* argv[]);
 
 /** @brief Print the subcommand's usage lines to stdout. */
 void print_scenario_usage();
+
+/**
+ * @brief The person a commit or a run names when the command line does not: $OPENSWMM_AUTHOR,
+ *        then $USER, then $USERNAME.
+ * @return The name; empty when none is set.
+ */
+std::string default_author();
 
 #endif // OPENSWMM_CLI_SCENARIO_CLI_HPP

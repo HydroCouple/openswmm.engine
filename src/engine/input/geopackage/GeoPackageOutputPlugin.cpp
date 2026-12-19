@@ -179,16 +179,31 @@ int GeoPackageOutputPlugin::prepare(const SimulationContext& ctx) {
 
         // write_model() created the row. Update it in place: replacing it would
         // delete it first and cascade its hot start slots and climate rows away.
+        // The row also names who started the run, when the caller said
+        // (swmm_engine_set_run_actor).
         auto stmt = gpkg::prepare(
             db_.get(), "INSERT INTO simulations "
-                       "(simulation_id, name, created_at, engine_version, status) "
-                       "VALUES (?, ?, ?, ?, 'running') ON CONFLICT(simulation_id) DO UPDATE SET "
-                       "created_at=excluded.created_at, engine_version=excluded.engine_version, "
-                       "status='running'");
+                       "(simulation_id, name, created_at, engine_version, status, author, "
+                       "agent_session, app) "
+                       "VALUES (?, ?, ?, ?, 'running', ?, ?, ?) ON CONFLICT(simulation_id) DO "
+                       "UPDATE SET created_at=excluded.created_at, "
+                       "engine_version=excluded.engine_version, status='running', "
+                       "author=excluded.author, agent_session=excluded.agent_session, "
+                       "app=excluded.app");
         bind_text(stmt.get(), 1, simulation_id_);
         bind_text(stmt.get(), 2, simulation_id_);
         bind_text(stmt.get(), 3, ts.str());
         bind_text(stmt.get(), 4, OPENSWMM_VERSION_FULL);
+        const auto& who = ctx.run_actor;
+        const bool named = !who.author.empty();
+        int column = 5;
+        for (const std::string* text : {&who.author, &who.agent_session, &who.app}) {
+            if (named && !text->empty())
+                bind_text(stmt.get(), column, *text);
+            else
+                bind_null(stmt.get(), column);
+            ++column;
+        }
         checked_model_step(db_.get(), stmt.get());
         // Record which model the run used. In a project with history the model is kept once,
         // as a snapshot the run points at. A failure here leaves the run its own copy.

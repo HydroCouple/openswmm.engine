@@ -58,6 +58,9 @@ inline constexpr const char* kProvJsonUri = "https://www.w3.org/Submission/prov-
 
 /**
  * @brief The PROV-JSON document of a run.
+ *
+ * @details The run is associated with the person its row names as starting it, and with their
+ *          agent session; a run that names no one, with the author of the revision it ran.
  * @param[in] db Open database.
  * @param[in] simulation_id The run.
  * @return The document, indented by two spaces, ending in a newline.

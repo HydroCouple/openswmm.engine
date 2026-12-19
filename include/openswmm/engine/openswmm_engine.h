@@ -304,6 +304,25 @@ SWMM_ENGINE_API int swmm_engine_initialize(SWMM_Engine engine);
 SWMM_ENGINE_API int swmm_engine_start(SWMM_Engine engine, int save_results);
 
 /**
+ * @brief Name the person, and any agent session acting for them, who starts this run.
+ *
+ * A GeoPackage results file stores them with the run (simulations.author, agent_session, app)
+ * and in its PROV-JSON. Call after open and before start; open forgets them, so each run names
+ * its own.
+ *
+ * @param[in] engine Non-null live engine handle; caller provides exclusive access on the owning
+ *     thread.
+ * @param[in] author Person responsible for the run; NULL or "" records none.
+ * @param[in] agent_session Script or AI agent session acting for them; NULL or "" when none.
+ * @param[in] app Client that started the run, for example "SWMMVis 6.0.0"; NULL or "" when
+ *     unknown.
+ * @return SWMM_OK on success; SWMM_ERR_BADHANDLE for null engine, SWMM_ERR_LIFECYCLE before open
+ *     or once the run has started.
+ */
+SWMM_ENGINE_API int swmm_engine_set_run_actor(SWMM_Engine engine, const char* author,
+                                              const char* agent_session, const char* app);
+
+/**
  * @brief Advance to a specified elapsed-second exchange boundary without overshooting.
  *
  * Flushes pending 2D work before successful return. Due external driver updates must be supplied

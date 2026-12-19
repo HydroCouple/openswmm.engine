@@ -48,10 +48,10 @@ inline constexpr int kHashVersion = 1;
  * @brief Create the provenance tables and register them (idempotent).
  *
  * @details Creates gpkg_extensions and every prov_ table when absent, adds revision_id,
- *          model_snapshot and model_hash to an older simulations table, registers the
- *          `openswmm_provenance` extension and sets `openswmm_schema_version` to
- *          kSchemaVersion. A second call changes nothing. Called by create_schema(), after
- *          the simulations table exists.
+ *          model_snapshot, model_hash, author, agent_session and app to an older simulations
+ *          table, registers the `openswmm_provenance` extension and sets
+ *          `openswmm_schema_version` to kSchemaVersion, both with scope write-only. A second
+ *          call changes nothing. Called by create_schema(), after the simulations table exists.
  *
  * @param[in,out] db Open writable database.
  * @throws GpkgError on failure.

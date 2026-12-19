@@ -262,7 +262,22 @@ std::string runProv(sqlite3* db, const std::string& simulation_id) {
         entity.set(inp, Json{}); // the run kept the digest of its .inp file, not its name
         addUsed(r, act, inp);
     }
-    addActors(r, act, rev.author, rev.agent_session, rev.app);
+    // The person who started the run, when its row names one; otherwise the author of the
+    // revision it ran. A file written before runs recorded it has no author column.
+    std::string author = rev.author, session = rev.agent_session, app = rev.app;
+    auto column =
+        prepare(db, "SELECT 1 FROM pragma_table_info('simulations') WHERE name = 'author'");
+    if (sqlite3_step(column.get()) == SQLITE_ROW) {
+        auto a = prepare(db, "SELECT author, agent_session, app FROM simulations WHERE "
+                             "simulation_id = ?1 AND author IS NOT NULL AND author <> ''");
+        bind_text(a.get(), 1, simulation_id);
+        if (sqlite3_step(a.get()) == SQLITE_ROW) {
+            author = textOf(a.get(), 0);
+            session = textOf(a.get(), 1);
+            app = textOf(a.get(), 2);
+        }
+    }
+    addActors(r, act, author, session, app);
 
     Json doc;
     doc.set("prefix", prefix());

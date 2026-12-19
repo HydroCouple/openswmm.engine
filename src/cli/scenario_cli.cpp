@@ -37,6 +37,13 @@ bool is_scenario_subcommand(const char* arg) {
     return false;
 }
 
+std::string default_author() {
+    for (const char* var : {"OPENSWMM_AUTHOR", "USER", "USERNAME"})
+        if (const char* v = std::getenv(var); v && *v)
+            return v;
+    return {};
+}
+
 void print_scenario_usage() {
     std::printf("  openswmm scenario status <project.gpkg>\n");
     std::printf("  openswmm scenario commit <project.gpkg> [-m MESSAGE] [--author NAME]\n");
@@ -52,9 +59,10 @@ void print_scenario_usage() {
     std::printf("                           [--author NAME]\n");
     std::printf("  openswmm patch show      FILE\n");
     std::printf("\n  REF is a scenario, a milestone, a revision ID or its first 4+ characters,\n");
-    std::printf("  or a run ID. A commit's author defaults to $OPENSWMM_AUTHOR, then $USER; a\n");
-    std::printf("  patch's to the author of its newest revision. FROM defaults to the working\n");
-    std::printf("  copy's base, and TO to the working copy.\n\n");
+    std::printf("  or a run ID. A commit's author, and the author a GeoPackage results file\n");
+    std::printf("  records for a run, default to $OPENSWMM_AUTHOR, then $USER; a patch's to the\n");
+    std::printf("  author of its newest revision. FROM defaults to the working copy's base, and\n");
+    std::printf("  TO to the working copy.\n\n");
 }
 
 #ifndef OPENSWMM_HAS_GEOPACKAGE
@@ -162,15 +170,8 @@ int status(SWMM_Gpkg g) {
     return 0;
 }
 
-std::string defaultAuthor() {
-    for (const char* var : {"OPENSWMM_AUTHOR", "USER", "USERNAME"})
-        if (const char* v = std::getenv(var); v && *v)
-            return v;
-    return {};
-}
-
 int commit(SWMM_Gpkg g, const Args& a) {
-    const std::string author = a.get("--author") ? *a.get("--author") : defaultAuthor();
+    const std::string author = a.get("--author") ? *a.get("--author") : default_author();
     if (author.empty()) {
         std::fprintf(stderr, "Error: no author: pass --author or set OPENSWMM_AUTHOR.\n");
         return 2;

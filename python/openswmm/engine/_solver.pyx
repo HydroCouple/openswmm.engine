@@ -517,6 +517,27 @@ cdef class Solver:
         self._access.raise_callback_error()
         _check_engine(rc, self._handle)
 
+    def set_run_actor(self, str author, agent_session=None, app=None) -> None:
+        """Name the person, and any agent session acting for them, who starts this run.
+
+        A GeoPackage results file stores them with the run and in its PROV-JSON.
+        Call after the model is open and before :meth:`start`; opening a model
+        forgets them, so each run names its own.
+
+        :param author: Person responsible for the run; ``""`` records no one.
+        :param agent_session: Script or AI agent session acting for them, if any.
+        :param app: Client that started the run, for example ``"SWMMVis 6.0.0"``.
+        :raises LifecycleError: Before open, or once the run has started.
+        """
+        self._refuse_borrowed("set_run_actor()")
+        self._access.require_idle()
+        cdef bytes b_author = author.encode('utf-8')
+        cdef bytes b_session = (agent_session or '').encode('utf-8')
+        cdef bytes b_app = (app or '').encode('utf-8')
+        rc = swmm_engine_set_run_actor(<SWMM_Engine><size_t>self.handle, b_author, b_session,
+                                       b_app)
+        _check_engine(rc, self._handle)
+
     def advance_to(self, double seconds) -> timedelta:
         """Advance to exact elapsed seconds and settle both 2D domains."""
         self._refuse_borrowed("advance_to()")

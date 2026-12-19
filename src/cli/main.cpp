@@ -181,6 +181,12 @@ int main(int argc, char* argv[]) {
         return err;
     }
 
+    // ---- Who runs it: a GeoPackage results file records the person with the run ----
+    const std::string author = default_author();
+    const std::string app = std::string("openswmm ") + OPENSWMM_VERSION_FULL;
+    if (!author.empty())
+        swmm_engine_set_run_actor(engine, author.c_str(), nullptr, app.c_str());
+
     // ---- Initialize ----
     if (managed) {
         SWMM_CheckpointSessionOptions options{};

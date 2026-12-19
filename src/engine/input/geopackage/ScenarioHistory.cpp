@@ -609,10 +609,19 @@ RunLink linkRun(sqlite3* db, const std::string& run_id, const std::string& input
                                       "SELECT revision_id FROM prov_revisions WHERE snapshot_id "
                                       "= ?1 ORDER BY rowid DESC LIMIT 1",
                                       stored.snapshot_id);
-        // A model no revision holds: the working copy was run with uncommitted changes.
-        if (link.revision_id.empty())
-            link.revision_id = writeRevision(db, stored, "run-snapshot", "Model of run " + run_id,
-                                             engineActor(), false);
+        // A model no revision holds: the working copy was run with uncommitted changes. The
+        // person who started the run is its author; without one, the engine.
+        if (link.revision_id.empty()) {
+            Actor who = engineActor();
+            auto s = prepare(db, "SELECT author, agent_session, app FROM simulations "
+                                 "WHERE simulation_id = ?1 AND author IS NOT NULL "
+                                 "AND author <> ''");
+            bind_text(s.get(), 1, run_id);
+            if (sqlite3_step(s.get()) == SQLITE_ROW)
+                who = {textOf(s.get(), 0), textOf(s.get(), 1), textOf(s.get(), 2)};
+            link.revision_id =
+                writeRevision(db, stored, "run-snapshot", "Model of run " + run_id, who, false);
+        }
     }
     setRunModel(db, run_id, link);
     transaction.commit();

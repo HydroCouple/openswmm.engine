@@ -171,19 +171,28 @@ TEST(ScenarioSchema, TablesMatchThePlan) {
     }
     EXPECT_EQ(found, wanted);
 
-    // The run columns that point at a revision and a snapshot.
+    // The run columns that point at a revision and a snapshot, and name who started the run
+    // (owner decision at gate G1, 2026-12-19).
     const auto simulations = columnsOf(db.get(), "simulations");
-    for (const char* column : {"revision_id", "model_snapshot", "model_hash", "inp_hash"})
+    for (const char* column : {"revision_id", "model_snapshot", "model_hash", "inp_hash", "author",
+                               "agent_session", "app"})
         EXPECT_NE(std::find(simulations.begin(), simulations.end(), column), simulations.end())
             << column;
 
-    // The extension row, as the plan writes it, and the schema version.
-    EXPECT_EQ(
-        rows(db.get(), "SELECT table_name, column_name, extension_name, definition, scope "
-                       "FROM gpkg_extensions ORDER BY extension_name"),
-        (std::vector<std::string>{"NULL | NULL | openswmm_provenance | "
-                                  "https://hydrocouple.org/openswmm/gpkg/provenance/1 | read-write",
-                                  "NULL | NULL | openswmm_schema_version | 1.3.0 | read-write"}));
+    // The extension row, as the plan writes it but write-only (owner decision at gate G1,
+    // 2026-12-19), and the schema version.
+    const std::string extensions = "SELECT table_name, column_name, extension_name, "
+                                   "definition, scope FROM gpkg_extensions ORDER BY "
+                                   "extension_name";
+    const std::vector<std::string> registered{
+        "NULL | NULL | openswmm_provenance | "
+        "https://hydrocouple.org/openswmm/gpkg/provenance/1 | write-only",
+        "NULL | NULL | openswmm_schema_version | 1.3.0 | write-only"};
+    EXPECT_EQ(rows(db.get(), extensions), registered);
+    // A file an earlier build registered read-write is moved to write-only.
+    exec(db.get(), "UPDATE gpkg_extensions SET scope = 'read-write'");
+    gpkg::create_provenance_schema(db.get());
+    EXPECT_EQ(rows(db.get(), extensions), registered);
     EXPECT_EQ(gpkg::schema_version(db.get()), "1.3.0");
     EXPECT_STREQ(gpkg::kSchemaVersion, "1.3.0");
     EXPECT_EQ(gpkg::kHashVersion, 1);
@@ -322,8 +331,16 @@ TEST_P(ScenarioSchemaFixture, KeepsItsRowsAndItsModel) {
         gpkg::create_schema(db.get());
         for (const auto& [table, was] : kept) {
             // Rebuilt tables and registry tables the migration itself fills are compared on
-            // the columns the file had.
-            EXPECT_EQ(tableRows(db.get(), table, columns[table]), was) << table;
+            // the columns the file had. The one row a migration changes: the engine's own
+            // extensions, which an earlier build registered read-write, become write-only.
+            std::vector<std::string> expected = was;
+            const std::string old_scope = "| read-write";
+            if (table == "gpkg_extensions")
+                for (auto& row : expected)
+                    if (row.find("| openswmm_") != std::string::npos && row.ends_with(old_scope))
+                        row.replace(row.size() - old_scope.size(), old_scope.size(),
+                                    "| write-only");
+            EXPECT_EQ(tableRows(db.get(), table, columns[table]), expected) << table;
         }
         EXPECT_EQ(gpkg::schema_version(db.get()), gpkg::kSchemaVersion);
         EXPECT_EQ(db.scalar("SELECT count(*) FROM prov_revisions"), "0");

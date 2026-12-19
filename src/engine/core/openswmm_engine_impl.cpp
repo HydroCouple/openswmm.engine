@@ -84,6 +84,16 @@ SWMM_ENGINE_API int swmm_engine_start(SWMM_Engine engine, int save_results) {
     return to_engine(engine)->start(save_results);
 }
 
+SWMM_ENGINE_API int swmm_engine_set_run_actor(SWMM_Engine engine, const char* author,
+                                              const char* agent_session, const char* app) {
+    CHECK_HANDLE(engine);
+    auto& ctx = to_engine(engine)->context();
+    CHECK_INITIAL_COND(ctx);
+    const auto text = [](const char* s) { return std::string(s ? s : ""); };
+    ctx.run_actor = {text(author), text(agent_session), text(app)};
+    return SWMM_OK;
+}
+
 SWMM_ENGINE_API int swmm_engine_get_elapsed_seconds(SWMM_Engine engine, double* seconds) {
     auto* eng = reinterpret_cast<openswmm::SWMMEngine*>(engine);
     if (!eng)

@@ -161,15 +161,22 @@ CREATE TABLE IF NOT EXISTS prov_ref_moves (
 ) WITHOUT ROWID;
 )SQL";
 
-/// Insert a file-wide gpkg_extensions row unless the extension is registered already.
+/// Insert a file-wide gpkg_extensions row unless the extension is registered already. The scope
+/// is write-only: a reader that does not know the extension still reads the file safely, so GIS
+/// tools open it without a warning (owner decision at gate G1, 2026-12-19). A row an earlier
+/// build wrote as read-write is moved to write-only.
 static void register_extension(sqlite3* db, const char* name, const char* definition) {
     auto row = prepare(db, "INSERT INTO gpkg_extensions "
                            "(table_name, column_name, extension_name, definition, scope) "
-                           "SELECT NULL, NULL, ?1, ?2, 'read-write' WHERE NOT EXISTS "
+                           "SELECT NULL, NULL, ?1, ?2, 'write-only' WHERE NOT EXISTS "
                            "(SELECT 1 FROM gpkg_extensions WHERE extension_name = ?1)");
     bind_text(row.get(), 1, name);
     bind_text(row.get(), 2, definition);
     checked_model_step(db, row.get());
+    auto scope = prepare(db, "UPDATE gpkg_extensions SET scope = 'write-only' "
+                             "WHERE extension_name = ?1 AND scope IS NOT 'write-only'");
+    bind_text(scope.get(), 1, name);
+    checked_model_step(db, scope.get());
 }
 
 void create_provenance_schema(sqlite3* db) {
@@ -178,8 +185,11 @@ void create_provenance_schema(sqlite3* db) {
 
     // Runs: additive columns. A NULL model_snapshot means the run holds its own model copy,
     // as every run of an older file does. inp_hash keeps its meaning (SHA-256 of the .inp
-    // file a run started from); model_hash carries the canonical model hash.
-    for (const char* column : {"revision_id", "model_snapshot", "model_hash"}) {
+    // file a run started from); model_hash carries the canonical model hash. author,
+    // agent_session and app name who started the run, as prov_revisions names who made a
+    // revision (owner decision at gate G1, 2026-12-19); NULL when the caller named no one.
+    for (const char* column :
+         {"revision_id", "model_snapshot", "model_hash", "author", "agent_session", "app"}) {
         bool has = false;
         auto columns = prepare(db, "PRAGMA table_info(simulations)");
         while (sqlite3_step(columns.get()) == SQLITE_ROW)

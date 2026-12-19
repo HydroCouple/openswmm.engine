@@ -327,5 +327,43 @@ class TestAdopt(HistoryCase):
         self.assertIn(run, log[0]["runs"])
 
 
+
+class TestRunActor(HistoryCase):
+
+    def test_a_run_records_who_started_it(self):
+        from openswmm.engine import Solver
+        from tests._paths import SITE_DRAINAGE_INP
+        d = artifact_dir(self)
+        results = os.path.join(d, "results.gpkg")
+        for stale in (results, results + "-wal", results + "-shm"):
+            if os.path.exists(stale):
+                os.remove(stale)
+        with open(SITE_DRAINAGE_INP, encoding="utf-8") as f:
+            text = f.read()
+        inp = os.path.join(d, "site_drainage.inp")
+        with open(inp, "w", encoding="utf-8") as f:
+            f.write(text.replace(
+                "[OPTIONS]\n",
+                "[OPTIONS]\nIO_OUTPUT_WRITER org.hydrocouple.openswmm.plugins.geopackage\n"
+                f"IO_OUTPUT_PATH {results}\n", 1))
+        s = Solver(inp, os.path.join(d, "site_drainage.rpt"), os.path.join(d, "site_drainage.out"))
+        s.open()
+        s.set_run_actor("Bea Runner", agent_session="s9", app="openswmm.mcp 0.4")
+        s.initialize()
+        s.start()
+        for _ in s.steps():
+            pass
+        s.end()
+        s.close()
+        con = sqlite3.connect(results)
+        try:
+            rows = con.execute(
+                "SELECT author, agent_session, app FROM simulations "
+                "WHERE status IS NOT 'model' AND status IS NOT 'snapshot'").fetchall()
+        finally:
+            con.close()
+        self.assertEqual(rows, [("Bea Runner", "s9", "openswmm.mcp 0.4")])
+
+
 if __name__ == "__main__":
     unittest.main()
