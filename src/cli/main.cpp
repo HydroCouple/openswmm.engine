@@ -7,6 +7,7 @@
  *   openswmm --help | -h
  *   openswmm --version | -v
  *   openswmm --list-devices
+ *   openswmm scenario <verb> <project.gpkg> ...
  *
  * Uses the new data-oriented engine (openswmm_engine) via the C API.
  *
@@ -26,6 +27,7 @@
 #include "openswmm_2d.h"
 #endif
 #include <filesystem>
+#include "scenario_cli.hpp"
 #include "version.h"
 
 /**
@@ -38,6 +40,8 @@ static void print_help() {
     std::printf("USAGE:\n");
     std::printf("  openswmm <input.inp> <report.rpt> [output.out]\n\n");
     std::printf("  openswmm --managed <input.inp> <report.rpt> [output.out]\n\n");
+    std::printf("SCENARIOS AND REVISIONS OF A PROJECT:\n");
+    print_scenario_usage();
     std::printf("OPTIONS:\n");
     std::printf("  --help, -h       Show this help message\n");
     std::printf("  --version, -v    Show version number\n");
@@ -134,6 +138,8 @@ int main(int argc, char* argv[]) {
     }
     if (std::strcmp(argv[1], "--list-devices") == 0)
         return print_devices();
+    if (is_scenario_subcommand(argv[1]))
+        return run_scenario_cli(argc - 2, argv + 2);
 
     const bool managed = std::strcmp(argv[1], "--managed") == 0;
     if (managed) {

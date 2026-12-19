@@ -1993,10 +1993,15 @@ if(OPENSWMM_WITH_GEOPACKAGE)
     # Scenario provenance (plans: SCENARIO_PROVENANCE_PLAN). Each test links the static
     # GeoPackage library for its schema calls and for SQLite, which it uses on a file only
     # while no engine handle has that file open.
-    foreach(scenario_test schema hash history compare)
+    foreach(scenario_test schema hash history compare capi)
         add_gtest_unit(test_engine_scenario_${scenario_test} test_scenario_${scenario_test}.cpp)
         target_link_libraries(test_engine_scenario_${scenario_test} PRIVATE openswmm_geopackage)
     endforeach()
+    add_gtest_unit(test_engine_scenario_cli test_scenario_cli.cpp)
+    target_link_libraries(test_engine_scenario_cli PRIVATE openswmm_geopackage)
+    target_compile_definitions(test_engine_scenario_cli
+        PRIVATE OPENSWMM_CLI_PATH="$<TARGET_FILE:openswmm>")
+    add_dependencies(test_engine_scenario_cli openswmm)
 
     add_executable(test_engine_geopackage test_geopackage.cpp)
     target_link_libraries(test_engine_geopackage

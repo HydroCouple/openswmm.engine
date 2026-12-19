@@ -14,6 +14,7 @@
 
 #include <openswmm/engine/openswmm_geopackage.h>
 
+#include "GpkgHandle.hpp"
 #include "GpkgUtils.hpp"
 #include "GeoPackageSchema.hpp"
 #include "GeoPackagePluginInfo.hpp"
@@ -29,21 +30,7 @@ using namespace openswmm::gpkg;
 // Internal handle
 // ============================================================================
 
-struct GpkgHandle {
-    DbPtr db;
-    std::string error_msg;
-    bool in_transaction = false;
-};
-
-/**
- * @brief Recover the private GeoPackage handle representation.
- *
- * @param[in] h Opaque handle returned by this module, or NULL; no lifetime validation.
- * @return Same borrowed pointer with internal type; ownership unchanged.
- */
-static GpkgHandle* as_handle(SWMM_Gpkg h) {
-    return static_cast<GpkgHandle*>(h);
-}
+// GpkgHandle and as_handle() are in GpkgHandle.hpp, shared with openswmm_scenario_impl.cpp.
 
 /**
  * @brief Substitute an empty static token for a NULL SQLite string.

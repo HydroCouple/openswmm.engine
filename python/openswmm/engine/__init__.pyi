@@ -147,6 +147,8 @@ from ._2d import Infil2DCell as Infil2DCell
 # Optional GeoPackage I/O (only available with OPENSWMM_WITH_GEOPACKAGE build)
 # =============================================================================
 from ._geopackage import GeoPackage as GeoPackage
+from ._geopackage import History as History
+from ._geopackage import HistoryError as HistoryError
 
 # =============================================================================
 # DateTime conversion (SWMM DateTime double <-> Python datetime / calendar parts)

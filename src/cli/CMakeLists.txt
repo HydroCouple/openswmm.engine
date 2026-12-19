@@ -9,6 +9,7 @@
 
 add_executable(openswmm
     main.cpp
+    scenario_cli.cpp
 )
 
 target_link_libraries(openswmm

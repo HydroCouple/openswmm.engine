@@ -1,0 +1,247 @@
+"""Tests for the scenario and revision history bindings (``History``).
+
+``History`` is a thin layer over ``openswmm_scenario.h``; these tests check
+that each call reaches the engine and that its results and errors come back
+as Python values. The engine's own tests cover the history rules.
+
+Each test saves the site drainage example as a project under
+``tests/_artifacts/``. The working copy is edited with ``sqlite3`` only while
+the project is closed, so two SQLite libraries never hold the file at once.
+"""
+
+import os
+import shutil
+import sqlite3
+import unittest
+
+from openswmm.engine import HAS_GEOPACKAGE
+
+if HAS_GEOPACKAGE:
+    from openswmm.engine import GeoPackage, History, HistoryError, GeoPackageError
+
+from tests._paths import TESTS_DIR, artifact_dir
+from tests.engine._solver_cases import EngineSolverCase
+
+# Written by an engine from before history (see the engine's run lifecycle tests).
+PRE_PROVENANCE_GPKG = os.path.join(
+    TESTS_DIR, "..", "..", "tests", "unit", "engine", "data", "provenance",
+    "pre_provenance.gpkg")
+
+
+@unittest.skipIf(not HAS_GEOPACKAGE, "GeoPackage bindings not built")
+class HistoryCase(EngineSolverCase):
+
+    def project(self):
+        """Save the example as a project and return its path."""
+        path = os.path.join(artifact_dir(self), "project.gpkg")
+        for stale in (path, path + "-wal", path + "-shm"):
+            if os.path.exists(stale):
+                os.remove(stale)
+        self.opened_solver().write_geopackage(path)
+        return path
+
+    def open(self, path):
+        gpkg = GeoPackage(path)
+        self.addCleanup(gpkg.close)
+        return gpkg, History(gpkg)
+
+    @staticmethod
+    def edit(gpkg, path, sql):
+        """Edit the working copy of a closed project."""
+        gpkg.close()
+        con = sqlite3.connect(path)
+        try:
+            con.execute(sql)
+            con.commit()
+        finally:
+            con.close()
+
+    ALLOW_PONDING = ("UPDATE options SET value = 'YES' "
+                     "WHERE simulation_id = 'default' AND key = 'ALLOW_PONDING'")
+    NO_PONDING = ("UPDATE options SET value = 'NO' "
+                  "WHERE simulation_id = 'default' AND key = 'ALLOW_PONDING'")
+
+
+class TestCommitAndLog(HistoryCase):
+
+    def test_commit_status_and_log(self):
+        gpkg, history = self.open(self.project())
+        history.enable()
+        status = history.status()
+        self.assertTrue(status["has_working_copy"])
+        self.assertTrue(status["dirty"])
+        self.assertEqual(status["scenario"], "")
+        self.assertEqual(len(status["model_hash"]), 64)
+        self.assertGreater(status["objects"], 10)
+
+        first = history.commit("Imported", author="Ada Modeler",
+                               agent_session="script-1", app="test_history")
+        self.assertEqual(len(first), 64)
+        self.assertEqual(history.commit("Again", author="Ada Modeler"), first)
+        status = history.status()
+        self.assertFalse(status["dirty"])
+        self.assertEqual(status["scenario"], "Baseline")
+        self.assertEqual(status["base_revision_id"], first)
+
+        log = history.log()
+        self.assertEqual(len(log), 1)
+        self.assertEqual(log[0]["revision_id"], first)
+        self.assertEqual(log[0]["snapshot_id"], "m:" + log[0]["model_hash"])
+        self.assertEqual(log[0]["kind"], "edit")
+        self.assertEqual(log[0]["message"], "Imported")
+        self.assertEqual(log[0]["author"], "Ada Modeler")
+        self.assertEqual(log[0]["agent_session"], "script-1")
+        self.assertEqual(log[0]["app"], "test_history")
+        self.assertIsNone(log[0]["rebased_from"])
+        self.assertEqual(log[0]["parents"], [])
+        self.assertEqual(log[0]["scenarios"], ["Baseline"])
+        self.assertEqual(log[0]["milestones"], [])
+        self.assertEqual(log[0]["runs"], [])
+        # A history call shares the project's handle.
+        self.assertEqual(gpkg.query_int("SELECT count(*) FROM prov_revisions"), 1)
+
+
+class TestScenarios(HistoryCase):
+
+    def test_create_tag_switch_and_compare(self):
+        path = self.project()
+        gpkg, history = self.open(path)
+        first = history.commit("Imported", author="Ada Modeler")
+        history.create("Alt A")
+        history.tag("Submitted", note="Permit set")
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+
+        status = history.status()
+        self.assertTrue(status["dirty"])
+        self.assertEqual(status["modified"], 1)
+        changes = history.compare()
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0]["object_kind"], "option")
+        self.assertEqual(changes[0]["object_id"], "ALLOW_PONDING")
+        self.assertEqual(changes[0]["change"], "modified")
+        self.assertEqual((changes[0]["old_value"], changes[0]["new_value"]), ("NO", "YES"))
+        self.assertIsNone(changes[0]["extent"])
+        self.assertFalse(changes[0]["display_units"])
+
+        # Alt A starts where the working copy does, so the switch keeps the edit.
+        history.switch("Alt A")
+        status = history.status()
+        self.assertEqual((status["scenario"], status["dirty"]), ("Alt A", True))
+        second = history.commit("Allowed ponding", author="Ada Modeler")
+        history.switch("Baseline")
+        self.assertEqual(history.status()["base_revision_id"], first)
+        self.assertEqual(len(history.compare("Baseline", "Alt A")), 1)
+        self.assertEqual(history.compare(first, second), history.compare("Submitted", "Alt A"))
+
+        refs = {ref["name"]: ref for ref in history.refs()}
+        self.assertEqual(sorted(refs), ["Alt A", "Baseline", "Submitted"])
+        self.assertEqual(refs["Alt A"]["revision_id"], second)
+        self.assertEqual(refs["Baseline"]["revision_id"], first)
+        self.assertEqual(refs["Submitted"]["kind"], "milestone")
+        self.assertEqual(refs["Submitted"]["description"], "Permit set")
+        self.assertEqual([r["revision_id"] for r in history.log("Alt A")], [second, first])
+        self.assertEqual(history.log(second[:8])[0]["parents"], [first])
+
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+        with self.assertRaises(HistoryError) as caught:
+            history.switch("Alt A")
+        self.assertEqual(caught.exception.reason, "dirty")
+        self.assertIsInstance(caught.exception, GeoPackageError)
+
+    def test_park_and_discard(self):
+        path = self.project()
+        gpkg, history = self.open(path)
+        first = history.commit("Imported", author="Ada Modeler")
+        history.create("Alt A")
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+        second = history.commit("Allowed ponding", author="Ada Modeler")
+        history.switch("Alt A")
+
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+        history.switch("Baseline", on_dirty="park")
+        status = history.status()
+        self.assertEqual((status["base_revision_id"], status["dirty"]), (second, False))
+        self.assertEqual(gpkg.query_int("SELECT count(*) FROM prov_revisions"), 3)
+
+        self.edit(gpkg, path, self.NO_PONDING)
+        gpkg, history = self.open(path)
+        history.switch("Alt A", on_dirty="discard")
+        status = history.status()
+        self.assertEqual((status["base_revision_id"], status["dirty"]), (first, False))
+        self.assertEqual(gpkg.query_int("SELECT count(*) FROM prov_revisions"), 3)
+
+    def test_errors_name_their_reason(self):
+        gpkg, history = self.open(self.project())
+        history.commit("Imported", author="Ada Modeler")
+        cases = [(lambda: history.switch("no such ref"), "not_found"),
+                 (lambda: history.create("Baseline"), "exists"),
+                 (lambda: history.create(""), "invalid"),
+                 (lambda: history.log("no such ref"), "not_found"),
+                 (lambda: history.compare("Baseline", "nowhere"), "not_found"),
+                 (lambda: history.run_revision("no such run"), "not_found")]
+        for call, reason in cases:
+            with self.assertRaises(HistoryError) as caught:
+                call()
+            self.assertEqual(caught.exception.reason, reason)
+            self.assertTrue(str(caught.exception))
+        with self.assertRaises(ValueError):
+            history.switch("Baseline", on_dirty="stash")
+
+
+class TestJournal(HistoryCase):
+
+    def test_append_undo_redo_and_draft(self):
+        path = self.project()
+        gpkg, history = self.open(path)
+        history.commit("Imported", author="Ada Modeler")
+        history.journal_append("s1", "Raised invert of J1", author="Ada Modeler",
+                               object_refs=[{"kind": "node", "id": "J1"}])
+        history.journal_append("s1", "Allowed ponding", author="Ada Modeler",
+                               agent_session="mcp-1", app="openswmm.mcp")
+        self.assertEqual(history.journal_draft(), "Raised invert of J1; Allowed ponding")
+        self.assertEqual(history.journal_undo("s1"), 2)
+        self.assertEqual(history.journal_draft(), "Raised invert of J1")
+        self.assertEqual(history.journal_redo("s1"), 2)
+        self.assertEqual(history.journal_redo("s1"), 0)
+        self.assertEqual(gpkg.query_int(
+            "SELECT count(*) FROM prov_journal WHERE object_refs LIKE '%J1%'"), 1)
+        with self.assertRaises(HistoryError) as caught:
+            history.journal_append("s1", "x", author="")
+        self.assertEqual(caught.exception.reason, "invalid")
+
+        self.edit(gpkg, path, self.ALLOW_PONDING)
+        gpkg, history = self.open(path)
+        second = history.commit(history.journal_draft(), author="Ada Modeler")
+        self.assertEqual(history.journal_draft(), "")
+        self.assertEqual(gpkg.query_int(
+            f"SELECT count(*) FROM prov_journal WHERE revision_id = '{second}'"), 2)
+
+
+@unittest.skipUnless(os.path.exists(PRE_PROVENANCE_GPKG), "engine test data not present")
+class TestAdopt(HistoryCase):
+
+    def test_an_older_file_adopts_its_runs(self):
+        path = os.path.join(artifact_dir(self), "pre_provenance.gpkg")
+        for stale in (path, path + "-wal", path + "-shm"):
+            if os.path.exists(stale):
+                os.remove(stale)
+        shutil.copyfile(PRE_PROVENANCE_GPKG, path)
+        gpkg, history = self.open(path)
+        run = gpkg.simulation_ids()[0]
+        self.assertIsNone(history.run_revision(run))
+        self.assertEqual(history.adopt(), 3)
+        self.assertEqual(history.adopt(), 0)
+        revision = history.run_revision(run)
+        self.assertEqual(len(revision), 64)
+        log = history.log(run)
+        self.assertEqual(log[0]["revision_id"], revision)
+        self.assertEqual(log[0]["kind"], "import")
+        self.assertIn(run, log[0]["runs"])
+
+
+if __name__ == "__main__":
+    unittest.main()
