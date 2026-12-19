@@ -255,18 +255,32 @@ def parsed_sections() -> dict[str, str]:
 _ROOT_OBJ = r"(?:ctx\s*\.\s*)?(?:opt|options|cfg|config|ard_config|ard)"
 
 
+def _block(text: str) -> str:
+    """The branch that starts ``text`` (the code after a key test): its ``{...}`` block."""
+    start = re.match(r"[^;{}]*\{", text)
+    if not start:
+        stop = re.search(r"\}\s*else\b", text)
+        return text[:stop.start()] if stop else text
+    depth = 1
+    for m in re.finditer(r"[{}]", text[start.end():]):
+        depth += 1 if m.group() == "{" else -1
+        if depth == 0:
+            return text[: start.end() + m.start()]
+    return text
+
+
 def _branch_fields(text: str, key_re: str) -> dict[str, set[str]]:
     """key -> qualified fields ('fv.limiter', 'water_density') its branch assigns.
 
-    A branch runs from its key test to the next ``else if``/``else`` or the
+    A branch is the ``{...}`` block after its key test, so an ``else`` inside it does not
+    end it. Without a block it runs to the next ``else if``/``else``. It never runs past the
     next key test, so a trailing branch cannot pick up unrelated code.
     """
     out: dict[str, set[str]] = {}
     matches = list(re.finditer(key_re, text))
     for i, m in enumerate(matches):
         nxt = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        stop = re.search(r"\}\s*else\b", text[m.end():nxt])
-        branch = text[m.end(): m.end() + stop.start() if stop else nxt]
+        branch = _block(text[m.end():nxt])
         fields = set()
         for path in re.findall(_ROOT_OBJ + r"\s*(?:\.|->)\s*((?:\w+\s*\.\s*)*\w+)\s*(?:=[^=]|\))",
                                branch):
