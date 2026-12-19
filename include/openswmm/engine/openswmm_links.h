@@ -277,7 +277,8 @@ SWMM_ENGINE_API int swmm_links_restore_authored_orientation(SWMM_Engine engine, 
  * @param[in] engine Engine handle.
  * @param[in] idx Zero-based link index.
  * @param[in] length Conduit length in project length units.
- * @returns SWMM_OK on success, or an error code.
+ * @returns SWMM_OK on success; SWMM_ERR_BADPARAM when the link is not a conduit (the value is
+ *     not stored), or another error code.
  *
  *
  * @note Requires BUILDING or OPENED; other states return SWMM_ERR_LIFECYCLE. A null engine returns
@@ -290,7 +291,8 @@ SWMM_ENGINE_API int swmm_link_set_length(SWMM_Engine engine, int idx, double len
  * @param[in] engine Engine handle.
  * @param[in] idx Zero-based link index.
  * @param[in] n Manning's n value.
- * @returns SWMM_OK on success, or an error code.
+ * @returns SWMM_OK on success; SWMM_ERR_BADPARAM when the link is not a conduit (the value is
+ *     not stored), or another error code.
  *
  *
  * @note Requires BUILDING or OPENED; other states return SWMM_ERR_LIFECYCLE. A null engine returns
@@ -1004,11 +1006,12 @@ SWMM_ENGINE_API int swmm_link_get_pump_init_state(SWMM_Engine engine, int idx, i
  * ========================================================================= */
 
 /**
- * @brief Set the crest height for a weir link.
+ * @brief Set the crest height for a weir or outlet link.
  * @param[in] engine Engine handle.
- * @param[in] idx Zero-based link index (must be SWMM_LINK_WEIR).
+ * @param[in] idx Zero-based link index (must be SWMM_LINK_WEIR or SWMM_LINK_OUTLET).
  * @param[in] h Crest height in project length units.
- * @returns SWMM_OK on success, or an error code.
+ * @returns SWMM_OK on success; SWMM_ERR_BADPARAM when the link is not a weir or an outlet (the
+ *     value is not stored), or another error code.
  *
  *
  * @note Requires BUILDING or OPENED; other states return SWMM_ERR_LIFECYCLE. A null engine returns
@@ -1030,11 +1033,12 @@ SWMM_ENGINE_API int swmm_link_set_crest_height(SWMM_Engine engine, int idx, doub
 SWMM_ENGINE_API int swmm_link_get_crest_height(SWMM_Engine engine, int idx, double* h);
 
 /**
- * @brief Set the discharge coefficient for a weir link.
+ * @brief Set the discharge coefficient of an orifice, weir or outlet link.
  * @param[in] engine Engine handle.
- * @param[in] idx Zero-based link index (must be SWMM_LINK_WEIR).
- * @param[in] cd Discharge coefficient (dimensionless).
- * @returns SWMM_OK on success, or an error code.
+ * @param[in] idx Zero-based link index (SWMM_LINK_ORIFICE, SWMM_LINK_WEIR or SWMM_LINK_OUTLET).
+ * @param[in] cd Discharge coefficient (an outlet's rating coefficient).
+ * @returns SWMM_OK on success; SWMM_ERR_BADPARAM for a conduit or a pump (the value is not
+ *     stored), or another error code.
  *
  *
  * @note Requires BUILDING or OPENED; other states return SWMM_ERR_LIFECYCLE. A null engine returns
@@ -1064,7 +1068,8 @@ SWMM_ENGINE_API int swmm_link_get_discharge_coeff(SWMM_Engine engine, int idx, d
  * @param[in] engine Engine handle.
  * @param[in] idx Zero-based link index (must be SWMM_LINK_WEIR).
  * @param[in] n Number of end contractions.
- * @returns SWMM_OK on success, or an error code.
+ * @returns SWMM_OK on success; SWMM_ERR_BADPARAM when the link is not a weir (the value is not
+ *     stored), or another error code.
  *
  *
  * @note Requires BUILDING or OPENED; other states return SWMM_ERR_LIFECYCLE. A null engine returns
@@ -1156,7 +1161,8 @@ SWMM_ENGINE_API int swmm_link_get_flap_gate(SWMM_Engine engine, int idx, int* ha
  * @param[in] engine Engine handle.
  * @param[in] idx Zero-based link index.
  * @param[in] rate Seepage rate in project length/time units.
- * @returns SWMM_OK on success, or an error code.
+ * @returns SWMM_OK on success; SWMM_ERR_BADPARAM when the link is not a conduit (the value is
+ *     not stored), or another error code.
  *
  *
  * @note Requires BUILDING or OPENED; other states return SWMM_ERR_LIFECYCLE. A null engine returns

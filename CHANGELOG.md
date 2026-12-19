@@ -23,6 +23,15 @@ retroactive.
 
 ## [Unreleased]
 
+- **Seven setters refuse an object of another type instead of dropping the value.** `swmm_link_set_length`,
+  `swmm_link_set_roughness` and `swmm_link_set_seep_rate` on a link that is not a conduit,
+  `swmm_link_set_crest_height` on one that is not a weir or an outlet, `swmm_link_set_discharge_coeff` on a conduit
+  or a pump, `swmm_link_set_end_contractions` on one that is not a weir, and `swmm_node_set_storage_seep_rate` on a
+  node that is not a storage unit returned SWMM_OK and stored nothing. They now return SWMM_ERR_BADPARAM, as
+  `swmm_link_set_orifice_type` already did, and the Python properties that call them raise. A new test reads every
+  double getter of one model opened under each of the six flow units and finds the same numbers, except a link's
+  volume, which an SI model reports through the legacy factor 0.02832 m3 per ft3, as EPA SWMM 5.2.4 does. (#352)
+
 - **Engines built without the 2D module read, keep and re-save `[2D_OPTIONS]`.** The `[2D_OPTIONS]` parser and
   its key table move out of the 2D module into an always-built file (`input/handlers/Options2DHandler.cpp`), and
   an engine without the module keeps its own 2D options storage. An .inp file's `[2D_OPTIONS]` is no longer

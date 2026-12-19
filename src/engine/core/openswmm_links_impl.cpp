@@ -262,13 +262,13 @@ SWMM_ENGINE_API int swmm_link_set_length(SWMM_Engine engine, int idx, double len
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
+    // Only a conduit has a length: any other link refuses it rather than drop the value.
+    const int cr = ctx.link_subtypes.conduit_row(idx);
+    if (cr < 0)
+        return SWMM_ERR_BADPARAM;
     // units: display LENGTH -> internal ft
-    {
-        const double L = to_internal(ctx, openswmm::ucf::LENGTH, length);
-        const int cr = ctx.link_subtypes.conduit_row(idx);
-        if (cr >= 0)
-            ctx.link_subtypes.conduits.length[static_cast<std::size_t>(cr)] = L;
-    }
+    ctx.link_subtypes.conduits.length[static_cast<std::size_t>(cr)] =
+        to_internal(ctx, openswmm::ucf::LENGTH, length);
     return SWMM_OK;
 }
 
@@ -277,11 +277,11 @@ SWMM_ENGINE_API int swmm_link_set_roughness(SWMM_Engine engine, int idx, double 
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
-    {
-        const int cr = ctx.link_subtypes.conduit_row(idx);
-        if (cr >= 0)
-            ctx.link_subtypes.conduits.roughness[static_cast<std::size_t>(cr)] = n;
-    }
+    // Only a conduit has a roughness: any other link refuses it rather than drop the value.
+    const int cr = ctx.link_subtypes.conduit_row(idx);
+    if (cr < 0)
+        return SWMM_ERR_BADPARAM;
+    ctx.link_subtypes.conduits.roughness[static_cast<std::size_t>(cr)] = n;
     // Refresh the conduit's derived dynamic-wave coefficients so the edited
     // roughness actually changes the simulation (slope and section geometry
     // are unaffected by a roughness edit, so this recompute is exact).
@@ -1631,9 +1631,10 @@ SWMM_ENGINE_API int swmm_link_set_crest_height(SWMM_Engine engine, int idx, doub
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
+    // Only a weir or an outlet has a crest: any other link refuses it rather than drop the value.
     if (ctx.link_subtypes.weir_row(idx) >= 0 || ctx.link_subtypes.outlet_row(idx) >= 0)
         return swmm_link_set_offset_up(engine, idx, h);
-    return SWMM_OK;
+    return SWMM_ERR_BADPARAM;
 }
 
 SWMM_ENGINE_API int swmm_link_get_crest_height(SWMM_Engine engine, int idx, double* h) {
@@ -1661,22 +1662,24 @@ SWMM_ENGINE_API int swmm_link_set_discharge_coeff(SWMM_Engine engine, int idx, d
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
-    {
-        const int orr = ctx.link_subtypes.orifice_row(idx);
-        if (orr >= 0) {
-            ctx.link_subtypes.orifices.cd[static_cast<std::size_t>(orr)] = cd;
-        } else {
-            const int wr = ctx.link_subtypes.weir_row(idx);
-            if (wr >= 0) {
-                ctx.link_subtypes.weirs.cd[static_cast<std::size_t>(wr)] = cd;
-            } else {
-                const int olr = ctx.link_subtypes.outlet_row(idx);
-                if (olr >= 0)
-                    ctx.link_subtypes.outlets.coeff[static_cast<std::size_t>(olr)] = cd;
-            }
-        }
+    // Only an orifice, a weir or an outlet has a discharge coefficient: a conduit or a pump
+    // refuses it rather than drop the value.
+    const int orr = ctx.link_subtypes.orifice_row(idx);
+    if (orr >= 0) {
+        ctx.link_subtypes.orifices.cd[static_cast<std::size_t>(orr)] = cd;
+        return SWMM_OK;
     }
-    return SWMM_OK;
+    const int wr = ctx.link_subtypes.weir_row(idx);
+    if (wr >= 0) {
+        ctx.link_subtypes.weirs.cd[static_cast<std::size_t>(wr)] = cd;
+        return SWMM_OK;
+    }
+    const int olr = ctx.link_subtypes.outlet_row(idx);
+    if (olr >= 0) {
+        ctx.link_subtypes.outlets.coeff[static_cast<std::size_t>(olr)] = cd;
+        return SWMM_OK;
+    }
+    return SWMM_ERR_BADPARAM;
 }
 
 SWMM_ENGINE_API int swmm_link_get_discharge_coeff(SWMM_Engine engine, int idx, double* cd) {
@@ -1706,11 +1709,11 @@ SWMM_ENGINE_API int swmm_link_set_end_contractions(SWMM_Engine engine, int idx, 
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
-    {
-        const int wr = ctx.link_subtypes.weir_row(idx);
-        if (wr >= 0)
-            ctx.link_subtypes.weirs.end_contractions[static_cast<std::size_t>(wr)] = n;
-    }
+    // Only a weir has end contractions: any other link refuses them rather than drop the value.
+    const int wr = ctx.link_subtypes.weir_row(idx);
+    if (wr < 0)
+        return SWMM_ERR_BADPARAM;
+    ctx.link_subtypes.weirs.end_contractions[static_cast<std::size_t>(wr)] = n;
     return SWMM_OK;
 }
 
@@ -1788,13 +1791,13 @@ SWMM_ENGINE_API int swmm_link_set_seep_rate(SWMM_Engine engine, int idx, double 
     auto& ctx = to_engine(engine)->context();
     CHECK_GEOMETRY(ctx);
     CHECK_INDEX(idx >= 0 && idx < ctx.n_links());
+    // Only a conduit seeps: any other link refuses the rate rather than drop the value.
+    const int cr = ctx.link_subtypes.conduit_row(idx);
+    if (cr < 0)
+        return SWMM_ERR_BADPARAM;
     // units: display RAINFALL -> internal ft/sec
-    {
-        const double sr = to_internal(ctx, openswmm::ucf::RAINFALL, rate);
-        const int cr = ctx.link_subtypes.conduit_row(idx);
-        if (cr >= 0)
-            ctx.link_subtypes.conduits.seep_rate[static_cast<std::size_t>(cr)] = sr;
-    }
+    ctx.link_subtypes.conduits.seep_rate[static_cast<std::size_t>(cr)] =
+        to_internal(ctx, openswmm::ucf::RAINFALL, rate);
     return SWMM_OK;
 }
 
