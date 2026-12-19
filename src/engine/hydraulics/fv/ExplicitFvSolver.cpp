@@ -2156,6 +2156,11 @@ void ExplicitFvSolver::computeFaceFlux(int f, bool mass_only, NodeFaceMemo* memo
                 i1r = memo->i1_cell;
             }
         } else {
+            // Whether the node is presenting its two faces to each other (see
+            // faceSide): the ghost's bed and velocity below follow from it.
+            const bool pass = nd >= 0 && !node_pass_.empty() &&
+                              node_pass_[static_cast<std::size_t>(nd)] && algebraicActive(nd);
+
             // Pass 1: resolve each side's reconstructed bed, so the hydrostatic
             // z* = max(z_L, z_R) is built from the values the flux will actually
             // use. At first order these are the cell-centred beds and this is a
@@ -2170,6 +2175,16 @@ void ExplicitFvSolver::computeFaceFlux(int f, bool mass_only, NodeFaceMemo* memo
                 // them without traversing the general ghost/geometry path twice.
                 zl = mesh_->cell_zb[static_cast<std::size_t>(cl)];
                 zr = mesh_->cell_zb[static_cast<std::size_t>(cr)];
+            } else if (opts_.order < 2) {
+                // First order with a ghost side: the probe below would return
+                // the cell side's stored bed and, for the ghost, the face bed
+                // or the far cell's bed through a pass-through junction. Read
+                // them here instead of making the two calls.
+                const int oc = pass ? face_far_[uf].cell : -1;
+                const double z_ghost =
+                    (oc >= 0) ? mesh_->cell_zb[static_cast<std::size_t>(oc)] : mesh_->face_zb[uf];
+                zl = (cl >= 0) ? mesh_->cell_zb[static_cast<std::size_t>(cl)] : z_ghost;
+                zr = (cr >= 0) ? mesh_->cell_zb[static_cast<std::size_t>(cr)] : z_ghost;
             } else {
                 faceSide(f, cl, nd, 0.0, mesh_->face_dir_l[uf], 0.0, probe, i1probe, zl, true);
                 faceSide(f, cr, nd, 0.0, mesh_->face_dir_r[uf], 0.0, probe, i1probe, zr, true);
@@ -2190,8 +2205,7 @@ void ExplicitFvSolver::computeFaceFlux(int f, bool mass_only, NodeFaceMemo* memo
             // own side's, which never transmitted momentum across the interface
             // (bump-subcritical L1 0.105 → 0.008 with this treatment; see the
             // matching depth/bed presentation in faceSide).
-            if (nd >= 0 && !node_pass_.empty() && node_pass_[static_cast<std::size_t>(nd)] &&
-                algebraicActive(nd)) {
+            if (pass) {
                 const FaceFar& far = face_far_[uf];
                 if (far.carries_u) {
                     // Through-flow continuity: inflow at the far face is outflow
