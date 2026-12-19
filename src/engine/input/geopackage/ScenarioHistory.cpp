@@ -762,6 +762,15 @@ std::string switchTo(sqlite3* db, const std::string& ref, OnDirty on_dirty, cons
             }
         }
     }
+    // The journal's uncommitted entries describe the working copy being replaced: a parked
+    // revision holds them; otherwise they join no later revision.
+    auto journal = prepare(db, parked.empty() ? "UPDATE prov_journal SET undone = 1 WHERE "
+                                                "revision_id IS NULL AND undone = 0"
+                                              : "UPDATE prov_journal SET revision_id = ?1 WHERE "
+                                                "revision_id IS NULL AND undone = 0");
+    if (!parked.empty())
+        bind_text(journal.get(), 1, parked);
+    checked_model_step(db, journal.get());
 
     clearPartition(db, kWorkingCopy);
     ensureSimulationRow(db, kWorkingCopy, "model", {});

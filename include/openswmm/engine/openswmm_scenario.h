@@ -269,7 +269,9 @@ SWMM_ENGINE_API int swmm_scn_commit(SWMM_Gpkg g, const char* message, const SWMM
  * scenario and keeps uncommitted changes. Reload the model afterwards.
  *
  * Parked changes become a revision whose author is the author of the newest uncommitted
- * journal entry, or "openswmm.engine" when there is none.
+ * journal entry, or "openswmm.engine" when there is none. Uncommitted journal entries belong to
+ * the parked revision; when the working copy is replaced and nothing is parked, they are flagged
+ * undone, so they join no later commit.
  *
  * @param[in] g Open GeoPackage.
  * @param[in] ref Revision, scenario, milestone or run.

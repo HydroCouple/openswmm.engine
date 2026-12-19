@@ -344,8 +344,9 @@ void tag(sqlite3* db, const std::string& name, const std::string& ref, const std
  * @details Switching to a scenario makes it current; any other reference leaves the working
  *          copy detached. When the reference names the revision the working copy is based on,
  *          only the current scenario changes and uncommitted changes stay. Otherwise the copied
- *          model is hashed and the switch is undone when the hash is not the revision's. The
- *          caller reloads its engine afterwards.
+ *          model is hashed and the switch is undone when the hash is not the revision's.
+ *          Uncommitted journal entries belong to the parked revision, or are flagged undone when
+ *          nothing is parked. The caller reloads its engine afterwards.
  *
  * @param[in,out] db Open writable database.
  * @param[in] ref Revision, scenario, milestone or run.

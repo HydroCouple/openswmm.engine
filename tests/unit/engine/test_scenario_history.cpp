@@ -293,6 +293,7 @@ TEST(ScenarioHistory, SwitchRefusesParksOrDiscardsUncommittedChanges) {
     scn::createScenario(db.get(), "Alt A", r1.revision_id);
 
     moveNode(db.get(), "J1", 3.0, 4.0);
+    scn::journalAppend(db.get(), "s1", "Moved J1", "", kAda);
     const std::string edited = hashOf(db);
     const auto before = everyRow(db);
     EXPECT_EQ(codeOf([&] { scn::switchTo(db.get(), "Alt A", scn::OnDirty::Refuse); }),
@@ -314,6 +315,8 @@ TEST(ScenarioHistory, SwitchRefusesParksOrDiscardsUncommittedChanges) {
     EXPECT_EQ(parked_log[0].model_hash, edited);
     EXPECT_EQ(parked_log[0].message, "Parked changes of Baseline");
     EXPECT_TRUE(parked_log[0].scenarios.empty());
+    ASSERT_EQ(scn::journal(db.get(), parked).size(), 1u) << "the parked edits' entries are its";
+    EXPECT_EQ(scn::journalDraft(db.get()), "");
     EXPECT_EQ(scn::resolve(db.get(), scn::kFirstScenario), r2.revision_id);
     EXPECT_EQ(scn::log(db.get(), scn::kFirstScenario).size(), 2u);
     // The parked changes come back by its ID.
@@ -323,10 +326,17 @@ TEST(ScenarioHistory, SwitchRefusesParksOrDiscardsUncommittedChanges) {
     // Discard drops the edit and records nothing.
     scn::switchTo(db.get(), scn::kFirstScenario, scn::OnDirty::Refuse);
     moveNode(db.get(), "J2", 9.0, 9.0);
+    scn::journalAppend(db.get(), "s1", "Moved J2", "", kAda);
     const std::string revisions = db.scalar("SELECT count(*) FROM prov_revisions");
     EXPECT_EQ(scn::switchTo(db.get(), "Alt A", scn::OnDirty::Discard), "");
     EXPECT_EQ(hashOf(db), r1.model_hash);
     EXPECT_EQ(db.scalar("SELECT count(*) FROM prov_revisions"), revisions);
+    // The discarded edit's entry stays, flagged, out of the next commit.
+    EXPECT_EQ(scn::journalDraft(db.get()), "");
+    EXPECT_EQ(db.scalar("SELECT undone FROM prov_journal WHERE description = 'Moved J2'"), "1");
+    flipPonding(db.get());
+    const scn::CommitResult r3 = scn::commit(db.get(), "Allow ponding on Alt A", kAda);
+    EXPECT_TRUE(scn::journal(db.get(), r3.revision_id).empty());
     EXPECT_EQ(db.scalar("PRAGMA foreign_key_check"), "");
 }
 
